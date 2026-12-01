@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 
 import {
+  fitSize,
   type Input,
   InputQueue,
   keyInput,
@@ -173,4 +174,24 @@ test("the saved zoom must be a zoom level", () => {
   expect(loadZoom()).toBe(1);
   saveZoom(1);
   expect(localStorage.getItem("herdsman.term-zoom")).toBeNull();
+});
+
+test("the terminal font shrinks at once and grows only when a half pixel fits", () => {
+  // A settled call lands the exact fit, above or below the size it came from.
+  expect(fitSize(12, 10.4, 12, 8)).toBeCloseTo(10.4, 6);
+  expect(fitSize(8, 10.6, 12, 8)).toBeCloseTo(10.6, 6);
+  // During a drag a size may never sit above the fit: a shrink is taken at
+  // once, to the fit itself.
+  expect(fitSize(12, 10.4, 12, 8, true)).toBeCloseTo(10.4, 6);
+  expect(fitSize(11, 10.2, 12, 8, true)).toBeCloseTo(10.2, 6);
+  // A gain under half a pixel holds the size; a bigger one is taken.
+  expect(fitSize(10, 10.4, 12, 8, true)).toBe(10);
+  expect(fitSize(10, 10.6, 12, 8, true)).toBeCloseTo(10.6, 6);
+  // No held or stepped size ever sits above what the pane has room for.
+  for (const ideal of [8.01, 9.49, 9.5, 11.99, 12.4])
+    expect(fitSize(12, ideal, 12, 8, true)).toBeLessThanOrEqual(ideal);
+  // The ceiling and floor are the view's own: the log view stays at the base
+  // size, a very narrow pane stops at the smallest readable one.
+  expect(fitSize(12, 40, 12, 8)).toBe(12);
+  expect(fitSize(12, 2, 12, 8)).toBe(8);
 });

@@ -137,6 +137,20 @@ export function typedText(value: string): string {
   return value.replace(/\r\n?/g, "\n");
 }
 
+/**
+ * The terminal view's font for a pane that needs `room` pixels for `cols`
+ * columns of `unit`. It never sits above the exact fit (the pane would lose
+ * its last column, and its scrollbars are hidden). A settled call is that fit
+ * exactly; during a drag `growing` holds a size that would only grow by less
+ * than half a pixel, because each change re-renders the whole screen, while a
+ * shrink is always taken at once.
+ */
+export function fitSize(current: number, ideal: number, base: number, floor: number, growing = false): number {
+  const exact = Math.min(base, Math.max(floor, ideal));
+  if (!growing || exact <= current) return exact;
+  return exact - current < 0.5 ? current : exact;
+}
+
 /** About three lines per wheel notch, the usual terminal speed. */
 const pxPerLine = 33;
 

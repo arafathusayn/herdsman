@@ -15,6 +15,7 @@ import { isMac } from "../palette.tsx";
 import { panelResizer, reapplyWidths } from "../resize.tsx";
 import { store } from "../store.ts";
 import {
+  fitSize,
   type Input,
   InputQueue,
   keyInput,
@@ -236,6 +237,11 @@ class AgentController implements AgentHandle {
     if (v === "terminal") this.termInput.focus({ preventScroll: true });
   }
 
+  /** Whether a column drag is under way: the body carries its class until then. */
+  private dragging(): boolean {
+    return document.body.classList.contains("resizing");
+  }
+
   private applyView(): void {
     const term = this.view === "terminal";
     // The typing field exists only for the terminal view: off it, nothing
@@ -364,7 +370,11 @@ class AgentController implements AgentHandle {
         const cut = Math.max(0, this.want.offsetWidth - this.el.offsetWidth);
         const room =
           this.tail.clientWidth + cut - Number.parseFloat(cs.paddingLeft) - Number.parseFloat(cs.paddingRight) - 1;
-        font = Math.min(baseFont, Math.max(minFont, Math.floor((room / (this.cols * this.unit)) * 10) / 10));
+        // While the panel is dragged, a size that grows is held until it gains
+        // half a pixel: each change re-renders the screen, and the text would
+        // pump otherwise. A shrink is always taken, and the end of the drag
+        // lands the exact fit.
+        font = fitSize(this.font, room / (this.cols * this.unit), baseFont, minFont, this.dragging());
       }
       font = Math.max(zoomedMin, Math.round(font * this.zoom * 10) / 10);
     }
