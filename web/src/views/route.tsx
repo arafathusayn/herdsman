@@ -129,6 +129,9 @@ export function TabRow(props: {
             role="tab"
             class={props.app.view.tab === tab.id ? "tab active" : "tab"}
             title={tabTips[tab.id]}
+            // The label hides under 620px; the button keeps its name for a
+            // screen reader and the tab strip's own list.
+            aria-label={tab.label}
             aria-selected={props.app.view.tab === tab.id ? "true" : "false"}
             onClick={() => props.pick(tab.id)}
           >
