@@ -1,6 +1,15 @@
 import { afterEach, expect, test } from "bun:test";
 
-import { clampWidth, fitWidths, loadWidths, navResizer, panelResizer, reapplyWidths, resetWidths } from "./resize.tsx";
+import {
+  clampWidth,
+  fitWidths,
+  loadWidths,
+  navEdge,
+  navResizer,
+  panelResizer,
+  reapplyWidths,
+  resetWidths,
+} from "./resize.tsx";
 import { FakeElement, FakeEvent, installFakeDocument } from "./test-dom-core.ts";
 
 // The columns' real layout is the stylesheet's: these tests need only the
@@ -284,24 +293,26 @@ test("the overlay layout below 860px is left to the stylesheet", () => {
 });
 
 /** A handle on a column whose width is the panel's variable, with pointer events. */
-function installHandle(d: ResizeDom): {
-  handle: FakeElement;
-  move(x: number): void;
-  up(x: number): void;
-  down(x: number): void;
-} {
+function installHandle(
+  d: ResizeDom,
+  which: "panel" | "nav" = "panel",
+): { handle: FakeElement; move(x: number): void; up(x: number): void; down(x: number): void } {
   // Another test file may have left its own document behind: the handle
   // reads the one this test built.
   g["document"] = d.doc;
   const col = new FakeElement("ASIDE");
-  // The panel's right edge sits at the window's, as in the app: its width is
-  // what the drag measures the pointer against.
+  // The panel's right edge sits at the window's and the sidebar's at its own
+  // width, as in the app: each drag measures the pointer against its column.
   col.getBoundingClientRect = () => {
-    const w = px(d, "--panel-w") || 640;
-    return { width: w, left: 1200 - w, right: 1200, top: 0, bottom: 0, height: 0 };
+    const w = which === "panel" ? px(d, "--panel-w") || 640 : px(d, "--nav-size") || 248;
+    return which === "panel"
+      ? { width: w, left: 1200 - w, right: 1200, top: 0, bottom: 0, height: 0 }
+      : { width: w, left: 0, right: w, top: 0, bottom: 0, height: 0 };
   };
   col.setPointerCapture = () => {};
-  const handle = panelResizer(col as unknown as HTMLElement) as unknown as FakeElement;
+  const built =
+    which === "panel" ? panelResizer(col as unknown as HTMLElement) : navResizer(col as unknown as HTMLElement);
+  const handle = built as unknown as FakeElement;
   (handle as unknown as Record<string, unknown>)["setPointerCapture"] = () => {};
   const send = (type: string, x: number): void => {
     const ev = new FakeEvent(type);
@@ -389,4 +400,25 @@ test("the arrow keys step at once, with no frame in between", () => {
   Object.assign(ev, { key: "ArrowLeft", preventDefault: () => {} });
   h.handle.dispatchEvent(ev);
   expect(px(d, "--panel-w")).toBe(672);
+});
+
+test("the sidebar's handle may reach the room the panel's floor leaves", () => {
+  // At 1000 with the panel at its CSS cap (392), the panel's floor still
+  // leaves the sidebar 300: its limit is the cap, not its current width.
+  const d = installResizeDom(1000);
+  d.storage.set("herdsman.panel-width", "820");
+  d.openPanel();
+  loadWidths();
+  expect(px(d, "--panel-w")).toBe(392);
+  expect(navEdge.max()).toBe(300);
+  // Dragging the sidebar out takes the room from the panel, down to 340.
+  d.classes.add("resizing");
+  const h = installHandle(d, "nav");
+  h.down(248);
+  h.move(300);
+  d.frame();
+  expect(px(d, "--nav-size")).toBe(300);
+  // The panel gives way to its floor: 1000 - 300 - 360.
+  expect(px(d, "--panel-w")).toBe(340);
+  h.up(300);
 });

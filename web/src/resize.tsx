@@ -39,7 +39,8 @@ export const navEdge: Edge = {
   prop: "--nav-size",
   side: "right",
   min: 180,
-  max: () => room(window.innerWidth, navWanted(), panelWanted(), panelShown()).nav,
+  // The sidebar's cap, not its current width: the room the panel's floor leaves.
+  max: () => room(window.innerWidth, Number.POSITIVE_INFINITY, panelWanted(), panelShown()).nav,
   label: "Resize the sidebar",
 };
 
