@@ -147,6 +147,8 @@ export function typedText(value: string): string {
  * change re-renders the whole screen, while a shrink is always taken at once.
  */
 export function fitSize(current: number, ideal: number, base: number, floor: number, growing = false): number {
+  // At the floor the fit stops being exact: an 80-column terminal overflows 1px
+  // in a 440px panel at the 8px floor, and the pane scrolls sideways on purpose.
   const exact = Math.min(base, Math.max(floor, Math.floor(ideal * 10) / 10));
   if (!growing || exact <= current) return exact;
   return exact - current < 0.5 ? current : exact;
