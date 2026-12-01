@@ -12,7 +12,7 @@ import { Pill } from "../components/status.tsx";
 import { icons } from "../icons.ts";
 import { afterSend, type Member, roleName } from "../model.ts";
 import { isMac } from "../palette.tsx";
-import { panelResizer } from "../resize.tsx";
+import { panelResizer, reapplyWidths } from "../resize.tsx";
 import { store } from "../store.ts";
 import {
   type Input,
@@ -166,6 +166,9 @@ class AgentController implements AgentHandle {
     this.fit.observe(this.tail);
     this.fit.observe(this.want);
     this.applyView();
+    // The panel's own width is what the sidebar's room is measured against,
+    // and only now is it in the document.
+    reapplyWidths();
     this.start();
   }
   tailScroll(): void {

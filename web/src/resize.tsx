@@ -135,7 +135,7 @@ let watching = false;
 /** Forgets the listeners and the picks: the next page hands out fresh ones. */
 export function resetWidths(): void {
   if (watching) {
-    window.removeEventListener("resize", onResize);
+    window.removeEventListener?.("resize", onResize);
     watching = false;
   }
   picks.set(panelEdge, null);

@@ -8,6 +8,7 @@ import { mountRoot } from "../components/mount-root.ts";
 import { Pill } from "../components/status.tsx";
 import { icons } from "../icons.ts";
 import { type Member, roleName } from "../model.ts";
+import { resetWidths } from "../resize.tsx";
 import { FakeElement as BaseElement, type FakeNode } from "../test-dom-core.ts";
 import { mount } from "../test-mount.ts";
 import { dispatch, FakeElement, FakeEvent, installDom } from "../testdom.ts";
@@ -127,6 +128,7 @@ beforeEach(() => {
   }) as unknown as typeof fetch;
 });
 afterEach(() => {
+  resetWidths();
   for (const p of panels) p.destroy();
   panels = [];
   globalThis.fetch = realFetch;
