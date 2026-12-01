@@ -3,7 +3,7 @@
 import { onCleanup, signal } from "@reactre/core";
 
 /** One resizable column: where its width lives and how far it may go. */
-interface Edge {
+export interface Edge {
   /** The localStorage key of the dragged width. */
   key: string;
   /** The CSS variable on the root that holds it; the stylesheet has the default. */
@@ -18,8 +18,14 @@ interface Edge {
 /** The main column keeps at least this much room. */
 const mainRoom = 360;
 const step = 32;
+/** The widest the sidebar may be dragged. */
+const navMax = 480;
+/** The sidebar's width until the user drags it: the stylesheet's fallback. */
+const navDefault = 248;
+/** Below this the stylesheet lays the sidebar over the page, with no drag. */
+const overlay = 860;
 
-const panelEdge: Edge = {
+export const panelEdge: Edge = {
   key: "herdsman.panel-width",
   prop: "--panel-w",
   side: "left",
@@ -32,28 +38,39 @@ const panelEdge: Edge = {
   label: "Resize the panel",
 };
 
-const navEdge: Edge = {
+export const navEdge: Edge = {
   key: "herdsman.nav-width",
   prop: "--nav-size",
   side: "right",
   min: 180,
   max: () => {
     const panel = document.querySelector(".panel")?.getBoundingClientRect().width ?? 0;
-    return Math.min(480, window.innerWidth - panel - mainRoom);
+    return Math.min(navMax, window.innerWidth - panel - mainRoom);
   },
   label: "Resize the sidebar",
 };
 
-/** Puts back the widths the user last dragged the panel and the sidebar to. */
-export function loadWidths(): void {
-  for (const e of [panelEdge, navEdge]) {
-    try {
-      const w = Number(localStorage.getItem(e.key));
-      if (w > 0) setWidth(e, w);
-    } catch {
-      // The default width applies.
-    }
-  }
+/** The widths the user picked, kept for this page; storage holds them across reloads. */
+const picks = new Map<Edge, number | null>([
+  [panelEdge, null],
+  [navEdge, null],
+]);
+
+/** A width between min and the room there is; a window too small for both still leaves min. */
+export function clampWidth(w: number, max: number, min = panelEdge.min): number {
+  return Math.min(Math.max(w, min), Math.max(min, max));
+}
+
+/**
+ * The widths both columns can have side by side: the panel takes what it asks
+ * for, the sidebar keeps the rest of the room down to its own minimum, and
+ * the panel gives back what the narrower sidebar no longer leaves. A window
+ * too small for both floors still leaves them, and the main column scrolls.
+ */
+export function fitWidths(w: number, nav: number, panel: number, shown: boolean): { nav: number; panel: number } {
+  const panelFit = panel > 0 ? clampWidth(panel, w - nav - mainRoom, panelEdge.min) : 0;
+  const navFit = clampWidth(nav, Math.min(navMax, w - (shown ? panelFit : 0) - mainRoom), navEdge.min);
+  return { nav: navFit, panel: panelFit };
 }
 
 function setWidth(e: Edge, w: number): void {
@@ -69,9 +86,80 @@ function saveWidth(e: Edge, w: number | null): void {
   }
 }
 
-/** A width between min and the room there is; a window too small for both still leaves min. */
-export function clampWidth(w: number, max: number, min = panelEdge.min): number {
-  return Math.min(Math.max(w, min), Math.max(min, max));
+/** A stored width, or null for none and for anything that is not a width. */
+function storedPick(e: Edge): number | null {
+  try {
+    const w = Number(localStorage.getItem(e.key));
+    return Number.isFinite(w) && w > 0 ? w : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The width the panel asks for when the user has not picked one: the stylesheet's. */
+function panelWidth(): number {
+  return document.querySelector(".panel")?.getBoundingClientRect().width ?? 0;
+}
+
+/**
+ * Lays both columns out for the window's width: the picked widths, narrowed
+ * until they fit beside the main column. Every path that changes one of them
+ * (load, a window resize, either drag, the panel opening or closing, the
+ * sidebar collapsing) runs this, so the order they happen in cannot matter.
+ * The picks stay as the user set them; only the applied widths shrink.
+ */
+export function reapplyWidths(): void {
+  const w = window.innerWidth;
+  // The overlay layout owns the width below this, and a stored pick applies
+  // again once the window is wide enough for the columns.
+  if (!Number.isFinite(w) || w <= overlay) return;
+  const collapsed = document.body.classList.contains("nav-collapsed");
+  const shown = document.body.classList.contains("has-panel");
+  const panelPick = picks.get(panelEdge) ?? null;
+  const navPick = picks.get(navEdge) ?? null;
+  const fit = fitWidths(w, collapsed ? 0 : (navPick ?? navDefault), panelPick ?? panelWidth(), shown);
+  // Without a pick the panel keeps the stylesheet's default, which follows the
+  // window by itself; pinning it here would freeze the default at this width.
+  if (panelPick !== null) setWidth(panelEdge, fit.panel);
+  if (!collapsed) setWidth(navEdge, fit.nav);
+}
+
+/** A window resize re-lays the columns out; one listener serves every load. */
+const onResize = (): void => {
+  // A drag under the pointer owns both widths until it ends.
+  if (document.body.classList.contains("resizing")) return;
+  reapplyWidths();
+};
+let watching = false;
+
+/** Forgets the listeners and the picks: the next page hands out fresh ones. */
+export function resetWidths(): void {
+  if (watching) {
+    window.removeEventListener("resize", onResize);
+    watching = false;
+  }
+  picks.set(panelEdge, null);
+  picks.set(navEdge, null);
+}
+
+/** Puts back the widths the user last dragged the panel and the sidebar to. */
+export function loadWidths(): void {
+  picks.set(panelEdge, storedPick(panelEdge));
+  picks.set(navEdge, storedPick(navEdge));
+  reapplyWidths();
+  // A reload in the same page and a test call both leave exactly one.
+  if (!watching) {
+    watching = true;
+    window.addEventListener("resize", onResize);
+  }
+}
+
+/** A width a handle was dragged or stepped to: kept for this page and laid out with the other column. */
+export function dragWidth(e: Edge, w: number): number {
+  const c = clampWidth(w, e.max(), e.min);
+  picks.set(e, c);
+  reapplyWidths();
+  return c;
 }
 
 export function panelResizer(panel: HTMLElement): HTMLElement {
@@ -92,8 +180,7 @@ function resizer(col: HTMLElement, e: Edge): HTMLElement {
   let stopDrag = (): void => {};
   onCleanup(() => stopDrag());
   const apply = (w: number): number => {
-    const c = clampWidth(w, e.max(), e.min);
-    setWidth(e, c);
+    const c = dragWidth(e, w);
     setWidthValue(Math.round(c));
     return c;
   };
@@ -144,8 +231,10 @@ function resizer(col: HTMLElement, e: Edge): HTMLElement {
       }}
       onDblClick={() => {
         document.documentElement.style.removeProperty(e.prop);
-        saveWidth(e, null);
+        picks.set(e, null);
         setWidthValue(null);
+        saveWidth(e, null);
+        reapplyWidths();
       }}
     />
   ) as HTMLDivElement;
