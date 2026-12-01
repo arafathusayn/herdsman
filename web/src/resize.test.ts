@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 
-import { clampWidth, fitWidths, loadWidths, navResizer, reapplyWidths, resetWidths } from "./resize.tsx";
+import { clampWidth, fitWidths, loadWidths, navResizer, panelResizer, reapplyWidths, resetWidths } from "./resize.tsx";
 import { type FakeElement, installFakeDocument } from "./test-dom-core.ts";
 
 // The columns' real layout is the stylesheet's: these tests need only the
@@ -100,6 +100,7 @@ afterEach(() => {
   for (const key of ["document", "localStorage"]) {
     if (previous[key] !== undefined) g[key] = previous[key];
   }
+
   previous = {};
   resetWidths();
 });
@@ -125,6 +126,13 @@ test("two columns fit the window together, whatever each asks for", () => {
   expect(fitWidths(861, 480, 340, true)).toEqual({ nav: 180, panel: 340 });
   // With no panel open the sidebar has only the main column to leave room for.
   expect(fitWidths(900, 480, 0, false)).toEqual({ nav: 480, panel: 0 });
+});
+
+test("a stored width below the floor counts as the floor, not as raw pixels", () => {
+  // 50 is under the sidebar's 180: the panel fits beside 180, not beside 50.
+  expect(fitWidths(900, 50, 820, true)).toEqual({ nav: 180, panel: 360 });
+  // A stored width over the cap counts as the cap: 600 is 480 to the panel's fit.
+  expect(fitWidths(1903, 600, 820, true)).toEqual({ nav: 480, panel: 820 });
 });
 
 test("a resize handle has the markup the h() version had", () => {

@@ -30,11 +30,7 @@ export const panelEdge: Edge = {
   prop: "--panel-w",
   side: "left",
   min: 340,
-  max: () => {
-    const nav = document.querySelector(".sidebar")?.getBoundingClientRect().width ?? 0;
-    const navShown = !document.body.classList.contains("nav-collapsed");
-    return window.innerWidth - (navShown ? nav : 0) - mainRoom;
-  },
+  max: () => room(window.innerWidth, navWanted(), Number.POSITIVE_INFINITY, navShown()).panel,
   label: "Resize the panel",
 };
 
@@ -43,10 +39,7 @@ export const navEdge: Edge = {
   prop: "--nav-size",
   side: "right",
   min: 180,
-  max: () => {
-    const panel = document.querySelector(".panel")?.getBoundingClientRect().width ?? 0;
-    return Math.min(navMax, window.innerWidth - panel - mainRoom);
-  },
+  max: () => room(window.innerWidth, navWanted(), panelWanted(), panelShown()).nav,
   label: "Resize the sidebar",
 };
 
@@ -56,9 +49,38 @@ const picks = new Map<Edge, number | null>([
   [navEdge, null],
 ]);
 
-/** A width between min and the room there is; a window too small for both still leaves min. */
+/** The width the panel asks for when the user has not picked one: the stylesheet's. */
+function panelWidth(): number {
+  return document.querySelector(".panel")?.getBoundingClientRect().width ?? 0;
+}
+
+/** The widths and flags a handle's limit reads: the picks, not the pixels they were laid out at. */
+const navWanted = (): number => (navShown() ? (picks.get(navEdge) ?? navDefault) : 0);
+const navShown = (): boolean => !document.body.classList.contains("nav-collapsed");
+const panelShown = (): boolean => document.body.classList.contains("has-panel");
+const panelWanted = (): number => picks.get(panelEdge) ?? panelWidth();
+
+/**
+ * A stored or asked-for width between min and the room there is; a window too
+ * small for both still leaves min.
+ */
 export function clampWidth(w: number, max: number, min = panelEdge.min): number {
   return Math.min(Math.max(w, min), Math.max(min, max));
+}
+
+/**
+ * The widths both columns can have side by side: the sidebar's own width, its
+ * floor at least, decides the room the panel has; the panel then decides the
+ * room left for the sidebar, down to the panel's floor. One formula serves the
+ * handles' limits and the layout, so the two cannot drift.
+ */
+export function room(w: number, nav: number, panel: number, shown: boolean): { nav: number; panel: number } {
+  // A collapsed sidebar is zero on purpose: only a width the user can see is
+  // held to the sidebar's floor.
+  const navIn = nav > 0 ? clampWidth(nav, navMax, navEdge.min) : 0;
+  const panelFit = panel > 0 ? clampWidth(panel, w - navIn - mainRoom, panelEdge.min) : 0;
+  const navFit = clampWidth(navIn, Math.min(navMax, w - (shown ? panelEdge.min : 0) - mainRoom), navEdge.min);
+  return { nav: navFit, panel: panelFit };
 }
 
 /**
@@ -68,9 +90,7 @@ export function clampWidth(w: number, max: number, min = panelEdge.min): number 
  * too small for both floors still leaves them, and the main column scrolls.
  */
 export function fitWidths(w: number, nav: number, panel: number, shown: boolean): { nav: number; panel: number } {
-  const panelFit = panel > 0 ? clampWidth(panel, w - nav - mainRoom, panelEdge.min) : 0;
-  const navFit = clampWidth(nav, Math.min(navMax, w - (shown ? panelFit : 0) - mainRoom), navEdge.min);
-  return { nav: navFit, panel: panelFit };
+  return room(w, nav, panel, shown);
 }
 
 function setWidth(e: Edge, w: number): void {
@@ -94,11 +114,6 @@ function storedPick(e: Edge): number | null {
   } catch {
     return null;
   }
-}
-
-/** The width the panel asks for when the user has not picked one: the stylesheet's. */
-function panelWidth(): number {
-  return document.querySelector(".panel")?.getBoundingClientRect().width ?? 0;
 }
 
 /**
@@ -206,6 +221,9 @@ function resizer(col: HTMLElement, e: Edge): HTMLElement {
         handle.setPointerCapture(ev.pointerId);
         const r = col.getBoundingClientRect();
         let w = r.width;
+        // Where the pointer is now, and the frame that will lay the columns
+        // out at it: a mouse can report many moves in one frame, and each
+        // would cost a layout of its own.
         document.body.classList.add("resizing");
         const move = (m: PointerEvent): void => {
           w = apply(e.side === "left" ? r.right - m.clientX : m.clientX - r.left);

@@ -491,14 +491,15 @@ test("the drag is clamped to the panel's minimum and the room left", () => {
   const p = panel();
   p.update(member, null);
   const handle = handleOf(p);
-  // The window is 1440 wide with a 260 sidebar, so 820 is the most there is.
+  // The window is 1440 wide and the sidebar has its default 248, so 832 is
+  // the most there is: the limit comes from the picks, not the drawn pixels.
   pointer(handle, "pointerdown", 560);
   pointer(handle, "pointermove", 1150);
   expect(cssWidth()).toBe(340);
   pointer(handle, "pointermove", 0);
-  expect(cssWidth()).toBe(820);
+  expect(cssWidth()).toBe(832);
   pointer(handle, "pointerup", 0);
-  expect(localStorage.getItem("herdsman.panel-width")).toBe("820");
+  expect(localStorage.getItem("herdsman.panel-width")).toBe("832");
 });
 
 test("the arrow keys step the panel width by 32 px and keep focus", () => {
