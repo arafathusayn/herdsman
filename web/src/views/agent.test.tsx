@@ -26,6 +26,15 @@ Object.assign(g["window"] as object, {
 });
 g["history"] ??= { pushState: () => {}, replaceState: () => {} };
 g["requestAnimationFrame"] ??= () => 0;
+// The drag queues one frame; a test runs it when it says so, as a browser would.
+const frames: (() => void)[] = [];
+g["requestAnimationFrame"] = (fn: () => void) => {
+  frames.push(fn);
+  return frames.length;
+};
+g["cancelAnimationFrame"] = (id: number) => {
+  frames.length = 0;
+};
 g["ResizeObserver"] ??= class {
   observe(): void {}
   disconnect(): void {}
@@ -141,6 +150,7 @@ afterEach(() => {
   delete proto["releasePointerCapture"];
   delete proto["removeChild"];
   delete (g["document"] as Record<string, unknown>)["documentElement"];
+  frames.length = 0;
 });
 
 const panel = (pane = "p7") => {
@@ -446,11 +456,17 @@ const pointer = (handle: FakeElement, type: string, x: number): FakeEvent => {
   const ev = new FakeEvent(type);
   Object.assign(ev, { button: 0, pointerId: 1, clientX: x, clientY: 0 });
   handle.dispatchEvent(ev);
+  if (type === "pointermove") frame();
   // The browser releases the capture on the pointer's last event, not the app.
   if (type === "pointerup" || type === "pointercancel") captured = null;
   return ev;
 };
 const cssWidth = (): number => Number.parseFloat(vars.get("--panel-w") ?? "0");
+/** Runs what the drag queued for the next frame. */
+const frame = (): void => {
+  const queued = frames.splice(0);
+  for (const fn of queued) fn();
+};
 
 test("the resize handle survives an update and keeps its focus and pointer capture", () => {
   const p = panel();

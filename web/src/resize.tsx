@@ -94,7 +94,12 @@ export function fitWidths(w: number, nav: number, panel: number, shown: boolean)
 }
 
 function setWidth(e: Edge, w: number): void {
-  document.documentElement.style.setProperty(e.prop, `${Math.round(w)}px`);
+  const style = document.documentElement.style;
+  const next = `${Math.round(w)}px`;
+  // A drag repeats a width it already has most frames: the write would only
+  // cost a style pass.
+  if (style.getPropertyValue(e.prop) === next) return;
+  style.setProperty(e.prop, next);
 }
 
 function saveWidth(e: Edge, w: number | null): void {
@@ -193,6 +198,9 @@ function resizer(col: HTMLElement, e: Edge): HTMLElement {
   const [width, setWidthValue] = signal<number | null>(null);
   let handle!: HTMLDivElement;
   let stopDrag = (): void => {};
+  // A frame a drag has queued, so anything that ends the drag early (a reset,
+  // a double click, a lost capture) can take it back.
+  let dropFrame = (): void => {};
   onCleanup(() => stopDrag());
   const apply = (w: number): number => {
     const c = dragWidth(e, w);
@@ -224,22 +232,45 @@ function resizer(col: HTMLElement, e: Edge): HTMLElement {
         // Where the pointer is now, and the frame that will lay the columns
         // out at it: a mouse can report many moves in one frame, and each
         // would cost a layout of its own.
+        let at = ev.clientX;
+        let frame = 0;
+        let moved = false;
+        const settle = (): void => {
+          frame = 0;
+          if (!moved) return;
+          moved = false;
+          w = apply(e.side === "left" ? r.right - at : at - r.left);
+        };
+        const flush = (): void => {
+          if (frame) {
+            cancelAnimationFrame(frame);
+            frame = 0;
+          }
+          settle();
+        };
         document.body.classList.add("resizing");
         const move = (m: PointerEvent): void => {
-          w = apply(e.side === "left" ? r.right - m.clientX : m.clientX - r.left);
+          at = m.clientX;
+          moved = true;
+          if (!frame) frame = requestAnimationFrame(settle);
         };
         const up = (): void => {
           handle.removeEventListener("pointermove", move);
           handle.removeEventListener("pointerup", up);
           handle.removeEventListener("pointercancel", up);
+          handle.removeEventListener("lostpointercapture", up);
+          flush();
           document.body.classList.remove("resizing");
           saveWidth(e, w);
           stopDrag = () => {};
+          dropFrame = () => {};
         };
         stopDrag = up;
+        dropFrame = flush;
         handle.addEventListener("pointermove", move);
         handle.addEventListener("pointerup", up);
         handle.addEventListener("pointercancel", up);
+        handle.addEventListener("lostpointercapture", up);
       }}
       onKeyDown={(k) => {
         const d = k.key === grow ? step : k.key === shrink ? -step : 0;
@@ -248,6 +279,7 @@ function resizer(col: HTMLElement, e: Edge): HTMLElement {
         saveWidth(e, apply(col.getBoundingClientRect().width + d));
       }}
       onDblClick={() => {
+        dropFrame();
         document.documentElement.style.removeProperty(e.prop);
         picks.set(e, null);
         setWidthValue(null);

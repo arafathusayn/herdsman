@@ -1,9 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 
 import { clampWidth, fitWidths, loadWidths, navResizer, panelResizer, reapplyWidths, resetWidths } from "./resize.tsx";
-import { type FakeElement, installFakeDocument } from "./test-dom-core.ts";
+import { FakeElement, FakeEvent, installFakeDocument } from "./test-dom-core.ts";
 
 // The columns' real layout is the stylesheet's: these tests need only the
 // window's width, the two rects it gives them, and storage. Whatever the test
@@ -19,11 +17,18 @@ interface ResizeDom {
   fire(): void;
   classes: Set<string>;
   main(): number;
+  /** The fake document the handles read, so a handle test can put it back. */
+  doc: Record<string, unknown>;
+  /** Runs what one frame's requestAnimationFrame callbacks queued, in order. */
+  frame(): void;
+  /** How many times a CSS property was written on the root. */
+  writes(prop: string): number;
 }
 let previous: Record<string, unknown> = {};
 
 function installResizeDom(width: number): ResizeDom {
   const vars = new Map<string, string>();
+  const writes = new Map<string, number>();
   const classes = new Set<string>();
   const storage = new Map<string, string>();
   const listeners: Listener[] = [];
@@ -42,7 +47,10 @@ function installResizeDom(width: number): ResizeDom {
   const doc: Record<string, unknown> = {
     documentElement: {
       style: {
-        setProperty: (k: string, v: string) => void vars.set(k, v),
+        setProperty: (k: string, v: string) => {
+          vars.set(k, v);
+          writes.set(k, (writes.get(k) ?? 0) + 1);
+        },
         getPropertyValue: (k: string) => vars.get(k) ?? "",
         removeProperty: (k: string) => void vars.delete(k),
       },
@@ -54,6 +62,8 @@ function installResizeDom(width: number): ResizeDom {
         remove: (c: string) => void classes.delete(c),
       },
     },
+    createElement: (tag: string) => new FakeElement(tag.toUpperCase()),
+    createDocumentFragment: () => ({ nodeType: 11 }),
     querySelector: (sel: string) =>
       sel === ".sidebar"
         ? { getBoundingClientRect: () => rect(navW()) }
@@ -62,7 +72,13 @@ function installResizeDom(width: number): ResizeDom {
           : null,
   };
   const win = (g["window"] ??= {}) as Record<string, unknown>;
-  previous = { document: g["document"], localStorage: g["localStorage"] };
+  previous = {
+    document: g["document"],
+    localStorage: g["localStorage"],
+    requestAnimationFrame: g["requestAnimationFrame"],
+    cancelAnimationFrame: g["cancelAnimationFrame"],
+    window: g["window"],
+  };
   g["document"] = doc;
   g["localStorage"] = {
     getItem: (k: string) => storage.get(k) ?? null,
@@ -70,6 +86,15 @@ function installResizeDom(width: number): ResizeDom {
     removeItem: (k: string) => void storage.delete(k),
   };
   Object.defineProperty(win, "innerWidth", { get: () => innerWidth, configurable: true });
+  // A frame in a test is a queue the test flushes: real frames never run here.
+  const frames: (() => void)[] = [];
+  g["requestAnimationFrame"] = (fn: () => void) => {
+    frames.push(fn);
+    return frames.length;
+  };
+  g["cancelAnimationFrame"] = () => {
+    frames.length = 0;
+  };
   win["addEventListener"] = (type: string, fn: Listener) => {
     if (type === "resize" && !listeners.includes(fn)) listeners.push(fn);
   };
@@ -92,7 +117,13 @@ function installResizeDom(width: number): ResizeDom {
     fire: () => {
       for (const fn of listeners) fn();
     },
+    doc,
     main: () => innerWidth - navW() - panelW() - (panel ? 12 : 0),
+    frame: () => {
+      const queued = frames.splice(0);
+      for (const fn of queued) fn();
+    },
+    writes: (prop: string) => writes.get(prop) ?? 0,
   };
 }
 
@@ -102,7 +133,9 @@ afterEach(() => {
   for (const key of ["document", "localStorage"]) {
     if (previous[key] !== undefined) g[key] = previous[key];
   }
-
+  for (const key of ["requestAnimationFrame", "cancelAnimationFrame", "window"]) {
+    if (previous[key] !== undefined) g[key] = previous[key];
+  }
   previous = {};
   resetWidths();
 });
@@ -250,12 +283,110 @@ test("the overlay layout below 860px is left to the stylesheet", () => {
   expect(d.main()).toBe(348);
 });
 
-test("a drag holds the panel's screen instead of re-wrapping it every frame", () => {
-  // The log's 400 lines re-wrap on each width change: ~10ms of the 16.7ms
-  // frame at a mouse's report rate. Under .resizing the screen waits, and the
-  // browser lays it out once when the class goes.
-  const css = readFileSync(join(import.meta.dir, "../styles/app.css"), "utf8");
-  const at = css.indexOf(".resizing .tail {");
-  expect(at).toBeGreaterThan(-1);
-  expect(css.slice(at, css.indexOf("}", at))).toContain("content-visibility: hidden");
+/** A handle on a column whose width is the panel's variable, with pointer events. */
+function installHandle(d: ResizeDom): {
+  handle: FakeElement;
+  move(x: number): void;
+  up(x: number): void;
+  down(x: number): void;
+} {
+  // Another test file may have left its own document behind: the handle
+  // reads the one this test built.
+  g["document"] = d.doc;
+  const col = new FakeElement("ASIDE");
+  // The panel's right edge sits at the window's, as in the app: its width is
+  // what the drag measures the pointer against.
+  col.getBoundingClientRect = () => {
+    const w = px(d, "--panel-w") || 640;
+    return { width: w, left: 1200 - w, right: 1200, top: 0, bottom: 0, height: 0 };
+  };
+  col.setPointerCapture = () => {};
+  const handle = panelResizer(col as unknown as HTMLElement) as unknown as FakeElement;
+  (handle as unknown as Record<string, unknown>)["setPointerCapture"] = () => {};
+  const send = (type: string, x: number): void => {
+    const ev = new FakeEvent(type);
+    Object.assign(ev, { button: 0, pointerId: 1, clientX: x, preventDefault: () => {} });
+    handle.dispatchEvent(ev);
+  };
+  return {
+    handle,
+    move: (x) => send("pointermove", x),
+    up: (x) => send("pointerup", x),
+    down: (x) => send("pointerdown", x),
+  };
+}
+
+test("a drag lays the columns out once a frame, at the last pointer position", () => {
+  const d = installResizeDom(1440);
+  d.openPanel();
+  loadWidths();
+  const h = installHandle(d);
+  h.down(560);
+  expect(d.classes.has("resizing")).toBe(true);
+  const before = d.writes("--panel-w");
+  // Three moves in one frame: the first and second only record where the
+  // pointer is; the frame lays out at the third.
+  h.move(520);
+  h.move(480);
+  h.move(440);
+  expect(d.writes("--panel-w")).toBe(before);
+  d.frame();
+  expect(px(d, "--panel-w")).toBe(760);
+  expect(d.writes("--panel-w")).toBe(before + 1);
+  h.up(440);
+  expect(d.classes.has("resizing")).toBe(false);
+  expect(d.storage.get("herdsman.panel-width")).toBe("760");
+});
+
+test("the pointerup lands the last move even before the frame runs", () => {
+  const d = installResizeDom(1440);
+  d.openPanel();
+  loadWidths();
+  const h = installHandle(d);
+  h.down(560);
+  h.move(420);
+  h.up(420);
+  expect(px(d, "--panel-w")).toBe(780);
+  expect(d.storage.get("herdsman.panel-width")).toBe("780");
+  // Nothing is left queued: a later frame must not lay the old width out again.
+  d.frame();
+  expect(px(d, "--panel-w")).toBe(780);
+});
+
+test("a lost capture ends the drag and lands the width, without the class stuck", () => {
+  const d = installResizeDom(1440);
+  d.openPanel();
+  loadWidths();
+  const h = installHandle(d);
+  h.down(560);
+  h.move(480);
+  h.handle.fire("lostpointercapture");
+  expect(d.classes.has("resizing")).toBe(false);
+  expect(px(d, "--panel-w")).toBe(720);
+  expect(d.storage.get("herdsman.panel-width")).toBe("720");
+});
+
+test("a double click takes back the frame the drag queued", () => {
+  const d = installResizeDom(1440);
+  d.openPanel();
+  loadWidths();
+  const h = installHandle(d);
+  h.down(560);
+  h.move(440);
+  h.handle.fire("dblclick");
+  d.frame();
+  // The reset stands: the queued move never laid its width out.
+  expect(d.vars.get("--panel-w")).toBeUndefined();
+  expect(d.storage.has("herdsman.panel-width")).toBe(false);
+});
+
+test("the arrow keys step at once, with no frame in between", () => {
+  const d = installResizeDom(1440);
+  d.openPanel();
+  loadWidths();
+  const h = installHandle(d);
+  const ev = new FakeEvent("keydown");
+  Object.assign(ev, { key: "ArrowLeft", preventDefault: () => {} });
+  h.handle.dispatchEvent(ev);
+  expect(px(d, "--panel-w")).toBe(672);
 });
