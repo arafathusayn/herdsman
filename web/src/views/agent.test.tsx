@@ -110,12 +110,14 @@ beforeEach(() => {
   proto["releasePointerCapture"] = function () {
     captured = null;
   };
-  // A focused node that leaves the document loses focus, as in a browser.
+  // A focused node that leaves the document loses focus, and one holding the
+  // pointer capture loses it too, both as in a browser.
   const removeChild = (BaseElement.prototype as unknown as Record<string, unknown>)["removeChild"];
   proto["removeChild"] = function (this: BaseElement, n: FakeNode) {
     const out = (removeChild as (this: BaseElement, n: FakeNode) => FakeNode).call(this, n);
     removedNodes.push(n);
     if (n === focused || contains(n, focused)) focused = null;
+    if (n === captured || contains(n, captured)) captured = null;
     return out;
   };
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
@@ -458,7 +460,7 @@ test("the resize handle survives an update and keeps its focus and pointer captu
   expect(captured).toBe(handle);
   // The next snapshot write (a poll, a read, a key) must leave the handle in place.
   p.update({ ...member, status: "idle" }, null);
-  expect(removedNodes).not.toContain(handle);
+  expect(removedNodes.includes(handle)).toBe(false);
   expect(handleOf(p)).toBe(handle);
   expect(handle.parentNode).toBe(fake(p.el));
   expect(focused).toBe(handle);
@@ -474,7 +476,7 @@ test("dragging the handle resizes the panel across live updates", () => {
   expect(cssWidth()).toBe(700);
   // A poll lands mid-drag: the handle keeps its capture and the drag goes on.
   p.update({ ...member, title: "Lead two" }, null);
-  expect(removedNodes).not.toContain(handle);
+  expect(removedNodes.includes(handle)).toBe(false);
   expect(captured).toBe(handle);
   pointer(handle, "pointermove", 400);
   expect(cssWidth()).toBe(800);
