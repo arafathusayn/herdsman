@@ -2579,6 +2579,10 @@ mark {
   white-space: pre;
   overflow-wrap: normal;
   cursor: text;
+  /* The pane's screen is wider than the panel at most sizes and a bar there
+     eats its columns, so it is out of the layout; the wheel toward the pane,
+     the keys and a drag still reach the part off to the right. */
+  scrollbar-width: none;
 }
 
 .terminal-view.typing .tail {
