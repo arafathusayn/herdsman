@@ -158,19 +158,21 @@ let watching = false;
 
 /**
  * What a drag tells whoever holds state fitted to a column's width (the
- * terminal view's font and screen): `onDragHold` before `.resizing` goes on,
- * so the state it saves is the one the reader had; `onDragSettled` once the
- * widths are final and `.resizing` is gone, so a fit taken during the drag
- * (held, or measured against a width that has since moved) is redone against
- * the width the drag settled on. The last listener registered is the one the
- * drag reaches; one panel shows at a time.
+ * terminal view's font and screen): `onDragHold` once `.resizing` is on, asked
+ * whether it took the Log screen's hold (the caller then puts `tail-held` on
+ * the body, which is what blanks the screen), so the state it saves is the one
+ * the reader had; `onDragSettled` once the widths are final and both classes
+ * are gone, so a fit taken during the drag (held, or measured against a width
+ * that has since moved) is redone against the width the drag settled on. The
+ * last listener registered is the one the drag reaches; one panel shows at a
+ * time.
  */
-let dragHold = (): void => {};
+let dragHold = (_panel: boolean): boolean => false;
 let dragSettled = (): void => {};
-export function onDragHold(fn: () => void): () => void {
+export function onDragHold(fn: (panel: boolean) => boolean): () => void {
   dragHold = fn;
   return () => {
-    if (dragHold === fn) dragHold = () => {};
+    if (dragHold === fn) dragHold = (_panel: boolean): boolean => false;
   };
 }
 export function onDragSettled(fn: () => void): () => void {
@@ -309,6 +311,9 @@ function resizer(col: HTMLElement, e: Edge): HTMLElement {
             // No capture to release.
           }
           document.body.classList.remove("resizing");
+          // The body's hold is the panel's to take; the drag ends it here so
+          // a reset, a cancel and an up all leave the screen unheld.
+          document.body.classList.remove("tail-held");
           stopDrag = () => {};
           dragging = () => {};
           dropFrame = () => {};
@@ -317,8 +322,11 @@ function resizer(col: HTMLElement, e: Edge): HTMLElement {
           cancelFrame();
           moved = false;
           end();
+          // A reset still ends the drag: the hold the pointerdown took (the
+          // reader's place on the Log screen) is put back, as on an up.
+          dragSettled();
         };
-        dragHold();
+        dragHold(e === panelEdge);
         document.body.classList.add("resizing");
         const move = (m: PointerEvent): void => {
           at = m.clientX;

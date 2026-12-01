@@ -8,7 +8,7 @@ import { mountRoot } from "../components/mount-root.ts";
 import { Pill } from "../components/status.tsx";
 import { icons } from "../icons.ts";
 import { type Member, roleName } from "../model.ts";
-import { resetWidths } from "../resize.tsx";
+import { navResizer, resetWidths } from "../resize.tsx";
 import { FakeElement as BaseElement, type FakeNode } from "../test-dom-core.ts";
 import { mount } from "../test-mount.ts";
 import { dispatch, FakeElement, FakeEvent, installDom } from "../testdom.ts";
@@ -518,7 +518,7 @@ test("the drag is clamped to the panel's minimum and the room left", () => {
   expect(localStorage.getItem("herdsman.panel-width")).toBe("832");
 });
 
-test("a drag brings the reader back to where the screen was scrolled", () => {
+test("a panel drag on the log holds the screen, and the reader comes back to it", () => {
   const p = panel();
   p.update(member, null);
   const tail = byClass(p.el, "tail") as unknown as Record<string, number>;
@@ -526,11 +526,14 @@ test("a drag brings the reader back to where the screen was scrolled", () => {
   Object.assign(tail, { scrollTop: 900, scrollHeight: 2900, clientHeight: 400 });
   const handle = handleOf(p);
   pointer(handle, "pointerdown", 560);
-  // The hold blanks the screen, which in a browser zeroes the offset.
+  // The hold blanks the Log screen; its class is on the body, not every drag.
+  expect(document.body.classList.contains("tail-held")).toBe(true);
+  // A blanked screen in a browser collapses its offset; the restore puts it back.
   tail.scrollTop = 0;
   pointer(handle, "pointermove", 520);
   pointer(handle, "pointerup", 520);
   expect(tail.scrollTop).toBe(900);
+  expect(document.body.classList.contains("tail-held")).toBe(false);
 });
 
 test("a drag on a screen at its bottom follows the output there", () => {
@@ -545,6 +548,44 @@ test("a drag on a screen at its bottom follows the output there", () => {
   pointer(handle, "pointermove", 520);
   pointer(handle, "pointerup", 520);
   expect(tail.scrollTop).toBe(1200);
+});
+
+test("a reset mid-drag still puts the reader back where the screen was", () => {
+  const p = panel();
+  p.update(member, null);
+  const tail = byClass(p.el, "tail") as unknown as Record<string, number>;
+  Object.assign(tail, { scrollTop: 900, scrollHeight: 2900, clientHeight: 400 });
+  const handle = handleOf(p);
+  pointer(handle, "pointerdown", 560);
+  tail.scrollTop = 0;
+  resetWidths();
+  expect(tail.scrollTop).toBe(900);
+  expect(document.body.classList.contains("tail-held")).toBe(false);
+});
+
+test("a sidebar drag holds nothing: the panel's width is not changing", () => {
+  const p = panel();
+  p.update(member, null);
+  const tail = byClass(p.el, "tail") as unknown as Record<string, number>;
+  Object.assign(tail, { scrollTop: 900, scrollHeight: 2900, clientHeight: 400 });
+  // The sidebar's handle is the one main.tsx puts beside it, not the panel's.
+  const handle = navResizer(new BaseElement("NAV") as unknown as HTMLElement) as unknown as FakeElement;
+  const ev = new FakeEvent("pointerdown");
+  Object.assign(ev, { button: 0, pointerId: 1, clientX: 248 });
+  handle.dispatchEvent(ev);
+  expect(document.body.classList.contains("tail-held")).toBe(false);
+});
+
+test("the terminal view's screen is never held: it does not re-wrap", () => {
+  const p = panel();
+  p.update(member, null);
+  dispatch(elements(byClass(p.el, "view-switch"))[1]!, "click");
+  const tail = byClass(p.el, "tail") as unknown as Record<string, number>;
+  Object.assign(tail, { offsetWidth: 612 });
+  const handle = handleOf(p);
+  pointer(handle, "pointerdown", 560);
+  expect(document.body.classList.contains("tail-held")).toBe(false);
+  pointer(handle, "pointerup", 560);
 });
 
 test("the arrow keys step the panel width by 32 px and keep focus", () => {

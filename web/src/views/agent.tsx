@@ -167,7 +167,7 @@ class AgentController implements AgentHandle {
     this.fit = new ResizeObserver(() => this.fitFont());
     this.fit.observe(this.tail);
     this.fit.observe(this.want);
-    onDragHold(() => showing?.holdTail());
+    onDragHold((panel) => showing?.holdTail(panel) ?? false);
     // A drag ends the font's hold and lands the reader's offset, wherever the
     // panel that drag started from is now.
     onDragSettled(() => showing?.settleDrag());
@@ -255,11 +255,16 @@ class AgentController implements AgentHandle {
   /**
    * Before a drag's hold blanks the screen: remember where it was scrolled,
    * so the drag's end can put the reader back. A screen at its bottom follows
-   * the output instead (`stuck` already says so).
+   * the output instead (`stuck` already says so). Only the Log view wraps on
+   * every width, and only a panel drag changes its width: the Terminal view
+   * is `white-space: pre` and a sidebar drag leaves the panel alone, so
+   * neither is held. Returns whether it took the hold, for the body's class.
    */
-  holdTail(): void {
-    if (!this.tail || this.dragging()) return;
+  holdTail(panel: boolean): boolean {
+    if (!this.tail || this.dragging() || !panel || this.view !== "log") return false;
     this.tailHeld = { top: this.tail.scrollTop, bottom: this.atBottom() };
+    document.body.classList.add("tail-held");
+    return true;
   }
 
   /** A column drag ended: the fit is exact again, and the reader's offset back. */

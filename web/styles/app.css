@@ -2338,9 +2338,12 @@ mark {
   outline: none;
 }
 
-/* While a column is dragged its screen waits: the log's 400 lines re-wrap on
-   every width change, which is most of the frame at a mouse's report rate. */
-.resizing .tail {
+/* While a Log screen's panel is dragged its screen waits: the log's 400 lines
+   re-wrap on every width change, which is most of the frame at a mouse's
+   report rate. Only a Log panel drag takes the hold — the Terminal view does
+   not re-wrap and a sidebar drag does not change the panel's width — and the
+   drag's end restores the reader's place. */
+.tail-held .tail {
   content-visibility: hidden;
 }
 
