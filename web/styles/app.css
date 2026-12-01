@@ -853,6 +853,9 @@ kbd {
 
 .tabs {
   display: flex;
+  /* 40px holds the row when the labels go at 620px: a labelled row is 39.5px,
+     an icon-only one 36px, so the flip moves nothing below it. */
+  min-height: 40px;
   gap: 2px;
   border-bottom: 1px solid var(--border);
   margin-bottom: 20px;

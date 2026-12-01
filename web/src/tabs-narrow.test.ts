@@ -22,3 +22,9 @@ test("the tab row answers the main column's width", () => {
   // Tighter padding so a labelled row fits where it used to overflow.
   expect(rule(".tab")).toContain("padding: 9px 8px");
 });
+
+test("the tab row keeps its height when its labels go", () => {
+  // 39.5px with labels, 36px icon-only: a min-height holds both at 40, so the
+  // 620px flip moves nothing below the row.
+  expect(rule(".tabs")).toContain("min-height: 40px");
+});
