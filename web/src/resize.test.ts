@@ -391,6 +391,38 @@ test("a double click takes back the frame the drag queued", () => {
   expect(d.storage.has("herdsman.panel-width")).toBe(false);
 });
 
+test("a double click takes the queued frame back without laying it out first", () => {
+  const d = installResizeDom(1440);
+  d.openPanel();
+  loadWidths();
+  const h = installHandle(d);
+  h.down(560);
+  h.move(440);
+  const before = d.writes("--panel-w");
+  h.handle.fire("dblclick");
+  // The drag's width was never written: the queued frame only cancels.
+  expect(d.writes("--panel-w")).toBe(before);
+  expect(d.vars.get("--panel-w")).toBeUndefined();
+});
+
+test("a reset ends the drag and takes its frame back before forgetting the picks", () => {
+  const d = installResizeDom(1440);
+  d.openPanel();
+  loadWidths();
+  const h = installHandle(d);
+  h.down(560);
+  h.move(440);
+  d.frame();
+  h.move(400);
+  const before = d.writes("--panel-w");
+  resetWidths();
+  d.frame();
+  // Nothing the drag queued lands after the reset: no width, no pick.
+  expect(d.writes("--panel-w")).toBe(before);
+  expect(d.classes.has("resizing")).toBe(false);
+  expect(d.storage.has("herdsman.panel-width")).toBe(false);
+});
+
 test("the arrow keys step at once, with no frame in between", () => {
   const d = installResizeDom(1440);
   d.openPanel();

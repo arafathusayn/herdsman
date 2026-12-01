@@ -153,12 +153,22 @@ const onResize = (): void => {
 };
 let watching = false;
 
-/** Forgets the listeners and the picks: the next page hands out fresh ones. */
+/**
+ * A drag is under way in this page, and how to end it without writing any
+ * width it queued: a reset forgets every width, so a drag still holding one
+ * must not lay it out or pick it after the reset ran.
+ */
+let dragging = (): void => {};
+
+/** Forgets the listeners, the active drag and the picks: the next page hands out fresh ones. */
 export function resetWidths(): void {
   if (watching) {
     window.removeEventListener?.("resize", onResize);
     watching = false;
   }
+  dragging();
+  // A page without a document (a test of the pure arithmetic) holds no drag.
+  (document as Document | undefined)?.body?.classList?.remove("resizing");
   picks.set(panelEdge, null);
   picks.set(navEdge, null);
 }
@@ -243,11 +253,20 @@ function resizer(col: HTMLElement, e: Edge): HTMLElement {
           w = apply(e.side === "left" ? r.right - at : at - r.left);
         };
         const flush = (): void => {
+          cancelFrame();
+          settle();
+        };
+        // A double click takes back the queued move without laying it out: the
+        // reset it starts is the width the user asked for, not the drag's.
+        const cancelFrame = (): void => {
           if (frame) {
             cancelAnimationFrame(frame);
             frame = 0;
           }
-          settle();
+        };
+        const cancel = (): void => {
+          cancelFrame();
+          moved = false;
         };
         document.body.classList.add("resizing");
         const move = (m: PointerEvent): void => {
@@ -264,10 +283,12 @@ function resizer(col: HTMLElement, e: Edge): HTMLElement {
           document.body.classList.remove("resizing");
           saveWidth(e, w);
           stopDrag = () => {};
+          dragging = () => {};
           dropFrame = () => {};
         };
         stopDrag = up;
-        dropFrame = flush;
+        dragging = cancel;
+        dropFrame = cancelFrame;
         handle.addEventListener("pointermove", move);
         handle.addEventListener("pointerup", up);
         handle.addEventListener("pointercancel", up);
