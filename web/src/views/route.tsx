@@ -133,7 +133,7 @@ export function TabRow(props: {
             onClick={() => props.pick(tab.id)}
           >
             <Icon paths={tab.glyph} />
-            {tab.label}
+            <span class="tab-label">{tab.label}</span>
             <Show when={tab.id === "messages" && props.unread > 0}>
               <span class="tab-count" aria-label={`${props.unread} unread`}>
                 {String(props.unread)}

@@ -332,6 +332,9 @@ select:focus-visible {
   overflow-y: auto;
   padding: var(--main-pad-top) 28px 48px;
   min-width: 0;
+  /* Its own width decides what its rows can show: an open panel leaves it
+     less room than the window has. */
+  container-type: inline-size;
 }
 
 /* Beside the agent panel the right padding is dead space: the panel's border
@@ -861,7 +864,7 @@ kbd {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 9px 12px;
+  padding: 9px 8px;
   margin-bottom: -1px;
   border: 0;
   border-bottom: 2px solid transparent;
@@ -880,6 +883,25 @@ kbd {
 .tab.active {
   color: var(--text);
   border-bottom-color: var(--accent);
+}
+
+/* An open panel leaves the main column about 350px at 1000px wide, not the
+   ~610px eight labelled tabs need at this padding. The labels go rather than
+   the row scrolling, and each tab keeps its name as its title. */
+@container (max-width: 620px) {
+  .tabs {
+    gap: 0;
+  }
+
+  .tab {
+    flex: 1;
+    justify-content: center;
+    padding: 9px 4px;
+  }
+
+  .tab .tab-label {
+    display: none;
+  }
 }
 
 /* Board */
