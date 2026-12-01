@@ -2335,6 +2335,12 @@ mark {
   outline: none;
 }
 
+/* While a column is dragged its screen waits: the log's 400 lines re-wrap on
+   every width change, which is most of the frame at a mouse's report rate. */
+.resizing .tail {
+  content-visibility: hidden;
+}
+
 /* While dragging, the pointer keeps its shape and text is not selected. */
 .resizing {
   cursor: col-resize;

@@ -1,4 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 import { clampWidth, fitWidths, loadWidths, navResizer, panelResizer, reapplyWidths, resetWidths } from "./resize.tsx";
 import { type FakeElement, installFakeDocument } from "./test-dom-core.ts";
@@ -246,4 +248,14 @@ test("the overlay layout below 860px is left to the stylesheet", () => {
   expect(px(d, "--panel-w")).toBe(340);
   expect(px(d, "--nav-size")).toBe(300);
   expect(d.main()).toBe(348);
+});
+
+test("a drag holds the panel's screen instead of re-wrapping it every frame", () => {
+  // The log's 400 lines re-wrap on each width change: ~10ms of the 16.7ms
+  // frame at a mouse's report rate. Under .resizing the screen waits, and the
+  // browser lays it out once when the class goes.
+  const css = readFileSync(join(import.meta.dir, "../styles/app.css"), "utf8");
+  const at = css.indexOf(".resizing .tail {");
+  expect(at).toBeGreaterThan(-1);
+  expect(css.slice(at, css.indexOf("}", at))).toContain("content-visibility: hidden");
 });
