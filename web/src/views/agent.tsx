@@ -260,9 +260,6 @@ class AgentController implements AgentHandle {
   holdTail(): void {
     if (!this.tail || this.dragging()) return;
     this.tailHeld = { top: this.tail.scrollTop, bottom: this.atBottom() };
-    // The hold blanks the screen; a probe can watch whether the restore ran.
-    const root = document.documentElement as HTMLElement | null;
-    if (root?.dataset) root.dataset.tailRestore = `${this.tailHeld.top}>held`;
   }
 
   /** A column drag ended: the fit is exact again, and the reader's offset back. */
@@ -279,8 +276,6 @@ class AgentController implements AgentHandle {
     if (held.bottom) this.tail.scrollTop = this.tail.scrollHeight;
     else this.tail.scrollTop = Math.min(held.top, Math.max(0, this.tail.scrollHeight - this.tail.clientHeight));
     this.stuck = held.bottom;
-    const root = document.documentElement as HTMLElement | null;
-    if (root?.dataset) root.dataset.tailRestore = `${held.top}>${Math.round(this.tail.scrollTop)}`;
   }
 
   private applyView(): void {
