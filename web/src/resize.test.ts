@@ -179,6 +179,13 @@ test("a stored width below the floor counts as the floor, not as raw pixels", ()
   expect(fitWidths(1903, 600, 820, true)).toEqual({ nav: 480, panel: 820 });
 });
 
+test("a collapsed sidebar has no width at all, not its floor", () => {
+  // The helper returns zero for a sidebar that is not shown; a floor here
+  // would hand the next caller a sidebar it cannot see.
+  expect(fitWidths(900, 0, 820, true)).toEqual({ nav: 0, panel: 540 });
+  expect(fitWidths(900, 0, 340, true)).toEqual({ nav: 0, panel: 340 });
+});
+
 test("a resize handle has the markup the h() version had", () => {
   installFakeDocument();
   const col = document.createElement("aside");

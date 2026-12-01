@@ -80,7 +80,10 @@ export function room(w: number, nav: number, panel: number, shown: boolean): { n
   // held to the sidebar's floor.
   const navIn = nav > 0 ? clampWidth(nav, navMax, navEdge.min) : 0;
   const panelFit = panel > 0 ? clampWidth(panel, w - navIn - mainRoom, panelEdge.min) : 0;
-  const navFit = clampWidth(navIn, Math.min(navMax, w - (shown ? panelEdge.min : 0) - mainRoom), navEdge.min);
+  // A collapsed sidebar is zero on purpose (navIn above): the helper's next
+  // caller must not be handed a floor it cannot see.
+  const navFit =
+    navIn === 0 ? 0 : clampWidth(navIn, Math.min(navMax, w - (shown ? panelEdge.min : 0) - mainRoom), navEdge.min);
   return { nav: navFit, panel: panelFit };
 }
 
