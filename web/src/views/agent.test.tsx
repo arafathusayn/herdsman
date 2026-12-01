@@ -40,7 +40,17 @@ const realFetch = globalThis.fetch;
 let actions: unknown[] = [];
 let panels: { destroy(): void }[] = [];
 let focused: FakeElement | null = null;
+let captured: FakeElement | null = null;
 let previousStorage: unknown;
+// The root's CSS variables, which the resize handles write, and every node
+// taken out of the document (a focused one is blurred, as in a browser).
+let vars: Map<string, string>;
+let removedNodes: FakeNode[];
+const rect = (width: number, right: number) => ({ left: right - width, right, top: 0, bottom: 0, width, height: 0 });
+const contains = (root: FakeNode, n: FakeNode | null): boolean => {
+  for (let p = n; p; p = p.parentNode) if (p === root) return true;
+  return false;
+};
 beforeEach(() => {
   installDom();
   previousStorage = g["localStorage"];
@@ -52,8 +62,33 @@ beforeEach(() => {
   };
   actions = [];
   focused = null;
+  captured = null;
+  vars = new Map();
+  removedNodes = [];
   const doc = g["document"] as Record<string, unknown>;
   Object.defineProperty(doc, "activeElement", { get: () => focused, configurable: true });
+  // What the resize handle reads: the root's variables, the window's width,
+  // the sidebar's rect. The test file adds them; the app's test DOM has none.
+  doc["documentElement"] = {
+    style: {
+      setProperty: (k: string, v: string) => void vars.set(k, v),
+      getPropertyValue: (k: string) => vars.get(k) ?? "",
+      removeProperty: (k: string) => void vars.delete(k),
+    },
+  };
+  // The handle's clamp reads the sidebar's width and the body's collapsed flag.
+  const sidebar = fake(document.createElement("aside"));
+  sidebar.setAttribute("class", "sidebar");
+  const classes = new Set<string>();
+  doc["body"] = {
+    classList: {
+      contains: (c: string) => classes.has(c),
+      add: (c: string) => void classes.add(c),
+      remove: (c: string) => void classes.delete(c),
+    },
+  };
+  doc["querySelector"] = (sel: string) => (sel === ".sidebar" ? sidebar : null);
+  g["window"] = Object.assign(g["window"] as object, { innerWidth: 1440 });
   proto["focus"] = function (this: FakeElement) {
     focused = this;
   };
@@ -62,6 +97,26 @@ beforeEach(() => {
   };
   proto["append"] = function (this: BaseElement, ...ns: FakeNode[]) {
     for (const n of ns) this.appendChild(n);
+  };
+  // The panel's rect follows --panel-w, as the stylesheet's width does; its
+  // right edge stays at 1200 whatever it is dragged to.
+  proto["getBoundingClientRect"] = function (this: FakeElement) {
+    if (this.className === "sidebar") return rect(260, 0);
+    return rect(Number.parseFloat(vars.get("--panel-w") ?? "") || 640, 1200);
+  };
+  proto["setPointerCapture"] = function (this: FakeElement) {
+    captured = this;
+  };
+  proto["releasePointerCapture"] = function () {
+    captured = null;
+  };
+  // A focused node that leaves the document loses focus, as in a browser.
+  const removeChild = (BaseElement.prototype as unknown as Record<string, unknown>)["removeChild"];
+  proto["removeChild"] = function (this: BaseElement, n: FakeNode) {
+    const out = (removeChild as (this: BaseElement, n: FakeNode) => FakeNode).call(this, n);
+    removedNodes.push(n);
+    if (n === focused || contains(n, focused)) focused = null;
+    return out;
   };
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
     if (!String(url).includes("/api/actions")) return new Promise(() => {});
@@ -77,6 +132,11 @@ afterEach(() => {
   delete proto["focus"];
   delete proto["blur"];
   delete proto["append"];
+  delete proto["getBoundingClientRect"];
+  delete proto["setPointerCapture"];
+  delete proto["releasePointerCapture"];
+  delete proto["removeChild"];
+  delete (g["document"] as Record<string, unknown>)["documentElement"];
 });
 
 const panel = (pane = "p7") => {
@@ -375,6 +435,95 @@ const plain: Member = { ...member, role: "implementer", agent: null, task: null,
 
 // A copy of the panel's resize handle (resize.ts makes it), for the reference.
 const resizerOf = (p: { el: HTMLElement }) => elements(fake(p.el)).at(-1)!.cloneNode(true);
+// The live handle, and a pointer event on it: the panel is 640 wide with its
+// right edge at 1200, so a pointer at x is a width of 1200 - x.
+const handleOf = (p: { el: HTMLElement }) => elements(fake(p.el)).at(-1)!;
+const pointer = (handle: FakeElement, type: string, x: number): FakeEvent => {
+  const ev = new FakeEvent(type);
+  Object.assign(ev, { button: 0, pointerId: 1, clientX: x, clientY: 0 });
+  handle.dispatchEvent(ev);
+  // The browser releases the capture on the pointer's last event, not the app.
+  if (type === "pointerup" || type === "pointercancel") captured = null;
+  return ev;
+};
+const cssWidth = (): number => Number.parseFloat(vars.get("--panel-w") ?? "0");
+
+test("the resize handle survives an update and keeps its focus and pointer capture", () => {
+  const p = panel();
+  p.update(member, null);
+  const handle = handleOf(p);
+  handle.focus();
+  pointer(handle, "pointerdown", 560);
+  expect(focused).toBe(handle);
+  expect(captured).toBe(handle);
+  // The next snapshot write (a poll, a read, a key) must leave the handle in place.
+  p.update({ ...member, status: "idle" }, null);
+  expect(removedNodes).not.toContain(handle);
+  expect(handleOf(p)).toBe(handle);
+  expect(handle.parentNode).toBe(fake(p.el));
+  expect(focused).toBe(handle);
+  expect(captured).toBe(handle);
+});
+
+test("dragging the handle resizes the panel across live updates", () => {
+  const p = panel();
+  p.update(member, null);
+  const handle = handleOf(p);
+  pointer(handle, "pointerdown", 560);
+  pointer(handle, "pointermove", 500);
+  expect(cssWidth()).toBe(700);
+  // A poll lands mid-drag: the handle keeps its capture and the drag goes on.
+  p.update({ ...member, title: "Lead two" }, null);
+  expect(removedNodes).not.toContain(handle);
+  expect(captured).toBe(handle);
+  pointer(handle, "pointermove", 400);
+  expect(cssWidth()).toBe(800);
+  pointer(handle, "pointerup", 400);
+  expect(localStorage.getItem("herdsman.panel-width")).toBe("800");
+  expect(captured).toBe(null);
+});
+
+test("the drag is clamped to the panel's minimum and the room left", () => {
+  const p = panel();
+  p.update(member, null);
+  const handle = handleOf(p);
+  // The window is 1440 wide with a 260 sidebar, so 820 is the most there is.
+  pointer(handle, "pointerdown", 560);
+  pointer(handle, "pointermove", 1150);
+  expect(cssWidth()).toBe(340);
+  pointer(handle, "pointermove", 0);
+  expect(cssWidth()).toBe(820);
+  pointer(handle, "pointerup", 0);
+  expect(localStorage.getItem("herdsman.panel-width")).toBe("820");
+});
+
+test("the arrow keys step the panel width by 32 px and keep focus", () => {
+  const p = panel();
+  p.update(member, null);
+  const handle = handleOf(p);
+  handle.focus();
+  expect(focused).toBe(handle);
+  // A key goes to whatever holds focus, not to a node the test remembers.
+  const press = (k: string) => dispatch(focused as unknown as BaseElement, "keydown", { key: k });
+  press("ArrowLeft");
+  expect(cssWidth()).toBe(672);
+  expect(localStorage.getItem("herdsman.panel-width")).toBe("672");
+  // The next poll's write leaves the handle focused, so the next key reaches it.
+  p.update(member, null);
+  expect(focused).toBe(handle);
+  press("ArrowRight");
+  expect(cssWidth()).toBe(640);
+  expect(localStorage.getItem("herdsman.panel-width")).toBe("640");
+  press("ArrowRight");
+  expect(cssWidth()).toBe(608);
+});
+
+test("a reload puts back the panel width it was dragged to", async () => {
+  localStorage.setItem("herdsman.panel-width", "820");
+  const { loadWidths } = await import("../resize.tsx");
+  loadWidths();
+  expect(cssWidth()).toBe(820);
+});
 
 test("the panel renders what the h() version did, before and after update", () => {
   const p = panel();

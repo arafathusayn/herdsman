@@ -82,7 +82,6 @@ interface PanelSnapshot {
   font: number;
   lineHeight: string;
   screen: { text: string; palette: Palette | null };
-  resizer: HTMLElement | null;
 }
 export interface AgentHandle {
   focusComposer: () => void;
@@ -102,7 +101,6 @@ class AgentController implements AgentHandle {
     font: baseFont,
     lineHeight: "",
     screen: { text: "", palette: null },
-    resizer: null,
   });
   readonly state = this.data[0];
   private set(patch: Partial<PanelSnapshot>): void {
@@ -161,7 +159,9 @@ class AgentController implements AgentHandle {
   }
 
   mount(): void {
-    this.set({ resizer: panelResizer(this.el) });
+    // Placed once, outside the snapshot: a node kept in state is re-inserted on
+    // every write, which drops the pointer capture and focus of a drag.
+    this.el.append(panelResizer(this.el));
     this.fit = new ResizeObserver(() => this.fitFont());
     this.fit.observe(this.tail);
     this.fit.observe(this.want);
@@ -766,7 +766,6 @@ function PanelView(props: { controller: AgentController }) {
           controller.want = element;
         }}
       />
-      <>{state().resizer}</>
     </aside>
   );
 }
