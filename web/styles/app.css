@@ -173,6 +173,9 @@ select:focus-visible {
   min-height: 0;
   border-right: 1px solid var(--border);
   background: var(--bg);
+  /* Its own width, not the window's, decides when its rows are too narrow
+     for their labels: the sidebar drags from 180px to 480px. */
+  container-type: inline-size;
 }
 
 .nav-scroll {
@@ -3908,17 +3911,24 @@ mark {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
 }
 
 .nav-head-row h3 {
   margin: 0;
   font: inherit;
+  /* A narrow sidebar shortens the word, not the row. */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .nav-new {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex: none;
   height: 22px;
   padding: 0 7px;
   border: 1px solid var(--border);
@@ -3929,6 +3939,7 @@ mark {
   font-weight: 600;
   letter-spacing: 0;
   text-transform: none;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -3940,6 +3951,29 @@ mark {
 .nav-new .icon {
   width: 12px;
   height: 12px;
+}
+
+/* A sidebar dragged narrow keeps its foot and its heading in their rows: the
+   switch's labels give way to their icons (each button keeps its title), and
+   the New route button keeps its word, shortened to its icon past this. */
+@container (max-width: 256px) {
+  .theme-switch button {
+    gap: 0;
+  }
+
+  .theme-switch button span {
+    display: none;
+  }
+}
+
+@container (max-width: 210px) {
+  .nav-new {
+    padding: 0 5px;
+  }
+
+  .nav-new span {
+    display: none;
+  }
 }
 
 /* The New route dialog. */
