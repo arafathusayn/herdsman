@@ -935,8 +935,9 @@ kbd {
   gap: 12px;
 }
 
-/* The Team tab: a kanban board whose columns scroll sideways when they
-   do not fit, instead of squeezing the cards. */
+/* The Team tab: a kanban board. Its lanes sit side by side when their own
+   minimum fits and stack when it does not, so a narrow main column keeps the
+   cards whole instead of scrolling them under a bar. */
 .team {
   display: grid;
   gap: 12px;
@@ -950,13 +951,10 @@ kbd {
 
 .kanban {
   display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(250px, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
   gap: 12px;
   align-items: start;
-  overflow-x: auto;
   padding-bottom: 6px;
-  scroll-snap-type: x proximity;
 }
 
 .lane {
