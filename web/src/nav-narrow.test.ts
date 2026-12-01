@@ -25,3 +25,13 @@ test("the sidebar's rows answer its own width", () => {
   expect(rule(".nav-new")).toContain("white-space: nowrap");
   expect(rule(".nav-new")).toContain("flex: none");
 });
+
+test("the 256px rule belongs to the sidebar's own switch", () => {
+  // The sidebar is the container; a theme switch elsewhere (the appearance
+  // dialog) must not lose its labels to the sidebar's width.
+  const at = css.indexOf("@container (max-width: 256px)");
+  expect(at).toBeGreaterThan(-1);
+  const block = css.slice(at, css.indexOf("\n}", at));
+  const rules = block.split("\n").filter((l) => l.includes("theme-switch"));
+  expect(rules).toEqual(["  .sidebar .theme-switch button {", "  .sidebar .theme-switch button span {"]);
+});

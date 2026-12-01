@@ -3986,11 +3986,11 @@ mark {
    switch's labels give way to their icons (each button keeps its title), and
    the New route button keeps its word, shortened to its icon past this. */
 @container (max-width: 256px) {
-  .theme-switch button {
+  .sidebar .theme-switch button {
     gap: 0;
   }
 
-  .theme-switch button span {
+  .sidebar .theme-switch button span {
     display: none;
   }
 }
