@@ -12,7 +12,7 @@ import { Pill } from "../components/status.tsx";
 import { icons } from "../icons.ts";
 import { afterSend, type Member, roleName } from "../model.ts";
 import { isMac } from "../palette.tsx";
-import { panelResizer, reapplyWidths } from "../resize.tsx";
+import { onDragHold, onDragSettled, panelResizer, reapplyWidths } from "../resize.tsx";
 import { store } from "../store.ts";
 import {
   fitSize,
@@ -143,6 +143,8 @@ class AgentController implements AgentHandle {
   private rowFitted = false;
   private timer = 0;
   private stuck = true;
+  /** Where the screen was scrolled when a drag's hold began, if one did. */
+  private tailHeld: { top: number; bottom: boolean } | null = null;
   private truncated = false;
   private palKey = "";
   private dead = false;
@@ -165,6 +167,10 @@ class AgentController implements AgentHandle {
     this.fit = new ResizeObserver(() => this.fitFont());
     this.fit.observe(this.tail);
     this.fit.observe(this.want);
+    onDragHold(() => showing?.holdTail());
+    // A drag ends the font's hold and lands the reader's offset, wherever the
+    // panel that drag started from is now.
+    onDragSettled(() => showing?.settleDrag());
     this.applyView();
     // The panel's own width is what the sidebar's room is measured against,
     // and only now is it in the document.
@@ -239,6 +245,42 @@ class AgentController implements AgentHandle {
   /** Whether a column drag is under way: the body carries its class until then. */
   private dragging(): boolean {
     return document.body.classList.contains("resizing");
+  }
+
+  /** Whether the screen is scrolled to its bottom: the offsets a restore keeps. */
+  private atBottom(): boolean {
+    return this.tail.scrollHeight - this.tail.scrollTop - this.tail.clientHeight < 24;
+  }
+
+  /**
+   * Before a drag's hold blanks the screen: remember where it was scrolled,
+   * so the drag's end can put the reader back. A screen at its bottom follows
+   * the output instead (`stuck` already says so).
+   */
+  holdTail(): void {
+    if (!this.tail || this.dragging()) return;
+    this.tailHeld = { top: this.tail.scrollTop, bottom: this.atBottom() };
+    // The hold blanks the screen; a probe can watch whether the restore ran.
+    const root = document.documentElement as HTMLElement | null;
+    if (root?.dataset) root.dataset.tailRestore = `${this.tailHeld.top}>held`;
+  }
+
+  /** A column drag ended: the fit is exact again, and the reader's offset back. */
+  settleDrag(): void {
+    this.fitFont();
+    this.releaseTail();
+  }
+
+  /** After the drag's hold: the reader's offset back, clamped, or the bottom. */
+  private releaseTail(): void {
+    const held = this.tailHeld;
+    this.tailHeld = null;
+    if (!held || !this.tail) return;
+    if (held.bottom) this.tail.scrollTop = this.tail.scrollHeight;
+    else this.tail.scrollTop = Math.min(held.top, Math.max(0, this.tail.scrollHeight - this.tail.clientHeight));
+    this.stuck = held.bottom;
+    const root = document.documentElement as HTMLElement | null;
+    if (root?.dataset) root.dataset.tailRestore = `${held.top}>${Math.round(this.tail.scrollTop)}`;
   }
 
   private applyView(): void {
@@ -372,7 +414,8 @@ class AgentController implements AgentHandle {
         // While the panel is dragged, a size that grows is held until it gains
         // half a pixel: each change re-renders the screen, and the text would
         // pump otherwise. A shrink is always taken, and the end of the drag
-        // lands the exact fit.
+        // lands the exact fit. `current` is the unzoomed fit, as `this.font`
+        // carries the user's zoom.
         font = fitSize(this.font / this.zoom, room / (this.cols * this.unit), baseFont, minFont, this.dragging());
       }
       font = zoomFont(font, this.zoom);
@@ -782,6 +825,12 @@ function PanelView(props: { controller: AgentController }) {
   );
 }
 
+/**
+ * The panel showing, if any: a drag on either column ends its hold and lands
+ * its exact fit, and every panel while one loads can end the last page's drag.
+ */
+let showing: AgentController | null = null;
+
 export function AgentPanel(props: {
   pane: string;
   kinds: () => string[];
@@ -791,6 +840,7 @@ export function AgentPanel(props: {
   handle?: (handle: AgentHandle | null) => void;
 }) {
   const controller = new AgentController(props.pane, props.kinds);
+  showing = controller;
   effect(() => {
     const member = props.member,
       size = props.size,
@@ -804,5 +854,8 @@ export function AgentPanel(props: {
   const view = <PanelView controller={controller} />;
   controller.mount();
   props.handle?.(controller);
+  onCleanup(() => {
+    if (showing === controller) showing = null;
+  });
   return view;
 }

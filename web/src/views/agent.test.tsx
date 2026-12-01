@@ -518,6 +518,35 @@ test("the drag is clamped to the panel's minimum and the room left", () => {
   expect(localStorage.getItem("herdsman.panel-width")).toBe("832");
 });
 
+test("a drag brings the reader back to where the screen was scrolled", () => {
+  const p = panel();
+  p.update(member, null);
+  const tail = byClass(p.el, "tail") as unknown as Record<string, number>;
+  // A screen scrolled to the middle of a long log: 900px down of the 2900.
+  Object.assign(tail, { scrollTop: 900, scrollHeight: 2900, clientHeight: 400 });
+  const handle = handleOf(p);
+  pointer(handle, "pointerdown", 560);
+  // The hold blanks the screen, which in a browser zeroes the offset.
+  tail.scrollTop = 0;
+  pointer(handle, "pointermove", 520);
+  pointer(handle, "pointerup", 520);
+  expect(tail.scrollTop).toBe(900);
+});
+
+test("a drag on a screen at its bottom follows the output there", () => {
+  const p = panel();
+  p.update(member, null);
+  const tail = byClass(p.el, "tail") as unknown as Record<string, number>;
+  Object.assign(tail, { scrollTop: 800, scrollHeight: 1000, clientHeight: 200 });
+  const handle = handleOf(p);
+  pointer(handle, "pointerdown", 560);
+  tail.scrollTop = 0;
+  tail.scrollHeight = 1200;
+  pointer(handle, "pointermove", 520);
+  pointer(handle, "pointerup", 520);
+  expect(tail.scrollTop).toBe(1200);
+});
+
 test("the arrow keys step the panel width by 32 px and keep focus", () => {
   const p = panel();
   p.update(member, null);

@@ -154,6 +154,30 @@ const onResize = (): void => {
 let watching = false;
 
 /**
+ * What a drag tells whoever holds state fitted to a column's width (the
+ * terminal view's font and screen): `onDragHold` before `.resizing` goes on,
+ * so the state it saves is the one the reader had; `onDragSettled` once the
+ * widths are final and `.resizing` is gone, so a fit taken during the drag
+ * (held, or measured against a width that has since moved) is redone against
+ * the width the drag settled on. The last listener registered is the one the
+ * drag reaches; one panel shows at a time.
+ */
+let dragHold = (): void => {};
+let dragSettled = (): void => {};
+export function onDragHold(fn: () => void): () => void {
+  dragHold = fn;
+  return () => {
+    if (dragHold === fn) dragHold = () => {};
+  };
+}
+export function onDragSettled(fn: () => void): () => void {
+  dragSettled = fn;
+  return () => {
+    if (dragSettled === fn) dragSettled = () => {};
+  };
+}
+
+/**
  * A drag is under way in this page, and how to end it without writing any
  * width it queued: a reset forgets every width, so a drag still holding one
  * must not lay it out or pick it after the reset ran.
@@ -268,6 +292,7 @@ function resizer(col: HTMLElement, e: Edge): HTMLElement {
           cancelFrame();
           moved = false;
         };
+        dragHold();
         document.body.classList.add("resizing");
         const move = (m: PointerEvent): void => {
           at = m.clientX;
@@ -285,6 +310,9 @@ function resizer(col: HTMLElement, e: Edge): HTMLElement {
           stopDrag = () => {};
           dragging = () => {};
           dropFrame = () => {};
+          // The drag's last width is final now: anything fitted to a column's
+          // width during it (the terminal's font) fits again.
+          dragSettled();
         };
         stopDrag = up;
         dragging = cancel;
