@@ -467,6 +467,26 @@ test("a reset ends the drag and takes its frame back before forgetting the picks
   expect(d.storage.has("herdsman.panel-width")).toBe(false);
 });
 
+test("a pointer event after a reset writes nothing: the drag let its handle go", () => {
+  const d = installResizeDom(1440);
+  d.openPanel();
+  loadWidths();
+  const h = installHandle(d);
+  h.down(560);
+  h.move(440);
+  resetWidths();
+  const before = d.writes("--panel-w");
+  // The drag's listeners are off its handle: a late move queues no frame,
+  // and a late up writes no width and saves no pick.
+  h.move(300);
+  d.frame();
+  h.up(300);
+  expect(d.writes("--panel-w")).toBe(before);
+  expect(d.vars.get("--panel-w")).toBeUndefined();
+  expect(d.storage.has("herdsman.panel-width")).toBe(false);
+  expect(d.classes.has("resizing")).toBe(false);
+});
+
 test("the arrow keys step at once, with no frame in between", () => {
   const d = installResizeDom(1440);
   d.openPanel();

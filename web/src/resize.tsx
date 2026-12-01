@@ -265,6 +265,7 @@ function resizer(col: HTMLElement, e: Edge): HTMLElement {
         ev.preventDefault();
         stopDrag();
         handle.setPointerCapture(ev.pointerId);
+        const pointer = ev.pointerId;
         const r = col.getBoundingClientRect();
         let w = r.width;
         // Where the pointer is now, and the frame that will lay the columns
@@ -291,9 +292,31 @@ function resizer(col: HTMLElement, e: Edge): HTMLElement {
             frame = 0;
           }
         };
+        const detach = (): void => {
+          handle.removeEventListener("pointermove", move);
+          handle.removeEventListener("pointerup", up);
+          handle.removeEventListener("pointercancel", up);
+          handle.removeEventListener("lostpointercapture", up);
+        };
+        // A drag's end, shared by the pointer's last event and a reset: the
+        // listeners come off (a late move lays nothing out, a late up saves
+        // nothing), the class goes, and the handle is nobody's drag again.
+        const end = (): void => {
+          detach();
+          try {
+            handle.releasePointerCapture?.(pointer);
+          } catch {
+            // No capture to release.
+          }
+          document.body.classList.remove("resizing");
+          stopDrag = () => {};
+          dragging = () => {};
+          dropFrame = () => {};
+        };
         const cancel = (): void => {
           cancelFrame();
           moved = false;
+          end();
         };
         dragHold();
         document.body.classList.add("resizing");
@@ -303,16 +326,9 @@ function resizer(col: HTMLElement, e: Edge): HTMLElement {
           if (!frame) frame = requestAnimationFrame(settle);
         };
         const up = (): void => {
-          handle.removeEventListener("pointermove", move);
-          handle.removeEventListener("pointerup", up);
-          handle.removeEventListener("pointercancel", up);
-          handle.removeEventListener("lostpointercapture", up);
           flush();
-          document.body.classList.remove("resizing");
           saveWidth(e, w);
-          stopDrag = () => {};
-          dragging = () => {};
-          dropFrame = () => {};
+          end();
           // The drag's last width is final now: anything fitted to a column's
           // width during it (the terminal's font) fits again.
           dragSettled();
