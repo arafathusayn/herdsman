@@ -10,7 +10,7 @@ import {
   reapplyWidths,
   resetWidths,
 } from "./resize.tsx";
-import { FakeElement, FakeEvent, installFakeDocument } from "./test-dom-core.ts";
+import { FakeElement, FakeEvent, FakeText, installFakeDocument } from "./test-dom-core.ts";
 
 // The columns' real layout is the stylesheet's: these tests need only the
 // window's width, the two rects it gives them, and storage. Whatever the test
@@ -33,7 +33,32 @@ interface ResizeDom {
   /** How many times a CSS property was written on the root. */
   writes(prop: string): number;
 }
-let previous: Record<string, unknown> = {};
+// What a test here replaced, and what was there before it. Bun runs test
+// files concurrently in one process: a global another file re-installed while
+// this test ran is no longer this test's to put back.
+interface Snap {
+  prior: PropertyDescriptor | undefined;
+  mine: PropertyDescriptor | undefined;
+}
+let snaps: Map<string, Snap> = new Map();
+let priorWindow: Map<string, Snap> | null = null;
+const hook = (obj: Record<string, unknown>, key: string, value: unknown): void => {
+  const at = priorWindow ?? snaps;
+  at.set(key, { prior: Object.getOwnPropertyDescriptor(obj, key), mine: undefined });
+  obj[key] = value;
+  at.get(key)!.mine = Object.getOwnPropertyDescriptor(obj, key);
+};
+const restore = (obj: Record<string, unknown>, at: Map<string, Snap>): void => {
+  for (const [key, { prior, mine }] of at) {
+    // A key this file added stays: another file's test may be running against
+    // the same object now, and a `window` without `addEventListener` is worse
+    // than one with a no-op.
+    if (!prior) continue;
+    const now = Object.getOwnPropertyDescriptor(obj, key);
+    if (!now || now.value !== mine?.value || now.get !== mine.get || now.set !== mine.set) continue;
+    Object.defineProperty(obj, key, prior);
+  }
+};
 
 function installResizeDom(width: number): ResizeDom {
   const vars = new Map<string, string>();
@@ -72,6 +97,10 @@ function installResizeDom(width: number): ResizeDom {
       },
     },
     createElement: (tag: string) => new FakeElement(tag.toUpperCase()),
+    // Bun runs test files in one process: another file's test may land while
+    // this document is installed, and ask it for the nodes the shared fake
+    // document makes.
+    createTextNode: (data: string) => new FakeText(data),
     createDocumentFragment: () => ({ nodeType: 11 }),
     querySelector: (sel: string) =>
       sel === ".sidebar"
@@ -81,36 +110,46 @@ function installResizeDom(width: number): ResizeDom {
           : null,
   };
   const win = (g["window"] ??= {}) as Record<string, unknown>;
-  previous = {
-    document: g["document"],
-    localStorage: g["localStorage"],
-    requestAnimationFrame: g["requestAnimationFrame"],
-    cancelAnimationFrame: g["cancelAnimationFrame"],
-    window: g["window"],
-  };
-  g["document"] = doc;
-  g["localStorage"] = {
+  snaps = new Map();
+  priorWindow = new Map();
+  // The globals the app's tests install once for their file: replaced here,
+  // and back after, unless that file has since installed its own again.
+  hook(g, "document", doc);
+  hook(g, "localStorage", {
     getItem: (k: string) => storage.get(k) ?? null,
     setItem: (k: string, v: string) => void storage.set(k, v),
     removeItem: (k: string) => void storage.delete(k),
-  };
-  Object.defineProperty(win, "innerWidth", { get: () => innerWidth, configurable: true });
+  });
+  // The width is an accessor here, never a plain field: a file that assigns
+  // `window.innerWidth` from its own beforeEach finds the setter and works,
+  // while this test's frames read the width it set. One test here writes
+  // `innerWidth` too (a resize below the overlay), and that is this file's
+  // own state to keep.
+  priorWindow.set("innerWidth", { prior: Object.getOwnPropertyDescriptor(win, "innerWidth"), mine: undefined });
+  Object.defineProperty(win, "innerWidth", {
+    get: () => innerWidth,
+    set: (v: number) => {
+      innerWidth = v;
+    },
+    configurable: true,
+  });
+  priorWindow.get("innerWidth")!.mine = Object.getOwnPropertyDescriptor(win, "innerWidth");
   // A frame in a test is a queue the test flushes: real frames never run here.
   const frames: (() => void)[] = [];
-  g["requestAnimationFrame"] = (fn: () => void) => {
+  hook(g, "requestAnimationFrame", (fn: () => void) => {
     frames.push(fn);
     return frames.length;
-  };
-  g["cancelAnimationFrame"] = () => {
+  });
+  hook(g, "cancelAnimationFrame", () => {
     frames.length = 0;
-  };
-  win["addEventListener"] = (type: string, fn: Listener) => {
+  });
+  hook(win, "addEventListener", (type: string, fn: Listener) => {
     if (type === "resize" && !listeners.includes(fn)) listeners.push(fn);
-  };
-  win["removeEventListener"] = (type: string, fn: Listener) => {
+  });
+  hook(win, "removeEventListener", (type: string, fn: Listener) => {
     const at = listeners.indexOf(fn);
     if (type === "resize" && at >= 0) listeners.splice(at, 1);
-  };
+  });
   return {
     vars,
     storage,
@@ -137,15 +176,13 @@ function installResizeDom(width: number): ResizeDom {
 }
 
 afterEach(() => {
-  // Only what was there goes back: a test file that installed the DOM once
-  // in beforeAll keeps it for the files that run after this one.
-  for (const key of ["document", "localStorage"]) {
-    if (previous[key] !== undefined) g[key] = previous[key];
-  }
-  for (const key of ["requestAnimationFrame", "cancelAnimationFrame", "window"]) {
-    if (previous[key] !== undefined) g[key] = previous[key];
-  }
-  previous = {};
+  // What was there goes back: another test file's globals, installed once at
+  // its module's load, stay for that file — unless the file installed its own
+  // again since, in which case the value there now is its own already.
+  restore(g, snaps);
+  if (priorWindow) restore((g["window"] ?? {}) as Record<string, unknown>, priorWindow);
+  snaps = new Map();
+  priorWindow = null;
   resetWidths();
 });
 
