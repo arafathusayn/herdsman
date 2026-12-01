@@ -25,6 +25,7 @@ import {
   saveZoom,
   typedText,
   WheelLines,
+  zoomFont,
   zoomKey,
 } from "../terminal.ts";
 import type { Action } from "../types.ts";
@@ -38,8 +39,6 @@ const infoKey = "herdsman.pane-info";
 const defaultPlaceholder = "Message this agent…  (⌘/Ctrl+Enter to send)";
 const baseFont = 12;
 const minFont = 8;
-/** The smallest the user's own zoom takes the terminal text. */
-const zoomedMin = 6;
 /** After input, the pane is read every fastPoll ms for fastFor ms. */
 const fastPoll = 50;
 const fastFor = 800;
@@ -374,9 +373,9 @@ class AgentController implements AgentHandle {
         // half a pixel: each change re-renders the screen, and the text would
         // pump otherwise. A shrink is always taken, and the end of the drag
         // lands the exact fit.
-        font = fitSize(this.font, room / (this.cols * this.unit), baseFont, minFont, this.dragging());
+        font = fitSize(this.font / this.zoom, room / (this.cols * this.unit), baseFont, minFont, this.dragging());
       }
-      font = Math.max(zoomedMin, Math.round(font * this.zoom * 10) / 10);
+      font = zoomFont(font, this.zoom);
     }
     if (font === this.font) return;
     this.set({ font });

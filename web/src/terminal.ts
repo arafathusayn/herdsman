@@ -140,15 +140,29 @@ export function typedText(value: string): string {
 /**
  * The terminal view's font for a pane that needs `room` pixels for `cols`
  * columns of `unit`. It never sits above the exact fit (the pane would lose
- * its last column, and its scrollbars are hidden). A settled call is that fit
- * exactly; during a drag `growing` holds a size that would only grow by less
- * than half a pixel, because each change re-renders the whole screen, while a
- * shrink is always taken at once.
+ * its last column, and its scrollbars are hidden), so the fit is floored to a
+ * tenth of a pixel rather than rounded: a size rounded up overflows the room
+ * by the fraction. A settled call holds nothing back; during a drag `growing`
+ * holds a size that would only grow by less than half a pixel, because each
+ * change re-renders the whole screen, while a shrink is always taken at once.
  */
 export function fitSize(current: number, ideal: number, base: number, floor: number, growing = false): number {
-  const exact = Math.min(base, Math.max(floor, ideal));
+  const exact = Math.min(base, Math.max(floor, Math.floor(ideal * 10) / 10));
   if (!growing || exact <= current) return exact;
   return exact - current < 0.5 ? current : exact;
+}
+
+/** The smallest the user's own zoom takes the terminal text. */
+export const zoomedMin = 6;
+
+/**
+ * The size the terminal view shows for a fit it landed at: the user's zoom
+ * scales it, floored to a tenth so zooming never rounds a size past the room
+ * the fit was measured in. Zoomed past the fit the screen scrolls sideways,
+ * on purpose, and the smallest size keeps the text readable.
+ */
+export function zoomFont(fit: number, zoom: number): number {
+  return Math.max(zoomedMin, Math.floor(fit * zoom * 10) / 10);
 }
 
 /** About three lines per wheel notch, the usual terminal speed. */
