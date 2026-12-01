@@ -332,9 +332,12 @@ select:focus-visible {
 }
 
 /* Beside the agent panel the right padding is dead space: the panel's border
-   already ends the column, so wide rows (the kanban, the tabs) run up to it. */
+   already ends the column, so wide rows (the kanban, the tabs) run up to it.
+   The margin, not padding, so a scrolling column's scrollbar stops short of
+   the panel instead of touching its border. */
 .has-panel .main {
   padding-right: 0;
+  margin-right: 12px;
 }
 
 .nav-toggle {
