@@ -2389,7 +2389,14 @@ mark {
    them: at a 340px panel the title box shrank to 73px while its chips ran 62px
    past it, over the first tool button, and the name itself got 0px. Wrapped,
    the name takes what its chips leave and truncates, and the tools keep a row
-   of their own with the icons at its right end. */
+   of their own with the icons at its right end.
+
+   Where the tools move back beside the name follows the title's content, since
+   the head wraps on what the title actually needs: measured in Chrome, 428px
+   for one chip, 480px for two, and 696px for three with a long agent name. The
+   title itself wraps its chips onto a second line rather than run past the
+   panel, so the head is at most three lines: name and first chip, the rest of
+   the chips, then the tools. */
 .panel-head {
   display: flex;
   align-items: center;
@@ -2398,23 +2405,27 @@ mark {
   flex-wrap: wrap;
 }
 
-/* The title asks for a chip's width (140px: status, role and agent, plus a name
-   stub) when the head measures it, so the row wraps its tools under the name
-   at a narrow panel and keeps them beside it at a wide one. The name's own
-   basis is zero: it shrinks and ellipsizes before anything wraps. */
+/* The title asks for a chip's width so the head's own wrapping sees a title
+   that needs more room than one chip takes, and puts the tools on a row of
+   their own sooner than it otherwise would. Inside the title the same question
+   repeats: the chips join the name's line while the name's stub and every chip
+   fit, and take a second line inside the title when they do not. */
 .panel-title {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  flex: 1 1 140px;
+  flex: 1 1 160px;
   min-width: 0;
 }
 
 .panel-title h2 {
-  /* The name gives way first: its basis is zero, so it shrinks and ellipsizes
-     to whatever the chips leave. */
-  flex: 1 1 0%;
-  min-width: 0;
+  /* The name never goes under a 40px stub; the chips take a line of their own
+     first. A long name stops growing at its own text width, so it sits beside
+     the chips while they fit instead of pushing them onto a new line. */
+  flex: 1 1 0;
+  min-width: 40px;
+  max-width: max-content;
   margin: 0;
   font-size: 15px;
   font-weight: 650;
@@ -2423,11 +2434,20 @@ mark {
   white-space: nowrap;
 }
 
+/* The chips keep their own width and wrap inside the title when they run out
+   of room: an ellipsized chip reads as a broken one, a whole chip on the next
+   line reads as a narrow panel. */
 .panel-title .sub {
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
   align-items: center;
+}
+
+.panel-title .sub > * {
+  flex: none;
 }
 
 .panel-tools {
