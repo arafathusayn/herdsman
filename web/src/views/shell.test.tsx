@@ -735,7 +735,7 @@ test("session view: groups by tab, idle workspaces, rows open their pane", () =>
             <summary title="w2: 1 tabs, 1 panes, no agent">
               <code>w2</code>
               <span></span>
-              <span class="muted">1 tab · 1 pane</span>
+              <span class="muted clip">1 tab · 1 pane</span>
             </summary>
             <button class="shell-row" title="Open pane p3 in /tmp">
               <code>p3</code>

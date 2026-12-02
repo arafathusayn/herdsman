@@ -1398,6 +1398,34 @@ kbd {
   }
 }
 
+/* The workspace page's rows (the .workspace-row and .shell-row rules above):
+   the id, the label and the tabs-and-panes count. The window rule at 860px
+   cannot serve them, because what narrows that column is the agent panel and
+   not the window: at a 1440px window with the panel open at 820px the column
+   is 360px, the count's cell falls to 0px, the row grows from 35.5px to
+   113.5px and its text paints across the next column. Measured in Chrome in
+   2px steps, the count stops being worth a cell at about 120px; the column is
+   503px when it is that wide, so the rows answer the main column's own width,
+   which is already a container for the tab row (620px) and the Files pane
+   (720px), and drop the count at 460px. The window rule still owns the overlay
+   layout below 860px, where the column is the window; both hide the same cell,
+   so a column that is both narrow and short is laid out once.
+
+   Closed, the panel reserves no scrollbar, so the column's query size loses
+   15px once the page scrolls; measured, the rows still flip between a 492px
+   and a 494px column scrolled or not, so the bar does not move this one. */
+@container (max-width: 460px) {
+  .workspace-row > summary,
+  .shell-row {
+    grid-template-columns: 80px minmax(0, 1fr);
+  }
+
+  .workspace-row > summary > :last-child,
+  .shell-row > :last-child {
+    display: none;
+  }
+}
+
 .file-pane {
   position: sticky;
   top: 0;

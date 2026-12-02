@@ -306,7 +306,7 @@ function IdleWorkspace(props: { workspace: Workspace; panes: Pane[]; idx: Index;
       >
         <code>{props.workspace.workspace_id}</code>
         <span>{props.workspace.label || ""}</span>
-        <span class="muted">{`${tabs()} ${tabs() === 1 ? "tab" : "tabs"} · ${props.panes.length} ${props.panes.length === 1 ? "pane" : "panes"}`}</span>
+        <span class="muted clip">{`${tabs()} ${tabs() === 1 ? "tab" : "tabs"} · ${props.panes.length} ${props.panes.length === 1 ? "pane" : "panes"}`}</span>
       </summary>
       <For each={rows()} key={(pane) => pane().pane_id}>
         {(pane) => (
