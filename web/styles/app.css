@@ -2391,17 +2391,22 @@ mark {
    the name takes what its chips leave and truncates, and the tools keep a row
    of their own with the icons at its right end.
 
-   The title asks 260px so the head moves the tools under it as soon as a name
-   stub, its status pill and all of its chips would not fit beside them. Measured
-   in Chrome in 2px steps, the tools sit beside the title from 528px with one or
-   two chips, and from 688 to 716px with three, the exact point following the last
-   chip's width and the pane's name; the head's own content decides, not a fixed
-   breakpoint. Narrower than that the chips wrap among themselves under the name,
-   so the head is at most three rows, name and first chip, the rest of the chips,
-   then the tools, and 100px tall at the 340px panel floor. The close, the title
-   and the tools all hang from the head's first line: on a tall head the close
-   stays beside the name rather than centring against the chips' second row, and
-   the tools keep the head's bottom-right corner. */
+   Two things move as the panel narrows, and they are not the same point.
+   Measured in Chrome in 2px steps with the app's own single-label pills, the
+   tools stop taking a row of their own and sit on the title's line from 528px
+   whatever the chip set: the title's 260px basis decides where a sibling may go
+   beside it, not the title's content. Narrower than that the tools take a line of
+   their own. The head is one row only where that line can also hold the name,
+   every chip and the 202px tool row: 528px with one or two chips, and 688, 708 or
+   716px with three, following the pane's name and the last chip's width, so the
+   head's own content decides that one, not a fixed breakpoint. Between the two,
+   the head is two rows: the tools below the title under 528px, or the chips
+   wrapped among themselves under the name at 480-686px. At the floor the chips
+   and the tools both take a line, so the head is three rows and 100px tall.
+
+   The close, the title and the tools all hang from the head's first line: on a
+   tall head the close stays beside the name rather than centring against the
+   chips' second row, and the tools keep the head's bottom-right corner. */
 .panel-head {
   display: flex;
   align-items: flex-start;

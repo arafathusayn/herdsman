@@ -4,12 +4,15 @@ import { join } from "node:path";
 
 // The panel's head: close, the pane's name with its status and role and agent
 // chips, then the tools. Measured in Chrome across every panel width from 340 to
-// 800 in 20px steps, for one, two and three chips and short and long names: the
-// head puts the tools on their own row below 528px, the chips wrap among
+// 800 in 2px steps, for one, two and three chips and short and long names, with
+// the app's own single-label pills: the tools sit on the title's line from 528px
+// for every chip set (the title's 260px basis decides that), the chips wrap among
 // themselves under the name instead of shrinking or painting over anything, and
-// the whole head is never taller than three rows (100px at the 340px floor). The
-// rules those replaced (a wrapping title with a 140px basis, a greedy name) left
-// 44 four-row cases and 46 with the close centred against a 131px title.
+// the head is one row only where that line also holds the name, every chip and
+// the tool row (528px with one or two chips, 688-716px with three). It is never
+// taller than three rows (100px at the 340px floor). The rules these replaced (a wrapping title with a 140px basis, a
+// greedy name) left 44 four-row cases and 46 with the close centred against a
+// 131px title.
 
 const css = readFileSync(join(import.meta.dir, "../styles/app.css"), "utf8");
 const rule = (selector: string): string => {
