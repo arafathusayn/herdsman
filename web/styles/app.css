@@ -2384,19 +2384,23 @@ mark {
   min-height: 0;
 }
 
-/* One row: close, the name with its status and agent, then the tools. A narrow
+/* Two rows: close, the name with its status and agent, then the tools. A narrow
    panel wraps the tools under the name instead of letting the chips paint over
    them: at a 340px panel the title box shrank to 73px while its chips ran 62px
    past it, over the first tool button, and the name itself got 0px. Wrapped,
    the name takes what its chips leave and truncates, and the tools keep a row
    of their own with the icons at its right end.
 
-   Where the tools move back beside the name follows the title's content, since
-   the head wraps on what the title actually needs: measured in Chrome, 428px
-   for one chip, 480px for two, and 696px for three with a long agent name. The
-   title itself wraps its chips onto a second line rather than run past the
-   panel, so the head is at most three lines: name and first chip, the rest of
-   the chips, then the tools. */
+   The title asks 260px so the head moves the tools under it as soon as a name
+   stub, its status pill and all of its chips would not fit beside them. Measured
+   in Chrome in 2px steps, the tools sit beside the title from 528px with one or
+   two chips, and from 688 to 716px with three, the exact point following the last
+   chip's width and the pane's name; the head's own content decides, not a fixed
+   breakpoint. Narrower than that the chips wrap among themselves under the name,
+   so the head is at most three rows, name and first chip, the rest of the chips,
+   then the tools, and 100px tall at the 340px panel floor. Everything in the
+   title sits on its first line, so the close button and the name line up even
+   when the chips take two more lines under them. */
 .panel-head {
   display: flex;
   align-items: center;
@@ -2405,26 +2409,24 @@ mark {
   flex-wrap: wrap;
 }
 
-/* The title asks for a chip's width so the head's own wrapping sees a title
-   that needs more room than one chip takes, and puts the tools on a row of
-   their own sooner than it otherwise would. Inside the title the same question
-   repeats: the chips join the name's line while the name's stub and every chip
-   fit, and take a second line inside the title when they do not. */
+/* One line: the name, then its chips. The chips are a wrapping row of their own
+   inside it, so a title that cannot fit its chips beside the name gives them a
+   second line under it rather than run past the title. */
 .panel-title {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  flex-wrap: nowrap;
+  align-items: flex-start;
   gap: 8px;
-  flex: 1 1 160px;
+  flex: 1 1 260px;
   min-width: 0;
 }
 
 .panel-title h2 {
-  /* The name never goes under a 40px stub; the chips take a line of their own
-     first. A long name stops growing at its own text width, so it sits beside
-     the chips while they fit instead of pushing them onto a new line. */
-  flex: 1 1 0;
-  min-width: 40px;
+  /* The name keeps a 40px stub on its own flex basis and does not shrink under
+     it. A short name stops at its own text width, so the chips sit 8px after it
+     as they always have; a long one truncates. */
+  flex: 1 0 40px;
+  min-width: 0;
   max-width: max-content;
   margin: 0;
   font-size: 15px;
@@ -2434,9 +2436,10 @@ mark {
   white-space: nowrap;
 }
 
-/* The chips keep their own width and wrap inside the title when they run out
-   of room: an ellipsized chip reads as a broken one, a whole chip on the next
-   line reads as a narrow panel. */
+/* The chips keep their own width and wrap among themselves when they run out of
+   room: an ellipsized chip reads as a broken one, a whole chip on the next line
+   reads as a narrow panel. The row aligns to the name's first line, not to the
+   middle of the wrapped chips. */
 .panel-title .sub {
   display: flex;
   flex: 0 1 auto;
@@ -2444,6 +2447,7 @@ mark {
   gap: 6px;
   min-width: 0;
   align-items: center;
+  align-self: flex-start;
 }
 
 .panel-title .sub > * {
