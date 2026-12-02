@@ -7,8 +7,9 @@ import { join } from "node:path";
 // out of the column: measured in Chrome with the route's Team board open, the
 // board's right edge stood 12px from the panel's border while the page fit,
 // 27px once the page scrolled, so the board jumped and read as detached from
-// the panel. Reserving the bar's room keeps it one width: 12px of margin plus
-// the bar, matching the 28px the left gutter (the column's own padding) takes.
+// the panel. Reserving the bar's room keeps it one width: the 15px bar plus
+// the 12px margin, a 27px seam that answers the 28px the left gutter (the
+// column's own padding) takes.
 
 const css = readFileSync(join(import.meta.dir, "../styles/app.css"), "utf8");
 const rule = (selector: string): string => {

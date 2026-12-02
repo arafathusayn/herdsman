@@ -344,7 +344,12 @@ select:focus-visible {
    The bar's room is reserved whether or not the column scrolls: without this
    the gutter was 12px while the page fit and 27px once it scrolled past the
    window, so the board's right edge moved 15px and read as a strip apart from
-   the panel. Reserved, it is one width at every height and window width. */
+   the panel. Reserved, it is one width at every height and window width.
+   The seam is 27px = the 15px bar plus the 12px margin, the counterpart of the
+   column's 28px left padding. scrollbar-gutter needs Chrome 94, Firefox 97 or
+   Safari 18.2; an older engine ignores it and keeps the 12px/27px jump, and a
+   platform with overlay bars (macOS by default) reserves nothing, so there the
+   seam is 12px throughout. */
 .has-panel .main {
   padding-right: 0;
   margin-right: 12px;
