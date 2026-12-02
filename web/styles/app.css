@@ -340,10 +340,15 @@ select:focus-visible {
 /* Beside the agent panel the right padding is dead space: the panel's border
    already ends the column, so wide rows (the kanban, the tabs) run up to it.
    The margin, not padding, so a scrolling column's scrollbar stops short of
-   the panel instead of touching its border. */
+   the panel instead of touching its border.
+   The bar's room is reserved whether or not the column scrolls: without this
+   the gutter was 12px while the page fit and 27px once it scrolled past the
+   window, so the board's right edge moved 15px and read as a strip apart from
+   the panel. Reserved, it is one width at every height and window width. */
 .has-panel .main {
   padding-right: 0;
   margin-right: 12px;
+  scrollbar-gutter: stable;
 }
 
 .nav-toggle {
