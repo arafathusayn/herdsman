@@ -64,7 +64,7 @@ test("a workspace row's label ellipsizes on one line too", () => {
 test("the narrow-window rule owns only the shell row, and the comment says so", () => {
   // Below 860px the sidebar lies over the page, so the main column is the
   // window. The window rule names .shell-row only; on a workspace row it has
-  // never fired, and this change does not widen it. So from a 462px to an 828px
+  // never fired, and this change does not widen it. So from a 493px to an 860px
   // column with no panel, the workspace row keeps three cells while the shell
   // row drops to two, and the comment has to say that rather than "both hide
   // the same cell".
@@ -80,7 +80,14 @@ test("the narrow-window rule owns only the shell row, and the comment says so", 
     css.indexOf("/* The workspace page's rows"),
     css.indexOf("\n}\n", css.indexOf(".workspace-row > summary > :last-child") + 40),
   );
-  expect(comment).toContain("462");
-  expect(comment).toContain("828");
+  // Each number names its own box, because the query measures neither the
+  // border box nor clientWidth: the split's bounds are the 493px and 860px
+  // column, and the count's 121px cell sits on a 504px one.
+  expect(comment).toContain("493");
+  expect(comment).toContain("860");
+  expect(comment).toContain("460px query box");
   expect(comment).not.toContain("both hide the same cell");
+  // The content-box pair the last round used as a bare column width is gone.
+  expect(comment).not.toContain("462px");
+  expect(comment).not.toContain("828px");
 });

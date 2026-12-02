@@ -1403,23 +1403,33 @@ kbd {
    cannot serve them, because what narrows that column is the agent panel and
    not the window: at a 1440px window with the panel open at 820px the column
    is 360px, the count's cell falls to 0px, the row grows from 35.5px to
-   113.5px and its text paints across the next column. Measured in Chrome in
-   2px steps, the count stops being worth a cell at about 120px; the column is
-   503px when it is that wide, so the rows answer the main column's own width,
-   which is already a container for the tab row (620px) and the Files pane
-   (720px), and drop the count at 460px.
+   113.5px and its text paints across the next column.
+
+   Three widths are in play and each number below names its own. The column's
+   border box is what getBoundingClientRect reports; clientWidth is the same
+   less the scrollbar; the @container query measures the padding box less the
+   scrollbar, which is clientWidth minus the 28px of side padding while the
+   panel is open and minus the 16px overlay padding below 860px. Measured with
+   a sentinel rule, that query box is the same scrolled or not, so the bar does
+   not move these rows: at an 855px window the box is 823px and at 484px it is
+   452px, flat or scrolling.
+
+   The count stops being worth a cell at about 120px. In the panel's sweep the
+   count's cell is 121px at a 504px column and 0px at a 500px column, and at a
+   1440px window that column is a 676px panel. So the rows answer the main
+   column's own width, which is already a container for the tab row (620px)
+   and the Files pane (720px), and drop the count at a 460px query box, with
+   the cell still ~137px at that box and narrowing to nothing 80px below it.
 
    The two rules are not partners: the 860px rule names .shell-row alone and
-   never touched a workspace row. So with no panel and a column of 462px to
-   828px neither rule fires for the workspace row: it keeps three cells and its
-   count while the shell row is down to two, which is the split this round left
-   as it found it (the user's scope was the 460px container only). Below 860px
-   the window rule still owns the overlay layout for the shell row; the 460px
-   rule owns the panel's narrowing for both.
-
-   Closed, the panel reserves no scrollbar, so the column's query size loses
-   15px once the page scrolls; measured, the rows still flip between a 492px
-   and a 494px column scrolled or not, so the bar does not move this one. */
+   never touched a workspace row. So with no panel the split runs from a 493px
+   to an 860px column (border box and clientWidth alike, the bar out of the
+   query), neither rule firing for the workspace row while the shell row is
+   down to two cells; at 861px the sidebar comes back into the layout and both
+   rows are three again. That is the split this round left as it found it (the
+   user's scope was the 460px container only). Below 860px the window rule
+   still owns the overlay layout for the shell row; the 460px rule owns the
+   panel's narrowing for both. */
 @container (max-width: 460px) {
   .workspace-row > summary,
   .shell-row {
