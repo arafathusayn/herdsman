@@ -2379,23 +2379,36 @@ mark {
   min-height: 0;
 }
 
-/* One row: close, the name with its status and agent, then the tools. */
+/* One row: close, the name with its status and agent, then the tools. A narrow
+   panel wraps the tools under the name instead of letting the chips paint over
+   them: at a 340px panel the title box shrank to 73px while its chips ran 62px
+   past it, over the first tool button, and the name itself got 0px. Wrapped,
+   the name takes what its chips leave and truncates, and the tools keep a row
+   of their own with the icons at its right end. */
 .panel-head {
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 8px 10px 6px;
+  flex-wrap: wrap;
 }
 
+/* The title asks for a chip's width (140px: status, role and agent, plus a name
+   stub) when the head measures it, so the row wraps its tools under the name
+   at a narrow panel and keeps them beside it at a wide one. The name's own
+   basis is zero: it shrinks and ellipsizes before anything wraps. */
 .panel-title {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex: 1;
+  flex: 1 1 140px;
   min-width: 0;
 }
 
 .panel-title h2 {
+  /* The name gives way first: its basis is zero, so it shrinks and ellipsizes
+     to whatever the chips leave. */
+  flex: 1 1 0%;
   min-width: 0;
   margin: 0;
   font-size: 15px;
@@ -2417,6 +2430,9 @@ mark {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 2px;
+  /* Under the name, the tool row keeps the panel's right edge: the head's
+     margin would otherwise shrink-wrap it. */
+  margin-left: auto;
 }
 
 /* The pane's details, folded to one line in the bar: Details, then its id
