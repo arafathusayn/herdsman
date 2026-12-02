@@ -2417,15 +2417,15 @@ mark {
   flex-wrap: wrap;
 }
 
-/* One line: the name, then its chips. The chips are a wrapping row of their own
-   inside it, so a title that cannot fit its chips beside the name gives them a
-   second line under it rather than run past the title. */
 .panel-head > .icon-btn {
   /* Line one, always: on a tall head the close stays beside the name instead of
      centring against the chips' second row. */
   align-self: flex-start;
 }
 
+/* One line: the name, then its chips. The chips are a wrapping row of their own
+   inside it, so a title that cannot fit its chips beside the name gives them a
+   second line under it rather than run past the title. */
 .panel-title {
   display: flex;
   flex-wrap: nowrap;
@@ -2436,9 +2436,10 @@ mark {
 }
 
 .panel-title h2 {
-  /* The name keeps a 40px stub on its own flex basis and does not shrink under
-     it. A short name stops at its own text width, so the chips sit 8px after it
-     as they always have; a long one truncates. */
+  /* The name has a 40px flex basis and does not shrink under it, so it can never
+     collapse to nothing beside its chips. A short name still renders at its own
+     text width, the chips 8px after it as they always have; a long one takes what
+     the chips leave and ellipsizes. */
   flex: 1 0 40px;
   min-width: 0;
   max-width: max-content;

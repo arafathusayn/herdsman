@@ -46,8 +46,9 @@ test("the title keeps one line and wraps its chips inside it", () => {
   const title = rule(".panel-title");
   expect(title).toContain("flex-wrap: nowrap");
   expect(title).toContain("align-items: flex-start");
-  // The name keeps a 40px stub on its own basis and never shrinks under it, and
-  // a short name still stops at its own text width so the chips sit 8px after.
+  // The name has a minimum 40px flex basis and never shrinks under it: a short
+  // name renders at its own text width (the chips 8px after it), a long one
+  // ellipsizes at the space left, and the name is never 0.
   const h2 = rule(".panel-title h2");
   expect(h2).toContain("flex: 1 0 40px");
   expect(h2).toContain("max-width: max-content");
