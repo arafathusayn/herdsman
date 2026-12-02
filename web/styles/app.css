@@ -2398,12 +2398,13 @@ mark {
    chip's width and the pane's name; the head's own content decides, not a fixed
    breakpoint. Narrower than that the chips wrap among themselves under the name,
    so the head is at most three rows, name and first chip, the rest of the chips,
-   then the tools, and 100px tall at the 340px panel floor. Everything in the
-   title sits on its first line, so the close button and the name line up even
-   when the chips take two more lines under them. */
+   then the tools, and 100px tall at the 340px panel floor. The close, the title
+   and the tools all hang from the head's first line: on a tall head the close
+   stays beside the name rather than centring against the chips' second row, and
+   the tools keep the head's bottom-right corner. */
 .panel-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
   padding: 8px 10px 6px;
   flex-wrap: wrap;
@@ -2438,8 +2439,7 @@ mark {
 
 /* The chips keep their own width and wrap among themselves when they run out of
    room: an ellipsized chip reads as a broken one, a whole chip on the next line
-   reads as a narrow panel. The row aligns to the name's first line, not to the
-   middle of the wrapped chips. */
+   reads as a narrow panel. */
 .panel-title .sub {
   display: flex;
   flex: 0 1 auto;
@@ -2447,7 +2447,6 @@ mark {
   gap: 6px;
   min-width: 0;
   align-items: center;
-  align-self: flex-start;
 }
 
 .panel-title .sub > * {
@@ -2460,8 +2459,10 @@ mark {
   justify-content: flex-end;
   gap: 2px;
   /* Under the name, the tool row keeps the panel's right edge: the head's
-     margin would otherwise shrink-wrap it. */
+     margin would otherwise shrink-wrap it. It hangs from the head's last line,
+     so a tall title still puts the icons against the panel's corner. */
   margin-left: auto;
+  align-self: flex-end;
 }
 
 /* The pane's details, folded to one line in the bar: Details, then its id

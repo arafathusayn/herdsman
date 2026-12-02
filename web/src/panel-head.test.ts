@@ -19,11 +19,18 @@ const rule = (selector: string): string => {
 };
 
 test("the panel's head wraps instead of painting the tools over the chips", () => {
-  expect(rule(".panel-head")).toContain("flex-wrap: wrap");
+  // The head hangs its parts from the first line, and the tool row from the
+  // last, so a tall title keeps the close beside the name and the icons in the
+  // head's bottom corner.
+  const head = rule(".panel-head");
+  expect(head).toContain("flex-wrap: wrap");
+  expect(head).toContain("align-items: flex-start");
   // The title asks for more than one chip's width, so the head gives the tools a
   // row of their own as soon as a name stub and the chips would not fit beside.
   expect(rule(".panel-title")).toContain("flex: 1 1 260px");
-  expect(rule(".panel-tools")).toContain("margin-left: auto");
+  const tools = rule(".panel-tools");
+  expect(tools).toContain("margin-left: auto");
+  expect(tools).toContain("align-self: flex-end");
 });
 
 test("the title keeps one line and wraps its chips inside it", () => {
@@ -42,6 +49,5 @@ test("the title keeps one line and wraps its chips inside it", () => {
   const sub = rule(".panel-title .sub");
   expect(sub).toContain("flex: 0 1 auto");
   expect(sub).toContain("flex-wrap: wrap");
-  expect(sub).toContain("align-self: flex-start");
   expect(rule(".panel-title .sub > *")).toContain("flex: none");
 });
