@@ -589,14 +589,16 @@ function PanelHead(props: { member: Member; controller: AgentController }) {
         <Icon paths={icons.close} />
       </button>
       <div class="panel-title">
-        <h2>{props.member.title}</h2>
+        <h2 title={props.member.title}>{props.member.title}</h2>
         <div class="sub">
           <Pill status={props.member.status} />
           <Show when={props.member.role === "adjutant" || props.member.role === "orchestrator"}>
             <span class={`chip role-${props.member.role}`}>{roleName[props.member.role]}</span>
           </Show>
           <Show when={props.member.agent?.agent}>
-            <span class="chip">{props.member.agent?.display_agent ?? props.member.agent?.agent}</span>
+            <span class="chip" title={props.member.agent?.display_agent ?? props.member.agent?.agent}>
+              {props.member.agent?.display_agent ?? props.member.agent?.agent}
+            </span>
           </Show>
         </div>
       </div>

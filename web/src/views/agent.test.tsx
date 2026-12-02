@@ -261,7 +261,7 @@ function oldPanel(m: Member | null, o: { view: "log" | "terminal"; open: boolean
           el(
             "div",
             { class: "panel-title" },
-            el("h2", null, m.title),
+            el("h2", { title: m.title }, m.title),
             el(
               "div",
               { class: "sub" },
@@ -269,7 +269,13 @@ function oldPanel(m: Member | null, o: { view: "log" | "terminal"; open: boolean
               m.role === "adjutant" || m.role === "orchestrator"
                 ? el("span", { class: `chip role-${m.role}` }, roleName[m.role])
                 : null,
-              m.agent?.agent ? el("span", { class: "chip" }, m.agent.display_agent ?? m.agent.agent) : null,
+              m.agent?.agent
+                ? el(
+                    "span",
+                    { class: "chip", title: m.agent.display_agent ?? m.agent.agent },
+                    m.agent.display_agent ?? m.agent.agent,
+                  )
+                : null,
             ),
           ),
           el(
