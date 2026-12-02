@@ -10,7 +10,9 @@ import { join } from "node:path";
 // themselves under the name instead of shrinking or painting over anything, and
 // the head is one row only where that line also holds the name, every chip and
 // the tool row (528px with one or two chips, 688-716px with three). It is never
-// taller than three rows (100px at the 340px floor). The rules these replaced (a wrapping title with a 140px basis, a
+// taller than three rows (100px at the 340px floor), and the name's line is
+// centred on the close's, so a one-row head matches the old layout's vertical
+// position. The rules these replaced (a wrapping title with a 140px basis, a
 // greedy name) left 44 four-row cases and 46 with the close centred against a
 // 131px title.
 
@@ -22,12 +24,14 @@ const rule = (selector: string): string => {
 };
 
 test("the panel's head wraps instead of painting the tools over the chips", () => {
-  // The head hangs its parts from the first line, and the tool row from the
-  // last, so a tall title keeps the close beside the name and the icons in the
-  // head's bottom corner.
+  // The head centres its parts, so a one-row head puts the name's line on the
+  // 32px close's centre; the close then pins itself to the first line and the
+  // tool row hangs off the last, so a tall title keeps the close beside the name
+  // and the icons in the head's bottom corner.
   const head = rule(".panel-head");
   expect(head).toContain("flex-wrap: wrap");
-  expect(head).toContain("align-items: flex-start");
+  expect(head).toContain("align-items: center");
+  expect(rule(".panel-head > .icon-btn")).toContain("align-self: flex-start");
   // The title asks for more than one chip's width, so the head gives the tools a
   // row of their own as soon as a name stub and the chips would not fit beside.
   expect(rule(".panel-title")).toContain("flex: 1 1 260px");

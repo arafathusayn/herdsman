@@ -2404,12 +2404,14 @@ mark {
    wrapped among themselves under the name at 480-686px. At the floor the chips
    and the tools both take a line, so the head is three rows and 100px tall.
 
-   The close, the title and the tools all hang from the head's first line: on a
-   tall head the close stays beside the name rather than centring against the
-   chips' second row, and the tools keep the head's bottom-right corner. */
+   The close hangs from the head's first line and the tools from its last, so on
+   a tall head the close sits beside the name rather than centring against the
+   chips' second row, and the icons keep the head's bottom-right corner. The
+   head's own line is centred, so where the head is one row the name's line sits
+   on the 32px close's centre as it did before this change. */
 .panel-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 6px;
   padding: 8px 10px 6px;
   flex-wrap: wrap;
@@ -2418,6 +2420,12 @@ mark {
 /* One line: the name, then its chips. The chips are a wrapping row of their own
    inside it, so a title that cannot fit its chips beside the name gives them a
    second line under it rather than run past the title. */
+.panel-head > .icon-btn {
+  /* Line one, always: on a tall head the close stays beside the name instead of
+     centring against the chips' second row. */
+  align-self: flex-start;
+}
+
 .panel-title {
   display: flex;
   flex-wrap: nowrap;
