@@ -51,13 +51,36 @@ test("a workspace row's count ellipsizes instead of painting over the next cell"
   expect(clip).toContain("min-width: 0");
 });
 
-test("the narrow-window rule stays for the overlay layout", () => {
+test("a workspace row's label ellipsizes on one line too", () => {
+  // Column 2 is the workspace's label (or a pane's). It had no .clip either, so
+  // a long multi-word label wrapped the row from 35.5px to 55px at every column
+  // it was given, whichever width the count's cell was at. The class is the
+  // same one the count and the shell row's path carry.
+  const clip = rule(".clip");
+  expect(clip).toContain("white-space: nowrap");
+  // The label is column 2 of both rows in the view; see the shell.test.tsx case.
+});
+
+test("the narrow-window rule owns only the shell row, and the comment says so", () => {
   // Below 860px the sidebar lies over the page, so the main column is the
-  // window and the window's own rule still owns that case. Both hide the same
-  // cell, so a column that is both narrow and short is laid out once.
+  // window. The window rule names .shell-row only; on a workspace row it has
+  // never fired, and this change does not widen it. So from a 462px to an 828px
+  // column with no panel, the workspace row keeps three cells while the shell
+  // row drops to two, and the comment has to say that rather than "both hide
+  // the same cell".
   const at = css.indexOf("@media (max-width: 860px)");
   expect(at).toBeGreaterThan(-1);
-  expect(css.slice(at, css.indexOf("\n}", css.indexOf(".shell-row", at)))).toContain(
-    "grid-template-columns: 80px minmax(0, 1fr)",
+  const block = css.slice(at, css.indexOf("\n}\n", css.indexOf(".shell-row", at)));
+  expect(block).toContain(".shell-row {");
+  expect(block).toContain("grid-template-columns: 80px minmax(0, 1fr)");
+  // The workspace row is not in it: that is the fact the old comment got wrong.
+  expect(block).not.toContain(".workspace-row");
+
+  const comment = css.slice(
+    css.indexOf("/* The workspace page's rows"),
+    css.indexOf("\n}\n", css.indexOf(".workspace-row > summary > :last-child") + 40),
   );
+  expect(comment).toContain("462");
+  expect(comment).toContain("828");
+  expect(comment).not.toContain("both hide the same cell");
 });
