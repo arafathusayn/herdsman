@@ -945,7 +945,10 @@ kbd {
 
 /* The Team tab: a kanban board. Its lanes sit side by side when their own
    minimum fits and stack when it does not, so a narrow main column keeps the
-   cards whole instead of scrolling them under a bar. */
+   cards whole instead of scrolling them under a bar.
+   The minimum leaves the panel's gutter room: beside the default panel at
+   1440px wide the board has 497px, and the gutter's scrollbar takes its 15px
+   from that, so 250px lanes would stack a board that fits side by side. */
 .team {
   display: grid;
   gap: 12px;
@@ -959,7 +962,7 @@ kbd {
 
 .kanban {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
   gap: 12px;
   align-items: start;
   padding-bottom: 6px;
