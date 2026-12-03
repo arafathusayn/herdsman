@@ -172,8 +172,9 @@ applyTermScheme(loadTermScheme(), false);
 applyCodeTheme(loadCodeTheme(), false);
 loadWidths();
 installTooltips();
+const hasPanel = memo(() => !!store.state().view.pane);
 effect(() => {
-  document.body.classList.toggle("has-panel", !!store.state().view.pane);
+  document.body.classList.toggle("has-panel", hasPanel());
   // Opening a panel takes its room from the sidebar as well as the main
   // column. Its element lands with this update, so lay the columns out again
   // once the frame has run and its width can be measured.

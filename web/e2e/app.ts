@@ -24,6 +24,7 @@ export async function appChecks(browser: Browser, mock: Mock, check: Check): Pro
     await sdkPages(browser, mock, check, errors);
     await frameAndNavigation(browser, mock, check, errors);
     await keptAcrossRenders(browser, mock, check, errors);
+    await panelLayout(browser, mock, check, errors);
     await dialogs(browser, mock, check, errors);
     await pairing(browser, mock, check, errors);
     await linkToNewHost(browser, mock, check, errors);
@@ -314,6 +315,52 @@ async function keptAcrossRenders(browser: Browser, mock: Mock, check: Check, err
     check("activity: a new event keeps the rows' nodes", now.connected);
     check("activity: a new event keeps the scroll position", Math.abs(now.y - before.y) < 1, `${before.y} -> ${now.y}`);
   }
+  await page.close();
+}
+
+async function panelLayout(browser: Browser, mock: Mock, check: Check, errors: string[]): Promise<void> {
+  // Opening a panel measures it through document.querySelector(".panel") inside
+  // reapplyWidths. Count those reads across a state write that keeps the pane.
+  const page = await open(browser, mock, errors, "/?r=auth");
+  await page.setViewport({ width: 900, height: 800 });
+  await page.waitForSelector('.kanban .card[data-pane="p2"]', { timeout: 5000 });
+  await page.click('.kanban .card[data-pane="p2"]');
+  await page.waitForFunction(() => document.body.classList.contains("has-panel"), { timeout: 2000 });
+  await page.waitForSelector(".panel .col-resize.left", { timeout: 2000 });
+  const navWidth = (): Promise<string> =>
+    page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--nav-size").trim());
+  await page.waitForFunction(
+    () => getComputedStyle(document.documentElement).getPropertyValue("--nav-size").trim() === "200px",
+    { timeout: 2000 },
+  );
+  const openWidth = await navWidth();
+  await sleep(100);
+  await page.evaluate(() => {
+    const original = document.querySelector.bind(document);
+    let reads = 0;
+    (document as unknown as { querySelector: (selector: string) => Element | null }).querySelector = (selector) => {
+      if (selector === ".panel") reads++;
+      return original(selector);
+    };
+    (window as unknown as { panelReads: () => number }).panelReads = () => reads;
+  });
+  mock.setStatus("p2", "idle");
+  await page.waitForSelector('.kanban .card[data-pane="p2"].s-idle', { timeout: 3000 });
+  await sleep(100);
+  const reads = await page.evaluate(() => (window as unknown as { panelReads: () => number }).panelReads());
+  check("panel layout: an unrelated state write does not re-lay out the columns", reads === 0, String(reads));
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.body.classList.contains("has-panel"), { timeout: 2000 });
+  await page.waitForFunction(
+    () => getComputedStyle(document.documentElement).getPropertyValue("--nav-size").trim() === "248px",
+    { timeout: 2000 },
+  );
+  const closedWidth = await navWidth();
+  check(
+    "panel layout: opening and closing still re-lay out the columns",
+    openWidth === "200px" && closedWidth === "248px",
+    `${openWidth} -> ${closedWidth}`,
+  );
   await page.close();
 }
 
