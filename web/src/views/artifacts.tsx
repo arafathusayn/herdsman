@@ -2,6 +2,7 @@ import { batch, For, memo, onCleanup, Show, signal } from "@reactre/core";
 import { map } from "@reactre/core/features/lists";
 
 import { listArtifacts, openArtifact } from "../api.ts";
+import { clock, useClock } from "../clock.ts";
 import { Highlight } from "../components/highlight.tsx";
 import { Icon } from "../components/icons.tsx";
 import { fuzzy } from "../fuzzy.ts";
@@ -12,6 +13,8 @@ import type { Artifact } from "../types.ts";
 import { toast } from "../ui.ts";
 
 const refreshEvery = 5000;
+/** How many search rows render at once; the count label still names every match. */
+const visibleMatches = 200;
 // A row in a group holds no search hits; one array, so an unchanged row's highlight memo keeps its value.
 const noHits: readonly number[] = [];
 
@@ -183,7 +186,7 @@ function ArtifactRow(props: {
 }) {
   // A push carries new artifact objects: each part is its own memo, so an
   // unchanged row leaves its text and highlights alone, as the status pill does.
-  const age = memo(() => ago(props.item.modified));
+  const age = memo(() => ago(props.item.modified, clock()));
   const full = memo(() => artifactPath(props.item));
   const slash = memo(() => props.item.path.lastIndexOf("/"));
   const name = memo(() => props.item.path.slice(slash() + 1));
@@ -250,6 +253,8 @@ function ArtifactGroupView(props: { group: ArtifactGroup; current: string; state
 
 export function ArtifactsView(props: { state: ArtifactsState }) {
   onCleanup(() => props.state.search(null));
+  // The rows and the viewer name an age; the shared clock steps them while the tab is open.
+  useClock();
   const snapshot = props.state.state;
   const query = memo(() => snapshot().query.trim());
   const current = memo(() => snapshot().selected || (snapshot().items[0] ? artifactPath(snapshot().items[0]!) : ""));
@@ -266,7 +271,7 @@ export function ArtifactsView(props: { state: ArtifactsState }) {
   // A push carries new artifact objects: the size and age line is a memo, so it is rewritten only when it changes.
   const itemMeta = memo(() => {
     const page = item();
-    return page ? `${rootLabel(page.root)} · ${size(page.size)} · ${ago(page.modified)}` : "";
+    return page ? `${rootLabel(page.root)} · ${size(page.size)} · ${ago(page.modified, clock())}` : "";
   });
   const frame = memo(() => {
     const value = body();
@@ -276,14 +281,24 @@ export function ArtifactsView(props: { state: ArtifactsState }) {
     const value = body();
     return value.kind === "note" ? value : null;
   });
-  const matches = memo(() =>
-    snapshot()
-      .items.map((item) => ({ item, match: fuzzy(query(), item.path) }))
+  // An empty query matches nothing: the groups show instead, and 600 pages stay unsearched.
+  const matches = memo(() => {
+    const q = query();
+    if (!q) return [];
+    return snapshot()
+      .items.map((item) => ({ item, match: fuzzy(q, item.path) }))
       .filter((entry): entry is { item: Artifact; match: NonNullable<ReturnType<typeof fuzzy>> } => !!entry.match)
-      .sort((left, right) => right.match.score - left.match.score),
-  );
+      .sort((left, right) => right.match.score - left.match.score);
+  });
   const active = memo(() => Math.min(snapshot().active, Math.max(0, matches().length - 1)));
-  const rows = map(matches, (entry) => entry, { keyed: (entry) => artifactPath(entry.item) });
+  // The first rows of a large match set render; the cursor's row always does, so a
+  // keyboard walk slides the window instead of pointing at a row that is not there.
+  const shown = memo(() => {
+    const count = matches().length;
+    const first = Math.max(0, Math.min(active() - visibleMatches + 1, count - visibleMatches));
+    return matches().slice(first, first + visibleMatches);
+  });
+  const rows = map(shown, (entry) => entry, { keyed: (entry) => artifactPath(entry.item) });
   const groups = map(
     () => {
       // Built with push; the map is local, so no copy is shared and one walk groups the pages.
@@ -344,6 +359,9 @@ export function ArtifactsView(props: { state: ArtifactsState }) {
             onKeyDown={key}
           />
           <span class="files-count">{count()}</span>
+          <Show when={query() && matches().length > visibleMatches}>
+            <span class="files-shown">{`showing ${Math.min(visibleMatches, matches().length)} of ${matches().length}`}</span>
+          </Show>
         </label>
         <div class="file-groups" role="listbox" aria-label="Artifacts">
           <Show when={snapshot().loaded} fallback={<p class="file-empty">Looking for HTML pages…</p>}>

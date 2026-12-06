@@ -1,6 +1,7 @@
 import type { ResourcesResponse } from "@herdsman/sdk/herdsman/daemon/v1/ledger";
-import { For, Show, signal } from "@reactre/core";
+import { For, onCleanup, Show, signal } from "@reactre/core";
 
+import { latest } from "../../latest.ts";
 import { services } from "../../sdk/index.ts";
 import { Failure, fieldValue, NotServed, PageFrame } from "../load.tsx";
 
@@ -10,18 +11,20 @@ export function WorktreesPage() {
   const [reply, setReply] = signal<ResourcesResponse | null>(null);
   const [error, setError] = signal<unknown>(undefined);
 
-  // Two lookups can be out at once; only the one made last may change the page.
-  let latest = 0;
+  // Two lookups can be out at once: only the one made last may change the page,
+  // and a page that went takes none of them.
+  const reads = latest();
+  onCleanup(() => reads.stop());
   const look = async (event: Event) => {
     event.preventDefault();
-    const mine = ++latest;
+    const mine = reads.begin();
     setError(undefined);
     setReply(null);
     try {
       const found = await services().ledger.resources({ commonDir: commonDir().trim(), task: task().trim() });
-      if (mine === latest) setReply(() => found);
+      if (reads.current(mine)) setReply(() => found);
     } catch (failure) {
-      if (mine === latest) setError(() => failure);
+      if (reads.current(mine)) setError(() => failure);
     }
   };
 

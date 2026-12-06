@@ -1,5 +1,6 @@
 import { beforeEach, expect, test } from "bun:test";
 
+import { setClock } from "../clock.ts";
 import { mountRoot } from "../components/mount-root.ts";
 import { type FakeElement, type FakeNode, installFakeDocument, ops, resetOps } from "../test-dom-core.ts";
 import { dump } from "../testdom.ts";
@@ -89,4 +90,30 @@ test("a Docs push with the same pages rewrites no artifact row text", async () =
   state.update("");
   expect(writes()).toBe(0);
   expect(dump(view as FakeNode)).toBe(before);
+});
+
+// The clock's step rewrites an age label and nothing else: no row is made again.
+test("a clock step writes only the age labels, and no row is rebuilt", async () => {
+  serveText();
+  const now = Date.parse("2026-12-06T12:00:00Z");
+  setClock(now);
+  const state = createFilesState("r1");
+  const view = fake(mountRoot("div", () => <FilesView state={state} />).el);
+  const ten = new Date(now - 10 * 60_000).toISOString();
+  state.update(routeOf([{ path: "00-route.md", size: 10, modified: ten }]), "");
+  await settle();
+  const row = (): FakeElement => {
+    const pane = elements(view as FakeNode)[0]!;
+    const details = elements(elements(pane)[1]!)[0]!;
+    return elements(details)[1]!;
+  };
+  const held = row();
+  const before = dump(view as FakeNode);
+  resetOps();
+  setClock(now + 60_000);
+  // The two age labels change; the rows themselves are the same nodes.
+  expect(row()).toBe(held);
+  expect(ops.moves + ops.clones).toBe(0);
+  expect(dump(view as FakeNode)).toBe(before.replaceAll("10m ago", "11m ago"));
+  expect(dump(view as FakeNode)).toContain("11m ago");
 });

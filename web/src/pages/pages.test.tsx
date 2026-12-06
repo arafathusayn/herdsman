@@ -1,5 +1,7 @@
 import { beforeEach, expect, test } from "bun:test";
 
+import { attach } from "@reactre/core";
+
 import { bindHost } from "../sdk/index.ts";
 import { type FakeElement, type FakeNode, installFakeDocument } from "../test-dom-core.ts";
 import { mount } from "../test-mount.ts";
@@ -619,4 +621,30 @@ test("worktrees shows the newest lookup when an older one answers last", async (
   await settle();
   expect(text(root)).toContain("second");
   expect(text(root)).not.toContain("first");
+});
+
+// The page can go while a lookup is out: nothing may resolve into it after that.
+test("a lookup that answers after the page went changes nothing", async () => {
+  let answer: ((value: Response) => void) | undefined;
+  bindHost({ url: "http://host", device: "d" }, (url) => {
+    const path = url.slice("http://host".length + SERVICE.length);
+    if (path !== "daemon.v1.LedgerService/Resources") return Promise.resolve(Response.json({}, { status: 501 }));
+    return new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+  });
+  const page = pageById("worktrees")!;
+  const box = document.createElement("div");
+  const dispose = attach(() => page.view(), box);
+  await settle();
+  fill(all(box as unknown as FakeElement, "input")[0]!, "/w/.git");
+  fill(all(box as unknown as FakeElement, "input")[1]!, "one");
+  dispatch(all(box as unknown as FakeElement, "form")[0]!, "submit");
+  await settle();
+  dispose();
+  // Disposed, the answer has nowhere to land; a write would throw here.
+  expect(() => {
+    answer!(Response.json({ records: [{ kind: "process", id: "late", command: "late" }], plan: { lines: [] } }));
+  }).not.toThrow();
+  await settle();
 });

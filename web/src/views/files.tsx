@@ -2,6 +2,7 @@ import { batch, For, memo, onCleanup, Show, signal } from "@reactre/core";
 import { map } from "@reactre/core/features/lists";
 
 import { routeFile } from "../api.ts";
+import { clock, useClock } from "../clock.ts";
 import { Highlight } from "../components/highlight.tsx";
 import { Icon } from "../components/icons.tsx";
 import { fuzzy } from "../fuzzy.ts";
@@ -48,6 +49,22 @@ export interface FilesState {
   retry: () => void;
   search: (input: HTMLInputElement | null) => void;
   focusSearch: () => void;
+}
+
+/** What the file list depends on: a route whose id, folder, name and files are the same shows the same list. */
+function sameFiles(held: Route | null, route: Route): boolean {
+  if (held === route) return true;
+  if (held === null || held.id !== route.id || held.dir !== route.dir || held.name !== route.name) return false;
+  const a = held.files ?? [],
+    b = route.files ?? [];
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!,
+      y = b[i]!;
+    // An index loop over two lists of the same length: a lookup per file is not needed.
+    if (x.path !== y.path || x.size !== y.size || x.modified !== y.modified) return false;
+  }
+  return true;
 }
 
 /** Data and local preferences persist for this route; components own its DOM. */
@@ -110,7 +127,12 @@ export function createFilesState(routeId: string): FilesState {
     update: (route, selected) =>
       batch(() => {
         selected ||= "00-route.md";
-        if (state().route !== route || state().selected !== selected) set({ route, selected });
+        // A push rebuilds the route object, files and all. When the list it carries
+        // says what the last did, the held route stays: the groups and their rows
+        // read the same objects, so neither is walked again.
+        const held = state().route;
+        const next = sameFiles(held, route) ? held! : route;
+        if (next !== held || state().selected !== selected) set({ route: next, selected });
         load();
       }),
     query: (query) => set({ query, active: 0 }),
@@ -142,7 +164,7 @@ function FileRow(props: {
 }) {
   // A push carries new file objects: each part is its own memo, so an unchanged
   // row leaves its text and highlights alone, as the status pill does.
-  const age = memo(() => ago(props.file.modified));
+  const age = memo(() => ago(props.file.modified, clock()));
   const slash = memo(() => props.file.path.lastIndexOf("/"));
   const name = memo(() => props.file.path.slice(slash() + 1));
   const dir = memo(() => (slash() < 0 ? "" : props.file.path.slice(0, slash() + 1)));
@@ -214,6 +236,8 @@ function FileGroupView(props: { group: FileGroup; state: FilesState }) {
 
 export function FilesView(props: { state: FilesState }) {
   onCleanup(() => props.state.search(null));
+  // The rows and the viewer name an age; the shared clock steps them while the tab is open.
+  useClock();
   const snapshot = props.state.state;
   const files = memo(() => snapshot().route?.files ?? []);
   const query = memo(() => snapshot().query.trim());
@@ -231,12 +255,12 @@ export function FilesView(props: { state: FilesState }) {
   const active = memo(() => Math.min(snapshot().active, Math.max(0, matches().length - 1)));
   // The first rows of a large match set render; the cursor's row always does, so a
   // keyboard walk slides the window instead of pointing at a row that is not there.
-  const window = memo(() => {
+  const shown = memo(() => {
     const count = matches().length;
     const first = Math.max(0, Math.min(active() - visibleMatches + 1, count - visibleMatches));
     return matches().slice(first, first + visibleMatches);
   });
-  const rows = map(window, (entry) => entry, { keyed: (entry) => entry.file.path });
+  const rows = map(shown, (entry) => entry, { keyed: (entry) => entry.file.path });
   const groups = map(
     () => {
       // Built with push; the map is local, so no copy is shared and one walk groups the files.
@@ -269,7 +293,7 @@ export function FilesView(props: { state: FilesState }) {
   // A push carries new file objects: the size and age line is a memo, so it is rewritten only when it changes.
   const fileMeta = memo(() => {
     const file = selectedFile();
-    return file ? `${size(file.size)} · ${ago(file.modified)}` : "";
+    return file ? `${size(file.size)} · ${ago(file.modified, clock())}` : "";
   });
   let root!: HTMLDivElement, search!: HTMLInputElement;
   const key = (event: KeyboardEvent): void => {

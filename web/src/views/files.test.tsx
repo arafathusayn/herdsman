@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 
 import { applyCodeTheme } from "../appearance.ts";
+import { setClock } from "../clock.ts";
 import { Icon } from "../components/icons.tsx";
 import { icons } from "../icons.ts";
 import { ago } from "../model.ts";
@@ -32,6 +33,8 @@ let fetched: string[] = [];
 
 beforeEach(() => {
   installFakeDocument();
+  // The ages on this page read the shared clock; each test starts it at the system's.
+  setClock(Date.now());
   const doc = g["document"] as Record<string, unknown>;
   doc["documentElement"] = { dataset: {}, style: { setProperty() {}, removeProperty() {} } };
   applyCodeTheme("match", false);
@@ -49,6 +52,8 @@ beforeEach(() => {
   }) as typeof fetch;
 });
 afterEach(async () => {
+  // A test that moved the shared clock puts it back on the system's.
+  setClock(Date.now());
   await settle(); // loads still pending render before the fakes go
   delete proto["querySelector"];
   store.go = realGo;
@@ -442,4 +447,64 @@ test("only the last eight documents are held", async () => {
   v.update(route, paths[9]!);
   await settle();
   expect(fetched).toEqual([paths[0]!]);
+});
+
+// The channel poll no longer writes an unchanged list, so "3m ago" needs a clock
+// of its own: the shared one, which no push drives.
+test("an age steps with the shared clock, with no push at all", async () => {
+  const now = Date.parse("2026-12-06T12:00:00Z");
+  setClock(now);
+  const v = createView("r1");
+  const ten = new Date(now - 10 * 60_000).toISOString();
+  v.update(routeOf([{ path: "a.md", size: 10, modified: ten }]), "");
+  await settle();
+  const row = child(v.el, 0, 1, 0, 1);
+  const small = elements(row).at(-1)!;
+  expect(small.textContent).toBe("10m ago");
+  setClock(now + 60_000);
+  expect(small.textContent).toBe("11m ago");
+  // The clock wrote a label, not a read: the file list is untouched.
+  expect(fetched).toEqual(["00-route.md"]);
+});
+
+// An SSE push rebuilds the route object, files and all. When the files say the
+// same thing the list must keep the object it has, so the groups and their rows
+// are not walked again for nothing.
+test("a push with an unchanged file signature keeps the route object it shows", async () => {
+  const v = createView("r1");
+  v.update(routeOf(files), "");
+  await settle();
+  const held = v.state().route;
+  expect(held).not.toBeNull();
+  v.update(routeOf(files.map((file) => ({ ...file }))), "");
+  expect(v.state().route).toBe(held!);
+  // A size alone is part of the signature: it changes what the viewer's line says.
+  const resized = files.map((file, i) => (i === 0 ? { ...file, size: 11 } : { ...file }));
+  v.update(routeOf(resized), "");
+  expect(v.state().route).not.toBe(held!);
+  expect(v.state().route?.files?.[0]?.size).toBe(11);
+});
+
+test("a push that drops or adds a file is a new list", () => {
+  const v = createView("r1");
+  v.update(routeOf(files), "");
+  const held = v.state().route;
+  v.update(routeOf(files.slice(0, 3)), "");
+  expect(v.state().route).not.toBe(held!);
+  expect(v.state().route?.files?.length).toBe(3);
+  v.update(routeOf([...files, file("doc/y.md")]), "");
+  expect(v.state().route?.files?.length).toBe(6);
+});
+
+test("a route with a different name, folder on disk or id is a new route, not the same files", () => {
+  const v = createView("r1");
+  v.update(routeOf(files), "");
+  const held = v.state().route;
+  // The copy button names the folder it is in, so a moved route is a new one.
+  v.update({ ...routeOf(files), dir: "/work/moved" }, "");
+  expect(v.state().route).not.toBe(held!);
+  v.update(routeOf(files), "");
+  expect(v.state().route).not.toBe(held!);
+  v.update({ ...routeOf(files), name: "renamed" }, "");
+  expect(v.state().route?.name).toBe("renamed");
 });
