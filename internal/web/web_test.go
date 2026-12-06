@@ -661,8 +661,8 @@ func TestTerminalInputIsNotLogged(t *testing.T) {
 	}
 	ch, _, entries := f.hub.subscribe()
 	f.hub.unsubscribe(ch)
-	if len(entries) != 0 {
-		t.Fatalf("activity got %+v", entries)
+	if len(entries) != 0 && string(entries) != "null" {
+		t.Fatalf("activity got %s", entries)
 	}
 }
 

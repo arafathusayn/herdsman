@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/herdr"
@@ -111,19 +112,23 @@ type Hub struct {
 	retryBase, retryMax time.Duration
 	retryWait           func(time.Duration) <-chan time.Time
 
-	// refreshMu serializes refreshes; last is when the latest one ended.
+	// refreshMu serializes refreshes; last is when the latest one ended, as
+	// UnixNano so a fresh check reads it without taking refreshMu, which a
+	// slow snapshot may hold for seconds.
 	refreshMu sync.Mutex
-	last      time.Time
+	last      atomic.Int64
 	lastPanes []string
 	// routes caches each route folder's parsed file by its size and time,
 	// so an unchanged route is not read again (A24); refreshMu guards it.
 	routes map[string]cachedRoute
 
-	mu      sync.Mutex
-	state   State
-	encoded []byte
-	entries []Entry
-	subs    map[chan message]struct{}
+	mu       sync.Mutex
+	state    State
+	encoded  []byte
+	loaded   bool // the state holds a snapshot (not the zero State)
+	entries  []Entry
+	entryEnc []byte // entries as the stream sends them, built with them
+	subs     map[chan message]struct{}
 }
 
 type message struct {
@@ -157,17 +162,24 @@ func (h *Hub) Run(ctx context.Context) {
 	go h.statusLoop(ctx)
 	tick := time.NewTicker(h.every)
 	defer tick.Stop()
+	// debounce coalesces a burst of refresh requests (a split fires created,
+	// updated and layout at once) into one refresh, on a timer that is
+	// reached for again instead of one allocated per burst.
+	debounce := time.NewTimer(time.Hour)
+	debounce.Stop()
+	defer debounce.Stop()
+	debounced := false
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-h.refreshReq:
-			// Coalesce bursts: a split fires created, updated and layout at once.
-			select {
-			case <-time.After(100 * time.Millisecond):
-			case <-ctx.Done():
-				return
+			if !debounced {
+				debounced = true
+				debounce.Reset(100 * time.Millisecond)
 			}
+		case <-debounce.C:
+			debounced = false
 			h.refresh(ctx)
 		case <-tick.C:
 			// Nobody watches: skip the herdr call and the route folder walk.
@@ -188,15 +200,31 @@ func (h *Hub) watched() bool {
 }
 
 // fresh refreshes the state when no refresh ran for one period, which
-// happens only while no browser watched.
+// happens only while no browser watched. It never touches refreshMu unless
+// the state is stale, so a routine request does not wait behind a refresh.
 func (h *Hub) fresh() {
-	h.refreshMu.Lock()
-	stale := time.Since(h.last) >= h.every
-	h.refreshMu.Unlock()
-	if stale {
-		h.refresh(context.Background())
+	if time.Since(time.Unix(0, h.last.Load())) < h.every {
+		return
 	}
+	staleBarrier()
+	h.refreshIfStale(context.Background())
 }
+
+// refreshIfStale refreshes when no refresh ended since it was found stale:
+// callers that all found it stale queue here, and only the first runs the
+// snapshot; the others find it fresh and read the state it wrote.
+func (h *Hub) refreshIfStale(ctx context.Context) {
+	h.refreshMu.Lock()
+	defer h.refreshMu.Unlock()
+	if time.Since(time.Unix(0, h.last.Load())) < h.every {
+		return
+	}
+	h.refreshLocked(ctx)
+}
+
+// staleBarrier runs between finding the state stale and refreshing it; tests
+// hold every caller there to prove they share one refresh.
+var staleBarrier = func() {}
 
 // Refresh asks for a new snapshot soon.
 func (h *Hub) Refresh() {
@@ -321,6 +349,9 @@ func (h *Hub) Log(e Entry) {
 	if len(h.entries) > eventLog {
 		h.entries = h.entries[len(h.entries)-eventLog:]
 	}
+	// Built here, with the entries, so a browser connecting reads the same
+	// bytes the entries encode to, without marshalling 200 entries a time.
+	h.entryEnc, _ = json.Marshal(h.entries)
 	h.mu.Unlock()
 	h.broadcast(message{"entry", b})
 }
@@ -328,7 +359,12 @@ func (h *Hub) Log(e Entry) {
 func (h *Hub) refresh(ctx context.Context) {
 	h.refreshMu.Lock()
 	defer h.refreshMu.Unlock()
-	defer func() { h.last = time.Now() }()
+	h.refreshLocked(ctx)
+}
+
+// refreshLocked reads herdr and the route folders; refreshMu must be held.
+func (h *Hub) refreshLocked(ctx context.Context) {
+	defer func() { h.last.Store(time.Now().UnixNano()) }()
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	snap, err := h.client.Snapshot(cctx)
@@ -343,7 +379,7 @@ func (h *Hub) refresh(ctx context.Context) {
 	b, _ := json.Marshal(st)
 	h.mu.Lock()
 	changed := !bytes.Equal(b, h.encoded)
-	h.state, h.encoded = st, b
+	h.state, h.encoded, h.loaded = st, b, true
 	h.mu.Unlock()
 	if changed {
 		h.broadcast(message{"state", b})
@@ -472,13 +508,13 @@ func (h *Hub) Current() State {
 	return h.state
 }
 
-func (h *Hub) subscribe() (chan message, []byte, []Entry) {
+func (h *Hub) subscribe() (chan message, []byte, []byte) {
 	h.fresh()
 	ch := make(chan message, 64)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.subs[ch] = struct{}{}
-	return ch, h.encoded, slices.Clone(h.entries)
+	return ch, h.encoded, h.entryEnc
 }
 
 func (h *Hub) unsubscribe(ch chan message) {

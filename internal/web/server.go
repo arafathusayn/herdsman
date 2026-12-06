@@ -354,8 +354,8 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 		if state != nil {
 			write("state", state)
 		}
-		if b, err := json.Marshal(entries); err == nil {
-			write("entries", b)
+		if entries != nil {
+			write("entries", entries)
 		}
 	}) {
 		return
