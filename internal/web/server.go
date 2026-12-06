@@ -4,6 +4,8 @@
 package web
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -12,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net"
@@ -19,6 +22,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -43,6 +47,11 @@ type Server struct {
 	cfg     Config
 	devices *devices
 	assets  fs.FS
+	// assetInfo indexes the embedded assets by path: their content-hash ETag
+	// and, for the types worth it, their gzip form, both read-only once a
+	// handler is made.
+	assetMu   sync.Mutex
+	assetInfo map[string]assetEntry
 	// diffSlots bounds how many code diff requests run git at once.
 	diffSlots chan struct{}
 	artifacts *artifacts
@@ -51,6 +60,12 @@ type Server struct {
 	now     func() time.Time
 	// lastActivity is the unix time of the last recorded user action.
 	lastActivity atomic.Int64
+}
+
+// assetEntry is one embedded asset, as a handler serves it.
+type assetEntry struct {
+	etag    string
+	gzipped []byte // nil when the asset is not worth compressing
 }
 
 // Config is what one run of the server is set up with.
@@ -425,6 +440,8 @@ func (s *Server) pane(w http.ResponseWriter, r *http.Request) {
 }
 
 // routeFile serves one Markdown file from a route folder the hub knows.
+// The ETag is over the redacted bytes, so a secret the response carries as
+// the marker never changes the tag, and a repeat read is bodyless.
 func (s *Server) routeFile(w http.ResponseWriter, r *http.Request) {
 	rv := findRoute(s.hub.Current().Routes, r.URL.Query().Get("route"))
 	if rv == nil {
@@ -436,9 +453,19 @@ func (s *Server) routeFile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 		return
 	}
+	// Redacted here, not only by the response writer: the tag must cover the
+	// text the browser gets, and only here is it known.
+	redacted := s.cfg.Redactor.String(string(b))
+	sum := sha256.Sum256([]byte(redacted))
+	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "no-cache")
+	if IfNoneMatch(r, etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(b)
+	_, _ = io.WriteString(w, redacted)
 }
 
 func (s *Server) action(w http.ResponseWriter, r *http.Request) {
@@ -485,13 +512,101 @@ func (s *Server) static(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "web assets are not built into this binary: run `make web` and build again", http.StatusNotFound)
 		return
 	}
-	// Asset names carry no hash, so the browser revalidates every load.
+	// Asset names carry no hash, so the browser revalidates every load. The
+	// tag is the asset's content hash, which revalidating reads without
+	// sending the asset again.
+	e, ok := s.asset(p)
+	if !ok {
+		http.ServeFileFS(w, r, s.assets, p)
+		return
+	}
 	w.Header().Set("Cache-Control", "no-cache")
 	if strings.HasSuffix(p, ".html") {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Security-Policy", appPolicy)
 	}
+	w.Header().Set("ETag", e.etag)
+	// Compressed static assets are served here, not through the mux: they
+	// hold no user secrets, and redaction would scan compressed bytes.
+	// A range request keeps identity bytes, whose offsets it names.
+	if e.gzipped != nil && r.Header.Get("Range") == "" && acceptsGzip(r) {
+		// A compressed body is another representation, so it gets its own
+		// tag; the identity tag stays valid for the bytes it names.
+		gzTag := `"` + strings.Trim(e.etag, `"`) + `-gzip"`
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Vary", "Accept-Encoding")
+		w.Header().Set("ETag", gzTag)
+		if IfNoneMatch(r, gzTag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		http.ServeContent(w, r, p, time.Time{}, bytes.NewReader(e.gzipped))
+		return
+	}
 	http.ServeFileFS(w, r, s.assets, p)
+}
+
+// acceptsGzip says whether the request accepts a gzip-encoded response.
+func acceptsGzip(r *http.Request) bool {
+	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		name, params, _ := strings.Cut(strings.TrimSpace(part), ";")
+		if !strings.EqualFold(name, "gzip") {
+			continue
+		}
+		q, _ := strings.CutPrefix(strings.TrimSpace(params), "q=")
+		return q != "0" && q != "0.0" && q != "0.00" && q != "0.000"
+	}
+	return false
+}
+
+// IfNoneMatch says whether the request's If-None-Match covers etag.
+func IfNoneMatch(r *http.Request, etag string) bool {
+	for _, tag := range strings.Split(r.Header.Get("If-None-Match"), ",") {
+		tag = strings.TrimSpace(tag)
+		if tag == "*" || tag == etag || strings.TrimPrefix(tag, "W/") == etag {
+			return true
+		}
+	}
+	return false
+}
+
+// asset returns the indexed form of one embedded asset, building and
+// keeping it on first use.
+func (s *Server) asset(p string) (assetEntry, bool) {
+	s.assetMu.Lock()
+	defer s.assetMu.Unlock()
+	if e, ok := s.assetInfo[p]; ok {
+		return e, true
+	}
+	b, err := fs.ReadFile(s.assets, p)
+	if err != nil {
+		return assetEntry{}, false
+	}
+	sum := sha256.Sum256(b)
+	e := assetEntry{etag: `"` + hex.EncodeToString(sum[:8]) + `"`}
+	if compressible(p) {
+		var z bytes.Buffer
+		zw, _ := gzip.NewWriterLevel(&z, gzip.BestCompression)
+		_, _ = zw.Write(b)
+		_ = zw.Close()
+		if z.Len() < len(b) {
+			e.gzipped = z.Bytes()
+		}
+	}
+	if s.assetInfo == nil {
+		s.assetInfo = map[string]assetEntry{}
+	}
+	s.assetInfo[p] = e
+	return e, true
+}
+
+// compressible says whether an asset's type gains from gzip.
+func compressible(p string) bool {
+	switch path.Ext(p) {
+	case ".js", ".css", ".svg", ".json", ".map":
+		return true
+	}
+	return false
 }
 
 // appPolicy is the app page's content security policy. The app may reach
