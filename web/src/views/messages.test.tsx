@@ -481,3 +481,26 @@ test("a failed body read retries on reopening and survives a component remount",
   expect(remounted.textContent).toContain("retried body");
   expect(calls).toBe(2);
 });
+
+// A session that expands and closes many messages keeps no body it no longer shows.
+test("closing a message drops its body, and the cache holds at most fifty", async () => {
+  const read = new Set<string>();
+  const state = createMessagesState(async (_to, id) => {
+    read.add(id);
+    return `body ${id}`;
+  });
+  const ready = (id: string): ChannelMessage => msg(id, { state: "ready" });
+  for (let i = 0; i < 60; i++) state.toggle(ready(`m${i}`));
+  await flush();
+  expect(read.size).toBe(60);
+  expect(state.bodies().size).toBe(60); // every one is open, so every one is shown
+  for (let i = 0; i < 45; i++) state.toggle(ready(`m${i}`));
+  expect(state.bodies().size).toBe(15);
+  expect(state.bodies().has("m0")).toBe(false);
+  expect(state.bodies().has("m59")).toBe(true);
+  // Reopening a closed message reads it again.
+  read.clear();
+  state.toggle(ready("m0"));
+  await flush();
+  expect([...read]).toEqual(["m0"]);
+});

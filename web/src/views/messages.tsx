@@ -32,19 +32,45 @@ export interface MessagesState {
   toggle: (message: ChannelMessage) => void;
 }
 
+/** How many message bodies stay cached; a long session drops its oldest. */
+const bodyCacheSize = 50;
+
 /** Body requests and expansion survive a tab switch without a global redraw. */
 export function createMessagesState(read: typeof messageBody = messageBody): MessagesState {
   const [expanded, setExpanded] = signal(new Set<string>());
   const [bodies, setBodies] = signal(new Map<string, Loaded>());
-  const put = (id: string, value: Loaded): void => setBodies((current) => new Map([...current, [id, value]]));
+  // A write moves its message to the newest end and drops the oldest beyond the
+  // cap, never one still open: an open body is on screen.
+  const put = (id: string, value: Loaded): void =>
+    setBodies((current) => {
+      const next = new Map(current);
+      next.delete(id);
+      next.set(id, value);
+      for (const key of next.keys()) {
+        if (next.size <= bodyCacheSize) break;
+        if (!expanded().has(key)) next.delete(key);
+      }
+      return next;
+    });
+  // Closing a message drops its body: a reopened one reads again, and a long
+  // session keeps no text it does not show.
+  const drop = (id: string): void =>
+    setBodies((current) => {
+      if (!current.has(id)) return current;
+      const next = new Map(current);
+      next.delete(id);
+      return next;
+    });
   const toggle = (message: ChannelMessage): void => {
     if (message.state !== "ready" && message.state !== "cur") return;
     const closing = expanded().has(message.id);
     batch(() => {
       setExpanded((current) => {
         const next = new Set(current);
-        if (closing) next.delete(message.id);
-        else next.add(message.id);
+        if (closing) {
+          next.delete(message.id);
+          drop(message.id);
+        } else next.add(message.id);
         return next;
       });
       if (!closing && (!bodies().has(message.id) || bodies().get(message.id)?.error)) {
