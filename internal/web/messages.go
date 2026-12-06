@@ -169,42 +169,47 @@ type Channel struct {
 	Alerts   []ChannelAlert   `json:"alerts"`
 }
 
+// beforeEnvelopeRead runs just before an envelope is read; tests count
+// reads through it.
+var beforeEnvelopeRead = func(string) {}
+
 // readEnvelope reads and checks one envelope file, as the channel's own
-// envelope check does.
-func readEnvelope(p string) (*envelope, error) {
+// envelope check does, and returns the bytes it checked.
+func readEnvelope(p string) (*envelope, []byte, error) {
+	beforeEnvelopeRead(p)
 	b, err := inbox.ReadBounded(p, envelopeMax)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := inbox.StrictJSON(b); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	raw := json.RawMessage(b)
 	if !inbox.KeysExactly(raw, "body", "from", "from_identity", "id", "kind", "reply_to", "time", "to", "to_identity", "version") {
-		return nil, errors.New("envelope keys")
+		return nil, nil, errors.New("envelope keys")
 	}
 	var m map[string]json.RawMessage
 	_ = json.Unmarshal(b, &m)
 	if !inbox.IdentityOK(m["from_identity"]) || !inbox.IdentityOK(m["to_identity"]) {
-		return nil, errors.New("envelope identity")
+		return nil, nil, errors.New("envelope identity")
 	}
 	var e envelope
 	if err := json.Unmarshal(b, &e); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	base := filepath.Base(p)
 	if e.Version != 1 || e.ID+".md" != base || !inbox.IDOK(e.ID) || !inbox.NameShape(e.From) ||
 		!inbox.NameShape(e.To) || !kinds[e.Kind] || (e.ReplyTo != "" && !inbox.IDOK(e.ReplyTo)) ||
 		e.Time < 0 || utf8.RuneCountInString(e.Body) > 65536 { // jq's length counts code points
 
-		return nil, errors.New("envelope fields")
+		return nil, nil, errors.New("envelope fields")
 	}
-	return &e, nil
+	return &e, b, nil
 }
 
 // ackValid mirrors the channel's ack check: an intake record bound to the
-// envelope's bytes and the claim that read it.
-func ackValid(root, box, id string) bool {
+// envelope's bytes, env, and the claim that read it.
+func ackValid(root, box, id string, env []byte) bool {
 	if !inbox.NoLinks(filepath.Join(root, box), filepath.Join(root, box, "ack"), filepath.Join(root, box, "cur"), filepath.Join(root, "ids", id)) {
 		return false
 	}
@@ -222,8 +227,7 @@ func ackValid(root, box, id string) bool {
 	if json.Unmarshal(b, &a) != nil || a.ID != id || a.Claim == "" || a.Time == nil || a.Record == "" || a.Checksum == nil {
 		return false
 	}
-	env, err := inbox.ReadBounded(filepath.Join(root, box, "cur", id+".md"), envelopeMax)
-	if err != nil || inbox.Digest(env) != *a.Checksum {
+	if env == nil || inbox.Digest(env) != *a.Checksum {
 		return false
 	}
 	claim, err := inbox.ReadBounded(filepath.Join(root, "ids", id, "claim"), 4096)
@@ -388,12 +392,14 @@ func filesChannel(ch Channel, root string) Channel {
 			files, _ := filepath.Glob(filepath.Join(root, box, state, "*.md"))
 			b.Counts[state] = len(files)
 			for _, f := range files {
-				env, err := readEnvelope(f)
+				env, raw, err := readEnvelope(f)
 				if err != nil {
 					b.Suspicious++
 					continue
 				}
-				acked := state == "cur" && ackValid(root, box, env.ID)
+				// The ack's checksum is over the bytes just read: a second
+				// read would only pay to learn the same bytes again.
+				acked := state == "cur" && ackValid(root, box, env.ID, raw)
 				if (state == "ready" || state == "cur") && !acked {
 					b.Unacked++
 				}
@@ -490,7 +496,7 @@ func verifiedBody(root, box, id string) (string, bool) {
 		if !inbox.RealDirs(root, box, state) {
 			continue
 		}
-		env, err := readEnvelope(filepath.Join(root, box, state, id+".md"))
+		env, _, err := readEnvelope(filepath.Join(root, box, state, id+".md"))
 		if err == nil && env.To == box {
 			return env.Body, true
 		}

@@ -54,6 +54,11 @@ type Server struct {
 	assetInfo map[string]assetEntry
 	// diffSlots bounds how many code diff requests run git at once.
 	diffSlots chan struct{}
+	// diffs shares each route's diff between callers and for diffTTL; the
+	// route view is shared too, so its file list is read once a refresh.
+	diffMu    sync.Mutex
+	diffs     map[string]*diffAnswer
+	diffTTL   time.Duration
 	artifacts *artifacts
 	// catalog lists the harnesses a new route can start.
 	catalog *catalogSource
@@ -140,6 +145,7 @@ func NewServer(c *herdr.Client, hub *Hub, q *Queue, cfg Config) *Server {
 	return &Server{
 		hub: hub, queue: q, client: c, cfg: cfg, devices: newDevices(cfg.Token), assets: sub,
 		diffSlots: make(chan struct{}, 2), artifacts: newArtifacts(),
+		diffTTL: diffTTL,
 		catalog: newCatalogSource(catalog.ExecRunner), now: time.Now,
 	}
 }

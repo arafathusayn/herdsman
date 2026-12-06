@@ -195,16 +195,88 @@ func worktreeDir(project, cell string) string {
 	return filepath.Join(project, cell)
 }
 
+// diffTTL bounds how long one route's diff answer is shared: a browser
+// polls every few seconds and a second tab asks at the same time, and the
+// git run costs tens of milliseconds each.
+const diffTTL = 3 * time.Second
+
+// diffCompute runs the git reads for one route view; tests watch it.
+var diffCompute = computeRouteDiff
+
+// computeRouteDiff marshals a route's diff sources.
+func computeRouteDiff(ctx context.Context, rv *RouteView, snap func() State) ([]byte, error) {
+	rt := rv.Route
+	st := snap()
+	return json.Marshal(map[string]any{"sources": routeDiffs(ctx, rt, workers(st.Snapshot, rt))})
+}
+
+// diffAnswer is one route's diff, as it was computed and when, and whether
+// a run is in flight behind it.
+type diffAnswer struct {
+	b    []byte
+	err  error
+	at   time.Time
+	runs bool
+	done chan struct{}
+}
+
+// diffFor returns the route's diff, shared with the callers that ask while
+// one is computed and reused for the ttl: it bounds how stale the answer
+// may be, not whether git runs again. Within the ttl the answer keeps
+// exact git truth, which no file time can promise.
+func (s *Server) diffFor(ctx context.Context, rv *RouteView) ([]byte, error) {
+	s.diffMu.Lock()
+	a := s.diffs[rv.ID]
+	if a == nil {
+		a = &diffAnswer{}
+		if s.diffs == nil {
+			s.diffs = map[string]*diffAnswer{}
+		}
+		s.diffs[rv.ID] = a
+	}
+	if a.runs {
+		done := a.done
+		s.diffMu.Unlock()
+		select {
+		case <-done:
+			return a.b, a.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if a.b != nil && time.Since(a.at) < s.diffTTL {
+		b, err := a.b, a.err
+		s.diffMu.Unlock()
+		return b, err
+	}
+	a.runs, a.done = true, make(chan struct{})
+	done := a.done
+	s.diffMu.Unlock()
+
+	b, err := diffCompute(ctx, rv, s.hub.Current)
+
+	s.diffMu.Lock()
+	if err != nil {
+		// A failed run is the caller's answer, not the next one's: only a
+		// diff that was read is reused.
+		b = nil
+	}
+	a.b, a.err, a.at, a.runs = b, err, time.Now(), false
+	close(done)
+	s.diffMu.Unlock()
+	return b, err
+}
+
 // routeDiff serves the code diffs of one route. Reading them runs git a few
-// times per task, so at most two requests read at once; the ETag lets a
-// polling browser get a bodyless 304 while nothing changes.
+// times per task, so one run serves every caller and the read stands for
+// the ttl; the ETag lets a polling browser get a bodyless 304 while nothing
+// changes.
 func (s *Server) routeDiff(w http.ResponseWriter, r *http.Request) {
 	rv := findRoute(s.hub.Current().Routes, r.URL.Query().Get("route"))
 	if rv == nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown route"})
 		return
 	}
-	rt := rv.Route
 	select {
 	case s.diffSlots <- struct{}{}:
 		defer func() { <-s.diffSlots }()
@@ -213,8 +285,7 @@ func (s *Server) routeDiff(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	st := s.hub.Current()
-	b, err := json.Marshal(map[string]any{"sources": routeDiffs(ctx, rt, workers(st.Snapshot, rt))})
+	b, err := s.diffFor(ctx, rv)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -223,7 +294,7 @@ func (s *Server) routeDiff(w http.ResponseWriter, r *http.Request) {
 	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "no-cache")
-	if r.Header.Get("If-None-Match") == etag {
+	if IfNoneMatch(r, etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}

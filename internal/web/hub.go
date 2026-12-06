@@ -430,9 +430,11 @@ func (h *Hub) loadRoutes(snap herdr.Snapshot) []RouteView {
 		}
 		// The parsed file is shared between refreshes; the folder's file
 		// list is read each time, so a new document shows without a change
-		// to the route file.
+		// to the route file. The walk is one: a parse that reread the file
+		// left its list empty for this one, and a cached parse holds the
+		// list it was read with for this cycle only.
 		cp := *tail.Route
-		cp.Files = route.ListFiles(d)
+		cp.Files = listRouteFiles(d)
 		r := &cp
 		out = append(out, RouteView{Route: r, ID: routeID(r.Dir, r.Name), Live: isLive(r, panes, agentAt, claimed),
 			OlderRunState: tail.Total - len(r.RunState), RunStateFrom: tail.From(), History: tail.History(), tail: tail})
@@ -444,6 +446,10 @@ func (h *Hub) loadRoutes(snap herdr.Snapshot) []RouteView {
 	}
 	return out
 }
+
+// listRouteFiles lists a route folder's files for a view; tests count the
+// walks through it.
+var listRouteFiles = route.ListFiles
 
 // cachedRoute is one parsed route file and the size and time it had.
 type cachedRoute struct {
@@ -464,7 +470,7 @@ func (h *Hub) loadRoute(dir string) (*route.Tail, bool) {
 	}
 	c, ok := h.routes[dir]
 	if !ok || !route.SameState(c.info, st) || c.tail.Unverified() {
-		tail, err := route.LoadBounded(dir, runStateKept, c.tail)
+		tail, err := route.LoadBoundedWithoutFiles(dir, runStateKept, c.tail)
 		if err != nil {
 			delete(h.routes, dir)
 			return nil, false

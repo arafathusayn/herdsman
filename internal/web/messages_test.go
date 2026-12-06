@@ -201,7 +201,7 @@ func TestEnvelopeBodyLimitCountsCodePoints(t *testing.T) {
 	env := strings.Replace(envelopeJSON("m000000000009", "boss", "front", "brief", ""), `"{\"version\":1,\"text\":\"hello\"}"`, string(body), 1)
 	p := filepath.Join(dir, "m000000000009.md")
 	writeFile(t, p, env)
-	if _, err := readEnvelope(p); err != nil {
+	if _, _, err := readEnvelope(p); err != nil {
 		t.Fatalf("a 40000-character body was refused: %v", err)
 	}
 }
@@ -271,7 +271,7 @@ func TestEnvelopeRefusesMistypedFields(t *testing.T) {
 	good := envelopeJSON("m000000000009", "boss", "front", "brief", "")
 	p := filepath.Join(dir, "m000000000009.md")
 	writeFile(t, p, good)
-	if _, err := readEnvelope(p); err != nil {
+	if _, _, err := readEnvelope(p); err != nil {
 		t.Fatalf("a good envelope was refused: %v", err)
 	}
 	for _, c := range [][2]string{
@@ -288,7 +288,7 @@ func TestEnvelopeRefusesMistypedFields(t *testing.T) {
 			t.Fatalf("fixture has no %s", c[0])
 		}
 		writeFile(t, p, bad)
-		if _, err := readEnvelope(p); err == nil {
+		if _, _, err := readEnvelope(p); err == nil {
 			t.Errorf("accepted %s", c[1])
 		}
 	}
