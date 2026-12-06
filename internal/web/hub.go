@@ -117,17 +117,23 @@ type Hub struct {
 	// slow snapshot may hold for seconds.
 	refreshMu sync.Mutex
 	last      atomic.Int64
+	// loaded says whether a snapshot has ever been written: until it has,
+	// every read is stale, so the first read blocks for the first snapshot
+	// instead of serving the zero State.
+	loaded    atomic.Bool
 	lastPanes []string
 	// routes caches each route folder's parsed file by its size and time,
 	// so an unchanged route is not read again (A24); refreshMu guards it.
 	routes map[string]cachedRoute
 
-	mu       sync.Mutex
-	state    State
-	encoded  []byte
-	loaded   bool // the state holds a snapshot (not the zero State)
-	entries  []Entry
-	entryEnc []byte // entries as the stream sends them, built with them
+	mu      sync.Mutex
+	state   State
+	encoded []byte
+	entries []Entry
+	// entryEnc is entries as the stream sends them, built when a browser
+	// connects and dropped when an entry is logged, so the hot path only
+	// appends and connect is the one that pays for the frame.
+	entryEnc []byte
 	subs     map[chan message]struct{}
 }
 
@@ -200,10 +206,11 @@ func (h *Hub) watched() bool {
 }
 
 // fresh refreshes the state when no refresh ran for one period, which
-// happens only while no browser watched. It never touches refreshMu unless
-// the state is stale, so a routine request does not wait behind a refresh.
+// happens only while no browser watched, and once before the first snapshot
+// is in: it never touches refreshMu unless the state is stale, so a routine
+// request does not wait behind a refresh.
 func (h *Hub) fresh() {
-	if time.Since(time.Unix(0, h.last.Load())) < h.every {
+	if h.loaded.Load() && time.Since(time.Unix(0, h.last.Load())) < h.every {
 		return
 	}
 	staleBarrier()
@@ -216,7 +223,7 @@ func (h *Hub) fresh() {
 func (h *Hub) refreshIfStale(ctx context.Context) {
 	h.refreshMu.Lock()
 	defer h.refreshMu.Unlock()
-	if time.Since(time.Unix(0, h.last.Load())) < h.every {
+	if h.loaded.Load() && time.Since(time.Unix(0, h.last.Load())) < h.every {
 		return
 	}
 	h.refreshLocked(ctx)
@@ -349,9 +356,9 @@ func (h *Hub) Log(e Entry) {
 	if len(h.entries) > eventLog {
 		h.entries = h.entries[len(h.entries)-eventLog:]
 	}
-	// Built here, with the entries, so a browser connecting reads the same
-	// bytes the entries encode to, without marshalling 200 entries a time.
-	h.entryEnc, _ = json.Marshal(h.entries)
+	// The frame a browser reads on connect is built on that connect: entries
+	// come far more often than connections, so this is the hot path.
+	h.entryEnc = nil
 	h.mu.Unlock()
 	h.broadcast(message{"entry", b})
 }
@@ -364,7 +371,13 @@ func (h *Hub) refresh(ctx context.Context) {
 
 // refreshLocked reads herdr and the route folders; refreshMu must be held.
 func (h *Hub) refreshLocked(ctx context.Context) {
-	defer func() { h.last.Store(time.Now().UnixNano()) }()
+	// Closed over, not passed: the time is when the refresh ended, and a
+	// defer would otherwise take it before the snapshot runs. loaded is set
+	// under the same defer, after the state it promises is written.
+	defer func() {
+		h.loaded.Store(true)
+		h.last.Store(time.Now().UnixNano())
+	}()
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	snap, err := h.client.Snapshot(cctx)
@@ -379,7 +392,7 @@ func (h *Hub) refreshLocked(ctx context.Context) {
 	b, _ := json.Marshal(st)
 	h.mu.Lock()
 	changed := !bytes.Equal(b, h.encoded)
-	h.state, h.encoded, h.loaded = st, b, true
+	h.state, h.encoded = st, b
 	h.mu.Unlock()
 	if changed {
 		h.broadcast(message{"state", b})
@@ -520,6 +533,15 @@ func (h *Hub) subscribe() (chan message, []byte, []byte) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.subs[ch] = struct{}{}
+	// Always a frame, even with no entries: a browser reconnecting to a
+	// restarted server clears the log it kept instead of showing it as this
+	// run's. An empty list is "[]", which the app reads as no entries.
+	if h.entryEnc == nil {
+		h.entryEnc = []byte("[]")
+		if len(h.entries) > 0 {
+			h.entryEnc, _ = json.Marshal(h.entries)
+		}
+	}
 	return ch, h.encoded, h.entryEnc
 }
 

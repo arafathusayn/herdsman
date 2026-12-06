@@ -3,10 +3,11 @@ package web
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"testing"
 	"testing/fstest"
@@ -19,7 +20,7 @@ import (
 func staticFixture(t *testing.T, assets fstest.MapFS) *fixture {
 	t.Helper()
 	f := newFixture(t)
-	f.srv.assets = assets
+	f.setAssets(t, assets)
 	return f
 }
 
@@ -73,7 +74,8 @@ func TestStaticConditionalGetIs304(t *testing.T) {
 }
 
 // A browser that accepts gzip gets the compressed asset, byte-identical
-// after decompression, with Vary: Accept-Encoding so caches split on it.
+// after decompression. A compressible asset varies on Accept-Encoding
+// whichever form is sent, so a cache splits on it either way.
 func TestStaticServesGzipWhenAccepted(t *testing.T) {
 	js := bytes.Repeat([]byte("console.log('a fairly compressible line');\n"), 500)
 	f := staticFixture(t, fstest.MapFS{
@@ -101,16 +103,19 @@ func TestStaticServesGzipWhenAccepted(t *testing.T) {
 	if n, _ := io.Copy(io.Discard, res.Body); n != 0 {
 		t.Fatalf("%d bytes left after the gzip stream", n)
 	}
-	// The same asset without gzip is the identity bytes.
+	// The same asset without gzip is the identity bytes, and still varies.
 	res = staticGet(t, f, "/app.js", map[string]string{"Accept-Encoding": "identity"})
 	got, _ = io.ReadAll(res.Body)
 	if res.Header.Get("Content-Encoding") != "" || !bytes.Equal(got, js) {
 		t.Fatalf("identity: encoding %q, %d bytes", res.Header.Get("Content-Encoding"), len(got))
 	}
+	if res.Header.Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("identity vary = %q", res.Header.Get("Vary"))
+	}
 }
 
 // A range request is answered from the identity bytes: compressing would
-// make the byte offsets the wrong ones.
+// make the byte offsets the wrong ones. It still names what it varies on.
 func TestStaticRangeSkipsGzip(t *testing.T) {
 	js := bytes.Repeat([]byte("0123456789"), 100)
 	f := staticFixture(t, fstest.MapFS{
@@ -124,6 +129,9 @@ func TestStaticRangeSkipsGzip(t *testing.T) {
 	body, _ := io.ReadAll(res.Body)
 	if res.StatusCode != http.StatusPartialContent || !bytes.Equal(body, js[10:20]) {
 		t.Fatalf("range: %d, %q", res.StatusCode, body)
+	}
+	if res.Header.Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("range vary = %q", res.Header.Get("Vary"))
 	}
 }
 
@@ -141,22 +149,18 @@ func TestStaticCachePolicyStays(t *testing.T) {
 }
 
 // Redaction still covers every API response, the pane text and the event
-// stream: serving assets unredacted must not open a hole in them.
+// stream: serving assets unredacted must not open a hole in them. The
+// redactor is set before the handler is built, which is when redact decides.
 func TestRedactionSurvivesTheAssetBypass(t *testing.T) {
 	f := newFixture(t)
 	f.herdr.Handle("pane.read", func(p map[string]any) (any, string) {
 		return map[string]any{"read": map[string]any{"pane_id": p["pane_id"], "text": "token " + testSecret}}, ""
 	})
-	f.srv.cfg.Redactor = secrets.NewRedactor(testSecret)
-	h := f.srv.Handler()
+	f.setRedactor(t, secrets.NewRedactor(testSecret))
 
 	for _, path := range []string{"/", "/maybe-a-client-side/route"} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		req.Host = "127.0.0.1:1"
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("%s: %d", path, rec.Code)
+		if res := f.request(t, http.MethodGet, path, "", nil); res.StatusCode != http.StatusOK {
+			t.Fatalf("%s: %d", path, res.StatusCode)
 		}
 	}
 
@@ -198,18 +202,69 @@ func TestRouteFileETagsRedactedText(t *testing.T) {
 	}
 }
 
-// A secret in a static asset is no secret: assets never go through
-// redaction, and the ETag is over the bytes actually served.
+// Static assets are the build's bytes, not user data: they are served
+// verbatim, with an ETag over exactly what is sent, whether the browser
+// takes the gzip form or the identity one. Redaction would scan the
+// compressed bytes and could rewrite them, so the asset path is dispatched
+// outside it - and the redactor here is on, set before the handler is built.
+func TestStaticAssetsBypassRedaction(t *testing.T) {
+	js := bytes.Repeat([]byte("const k = '"+testSecret+"';\n"), 300)
+	f := newFixture(t)
+	f.setRedactor(t, secrets.NewRedactor(testSecret))
+	f.setAssets(t, fstest.MapFS{
+		"index.html": {Data: []byte("<!doctype html><title>app</title>")},
+		"app.js":     {Data: js},
+	})
+	sum := sha256.Sum256(js)
+	want := `"` + hex.EncodeToString(sum[:8]) + `"`
+	for _, enc := range []string{"identity", "gzip"} {
+		res := staticGet(t, f, "/app.js", map[string]string{"Accept-Encoding": enc})
+		body, _ := io.ReadAll(res.Body)
+		if res.Header.Get("Content-Encoding") == "gzip" {
+			zr, err := gzip.NewReader(bytes.NewReader(body))
+			if err != nil {
+				t.Fatalf("%s: %v", enc, err)
+			}
+			if body, err = io.ReadAll(zr); err != nil {
+				t.Fatalf("%s: %v", enc, err)
+			}
+		}
+		if !bytes.Equal(body, js) {
+			t.Fatalf("%s form altered the asset: %d bytes, want %d", enc, len(body), len(js))
+		}
+		// The identity tag names the bytes; the gzip form carries its own.
+		if enc == "identity" && res.Header.Get("ETag") != want {
+			t.Fatalf("identity ETag %q does not cover the served bytes %q", res.Header.Get("ETag"), want)
+		}
+	}
+}
+
+// A secret in an asset is still no secret: the file is the build's output,
+// and the same asset must not become redacted just because a redactor runs.
 func TestStaticAssetIsServedVerbatim(t *testing.T) {
+	body := "const k = '" + testSecret + "';"
+	f := newFixture(t)
+	f.setAssets(t, fstest.MapFS{
+		"index.html": {Data: []byte("<!doctype html>")},
+		"app.js":     {Data: []byte(body)},
+	})
+	f.setRedactor(t, secrets.NewRedactor(testSecret))
+	res := staticGet(t, f, "/app.js", nil)
+	got, _ := io.ReadAll(res.Body)
+	if string(got) != body {
+		t.Fatalf("static asset = %s", got)
+	}
+}
+
+// The asset index - the content hashes and the compressed forms - is built
+// once, with the handler, not lazily under a lock on the request path.
+func TestStaticIndexIsBuiltWithTheHandler(t *testing.T) {
 	f := staticFixture(t, fstest.MapFS{
 		"index.html": {Data: []byte("<!doctype html>")},
-		"app.js":     {Data: []byte("const k = '" + testSecret + "';")},
+		"app.js":     {Data: bytes.Repeat([]byte("console.log(1);\n"), 100)},
 	})
-	f.srv.cfg.Redactor = secrets.NewRedactor(testSecret)
-	res := staticGet(t, f, "/app.js", nil)
-	body, _ := io.ReadAll(res.Body)
-	if !bytes.Contains(body, []byte(testSecret)) {
-		t.Fatalf("static asset was altered: %s", body)
+	if _, ok := f.srv.asset("app.js"); !ok {
+		t.Fatal("the index Handler built has no app.js")
 	}
 }
 

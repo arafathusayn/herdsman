@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"math"
 	"net"
@@ -25,6 +26,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 	"github.com/arafathusayn/herdsman/internal/route"
+	"github.com/arafathusayn/herdsman/internal/secrets"
 )
 
 const routeMD = "# Route t\n\nOrchestrator: this session, pane w1:p1 (tab w1:t1).\n\n" +
@@ -124,6 +126,24 @@ func newFixture(t *testing.T) *fixture {
 	t.Cleanup(f.http.Close)
 	f.authed = map[string]string{"Authorization": "Bearer " + f.pairDevice(t)}
 	return f
+}
+
+// setAssets gives the fixture another embedded asset tree and rebuilds its
+// handler, the way a build ships the tree inside the binary: the handler
+// reads the assets when it is made.
+func (f *fixture) setAssets(t *testing.T, assets fs.FS) {
+	t.Helper()
+	f.srv.assets = assets
+	f.http.Config.Handler = f.srv.Handler()
+}
+
+// setRedactor turns redaction on before the handler is rebuilt: redact
+// decides once, when the handler is built, so a redactor set afterwards is
+// never on the path.
+func (f *fixture) setRedactor(t *testing.T, r *secrets.Redactor) {
+	t.Helper()
+	f.srv.cfg.Redactor = r
+	f.http.Config.Handler = f.srv.Handler()
 }
 
 // pairDevice runs the pairing flow and returns the paired browser's device
@@ -661,9 +681,58 @@ func TestTerminalInputIsNotLogged(t *testing.T) {
 	}
 	ch, _, entries := f.hub.subscribe()
 	f.hub.unsubscribe(ch)
-	if len(entries) != 0 && string(entries) != "null" {
-		t.Fatalf("activity got %s", entries)
+	if string(entries) != "[]" {
+		t.Fatalf("activity got %s, want an empty list", entries)
 	}
+}
+
+// A browser that reconnects to a restarted server gets an entries event
+// even when nothing has happened yet, so it clears the previous run's log
+// instead of showing it as current.
+func TestStreamSendsAnEmptyEntriesEvent(t *testing.T) {
+	f := newFixture(t)
+	h := NewHub(herdr.New(f.herdr.Socket), herdr.Pong{Version: "0.9.4", Protocol: 22}, nil)
+	h.refresh(context.Background())
+
+	ch, _, entries := h.subscribe()
+	h.unsubscribe(ch)
+	if entries == nil {
+		t.Fatal("an empty hub has no entries frame to send")
+	}
+	if string(entries) != "[]" && string(entries) != "null" {
+		t.Fatalf("entries frame = %s", entries)
+	}
+}
+
+// The stream writes the entries event on connect, empty or not: a
+// reconnecting browser must clear the previous run's activity log.
+func TestStreamAlwaysSendsEntries(t *testing.T) {
+	f := newFixture(t)
+	ch, _, entries := f.hub.subscribe()
+	f.hub.unsubscribe(ch)
+	if entries == nil {
+		t.Fatal("an empty hub has no entries frame to send")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, f.http.URL+"/api/stream", nil)
+	req.Header.Set("Authorization", f.authed["Authorization"])
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	sc := bufio.NewScanner(res.Body)
+	sc.Buffer(make([]byte, 1<<20), 1<<20)
+	for sc.Scan() {
+		if sc.Text() == "event: entries" {
+			if !sc.Scan() || (sc.Text() != "data: []" && sc.Text() != "data: null") {
+				t.Fatalf("entries event data = %q", sc.Text())
+			}
+			return
+		}
+	}
+	t.Fatal("no entries event on connect")
 }
 
 // The wheel scrolls herdr's scrollback where a pane has one, goes to an
@@ -778,11 +847,11 @@ func TestStaticServesIndexWithCSP(t *testing.T) {
 // need the folder's slash; any other unknown path is still the app.
 func TestStaticServesTheDocsPage(t *testing.T) {
 	f := newFixture(t)
-	f.srv.assets = fstest.MapFS{
+	f.setAssets(t, fstest.MapFS{
 		"index.html":      {Data: []byte("<!doctype html><title>herdsman</title>")},
 		"docs/index.html": {Data: []byte("<!doctype html><title>herdsman docs</title>")},
 		"docs/index.css":  {Data: []byte("body{}")},
-	}
+	})
 	for _, p := range []string{"/docs", "/docs/", "/docs?x=1"} {
 		res := f.request(t, http.MethodGet, p, "", nil)
 		body, _ := io.ReadAll(res.Body)

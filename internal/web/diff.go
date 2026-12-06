@@ -200,6 +200,10 @@ func worktreeDir(project, cell string) string {
 // git run costs tens of milliseconds each.
 const diffTTL = 3 * time.Second
 
+// diffTimeout bounds one run of the shared git reads, whatever the request
+// that started it does.
+const diffTimeout = 20 * time.Second
+
 // diffCompute runs the git reads for one route view; tests watch it.
 var diffCompute = computeRouteDiff
 
@@ -210,14 +214,21 @@ func computeRouteDiff(ctx context.Context, rv *RouteView, snap func() State) ([]
 	return json.Marshal(map[string]any{"sources": routeDiffs(ctx, rt, workers(st.Snapshot, rt))})
 }
 
-// diffAnswer is one route's diff, as it was computed and when, and whether
-// a run is in flight behind it.
-type diffAnswer struct {
+// flight is one run of a route's diff. Its result is written once, before
+// done is closed, so a waiter reads the run it waited on and never a later
+// one that started while it was still reading.
+type flight struct {
 	b    []byte
 	err  error
-	at   time.Time
-	runs bool
 	done chan struct{}
+}
+
+// diffAnswer is one route's diff: the run in flight behind it, if any, and
+// the last answer read, with when it was read.
+type diffAnswer struct {
+	run *flight
+	b   []byte
+	at  time.Time
 }
 
 // diffFor returns the route's diff, shared with the callers that ask while
@@ -234,37 +245,73 @@ func (s *Server) diffFor(ctx context.Context, rv *RouteView) ([]byte, error) {
 		}
 		s.diffs[rv.ID] = a
 	}
-	if a.runs {
-		done := a.done
+	if run := a.run; run != nil {
 		s.diffMu.Unlock()
 		select {
-		case <-done:
-			return a.b, a.err
+		case <-run.done:
+			return run.b, run.err
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
 	}
 	if a.b != nil && time.Since(a.at) < s.diffTTL {
-		b, err := a.b, a.err
+		b := a.b
 		s.diffMu.Unlock()
-		return b, err
+		return b, nil
 	}
-	a.runs, a.done = true, make(chan struct{})
-	done := a.done
+	run := &flight{done: make(chan struct{})}
+	a.run = run
 	s.diffMu.Unlock()
 
-	b, err := diffCompute(ctx, rv, s.hub.Current)
+	// The run is shared, so it may not end because the request that started
+	// it did: a closed tab would hand every other caller an empty diff and
+	// cache it. It gets its own deadline instead.
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), diffTimeout)
+	defer cancel()
+	b, err := s.computeShared(cctx, rv)
 
 	s.diffMu.Lock()
-	if err != nil {
+	run.b, run.err = b, err
+	a.run = nil
+	if err == nil {
 		// A failed run is the caller's answer, not the next one's: only a
 		// diff that was read is reused.
-		b = nil
+		a.b, a.at = b, time.Now()
 	}
-	a.b, a.err, a.at, a.runs = b, err, time.Now(), false
-	close(done)
+	close(run.done)
 	s.diffMu.Unlock()
 	return b, err
+}
+
+// computeShared runs the git reads for a shared flight, taking one of the
+// diff slots for as long as it runs: callers that only wait on it hold none,
+// so a second route's polls are not queued behind the first tab's.
+func (s *Server) computeShared(ctx context.Context, rv *RouteView) ([]byte, error) {
+	select {
+	case s.diffSlots <- struct{}{}:
+		defer func() { <-s.diffSlots }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return diffCompute(ctx, rv, s.hub.Current)
+}
+
+// pruneDiffs drops the answers of routes the hub no longer holds.
+func (s *Server) pruneDiffs(routes []RouteView) {
+	s.diffMu.Lock()
+	defer s.diffMu.Unlock()
+	if len(s.diffs) == 0 {
+		return
+	}
+	live := make(map[string]bool, len(routes))
+	for _, rv := range routes {
+		live[rv.ID] = true
+	}
+	for id, a := range s.diffs {
+		if !live[id] && a.run == nil {
+			delete(s.diffs, id)
+		}
+	}
 }
 
 // routeDiff serves the code diffs of one route. Reading them runs git a few
@@ -272,18 +319,14 @@ func (s *Server) diffFor(ctx context.Context, rv *RouteView) ([]byte, error) {
 // the ttl; the ETag lets a polling browser get a bodyless 304 while nothing
 // changes.
 func (s *Server) routeDiff(w http.ResponseWriter, r *http.Request) {
-	rv := findRoute(s.hub.Current().Routes, r.URL.Query().Get("route"))
+	routes := s.hub.Current().Routes
+	s.pruneDiffs(routes)
+	rv := findRoute(routes, r.URL.Query().Get("route"))
 	if rv == nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown route"})
 		return
 	}
-	select {
-	case s.diffSlots <- struct{}{}:
-		defer func() { <-s.diffSlots }()
-	case <-r.Context().Done():
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), diffTimeout)
 	defer cancel()
 	b, err := s.diffFor(ctx, rv)
 	if err != nil {

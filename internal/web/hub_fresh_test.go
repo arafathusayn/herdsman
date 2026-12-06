@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -143,6 +144,43 @@ func TestHubEmptyStaleReadWaitsForFirstSnapshot(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("the stale read never returned")
+	}
+}
+
+// A snapshot that ended a moment ago is fresh even before the interval has
+// passed only when one has been taken: loaded is what makes an empty hub
+// stale however recently a failed refresh bumped the clock.
+func TestHubEmptyIsAlwaysStale(t *testing.T) {
+	f := newFixture(t)
+	h := NewHub(herdr.New(f.herdr.Socket), herdr.Pong{Version: "0.9.4", Protocol: 22}, nil)
+	h.every = time.Hour
+	if h.loaded.Load() {
+		t.Fatal("a new hub reports a loaded snapshot")
+	}
+	h.last.Store(time.Now().UnixNano()) // as if a refresh had just ended
+	if h.loaded.Load() {
+		t.Fatal("the clock alone made the hub loaded")
+	}
+	if time.Since(time.Unix(0, h.last.Load())) >= h.every {
+		t.Fatal("the clock test would call this stale anyway; the test proves nothing")
+	}
+}
+
+// The entries frame a connecting browser reads is built on the connect, not
+// on every logged entry: an entry drops it and the next connect rebuilds it.
+func TestHubEntryFrameIsBuiltOnConnect(t *testing.T) {
+	f := newFixture(t)
+	f.hub.Log(Entry{At: time.Now(), Source: "web", Kind: "prompt", Text: "hello"})
+	f.hub.mu.Lock()
+	built := f.hub.entryEnc
+	f.hub.mu.Unlock()
+	if built != nil {
+		t.Fatalf("Log built the connect frame: %s", built)
+	}
+	ch, _, entries := f.hub.subscribe()
+	f.hub.unsubscribe(ch)
+	if !strings.Contains(string(entries), "hello") {
+		t.Fatalf("connect frame = %s", entries)
 	}
 }
 

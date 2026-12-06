@@ -2,10 +2,14 @@ package web
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -87,6 +91,229 @@ func TestRouteDiffETagFollowsTheBranch(t *testing.T) {
 	res = f.request(t, http.MethodGet, "/api/route/diff?route="+id, "", f.authed)
 	if got := res.Header.Get("ETag"); got == first {
 		t.Fatal("the ETag did not follow the tree's change")
+	}
+}
+
+// The shared run serves every caller, so it may not carry one caller's
+// cancellation: a tab that closes must not hand every other tab an empty
+// diff, nor cache one as a good read.
+func TestRouteDiffSurvivesLeaderCancellation(t *testing.T) {
+	f := newFixture(t)
+	id := routeID(f.routeDir, "t-2026-10-24")
+	prev := diffCompute
+	entered := make(chan struct{}, 8)
+	release := newRelease()
+	var cancelled atomic.Bool
+	diffCompute = func(ctx context.Context, rv *RouteView, snap func() State) ([]byte, error) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release.ch
+		if ctx.Err() != nil {
+			cancelled.Store(true)
+			return nil, ctx.Err()
+		}
+		return []byte(`{"sources":[]}`), nil
+	}
+	t.Cleanup(func() { diffCompute = prev; release.close() })
+
+	// The leader: a browser whose tab is closed mid-run.
+	ctx, cancel := context.WithCancel(context.Background())
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, f.http.URL+"/api/route/diff?route="+id, nil)
+	req.Header.Set("Authorization", f.authed["Authorization"])
+	go func() {
+		if res, err := http.DefaultClient.Do(req); err == nil {
+			_, _ = io.Copy(io.Discard, res.Body)
+			_ = res.Body.Close()
+		}
+	}()
+	<-entered
+	cancel()
+
+	// A healthy waiter joins the run the leader started.
+	type answer struct {
+		code int
+		body []byte
+	}
+	got := make(chan answer, 1)
+	go func() {
+		res, err := http.DefaultClient.Do(mustRequest(t, f, "/api/route/diff?route="+id))
+		if err != nil {
+			got <- answer{code: -1}
+			return
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		got <- answer{code: res.StatusCode, body: b}
+	}()
+	time.Sleep(100 * time.Millisecond) // the waiter is on the run
+	release.close()
+	a := <-got
+	if a.code != http.StatusOK {
+		t.Fatalf("waiter got %d, want 200", a.code)
+	}
+	var body struct {
+		Sources []DiffSource `json:"sources"`
+	}
+	if err := json.Unmarshal(a.body, &body); err != nil || body.Sources == nil {
+		t.Fatalf("waiter body = %s, %v", a.body, err)
+	}
+	if cancelled.Load() {
+		t.Fatal("the shared run carried the leader's cancellation")
+	}
+	// The answer is cached as a good read, so the next poll is served too.
+	if res := f.request(t, http.MethodGet, "/api/route/diff?route="+id, "", f.authed); res.StatusCode != http.StatusOK {
+		t.Fatalf("next poll = %d", res.StatusCode)
+	}
+}
+
+// mustRequest builds an authenticated request at the fixture's server.
+func mustRequest(t *testing.T, f *fixture, path string) *http.Request {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, f.http.URL+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range f.authed {
+		req.Header.Set(k, v)
+	}
+	return req
+}
+
+// A failed run is the caller's answer, not the next one's: the next poll
+// runs git again instead of serving the error for the TTL.
+func TestRouteDiffFailureIsNotCached(t *testing.T) {
+	f := newFixture(t)
+	id := routeID(f.routeDir, "t-2026-10-24")
+	prev := diffCompute
+	var calls atomic.Int32
+	diffCompute = func(ctx context.Context, rv *RouteView, snap func() State) ([]byte, error) {
+		if calls.Add(1) == 1 {
+			return nil, errors.New("git is unavailable")
+		}
+		return []byte(`{"sources":[]}`), nil
+	}
+	t.Cleanup(func() { diffCompute = prev })
+	if res := f.request(t, http.MethodGet, "/api/route/diff?route="+id, "", f.authed); res.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("failed run = %d, want 500", res.StatusCode)
+	}
+	if res := f.request(t, http.MethodGet, "/api/route/diff?route="+id, "", f.authed); res.StatusCode != http.StatusOK {
+		t.Fatalf("next poll = %d, want a new run", res.StatusCode)
+	}
+}
+
+// A waiter reads the run it waited on, never a later one: a failed run lets
+// the next caller lead at once, and the waiters must not race that write.
+func TestRouteDiffWaitersReadTheirOwnRun(t *testing.T) {
+	f := newFixture(t)
+	id := routeID(f.routeDir, "t-2026-10-24")
+	prev := diffCompute
+	var calls atomic.Int32
+	diffCompute = func(ctx context.Context, rv *RouteView, snap func() State) ([]byte, error) {
+		if calls.Add(1)%2 == 0 {
+			return nil, errors.New("boom")
+		}
+		time.Sleep(5 * time.Millisecond)
+		return []byte(`{"sources":[]}`), nil
+	}
+	t.Cleanup(func() { diffCompute = prev })
+	for range 20 {
+		var wg sync.WaitGroup
+		for range 20 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				res := f.request(t, http.MethodGet, "/api/route/diff?route="+id, "", f.authed)
+				switch res.StatusCode {
+				case http.StatusOK, http.StatusInternalServerError:
+				default:
+					t.Errorf("status %d", res.StatusCode)
+				}
+			}()
+		}
+		wg.Wait()
+	}
+}
+
+// Waiters on a run hold no diff slot: polls of another route are not queued
+// behind tabs of the first.
+func TestRouteDiffWaitersHoldNoSlot(t *testing.T) {
+	f := newFixture(t)
+	f.srv.diffSlots = make(chan struct{}, 2)
+	other := filepath.Join(filepath.Dir(f.routeDir), "other-2026-10-25")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, route.RouteFile), []byte(routeMD), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.hub.refresh(context.Background())
+	lead, second := routeID(f.routeDir, "t-2026-10-24"), routeID(other, "other-2026-10-25")
+
+	prev := diffCompute
+	entered := make(chan struct{}, 8)
+	release := newRelease()
+	diffCompute = func(ctx context.Context, rv *RouteView, snap func() State) ([]byte, error) {
+		if rv.ID == lead {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			<-release.ch
+		}
+		return []byte(`{"sources":[]}`), nil
+	}
+	t.Cleanup(func() { diffCompute = prev; release.close() })
+
+	go func() {
+		if res, err := http.DefaultClient.Do(mustRequest(t, f, "/api/route/diff?route="+lead)); err == nil {
+			_ = res.Body.Close()
+		}
+	}()
+	<-entered
+	// A second tab of the same route: it only waits on the leader.
+	go func() {
+		if res, err := http.DefaultClient.Do(mustRequest(t, f, "/api/route/diff?route="+lead)); err == nil {
+			_ = res.Body.Close()
+		}
+	}()
+	time.Sleep(100 * time.Millisecond) // the waiter is on the run
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, f.http.URL+"/api/route/diff?route="+second, nil)
+	req.Header.Set("Authorization", f.authed["Authorization"])
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("another route's poll waited behind the first tab: %v", err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("another route = %d, want 200", res.StatusCode)
+	}
+	release.close()
+}
+
+// A route that goes away takes its cached diff with it.
+func TestRouteDiffPrunesVanishedRoutes(t *testing.T) {
+	f := newFixture(t)
+	id := routeID(f.routeDir, "t-2026-10-24")
+	if res := f.request(t, http.MethodGet, "/api/route/diff?route="+id, "", f.authed); res.StatusCode != http.StatusOK {
+		t.Fatalf("diff = %d", res.StatusCode)
+	}
+	if err := os.Remove(filepath.Join(f.routeDir, route.RouteFile)); err != nil {
+		t.Fatal(err)
+	}
+	f.hub.refresh(context.Background())
+	if res := f.request(t, http.MethodGet, "/api/route/diff?route="+id, "", f.authed); res.StatusCode != http.StatusNotFound {
+		t.Fatalf("vanished route = %d, want 404", res.StatusCode)
+	}
+	f.srv.diffMu.Lock()
+	_, kept := f.srv.diffs[id]
+	f.srv.diffMu.Unlock()
+	if kept {
+		t.Fatal("the vanished route's diff is still cached")
 	}
 }
 
