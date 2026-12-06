@@ -512,3 +512,47 @@ test("a long file draws its first 3000 lines; Show all adds the rest and keeps t
   tbody.insertBefore = insert;
   tbody.removeChild = remove;
 });
+
+// A 304 hands back the array the view already holds. Comparing it by JSON would
+// stringify every megabyte of the diff on every poll, for nothing.
+test("a diff that is the same array again is not compared by value", async () => {
+  sources = [
+    {
+      id: "s1",
+      kind: "task",
+      label: "task",
+      diff: {
+        base: "main",
+        merge_base: "main",
+        head: "main",
+        files: [{ path: "a.ts", status: "M", add: 1, del: 0 }],
+        patch: appPatch,
+        truncated: false,
+      },
+    },
+  ];
+  const served: DiffSource[] = sources;
+  // The ETag route: the first read stores the array, a 304 hands the same one back.
+  globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+    if (new Headers(init?.headers).get("If-None-Match") === '"d1"') return new Response(null, { status: 304 });
+    return Response.json({ sources: served }, { headers: { ETag: '"d1"' } });
+  }) as unknown as typeof fetch;
+  const v = createView("r1");
+  v.start();
+  await settle();
+  v.stop();
+  let stringified = 0;
+  const real = JSON.stringify;
+  JSON.stringify = ((value: unknown, ...rest: unknown[]) => {
+    stringified++;
+    return real(value, ...(rest as []));
+  }) as typeof JSON.stringify;
+  try {
+    v.start();
+    await settle();
+    v.stop();
+    expect(stringified).toBe(0);
+  } finally {
+    JSON.stringify = real;
+  }
+});

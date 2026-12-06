@@ -10,15 +10,18 @@ export function WorktreesPage() {
   const [reply, setReply] = signal<ResourcesResponse | null>(null);
   const [error, setError] = signal<unknown>(undefined);
 
+  // Two lookups can be out at once; only the one made last may change the page.
+  let latest = 0;
   const look = async (event: Event) => {
     event.preventDefault();
+    const mine = ++latest;
     setError(undefined);
     setReply(null);
     try {
       const found = await services().ledger.resources({ commonDir: commonDir().trim(), task: task().trim() });
-      setReply(() => found);
+      if (mine === latest) setReply(() => found);
     } catch (failure) {
-      setError(() => failure);
+      if (mine === latest) setError(() => failure);
     }
   };
 

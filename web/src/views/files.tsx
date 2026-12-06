@@ -66,8 +66,15 @@ export function createFilesState(routeId: string): FilesState {
   const set = (patch: Partial<FilesSnapshot>): void => setState((current) => ({ ...current, ...patch }));
   let search: HTMLInputElement | null = null;
   let requested = "",
-    cached = "",
     request = 0;
+  // The last few documents, newest first: A -> B -> A shows A again without a read.
+  const cache = new Map<string, string>();
+  const docCacheSize = 8;
+  const remember = (key: string, text: string): void => {
+    cache.delete(key);
+    cache.set(key, text);
+    while (cache.size > docCacheSize) cache.delete(cache.keys().next().value!);
+  };
   const load = (): void => {
     const current = state();
     const route = current.route;
@@ -77,15 +84,18 @@ export function createFilesState(routeId: string): FilesState {
     if (requested === key) return;
     requested = key;
     const id = ++request;
-    if (key === cached) {
-      set({ status: "loaded", error: "" });
+    const held = cache.get(key);
+    if (held !== undefined) {
+      // Reading it again makes it the newest in the cache.
+      remember(key, held);
+      set({ text: held, status: "loaded", error: "" });
       return;
     }
     set({ status: "loading", error: "" });
     void routeFile(route.id, current.selected)
       .then((text) => {
         if (id !== request) return;
-        cached = key;
+        remember(key, text);
         set({ text, status: "loaded" });
       })
       .catch((error: unknown) => {

@@ -91,8 +91,10 @@ function resizer(col: HTMLElement, e: Edge): HTMLElement {
   let handle!: HTMLDivElement;
   let stopDrag = (): void => {};
   onCleanup(() => stopDrag());
-  const apply = (w: number): number => {
-    const c = clampWidth(w, e.max(), e.min);
+  // A drag reads the room once, at pointerdown: a layout per pointermove would
+  // stall it. The keyboard and double click read it each time.
+  const apply = (w: number, max = e.max()): number => {
+    const c = clampWidth(w, max, e.min);
     setWidth(e, c);
     setWidthValue(Math.round(c));
     return c;
@@ -118,10 +120,11 @@ function resizer(col: HTMLElement, e: Edge): HTMLElement {
         stopDrag();
         handle.setPointerCapture(ev.pointerId);
         const r = col.getBoundingClientRect();
+        const max = e.max();
         let w = r.width;
         document.body.classList.add("resizing");
         const move = (m: PointerEvent): void => {
-          w = apply(e.side === "left" ? r.right - m.clientX : m.clientX - r.left);
+          w = apply(e.side === "left" ? r.right - m.clientX : m.clientX - r.left, max);
         };
         const up = (): void => {
           handle.removeEventListener("pointermove", move);

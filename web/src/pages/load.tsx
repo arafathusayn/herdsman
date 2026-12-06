@@ -47,9 +47,22 @@ export function fieldValue(event: Event): string {
   return (event.currentTarget as HTMLInputElement).value;
 }
 
-/** Repeats `run` until the page goes away. */
+/**
+ * Repeats `run` until the page goes away. A hidden tab runs nothing, and a read
+ * still out holds the next one: a slow daemon cannot pile calls up.
+ */
 export function every(ms: number, run: () => unknown): void {
-  const timer = setInterval(run, ms);
+  let running = false;
+  const timer = setInterval(() => {
+    if (running || (typeof document !== "undefined" && document.visibilityState !== "visible")) return;
+    running = true;
+    Promise.resolve()
+      .then(run)
+      .catch(() => {})
+      .finally(() => {
+        running = false;
+      });
+  }, ms);
   onCleanup(() => clearInterval(timer));
 }
 

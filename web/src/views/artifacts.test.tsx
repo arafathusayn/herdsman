@@ -33,6 +33,8 @@ let opened: string[] = [];
 
 beforeEach(() => {
   installFakeDocument();
+  // A browser always has this; the fake DOM does not, and the list reads only on a visible tab.
+  (g["document"] as Record<string, unknown>)["visibilityState"] = "visible";
   proto["querySelector"] = () => null;
   win["setTimeout"] = setTimeout;
   went = [];
@@ -306,4 +308,32 @@ test("an older preview response cannot replace the selected page", async () => {
   await settle();
   expect(child(view.el, 1, 1, 0)).toBe(frame);
   expect(frame.getAttribute("src")).toBe("/frame/newer");
+});
+
+// A tab in the background refreshes nothing.
+test("an artifact list read waits while the tab is hidden", async () => {
+  const doc = g["document"] as Record<string, unknown>;
+  let hidden = true;
+  Object.defineProperty(doc, "visibilityState", { configurable: true, get: () => (hidden ? "hidden" : "visible") });
+  let reads = 0;
+  pages = [a1];
+  globalThis.fetch = (async (url: string) => {
+    if (url.startsWith("/api/artifacts/open")) return Response.json({ url: "/frame/a.html" });
+    reads++;
+    return Response.json({ roots: [], artifacts: pages });
+  }) as unknown as typeof fetch;
+  const state = createArtifactsState("r1");
+  state.update("");
+  state.start();
+  await settle();
+  await settle();
+  expect(reads).toBe(0);
+  hidden = false;
+  state.stop();
+  state.start();
+  await settle();
+  await settle();
+  state.stop();
+  expect(reads).toBeGreaterThan(0);
+  delete doc["visibilityState"];
 });

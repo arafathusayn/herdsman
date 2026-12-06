@@ -401,3 +401,45 @@ test("ArrowUp from the first row wraps to the last match, which slides into view
   const cursorRow = rows.find((row) => row.className.includes("cursor"))!;
   expect(cursorRow.getAttribute("title")).toBe(manyFiles.at(-1)!.path);
 });
+
+test("switching back to a document shows it without reading it again", async () => {
+  served["00-route.md"] = "# A";
+  served["doc/x.md"] = "# B";
+  served["reports/a.md"] = "# C";
+  const v = createView("r1");
+  const route = routeOf(files);
+  v.update(route, "");
+  await settle();
+  v.update(route, "doc/x.md");
+  await settle();
+  v.update(route, "reports/a.md");
+  await settle();
+  fetched.length = 0;
+  v.update(route, "");
+  expect(fetched).toEqual([]);
+  expect(child(v.el, 1, 1).textContent).toContain("A");
+  await settle();
+  v.update(route, "doc/x.md");
+  expect(fetched).toEqual([]);
+  await settle();
+  expect(child(v.el, 1, 1).textContent).toContain("B");
+});
+
+test("only the last eight documents are held", async () => {
+  const paths = Array.from({ length: 10 }, (_, i) => `reports/d${i}.md`);
+  for (const path of paths) served[path] = `# ${path}`;
+  const v = createView("r1");
+  const route = routeOf(paths.map((path) => file(path)));
+  for (const path of paths) {
+    v.update(route, path);
+    await settle();
+  }
+  fetched.length = 0;
+  // The two oldest were dropped; the newest eight stay.
+  v.update(route, paths[0]!);
+  await settle();
+  expect(fetched).toEqual([paths[0]!]);
+  v.update(route, paths[9]!);
+  await settle();
+  expect(fetched).toEqual([paths[0]!]);
+});

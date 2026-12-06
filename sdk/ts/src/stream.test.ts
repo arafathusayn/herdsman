@@ -79,6 +79,21 @@ describe("openStream", () => {
     expect(socket.closed).toEqual([1008]);
   });
 
+  test("unsent frames before the open are bounded like unread ones", () => {
+    const { socket, stream } = start({ maxQueued: 2 });
+    stream.send({ out: 1 });
+    stream.send({ out: 2 });
+    expect(() => stream.send({ out: 3 })).toThrow(HerdsmanError);
+    try {
+      stream.send({ out: 3 });
+    } catch (error) {
+      expect((error as HerdsmanError).code).toBe("resource_exhausted");
+    }
+    // What was held still goes out in order once the socket opens.
+    socket.open();
+    expect(socket.sent).toEqual(['{"out":1}', '{"out":2}']);
+  });
+
   test("holds frames until the socket opens, then keeps their order", () => {
     const { socket, stream } = start();
     stream.send({ out: 1 });
@@ -158,6 +173,20 @@ describe("openStream", () => {
     expect((await stream.next()).value).toEqual({ n: 2 });
     expect((await failure(stream.next())).code).toBe("resource_exhausted");
     expect(socket.closed).toEqual([1008]);
+  });
+
+  test("a long stream pops frames in order while its queue stays small", async () => {
+    const { socket, stream } = start({ maxQueued: 8 });
+    socket.open();
+    for (let i = 0; i < 500; i++) {
+      socket.frame(JSON.stringify({ n: i }));
+      expect((await stream.next()).value).toEqual({ n: i });
+    }
+    // A reader that falls behind still hits the bound after all those pops.
+    const frames = Array.from({ length: 9 }, (_, i) => JSON.stringify({ n: 500 + i }));
+    for (const frame of frames) socket.frame(frame);
+    for (let i = 0; i < 8; i++) expect((await stream.next()).value).toEqual({ n: 500 + i });
+    expect((await failure(stream.next())).code).toBe("resource_exhausted");
   });
 
   test("overlapping reads are answered in the order they were made", async () => {

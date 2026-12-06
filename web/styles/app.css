@@ -2176,6 +2176,13 @@ mark {
   font-size: 13.5px;
 }
 
+/* Only the Docs reader: a long document's off-screen blocks skip layout and paint.
+   The Messages thread keeps every block laid out for smooth scroll-to-center anchors. */
+.files .viewer-body > .md > * {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
+}
+
 .md > :first-child {
   margin-top: 0;
 }

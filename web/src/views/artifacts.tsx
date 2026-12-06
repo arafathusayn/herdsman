@@ -135,7 +135,8 @@ export function createArtifactsState(routeId: string): ArtifactsState {
     if (timer !== undefined) return;
     const current = ++run;
     const tick = async (): Promise<void> => {
-      await load();
+      // A hidden tab lists nothing; the next tick tries again.
+      if (typeof document === "undefined" || document.visibilityState === "visible") await load();
       if (timer !== undefined && current === run) timer = setTimeout(() => void tick(), refreshEvery);
     };
     timer = setTimeout(() => void tick(), 0);

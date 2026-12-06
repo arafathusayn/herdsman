@@ -552,3 +552,71 @@ test("new route can run without an adjutant", async () => {
   expect(calls[0]?.body).toMatchObject({ noAdjutant: true });
   expect(calls[0]?.body).not.toHaveProperty("adjutantCommand");
 });
+
+// A hidden tab does no page polling, and a slow read is not started twice over.
+test("every() reads nothing while hidden and waits for a slow read", async () => {
+  const { every } = await import("./load.tsx");
+  const doc = g["document"] as Record<string, unknown>;
+  doc["visibilityState"] = "hidden";
+  let runs = 0;
+  let tick: () => void = () => {};
+  let release: () => void = () => {};
+  const realSetInterval = globalThis.setInterval;
+  globalThis.setInterval = ((run: () => void) => {
+    tick = run;
+    return 1 as unknown as ReturnType<typeof setInterval>;
+  }) as unknown as typeof setInterval;
+  try {
+    mount(() => {
+      every(1000, () => {
+        runs++;
+        return new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      });
+      return <div />;
+    }, document.createElement("div"));
+    tick();
+    expect(runs).toBe(0);
+    doc["visibilityState"] = "visible";
+    tick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(runs).toBe(1);
+    // A read still out holds the next tick.
+    tick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(runs).toBe(1);
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    tick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(runs).toBe(2);
+  } finally {
+    globalThis.setInterval = realSetInterval;
+    delete doc["visibilityState"];
+  }
+});
+
+// Two lookups racing: the one made last must be the one shown, whatever answers first.
+test("worktrees shows the newest lookup when an older one answers last", async () => {
+  const pending: ((value: Response) => void)[] = [];
+  bindHost({ url: "http://host", device: "d" }, (url) => {
+    const path = url.slice("http://host".length + SERVICE.length);
+    if (path !== "daemon.v1.LedgerService/Resources") return Promise.resolve(Response.json({}, { status: 501 }));
+    return new Promise<Response>((resolve) => pending.push(resolve));
+  });
+  const root = await render("worktrees");
+  fill(all(root, "input")[0]!, "/first/.git");
+  fill(all(root, "input")[1]!, "one");
+  dispatch(all(root, "form")[0]!, "submit");
+  fill(all(root, "input")[0]!, "/second/.git");
+  fill(all(root, "input")[1]!, "two");
+  dispatch(all(root, "form")[0]!, "submit");
+  await settle();
+  pending[1]!(Response.json({ records: [{ kind: "process", id: "new", command: "second" }], plan: { lines: [] } }));
+  await settle();
+  pending[0]!(Response.json({ records: [{ kind: "process", id: "old", command: "first" }], plan: { lines: [] } }));
+  await settle();
+  expect(text(root)).toContain("second");
+  expect(text(root)).not.toContain("first");
+});
