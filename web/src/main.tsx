@@ -3,6 +3,7 @@ import { batch, effect, Match, memo, onCleanup, Show, signal, Switch, untrack } 
 import { activityPinger } from "./activity.ts";
 import { AuthError, openStream, pairStatus, readChannel, sendActivity, startSession, useHost } from "./api.ts";
 import { applyCodeTheme, applyTermScheme, loadCodeTheme, loadTermScheme } from "./appearance.ts";
+import { startChannelPoll } from "./channel-poll.ts";
 import { unread } from "./channel.ts";
 import { buildCommands } from "./commands.ts";
 import { mountRoot } from "./components/mount-root.ts";
@@ -319,18 +320,27 @@ function connect(): void {
       );
     },
   });
-  void pollChannel();
+  channelPoll.start();
 }
 
 /** Reads the message channel: often while the Messages tab shows, now and then otherwise. */
-async function pollChannel(): Promise<void> {
-  try {
-    store.set({ channel: await readChannel() });
-  } catch {
-    // Kept as it was; the next read tries again.
-  }
-  const fast = store.app.view.tab === "messages" && !!store.app.channel?.configured;
-  setTimeout(() => void pollChannel(), fast ? 2500 : store.app.channel?.configured ? 10000 : 30000);
+const channelPoll = startChannelPoll({
+  read: readChannel,
+  current: () => store.app.channel,
+  write: (channel) => store.set({ channel }),
+  every: (channel) => (fastPoll() ? 2500 : channel?.configured ? 10000 : 30000),
+  visible: () => document.visibilityState === "visible",
+  onVisible: (run) => {
+    const again = (): void => {
+      if (document.visibilityState === "visible") run();
+    };
+    document.addEventListener("visibilitychange", again);
+    return () => document.removeEventListener("visibilitychange", again);
+  },
+});
+
+function fastPoll(): boolean {
+  return store.app.view.tab === "messages" && !!store.app.channel?.configured;
 }
 
 function pickDefaultRoute(): void {
