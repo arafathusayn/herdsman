@@ -46,40 +46,62 @@ export function createMessagesState(read: typeof messageBody = messageBody): Mes
       const next = new Map(current);
       next.delete(id);
       next.set(id, value);
-      for (const key of next.keys()) {
-        if (next.size <= bodyCacheSize) break;
-        if (!expanded().has(key)) next.delete(key);
-      }
-      return next;
+      return trim(next);
     });
-  // Closing a message drops its body: a reopened one reads again, and a long
-  // session keeps no text it does not show.
-  const drop = (id: string): void =>
+  // Beyond the cap, drop the oldest bodies that are not open. An open body is on
+  // screen, so it stays even when that leaves more than the cap cached; closing
+  // them trims back down.
+  const trim = (map: Map<string, Loaded>): Map<string, Loaded> => {
+    if (map.size <= bodyCacheSize) return map;
+    const open = expanded();
+    for (const key of map.keys()) {
+      if (map.size <= bodyCacheSize) break;
+      if (!open.has(key)) map.delete(key);
+    }
+    return map;
+  };
+  // Touching a cached body moves it to the newest end, so a reopen spends no
+  // read and the next eviction takes a colder one.
+  const touch = (id: string): void =>
     setBodies((current) => {
-      if (!current.has(id)) return current;
+      const value = current.get(id);
+      if (value === undefined) return current;
       const next = new Map(current);
       next.delete(id);
+      next.set(id, value);
       return next;
     });
   const toggle = (message: ChannelMessage): void => {
     if (message.state !== "ready" && message.state !== "cur") return;
     const closing = expanded().has(message.id);
     batch(() => {
-      setExpanded((current) => {
-        const next = new Set(current);
-        if (closing) {
+      if (closing) {
+        setExpanded((current) => {
+          const next = new Set(current);
           next.delete(message.id);
-          drop(message.id);
-        } else next.add(message.id);
-        return next;
-      });
-      if (!closing && (!bodies().has(message.id) || bodies().get(message.id)?.error)) {
-        put(message.id, {});
-        void read(message.to, message.id)
-          .then((text) => put(message.id, { text }))
-          .catch((error: unknown) =>
-            put(message.id, { error: error instanceof Error ? error.message : String(error) }),
-          );
+          return next;
+        });
+        // A closed body stays cached (up to the cap); trim drops the oldest
+        // beyond fifty once this close left more than the cap cached. A close
+        // within the cap writes nothing.
+        setBodies((current) => {
+          if (current.size <= bodyCacheSize) return current;
+          return trim(new Map(current));
+        });
+      } else {
+        setExpanded((current) => new Set(current).add(message.id));
+        const cached = bodies().get(message.id);
+        // A cached body comes back without a read, unless it failed: a failed
+        // body retries on every reopen.
+        if (cached !== undefined && cached.error === undefined) touch(message.id);
+        else {
+          put(message.id, {});
+          void read(message.to, message.id)
+            .then((text) => put(message.id, { text }))
+            .catch((error: unknown) =>
+              put(message.id, { error: error instanceof Error ? error.message : String(error) }),
+            );
+        }
       }
     });
   };
@@ -141,7 +163,7 @@ function Peer(props: { channel: Channel; panes: Peers; role: "adjutant" | "orche
       }}
     >
       <span class="msg-role">{props.role === "adjutant" ? "Adjutant" : "Orchestrator"}</span>
-      <span class="msg-name">{peer()?.name ?? "—"}</span>
+      <span class="msg-name">{peer()?.name ?? "-"}</span>
     </button>
   );
 }
