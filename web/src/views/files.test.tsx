@@ -351,3 +351,53 @@ test("a file response arriving after a new selection is ignored", async () => {
   expect(view.el.textContent).toContain("new selection");
   expect(view.el.textContent).not.toContain("stale response");
 });
+
+test("an empty search matches nothing without running fuzzy over every file", () => {
+  // The groups show when the query is empty; the match list is only for a query.
+  const v = createView("r1");
+  v.update(routeOf(files), "");
+  expect(elements(child(v.el, 0, 1)).length).toBe(4);
+  expect(child(v.el, 0, 0, 2).textContent).toBe("5");
+});
+
+const many = 600;
+const manyFiles = Array.from({ length: many }, (_, i) => file(`reports/f${String(i).padStart(3, "0")}-report.md`));
+const typeSearch = (v: ReturnType<typeof createView>, value: string): void => {
+  const search = child(v.el, 0, 0, 1);
+  search["value"] = value;
+  dispatch(search, "input");
+};
+
+test("a broad search renders at most 200 rows but keeps the full count", () => {
+  const v = createView("r1");
+  v.update(routeOf(manyFiles), "");
+  typeSearch(v, "report");
+  expect(child(v.el, 0, 0, 2).textContent).toBe(`${many}/${many}`);
+  expect(elements(child(v.el, 0, 1)).length).toBe(200);
+  expect(dump(child(v.el, 0, 0))).toContain("showing 200 of 600");
+});
+
+test("the cursor walks past the rendered window and Enter opens the cursor's file", () => {
+  const v = createView("r1");
+  v.update(routeOf(manyFiles), "");
+  typeSearch(v, "report");
+  const search = child(v.el, 0, 0, 1);
+  // Down 199 times reaches the last rendered row; one more leaves the first window.
+  for (let i = 0; i < 200; i++) dispatch(search, "keydown", { key: "ArrowDown" });
+  const rows = elements(child(v.el, 0, 1));
+  const cursorRow = rows.find((row) => row.className.includes("cursor"))!;
+  expect(cursorRow).toBeTruthy();
+  dispatch(search, "keydown", { key: "Enter" });
+  expect(went).toEqual([{ file: cursorRow.getAttribute("title") }]);
+});
+
+test("ArrowUp from the first row wraps to the last match, which slides into view", () => {
+  const v = createView("r1");
+  v.update(routeOf(manyFiles), "");
+  typeSearch(v, "report");
+  const search = child(v.el, 0, 0, 1);
+  dispatch(search, "keydown", { key: "ArrowUp" });
+  const rows = elements(child(v.el, 0, 1));
+  const cursorRow = rows.find((row) => row.className.includes("cursor"))!;
+  expect(cursorRow.getAttribute("title")).toBe(manyFiles.at(-1)!.path);
+});

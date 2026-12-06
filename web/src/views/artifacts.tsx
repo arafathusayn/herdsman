@@ -285,8 +285,13 @@ export function ArtifactsView(props: { state: ArtifactsState }) {
   const rows = map(matches, (entry) => entry, { keyed: (entry) => artifactPath(entry.item) });
   const groups = map(
     () => {
+      // Built with push; the map is local, so no copy is shared and one walk groups the pages.
       const groups = new Map<string, Artifact[]>();
-      for (const item of snapshot().items) groups.set(item.root, [...(groups.get(item.root) ?? []), item]);
+      for (const item of snapshot().items) {
+        const list = groups.get(item.root);
+        if (list) list.push(item);
+        else groups.set(item.root, [item]);
+      }
       return [...groups].map(([root, items]) => ({ root, items }));
     },
     (group) => group,

@@ -13,6 +13,8 @@ import type { Route, RouteFile } from "../types.ts";
 import { toast } from "../ui.ts";
 
 const folderRank = ["", "reports", "doc", "ref"];
+/** How many search rows render at once; the count label still names every match. */
+const visibleMatches = 200;
 const collapsedByDefault = new Set(["probes"]);
 const modes = ["Rendered", "Raw"] as const;
 const folderOf = (path: string): string => (path.includes("/") ? path.slice(0, path.indexOf("/")) : "");
@@ -207,20 +209,33 @@ export function FilesView(props: { state: FilesState }) {
   const query = memo(() => snapshot().query.trim());
   const text = memo(() => snapshot().text);
   const lines = memo(() => text().split("\n"));
-  const matches = memo(() =>
-    files()
-      .map((file) => ({ file, match: fuzzy(query(), file.path) }))
+  // An empty query matches nothing: the groups show instead, and 600 files stay unsearched.
+  const matches = memo(() => {
+    const q = query();
+    if (!q) return [];
+    return files()
+      .map((file) => ({ file, match: fuzzy(q, file.path) }))
       .filter((entry): entry is { file: RouteFile; match: NonNullable<ReturnType<typeof fuzzy>> } => !!entry.match)
-      .sort((left, right) => right.match.score - left.match.score),
-  );
+      .sort((left, right) => right.match.score - left.match.score);
+  });
   const active = memo(() => Math.min(snapshot().active, Math.max(0, matches().length - 1)));
-  const rows = map(matches, (entry) => entry, { keyed: (entry) => entry.file.path });
+  // The first rows of a large match set render; the cursor's row always does, so a
+  // keyboard walk slides the window instead of pointing at a row that is not there.
+  const window = memo(() => {
+    const count = matches().length;
+    const first = Math.max(0, Math.min(active() - visibleMatches + 1, count - visibleMatches));
+    return matches().slice(first, first + visibleMatches);
+  });
+  const rows = map(window, (entry) => entry, { keyed: (entry) => entry.file.path });
   const groups = map(
     () => {
+      // Built with push; the map is local, so no copy is shared and one walk groups the files.
       const byFolder = new Map<string, RouteFile[]>();
       for (const file of files()) {
         const folder = folderOf(file.path);
-        byFolder.set(folder, [...(byFolder.get(folder) ?? []), file]);
+        const list = byFolder.get(folder);
+        if (list) list.push(file);
+        else byFolder.set(folder, [file]);
       }
       const rank = (folder: string): number => {
         const index = folderRank.indexOf(folder);
@@ -292,6 +307,9 @@ export function FilesView(props: { state: FilesState }) {
             onKeyDown={key}
           />
           <span class="files-count">{count()}</span>
+          <Show when={query() && matches().length > visibleMatches}>
+            <span class="files-shown">{`showing ${Math.min(visibleMatches, matches().length)} of ${matches().length}`}</span>
+          </Show>
         </label>
         <div class="file-groups" role="listbox" aria-label="Files">
           <Show when={snapshot().route}>

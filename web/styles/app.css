@@ -1402,6 +1402,12 @@ kbd {
   color: var(--faint);
 }
 
+/* The narrow part of the count, when only the first rows of many matches render. */
+.files-shown {
+  font-size: 11px;
+  color: var(--faint);
+}
+
 .file-groups {
   overflow-y: auto;
   padding: 6px;
