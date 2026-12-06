@@ -16,6 +16,8 @@ const folderRank = ["", "reports", "doc", "ref"];
 const collapsedByDefault = new Set(["probes"]);
 const modes = ["Rendered", "Raw"] as const;
 const folderOf = (path: string): string => (path.includes("/") ? path.slice(0, path.indexOf("/")) : "");
+// A row in a group holds no search hits; one array, so an unchanged row's highlight memo keeps its value.
+const noHits: readonly number[] = [];
 function size(value: number): string {
   if (value < 1024) return `${value} B`;
   if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
@@ -119,16 +121,24 @@ export function createFilesState(routeId: string): FilesState {
   };
 }
 
-function FileRow(props: { file: RouteFile; hits: number[]; cursor: boolean; showFolder: boolean; selected: string }) {
-  const data = memo(() => {
-    const slash = props.file.path.lastIndexOf("/");
-    return {
-      name: props.file.path.slice(slash + 1),
-      dir: slash < 0 ? "" : props.file.path.slice(0, slash + 1),
-      nameHits: props.hits.filter((hit) => hit > slash).map((hit) => hit - slash - 1),
-      dirHits: props.hits.filter((hit) => hit <= slash),
-    };
-  });
+function FileRow(props: {
+  file: RouteFile;
+  hits: readonly number[];
+  cursor: boolean;
+  showFolder: boolean;
+  selected: string;
+}) {
+  // A push carries new file objects: each part is its own memo, so an unchanged
+  // row leaves its text and highlights alone, as the status pill does.
+  const age = memo(() => ago(props.file.modified));
+  const slash = memo(() => props.file.path.lastIndexOf("/"));
+  const name = memo(() => props.file.path.slice(slash() + 1));
+  const dir = memo(() => (slash() < 0 ? "" : props.file.path.slice(0, slash() + 1)));
+  // An empty hit list keeps one array, so an unsearched row's highlight memo holds its value.
+  const nameHits = memo(() =>
+    props.hits.length ? props.hits.filter((hit) => hit > slash()).map((hit) => hit - slash() - 1) : noHits,
+  );
+  const dirHits = memo(() => (props.hits.length ? props.hits.filter((hit) => hit <= slash()) : noHits));
   return (
     <button
       class={["file-row", props.selected === props.file.path ? "active" : "", props.cursor ? "cursor" : ""]
@@ -142,15 +152,15 @@ function FileRow(props: { file: RouteFile; hits: number[]; cursor: boolean; show
       <Icon paths={icons.file} />
       <span class="file-name">
         <span class="name">
-          <Highlight value={data().name} hits={data().nameHits} />
+          <Highlight value={name()} hits={nameHits()} />
         </span>
-        <Show when={props.showFolder && data().dir}>
+        <Show when={props.showFolder && !!dir()}>
           <span class="dir">
-            <Highlight value={data().dir} hits={data().dirHits} />
+            <Highlight value={dir()} hits={dirHits()} />
           </span>
         </Show>
       </span>
-      <small>{ago(props.file.modified)}</small>
+      <small>{age()}</small>
     </button>
   );
 }
@@ -182,7 +192,9 @@ function FileGroupView(props: { group: FileGroup; state: FilesState }) {
         <span class="count">{String(props.group.items.length)}</span>
       </summary>
       <For each={items()} key={(file) => file().path}>
-        {(file) => <FileRow file={file()} hits={[]} cursor={false} showFolder={false} selected={snapshot().selected} />}
+        {(file) => (
+          <FileRow file={file()} hits={noHits} cursor={false} showFolder={false} selected={snapshot().selected} />
+        )}
       </For>
     </details>
   );
@@ -225,6 +237,15 @@ export function FilesView(props: { state: FilesState }) {
     { keyed: (group) => group.folder },
   );
   const selectedFile = memo(() => files().find((file) => file.path === snapshot().selected));
+  // A push carries a new file list: the count is a memo, so an unchanged count writes no text.
+  const count = memo(() =>
+    !snapshot().route ? "" : query() ? `${matches().length}/${files().length}` : String(files().length),
+  );
+  // A push carries new file objects: the size and age line is a memo, so it is rewritten only when it changes.
+  const fileMeta = memo(() => {
+    const file = selectedFile();
+    return file ? `${size(file.size)} · ${ago(file.modified)}` : "";
+  });
   let root!: HTMLDivElement, search!: HTMLInputElement;
   const key = (event: KeyboardEvent): void => {
     if (event.key === "Escape") {
@@ -270,9 +291,7 @@ export function FilesView(props: { state: FilesState }) {
             onInput={() => props.state.query(search.value)}
             onKeyDown={key}
           />
-          <span class="files-count">
-            {!snapshot().route ? "" : query() ? `${matches().length}/${files().length}` : String(files().length)}
-          </span>
+          <span class="files-count">{count()}</span>
         </label>
         <div class="file-groups" role="listbox" aria-label="Files">
           <Show when={snapshot().route}>
@@ -313,7 +332,9 @@ export function FilesView(props: { state: FilesState }) {
                 </Show>
                 {snapshot().selected.slice(snapshot().selected.lastIndexOf("/") + 1)}
               </h2>
-              <Show when={selectedFile()}>{(file) => <p>{`${size(file().size)} · ${ago(file().modified)}`}</p>}</Show>
+              <Show when={selectedFile()}>
+                <p>{fileMeta()}</p>
+              </Show>
             </div>
             <div class="seg" role="radiogroup" aria-label="View">
               <For each={modes} key={(mode) => mode}>

@@ -12,6 +12,8 @@ import type { Artifact } from "../types.ts";
 import { toast } from "../ui.ts";
 
 const refreshEvery = 5000;
+// A row in a group holds no search hits; one array, so an unchanged row's highlight memo keeps its value.
+const noHits: readonly number[] = [];
 
 /** An artifact's full path, the key the URL keeps. */
 export const artifactPath = (a: Artifact): string => `${a.root}/${a.path}`;
@@ -171,40 +173,48 @@ export function createArtifactsState(routeId: string): ArtifactsState {
   };
 }
 
-function ArtifactRow(props: { item: Artifact; hits: number[]; cursor: boolean; showRoot: boolean; current: string }) {
-  const data = memo(() => {
-    const slash = props.item.path.lastIndexOf("/");
-    return {
-      full: artifactPath(props.item),
-      name: props.item.path.slice(slash + 1),
-      dir: slash < 0 ? "" : props.item.path.slice(0, slash + 1),
-      nameHits: props.hits.filter((index) => index > slash).map((index) => index - slash - 1),
-      dirHits: props.hits.filter((index) => index <= slash),
-    };
-  });
+function ArtifactRow(props: {
+  item: Artifact;
+  hits: readonly number[];
+  cursor: boolean;
+  showRoot: boolean;
+  current: string;
+}) {
+  // A push carries new artifact objects: each part is its own memo, so an
+  // unchanged row leaves its text and highlights alone, as the status pill does.
+  const age = memo(() => ago(props.item.modified));
+  const full = memo(() => artifactPath(props.item));
+  const slash = memo(() => props.item.path.lastIndexOf("/"));
+  const name = memo(() => props.item.path.slice(slash() + 1));
+  const dir = memo(() => (slash() < 0 ? "" : props.item.path.slice(0, slash() + 1)));
+  // An empty hit list keeps one array, so an unsearched row's highlight memo holds its value.
+  const nameHits = memo(() =>
+    props.hits.length ? props.hits.filter((index) => index > slash()).map((index) => index - slash() - 1) : noHits,
+  );
+  const dirHits = memo(() => (props.hits.length ? props.hits.filter((index) => index <= slash()) : noHits));
   return (
     <button
-      class={["file-row", props.current === data().full ? "active" : "", props.cursor ? "cursor" : ""]
+      class={["file-row", props.current === full() ? "active" : "", props.cursor ? "cursor" : ""]
         .filter(Boolean)
         .join(" ")}
       role="option"
-      aria-selected={props.current === data().full ? "true" : "false"}
-      title={data().full}
-      onClick={() => store.go({ artifact: data().full }, false)}
+      aria-selected={props.current === full() ? "true" : "false"}
+      title={full()}
+      onClick={() => store.go({ artifact: full() }, false)}
     >
       <Icon paths={icons.artifact} />
       <span class="file-name">
         <span class="name">
-          <Highlight value={data().name} hits={data().nameHits} />
+          <Highlight value={name()} hits={nameHits()} />
         </span>
-        <Show when={data().dir || props.showRoot}>
+        <Show when={dir() || props.showRoot}>
           <span class="dir">
             {props.showRoot ? `${rootLabel(props.item.root)}/` : ""}
-            <Highlight value={data().dir} hits={data().dirHits} />
+            <Highlight value={dir()} hits={dirHits()} />
           </span>
         </Show>
       </span>
-      <small>{ago(props.item.modified)}</small>
+      <small>{age()}</small>
     </button>
   );
 }
@@ -231,7 +241,7 @@ function ArtifactGroupView(props: { group: ArtifactGroup; current: string; state
         <span class="count">{String(props.group.items.length)}</span>
       </summary>
       <For each={items()} key={(item) => artifactPath(item())}>
-        {(item) => <ArtifactRow item={item()} hits={[]} cursor={false} showRoot={false} current={props.current} />}
+        {(item) => <ArtifactRow item={item()} hits={noHits} cursor={false} showRoot={false} current={props.current} />}
       </For>
     </details>
   );
@@ -244,6 +254,19 @@ export function ArtifactsView(props: { state: ArtifactsState }) {
   const current = memo(() => snapshot().selected || (snapshot().items[0] ? artifactPath(snapshot().items[0]!) : ""));
   const item = memo(() => snapshot().items.find((item) => artifactPath(item) === current()));
   const body = memo(() => snapshot().body);
+  // A push carries a new list: the count is a memo, so an unchanged count writes no text.
+  const count = memo(() =>
+    !snapshot().loaded
+      ? ""
+      : query()
+        ? `${matches().length}/${snapshot().items.length}`
+        : String(snapshot().items.length),
+  );
+  // A push carries new artifact objects: the size and age line is a memo, so it is rewritten only when it changes.
+  const itemMeta = memo(() => {
+    const page = item();
+    return page ? `${rootLabel(page.root)} · ${size(page.size)} · ${ago(page.modified)}` : "";
+  });
   const frame = memo(() => {
     const value = body();
     return value.kind === "frame" ? value : null;
@@ -314,13 +337,7 @@ export function ArtifactsView(props: { state: ArtifactsState }) {
             onInput={() => props.state.query(search.value)}
             onKeyDown={key}
           />
-          <span class="files-count">
-            {!snapshot().loaded
-              ? ""
-              : query()
-                ? `${matches().length}/${snapshot().items.length}`
-                : String(snapshot().items.length)}
-          </span>
+          <span class="files-count">{count()}</span>
         </label>
         <div class="file-groups" role="listbox" aria-label="Artifacts">
           <Show when={snapshot().loaded} fallback={<p class="file-empty">Looking for HTML pages…</p>}>
@@ -378,7 +395,7 @@ export function ArtifactsView(props: { state: ArtifactsState }) {
                     </Show>
                     {item().path.slice(item().path.lastIndexOf("/") + 1)}
                   </h2>
-                  <p>{`${rootLabel(item().root)} · ${size(item().size)} · ${ago(item().modified)}`}</p>
+                  <p>{itemMeta()}</p>
                 </div>
                 <button
                   class="icon-btn"
