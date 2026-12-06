@@ -94,6 +94,21 @@ describe("openStream", () => {
     expect(socket.sent).toEqual(['{"out":1}', '{"out":2}']);
   });
 
+  test("a full pre-open queue flushes in order, and the bound counts only what is unsent", () => {
+    const { socket, stream } = start({ maxQueued: 4 });
+    for (let i = 1; i <= 4; i++) stream.send({ out: i });
+    expect(() => stream.send({ out: 5 })).toThrow(HerdsmanError);
+    socket.open();
+    // Once open, the four that were held went out and later sends follow them:
+    // nothing is unsent, so the bound does not count the frames already sent.
+    stream.send({ out: 6 });
+    stream.send({ out: 7 });
+    stream.send({ out: 8 });
+    stream.send({ out: 9 });
+    stream.send({ out: 10 });
+    expect(socket.sent).toEqual(['{"out":1}', '{"out":2}', '{"out":3}', '{"out":4}', '{"out":6}', '{"out":7}', '{"out":8}', '{"out":9}', '{"out":10}']);
+  });
+
   test("holds frames until the socket opens, then keeps their order", () => {
     const { socket, stream } = start();
     stream.send({ out: 1 });

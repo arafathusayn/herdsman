@@ -55,10 +55,9 @@ export function openStream<Out, In>(options: StreamOptions): FrameStream<Out, In
   const dial = options.webSocket ?? ((target, protocols) => new WebSocket(target, protocols) as unknown as WebSocketLike);
 
   const frames: In[] = [];
-  // Frames sent before the open, oldest first: a head index pops in O(1), and the
-  // queue never grows past maxQueued, as the unread one cannot.
-  let unsent: string[] = [];
-  let unsentHead = 0;
+  // Frames sent before the open, oldest first, bounded like the unread ones: nothing
+  // pops this queue before the flush, so its length is all there is to bound.
+  const unsent: string[] = [];
   // Reads that came before their frames, oldest first.
   const readers: Pending<In>[] = [];
   let opened = false;
@@ -89,9 +88,8 @@ export function openStream<Out, In>(options: StreamOptions): FrameStream<Out, In
       return;
     }
     opened = true;
-    for (let i = unsentHead; i < unsent.length; i++) socket.send(unsent[i]!);
-    unsent = [];
-    unsentHead = 0;
+    for (const data of unsent) socket.send(data);
+    unsent.length = 0;
   };
 
   // The read queue's head index: a pop is O(1), and the array empties once the
@@ -134,7 +132,7 @@ export function openStream<Out, In>(options: StreamOptions): FrameStream<Out, In
   return {
     send(frame) {
       if (ended) throw failure ?? new HerdsmanError("failed_precondition", "the stream is closed");
-      if (!opened && unsent.length - unsentHead >= maxQueued) {
+      if (!opened && unsent.length >= maxQueued) {
         throw new HerdsmanError("resource_exhausted", `more than ${maxQueued} frames unsent before the open`);
       }
       const data = JSON.stringify(frame);
