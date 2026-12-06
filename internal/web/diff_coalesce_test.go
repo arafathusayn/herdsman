@@ -203,6 +203,79 @@ func TestRouteDiffFailureIsNotCached(t *testing.T) {
 	}
 }
 
+// A run that panics still ends its flight: the panic becomes the run's
+// answer and publishes from a defer, so a waiter is answered instead of
+// waiting out its whole deadline, the next poll runs git again, and the
+// route's entry can be pruned. net/http recovers the panic on the leader's
+// own connection, which is why the leader never reaches its return.
+func TestRouteDiffPanicEndsTheFlight(t *testing.T) {
+	f := newFixture(t)
+	id := routeID(f.routeDir, "t-2026-10-24")
+	prev := diffCompute
+	entered := make(chan struct{}, 8)
+	release := newRelease()
+	var calls atomic.Int32
+	diffCompute = func(ctx context.Context, rv *RouteView, snap func() State) ([]byte, error) {
+		if calls.Add(1) == 1 {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			<-release.ch
+			panic("a git read blew up")
+		}
+		return []byte(`{"sources":[]}`), nil
+	}
+	t.Cleanup(func() { diffCompute = prev; release.close() })
+
+	// The leader: its run panics, and net/http drops its connection.
+	go func() {
+		if res, err := http.DefaultClient.Do(mustRequest(t, f, "/api/route/diff?route="+id)); err == nil {
+			_ = res.Body.Close()
+		}
+	}()
+	<-entered
+
+	// A second tab joins the run and waits for it to end. It must be told
+	// what happened well before its own deadline: a flight left open by the
+	// panic would hold it for the full timeout.
+	got := make(chan int, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		res, err := http.DefaultClient.Do(mustRequest(t, f, "/api/route/diff?route="+id).WithContext(ctx))
+		if err != nil {
+			got <- -1
+			return
+		}
+		defer res.Body.Close()
+		got <- res.StatusCode
+	}()
+	time.Sleep(100 * time.Millisecond) // the waiter is on the run
+	release.close()
+	if code := <-got; code != http.StatusInternalServerError {
+		t.Fatalf("waiter got %d, want the panic as the run's answer (500)", code)
+	}
+	// The failed run is not cached: the next poll runs git again.
+	if res := f.request(t, http.MethodGet, "/api/route/diff?route="+id, "", f.authed); res.StatusCode != http.StatusOK {
+		t.Fatalf("next poll = %d, want a fresh run", res.StatusCode)
+	}
+	// And with no flight left behind, the route's answer can be pruned.
+	if err := os.Remove(filepath.Join(f.routeDir, route.RouteFile)); err != nil {
+		t.Fatal(err)
+	}
+	f.hub.refresh(context.Background())
+	if res := f.request(t, http.MethodGet, "/api/route/diff?route="+id, "", f.authed); res.StatusCode != http.StatusNotFound {
+		t.Fatalf("vanished route = %d, want 404", res.StatusCode)
+	}
+	f.srv.diffMu.Lock()
+	_, kept := f.srv.diffs[id]
+	f.srv.diffMu.Unlock()
+	if kept {
+		t.Fatal("the panicked run left the route's entry cached")
+	}
+}
+
 // A waiter reads the run it waited on, never a later one: a failed run lets
 // the next caller lead at once, and the waiters must not race that write.
 func TestRouteDiffWaitersReadTheirOwnRun(t *testing.T) {

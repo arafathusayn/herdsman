@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -235,7 +236,7 @@ type diffAnswer struct {
 // one is computed and reused for the ttl: it bounds how stale the answer
 // may be, not whether git runs again. Within the ttl the answer keeps
 // exact git truth, which no file time can promise.
-func (s *Server) diffFor(ctx context.Context, rv *RouteView) ([]byte, error) {
+func (s *Server) diffFor(ctx context.Context, rv *RouteView) (b []byte, err error) {
 	s.diffMu.Lock()
 	a := s.diffs[rv.ID]
 	if a == nil {
@@ -268,19 +269,27 @@ func (s *Server) diffFor(ctx context.Context, rv *RouteView) ([]byte, error) {
 	// cache it. It gets its own deadline instead.
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), diffTimeout)
 	defer cancel()
-	b, err := s.computeShared(cctx, rv)
-
-	s.diffMu.Lock()
-	run.b, run.err = b, err
-	a.run = nil
-	if err == nil {
-		// A failed run is the caller's answer, not the next one's: only a
-		// diff that was read is reused.
-		a.b, a.at = b, time.Now()
-	}
-	close(run.done)
-	s.diffMu.Unlock()
-	return b, err
+	// The flight is closed in a defer, so it ends however the run does: a
+	// panic, which net/http recovers on the leader's own connection, would
+	// otherwise leave it open, and every later caller for the route would
+	// wait out its deadline on a run that already ended. The panic becomes
+	// the run's answer, which is an error, so it is not cached either.
+	defer func() {
+		if p := recover(); p != nil {
+			b, err = nil, fmt.Errorf("diff run panicked: %v", p)
+		}
+		s.diffMu.Lock()
+		run.b, run.err = b, err
+		a.run = nil
+		if err == nil {
+			// A failed run is the caller's answer, not the next one's: only a
+			// diff that was read is reused.
+			a.b, a.at = b, time.Now()
+		}
+		close(run.done)
+		s.diffMu.Unlock()
+	}()
+	return s.computeShared(cctx, rv)
 }
 
 // computeShared runs the git reads for a shared flight, taking one of the

@@ -2,6 +2,7 @@ package web
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -47,6 +48,14 @@ type fixture struct {
 	maxIn    atomic.Int32
 	codes    chan string // pairing codes the terminal would show
 	authed   map[string]string
+	// handler is the handler under test, and handlerMu is what the running
+	// server holds while it serves. The server keeps one handler for its
+	// whole life and loads the current one on every request, so a test can
+	// rebuild the handler with another asset tree or a redactor: no request
+	// is inside the old handler when the fields it read are written, and
+	// Config.Handler is never written once the server has started.
+	handlerMu sync.RWMutex
+	handler   http.Handler
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -121,20 +130,34 @@ func newFixture(t *testing.T) *fixture {
 		f.codes <- n.Code
 	}})
 	f.srv.assets = fstest.MapFS{"index.html": {Data: []byte("<!doctype html><title>herdsman</title>")}}
-	f.http.Config.Handler = f.srv.Handler()
+	f.handler = f.srv.Handler()
+	f.http.Config.Handler = f.liveHandler()
 	f.http.Start()
 	t.Cleanup(f.http.Close)
 	f.authed = map[string]string{"Authorization": "Bearer " + f.pairDevice(t)}
 	return f
 }
 
+// liveHandler is the handler the running server serves: it holds the
+// fixture's lock for the whole request, so a rebuild waits for the request
+// inside the old handler to finish and no field it was reading is written
+// under it. It stays the request loop's only handler, because the server
+// started with it.
+func (f *fixture) liveHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.handlerMu.RLock()
+		defer f.handlerMu.RUnlock()
+		f.handler.ServeHTTP(w, r)
+	})
+}
+
 // setAssets gives the fixture another embedded asset tree and rebuilds its
 // handler, the way a build ships the tree inside the binary: the handler
-// reads the assets when it is made.
+// reads the assets when it is made. The tree is written under the same lock
+// a request holds, so no request reads the field while it changes.
 func (f *fixture) setAssets(t *testing.T, assets fs.FS) {
 	t.Helper()
-	f.srv.assets = assets
-	f.http.Config.Handler = f.srv.Handler()
+	f.rebuild(t, func() { f.srv.assets = assets })
 }
 
 // setRedactor turns redaction on before the handler is rebuilt: redact
@@ -142,8 +165,17 @@ func (f *fixture) setAssets(t *testing.T, assets fs.FS) {
 // never on the path.
 func (f *fixture) setRedactor(t *testing.T, r *secrets.Redactor) {
 	t.Helper()
-	f.srv.cfg.Redactor = r
-	f.http.Config.Handler = f.srv.Handler()
+	f.rebuild(t, func() { f.srv.cfg.Redactor = r })
+}
+
+// rebuild changes what the handler reads and builds a new one, both under
+// the lock the running server holds for each request.
+func (f *fixture) rebuild(t *testing.T, change func()) {
+	t.Helper()
+	f.handlerMu.Lock()
+	defer f.handlerMu.Unlock()
+	change()
+	f.handler = f.srv.Handler()
 }
 
 // pairDevice runs the pairing flow and returns the paired browser's device
@@ -194,6 +226,48 @@ func (f *fixture) act(t *testing.T, a Action) (int, Result) {
 		t.Fatal(err)
 	}
 	return res.StatusCode, r
+}
+
+// The fixture's handler may be rebuilt while its server is serving: a test
+// that swaps in another asset tree or a redactor does so mid-request, and
+// the running server must see the swap without any unsynchronized write to
+// the handler it started with. `go test -race` watches for one.
+func TestFixtureSwapsItsHandlerWhileServing(t *testing.T) {
+	js := bytes.Repeat([]byte("console.log('a fairly compressible line');\n"), 500)
+	f := newFixture(t)
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				req, err := http.NewRequest(http.MethodGet, f.http.URL+"/some/client/route", nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if res, err := http.DefaultClient.Do(req); err == nil {
+					_, _ = io.Copy(io.Discard, res.Body)
+					_ = res.Body.Close()
+				}
+			}
+		}()
+	}
+	for range 20 {
+		f.setAssets(t, fstest.MapFS{
+			"index.html": {Data: []byte("<!doctype html><title>herdsman</title>")},
+			"app.js":     {Data: js},
+		})
+		f.setRedactor(t, secrets.NewRedactor(testSecret))
+	}
+	close(stop)
+	wg.Wait()
 }
 
 func TestGuardAndAuth(t *testing.T) {
