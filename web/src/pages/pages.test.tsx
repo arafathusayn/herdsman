@@ -355,6 +355,57 @@ test("route starts show each execution's runtime fields and its backend's contro
   expect(text(root)).toContain("Typed submit s-1: typed");
 });
 
+// The route page refreshes two lists on one tick. The next tick must wait for both.
+test("route starts does not start a refresh over one still out", async () => {
+  const doc = g["document"] as Record<string, unknown>;
+  doc["visibilityState"] = "visible";
+  const pending: { path: string; reply: (status: number, body: unknown) => void }[] = [];
+  let hold = false;
+  bindHost({ url: "http://host", device: "d" }, (url) => {
+    const path = url.slice("http://host".length + SERVICE.length);
+    if (!hold) return Promise.resolve(Response.json({}));
+    return new Promise<Response>((resolve) => {
+      pending.push({ path, reply: (status, body) => resolve(Response.json(body, { status })) });
+    });
+  });
+  let tick: () => void = () => {};
+  const realSetInterval = globalThis.setInterval;
+  globalThis.setInterval = ((run: () => void) => {
+    tick = run;
+    return 1 as unknown as ReturnType<typeof setInterval>;
+  }) as unknown as typeof setInterval;
+  try {
+    mount(() => pageById("route")!.view());
+    await settle();
+    hold = true;
+    tick();
+    await settle();
+    expect(pending.map((entry) => entry.path).sort()).toEqual([
+      "daemon.v1.RouteService/List",
+      "daemon.v1.RuntimeService/ListExecutions",
+    ]);
+    // One read fails while the other is still out: the guard stays held.
+    pending
+      .find((entry) => entry.path.endsWith("RouteService/List"))!
+      .reply(500, {
+        code: "internal",
+        message: "x",
+      });
+    await settle();
+    tick();
+    await settle();
+    expect(pending.length).toBe(2);
+    pending.find((entry) => entry.path.endsWith("RuntimeService/ListExecutions"))!.reply(200, {});
+    await settle();
+    tick();
+    await settle();
+    expect(pending.length).toBe(4);
+  } finally {
+    globalThis.setInterval = realSetInterval;
+    delete doc["visibilityState"];
+  }
+});
+
 test("worktrees reads the ledger and its plan, and names the missing actions", async () => {
   const calls = daemon({
     "daemon.v1.LedgerService/Resources": {
