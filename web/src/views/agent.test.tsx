@@ -32,7 +32,7 @@ g["requestAnimationFrame"] = (fn: () => void) => {
   frames.push(fn);
   return frames.length;
 };
-g["cancelAnimationFrame"] = (id: number) => {
+g["cancelAnimationFrame"] = () => {
   frames.length = 0;
 };
 g["ResizeObserver"] ??= class {
@@ -535,10 +535,10 @@ test("a panel drag on the log holds the screen, and the reader comes back to it"
   // The hold blanks the Log screen; its class is on the body, not every drag.
   expect(document.body.classList.contains("tail-held")).toBe(true);
   // A blanked screen in a browser collapses its offset; the restore puts it back.
-  tail.scrollTop = 0;
+  tail["scrollTop"] = 0;
   pointer(handle, "pointermove", 520);
   pointer(handle, "pointerup", 520);
-  expect(tail.scrollTop).toBe(900);
+  expect(tail["scrollTop"]).toBe(900);
   expect(document.body.classList.contains("tail-held")).toBe(false);
 });
 
@@ -549,11 +549,11 @@ test("a drag on a screen at its bottom follows the output there", () => {
   Object.assign(tail, { scrollTop: 800, scrollHeight: 1000, clientHeight: 200 });
   const handle = handleOf(p);
   pointer(handle, "pointerdown", 560);
-  tail.scrollTop = 0;
-  tail.scrollHeight = 1200;
+  tail["scrollTop"] = 0;
+  tail["scrollHeight"] = 1200;
   pointer(handle, "pointermove", 520);
   pointer(handle, "pointerup", 520);
-  expect(tail.scrollTop).toBe(1200);
+  expect(tail["scrollTop"]).toBe(1200);
 });
 
 test("a reset mid-drag still puts the reader back where the screen was", () => {
@@ -563,9 +563,9 @@ test("a reset mid-drag still puts the reader back where the screen was", () => {
   Object.assign(tail, { scrollTop: 900, scrollHeight: 2900, clientHeight: 400 });
   const handle = handleOf(p);
   pointer(handle, "pointerdown", 560);
-  tail.scrollTop = 0;
+  tail["scrollTop"] = 0;
   resetWidths();
-  expect(tail.scrollTop).toBe(900);
+  expect(tail["scrollTop"]).toBe(900);
   expect(document.body.classList.contains("tail-held")).toBe(false);
 });
 

@@ -55,7 +55,7 @@ const restore = (obj: Record<string, unknown>, at: Map<string, Snap>): void => {
     // than one with a no-op.
     if (!prior) continue;
     const now = Object.getOwnPropertyDescriptor(obj, key);
-    if (!now || now.value !== mine?.value || now.get !== mine.get || now.set !== mine.set) continue;
+    if (!now || now.value !== mine?.value || now.get !== mine?.get || now.set !== mine?.set) continue;
     Object.defineProperty(obj, key, prior);
   }
 };
@@ -347,13 +347,13 @@ function installHandle(
   const col = new FakeElement("ASIDE");
   // The panel's right edge sits at the window's and the sidebar's at its own
   // width, as in the app: each drag measures the pointer against its column.
-  col.getBoundingClientRect = () => {
+  col["getBoundingClientRect"] = () => {
     const w = which === "panel" ? px(d, "--panel-w") || 640 : px(d, "--nav-size") || 248;
     return which === "panel"
       ? { width: w, left: 1200 - w, right: 1200, top: 0, bottom: 0, height: 0 }
       : { width: w, left: 0, right: w, top: 0, bottom: 0, height: 0 };
   };
-  col.setPointerCapture = () => {};
+  col["setPointerCapture"] = () => {};
   const built =
     which === "panel" ? panelResizer(col as unknown as HTMLElement) : navResizer(col as unknown as HTMLElement);
   const handle = built as unknown as FakeElement;
