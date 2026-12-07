@@ -532,9 +532,10 @@ test("a panel drag on the log holds the screen, and the reader comes back to it"
   Object.assign(tail, { scrollTop: 900, scrollHeight: 2900, clientHeight: 400 });
   const handle = handleOf(p);
   pointer(handle, "pointerdown", 560);
-  // The hold blanks the Log screen; its class is on the body, not every drag.
+  // The hold keeps the Log screen's size; its class is on the body, not every drag.
   expect(document.body.classList.contains("tail-held")).toBe(true);
-  // A blanked screen in a browser collapses its offset; the restore puts it back.
+  // The held box stops following its content, so its offset can move; the
+  // restore puts it back.
   tail["scrollTop"] = 0;
   pointer(handle, "pointermove", 520);
   pointer(handle, "pointerup", 520);
@@ -554,6 +555,24 @@ test("a drag on a screen at its bottom follows the output there", () => {
   pointer(handle, "pointermove", 520);
   pointer(handle, "pointerup", 520);
   expect(tail["scrollTop"]).toBe(1200);
+});
+
+test("a cancel or a lost capture ends the hold and puts the reader back", () => {
+  for (const end of ["pointercancel", "lostpointercapture"]) {
+    const p = panel();
+    p.update(member, null);
+    const tail = byClass(p.el, "tail") as unknown as Record<string, number>;
+    Object.assign(tail, { scrollTop: 900, scrollHeight: 2900, clientHeight: 400 });
+    const handle = handleOf(p);
+    pointer(handle, "pointerdown", 560);
+    expect(document.body.classList.contains("tail-held")).toBe(true);
+    tail["scrollTop"] = 0;
+    pointer(handle, "pointermove", 520);
+    pointer(handle, end, 520);
+    expect(tail["scrollTop"]).toBe(900);
+    expect(document.body.classList.contains("tail-held")).toBe(false);
+    p.destroy();
+  }
 });
 
 test("a reset mid-drag still puts the reader back where the screen was", () => {

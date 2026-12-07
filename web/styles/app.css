@@ -2395,13 +2395,16 @@ mark {
   outline: none;
 }
 
-/* While a Log screen's panel is dragged its screen waits: the log's 400 lines
-   re-wrap on every width change, which is most of the frame at a mouse's
-   report rate. Only a Log panel drag takes the hold — the Terminal view does
-   not re-wrap and a sidebar drag does not change the panel's width — and the
-   drag's end restores the reader's place. */
+/* While a Log screen's panel is dragged its screen holds its size: the log's
+   400 lines re-wrap on every width change, which is most of the frame at a
+   mouse's report rate. `contain: size` stops the content from driving the
+   box's size, so the box keeps the size the layout gave it and the text stays
+   painted at every width (an earlier `content-visibility: hidden` left the
+   reader an empty box). Only a Log panel drag takes the hold — the Terminal
+   view does not re-wrap and a sidebar drag does not change the panel's width
+   — and the drag's end restores the reader's place. */
 .tail-held .tail {
-  content-visibility: hidden;
+  contain: size;
 }
 
 /* While dragging, the pointer keeps its shape and text is not selected. */

@@ -160,7 +160,7 @@ let watching = false;
  * What a drag tells whoever holds state fitted to a column's width (the
  * terminal view's font and screen): `onDragHold` once `.resizing` is on, asked
  * whether it took the Log screen's hold (the callee puts `tail-held` on the
- * body itself, which is what blanks the screen), so the state it saves is the
+ * body itself, which freezes the screen's size), so the state it saves is the
  * one the reader had; `onDragSettled` once the widths are final and both classes
  * are gone, so a fit taken during the drag (held, or measured against a width
  * that has since moved) is redone against the width the drag settled on. The
