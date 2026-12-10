@@ -160,9 +160,6 @@ type view struct {
 	settled int
 }
 
-// plain says whether the view's bytes are the source's, index for index.
-func (v view) plain() bool { return v.origin == nil }
-
 // at is the source offset of the view's byte i.
 func (v view) at(i int) int {
 	if v.origin == nil {
