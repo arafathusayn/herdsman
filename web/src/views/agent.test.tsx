@@ -546,7 +546,7 @@ test("a panel drag on the log holds the screen, and the reader comes back to it"
 test("a drag that rewraps the log keeps the first visible line at its offset", () => {
   const p = panel();
   p.update(member, null);
-  const tail = byClass(p.el, "tail") as unknown as FakeElement & Record<string, number>;
+  const tail = byClass(p.el, "tail") as unknown as FakeElement & { scrollTop: number; clientHeight: number };
   // The fake DOM has no layout: this test wraps the screen's text at the
   // panel's width, 7px a character and 16px a row, with 12px of padding, and
   // the Range it installs reports a character's row from that model, as a
@@ -596,11 +596,11 @@ test("a drag that rewraps the log keeps the first visible line at its offset", (
   // The first row on screen and its offset: a row's text at the top edge is
   // what the reader sees first.
   const first = (): { at: number; dy: number } => {
-    const row = rows().find((r) => r.top - tail["scrollTop"] + rowHeight > 0)!;
-    return { at: row.start, dy: row.top - tail["scrollTop"] };
+    const row = rows().find((r) => r.top - tail.scrollTop + rowHeight > 0)!;
+    return { at: row.start, dy: row.top - tail.scrollTop };
   };
-  tail["scrollTop"] = 900;
-  tail["clientHeight"] = 400;
+  tail.scrollTop = 900;
+  tail.clientHeight = 400;
   Object.defineProperty(tail, "scrollHeight", {
     configurable: true,
     get: () => pad * 2 + rows().length * rowHeight,
@@ -613,7 +613,7 @@ test("a drag that rewraps the log keeps the first visible line at its offset", (
       },
       setEnd: () => {},
       getBoundingClientRect: () => {
-        const top = rowOf(indexIn(start!.node, start!.offset)).top - tail["scrollTop"];
+        const top = rowOf(indexIn(start!.node, start!.offset)).top - tail.scrollTop;
         return { top, bottom: top + rowHeight, height: rowHeight, left: 0, right: 0, width: 0 };
       },
     };
@@ -629,7 +629,7 @@ test("a drag that rewraps the log keeps the first visible line at its offset", (
   pointer(handle, "pointermove", 860);
   pointer(handle, "pointerup", 860);
   expect(first().at).toBe(before.at);
-  expect(rowOf(before.at).top - tail["scrollTop"]).toBe(before.dy);
+  expect(rowOf(before.at).top - tail.scrollTop).toBe(before.dy);
 });
 
 test("a drag on a screen at its bottom follows the output there", () => {
