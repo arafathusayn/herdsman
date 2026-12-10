@@ -406,7 +406,7 @@ async function logPlaceAcrossRewrap(browser: Browser, mock: Mock, check: Check, 
           starts.push(total);
           total += node.data.length;
         }
-        const topAt = (index: number): number => {
+        const rectAt = (index: number): DOMRect => {
           let i = 0;
           for (let k = 0; k < nodes.length && starts[k]! <= index; k++) i = k;
           const node = nodes[i]!;
@@ -414,8 +414,9 @@ async function logPlaceAcrossRewrap(browser: Browser, mock: Mock, check: Check, 
           const r = document.createRange();
           r.setStart(node, offset);
           r.setEnd(node, Math.min(offset + 1, node.data.length));
-          return r.getBoundingClientRect().top;
+          return r.getBoundingClientRect();
         };
+        const topAt = (index: number): number => rectAt(index).top;
         const out = {
           at: at ?? 0,
           dy: 0,
@@ -424,8 +425,11 @@ async function logPlaceAcrossRewrap(browser: Browser, mock: Mock, check: Check, 
           room: Math.round(tail.scrollHeight - tail.clientHeight),
         };
         if (at !== null) {
-          out.dy = topAt(at) - box.top;
-          out.first = out.dy <= 0.5 && out.dy + 1 > 0;
+          // The row starts at or above the screen's top and still reaches
+          // into it: the first visible row, even when its top is clipped.
+          const rect = rectAt(at);
+          out.dy = rect.top - box.top;
+          out.first = out.dy <= 0.5 && rect.bottom > box.top + 0.5;
           return out;
         }
         // The first row on screen is the last character whose row starts at
