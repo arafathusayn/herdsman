@@ -218,7 +218,15 @@ var diffCompute = computeRouteDiff
 func computeRouteDiff(ctx context.Context, rv *RouteView, snap func() State) ([]byte, error) {
 	rt := rv.Route
 	st := snap()
-	return json.Marshal(map[string]any{"sources": routeDiffs(ctx, rt, workers(st.Snapshot, rt))})
+	sources := routeDiffs(ctx, rt, workers(st.Snapshot, rt))
+	// A git failure is carried in its source, so the marshal would succeed
+	// after the run's context ended and hand back an incomplete answer with
+	// a nil error. A result whose context ended is an error instead, which
+	// the caller neither stores nor serves as a read.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{"sources": sources})
 }
 
 // flight is one run of a route's diff. Its result is written once, before
