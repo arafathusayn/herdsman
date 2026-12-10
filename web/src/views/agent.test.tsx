@@ -9,7 +9,7 @@ import { Pill } from "../components/status.tsx";
 import { icons } from "../icons.ts";
 import { type Member, roleName } from "../model.ts";
 import { navResizer, resetWidths } from "../resize.tsx";
-import { FakeElement as BaseElement, FakeText, type FakeNode } from "../test-dom-core.ts";
+import { FakeElement as BaseElement, type FakeNode, FakeText } from "../test-dom-core.ts";
 import { mount } from "../test-mount.ts";
 import { dispatch, FakeElement, FakeEvent, installDom } from "../testdom.ts";
 

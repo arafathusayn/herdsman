@@ -387,40 +387,79 @@ async function logPlaceAcrossRewrap(browser: Browser, mock: Mock, check: Check, 
       timeout: 5000,
     });
 
-    // The first character on screen, from the caret just inside its top-left
-    // corner, and its row's offset from the screen's top edge.
-    const place = (): Promise<{ at: number; dy: number; top: number; room: number } | null> =>
-      page.evaluate(() => {
+    // The first character on screen and its row's offset from the screen's
+    // top (no argument), or where a given character sits now (its offset and
+    // whether its row is the first on screen). Which characters a browser puts
+    // on which row is layout; a Range over one character reports it.
+    const place = (
+      wanted: number | null = null,
+    ): Promise<{ at: number; dy: number; first: boolean; top: number; room: number }> =>
+      page.evaluate((at) => {
         const tail = document.querySelector<HTMLElement>(".panel .tail")!;
         const box = tail.getBoundingClientRect();
-        const doc = document as unknown as {
-          caretRangeFromPoint?: (x: number, y: number) => Range | null;
-          caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
-        };
-        for (const [x, y] of [2, 18].flatMap((dx) => [1, 2, 4, 8, 12].map((dy) => [dx, dy] as const))) {
-          const range = doc.caretRangeFromPoint?.(box.left + x, box.top + y);
-          const pos = range ? null : doc.caretPositionFromPoint?.(box.left + x, box.top + y);
-          const node = range?.startContainer ?? pos?.offsetNode;
-          if (!node || node.nodeType !== 3) continue;
-          const text = node as Text;
-          const offset = range?.startOffset ?? pos!.offset;
-          const r = document.createRange();
-          r.setStart(text, offset);
-          r.setEnd(text, Math.min(offset + 1, text.data.length));
-          const rect = r.getBoundingClientRect();
-          if (rect.bottom <= box.top || rect.top >= box.bottom) continue;
-          const walker = document.createTreeWalker(tail, NodeFilter.SHOW_TEXT);
-          let at = 0;
-          for (let n = walker.nextNode(); n && n !== text; n = walker.nextNode()) at += (n as Text).data.length;
-          return {
-            at: at + offset,
-            dy: rect.top - box.top,
-            top: Math.round(tail.scrollTop),
-            room: Math.round(tail.scrollHeight - tail.clientHeight),
-          };
+        const nodes: Text[] = [];
+        const walker = document.createTreeWalker(tail, NodeFilter.SHOW_TEXT);
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n as Text);
+        const starts: number[] = [];
+        let total = 0;
+        for (const node of nodes) {
+          starts.push(total);
+          total += node.data.length;
         }
-        return null;
-      });
+        const topAt = (index: number): number => {
+          let i = 0;
+          for (let k = 0; k < nodes.length && starts[k]! <= index; k++) i = k;
+          const node = nodes[i]!;
+          const offset = Math.min(index - starts[i]!, Math.max(0, node.data.length - 1));
+          const r = document.createRange();
+          r.setStart(node, offset);
+          r.setEnd(node, Math.min(offset + 1, node.data.length));
+          return r.getBoundingClientRect().top;
+        };
+        const out = {
+          at: at ?? 0,
+          dy: 0,
+          first: false,
+          top: Math.round(tail.scrollTop),
+          room: Math.round(tail.scrollHeight - tail.clientHeight),
+        };
+        if (at !== null) {
+          out.dy = topAt(at) - box.top;
+          out.first = out.dy <= 0.5 && out.dy + 1 > 0;
+          return out;
+        }
+        // The first row on screen is the last character whose row starts at
+        // or above the screen's top edge, walked back to the row's start.
+        let lo = 0;
+        let hi = total - 1;
+        let hit = -1;
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1;
+          if (topAt(mid) <= box.top + 0.5) {
+            hit = mid;
+            lo = mid + 1;
+          } else {
+            hi = mid - 1;
+          }
+        }
+        if (hit >= 0) {
+          const row = topAt(hit);
+          let from = 0;
+          let to = hit;
+          while (from <= to) {
+            const mid = (from + to) >> 1;
+            if (Math.abs(topAt(mid) - row) < 0.5) {
+              out.at = mid;
+              to = mid - 1;
+            } else {
+              from = mid + 1;
+            }
+          }
+        }
+        out.dy = topAt(out.at) - box.top;
+        out.first = true;
+        return out;
+      }, wanted);
 
     const drag = async (dx: number): Promise<void> => {
       const handle = await page.$(".panel .col-resize.left");
@@ -456,16 +495,22 @@ async function logPlaceAcrossRewrap(browser: Browser, mock: Mock, check: Check, 
     });
     await page.mouse.up();
     await sleep(100);
-    check("log place: the drag holds the screen painted", held.held && held.contain.includes("size"), JSON.stringify(held));
+    check(
+      "log place: the drag holds the screen painted",
+      held.held && held.contain.includes("size"),
+      JSON.stringify(held),
+    );
     check("log place: the log's text is on screen during the hold", held.text > 10000, String(held.text));
 
     const before = await place();
-    check("log place: the log is scrolled to its middle", before !== null && before.top > 0, JSON.stringify(before));
+    check("log place: the log is scrolled to its middle", before.top > 0, JSON.stringify(before));
     await drag(240);
-    const after = await place();
+    // The anchored character's row is the first on screen at the same offset
+    // after the rewrap; the pixel offset alone would have moved it.
+    const after = await place(before.at);
     check(
       "log place: a re-wrapping drag keeps the same line at the same offset",
-      before !== null && after !== null && after.at === before.at && Math.abs(after.dy - before.dy) <= 1.5,
+      after.first && Math.abs(after.dy - before.dy) <= 1.5,
       `${JSON.stringify(before)} -> ${JSON.stringify(after)}`,
     );
 
