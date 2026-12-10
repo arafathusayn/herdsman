@@ -25,6 +25,7 @@ export async function appChecks(browser: Browser, mock: Mock, check: Check): Pro
     await frameAndNavigation(browser, mock, check, errors);
     await keptAcrossRenders(browser, mock, check, errors);
     await panelLayout(browser, mock, check, errors);
+    await logPlaceAcrossRewrap(browser, mock, check, errors);
     await dialogs(browser, mock, check, errors);
     await pairing(browser, mock, check, errors);
     await linkToNewHost(browser, mock, check, errors);
@@ -362,6 +363,129 @@ async function panelLayout(browser: Browser, mock: Mock, check: Check, errors: s
     `${openWidth} -> ${closedWidth}`,
   );
   await page.close();
+}
+
+/**
+ * A panel drag narrows the Log screen and re-wraps its text. The reader's
+ * place is a character of the log and its offset from the screen's top edge:
+ * after the drag that character must still sit at that offset, and the log
+ * must have stayed painted while the pointer moved. A log at its bottom stays
+ * at its bottom.
+ */
+async function logPlaceAcrossRewrap(browser: Browser, mock: Mock, check: Check, errors: string[]): Promise<void> {
+  mock.paneText = Array.from(
+    { length: 400 },
+    (_, i) => `line ${String(i).padStart(3, "0")} ${"the agent writes a long line of output here ".repeat(3)}`,
+  ).join("\n");
+  const page = await open(browser, mock, errors, "/?r=auth");
+  try {
+    await page.setViewport({ width: 1300, height: 800 });
+    await page.waitForSelector('.kanban .card[data-pane="p2"]', { timeout: 5000 });
+    await page.click('.kanban .card[data-pane="p2"]');
+    await page.waitForFunction(() => document.body.classList.contains("has-panel"), { timeout: 2000 });
+    await page.waitForFunction(() => document.querySelector(".tail")?.textContent?.includes("line 399"), {
+      timeout: 5000,
+    });
+
+    // The first character on screen, from the caret just inside its top-left
+    // corner, and its row's offset from the screen's top edge.
+    const place = (): Promise<{ at: number; dy: number; top: number; room: number } | null> =>
+      page.evaluate(() => {
+        const tail = document.querySelector<HTMLElement>(".panel .tail")!;
+        const box = tail.getBoundingClientRect();
+        const doc = document as unknown as {
+          caretRangeFromPoint?: (x: number, y: number) => Range | null;
+          caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+        };
+        for (const [x, y] of [2, 18].flatMap((dx) => [1, 2, 4, 8, 12].map((dy) => [dx, dy] as const))) {
+          const range = doc.caretRangeFromPoint?.(box.left + x, box.top + y);
+          const pos = range ? null : doc.caretPositionFromPoint?.(box.left + x, box.top + y);
+          const node = range?.startContainer ?? pos?.offsetNode;
+          if (!node || node.nodeType !== 3) continue;
+          const text = node as Text;
+          const offset = range?.startOffset ?? pos!.offset;
+          const r = document.createRange();
+          r.setStart(text, offset);
+          r.setEnd(text, Math.min(offset + 1, text.data.length));
+          const rect = r.getBoundingClientRect();
+          if (rect.bottom <= box.top || rect.top >= box.bottom) continue;
+          const walker = document.createTreeWalker(tail, NodeFilter.SHOW_TEXT);
+          let at = 0;
+          for (let n = walker.nextNode(); n && n !== text; n = walker.nextNode()) at += (n as Text).data.length;
+          return {
+            at: at + offset,
+            dy: rect.top - box.top,
+            top: Math.round(tail.scrollTop),
+            room: Math.round(tail.scrollHeight - tail.clientHeight),
+          };
+        }
+        return null;
+      });
+
+    const drag = async (dx: number): Promise<void> => {
+      const handle = await page.$(".panel .col-resize.left");
+      const box = await handle?.boundingBox();
+      if (!box) throw new Error("the panel's resize handle has no box");
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      for (let i = 1; i <= 8; i++) await page.mouse.move(x + (dx * i) / 8, y);
+      await page.mouse.up();
+      await sleep(100);
+    };
+
+    await page.evaluate(() => {
+      const tail = document.querySelector<HTMLElement>(".panel .tail")!;
+      tail.scrollTop = 900;
+    });
+    // A mouse down on the handle takes the hold before any move.
+    const handle = await page.$(".panel .col-resize.left");
+    const box = await handle!.boundingBox();
+    await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+    await page.mouse.down();
+    const held = await page.evaluate(() => {
+      const tail = document.querySelector<HTMLElement>(".panel .tail")!;
+      const style = getComputedStyle(tail);
+      return {
+        held: document.body.classList.contains("tail-held"),
+        contain: style.contain,
+        visibility: style.contentVisibility,
+        text: (tail.textContent ?? "").length,
+      };
+    });
+    await page.mouse.up();
+    await sleep(100);
+    check("log place: the drag holds the screen painted", held.held && held.contain.includes("size"), JSON.stringify(held));
+    check("log place: the log's text is on screen during the hold", held.text > 10000, String(held.text));
+
+    const before = await place();
+    check("log place: the log is scrolled to its middle", before !== null && before.top > 0, JSON.stringify(before));
+    await drag(240);
+    const after = await place();
+    check(
+      "log place: a re-wrapping drag keeps the same line at the same offset",
+      before !== null && after !== null && after.at === before.at && Math.abs(after.dy - before.dy) <= 1.5,
+      `${JSON.stringify(before)} -> ${JSON.stringify(after)}`,
+    );
+
+    // The bottom-follow case: a screen at its bottom stays there.
+    await page.evaluate(() => {
+      const tail = document.querySelector<HTMLElement>(".panel .tail")!;
+      tail.scrollTop = tail.scrollHeight;
+    });
+    await sleep(100);
+    await drag(-120);
+    const bottom = await place();
+    check(
+      "log place: a log at its bottom follows it across a drag",
+      bottom !== null && bottom.room - bottom.top <= 2,
+      JSON.stringify(bottom),
+    );
+  } finally {
+    mock.paneText = null;
+    await page.close();
+  }
 }
 
 async function dialogs(browser: Browser, mock: Mock, check: Check, errors: string[]): Promise<void> {

@@ -70,6 +70,18 @@ const views: readonly { id: PaneView; glyph: readonly string[]; label: string; t
   },
 ];
 
+/** A place on the Log screen: a character of its text, and that row's offset from the screen's top. */
+interface TailAnchor {
+  at: number;
+  dy: number;
+}
+
+/** A text node of the screen and the character offset where it starts. */
+interface TailRun {
+  node: Text;
+  start: number;
+}
+
 interface PanelSnapshot {
   member: Member | null;
   hasAdjutant: boolean;
@@ -143,8 +155,8 @@ class AgentController implements AgentHandle {
   private rowFitted = false;
   private timer = 0;
   private stuck = true;
-  /** Where the screen was scrolled when a drag's hold began, if one did. */
-  private tailHeld: { top: number; bottom: boolean } | null = null;
+  /** Where the screen was when a drag's hold began, if one did. */
+  private tailHeld: { top: number; bottom: boolean; anchor: TailAnchor | null } | null = null;
   private truncated = false;
   private palKey = "";
   private dead = false;
@@ -254,7 +266,8 @@ class AgentController implements AgentHandle {
 
   /**
    * Before a drag's hold freezes the screen's size: remember where it was
-   * scrolled, so the drag's end can put the reader back. A screen at its
+   * scrolled, and the first row on screen, so the drag's end can put the
+   * reader back even though the log re-wraps at the new width. A screen at its
    * bottom follows the output instead (`stuck` already says so). Only the Log
    * view wraps on every width, and only a panel drag changes its width: the
    * Terminal view is `white-space: pre` and a sidebar drag leaves the panel
@@ -263,7 +276,10 @@ class AgentController implements AgentHandle {
    */
   holdTail(panel: boolean): boolean {
     if (!this.tail || this.dragging() || !panel || this.view !== "log") return false;
-    this.tailHeld = { top: this.tail.scrollTop, bottom: this.atBottom() };
+    const bottom = this.atBottom();
+    // A log at its bottom follows the output instead, so only a reader above
+    // it needs the line they were on kept.
+    this.tailHeld = { top: this.tail.scrollTop, bottom, anchor: bottom ? null : this.anchorTail() };
     document.body.classList.add("tail-held");
     return true;
   }
@@ -280,8 +296,117 @@ class AgentController implements AgentHandle {
     this.tailHeld = null;
     if (!held || !this.tail) return;
     if (held.bottom) this.tail.scrollTop = this.tail.scrollHeight;
-    else this.tail.scrollTop = Math.min(held.top, Math.max(0, this.tail.scrollHeight - this.tail.clientHeight));
+    else if (!held.anchor || !this.landTail(held.anchor))
+      this.tail.scrollTop = Math.min(held.top, Math.max(0, this.tail.scrollHeight - this.tail.clientHeight));
     this.stuck = held.bottom;
+  }
+
+  /** The screen's text nodes in document order, with the character offset where each starts. */
+  private tailRuns(): TailRun[] {
+    const runs: TailRun[] = [];
+    let at = 0;
+    const walk = (n: Node): void => {
+      for (let c = n.firstChild; c; c = c.nextSibling) {
+        if (c.nodeType === 3) {
+          const node = c as Text;
+          runs.push({ node, start: at });
+          at += node.nodeValue?.length ?? 0;
+        } else {
+          walk(c);
+        }
+      }
+    };
+    walk(this.tail);
+    return runs;
+  }
+
+  /** The run holding a character, or the last one for an offset past the text. */
+  private runAt(runs: TailRun[], at: number): TailRun | null {
+    let found: TailRun | null = null;
+    for (const run of runs) {
+      if (run.start > at) break;
+      found = run;
+    }
+    return found;
+  }
+
+  /** The top of the row holding one character, as the browser laid it out. */
+  private rowTop(run: TailRun, at: number): number {
+    const text = run.node.nodeValue ?? "";
+    const offset = Math.min(Math.max(at - run.start, 0), Math.max(0, text.length - 1));
+    const range = document.createRange();
+    range.setStart(run.node, offset);
+    range.setEnd(run.node, Math.min(offset + 1, text.length));
+    return range.getBoundingClientRect().top;
+  }
+
+  /**
+   * The first row on screen, as the character it starts with and that row's
+   * offset from the screen's top. The log re-wraps at every width, so a pixel
+   * offset alone lands on another line after the drag; the character is the
+   * part of the text that stays put.
+   */
+  private anchorTail(): TailAnchor | null {
+    if (!this.tail || typeof document.createRange !== "function") return null;
+    const runs = this.tailRuns();
+    const last = runs[runs.length - 1];
+    const total = last ? last.start + (last.node.nodeValue?.length ?? 0) : 0;
+    if (!total) return null;
+    const box = this.tail.getBoundingClientRect();
+    const topAt = (at: number): number => {
+      const run = this.runAt(runs, at);
+      return run ? this.rowTop(run, at) : box.top;
+    };
+    // The last character whose row starts at or above the screen's top edge is
+    // on the first visible row; walk back to that row's first character, so
+    // the anchor is the row the reader sees, not wherever the search landed.
+    let lo = 0;
+    let hi = total - 1;
+    let hit = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (topAt(mid) <= box.top + 0.5) {
+        hit = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    let at = 0;
+    if (hit >= 0) {
+      const row = topAt(hit);
+      let first = 0;
+      let from = 0;
+      let to = hit;
+      while (from <= to) {
+        const mid = (from + to) >> 1;
+        if (Math.abs(topAt(mid) - row) < 0.5) {
+          first = mid;
+          to = mid - 1;
+        } else {
+          from = mid + 1;
+        }
+      }
+      at = first;
+    }
+    return { at, dy: topAt(at) - box.top };
+  }
+
+  /** Puts the anchored row back at its offset at the width the drag settled on. */
+  private landTail(anchor: TailAnchor): boolean {
+    if (!this.tail || typeof document.createRange !== "function") return false;
+    const runs = this.tailRuns();
+    const last = runs[runs.length - 1];
+    const total = last ? last.start + (last.node.nodeValue?.length ?? 0) : 0;
+    if (!total) return false;
+    const at = Math.min(anchor.at, total - 1);
+    const run = this.runAt(runs, at);
+    if (!run) return false;
+    const top = this.rowTop(run, at);
+    const box = this.tail.getBoundingClientRect();
+    const max = Math.max(0, this.tail.scrollHeight - this.tail.clientHeight);
+    this.tail.scrollTop = Math.min(Math.max(0, this.tail.scrollTop + top - (box.top + anchor.dy)), max);
+    return true;
   }
 
   private applyView(): void {

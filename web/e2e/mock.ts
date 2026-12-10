@@ -131,6 +131,8 @@ export interface Mock {
   picks: { role: string; runner: string; harness: string; model: string; effort: string; route: string; at: string }[];
   /** How many times the app said the user is here (POST /api/activity, A33). */
   activity: number;
+  /** The text GET /api/pane/<id> answers, when set: a long Log screen to scroll. */
+  paneText: string | null;
   /** Changes an agent's status and pushes the new state to every open stream. */
   setStatus(pane: string, status: Status): void;
   /** Pushes one activity event to every open stream. */
@@ -211,6 +213,7 @@ export function startMock(dist: string): Mock {
     catalog: false,
     picks: [],
     activity: 0,
+    paneText: null,
     setStatus(p, status) {
       statuses[p] = status;
       send("state", state());
@@ -283,6 +286,15 @@ export function startMock(dist: string): Mock {
         lines: Array.from({ length: before }, (_, i) => ({ time: `09:0${i}`, text: `older ${i}` })),
         older: 0,
       });
+    }
+    // The Log screen's text; the app keeps it while its ETag is unchanged.
+    if (p.startsWith("/api/pane/") && mock.paneText !== null) {
+      const tag = `"pane-${mock.paneText.length}"`;
+      if (req.headers.get("if-none-match") === tag) return new Response(null, { status: 304 });
+      return Response.json(
+        { pane_id: p.slice("/api/pane/".length), text: mock.paneText, revision: 1, truncated: false },
+        { headers: { ETag: tag } },
+      );
     }
     if (p === "/api/routes/inbox")
       return Response.json({
