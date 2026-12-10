@@ -205,6 +205,12 @@ const diffTTL = 3 * time.Second
 // that started it does.
 const diffTimeout = 20 * time.Second
 
+// diffCacheBytes bounds the serialized diff bodies kept across every route.
+// One source carries up to gitdiff.MaxPatch of patch text, so a route whose
+// tasks span worktrees can reach several MiB; the cap keeps a folder of
+// such routes from pinning all of them.
+const diffCacheBytes = 32 << 20
+
 // diffCompute runs the git reads for one route view; tests watch it.
 var diffCompute = computeRouteDiff
 
@@ -238,6 +244,9 @@ type diffAnswer struct {
 // exact git truth, which no file time can promise.
 func (s *Server) diffFor(ctx context.Context, rv *RouteView) (b []byte, err error) {
 	s.diffMu.Lock()
+	// Read any route and the bodies past their ttl go: the ttl bounds how
+	// long the bytes are kept, not only how long they are reused.
+	s.dropExpiredLocked(time.Now())
 	a := s.diffs[rv.ID]
 	if a == nil {
 		a = &diffAnswer{}
@@ -283,13 +292,52 @@ func (s *Server) diffFor(ctx context.Context, rv *RouteView) (b []byte, err erro
 		a.run = nil
 		if err == nil {
 			// A failed run is the caller's answer, not the next one's: only a
-			// diff that was read is reused.
-			a.b, a.at = b, time.Now()
+			// diff that was read is reused. A body larger than the whole cap
+			// is served to the callers waiting on it and dropped here.
+			a.b, a.at = nil, time.Time{}
+			if len(b) <= diffCacheBytes {
+				a.b, a.at = b, time.Now()
+				s.fitDiffsLocked()
+			}
 		}
 		close(run.done)
 		s.diffMu.Unlock()
 	}()
 	return s.computeShared(cctx, rv)
+}
+
+// dropExpiredLocked releases the answers older than the ttl. The bytes go
+// with the reuse; an answer in flight keeps its own bytes in the flight, so
+// dropping its previous one loses nothing. s.diffMu must be held.
+func (s *Server) dropExpiredLocked(now time.Time) {
+	for _, a := range s.diffs {
+		if a.b != nil && now.Sub(a.at) >= s.diffTTL {
+			a.b, a.at = nil, time.Time{}
+		}
+	}
+}
+
+// fitDiffsLocked drops the oldest answers until the bodies kept fit
+// diffCacheBytes. The answer just stored is the newest, so it is evicted
+// only when nothing older is left. s.diffMu must be held.
+func (s *Server) fitDiffsLocked() {
+	total := 0
+	for _, a := range s.diffs {
+		total += len(a.b)
+	}
+	for total > diffCacheBytes {
+		var old *diffAnswer
+		for _, a := range s.diffs {
+			if a.b != nil && (old == nil || a.at.Before(old.at)) {
+				old = a
+			}
+		}
+		if old == nil {
+			return
+		}
+		total -= len(old.b)
+		old.b, old.at = nil, time.Time{}
+	}
 }
 
 // computeShared runs the git reads for a shared flight, taking one of the

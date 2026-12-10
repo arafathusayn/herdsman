@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -418,6 +419,119 @@ func TestHubSeesANestedFileWithoutARouteEdit(t *testing.T) {
 	f.hub.refresh(context.Background())
 	if !routeFilePresent(f, "reports/r-1.md") {
 		t.Fatal("a nested file did not show")
+	}
+}
+
+// An expired answer is released when any route's diff is read, not only
+// when its own route asks again: the ttl bounds how long the body is kept,
+// not only how long it is reused.
+func TestRouteDiffReleasesAnExpiredBody(t *testing.T) {
+	f := newFixture(t)
+	other := filepath.Join(filepath.Dir(f.routeDir), "other-2026-10-25")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, route.RouteFile), []byte(routeMD), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.hub.refresh(context.Background())
+	first, second := routeID(f.routeDir, "t-2026-10-24"), routeID(other, "other-2026-10-25")
+
+	prev := diffCompute
+	body := bytes.Repeat([]byte("x"), 1<<20)
+	diffCompute = func(context.Context, *RouteView, func() State) ([]byte, error) { return body, nil }
+	t.Cleanup(func() { diffCompute = prev })
+
+	if res := f.request(t, http.MethodGet, "/api/route/diff?route="+first, "", f.authed); res.StatusCode != http.StatusOK {
+		t.Fatalf("first = %d", res.StatusCode)
+	}
+	f.srv.diffMu.Lock()
+	kept := len(f.srv.diffs[first].b)
+	f.srv.diffMu.Unlock()
+	if kept != len(body) {
+		t.Fatalf("%d bytes cached, want %d", kept, len(body))
+	}
+
+	f.srv.diffTTL = time.Millisecond
+	time.Sleep(5 * time.Millisecond)
+
+	// Another route's read: the first route's answer has expired.
+	if res := f.request(t, http.MethodGet, "/api/route/diff?route="+second, "", f.authed); res.StatusCode != http.StatusOK {
+		t.Fatalf("second = %d", res.StatusCode)
+	}
+	f.srv.diffMu.Lock()
+	kept = len(f.srv.diffs[first].b)
+	fresh := len(f.srv.diffs[second].b)
+	f.srv.diffMu.Unlock()
+	if kept != 0 {
+		t.Fatalf("%d bytes retained after their ttl expired, want 0", kept)
+	}
+	if fresh != len(body) {
+		t.Fatalf("the fresh answer of another route was dropped too: %d bytes", fresh)
+	}
+}
+
+// The bytes the cache keeps are bounded: one multi-worktree route can reach
+// several MiB, and a route folder of them must not pin every body.
+func TestRouteDiffCacheByteCap(t *testing.T) {
+	const (
+		cap      = 32 << 20 // what diffCacheBytes promises
+		bodySize = 12 << 20
+	)
+	f := newFixture(t)
+	for _, name := range []string{"other-2026-10-25", "third-2026-10-26"} {
+		dir := filepath.Join(filepath.Dir(f.routeDir), name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, route.RouteFile), []byte(routeMD), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.hub.refresh(context.Background())
+	var ids []string
+	for _, rv := range f.hub.Current().Routes {
+		ids = append(ids, rv.ID)
+	}
+	if len(ids) != 3 {
+		t.Fatalf("%d routes, want 3", len(ids))
+	}
+
+	prev := diffCompute
+	diffCompute = func(_ context.Context, rv *RouteView, _ func() State) ([]byte, error) {
+		b := make([]byte, bodySize) // each route's body is its own allocation
+		copy(b, rv.ID)
+		return b, nil
+	}
+	t.Cleanup(func() { diffCompute = prev })
+
+	// Concurrent callers, so the cap holds while bodies are being stored.
+	var wg sync.WaitGroup
+	for _, id := range ids {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if res := f.request(t, http.MethodGet, "/api/route/diff?route="+id, "", f.authed); res.StatusCode != http.StatusOK {
+				t.Errorf("diff = %d", res.StatusCode)
+			}
+		}()
+	}
+	wg.Wait()
+
+	total, kept := 0, 0
+	f.srv.diffMu.Lock()
+	for _, a := range f.srv.diffs {
+		if a.b != nil {
+			total += len(a.b)
+			kept++
+		}
+	}
+	f.srv.diffMu.Unlock()
+	if total > cap {
+		t.Fatalf("%d bytes of diff bodies retained, above the %d-byte cap", total, cap)
+	}
+	if kept == 0 {
+		t.Fatal("every body was dropped: the cap was never exercised")
 	}
 }
 
