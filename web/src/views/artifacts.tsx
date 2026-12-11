@@ -372,7 +372,6 @@ export function ArtifactsView(props: { state: ArtifactsState }) {
           class="file-groups"
           role="listbox"
           aria-label="Artifacts"
-          style={matches().length > visibleMatches ? matchWindow.padding() : undefined}
           onScroll={(event) => matchWindow.follow(event.currentTarget as HTMLElement)}
         >
           <Show when={snapshot().loaded} fallback={<p class="file-empty">Looking for HTML pages…</p>}>
@@ -398,6 +397,9 @@ export function ArtifactsView(props: { state: ArtifactsState }) {
                   </Show>
                 }
               >
+                <Show when={matches().length > visibleMatches}>
+                  <div aria-hidden="true" style={{ height: `${matchWindow.top()}px` }} />
+                </Show>
                 <For
                   each={rows()}
                   key={(entry) => artifactPath(entry().item)}
@@ -413,6 +415,9 @@ export function ArtifactsView(props: { state: ArtifactsState }) {
                     />
                   )}
                 </For>
+                <Show when={matches().length > visibleMatches}>
+                  <div aria-hidden="true" style={{ height: `${matchWindow.bottom()}px` }} />
+                </Show>
               </Show>
             </Show>
           </Show>

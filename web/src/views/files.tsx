@@ -354,7 +354,6 @@ export function FilesView(props: { state: FilesState }) {
           class="file-groups"
           role="listbox"
           aria-label="Files"
-          style={matches().length > visibleMatches ? matchWindow.padding() : undefined}
           onScroll={(event) => matchWindow.follow(event.currentTarget as HTMLElement)}
         >
           <Show when={snapshot().route}>
@@ -366,6 +365,9 @@ export function FilesView(props: { state: FilesState }) {
                 </For>
               }
             >
+              <Show when={matches().length > visibleMatches}>
+                <div aria-hidden="true" style={{ height: `${matchWindow.top()}px` }} />
+              </Show>
               <For
                 each={rows()}
                 key={(entry) => entry().file.path}
@@ -381,6 +383,9 @@ export function FilesView(props: { state: FilesState }) {
                   />
                 )}
               </For>
+              <Show when={matches().length > visibleMatches}>
+                <div aria-hidden="true" style={{ height: `${matchWindow.bottom()}px` }} />
+              </Show>
             </Show>
           </Show>
         </div>

@@ -365,6 +365,10 @@ test("an empty artifact search runs fuzzy over nothing and the groups show inste
   expect(child(v.el, 0, 0, 2).textContent).toBe("600");
 });
 
+/** The rendered match rows; the window's two spacers are not rows. */
+const listRows = (n: FakeNode): FakeElement[] =>
+  elements(n).filter((element) => element.className.includes("file-row"));
+
 test("a broad artifact search renders at most 200 rows but keeps the full count", async () => {
   pages = manyPages;
   const v = createView("r1");
@@ -375,7 +379,7 @@ test("a broad artifact search renders at most 200 rows but keeps the full count"
   v.stop();
   typeArtifactSearch(v, "report");
   expect(child(v.el, 0, 0, 2).textContent).toBe("600/600");
-  expect(elements(child(v.el, 0, 1)).length).toBe(200);
+  expect(listRows(child(v.el, 0, 1)).length).toBe(200);
   expect(dump(child(v.el, 0, 0))).toContain("showing 200 of 600");
 });
 
@@ -394,7 +398,7 @@ test("scrolling the artifact match list moves the window so later matches are re
   // position is in row heights, the same unit the standing space uses.
   list["scrollTop"] = 40 * 250;
   dispatch(list, "scroll");
-  let rows = elements(list);
+  let rows = listRows(list);
   expect(rows.length).toBe(200);
   expect(rows[0]!.getAttribute("title")).toBe(title(250));
   expect(rows.at(-1)!.getAttribute("title")).toBe(title(449));
@@ -402,14 +406,14 @@ test("scrolling the artifact match list moves the window so later matches are re
   // The end of the box shows the last window, not the first one again.
   list["scrollTop"] = 40 * manyPages.length;
   dispatch(list, "scroll");
-  rows = elements(list);
+  rows = listRows(list);
   expect(rows[0]!.getAttribute("title")).toBe(title(manyPages.length - 200));
   expect(rows.at(-1)!.getAttribute("title")).toBe(title(manyPages.length - 1));
 
   // And back up.
   list["scrollTop"] = 0;
   dispatch(list, "scroll");
-  rows = elements(list);
+  rows = listRows(list);
   expect(rows[0]!.getAttribute("title")).toBe(title(0));
 });
 

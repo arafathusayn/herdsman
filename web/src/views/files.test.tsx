@@ -373,12 +373,16 @@ const typeSearch = (v: ReturnType<typeof createView>, value: string): void => {
   dispatch(search, "input");
 };
 
+/** The rendered match rows; the window's two spacers are not rows. */
+const listRows = (n: FakeNode): FakeElement[] =>
+  elements(n).filter((element) => element.className.includes("file-row"));
+
 test("a broad search renders at most 200 rows but keeps the full count", () => {
   const v = createView("r1");
   v.update(routeOf(manyFiles), "");
   typeSearch(v, "report");
   expect(child(v.el, 0, 0, 2).textContent).toBe(`${many}/${many}`);
-  expect(elements(child(v.el, 0, 1)).length).toBe(200);
+  expect(listRows(child(v.el, 0, 1)).length).toBe(200);
   expect(dump(child(v.el, 0, 0))).toContain("showing 200 of 600");
 });
 
@@ -391,7 +395,7 @@ test("scrolling the match list moves the window so later matches are reachable",
   // position is in row heights, the same unit the standing space uses.
   list["scrollTop"] = 40 * 250;
   dispatch(list, "scroll");
-  let rows = elements(list);
+  let rows = listRows(list);
   expect(rows.length).toBe(200);
   expect(rows[0]!.getAttribute("title")).toBe(manyFiles[250]!.path);
   expect(rows.at(-1)!.getAttribute("title")).toBe(manyFiles[449]!.path);
@@ -399,14 +403,14 @@ test("scrolling the match list moves the window so later matches are reachable",
   // The end of the box shows the last window, not the first one again.
   list["scrollTop"] = 40 * many;
   dispatch(list, "scroll");
-  rows = elements(list);
+  rows = listRows(list);
   expect(rows[0]!.getAttribute("title")).toBe(manyFiles[many - 200]!.path);
   expect(rows.at(-1)!.getAttribute("title")).toBe(manyFiles.at(-1)!.path);
 
   // And back up.
   list["scrollTop"] = 0;
   dispatch(list, "scroll");
-  rows = elements(list);
+  rows = listRows(list);
   expect(rows[0]!.getAttribute("title")).toBe(manyFiles[0]!.path);
 });
 

@@ -1,8 +1,8 @@
 // A long search list renders one window of rows; the window follows the box's
 // scroll position, so every match is reachable by wheel, scrollbar and touch as
 // well as by the arrow keys, and the keyboard cursor can slide it too. The
-// unrendered rows above and below stand as the box's own padding, so the
-// scrollbar still spans every match while the DOM holds one window.
+// unrendered rows above and below stand as two spacers, so the scrollbar still
+// spans every match while the DOM holds one window.
 
 import { memo, signal } from "@reactre/core";
 
@@ -12,14 +12,13 @@ export const visibleMatches = 200;
 /** The height one match row is assumed to take; a row of drift is harmless. */
 const rowHeight = 40;
 
-/** The box's own top and bottom padding (`.file-groups` in app.css). */
-const listPadding = 6;
-
 export interface MatchWindow {
   /** The first rendered match. */
   start: () => number;
-  /** The list box's style: its padding stands in for the matches not rendered. */
-  padding: () => { paddingTop: string; paddingBottom: string };
+  /** The height of the space above the rendered rows. */
+  top: () => number;
+  /** The height of the space below the rendered rows. */
+  bottom: () => number;
   /** Follow the scroll position of the list box. */
   follow: (box: HTMLElement) => void;
   /** Slide the window so `index` is rendered (the keyboard cursor calls this). */
@@ -36,10 +35,8 @@ export function useMatchWindow(count: () => number): MatchWindow {
   let box: HTMLElement | null = null;
   return {
     start,
-    padding: () => ({
-      paddingTop: `${start() * rowHeight + listPadding}px`,
-      paddingBottom: `${(last() - start()) * rowHeight + listPadding}px`,
-    }),
+    top: () => start() * rowHeight,
+    bottom: () => (last() - start()) * rowHeight,
     follow: (element) => {
       box = element;
       const next = Math.max(0, Math.min(Math.floor(element.scrollTop / rowHeight), last()));
