@@ -142,6 +142,10 @@ function RouteLink(props: {
       .filter(Boolean)
       .join(" · "),
   );
+  // A push carries new routes: the label and the progress are memos, so an
+  // unchanged route writes no text (the tip above already does this).
+  const label = memo(() => routeLabel(props.route, props.routes));
+  const meta = memo(() => progress(props.route));
   return (
     <a
       href={`?r=${encodeURIComponent(props.route.id)}`}
@@ -156,8 +160,8 @@ function RouteLink(props: {
       }}
     >
       <span class={props.route.live ? "live-dot on" : "live-dot"} aria-hidden="true" />
-      <span class="nav-text">{routeLabel(props.route, props.routes)}</span>
-      <span class="nav-meta">{progress(props.route)}</span>
+      <span class="nav-text">{label()}</span>
+      <span class="nav-meta">{meta()}</span>
     </a>
   );
 }
