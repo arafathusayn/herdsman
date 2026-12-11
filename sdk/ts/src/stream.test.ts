@@ -30,7 +30,7 @@ class FakeSocket implements WebSocketLike {
   }
 }
 
-function start(options: { maxQueued?: number; signal?: AbortSignal; session?: string } = {}) {
+function start(options: { maxQueued?: number; maxOutbound?: number; signal?: AbortSignal; session?: string } = {}) {
   const socket = new FakeSocket();
   const stream = openStream<{ out: number }, { n: number }>({
     baseUrl: "https://daemon/base/",
@@ -79,8 +79,19 @@ describe("openStream", () => {
     expect(socket.closed).toEqual([1008]);
   });
 
-  test("unsent frames before the open are bounded like unread ones", () => {
-    const { socket, stream } = start({ maxQueued: 2 });
+  test("a zero receive limit still accepts the send that starts the stream", async () => {
+    const { socket, stream } = start({ maxQueued: 0 });
+    stream.send({ out: 1 });
+    socket.open();
+    expect(socket.sent).toEqual(['{"out":1}']);
+    // The receive limit keeps main's meaning: the first unread frame fails it.
+    socket.frame('{"n":1}');
+    expect((await failure(stream.next())).code).toBe("resource_exhausted");
+    expect(socket.closed).toEqual([1008]);
+  });
+
+  test("unsent frames before the open are bounded by the outbound limit", () => {
+    const { socket, stream } = start({ maxOutbound: 2 });
     stream.send({ out: 1 });
     stream.send({ out: 2 });
     expect(() => stream.send({ out: 3 })).toThrow(HerdsmanError);
@@ -94,8 +105,21 @@ describe("openStream", () => {
     expect(socket.sent).toEqual(['{"out":1}', '{"out":2}']);
   });
 
+  test("the outbound limit bounds the pre-open queue, not the receive limit", async () => {
+    const { socket, stream } = start({ maxQueued: 0, maxOutbound: 2 });
+    stream.send({ out: 1 });
+    stream.send({ out: 2 });
+    // With no outbound frames left, a third send fails before the open...
+    expect(() => stream.send({ out: 3 })).toThrow(HerdsmanError);
+    socket.open();
+    expect(socket.sent).toEqual(['{"out":1}', '{"out":2}']);
+    // ...and the receive limit still fails the first unread frame.
+    socket.frame('{"n":1}');
+    expect((await failure(stream.next())).code).toBe("resource_exhausted");
+  });
+
   test("a full pre-open queue flushes in order, and the bound counts only what is unsent", () => {
-    const { socket, stream } = start({ maxQueued: 4 });
+    const { socket, stream } = start({ maxOutbound: 4 });
     for (let i = 1; i <= 4; i++) stream.send({ out: i });
     expect(() => stream.send({ out: 5 })).toThrow(HerdsmanError);
     socket.open();

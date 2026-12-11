@@ -7,6 +7,7 @@ export const SESSION_SUBPROTOCOL_PREFIX = "herdsman.session.";
 
 const STREAM_PATH = "/rpc/herdsman.daemon.v1.EventService/Stream";
 const DEFAULT_MAX_QUEUED = 1024;
+const DEFAULT_MAX_OUTBOUND = 1024;
 const CLOSE_NORMAL = 1000;
 const CLOSE_INVALID_DATA = 1007;
 const CLOSE_POLICY = 1008;
@@ -36,6 +37,12 @@ export interface StreamOptions {
   signal?: AbortSignal;
   /** Unread frames to hold before the stream fails; default 1024. */
   maxQueued?: number;
+  /**
+   * Frames sent before the socket opens to hold before the stream fails;
+   * default 1024. Bounds startup buffering on its own, so a receive limit of
+   * zero still lets the first send through.
+   */
+  maxOutbound?: number;
 }
 
 /** One connection: send frames, and `for await` the ones that arrive. */
@@ -52,10 +59,11 @@ const finished = { done: true, value: undefined } as const;
 export function openStream<Out, In>(options: StreamOptions): FrameStream<Out, In> {
   const url = options.baseUrl.replace(/\/+$/, "").replace(/^http/i, "ws") + STREAM_PATH;
   const maxQueued = options.maxQueued ?? DEFAULT_MAX_QUEUED;
+  const maxOutbound = options.maxOutbound ?? DEFAULT_MAX_OUTBOUND;
   const dial = options.webSocket ?? ((target, protocols) => new WebSocket(target, protocols) as unknown as WebSocketLike);
 
   const frames: In[] = [];
-  // Frames sent before the open, oldest first, bounded like the unread ones: nothing
+  // Frames sent before the open, oldest first, bounded by `maxOutbound`: nothing
   // pops this queue before the flush, so its length is all there is to bound.
   const unsent: string[] = [];
   // Reads that came before their frames, oldest first.
@@ -132,8 +140,8 @@ export function openStream<Out, In>(options: StreamOptions): FrameStream<Out, In
   return {
     send(frame) {
       if (ended) throw failure ?? new HerdsmanError("failed_precondition", "the stream is closed");
-      if (!opened && unsent.length >= maxQueued) {
-        throw new HerdsmanError("resource_exhausted", `more than ${maxQueued} frames unsent before the open`);
+      if (!opened && unsent.length >= maxOutbound) {
+        throw new HerdsmanError("resource_exhausted", `more than ${maxOutbound} frames unsent before the open`);
       }
       const data = JSON.stringify(frame);
       if (opened) socket.send(data);
