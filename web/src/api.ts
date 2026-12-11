@@ -219,12 +219,6 @@ export function paneGenerationsSize(): number {
   return paneGenerations.size;
 }
 
-/** For tests: forget every cached ETag, generation and in-flight count. */
-export function resetPanes(): void {
-  etags.clear();
-  paneGenerations.clear();
-  paneReads.clear();
-}
 /** Reads out per pane; a pane's generation is pruned once the last of them is back. */
 const paneReads = new Map<string, number>();
 

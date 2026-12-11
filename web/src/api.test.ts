@@ -1,17 +1,6 @@
-import { beforeEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 
-import {
-  forgetPane,
-  listArtifacts,
-  openArtifact,
-  paneGenerationsSize,
-  readPane,
-  resetPanes,
-  routeDiff,
-  sseParser,
-} from "./api.ts";
-
-beforeEach(resetPanes);
+import { forgetPane, listArtifacts, openArtifact, paneGenerationsSize, readPane, routeDiff, sseParser } from "./api.ts";
 
 // A read still in flight when its panel closes must not bring back the ETag
 // the close dropped: the reopened panel would get a 304 with nothing to show.
