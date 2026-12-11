@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -195,26 +196,206 @@ func worktreeDir(project, cell string) string {
 	return filepath.Join(project, cell)
 }
 
+// diffTTL bounds how long one route's diff answer is shared: a browser
+// polls every few seconds and a second tab asks at the same time, and the
+// git run costs tens of milliseconds each.
+const diffTTL = 3 * time.Second
+
+// diffTimeout bounds one run of the shared git reads, whatever the request
+// that started it does.
+const diffTimeout = 20 * time.Second
+
+// diffCacheBytes bounds the serialized diff bodies kept across every route.
+// One source carries up to gitdiff.MaxPatch of patch text, so a route whose
+// tasks span worktrees can reach several MiB; the cap keeps a folder of
+// such routes from pinning all of them.
+const diffCacheBytes = 32 << 20
+
+// diffCompute runs the git reads for one route view; tests watch it.
+var diffCompute = computeRouteDiff
+
+// computeRouteDiff marshals a route's diff sources.
+func computeRouteDiff(ctx context.Context, rv *RouteView, snap func() State) ([]byte, error) {
+	rt := rv.Route
+	st := snap()
+	sources := routeDiffs(ctx, rt, workers(st.Snapshot, rt))
+	// A git failure is carried in its source, so the marshal would succeed
+	// after the run's context ended and hand back an incomplete answer with
+	// a nil error. A result whose context ended is an error instead, which
+	// the caller neither stores nor serves as a read.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{"sources": sources})
+}
+
+// flight is one run of a route's diff. Its result is written once, before
+// done is closed, so a waiter reads the run it waited on and never a later
+// one that started while it was still reading.
+type flight struct {
+	b    []byte
+	err  error
+	done chan struct{}
+}
+
+// diffAnswer is one route's diff: the run in flight behind it, if any, and
+// the last answer read, with when it was read.
+type diffAnswer struct {
+	run *flight
+	b   []byte
+	at  time.Time
+}
+
+// diffFor returns the route's diff, shared with the callers that ask while
+// one is computed and reused for the ttl: it bounds how stale the answer
+// may be, not whether git runs again. Within the ttl the answer keeps
+// exact git truth, which no file time can promise.
+func (s *Server) diffFor(ctx context.Context, rv *RouteView) (b []byte, err error) {
+	s.diffMu.Lock()
+	a := s.diffs[rv.ID]
+	if a == nil {
+		a = &diffAnswer{}
+		if s.diffs == nil {
+			s.diffs = map[string]*diffAnswer{}
+		}
+		s.diffs[rv.ID] = a
+	}
+	if run := a.run; run != nil {
+		s.diffMu.Unlock()
+		select {
+		case <-run.done:
+			return run.b, run.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if a.b != nil && time.Since(a.at) < s.diffTTL {
+		b := a.b
+		s.diffMu.Unlock()
+		return b, nil
+	}
+	// A miss releases the bodies past their ttl: the ttl bounds how long
+	// the bytes are kept, not only how long they are reused. A hit returns
+	// above, so a poll of a reused answer pays one map read and one clock
+	// check, not a sweep over every route.
+	s.dropExpiredLocked(time.Now())
+	run := &flight{done: make(chan struct{})}
+	a.run = run
+	s.diffMu.Unlock()
+
+	// The run is shared, so it may not end because the request that started
+	// it did: a closed tab would hand every other caller an empty diff and
+	// cache it. It gets its own deadline instead.
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), diffTimeout)
+	defer cancel()
+	// The flight is closed in a defer, so it ends however the run does: a
+	// panic, which net/http recovers on the leader's own connection, would
+	// otherwise leave it open, and every later caller for the route would
+	// wait out its deadline on a run that already ended. The panic becomes
+	// the run's answer, which is an error, so it is not cached either.
+	defer func() {
+		if p := recover(); p != nil {
+			b, err = nil, fmt.Errorf("diff run panicked: %v", p)
+		}
+		s.diffMu.Lock()
+		run.b, run.err = b, err
+		a.run = nil
+		if err == nil {
+			// A failed run is the caller's answer, not the next one's: only a
+			// diff that was read is reused. A body larger than the whole cap
+			// is served to the callers waiting on it and dropped here.
+			a.b, a.at = nil, time.Time{}
+			if len(b) <= diffCacheBytes {
+				a.b, a.at = b, time.Now()
+				s.fitDiffsLocked()
+			}
+		}
+		close(run.done)
+		s.diffMu.Unlock()
+	}()
+	return s.computeShared(cctx, rv)
+}
+
+// dropExpiredLocked releases the answers older than the ttl. The bytes go
+// with the reuse; an answer in flight keeps its own bytes in the flight, so
+// dropping its previous one loses nothing. s.diffMu must be held.
+func (s *Server) dropExpiredLocked(now time.Time) {
+	for _, a := range s.diffs {
+		if a.b != nil && now.Sub(a.at) >= s.diffTTL {
+			a.b, a.at = nil, time.Time{}
+		}
+	}
+}
+
+// fitDiffsLocked drops the oldest answers until the bodies kept fit
+// diffCacheBytes. The answer just stored is the newest, so it is evicted
+// only when nothing older is left. s.diffMu must be held.
+func (s *Server) fitDiffsLocked() {
+	total := 0
+	for _, a := range s.diffs {
+		total += len(a.b)
+	}
+	for total > diffCacheBytes {
+		var old *diffAnswer
+		for _, a := range s.diffs {
+			if a.b != nil && (old == nil || a.at.Before(old.at)) {
+				old = a
+			}
+		}
+		if old == nil {
+			return
+		}
+		total -= len(old.b)
+		old.b, old.at = nil, time.Time{}
+	}
+}
+
+// computeShared runs the git reads for a shared flight, taking one of the
+// diff slots for as long as it runs: callers that only wait on it hold none,
+// so a second route's polls are not queued behind the first tab's.
+func (s *Server) computeShared(ctx context.Context, rv *RouteView) ([]byte, error) {
+	select {
+	case s.diffSlots <- struct{}{}:
+		defer func() { <-s.diffSlots }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return diffCompute(ctx, rv, s.hub.Current)
+}
+
+// pruneDiffs drops the answers of routes the hub no longer holds.
+func (s *Server) pruneDiffs(routes []RouteView) {
+	s.diffMu.Lock()
+	defer s.diffMu.Unlock()
+	if len(s.diffs) == 0 {
+		return
+	}
+	live := make(map[string]bool, len(routes))
+	for _, rv := range routes {
+		live[rv.ID] = true
+	}
+	for id, a := range s.diffs {
+		if !live[id] && a.run == nil {
+			delete(s.diffs, id)
+		}
+	}
+}
+
 // routeDiff serves the code diffs of one route. Reading them runs git a few
-// times per task, so at most two requests read at once; the ETag lets a
-// polling browser get a bodyless 304 while nothing changes.
+// times per task, so one run serves every caller and the read stands for
+// the ttl; the ETag lets a polling browser get a bodyless 304 while nothing
+// changes.
 func (s *Server) routeDiff(w http.ResponseWriter, r *http.Request) {
-	rv := findRoute(s.hub.Current().Routes, r.URL.Query().Get("route"))
+	routes := s.hub.Current().Routes
+	s.pruneDiffs(routes)
+	rv := findRoute(routes, r.URL.Query().Get("route"))
 	if rv == nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown route"})
 		return
 	}
-	rt := rv.Route
-	select {
-	case s.diffSlots <- struct{}{}:
-		defer func() { <-s.diffSlots }()
-	case <-r.Context().Done():
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), diffTimeout)
 	defer cancel()
-	st := s.hub.Current()
-	b, err := json.Marshal(map[string]any{"sources": routeDiffs(ctx, rt, workers(st.Snapshot, rt))})
+	b, err := s.diffFor(ctx, rv)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -223,7 +404,7 @@ func (s *Server) routeDiff(w http.ResponseWriter, r *http.Request) {
 	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "no-cache")
-	if r.Header.Get("If-None-Match") == etag {
+	if IfNoneMatch(r, etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
