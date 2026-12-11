@@ -15,6 +15,7 @@ let at = 0;
 let timers = new Map<number, () => void>();
 let nextId = 1;
 let cleared: unknown[] = [];
+let visListeners = new Set<() => void>();
 
 beforeEach(() => {
   installFakeDocument();
@@ -22,6 +23,16 @@ beforeEach(() => {
   timers = new Map();
   nextId = 1;
   cleared = [];
+  visListeners = new Set();
+  // The fake document has no events: keep the visibility listener where the test can fire it.
+  const doc = g["document"] as Record<string, unknown>;
+  doc["visibilityState"] = "visible";
+  doc["addEventListener"] = (type: string, fn: () => void) => {
+    if (type === "visibilitychange") visListeners.add(fn);
+  };
+  doc["removeEventListener"] = (type: string, fn: () => void) => {
+    if (type === "visibilitychange") visListeners.delete(fn);
+  };
   Date.now = () => at;
   // Each test starts the shared clock at its own time.
   setClock(at);
@@ -116,4 +127,40 @@ test("a reader that mounts after the last one left starts the clock fresh", () =
   expect(text(again.el as unknown as FakeNode)).toBe(String(at));
   expect(ago(modified, clock())).toBe("1m ago");
   again.dispose();
+});
+
+test("a clock set before the first reader keeps its value", () => {
+  const pinned = at - 5 * 86_400_000;
+  setClock(pinned);
+  const view = mountRoot("span", () => <Label />);
+  expect(clock()).toBe(pinned);
+  expect(text(view.el as unknown as FakeNode)).toBe(String(pinned));
+  expect(ago(new Date(pinned - 60_000).toISOString(), clock())).toBe("1m ago");
+  view.dispose();
+});
+
+test("a hidden tab catches up as soon as it is shown again", async () => {
+  const view = mountRoot("span", () => <Label />);
+  const shown = text(view.el as unknown as FakeNode);
+  expect(visListeners.size).toBe(1);
+  (g["document"] as Record<string, unknown>)["visibilityState"] = "hidden";
+  at += 600_000;
+  await step();
+  expect(text(view.el as unknown as FakeNode)).toBe(shown);
+  (g["document"] as Record<string, unknown>)["visibilityState"] = "visible";
+  for (const fn of visListeners) fn();
+  expect(text(view.el as unknown as FakeNode)).toBe(String(at));
+  expect(ago(new Date(at - 60_000).toISOString(), clock())).toBe("1m ago");
+  view.dispose();
+});
+
+test("one visibility listener serves many readers and goes with the last", () => {
+  const one = mountRoot("span", () => <Label />);
+  const two = mountRoot("span", () => <Label />);
+  expect(visListeners.size).toBe(1);
+  one.dispose();
+  expect(visListeners.size).toBe(1);
+  two.dispose();
+  expect(visListeners.size).toBe(0);
+  expect(timers.size).toBe(0);
 });

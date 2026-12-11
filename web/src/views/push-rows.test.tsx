@@ -45,7 +45,8 @@ const serveText = (): void => {
 test("a Docs push with the same files rewrites no row text", async () => {
   serveText();
   const state = createFilesState("r1");
-  const view = fake(mountRoot("div", () => <FilesView state={state} />).el);
+  const root = mountRoot("div", () => <FilesView state={state} />);
+  const view = fake(root.el);
   state.update(routeOf([file("00-route.md"), file("reports/a.md")]), "");
   await settle();
   const before = dump(view as FakeNode);
@@ -53,12 +54,14 @@ test("a Docs push with the same files rewrites no row text", async () => {
   state.update(routeOf([file("00-route.md"), file("reports/a.md")]), "");
   expect(writes()).toBe(0);
   expect(dump(view as FakeNode)).toBe(before);
+  root.dispose();
 });
 
 test("a Docs push whose file age changed rewrites the row's time", async () => {
   serveText();
   const state = createFilesState("r1");
-  const view = fake(mountRoot("div", () => <FilesView state={state} />).el);
+  const root = mountRoot("div", () => <FilesView state={state} />);
+  const view = fake(root.el);
   state.update(routeOf([file("00-route.md")]), "");
   await settle();
   const row = (): FakeElement => {
@@ -73,13 +76,15 @@ test("a Docs push whose file age changed rewrites the row's time", async () => {
   expect(writes()).toBeGreaterThan(0);
   expect(small.textContent).toContain("d ago");
   expect(small.textContent).not.toBe("2532d ago");
+  root.dispose();
 });
 
 test("a Docs push with the same pages rewrites no artifact row text", async () => {
   globalThis.fetch = (async () =>
     Response.json({ artifacts: [{ root: "/w", path: "a.html", size: 1, modified: when }] })) as unknown as typeof fetch;
   const state = createArtifactsState("r1");
-  const view = fake(mountRoot("div", () => <ArtifactsView state={state} />).el);
+  const root = mountRoot("div", () => <ArtifactsView state={state} />);
+  const view = fake(root.el);
   state.update("");
   state.start();
   await settle();
@@ -90,6 +95,7 @@ test("a Docs push with the same pages rewrites no artifact row text", async () =
   state.update("");
   expect(writes()).toBe(0);
   expect(dump(view as FakeNode)).toBe(before);
+  root.dispose();
 });
 
 // The clock's step rewrites an age label and nothing else: no row is made again.
@@ -98,7 +104,8 @@ test("a clock step writes only the age labels, and no row is rebuilt", async () 
   const now = Date.parse("2026-12-06T12:00:00Z");
   setClock(now);
   const state = createFilesState("r1");
-  const view = fake(mountRoot("div", () => <FilesView state={state} />).el);
+  const root = mountRoot("div", () => <FilesView state={state} />);
+  const view = fake(root.el);
   const ten = new Date(now - 10 * 60_000).toISOString();
   state.update(routeOf([{ path: "00-route.md", size: 10, modified: ten }]), "");
   await settle();
@@ -116,4 +123,5 @@ test("a clock step writes only the age labels, and no row is rebuilt", async () 
   expect(ops.moves + ops.clones).toBe(0);
   expect(dump(view as FakeNode)).toBe(before.replaceAll("10m ago", "11m ago"));
   expect(dump(view as FakeNode)).toContain("11m ago");
+  root.dispose();
 });
