@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 
-import { clock, setClock, useClock } from "./clock.ts";
+import { clock, resetClock, setClock, useClock } from "./clock.ts";
 import { mountRoot } from "./components/mount-root.ts";
 import { ago } from "./model.ts";
 import { type FakeElement, type FakeNode, installFakeDocument } from "./test-dom-core.ts";
@@ -18,6 +18,7 @@ let cleared: unknown[] = [];
 let visListeners = new Set<() => void>();
 
 beforeEach(() => {
+  resetClock();
   installFakeDocument();
   at = Date.parse("2026-12-06T00:00:00Z");
   timers = new Map();
@@ -48,6 +49,7 @@ beforeEach(() => {
   }) as unknown as typeof clearTimeout;
 });
 afterEach(() => {
+  resetClock();
   Date.now = realNow;
   globalThis.setTimeout = realTimeout;
   globalThis.clearTimeout = realClear;

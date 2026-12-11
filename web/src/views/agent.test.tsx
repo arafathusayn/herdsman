@@ -39,6 +39,7 @@ const proto = BaseElement.prototype as unknown as Record<string, unknown>;
 const realFetch = globalThis.fetch;
 let actions: unknown[] = [];
 let panels: { destroy(): void }[] = [];
+let pendingPanes: (() => void)[] = [];
 let focused: FakeElement | null = null;
 let previousStorage: unknown;
 beforeEach(() => {
@@ -51,6 +52,7 @@ beforeEach(() => {
     removeItem: (key: string) => void storage.delete(key),
   };
   actions = [];
+  pendingPanes = [];
   focused = null;
   const doc = g["document"] as Record<string, unknown>;
   Object.defineProperty(doc, "activeElement", { get: () => focused, configurable: true });
@@ -64,7 +66,10 @@ beforeEach(() => {
     for (const n of ns) this.appendChild(n);
   };
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
-    if (!String(url).includes("/api/actions")) return new Promise(() => {});
+    if (!String(url).includes("/api/actions"))
+      return new Promise<Response>((resolve) => {
+        pendingPanes.push(() => resolve(new Response(null, { status: 304 })));
+      });
     actions.push(JSON.parse(String(init?.body)));
     return new Response(JSON.stringify({ ok: true }));
   }) as unknown as typeof fetch;
@@ -72,6 +77,8 @@ beforeEach(() => {
 afterEach(() => {
   for (const p of panels) p.destroy();
   panels = [];
+  for (const settle of pendingPanes) settle();
+  pendingPanes = [];
   globalThis.fetch = realFetch;
   g["localStorage"] = previousStorage;
   delete proto["focus"];

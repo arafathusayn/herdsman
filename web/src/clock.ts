@@ -39,7 +39,8 @@ const listen = (): void => {
 
 const unlisten = (): void => {
   if (!listening) return;
-  document.removeEventListener("visibilitychange", visible);
+  if (typeof document !== "undefined" && typeof document.removeEventListener === "function")
+    document.removeEventListener("visibilitychange", visible);
   listening = false;
 };
 
@@ -87,4 +88,13 @@ export function useClock(): void {
     readers--;
     if (readers === 0) stop();
   });
+}
+
+/** For tests: forget the readers, timer and listener a previous file left. */
+export function resetClock(): void {
+  if (timer !== undefined) clearTimeout(timer);
+  timer = undefined;
+  unlisten();
+  readers = 0;
+  at = -1;
 }
