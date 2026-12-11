@@ -72,9 +72,9 @@ func TestDiffCacheRetainedBytes(t *testing.T) {
 	}
 }
 
-// BenchmarkDiffCacheHit is what a reused answer costs a poll: before the
-// bound it was a map read and a ttl check, and it is those plus a sweep of
-// the answers the cache holds.
+// BenchmarkDiffCacheHit is what a reused answer costs a poll: the map read
+// and the ttl check, returned before any sweep; a miss is what runs the
+// sweep of the answers past their ttl.
 func BenchmarkDiffCacheHit(b *testing.B) {
 	s := &Server{diffs: map[string]*diffAnswer{}, diffSlots: make(chan struct{}, 1), diffTTL: time.Hour}
 	prev := diffCompute
