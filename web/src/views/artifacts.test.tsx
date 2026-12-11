@@ -379,6 +379,40 @@ test("a broad artifact search renders at most 200 rows but keeps the full count"
   expect(dump(child(v.el, 0, 0))).toContain("showing 200 of 600");
 });
 
+test("scrolling the artifact match list moves the window so later matches are reachable", async () => {
+  pages = manyPages;
+  const v = createView("r1");
+  v.update("");
+  v.start();
+  await settle();
+  await settle();
+  v.stop();
+  typeArtifactSearch(v, "report");
+  const list = child(v.el, 0, 1);
+  const title = (index: number): string => artifactPath(manyPages[index]!);
+  // A wheel or a scrollbar drag moves the box; the window follows it. The scroll
+  // position is in row heights, the same unit the standing space uses.
+  list["scrollTop"] = 40 * 250;
+  dispatch(list, "scroll");
+  let rows = elements(list);
+  expect(rows.length).toBe(200);
+  expect(rows[0]!.getAttribute("title")).toBe(title(250));
+  expect(rows.at(-1)!.getAttribute("title")).toBe(title(449));
+
+  // The end of the box shows the last window, not the first one again.
+  list["scrollTop"] = 40 * manyPages.length;
+  dispatch(list, "scroll");
+  rows = elements(list);
+  expect(rows[0]!.getAttribute("title")).toBe(title(manyPages.length - 200));
+  expect(rows.at(-1)!.getAttribute("title")).toBe(title(manyPages.length - 1));
+
+  // And back up.
+  list["scrollTop"] = 0;
+  dispatch(list, "scroll");
+  rows = elements(list);
+  expect(rows[0]!.getAttribute("title")).toBe(title(0));
+});
+
 test("the artifact cursor walks past the rendered window and Enter opens its page", async () => {
   pages = manyPages;
   const v = createView("r1");

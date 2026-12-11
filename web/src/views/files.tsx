@@ -12,10 +12,9 @@ import { ago } from "../model.ts";
 import { store } from "../store.ts";
 import type { Route, RouteFile } from "../types.ts";
 import { toast } from "../ui.ts";
+import { useMatchWindow, visibleMatches } from "./match-window.ts";
 
 const folderRank = ["", "reports", "doc", "ref"];
-/** How many search rows render at once; the count label still names every match. */
-const visibleMatches = 200;
 const collapsedByDefault = new Set(["probes"]);
 const modes = ["Rendered", "Raw"] as const;
 const folderOf = (path: string): string => (path.includes("/") ? path.slice(0, path.indexOf("/")) : "");
@@ -253,11 +252,11 @@ export function FilesView(props: { state: FilesState }) {
       .sort((left, right) => right.match.score - left.match.score);
   });
   const active = memo(() => Math.min(snapshot().active, Math.max(0, matches().length - 1)));
-  // The first rows of a large match set render; the cursor's row always does, so a
-  // keyboard walk slides the window instead of pointing at a row that is not there.
+  // One window of a large match set renders; it follows the box's scroll position,
+  // and a keyboard walk slides it instead of pointing at a row that is not there.
+  const matchWindow = useMatchWindow(() => matches().length);
   const shown = memo(() => {
-    const count = matches().length;
-    const first = Math.max(0, Math.min(active() - visibleMatches + 1, count - visibleMatches));
+    const first = matchWindow.start();
     return matches().slice(first, first + visibleMatches);
   });
   const rows = map(shown, (entry) => entry, { keyed: (entry) => entry.file.path });
@@ -301,6 +300,7 @@ export function FilesView(props: { state: FilesState }) {
       if (search.value) {
         event.preventDefault();
         props.state.query("");
+        matchWindow.reset();
       } else search.blur();
       return;
     }
@@ -308,7 +308,9 @@ export function FilesView(props: { state: FilesState }) {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const count = matches().length;
-      props.state.cursor((active() + (event.key === "ArrowDown" ? 1 : count - 1)) % count);
+      const next = (active() + (event.key === "ArrowDown" ? 1 : count - 1)) % count;
+      props.state.cursor(next);
+      matchWindow.reveal(next);
       root.querySelector(".file-groups .file-row.cursor")?.scrollIntoView({ block: "nearest" });
     } else if (event.key === "Enter") {
       event.preventDefault();
@@ -337,7 +339,10 @@ export function FilesView(props: { state: FilesState }) {
               search = element;
               props.state.search(element);
             }}
-            onInput={() => props.state.query(search.value)}
+            onInput={() => {
+              props.state.query(search.value);
+              matchWindow.reset();
+            }}
             onKeyDown={key}
           />
           <span class="files-count">{count()}</span>
@@ -345,7 +350,13 @@ export function FilesView(props: { state: FilesState }) {
             <span class="files-shown">{`showing ${Math.min(visibleMatches, matches().length)} of ${matches().length}`}</span>
           </Show>
         </label>
-        <div class="file-groups" role="listbox" aria-label="Files">
+        <div
+          class="file-groups"
+          role="listbox"
+          aria-label="Files"
+          style={matches().length > visibleMatches ? matchWindow.padding() : undefined}
+          onScroll={(event) => matchWindow.follow(event.currentTarget as HTMLElement)}
+        >
           <Show when={snapshot().route}>
             <Show
               when={query()}
