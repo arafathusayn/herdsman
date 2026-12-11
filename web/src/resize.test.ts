@@ -6,6 +6,7 @@ import {
   loadWidths,
   navEdge,
   navResizer,
+  panelEdge,
   panelResizer,
   reapplyWidths,
   resetWidths,
@@ -194,6 +195,20 @@ test("the panel width stays between its minimum and the room left", () => {
   expect(clampWidth(1200, 900)).toBe(900);
   // A window too small for both still leaves the panel its minimum.
   expect(clampWidth(500, 100)).toBe(340);
+});
+
+test("the panel's handle limit is the room beside the sidebar, panel open or not", () => {
+  const d = installResizeDom(1440);
+  // The default sidebar leaves the panel 1440 - 248 - 360; the panel's own
+  // shown flag is not part of that limit.
+  expect(panelEdge.max()).toBe(832);
+  d.openPanel();
+  expect(panelEdge.max()).toBe(832);
+  // A wide sidebar at 1000 leaves 160, so the panel's floor is the limit.
+  d.storage.set("herdsman.nav-width", "480");
+  d.setWidth(1000);
+  loadWidths();
+  expect(panelEdge.max()).toBe(340);
 });
 
 test("two columns fit the window together, whatever each asks for", () => {

@@ -30,7 +30,7 @@ export const panelEdge: Edge = {
   prop: "--panel-w",
   side: "left",
   min: 340,
-  max: () => room(window.innerWidth, navWanted(), Number.POSITIVE_INFINITY, navShown()).panel,
+  max: () => room(window.innerWidth, navWanted(), Number.POSITIVE_INFINITY, panelShown()).panel,
   label: "Resize the panel",
 };
 
@@ -158,7 +158,8 @@ let watching = false;
 
 /**
  * What a drag tells whoever holds state fitted to a column's width (the
- * terminal view's font and screen): `onDragHold` once `.resizing` is on, asked
+ * terminal view's font and screen): `onDragHold` before `.resizing` is added
+ * (the callee reads that class to tell a drag from a plain resize), asked
  * whether it took the Log screen's hold (the callee puts `tail-held` on the
  * body itself, which freezes the screen's size), so the state it saves is the
  * one the reader had; `onDragSettled` once the widths are final and both classes
