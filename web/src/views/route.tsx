@@ -129,11 +129,14 @@ export function TabRow(props: {
             role="tab"
             class={props.app.view.tab === tab.id ? "tab active" : "tab"}
             title={tabTips[tab.id]}
+            // The label hides under 620px; the button keeps its name for a
+            // screen reader and the tab strip's own list.
+            aria-label={tab.label}
             aria-selected={props.app.view.tab === tab.id ? "true" : "false"}
             onClick={() => props.pick(tab.id)}
           >
             <Icon paths={tab.glyph} />
-            {tab.label}
+            <span class="tab-label">{tab.label}</span>
             <Show when={tab.id === "messages" && props.unread > 0}>
               <span class="tab-count" aria-label={`${props.unread} unread`}>
                 {String(props.unread)}
@@ -302,8 +305,8 @@ function IdleWorkspace(props: { workspace: Workspace; panes: Pane[]; idx: Index;
         title={`${props.workspace.label || props.workspace.workspace_id}: ${tabs()} tabs, ${props.panes.length} panes, no agent`}
       >
         <code>{props.workspace.workspace_id}</code>
-        <span>{props.workspace.label || ""}</span>
-        <span class="muted">{`${tabs()} ${tabs() === 1 ? "tab" : "tabs"} · ${props.panes.length} ${props.panes.length === 1 ? "pane" : "panes"}`}</span>
+        <span class="clip">{props.workspace.label || ""}</span>
+        <span class="muted clip">{`${tabs()} ${tabs() === 1 ? "tab" : "tabs"} · ${props.panes.length} ${props.panes.length === 1 ? "pane" : "panes"}`}</span>
       </summary>
       <For each={rows()} key={(pane) => pane().pane_id}>
         {(pane) => (
@@ -313,7 +316,7 @@ function IdleWorkspace(props: { workspace: Workspace; panes: Pane[]; idx: Index;
             onClick={() => props.open(pane().pane_id)}
           >
             <code>{pane().pane_id}</code>
-            <span>{pane().label || props.idx.tabs.get(pane().tab_id)?.label || ""}</span>
+            <span class="clip">{pane().label || props.idx.tabs.get(pane().tab_id)?.label || ""}</span>
             <span class="muted clip">{pane().cwd ?? ""}</span>
           </button>
         )}

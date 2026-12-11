@@ -466,33 +466,33 @@ test("route shell: head, tabs and body as the h() version, and the body changes 
   const tabs = mount(() => <TabRow route={r} app={tabApp()} unread={unread()} pick={(t) => picked.push(t)} />);
   expect(dump(tabs)).toBe(markup`
     <div class="tabs" role="tablist">
-      <button aria-selected="true" class="tab active" role="tab" title="The agents of this route and what each is doing">
+      <button aria-label="Team" aria-selected="true" class="tab active" role="tab" title="The agents of this route and what each is doing">
         ${iconMarkup(icons.users)}
-        Team
+        <span class="tab-label">Team</span>
       </button>
-      <button aria-selected="false" class="tab" role="tab" title="The route's checklist lines">
+      <button aria-label="Checklist" aria-selected="false" class="tab" role="tab" title="The route's checklist lines">
         ${iconMarkup(icons.check)}
-        Checklist
+        <span class="tab-label">Checklist</span>
       </button>
-      <button aria-selected="false" class="tab" role="tab" title="The orchestrator's run log, newest first">
+      <button aria-label="Run state" aria-selected="false" class="tab" role="tab" title="The orchestrator's run log, newest first">
         ${iconMarkup(icons.list)}
-        Run state
+        <span class="tab-label">Run state</span>
       </button>
-      <button aria-selected="false" class="tab" role="tab" title="Contracts, reports and notes in the route folder">
+      <button aria-label="Docs" aria-selected="false" class="tab" role="tab" title="Contracts, reports and notes in the route folder">
         ${iconMarkup(icons.file)}
-        Docs
+        <span class="tab-label">Docs</span>
       </button>
-      <button aria-selected="false" class="tab" role="tab" title="The code each task changed against its base branch">
+      <button aria-label="Changes" aria-selected="false" class="tab" role="tab" title="The code each task changed against its base branch">
         ${iconMarkup(icons.diff)}
-        Changes
+        <span class="tab-label">Changes</span>
       </button>
-      <button aria-selected="false" class="tab" role="tab" title="HTML pages in the route's workspace folders: reports, reviews, plans">
+      <button aria-label="Artifacts" aria-selected="false" class="tab" role="tab" title="HTML pages in the route's workspace folders: reports, reviews, plans">
         ${iconMarkup(icons.artifact)}
-        Artifacts
+        <span class="tab-label">Artifacts</span>
       </button>
-      <button aria-selected="false" class="tab" role="tab" title="Agent and web events since this page opened">
+      <button aria-label="Activity" aria-selected="false" class="tab" role="tab" title="Agent and web events since this page opened">
         ${iconMarkup(icons.activity)}
-        Activity
+        <span class="tab-label">Activity</span>
       </button>
     </div>
   `);
@@ -502,38 +502,38 @@ test("route shell: head, tabs and body as the h() version, and the body changes 
   // The tab row with Messages picked and 3 unread, in the shells below too.
   const messagesTabs = markup`
     <div class="tabs" role="tablist">
-      <button aria-selected="false" class="tab" role="tab" title="The agents of this route and what each is doing">
+      <button aria-label="Team" aria-selected="false" class="tab" role="tab" title="The agents of this route and what each is doing">
         ${iconMarkup(icons.users)}
-        Team
+        <span class="tab-label">Team</span>
       </button>
-      <button aria-selected="false" class="tab" role="tab" title="The route's checklist lines">
+      <button aria-label="Checklist" aria-selected="false" class="tab" role="tab" title="The route's checklist lines">
         ${iconMarkup(icons.check)}
-        Checklist
+        <span class="tab-label">Checklist</span>
       </button>
-      <button aria-selected="false" class="tab" role="tab" title="The orchestrator's run log, newest first">
+      <button aria-label="Run state" aria-selected="false" class="tab" role="tab" title="The orchestrator's run log, newest first">
         ${iconMarkup(icons.list)}
-        Run state
+        <span class="tab-label">Run state</span>
       </button>
-      <button aria-selected="false" class="tab" role="tab" title="Contracts, reports and notes in the route folder">
+      <button aria-label="Docs" aria-selected="false" class="tab" role="tab" title="Contracts, reports and notes in the route folder">
         ${iconMarkup(icons.file)}
-        Docs
+        <span class="tab-label">Docs</span>
       </button>
-      <button aria-selected="false" class="tab" role="tab" title="The code each task changed against its base branch">
+      <button aria-label="Changes" aria-selected="false" class="tab" role="tab" title="The code each task changed against its base branch">
         ${iconMarkup(icons.diff)}
-        Changes
+        <span class="tab-label">Changes</span>
       </button>
-      <button aria-selected="false" class="tab" role="tab" title="HTML pages in the route's workspace folders: reports, reviews, plans">
+      <button aria-label="Artifacts" aria-selected="false" class="tab" role="tab" title="HTML pages in the route's workspace folders: reports, reviews, plans">
         ${iconMarkup(icons.artifact)}
-        Artifacts
+        <span class="tab-label">Artifacts</span>
       </button>
-      <button aria-selected="true" class="tab active" role="tab" title="Herdsman messages between the adjutant and the orchestrator">
+      <button aria-label="Messages" aria-selected="true" class="tab active" role="tab" title="Herdsman messages between the adjutant and the orchestrator">
         ${iconMarkup(icons.message)}
-        Messages
+        <span class="tab-label">Messages</span>
         <span aria-label="3 unread" class="tab-count">3</span>
       </button>
-      <button aria-selected="false" class="tab" role="tab" title="Agent and web events since this page opened">
+      <button aria-label="Activity" aria-selected="false" class="tab" role="tab" title="Agent and web events since this page opened">
         ${iconMarkup(icons.activity)}
-        Activity
+        <span class="tab-label">Activity</span>
       </button>
     </div>
   `;
@@ -734,12 +734,12 @@ test("session view: groups by tab, idle workspaces, rows open their pane", () =>
           <details class="workspace-row">
             <summary title="w2: 1 tabs, 1 panes, no agent">
               <code>w2</code>
-              <span></span>
-              <span class="muted">1 tab · 1 pane</span>
+              <span class="clip"></span>
+              <span class="muted clip">1 tab · 1 pane</span>
             </summary>
             <button class="shell-row" title="Open pane p3 in /tmp">
               <code>p3</code>
-              <span>shell</span>
+              <span class="clip">shell</span>
               <span class="muted clip">/tmp</span>
             </button>
           </details>
