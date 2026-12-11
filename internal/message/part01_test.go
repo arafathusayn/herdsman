@@ -12,7 +12,9 @@ func t0() context.Context { return context.Background() }
 func token(out string) string {
 	for _, l := range strings.Split(out, "\n") {
 		if m, ok := decodeObject(l); ok && m["type"] == "claim" {
-			return m["token"].(string)
+			if tok, ok := m["token"].(string); ok {
+				return tok
+			}
 		}
 	}
 	return ""

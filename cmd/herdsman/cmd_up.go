@@ -48,19 +48,19 @@ no -a or -o; a command given on the line wins.
 --web also starts the web app on the route.
 --pair manual asks on the terminal before the pair is approved. Under the
 restricted profile it is the default and auto is refused.
---backend picks where the agents run for this start only. Without it the
-config file's [runtime] backend decides, then the installation default
-(herdsman runtime default). A route that exists keeps its own backend.
+--backend picks where a new route's agents run; the route keeps the choice.
+Without it the config file's [runtime] backend decides, then the installation
+default (herdsman runtime default). A route that exists keeps its own backend.
 A second up on the same route picks up where the first stopped.
-herdr-core ships as an experiment: a new route there also needs
-experimental = true in [runtime.core]. On herdr-core, up runs no herdr command
-and types into no terminal. Before it starts, it prints each agent's steps
-that will need a person, as runtime doctor reports each harness. It stops for
-a person twice, exits 1 and says "waiting for a person": until the herdr app
-has shown the core once (waiting_for_visibility), and for each harness's
-start line, which a person submits in the agent's pane (needs_attention).
-Then run up --continue. --pair manual and the restricted profile are refused
-on herdr-core.
+herdr-core is the default of a new installation; [runtime.core] experimental
+is accepted without effect. On herdr-core, up runs no herdr command and types
+into no terminal. Before it starts, it prints each agent's steps that will
+need a person, as runtime doctor reports each harness. It stops for a person,
+exits 1 and says "waiting for a person": until the herdr app has shown the
+core once (waiting_for_visibility), and for each harness's start line, which
+a person submits in the agent's pane (needs_attention). Then run up
+--continue. The restricted profile runs only Codex, the harness it can
+confine.
 `
 
 // upDiskMinimum is the free space a route's folders and logs need to start.
@@ -95,33 +95,7 @@ func parseUp(args []string, stderr io.Writer) (upFlags, bool) {
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		f.route, args = args[0], args[1:]
 	}
-	fs := flag.NewFlagSet("up", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	fs.Usage = func() { fmt.Fprint(stderr, upUsage) }
-	for _, name := range []string{"p", "prompt"} {
-		fs.StringVar(&f.prompt, name, "", "the request that becomes the first brief")
-	}
-	for _, name := range []string{"a", "adjutant"} {
-		fs.StringVar(&f.adjutant, name, "", "the command that launches the adjutant")
-	}
-	for _, name := range []string{"o", "orchestrator"} {
-		fs.StringVar(&f.orchestrator, name, "", "the command that launches the orchestrator")
-	}
-	for _, name := range []string{"c", "config"} {
-		fs.StringVar(&f.config, name, "", "the config file")
-	}
-	fs.StringVar(&f.adjutantKind, "adjutant-kind", "", "the adjutant's harness kind")
-	fs.StringVar(&f.orchestratorKind, "orchestrator-kind", "", "the orchestrator's harness kind")
-	fs.StringVar(&f.pair, "pair", "auto", "auto or manual")
-	fs.BoolVar(&f.noAdjutant, "no-adjutant", false, "talk to the orchestrator directly")
-	fs.BoolVar(&f.web, "web", false, "also start the web app")
-	fs.BoolVar(&f.noAttach, "no-attach", false, "print the attach line instead of attaching")
-	fs.BoolVar(&f.dryRun, "dry-run", false, "print what would run and stop")
-	fs.BoolVar(&f.resume, "continue", false, "pick up a halted start")
-	fs.BoolVar(&f.noTUI, "no-tui", false, "never open the form")
-	fs.StringVar(&f.backend, "backend", "", "herdr-core or herdr-tui, for this start only")
-	fs.Bool("plain", false, "ask with line prompts")
-	fs.Var(stepFlag{&f.steps}, "step", "a verdict on a halted prelude step")
+	fs := upFlagSet(&f, stderr)
 	if err := fs.Parse(args); err != nil {
 		return f, false
 	}
@@ -165,6 +139,38 @@ func parseUp(args []string, stderr io.Writer) (upFlags, bool) {
 		return f, false
 	}
 	return f, true
+}
+
+// upFlagSet defines up's flags; parseUp reads them.
+func upFlagSet(f *upFlags, stderr io.Writer) *flag.FlagSet {
+	fs := flag.NewFlagSet("up", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() { fmt.Fprint(stderr, upUsage) }
+	for _, name := range []string{"p", "prompt"} {
+		fs.StringVar(&f.prompt, name, "", "the request that becomes the first brief")
+	}
+	for _, name := range []string{"a", "adjutant"} {
+		fs.StringVar(&f.adjutant, name, "", "the command that launches the adjutant")
+	}
+	for _, name := range []string{"o", "orchestrator"} {
+		fs.StringVar(&f.orchestrator, name, "", "the command that launches the orchestrator")
+	}
+	for _, name := range []string{"c", "config"} {
+		fs.StringVar(&f.config, name, "", "the config file")
+	}
+	fs.StringVar(&f.adjutantKind, "adjutant-kind", "", "the adjutant's harness kind")
+	fs.StringVar(&f.orchestratorKind, "orchestrator-kind", "", "the orchestrator's harness kind")
+	fs.StringVar(&f.pair, "pair", "auto", "auto or manual")
+	fs.BoolVar(&f.noAdjutant, "no-adjutant", false, "talk to the orchestrator directly")
+	fs.BoolVar(&f.web, "web", false, "also start the web app")
+	fs.BoolVar(&f.noAttach, "no-attach", false, "print the attach line instead of attaching")
+	fs.BoolVar(&f.dryRun, "dry-run", false, "print what would run and stop")
+	fs.BoolVar(&f.resume, "continue", false, "pick up a halted start")
+	fs.BoolVar(&f.noTUI, "no-tui", false, "never open the form")
+	fs.StringVar(&f.backend, "backend", "", "herdr-core or herdr-tui; the route keeps the choice")
+	fs.Bool("plain", false, "ask with line prompts")
+	fs.Var(stepFlag{&f.steps}, "step", "a verdict on a halted prelude step")
+	return fs
 }
 
 func runUp(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
