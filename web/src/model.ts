@@ -131,7 +131,12 @@ export function workspaceGroups(state: State): {
     const panes = [r.orchestrator_pane, r.adjutant_pane ?? "", ...(r.tasks ?? []).map((t) => t.pane)];
     const ws = panes.map((p) => paneWs.get(p)).find((w) => w !== undefined);
     if (ws === undefined) unplaced.push(r);
-    else routes.set(ws, [...(routes.get(ws) ?? []), r]);
+    else {
+      // Built with push; the map is local, so no copy is shared.
+      const group = routes.get(ws);
+      if (group) group.push(r);
+      else routes.set(ws, [r]);
+    }
   }
   const groups = [...(snap.workspaces ?? [])]
     .sort((a, b) => a.number - b.number)
@@ -146,7 +151,12 @@ export function workspaceGroups(state: State): {
 
 export function group(members: Member[]): [Role, Member[]][] {
   const by = new Map<Role, Member[]>();
-  for (const m of members) by.set(m.role, [...(by.get(m.role) ?? []), m]);
+  for (const m of members) {
+    // Built with push; the map is local, so no copy is shared.
+    const list = by.get(m.role);
+    if (list) list.push(m);
+    else by.set(m.role, [m]);
+  }
   return roleOrder.filter((r) => by.has(r)).map((r) => [r, by.get(r) ?? []]);
 }
 

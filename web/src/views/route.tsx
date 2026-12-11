@@ -331,9 +331,13 @@ export function SessionView(props: { app: App; snap: Snapshot; idx: Index; open:
     const labels = new Map(
       (snap.workspaces ?? []).map((workspace) => [workspace.workspace_id, workspaceName(workspace)]),
     );
+    // Built with push; the map is local, so no copy is shared.
     const byTab = new Map<string, Member[]>();
     for (const agent of agents) {
-      byTab.set(agent.tab_id, [...(byTab.get(agent.tab_id) ?? []), props.idx.member(agent.pane_id, "agent", null)]);
+      const member = props.idx.member(agent.pane_id, "agent", null);
+      const list = byTab.get(agent.tab_id);
+      if (list) list.push(member);
+      else byTab.set(agent.tab_id, [member]);
     }
     const withAgent = new Set((snap.agents ?? []).map((agent) => agent.workspace_id));
     const idle = (snap.workspaces ?? [])

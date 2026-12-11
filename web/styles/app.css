@@ -1402,6 +1402,12 @@ kbd {
   color: var(--faint);
 }
 
+/* The narrow part of the count, when only the first rows of many matches render. */
+.files-shown {
+  font-size: 11px; /* ds-allow-hardcode: the count's size, as files-count next to it */
+  color: var(--faint);
+}
+
 .file-groups {
   overflow-y: auto;
   padding: 6px;
@@ -2168,6 +2174,13 @@ mark {
 .md h5,
 .md h6 {
   font-size: 13.5px;
+}
+
+/* Only the Docs reader: a long document's off-screen blocks skip layout and paint.
+   The Messages thread keeps every block laid out for smooth scroll-to-center anchors. */
+.files .viewer-body > .md > * {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px; /* ds-allow-hardcode: a block's estimated height, not a spacing token */
 }
 
 .md > :first-child {

@@ -4,7 +4,7 @@
 // makes a whole app theme.
 import { signal } from "@reactre/core";
 
-import { blend, isDark, readable } from "./ansi.ts";
+import { blend, clearReadable, isDark, readable } from "./ansi.ts";
 export interface TermScheme {
   id: string;
   label: string;
@@ -629,6 +629,8 @@ function put(kind: "term" | "code", vars: Record<string, string>): void {
 }
 
 export function applyTermScheme(id: string, remember = true): void {
+  // A new scheme changes the palette the terminal colors are checked against.
+  clearReadable();
   put("term", termVars(id));
   if (remember) write(termKey, id);
 }

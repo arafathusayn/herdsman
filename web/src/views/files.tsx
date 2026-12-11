@@ -2,6 +2,7 @@ import { batch, For, memo, onCleanup, Show, signal } from "@reactre/core";
 import { map } from "@reactre/core/features/lists";
 
 import { routeFile } from "../api.ts";
+import { clock, useClock } from "../clock.ts";
 import { Highlight } from "../components/highlight.tsx";
 import { Icon } from "../components/icons.tsx";
 import { fuzzy } from "../fuzzy.ts";
@@ -11,11 +12,14 @@ import { ago } from "../model.ts";
 import { store } from "../store.ts";
 import type { Route, RouteFile } from "../types.ts";
 import { toast } from "../ui.ts";
+import { useMatchWindow, visibleMatches } from "./match-window.ts";
 
 const folderRank = ["", "reports", "doc", "ref"];
 const collapsedByDefault = new Set(["probes"]);
 const modes = ["Rendered", "Raw"] as const;
 const folderOf = (path: string): string => (path.includes("/") ? path.slice(0, path.indexOf("/")) : "");
+// A row in a group holds no search hits; one array, so an unchanged row's highlight memo keeps its value.
+const noHits: readonly number[] = [];
 function size(value: number): string {
   if (value < 1024) return `${value} B`;
   if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
@@ -46,6 +50,22 @@ export interface FilesState {
   focusSearch: () => void;
 }
 
+/** What the file list depends on: a route whose id, folder, name and files are the same shows the same list. */
+function sameFiles(held: Route | null, route: Route): boolean {
+  if (held === route) return true;
+  if (held === null || held.id !== route.id || held.dir !== route.dir || held.name !== route.name) return false;
+  const a = held.files ?? [],
+    b = route.files ?? [];
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!,
+      y = b[i]!;
+    // An index loop over two lists of the same length: a lookup per file is not needed.
+    if (x.path !== y.path || x.size !== y.size || x.modified !== y.modified) return false;
+  }
+  return true;
+}
+
 /** Data and local preferences persist for this route; components own its DOM. */
 export function createFilesState(routeId: string): FilesState {
   const [state, setState] = signal<FilesSnapshot>({
@@ -62,8 +82,15 @@ export function createFilesState(routeId: string): FilesState {
   const set = (patch: Partial<FilesSnapshot>): void => setState((current) => ({ ...current, ...patch }));
   let search: HTMLInputElement | null = null;
   let requested = "",
-    cached = "",
     request = 0;
+  // The last few documents, newest first: A -> B -> A shows A again without a read.
+  const cache = new Map<string, string>();
+  const docCacheSize = 8;
+  const remember = (key: string, text: string): void => {
+    cache.delete(key);
+    cache.set(key, text);
+    while (cache.size > docCacheSize) cache.delete(cache.keys().next().value!);
+  };
   const load = (): void => {
     const current = state();
     const route = current.route;
@@ -73,15 +100,18 @@ export function createFilesState(routeId: string): FilesState {
     if (requested === key) return;
     requested = key;
     const id = ++request;
-    if (key === cached) {
-      set({ status: "loaded", error: "" });
+    const held = cache.get(key);
+    if (held !== undefined) {
+      // Reading it again makes it the newest in the cache.
+      remember(key, held);
+      set({ text: held, status: "loaded", error: "" });
       return;
     }
     set({ status: "loading", error: "" });
     void routeFile(route.id, current.selected)
       .then((text) => {
         if (id !== request) return;
-        cached = key;
+        remember(key, text);
         set({ text, status: "loaded" });
       })
       .catch((error: unknown) => {
@@ -96,7 +126,12 @@ export function createFilesState(routeId: string): FilesState {
     update: (route, selected) =>
       batch(() => {
         selected ||= "00-route.md";
-        if (state().route !== route || state().selected !== selected) set({ route, selected });
+        // A push rebuilds the route object, files and all. When the list it carries
+        // says what the last did, the held route stays: the groups and their rows
+        // read the same objects, so neither is walked again.
+        const held = state().route;
+        const next = sameFiles(held, route) ? held! : route;
+        if (next !== held || state().selected !== selected) set({ route: next, selected });
         load();
       }),
     query: (query) => set({ query, active: 0 }),
@@ -119,16 +154,24 @@ export function createFilesState(routeId: string): FilesState {
   };
 }
 
-function FileRow(props: { file: RouteFile; hits: number[]; cursor: boolean; showFolder: boolean; selected: string }) {
-  const data = memo(() => {
-    const slash = props.file.path.lastIndexOf("/");
-    return {
-      name: props.file.path.slice(slash + 1),
-      dir: slash < 0 ? "" : props.file.path.slice(0, slash + 1),
-      nameHits: props.hits.filter((hit) => hit > slash).map((hit) => hit - slash - 1),
-      dirHits: props.hits.filter((hit) => hit <= slash),
-    };
-  });
+function FileRow(props: {
+  file: RouteFile;
+  hits: readonly number[];
+  cursor: boolean;
+  showFolder: boolean;
+  selected: string;
+}) {
+  // A push carries new file objects: each part is its own memo, so an unchanged
+  // row leaves its text and highlights alone, as the status pill does.
+  const age = memo(() => ago(props.file.modified, clock()));
+  const slash = memo(() => props.file.path.lastIndexOf("/"));
+  const name = memo(() => props.file.path.slice(slash() + 1));
+  const dir = memo(() => (slash() < 0 ? "" : props.file.path.slice(0, slash() + 1)));
+  // An empty hit list keeps one array, so an unsearched row's highlight memo holds its value.
+  const nameHits = memo(() =>
+    props.hits.length ? props.hits.filter((hit) => hit > slash()).map((hit) => hit - slash() - 1) : noHits,
+  );
+  const dirHits = memo(() => (props.hits.length ? props.hits.filter((hit) => hit <= slash()) : noHits));
   return (
     <button
       class={["file-row", props.selected === props.file.path ? "active" : "", props.cursor ? "cursor" : ""]
@@ -142,15 +185,15 @@ function FileRow(props: { file: RouteFile; hits: number[]; cursor: boolean; show
       <Icon paths={icons.file} />
       <span class="file-name">
         <span class="name">
-          <Highlight value={data().name} hits={data().nameHits} />
+          <Highlight value={name()} hits={nameHits()} />
         </span>
-        <Show when={props.showFolder && data().dir}>
+        <Show when={props.showFolder && !!dir()}>
           <span class="dir">
-            <Highlight value={data().dir} hits={data().dirHits} />
+            <Highlight value={dir()} hits={dirHits()} />
           </span>
         </Show>
       </span>
-      <small>{ago(props.file.modified)}</small>
+      <small>{age()}</small>
     </button>
   );
 }
@@ -182,7 +225,9 @@ function FileGroupView(props: { group: FileGroup; state: FilesState }) {
         <span class="count">{String(props.group.items.length)}</span>
       </summary>
       <For each={items()} key={(file) => file().path}>
-        {(file) => <FileRow file={file()} hits={[]} cursor={false} showFolder={false} selected={snapshot().selected} />}
+        {(file) => (
+          <FileRow file={file()} hits={noHits} cursor={false} showFolder={false} selected={snapshot().selected} />
+        )}
       </For>
     </details>
   );
@@ -190,25 +235,40 @@ function FileGroupView(props: { group: FileGroup; state: FilesState }) {
 
 export function FilesView(props: { state: FilesState }) {
   onCleanup(() => props.state.search(null));
+  // The rows and the viewer name an age; the shared clock steps them while the tab is open.
+  useClock();
   const snapshot = props.state.state;
   const files = memo(() => snapshot().route?.files ?? []);
   const query = memo(() => snapshot().query.trim());
   const text = memo(() => snapshot().text);
   const lines = memo(() => text().split("\n"));
-  const matches = memo(() =>
-    files()
-      .map((file) => ({ file, match: fuzzy(query(), file.path) }))
+  // An empty query matches nothing: the groups show instead, and 600 files stay unsearched.
+  const matches = memo(() => {
+    const q = query();
+    if (!q) return [];
+    return files()
+      .map((file) => ({ file, match: fuzzy(q, file.path) }))
       .filter((entry): entry is { file: RouteFile; match: NonNullable<ReturnType<typeof fuzzy>> } => !!entry.match)
-      .sort((left, right) => right.match.score - left.match.score),
-  );
+      .sort((left, right) => right.match.score - left.match.score);
+  });
   const active = memo(() => Math.min(snapshot().active, Math.max(0, matches().length - 1)));
-  const rows = map(matches, (entry) => entry, { keyed: (entry) => entry.file.path });
+  // One window of a large match set renders; it follows the box's scroll position,
+  // and a keyboard walk slides it instead of pointing at a row that is not there.
+  const matchWindow = useMatchWindow(() => matches().length);
+  const shown = memo(() => {
+    const first = matchWindow.start();
+    return matches().slice(first, first + visibleMatches);
+  });
+  const rows = map(shown, (entry) => entry, { keyed: (entry) => entry.file.path });
   const groups = map(
     () => {
+      // Built with push; the map is local, so no copy is shared and one walk groups the files.
       const byFolder = new Map<string, RouteFile[]>();
       for (const file of files()) {
         const folder = folderOf(file.path);
-        byFolder.set(folder, [...(byFolder.get(folder) ?? []), file]);
+        const list = byFolder.get(folder);
+        if (list) list.push(file);
+        else byFolder.set(folder, [file]);
       }
       const rank = (folder: string): number => {
         const index = folderRank.indexOf(folder);
@@ -225,12 +285,22 @@ export function FilesView(props: { state: FilesState }) {
     { keyed: (group) => group.folder },
   );
   const selectedFile = memo(() => files().find((file) => file.path === snapshot().selected));
+  // A push carries a new file list: the count is a memo, so an unchanged count writes no text.
+  const count = memo(() =>
+    !snapshot().route ? "" : query() ? `${matches().length}/${files().length}` : String(files().length),
+  );
+  // A push carries new file objects: the size and age line is a memo, so it is rewritten only when it changes.
+  const fileMeta = memo(() => {
+    const file = selectedFile();
+    return file ? `${size(file.size)} · ${ago(file.modified, clock())}` : "";
+  });
   let root!: HTMLDivElement, search!: HTMLInputElement;
   const key = (event: KeyboardEvent): void => {
     if (event.key === "Escape") {
       if (search.value) {
         event.preventDefault();
         props.state.query("");
+        matchWindow.reset();
       } else search.blur();
       return;
     }
@@ -238,7 +308,9 @@ export function FilesView(props: { state: FilesState }) {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const count = matches().length;
-      props.state.cursor((active() + (event.key === "ArrowDown" ? 1 : count - 1)) % count);
+      const next = (active() + (event.key === "ArrowDown" ? 1 : count - 1)) % count;
+      props.state.cursor(next);
+      matchWindow.reveal(next);
       root.querySelector(".file-groups .file-row.cursor")?.scrollIntoView({ block: "nearest" });
     } else if (event.key === "Enter") {
       event.preventDefault();
@@ -267,14 +339,23 @@ export function FilesView(props: { state: FilesState }) {
               search = element;
               props.state.search(element);
             }}
-            onInput={() => props.state.query(search.value)}
+            onInput={() => {
+              props.state.query(search.value);
+              matchWindow.reset();
+            }}
             onKeyDown={key}
           />
-          <span class="files-count">
-            {!snapshot().route ? "" : query() ? `${matches().length}/${files().length}` : String(files().length)}
-          </span>
+          <span class="files-count">{count()}</span>
+          <Show when={query() && matches().length > visibleMatches}>
+            <span class="files-shown">{`showing ${Math.min(visibleMatches, matches().length)} of ${matches().length}`}</span>
+          </Show>
         </label>
-        <div class="file-groups" role="listbox" aria-label="Files">
+        <div
+          class="file-groups"
+          role="listbox"
+          aria-label="Files"
+          onScroll={(event) => matchWindow.follow(event.currentTarget as HTMLElement)}
+        >
           <Show when={snapshot().route}>
             <Show
               when={query()}
@@ -284,6 +365,9 @@ export function FilesView(props: { state: FilesState }) {
                 </For>
               }
             >
+              <Show when={matches().length > visibleMatches}>
+                <div aria-hidden="true" style={{ height: `${matchWindow.top()}px` }} />
+              </Show>
               <For
                 each={rows()}
                 key={(entry) => entry().file.path}
@@ -299,6 +383,9 @@ export function FilesView(props: { state: FilesState }) {
                   />
                 )}
               </For>
+              <Show when={matches().length > visibleMatches}>
+                <div aria-hidden="true" style={{ height: `${matchWindow.bottom()}px` }} />
+              </Show>
             </Show>
           </Show>
         </div>
@@ -313,7 +400,9 @@ export function FilesView(props: { state: FilesState }) {
                 </Show>
                 {snapshot().selected.slice(snapshot().selected.lastIndexOf("/") + 1)}
               </h2>
-              <Show when={selectedFile()}>{(file) => <p>{`${size(file().size)} · ${ago(file().modified)}`}</p>}</Show>
+              <Show when={selectedFile()}>
+                <p>{fileMeta()}</p>
+              </Show>
             </div>
             <div class="seg" role="radiogroup" aria-label="View">
               <For each={modes} key={(mode) => mode}>

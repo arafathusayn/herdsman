@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 
+import { setClock } from "../clock.ts";
 import { Icon } from "../components/icons.tsx";
 import { icons } from "../icons.ts";
 import { ago } from "../model.ts";
 import { FakeElement, type FakeNode, installFakeDocument, ops, resetOps } from "../test-dom-core.ts";
-import { mount } from "../test-mount.ts";
+import { disposeMounted, mount } from "../test-mount.ts";
 import { dispatch, markup } from "../testdom.ts";
 import type { Artifact } from "../types.ts";
+
+afterEach(disposeMounted);
 
 // The store reads the URL and listens for history changes when it loads.
 const g = globalThis as unknown as Record<string, unknown>;
@@ -33,6 +36,10 @@ let opened: string[] = [];
 
 beforeEach(() => {
   installFakeDocument();
+  // The ages on this page read the shared clock; each test starts it at the system's.
+  setClock(Date.now());
+  // A browser always has this; the fake DOM does not, and the list reads only on a visible tab.
+  (g["document"] as Record<string, unknown>)["visibilityState"] = "visible";
   proto["querySelector"] = () => null;
   win["setTimeout"] = setTimeout;
   went = [];
@@ -306,4 +313,145 @@ test("an older preview response cannot replace the selected page", async () => {
   await settle();
   expect(child(view.el, 1, 1, 0)).toBe(frame);
   expect(frame.getAttribute("src")).toBe("/frame/newer");
+});
+
+// A tab in the background refreshes nothing.
+test("an artifact list read waits while the tab is hidden", async () => {
+  const doc = g["document"] as Record<string, unknown>;
+  let hidden = true;
+  Object.defineProperty(doc, "visibilityState", { configurable: true, get: () => (hidden ? "hidden" : "visible") });
+  let reads = 0;
+  pages = [a1];
+  globalThis.fetch = (async (url: string) => {
+    if (url.startsWith("/api/artifacts/open")) return Response.json({ url: "/frame/a.html" });
+    reads++;
+    return Response.json({ roots: [], artifacts: pages });
+  }) as unknown as typeof fetch;
+  const state = createArtifactsState("r1");
+  state.update("");
+  state.start();
+  await settle();
+  await settle();
+  expect(reads).toBe(0);
+  hidden = false;
+  state.stop();
+  state.start();
+  await settle();
+  await settle();
+  state.stop();
+  expect(reads).toBeGreaterThan(0);
+  delete doc["visibilityState"];
+});
+
+// Wave 3.4 on Artifacts: an empty query searches nothing, and a broad one renders
+// a window of rows, the same as the Docs tab.
+const manyPages = Array.from({ length: 600 }, (_, i) =>
+  page("/w/one/reports", `r${String(i).padStart(3, "0")}-report.html`),
+);
+const typeArtifactSearch = (v: ReturnType<typeof createView>, value: string): void => {
+  const search = child(v.el, 0, 0, 1);
+  search["value"] = value;
+  dispatch(search, "input");
+};
+
+test("an empty artifact search runs fuzzy over nothing and the groups show instead", async () => {
+  pages = manyPages;
+  const v = createView("r1");
+  v.update("");
+  v.start();
+  await settle();
+  await settle();
+  v.stop();
+  // One group of 600, not a 600-row match list.
+  expect(elements(child(v.el, 0, 1)).length).toBe(1);
+  expect(child(v.el, 0, 0, 2).textContent).toBe("600");
+});
+
+/** The rendered match rows; the window's two spacers are not rows. */
+const listRows = (n: FakeNode): FakeElement[] =>
+  elements(n).filter((element) => element.className.includes("file-row"));
+
+test("a broad artifact search renders at most 200 rows but keeps the full count", async () => {
+  pages = manyPages;
+  const v = createView("r1");
+  v.update("");
+  v.start();
+  await settle();
+  await settle();
+  v.stop();
+  typeArtifactSearch(v, "report");
+  expect(child(v.el, 0, 0, 2).textContent).toBe("600/600");
+  expect(listRows(child(v.el, 0, 1)).length).toBe(200);
+  expect(dump(child(v.el, 0, 0))).toContain("showing 200 of 600");
+});
+
+test("scrolling the artifact match list moves the window so later matches are reachable", async () => {
+  pages = manyPages;
+  const v = createView("r1");
+  v.update("");
+  v.start();
+  await settle();
+  await settle();
+  v.stop();
+  typeArtifactSearch(v, "report");
+  const list = child(v.el, 0, 1);
+  const title = (index: number): string => artifactPath(manyPages[index]!);
+  // A wheel or a scrollbar drag moves the box; the window follows it. The scroll
+  // position is in row heights, the same unit the standing space uses.
+  list["scrollTop"] = 40 * 250;
+  dispatch(list, "scroll");
+  let rows = listRows(list);
+  expect(rows.length).toBe(200);
+  expect(rows[0]!.getAttribute("title")).toBe(title(250));
+  expect(rows.at(-1)!.getAttribute("title")).toBe(title(449));
+
+  // The end of the box shows the last window, not the first one again.
+  list["scrollTop"] = 40 * manyPages.length;
+  dispatch(list, "scroll");
+  rows = listRows(list);
+  expect(rows[0]!.getAttribute("title")).toBe(title(manyPages.length - 200));
+  expect(rows.at(-1)!.getAttribute("title")).toBe(title(manyPages.length - 1));
+
+  // And back up.
+  list["scrollTop"] = 0;
+  dispatch(list, "scroll");
+  rows = listRows(list);
+  expect(rows[0]!.getAttribute("title")).toBe(title(0));
+});
+
+test("the artifact cursor walks past the rendered window and Enter opens its page", async () => {
+  pages = manyPages;
+  const v = createView("r1");
+  v.update("");
+  v.start();
+  await settle();
+  await settle();
+  v.stop();
+  typeArtifactSearch(v, "report");
+  const search = child(v.el, 0, 0, 1);
+  for (let i = 0; i < 250; i++) dispatch(search, "keydown", { key: "ArrowDown" });
+  const rows = elements(child(v.el, 0, 1));
+  const cursor = rows.find((row) => row.className.includes("cursor"));
+  expect(cursor).toBeDefined();
+  dispatch(search, "keydown", { key: "Enter" });
+  expect(went).toEqual([{ artifact: cursor!.getAttribute("title") }]);
+});
+
+// The same clock, on the page's own age line: the artifact list polls, but an
+// unchanged list writes nothing, so the age needs the clock to step.
+test("an artifact's age steps with the shared clock, with no push", async () => {
+  const now = Date.parse("2026-12-06T12:00:00Z");
+  setClock(now);
+  pages = [{ root: "/w/one", path: "plan.html", size: 10, modified: new Date(now - 10 * 60_000).toISOString() }];
+  const v = createView("r1");
+  v.update("");
+  v.start();
+  await settle();
+  await settle();
+  v.stop();
+  const meta = (): string => child(v.el, 1, 0, 0, 1).textContent;
+  expect(meta()).toBe("w/one · 10 B · 10m ago");
+  setClock(now + 60_000);
+  expect(meta()).toBe("w/one · 10 B · 11m ago");
+  expect(child(v.el, 0, 1, 0, 1, 2).textContent).toBe("11m ago");
 });

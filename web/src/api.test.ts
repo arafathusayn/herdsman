@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { forgetPane, listArtifacts, openArtifact, readPane, sseParser } from "./api.ts";
+import { forgetPane, listArtifacts, openArtifact, paneGenerationsSize, readPane, routeDiff, sseParser } from "./api.ts";
 
 // A read still in flight when its panel closes must not bring back the ETag
 // the close dropped: the reopened panel would get a 304 with nothing to show.
@@ -26,6 +26,13 @@ test("a late pane read does not undo forgetPane", async () => {
   } finally {
     globalThis.fetch = real;
   }
+});
+
+// forgetPane bumps the generation only to protect reads still out. With none
+// out, a kept generation would be a cache entry nothing ever reads or drops.
+test("a pane dropped with no read out keeps no generation", () => {
+  forgetPane("w1:p8");
+  expect(paneGenerationsSize()).toBe(0);
 });
 
 test("the event stream parser splits events across chunks and skips pings", () => {
@@ -59,6 +66,84 @@ test("artifact requests name the route", async () => {
     await openArtifact("ra~abc&x", "/p", "reports/a.html");
     expect(sent[0]?.url).toEndWith("/api/artifacts?route=ra%7Eabc%26x");
     expect(sent[1]?.body).toEqual({ route: "ra~abc&x", root: "/p", path: "reports/a.html" });
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+// Alternating window sizes are different reads: a 304 for one window must not
+// stand in for the other, which would blank the panel.
+test("a pane read's ETag belongs to its line count", async () => {
+  const sent: (string | null)[] = [];
+  let answer: (r: Response) => void = () => {};
+  const real = globalThis.fetch;
+  globalThis.fetch = ((_: string, init?: RequestInit) => {
+    sent.push(new Headers(init?.headers).get("If-None-Match"));
+    return new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+  }) as typeof fetch;
+  try {
+    const tall = readPane("w1:p1", false, 400);
+    answer(Response.json({ text: "tall", revision: 1 }, { headers: { ETag: '"tall"' } }));
+    await tall;
+    const short = readPane("w1:p1", false, 300);
+    answer(Response.json({ text: "short", revision: 1 }, { headers: { ETag: '"short"' } }));
+    await short;
+    const tallAgain = readPane("w1:p1", false, 400);
+    answer(Response.json({ text: "tall" }, { status: 304 }));
+    expect(await tallAgain).toBeNull();
+    expect(sent).toEqual([null, null, '"tall"']);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test("forgetPane drops every window size's ETag", async () => {
+  const sent: (string | null)[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = ((_: string, init?: RequestInit) => {
+    sent.push(new Headers(init?.headers).get("If-None-Match"));
+    return Promise.resolve(Response.json({ text: "x", revision: 1 }, { headers: { ETag: '"e"' } }));
+  }) as typeof fetch;
+  try {
+    await readPane("w1:p2", false, 400);
+    await readPane("w1:p2", false, 300);
+    await readPane("w1:p2", true, 200);
+    forgetPane("w1:p2");
+    await readPane("w1:p2", false, 400);
+    await readPane("w1:p2", false, 300);
+    await readPane("w1:p2", true, 200);
+    expect(sent).toEqual([null, null, null, null, null, null]);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+// A long session visits many routes; the diff cache holds the last few only.
+test("the diff cache keeps the last eight routes", async () => {
+  const sent: (string | null)[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    sent.push(new Headers(init?.headers).get("If-None-Match"));
+    const route = new URL(url, "http://x").searchParams.get("route") ?? "";
+    return Response.json(
+      { sources: [{ id: route, diff: { files: [], patch: "", truncated: false } }] },
+      {
+        headers: { ETag: `"${route}"` },
+      },
+    );
+  }) as unknown as typeof fetch;
+  try {
+    for (let i = 0; i < 10; i++) await routeDiff(`r${i}`);
+    sent.length = 0;
+    // Still cached: the newest eight.
+    await routeDiff("r9");
+    await routeDiff("r2");
+    // Evicted: the two oldest.
+    await routeDiff("r0");
+    await routeDiff("r1");
+    expect(sent).toEqual(['"r9"', '"r2"', null, null]);
   } finally {
     globalThis.fetch = real;
   }

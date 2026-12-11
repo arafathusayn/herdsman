@@ -30,7 +30,7 @@ class FakeSocket implements WebSocketLike {
   }
 }
 
-function start(options: { maxQueued?: number; signal?: AbortSignal; session?: string } = {}) {
+function start(options: { maxQueued?: number; maxOutbound?: number; signal?: AbortSignal; session?: string } = {}) {
   const socket = new FakeSocket();
   const stream = openStream<{ out: number }, { n: number }>({
     baseUrl: "https://daemon/base/",
@@ -77,6 +77,60 @@ describe("openStream", () => {
     socket.open();
     expect((await failure(stream.next())).code).toBe("unavailable");
     expect(socket.closed).toEqual([1008]);
+  });
+
+  test("a zero receive limit still accepts the send that starts the stream", async () => {
+    const { socket, stream } = start({ maxQueued: 0 });
+    stream.send({ out: 1 });
+    socket.open();
+    expect(socket.sent).toEqual(['{"out":1}']);
+    // The receive limit keeps main's meaning: the first unread frame fails it.
+    socket.frame('{"n":1}');
+    expect((await failure(stream.next())).code).toBe("resource_exhausted");
+    expect(socket.closed).toEqual([1008]);
+  });
+
+  test("unsent frames before the open are bounded by the outbound limit", () => {
+    const { socket, stream } = start({ maxOutbound: 2 });
+    stream.send({ out: 1 });
+    stream.send({ out: 2 });
+    expect(() => stream.send({ out: 3 })).toThrow(HerdsmanError);
+    try {
+      stream.send({ out: 3 });
+    } catch (error) {
+      expect((error as HerdsmanError).code).toBe("resource_exhausted");
+    }
+    // What was held still goes out in order once the socket opens.
+    socket.open();
+    expect(socket.sent).toEqual(['{"out":1}', '{"out":2}']);
+  });
+
+  test("the outbound limit bounds the pre-open queue, not the receive limit", async () => {
+    const { socket, stream } = start({ maxQueued: 0, maxOutbound: 2 });
+    stream.send({ out: 1 });
+    stream.send({ out: 2 });
+    // With no outbound frames left, a third send fails before the open...
+    expect(() => stream.send({ out: 3 })).toThrow(HerdsmanError);
+    socket.open();
+    expect(socket.sent).toEqual(['{"out":1}', '{"out":2}']);
+    // ...and the receive limit still fails the first unread frame.
+    socket.frame('{"n":1}');
+    expect((await failure(stream.next())).code).toBe("resource_exhausted");
+  });
+
+  test("a full pre-open queue flushes in order, and the bound counts only what is unsent", () => {
+    const { socket, stream } = start({ maxOutbound: 4 });
+    for (let i = 1; i <= 4; i++) stream.send({ out: i });
+    expect(() => stream.send({ out: 5 })).toThrow(HerdsmanError);
+    socket.open();
+    // Once open, the four that were held went out and later sends follow them:
+    // nothing is unsent, so the bound does not count the frames already sent.
+    stream.send({ out: 6 });
+    stream.send({ out: 7 });
+    stream.send({ out: 8 });
+    stream.send({ out: 9 });
+    stream.send({ out: 10 });
+    expect(socket.sent).toEqual(['{"out":1}', '{"out":2}', '{"out":3}', '{"out":4}', '{"out":6}', '{"out":7}', '{"out":8}', '{"out":9}', '{"out":10}']);
   });
 
   test("holds frames until the socket opens, then keeps their order", () => {
@@ -158,6 +212,20 @@ describe("openStream", () => {
     expect((await stream.next()).value).toEqual({ n: 2 });
     expect((await failure(stream.next())).code).toBe("resource_exhausted");
     expect(socket.closed).toEqual([1008]);
+  });
+
+  test("a long stream pops frames in order while its queue stays small", async () => {
+    const { socket, stream } = start({ maxQueued: 8 });
+    socket.open();
+    for (let i = 0; i < 500; i++) {
+      socket.frame(JSON.stringify({ n: i }));
+      expect((await stream.next()).value).toEqual({ n: i });
+    }
+    // A reader that falls behind still hits the bound after all those pops.
+    const frames = Array.from({ length: 9 }, (_, i) => JSON.stringify({ n: 500 + i }));
+    for (const frame of frames) socket.frame(frame);
+    for (let i = 0; i < 8; i++) expect((await stream.next()).value).toEqual({ n: 500 + i });
+    expect((await failure(stream.next())).code).toBe("resource_exhausted");
   });
 
   test("overlapping reads are answered in the order they were made", async () => {

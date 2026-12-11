@@ -154,6 +154,10 @@ const failed = markup`
     <div class="empty"><h2 >Cannot read the message channel</h2><p >no inbox <here></p></div>
   </div>
 `;
+// Fixture text the app itself renders (heartbeat ages), not a style value.
+const heartbeatChips =
+  '<span class="chip ok" data-tip="Heartbeat 12s ago; down after 120s">Courier up</span>' + // ds-allow-hardcode
+  '<span class="chip bad" data-tip="Heartbeat no heartbeat; down after 120s">Watcher down</span>'; // ds-allow-hardcode
 const head = (approved: boolean): string => markup`
   <div class="msg-head">
     <div class="msg-pair">
@@ -173,8 +177,7 @@ const head = (approved: boolean): string => markup`
           ? '<span class="chip ok" data-tip="The human approved this pair; delivery runs">Pair approved</span>'
           : `<span class="chip warn" data-tip="A registry change waits for the human's approval; delivery is held">Approval pending</span>`
       }
-      <span class="chip ok" data-tip="Heartbeat 12s ago; down after 120s">Courier up</span>
-      <span class="chip bad" data-tip="Heartbeat no heartbeat; down after 120s">Watcher down</span>
+      ${heartbeatChips}
       <span class="chip bad" data-tip="Automation is held until the human releases it">Automation held</span>
       <span class="chip bad" data-tip="Reported by the message channel">odd-flag</span>
       <span class="chip warn" data-tip="Held by ann: freeze; bob">deploy</span>
@@ -438,7 +441,10 @@ test("a daemon-owned channel shows the daemon's liveness and its service locks",
     panes,
   );
   const chips = dump(elements(elements(fake(v.el))[0]!)[1]!);
-  expect(chips).toContain('<span class="chip ok" data-tip="Heartbeat 3s ago; down after 120s">Daemon up</span>');
+  // ds-allow-hardcode: fixture text the app itself renders, not a style value
+  expect(chips).toContain(
+    '<span class="chip ok" data-tip="Heartbeat 3s ago; down after 120s">Daemon up</span>', // ds-allow-hardcode
+  );
   expect(chips).not.toContain("Watcher");
   expect(chips).toContain(">Courier lock stale</span>");
   expect(chips).toContain(">Watch lock stale</span>");
@@ -480,4 +486,72 @@ test("a failed body read retries on reopening and survives a component remount",
   const remounted = mount(() => <MessagesView channel={channel([message])} panes={panes} state={state} />);
   expect(remounted.textContent).toContain("retried body");
   expect(calls).toBe(2);
+});
+
+// A reopened body comes from the cache, so collapsing and showing a message
+// again costs no read; only a failed body reads again.
+test("reopening a cached body does not read it again, and a failed body still retries", async () => {
+  const read: string[] = [];
+  const state = createMessagesState(async (_to, id) => {
+    read.push(id);
+    return `body ${id}`;
+  });
+  const ready = (id: string): ChannelMessage => msg(id, { state: "ready" });
+  state.toggle(ready("cached"));
+  await flush();
+  state.toggle(ready("cached"));
+  state.toggle(ready("cached"));
+  await flush();
+  expect(read).toEqual(["cached"]);
+  expect(state.bodies().get("cached")?.text).toBe("body cached");
+
+  let attempts = 0;
+  const retrying = createMessagesState(async (_to, id) => {
+    if (++attempts === 1) throw new Error("offline");
+    return `body ${id}`;
+  });
+  retrying.toggle(ready("flaky"));
+  await flush();
+  expect(retrying.bodies().get("flaky")?.error).toBe("offline");
+  retrying.toggle(ready("flaky"));
+  retrying.toggle(ready("flaky"));
+  await flush();
+  expect(retrying.bodies().get("flaky")?.text).toBe("body flaky");
+  expect(attempts).toBe(2);
+});
+
+// The cache keeps the fifty newest collapsed bodies; opening more than fifty at
+// once keeps every one shown, and closing trims back down to fifty.
+test("the body cache holds fifty collapsed bodies, evicting the oldest", async () => {
+  const state = createMessagesState(async (_to, id) => `body ${id}`);
+  const ready = (id: string): ChannelMessage => msg(id, { state: "ready" });
+  for (let i = 0; i < 60; i++) {
+    state.toggle(ready(`m${i}`));
+    await flush();
+    state.toggle(ready(`m${i}`));
+  }
+  expect(state.bodies().size).toBe(50);
+  expect(state.bodies().has("m0")).toBe(false);
+  expect(state.bodies().has("m10")).toBe(true);
+  expect(state.bodies().has("m59")).toBe(true);
+
+  // Reopening a cached body refreshes its turn, so the next write past the cap
+  // evicts the body after it, not it.
+  state.toggle(ready("m10"));
+  state.toggle(ready("m10"));
+  state.toggle(ready("m60"));
+  await flush();
+  state.toggle(ready("m60"));
+  expect(state.bodies().has("m10")).toBe(true);
+  expect(state.bodies().has("m11")).toBe(false);
+
+  const many = createMessagesState(async (_to, id) => `body ${id}`);
+  for (let i = 0; i < 60; i++) many.toggle(ready(`n${i}`));
+  await flush();
+  expect(many.bodies().size).toBe(60); // every one is open, so every one is shown
+  for (let i = 0; i < 60; i++) many.toggle(ready(`n${i}`));
+  expect(many.bodies().size).toBe(50);
+  expect(many.bodies().has("n0")).toBe(false);
+  expect(many.bodies().has("n10")).toBe(true);
+  expect(many.bodies().has("n59")).toBe(true);
 });

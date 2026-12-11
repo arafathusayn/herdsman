@@ -2,6 +2,7 @@ import { batch, For, memo, onCleanup, Show, signal } from "@reactre/core";
 import { map } from "@reactre/core/features/lists";
 
 import { listArtifacts, openArtifact } from "../api.ts";
+import { clock, useClock } from "../clock.ts";
 import { Highlight } from "../components/highlight.tsx";
 import { Icon } from "../components/icons.tsx";
 import { fuzzy } from "../fuzzy.ts";
@@ -10,8 +11,11 @@ import { ago } from "../model.ts";
 import { store } from "../store.ts";
 import type { Artifact } from "../types.ts";
 import { toast } from "../ui.ts";
+import { useMatchWindow, visibleMatches } from "./match-window.ts";
 
 const refreshEvery = 5000;
+// A row in a group holds no search hits; one array, so an unchanged row's highlight memo keeps its value.
+const noHits: readonly number[] = [];
 
 /** An artifact's full path, the key the URL keeps. */
 export const artifactPath = (a: Artifact): string => `${a.root}/${a.path}`;
@@ -133,7 +137,8 @@ export function createArtifactsState(routeId: string): ArtifactsState {
     if (timer !== undefined) return;
     const current = ++run;
     const tick = async (): Promise<void> => {
-      await load();
+      // A hidden tab lists nothing; the next tick tries again.
+      if (typeof document === "undefined" || document.visibilityState === "visible") await load();
       if (timer !== undefined && current === run) timer = setTimeout(() => void tick(), refreshEvery);
     };
     timer = setTimeout(() => void tick(), 0);
@@ -171,40 +176,48 @@ export function createArtifactsState(routeId: string): ArtifactsState {
   };
 }
 
-function ArtifactRow(props: { item: Artifact; hits: number[]; cursor: boolean; showRoot: boolean; current: string }) {
-  const data = memo(() => {
-    const slash = props.item.path.lastIndexOf("/");
-    return {
-      full: artifactPath(props.item),
-      name: props.item.path.slice(slash + 1),
-      dir: slash < 0 ? "" : props.item.path.slice(0, slash + 1),
-      nameHits: props.hits.filter((index) => index > slash).map((index) => index - slash - 1),
-      dirHits: props.hits.filter((index) => index <= slash),
-    };
-  });
+function ArtifactRow(props: {
+  item: Artifact;
+  hits: readonly number[];
+  cursor: boolean;
+  showRoot: boolean;
+  current: string;
+}) {
+  // A push carries new artifact objects: each part is its own memo, so an
+  // unchanged row leaves its text and highlights alone, as the status pill does.
+  const age = memo(() => ago(props.item.modified, clock()));
+  const full = memo(() => artifactPath(props.item));
+  const slash = memo(() => props.item.path.lastIndexOf("/"));
+  const name = memo(() => props.item.path.slice(slash() + 1));
+  const dir = memo(() => (slash() < 0 ? "" : props.item.path.slice(0, slash() + 1)));
+  // An empty hit list keeps one array, so an unsearched row's highlight memo holds its value.
+  const nameHits = memo(() =>
+    props.hits.length ? props.hits.filter((index) => index > slash()).map((index) => index - slash() - 1) : noHits,
+  );
+  const dirHits = memo(() => (props.hits.length ? props.hits.filter((index) => index <= slash()) : noHits));
   return (
     <button
-      class={["file-row", props.current === data().full ? "active" : "", props.cursor ? "cursor" : ""]
+      class={["file-row", props.current === full() ? "active" : "", props.cursor ? "cursor" : ""]
         .filter(Boolean)
         .join(" ")}
       role="option"
-      aria-selected={props.current === data().full ? "true" : "false"}
-      title={data().full}
-      onClick={() => store.go({ artifact: data().full }, false)}
+      aria-selected={props.current === full() ? "true" : "false"}
+      title={full()}
+      onClick={() => store.go({ artifact: full() }, false)}
     >
       <Icon paths={icons.artifact} />
       <span class="file-name">
         <span class="name">
-          <Highlight value={data().name} hits={data().nameHits} />
+          <Highlight value={name()} hits={nameHits()} />
         </span>
-        <Show when={data().dir || props.showRoot}>
+        <Show when={dir() || props.showRoot}>
           <span class="dir">
             {props.showRoot ? `${rootLabel(props.item.root)}/` : ""}
-            <Highlight value={data().dir} hits={data().dirHits} />
+            <Highlight value={dir()} hits={dirHits()} />
           </span>
         </Show>
       </span>
-      <small>{ago(props.item.modified)}</small>
+      <small>{age()}</small>
     </button>
   );
 }
@@ -231,7 +244,7 @@ function ArtifactGroupView(props: { group: ArtifactGroup; current: string; state
         <span class="count">{String(props.group.items.length)}</span>
       </summary>
       <For each={items()} key={(item) => artifactPath(item())}>
-        {(item) => <ArtifactRow item={item()} hits={[]} cursor={false} showRoot={false} current={props.current} />}
+        {(item) => <ArtifactRow item={item()} hits={noHits} cursor={false} showRoot={false} current={props.current} />}
       </For>
     </details>
   );
@@ -239,11 +252,26 @@ function ArtifactGroupView(props: { group: ArtifactGroup; current: string; state
 
 export function ArtifactsView(props: { state: ArtifactsState }) {
   onCleanup(() => props.state.search(null));
+  // The rows and the viewer name an age; the shared clock steps them while the tab is open.
+  useClock();
   const snapshot = props.state.state;
   const query = memo(() => snapshot().query.trim());
   const current = memo(() => snapshot().selected || (snapshot().items[0] ? artifactPath(snapshot().items[0]!) : ""));
   const item = memo(() => snapshot().items.find((item) => artifactPath(item) === current()));
   const body = memo(() => snapshot().body);
+  // A push carries a new list: the count is a memo, so an unchanged count writes no text.
+  const count = memo(() =>
+    !snapshot().loaded
+      ? ""
+      : query()
+        ? `${matches().length}/${snapshot().items.length}`
+        : String(snapshot().items.length),
+  );
+  // A push carries new artifact objects: the size and age line is a memo, so it is rewritten only when it changes.
+  const itemMeta = memo(() => {
+    const page = item();
+    return page ? `${rootLabel(page.root)} · ${size(page.size)} · ${ago(page.modified, clock())}` : "";
+  });
   const frame = memo(() => {
     const value = body();
     return value.kind === "frame" ? value : null;
@@ -252,18 +280,33 @@ export function ArtifactsView(props: { state: ArtifactsState }) {
     const value = body();
     return value.kind === "note" ? value : null;
   });
-  const matches = memo(() =>
-    snapshot()
-      .items.map((item) => ({ item, match: fuzzy(query(), item.path) }))
+  // An empty query matches nothing: the groups show instead, and 600 pages stay unsearched.
+  const matches = memo(() => {
+    const q = query();
+    if (!q) return [];
+    return snapshot()
+      .items.map((item) => ({ item, match: fuzzy(q, item.path) }))
       .filter((entry): entry is { item: Artifact; match: NonNullable<ReturnType<typeof fuzzy>> } => !!entry.match)
-      .sort((left, right) => right.match.score - left.match.score),
-  );
+      .sort((left, right) => right.match.score - left.match.score);
+  });
   const active = memo(() => Math.min(snapshot().active, Math.max(0, matches().length - 1)));
-  const rows = map(matches, (entry) => entry, { keyed: (entry) => artifactPath(entry.item) });
+  // One window of a large match set renders; it follows the box's scroll position,
+  // and a keyboard walk slides it instead of pointing at a row that is not there.
+  const matchWindow = useMatchWindow(() => matches().length);
+  const shown = memo(() => {
+    const first = matchWindow.start();
+    return matches().slice(first, first + visibleMatches);
+  });
+  const rows = map(shown, (entry) => entry, { keyed: (entry) => artifactPath(entry.item) });
   const groups = map(
     () => {
+      // Built with push; the map is local, so no copy is shared and one walk groups the pages.
       const groups = new Map<string, Artifact[]>();
-      for (const item of snapshot().items) groups.set(item.root, [...(groups.get(item.root) ?? []), item]);
+      for (const item of snapshot().items) {
+        const list = groups.get(item.root);
+        if (list) list.push(item);
+        else groups.set(item.root, [item]);
+      }
       return [...groups].map(([root, items]) => ({ root, items }));
     },
     (group) => group,
@@ -275,6 +318,7 @@ export function ArtifactsView(props: { state: ArtifactsState }) {
       if (search.value) {
         event.preventDefault();
         props.state.query("");
+        matchWindow.reset();
       } else search.blur();
       return;
     }
@@ -282,7 +326,9 @@ export function ArtifactsView(props: { state: ArtifactsState }) {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const count = matches().length;
-      props.state.cursor((active() + (event.key === "ArrowDown" ? 1 : count - 1)) % count);
+      const next = (active() + (event.key === "ArrowDown" ? 1 : count - 1)) % count;
+      props.state.cursor(next);
+      matchWindow.reveal(next);
       root.querySelector(".file-groups .file-row.cursor")?.scrollIntoView({ block: "nearest" });
     } else if (event.key === "Enter") {
       event.preventDefault();
@@ -311,18 +357,23 @@ export function ArtifactsView(props: { state: ArtifactsState }) {
               search = element;
               props.state.search(element);
             }}
-            onInput={() => props.state.query(search.value)}
+            onInput={() => {
+              props.state.query(search.value);
+              matchWindow.reset();
+            }}
             onKeyDown={key}
           />
-          <span class="files-count">
-            {!snapshot().loaded
-              ? ""
-              : query()
-                ? `${matches().length}/${snapshot().items.length}`
-                : String(snapshot().items.length)}
-          </span>
+          <span class="files-count">{count()}</span>
+          <Show when={query() && matches().length > visibleMatches}>
+            <span class="files-shown">{`showing ${Math.min(visibleMatches, matches().length)} of ${matches().length}`}</span>
+          </Show>
         </label>
-        <div class="file-groups" role="listbox" aria-label="Artifacts">
+        <div
+          class="file-groups"
+          role="listbox"
+          aria-label="Artifacts"
+          onScroll={(event) => matchWindow.follow(event.currentTarget as HTMLElement)}
+        >
           <Show when={snapshot().loaded} fallback={<p class="file-empty">Looking for HTML pages…</p>}>
             <Show
               when={!snapshot().error || snapshot().items.length > 0}
@@ -346,6 +397,9 @@ export function ArtifactsView(props: { state: ArtifactsState }) {
                   </Show>
                 }
               >
+                <Show when={matches().length > visibleMatches}>
+                  <div aria-hidden="true" style={{ height: `${matchWindow.top()}px` }} />
+                </Show>
                 <For
                   each={rows()}
                   key={(entry) => artifactPath(entry().item)}
@@ -361,6 +415,9 @@ export function ArtifactsView(props: { state: ArtifactsState }) {
                     />
                   )}
                 </For>
+                <Show when={matches().length > visibleMatches}>
+                  <div aria-hidden="true" style={{ height: `${matchWindow.bottom()}px` }} />
+                </Show>
               </Show>
             </Show>
           </Show>
@@ -378,7 +435,7 @@ export function ArtifactsView(props: { state: ArtifactsState }) {
                     </Show>
                     {item().path.slice(item().path.lastIndexOf("/") + 1)}
                   </h2>
-                  <p>{`${rootLabel(item().root)} · ${size(item().size)} · ${ago(item().modified)}`}</p>
+                  <p>{itemMeta()}</p>
                 </div>
                 <button
                   class="icon-btn"
