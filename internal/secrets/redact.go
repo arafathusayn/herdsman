@@ -332,10 +332,10 @@ func (r *Redactor) Writer(w io.Writer) *Writer { return &Writer{r: r, to: w} }
 
 // Write takes all of p unless the destination fails.
 //
-// It scans the whole buffer once, and finds where it can stop once more:
-// holdFrom needs the secrets' spans and finds them again, which for plain
-// text is a search of the bytes it already has. The work that dominated a
-// response, mapping every byte back through the escapes, is done once.
+// It scans the whole buffer once: the spans are computed there and passed
+// to holdFrom, which finds where it can stop from them. The work that
+// dominated a response, mapping every byte back through the escapes, is
+// done once.
 func (w *Writer) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
