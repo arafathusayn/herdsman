@@ -543,16 +543,16 @@ test("a panel drag on the log holds the screen, and the reader comes back to it"
   expect(document.body.classList.contains("tail-held")).toBe(false);
 });
 
-test("a drag that rewraps the log keeps the first visible line at its offset", () => {
-  const p = panel();
-  p.update(member, null);
+/**
+ * The fake DOM has no layout: this model wraps the screen's text at the
+ * panel's width, 7px a character and 16px a row, with 12px of padding, and the
+ * Range it installs reports a character's row from that model, as a browser's
+ * Range does. `setLines` swaps the screen's text as a pane read would.
+ */
+function logModel(p: { el: HTMLElement }, lines: string[], scrollTop = 900, clientHeight = 400) {
   const tail = byClass(p.el, "tail") as unknown as FakeElement & { scrollTop: number; clientHeight: number };
-  // The fake DOM has no layout: this test wraps the screen's text at the
-  // panel's width, 7px a character and 16px a row, with 12px of padding, and
-  // the Range it installs reports a character's row from that model, as a
-  // browser's Range does.
-  const lines = Array.from({ length: 400 }, (_, i) => `line ${i} ${"x".repeat(72)}`.slice(0, 80));
-  tail.append(new FakeText(lines.join("\n")));
+  const text = new FakeText(lines.join("\n"));
+  tail.append(text);
   const pad = 12;
   const rowHeight = 16;
   const chars = (): number =>
@@ -599,8 +599,18 @@ test("a drag that rewraps the log keeps the first visible line at its offset", (
     const row = rows().find((r) => r.top - tail.scrollTop + rowHeight > 0)!;
     return { at: row.start, dy: row.top - tail.scrollTop };
   };
-  tail.scrollTop = 900;
-  tail.clientHeight = 400;
+  // The log line a character belongs to, not the wrapped row.
+  const lineAt = (at: number): number => {
+    let found = 0;
+    let start = 0;
+    for (let i = 0; i < lines.length && start <= at; i++) {
+      found = i;
+      start += lines[i]!.length + 1;
+    }
+    return found;
+  };
+  tail.scrollTop = scrollTop;
+  tail.clientHeight = clientHeight;
   Object.defineProperty(tail, "scrollHeight", {
     configurable: true,
     get: () => pad * 2 + rows().length * rowHeight,
@@ -618,8 +628,25 @@ test("a drag that rewraps the log keeps the first visible line at its offset", (
       },
     };
   };
+  return {
+    tail,
+    first,
+    rowOf,
+    lineAt,
+    setLines: (next: string[]): void => {
+      lines.splice(0, lines.length, ...next);
+      text.data = lines.join("\n");
+    },
+  };
+}
 
-  const before = first();
+test("a drag that rewraps the log keeps the first visible line at its offset", () => {
+  const p = panel();
+  p.update(member, null);
+  const lines = Array.from({ length: 400 }, (_, i) => `line ${i} ${"x".repeat(72)}`.slice(0, 80));
+  const m = logModel(p, lines);
+
+  const before = m.first();
   const handle = handleOf(p);
   pointer(handle, "pointerdown", 560);
   // The reader's place before the drag: one row into the log, 8px above the
@@ -628,8 +655,70 @@ test("a drag that rewraps the log keeps the first visible line at its offset", (
   // Narrowing the panel to 340px rewraps every 80-character line into two rows.
   pointer(handle, "pointermove", 860);
   pointer(handle, "pointerup", 860);
-  expect(first().at).toBe(before.at);
-  expect(rowOf(before.at).top - tail.scrollTop).toBe(before.dy);
+  expect(m.first().at).toBe(before.at);
+  expect(m.rowOf(before.at).top - m.tail.scrollTop).toBe(before.dy);
+});
+
+test("a drag that ends while new lines stream in keeps the reader's line", () => {
+  const p = panel();
+  p.update(member, null);
+  const lines = Array.from({ length: 400 }, (_, i) => `line ${i} ${"x".repeat(72)}`.slice(0, 80));
+  const m = logModel(p, lines);
+
+  const before = m.first();
+  const beforeLine = m.lineAt(before.at);
+  const line = lines[beforeLine]!;
+  // The pane read returns the last 400 lines: one new line drops the first
+  // from the window, so every character offset moves.
+  const dropped = lines[0]!.length + 1;
+  const handle = handleOf(p);
+  pointer(handle, "pointerdown", 560);
+  m.setLines(lines.slice(1).concat(`line 400 ${"x".repeat(72)}`.slice(0, 80)));
+  // Narrowing the panel to 340px rewraps every 80-character line into two rows.
+  pointer(handle, "pointermove", 860);
+  pointer(handle, "pointerup", 860);
+  // The anchored character is the first on screen again, at its old offset:
+  // the character that moved in the window is not the one to restore.
+  expect(m.first().at).toBe(before.at - dropped);
+  expect(lines[m.lineAt(m.first().at)]).toBe(line);
+  expect(m.first().dy).toBe(before.dy);
+});
+
+test("an empty log clamps the pixel offset, and a short log stays at its bottom", () => {
+  // Empty text has no character to anchor: a drag restores the pixel offset.
+  const p = panel();
+  p.update(member, null);
+  const tail = byClass(p.el, "tail") as unknown as Record<string, number>;
+  Object.assign(tail, { scrollTop: 200, scrollHeight: 900, clientHeight: 400 });
+  let ranges = 0;
+  (g["document"] as Record<string, unknown>)["createRange"] = () => {
+    ranges++;
+    return { setStart: () => {}, setEnd: () => {}, getBoundingClientRect: () => ({ top: 0 }) };
+  };
+  const handle = handleOf(p);
+  pointer(handle, "pointerdown", 560);
+  expect(document.body.classList.contains("tail-held")).toBe(true);
+  tail["scrollTop"] = 0;
+  pointer(handle, "pointermove", 860);
+  pointer(handle, "pointerup", 860);
+  expect(ranges).toBe(0);
+  expect(tail["scrollTop"]).toBe(200);
+  p.destroy();
+
+  // A one-line and a shorter-than-the-screen log fit the screen: a drag
+  // leaves them at their bottom, and takes no anchor.
+  for (const lines of [["only one line"], ["one", "two", "three"]]) {
+    const q = panel();
+    q.update(member, null);
+    const m = logModel(q, lines, 0, 400);
+    const h = handleOf(q);
+    pointer(h, "pointerdown", 560);
+    pointer(h, "pointermove", 860);
+    pointer(h, "pointerup", 860);
+    expect(document.body.classList.contains("tail-held")).toBe(false);
+    expect(m.tail.scrollTop).toBe(m.tail.scrollHeight);
+    q.destroy();
+  }
 });
 
 test("a drag on a screen at its bottom follows the output there", () => {

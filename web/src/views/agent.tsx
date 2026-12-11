@@ -74,12 +74,45 @@ const views: readonly { id: PaneView; glyph: readonly string[]; label: string; t
 interface TailAnchor {
   at: number;
   dy: number;
+  /** The screen's text when the anchor was taken: `at` indexes it. */
+  text: string;
 }
 
 /** A text node of the screen and the character offset where it starts. */
 interface TailRun {
   node: Text;
   start: number;
+}
+
+/** The characters the screen's runs hold, in the order `tailRuns` numbers them. */
+function runText(runs: TailRun[]): string {
+  return runs.map((run) => run.node.nodeValue ?? "").join("");
+}
+
+/**
+ * How many characters the start of the screen's text lost since an anchor was
+ * taken, or null when the new text is not the old one's tail. A pane read
+ * returns the pane's last 400 lines, so while output streams the window slides
+ * and every character offset moves back by the dropped prefix. Null means the
+ * pane was rewritten, and the caller falls back to the pixel offset.
+ */
+function tailShift(before: string, after: string): number | null {
+  if (before === after) return 0;
+  if (!before.length || !after.length) return null;
+  // The longest prefix of `after` that is a suffix of `before` is the kept
+  // part; the KMP failure table finds it in one pass.
+  const all = `${after}\u0000${before}`;
+  const fail = new Uint32Array(all.length);
+  for (let i = 1; i < all.length; i++) {
+    let k = fail[i - 1]!;
+    while (k && all[i] !== all[k]) k = fail[k - 1]!;
+    if (all[i] === all[k]) k++;
+    fail[i] = k;
+  }
+  const kept = fail[all.length - 1]!;
+  // A short coincidence is a rewrite, not a slid window.
+  if (kept < Math.min(64, before.length, after.length)) return null;
+  return before.length - kept;
 }
 
 interface PanelSnapshot {
@@ -349,9 +382,9 @@ class AgentController implements AgentHandle {
   private anchorTail(): TailAnchor | null {
     if (!this.tail || typeof document.createRange !== "function") return null;
     const runs = this.tailRuns();
-    const last = runs[runs.length - 1];
-    const total = last ? last.start + (last.node.nodeValue?.length ?? 0) : 0;
-    if (!total) return null;
+    const text = runText(runs);
+    if (!text.length) return null;
+    const total = text.length;
     const box = this.tail.getBoundingClientRect();
     const topAt = (at: number): number => {
       const run = this.runAt(runs, at);
@@ -389,17 +422,23 @@ class AgentController implements AgentHandle {
       }
       at = first;
     }
-    return { at, dy: topAt(at) - box.top };
+    return { at, dy: topAt(at) - box.top, text };
   }
 
   /** Puts the anchored row back at its offset at the width the drag settled on. */
   private landTail(anchor: TailAnchor): boolean {
     if (!this.tail || typeof document.createRange !== "function") return false;
     const runs = this.tailRuns();
-    const last = runs[runs.length - 1];
-    const total = last ? last.start + (last.node.nodeValue?.length ?? 0) : 0;
+    const text = runText(runs);
+    const total = text.length;
     if (!total) return false;
-    const at = Math.min(anchor.at, total - 1);
+    // The pane poll can replace the screen's text mid-drag; the anchor is a
+    // character of the text it was taken from, so map it to the same character
+    // in the new window before measuring. A rewritten screen falls back to the
+    // pixel offset.
+    const shift = tailShift(anchor.text, text);
+    if (shift === null || anchor.at < shift) return false;
+    const at = Math.min(anchor.at - shift, total - 1);
     const run = this.runAt(runs, at);
     if (!run) return false;
     const top = this.rowTop(run, at);
