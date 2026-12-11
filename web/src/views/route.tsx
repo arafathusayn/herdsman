@@ -57,6 +57,9 @@ export function RouteShell(props: { route: Route; tabs: Child; children?: Child 
   const done = memo(() => counts().done + counts().skipped);
   // A push carries a new route: the age is a memo, so it is rewritten only when the text changes.
   const age = memo(() => ago(props.route.modified));
+  // The counts object is fresh each push: these two strings change only with their numbers.
+  const width = memo(() => `${counts().total > 0 ? Math.round((done() / counts().total) * 100) : 0}%`);
+  const count = memo(() => `${done()}/${counts().total}`);
   return (
     <div class="route-shell">
       <div class="route-head">
@@ -74,9 +77,9 @@ export function RouteShell(props: { route: Route; tabs: Child; children?: Child 
         <Show when={counts().total > 0}>
           <div class="progress" title={progressTip(counts())}>
             <div class="bar">
-              <span style={`width:${Math.round((done() / counts().total) * 100)}%`} />
+              <span style={`width:${width()}`} />
             </div>
-            <small>{`${done()}/${counts().total}`}</small>
+            <small>{count()}</small>
           </div>
         </Show>
       </div>

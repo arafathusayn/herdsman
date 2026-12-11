@@ -131,6 +131,41 @@ test("a route's renamed label, and its title in the link's tip, still follow a p
   expect(writes()).toBeGreaterThan(0);
 });
 
+test("a push with the same checklist writes nothing in the route head's progress block", () => {
+  // The counts memo holds a fresh object each push, so its readers re-ran: the
+  // bar's width and the small's count were rewritten, though neither changed.
+  const tabs = document.createElement("div");
+  const checklist = [
+    { done: true, id: "a1", text: "one" },
+    { done: false, id: "a2", text: "two" },
+  ];
+  const [current, push] = signal(route("a", { checklist }));
+  const shell = fake(mountRoot("div", () => <RouteShell route={current()} tabs={tabs} />).el);
+  const find = (n: FakeNode, pred: (e: FakeElement) => boolean): FakeElement | undefined =>
+    n.nodeType === 1 && pred(n as FakeElement)
+      ? (n as FakeElement)
+      : n.childNodes.reduce<FakeElement | undefined>((hit, c) => hit ?? find(c, pred), undefined);
+  const progress = find(shell, (e) => e.className === "progress")!;
+  const width = find(progress, (e) => e.tagName === "SPAN")!;
+  const small = find(progress, (e) => e.tagName === "SMALL")!;
+  expect(progress.getAttribute("title")).toBe("1 of 2 checklist lines done, 1 open");
+  expect(width.getAttribute("style")).toBe("width:50%");
+  expect(small.textContent).toBe("1/2");
+
+  const label = small.firstChild!;
+  resetOps();
+  push(route("a", { checklist }));
+  expect(small.firstChild).toBe(label);
+  expect(ops.attrWrites).toBe(0);
+
+  resetOps();
+  push(route("a", { checklist: [...checklist, { done: true, id: "a3", text: "three" }] }));
+  expect(progress.getAttribute("title")).toBe("2 of 3 checklist lines done, 1 open");
+  expect(width.getAttribute("style")).toBe("width:67%");
+  expect(small.textContent).toBe("2/3");
+  expect(writes()).toBeGreaterThan(0);
+});
+
 test("a push with the same route writes no age text; the age still advances with the clock", () => {
   // The head is mounted straight from route.tsx here, so the test's compiler
   // facts differ from the app build and some of its other holes become slots;
