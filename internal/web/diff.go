@@ -252,9 +252,6 @@ type diffAnswer struct {
 // exact git truth, which no file time can promise.
 func (s *Server) diffFor(ctx context.Context, rv *RouteView) (b []byte, err error) {
 	s.diffMu.Lock()
-	// Read any route and the bodies past their ttl go: the ttl bounds how
-	// long the bytes are kept, not only how long they are reused.
-	s.dropExpiredLocked(time.Now())
 	a := s.diffs[rv.ID]
 	if a == nil {
 		a = &diffAnswer{}
@@ -277,6 +274,11 @@ func (s *Server) diffFor(ctx context.Context, rv *RouteView) (b []byte, err erro
 		s.diffMu.Unlock()
 		return b, nil
 	}
+	// A miss releases the bodies past their ttl: the ttl bounds how long
+	// the bytes are kept, not only how long they are reused. A hit returns
+	// above, so a poll of a reused answer pays one map read and one clock
+	// check, not a sweep over every route.
+	s.dropExpiredLocked(time.Now())
 	run := &flight{done: make(chan struct{})}
 	a.run = run
 	s.diffMu.Unlock()
