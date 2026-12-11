@@ -48,7 +48,9 @@ interface Snap {
 let snaps: Map<string, Snap> = new Map();
 let priorWindow: Map<string, Snap> | null = null;
 const hook = (obj: Record<string, unknown>, key: string, value: unknown): void => {
-  const at = priorWindow ?? snaps;
+  // Global keys belong to snaps; only the window object's keys go under
+  // priorWindow, which afterEach restores on the window.
+  const at = obj === g ? snaps : (priorWindow ?? snaps);
   at.set(key, { prior: Object.getOwnPropertyDescriptor(obj, key), mine: undefined });
   obj[key] = value;
   at.get(key)!.mine = Object.getOwnPropertyDescriptor(obj, key);
@@ -190,18 +192,56 @@ function installResizeDom(width: number): ResizeDom {
   };
 }
 
-afterEach(() => {
-  // What was there goes back: another test file's globals, installed once at
-  // its module's load, stay for that file — unless the file installed its own
-  // again since, in which case the value there now is its own already.
+// What runs after every test here: the module's own state first, while the
+// test's document is still installed (a reset ends a drag through
+// `.resizing`, which needs a body), then the globals the test replaced.
+const cleanupResizeDom = (): void => {
+  resetWidths();
   restore(g, snaps);
   if (priorWindow) restore((g["window"] ?? {}) as Record<string, unknown>, priorWindow);
   snaps = new Map();
   priorWindow = null;
-  resetWidths();
-});
+};
+
+afterEach(cleanupResizeDom);
 
 const px = (d: ResizeDom, prop: string): number => Number.parseFloat(d.vars.get(prop) ?? "");
+
+// installResizeDom replaces these four globals; a test's afterEach must put
+// back the values that were there when it installed them, not leave the last
+// test's fakes for the file that runs next.
+const harnessGlobals = ["document", "localStorage", "requestAnimationFrame", "cancelAnimationFrame"];
+const pristineGlobals = new Map(harnessGlobals.map((k) => [k, Object.getOwnPropertyDescriptor(g, k)]));
+const sentinels: Record<string, unknown> = {
+  document: {
+    createElement: () => new FakeElement("DIV"),
+    createTextNode: (data: string) => new FakeText(data),
+    createDocumentFragment: () => ({ nodeType: 11 }),
+  },
+  localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+  requestAnimationFrame: () => 0,
+  cancelAnimationFrame: () => {},
+};
+const putPristineBack = (): void => {
+  for (const k of harnessGlobals) {
+    const prior = pristineGlobals.get(k);
+    if (prior) Object.defineProperty(g, k, prior);
+    else delete g[k];
+  }
+};
+
+test("installResizeDom's cleanup gives the four globals back", () => {
+  try {
+    for (const k of harnessGlobals) g[k] = sentinels[k];
+    installResizeDom(1200);
+    for (const k of harnessGlobals) expect(g[k]).not.toBe(sentinels[k]);
+    // Exactly what afterEach runs after every test in this file.
+    cleanupResizeDom();
+    for (const k of harnessGlobals) expect(g[k]).toBe(sentinels[k]);
+  } finally {
+    putPristineBack();
+  }
+});
 
 test("the panel width stays between its minimum and the room left", () => {
   expect(clampWidth(200, 900)).toBe(340);
