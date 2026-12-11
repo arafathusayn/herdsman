@@ -95,33 +95,7 @@ func parseUp(args []string, stderr io.Writer) (upFlags, bool) {
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		f.route, args = args[0], args[1:]
 	}
-	fs := flag.NewFlagSet("up", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	fs.Usage = func() { fmt.Fprint(stderr, upUsage) }
-	for _, name := range []string{"p", "prompt"} {
-		fs.StringVar(&f.prompt, name, "", "the request that becomes the first brief")
-	}
-	for _, name := range []string{"a", "adjutant"} {
-		fs.StringVar(&f.adjutant, name, "", "the command that launches the adjutant")
-	}
-	for _, name := range []string{"o", "orchestrator"} {
-		fs.StringVar(&f.orchestrator, name, "", "the command that launches the orchestrator")
-	}
-	for _, name := range []string{"c", "config"} {
-		fs.StringVar(&f.config, name, "", "the config file")
-	}
-	fs.StringVar(&f.adjutantKind, "adjutant-kind", "", "the adjutant's harness kind")
-	fs.StringVar(&f.orchestratorKind, "orchestrator-kind", "", "the orchestrator's harness kind")
-	fs.StringVar(&f.pair, "pair", "auto", "auto or manual")
-	fs.BoolVar(&f.noAdjutant, "no-adjutant", false, "talk to the orchestrator directly")
-	fs.BoolVar(&f.web, "web", false, "also start the web app")
-	fs.BoolVar(&f.noAttach, "no-attach", false, "print the attach line instead of attaching")
-	fs.BoolVar(&f.dryRun, "dry-run", false, "print what would run and stop")
-	fs.BoolVar(&f.resume, "continue", false, "pick up a halted start")
-	fs.BoolVar(&f.noTUI, "no-tui", false, "never open the form")
-	fs.StringVar(&f.backend, "backend", "", "herdr-core or herdr-tui, for this start only")
-	fs.Bool("plain", false, "ask with line prompts")
-	fs.Var(stepFlag{&f.steps}, "step", "a verdict on a halted prelude step")
+	fs := upFlagSet(&f, stderr)
 	if err := fs.Parse(args); err != nil {
 		return f, false
 	}
@@ -165,6 +139,38 @@ func parseUp(args []string, stderr io.Writer) (upFlags, bool) {
 		return f, false
 	}
 	return f, true
+}
+
+// upFlagSet defines up's flags; parseUp reads them.
+func upFlagSet(f *upFlags, stderr io.Writer) *flag.FlagSet {
+	fs := flag.NewFlagSet("up", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() { fmt.Fprint(stderr, upUsage) }
+	for _, name := range []string{"p", "prompt"} {
+		fs.StringVar(&f.prompt, name, "", "the request that becomes the first brief")
+	}
+	for _, name := range []string{"a", "adjutant"} {
+		fs.StringVar(&f.adjutant, name, "", "the command that launches the adjutant")
+	}
+	for _, name := range []string{"o", "orchestrator"} {
+		fs.StringVar(&f.orchestrator, name, "", "the command that launches the orchestrator")
+	}
+	for _, name := range []string{"c", "config"} {
+		fs.StringVar(&f.config, name, "", "the config file")
+	}
+	fs.StringVar(&f.adjutantKind, "adjutant-kind", "", "the adjutant's harness kind")
+	fs.StringVar(&f.orchestratorKind, "orchestrator-kind", "", "the orchestrator's harness kind")
+	fs.StringVar(&f.pair, "pair", "auto", "auto or manual")
+	fs.BoolVar(&f.noAdjutant, "no-adjutant", false, "talk to the orchestrator directly")
+	fs.BoolVar(&f.web, "web", false, "also start the web app")
+	fs.BoolVar(&f.noAttach, "no-attach", false, "print the attach line instead of attaching")
+	fs.BoolVar(&f.dryRun, "dry-run", false, "print what would run and stop")
+	fs.BoolVar(&f.resume, "continue", false, "pick up a halted start")
+	fs.BoolVar(&f.noTUI, "no-tui", false, "never open the form")
+	fs.StringVar(&f.backend, "backend", "", "herdr-core or herdr-tui; the route keeps the choice")
+	fs.Bool("plain", false, "ask with line prompts")
+	fs.Var(stepFlag{&f.steps}, "step", "a verdict on a halted prelude step")
+	return fs
 }
 
 func runUp(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
