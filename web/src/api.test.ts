@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { forgetPane, listArtifacts, openArtifact, readPane, routeDiff, sseParser } from "./api.ts";
+import { forgetPane, listArtifacts, openArtifact, paneGenerationsSize, readPane, routeDiff, sseParser } from "./api.ts";
 
 // A read still in flight when its panel closes must not bring back the ETag
 // the close dropped: the reopened panel would get a 304 with nothing to show.
@@ -26,6 +26,13 @@ test("a late pane read does not undo forgetPane", async () => {
   } finally {
     globalThis.fetch = real;
   }
+});
+
+// forgetPane bumps the generation only to protect reads still out. With none
+// out, a kept generation would be a cache entry nothing ever reads or drops.
+test("a pane dropped with no read out keeps no generation", () => {
+  forgetPane("w1:p8");
+  expect(paneGenerationsSize()).toBe(0);
 });
 
 test("the event stream parser splits events across chunks and skips pings", () => {

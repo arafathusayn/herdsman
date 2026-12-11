@@ -213,6 +213,11 @@ export async function act(a: Action): Promise<ActionResult> {
 const etags = new Map<string, string>();
 /** Bumped by forgetPane, so a read still in flight cannot bring back an ETag its panel dropped. */
 const paneGenerations = new Map<string, number>();
+
+/** How many panes carry a generation, for the stale-cache test. */
+export function paneGenerationsSize(): number {
+  return paneGenerations.size;
+}
 /** Reads out per pane; a pane's generation is pruned once the last of them is back. */
 const paneReads = new Map<string, number>();
 
@@ -257,7 +262,10 @@ export async function readPane(pane: string, visible = false, lines = 400): Prom
 export function forgetPane(pane: string): void {
   const prefix = `${pane}\0`;
   for (const key of etags.keys()) if (key.startsWith(prefix)) etags.delete(key);
-  paneGenerations.set(pane, (paneGenerations.get(pane) ?? 0) + 1);
+  // Only a read still out could bring a dropped ETag back; with none out the
+  // next read spends a fresh one, so no generation is kept to prune later.
+  if ((paneReads.get(pane) ?? 0) > 0) paneGenerations.set(pane, (paneGenerations.get(pane) ?? 0) + 1);
+  else paneGenerations.delete(pane);
 }
 
 export async function routeFile(route: string, path: string): Promise<string> {
