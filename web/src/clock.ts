@@ -8,8 +8,9 @@ import { onCleanup, signal } from "@reactre/core";
 export const clockEvery = 30_000;
 
 // The value stands beside a version signal, so a step that changes nothing
-// steps nobody, and every label reads the one subscription. It is read from the
-// system clock first when a label first asks, not when this module loads.
+// steps nobody, and every label reads the one subscription. Each run of
+// readers starts from the system clock when the first one asks, not when this
+// module loads, so ages do not lag by the time spent away from the view.
 let at = -1;
 const [version, bump] = signal(0);
 let readers = 0;
@@ -53,7 +54,7 @@ export function setClock(now: number): void {
  * outlives the rows that show an age, and a page with no such rows keeps none.
  */
 export function useClock(): void {
-  if (at < 0) at = Date.now();
+  if (readers === 0) at = Date.now();
   readers++;
   arm();
   onCleanup(() => {

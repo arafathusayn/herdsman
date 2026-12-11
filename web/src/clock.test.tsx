@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 
 import { clock, setClock, useClock } from "./clock.ts";
 import { mountRoot } from "./components/mount-root.ts";
+import { ago } from "./model.ts";
 import { type FakeElement, type FakeNode, installFakeDocument } from "./test-dom-core.ts";
 import { dump } from "./testdom.ts";
 
@@ -102,4 +103,17 @@ test("a label shows the clock's value from its first render", () => {
   const view = mountRoot("span", () => <Label />);
   expect(dump(view.el as unknown as FakeElement)).toBe(`<span>${at}</span>`);
   view.dispose();
+});
+
+test("a reader that mounts after the last one left starts the clock fresh", () => {
+  const first = mountRoot("span", () => <Label />);
+  first.dispose();
+  // The page sat elsewhere for ten minutes before a list showed an age again.
+  at += 600_000;
+  const modified = new Date(at - 60_000).toISOString();
+  const again = mountRoot("span", () => <Label />);
+  expect(clock()).toBe(at);
+  expect(text(again.el as unknown as FakeNode)).toBe(String(at));
+  expect(ago(modified, clock())).toBe("1m ago");
+  again.dispose();
 });
