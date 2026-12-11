@@ -550,7 +550,11 @@ test("a panel drag on the log holds the screen, and the reader comes back to it"
  * Range does. `setLines` swaps the screen's text as a pane read would.
  */
 function logModel(p: { el: HTMLElement }, lines: string[], scrollTop = 900, clientHeight = 400) {
-  const tail = byClass(p.el, "tail") as unknown as FakeElement & { scrollTop: number; clientHeight: number };
+  const tail = byClass(p.el, "tail") as unknown as FakeElement & {
+    scrollTop: number;
+    clientHeight: number;
+    scrollHeight: number;
+  };
   const text = new FakeText(lines.join("\n"));
   tail.append(text);
   const pad = 12;
