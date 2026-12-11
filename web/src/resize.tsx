@@ -39,8 +39,9 @@ export const navEdge: Edge = {
   prop: "--nav-size",
   side: "right",
   min: 180,
-  // The sidebar's cap, not its current width: the room the panel's floor leaves.
-  max: () => room(window.innerWidth, Number.POSITIVE_INFINITY, panelWanted(), panelShown()).nav,
+  // The sidebar's cap, not its current width: the room the panel's floor
+  // leaves. The panel's width is no part of the sidebar's room, so it is 0.
+  max: () => room(window.innerWidth, Number.POSITIVE_INFINITY, 0, panelShown()).nav,
   label: "Resize the sidebar",
 };
 
@@ -50,16 +51,10 @@ const picks = new Map<Edge, number | null>([
   [navEdge, null],
 ]);
 
-/** The width the panel asks for when the user has not picked one: the stylesheet's. */
-function panelWidth(): number {
-  return document.querySelector(".panel")?.getBoundingClientRect().width ?? 0;
-}
-
 /** The widths and flags a handle's limit reads: the picks, not the pixels they were laid out at. */
 const navWanted = (): number => (navShown() ? (picks.get(navEdge) ?? navDefault) : 0);
 const navShown = (): boolean => !document.body.classList.contains("nav-collapsed");
 const panelShown = (): boolean => document.body.classList.contains("has-panel");
-const panelWanted = (): number => picks.get(panelEdge) ?? panelWidth();
 
 /**
  * A stored or asked-for width between min and the room there is; a window too
@@ -141,9 +136,10 @@ export function reapplyWidths(): void {
   const shown = document.body.classList.contains("has-panel");
   const panelPick = picks.get(panelEdge) ?? null;
   const navPick = picks.get(navEdge) ?? null;
-  const fit = fitWidths(w, collapsed ? 0 : (navPick ?? navDefault), panelPick ?? panelWidth(), shown);
   // Without a pick the panel keeps the stylesheet's default, which follows the
   // window by itself; pinning it here would freeze the default at this width.
+  // Its fitted width is then unused, so pass 0 and never read its layout.
+  const fit = fitWidths(w, collapsed ? 0 : (navPick ?? navDefault), panelPick ?? 0, shown);
   if (panelPick !== null) setWidth(panelEdge, fit.panel);
   if (!collapsed) setWidth(navEdge, fit.nav);
 }
@@ -323,6 +319,7 @@ function resizer(col: HTMLElement, e: Edge): HTMLElement {
           cancelFrame();
           moved = false;
           end();
+          // No fit is owed: resetWidths, which called this, nulls the picks next.
           // A reset still ends the drag: the hold the pointerdown took (the
           // reader's place on the Log screen) is put back, as on an up.
           dragSettled();

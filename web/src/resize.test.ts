@@ -33,6 +33,10 @@ interface ResizeDom {
   frame(): void;
   /** How many times a CSS property was written on the root. */
   writes(prop: string): number;
+  /** How many times the fake document looked the panel up. */
+  panelQueries(): number;
+  /** How many times the panel's rect was read. */
+  panelRects(): number;
 }
 // What a test here replaced, and what was there before it. Bun runs test
 // files concurrently in one process: a global another file re-installed while
@@ -69,6 +73,8 @@ function installResizeDom(width: number): ResizeDom {
   const listeners: Listener[] = [];
   let innerWidth = width;
   let panel = false;
+  let panelQueries = 0;
+  let panelRects = 0;
   const num = (v: string | undefined, fallback: number): number => Number.parseFloat(v ?? "") || fallback;
   // What the stylesheet gives each column: the picked width, else the
   // default, under the caps the layout and `.panel`'s max-width apply.
@@ -103,12 +109,18 @@ function installResizeDom(width: number): ResizeDom {
     // document makes.
     createTextNode: (data: string) => new FakeText(data),
     createDocumentFragment: () => ({ nodeType: 11 }),
-    querySelector: (sel: string) =>
-      sel === ".sidebar"
-        ? { getBoundingClientRect: () => rect(navW()) }
-        : panel
-          ? { getBoundingClientRect: () => rect(panelW()) }
-          : null,
+    querySelector: (sel: string) => {
+      if (sel === ".sidebar") return { getBoundingClientRect: () => rect(navW()) };
+      if (sel !== ".panel") return null;
+      panelQueries++;
+      if (!panel) return null;
+      return {
+        getBoundingClientRect: () => {
+          panelRects++;
+          return rect(panelW());
+        },
+      };
+    },
   };
   const win = (g["window"] ??= {}) as Record<string, unknown>;
   snaps = new Map();
@@ -173,6 +185,8 @@ function installResizeDom(width: number): ResizeDom {
       for (const fn of queued) fn();
     },
     writes: (prop: string) => writes.get(prop) ?? 0,
+    panelQueries: () => panelQueries,
+    panelRects: () => panelRects,
   };
 }
 
@@ -531,5 +545,28 @@ test("the sidebar's handle may reach the room the panel's floor leaves", () => {
   expect(px(d, "--nav-size")).toBe(300);
   // The panel gives way to its floor: 1000 - 300 - 360.
   expect(px(d, "--panel-w")).toBe(340);
+  h.up(300);
+});
+
+test("a sidebar drag with no panel pick reads no panel layout", () => {
+  const d = installResizeDom(1440);
+  d.openPanel();
+  loadWidths();
+  const h = installHandle(d, "nav");
+  h.down(248);
+  const queries = d.panelQueries();
+  const rects = d.panelRects();
+  // Five settles: each writes --nav-size and fits both columns. With no panel
+  // pick the fitted panel width is discarded, so no frame may read .panel.
+  for (let i = 0; i < 5; i++) {
+    h.move(260 + i * 10);
+    d.frame();
+  }
+  expect(d.panelQueries()).toBe(queries);
+  expect(d.panelRects()).toBe(rects);
+  // The sidebar's room never uses the panel's width either.
+  navEdge.max();
+  expect(d.panelQueries()).toBe(queries);
+  expect(d.panelRects()).toBe(rects);
   h.up(300);
 });
