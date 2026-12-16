@@ -214,35 +214,59 @@ const etags = new Map<string, string>();
 /** Bumped by forgetPane, so a read still in flight cannot bring back an ETag its panel dropped. */
 const paneGenerations = new Map<string, number>();
 
+/** How many panes carry a generation, for the stale-cache test. */
+export function paneGenerationsSize(): number {
+  return paneGenerations.size;
+}
+
+/** Reads out per pane; a pane's generation is pruned once the last of them is back. */
+const paneReads = new Map<string, number>();
+
+/** A pane read's cache key: the window size and source make a different answer. */
+const paneKey = (pane: string, visible: boolean, lines: number): string => `${pane}\0${visible}\0${lines}`;
+
 /**
  * The last lines of a pane with its color codes, or with visible the screen
  * as herdr shows it at its scroll position; null while unchanged since the
  * last read of the same kind.
  */
 export async function readPane(pane: string, visible = false, lines = 400): Promise<PaneRead | null> {
-  const extra: Record<string, string> = {};
-  const key = `${pane} ${visible}`;
+  const key = paneKey(pane, visible, lines);
   const generation = paneGenerations.get(pane) ?? 0;
   const tag = etags.get(key);
-  if (tag) extra["If-None-Match"] = tag;
-  const source = visible ? "&source=visible" : "";
-  const res = await call(`/api/pane/${encodeURIComponent(pane)}?lines=${lines}&format=ansi${source}`, {
-    headers: headers(extra),
-  });
-  if (res.status === 304) return null;
-  if (res.status === 401) throw new AuthError("Session expired.");
-  const body = (await res.json()) as PaneRead & { error?: string };
-  if (!res.ok) throw new Error(body.error ?? `pane read failed (${res.status})`);
-  const et = res.headers.get("ETag");
-  if (et && (paneGenerations.get(pane) ?? 0) === generation) etags.set(key, et);
-  return body;
+  const extra: Record<string, string> = tag ? { "If-None-Match": tag } : {};
+  paneReads.set(pane, (paneReads.get(pane) ?? 0) + 1);
+  try {
+    const source = visible ? "&source=visible" : "";
+    const res = await call(`/api/pane/${encodeURIComponent(pane)}?lines=${lines}&format=ansi${source}`, {
+      headers: headers(extra),
+    });
+    if (res.status === 304) return null;
+    if (res.status === 401) throw new AuthError("Session expired.");
+    const body = (await res.json()) as PaneRead & { error?: string };
+    if (!res.ok) throw new Error(body.error ?? `pane read failed (${res.status})`);
+    const et = res.headers.get("ETag");
+    if (et && (paneGenerations.get(pane) ?? 0) === generation) etags.set(key, et);
+    return body;
+  } finally {
+    const left = (paneReads.get(pane) ?? 1) - 1;
+    if (left > 0) paneReads.set(pane, left);
+    else {
+      // No read is out: a later forgetPane's bump protects nothing, so the entry goes.
+      paneReads.delete(pane);
+      paneGenerations.delete(pane);
+    }
+  }
 }
 
 /** Drops a pane's cached ETags, so the next read gets the text again. */
 export function forgetPane(pane: string): void {
-  etags.delete(`${pane} false`);
-  etags.delete(`${pane} true`);
-  paneGenerations.set(pane, (paneGenerations.get(pane) ?? 0) + 1);
+  const prefix = `${pane}\0`;
+  for (const key of etags.keys()) if (key.startsWith(prefix)) etags.delete(key);
+  // Only a read still out could bring a dropped ETag back; with none out the
+  // next read spends a fresh one, so no generation is kept to prune later.
+  if ((paneReads.get(pane) ?? 0) > 0) paneGenerations.set(pane, (paneGenerations.get(pane) ?? 0) + 1);
+  else paneGenerations.delete(pane);
 }
 
 export async function routeFile(route: string, path: string): Promise<string> {
@@ -266,11 +290,18 @@ export async function routeRunState(
   return { lines: body.lines, older: body.older ?? 0, history: body.history };
 }
 
+/** How many routes' diff payloads stay cached; a long session keeps its newest. */
+const diffCacheSize = 8;
 const diffs = new Map<string, { etag: string; sources: DiffSource[] }>();
 
 /** The code diffs of a route; a repeat request costs a bodyless 304 while nothing changed. */
 export async function routeDiff(route: string): Promise<DiffSource[]> {
   const cached = diffs.get(route);
+  // Reading a route makes it the newest, so it is the last one an eviction takes.
+  if (cached) {
+    diffs.delete(route);
+    diffs.set(route, cached);
+  }
   const extra: Record<string, string> = cached ? { "If-None-Match": cached.etag } : {};
   const res = await call(`/api/route/diff?${new URLSearchParams({ route })}`, { headers: headers(extra) });
   if (res.status === 304 && cached) return cached.sources;
@@ -278,7 +309,11 @@ export async function routeDiff(route: string): Promise<DiffSource[]> {
   const body = (await res.json()) as { sources?: DiffSource[]; error?: string };
   if (!res.ok || !body.sources) throw new Error(body.error ?? `diff failed (${res.status})`);
   const etag = res.headers.get("ETag");
-  if (etag) diffs.set(route, { etag, sources: body.sources });
+  if (etag) {
+    diffs.delete(route);
+    diffs.set(route, { etag, sources: body.sources });
+    while (diffs.size > diffCacheSize) diffs.delete(diffs.keys().next().value!);
+  }
   return body.sources;
 }
 

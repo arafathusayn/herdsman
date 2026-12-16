@@ -92,6 +92,17 @@ const route = (id: string, live: boolean, extra: Record<string, unknown> = {}) =
   live,
   ...extra,
 });
+const bulkFiles = Array.from({ length: 600 }, (_, i) => ({
+  path: `reports/f${String(i).padStart(3, "0")}-report.md`,
+  size: 1000 + i,
+  modified: "2026-10-27T00:00:00Z",
+}));
+const bulkArtifacts = Array.from({ length: 600 }, (_, i) => ({
+  root: "/work/reports",
+  path: `r${String(i).padStart(3, "0")}-report.html`,
+  size: 1000 + i,
+  modified: "2026-10-27T00:00:00Z",
+}));
 
 /** One activity event, `n` minutes after 09:00 on 2026-10-27. */
 export function entry(n: number, text = `note ${n}`) {
@@ -131,6 +142,12 @@ export interface Mock {
   picks: { role: string; runner: string; harness: string; model: string; effort: string; route: string; at: string }[];
   /** How many times the app said the user is here (POST /api/activity, A33). */
   activity: number;
+  /** Changes the old route's bulk list and pushes the new state. */
+  bulk(count: number): void;
+  /** Holds artifacts list replies until released. */
+  holdArtifacts(hold: boolean): void;
+  /** Releases held artifacts list replies. */
+  releaseArtifacts(): void;
   /** The text GET /api/pane/<id> answers, when set: a long Log screen to scroll. */
   paneText: string | null;
   /** Changes an agent's status and pushes the new state to every open stream. */
@@ -142,6 +159,9 @@ export interface Mock {
 
 export function startMock(dist: string): Mock {
   const statuses: Record<string, Status> = { p1: "working", p2: "working" };
+  let bulkCount = 600;
+  let holdArtifactList = false;
+  const artifactWaiters: (() => void)[] = [];
   const state = () => ({
     herdr: { version: "0.9", protocol: 1 },
     snapshot: {
@@ -188,7 +208,7 @@ export function startMock(dist: string): Mock {
         // The route view holds the newest line; three older ones are paged (A24).
         older_run_state: 3,
       }),
-      route("old", false),
+      route("old", false, { files: bulkFiles.slice(0, bulkCount) }),
     ],
   });
   // Enough activity to scroll the Activity tab.
@@ -213,6 +233,19 @@ export function startMock(dist: string): Mock {
     catalog: false,
     picks: [],
     activity: 0,
+    bulk(count) {
+      bulkCount = count;
+      send("state", state());
+    },
+    holdArtifacts(hold) {
+      holdArtifactList = hold;
+      if (!hold) {
+        for (const resolve of artifactWaiters.splice(0)) resolve();
+      }
+    },
+    releaseArtifacts() {
+      for (const resolve of artifactWaiters.splice(0)) resolve();
+    },
     paneText: null,
     setStatus(p, status) {
       statuses[p] = status;
@@ -266,6 +299,26 @@ export function startMock(dist: string): Mock {
       return Response.json({ ...catalog, previous: mock.picks });
     }
     if (p === "/api/choices") return Response.json({ picks: mock.picks });
+    if (p === "/api/artifacts/open" && req.method === "POST")
+      return Response.json({ url: "data:text/html,%3Cp%3Ex%3C/p%3E" });
+    if (p === "/api/artifacts") {
+      if (holdArtifactList) {
+        await new Promise<void>((resolve) => artifactWaiters.push(resolve));
+      }
+      const artifacts =
+        url.searchParams.get("route") === "old"
+          ? bulkArtifacts.slice(0, bulkCount)
+          : [
+              { root: "/code/proj/.herdsman/auth", path: "plan.html", size: 200, modified: "2026-10-27T00:00:00Z" },
+              {
+                root: "/code/proj/.herdsman/auth",
+                path: "deep/review.html",
+                size: 300,
+                modified: "2026-10-27T00:00:00Z",
+              },
+            ];
+      return Response.json({ roots: [], artifacts });
+    }
     if (p === "/api/routes/github")
       return Response.json({
         repo: "o/r",

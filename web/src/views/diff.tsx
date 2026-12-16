@@ -90,7 +90,9 @@ export function createDiffState(routeId: string): DiffState {
     loading = true;
     try {
       const sources = await routeDiff(routeId);
-      if (state().error || JSON.stringify(sources) !== JSON.stringify(state().sources)) set({ sources, error: "" });
+      // A 304 hands back the array the view holds; only a new one is compared by value.
+      if (state().error || (sources !== state().sources && JSON.stringify(sources) !== JSON.stringify(state().sources)))
+        set({ sources, error: "" });
     } catch (error) {
       if (error instanceof AuthError) location.reload();
       set({ error: error instanceof Error ? error.message : String(error) });

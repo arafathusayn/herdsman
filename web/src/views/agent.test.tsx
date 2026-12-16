@@ -10,8 +10,10 @@ import { icons } from "../icons.ts";
 import { type Member, roleName } from "../model.ts";
 import { navResizer, resetWidths } from "../resize.tsx";
 import { FakeElement as BaseElement, type FakeNode, FakeText } from "../test-dom-core.ts";
-import { mount } from "../test-mount.ts";
+import { disposeMounted, mount } from "../test-mount.ts";
 import { dispatch, FakeElement, FakeEvent, installDom } from "../testdom.ts";
+
+afterEach(disposeMounted);
 
 // What the panel needs beyond the test DOM: the store's URL and frames, the
 // window's timers and selection, a resize observer, and fetch (pane reads
@@ -49,6 +51,7 @@ const proto = BaseElement.prototype as unknown as Record<string, unknown>;
 const realFetch = globalThis.fetch;
 let actions: unknown[] = [];
 let panels: { destroy(): void }[] = [];
+let pendingPanes: (() => void)[] = [];
 let focused: FakeElement | null = null;
 let captured: FakeElement | null = null;
 let previousStorage: unknown;
@@ -71,6 +74,7 @@ beforeEach(() => {
     removeItem: (key: string) => void storage.delete(key),
   };
   actions = [];
+  pendingPanes = [];
   focused = null;
   captured = null;
   vars = new Map();
@@ -131,7 +135,7 @@ beforeEach(() => {
     return out;
   };
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
-    if (!String(url).includes("/api/actions")) return new Promise(() => {});
+    if (!String(url).includes("/api/actions")) return pendingPane();
     actions.push(JSON.parse(String(init?.body)));
     return new Response(JSON.stringify({ ok: true }));
   }) as unknown as typeof fetch;
@@ -140,6 +144,8 @@ afterEach(() => {
   resetWidths();
   for (const p of panels) p.destroy();
   panels = [];
+  for (const settle of pendingPanes) settle();
+  pendingPanes = [];
   globalThis.fetch = realFetch;
   g["localStorage"] = previousStorage;
   delete proto["focus"];
@@ -201,6 +207,10 @@ const key = (target: BaseElement, k: { key: string; code: string; ctrlKey?: bool
   return e;
 };
 const flush = () => new Promise((r) => setTimeout(r, 0));
+const pendingPane = (): Promise<Response> =>
+  new Promise<Response>((resolve) => {
+    pendingPanes.push(() => resolve(new Response(null, { status: 304 })));
+  });
 
 // The attributes a browser reflects from the properties the panel assigns,
 // which the test DOMs' elements keep as plain fields.
@@ -964,7 +974,7 @@ test("disposing a panel drops terminal input queued behind an in-flight send", a
   let finish!: (response: Response) => void;
   const sent: unknown[] = [];
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
-    if (!url.includes("/api/actions")) return new Promise<Response>(() => {});
+    if (!url.includes("/api/actions")) return pendingPane();
     sent.push(JSON.parse(String(init?.body)));
     return new Promise<Response>((resolve) => {
       finish = resolve;
@@ -987,7 +997,7 @@ test("disposing a panel drops terminal input queued behind an in-flight send", a
 test("the composer retains edits made while its previous message is sending", async () => {
   let finish!: (response: Response) => void;
   globalThis.fetch = (async (url: string) => {
-    if (!url.includes("/api/actions")) return new Promise<Response>(() => {});
+    if (!url.includes("/api/actions")) return pendingPane();
     return new Promise<Response>((resolve) => {
       finish = resolve;
     });

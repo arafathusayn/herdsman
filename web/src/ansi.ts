@@ -193,13 +193,43 @@ export function contrast(a: string, b: string): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
+/** How many (fg, bg, min) answers the memo holds; 24-bit truecolor can name millions. */
+const readableCap = 256;
+const readableMemo = new Map<string, string>();
+
+/** The memo's size, for the bounded-cache test. */
+export function readableSize(): number {
+  return readableMemo.size;
+}
+
+/** Drops the memo: a new palette or theme makes every answer new. */
+export function clearReadable(): void {
+  readableMemo.clear();
+}
+
 /**
  * A text color that reads on bg: fg itself when it has at least min
  * contrast, else fg moved toward black (on a light background) or white (on
  * a dark one) just far enough. Output colored for a dark terminal stays
- * legible on a light one, and the other way round.
+ * legible on a light one, and the other way round. Answers are memoized,
+ * bounded and oldest first out; clearReadable() empties the memo.
  */
 export function readable(fg: string, bg: string, min: number): string {
+  const key = `${fg}\0${bg}\0${min}`;
+  const hit = readableMemo.get(key);
+  if (hit !== undefined) {
+    // Newest use moves to the end, so the oldest answer leaves first.
+    readableMemo.delete(key);
+    readableMemo.set(key, hit);
+    return hit;
+  }
+  const answer = readableCompute(fg, bg, min);
+  readableMemo.set(key, answer);
+  if (readableMemo.size > readableCap) readableMemo.delete(readableMemo.keys().next().value!);
+  return answer;
+}
+
+function readableCompute(fg: string, bg: string, min: number): string {
   const f = rgbOf(fg);
   const b = rgbOf(bg);
   if (!f || !b || contrast(fg, bg) >= min) return fg;

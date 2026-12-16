@@ -1,4 +1,5 @@
 // Shared bits: status pills, toasts, the confirm and form dialogs and the theme.
+import { clearReadable } from "./ansi.ts";
 import { appThemes, installAppTheme } from "./appearance.ts";
 
 export { confirmDialog, formDialog, type Field } from "./components/dialogs.tsx";
@@ -21,6 +22,8 @@ export function loadTheme(): Theme {
 }
 
 export function applyTheme(t: Theme): void {
+  // A new theme makes every terminal color's readable fix new.
+  clearReadable();
   const named = t !== "system" && t !== "light" && t !== "dark";
   if (!installAppTheme(named ? t : "") && named) t = "system";
   if (t === "system") delete document.documentElement.dataset["theme"];

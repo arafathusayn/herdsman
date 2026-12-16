@@ -24,6 +24,10 @@ export async function appChecks(browser: Browser, mock: Mock, check: Check): Pro
     await sdkPages(browser, mock, check, errors);
     await frameAndNavigation(browser, mock, check, errors);
     await keptAcrossRenders(browser, mock, check, errors);
+    await artifactsReturn(browser, mock, check, errors);
+    await matchWindowKeyboard(browser, mock, check, errors);
+    await matchWindowRounds(browser, mock, check, errors);
+    await matchWindowAsync(browser, mock, check, errors);
     await panelLayout(browser, mock, check, errors);
     await logPlaceAcrossRewrap(browser, mock, check, errors);
     await dialogs(browser, mock, check, errors);
@@ -317,6 +321,583 @@ async function keptAcrossRenders(browser: Browser, mock: Mock, check: Check, err
     check("activity: a new event keeps the scroll position", Math.abs(now.y - before.y) < 1, `${before.y} -> ${now.y}`);
   }
   await page.close();
+}
+
+async function artifactsReturn(browser: Browser, mock: Mock, check: Check, errors: string[]): Promise<void> {
+  const page = await open(browser, mock, errors, "/?r=auth");
+  const clickTab = async (label: string): Promise<boolean> =>
+    page.evaluate((text) => {
+      const tab = [...document.querySelectorAll<HTMLElement>(".tabs .tab")].find(
+        (element) => element.textContent?.trim() === text,
+      );
+      tab?.click();
+      return !!tab;
+    }, label);
+  await page.waitForSelector(".tabs .tab", { timeout: 5000 });
+  check("artifacts: the Artifacts tab opens", await clickTab("Artifacts"));
+  await page.waitForSelector(".files.artifacts .file-row", { timeout: 5000 });
+  await page.$eval(".files.artifacts input[type=search]", (input) => {
+    (input as HTMLInputElement).value = "review";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await page.waitForFunction(() => document.querySelector(".files.artifacts .files-count")?.textContent === "1/2", {
+    timeout: 2000,
+  });
+  check(
+    "artifacts: search narrows the loaded list",
+    (await page.$$eval(".files.artifacts .file-row", (rows) => rows.length)) === 1,
+  );
+  check("artifacts: the Team tab opens", await clickTab("Team"));
+  await page.waitForSelector(".kanban", { timeout: 2000 });
+  check("artifacts: the Artifacts tab reopens", await clickTab("Artifacts"));
+  await page.waitForSelector(".files.artifacts .file-row", { timeout: 5000 });
+  check(
+    "artifacts: returning to the tab keeps the active search count",
+    (await page.$eval(".files.artifacts .files-count", (e) => e.textContent)) === "1/2",
+  );
+  check(
+    "artifacts: returning to the tab keeps the filtered list",
+    (await page.$$eval(".files.artifacts .file-row", (rows) => rows.map((row) => row.getAttribute("title")))).join() ===
+      "/code/proj/.herdsman/auth/deep/review.html",
+  );
+  await page.close();
+}
+
+async function matchWindowKeyboard(browser: Browser, mock: Mock, check: Check, errors: string[]): Promise<void> {
+  const page = await open(browser, mock, errors, "/?r=old");
+  const clickTab = async (label: string): Promise<boolean> =>
+    page.evaluate((text) => {
+      const tab = [...document.querySelectorAll<HTMLElement>(".tabs .tab")].find(
+        (element) => element.textContent?.trim() === text,
+      );
+      tab?.click();
+      return !!tab;
+    }, label);
+  const settle = async (): Promise<void> => {
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        }),
+    );
+  };
+  const listState = (selector: string) =>
+    page.evaluate((rootSelector) => {
+      const root = document.querySelector(rootSelector);
+      const list = root?.querySelector<HTMLElement>(".file-groups");
+      const cursor = list?.querySelector<HTMLElement>(".file-row.cursor");
+      if (!list || !cursor) {
+        return {
+          cursor: cursor?.getAttribute("title") ?? "",
+          visible: false,
+          inView: 0,
+          scrollTop: list?.scrollTop ?? 0,
+        };
+      }
+      const box = list.getBoundingClientRect();
+      const row = cursor.getBoundingClientRect();
+      const visible = row.top >= box.top - 1 && row.bottom <= box.bottom + 1;
+      const rows = [...list.querySelectorAll<HTMLElement>(".file-row")];
+      const inView = rows.filter((entry) => {
+        const rect = entry.getBoundingClientRect();
+        return rect.bottom > box.top + 1 && rect.top < box.bottom - 1;
+      }).length;
+      return { cursor: cursor.getAttribute("title") ?? "", visible, inView, scrollTop: list.scrollTop };
+    }, selector);
+  const search = async (selector: string, value: string): Promise<void> => {
+    await page.$eval(
+      selector,
+      (input, text) => {
+        const field = input as HTMLInputElement;
+        field.value = text;
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      },
+      value,
+    );
+    await settle();
+  };
+  const press = async (count: number): Promise<void> => {
+    for (let i = 0; i < count; i++) await page.keyboard.press("ArrowDown");
+    await settle();
+  };
+  await page.waitForSelector(".tabs .tab", { timeout: 5000 });
+  check("match window: the Docs tab opens", await clickTab("Docs"));
+  await page.waitForSelector(".files:not(.artifacts) .file-groups", { timeout: 5000 });
+  await search(".files:not(.artifacts) input[type=search]", "report");
+  await page.waitForFunction(
+    () =>
+      document.querySelectorAll(".files:not(.artifacts) .file-row").length === 200 &&
+      document.querySelector(".files:not(.artifacts) .files-count")?.textContent === "600/600",
+    { timeout: 3000 },
+  );
+  await page.focus(".files:not(.artifacts) input[type=search]");
+  const filesRoot = ".files:not(.artifacts)";
+  await press(199);
+  let state = await listState(filesRoot);
+  check(
+    "files window: cursor 199 is visible",
+    state.cursor === "reports/f199-report.md" && state.visible,
+    JSON.stringify(state),
+  );
+  await press(1);
+  state = await listState(filesRoot);
+  check(
+    "files window: ArrowDown across 200 keeps the cursor rendered and visible",
+    state.cursor === "reports/f200-report.md" && state.visible,
+    JSON.stringify(state),
+  );
+  await press(1);
+  state = await listState(filesRoot);
+  check(
+    "files window: ArrowDown 201 keeps the cursor rendered and visible",
+    state.cursor === "reports/f201-report.md" && state.visible,
+    JSON.stringify(state),
+  );
+  await press(49);
+  state = await listState(filesRoot);
+  check(
+    "files window: cursor 250 is visible before remount",
+    state.cursor === "reports/f250-report.md" && state.visible,
+    JSON.stringify(state),
+  );
+  check("match window: the Team tab opens", await clickTab("Team"));
+  await page.waitForSelector(".team", { timeout: 2000 });
+  check("match window: the Docs tab reopens", await clickTab("Docs"));
+  await page.waitForSelector(`${filesRoot} .file-row`, { timeout: 5000 });
+  await settle();
+  state = await listState(filesRoot);
+  check(
+    "files remount: scroll aligns with the revealed cursor",
+    state.scrollTop > 0 && state.cursor === "reports/f250-report.md",
+    JSON.stringify(state),
+  );
+  check("files remount: cursor is visible and rows paint", state.visible && state.inView > 0, JSON.stringify(state));
+  await page.focus(`${filesRoot} input[type=search]`);
+  await press(1);
+  state = await listState(filesRoot);
+  check(
+    "files remount: ArrowDown past 250 works",
+    state.cursor === "reports/f251-report.md" && state.visible,
+    JSON.stringify(state),
+  );
+
+  check("match window: the Artifacts tab opens", await clickTab("Artifacts"));
+  await page.waitForSelector(".files.artifacts .file-groups", { timeout: 5000 });
+  await page.waitForFunction(() => document.querySelector(".files.artifacts .files-count")?.textContent === "600", {
+    timeout: 5000,
+  });
+  await search(".files.artifacts input[type=search]", "report");
+  await page.waitForFunction(
+    () =>
+      document.querySelectorAll(".files.artifacts .file-row").length === 200 &&
+      document.querySelector(".files.artifacts .files-count")?.textContent === "600/600",
+    { timeout: 3000 },
+  );
+  await page.focus(".files.artifacts input[type=search]");
+  const artifactsRoot = ".files.artifacts";
+  await press(199);
+  state = await listState(artifactsRoot);
+  check(
+    "artifacts window: cursor 199 is visible",
+    state.cursor === "/work/reports/r199-report.html" && state.visible,
+    JSON.stringify(state),
+  );
+  await press(1);
+  state = await listState(artifactsRoot);
+  check(
+    "artifacts window: ArrowDown across 200 keeps the cursor rendered and visible",
+    state.cursor === "/work/reports/r200-report.html" && state.visible,
+    JSON.stringify(state),
+  );
+  await press(1);
+  state = await listState(artifactsRoot);
+  check(
+    "artifacts window: ArrowDown 201 keeps the cursor rendered and visible",
+    state.cursor === "/work/reports/r201-report.html" && state.visible,
+    JSON.stringify(state),
+  );
+  await press(49);
+  state = await listState(artifactsRoot);
+  check(
+    "artifacts window: cursor 250 is visible before remount",
+    state.cursor === "/work/reports/r250-report.html" && state.visible,
+    JSON.stringify(state),
+  );
+  check("match window: the Team tab opens again", await clickTab("Team"));
+  await page.waitForSelector(".team", { timeout: 2000 });
+  check("match window: the Artifacts tab reopens", await clickTab("Artifacts"));
+  await page.waitForSelector(`${artifactsRoot} .file-row`, { timeout: 5000 });
+  await settle();
+  state = await listState(artifactsRoot);
+  check(
+    "artifacts remount: scroll aligns with the revealed cursor",
+    state.scrollTop > 0 && state.cursor === "/work/reports/r250-report.html",
+    JSON.stringify(state),
+  );
+  check(
+    "artifacts remount: cursor is visible and rows paint",
+    state.visible && state.inView > 0,
+    JSON.stringify(state),
+  );
+  await page.focus(`${artifactsRoot} input[type=search]`);
+  await press(1);
+  state = await listState(artifactsRoot);
+  check(
+    "artifacts remount: ArrowDown past 250 works",
+    state.cursor === "/work/reports/r251-report.html" && state.visible,
+    JSON.stringify(state),
+  );
+  await page.close();
+}
+
+async function matchWindowRounds(browser: Browser, mock: Mock, check: Check, errors: string[]): Promise<void> {
+  const page = await open(browser, mock, errors, "/?r=old");
+  mock.bulk(600);
+  const clickTab = async (label: string): Promise<boolean> =>
+    page.evaluate((textLabel) => {
+      const tab = [...document.querySelectorAll<HTMLElement>(".tabs .tab")].find(
+        (element) => element.textContent?.trim() === textLabel,
+      );
+      tab?.click();
+      return !!tab;
+    }, label);
+  const settle = async (): Promise<void> => {
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        }),
+    );
+  };
+  const info = (selector: string) =>
+    page.evaluate((rootSelector) => {
+      const root = document.querySelector(rootSelector);
+      const list = root?.querySelector<HTMLElement>(".file-groups");
+      const rows = list ? [...list.querySelectorAll<HTMLElement>(".file-row")] : [];
+      const spacers = list
+        ? ([...list.children].filter((element) => element.getAttribute("aria-hidden") === "true") as HTMLElement[])
+        : [];
+      const cursor = list?.querySelector<HTMLElement>(".file-row.cursor") ?? null;
+      const box = list?.getBoundingClientRect();
+      const visible = (row: HTMLElement | null): boolean => {
+        if (!row || !box) return false;
+        const rect = row.getBoundingClientRect();
+        return rect.top >= box.top - 1 && rect.bottom <= box.bottom + 1;
+      };
+      return {
+        rows: rows.length,
+        first: rows[0]?.getAttribute("title") ?? "",
+        last: rows.at(-1)?.getAttribute("title") ?? "",
+        cursor: cursor?.getAttribute("title") ?? "",
+        cursorVisible: visible(cursor),
+        lastVisible: visible(rows.at(-1) ?? null),
+        rowHeight: rows[0]?.getBoundingClientRect().height ?? 0,
+        topSpacer: spacers.length ? parseFloat(spacers[0]!.style.height || "0") : 0,
+        bottomSpacer: spacers.length > 1 ? parseFloat(spacers.at(-1)!.style.height || "0") : 0,
+        scrollTop: list?.scrollTop ?? 0,
+        maxScroll: list ? list.scrollHeight - list.clientHeight : 0,
+        count: root?.querySelector(".files-count")?.textContent ?? "",
+      };
+    }, selector);
+  const search = async (selector: string, value: string): Promise<void> => {
+    await page.$eval(
+      selector,
+      (input, textValue) => {
+        const field = input as HTMLInputElement;
+        field.value = textValue;
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      },
+      value,
+    );
+    await settle();
+  };
+  const press = async (count: number): Promise<void> => {
+    for (let i = 0; i < count; i++) await page.keyboard.press("ArrowDown");
+    await settle();
+  };
+  const dragBottom = async (selector: string): Promise<void> => {
+    await page.evaluate((rootSelector) => {
+      const list = document.querySelector(rootSelector)?.querySelector<HTMLElement>(".file-groups");
+      if (!list) return;
+      list.scrollTop = list.scrollHeight - list.clientHeight;
+      list.dispatchEvent(new Event("scroll", { bubbles: true }));
+    }, selector);
+    await settle();
+  };
+  const waitCount = async (selector: string, count: number): Promise<void> => {
+    await page.waitForFunction(
+      (rootSelector, wanted) => {
+        const root = document.querySelector(rootSelector);
+        const rows = root?.querySelectorAll(".file-row").length ?? 0;
+        const label = root?.querySelector(".files-count")?.textContent ?? "";
+        return label === `${wanted}/${wanted}` || label === String(wanted) || rows === wanted;
+      },
+      { timeout: 8000 },
+      selector,
+      count,
+    );
+    await settle();
+  };
+
+  await page.waitForSelector(".tabs .tab", { timeout: 5000 });
+  check("match window R2: Docs tab opens", await clickTab("Docs"));
+  const filesRoot = ".files:not(.artifacts)";
+  await page.waitForSelector(`${filesRoot} .file-row`, { timeout: 5000 });
+  await waitCount(filesRoot, 600);
+  await search(`${filesRoot} input[type=search]`, "report");
+  await page.waitForFunction(
+    () =>
+      document.querySelectorAll(".files:not(.artifacts) .file-row").length === 200 &&
+      document.querySelector(".files:not(.artifacts) .files-count")?.textContent === "600/600",
+    { timeout: 3000 },
+  );
+  await settle();
+  let state = await info(filesRoot);
+  check(
+    "files R2: first search spacers use the real search row height",
+    state.rowHeight > 40 && Math.abs(state.bottomSpacer - 400 * state.rowHeight) < 1,
+    JSON.stringify(state),
+  );
+  await dragBottom(filesRoot);
+  state = await info(filesRoot);
+  check(
+    "files R2: scrollbar drag reaches the last match",
+    Math.abs(state.scrollTop - state.maxScroll) < 1 && state.last === "reports/f599-report.md" && state.lastVisible,
+    JSON.stringify(state),
+  );
+  await search(`${filesRoot} input[type=search]`, "report");
+  await page.focus(`${filesRoot} input[type=search]`);
+  await press(250);
+  state = await info(filesRoot);
+  check(
+    "files R2: cursor 250 before shrink",
+    state.cursor === "reports/f250-report.md" && state.cursorVisible,
+    JSON.stringify(state),
+  );
+  mock.bulk(150);
+  await waitCount(filesRoot, 150);
+  state = await info(filesRoot);
+  check(
+    "files R2: shrink to 150 keeps active row rendered",
+    state.rows === 150 && state.cursor === "reports/f149-report.md",
+    JSON.stringify(state),
+  );
+  mock.bulk(600);
+  await waitCount(filesRoot, 600);
+  await page.waitForFunction(() => document.querySelectorAll(".files:not(.artifacts) .file-row").length === 200, {
+    timeout: 3000,
+  });
+  await settle();
+  state = await info(filesRoot);
+  check(
+    "files R2: regrow to 600 keeps cursor 250 rendered and visible",
+    state.rows === 200 && state.cursor === "reports/f250-report.md" && state.cursorVisible,
+    JSON.stringify(state),
+  );
+  await page.focus(`${filesRoot} input[type=search]`);
+  await press(1);
+  state = await info(filesRoot);
+  check(
+    "files R2: ArrowDown after regrow keeps cursor 251 visible",
+    state.cursor === "reports/f251-report.md" && state.cursorVisible,
+    JSON.stringify(state),
+  );
+
+  check("match window R2: Artifacts tab opens", await clickTab("Artifacts"));
+  const artifactsRoot = ".files.artifacts";
+  await page.waitForSelector(`${artifactsRoot} .file-groups`, { timeout: 5000 });
+  await waitCount(artifactsRoot, 600);
+  await search(`${artifactsRoot} input[type=search]`, "report");
+  await page.waitForFunction(
+    () =>
+      document.querySelectorAll(".files.artifacts .file-row").length === 200 &&
+      document.querySelector(".files.artifacts .files-count")?.textContent === "600/600",
+    { timeout: 3000 },
+  );
+  await settle();
+  state = await info(artifactsRoot);
+  check(
+    "artifacts R2: first search spacers use the real search row height",
+    state.rowHeight > 40 && Math.abs(state.bottomSpacer - 400 * state.rowHeight) < 1,
+    JSON.stringify(state),
+  );
+  await dragBottom(artifactsRoot);
+  state = await info(artifactsRoot);
+  check(
+    "artifacts R2: scrollbar drag reaches the last match",
+    Math.abs(state.scrollTop - state.maxScroll) < 1 &&
+      state.last === "/work/reports/r599-report.html" &&
+      state.lastVisible,
+    JSON.stringify(state),
+  );
+  await search(`${artifactsRoot} input[type=search]`, "report");
+  await page.focus(`${artifactsRoot} input[type=search]`);
+  await press(250);
+  state = await info(artifactsRoot);
+  check(
+    "artifacts R2: cursor 250 before shrink",
+    state.cursor === "/work/reports/r250-report.html" && state.cursorVisible,
+    JSON.stringify(state),
+  );
+  mock.bulk(150);
+  await waitCount(artifactsRoot, 150);
+  state = await info(artifactsRoot);
+  check(
+    "artifacts R2: shrink to 150 keeps active row rendered",
+    state.rows === 150 && state.cursor === "/work/reports/r149-report.html",
+    JSON.stringify(state),
+  );
+  mock.bulk(600);
+  await waitCount(artifactsRoot, 600);
+  await page.waitForFunction(() => document.querySelectorAll(".files.artifacts .file-row").length === 200, {
+    timeout: 3000,
+  });
+  await settle();
+  state = await info(artifactsRoot);
+  check(
+    "artifacts R2: regrow to 600 keeps cursor 250 rendered and visible",
+    state.rows === 200 && state.cursor === "/work/reports/r250-report.html" && state.cursorVisible,
+    JSON.stringify(state),
+  );
+  await page.focus(`${artifactsRoot} input[type=search]`);
+  await press(1);
+  state = await info(artifactsRoot);
+  check(
+    "artifacts R2: ArrowDown after regrow keeps cursor 251 visible",
+    state.cursor === "/work/reports/r251-report.html" && state.cursorVisible,
+    JSON.stringify(state),
+  );
+  mock.bulk(600);
+  await page.close();
+}
+
+async function matchWindowAsync(browser: Browser, mock: Mock, check: Check, errors: string[]): Promise<void> {
+  const settle = async (page: Page): Promise<void> => {
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        }),
+    );
+  };
+  const clickTab = async (page: Page, label: string): Promise<void> => {
+    await page.waitForSelector(".tabs .tab", { timeout: 5000 });
+    await page.evaluate((textLabel) => {
+      const tab = [...document.querySelectorAll<HTMLElement>(".tabs .tab")].find(
+        (element) => element.textContent?.trim() === textLabel,
+      );
+      tab?.click();
+    }, label);
+  };
+  const info = (page: Page, selector: string) =>
+    page.evaluate((rootSelector) => {
+      const root = document.querySelector(rootSelector);
+      const list = root?.querySelector<HTMLElement>(".file-groups");
+      const rows = list ? [...list.querySelectorAll<HTMLElement>(".file-row")] : [];
+      const spacers = list
+        ? ([...list.children].filter((element) => element.getAttribute("aria-hidden") === "true") as HTMLElement[])
+        : [];
+      const box = list?.getBoundingClientRect();
+      const last = rows.at(-1) ?? null;
+      let lastVisible = false;
+      if (box && last) {
+        const rect = last.getBoundingClientRect();
+        lastVisible = rect.top >= box.top - 1 && rect.bottom <= box.bottom + 1;
+      }
+      return {
+        rows: rows.length,
+        rowHeight: rows[0]?.getBoundingClientRect().height ?? 0,
+        bottomSpacer: spacers.length > 1 ? parseFloat(spacers.at(-1)!.style.height || "0") : 0,
+        last: last?.getAttribute("title") ?? "",
+        lastVisible,
+        scrollTop: list?.scrollTop ?? 0,
+        maxScroll: list ? list.scrollHeight - list.clientHeight : 0,
+        count: root?.querySelector(".files-count")?.textContent ?? "",
+      };
+    }, selector);
+  const typeQuery = async (page: Page, selector: string): Promise<void> => {
+    await page.$eval(selector, (input) => {
+      const field = input as HTMLInputElement;
+      field.value = "report";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  const dragBottom = async (page: Page, selector: string): Promise<void> => {
+    await page.evaluate((rootSelector) => {
+      const list = document.querySelector(rootSelector)?.querySelector<HTMLElement>(".file-groups");
+      if (!list) return;
+      list.scrollTop = list.scrollHeight - list.clientHeight;
+      list.dispatchEvent(new Event("scroll", { bubbles: true }));
+    }, selector);
+    await settle(page);
+  };
+
+  mock.bulk(0);
+  const filesPage = await open(browser, mock, errors, "/?r=old");
+  await clickTab(filesPage, "Docs");
+  const filesRoot = ".files:not(.artifacts)";
+  await filesPage.waitForSelector(`${filesRoot} input[type=search]`, { timeout: 5000 });
+  await typeQuery(filesPage, `${filesRoot} input[type=search]`);
+  await settle(filesPage);
+  mock.bulk(600);
+  await filesPage.waitForFunction(
+    () =>
+      document.querySelectorAll(".files:not(.artifacts) .file-row").length === 200 &&
+      document.querySelector(".files:not(.artifacts) .files-count")?.textContent === "600/600",
+    { timeout: 3000 },
+  );
+  await settle(filesPage);
+  let state = await info(filesPage, filesRoot);
+  check(
+    "files async R3: first search spacers match real row height",
+    state.rowHeight > 40 && state.rows === 200 && Math.abs(state.bottomSpacer - 400 * state.rowHeight) < 1,
+    JSON.stringify(state),
+  );
+  await dragBottom(filesPage, filesRoot);
+  state = await info(filesPage, filesRoot);
+  check(
+    "files async R3: scrollbar drag reaches the last match",
+    Math.abs(state.scrollTop - state.maxScroll) < 1 && state.last === "reports/f599-report.md" && state.lastVisible,
+    JSON.stringify(state),
+  );
+  await filesPage.close();
+
+  mock.bulk(600);
+  mock.holdArtifacts(true);
+  const artifactsPage = await open(browser, mock, errors, "/?r=old");
+  await clickTab(artifactsPage, "Artifacts");
+  const artifactsRoot = ".files.artifacts";
+  await artifactsPage.waitForSelector(`${artifactsRoot} input[type=search]`, { timeout: 5000 });
+  await typeQuery(artifactsPage, `${artifactsRoot} input[type=search]`);
+  await settle(artifactsPage);
+  await sleep(100);
+  mock.holdArtifacts(false);
+  mock.releaseArtifacts();
+  await artifactsPage.waitForFunction(
+    () =>
+      document.querySelectorAll(".files.artifacts .file-row").length === 200 &&
+      document.querySelector(".files.artifacts .files-count")?.textContent === "600/600",
+    { timeout: 5000 },
+  );
+  await settle(artifactsPage);
+  state = await info(artifactsPage, artifactsRoot);
+  check(
+    "artifacts async R3: first search spacers match real row height",
+    state.rowHeight > 40 && state.rows === 200 && Math.abs(state.bottomSpacer - 400 * state.rowHeight) < 1,
+    JSON.stringify(state),
+  );
+  await dragBottom(artifactsPage, artifactsRoot);
+  state = await info(artifactsPage, artifactsRoot);
+  check(
+    "artifacts async R3: scrollbar drag reaches the last match",
+    Math.abs(state.scrollTop - state.maxScroll) < 1 &&
+      state.last === "/work/reports/r599-report.html" &&
+      state.lastVisible,
+    JSON.stringify(state),
+  );
+  mock.holdArtifacts(false);
+  mock.bulk(600);
+  await artifactsPage.close();
 }
 
 async function panelLayout(browser: Browser, mock: Mock, check: Check, errors: string[]): Promise<void> {

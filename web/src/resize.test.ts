@@ -610,3 +610,25 @@ test("a sidebar drag with no panel pick reads no panel layout", () => {
   expect(d.panelRects()).toBe(rects);
   h.up(300);
 });
+
+// A drag reads the room there is once: a synchronous layout per pointermove is
+// the one cost a drag cannot afford.
+test("a drag asks for the room it may use once, at pointerdown", () => {
+  const d = installResizeDom(1200);
+  loadWidths();
+  let maxCalls = 0;
+  const original = d.doc["querySelector"] as (sel: string) => unknown;
+  d.doc["querySelector"] = (sel: string) => {
+    maxCalls++;
+    return original(sel);
+  };
+  const h = installHandle(d, "nav");
+  h.down(100);
+  h.move(140);
+  d.frame();
+  h.move(180);
+  d.frame();
+  // One read for the whole drag, not one per move.
+  expect(maxCalls).toBeLessThanOrEqual(1);
+  h.up(180);
+});

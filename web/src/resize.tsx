@@ -212,8 +212,8 @@ export function loadWidths(): void {
 }
 
 /** A width a handle was dragged or stepped to: kept for this page and laid out with the other column. */
-export function dragWidth(e: Edge, w: number): number {
-  const c = clampWidth(w, e.max(), e.min);
+export function dragWidth(e: Edge, w: number, max = e.max()): number {
+  const c = clampWidth(w, max, e.min);
   picks.set(e, c);
   reapplyWidths();
   return c;
@@ -239,8 +239,10 @@ function resizer(col: HTMLElement, e: Edge): HTMLElement {
   // a double click, a lost capture) can take it back.
   let dropFrame = (): void => {};
   onCleanup(() => stopDrag());
-  const apply = (w: number): number => {
-    const c = dragWidth(e, w);
+  // A drag reads the room once, at pointerdown: a layout per pointermove would
+  // stall it. The keyboard and double click read it each time.
+  const apply = (w: number, max = e.max()): number => {
+    const c = dragWidth(e, w, max);
     setWidthValue(Math.round(c));
     return c;
   };
@@ -266,6 +268,7 @@ function resizer(col: HTMLElement, e: Edge): HTMLElement {
         handle.setPointerCapture(ev.pointerId);
         const pointer = ev.pointerId;
         const r = col.getBoundingClientRect();
+        const max = e.max();
         let w = r.width;
         // Where the pointer is now, and the frame that will lay the columns
         // out at it: a mouse can report many moves in one frame, and each
@@ -277,7 +280,7 @@ function resizer(col: HTMLElement, e: Edge): HTMLElement {
           frame = 0;
           if (!moved) return;
           moved = false;
-          w = apply(e.side === "left" ? r.right - at : at - r.left);
+          w = apply(e.side === "left" ? r.right - at : at - r.left, max);
         };
         const flush = (): void => {
           cancelFrame();

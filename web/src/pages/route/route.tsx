@@ -43,10 +43,8 @@ export function RoutesPage() {
   const state = load(() => services().routes.list({}));
   const executions = load(() => services().runtime.listExecutions({}));
   const rows = rowStore();
-  every(refreshMs, () => {
-    void state.reload();
-    void executions.reload();
-  });
+  // The tick is done when both lists are, so a slow or failed one holds the next tick.
+  every(refreshMs, () => Promise.allSettled([state.reload(), executions.reload()]));
   return (
     <PageFrame
       title="Route starts"

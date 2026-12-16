@@ -5,6 +5,7 @@ import type { Child } from "@reactre/core/jsx-runtime";
 
 import { Icon } from "../components/icons.tsx";
 import { icons } from "../icons.ts";
+import { latest } from "../latest.ts";
 import { explain, notServed } from "../sdk/index.ts";
 
 export interface Loaded<T> {
@@ -19,24 +20,23 @@ export function load<T>(read: () => Promise<T>): Loaded<T> {
   const [data, setData] = signal<T | undefined>(undefined);
   const [error, setError] = signal<unknown>(undefined);
   const [loading, setLoading] = signal(true);
-  let latest = 0;
-  onCleanup(() => {
-    latest = -1;
-  });
+  const reads = latest();
+  onCleanup(() => reads.stop());
   const reload = async () => {
-    if (latest < 0) return;
-    const mine = ++latest;
+    const mine = reads.begin();
+    if (!reads.current(mine)) return;
     setLoading(true);
     try {
       const value = await read();
-      if (mine !== latest) return;
+      if (!reads.current(mine)) return;
       setData(() => value);
       setError(undefined);
     } catch (failure) {
-      if (mine !== latest) return;
+      if (!reads.current(mine)) return;
       setError(() => failure);
     }
-    setLoading(false);
+    // A read the page no longer wants does not clear its loading state.
+    if (reads.current(mine)) setLoading(false);
   };
   void reload();
   return { data, error, loading, reload };
@@ -47,9 +47,22 @@ export function fieldValue(event: Event): string {
   return (event.currentTarget as HTMLInputElement).value;
 }
 
-/** Repeats `run` until the page goes away. */
+/**
+ * Repeats `run` until the page goes away. A hidden tab runs nothing, and a read
+ * still out holds the next one: a slow daemon cannot pile calls up.
+ */
 export function every(ms: number, run: () => unknown): void {
-  const timer = setInterval(run, ms);
+  let running = false;
+  const timer = setInterval(() => {
+    if (running || (typeof document !== "undefined" && document.visibilityState !== "visible")) return;
+    running = true;
+    Promise.resolve()
+      .then(run)
+      .catch(() => {})
+      .finally(() => {
+        running = false;
+      });
+  }, ms);
   onCleanup(() => clearInterval(timer));
 }
 
