@@ -114,6 +114,27 @@ func (r *Redactor) String(s string) string {
 
 func (r *Redactor) bytes(b []byte) []byte {
 	spans := r.spans(b, scan(b))
+	if len(spans) == 0 {
+		// No secret: the bytes are already the answer.
+		return b
+	}
+	return replace(b, spans)
+}
+
+// replaceUpTo is replace over b's first end bytes: spans that run past end
+// are left out, so the bytes they cover stay out of the output.
+func replaceUpTo(b []byte, spans []span, end int) []byte {
+	var keep []span
+	for _, s := range spans {
+		if s.from < end {
+			keep = append(keep, s)
+		}
+	}
+	return replace(b[:end], keep)
+}
+
+// replace returns b with each span, in order, as the marker.
+func replace(b []byte, spans []span) []byte {
 	var out bytes.Buffer
 	at := 0
 	for _, s := range spans {
@@ -130,7 +151,8 @@ type span struct{ from, to int }
 // view is text with its escape sequences and line ends taken out; origin maps
 // each byte back. pending is where the first unfinished escape starts, or -1,
 // and settled is how much of text comes before it. Bytes after that point may
-// yet turn out to be part of the escape.
+// yet turn out to be part of the escape. origin is nil when the text is the
+// bytes themselves, index for index: plain text, with nothing to take out.
 type view struct {
 	text    []byte
 	origin  []int
@@ -138,7 +160,18 @@ type view struct {
 	settled int
 }
 
+// at is the source offset of the view's byte i.
+func (v view) at(i int) int {
+	if v.origin == nil {
+		return i
+	}
+	return v.origin[i]
+}
+
 func scan(b []byte) view {
+	if plainText(b) {
+		return view{text: b, pending: -1, settled: len(b)}
+	}
 	v := view{text: make([]byte, 0, len(b)), origin: make([]int, 0, len(b)), pending: -1}
 	for i := 0; i < len(b); {
 		switch c := b[i]; {
@@ -163,6 +196,17 @@ func scan(b []byte) view {
 		v.settled = len(v.text)
 	}
 	return v
+}
+
+// plainText says whether b holds no byte a scan would take out: no escape
+// and no control character, so the view needs no per-byte map.
+func plainText(b []byte) bool {
+	for i := range b {
+		if b[i] == 0x1b || isControl(b[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // escapeLen measures the terminal escape at the start of b, 0 when it is not
@@ -215,7 +259,7 @@ func (r *Redactor) spans(b []byte, v view) []span {
 				break
 			}
 			start := at + i
-			found = append(found, span{v.origin[start], v.origin[start+len(n)-1] + 1})
+			found = append(found, span{v.at(start), v.at(start+len(n)-1) + 1})
 			at = start + 1
 		}
 		for at := 0; ; {
@@ -239,6 +283,11 @@ func (r *Redactor) spans(b []byte, v view) []span {
 	return merged
 }
 
+// any says whether b holds a secret whole.
+func (r *Redactor) any(b []byte) bool {
+	return slices.ContainsFunc(r.needles, func(n []byte) bool { return bytes.Contains(b, n) })
+}
+
 // partial is the length of the longest end of text that starts some secret
 // without completing it.
 func (r *Redactor) partial(text []byte) int {
@@ -252,16 +301,16 @@ func (r *Redactor) partial(text []byte) int {
 }
 
 // holdFrom is where the part of b that later bytes could still turn into a
-// secret begins.
-func (r *Redactor) holdFrom(b []byte, v view) int {
+// secret begins: spans are the secrets found in b through v.
+func (r *Redactor) holdFrom(b []byte, v view, spans []span) int {
 	cut := len(b)
 	if l := r.partial(v.text[:v.settled]); l > 0 {
-		cut = v.origin[v.settled-l]
+		cut = v.at(v.settled - l)
 	}
 	if v.pending >= 0 {
 		cut = min(cut, v.pending)
 	}
-	for _, s := range r.spans(b, v) {
+	for _, s := range spans {
 		if cut > s.from && cut < s.to {
 			cut = s.to
 		}
@@ -282,18 +331,35 @@ type Writer struct {
 func (r *Redactor) Writer(w io.Writer) *Writer { return &Writer{r: r, to: w} }
 
 // Write takes all of p unless the destination fails.
+//
+// It scans the whole buffer once: the spans are computed there and passed
+// to holdFrom, which finds where it can stop from them. The work that
+// dominated a response, mapping every byte back through the escapes, is
+// done once.
 func (w *Writer) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if !w.r.Active() {
 		return w.to.Write(p)
 	}
+	if len(w.buf) == 0 && plainText(p) && !w.r.any(p) && w.r.partial(p) == 0 {
+		// Nothing held, nothing to map and nothing that could start a
+		// secret: the bytes go on as they are.
+		if _, err := w.to.Write(p); err != nil {
+			return 0, err
+		}
+		return len(p), nil
+	}
 	w.buf = append(w.buf, p...)
-	cut := w.r.holdFrom(w.buf, scan(w.buf))
+	v := scan(w.buf)
+	spans := w.r.spans(w.buf, v)
+	cut := w.r.holdFrom(w.buf, v, spans)
 	if cut == 0 {
 		return len(p), nil
 	}
-	_, err := w.to.Write(w.r.bytes(w.buf[:cut]))
+	// Only the spans that end by the cut are served: a secret the cut falls
+	// inside stays in the buffer whole for the next write.
+	_, err := w.to.Write(replaceUpTo(w.buf, spans, cut))
 	w.buf = append(w.buf[:0], w.buf[cut:]...)
 	if err != nil {
 		return 0, err
