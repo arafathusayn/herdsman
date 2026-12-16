@@ -1,13 +1,15 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
 
-import { signal } from "@reactre/core";
+import { onCleanup, signal } from "@reactre/core";
 
 import { Icon } from "../components/icons.tsx";
 import { icons } from "../icons.ts";
 import type { FakeElement, FakeNode } from "../test-dom-core.ts";
-import { mount } from "../test-mount.ts";
+import { disposeMounted, mount } from "../test-mount.ts";
 import { dispatch, installDom, markup } from "../testdom.ts";
 import type { Channel, ChannelMessage } from "../types.ts";
+
+afterEach(disposeMounted);
 
 // The store reads the URL and listens for history changes when it loads,
 // writes the URL on go() and batches renders in animation frames.
@@ -554,4 +556,19 @@ test("the body cache holds fifty collapsed bodies, evicting the oldest", async (
   expect(many.bodies().has("n0")).toBe(false);
   expect(many.bodies().has("n10")).toBe(true);
   expect(many.bodies().has("n59")).toBe(true);
+});
+
+let disposals = 0;
+let mountedCleanup = false;
+
+test("a mounted root cleans up when the test finishes", () => {
+  mountedCleanup = true;
+  mount(() => {
+    onCleanup(() => disposals++);
+    return <span />;
+  });
+});
+
+afterAll(() => {
+  if (mountedCleanup) expect(disposals).toBe(1);
 });

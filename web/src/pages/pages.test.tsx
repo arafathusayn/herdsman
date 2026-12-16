@@ -1,11 +1,13 @@
-import { beforeEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
 
-import { attach } from "@reactre/core";
+import { attach, onCleanup } from "@reactre/core";
 
 import { bindHost } from "../sdk/index.ts";
 import { type FakeElement, type FakeNode, installFakeDocument } from "../test-dom-core.ts";
-import { mount } from "../test-mount.ts";
+import { disposeMounted, mount } from "../test-mount.ts";
 import { dispatch } from "../testdom.ts";
+
+afterEach(disposeMounted);
 
 const g = globalThis as unknown as Record<string, unknown>;
 g["location"] ??= { search: "", pathname: "/" };
@@ -698,4 +700,19 @@ test("a lookup that answers after the page went changes nothing", async () => {
     answer!(Response.json({ records: [{ kind: "process", id: "late", command: "late" }], plan: { lines: [] } }));
   }).not.toThrow();
   await settle();
+});
+
+let disposals = 0;
+let mountedCleanup = false;
+
+test("a mounted root cleans up when the test finishes", () => {
+  mountedCleanup = true;
+  mount(() => {
+    onCleanup(() => disposals++);
+    return <span />;
+  });
+});
+
+afterAll(() => {
+  if (mountedCleanup) expect(disposals).toBe(1);
 });

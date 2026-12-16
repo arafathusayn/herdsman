@@ -1,12 +1,16 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
+
+import { onCleanup } from "@reactre/core";
 
 import { applyCodeTheme } from "../appearance.ts";
 import { Icon } from "../components/icons.tsx";
 import { icons } from "../icons.ts";
 import { type FakeElement, type FakeNode, installFakeDocument, ops, resetOps } from "../test-dom-core.ts";
-import { mount } from "../test-mount.ts";
+import { disposeMounted, mount } from "../test-mount.ts";
 import { dispatch, markup } from "../testdom.ts";
 import type { DiffFile, DiffSource } from "../types.ts";
+
+afterEach(disposeMounted);
 
 // The store reads the URL and listens for history changes when it loads.
 const g = globalThis as unknown as Record<string, unknown>;
@@ -555,4 +559,19 @@ test("a diff that is the same array again is not compared by value", async () =>
   } finally {
     JSON.stringify = real;
   }
+});
+
+let disposals = 0;
+let mountedCleanup = false;
+
+test("a mounted root cleans up when the test finishes", () => {
+  mountedCleanup = true;
+  mount(() => {
+    onCleanup(() => disposals++);
+    return <span />;
+  });
+});
+
+afterAll(() => {
+  if (mountedCleanup) expect(disposals).toBe(1);
 });
