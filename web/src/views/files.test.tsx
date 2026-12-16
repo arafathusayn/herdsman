@@ -561,3 +561,20 @@ test("a deeply scrolled match window forgets its offset after a shrink and regro
   expect(listRows(list)[0]!.getAttribute("title")).toBe(manyFiles[0]!.path);
 });
 
+test("remounting a loaded search with an active cursor past the window keeps the cursor visible", () => {
+  const state = createFilesState("r1");
+  const first = mount(() => <FilesView state={state} />);
+  state.update(routeOf(manyFiles), "");
+  const search = child(first, 0, 0, 1);
+  search["value"] = "report";
+  dispatch(search, "input");
+  for (let i = 0; i < 250; i++) dispatch(search, "keydown", { key: "ArrowDown" });
+  disposeMounted();
+
+  const second = mount(() => <FilesView state={state} />);
+  const rows = listRows(child(second, 0, 1));
+  expect(rows.find((row) => row.className.includes("cursor"))).toBeDefined();
+  expect(rows[0]!.getAttribute("title")).toBe(manyFiles[51]!.path);
+  dispatch(child(second, 0, 0, 1), "keydown", { key: "Enter" });
+  expect(went).toEqual([{ file: manyFiles[250]!.path }]);
+});

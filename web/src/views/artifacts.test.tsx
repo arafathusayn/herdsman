@@ -477,3 +477,27 @@ test("returning to a loaded artifact list with an active search renders the filt
   expect(rows.length).toBe(1);
   expect(rows[0]!.getAttribute("title")).toBe(artifactPath(a2));
 });
+
+test("remounting a loaded artifact search with an active cursor past the window keeps the cursor visible", async () => {
+  pages = manyPages;
+  const state = createArtifactsState("r1");
+  const first = mount(() => <ArtifactsView state={state} />);
+  state.update("");
+  state.start();
+  await settle();
+  await settle();
+  state.stop();
+  const search = child(first, 0, 0, 1);
+  search["value"] = "report";
+  dispatch(search, "input");
+  for (let i = 0; i < 250; i++) dispatch(search, "keydown", { key: "ArrowDown" });
+  disposeMounted();
+
+  const second = mount(() => <ArtifactsView state={state} />);
+  const rows = listRows(child(second, 0, 1));
+  expect(rows.find((row) => row.className.includes("cursor"))).toBeDefined();
+  expect(rows[0]!.getAttribute("title")).toBe(artifactPath(manyPages[51]!));
+  dispatch(child(second, 0, 0, 1), "keydown", { key: "Enter" });
+  expect(went).toEqual([{ artifact: artifactPath(manyPages[250]!) }]);
+});
+

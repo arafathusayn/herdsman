@@ -293,6 +293,7 @@ export function ArtifactsView(props: { state: ArtifactsState }) {
   // One window of a large match set renders; it follows the box's scroll position,
   // and a keyboard walk slides it instead of pointing at a row that is not there.
   const matchWindow = useMatchWindow(() => matches().length);
+  if (active() > 0) matchWindow.reveal(active());
   const shown = memo(() => {
     const first = matchWindow.start();
     return matches().slice(first, first + visibleMatches);
