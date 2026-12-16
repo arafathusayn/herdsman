@@ -501,3 +501,55 @@ test("remounting a loaded artifact search with an active cursor past the window 
   expect(went).toEqual([{ artifact: artifactPath(manyPages[250]!) }]);
 });
 
+test("a stopped artifact read cannot overwrite the newer list from after remount", async () => {
+  const pending: ((response: Response) => void)[] = [];
+  globalThis.fetch = ((url: string) => {
+    if (url.startsWith("/api/artifacts/open")) return Promise.resolve(Response.json({ url: "/frame/x" }));
+    return new Promise<Response>((resolve) => pending.push(resolve));
+  }) as unknown as typeof fetch;
+  const state = createArtifactsState("r1");
+  try {
+    state.update("");
+    state.start();
+    await settle();
+    expect(pending.length).toBe(1);
+    state.stop();
+    state.start();
+    await settle();
+    expect(pending.length).toBe(2);
+    pending[1]!(Response.json({ artifacts: [page("/w", "new.html")] }));
+    await settle();
+    expect(state.state().items.map((item) => item.path)).toEqual(["new.html"]);
+    pending[0]!(Response.json({ artifacts: [page("/w", "old.html")] }));
+    await settle();
+    expect(state.state().items.map((item) => item.path)).toEqual(["new.html"]);
+  } finally {
+    state.stop();
+  }
+});
+
+test("a stopped artifact read error cannot replace a newer list or set the error", async () => {
+  const pending: ((response: Response) => void)[] = [];
+  globalThis.fetch = ((url: string) => {
+    if (url.startsWith("/api/artifacts/open")) return Promise.resolve(Response.json({ url: "/frame/x" }));
+    return new Promise<Response>((resolve) => pending.push(resolve));
+  }) as unknown as typeof fetch;
+  const state = createArtifactsState("r1");
+  try {
+    state.update("");
+    state.start();
+    await settle();
+    state.stop();
+    state.start();
+    await settle();
+    expect(pending.length).toBe(2);
+    pending[1]!(Response.json({ artifacts: [page("/w", "new.html")] }));
+    await settle();
+    pending[0]!(new Response("", { status: 500 }));
+    await settle();
+    expect(state.state().error).toBe("");
+    expect(state.state().items.map((item) => item.path)).toEqual(["new.html"]);
+  } finally {
+    state.stop();
+  }
+});

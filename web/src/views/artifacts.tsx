@@ -114,8 +114,10 @@ export function createArtifactsState(routeId: string): ArtifactsState {
       });
   };
   const load = async (): Promise<void> => {
+    const generation = run;
     try {
       const result = await listArtifacts(routeId);
+      if (generation !== run) return;
       const items = result.artifacts ?? [];
       const current = state();
       if (!current.loaded || current.error || JSON.stringify(items) !== JSON.stringify(current.items)) {
@@ -125,6 +127,7 @@ export function createArtifactsState(routeId: string): ArtifactsState {
         });
       }
     } catch (error) {
+      if (generation !== run) return;
       set({ loaded: true, error: error instanceof Error ? error.message : String(error) });
     }
   };
