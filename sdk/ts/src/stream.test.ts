@@ -284,6 +284,20 @@ describe("openStream", () => {
     expect((await failure(late.stream.next())).code).toBe("canceled");
   });
 
+  test("non-finite or negative queue bounds are refused", () => {
+    for (const value of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1]) {
+      for (const options of [{ maxQueued: value }, { maxOutbound: value }]) {
+        expect(() => start(options)).toThrow(HerdsmanError);
+        try {
+          start(options);
+        } catch (error) {
+          expect((error as HerdsmanError).code).toBe("invalid_argument");
+        }
+      }
+    }
+    expect(() => start({ maxQueued: 0, maxOutbound: 0 })).not.toThrow();
+  });
+
   test("a socket error before any close fails as unavailable", async () => {
     const { socket, stream } = start();
     socket.onerror?.({});

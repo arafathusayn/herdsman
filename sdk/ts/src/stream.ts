@@ -35,12 +35,12 @@ export interface StreamOptions {
    */
   session?: string;
   signal?: AbortSignal;
-  /** Unread frames to hold before the stream fails; default 1024. */
+  /** Unread frames to hold before the stream fails; default 1024. Must be non-negative and finite. */
   maxQueued?: number;
   /**
    * Frames sent before the socket opens to hold before the stream fails;
    * default 1024. Bounds startup buffering on its own, so a receive limit of
-   * zero still lets the first send through.
+   * zero still lets the first send through. Must be non-negative and finite.
    */
   maxOutbound?: number;
 }
@@ -57,9 +57,15 @@ const finished = { done: true, value: undefined } as const;
 
 /** Opens the stream. The first frames may be sent before the socket opens. */
 export function openStream<Out, In>(options: StreamOptions): FrameStream<Out, In> {
-  const url = options.baseUrl.replace(/\/+$/, "").replace(/^http/i, "ws") + STREAM_PATH;
   const maxQueued = options.maxQueued ?? DEFAULT_MAX_QUEUED;
+  if (!Number.isFinite(maxQueued) || maxQueued < 0) {
+    throw new HerdsmanError("invalid_argument", `maxQueued must be a non-negative finite number: ${maxQueued}`);
+  }
   const maxOutbound = options.maxOutbound ?? DEFAULT_MAX_OUTBOUND;
+  if (!Number.isFinite(maxOutbound) || maxOutbound < 0) {
+    throw new HerdsmanError("invalid_argument", `maxOutbound must be a non-negative finite number: ${maxOutbound}`);
+  }
+  const url = options.baseUrl.replace(/\/+$/, "").replace(/^http/i, "ws") + STREAM_PATH;
   const dial = options.webSocket ?? ((target, protocols) => new WebSocket(target, protocols) as unknown as WebSocketLike);
 
   const frames: In[] = [];
