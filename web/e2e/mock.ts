@@ -144,6 +144,10 @@ export interface Mock {
   activity: number;
   /** Changes the old route's bulk list and pushes the new state. */
   bulk(count: number): void;
+  /** Holds artifacts list replies until released. */
+  holdArtifacts(hold: boolean): void;
+  /** Releases held artifacts list replies. */
+  releaseArtifacts(): void;
   /** Changes an agent's status and pushes the new state to every open stream. */
   setStatus(pane: string, status: Status): void;
   /** Pushes one activity event to every open stream. */
@@ -154,6 +158,8 @@ export interface Mock {
 export function startMock(dist: string): Mock {
   const statuses: Record<string, Status> = { p1: "working", p2: "working" };
   let bulkCount = 600;
+  let holdArtifactList = false;
+  const artifactWaiters: (() => void)[] = [];
   const state = () => ({
     herdr: { version: "0.9", protocol: 1 },
     snapshot: {
@@ -229,6 +235,15 @@ export function startMock(dist: string): Mock {
       bulkCount = count;
       send("state", state());
     },
+    holdArtifacts(hold) {
+      holdArtifactList = hold;
+      if (!hold) {
+        for (const resolve of artifactWaiters.splice(0)) resolve();
+      }
+    },
+    releaseArtifacts() {
+      for (const resolve of artifactWaiters.splice(0)) resolve();
+    },
     setStatus(p, status) {
       statuses[p] = status;
       send("state", state());
@@ -284,6 +299,9 @@ export function startMock(dist: string): Mock {
     if (p === "/api/artifacts/open" && req.method === "POST")
       return Response.json({ url: "data:text/html,%3Cp%3Ex%3C/p%3E" });
     if (p === "/api/artifacts") {
+      if (holdArtifactList) {
+        await new Promise<void>((resolve) => artifactWaiters.push(resolve));
+      }
       const artifacts =
         url.searchParams.get("route") === "old"
           ? bulkArtifacts.slice(0, bulkCount)

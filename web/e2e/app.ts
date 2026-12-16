@@ -27,6 +27,7 @@ export async function appChecks(browser: Browser, mock: Mock, check: Check): Pro
     await artifactsReturn(browser, mock, check, errors);
     await matchWindowKeyboard(browser, mock, check, errors);
     await matchWindowRounds(browser, mock, check, errors);
+    await matchWindowAsync(browser, mock, check, errors);
     await dialogs(browser, mock, check, errors);
     await pairing(browser, mock, check, errors);
     await linkToNewHost(browser, mock, check, errors);
@@ -766,6 +767,135 @@ async function matchWindowRounds(browser: Browser, mock: Mock, check: Check, err
   );
   mock.bulk(600);
   await page.close();
+}
+
+async function matchWindowAsync(browser: Browser, mock: Mock, check: Check, errors: string[]): Promise<void> {
+  const settle = async (page: Page): Promise<void> => {
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        }),
+    );
+  };
+  const clickTab = async (page: Page, label: string): Promise<void> => {
+    await page.waitForSelector(".tabs .tab", { timeout: 5000 });
+    await page.evaluate((textLabel) => {
+      const tab = [...document.querySelectorAll<HTMLElement>(".tabs .tab")].find(
+        (element) => element.textContent?.trim() === textLabel,
+      );
+      tab?.click();
+    }, label);
+  };
+  const info = (page: Page, selector: string) =>
+    page.evaluate((rootSelector) => {
+      const root = document.querySelector(rootSelector);
+      const list = root?.querySelector<HTMLElement>(".file-groups");
+      const rows = list ? [...list.querySelectorAll<HTMLElement>(".file-row")] : [];
+      const spacers = list
+        ? ([...list.children].filter((element) => element.getAttribute("aria-hidden") === "true") as HTMLElement[])
+        : [];
+      const box = list?.getBoundingClientRect();
+      const last = rows.at(-1) ?? null;
+      let lastVisible = false;
+      if (box && last) {
+        const rect = last.getBoundingClientRect();
+        lastVisible = rect.top >= box.top - 1 && rect.bottom <= box.bottom + 1;
+      }
+      return {
+        rows: rows.length,
+        rowHeight: rows[0]?.getBoundingClientRect().height ?? 0,
+        bottomSpacer: spacers.length > 1 ? parseFloat(spacers.at(-1)!.style.height || "0") : 0,
+        last: last?.getAttribute("title") ?? "",
+        lastVisible,
+        scrollTop: list?.scrollTop ?? 0,
+        maxScroll: list ? list.scrollHeight - list.clientHeight : 0,
+        count: root?.querySelector(".files-count")?.textContent ?? "",
+      };
+    }, selector);
+  const typeQuery = async (page: Page, selector: string): Promise<void> => {
+    await page.$eval(selector, (input) => {
+      const field = input as HTMLInputElement;
+      field.value = "report";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  const dragBottom = async (page: Page, selector: string): Promise<void> => {
+    await page.evaluate((rootSelector) => {
+      const list = document.querySelector(rootSelector)?.querySelector<HTMLElement>(".file-groups");
+      if (!list) return;
+      list.scrollTop = list.scrollHeight - list.clientHeight;
+      list.dispatchEvent(new Event("scroll", { bubbles: true }));
+    }, selector);
+    await settle(page);
+  };
+
+  mock.bulk(0);
+  const filesPage = await open(browser, mock, errors, "/?r=old");
+  await clickTab(filesPage, "Docs");
+  const filesRoot = ".files:not(.artifacts)";
+  await filesPage.waitForSelector(`${filesRoot} input[type=search]`, { timeout: 5000 });
+  await typeQuery(filesPage, `${filesRoot} input[type=search]`);
+  await settle(filesPage);
+  mock.bulk(600);
+  await filesPage.waitForFunction(
+    () =>
+      document.querySelectorAll(".files:not(.artifacts) .file-row").length === 200 &&
+      document.querySelector(".files:not(.artifacts) .files-count")?.textContent === "600/600",
+    { timeout: 3000 },
+  );
+  await settle(filesPage);
+  let state = await info(filesPage, filesRoot);
+  check(
+    "files async R3: first search spacers match real row height",
+    state.rowHeight > 40 && state.rows === 200 && Math.abs(state.bottomSpacer - 400 * state.rowHeight) < 1,
+    JSON.stringify(state),
+  );
+  await dragBottom(filesPage, filesRoot);
+  state = await info(filesPage, filesRoot);
+  check(
+    "files async R3: scrollbar drag reaches the last match",
+    Math.abs(state.scrollTop - state.maxScroll) < 1 && state.last === "reports/f599-report.md" && state.lastVisible,
+    JSON.stringify(state),
+  );
+  await filesPage.close();
+
+  mock.bulk(600);
+  mock.holdArtifacts(true);
+  const artifactsPage = await open(browser, mock, errors, "/?r=old");
+  await clickTab(artifactsPage, "Artifacts");
+  const artifactsRoot = ".files.artifacts";
+  await artifactsPage.waitForSelector(`${artifactsRoot} input[type=search]`, { timeout: 5000 });
+  await typeQuery(artifactsPage, `${artifactsRoot} input[type=search]`);
+  await settle(artifactsPage);
+  await sleep(100);
+  mock.holdArtifacts(false);
+  mock.releaseArtifacts();
+  await artifactsPage.waitForFunction(
+    () =>
+      document.querySelectorAll(".files.artifacts .file-row").length === 200 &&
+      document.querySelector(".files.artifacts .files-count")?.textContent === "600/600",
+    { timeout: 5000 },
+  );
+  await settle(artifactsPage);
+  state = await info(artifactsPage, artifactsRoot);
+  check(
+    "artifacts async R3: first search spacers match real row height",
+    state.rowHeight > 40 && state.rows === 200 && Math.abs(state.bottomSpacer - 400 * state.rowHeight) < 1,
+    JSON.stringify(state),
+  );
+  await dragBottom(artifactsPage, artifactsRoot);
+  state = await info(artifactsPage, artifactsRoot);
+  check(
+    "artifacts async R3: scrollbar drag reaches the last match",
+    Math.abs(state.scrollTop - state.maxScroll) < 1 &&
+      state.last === "/work/reports/r599-report.html" &&
+      state.lastVisible,
+    JSON.stringify(state),
+  );
+  mock.holdArtifacts(false);
+  mock.bulk(600);
+  await artifactsPage.close();
 }
 
 async function dialogs(browser: Browser, mock: Mock, check: Check, errors: string[]): Promise<void> {

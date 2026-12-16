@@ -692,3 +692,35 @@ test("regrowing matches keeps a saved active cursor rendered", async () => {
   expect(rows[0]!.getAttribute("title")).toBe(artifactPath(manyPages[51]!));
   expect(Number(list["scrollTop"] ?? 0)).toBeGreaterThan(0);
 });
+
+test("async artifact list arrival measures search row height for an active query", async () => {
+  const pending: ((response: Response) => void)[] = [];
+  globalThis.fetch = ((url: string) => {
+    if (url.startsWith("/api/artifacts/open")) return Promise.resolve(Response.json({ url: "/frame/x" }));
+    return new Promise<Response>((resolve) => pending.push(resolve));
+  }) as unknown as typeof fetch;
+  let rowsPresent = false;
+  const height = 48;
+  proto["querySelector"] = (selector: string) =>
+    rowsPresent && selector === ".file-row"
+      ? { getBoundingClientRect: () => ({ height }), offsetHeight: height }
+      : null;
+  const state = createArtifactsState("r1");
+  const view = mount(() => <ArtifactsView state={state} />);
+  state.update("");
+  state.start();
+  await settle();
+  const search = child(view, 0, 0, 1);
+  search["value"] = "report";
+  dispatch(search, "input");
+  await settle();
+  rowsPresent = true;
+  pending[0]!(Response.json({ artifacts: manyPages }));
+  await settle();
+  await settle();
+  state.stop();
+  const list = child(view, 0, 1);
+  const spacers = elements(list).filter((element) => element.getAttribute("aria-hidden") === "true");
+  expect(spacers.length).toBe(2);
+  expect(spacers[1]!.getAttribute("style") ?? "").toContain("19200");
+});

@@ -107,9 +107,12 @@ export function useMatchWindow(count: () => number, cursor?: () => number): Matc
     const limit = Math.max(0, total - visibleMatches);
     if (held() > limit) setHeld(limit);
     const index = cursor?.();
-    if (total > previousTotal && index !== undefined && index < total) {
-      const windowStart = Math.min(held(), limit);
-      if (index < windowStart || index >= windowStart + visibleMatches) revealIndex(index);
+    if (total > previousTotal) {
+      if (box) scheduleMeasure(box);
+      if (index !== undefined && index < total) {
+        const windowStart = Math.min(held(), limit);
+        if (index < windowStart || index >= windowStart + visibleMatches) revealIndex(index);
+      }
     }
     previousTotal = total;
   });

@@ -681,3 +681,25 @@ test("regrowing matches keeps a saved active cursor rendered", () => {
   expect(rows[0]!.getAttribute("title")).toBe(manyFiles[51]!.path);
   expect(Number(list["scrollTop"] ?? 0)).toBeGreaterThan(0);
 });
+
+test("async matching files measure search row height on arrival", async () => {
+  let rowsPresent = false;
+  const height = 48;
+  proto["querySelector"] = (selector: string) =>
+    rowsPresent && selector === ".file-row"
+      ? { getBoundingClientRect: () => ({ height }), offsetHeight: height }
+      : null;
+  const v = createView("r1");
+  v.update(routeOf([]), "");
+  const search = child(v.el, 0, 0, 1);
+  search["value"] = "report";
+  dispatch(search, "input");
+  await settle();
+  rowsPresent = true;
+  v.update(routeOf(manyFiles), "");
+  await settle();
+  const list = child(v.el, 0, 1);
+  const spacers = elements(list).filter((element) => element.getAttribute("aria-hidden") === "true");
+  expect(spacers.length).toBe(2);
+  expect(spacers[1]!.getAttribute("style") ?? "").toContain("19200");
+});
