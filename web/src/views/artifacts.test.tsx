@@ -455,3 +455,25 @@ test("an artifact's age steps with the shared clock, with no push", async () => 
   expect(meta()).toBe("w/one · 10 B · 11m ago");
   expect(child(v.el, 0, 1, 0, 1, 2).textContent).toBe("11m ago");
 });
+
+test("returning to a loaded artifact list with an active search renders the filtered rows and count", async () => {
+  pages = [a1, a2, b1];
+  const state = createArtifactsState("r1");
+  const first = mount(() => <ArtifactsView state={state} />);
+  state.update("");
+  state.start();
+  await settle();
+  await settle();
+  state.stop();
+  const search = child(first, 0, 0, 1);
+  search["value"] = "review";
+  dispatch(search, "input");
+  expect(child(first, 0, 0, 2).textContent).toBe("1/3");
+
+  disposeMounted();
+  const second = mount(() => <ArtifactsView state={state} />);
+  expect(child(second, 0, 0, 2).textContent).toBe("1/3");
+  const rows = listRows(child(second, 0, 1));
+  expect(rows.length).toBe(1);
+  expect(rows[0]!.getAttribute("title")).toBe(artifactPath(a2));
+});

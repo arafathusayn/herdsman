@@ -24,6 +24,7 @@ export async function appChecks(browser: Browser, mock: Mock, check: Check): Pro
     await sdkPages(browser, mock, check, errors);
     await frameAndNavigation(browser, mock, check, errors);
     await keptAcrossRenders(browser, mock, check, errors);
+    await artifactsReturn(browser, mock, check, errors);
     await dialogs(browser, mock, check, errors);
     await pairing(browser, mock, check, errors);
     await linkToNewHost(browser, mock, check, errors);
@@ -314,6 +315,46 @@ async function keptAcrossRenders(browser: Browser, mock: Mock, check: Check, err
     check("activity: a new event keeps the rows' nodes", now.connected);
     check("activity: a new event keeps the scroll position", Math.abs(now.y - before.y) < 1, `${before.y} -> ${now.y}`);
   }
+  await page.close();
+}
+
+async function artifactsReturn(browser: Browser, mock: Mock, check: Check, errors: string[]): Promise<void> {
+  const page = await open(browser, mock, errors, "/?r=auth");
+  const clickTab = async (label: string): Promise<boolean> =>
+    page.evaluate((text) => {
+      const tab = [...document.querySelectorAll<HTMLElement>(".tabs .tab")].find(
+        (element) => element.textContent?.trim() === text,
+      );
+      tab?.click();
+      return !!tab;
+    }, label);
+  await page.waitForSelector(".tabs .tab", { timeout: 5000 });
+  check("artifacts: the Artifacts tab opens", await clickTab("Artifacts"));
+  await page.waitForSelector(".files.artifacts .file-row", { timeout: 5000 });
+  await page.$eval(".files.artifacts input[type=search]", (input) => {
+    (input as HTMLInputElement).value = "review";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await page.waitForFunction(() => document.querySelector(".files.artifacts .files-count")?.textContent === "1/2", {
+    timeout: 2000,
+  });
+  check(
+    "artifacts: search narrows the loaded list",
+    (await page.$$eval(".files.artifacts .file-row", (rows) => rows.length)) === 1,
+  );
+  check("artifacts: the Team tab opens", await clickTab("Team"));
+  await page.waitForSelector(".kanban", { timeout: 2000 });
+  check("artifacts: the Artifacts tab reopens", await clickTab("Artifacts"));
+  await page.waitForSelector(".files.artifacts .file-row", { timeout: 5000 });
+  check(
+    "artifacts: returning to the tab keeps the active search count",
+    (await page.$eval(".files.artifacts .files-count", (e) => e.textContent)) === "1/2",
+  );
+  check(
+    "artifacts: returning to the tab keeps the filtered list",
+    (await page.$$eval(".files.artifacts .file-row", (rows) => rows.map((row) => row.getAttribute("title")))).join() ===
+      "/code/proj/.herdsman/auth/deep/review.html",
+  );
   await page.close();
 }
 

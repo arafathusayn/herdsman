@@ -259,14 +259,6 @@ export function ArtifactsView(props: { state: ArtifactsState }) {
   const current = memo(() => snapshot().selected || (snapshot().items[0] ? artifactPath(snapshot().items[0]!) : ""));
   const item = memo(() => snapshot().items.find((item) => artifactPath(item) === current()));
   const body = memo(() => snapshot().body);
-  // A push carries a new list: the count is a memo, so an unchanged count writes no text.
-  const count = memo(() =>
-    !snapshot().loaded
-      ? ""
-      : query()
-        ? `${matches().length}/${snapshot().items.length}`
-        : String(snapshot().items.length),
-  );
   // A push carries new artifact objects: the size and age line is a memo, so it is rewritten only when it changes.
   const itemMeta = memo(() => {
     const page = item();
@@ -289,6 +281,14 @@ export function ArtifactsView(props: { state: ArtifactsState }) {
       .filter((entry): entry is { item: Artifact; match: NonNullable<ReturnType<typeof fuzzy>> } => !!entry.match)
       .sort((left, right) => right.match.score - left.match.score);
   });
+  // A push carries a new list: the count is a memo, so an unchanged count writes no text.
+  const count = memo(() =>
+    !snapshot().loaded
+      ? ""
+      : query()
+        ? `${matches().length}/${snapshot().items.length}`
+        : String(snapshot().items.length),
+  );
   const active = memo(() => Math.min(snapshot().active, Math.max(0, matches().length - 1)));
   // One window of a large match set renders; it follows the box's scroll position,
   // and a keyboard walk slides it instead of pointing at a row that is not there.

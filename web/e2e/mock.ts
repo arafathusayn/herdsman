@@ -263,6 +263,21 @@ export function startMock(dist: string): Mock {
       return Response.json({ ...catalog, previous: mock.picks });
     }
     if (p === "/api/choices") return Response.json({ picks: mock.picks });
+    if (p === "/api/artifacts/open" && req.method === "POST")
+      return Response.json({ url: "data:text/html,%3Cp%3Ex%3C/p%3E" });
+    if (p === "/api/artifacts")
+      return Response.json({
+        roots: [],
+        artifacts: [
+          { root: "/code/proj/.herdsman/auth", path: "plan.html", size: 200, modified: "2026-10-27T00:00:00Z" },
+          {
+            root: "/code/proj/.herdsman/auth",
+            path: "deep/review.html",
+            size: 300,
+            modified: "2026-10-27T00:00:00Z",
+          },
+        ],
+      });
     if (p === "/api/routes/github")
       return Response.json({
         repo: "o/r",
