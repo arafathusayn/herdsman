@@ -642,3 +642,42 @@ test("remounting with a deep cursor aligns the list scroll with the real row hei
   dispatch(child(second, 0, 0, 1), "keydown", { key: "ArrowDown" });
   expect(cursor()).toBe(manyFiles[251]!.path);
 });
+
+test("a grouped row height does not poison the first search spacers", async () => {
+  let height = 31;
+  proto["querySelector"] = (selector: string) =>
+    selector === ".file-row"
+      ? { getBoundingClientRect: () => ({ height }), offsetHeight: height }
+      : selector.includes(".file-row.cursor")
+        ? { scrollIntoView: () => {} }
+        : null;
+  const v = createView("r1");
+  v.update(routeOf(manyFiles), "");
+  await settle();
+  const list = child(v.el, 0, 1);
+  height = 48;
+  typeSearch(v, "report");
+  await settle();
+  const spacers = elements(list).filter((element) => element.getAttribute("aria-hidden") === "true");
+  expect(spacers.length).toBe(2);
+  expect(spacers[1]!.getAttribute("style") ?? "").toContain("19200");
+});
+
+test("regrowing matches keeps a saved active cursor rendered", () => {
+  realRowHeightQuery(48);
+  const v = createView("r1");
+  v.update(routeOf(manyFiles), "");
+  typeSearch(v, "report");
+  const list = child(v.el, 0, 1);
+  const search = child(v.el, 0, 0, 1);
+  for (let i = 0; i < 250; i++) dispatch(search, "keydown", { key: "ArrowDown" });
+  v.update(routeOf(manyFiles.slice(0, 150)), "");
+  expect(listRows(list).length).toBe(150);
+  list["clientHeight"] = 300;
+  v.update(routeOf(manyFiles), "");
+  const rows = listRows(list);
+  expect(rows.length).toBe(200);
+  expect(rows.find((row) => row.className.includes("cursor"))?.getAttribute("title")).toBe(manyFiles[250]!.path);
+  expect(rows[0]!.getAttribute("title")).toBe(manyFiles[51]!.path);
+  expect(Number(list["scrollTop"] ?? 0)).toBeGreaterThan(0);
+});

@@ -30,15 +30,11 @@ export interface MatchWindow {
 }
 
 /** The rendered window of a long match list; call it once in the view. */
-export function useMatchWindow(count: () => number): MatchWindow {
+export function useMatchWindow(count: () => number, cursor?: () => number): MatchWindow {
   const [held, setHeld] = signal(0);
   const [rowHeight, setRowHeight] = signal(fallbackRowHeight);
   const last = memo(() => Math.max(0, count() - visibleMatches));
   const start = memo(() => Math.max(0, Math.min(held(), last())));
-  effect(() => {
-    const limit = last();
-    if (held() > limit) setHeld(limit);
-  });
   let box: HTMLElement | null = null;
   onCleanup(() => {
     box = null;
@@ -51,16 +47,39 @@ export function useMatchWindow(count: () => number): MatchWindow {
     if (measured > 0 && Math.abs(measured - rowHeight()) > 0.01) setRowHeight(measured);
     return measured > 0 ? measured : rowHeight();
   };
+  const raf = (globalThis as unknown as { requestAnimationFrame?: (callback: () => void) => void })
+    .requestAnimationFrame;
+  const scheduleMeasure = (element: HTMLElement): void => {
+    measure(element);
+    queueMicrotask(() => {
+      if (box === element) measure(element);
+    });
+    if (raf) {
+      raf(() => {
+        if (box === element) measure(element);
+      });
+    }
+  };
   const scrollCursor = (element: HTMLElement): void => {
     if (typeof element.querySelector !== "function") return;
-    const cursor = element.querySelector<HTMLElement>(".file-row.cursor");
-    if (!cursor || typeof cursor.getBoundingClientRect !== "function") return;
+    const cursorRow = element.querySelector<HTMLElement>(".file-row.cursor");
+    if (!cursorRow || typeof cursorRow.getBoundingClientRect !== "function") return;
     if (typeof element.getBoundingClientRect !== "function") return;
     const boxRect = element.getBoundingClientRect();
-    const rowRect = cursor.getBoundingClientRect();
+    const rowRect = cursorRow.getBoundingClientRect();
     if (boxRect.height <= 0) return;
     if (rowRect.bottom > boxRect.bottom) element.scrollTop += rowRect.bottom - boxRect.bottom;
     else if (rowRect.top < boxRect.top) element.scrollTop -= boxRect.top - rowRect.top;
+  };
+  const scheduleScrollCursor = (element: HTMLElement): void => {
+    queueMicrotask(() => {
+      if (box === element) scrollCursor(element);
+    });
+    if (raf) {
+      raf(() => {
+        if (box === element) scrollCursor(element);
+      });
+    }
   };
   const align = (element: HTMLElement): void => {
     const height = measure(element);
@@ -68,6 +87,32 @@ export function useMatchWindow(count: () => number): MatchWindow {
     if (first > 0) element.scrollTop = first * height;
     scrollCursor(element);
   };
+  const revealIndex = (index: number): void => {
+    const height = box ? measure(box) : rowHeight();
+    const shown = start();
+    if (index < shown) setHeld(index);
+    else if (index >= shown + visibleMatches) setHeld(index - visibleMatches + 1);
+    if (box && typeof box.clientHeight === "number" && box.clientHeight > 0) {
+      const top = index * height;
+      const bottom = top + height;
+      if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight;
+      else if (top < box.scrollTop) box.scrollTop = top;
+      scrollCursor(box);
+      scheduleScrollCursor(box);
+    }
+  };
+  let previousTotal = count();
+  effect(() => {
+    const total = count();
+    const limit = Math.max(0, total - visibleMatches);
+    if (held() > limit) setHeld(limit);
+    const index = cursor?.();
+    if (total > previousTotal && index !== undefined && index < total) {
+      const windowStart = Math.min(held(), limit);
+      if (index < windowStart || index >= windowStart + visibleMatches) revealIndex(index);
+    }
+    previousTotal = total;
+  });
   return {
     start,
     top: () => start() * rowHeight(),
@@ -84,41 +129,19 @@ export function useMatchWindow(count: () => number): MatchWindow {
       queueMicrotask(() => {
         if (box === element) align(element);
       });
-      const raf = (globalThis as unknown as { requestAnimationFrame?: (callback: () => void) => void })
-        .requestAnimationFrame;
       if (raf) {
         raf(() => {
           if (box === element) align(element);
         });
       }
     },
-    reveal: (index) => {
-      const height = box ? measure(box) : rowHeight();
-      const shown = start();
-      if (index < shown) setHeld(index);
-      else if (index >= shown + visibleMatches) setHeld(index - visibleMatches + 1);
-      if (box && typeof box.clientHeight === "number" && box.clientHeight > 0) {
-        const top = index * height;
-        const bottom = top + height;
-        if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight;
-        else if (top < box.scrollTop) box.scrollTop = top;
-        scrollCursor(box);
-        const element = box;
-        queueMicrotask(() => {
-          if (box === element) scrollCursor(element);
-        });
-        const raf = (globalThis as unknown as { requestAnimationFrame?: (callback: () => void) => void })
-          .requestAnimationFrame;
-        if (raf) {
-          raf(() => {
-            if (box === element) scrollCursor(element);
-          });
-        }
-      }
-    },
+    reveal: revealIndex,
     reset: () => {
       setHeld(0);
-      if (box) box.scrollTop = 0;
+      if (box) {
+        box.scrollTop = 0;
+        scheduleMeasure(box);
+      }
     },
   };
 }

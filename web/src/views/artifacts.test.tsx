@@ -629,3 +629,66 @@ test("remounting with a deep cursor aligns the list scroll with the real row hei
   dispatch(child(second, 0, 0, 1), "keydown", { key: "ArrowDown" });
   expect(cursorTitle()).toBe(artifactPath(manyPages[251]!));
 });
+
+test("a grouped row height does not poison the first search spacers", async () => {
+  let height = 31;
+  proto["querySelector"] = (selector: string) =>
+    selector === ".file-row"
+      ? { getBoundingClientRect: () => ({ height }), offsetHeight: height }
+      : selector.includes(".file-row.cursor")
+        ? { scrollIntoView: () => {} }
+        : null;
+  pages = manyPages;
+  const state = createArtifactsState("r1");
+  const view = mount(() => <ArtifactsView state={state} />);
+  state.update("");
+  state.start();
+  await settle();
+  await settle();
+  state.stop();
+  const list = child(view, 0, 1);
+  height = 48;
+  const search = child(view, 0, 0, 1);
+  search["value"] = "report";
+  dispatch(search, "input");
+  await settle();
+  const spacers = elements(list).filter((element) => element.getAttribute("aria-hidden") === "true");
+  expect(spacers.length).toBe(2);
+  expect(spacers[1]!.getAttribute("style") ?? "").toContain("19200");
+});
+
+test("regrowing matches keeps a saved active cursor rendered", async () => {
+  realRowHeightQuery(48);
+  pages = manyPages;
+  const state = createArtifactsState("r1");
+  const view = mount(() => <ArtifactsView state={state} />);
+  state.update("");
+  state.start();
+  await settle();
+  await settle();
+  state.stop();
+  const list = child(view, 0, 1);
+  const search = child(view, 0, 0, 1);
+  search["value"] = "report";
+  dispatch(search, "input");
+  for (let i = 0; i < 250; i++) dispatch(search, "keydown", { key: "ArrowDown" });
+  pages = manyPages.slice(0, 150);
+  state.start();
+  await settle();
+  await settle();
+  state.stop();
+  expect(listRows(list).length).toBe(150);
+  list["clientHeight"] = 300;
+  pages = manyPages;
+  state.start();
+  await settle();
+  await settle();
+  state.stop();
+  const rows = listRows(list);
+  expect(rows.length).toBe(200);
+  expect(rows.find((row) => row.className.includes("cursor"))?.getAttribute("title")).toBe(
+    artifactPath(manyPages[250]!),
+  );
+  expect(rows[0]!.getAttribute("title")).toBe(artifactPath(manyPages[51]!));
+  expect(Number(list["scrollTop"] ?? 0)).toBeGreaterThan(0);
+});

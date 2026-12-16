@@ -142,6 +142,8 @@ export interface Mock {
   picks: { role: string; runner: string; harness: string; model: string; effort: string; route: string; at: string }[];
   /** How many times the app said the user is here (POST /api/activity, A33). */
   activity: number;
+  /** Changes the old route's bulk list and pushes the new state. */
+  bulk(count: number): void;
   /** Changes an agent's status and pushes the new state to every open stream. */
   setStatus(pane: string, status: Status): void;
   /** Pushes one activity event to every open stream. */
@@ -151,6 +153,7 @@ export interface Mock {
 
 export function startMock(dist: string): Mock {
   const statuses: Record<string, Status> = { p1: "working", p2: "working" };
+  let bulkCount = 600;
   const state = () => ({
     herdr: { version: "0.9", protocol: 1 },
     snapshot: {
@@ -197,7 +200,7 @@ export function startMock(dist: string): Mock {
         // The route view holds the newest line; three older ones are paged (A24).
         older_run_state: 3,
       }),
-      route("old", false, { files: bulkFiles }),
+      route("old", false, { files: bulkFiles.slice(0, bulkCount) }),
     ],
   });
   // Enough activity to scroll the Activity tab.
@@ -222,6 +225,10 @@ export function startMock(dist: string): Mock {
     catalog: false,
     picks: [],
     activity: 0,
+    bulk(count) {
+      bulkCount = count;
+      send("state", state());
+    },
     setStatus(p, status) {
       statuses[p] = status;
       send("state", state());
@@ -279,7 +286,7 @@ export function startMock(dist: string): Mock {
     if (p === "/api/artifacts") {
       const artifacts =
         url.searchParams.get("route") === "old"
-          ? bulkArtifacts
+          ? bulkArtifacts.slice(0, bulkCount)
           : [
               { root: "/code/proj/.herdsman/auth", path: "plan.html", size: 200, modified: "2026-10-27T00:00:00Z" },
               {
