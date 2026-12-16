@@ -141,6 +141,17 @@ var tracked = map[string]bool{"": true, "task table": true, "checklist": true}
 // does not grow with history or with other sections; an edit elsewhere is
 // found within one cycle of refreshes. prev is not changed.
 func LoadBounded(dir string, keep int, prev *Tail) (*Tail, error) {
+	return loadBounded(dir, keep, prev, true)
+}
+
+// LoadBoundedWithoutFiles is LoadBounded for a caller that reads the
+// folder's file list itself on the same cycle: the parse leaves Files
+// empty, so the folder is walked once, not twice.
+func LoadBoundedWithoutFiles(dir string, keep int, prev *Tail) (*Tail, error) {
+	return loadBounded(dir, keep, prev, false)
+}
+
+func loadBounded(dir string, keep int, prev *Tail, withFiles bool) (*Tail, error) {
 	f, err := os.Open(filepath.Join(dir, RouteFile))
 	if err != nil {
 		return nil, err
@@ -190,7 +201,10 @@ func LoadBounded(dir string, keep int, prev *Tail) (*Tail, error) {
 	if len(r.RunState) > keep {
 		r.RunState = slices.Clone(r.RunState[len(r.RunState)-keep:])
 	}
-	r.Modified, r.Files = st.ModTime(), listFiles(dir)
+	r.Modified = st.ModTime()
+	if withFiles {
+		r.Files = listFiles(dir)
+	}
 	t.Route, t.Total, t.metaSum = r, t.parser.total, h.Sum(nil)
 	t.tailSum = sumOf(f, max(0, t.size-tailCheck), t.size, buf)
 	if t.winH == nil || t.winStart != t.windowStart() {

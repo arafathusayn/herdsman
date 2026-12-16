@@ -4,6 +4,8 @@
 package web
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -12,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net"
@@ -19,6 +22,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -43,14 +47,29 @@ type Server struct {
 	cfg     Config
 	devices *devices
 	assets  fs.FS
-	// diffSlots bounds how many code diff requests run git at once.
+	// assetInfo indexes the embedded assets by path: their content-hash ETag
+	// and, for the types worth it, their gzip form. Handler builds it once
+	// and a request only reads the map it finds, so no request compresses an
+	// asset or waits on a lock.
+	assetInfo atomic.Pointer[map[string]assetEntry]
+	// diffSlots bounds how many code diff runs execute git at once.
 	diffSlots chan struct{}
+	// diffs shares each route's diff between callers and for diffTTL.
+	diffMu    sync.Mutex
+	diffs     map[string]*diffAnswer
+	diffTTL   time.Duration
 	artifacts *artifacts
 	// catalog lists the harnesses a new route can start.
 	catalog *catalogSource
 	now     func() time.Time
 	// lastActivity is the unix time of the last recorded user action.
 	lastActivity atomic.Int64
+}
+
+// assetEntry is one embedded asset, as a handler serves it.
+type assetEntry struct {
+	etag    string
+	gzipped []byte // nil when the asset is not worth compressing
 }
 
 // Config is what one run of the server is set up with.
@@ -125,6 +144,7 @@ func NewServer(c *herdr.Client, hub *Hub, q *Queue, cfg Config) *Server {
 	return &Server{
 		hub: hub, queue: q, client: c, cfg: cfg, devices: newDevices(cfg.Token), assets: sub,
 		diffSlots: make(chan struct{}, 2), artifacts: newArtifacts(),
+		diffTTL: diffTTL,
 		catalog: newCatalogSource(catalog.ExecRunner), now: time.Now,
 	}
 }
@@ -142,6 +162,7 @@ func bearer(r *http.Request) string {
 }
 
 func (s *Server) Handler() http.Handler {
+	s.indexAssets()
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/session", s.session)
 	mux.HandleFunc("GET /api/pair", s.pairStatus)
@@ -173,8 +194,28 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("POST "+rpc.BasePath, gateway)
 		mux.Handle("GET "+rpc.BasePath, gateway) // the stream's upgrade
 	}
-	mux.HandleFunc("GET /", s.static)
-	return s.redact(s.guard(mux))
+	// Assets are the build's own bytes; a compressed form fed through
+	// redaction would be scanned as binary and its holdback could rewrite it.
+	// So paths the mux does not name - the app page and every asset - go to
+	// their own mux around redaction, under the same host guard, and keep the
+	// path cleaning and method rules a mux gives them. Every API, artifact and
+	// gateway path still goes through redact(guard(mux)).
+	assets := http.NewServeMux()
+	assets.HandleFunc("GET /", s.static)
+	api := s.redact(mux)
+	return s.guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !reserved(r.URL.Path) {
+			assets.ServeHTTP(w, r)
+			return
+		}
+		api.ServeHTTP(w, r)
+	}))
+}
+
+// reserved says whether a path belongs to the API, an artifact or the
+// gateway: those are always served through the mux and redaction.
+func reserved(p string) bool {
+	return strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/artifact/") || strings.HasPrefix(p, rpc.BasePath)
 }
 
 // guard rejects requests whose Host is not a name this server answers to
@@ -354,8 +395,8 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 		if state != nil {
 			write("state", state)
 		}
-		if b, err := json.Marshal(entries); err == nil {
-			write("entries", b)
+		if entries != nil {
+			write("entries", entries)
 		}
 	}) {
 		return
@@ -425,6 +466,8 @@ func (s *Server) pane(w http.ResponseWriter, r *http.Request) {
 }
 
 // routeFile serves one Markdown file from a route folder the hub knows.
+// The ETag is over the redacted bytes, so a secret the response carries as
+// the marker never changes the tag, and a repeat read is bodyless.
 func (s *Server) routeFile(w http.ResponseWriter, r *http.Request) {
 	rv := findRoute(s.hub.Current().Routes, r.URL.Query().Get("route"))
 	if rv == nil {
@@ -436,9 +479,19 @@ func (s *Server) routeFile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 		return
 	}
+	// Redacted here, not only by the response writer: the tag must cover the
+	// text the browser gets, and only here is it known.
+	redacted := s.cfg.Redactor.String(string(b))
+	sum := sha256.Sum256([]byte(redacted))
+	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "no-cache")
+	if IfNoneMatch(r, etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(b)
+	_, _ = io.WriteString(w, redacted)
 }
 
 func (s *Server) action(w http.ResponseWriter, r *http.Request) {
@@ -485,13 +538,118 @@ func (s *Server) static(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "web assets are not built into this binary: run `make web` and build again", http.StatusNotFound)
 		return
 	}
-	// Asset names carry no hash, so the browser revalidates every load.
+	// Asset names carry no hash, so the browser revalidates every load. The
+	// tag is the asset's content hash, which revalidating reads without
+	// sending the asset again.
+	e, ok := s.asset(p)
+	if !ok {
+		http.ServeFileFS(w, r, s.assets, p)
+		return
+	}
 	w.Header().Set("Cache-Control", "no-cache")
 	if strings.HasSuffix(p, ".html") {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Security-Policy", appPolicy)
 	}
+	w.Header().Set("ETag", e.etag)
+	// This handler runs outside redaction (see Handler): an asset is the
+	// build's bytes, not user data, and a compressed form would be scanned as
+	// binary. A range request keeps identity bytes, whose offsets it names.
+	if e.gzipped != nil && r.Header.Get("Range") == "" && acceptsGzip(r) {
+		// A compressed body is another representation, so it gets its own
+		// tag; the identity tag stays valid for the bytes it names.
+		gzTag := `"` + strings.Trim(e.etag, `"`) + `-gzip"`
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Vary", "Accept-Encoding")
+		w.Header().Set("ETag", gzTag)
+		if IfNoneMatch(r, gzTag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		http.ServeContent(w, r, p, time.Time{}, bytes.NewReader(e.gzipped))
+		return
+	}
+	if e.gzipped != nil {
+		// The identity form of an asset that has a compressed one still varies
+		// on Accept-Encoding: a cache may not answer one with the other.
+		w.Header().Set("Vary", "Accept-Encoding")
+	}
 	http.ServeFileFS(w, r, s.assets, p)
+}
+
+// acceptsGzip says whether the request accepts a gzip-encoded response.
+func acceptsGzip(r *http.Request) bool {
+	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		name, params, _ := strings.Cut(strings.TrimSpace(part), ";")
+		if !strings.EqualFold(name, "gzip") {
+			continue
+		}
+		q, _ := strings.CutPrefix(strings.TrimSpace(params), "q=")
+		return q != "0" && q != "0.0" && q != "0.00" && q != "0.000"
+	}
+	return false
+}
+
+// IfNoneMatch says whether the request's If-None-Match covers etag.
+func IfNoneMatch(r *http.Request, etag string) bool {
+	for _, tag := range strings.Split(r.Header.Get("If-None-Match"), ",") {
+		tag = strings.TrimSpace(tag)
+		if tag == "*" || tag == etag || strings.TrimPrefix(tag, "W/") == etag {
+			return true
+		}
+	}
+	return false
+}
+
+// asset returns the indexed form of one embedded asset: its content hash and
+// its compressed form, both read from the index Handler built.
+func (s *Server) asset(p string) (assetEntry, bool) {
+	if info := s.assetInfo.Load(); info != nil {
+		if e, ok := (*info)[p]; ok {
+			return e, true
+		}
+	}
+	return assetEntry{}, false
+}
+
+// indexAssets builds the index of the embedded assets: each one's
+// content-hash ETag and, for the types that gain from it, its gzip form. It
+// runs with the handler, so no request compresses an asset; the map is
+// published whole, so a request reads one build or none.
+func (s *Server) indexAssets() {
+	info := map[string]assetEntry{}
+	_ = fs.WalkDir(s.assets, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		b, err := fs.ReadFile(s.assets, p)
+		if err != nil {
+			return nil
+		}
+		sum := sha256.Sum256(b)
+		e := assetEntry{etag: `"` + hex.EncodeToString(sum[:8]) + `"`}
+		if compressible(p) {
+			var z bytes.Buffer
+			zw, _ := gzip.NewWriterLevel(&z, gzip.BestCompression)
+			_, _ = zw.Write(b)
+			_ = zw.Close()
+			if z.Len() < len(b) {
+				e.gzipped = z.Bytes()
+			}
+		}
+		info[p] = e
+		return nil
+	})
+	s.assetInfo.Store(&info)
+}
+
+// compressible says whether an asset's type gains from gzip.
+func compressible(p string) bool {
+	switch path.Ext(p) {
+	case ".js", ".css", ".svg", ".json", ".map":
+		return true
+	}
+	return false
 }
 
 // appPolicy is the app page's content security policy. The app may reach
