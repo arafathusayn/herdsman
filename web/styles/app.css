@@ -173,6 +173,9 @@ select:focus-visible {
   min-height: 0;
   border-right: 1px solid var(--border);
   background: var(--bg);
+  /* Its own width, not the window's, decides when its rows are too narrow
+     for their labels: the sidebar drags from 180px to 480px. */
+  container-type: inline-size;
 }
 
 .nav-scroll {
@@ -329,12 +332,28 @@ select:focus-visible {
   overflow-y: auto;
   padding: var(--main-pad-top) 28px 48px;
   min-width: 0;
+  /* Its own width decides what its rows can show: an open panel leaves it
+     less room than the window has. */
+  container-type: inline-size;
 }
 
 /* Beside the agent panel the right padding is dead space: the panel's border
-   already ends the column, so wide rows (the kanban, the tabs) run up to it. */
+   already ends the column, so wide rows (the kanban, the tabs) run up to it.
+   The margin, not padding, so a scrolling column's scrollbar stops short of
+   the panel instead of touching its border.
+   The bar's room is reserved whether or not the column scrolls: without this
+   the gutter was 12px while the page fit and 27px once it scrolled past the
+   window, so the board's right edge moved 15px and read as a strip apart from
+   the panel. Reserved, it is one width at every height and window width.
+   The seam is 27px = the 15px bar plus the 12px margin, the counterpart of the
+   column's 28px left padding. scrollbar-gutter needs Chrome 94, Firefox 97 or
+   Safari 18.2; an older engine ignores it and keeps the 12px/27px jump, and a
+   platform with overlay bars (macOS by default) reserves nothing, so there the
+   seam is 12px throughout. */
 .has-panel .main {
   padding-right: 0;
+  margin-right: 12px;
+  scrollbar-gutter: stable;
 }
 
 .nav-toggle {
@@ -844,6 +863,9 @@ kbd {
 
 .tabs {
   display: flex;
+  /* 40px holds the row when the labels go at 620px: a labelled row is 39.5px,
+     an icon-only one 36px, so the flip moves nothing below it. */
+  min-height: 40px;
   gap: 2px;
   border-bottom: 1px solid var(--border);
   margin-bottom: 20px;
@@ -855,7 +877,7 @@ kbd {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 9px 12px;
+  padding: 9px 8px;
   margin-bottom: -1px;
   border: 0;
   border-bottom: 2px solid transparent;
@@ -874,6 +896,25 @@ kbd {
 .tab.active {
   color: var(--text);
   border-bottom-color: var(--accent);
+}
+
+/* An open panel leaves the main column about 350px at 1000px wide, not the
+   ~610px eight labelled tabs need at this padding. The labels go rather than
+   the row scrolling, and each tab keeps its name as its title. */
+@container (max-width: 620px) {
+  .tabs {
+    gap: 0;
+  }
+
+  .tab {
+    flex: 1;
+    justify-content: center;
+    padding: 9px 4px;
+  }
+
+  .tab .tab-label {
+    display: none;
+  }
 }
 
 /* Board */
@@ -907,8 +948,12 @@ kbd {
   gap: 12px;
 }
 
-/* The Team tab: a kanban board whose columns scroll sideways when they
-   do not fit, instead of squeezing the cards. */
+/* The Team tab: a kanban board. Its lanes sit side by side when their own
+   minimum fits and stack when it does not, so a narrow main column keeps the
+   cards whole instead of scrolling them under a bar.
+   The minimum leaves the panel's gutter room: beside the default panel at
+   1440px wide the board has 497px, and the gutter's scrollbar takes its 15px
+   from that, so 250px lanes would stack a board that fits side by side. */
 .team {
   display: grid;
   gap: 12px;
@@ -922,13 +967,10 @@ kbd {
 
 .kanban {
   display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(250px, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
   gap: 12px;
   align-items: start;
-  overflow-x: auto;
   padding-bottom: 6px;
-  scroll-snap-type: x proximity;
 }
 
 .lane {
@@ -1353,6 +1395,50 @@ kbd {
   .files .file-pane {
     position: static;
     max-height: 40vh;
+  }
+}
+
+/* The workspace page's rows (the .workspace-row and .shell-row rules above):
+   the id, the label and the tabs-and-panes count. The window rule at 860px
+   cannot serve them, because what narrows that column is the agent panel and
+   not the window: at a 1440px window with the panel open at 820px the column
+   is 360px, the count's cell falls to 0px, the row grows from 35.5px to
+   113.5px and its text paints across the next column.
+
+   Three widths are in play and each number below names its own. The column's
+   border box is what getBoundingClientRect reports; clientWidth is the same
+   less the scrollbar; the @container query measures the padding box less the
+   scrollbar, which is clientWidth minus the 28px of side padding while the
+   panel is open and minus the 16px overlay padding below 860px. Measured with
+   a sentinel rule, that query box is the same scrolled or not, so the bar does
+   not move these rows: at an 855px window the box is 823px and at 484px it is
+   452px, flat or scrolling.
+
+   The count stops being worth a cell at about 120px. In the panel's sweep the
+   count's cell is 121px at a 504px column and 0px at a 500px column, and at a
+   1440px window that column is a 676px panel. So the rows answer the main
+   column's own width, which is already a container for the tab row (620px)
+   and the Files pane (720px), and drop the count at a 460px query box, with
+   the cell still ~137px at that box and narrowing to nothing 80px below it.
+
+   The two rules are not partners: the 860px rule names .shell-row alone and
+   never touched a workspace row. So with no panel the split runs from a 493px
+   to an 860px column (border box and clientWidth alike, the bar out of the
+   query), neither rule firing for the workspace row while the shell row is
+   down to two cells; at 861px the sidebar comes back into the layout and both
+   rows are three again. That is the split this round left as it found it (the
+   user's scope was the 460px container only). Below 860px the window rule
+   still owns the overlay layout for the shell row; the 460px rule owns the
+   panel's narrowing for both. */
+@container (max-width: 460px) {
+  .workspace-row > summary,
+  .shell-row {
+    grid-template-columns: 80px minmax(0, 1fr);
+  }
+
+  .workspace-row > summary > :last-child,
+  .shell-row > :last-child {
+    display: none;
   }
 }
 
@@ -2309,6 +2395,18 @@ mark {
   outline: none;
 }
 
+/* While a Log screen's panel is dragged its screen holds its size: the log's
+   400 lines re-wrap on every width change, which is most of the frame at a
+   mouse's report rate. `contain: size` stops the content from driving the
+   box's size, so the box keeps the size the layout gave it and the text stays
+   painted at every width (an earlier `content-visibility: hidden` left the
+   reader an empty box). Only a Log panel drag takes the hold — the Terminal
+   view does not re-wrap and a sidebar drag does not change the panel's width
+   — and the drag's end restores the reader's place. */
+.tail-held .tail {
+  contain: size;
+}
+
 /* While dragging, the pointer keeps its shape and text is not selected. */
 .resizing {
   cursor: col-resize;
@@ -2333,24 +2431,65 @@ mark {
   min-height: 0;
 }
 
-/* One row: close, the name with its status and agent, then the tools. */
+/* Two rows: close, the name with its status and agent, then the tools. A narrow
+   panel wraps the tools under the name instead of letting the chips paint over
+   them: at a 340px panel the title box shrank to 73px while its chips ran 62px
+   past it, over the first tool button, and the name itself got 0px. Wrapped,
+   the name takes what its chips leave and truncates, and the tools keep a row
+   of their own with the icons at its right end.
+
+   Two things move as the panel narrows, and they are not the same point.
+   Measured in Chrome in 2px steps with the app's own single-label pills, the
+   tools stop taking a row of their own and sit on the title's line from 528px
+   whatever the chip set: the title's 260px basis decides where a sibling may go
+   beside it, not the title's content. Narrower than that the tools take a line of
+   their own. The head is one row only where that line can also hold the name,
+   every chip and the 202px tool row: 528px with one or two chips, and 688, 708 or
+   716px with three, following the pane's name and the last chip's width, so the
+   head's own content decides that one, not a fixed breakpoint. Between the two,
+   the head is two rows: the tools below the title under 528px, or the chips
+   wrapped among themselves under the name at 480-686px. At the floor the chips
+   and the tools both take a line, so the head is three rows and 100px tall.
+
+   The close hangs from the head's first line and the tools from its last, so on
+   a tall head the close sits beside the name rather than centring against the
+   chips' second row, and the icons keep the head's bottom-right corner. The
+   head's own line is centred, so where the head is one row the name's line sits
+   on the 32px close's centre as it did before this change. */
 .panel-head {
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 8px 10px 6px;
+  flex-wrap: wrap;
 }
 
+.panel-head > .icon-btn {
+  /* Line one, always: on a tall head the close stays beside the name instead of
+     centring against the chips' second row. */
+  align-self: flex-start;
+}
+
+/* One line: the name, then its chips. The chips are a wrapping row of their own
+   inside it, so a title that cannot fit its chips beside the name gives them a
+   second line under it rather than run past the title. */
 .panel-title {
   display: flex;
-  align-items: center;
+  flex-wrap: nowrap;
+  align-items: flex-start;
   gap: 8px;
-  flex: 1;
+  flex: 1 1 260px;
   min-width: 0;
 }
 
 .panel-title h2 {
+  /* The name has a 40px flex basis and does not shrink under it, so it can never
+     collapse to nothing beside its chips. A short name still renders at its own
+     text width, the chips 8px after it as they always have; a long one takes what
+     the chips leave and ellipsizes. */
+  flex: 1 0 40px;
   min-width: 0;
+  max-width: max-content;
   margin: 0;
   font-size: 15px;
   font-weight: 650;
@@ -2359,11 +2498,20 @@ mark {
   white-space: nowrap;
 }
 
+/* The chips keep their own width and wrap among themselves when they run out of
+   room: an ellipsized chip reads as a broken one, a whole chip on the next line
+   reads as a narrow panel. */
 .panel-title .sub {
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
   align-items: center;
+}
+
+.panel-title .sub > * {
+  flex: none;
 }
 
 .panel-tools {
@@ -2371,6 +2519,11 @@ mark {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 2px;
+  /* Under the name, the tool row keeps the panel's right edge: the head's
+     margin would otherwise shrink-wrap it. It hangs from the head's last line,
+     so a tall title still puts the icons against the panel's corner. */
+  margin-left: auto;
+  align-self: flex-end;
 }
 
 /* The pane's details, folded to one line in the bar: Details, then its id
@@ -2458,7 +2611,9 @@ mark {
 }
 
 .tail {
-  margin: 0;
+  /* A gutter to match the pane's other rows, so the screen's own scrollbars
+     sit inset from the panel's border and foot instead of on them. */
+  margin: 0 12px 12px;
   padding: 12px 16px;
   overflow: auto;
   background: var(--t-bg);
@@ -2499,7 +2654,8 @@ mark {
 .tail-note {
   position: absolute;
   top: 6px;
-  right: 12px;
+  /* The same gutter the screen has, so the note stays inside its box. */
+  right: 24px;
   font-size: 11px;
   color: var(--faint);
   pointer-events: none;
@@ -2573,6 +2729,10 @@ mark {
   white-space: pre;
   overflow-wrap: normal;
   cursor: text;
+  /* The pane's screen is wider than the panel at most sizes and a bar there
+     eats its columns, so it is out of the layout; the wheel toward the pane,
+     the keys and a drag still reach the part off to the right. */
+  scrollbar-width: none;
 }
 
 .terminal-view.typing .tail {
@@ -3898,17 +4058,24 @@ mark {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
 }
 
 .nav-head-row h3 {
   margin: 0;
   font: inherit;
+  /* A narrow sidebar shortens the word, not the row. */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .nav-new {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex: none;
   height: 22px;
   padding: 0 7px;
   border: 1px solid var(--border);
@@ -3919,6 +4086,7 @@ mark {
   font-weight: 600;
   letter-spacing: 0;
   text-transform: none;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -3930,6 +4098,29 @@ mark {
 .nav-new .icon {
   width: 12px;
   height: 12px;
+}
+
+/* A sidebar dragged narrow keeps its foot and its heading in their rows: the
+   switch's labels give way to their icons (each button keeps its title), and
+   the New route button keeps its word, shortened to its icon past this. */
+@container (max-width: 256px) {
+  .sidebar .theme-switch button {
+    gap: 0;
+  }
+
+  .sidebar .theme-switch button span {
+    display: none;
+  }
+}
+
+@container (max-width: 210px) {
+  .nav-new {
+    padding: 0 5px;
+  }
+
+  .nav-new span {
+    display: none;
+  }
 }
 
 /* The New route dialog. */

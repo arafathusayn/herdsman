@@ -24,6 +24,8 @@ export async function appChecks(browser: Browser, mock: Mock, check: Check): Pro
     await sdkPages(browser, mock, check, errors);
     await frameAndNavigation(browser, mock, check, errors);
     await keptAcrossRenders(browser, mock, check, errors);
+    await panelLayout(browser, mock, check, errors);
+    await logPlaceAcrossRewrap(browser, mock, check, errors);
     await dialogs(browser, mock, check, errors);
     await pairing(browser, mock, check, errors);
     await linkToNewHost(browser, mock, check, errors);
@@ -315,6 +317,224 @@ async function keptAcrossRenders(browser: Browser, mock: Mock, check: Check, err
     check("activity: a new event keeps the scroll position", Math.abs(now.y - before.y) < 1, `${before.y} -> ${now.y}`);
   }
   await page.close();
+}
+
+async function panelLayout(browser: Browser, mock: Mock, check: Check, errors: string[]): Promise<void> {
+  // Opening a panel measures it through document.querySelector(".panel") inside
+  // reapplyWidths. Count those reads across a state write that keeps the pane.
+  const page = await open(browser, mock, errors, "/?r=auth");
+  await page.setViewport({ width: 900, height: 800 });
+  await page.waitForSelector('.kanban .card[data-pane="p2"]', { timeout: 5000 });
+  await page.click('.kanban .card[data-pane="p2"]');
+  await page.waitForFunction(() => document.body.classList.contains("has-panel"), { timeout: 2000 });
+  await page.waitForSelector(".panel .col-resize.left", { timeout: 2000 });
+  const navWidth = (): Promise<string> =>
+    page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--nav-size").trim());
+  await page.waitForFunction(
+    () => getComputedStyle(document.documentElement).getPropertyValue("--nav-size").trim() === "200px",
+    { timeout: 2000 },
+  );
+  const openWidth = await navWidth();
+  await sleep(100);
+  await page.evaluate(() => {
+    const original = document.querySelector.bind(document);
+    let reads = 0;
+    (document as unknown as { querySelector: (selector: string) => Element | null }).querySelector = (selector) => {
+      if (selector === ".panel") reads++;
+      return original(selector);
+    };
+    (window as unknown as { panelReads: () => number }).panelReads = () => reads;
+  });
+  mock.setStatus("p2", "idle");
+  await page.waitForSelector('.kanban .card[data-pane="p2"].s-idle', { timeout: 3000 });
+  await sleep(100);
+  const reads = await page.evaluate(() => (window as unknown as { panelReads: () => number }).panelReads());
+  check("panel layout: an unrelated state write does not re-lay out the columns", reads === 0, String(reads));
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.body.classList.contains("has-panel"), { timeout: 2000 });
+  await page.waitForFunction(
+    () => getComputedStyle(document.documentElement).getPropertyValue("--nav-size").trim() === "248px",
+    { timeout: 2000 },
+  );
+  const closedWidth = await navWidth();
+  check(
+    "panel layout: opening and closing still re-lay out the columns",
+    openWidth === "200px" && closedWidth === "248px",
+    `${openWidth} -> ${closedWidth}`,
+  );
+  await page.close();
+}
+
+/**
+ * A panel drag narrows the Log screen and re-wraps its text. The reader's
+ * place is a character of the log and its offset from the screen's top edge:
+ * after the drag that character must still sit at that offset, and the log
+ * must have stayed painted while the pointer moved. A log at its bottom stays
+ * at its bottom.
+ */
+async function logPlaceAcrossRewrap(browser: Browser, mock: Mock, check: Check, errors: string[]): Promise<void> {
+  mock.paneText = Array.from(
+    { length: 400 },
+    (_, i) => `line ${String(i).padStart(3, "0")} ${"the agent writes a long line of output here ".repeat(3)}`,
+  ).join("\n");
+  const page = await open(browser, mock, errors, "/?r=auth");
+  try {
+    await page.setViewport({ width: 1300, height: 800 });
+    await page.waitForSelector('.kanban .card[data-pane="p2"]', { timeout: 5000 });
+    await page.click('.kanban .card[data-pane="p2"]');
+    await page.waitForFunction(() => document.body.classList.contains("has-panel"), { timeout: 2000 });
+    await page.waitForFunction(() => document.querySelector(".tail")?.textContent?.includes("line 399"), {
+      timeout: 5000,
+    });
+
+    // The first character on screen and its row's offset from the screen's
+    // top (no argument), or where a given character sits now (its offset and
+    // whether its row is the first on screen). Which characters a browser puts
+    // on which row is layout; a Range over one character reports it.
+    const place = (
+      wanted: number | null = null,
+    ): Promise<{ at: number; dy: number; first: boolean; top: number; room: number }> =>
+      page.evaluate((at) => {
+        const tail = document.querySelector<HTMLElement>(".panel .tail")!;
+        const box = tail.getBoundingClientRect();
+        const nodes: Text[] = [];
+        const walker = document.createTreeWalker(tail, NodeFilter.SHOW_TEXT);
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n as Text);
+        const starts: number[] = [];
+        let total = 0;
+        for (const node of nodes) {
+          starts.push(total);
+          total += node.data.length;
+        }
+        const rectAt = (index: number): DOMRect => {
+          let i = 0;
+          for (let k = 0; k < nodes.length && starts[k]! <= index; k++) i = k;
+          const node = nodes[i]!;
+          const offset = Math.min(index - starts[i]!, Math.max(0, node.data.length - 1));
+          const r = document.createRange();
+          r.setStart(node, offset);
+          r.setEnd(node, Math.min(offset + 1, node.data.length));
+          return r.getBoundingClientRect();
+        };
+        const topAt = (index: number): number => rectAt(index).top;
+        const out = {
+          at: at ?? 0,
+          dy: 0,
+          first: false,
+          top: Math.round(tail.scrollTop),
+          room: Math.round(tail.scrollHeight - tail.clientHeight),
+        };
+        if (at !== null) {
+          // The row starts at or above the screen's top and still reaches
+          // into it: the first visible row, even when its top is clipped.
+          const rect = rectAt(at);
+          out.dy = rect.top - box.top;
+          out.first = out.dy <= 0.5 && rect.bottom > box.top + 0.5;
+          return out;
+        }
+        // The first row on screen is the last character whose row starts at
+        // or above the screen's top edge, walked back to the row's start.
+        let lo = 0;
+        let hi = total - 1;
+        let hit = -1;
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1;
+          if (topAt(mid) <= box.top + 0.5) {
+            hit = mid;
+            lo = mid + 1;
+          } else {
+            hi = mid - 1;
+          }
+        }
+        if (hit >= 0) {
+          const row = topAt(hit);
+          let from = 0;
+          let to = hit;
+          while (from <= to) {
+            const mid = (from + to) >> 1;
+            if (Math.abs(topAt(mid) - row) < 0.5) {
+              out.at = mid;
+              to = mid - 1;
+            } else {
+              from = mid + 1;
+            }
+          }
+        }
+        out.dy = topAt(out.at) - box.top;
+        out.first = true;
+        return out;
+      }, wanted);
+
+    const drag = async (dx: number): Promise<void> => {
+      const handle = await page.$(".panel .col-resize.left");
+      const box = await handle?.boundingBox();
+      if (!box) throw new Error("the panel's resize handle has no box");
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      for (let i = 1; i <= 8; i++) await page.mouse.move(x + (dx * i) / 8, y);
+      await page.mouse.up();
+      await sleep(100);
+    };
+
+    await page.evaluate(() => {
+      const tail = document.querySelector<HTMLElement>(".panel .tail")!;
+      tail.scrollTop = 900;
+    });
+    // A mouse down on the handle takes the hold before any move.
+    const handle = await page.$(".panel .col-resize.left");
+    const box = await handle!.boundingBox();
+    await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+    await page.mouse.down();
+    const held = await page.evaluate(() => {
+      const tail = document.querySelector<HTMLElement>(".panel .tail")!;
+      const style = getComputedStyle(tail);
+      return {
+        held: document.body.classList.contains("tail-held"),
+        contain: style.contain,
+        visibility: style.contentVisibility,
+        text: (tail.textContent ?? "").length,
+      };
+    });
+    await page.mouse.up();
+    await sleep(100);
+    check(
+      "log place: the drag holds the screen painted",
+      held.held && held.contain.includes("size"),
+      JSON.stringify(held),
+    );
+    check("log place: the log's text is on screen during the hold", held.text > 10000, String(held.text));
+
+    const before = await place();
+    check("log place: the log is scrolled to its middle", before.top > 0, JSON.stringify(before));
+    await drag(240);
+    // The anchored character's row is the first on screen at the same offset
+    // after the rewrap; the pixel offset alone would have moved it.
+    const after = await place(before.at);
+    check(
+      "log place: a re-wrapping drag keeps the same line at the same offset",
+      after.first && Math.abs(after.dy - before.dy) <= 1.5,
+      `${JSON.stringify(before)} -> ${JSON.stringify(after)}`,
+    );
+
+    // The bottom-follow case: a screen at its bottom stays there.
+    await page.evaluate(() => {
+      const tail = document.querySelector<HTMLElement>(".panel .tail")!;
+      tail.scrollTop = tail.scrollHeight;
+    });
+    await sleep(100);
+    await drag(-120);
+    const bottom = await place();
+    check(
+      "log place: a log at its bottom follows it across a drag",
+      bottom !== null && bottom.room - bottom.top <= 2,
+      JSON.stringify(bottom),
+    );
+  } finally {
+    mock.paneText = null;
+    await page.close();
+  }
 }
 
 async function dialogs(browser: Browser, mock: Mock, check: Check, errors: string[]): Promise<void> {

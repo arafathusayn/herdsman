@@ -19,7 +19,7 @@ import {
 import { canonicalRoute, Index, paneSize, team } from "./model.ts";
 import { pageById } from "./pages/index.tsx";
 import { isMac, openPalette, paletteOpen } from "./palette.tsx";
-import { loadWidths, navResizer } from "./resize.tsx";
+import { loadWidths, navResizer, reapplyWidths } from "./resize.tsx";
 import { bindHost } from "./sdk/index.ts";
 import { type App, store } from "./store.ts";
 import { installTooltips } from "./tooltip.tsx";
@@ -163,6 +163,8 @@ effect(() => {
 });
 effect(() => {
   document.body.classList.toggle("nav-collapsed", navCollapsed());
+  // The columns share the window: collapsing the sidebar gives the panel its room back.
+  reapplyWidths();
 });
 
 applyTheme(store.app.theme);
@@ -170,8 +172,14 @@ applyTermScheme(loadTermScheme(), false);
 applyCodeTheme(loadCodeTheme(), false);
 loadWidths();
 installTooltips();
+const hasPanel = memo(() => !!store.state().view.pane);
 effect(() => {
-  document.body.classList.toggle("has-panel", !!store.state().view.pane);
+  document.body.classList.toggle("has-panel", hasPanel());
+  // Opening a panel takes its room from the sidebar as well as the main
+  // column. Its element lands with this update, so lay the columns out again
+  // once the frame has run and its width can be measured.
+  reapplyWidths();
+  requestAnimationFrame(() => reapplyWidths());
 });
 // The user's own clicks and keys (route tabs, Changes, a terminal) say the
 // user is here, at most every 10 s (A33); timers never do.

@@ -12,9 +12,10 @@ import { Pill } from "../components/status.tsx";
 import { icons } from "../icons.ts";
 import { afterSend, type Member, roleName } from "../model.ts";
 import { isMac } from "../palette.tsx";
-import { panelResizer } from "../resize.tsx";
+import { onDragHold, onDragSettled, panelResizer, reapplyWidths } from "../resize.tsx";
 import { store } from "../store.ts";
 import {
+  fitSize,
   type Input,
   InputQueue,
   keyInput,
@@ -24,6 +25,7 @@ import {
   saveZoom,
   typedText,
   WheelLines,
+  zoomFont,
   zoomKey,
 } from "../terminal.ts";
 import type { Action } from "../types.ts";
@@ -37,8 +39,6 @@ const infoKey = "herdsman.pane-info";
 const defaultPlaceholder = "Message this agent…  (⌘/Ctrl+Enter to send)";
 const baseFont = 12;
 const minFont = 8;
-/** The smallest the user's own zoom takes the terminal text. */
-const zoomedMin = 6;
 /** After input, the pane is read every fastPoll ms for fastFor ms. */
 const fastPoll = 50;
 const fastFor = 800;
@@ -70,6 +70,51 @@ const views: readonly { id: PaneView; glyph: readonly string[]; label: string; t
   },
 ];
 
+/** A place on the Log screen: a character of its text, and that row's offset from the screen's top. */
+interface TailAnchor {
+  at: number;
+  dy: number;
+  /** The screen's text when the anchor was taken: `at` indexes it. */
+  text: string;
+}
+
+/** A text node of the screen and the character offset where it starts. */
+interface TailRun {
+  node: Text;
+  start: number;
+}
+
+/** The characters the screen's runs hold, in the order `tailRuns` numbers them. */
+function runText(runs: TailRun[]): string {
+  return runs.map((run) => run.node.nodeValue ?? "").join("");
+}
+
+/**
+ * How many characters the start of the screen's text lost since an anchor was
+ * taken, or null when the new text is not the old one's tail. A pane read
+ * returns the pane's last 400 lines, so while output streams the window slides
+ * and every character offset moves back by the dropped prefix. Null means the
+ * pane was rewritten, and the caller falls back to the pixel offset.
+ */
+function tailShift(before: string, after: string): number | null {
+  if (before === after) return 0;
+  if (!before.length || !after.length) return null;
+  // The longest prefix of `after` that is a suffix of `before` is the kept
+  // part; the KMP failure table finds it in one pass.
+  const all = `${after}\u0000${before}`;
+  const fail = new Uint32Array(all.length);
+  for (let i = 1; i < all.length; i++) {
+    let k = fail[i - 1]!;
+    while (k && all[i] !== all[k]) k = fail[k - 1]!;
+    if (all[i] === all[k]) k++;
+    fail[i] = k;
+  }
+  const kept = fail[all.length - 1]!;
+  // A short coincidence is a rewrite, not a slid window.
+  if (kept < Math.min(64, before.length, after.length)) return null;
+  return before.length - kept;
+}
+
 interface PanelSnapshot {
   member: Member | null;
   hasAdjutant: boolean;
@@ -82,7 +127,6 @@ interface PanelSnapshot {
   font: number;
   lineHeight: string;
   screen: { text: string; palette: Palette | null };
-  resizer: HTMLElement | null;
 }
 export interface AgentHandle {
   focusComposer: () => void;
@@ -102,7 +146,6 @@ class AgentController implements AgentHandle {
     font: baseFont,
     lineHeight: "",
     screen: { text: "", palette: null },
-    resizer: null,
   });
   readonly state = this.data[0];
   private set(patch: Partial<PanelSnapshot>): void {
@@ -145,6 +188,8 @@ class AgentController implements AgentHandle {
   private rowFitted = false;
   private timer = 0;
   private stuck = true;
+  /** Where the screen was when a drag's hold began, if one did. */
+  private tailHeld: { top: number; bottom: boolean; anchor: TailAnchor | null } | null = null;
   private truncated = false;
   private palKey = "";
   private dead = false;
@@ -161,11 +206,20 @@ class AgentController implements AgentHandle {
   }
 
   mount(): void {
-    this.set({ resizer: panelResizer(this.el) });
+    // Placed once, outside the snapshot: a node kept in state is re-inserted on
+    // every write, which drops the pointer capture and focus of a drag.
+    this.el.append(panelResizer(this.el));
     this.fit = new ResizeObserver(() => this.fitFont());
     this.fit.observe(this.tail);
     this.fit.observe(this.want);
+    onDragHold((panel) => showing?.holdTail(panel) ?? false);
+    // A drag ends the font's hold and lands the reader's offset, wherever the
+    // panel that drag started from is now.
+    onDragSettled(() => showing?.settleDrag());
     this.applyView();
+    // The panel's own width is what the sidebar's room is measured against,
+    // and only now is it in the document.
+    reapplyWidths();
     this.start();
   }
   tailScroll(): void {
@@ -231,6 +285,167 @@ class AgentController implements AgentHandle {
     this.applyView();
     this.poke();
     if (v === "terminal") this.termInput.focus({ preventScroll: true });
+  }
+
+  /** Whether a column drag is under way: the body carries its class until then. */
+  private dragging(): boolean {
+    return document.body.classList.contains("resizing");
+  }
+
+  /** Whether the screen is scrolled to its bottom: the offsets a restore keeps. */
+  private atBottom(): boolean {
+    return this.tail.scrollHeight - this.tail.scrollTop - this.tail.clientHeight < 24;
+  }
+
+  /**
+   * Before a drag's hold freezes the screen's size: remember where it was
+   * scrolled, and the first row on screen, so the drag's end can put the
+   * reader back even though the log re-wraps at the new width. A screen at its
+   * bottom follows the output instead (`stuck` already says so). Only the Log
+   * view wraps on every width, and only a panel drag changes its width: the
+   * Terminal view is `white-space: pre` and a sidebar drag leaves the panel
+   * alone, so neither is held. Returns whether it took the hold, for the
+   * body's class.
+   */
+  holdTail(panel: boolean): boolean {
+    if (!this.tail || this.dragging() || !panel || this.view !== "log") return false;
+    const bottom = this.atBottom();
+    // A log at its bottom follows the output instead, so only a reader above
+    // it needs the line they were on kept.
+    this.tailHeld = { top: this.tail.scrollTop, bottom, anchor: bottom ? null : this.anchorTail() };
+    document.body.classList.add("tail-held");
+    return true;
+  }
+
+  /** A column drag ended: the fit is exact again, and the reader's offset back. */
+  settleDrag(): void {
+    this.fitFont();
+    this.releaseTail();
+  }
+
+  /** After the drag's hold: the reader's offset back, clamped, or the bottom. */
+  private releaseTail(): void {
+    const held = this.tailHeld;
+    this.tailHeld = null;
+    if (!held || !this.tail) return;
+    if (held.bottom) this.tail.scrollTop = this.tail.scrollHeight;
+    else if (!held.anchor || !this.landTail(held.anchor))
+      this.tail.scrollTop = Math.min(held.top, Math.max(0, this.tail.scrollHeight - this.tail.clientHeight));
+    this.stuck = held.bottom;
+  }
+
+  /** The screen's text nodes in document order, with the character offset where each starts. */
+  private tailRuns(): TailRun[] {
+    const runs: TailRun[] = [];
+    let at = 0;
+    const walk = (n: Node): void => {
+      for (let c = n.firstChild; c; c = c.nextSibling) {
+        if (c.nodeType === 3) {
+          const node = c as Text;
+          runs.push({ node, start: at });
+          at += node.nodeValue?.length ?? 0;
+        } else {
+          walk(c);
+        }
+      }
+    };
+    walk(this.tail);
+    return runs;
+  }
+
+  /** The run holding a character, or the last one for an offset past the text. */
+  private runAt(runs: TailRun[], at: number): TailRun | null {
+    let found: TailRun | null = null;
+    for (const run of runs) {
+      if (run.start > at) break;
+      found = run;
+    }
+    return found;
+  }
+
+  /** The top of the row holding one character, as the browser laid it out. */
+  private rowTop(run: TailRun, at: number): number {
+    const text = run.node.nodeValue ?? "";
+    const offset = Math.min(Math.max(at - run.start, 0), Math.max(0, text.length - 1));
+    const range = document.createRange();
+    range.setStart(run.node, offset);
+    range.setEnd(run.node, Math.min(offset + 1, text.length));
+    return range.getBoundingClientRect().top;
+  }
+
+  /**
+   * The first row on screen, as the character it starts with and that row's
+   * offset from the screen's top. The log re-wraps at every width, so a pixel
+   * offset alone lands on another line after the drag; the character is the
+   * part of the text that stays put.
+   */
+  private anchorTail(): TailAnchor | null {
+    if (!this.tail || typeof document.createRange !== "function") return null;
+    const runs = this.tailRuns();
+    const text = runText(runs);
+    if (!text.length) return null;
+    const total = text.length;
+    const box = this.tail.getBoundingClientRect();
+    const topAt = (at: number): number => {
+      const run = this.runAt(runs, at);
+      return run ? this.rowTop(run, at) : box.top;
+    };
+    // The last character whose row starts at or above the screen's top edge is
+    // on the first visible row; walk back to that row's first character, so
+    // the anchor is the row the reader sees, not wherever the search landed.
+    let lo = 0;
+    let hi = total - 1;
+    let hit = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (topAt(mid) <= box.top + 0.5) {
+        hit = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    let at = 0;
+    if (hit >= 0) {
+      const row = topAt(hit);
+      let first = 0;
+      let from = 0;
+      let to = hit;
+      while (from <= to) {
+        const mid = (from + to) >> 1;
+        if (Math.abs(topAt(mid) - row) < 0.5) {
+          first = mid;
+          to = mid - 1;
+        } else {
+          from = mid + 1;
+        }
+      }
+      at = first;
+    }
+    return { at, dy: topAt(at) - box.top, text };
+  }
+
+  /** Puts the anchored row back at its offset at the width the drag settled on. */
+  private landTail(anchor: TailAnchor): boolean {
+    if (!this.tail || typeof document.createRange !== "function") return false;
+    const runs = this.tailRuns();
+    const text = runText(runs);
+    const total = text.length;
+    if (!total) return false;
+    // The pane poll can replace the screen's text mid-drag; the anchor is a
+    // character of the text it was taken from, so map it to the same character
+    // in the new window before measuring. A rewritten screen falls back to the
+    // pixel offset.
+    const shift = tailShift(anchor.text, text);
+    if (shift === null || anchor.at < shift) return false;
+    const at = Math.min(anchor.at - shift, total - 1);
+    const run = this.runAt(runs, at);
+    if (!run) return false;
+    const top = this.rowTop(run, at);
+    const box = this.tail.getBoundingClientRect();
+    const max = Math.max(0, this.tail.scrollHeight - this.tail.clientHeight);
+    this.tail.scrollTop = Math.min(Math.max(0, this.tail.scrollTop + top - (box.top + anchor.dy)), max);
+    return true;
   }
 
   private applyView(): void {
@@ -361,9 +576,14 @@ class AgentController implements AgentHandle {
         const cut = Math.max(0, this.want.offsetWidth - this.el.offsetWidth);
         const room =
           this.tail.clientWidth + cut - Number.parseFloat(cs.paddingLeft) - Number.parseFloat(cs.paddingRight) - 1;
-        font = Math.min(baseFont, Math.max(minFont, Math.floor((room / (this.cols * this.unit)) * 10) / 10));
+        // While the panel is dragged, a size that grows is held until it gains
+        // half a pixel: each change re-renders the screen, and the text would
+        // pump otherwise. A shrink is always taken, and the end of the drag
+        // lands the exact fit. `current` is the unzoomed fit, as `this.font`
+        // carries the user's zoom.
+        font = fitSize(this.font / this.zoom, room / (this.cols * this.unit), baseFont, minFont, this.dragging());
       }
-      font = Math.max(zoomedMin, Math.round(font * this.zoom * 10) / 10);
+      font = zoomFont(font, this.zoom);
     }
     if (font === this.font) return;
     this.set({ font });
@@ -534,14 +754,16 @@ function PanelHead(props: { member: Member; controller: AgentController }) {
         <Icon paths={icons.close} />
       </button>
       <div class="panel-title">
-        <h2>{props.member.title}</h2>
+        <h2 title={props.member.title}>{props.member.title}</h2>
         <div class="sub">
           <Pill status={props.member.status} />
           <Show when={props.member.role === "adjutant" || props.member.role === "orchestrator"}>
             <span class={`chip role-${props.member.role}`}>{roleName[props.member.role]}</span>
           </Show>
           <Show when={props.member.agent?.agent}>
-            <span class="chip">{props.member.agent?.display_agent ?? props.member.agent?.agent}</span>
+            <span class="chip" title={props.member.agent?.display_agent ?? props.member.agent?.agent}>
+              {props.member.agent?.display_agent ?? props.member.agent?.agent}
+            </span>
           </Show>
         </div>
       </div>
@@ -766,10 +988,15 @@ function PanelView(props: { controller: AgentController }) {
           controller.want = element;
         }}
       />
-      <>{state().resizer}</>
     </aside>
   );
 }
+
+/**
+ * The panel showing, if any: a drag on either column ends its hold and lands
+ * its exact fit, and every panel while one loads can end the last page's drag.
+ */
+let showing: AgentController | null = null;
 
 export function AgentPanel(props: {
   pane: string;
@@ -780,6 +1007,7 @@ export function AgentPanel(props: {
   handle?: (handle: AgentHandle | null) => void;
 }) {
   const controller = new AgentController(props.pane, props.kinds);
+  showing = controller;
   effect(() => {
     const member = props.member,
       size = props.size,
@@ -793,5 +1021,8 @@ export function AgentPanel(props: {
   const view = <PanelView controller={controller} />;
   controller.mount();
   props.handle?.(controller);
+  onCleanup(() => {
+    if (showing === controller) showing = null;
+  });
   return view;
 }
