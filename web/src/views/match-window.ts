@@ -4,7 +4,7 @@
 // unrendered rows above and below stand as two spacers, so the scrollbar still
 // spans every match while the DOM holds one window.
 
-import { memo, signal } from "@reactre/core";
+import { effect, memo, signal } from "@reactre/core";
 
 /** How many search rows render at once; the count label still names every match. */
 export const visibleMatches = 200;
@@ -32,6 +32,10 @@ export function useMatchWindow(count: () => number): MatchWindow {
   const [held, setHeld] = signal(0);
   const last = memo(() => Math.max(0, count() - visibleMatches));
   const start = memo(() => Math.max(0, Math.min(held(), last())));
+  effect(() => {
+    const limit = last();
+    if (held() > limit) setHeld(limit);
+  });
   let box: HTMLElement | null = null;
   return {
     start,
@@ -40,7 +44,7 @@ export function useMatchWindow(count: () => number): MatchWindow {
     follow: (element) => {
       box = element;
       const next = Math.max(0, Math.min(Math.floor(element.scrollTop / rowHeight), last()));
-      if (next !== start()) setHeld(next);
+      if (next !== held()) setHeld(next);
     },
     reveal: (index) => {
       const shown = start();

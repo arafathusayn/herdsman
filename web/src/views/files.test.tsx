@@ -542,3 +542,22 @@ test("a route with a different name, folder on disk or id is a new route, not th
   v.update({ ...routeOf(files), name: "renamed" }, "");
   expect(v.state().route?.name).toBe("renamed");
 });
+
+test("a deeply scrolled match window forgets its offset after a shrink and regrow", () => {
+  const v = createView("r1");
+  v.update(routeOf(manyFiles), "");
+  typeSearch(v, "report");
+  const list = child(v.el, 0, 1);
+  list["scrollTop"] = 40 * 250;
+  dispatch(list, "scroll");
+  expect(listRows(list)[0]!.getAttribute("title")).toBe(manyFiles[250]!.path);
+
+  v.update(routeOf(manyFiles.slice(0, 100)), "");
+  expect(listRows(list).length).toBe(100);
+  list["scrollTop"] = 0;
+  dispatch(list, "scroll");
+
+  v.update(routeOf(manyFiles), "");
+  expect(listRows(list)[0]!.getAttribute("title")).toBe(manyFiles[0]!.path);
+});
+
