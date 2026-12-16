@@ -578,3 +578,67 @@ test("remounting a loaded search with an active cursor past the window keeps the
   dispatch(child(second, 0, 0, 1), "keydown", { key: "Enter" });
   expect(went).toEqual([{ file: manyFiles[250]!.path }]);
 });
+
+const realRowHeightQuery = (height: number): void => {
+  proto["querySelector"] = (selector: string) =>
+    selector === ".file-row"
+      ? { getBoundingClientRect: () => ({ height }), offsetHeight: height }
+      : selector.includes(".file-row.cursor")
+        ? { scrollIntoView: () => {} }
+        : null;
+};
+
+test("ArrowDown past the 200-row window keeps the cursor rendered at the real row height", () => {
+  const rowHeight = 48;
+  realRowHeightQuery(rowHeight);
+  const v = createView("r1");
+  v.update(routeOf(manyFiles), "");
+  typeSearch(v, "report");
+  const list = child(v.el, 0, 1);
+  const search = child(v.el, 0, 0, 1);
+  const cursor = (): string | undefined =>
+    listRows(list)
+      .find((row) => row.className.includes("cursor"))
+      ?.getAttribute("title") ?? undefined;
+
+  for (let i = 0; i < 199; i++) dispatch(search, "keydown", { key: "ArrowDown" });
+  expect(cursor()).toBe(manyFiles[199]!.path);
+  list["scrollTop"] = rowHeight * 190;
+  dispatch(list, "scroll");
+  expect(cursor()).toBe(manyFiles[199]!.path);
+
+  dispatch(search, "keydown", { key: "ArrowDown" });
+  expect(cursor()).toBe(manyFiles[200]!.path);
+  list["scrollTop"] = rowHeight * 191;
+  dispatch(list, "scroll");
+  expect(cursor()).toBe(manyFiles[200]!.path);
+
+  dispatch(search, "keydown", { key: "ArrowDown" });
+  expect(cursor()).toBe(manyFiles[201]!.path);
+});
+
+test("remounting with a deep cursor aligns the list scroll with the real row height", () => {
+  const rowHeight = 48;
+  realRowHeightQuery(rowHeight);
+  const state = createFilesState("r1");
+  const first = mount(() => <FilesView state={state} />);
+  state.update(routeOf(manyFiles), "");
+  const search = child(first, 0, 0, 1);
+  search["value"] = "report";
+  dispatch(search, "input");
+  for (let i = 0; i < 250; i++) dispatch(search, "keydown", { key: "ArrowDown" });
+  disposeMounted();
+
+  const second = mount(() => <FilesView state={state} />);
+  const list = child(second, 0, 1);
+  const cursor = (): string | undefined =>
+    listRows(list)
+      .find((row) => row.className.includes("cursor"))
+      ?.getAttribute("title") ?? undefined;
+  expect(Number(list["scrollTop"] ?? 0)).toBe(51 * rowHeight);
+  expect(listRows(list)[0]!.getAttribute("title")).toBe(manyFiles[51]!.path);
+  expect(cursor()).toBe(manyFiles[250]!.path);
+
+  dispatch(child(second, 0, 0, 1), "keydown", { key: "ArrowDown" });
+  expect(cursor()).toBe(manyFiles[251]!.path);
+});

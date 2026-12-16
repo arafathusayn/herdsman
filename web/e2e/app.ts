@@ -25,6 +25,7 @@ export async function appChecks(browser: Browser, mock: Mock, check: Check): Pro
     await frameAndNavigation(browser, mock, check, errors);
     await keptAcrossRenders(browser, mock, check, errors);
     await artifactsReturn(browser, mock, check, errors);
+    await matchWindowKeyboard(browser, mock, check, errors);
     await dialogs(browser, mock, check, errors);
     await pairing(browser, mock, check, errors);
     await linkToNewHost(browser, mock, check, errors);
@@ -354,6 +355,193 @@ async function artifactsReturn(browser: Browser, mock: Mock, check: Check, error
     "artifacts: returning to the tab keeps the filtered list",
     (await page.$$eval(".files.artifacts .file-row", (rows) => rows.map((row) => row.getAttribute("title")))).join() ===
       "/code/proj/.herdsman/auth/deep/review.html",
+  );
+  await page.close();
+}
+
+async function matchWindowKeyboard(browser: Browser, mock: Mock, check: Check, errors: string[]): Promise<void> {
+  const page = await open(browser, mock, errors, "/?r=old");
+  const clickTab = async (label: string): Promise<boolean> =>
+    page.evaluate((text) => {
+      const tab = [...document.querySelectorAll<HTMLElement>(".tabs .tab")].find(
+        (element) => element.textContent?.trim() === text,
+      );
+      tab?.click();
+      return !!tab;
+    }, label);
+  const settle = async (): Promise<void> => {
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        }),
+    );
+  };
+  const listState = (selector: string) =>
+    page.evaluate((rootSelector) => {
+      const root = document.querySelector(rootSelector);
+      const list = root?.querySelector<HTMLElement>(".file-groups");
+      const cursor = list?.querySelector<HTMLElement>(".file-row.cursor");
+      if (!list || !cursor) {
+        return {
+          cursor: cursor?.getAttribute("title") ?? "",
+          visible: false,
+          inView: 0,
+          scrollTop: list?.scrollTop ?? 0,
+        };
+      }
+      const box = list.getBoundingClientRect();
+      const row = cursor.getBoundingClientRect();
+      const visible = row.top >= box.top - 1 && row.bottom <= box.bottom + 1;
+      const rows = [...list.querySelectorAll<HTMLElement>(".file-row")];
+      const inView = rows.filter((entry) => {
+        const rect = entry.getBoundingClientRect();
+        return rect.bottom > box.top + 1 && rect.top < box.bottom - 1;
+      }).length;
+      return { cursor: cursor.getAttribute("title") ?? "", visible, inView, scrollTop: list.scrollTop };
+    }, selector);
+  const search = async (selector: string, value: string): Promise<void> => {
+    await page.$eval(
+      selector,
+      (input, text) => {
+        const field = input as HTMLInputElement;
+        field.value = text;
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      },
+      value,
+    );
+    await settle();
+  };
+  const press = async (count: number): Promise<void> => {
+    for (let i = 0; i < count; i++) await page.keyboard.press("ArrowDown");
+    await settle();
+  };
+  await page.waitForSelector(".tabs .tab", { timeout: 5000 });
+  check("match window: the Docs tab opens", await clickTab("Docs"));
+  await page.waitForSelector(".files:not(.artifacts) .file-groups", { timeout: 5000 });
+  await search(".files:not(.artifacts) input[type=search]", "report");
+  await page.waitForFunction(
+    () =>
+      document.querySelectorAll(".files:not(.artifacts) .file-row").length === 200 &&
+      document.querySelector(".files:not(.artifacts) .files-count")?.textContent === "600/600",
+    { timeout: 3000 },
+  );
+  await page.focus(".files:not(.artifacts) input[type=search]");
+  const filesRoot = ".files:not(.artifacts)";
+  await press(199);
+  let state = await listState(filesRoot);
+  check(
+    "files window: cursor 199 is visible",
+    state.cursor === "reports/f199-report.md" && state.visible,
+    JSON.stringify(state),
+  );
+  await press(1);
+  state = await listState(filesRoot);
+  check(
+    "files window: ArrowDown across 200 keeps the cursor rendered and visible",
+    state.cursor === "reports/f200-report.md" && state.visible,
+    JSON.stringify(state),
+  );
+  await press(1);
+  state = await listState(filesRoot);
+  check(
+    "files window: ArrowDown 201 keeps the cursor rendered and visible",
+    state.cursor === "reports/f201-report.md" && state.visible,
+    JSON.stringify(state),
+  );
+  await press(49);
+  state = await listState(filesRoot);
+  check(
+    "files window: cursor 250 is visible before remount",
+    state.cursor === "reports/f250-report.md" && state.visible,
+    JSON.stringify(state),
+  );
+  check("match window: the Team tab opens", await clickTab("Team"));
+  await page.waitForSelector(".team", { timeout: 2000 });
+  check("match window: the Docs tab reopens", await clickTab("Docs"));
+  await page.waitForSelector(`${filesRoot} .file-row`, { timeout: 5000 });
+  await settle();
+  state = await listState(filesRoot);
+  check(
+    "files remount: scroll aligns with the revealed cursor",
+    state.scrollTop > 0 && state.cursor === "reports/f250-report.md",
+    JSON.stringify(state),
+  );
+  check("files remount: cursor is visible and rows paint", state.visible && state.inView > 0, JSON.stringify(state));
+  await page.focus(`${filesRoot} input[type=search]`);
+  await press(1);
+  state = await listState(filesRoot);
+  check(
+    "files remount: ArrowDown past 250 works",
+    state.cursor === "reports/f251-report.md" && state.visible,
+    JSON.stringify(state),
+  );
+
+  check("match window: the Artifacts tab opens", await clickTab("Artifacts"));
+  await page.waitForSelector(".files.artifacts .file-groups", { timeout: 5000 });
+  await page.waitForFunction(() => document.querySelector(".files.artifacts .files-count")?.textContent === "600", {
+    timeout: 5000,
+  });
+  await search(".files.artifacts input[type=search]", "report");
+  await page.waitForFunction(
+    () =>
+      document.querySelectorAll(".files.artifacts .file-row").length === 200 &&
+      document.querySelector(".files.artifacts .files-count")?.textContent === "600/600",
+    { timeout: 3000 },
+  );
+  await page.focus(".files.artifacts input[type=search]");
+  const artifactsRoot = ".files.artifacts";
+  await press(199);
+  state = await listState(artifactsRoot);
+  check(
+    "artifacts window: cursor 199 is visible",
+    state.cursor === "/work/reports/r199-report.html" && state.visible,
+    JSON.stringify(state),
+  );
+  await press(1);
+  state = await listState(artifactsRoot);
+  check(
+    "artifacts window: ArrowDown across 200 keeps the cursor rendered and visible",
+    state.cursor === "/work/reports/r200-report.html" && state.visible,
+    JSON.stringify(state),
+  );
+  await press(1);
+  state = await listState(artifactsRoot);
+  check(
+    "artifacts window: ArrowDown 201 keeps the cursor rendered and visible",
+    state.cursor === "/work/reports/r201-report.html" && state.visible,
+    JSON.stringify(state),
+  );
+  await press(49);
+  state = await listState(artifactsRoot);
+  check(
+    "artifacts window: cursor 250 is visible before remount",
+    state.cursor === "/work/reports/r250-report.html" && state.visible,
+    JSON.stringify(state),
+  );
+  check("match window: the Team tab opens again", await clickTab("Team"));
+  await page.waitForSelector(".team", { timeout: 2000 });
+  check("match window: the Artifacts tab reopens", await clickTab("Artifacts"));
+  await page.waitForSelector(`${artifactsRoot} .file-row`, { timeout: 5000 });
+  await settle();
+  state = await listState(artifactsRoot);
+  check(
+    "artifacts remount: scroll aligns with the revealed cursor",
+    state.scrollTop > 0 && state.cursor === "/work/reports/r250-report.html",
+    JSON.stringify(state),
+  );
+  check(
+    "artifacts remount: cursor is visible and rows paint",
+    state.visible && state.inView > 0,
+    JSON.stringify(state),
+  );
+  await page.focus(`${artifactsRoot} input[type=search]`);
+  await press(1);
+  state = await listState(artifactsRoot);
+  check(
+    "artifacts remount: ArrowDown past 250 works",
+    state.cursor === "/work/reports/r251-report.html" && state.visible,
+    JSON.stringify(state),
   );
   await page.close();
 }

@@ -92,6 +92,17 @@ const route = (id: string, live: boolean, extra: Record<string, unknown> = {}) =
   live,
   ...extra,
 });
+const bulkFiles = Array.from({ length: 600 }, (_, i) => ({
+  path: `reports/f${String(i).padStart(3, "0")}-report.md`,
+  size: 1000 + i,
+  modified: "2026-10-27T00:00:00Z",
+}));
+const bulkArtifacts = Array.from({ length: 600 }, (_, i) => ({
+  root: "/work/reports",
+  path: `r${String(i).padStart(3, "0")}-report.html`,
+  size: 1000 + i,
+  modified: "2026-10-27T00:00:00Z",
+}));
 
 /** One activity event, `n` minutes after 09:00 on 2026-10-27. */
 export function entry(n: number, text = `note ${n}`) {
@@ -186,7 +197,7 @@ export function startMock(dist: string): Mock {
         // The route view holds the newest line; three older ones are paged (A24).
         older_run_state: 3,
       }),
-      route("old", false),
+      route("old", false, { files: bulkFiles }),
     ],
   });
   // Enough activity to scroll the Activity tab.
@@ -265,19 +276,21 @@ export function startMock(dist: string): Mock {
     if (p === "/api/choices") return Response.json({ picks: mock.picks });
     if (p === "/api/artifacts/open" && req.method === "POST")
       return Response.json({ url: "data:text/html,%3Cp%3Ex%3C/p%3E" });
-    if (p === "/api/artifacts")
-      return Response.json({
-        roots: [],
-        artifacts: [
-          { root: "/code/proj/.herdsman/auth", path: "plan.html", size: 200, modified: "2026-10-27T00:00:00Z" },
-          {
-            root: "/code/proj/.herdsman/auth",
-            path: "deep/review.html",
-            size: 300,
-            modified: "2026-10-27T00:00:00Z",
-          },
-        ],
-      });
+    if (p === "/api/artifacts") {
+      const artifacts =
+        url.searchParams.get("route") === "old"
+          ? bulkArtifacts
+          : [
+              { root: "/code/proj/.herdsman/auth", path: "plan.html", size: 200, modified: "2026-10-27T00:00:00Z" },
+              {
+                root: "/code/proj/.herdsman/auth",
+                path: "deep/review.html",
+                size: 300,
+                modified: "2026-10-27T00:00:00Z",
+              },
+            ];
+      return Response.json({ roots: [], artifacts });
+    }
     if (p === "/api/routes/github")
       return Response.json({
         repo: "o/r",

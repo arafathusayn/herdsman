@@ -69,6 +69,9 @@ await run(async () => {
   }) as typeof fetch;
   applyCodeTheme("off", false);
   const root = q(document, "#app");
+  const fixtureStyle = document.createElement("style");
+  fixtureStyle.textContent = ".file-row { box-sizing: border-box; height: 40px; }";
+  document.head.appendChild(fixtureStyle);
   try {
     const filesState = createFilesState(route.id);
     const filesDispose = attach(() => <FilesView state={filesState} />, root);
@@ -130,6 +133,7 @@ await run(async () => {
       artifactsDispose();
     }
   } finally {
+    fixtureStyle.remove();
     window.fetch = original;
     applyCodeTheme("match", false);
   }

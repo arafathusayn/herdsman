@@ -295,7 +295,7 @@ export function FilesView(props: { state: FilesState }) {
     const file = selectedFile();
     return file ? `${size(file.size)} · ${ago(file.modified, clock())}` : "";
   });
-  let root!: HTMLDivElement, search!: HTMLInputElement;
+  let search!: HTMLInputElement;
   const key = (event: KeyboardEvent): void => {
     if (event.key === "Escape") {
       if (search.value) {
@@ -312,7 +312,6 @@ export function FilesView(props: { state: FilesState }) {
       const next = (active() + (event.key === "ArrowDown" ? 1 : count - 1)) % count;
       props.state.cursor(next);
       matchWindow.reveal(next);
-      root.querySelector(".file-groups .file-row.cursor")?.scrollIntoView({ block: "nearest" });
     } else if (event.key === "Enter") {
       event.preventDefault();
       const file = matches()[active()]?.file;
@@ -320,12 +319,7 @@ export function FilesView(props: { state: FilesState }) {
     }
   };
   return (
-    <div
-      class="files"
-      ref={(element) => {
-        root = element;
-      }}
-    >
+    <div class="files">
       <div class="file-pane">
         <label class="file-search">
           <Icon paths={icons.search} />
@@ -355,6 +349,7 @@ export function FilesView(props: { state: FilesState }) {
           class="file-groups"
           role="listbox"
           aria-label="Files"
+          ref={(element) => matchWindow.attach(element)}
           onScroll={(event) => matchWindow.follow(event.currentTarget as HTMLElement)}
         >
           <Show when={snapshot().route}>

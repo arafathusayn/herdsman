@@ -316,7 +316,7 @@ export function ArtifactsView(props: { state: ArtifactsState }) {
     (group) => group,
     { keyed: (group) => group.root },
   );
-  let root!: HTMLDivElement, search!: HTMLInputElement;
+  let search!: HTMLInputElement;
   const key = (event: KeyboardEvent): void => {
     if (event.key === "Escape") {
       if (search.value) {
@@ -333,7 +333,6 @@ export function ArtifactsView(props: { state: ArtifactsState }) {
       const next = (active() + (event.key === "ArrowDown" ? 1 : count - 1)) % count;
       props.state.cursor(next);
       matchWindow.reveal(next);
-      root.querySelector(".file-groups .file-row.cursor")?.scrollIntoView({ block: "nearest" });
     } else if (event.key === "Enter") {
       event.preventDefault();
       const selected = matches()[active()]?.item;
@@ -341,12 +340,7 @@ export function ArtifactsView(props: { state: ArtifactsState }) {
     }
   };
   return (
-    <div
-      class="files artifacts"
-      ref={(element) => {
-        root = element;
-      }}
-    >
+    <div class="files artifacts">
       <div class="file-pane">
         <label class="file-search">
           <Icon paths={icons.search} />
@@ -376,6 +370,7 @@ export function ArtifactsView(props: { state: ArtifactsState }) {
           class="file-groups"
           role="listbox"
           aria-label="Artifacts"
+          ref={(element) => matchWindow.attach(element)}
           onScroll={(event) => matchWindow.follow(event.currentTarget as HTMLElement)}
         >
           <Show when={snapshot().loaded} fallback={<p class="file-empty">Looking for HTML pages…</p>}>

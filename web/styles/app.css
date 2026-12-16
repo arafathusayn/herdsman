@@ -1410,6 +1410,7 @@ kbd {
 
 .file-groups {
   overflow-y: auto;
+  overflow-anchor: none;
   padding: 6px;
   min-height: 0;
 }

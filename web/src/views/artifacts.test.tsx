@@ -553,3 +553,79 @@ test("a stopped artifact read error cannot replace a newer list or set the error
     state.stop();
   }
 });
+
+const realRowHeightQuery = (height: number): void => {
+  proto["querySelector"] = (selector: string) =>
+    selector === ".file-row"
+      ? { getBoundingClientRect: () => ({ height }), offsetHeight: height }
+      : selector.includes(".file-row.cursor")
+        ? { scrollIntoView: () => {} }
+        : null;
+};
+
+test("ArrowDown past the 200-row window keeps the cursor rendered at the real row height", async () => {
+  const rowHeight = 48;
+  realRowHeightQuery(rowHeight);
+  pages = manyPages;
+  const state = createArtifactsState("r1");
+  const view = mount(() => <ArtifactsView state={state} />);
+  state.update("");
+  state.start();
+  await settle();
+  await settle();
+  state.stop();
+  const list = child(view, 0, 1);
+  const search = child(view, 0, 0, 1);
+  const cursor = (): string | undefined =>
+    listRows(list)
+      .find((row) => row.className.includes("cursor"))
+      ?.getAttribute("title") ?? undefined;
+
+  search["value"] = "report";
+  dispatch(search, "input");
+  for (let i = 0; i < 199; i++) dispatch(search, "keydown", { key: "ArrowDown" });
+  expect(cursor()).toBe(artifactPath(manyPages[199]!));
+  list["scrollTop"] = rowHeight * 190;
+  dispatch(list, "scroll");
+  expect(cursor()).toBe(artifactPath(manyPages[199]!));
+
+  dispatch(search, "keydown", { key: "ArrowDown" });
+  expect(cursor()).toBe(artifactPath(manyPages[200]!));
+  list["scrollTop"] = rowHeight * 191;
+  dispatch(list, "scroll");
+  expect(cursor()).toBe(artifactPath(manyPages[200]!));
+
+  dispatch(search, "keydown", { key: "ArrowDown" });
+  expect(cursor()).toBe(artifactPath(manyPages[201]!));
+});
+
+test("remounting with a deep cursor aligns the list scroll with the real row height", async () => {
+  const rowHeight = 48;
+  realRowHeightQuery(rowHeight);
+  pages = manyPages;
+  const state = createArtifactsState("r1");
+  state.update("");
+  state.start();
+  await settle();
+  await settle();
+  state.stop();
+  const first = mount(() => <ArtifactsView state={state} />);
+  const search = child(first, 0, 0, 1);
+  search["value"] = "report";
+  dispatch(search, "input");
+  for (let i = 0; i < 250; i++) dispatch(search, "keydown", { key: "ArrowDown" });
+  disposeMounted();
+
+  const second = mount(() => <ArtifactsView state={state} />);
+  const list = child(second, 0, 1);
+  const cursorTitle = (): string | undefined =>
+    listRows(list)
+      .find((row) => row.className.includes("cursor"))
+      ?.getAttribute("title") ?? undefined;
+  expect(Number(list["scrollTop"] ?? 0)).toBe(51 * rowHeight);
+  expect(listRows(list)[0]!.getAttribute("title")).toBe(artifactPath(manyPages[51]!));
+  expect(cursorTitle()).toBe(artifactPath(manyPages[250]!));
+
+  dispatch(child(second, 0, 0, 1), "keydown", { key: "ArrowDown" });
+  expect(cursorTitle()).toBe(artifactPath(manyPages[251]!));
+});
