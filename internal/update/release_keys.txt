@@ -1,2 +1,3 @@
 # Public keys trusted for release signatures, one "ed25519:<base64>" per line.
 # See "The signing key" in MAINTAINING.md.
+ed25519:QGnnPscLytxpL4567/gVhn1B4AGc4WQIivcuJ9h0Sbk=
