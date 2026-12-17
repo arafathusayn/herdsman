@@ -7,6 +7,7 @@ package restricted
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -102,6 +103,14 @@ func TestPlainReferenceBreaksControl(t *testing.T) {
 	}
 }
 
+func assertNoAlternates(t *testing.T, repo string) {
+	t.Helper()
+	_, err := os.Stat(filepath.Join(repo, ".git", "objects", "info", "alternates"))
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("%s has .git/objects/info/alternates: %v", repo, err)
+	}
+}
+
 func TestTaskSurvivesSourceCleanup(t *testing.T) {
 	repo := repoWithFeature(t)
 	head := git(t, repo, "rev-parse", "feature")
@@ -111,9 +120,11 @@ func TestTaskSurvivesSourceCleanup(t *testing.T) {
 		if err := profile.Clone(context.Background(), profile.CloneOptions{Source: repo, Dest: dest, Base: "feature", Branch: "task-" + string(rune('a'+i))}); err != nil {
 			t.Fatal(err)
 		}
+		assertNoAlternates(t, dest)
 	}
 	purge(t, repo)
 	for _, dest := range tasks {
+		assertNoAlternates(t, dest)
 		git(t, dest, "fsck", "--full", "--strict")
 		if got := git(t, dest, "rev-parse", "HEAD"); got != head {
 			t.Fatalf("head = %s", got)
@@ -125,6 +136,7 @@ func TestTaskSurvivesSourceCleanup(t *testing.T) {
 			t.Fatalf("file = %q", got)
 		}
 	}
+	t.Run("modelcheck", runRestrictedConformance)
 }
 
 func TestSnapshotRestoresWithoutTheSource(t *testing.T) {
