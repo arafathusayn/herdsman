@@ -56,6 +56,8 @@ The core path must work with no TUI binary, TUI server, TUI socket, or TUI pane 
 | Claude Code, startup probe and harness probes | `2.1.322`; the harness probes used the model `claude-opus-5-5` at high effort |
 | App source/documentation inspected | `0ac92e4e9d5dea2097375c26e6a0cb194a75c2f0` |
 
+These versions are the inspected baseline and probe provenance. The implemented and tested herdr-core baseline in this release is `0.1.20` at protocol generation `1`; the `v0.1.19` upstream links below pin the inspected sources.
+
 App source at that commit is newer than the installed binary. Installed behavior is established by probes, not inferred from that commit.
 
 The first Herdsman commit is the one the original inspection read. It was a branch commit and is not in the history of `main`. The third review and the revision after it read the code at the second commit, the head of `main` on 2026-11-10. Three statements about current code rest on the second commit: the config field numbers in §5, the stop and prelude code that §10, §12 and §13 quote, and the daemon's request limit in §10. No probe is moved to it. Each probe ran against the binaries in this table, and N11 to N13 ran a build of the step 0 branch, which starts from the second commit.
@@ -160,7 +162,7 @@ Still not verified by any round:
 - OSC parsing and turn semantics: [core status implementation](https://github.com/herdrdev/herdr-core/blob/v0.1.19/crates/herdr-core/src/status.rs).
 - Optional TUI reporting: [socket API](https://herdr.dev/tui/docs/socket-api/), [agent integration guide](https://herdr.dev/tui/docs/add-herdr-support/).
 
-These establish today's capabilities. Proposed Herdsman commands, data structures, and additional upstream guarantees below are requirements, not claims that they already exist.
+These establish the capabilities at the inspected `0.1.19` baseline. Proposed Herdsman commands, data structures, and additional upstream guarantees below are requirements, not claims that they already exist.
 
 ## 3. Priority review
 
@@ -205,7 +207,7 @@ Added by the second review:
 
 | Priority | Issue | Resolution in this revision |
 |---|---|---|
-| P1 | A typed notice ends with Enter, and core checks `if` only before the paste. A dialog that opens in between is confirmed (N15). The first revision called the notice inert and relaxed the release gate on that ground. | No typed line is inert, and the bound is withdrawn. On core `0.1.19` no automation types. An agent is woken through a wait it holds, and the daemon checks every gate when the notice is claimed (§10). |
+| P1 | A typed notice ends with Enter, and core checks `if` only before the paste. A dialog that opens in between is confirmed (N15). The first revision called the notice inert and relaxed the release gate on that ground. | No typed line is inert, and the bound is withdrawn. On core `0.1.20` no automation types. An agent is woken through a wait it holds, and the daemon checks every gate when the notice is claimed (§10). |
 | P1 | A notice past its time limit was sent again when its id was not on the screen. A send that core still holds has shown nothing yet, so both could be typed. | No time limit retires a send. It stays pending until core answers or the terminal ends; otherwise a person decides (§10). |
 | P1 | A restricted worker cannot reach core (N9), and nothing said how it reaches the daemon to fetch a notice. A probe showed that it cannot (N18). | A worker socket that serves only the calling execution's notice calls, allowed in the sandbox by its exact path, with core still refused (§13). |
 | P1 | A child terminal with no status was called a command. An agent before its first status, or one that never reports, looks the same. | Children are classified by evidence. One that cannot be classified is never called a command, and is a fault under the restricted profile. The guarantee is restated with its blind spot (§6). |
@@ -222,7 +224,7 @@ Added by the third review:
 | P2 | Every execution holds a wait, with no budget, no limit on one poll and no rule for a duplicate or a lost waiter. The daemon allows 32 requests in flight. | A wait takes a slot from its own budget and gives its request slot back, as the event wait does. One wait for each execution, a newer wait replaces an older one, and a caller that goes away frees its slot at once (§10, §13). |
 | Note | §5 quoted a config field that the first inspected commit does not have. | §2 names both commits and says which statements rest on the second. |
 
-One consequence of the second review's rule is stated plainly in this revision, after a note from the owner's side: on core `0.1.19` the compact command and `/goal resume` need a person, because neither can be pulled. §10 lists every line that Herdsman types today and what becomes of it, and §17 gains a gate for a long run with no person.
+One consequence of the second review's rule is stated plainly in this revision, after a note from the owner's side: on core `0.1.20` the compact command and `/goal resume` need a person, because neither can be pulled. §10 lists every line that Herdsman types today and what becomes of it, and §17 gains a gate for a long run with no person.
 
 Found by the harness probes of 2026-11-11:
 
@@ -314,11 +316,11 @@ Proposed examples. `--backend` and the `runtime` verbs are additions; the releas
 herdsman up example -p "Implement the requested change" -a claude -o codex
 herdsman up legacy --backend herdr-tui -p "Continue here" -a claude -o codex
 herdsman runtime doctor --route example
-herdsman runtime show --route example --role orchestrator
+herdsman runtime show <execution>
 herdsman runtime default
 ```
 
-On an installation whose default is core, the first command uses core and native app visibility. `runtime show` selects the already-bound terminal in the app; it does not create another execution. `runtime default` with no value prints the installation default and where it came from.
+On an installation whose default is core, the first command uses core and native app visibility. `runtime show` focuses the already-bound terminal of an execution from `runtime ls` in the app, restoring a parked placement; it does not create another execution. `runtime default` with no value prints the installation default and where it came from.
 
 ### Proposed schema
 
@@ -448,7 +450,7 @@ ADR 0025 lets a person approve a pair by running `up` and refuses an agent that 
 
 The check on core has two parts.
 
-From the process table alone (step 0; written and tested on the local branch `fix/attest-core-terminal`, N11):
+From the process table alone (step 0; committed on `main`, N11):
 
 1. A herdr-core ancestor marks a core terminal: a process whose program is named `hc` or `herdr-core`, whatever its arguments (N12). The process just below it is the terminal's program: the caller itself, or the ancestor it descends from. A holder sits below the core's server, so a herdr-core process below another is skipped.
 2. When that program is not a shell waiting for a person to type, the pair is left pending and `up` prints the command a person can run. That covers `hc run -- herdsman up …`, a command string under `sh -c`, and a script. A shell counts only with nothing but flags after its name. `--pair manual` does not lift this, because a confirmation typed into such a terminal proves no more than the command does. The harness rule already works the same way.
@@ -458,7 +460,7 @@ From the core record (needs the core client, so step 1 or later):
 
 4. Leave the pair pending as well when the terminal has a `parent`, carries any `herdsman.*` label, or reports an agent status at that moment. Each means that an agent or Herdsman itself started the terminal or runs in it, even when its program is a shell.
 
-The name in step 1 is what herdr-core shows today, not a promise it makes. `herdsman doctor` therefore has a `herdr-core` check, built on the same branch. When a core is already running, it asks `hc server status --json` for the holders and compares each one's process-table row with the names step 1 knows. A holder it does not know is a failed check, which also stops `up`. It starts nothing (N14), so with no running core or no live terminal it says that nothing was tested.
+The name in step 1 is what herdr-core shows today, not a promise it makes. `herdsman doctor` therefore has a `herdr-core` check, committed with it. When a core is already running, it asks `hc server status --json` for the holders and compares each one's process-table row with the names step 1 knows. A holder it does not know is a failed check, which also stops `up`. It starts nothing (N14), so with no running core or no live terminal it says that nothing was tested.
 
 This stops an agent that launches `up` through core in the ordinary ways, including the one core's guide teaches. It does not stop an agent that hides, in any of three ways:
 
@@ -466,7 +468,7 @@ This stops an agent that launches `up` through core in the ordinary ways, includ
 - It starts `up` apart from its own parents on a terminal of its own. This needs no core at all, so the same limit is in ADR 0025 as released (N13).
 - It runs a copy of herdr-core under another name.
 
-ADR 0025 states the rule and these limits on that branch. The process table cannot close them. Two stronger checks exist, and §18 lists them as requests:
+ADR 0025 states the rule and these limits. The process table cannot close them. Two stronger checks exist, and §18 lists them as requests:
 
 - Confirm in a channel agents do not hold, such as a dialog in the app.
 - An upstream fact for "the last input came from a person". Core's input gate tracks it internally (`Gate.last_human` in `input.rs`); the terminal record does not expose it. With it the rule becomes exact: `up` is a person's when the terminal's last input was a person's and came moments ago.
@@ -595,7 +597,7 @@ Visibility is a separate state on the execution (§7). Only `unverified` and `mi
 2. **Reserve:** transactionally allocate execution ID, generation, launch intent, stable placement IDs, bounded core name, policy digest, and launch descriptor. Enforce one active launch intent per logical agent/generation.
 3. **Spawn:** call `terminal.run` with argv, explicit cwd, labels, `no_parent:true`, `no_notify:true`, `rm:false`, and `keep:true` to match native app adoption. The argv starts the registration wrapper with a descriptor reference. `env` holds nothing secret (§6). Record the returned address immediately.
 4. **Reconcile uncertain spawn:** query all matching live **and finished** terminals, scoped to the verified local core. Validate exact ownership labels and launch registration. Adopt exactly one verified match. Multiple or ambiguous matches become a conflict; do not kill or start another automatically.
-5. **Authenticate, run the prelude, register:** the wrapper is authenticated by process (§6), builds the launch environment (§13) and fetches the granted secrets. It runs the prelude steps in that environment, with their marker files and retry rules. When they have passed it registers the execution and `exec`s the harness, with the adapter's start line where the adapter uses the first start path (§10). A wrapper that fails, in the prelude or anywhere else, exits with a code, which is final under `keep:true` (N10). It never leaves a shell behind as a successful agent, and a launch that is only authenticated is never ready.
+5. **Authenticate, run the prelude, register:** the wrapper is authenticated by process (§6), builds the launch environment (§13) and fetches the granted secrets. It runs the prelude steps in that environment, with their marker files and retry rules. When they have passed it registers the execution and `exec`s the harness, with no prompt argument added (§10). A wrapper that fails, in the prelude or anywhere else, exits with a code, which is final under `keep:true` (N10). It never leaves a shell behind as a successful agent, and a launch that is only authenticated is never ready.
 6. **Establish visibility:** read the labels back from the core. When the app is reachable, observe native adoption, persist the pane, and name only owned containers through explicit-target app commands. When it is not, the state is `pending` and the transaction goes on.
 7. **Establish readiness:** verify execution identity, harness process, a first status report since registration, and that the execution holds its notice wait (§10). Startup dialogs remain visible and block dispatch. An adapter whose start line needs a person reports `needs_attention` here. When the app is reachable, confirm "agent listed".
 8. **Enroll and authorize:** bind the current execution pair under existing approval rules. Complete service registration using runtime references.
@@ -628,7 +630,7 @@ Each supported harness adapter defines:
 - What a second interrupt does, and what one does at rest, so that pause sends one at most and only to an execution in a turn (§12).
 - Whether the harness compacts its conversation by itself, at what level, and how the checkpointer reads the context size (§10).
 - Whether it is qualified for a long run with no person, or for attended use only (§10).
-- The control lines it accepts. On core `0.1.19` each one is a person's action (§10).
+- The control lines it accepts. On core `0.1.20` each one is a person's action (§10).
 - What Esc and Ctrl-C do at each of its dialogs, so that an interrupt confirms none (§10).
 - The sandbox setting that allows the worker socket and nothing else (§13).
 - Required hooks, bounded timeouts, and an end-to-end qualification suite.
@@ -644,7 +646,7 @@ One model at one effort for each, and one run or a few of each case (§2). The t
 | Wake with no terminal input | A wait held as a background command. Its return starts a turn (N20) | One fixed line through `codex queue`. The return of a background command starts nothing (N29, N30) |
 | Status while it only waits | `done` | `done`; it holds nothing |
 | `working` outside a turn | During a compaction | For as long as a command left in the background runs (N19) |
-| Start path | The initial prompt. A new folder shows the trust dialog first, which a person answers (N22) | The initial prompt. No dialog with `-a never` and the update check off (N26) |
+| Start path | By a person: `up` reports `needs_attention` with the start line (`StartPathPerson`), no prompt argument is added; the probe took it as the initial prompt, after the folder's trust dialog (N22) | By a person: `up` reports `needs_attention` with the start line (`StartPathPerson`), no prompt argument is added; the probe took it as the initial prompt, with no dialog under `-a never` and the update check off (N26) |
 | An interrupt in a turn | Ends the turn and its command; a background wait stays; `idle` (N23) | Ends the turn; the command runs on to its end; `working` until then, and then `idle` (N31) |
 | After that interrupt | The attached wait returns the open claim, and the agent goes on. No person (N24) | The queue is held until a person types a line (N30) |
 | An interrupt at rest | The first changes nothing; a second opens the Rewind dialog (N23) | The first shows a hint; a second opens the transcript view, where Enter rewinds (N31) |
@@ -703,7 +705,7 @@ Typed text today is: the first prompt (`internal/route/up.go`), the last call an
 
 The safety of typed input therefore cannot come from its wording. The first revision bounded the damage of the unguarded gap at "one inert line in the wrong program" and relaxed the release gate on that ground. That bound is withdrawn. Keeping task content out of typed text still keeps the content away from the wrong reader. It says nothing about what the Enter does.
 
-On core `0.1.19`:
+On core `0.1.20`:
 
 1. No automation presses Enter in a terminal. That covers dispatch, timers, the checkpointer, resume, automations and the web's queued actions.
 2. A typed submit is one person's explicit action on one execution: a command or a web action that names the execution and is carried out at once, with `if` and `force:false`. Its confirmation says that the Enter follows the check by about 200 ms. It has the standing of that person typing in the app.
@@ -781,10 +783,10 @@ A claim does not expire by time. It ends when the notice is handled or when its 
 
 The numbers are implementation defaults, as in §11.
 
-**The start line.** A new harness must be told once how it is managed. That is one fixed line per adapter with no task content. For Claude Code it says three things: start `herdsman notice wait` in the background and end the turn; when it returns, do what it prints; and an interrupt is a pause by the operator, not a request to stop, so after one the agent does not ask what to do and follows its wait's output. The third sentence is needed. Without it the model answered a resumed claim by asking the person how to continue (N24). For Codex the line says that each later message names a command to run. Every wake prints the next command again, so the protocol survives a compacted or cleared conversation (N25, N32). The line is versioned with its adapter. It reaches the harness in one of three ways, and the adapter declares which it is qualified for:
+**The start line.** A new harness must be told once how it is managed. That is one fixed line per adapter with no task content. For Claude Code it says three things: start `herdsman notice wait` in the background and end the turn; when it returns, do what it prints; and an interrupt is a pause by the operator, not a request to stop, so after one the agent does not ask what to do and follows its wait's output. The third sentence is needed. Without it the model answered a resumed claim by asking the person how to continue (N24). For Codex the line says that each later message names a command to run. Every wake prints the next command again, so the protocol survives a compacted or cleared conversation (N25, N32). The line is versioned with its adapter. It reaches the harness in one of three ways, and the adapter declares its start path; both adapters in this implementation declare `StartPathPerson`, so no argument is added to the user's launch command and a person submits the line:
 
-1. **As the harness's initial prompt.** The wrapper passes the line as the prompt argument that the harness accepts at launch. The harness takes it after its own startup dialogs, which a person answers in the app, so no terminal input is submitted. This adds one argument to the user's launch command. The compatibility contract says that Herdsman never adds one, so this path needs a stated exception for the core backend: the argument is recorded in the launch spec, printed by `--dry-run`, and refused when the user's command already carries a prompt. The exception is the owner's decision (§18). Both harnesses took the line this way in the probes (N22, N26).
-2. **By a person.** `up` reports `needs_attention` with the line. A person submits it in the pane, or triggers it under rule 2.
+1. **As the harness's initial prompt.** The wrapper passes the line as the prompt argument that the harness accepts at launch. This adds one argument to the user's launch command. The compatibility contract says that Herdsman never adds one, so this path is not implemented; it would need a stated exception for the core backend (§18). Both harnesses took the line this way in the probes (N22, N26).
+2. **By a person.** Implemented by both adapters: `up` reports `needs_attention` with the line, and a person submits it in the pane.
 3. **By a guarded submit**, once rule 1 lifts for that adapter.
 
 An agent of a wait-holding adapter that ends a turn without a wait cannot be woken. The daemon knows which executions hold a wait. One that holds none for longer than a grace period is reported as `not_waiting`, its notices stay issued, and the remedy is the start line again. With the wait started before the work, an agent holds one in a turn too, so the count needs no reading of the status. When the wait's process was killed from outside, Claude Code told the agent, and the agent started a new one (N20). A turn-end hook may check that a wait is held and send the agent back to it when none is. It ran at each turn end in the probes and found the wait there; its refusal was not exercised, and no turn-end hook runs after an interrupt (N23).
@@ -801,7 +803,7 @@ A harness can hold the wait in the foreground, as a command it runs and waits fo
 - After an interrupt, Codex holds its queue until a person types a line (N30, N31). The execution is then reported as `needs_attention` with the reason `interrupted`, and the daemon queues nothing more for it until it calls again.
 - The queue belongs to the harness. Any process of the account that can write the harness's home can queue text for any of its sessions. That is the standing the core API already has (§16). A sandboxed worker cannot write there.
 
-An adapter with neither a qualified wait nor a qualified queue is not qualified for unattended use on core `0.1.19`. Using Codex's queue is a decision the owner can overrule (§18); without it Codex is an attended harness.
+An adapter with neither a qualified wait nor a qualified queue is not qualified for unattended use on core `0.1.20`. Using Codex's queue is a decision the owner can overrule (§18); without it Codex is an attended harness.
 
 ### Dispatch contract
 
@@ -820,21 +822,21 @@ Every typed submit, which rule 2 above limits to a person's action, must pass th
 6. At least one status report from the program since registration.
 7. At most one send outstanding per execution.
 
-Rules 5 and 6 come from N4 and E18. Core types a send without `if` into a program that reports no status. Codex's startup chooser reports no status and opens with "1. Update now" selected, so Enter there runs the installer; `skills/herdsman/references/codex.md` already records that lesson. Both harnesses rest at `done` (N19), and `if` cannot express that on core `0.1.19`. A typed submit through Herdsman therefore exists for them only while they report `idle`: before the first turn and after an interrupt. At any other time a person types in the app's pane. A send without `if` is not an acceptable workaround.
+Rules 5 and 6 come from N4 and E18. Core types a send without `if` into a program that reports no status. Codex's startup chooser reports no status and opens with "1. Update now" selected, so Enter there runs the installer; `skills/herdsman/references/codex.md` already records that lesson. Both harnesses rest at `done` (N19), and `if` cannot express that on core `0.1.20`. A typed submit through Herdsman therefore exists for them only while they report `idle`: before the first turn and after an interrupt. At any other time a person types in the app's pane. A send without `if` is not an acceptable workaround.
 
 Human input through the native app remains human input. Herdsman should respect core's arbitration rather than assembling paste/key sequences through a UI or bypassing its quiet period.
 
 Use `terminal.send` with `force:false`. Do not answer a permission, trust, authentication, or update dialog automatically. `terminal.interrupt` is a separate operation; it does not authorize a general prompt while blocked.
 
-**Control lines.** A slash command, or any other line that only the harness's own interface accepts, cannot be pulled. It is a typed submit, so on core `0.1.19` it is a person's action and never an automatic one. `/goal resume` and the compaction step of a checkpoint are in that class. The text that goes with them, the continue prompt and the checkpoint prompt, is a notice. Where a harness offers the same effect with no input, such as its own automatic compaction or a hook, the adapter uses that. A harness's own queue does not carry a control line: a `/compact` queued for Codex arrived as plain text (N30).
+**Control lines.** A slash command, or any other line that only the harness's own interface accepts, cannot be pulled. It is a typed submit, so on core `0.1.20` it is a person's action and never an automatic one. `/goal resume` and the compaction step of a checkpoint are in that class. The text that goes with them, the continue prompt and the checkpoint prompt, is a notice. Where a harness offers the same effect with no input, such as its own automatic compaction or a hook, the adapter uses that. A harness's own queue does not carry a control line: a `/compact` queued for Codex arrived as plain text (N30).
 
 ### What stops being automatic
 
-Herdsman types these lines today. This is what becomes of each on core `0.1.19`:
+Herdsman types these lines today. This is what becomes of each on core `0.1.20`:
 
-| Typed today | On core `0.1.19` | Needs a person |
+| Typed today | On core `0.1.20` | Needs a person |
 |---|---|---|
-| First prompt (`up`) | Ordinary notice, after the start line | For the start line only, unless the first start path is allowed |
+| First prompt (`up`) | Ordinary notice, after the start line | For the start line only |
 | Task launch prompt | Ordinary notice | No |
 | Continue prompt (resume) | Ordinary notice, or the recovery answer for an open claim | No, when the execution waits (§12) |
 | Last call (stop) | Final-report notice | No |
@@ -851,7 +853,7 @@ Compaction and a paused goal matter most to a coordinator that runs for hours, s
 
 **A paused goal.** On core, `herdsman message resume-goal` types nothing. It reports `needs_attention` with the reason `goal_paused` and the line, and returns its held result. A person submits the line. The probe found no other way: an interrupt paused the goal, a queued message was held, and only the person's line resumed it (N32). A goal is paused by an interrupt. Pause does not interrupt Codex by default (§12), so in a managed run that leaves a person's own Esc, and whatever limits Codex applies to a goal by itself, which were not probed.
 
-**Attended and unattended.** An adapter is qualified for unattended use on core `0.1.19` when all of these hold: it can be woken with no terminal input, by a wait or by its own queue; that wake is there again with no input after a turn and after a compaction; the harness compacts by itself after a checkpoint; and a managed run has no state that only a person can end. Any other adapter is qualified for attended use. `up` and `runtime doctor` then say, before the route starts, which of its steps will need a person. Each such step raises `needs_attention` on the event stream when it comes due, and the route's other agents go on. A route never waits for a person without saying so.
+**Attended and unattended.** An adapter is qualified for unattended use on core `0.1.20` when all of these hold: it can be woken with no terminal input, by a wait or by its own queue; that wake is there again with no input after a turn and after a compaction; the harness compacts by itself after a checkpoint; and a managed run has no state that only a person can end. Any other adapter is qualified for attended use. `up` and `runtime doctor` then say, before the route starts, which of its steps will need a person. Each such step raises `needs_attention` on the event stream when it comes due, and the route's other agents go on. A route never waits for a person without saying so.
 
 By the probes (§9):
 
@@ -885,7 +887,7 @@ Stop asks each agent for its report before it ends it. The current release types
 
 - An agent that holds its wait gets the notice id at once.
 - An agent in a turn gets it sooner or later, by its adapter. Claude Code holds a wait while it works, so it gets the notice at its next tool boundary: the probe's agent read and acknowledged it in the same turn, when the command that was running ended (N24). It cannot cut into a running command. Codex gets the queued line when its turn ends (N30). Either gets it sooner in the reply to a notice call or a pair-message call that it makes meanwhile; while the route is stopping, each such reply names the final-report notice and the command that reads it.
-- An agent that makes no call before the deadline is not reached. The current release could type into a working harness. On core `0.1.19` only a person can (rule 2).
+- An agent that makes no call before the deadline is not reached. The current release could type into a working harness. On core `0.1.20` only a person can (rule 2).
 
 **The deadline.** It is the stop request's grace period, counted from the moment the notice is issued, and journaled as a time. Each execution ends with one of these outcomes, and stop reports each by name:
 
@@ -916,7 +918,7 @@ Persist states for typed submits such as `queued`, `pending_in_core`, `typed`, `
 
 ### Current core gaps
 
-Core `0.1.19` exposes conditional `if` values `idle` and `working`, but no expected execution/incarnation token. Preparation and the later paste and submit writes are separate steps: one status check, the paste, a 200 ms pause, then Enter, with no second check. Source inspection showed that, and N15 measured it. The shell-rejection probe (E11) establishes one guard behavior; it does **not** establish protection during delivery, against a state change or against loss and replacement. Nor does `if:"idle"` support an agent that remains at raw `done`. A send has no id, so it can be neither queried nor cancelled.
+Core `0.1.20` exposes conditional `if` values `idle` and `working`, but no expected execution/incarnation token. Preparation and the later paste and submit writes are separate steps: one status check, the paste, a 200 ms pause, then Enter, with no second check. Source inspection showed that, and N15 measured it. The shell-rejection probe (E11) establishes one guard behavior; it does **not** establish protection during delivery, against a state change or against loss and replacement. Nor does `if:"idle"` support an agent that remains at raw `done`. A send has no id, so it can be neither queried nor cancelled.
 
 Requested from upstream:
 
@@ -930,7 +932,7 @@ Requested from upstream:
 
 These are **proposed upstream capability requirements**, not existing RPC parameters. Prefer a small core API extension and regression tests because core owns the input queue. Do not invent undocumented arguments or claim read-before-write checks are atomic.
 
-What gates an unattended release on `0.1.19`:
+What gates an unattended release on `0.1.20`:
 
 - No automated path presses Enter or sends keys (rules 1 to 4), and the §17 gates "Input race" and "No automated submit" pass.
 - Every qualified harness is woken with no terminal input, acts on the wake and can be woken again, and the release notes say which wake and which start path each one uses ("Wake without input").
@@ -1046,7 +1048,7 @@ One probe is owed before step 2, because it needs the app: whether `keep` can be
 | Spawn reply lost | Inspect live/finished/pending records; adopt or mark unknown; no blind duplicate |
 | Reply to a person's typed submit lost | Still pending in core; no replay. Resolved by core's response or the terminal's end; otherwise `unresolved`, and a person decides |
 | Typed submit still pending in core at pause, stop or daemon restart | Report draining; no second send, whatever time has passed |
-| A dialog opens between a typed submit's check and its Enter | Possible on core `0.1.19` (N15). No automation types, so only a person's own action can meet it |
+| A dialog opens between a typed submit's check and its Enter | Possible on core `0.1.20` (N15). No automation types, so only a person's own action can meet it |
 | Notice issued and not claimed | Nothing has happened. It stays issued; an execution that holds no wait is reported as `not_waiting` |
 | A notice is issued, and a gate closes before it is read | The read is refused with the reason, once. The next wait stays attached and is not answered, and no wake line is queued, until a gate changes. Then the same notice is announced. `notice_held` with the gate's name after the grace period |
 | A replaced wait command tries again after it lost the `replaced` answer | `replaced` again, every time. The owner is the highest wait generation, also after a daemon restart, and a renewal never makes an owner |
@@ -1100,7 +1102,7 @@ The release gate is one combined test with a real restricted worker (§17, "Rest
 
 ### Launch commands and environment
 
-Construct argv arrays, never shell strings assembled from prompts or titles. The released `-a` and `-o` values are command lines that may carry a prelude, such as `claude doctor && claude --model opus`. The wrapper runs them through the existing launch grammar, and the string is never joined with a prompt, a title or a label. Prelude steps keep their `.start` and `.rc` marker files and their retry rules. The wrapper runs them in the core terminal after it is authenticated and before it registers the execution (§6). They run in the launch environment below, so a prelude step sees the variables that the harness sees, granted secrets included. That is what a prelude sees today, where the pane's environment is loaded before the prelude is typed into it (`paneEnv`). A launch such as `private-auth-check && codex …`, whose first command needs a granted token, therefore works on both backends. The one argument Herdsman may add is the adapter's start line, as a separate argument and only under the exception that §10 describes.
+Construct argv arrays, never shell strings assembled from prompts or titles. The released `-a` and `-o` values are command lines that may carry a prelude, such as `claude doctor && claude --model opus`. The wrapper runs them through the existing launch grammar, and the string is never joined with a prompt, a title or a label. Prelude steps keep their `.start` and `.rc` marker files and their retry rules. The wrapper runs them in the core terminal after it is authenticated and before it registers the execution (§6). They run in the launch environment below, so a prelude step sees the variables that the harness sees, granted secrets included. That is what a prelude sees today, where the pane's environment is loaded before the prelude is typed into it (`paneEnv`). A launch such as `private-auth-check && codex …`, whose first command needs a granted token, therefore works on both backends. Herdsman adds no argument to the launch command; the adapter's start line reaches the harness by a person's action, as §10 describes.
 
 A core terminal starts with the environment of whatever started the core, plus core's own `HC_*` variables (N7). That environment can hold another agent's markers, session id, tokens and API base URL, and it outlives core updates and restarts. Core's `env` map can add to it and cannot remove from it. The wrapper therefore starts from an empty environment and adds from an allowlist:
 
@@ -1217,7 +1219,7 @@ The threat model gains these rows when the backend ships:
 | Core API | Any process of the same account | Not a boundary. Labels, names and a label-scoped list prove nothing; registration and process evidence do (§6) |
 | Core state on disk | Core, in plain text | Holds each terminal's launch `env`, screens and history. Herdsman puts no secret there (§6) |
 | Other agents on the shared core | The user's other work | Outside the route's inventory under the default profile, a fault under the restricted profile (§6) |
-| Typed input into a core terminal | Herdsman, through core's input queue | Text plus Enter, with one check before the paste. Not safe by its wording. No automation uses it on core `0.1.19` (§10) |
+| Typed input into a core terminal | Herdsman, through core's input queue | Text plus Enter, with one check before the paste. Not safe by its wording. No automation uses it on core `0.1.20` (§10) |
 | Worker socket | Commands of a managed agent, sandboxed or not | Serves the notice calls of the calling execution only, identified by process. Not a way to core or to any other daemon service. Its waits and requests have their own limits, so an agent cannot use up the main socket (§10, §13) |
 | A harness's own message queue | The daemon, for Codex; and any process of the account that can write the harness's home | The daemon queues one fixed line with no content, to a registered execution's own conversation. It is not a boundary: another process can queue text for a session, as it can type through core. Content is pulled and every gate is checked at the claim, so a queued line gives no access to a notice (§10) |
 | Final-report notice | The daemon's stop operation | Fixed text, one for each execution, only while the route is stopping. No agent and no API call can issue one, and it carries nothing from one agent to another (§10) |
@@ -1240,7 +1242,7 @@ Tests must exercise behavior, not just mirror adapter internals. Use private cor
 | Real harness qualification | Codex and Claude: startup, idle, work, blocked permission/auth, completion, interruption, stop, and supported resume; policy limits retained. Each fact in the table of §9 is checked again for the harness version and the model in use, more than once |
 | Codex process ownership | `--no-daemon` enforced and actual work remains under the intended runtime/process ledger |
 | Identity replacement | Kill a kept harness; same-address shell does not receive prompts, inherit approval, or pass checkpoint/caller verification |
-| Input race | Two fixtures: a program that turns from idle to a dialog when the paste arrives, in one process (N15), and one that is lost or replaced during the human-quiet wait, the paste and the delayed Enter. On core `0.1.19` no automated path sends to either. The fixtures stay in the suite and record what core does. An adapter may turn automated submit on only for a core version where both show the Enter withheld |
+| Input race | Two fixtures: a program that turns from idle to a dialog when the paste arrives, in one process (N15), and one that is lost or replaced during the human-quiet wait, the paste and the delayed Enter. On core `0.1.20` no automated path sends to either. The fixtures stay in the suite and record what core does. An adapter may turn automated submit on only for a core version where both show the Enter withheld |
 | State guards | Unknown, blocked, error, starting, and unsupported `done` paths cannot bypass delivery policy |
 | Launch crash points | Kill daemon before/after run request, reply, record commit, adoption, enrollment, first dispatch; no duplicate or hidden successful launch |
 | Send uncertainty | Drop the reply to a person's typed submit, during the human-quiet wait and after typing. No replay at any age, and none because the screen lacks the text. It resolves on core's response or the terminal's end; otherwise it is reported as unresolved with the three choices |
@@ -1290,13 +1292,13 @@ These steps are this document's own order. §19 maps them to the tasks and the s
 4. **Switch for new installations:** Pass the required gates, among them "Long run with no person" for at least one harness in each coordinator role (§10). Document compatible versions and each harness's level, migrate old-state decoding, write the installation default, update ADRs/generated docs and release notes. Existing installations keep their backend.
 5. **Optional TUI view:** Ship independently when its adapter gates pass. It must not become a dependency of step 4.
 
-A development configuration may select the new backend before step 4. That is rollout mechanics; the intended backend for new installations remains core. Do not advertise `0.1.19` as a certified production minimum solely because these fixture probes passed.
+A development configuration may select the new backend before step 4. That is rollout mechanics; the intended backend for new installations remains core. Do not advertise `0.1.20` as a certified production minimum solely because these fixture probes passed.
 
 ## 18. Remaining work before implementation can be called complete
 
 The architecture is decided. These are concrete verification/dependency gates, not choices to defer to an implementer without criteria:
 
-1. Release the launcher attestation fix (step 0). Its process-table part and the doctor check are written and tested on the local branch `fix/attest-core-terminal`, not yet committed or merged. Confirm it once with `hc run -- herdsman up` in a throwaway route before the release. Decide separately whether approval needs proof that a person is present, because a process that hides passes the check with or without core (§6, N13).
+1. Release the launcher attestation fix (step 0). Its process-table part and the doctor check are committed on `main` (`internal/route/attest.go`, `internal/doctor/core.go`, ADR 0025) with unit tests (`internal/route/attest_test.go`, `internal/doctor/core_test.go`); only the live confirmation below remains open. Confirm it once with `hc run -- herdsman up` in a throwaway route before the release. Decide separately whether approval needs proof that a person is present, because a process that hides passes the check with or without core (§6, N13).
 2. Run the owed probes. The harness probes of 2026-11-11 answered these, with one model for each harness (N19 to N32): the rest state of both; how each is woken, with which status and by which start path; what an interrupt and a compaction do to that; whether each compacts by itself; whether a paused Codex goal has a way out; the socket allowance in a normal Codex launch on macOS; the Codex sandbox with network access; and the keychain read from inside a core terminal, for Claude Code. Still owed:
    - `keep` set to false after adoption (§12). It needs the app.
    - Whether herdr-core and the app run on the Linux runner that the v1 plan uses (§19), and the socket allowance on Linux (§13).
@@ -1321,15 +1323,15 @@ The revisions made these decisions, which the owner can overrule without reopeni
 - The default is recorded per installation, so existing installations keep the TUI (§5). The owner has since brought the backend into 1.0.0 scope; the alternative that remains is to change the constant before the tag.
 - Under the default profile, other agents on the shared core are outside the route's inventory. Under the restricted profile they remain a fault (§6).
 - The app-to-core binding is verified once per app home and core, not before every first dispatch (§7).
-- On core `0.1.19` no automation types into a terminal. Agents are woken through a wait they hold, and a typed submit is a person's action (§10). This replaces the first revision's decision that notices and `if` were gate enough. The alternative is to hold unattended use until upstream guards the submit.
-- The start line may be passed as the harness's initial prompt. That adds one argument to the user's launch command and needs an exception in the compatibility contract (§10). The alternative is a person's action at every start. The same row of the contract says that harness kinds come only from herdr's own list; on this backend a kind needs a Herdsman adapter, which the owner accepts with the backend (§19).
+- On core `0.1.20` no automation types into a terminal. Agents are woken through a wait they hold, and a typed submit is a person's action (§10). This replaces the first revision's decision that notices and `if` were gate enough. The alternative is to hold unattended use until upstream guards the submit.
+- The start line reaches the harness by a person's action: the adapters declare `StartPathPerson`, no argument is added to the user's launch command, and `up` reports `needs_attention` with the line (§10). The probes took it as the harness's initial prompt (N22, N26), but that path is not implemented. The same row of the contract says that harness kinds come only from herdr's own list; on this backend a kind needs a Herdsman adapter, which the owner accepts with the backend (§19).
 - Under the default profile an unclassified child is listed and is not a fault (§6). The stricter choice is a fault under every profile, which stops any member that opens a plain terminal through core.
 - Recovery shells are never removed automatically (§12). A stopped route can leave shells behind until a person closes them.
-- Stop asks for final reports by notice only. An agent that is in a turn and makes no call to the daemon before the deadline is stopped without a report, and stop says so (§10). The current release types its last call into a working harness. The alternative on core `0.1.19` is a person's typed last call.
+- Stop asks for final reports by notice only. An agent that is in a turn and makes no call to the daemon before the deadline is stopped without a report, and stop says so (§10). The current release types its last call into a working harness. The alternative on core `0.1.20` is a person's typed last call.
 - A final report is not asked of an execution whose visibility is `unverified` or `missing` (§10). The looser choice is to ask a parked agent too, on the ground that the request starts no work.
 - A prelude gets the secrets granted to its launch, as it does today (§6). The stricter choice gives a prelude none, which breaks a launch line whose first command needs one.
-- On core `0.1.19` `/goal resume` needs a person, and so does the compact command where a harness does not compact by itself. Core is selected for new installations. Harness qualification and attended steps are stated explicitly in the release notes; they do not change the selected backend (owner decision, 2026-11-13).
-- Codex is woken through its own message queue, with one fixed line and no content (§10). The alternative is to treat Codex as an attended harness on core `0.1.19`, where a person types a line for every notice, because Codex has no other wake that survives the end of a turn.
+- On core `0.1.20` `/goal resume` needs a person, and so does the compact command where a harness does not compact by itself. Core is selected for new installations. Harness qualification and attended steps are stated explicitly in the release notes; they do not change the selected backend (owner decision, 2026-11-13).
+- Codex is woken through its own message queue, with one fixed line and no content (§10). The alternative is to treat Codex as an attended harness on core `0.1.20`, where a person types a line for every notice, because Codex has no other wake that survives the end of a turn.
 - Pause does not interrupt a Codex turn; it holds new work and lets the turn end (§12). The alternative is to interrupt it as today, after which a person must type a line before that agent can go on.
 - The wait is started before the work and names its claim (§10). An agent that works therefore holds a wait, and one execution holds one wait slot for its whole life. The alternative is the earlier order, where an interrupted agent holds no wait and a person brings it back.
 - On core the restricted profile builds Codex's sandbox as a permissions profile and turns on Codex's `network_proxy` feature, which Codex `0.164.0` marks experimental (§13). The alternative is no restricted Codex worker on core until that feature is stable.
@@ -1353,7 +1355,7 @@ The owner added this backend to the v1.0.0 roadmap on 2026-11-10. It is pull req
 | Ownership ledger | An execution is an `exclusive` resource whose identity is `(pid, start time)`, with the core address beside it. Revalidation before every signal is the check before `terminal.kill`. A recovery shell and an unclassified child are `associated`, so nothing stops them without a person's yes (§12, §13) |
 | Policy and profiles | `max_agents` counts members and agent children. Budgets count children through the parent chain. The restricted profile keeps the whole-core inventory rule, needs a dedicated core, and reaches the daemon only through the worker socket (§6, §13) |
 | Configuration | `[runtime]` is a section, like every setting. It is strict, as `[policy]` and `[launch]` are, and it is a minor version of the config schema. All four formats come from the one message |
-| Compatibility contract | Two new rows: the herdr-core coupling (one pinned protocol generation per release, every method and event Herdsman uses listed in one file, a capability check against core's schema, a fake core at the pinned generation and the previous one in CI) and the runtime references (stored, never derived from a pane or an address). Existing rows are kept: pane fields stay, defaults do not move for existing installations (§5), and identifiers are stored. Two points touch the launch-commands row, and both are the owner's to accept. The start line as an added argument needs an exception (§10). And a harness kind on this backend needs an adapter, which is Herdsman's code, so a new kind arrives with a Herdsman release, where the row says kinds come only from herdr's own list (§9). An adapter may refuse a command; it never rewrites one |
+| Compatibility contract | Two new rows: the herdr-core coupling (one pinned protocol generation per release, every method and event Herdsman uses listed in one file, a capability check against core's schema, a fake core at the pinned generation and the previous one in CI) and the runtime references (stored, never derived from a pane or an address). Existing rows are kept: pane fields stay, defaults do not move for existing installations (§5), and identifiers are stored. No start-line argument is added: the adapters declare `StartPathPerson` and a person submits the line (§10). One point touches the launch-commands row, which the owner accepted with the backend: a harness kind on this backend needs an adapter, which is Herdsman's code, so a new kind arrives with a Herdsman release, where the row says kinds come only from herdr's own list (§9). An adapter may refuse a command; it never rewrites one |
 | Events and transports | The notice wait is a unary long poll on the RPC binding, bounded as the event wait is and with a budget of its own (§10). Execution loss, `needs_attention` with its reason (`compaction_due` and `goal_paused` among them), `not_waiting`, `claim_stuck`, a claim closed as `interrupted` or `abandoned`, the report outcomes of a stop, visibility changes and unresolved sends are event kinds on the stream, so automations and the web see them without a new channel |
 | TUI forms and web | The `up` form gains a backend field, prefilled from the config and `doctor`. The route page shows process state, readiness, visibility and unresolved items as separate fields (§9), and its controls call the provider through the SDK |
 | Traces | Launch steps, the issue, claim and handling of a notice, and each typed submit are spans of the route's trace |
@@ -1368,7 +1370,7 @@ The steps of §17 become these tasks. The plan's table is the authority for owne
 
 | Step of §17 | Task in the plan | Lands as |
 |---|---|---|
-| 0 | `attest-core-terminal` | Its own pull request, at any time; it is written on a local branch |
+| 0 | `attest-core-terminal` | Its own pull request, at any time; committed on `main` |
 | 1 | `runtime-records`, with the queue tasks `hc-client` and `herdrapp-adapter` | Group `runtime`, and two library pull requests |
 | 2 | `core-launch`, `notice-channel` | Group `runtime` |
 | 3 and 4 | `core-surfaces` | Group `runtime`, last before the stage's docs |
@@ -1379,7 +1381,7 @@ Stage 5b starts when stage 5 is merged. `core-launch` and `notice-channel` also 
 ### What the roadmap and the plan change
 
 - The roadmap gains pull request 18, a decision row, the two compatibility rows above, `[runtime]` among the strict sections, and the new packages in its architecture. Pull request 17, the release, still comes last.
-- The plan gains stage 5b with its rows, the tag `v0.11.0`, and decisions for the stage, for the unchanged numbering, for the experiment fallback, for the rule that nothing is typed and for the steps that need a person. Stages 0 to 5 do not change. In stage 6, `acceptance-suite` also covers the gates of stage 5b, and it and `docs-final` start after that stage.
+- The plan gains stage 5b with its rows, the tag `v0.11.0`, and decisions for the stage, for the unchanged numbering, for the new-installation default, for the rule that nothing is typed and for the steps that need a person. Stages 0 to 5 do not change. In stage 6, `acceptance-suite` also covers the gates of stage 5b, and it and `docs-final` start after that stage.
 - Stage and pull-request numbers are not renumbered. Contracts quote rows by name and number, and a route's pinned copies must stay readable.
 
 ### Platforms

@@ -4,7 +4,7 @@
 >
 > Place in v1.0.0: step 19 of the v1.0.0 roadmap ("The herdr-core backend", its pull request 18), built as stage 5b of the v1 implementation plan, after the web (step 17) and before the release (step 18), with its own tag `v0.11.0`. It keeps the number 19 although it is built before the release, so nothing earlier is renumbered.
 
-**Status:** phases 0–7 are implemented in PR #121, updated 2026-11-13. Herdr-core is the new-installation default, the main app is required, and the optional TUI view attaches to core. [The implementation and review record](herdr-core-backend-review.md) maps each phase and consumer to its code and validation evidence, including the public task-launch fix. The acceptance checklists below are the original release-qualification checklist; unchecked release, platform and long-running harness gates are not claims of passing tests. The spec is the authority for behaviour; where the two differ, this plan is corrected.
+**Status:** phases 0–7 are implemented in PR #121, updated 2026-11-13. The delivered baseline includes later main commits #109, #114, #116, #118, #119 and #127-#131 at `v0.7.0-rc.1` (`9e60fd6`). Herdr-core is the new-installation default, the main app is required, and the optional TUI view attaches to core. [The implementation and review record](herdr-core-backend-review.md) maps each phase and consumer to its code and validation evidence, including the public task-launch fix. The acceptance checklists below are the original release-qualification checklist; unchecked release, platform and long-running harness gates are not claims of passing tests. The spec is the authority for behaviour; where the two differ, this plan is corrected.
 
 **Outcome.** `herdsman up` and `herdsman new --agent` use the selected execution backend. Each core agent is a herdr-core terminal, placed in the native herdr app where a person watches it and can take over. Agents are identified by their process, not by a pane. Instructions are pulled as notices; no automation types into a terminal. The Herdr TUI stays as the other backend, one config line away. New installations select core; every existing installation keeps the backend it has (§5).
 
@@ -25,7 +25,7 @@ Durable decisions that every phase relies on. Each one is settled in the spec; t
 - **Execution identity (§6).** One execution is one harness launch: a random `execution_id`, a generation, and process evidence `(pid, process start time)`. A core address, `created_ms`, a name, a label or a status is never identity. Execution records go into new tables in the route store, because `parties.pane`, `parties.session`, `launches.pane` and `launches.session` are `NOT NULL`; legacy rows are left alone.
 - **Callers by process (§6).** The daemon reads the socket peer and walks its ancestors to a registered execution's PID with the recorded start time. Anything the caller presents is a hint for error messages only. A recovery shell fails this check because it is another process.
 - **Launch wrapper (§6, §8, §13).** A three-moment handshake on one connection: authenticate the wrapper by process, run the prelude in the launch environment with the secrets the policy grants, then register the execution and `exec` the harness. The harness environment is built from empty plus an allowlist. Nothing secret goes into `terminal.run` `env`, labels, argv, titles or core documents.
-- **Delivery (§10).** No automation presses Enter or sends keys on core `0.1.19`. An instruction is a notice with the states `issued`, `claimed`, `handled` and `returned`; every gate is checked at issue and again at claim. Claude Code is woken by `herdsman notice wait` held as a background command; Codex by one fixed line through `codex queue`. The wait is started before the work and names its claim. A typed submit is one person's explicit action, with `if` and `force:false`.
+- **Delivery (§10).** No automation presses Enter or sends keys on core `0.1.20`. An instruction is a notice with the states `issued`, `claimed`, `handled` and `returned`; every gate is checked at issue and again at claim. Claude Code is woken by `herdsman notice wait` held as a background command; Codex by one fixed line through `codex queue`. The wait is started before the work and names its claim. A typed submit is one person's explicit action, with `if` and `force:false`.
 - **Worker socket (§13).** A second daemon socket that serves only `NoticeService` for the calling execution, with its own request limit. Every managed agent uses it. Under the restricted profile it is the only daemon socket the sandbox allows, by its exact path; core's socket stays refused.
 - **Visibility (§7).** Placement labels at launch (`herdsman.owner`, `.route`, `.agent`, `.execution`, `.role`, `herdr.space`, `herdr.tab`), with opaque IDs allocated in the launch intent. The app-to-core binding is verified once per app home and core identity with a random placement challenge; later launches gate on labels read back from core, so a closed window does not stop an unattended launch. States: `unverified`, `pending`, `verified`, `missing`.
 - **Inventory (§6).** On a shared core the inventory covers what the route created: members, children by parent chain (agent child, declared command, unclassified child), impostors, other routes' members, foreign agents, plain terminals. The restricted profile keeps the whole-core rule and therefore needs a dedicated core.
@@ -38,7 +38,7 @@ Durable decisions that every phase relies on. Each one is settled in the spec; t
 
 ## Delivery map
 
-The original delivery map below groups the implementation phases. PR #121 integrates the runtime group and the optional TUI view. Merging and publishing a release tag are release operations after review, separate from implementing and pushing this PR.
+The original delivery map below groups the implementation phases. PR #121 integrated the runtime group, launcher attestation and the optional TUI view; later main commits #109, #114, #116, #118, #119 and #127-#131 are included at `v0.7.0-rc.1` (`9e60fd6`). Merging and publishing a release tag are release operations after review, separate from implementing and pushing this PR.
 
 | Phase | Pull request | Lands as | Starts after | Spec |
 | --- | --- | --- | --- | --- |
@@ -119,7 +119,7 @@ The current release has a gap on any machine with `hc` installed: `hc run -- her
 - `herdsman doctor` gains a `herdr-core` check: when a core is already running, compare each holder from `hc server status --json` with the names the check knows; an unknown holder fails the check and stops `up`. It never starts a core (N14), and says when nothing was tested.
 - ADR 0025 states what the check proves and its three stated limits (a shell driven through `terminal.send`, a detached process, a renamed core).
 
-The change is written and tested, uncommitted, in a local worktree (branch `fix/attest-core-terminal`); this phase commits it, rebases it on `main` and runs it through the gate.
+The change is committed on `main` (`internal/route/attest.go`, `internal/doctor/core.go`, ADR 0025) with unit tests; only the live confirmation in the acceptance criteria remains open.
 
 ### Acceptance criteria
 
@@ -322,7 +322,7 @@ These gates of §17:
 - The threat-model rows of §16.
 - Generated command and config pages; the herdsman skill's references for the core path (or a stated TUI-only scope until it has one).
 - Two compatibility contract rows: the herdr-core coupling (one pinned protocol generation per release, one list of methods and events, a capability check, a fake core at the pinned and previous generation in CI) and runtime references (stored, never derived).
-- Release notes: compatible core, app and harness versions; each harness's level; the remaining window before `terminal.kill`; that an older binary refuses the migrated store; the experiment status if the fallback applies.
+- Release notes: compatible core, app and harness versions; each harness's level; the remaining window before `terminal.kill`; that an older binary refuses the migrated store; the default decision for new installations and the former `experimental` key accepted without effect.
 - `acceptance/requirements.md` declares `herdr-core` and `herdr-app` per platform; the gates are scripted cases under `acceptance/`.
 - Tag `v0.11.0` through the promotion drill. The release route then runs its coordinators on core where their harness is unattended, with the TUI one config line away; a coordinator with attended steps stays on the TUI and a second, attended route exercises core.
 
