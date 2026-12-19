@@ -99,7 +99,7 @@ Green lands on its own and gates the tag, blue is a library pull request, yellow
 
 | Decision | Implemented behavior |
 | --- | --- |
-| The start line passed as the harness's initial prompt (one added argument, an exception to the launch-commands rule) | Adapters declare the person's path only: `up` reports `needs_attention` with the line |
+| Start-line delivery (person's action, no added argument) | Adapters declare the person's path only: `up` reports `needs_attention` with the line |
 | A harness kind on this backend arrives with a Herdsman adapter | Only Claude Code and Codex adapters exist; any other kind is refused by name on core |
 | Codex woken through its own message queue | Enabled for the pinned version with process and notice-backed conversation evidence; interruptions and paused goals remain attended |
 | A restricted Codex worker resting on the experimental `network_proxy` feature | Enabled for Codex 0.164.0 using a fresh permission profile and resolved configuration verification |
