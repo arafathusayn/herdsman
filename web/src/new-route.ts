@@ -223,7 +223,7 @@ export function savedKind(c: Catalog, p: ChoicePick): CatalogKind {
     default_model: p.model,
     other_model: false,
     free_model: false,
-    checkpointer: p.harness === "claude" || p.harness === "codex",
+    checkpointer: p.harness === "claude" || p.harness === "codex" || p.harness === "agy",
     skill_prefix: p.harness === "codex" ? "$" : "/",
     skill_installed: known?.skill_installed ?? true,
     offline: false,
@@ -451,7 +451,8 @@ export function preview(f: RouteForm, c: Catalog): { command: string; attach?: s
 /** Whether the checkpointer can run for this route, and why not. */
 export function checkpointerAvailable(f: RouteForm, c: Catalog): { ok: boolean; why: string } {
   const k = coordKind(f, c);
-  if (!k?.checkpointer) return { ok: false, why: "the checkpointer reads Claude Code and Codex transcripts only" };
+  if (!k?.checkpointer)
+    return { ok: false, why: "the checkpointer reads Claude Code, Codex and Antigravity (agy) transcripts only" };
   if (!c.checkpointer_ok) return { ok: false, why: c.checkpointer_why ?? "the checkpointer script was not found" };
   return { ok: true, why: "" };
 }

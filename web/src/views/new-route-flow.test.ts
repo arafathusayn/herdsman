@@ -190,7 +190,7 @@ test("the first summary states when the checkpointer runs", async () => {
   const text = dl.textContent ?? "";
   expect(text).not.toContain("On: it keeps");
   expect(text).toContain("Checkpointer");
-  expect(text).toContain("Claude Code or Codex");
+  expect(text).toContain("Claude Code, Codex or Antigravity (agy)");
 });
 
 // A fresh role is offered the live lists only: another role's saved model

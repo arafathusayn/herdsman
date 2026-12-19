@@ -37,4 +37,12 @@ func TestPickKinds(t *testing.T) {
 	if args, err := launchArgs(&pi[0], "", ""); err != nil || len(args) != 0 {
 		t.Errorf("default pick %v %v", args, err)
 	}
+	if pi[0].Checkpointer {
+		t.Errorf("pi checkpointer %+v", pi[0])
+	}
+	// An agy pick with the checkpointer on is offered, like Claude Code and Codex.
+	agy := pickKinds([]choices.Pick{{Role: "orchestrator", Runner: "herdr", Harness: "agy"}})
+	if len(agy) != 1 || agy[0].Kind != "agy" || !agy[0].Checkpointer {
+		t.Fatalf("agy %+v", agy)
+	}
 }

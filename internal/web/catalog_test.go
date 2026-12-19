@@ -139,6 +139,9 @@ func TestCatalogFromCommands(t *testing.T) {
 	if pi == nil || len(pi.Models) != 0 || pi.FreeModel || !pi.Offline || pi.Unavailable != "pi lists no models" || pi.Checkpointer || pi.SkillPrefix != "/" {
 		t.Fatalf("pi = %+v", pi)
 	}
+	if a := c.kind("agy"); a == nil || !a.Checkpointer || !a.Offline || a.Unavailable != "agy lists no models" {
+		t.Fatalf("agy = %+v", a)
+	}
 	if c.kind("claude") == nil || c.kind("nope") != nil {
 		t.Fatal("kind lookup")
 	}
