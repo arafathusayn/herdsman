@@ -36,7 +36,7 @@ func TestRunCheckBareDoubleDashIsUsageError(t *testing.T) {
 	if bareCode != noArgCode || bareCode != 64 {
 		t.Fatalf("run-check --: exit %d, no args: exit %d", bareCode, noArgCode)
 	}
-	if bareErr != noArgErr || !strings.Contains(bareErr, "usage: herdsman run-check <command> [args]") {
+	if bareErr != noArgErr || !strings.Contains(bareErr, "usage: herdsman run-check [--] <command> [args]") {
 		t.Fatalf("run-check -- stderr %q, want %q", bareErr, noArgErr)
 	}
 }

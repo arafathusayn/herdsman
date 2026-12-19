@@ -326,6 +326,12 @@ func TestChooseAgy(t *testing.T) {
 			t.Errorf("agy unsafe %q: %+v", bad, c)
 		}
 	}
+	explicit := filepath.Join(home, "explicit/transcript.jsonl")
+	write(t, explicit, "")
+	c = Choose(Session{Agent: "agy", Kind: "path", SID: explicit}, Env{Home: home})
+	if c.File != explicit || c.Why != "the agy transcript of the session id that Herdr reports ('"+explicit+"')" || c.Hint != "" {
+		t.Errorf("agy path: %+v", c)
+	}
 	other := filepath.Join(home, "other.jsonl")
 	write(t, other, "")
 	c = Choose(Session{Agent: "agy", Kind: "id", SID: sid}, Env{Home: home, Transcript: other})
