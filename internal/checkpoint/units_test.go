@@ -26,6 +26,7 @@ func TestContextTokens(t *testing.T) {
 	ev := func(l string) string {
 		return `{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":` + l + `}}}` + "\n"
 	}
+	ag := func(u string) string { return `{"type":"PLANNER_RESPONSE",` + u + `}` + "\n" }
 	for i, tc := range []struct {
 		text, want string
 		skipped    int
@@ -67,6 +68,25 @@ func TestContextTokens(t *testing.T) {
 		{ev(`{"input_tokens":"s"}`), "", 1},
 		{`{"type":"event_msg","payload":{"type":"other"}}` + "\n", "", 0},
 		{`{"type":"event_msg","payload":{"type":"token_count","info":null}}` + "\n", "", 0},
+		// agy: the top-level input and cache-read counts of the last
+		// PLANNER_RESPONSE are disjoint and add up.
+		{ag(`"input_tokens":2100,"cache_read_tokens":261000`), "263100", 0},
+		{ag(`"input_tokens":2100`), "2100", 0},
+		{ag(`"input_tokens":2100,"cache_read_tokens":0`), "2100", 0},
+		{ag(`"input_tokens":2100,"cache_read_tokens":null`), "2100", 0},
+		{ag(`"cache_read_tokens":42`), "42", 0},
+		{ag(`"input_tokens":null,"cache_read_tokens":42`), "42", 0},
+		{ag(`"output_tokens":7`), "", 0},
+		{`{"type":"PLANNER_RESPONSE"}` + "\n", "", 0},
+		{ag(`"input_tokens":-4`), "", 1},
+		{ag(`"input_tokens":"300"`), "", 1},
+		{ag(`"input_tokens":1.5`), "", 1},
+		{ag(`"input_tokens":9223372036854775807,"cache_read_tokens":1`), "", 1},
+		{ag(`"input_tokens":1,"cache_read_tokens":10`) + `{"type":"GENERIC","content":"x"}` + "\n" + ag(`"input_tokens":2,"cache_read_tokens":20`), "22", 0},
+		{ag(`"input_tokens":1,"cache_read_tokens":10`) + `{"type":"GENERIC","input_tokens":300000,"cache_read_tokens":300000}` + "\n", "11", 0},
+		// The Claude and Codex branches are unchanged by top-level counts.
+		{`{"type":"assistant","input_tokens":999,"message":{"usage":{"input_tokens":5}}}` + "\n", "5", 0},
+		{`{"type":"event_msg","input_tokens":999,"payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":7}}}}` + "\n", "7", 0},
 	} {
 		p := filepath.Join(dir, fmt.Sprint(i))
 		write(t, p, tc.text)
@@ -84,6 +104,7 @@ func FuzzRecord(f *testing.F) {
 	f.Add(`{"type":"assistant","message":{"usage":{"input_tokens":1}}}`)
 	f.Add(`{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":2}}}}`)
 	f.Add(`{"type":"assistant","message":{"usage":{"input_tokens":"3"}}}`)
+	f.Add(`{"type":"PLANNER_RESPONSE","input_tokens":1,"cache_read_tokens":2}`)
 	f.Fuzz(func(t *testing.T, line string) {
 		p := filepath.Join(t.TempDir(), "t")
 		if err := os.WriteFile(p, []byte(line), 0o600); err != nil {
@@ -277,6 +298,43 @@ func TestChooseEdges(t *testing.T) {
 	c = Choose(none, Env{Home: home, PWD: "/none"})
 	if c.File != "" || !strings.HasSuffix(c.Why, " and no .jsonl in "+home+"/.claude/projects/-none") {
 		t.Errorf("claude none, no folder: %+v", c)
+	}
+}
+
+// An agy target reads the transcript brain folder of the session id Herdr
+// reports; the id must be one safe path element.
+func TestChooseAgy(t *testing.T) {
+	home := t.TempDir()
+	sid := "94c11619-bcb6-4cd3-8ac1-c9e232f8e6f4"
+	p := filepath.Join(home, ".gemini/antigravity-cli/brain", sid, ".system_generated/logs/transcript.jsonl")
+	write(t, p, "")
+	c := Choose(Session{Agent: "agy", Kind: "id", SID: sid}, Env{Home: home})
+	if c.File != p || c.Why != "the agy transcript of the session id that Herdr reports ('"+sid+"')" || c.Hint != "" {
+		t.Errorf("agy found: %+v", c)
+	}
+	c = Choose(Session{Agent: "agy", Kind: "id", SID: "gone"}, Env{Home: home})
+	if c.File != "" || !strings.HasPrefix(c.Why, "no agy transcript for session id 'gone' at ") {
+		t.Errorf("agy missing: %+v", c)
+	}
+	c = Choose(Session{Agent: "agy", Kind: "id", Missing: "agent get: down"}, Env{Home: home})
+	if c.File != "" || c.Why != noSession(Session{Agent: "agy", Kind: "id", Missing: "agent get: down"}) {
+		t.Errorf("agy no session: %+v", c)
+	}
+	for _, bad := range []string{"..", ".", "../" + sid, "a/b", `a\b`, "/" + sid, "a/../b", "a\x00b"} {
+		c = Choose(Session{Agent: "agy", Kind: "id", SID: bad}, Env{Home: home})
+		if c.File != "" || !strings.Contains(c.Why, "not a safe folder name") {
+			t.Errorf("agy unsafe %q: %+v", bad, c)
+		}
+	}
+	other := filepath.Join(home, "other.jsonl")
+	write(t, other, "")
+	c = Choose(Session{Agent: "agy", Kind: "id", SID: sid}, Env{Home: home, Transcript: other})
+	if c.File != other || !strings.HasPrefix(c.Why, "TRANSCRIPT is set") {
+		t.Errorf("agy TRANSCRIPT override: %+v", c)
+	}
+	c = Choose(Session{Agent: "agy", Kind: "id", SID: sid}, Env{Home: home, Transcript: filepath.Join(home, "missing.jsonl")})
+	if c.File != "" || !strings.Contains(c.Why, "TRANSCRIPT is set but the file does not exist") {
+		t.Errorf("agy TRANSCRIPT missing: %+v", c)
 	}
 }
 
