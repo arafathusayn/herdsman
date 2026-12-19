@@ -3,7 +3,7 @@ package main
 // The --help texts of the slice-1 commands: the usage, the settings, and
 // one table of exit codes each (A25).
 
-const runCheckHelp = `usage: herdsman run-check <command> [args]
+const runCheckHelp = `usage: herdsman run-check [--] <command> [args]
        herdsman run-check --publish <hours>
 
 Runs one heavy check at a time on this machine, under a shared lock, behind
@@ -50,7 +50,7 @@ exit codes:
 `
 
 const routeHelp = `usage: herdsman route check <route folder> [plan|launch|close]
-       herdsman route log <path to 00-route.md> "<text>"
+       herdsman route log <route folder | path to 00-route.md> "<text>"
 
 route check prints an "ok" or "MISSING" line per item of the route at a stage
 (plan by default); route log appends a dated run-state line.
