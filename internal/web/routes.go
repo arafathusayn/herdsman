@@ -307,7 +307,7 @@ func planRoute(req RouteRequest, st State, cats roleCatalogs, home, exe string) 
 	c := req.Checkpointer
 	if c.On {
 		if !ck.Checkpointer {
-			return nil, refuse("checkpointer", "the checkpointer reads Claude Code and Codex transcripts only")
+			return nil, refuse("checkpointer", "the checkpointer reads Claude Code, Codex and Antigravity (agy) transcripts only")
 		}
 		if c.Minutes < CheckpointMinMinutes || c.Minutes > CheckpointMaxMinutes {
 			return nil, refuse("minutes", "the interval must be %d to %d minutes", CheckpointMinMinutes, CheckpointMaxMinutes)

@@ -2373,17 +2373,17 @@
     {
       "name": "route",
       "summary": "Check a route folder (route check) or append a run-state line (route log).",
-      "help": "usage: herdsman route check <route folder> [plan|launch|close]\n       herdsman route log <path to 00-route.md> \"<text>\"\n\nroute check prints an \"ok\" or \"MISSING\" line per item of the route at a stage\n(plan by default); route log appends a dated run-state line.\n\nexit codes:\n  0  nothing is missing, or the line was written\n  1  something is missing, or the line could not be written\n  2  usage error\n",
+      "help": "usage: herdsman route check <route folder> [plan|launch|close]\n       herdsman route log <route folder | path to 00-route.md> \"<text>\"\n\nroute check prints an \"ok\" or \"MISSING\" line per item of the route at a stage\n(plan by default); route log appends a dated run-state line.\n\nexit codes:\n  0  nothing is missing, or the line was written\n  1  something is missing, or the line could not be written\n  2  usage error\n",
       "usage": [
         "herdsman route check <route folder> [plan|launch|close]",
-        "herdsman route log <path to 00-route.md> \"<text>\""
+        "herdsman route log <route folder | path to 00-route.md> \"<text>\""
       ],
       "positionals": [
         {
           "name": "route folder"
         },
         {
-          "name": "path to 00-route.md"
+          "name": "route folder | path to 00-route.md"
         },
         {
           "name": "text"
@@ -2406,17 +2406,17 @@
       "subcommands": [
         {
           "name": "check",
-          "help": "usage: herdsman route check <route folder> [plan|launch|close]\n       herdsman route log <path to 00-route.md> \"<text>\"\n\nroute check prints an \"ok\" or \"MISSING\" line per item of the route at a stage\n(plan by default); route log appends a dated run-state line.\n\nexit codes:\n  0  nothing is missing, or the line was written\n  1  something is missing, or the line could not be written\n  2  usage error\n",
+          "help": "usage: herdsman route check <route folder> [plan|launch|close]\n       herdsman route log <route folder | path to 00-route.md> \"<text>\"\n\nroute check prints an \"ok\" or \"MISSING\" line per item of the route at a stage\n(plan by default); route log appends a dated run-state line.\n\nexit codes:\n  0  nothing is missing, or the line was written\n  1  something is missing, or the line could not be written\n  2  usage error\n",
           "usage": [
             "herdsman route check <route folder> [plan|launch|close]",
-            "herdsman route log <path to 00-route.md> \"<text>\""
+            "herdsman route log <route folder | path to 00-route.md> \"<text>\""
           ],
           "positionals": [
             {
               "name": "route folder"
             },
             {
-              "name": "path to 00-route.md"
+              "name": "route folder | path to 00-route.md"
             },
             {
               "name": "text"
@@ -2439,17 +2439,17 @@
         },
         {
           "name": "log",
-          "help": "usage: herdsman route check <route folder> [plan|launch|close]\n       herdsman route log <path to 00-route.md> \"<text>\"\n\nroute check prints an \"ok\" or \"MISSING\" line per item of the route at a stage\n(plan by default); route log appends a dated run-state line.\n\nexit codes:\n  0  nothing is missing, or the line was written\n  1  something is missing, or the line could not be written\n  2  usage error\n",
+          "help": "usage: herdsman route check <route folder> [plan|launch|close]\n       herdsman route log <route folder | path to 00-route.md> \"<text>\"\n\nroute check prints an \"ok\" or \"MISSING\" line per item of the route at a stage\n(plan by default); route log appends a dated run-state line.\n\nexit codes:\n  0  nothing is missing, or the line was written\n  1  something is missing, or the line could not be written\n  2  usage error\n",
           "usage": [
             "herdsman route check <route folder> [plan|launch|close]",
-            "herdsman route log <path to 00-route.md> \"<text>\""
+            "herdsman route log <route folder | path to 00-route.md> \"<text>\""
           ],
           "positionals": [
             {
               "name": "route folder"
             },
             {
-              "name": "path to 00-route.md"
+              "name": "route folder | path to 00-route.md"
             },
             {
               "name": "text"
@@ -2475,9 +2475,9 @@
     {
       "name": "run-check",
       "summary": "Run one heavy check at a time on this machine, behind a load gate (--publish <hours>: the load reading).",
-      "help": "usage: herdsman run-check <command> [args]\n       herdsman run-check --publish <hours>\n\nRuns one heavy check at a time on this machine, under a shared lock, behind\na load gate, at a lower priority. --publish writes the machine's load\nreading every HERDSMAN_PUBLISH_EVERY for <hours> (or\nHERDSMAN_PUBLISH_SECONDS), at most a day.\n\nsettings: HERDSMAN_LOCK, HERDSMAN_READING, HERDSMAN_LOCK_WAIT (5400),\nHERDSMAN_GATE_WAIT (600), HERDSMAN_GATE_POLL (15), HERDSMAN_MIN_FREE (10),\nHERDSMAN_NICE (10), HERDSMAN_LOAD_LIMIT (the core count), HERDSMAN_PROBES,\nHERDSMAN_PUBLISH_EVERY (15), HERDSMAN_PUBLISH_SECONDS. Durations are seconds\nor a number with s, m, h or d.\n\nexit codes:\n  N   the check's own exit code\n  2   an invalid setting or hour count; nothing ran\n  64  usage error\n  69  the lock file cannot be opened or locked\n  70  the start marker cannot be written\n  73  the publisher cannot write its reading (--publish)\n  75  the load gate gave up, or no lock came within HERDSMAN_LOCK_WAIT\n  126 the command cannot be started\n  127 the command was not found\n",
+      "help": "usage: herdsman run-check [--] <command> [args]\n       herdsman run-check --publish <hours>\n\nRuns one heavy check at a time on this machine, under a shared lock, behind\na load gate, at a lower priority. --publish writes the machine's load\nreading every HERDSMAN_PUBLISH_EVERY for <hours> (or\nHERDSMAN_PUBLISH_SECONDS), at most a day.\n\nsettings: HERDSMAN_LOCK, HERDSMAN_READING, HERDSMAN_LOCK_WAIT (5400),\nHERDSMAN_GATE_WAIT (600), HERDSMAN_GATE_POLL (15), HERDSMAN_MIN_FREE (10),\nHERDSMAN_NICE (10), HERDSMAN_LOAD_LIMIT (the core count), HERDSMAN_PROBES,\nHERDSMAN_PUBLISH_EVERY (15), HERDSMAN_PUBLISH_SECONDS. Durations are seconds\nor a number with s, m, h or d.\n\nexit codes:\n  N   the check's own exit code\n  2   an invalid setting or hour count; nothing ran\n  64  usage error\n  69  the lock file cannot be opened or locked\n  70  the start marker cannot be written\n  73  the publisher cannot write its reading (--publish)\n  75  the load gate gave up, or no lock came within HERDSMAN_LOCK_WAIT\n  126 the command cannot be started\n  127 the command was not found\n",
       "usage": [
-        "herdsman run-check <command> [args]",
+        "herdsman run-check [--] <command> [args]",
         "herdsman run-check --publish <hours>"
       ],
       "positionals": [

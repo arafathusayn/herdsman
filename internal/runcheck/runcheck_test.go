@@ -111,7 +111,7 @@ func TestExitStatusAndUsage(t *testing.T) {
 		t.Errorf("Z3 exit status kept: %d", code)
 	}
 	_, errs, code := runIn(c)
-	if code != ExitUsage || !strings.Contains(errs, "usage: herdsman run-check") {
+	if code != ExitUsage || !strings.Contains(errs, "usage: herdsman run-check [--] <command> [args]") {
 		t.Errorf("C1c usage error without a command: %d %q", code, errs)
 	}
 	_, errs, code = runIn(c, filepath.Join(f.dir, "no-such-program"))
