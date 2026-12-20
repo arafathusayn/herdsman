@@ -24,15 +24,20 @@ type Request struct {
 // Handler answers one method; it returns the result object or an error code.
 type Handler func(params map[string]any) (result any, errCode string)
 
+// RawHandler answers one request with a raw response line (without its
+// newline) and optional raw event lines, for replaying recorded traffic.
+type RawHandler func(reqID, method string, params json.RawMessage) (reply []byte, events [][]byte)
+
 type Server struct {
 	Socket string
 
-	mu       sync.Mutex
-	requests []Request
-	handlers map[string]Handler
-	subs     []net.Conn
-	ln       net.Listener
-	wg       sync.WaitGroup
+	mu         sync.Mutex
+	requests   []Request
+	handlers   map[string]Handler
+	rawHandler RawHandler
+	subs       []net.Conn
+	ln         net.Listener
+	wg         sync.WaitGroup
 }
 
 // Start listens on a fresh socket that is closed when the test ends. The
@@ -75,6 +80,14 @@ func (s *Server) Handle(method string, h Handler) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.handlers[method] = h
+}
+
+// HandleRaw installs a raw handler that answers every request instead of the
+// per-method handlers.
+func (s *Server) HandleRaw(h RawHandler) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rawHandler = h
 }
 
 // Requests returns a copy of the requests so far.
@@ -144,23 +157,54 @@ func (s *Server) conn(c net.Conn) {
 		return
 	}
 	var req struct {
-		ID     string         `json:"id"`
-		Method string         `json:"method"`
-		Params map[string]any `json:"params"`
+		ID     string          `json:"id"`
+		Method string          `json:"method"`
+		Params json.RawMessage `json:"params"`
 	}
 	if err := json.Unmarshal(line, &req); err != nil {
 		_ = c.Close()
 		return
 	}
+	var params map[string]any
+	if len(req.Params) > 0 {
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			_ = c.Close()
+			return
+		}
+	}
 	s.mu.Lock()
-	s.requests = append(s.requests, Request{Method: req.Method, Params: req.Params})
+	s.requests = append(s.requests, Request{Method: req.Method, Params: params})
 	h := s.handlers[req.Method]
+	raw := s.rawHandler
 	s.mu.Unlock()
+
+	if raw != nil {
+		reply, events := raw(req.ID, req.Method, req.Params)
+		if len(reply) > 0 {
+			if _, err := c.Write(append(reply, '\n')); err != nil {
+				_ = c.Close()
+				return
+			}
+		}
+		for _, ev := range events {
+			if len(ev) > 0 {
+				if _, err := c.Write(append(ev, '\n')); err != nil {
+					_ = c.Close()
+					return
+				}
+			}
+		}
+		if req.Method == "events.subscribe" {
+			_, _ = r.ReadBytes('\n')
+		}
+		_ = c.Close()
+		return
+	}
 
 	resp := map[string]any{"id": req.ID}
 	if h == nil {
 		resp["error"] = map[string]string{"code": "unknown_method", "message": req.Method}
-	} else if result, code := h(req.Params); code != "" {
+	} else if result, code := h(params); code != "" {
 		resp["error"] = map[string]string{"code": code, "message": code}
 	} else {
 		resp["result"] = result
