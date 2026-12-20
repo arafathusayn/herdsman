@@ -36,6 +36,14 @@ export GOPROXY := off
 # The pinned Go tools, installed by tools-go.
 TOOLS_BIN ?= $(CURDIR)/.tools/bin
 
+# The limits harness: measurement window, repeats, concurrency and output.
+LIMITS_ENFORCE  ?= warn
+LIMITS_OUT      ?= $(CURDIR)/.tools/limits
+LIMITS_PARALLEL ?= 7
+LIMITS_RUNS     ?= 3
+LIMITS_WINDOW   ?= 20s
+LIMITS_BASELINES ?= .tools/limits
+
 # Where make docs keeps the spec output it renders; ignored by git.
 DOCS_INPUTS := $(CURDIR)/.tools/docs
 
@@ -47,7 +55,7 @@ define need-tool
 	@test -x $(TOOLS_BIN)/$(1) || { echo "$(1) is not installed: run make tools-go"; exit 1; }
 endef
 
-.PHONY: tools-wt bench bench-up bench-results docs acceptance live-core live-app proto proto-check proto-plugin tools-bun tools-go all tools web pages web-check web-e2e web-fmt build check check-root check-sdk check-conformance check-sdk-ts check-web guard-report test lint lint-fmt vuln vendor deps-verify release-check clean
+.PHONY: tools-wt bench bench-up bench-results docs acceptance live-core live-app proto proto-check proto-plugin tools-bun tools-go all tools web pages web-check web-e2e web-fmt build check check-root check-sdk check-conformance check-sdk-ts check-web guard-report test lint lint-fmt vuln vendor deps-verify release-check clean limits-check limits-baseline limits-soak limits-budgets
 
 all: check build
 
@@ -149,6 +157,22 @@ build: web
 # hosted macOS runner their aggregate time can exceed Go's default ten minutes.
 test:
 	go test -race -count=1 -timeout=20m ./...
+
+## limits-check: run the 20-scenario limits harness against fakes (warn by default)
+limits-check: web
+	LIMITS_ENFORCE=$(LIMITS_ENFORCE) LIMITS_OUT=$(LIMITS_OUT) LIMITS_PARALLEL=$(LIMITS_PARALLEL) LIMITS_RUNS=$(LIMITS_RUNS) LIMITS_WINDOW=$(LIMITS_WINDOW) go test -tags limits -p 1 -count=1 -timeout=10m ./internal/limits
+
+## limits-baseline: one baseline job's artifact set (3 repeats per scenario)
+limits-baseline: web
+	LIMITS_ENFORCE=warn LIMITS_OUT=$(LIMITS_OUT) LIMITS_PARALLEL=$(LIMITS_PARALLEL) LIMITS_RUNS=3 LIMITS_WINDOW=$(LIMITS_WINDOW) go test -tags limits -p 1 -count=1 -timeout=10m ./internal/limits
+
+## limits-soak: manual 300 s window, one repeat, warn only
+limits-soak: web
+	LIMITS_ENFORCE=warn LIMITS_OUT=$(LIMITS_OUT) LIMITS_PARALLEL=$(LIMITS_PARALLEL) LIMITS_RUNS=1 LIMITS_WINDOW=300s go test -tags limits -p 1 -count=1 -timeout=60m ./internal/limits
+
+## limits-budgets: build budgets.json from downloaded baseline job summaries
+limits-budgets:
+	go run ./internal/limits/budgettool -in $(LIMITS_BASELINES) -out internal/limits/budgets.json
 
 ## lint-fmt: gofmt on the repository's own files; pinned copies stay as upstream
 ## wrote them, or their sums would no longer match
