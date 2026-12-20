@@ -1,0 +1,36 @@
+package sys
+
+import (
+	"errors"
+	"time"
+)
+
+// ErrUnsupported reports that operating system process sampling is not
+// available in this build.
+var ErrUnsupported = errors.New("sys: process sampling is unsupported on this platform")
+
+// Sample is one measurement of a process tree. Sizes are bytes and CPU is
+// nanoseconds so callers never convert units.
+type Sample struct {
+	At           time.Time
+	CPU          time.Duration
+	PeakRSSBytes int64
+	RSSBytes     int64
+	PrivateBytes int64
+	FDs          int
+	Children     int
+}
+
+// Tree measures pid and its live descendants. CPU and memory are summed over
+// the tree; Children is the number of live descendants.
+func Tree(pid int) (Sample, error) {
+	if pid <= 0 {
+		return Sample{}, ErrNoProcess
+	}
+	return tree(pid)
+}
+
+// Self measures the calling process, with CPU from getrusage(RUSAGE_SELF).
+func Self() (Sample, error) {
+	return self()
+}
