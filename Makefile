@@ -47,7 +47,7 @@ define need-tool
 	@test -x $(TOOLS_BIN)/$(1) || { echo "$(1) is not installed: run make tools-go"; exit 1; }
 endef
 
-.PHONY: tools-wt bench bench-up bench-results docs acceptance live-core live-app proto proto-check proto-plugin tools-bun tools-go all tools web pages web-check web-e2e web-fmt build check check-root check-sdk check-conformance check-sdk-ts check-web guard-report test lint lint-fmt vuln vendor deps-verify release-check clean
+.PHONY: tools-wt herdr-pin bench bench-up bench-results docs acceptance live-core live-app proto proto-check proto-plugin tools-bun tools-go all tools web pages web-check web-e2e web-fmt build check check-root check-sdk check-conformance check-sdk-ts check-web guard-report test lint lint-fmt vuln vendor deps-verify release-check clean
 
 all: check build
 
@@ -74,6 +74,12 @@ docs:
 	$(DOCS_INPUTS)/herdsman spec proto > $(DOCS_INPUTS)/contracts.proto
 	go run ./cmd/herdsman-docs --cli $(DOCS_INPUTS)/cli.json --descriptor $(DOCS_INPUTS)/descriptor.bin --proto $(DOCS_INPUTS)/contracts.proto --out docs
 	HERDSMAN_WRITE_MAN=1 go test -count=1 ./cmd/herdsman -run TestManPagesAreCurrent
+## herdr-pin: refresh the committed herdr pin hashes and schema golden from a
+## release (uses the network; VERSION=x.y.z is required)
+herdr-pin:
+	@test -n "$(VERSION)" || { echo "usage: make herdr-pin VERSION=x.y.z"; exit 1; }
+	go run ./cmd/herdr-pin refresh -version "$(VERSION)"
+
 ## tools-wt: install the wt release the benchmark pins into .tools/bin, after
 ## checking the release's checksum (uses the network)
 WT_VERSION = $(shell cat bench/worktrees/wt.version)
