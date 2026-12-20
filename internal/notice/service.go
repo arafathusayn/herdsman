@@ -204,6 +204,24 @@ func New(store Store, execs Executions, cfg Config) *Service {
 
 func (s *Service) now() time.Time { return s.cfg.Now() }
 
+func (s *Service) pruneExecsLocked(active map[string]bool) {
+	for id := range s.heldUntil {
+		if !active[id] && s.attached[id] == nil {
+			delete(s.heldUntil, id)
+		}
+	}
+	for id := range s.notWaiting {
+		if !active[id] && s.attached[id] == nil {
+			delete(s.notWaiting, id)
+		}
+	}
+	for id := range s.restSince {
+		if !active[id] && s.attached[id] == nil {
+			delete(s.restSince, id)
+		}
+	}
+}
+
 // Close ends every wait with an answer that tells its command to connect
 // again, as the event wait does at a daemon stop.
 func (s *Service) Close() {
@@ -1289,6 +1307,11 @@ func (s *Service) Tick(ctx context.Context) error {
 				s.broadcast()
 			}
 		}()
+		active := make(map[string]bool, len(execs))
+		for _, e := range execs {
+			active[e.ID] = true
+		}
+		s.pruneExecsLocked(active)
 		for _, e := range execs {
 			if e.Backend != runtime.BackendCore || e.Evidence.PID <= 0 {
 				continue
