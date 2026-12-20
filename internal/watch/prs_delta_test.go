@@ -264,6 +264,50 @@ func TestPRDeltaCapOutputAndBaseline(t *testing.T) {
 	}
 }
 
+func TestPRDeltaMarkerOnErrorExit(t *testing.T) {
+	r := newPRRig(t)
+	r.fixture("1-view.json", view("OPEN", "abcd1234ffff"))
+	r.touch("2-fail")
+	comments := filepath.Join(r.dir, "comments-1.json")
+	writeLargeComments(t, comments, 0, 0)
+	stream := commentsStream(map[string]string{"1": comments})
+	var stdout, stderr bytes.Buffer
+	env := map[string]string{"HERDSMAN_PRS": "1 2", "HERDSMAN_REPO": "org/repo", "HERDSMAN_PR_STATE": filepath.Join(r.dir, "pr-error"),
+		"HERDSMAN_PR_DEADLINE": "10", "HERDSMAN_PR_INTERVAL": "1"}
+	r.gh.err = &stderr
+	now := time.Now()
+	sleeps := 0
+	d := Deps{Stdout: &stdout, Stderr: &stderr, Gh: r.gh.run, GhStream: stream, Now: func() time.Time { return now },
+		Sleep: func(dd time.Duration) bool {
+			now = now.Add(dd)
+			sleeps++
+			if sleeps == 2 {
+				writeLargeComments(t, comments, 1, 5000)
+			}
+			return true
+		}}
+	code := PRs(context.Background(), func(k string) (string, bool) { v, ok := env[k]; return v, ok }, d)
+	out := stdout.String()
+	if code != 1 {
+		t.Fatalf("exit %d, want 1: %q", code, out)
+	}
+	marker := "PR #1 delta truncated after 4096 lines"
+	markerAt := strings.Index(out, marker)
+	errorAt := strings.Index(out, "PR-WATCH-ERROR PR 2 could not be read")
+	if markerAt < 0 {
+		t.Fatalf("missing truncation marker on error exit: %q", out)
+	}
+	if errorAt < 0 {
+		t.Fatalf("missing PR-WATCH-ERROR line: %q", out)
+	}
+	if markerAt > errorAt {
+		t.Fatalf("truncation marker printed after PR-WATCH-ERROR: marker %d error %d", markerAt, errorAt)
+	}
+	if strings.Count(out, marker) != 1 {
+		t.Fatalf("printed %d truncation markers, want 1", strings.Count(out, marker))
+	}
+}
+
 func TestPRDeltaEventsCapAcrossPRs(t *testing.T) {
 	r := newPRRig(t)
 	prs := []string{"1", "2", "3"}

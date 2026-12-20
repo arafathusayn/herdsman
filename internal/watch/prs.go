@@ -107,6 +107,9 @@ func PRs(ctx context.Context, env Env, d Deps) int {
 					for _, e := range events.lines {
 						fmt.Fprintln(d.Stdout, e)
 					}
+					for _, m := range markers {
+						fmt.Fprintln(d.Stdout, m)
+					}
 					fmt.Fprintf(d.Stdout, "PR-WATCH-ERROR PR %s could not be read\n", n)
 					stateFailed(st, d.Stderr, "watch prs")
 					return 1
