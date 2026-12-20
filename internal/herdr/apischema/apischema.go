@@ -390,16 +390,16 @@ func (s *Schema) validateObjectSchema(n map[string]any, schemaName string, value
 		props, _ := n["properties"].(map[string]any)
 		for _, name := range sortedKeys(obj) {
 			keyPath := joinPath(path, name)
+			if pn, ok := n["propertyNames"]; ok {
+				if err := s.validate(pn, schemaName, name, keyPath, depth+1); err != nil {
+					return fmt.Errorf("%s: propertyName: %w", keyPath, err)
+				}
+			}
 			if propSchema, ok := props[name]; ok {
 				if err := s.validate(propSchema, schemaName, obj[name], keyPath, depth+1); err != nil {
 					return err
 				}
 				continue
-			}
-			if pn, ok := n["propertyNames"]; ok {
-				if err := s.validate(pn, schemaName, name, keyPath, depth+1); err != nil {
-					return fmt.Errorf("%s: propertyName: %w", keyPath, err)
-				}
 			}
 			if ap, ok := n["additionalProperties"]; ok {
 				if err := s.validate(ap, schemaName, obj[name], keyPath, depth+1); err != nil {

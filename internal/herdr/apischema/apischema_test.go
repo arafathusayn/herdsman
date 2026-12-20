@@ -190,6 +190,23 @@ func TestFeatureSubset(t *testing.T) {
 	}
 }
 
+func TestPropertyNamesAppliesToDeclaredProperties(t *testing.T) {
+	s, err := Load([]byte(`{"schemas":{"s":{"type":"object","properties":{"UPPER":{"type":"string"},"lower":{"type":"string"}},"propertyNames":{"pattern":"^[a-z]+$"}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Validate("s", []byte(`{"lower":"ok"}`)); err != nil {
+		t.Fatalf("valid object: %v", err)
+	}
+	err = s.Validate("s", []byte(`{"lower":"ok","UPPER":"bad"}`))
+	if err == nil {
+		t.Fatal("declared property name violating propertyNames was accepted")
+	}
+	if !strings.Contains(err.Error(), "propertyName") {
+		t.Fatalf("error %q does not mention propertyName", err)
+	}
+}
+
 func TestLoadRejectsUnknownKeywordsAndBadRefs(t *testing.T) {
 	cases := map[string]struct{ doc, want string }{
 		"unknown keyword": {`{"schemas":{"s":{"type":"string","minLength":1}}}`, "minLength"},
