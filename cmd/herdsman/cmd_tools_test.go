@@ -7,11 +7,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/arafathusayn/herdsman/internal/doctor"
 	"github.com/arafathusayn/herdsman/internal/herdr"
+	"github.com/arafathusayn/herdsman/internal/herdr/herdrpin"
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 	"github.com/arafathusayn/herdsman/internal/machine"
 )
@@ -64,7 +66,7 @@ func fakeDoctor(t *testing.T, fail bool) {
 func TestDoctorCommand(t *testing.T) {
 	fakeDoctor(t, false)
 	out, errOut, code := call(t, "doctor")
-	if code != 0 || errOut != "" || !regexp.MustCompile(`(?m)^ok herdr herdr 0\.9\.4 protocol 22 at .*\nok gh gh auth status: exit 0 .*\nok gh-account o/r: readable by u \(active\); the route will confirm u\nok binary .*\nok sandbox .*\nok load load 1\.00 \(limit 4\), free 50% \(min 10\)\nwarn enforcement profile unknown: .*\n$`).MatchString(out) {
+	if code != 0 || errOut != "" || !regexp.MustCompile(`(?m)^ok herdr herdr `+regexp.QuoteMeta(herdrpin.Version())+` protocol `+regexp.QuoteMeta(strconv.Itoa(herdrpin.Protocol()))+` at .*\nok gh gh auth status: exit 0 .*\nok gh-account o/r: readable by u \(active\); the route will confirm u\nok binary .*\nok sandbox .*\nok load load 1\.00 \(limit 4\), free 50% \(min 10\)\nwarn enforcement profile unknown: .*\n$`).MatchString(out) {
 		t.Errorf("%d %q %q", code, out, errOut)
 	}
 	out, _, code = call(t, "doctor", "--json")

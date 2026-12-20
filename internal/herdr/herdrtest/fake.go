@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"github.com/arafathusayn/herdsman/internal/herdr/herdrpin"
 )
 
 // Request is one recorded request.
@@ -48,7 +50,7 @@ func Start(t testing.TB) *Server {
 	}
 	s := &Server{Socket: sock, ln: ln, handlers: map[string]Handler{}}
 	s.Handle("ping", func(map[string]any) (any, string) {
-		return map[string]any{"type": "pong", "version": "0.9.4", "protocol": 22}, ""
+		return map[string]any{"type": "pong", "version": herdrpin.Version(), "protocol": herdrpin.Protocol()}, ""
 	})
 	s.Handle("events.subscribe", func(map[string]any) (any, string) {
 		return map[string]any{"type": "subscription_started"}, ""

@@ -3,6 +3,7 @@ package doctor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/herdr"
+	"github.com/arafathusayn/herdsman/internal/herdr/herdrpin"
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 	"github.com/arafathusayn/herdsman/internal/inbox"
 	"github.com/arafathusayn/herdsman/internal/inbox/inboxtest"
@@ -103,7 +105,7 @@ func TestAllOK(t *testing.T) {
 
 func TestHerdr(t *testing.T) {
 	p := fakes(t, nil)
-	one(t, run(t, p), "herdr", OK, "herdr 0.9.4 protocol 22 at ")
+	one(t, run(t, p), "herdr", OK, fmt.Sprintf("herdr %s protocol %d at ", herdrpin.Version(), herdrpin.Protocol()))
 
 	p = fakes(t, map[string]string{"HERDR_ENV": ""})
 	one(t, run(t, p), "herdr", Warn, "HERDR_ENV is not 1, so this shell is not inside herdr: a route will ask whether its agents run in Herdr panes or as background subagents")
