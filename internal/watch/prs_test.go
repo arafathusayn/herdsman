@@ -397,7 +397,7 @@ func TestAddedSinceTheSnapshotOnDisk(t *testing.T) {
 		if err != nil {
 			t.Fatalf("addedSince %s: %v", old, err)
 		}
-		return got
+		return got.lines
 	}
 	var old, cur []string
 	for i := 0; i < 5000; i++ {
@@ -495,8 +495,8 @@ func TestUnsortedPriorSnapshotIsSortedOnce(t *testing.T) {
 	var m0, m1 runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&m0)
-	if got, err := addedSince(old, next); err != nil || len(got) != 0 {
-		t.Fatalf("%d lines added, none new: %v", len(got), err)
+	if got, err := addedSince(old, next); err != nil || len(got.lines) != 0 {
+		t.Fatalf("%d lines added, none new: %v", len(got.lines), err)
 	}
 	runtime.GC()
 	runtime.ReadMemStats(&m1)
@@ -513,7 +513,7 @@ func TestUnsortedPriorSnapshotIsSortedOnce(t *testing.T) {
 	}
 	// A growing history then adds only the new ids.
 	_ = os.WriteFile(next, []byte(strings.Join(append(sorted, "comment 99999999 u1"), "\n")+"\n"), 0o644)
-	if got, err := addedSince(old, next); err != nil || len(got) != 1 || got[0] != "comment 99999999 u1" {
+	if got, err := addedSince(old, next); err != nil || len(got.lines) != 1 || got.lines[0] != "comment 99999999 u1" {
 		t.Errorf("growing ids: %v %v", got, err)
 	}
 }

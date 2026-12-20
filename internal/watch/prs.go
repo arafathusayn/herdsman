@@ -81,7 +81,8 @@ func PRs(ctx context.Context, env Env, d Deps) int {
 		ghEnv = []string{"GH_TOKEN=" + strings.TrimSpace(string(tok))}
 	}
 	for {
-		var events []string
+		var events delta
+		var markers []string
 		for _, n := range prs {
 			next := st.path("next-" + n + ".txt")
 			old := "pr-" + n + ".txt"
@@ -89,7 +90,7 @@ func PRs(ctx context.Context, env Env, d Deps) int {
 			pctx, cancel := gh()
 			err := snapshotTo(pctx, d, ghEnv, repo, n, next)
 			cancel()
-			var added []string
+			var added delta
 			if err == nil && !baseline {
 				// A comparison that fails (an old snapshot that cannot be
 				// sorted, a read error) is a failed read too, never "no
@@ -103,7 +104,7 @@ func PRs(ctx context.Context, env Env, d Deps) int {
 				failed := count(st, "fail-"+n, d.Stderr, "watch prs") + 1
 				st.write("fail-"+n, strconv.Itoa(failed)+"\n")
 				if failed >= 3 {
-					for _, e := range events {
+					for _, e := range events.lines {
 						fmt.Fprintln(d.Stdout, e)
 					}
 					fmt.Fprintf(d.Stdout, "PR-WATCH-ERROR PR %s could not be read\n", n)
@@ -112,7 +113,7 @@ func PRs(ctx context.Context, env Env, d Deps) int {
 				}
 				continue
 			}
-			if baseline || len(added) > 0 {
+			if baseline || len(added.lines) > 0 || added.truncated {
 				// The script ignored a failed rename (A26): the snapshot was
 				// never committed, and each run took a silent new baseline.
 				if err := os.Rename(next, st.path(old)); err != nil {
@@ -127,41 +128,65 @@ func PRs(ctx context.Context, env Env, d Deps) int {
 			if baseline {
 				// A baseline is silent, except for a pull request that is already merged.
 				if hasLine(st.path(old), "state MERGED") {
-					events = append(events, fmt.Sprintf("PR %s NEW state MERGED", n))
+					line := fmt.Sprintf("PR %s NEW state MERGED", n)
+					if !events.add(line) {
+						markers = append(markers, fmt.Sprintf("PR #%s delta truncated after %s", n, events.reason))
+					}
 				}
 				continue
 			}
-			if len(added) == 0 {
+			if len(added.lines) == 0 && !added.truncated {
 				continue
 			}
 			// Wake only on what needs a decision: comments, reviews, heads, state,
 			// failed checks, and the named checks reaching SUCCESS.
 			var checks []string
-			for _, l := range added {
+			reason := ""
+			if added.truncated {
+				reason = added.reason
+			}
+			dropped := false
+			for _, l := range added.lines {
 				if strings.HasPrefix(l, "check ") {
 					if wanted.MatchString(l) {
 						checks = append(checks, l)
 					}
 					continue
 				}
-				events = append(events, fmt.Sprintf("PR %s NEW %s", n, l))
+				if !events.add(fmt.Sprintf("PR %s NEW %s", n, l)) {
+					dropped = true
+					if reason == "" {
+						reason = events.reason
+					}
+				}
 			}
 			for _, l := range checks {
-				events = append(events, fmt.Sprintf("PR %s NEW %s", n, l))
+				if !events.add(fmt.Sprintf("PR %s NEW %s", n, l)) {
+					dropped = true
+					if reason == "" {
+						reason = events.reason
+					}
+				}
+			}
+			if added.truncated || dropped {
+				markers = append(markers, fmt.Sprintf("PR #%s delta truncated after %s", n, reason))
 			}
 		}
 		// The committed changes are printed even when another state write
 		// failed: their snapshot is saved, so they would never come again.
-		if len(events) > 0 {
-			for _, e := range events {
+		if len(events.lines) > 0 || len(markers) > 0 {
+			for _, e := range events.lines {
 				fmt.Fprintln(d.Stdout, e)
+			}
+			for _, m := range markers {
+				fmt.Fprintln(d.Stdout, m)
 			}
 			fmt.Fprintf(d.Stdout, "at %s\n", clock(d.Now()))
 		}
 		if stateFailed(st, d.Stderr, "watch prs") {
 			return 1
 		}
-		if len(events) > 0 {
+		if len(events.lines) > 0 || len(markers) > 0 {
 			return 0
 		}
 		if d.Now().Sub(start) >= deadline {
@@ -228,6 +253,37 @@ func snapshotTo(ctx context.Context, d Deps, env []string, repo, n, dst string) 
 
 // runLines bounds the snapshot lines held in memory at once.
 var runLines = 4096
+
+const (
+	deltaMaxLines = 4096
+	deltaMaxBytes = 4 << 20
+	deltaLines    = "4096 lines"
+	deltaBytes    = "4 MiB"
+)
+
+type delta struct {
+	lines     []string
+	bytes     int
+	truncated bool
+	reason    string
+}
+
+func (d *delta) add(l string) bool {
+	if d.truncated {
+		return false
+	}
+	if len(d.lines) >= deltaMaxLines {
+		d.truncated, d.reason = true, deltaLines
+		return false
+	}
+	if d.bytes+len(l)+1 > deltaMaxBytes {
+		d.truncated, d.reason = true, deltaBytes
+		return false
+	}
+	d.lines = append(d.lines, l)
+	d.bytes += len(l) + 1
+	return true
+}
 
 // runWriter is an external sort: lines are buffered up to runLines, each
 // full buffer is sorted into a run file, and finish merges the runs and the
@@ -616,24 +672,24 @@ func RunGhStream(stderr io.Writer) func(ctx context.Context, env []string, read 
 // in byte order (an older writer's locale sort) is sorted once on disk
 // through the bounded sort. Any error (a file that cannot be read, a sort
 // that fails) is returned: the caller counts it as a failed read.
-func addedSince(path, next string) ([]string, error) {
+func addedSince(path, next string) (delta, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return delta{}, err
 	}
 	defer f.Close()
 	g, err := os.Open(next)
 	if err != nil {
-		return nil, err
+		return delta{}, err
 	}
 	defer g.Close()
 	sc := lineScanner(f)
 	cur := &mergeSource{sc: lineScanner(g)}
 	cur.next()
-	var out []string
+	var out delta
 	keep := func() {
 		if cur.line != "" {
-			out = append(out, cur.line)
+			out.add(cur.line)
 		}
 		cur.next()
 	}
@@ -649,7 +705,7 @@ func addedSince(path, next string) ([]string, error) {
 			// then stream the comparison (A24).
 			_ = f.Close()
 			if err := sortFile(path); err != nil {
-				return nil, err
+				return delta{}, err
 			}
 			return addedSince(path, next)
 		}
@@ -662,13 +718,13 @@ func addedSince(path, next string) ([]string, error) {
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return nil, err
+		return delta{}, err
 	}
 	for cur.ok {
 		keep()
 	}
 	if err := cur.sc.Err(); err != nil {
-		return nil, err
+		return delta{}, err
 	}
 	return out, nil
 }
