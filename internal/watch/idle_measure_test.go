@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"syscall"
 	"testing"
@@ -12,6 +13,29 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 )
+
+func TestMaxrssBytes(t *testing.T) {
+	cases := []struct {
+		goos   string
+		maxrss int64
+		want   int64
+	}{
+		{goos: "linux", maxrss: 30_000, want: 30_720_000},
+		{goos: "darwin", maxrss: 30_000, want: 30_000},
+	}
+	for _, tc := range cases {
+		if got := maxrssBytes(tc.goos, tc.maxrss); got != tc.want {
+			t.Errorf("maxrssBytes(%q, %d) = %d, want %d", tc.goos, tc.maxrss, got, tc.want)
+		}
+	}
+}
+
+func maxrssBytes(goos string, maxrss int64) int64 {
+	if goos == "linux" {
+		return maxrss * 1024
+	}
+	return maxrss
+}
 
 // A24 measurement, run by hand: the built binary's two watchers stay
 // connected to a fake Herdr socket and idle for HERDSMAN_IDLE_SECONDS
@@ -70,11 +94,15 @@ func TestConnectedIdleMeasurement(t *testing.T) {
 			t.Fatalf("%s: no resource usage", p.name)
 		}
 		cpu := time.Duration(ru.Utime.Nano() + ru.Stime.Nano())
-		// ru_maxrss is in bytes on darwin.
-		t.Logf("%s: %ds connected and idle, max RSS %d bytes (%.1f MB), CPU %s (user %s, sys %s)",
-			p.name, secs, ru.Maxrss, float64(ru.Maxrss)/1e6, cpu.Round(time.Millisecond),
+		rss := maxrssBytes(runtime.GOOS, ru.Maxrss)
+		rawUnit := "bytes"
+		if runtime.GOOS == "linux" {
+			rawUnit = "KiB"
+		}
+		t.Logf("%s: %ds connected and idle, max RSS %d %s (%d bytes, %.1f MB), CPU %s (user %s, sys %s)",
+			p.name, secs, ru.Maxrss, rawUnit, rss, float64(rss)/1e6, cpu.Round(time.Millisecond),
 			time.Duration(ru.Utime.Nano()).Round(time.Millisecond), time.Duration(ru.Stime.Nano()).Round(time.Millisecond))
-		if ru.Maxrss > 30e6 || cpu > 1500*time.Millisecond {
+		if rss > 30e6 || cpu > 1500*time.Millisecond {
 			t.Errorf("%s over the A24 budget (30 MB, 1.5 s CPU)", p.name)
 		}
 	}
