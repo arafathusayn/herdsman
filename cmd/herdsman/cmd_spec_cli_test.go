@@ -142,9 +142,9 @@ func TestWriteSpecCLIReportsAnUnencodableCommand(t *testing.T) {
 	}
 }
 
-// Only these have nothing to declare: help and version take no arguments, and
-// message is described by its subcommands.
-var specWithoutUsage = map[string]bool{"help": true, "version": true, "message": true}
+// Only these have nothing to declare: help takes no arguments, and message is
+// described by its subcommands.
+var specWithoutUsage = map[string]bool{"help": true, "message": true}
 
 func TestSpecCLIDescribesEveryCommandsInterface(t *testing.T) {
 	all := append([]command{}, builtinCommands...)

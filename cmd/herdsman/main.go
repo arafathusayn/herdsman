@@ -9,7 +9,6 @@ import (
 	"io"
 	"log"
 	"os"
-	"runtime"
 	"slices"
 	"sort"
 
@@ -144,8 +143,10 @@ func run(args []string, stdout, stderr io.Writer) error {
 	case "help", "-h", "--help":
 		printUsage(stdout)
 		return nil
-	case "version", "--version":
-		fmt.Fprintf(stdout, "herdsman %s (%s) %s/%s\n", version, commit, runtime.GOOS, runtime.GOARCH)
+	case "version":
+		return runVersion(args[1:], stdout, stderr)
+	case "--version":
+		printVersion(stdout)
 		return nil
 	case "web":
 		return runWeb(args[1:], stdout, stderr)

@@ -3391,7 +3391,31 @@
     },
     {
       "name": "version",
-      "summary": "Print the version, commit and platform."
+      "summary": "Print the version, commit and platform.",
+      "help": "usage: herdsman version [--at-least <version>]\n\nPrints the version, commit and platform on one line. With --at-least,\ncompares this build against <version> using semver 2.0.0 order: a leading\nv is accepted and build metadata is ignored. A dev build is taken as\ncurrent.\n\nexit codes:\n  0  the version was printed, or this build is at least <version>\n  1  this build is older than <version>\n  2  usage error: a malformed <version>, a missing value or an extra\n     argument\n",
+      "usage": [
+        "herdsman version [--at-least <version>]"
+      ],
+      "flags": [
+        {
+          "name": "--at-least",
+          "valueName": "version"
+        }
+      ],
+      "exitCodes": [
+        {
+          "code": "0",
+          "meaning": "the version was printed, or this build is at least <version>"
+        },
+        {
+          "code": "1",
+          "meaning": "this build is older than <version>"
+        },
+        {
+          "code": "2",
+          "meaning": "usage error: a malformed <version>, a missing value or an extra argument"
+        }
+      ]
     },
     {
       "name": "wait",
