@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "generated_at": "2026-12-20T00:00:00Z",
+  "formula": {
+    "cpu": "max(3*median_ms,50ms)",
+    "peak_rss": "median+max(10MiB,25%)",
+    "growth": "2MiB",
+    "fd_delta": 2
+  },
+  "watchdog_slack": {
+    "cpu_multiplier": 2,
+    "peak_rss_extra": "max(8MiB,20%)",
+    "growth_multiplier": 2,
+    "fd_multiplier": 2
+  },
+  "entries": []
+}

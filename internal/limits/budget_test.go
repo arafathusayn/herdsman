@@ -1,0 +1,193 @@
+package limits
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestEmbeddedBudgetsSchema(t *testing.T) {
+	f, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if f.Schema != 1 {
+		t.Errorf("schema = %d; want 1", f.Schema)
+	}
+	if f.Entries == nil {
+		t.Error("entries is nil; want empty array")
+	}
+	if len(f.Entries) != 0 {
+		t.Errorf("entries has %d items; want 0 placeholder", len(f.Entries))
+	}
+	if f.Formula.CPU == "" || f.Formula.PeakRSS == "" || f.Formula.Growth == "" || f.Formula.FDelta != 2 {
+		t.Errorf("formula = %+v", f.Formula)
+	}
+	if f.WatchdogSlack.CPUMultiplier != 2 || f.WatchdogSlack.PeakRSSExtra == "" || f.WatchdogSlack.GrowthMultiplier != 2 || f.WatchdogSlack.FDeltaMultiplier != 2 {
+		t.Errorf("watchdog slack = %+v", f.WatchdogSlack)
+	}
+	if _, err := parseFile([]byte(`{"schema":1,"unknown":true,"entries":[]}`)); err == nil {
+		t.Error("strict decode accepted unknown field")
+	}
+}
+
+func TestBudgetFormulaFromFiveRuns(t *testing.T) {
+	jobs := []Baseline{
+		{CPUMSMedian: 10, PeakRSSBytesMedian: 100 << 20, GrowthBytesMedian: 1 << 20, FDsMedian: 3},
+		{CPUMSMedian: 20, PeakRSSBytesMedian: 100 << 20, GrowthBytesMedian: 1 << 20, FDsMedian: 4},
+		{CPUMSMedian: 30, PeakRSSBytesMedian: 100 << 20, GrowthBytesMedian: 1 << 20, FDsMedian: 5},
+		{CPUMSMedian: 40, PeakRSSBytesMedian: 100 << 20, GrowthBytesMedian: 1 << 20, FDsMedian: 6},
+		{CPUMSMedian: 50, PeakRSSBytesMedian: 100 << 20, GrowthBytesMedian: 1 << 20, FDsMedian: 7},
+	}
+	meta := EntryMeta{OS: "linux", Arch: "amd64", RunnerImage: "ubuntu/24.04", GoVersion: "go1.27.5",
+		Command: "wait", Scenario: "idle", WindowMS: 20000}
+	e, err := ComputeEntry(meta, jobs)
+	if err != nil {
+		t.Fatalf("ComputeEntry: %v", err)
+	}
+	if e.Runs != 5 || e.WindowMS != 20000 {
+		t.Errorf("runs/window = %d/%d; want 5/20000", e.Runs, e.WindowMS)
+	}
+	if e.Baseline.CPUMSMedian != 30 || e.Baseline.PeakRSSBytesMedian != 100<<20 ||
+		e.Baseline.GrowthBytesMedian != 1<<20 || e.Baseline.FDsMedian != 5 {
+		t.Errorf("baseline = %+v", e.Baseline)
+	}
+	if e.Budgets.CPUMS != 90 {
+		t.Errorf("cpu budget = %v; want 90 (3x median)", e.Budgets.CPUMS)
+	}
+	if e.Budgets.PeakRSSBytes != 125<<20 {
+		t.Errorf("peak budget = %d; want 125 MiB", e.Budgets.PeakRSSBytes)
+	}
+	if e.Budgets.GrowthBytes != 2<<20 || e.Budgets.FDelta != 2 {
+		t.Errorf("growth/fd = %d/%d; want 2MiB/2", e.Budgets.GrowthBytes, e.Budgets.FDelta)
+	}
+	if e.Watchdog.CPUMSPer30S != 270 {
+		t.Errorf("watchdog cpu/30s = %v; want 270", e.Watchdog.CPUMSPer30S)
+	}
+	if e.Watchdog.PeakRSSBytes != 150<<20 {
+		t.Errorf("watchdog peak = %d; want 150 MiB", e.Watchdog.PeakRSSBytes)
+	}
+	if e.Watchdog.GrowthBytes != 4<<20 || e.Watchdog.FDelta != 4 {
+		t.Errorf("watchdog growth/fd = %d/%d; want 4MiB/4", e.Watchdog.GrowthBytes, e.Watchdog.FDelta)
+	}
+
+	low := []Baseline{
+		{CPUMSMedian: 1, PeakRSSBytesMedian: 1 << 20},
+		{CPUMSMedian: 2, PeakRSSBytesMedian: 1 << 20},
+		{CPUMSMedian: 3, PeakRSSBytesMedian: 1 << 20},
+		{CPUMSMedian: 4, PeakRSSBytesMedian: 1 << 20},
+		{CPUMSMedian: 5, PeakRSSBytesMedian: 1 << 20},
+	}
+	lowEntry, err := ComputeEntry(meta, low)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lowEntry.Budgets.CPUMS != 50 {
+		t.Errorf("cpu floor = %v; want 50", lowEntry.Budgets.CPUMS)
+	}
+	if lowEntry.Budgets.PeakRSSBytes != 11<<20 {
+		t.Errorf("peak floor = %d; want 11 MiB (1 + 10)", lowEntry.Budgets.PeakRSSBytes)
+	}
+	if _, err := ComputeEntry(meta, jobs[:4]); err == nil {
+		t.Error("ComputeEntry accepted 4 runs; want error")
+	}
+}
+
+func TestBudgetLookup(t *testing.T) {
+	f := &File{Schema: 1, Entries: []Entry{
+		{OS: "linux", Arch: "amd64", Command: "web", Scenario: "idle"},
+		{OS: "linux", Arch: "amd64", Command: "web", Scenario: "light"},
+	}}
+	if e, ok := Lookup(f, "linux", "web", "light"); !ok || e.Scenario != "light" {
+		t.Errorf("Lookup light = %+v, %v", e, ok)
+	}
+	if _, ok := Lookup(f, "linux", "web", "missing"); ok {
+		t.Error("Lookup found missing scenario")
+	}
+	if _, ok := Lookup(f, "darwin", "web", "idle"); ok {
+		t.Error("Lookup found wrong OS")
+	}
+}
+
+func writeSummary(t *testing.T, dir string, sum JobSummary) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.MarshalIndent(sum, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "job-summary.json"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A same-named repeat file in each job directory must not collide during recursion.
+	if err := os.WriteFile(filepath.Join(dir, "repeat-0.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func makeSummary(runID string, cpu float64, peak int64, runnerImage, goVersion string) JobSummary {
+	return JobSummary{
+		Schema: 1, RunID: runID, GeneratedAt: time.Unix(0, 0).UTC(),
+		OS: "linux", Arch: "amd64", RunnerImage: runnerImage, GoVersion: goVersion,
+		Scenarios: []ScenarioSummary{{
+			Command: "wait", Scenario: "idle", WindowMS: 20000, Repeats: 3,
+			Median: Baseline{CPUMSMedian: cpu, PeakRSSBytesMedian: peak, GrowthBytesMedian: 1 << 20, FDsMedian: 4},
+		}},
+	}
+}
+
+func TestBuildBudgetsFromArtifacts(t *testing.T) {
+	root := t.TempDir()
+	cp := []float64{10, 20, 30, 40, 50}
+	peak := []int64{100 << 20, 100 << 20, 100 << 20, 100 << 20, 100 << 20}
+	for i := 0; i < 5; i++ {
+		dir := filepath.Join(root, "job-"+string(rune('a'+i)), "limits-artifacts")
+		writeSummary(t, dir, makeSummary("run-"+string(rune('a'+i)), cp[i], peak[i], "ubuntu/24.04", "go1.27.5"))
+	}
+	f, err := BuildFromArtifacts(root)
+	if err != nil {
+		t.Fatalf("BuildFromArtifacts: %v", err)
+	}
+	if len(f.Entries) != 1 {
+		t.Fatalf("entries = %d; want 1", len(f.Entries))
+	}
+	e := f.Entries[0]
+	if e.Baseline.CPUMSMedian != 30 || e.Budgets.CPUMS != 90 {
+		t.Errorf("cpu median/budget = %v/%v; want 30/90", e.Baseline.CPUMSMedian, e.Budgets.CPUMS)
+	}
+	if e.OS != "linux" || e.Arch != "amd64" || e.Command != "wait" || e.Scenario != "idle" {
+		t.Errorf("entry metadata = %+v", e)
+	}
+
+	short := t.TempDir()
+	for i := 0; i < 4; i++ {
+		writeSummary(t, filepath.Join(short, "job-"+string(rune('a'+i))), makeSummary("r", cp[i], peak[i], "ubuntu/24.04", "go1.27.5"))
+	}
+	if _, err := BuildFromArtifacts(short); err == nil {
+		t.Error("BuildFromArtifacts accepted only 4 jobs")
+	}
+
+	dup := t.TempDir()
+	for i := 0; i < 5; i++ {
+		writeSummary(t, filepath.Join(dup, "job-"+string(rune('a'+i))), makeSummary("same-id", cp[i], peak[i], "ubuntu/24.04", "go1.27.5"))
+	}
+	if _, err := BuildFromArtifacts(dup); err == nil {
+		t.Error("BuildFromArtifacts accepted duplicate run_id")
+	}
+
+	mismatch := t.TempDir()
+	for i := 0; i < 5; i++ {
+		img := "ubuntu/24.04"
+		if i == 4 {
+			img = "ubuntu/26.04"
+		}
+		writeSummary(t, filepath.Join(mismatch, "job-"+string(rune('a'+i))), makeSummary("run-"+string(rune('a'+i)), cp[i], peak[i], img, "go1.27.5"))
+	}
+	if _, err := BuildFromArtifacts(mismatch); err == nil {
+		t.Error("BuildFromArtifacts accepted fingerprint mismatch")
+	}
+}
