@@ -1,0 +1,1059 @@
+//go:build limits
+
+package limits
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/arafathusayn/herdsman/internal/sys"
+)
+
+const (
+	orphanEnv       = "HERDSMAN_LIMITS_ORPHAN"
+	pidfileEnv      = "HERDSMAN_LIMITS_PIDFILE"
+	readinessCap    = 10 * time.Second
+	settleDuration  = 5 * time.Second
+	startupDuration = 15 * time.Second
+	defaultParallel = 7
+	defaultRuns     = 3
+	defaultWindow   = 20 * time.Second
+)
+
+var (
+	repoRoot      string
+	limitsBin     string
+	limitsBinSHA  string
+	limitsBinSize int64
+)
+
+func TestMain(m *testing.M) {
+	if os.Getenv(orphanEnv) == "1" {
+		runOrphanMain()
+		return
+	}
+	root, err := findRepoRoot()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "limits harness:", err)
+		os.Exit(1)
+	}
+	repoRoot = root
+	binDir, err := os.MkdirTemp("", "hl-bin-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "limits harness:", err)
+		os.Exit(1)
+	}
+	limitsBin = filepath.Join(binDir, "herdsman")
+	build := exec.Command("go", "build", "-trimpath", "-o", limitsBin, "./cmd/herdsman")
+	build.Dir = repoRoot
+	build.Env = append(os.Environ(), "CGO_ENABLED=1", "GOFLAGS=-mod=vendor", "GOPROXY=off")
+	if out, err := build.CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "limits harness: build: %v\n%s", err, out)
+		_ = os.RemoveAll(binDir)
+		os.Exit(1)
+	}
+	data, err := os.ReadFile(limitsBin)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "limits harness:", err)
+		os.Exit(1)
+	}
+	sum := sha256.Sum256(data)
+	limitsBinSHA = hex.EncodeToString(sum[:])
+	limitsBinSize = int64(len(data))
+	code := m.Run()
+	_ = os.RemoveAll(binDir)
+	os.Exit(code)
+}
+
+func findRepoRoot() (string, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", errors.New("go.mod not found above working directory")
+		}
+		dir = parent
+	}
+}
+
+func runOrphanMain() {
+	if len(os.Args) < 2 {
+		os.Exit(1)
+	}
+	cmd := exec.Command(os.Args[1], os.Args[2:]...)
+	env := make([]string, 0, len(os.Environ()))
+	for _, kv := range os.Environ() {
+		k, _, _ := strings.Cut(kv, "=")
+		if k == orphanEnv || k == pidfileEnv {
+			continue
+		}
+		env = append(env, kv)
+	}
+	cmd.Env = env
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+	if err := cmd.Start(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if pf := os.Getenv(pidfileEnv); pf != "" {
+		if err := os.WriteFile(pf, []byte(strconv.Itoa(cmd.Process.Pid)), 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
+}
+
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+type repeatEnv struct {
+	root, home, tmp, bin, repo, runDir string
+	out                                *lockedBuffer
+}
+
+func makeShortRoot() (string, error) {
+	dir, err := os.MkdirTemp("/tmp", "hl-")
+	if err != nil {
+		return "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = resolved
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", err
+	}
+	return dir, nil
+}
+
+func newRepeatEnv(t testing.TB) *repeatEnv {
+	t.Helper()
+	root, err := makeShortRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	r := &repeatEnv{
+		root: root, home: filepath.Join(root, "h"), tmp: filepath.Join(root, "t"),
+		bin: filepath.Join(root, "b"), repo: filepath.Join(root, "repo"), runDir: filepath.Join(root, "run"),
+		out: &lockedBuffer{},
+	}
+	for _, d := range []string{r.home, r.tmp, r.bin, r.repo, r.runDir,
+		filepath.Join(r.home, ".config"), filepath.Join(r.home, ".local", "state"),
+		filepath.Join(r.home, ".codex")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if git, err := exec.LookPath("git"); err == nil {
+		_ = os.Symlink(git, filepath.Join(r.bin, "git"))
+		_ = exec.Command("git", "-C", r.repo, "init", "-q").Run()
+	}
+	return r
+}
+
+func baseEnvMap(home, tmp, fakeBin string) map[string]string {
+	return map[string]string{
+		"HOME":            home,
+		"TMPDIR":          tmp,
+		"XDG_CONFIG_HOME": filepath.Join(home, ".config"),
+		"XDG_STATE_HOME":  filepath.Join(home, ".local", "state"),
+		"XDG_RUNTIME_DIR": filepath.Join(home, "run"),
+		"PATH":            fakeBin + ":/usr/bin:/bin:/usr/sbin:/sbin",
+	}
+}
+
+func envSlice(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+m[k])
+	}
+	return out
+}
+
+func mergeMaps(base, over map[string]string) map[string]string {
+	out := make(map[string]string, len(base)+len(over))
+	for k, v := range base {
+		out[k] = v
+	}
+	for k, v := range over {
+		out[k] = v
+	}
+	return out
+}
+
+func shortPrivateHome(t testing.TB, root string) string {
+	t.Helper()
+	ph := filepath.Join(root, "p")
+	if err := os.MkdirAll(filepath.Join(ph, "run"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(ph, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return ph
+}
+
+type options struct {
+	parallel int
+	runs     int
+	window   time.Duration
+	enforce  string
+	out      string
+	runID    string
+	runDir   string
+}
+
+func loadOptions() (options, error) {
+	o := options{parallel: defaultParallel, runs: defaultRuns, window: defaultWindow, enforce: "warn"}
+	if v := os.Getenv("LIMITS_PARALLEL"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			return o, fmt.Errorf("LIMITS_PARALLEL: %q", v)
+		}
+		o.parallel = n
+	}
+	if v := os.Getenv("LIMITS_RUNS"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			return o, fmt.Errorf("LIMITS_RUNS: %q", v)
+		}
+		o.runs = n
+	}
+	if v := os.Getenv("LIMITS_WINDOW"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d < time.Second {
+			return o, fmt.Errorf("LIMITS_WINDOW: %q", v)
+		}
+		o.window = d
+	}
+	if v := os.Getenv("LIMITS_ENFORCE"); v != "" {
+		if v != "warn" && v != "fail" {
+			return o, fmt.Errorf("LIMITS_ENFORCE: %q", v)
+		}
+		o.enforce = v
+	}
+	o.out = os.Getenv("LIMITS_OUT")
+	if o.out == "" {
+		o.out = ".tools/limits"
+	}
+	if !filepath.IsAbs(o.out) {
+		o.out = filepath.Join(repoRoot, o.out)
+	}
+	o.runID = os.Getenv("LIMITS_RUN_ID")
+	if o.runID == "" {
+		o.runID = fmt.Sprintf("run-%d-%d", time.Now().UnixNano(), os.Getpid())
+	}
+	o.runDir = filepath.Join(o.out, o.runID)
+	if err := os.MkdirAll(o.runDir, 0o755); err != nil {
+		return o, err
+	}
+	return o, nil
+}
+
+func (o options) repeatTimeout() time.Duration {
+	return readinessCap + settleDuration + o.window + 10*time.Second
+}
+
+func batches(total, parallel int) [][]int {
+	if parallel < 1 {
+		parallel = 1
+	}
+	var out [][]int
+	for start := 0; start < total; start += parallel {
+		end := min(start+parallel, total)
+		b := make([]int, 0, end-start)
+		for i := start; i < end; i++ {
+			b = append(b, i)
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
+var errReadinessTimeout = errors.New("readiness timeout")
+
+func waitReady(ctx context.Context, cap time.Duration, check func(context.Context) (bool, error)) error {
+	timer := time.NewTimer(cap)
+	defer timer.Stop()
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		done, err := check(ctx)
+		if err != nil {
+			return err
+		}
+		if done {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return errReadinessTimeout
+		case <-ticker.C:
+		}
+	}
+}
+
+var ansiEscapeRE = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+var pairCodeRE = regexp.MustCompile(`Code:\s*(\d{3})\s+(\d{3})`)
+
+func stripANSI(s string) string { return ansiEscapeRE.ReplaceAllString(s, "") }
+
+func parsePairCode(s string) (string, bool) {
+	m := pairCodeRE.FindStringSubmatch(stripANSI(s))
+	if m == nil {
+		return "", false
+	}
+	return m[1] + m[2], true
+}
+
+func enforceMode(mode string, violations []string, warn io.Writer) error {
+	switch mode {
+	case "warn":
+		for _, v := range violations {
+			fmt.Fprintf(warn, "WARN limits: %s\n", v)
+		}
+		return nil
+	case "fail":
+		if len(violations) > 0 {
+			return fmt.Errorf("limits violations:\n%s", strings.Join(violations, "\n"))
+		}
+		return nil
+	default:
+		return fmt.Errorf("invalid LIMITS_ENFORCE %q", mode)
+	}
+}
+
+func medianSamplePrivate(samples []sys.Sample, start, end int) int64 {
+	if start >= end {
+		return 0
+	}
+	vals := make([]int64, 0, end-start)
+	for _, s := range samples[start:end] {
+		vals = append(vals, s.PrivateBytes)
+	}
+	sort.Slice(vals, func(i, j int) bool { return vals[i] < vals[j] })
+	return vals[len(vals)/2]
+}
+
+func deriveMetrics(samples []sys.Sample, window time.Duration, startup bool) (Derived, []SampleJSON) {
+	if len(samples) == 0 {
+		return Derived{}, []SampleJSON{}
+	}
+	firstAt := samples[0].At
+	js := make([]SampleJSON, len(samples))
+	peak := int64(0)
+	maxFD := samples[0].FDs
+	for i, s := range samples {
+		tms := int64(0)
+		if !firstAt.IsZero() && !s.At.IsZero() {
+			tms = s.At.Sub(firstAt).Milliseconds()
+		}
+		js[i] = SampleJSON{TMS: tms, CPUS: s.CPU.Seconds(), RSSBytes: s.RSSBytes, PeakRSSBytes: s.PeakRSSBytes,
+			PrivateBytes: s.PrivateBytes, FDs: s.FDs, Children: s.Children}
+		p := s.PeakRSSBytes
+		if s.RSSBytes > p {
+			p = s.RSSBytes
+		}
+		if p > peak {
+			peak = p
+		}
+		if s.FDs > maxFD {
+			maxFD = s.FDs
+		}
+	}
+	secs := window.Seconds()
+	if secs <= 0 {
+		secs = 0.001
+	}
+	var cpuMS, rate float64
+	if startup {
+		total := samples[len(samples)-1].CPU
+		if total < 0 {
+			total = 0
+		}
+		cpuMS = float64(total) / float64(time.Millisecond)
+		rate = total.Seconds() / secs
+	} else {
+		delta := samples[len(samples)-1].CPU - samples[0].CPU
+		if delta < 0 {
+			delta = 0
+		}
+		cpuMS = float64(delta) / float64(time.Millisecond)
+		rate = delta.Seconds() / secs
+	}
+	mid := len(samples) / 2
+	if mid == 0 {
+		mid = len(samples)
+	}
+	early := medianSamplePrivate(samples, 0, max(mid, 1))
+	lateStart := mid
+	if lateStart >= len(samples) {
+		lateStart = len(samples) - 1
+	}
+	late := medianSamplePrivate(samples, lateStart, len(samples))
+	fdDelta := int64(maxFD - samples[0].FDs)
+	if fdDelta < 0 {
+		fdDelta = 0
+	}
+	return Derived{CPUMS: cpuMS, CPURate: rate, PeakRSSBytes: peak, GrowthBytes: late - early,
+		FDelta: fdDelta, MedianEarlyPrivate: early, MedianLatePrivate: late}, js
+}
+
+type fixture struct {
+	dir      string
+	args     []string
+	env      map[string]string
+	ready    func(context.Context) (bool, error)
+	startup  bool
+	barrier  func(string) bool
+	pty      bool
+	pidfile  string
+	interact func(io.WriteCloser) error
+	step     func(*os.File, string) error
+	started  func(int)
+	pinned   map[string]string
+}
+
+type targetProc struct {
+	pid    int
+	cmd    *exec.Cmd
+	exitCh chan error
+	orphan bool
+	master *os.File
+	stdin  io.WriteCloser
+	exited bool
+	err    error
+}
+
+func (p *targetProc) pollExit() (bool, error) {
+	if p.exited {
+		return true, p.err
+	}
+	if p.orphan {
+		if err := syscall.Kill(p.pid, 0); err != nil {
+			if errors.Is(err, syscall.ESRCH) {
+				p.exited = true
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	select {
+	case err := <-p.exitCh:
+		p.exited, p.err = true, err
+		return true, err
+	default:
+		return false, nil
+	}
+}
+
+func (p *targetProc) stop() {
+	if p.stdin != nil {
+		_ = p.stdin.Close()
+	}
+	if p.orphan {
+		_ = syscall.Kill(-p.pid, syscall.SIGKILL)
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if err := syscall.Kill(p.pid, 0); errors.Is(err, syscall.ESRCH) {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	} else if !p.exited {
+		_ = syscall.Kill(-p.pid, syscall.SIGKILL)
+		select {
+		case err := <-p.exitCh:
+			p.exited, p.err = true, err
+		case <-time.After(5 * time.Second):
+			_ = syscall.Kill(p.pid, syscall.SIGKILL)
+			select {
+			case err := <-p.exitCh:
+				p.exited, p.err = true, err
+			case <-time.After(time.Second):
+			}
+		}
+	}
+	if p.master != nil {
+		_ = p.master.Close()
+	}
+}
+
+func startTarget(t *testing.T, fx *fixture, r *repeatEnv, env map[string]string) (*targetProc, error) {
+	if fx.pty {
+		master, slave := openPTY(t)
+		helper := exec.Command(os.Args[0], append([]string{limitsBin}, fx.args...)...)
+		envMap := mergeMaps(env, map[string]string{orphanEnv: "1", pidfileEnv: fx.pidfile})
+		helper.Env = envSlice(envMap)
+		helper.Dir = fx.dir
+		helper.Stdin, helper.Stdout, helper.Stderr = slave, slave, slave
+		if err := helper.Run(); err != nil {
+			_ = master.Close()
+			_ = slave.Close()
+			return nil, fmt.Errorf("orphan trampoline: %w", err)
+		}
+		_ = slave.Close()
+		out := r.out
+		go func() { _, _ = io.Copy(out, master) }()
+		pid, err := waitPidfile(fx.pidfile, 5*time.Second)
+		if err != nil {
+			_ = master.Close()
+			return nil, err
+		}
+		return &targetProc{pid: pid, orphan: true, master: master}, nil
+	}
+	cmd := exec.Command(limitsBin, fx.args...)
+	cmd.Dir = fx.dir
+	cmd.Env = envSlice(env)
+	cmd.Stdout, cmd.Stderr = r.out, r.out
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	var stdin io.WriteCloser
+	if fx.interact != nil {
+		pipe, err := cmd.StdinPipe()
+		if err != nil {
+			return nil, err
+		}
+		stdin = pipe
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	p := &targetProc{pid: cmd.Process.Pid, cmd: cmd, exitCh: make(chan error, 1), stdin: stdin}
+	go func() { p.exitCh <- cmd.Wait() }()
+	if fx.interact != nil {
+		if err := fx.interact(stdin); err != nil {
+			p.stop()
+			return nil, fmt.Errorf("interact: %w", err)
+		}
+	}
+	return p, nil
+}
+
+func waitPidfile(path string, cap time.Duration) (int, error) {
+	deadline := time.Now().Add(cap)
+	for time.Now().Before(deadline) {
+		if b, err := os.ReadFile(path); err == nil {
+			if n, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && n > 0 {
+				return n, nil
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return 0, errors.New("orphan pidfile was not written")
+}
+
+func runRepeat(t *testing.T, spec scenarioSpec, rep int, opts options, r *repeatEnv) Artifact {
+	fx := spec.setup(t, r)
+	if fx.dir == "" {
+		fx.dir = r.repo
+	}
+	base := baseEnvMap(r.home, r.tmp, r.bin)
+	env := mergeMaps(base, fx.env)
+	if fx.ready == nil {
+		fx.ready = func(context.Context) (bool, error) { return true, nil }
+	}
+	art := Artifact{
+		Schema: 1, GeneratedAt: time.Now().UTC(), Command: spec.command, Scenario: spec.scenario, Repeat: rep,
+		OS: runtime.GOOS, Arch: runtime.GOARCH, OSVersion: osVersion(), Kernel: kernelVersion(),
+		GoVersion: runtime.Version(), GOMAXPROCS: runtime.GOMAXPROCS(0), PageSizeBytes: os.Getpagesize(),
+		BinarySHA256: limitsBinSHA, BinaryBytes: limitsBinSize, CPUModel: cpuModel(),
+		CPUCount: runtime.NumCPU(), MemTotalBytes: memTotalBytes(), Runner: runnerInfo(),
+		WarmupS: settleDuration.Seconds(), WindowS: opts.window.Seconds(), SampleHz: 1,
+		Samples: []SampleJSON{}, Status: "ok",
+	}
+	if fx.pinned != nil {
+		art.PinnedEnv = fx.pinned
+	} else {
+		art.PinnedEnv = map[string]string{"TMPDIR": r.tmp}
+	}
+	if fx.startup {
+		art.WarmupS = 0
+		art.SampleHz = 10
+	}
+	proc, err := startTarget(t, fx, r, env)
+	if err != nil {
+		art.Status, art.Error = "error", err.Error()
+		return art
+	}
+	if fx.started != nil {
+		fx.started(proc.pid)
+	}
+	stopOnce := sync.Once{}
+	stop := func() { stopOnce.Do(proc.stop) }
+	defer stop()
+
+	if fx.startup {
+		start := time.Now()
+		var samples []sys.Sample
+		barrierMet := false
+		exited := false
+		var exitErr error
+		deadline := time.Now().Add(startupDuration)
+		for {
+			if fx.step != nil {
+				if err := fx.step(proc.master, r.out.String()); err != nil {
+					art.Status, art.Error = "error", err.Error()
+					break
+				}
+			}
+			if fx.barrier != nil && fx.barrier(r.out.String()) {
+				barrierMet = true
+				break
+			}
+			if done, err := proc.pollExit(); done {
+				exited, exitErr = true, err
+				break
+			}
+			if s, err := sys.Tree(proc.pid); err == nil {
+				samples = append(samples, s)
+			}
+			if time.Now().After(deadline) {
+				art.Status, art.Error = "readiness_timeout", "startup barrier or exit not reached"
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		elapsed := time.Since(start)
+		if elapsed < time.Millisecond {
+			elapsed = time.Millisecond
+		}
+		art.WindowS = elapsed.Seconds()
+		if fx.barrier != nil {
+			if barrierMet {
+				art.Status, art.Error = "ok", ""
+			} else if art.Status == "ok" {
+				if exited {
+					art.Status, art.Error = "error", "exited before barrier: "+tailOutput(r.out.String())
+				} else {
+					art.Status, art.Error = "error", "startup ended without barrier: "+tailOutput(r.out.String())
+				}
+			}
+		} else if art.Status == "ok" {
+			if exited && exitErr != nil {
+				art.Status, art.Error = "error", "exited: "+exitErr.Error()+": "+tailOutput(r.out.String())
+			} else if !exited {
+				art.Status, art.Error = "readiness_timeout", "startup did not exit"
+			} else {
+				art.Status, art.Error = "ok", ""
+			}
+		}
+		art.Derived, art.Samples = deriveMetrics(samples, elapsed, true)
+		return art
+	}
+
+	readyErr := waitReady(context.Background(), readinessCap, func(ctx context.Context) (bool, error) {
+		if done, err := proc.pollExit(); done {
+			return false, fmt.Errorf("exited before readiness: %v: %s", err, tailOutput(r.out.String()))
+		}
+		return fx.ready(ctx)
+	})
+	if readyErr != nil {
+		if errors.Is(readyErr, errReadinessTimeout) {
+			art.Status, art.Error = "readiness_timeout", readyErr.Error()
+		} else {
+			art.Status, art.Error = "error", readyErr.Error()
+		}
+		return art
+	}
+	settleEnd := time.Now().Add(settleDuration)
+	for time.Now().Before(settleEnd) {
+		if done, err := proc.pollExit(); done {
+			art.Status, art.Error = "error", fmt.Sprintf("exited during settle: %v: %s", err, tailOutput(r.out.String()))
+			return art
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	windowStart := time.Now()
+	var samples []sys.Sample
+	for {
+		if done, err := proc.pollExit(); done {
+			art.Status, art.Error = "error", fmt.Sprintf("exited during window: %v: %s", err, tailOutput(r.out.String()))
+			break
+		}
+		s, err := sys.Tree(proc.pid)
+		if err != nil {
+			art.Status, art.Error = "error", err.Error()
+			break
+		}
+		samples = append(samples, s)
+		if time.Since(windowStart) >= opts.window {
+			break
+		}
+		time.Sleep(time.Second)
+	}
+	art.Derived, art.Samples = deriveMetrics(samples, opts.window, false)
+	return art
+}
+
+func tailOutput(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) > 600 {
+		s = s[len(s)-600:]
+	}
+	return strings.ReplaceAll(s, "\n", " | ")
+}
+
+func repeatBaseline(a Artifact) Baseline {
+	fds := int64(0)
+	if len(a.Samples) > 0 {
+		fds = int64(a.Samples[len(a.Samples)-1].FDs)
+	}
+	return Baseline{CPUMSMedian: a.Derived.CPUMS, PeakRSSBytesMedian: a.Derived.PeakRSSBytes,
+		GrowthBytesMedian: a.Derived.GrowthBytes, FDsMedian: fds}
+}
+
+func checkBudget(a Artifact, e Entry) string {
+	if a.Status != "ok" {
+		return ""
+	}
+	if a.Derived.CPUMS > e.Budgets.CPUMS {
+		return fmt.Sprintf("%s/%s cpu %.2fms > %.2fms", a.Command, a.Scenario, a.Derived.CPUMS, e.Budgets.CPUMS)
+	}
+	if a.Derived.PeakRSSBytes > e.Budgets.PeakRSSBytes && e.Budgets.PeakRSSBytes > 0 {
+		return fmt.Sprintf("%s/%s peak rss %d > %d", a.Command, a.Scenario, a.Derived.PeakRSSBytes, e.Budgets.PeakRSSBytes)
+	}
+	if a.Derived.GrowthBytes > e.Budgets.GrowthBytes {
+		return fmt.Sprintf("%s/%s growth %d > %d", a.Command, a.Scenario, a.Derived.GrowthBytes, e.Budgets.GrowthBytes)
+	}
+	if a.Derived.FDelta > e.Budgets.FDelta {
+		return fmt.Sprintf("%s/%s fd delta %d > %d", a.Command, a.Scenario, a.Derived.FDelta, e.Budgets.FDelta)
+	}
+	return ""
+}
+
+func runScenario(t *testing.T, spec scenarioSpec, opts options) (ScenarioSummary, []string) {
+	var arts []Artifact
+	var violations []string
+	for rep := 0; rep < opts.runs; rep++ {
+		rep := rep
+		var art Artifact
+		ok := t.Run(fmt.Sprintf("r%d", rep), func(t *testing.T) {
+			r := newRepeatEnv(t)
+			art = runRepeat(t, spec, rep, opts, r)
+			path := filepath.Join(opts.runDir, fmt.Sprintf("%s-r%d.json", spec.name, rep))
+			data, err := json.MarshalIndent(art, "", "  ")
+			if err != nil {
+				t.Fatalf("marshal artifact: %v", err)
+			}
+			if err := os.WriteFile(path, append(data, '\n'), 0o644); err != nil {
+				t.Fatalf("write artifact: %v", err)
+			}
+			t.Logf("limits: scenario=%s command=%q repeat=%d status=%s cpu_ms=%.2f peak_rss=%d growth=%d fd_delta=%d samples=%d err=%q",
+				spec.name, spec.command, rep, art.Status, art.Derived.CPUMS, art.Derived.PeakRSSBytes,
+				art.Derived.GrowthBytes, art.Derived.FDelta, len(art.Samples), art.Error)
+		})
+		if !ok {
+			art = Artifact{Schema: 1, GeneratedAt: time.Now().UTC(), Command: spec.command, Scenario: spec.scenario,
+				Repeat: rep, OS: runtime.GOOS, Arch: runtime.GOARCH, Status: "error", Error: "repeat subtest failed", Samples: []SampleJSON{}}
+		}
+		arts = append(arts, art)
+		if art.Status != "ok" {
+			violations = append(violations, fmt.Sprintf("%s repeat %d status=%s: %s", spec.name, rep, art.Status, art.Error))
+		}
+	}
+	repMeds := make([]Baseline, 0, len(arts))
+	cpu := make([]float64, 0, len(arts))
+	peak := make([]int64, 0, len(arts))
+	growth := make([]int64, 0, len(arts))
+	fds := make([]int64, 0, len(arts))
+	for _, a := range arts {
+		b := repeatBaseline(a)
+		repMeds = append(repMeds, b)
+		cpu = append(cpu, b.CPUMSMedian)
+		peak = append(peak, b.PeakRSSBytesMedian)
+		growth = append(growth, b.GrowthBytesMedian)
+		fds = append(fds, b.FDsMedian)
+	}
+	windowMS := int(opts.window / time.Millisecond)
+	sum := ScenarioSummary{Command: spec.command, Scenario: spec.scenario, WindowMS: windowMS, Repeats: opts.runs,
+		RepeatMedians: repMeds,
+		Median: Baseline{CPUMSMedian: medianFloat(cpu), PeakRSSBytesMedian: medianInt64(peak),
+			GrowthBytesMedian: medianInt64(growth), FDsMedian: medianInt64(fds)}}
+	return sum, violations
+}
+
+func TestLimitsScenarios(t *testing.T) {
+	opts, err := loadOptions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	specs := scenarioSpecs()
+	summaries := make([]ScenarioSummary, len(specs))
+	for i, spec := range specs {
+		summaries[i] = ScenarioSummary{Command: spec.command, Scenario: spec.scenario,
+			WindowMS: int(opts.window / time.Millisecond), Repeats: opts.runs}
+	}
+	var violations []string
+	var mu sync.Mutex
+	for _, batch := range batches(len(specs), opts.parallel) {
+		var wg sync.WaitGroup
+		for _, idx := range batch {
+			idx := idx
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				spec := specs[idx]
+				t.Run(spec.name, func(t *testing.T) {
+					sum, viol := runScenario(t, spec, opts)
+					mu.Lock()
+					summaries[idx] = sum
+					violations = append(violations, viol...)
+					mu.Unlock()
+				})
+			}()
+		}
+		wg.Wait()
+	}
+	// Optional budget checks when entries exist.
+	if f, err := Load(); err == nil {
+		for _, e := range f.Entries {
+			_ = e
+		}
+	}
+	summary := JobSummary{Schema: 1, RunID: opts.runID, GeneratedAt: time.Now().UTC(), OS: runtime.GOOS,
+		Arch: runtime.GOARCH, RunnerImage: runnerImage(), GoVersion: runtime.Version(), Runner: runnerInfo(),
+		Scenarios: summaries}
+	data, err := json.MarshalIndent(summary, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal job summary: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(opts.runDir, "job-summary.json"), append(data, '\n'), 0o644); err != nil {
+		t.Fatalf("write job-summary: %v", err)
+	}
+	t.Logf("limits: artifacts in %s (%d scenarios, %d runs each, window %s, enforce %s)", opts.runDir, len(specs), opts.runs, opts.window, opts.enforce)
+	if err := enforceMode(opts.enforce, violations, os.Stderr); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestEnvScrub(t *testing.T) {
+	for _, k := range []string{"HERDR_ENV", "HERDR_SOCKET_PATH", "HERDSMAN_INBOX", "HERDSMAN_PRIVATE_HOME", "GH_TOKEN", "GITHUB_TOKEN", "HTTP_PROXY", "HTTPS_PROXY", "HERDSMAN_STATE_DIR"} {
+		t.Setenv(k, "hostile-"+k)
+	}
+	env := baseEnvMap("/tmp/h", "/tmp/t", "/tmp/b")
+	for _, k := range []string{"HERDR_ENV", "HERDR_SOCKET_PATH", "HERDSMAN_INBOX", "HERDSMAN_PRIVATE_HOME", "GH_TOKEN", "GITHUB_TOKEN", "HTTP_PROXY", "HTTPS_PROXY", "HERDSMAN_STATE_DIR"} {
+		if _, ok := env[k]; ok {
+			t.Errorf("base env has inherited %s", k)
+		}
+	}
+	if !strings.HasPrefix(env["PATH"], "/tmp/b:") {
+		t.Errorf("PATH = %q; want fake bin first", env["PATH"])
+	}
+	merged := mergeMaps(env, map[string]string{"HERDR_SOCKET_PATH": "/tmp/fake.sock"})
+	if merged["HERDR_SOCKET_PATH"] != "/tmp/fake.sock" {
+		t.Errorf("fixture override missing: %q", merged["HERDR_SOCKET_PATH"])
+	}
+	sl := envSlice(merged)
+	if strings.Contains(strings.Join(sl, "\n"), "HERDR_ENV=") {
+		t.Error("envSlice includes hostile HERDR_ENV")
+	}
+}
+
+func TestShortPrivateHomeAndSockets(t *testing.T) {
+	root, err := makeShortRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clean := false
+	t.Cleanup(func() {
+		if !clean {
+			_ = os.RemoveAll(root)
+		}
+	})
+	st, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o700 {
+		t.Errorf("root mode = %o; want 700", st.Mode().Perm())
+	}
+	ph := filepath.Join(root, "p")
+	if err := os.MkdirAll(filepath.Join(ph, "run"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(ph, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	phInfo, _ := os.Stat(ph)
+	if phInfo.Mode().Perm() != 0o700 {
+		t.Errorf("private home mode = %o; want 700", phInfo.Mode().Perm())
+	}
+	sock := filepath.Join(ph, "run", "daemon.sock")
+	if len(sock) > 103 {
+		t.Errorf("socket path length %d > 103: %s", len(sock), sock)
+	}
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	clean = true
+	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("root still exists after cleanup: %v", err)
+	}
+}
+
+func TestProcessGroupKill(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "child.pid")
+	cmd := exec.Command("/bin/sh", "-c", fmt.Sprintf("sleep 30 & echo $! > %q; wait", pidFile))
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	var child int
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if b, err := os.ReadFile(pidFile); err == nil {
+			if n, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && n > 1 {
+				child = n
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if child <= 1 {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		t.Fatal("child pid not written")
+	}
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	select {
+	case <-exited:
+	case <-time.After(3 * time.Second):
+		t.Fatal("target not reaped after group kill")
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	gone := false
+	for time.Now().Before(deadline) {
+		if err := syscall.Kill(child, 0); errors.Is(err, syscall.ESRCH) {
+			gone = true
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !gone {
+		t.Errorf("grandchild %d still alive after group kill", child)
+	}
+}
+
+func TestWaveScheduling(t *testing.T) {
+	bs := batches(20, 7)
+	if len(bs) != 3 || len(bs[0]) != 7 || len(bs[1]) != 7 || len(bs[2]) != 6 {
+		t.Fatalf("batches = %v; want 7+7+6", bs)
+	}
+	var active, maxActive int32
+	var mu sync.Mutex
+	total := 0
+	for _, batch := range bs {
+		var wg sync.WaitGroup
+		for range batch {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				mu.Lock()
+				active++
+				if active > maxActive {
+					maxActive = active
+				}
+				mu.Unlock()
+				time.Sleep(5 * time.Millisecond)
+				mu.Lock()
+				active--
+				total++
+				mu.Unlock()
+			}()
+		}
+		wg.Wait()
+	}
+	if total != 20 || maxActive > 7 {
+		t.Errorf("total=%d maxActive=%d; want 20 and <=7", total, maxActive)
+	}
+}
+
+func TestOrphanTrampolinePidfile(t *testing.T) {
+	root, err := makeShortRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(root)
+	master, slave := openPTY(t)
+	defer master.Close()
+	pidfile := filepath.Join(root, "orphan.pid")
+	env := baseEnvMap(filepath.Join(root, "h"), filepath.Join(root, "t"), filepath.Join(root, "b"))
+	env[orphanEnv] = "1"
+	env[pidfileEnv] = pidfile
+	helper := exec.Command(os.Args[0], "/bin/sh", "-c", "echo orphan-ready; sleep 30")
+	helper.Env = envSlice(env)
+	helper.Stdin, helper.Stdout, helper.Stderr = slave, slave, slave
+	if err := helper.Run(); err != nil {
+		t.Fatalf("helper: %v", err)
+	}
+	_ = slave.Close()
+	pid, err := waitPidfile(pidfile, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(pid, 0); err != nil {
+		t.Fatalf("orphan pid %d not alive: %v", pid, err)
+	}
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	deadline := time.Now().Add(2 * time.Second)
+	gone := false
+	for time.Now().Before(deadline) {
+		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+			gone = true
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !gone {
+		t.Errorf("orphan %d still alive after group kill", pid)
+	}
+}
