@@ -7,9 +7,10 @@ Watch implementers, the reviewer or pull requests: herdsman watch implementers|r
 ```text
 usage: herdsman watch implementers|reviewer|prs
 
-implementers and reviewer print events until interrupted; prs returns on
-the first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a
-TICK line, polling every HERDSMAN_PR_INTERVAL (120).
+implementers and reviewer print events until interrupted, polling every
+HERDSMAN_IMPLEMENTERS_POLL (120) and HERDSMAN_REVIEWER_POLL (60); prs
+returns on the first pull request change, or after HERDSMAN_PR_DEADLINE
+(1500) with a TICK line, polling every HERDSMAN_PR_INTERVAL (120).
 
 exit codes:
   0  a change or a TICK was printed, or the watcher was stopped
@@ -23,9 +24,10 @@ exit codes:
 ```text
 usage: herdsman watch implementers|reviewer|prs
 
-implementers and reviewer print events until interrupted; prs returns on
-the first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a
-TICK line, polling every HERDSMAN_PR_INTERVAL (120).
+implementers and reviewer print events until interrupted, polling every
+HERDSMAN_IMPLEMENTERS_POLL (120) and HERDSMAN_REVIEWER_POLL (60); prs
+returns on the first pull request change, or after HERDSMAN_PR_DEADLINE
+(1500) with a TICK line, polling every HERDSMAN_PR_INTERVAL (120).
 
 exit codes:
   0  a change or a TICK was printed, or the watcher was stopped
@@ -39,9 +41,10 @@ exit codes:
 ```text
 usage: herdsman watch implementers|reviewer|prs
 
-implementers and reviewer print events until interrupted; prs returns on
-the first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a
-TICK line, polling every HERDSMAN_PR_INTERVAL (120).
+implementers and reviewer print events until interrupted, polling every
+HERDSMAN_IMPLEMENTERS_POLL (120) and HERDSMAN_REVIEWER_POLL (60); prs
+returns on the first pull request change, or after HERDSMAN_PR_DEADLINE
+(1500) with a TICK line, polling every HERDSMAN_PR_INTERVAL (120).
 
 exit codes:
   0  a change or a TICK was printed, or the watcher was stopped
@@ -55,9 +58,10 @@ exit codes:
 ```text
 usage: herdsman watch implementers|reviewer|prs
 
-implementers and reviewer print events until interrupted; prs returns on
-the first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a
-TICK line, polling every HERDSMAN_PR_INTERVAL (120).
+implementers and reviewer print events until interrupted, polling every
+HERDSMAN_IMPLEMENTERS_POLL (120) and HERDSMAN_REVIEWER_POLL (60); prs
+returns on the first pull request change, or after HERDSMAN_PR_DEADLINE
+(1500) with a TICK line, polling every HERDSMAN_PR_INTERVAL (120).
 
 exit codes:
   0  a change or a TICK was printed, or the watcher was stopped
