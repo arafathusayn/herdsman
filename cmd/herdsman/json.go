@@ -55,9 +55,10 @@ func (e *eventJSON) Write(p []byte) (int, error) {
 
 // StatusJSON is `herdsman status --json`: one object.
 type StatusJSON struct {
-	Time    string        `json:"time"`
-	Machine MachineJSON   `json:"machine"`
-	Agents  []AgentStatus `json:"agents"`
+	Time     string        `json:"time"`
+	Machine  MachineJSON   `json:"machine"`
+	Agents   []AgentStatus `json:"agents"`
+	Watchdog []string      `json:"watchdog,omitempty"`
 }
 
 // MachineJSON is the machine's line and its flags (LOAD HIGH, MEMORY LOW).
@@ -88,6 +89,7 @@ var (
 func statusJSON(snap string) []byte {
 	s := StatusJSON{Machine: MachineJSON{Flags: []string{}}, Agents: []AgentStatus{}}
 	var cur *AgentStatus
+	inWatchdog := false
 	for i, l := range strings.Split(strings.TrimRight(snap, "\n"), "\n") {
 		flag := ""
 		if j := strings.LastIndex(l, "<-- "); j >= 0 {
@@ -96,12 +98,20 @@ func statusJSON(snap string) []byte {
 		switch m := agentRe.FindStringSubmatch(l); {
 		case i == 0:
 			s.Time = l
+		case l == "== watchdog":
+			inWatchdog = true
 		case machineRe.MatchString(l):
+			inWatchdog = false
 			mm := machineRe.FindStringSubmatch(l)
 			s.Machine.Load5, s.Machine.CPUs, s.Machine.FreePercent = mm[1], mm[2], mm[3]
 		case m != nil:
+			inWatchdog = false
 			s.Agents = append(s.Agents, AgentStatus{Name: m[1], Pane: m[2], State: m[3], Model: m[4], Lines: []string{}, Flags: []string{}})
 			cur = &s.Agents[len(s.Agents)-1]
+		case inWatchdog:
+			if flag != "" {
+				s.Watchdog = append(s.Watchdog, "watchdog "+flag)
+			}
 		case cur == nil:
 			if flag != "" {
 				s.Machine.Flags = append(s.Machine.Flags, flag)

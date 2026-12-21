@@ -78,6 +78,8 @@ type Options struct {
 	Client     *herdr.Client
 	Now        time.Time
 	Machine    Machine
+	// WatchdogFlags are the canonical watchdog flags to print under == watchdog.
+	WatchdogFlags []string
 }
 
 var (
@@ -173,6 +175,14 @@ func Write(ctx context.Context, w io.Writer, o Options) {
 			count = "50+"
 		}
 		fmt.Fprintf(w, "   files changed in last 10m under %s: %s%s\n", filepath.Base(s.Tree), count, flag)
+	}
+	if len(o.WatchdogFlags) > 0 {
+		flags := append([]string(nil), o.WatchdogFlags...)
+		sort.Strings(flags)
+		fmt.Fprintln(w, "== watchdog")
+		for _, f := range flags {
+			fmt.Fprintf(w, "   <-- %s\n", strings.TrimPrefix(f, "watchdog "))
+		}
 	}
 }
 

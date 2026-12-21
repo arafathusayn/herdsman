@@ -11,6 +11,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/settings"
 	"github.com/arafathusayn/herdsman/internal/status"
+	"github.com/arafathusayn/herdsman/internal/watchdog"
 )
 
 func init() {
@@ -43,7 +44,8 @@ func statusLimit() (int, string, error) {
 // have checked LIMIT_MIN.
 func statusSnapshot(ctx context.Context, w io.Writer, specs string) {
 	limit, label, _ := statusLimit()
-	status.Write(ctx, w, status.Options{Specs: status.ParseSpecs(specs), LimitMin: limit, LimitLabel: label, Client: herdrClient(), Now: now(), Machine: status.ReadMachine()})
+	flags := watchdog.ReadFlags(watchdog.ResolveDir(os.Getenv))
+	status.Write(ctx, w, status.Options{Specs: status.ParseSpecs(specs), LimitMin: limit, LimitLabel: label, Client: herdrClient(), Now: now(), Machine: status.ReadMachine(), WatchdogFlags: flags})
 }
 
 func runStatus(args []string, _ io.Reader, stdout, stderr io.Writer) int {
