@@ -1,6 +1,6 @@
 //go:build limits && darwin
 
-package limits
+package limits_test
 
 import (
 	"bytes"

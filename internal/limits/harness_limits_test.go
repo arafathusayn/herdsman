@@ -1,6 +1,6 @@
 //go:build limits
 
-package limits
+package limits_test
 
 import (
 	"bytes"
@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/limits"
 	"github.com/arafathusayn/herdsman/internal/sys"
 )
 
@@ -409,12 +410,12 @@ func medianSamplePrivate(samples []sys.Sample, start, end int) int64 {
 	return vals[len(vals)/2]
 }
 
-func deriveMetrics(samples []sys.Sample, window time.Duration, startup bool) (Derived, []SampleJSON) {
+func deriveMetrics(samples []sys.Sample, window time.Duration, startup bool) (limits.Derived, []limits.SampleJSON) {
 	if len(samples) == 0 {
-		return Derived{}, []SampleJSON{}
+		return limits.Derived{}, []limits.SampleJSON{}
 	}
 	firstAt := samples[0].At
-	js := make([]SampleJSON, len(samples))
+	js := make([]limits.SampleJSON, len(samples))
 	peak := int64(0)
 	maxFD := samples[0].FDs
 	for i, s := range samples {
@@ -422,7 +423,7 @@ func deriveMetrics(samples []sys.Sample, window time.Duration, startup bool) (De
 		if !firstAt.IsZero() && !s.At.IsZero() {
 			tms = s.At.Sub(firstAt).Milliseconds()
 		}
-		js[i] = SampleJSON{TMS: tms, CPUS: s.CPU.Seconds(), RSSBytes: s.RSSBytes, PeakRSSBytes: s.PeakRSSBytes,
+		js[i] = limits.SampleJSON{TMS: tms, CPUS: s.CPU.Seconds(), RSSBytes: s.RSSBytes, PeakRSSBytes: s.PeakRSSBytes,
 			PrivateBytes: s.PrivateBytes, FDs: s.FDs, Children: s.Children}
 		p := s.PeakRSSBytes
 		if s.RSSBytes > p {
@@ -469,7 +470,7 @@ func deriveMetrics(samples []sys.Sample, window time.Duration, startup bool) (De
 	if fdDelta < 0 {
 		fdDelta = 0
 	}
-	return Derived{CPUMS: cpuMS, CPURate: rate, PeakRSSBytes: peak, GrowthBytes: late - early,
+	return limits.Derived{CPUMS: cpuMS, CPURate: rate, PeakRSSBytes: peak, GrowthBytes: late - early,
 		FDelta: fdDelta, MedianEarlyPrivate: early, MedianLatePrivate: late}, js
 }
 
@@ -616,7 +617,7 @@ func waitPidfile(path string, cap time.Duration) (int, error) {
 	return 0, errors.New("orphan pidfile was not written")
 }
 
-func runRepeat(t *testing.T, spec scenarioSpec, rep int, opts options, r *repeatEnv) Artifact {
+func runRepeat(t *testing.T, spec scenarioSpec, rep int, opts options, r *repeatEnv) limits.Artifact {
 	fx := spec.setup(t, r)
 	if fx.dir == "" {
 		fx.dir = r.repo
@@ -626,14 +627,14 @@ func runRepeat(t *testing.T, spec scenarioSpec, rep int, opts options, r *repeat
 	if fx.ready == nil {
 		fx.ready = func(context.Context) (bool, error) { return true, nil }
 	}
-	art := Artifact{
+	art := limits.Artifact{
 		Schema: 1, GeneratedAt: time.Now().UTC(), Command: spec.command, Scenario: spec.scenario, Repeat: rep,
 		OS: runtime.GOOS, Arch: runtime.GOARCH, OSVersion: osVersion(), Kernel: kernelVersion(),
 		GoVersion: runtime.Version(), GOMAXPROCS: runtime.GOMAXPROCS(0), PageSizeBytes: os.Getpagesize(),
 		BinarySHA256: limitsBinSHA, BinaryBytes: limitsBinSize, CPUModel: cpuModel(),
 		CPUCount: runtime.NumCPU(), MemTotalBytes: memTotalBytes(), Runner: runnerInfo(),
 		WarmupS: settleDuration.Seconds(), WindowS: opts.window.Seconds(), SampleHz: 1,
-		Samples: []SampleJSON{}, Status: "ok",
+		Samples: []limits.SampleJSON{}, Status: "ok",
 	}
 	if fx.pinned != nil {
 		art.PinnedEnv = fx.pinned
@@ -798,16 +799,16 @@ func tailOutput(s string) string {
 	return strings.ReplaceAll(s, "\n", " | ")
 }
 
-func repeatBaseline(a Artifact) Baseline {
+func repeatBaseline(a limits.Artifact) limits.Baseline {
 	fds := int64(0)
 	if len(a.Samples) > 0 {
 		fds = int64(a.Samples[len(a.Samples)-1].FDs)
 	}
-	return Baseline{CPUMSMedian: a.Derived.CPUMS, PeakRSSBytesMedian: a.Derived.PeakRSSBytes,
+	return limits.Baseline{CPUMSMedian: a.Derived.CPUMS, PeakRSSBytesMedian: a.Derived.PeakRSSBytes,
 		GrowthBytesMedian: a.Derived.GrowthBytes, FDsMedian: fds}
 }
 
-func checkBudget(d Derived, e Entry) string {
+func checkBudget(d limits.Derived, e limits.Entry) string {
 	if d.CPUMS > e.Budgets.CPUMS {
 		return fmt.Sprintf("%s/%s cpu %.2fms > %.2fms", e.Command, e.Scenario, d.CPUMS, e.Budgets.CPUMS)
 	}
@@ -823,16 +824,16 @@ func checkBudget(d Derived, e Entry) string {
 	return ""
 }
 
-func medianDerived(sum ScenarioSummary) Derived {
-	return Derived{CPUMS: sum.Median.CPUMSMedian, PeakRSSBytes: sum.Median.PeakRSSBytesMedian,
+func medianDerived(sum limits.ScenarioSummary) limits.Derived {
+	return limits.Derived{CPUMS: sum.Median.CPUMSMedian, PeakRSSBytes: sum.Median.PeakRSSBytesMedian,
 		GrowthBytes: sum.Median.GrowthBytesMedian, FDelta: sum.FDDeltaMedian}
 }
 
-func evaluateScenarioBudget(f *File, spec scenarioSpec, sum ScenarioSummary, rerun func() (ScenarioSummary, []string)) (ScenarioSummary, []string) {
+func evaluateScenarioBudget(f *limits.File, spec scenarioSpec, sum limits.ScenarioSummary, rerun func() (limits.ScenarioSummary, []string)) (limits.ScenarioSummary, []string) {
 	if f == nil {
 		return sum, nil
 	}
-	e, ok := Lookup(f, runtime.GOOS, spec.command, spec.scenario)
+	e, ok := limits.Lookup(f, runtime.GOOS, spec.command, spec.scenario)
 	if !ok || sum.Status != "ok" {
 		return sum, nil
 	}
@@ -850,12 +851,12 @@ func evaluateScenarioBudget(f *File, spec scenarioSpec, sum ScenarioSummary, rer
 	return sum, nil
 }
 
-func runScenario(t *testing.T, spec scenarioSpec, opts options) (ScenarioSummary, []string) {
-	var arts []Artifact
+func runScenario(t *testing.T, spec scenarioSpec, opts options) (limits.ScenarioSummary, []string) {
+	var arts []limits.Artifact
 	var violations []string
 	for rep := 0; rep < opts.runs; rep++ {
 		rep := rep
-		var art Artifact
+		var art limits.Artifact
 		ok := t.Run(fmt.Sprintf("r%d", rep), func(t *testing.T) {
 			r := newRepeatEnv(t)
 			art = runRepeat(t, spec, rep, opts, r)
@@ -872,15 +873,15 @@ func runScenario(t *testing.T, spec scenarioSpec, opts options) (ScenarioSummary
 				art.Derived.GrowthBytes, art.Derived.FDelta, len(art.Samples), art.Error)
 		})
 		if !ok {
-			art = Artifact{Schema: 1, GeneratedAt: time.Now().UTC(), Command: spec.command, Scenario: spec.scenario,
-				Repeat: rep, OS: runtime.GOOS, Arch: runtime.GOARCH, Status: "error", Error: "repeat subtest failed", Samples: []SampleJSON{}}
+			art = limits.Artifact{Schema: 1, GeneratedAt: time.Now().UTC(), Command: spec.command, Scenario: spec.scenario,
+				Repeat: rep, OS: runtime.GOOS, Arch: runtime.GOARCH, Status: "error", Error: "repeat subtest failed", Samples: []limits.SampleJSON{}}
 		}
 		arts = append(arts, art)
 		if art.Status != "ok" {
 			violations = append(violations, fmt.Sprintf("%s repeat %d status=%s: %s", spec.name, rep, art.Status, art.Error))
 		}
 	}
-	repMeds := make([]Baseline, 0, len(arts))
+	repMeds := make([]limits.Baseline, 0, len(arts))
 	cpu := make([]float64, 0, len(arts))
 	peak := make([]int64, 0, len(arts))
 	growth := make([]int64, 0, len(arts))
@@ -900,10 +901,10 @@ func runScenario(t *testing.T, spec scenarioSpec, opts options) (ScenarioSummary
 		fdDeltas = append(fdDeltas, a.Derived.FDelta)
 	}
 	windowMS := int(opts.window / time.Millisecond)
-	sum := ScenarioSummary{Command: spec.command, Scenario: spec.scenario, WindowMS: windowMS, Repeats: opts.runs,
-		Status: status, RepeatMedians: repMeds, FDDeltaMedian: medianInt64(fdDeltas),
-		Median: Baseline{CPUMSMedian: medianFloat(cpu), PeakRSSBytesMedian: medianInt64(peak),
-			GrowthBytesMedian: medianInt64(growth), FDsMedian: medianInt64(fds)}}
+	sum := limits.ScenarioSummary{Command: spec.command, Scenario: spec.scenario, WindowMS: windowMS, Repeats: opts.runs,
+		Status: status, RepeatMedians: repMeds, FDDeltaMedian: limits.MedianInt64(fdDeltas),
+		Median: limits.Baseline{CPUMSMedian: limits.MedianFloat(cpu), PeakRSSBytesMedian: limits.MedianInt64(peak),
+			GrowthBytesMedian: limits.MedianInt64(growth), FDsMedian: limits.MedianInt64(fds)}}
 	return sum, violations
 }
 
@@ -912,14 +913,14 @@ func TestLimitsScenarios(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	budgets, err := Load()
+	budgets, err := limits.Load()
 	if err != nil {
 		t.Fatalf("load budgets: %v", err)
 	}
 	specs := scenarioSpecs()
-	summaries := make([]ScenarioSummary, len(specs))
+	summaries := make([]limits.ScenarioSummary, len(specs))
 	for i, spec := range specs {
-		summaries[i] = ScenarioSummary{Command: spec.command, Scenario: spec.scenario,
+		summaries[i] = limits.ScenarioSummary{Command: spec.command, Scenario: spec.scenario,
 			WindowMS: int(opts.window / time.Millisecond), Repeats: opts.runs, Status: "error"}
 	}
 	var violations []string
@@ -934,7 +935,7 @@ func TestLimitsScenarios(t *testing.T) {
 				spec := specs[idx]
 				t.Run(spec.name, func(t *testing.T) {
 					sum, viol := runScenario(t, spec, opts)
-					sum, budgetViol := evaluateScenarioBudget(budgets, spec, sum, func() (ScenarioSummary, []string) {
+					sum, budgetViol := evaluateScenarioBudget(budgets, spec, sum, func() (limits.ScenarioSummary, []string) {
 						t.Logf("limits: rerun %s after budget breach", spec.name)
 						return runScenario(t, spec, opts)
 					})
@@ -948,7 +949,7 @@ func TestLimitsScenarios(t *testing.T) {
 		}
 		wg.Wait()
 	}
-	summary := JobSummary{Schema: 1, RunID: opts.runID, GeneratedAt: time.Now().UTC(), OS: runtime.GOOS,
+	summary := limits.JobSummary{Schema: 1, RunID: opts.runID, GeneratedAt: time.Now().UTC(), OS: runtime.GOOS,
 		Arch: runtime.GOARCH, RunnerImage: runnerImage(), GoVersion: runtime.Version(), Runner: runnerInfo(),
 		Scenarios: summaries}
 	data, err := json.MarshalIndent(summary, "", "  ")
@@ -1031,16 +1032,16 @@ func TestRepeatTimeoutEnforced(t *testing.T) {
 
 func TestBudgetEnforcementRerunAndModes(t *testing.T) {
 	spec := scenarioSpec{name: "wait-idle", command: "wait", scenario: "idle"}
-	entry := Entry{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: "wait", Scenario: "idle", WindowMS: 20000,
-		Budgets: Budgets{CPUMS: 50, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2}}
-	f := &File{Schema: 1, Entries: []Entry{entry}}
-	breach := ScenarioSummary{Command: "wait", Scenario: "idle", WindowMS: 20000, Repeats: 1, Status: "ok",
-		Median: Baseline{CPUMSMedian: 100, PeakRSSBytesMedian: 10 << 20, GrowthBytesMedian: 0, FDsMedian: 3}, FDDeltaMedian: 0}
+	entry := limits.Entry{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: "wait", Scenario: "idle", WindowMS: 20000,
+		Budgets: limits.Budgets{CPUMS: 50, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2}}
+	f := &limits.File{Schema: 1, Entries: []limits.Entry{entry}}
+	breach := limits.ScenarioSummary{Command: "wait", Scenario: "idle", WindowMS: 20000, Repeats: 1, Status: "ok",
+		Median: limits.Baseline{CPUMSMedian: 100, PeakRSSBytesMedian: 10 << 20, GrowthBytesMedian: 0, FDsMedian: 3}, FDDeltaMedian: 0}
 	within := breach
 	within.Median.CPUMSMedian = 10
 
 	calls := 0
-	sum, viol := evaluateScenarioBudget(f, spec, breach, func() (ScenarioSummary, []string) {
+	sum, viol := evaluateScenarioBudget(f, spec, breach, func() (limits.ScenarioSummary, []string) {
 		calls++
 		return within, nil
 	})
@@ -1049,7 +1050,7 @@ func TestBudgetEnforcementRerunAndModes(t *testing.T) {
 	}
 
 	calls = 0
-	_, viol = evaluateScenarioBudget(f, spec, breach, func() (ScenarioSummary, []string) {
+	_, viol = evaluateScenarioBudget(f, spec, breach, func() (limits.ScenarioSummary, []string) {
 		calls++
 		return breach, nil
 	})
@@ -1065,26 +1066,26 @@ func TestBudgetEnforcementRerunAndModes(t *testing.T) {
 	}
 
 	calls = 0
-	if _, viol := evaluateScenarioBudget(&File{Schema: 1, Entries: []Entry{}}, spec, breach, func() (ScenarioSummary, []string) {
+	if _, viol := evaluateScenarioBudget(&limits.File{Schema: 1, Entries: []limits.Entry{}}, spec, breach, func() (limits.ScenarioSummary, []string) {
 		calls++
 		return within, nil
 	}); calls != 0 || len(viol) != 0 {
 		t.Errorf("no-entry scenario: calls=%d viol=%v; want 0, none", calls, viol)
 	}
 
-	okD := Derived{CPUMS: 50, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2}
+	okD := limits.Derived{CPUMS: 50, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2}
 	if got := checkBudget(okD, entry); got != "" {
 		t.Errorf("exact-budget median breached: %s", got)
 	}
 	for _, tc := range []struct {
 		name string
-		d    Derived
+		d    limits.Derived
 		want string
 	}{
-		{"cpu", Derived{CPUMS: 51, PeakRSSBytes: 1, GrowthBytes: 0, FDelta: 0}, "cpu"},
-		{"peak", Derived{CPUMS: 0, PeakRSSBytes: 100<<20 + 1, GrowthBytes: 0, FDelta: 0}, "peak"},
-		{"growth", Derived{CPUMS: 0, PeakRSSBytes: 1, GrowthBytes: 2<<20 + 1, FDelta: 0}, "growth"},
-		{"fd", Derived{CPUMS: 0, PeakRSSBytes: 1, GrowthBytes: 0, FDelta: 3}, "fd"},
+		{"cpu", limits.Derived{CPUMS: 51, PeakRSSBytes: 1, GrowthBytes: 0, FDelta: 0}, "cpu"},
+		{"peak", limits.Derived{CPUMS: 0, PeakRSSBytes: 100<<20 + 1, GrowthBytes: 0, FDelta: 0}, "peak"},
+		{"growth", limits.Derived{CPUMS: 0, PeakRSSBytes: 1, GrowthBytes: 2<<20 + 1, FDelta: 0}, "growth"},
+		{"fd", limits.Derived{CPUMS: 0, PeakRSSBytes: 1, GrowthBytes: 0, FDelta: 3}, "fd"},
 	} {
 		if got := checkBudget(tc.d, entry); !strings.Contains(got, tc.want) {
 			t.Errorf("checkBudget(%s) = %q; want %q", tc.name, got, tc.want)

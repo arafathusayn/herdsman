@@ -1,6 +1,6 @@
 //go:build limits
 
-package limits
+package limits_test
 
 import (
 	"bufio"
@@ -30,6 +30,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 	"github.com/arafathusayn/herdsman/internal/inbox"
 	"github.com/arafathusayn/herdsman/internal/inbox/inboxtest"
+	"github.com/arafathusayn/herdsman/internal/limits"
 	hruntime "github.com/arafathusayn/herdsman/internal/runtime"
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
@@ -134,7 +135,7 @@ func memTotalBytes() int64 {
 	return 0
 }
 
-func runnerInfo() Runner {
+func runnerInfo() limits.Runner {
 	env := map[string]string{}
 	for _, k := range []string{"RUNNER_OS", "RUNNER_ARCH", "RUNNER_NAME", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"} {
 		if v := os.Getenv(k); v != "" {
@@ -145,7 +146,7 @@ func runnerInfo() Runner {
 	if label == "" {
 		label = "local"
 	}
-	return Runner{Label: label, ImageOS: os.Getenv("ImageOS"), ImageVersion: os.Getenv("ImageVersion"), Env: env}
+	return limits.Runner{Label: label, ImageOS: os.Getenv("ImageOS"), ImageVersion: os.Getenv("ImageVersion"), Env: env}
 }
 
 func runnerImage() string {

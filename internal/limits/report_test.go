@@ -1,6 +1,6 @@
 //go:build limits
 
-package limits
+package limits_test
 
 import (
 	"bytes"
@@ -8,18 +8,20 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/arafathusayn/herdsman/internal/limits"
 )
 
 func TestArtifactJSONSchema(t *testing.T) {
-	a := Artifact{
+	a := limits.Artifact{
 		Schema: 1, GeneratedAt: time.Unix(0, 0).UTC(), Command: "wait", Scenario: "idle", Repeat: 0,
 		OS: "linux", Arch: "amd64", OSVersion: "test-os", Kernel: "test-kernel", GoVersion: "go1.27.5",
 		GOMAXPROCS: 4, PageSizeBytes: 4096, BinarySHA256: "abc", BinaryBytes: 123,
-		CPUModel: "cpu", CPUCount: 4, MemTotalBytes: 1024, Runner: Runner{Label: "local", ImageOS: "linux"},
+		CPUModel: "cpu", CPUCount: 4, MemTotalBytes: 1024, Runner: limits.Runner{Label: "local", ImageOS: "linux"},
 		PinnedEnv: map[string]string{"TMPDIR": "/tmp"},
 		WarmupS:   5, WindowS: 20, SampleHz: 1,
-		Samples: []SampleJSON{{TMS: 0, CPUS: 0.1, RSSBytes: 10, PeakRSSBytes: 20, PrivateBytes: 5, FDs: 3, Children: 0}},
-		Derived: Derived{CPUMS: 100, CPURate: 0.005, PeakRSSBytes: 20, GrowthBytes: 0, FDelta: 0,
+		Samples: []limits.SampleJSON{{TMS: 0, CPUS: 0.1, RSSBytes: 10, PeakRSSBytes: 20, PrivateBytes: 5, FDs: 3, Children: 0}},
+		Derived: limits.Derived{CPUMS: 100, CPURate: 0.005, PeakRSSBytes: 20, GrowthBytes: 0, FDelta: 0,
 			MedianEarlyPrivate: 5, MedianLatePrivate: 5},
 		Status: "ok",
 	}
@@ -59,10 +61,10 @@ func TestArtifactJSONSchema(t *testing.T) {
 		}
 	}
 
-	sum := JobSummary{Schema: 1, RunID: "run-1", GeneratedAt: time.Unix(0, 0).UTC(), OS: "linux", Arch: "amd64",
-		RunnerImage: "local/test-os", GoVersion: "go1.27.5", Runner: Runner{Label: "local"},
-		Scenarios: []ScenarioSummary{{Command: "wait", Scenario: "idle", WindowMS: 20000, Repeats: 3,
-			RepeatMedians: []Baseline{{CPUMSMedian: 100}}, Median: Baseline{CPUMSMedian: 100}}}}
+	sum := limits.JobSummary{Schema: 1, RunID: "run-1", GeneratedAt: time.Unix(0, 0).UTC(), OS: "linux", Arch: "amd64",
+		RunnerImage: "local/test-os", GoVersion: "go1.27.5", Runner: limits.Runner{Label: "local"},
+		Scenarios: []limits.ScenarioSummary{{Command: "wait", Scenario: "idle", WindowMS: 20000, Repeats: 3,
+			RepeatMedians: []limits.Baseline{{CPUMSMedian: 100}}, Median: limits.Baseline{CPUMSMedian: 100}}}}
 	sdata, err := json.Marshal(sum)
 	if err != nil {
 		t.Fatal(err)

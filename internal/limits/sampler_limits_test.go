@@ -1,6 +1,6 @@
 //go:build limits
 
-package limits
+package limits_test
 
 import (
 	"context"
