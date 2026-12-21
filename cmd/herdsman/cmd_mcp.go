@@ -104,6 +104,11 @@ func runMCPCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) int
 		fmt.Fprintf(stderr, "herdsman mcp: unexpected argument %q\n", strings.Join(fs.Args(), " "))
 		return 2
 	}
+	wdStop, code := startWatchdog(context.Background(), "mcp", "idle", "", os.Getenv, stderr)
+	if code != 0 {
+		return code
+	}
+	defer wdStop()
 	path := *socket
 	if path == "" {
 		found, err := client.SocketPath(os.Getenv)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -108,8 +109,44 @@ func messageSubHelp() map[string]string {
 	return h
 }
 
+func messageWatchdogKey(rest []string, daemon bool) (string, bool) {
+	if len(rest) == 0 {
+		return "", false
+	}
+	switch rest[0] {
+	case "wait":
+		if daemon {
+			return "message wait daemon", true
+		}
+		return "message wait", true
+	case "courier":
+		return "message courier", true
+	case "card-watch":
+		return "message card-watch", true
+	}
+	return "", false
+}
+
+func messageSignalExit(s os.Signal, release, stop func()) int {
+	release()
+	if stop != nil {
+		stop()
+	}
+	return 128 + int(s.(syscall.Signal))
+}
+
 func runMessage(args []string, _ io.Reader, stdout, stderr io.Writer) int {
-	if route, rest, asJSON, ok := daemonPath(args, os.Getenv); ok {
+	route, rest, asJSON, ok := daemonPath(args, os.Getenv)
+	wdStop := func() {}
+	if key, monitored := messageWatchdogKey(rest, ok); monitored && !hasHelpArg(args) {
+		stop, code := startWatchdog(context.Background(), key, "idle", "", os.Getenv, stderr)
+		if code != 0 {
+			return code
+		}
+		wdStop = stop
+		defer wdStop()
+	}
+	if ok {
 		return daemon.RunMessage(&daemon.MessageEnv{Getenv: os.Getenv, Stdout: stdout, Stderr: stderr,
 			Version: daemonVersion(), JSON: asJSON, Route: route}, rest)
 	}
@@ -125,8 +162,7 @@ func runMessage(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		if !ok {
 			return
 		}
-		e.Release()
-		os.Exit(128 + int(s.(syscall.Signal)))
+		os.Exit(messageSignalExit(s, e.Release, wdStop))
 	}()
 	return e.Main(args)
 }

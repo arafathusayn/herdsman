@@ -129,6 +129,11 @@ func runWait(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := signalContext()
 	defer cancel()
+	wdStop, code := startWatchdog(ctx, "wait", "idle", "", os.Getenv, stderr)
+	if code != 0 {
+		return code
+	}
+	defer wdStop()
 	return watch.Wait(ctx, os.LookupEnv, watchDeps(stdout, stderr))
 }
 
@@ -146,6 +151,23 @@ func runWatch(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := signalContext()
 	defer cancel()
+	var key string
+	switch args[0] {
+	case "implementers":
+		key = "watch implementers"
+	case "reviewer":
+		key = "watch reviewer"
+	case "prs":
+		key = "watch prs"
+	default:
+		fmt.Fprintln(stderr, watchUsage)
+		return 2
+	}
+	wdStop, code := startWatchdog(ctx, key, "idle", "", os.Getenv, stderr)
+	if code != 0 {
+		return code
+	}
+	defer wdStop()
 	d := watchDeps(stdout, stderr)
 	switch args[0] {
 	case "implementers":

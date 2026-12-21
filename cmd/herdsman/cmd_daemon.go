@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"io"
 	"os"
 
@@ -17,7 +18,11 @@ func daemonVersion() string { return daemon.BuildVersion(version, commit) }
 
 func runDaemon(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return daemon.RunDaemon(&daemon.AdminEnv{Getenv: os.Getenv, Stdin: stdin, Stdout: stdout, Stderr: stderr,
-		Version: daemonVersion(), Executable: executable(), Attended: isTerminal(stdout) && stdinTerminal(stdin)}, args)
+		Version: daemonVersion(), Executable: executable(), Attended: isTerminal(stdout) && stdinTerminal(stdin),
+		Watchdog: func(ctx context.Context, stateDir string, errOut io.Writer) func() {
+			stop, _ := startWatchdog(ctx, "daemon run", "idle", stateDir, os.Getenv, errOut)
+			return stop
+		}}, args)
 }
 
 func stdinTerminal(r io.Reader) bool {

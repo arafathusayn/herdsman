@@ -139,6 +139,11 @@ func runNoticeWait(args []string, stdout, stderr io.Writer) int {
 	if len(positional) != 0 {
 		return usageError(stderr, "notice wait takes no argument")
 	}
+	wdStop, wdCode := startWatchdog(context.Background(), "notice wait", "idle", "", os.Getenv, stderr)
+	if wdCode != 0 {
+		return wdCode
+	}
+	defer wdStop()
 	service, closeService, err := dialNotice()
 	if err != nil {
 		return fail(stderr, err)

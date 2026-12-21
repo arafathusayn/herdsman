@@ -119,13 +119,19 @@ func runWeb(args []string, stdout, stderr io.Writer) error {
 		routes[i] = abs
 	}
 
+	ctx, stop := webContext()
+	defer stop()
+	wdStop, code := startWatchdog(ctx, "web", "idle", "", os.Getenv, stderr)
+	if code != 0 {
+		return &exitError{code: code}
+	}
+	defer wdStop()
+
 	sock, err := herdr.SocketPath(*session)
 	if err != nil {
 		return err
 	}
 	client := herdr.New(sock)
-	ctx, stop := webContext()
-	defer stop()
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	pong, err := client.Check(cctx)
 	cancel()

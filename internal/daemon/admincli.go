@@ -20,7 +20,9 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/arafathusayn/herdsman/internal/inbox"
+	"github.com/arafathusayn/herdsman/internal/settings"
 	"github.com/arafathusayn/herdsman/internal/statedir"
+	"github.com/arafathusayn/herdsman/internal/watchdog"
 )
 
 // AdminEnv is one run of `herdsman daemon ...`.
@@ -41,6 +43,8 @@ type AdminEnv struct {
 	Signals <-chan os.Signal
 	// Inspect is `daemon run --inspect`.
 	Inspect bool
+	// Watchdog starts the runtime watchdog for daemon run, returning its stop.
+	Watchdog func(ctx context.Context, stateDir string, stderr io.Writer) (stop func())
 }
 
 // DaemonHelp is `herdsman daemon --help`.
@@ -289,6 +293,10 @@ func RunDaemon(a *AdminEnv, args []string) int {
 
 // run is `herdsman daemon run`: start, serve until a signal, drain.
 func (a *AdminEnv) run(ph, home string) int {
+	if err := watchdog.ValidateEnv(a.env); err != nil {
+		fmt.Fprintf(a.Stderr, "herdsman watchdog: %v\n", err)
+		return settings.ExitInvalid
+	}
 	// The private home is checked before anything is written in it: a
 	// refused home gets its diagnostic on stderr only.
 	if err := checkPrivateHome(ph); err != nil {
@@ -301,8 +309,15 @@ func (a *AdminEnv) run(ph, home string) int {
 	// the bounded log (9.3): a KeepAlive restart loop cannot grow it.
 	a.Stderr = lg
 	logf := func(s string) { lg.Line(time.Now().Format(time.RFC3339) + " " + s) }
-	d := New(Config{PrivateHome: ph, Home: home, Version: a.Version, Executable: a.Executable, HerdrSocket: herdrDefaultSocket(), Log: logf, Inspect: a.Inspect, Sink: a.automationSink(ph, logf),
-		RetentionPolicy: configuredRetention(append(os.Environ(), "HOME="+home))})
+	cfg := Config{PrivateHome: ph, Home: home, Version: a.Version, Executable: a.Executable, HerdrSocket: herdrDefaultSocket(), Log: logf, Inspect: a.Inspect, Sink: a.automationSink(ph, logf),
+		RetentionPolicy: configuredRetention(append(os.Environ(), "HOME="+home))}
+	if a.Watchdog != nil {
+		start := a.Watchdog
+		stateDir := filepath.Join(ph, "watchdog")
+		stderr := a.Stderr
+		cfg.Watchdog = func(ctx context.Context) func() { return start(ctx, stateDir, stderr) }
+	}
+	d := New(cfg)
 	if err := d.Start(); err != nil {
 		return a.fail(err)
 	}

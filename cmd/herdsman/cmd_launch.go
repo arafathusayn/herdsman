@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 
 	"github.com/arafathusayn/herdsman/internal/coreview"
 	"github.com/arafathusayn/herdsman/internal/launch"
@@ -45,6 +46,11 @@ func runLaunch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return launch.ExitUsage
 	}
 	if *view != "" && *socket == "" && *intent == "" {
+		wdStop, code := startWatchdog(context.Background(), "launch --view", "idle", "", os.Getenv, stderr)
+		if code != 0 {
+			return code
+		}
+		defer wdStop()
 		if err := coreview.Run(context.Background(), *view, stdin, stdout, stderr); err != nil {
 			fmt.Fprintln(stderr, err)
 			return launch.ExitConnection
