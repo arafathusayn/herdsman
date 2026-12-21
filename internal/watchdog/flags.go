@@ -201,9 +201,13 @@ func canonicalFlag(command, metric string, r reading) string {
 	return fmt.Sprintf("watchdog %s %s %s>=%s", command, metric, r.actual, r.budget)
 }
 
-func warningLine(command, metric string, r reading, sustained time.Duration) string {
-	return fmt.Sprintf("herdsman watchdog: %s %s=%s budget=%s sustained=%s (warning only; HERDSMAN_WATCHDOG=exit to exit)",
-		command, metric, r.actual, r.budget, sustained)
+func warningLine(command, metric string, r reading, sustained time.Duration, mode Mode) string {
+	ending := "(warning only; HERDSMAN_WATCHDOG=exit to exit)"
+	if mode == ModeExit {
+		ending = fmt.Sprintf("(exiting with code %d)", ExitWatchdog)
+	}
+	return fmt.Sprintf("herdsman watchdog: %s %s=%s budget=%s sustained=%s %s",
+		command, metric, r.actual, r.budget, sustained, ending)
 }
 
 func recoveryLine(command, metric string) string {

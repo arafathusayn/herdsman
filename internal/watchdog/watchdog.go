@@ -480,7 +480,7 @@ func (w *watcher) activate(r metricResult) {
 	flag := canonicalFlag(w.opts.Command, r.name, r.reading)
 	w.activeFlags[r.name] = flag
 	w.writeFlags()
-	fmt.Fprintln(w.opts.Stderr, warningLine(w.opts.Command, r.name, r.reading, time.Duration(m.over)*w.interval))
+	fmt.Fprintln(w.opts.Stderr, warningLine(w.opts.Command, r.name, r.reading, time.Duration(m.over)*w.interval, w.mode))
 	w.h.breached.Store(len(w.activeFlags) > 0)
 	if w.mode == ModeExit && !w.exitCalled {
 		w.exitCalled = true

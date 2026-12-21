@@ -155,6 +155,22 @@ func payload(n int, fill func(i int) sample) []sample {
 	return out
 }
 
+func TestExitWarningSaysExits(t *testing.T) {
+	vals := payload(5, func(int) sample { return sample{Trigger: 2000} })
+	opts := Options{
+		Command: "web", Scenario: "idle",
+		Budgets: watchFile("linux", "web", "idle", limits.WatchdogBudget{PeakRSSBytes: 1000}),
+		getenv:  mapGetenv(map[string]string{"HERDSMAN_WATCHDOG": "exit"}),
+		Exit:    func(int) {},
+	}
+	r := newRig(t, opts, vals)
+	r.stepN(t, 5)
+	want := "herdsman watchdog: web RSS=2000B budget=1000B sustained=15s (exiting with code 76)\n"
+	if got := count(r.stderr.String(), want); got != 1 {
+		t.Fatalf("exit warning count = %d, want 1 in %q", got, r.stderr.String())
+	}
+}
+
 func TestBreachThenRecovery(t *testing.T) {
 	opts := Options{Command: "web", Scenario: "idle", Budgets: watchFile("linux", "web", "idle", limits.WatchdogBudget{PeakRSSBytes: 1000})}
 	vals := payload(12, func(i int) sample { return sample{Trigger: 500, FDs: 10} })
@@ -749,6 +765,18 @@ func TestFlagFileLifecycleStaleTrim(t *testing.T) {
 	}
 }
 
+func TestWarningLineModeEndings(t *testing.T) {
+	r := reading{"10ms", "5ms/30s"}
+	if got, want := warningLine("web", "CPU", r, 15*time.Second, ModeWarn),
+		"herdsman watchdog: web CPU=10ms budget=5ms/30s sustained=15s (warning only; HERDSMAN_WATCHDOG=exit to exit)"; got != want {
+		t.Fatalf("warn line = %q, want %q", got, want)
+	}
+	if got, want := warningLine("web", "CPU", r, 15*time.Second, ModeExit),
+		"herdsman watchdog: web CPU=10ms budget=5ms/30s sustained=15s (exiting with code 76)"; got != want {
+		t.Fatalf("exit line = %q, want %q", got, want)
+	}
+}
+
 func TestCanonicalFlagsAllMetrics(t *testing.T) {
 	cases := []struct {
 		metric string
@@ -765,7 +793,7 @@ func TestCanonicalFlagsAllMetrics(t *testing.T) {
 		if got := canonicalFlag("web", c.metric, c.r); got != c.canon {
 			t.Errorf("%s canonical = %q, want %q", c.metric, got, c.canon)
 		}
-		if got := warningLine("web", c.metric, c.r, 15*time.Second); got != c.warn {
+		if got := warningLine("web", c.metric, c.r, 15*time.Second, ModeWarn); got != c.warn {
 			t.Errorf("%s warning = %q, want %q", c.metric, got, c.warn)
 		}
 		if got := recoveryLine("web", c.metric); got != fmt.Sprintf("herdsman watchdog: web %s=recovered", c.metric) {
