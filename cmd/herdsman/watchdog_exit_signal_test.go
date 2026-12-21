@@ -198,9 +198,10 @@ func TestWatchdogExitSignalDuringCleanupCheckpointer(t *testing.T) {
 		t.Fatal(err)
 	}
 	markers, wdDir := t.TempDir(), t.TempDir()
+	gate := filepath.Join(markers, "gate")
 	cmd := exec.Command(os.Args[0], "checkpointer")
 	cmd.Env = subprocessEnv(append(box.Env(), "HERDSMAN_TEST_MAIN=1", "HERDSMAN_TEST_WATCHDOG_FAST=1",
-		"HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=400", "HERDSMAN_TEST_CHECKPOINTER_PROMPT_DIR="+markers,
+		testWatchdogGateEnv+"="+gate, "HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=400", "HERDSMAN_TEST_CHECKPOINTER_PROMPT_DIR="+markers,
 		"HERDSMAN_WATCHDOG=exit", "HERDSMAN_WATCHDOG_DIR="+wdDir, "HERDR_SOCKET_PATH="+srv.Socket,
 		"TARGET=receiver-pane", "HERDSMAN_ORCHESTRATOR="+inboxtest.Orchestrator, "TRANSCRIPT="+tr,
 		"LOG="+filepath.Join(dir, "log"), "PROMPT=/save-memory now", "LIMIT=1", "INTERVAL=1", "LOCK_WAIT=60",
@@ -220,6 +221,7 @@ func TestWatchdogExitSignalDuringCleanupCheckpointer(t *testing.T) {
 	if !inbox.Exists(lock) {
 		t.Fatal("checkpointer did not hold the input lock before exit")
 	}
+	openWatchdogGate(t, gate)
 	flag := filepath.Join(wdDir, fmt.Sprintf("checkpointer-%d.flag", cmd.Process.Pid))
 	waitFile(t, flag, 10*time.Second)
 	time.Sleep(100 * time.Millisecond)
@@ -279,13 +281,15 @@ func TestWatchdogExitNoSignalPrompt(t *testing.T) {
 			args: []string{"wait"},
 			setup: func(t *testing.T) ([]string, func() bool) {
 				fake := herdrtest.Start(t)
+				fx := herdrtest.Serve(fake)
+				fx.SetAgent("w9:p1", herdrtest.Agent("w9:p1", "sess-a"))
 				return []string{
 					"HERDR_SOCKET_PATH=" + fake.Socket, "HOME=" + t.TempDir(),
 					"HERDSMAN_IMPLEMENTERS=im-a", "HERDSMAN_PANE_im_a=w9:p1",
 					"HERDSMAN_REVIEWERS=", "HERDSMAN_STATUS_SPECS=",
 					"HERDSMAN_REPORTS=" + t.TempDir(), "HERDSMAN_STATE=" + t.TempDir(),
 					"DEADLINE=1500", "POLL=1",
-				}, nil
+				}, func() bool { return len(fake.Requests()) > 0 }
 			},
 		},
 		{
@@ -311,9 +315,16 @@ func TestWatchdogExitNoSignalPrompt(t *testing.T) {
 				fx := herdrtest.Serve(fake)
 				fx.SetAgent("w9:pA", herdrtest.Agent("w9:pA", "sess-a"))
 				return []string{
-					"HERDR_SOCKET_PATH=" + fake.Socket, "HOME=" + t.TempDir(),
-					"TARGET=w9:pA", "INTERVAL=1", "LOG=" + filepath.Join(t.TempDir(), "log"),
-				}, nil
+						"HERDR_SOCKET_PATH=" + fake.Socket, "HOME=" + t.TempDir(),
+						"TARGET=w9:pA", "INTERVAL=1", "LOG=" + filepath.Join(t.TempDir(), "log"),
+					}, func() bool {
+						for _, r := range fake.Requests() {
+							if r.Method == "agent.get" {
+								return true
+							}
+						}
+						return false
+					}
 			},
 		},
 		{
@@ -321,12 +332,15 @@ func TestWatchdogExitNoSignalPrompt(t *testing.T) {
 			args: []string{"run-check", "--publish", "1"},
 			setup: func(t *testing.T) ([]string, func() bool) {
 				dir := t.TempDir()
+				reading := filepath.Join(dir, "load")
 				return []string{
-					"HERDR_SOCKET_PATH=" + filepath.Join(dir, "none.sock"), "HOME=" + t.TempDir(),
-					"HERDSMAN_PUBLISH_EVERY=1", "HERDSMAN_PUBLISH_SECONDS=120",
-					"HERDSMAN_READING=" + filepath.Join(dir, "load"), "HERDSMAN_LOCK=" + filepath.Join(dir, "checks.lock"),
-					"HERDSMAN_PROBES=off",
-				}, nil
+						"HERDR_SOCKET_PATH=" + filepath.Join(dir, "none.sock"), "HOME=" + t.TempDir(),
+						"HERDSMAN_PUBLISH_EVERY=1", "HERDSMAN_PUBLISH_SECONDS=120",
+						"HERDSMAN_READING=" + reading, "HERDSMAN_LOCK=" + filepath.Join(dir, "checks.lock"),
+					}, func() bool {
+						st, err := os.Stat(reading)
+						return err == nil && st.Size() > 0
+					}
 			},
 		},
 		{
@@ -386,12 +400,13 @@ func TestWatchdogExitNoSignalPrompt(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			wdDir := t.TempDir()
+			gate := filepath.Join(wdDir, "gate")
 			extra, ready := tc.setup(t)
 			cmd := exec.Command(os.Args[0], tc.args...)
 			var stdout, stderr lockedBuffer
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr
 			cmd.Env = subprocessEnv(append(extra, "HERDSMAN_TEST_MAIN=1", "HERDSMAN_TEST_WATCHDOG_FAST=1",
-				"HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=400", "HERDSMAN_WATCHDOG=exit", "HERDSMAN_WATCHDOG_DIR="+wdDir)...)
+				testWatchdogGateEnv+"="+gate, "HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=400", "HERDSMAN_WATCHDOG=exit", "HERDSMAN_WATCHDOG_DIR="+wdDir)...)
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
@@ -410,6 +425,7 @@ func TestWatchdogExitNoSignalPrompt(t *testing.T) {
 					time.Sleep(5 * time.Millisecond)
 				}
 			}
+			openWatchdogGate(t, gate)
 			at := waitAnyFlagTime(t, wdDir, 10*time.Second)
 			elapsed := exitAfterFlagTime(t, cmd, at, stderr.String(), stdout.String())
 			t.Logf("%s: exit after flag %v", tc.name, elapsed)
@@ -420,13 +436,14 @@ func TestWatchdogExitNoSignalPrompt(t *testing.T) {
 func TestWatchdogExitNoSignalWeb(t *testing.T) {
 	fake := herdrtest.Start(t)
 	home, wdDir := t.TempDir(), t.TempDir()
+	gate := filepath.Join(wdDir, "gate")
 	cmd := exec.Command(os.Args[0], "web", "--port", "0", "--no-qr", "--client", "none")
 	out := &webStdout{url: make(chan string, 1)}
 	cmd.Stdout = out
 	var stderr lockedBuffer
 	cmd.Stderr = &stderr
 	cmd.Env = subprocessEnv("HERDSMAN_TEST_MAIN=1", "HERDSMAN_TEST_WATCHDOG_FAST=1",
-		"HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=300", "HERDSMAN_WATCHDOG=exit", "HERDSMAN_WATCHDOG_DIR="+wdDir,
+		testWatchdogGateEnv+"="+gate, "HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=300", "HERDSMAN_WATCHDOG=exit", "HERDSMAN_WATCHDOG_DIR="+wdDir,
 		"HERDR_SOCKET_PATH="+fake.Socket, "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"),
 		"XDG_STATE_HOME="+filepath.Join(home, ".state"))
 	if err := cmd.Start(); err != nil {
@@ -443,19 +460,21 @@ func TestWatchdogExitNoSignalWeb(t *testing.T) {
 		_ = cmd.Process.Kill()
 		t.Fatalf("web did not print a URL: stdout %q stderr %q", out.String(), stderr.String())
 	}
+	openWatchdogGate(t, gate)
 	exitWithinAfterFlag(t, cmd, filepath.Join(wdDir, fmt.Sprintf("web-%d.flag", cmd.Process.Pid)), stderr.String(), out.String())
 }
 
 func TestWatchdogExitSignalDuringCleanupWeb(t *testing.T) {
 	fake := herdrtest.Start(t)
 	home, wdDir := t.TempDir(), t.TempDir()
+	gate := filepath.Join(wdDir, "gate")
 	cmd := exec.Command(os.Args[0], "web", "--port", "0", "--no-qr", "--client", "none")
 	out := &webStdout{url: make(chan string, 1)}
 	cmd.Stdout = out
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	cmd.Env = subprocessEnv("HERDSMAN_TEST_MAIN=1", "HERDSMAN_TEST_WATCHDOG_FAST=1",
-		"HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=400", "HERDSMAN_WATCHDOG=exit", "HERDSMAN_WATCHDOG_DIR="+wdDir,
+		testWatchdogGateEnv+"="+gate, "HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=400", "HERDSMAN_WATCHDOG=exit", "HERDSMAN_WATCHDOG_DIR="+wdDir,
 		"HERDR_SOCKET_PATH="+fake.Socket, "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"),
 		"XDG_STATE_HOME="+filepath.Join(home, ".state"))
 	if err := cmd.Start(); err != nil {
@@ -483,6 +502,7 @@ func TestWatchdogExitSignalDuringCleanupWeb(t *testing.T) {
 	if _, err := fmt.Fprintf(conn, "POST /api/pair HTTP/1.1\r\nHost: %s\r\nX-Herdsman-Token: %s\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{", hostport, token); err != nil {
 		t.Fatal(err)
 	}
+	openWatchdogGate(t, gate)
 	waitFile(t, filepath.Join(wdDir, fmt.Sprintf("web-%d.flag", cmd.Process.Pid)), 10*time.Second)
 	time.Sleep(100 * time.Millisecond)
 	_ = cmd.Process.Signal(syscall.SIGTERM)

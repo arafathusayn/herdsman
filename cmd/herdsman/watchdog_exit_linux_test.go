@@ -137,6 +137,7 @@ func TestWatchdogExitLaunchViewRestoresTerminal(t *testing.T) {
 	}
 	markerDir := t.TempDir()
 	wdDir := t.TempDir()
+	gate := filepath.Join(wdDir, "gate")
 	master, slave := openPTY(t)
 	_ = master
 	before := termiosOf(t, slave)
@@ -145,7 +146,7 @@ func TestWatchdogExitLaunchViewRestoresTerminal(t *testing.T) {
 	var stderr lockedBuffer
 	cmd.Stderr = &stderr
 	cmd.Env = subprocessEnv("HERDSMAN_TEST_MAIN=1", "HERDSMAN_TEST_WATCHDOG_FAST=1",
-		"HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=300", "HERDSMAN_TEST_FAKE_HC=1",
+		testWatchdogGateEnv+"="+gate, "HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=300", "HERDSMAN_TEST_FAKE_HC=1",
 		"HERDSMAN_TEST_FAKE_HC_DIR="+markerDir, "HERDSMAN_WATCHDOG=exit",
 		"HERDSMAN_WATCHDOG_DIR="+wdDir, "HOME="+t.TempDir(), "HERDR_SOCKET_PATH="+srv.Socket)
 	if err := cmd.Start(); err != nil {
@@ -158,6 +159,7 @@ func TestWatchdogExitLaunchViewRestoresTerminal(t *testing.T) {
 		}
 	})
 	waitFile(t, filepath.Join(markerDir, "raw"), 10*time.Second)
+	openWatchdogGate(t, gate)
 	at := waitAnyFlagTime(t, wdDir, 10*time.Second)
 	elapsed := exitAfterFlagTime(t, cmd, at, stderr.String(), "")
 	t.Logf("launch --view: exit after flag %v", elapsed)

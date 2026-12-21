@@ -231,7 +231,7 @@ func TestWatchdogWarnDefaultSameExitCode(t *testing.T) {
 	t.Run("warn breaching budget does not exit", func(t *testing.T) {
 		setup(t)
 		oldBudgets, oldInterval, oldExit := watchdogTestBudgets, watchdogTestInterval, watchdogExit
-		watchdogTestBudgets = watchdogFastBudgets()
+		watchdogTestBudgets = testWatchdogWarnBudgets()
 		watchdogTestInterval = 10 * time.Millisecond
 		exits := make(chan int, 1)
 		watchdogExit = func(code int) { exits <- code }

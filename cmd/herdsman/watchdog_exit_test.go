@@ -21,7 +21,29 @@ import (
 	"github.com/arafathusayn/herdsman/internal/tui"
 )
 
+const (
+	testWatchdogGateEnv   = "HERDSMAN_TEST_WATCHDOG_GATE"
+	testWatchdogGateBytes = 256 << 20
+)
+
+var testWatchdogGateBlock []byte
+
 func watchdogFastBudgets() *limits.File {
+	f := &limits.File{Schema: 1}
+	for _, command := range []string{
+		"web", "wait", "watch implementers", "watch reviewer", "watch prs",
+		"run-check --publish", "checkpointer", "message wait", "message wait daemon",
+		"message courier", "message card-watch", "notice wait", "daemon run", "mcp", "launch --view",
+	} {
+		f.Entries = append(f.Entries, limits.Entry{
+			OS: runtime.GOOS, Command: command, Scenario: "idle",
+			Watchdog: limits.WatchdogBudget{PeakRSSBytes: 256 << 20},
+		})
+	}
+	return f
+}
+
+func testWatchdogWarnBudgets() *limits.File {
 	f := &limits.File{Schema: 1}
 	for _, command := range []string{
 		"web", "wait", "watch implementers", "watch reviewer", "watch prs",
@@ -49,6 +71,28 @@ func configureWatchdogTestHooks() {
 		}
 	}
 	watchdogTestInterval = time.Duration(ms) * time.Millisecond
+	if gate := os.Getenv(testWatchdogGateEnv); gate != "" {
+		go func() {
+			for {
+				if _, err := os.Stat(gate); err == nil {
+					break
+				}
+				time.Sleep(2 * time.Millisecond)
+			}
+			block := make([]byte, testWatchdogGateBytes)
+			for i := 0; i < len(block); i += 4096 {
+				block[i] = 1
+			}
+			testWatchdogGateBlock = block
+		}()
+	}
+}
+
+func openWatchdogGate(t *testing.T, path string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte("go\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // fakeHCAttach is the fake hc attach used by the launch --view terminal test:
@@ -125,10 +169,10 @@ func TestWatchdogExitFileMessageReleasesLocks(t *testing.T) {
 	for _, a := range []map[string]any{herdrtest.Agent("sender-pane", "sender-session"), herdrtest.Agent("receiver-pane", "receiver-session")} {
 		fx.SetAgent(a["pane_id"].(string), a)
 	}
-	wdDir := t.TempDir()
+	wdDir, gate := t.TempDir(), filepath.Join(t.TempDir(), "gate")
 	cmd := exec.Command(os.Args[0], "message", "courier")
 	cmd.Env = subprocessEnv(append(c.Env(), "HERDSMAN_TEST_MAIN=1", "HERDSMAN_TEST_WATCHDOG_FAST=1",
-		"HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=500", "HERDSMAN_WATCHDOG=exit", "HERDSMAN_WATCHDOG_DIR="+wdDir,
+		testWatchdogGateEnv+"="+gate, "HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=500", "HERDSMAN_WATCHDOG=exit", "HERDSMAN_WATCHDOG_DIR="+wdDir,
 		"HERDR_SOCKET_PATH="+srv.Socket, "HERDR_PANE_ID=sender-pane", "HERDSMAN_NAME=route-adjutant",
 		"RUN_FOR=0", "SWEEP=60", "HOME="+t.TempDir())...)
 	if err := cmd.Start(); err != nil {
@@ -148,6 +192,7 @@ func TestWatchdogExitFileMessageReleasesLocks(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	openWatchdogGate(t, gate)
 	at := waitAnyFlagTime(t, wdDir, 10*time.Second)
 	elapsed := exitAfterFlagTime(t, cmd, at, "", "")
 	t.Logf("message courier: exit after flag %v", elapsed)
@@ -178,9 +223,10 @@ func runWatchdogExitDaemon(t *testing.T, signalDuring bool) {
 	if err := os.MkdirAll(ph, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	gate := filepath.Join(base, "gate")
 	cmd := exec.Command(os.Args[0], "daemon", "run", "--private-home", ph)
 	cmd.Env = subprocessEnv("HERDSMAN_TEST_MAIN=1", "HERDSMAN_TEST_WATCHDOG_FAST=1",
-		"HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=100", "HERDSMAN_WATCHDOG=exit",
+		testWatchdogGateEnv+"="+gate, "HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=100", "HERDSMAN_WATCHDOG=exit",
 		"HOME="+home, "HERDR_SOCKET_PATH="+filepath.Join(base, "no-herdr.sock"))
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -192,6 +238,7 @@ func runWatchdogExitDaemon(t *testing.T, signalDuring bool) {
 	})
 	socket := daemon.SocketPath(ph)
 	waitFile(t, socket, 10*time.Second)
+	openWatchdogGate(t, gate)
 	var flagAt time.Time
 	if signalDuring {
 		deadline := time.Now().Add(10 * time.Second)
