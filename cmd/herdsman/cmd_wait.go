@@ -127,7 +127,9 @@ func runWait(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "herdsman wait: %v\n", err)
 		return 2
 	}
-	ctx, cancel := signalContext()
+	sigCtx, stop := signalContext()
+	defer stop()
+	ctx, cancel := context.WithCancel(sigCtx)
 	defer cancel()
 	wd, code := startWatchdog(ctx, "wait", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil })
 	if code != 0 {
@@ -149,7 +151,9 @@ func runWatch(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, watchUsage)
 		return 2
 	}
-	ctx, cancel := signalContext()
+	sigCtx, stop := signalContext()
+	defer stop()
+	ctx, cancel := context.WithCancel(sigCtx)
 	defer cancel()
 	var key string
 	switch args[0] {

@@ -37,6 +37,7 @@ func watchdogFastBudgets() *limits.File {
 }
 
 func configureWatchdogTestHooks() {
+	configureSignalCleanupTestHooks()
 	if os.Getenv("HERDSMAN_TEST_WATCHDOG_FAST") != "1" {
 		return
 	}

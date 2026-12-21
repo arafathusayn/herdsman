@@ -120,9 +120,11 @@ func runWeb(args []string, stdout, stderr io.Writer) error {
 		routes[i] = abs
 	}
 
-	ctx, stop := webContext()
+	sigCtx, stop := webContext()
 	defer stop()
-	wd, code := startWatchdog(ctx, "web", "idle", "", os.Getenv, stderr, func() <-chan struct{} { stop(); return nil })
+	ctx, cancel := context.WithCancel(sigCtx)
+	defer cancel()
+	wd, code := startWatchdog(ctx, "web", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil })
 	if code != 0 {
 		return &exitError{code: code}
 	}
