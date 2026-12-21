@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -143,7 +142,7 @@ func TestWatchdogExitLaunchViewRestoresTerminal(t *testing.T) {
 	before := termiosOf(t, slave)
 	cmd := exec.Command(self, "launch", "--view", path)
 	cmd.Stdin, cmd.Stdout = slave, slave
-	var stderr bytes.Buffer
+	var stderr lockedBuffer
 	cmd.Stderr = &stderr
 	cmd.Env = subprocessEnv("HERDSMAN_TEST_MAIN=1", "HERDSMAN_TEST_WATCHDOG_FAST=1",
 		"HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=300", "HERDSMAN_TEST_FAKE_HC=1",
@@ -159,21 +158,9 @@ func TestWatchdogExitLaunchViewRestoresTerminal(t *testing.T) {
 		}
 	})
 	waitFile(t, filepath.Join(markerDir, "raw"), 10*time.Second)
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	select {
-	case <-done:
-	case <-time.After(6 * time.Second):
-		_, restoredErr := os.Stat(filepath.Join(markerDir, "restored"))
-		flags, _ := filepath.Glob(filepath.Join(wdDir, "*.flag"))
-		_ = cmd.Process.Kill()
-		<-done
-		t.Fatalf("launch --view did not exit: stderr %q; restored=%v flags=%v", stderr.String(), restoredErr == nil, flags)
-	}
-	code := cmd.ProcessState.ExitCode()
-	if code != 76 {
-		t.Fatalf("launch --view exit %d, want 76; stderr %q", code, stderr.String())
-	}
+	at := waitAnyFlagTime(t, wdDir, 10*time.Second)
+	elapsed := exitAfterFlagTime(t, cmd, at, stderr.String(), "")
+	t.Logf("launch --view: exit after flag %v", elapsed)
 	if _, err := os.Stat(filepath.Join(markerDir, "restored")); err != nil {
 		t.Fatalf("fake hc did not restore the terminal: %v; stderr %q", err, stderr.String())
 	}

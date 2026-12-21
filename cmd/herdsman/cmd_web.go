@@ -135,9 +135,9 @@ func runWeb(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	client := herdr.New(sock)
-	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	cctx, checkCancel := context.WithTimeout(ctx, 5*time.Second)
 	pong, err := client.Check(cctx)
-	cancel()
+	checkCancel()
 	if err != nil {
 		return err
 	}

@@ -148,10 +148,9 @@ func TestWatchdogExitFileMessageReleasesLocks(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	code, _ := waitCommand(t, cmd, 10*time.Second)
-	if code != 76 {
-		t.Fatalf("message courier exit %d, want 76", code)
-	}
+	at := waitAnyFlagTime(t, wdDir, 10*time.Second)
+	elapsed := exitAfterFlagTime(t, cmd, at, "", "")
+	t.Logf("message courier: exit after flag %v", elapsed)
 	if inbox.Exists(lock) {
 		t.Fatal("the courier lock is left behind after watchdog exit 76")
 	}
@@ -193,11 +192,13 @@ func runWatchdogExitDaemon(t *testing.T, signalDuring bool) {
 	})
 	socket := daemon.SocketPath(ph)
 	waitFile(t, socket, 10*time.Second)
+	var flagAt time.Time
 	if signalDuring {
 		deadline := time.Now().Add(10 * time.Second)
 		for {
 			flags, _ := filepath.Glob(filepath.Join(ph, "watchdog", "*.flag"))
 			if len(flags) > 0 {
+				flagAt = time.Now()
 				break
 			}
 			if time.Now().After(deadline) {
@@ -207,6 +208,8 @@ func runWatchdogExitDaemon(t *testing.T, signalDuring bool) {
 			time.Sleep(5 * time.Millisecond)
 		}
 		_ = cmd.Process.Signal(syscall.SIGTERM)
+	} else {
+		flagAt = waitAnyFlagTime(t, filepath.Join(ph, "watchdog"), 10*time.Second)
 	}
 	code, elapsed := waitCommand(t, cmd, 10*time.Second)
 	if code != 76 {
@@ -214,6 +217,11 @@ func runWatchdogExitDaemon(t *testing.T, signalDuring bool) {
 	}
 	if signalDuring && elapsed > 5*time.Second {
 		t.Fatalf("signal during exit took %v", elapsed)
+	}
+	if after := time.Since(flagAt); after >= 6*time.Second {
+		t.Fatalf("daemon run exit took %v after flag file, want under 6s", after)
+	} else {
+		t.Logf("daemon run: exit after flag %v", after)
 	}
 	if _, err := os.Stat(socket); !os.IsNotExist(err) {
 		t.Fatalf("daemon socket still exists after exit 76: %v", err)
