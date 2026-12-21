@@ -315,16 +315,16 @@ func TestWatchdogExitNoSignalPrompt(t *testing.T) {
 				fx := herdrtest.Serve(fake)
 				fx.SetAgent("w9:pA", herdrtest.Agent("w9:pA", "sess-a"))
 				return []string{
-						"HERDR_SOCKET_PATH=" + fake.Socket, "HOME=" + t.TempDir(),
-						"TARGET=w9:pA", "INTERVAL=1", "LOG=" + filepath.Join(t.TempDir(), "log"),
-					}, func() bool {
-						for _, r := range fake.Requests() {
-							if r.Method == "agent.get" {
-								return true
-							}
+					"HERDR_SOCKET_PATH=" + fake.Socket, "HOME=" + t.TempDir(),
+					"TARGET=w9:pA", "INTERVAL=1", "LOG=" + filepath.Join(t.TempDir(), "log"),
+				}, func() bool {
+					for _, r := range fake.Requests() {
+						if r.Method == "agent.get" {
+							return true
 						}
-						return false
 					}
+					return false
+				}
 			},
 		},
 		{
@@ -334,13 +334,13 @@ func TestWatchdogExitNoSignalPrompt(t *testing.T) {
 				dir := t.TempDir()
 				reading := filepath.Join(dir, "load")
 				return []string{
-						"HERDR_SOCKET_PATH=" + filepath.Join(dir, "none.sock"), "HOME=" + t.TempDir(),
-						"HERDSMAN_PUBLISH_EVERY=1", "HERDSMAN_PUBLISH_SECONDS=120",
-						"HERDSMAN_READING=" + reading, "HERDSMAN_LOCK=" + filepath.Join(dir, "checks.lock"),
-					}, func() bool {
-						st, err := os.Stat(reading)
-						return err == nil && st.Size() > 0
-					}
+					"HERDR_SOCKET_PATH=" + filepath.Join(dir, "none.sock"), "HOME=" + t.TempDir(),
+					"HERDSMAN_PUBLISH_EVERY=1", "HERDSMAN_PUBLISH_SECONDS=120",
+					"HERDSMAN_READING=" + reading, "HERDSMAN_LOCK=" + filepath.Join(dir, "checks.lock"),
+				}, func() bool {
+					st, err := os.Stat(reading)
+					return err == nil && st.Size() > 0
+				}
 			},
 		},
 		{
