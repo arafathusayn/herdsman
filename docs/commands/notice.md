@@ -19,6 +19,7 @@ exit codes:
   1  the daemon refused, or this is not a managed execution
   2  bad usage
   3  wait only: this wait was replaced by a newer one, or the execution stopped
+  76 wait: HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 ```
 
 ## herdsman notice ack
@@ -65,9 +66,12 @@ final-report notice, by the claim when recovery is due, or by the next notice
 once the claim is acknowledged. One command polls many times; a newer wait of
 the same execution replaces it, and it exits with code 3.
 
+Watchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.
+
 exit codes:
   0  a notice or an open claim was printed
   1  the daemon refused, or this is not a managed execution
   2  bad usage
   3  replaced by a newer wait, or the execution stopped
+  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 ```

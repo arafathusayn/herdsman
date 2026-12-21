@@ -17,7 +17,7 @@ HERDSMAN_NICE (10), HERDSMAN_LOAD_LIMIT (the core count), HERDSMAN_PROBES,
 HERDSMAN_PUBLISH_EVERY (15), HERDSMAN_PUBLISH_SECONDS. Durations are seconds
 or a number with s, m, h or d.
 
-exit codes:
+` + watchdogHelpText + `exit codes:
   N   the check's own exit code
   2   an invalid setting or hour count; nothing ran
   64  usage error
@@ -25,6 +25,7 @@ exit codes:
   70  the start marker cannot be written
   73  the publisher cannot write its reading (--publish)
   75  the load gate gave up, or no lock came within HERDSMAN_LOCK_WAIT
+  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach (--publish)
   126 the command cannot be started
   127 the command was not found
 `
@@ -43,7 +44,9 @@ reports it: identity, process, readiness, program status, visibility
 items, notices by state, and the controls its backend allows, each on
 its own line. <route> is a route name, a route folder, or @.
 
-exit codes:
+The snapshot prints active watchdog flags under == watchdog; --route does not.
+
+` + watchdogHelpText + `exit codes:
   0  the snapshot was printed
   2  usage error, HERDSMAN_STATUS_SPECS is not set, or an invalid
      LIMIT_MIN
@@ -70,9 +73,10 @@ HERDSMAN_HEALTH_EVERY (300) paces the health check; HERDSMAN_DUE_<name> is
 a due time in Unix seconds. Durations are seconds or a number with s, m, h
 or d, at most a day.
 
-exit codes:
+` + watchdogHelpText + `exit codes:
   0  events or a TICK were printed
   2  usage error, or an invalid setting; nothing ran
+  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 `
 
 const watchHelp = `usage: herdsman watch implementers|reviewer|prs
@@ -82,11 +86,12 @@ HERDSMAN_IMPLEMENTERS_POLL (120) and HERDSMAN_REVIEWER_POLL (60); prs
 returns on the first pull request change, or after HERDSMAN_PR_DEADLINE
 (1500) with a TICK line, polling every HERDSMAN_PR_INTERVAL (120).
 
-exit codes:
+` + watchdogHelpText + `exit codes:
   0  a change or a TICK was printed, or the watcher was stopped
   1  no gh token, or a pull request could not be read three polls in a
      row
   2  usage error, or a missing or invalid setting; nothing ran
+  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 `
 
 const gateHelp = `usage: herdsman approval-gate consume <go-file> <action> <target> <revision> <draft-file|->

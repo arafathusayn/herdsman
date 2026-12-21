@@ -33,10 +33,11 @@ cannot be read, every tool is refused.
 
 Calls that act for a party identify it by HERDR_PANE_ID and HERDSMAN_NAME.
 
-Exit codes:
+` + watchdogHelpText + `Exit codes:
   0  the client closed the connection
   1  serving failed
   2  bad usage
+  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 `
 
 func init() {

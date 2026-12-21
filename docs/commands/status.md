@@ -19,6 +19,10 @@ reports it: identity, process, readiness, program status, visibility
 items, notices by state, and the controls its backend allows, each on
 its own line. <route> is a route name, a route folder, or @.
 
+The snapshot prints active watchdog flags under == watchdog; --route does not.
+
+Watchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.
+
 exit codes:
   0  the snapshot was printed
   2  usage error, HERDSMAN_STATUS_SPECS is not set, or an invalid

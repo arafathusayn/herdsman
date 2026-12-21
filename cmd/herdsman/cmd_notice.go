@@ -30,6 +30,7 @@ exit codes:
   1  the daemon refused, or this is not a managed execution
   2  bad usage
   3  wait only: this wait was replaced by a newer one, or the execution stopped
+  76 wait: HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 `
 
 const noticeWaitHelp = `usage: herdsman notice wait [--after <id>] [--json]
@@ -41,11 +42,12 @@ final-report notice, by the claim when recovery is due, or by the next notice
 once the claim is acknowledged. One command polls many times; a newer wait of
 the same execution replaces it, and it exits with code 3.
 
-exit codes:
+` + watchdogHelpText + `exit codes:
   0  a notice or an open claim was printed
   1  the daemon refused, or this is not a managed execution
   2  bad usage
   3  replaced by a newer wait, or the execution stopped
+  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 `
 
 const noticeReadHelp = `usage: herdsman notice read [<id>] [--json]

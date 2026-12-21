@@ -48,6 +48,8 @@ type AdminEnv struct {
 }
 
 // DaemonHelp is `herdsman daemon --help`.
+const daemonWatchdogHelp = "Watchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.\n\n"
+
 const DaemonHelp = `usage: herdsman daemon [--json] [--private-home <folder>] <command> [args]
   run [--inspect]                       the daemon itself (the supervisor starts it); --inspect migrates and serves reads, with no effect at all
   ops list | show <id> | resolve <id> <step> done|rerun   the journaled operations
@@ -64,12 +66,13 @@ const DaemonHelp = `usage: herdsman daemon [--json] [--private-home <folder>] <c
   automations list | approve <event> | dry-run <event> [--project <path>] [--value <name=value>]...   experimental: an action runs only once a person approves its checksum
 The private home is --private-home, else HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private.
 
-exit codes:
+` + daemonWatchdogHelp + `exit codes:
   0   done
   1   status: the daemon is down or degraded; start, stop, restart, uninstall: no hello or the lock still held after 10 s
   2   usage, a refusal, another daemon of this account running (daemon_running), no attended terminal
   3   human_boundary
   75  retryable: busy, route_unowned, herdr_unreachable, daemon not answering
+  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach (run)
 `
 
 func (a *AdminEnv) env(k string) string {

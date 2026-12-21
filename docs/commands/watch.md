@@ -12,11 +12,14 @@ HERDSMAN_IMPLEMENTERS_POLL (120) and HERDSMAN_REVIEWER_POLL (60); prs
 returns on the first pull request change, or after HERDSMAN_PR_DEADLINE
 (1500) with a TICK line, polling every HERDSMAN_PR_INTERVAL (120).
 
+Watchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.
+
 exit codes:
   0  a change or a TICK was printed, or the watcher was stopped
   1  no gh token, or a pull request could not be read three polls in a
      row
   2  usage error, or a missing or invalid setting; nothing ran
+  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 ```
 
 ## herdsman watch implementers
@@ -29,11 +32,14 @@ HERDSMAN_IMPLEMENTERS_POLL (120) and HERDSMAN_REVIEWER_POLL (60); prs
 returns on the first pull request change, or after HERDSMAN_PR_DEADLINE
 (1500) with a TICK line, polling every HERDSMAN_PR_INTERVAL (120).
 
+Watchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.
+
 exit codes:
   0  a change or a TICK was printed, or the watcher was stopped
   1  no gh token, or a pull request could not be read three polls in a
      row
   2  usage error, or a missing or invalid setting; nothing ran
+  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 ```
 
 ## herdsman watch prs
@@ -46,11 +52,14 @@ HERDSMAN_IMPLEMENTERS_POLL (120) and HERDSMAN_REVIEWER_POLL (60); prs
 returns on the first pull request change, or after HERDSMAN_PR_DEADLINE
 (1500) with a TICK line, polling every HERDSMAN_PR_INTERVAL (120).
 
+Watchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.
+
 exit codes:
   0  a change or a TICK was printed, or the watcher was stopped
   1  no gh token, or a pull request could not be read three polls in a
      row
   2  usage error, or a missing or invalid setting; nothing ran
+  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 ```
 
 ## herdsman watch reviewer
@@ -63,9 +72,12 @@ HERDSMAN_IMPLEMENTERS_POLL (120) and HERDSMAN_REVIEWER_POLL (60); prs
 returns on the first pull request change, or after HERDSMAN_PR_DEADLINE
 (1500) with a TICK line, polling every HERDSMAN_PR_INTERVAL (120).
 
+Watchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.
+
 exit codes:
   0  a change or a TICK was printed, or the watcher was stopped
   1  no gh token, or a pull request could not be read three polls in a
      row
   2  usage error, or a missing or invalid setting; nothing ran
+  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 ```

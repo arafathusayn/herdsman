@@ -55,8 +55,8 @@ func TestWatchdogHelpIgnoresBadEnv(t *testing.T) {
 			if out == "" {
 				t.Fatalf("%v --help printed nothing", args)
 			}
-			if strings.Contains(out+errOut, "HERDSMAN_WATCHDOG") {
-				t.Fatalf("%v --help failed on bad env: %q", args, errOut)
+			if strings.Contains(out, "HERDSMAN_WATCHDOG must be") || strings.Contains(errOut, "HERDSMAN_WATCHDOG") {
+				t.Fatalf("%v --help failed on bad env: out %q err %q", args, out, errOut)
 			}
 			if entries, _ := os.ReadDir(dir); len(entries) != 0 {
 				t.Fatalf("%v --help wrote flag files: %v", args, entries)
@@ -199,5 +199,36 @@ func TestWatchdogWarnDefaultSameExitCode(t *testing.T) {
 	_, errOut, code = call(t, "wait")
 	if code != 0 || errOut != "" {
 		t.Fatalf("off wait: exit %d stderr %q", code, errOut)
+	}
+}
+
+func TestWatchdogHelpDocumentsSettings(t *testing.T) {
+	for _, args := range [][]string{
+		{"status", "--help"},
+		{"wait", "--help"},
+		{"watch", "--help"},
+		{"run-check", "--help"},
+		{"web", "--help"},
+		{"checkpointer", "--help"},
+		{"message", "wait", "--help"},
+		{"message", "courier", "--help"},
+		{"message", "card-watch", "--help"},
+		{"notice", "wait", "--help"},
+		{"daemon", "--help"},
+		{"mcp", "--help"},
+		{"launch", "--help"},
+	} {
+		out, _, code := call(t, args...)
+		if code != 0 {
+			t.Fatalf("%v --help exit %d", args, code)
+		}
+		for _, want := range []string{"HERDSMAN_WATCHDOG=warn", "HERDSMAN_WATCHDOG_DEBUG=1", "HERDSMAN_WATCHDOG_DIR", "give status and wait the same HERDSMAN_PRIVATE_HOME"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("%v --help missing %q: %q", args, want, out)
+			}
+		}
+		if args[0] != "status" && !strings.Contains(out, "76") {
+			t.Errorf("%v --help missing exit 76: %q", args, out)
+		}
 	}
 }

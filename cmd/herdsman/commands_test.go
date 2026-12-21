@@ -433,11 +433,11 @@ func TestStatusLimitIsStrict(t *testing.T) {
 // codes.
 func TestHelpListsExitCodes(t *testing.T) {
 	for name, codes := range map[string][]string{
-		"run-check": {"64", "69", "70", "75", "2"},
+		"run-check": {"64", "69", "70", "75", "2", "76"},
 		"status":    {"0", "2"}, // a missing HERDSMAN_STATUS_SPECS exits 2 (A25)
 		"route":     {"0", "1", "2"},
-		"wait":      {"0", "2"},
-		"watch":     {"0", "1", "2"},
+		"wait":      {"0", "2", "76"},
+		"watch":     {"0", "1", "2", "76"},
 	} {
 		out, _, code := call(t, name, "--help")
 		if code != 0 || !strings.Contains(out, "usage: herdsman "+name) || !strings.Contains(out, "\nexit codes:\n") {

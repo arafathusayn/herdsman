@@ -43,9 +43,10 @@ Serves the web app and prints its URL, with a one-run token, and a QR code.
   --route <folder>    route folder to show first (repeatable)
   --allow-host <host> another host name to answer to, such as a proxy or tunnel's (repeatable)
 
-exit codes:
+` + watchdogHelpText + `exit codes:
   0  stopped, or printed this help
   1  a bad argument, or the server could not start
+  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 `
 
 func runWeb(args []string, stdout, stderr io.Writer) error {

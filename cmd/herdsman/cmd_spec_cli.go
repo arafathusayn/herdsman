@@ -118,7 +118,15 @@ func usageLines(help string) []string {
 // usage lines, since prose quotes other programs' short flags.
 func flagsIn(help string, usage []string) []*cliv1.FlagSpec {
 	values := map[string]string{}
-	for _, match := range helpFlag.FindAllStringSubmatch(help, -1) {
+	var prose strings.Builder
+	for _, line := range strings.Split(help, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "Watchdog:") {
+			continue
+		}
+		prose.WriteString(line)
+		prose.WriteByte('\n')
+	}
+	for _, match := range helpFlag.FindAllStringSubmatch(prose.String(), -1) {
 		value := match[3] + match[4]
 		if value != "" || values[match[2]] == "" {
 			values[match[2]] = value

@@ -25,7 +25,7 @@ and then becomes the harness. A person never runs it; up does, through core.
 The optional TUI view uses --view to attach a helper to an existing execution.
 Closing that view never stops the execution.
 
-exit codes:
+` + watchdogHelpText + `exit codes:
   0   never: on success the process becomes the harness
   64  usage error
   70  the daemon refused the launch
@@ -33,6 +33,7 @@ exit codes:
   72  the launch was not registered
   73  the harness could not start
   74  the daemon's launch socket could not be reached
+  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach (--view)
 `
 
 func runLaunch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {

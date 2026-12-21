@@ -17,6 +17,8 @@ HERDSMAN_NICE (10), HERDSMAN_LOAD_LIMIT (the core count), HERDSMAN_PROBES,
 HERDSMAN_PUBLISH_EVERY (15), HERDSMAN_PUBLISH_SECONDS. Durations are seconds
 or a number with s, m, h or d.
 
+Watchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.
+
 exit codes:
   N   the check's own exit code
   2   an invalid setting or hour count; nothing ran
@@ -25,6 +27,7 @@ exit codes:
   70  the start marker cannot be written
   73  the publisher cannot write its reading (--publish)
   75  the load gate gave up, or no lock came within HERDSMAN_LOCK_WAIT
+  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach (--publish)
   126 the command cannot be started
   127 the command was not found
 .fi

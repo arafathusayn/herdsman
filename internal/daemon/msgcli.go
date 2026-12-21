@@ -56,12 +56,13 @@ const MessageHelp = `usage: herdsman message [--json] [--route <route>] <action>
 settings: DEADLINE (wait, default 270s) and HEALTH_GRACE (wait, default 30s) are durations
 (seconds, or with an s, m, h or d suffix). A bad value exits 2 first.
 
-exit codes:
+` + daemonWatchdogHelp + `exit codes:
   0   done (wait: an event or TICK; authority: RELAY)
   1   wait: HEALTH (daemon unreachable, version mismatch, resync, route removed); status: daemon down
   2   usage, an invalid setting, or a refusal (the reason on stderr)
   3   authority: HUMAN; human_boundary; resume-goal: HELD
   75  retryable: busy, route_unowned, herdr_unreachable, daemon not answering
+  76  wait: HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 `
 
 func (e *MessageEnv) env(k string) string {
