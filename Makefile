@@ -40,8 +40,6 @@ TOOLS_BIN ?= $(CURDIR)/.tools/bin
 LIMITS_ENFORCE  ?= warn
 LIMITS_OUT      ?= $(CURDIR)/.tools/limits
 LIMITS_PARALLEL ?= 7
-LIMITS_RUNS     ?= 3
-LIMITS_WINDOW   ?= 20s
 LIMITS_BASELINES ?= .tools/limits
 
 # Where make docs keeps the spec output it renders; ignored by git.
@@ -160,15 +158,15 @@ test:
 
 ## limits-check: run the 20-scenario limits harness against fakes (warn by default)
 limits-check: web
-	LIMITS_ENFORCE=$(LIMITS_ENFORCE) LIMITS_OUT=$(LIMITS_OUT) LIMITS_PARALLEL=$(LIMITS_PARALLEL) LIMITS_RUNS=$(LIMITS_RUNS) LIMITS_WINDOW=$(LIMITS_WINDOW) go test -tags limits -p 1 -count=1 -timeout=10m ./internal/limits
+	LIMITS_ENFORCE=$(LIMITS_ENFORCE) LIMITS_OUT=$(LIMITS_OUT) LIMITS_PARALLEL=$(LIMITS_PARALLEL) LIMITS_RUN_ID=$(LIMITS_RUN_ID) LIMITS_RUNS=$(or $(LIMITS_RUNS),3) LIMITS_WINDOW=$(or $(LIMITS_WINDOW),20s) go test -tags limits -p 1 -count=1 -timeout=10m ./internal/limits
 
 ## limits-baseline: one baseline job's artifact set (3 repeats per scenario)
 limits-baseline: web
-	LIMITS_ENFORCE=warn LIMITS_OUT=$(LIMITS_OUT) LIMITS_PARALLEL=$(LIMITS_PARALLEL) LIMITS_RUNS=3 LIMITS_WINDOW=$(LIMITS_WINDOW) go test -tags limits -p 1 -count=1 -timeout=10m ./internal/limits
+	LIMITS_ENFORCE=warn LIMITS_OUT=$(LIMITS_OUT) LIMITS_PARALLEL=$(LIMITS_PARALLEL) LIMITS_RUN_ID=$(LIMITS_RUN_ID) LIMITS_RUNS=$(or $(LIMITS_RUNS),3) LIMITS_WINDOW=$(or $(LIMITS_WINDOW),20s) go test -tags limits -p 1 -count=1 -timeout=25m ./internal/limits
 
 ## limits-soak: manual 300 s window, one repeat, warn only
 limits-soak: web
-	LIMITS_ENFORCE=warn LIMITS_OUT=$(LIMITS_OUT) LIMITS_PARALLEL=$(LIMITS_PARALLEL) LIMITS_RUNS=1 LIMITS_WINDOW=300s go test -tags limits -p 1 -count=1 -timeout=60m ./internal/limits
+	LIMITS_ENFORCE=warn LIMITS_OUT=$(LIMITS_OUT) LIMITS_PARALLEL=$(LIMITS_PARALLEL) LIMITS_RUN_ID=$(LIMITS_RUN_ID) LIMITS_RUNS=$(or $(LIMITS_RUNS),1) LIMITS_WINDOW=$(or $(LIMITS_WINDOW),300s) go test -tags limits -p 1 -count=1 -timeout=60m ./internal/limits
 
 ## limits-budgets: build budgets.json from downloaded baseline job summaries
 limits-budgets:

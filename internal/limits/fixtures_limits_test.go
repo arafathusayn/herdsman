@@ -300,6 +300,7 @@ func webFixture(t *testing.T, r *repeatEnv, light bool) *fixture {
 					}
 					if strings.HasPrefix(line, "event: state") {
 						done <- true
+						_, _ = io.Copy(io.Discard, br)
 						return
 					}
 				}
