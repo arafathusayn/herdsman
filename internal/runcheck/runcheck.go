@@ -11,6 +11,7 @@
 package runcheck
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -70,6 +71,8 @@ type Config struct {
 
 	Now   func() time.Time
 	Sleep func(time.Duration)
+	// Ctx cancels long waits in Publish; nil means background.
+	Ctx context.Context
 	// Probe reads "<1-minute load> <free memory %>" from the machine, or "".
 	Probe func() string
 	// Env is the environment the check runs with (HERDSMAN_CHECK and the
@@ -190,6 +193,9 @@ func Publish(c Config, hours string, stderr io.Writer) int {
 	}
 	end := c.Now().Add(span)
 	for c.Now().Before(end) {
+		if c.Ctx != nil && c.Ctx.Err() != nil {
+			return 0
+		}
 		if r := c.probe(); r != "" {
 			// The script ignored a failed write or rename (A26): checks then
 			// ran on a stale or missing reading while it went on.
@@ -198,10 +204,30 @@ func Publish(c Config, hours string, stderr io.Writer) int {
 				return ExitPublish
 			}
 		}
-		c.Sleep(c.PublishEvery)
+		if !c.pause(c.PublishEvery) {
+			return 0
+		}
+	}
+	if c.Ctx != nil && c.Ctx.Err() != nil {
+		return 0
 	}
 	fmt.Fprintf(stderr, "run-check: publisher stopped at %s; sandboxed checks now run without a load gate\n", c.Now().Format("15:04"))
 	return 0
+}
+
+func (c Config) pause(d time.Duration) bool {
+	if c.Ctx == nil {
+		c.Sleep(d)
+		return true
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-c.Ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }
 
 // publishReading replaces the reading at path with text. The script wrote

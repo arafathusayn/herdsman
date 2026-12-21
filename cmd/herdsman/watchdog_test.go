@@ -6,6 +6,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func scrubWatchdogTestEnv(t *testing.T) {
@@ -184,22 +185,74 @@ func TestMessageDaemonPathKeyAndSignalStop(t *testing.T) {
 }
 
 func TestWatchdogWarnDefaultSameExitCode(t *testing.T) {
-	scrubWatchdogTestEnv(t)
-	t.Setenv("HERDSMAN_IMPLEMENTERS", "")
-	t.Setenv("HERDSMAN_REVIEWERS", "")
-	t.Setenv("HERDSMAN_STATUS_SPECS", "")
-	t.Setenv("DEADLINE", "0")
-	t.Setenv("POLL", "1")
-	t.Setenv("HERDSMAN_WATCHDOG", "warn")
-	_, errOut, code := call(t, "wait")
-	if code != 0 || errOut != "" {
-		t.Fatalf("warn wait: exit %d stderr %q", code, errOut)
+	oldNow := now
+	now = func() time.Time { return time.Date(2026, 12, 21, 12, 0, 0, 0, time.Local) }
+	t.Cleanup(func() { now = oldNow })
+	setup := func(t *testing.T) {
+		scrubWatchdogTestEnv(t)
+		t.Setenv("HERDSMAN_IMPLEMENTERS", "im-a")
+		t.Setenv("HERDSMAN_PANE_im_a", "w9:p1")
+		t.Setenv("HERDSMAN_STATUS_SPECS", "")
+		t.Setenv("DEADLINE", "0")
+		t.Setenv("POLL", "1")
 	}
-	t.Setenv("HERDSMAN_WATCHDOG", "off")
-	_, errOut, code = call(t, "wait")
-	if code != 0 || errOut != "" {
-		t.Fatalf("off wait: exit %d stderr %q", code, errOut)
+	unset := func(t *testing.T) {
+		old, ok := os.LookupEnv("HERDSMAN_WATCHDOG")
+		if err := os.Unsetenv("HERDSMAN_WATCHDOG"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if ok {
+				_ = os.Setenv("HERDSMAN_WATCHDOG", old)
+			} else {
+				_ = os.Unsetenv("HERDSMAN_WATCHDOG")
+			}
+		})
 	}
+	var wantOut, wantErr string
+	var wantCode int
+	for i, mode := range []string{"unset", "warn", "off"} {
+		t.Run("parity/"+mode, func(t *testing.T) {
+			setup(t)
+			if mode == "unset" {
+				unset(t)
+			} else {
+				t.Setenv("HERDSMAN_WATCHDOG", mode)
+			}
+			out, errOut, code := call(t, "wait")
+			if i == 0 {
+				wantOut, wantErr, wantCode = out, errOut, code
+			}
+			if out != wantOut || errOut != wantErr || code != wantCode {
+				t.Fatalf("%s wait = (%q, %q, %d), want (%q, %q, %d)", mode, out, errOut, code, wantOut, wantErr, wantCode)
+			}
+		})
+	}
+	t.Run("warn breaching budget does not exit", func(t *testing.T) {
+		setup(t)
+		oldBudgets, oldInterval, oldExit := watchdogTestBudgets, watchdogTestInterval, watchdogExit
+		watchdogTestBudgets = watchdogFastBudgets()
+		watchdogTestInterval = 10 * time.Millisecond
+		exits := make(chan int, 1)
+		watchdogExit = func(code int) { exits <- code }
+		t.Cleanup(func() {
+			watchdogTestBudgets, watchdogTestInterval, watchdogExit = oldBudgets, oldInterval, oldExit
+		})
+		t.Setenv("HERDSMAN_WATCHDOG", "warn")
+		t.Setenv("DEADLINE", "1")
+		_, errOut, code := call(t, "wait")
+		if code != 0 {
+			t.Fatalf("warn breaching wait exit %d stderr %q", code, errOut)
+		}
+		if !strings.Contains(errOut, "herdsman watchdog: wait RSS=") || !strings.Contains(errOut, "budget=1B") {
+			t.Fatalf("warn breaching wait warning = %q", errOut)
+		}
+		select {
+		case c := <-exits:
+			t.Fatalf("warn mode called Exit(%d) on a breaching budget", c)
+		default:
+		}
+	})
 }
 
 func TestWatchdogHelpDocumentsSettings(t *testing.T) {

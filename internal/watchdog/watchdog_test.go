@@ -23,13 +23,14 @@ func mapGetenv(kv map[string]string) func(string) string {
 }
 
 type fakeClock struct {
-	mu   sync.Mutex
-	now  time.Time
-	step chan time.Time
+	mu      sync.Mutex
+	now     time.Time
+	step    chan time.Time
+	timeout chan time.Time
 }
 
 func newFakeClock() *fakeClock {
-	return &fakeClock{now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), step: make(chan time.Time)}
+	return &fakeClock{now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), step: make(chan time.Time), timeout: make(chan time.Time, 1)}
 }
 
 func (c *fakeClock) Now() time.Time {
@@ -38,7 +39,16 @@ func (c *fakeClock) Now() time.Time {
 	return c.now
 }
 
-func (c *fakeClock) After(time.Duration) <-chan time.Time { return c.step }
+func (c *fakeClock) After(d time.Duration) <-chan time.Time {
+	if d == 10*time.Second {
+		return c.timeout
+	}
+	return c.step
+}
+
+func (c *fakeClock) fireTimeout() {
+	c.timeout <- c.Now()
+}
 
 func (c *fakeClock) advance(t *testing.T, d time.Duration) {
 	t.Helper()
@@ -326,29 +336,71 @@ func TestExit76OnceAndWarnNoExit(t *testing.T) {
 		vals[i].Trigger = 2000
 	}
 	t.Run("exit", func(t *testing.T) {
-		var exits []int
-		sawFlag := false
 		dir := t.TempDir()
+		exits := make(chan int, 4)
+		cleanup := make(chan struct{})
+		stopEntered := make(chan bool, 1)
+		stopDone := make(chan struct{})
+		var handle *Handle
 		opts := Options{
 			Command: "web", Scenario: "idle", StateDir: dir,
 			Budgets: watchFile("linux", "web", "idle", limits.WatchdogBudget{PeakRSSBytes: 1000}),
 			getenv:  mapGetenv(map[string]string{"HERDSMAN_WATCHDOG": "exit"}),
-		}
-		opts.Exit = func(code int) {
-			exits = append(exits, code)
-			if b, err := os.ReadFile(flagPath(dir, "web", os.Getpid())); err == nil && string(b) == "watchdog web RSS 2000B>=1000B\n" {
-				sawFlag = true
-			}
+			Exit:    func(code int) { exits <- code },
+			StopCommand: func() <-chan struct{} {
+				stopEntered <- handle != nil && handle.ExitRequested()
+				handle.Stop()
+				close(stopDone)
+				return cleanup
+			},
 		}
 		r := newRig(t, opts, vals)
-		r.stepN(t, 10)
-		if len(exits) != 1 || exits[0] != ExitWatchdog {
-			t.Fatalf("Exit calls = %v, want [76]", exits)
+		handle = r.h
+		r.stepN(t, 5)
+		select {
+		case requested := <-stopEntered:
+			if !requested {
+				t.Fatal("StopCommand ran without ExitRequested set")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("StopCommand was not called")
 		}
-		if !sawFlag {
-			t.Fatal("flag file not written before Exit(76)")
+		select {
+		case <-stopDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("StopCommand deadlocked calling Stop on the watcher goroutine")
 		}
-		if got := count(r.stderr.String(), "sustained=15s"); got != 2 {
+		select {
+		case code := <-exits:
+			t.Fatalf("Exit(%d) ran before cleanup finished", code)
+		default:
+		}
+		if !strings.Contains(r.stderr.String(), "herdsman watchdog: web RSS=2000B budget=1000B sustained=15s") {
+			t.Fatalf("warning = %q", r.stderr.String())
+		}
+		flag := flagPath(dir, "web", os.Getpid())
+		if b, err := os.ReadFile(flag); err != nil || string(b) != "watchdog web RSS 2000B>=1000B\n" {
+			t.Fatalf("flag file = %q, %v", b, err)
+		}
+		close(cleanup)
+		select {
+		case code := <-exits:
+			if code != ExitWatchdog {
+				t.Fatalf("Exit(%d), want 76", code)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("Exit(76) was not called after cleanup")
+		}
+		handle.Finish()
+		select {
+		case code := <-exits:
+			t.Fatalf("Exit called more than once: %d", code)
+		default:
+		}
+		if _, err := os.Stat(flag); err != nil {
+			t.Fatalf("flag file removed after exit 76: %v", err)
+		}
+		if got := count(r.stderr.String(), "sustained=15s"); got != 1 {
 			t.Fatalf("warning count = %d in %q", got, r.stderr.String())
 		}
 	})
@@ -358,6 +410,10 @@ func TestExit76OnceAndWarnNoExit(t *testing.T) {
 			Command: "web", Scenario: "idle",
 			Budgets: watchFile("linux", "web", "idle", limits.WatchdogBudget{PeakRSSBytes: 1000}),
 			Exit:    func(code int) { exits = append(exits, code) },
+			StopCommand: func() <-chan struct{} {
+				t.Error("warn mode called StopCommand")
+				return nil
+			},
 		}
 		r := newRig(t, opts, vals)
 		r.stepN(t, 10)
@@ -368,6 +424,55 @@ func TestExit76OnceAndWarnNoExit(t *testing.T) {
 			t.Fatalf("warning count = %d in %q", got, r.stderr.String())
 		}
 	})
+}
+
+func TestExitCleanupHangsFallsBackAfterTimeout(t *testing.T) {
+	dir := t.TempDir()
+	exits := make(chan int, 4)
+	cleanup := make(chan struct{})
+	stopCalled := make(chan struct{}, 1)
+	vals := payload(6, func(i int) sample { return sample{Trigger: 2000} })
+	opts := Options{
+		Command: "web", Scenario: "idle", StateDir: dir,
+		Budgets: watchFile("linux", "web", "idle", limits.WatchdogBudget{PeakRSSBytes: 1000}),
+		getenv:  mapGetenv(map[string]string{"HERDSMAN_WATCHDOG": "exit"}),
+		Exit:    func(code int) { exits <- code },
+		StopCommand: func() <-chan struct{} {
+			stopCalled <- struct{}{}
+			return cleanup
+		},
+	}
+	r := newRig(t, opts, vals)
+	r.stepN(t, 5)
+	select {
+	case <-stopCalled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("StopCommand was not called")
+	}
+	select {
+	case code := <-exits:
+		t.Fatalf("Exit(%d) before timeout", code)
+	default:
+	}
+	r.fc.fireTimeout()
+	select {
+	case code := <-exits:
+		if code != ExitWatchdog {
+			t.Fatalf("Exit(%d), want 76", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Exit(76) not called after fallback timeout")
+	}
+	r.h.Finish()
+	select {
+	case code := <-exits:
+		t.Fatalf("Exit called twice: %d", code)
+	default:
+	}
+	flag := flagPath(dir, "web", os.Getpid())
+	if _, err := os.Stat(flag); err != nil {
+		t.Fatalf("flag file removed on fallback exit 76: %v", err)
+	}
 }
 
 func TestInvalidWatchdogEnv(t *testing.T) {
@@ -666,6 +771,81 @@ func TestCanonicalFlagsAllMetrics(t *testing.T) {
 		if got := recoveryLine("web", c.metric); got != fmt.Sprintf("herdsman watchdog: web %s=recovered", c.metric) {
 			t.Errorf("%s recovery = %q", c.metric, got)
 		}
+	}
+}
+
+func TestSamplesStayBoundedAndResultsMatch(t *testing.T) {
+	const steps = 5015
+	budget := limits.WatchdogBudget{CPUMSPer30S: 5, PeakRSSBytes: 1000, GrowthBytes: 100, FDelta: 4}
+	f := watchFile("linux", "long", "idle", budget)
+	entry, ok := chooseEntry(f, "linux", "long", "idle")
+	if !ok {
+		t.Fatal("budget entry not found")
+	}
+	vals := make([]sample, steps)
+	for n := 1; n <= steps; n++ {
+		s := sample{Trigger: 500, Growth: 100, FDs: 10}
+		if n >= 5001 {
+			s.Trigger = 2000
+		}
+		if n >= 5004 {
+			s.FDs = 15
+		}
+		if n >= 5007 {
+			s.Growth = 300
+		}
+		if n >= 5011 {
+			s.CPU = 10 * time.Millisecond
+		}
+		vals[n-1] = s
+	}
+	dir := t.TempDir()
+	after := make(chan int, 1)
+	opts := Options{Command: "long", Scenario: "idle", StateDir: dir, Budgets: f, goos: "linux", getenv: mapGetenv(nil),
+		afterSample: func(n int) { after <- n }}
+	h := &Handle{done: make(chan struct{}), dir: dir, flagPath: flagPath(dir, "long", os.Getpid())}
+	fs := &fakeSampler{values: vals}
+	fc := newFakeClock()
+	w := newWatcher(h, opts, ModeWarn, opts.getenv, entry, fs, fc)
+	var buf bytes.Buffer
+	w.opts.Stderr = &buf
+	ctx, cancel := context.WithCancel(context.Background())
+	go w.run(ctx)
+	t.Cleanup(func() { cancel(); <-h.done })
+	for n := 1; n <= steps; n++ {
+		fc.advance(t, sampleInterval)
+		timer := time.NewTimer(2 * time.Second)
+		select {
+		case got := <-after:
+			timer.Stop()
+			if got != n {
+				t.Fatalf("sample %d, want %d", got, n)
+			}
+		case <-timer.C:
+			t.Fatal("watchdog did not finish a sample")
+		}
+	}
+	if got := len(w.samples); got != 7 {
+		t.Fatalf("retained samples = %d, want 7 after %d steps", got, steps)
+	}
+	for _, want := range []string{
+		"herdsman watchdog: long RSS=2000B budget=1000B sustained=15s",
+		"herdsman watchdog: long FDS=15 budget=4 sustained=15s",
+		"herdsman watchdog: long GROWTH=200B budget=100B sustained=15s",
+		"herdsman watchdog: long CPU=10ms budget=5ms/30s sustained=15s",
+	} {
+		if got := count(buf.String(), want); got != 1 {
+			t.Fatalf("warning %q count = %d in %q", want, got, buf.String())
+		}
+	}
+	wantFlags := []string{
+		"watchdog long CPU 10ms>=5ms/30s",
+		"watchdog long FDS 15>=4",
+		"watchdog long GROWTH 200B>=100B",
+		"watchdog long RSS 2000B>=1000B",
+	}
+	if got := ReadFlags(dir); strings.Join(got, "\n") != strings.Join(wantFlags, "\n") {
+		t.Fatalf("flags = %v, want %v", got, wantFlags)
 	}
 }
 

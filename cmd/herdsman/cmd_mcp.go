@@ -105,11 +105,13 @@ func runMCPCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) int
 		fmt.Fprintf(stderr, "herdsman mcp: unexpected argument %q\n", strings.Join(fs.Args(), " "))
 		return 2
 	}
-	wdStop, code := startWatchdog(context.Background(), "mcp", "idle", "", os.Getenv, stderr)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	wd, code := startWatchdog(ctx, "mcp", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil })
 	if code != 0 {
 		return code
 	}
-	defer wdStop()
+	defer wd.Finish()
 	path := *socket
 	if path == "" {
 		found, err := client.SocketPath(os.Getenv)
@@ -124,7 +126,10 @@ func runMCPCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) int
 		Deny:    mcpDeny(*configPath, deny),
 		Version: version,
 	}
-	if err := serveMCP(mcp.Files(), options, stdin, stdout); err != nil {
+	if err := serveMCPContext(ctx, mcp.Files(), options, stdin, stdout); err != nil {
+		if ctx.Err() != nil {
+			return 0
+		}
 		fmt.Fprintln(stderr, "herdsman mcp:", err)
 		return 1
 	}
@@ -132,9 +137,13 @@ func runMCPCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) int
 }
 
 func serveMCP(files []protoreflect.FileDescriptor, options mcp.Options, stdin io.Reader, stdout io.Writer) error {
+	return serveMCPContext(context.Background(), files, options, stdin, stdout)
+}
+
+func serveMCPContext(ctx context.Context, files []protoreflect.FileDescriptor, options mcp.Options, stdin io.Reader, stdout io.Writer) error {
 	server, err := mcp.NewServer(files, options)
 	if err != nil {
 		return err
 	}
-	return server.Serve(context.Background(), stdin, stdout)
+	return server.Serve(ctx, stdin, stdout)
 }

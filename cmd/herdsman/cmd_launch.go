@@ -47,12 +47,17 @@ func runLaunch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return launch.ExitUsage
 	}
 	if *view != "" && *socket == "" && *intent == "" {
-		wdStop, code := startWatchdog(context.Background(), "launch --view", "idle", "", os.Getenv, stderr)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		wd, code := startWatchdog(ctx, "launch --view", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil })
 		if code != 0 {
 			return code
 		}
-		defer wdStop()
-		if err := coreview.Run(context.Background(), *view, stdin, stdout, stderr); err != nil {
+		defer wd.Finish()
+		if err := coreview.Run(ctx, *view, stdin, stdout, stderr); err != nil {
+			if ctx.Err() != nil {
+				return 0
+			}
 			fmt.Fprintln(stderr, err)
 			return launch.ExitConnection
 		}

@@ -19,6 +19,7 @@ import (
 const (
 	ExitWatchdog   = 76
 	sampleInterval = 5 * time.Second
+	cleanupTimeout = 10 * time.Second
 )
 
 type Mode string
@@ -30,28 +31,72 @@ const (
 )
 
 type Options struct {
-	Command     string
-	Scenario    string
-	StateDir    string
-	Stderr      io.Writer
-	Exit        func(int)
-	Budgets     *limits.File
+	Command  string
+	Scenario string
+	StateDir string
+	Stderr   io.Writer
+	Exit     func(int)
+	Budgets  *limits.File
+	Interval time.Duration
+	// StopCommand asks the command to stop through its interrupt path, off the
+	// watcher goroutine. A returned channel reports when cleanup is complete.
+	StopCommand func() <-chan struct{}
 	goos        string
 	getenv      func(string) string
 	afterSample func(int)
 }
 
 type Handle struct {
-	done     chan struct{}
-	cancel   context.CancelFunc
-	stopOnce sync.Once
-	breached atomic.Bool
-	dir      string
-	flagPath string
+	done          chan struct{}
+	cancel        context.CancelFunc
+	stopOnce      sync.Once
+	finishOnce    sync.Once
+	cleanupDone   chan struct{}
+	cleanupOnce   sync.Once
+	exitRequested atomic.Bool
+	exitOnce      sync.Once
+	exitDone      chan struct{}
+	breached      atomic.Bool
+	dir           string
+	flagPath      string
+	clk           clock
+	exit          func(int)
+	stopCommand   func() <-chan struct{}
 }
 
 func (h *Handle) Done() <-chan struct{} { return h.done }
 func (h *Handle) Breached() bool        { return h.breached.Load() }
+func (h *Handle) ExitRequested() bool   { return h.exitRequested.Load() }
+
+func (h *Handle) signalCleanup() {
+	h.cleanupOnce.Do(func() {
+		if h.cleanupDone != nil {
+			close(h.cleanupDone)
+		}
+	})
+}
+
+func (h *Handle) Finish() {
+	if h == nil {
+		return
+	}
+	h.finishOnce.Do(func() {
+		if h.exitRequested.Load() {
+			h.signalCleanup()
+			if h.exitDone != nil {
+				<-h.exitDone
+			}
+			return
+		}
+		h.Stop()
+		if h.exitRequested.Load() {
+			h.signalCleanup()
+			if h.exitDone != nil {
+				<-h.exitDone
+			}
+		}
+	})
+}
 
 func (h *Handle) Stop() {
 	if h == nil {
@@ -64,8 +109,48 @@ func (h *Handle) Stop() {
 		if h.done != nil {
 			<-h.done
 		}
-		if h.flagPath != "" {
+		if !h.exitRequested.Load() && h.flagPath != "" {
 			_ = os.Remove(h.flagPath)
+		}
+	})
+}
+
+func (h *Handle) requestExit() {
+	if !h.exitRequested.CompareAndSwap(false, true) {
+		return
+	}
+	go h.exitRun()
+}
+
+func (h *Handle) exitRun() {
+	var done <-chan struct{}
+	if h.stopCommand != nil {
+		done = h.stopCommand()
+	}
+	if done == nil {
+		done = h.cleanupDone
+	}
+	clk := h.clk
+	if clk == nil {
+		clk = realClock{}
+	}
+	select {
+	case <-done:
+	case <-clk.After(cleanupTimeout):
+	}
+	h.finishExit()
+}
+
+func (h *Handle) finishExit() {
+	h.exitOnce.Do(func() {
+		if h.cancel != nil {
+			h.cancel()
+		}
+		if h.exit != nil {
+			h.exit(ExitWatchdog)
+		}
+		if h.exitDone != nil {
+			close(h.exitDone)
 		}
 	})
 }
@@ -170,7 +255,11 @@ func start(ctx context.Context, opts Options, smp sampler, clk clock) *Handle {
 	}
 	dir := resolveOptionsDir(opts, getenv)
 	trimStale(dir, clk.Now())
-	h := &Handle{done: make(chan struct{}), dir: dir, flagPath: flagPath(dir, opts.Command, os.Getpid())}
+	h := &Handle{
+		done: make(chan struct{}), dir: dir, flagPath: flagPath(dir, opts.Command, os.Getpid()),
+		cleanupDone: make(chan struct{}), exitDone: make(chan struct{}),
+		clk: clk, exit: opts.Exit, stopCommand: opts.StopCommand,
+	}
 	w := newWatcher(h, opts, mode, getenv, entry, smp, clk)
 	if len(w.order) == 0 {
 		close(h.done)
@@ -222,18 +311,25 @@ type watcher struct {
 	entry       limits.Entry
 	smp         sampler
 	clk         clock
+	interval    time.Duration
 	metrics     map[string]*metricState
 	order       []string
 	activeFlags map[string]string
-	samples     []sampleRecord
+	samples     [7]sampleRecord
+	fdBaseline  int
+	earlyMedian int64
 	fallbackLog bool
 	exitCalled  bool
 	writeErrLog bool
 }
 
 func newWatcher(h *Handle, opts Options, mode Mode, getenv func(string) string, entry limits.Entry, smp sampler, clk clock) *watcher {
+	interval := opts.Interval
+	if interval <= 0 {
+		interval = sampleInterval
+	}
 	w := &watcher{
-		h: h, opts: opts, mode: mode, getenv: getenv, entry: entry, smp: smp, clk: clk,
+		h: h, opts: opts, mode: mode, getenv: getenv, entry: entry, smp: smp, clk: clk, interval: interval,
 		metrics: map[string]*metricState{}, activeFlags: map[string]string{},
 	}
 	if entry.Watchdog.CPUMSPer30S > 0 {
@@ -261,23 +357,38 @@ func (w *watcher) run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case at := <-w.clk.After(sampleInterval):
+		case at := <-w.clk.After(w.interval):
 			s, err := w.smp.Sample()
 			if err != nil {
 				continue
 			}
 			n++
-			w.samples = append(w.samples, sampleRecord{at: at, s: s})
+			w.samples[n%len(w.samples)] = sampleRecord{at: at, s: s}
+			if n == 2 {
+				w.fdBaseline = s.FDs
+			}
+			if n == 5 {
+				w.earlyMedian = median3([]int64{
+					w.at(3).s.Growth, w.at(4).s.Growth, w.at(5).s.Growth,
+				})
+			}
 			w.process(n)
 			if w.opts.afterSample != nil {
 				w.opts.afterSample(n)
+			}
+			if w.mode == ModeExit && w.h.ExitRequested() {
+				return
 			}
 		}
 	}
 }
 
+func (w *watcher) at(n int) sampleRecord {
+	return w.samples[n%len(w.samples)]
+}
+
 func (w *watcher) process(n int) {
-	cur := w.samples[n-1]
+	cur := w.at(n)
 	if cur.s.Fallback && !w.fallbackLog {
 		w.fallbackLog = true
 		fmt.Fprintf(w.opts.Stderr, "herdsman watchdog: OS RSS unavailable; using runtime/metrics fallback (goroutines=%d)\n", cur.s.Goroutines)
@@ -307,7 +418,7 @@ func (w *watcher) process(n int) {
 
 func (w *watcher) evaluate(n int) []metricResult {
 	var out []metricResult
-	cur := w.samples[n-1]
+	cur := w.at(n)
 	if n >= 3 {
 		if _, ok := w.metrics["RSS"]; ok {
 			limit := w.entry.Watchdog.PeakRSSBytes
@@ -318,7 +429,7 @@ func (w *watcher) evaluate(n int) []metricResult {
 			})
 		}
 		if _, ok := w.metrics["FDS"]; ok {
-			baseline := w.samples[1].s.FDs
+			baseline := w.fdBaseline
 			limit := int64(baseline) + w.entry.Watchdog.FDelta
 			v := int64(cur.s.FDs)
 			out = append(out, metricResult{
@@ -329,7 +440,7 @@ func (w *watcher) evaluate(n int) []metricResult {
 	}
 	if n >= 8 {
 		if _, ok := w.metrics["CPU"]; ok {
-			base := w.samples[n-7]
+			base := w.at(n - 6)
 			window := cur.at.Sub(base.at)
 			windowMS := float64(window) / float64(time.Millisecond)
 			if windowMS <= 0 {
@@ -344,9 +455,8 @@ func (w *watcher) evaluate(n int) []metricResult {
 			})
 		}
 		if _, ok := w.metrics["GROWTH"]; ok {
-			early := []int64{w.samples[2].s.Growth, w.samples[3].s.Growth, w.samples[4].s.Growth}
-			late := []int64{w.samples[n-3].s.Growth, w.samples[n-2].s.Growth, w.samples[n-1].s.Growth}
-			diff := median3(late) - median3(early)
+			late := []int64{w.at(n - 2).s.Growth, w.at(n - 1).s.Growth, w.at(n).s.Growth}
+			diff := median3(late) - w.earlyMedian
 			limit := w.entry.Watchdog.GrowthBytes
 			out = append(out, metricResult{
 				name: "GROWTH", breach: diff > limit,
@@ -369,14 +479,12 @@ func (w *watcher) activate(r metricResult) {
 	m.under = 0
 	flag := canonicalFlag(w.opts.Command, r.name, r.reading)
 	w.activeFlags[r.name] = flag
-	fmt.Fprintln(w.opts.Stderr, warningLine(w.opts.Command, r.name, r.reading, time.Duration(m.over)*sampleInterval))
 	w.writeFlags()
+	fmt.Fprintln(w.opts.Stderr, warningLine(w.opts.Command, r.name, r.reading, time.Duration(m.over)*w.interval))
 	w.h.breached.Store(len(w.activeFlags) > 0)
 	if w.mode == ModeExit && !w.exitCalled {
 		w.exitCalled = true
-		if w.opts.Exit != nil {
-			w.opts.Exit(ExitWatchdog)
-		}
+		w.h.requestExit()
 	}
 }
 

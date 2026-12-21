@@ -143,7 +143,7 @@ func TestWatchdogWarnVsOffCost(t *testing.T) {
 	if warnCPU-offCPU > 50*time.Millisecond {
 		t.Errorf("warn CPU delta over 60 s = %v, want <= 50ms", warnCPU-offCPU)
 	}
-	if warnAlloc-offAlloc > 1<<20 {
+	if int64(warnAlloc)-int64(offAlloc) > 1<<20 {
 		t.Errorf("warn heap allocation delta over 60 s = %d bytes, want <= 1 MiB", int64(warnAlloc)-int64(offAlloc))
 	}
 }

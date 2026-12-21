@@ -122,11 +122,11 @@ func runWeb(args []string, stdout, stderr io.Writer) error {
 
 	ctx, stop := webContext()
 	defer stop()
-	wdStop, code := startWatchdog(ctx, "web", "idle", "", os.Getenv, stderr)
+	wd, code := startWatchdog(ctx, "web", "idle", "", os.Getenv, stderr, func() <-chan struct{} { stop(); return nil })
 	if code != 0 {
 		return &exitError{code: code}
 	}
-	defer wdStop()
+	defer wd.Finish()
 
 	sock, err := herdr.SocketPath(*session)
 	if err != nil {

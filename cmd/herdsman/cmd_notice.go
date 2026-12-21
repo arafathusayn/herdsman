@@ -141,11 +141,13 @@ func runNoticeWait(args []string, stdout, stderr io.Writer) int {
 	if len(positional) != 0 {
 		return usageError(stderr, "notice wait takes no argument")
 	}
-	wdStop, wdCode := startWatchdog(context.Background(), "notice wait", "idle", "", os.Getenv, stderr)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	wd, wdCode := startWatchdog(ctx, "notice wait", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil })
 	if wdCode != 0 {
 		return wdCode
 	}
-	defer wdStop()
+	defer wd.Finish()
 	service, closeService, err := dialNotice()
 	if err != nil {
 		return fail(stderr, err)
@@ -156,12 +158,21 @@ func runNoticeWait(args []string, stdout, stderr io.Writer) int {
 	// failure it repeats its first call while it has no generation.
 	req := &daemonv1.NoticeServiceWaitRequest{WaitId: newWaitID(), After: *after}
 	for attempt := 0; ; {
-		res, err := service.Wait(context.Background(), req)
+		res, err := service.Wait(ctx, req)
 		if err != nil {
+			if ctx.Err() != nil {
+				return 0
+			}
 			if !retryable(err) {
 				return fail(stderr, err)
 			}
-			time.Sleep(noticePause(attempt))
+			timer := time.NewTimer(noticePause(attempt))
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return 0
+			case <-timer.C:
+			}
 			attempt++
 			continue
 		}

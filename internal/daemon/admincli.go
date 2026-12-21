@@ -45,6 +45,8 @@ type AdminEnv struct {
 	Inspect bool
 	// Watchdog starts the runtime watchdog for daemon run, returning its stop.
 	Watchdog func(ctx context.Context, stateDir string, stderr io.Writer) (stop func())
+	// WatchdogControl starts it with the daemon's stop path for exit mode.
+	WatchdogControl func(ctx context.Context, stateDir string, stderr io.Writer, stop func()) (cleanup func())
 }
 
 // DaemonHelp is `herdsman daemon --help`.
@@ -312,9 +314,16 @@ func (a *AdminEnv) run(ph, home string) int {
 	// the bounded log (9.3): a KeepAlive restart loop cannot grow it.
 	a.Stderr = lg
 	logf := func(s string) { lg.Line(time.Now().Format(time.RFC3339) + " " + s) }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	cfg := Config{PrivateHome: ph, Home: home, Version: a.Version, Executable: a.Executable, HerdrSocket: herdrDefaultSocket(), Log: logf, Inspect: a.Inspect, Sink: a.automationSink(ph, logf),
 		RetentionPolicy: configuredRetention(append(os.Environ(), "HOME="+home))}
-	if a.Watchdog != nil {
+	if a.WatchdogControl != nil {
+		start := a.WatchdogControl
+		stateDir := filepath.Join(ph, "watchdog")
+		stderr := a.Stderr
+		cfg.Watchdog = func(ctx context.Context) func() { return start(ctx, stateDir, stderr, cancel) }
+	} else if a.Watchdog != nil {
 		start := a.Watchdog
 		stateDir := filepath.Join(ph, "watchdog")
 		stderr := a.Stderr
@@ -336,7 +345,6 @@ func (a *AdminEnv) run(ph, home string) int {
 		defer signal.Stop(ch)
 		sigs = ch
 	}
-	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		select {
 		case <-sigs:

@@ -124,12 +124,10 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 		if binary == "" {
 			binary = "hc"
 		}
-		attachCtx, stop := context.WithCancel(ctx)
-		cmd := exec.CommandContext(attachCtx, binary, "attach", e.Execution.TerminalAddress)
+		cmd := exec.Command(binary, "attach", e.Execution.TerminalAddress)
 		cmd.Env = append(cleanEnv(os.Environ(), e.Socket), "HC_SOCKET="+e.CoreSocket)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 		if err := cmd.Start(); err != nil {
-			stop()
 			return err
 		}
 		ended := make(chan error, 1)
@@ -142,21 +140,18 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 			case result = <-ended:
 				break wait
 			case <-ctx.Done():
-				stop()
-				<-ended
+				_ = interruptAttach(cmd, ended)
 				result = ctx.Err()
 				break wait
 			case <-tick.C:
 				if err := check(); err != nil {
-					stop()
-					<-ended
+					_ = interruptAttach(cmd, ended)
 					result = err
 					break wait
 				}
 			}
 		}
 		tick.Stop()
-		stop()
 		if result == nil {
 			return nil
 		} // user detach is sticky, never an automatic reattach
@@ -175,4 +170,23 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 		}
 	}
 	return errors.New("mirror attachment failed after three attempts; runtime show may retry")
+}
+
+// interruptAttach asks the attach helper to leave through its interrupt path
+// so it can restore the terminal, and kills it only if that path does not end
+// in time.
+func interruptAttach(cmd *exec.Cmd, ended <-chan error) error {
+	if cmd.Process == nil {
+		return nil
+	}
+	_ = cmd.Process.Signal(os.Interrupt)
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	select {
+	case err := <-ended:
+		return err
+	case <-timer.C:
+		_ = cmd.Process.Kill()
+		return <-ended
+	}
 }

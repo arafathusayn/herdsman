@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -200,9 +201,18 @@ func TestWatchdogCanonicalMatchAcrossFileStatusFlagsWait(t *testing.T) {
 func TestStatusRouteUnchanged(t *testing.T) {
 	waitWatchdogTestEnv(t)
 	writeFlag(t, flagDirFromPrivateHome(t), "web-123.flag", "watchdog web RSS 1001B>=1000B\n")
-	t.Setenv("HERDSMAN_STATUS_SPECS", "")
-	out, errOut, code := call(t, "status", "--route", "missing")
-	if code == 0 || strings.Contains(errOut, "HERDSMAN_STATUS_SPECS") || strings.Contains(out, "== watchdog") || strings.Contains(errOut, "== watchdog") {
-		t.Fatalf("status --route: exit %d out %q err %q", code, out, errOut)
+	s := start("harbor", "/r/.herdsman/harbor-2026-12-21")
+	s.Control, s.State = "running", "running"
+	var text bytes.Buffer
+	routeStatusText(&text, s)
+	if strings.Contains(text.String(), "== watchdog") || strings.Contains(text.String(), "watchdog") {
+		t.Fatalf("route status text = %q", text.String())
+	}
+	var js bytes.Buffer
+	if err := routeStatusJSONWith(&js, s, nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(js.String(), "watchdog") {
+		t.Fatalf("route status JSON = %q", js.String())
 	}
 }

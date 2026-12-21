@@ -35,11 +35,14 @@ func runRunCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			hours = args[1]
 		}
 		longRunning()
-		wdStop, code := startWatchdog(context.Background(), "run-check --publish", "idle", "", os.Getenv, stderr)
+		publishCtx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		c.Ctx = publishCtx
+		wd, code := startWatchdog(publishCtx, "run-check --publish", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil })
 		if code != 0 {
 			return code
 		}
-		defer wdStop()
+		defer wd.Finish()
 		return runcheck.Publish(c, hours, stderr)
 	}
 	began := time.Now().UTC()
