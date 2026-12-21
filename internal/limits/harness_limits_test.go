@@ -242,6 +242,7 @@ type options struct {
 	parallel int
 	runs     int
 	window   time.Duration
+	timeout  time.Duration
 	enforce  string
 	out      string
 	runID    string
@@ -296,7 +297,24 @@ func loadOptions() (options, error) {
 }
 
 func (o options) repeatTimeout() time.Duration {
+	if o.timeout > 0 {
+		return o.timeout
+	}
 	return readinessCap + settleDuration + o.window + 10*time.Second
+}
+
+func sleepContext(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }
 
 func batches(total, parallel int) [][]int {
@@ -323,6 +341,9 @@ func waitReady(ctx context.Context, cap time.Duration, check func(context.Contex
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		done, err := check(ctx)
 		if err != nil {
 			return err
@@ -330,10 +351,16 @@ func waitReady(ctx context.Context, cap time.Duration, check func(context.Contex
 		if done {
 			return nil
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-timer.C:
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			return errReadinessTimeout
 		case <-ticker.C:
 		}
@@ -628,6 +655,12 @@ func runRepeat(t *testing.T, spec scenarioSpec, rep int, opts options, r *repeat
 	stopOnce := sync.Once{}
 	stop := func() { stopOnce.Do(proc.stop) }
 	defer stop()
+	ctx, cancel := context.WithTimeout(context.Background(), opts.repeatTimeout())
+	defer cancel()
+	timeout := func() {
+		art.Status, art.Error = "timeout", "repeat timeout"
+		stop()
+	}
 
 	if fx.startup {
 		start := time.Now()
@@ -637,6 +670,10 @@ func runRepeat(t *testing.T, spec scenarioSpec, rep int, opts options, r *repeat
 		var exitErr error
 		deadline := time.Now().Add(startupDuration)
 		for {
+			if err := ctx.Err(); err != nil {
+				timeout()
+				break
+			}
 			if fx.step != nil {
 				if err := fx.step(proc.master, r.out.String()); err != nil {
 					art.Status, art.Error = "error", err.Error()
@@ -658,44 +695,51 @@ func runRepeat(t *testing.T, spec scenarioSpec, rep int, opts options, r *repeat
 				art.Status, art.Error = "readiness_timeout", "startup barrier or exit not reached"
 				break
 			}
-			time.Sleep(100 * time.Millisecond)
+			if !sleepContext(ctx, 100*time.Millisecond) {
+				timeout()
+				break
+			}
 		}
 		elapsed := time.Since(start)
 		if elapsed < time.Millisecond {
 			elapsed = time.Millisecond
 		}
 		art.WindowS = elapsed.Seconds()
-		if fx.barrier != nil {
-			if barrierMet {
-				art.Status, art.Error = "ok", ""
-			} else if art.Status == "ok" {
-				if exited {
-					art.Status, art.Error = "error", "exited before barrier: "+tailOutput(r.out.String())
-				} else {
-					art.Status, art.Error = "error", "startup ended without barrier: "+tailOutput(r.out.String())
+		if art.Status != "timeout" {
+			if fx.barrier != nil {
+				if barrierMet {
+					art.Status, art.Error = "ok", ""
+				} else if art.Status == "ok" {
+					if exited {
+						art.Status, art.Error = "error", "exited before barrier: "+tailOutput(r.out.String())
+					} else {
+						art.Status, art.Error = "error", "startup ended without barrier: "+tailOutput(r.out.String())
+					}
 				}
-			}
-		} else if art.Status == "ok" {
-			if exited && exitErr != nil {
-				art.Status, art.Error = "error", "exited: "+exitErr.Error()+": "+tailOutput(r.out.String())
-			} else if !exited {
-				art.Status, art.Error = "readiness_timeout", "startup did not exit"
-			} else {
-				art.Status, art.Error = "ok", ""
+			} else if art.Status == "ok" {
+				if exited && exitErr != nil {
+					art.Status, art.Error = "error", "exited: "+exitErr.Error()+": "+tailOutput(r.out.String())
+				} else if !exited {
+					art.Status, art.Error = "readiness_timeout", "startup did not exit"
+				} else {
+					art.Status, art.Error = "ok", ""
+				}
 			}
 		}
 		art.Derived, art.Samples = deriveMetrics(samples, elapsed, true)
 		return art
 	}
 
-	readyErr := waitReady(context.Background(), readinessCap, func(ctx context.Context) (bool, error) {
+	readyErr := waitReady(ctx, readinessCap, func(ctx context.Context) (bool, error) {
 		if done, err := proc.pollExit(); done {
 			return false, fmt.Errorf("exited before readiness: %v: %s", err, tailOutput(r.out.String()))
 		}
 		return fx.ready(ctx)
 	})
 	if readyErr != nil {
-		if errors.Is(readyErr, errReadinessTimeout) {
+		if errors.Is(readyErr, context.DeadlineExceeded) || ctx.Err() != nil {
+			timeout()
+		} else if errors.Is(readyErr, errReadinessTimeout) {
 			art.Status, art.Error = "readiness_timeout", readyErr.Error()
 		} else {
 			art.Status, art.Error = "error", readyErr.Error()
@@ -704,15 +748,26 @@ func runRepeat(t *testing.T, spec scenarioSpec, rep int, opts options, r *repeat
 	}
 	settleEnd := time.Now().Add(settleDuration)
 	for time.Now().Before(settleEnd) {
+		if ctx.Err() != nil {
+			timeout()
+			return art
+		}
 		if done, err := proc.pollExit(); done {
 			art.Status, art.Error = "error", fmt.Sprintf("exited during settle: %v: %s", err, tailOutput(r.out.String()))
 			return art
 		}
-		time.Sleep(25 * time.Millisecond)
+		if !sleepContext(ctx, 25*time.Millisecond) {
+			timeout()
+			return art
+		}
 	}
 	windowStart := time.Now()
 	var samples []sys.Sample
 	for {
+		if ctx.Err() != nil {
+			timeout()
+			break
+		}
 		if done, err := proc.pollExit(); done {
 			art.Status, art.Error = "error", fmt.Sprintf("exited during window: %v: %s", err, tailOutput(r.out.String()))
 			break
@@ -726,7 +781,10 @@ func runRepeat(t *testing.T, spec scenarioSpec, rep int, opts options, r *repeat
 		if time.Since(windowStart) >= opts.window {
 			break
 		}
-		time.Sleep(time.Second)
+		if !sleepContext(ctx, time.Second) {
+			timeout()
+			break
+		}
 	}
 	art.Derived, art.Samples = deriveMetrics(samples, opts.window, false)
 	return art
@@ -749,23 +807,47 @@ func repeatBaseline(a Artifact) Baseline {
 		GrowthBytesMedian: a.Derived.GrowthBytes, FDsMedian: fds}
 }
 
-func checkBudget(a Artifact, e Entry) string {
-	if a.Status != "ok" {
-		return ""
+func checkBudget(d Derived, e Entry) string {
+	if d.CPUMS > e.Budgets.CPUMS {
+		return fmt.Sprintf("%s/%s cpu %.2fms > %.2fms", e.Command, e.Scenario, d.CPUMS, e.Budgets.CPUMS)
 	}
-	if a.Derived.CPUMS > e.Budgets.CPUMS {
-		return fmt.Sprintf("%s/%s cpu %.2fms > %.2fms", a.Command, a.Scenario, a.Derived.CPUMS, e.Budgets.CPUMS)
+	if e.Budgets.PeakRSSBytes > 0 && d.PeakRSSBytes > e.Budgets.PeakRSSBytes {
+		return fmt.Sprintf("%s/%s peak rss %d > %d", e.Command, e.Scenario, d.PeakRSSBytes, e.Budgets.PeakRSSBytes)
 	}
-	if a.Derived.PeakRSSBytes > e.Budgets.PeakRSSBytes && e.Budgets.PeakRSSBytes > 0 {
-		return fmt.Sprintf("%s/%s peak rss %d > %d", a.Command, a.Scenario, a.Derived.PeakRSSBytes, e.Budgets.PeakRSSBytes)
+	if d.GrowthBytes > e.Budgets.GrowthBytes {
+		return fmt.Sprintf("%s/%s growth %d > %d", e.Command, e.Scenario, d.GrowthBytes, e.Budgets.GrowthBytes)
 	}
-	if a.Derived.GrowthBytes > e.Budgets.GrowthBytes {
-		return fmt.Sprintf("%s/%s growth %d > %d", a.Command, a.Scenario, a.Derived.GrowthBytes, e.Budgets.GrowthBytes)
-	}
-	if a.Derived.FDelta > e.Budgets.FDelta {
-		return fmt.Sprintf("%s/%s fd delta %d > %d", a.Command, a.Scenario, a.Derived.FDelta, e.Budgets.FDelta)
+	if d.FDelta > e.Budgets.FDelta {
+		return fmt.Sprintf("%s/%s fd delta %d > %d", e.Command, e.Scenario, d.FDelta, e.Budgets.FDelta)
 	}
 	return ""
+}
+
+func medianDerived(sum ScenarioSummary) Derived {
+	return Derived{CPUMS: sum.Median.CPUMSMedian, PeakRSSBytes: sum.Median.PeakRSSBytesMedian,
+		GrowthBytes: sum.Median.GrowthBytesMedian, FDelta: sum.FDDeltaMedian}
+}
+
+func evaluateScenarioBudget(f *File, spec scenarioSpec, sum ScenarioSummary, rerun func() (ScenarioSummary, []string)) (ScenarioSummary, []string) {
+	if f == nil {
+		return sum, nil
+	}
+	e, ok := Lookup(f, runtime.GOOS, spec.command, spec.scenario)
+	if !ok || sum.Status != "ok" {
+		return sum, nil
+	}
+	if breach := checkBudget(medianDerived(sum), e); breach != "" {
+		next, viol := rerun()
+		if next.Status != "ok" {
+			return next, viol
+		}
+		if again := checkBudget(medianDerived(next), e); again != "" {
+			viol = append(viol, again+" (after rerun)")
+			return next, viol
+		}
+		return next, viol
+	}
+	return sum, nil
 }
 
 func runScenario(t *testing.T, spec scenarioSpec, opts options) (ScenarioSummary, []string) {
@@ -803,17 +885,23 @@ func runScenario(t *testing.T, spec scenarioSpec, opts options) (ScenarioSummary
 	peak := make([]int64, 0, len(arts))
 	growth := make([]int64, 0, len(arts))
 	fds := make([]int64, 0, len(arts))
+	fdDeltas := make([]int64, 0, len(arts))
+	status := "ok"
 	for _, a := range arts {
+		if a.Status != "ok" {
+			status = "error"
+		}
 		b := repeatBaseline(a)
 		repMeds = append(repMeds, b)
 		cpu = append(cpu, b.CPUMSMedian)
 		peak = append(peak, b.PeakRSSBytesMedian)
 		growth = append(growth, b.GrowthBytesMedian)
 		fds = append(fds, b.FDsMedian)
+		fdDeltas = append(fdDeltas, a.Derived.FDelta)
 	}
 	windowMS := int(opts.window / time.Millisecond)
 	sum := ScenarioSummary{Command: spec.command, Scenario: spec.scenario, WindowMS: windowMS, Repeats: opts.runs,
-		RepeatMedians: repMeds,
+		Status: status, RepeatMedians: repMeds, FDDeltaMedian: medianInt64(fdDeltas),
 		Median: Baseline{CPUMSMedian: medianFloat(cpu), PeakRSSBytesMedian: medianInt64(peak),
 			GrowthBytesMedian: medianInt64(growth), FDsMedian: medianInt64(fds)}}
 	return sum, violations
@@ -824,11 +912,15 @@ func TestLimitsScenarios(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	budgets, err := Load()
+	if err != nil {
+		t.Fatalf("load budgets: %v", err)
+	}
 	specs := scenarioSpecs()
 	summaries := make([]ScenarioSummary, len(specs))
 	for i, spec := range specs {
 		summaries[i] = ScenarioSummary{Command: spec.command, Scenario: spec.scenario,
-			WindowMS: int(opts.window / time.Millisecond), Repeats: opts.runs}
+			WindowMS: int(opts.window / time.Millisecond), Repeats: opts.runs, Status: "error"}
 	}
 	var violations []string
 	var mu sync.Mutex
@@ -842,6 +934,11 @@ func TestLimitsScenarios(t *testing.T) {
 				spec := specs[idx]
 				t.Run(spec.name, func(t *testing.T) {
 					sum, viol := runScenario(t, spec, opts)
+					sum, budgetViol := evaluateScenarioBudget(budgets, spec, sum, func() (ScenarioSummary, []string) {
+						t.Logf("limits: rerun %s after budget breach", spec.name)
+						return runScenario(t, spec, opts)
+					})
+					viol = append(viol, budgetViol...)
 					mu.Lock()
 					summaries[idx] = sum
 					violations = append(violations, viol...)
@@ -850,12 +947,6 @@ func TestLimitsScenarios(t *testing.T) {
 			}()
 		}
 		wg.Wait()
-	}
-	// Optional budget checks when entries exist.
-	if f, err := Load(); err == nil {
-		for _, e := range f.Entries {
-			_ = e
-		}
 	}
 	summary := JobSummary{Schema: 1, RunID: opts.runID, GeneratedAt: time.Now().UTC(), OS: runtime.GOOS,
 		Arch: runtime.GOARCH, RunnerImage: runnerImage(), GoVersion: runtime.Version(), Runner: runnerInfo(),
@@ -870,6 +961,134 @@ func TestLimitsScenarios(t *testing.T) {
 	t.Logf("limits: artifacts in %s (%d scenarios, %d runs each, window %s, enforce %s)", opts.runDir, len(specs), opts.runs, opts.window, opts.enforce)
 	if err := enforceMode(opts.enforce, violations, os.Stderr); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestRepeatTimeoutScaling(t *testing.T) {
+	cases := []struct {
+		window time.Duration
+		want   time.Duration
+	}{
+		{20 * time.Second, 45 * time.Second},
+		{300 * time.Second, 325 * time.Second},
+		{2 * time.Second, 27 * time.Second},
+	}
+	for _, tc := range cases {
+		if got := (options{window: tc.window}).repeatTimeout(); got != tc.want {
+			t.Errorf("repeatTimeout(window=%s) = %s; want %s", tc.window, got, tc.want)
+		}
+	}
+}
+
+func TestRepeatTimeoutEnforced(t *testing.T) {
+	r := newRepeatEnv(t)
+	var pid int
+	ready := func(ctx context.Context) (bool, error) {
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+			return false, nil
+		}
+	}
+	fx := &fixture{
+		dir: r.repo, args: []string{"run-check", "--publish", "1"},
+		env: map[string]string{
+			"HERDSMAN_PUBLISH_SECONDS": "60", "HERDSMAN_PUBLISH_EVERY": "1",
+			"HERDSMAN_READING": filepath.Join(r.tmp, "load"), "HERDSMAN_LOCK": filepath.Join(r.tmp, "checks.lock"),
+		},
+		ready:   ready,
+		started: func(p int) { pid = p },
+	}
+	opts := options{window: 100 * time.Millisecond, timeout: 200 * time.Millisecond}
+	spec := scenarioSpec{name: "timeout", command: "run-check --publish", scenario: "idle",
+		setup: func(*testing.T, *repeatEnv) *fixture { return fx }}
+	start := time.Now()
+	art := runRepeat(t, spec, 0, opts, r)
+	elapsed := time.Since(start)
+	if art.Status != "timeout" {
+		t.Fatalf("status = %q (%q); want timeout", art.Status, art.Error)
+	}
+	if elapsed > opts.repeatTimeout()+2*time.Second {
+		t.Errorf("elapsed = %s; want within %s", elapsed, opts.repeatTimeout()+2*time.Second)
+	}
+	if pid <= 0 {
+		t.Fatal("target pid not recorded")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	gone := false
+	for time.Now().Before(deadline) {
+		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+			gone = true
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !gone {
+		t.Errorf("target pid %d still alive after timeout", pid)
+	}
+}
+
+func TestBudgetEnforcementRerunAndModes(t *testing.T) {
+	spec := scenarioSpec{name: "wait-idle", command: "wait", scenario: "idle"}
+	entry := Entry{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: "wait", Scenario: "idle", WindowMS: 20000,
+		Budgets: Budgets{CPUMS: 50, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2}}
+	f := &File{Schema: 1, Entries: []Entry{entry}}
+	breach := ScenarioSummary{Command: "wait", Scenario: "idle", WindowMS: 20000, Repeats: 1, Status: "ok",
+		Median: Baseline{CPUMSMedian: 100, PeakRSSBytesMedian: 10 << 20, GrowthBytesMedian: 0, FDsMedian: 3}, FDDeltaMedian: 0}
+	within := breach
+	within.Median.CPUMSMedian = 10
+
+	calls := 0
+	sum, viol := evaluateScenarioBudget(f, spec, breach, func() (ScenarioSummary, []string) {
+		calls++
+		return within, nil
+	})
+	if calls != 1 || len(viol) != 0 || sum.Median.CPUMSMedian != 10 {
+		t.Errorf("transient rerun: calls=%d viol=%v cpu=%v; want 1, none, 10", calls, viol, sum.Median.CPUMSMedian)
+	}
+
+	calls = 0
+	_, viol = evaluateScenarioBudget(f, spec, breach, func() (ScenarioSummary, []string) {
+		calls++
+		return breach, nil
+	})
+	if calls != 1 || len(viol) == 0 || !strings.Contains(viol[0], "cpu") {
+		t.Fatalf("persistent rerun: calls=%d viol=%v; want 1 rerun and cpu violation", calls, viol)
+	}
+	var buf bytes.Buffer
+	if err := enforceMode("warn", viol, &buf); err != nil || !strings.Contains(buf.String(), "WARN limits") {
+		t.Errorf("warn mode = %v, %q; want nil and WARN", err, buf.String())
+	}
+	if err := enforceMode("fail", viol, &buf); err == nil || !strings.Contains(err.Error(), "cpu") {
+		t.Errorf("fail mode = %v; want error naming cpu breach", err)
+	}
+
+	calls = 0
+	if _, viol := evaluateScenarioBudget(&File{Schema: 1, Entries: []Entry{}}, spec, breach, func() (ScenarioSummary, []string) {
+		calls++
+		return within, nil
+	}); calls != 0 || len(viol) != 0 {
+		t.Errorf("no-entry scenario: calls=%d viol=%v; want 0, none", calls, viol)
+	}
+
+	okD := Derived{CPUMS: 50, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2}
+	if got := checkBudget(okD, entry); got != "" {
+		t.Errorf("exact-budget median breached: %s", got)
+	}
+	for _, tc := range []struct {
+		name string
+		d    Derived
+		want string
+	}{
+		{"cpu", Derived{CPUMS: 51, PeakRSSBytes: 1, GrowthBytes: 0, FDelta: 0}, "cpu"},
+		{"peak", Derived{CPUMS: 0, PeakRSSBytes: 100<<20 + 1, GrowthBytes: 0, FDelta: 0}, "peak"},
+		{"growth", Derived{CPUMS: 0, PeakRSSBytes: 1, GrowthBytes: 2<<20 + 1, FDelta: 0}, "growth"},
+		{"fd", Derived{CPUMS: 0, PeakRSSBytes: 1, GrowthBytes: 0, FDelta: 3}, "fd"},
+	} {
+		if got := checkBudget(tc.d, entry); !strings.Contains(got, tc.want) {
+			t.Errorf("checkBudget(%s) = %q; want %q", tc.name, got, tc.want)
+		}
 	}
 }
 
