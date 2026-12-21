@@ -182,9 +182,11 @@ type ScenarioSummary struct {
 	Scenario      string            `json:"scenario"`
 	WindowMS      int               `json:"window_ms"`
 	Repeats       int               `json:"repeats"`
+	Status        string            `json:"status,omitempty"`
 	PinnedEnv     map[string]string `json:"pinned_env,omitempty"`
 	RepeatMedians []Baseline        `json:"repeat_medians,omitempty"`
 	Median        Baseline          `json:"median"`
+	FDDeltaMedian int64             `json:"fd_delta_median,omitempty"`
 }
 
 func defaultFormula() Formula {
@@ -369,6 +371,9 @@ func BuildFromArtifacts(root string) (*File, error) {
 		for _, sc := range f.sum.Scenarios {
 			if sc.Command == "" || sc.Scenario == "" || sc.WindowMS <= 0 {
 				return nil, fmt.Errorf("%s: incomplete scenario summary", id)
+			}
+			if sc.Status != "ok" {
+				return nil, fmt.Errorf("%s: scenario %s/%s status %q; baseline needs ok", id, sc.Command, sc.Scenario, sc.Status)
 			}
 			dupKey := sc.Command + "\x00" + sc.Scenario
 			if seenInJob[dupKey] {

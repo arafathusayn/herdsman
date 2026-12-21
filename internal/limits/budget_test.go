@@ -134,7 +134,7 @@ func makeSummary(runID string, cpu float64, peak int64, runnerImage, goVersion s
 		Schema: 1, RunID: runID, GeneratedAt: time.Unix(0, 0).UTC(),
 		OS: "linux", Arch: "amd64", RunnerImage: runnerImage, GoVersion: goVersion,
 		Scenarios: []ScenarioSummary{{
-			Command: "wait", Scenario: "idle", WindowMS: 20000, Repeats: 3,
+			Command: "wait", Scenario: "idle", WindowMS: 20000, Repeats: 3, Status: "ok",
 			Median: Baseline{CPUMSMedian: cpu, PeakRSSBytesMedian: peak, GrowthBytesMedian: 1 << 20, FDsMedian: 4},
 		}},
 	}
@@ -189,5 +189,21 @@ func TestBuildBudgetsFromArtifacts(t *testing.T) {
 	}
 	if _, err := BuildFromArtifacts(mismatch); err == nil {
 		t.Error("BuildFromArtifacts accepted fingerprint mismatch")
+	}
+}
+
+func TestBuildBudgetsRejectsNonOKScenario(t *testing.T) {
+	root := t.TempDir()
+	cp := []float64{10, 20, 30, 40, 50}
+	peak := []int64{100 << 20, 100 << 20, 100 << 20, 100 << 20, 100 << 20}
+	for i := 0; i < 5; i++ {
+		sum := makeSummary("run-"+string(rune('a'+i)), cp[i], peak[i], "ubuntu/24.04", "go1.27.5")
+		if i == 4 {
+			sum.Scenarios[0].Status = "error"
+		}
+		writeSummary(t, filepath.Join(root, "job-"+string(rune('a'+i))), sum)
+	}
+	if _, err := BuildFromArtifacts(root); err == nil {
+		t.Error("BuildFromArtifacts accepted a non-ok scenario summary")
 	}
 }
