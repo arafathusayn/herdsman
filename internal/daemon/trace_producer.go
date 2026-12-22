@@ -113,6 +113,11 @@ func (d *Daemon) observeTurns(ctx context.Context) {
 			active[op.ID] = true
 			continue
 		}
+		if control == route.ControlStopped {
+			// A stop closed the agents' panes, which ended their turns.
+			d.observeRoute(op.ID, "", startOf(op).GetFolder(), nil)
+			continue
+		}
 		if control != route.ControlRunning {
 			continue
 		}
