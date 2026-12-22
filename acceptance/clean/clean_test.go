@@ -7,6 +7,8 @@ package clean
 import (
 	"context"
 	"errors"
+	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +19,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/daemon"
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/ops"
+	"github.com/arafathusayn/herdsman/internal/snapshot"
 	"github.com/arafathusayn/herdsman/internal/wtree"
 )
 
@@ -49,6 +52,36 @@ func put(t *testing.T, path, content string) {
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func treeFiles(t *testing.T, root string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if entry.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		out[rel] = string(body)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 func newGate(t *testing.T) *gate {
@@ -123,6 +156,7 @@ func (g *gate) assertTreeKept() {
 
 func TestIgnoredFilesSurviveCleanAndComeBackWithUndo(t *testing.T) {
 	g := newGate(t)
+	head := run(t, g.tree, "rev-parse", "HEAD")
 	run(t, g.main, "merge", "-q", "--ff-only", "feat/a")
 	report := g.clean(daemon.WorktreeCleanRequest{})
 	if report.Error != "" {
@@ -134,7 +168,9 @@ func TestIgnoredFilesSurviveCleanAndComeBackWithUndo(t *testing.T) {
 	if !report.BranchDeleted {
 		t.Fatalf("%+v", report)
 	}
-	result, err := g.recovery().Undo(context.Background(), ops.UndoRequest{Snapshot: report.Snapshot})
+	ctx := context.Background()
+	recovery := g.recovery()
+	result, err := recovery.Undo(ctx, ops.UndoRequest{Snapshot: report.Snapshot})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,29 +183,132 @@ func TestIgnoredFilesSurviveCleanAndComeBackWithUndo(t *testing.T) {
 			t.Fatalf("%s: %q %v", name, got, err)
 		}
 	}
-	if run(t, g.main, "for-each-ref", "refs/heads/feat/a") == "" {
+	ref := run(t, g.main, "for-each-ref", "--format=%(objectname)", "refs/heads/feat/a")
+	if ref == "" {
 		t.Fatal("undo did not bring the branch back")
 	}
+	if ref != head {
+		t.Fatalf("undo restored branch at %s, want %s", ref, head)
+	}
+	records, err := recovery.Snapshots()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dir string
+	for _, record := range records {
+		if record.ID == report.Snapshot {
+			dir = record.Dir
+		}
+	}
+	if dir == "" {
+		t.Fatalf("snapshot %s has no record: %+v", report.Snapshot, records)
+	}
+	manifest, err := snapshot.Verify(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{".env", "data/app.sqlite"} {
+		found := false
+		for _, file := range manifest.Files {
+			if string(file.Path) == name && file.Source == snapshot.SourcePreserved {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("snapshot does not preserve %s: %+v", name, manifest.Files)
+		}
+	}
+	if err := daemon.RecordRestoredTree(ctx, recovery, report.Snapshot, result.Target); err != nil {
+		t.Fatal(err)
+	}
+	state, err := wtree.OpenState(filepath.Join(g.main, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := state.Worktrees(ctx)
+	state.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, row := range rows {
+		if row.Task == "a" && row.Branch == "feat/a" && row.Path == g.tree {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("restored tree is not recorded again: %+v", rows)
+	}
+	t.Run("modelcheck", runCleanConformance)
 }
 
 func TestAFailedSnapshotRefusesDeletion(t *testing.T) {
 	g := newGate(t)
 	run(t, g.main, "merge", "-q", "--ff-only", "feat/a")
-	// A file in the unmerged state cannot be captured, so the snapshot fails.
 	head := run(t, g.tree, "rev-parse", "HEAD")
+	before := treeFiles(t, g.tree)
+	// A file in the unmerged state cannot be captured, so the snapshot fails.
 	blob := run(t, g.tree, "rev-parse", "HEAD:a.txt")
 	cmd := exec.Command("git", "update-index", "--index-info")
 	cmd.Dir = g.tree
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
 	cmd.Stdin = strings.NewReader("100644 " + blob + " 1\ta.txt\n100644 " + blob + " 2\ta.txt\n")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
-	_ = head
 	report := g.clean(daemon.WorktreeCleanRequest{Force: true})
 	if report.Error == "" {
 		t.Fatal("clean did not refuse")
 	}
+	if !strings.Contains(report.Error, "snapshot") || !strings.Contains(report.Error, "nothing was removed") {
+		t.Fatalf("unexpected refusal: %s", report.Error)
+	}
 	g.assertTreeKept()
+	if got := run(t, g.tree, "rev-parse", "HEAD"); got != head {
+		t.Fatalf("HEAD moved to %s, want %s", got, head)
+	}
+	after := treeFiles(t, g.tree)
+	if !maps.Equal(before, after) {
+		t.Fatalf("tree files changed:\nbefore=%v\nafter=%v", before, after)
+	}
+	ctx := context.Background()
+	state, err := wtree.OpenState(filepath.Join(g.main, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := state.Worktrees(ctx)
+	state.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, row := range rows {
+		if row.Task == "a" && row.Branch == "feat/a" && row.Path == g.tree {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("worktree record was lost: %+v", rows)
+	}
+	records, err := g.recovery().Snapshots()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 0 {
+		t.Fatalf("failed snapshot left records: %+v", records)
+	}
+	snapshots := filepath.Join(g.main, ".git", "herdsman", "snapshots")
+	entries, err := os.ReadDir(snapshots)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if err == nil && len(entries) != 0 {
+		t.Fatalf("failed snapshot left partial folder: %v", entries)
+	}
+	if refs := run(t, g.main, "for-each-ref", "refs/herdsman/snapshot/a/"); refs != "" {
+		t.Fatalf("failed snapshot left ref: %q", refs)
+	}
+	t.Run("modelcheck", runCleanConformance)
 }
 
 func TestAnUncapturedPathRefusesDeletionUntilNamed(t *testing.T) {

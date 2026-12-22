@@ -40,13 +40,13 @@ var Gates = []Gate{
 
 	{Name: "up-prelude-crash", Package: "./acceptance/up", Test: "TestPreludeCrashReplaysNothing", Needs: []string{"pty", "signals"}},
 	{Name: "up-verdict-then-pair", Package: "./acceptance/up", Test: "TestVerdictSurvivesThePairQuestion", Needs: []string{"pty", "signals"}},
-	{Name: "clean-undo-ignored-data", Package: "./acceptance/recovery", Test: "TestIgnoredDataComesBackThroughUndo"},
-	{Name: "clean-failed-snapshot", Package: "./acceptance/recovery", Test: "TestFailedSnapshotDeletesNothing"},
+	{Name: "clean-undo-ignored-data", Package: "./acceptance/clean", Test: "TestIgnoredFilesSurviveCleanAndComeBackWithUndo"},
+	{Name: "clean-failed-snapshot", Package: "./acceptance/clean", Test: "TestAFailedSnapshotRefusesDeletion"},
 	{Name: "restore-without-source", Package: "./acceptance/recovery", Test: "TestRestoreNeedsNoSourceRepository"},
 	{Name: "merge-moved-target", Package: "./acceptance/landing", Test: "TestMovedTargetStopsExactLanding"},
 	{Name: "merge-stale-review", Package: "./acceptance/landing", Test: "TestWhitespaceEditInvalidatesReview"},
 	{Name: "merge-lost-response", Package: "./acceptance/landing", Test: "TestLostResponseLandsOnce"},
-	{Name: "restricted-maintenance", Package: "./acceptance/restricted", Test: "TestMaintenanceAfterBranchesAreGone"},
+	{Name: "restricted-maintenance", Package: "./acceptance/restricted", Test: "TestTaskSurvivesSourceCleanup"},
 	{Name: "drill-export-restore", Package: "./acceptance/drills", Test: "TestRestoreFromExportOnACleanMachine"},
 	{Name: "core-launch-registers", Package: "./acceptance/core", Test: "TestRealCoreLaunchRegistersAndStops", Needs: []string{"herdr-core", "ps", "signals"}},
 }
