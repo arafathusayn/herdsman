@@ -681,7 +681,12 @@ func checkReviewPin(t *testing.T) {
 	}
 }
 
-func TestWhitespaceEditInvalidatesReview(t *testing.T) {
+// This is not the merge-stale-review gate. It covers the policy rules and the
+// head pin, but nothing in production yet decides whether a review still covers
+// a candidate, so the stale review itself exists only in the model. The gate's
+// test, TestWhitespaceEditInvalidatesReview, stays unwritten and its gate fails
+// until that decision exists and can be driven here.
+func TestReviewPolicyAndHeadPin(t *testing.T) {
 	t.Run("whitespace commit", func(t *testing.T) {
 		_ = newReviewFixture(t)
 	})

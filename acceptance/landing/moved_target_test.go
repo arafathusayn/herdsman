@@ -22,6 +22,7 @@ const movedHead = "2222222222222222222222222222222222222222"
 func movedInitial() modelcheck.Vars {
 	return modelcheck.Vars{
 		"head":         "pin",
+		"target":       "checked",
 		"prBase":       "main",
 		"prMerged":     "no",
 		"prOpen":       "yes",
@@ -83,6 +84,8 @@ func movedScenario(ev modelcheck.Event) (modelcheck.State, map[string]string) {
 		return "headMoved", map[string]string{"puts": "1", "head": "moved"}
 	case "RetargetAfter":
 		return "needsPerson", map[string]string{"puts": "1", "prBase": "release", "prMerged": "yes", "prOpen": "no", "observedBase": "release"}
+	case "TargetAdvancedBefore", "TargetAdvancedAfter":
+		return "failed", map[string]string{"puts": "1", "target": "advanced"}
 	default:
 		return "", nil
 	}
@@ -110,6 +113,7 @@ func movedIgnored() map[modelcheck.State]map[modelcheck.Event]bool {
 			"ClosedUnmerged": true, "BaseRetargetBefore": true, "HeadMovedBefore": true,
 			"PendingHeld": true, "LostNoAct": true, "Normal": true, "LostActed": true,
 			"Refuse4xx": true, "Conflict409": true, "HeadMovedAfter": true, "RetargetAfter": true,
+			"TargetAdvancedBefore": true, "TargetAdvancedAfter": true,
 		},
 		// unknown: only settle may follow a lost answer; resending would duplicate the request.
 		"unknown": {
@@ -117,6 +121,7 @@ func movedIgnored() map[modelcheck.State]map[modelcheck.Event]bool {
 			"ClosedUnmerged": true, "BaseRetargetBefore": true, "HeadMovedBefore": true,
 			"PendingHeld": true, "LostNoAct": true, "Normal": true, "LostActed": true,
 			"Refuse4xx": true, "Conflict409": true, "HeadMovedAfter": true, "RetargetAfter": true,
+			"TargetAdvancedBefore": true, "TargetAdvancedAfter": true,
 		},
 	}
 }
@@ -127,7 +132,7 @@ func movedMachine() modelcheck.Machine {
 		"ReadFail", "AlreadyMergedAtPin", "AlreadyMergedOther", "ClosedUnmerged",
 		"BaseRetargetBefore", "HeadMovedBefore", "PendingHeld", "LostNoAct",
 		"Normal", "LostActed", "Refuse4xx", "Conflict409", "HeadMovedAfter",
-		"RetargetAfter", "Settle",
+		"RetargetAfter", "TargetAdvancedBefore", "TargetAdvancedAfter", "Settle",
 	}
 	transitions := []modelcheck.Transition{
 		movedTransition("ReadFail"),
@@ -144,6 +149,8 @@ func movedMachine() modelcheck.Machine {
 		movedTransition("Conflict409"),
 		movedTransition("HeadMovedAfter"),
 		movedTransition("RetargetAfter"),
+		movedTransition("TargetAdvancedBefore"),
+		movedTransition("TargetAdvancedAfter"),
 		{
 			Name: "SettlePending", From: "pending", To: "needsPerson", On: "Settle",
 			Update: movedUpdate(map[string]string{"settled": "yes", "resend": "0"}),
@@ -220,6 +227,12 @@ func movedMachine() modelcheck.Machine {
 				}
 				return nil
 			}},
+			{Name: "AdvancedTargetNeverMerged", Check: func(state modelcheck.State, vars modelcheck.Vars) error {
+				if vars["target"] == "advanced" && (state == "merged" || vars["prMerged"] != "no") {
+					return fmt.Errorf("%s with merged = %s after the target advanced", state, vars["prMerged"])
+				}
+				return nil
+			}},
 			{Name: "UnknownNeverRetries", Check: func(state modelcheck.State, vars modelcheck.Vars) error {
 				if state == "unknown" && (vars["puts"] != "1" || vars["resend"] != "0") {
 					return fmt.Errorf("puts = %s, resend = %s", vars["puts"], vars["resend"])
@@ -287,7 +300,7 @@ func (d *movedDriver) Supports(ev modelcheck.Event) bool {
 	case "ReadFail", "AlreadyMergedAtPin", "AlreadyMergedOther", "ClosedUnmerged",
 		"BaseRetargetBefore", "HeadMovedBefore", "PendingHeld", "LostNoAct",
 		"Normal", "LostActed", "Refuse4xx", "Conflict409", "HeadMovedAfter",
-		"RetargetAfter", "Settle":
+		"RetargetAfter", "TargetAdvancedBefore", "TargetAdvancedAfter", "Settle":
 		return true
 	}
 	return false
@@ -348,6 +361,14 @@ func (d *movedDriver) Apply(t *testing.T, ev modelcheck.Event, effect string) {
 	case "RetargetAfter":
 		d.fake.Inject(ghtest.Fault{Method: "PUT", Path: mergeCall, Apply: true, Before: func() {
 			d.fake.Retarget(7, "release")
+		}})
+	case "TargetAdvancedBefore":
+		requireUpToDate(d.fake)
+		d.fake.AdvanceBase("main")
+	case "TargetAdvancedAfter":
+		requireUpToDate(d.fake)
+		d.fake.Inject(ghtest.Fault{Method: "PUT", Path: mergeCall, Apply: true, Before: func() {
+			d.fake.AdvanceBase("main")
 		}})
 	default:
 		t.Fatalf("moved driver has no scenario for %q", ev)
@@ -431,6 +452,80 @@ func (d *movedDriver) Observe(t *testing.T) modelcheck.Observation {
 	return modelcheck.Observation{Config: modelcheck.Config{State: d.state, Vars: vars}}
 }
 
+// requireUpToDate makes main refuse heads that lack its newest commit, the rule
+// that makes a landing exact.
+func requireUpToDate(fake *ghtest.Fake) {
+	fake.Configure(func() {
+		fake.Rulesets["main"] = []map[string]any{{
+			"type": "required_status_checks",
+			"parameters": map[string]any{
+				"strict_required_status_checks_policy": true,
+				"required_status_checks":               []map[string]any{{"context": "test"}},
+			},
+		}}
+	})
+}
+
+// checkAdvancedTarget moves main itself after the checks, with the head and the
+// base name unchanged. Under an exact contract nothing lands. Without the
+// up-to-date rule the service would land it, and there the contract is only
+// delegated, which policy refuses before a merge is asked for.
+func checkAdvancedTarget(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		exact    bool
+		contract landing.Contract
+		state    landing.MergeState
+		merges   int
+	}{
+		{"exact", true, landing.ContractExact, landing.MergeFailed, 0},
+		{"delegated", false, landing.ContractDelegated, landing.MergeMerged, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fake := ghtest.New(t, repo)
+			fake.AddPR(ghtest.PR{Number: 7, HeadRef: "feat/x", HeadSHA: head, BaseRef: "main", MergeableState: "clean"})
+			if c.exact {
+				requireUpToDate(fake)
+			}
+			backend, err := landinggithub.New(repo, landinggithub.Options{
+				Bin: fake.Bin(), CallTimeout: 3 * time.Second, PollInterval: time.Millisecond, PollTimeout: 100 * time.Millisecond,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rules, err := backend.Rules(context.Background(), "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rules.Contract != c.contract {
+				t.Fatalf("contract = %s, want %s", rules.Contract, c.contract)
+			}
+			err = policy.Policy{}.CheckLanding(policy.Landing{Contract: policy.Contract(rules.Contract), Reviewed: true})
+			var refusal *policy.Refusal
+			if c.exact && err != nil {
+				t.Fatalf("policy refused an exact landing: %v", err)
+			}
+			if !c.exact && (!errors.As(err, &refusal) || refusal.Reason != policy.ReasonLanding) {
+				t.Fatalf("policy on a delegated landing = %v, want a landing refusal", err)
+			}
+
+			fake.AdvanceBase("main")
+			result, err := backend.Merge(context.Background(), landing.MergeRequest{
+				Number: 7, Head: head, Base: "main", Method: "squash", Title: "feat: x (#7)", Message: "body",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.State != c.state || fake.Merges(7) != c.merges {
+				t.Fatalf("state = %s (%s) with %d merges, want %s with %d", result.State, result.Reason, fake.Merges(7), c.state, c.merges)
+			}
+			if puts := fake.Count("PUT", mergeCall); puts != 1 {
+				t.Fatalf("%d merge requests, want 1", puts)
+			}
+		})
+	}
+}
+
 func checkMovedPolicy(t *testing.T) {
 	t.Helper()
 	fake := ghtest.New(t, repo)
@@ -453,15 +548,7 @@ func checkMovedPolicy(t *testing.T) {
 	if !errors.As(err, &refusal) || refusal.Reason != policy.ReasonLanding {
 		t.Fatalf("delegated policy refusal = %v, want landing", err)
 	}
-	fake.Configure(func() {
-		fake.Rulesets["main"] = []map[string]any{{
-			"type": "required_status_checks",
-			"parameters": map[string]any{
-				"strict_required_status_checks_policy": true,
-				"required_status_checks":               []map[string]any{{"context": "test"}},
-			},
-		}}
-	})
+	requireUpToDate(fake)
 	rules, err = backend.Rules(context.Background(), "main")
 	if err != nil {
 		t.Fatal(err)
@@ -473,6 +560,7 @@ func checkMovedPolicy(t *testing.T) {
 
 func TestMovedTargetStopsExactLanding(t *testing.T) {
 	t.Run("contract and policy", checkMovedPolicy)
+	t.Run("advanced target", checkAdvancedTarget)
 	t.Run("modelcheck", func(t *testing.T) {
 		modelcheck.Conform(t, movedMachine(), &movedDriver{})
 	})
