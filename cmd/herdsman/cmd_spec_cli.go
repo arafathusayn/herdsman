@@ -28,7 +28,7 @@ var (
 // builtinCommands are answered by the dispatcher in run, not registered.
 var builtinCommands = []command{
 	{name: "help", summary: "Print the commands."},
-	{name: "version", summary: "Print the version, commit and platform."},
+	{name: "version", summary: "Print the version, commit and platform.", help: versionHelp},
 	{name: "web", summary: "Serve the web app and print its URL, with a one-run token, and a QR code.", help: webHelp},
 }
 

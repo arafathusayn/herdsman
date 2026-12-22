@@ -160,7 +160,7 @@ A skill from `main` needs a `herdsman` built from the same clone (`make build`),
 
 </details>
 
-**3. Start the orchestrator** inside a herdr pane. Outside herdr (`HERDR_ENV` is not `1`), the skill asks whether each role's agents run in herdr panes or as background subagents of the orchestrator's harness.
+**3. Start the orchestrator** inside a herdr pane. Step 0 first checks `herdsman version --at-least 0.7.0-rc.2` and stops before the interview, with install or update steps, when the binary is missing or older than 0.7.0-rc.2. Outside herdr (`HERDR_ENV` is not `1`), the skill asks whether each role's agents run in herdr panes or as background subagents of the orchestrator's harness.
 
 ## Usage
 
