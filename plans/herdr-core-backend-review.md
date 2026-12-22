@@ -2,6 +2,8 @@
 
 Date: 2026-11-13 (Asia/Dhaka). Pull request: [#121](https://github.com/arafathusayn/herdsman/pull/121).
 
+> Historical record at `557461c`: `main` has since moved to `v0.7.0-rc.1` (`9e60fd6`) and the validation below has not been re-run.
+
 ## Result
 
 Herdr-core is the default for fresh installations and newly generated configuration files. Existing installations and routes keep their recorded backend. Main Herdr app visibility is mandatory. The TUI is an explicit legacy backend or an optional view of an existing core execution.
