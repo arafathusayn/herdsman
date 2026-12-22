@@ -42,6 +42,7 @@ type observedTurn struct {
 	session json.RawMessage
 }
 
+// retain forgets the open turns of every route start that is not in active.
 func (t *turnWatch) retain(active map[string]bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -103,6 +104,12 @@ func (d *Daemon) observeTurns(ctx context.Context) {
 		name, repo := startOf(op).GetRoute().GetValue(), route.RepoOf(op)
 		control, err := services.controlState(repo, name, op.ID)
 		if err != nil {
+			active[op.ID] = true
+			continue
+		}
+		if control == route.ControlPaused {
+			// Not looked at while paused, but its open turns stay: the first
+			// look after a resume ends and records them.
 			active[op.ID] = true
 			continue
 		}

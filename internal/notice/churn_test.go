@@ -41,6 +41,7 @@ type activeExecs struct {
 	execs  map[string]runtime.Execution
 	hidden map[string]bool
 	now    time.Time
+	listed func() // runs once, after the next Running read its list
 }
 
 func newActiveExecs() *activeExecs {
@@ -56,12 +57,17 @@ func (w *activeExecs) Execution(_ context.Context, id string) (runtime.Execution
 
 func (w *activeExecs) Running(context.Context) ([]runtime.Execution, error) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	var out []runtime.Execution
 	for id, e := range w.execs {
 		if !w.hidden[id] {
 			out = append(out, e)
 		}
+	}
+	listed := w.listed
+	w.listed = nil
+	w.mu.Unlock()
+	if listed != nil {
+		listed()
 	}
 	return out, nil
 }
@@ -228,11 +234,59 @@ func TestNoticePruneSkipsAttachedExecutions(t *testing.T) {
 	cancel()
 	wg.Wait()
 	w.stop(e.ID)
+	w.advance(time.Second)
 	if err := s.Tick(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if held, waiting := noticeKeys(s, e.ID); held || waiting {
 		t.Fatal("stopped execution maps were not pruned after detach")
+	}
+}
+
+// An execution that starts after Tick read the running list, and whose first
+// wait is answered before Tick prunes, keeps its renewal window.
+func TestNoticePruneKeepsAWaitAnsweredAfterTheListWasRead(t *testing.T) {
+	ctx := context.Background()
+	w := newActiveExecs()
+	s := New(discardStore{}, w, Config{Poll: time.Millisecond, WaitGrace: time.Second, Now: w.clock, Emit: func(Event) {}})
+	t.Cleanup(s.Close)
+	w.listed = func() {
+		e := w.add("e-late", "claude")
+		if ans, err := s.Wait(ctx, e, WaitRequest{WaitID: "A"}); err != nil || ans.Answer != AnswerNone {
+			t.Errorf("first wait: %+v, %v", ans, err)
+		}
+	}
+	if err := s.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !s.Holding("e-late") {
+		t.Fatal("the tick dropped the renewal window of a wait answered after its list was read")
+	}
+	w.stop("e-late")
+	w.advance(time.Minute)
+	if err := s.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if held, waiting := noticeKeys(s, "e-late"); held || waiting {
+		t.Fatal("the stopped execution's maps were not pruned once its hold passed")
+	}
+}
+
+// The same order with a wait whose caller left: the grace period counts from
+// that wait, not from when the service started.
+func TestNoticePruneKeepsTheGraceOfAWaitLostAfterTheListWasRead(t *testing.T) {
+	ctx := context.Background()
+	w := newActiveExecs()
+	s := newChurnService(t, w)
+	w.advance(time.Hour)
+	w.listed = func() { canceledWait(t, s, w.add("e-late", "claude")) }
+	for range 2 {
+		if err := s.Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s.NotWaiting("e-late") {
+		t.Fatal("an execution inside its grace period was reported as not waiting")
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	goruntime "runtime"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/route"
+	"github.com/arafathusayn/herdsman/internal/trace"
 )
 
 func TestObserveTurnsKeepsRunningTUIDespiteRoutes(t *testing.T) {
@@ -73,22 +75,53 @@ func TestObserveTurnsKeepsRunningTUIDespiteRoutes(t *testing.T) {
 	d.turns.working = map[string]observedTurn{
 		"op-active\x00worker-pane":   {since: since, name: "worker", agent: "claude", session: json.RawMessage("null")},
 		"op-stopped\x00stale-stop":   {since: since, name: "stale"},
-		"op-paused\x00stale-pause":   {since: since, name: "stale"},
+		"op-paused\x00paused-pane":   {since: since, name: "reviewer", agent: "claude", session: json.RawMessage("null")},
 		"op-deleted\x00stale-delete": {since: since, name: "stale"},
 	}
 	d.observeTurns(ctx)
-	d.turns.mu.Lock()
-	defer d.turns.mu.Unlock()
-	if _, ok := d.turns.working["op-active\x00worker-pane"]; !ok {
-		t.Fatal("the running TUI route absent from d.routes lost its turn")
-	}
-	for _, key := range []string{"op-stopped\x00stale-stop", "op-paused\x00stale-pause", "op-deleted\x00stale-delete"} {
-		if _, ok := d.turns.working[key]; ok {
-			t.Fatalf("inactive route turn %q was kept", key)
+	func() {
+		d.turns.mu.Lock()
+		defer d.turns.mu.Unlock()
+		if _, ok := d.turns.working["op-active\x00worker-pane"]; !ok {
+			t.Fatal("the running TUI route absent from d.routes lost its turn")
 		}
+		if _, ok := d.turns.working["op-paused\x00paused-pane"]; !ok {
+			t.Fatal("the paused route lost its open turn")
+		}
+		for _, key := range []string{"op-stopped\x00stale-stop", "op-deleted\x00stale-delete"} {
+			if _, ok := d.turns.working[key]; ok {
+				t.Fatalf("inactive route turn %q was kept", key)
+			}
+		}
+		if len(d.turns.working) != 2 {
+			t.Fatalf("working turns: %+v", d.turns.working)
+		}
+	}()
+
+	// The agent is idle when the route resumes: its turn ends with a record.
+	folder := filepath.Join(repo, ".herdsman", "paused")
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	if len(d.turns.working) != 1 {
-		t.Fatalf("working turns: %+v", d.turns.working)
+	pausedOrch := herdrtest.Agent("paused-orch", "paused-orch-session")
+	pausedOrch["name"], pausedOrch["workspace_id"], pausedOrch["agent"] = filepath.Base(repo)+"-paused-orchestrator", "ws-paused", "claude"
+	fx.SetAgent("paused-orch", pausedOrch)
+	idle := herdrtest.Agent("paused-pane", "paused-session")
+	idle["name"], idle["workspace_id"], idle["agent"], idle["agent_status"] = "reviewer", "ws-paused", "claude", "idle"
+	fx.SetAgent("paused-pane", idle)
+	insert("ctl-resume", route.ControlKeyPrefix("resume", repo, "paused", "op-paused")+"2", route.KindResume, "done", "")
+	d.observeTurns(ctx)
+	if n := turnWorkingLen(&d.turns); n != 1 {
+		t.Fatalf("%d working turns after the resume, want only the active route's", n)
+	}
+	kinds, got := collectedKinds(t, folder)
+	if kinds[trace.KindReview] != 1 {
+		t.Fatalf("spans after the resume: %+v, want the turn that was open at the pause", got.Spans)
+	}
+	for _, span := range got.Spans {
+		if span.Kind == trace.KindReview && (span.Name != "reviewer" || !span.Start.Equal(since)) {
+			t.Fatalf("recorded turn: %+v, want reviewer from %s", span, since)
+		}
 	}
 }
 
