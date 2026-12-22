@@ -45,7 +45,7 @@ func newRouteFixture(t *testing.T) *routeFixture {
 	prev := f.herdr
 	snapshot := func(map[string]any) (any, string) {
 		return map[string]any{"snapshot": map[string]any{
-			"version": "0.9.4", "protocol": 22, "focused_tab_id": f.focused.Load(),
+			"version": pinnedHerdrVersion, "protocol": pinnedHerdrProtocol, "focused_tab_id": f.focused.Load(),
 			"workspaces": []map[string]any{{"workspace_id": "w1", "label": "main", "focused": true}},
 			"panes":      []map[string]any{{"pane_id": "w1:p2", "tab_id": "w1:t2", "workspace_id": "w1", "cwd": f.folder}},
 			"agents":     []map[string]any{{"pane_id": "w1:p2", "tab_id": "w1:t2", "workspace_id": "w1", "name": "im-auth"}},
@@ -754,7 +754,7 @@ func TestRouteRechecksNamesInsideTheJob(t *testing.T) {
 	// since started an agent with the same name.
 	f.herdr.Handle("session.snapshot", func(map[string]any) (any, string) {
 		return map[string]any{"snapshot": map[string]any{
-			"version": "0.9.4", "protocol": 22, "focused_tab_id": f.focused.Load(),
+			"version": pinnedHerdrVersion, "protocol": pinnedHerdrProtocol, "focused_tab_id": f.focused.Load(),
 			"workspaces": []map[string]any{{"workspace_id": "w1", "label": "main", "focused": true}},
 			"agents":     []map[string]any{{"pane_id": "w1:p7", "tab_id": "w1:t7", "workspace_id": "w1", "name": "orch-1"}},
 		}}, ""

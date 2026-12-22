@@ -955,7 +955,7 @@ func TestArtifactsAreScopedToTheRoutesWorkspace(t *testing.T) {
 	writeFile(t, filepath.Join(fg, "fg.html"), "f")
 	f.herdr.Handle("session.snapshot", func(map[string]any) (any, string) {
 		return map[string]any{"snapshot": map[string]any{
-			"version": "0.9.4", "protocol": 22, "focused_tab_id": "w1:t1",
+			"version": pinnedHerdrVersion, "protocol": pinnedHerdrProtocol, "focused_tab_id": "w1:t1",
 			"workspaces": []map[string]any{{"workspace_id": "w1", "number": 1}, {"workspace_id": "w2", "number": 2}},
 			"panes": []map[string]any{
 				{"pane_id": "w1:p1", "tab_id": "w1:t1", "workspace_id": "w1", "cwd": projA, "foreground_cwd": fg, "agent_status": "idle"},

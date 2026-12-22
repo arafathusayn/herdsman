@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 import {
   afterSend,
@@ -16,6 +18,11 @@ import {
 } from "./model.ts";
 import type { View } from "./store.ts";
 import type { Agent, Pane, Route, State, Workspace } from "./types.ts";
+
+const herdrPin = JSON.parse(readFileSync(join(import.meta.dir, "../../internal/herdr/herdrpin/pin.json"), "utf8")) as {
+  version: string;
+  protocol: number;
+};
 
 const ws = (id: string, number: number, label = ""): Workspace => ({
   workspace_id: id,
@@ -79,10 +86,10 @@ const route = (name: string, orchestrator: string, panes: string[], live = true)
 
 test("routes sit under the workspace of their orchestrator, in herdr's order", () => {
   const state: State = {
-    herdr: { version: "0.9.4", protocol: 22 },
+    herdr: { version: herdrPin.version, protocol: herdrPin.protocol },
     snapshot: {
-      version: "0.9.4",
-      protocol: 22,
+      version: herdrPin.version,
+      protocol: herdrPin.protocol,
       focused_workspace_id: null,
       focused_tab_id: null,
       focused_pane_id: null,

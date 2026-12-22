@@ -40,11 +40,11 @@ func BenchmarkHubRefreshChangedRoute(b *testing.B) {
 	}
 	fake.Handle("session.snapshot", func(map[string]any) (any, string) {
 		return map[string]any{"snapshot": map[string]any{
-			"version": "0.9.4", "protocol": 22,
+			"version": pinnedHerdrVersion, "protocol": pinnedHerdrProtocol,
 			"panes": []map[string]any{{"pane_id": "w1:p1", "cwd": proj}},
 		}}, ""
 	})
-	h := NewHub(herdr.New(fake.Socket), herdr.Pong{Version: "0.9.4", Protocol: 22}, nil)
+	h := NewHub(herdr.New(fake.Socket), pinnedPong(), nil)
 	h.refresh(context.Background())
 	b.ReportAllocs()
 	b.ResetTimer()

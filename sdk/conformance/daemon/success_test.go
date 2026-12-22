@@ -29,9 +29,30 @@ const (
 // scriptedHerdr answers the calls a daemon makes about its panes, from a table
 // the test fills, on a socket no real Herdr session shares.
 type scriptedHerdr struct {
-	socket string
-	mu     sync.Mutex
-	agents map[string]map[string]any
+	socket   string
+	version  string
+	protocol int
+	mu       sync.Mutex
+	agents   map[string]map[string]any
+}
+
+func pinnedHerdr(t *testing.T) (string, int) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "internal", "herdr", "herdrpin", "pin.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pin struct {
+		Version  string `json:"version"`
+		Protocol int    `json:"protocol"`
+	}
+	if err := json.Unmarshal(data, &pin); err != nil {
+		t.Fatal(err)
+	}
+	if pin.Version == "" || pin.Protocol == 0 {
+		t.Fatalf("herdr pin = %+v", pin)
+	}
+	return pin.Version, pin.Protocol
 }
 
 func startHerdr(t *testing.T) *scriptedHerdr {
@@ -41,7 +62,8 @@ func startHerdr(t *testing.T) *scriptedHerdr {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	h := &scriptedHerdr{socket: filepath.Join(dir, "h.sock"), agents: map[string]map[string]any{}}
+	version, protocol := pinnedHerdr(t)
+	h := &scriptedHerdr{socket: filepath.Join(dir, "h.sock"), version: version, protocol: protocol, agents: map[string]map[string]any{}}
 	listener, err := net.Listen("unix", h.socket)
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +103,7 @@ func (h *scriptedHerdr) answer(method string, params map[string]any) (any, strin
 	}
 	switch method {
 	case "ping":
-		return map[string]any{"type": "pong", "version": "0.9.4", "protocol": 22}, ""
+		return map[string]any{"type": "pong", "version": h.version, "protocol": h.protocol}, ""
 	case "events.subscribe":
 		return map[string]any{"type": "subscription_started"}, ""
 	case "agent.get":

@@ -133,7 +133,7 @@ func TestHubStatusLoopFollowsPaneChanges(t *testing.T) {
 		if alt.Load() {
 			pane = "w1:p2"
 		}
-		return map[string]any{"snapshot": map[string]any{"version": "0.9.4", "protocol": 22,
+		return map[string]any{"snapshot": map[string]any{"version": pinnedHerdrVersion, "protocol": pinnedHerdrProtocol,
 			"agents": []map[string]any{{"pane_id": pane, "tab_id": "w1:t1", "workspace_id": "w1", "agent_status": "idle"}}}}, ""
 	})
 	f.hub.refresh(context.Background())

@@ -72,7 +72,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 	f.herdr.Handle("session.snapshot", func(map[string]any) (any, string) {
 		return map[string]any{"snapshot": map[string]any{
-			"version": "0.9.4", "protocol": 22, "focused_tab_id": f.focused.Load(),
+			"version": pinnedHerdrVersion, "protocol": pinnedHerdrProtocol, "focused_tab_id": f.focused.Load(),
 			"panes": []map[string]any{
 				{"pane_id": "w1:p1", "tab_id": "w1:t1", "workspace_id": "w1", "cwd": proj, "agent_status": "idle"},
 				{"pane_id": "w1:p2", "tab_id": "w1:t2", "workspace_id": "w1", "cwd": proj, "agent_status": "working"},
@@ -116,7 +116,7 @@ func newFixture(t *testing.T) *fixture {
 	})
 
 	client := herdr.New(f.herdr.Socket)
-	f.hub = NewHub(client, herdr.Pong{Version: "0.9.4", Protocol: 22}, nil)
+	f.hub = NewHub(client, pinnedPong(), nil)
 	f.hub.refresh(context.Background())
 	f.queue = NewQueue(client, f.hub)
 	f.queue.now = func() time.Time { return time.Date(2026, 10, 24, 11, 30, 0, 0, time.Local) }
@@ -765,7 +765,7 @@ func TestTerminalInputIsNotLogged(t *testing.T) {
 // instead of showing it as current.
 func TestStreamSendsAnEmptyEntriesEvent(t *testing.T) {
 	f := newFixture(t)
-	h := NewHub(herdr.New(f.herdr.Socket), herdr.Pong{Version: "0.9.4", Protocol: 22}, nil)
+	h := NewHub(herdr.New(f.herdr.Socket), pinnedPong(), nil)
 	h.refresh(context.Background())
 
 	ch, _, entries := h.subscribe()
