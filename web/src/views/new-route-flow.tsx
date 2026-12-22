@@ -14,7 +14,7 @@ export const FIRST_SUMMARY: [string, string][] = RECOMMENDED_SETUP.map(([k, v]) 
   k === "Checkpointer"
     ? [
         k,
-        "On when the orchestrator runs Claude Code or Codex and the skill's checkpointer script is found; off otherwise. The form shows which.",
+        "On when the orchestrator runs Claude Code, Codex or Antigravity (agy) and the skill's checkpointer script is found; off otherwise. The form shows which.",
       ]
     : [k, v],
 );

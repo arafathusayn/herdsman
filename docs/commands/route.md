@@ -6,7 +6,7 @@ Check a route folder (route check) or append a run-state line (route log).
 
 ```text
 usage: herdsman route check <route folder> [plan|launch|close]
-       herdsman route log <path to 00-route.md> "<text>"
+       herdsman route log <route folder | path to 00-route.md> "<text>"
 
 route check prints an "ok" or "MISSING" line per item of the route at a stage
 (plan by default); route log appends a dated run-state line.
@@ -21,7 +21,7 @@ exit codes:
 
 ```text
 usage: herdsman route check <route folder> [plan|launch|close]
-       herdsman route log <path to 00-route.md> "<text>"
+       herdsman route log <route folder | path to 00-route.md> "<text>"
 
 route check prints an "ok" or "MISSING" line per item of the route at a stage
 (plan by default); route log appends a dated run-state line.
@@ -36,7 +36,7 @@ exit codes:
 
 ```text
 usage: herdsman route check <route folder> [plan|launch|close]
-       herdsman route log <path to 00-route.md> "<text>"
+       herdsman route log <route folder | path to 00-route.md> "<text>"
 
 route check prints an "ok" or "MISSING" line per item of the route at a stage
 (plan by default); route log appends a dated run-state line.

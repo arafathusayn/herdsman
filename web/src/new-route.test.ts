@@ -26,6 +26,7 @@ import {
   quoteArg,
   RECOMMENDED_SETUP,
   type RouteForm,
+  savedKind,
   setHarness,
   setRecommended,
   setRole,
@@ -84,6 +85,18 @@ const catalog: Catalog = {
       checkpointer: false,
       skill_prefix: "/",
       skill_installed: false,
+      offline: false,
+    },
+    {
+      kind: "agy",
+      label: "Agy",
+      models: [{ id: "model-a", label: "model-a", efforts, default_effort: "medium" }],
+      default_model: "model-a",
+      other_model: false,
+      free_model: false,
+      checkpointer: true,
+      skill_prefix: "/",
+      skill_installed: true,
       offline: false,
     },
   ],
@@ -266,13 +279,30 @@ test("validation messages name each problem", () => {
   );
 });
 
-test("the checkpointer runs for Claude and Codex coordinators only, and says why not", () => {
+test("the checkpointer runs for Claude, Codex and agy coordinators only, and says why not", () => {
   const f = fresh();
   expect(checkpointerAvailable(f, catalog)).toEqual({ ok: true, why: "" });
   const pi = { ...f, main: pickHarness(catalog, f.main, { kind: "pi" }) };
-  expect(checkpointerAvailable(pi, catalog).why).toBe("the checkpointer reads Claude Code and Codex transcripts only");
+  expect(checkpointerAvailable(pi, catalog).why).toBe(
+    "the checkpointer reads Claude Code, Codex and Antigravity (agy) transcripts only",
+  );
   expect(checkpointerOn(pi, catalog)).toBe(false);
   expect(toRequest(pi, catalog).checkpointer.on).toBe(false);
+  const agy = { ...f, main: pickHarness(catalog, f.main, { kind: "agy" }) };
+  expect(checkpointerAvailable(agy, catalog)).toEqual({ ok: true, why: "" });
+  expect(checkpointerOn(agy, catalog)).toBe(true);
+  expect(toRequest(agy, catalog).checkpointer.on).toBe(true);
+  const pick = (harness: string) => ({
+    role: "orchestrator",
+    runner: "herdr",
+    harness,
+    model: "",
+    effort: "",
+    route: "",
+    at: "",
+  });
+  expect(savedKind(catalog, pick("agy")).checkpointer).toBe(true);
+  expect(savedKind(catalog, pick("pi")).checkpointer).toBe(false);
   const missing = { ...catalog, checkpointer_ok: false, checkpointer_why: "no script" };
   expect(checkpointerAvailable(f, missing)).toEqual({ ok: false, why: "no script" });
   expect(checkpointerAvailable(f, { ...catalog, checkpointer_ok: false }).why).toContain("not found");

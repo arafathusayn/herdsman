@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/route"
@@ -20,7 +21,7 @@ func init() {
 
 const (
 	routeCheckUsage = "usage: herdsman route check <route folder> [plan|launch|close]"
-	routeLogUsage   = `usage: herdsman route log <path to 00-route.md> "<text>" (the file must exist)`
+	routeLogUsage   = `usage: herdsman route log <route folder | path to 00-route.md> "<text>" (the route file must exist)`
 )
 
 func runRoute(args []string, _ io.Reader, stdout, stderr io.Writer) int {
@@ -54,11 +55,19 @@ func runRoute(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		}
 		return route.Check(args[0], stage, stdout)
 	case "log":
-		if len(args) < 2 || args[1] == "" || !isFile(args[0]) {
+		if len(args) < 2 || args[1] == "" {
 			fmt.Fprintln(stderr, routeLogUsage)
 			return 2
 		}
-		if err := route.AppendLogLine(args[0], args[1], now()); err != nil {
+		path := args[0]
+		if isDir(path) {
+			path = filepath.Join(path, route.RouteFile)
+		}
+		if !isFile(path) {
+			fmt.Fprintln(stderr, routeLogUsage)
+			return 2
+		}
+		if err := route.AppendLogLine(path, args[1], now()); err != nil {
 			fmt.Fprintln(stderr, "herdsman route log:", err)
 			return 1
 		}

@@ -244,7 +244,7 @@ func Run(c Config, args []string, stdin io.Reader, stdout, stderr io.Writer) int
 		return c.gateAndRun(args, nil, stdin, stdout, stderr)
 	}
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: herdsman run-check <command> [args]")
+		fmt.Fprintln(stderr, "usage: herdsman run-check [--] <command> [args]")
 		return ExitUsage
 	}
 	base := markerBase(filepath.Dir(c.Lock))
@@ -333,7 +333,7 @@ func (c *Config) gateAndRun(args []string, lock *os.File, stdin io.Reader, stdou
 // the lock file inherited so the lock lives as long as the check does.
 func (c *Config) start(args []string, lock *os.File, stdin io.Reader, stdout, stderr io.Writer, nice bool) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: herdsman run-check <command> [args]")
+		fmt.Fprintln(stderr, "usage: herdsman run-check [--] <command> [args]")
 		return ExitUsage
 	}
 	cmd := exec.Command(args[0], args[1:]...)

@@ -166,6 +166,40 @@ func TestRouteOrchestratorCheckpointerOn(t *testing.T) {
 	}
 }
 
+func TestRouteAgyOrchestratorCheckpointerOn(t *testing.T) {
+	f := newRouteFixture(t)
+	out := realOutputs(t)
+	out["agy --help"] = []byte("Usage of agy:\n  --model <model>  Model for the current CLI session\n  --effort <effort>  Reasoning effort (low|medium|high|xhigh|max)\nAvailable subcommands:\n  models  List available models\n")
+	out["agy models"] = []byte("model-a\n")
+	f.srv.catalog = newCatalogSource(fakeRunner(out, nil, nil))
+	req := f.orchestrator()
+	req.Kind, req.Model, req.Effort = "agy", "model-a", "low"
+	code, res := f.post(t, req)
+	if code != 200 || !res.OK {
+		t.Fatalf("status %d: %+v", code, res)
+	}
+	folder := realPath(f.folder)
+	want := []string{
+		`tab.create {"cwd":"` + folder + `","focus":false,"label":"my-repo-git-orchestrator","workspace_id":"w1"}`,
+		`agent.start {"args":["--model","model-a","--effort","low"],"kind":"agy","name":"orch-1","pane_id":"w1:p11","timeout_ms":90000}`,
+		`agent.prompt {"target":"w1:p11","text":"/herdsman run \"fix \\\"auth\\\" \\\\ now\""}`,
+		`pane.split {"cwd":"` + folder + `","direction":"right","focus":false,"target_pane_id":"w1:p11"}`,
+		`pane.rename {"label":"checkpointer","pane_id":"w1:p21"}`,
+		`pane.send_text {"pane_id":"w1:p21","text":"TARGET=w1:p11 INTERVAL=900 LIMIT=250000 '` + f.script + `' checkpointer"}`,
+		`pane.send_keys {"keys":["enter"],"pane_id":"w1:p21"}`,
+	}
+	var got []string
+	for _, r := range mutations(f.herdr) {
+		got = append(got, r.Method+" "+jsonOf(r.Params))
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if res.OrchestratorPane != "w1:p11" || res.CheckpointerPane != "w1:p21" || len(res.Steps) != 7 {
+		t.Fatalf("result = %+v", res)
+	}
+}
+
 func TestRouteCheckpointerOff(t *testing.T) {
 	f := newRouteFixture(t)
 	req := f.orchestrator()
@@ -492,6 +526,9 @@ func TestCatalogEndpoint(t *testing.T) {
 	}
 	if c.Kinds[0].Kind != "claude" || c.Kinds[0].SkillInstalled || !c.CheckpointerOK || c.Home != f.home || len(c.Today) != 10 {
 		t.Fatalf("catalog = %+v", c)
+	}
+	if a := c.kind("agy"); a == nil || !a.Checkpointer {
+		t.Fatalf("agy = %+v", a)
 	}
 	if err := os.MkdirAll(filepath.Join(f.home, ".claude", "skills", "herdsman"), 0o755); err != nil {
 		t.Fatal(err)

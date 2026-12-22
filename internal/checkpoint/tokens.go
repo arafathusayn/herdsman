@@ -12,6 +12,7 @@ import (
 // its last 400 lines that carries usage. Claude Code: input + cache
 // creation + cache read tokens of the last main-thread assistant turn.
 // Codex: the input tokens of the last token_count event with usage.
+// agy: input + cache read tokens of the last PLANNER_RESPONSE.
 type Reading struct {
 	Tokens int64
 	OK     bool // a record with usage was read
@@ -99,6 +100,27 @@ func (l *lineReader) reading() (int64, bool, bool) {
 		for _, k := range []string{"input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"} {
 			path := "message.usage." + k
 			// A missing count adds nothing, as the script's null + n.
+			if absent(path) {
+				continue
+			}
+			n, ok := count(path)
+			if !ok || sum > math.MaxInt64-n {
+				return 0, true, false
+			}
+			sum += n
+		}
+		return sum, true, true
+	}
+	// agy: the top-level input and cache-read counts of a PLANNER_RESPONSE
+	// are disjoint (the cache read holds the cached context, the input the
+	// rest), so they add up. Claude Code and Codex records carry neither
+	// at the top level.
+	if is("type", "PLANNER_RESPONSE") {
+		if absent("input_tokens") && absent("cache_read_tokens") {
+			return 0, false, true
+		}
+		var sum int64
+		for _, path := range []string{"input_tokens", "cache_read_tokens"} {
 			if absent(path) {
 				continue
 			}
