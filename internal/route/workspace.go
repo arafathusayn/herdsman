@@ -16,7 +16,6 @@ import (
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/launch"
 	"github.com/arafathusayn/herdsman/internal/ops"
-	"github.com/arafathusayn/herdsman/internal/runtime"
 )
 
 func workspaceID(snapshot herdr.Snapshot, label string) string {
@@ -136,6 +135,21 @@ func openedFor(d stepData) (string, error) {
 	return string(pane), err
 }
 
+// openedForOther says whether the start opened the pane for another label, which
+// a person can have cleared since.
+func openedForOther(d stepData, pane string) (bool, error) {
+	for _, labels := range groupLabels {
+		for _, label := range labels {
+			other := d
+			other.Label = label
+			if own, err := openedFor(other); err != nil || label != d.Label && own == pane {
+				return err == nil, err
+			}
+		}
+	}
+	return false, nil
+}
+
 // openedAs says whether a record exists and whether it is of an opening as the
 // step needs it.
 func openedAs(d stepData, record string) (known, same bool, err error) {
@@ -189,7 +203,7 @@ func ensurePane(ctx context.Context, deps Deps, c *herdr.Client, d stepData) (st
 		}
 		switch label := labelOf(p); {
 		case label == d.Label && known && p.ID != own:
-			return "", fmt.Errorf("the %s has to start again in a new pane, but the pane %s has its label and is not one that this route opened for it; give that pane another label with herdr pane rename %s <label> and run up again", d.Label, p.ID, p.ID)
+			return "", fmt.Errorf("the %s has to start again in a new pane, but the pane %s has its label and is not one that this route opened for it; give that pane another label with herdr pane rename %s <label>, or close it if nothing in it is needed, and run up again", d.Label, p.ID, p.ID)
 		case label == d.Label:
 			return p.ID, checkOpening(d, p.ID)
 		case label == "" && known && p.ID != own:
@@ -198,7 +212,11 @@ func ensurePane(ctx context.Context, deps Deps, c *herdr.Client, d stepData) (st
 			if err != nil {
 				return "", err
 			}
-			if same && unlabeled == "" {
+			taken, err := openedForOther(d, p.ID)
+			if err != nil {
+				return "", err
+			}
+			if same && !taken && unlabeled == "" {
 				unlabeled = p.ID
 			}
 		case inGroup(d.Group, label):
@@ -283,51 +301,38 @@ func sendLine(ctx context.Context, c *herdr.Client, pane, line string) error {
 }
 
 // serviceStamp is the record of a started service: the pane that got its line,
-// and for the checkpointer the pane it works on. The record of an earlier version
-// is empty.
+// the pane that a checkpointer works on, and the first one's terminal. The record
+// of an earlier version is empty.
 func serviceStamp(d stepData) string {
 	return stepRecord(d, "service-"+d.Label)
 }
 
-// reopenRecord is there once the service's pane is given up for another one. The
-// next pane is one that the route opens for it, also after a crash: a label does
-// not say whose a pane is, since a person can give it to any.
+// reopenRecord is there from when a service has to start again until it has. Only
+// a pane that the route opens for it since then is its pane: a label does not say
+// whose a pane is, since a person can give it to any.
 func reopenRecord(d stepData) string {
 	return stepRecord(d, "reopen-"+d.Label)
 }
 
-// applyService starts a service in its pane, once for each pane it gets. The
-// record outlives the pane when a person closes it, and goes before a new one is
-// made. A checkpointer whose agent has another pane now is closed first.
+// applyService starts a service in its pane, once for each pane it gets. When a
+// checkpointer's agent has another pane now, a person is asked to close the
+// checkpointer's: something else can run there, so no pane is ever closed here.
 func applyService(ctx context.Context, deps Deps, c *herdr.Client, d stepData) error {
 	if exists(serviceStamp(d)) {
-		ok, pane, err := serving(ctx, c, d)
-		var which *whichPaneError
-		if errors.As(err, &which) {
-			return errors.Join(err, writeFileNew(reopenRecord(d), nil))
-		}
+		ok, ask, err := serving(ctx, c, d)
 		if err != nil || ok {
 			return err
 		}
-		own, err := openedFor(d)
-		if err != nil {
-			return err
-		}
-		asked := exists(reopenRecord(d))
 		if err := writeFileNew(reopenRecord(d), nil); err != nil {
 			return err
 		}
-		if pane != "" && pane != own && !asked {
-			// Its label brought it the line: it is another service's or a person's.
-			return fmt.Errorf("the %s has to start again, and runs in the pane %s, which this route did not open for it and does not close; look there, end the %s if it runs, and run up again", d.Label, pane, d.Label)
+		if ask != "" {
+			return errors.New(ask)
 		}
-		if pane != "" && pane == own {
-			if _, err := deps.provider(c).Stop(ctx, runtime.Target{Pane: pane}); err != nil {
+		for _, record := range []string{openedRecord(d), serviceStamp(d)} {
+			if err := removeFile(record); err != nil {
 				return err
 			}
-		}
-		if err := removeFile(serviceStamp(d)); err != nil {
-			return err
 		}
 	}
 	line, target := d.Line, ""
@@ -343,81 +348,94 @@ func applyService(ctx context.Context, deps Deps, c *herdr.Client, d stepData) e
 	if err != nil {
 		return err
 	}
+	open, err := openPane(ctx, c, pane, "")
+	if err != nil {
+		return err
+	}
+	if open == nil {
+		return fmt.Errorf("the pane %s of the %s is gone", pane, d.Label)
+	}
 	if err := sendLine(ctx, c, pane, line); err != nil {
 		return err
 	}
-	return writeFileNew(serviceStamp(d), []byte(pane+"\n"+target))
+	if err := writeFileNew(serviceStamp(d), []byte(pane+"\n"+target+"\n"+open.TerminalID)); err != nil {
+		return err
+	}
+	return removeFile(reopenRecord(d))
 }
 
 // serving reports whether a started service still runs as the step needs it. If
-// not, it names the pane that is open and has to go.
-func serving(ctx context.Context, c *herdr.Client, d stepData) (ok bool, pane string, err error) {
+// it has to start again although its pane is open, ask says what a person has to
+// do first.
+func serving(ctx context.Context, c *herdr.Client, d stepData) (ok bool, ask string, err error) {
 	record, err := os.ReadFile(serviceStamp(d))
 	if err != nil {
 		return false, "", err
 	}
-	pane, target, _ := strings.Cut(string(record), "\n")
+	fields := append(strings.Split(string(record), "\n"), "", "")
+	pane, target := fields[0], fields[1]
 	if pane == "" {
-		ok, err = servingEarlier(ctx, c, d)
-		return ok, "", err
+		return servingEarlier(ctx, c, d)
 	}
-	if _, open, err := paneLabel(ctx, c, pane); err != nil || !open {
+	open, err := openPane(ctx, c, pane, fields[2])
+	if err != nil || open == nil {
 		return false, "", err
 	}
 	if d.Label != labelCheckpoint {
-		return true, pane, nil
+		return true, "", nil
 	}
 	agent, err := c.AgentGet(ctx, d.Name)
 	if err != nil {
 		return false, "", fmt.Errorf("agent %s: %w", d.Name, err)
 	}
-	return agent.PaneID == target, pane, nil
+	if agent.PaneID == target {
+		return true, "", nil
+	}
+	if labelOf(*open) != d.Label && exists(reopenRecord(d)) {
+		return false, "", nil // A person was asked, and kept the pane for something else.
+	}
+	return false, askToClose(d, open.ID, agent.PaneID), nil
 }
 
-// whichPaneError asks a person to close the pane of a checkpointer that an
-// earlier version started.
-type whichPaneError struct{ message string }
-
-func (e *whichPaneError) Error() string { return e.message }
+func askToClose(d stepData, pane, now string) string {
+	return fmt.Sprintf("%s has the new pane %s, and the %s in the pane %s does not work on that one; close it with herdr pane close %s, or give it another label if something else runs there, and run up again", d.Name, now, d.Label, pane, pane)
+}
 
 // servingEarlier is serving for a record of an earlier version, which names no
 // pane. That version kept no record of the panes it opened either: an agent's
-// pane that has one was made later, so the checkpointer works on another. Without
-// a pane of its label the service counts as running all the same, since a person
-// can have renamed that, unless it is a checkpointer with nothing to work on.
-func servingEarlier(ctx context.Context, c *herdr.Client, d stepData) (bool, error) {
-	pane, err := labelledPane(ctx, c, d.Workspace, d.Label)
-	if err != nil {
-		return false, err
-	}
+// pane that has one was made later, so the checkpointer works on another. Any
+// other service counts as running, since a person can have renamed its pane.
+func servingEarlier(ctx context.Context, c *herdr.Client, d stepData) (ok bool, ask string, err error) {
 	if d.Label != labelCheckpoint {
-		return true, nil
+		return true, "", nil
 	}
 	agent, err := c.AgentGet(ctx, d.Name)
 	if err != nil {
-		return false, fmt.Errorf("agent %s: %w", d.Name, err)
+		return false, "", fmt.Errorf("agent %s: %w", d.Name, err)
 	}
 	if !exists(paneRecord(d, agent.PaneID)) {
-		return true, nil
+		return true, "", nil
 	}
-	if pane == "" {
-		return false, nil
+	pane, err := labelledPane(ctx, c, d.Workspace, d.Label)
+	if err != nil || pane == "" {
+		return false, "", err
 	}
-	return false, &whichPaneError{fmt.Sprintf("the %s was started before %s got its pane %s, and nothing says which pane it works on; close it with herdr pane close %s and run up again", d.Label, d.Name, agent.PaneID, pane)}
+	return false, askToClose(d, pane, agent.PaneID), nil
 }
 
-// paneLabel looks a pane up by its id.
-func paneLabel(ctx context.Context, c *herdr.Client, pane string) (label string, open bool, err error) {
+// openPane looks a pane up by its terminal if that is given, and by its id if
+// not: another Herdr server, or the same one later, can use the id again.
+func openPane(ctx context.Context, c *herdr.Client, pane, terminal string) (*herdr.Pane, error) {
 	snapshot, err := c.Snapshot(ctx)
 	if err != nil {
-		return "", false, err
+		return nil, err
 	}
 	for _, p := range snapshot.Panes {
-		if p.ID == pane {
-			return labelOf(p), true, nil
+		if terminal != "" && p.TerminalID == terminal || terminal == "" && p.ID == pane {
+			return &p, nil
 		}
 	}
-	return "", false, nil
+	return nil, nil
 }
 
 func probeService(ctx context.Context, deps Deps, c *herdr.Client, d stepData) (ops.Verdict, string, error) {
@@ -430,17 +448,17 @@ func probeService(ctx context.Context, deps Deps, c *herdr.Client, d stepData) (
 		// and says what is wrong.
 		return ops.Absent, "", nil
 	}
-	if exists(reopenRecord(d)) {
-		pane, err := openedFor(d)
-		if err != nil {
-			return ops.Unknown, "", err
-		}
-		// The line goes out only after the pane has a label.
-		label, open, err := paneLabel(ctx, c, pane)
+	pane, err := openedFor(d)
+	if err != nil {
+		return ops.Unknown, "", err
+	}
+	if pane != "" || exists(reopenRecord(d)) {
+		// The line goes out only to that pane, and after it has a label.
+		open, err := openPane(ctx, c, pane, "")
 		switch {
 		case err != nil:
 			return ops.Unknown, "", err
-		case open && label != "":
+		case open != nil && labelOf(*open) != "":
 			return ops.Unknown, unknown, nil
 		}
 		return ops.Absent, "", nil

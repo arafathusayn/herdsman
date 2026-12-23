@@ -604,10 +604,41 @@ func labelledPane(ctx context.Context, c *herdr.Client, workspace, label string)
 	return "", nil
 }
 
+// startedPane is the open pane of the start for the step's label, or empty. Where
+// the start recorded one, the label alone does not make a pane the route's: a
+// person can give it to any.
+func startedPane(ctx context.Context, c *herdr.Client, d stepData) (string, error) {
+	own, err := openedFor(d)
+	if err != nil {
+		return "", err
+	}
+	terminal := ""
+	if stamp, err := os.ReadFile(serviceStamp(d)); err == nil && len(stamp) > 0 {
+		fields := append(strings.Split(string(stamp), "\n"), "", "")
+		own, terminal = fields[0], fields[2]
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	if own == "" {
+		return labelledPane(ctx, c, d.Workspace, d.Label)
+	}
+	snapshot, err := c.Snapshot(ctx)
+	if err != nil {
+		return "", err
+	}
+	workspace := workspaceID(snapshot, d.Workspace)
+	for _, p := range snapshot.Panes {
+		if terminal != "" && p.TerminalID == terminal || p.ID == own && p.WorkspaceID == workspace && labelOf(p) == d.Label {
+			return p.ID, nil
+		}
+	}
+	return "", nil
+}
+
 // applyQuiet ends the checkpointer's loop and clears its start record, so that
 // resume starts it again. The pane stays open.
 func applyQuiet(ctx context.Context, _ Deps, c *herdr.Client, d stepData) error {
-	pane, err := labelledPane(ctx, c, d.Workspace, d.Label)
+	pane, err := startedPane(ctx, c, d)
 	if err != nil {
 		return err
 	}
@@ -755,7 +786,7 @@ func applyLastCall(ctx context.Context, deps Deps, c *herdr.Client, d stepData) 
 }
 
 func applyClosePane(ctx context.Context, deps Deps, c *herdr.Client, d stepData) error {
-	pane, err := labelledPane(ctx, c, d.Workspace, d.Label)
+	pane, err := startedPane(ctx, c, d)
 	if err != nil {
 		return err
 	}
@@ -768,7 +799,7 @@ func applyClosePane(ctx context.Context, deps Deps, c *herdr.Client, d stepData)
 }
 
 func probeClosePane(ctx context.Context, _ Deps, c *herdr.Client, d stepData) (ops.Verdict, string, error) {
-	pane, err := labelledPane(ctx, c, d.Workspace, d.Label)
+	pane, err := startedPane(ctx, c, d)
 	if err != nil {
 		return ops.Unknown, "", err
 	}

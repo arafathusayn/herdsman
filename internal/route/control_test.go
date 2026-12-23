@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/snapshot"
@@ -55,6 +56,50 @@ func (r *rig) keysSent(key string) []string {
 		}
 	}
 	return panes
+}
+
+// A person gives the checkpointer's pane another label, and its label to a pane
+// of their own. Pausing and stopping still act on the checkpointer's.
+func TestAVerbKnowsAServiceByItsPane(t *testing.T) {
+	for _, verb := range []route.Verb{route.VerbPause, route.VerbStop} {
+		t.Run(string(verb), func(t *testing.T) {
+			r := newRig(t)
+			_, start, e, done := upped(t, r)
+			defer done()
+			c := herdr.New(r.srv.Socket)
+			own := r.world.PaneByLabel("checkpointer")
+			var split struct {
+				Pane struct {
+					PaneID string `json:"pane_id"`
+				} `json:"pane"`
+			}
+			if err := c.Call(t.Context(), "pane.split", map[string]any{"target_pane_id": own, "direction": "right"}, &split); err != nil {
+				t.Fatal(err)
+			}
+			theirs := split.Pane.PaneID
+			for _, x := range [][2]string{{own, "monitor"}, {theirs, "checkpointer"}} {
+				if err := c.Call(t.Context(), "pane.rename", map[string]any{"pane_id": x[0], "label": x[1]}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.srv.ForgetRequests()
+			if op := drive(t, e, control(t, start, verb, 1).Spec); op.State != ops.OpDone {
+				t.Fatalf("%s: %s", op.State, op.Reason)
+			}
+			if r.world.PaneByLabel("checkpointer") != theirs {
+				t.Error("the other pane was closed")
+			}
+			if verb == route.VerbStop {
+				if r.world.PaneByLabel("monitor") != "" {
+					t.Error("the checkpointer's pane is still open")
+				}
+				return
+			}
+			if got := r.keysSent("ctrl+c"); !slices.Equal(got, []string{own}) {
+				t.Errorf("ctrl+c went to %v, not %s", got, own)
+			}
+		})
+	}
 }
 
 func TestPauseInterruptsHoldsAndClosesNothing(t *testing.T) {

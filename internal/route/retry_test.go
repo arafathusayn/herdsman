@@ -196,7 +196,9 @@ func TestARetryTellsAnAgentInANewPaneOnce(t *testing.T) {
 					}
 					r.closePane("orchestrator")
 					r.closePane("courier")
-					cardWatch, checkpointer := r.world.PaneByLabel("card-watch"), r.world.PaneByLabel("checkpointer")
+					checkpointer := r.world.PaneByLabel("checkpointer")
+					r.closePane("checkpointer")
+					cardWatch := r.world.PaneByLabel("card-watch")
 					r.srv.ForgetRequests()
 					next := retried(t, r.plan(r.request("claude --model opus", "codex")).Spec, failed, 2)
 					var op *ops.Operation
@@ -251,8 +253,6 @@ func TestARetryTellsAnAgentInANewPaneOnce(t *testing.T) {
 					if r.world.PaneByLabel("card-watch") != cardWatch || len(r.world.Inputs(cardWatch)) != 1 {
 						t.Errorf("the card-watch pane that stayed got %d lines", len(r.world.Inputs(cardWatch)))
 					}
-					// The checkpointer works on one pane, so it goes with the
-					// orchestrator's and starts again on the new one.
 					pane := r.world.PaneByLabel("checkpointer")
 					want := "TARGET=" + r.world.PaneByLabel("orchestrator") + " "
 					if in := r.world.Inputs(pane); pane == checkpointer || len(in) != 1 || !strings.HasPrefix(in[0], want) {
@@ -276,6 +276,9 @@ func TestAPaneLeftBeforeItsLabelIsToldOnce(t *testing.T) {
 			r.attest(p.Key)
 			failed := drive(t, e, failingAfter(t, p.Spec, len(p.Spec.Steps)-1))
 			r.closePane(label)
+			if label == "orchestrator" {
+				r.closePane("checkpointer")
+			}
 			r.srv.ForgetRequests()
 
 			r.fix.Fail("pane.rename", "internal")
@@ -341,11 +344,16 @@ func TestARetryKnowsAServiceByItsPane(t *testing.T) {
 			}
 			op := drive(t, e, retried(t, p.Spec, failed, 2))
 			if name == "swapped" {
-				if op.State != ops.OpFailed || !strings.Contains(lastError(op), "herdr pane rename "+courier) {
+				if op.State != ops.OpFailed || !strings.Contains(lastError(op), "herdr pane close "+checkpointer) {
 					t.Fatalf("the retry: %s: %s", op.State, lastError(op))
 				}
-				rename(courier, "courier")
+				r.world.Destroy(checkpointer)
 				op = drive(t, e, retried(t, p.Spec, op, 3))
+				if op.State != ops.OpFailed || !strings.Contains(lastError(op), "herdr pane rename "+courier) {
+					t.Fatalf("the next retry: %s: %s", op.State, lastError(op))
+				}
+				rename(courier, "courier")
+				op = drive(t, e, retried(t, p.Spec, op, 4))
 				checkpointer = r.world.PaneByLabel("checkpointer")
 				r.checkpointed("after the last retry")
 			}
@@ -358,8 +366,8 @@ func TestARetryKnowsAServiceByItsPane(t *testing.T) {
 				}
 			}
 			for _, q := range r.srv.Requests() {
-				if q.Method == "pane.close" && q.Params["pane_id"] == courier {
-					t.Error("the courier was closed")
+				if q.Method == "pane.close" {
+					t.Errorf("a retry closed %v", q.Params["pane_id"])
 				}
 			}
 			if name != "swapped" && r.world.PaneByLabel(name) != "" {
@@ -370,7 +378,7 @@ func TestARetryKnowsAServiceByItsPane(t *testing.T) {
 }
 
 // A pane that had the label when the checkpointer first started got its line. It
-// is still not the route's to close: a retry asks once and then opens its own.
+// may be another service's or a person's: a retry asks once, and then opens one.
 func TestARetryDoesNotCloseABorrowedPane(t *testing.T) {
 	r := newRig(t)
 	e, done := r.engine()
@@ -401,7 +409,7 @@ func TestARetryDoesNotCloseABorrowedPane(t *testing.T) {
 	rename("courier")
 	r.closePane("orchestrator")
 	third := drive(t, e, retried(t, p.Spec, second, 3))
-	if third.State != ops.OpFailed || !strings.Contains(lastError(third), "runs in the pane "+courier) {
+	if third.State != ops.OpFailed || !strings.Contains(lastError(third), "the pane "+courier) {
 		t.Fatalf("the third start: %s: %s", third.State, lastError(third))
 	}
 	if op := drive(t, e, retried(t, p.Spec, third, 4)); op.State != ops.OpDone {
@@ -413,88 +421,115 @@ func TestARetryDoesNotCloseABorrowedPane(t *testing.T) {
 	r.checkpointed("after the last start")
 }
 
-// The label can go to a pane of a person's while the route closes its own. That
-// pane is neither closed nor used.
-func TestARetryLeavesAPaneThatGotTheLabelMeanwhile(t *testing.T) {
+// A pane that the route opened for one service is not another's, also not when a
+// person cleared its label.
+func TestAPaneWithoutItsLabelIsNotAnotherServices(t *testing.T) {
 	r := newRig(t)
 	e, done := r.engine()
 	defer done()
 	p := r.plan(r.request("claude --model opus", "codex"))
 	r.attest(p.Key)
-	failed := drive(t, e, failingAfter(t, p.Spec, checkpointerStep(p.Spec)))
-	own := r.world.PaneByLabel("checkpointer")
+	r.onFault = func(point string) {
+		if point == "step:"+itoa(checkpointerStep(p.Spec))+":intended" {
+			r.fix.Fail("pane.split", "internal")
+		}
+	}
+	first := drive(t, e, p.Spec)
+	r.onFault = nil
+	r.fix.Fail("pane.split", "")
+	courier := r.world.PaneByLabel("courier")
+	if err := herdr.New(r.srv.Socket).Call(t.Context(), "pane.rename", map[string]any{"pane_id": courier}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if op := drive(t, e, retried(t, p.Spec, first, 2)); op.State != ops.OpDone {
+		t.Fatalf("the retry: %s: %s", op.State, lastError(op))
+	}
+	if in := r.world.Inputs(courier); len(in) != 1 {
+		t.Errorf("the courier's pane got %q", in)
+	}
+	r.checkpointed("after the retry")
+}
+
+// A person closes the checkpointer's pane, as they are asked to, and gives its
+// label to one of their own. That pane is not used.
+func TestARetryLeavesAPaneThatGotTheLabel(t *testing.T) {
+	r := newRig(t)
+	e, done := r.engine()
+	defer done()
+	p := r.plan(r.request("claude --model opus", "codex"))
+	r.attest(p.Key)
+	op := drive(t, e, failingAfter(t, p.Spec, checkpointerStep(p.Spec)))
 	c := herdr.New(r.srv.Socket)
 	var split struct {
 		Pane struct {
 			PaneID string `json:"pane_id"`
 		} `json:"pane"`
 	}
+	own := r.world.PaneByLabel("checkpointer")
 	if err := c.Call(t.Context(), "pane.split", map[string]any{"target_pane_id": own, "direction": "right"}, &split); err != nil {
 		t.Fatal(err)
 	}
 	theirs := split.Pane.PaneID
-	r.closePane("orchestrator")
-	var closed []string
-	r.srv.Handle("pane.close", func(q map[string]any) (any, string) {
-		pane, _ := q["pane_id"].(string)
-		closed = append(closed, pane)
-		r.world.Destroy(pane)
-		if err := c.Call(t.Context(), "pane.rename", map[string]any{"pane_id": theirs, "label": "checkpointer"}, nil); err != nil {
-			t.Error(err)
+	rename := func(label string) {
+		t.Helper()
+		if err := c.Call(t.Context(), "pane.rename", map[string]any{"pane_id": theirs, "label": label}, nil); err != nil {
+			t.Fatal(err)
 		}
-		return map[string]any{"type": "ok"}, ""
-	})
-	op := drive(t, e, retried(t, p.Spec, failed, 2))
-	if op.State != ops.OpFailed || !strings.Contains(lastError(op), "herdr pane rename "+theirs) {
-		t.Errorf("the retry: %s: %s", op.State, lastError(op))
 	}
-	if !slices.Equal(closed, []string{own}) || len(r.world.Inputs(theirs)) != 0 {
-		t.Errorf("closed %v, not only %s; the other pane got %v", closed, own, r.world.Inputs(theirs))
+	r.closePane("orchestrator")
+	for n, advice := range []string{"herdr pane close " + own, "herdr pane rename " + theirs, "herdr pane rename " + theirs} {
+		op = drive(t, e, retried(t, p.Spec, op, n+2))
+		if op.State != ops.OpFailed || !strings.Contains(lastError(op), advice) {
+			t.Fatalf("retry %d: %s: %s", n+1, op.State, lastError(op))
+		}
+		if n == 0 {
+			r.world.Destroy(own)
+			rename("checkpointer")
+		}
 	}
+	rename("mine")
+	if op = drive(t, e, retried(t, p.Spec, op, 5)); op.State != ops.OpDone {
+		t.Fatalf("the last retry: %s: %s", op.State, lastError(op))
+	}
+	if in := r.world.Inputs(theirs); len(in) != 0 {
+		t.Errorf("the other pane got %v", in)
+	}
+	r.checkpointed("after the last retry")
 }
 
-// The same holds when the label goes to that pane after a retry that closed the
-// route's own pane and could not open another.
-func TestARetryLeavesAPaneThatGotTheLabelBetweenRetries(t *testing.T) {
+// The label is taken when the route's own pane is to get it. Once it is free
+// again, a retry goes on with the pane that is there.
+func TestARetryAfterTheLabelWasTaken(t *testing.T) {
 	r := newRig(t)
 	e, done := r.engine()
 	defer done()
 	p := r.plan(r.request("claude --model opus", "codex"))
 	r.attest(p.Key)
-	i := checkpointerStep(p.Spec)
-	failed := drive(t, e, failingAfter(t, p.Spec, i))
-	c := herdr.New(r.srv.Socket)
-	var split struct {
-		Pane struct {
-			PaneID string `json:"pane_id"`
-		} `json:"pane"`
+	r.onFault = func(point string) {
+		if point == "step:"+itoa(checkpointerStep(p.Spec))+":intended" {
+			r.fix.Fail("pane.rename", "internal")
+		}
 	}
-	if err := c.Call(t.Context(), "pane.split", map[string]any{"target_pane_id": r.world.PaneByLabel("checkpointer"), "direction": "right"}, &split); err != nil {
-		t.Fatal(err)
+	op := drive(t, e, p.Spec)
+	r.onFault = nil
+	r.fix.Fail("pane.rename", "")
+	courier := r.world.PaneByLabel("courier")
+	for n, label := range []string{"checkpointer", "courier"} {
+		if op.State != ops.OpFailed {
+			t.Fatalf("start %d: %s: %s", n+1, op.State, lastError(op))
+		}
+		if err := herdr.New(r.srv.Socket).Call(t.Context(), "pane.rename", map[string]any{"pane_id": courier, "label": label}, nil); err != nil {
+			t.Fatal(err)
+		}
+		op = drive(t, e, retried(t, p.Spec, op, n+2))
 	}
-	theirs := split.Pane.PaneID
-	r.closePane("orchestrator")
-	r.srv.Handle("pane.close", func(q map[string]any) (any, string) {
-		pane, _ := q["pane_id"].(string)
-		r.world.Destroy(pane)
-		r.srv.Handle("pane.split", func(map[string]any) (any, string) { return nil, "internal" })
-		r.srv.Handle("tab.create", func(map[string]any) (any, string) { return nil, "internal" })
-		return map[string]any{"type": "ok"}, ""
-	})
-	second := drive(t, e, retried(t, p.Spec, failed, 2))
-	if second.State != ops.OpFailed || r.world.PaneByLabel("checkpointer") != "" {
-		t.Fatalf("the retry that cannot open a pane: %s: %s", second.State, lastError(second))
+	if op.State != ops.OpDone {
+		t.Fatalf("the last start: %s: %s", op.State, lastError(op))
 	}
-	if err := c.Call(t.Context(), "pane.rename", map[string]any{"pane_id": theirs, "label": "checkpointer"}, nil); err != nil {
-		t.Fatal(err)
+	if in := r.world.Inputs(courier); len(in) != 1 {
+		t.Errorf("the courier's pane got %q", in)
 	}
-	op := drive(t, e, retried(t, p.Spec, second, 3))
-	if op.State != ops.OpFailed || !strings.Contains(lastError(op), "herdr pane rename "+theirs) {
-		t.Errorf("the next retry: %s: %s", op.State, lastError(op))
-	}
-	if in := r.world.Inputs(theirs); len(in) != 0 {
-		t.Errorf("the other pane got %v", in)
-	}
+	r.checkpointed("after the last start")
 }
 
 // checkpointerStep is the ordinal of the step that starts the checkpointer.
@@ -534,6 +569,7 @@ func TestARetryDoesNotTakeAFailedLookupForTheSamePane(t *testing.T) {
 	}
 	r.onFault = nil
 	r.fix.Fail("agent.get", "")
+	r.closePane("checkpointer")
 	if op := drive(t, e, retried(t, p.Spec, second, 3)); op.State != ops.OpDone {
 		t.Fatalf("the next retry: %s: %s", op.State, lastError(op))
 	}
@@ -573,7 +609,7 @@ func TestARetryAsksAboutACheckpointerOfAnEarlierVersion(t *testing.T) {
 			}
 			op := drive(t, e, retried(t, p.Spec, failed, 2))
 			if moved {
-				if op.State != ops.OpFailed || !strings.Contains(op.Reason, "herdr pane close "+pane+" and run up again") {
+				if op.State != ops.OpFailed || !strings.Contains(op.Reason, "herdr pane close "+pane+",") {
 					t.Fatalf("the retry: %s: %s", op.State, op.Reason)
 				}
 				r.closePane("checkpointer")
