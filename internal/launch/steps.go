@@ -84,14 +84,27 @@ func Decide(step Step, n int, recordedDone bool, marker Marker) Decision {
 	}
 }
 
+// probeNotRun is the lowest status a shell uses for a command that did not
+// give its own answer: 126 cannot be run, 127 is not found, and 128 and more
+// ended by a signal.
+const probeNotRun = 126
+
 // DecideProbe maps the markers of a step's probe to what resume does. A probe
-// without a result is run again, since a probe only observes.
+// without a result is run again, since a probe only observes. One that could
+// not look proves nothing, so a person settles the step.
 func DecideProbe(step Step, n int, marker Marker) Decision {
 	if marker.State != MarkerFinished {
 		return Decision{Action: ActionProbe, Reason: fmt.Sprintf("the probe of step %d has no result", n)}
 	}
 	if marker.RC == 0 {
 		return Decision{Action: ActionDone, Reason: fmt.Sprintf("the probe of step %d exited 0", n)}
+	}
+	if marker.RC >= probeNotRun {
+		return Decision{
+			Action: ActionStop,
+			Reason: fmt.Sprintf("the probe of step %d (%s) exited %d, so it did not look and the step's effect is unknown", n, step.Command, marker.RC),
+			Resume: resumeLines(step, n),
+		}
 	}
 	if step.Once {
 		return Decision{

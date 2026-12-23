@@ -816,6 +816,10 @@ func TestProbeOutcome(t *testing.T) {
 		{"nonzero runs the step again", probe, finished(1), ActionRun, nil},
 		{"once is done on zero", once, finished(0), ActionDone, nil},
 		{"once is never rerun", once, finished(1), ActionStop, []string{"herdsman up --continue --step 2=done"}},
+		{"a probe not found stops", probe, finished(127), ActionStop, []string{"herdsman up --continue --step 2=done", "herdsman up --continue --step 2=rerun"}},
+		{"a probe that may not run stops", probe, finished(126), ActionStop, []string{"herdsman up --continue --step 2=done", "herdsman up --continue --step 2=rerun"}},
+		{"a probe ended by a signal stops", probe, finished(137), ActionStop, []string{"herdsman up --continue --step 2=done", "herdsman up --continue --step 2=rerun"}},
+		{"once with a probe not found stops", once, finished(127), ActionStop, []string{"herdsman up --continue --step 2=done"}},
 		{"probe never ran", probe, Marker{State: MarkerNotStarted}, ActionProbe, nil},
 		{"probe uncertain runs again", probe, Marker{State: MarkerUncertain}, ActionProbe, nil},
 	}
