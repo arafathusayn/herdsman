@@ -1,7 +1,10 @@
 package wtree
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"slices"
 
 	"github.com/arafathusayn/herdsman/internal/gitrefs"
@@ -17,9 +20,12 @@ type Doubt struct {
 func (d *Doubt) Error() string { return d.Reason }
 
 // claim ties each record to the worktree it was made for, which has its task's
-// name wherever it stands. A worktree that a record only looks to be about is
-// told so instead. The records that name their tree come first, one of an
-// earlier version gets only what they leave, and two never share a worktree.
+// name wherever it stands. One that stands elsewhere than it is recorded is in
+// doubt all the same: git's hooks can have put another in its place while it was
+// made, so what a record knows its tree by can keep a command from a worktree but
+// never lead it to one. A worktree that a record only looks to be about is in
+// doubt too. The records that name their tree come first, one of an earlier
+// version gets only what they leave, and two never share a worktree.
 func claim(rows []Row, recorded []Worktree) {
 	for i, row := range rows {
 		if row.GitDir != "" {
@@ -43,7 +49,11 @@ func claim(rows []Row, recorded []Worktree) {
 		for at, by := range claims {
 			taken[at] = taken[at] || len(by) > 0
 			if len(by) == 1 {
-				rows[at].Task, rows[at].Record = recorded[by[0]].Task, &recorded[by[0]]
+				record := &recorded[by[0]]
+				rows[at].Task, rows[at].Record = record.Task, record
+				if !gitrefs.SamePlace(rows[at].Path, record.Path) {
+					rows[at].Doubt = &Doubt{Task: record.Task, Reason: fmt.Sprintf("ledger: task %q is recorded for the worktree %s, and git moved that one to %s; %s", record.Task, record.Path, rows[at].Path, putBack(rows[at].Path, record.Path))}
+				}
 				continue
 			}
 			for _, i := range by {
@@ -81,6 +91,15 @@ func claim(rows []Row, recorded []Worktree) {
 			}
 		}
 	}
+}
+
+// putBack says how a worktree gets back to where it is recorded. Git moves one
+// into a folder that is there already, so that must be gone first.
+func putBack(from, to string) string {
+	if _, err := os.Lstat(to); errors.Is(err, fs.ErrNotExist) {
+		return fmt.Sprintf("put it back with git worktree move %s %s", from, to)
+	}
+	return fmt.Sprintf("something else is at %s now, so only git worktree remove can free either of them", to)
 }
 
 // ownerOf finds the worktree a record was made for, or returns -1. Its git

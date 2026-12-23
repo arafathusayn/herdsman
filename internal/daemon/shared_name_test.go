@@ -256,9 +256,9 @@ func TestATreeIsNotAnsweredForWithItsNamesakesRecords(t *testing.T) {
 	}
 }
 
-// A tree that was moved leaves its record at a path where nothing stands. Then
-// the name belongs to no other tree.
-func TestAMovedTreeKeepsItsRecord(t *testing.T) {
+// A tree that was moved leaves its record at a path where nothing stands. Its
+// task is refused by name until the tree is back there.
+func TestAMovedTreeIsRefusedByName(t *testing.T) {
 	f := newCleanFixture(t, "[]")
 	// A record is made after its tree, and counts whole seconds.
 	tree, _ := f.addTask("foo", true, time.Now().Add(time.Minute))
@@ -267,15 +267,14 @@ func TestAMovedTreeKeepsItsRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixtureGit(t, f.main, "worktree", "move", tree, moved)
-	plans := f.plan(WorktreeCleanPlanRequest{Selector: "foo"}).Plans
-	if len(plans) != 1 || plans[0].Path != moved {
-		t.Fatalf("%+v", plans)
+	if plan, err := f.svc.CleanPlan(t.Context(), WorktreeCleanPlanRequest{Dir: f.main, Selector: "foo"}); err == nil {
+		t.Fatalf("%+v", plan)
 	}
-	planned, err := f.svc.TeardownPlan(context.Background(), WorktreeTeardownPlanRequest{Dir: f.main, Selector: "foo"})
-	if err != nil || len(planned.Plans) != 1 || planned.Plans[0].Worktree != moved {
-		t.Fatalf("%+v %v", planned, err)
+	if planned, err := f.svc.TeardownPlan(t.Context(), WorktreeTeardownPlanRequest{Dir: f.main, Selector: "foo"}); err == nil {
+		t.Fatalf("%+v", planned)
 	}
-	if reports := f.cleanPlanned(plans); reports[0].Error != "" || stands(t, moved) {
+	fixtureGit(t, f.main, "worktree", "move", moved, tree)
+	if reports := f.cleanPlanned(f.plan(WorktreeCleanPlanRequest{Selector: "foo"}).Plans); reports[0].Error != "" || stands(t, tree) {
 		t.Fatalf("%+v", reports)
 	}
 }

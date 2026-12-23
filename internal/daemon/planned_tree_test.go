@@ -103,9 +103,10 @@ func (f *cleanFixture) stop(plans []ledger.Plan) []WorktreeTeardownReport {
 	return done.Reports
 }
 
-// The record of a tree that git moved is that tree's, and not that of another
-// one that carries the name.
-func TestARecordFollowsOnlyItsOwnMovedTree(t *testing.T) {
+// The record of a tree that git moved is not that of another one with the name,
+// and it does not lead a command to where the tree stands now either. Back in
+// its place, the tree is the task's as before.
+func TestARecordDoesNotFollowItsMovedTree(t *testing.T) {
 	f, trees := namesakes(t, "b")
 	world := f.serve(trees["b"])
 	moved := filepath.Join(f.folder("c"), "foo")
@@ -114,12 +115,19 @@ func TestARecordFollowsOnlyItsOwnMovedTree(t *testing.T) {
 	if plans, err := f.stopPlan(WorktreeTeardownPlanRequest{Selector: trees["a"]}); err == nil {
 		t.Fatalf("a/foo was given the ledger of b/foo: %+v", plans)
 	}
-	plans, err := f.stopPlan(WorktreeTeardownPlanRequest{Selector: moved})
-	if err != nil || len(plans) != 1 || len(plans[0].Lines) != 1 || plans[0].Worktree != moved {
+	advice := "git worktree move " + moved + " " + trees["b"]
+	if plans, err := f.stopPlan(WorktreeTeardownPlanRequest{Selector: moved}); err == nil || !strings.Contains(err.Error(), advice) {
 		t.Fatalf("%+v %v", plans, err)
 	}
-	plans, err = f.stopPlan(WorktreeTeardownPlanRequest{All: true})
-	if err != nil || len(plans) != 1 || plans[0].Worktree != moved {
+	if plans, err := f.stopPlan(WorktreeTeardownPlanRequest{All: true}); err != nil || len(plans) != 0 {
+		t.Fatalf("%+v %v", plans, err)
+	}
+	if skipped := f.plan(WorktreeCleanPlanRequest{All: true}); len(skipped.Plans) != 0 || !strings.Contains(strings.Join(skipped.Warnings, "\n"), advice) {
+		t.Fatalf("%+v", skipped)
+	}
+	f.move(moved, trees["b"])
+	plans, err := f.stopPlan(WorktreeTeardownPlanRequest{All: true})
+	if err != nil || len(plans) != 1 || len(plans[0].Lines) != 1 || plans[0].Worktree != trees["b"] {
 		t.Fatalf("%+v %v", plans, err)
 	}
 	if reports := f.stop(plans); reports[0].Error != "" || len(world.calls) == 0 {
@@ -127,17 +135,17 @@ func TestARecordFollowsOnlyItsOwnMovedTree(t *testing.T) {
 	}
 	world.pids = nil
 	cleaned := f.plan(WorktreeCleanPlanRequest{All: true}).Plans
-	if len(cleaned) != 1 || cleaned[0].Path != moved {
+	if len(cleaned) != 1 || cleaned[0].Path != trees["b"] {
 		t.Fatalf("%+v", cleaned)
 	}
-	if reports := f.cleanPlanned(cleaned); reports[0].Error != "" || stands(t, moved) || !stands(t, trees["a"]) {
+	if reports := f.cleanPlanned(cleaned); reports[0].Error != "" || stands(t, trees["b"]) || !stands(t, trees["a"]) {
 		t.Fatalf("%+v", reports)
 	}
 }
 
-// A record is the tree's that it was made for, wherever git moved it, or else
-// nobody's. One of an earlier version does not say which tree that is, so it is
-// nobody's once anything speaks against the tree at its path.
+// A record is only the tree's that it was made for, and only while that stands
+// where it is recorded. One of an earlier version does not say which tree that
+// is, so it is nobody's once anything speaks against the tree at its path.
 func TestARecordIsOnlyItsOwnTrees(t *testing.T) {
 	// Each returns where the recorded tree is by now, and the others that have
 	// its name, its path or its branch.
@@ -217,15 +225,9 @@ func TestARecordIsOnlyItsOwnTrees(t *testing.T) {
 				ofTask := func(plans []string) []string {
 					return slices.DeleteFunc(plans, func(path string) bool { return path == filepath.Join(f.root, "c", "foo") && path != own })
 				}
-				var want []string
 				if own != "" {
-					plans, err := f.stopPlan(WorktreeTeardownPlanRequest{Selector: own})
-					found := err == nil && len(plans) == 1 && len(plans[0].Lines) == 1
-					if found == earlier {
-						t.Errorf("%s: %+v %v", own, plans, err)
-					}
-					if !earlier {
-						want = []string{own}
+					if plans, err := f.stopPlan(WorktreeTeardownPlanRequest{Selector: own}); err == nil && len(plans) == 1 && len(plans[0].Lines) > 0 {
+						t.Errorf("%s: %+v", own, plans)
 					}
 				}
 				stops, err := f.svc.TeardownPlan(t.Context(), WorktreeTeardownPlanRequest{Dir: f.main, All: true})
@@ -240,8 +242,8 @@ func TestARecordIsOnlyItsOwnTrees(t *testing.T) {
 				for _, plan := range cleans.Plans {
 					cleaned = append(cleaned, plan.Path)
 				}
-				if !slices.Equal(ofTask(stopped), want) || !slices.Equal(ofTask(cleaned), want) {
-					t.Errorf("a pass stops %v and cleans %v, want %v", stopped, cleaned, want)
+				if len(ofTask(stopped)) != 0 || len(ofTask(cleaned)) != 0 {
+					t.Errorf("a pass stops %v and cleans %v", stopped, cleaned)
 				}
 				for _, path := range others {
 					skipped := func(warning string) bool { return strings.HasPrefix(warning, "skipped "+path+": ledger: task \"foo\"") }
@@ -414,54 +416,22 @@ func TestATreeThatTookThePathIsNotRecordedAsTheNewOne(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			plans := f.plan(WorktreeCleanPlanRequest{All: true}).Plans
+			if point == "a hook makes one" {
+				// Nothing tells it from the task's own, so neither is touched.
+				if len(plans) != 0 {
+					t.Errorf("clean would take %+v", plans)
+				}
+				return
+			}
 			if got := f.recorded("zulu"); got.Path != tree || got.Tree.SameTree(theirs) {
 				t.Errorf("recorded %+v; the other tree is %+v", got, theirs)
 			}
-			plans := f.plan(WorktreeCleanPlanRequest{All: true}).Plans
 			if len(plans) != 1 || plans[0].Task != "zulu" || plans[0].Path != tree {
 				t.Errorf("clean would take %+v", plans)
 			}
 		})
 	}
-}
-
-// A new worktree is not known while another new one cannot be explained. Tasks
-// that are made at the same time explain each other's.
-func TestANewTreeIsKnownBesideThoseOfOtherTasks(t *testing.T) {
-	f := newCleanFixture(t, "[]")
-	journal := &taskJournal{}
-	f.svc.tasks = journal
-	common := filepath.Join(f.main, ".git")
-	mine, other := filepath.Join(f.root, "mine"), filepath.Join(f.root, "other")
-	before, err := linkedTrees(common)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tree := range []string{mine, other} {
-		fixtureGit(t, f.main, "worktree", "add", "-q", tree)
-	}
-	theirs, err := gitrefs.IdentityAt(common, other)
-	if err != nil {
-		t.Fatal(err)
-	}
-	known := func(when string, want bool) {
-		t.Helper()
-		if _, err := f.svc.newTree(common, mine, before); (err == nil) != want {
-			t.Errorf("%s: %v", when, err)
-		}
-	}
-	known("nothing says who made the other", false)
-	journal.pending.Store(treeStep+other, nil)
-	known("a task is about to make the other", true)
-	journal.pending.Delete(treeStep + other)
-	if err := os.WriteFile(filepath.Join(theirs.GitDir, taskMarkerName), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	known("a task made the other", true)
-	if before, err = linkedTrees(common); err != nil {
-		t.Fatal(err)
-	}
-	known("it was there before", false)
 }
 
 // What is done with the worktree of an earlier version's record does not tie the
@@ -511,8 +481,10 @@ func TestATreeInAnothersPlaceIsNotTiedToItsTask(t *testing.T) {
 			if _, err := f.svc.Go(t.Context(), WorktreeGoRequest{Dir: f.main, Selector: host}); err != nil {
 				t.Fatal(err)
 			}
-			if plans, err := f.stopPlan(WorktreeTeardownPlanRequest{Selector: host}); err != nil {
-				t.Fatal(err)
+			if plans, err := f.stopPlan(WorktreeTeardownPlanRequest{Selector: host}); known != (err != nil) {
+				t.Fatalf("%+v %v", plans, err)
+			} else if known {
+				// It is alpha's, and not in its place.
 			} else if reports := f.stop(plans); reports[0].Error != "" {
 				t.Fatalf("%+v", reports)
 			}
@@ -833,14 +805,14 @@ func TestAnApprovedStopFollowsTheRecordItWasApprovedWith(t *testing.T) {
 				f, trees := namesakes(t, "b")
 				world := f.serve(trees["b"])
 				moved := filepath.Join(f.folder("c"), "foo")
-				f.move(trees["b"], moved)
-				plans, err := f.stopPlan(WorktreeTeardownPlanRequest{Selector: moved})
+				plans, err := f.stopPlan(WorktreeTeardownPlanRequest{Selector: trees["b"]})
 				if err != nil || len(plans) != 1 || len(plans[0].Lines) != 1 {
 					t.Fatalf("%+v %v", plans, err)
 				}
 				if journaled {
 					bench := journalFor(t, f.svc)
 					bench.crash(t, f.svc, "step:0:intended", WorktreeTeardownRequest{Dir: f.main, Plans: plans})
+					f.move(trees["b"], moved)
 					change(t, f, trees, moved)
 					engine := bench.restart(f.svc)
 					if err := engine.Recover(t.Context()); err != nil {
@@ -850,6 +822,7 @@ func TestAnApprovedStopFollowsTheRecordItWasApprovedWith(t *testing.T) {
 						t.Errorf("%s: %s", op.State, op.Reason)
 					}
 				} else {
+					f.move(trees["b"], moved)
 					change(t, f, trees, moved)
 					if reports := f.stop(plans); reports[0].Error != "" {
 						t.Errorf("%+v", reports)
@@ -1201,7 +1174,10 @@ func TestARestoredTreeDoesNotTakeAMovedTreesRecord(t *testing.T) {
 	if err := RecordRestoredTree(ctx, recovery, reports[0].Snapshot, restored); err != nil {
 		t.Fatal(err)
 	}
-	if plans := f.plan(WorktreeCleanPlanRequest{All: true}).Plans; len(plans) != 1 || plans[0].Path != moved {
+	if got := f.recorded("foo"); got.Path != trees["a"] {
+		t.Fatalf("%+v", got)
+	}
+	if plans := f.plan(WorktreeCleanPlanRequest{All: true}).Plans; len(plans) != 0 {
 		t.Fatalf("%+v", plans)
 	}
 }

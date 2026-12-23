@@ -11,7 +11,8 @@ import (
 )
 
 // A record that names its tree is asked before one that only has a path and a
-// branch, in whatever order they are, and one tree is never two tasks'.
+// branch, in whatever order they are, and one tree is never two tasks'. Here the
+// tree does not stand where that record says.
 func TestOneWorktreeIsNeverTwoTasks(t *testing.T) {
 	root := t.TempDir()
 	gitDir, link := filepath.Join(root, "admin"), filepath.Join(root, "link")
@@ -34,7 +35,7 @@ func TestOneWorktreeIsNeverTwoTasks(t *testing.T) {
 	}
 	for name, test := range map[string]struct {
 		recorded []Worktree
-		task     string // Empty when the worktree is in doubt.
+		task     string // Empty when it is in doubt whose the worktree is.
 	}{
 		"the earlier record comes last":  {[]Worktree{known("alpha", "/elsewhere"), earlier("zulu", path)}, "alpha"},
 		"the earlier record comes first": {[]Worktree{earlier("alpha", path), known("zulu", "/elsewhere")}, "zulu"},
@@ -47,7 +48,7 @@ func TestOneWorktreeIsNeverTwoTasks(t *testing.T) {
 			claim(rows, test.recorded)
 			row := rows[0]
 			if test.task != "" {
-				if row.Task != test.task || row.Record == nil || row.Record.Task != test.task || row.Doubt != nil {
+				if row.Task != test.task || row.Record == nil || row.Record.Task != test.task || row.Doubt == nil || !strings.Contains(row.Doubt.Reason, "git worktree move "+path+" /elsewhere") {
 					t.Errorf("%+v", row)
 				}
 				return
@@ -56,5 +57,16 @@ func TestOneWorktreeIsNeverTwoTasks(t *testing.T) {
 				t.Errorf("%+v %v", row, row.Doubt)
 			}
 		})
+	}
+}
+
+// Git would move a worktree into a folder that is at its recorded place.
+func TestPutBackLooksAtThePlace(t *testing.T) {
+	root := t.TempDir()
+	if got := putBack("/now", filepath.Join(root, "free")); !strings.Contains(got, "git worktree move /now ") {
+		t.Error(got)
+	}
+	if got := putBack("/now", root); strings.Contains(got, "git worktree move") {
+		t.Error(got)
 	}
 }
