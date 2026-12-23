@@ -369,6 +369,7 @@ func PlanUp(q UpRequest) (*UpPlan, error) {
 	if !q.NoAdjutant {
 		add("create the private inbox", effectInbox, "inbox:"+p.Inbox, ops.RetryIdempotent, with(func(d *stepData) { d.PolicyFiles = q.PolicyFiles }))
 	}
+	secretEnv(channelEnv, q)
 	firstEnv := mergeEnv(channelEnv, coordinators[0].spec.Env)
 	sandboxes := map[string]*sandboxData{}
 	if profile.ShapeFor(q.Policy) == profile.ShapeOwnClone {
@@ -508,6 +509,15 @@ func announceStarted(steps []ops.StepSpec, p *UpPlan, q UpRequest) {
 		panic(err) // only strings
 	}
 	steps[len(steps)-1].Events = []ops.Event{{Topic: TopicStarted, Payload: string(payload)}}
+}
+
+// secretEnv names the secret references for the herdsman commands an agent
+// runs, so that they hide the values. A confined agent goes without: its
+// sandbox can keep the keychain from a command, which then refuses to run.
+func secretEnv(env map[string]string, q UpRequest) {
+	if q.SecretRefs != "" && profile.ShapeFor(q.Policy) != profile.ShapeOwnClone {
+		env[secrets.RefsVariable] = q.SecretRefs
+	}
 }
 
 // addCheckpointer adds the checkpointer pane when the orchestrator's kind has

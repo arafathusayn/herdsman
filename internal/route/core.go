@@ -153,6 +153,7 @@ func planCore(q UpRequest, p *UpPlan, coordinators []compiled, text *strings.Bui
 		// inbox in the daemon's route registry.
 		fmt.Fprintf(text, "channel: the daemon's, callers identified by their execution\n")
 	}
+	secretEnv(channelEnv, q)
 	routeID := core.UUIDOf(q.Core.Owner, q.Repo, q.Route)
 	space := core.OpaqueID(q.Core.Owner, q.Repo, q.Route, "space")
 	n := 0
