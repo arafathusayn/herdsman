@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/arafathusayn/herdsman/internal/approvals"
+	"github.com/arafathusayn/herdsman/internal/repoconfig"
 	contracts "github.com/arafathusayn/herdsman/proto"
 	"github.com/arafathusayn/herdsman/sdk/config"
 )
@@ -183,21 +183,14 @@ func repoRoot() string {
 	}
 }
 
-// repositoryKey names the repository at root in the user file, from its
-// origin remote. A repository with no remote has no overrides.
+// repositoryKey names the repository at root in the user file. A repository
+// with no remote, or one git cannot read, has no overrides to show.
 func repositoryKey(root string) string {
 	if root == "" {
 		return ""
 	}
-	cmd := exec.Command("git", "-C", root, "remote", "get-url", "origin")
-	cmd.Env = slices.DeleteFunc(os.Environ(), func(pair string) bool {
-		return strings.HasPrefix(pair, "GIT_DIR=") || strings.HasPrefix(pair, "GIT_WORK_TREE=")
-	})
-	out, err := cmd.Output()
-	if err != nil {
-		return ""
-	}
-	return config.RepositoryKey(string(out))
+	key, _ := repoconfig.Key(root)
+	return key
 }
 
 func (a *configArgs) options() config.Options {

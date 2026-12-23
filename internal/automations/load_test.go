@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/arafathusayn/herdsman/internal/policy"
+	sdkconfig "github.com/arafathusayn/herdsman/sdk/config"
 )
 
 func sourcedRig(t *testing.T, rule Rule, deny ...string) *rig {
@@ -132,5 +135,28 @@ func TestApprovedAnswersForTheRulesCurrentChecksum(t *testing.T) {
 	r.approve(t, rule)
 	if ok, err := r.engine.Approvals.Approved("proj", rule); !ok || err != nil {
 		t.Fatalf("%v %v", ok, err)
+	}
+}
+
+func TestLoadProjectReadsTheUsersOverrideForTheRepository(t *testing.T) {
+	project := t.TempDir()
+	environ := []string{"HOME=" + t.TempDir()}
+	for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "https://github.com/acme/app.git"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = project
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	user := sdkconfig.UserDir(environ)
+	if err := os.MkdirAll(user, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(user, "config.toml"), []byte("[policy]\ndeny = [\"rm\"]\n[projects.\"github.com/acme/app\".policy]\ndeny = [\"curl\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, pol, err := LoadProject(project, environ)
+	if err != nil || !slices.Equal(pol.Deny, []string{"rm", "curl"}) {
+		t.Fatalf("%v %v", pol.Deny, err)
 	}
 }

@@ -484,3 +484,28 @@ func TestConfigApprovalsReportsADamagedStore(t *testing.T) {
 		t.Fatal("cleared a damaged store")
 	}
 }
+
+// overridden makes a repository whose limits are written only under its own
+// name in the user's file.
+func overridden(t *testing.T) string {
+	t.Helper()
+	configHome(t)
+	root := gitRepo(t, "git@github.com:acme/app.git")
+	userConfig(t, "[projects.\"github.com/acme/app\".policy]\nprofile = \"restricted\"\ndeny = [\"daemon_*\"]\n")
+	return root
+}
+
+func TestRepositoryOverridesReachTheToolDenyList(t *testing.T) {
+	overridden(t)
+	deny, err := mcpDeny("", []string{"suggest_*"})()
+	if err != nil || strings.Join(deny, " ") != "suggest_* daemon_*" {
+		t.Fatalf("%v %v", deny, err)
+	}
+}
+
+func TestRepositoryOverridesReachThePairMode(t *testing.T) {
+	root := overridden(t)
+	if got := upPairMode(parsed(t), root); got != "manual" {
+		t.Fatalf("mode = %s", got)
+	}
+}

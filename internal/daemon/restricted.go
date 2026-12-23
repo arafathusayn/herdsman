@@ -12,6 +12,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/launch"
 	"github.com/arafathusayn/herdsman/internal/policy"
 	"github.com/arafathusayn/herdsman/internal/profile"
+	"github.com/arafathusayn/herdsman/internal/repoconfig"
 	"github.com/arafathusayn/herdsman/sdk/config"
 )
 
@@ -19,11 +20,11 @@ import (
 // The daemon reads it itself, so a caller cannot claim a looser profile. It
 // also names the files a sandbox root must never hold.
 func repoPolicy(repo string) (policy.Policy, []string, error) {
-	return loadPolicy(repo, "")
+	return loadPolicy(config.Options{RepoRoot: repo})
 }
 
-func loadPolicy(repo, userDir string) (policy.Policy, []string, error) {
-	result, err := config.Load(config.Options{RepoRoot: repo, UserDir: userDir})
+func loadPolicy(opts config.Options) (policy.Policy, []string, error) {
+	result, err := repoconfig.Load(opts)
 	if err != nil {
 		return policy.Policy{}, nil, err
 	}
@@ -51,7 +52,7 @@ type taskShape struct {
 // shapeOf reads the profile. An unreadable configuration stops the task, since
 // a task that ran looser than its configuration asks could not be undone.
 func (s *WorktreeService) shapeOf(r *repository) (taskShape, error) {
-	governing, protected, err := loadPolicy(r.main, s.ConfigDir)
+	governing, protected, err := loadPolicy(config.Options{RepoRoot: r.main, UserDir: s.ConfigDir})
 	if err != nil {
 		var legacy bool
 		if governing, protected, legacy = legacyPolicy(r.main, s.ConfigDir); !legacy {
@@ -86,7 +87,11 @@ func legacyPolicy(repo, userDir string) (policy.Policy, []string, bool) {
 	if err != nil {
 		return policy.Policy{}, nil, false
 	}
-	user, protected, err := loadPolicy("", userDir)
+	key, err := repoconfig.Key(repo)
+	if err != nil {
+		return policy.Policy{}, nil, false
+	}
+	user, protected, err := loadPolicy(config.Options{UserDir: userDir, ProjectKey: key})
 	if err != nil {
 		return policy.Policy{}, nil, false
 	}
