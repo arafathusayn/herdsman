@@ -315,6 +315,13 @@ herdsman web --open
 
 Homebrew installs from a tap outside its own only after you trust it; `brew trust` does that once. Later, `brew upgrade --cask herdsman` gets new releases.
 
+Release candidates have their own cask, `herdsman@preview`, which carries the newest release, candidate or final. Only one of the two casks can be installed, so to switch:
+
+```sh
+brew uninstall --cask herdsman
+brew install --cask arafathusayn/tap/herdsman@preview
+```
+
 Or download the archive for macOS or Linux from [Releases](https://github.com/arafathusayn/herdsman/releases), or build from a clone with Go and Bun: `make build` writes `bin/herdsman`.
 
 For a source build, initialize the pinned Reactre submodule with `git submodule update --init web/vendor/reactre`
@@ -365,7 +372,7 @@ herdsman web --public-url https://<machine>.<tailnet>.ts.net
 | GitHub CLI (`gh`) | A version with `gh skill` (tested with 2.101.0) to install the skill; any recent version when the route opens pull requests. |
 | Memory checkpoint command | Needed in the orchestrator's harness. The checkpointer's default prompt is built into `herdsman checkpointer` (`PROMPT` overrides it). |
 
-`gh skill install` takes the skill from the latest release. Keep the skill and the `herdsman` binary on the same release: `gh skill update` for the skill, `brew upgrade --cask herdsman` for the binary. The daemon is on `main` and comes with the next release; a skill linked from a clone of `main` needs a `herdsman` built from `main`.
+`gh skill install` takes the skill from the latest release. Keep the skill and the `herdsman` binary on the same release: `gh skill update` for the skill, `brew upgrade --cask herdsman` for the binary (`herdsman@preview` on the preview channel). The daemon is on `main` and comes with the next release; a skill linked from a clone of `main` needs a `herdsman` built from `main`.
 
 ## Develop
 

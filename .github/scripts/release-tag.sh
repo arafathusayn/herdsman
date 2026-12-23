@@ -6,8 +6,10 @@
 #     build signs and writes the Homebrew cask. Fails when the checksums differ.
 #
 #   release-tag.sh publish <tag>
-#     Uploads the files of that second build, unchanged, then pushes the cask.
+#     Uploads the files of that second build, unchanged, then pushes the casks.
 #     It never builds; GoReleaser's own publishing would build a third time.
+#     A prerelease tag (v1.2.3-rc.1) reaches only the herdsman@preview cask. A
+#     final one reaches herdsman, and herdsman@preview unless that is ahead.
 #
 # RELEASE_STATE (default RUNNER_TEMP) holds the caches and the first checksums.
 set -euo pipefail
@@ -17,6 +19,7 @@ goreleaser=${GORELEASER:-goreleaser}
 state=${RELEASE_STATE:-${RUNNER_TEMP:-}}
 first_sums="${state:?set RELEASE_STATE or RUNNER_TEMP}/checksums-first.txt"
 cask=dist/homebrew/Casks/herdsman.rb
+preview_cask=dist/homebrew/Casks/herdsman@preview.rb
 tap=git@github.com:arafathusayn/homebrew-tap.git
 
 build() {
@@ -30,6 +33,29 @@ build() {
   fi
   mv "$state/checksums-candidate.txt" "$first_sums"
   echo "release-tag: the two builds are identical"
+}
+
+# write_preview_cask turns the built cask into the preview channel's: the same
+# files under another name. It fails when the built cask is not the expected shape.
+write_preview_cask() {
+  if ! awk '
+    $0 == "cask \"herdsman\" do" { print "cask \"herdsman@preview\" do"; named = 1; next }
+    $0 == "  binary \"herdsman\"" { print "  conflicts_with cask: \"herdsman\"\n"; placed = 1 }
+    { print }
+    END { exit !(named && placed) }
+  ' "$cask" >"$preview_cask"; then
+    echo "release-tag: $cask is not the expected shape" >&2
+    exit 1
+  fi
+}
+
+# preview_is_ahead <cask> <version> says whether the published preview is of a
+# later version than this final release, as when an old release line gets a fix.
+preview_is_ahead() {
+  local now
+  [[ -f $1 ]] || return 1
+  now=$(sed -n 's/^  version "\([0-9.]*\).*/\1/p' "$1")
+  [[ $now != "$2" && $(printf '%s\n%s\n' "$now" "$2" | sort -V | tail -n 1) == "$now" ]]
 }
 
 publish() {
@@ -46,6 +72,7 @@ publish() {
       exit 1
     fi
   done
+  write_preview_cask
 
   local assets=() name notes=(--generate-notes) pre=()
   while read -r _ name; do
@@ -63,8 +90,13 @@ publish() {
   export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -F /dev/null"
   git clone --depth 1 --branch main "$tap" "$clone"
   mkdir -p "$clone/Casks"
-  cp "$cask" "$clone/Casks/herdsman.rb"
-  git -C "$clone" add Casks/herdsman.rb
+  if [[ $tag == *-* ]]; then
+    cp "$preview_cask" "$clone/Casks/"
+  else
+    cp "$cask" "$clone/Casks/"
+    preview_is_ahead "$clone/Casks/herdsman@preview.rb" "${tag#v}" || cp "$preview_cask" "$clone/Casks/"
+  fi
+  git -C "$clone" add Casks
   git -C "$clone" -c user.name=herdsman-release -c user.email=release@users.noreply.github.com \
     commit -m "herdsman $tag"
   git -C "$clone" push origin main

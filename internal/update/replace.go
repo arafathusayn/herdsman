@@ -40,6 +40,16 @@ func managed(path string) bool {
 	})
 }
 
+// caskOf names the Homebrew cask that installed the file: the stable or the
+// preview one.
+func caskOf(path string) string {
+	_, rest, _ := strings.Cut(filepath.ToSlash(path), "/Caskroom/")
+	if cask, _, ok := strings.Cut(rest, "/"); ok {
+		return cask
+	}
+	return "herdsman"
+}
+
 // candidateFile is the part of *os.File that writing a new binary uses.
 type candidateFile interface {
 	Write([]byte) (int, error)
@@ -84,7 +94,7 @@ func Replace(ctx context.Context, exe string, binary []byte, version string, smo
 		return fmt.Errorf("find the running binary: %w", err)
 	}
 	if managed(target) {
-		return fmt.Errorf("%w (%s): upgrade it there, for example with brew upgrade --cask herdsman", ErrManaged, target)
+		return fmt.Errorf("%w (%s): upgrade it there, for example with brew upgrade --cask %s", ErrManaged, target, caskOf(target))
 	}
 	st, err := statFile(target)
 	if err != nil {

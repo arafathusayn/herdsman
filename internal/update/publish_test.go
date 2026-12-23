@@ -14,7 +14,7 @@ n=$(cat "$FAKE/count" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$FAKE/cou
 if [ "${DIFFER:-}" = 1 ]; then echo "$n" > dist/a.tar.gz; else echo same > dist/a.tar.gz; fi
 (cd dist && shasum -a 256 a.tar.gz > checksums.txt)
 echo sig > dist/checksums.txt.sig
-echo cask > dist/homebrew/Casks/herdsman.rb
+printf '%s\n' "${CASK:-cask \"herdsman\" do}" '  version "1.2.3"' '  binary "herdsman"' 'end' > dist/homebrew/Casks/herdsman.rb
 echo "goreleaser $GOCACHE $*" >> "$FAKE/log"
 `
 
@@ -98,6 +98,83 @@ func TestPublishFinalReleaseIsNotAPrerelease(t *testing.T) {
 	}
 	if strings.Contains(b.log(t), "--prerelease") {
 		t.Fatal("a final release was marked as a prerelease")
+	}
+}
+
+const previewCask = `cask "herdsman@preview" do
+  version "1.2.3"
+  conflicts_with cask: "herdsman"
+
+  binary "herdsman"
+end
+`
+
+// A release candidate must not reach people who follow the stable cask, and a
+// final release must reach people who follow the preview, unless they are
+// already on a later version.
+func TestPublishWritesTheCaskOfTheChannel(t *testing.T) {
+	const older, same, later = `  version "1.2.3-rc.4"`, `  version "1.2.3"`, `  version "1.10.0-rc.1"`
+	for name, c := range map[string]struct {
+		tag, preview   string
+		stable, change bool
+	}{
+		"candidate, no preview yet":     {tag: "v1.2.3-rc.5", change: true},
+		"candidate over an older one":   {tag: "v1.2.3-rc.5", preview: older, change: true},
+		"final, no preview yet":         {tag: "v1.2.3", stable: true, change: true},
+		"final over its candidate":      {tag: "v1.2.3", preview: older, stable: true, change: true},
+		"final over itself":             {tag: "v1.2.3", preview: same, stable: true, change: true},
+		"final while a later candidate": {tag: "v1.2.3", preview: later, stable: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newReleaseBench(t)
+			casks := filepath.Join(b.state, "tap", "Casks")
+			if err := os.MkdirAll(casks, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			write := func(file, body string) {
+				if err := os.WriteFile(filepath.Join(casks, file), []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("herdsman.rb", "old stable\n")
+			if c.preview != "" {
+				write("herdsman@preview.rb", c.preview+"\n")
+			}
+			if out, err := b.run(t, "build"); err != nil {
+				t.Fatalf("build: %v\n%s", err, out)
+			}
+			if out, err := b.run(t, "publish", c.tag); err != nil {
+				t.Fatalf("publish: %v\n%s", err, out)
+			}
+			read := func(file string) string {
+				data, err := os.ReadFile(filepath.Join(casks, file))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(data)
+			}
+			if changed := read("herdsman.rb") != "old stable\n"; changed != c.stable {
+				t.Errorf("stable cask changed: %v, want %v", changed, c.stable)
+			}
+			want := c.preview + "\n"
+			if c.change {
+				want = previewCask
+			}
+			if got := read("herdsman@preview.rb"); got != want {
+				t.Errorf("preview cask:\n%s\nwant:\n%s", got, want)
+			}
+		})
+	}
+}
+
+func TestPublishStopsOnACaskItCannotRename(t *testing.T) {
+	b := newReleaseBench(t, `CASK=cask "renamed" do`)
+	b.run(t, "build")
+	if out, err := b.run(t, "publish", "v1.2.3-rc.1"); err == nil {
+		t.Fatalf("published:\n%s", out)
+	}
+	if strings.Contains(b.log(t), "gh release") {
+		t.Fatal("the release was created")
 	}
 }
 
