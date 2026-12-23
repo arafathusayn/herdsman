@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -86,6 +88,39 @@ func TestApprovalIsPerChecksum(t *testing.T) {
 	}
 	if err := a.Revoke("absent"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Every change is a whole read-change-write, so none overwrites another.
+func TestOverlappingApprovalChangesAreAllKept(t *testing.T) {
+	a := Approvals{Path: filepath.Join(t.TempDir(), "approvals.json")}
+	const each = 40
+	for i := range each {
+		if err := a.Approve(fmt.Sprintf("old-%d", i), "sum"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var wg sync.WaitGroup
+	for i := range each {
+		wg.Go(func() {
+			if err := a.Approve(fmt.Sprintf("new-%d", i), "sum"); err != nil {
+				t.Error(err)
+			}
+		})
+		wg.Go(func() {
+			if err := a.Revoke(fmt.Sprintf("old-%d", i)); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	for i := range each {
+		if ok, err := a.Approved(fmt.Sprintf("new-%d", i), "sum"); !ok || err != nil {
+			t.Errorf("approval new-%d was lost: %v", i, err)
+		}
+		if ok, _ := a.Approved(fmt.Sprintf("old-%d", i), "sum"); ok {
+			t.Errorf("revoked approval old-%d came back", i)
+		}
 	}
 }
 
