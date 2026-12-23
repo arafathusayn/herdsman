@@ -120,3 +120,21 @@ func TestProcessName(t *testing.T) {
 		}
 	}
 }
+
+func TestCoreRuns(t *testing.T) {
+	const app = "/Users/u/active/Herdr Core.app/Contents/MacOS/herdr-core"
+	for name, tc := range map[string]struct {
+		names, commands string
+		want            bool
+	}{
+		"the app's core":      {"    1 /sbin/launchd\n  864 " + app + "\n", "    1 /sbin/launchd\n  864 " + app + " hold --socket /s\n", true},
+		"a core on Linux":     {"  12 hc\n", "  12 /opt/bin/hc --hc-launchd /r\n", true},
+		"a script named hc":   {"  12 hc\n", "  12 /bin/sh /tmp/hc\n", false},
+		"a row that is new":   {"", "  12 /opt/bin/herdr-core serve\n", true},
+		"nothing of the kind": {"  12 zsh\n", "  12 -zsh\n\n", false},
+	} {
+		if got := coreRuns(tc.names, tc.commands); got != tc.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}

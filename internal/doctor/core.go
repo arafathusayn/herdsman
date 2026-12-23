@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -149,14 +148,15 @@ func coreStateOf(ctx context.Context, binary, socket string) (*CoreState, error)
 		return nil, fmt.Errorf("%s --version: %w", name, err)
 	}
 	st := &CoreState{Version: strings.TrimSpace(string(out))}
-	table, err := exec.CommandContext(ctx, "ps", "-axo", "comm=").Output()
+	names, err := exec.CommandContext(ctx, "ps", "-axo", "pid=,comm=").Output()
 	if err != nil {
 		return nil, fmt.Errorf("read the process table: %w", err)
 	}
-	st.Running = slices.ContainsFunc(strings.Split(string(table), "\n"), func(name string) bool {
-		return herdr.Process{Name: name, Command: name}.IsCore()
-	})
-	if !st.Running {
+	commands, err := exec.CommandContext(ctx, "ps", "-ax", "-ww", "-o", "pid=,command=").Output()
+	if err != nil {
+		return nil, fmt.Errorf("read the process table: %w", err)
+	}
+	if st.Running = coreRuns(string(names), string(commands)); !st.Running {
 		return st, nil
 	}
 	out, err = coreCommand(ctx, bin, socket, os.Environ(), "server", "status", "--json").Output()
@@ -181,6 +181,25 @@ func coreStateOf(ctx context.Context, binary, socket string) (*CoreState, error)
 		}
 	}
 	return st, nil
+}
+
+// coreRuns looks for herdr-core in the name and command columns of the process
+// table, each after the pid. The name alone is not enough: Linux names a script
+// after its own file, so a script called hc would count, and asking the core
+// for its status could then start one that was stopped.
+func coreRuns(names, commands string) bool {
+	byPID := map[string]string{}
+	for line := range strings.Lines(names) {
+		pid, name, _ := strings.Cut(strings.TrimSpace(line), " ")
+		byPID[pid] = strings.TrimSpace(name)
+	}
+	for line := range strings.Lines(commands) {
+		pid, command, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if (herdr.Process{Name: byPID[pid], Command: strings.TrimSpace(command)}).IsCore() {
+			return true
+		}
+	}
+	return false
 }
 
 // holderPIDs reads the holders' process IDs from `hc server status --json`.

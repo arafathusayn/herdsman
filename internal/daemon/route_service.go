@@ -360,7 +360,7 @@ func inspectCaller(pid int, inspect func(int) (procFacts, error)) callerFacts {
 			}
 		}
 		if depth > 0 && out.coreCommand == "" && facts.IsCore() && !below.IsCore() {
-			out.coreCommand = route.CoreTerminalCommand(below.Command)
+			out.coreCommand = route.CoreTerminalCommand(below)
 		}
 		below, pid = facts.Process, facts.ppid
 	}
