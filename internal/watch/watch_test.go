@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -305,6 +306,11 @@ func TestWaiter(t *testing.T) {
 	prog := filepath.Join(h.dir, "status-prog")
 	h.file(prog, "#!/bin/sh\nprintf '%s\\n' '== im-b (w9:p2) state= model=' '   tree not found: x  <-- TREE MISSING'\n")
 	_ = os.Chmod(prog, 0o755)
+	// macOS looks at a new script when it first runs, which can take longer than
+	// the check may.
+	if out, err := exec.Command(prog).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
 	match(t, "A12a an executable status program is run and its flags read", `HEALTH im-b TREE MISSING`, healthRun(400, "HERDSMAN_STATUS_SCRIPT", prog))
 	_ = os.Chmod(prog, 0o644)
 	out = healthRun(400, "HERDSMAN_STATUS_SCRIPT", prog)
