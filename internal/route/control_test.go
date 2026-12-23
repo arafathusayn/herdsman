@@ -263,6 +263,81 @@ func TestResumeOfAPausedRouteLiftsTheHoldAndContinues(t *testing.T) {
 	}
 }
 
+// A start can fail before it launched every agent, and the route be paused
+// then. The resume has nothing to say to an agent that never ran, and says so
+// in its plan; up goes on with the start afterwards.
+func TestResumeAfterAPauseLeavesOutAgentsThatNeverRan(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		launched int
+		retried  bool
+	}{
+		{"none ran", 0, false},
+		{"the adjutant ran", 1, false},
+		{"the adjutant ran, in the start before", 1, true},
+		{"both ran", 2, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t)
+			e, done := r.engine()
+			defer done()
+			p := r.plan(r.request("claude --model opus", "codex"))
+			r.attest(p.Key)
+			names, last := []string{p.AdjutantName, p.OrchestratorName}, -1
+			for i, seen := 0, 0; i < len(p.Spec.Steps); i++ {
+				if p.Spec.Steps[i].Effect != "route.agent" {
+					continue
+				}
+				if seen == c.launched {
+					last = i - 1
+					break
+				}
+				seen, last = seen+1, i
+			}
+			// The steps that a failed start did not reach stay in its journal.
+			failing := func(last int) ops.Spec {
+				spec := failingAfter(t, p.Spec, last)
+				spec.Steps = append(spec.Steps, p.Spec.Steps[last+1:]...)
+				return spec
+			}
+			start := drive(t, e, failing(last))
+			earlier := []*ops.Operation{start}
+			if c.retried {
+				start = drive(t, e, retried(t, failing(stepWith(t, p.Spec, "route.agent")-1), start, 2))
+				earlier = append(earlier, start)
+			}
+			if start.State != ops.OpFailed {
+				t.Fatalf("the start: %s: %s", start.State, start.Reason)
+			}
+			chain := func(q *route.ControlRequest) { q.Earlier, q.From = earlier, route.ControlPaused }
+			if op := drive(t, e, control(t, start, route.VerbPause, 1, chain).Spec); op.State != ops.OpDone {
+				t.Fatalf("pause: %s: %s", op.State, op.Reason)
+			}
+			r.srv.ForgetRequests()
+			plan := control(t, start, route.VerbResume, 2, chain)
+			if op := drive(t, e, plan.Spec); op.State != ops.OpDone {
+				t.Fatalf("resume: %s: %s", op.State, op.Reason)
+			}
+			told := r.textsTo()
+			for i, name := range names {
+				want := 0
+				if i < c.launched {
+					want = 1
+				}
+				if told[name] != want {
+					t.Errorf("%s was told %d times, not %d", name, told[name], want)
+				}
+				if said := strings.Contains(plan.Text, "leave out "+name+", which no start launched"); said != (want == 0) {
+					t.Errorf("the plan about %s:\n%s", name, plan.Text)
+				}
+			}
+			if op := drive(t, e, retried(t, p.Spec, start, 3)); op.State != ops.OpDone {
+				t.Fatalf("up after the resume: %s: %s", op.State, op.Reason)
+			}
+		})
+	}
+}
+
 func TestStopEndsSessionsKeepsWorkAndLeavesThePairPending(t *testing.T) {
 	r := newRig(t)
 	p, start, e, done := upped(t, r)

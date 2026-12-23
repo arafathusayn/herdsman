@@ -378,6 +378,10 @@ func TestOneStateDirectoryHasOneDaemon(t *testing.T) {
 	if _, err := os.Lstat(SocketPath(root)); err != nil {
 		t.Fatalf("the first daemon's socket: %v", err)
 	}
+	// The refused one leaves no record that names it as the daemon.
+	if l, ok := ReadAccountLock(root); ok {
+		t.Fatalf("the refused daemon recorded itself: %+v", l)
+	}
 }
 
 func TestOverriddenStateDirRefusesTheSupervisor(t *testing.T) {

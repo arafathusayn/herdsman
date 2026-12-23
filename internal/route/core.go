@@ -979,8 +979,13 @@ func (b *controlBuilder) planCoreControl() error {
 					b.add("lift the channel hold for "+name, effectCoreChanHold, "core-unhold:"+name, b.with(func(d *stepData) { d.Name = name }))
 				}
 			}
-			for _, name := range b.agents {
-				b.add("restore "+name, effectCoreResume, "core-resume:"+name, b.with(func(d *stepData) { d.Name = name }))
+			for _, l := range launches {
+				b.add("restore "+l.AgentName, effectCoreResume, "core-resume:"+l.AgentName, b.with(func(d *stepData) {
+					d.Name = l.AgentName
+					if unapproved(b.q.Start, b.q.Earlier, l.Intent) {
+						d.Unapproved = l.Intent
+					}
+				}))
 			}
 			startService(ServiceCheckpoint, "core-service:"+ServiceCheckpoint+"#"+strconv.Itoa(b.q.Generation))
 		}

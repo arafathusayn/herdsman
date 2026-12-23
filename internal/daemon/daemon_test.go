@@ -85,6 +85,41 @@ func postRPC(t *testing.T, c *Client, method, body string, header map[string]str
 	return resp
 }
 
+// A client that sends requests and never reads an answer loses its connection
+// and gives its slot back.
+func TestAClientThatStopsReadingIsLetGo(t *testing.T) {
+	h := newHarness(t)
+	h.stop()
+	before := replyTimeout
+	replyTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { h.stop(); replyTimeout = before })
+	h.start()
+	conn, err := net.Dial("unix", SocketPath(h.ph))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	request := "POST " + rpc.Path(daemonv1.MessageServiceName, "Hello") + " HTTP/1.1\r\nHost: herdsman\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+	closed := make(chan error, 1)
+	go func() {
+		for {
+			if _, err := io.WriteString(conn, request); err != nil {
+				closed <- err
+				return
+			}
+		}
+	}()
+	select {
+	case <-closed:
+	case <-time.After(testWait):
+		t.Fatal("the daemon still waits for a client that reads nothing")
+	}
+	eventually(t, func() bool { return len(h.d.sem) == 0 })
+	if _, err := h.client().Hello(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestHelloReportsDefaultCredential(t *testing.T) {
 	h := newHarness(t)
 	hello, err := h.client().Hello(context.Background())

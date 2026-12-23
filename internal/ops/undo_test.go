@@ -1791,6 +1791,12 @@ func TestAConflictedExportCanResolveItsOwnBarrier(t *testing.T) {
 	if !errors.As(serr, &locked) {
 		t.Fatalf("a submit during the conflict: %v", serr)
 	}
+	// Only a person ends the conflict, so nobody waits for it without a limit.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := r.eng.AwaitExport(ctx, serr); !errors.As(err, &locked) || locked.Holder != opErr.Op.ID {
+		t.Fatalf("a wait for the conflicted export: %v", err)
+	}
 	if err := r.eng.Resolve(opErr.Op.ID, 0, ops.ResolveDone); err != nil {
 		t.Fatalf("resolve: %v", err)
 	}

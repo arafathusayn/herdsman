@@ -13,6 +13,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/route"
+	"github.com/arafathusayn/herdsman/internal/runtime"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
@@ -201,7 +202,11 @@ func (s *routeService) control(ctx context.Context, call controlCall) (*daemonv1
 		}
 		defer release()
 	}
-	op, res, err := s.journalControl(ctx, call)
+	var op *ops.Operation
+	res, err := afterExport(ctx, s.d, func() (res *daemonv1.RouteControl, err error) {
+		op, res, err = s.journalControl(ctx, call)
+		return res, err
+	})
 	if op == nil {
 		return res, err
 	}
@@ -252,7 +257,8 @@ func (s *routeService) journalControl(ctx context.Context, call controlCall) (*o
 	if err != nil {
 		return nil, nil, err
 	}
-	if same {
+	left := route.FailedRelaunches(verbs)
+	if same && (call.verb != route.VerbStop || len(left) == 0) {
 		return nil, &daemonv1.RouteControl{State: "unchanged", Control: state}, nil
 	}
 	tries, err := s.attempts(call.repo, call.name, starts)
@@ -261,6 +267,9 @@ func (s *routeService) journalControl(ctx context.Context, call controlCall) (*o
 	}
 	if call.verb == route.VerbResume && state == route.ControlStopped {
 		if err := s.refuseUndelivered(call.name, tries); err != nil {
+			return nil, nil, err
+		}
+		if err := s.refuseSecondResume(ctx, call.name, start, left); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -281,11 +290,39 @@ func (s *routeService) journalControl(ctx context.Context, call controlCall) (*o
 	if err != nil {
 		var locked *ops.LockedError
 		if errors.As(err, &locked) {
-			return nil, nil, rpc.Errorf(rpc.FailedPrecondition, "%s", err.Error())
+			return nil, nil, err // afterExport answers for it
 		}
 		return nil, nil, rpc.Errorf(rpc.Internal, "journal the %s: %v", call.verb, err)
 	}
 	return op, nil, nil
+}
+
+// refuseSecondResume refuses a resume while an agent that a failed one started
+// can still be at work: on herdr-core it would launch a second one next to it,
+// and on the TUI tell that agent everything again. A stop ends the agent and
+// gives its work back, for the next resume to carry on.
+func (s *routeService) refuseSecondResume(ctx context.Context, name string, start *ops.Operation, left []*ops.Operation) error {
+	if len(left) == 0 {
+		return nil
+	}
+	var running []string
+	if route.BackendOf(start) == runtime.BackendCore {
+		c := s.d.coreRT()
+		if c == nil {
+			return runtimeFailure(runtime.Unavailable(runtime.BackendCore, "in this daemon: its launch socket is not open"))
+		}
+		endpoint, _ := route.CoreEndpointOf(start)
+		running = route.MayRunOf(ctx, c.provider(endpoint.Socket), left, nil)
+	} else {
+		var err error
+		if running, err = route.RunningAgents(ctx, start); err != nil {
+			return rpc.Errorf(rpc.Unavailable, "%s", err.Error())
+		}
+	}
+	if len(running) == 0 {
+		return nil
+	}
+	return rpc.Errorf(rpc.FailedPrecondition, "an earlier resume failed and left agents that may still run: %s; end them with: herdsman stop %s, then resume", strings.Join(running, ", "), name)
 }
 
 // admit makes the checks only a real run needs.

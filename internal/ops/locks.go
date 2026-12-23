@@ -131,6 +131,30 @@ func (e *Engine) submitBarrier(ctx context.Context, s Spec) (*Operation, error) 
 // lockPoll is how often SubmitWaiting tries again.
 const lockPoll = 20 * time.Millisecond
 
+// AwaitExport returns nil once the export that made a submit fail with failed
+// has ended, for a caller that then decides again from the start. It returns
+// any other failure as it is, and that of a stopped export too, since only a
+// person ends it.
+func (e *Engine) AwaitExport(ctx context.Context, failed error) error {
+	for {
+		var le *LockedError
+		if !errors.As(failed, &le) || le.Lock != AccountLock {
+			return failed
+		}
+		if le.Holder != barrierWaiter {
+			if holder, err := e.Get(le.Holder); err != nil || holder.State == OpStopped || holder.State == OpConflict {
+				return errors.Join(failed, err)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(lockPoll):
+		}
+		failed = e.tx(func(c store.Conn) error { return checkBarrier(c, e.draining > 0, "") })
+	}
+}
+
 // SubmitWaiting is Submit that waits its turn on a held lock.
 func (e *Engine) SubmitWaiting(ctx context.Context, s Spec) (*Operation, error) {
 	for {

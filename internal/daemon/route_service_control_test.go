@@ -5,10 +5,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 	"github.com/arafathusayn/herdsman/internal/ledger"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/route"
@@ -123,6 +125,107 @@ func TestOverlappingVerbsAreJournaledInOrder(t *testing.T) {
 	if len(verbs) == 0 || verbs[0].Kind != route.KindOf(route.VerbDelete) {
 		t.Fatalf("the first verb was not journaled first: %+v", verbs)
 	}
+}
+
+// A start and a verb wait for an export instead of failing under it.
+func TestRouteCallsWaitForAnExport(t *testing.T) {
+	h := newHarness(t)
+	h.stop()
+	entered, release := make(chan struct{}), make(chan struct{})
+	h.cfg.OpsFault = func(p string) {
+		if p == "export:barrier" {
+			entered <- struct{}{}
+			<-release
+		}
+	}
+	h.start()
+	c := routeClient(t, h)
+	sdk := dialOps(t, h.ph)
+	underExport := func(name string, during func(), call func() error) error {
+		t.Helper()
+		dest := filepath.Join(t.TempDir(), "export")
+		exported, called := make(chan error, 1), make(chan error, 1)
+		go func() {
+			_, err := sdk.Export(context.Background(), &daemonv1.ExportRequest{Dest: dest})
+			exported <- err
+		}()
+		<-entered
+		go func() { called <- call() }()
+		select {
+		case err := <-called:
+			t.Errorf("%s did not wait for the export: %v", name, err)
+			called <- nil
+		case <-time.After(200 * time.Millisecond):
+		}
+		if during != nil {
+			during()
+		}
+		release <- struct{}{}
+		if err := <-exported; err != nil {
+			t.Fatal(err)
+		}
+		return <-called
+	}
+	herdrtest.ServeWorld(h.fx)
+	up := func(repo string) func() error {
+		if err := os.MkdirAll(filepath.Join(repo, ".git", "info"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return func() error {
+			q := upRequest(repo)
+			q.DryRun, q.NoAdjutant, q.AdjutantCommand = false, true, ""
+			q.Caller = &daemonv1.UpCaller{Pid: int64(os.Getpid())}
+			_, err := c.Route.Up(context.Background(), q)
+			return err
+		}
+	}
+	repo := filepath.Join(h.ph, "proj")
+	if err := underExport("up", nil, up(repo)); err != nil || t.Failed() {
+		t.Fatalf("up after the export: %v", err)
+	}
+	eventually(t, func() bool { return latestStart(t, h, repo).State == ops.OpDone })
+	if err := underExport("pause", nil, func() error {
+		_, err := c.Route.Pause(context.Background(), &daemonv1.RouteServicePauseRequest{Route: &corev1.RouteId{Value: "harbor"}, Repo: repo})
+		return err
+	}); err != nil {
+		t.Fatalf("pause after the export: %v", err)
+	}
+	// What a call checked before the wait is checked again after it.
+	changed := filepath.Join(h.ph, "changed")
+	err := underExport("up", func() {
+		body := "[schema]\nversion = \"1.0.0\"\n[policy]\nprofile = \"open\"\n"
+		if err := os.WriteFile(filepath.Join(changed, "herdsman.config.toml"), []byte(body), 0o644); err != nil {
+			t.Error(err)
+		}
+	}, up(changed))
+	if codeOf(err) != rpc.FailedPrecondition || !strings.Contains(err.Error(), "open") {
+		t.Fatalf("a start under a policy that changed meanwhile: %v", err)
+	}
+	// A verb holds the daemon open, but not for an export that goes on.
+	last := filepath.Join(t.TempDir(), "export")
+	go func() { _, _ = sdk.Export(context.Background(), &daemonv1.ExportRequest{Dest: last}) }()
+	<-entered
+	called := make(chan error, 1)
+	go func() {
+		_, err := c.Route.Resume(context.Background(), &daemonv1.RouteServiceResumeRequest{Route: &corev1.RouteId{Value: "harbor"}, Repo: repo})
+		called <- err
+	}()
+	select {
+	case err := <-called:
+		t.Errorf("resume did not wait for the export: %v", err)
+	case <-time.After(200 * time.Millisecond):
+		go h.d.Stop("test")
+		select {
+		case err := <-called:
+			if err == nil {
+				t.Error("resume succeeded in a daemon that stops")
+			}
+		case <-time.After(20 * time.Second):
+			t.Error("resume waits on in a daemon that stops")
+		}
+	}
+	release <- struct{}{}
+	<-h.d.Done()
 }
 
 // Another operation on the route's lock refuses the verb and journals nothing.

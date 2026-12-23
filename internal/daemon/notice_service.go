@@ -177,7 +177,7 @@ func (d *Daemon) listenWorker() error {
 		limit = maxWorkerRequests
 	}
 	w := &workerServer{ln: &peerListener{Listener: ln}, sem: make(chan struct{}, limit), inFlight: map[string]int{}}
-	w.srv = &http.Server{Handler: d.workerHandler(w), ReadHeaderTimeout: 10 * time.Second,
+	w.srv = &http.Server{Handler: boundReplies(d.workerHandler(w)), ReadHeaderTimeout: 10 * time.Second,
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context { return context.WithValue(ctx, connKey{}, c) }}
 	d.worker = w
 	return nil

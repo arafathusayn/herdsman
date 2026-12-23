@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -69,6 +70,52 @@ func controlPlan(t *testing.T, start *ops.Operation, v route.Verb, gen int, edit
 		t.Fatal(err)
 	}
 	return plan
+}
+
+// A resume marks an agent as one without work only when the journal shows that
+// its start still waits for the approval. Any other history leaves it unmarked,
+// and a refused delivery is then an error.
+func TestAResumeMarksOnlyAnAgentWhoseStartWaits(t *testing.T) {
+	r := newCoreRig(t)
+	e, done := r.engine()
+	defer done()
+	p := r.plan(r.request())
+	start := drive(t, e, p.Spec)
+	enroll, brief := stepWith(t, p.Spec, "core.enroll"), stepWith(t, p.Spec, "core.brief")
+	if start.State != ops.OpStopped || start.Steps[brief].State != ops.StepPending {
+		t.Fatalf("the start: %s: %s", start.State, start.Reason)
+	}
+	changed := func(edit func(op *ops.Operation)) *ops.Operation {
+		op := *start
+		op.Steps = slices.Clone(start.Steps)
+		edit(&op)
+		return &op
+	}
+	for name, c := range map[string]struct {
+		start  *ops.Operation
+		other  *ops.Operation
+		marked bool
+	}{
+		"waits":                         {start: start, marked: true},
+		"waits at the approval":         {start: changed(func(op *ops.Operation) { op.Steps[enroll].State = ops.StepIntended }), marked: true},
+		"approved":                      {start: changed(func(op *ops.Operation) { op.Steps[enroll].State = ops.StepDone })},
+		"perhaps briefed":               {start: changed(func(op *ops.Operation) { op.Steps[brief].State = ops.StepIntended })},
+		"done":                          {start: changed(func(op *ops.Operation) { op.State = ops.OpDone })},
+		"failed":                        {start: changed(func(op *ops.Operation) { op.State = ops.OpFailed })},
+		"without an approval step":      {start: changed(func(op *ops.Operation) { op.Steps = op.Steps[:enroll] })},
+		"approved in another operation": {start: start, other: changed(func(op *ops.Operation) { op.ID, op.Steps[enroll].State = "another", ops.StepDone })},
+		"briefed in another operation":  {start: start, other: changed(func(op *ops.Operation) { op.ID, op.Steps[brief].State = "another", ops.StepDone })},
+	} {
+		plan := controlPlan(t, c.start, route.VerbResume, 2, func(q *route.ControlRequest) {
+			q.From, q.Earlier = route.ControlPaused, []*ops.Operation{c.start}
+			if c.other != nil {
+				q.Earlier = append(q.Earlier, c.other)
+			}
+		})
+		if got := strings.Contains(plan.Spec.Steps[stepWith(t, plan.Spec, "core.resume")].Spec, `"unapproved":"`); got != c.marked {
+			t.Errorf("%s: marked %t", name, got)
+		}
+	}
 }
 
 // holder is an agent's background `herdsman notice wait`, polled until ctx

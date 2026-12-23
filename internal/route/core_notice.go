@@ -39,6 +39,7 @@ const (
 	statusNotWaiting    = "not_waiting"
 	statusInterrupted   = "interrupted"
 	statusResumePartial = "resume_partial"
+	statusNotApproved   = "not_approved"
 )
 
 func noticesOf(cp *core.Provider) (*notice.Service, error) {
@@ -245,7 +246,13 @@ func applyCoreResume(ctx context.Context, deps Deps, _ *herdr.Client, d stepData
 		default:
 			if _, err := cp.Deliver(ctx, runtime.Target{ExecutionID: rec.ID}, runtime.Delivery{Text: lastContinuePrompt, Kind: notice.KindContinue,
 				Key: "continue:" + rec.ID + ":" + d.Op, Issuer: d.Op}); err != nil {
-				return err
+				if notice.GateOf(err) != notice.GateApproval || d.Unapproved == "" || d.Unapproved != rec.LaunchIntent {
+					return err
+				}
+				// It had no work before the pause, so there is nothing to tell it: the
+				// start goes on with up --continue and gives it its brief.
+				statuses = append(statuses, statusNotApproved)
+				continue
 			}
 			status = statusContinue
 		}
@@ -267,6 +274,41 @@ func applyCoreResume(ctx context.Context, deps Deps, _ *herdr.Client, d stepData
 		statuses = append(statuses, status)
 	}
 	return writeRow(d, AgentRow{Name: d.Name, Pane: recs[0].TerminalAddress, Status: strings.Join(statuses, "; ")})
+}
+
+// unapproved reports whether the journal shows that a launch of a start was
+// given no work, because the start waits for a person at or before the approval
+// of its pair. Any sign of an approval or of a brief for that launch, in this
+// start, an earlier one or a verb, is against it, and so is a step that cannot
+// be read. The pair file says nothing here: it can be lost.
+func unapproved(start *ops.Operation, earlier []*ops.Operation, intent string) bool {
+	if start.State != ops.OpStopped || intent == "" {
+		return false
+	}
+	waits := false
+	for _, op := range append([]*ops.Operation{start}, earlier...) {
+		for _, st := range op.Steps {
+			if st.Effect != effectCoreEnroll && st.Effect != effectCoreBrief {
+				continue
+			}
+			d, err := decode(st)
+			if err != nil || d.Core == nil {
+				return false
+			}
+			switch {
+			case st.Effect == effectCoreBrief:
+				if d.Core.Launch.Intent == intent && st.State != ops.StepPending {
+					return false
+				}
+			case slices.Contains(d.Core.Intents, intent):
+				if st.State == ops.StepDone {
+					return false
+				}
+				waits = waits || op.ID == start.ID
+			}
+		}
+	}
+	return waits
 }
 
 // lastContinuePrompt is the continue prompt of a resume, with no task content.

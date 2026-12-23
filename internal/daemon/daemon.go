@@ -278,14 +278,18 @@ func (d *Daemon) takeAccountLock() error {
 		return err
 	}
 	d.stateLock = f
+	// Only the daemon that has both names itself, or one refused at the
+	// second would leave its record as the running daemon's.
+	d.recordLock(d.acct)
+	d.recordLock(d.stateLock)
 	return nil
 }
 
 // stateLockName is the lock file inside a state directory.
 const stateLockName = ".herdsman-state.lock"
 
-// takeLockFile locks p exclusively and records this daemon in it; holder
-// names the daemon that has it already.
+// takeLockFile locks p exclusively; holder names the daemon that has it
+// already.
 func (d *Daemon) takeLockFile(p string, holder func() AccountLock) (*os.File, error) {
 	f, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
@@ -295,12 +299,16 @@ func (d *Daemon) takeLockFile(p string, holder func() AccountLock) (*os.File, er
 		_ = f.Close()
 		return nil, &ErrRunning{Holder: holder()}
 	}
+	return f, nil
+}
+
+// recordLock writes this daemon's record into a lock file it holds.
+func (d *Daemon) recordLock(f *os.File) {
 	b, _ := encode(AccountLock{PID: os.Getpid(), Version: d.cfg.Version, Start: d.now().Unix(), PrivateHome: d.cfg.PrivateHome, Socket: SocketPath(d.cfg.PrivateHome)})
 	if err := f.Truncate(0); err == nil {
 		_, _ = f.WriteAt(append(b, '\n'), 0)
 		_ = f.Sync()
 	}
-	return f, nil
 }
 
 // RouteEntry is one route of routes.json (5.7).
@@ -457,7 +465,7 @@ func (d *Daemon) listen() error {
 		return err
 	}
 	d.ln = &peerListener{Listener: ln}
-	d.srv = &http.Server{Handler: d.handler(), ReadHeaderTimeout: 10 * time.Second,
+	d.srv = &http.Server{Handler: boundReplies(d.handler()), ReadHeaderTimeout: 10 * time.Second,
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context { return context.WithValue(ctx, connKey{}, c) }}
 	return nil
 }
@@ -571,7 +579,9 @@ func (d *Daemon) Stop(reason string) {
 func (d *Daemon) Done() <-chan struct{} { return d.done }
 
 // openRoute opens and starts a registered route; a failure holds it
-// (health shows why) and the scheduler retries.
+// (health shows why) and the scheduler retries. Once the daemon serves, the
+// caller holds regMu from its look at the registry on, or a route removed
+// meanwhile would be served and announced again.
 func (d *Daemon) openRoute(name string, e RouteEntry) {
 	if pendingAdoption(e.Inbox) {
 		d.mu.Lock()
@@ -723,12 +733,14 @@ func (d *Daemon) retryHeld() {
 	d.mu.Unlock()
 	sort.Strings(names)
 	for _, n := range names {
+		d.regMu.Lock()
 		d.mu.Lock()
 		_, served := d.routes[n]
 		d.mu.Unlock()
 		if e, ok := d.routeEntry(n); ok && !served {
 			d.openRoute(n, e)
 		}
+		d.regMu.Unlock()
 	}
 }
 

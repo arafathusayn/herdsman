@@ -427,7 +427,7 @@ func TestUpAfterAFailedStartSendsNothingTwice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if failed, err = h.d.ops.Drive(ctx, failed.ID); err != nil || failed.State != ops.OpFailed {
+	if failed, err = h.d.ops.DriveWaiting(ctx, failed.ID); err != nil || failed.State != ops.OpFailed {
 		t.Fatalf("the first start: %+v %v", failed, err)
 	}
 	if _, err := c.Route.Up(ctx, req); err != nil {

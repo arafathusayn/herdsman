@@ -311,21 +311,34 @@ func (s *eventService) Wait(ctx context.Context, req *daemonv1.EventServiceWaitR
 	}
 }
 
-// collect reads every requested topic into one bounded reply.
+// collect reads every requested topic into one bounded reply. Each topic gets a
+// share first, so that a busy one cannot hold back the others for ever; what
+// the shares leave goes to the topics in order.
 func (s *eventService) collect(topics []*daemonv1.TopicCursor, positions []eventPosition) *daemonv1.EventServiceWaitResponse {
 	res := new(daemonv1.EventServiceWaitResponse)
 	budget, spent := maxWaitEvents, 0
-	for i, topic := range topics {
-		found := s.hub.read(topic.GetTopic(), positions[i], budget, maxWaitReply, spent, 0, 0)
+	next, lagged := slices.Clone(positions), make([]bool, len(topics))
+	take := func(i, maxEvents, maxBytes int) {
+		found := s.hub.read(topics[i].GetTopic(), next[i], maxEvents, maxBytes, spent, 0, 0)
 		if found.lagged != nil {
-			res.Lagged = append(res.Lagged, found.lagged)
+			res.Lagged, lagged[i] = append(res.Lagged, found.lagged), true
 		}
 		res.Events = append(res.Events, found.events...)
-		res.Cursors = append(res.Cursors, &daemonv1.TopicCursor{Topic: topic.GetTopic(), Cursor: found.next.cursor()})
+		next[i] = found.next
 		budget -= len(found.events)
 		for _, event := range found.events {
 			spent += len(event.GetPayload())
 		}
+	}
+	for i := range topics {
+		left := len(topics) - i
+		take(i, budget/left, spent+(maxWaitReply-spent)/left)
+	}
+	for i, topic := range topics {
+		if !lagged[i] {
+			take(i, budget, maxWaitReply)
+		}
+		res.Cursors = append(res.Cursors, &daemonv1.TopicCursor{Topic: topic.GetTopic(), Cursor: next[i].cursor()})
 	}
 	return res
 }
