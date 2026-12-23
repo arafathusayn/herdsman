@@ -58,11 +58,12 @@ func (v PlanViewer) View(st tui.Style) string {
 	return text + "\n" + st.Dim(fmt.Sprintf("lines %d-%d of %d", v.top+1, end, len(v.lines)))
 }
 
-// located is a field that knows which line of its view is the current one.
-type located interface{ current() int }
+// Located is a field that knows which line of its view is the current one.
+type Located interface{ Current() int }
 
-// narrowed is a field that can be drawn so that its cursor is within cols cells.
-type narrowed interface{ within(cols int) Field }
+// Narrowed is a field that can be drawn so that its cursor is within cols cells.
+// A field that wraps another passes the width on.
+type Narrowed interface{ Within(cols int) Field }
 
 // Entry is one field of a form with its check. A nil Validate accepts anything.
 type Entry struct {
@@ -272,11 +273,11 @@ func (f Form) View() string {
 		field := entry.Field
 		if focused {
 			at = from
-			if current, ok := field.(located); ok {
-				at = from + 1 + current.current()
+			if current, ok := field.(Located); ok {
+				at = from + 1 + current.Current()
 			}
-			if narrow, ok := field.(narrowed); ok && f.cols > 0 {
-				field = narrow.within(f.cols - len(indent))
+			if narrow, ok := field.(Narrowed); ok && f.cols > 0 {
+				field = narrow.Within(f.cols - len(indent))
 			}
 		}
 		for _, line := range strings.Split(field.View(st, focused), "\n") {
