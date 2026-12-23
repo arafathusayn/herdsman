@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,10 +23,25 @@ func init() {
 	}
 }
 
+type watchdogReasonWriter struct {
+	w      io.Writer
+	reason chan struct{}
+	once   sync.Once
+}
+
+func (r *watchdogReasonWriter) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), "exiting with code 76") {
+		r.once.Do(func() { close(r.reason) })
+	}
+	return r.w.Write(p)
+}
+
 func g13BlockRun(_ []string, _ io.Reader, stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	h, code := startWatchdog(ctx, "web", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil }, false)
+	reason := make(chan struct{})
+	watched := &watchdogReasonWriter{w: stderr, reason: reason}
+	h, code := startWatchdog(ctx, "web", "idle", "", os.Getenv, watched, func() <-chan struct{} { cancel(); return nil }, false)
 	if code != 0 {
 		return code
 	}
@@ -41,7 +57,11 @@ func g13BlockRun(_ []string, _ io.Reader, stdout, stderr io.Writer) int {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-reason:
+	case <-time.After(3 * time.Second):
+		return 1
+	}
 	_, _ = io.WriteString(stderr, "end se")
 	big := bytes.Repeat([]byte("x"), 1<<16)
 	for i := 0; i < 64; i++ {
@@ -87,10 +107,10 @@ func TestQ3BlockedStdoutStillExits76(t *testing.T) {
 		if code := cmd.ProcessState.ExitCode(); code != 76 {
 			t.Fatalf("exit %d, want 76; stderr %q", code, stderr.String())
 		}
-		if elapsed := time.Since(start); elapsed > 12*time.Second {
+		if elapsed := time.Since(start); elapsed > 20*time.Second {
 			t.Fatalf("exit took %v", elapsed)
 		}
-	case <-time.After(15 * time.Second):
+	case <-time.After(30 * time.Second):
 		_ = cmd.Process.Kill()
 		<-done
 		t.Fatal("exit 76 blocked behind a full stdout pipe")

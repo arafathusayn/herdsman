@@ -164,17 +164,26 @@ func TestWatchdogExitLaunchViewRestoresTerminal(t *testing.T) {
 	openWatchdogGate(t, gate)
 	at := waitAnyFlagTime(t, wdDir, 10*time.Second)
 	waitFile(t, exitGate+".started", 10*time.Second)
+	waiter := startWait(cmd)
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("signal during launch --view exit was too late: %v", err)
 	}
-	time.Sleep(100 * time.Millisecond)
-	if cmd.ProcessState != nil {
-		t.Fatalf("signal ended launch --view during exit: code %d", cmd.ProcessState.ExitCode())
+	select {
+	case err := <-waiter:
+		t.Fatalf("signal ended launch --view during exit: %v", err)
+	case <-time.After(150 * time.Millisecond):
 	}
 	if err := os.WriteFile(exitGate+".release", []byte("go\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	elapsed := exitAfterFlagTime(t, cmd, at, stderr.String(), "")
+	code, _ := waitCode(t, cmd, waiter, 12*time.Second)
+	if code != 76 {
+		t.Fatalf("exit %d, want 76; stderr %q", code, stderr.String())
+	}
+	elapsed := time.Since(at)
+	if elapsed >= 6*time.Second {
+		t.Fatalf("exit took %v after flag file, want under 6s; stderr %q", elapsed, stderr.String())
+	}
 	t.Logf("launch --view: exit after flag %v", elapsed)
 	if _, err := os.Stat(filepath.Join(markerDir, "restored")); err != nil {
 		t.Fatalf("fake hc did not restore the terminal: %v; stderr %q", err, stderr.String())

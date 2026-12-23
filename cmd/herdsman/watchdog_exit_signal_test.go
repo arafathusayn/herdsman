@@ -525,17 +525,19 @@ func TestWatchdogExitNoSignalPrompt(t *testing.T) {
 				openWatchdogGate(t, gate)
 				if signalDuring {
 					waitFile(t, exitGate+".started", 10*time.Second)
+					waiter := startWait(cmd)
 					if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 						t.Fatalf("signal during exit was too late: %v", err)
 					}
-					time.Sleep(150 * time.Millisecond)
-					if cmd.ProcessState != nil {
-						t.Fatalf("signal ended the process during exit: code %d; stderr %q", cmd.ProcessState.ExitCode(), stderr.String())
+					select {
+					case err := <-waiter:
+						t.Fatalf("signal ended the process during exit: %v; stderr %q", err, stderr.String())
+					case <-time.After(150 * time.Millisecond):
 					}
 					if err := os.WriteFile(exitGate+".release", []byte("go\n"), 0o600); err != nil {
 						t.Fatal(err)
 					}
-					code, _ := waitCommand(t, cmd, 12*time.Second)
+					code, _ := waitCode(t, cmd, waiter, 12*time.Second)
 					if code != 76 {
 						t.Fatalf("exit %d, want 76; stderr %q", code, stderr.String())
 					}

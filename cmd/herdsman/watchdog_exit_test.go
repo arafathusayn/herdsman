@@ -180,6 +180,28 @@ func waitFile(t *testing.T, path string, timeout time.Duration) {
 	}
 }
 
+func startWait(cmd *exec.Cmd) <-chan error {
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	return done
+}
+
+func waitCode(t *testing.T, cmd *exec.Cmd, done <-chan error, timeout time.Duration) (int, time.Duration) {
+	t.Helper()
+	start := time.Now()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return cmd.ProcessState.ExitCode(), time.Since(start)
+	case <-timer.C:
+		_ = cmd.Process.Kill()
+		<-done
+		t.Fatal("command did not exit before timeout")
+		return 0, 0
+	}
+}
+
 func waitCommand(t *testing.T, cmd *exec.Cmd, timeout time.Duration) (int, time.Duration) {
 	t.Helper()
 	done := make(chan error, 1)
@@ -287,15 +309,18 @@ func runWatchdogExitDaemon(t *testing.T, signalDuring, inspect bool) {
 	waitFile(t, socket, 10*time.Second)
 	openWatchdogGate(t, gate)
 	var flagAt time.Time
+	var waiter <-chan error
 	if signalDuring {
 		flagAt = waitAnyFlagTime(t, filepath.Join(ph, "watchdog"), 10*time.Second)
 		waitFile(t, exitGate+".started", 10*time.Second)
+		waiter = startWait(cmd)
 		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 			t.Fatalf("signal during exit was too late: %v", err)
 		}
-		time.Sleep(100 * time.Millisecond)
-		if cmd.ProcessState != nil {
-			t.Fatalf("signal ended daemon during exit: code %d", cmd.ProcessState.ExitCode())
+		select {
+		case err := <-waiter:
+			t.Fatalf("signal ended daemon during exit: %v", err)
+		case <-time.After(150 * time.Millisecond):
 		}
 		if err := os.WriteFile(exitGate+".release", []byte("go\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -303,7 +328,13 @@ func runWatchdogExitDaemon(t *testing.T, signalDuring, inspect bool) {
 	} else {
 		flagAt = waitAnyFlagTime(t, filepath.Join(ph, "watchdog"), 10*time.Second)
 	}
-	code, elapsed := waitCommand(t, cmd, 10*time.Second)
+	var code int
+	var elapsed time.Duration
+	if waiter != nil {
+		code, elapsed = waitCode(t, cmd, waiter, 10*time.Second)
+	} else {
+		code, elapsed = waitCommand(t, cmd, 10*time.Second)
+	}
 	if code != 76 {
 		t.Fatalf("daemon run exit %d, want 76", code)
 	}
