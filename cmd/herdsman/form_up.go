@@ -170,6 +170,17 @@ func foundHarnesses() []string {
 	return found
 }
 
+// withoutDaemon says what Enter does when no plan could be made because the
+// daemon, which makes it, is not running.
+func withoutDaemon(plan string) string {
+	if !strings.Contains(plan, daemonDown) {
+		return plan
+	}
+	return "There is no plan to show, because the daemon is not running.\n" +
+		"Enter starts the daemon and then the route, without showing a plan.\n" +
+		"To see the plan first, press Esc, run herdsman daemon start, and try again."
+}
+
 func openUpForm(args *[]string, stdin io.Reader, stdout, stderr io.Writer) (int, bool) {
 	return presentForm(args, stdin, stdout, stderr, func() (forms.Spec, bool) {
 		path, err := projectFile(config.Options{RepoRoot: repoRoot()})
@@ -177,7 +188,10 @@ func openUpForm(args *[]string, stdin io.Reader, stdout, stderr io.Writer) (int,
 			path = ""
 		}
 		backend, note := formBackend(repoRoot(), path)
-		return forms.Up(forms.UpDefaults{Common: formCommon(), Harnesses: foundHarnesses(), Config: path, Backend: backend, BackendNote: note}), true
+		common := formCommon()
+		plan := common.Plan
+		common.Plan = func(argv []string) string { return withoutDaemon(plan(argv)) }
+		return forms.Up(forms.UpDefaults{Common: common, Harnesses: foundHarnesses(), Config: path, Backend: backend, BackendNote: note}), true
 	})
 }
 

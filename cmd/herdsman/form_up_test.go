@@ -462,3 +462,12 @@ func TestPlanIDCoversAnUnreadablePlan(t *testing.T) {
 		t.Error("two unreadable plans share an id")
 	}
 }
+
+func TestTheUpFormSaysWhenThereIsNoPlan(t *testing.T) {
+	if got := withoutDaemon("herdsman: " + daemonDown); !strings.Contains(got, "There is no plan") || !strings.Contains(got, "Enter starts the daemon") {
+		t.Errorf("got %q", got)
+	}
+	if got := withoutDaemon("start route r1"); got != "start route r1" {
+		t.Errorf("a plan was replaced: %q", got)
+	}
+}

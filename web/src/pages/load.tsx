@@ -78,11 +78,11 @@ export function PageFrame(props: { title: string; lead: string; children: Child 
   );
 }
 
-/** Says plainly that this build's daemon has no method for something. */
+/** Says plainly that the web app cannot do something, and how to do it from a terminal. */
 export function NotServed(props: { what: string; terminal?: string }) {
   return (
     <div class="page-note" role="status">
-      <strong>{`${props.what} is not served by this daemon yet.`}</strong>
+      <strong>{`${props.what} is not available in the web app yet.`}</strong>
       <Show when={props.terminal}>
         <span>
           {"From a terminal: "}

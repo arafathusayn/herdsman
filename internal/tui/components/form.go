@@ -58,6 +58,13 @@ func (v PlanViewer) View(st tui.Style) string {
 	return text + "\n" + st.Dim(fmt.Sprintf("lines %d-%d of %d", v.top+1, end, len(v.lines)))
 }
 
+// Located is a field that knows which line of its view is the current one.
+type Located interface{ Current() int }
+
+// Narrowed is a field that can be drawn so that its cursor is within cols cells.
+// A field that wraps another passes the width on.
+type Narrowed interface{ Within(cols int) Field }
+
 // Entry is one field of a form with its check. A nil Validate accepts anything.
 type Entry struct {
 	Field    Field
@@ -89,6 +96,9 @@ const (
 // position line, the footer and the row the renderer leaves free.
 const framing = 5
 
+// indent sets a field's lines off from its label.
+const indent = "  "
+
 // Form is a list of fields with validation, and an optional plan shown as the
 // last screen. Esc cancels without side effects, Tab and Shift-Tab move, and
 // Enter submits.
@@ -100,6 +110,7 @@ type Form struct {
 	focus    int
 	plan     func(values []any) string
 	rows     int
+	cols     int // 0 until the terminal's size is known
 	planning bool
 	viewer   PlanViewer
 	outcome  Outcome
@@ -140,7 +151,7 @@ func (f Form) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 	}
 	switch msg := msg.(type) {
 	case tui.Resize:
-		f.rows = msg.Rows
+		f.rows, f.cols = msg.Rows, msg.Cols
 		if f.planning {
 			f.viewer = f.viewer.SetHeight(f.rows - framing)
 		}
@@ -247,7 +258,7 @@ func (f Form) View() string {
 		return b.String()
 	}
 	b.WriteString("\n")
-	from, to := 0, 0
+	from, to, at := 0, 0, 0
 	for i, entry := range f.entries {
 		focused := i == f.focus
 		label := tui.Clean(entry.Field.Label())
@@ -259,8 +270,18 @@ func (f Form) View() string {
 			from = strings.Count(b.String(), "\n")
 		}
 		b.WriteString(label + "\n")
-		for _, line := range strings.Split(entry.Field.View(st, focused), "\n") {
-			b.WriteString("  " + line + "\n")
+		field := entry.Field
+		if focused {
+			at = from
+			if current, ok := field.(Located); ok {
+				at = from + 1 + current.Current()
+			}
+			if narrow, ok := field.(Narrowed); ok && f.cols > 0 {
+				field = narrow.Within(f.cols - len(indent))
+			}
+		}
+		for _, line := range strings.Split(field.View(st, focused), "\n") {
+			b.WriteString(indent + line + "\n")
 		}
 		if f.errs[i] != "" {
 			b.WriteString("  " + st.Fg(tui.Red, "! "+tui.Clean(f.errs[i])) + "\n")
@@ -270,13 +291,14 @@ func (f Form) View() string {
 		}
 	}
 	b.WriteString("\n" + st.Dim("Enter submits  Tab moves  Esc cancels"))
-	return f.window(b.String(), from, to)
+	return f.window(b.String(), from, to, at)
 }
 
 // window fits a frame to the screen. The footer stays, and the rest scrolls to
 // show lines from up to (not including) to, which hold the focused field. A
-// field taller than the screen shows its start.
-func (f Form) window(frame string, from, to int) string {
+// field taller than the screen shows its label and the part that holds line at,
+// its cursor or current option.
+func (f Form) window(frame string, from, to, at int) string {
 	lines := strings.Split(frame, "\n")
 	limit := f.rows - 1
 	if limit <= 0 || len(lines) <= limit {
@@ -284,6 +306,10 @@ func (f Form) window(frame string, from, to int) string {
 	}
 	room := max(limit-1, 1)
 	top := min(max(to-room, 0), from)
+	if at >= top+room && room > 1 {
+		tail := lines[at-room+2 : at+1]
+		return strings.Join(append(append([]string{lines[from]}, tail...), lines[len(lines)-1]), "\n")
+	}
 	end := min(top+room, len(lines)-1)
 	return strings.Join(append(lines[top:end:end], lines[len(lines)-1]), "\n")
 }
