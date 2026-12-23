@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -1185,16 +1184,13 @@ func Continue(e *ops.Engine, callers *Callers, p *UpPlan, op *ops.Operation, ove
 // NameMarkers records which command the prelude's markers in folder are of, and
 // how the route's panes were opened, for those that an earlier version left
 // without a record: as the first of the route's starts that came to the step.
+// A pane with a record of its own never needs the one written here.
 func NameMarkers(starts []*ops.Operation, folder string) error {
 	stepsDir, err := launch.StepsDir(folder, StepsOperation)
 	if err != nil {
 		return err
 	}
-	entries, err := os.ReadDir(filepath.Join(folder, ".steps"))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	older := err == nil && !slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return strings.HasPrefix(e.Name(), panePrefix) })
+	kept := exists(filepath.Join(folder, ".steps"))
 	for _, op := range starts {
 		for _, st := range op.Steps {
 			if st.State == ops.StepPending || !slices.Contains([]string{effectPrelude, effectCoreSpawn, effectPane}, st.Effect) {
@@ -1208,7 +1204,7 @@ func NameMarkers(starts []*ops.Operation, folder string) error {
 				continue
 			}
 			if st.Effect == effectPane {
-				if older && !exists(olderPaneRecord(d)) {
+				if kept && !exists(olderPaneRecord(d)) {
 					if err := writeFileNew(olderPaneRecord(d), []byte(opening(d))); err != nil {
 						return err
 					}
