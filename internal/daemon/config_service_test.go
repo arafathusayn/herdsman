@@ -331,7 +331,7 @@ func settingsIn(t *testing.T, folder string) (*repository, error) {
 		t.Fatal(err)
 	}
 	r := &repository{git: &gitrun.Runner{}, main: main}
-	return r, (&WorktreeService{ConfigDir: t.TempDir()}).loadSettings(context.Background(), r)
+	return r, (&WorktreeService{ConfigDir: t.TempDir()}).loadSettings(r)
 }
 
 func TestHooksLoadFromEveryFormat(t *testing.T) {
@@ -480,7 +480,7 @@ func TestWorktreeSettingsMatchTheRepositorysNameInAnyCase(t *testing.T) {
 	settings := func(text string) (*repository, error) {
 		mustWrite(t, filepath.Join(user, "config.toml"), text)
 		r := &repository{main: main, git: &gitrun.Runner{}}
-		return r, (&WorktreeService{ConfigDir: user}).loadSettings(context.Background(), r)
+		return r, (&WorktreeService{ConfigDir: user}).loadSettings(r)
 	}
 	for _, name := range []string{"github.com/acme/web", "github.com/Acme/Web", "GitHub.com/ACME/web"} {
 		r, err := settings("[projects.\"" + name + "\".branch]\nname = \"special\"\n")
@@ -490,6 +490,10 @@ func TestWorktreeSettingsMatchTheRepositorysNameInAnyCase(t *testing.T) {
 		if r.naming.BranchName != "special" {
 			t.Errorf("%s: branch name = %q", name, r.naming.BranchName)
 		}
+	}
+	exact := "[projects.\"github.com/Acme/Web\".branch]\nname = \"exact\"\n[projects.\"github.com/ACME/WEB\".branch]\nname = \"other\"\n"
+	if r, err := settings(exact); err != nil || r.naming.BranchName != "exact" {
+		t.Errorf("the exact name beside another case: %+v, err = %v", r.naming, err)
 	}
 	if _, err := settings("[projects.\"github.com/ACME/web\".branch]\nname = \"a\"\n[projects.\"github.com/Acme/WEB\".branch]\nname = \"b\"\n"); err == nil || !strings.Contains(err.Error(), "differ only in case") {
 		t.Errorf("two spellings: err = %v", err)
