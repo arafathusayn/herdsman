@@ -81,6 +81,78 @@ func startedAgain(t *testing.T, r *rig, e *ops.Engine, n int) (*route.UpPlan, *o
 	return p, op
 }
 
+// A route deleted, started and deleted again on one day has a snapshot of each
+// delete, and undo restores each.
+func TestARouteDeletedTwiceOnADayIsUndoneBothTimes(t *testing.T) {
+	r, undo := undoable(t, ops.Retention{})
+	p, start, e, done := deleted(t, r)
+	defer done()
+	remove := func(start *ops.Operation, note string) *ops.Operation {
+		t.Helper()
+		for _, dir := range []string{p.Folder, p.Inbox} {
+			if err := os.WriteFile(filepath.Join(dir, "note"), []byte(note), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		op := drive(t, e, control(t, start, route.VerbDelete, 2).Spec)
+		if op.State != ops.OpDone {
+			t.Fatalf("the %s delete: %s: %s", note, op.State, op.Reason)
+		}
+		return op
+	}
+	first := remove(start, "first")
+	_, start = startedAgain(t, r, e, 2)
+	drive(t, e, control(t, start, route.VerbStop, 1).Spec)
+	second := remove(start, "second")
+	if route.SnapshotOf(first) == route.SnapshotOf(second) {
+		t.Fatalf("both deletes name the snapshot %s", route.SnapshotOf(first))
+	}
+	for note, op := range map[string]*ops.Operation{"first": first, "second": second} {
+		if _, err := undo.Undo(context.Background(), ops.UndoRequest{Snapshot: op.ID}); err != nil {
+			t.Fatalf("undo the %s delete: %v", note, err)
+		}
+		for _, dir := range []string{p.Folder, p.Inbox} {
+			if got := read(t, filepath.Join(dir, "note")); got != note {
+				t.Fatalf("undo of the %s delete brought back %q", note, got)
+			}
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+// A delete journaled with a destination another delete already used keeps that
+// path, but never takes the other's snapshot for its own; the next delete
+// succeeds.
+func TestADeleteDoesNotTakeAnotherDeletesSnapshot(t *testing.T) {
+	r, _ := undoable(t, ops.Retention{})
+	p, start, e, done := deleted(t, r)
+	defer done()
+	taken := filepath.Join(r.repo, ".git", "herdsman", "snapshots", "routes", "harbor-2026-11-09-2")
+	journaled := func(start *ops.Operation) ops.Spec {
+		c := control(t, start, route.VerbDelete, 2)
+		for i := range c.Spec.Steps {
+			c.Spec.Steps[i].Spec = strings.ReplaceAll(c.Spec.Steps[i].Spec, c.Snapshot, taken)
+		}
+		return c.Spec
+	}
+	op := drive(t, e, journaled(start))
+	if op.State != ops.OpDone || route.SnapshotOf(op) != taken {
+		t.Fatalf("the first delete: %s: %s (%s)", op.State, op.Reason, route.SnapshotOf(op))
+	}
+	_, start = startedAgain(t, r, e, 2)
+	drive(t, e, control(t, start, route.VerbStop, 1).Spec)
+	op = drive(t, e, journaled(start))
+	if op.State != ops.OpFailed || !strings.Contains(op.Reason, "another operation") {
+		t.Fatalf("over another delete's snapshot: %s: %s", op.State, op.Reason)
+	}
+	assertKept(t, r, p)
+	if op = drive(t, e, control(t, start, route.VerbDelete, 3).Spec); op.State != ops.OpDone {
+		t.Fatalf("the next delete: %s: %s", op.State, op.Reason)
+	}
+}
+
 // What the first start and its verbs left in a kept folder says nothing about
 // the next start of the day.
 func TestAStartInAKeptFolderDoesItsOwnSteps(t *testing.T) {

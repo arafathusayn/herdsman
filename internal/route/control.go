@@ -197,11 +197,9 @@ func PlanControl(ctx context.Context, q ControlRequest) (*ControlPlan, error) {
 		}
 		snap := ""
 		if q.Verb == VerbDelete {
-			root, err := snapshotRoot(ctx, first.Repo)
-			if err != nil {
+			if snap, err = snapshotDest(ctx, q, first); err != nil {
 				return nil, err
 			}
-			snap = filepath.Join(root, fmt.Sprintf("%s-%s-%d", first.Route, q.Date, q.Generation))
 			b.remove(snap)
 		}
 		got, err := b.plan(first)
@@ -234,11 +232,9 @@ func PlanControl(ctx context.Context, q ControlRequest) (*ControlPlan, error) {
 		if q.Force {
 			b.stop()
 		}
-		root, err := snapshotRoot(ctx, first.Repo)
-		if err != nil {
+		if plan.Snapshot, err = snapshotDest(ctx, q, first); err != nil {
 			return nil, err
 		}
-		plan.Snapshot = filepath.Join(root, fmt.Sprintf("%s-%s-%d", first.Route, q.Date, q.Generation))
 		b.remove(plan.Snapshot)
 	default:
 		return nil, fmt.Errorf("unknown verb %q", q.Verb)
