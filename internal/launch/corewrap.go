@@ -284,7 +284,7 @@ func RunCorePrelude(ctx context.Context, d CoreDescriptor, env []string, run fun
 }
 
 func runCoreStep(ctx context.Context, d CoreDescriptor, s NumberedStep, env []string, timeout time.Duration, run func(context.Context, string, []string, string) error) error {
-	marker, err := ReadStepMarker(d.StepsDir, s.N, s.Step)
+	marker, err := ReadStepMarker(d.StepsDir, s.N, d.Cwd, s.Step)
 	if err != nil {
 		return err
 	}
@@ -300,7 +300,7 @@ func runCoreStep(ctx context.Context, d CoreDescriptor, s NumberedStep, env []st
 			}
 			return errors.New(reason)
 		case ActionRun:
-			if err := PrepareStep(d.StepsDir, s.N, s.Step); err != nil {
+			if err := PrepareStep(d.StepsDir, s.N, d.Cwd, s.Step); err != nil {
 				return err
 			}
 			line, err := Wrap(d.StepsDir, s.N, s.Step)
@@ -310,7 +310,7 @@ func runCoreStep(ctx context.Context, d CoreDescriptor, s NumberedStep, env []st
 			if err := runTimed(ctx, run, line, env, d.Cwd, timeout); err != nil {
 				return fmt.Errorf("step %d: %w", s.N, err)
 			}
-			if marker, err = ReadStepMarker(d.StepsDir, s.N, s.Step); err != nil {
+			if marker, err = ReadStepMarker(d.StepsDir, s.N, d.Cwd, s.Step); err != nil {
 				return err
 			}
 			if decision = Decide(s.Step, s.N, false, marker); decision.Action == ActionRun {

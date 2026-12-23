@@ -71,7 +71,8 @@ func TestTwoCheckoutsWithOneFolderNameShareNothing(t *testing.T) {
 	if op := drive(t, e, first.Spec); op.State != ops.OpDone {
 		t.Fatalf("first: %s: %s", op.State, op.Reason)
 	}
-	req.Repo, req.Prompt, req.Taken = filepath.Join(filepath.Dir(r.repo), "review", "proj"), "the second prompt", true
+	req.Repo, req.Prompt = filepath.Join(filepath.Dir(r.repo), "review", "proj"), "the second prompt"
+	req.Held = []route.Names{{Workspace: first.Workspace, Adjutant: first.AdjutantName, Orchestrator: first.OrchestratorName}}
 	if err := os.MkdirAll(filepath.Join(req.Repo, ".git", "info"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -90,19 +91,50 @@ func TestTwoCheckoutsWithOneFolderNameShareNothing(t *testing.T) {
 	}
 }
 
+// Every name that a start falls back to is checked as the usual one is.
+func TestAStartTakesNoNameOfAnotherRoute(t *testing.T) {
+	r := newRig(t)
+	req := r.request("claude", "codex")
+	var had []route.Names
+	for range 4 {
+		p := r.plan(req)
+		for _, o := range had {
+			if p.Workspace == o.Workspace || p.AdjutantName == o.Adjutant || p.OrchestratorName == o.Orchestrator {
+				t.Fatalf("%s %s %s belong to %+v", p.Workspace, p.AdjutantName, p.OrchestratorName, o)
+			}
+		}
+		if !inbox.NameOK(p.OrchestratorName) {
+			t.Fatalf("the channel refuses %s", p.OrchestratorName)
+		}
+		had = append(had, route.Names{Workspace: p.Workspace, Adjutant: p.AdjutantName, Orchestrator: p.OrchestratorName})
+		req.Held = had
+	}
+	// Only the agents of a route that keeps its workspace get other names.
+	long := "a-name-over-thirty-two-characters-orchestrator"
+	req.Named, req.Held = &route.Names{Workspace: "proj-harbor", Adjutant: long, Orchestrator: long}, nil
+	first := r.plan(req)
+	req.Held = []route.Names{{Workspace: "other", Orchestrator: first.OrchestratorName}}
+	if second := r.plan(req); second.Workspace != "proj-harbor" || second.OrchestratorName == first.OrchestratorName {
+		t.Fatalf("%s %s", second.Workspace, second.OrchestratorName)
+	}
+}
+
 // A route keeps the names its start was journaled with, whatever a later start
 // of the same route would choose.
 func TestARouteKeepsItsJournaledNames(t *testing.T) {
 	r := newRig(t)
 	req := r.request("", "codex")
 	req.NoAdjutant = true
-	req.Taken = true
+	req.Held = []route.Names{{Workspace: "PROJ-harbor"}}
 	first := r.plan(req)
+	if first.Workspace == "proj-harbor" {
+		t.Fatal("a name that differs only in case was given twice")
+	}
 	op := &ops.Operation{}
 	for _, s := range first.Spec.Steps {
 		op.Steps = append(op.Steps, ops.Step{StepSpec: s})
 	}
-	req.Taken, req.Named = false, route.NamesOf(op)
+	req.Held, req.Named = nil, route.NamesOf(op)
 	if again := r.plan(req); again.OrchestratorName != first.OrchestratorName || again.Workspace != first.Workspace || again.Spec.Plan != first.Spec.Plan {
 		t.Fatalf("%s %s, were %s %s", again.Workspace, again.OrchestratorName, first.Workspace, first.OrchestratorName)
 	}

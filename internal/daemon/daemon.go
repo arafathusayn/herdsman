@@ -91,6 +91,7 @@ type Daemon struct {
 
 	mu        sync.Mutex
 	regMu     sync.Mutex // serializes routes.json changes
+	upMu      sync.Mutex // serializes route starts until they are journaled
 	routes    map[string]*Route
 	held      map[string]string // route to why it is not served
 	credIndex map[string]credRef

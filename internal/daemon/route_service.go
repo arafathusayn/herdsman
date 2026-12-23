@@ -79,6 +79,10 @@ func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 	if err != nil {
 		return nil, err
 	}
+	// A start's names are chosen and journaled in one go, so that two starts
+	// cannot choose the same.
+	s.d.upMu.Lock()
+	defer s.d.upMu.Unlock()
 	starts, err := s.starts(route.UpKey(q.Repo, q.Route))
 	if err != nil {
 		return nil, err
@@ -100,10 +104,8 @@ func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 		persisted = route.BackendOf(latest)
 		q.Named = route.NamesOf(latest)
 	}
-	if q.Named == nil {
-		if q.Taken, err = s.workspaceTaken(q.Repo, q.Route); err != nil {
-			return nil, err
-		}
+	if q.Held, err = s.heldNames(q.Repo, q.Route); err != nil {
+		return nil, err
 	}
 	// The backend is chosen before anything is planned: a route that exists
 	// keeps its own, and a backend this build cannot run stops the start with
@@ -177,28 +179,26 @@ func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 	return &daemonv1.UpResponse{Start: startOf(op)}, nil
 }
 
-// workspaceTaken reports whether another route holds the usual workspace name
-// of this one: two checkouts can have one folder name. Letters' case does not
-// tell two inbox folders apart on every file system.
-func (s *routeService) workspaceTaken(repo, name string) (bool, error) {
+// heldNames are the names of every other route. A deleted one keeps its names,
+// because undo of the delete brings its folder and inbox back.
+func (s *routeService) heldNames(repo, name string) ([]route.Names, error) {
 	starts, err := s.d.latestStarts()
 	if err != nil {
-		return false, rpc.Errorf(rpc.Internal, "operations: %v", err)
+		return nil, rpc.Errorf(rpc.Internal, "operations: %v", err)
 	}
+	var held []route.Names
 	for _, op := range starts {
-		facts, held := route.Describe(op), route.RepoOf(op)
-		if (held == repo && facts.Route == name) || !strings.EqualFold(facts.Workspace, route.WorkspaceName(repo, name)) {
+		facts := route.Describe(op)
+		if route.RepoOf(op) == repo && facts.Route == name {
 			continue
 		}
-		state, err := s.controlState(held, facts.Route, op.ID)
-		if err != nil {
-			return false, err
-		}
-		if state != route.ControlDeleted {
-			return true, nil
+		if names := route.NamesOf(op); names != nil {
+			held = append(held, *names)
+		} else {
+			held = append(held, route.Names{Workspace: facts.Workspace, Orchestrator: route.OrchestratorOf(op)})
 		}
 	}
-	return false, nil
+	return held, nil
 }
 
 // orchestratorOf is the name the route's newest start gave its orchestrator,
@@ -226,6 +226,9 @@ func (s *routeService) begin(ctx context.Context, plan *route.UpPlan, latest *op
 		}
 		return latest, nil
 	case ops.OpFailed, ops.OpStale:
+		if err := route.NameMarkers(starts, plan.Folder); err != nil {
+			return nil, rpc.Errorf(rpc.Internal, "the prelude's markers: %v", err)
+		}
 		next := plan.Spec
 		next.Key = fmt.Sprintf("%s#%d", plan.Key, len(starts)+1)
 		return s.submit(ctx, next)

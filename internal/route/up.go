@@ -1,6 +1,7 @@
 package route
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -99,9 +100,8 @@ type UpRequest struct {
 	// Named are the names the route's journaled start gave, which a route
 	// keeps; nil when there is none.
 	Named *Names
-	// Taken says that a route of another checkout holds this route's usual
-	// workspace name.
-	Taken bool
+	// Held are the names that other routes have, which this one must not take.
+	Held []Names
 }
 
 // UpPlan is the computed start: the journal's operation and what to print.
@@ -187,7 +187,8 @@ func Describe(op *ops.Operation) Facts {
 	if err != nil {
 		return Facts{}
 	}
-	return Facts{Route: d.Route, Folder: d.Folder, Inbox: d.Inbox, Workspace: d.Workspace}
+	// On herdr-core the first step is made before the inbox has its name.
+	return Facts{Route: d.Route, Folder: d.Folder, Inbox: cmp.Or(d.Inbox, journaledInbox(op)), Workspace: d.Workspace}
 }
 
 // BackendOf is the execution backend a journaled start runs on. A start
@@ -348,7 +349,11 @@ func PlanUp(q UpRequest) (*UpPlan, error) {
 	if q.Launch != nil && q.OrchestratorCommand == "" && !q.NoAdjutant && q.AdjutantCommand == "" {
 		return nil, errors.New("[launch] describes one agent; give the other coordinator its command with -a or -o")
 	}
-	repoName, names := filepath.Base(q.Repo), q.names()
+	repoName := filepath.Base(q.Repo)
+	names, err := q.names()
+	if err != nil {
+		return nil, err
+	}
 	p := &UpPlan{
 		Key:              UpKey(q.Repo, q.Route),
 		Folder:           filepath.Join(q.Repo, ".herdsman", q.Route+"-"+q.Date),
@@ -906,7 +911,7 @@ func applyPrelude(ctx context.Context, deps Deps, c *herdr.Client, d stepData) e
 		return err
 	}
 	step := *d.Launch
-	marker, err := launch.ReadStepMarker(stepsDir, d.N, step)
+	marker, err := launch.ReadStepMarker(stepsDir, d.N, d.paneFolder(), step)
 	if err != nil {
 		return err
 	}
@@ -918,14 +923,14 @@ func applyPrelude(ctx context.Context, deps Deps, c *herdr.Client, d stepData) e
 		case launch.ActionFail, launch.ActionStop:
 			return errors.New(decisionText(decision))
 		case launch.ActionRun:
-			if err := launch.PrepareStep(stepsDir, d.N, step); err != nil {
+			if err := launch.PrepareStep(stepsDir, d.N, d.paneFolder(), step); err != nil {
 				return err
 			}
 			line, err := launch.Wrap(stepsDir, d.N, step)
 			if err != nil {
 				return err
 			}
-			marker, err = submitAndWait(ctx, deps, c, d, line, func() (launch.Marker, error) { return launch.ReadStepMarker(stepsDir, d.N, step) })
+			marker, err = submitAndWait(ctx, deps, c, d, line, func() (launch.Marker, error) { return launch.ReadStepMarker(stepsDir, d.N, d.paneFolder(), step) })
 			if err != nil {
 				return err
 			}
@@ -1004,7 +1009,7 @@ func probePrelude(_ context.Context, _ Deps, _ *herdr.Client, d stepData) (ops.V
 		return ops.Unknown, "", err
 	}
 	step := *d.Launch
-	marker, err := launch.ReadStepMarker(stepsDir, d.N, step)
+	marker, err := launch.ReadStepMarker(stepsDir, d.N, d.paneFolder(), step)
 	if err != nil {
 		return ops.Unknown, err.Error(), nil
 	}
@@ -1151,7 +1156,11 @@ func Continue(e *ops.Engine, callers *Callers, p *UpPlan, op *ops.Operation, ove
 			if err != nil {
 				return err
 			}
-			if err := launch.ClearMarkers(stepsDir, n); err != nil {
+			d, err := decode(st)
+			if err != nil {
+				return err
+			}
+			if err := launch.ForgetStep(stepsDir, n, d.paneFolder(), *d.Launch); err != nil {
 				return err
 			}
 		}
@@ -1166,6 +1175,42 @@ func Continue(e *ops.Engine, callers *Callers, p *UpPlan, op *ops.Operation, ove
 		for _, st := range op.Steps {
 			if st.Effect == effectApprove && st.State == ops.StepIntended {
 				return e.Resolve(op.ID, st.Ordinal, ops.ResolveRerun)
+			}
+		}
+	}
+	return nil
+}
+
+// NameMarkers records which command the prelude's markers in folder are of, for
+// those that an earlier version left without one: the command of the first of
+// the route's starts that came to the step.
+func NameMarkers(starts []*ops.Operation, folder string) error {
+	stepsDir, err := launch.StepsDir(folder, StepsOperation)
+	if err != nil {
+		return err
+	}
+	for _, op := range starts {
+		for _, st := range op.Steps {
+			if st.State == ops.StepPending || st.Effect != effectPrelude && st.Effect != effectCoreSpawn {
+				continue
+			}
+			d, err := decode(st)
+			if err != nil {
+				return err
+			}
+			if d.Folder != folder {
+				continue
+			}
+			if st.Effect == effectPrelude {
+				if err := launch.NameMarkers(stepsDir, d.N, d.paneFolder(), *d.Launch); err != nil {
+					return err
+				}
+				continue
+			}
+			for _, s := range d.Core.Launch.Descriptor.Prelude {
+				if err := launch.NameMarkers(stepsDir, s.N, d.Core.Launch.Descriptor.Cwd, s.Step); err != nil {
+					return err
+				}
 			}
 		}
 	}

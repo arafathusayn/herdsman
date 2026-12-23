@@ -3,7 +3,10 @@ package route
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/arafathusayn/herdsman/internal/inbox"
@@ -41,43 +44,73 @@ func OrchestratorOf(op *ops.Operation) string {
 	return ""
 }
 
-// names picks a start's names. The usual ones are <repo>-<route> and that with
-// a role after it. A workspace name another checkout's route has gets a
-// checksum of the repository and route, and so do the agents there, and agents
-// whose usual names the channel would refuse.
-func (q UpRequest) names() Names {
-	base := WorkspaceName(q.Repo, q.Route)
-	n := Names{Workspace: base}
-	switch {
-	case q.Named != nil:
-		n.Workspace = q.Named.Workspace
-		if inbox.NameOK(q.Named.Orchestrator) && inbox.NameOK(q.Named.Adjutant) || q.NoAdjutant {
-			return *q.Named
+// clashes reports whether two routes with these names would share a workspace,
+// an inbox or an agent. Letters' case does not tell two inbox folders apart on
+// every file system.
+func (n Names) clashes(other Names) bool {
+	if strings.EqualFold(n.Workspace, other.Workspace) {
+		return true
+	}
+	for _, name := range []string{other.Adjutant, other.Orchestrator} {
+		if name != "" && (name == n.Adjutant || name == n.Orchestrator) {
+			return true
 		}
-	case q.Taken:
-		n.Workspace += "-" + checksum(q.Repo, q.Route)
 	}
-	if n.Workspace != base || !inbox.NameOK(base+"-"+roleOrchestrator) {
-		base = shortBase(q.Repo, q.Route)
+	return false
+}
+
+// names picks a start's names. The usual ones are <repo>-<route> and that with
+// a role after it. When a route of another checkout holds one of them, the
+// workspace gets a checksum of the repository and route, and so do the agents
+// there, and agents whose usual names the channel would refuse.
+func (q UpRequest) names() (Names, error) {
+	if q.Named != nil && (q.NoAdjutant || inbox.NameOK(q.Named.Orchestrator) && inbox.NameOK(q.Named.Adjutant)) {
+		return *q.Named, nil
 	}
-	n.Adjutant, n.Orchestrator = base+"-"+roleAdjutant, base+"-"+roleOrchestrator
-	return n
+	usual := WorkspaceName(q.Repo, q.Route)
+	for try := range maxNameTries {
+		n, base := Names{Workspace: usual}, usual
+		if q.Named != nil {
+			n.Workspace = q.Named.Workspace
+		} else if try > 0 {
+			n.Workspace += "-" + checksum(q.Repo, q.Route, try)
+		}
+		if try > 0 || n.Workspace != usual || !inbox.NameOK(base+"-"+roleOrchestrator) {
+			base = shortBase(q.Repo, q.Route, max(try, 1))
+		}
+		n.Adjutant, n.Orchestrator = base+"-"+roleAdjutant, base+"-"+roleOrchestrator
+		if q.Named != nil {
+			// The route's own workspace is no clash; only its agents are new.
+			if !slices.ContainsFunc(q.Held, func(o Names) bool { o.Workspace = ""; return n.clashes(o) }) {
+				return n, nil
+			}
+		} else if !slices.ContainsFunc(q.Held, n.clashes) {
+			return n, nil
+		}
+	}
+	return Names{}, fmt.Errorf("every name tried for route %s belongs to another route; choose another route name", q.Route)
 }
 
 const (
 	// maxAgentName is the longest name the channel takes.
 	maxAgentName = 32
 	checksumSize = 6
+	maxNameTries = 100
 )
 
-func checksum(repo, route string) string {
-	sum := sha256.Sum256([]byte(repo + "\x00" + route))
+// checksum tells apart the routes of one name; the first try has no number.
+func checksum(repo, route string, try int) string {
+	text := repo + "\x00" + route
+	if try > 1 {
+		text += "\x00" + strconv.Itoa(try)
+	}
+	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])[:checksumSize]
 }
 
 // shortBase is the start of <repo>-<route>, in the letters a name may hold, and
 // the checksum, short enough for every role to follow.
-func shortBase(repo, route string) string {
+func shortBase(repo, route string, try int) string {
 	text := strings.Map(func(r rune) rune {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' {
 			return r
@@ -89,5 +122,5 @@ func shortBase(repo, route string) string {
 	if text == "" {
 		text = "route"
 	}
-	return text + "-" + checksum(repo, route)
+	return text + "-" + checksum(repo, route, try)
 }
