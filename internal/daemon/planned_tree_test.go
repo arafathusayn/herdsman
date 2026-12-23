@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -1505,6 +1506,58 @@ func TestUndoPutsBackTheRepositoriesOfACleanedTree(t *testing.T) {
 			}
 			if len(restored.Notes) != 1 || !strings.Contains(restored.Notes[0], "not put back") || !strings.Contains(restored.Notes[0], advice) {
 				t.Errorf("notes %q", restored.Notes)
+			}
+		})
+	}
+}
+
+// A snapshot holds nothing of what is in a submodule. Who only archives a tree
+// has to know which of them have work.
+func TestAnArchiveNamesTheWorkInSubmodules(t *testing.T) {
+	for name, test := range map[string]struct {
+		leave func(t *testing.T, dep string)
+		work  []string
+		plan  bool // The plan knows of it too.
+	}{
+		"nothing": {func(*testing.T, string) {}, nil, false},
+		"an edit": {func(t *testing.T, dep string) { writeFile(t, dep, "dep.txt", "mine\n") }, []string{"it has uncommitted changes"}, true},
+		"a file":  {func(t *testing.T, dep string) { writeFile(t, dep, "new.txt", "mine\n") }, []string{"it has untracked files"}, true},
+		"a commit": {func(t *testing.T, dep string) {
+			fixtureGit(t, dep, "switch", "-q", "-c", "mine")
+			fixtureGit(t, dep, "commit", "-q", "--allow-empty", "-m", "mine")
+		}, []string{"it moved from the recorded commit", "it has commits on no remote, on refs/heads/mine"}, true},
+		"a stash": {func(t *testing.T, dep string) {
+			writeFile(t, dep, "dep.txt", "mine\n")
+			fixtureGit(t, dep, "stash", "-q")
+		}, []string{"it has commits on no remote, on refs/stash"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCleanFixture(t, "[]")
+			tree := f.treeWithRepositories("submodule")
+			test.leave(t, filepath.Join(tree.path, "dep"))
+			var want []wtree.UnsavedSubmodule
+			if test.work != nil {
+				want = []wtree.UnsavedSubmodule{{Submodule: "dep", Work: test.work}}
+			}
+			plans := f.plan(WorktreeCleanPlanRequest{Selector: tree.path}).Plans
+			if len(plans) != 1 || !plans[0].NeedsForce || !plans[0].HasSubmodules || len(plans[0].UnsavedSubmodules) == 1 != test.plan {
+				t.Errorf("plans %+v", plans)
+			}
+			report := f.cleanTask("task", WorktreeCleanRequest{ArchiveOnly: true, Force: true, PullRequestHeads: map[string]string{}})
+			if report.Error != "" || report.Snapshot == "" || !stands(t, tree.path) || !reflect.DeepEqual(report.UnsavedSubmodules, want) {
+				t.Fatalf("%+v, want %+v", report, want)
+			}
+			recovery, closeStore, err := f.svc.recovery()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeStore()
+			restored, err := recovery.Undo(t.Context(), ops.UndoRequest{Snapshot: report.Snapshot, Target: tree.path + "-copy"})
+			if err != nil || len(restored.Notes) != 1 || !strings.Contains(restored.Notes[0], "submodules dep are empty: a snapshot does not hold what is in them") {
+				t.Errorf("%+v %v", restored, err)
+			}
+			if left, _ := filepath.Glob(filepath.Join(tree.path+"-copy", "dep", "*")); len(left) > 0 {
+				t.Errorf("the submodule has %q", left)
 			}
 		})
 	}

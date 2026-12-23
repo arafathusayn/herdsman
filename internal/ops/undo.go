@@ -279,7 +279,7 @@ func undoNotes(ctx context.Context, rec *SnapshotRecord, m *snapshot.Manifest, t
 			notes = append(notes, "the repository of the tree was not put back, because none is kept with this snapshot: it has only the history of its commit; run git fetch in it from the remote, but "+onlyThere)
 		}
 		if missing := submodulesNotKept(ctx, m, owner, kept, target); len(missing) > 0 {
-			notes = append(notes, fmt.Sprintf("the repositories of the submodules %s were not put back, because none is kept with this snapshot; run git submodule update --init to fetch them, but %s", strings.Join(missing, ", "), onlyThere))
+			notes = append(notes, fmt.Sprintf("the folders of the submodules %s are empty: a snapshot does not hold what is in them, and their repositories were not put back, because none is kept with this one; run git submodule update --init to fetch them, but %s", strings.Join(missing, ", "), onlyThere))
 		}
 	}
 	if owner == nil {

@@ -53,6 +53,11 @@ type WorktreeCleanPlan struct {
 	PullRequestHead string   `json:"pull_request_head,omitempty"`
 	Running         []string `json:"running,omitempty"`
 	BranchAction    string   `json:"branch_action,omitempty"`
+	// HasSubmodules means that a snapshot of the tree would not hold everything
+	// in it. UnsavedSubmodules are those found to have such work; there can be
+	// more. Both are looked for when the tree needs force.
+	HasSubmodules     bool                     `json:"has_submodules,omitempty"`
+	UnsavedSubmodules []wtree.UnsavedSubmodule `json:"unsaved_submodules,omitempty"`
 }
 
 // WorktreeCleanPlanResponse is one plan per tree.
@@ -194,7 +199,7 @@ func (r *repository) runningLines(ctx context.Context, row wtree.Row) ([]string,
 	return running, nil
 }
 
-func (r *repository) planOne(ctx context.Context, row wtree.Row, bulk bool, req WorktreeCleanPlanRequest, heads map[string]string) (WorktreeCleanPlan, wtree.Safety, error) {
+func (r *repository) planOne(ctx context.Context, row wtree.Row, bulk bool, req WorktreeCleanPlanRequest, heads map[string]string, rebuildable []string) (WorktreeCleanPlan, wtree.Safety, error) {
 	plan := WorktreeCleanPlan{Task: row.Task, Branch: row.Branch, Path: row.Path, Head: row.Head, BranchAction: "keep", PullRequestHead: heads[row.Branch]}
 	if plan.Blocked = r.blockedReason(row, bulk); plan.Blocked != "" {
 		return plan, wtree.Safety{}, nil
@@ -210,6 +215,14 @@ func (r *repository) planOne(ctx context.Context, row wtree.Row, bulk bool, req 
 		return plan, safety, err
 	}
 	plan.Proof, plan.NeedsForce, plan.Reason = safety.Proof, safety.NeedsForce(), safety.Reason()
+	if plan.NeedsForce {
+		if plan.HasSubmodules, err = wtree.HasSubmodules(ctx, r.git, row.Path); err != nil {
+			return plan, safety, err
+		}
+		if plan.UnsavedSubmodules, err = wtree.UnsavedSubmodules(ctx, r.git, row.Path, rebuildable); err != nil {
+			return plan, safety, err
+		}
+	}
 	// A clone's branch goes with the clone, and one of its name here stays.
 	if safety.Proof != "" && !req.KeepBranch && row.Branch != "" && !row.Clone {
 		plan.BranchAction = "delete"
@@ -260,7 +273,7 @@ func (s *WorktreeService) CleanPlan(ctx context.Context, req WorktreeCleanPlanRe
 		if req.MinAgeSeconds > 0 && row.Record != nil && time.Since(row.Record.CreatedAt) < time.Duration(req.MinAgeSeconds)*time.Second {
 			continue
 		}
-		plan, _, err := r.planOne(ctx, row, bulk, req, heads)
+		plan, _, err := r.planOne(ctx, row, bulk, req, heads, settings.Rebuildable)
 		if err != nil {
 			return resp, err
 		}

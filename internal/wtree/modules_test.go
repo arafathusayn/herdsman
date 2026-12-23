@@ -342,6 +342,102 @@ func TestAPruneLeavesTheRecordThatCleanCouldNotTake(t *testing.T) {
 	rigGit(t, filepath.Join(r.req.Tree.GitDir, "modules", "dep", "modules", "inner"), "--git-dir=.", "--work-tree=.", "cat-file", "-e", tip)
 }
 
+// A name lets a submodule's work go, and does not put it into the snapshot.
+func TestCleanSaysOnlyOfWhatTheSnapshotHoldsThatItDoes(t *testing.T) {
+	r, dep, _ := newSubmoduleRig(t)
+	write(t, filepath.Join(dep, "new.txt"), "mine\n")
+	r.req.Named = []string{"dep"}
+	_, err := Clean(t.Context(), r.deps, r.req)
+	r.assertKept(err)
+	if !strings.Contains(err.Error(), "does not hold what the submodule dep (it has untracked files) has") || strings.Contains(err.Error(), "the snapshot holds it") {
+		t.Error(err)
+	}
+
+	// The change is the tree's own, and a submodule can have what nobody finds.
+	r, _, _ = newSubmoduleRig(t)
+	write(t, filepath.Join(r.tree, "new.txt"), "mine\n")
+	_, err = Clean(t.Context(), r.deps, r.req)
+	r.assertKept(err)
+	if !strings.Contains(err.Error(), "only which commit each submodule is at") || strings.Contains(err.Error(), "the snapshot holds it") {
+		t.Error(err)
+	}
+}
+
+func TestAnArchiveSaysWhatItSavesOfSubmodules(t *testing.T) {
+	const caveat = "only which commit each submodule is at, and the list of work found in them can be incomplete"
+	r, _, _ := newSubmoduleRig(t)
+	plain := newCleanRig(t)
+	for _, one := range []struct {
+		rig  *cleanRig
+		says bool
+	}{{r, true}, {plain, false}} {
+		one.rig.req.ArchiveOnly = true
+		report, err := Clean(t.Context(), one.rig.deps, one.rig.req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(report.UnsavedSubmodules) != 0 || strings.Contains(strings.Join(report.Warnings, "\n"), caveat) != one.says {
+			t.Errorf("%+v", report)
+		}
+	}
+}
+
+// Git's name for a submodule need not be its path, and its repository can be
+// anywhere.
+func TestAnArchiveFindsTheRepositoryOfACheckout(t *testing.T) {
+	newRig := func() (*cleanRig, string) {
+		r := newCleanRig(t)
+		origin := filepath.Join(filepath.Dir(r.tree), "library")
+		rigGit(t, r.main, "init", "-q", "-b", "main", origin)
+		write(t, filepath.Join(origin, "lib.txt"), "base\n")
+		rigGit(t, origin, "add", ".")
+		rigGit(t, origin, "commit", "-qm", "base")
+		rigGit(t, r.tree, "-c", "protocol.file.allow=always", "submodule", "add", "-q", "--name", "lib", origin, "vendor/library")
+		rigGit(t, r.tree, "commit", "-qm", "library")
+		r.req.Head = rigGit(t, r.tree, "rev-parse", "HEAD")
+		r.land()
+		r.req.ArchiveOnly = true
+		return r, filepath.Join(r.tree, "vendor", "library")
+	}
+	stash := func(folder string) {
+		write(t, filepath.Join(folder, "lib.txt"), "mine\n")
+		rigGit(t, folder, "stash", "-q")
+	}
+	const stashed = "it has commits on no remote, on refs/stash"
+	is := func(r *cleanRig, submodule string, work ...string) {
+		t.Helper()
+		report, err := Clean(t.Context(), r.deps, r.req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []UnsavedSubmodule{{submodule, work}}; !reflect.DeepEqual(report.UnsavedSubmodules, want) {
+			t.Errorf("%+v, want %+v", report.UnsavedSubmodules, want)
+		}
+	}
+
+	r, folder := newRig()
+	stash(folder)
+	is(r, "vendor/library", stashed)
+	commitAside(t, folder, "branch", "mine")
+	is(r, "vendor/library", stashed, "it has commits on no remote, on refs/heads/mine")
+
+	// Nobody has the path of one that is not checked out.
+	rigGit(t, r.tree, "submodule", "deinit", "-q", "-f", "--all")
+	is(r, "lib", stashed, "it has commits on no remote, on refs/heads/mine")
+
+	r, folder = newRig()
+	separate := filepath.Join(filepath.Dir(r.tree), "separate")
+	rigGit(t, folder, "init", "-q", "--separate-git-dir="+separate)
+	rigGit(t, r.main, "config", "--file", filepath.Join(separate, "config"), "core.worktree", folder)
+	stash(folder)
+	is(r, "vendor/library", stashed)
+	// It stays where it is, so it is no reason to keep the tree.
+	r.req.ArchiveOnly = false
+	if _, err := Clean(t.Context(), r.deps, r.req); err != nil {
+		t.Error(err)
+	}
+}
+
 // What clean keeps goes with the snapshot, so the snapshot must be there.
 func TestCleanHoldsItsSnapshot(t *testing.T) {
 	remove := func(r *cleanRig) error {

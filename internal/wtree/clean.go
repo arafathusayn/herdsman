@@ -93,6 +93,10 @@ type CleanReport struct {
 	FreeBefore     uint64   `json:"free_before,omitempty"`
 	FreeAfter      uint64   `json:"free_after,omitempty"`
 	Warnings       []string `json:"warnings,omitempty"`
+
+	// UnsavedSubmodules have work that the snapshot does not hold. Only a report
+	// with ArchiveOnly lists them; any other clean refuses or keeps it.
+	UnsavedSubmodules []UnsavedSubmodule `json:"unsaved_submodules,omitempty"`
 }
 
 // Safety says what removing a tree would put at risk.
@@ -210,6 +214,18 @@ func accountFor(ctx context.Context, deps CleanDeps, req CleanRequest, manifest 
 	return inventory, nil
 }
 
+// gitDirs lists the git directories that go with the tree, its own among them.
+func (req CleanRequest) gitDirs(manifest *snapshot.Manifest) ([]snapshot.GitDir, error) {
+	dirs, err := snapshot.GitDirsIn(req.Path, manifest)
+	if !slices.ContainsFunc(dirs, func(dir snapshot.GitDir) bool { return dir.Place == snapshot.KeptOwn }) {
+		dirs = append(dirs, snapshot.GitDir{Path: req.Tree.GitDir, Place: snapshot.KeptOwn})
+	}
+	return dirs, err
+}
+
+// onlyTheCommits is what a snapshot has of submodules.
+const onlyTheCommits = "the snapshot saves only which commit each submodule is at"
+
 // checkSafe refuses work that is saved nowhere else unless it is forced, and
 // git directories that cannot be kept in any case. It returns those, and their
 // size.
@@ -219,14 +235,22 @@ func checkSafe(ctx context.Context, deps CleanDeps, req CleanRequest, manifest *
 		return nil, 0, err
 	}
 	if safety.NeedsForce() && !req.Force {
+		// What was named as lost is not refused above, and still not in it.
+		unsaved, err := UnsavedSubmodules(ctx, deps.Git, req.Path, manifest.Rebuildable)
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(unsaved) > 0 {
+			return nil, 0, fmt.Errorf("%w: %s; the snapshot does not hold what %s has", ErrUnsafe, safety.Reason(), unsaved[0])
+		}
+		if len(manifest.Submodules) > 0 {
+			return nil, 0, fmt.Errorf("%w: %s; --force goes on, but %s", ErrUnsafe, safety.Reason(), onlyTheCommits)
+		}
 		return nil, 0, fmt.Errorf("%w: %s; --force goes on, the snapshot holds it", ErrUnsafe, safety.Reason())
 	}
-	dirs, err := snapshot.GitDirsIn(req.Path, manifest)
+	dirs, err := req.gitDirs(manifest)
 	if err != nil {
 		return nil, 0, err
-	}
-	if !slices.ContainsFunc(dirs, func(dir snapshot.GitDir) bool { return dir.Place == snapshot.KeptOwn }) {
-		dirs = append(dirs, snapshot.GitDir{Path: req.Tree.GitDir, Place: snapshot.KeptOwn})
 	}
 	var total int64
 	for _, dir := range dirs {
@@ -239,12 +263,20 @@ func checkSafe(ctx context.Context, deps CleanDeps, req CleanRequest, manifest *
 	if req.Force {
 		return dirs, total, nil
 	}
-	work, err := repositoriesWithWork(ctx, deps.Git, req.Path, req.Head, dirs)
+	names := map[string]string{}
+	if err := checkouts(ctx, deps.Git, "", req.Path, names); err != nil {
+		return nil, 0, err
+	}
+	work, err := repositoriesWithWork(ctx, deps.Git, req.Path, req.Head, dirs, names)
 	if err != nil {
 		return nil, 0, err
 	}
 	if len(work) > 0 {
-		return nil, 0, fmt.Errorf("%w: %s; the snapshot does not hold it, --force goes on and keeps the repository for as long as the snapshot", ErrUnsafe, strings.Join(work, "; "))
+		var named []string
+		for _, repository := range work {
+			named = append(named, repository.String())
+		}
+		return nil, 0, fmt.Errorf("%w: %s; the snapshot does not hold it, --force goes on and keeps the repository for as long as the snapshot", ErrUnsafe, strings.Join(named, "; "))
 	}
 	return dirs, total, nil
 }
@@ -291,6 +323,12 @@ func Clean(ctx context.Context, deps CleanDeps, req CleanRequest) (*CleanReport,
 			return nil, fmt.Errorf("after the snapshot: %w", err)
 		}
 		report.ArchiveOnly = true
+		if len(manifest.Submodules) > 0 {
+			report.Warnings = append(report.Warnings, onlyTheCommits+", and the list of work found in them can be incomplete")
+		}
+		if report.UnsavedSubmodules, err = notInTheSnapshot(ctx, deps.Git, req, manifest); err != nil {
+			report.Warnings = append(report.Warnings, fmt.Sprintf("the submodules cannot be checked, and the snapshot holds nothing of them: %v", err))
+		}
 		return report, nil
 	}
 

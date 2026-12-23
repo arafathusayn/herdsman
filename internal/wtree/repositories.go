@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -137,13 +138,67 @@ func checkAlternates(file, gitDir string, leave []fs.FileInfo, depth int) error 
 	return nil
 }
 
+// repositoryWork is what only the repository of a submodule has, or the tree's
+// own when it names none.
+type repositoryWork struct{ submodule, work string }
+
+func (w repositoryWork) String() string {
+	if w.submodule == "" {
+		return "its own repository has " + w.work
+	}
+	return "the submodule " + w.submodule + " has " + w.work
+}
+
+// notInTheSnapshot lists the submodules with work that the snapshot of a tree
+// does not hold, in their folders and in their repositories.
+func notInTheSnapshot(ctx context.Context, git *gitrun.Runner, req CleanRequest, m *snapshot.Manifest) ([]UnsavedSubmodule, error) {
+	unsaved, err := UnsavedSubmodules(ctx, git, req.Path, m.Rebuildable)
+	if err != nil {
+		return nil, err
+	}
+	dirs, err := req.gitDirs(m)
+	if err != nil {
+		return nil, err
+	}
+	names := map[string]string{}
+	if err := checkouts(ctx, git, "", req.Path, names); err != nil {
+		return nil, err
+	}
+	repositories, err := repositoriesWithWork(ctx, git, req.Path, req.Head, dirs, names)
+	if err != nil {
+		return nil, err
+	}
+	// These are elsewhere. They do not go with the tree, and are in no snapshot.
+	for _, repo := range slices.Sorted(maps.Keys(names)) {
+		work, err := onlyHere(ctx, git, repo, "")
+		if err != nil {
+			return nil, err
+		}
+		repositories = append(repositories, workOf(names[repo], work)...)
+	}
+	for _, repository := range repositories {
+		if repository.submodule == "" {
+			continue
+		}
+		at := slices.IndexFunc(unsaved, func(u UnsavedSubmodule) bool { return u.Submodule == repository.submodule })
+		if at < 0 {
+			at, unsaved = len(unsaved), append(unsaved, UnsavedSubmodule{Submodule: repository.submodule})
+		}
+		// This one also says on which ref they are.
+		rest := slices.DeleteFunc(unsaved[at].Work, func(work string) bool { return work == headOnlyHere })
+		unsaved[at].Work = append(rest, "it has "+repository.work)
+	}
+	return unsaved, nil
+}
+
 // repositoriesWithWork names what only the repositories are known to have that
 // go with a tree: those of its submodules, checked out or not, and its own when
 // it is a clone. The commit head is judged with the tree itself. This tells a
 // person of work to publish. It finds not all, and nothing depends on it,
-// because the git directories are kept.
-func repositoriesWithWork(ctx context.Context, git *gitrun.Runner, tree, head string, dirs []snapshot.GitDir) ([]string, error) {
-	var found []string
+// because the git directories are kept. It takes each that it looked at out of
+// names, which has the checkouts.
+func repositoriesWithWork(ctx context.Context, git *gitrun.Runner, tree, head string, dirs []snapshot.GitDir, names map[string]string) ([]repositoryWork, error) {
+	var found []repositoryWork
 	for _, dir := range dirs {
 		name, besides := "", ""
 		if dir.Place == snapshot.KeptOwn {
@@ -153,20 +208,16 @@ func repositoriesWithWork(ctx context.Context, git *gitrun.Runner, tree, head st
 			if err != nil {
 				return nil, err
 			}
-			name = filepath.ToSlash(rel)
+			name = takeName(names, dir.Path, filepath.ToSlash(rel))
 		}
 		if dir.Path == filepath.Join(tree, ".git") || name != "" {
 			work, err := onlyHere(ctx, git, dir.Path, besides)
 			if err != nil {
 				return nil, err
 			}
-			if work != "" && name == "" {
-				found = append(found, "its own repository has "+work)
-			} else if work != "" {
-				found = append(found, "the submodule "+name+" has "+work)
-			}
+			found = append(found, workOf(name, work)...)
 		}
-		nested, err := submodulesWithWork(ctx, git, filepath.Join(dir.Path, gitrefs.ModulesDir), name)
+		nested, err := submodulesWithWork(ctx, git, filepath.Join(dir.Path, gitrefs.ModulesDir), name, names)
 		if err != nil {
 			return nil, err
 		}
@@ -175,30 +226,83 @@ func repositoriesWithWork(ctx context.Context, git *gitrun.Runner, tree, head st
 	return found, nil
 }
 
+func workOf(submodule string, work []string) []repositoryWork {
+	var found []repositoryWork
+	for _, one := range work {
+		found = append(found, repositoryWork{submodule, one})
+	}
+	return found
+}
+
+// checkouts adds the git directory of every submodule that is checked out in the
+// repository, and in those below it, with its path in the tree. Git's own name
+// for a submodule can be another one, and its git directory can be anywhere.
+func checkouts(ctx context.Context, git *gitrun.Runner, name, full string, names map[string]string) error {
+	links, err := gitlinks(ctx, git, full)
+	if err != nil {
+		return err
+	}
+	for _, link := range links {
+		folder := filepath.Join(full, link.path)
+		if _, err := os.Lstat(filepath.Join(folder, ".git")); err != nil {
+			continue
+		}
+		at, err := git.Run(ctx, folder, "rev-parse", "--absolute-git-dir")
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			continue // The look at the folders says so.
+		}
+		real, err := filepath.EvalSymlinks(strings.TrimSuffix(string(at.Stdout), "\n"))
+		if err != nil {
+			return err
+		}
+		if _, known := names[real]; known {
+			continue
+		}
+		names[real] = path.Join(name, link.path)
+		if err := checkouts(ctx, git, names[real], folder, names); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// takeName returns the path of the submodule that has the git directory, and
+// takes it out. It is otherwise when that is not checked out.
+func takeName(names map[string]string, gitDir, otherwise string) string {
+	real, err := filepath.EvalSymlinks(gitDir)
+	if name, ok := names[real]; err == nil && ok {
+		delete(names, real)
+		return name
+	}
+	return otherwise
+}
+
 // submodulesWithWork looks through a folder of submodule repositories. A name
 // can have slashes, and each repository can have such a folder of its own.
-func submodulesWithWork(ctx context.Context, git *gitrun.Runner, folder, name string) ([]string, error) {
+func submodulesWithWork(ctx context.Context, git *gitrun.Runner, folder, name string, names map[string]string) ([]repositoryWork, error) {
 	entries, err := os.ReadDir(folder)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	var found []string
+	var found []repositoryWork
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
 		}
 		below, module := filepath.Join(folder, entry.Name()), path.Join(name, entry.Name())
 		if _, err := os.Lstat(filepath.Join(below, "HEAD")); err == nil {
+			module = takeName(names, below, module)
 			work, err := onlyHere(ctx, git, below, "")
 			if err != nil {
 				return nil, err
 			}
-			if work != "" {
-				found = append(found, "the submodule "+module+" has "+work)
-			}
+			found = append(found, workOf(module, work)...)
 			below = filepath.Join(below, gitrefs.ModulesDir)
 		}
-		nested, err := submodulesWithWork(ctx, git, below, module)
+		nested, err := submodulesWithWork(ctx, git, below, module, names)
 		if err != nil {
 			return nil, err
 		}
@@ -207,42 +311,56 @@ func submodulesWithWork(ctx context.Context, git *gitrun.Runner, folder, name st
 	return found, nil
 }
 
-// onlyHere says what a repository has that no remote is known to have, or "".
-// All its refs count, with its stash and its HEAD, but not the commit besides
-// and what leads to it.
-func onlyHere(ctx context.Context, git *gitrun.Runner, repo, besides string) (string, error) {
+// onlyHere says what a repository has that no remote is known to have: a stash,
+// and commits on its other refs or its HEAD, but not the commit besides and what
+// leads to it.
+func onlyHere(ctx context.Context, git *gitrun.Runner, repo, besides string) ([]string, error) {
 	// The recorded working tree can be gone, and git needs one to exist.
 	run := func(args ...string) (string, error) {
 		out, err := git.Run(ctx, repo, append([]string{"--git-dir=.", "--work-tree=."}, args...)...)
 		return strings.TrimSpace(string(out.Stdout)), err
 	}
-	list := []string{"rev-list", "-n", "1", "--exclude=" + ownRefs + "*", "--all", "--not", "--remotes"}
+	not := []string{"--not", "--remotes"}
 	if besides != "" {
-		list = append(list, besides)
+		not = append(not, besides)
 	}
-	commit, err := run(list...)
-	if ctx.Err() != nil {
-		return "", ctx.Err()
+	var work []string
+	stash, err := run("for-each-ref", "--format=%(refname)", stashRef)
+	if err == nil && stash != "" {
+		// In this folder the ref is a file too, and the end of the revisions says
+		// which one is meant.
+		stash, err = run(append(append([]string{"rev-list", "-n", "1", stashRef}, not...), "--")...)
 	}
 	if err != nil {
-		return "commits that cannot be read: " + err.Error(), nil
+		work = append(work, "a stash that cannot be read: "+err.Error())
+	} else if stash != "" {
+		work = append(work, "commits on no remote, on "+stashRef)
+	}
+	commit, err := run(append([]string{"rev-list", "-n", "1", "--exclude=" + ownRefs + "*", "--exclude=" + stashRef, "--all"}, not...)...)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return append(work, "commits that cannot be read: "+err.Error()), nil
 	}
 	if commit == "" {
-		return "", nil
+		return work, nil
 	}
 	refs, err := run("for-each-ref", "--contains", commit, "--format=%(refname)")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	at := "a detached HEAD"
 	for _, ref := range strings.Fields(refs) {
-		if !strings.HasPrefix(ref, "refs/remotes/") && !strings.HasPrefix(ref, ownRefs) {
+		if !strings.HasPrefix(ref, "refs/remotes/") && !strings.HasPrefix(ref, ownRefs) && ref != stashRef {
 			at = ref
 			break
 		}
 	}
-	return "commits on no remote, on " + at, nil
+	return append(work, "commits on no remote, on "+at), nil
 }
+
+const stashRef = "refs/stash"
 
 // ownRefs are the refs herdsman makes for itself, as for a snapshot.
 const ownRefs = "refs/herdsman/"
