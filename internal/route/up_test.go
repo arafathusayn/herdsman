@@ -803,6 +803,57 @@ func TestACrashAfterAnyStepsEffectNeverRepeatsIt(t *testing.T) {
 	}
 }
 
+// A crash inside the handshake step, after the message was queued and before
+// the step's own stamp, queues no second one.
+func TestAHandshakeInTheQueueIsNotSentAgain(t *testing.T) {
+	for _, state := range []string{"new", "ready", "cur"} {
+		t.Run(state, func(t *testing.T) {
+			r := newRig(t)
+			p := r.plan(r.request("claude", "codex"))
+			r.attest(p.Key)
+			ordinal := -1
+			for i, st := range p.Spec.Steps {
+				if strings.HasPrefix(st.Key, "handshake:") {
+					ordinal = i
+				}
+			}
+			r.crashOn = fmt.Sprintf("step:%d:applied", ordinal)
+			e, done := r.engine()
+			crashDrive(t, e, p.Spec)
+			done()
+			if err := os.Remove(filepath.Join(p.Folder, ".steps", "handshake-body.sent")); err != nil {
+				t.Fatal(err)
+			}
+			box := filepath.Join(p.Inbox, p.OrchestratorName)
+			queued := func() (out []string) {
+				for _, state := range []string{"new", "ready", "cur"} {
+					found, _ := filepath.Glob(filepath.Join(box, state, "*.md"))
+					out = append(out, found...)
+				}
+				return out
+			}
+			sent := queued()
+			if len(sent) != 1 {
+				t.Fatalf("queued %v", sent)
+			}
+			if err := os.Rename(sent[0], filepath.Join(box, state, filepath.Base(sent[0]))); err != nil {
+				t.Fatal(err)
+			}
+			e, done = r.engine()
+			defer done()
+			if err := e.Recover(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if got := queued(); len(got) != 1 {
+				t.Fatalf("the handshake was sent again: %v", got)
+			}
+			if op, err := e.Submit(context.Background(), p.Spec); err != nil || op.State != ops.OpDone {
+				t.Fatalf("%v %v", op, err)
+			}
+		})
+	}
+}
+
 func TestManualConfirmationStillNeedsAVerifiedCaller(t *testing.T) {
 	r := newRig(t)
 	req := r.request("claude", "codex")

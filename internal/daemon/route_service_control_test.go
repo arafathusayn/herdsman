@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -61,6 +63,65 @@ func TestABusyVerbReportsItsProgress(t *testing.T) {
 	}
 	if err := <-first; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A verb decides from the route's state, so a second verb must not change that
+// state before the first is journaled.
+func TestOverlappingVerbsAreJournaledInOrder(t *testing.T) {
+	h := newHarness(t)
+	c := routeClient(t, h)
+	repo, _ := upNoAdjutant(t, h, c)
+	start := latestStart(t, h, repo)
+	s := &routeService{d: h.d}
+	ctx := context.Background()
+	id := &corev1.RouteId{Value: "harbor"}
+	req := &daemonv1.RouteServiceDeleteRequest{Route: id, Repo: repo, KeepWorktrees: true}
+
+	// The delete asks herdr which agents run, after it read the state.
+	entered, answer := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	h.srv.Handle("agent.get", func(map[string]any) (any, string) {
+		first := false
+		once.Do(func() { first = true })
+		if first {
+			close(entered)
+			<-answer
+		}
+		return nil, "agent_not_found"
+	})
+	deleted := make(chan error, 1)
+	go func() { _, err := s.Delete(ctx, req); deleted <- err }()
+	select {
+	case <-entered:
+	case err := <-deleted:
+		t.Fatalf("the delete never asked about its agents: %v", err)
+	}
+	paused := make(chan error, 1)
+	go func() {
+		_, err := s.Pause(ctx, &daemonv1.RouteServicePauseRequest{Route: id, Repo: repo})
+		paused <- err
+	}()
+	select {
+	case <-paused:
+		paused <- nil
+	case <-time.After(500 * time.Millisecond):
+	}
+	close(answer)
+	<-deleted
+	<-paused
+
+	verbs, err := s.controlOps(repo, "harbor", start.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, op := range verbs {
+		if generationOf(op) != i+1 {
+			t.Fatalf("verb %d of %d (%s) has number %d", i+1, len(verbs), op.Kind, generationOf(op))
+		}
+	}
+	if len(verbs) == 0 || verbs[0].Kind != route.KindOf(route.VerbDelete) {
+		t.Fatalf("the first verb was not journaled first: %+v", verbs)
 	}
 }
 
@@ -147,5 +208,54 @@ func TestRouteTeardownStopsTheRoutesTasks(t *testing.T) {
 	}
 	if len(w.calls) == 0 {
 		t.Fatal("the route's task was not stopped")
+	}
+}
+
+// A shutdown waits for a verb that is under way, so that its end is journaled.
+func TestShutdownWaitsForARunningVerb(t *testing.T) {
+	h := newHarness(t)
+	c := routeClient(t, h)
+	repo, _ := upNoAdjutant(t, h, c)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	h.srv.Handle("agent.prompt", func(p map[string]any) (any, string) {
+		if p["wait"] != nil {
+			once.Do(func() { close(entered) })
+			<-release
+		}
+		return map[string]any{"type": "agent_prompted"}, ""
+	})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		// The connection may end before the answer; the journal has the result.
+		_, _ = c.Route.Stop(context.Background(), &daemonv1.RouteServiceStopRequest{Route: &corev1.RouteId{Value: "harbor"}, Repo: repo, GraceSeconds: 20})
+	}()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		close(release)
+		t.Fatal("no agent was asked for its last report")
+	}
+	go h.d.Stop("test")
+	select {
+	case <-h.d.Done():
+		t.Error("the daemon stopped while a verb was running")
+	case <-time.After(4 * time.Second): // beyond the drain of the connections
+	}
+	close(release)
+	select {
+	case <-h.d.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the daemon did not stop")
+	}
+	<-stopped
+	h.restart()
+	list, err := h.d.ops.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if i := slices.IndexFunc(list, func(op *ops.Operation) bool { return op.Kind == route.KindOf(route.VerbStop) }); i < 0 || list[i].State != ops.OpDone {
+		t.Errorf("the stop is not journaled as done: %+v", list)
 	}
 }

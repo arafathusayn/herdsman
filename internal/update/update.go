@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 )
@@ -47,6 +48,7 @@ func Run(ctx context.Context, o Options) error {
 	if !o.Check && len(o.Keys) == 0 {
 		return ErrNoKeys
 	}
+	before, statErr := os.Stat(o.Exe)
 	target := o.Target
 	if target == "" {
 		tag, err := latestTag(ctx, o)
@@ -82,10 +84,15 @@ func Run(ctx context.Context, o Options) error {
 	if order < 0 && !o.AllowDowngrade {
 		return fmt.Errorf("%w: %s is older than %s; pass --allow-downgrade to install it", ErrDowngrade, target, o.Current)
 	}
-	return install(ctx, o, target)
+	if statErr != nil {
+		return fmt.Errorf("replace the binary: %w", statErr)
+	}
+	return install(ctx, o, before, target)
 }
 
-func install(ctx context.Context, o Options, version string) error {
+// install downloads the version and puts it in place of the binary that was
+// there before the version was chosen.
+func install(ctx context.Context, o Options, before os.FileInfo, version string) error {
 	dir := fmt.Sprintf("%s/%s/releases/download/v%s/", o.Base, Repository, version)
 	checksums, err := fetch(ctx, o, dir+"checksums.txt", maxChecksums)
 	if err != nil {
@@ -118,6 +125,18 @@ func install(ctx context.Context, o Options, version string) error {
 	binary, err := ExtractBinary(archive, maxBinary)
 	if err != nil {
 		return err
+	}
+	unlock, err := lockBinary(ctx, o.Exe)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if now, err := os.Stat(o.Exe); err == nil && !sameBinary(before, now) {
+		if out, err := o.Smoke(ctx, o.Exe); err == nil && reportsVersion(out, version) {
+			fmt.Fprintf(o.Stdout, "herdsman %s was installed by another update; restart a running daemon to use it\n", version)
+			return nil
+		}
+		return fmt.Errorf("%s changed while this update ran, so %s was not installed; run the update again", o.Exe, version)
 	}
 	if err := Replace(ctx, o.Exe, binary, version, o.Smoke); err != nil {
 		return err
