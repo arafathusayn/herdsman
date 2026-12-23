@@ -793,6 +793,15 @@ func TestResumePastAPendingPairFinishesOnAFreshAttestation(t *testing.T) {
 	}
 }
 
+func TestANegativeGraceIsRefused(t *testing.T) {
+	r := newRig(t)
+	_, start, _, done := upped(t, r)
+	defer done()
+	if _, err := route.PlanControl(context.Background(), route.ControlRequest{Verb: route.VerbStop, Start: start, Generation: 1, From: route.ControlRunning, Grace: -time.Second}); err == nil || !strings.Contains(err.Error(), "grace") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 func TestStopInterruptsAnAgentThatOutlastsTheGrace(t *testing.T) {
 	r := newRig(t)
 	_, start, e, done := upped(t, r)

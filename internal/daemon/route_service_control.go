@@ -183,6 +183,9 @@ func (s *routeService) control(ctx context.Context, call controlCall) (*daemonv1
 	if call.name == "" || call.repo == "" {
 		return nil, rpc.Errorf(rpc.InvalidArgument, "the request needs a route and a repository")
 	}
+	if call.grace < 0 {
+		return nil, rpc.Errorf(rpc.InvalidArgument, "the grace is negative")
+	}
 	starts, err := s.starts(route.UpKey(call.repo, call.name))
 	if err != nil {
 		return nil, err

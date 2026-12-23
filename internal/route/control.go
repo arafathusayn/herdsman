@@ -180,6 +180,9 @@ func PlanControl(ctx context.Context, q ControlRequest) (*ControlPlan, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the journaled start: %w", err)
 	}
+	if q.Grace < 0 {
+		return nil, errors.New("the grace is negative")
+	}
 	if q.Grace == 0 {
 		q.Grace = DefaultGrace
 	}

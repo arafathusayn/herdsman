@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,6 +84,10 @@ func parseControl(v controlVerb, args []string, stderr io.Writer) (string, contr
 	}
 	if name == "" {
 		fmt.Fprint(stderr, v.usage)
+		return "", f, false
+	}
+	if f.grace < 0 || f.grace > math.MaxInt32 {
+		fmt.Fprintf(stderr, "--grace must be a number of seconds from 0 up\n%s", v.usage)
 		return "", f, false
 	}
 	return name, f, true
