@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
@@ -260,9 +261,10 @@ func TestWatchdogHelpDocumentsSettings(t *testing.T) {
 		args  []string
 		wants []string
 	}{
-		{[]string{"status", "--help"}, []string{"HERDSMAN_WATCHDOG_DIR", "give status and wait the same HERDSMAN_PRIVATE_HOME"}},
+		{[]string{"status", "--help"}, []string{"HERDSMAN_WATCHDOG_DIR", "HERDSMAN_STATE_DIR", "give status and wait the same HERDSMAN_PRIVATE_HOME"}},
 	}
 	for _, args := range [][]string{
+		{"wait", "--help"},
 		{"watch", "--help"},
 		{"run-check", "--help"},
 		{"web", "--help"},
@@ -285,10 +287,14 @@ func TestWatchdogHelpDocumentsSettings(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("%v --help exit %d", c.args, code)
 		}
+		flat := strings.Join(strings.Fields(out), " ")
 		for _, want := range c.wants {
-			if !strings.Contains(out, want) {
+			if !strings.Contains(flat, want) {
 				t.Errorf("%v --help missing %q: %q", c.args, want, out)
 			}
+		}
+		if c.args[0] != "status" && !regexp.MustCompile(`(?m)^\s*76\s`).MatchString(out) {
+			t.Errorf("%v --help missing exit-code row 76: %q", c.args, out)
 		}
 	}
 }
