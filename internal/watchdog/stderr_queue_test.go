@@ -195,14 +195,13 @@ func TestWatchdogBlockedStderrKeepsSampling(t *testing.T) {
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		_ = os.Chmod(dir, 0o770)
+		_ = os.Chmod(dir, 0o700)
 		block := make(chan struct{})
 		var once sync.Once
 		unblock := func() { once.Do(func() { close(block) }) }
 		t.Cleanup(unblock)
 		after := make(chan int, 16)
-		exits := make(chan int, 2)
-		opts := blockedStderrOptions(dir, "exit", limits.WatchdogBudget{FDelta: 4, PeakRSSBytes: 1000}, stderrBlockWriter{block}, func(c int) { exits <- c }, func(n int) { after <- n })
+		opts := blockedStderrOptions(dir, "warn", limits.WatchdogBudget{FDelta: 4, PeakRSSBytes: 1000}, stderrBlockWriter{block}, nil, func(n int) { after <- n })
 		vals := make([]sample, 10)
 		for i := range vals {
 			vals[i] = sample{FDs: 10, Trigger: 500}
@@ -217,8 +216,10 @@ func TestWatchdogBlockedStderrKeepsSampling(t *testing.T) {
 			fc.advance(t, sampleInterval)
 			waitSample(t, after, n, 2*time.Second)
 		}
-		fc.fireTimeout()
-		exited76(t, exits, 3*time.Second, unblock)
+		flags := ReadFlags(dir)
+		if len(flags) != 1 || flags[0] != "watchdog web RSS 2000B>1000B" {
+			t.Fatalf("flags = %q, want only the second metric's RSS flag", flags)
+		}
 	})
 }
 
@@ -353,4 +354,56 @@ func TestWatchdogFullQueueStillSamplesAndExits(t *testing.T) {
 	fc.advance(t, sampleInterval)
 	waitSample(t, after, 5, 2*time.Second)
 	exited76(t, exits, 3*time.Second, func() {})
+}
+
+func TestWatchdogExitStopsSamplingAfterBreach(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.Chmod(dir, 0o700)
+	rec := &rigStderr{}
+	after := make(chan int, 16)
+	exits := make(chan int, 2)
+	cleanup := make(chan struct{})
+	opts := blockedStderrOptions(dir, "exit", limits.WatchdogBudget{PeakRSSBytes: 1000}, rec, func(c int) { exits <- c }, func(n int) { after <- n })
+	opts.StopCommand = func() <-chan struct{} { return cleanup }
+	vals := payload(8, func(i int) sample {
+		if i < 2 || i >= 5 {
+			return sample{Trigger: 500}
+		}
+		return sample{Trigger: 2000}
+	})
+	smp := &fakeSampler{values: vals}
+	fc := newFakeClock()
+	h := start(context.Background(), opts, smp, fc)
+	t.Cleanup(h.Stop)
+	for n := 1; n <= 5; n++ {
+		fc.advance(t, sampleInterval)
+		waitSample(t, after, n, 2*time.Second)
+	}
+	select {
+	case <-h.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("watcher did not end after the exit was requested")
+	}
+	if smp.calls != 5 {
+		t.Fatalf("samples = %d, want 5: sampling continued after the breach", smp.calls)
+	}
+	flags := ReadFlags(dir)
+	if len(flags) != 1 || flags[0] != "watchdog web RSS 2000B>1000B" {
+		t.Fatalf("flags = %q, want the RSS flag to survive exit 76", flags)
+	}
+	if strings.Contains(rec.String(), "RSS=recovered") {
+		t.Fatalf("recovery line written during exit: %q", rec.String())
+	}
+	fc.fireTimeout()
+	exited76(t, exits, 3*time.Second, func() {})
+	if got := strings.Count(rec.String(), "herdsman watchdog: web RSS=2000B budget=1000B sustained=15s"); got != 1 {
+		t.Fatalf("warning lines = %d in %q", got, rec.String())
+	}
+	if strings.Contains(rec.String(), "RSS=recovered") {
+		t.Fatalf("recovery line written after exit: %q", rec.String())
+	}
+	flags = ReadFlags(dir)
+	if len(flags) != 1 || flags[0] != "watchdog web RSS 2000B>1000B" {
+		t.Fatalf("flags after exit = %q, want RSS flag kept", flags)
+	}
 }

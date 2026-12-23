@@ -471,6 +471,9 @@ func (w *watcher) run(ctx context.Context) {
 			if w.opts.afterSample != nil {
 				w.opts.afterSample(n)
 			}
+			if w.mode == ModeExit && w.h.ExitRequested() {
+				return
+			}
 		}
 	}
 }
