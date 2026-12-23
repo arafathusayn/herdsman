@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/arafathusayn/herdsman/internal/ops"
@@ -57,7 +58,8 @@ func loadSnapshotSettings(folder string) (snapshotSettings, error) {
 }
 
 // RecordRestoredTree writes a restored tree back into its repository's task
-// records, which a clean removed. A snapshot with no repository has none.
+// records, which a clean removed. A snapshot with no repository has none, and
+// a task whose worktree still stands keeps its record.
 func RecordRestoredTree(ctx context.Context, recovery *ops.Recovery, id, target string) error {
 	records, err := recovery.Snapshots()
 	if err != nil {
@@ -79,6 +81,16 @@ func RecordRestoredTree(ctx context.Context, recovery *ops.Recovery, id, target 
 			return err
 		}
 		defer state.Close()
+		recorded, err := state.Worktrees(ctx)
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(recorded, func(w wtree.Worktree) bool {
+			_, err := os.Lstat(filepath.Join(w.Path, ".git"))
+			return w.Task == record.Task && w.Path != target && err == nil
+		}) {
+			return nil
+		}
 		return state.PutWorktree(ctx, wtree.Worktree{Task: record.Task, Branch: strings.TrimPrefix(manifest.Branch, "refs/heads/"), Path: target})
 	}
 	return fmt.Errorf("snapshot %s has no record", id)

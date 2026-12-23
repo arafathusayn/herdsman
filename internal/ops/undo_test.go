@@ -253,6 +253,77 @@ func TestUndoStopsWhenTheBranchMovedNamingBothSides(t *testing.T) {
 	}
 }
 
+// assertBeside checks a tree restored where its branch could not follow.
+func assertBeside(t *testing.T, tree, head string) {
+	t.Helper()
+	if got := read(t, filepath.Join(tree, "a.txt")) + read(t, filepath.Join(tree, "new.txt")) + read(t, filepath.Join(tree, ".env")); got != "unstaged\nuntracked\nSECRET=1\n" {
+		t.Errorf("files = %q", got)
+	}
+	if got := git(t, tree, "show", ":a.txt"); got != "staged" {
+		t.Errorf("staged a.txt = %q", got)
+	}
+	if got := git(t, tree, "rev-parse", "HEAD"); got != head {
+		t.Errorf("HEAD = %s, want %s", got, head)
+	}
+	if got := git(t, tree, "rev-parse", "--abbrev-ref", "HEAD"); got != "HEAD" {
+		t.Errorf("the tree is on the branch %s", got)
+	}
+}
+
+func TestUndoRestoresBesideAWorktreeThatStillHasTheBranch(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	repo, tree := dirtyWorktree(t)
+	head := git(t, tree, "rev-parse", "HEAD")
+	id := snapshotOf(t, r, "t1", tree)
+	write(t, filepath.Join(tree, "a.txt"), "later\n")
+
+	res, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Original || res.Target == tree {
+		t.Fatalf("restored over the live tree: %+v", res)
+	}
+	assertBeside(t, res.Target, head)
+	target := filepath.Join(t.TempDir(), "copy")
+	if res, err = r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id, Target: target}); err != nil {
+		t.Fatal(err)
+	}
+	if res.Original || res.Target != target {
+		t.Fatalf("restored elsewhere than asked: %+v", res)
+	}
+	assertBeside(t, target, head)
+	if got := read(t, filepath.Join(tree, "a.txt")); got != "later\n" {
+		t.Errorf("the live tree changed: %q", got)
+	}
+	if got := git(t, tree, "symbolic-ref", "HEAD"); got != "refs/heads/feat/x" {
+		t.Errorf("the live tree is on %s", got)
+	}
+	if got := git(t, repo, "rev-parse", "refs/heads/feat/x"); got != head {
+		t.Errorf("branch at %s, want %s", got, head)
+	}
+}
+
+func TestUndoRestoresElsewhereWhenTheBranchMoved(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	repo, tree := dirtyWorktree(t)
+	head := git(t, tree, "rev-parse", "HEAD")
+	id := snapshotOf(t, r, "t1", tree)
+	git(t, repo, "worktree", "remove", "--force", tree)
+	git(t, repo, "commit", "-q", "--allow-empty", "-m", "second")
+	moved := git(t, repo, "rev-parse", "HEAD")
+	git(t, repo, "branch", "-f", "feat/x", moved)
+
+	target := filepath.Join(t.TempDir(), "copy")
+	if _, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id, Target: target}); err != nil {
+		t.Fatal(err)
+	}
+	assertBeside(t, target, head)
+	if got := git(t, repo, "rev-parse", "refs/heads/feat/x"); got != moved {
+		t.Errorf("branch at %s, want %s", got, moved)
+	}
+}
+
 func TestUndoStandaloneWhenTheRepositoryIsGone(t *testing.T) {
 	src := newRig(t, rigOptions{})
 	repo, tree := dirtyWorktree(t)

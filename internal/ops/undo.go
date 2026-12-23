@@ -319,7 +319,15 @@ func linkWorktree(ctx context.Context, rec *SnapshotRecord, m *snapshot.Manifest
 		return err
 	}
 	add := []string{"worktree", "add", "-q", "--no-checkout"}
-	if m.Branch == "" {
+	detach := m.Branch == ""
+	if !detach && target != m.Worktree {
+		taken, err := branchTaken(ctx, rec.Repo, m)
+		if err != nil {
+			return err
+		}
+		detach = taken
+	}
+	if detach {
 		add = append(add, "--detach", holder, m.Head)
 	} else {
 		if err := recreateBranch(ctx, rec.Repo, m); err != nil {
@@ -344,6 +352,14 @@ func linkWorktree(ctx context.Context, rec *SnapshotRecord, m *snapshot.Manifest
 		return err
 	}
 	return os.Rename(filepath.Join(holder, ".git"), filepath.Join(staging, ".git"))
+}
+
+// branchTaken reports whether the branch cannot follow a tree restored away
+// from its original path: it moved since the snapshot, or a worktree has it
+// checked out. Such a tree is restored at the recorded commit, on no branch.
+func branchTaken(ctx context.Context, repo string, m *snapshot.Manifest) (bool, error) {
+	at, err := runGit(ctx, repo, "for-each-ref", "--format=%(objectname)%(worktreepath)", m.Branch)
+	return at != "" && at != m.Head, err
 }
 
 // recreateBranch creates the branch, accepts it at the recorded commit and

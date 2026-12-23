@@ -328,6 +328,7 @@ func TestResolveSelector(t *testing.T) {
 		"feat/fix-login":                "/src/acme.worktrees/fix-login",
 		"/src/acme.worktrees/api":       "/src/acme.worktrees/api",
 		"/src/acme.worktrees/api/sub/x": "/src/acme.worktrees/api",
+		"/src/acme.worktrees/api/":      "/src/acme.worktrees/api",
 	}
 	for in, want := range cases {
 		sel, err := ParseSelector(in)
@@ -337,6 +338,109 @@ func TestResolveSelector(t *testing.T) {
 		got, err := ResolveSelector(sel, ctx)
 		if err != nil || got.Path != want {
 			t.Errorf("%s: %+v %v", in, got, err)
+		}
+	}
+}
+
+// A path selects the worktree that opening it would lead into, or none.
+func TestAPathSelectsTheWorktreeItLeadsTo(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	one, two, gone := filepath.Join(root, "one"), filepath.Join(root, "two"), filepath.Join(root, "gone")
+	for _, dir := range []string{"one/sub/dir", "one/two", "two/sub/deep", "out"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, to := range map[string]string{"one/link": "sub/dir", "one/loop": "loop", "one/lost": "../nowhere", "one/away": "../two", "alias": root, "two/back": "../one/sub", "out/to-one": one} {
+		if err := os.Symlink(to, filepath.Join(root, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, file := range []string{"one/file", "two/two.txt"} {
+		if err := os.WriteFile(filepath.Join(root, file), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A row can be listed under a link, or for a folder that is gone.
+	ctx := SelectContext{Rows: []Row{{Task: "first", Path: one}, {Task: "second", Path: root + "/alias/two"}, {Task: "third", Path: gone}}}
+	for in, want := range map[string]string{
+		one + "/../two":                 "second",
+		one + "/./sub//../../two/":      "second",
+		one + "/link/../../two":         "first", // The link leads to one/sub/dir, so this is one/two.
+		one + "/link/../..":             "first",
+		one + "/away":                   "second",
+		one + "/away/two.txt":           "second",
+		one + "/away/new.txt":           "second",
+		one + "/away/sub":               "second",
+		one + "/away/sub/..":            "second",
+		one + "/away/sub/../two.txt":    "second",
+		one + "/away/sub/deep/../..":    "second",
+		one + "/away/sub/deep/../../..": "",
+		one + "/away/back/..":           "first",
+		one + "/away/../one/sub":        "first",
+		two + "/back/dir":               "first",
+		root + "/alias/one/../two":      "second",
+		root + "/alias/one/file":        "first",
+		root + "/alias/../one/x":        "",
+		root + "/out/to-one/sub":        "first",
+		gone:                            "third",
+		gone + "/sub":                   "third",
+		root + "/alias/gone":            "third",
+		gone + "/../two":                "",
+		one + "/none/../../two":         "",
+		one + "/loop":                   "",
+		one + "/loop/../../two":         "",
+		one + "/lost":                   "",
+		one + "/lost/x":                 "",
+		one + "/file/../../two":         "",
+		one + "/file/x":                 "",
+		"/../../.." + two:               "second",
+	} {
+		selectors := map[string]Selector{"name": {Kind: SelectName, Value: in}, "current": {Kind: SelectCurrent}}
+		for kind, selector := range selectors {
+			ctx.Current = in
+			row, err := ResolveSelector(selector, ctx)
+			if want == "" && err == nil || want != "" && (err != nil || row.Task != want) {
+				t.Errorf("%s %s: %q %v, want %q", kind, in, row.Task, err, want)
+			}
+		}
+	}
+}
+
+// A worktree moved by hand stays listed at its old path, which can lead into
+// another worktree by now. It must not be taken for that one.
+func TestAPathIsNotAMovedWorktreesOldPlace(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	two := filepath.Join(root, "two")
+	if err := os.MkdirAll(two, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, link := range []string{"one", "three"} {
+		if err := os.Symlink("two", filepath.Join(root, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	moved, other := Row{Task: "moved", Path: filepath.Join(root, "one")}, Row{Task: "other", Path: filepath.Join(root, "three")}
+	for name, c := range map[string]struct {
+		rows []Row
+		want string
+	}{
+		"listed first":            {[]Row{moved, {Task: "second", Path: two}}, "second"},
+		"listed last":             {[]Row{{Task: "second", Path: two}, moved}, "second"},
+		"nothing listed there":    {[]Row{moved, other}, ""},
+		"one worktree by a link ": {[]Row{moved}, "moved"},
+	} {
+		for _, in := range []string{two, two + "/two.txt", filepath.Join(root, "one", "two.txt")} {
+			row, err := ResolveSelector(Selector{Kind: SelectName, Value: in}, SelectContext{Rows: c.rows})
+			if c.want == "" && err == nil || c.want != "" && (err != nil || row.Task != c.want) {
+				t.Errorf("%s, %s: %q %v, want %q", name, in, row.Task, err, c.want)
+			}
 		}
 	}
 }
@@ -1826,5 +1930,19 @@ func TestABranchThatMovesAndReturnsDoesNotPoisonTheCache(t *testing.T) {
 	}
 	if len(cached) != 0 {
 		t.Fatalf("cache holds %v", cached)
+	}
+}
+
+func TestPlaceholdersStandOnlyForMissingValues(t *testing.T) {
+	vars := Vars{Values: map[string]string{"task": "one", "repo": "acme"}, Port: 4100}
+	got, err := Render("t", "{{ task }} {{ base }} {{ compose }} {{ port }}", vars.WithPlaceholders())
+	if err != nil || got != "one {{ base }} acme-one 4100" {
+		t.Fatalf("%q %v", got, err)
+	}
+	if _, set := vars.Values["base"]; set {
+		t.Fatal("the original changed")
+	}
+	if _, err := Render("t", "{{ bsae }}", Vars{}.WithPlaceholders()); err == nil {
+		t.Fatal("a misspelled name rendered")
 	}
 }

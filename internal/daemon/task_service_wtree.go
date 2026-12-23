@@ -29,6 +29,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
 	"github.com/arafathusayn/herdsman/internal/wtree"
 	"github.com/arafathusayn/herdsman/sdk/client"
+	"github.com/arafathusayn/herdsman/sdk/config"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 )
 
@@ -306,10 +307,13 @@ type repository struct {
 	dir         string
 	dflt        string
 	hooks       hooks.Config
+	settings    *config.Result // Nil when only the hooks could be read.
 	naming      wtree.Naming
 	route       string
 	traceFolder string
 	environ     []string
+	// Whether a person named the file that settings came from.
+	settingsNamed bool
 	// What setup.env and setup.share list, and setup.ports.
 	envFiles, shared     []string
 	shareSet, installSet bool
@@ -1444,7 +1448,7 @@ func (s *WorktreeService) Hook(ctx context.Context, req WorktreeHookRequest) (Wo
 func (s *WorktreeService) describeHooks(r *repository, store *hooks.Approvals, types []string, vars wtree.Vars, approve bool) (WorktreeHookResponse, error) {
 	var resp WorktreeHookResponse
 	for _, hook := range types {
-		plan, err := r.hooks.Plan(hook, vars)
+		plan, err := r.hooks.Describe(hook, vars)
 		if err != nil {
 			return resp, err
 		}
