@@ -32,6 +32,7 @@ const (
 	orphanEnv       = "HERDSMAN_LIMITS_ORPHAN"
 	pidfileEnv      = "HERDSMAN_LIMITS_PIDFILE"
 	fdListEnv       = "HERDSMAN_LIMITS_FD_LIST"
+	fdProbeEnv      = "HERDSMAN_LIMITS_FD_PROBE"
 	hupHelperEnv    = "HERDSMAN_LIMITS_HUP_HELPER"
 	signalHelperEnv = "HERDSMAN_LIMITS_SIGNAL_HELPER"
 	signalPidEnv    = "HERDSMAN_LIMITS_SIGNAL_PID"
@@ -52,6 +53,10 @@ var (
 
 func TestMain(m *testing.M) {
 	closeInheritedFDs()
+	if os.Getenv(fdProbeEnv) == "1" {
+		helperProbeFD3()
+		return
+	}
 	if os.Getenv(fdListEnv) == "1" {
 		helperListChildFDs()
 		return
@@ -200,7 +205,7 @@ func helperIgnoredHUP() {
 	os.Exit(0)
 }
 
-func helperListChildFDs() {
+func helperProbeFD3() {
 	var st syscall.Stat_t
 	if err := syscall.Fstat(3, &st); err != nil {
 		if errors.Is(err, syscall.EBADF) {
@@ -211,6 +216,17 @@ func helperListChildFDs() {
 		os.Exit(1)
 	}
 	fmt.Println("fd3=open")
+	os.Exit(0)
+}
+
+func helperListChildFDs() {
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), fdProbeEnv+"=1")
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	os.Exit(0)
 }
 
