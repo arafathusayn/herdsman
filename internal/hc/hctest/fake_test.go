@@ -1,6 +1,10 @@
 package hctest
 
-import "testing"
+import (
+	"strconv"
+	"sync"
+	"testing"
+)
 
 func TestAddPIDUsesChosenPID(t *testing.T) {
 	c := Start(t)
@@ -22,5 +26,42 @@ func TestAddPIDUsesChosenPID(t *testing.T) {
 	}
 	if addr0 := c.AddPID(nil, 0); c.Terminal(addr0)["pid"].(uint32) == 0 {
 		t.Fatal("AddPID(0) produced a zero pid; want next fake pid")
+	}
+}
+
+// This test has no hook in the fake: it finds a clone after the unlock only by
+// chance. It never fails wrongly.
+func TestConcurrentAddPIDNoRace(t *testing.T) {
+	c := Start(t)
+	const n = 100
+	for i := 1; i <= n; i++ {
+		addr := "t" + strconv.Itoa(i)
+		stop := make(chan struct{})
+		started := make(chan struct{}, 4)
+		var wg sync.WaitGroup
+		for k := 0; k < 4; k++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				started <- struct{}{}
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+						c.Mutate(addr, func(term map[string]any) { term["title"] = "mutated" })
+					}
+				}
+			}()
+		}
+		for k := 0; k < 4; k++ {
+			<-started
+		}
+		got := c.AddPID(map[string]string{"role": "fixture"}, uint32(1000+i))
+		close(stop)
+		wg.Wait()
+		if got != addr {
+			t.Fatalf("AddPID address = %q; want %s", got, addr)
+		}
 	}
 }

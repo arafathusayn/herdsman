@@ -39,7 +39,7 @@ jobs:
         run: make release-check
 
   limits:
-    # The 20-scenario limits harness against fakes, warn-only until budgets are committed.
+    # The 20-scenario limits harness against fakes; failed scenarios fail, budget breaches warn until budgets are committed.
     strategy:
       fail-fast: false
       matrix:

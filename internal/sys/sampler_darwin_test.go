@@ -3,11 +3,18 @@
 package sys
 
 import (
+	"errors"
+	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestDarwinScaleAndChildren(t *testing.T) {
+	if got := cpuTicks(1, 2, 3, 4); got != 10 {
+		t.Errorf("cpuTicks = %d; want 10 including exited children", got)
+	}
 	got, err := scaleTicks(3, 125, 3)
 	if err != nil || got != 125*time.Nanosecond {
 		t.Errorf("scaleTicks(3,125,3) = %v, %v; want 125ns", got, err)
@@ -46,5 +53,29 @@ func TestDarwinScaleAndChildren(t *testing.T) {
 	}
 	if len(gotPIDs) != 2 || gotPIDs[0] != 5 || gotPIDs[1] != 6 {
 		t.Errorf("pids = %v; want [5 6]", gotPIDs)
+	}
+}
+
+func TestDarwinRusageErrorMapping(t *testing.T) {
+	if err := rusageError(unix.ESRCH, 42); !errors.Is(err, ErrNoProcess) {
+		t.Errorf("rusageError(ESRCH) = %v; want ErrNoProcess", err)
+	}
+	if err := rusageError(syscall.EPERM, 42); err == nil || errors.Is(err, ErrNoProcess) {
+		t.Errorf("rusageError(EPERM) = %v; want generic error", err)
+	}
+}
+
+func TestDarwinPIDInfoError(t *testing.T) {
+	if err := pidInfoError(0, nil); err != nil {
+		t.Errorf("zero without errno = %v; want nil (zero descriptors)", err)
+	}
+	if err := pidInfoError(0, unix.ESRCH); err == nil {
+		t.Errorf("zero with errno = nil; want error")
+	}
+	if err := pidInfoError(-1, nil); err == nil {
+		t.Errorf("negative result = nil; want error")
+	}
+	if err := pidInfoError(12, syscall.EPERM); err != nil {
+		t.Errorf("positive result with stale errno = %v; want nil", err)
 	}
 }

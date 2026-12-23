@@ -8,11 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
 	"sort"
+	"syscall"
 	"time"
 )
 
@@ -24,12 +26,14 @@ const (
 	GrowthBudgetBytes         = int64(2 << 20)
 	FDeltaBudget              = int64(2)
 	WatchdogCPUMultiplier     = 2.0
+	WatchdogMinCPUPer30SMS    = 3000.0
 	WatchdogPeakMinExtraBytes = int64(8 << 20)
 	WatchdogGrowthMultiplier  = 2.0
 	WatchdogFDeltaMultiplier  = 2.0
 	WatchdogWindowMS          = int64(30000)
 	defaultWindowMS           = 20000
 	expectedBaselineJobs      = 5
+	maxSummaryBytes           = 16 << 20
 )
 
 //go:embed budgets.json
@@ -52,6 +56,7 @@ type Formula struct {
 }
 
 type WatchdogSlack struct {
+	CPUMinPer30SMS   float64 `json:"cpu_min_ms_per_30s"`
 	CPUMultiplier    float64 `json:"cpu_multiplier"`
 	PeakRSSExtra     string  `json:"peak_rss_extra"`
 	GrowthMultiplier float64 `json:"growth_multiplier"`
@@ -194,7 +199,7 @@ func defaultFormula() Formula {
 }
 
 func defaultWatchdogSlack() WatchdogSlack {
-	return WatchdogSlack{CPUMultiplier: WatchdogCPUMultiplier, PeakRSSExtra: "max(8MiB,20%)",
+	return WatchdogSlack{CPUMinPer30SMS: WatchdogMinCPUPer30SMS, CPUMultiplier: WatchdogCPUMultiplier, PeakRSSExtra: "max(8MiB,20%)",
 		GrowthMultiplier: WatchdogGrowthMultiplier, FDeltaMultiplier: WatchdogFDeltaMultiplier}
 }
 
@@ -205,6 +210,12 @@ func parseFile(data []byte) (*File, error) {
 	if err := dec.Decode(&f); err != nil {
 		return nil, err
 	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return nil, errors.New("budgets has trailing data")
+		}
+		return nil, fmt.Errorf("budgets has trailing data: %w", err)
+	}
 	if f.Schema != SchemaVersion {
 		return nil, fmt.Errorf("budgets schema = %d; want %d", f.Schema, SchemaVersion)
 	}
@@ -214,9 +225,30 @@ func parseFile(data []byte) (*File, error) {
 	if f.Formula.CPU == "" || f.Formula.PeakRSS == "" || f.Formula.Growth == "" || f.Formula.FDelta <= 0 {
 		return nil, errors.New("budgets formula is incomplete")
 	}
-	if f.WatchdogSlack.CPUMultiplier <= 0 || f.WatchdogSlack.PeakRSSExtra == "" ||
+	if f.WatchdogSlack.CPUMinPer30SMS <= 0 || f.WatchdogSlack.CPUMultiplier <= 0 || f.WatchdogSlack.PeakRSSExtra == "" ||
 		f.WatchdogSlack.GrowthMultiplier <= 0 || f.WatchdogSlack.FDeltaMultiplier <= 0 {
 		return nil, errors.New("budgets watchdog_slack is incomplete")
+	}
+	seen := map[[4]string]int{}
+	for i, e := range f.Entries {
+		if e.OS == "" || e.Arch == "" || e.Command == "" || e.Scenario == "" {
+			return nil, fmt.Errorf("budgets entry %d is incomplete", i)
+		}
+		if e.WindowMS <= 0 {
+			return nil, fmt.Errorf("budgets entry %d window_ms = %d; want positive", i, e.WindowMS)
+		}
+		if e.Runs < 0 || e.Baseline.CPUMSMedian < 0 || e.Baseline.PeakRSSBytesMedian < 0 ||
+			e.Baseline.FDsMedian < 0 ||
+			e.Budgets.CPUMS < 0 || e.Budgets.PeakRSSBytes < 0 || e.Budgets.GrowthBytes < 0 || e.Budgets.FDelta < 0 ||
+			e.Watchdog.CPUMSPer30S < 0 || e.Watchdog.PeakRSSBytes < 0 || e.Watchdog.GrowthBytes < 0 || e.Watchdog.FDelta < 0 {
+			return nil, fmt.Errorf("budgets entry %d has a negative number", i)
+		}
+		key := [4]string{e.OS, e.Arch, e.Command, e.Scenario}
+		if prev, ok := seen[key]; ok {
+			return nil, fmt.Errorf("duplicate budget entry for %s/%s/%s/%s (entries %d and %d)",
+				e.OS, e.Arch, e.Command, e.Scenario, prev, i)
+		}
+		seen[key] = i
 	}
 	return &f, nil
 }
@@ -226,13 +258,18 @@ func Load() (*File, error) {
 	return parseFile(embeddedBudgets)
 }
 
-// Lookup finds the budget entry for an OS, command and scenario.
-func Lookup(f *File, goos, command, scenario string) (Entry, bool) {
+// Parse validates a budgets table with the same rules as Load.
+func Parse(data []byte) (*File, error) {
+	return parseFile(data)
+}
+
+// Lookup finds the budget entry for an OS, architecture, command and scenario.
+func Lookup(f *File, goos, goarch, command, scenario string) (Entry, bool) {
 	if f == nil {
 		return Entry{}, false
 	}
 	for _, e := range f.Entries {
-		if e.OS == goos && e.Command == command && e.Scenario == scenario {
+		if e.OS == goos && e.Arch == goarch && e.Command == command && e.Scenario == scenario {
 			return e, true
 		}
 	}
@@ -240,15 +277,29 @@ func Lookup(f *File, goos, command, scenario string) (Entry, bool) {
 }
 
 func medianFloat(values []float64) float64 {
+	if len(values) == 0 {
+		return 0
+	}
 	cp := append([]float64(nil), values...)
 	sort.Float64s(cp)
-	return cp[len(cp)/2]
+	n := len(cp)
+	if n%2 == 1 {
+		return cp[n/2]
+	}
+	return (cp[n/2-1] + cp[n/2]) / 2
 }
 
 func medianInt64(values []int64) int64 {
+	if len(values) == 0 {
+		return 0
+	}
 	cp := append([]int64(nil), values...)
 	sort.Slice(cp, func(i, j int) bool { return cp[i] < cp[j] })
-	return cp[len(cp)/2]
+	n := len(cp)
+	if n%2 == 1 {
+		return cp[n/2]
+	}
+	return cp[n/2-1] + (cp[n/2]-cp[n/2-1])/2
 }
 
 // ComputeEntry applies the D8 formula to five per-job baseline medians.
@@ -285,7 +336,9 @@ func ComputeEntry(meta EntryMeta, jobs []Baseline) (Entry, error) {
 	peakExtra := int64(math.Ceil(math.Max(float64(RSSMinExtraBytes), 0.25*float64(base.PeakRSSBytesMedian))))
 	peakBudget := base.PeakRSSBytesMedian + peakExtra
 	watchdogPeakExtra := int64(math.Ceil(math.Max(float64(WatchdogPeakMinExtraBytes), 0.20*float64(peakBudget))))
-	watchdogCPU := cpuBudget * WatchdogCPUMultiplier * float64(WatchdogWindowMS) / float64(meta.WindowMS)
+	// A normally busy command (mcp ~360ms/30s) must not trip the watchdog;
+	// the floor leaves it to find a spinning command (~30000ms/30s).
+	watchdogCPU := math.Max(cpuBudget*WatchdogCPUMultiplier*float64(WatchdogWindowMS)/float64(meta.WindowMS), WatchdogMinCPUPer30SMS)
 	return Entry{
 		OS: meta.OS, Arch: meta.Arch, RunnerImage: meta.RunnerImage, GoVersion: meta.GoVersion,
 		Command: meta.Command, Scenario: meta.Scenario, WindowMS: meta.WindowMS, Runs: len(jobs),
@@ -309,6 +362,32 @@ type jobScenario struct {
 	baseline    Baseline
 }
 
+func readSummaryFile(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: not a regular file", path)
+	}
+	if info.Size() > maxSummaryBytes {
+		return nil, fmt.Errorf("%s: %d bytes exceeds %d", path, info.Size(), maxSummaryBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxSummaryBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if len(data) > maxSummaryBytes {
+		return nil, fmt.Errorf("%s: exceeds %d bytes", path, maxSummaryBytes)
+	}
+	return data, nil
+}
+
 // BuildFromArtifacts walks root recursively for job-summary.json files and
 // computes one budget entry per OS/arch/command/scenario from five distinct
 // jobs.
@@ -326,7 +405,7 @@ func BuildFromArtifacts(root string) (*File, error) {
 		if d.IsDir() || d.Name() != "job-summary.json" {
 			return nil
 		}
-		data, err := os.ReadFile(path)
+		data, err := readSummaryFile(path)
 		if err != nil {
 			return err
 		}
@@ -366,6 +445,9 @@ func BuildFromArtifacts(root string) (*File, error) {
 		}
 		if f.sum.OS == "" || f.sum.Arch == "" || f.sum.RunnerImage == "" || f.sum.GoVersion == "" {
 			return nil, fmt.Errorf("%s: incomplete runner fingerprint", id)
+		}
+		if len(f.sum.Scenarios) == 0 {
+			return nil, fmt.Errorf("%s: no scenarios", id)
 		}
 		seenInJob := map[string]bool{}
 		for _, sc := range f.sum.Scenarios {
