@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/arafathusayn/herdsman/internal/hooks"
+	"github.com/arafathusayn/herdsman/internal/repoconfig"
 	"github.com/arafathusayn/herdsman/internal/wtree"
 	"github.com/arafathusayn/herdsman/sdk/config"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
@@ -113,7 +114,7 @@ func (s *WorktreeService) loadSettings(ctx context.Context, r *repository) error
 	}
 	r.naming = wtree.DefaultNaming()
 	r.ports = wtree.PortBlock
-	loaded, err := config.Load(config.Options{RepoRoot: r.main, UserDir: s.ConfigDir, ProjectKey: r.projectKey(ctx), Environ: s.caller})
+	loaded, err := repoconfig.Load(config.Options{RepoRoot: r.main, UserDir: s.ConfigDir, ProjectKey: r.projectKey(ctx), Environ: s.caller})
 	if err != nil {
 		var strict *config.StrictError
 		if !hasJSON || errors.As(err, &strict) {

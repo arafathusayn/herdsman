@@ -466,3 +466,32 @@ func TestConfigServiceIgnoresTheCaseOfARepositorysName(t *testing.T) {
 		})
 	}
 }
+
+// The user's settings for a repository reach its worktrees in whatever letter
+// case the file writes the name.
+func TestWorktreeSettingsMatchTheRepositorysNameInAnyCase(t *testing.T) {
+	main := filepath.Join(t.TempDir(), "web")
+	if err := os.MkdirAll(main, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, main, "init", "-q")
+	runGit(t, main, "remote", "add", "origin", "https://github.com/Acme/Web.git")
+	user := t.TempDir()
+	settings := func(text string) (*repository, error) {
+		mustWrite(t, filepath.Join(user, "config.toml"), text)
+		r := &repository{main: main, git: &gitrun.Runner{}}
+		return r, (&WorktreeService{ConfigDir: user}).loadSettings(context.Background(), r)
+	}
+	for _, name := range []string{"github.com/acme/web", "github.com/Acme/Web", "GitHub.com/ACME/web"} {
+		r, err := settings("[projects.\"" + name + "\".branch]\nname = \"special\"\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.naming.BranchName != "special" {
+			t.Errorf("%s: branch name = %q", name, r.naming.BranchName)
+		}
+	}
+	if _, err := settings("[projects.\"github.com/ACME/web\".branch]\nname = \"a\"\n[projects.\"github.com/Acme/WEB\".branch]\nname = \"b\"\n"); err == nil || !strings.Contains(err.Error(), "differ only in case") {
+		t.Errorf("two spellings: err = %v", err)
+	}
+}
