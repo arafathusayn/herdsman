@@ -198,10 +198,11 @@ func (s *g8SeqSampler) Sample() (sample, error) {
 }
 
 func TestSamplerErrorsSkipAndLogThree(t *testing.T) {
+	after := make(chan int, 16)
 	opts := Options{
 		Command: "web", Scenario: "idle", StateDir: t.TempDir(), goos: "linux",
 		Budgets: watchFile("linux", "web", "idle", limits.WatchdogBudget{PeakRSSBytes: 1000, FDelta: 3}),
-		getenv:  mapGetenv(nil),
+		getenv:  mapGetenv(nil), afterSample: func(n int) { after <- n },
 	}
 	var buf bytes.Buffer
 	opts.Stderr = &buf
@@ -210,12 +211,17 @@ func TestSamplerErrorsSkipAndLogThree(t *testing.T) {
 	h := start(context.Background(), opts, smp, fc)
 	defer h.Stop()
 	for i := 0; i < 6; i++ {
-		elapsed := newFakeClock()
-		_ = elapsed
 		fc.advance(t, sampleInterval)
 		<-smp.done
-		time.Sleep(5 * time.Millisecond)
+		if i != 1 {
+			select {
+			case <-after:
+			case <-time.After(2 * time.Second):
+				t.Fatal("sample did not complete")
+			}
+		}
 	}
+	waitLogsDrained(t, h)
 	if h.Breached() || strings.Contains(buf.String(), "FDS=") {
 		t.Fatalf("transient error at second sample caused FDS breach: %q", buf.String())
 	}
@@ -225,10 +231,11 @@ func TestSamplerErrorsSkipAndLogThree(t *testing.T) {
 
 	// Three errors in a row skip samples and log one line.
 	var buf2 bytes.Buffer
+	after2 := make(chan int, 16)
 	opts2 := Options{
 		Command: "web", Scenario: "idle", StateDir: t.TempDir(), goos: "linux",
 		Budgets: watchFile("linux", "web", "idle", limits.WatchdogBudget{PeakRSSBytes: 1000}),
-		getenv:  mapGetenv(nil),
+		getenv:  mapGetenv(nil), afterSample: func(n int) { after2 <- n },
 	}
 	opts2.Stderr = &buf2
 	smp2 := &g8SeqSampler{errAt: map[int]bool{0: true, 1: true, 2: true}, vals: payload(4, func(int) sample { return sample{Trigger: 500} }), done: make(chan int, 16)}
@@ -238,8 +245,15 @@ func TestSamplerErrorsSkipAndLogThree(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		fc2.advance(t, sampleInterval)
 		<-smp2.done
-		time.Sleep(5 * time.Millisecond)
+		if i == 3 {
+			select {
+			case <-after2:
+			case <-time.After(2 * time.Second):
+				t.Fatal("sample did not complete")
+			}
+		}
 	}
+	waitLogsDrained(t, h2)
 	if got := count(buf2.String(), "sampling failed 3 times"); got != 1 {
 		t.Fatalf("three-error log count = %d in %q", got, buf2.String())
 	}

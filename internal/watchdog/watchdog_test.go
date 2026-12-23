@@ -124,6 +124,17 @@ func newRigSampler(t *testing.T, opts Options, smp sampler, fs *fakeSampler) *ri
 	return &rig{h: h, fc: fc, fs: fs, stderr: &buf, dir: opts.StateDir, after: after}
 }
 
+func waitLogsDrained(t *testing.T, h *Handle) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for h.logPending.Load() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("stderr writer did not drain")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func (r *rig) step(t *testing.T) {
 	t.Helper()
 	r.stepN(t, 1)
@@ -140,13 +151,7 @@ func (r *rig) stepN(t *testing.T, n int) {
 		case <-timer.C:
 			t.Fatal("watchdog did not finish a sample")
 		}
-		deadline := time.Now().Add(2 * time.Second)
-		for r.h.logPending.Load() != 0 {
-			if time.Now().After(deadline) {
-				t.Fatal("stderr writer did not drain")
-			}
-			time.Sleep(time.Millisecond)
-		}
+		waitLogsDrained(t, r.h)
 		r.steps++
 	}
 }

@@ -58,14 +58,16 @@ func TestFlagModeHelpersRejectBadFoldersAndErrors(t *testing.T) {
 		t.Fatalf("MkdirAll error = %v, want not a directory", err)
 	}
 	// CreateTemp error: read-only owned folder (not group/other writable).
-	ro := filepath.Join(t.TempDir(), "ro")
-	if err := os.Mkdir(ro, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	_ = os.Chmod(ro, 0o500)
-	defer os.Chmod(ro, 0o700)
-	if err := writeFlagFile(ro, filepath.Join(ro, "x.flag"), map[string]string{"RSS": "watchdog web RSS 2B>1B"}); err == nil {
-		t.Fatal("CreateTemp error not returned")
+	if os.Getuid() != 0 {
+		ro := filepath.Join(t.TempDir(), "ro")
+		if err := os.Mkdir(ro, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chmod(ro, 0o500)
+		defer os.Chmod(ro, 0o700)
+		if err := writeFlagFile(ro, filepath.Join(ro, "x.flag"), map[string]string{"RSS": "watchdog web RSS 2B>1B"}); err == nil {
+			t.Fatal("CreateTemp error not returned")
+		}
 	}
 	// Rename error: target path is a non-empty directory; no temp file left.
 	rw := filepath.Join(t.TempDir(), "rw")
@@ -225,8 +227,13 @@ func TestZeroWindowUsesThirtySeconds(t *testing.T) {
 }
 
 func TestFlagWriteErrorLoggedOnce(t *testing.T) {
+	parent := filepath.Join(t.TempDir(), "parent-file")
+	if err := os.WriteFile(parent, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(parent, "x")
 	var buf bytes.Buffer
-	h := &Handle{dir: "/nonexistent-parent-file/x", flagPath: "/nonexistent-parent-file/x/web-1.flag"}
+	h := &Handle{dir: dir, flagPath: filepath.Join(dir, "web-1.flag")}
 	opts := Options{Command: "web", Scenario: "idle", Stderr: &buf}
 	w := newWatcher(h, opts, ModeWarn, mapGetenv(nil), limits.Entry{}, nil, newFakeClock())
 	w.activeFlags["RSS"] = "watchdog web RSS 1B>0B"
