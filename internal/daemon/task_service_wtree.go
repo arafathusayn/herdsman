@@ -497,7 +497,7 @@ func (r *repository) resolveBase(ctx context.Context, requested string, resp *Wo
 		return "", "", err
 	}
 	if _, err := r.git.Run(ctx, r.main, "remote", "get-url", "origin"); err == nil {
-		if _, err := r.git.Run(ctx, r.main, "fetch", "-q", "origin", base); err != nil {
+		if _, err := r.besideOthers(ctx, "fetch", "-q", "origin", base); err != nil {
 			resp.Warnings = append(resp.Warnings, fmt.Sprintf("could not fetch %s from origin; using the local copy", base))
 		}
 	}
@@ -539,24 +539,39 @@ func (s *WorktreeService) create(ctx context.Context, r *repository, shape taskS
 	if !onCore {
 		client = s.herdrClient(ctx)
 	}
+	var made, note string // The commit of the branch that herdr's git made for the task, or else what one that appeared is.
 	if client != nil && start != "" {
+		if r.branchExists(ctx, branch) {
+			// herdr would take it and leave the start out; git refuses it.
+			return r.addWorktree(ctx, branch, path, start)
+		}
+		commit := r.commitOf(ctx, start)
 		params := map[string]any{"cwd": r.main, "branch": branch, "base": start, "path": path, "label": task, "focus": false}
 		err := client.Call(ctx, "worktree.create", params, nil)
 		if _, statErr := os.Stat(filepath.Join(path, ".git")); err == nil && statErr == nil {
 			resp.Herdr = true
-			return nil
+			return r.startedAt(ctx, branch, path, commit)
 		}
 		resp.Warnings = append(resp.Warnings, "herdr did not create the worktree; used git instead")
+		if at := r.commitOf(ctx, "refs/heads/"+branch); at != "" {
+			if at == commit && stoppedAfterBranch(err, branch) {
+				made = at
+			} else {
+				note = fmt.Sprintf("the branch %s, at %s, was not there before herdr was asked for the worktree (its answer: %v)", branch, at, err)
+			}
+		}
 	}
-	args := []string{"worktree", "add", "-q", path, branch}
-	if start != "" {
-		args = []string{"worktree", "add", "-q", "-b", branch, path, start}
+	var err error
+	if made != "" {
+		err = r.addTo(ctx, branch, path, made)
+	} else if err = r.addWorktree(ctx, branch, path, start); err != nil && note != "" {
+		err = fmt.Errorf("%w; %s", err, note)
 	}
-	if _, err := r.git.Run(ctx, r.main, args...); err != nil {
+	if err != nil {
 		return err
 	}
-	if client != nil && start == "" {
-		// herdr's create always makes a branch; one that exists can only be opened.
+	if client != nil && (start == "" || made != "") {
+		// The worktree is there, so herdr only has to open it.
 		params := map[string]any{"cwd": r.main, "path": path, "label": task, "focus": false}
 		if err := client.Call(ctx, "worktree.open", params, nil); err != nil {
 			resp.Warnings = append(resp.Warnings, "herdr did not open the worktree: "+err.Error())
@@ -565,6 +580,118 @@ func (s *WorktreeService) create(ctx context.Context, r *repository, shape taskS
 		}
 	}
 	return nil
+}
+
+// stoppedAfterBranch says whether herdr's error is that of a git that made the
+// branch and then stopped on another worktree. Git announces a new branch before
+// it makes it, and names another problem when it does not get to make it.
+func stoppedAfterBranch(err error, branch string) bool {
+	var failed *herdr.Error
+	return errors.As(err, &failed) && strings.Contains(failed.Message, "(new branch '"+branch+"')") &&
+		strings.Contains(failed.Message, "fatal: failed to read ") && strings.Contains(failed.Message, "/commondir")
+}
+
+// addWorktree makes the worktree with git. With an empty start the branch
+// already exists. A new one is made first, as git worktree add -b does it: that
+// refuses a branch that is there and reads no other worktree, so the branch is
+// known to be the task's when the rest has to be repeated.
+func (r *repository) addWorktree(ctx context.Context, branch, path, start string) error {
+	if start == "" {
+		_, err := r.git.Run(ctx, r.main, "worktree", "add", "-q", path, branch)
+		return err
+	}
+	commit := r.commitOf(ctx, start)
+	if _, err := r.git.Run(ctx, r.main, "branch", "-q", branch, start); err != nil {
+		return r.withBranch(ctx, err, branch)
+	}
+	return r.addTo(ctx, branch, path, commit)
+}
+
+// addTo makes the worktree on a branch that was just made for it at the commit.
+// A call that another one made fail is made again. There is no lock, because a
+// hook may make a task itself. The branch stays when this fails: something else
+// can have come to use it.
+func (r *repository) addTo(ctx context.Context, branch, path, commit string) error {
+	for try := 0; ; try++ {
+		out, err := r.git.Run(ctx, r.main, "worktree", "add", "-q", path, branch)
+		if err == nil {
+			return r.startedAt(ctx, branch, path, commit)
+		}
+		// Git fails like that before it makes anything. Another exit code, or a
+		// worktree, is a hook's doing.
+		if _, statErr := os.Lstat(path); out.Exit != 128 || !errors.Is(statErr, fs.ErrNotExist) || !halfMade(ctx, err, try) {
+			return r.withBranch(ctx, err, branch)
+		}
+	}
+}
+
+// withBranch adds to the error of a new task where its branch is, if it is
+// there, and how to go on. It does not say to remove the branch: a bisect or a
+// stopped rebase can use it, and the list of worktrees does not show that.
+func (r *repository) withBranch(ctx context.Context, err error, branch string) error {
+	at := r.commitOf(context.WithoutCancel(ctx), "refs/heads/"+branch)
+	if at == "" {
+		return err
+	}
+	return fmt.Errorf("%w; the branch %s is there: it is at %s, and a new task does not go on from it; look at it with git branch -vv, and give the task another name", err, branch, at)
+}
+
+// startedAt refuses a new worktree that was checked out at another commit,
+// because its branch moved before, or was someone else's. A hook may have gone
+// on from the right one.
+func (r *repository) startedAt(ctx context.Context, branch, path, commit string) error {
+	first := ""
+	if out, err := r.git.Run(ctx, path, "rev-parse", "HEAD"); err == nil {
+		first = strings.TrimSpace(string(out.Stdout))
+	}
+	if first == "" || first == commit {
+		return nil
+	}
+	if out, err := r.git.Run(ctx, path, "rev-list", "-g", "HEAD"); err == nil {
+		if log := strings.Fields(string(out.Stdout)); len(log) > 0 {
+			first = log[len(log)-1]
+		}
+	}
+	if first == commit {
+		return nil
+	}
+	return fmt.Errorf("%s started at %s and not at %s, because the branch %s was there by then", path, first, commit, branch)
+}
+
+// commitOf is the commit that a revision names, or empty.
+func (r *repository) commitOf(ctx context.Context, revision string) string {
+	out, err := r.git.Run(ctx, r.main, "rev-parse", "--verify", "-q", revision+"^{commit}")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out.Stdout))
+}
+
+// besideOthers runs a git command that reads the repository's other worktrees
+// and can be repeated.
+func (r *repository) besideOthers(ctx context.Context, args ...string) (gitrun.Result, error) {
+	for try := 0; ; try++ {
+		out, err := r.git.Run(ctx, r.main, args...)
+		if !halfMade(ctx, err, try) {
+			return out, err
+		}
+	}
+}
+
+// halfMade says whether to repeat a git call, after a moment. Git reads the
+// folders of all linked worktrees, and fails on one whose commondir file
+// another git has created and not yet written.
+func halfMade(ctx context.Context, err error, try int) bool {
+	var exit *gitrun.ExitError
+	if try == 100 || !errors.As(err, &exit) || !strings.Contains(exit.Stderr, "/commondir") {
+		return false
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(10 * time.Millisecond):
+		return true
+	}
 }
 
 // New makes a task's worktree: base, names, the tree, its hooks and setup.
