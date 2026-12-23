@@ -117,6 +117,35 @@ func (b buffer) edit(key tui.Key) (buffer, bool) {
 	return b, true
 }
 
+// line is the number of the line that holds the cursor.
+func (b buffer) line() int { return strings.Count(string(b.text[:b.pos]), "\n") }
+
+// within hides the start of the cursor's line when the cursor would otherwise
+// be right of cols cells. A mark stands for the hidden part.
+func (b buffer) within(cols int) buffer {
+	if cols < 2 {
+		return b
+	}
+	cell := " "
+	if b.pos < len(b.text) && b.text[b.pos] != '\n' {
+		cell = string(b.text[b.pos])
+	}
+	start := b.lineStart(b.pos)
+	from := start
+	room := cols - max(tui.Width(cell), 1)
+	if tui.Width(string(b.text[start:b.pos])) <= room {
+		return b
+	}
+	for used := b.pos; ; used-- {
+		if used == start || tui.Width(string(b.text[used-1:b.pos])) > room-1 {
+			from = used
+			break
+		}
+	}
+	text := append(append(append([]rune{}, b.text[:start]...), '…'), b.text[from:]...)
+	return buffer{text: text, pos: start + 1 + b.pos - from}
+}
+
 // render draws the text, with the cell under the cursor reversed when focused.
 func (b buffer) render(st tui.Style, focused bool) string {
 	if !focused {
@@ -163,6 +192,13 @@ func (f TextInput) Update(msg tui.Msg) Field {
 
 // View draws the line.
 func (f TextInput) View(st tui.Style, focused bool) string { return f.buf.render(st, focused) }
+
+func (f TextInput) current() int { return 0 }
+
+func (f TextInput) within(cols int) Field {
+	f.buf = f.buf.within(cols)
+	return f
+}
 
 // Ask reads one line. A blank answer keeps the prefilled value.
 func (f TextInput) Ask(p *tui.Prompter) (Field, error) {
@@ -223,6 +259,13 @@ func (f TextArea) Update(msg tui.Msg) Field {
 
 // View draws the lines.
 func (f TextArea) View(st tui.Style, focused bool) string { return f.buf.render(st, focused) }
+
+func (f TextArea) current() int { return f.buf.line() }
+
+func (f TextArea) within(cols int) Field {
+	f.buf = f.buf.within(cols)
+	return f
+}
 
 // Ask reads a block of lines. An empty block keeps the prefilled value.
 func (f TextArea) Ask(p *tui.Prompter) (Field, error) {

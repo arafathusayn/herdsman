@@ -8,7 +8,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,6 +20,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/policy"
 	"github.com/arafathusayn/herdsman/internal/profile"
+	"github.com/arafathusayn/herdsman/internal/routename"
 	"github.com/arafathusayn/herdsman/internal/runtime"
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
 	"github.com/arafathusayn/herdsman/internal/runtime/coreconfig"
@@ -69,7 +69,7 @@ const (
 	labelCheckpoint  = "checkpointer"
 )
 
-var routeNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+var routeNameRe = routename.New
 
 // UpRequest is everything a route's start depends on.
 type UpRequest struct {

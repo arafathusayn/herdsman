@@ -678,3 +678,55 @@ func TestPrompterErrors(t *testing.T) {
 		t.Error("block write error hidden")
 	}
 }
+
+func TestAPasteOfBrokenTextIsStillReleased(t *testing.T) {
+	var p Parser
+	p.Feed([]byte("\x1b[200~"))
+	done := make(chan int, 1)
+	go func() { done <- len(p.Feed(bytes.Repeat([]byte{0x80}, maxPaste+10))) }()
+	select {
+	case n := <-done:
+		if n != 1 {
+			t.Errorf("%d messages", n)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("still parsing")
+	}
+}
+
+func TestQuitWinsOverTheEndOfTheInput(t *testing.T) {
+	for range 200 {
+		_, err := Run(context.Background(), script{on: quitOn('q')}, Options{
+			In: NewInput(strings.NewReader("q")), Out: io.Discard, Term: &fakeTerm{cols: 80, rows: 24},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestAFailedFirstWriteStillRestoresTheScreen(t *testing.T) {
+	in, _ := newPipe(t)
+	out := &firstWriteFails{}
+	if _, err := Run(context.Background(), script{}, Options{In: in, Out: out, Term: &fakeTerm{cols: 80, rows: 24}}); err == nil {
+		t.Fatal("the failure was hidden")
+	}
+	if out.String() != leaveScreen {
+		t.Errorf("wrote %q", out.String())
+	}
+}
+
+type firstWriteFails struct {
+	out    bytes.Buffer
+	failed bool
+}
+
+func (w *firstWriteFails) String() string { return w.out.String() }
+
+func (w *firstWriteFails) Write(p []byte) (int, error) {
+	if !w.failed {
+		w.failed = true
+		return 0, errors.New("interrupted")
+	}
+	return w.out.Write(p)
+}
