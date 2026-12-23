@@ -183,6 +183,14 @@ func (f commandField) View(st tui.Style, focused bool) string {
 	return view
 }
 
+// Within passes the width on to the text.
+func (f commandField) Within(cols int) components.Field {
+	if input, ok := f.input.(components.Narrowed); ok {
+		f.input = input.Within(cols)
+	}
+	return f
+}
+
 // Ask lists the choices and reads one line.
 func (f commandField) Ask(p *tui.Prompter) (components.Field, error) {
 	if len(f.choices) > 0 {
