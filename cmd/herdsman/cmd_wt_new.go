@@ -9,8 +9,11 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/arafathusayn/herdsman/sdk/client"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
@@ -107,11 +110,27 @@ func workingFolder() (string, error) {
 
 // callWorktree sends one request and returns the raw response.
 func callWorktree(method string, request any) ([]byte, error) {
+	return callWorktreeWith(context.Background(), method, request)
+}
+
+func callWorktreeWith(ctx context.Context, method string, request any) ([]byte, error) {
 	data, err := json.Marshal(request)
 	if err != nil {
 		return nil, err
 	}
-	return worktreeCall(context.Background(), method, data)
+	return worktreeCall(ctx, method, data)
+}
+
+// interruptible is a context that ends on the signals a terminal or a
+// supervisor stops a command with, so that a verb can put back what it changed
+// before it exits. A signal the caller had ignored stays ignored.
+func interruptible() (context.Context, context.CancelFunc) {
+	signals := []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP}
+	signals = slices.DeleteFunc(signals, signal.Ignored)
+	if len(signals) == 0 {
+		return context.WithCancel(context.Background()) // Notify with no signal means all of them.
+	}
+	return signal.NotifyContext(context.Background(), signals...)
 }
 
 // parseVerb reads flags on either side of the positional arguments, since

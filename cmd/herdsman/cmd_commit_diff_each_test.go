@@ -6,7 +6,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func gitOut(t *testing.T, dir string, args ...string) string {
@@ -329,6 +331,48 @@ func TestCommitSquashKeepsACommitMadeWhileGitCommits(t *testing.T) {
 	}
 	if got := subject(t, tree); got != "fix: landed meanwhile" {
 		t.Fatalf("the branch is at %q", got)
+	}
+}
+
+// A squash that is interrupted while git's hooks run puts the branch back
+// before the command ends.
+func TestCommitSquashPutsTheBranchBackOnASignal(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
+		t.Run(sig.String(), func(t *testing.T) {
+			repo := commitRepo(t)
+			tree, head := squashTree(t, repo)
+			started := filepath.Join(t.TempDir(), "started")
+			hook := "#!/bin/sh\ntouch '" + started + "'\nsleep 20\n"
+			if err := os.WriteFile(filepath.Join(repo, ".git", "hooks", "pre-commit"), []byte(hook), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(os.Args[0], "commit", "--squash", "main", "-m", "feat: x")
+			cmd.Env = append(os.Environ(), "HERDSMAN_TEST_MAIN=1")
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }()
+			for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+				if _, err := os.Stat(started); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("git's hook never ran")
+				}
+			}
+			// A terminal signals the whole group, git and its hook included.
+			if err := syscall.Kill(-cmd.Process.Pid, sig); err != nil {
+				t.Fatal(err)
+			}
+			_ = cmd.Wait()
+			if code := cmd.ProcessState.ExitCode(); code != 1 {
+				t.Errorf("exit %d", code)
+			}
+			if got := strings.TrimSpace(gitOut(t, tree, "rev-parse", "HEAD")); got != head {
+				t.Errorf("the branch is at %s, want %s", got, head)
+			}
+		})
 	}
 }
 

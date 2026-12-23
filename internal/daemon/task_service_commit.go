@@ -402,7 +402,8 @@ func record(ctx context.Context, git *gitrun.Runner, path, head, base string, sq
 		}
 		return "", err
 	}
-	return headCommit(ctx, git, path), nil
+	// The commit exists whatever happens to the caller now.
+	return headCommit(context.WithoutCancel(ctx), git, path), nil
 }
 
 // restoreBranch moves the branch back to head and checks that it arrived. It
