@@ -183,23 +183,14 @@ func repoRoot() string {
 	}
 }
 
-// repositoryKey names the repository at root in the user file. A repository
-// with no remote, or one git cannot read, has no overrides to show.
-func repositoryKey(root string) string {
-	if root == "" {
-		return ""
-	}
-	key, _ := repoconfig.Key(root)
-	return key
-}
-
 func (a *configArgs) options() config.Options {
-	root := repoRoot()
-	return config.Options{ConfigPath: a.path, RepoRoot: root, ProjectKey: repositoryKey(root), Strict: a.strict}
+	return config.Options{ConfigPath: a.path, RepoRoot: repoRoot(), Strict: a.strict}
 }
 
+// load reads what is in force the way the code that enforces it does, so show
+// never prints a limit that does not hold or leaves out one that does.
 func (a *configArgs) load(stderr io.Writer) (*config.Result, error) {
-	result, err := config.Load(a.options())
+	result, err := repoconfig.Load(a.options())
 	if err != nil {
 		return nil, err
 	}

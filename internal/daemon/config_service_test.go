@@ -441,3 +441,28 @@ func TestEmptyInstallDisablesDetectedCommand(t *testing.T) {
 		t.Fatalf("explicit empty install ran detection: %+v, %v, %v", plan, commands, err)
 	}
 }
+
+func TestConfigServiceIgnoresTheCaseOfARepositorysName(t *testing.T) {
+	for name, inspect := range map[string]bool{"running": false, "inspect": true} {
+		t.Run(name, func(t *testing.T) {
+			client := configClient(t, inspect)
+			repo := t.TempDir()
+			runGit(t, repo, "init", "-q")
+			runGit(t, repo, "remote", "add", "origin", "https://github.com/acme/web.git")
+			mustWrite(t, filepath.Join(config.UserDir(os.Environ()), "config.toml"), "[projects.\"github.com/Acme/Web\".policy]\nprofile = \"restricted\"\n")
+			target := &configv1.Target{RepoRoot: repo}
+			got, err := client.Get(context.Background(), &configv1.GetRequest{Target: target, Key: "policy.profile"})
+			if err != nil || got.GetValue() != "restricted" {
+				t.Fatalf("get: %v %v", got, err)
+			}
+			shown, err := client.Show(context.Background(), &configv1.ShowRequest{Target: target})
+			if err != nil || !strings.Contains(shown.String(), "restricted") {
+				t.Fatalf("show: %v %v", shown, err)
+			}
+			mustWrite(t, filepath.Join(config.UserDir(os.Environ()), "config.toml"), "[projects.\"github.com/Acme/Web\".policy]\nprofile = \"restricted\"\n[projects.\"github.com/ACME/WEB\".policy]\nprofile = \"restricted\"\n")
+			if _, err := client.Validate(context.Background(), &configv1.ValidateRequest{Target: target}); codeOf(err) != rpc.InvalidArgument {
+				t.Fatalf("two spellings: %v", err)
+			}
+		})
+	}
+}

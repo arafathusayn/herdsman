@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/arafathusayn/herdsman/internal/gitrun"
@@ -67,6 +68,39 @@ func TestLoadAppliesTheRepositorysOverrides(t *testing.T) {
 				t.Fatalf("profile %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestLoadIgnoresTheCaseOfARepositorysName(t *testing.T) {
+	section := func(name, profile string) string {
+		return "[projects.\"" + name + "\".policy]\nprofile = \"" + profile + "\"\n"
+	}
+	lower, mixed := repository(t, "https://github.com/acme/web.git"), repository(t, "https://GitHub.com/Acme/Web.git")
+	for name, tc := range map[string]struct{ root, text, want string }{
+		"capitals in the file":   {lower, section("github.com/Acme/Web", "restricted"), "restricted"},
+		"capitals in the host":   {lower, section("GitHub.com/acme/web", "restricted"), "restricted"},
+		"capitals in the remote": {mixed, section("github.com/acme/web", "restricted"), "restricted"},
+		"an exact name wins": {mixed, section("github.com/acme/web", "trusted-local") + section("github.com/Acme/Web", "restricted") +
+			section("github.com/ACME/WEB", "trusted-local"), "restricted"},
+		"another repository": {lower, section("github.com/Acme/Web2", "restricted"), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := profile(t, options(t, tc.root, tc.text)); got != tc.want {
+				t.Fatalf("profile %q, want %q", got, tc.want)
+			}
+		})
+	}
+	text := section("github.com/Acme/Web", "restricted") + section("github.com/ACME/web", "trusted-local")
+	_, err := Load(options(t, lower, text))
+	if err == nil || !strings.Contains(err.Error(), "github.com/Acme/Web") || !strings.Contains(err.Error(), "github.com/ACME/web") {
+		t.Fatalf("two spellings, neither exact: %v", err)
+	}
+	// A caller that already knows the name gets the same rule, and no git.
+	t.Setenv("PATH", t.TempDir())
+	known := options(t, "", section("github.com/Acme/Web", "restricted"))
+	known.ProjectKey = "github.com/acme/web"
+	if got := profile(t, known); got != "restricted" {
+		t.Fatalf("a given name: profile %q", got)
 	}
 }
 

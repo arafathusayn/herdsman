@@ -18,18 +18,20 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/sdk/config"
+	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 )
 
 // identityTimeout bounds each git call that names a repository.
 const identityTimeout = 10 * time.Second
 
 // Load is config.Load with the user's settings for the repository at
-// opts.RepoRoot applied. Git runs only when the user's file has settings for
-// some repository. If git then cannot name this one, Load fails, because a
+// opts.RepoRoot applied. opts.ProjectKey, when set, is the repository's name
+// already known. Git runs only when it is not and the user's file has settings
+// for some repository. If git then cannot name this one, Load fails, because a
 // limit written for it could otherwise be missed without a word.
 func Load(opts config.Options) (*config.Result, error) {
 	result, err := config.Load(opts)
-	if err != nil || opts.RepoRoot == "" || opts.ProjectKey != "" || result.UserPath == "" {
+	if err != nil || opts.RepoRoot == "" && opts.ProjectKey == "" || result.UserPath == "" {
 		return result, err
 	}
 	user, err := config.ReadFile(result.UserPath)
@@ -39,13 +41,44 @@ func Load(opts config.Options) (*config.Result, error) {
 	if len(user.Config.GetProjects()) == 0 {
 		return result, nil
 	}
-	if opts.ProjectKey, err = Key(opts.RepoRoot); err != nil {
-		return nil, err
+	name := opts.ProjectKey
+	if name == "" {
+		if name, err = Key(opts.RepoRoot); err != nil {
+			return nil, err
+		}
 	}
-	if opts.ProjectKey == "" {
+	written, err := spelling(name, user.Config.GetProjects())
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", result.UserPath, err)
+	}
+	if written == opts.ProjectKey {
 		return result, nil
 	}
+	opts.ProjectKey = written
 	return config.Load(opts)
+}
+
+// spelling is how the user's file writes the repository's name, or empty when
+// it has no settings for it. Hosts treat a name in any letter case as the same
+// repository, so a name that differs only in case applies when none is exact.
+func spelling(name string, projects map[string]*configv1.Config) (string, error) {
+	if _, exact := projects[name]; exact {
+		return name, nil
+	}
+	var found []string
+	for written := range projects {
+		if strings.EqualFold(written, name) {
+			found = append(found, written)
+		}
+	}
+	slices.Sort(found)
+	switch len(found) {
+	case 0:
+		return "", nil
+	case 1:
+		return found[0], nil
+	}
+	return "", fmt.Errorf("the repository %s has settings under names that differ only in case: %s; keep one", name, strings.Join(found, ", "))
 }
 
 // Key is the name of the repository at root in the user's file, from its origin

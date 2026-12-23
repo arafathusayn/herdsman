@@ -554,3 +554,23 @@ func TestRepositoryOverridesReachThePairMode(t *testing.T) {
 		t.Fatalf("mode = %s", got)
 	}
 }
+
+func TestConfigShowsWhatIsEnforced(t *testing.T) {
+	configHome(t)
+	root := gitRepo(t, "https://github.com/acme/web.git")
+	userConfig(t, "[projects.\"github.com/Acme/Web\".policy]\nprofile = \"restricted\"\n")
+	code, out, errText := configCmd(t, "show")
+	if code != 0 || !strings.Contains(out, "policy.profile = ") || !strings.Contains(out, "restricted") {
+		t.Fatalf("code %d, out %s, err %s", code, out, errText)
+	}
+	userConfig(t, "[projects.\"github.com/Acme/Web\".policy]\nprofile = \"restricted\"\n[projects.\"github.com/ACME/WEB\".policy]\nprofile = \"trusted-local\"\n")
+	if code, _, errText := configCmd(t, "show"); code != 1 || !strings.Contains(errText, "github.com/ACME/WEB") {
+		t.Fatalf("two spellings: code %d, err %q", code, errText)
+	}
+	// A repository git cannot read is refused by whatever enforces a limit.
+	userConfig(t, "[projects.\"github.com/acme/web\".policy]\nprofile = \"restricted\"\n")
+	writeConfig(t, filepath.Join(root, ".git", "config"), "[broken")
+	if code, _, _ := configCmd(t, "show"); code != 1 {
+		t.Fatalf("an unreadable repository: code %d", code)
+	}
+}
