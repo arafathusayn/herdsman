@@ -235,7 +235,7 @@ func callClean(dir string, tasks []string, plans []cleanPlan, o *cleanOptions) (
 			heads[plan.Branch] = plan.PRHead
 		}
 	}
-	raw, err := callWorktree("Clean", map[string]any{"dir": dir, "tasks": tasks, "force": *o.force, "keep_branch": *o.keepBranch, "delete_branch": *o.deleteBranch, "archive_only": *o.archiveOnly, "named": []string(*o.named), "pull_request_heads": heads})
+	raw, err := callWorktreeHooks("Clean", map[string]any{"dir": dir, "tasks": tasks, "force": *o.force, "keep_branch": *o.keepBranch, "delete_branch": *o.deleteBranch, "archive_only": *o.archiveOnly, "named": []string(*o.named), "pull_request_heads": heads})
 	if err != nil {
 		return nil, nil, err
 	}

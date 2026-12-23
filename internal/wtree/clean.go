@@ -262,6 +262,9 @@ func Clean(ctx context.Context, deps CleanDeps, req CleanRequest) (*CleanReport,
 	if err != nil {
 		return nil, err
 	}
+	// The tree is gone, so an interrupt no longer saves anything: it would only
+	// leave the branch and the records behind.
+	ctx = context.WithoutCancel(ctx)
 	if deps.Drain != nil {
 		if err := deps.Drain(trashed); err != nil {
 			report.Warnings = append(report.Warnings, "the trash was not drained: "+err.Error())
