@@ -608,6 +608,9 @@ func compileRole(role, name, line, kind, flag string, q UpRequest) (compiled, er
 		if err != nil {
 			return compiled{}, err
 		}
+		if err := ownProgram(q, role, resolved, spec); err != nil {
+			return compiled{}, err
+		}
 		return compiled{role: role, name: name, kind: resolved, line: launch.Command{Argv: spec.Command}.String(), spec: spec}, nil
 	}
 	spec, err := launch.Compile(line, launch.Options{})
@@ -623,7 +626,19 @@ func compileRole(role, name, line, kind, flag string, q UpRequest) (compiled, er
 	if err != nil {
 		return compiled{}, err
 	}
+	if err := ownProgram(q, role, resolved, spec); err != nil {
+		return compiled{}, err
+	}
 	return compiled{role: role, name: name, kind: resolved, line: line, spec: spec}, nil
+}
+
+// ownProgram refuses a program given by its path on the Herdr TUI: herdr takes a
+// kind and starts its own program of that kind, never the one at the path.
+func ownProgram(q UpRequest, role, kind string, spec launch.Spec) error {
+	if runtime.LegacyBackend(q.Backend) != runtime.BackendTUI || !strings.ContainsRune(spec.Command[0], filepath.Separator) {
+		return nil
+	}
+	return fmt.Errorf("%s: herdr starts its own %s and cannot start %s; write the program's name without a path, or use --backend %s", role, kind, spec.Command[0], runtime.BackendCore)
 }
 
 // resolveKind reads the harness kind from the agent command, the last program

@@ -16,6 +16,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 	"github.com/arafathusayn/herdsman/internal/inbox"
+	"github.com/arafathusayn/herdsman/internal/launch"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/route/routechan"
@@ -282,6 +283,30 @@ func TestPlanRefusesAmbiguousKinds(t *testing.T) {
 	}
 	if _, err := route.PlanUp(r.request("foo; rm -rf x", "codex")); err == nil {
 		t.Fatal("a refused line was planned")
+	}
+}
+
+// Herdr starts its own program of a kind, so a plan must not show another one.
+func TestPlanRefusesAProgramPathHerdrCannotStart(t *testing.T) {
+	r := newRig(t)
+	for _, line := range []string{"/opt/custom/claude --model x", "true && ./bin/claude"} {
+		for _, kind := range []string{"", "claude"} {
+			q := r.request(line, "codex")
+			q.AdjutantKind = kind
+			if _, err := route.PlanUp(q); err == nil || !strings.Contains(err.Error(), "herdr starts its own claude") {
+				t.Errorf("%s, kind %q: %v", line, kind, err)
+			}
+		}
+	}
+	q := r.request("", "codex")
+	q.Launch = &launch.Spec{Command: []string{"/opt/custom/claude"}, Cwd: r.repo}
+	if _, err := route.PlanUp(q); err == nil || !strings.Contains(err.Error(), "herdr starts its own claude") {
+		t.Errorf("a configured launch: %v", err)
+	}
+	core := newCoreRig(t).request()
+	core.OrchestratorCommand = "/opt/custom/claude"
+	if _, err := route.PlanUp(core); err != nil {
+		t.Errorf("herdr-core starts the program at a path: %v", err)
 	}
 }
 
