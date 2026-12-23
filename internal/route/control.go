@@ -117,6 +117,42 @@ func Relaunches(op *ops.Operation) bool {
 	})
 }
 
+// Delivered reports whether one of the operations, a route's starts and their
+// verbs, gave an agent the route's task: a start is done or a brief step is, or
+// the step was cut short and the brief has its record. On herdr-core that is
+// the notice, which issued looks for by its key.
+func Delivered(list []*ops.Operation, issued func(key string) (bool, error)) (bool, error) {
+	for _, op := range list {
+		if op.Kind == OperationKind && op.State == ops.OpDone {
+			return true, nil
+		}
+		for _, st := range op.Steps {
+			if st.Effect != effectBrief && st.Effect != effectCoreBrief || st.State == ops.StepPending {
+				continue
+			}
+			if st.State == ops.StepDone {
+				return true, nil
+			}
+			d, err := decode(st)
+			if err != nil {
+				return false, fmt.Errorf("step %d of operation %s: %w", st.Ordinal, op.ID, err)
+			}
+			sent := false
+			if st.Effect == effectBrief {
+				sent = exists(sentStamp(d))
+			} else if d.Core != nil {
+				if sent, err = issued(briefKey(d)); err != nil {
+					return false, err
+				}
+			}
+			if sent {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 // ControlState reads a route's lifecycle state from its verbs, oldest first.
 // Only a finished verb counts: a failed one changed nothing it promised.
 func ControlState(verbs []*ops.Operation) string {

@@ -13,7 +13,9 @@ import (
 	"github.com/arafathusayn/herdsman/internal/notice"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/route"
+	"github.com/arafathusayn/herdsman/internal/runtime/core"
 	"github.com/arafathusayn/herdsman/internal/runtime/core/coretest"
+	"github.com/arafathusayn/herdsman/internal/sys"
 	"github.com/arafathusayn/herdsman/sdk/client"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
@@ -116,13 +118,32 @@ func (r *soloRoute) start(halts int) *ops.Operation {
 	return nil
 }
 
-// failed journals a start on the TUI that fails after the step with effect.
+// brief is the effect of the step that gives the agent its task.
+func (r *soloRoute) brief() string {
+	if r.w != nil {
+		return "core.brief"
+	}
+	return "route.brief"
+}
+
+// failed journals a start that fails after the step with effect.
 func (r *soloRoute) failed(key, effect string) *ops.Operation {
 	r.t.Helper()
 	r.req.DryRun, r.req.Continue = false, false
 	q, err := (&routeService{d: r.h.d}).request(r.req)
 	if err != nil {
 		r.t.Fatal(err)
+	}
+	if r.w != nil {
+		sel, rc, err := r.h.d.launchRuntime(r.repo, "", "", "")
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		endpoint, err := keptEndpoint(rc, nil, "")
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		q.Backend, q.Core, q.Kinds = sel.Backend, r.h.d.coreRT().launchFor(rc.Settings, endpoint), core.Kinds()
 	}
 	plan, err := route.PlanUp(q)
 	if err != nil {
@@ -154,8 +175,26 @@ func (r *soloRoute) failing(spec ops.Spec, key, effect string) *ops.Operation {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	if op, err = r.h.d.ops.Drive(r.t.Context(), op.ID); err != nil || op.State != ops.OpFailed {
-		r.t.Fatalf("a start that has to fail: %+v %v", op, err)
+	if op = r.drive(op); op.State != ops.OpFailed {
+		r.t.Fatalf("a start that has to fail: %+v", op)
+	}
+	return op
+}
+
+// drive runs a submitted operation through its waits for a person.
+func (r *soloRoute) drive(op *ops.Operation) *ops.Operation {
+	r.t.Helper()
+	self, err := sys.Identify(os.Getpid())
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.h.d.callers.Set(route.UpKey(r.repo, "harbor"), route.Caller{PID: self.PID, Started: self.Start})
+	op, err = r.h.d.ops.Drive(r.t.Context(), op.ID)
+	for i := 0; i < 5 && err == nil && op.State == ops.OpStopped; i++ {
+		op = r.confirm(op)
+	}
+	if err != nil {
+		r.t.Fatal(err)
 	}
 	return op
 }
@@ -237,15 +276,7 @@ func TestUpDoesNotStartOverWhatAResumeStartedAgain(t *testing.T) {
 	for _, onCore := range []bool{false, true} {
 		t.Run(map[bool]string{false: "herdr-tui", true: "herdr-core"}[onCore], func(t *testing.T) {
 			r := newSoloRoute(t, onCore)
-			var first *ops.Operation
-			if onCore {
-				r.w.Core.Fail("machine.exec", "internal")
-				if first = r.start(1); first.State != ops.OpFailed || r.w.Core.Calls("terminal.run") != 0 {
-					t.Fatalf("the first start: %s: %s", first.State, first.Reason)
-				}
-			} else {
-				first = r.failed(route.UpKey(r.repo, "harbor"), "route.agent")
-			}
+			first := r.failed(route.UpKey(r.repo, "harbor"), r.brief())
 			r.stop()
 			r.resume()
 			r.refused("after the resume")
@@ -272,26 +303,20 @@ func TestUpDoesNotStartOverWhatAResumeStartedAgain(t *testing.T) {
 	}
 }
 
-// A resume that starts the agents again says so also after a start that waits
-// for a person, and one that only ends a pause does not.
+// A resume that starts the agents again ends what up can do with a start, and
+// one that only ends a pause does not.
 func TestOnlyAResumeThatRelaunchesEndsAStart(t *testing.T) {
 	for _, onCore := range []bool{false, true} {
 		t.Run(map[bool]string{false: "herdr-tui", true: "herdr-core"}[onCore], func(t *testing.T) {
 			r := newSoloRoute(t, onCore)
-			if onCore {
-				if op := r.start(1); op.State != ops.OpStopped {
-					t.Fatalf("the start: %s: %s", op.State, op.Reason)
-				}
-			} else {
-				r.failed(route.UpKey(r.repo, "harbor"), "route.agent")
-				res, err := r.c.Route.Pause(t.Context(), &daemonv1.RouteServicePauseRequest{Route: r.req.Route, Repo: r.repo})
-				if err != nil || res.GetResult().GetState() != "done" {
-					t.Fatalf("pause: %v %v", res, err)
-				}
-				r.resume()
-				if err := r.up(true, true); err != nil {
-					t.Fatalf("up after a pause: %v", err)
-				}
+			r.failed(route.UpKey(r.repo, "harbor"), r.brief())
+			res, err := r.c.Route.Pause(t.Context(), &daemonv1.RouteServicePauseRequest{Route: r.req.Route, Repo: r.repo})
+			if err != nil || res.GetResult().GetState() != "done" {
+				t.Fatalf("pause: %v %v", res, err)
+			}
+			r.resume()
+			if err := r.up(true, true); err != nil {
+				t.Fatalf("up after a pause: %v", err)
 			}
 			r.stop()
 			r.resume()
@@ -300,11 +325,95 @@ func TestOnlyAResumeThatRelaunchesEndsAStart(t *testing.T) {
 	}
 }
 
+// A resume tells the agents to go on. Before any of them got the route's task
+// there is nothing to go on with, so a stopped route whose start came to an end
+// or a halt before its brief is not resumed, and up and resume both name the
+// way to begin again.
+func TestAStoppedRouteWithoutItsTaskIsNotResumed(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		core     bool
+		adjutant bool
+		start    func(*soloRoute) *ops.Operation
+		state    ops.OpState
+	}{
+		{"herdr-tui, failed before the brief", false, false, func(r *soloRoute) *ops.Operation {
+			return r.failed(route.UpKey(r.repo, "harbor"), "route.agent")
+		}, ops.OpFailed},
+		{"herdr-tui, the brief cut short", false, false, func(r *soloRoute) *ops.Operation {
+			r.h.fx.Fail("agent.prompt", "internal")
+			defer r.h.fx.Fail("agent.prompt", "")
+			return r.start(1)
+		}, ops.OpStopped},
+		{"herdr-core, failed before any launch", true, false, func(r *soloRoute) *ops.Operation {
+			r.w.Core.Fail("machine.exec", "internal")
+			return r.start(1)
+		}, ops.OpFailed},
+		{"herdr-core, a pair at its first start line", true, true, func(r *soloRoute) *ops.Operation {
+			return r.start(1)
+		}, ops.OpStopped},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newSoloRoute(t, c.core)
+			if c.adjutant {
+				r.req.NoAdjutant, r.req.AdjutantCommand = false, "claude"
+			}
+			if op := c.start(r); op.State != c.state {
+				t.Fatalf("the start: %s: %s", op.State, op.Reason)
+			}
+			r.stop()
+			before := r.operations()
+			for _, dry := range []bool{true, false} {
+				_, err := r.c.Route.Resume(t.Context(), &daemonv1.RouteServiceResumeRequest{Route: r.req.Route, Repo: r.repo, DryRun: dry, Caller: r.req.Caller})
+				if codeOf(err) != rpc.FailedPrecondition || !strings.Contains(err.Error(), "got its task") || !strings.Contains(err.Error(), "herdsman delete harbor --force") {
+					t.Fatalf("resume (dry run %v): %v", dry, err)
+				}
+			}
+			if n := r.operations(); n != before {
+				t.Fatalf("a refused resume journaled %d operations", n-before)
+			}
+			for _, said := range r.refused("after the stop") {
+				if !strings.Contains(said, "got its task") {
+					t.Errorf("up says: %s", said)
+				}
+			}
+
+			// The way that both name gives the agents the task.
+			r.delete(false)
+			if op := r.start(0); op.State != ops.OpDone {
+				t.Fatalf("up after the delete: %s: %s", op.State, op.Reason)
+			}
+		})
+	}
+}
+
+// A brief that a crash cut short right after it was sent has its record, and
+// that is a delivery.
+func TestABriefWithItsRecordIsDelivered(t *testing.T) {
+	r := newSoloRoute(t, false)
+	r.h.fx.Fail("agent.prompt", "internal")
+	op := r.start(1)
+	r.h.fx.Fail("agent.prompt", "")
+	if op.State != ops.OpStopped {
+		t.Fatalf("the start: %s: %s", op.State, op.Reason)
+	}
+	steps := filepath.Join(route.Describe(op).Folder, ".steps", op.ID)
+	if err := os.MkdirAll(steps, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(steps, "sent-brief-"+route.OrchestratorOf(op)), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.stop()
+	r.resume()
+	r.refused("after the resume")
+}
+
 // A failed start that was not resumed is started over as before.
 func TestUpStartsOverAFailedStartThatAnEarlierRouteResumed(t *testing.T) {
 	r := newSoloRoute(t, false)
 	key := route.UpKey(r.repo, "harbor")
-	r.failed(key, "route.agent")
+	r.failed(key, "route.brief")
 	r.stop()
 	r.resume()
 	r.delete(false)
@@ -366,19 +475,16 @@ func TestAResumeCarriesOnlyTheRoutesOwnWork(t *testing.T) {
 	r.stop()
 	r.delete(true)
 	r.req.Prompt = "new-brief"
-	if op := r.start(1); op.State != ops.OpStopped {
+	if op := r.start(0); op.State != ops.OpDone {
 		t.Fatalf("the new route: %s: %s", op.State, op.Reason)
 	}
 	for _, round := range []string{"first", "second"} {
+		before := r.briefs()[0]
 		r.stop()
 		r.resume()
 		briefs := r.briefs()
-		if len(briefs) != 1 || !strings.Contains(briefs[0].Content, "new-brief") || strings.Contains(briefs[0].Content, "old-brief") {
-			t.Fatalf("after the %s resume the agent has the briefs %+v", round, briefs)
-		}
-		// The second resume finds the brief of the first and carries it on.
-		if carried := briefs[0].Previous != ""; carried != (round == "second") {
-			t.Errorf("after the %s resume the brief carries on %q", round, briefs[0].Previous)
+		if len(briefs) != 1 || !strings.Contains(briefs[0].Content, "new-brief") || !strings.Contains(briefs[0].Previous, before.ID) {
+			t.Fatalf("after the %s resume the agent has the briefs %+v, before %s", round, briefs, before.ID)
 		}
 	}
 }

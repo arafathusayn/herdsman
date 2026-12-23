@@ -94,6 +94,15 @@ func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 		}
 	}
 	if state == route.ControlPaused || state == route.ControlStopped {
+		if state == route.ControlStopped {
+			tries, err := s.attempts(q.Repo, q.Route, starts)
+			if err != nil {
+				return nil, err
+			}
+			if err := s.refuseUndelivered(q.Route, tries); err != nil {
+				return nil, err
+			}
+		}
 		return nil, rpc.Errorf(rpc.FailedPrecondition, "the route is %s; bring it back with: herdsman resume %s", state, q.Route)
 	}
 	var latest *ops.Operation
@@ -251,6 +260,33 @@ func refuseResumed(name string, tries []attempt) error {
 		}
 	}
 	return nil
+}
+
+// refuseUndelivered refuses to bring back a stopped route whose agents never
+// got its task. A resume only tells agents to go on, so the task would be lost,
+// and with it what a start sets up before it gives the task. A resume that is
+// already journaled goes on.
+func (s *routeService) refuseUndelivered(name string, tries []attempt) error {
+	if n := len(tries); n > 0 {
+		if verbs := tries[n-1].verbs; len(verbs) > 0 && inFlight(verbs[len(verbs)-1]) {
+			return nil
+		}
+	}
+	got, err := route.Delivered(operationsOf(tries), func(key string) (bool, error) {
+		svc := s.d.noticeSvc()
+		if svc == nil {
+			return false, errors.New("this daemon serves no notices")
+		}
+		_, found, err := svc.ByKey(key)
+		return found, err
+	})
+	if err != nil {
+		return rpc.Errorf(rpc.FailedPrecondition, "whether the route's agents got its task cannot be read: %v", err)
+	}
+	if got {
+		return nil
+	}
+	return rpc.Errorf(rpc.FailedPrecondition, "the route was stopped before its agents got its task, so there is no work to go on with; begin again with: herdsman delete %s --force, then up", name)
 }
 
 // refuseSecondPair refuses a start on herdr-core while an agent that it does
