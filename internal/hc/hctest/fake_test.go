@@ -31,31 +31,35 @@ func TestAddPIDUsesChosenPID(t *testing.T) {
 
 func TestConcurrentAddPIDNoRace(t *testing.T) {
 	c := Start(t)
-	const n = 300
-	stop := make(chan struct{})
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			for i := 1; i <= n; i++ {
-				c.Mutate("t"+strconv.Itoa(i), func(term map[string]any) { term["title"] = "mutated" })
-			}
-		}
-	}()
+	const n = 100
 	for i := 1; i <= n; i++ {
-		addr := c.AddPID(map[string]string{"role": "fixture"}, uint32(1000+i))
-		if addr != "t"+strconv.Itoa(i) {
-			close(stop)
-			wg.Wait()
-			t.Fatalf("AddPID address = %q; want t%d", addr, i)
+		addr := "t" + strconv.Itoa(i)
+		stop := make(chan struct{})
+		started := make(chan struct{}, 4)
+		var wg sync.WaitGroup
+		for k := 0; k < 4; k++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				started <- struct{}{}
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+						c.Mutate(addr, func(term map[string]any) { term["title"] = "mutated" })
+					}
+				}
+			}()
+		}
+		for k := 0; k < 4; k++ {
+			<-started
+		}
+		got := c.AddPID(map[string]string{"role": "fixture"}, uint32(1000+i))
+		close(stop)
+		wg.Wait()
+		if got != addr {
+			t.Fatalf("AddPID address = %q; want %s", got, addr)
 		}
 	}
-	close(stop)
-	wg.Wait()
 }
