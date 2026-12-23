@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -124,6 +125,23 @@ func (v Vars) value(name string) (string, error) {
 		return composeName(v.Values["repo"] + "-" + v.Values["task"]), nil
 	}
 	return "", &UnknownVariableError{Name: name, NoValue: true}
+}
+
+// WithPlaceholders returns a copy in which every variable that has no value yet
+// stands for itself, so that a template can be shown and approved before the
+// moment that sets it. A name no template can read is still an error.
+func (v Vars) WithPlaceholders() Vars {
+	values := maps.Clone(v.Values)
+	if values == nil {
+		values = map[string]string{}
+	}
+	for _, name := range variables {
+		if _, err := v.value(name); err != nil {
+			values[name] = "{{ " + name + " }}"
+		}
+	}
+	v.Values = values
+	return v
 }
 
 func (v Vars) port(names []string) (int, error) {

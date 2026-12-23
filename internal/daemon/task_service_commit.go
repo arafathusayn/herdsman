@@ -346,7 +346,13 @@ func (s *WorktreeService) Commit(ctx context.Context, req WorktreeCommitRequest)
 		if err != nil {
 			return resp, err
 		}
-		if _, err := s.plan(r, "post-commit", vars); err != nil {
+		// The hook sees the new commit, and before the first one there is none
+		// to stand in for it.
+		pending := target.Head
+		if pending == "" {
+			pending = strings.Repeat("0", 40)
+		}
+		if _, err := s.plan(r, "post-commit", r.vars(target.Task, target.Branch, target.Path, kind, req.Squash, pending)); err != nil {
 			return resp, err // Refused now, not after the commit exists.
 		}
 		if _, err := r.runner(vars, target.Path).Run(ctx, "pre-commit", before); err != nil {

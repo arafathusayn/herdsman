@@ -490,6 +490,54 @@ func TestCommitRefusesAnUnapprovedPostHookBeforeCommitting(t *testing.T) {
 	}
 }
 
+// A hook that names the commit cannot be expanded before the first one, and
+// that must not stop the first one.
+func TestTheFirstCommitRunsAPostHookThatNamesIt(t *testing.T) {
+	commitRepo(t)
+	repo := filepath.Join(t.TempDir(), "work", "empty")
+	write(t, filepath.Join(repo, "a"), "a\n")
+	gitOut(t, repo, "init", "-q", "-b", "main")
+	t.Chdir(repo)
+	noted := filepath.Join(t.TempDir(), "noted")
+	configure(t, repo, `{"hooks":{"post-commit":"echo {{ commit }} {{ short_commit }} > `+noted+`"}}`)
+	out, errOut, code := call(t, "hook", "post-commit", "--approve")
+	if code != 0 {
+		t.Fatalf("approve: %s %s", out, errOut)
+	}
+	if _, errOut, code := call(t, "commit", "-m", "feat: first"); code != 0 {
+		t.Fatalf("%d %s", code, errOut)
+	}
+	commit := strings.TrimSpace(gitOut(t, repo, "rev-parse", "HEAD"))
+	var got []byte
+	for deadline := time.Now().Add(10 * time.Second); len(got) == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		got, _ = os.ReadFile(noted)
+	}
+	if want := commit + " " + commit[:7]; strings.TrimSpace(string(got)) != want {
+		t.Fatalf("the hook wrote %q, want %q", got, want)
+	}
+}
+
+func TestAHookThatNamesTheBaseCanBeApproved(t *testing.T) {
+	repo := commitRepo(t)
+	configure(t, repo, `{"hooks":{"pre-start":"echo {{ base }} {{ repo }} > from-hook"}}`)
+	out, errOut, code := call(t, "hook", "pre-start", "--dry-run")
+	if code != 0 || !strings.Contains(out, "echo {{ base }} repo > from-hook") {
+		t.Fatalf("%d %q %s", code, out, errOut)
+	}
+	if _, errOut, code := call(t, "hook", "pre-start", "--approve"); code != 0 {
+		t.Fatalf("%d %s", code, errOut)
+	}
+	tree := taskTree(t, repo)
+	if got, err := os.ReadFile(filepath.Join(tree, "from-hook")); err != nil || strings.TrimSpace(string(got)) != "main repo" {
+		t.Fatalf("%q %v", got, err)
+	}
+
+	configure(t, repo, `{"hooks":{"pre-start":"echo {{ bsae }}"}}`)
+	if _, errOut, code := call(t, "hook", "pre-start", "--approve"); code != 1 || !strings.Contains(errOut, "bsae") {
+		t.Fatalf("a misspelled name: %d %s", code, errOut)
+	}
+}
+
 func TestCommitRejectsArgumentsAndBadFlags(t *testing.T) {
 	commitRepo(t)
 	if _, _, code := call(t, "commit", "extra"); code != 2 {

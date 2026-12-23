@@ -1830,3 +1830,17 @@ func TestABranchThatMovesAndReturnsDoesNotPoisonTheCache(t *testing.T) {
 		t.Fatalf("cache holds %v", cached)
 	}
 }
+
+func TestPlaceholdersStandOnlyForMissingValues(t *testing.T) {
+	vars := Vars{Values: map[string]string{"task": "one", "repo": "acme"}, Port: 4100}
+	got, err := Render("t", "{{ task }} {{ base }} {{ compose }} {{ port }}", vars.WithPlaceholders())
+	if err != nil || got != "one {{ base }} acme-one 4100" {
+		t.Fatalf("%q %v", got, err)
+	}
+	if _, set := vars.Values["base"]; set {
+		t.Fatal("the original changed")
+	}
+	if _, err := Render("t", "{{ bsae }}", Vars{}.WithPlaceholders()); err == nil {
+		t.Fatal("a misspelled name rendered")
+	}
+}
