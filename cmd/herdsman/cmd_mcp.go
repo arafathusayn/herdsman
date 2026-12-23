@@ -112,7 +112,8 @@ func runMCPCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) int
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	wd, code := startWatchdog(ctx, "mcp", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil })
+	// MCP clients keep calls open: no descriptor check.
+	wd, code := startWatchdog(ctx, "mcp", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil }, true)
 	if code != 0 {
 		return code
 	}

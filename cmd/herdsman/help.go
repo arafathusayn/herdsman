@@ -46,7 +46,7 @@ its own line. <route> is a route name, a route folder, or @.
 
 The snapshot prints active watchdog flags under == watchdog; --route does not.
 
-` + watchdogHelpText + `exit codes:
+exit codes:
   0  the snapshot was printed
   2  usage error, HERDSMAN_STATUS_SPECS is not set, or an invalid
      LIMIT_MIN

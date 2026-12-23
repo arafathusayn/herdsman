@@ -170,6 +170,7 @@ func TestWatchdogExitFileMessageReleasesLocks(t *testing.T) {
 		fx.SetAgent(a["pane_id"].(string), a)
 	}
 	wdDir, gate := t.TempDir(), filepath.Join(t.TempDir(), "gate")
+	_ = os.Chmod(wdDir, 0o700)
 	cmd := exec.Command(os.Args[0], "message", "courier")
 	cmd.Env = subprocessEnv(append(c.Env(), "HERDSMAN_TEST_MAIN=1", "HERDSMAN_TEST_WATCHDOG_FAST=1",
 		testWatchdogGateEnv+"="+gate, "HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=500", "HERDSMAN_WATCHDOG=exit", "HERDSMAN_WATCHDOG_DIR="+wdDir,
@@ -209,7 +210,7 @@ func TestWatchdogExitFileMessageReleasesLocks(t *testing.T) {
 	}
 }
 
-func runWatchdogExitDaemon(t *testing.T, signalDuring bool) {
+func runWatchdogExitDaemon(t *testing.T, signalDuring, inspect bool) {
 	t.Helper()
 	base, err := os.MkdirTemp("", "wdd")
 	if err != nil {
@@ -224,10 +225,19 @@ func runWatchdogExitDaemon(t *testing.T, signalDuring bool) {
 		t.Fatal(err)
 	}
 	gate := filepath.Join(base, "gate")
-	cmd := exec.Command(os.Args[0], "daemon", "run", "--private-home", ph)
-	cmd.Env = subprocessEnv("HERDSMAN_TEST_MAIN=1", "HERDSMAN_TEST_WATCHDOG_FAST=1",
-		testWatchdogGateEnv+"="+gate, "HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=100", "HERDSMAN_WATCHDOG=exit",
-		"HOME="+home, "HERDR_SOCKET_PATH="+filepath.Join(base, "no-herdr.sock"))
+	exitGate := filepath.Join(base, "exitgate")
+	args := []string{"daemon", "run", "--private-home", ph}
+	if inspect {
+		args = append(args, "--inspect")
+	}
+	cmd := exec.Command(os.Args[0], args...)
+	env := []string{"HERDSMAN_TEST_MAIN=1", "HERDSMAN_TEST_WATCHDOG_FAST=1",
+		testWatchdogGateEnv + "=" + gate, "HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=100", "HERDSMAN_WATCHDOG=exit",
+		"HOME=" + home, "HERDR_SOCKET_PATH=" + filepath.Join(base, "no-herdr.sock")}
+	if signalDuring {
+		env = append(env, "HERDSMAN_TEST_WATCHDOG_EXIT_GATE="+exitGate)
+	}
+	cmd.Env = subprocessEnv(env...)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -241,20 +251,18 @@ func runWatchdogExitDaemon(t *testing.T, signalDuring bool) {
 	openWatchdogGate(t, gate)
 	var flagAt time.Time
 	if signalDuring {
-		deadline := time.Now().Add(10 * time.Second)
-		for {
-			flags, _ := filepath.Glob(filepath.Join(ph, "watchdog", "*.flag"))
-			if len(flags) > 0 {
-				flagAt = time.Now()
-				break
-			}
-			if time.Now().After(deadline) {
-				_ = cmd.Process.Kill()
-				t.Fatal("daemon flag file did not appear")
-			}
-			time.Sleep(5 * time.Millisecond)
+		flagAt = waitAnyFlagTime(t, filepath.Join(ph, "watchdog"), 10*time.Second)
+		waitFile(t, exitGate+".started", 10*time.Second)
+		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatalf("signal during exit was too late: %v", err)
 		}
-		_ = cmd.Process.Signal(syscall.SIGTERM)
+		time.Sleep(100 * time.Millisecond)
+		if cmd.ProcessState != nil {
+			t.Fatalf("signal ended daemon during exit: code %d", cmd.ProcessState.ExitCode())
+		}
+		if err := os.WriteFile(exitGate+".release", []byte("go\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	} else {
 		flagAt = waitAnyFlagTime(t, filepath.Join(ph, "watchdog"), 10*time.Second)
 	}
@@ -280,9 +288,13 @@ func runWatchdogExitDaemon(t *testing.T, signalDuring bool) {
 }
 
 func TestWatchdogExitDaemonRemovesSocket(t *testing.T) {
-	runWatchdogExitDaemon(t, false)
+	runWatchdogExitDaemon(t, false, false)
 }
 
 func TestWatchdogExitSignalDuringExit(t *testing.T) {
-	runWatchdogExitDaemon(t, true)
+	runWatchdogExitDaemon(t, true, false)
+}
+
+func TestWatchdogExitDaemonInspectRemovesSocket(t *testing.T) {
+	runWatchdogExitDaemon(t, false, true)
 }

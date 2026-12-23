@@ -5,12 +5,13 @@ import (
 	"strings"
 
 	"github.com/arafathusayn/herdsman/internal/settings"
+	"github.com/arafathusayn/herdsman/internal/watchdog"
 )
 
 // Usage is the grammar line of herdsman message.
 const Usage = "message: status|wait|read [claim]|release <claim>|ack <claim> <id> <record>|send <to> <file> <kind> [reply]|hold <name> <reason>|unhold <name>"
 
-const messageWatchdogHelp = "Watchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.\n\n"
+const messageWatchdogHelp = watchdog.HelpText
 
 // Help is `herdsman message --help`: the grammar and each command's exit codes.
 const Help = `usage: herdsman message [--json] <action> [args]   (HERDSMAN_NAME: your enrolled name)

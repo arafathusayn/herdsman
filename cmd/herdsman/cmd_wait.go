@@ -131,7 +131,7 @@ func runWait(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	defer stop()
 	ctx, cancel := context.WithCancel(sigCtx)
 	defer cancel()
-	wd, code := startWatchdog(ctx, "wait", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil })
+	wd, code := startWatchdog(ctx, "wait", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil }, false)
 	if code != 0 {
 		return code
 	}
@@ -167,7 +167,7 @@ func runWatch(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, watchUsage)
 		return 2
 	}
-	wd, code := startWatchdog(ctx, key, "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil })
+	wd, code := startWatchdog(ctx, key, "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil }, false)
 	if code != 0 {
 		return code
 	}

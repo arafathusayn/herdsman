@@ -125,7 +125,7 @@ func runCheckpointer(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		wd, wdCode := startWatchdog(ctx, "checkpointer", "idle", "", os.Getenv, stderr, func() <-chan struct{} {
 			cancel()
 			return nil
-		})
+		}, false)
 		if wdCode != 0 {
 			return wdCode
 		}

@@ -5,13 +5,15 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/limits"
 	"github.com/arafathusayn/herdsman/internal/watchdog"
 )
 
-const watchdogHelpText = "Watchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.\n\n"
+const watchdogHelpText = watchdog.HelpText
 
 var (
 	watchdogExit         = os.Exit
@@ -19,7 +21,7 @@ var (
 	watchdogTestInterval time.Duration
 )
 
-func startWatchdog(ctx context.Context, command, scenario, stateDir string, getenv func(string) string, stderr io.Writer, stopCommand func() <-chan struct{}) (*watchdog.Handle, int) {
+func startWatchdog(ctx context.Context, command, scenario, stateDir string, getenv func(string) string, stderr io.Writer, stopCommand func() <-chan struct{}, noFDS bool) (*watchdog.Handle, int) {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
@@ -35,9 +37,38 @@ func startWatchdog(ctx context.Context, command, scenario, stateDir string, gete
 	} else if dir == "" {
 		dir = watchdog.ResolveDir(getenv)
 	}
+	stop := func() <-chan struct{} {
+		// When the exit starts, drop INT, TERM and HUP until the exit
+		// completes; before this point signal behaviour is unchanged.
+		sigs := make(chan os.Signal, 8)
+		signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+		go func() {
+			for range sigs {
+			}
+		}()
+		if gate := os.Getenv("HERDSMAN_TEST_WATCHDOG_EXIT_GATE"); gate != "" {
+			_ = os.WriteFile(gate+".started", []byte("started\n"), 0o600)
+			for {
+				if _, err := os.Stat(gate + ".release"); err == nil {
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}
+		if stopCommand == nil {
+			return nil
+		}
+		return stopCommand()
+	}
 	h := watchdog.Start(ctx, watchdog.Options{
-		Command: command, Scenario: scenario, StateDir: dir, Stderr: stderr, Exit: watchdogExit,
-		Budgets: watchdogTestBudgets, Interval: watchdogTestInterval, StopCommand: stopCommand,
+		Command: command, Scenario: scenario, StateDir: dir, Stderr: stderr,
+		Exit: func(code int) {
+			if code == watchdog.ExitWatchdog {
+				closeOutputClosers()
+			}
+			watchdogExit(code)
+		},
+		Budgets: watchdogTestBudgets, Interval: watchdogTestInterval, StopCommand: stop, NoFDS: noFDS,
 	})
 	return h, 0
 }

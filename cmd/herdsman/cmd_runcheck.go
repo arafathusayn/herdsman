@@ -38,7 +38,7 @@ func runRunCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		publishCtx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		c.Ctx = publishCtx
-		wd, code := startWatchdog(publishCtx, "run-check --publish", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil })
+		wd, code := startWatchdog(publishCtx, "run-check --publish", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil }, false)
 		if code != 0 {
 			return code
 		}

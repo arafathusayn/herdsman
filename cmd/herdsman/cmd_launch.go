@@ -49,7 +49,7 @@ func runLaunch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if *view != "" && *socket == "" && *intent == "" {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		wd, code := startWatchdog(ctx, "launch --view", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil })
+		wd, code := startWatchdog(ctx, "launch --view", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil }, false)
 		if code != 0 {
 			return code
 		}

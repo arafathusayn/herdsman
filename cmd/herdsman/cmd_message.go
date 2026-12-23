@@ -145,7 +145,7 @@ func runMessage(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		if monitored {
-			wd, code := startWatchdog(ctx, key, "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil })
+			wd, code := startWatchdog(ctx, key, "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil }, false)
 			if code != 0 {
 				return code
 			}
@@ -166,7 +166,7 @@ func runMessage(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		h, code := startWatchdog(context.Background(), key, "idle", "", os.Getenv, stderr, func() <-chan struct{} {
 			release()
 			return releaseDone
-		})
+		}, false)
 		if code != 0 {
 			return code
 		}

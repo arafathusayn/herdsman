@@ -124,7 +124,8 @@ func runWeb(args []string, stdout, stderr io.Writer) error {
 	defer stop()
 	ctx, cancel := context.WithCancel(sigCtx)
 	defer cancel()
-	wd, code := startWatchdog(ctx, "web", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil })
+	// Web browsers keep streams open: no descriptor check.
+	wd, code := startWatchdog(ctx, "web", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil }, true)
 	if code != 0 {
 		return &exitError{code: code}
 	}

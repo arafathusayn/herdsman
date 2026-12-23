@@ -143,7 +143,7 @@ func runNoticeWait(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	wd, wdCode := startWatchdog(ctx, "notice wait", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil })
+	wd, wdCode := startWatchdog(ctx, "notice wait", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil }, false)
 	if wdCode != 0 {
 		return wdCode
 	}
