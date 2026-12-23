@@ -1621,6 +1621,22 @@ func TestWindowSampleFailuresAndExit(t *testing.T) {
 			}
 			return sys.Sample{}, fmt.Errorf("pid %d: %w", pid, sys.ErrNoProcess)
 		}},
+		{name: "process ends inside last sample", wantErr: "exited during window", step: func(call int, pid int) (sys.Sample, error) {
+			if call == 2 {
+				if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+					return sys.Sample{}, err
+				}
+				deadline := time.Now().Add(2 * time.Second)
+				for time.Now().Before(deadline) {
+					if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+						time.Sleep(50 * time.Millisecond)
+						break
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+			}
+			return sys.Sample{At: time.Now()}, nil
+		}},
 	}
 	orig := sampleTree
 	defer func() { sampleTree = orig }()
