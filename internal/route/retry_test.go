@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -94,8 +95,21 @@ func TestARetryOfAFailedStartSendsNothingTwice(t *testing.T) {
 				if op.State != ops.OpFailed {
 					t.Fatalf("the first start: %s: %s", op.State, op.Reason)
 				}
+				// How a pane was opened is the workspace's record, which every
+				// start of the route reads.
+				panes := func() (records []string) {
+					paths, _ := filepath.Glob(filepath.Join(p.Folder, ".steps", "pane-*"))
+					for _, path := range paths {
+						records = append(records, filepath.Base(path)+" "+read(t, path))
+					}
+					return records
+				}
+				opened := panes()
 				if op = drive(t, e, retried(t, failingAfter(t, up().Spec, i), op, 2)); op.State != ops.OpFailed {
 					t.Fatalf("the second start: %s: %s", op.State, op.Reason)
+				}
+				if again := panes(); len(opened) < 3 || !slices.Equal(opened, again) {
+					t.Errorf("the pane records %v became %v", opened, again)
 				}
 				if op = drive(t, e, retried(t, up().Spec, op, 3)); op.State != ops.OpDone {
 					t.Fatalf("the third start: %s: %s", op.State, op.Reason)
