@@ -525,25 +525,60 @@ func TestCommitSquashRefusesAnotherBranchAtTheSameCommit(t *testing.T) {
 	}
 }
 
-// HEAD can leave the branch after the last look at it. Whatever git then does,
-// the branch that was squashed gets its commits back.
-func TestCommitSquashPutsItsBranchBackWhenHEADLeavesIt(t *testing.T) {
-	for name, at := range map[string]string{"a branch at the old tip": "HEAD", "a branch at the base": "main"} {
+// once is a hook body that runs the commands the first time only, when git has
+// just moved HEAD to the commit named.
+func once(t *testing.T, at, commands string) string {
+	t.Helper()
+	done := filepath.Join(t.TempDir(), "done")
+	return "cat > /dev/null\n[ \"$1\" = committed ] && [ \"$(git rev-parse HEAD)\" = " + at + " ] && [ ! -f '" + done + "' ] || exit 0\n" +
+		"touch '" + done + "'\n" + commands
+}
+
+// Until git has made the commit, HEAD can leave the branch and the branch can
+// get a commit of someone else's. Neither may receive the squash, and the
+// command may not take another commit for it.
+func TestCommitSquashLandsOnItsBranchOrNowhere(t *testing.T) {
+	const leave, land = "git symbolic-ref HEAD refs/heads/other\n", "git update-ref refs/heads/feat/one LATER BASE\n"
+	for name, c := range map[string]struct {
+		other, hook, body string
+		landed            bool
+	}{
+		"HEAD goes to a branch at the old tip":            {other: "HEAD", hook: "pre-commit", body: leave},
+		"HEAD goes to a branch at the base":               {other: "main", hook: "pre-commit", body: leave},
+		"right after the move":                            {other: "main", hook: "reference-transaction", body: "git switch -q other\n"},
+		"right after the move, and another commit lands":  {other: "main", hook: "reference-transaction", body: "git switch -q other\n" + land, landed: true},
+		"while the hook runs, and another commit lands":   {other: "main", hook: "commit-msg", body: leave + land, landed: true},
+		"another commit lands on the branch":              {other: "main", hook: "pre-commit", body: land, landed: true},
+		"another commit lands on it right after the move": {other: "main", hook: "reference-transaction", body: land, landed: true},
+		"HEAD is detached":                                {other: "main", hook: "pre-commit", body: "git checkout -q --detach\n"},
+	} {
 		t.Run(name, func(t *testing.T) {
 			repo := commitRepo(t)
 			tree, head := squashTree(t, repo)
-			gitOut(t, tree, "branch", "other", at)
-			other := revision(t, tree, "other")
-			gitHook(t, repo, "pre-commit", "git symbolic-ref HEAD refs/heads/other\n")
-			_, errOut, code := call(t, "commit", "--squash", "main", "-m", "feat: x")
-			if code != 1 {
-				t.Errorf("%d %s", code, errOut)
+			gitOut(t, tree, "branch", "other", c.other)
+			base, other := revision(t, tree, "main"), revision(t, tree, "other")
+			later := strings.TrimSpace(gitOut(t, tree, "commit-tree", "-p", base, "-m", "fix: landed meanwhile", base+"^{tree}"))
+			body := strings.NewReplacer("LATER", later, "BASE", base).Replace(c.body)
+			if c.hook == "reference-transaction" {
+				body = once(t, base, body)
 			}
-			if got := revision(t, tree, "feat/one"); got != head {
-				t.Errorf("the branch is at %s, want %s", got, head)
+			gitHook(t, repo, c.hook, body)
+			out, errOut, code := call(t, "commit", "--squash", "main", "-m", "feat: x")
+			if code != 1 || out != "" || errOut == "" {
+				t.Errorf("%d %q %s", code, out, errOut)
 			}
-			if got := revision(t, tree, "other"); got != other && revision(t, tree, "other~1") != other {
-				t.Errorf("the other branch lost %s", other)
+			if got := revision(t, tree, "other"); got != other {
+				t.Errorf("the other branch went from %s to %s", other, got)
+			}
+			want := head
+			if c.landed {
+				want = later
+				if !strings.Contains(errOut, head) {
+					t.Errorf("the old tip %s is not named: %s", head, errOut)
+				}
+			}
+			if got := revision(t, tree, "feat/one"); got != want {
+				t.Errorf("the branch is at %s, want %s", got, want)
 			}
 		})
 	}
@@ -652,6 +687,16 @@ func TestCommitSquashOnADetachedHEAD(t *testing.T) {
 	}
 	gitOut(t, tree, "checkout", "-q", "--detach")
 
+	gitHook(t, repo, "pre-commit", "git symbolic-ref HEAD refs/heads/main\n")
+	base := revision(t, tree, "main")
+	if out, errOut, code := call(t, "commit", "--squash", "main", "-m", "feat: x"); code != 1 || !strings.Contains(errOut, head) {
+		t.Fatalf("%d %q %s", code, out, errOut)
+	}
+	if got := revision(t, tree, "main"); got != base {
+		t.Fatalf("the branch that HEAD got went from %s to %s", base, got)
+	}
+	gitOut(t, tree, "checkout", "-q", "--detach", head)
+
 	gitHook(t, repo, "pre-commit", "exit 0\n")
 	if _, errOut, code := call(t, "commit", "--squash", "main", "-m", "feat: x"); code != 0 {
 		t.Fatal(errOut)
@@ -681,8 +726,12 @@ func TestCommitSquashCommitsAsGitDoes(t *testing.T) {
 	gitHook(t, repo, "prepare-commit-msg", note("prepare-commit-msg"))
 	gitHook(t, repo, "commit-msg", note("commit-msg")+"printf '\\nRefs: #7\\n' >> \"$1\"\n")
 	gitHook(t, repo, "post-commit", note("post-commit")+"[ -f '"+seen+".done' ] && exit 0\ntouch '"+seen+".done'\ngit commit -q --allow-empty -m 'chore: from a hook'\n")
-	if _, errOut, code := call(t, "commit", "--squash", "main", "-m", "feat: x"); code != 0 {
+	out, errOut, code := call(t, "commit", "--squash", "main", "-m", "feat: x")
+	if code != 0 {
 		t.Fatal(errOut)
+	}
+	if id := strings.TrimSpace(gitOut(t, tree, "rev-parse", "--short", "HEAD~1")); !strings.HasPrefix(out, id) {
+		t.Errorf("printed %q, and the squash is %s", out, id)
 	}
 	raw, err := os.ReadFile(seen)
 	if err != nil {
@@ -710,6 +759,54 @@ func TestCommitSquashCommitsAsGitDoes(t *testing.T) {
 	}
 	if got := revision(t, tree, "ORIG_HEAD"); got != head {
 		t.Errorf("ORIG_HEAD is %s, want %s", got, head)
+	}
+}
+
+// The hooks of a squash run from their own place, wherever that is, and find
+// nothing in their environment that an ordinary commit would not put there.
+func TestCommitSquashRunsTheHooksFromTheirPlace(t *testing.T) {
+	repo := commitRepo(t)
+	tree, _ := squashTree(t, repo)
+	gitOut(t, repo, "config", "core.hooksPath", "my hooks")
+	seen := filepath.Join(t.TempDir(), "seen")
+	hooks := filepath.Join(tree, "my hooks")
+	if err := os.MkdirAll(hooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	place := func(name string, mode os.FileMode, body string) {
+		if err := os.WriteFile(filepath.Join(hooks, name), []byte("#!/bin/sh\n"+body), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	place("helper", 0o644, "say() { echo \"$1 $(git config core.hooksPath) ${GIT_CONFIG_PARAMETERS-none}\" >> '"+seen+"'; }\n")
+	place("pre-commit", 0o755, ". \"$(dirname \"$0\")/helper\"\nsay pre-commit\n")
+	place("commit-msg", 0o644, "exit 1\n") // Not executable, so git passes it over.
+	place("reference-transaction", 0o755, "grep -q ' refs/heads/feat/one$' && [ \"$1\" = prepared ] || exit 0\n. \"$(dirname \"$0\")/helper\"\nsay moved\n")
+	if _, errOut, code := call(t, "commit", "--squash", "main", "-m", "feat: x"); code != 0 {
+		t.Fatal(errOut)
+	}
+	raw, err := os.ReadFile(seen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(raw), "moved my hooks none\npre-commit my hooks none\nmoved my hooks none\n"; got != want {
+		t.Errorf("the hooks saw %q, want %q", got, want)
+	}
+
+	// That hook can refuse the commit too.
+	tip := revision(t, tree, "HEAD")
+	place("reference-transaction", 0o755, "[ \"$1\" = prepared ] || exit 0\nwhile read -r old new ref; do\n"+
+		"[ \"$ref\" = refs/heads/feat/one ] && [ $new != "+tip+" ] && [ $new != "+revision(t, tree, "main")+" ] && exit 1\ndone\nexit 0\n")
+	write(t, filepath.Join(tree, "again"), "x\n")
+	if _, errOut, code := call(t, "commit", "--squash", "main", "-m", "feat: x"); code != 1 {
+		t.Errorf("%d %s", code, errOut)
+	}
+	if got := revision(t, tree, "HEAD"); got != tip {
+		t.Errorf("the branch is at %s, want %s", got, tip)
+	}
+	folder := strings.TrimSpace(gitOut(t, tree, "rev-parse", "--absolute-git-dir"))
+	if left, _ := filepath.Glob(filepath.Join(folder, "herdsman-*")); len(left) > 0 {
+		t.Errorf("left behind: %v", left)
 	}
 }
 

@@ -637,37 +637,26 @@ func settling(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 // record makes the commit. For a squash it moves the ref back first, lets git
-// commit as it always does, and puts the ref back if git then refuses. Between
-// the two the ref is at the base, and only a kill that nothing can catch leaves
-// it there.
+// commit as it always does but on that ref alone, and puts the ref back if
+// there is no commit. Between the two the ref is at the base, and only a kill
+// that nothing can catch leaves it there.
 func record(ctx context.Context, git *gitrun.Runner, path string, squash *squashMove, message string) (string, error) {
-	if squash != nil {
-		if err := squash.begin(ctx); err != nil {
-			return "", err
-		}
-	}
-	_, err := git.Run(ctx, path, "commit", "-q", "-m", message)
-	// From here on the commit may exist, whatever happens to the caller.
 	if squash == nil {
-		if err != nil {
+		if _, err := git.Run(ctx, path, "commit", "-q", "-m", message); err != nil {
 			return "", err
 		}
+		// The commit exists, whatever happens to the caller.
 		return headCommit(context.WithoutCancel(ctx), git, path), nil
 	}
+	guard, err := squash.guard(ctx)
 	if err != nil {
-		return "", errors.Join(err, squash.undo(ctx, nil))
+		return "", err
 	}
-	settled, cancel := settling(ctx)
-	defer cancel()
-	commit, err := squash.at(settled)
-	if err != nil {
-		return "", fmt.Errorf("git committed, but %w; %s", err, squash.ends())
+	defer guard.remove()
+	if err := squash.begin(ctx); err != nil {
+		return "", err
 	}
-	if commit == squash.base || commit == squash.head {
-		// HEAD went to another branch in the meantime, and git followed it.
-		return "", errors.Join(fmt.Errorf("the worktree left %s while git committed; the commit is %s", squash.name(), headCommit(settled, git, path)), squash.undo(ctx, nil))
-	}
-	return commit, nil
+	return squash.commit(ctx, git, guard, message)
 }
 
 // diffBase finds the commit a task's branch started from: the merge base with

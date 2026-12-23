@@ -65,6 +65,7 @@ type Runner struct {
 	Tracer Tracer
 	Git    string // Program to run; empty means "git".
 	Index  string // Index file to use in place of the repository's; empty means its own.
+	Hooks  string // Folder of git's hooks in place of the repository's; empty means its own.
 	// OwnGroup gives git a process group of its own, so that a signal from the
 	// terminal does not reach it. Only the context then stops it.
 	OwnGroup bool
@@ -83,7 +84,11 @@ func (r *Runner) Run(ctx context.Context, dir string, args ...string) (Result, e
 	if program == "" {
 		program = "git"
 	}
-	cmd := exec.CommandContext(ctx, program, append([]string{"-C", dir}, args...)...)
+	global := []string{"-C", dir}
+	if r.Hooks != "" {
+		global = append(global, "-c", "core.hookspath="+r.Hooks)
+	}
+	cmd := exec.CommandContext(ctx, program, append(global, args...)...)
 	cmd.Env = scrub(os.Environ())
 	if r.Index != "" {
 		cmd.Env = append(cmd.Env, "GIT_INDEX_FILE="+r.Index)
