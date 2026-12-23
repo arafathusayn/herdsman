@@ -165,6 +165,7 @@ func New(cfg Config) *Daemon {
 		streams: map[string]int{}, sem: make(chan struct{}, 32), done: make(chan struct{})}
 	if sink, ok := cfg.Sink.(*AutomationSink); ok {
 		sink.pauseOnCore(d.routeOnCore, d.pauseRoute)
+		sink.orchestrator = d.orchestratorOf
 	}
 	return d
 }

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 
 	"github.com/arafathusayn/herdsman/internal/automations"
 	"github.com/arafathusayn/herdsman/internal/herdr"
@@ -31,25 +30,35 @@ func newAutomationSink(stateDir string, environ []string, client *herdr.Client, 
 	if err != nil {
 		logf(err.Error())
 	}
-	return &AutomationSink{Log: logf, Engine: &automations.Engine{
+	sink := &AutomationSink{Log: logf}
+	sink.Engine = &automations.Engine{
 		Approvals: store, StateDir: stateDir, Stderr: stderr,
 		Source: func(project string) (automations.Config, policy.Policy, error) {
 			return automations.LoadProject(project, environ)
 		},
-		Builtins: map[string]automations.Builtin{automations.BuiltinRoutePause: RoutePause(client, routeAgents(client))},
-	}}
+		Builtins: map[string]automations.Builtin{automations.BuiltinRoutePause: RoutePause(client, routeAgents(client, func(project, name string) string {
+			if sink.orchestrator == nil {
+				return ""
+			}
+			return sink.orchestrator(project, name)
+		}))},
+	}
+	return sink
 }
 
 // routeAgents finds a route's agents as the panes that share a workspace with
 // its orchestrator, whose name the start fixed. Matching names by prefix would
 // also take a route whose name begins with this one's.
-func routeAgents(client *herdr.Client) func(context.Context, automations.Event) ([]string, error) {
+func routeAgents(client *herdr.Client, orchestratorOf func(project, route string) string) func(context.Context, automations.Event) ([]string, error) {
 	return func(ctx context.Context, ev automations.Event) ([]string, error) {
+		orchestrator := orchestratorOf(ev.Project, ev.Values["route"])
+		if orchestrator == "" {
+			return nil, fmt.Errorf("no start of route %s is known", ev.Values["route"])
+		}
 		agents, err := client.AgentList(ctx)
 		if err != nil {
 			return nil, err
 		}
-		orchestrator := filepath.Base(ev.Project) + "-" + ev.Values["route"] + "-orchestrator"
 		workspace := ""
 		for _, agent := range agents {
 			if agent.Name != nil && *agent.Name == orchestrator {
@@ -76,6 +85,9 @@ type AutomationSink struct {
 	Engine *automations.Engine
 	Next   ops.Sink
 	Log    func(string)
+	// orchestrator names a route's orchestrator from its journaled start; the
+	// daemon fills it.
+	orchestrator func(project, route string) string
 }
 
 // automationPayload is the part of an event that automations read.

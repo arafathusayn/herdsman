@@ -96,6 +96,12 @@ type UpRequest struct {
 	Backend string
 	// Core configures a start on herdr-core; the daemon fills it.
 	Core *CoreLaunch
+	// Named are the names the route's journaled start gave, which a route
+	// keeps; nil when there is none.
+	Named *Names
+	// Taken says that a route of another checkout holds this route's usual
+	// workspace name.
+	Taken bool
 }
 
 // UpPlan is the computed start: the journal's operation and what to print.
@@ -340,12 +346,12 @@ func PlanUp(q UpRequest) (*UpPlan, error) {
 	if q.Launch != nil && q.OrchestratorCommand == "" && !q.NoAdjutant && q.AdjutantCommand == "" {
 		return nil, errors.New("[launch] describes one agent; give the other coordinator its command with -a or -o")
 	}
-	repoName := filepath.Base(q.Repo)
+	repoName, names := filepath.Base(q.Repo), q.names()
 	p := &UpPlan{
 		Key:              UpKey(q.Repo, q.Route),
 		Folder:           filepath.Join(q.Repo, ".herdsman", q.Route+"-"+q.Date),
-		Workspace:        repoName + "-" + q.Route,
-		OrchestratorName: repoName + "-" + q.Route + "-orchestrator",
+		Workspace:        names.Workspace,
+		OrchestratorName: names.Orchestrator,
 		Prelude:          map[int]launch.Step{},
 	}
 	stepsDir, err := launch.StepsDir(p.Folder, StepsOperation)
@@ -355,8 +361,8 @@ func PlanUp(q UpRequest) (*UpPlan, error) {
 	base := stepData{Key: p.Key, Route: q.Route, Repo: q.Repo, Folder: p.Folder, Workspace: p.Workspace, Socket: q.HerdrSocket, Executable: q.Executable, Backend: q.Backend}
 	var coordinators []compiled
 	if !q.NoAdjutant {
-		p.AdjutantName = repoName + "-" + q.Route + "-adjutant"
-		p.Inbox = filepath.Join(q.PrivateHome, repoName+"-"+q.Route)
+		p.AdjutantName = names.Adjutant
+		p.Inbox = filepath.Join(q.PrivateHome, p.Workspace)
 		base.Inbox = p.Inbox
 		c, err := compileRole(roleAdjutant, p.AdjutantName, q.AdjutantCommand, q.AdjutantKind, "--adjutant-kind", q)
 		if err != nil {

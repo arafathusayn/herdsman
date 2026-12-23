@@ -95,6 +95,12 @@ func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 		latest = starts[len(starts)-1]
 		q.Date = route.DateOf(latest)
 		persisted = route.BackendOf(latest)
+		q.Named = route.NamesOf(latest)
+	}
+	if q.Named == nil {
+		if q.Taken, err = s.workspaceTaken(q.Repo, q.Route); err != nil {
+			return nil, err
+		}
 	}
 	// The backend is chosen before anything is planned: a route that exists
 	// keeps its own, and a backend this build cannot run stops the start with
@@ -166,6 +172,40 @@ func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 	}
 	s.d.driveLater(op.ID)
 	return &daemonv1.UpResponse{Start: startOf(op)}, nil
+}
+
+// workspaceTaken reports whether another route holds the usual workspace name
+// of this one: two checkouts can have one folder name. Letters' case does not
+// tell two inbox folders apart on every file system.
+func (s *routeService) workspaceTaken(repo, name string) (bool, error) {
+	starts, err := s.d.latestStarts()
+	if err != nil {
+		return false, rpc.Errorf(rpc.Internal, "operations: %v", err)
+	}
+	for _, op := range starts {
+		facts, held := route.Describe(op), route.RepoOf(op)
+		if (held == repo && facts.Route == name) || !strings.EqualFold(facts.Workspace, route.WorkspaceName(repo, name)) {
+			continue
+		}
+		state, err := s.controlState(held, facts.Route, op.ID)
+		if err != nil {
+			return false, err
+		}
+		if state != route.ControlDeleted {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// orchestratorOf is the name the route's newest start gave its orchestrator,
+// empty when the journal holds none.
+func (d *Daemon) orchestratorOf(repo, name string) string {
+	starts, err := (&routeService{d: d}).starts(route.UpKey(repo, name))
+	if err != nil || len(starts) == 0 {
+		return ""
+	}
+	return route.OrchestratorOf(starts[len(starts)-1])
 }
 
 // begin decides which operation carries this call.
