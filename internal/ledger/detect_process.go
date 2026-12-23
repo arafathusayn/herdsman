@@ -196,25 +196,25 @@ func startsEnv(token string) bool {
 }
 
 // redactArgs hides the value of a flag whose name says it holds a secret, in
-// both the --name=value and the --name value forms.
+// both the --name=value and the --name value forms. The ps column does not
+// quote, so a value may go on over any number of tokens, flags among them, and
+// everything after the first such flag is left out.
 func redactArgs(tokens []string) ([]string, bool) {
 	const hidden = "<redacted>"
-	out := slices.Clone(tokens)
-	redacted := false
-	for i := 1; i < len(out); i++ {
-		name, _, inline := strings.Cut(out[i], "=")
+	for i := 1; i < len(tokens); i++ {
+		name, _, inline := strings.Cut(tokens[i], "=")
 		if !strings.HasPrefix(name, "-") || !secretName(name) {
 			continue
 		}
-		redacted = true
+		out := slices.Clone(tokens[:i+1])
 		if inline {
 			out[i] = name + "=" + hidden
-		} else if i+1 < len(out) {
-			i++
-			out[i] = hidden
+		} else if i+1 < len(tokens) {
+			out = append(out, hidden)
 		}
+		return out, true
 	}
-	return out, redacted
+	return tokens, false
 }
 
 func secretName(flag string) bool {

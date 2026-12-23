@@ -932,6 +932,9 @@ func TestCommandNeverKeepsASecret(t *testing.T) {
 		"tool --token=SECRET --port=1",
 		"tool --password SECRET --port=1",
 		"tool --api-key=SECRET",
+		"tool --password two SECRET --port=1",
+		"tool --password=two SECRET --port=1",
+		"tool --password two -x SECRET",
 	} {
 		got := must[[]Process](t)(ParsePS([]byte("1 1 1 Sun Nov  8 12:00:05 2026 "+column+"\n"), time.UTC))
 		if strings.Contains(got[0].Command, "SECRET") || slices.ContainsFunc(got[0].Env, func(e string) bool { return strings.Contains(e, "SECRET") }) {
