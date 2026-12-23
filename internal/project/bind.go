@@ -65,7 +65,7 @@ func (e *fileEdits) add(path, before string, existed bool, after string) error {
 		edit.mode = info.Mode().Perm()
 	}
 	for _, other := range e.list {
-		if other.path != edit.path {
+		if !sameEntry(other.path, edit.path) {
 			continue
 		}
 		if other.after != edit.after {
@@ -181,11 +181,27 @@ func refuseSharedBinding(c store.Conn, folder, id string) error {
 		return err
 	}
 	for _, other := range others {
-		if target, err := filepath.EvalSymlinks(filepath.Join(other, ConfigFile)); err == nil && target == file {
+		if target, err := filepath.EvalSymlinks(filepath.Join(other, ConfigFile)); err == nil && sameEntry(target, file) {
 			return fmt.Errorf("%w: %s and %s share one config, %s, so unbinding one would release both; give one of them its own file first", ErrConflict, folder, other, file)
 		}
 	}
 	return nil
+}
+
+// sameEntry says whether two resolved paths are one name in one folder, which a
+// volume that ignores letter case lets them spell apart. Hard links in two
+// folders are not: replacing one leaves the other as it was.
+func sameEntry(a, b string) bool {
+	return a == b || sameFile(filepath.Dir(a), filepath.Dir(b)) && sameFile(a, b)
+}
+
+func sameFile(a, b string) bool {
+	first, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	second, err := os.Stat(b)
+	return err == nil && os.SameFile(first, second)
 }
 
 func existingFolder(folder string) (string, error) {

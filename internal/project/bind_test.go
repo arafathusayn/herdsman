@@ -567,3 +567,76 @@ func TestUnbindRefusesAConfigAnotherFolderUses(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// linkedInAnotherCase binds two folders to a project, the second through a link
+// that writes the first one's config in another letter case. It skips where
+// that names no file.
+func linkedInAnotherCase(t *testing.T, s *project.Store, id string) (first, second string) {
+	t.Helper()
+	first, second = folder(t), folder(t)
+	if _, err := s.Bind(id, first); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(first, strings.ToUpper(configName[:1])+configName[1:])
+	if _, err := os.Stat(other); err != nil {
+		t.Skip("this volume tells letter cases apart")
+	}
+	if err := os.Symlink(other, filepath.Join(second, configName)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Bind(id, second); err != nil {
+		t.Fatal(err)
+	}
+	return first, second
+}
+
+func TestUnbindSeesASharedConfigInAnyLetterCase(t *testing.T) {
+	s, _ := openStore(t)
+	p := mustProject(t, s, "orchard")
+	first, second := linkedInAnotherCase(t, s, p.ID)
+	for dir, other := range map[string]string{first: second, second: first} {
+		if _, err := s.Unbind(dir); !errors.Is(err, project.ErrConflict) || !strings.Contains(err.Error(), other) {
+			t.Errorf("unbind %s: %v", dir, err)
+		}
+		if b, ok, err := project.FindBinding(other); err != nil || !ok || b.ID != p.ID {
+			t.Errorf("%s: %+v %v %v", other, b, ok, err)
+		}
+	}
+}
+
+func TestDeleteClearsASharedConfigInAnyLetterCase(t *testing.T) {
+	s, _ := openStore(t)
+	p := mustProject(t, s, "orchard")
+	first, second := linkedInAnotherCase(t, s, p.ID)
+	if err := s.DeleteProject(p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{first, second} {
+		if _, ok, err := project.FindBinding(dir); err != nil || ok {
+			t.Errorf("%s is still bound: %v %v", dir, ok, err)
+		}
+	}
+}
+
+// An edit replaces the file under one name, so a second hard link keeps its own
+// content and the two folders do not depend on each other.
+func TestUnbindAllowsAHardLinkedConfig(t *testing.T) {
+	s, _ := openStore(t)
+	p := mustProject(t, s, "orchard")
+	first, second := folder(t), folder(t)
+	if _, err := s.Bind(p.ID, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(first, configName), filepath.Join(second, configName)); err != nil {
+		t.Skip(err)
+	}
+	if _, err := s.Bind(p.ID, second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Unbind(second); err != nil {
+		t.Fatal(err)
+	}
+	if b, ok, err := project.FindBinding(first); err != nil || !ok || b.ID != p.ID {
+		t.Fatalf("the first folder lost its binding: %+v %v %v", b, ok, err)
+	}
+}
