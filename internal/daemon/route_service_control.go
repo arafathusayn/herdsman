@@ -116,7 +116,7 @@ func (d *Daemon) routeRecovery() route.Recovery {
 
 // deletable refuses a delete this daemon could not undo, before anything runs
 // and even for a dry run, whose plan would otherwise promise it.
-func (s *routeService) deletable(call controlCall) error {
+func (s *routeService) deletable(ctx context.Context, call controlCall, start *ops.Operation) error {
 	if call.verb != route.VerbDelete {
 		return nil
 	}
@@ -124,9 +124,35 @@ func (s *routeService) deletable(call controlCall) error {
 		return rpc.Errorf(rpc.FailedPrecondition, "%s", route.ErrNoRecovery.Error())
 	}
 	if s.d.cfg.RouteDown == nil && !call.keepWorktrees {
-		return rpc.Errorf(rpc.FailedPrecondition, "this build cannot run down on the route's tasks; pass keep-worktrees to leave them")
+		if err := s.d.routeDown(ctx, call.repo, route.Describe(start).Folder); err != nil {
+			return rpc.Errorf(rpc.FailedPrecondition, "%s", err.Error())
+		}
 	}
 	return nil
+}
+
+// noRouteTasks refuses while a worktree is recorded for one of the route's
+// tasks. Freeing it needs a plan of its own, which names what would be lost.
+func noRouteTasks(s *WorktreeService) func(context.Context, string, string) error {
+	return func(ctx context.Context, repo, folder string) error {
+		r, err := s.open(ctx, repo)
+		if err != nil {
+			return fmt.Errorf("the route's tasks cannot be read: %w; keep-worktrees deletes the route without them", err)
+		}
+		defer r.close()
+		rows, err := r.targets(ctx, WorktreeTeardownPlanRequest{Dir: repo, Route: folder})
+		if err != nil {
+			return fmt.Errorf("the route's tasks cannot be read: %w; keep-worktrees deletes the route without them", err)
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		var names []string
+		for _, row := range rows {
+			names = append(names, row.Task)
+		}
+		return fmt.Errorf("the route still has tasks: %s; free them first with: herdsman down --route %s, or pass keep-worktrees to leave them", strings.Join(names, ", "), folder)
+	}
 }
 
 func inFlight(op *ops.Operation) bool {
@@ -173,7 +199,7 @@ func (s *routeService) control(ctx context.Context, call controlCall) (*daemonv1
 		return nil, err
 	}
 	state := route.ControlStateUndone(verbs, s.undone())
-	if err := s.deletable(call); err != nil {
+	if err := s.deletable(ctx, call, start); err != nil {
 		return nil, err
 	}
 	if call.verb == route.VerbResume && state == route.ControlStopped {

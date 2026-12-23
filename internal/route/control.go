@@ -410,7 +410,7 @@ func (b *controlBuilder) remove(dest string) {
 	}
 	b.add("take and verify the route's snapshot", effectSnapshot, "snapshot", data())
 	if !b.q.KeepWorktrees {
-		b.add("free the route's tasks", effectDown, "down", data())
+		b.add("see that the route's tasks are freed", effectDown, "down", data())
 	}
 	name := "verify the snapshot again, close the workspace and remove the route"
 	if b.base.Backend == runtime.BackendCore {

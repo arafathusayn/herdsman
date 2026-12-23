@@ -65,6 +65,8 @@ type Config struct {
 	// Recovery replaces the backend of a route's delete. Nil: the daemon's undo.
 	Recovery route.Recovery
 	// RouteDown frees a route's tasks, for a delete that does not keep them.
+	// Nil frees nothing and refuses the delete while a task is recorded for
+	// the route.
 	RouteDown func(ctx context.Context, repo, folder string) error
 	// RouteTeardown stops a route's task processes (nil: the worktree service).
 	RouteTeardown func(ctx context.Context, repo, folder string) error
@@ -109,6 +111,8 @@ type Daemon struct {
 	tasksOnce sync.Once
 	recovery  *ops.Recovery
 	worktrees *WorktreeService
+	// routeDown is cfg.RouteDown, or the check that a route has no tasks left.
+	routeDown func(ctx context.Context, repo, folder string) error
 	teardowns *teardownJournal
 	// exportGate keeps route and registry writers out of an export's copy.
 	exportGate sync.RWMutex
