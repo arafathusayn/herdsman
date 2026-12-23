@@ -117,6 +117,12 @@ type Daemon struct {
 	teardowns *teardownJournal
 	// exportGate keeps route and registry writers out of an export's copy.
 	exportGate sync.RWMutex
+	// waitingGate keeps a route's waiting work out of it, for the calls that
+	// pass the export gate. An export takes it second, so whoever finds it
+	// closed holds no export gate and no gated operation is under way.
+	waitingGate sync.RWMutex
+	// verbLocks holds one mutex for each route a lifecycle verb was asked of.
+	verbLocks  sync.Map
 	opsCancel  context.CancelFunc
 	coreCancel context.CancelFunc
 	opsCtx     context.Context

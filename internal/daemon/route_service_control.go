@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/ops"
@@ -186,33 +187,56 @@ func (s *routeService) control(ctx context.Context, call controlCall) (*daemonv1
 	if call.grace < 0 {
 		return nil, rpc.Errorf(rpc.InvalidArgument, "the grace is negative")
 	}
+	if !call.dryRun {
+		// A shutdown waits for the verb before it closes the database.
+		_, release, e := s.d.recoveryContext()
+		if e != nil {
+			return nil, rpcFailure(ctx, e)
+		}
+		defer release()
+	}
+	op, res, err := s.journalControl(ctx, call)
+	if op == nil {
+		return res, err
+	}
+	return s.driveControl(ctx, call, op)
+}
+
+// journalControl returns the operation that carries the verb, or the answer
+// when none has to run. The route's state decides about the verb, so no other
+// verb of the route is journaled between the look at the state and this one.
+// The operation runs after that, so that another call can report its progress.
+func (s *routeService) journalControl(ctx context.Context, call controlCall) (*ops.Operation, *daemonv1.RouteControl, error) {
+	lock, _ := s.d.verbLocks.LoadOrStore(route.UpKey(call.repo, call.name), &sync.Mutex{})
+	lock.(*sync.Mutex).Lock()
+	defer lock.(*sync.Mutex).Unlock()
 	starts, err := s.starts(route.UpKey(call.repo, call.name))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(starts) == 0 {
-		return nil, rpc.Errorf(rpc.NotFound, "no start is journaled for route %s", call.name)
+		return nil, nil, rpc.Errorf(rpc.NotFound, "no start is journaled for route %s", call.name)
 	}
 	start := starts[len(starts)-1]
 	if start.State == ops.OpRunning {
-		return nil, rpc.Errorf(rpc.FailedPrecondition, "the route is still starting; wait for up to finish")
+		return nil, nil, rpc.Errorf(rpc.FailedPrecondition, "the route is still starting; wait for up to finish")
 	}
 	verbs, err := s.controlOps(call.repo, call.name, start.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	state := route.ControlStateUndone(verbs, s.undone())
 	if err := s.deletable(ctx, call, start); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if call.verb == route.VerbResume && state == route.ControlStopped {
 		// Each agent starts again, so the start must hold under today's policy.
 		governing, err := policyNow(call.repo)
 		if err != nil {
-			return nil, rpc.Errorf(rpc.FailedPrecondition, "the repository's configuration: %v", err)
+			return nil, nil, rpc.Errorf(rpc.FailedPrecondition, "the repository's configuration: %v", err)
 		}
 		if err := route.AdmitJournaled(governing, start); err != nil {
-			return nil, rpc.Errorf(rpc.FailedPrecondition, "%s", err.Error())
+			return nil, nil, rpc.Errorf(rpc.FailedPrecondition, "%s", err.Error())
 		}
 	}
 	if n := len(verbs); n > 0 && inFlight(verbs[n-1]) {
@@ -220,33 +244,33 @@ func (s *routeService) control(ctx context.Context, call controlCall) (*daemonv1
 	}
 	same, err := unchanged(call.verb, state)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if same {
-		return &daemonv1.RouteControl{State: "unchanged", Control: state}, nil
+		return nil, &daemonv1.RouteControl{State: "unchanged", Control: state}, nil
 	}
 	plan, err := route.PlanControl(ctx, route.ControlRequest{
 		Verb: call.verb, Start: start, Generation: len(verbs) + 1, From: state, Note: call.note,
 		Grace: call.grace, Force: call.force, KeepFolder: call.keepFolder, KeepWorktrees: call.keepWorktrees, Teardown: call.teardown, Date: s.d.cfg.Now().Format("2006-01-02"),
 	})
 	if err != nil {
-		return nil, rpc.Errorf(rpc.Internal, "plan the %s: %v", call.verb, err)
+		return nil, nil, rpc.Errorf(rpc.Internal, "plan the %s: %v", call.verb, err)
 	}
 	if call.dryRun {
-		return &daemonv1.RouteControl{State: "planned", Control: state, Plan: plan.Text, Snapshot: plan.Snapshot}, nil
+		return nil, &daemonv1.RouteControl{State: "planned", Control: state, Plan: plan.Text, Snapshot: plan.Snapshot}, nil
 	}
 	if err := s.admit(ctx, call, start, state); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	op, err := s.d.ops.Submit(ctx, plan.Spec)
 	if err != nil {
 		var locked *ops.LockedError
 		if errors.As(err, &locked) {
-			return nil, rpc.Errorf(rpc.FailedPrecondition, "%s", err.Error())
+			return nil, nil, rpc.Errorf(rpc.FailedPrecondition, "%s", err.Error())
 		}
-		return nil, rpc.Errorf(rpc.Internal, "journal the %s: %v", call.verb, err)
+		return nil, nil, rpc.Errorf(rpc.Internal, "journal the %s: %v", call.verb, err)
 	}
-	return s.driveControl(ctx, call, op)
+	return op, nil, nil
 }
 
 // admit makes the checks only a real run needs.
@@ -278,26 +302,27 @@ func (s *routeService) attestResume(ctx context.Context, call controlCall) error
 
 // finishInFlight picks up the route's unfinished verb. Only the same verb may
 // do that; a different one waits until a person settles the first.
-func (s *routeService) finishInFlight(ctx context.Context, call controlCall, op *ops.Operation, state string) (*daemonv1.RouteControl, error) {
+func (s *routeService) finishInFlight(ctx context.Context, call controlCall, op *ops.Operation, state string) (*ops.Operation, *daemonv1.RouteControl, error) {
 	if op.Kind != route.KindOf(call.verb) {
-		return nil, rpc.Errorf(rpc.FailedPrecondition, "operation %s (%s) has not finished: %s", op.ID, op.Kind, op.Reason)
+		return nil, nil, rpc.Errorf(rpc.FailedPrecondition, "operation %s (%s) has not finished: %s", op.ID, op.Kind, op.Reason)
 	}
 	if call.dryRun {
-		return &daemonv1.RouteControl{Operation: op.ID, State: string(op.State), Reason: op.Reason, Control: state, Plan: op.Plan, Snapshot: route.SnapshotOf(op)}, nil
+		return nil, &daemonv1.RouteControl{Operation: op.ID, State: string(op.State), Reason: op.Reason, Control: state, Plan: op.Plan, Snapshot: route.SnapshotOf(op)}, nil
 	}
 	if call.verb == route.VerbResume {
 		if err := s.attestResume(ctx, call); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := route.ResolveHalted(s.d.ops, op); err != nil {
-			return nil, rpc.Errorf(rpc.FailedPrecondition, "%s", err.Error())
+			return nil, nil, rpc.Errorf(rpc.FailedPrecondition, "%s", err.Error())
 		}
 	}
-	return s.driveControl(ctx, call, op)
+	return op, nil, nil
 }
 
 // driveControl runs the verb. It outlives the caller's connection, so a client
-// that goes away cannot leave the route half way through a step.
+// that goes away cannot leave the route half way through a step. Nor does a
+// shutdown cancel it: a step cut short can need a person to settle it.
 func (s *routeService) driveControl(ctx context.Context, call controlCall, op *ops.Operation) (*daemonv1.RouteControl, error) {
 	done, err := s.d.ops.Drive(context.WithoutCancel(ctx), op.ID)
 	if errors.Is(err, ops.ErrBusy) {

@@ -81,6 +81,35 @@ func TestUndoOfAnUnknownSnapshotIsNotFound(t *testing.T) {
 	wantFailure(t, err, rpc.NotFound)
 }
 
+// Stop waits for a change that outlives its call, before the database closes.
+func TestStopWaitsForAnExportThatStillRuns(t *testing.T) {
+	h := newHarness(t)
+	h.stop()
+	entered, release := make(chan struct{}), make(chan struct{})
+	h.cfg.OpsFault = func(p string) {
+		if p == "export:barrier" {
+			close(entered)
+			<-release
+		}
+	}
+	h.start()
+	sdk, dest := dialOps(t, h.ph), filepath.Join(t.TempDir(), "export")
+	go func() { _, _ = sdk.Export(context.Background(), &daemonv1.ExportRequest{Dest: dest}) }()
+	<-entered
+	go h.d.Stop("test")
+	select {
+	case <-h.d.Done():
+		t.Fatal("the daemon stopped and closed its database under an export")
+	case <-time.After(4 * time.Second): // Stop gives the calls three seconds
+	}
+	close(release)
+	select {
+	case <-h.d.Done():
+	case <-time.After(30 * time.Second):
+		t.Fatal("the daemon did not stop after the export ended")
+	}
+}
+
 func TestExportOverAnExistingFolderIsRefused(t *testing.T) {
 	root := recoveryRoot(t)
 	_, stop := serving(t, root, false)
@@ -214,6 +243,39 @@ func TestExportHoldsBackRouteChangesUntilItEnds(t *testing.T) {
 	}
 	if _, err := c.CreateRoute(context.Background(), CreateRequest{Repo: "repo", Route: "r1"}); err != nil {
 		t.Fatalf("after the export: %v", err)
+	}
+}
+
+// A read passes the export gate, but the route's waiting work, which moves
+// messages between folders, does not run under the copy.
+func TestAReadDuringAnExportMovesNoMessage(t *testing.T) {
+	x := newDirect(t)
+	id := "m000000000001"
+	legacyEntry(t, x.dir, id, "adj", "orch", "body", "tampered")
+	x.r.intakeDue, x.r.intakeAt = true, time.Time{}
+	waiting := x.path("orch", "new", id+".md")
+
+	release := x.d.quiesce()
+	read := false
+	if e := x.r.runOp(func() *APIError { read = true; return nil }); e != nil || !read {
+		t.Fatalf("the read was not answered: %v", e)
+	}
+	if !exists(waiting) {
+		t.Fatal("a read moved a message while an export copied")
+	}
+	x.r.unfinished = []*Record{{Op: "send", Seq: 1}}
+	read = false
+	if e := x.r.runOp(func() *APIError { read = true; return nil }); e == nil || e.Code != "busy" || read {
+		t.Fatalf("a call passed an unfinished record: %v", e)
+	}
+	x.r.unfinished = nil
+	release()
+
+	if e := x.r.runOp(func() *APIError { return nil }); e != nil {
+		t.Fatal(e)
+	}
+	if exists(waiting) {
+		t.Fatal("the message still waits after the export")
 	}
 }
 

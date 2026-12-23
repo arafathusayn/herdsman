@@ -71,10 +71,8 @@ func excludeFolder(ctx context.Context, repo string) error {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	for line := range strings.SplitSeq(string(current), "\n") {
-		if strings.TrimSpace(line) == ".herdsman" {
-			return nil
-		}
+	if excludesRoutes(current) {
+		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
@@ -83,6 +81,17 @@ func excludeFolder(ctx context.Context, repo string) error {
 		current = append(current, '\n')
 	}
 	return os.WriteFile(path, append(current, ".herdsman\n"...), 0o644)
+}
+
+// excludesRoutes reads the file as git does: a space before a pattern is part of
+// it, one after it is not.
+func excludesRoutes(exclude []byte) bool {
+	for line := range strings.SplitSeq(string(exclude), "\n") {
+		if strings.TrimRight(strings.TrimSuffix(line, "\r"), " ") == ".herdsman" {
+			return true
+		}
+	}
+	return false
 }
 
 // excludePath finds the exclude file, which a linked worktree keeps in the
@@ -99,9 +108,16 @@ func excludePath(ctx context.Context, repo string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-func probeFolder(_ context.Context, _ Deps, _ *herdr.Client, d stepData) (ops.Verdict, string, error) {
-	if _, err := os.Stat(filepath.Join(d.Folder, "run-check.sh")); err == nil {
-		return ops.Matches, "", nil
+func probeFolder(ctx context.Context, _ Deps, _ *herdr.Client, d stepData) (ops.Verdict, string, error) {
+	if _, err := os.Stat(filepath.Join(d.Folder, "run-check.sh")); err != nil {
+		return ops.Absent, "", nil
 	}
-	return ops.Absent, "", nil
+	path, err := excludePath(ctx, d.Repo)
+	if err != nil {
+		return ops.Matches, "", nil // no repository, so nothing can be committed
+	}
+	if exclude, err := os.ReadFile(path); err != nil || !excludesRoutes(exclude) {
+		return ops.Absent, "", nil
+	}
+	return ops.Matches, "", nil
 }

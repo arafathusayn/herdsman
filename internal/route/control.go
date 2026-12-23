@@ -669,16 +669,17 @@ func applyLastCall(ctx context.Context, deps Deps, c *herdr.Client, d stepData) 
 		return writeRow(d, AgentRow{Name: d.Name, Status: StatusNotReached})
 	}
 	row := AgentRow{Name: d.Name, Pane: got.Pane, Status: got.Observation.RawProgram}
-	if _, err := tui.Deliver(ctx, target, runtime.Delivery{Text: lastCallPrompt, Tag: "last-call"}); err != nil {
-		row.Status = StatusNotReached
-		return writeRow(d, row)
-	}
+	// An idle agent is still idle when the text arrives, so the wait counts
+	// only from the moment the agent starts on it.
 	want := []runtime.Program{runtime.ProgramIdle, runtime.ProgramDone}
-	if _, err := tui.WaitProgram(ctx, target, want, time.Duration(d.Control.GraceMS)*time.Millisecond); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
+	err = tui.DeliverAndWait(ctx, target, lastCallPrompt, want, time.Duration(d.Control.GraceMS)*time.Millisecond)
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.Is(err, herdr.ErrWaitTimeout):
 		_ = tui.SendKey(ctx, got.Pane, "esc") // best effort; the pane closes next
+	case err != nil:
+		row.Status = StatusNotReached
 	}
 	return writeRow(d, row)
 }

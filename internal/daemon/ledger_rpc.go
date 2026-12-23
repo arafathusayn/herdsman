@@ -23,10 +23,11 @@ type ledgerRPC struct {
 // NewWorktree uses the same runtime-aware service as daemon operations. Once
 // admitted, disconnecting the CLI must not interrupt registration halfway.
 func (l ledgerRPC) NewWorktree(_ context.Context, req *daemonv1.NewWorktreeRequest) (*daemonv1.NewWorktreeResponse, error) {
-	run, service, err := l.admit()
+	run, release, service, err := l.admit()
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	if !filepath.IsAbs(req.GetDir()) {
 		return nil, rpc.Errorf(rpc.InvalidArgument, "dir must be absolute")
 	}
@@ -129,29 +130,32 @@ func (l ledgerRPC) AddResource(ctx context.Context, req *daemonv1.AddResourceReq
 }
 
 // admit gives a verb the daemon's own lifetime: a teardown that has begun must
-// not stop because the command that asked for it went away.
-func (l ledgerRPC) admit() (context.Context, *WorktreeService, error) {
+// not stop because the command that asked for it went away. The verb calls
+// release when it ends.
+func (l ledgerRPC) admit() (run context.Context, release func(), service *WorktreeService, err error) {
 	if l.inspect {
-		return nil, nil, rpc.Errorf(rpc.FailedPrecondition, "this daemon runs in inspect mode and changes nothing")
+		return nil, nil, nil, rpc.Errorf(rpc.FailedPrecondition, "this daemon runs in inspect mode and changes nothing")
 	}
-	run, e := l.d.recoveryContext()
+	run, release, e := l.d.recoveryContext()
 	if e != nil {
-		return nil, nil, rpc.Errorf(rpc.FailedPrecondition, "%s", e.Message)
+		return nil, nil, nil, rpc.Errorf(rpc.FailedPrecondition, "%s", e.Message)
 	}
 	l.d.mu.Lock()
 	defer l.d.mu.Unlock()
 	if l.d.worktrees == nil {
-		return nil, nil, rpc.Errorf(rpc.FailedPrecondition, "the daemon is not accepting operations now")
+		release()
+		return nil, nil, nil, rpc.Errorf(rpc.FailedPrecondition, "the daemon is not accepting operations now")
 	}
-	return run, l.d.worktrees, nil
+	return run, release, l.d.worktrees, nil
 }
 
 // TeardownPlans builds one plan per selected task.
 func (l ledgerRPC) TeardownPlans(_ context.Context, req *daemonv1.TeardownPlansRequest) (*daemonv1.TeardownPlansResponse, error) {
-	run, service, err := l.admit()
+	run, release, service, err := l.admit()
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	planned, err := service.TeardownPlan(run, WorktreeTeardownPlanRequest{Dir: req.GetDir(), Selector: req.GetSelector(), Route: req.GetRoute(), All: req.GetAll()})
 	if err != nil {
 		return nil, rpc.Errorf(rpc.FailedPrecondition, "%v", err)
@@ -169,10 +173,11 @@ func (l ledgerRPC) TeardownPlans(_ context.Context, req *daemonv1.TeardownPlansR
 
 // Teardown runs approved plans.
 func (l ledgerRPC) Teardown(_ context.Context, req *daemonv1.TeardownRequest) (*daemonv1.TeardownResponse, error) {
-	run, service, err := l.admit()
+	run, release, service, err := l.admit()
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	request := WorktreeTeardownRequest{Dir: req.GetDir(), GraceSeconds: int(req.GetGraceSeconds()), IncludeAssociated: req.GetIncludeAssociated()}
 	for _, document := range req.GetPlans() {
 		var plan ledger.Plan
@@ -198,10 +203,11 @@ func (l ledgerRPC) Teardown(_ context.Context, req *daemonv1.TeardownRequest) (*
 
 // RegisterResource records a resource for the named or the current task.
 func (l ledgerRPC) RegisterResource(_ context.Context, req *daemonv1.RegisterResourceRequest) (*daemonv1.RegisterResourceResponse, error) {
-	run, service, err := l.admit()
+	run, release, service, err := l.admit()
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	record, err := service.ResourceAdd(run, WorktreeResourceAddRequest{Dir: req.GetDir(), Task: req.GetTask(), Execution: req.GetExecution(), Kind: req.GetKind(), ID: req.GetId()})
 	if err != nil {
 		return nil, rpc.Errorf(rpc.FailedPrecondition, "%v", err)
@@ -211,10 +217,11 @@ func (l ledgerRPC) RegisterResource(_ context.Context, req *daemonv1.RegisterRes
 
 // LedgerHealth lists what the folder's task still runs that it alone owns.
 func (l ledgerRPC) LedgerHealth(_ context.Context, req *daemonv1.LedgerHealthRequest) (*daemonv1.LedgerHealthResponse, error) {
-	run, service, err := l.admit()
+	run, release, service, err := l.admit()
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	health, err := service.LedgerHealth(run, WorktreeLedgerHealthRequest{Dir: req.GetDir()})
 	if err != nil {
 		return nil, rpc.Errorf(rpc.FailedPrecondition, "%v", err)

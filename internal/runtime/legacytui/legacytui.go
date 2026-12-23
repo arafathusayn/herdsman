@@ -259,15 +259,15 @@ func (p *Provider) Show(ctx context.Context, t runtime.Target) error {
 	return p.c.TabFocus(ctx, r.TabID)
 }
 
-// WaitProgram waits until the agent reports one of the statuses. It is the
-// TUI's status subscription, used by the stop's last call.
-func (p *Provider) WaitProgram(ctx context.Context, t runtime.Target, want []runtime.Program, timeout time.Duration) (runtime.Program, error) {
+// DeliverAndWait is Deliver that waits until the agent, having started on the
+// text, reports one of the statuses. A herdr.ErrWaitTimeout says the agent has
+// the text and is not done with it. It is used by the stop's last call.
+func (p *Provider) DeliverAndWait(ctx context.Context, t runtime.Target, text string, want []runtime.Program, timeout time.Duration) error {
 	statuses := make([]herdr.Status, len(want))
 	for i, w := range want {
 		statuses[i] = herdr.Status(w)
 	}
-	got, err := p.c.WaitAgentStatus(ctx, target(t), statuses, timeout)
-	return runtime.Program(got), err
+	return p.c.AgentPromptWait(ctx, target(t), text, statuses, timeout)
 }
 
 var _ runtime.Provider = (*Provider)(nil)

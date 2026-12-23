@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // Approvals records, per plugin, the one executable checksum a person accepted.
@@ -35,9 +36,6 @@ func (a Approvals) write(approved map[string]string) error {
 	data, err := json.MarshalIndent(approved, "", "  ")
 	if err != nil {
 		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(a.Path), 0o700); err != nil {
-		return fmt.Errorf("plugin: approvals folder: %w", err)
 	}
 	temp, err := os.CreateTemp(filepath.Dir(a.Path), ".approvals-*")
 	if err != nil {
@@ -68,23 +66,52 @@ func (a Approvals) Approved(name, checksum string) (bool, error) {
 
 // Approve accepts the checksum, in place of any earlier one.
 func (a Approvals) Approve(name, checksum string) error {
-	approved, err := a.read()
-	if err != nil {
-		return err
-	}
-	approved[name] = checksum
-	return a.write(approved)
+	return a.locked(func() error {
+		approved, err := a.read()
+		if err != nil {
+			return err
+		}
+		approved[name] = checksum
+		return a.write(approved)
+	})
 }
 
 // Revoke forgets the plugin's approval.
 func (a Approvals) Revoke(name string) error {
-	approved, err := a.read()
+	return a.locked(func() error {
+		approved, err := a.read()
+		if err != nil {
+			return err
+		}
+		if _, ok := approved[name]; !ok {
+			return nil
+		}
+		delete(approved, name)
+		return a.write(approved)
+	})
+}
+
+// locked makes a whole read-change-write one step across goroutines and
+// processes, so no change puts back what another took away. The lock is on a
+// file of its own because the approvals file is replaced by a rename; the
+// kernel drops it if the process dies.
+func (a Approvals) locked(change func() error) error {
+	if err := os.MkdirAll(filepath.Dir(a.Path), 0o700); err != nil {
+		return fmt.Errorf("plugin: approvals folder: %w", err)
+	}
+	lock, err := os.OpenFile(a.Path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return err
+		return fmt.Errorf("plugin: lock approvals: %w", err)
 	}
-	if _, ok := approved[name]; !ok {
-		return nil
+	defer lock.Close()
+	for {
+		err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
+		if !errors.Is(err, syscall.EINTR) {
+			break
+		}
 	}
-	delete(approved, name)
-	return a.write(approved)
+	if err != nil {
+		return fmt.Errorf("plugin: lock approvals: %w", err)
+	}
+	return change()
 }
