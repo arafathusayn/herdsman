@@ -289,7 +289,8 @@ func (VolumePolicy) EnumDescriptor() ([]byte, []int) {
 // Config is the whole file. It has sections only, never a bare setting.
 type Config struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Short command names, each expanding to a herdsman command line.
+	// Short command names, each expanding to a herdsman command line. Not enforced
+	// yet.
 	Aliases map[string]string `protobuf:"bytes,1,rep,name=aliases,proto3" json:"aliases,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	Branch  *Branch           `protobuf:"bytes,2,opt,name=branch,proto3" json:"branch,omitempty"`
 	Commit  *Commit           `protobuf:"bytes,3,opt,name=commit,proto3" json:"commit,omitempty"`
@@ -884,7 +885,7 @@ type Branch struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// A template for the branch name.
 	Name *string `protobuf:"bytes,1,opt,name=name,proto3,oneof" json:"name,omitempty"`
-	// The change types a branch name may start with.
+	// The change types a branch name may start with. Not enforced yet.
 	Types         []string `protobuf:"bytes,2,rep,name=types,proto3" json:"types,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -937,10 +938,12 @@ func (x *Branch) GetTypes() []string {
 // Commit controls commits the worktree layer makes.
 type Commit struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Names the message style the generator and the checks expect.
-	Convention    *string           `protobuf:"bytes,1,opt,name=convention,proto3,oneof" json:"convention,omitempty"`
-	Generation    *CommitGeneration `protobuf:"bytes,2,opt,name=generation,proto3" json:"generation,omitempty"`
-	Stage         StagePolicy       `protobuf:"varint,3,opt,name=stage,proto3,enum=herdsman.config.v1.StagePolicy" json:"stage,omitempty"`
+	// Names the message style the generator and the checks expect. Not enforced
+	// yet.
+	Convention *string           `protobuf:"bytes,1,opt,name=convention,proto3,oneof" json:"convention,omitempty"`
+	Generation *CommitGeneration `protobuf:"bytes,2,opt,name=generation,proto3" json:"generation,omitempty"`
+	// What a commit takes from the working tree.
+	Stage         StagePolicy `protobuf:"varint,3,opt,name=stage,proto3,enum=herdsman.config.v1.StagePolicy" json:"stage,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1001,8 +1004,9 @@ type CommitGeneration struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// "auto", or a program reading a prompt on stdin and printing the message.
 	Command *string `protobuf:"bytes,1,opt,name=command,proto3,oneof" json:"command,omitempty"`
-	Enabled *bool   `protobuf:"varint,2,opt,name=enabled,proto3,oneof" json:"enabled,omitempty"`
-	// Whether branch listings show a generated one-line summary.
+	// Whether commit messages are generated.
+	Enabled *bool `protobuf:"varint,2,opt,name=enabled,proto3,oneof" json:"enabled,omitempty"`
+	// Whether branch listings show a generated one-line summary. Not enforced yet.
 	Summary *bool `protobuf:"varint,3,opt,name=summary,proto3,oneof" json:"summary,omitempty"`
 	// Added to the end of the prompt.
 	TemplateAppend *string `protobuf:"bytes,4,opt,name=template_append,json=templateAppend,proto3,oneof" json:"template_append,omitempty"`
@@ -1633,7 +1637,7 @@ func (x *LaunchStep) GetRetry() RetryPolicy {
 // List controls the task listing.
 type List struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Extra columns, by name, each a template.
+	// Extra columns, by name, each a template. Not enforced yet.
 	Columns       map[string]string `protobuf:"bytes,1,rep,name=columns,proto3" json:"columns,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1676,13 +1680,18 @@ func (x *List) GetColumns() map[string]string {
 	return nil
 }
 
-// Merge controls how a task lands.
+// Merge controls how a task lands. No key of it is enforced yet: the values are
+// accepted and kept, and nothing acts on them.
 type Merge struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Clean         *bool                  `protobuf:"varint,1,opt,name=clean,proto3,oneof" json:"clean,omitempty"`
-	Land          LandMode               `protobuf:"varint,2,opt,name=land,proto3,enum=herdsman.config.v1.LandMode" json:"land,omitempty"`
-	Strategy      MergeStrategy          `protobuf:"varint,3,opt,name=strategy,proto3,enum=herdsman.config.v1.MergeStrategy" json:"strategy,omitempty"`
-	Verify        *bool                  `protobuf:"varint,4,opt,name=verify,proto3,oneof" json:"verify,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Whether a landed task's worktree is removed. Not enforced yet.
+	Clean *bool `protobuf:"varint,1,opt,name=clean,proto3,oneof" json:"clean,omitempty"`
+	// Where a landing goes. Not enforced yet.
+	Land LandMode `protobuf:"varint,2,opt,name=land,proto3,enum=herdsman.config.v1.LandMode" json:"land,omitempty"`
+	// The shape of the landed history. Not enforced yet.
+	Strategy MergeStrategy `protobuf:"varint,3,opt,name=strategy,proto3,enum=herdsman.config.v1.MergeStrategy" json:"strategy,omitempty"`
+	// Whether checks must pass before a landing. Not enforced yet.
+	Verify        *bool `protobuf:"varint,4,opt,name=verify,proto3,oneof" json:"verify,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1751,25 +1760,36 @@ func (x *Merge) GetVerify() bool {
 // protected or required join, and only the roots both files name stay granted.
 // Within the user file, the settings for one repository are laid over the
 // general ones and may be looser. The environment and flags are laid over both
-// files.
+// files. A key marked "Not enforced yet" is accepted and keeps its value, but
+// nothing acts on it: do not rely on it as a limit.
 type Policy struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	Budget *PolicyBudget          `protobuf:"bytes,1,opt,name=budget,proto3" json:"budget,omitempty"`
-	// Commands that automations may not run. Hooks are not checked against this
-	// list; what guards them is a person's approval of each command.
-	Deny      []string `protobuf:"bytes,2,rep,name=deny,proto3" json:"deny,omitempty"`
-	Landing   *string  `protobuf:"bytes,3,opt,name=landing,proto3,oneof" json:"landing,omitempty"`
-	MaxAgents *int32   `protobuf:"varint,4,opt,name=max_agents,json=maxAgents,proto3,oneof" json:"max_agents,omitempty"`
-	Profile   *string  `protobuf:"bytes,5,opt,name=profile,proto3,oneof" json:"profile,omitempty"`
-	// Branch patterns that verbs must not move or delete.
+	// Commands that automations may not run, and tools that `herdsman mcp`
+	// refuses. Hooks are not checked against this list; what guards them is a
+	// person's approval of each command.
+	Deny []string `protobuf:"bytes,2,rep,name=deny,proto3" json:"deny,omitempty"`
+	// What a landing promises about the tree that lands: "exact" or "delegated".
+	// Not enforced yet.
+	Landing *string `protobuf:"bytes,3,opt,name=landing,proto3,oneof" json:"landing,omitempty"`
+	// How many agents may run at once. Not enforced yet.
+	MaxAgents *int32 `protobuf:"varint,4,opt,name=max_agents,json=maxAgents,proto3,oneof" json:"max_agents,omitempty"`
+	// How far agents are confined. "trusted-local", the default, adds no sandbox.
+	// "restricted" gives each agent its own clone and a sandbox, and refuses a
+	// harness it cannot confine.
+	Profile *string `protobuf:"bytes,5,opt,name=profile,proto3,oneof" json:"profile,omitempty"`
+	// Branch patterns that verbs must not move or delete. Not enforced yet.
 	Protected []string `protobuf:"bytes,6,rep,name=protected,proto3" json:"protected,omitempty"`
 	// Folders an integrator may reach under the restricted profile. An empty list
 	// grants none.
-	Roots          []string `protobuf:"bytes,7,rep,name=roots,proto3" json:"roots,omitempty"`
+	Roots []string `protobuf:"bytes,7,rep,name=roots,proto3" json:"roots,omitempty"`
+	// Checks that must pass before a landing. Not enforced yet.
 	RequiredChecks []string `protobuf:"bytes,8,rep,name=required_checks,json=requiredChecks,proto3" json:"required_checks,omitempty"`
-	Review         *string  `protobuf:"bytes,9,opt,name=review,proto3,oneof" json:"review,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Whether a landing needs a review: "required" or "optional". Not enforced
+	// yet.
+	Review        *string `protobuf:"bytes,9,opt,name=review,proto3,oneof" json:"review,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Policy) Reset() {
@@ -1865,13 +1885,18 @@ func (x *Policy) GetReview() string {
 	return ""
 }
 
-// PolicyBudget limits one task or route.
+// PolicyBudget limits one task or route. No budget is enforced yet.
 type PolicyBudget struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Cost          *string                `protobuf:"bytes,1,opt,name=cost,proto3,oneof" json:"cost,omitempty"`
-	Machine       *string                `protobuf:"bytes,2,opt,name=machine,proto3,oneof" json:"machine,omitempty"`
-	Tokens        *int64                 `protobuf:"varint,3,opt,name=tokens,proto3,oneof" json:"tokens,omitempty"`
-	Wall          *string                `protobuf:"bytes,4,opt,name=wall,proto3,oneof" json:"wall,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The most a task or route may cost, such as "5.00". Not enforced yet.
+	Cost *string `protobuf:"bytes,1,opt,name=cost,proto3,oneof" json:"cost,omitempty"`
+	// The most machine time a task or route may use, such as "2h". Not enforced
+	// yet.
+	Machine *string `protobuf:"bytes,2,opt,name=machine,proto3,oneof" json:"machine,omitempty"`
+	// The most tokens a task or route may use. Not enforced yet.
+	Tokens *int64 `protobuf:"varint,3,opt,name=tokens,proto3,oneof" json:"tokens,omitempty"`
+	// The longest a task or route may run, such as "8h". Not enforced yet.
+	Wall          *string `protobuf:"bytes,4,opt,name=wall,proto3,oneof" json:"wall,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2249,10 +2274,12 @@ func (x *Suggest) GetSources() []string {
 
 // Teardown controls how a task's processes and data stop.
 type Teardown struct {
-	state      protoimpl.MessageState `protogen:"open.v1"`
-	Containers *string                `protobuf:"bytes,1,opt,name=containers,proto3,oneof" json:"containers,omitempty"`
-	// Seconds between the polite signal and the forced one.
-	Grace         *int32       `protobuf:"varint,2,opt,name=grace,proto3,oneof" json:"grace,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// How a task's containers are found and stopped. Not enforced yet.
+	Containers *string `protobuf:"bytes,1,opt,name=containers,proto3,oneof" json:"containers,omitempty"`
+	// Seconds between the polite signal and the forced one. Not enforced yet.
+	Grace *int32 `protobuf:"varint,2,opt,name=grace,proto3,oneof" json:"grace,omitempty"`
+	// When a task's container volumes are removed. Not enforced yet.
 	Volumes       VolumePolicy `protobuf:"varint,3,opt,name=volumes,proto3,enum=herdsman.config.v1.VolumePolicy" json:"volumes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

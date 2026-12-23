@@ -9,6 +9,10 @@ Reports what harnesses measured: tokens and cost per task, or per project or
 route with the flag. Only usage a harness reported is counted, so a harness
 that reports nothing adds nothing here.
 
+No part of herdsman records usage yet, so the report is empty unless another
+program writes the usage log, usage.jsonl in ~/.herdsman or in
+$HERDSMAN_STATE_DIR.
+
 exit codes:
   0  reported, including when nothing has been measured yet
   1  the usage log could not be read

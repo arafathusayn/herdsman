@@ -109,6 +109,22 @@ func TestConfigServiceValidateReportsWarningsAndStrictness(t *testing.T) {
 	}
 }
 
+// A policy key nothing enforces yet is warned of and never refused.
+func TestConfigServiceWarnsOfAnInactivePolicyKey(t *testing.T) {
+	client := configClient(t, false)
+	ctx := context.Background()
+	target := configTarget(t, "[policy]\nmax_agents = 2\nprofile = \"trusted-local\"\n")
+	want := target.GetConfigPath() + " sets policy.max_agents, which herdsman does not enforce yet"
+	got, err := client.Validate(ctx, &configv1.ValidateRequest{Target: target, Strict: true})
+	if err != nil || !slices.Equal(got.GetWarnings(), []string{want}) {
+		t.Fatalf("validate: %v %v", got, err)
+	}
+	shown, err := client.Show(ctx, &configv1.ShowRequest{Target: target, Strict: true})
+	if err != nil || !slices.Equal(shown.GetWarnings(), []string{want}) {
+		t.Fatalf("show: %v %v", shown, err)
+	}
+}
+
 func TestConfigServiceAppliesTheRepositorysOverrides(t *testing.T) {
 	client := configClient(t, false)
 	repo := filepath.Join(t.TempDir(), "repo")

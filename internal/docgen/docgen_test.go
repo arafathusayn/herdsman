@@ -146,7 +146,7 @@ func TestConfigPageCoversTheContract(t *testing.T) {
 		"## [branch]\n",
 		"Branch controls how task branches are named.",
 		"| `name` | string | A template for the branch name. |",
-		"| `types` | array of string | The change types a branch name may start with. |",
+		"| `types` | array of string | The change types a branch name may start with. Not enforced yet. |",
 		"### [commit.generation]\n",
 		"## [projects.<key>]\n",
 		"| `post_clean` | string, table or array |",

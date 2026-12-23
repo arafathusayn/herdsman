@@ -398,8 +398,12 @@ func TestConfigInitDetectsAndExplains(t *testing.T) {
 	}
 	jsonFile := filepath.Join(t.TempDir(), "c.json")
 	code, out, _ = configCmd(t, "init", "--format", "json", "-c", jsonFile)
-	if code != 0 || !strings.Contains(out, "merge.strategy: ") {
+	if code != 0 || !strings.Contains(out, "commit.stage: ") {
 		t.Fatalf("code %d\n%s", code, out)
+	}
+	// A new file is in use without a warning, and the defaults it leaves out hold.
+	if code, out, errText := configCmd(t, "get", "merge.strategy", "-c", jsonFile); code != 0 || out != "squash\n" || errText != "" {
+		t.Fatalf("code %d, out %q, err %s", code, out, errText)
 	}
 }
 

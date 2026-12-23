@@ -6,7 +6,7 @@ Every key of the configuration file, generated from `herdsman spec descriptor` a
 
 ## [aliases]
 
-Short command names, each expanding to a herdsman command line.
+Short command names, each expanding to a herdsman command line. Not enforced yet.
 
 Type: table of string.
 
@@ -17,7 +17,7 @@ Branch controls how task branches are named.
 | Key | Type | Description |
 | --- | --- | --- |
 | `name` | string | A template for the branch name. |
-| `types` | array of string | The change types a branch name may start with. |
+| `types` | array of string | The change types a branch name may start with. Not enforced yet. |
 
 ## [commit]
 
@@ -25,8 +25,8 @@ Commit controls commits the worktree layer makes.
 
 | Key | Type | Description |
 | --- | --- | --- |
-| `convention` | string | Names the message style the generator and the checks expect. |
-| `stage` | `all` \| `tracked` \| `index` | StagePolicy says what a commit takes from the working tree. |
+| `convention` | string | Names the message style the generator and the checks expect. Not enforced yet. |
+| `stage` | `all` \| `tracked` \| `index` | What a commit takes from the working tree. |
 
 ### [commit.generation]
 
@@ -35,8 +35,8 @@ CommitGeneration controls generated commit messages and branch summaries.
 | Key | Type | Description |
 | --- | --- | --- |
 | `command` | string | "auto", or a program reading a prompt on stdin and printing the message. |
-| `enabled` | boolean |  |
-| `summary` | boolean | Whether branch listings show a generated one-line summary. |
+| `enabled` | boolean | Whether commit messages are generated. |
+| `summary` | boolean | Whether branch listings show a generated one-line summary. Not enforced yet. |
 | `template_append` | string | Added to the end of the prompt. |
 
 ## [hooks]
@@ -89,44 +89,44 @@ List controls the task listing.
 
 | Key | Type | Description |
 | --- | --- | --- |
-| `columns` | table of string | Extra columns, by name, each a template. |
+| `columns` | table of string | Extra columns, by name, each a template. Not enforced yet. |
 
 ## [merge]
 
-Merge controls how a task lands.
+Merge controls how a task lands. No key of it is enforced yet: the values are accepted and kept, and nothing acts on them.
 
 | Key | Type | Description |
 | --- | --- | --- |
-| `clean` | boolean |  |
-| `land` | `local` \| `pr` \| `push` | LandMode says where a landing goes. |
-| `strategy` | `merge` \| `rebase` \| `squash` | MergeStrategy is the shape of the landed history. |
-| `verify` | boolean |  |
+| `clean` | boolean | Whether a landed task's worktree is removed. Not enforced yet. |
+| `land` | `local` \| `pr` \| `push` | Where a landing goes. Not enforced yet. |
+| `strategy` | `merge` \| `rebase` \| `squash` | The shape of the landed history. Not enforced yet. |
+| `verify` | boolean | Whether checks must pass before a landing. Not enforced yet. |
 
 ## [policy]
 
-Policy holds safety limits. Unknown keys in this section are errors. The project file can only tighten what the user file sets: the lower limit and the stricter landing, review and profile hold, the lists of what is denied, protected or required join, and only the roots both files name stay granted. Within the user file, the settings for one repository are laid over the general ones and may be looser. The environment and flags are laid over both files.
+Policy holds safety limits. Unknown keys in this section are errors. The project file can only tighten what the user file sets: the lower limit and the stricter landing, review and profile hold, the lists of what is denied, protected or required join, and only the roots both files name stay granted. Within the user file, the settings for one repository are laid over the general ones and may be looser. The environment and flags are laid over both files. A key marked "Not enforced yet" is accepted and keeps its value, but nothing acts on it: do not rely on it as a limit.
 
 | Key | Type | Description |
 | --- | --- | --- |
-| `deny` | array of string | Commands that automations may not run. Hooks are not checked against this list; what guards them is a person's approval of each command. |
-| `landing` | string |  |
-| `max_agents` | integer |  |
-| `profile` | string |  |
-| `protected` | array of string | Branch patterns that verbs must not move or delete. |
+| `deny` | array of string | Commands that automations may not run, and tools that `herdsman mcp` refuses. Hooks are not checked against this list; what guards them is a person's approval of each command. |
+| `landing` | string | What a landing promises about the tree that lands: "exact" or "delegated". Not enforced yet. |
+| `max_agents` | integer | How many agents may run at once. Not enforced yet. |
+| `profile` | string | How far agents are confined. "trusted-local", the default, adds no sandbox. "restricted" gives each agent its own clone and a sandbox, and refuses a harness it cannot confine. |
+| `protected` | array of string | Branch patterns that verbs must not move or delete. Not enforced yet. |
 | `roots` | array of string | Folders an integrator may reach under the restricted profile. An empty list grants none. |
-| `required_checks` | array of string |  |
-| `review` | string |  |
+| `required_checks` | array of string | Checks that must pass before a landing. Not enforced yet. |
+| `review` | string | Whether a landing needs a review: "required" or "optional". Not enforced yet. |
 
 ### [policy.budget]
 
-PolicyBudget limits one task or route.
+PolicyBudget limits one task or route. No budget is enforced yet.
 
 | Key | Type | Description |
 | --- | --- | --- |
-| `cost` | string |  |
-| `machine` | string |  |
-| `tokens` | integer |  |
-| `wall` | string |  |
+| `cost` | string | The most a task or route may cost, such as "5.00". Not enforced yet. |
+| `machine` | string | The most machine time a task or route may use, such as "2h". Not enforced yet. |
+| `tokens` | integer | The most tokens a task or route may use. Not enforced yet. |
+| `wall` | string | The longest a task or route may run, such as "8h". Not enforced yet. |
 
 ## [project]
 
@@ -177,9 +177,9 @@ Teardown controls how a task's processes and data stop.
 
 | Key | Type | Description |
 | --- | --- | --- |
-| `containers` | string |  |
-| `grace` | integer | Seconds between the polite signal and the forced one. |
-| `volumes` | `never` \| `on-clean` \| `on-teardown` | VolumePolicy says when a task's volumes are removed. |
+| `containers` | string | How a task's containers are found and stopped. Not enforced yet. |
+| `grace` | integer | Seconds between the polite signal and the forced one. Not enforced yet. |
+| `volumes` | `never` \| `on-clean` \| `on-teardown` | When a task's container volumes are removed. Not enforced yet. |
 
 ## [worktree]
 

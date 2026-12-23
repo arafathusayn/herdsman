@@ -108,6 +108,9 @@ func TestInitWritesDetectedDefaultsWithACommentOnEveryKey(t *testing.T) {
 	if install, ok := decoded.Lookup("setup", "install"); !ok || install.Str != "bun install --frozen-lockfile" {
 		t.Fatalf("no detected install:\n%s", data)
 	}
+	if strings.Contains(string(data), "merge") {
+		t.Errorf("a new file states settings that nothing acts on:\n%s", data)
+	}
 	lines := strings.Split(string(data), "\n")
 	section := ""
 	for i, line := range lines {
@@ -137,8 +140,8 @@ func TestEveryDefaultKeyHasAnExplanation(t *testing.T) {
 			walk(item, joinKey(prefix, key))
 		}
 	}
-	walk(messageTree(Defaults().ProtoReflect()), "")
-	if text := strings.Join(InitExplanations(), "\n"); !strings.Contains(text, "merge.strategy: ") || !strings.Contains(text, "setup.env: ") {
+	walk(messageTree(fileDefaults().ProtoReflect()), "")
+	if text := strings.Join(InitExplanations(), "\n"); strings.Contains(text, "merge.") || !strings.Contains(text, "commit.stage: ") || !strings.Contains(text, "setup.env: ") {
 		t.Fatalf("explanations:\n%s", text)
 	}
 }
