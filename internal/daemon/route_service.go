@@ -298,8 +298,9 @@ func (s *routeService) verifiedCaller(ctx context.Context, claimed *daemonv1.UpC
 
 // procFacts is one process-table row.
 type procFacts struct {
-	ppid         int
-	tty, command string
+	ppid int
+	tty  string
+	herdr.Process
 }
 
 func systemProcFacts(pid int) (procFacts, error) {
@@ -315,7 +316,13 @@ func systemProcFacts(pid int) (procFacts, error) {
 	if err != nil {
 		return procFacts{}, err
 	}
-	return procFacts{ppid: ppid, tty: fields[1], command: strings.Join(fields[2:], " ")}, nil
+	// A second read: a name may hold spaces, so it cannot share a row with
+	// the command line.
+	name, err := herdr.ProcessName(context.Background(), pid)
+	if err != nil {
+		return procFacts{}, err
+	}
+	return procFacts{ppid: ppid, tty: fields[1], Process: herdr.Process{Name: name, Command: strings.Join(fields[2:], " ")}}, nil
 }
 
 // callerFacts is what the process table says about a caller and its ancestors.
@@ -333,14 +340,16 @@ type callerFacts struct {
 
 // inspectCaller reads a process's controlling terminal and looks among it and
 // its ancestors for a coding agent and for herdr-core. A script harness runs
-// under an interpreter, so the second word of a command line counts as well
-// as the first. The process just below a herdr-core process is the program
+// under an interpreter, so the first argument of a program counts as well as
+// the program. The first two words of the command line count too, wherever the
+// program's path ends: an agent's name there refuses the caller, never the
+// reverse. The process just below a herdr-core process is the program
 // herdr-core started in a terminal: the caller itself, or the ancestor it
 // descends from. A holder sits below herdr-core's server, so a herdr-core
 // process below another is not a terminal's program.
 func inspectCaller(pid int, inspect func(int) (procFacts, error)) callerFacts {
 	var out callerFacts
-	below := "" // the command line of the process one step down the chain
+	var below herdr.Process // one step down the chain
 	for depth := 0; pid > 1 && depth < 64; depth++ {
 		facts, err := inspect(pid)
 		if err != nil {
@@ -350,17 +359,18 @@ func inspectCaller(pid int, inspect func(int) (procFacts, error)) callerFacts {
 		if depth == 0 && facts.tty != "" && !strings.HasPrefix(facts.tty, "?") {
 			out.tty = "/dev/" + facts.tty
 		}
-		words := strings.Fields(facts.command)
-		for i := 0; i < len(words) && i < 2; i++ {
-			if name := filepath.Base(words[i]); slices.Contains(route.HarnessNames, name) {
+		program, args := facts.Split()
+		words := strings.Fields(facts.Command)
+		for _, path := range slices.Concat([]string{program}, args[:min(len(args), 1)], words[:min(len(words), 2)]) {
+			if name := filepath.Base(path); slices.Contains(route.HarnessNames, name) {
 				out.harness = name
 				return out
 			}
 		}
-		if depth > 0 && out.coreCommand == "" && herdr.IsCoreProcess(facts.command) && !herdr.IsCoreProcess(below) {
+		if depth > 0 && out.coreCommand == "" && facts.IsCore() && !below.IsCore() {
 			out.coreCommand = route.CoreTerminalCommand(below)
 		}
-		below, pid = facts.command, facts.ppid
+		below, pid = facts.Process, facts.ppid
 	}
 	if pid > 1 {
 		out.unread = pid // the chain is longer than the walk
