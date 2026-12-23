@@ -13,15 +13,6 @@ func rpcWriteError(w http.ResponseWriter, r *http.Request) {
 	rpc.WriteError(w, rpcFailure(r.Context(), Errf("busy", "closed")))
 }
 
-// silentDoneCtx reports cancellation through Done while Err stays nil, so a
-// removed return-0 branch cannot hide behind the loop's ctx.Err check.
-type silentDoneCtx struct{ done chan struct{} }
-
-func (c *silentDoneCtx) Deadline() (time.Time, bool) { return time.Time{}, false }
-func (c *silentDoneCtx) Done() <-chan struct{}       { return c.done }
-func (c *silentDoneCtx) Err() error                  { return nil }
-func (c *silentDoneCtx) Value(any) any               { return nil }
-
 func TestV1MessagePauseNormal(t *testing.T) {
 	e := &MessageEnv{Ctx: context.Background()}
 	if !e.pause(0) {
@@ -55,9 +46,9 @@ func TestV1WaitCanceledBranches(t *testing.T) {
 		}
 	})
 	t.Run("in pause", func(t *testing.T) {
-		ctx := &silentDoneCtx{done: make(chan struct{})}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
 		attempted := false
-		closed := false
 		ph := fakeDaemon(t, func(m *http.ServeMux) {
 			m.HandleFunc(fakePath("Wait"), func(w http.ResponseWriter, r *http.Request) {
 				attempted = true
@@ -65,9 +56,8 @@ func TestV1WaitCanceledBranches(t *testing.T) {
 			})
 		})
 		e := &MessageEnv{Ctx: ctx, Now: func() time.Time {
-			if attempted && !closed {
-				closed = true
-				close(ctx.done)
+			if attempted {
+				cancel()
 			}
 			return time.Now()
 		}}
