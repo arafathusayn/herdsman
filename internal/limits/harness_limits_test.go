@@ -32,6 +32,7 @@ const (
 	orphanEnv       = "HERDSMAN_LIMITS_ORPHAN"
 	pidfileEnv      = "HERDSMAN_LIMITS_PIDFILE"
 	fdListEnv       = "HERDSMAN_LIMITS_FD_LIST"
+	hupHelperEnv    = "HERDSMAN_LIMITS_HUP_HELPER"
 	signalHelperEnv = "HERDSMAN_LIMITS_SIGNAL_HELPER"
 	signalPidEnv    = "HERDSMAN_LIMITS_SIGNAL_PID"
 	readinessCap    = 10 * time.Second
@@ -53,6 +54,10 @@ func TestMain(m *testing.M) {
 	closeInheritedFDs()
 	if os.Getenv(fdListEnv) == "1" {
 		helperListChildFDs()
+		return
+	}
+	if os.Getenv(hupHelperEnv) == "1" {
+		helperIgnoredHUP()
 		return
 	}
 	if os.Getenv(signalHelperEnv) == "1" {
@@ -165,7 +170,15 @@ func killTrackedGroups() {
 
 func installSignalCleanup() {
 	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	var catch []os.Signal
+	for _, s := range []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
+		if !signal.Ignored(s) {
+			catch = append(catch, s)
+		}
+	}
+	if len(catch) > 0 {
+		signal.Notify(sigs, catch...)
+	}
 	go func() {
 		sig := <-sigs
 		killTrackedGroups()
@@ -174,6 +187,17 @@ func installSignalCleanup() {
 		}
 		os.Exit(1)
 	}()
+}
+
+func helperIgnoredHUP() {
+	installSignalCleanup()
+	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	time.Sleep(300 * time.Millisecond)
+	fmt.Println("ignored HUP survived")
+	os.Exit(0)
 }
 
 func helperListChildFDs() {
@@ -1497,6 +1521,18 @@ func TestInheritedFDsAreClosedOnExec(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "total") && !strings.Contains(string(out), " -> ") && !strings.Contains(string(out), "fd") {
 		t.Errorf("descriptor listing did not run:\n%s", out)
+	}
+}
+
+func TestIgnoredHUPIsLeftIgnored(t *testing.T) {
+	cmd := exec.Command("/bin/sh", "-c", `trap '' HUP; exec "$0"`, os.Args[0])
+	cmd.Env = append(os.Environ(), hupHelperEnv+"=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("ignored-HUP child exited with %v; want survival; output %s", err, out)
+	}
+	if strings.TrimSpace(string(out)) != "ignored HUP survived" {
+		t.Errorf("ignored-HUP child output = %q; want survival", out)
 	}
 }
 
