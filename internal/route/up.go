@@ -242,34 +242,46 @@ func PlanOf(op *ops.Operation) (*UpPlan, error) {
 // AdmitJournaled refuses to go on with a journaled start that p would not let
 // begin: the repository can have become restricted after the start was planned.
 func AdmitJournaled(p policy.Policy, op *ops.Operation) error {
-	if profile.ShapeFor(p) != profile.ShapeOwnClone {
-		return nil
-	}
 	for _, st := range op.Steps {
 		d, err := decode(st)
 		if err != nil {
 			return fmt.Errorf("step %d: %w", st.Ordinal, err)
 		}
-		lacks := ""
-		switch st.Effect {
-		case effectAgent, effectCoreSpawn:
-			if d.Sandbox == nil {
-				lacks = "has no sandbox"
-			} else if d.Core != nil && len(d.Core.Launch.Descriptor.Prelude) > 0 {
-				lacks = "holds a prelude"
-			}
-		case effectPrelude:
-			lacks = "holds a prelude"
-		case effectApprove, effectCoreEnroll:
-			if !d.Manual {
-				lacks = "approves the pair without asking"
-			}
-		}
-		if lacks != "" {
-			return fmt.Errorf("profile restricted: the start was planned under another profile, and its step %q %s; delete the route and start it again", st.Name, lacks)
+		if err := admitStep(p, st, d); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// policySteps are the steps of a start that the profile governs.
+var policySteps = map[string]bool{effectPrelude: true, effectAgent: true, effectApprove: true, effectCoreSpawn: true, effectCoreEnroll: true}
+
+// admitStep refuses one journaled step that p would not let a start hold.
+func admitStep(p policy.Policy, st ops.Step, d stepData) error {
+	if !policySteps[st.Effect] || profile.ShapeFor(p) != profile.ShapeOwnClone {
+		return nil
+	}
+	lacks := ""
+	switch st.Effect {
+	case effectPrelude:
+		lacks = "holds a prelude"
+	case effectApprove, effectCoreEnroll:
+		if !d.Manual {
+			lacks = "approves the pair without asking"
+		}
+	default:
+		switch {
+		case d.Sandbox == nil:
+			lacks = "has no sandbox"
+		case d.Core != nil && len(d.Core.Launch.Descriptor.Prelude) > 0:
+			lacks = "holds a prelude"
+		}
+	}
+	if lacks == "" {
+		return nil
+	}
+	return fmt.Errorf("profile restricted: the start was planned under another profile, and its step %q %s; delete the route and start it again", st.Name, lacks)
 }
 
 // HarnessNames lists the programs that count as a coding agent when found
@@ -695,6 +707,10 @@ type Deps struct {
 	// CoreApp is the app a herdr-core step shows its agents in, from the
 	// route's [runtime.app] (nil: the provider's own).
 	CoreApp func(coreconfig.App) *herdrapp.App
+	// Policy reads what governs a repository now. A step that starts an agent
+	// or approves a pair asks it each time it runs, since a journaled start can
+	// go on long after it was planned (nil: nothing is asked).
+	Policy func(repo string) (policy.Policy, error)
 
 	// rt is the provider of the step being applied or probed.
 	rt runtime.Provider
@@ -778,6 +794,15 @@ func (e effect) Apply(ctx context.Context, s ops.Step) error {
 		return err
 	}
 	deps := e.deps
+	if deps.Policy != nil && policySteps[s.Effect] {
+		governing, err := deps.Policy(d.Repo)
+		if err != nil {
+			return fmt.Errorf("the configuration of %s cannot be read, so its policy is unknown: %w", d.Repo, err)
+		}
+		if err := admitStep(governing, s, d); err != nil {
+			return err
+		}
+	}
 	if deps.rt, err = deps.open(d); err != nil {
 		return err
 	}

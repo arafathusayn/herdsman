@@ -19,6 +19,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/launch"
 	"github.com/arafathusayn/herdsman/internal/ops"
+	"github.com/arafathusayn/herdsman/internal/policy"
 	"github.com/arafathusayn/herdsman/internal/project"
 	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/route/routechan"
@@ -48,7 +49,7 @@ func (d *Daemon) operationEffects(db store.Conn) map[string]ops.Effect {
 	}
 	d.worktrees.Backend, d.worktrees.OnCore, d.worktrees.CoreTask = d.taskBackend, d.taskOnCore, d.coreTask
 	effects := route.Effects(route.Deps{Callers: d.callers, Channel: routechan.Run, Recovery: d.routeRecovery(), Down: d.cfg.RouteDown, Teardown: teardown,
-		Runtime: d.runtimeRegistry(), Executions: d.recordExecution, Services: daemonServices{d}, CoreChannel: coreChannel{d}, Channels: routeChannels{d}, CoreApp: d.coreApp})
+		Runtime: d.runtimeRegistry(), Executions: d.recordExecution, Services: daemonServices{d}, CoreChannel: coreChannel{d}, Channels: routeChannels{d}, CoreApp: d.coreApp, Policy: policyNow})
 	d.worktrees.tasks = d.taskJournal()
 	maps.Copy(effects, d.worktrees.tasks.effects())
 	maps.Copy(effects, d.teardowns.effects())
@@ -60,6 +61,12 @@ func (d *Daemon) operationEffects(db store.Conn) map[string]ops.Effect {
 	}
 	d.traceLaunches(effects)
 	return effects
+}
+
+// policyNow is the policy that governs a repository at this moment.
+func policyNow(repo string) (policy.Policy, error) {
+	governing, _, err := repoPolicy(repo)
+	return governing, err
 }
 
 // Up plans a route's start and journals it, or picks up the start already
