@@ -102,7 +102,7 @@ func TestStatusShowsWaitOwnFlag(t *testing.T) {
 	if code != 0 || errOut != "" {
 		t.Fatalf("status exit %d stderr %q", code, errOut)
 	}
-	if !strings.Contains(out, "\n== watchdog\n   <-- wait RSS 2000B>=1000B\n") {
+	if !strings.Contains(out, "\n== watchdog\n   <-- wait RSS 2000B>1000B\n") {
 		t.Fatalf("status snapshot = %q", out)
 	}
 	if !strings.Contains(out, "\n   <-- "+strings.TrimPrefix(canonical, "watchdog ")+"\n") {
@@ -179,7 +179,7 @@ func TestWatchdogCanonicalMatchAcrossFileStatusFlagsWait(t *testing.T) {
 	if !strings.Contains(strings.Join(flags, "\n"), canonical) {
 		t.Fatalf("status.Flags = %v", flags)
 	}
-	if !strings.Contains(out, "\n   <-- web CPU 10ms>=5ms/30s\n") {
+	if !strings.Contains(out, "\n   <-- web CPU 10ms>5ms/30s\n") {
 		t.Fatalf("status line = %q", out)
 	}
 	wout, _, wcode := call(t, "wait")
