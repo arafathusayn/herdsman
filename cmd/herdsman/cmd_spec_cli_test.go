@@ -6,7 +6,10 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"testing"
+
+	cliv1 "github.com/arafathusayn/herdsman/sdk/cli/v1"
 )
 
 func TestSpecCLIMatchesGolden(t *testing.T) {
@@ -206,5 +209,75 @@ func TestWebHelpIsTheDeclaredText(t *testing.T) {
 	}
 	if stdout.String() != webHelp {
 		t.Fatalf("help %q", stdout.String())
+	}
+}
+
+func TestCommandSpecReadsWhatAUsageLineSays(t *testing.T) {
+	flags := func(spec *cliv1.CommandSpec) string {
+		var out []string
+		for _, flag := range spec.GetFlags() {
+			out = append(out, strings.TrimSpace(flag.GetName()+" "+flag.GetValueName()))
+		}
+		return strings.Join(out, ", ")
+	}
+	positionals := func(spec *cliv1.CommandSpec) string {
+		var out []string
+		for _, positional := range spec.GetPositionals() {
+			out = append(out, positional.GetName())
+		}
+		return strings.Join(out, ", ")
+	}
+	for _, tc := range []struct{ name, help, usage, flags, positionals string }{
+		{"a wrapped line continues its form", "usage: herdsman demo <a> [--one]\n                [--two <n>] [-- <prompt>]\n       herdsman demo b\n\nText.\n",
+			"herdsman demo <a> [--one] [--two <n>] [-- <prompt>]; herdsman demo b", "--one, --two n", "a, prompt"},
+		{"a value that is more than one name", "usage: herdsman demo [--from pr:<n>] [--step <n>=done|rerun]... [--include all]\n",
+			"herdsman demo [--from pr:<n>] [--step <n>=done|rerun]... [--include all]", "--from pr:<n>, --include all, --step <n>=done|rerun", ""},
+		{"every choice of two forms", "usage: herdsman demo --format a|b\n       herdsman demo c --format b|c\n",
+			"herdsman demo --format a|b; herdsman demo c --format b|c", "--format a|b|c", ""},
+		{"a list of choices before a name", "usage: herdsman demo [--kind <kind>]\n       herdsman demo c [--kind a|b]\n",
+			"herdsman demo [--kind <kind>]; herdsman demo c [--kind a|b]", "--kind a|b", ""},
+		{"an experimental switch", "usage: herdsman demo --experimental-demo <folder> [--json]\n",
+			"herdsman demo --experimental-demo <folder> [--json]", "--experimental-demo, --json", "folder"},
+		{"a verb after a switch", "usage: herdsman demo --all list\n", "herdsman demo --all list", "--all", ""},
+		{"another program's flag in the text", "usage: herdsman demo -o <command>\n\nSuch as \"claude --model opus\".\n",
+			"herdsman demo -o <command>", "-o command", ""},
+		{"a flag with a line of its own", "usage: herdsman demo [flags]\n\n  --port <n>  The port.\n  -q, --quiet  Say less.\n",
+			"herdsman demo [flags]", "--port n, --quiet", ""},
+		{"verbs in rows", "usage: herdsman demo <command> [args]\n  add <x> --to <y>   puts it there; see --help\n  list\n",
+			"herdsman demo <command> [args]", "--to y", "command"},
+	} {
+		got := specFromHelp("demo", tc.help)
+		if usage := strings.Join(got.GetUsage(), "; "); usage != tc.usage {
+			t.Errorf("%s: usage %q", tc.name, usage)
+		}
+		if flags(got) != tc.flags {
+			t.Errorf("%s: flags %q, want %q", tc.name, flags(got), tc.flags)
+		}
+		if positionals(got) != tc.positionals {
+			t.Errorf("%s: positionals %q, want %q", tc.name, positionals(got), tc.positionals)
+		}
+	}
+}
+
+func TestASubcommandKeepsToItsOwnForms(t *testing.T) {
+	shared := "usage: herdsman demo <folder> [--rank]\n       herdsman demo run <suite> [--local]\n       herdsman demo find <id> --title <text>\n"
+	got := commandSpec(command{name: "demo", summary: "One line.", help: shared, subHelp: map[string]string{"run": shared, "find": shared, "other": shared}})
+	if len(got.GetFlags()) != 3 || len(got.GetPositionals()) != 3 {
+		t.Errorf("the command: %v", got)
+	}
+	for _, sub := range got.GetSubcommands() {
+		want := map[string][3]string{"run": {"--local", "suite", "1"}, "find": {"--title", "id", "1"}}[sub.GetName()]
+		if want[0] == "" {
+			if len(sub.GetUsage()) != 3 {
+				t.Errorf("a subcommand that no form names: %v", sub.GetUsage())
+			}
+			continue
+		}
+		if len(sub.GetUsage()) != 1 || len(sub.GetFlags()) != 1 || sub.GetFlags()[0].GetName() != want[0] || len(sub.GetPositionals()) != 1 || sub.GetPositionals()[0].GetName() != want[1] {
+			t.Errorf("%s: %v", sub.GetName(), sub)
+		}
+		if sub.GetHelp() != shared {
+			t.Errorf("%s: the help text changed", sub.GetName())
+		}
 	}
 }

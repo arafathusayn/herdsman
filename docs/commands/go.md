@@ -6,6 +6,7 @@ Enter a worktree.
 
 ```text
 usage: herdsman go [<task>|<branch>|<path>|^|@|-|pr:<n>|<url>] [--no-cd] [--focus] [--json]
+                   [--plain|--no-tui]
 
 Finds a worktree, making one for a pull request, and enters it when the shell
 wrapper is installed (herdsman config shell install). With no argument it prints

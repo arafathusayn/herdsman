@@ -138,7 +138,8 @@ func TestEvalRunAnAgentThatNeverFinishesFailsAndIsStopped(t *testing.T) {
 	suite := writeSuite(t, suiteSpec{Tasks: []evalTask{{ID: "t", Check: "true"}}, Arms: []evalArm{{Name: "a", Kind: "codex", Command: "codex"}}, Runs: 1, ControlRuns: 2, TimeoutSeconds: 1})
 	saved := evalTimeoutUnit
 	t.Cleanup(func() { evalTimeoutUnit = saved })
-	evalTimeoutUnit = 10 * time.Millisecond
+	// Long enough to start a route on a busy machine, which the limit covers too.
+	evalTimeoutUnit = 500 * time.Millisecond
 	code, out, errOut := runEvalArgs(evalFlag, "run", suite, "--json")
 	if code != 0 {
 		t.Fatalf("%d %s", code, errOut)
