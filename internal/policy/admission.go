@@ -376,7 +376,7 @@ func parseProgram(words []shellWord) (shellCommand, string) {
 				return command, base + " runs another program"
 			}
 		case "sh", "bash", "dash", "zsh", "ksh", "fish", "ash", "csh", "mksh", "rbash", "tcsh":
-			if slices.ContainsFunc(words[1:], isShellCommandOption) {
+			if slices.ContainsFunc(words[1:], func(w shellWord) bool { return isShellCommandOption(base, w.text) }) {
 				return command, base + " is given a command to run"
 			}
 			if readsInput(words[1:], base != "csh") {
@@ -396,11 +396,16 @@ func parseProgram(words []shellWord) (shellCommand, string) {
 	return command, ""
 }
 
-func isShellCommandOption(word shellWord) bool {
-	if word.text == "--command" {
-		return true
+// isShellCommandOption says whether an argument gives the shell a command to
+// run. fish has one that comes before a script, -C, which other shells read as
+// noclobber, and it takes the long names shortened and with a value attached.
+func isShellCommandOption(shell, text string) bool {
+	if long, ok := strings.CutPrefix(text, "--"); ok {
+		name, _, _ := strings.Cut(long, "=")
+		return name != "" && (strings.HasPrefix("command", name) || strings.HasPrefix("init-command", name))
 	}
-	return strings.HasPrefix(word.text, "-") && !strings.HasPrefix(word.text, "--") && strings.Contains(word.text, "c")
+	letters, ok := strings.CutPrefix(text, "-")
+	return ok && (strings.Contains(letters, "c") || shell == "fish" && strings.Contains(letters, "C"))
 }
 
 // readsInput reports whether a shell with these arguments takes its commands

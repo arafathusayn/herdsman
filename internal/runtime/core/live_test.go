@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/agenttest"
 	"github.com/arafathusayn/herdsman/internal/hc"
 	"github.com/arafathusayn/herdsman/internal/hc/hclive"
 	"github.com/arafathusayn/herdsman/internal/herdrapp"
@@ -56,7 +57,7 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit((&launch.Wrapper{VerifySandbox: profile.CheckCoreLaunch, Socket: socket, Intent: intent, Keychain: kc}).Main(context.Background()))
 	}
-	os.Exit(m.Run())
+	os.Exit(agenttest.Main(m))
 }
 
 // liveWorld is a private real core behind a counting proxy, the real launch

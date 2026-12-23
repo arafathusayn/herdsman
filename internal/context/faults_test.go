@@ -88,7 +88,7 @@ func TestAppendPublishesAllOrNothing(t *testing.T) {
 			if step == "link" {
 				replace(t, &linkFile, func(string, string) error { return errFault })
 			}
-			if _, err := Append(dir, faultInput); !errors.Is(err, errFault) {
+			if _, err := Append(t.Context(), dir, faultInput); !errors.Is(err, errFault) {
 				t.Fatalf("error %v", err)
 			}
 			if names := eventFiles(t, dir); len(names) != 0 {
@@ -101,7 +101,7 @@ func TestAppendPublishesAllOrNothing(t *testing.T) {
 func TestAppendAcceptsAFolderThatCannotBeSynced(t *testing.T) {
 	dir := newRepo(t)
 	replace(t, &fsyncDir, func(*os.File) error { return syscall.EINVAL })
-	if _, err := Append(dir, faultInput); err != nil {
+	if _, err := Append(t.Context(), dir, faultInput); err != nil {
 		t.Fatal(err)
 	}
 	if names := eventFiles(t, dir); len(names) != 1 {
@@ -113,7 +113,7 @@ func TestAppendAcceptsAFolderThatCannotBeSynced(t *testing.T) {
 func TestAppendReportsAFailureAfterPublishing(t *testing.T) {
 	dir := newRepo(t)
 	replace(t, &fsyncDir, func(*os.File) error { return errFault })
-	if _, err := Append(dir, faultInput); !errors.Is(err, errFault) {
+	if _, err := Append(t.Context(), dir, faultInput); !errors.Is(err, errFault) {
 		t.Fatalf("error %v", err)
 	}
 	names := eventFiles(t, dir)
@@ -130,7 +130,7 @@ func TestAppendLock(t *testing.T) {
 	t.Run("failure", func(t *testing.T) {
 		dir := newRepo(t)
 		replace(t, &flock, func(int, int) error { return syscall.EIO })
-		if _, err := Append(dir, faultInput); !errors.Is(err, syscall.EIO) {
+		if _, err := Append(t.Context(), dir, faultInput); !errors.Is(err, syscall.EIO) {
 			t.Fatalf("error %v", err)
 		}
 		if names := eventFiles(t, dir); len(names) != 0 {
@@ -146,7 +146,7 @@ func TestAppendLock(t *testing.T) {
 			}
 			return nil
 		})
-		if _, err := Append(dir, faultInput); err != nil || calls != 2 {
+		if _, err := Append(t.Context(), dir, faultInput); err != nil || calls != 2 {
 			t.Fatalf("error %v after %d calls", err, calls)
 		}
 	})

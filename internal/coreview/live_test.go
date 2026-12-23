@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/agenttest"
 	"github.com/arafathusayn/herdsman/internal/hc"
 	"github.com/arafathusayn/herdsman/internal/hc/hclive"
 	"github.com/arafathusayn/herdsman/internal/herdr"
@@ -25,7 +26,7 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	os.Exit(agenttest.Main(m))
 }
 
 func privateTUI(t *testing.T) (string, *herdr.Client) {

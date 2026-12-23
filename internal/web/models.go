@@ -20,12 +20,16 @@ var lastKnownModels embed.FS
 // modelsTimeout bounds each catalog command HarnessModels runs.
 const modelsTimeout = 5 * time.Second
 
+// runAgent runs the installed agent programs that the catalog asks. The tests
+// replace it, because even --help can make a program update itself.
+var runAgent runner = catalog.ExecRunner
+
 // HarnessModels returns the model ids the installed harnesses list in their
 // own catalogs (claude --help, codex debug models): the checked-in
 // last-known output stands in for a harness that cannot be asked. No model
 // name is written in herdsman itself.
 func HarnessModels(ctx context.Context) []string {
-	return harnessModels(ctx, runner(catalog.ExecRunner))
+	return harnessModels(ctx, runAgent)
 }
 
 func harnessModels(ctx context.Context, run runner) []string {

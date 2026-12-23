@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/route"
+	"github.com/arafathusayn/herdsman/internal/snapshot"
 )
 
 // undoable is a rig on the real undo: the delete's backend is the pipeline the
@@ -360,5 +362,40 @@ func TestACrashedCaptureIsTakenAgain(t *testing.T) {
 	}
 	if err := r.recovery.Verify(ctx, c.Snapshot, []route.SnapshotTarget{{Path: p.Folder, Live: p.Folder}, {Path: p.Inbox, Live: p.Inbox}}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The ref of an interrupted capture goes. A symbolic one is not a capture's, and
+// leads to a branch.
+func TestACaptureFollowsNoSymbolicRef(t *testing.T) {
+	r, _ := undoable(t, ops.Retention{})
+	p, start, _, done := deleted(t, r)
+	defer done()
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", r.repo}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	c := control(t, start, route.VerbDelete, 2)
+	q := route.SnapshotRequest{Route: "harbor", Repo: r.repo, Operation: "01LINKED", Dest: c.Snapshot, Targets: []string{p.Folder, p.Inbox}, Remove: []string{p.Folder, p.Inbox}}
+	ref := snapshot.Ref("route-harbor", q.Operation)
+	run("branch", "keep")
+	heads := run("for-each-ref", "refs/heads")
+	run("symbolic-ref", ref, "refs/heads/keep")
+	if err := r.recovery.Capture(context.Background(), q); err == nil || !strings.Contains(err.Error(), "symbolic") {
+		t.Errorf("%v", err)
+	}
+	if got := run("for-each-ref", "refs/heads"); got != heads {
+		t.Errorf("the branches changed from\n%s\nto\n%s", heads, got)
+	}
+	run("update-ref", "--no-deref", ref, "HEAD")
+	if err := r.recovery.Capture(context.Background(), q); err != nil {
+		t.Fatal(err)
+	}
+	if got := run("for-each-ref", "refs/herdsman/snapshot/route-harbor/"+q.Operation); got != "" {
+		t.Errorf("left %s", got)
 	}
 }

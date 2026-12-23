@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -134,5 +135,76 @@ func TestTwoFoldersCannotWantDifferentContentInOneFile(t *testing.T) {
 	}
 	if err := edits.add(path, "", false, "two"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("%v", err)
+	}
+}
+
+// A rename or a removal is on the disk only once its folder is.
+func TestConfigChangesSyncTheirFolder(t *testing.T) {
+	real := fsyncFolder
+	t.Cleanup(func() { fsyncFolder = real })
+	for name, step := range map[string]configStep{
+		"replaced": {Before: "before", Existed: true, After: "after"},
+		"created":  {After: "after"},
+		"removed":  {Before: "before", Existed: true, Remove: true},
+	} {
+		c := stepAt(t, step, step.before())
+		dir := filepath.Dir(c.Path)
+		var last content
+		fsyncFolder = func(synced *os.File) error {
+			if synced.Name() != dir {
+				t.Errorf("%s: synced %s", name, synced.Name())
+			}
+			last, _ = readContent(c.Path)
+			return real(synced)
+		}
+		if err := c.write(); err != nil || last != c.after() {
+			t.Errorf("%s: %v, the last sync saw %+v", name, err, last)
+		}
+		if err := c.takeBack(); err != nil || last != c.before() {
+			t.Errorf("%s taken back: %v, the last sync saw %+v", name, err, last)
+		}
+		fsyncFolder = func(*os.File) error { return errDisk }
+		if err := c.write(); !errors.Is(err, errDisk) {
+			t.Errorf("%s: hid the failure: %v", name, err)
+		}
+		left, err := filepath.Glob(filepath.Join(dir, ".herdsman-config-*"))
+		if err != nil || len(left) != 0 {
+			t.Errorf("%s: files stayed: %v %v", name, left, err)
+		}
+	}
+}
+
+// Where a folder cannot be synced at all, a config still changes; a disk that
+// fails is reported.
+func TestAFolderThatCannotBeSyncedIsNoFailure(t *testing.T) {
+	real := fsyncFolder
+	t.Cleanup(func() { fsyncFolder = real })
+	step := configStep{Before: "before", Existed: true, After: "after"}
+	for _, errno := range []syscall.Errno{syscall.EINVAL, syscall.ENOTSUP, syscall.EBADF} {
+		fsyncFolder = func(dir *os.File) error { return &os.PathError{Op: "sync", Path: dir.Name(), Err: errno} }
+		c := stepAt(t, step, step.before())
+		if err := c.write(); err != nil {
+			t.Errorf("%v: write: %v", errno, err)
+		}
+		wantOnly(t, c.Path, "after")
+		saveInPlace(t, c.aside(), "after")
+		if err := c.settle(); err != nil {
+			t.Errorf("%v: settle: %v", errno, err)
+		}
+		if err := c.takeBack(); err != nil {
+			t.Errorf("%v: take back: %v", errno, err)
+		}
+		wantOnly(t, c.Path, "before")
+	}
+	for _, errno := range []syscall.Errno{syscall.EIO, syscall.ENOSPC, syscall.EDQUOT} {
+		fsyncFolder = func(dir *os.File) error { return &os.PathError{Op: "sync", Path: dir.Name(), Err: errno} }
+		c := stepAt(t, step, step.before())
+		if err := c.write(); !errors.Is(err, errno) {
+			t.Errorf("%v: write: %v", errno, err)
+		}
+		saveInPlace(t, c.aside(), "after")
+		if err := c.settle(); !errors.Is(err, errno) {
+			t.Errorf("%v: settle: %v", errno, err)
+		}
 	}
 }

@@ -124,12 +124,12 @@ func Take(ctx context.Context, opts Options) (m *Manifest, err error) {
 		return nil, err
 	}
 	ref := Ref(opts.Task, opts.Op)
-	refMade := false
+	refMade := "" // the commit it was made at
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, osRemoveAll(opts.Dest))
-			if refMade {
-				_, refErr := runGit(context.WithoutCancel(ctx), root, nil, nil, "update-ref", "-d", ref)
+			if refMade != "" {
+				_, refErr := runGit(context.WithoutCancel(ctx), root, nil, nil, "update-ref", "--no-deref", "-d", ref, refMade)
 				err = errors.Join(err, refErr)
 			}
 		}
@@ -171,10 +171,10 @@ func Take(ctx context.Context, opts Options) (m *Manifest, err error) {
 	if m.SnapshotCommit, err = c.commit(m); err != nil {
 		return nil, err
 	}
-	if _, err := runGit(ctx, root, nil, nil, "update-ref", ref, m.SnapshotCommit, ""); err != nil {
+	if _, err := runGit(ctx, root, nil, nil, "update-ref", "--no-deref", ref, m.SnapshotCommit, ""); err != nil {
 		return nil, err
 	}
-	refMade = true
+	refMade = m.SnapshotCommit
 
 	bundleFile, preservedFile := filepath.Join(opts.Dest, BundleName), filepath.Join(opts.Dest, PreservedName)
 	if err := createBundle(ctx, root, bundleFile, ref); err != nil {

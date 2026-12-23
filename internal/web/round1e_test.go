@@ -65,12 +65,11 @@ func TestSavedEffortWithoutItsOptionIsAskedAgain(t *testing.T) {
 // The web app's catalog commands stop waiting shortly after their deadline
 // even when a child of the killed program holds its output open.
 func TestWebCatalogRunnerStopsForAChildHoldingOutput(t *testing.T) {
-	f := newFixture(t)
 	ready := filepath.Join(t.TempDir(), "ready")
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	_, _ = f.srv.catalog.run(ctx, "/bin/sh", "-c", `sleep 15 & echo up > "$0"; sleep 15`, ready)
+	_, _ = shippedRunner(ctx, "/bin/sh", "-c", `sleep 15 & echo up > "$0"; sleep 15`, ready)
 	if _, err := os.Stat(ready); err != nil {
 		t.Fatal("the child never started")
 	}

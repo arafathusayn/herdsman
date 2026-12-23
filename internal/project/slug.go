@@ -14,8 +14,10 @@ const (
 var slugShape = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 // ValidSlug reports whether s can name a task, and so a branch and a folder.
+// Digits alone can have the shape of an id, and a reference with that shape is
+// read as one.
 func ValidSlug(s string) bool {
-	return len(s) <= maxSlug && slugShape.MatchString(s)
+	return len(s) <= maxSlug && slugShape.MatchString(s) && !IsID(s)
 }
 
 // Slugify turns a title into a slug: lower-case ASCII words joined by hyphens.
@@ -37,8 +39,11 @@ func Slugify(title string) string {
 	if len(s) > maxGeneratedSlug {
 		s = strings.TrimRight(s[:maxGeneratedSlug], "-")
 	}
-	if s == "" {
+	switch {
+	case s == "":
 		return emptySlug
+	case IsID(s):
+		return emptySlug + "-" + s
 	}
 	return s
 }

@@ -566,3 +566,19 @@ func TestIDs(t *testing.T) {
 		}
 	}
 }
+
+// A reference with the shape of an id is read as one, so no slug has it.
+func TestASlugNeverHasTheShapeOfAnID(t *testing.T) {
+	s, _ := openStore(t)
+	p := mustProject(t, s, "orchard", "api")
+	digits := "12345678901234567890123456"
+	task, err := s.CreateTask(project.TaskInput{ProjectID: p.ID, Title: digits})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetTask(p.ID, task.Slug); err != nil || got.ID != task.ID {
+		t.Errorf("slug %s: %+v %v", task.Slug, got, err)
+	}
+	_, err = s.CreateTask(project.TaskInput{ProjectID: p.ID, Title: "One", Slug: digits})
+	wantErr(t, err, project.ErrInvalid, digits)
+}

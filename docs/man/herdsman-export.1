@@ -3,7 +3,7 @@
 herdsman-export \- Copy the whole account to a new folder.
 .SH DESCRIPTION
 .nf
-usage: herdsman export <destination>
+usage: herdsman export <destination> [--leave-out <snapshot-id>]... [--json]
 
 Copies the whole account to a new folder: every database, every snapshot the
 records name and the rest of the state directory. Other operations wait until
@@ -13,8 +13,13 @@ The repositories that clean keeps with a snapshot, those of submodules and of a
 task's own clone, are not in it: they stay in the project's repository. An undo
 from the export says so, and what to fetch.
 
+A snapshot whose folder is missing stops the export, which names all of them:
+connect the volume that they are on and export again. If they are gone for good,
+name each with --leave-out. The export goes on without those, and names them on
+standard error, in its export.json and with --json.
+
 exit codes:
-  0  exported
+  0  exported, also without the snapshots of --leave-out
   1  refused or failed
   2  bad usage
 .fi

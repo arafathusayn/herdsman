@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
@@ -18,7 +19,7 @@ import (
 const (
 	// ExportManifestName is the file that makes a folder an export.
 	ExportManifestName = "export.json"
-	exportSchema       = "1.0.0"
+	exportSchema       = "1.1.0"
 	exportStateDir     = "state"
 	exportSnapshotDir  = "snapshots"
 	accountDatabase    = "daemon/account.db"
@@ -35,28 +36,89 @@ type exportManifest struct {
 	Digest    string   `json:"digest"`
 	StateRoot string   `json:"state_root"`
 	Snapshots []string `json:"snapshots"`
+	// Lost are the snapshots that were recorded and left out on request, because
+	// their folders were missing. It is absent when there are none, and from a
+	// manifest older than 1.1.0.
+	Lost []LostSnapshot `json:"lost_snapshots,omitempty"`
 }
 
 // Export copies the whole account to dest under the account lock. Mutating
 // operations and the retention sweep wait until it ends, and dest appears by
-// one rename, so an export exists whole or not at all.
-func (r *Recovery) Export(ctx context.Context, dest string) (*Operation, error) {
+// one rename, so an export exists whole or not at all. A snapshot whose folder
+// is missing stops it, unless its id is in without: only a person can tell one
+// that is lost from one on a volume that is not connected. Those left out are
+// named in the export (ExportLost).
+func (r *Recovery) Export(ctx context.Context, dest string, without ...string) (*Operation, error) {
 	if !filepath.IsAbs(dest) {
 		return nil, fmt.Errorf("export: destination %q must be absolute", dest)
 	}
 	dest = filepath.Clean(dest)
-	if rel, err := filepath.Rel(r.opt.StateDir, dest); err != nil || filepath.IsLocal(rel) {
+	inside, err := insideFolder(r.opt.StateDir, dest)
+	if err != nil {
+		return nil, fmt.Errorf("export: destination %s: %w", dest, err)
+	}
+	if inside {
 		return nil, fmt.Errorf("export: destination %s is inside the state directory", dest)
 	}
 	if _, err := os.Lstat(dest); !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("%w: %s", ErrDestinationExists, dest)
 	}
+	spec, err := exportSpec{Dest: dest, LeaveOut: without}.text()
+	if err != nil {
+		return nil, err
+	}
 	op, err := r.eng.submitBarrier(ctx, Spec{Kind: "export", Plan: "export the account to " + dest, Locks: []string{AccountLock},
-		Steps: []StepSpec{{Name: "export", Effect: effectExport, Key: "export:" + dest, Spec: dest}}})
+		Steps: []StepSpec{{Name: "export", Effect: effectExport, Key: "export:" + dest, Spec: spec}}})
 	if err != nil {
 		return nil, err
 	}
 	return finished(r.eng.DriveWaiting(ctx, op.ID))
+}
+
+// insideFolder reports whether path is folder or below it, by name or through
+// a link. path and the folders above it may not exist yet.
+func insideFolder(folder, path string) (bool, error) {
+	if rel, err := filepath.Rel(folder, path); err != nil || filepath.IsLocal(rel) {
+		return true, err
+	}
+	folder, err := filepath.EvalSymlinks(folder)
+	if err != nil {
+		return false, err
+	}
+	for above := path; above != filepath.Dir(above); above = filepath.Dir(above) {
+		real, err := filepath.EvalSymlinks(above)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		rel, err := filepath.Rel(folder, real)
+		return err == nil && filepath.IsLocal(rel), err
+	}
+	return false, nil
+}
+
+// exportSpec is the text of an export's step. That of an export which leaves
+// nothing out is the destination alone, as it was before one could.
+type exportSpec struct {
+	Dest     string   `json:"dest"`
+	LeaveOut []string `json:"leave_out"`
+}
+
+func (s exportSpec) text() (string, error) {
+	if len(s.LeaveOut) == 0 {
+		return s.Dest, nil
+	}
+	raw, err := json.Marshal(s)
+	return string(raw), err
+}
+
+func readExportSpec(text string) (s exportSpec, err error) {
+	if filepath.IsAbs(text) {
+		return exportSpec{Dest: text}, nil
+	}
+	return s, json.Unmarshal([]byte(text), &s)
 }
 
 type exportEffect struct{ r *Recovery }
@@ -66,7 +128,11 @@ func stagingPath(dest, op string) string { return dest + ".tmp-" + op }
 // Apply starts by removing what an interrupted attempt of this operation
 // left, then builds the export beside the destination.
 func (fx exportEffect) Apply(ctx context.Context, st Step) error {
-	dest := st.Spec
+	spec, err := readExportSpec(st.Spec)
+	if err != nil {
+		return err
+	}
+	dest := spec.Dest
 	if quiesce := fx.r.opt.Quiesce; quiesce != nil {
 		defer quiesce()()
 	}
@@ -81,7 +147,7 @@ func (fx exportEffect) Apply(ctx context.Context, st Step) error {
 	if err := os.Mkdir(tmp, 0o700); err != nil {
 		return err
 	}
-	if err := fx.build(ctx, st.OpID, tmp); err != nil {
+	if err := fx.build(ctx, st.OpID, tmp, spec.LeaveOut); err != nil {
 		return errors.Join(err, os.RemoveAll(tmp))
 	}
 	fx.r.eng.fault("export:staged")
@@ -91,7 +157,7 @@ func (fx exportEffect) Apply(ctx context.Context, st Step) error {
 	return syncPath(filepath.Dir(dest))
 }
 
-func (fx exportEffect) build(ctx context.Context, op, tmp string) error {
+func (fx exportEffect) build(ctx context.Context, op, tmp string, without []string) error {
 	r := fx.r
 	var digest string
 	var snapshots []SnapshotRecord
@@ -107,18 +173,30 @@ func (fx exportEffect) build(ctx context.Context, op, tmp string) error {
 	if err != nil {
 		return err
 	}
+	snapshots, lost, err := leaveOut(snapshots, without)
+	if err != nil {
+		return fmt.Errorf("export: %w", err)
+	}
 	if err := r.copyState(r.opt.StateDir, filepath.Join(tmp, exportStateDir)); err != nil {
 		return err
 	}
 	ids := make([]string, 0, len(snapshots))
 	for _, s := range snapshots {
 		copied := filepath.Join(tmp, exportSnapshotDir, s.ID)
-		if err := copySnapshot(ctx, s.Dir, copied); err != nil {
+		// The folder can be a link to where somebody moved it. Its files count.
+		from, err := filepath.EvalSymlinks(s.Dir)
+		if err == nil {
+			err = copySnapshot(ctx, from, copied)
+		}
+		if err != nil {
 			return fmt.Errorf("export: snapshot %s: %w", s.ID, err)
 		}
 		ids = append(ids, s.ID)
 	}
-	raw, err := json.MarshalIndent(exportManifest{Schema: exportSchema, Created: r.eng.now(), Op: op, Digest: digest, StateRoot: r.opt.StateDir, Snapshots: ids}, "", "  ")
+	if err := forgetLost(filepath.Join(tmp, exportStateDir, filepath.FromSlash(accountDatabase)), lost); err != nil {
+		return fmt.Errorf("export: %w", err)
+	}
+	raw, err := json.MarshalIndent(exportManifest{Schema: exportSchema, Created: r.eng.now(), Op: op, Digest: digest, StateRoot: r.opt.StateDir, Snapshots: ids, Lost: lost}, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -128,6 +206,8 @@ func (fx exportEffect) build(ctx context.Context, op, tmp string) error {
 	return syncTree(tmp)
 }
 
+// copySnapshot makes a copy that stands alone. A link in it, or in its place,
+// would lead to files that are not the copy's.
 func copySnapshot(ctx context.Context, from, to string) error {
 	if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
 		return err
@@ -135,19 +215,33 @@ func copySnapshot(ctx context.Context, from, to string) error {
 	if err := copyTree(from, to, nil); err != nil {
 		return err
 	}
-	_, err := snapshot.Verify(ctx, to)
+	err := filepath.WalkDir(to, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.Type()&fs.ModeSymlink == 0 {
+			return err
+		}
+		rel, _ := filepath.Rel(to, path)
+		return fmt.Errorf("%s is a link, and a snapshot is copied only with its own files; put what it leads to in its place", filepath.Join(from, rel))
+	})
+	if err != nil {
+		return err
+	}
+	_, err = snapshot.Verify(ctx, to)
 	return err
 }
 
 // Probe reads the export's own manifest: a folder at dest from anyone else is
 // a conflict.
 func (fx exportEffect) Probe(_ context.Context, st Step) (Verdict, string, error) {
-	raw, err := os.ReadFile(filepath.Join(st.Spec, ExportManifestName))
+	spec, err := readExportSpec(st.Spec)
+	if err != nil {
+		return Unknown, "", err
+	}
+	raw, err := os.ReadFile(filepath.Join(spec.Dest, ExportManifestName))
 	if errors.Is(err, fs.ErrNotExist) {
-		if _, serr := os.Lstat(st.Spec); errors.Is(serr, fs.ErrNotExist) {
+		if _, serr := os.Lstat(spec.Dest); errors.Is(serr, fs.ErrNotExist) {
 			return Absent, "no export at the destination", nil
 		}
-		return Different, st.Spec + " exists and is not an export", nil
+		return Different, spec.Dest + " exists and is not an export", nil
 	}
 	if err != nil {
 		return Unknown, "", err
@@ -166,40 +260,43 @@ func (fx exportEffect) Probe(_ context.Context, st Step) (Verdict, string, error
 // runtime's sockets and pid files, and snapshots, which are copied by record.
 var stateSkip = map[string]bool{"run": true, exportSnapshotDir: true}
 
+// sidecar reports whether a file is one SQLite keeps beside a database. The
+// copy of the database already holds what is in it.
 func sidecar(name string) bool {
-	return strings.HasSuffix(name, "-wal") || strings.HasSuffix(name, "-shm") || strings.HasSuffix(name, "-journal")
+	return slices.ContainsFunc(sidecars, func(suffix string) bool { return strings.HasSuffix(name, suffix) })
+}
+
+var sidecars = []string{"-wal", "-shm", "-journal"}
+
+// hasSidecar reports whether a database is open or was not closed, so that part
+// of it is in a file beside it.
+func hasSidecar(database string) bool {
+	return slices.ContainsFunc(sidecars, func(suffix string) bool {
+		_, err := os.Lstat(database + suffix)
+		return !errors.Is(err, fs.ErrNotExist)
+	})
 }
 
 func (r *Recovery) copyState(from, to string) error {
 	return copyTree(from, to, func(rel, source string, isDir bool) (bool, error) {
-		if stateSkip[rel] || sidecar(rel) {
+		if stateSkip[rel] {
 			return true, nil
 		}
 		if isDir {
 			return false, nil
 		}
-		isDB, err := isSQLite(source)
+		if sidecar(rel) {
+			return true, nil
+		}
+		if store.IsBackup(rel) && !hasSidecar(source) {
+			return false, nil // finished and never opened again: an ordinary file
+		}
+		isDB, err := store.IsDatabase(source)
 		if err != nil || !isDB {
 			return false, err
 		}
 		return true, r.vacuumInto(source, filepath.Join(to, rel))
 	})
-}
-
-func isSQLite(name string) (bool, error) {
-	f, err := os.Open(name)
-	if err != nil {
-		return false, err
-	}
-	defer f.Close()
-	head := make([]byte, 16)
-	if _, err := io.ReadFull(f, head); err != nil {
-		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-			return false, nil
-		}
-		return false, err
-	}
-	return string(head) == "SQLite format 3\x00", nil
 }
 
 // vacuumInto copies a live database consistently. The target is created

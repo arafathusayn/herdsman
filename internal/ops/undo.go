@@ -218,6 +218,12 @@ func (r *Recovery) Undo(ctx context.Context, q UndoRequest) (*UndoResult, error)
 	if err != nil {
 		return nil, err
 	}
+	if gone, err := rec.missing(); err != nil {
+		return nil, err
+	} else if gone {
+		return nil, fmt.Errorf("%w: %s of task %s was at %s. Either it is on a volume that is not connected: connect it and try again. Or it is lost: somebody deleted or moved it, or it went with its task, because up to 0.7.0-rc.4 a task that is a clone kept its snapshots inside the clone",
+			ErrSnapshotMissing, rec.ID, rec.Task, rec.Dir)
+	}
 	m, err := snapshot.Verify(ctx, rec.Dir)
 	if err != nil {
 		return nil, err
@@ -490,6 +496,10 @@ func unlockWorktrees(ctx context.Context, repo, reason string, unlock func(gitDi
 // other `git worktree prune`.
 func linkWorktree(ctx context.Context, rec *SnapshotRecord, m *snapshot.Manifest, opID, staging, holder, target string) error {
 	bundle := filepath.Join(rec.Dir, snapshot.BundleName)
+	// The fetch would follow a symbolic ref and move what it leads to.
+	if _, err := RefExists(ctx, rec.Repo, m.SnapshotRef); err != nil {
+		return err
+	}
 	if _, err := runGit(ctx, rec.Repo, "fetch", "-q", "--no-auto-maintenance", bundle, "+"+m.SnapshotRef+":"+m.SnapshotRef); err != nil {
 		return err
 	}
@@ -503,7 +513,11 @@ func linkWorktree(ctx context.Context, rec *SnapshotRecord, m *snapshot.Manifest
 	}
 	for _, tree := range gone {
 		if tree.work != "" {
-			if _, err := runGit(ctx, rec.Repo, "update-ref", rec.workRef(m)+tree.work, tree.work); err != nil {
+			ref := rec.workRef(m) + tree.work
+			if _, err := RefExists(ctx, rec.Repo, ref); err != nil {
+				return err
+			}
+			if _, err := runGit(ctx, rec.Repo, "update-ref", "--no-deref", ref, tree.work); err != nil {
 				return err
 			}
 		}
