@@ -140,6 +140,13 @@ func (r *rig) stepN(t *testing.T, n int) {
 		case <-timer.C:
 			t.Fatal("watchdog did not finish a sample")
 		}
+		deadline := time.Now().Add(2 * time.Second)
+		for r.h.logPending.Load() != 0 {
+			if time.Now().After(deadline) {
+				t.Fatal("stderr writer did not drain")
+			}
+			time.Sleep(time.Millisecond)
+		}
 		r.steps++
 	}
 }

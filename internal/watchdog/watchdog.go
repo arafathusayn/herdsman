@@ -63,6 +63,7 @@ type Handle struct {
 	exitDone      chan struct{}
 	warnDone      chan struct{}
 	logDone       chan struct{}
+	logPending    atomic.Int32
 	breached      atomic.Bool
 	dir           string
 	flagPath      string
@@ -416,13 +417,22 @@ func (w *watcher) writeLogs() {
 		if item.done != nil {
 			close(item.done)
 		}
+		w.h.logPending.Add(-1)
 	}
 }
 
 func (w *watcher) enqueue(text string, done chan struct{}) {
 	item := logLine{text: text, done: done}
+	if w.logCh == nil {
+		_, _ = io.WriteString(w.opts.Stderr, text)
+		if done != nil {
+			close(done)
+		}
+		return
+	}
 	select {
 	case w.logCh <- item:
+		w.h.logPending.Add(1)
 	default:
 		if done != nil {
 			close(done)
@@ -432,7 +442,9 @@ func (w *watcher) enqueue(text string, done chan struct{}) {
 
 func (w *watcher) run(ctx context.Context) {
 	defer close(w.h.done)
-	defer close(w.logCh)
+	if w.logCh != nil {
+		defer close(w.logCh)
+	}
 	n := 0
 	for {
 		select {
