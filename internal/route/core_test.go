@@ -36,6 +36,8 @@ type coreRig struct {
 	coreApp func(coreconfig.App) *herdrapp.App
 	// policy reads what governs the repository, when set.
 	policy func(string) (policy.Policy, error)
+	// unread is why the journal cannot be asked for earlier launches, when set.
+	unread error
 	// opened are the providers the steps opened, in order.
 	openedMu sync.Mutex
 	opened   []*core.Provider
@@ -77,7 +79,21 @@ func (r *coreRig) engine() (*ops.Engine, func()) {
 	if r.channel == nil {
 		r.channel = &memChannel{parties: map[string]string{}, held: map[string]bool{}}
 	}
-	return r.rig.engineDeps(route.Deps{Callers: r.callers, PollEvery: time.Millisecond, AgentTimeout: 5 * time.Second, Runtime: reg, Services: r.services, CoreChannel: r.channel, Recovery: r.recovery, Down: r.down, Channels: r.channels, CoreApp: r.coreApp, Policy: r.policy})
+	// The rig has one route and no delete before a resume, so every other
+	// operation is one of the route's.
+	var e *ops.Engine
+	launches := func(_ context.Context, resume string) ([]string, error) {
+		if r.unread != nil {
+			return nil, r.unread
+		}
+		list, err := e.List()
+		if err != nil {
+			return nil, err
+		}
+		return route.LaunchIntents(slices.DeleteFunc(list, func(op *ops.Operation) bool { return op.ID == resume }))
+	}
+	e, done := r.rig.engineDeps(route.Deps{Callers: r.callers, PollEvery: time.Millisecond, AgentTimeout: 5 * time.Second, Runtime: reg, Services: r.services, CoreChannel: r.channel, Recovery: r.recovery, Down: r.down, Channels: r.channels, CoreApp: r.coreApp, Policy: r.policy, Launches: launches})
+	return e, done
 }
 
 // memChannel is the daemon's channel of a core route as a map: who is

@@ -90,8 +90,10 @@ type coreData struct {
 	Reissue bool `json:"reissue,omitempty"`
 	// Predecessors are the launches whose work it may carry on: those of this
 	// start, of the failed ones before it and of their resumes. A route that
-	// was deleted had the same name and agents, and its work ended with it.
-	Predecessors []string `json:"predecessors,omitempty"`
+	// was deleted had the same name and agents, and its work ended with it. A
+	// step of an earlier version has no such list, which is not an empty one:
+	// the journal is asked then.
+	Predecessors []string `json:"predecessors,omitzero"`
 	// Service is the supporting service a service step registers.
 	Service *ServiceSpec `json:"service,omitempty"`
 }
@@ -678,6 +680,27 @@ func probeCoreEnroll(ctx context.Context, deps Deps, _ *herdr.Client, d stepData
 	return ops.Matches, "", nil
 }
 
+// LaunchIntents are the core launches that starts and their verbs reserved,
+// never nil. A launch that cannot be read is an error: work could be left there.
+func LaunchIntents(list []*ops.Operation) ([]string, error) {
+	out := []string{}
+	for _, op := range list {
+		for _, st := range op.Steps {
+			if st.Effect != effectCoreSpawn {
+				continue
+			}
+			d, err := decode(st)
+			if err != nil || d.Core == nil {
+				return nil, fmt.Errorf("step %d of operation %s names no launch: %v", st.Ordinal, op.ID, err)
+			}
+			if !slices.Contains(out, d.Core.Launch.Intent) {
+				out = append(out, d.Core.Launch.Intent)
+			}
+		}
+	}
+	return out, nil
+}
+
 // coreLaunches lists the core launches a journaled start reserved, in start
 // order, one per agent.
 func coreLaunches(op *ops.Operation) []core.Launch {
@@ -963,13 +986,10 @@ func (b *controlBuilder) planCoreControl() error {
 		}
 		if b.q.From == ControlStopped {
 			b.add("end the route's stopping phase", effectCoreRestart, "core-restart#"+strconv.Itoa(b.q.Generation), b.base)
-			var intents, predecessors []string
-			for _, op := range append([]*ops.Operation{b.q.Start}, b.q.Earlier...) {
-				for _, l := range coreLaunches(op) {
-					if !slices.Contains(predecessors, l.Intent) {
-						predecessors = append(predecessors, l.Intent)
-					}
-				}
+			var intents []string
+			predecessors, err := LaunchIntents(append([]*ops.Operation{b.q.Start}, b.q.Earlier...))
+			if err != nil {
+				return err
 			}
 			var briefs []stepData
 			for _, l := range launches {
@@ -1124,7 +1144,7 @@ func probeControlRow(_ context.Context, _ Deps, _ *herdr.Client, d stepData) (op
 
 // continueCore settles the person waits of a halted core start: a start line
 // a person says they submitted is done, and the steps that wait on the app,
-// the harness or a caller run again.
+// the harness or a caller run again, as does a brief that was not issued.
 func continueCore(e *ops.Engine, op *ops.Operation) error {
 	for _, st := range op.Steps {
 		if st.State != ops.StepIntended && st.State != ops.StepConflict {
@@ -1133,7 +1153,7 @@ func continueCore(e *ops.Engine, op *ops.Operation) error {
 		switch st.Effect {
 		case effectCoreAttach:
 			return e.Resolve(op.ID, st.Ordinal, ops.ResolveDone)
-		case effectCoreVisible, effectCoreReady, effectCoreEnroll:
+		case effectCoreVisible, effectCoreReady, effectCoreEnroll, effectCoreBrief:
 			return e.Resolve(op.ID, st.Ordinal, ops.ResolveRerun)
 		}
 	}

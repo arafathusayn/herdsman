@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -407,6 +408,52 @@ func TestABriefWithItsRecordIsDelivered(t *testing.T) {
 	r.stop()
 	r.resume()
 	r.refused("after the resume")
+}
+
+// The journal gives a resume the launches before it since the last delete, and
+// none of a route that was deleted or of the resume itself.
+func TestTheLaunchesBeforeAResume(t *testing.T) {
+	r := newSoloRoute(t, true)
+	if op := r.start(0); op.State != ops.OpDone {
+		t.Fatalf("the first route: %s: %s", op.State, op.Reason)
+	}
+	r.stop()
+	r.delete(true)
+	key := route.UpKey(r.repo, "harbor")
+	first := r.failed(key+"#2", r.brief())
+	plan, err := route.PlanOf(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A failed start before the latest one, as a retry leaves it.
+	r.failing(plan.Spec, key+"#3", r.brief())
+	var want []string
+	for range 2 {
+		r.stop()
+		r.resume()
+		verbs, err := (&routeService{d: r.h.d}).controlOps(r.repo, "harbor", latestStart(t, r.h, r.repo).ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resume := verbs[len(verbs)-1]
+		if want == nil {
+			if want, err = route.LaunchIntents([]*ops.Operation{first, latestStart(t, r.h, r.repo)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := r.h.d.launchesBefore(t.Context(), resume.ID)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("before %s: %v %v, not %v", resume.Key, got, err, want)
+		}
+		own, err := route.LaunchIntents([]*ops.Operation{resume})
+		if err != nil || len(own) != 1 {
+			t.Fatalf("the resume's launches: %v %v", own, err)
+		}
+		want = append(want, own...)
+	}
+	if _, err := r.h.d.launchesBefore(t.Context(), "gone"); err == nil {
+		t.Error("an unknown resume has launches")
+	}
 }
 
 // A failed start that was not resumed is started over as before.

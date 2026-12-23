@@ -799,6 +799,10 @@ type Deps struct {
 	// CoreChannel is the daemon's pair channel for routes on herdr-core
 	// (nil: a core start with an adjutant fails by name).
 	CoreChannel CoreChannel
+	// Launches are the launch intents of a route's starts since its last
+	// delete that holds, and of their verbs, before the given resume (nil: a
+	// resume of an earlier version that needs them waits for a person).
+	Launches func(ctx context.Context, resume string) ([]string, error)
 	// Channels is the daemon's registry of route channels, which a delete
 	// tells to forget the route once its inbox is gone (nil: nothing is
 	// registered, and nothing is forgotten).

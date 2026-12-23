@@ -52,7 +52,7 @@ func (d *Daemon) operationEffects(db store.Conn) map[string]ops.Effect {
 		d.routeDown = noRouteTasks(d.worktrees)
 	}
 	effects := route.Effects(route.Deps{Callers: d.callers, Channel: routechan.Run, Recovery: d.routeRecovery(), Down: d.routeDown, Teardown: teardown,
-		Runtime: d.runtimeRegistry(), Executions: d.recordExecution, Services: daemonServices{d}, CoreChannel: coreChannel{d}, Channels: routeChannels{d}, CoreApp: d.coreApp, Policy: policyNow})
+		Runtime: d.runtimeRegistry(), Executions: d.recordExecution, Services: daemonServices{d}, CoreChannel: coreChannel{d}, Channels: routeChannels{d}, CoreApp: d.coreApp, Policy: policyNow, Launches: d.launchesBefore})
 	d.worktrees.tasks = d.taskJournal()
 	maps.Copy(effects, d.worktrees.tasks.effects())
 	maps.Copy(effects, d.teardowns.effects())
@@ -287,6 +287,36 @@ func (s *routeService) refuseUndelivered(name string, tries []attempt) error {
 		return nil
 	}
 	return rpc.Errorf(rpc.FailedPrecondition, "the route was stopped before its agents got its task, so there is no work to go on with; begin again with: herdsman delete %s --force, then up", name)
+}
+
+// launchesBefore are the launches whose work a resume may carry on: those of
+// the route's starts since its last delete that holds, and of their verbs, that
+// were journaled before the resume.
+func (d *Daemon) launchesBefore(_ context.Context, resume string) ([]string, error) {
+	op, err := d.ops.Get(resume)
+	if err != nil {
+		return nil, err
+	}
+	s := &routeService{d: d}
+	repo, name := route.RepoOf(op), route.Describe(op).Route
+	starts, err := s.starts(route.UpKey(repo, name))
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(starts, func(start *ops.Operation) bool { return start.ID == startOfVerb(op) })
+	if i < 0 {
+		return nil, fmt.Errorf("the start of the resume %s is not in the journal", resume)
+	}
+	tries, err := s.attempts(repo, name, starts[:i+1])
+	if err != nil {
+		return nil, err
+	}
+	if len(tries) == 0 {
+		return nil, fmt.Errorf("the route of the resume %s is deleted", resume)
+	}
+	last := &tries[len(tries)-1]
+	last.verbs = slices.DeleteFunc(last.verbs, func(verb *ops.Operation) bool { return generationOf(verb) >= generationOf(op) })
+	return route.LaunchIntents(operationsOf(tries))
 }
 
 // refuseSecondPair refuses a start on herdr-core while an agent that it does

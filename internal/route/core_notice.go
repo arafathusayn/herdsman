@@ -78,22 +78,47 @@ func applyCoreBrief(ctx context.Context, deps Deps, _ *herdr.Client, d stepData)
 		if err != nil {
 			return err
 		}
+		from, err := predecessors(ctx, deps, d)
+		if err != nil {
+			return err
+		}
+		// Only what an ended execution was given back is carried on, whether
+		// the route stopped it or it was lost.
+		carried := false
 		for _, old := range all {
-			if old.Agent == d.Name && old.ID != rec.ID && old.Desired == runtime.DesiredStopped && slices.Contains(d.Core.Predecessors, old.LaunchIntent) {
-				got, err := svc.Reissue(ctx, old.ID, rec.ID, d.Op)
-				if err != nil {
-					return err
-				}
-				for _, n := range got {
-					if n.Kind == notice.KindBrief {
-						return nil // the predecessor's brief carries on; no second one
-					}
-				}
+			if old.Agent != d.Name || old.ID == rec.ID || !slices.Contains(from, old.LaunchIntent) {
+				continue
 			}
+			got, err := svc.Reissue(ctx, old.ID, rec.ID, d.Op)
+			if err != nil {
+				return err
+			}
+			carried = carried || slices.ContainsFunc(got, func(n notice.Notice) bool { return n.Kind == notice.KindBrief })
+		}
+		if carried {
+			return nil // the predecessor's brief carries on; no second one
 		}
 	}
 	_, err = cp.Deliver(ctx, runtime.Target{ExecutionID: rec.ID}, runtime.Delivery{Text: d.Core.Brief, Kind: notice.KindBrief, Key: briefKey(d), Issuer: d.Op})
 	return err
+}
+
+// predecessors are the launches whose work the resume's brief step carries on:
+// those it names, or for a resume that an earlier version journaled, those that
+// the journal has before it. Without either no brief goes out, because it would
+// tell the agent to begin work that a predecessor may have begun.
+func predecessors(ctx context.Context, deps Deps, d stepData) ([]string, error) {
+	if d.Core.Predecessors != nil {
+		return d.Core.Predecessors, nil
+	}
+	err := errors.New("this daemon cannot look it up")
+	if deps.Launches != nil {
+		var from []string
+		if from, err = deps.Launches(ctx, d.Op); err == nil {
+			return from, nil
+		}
+	}
+	return nil, fmt.Errorf("the work that the route's earlier agents left cannot be read from the journal: %w; once it can be read, run herdsman resume %s again", err, d.Route)
 }
 
 func briefKey(d stepData) string { return "brief:" + d.Core.Launch.Intent }
@@ -107,6 +132,12 @@ func probeCoreBrief(ctx context.Context, deps Deps, _ *herdr.Client, d stepData)
 		return ops.Unknown, err.Error(), nil
 	} else if found {
 		return ops.Matches, "", nil
+	}
+	if d.Core.Reissue {
+		// A failed resume would launch the agents again; this one waits.
+		if _, err := predecessors(ctx, deps, d); err != nil {
+			return ops.Unknown, err.Error(), nil
+		}
 	}
 	return ops.Absent, "", nil
 }
