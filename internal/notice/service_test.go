@@ -243,6 +243,80 @@ func TestNoticeLifecycle(t *testing.T) {
 	}
 }
 
+// A returned notice is carried on from its last copy, and not at all once a
+// copy was handled, however often its executions are replaced. An earlier
+// version also made copies of a notice that had one; they follow the same rule.
+func TestOnlyTheLastCopyOfANoticeIsCarriedOn(t *testing.T) {
+	ctx := context.Background()
+	for _, older := range []bool{false, true} {
+		t.Run(map[bool]string{false: "", true: "copies of an earlier version"}[older], func(t *testing.T) {
+			w := newWorld()
+			s := newService(t, w, NewMemStore())
+			var gone []string
+			// replace starts the next execution with what all before it left.
+			replace := func(id string) (runtime.Execution, []Notice) {
+				t.Helper()
+				e := w.add(id, "claude")
+				approved(t, s, e)
+				var got []Notice
+				// A retried step gets the same copies again.
+				for range 2 {
+					got = nil
+					for _, from := range gone {
+						re, err := s.Reissue(ctx, from, id, "op-resume")
+						if err != nil {
+							t.Fatal(err)
+						}
+						got = append(got, re...)
+					}
+				}
+				gone = append(gone, id)
+				return e, got
+			}
+			end := func(id string) {
+				t.Helper()
+				if _, err := s.ReturnExecution(id, "stopped"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a, _ := replace("e-a")
+			first := issue(t, s, a.ID, "k")
+			end(a.ID)
+			b, got := replace("e-b")
+			if len(got) != 1 || !strings.Contains(got[0].Previous, first.ID) {
+				t.Fatalf("the first replacement got %+v", got)
+			}
+			if older {
+				if _, err := s.Issue(ctx, IssueRequest{Key: "reissue:" + first.ID + ":" + b.ID + "-again", Kind: KindBrief, Execution: b.ID, Content: "do k", Issuer: "op", Previous: "notice " + first.ID}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			end(b.ID)
+			c, got := replace("e-c")
+			if len(got) != 1 {
+				t.Fatalf("the second replacement got %+v", got)
+			}
+			claim, err := s.Read(ctx, c, got[0].ID)
+			if err != nil || claim.Token == "" {
+				t.Fatalf("claim: %+v %v", claim, err)
+			}
+			if _, err := s.Ack(ctx, c, got[0].ID, claim.Token, OutcomeCompleted, "shipped"); err != nil {
+				t.Fatal(err)
+			}
+			if older {
+				if _, err := s.Issue(ctx, IssueRequest{Key: "reissue:" + first.ID + ":" + c.ID, Kind: KindBrief, Execution: c.ID, Content: "do k", Issuer: "op", Previous: "notice " + first.ID}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			other := issue(t, s, c.ID, "other")
+			end(c.ID)
+			if _, got := replace("e-d"); len(got) != 1 || !strings.Contains(got[0].Previous, other.ID) {
+				t.Fatalf("after the work was done the next replacement got %+v", got)
+			}
+		})
+	}
+}
+
 // The first-dispatch gate: no notice is issued or claimed before
 // registration, readiness, approval and visibility.
 func TestFirstDispatchGate(t *testing.T) {
