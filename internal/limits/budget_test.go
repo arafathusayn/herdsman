@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -348,5 +349,165 @@ func TestBuildBudgetsRejectsEmptyScenarios(t *testing.T) {
 	}
 	if _, err := BuildFromArtifacts(root); err == nil {
 		t.Error("BuildFromArtifacts accepted job summaries without scenarios")
+	}
+}
+
+func TestParseFileValidationEdges(t *testing.T) {
+	base := `{"schema":1,"formula":{"cpu":"x","peak_rss":"x","growth":"x","fd_delta":2},` +
+		`"watchdog_slack":{"cpu_multiplier":2,"peak_rss_extra":"x","growth_multiplier":2,"fd_multiplier":2},"entries":%s}`
+	valid := strings.Replace(base, `%s`, `[]`, 1)
+	if _, err := parseFile([]byte(valid)); err != nil {
+		t.Fatalf("empty entries rejected: %v", err)
+	}
+	cases := []struct{ name, data string }{
+		{"trailing object", valid + `{}`},
+		{"schema", strings.Replace(valid, `"schema":1`, `"schema":2`, 1)},
+		{"nil entries", strings.Replace(base, `%s`, `null`, 1)},
+		{"slack", strings.Replace(valid, `"cpu_multiplier":2`, `"cpu_multiplier":0`, 1)},
+	}
+	for _, tc := range cases {
+		if _, err := parseFile([]byte(tc.data)); err == nil {
+			t.Errorf("parseFile accepted %s", tc.name)
+		}
+	}
+}
+
+func TestMedianEmpty(t *testing.T) {
+	if got := medianFloat(nil); got != 0 {
+		t.Errorf("medianFloat(nil) = %v; want 0", got)
+	}
+	if got := medianInt64(nil); got != 0 {
+		t.Errorf("medianInt64(nil) = %v; want 0", got)
+	}
+}
+
+func TestComputeEntryValidation(t *testing.T) {
+	jobs := []Baseline{
+		{CPUMSMedian: 10, PeakRSSBytesMedian: 100 << 20, FDsMedian: 4},
+		{CPUMSMedian: 20, PeakRSSBytesMedian: 100 << 20, FDsMedian: 4},
+		{CPUMSMedian: 30, PeakRSSBytesMedian: 100 << 20, FDsMedian: 4},
+		{CPUMSMedian: 40, PeakRSSBytesMedian: 100 << 20, FDsMedian: 4},
+		{CPUMSMedian: 50, PeakRSSBytesMedian: 100 << 20, FDsMedian: 4},
+	}
+	meta := EntryMeta{OS: "linux", Arch: "amd64", Command: "wait", Scenario: "idle"}
+	e, err := ComputeEntry(meta, jobs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.WindowMS != defaultWindowMS {
+		t.Errorf("default window = %d; want %d", e.WindowMS, defaultWindowMS)
+	}
+	if _, err := ComputeEntry(EntryMeta{Arch: "amd64", Command: "wait", Scenario: "idle"}, jobs); err == nil {
+		t.Error("ComputeEntry accepted missing OS")
+	}
+	neg := append([]Baseline(nil), jobs...)
+	neg[0].CPUMSMedian = -1
+	if _, err := ComputeEntry(meta, neg); err == nil {
+		t.Error("ComputeEntry accepted negative CPU baseline")
+	}
+}
+
+func writeRawSummary(t *testing.T, dir, content string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "job-summary.json"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBuildFromArtifactsErrorPaths(t *testing.T) {
+	one := func(t *testing.T, mutate func(*JobSummary)) string {
+		t.Helper()
+		root := t.TempDir()
+		sum := makeSummary("run-a", 10, 100<<20, "ubuntu/24.04", "go1.27.5")
+		mutate(&sum)
+		data, err := json.Marshal(sum)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeRawSummary(t, filepath.Join(root, "job-a"), string(data))
+		return root
+	}
+	if _, err := BuildFromArtifacts(one(t, func(*JobSummary) {})); err == nil {
+		t.Error("one job accepted")
+	} else if !strings.Contains(err.Error(), "need 5 baseline jobs") {
+		t.Errorf("one job error = %v", err)
+	}
+	if _, err := BuildFromArtifacts(one(t, func(s *JobSummary) { s.OS = "" })); err == nil {
+		t.Error("incomplete fingerprint accepted")
+	}
+	if _, err := BuildFromArtifacts(one(t, func(s *JobSummary) { s.Scenarios[0].Command = "" })); err == nil {
+		t.Error("incomplete scenario accepted")
+	}
+	if _, err := BuildFromArtifacts(one(t, func(s *JobSummary) { s.Scenarios = append(s.Scenarios, s.Scenarios[0]) })); err == nil {
+		t.Error("duplicate scenario accepted")
+	}
+	negRoot := t.TempDir()
+	for i := 0; i < 5; i++ {
+		sum := makeSummary("neg-"+string(rune('a'+i)), 10, 100<<20, "ubuntu/24.04", "go1.27.5")
+		sum.Scenarios[0].Median.CPUMSMedian = -1
+		writeSummary(t, filepath.Join(negRoot, "job-"+string(rune('a'+i))), sum)
+	}
+	if _, err := BuildFromArtifacts(negRoot); err == nil {
+		t.Error("negative ComputeEntry result accepted")
+	} else if len(strings.TrimSpace(err.Error())) == 0 {
+		t.Error("empty negative error")
+	}
+	bad := t.TempDir()
+	writeRawSummary(t, filepath.Join(bad, "job-a"), "{")
+	if _, err := BuildFromArtifacts(bad); err == nil {
+		t.Error("malformed JSON accepted")
+	}
+	wrongSchema := one(t, func(s *JobSummary) { s.Schema = 2 })
+	// writeSummary path not used here; rewrite with schema 2 via raw JSON
+	data, _ := json.Marshal(makeSummary("run-b", 10, 100<<20, "ubuntu/24.04", "go1.27.5"))
+	_ = wrongSchema
+	if err := os.WriteFile(filepath.Join(wrongSchema, "job-a", "job-summary.json"), append([]byte(strings.Replace(string(data), `"schema":1`, `"schema":2`, 1)), '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BuildFromArtifacts(wrongSchema); err == nil {
+		t.Error("wrong summary schema accepted")
+	}
+	empty := t.TempDir()
+	if _, err := BuildFromArtifacts(empty); err == nil {
+		t.Error("empty artifact root accepted")
+	}
+}
+
+func TestBuildFromArtifactsNoRunIDAndSortKeys(t *testing.T) {
+	root := t.TempDir()
+	cp := []float64{10, 20, 30, 40, 50}
+	peak := []int64{100 << 20, 100 << 20, 100 << 20, 100 << 20, 100 << 20}
+	for i := 0; i < 5; i++ {
+		sum := makeSummary("", cp[i], peak[i], "ubuntu/24.04", "go1.27.5")
+		writeSummary(t, filepath.Join(root, "job-"+string(rune('a'+i))), sum)
+	}
+	f, err := BuildFromArtifacts(root)
+	if err != nil {
+		t.Fatalf("no run_id: %v", err)
+	}
+	if len(f.Entries) != 1 || f.Entries[0].Baseline.CPUMSMedian != 30 {
+		t.Errorf("entries = %+v", f.Entries)
+	}
+
+	// Different keys exercise every comparison in the key sort before the
+	// five-jobs check fails.
+	sortRoot := t.TempDir()
+	specs := []struct {
+		os, arch, command, scenario string
+	}{
+		{"b", "b", "b", "z"}, {"a", "z", "z", "z"}, {"b", "a", "z", "z"},
+		{"b", "b", "a", "z"}, {"b", "b", "b", "a"},
+	}
+	for i, sp := range specs {
+		sum := makeSummary("sort-"+strconv.Itoa(i), 10, 100<<20, "ubuntu/24.04", "go1.27.5")
+		sum.OS, sum.Arch = sp.os, sp.arch
+		sum.Scenarios[0].Command, sum.Scenarios[0].Scenario = sp.command, sp.scenario
+		writeSummary(t, filepath.Join(sortRoot, "job-"+string(rune('a'+i))), sum)
+	}
+	if _, err := BuildFromArtifacts(sortRoot); err == nil || !strings.Contains(err.Error(), "need 5 baseline jobs") {
+		t.Errorf("sort-key error = %v; want need 5 baseline jobs", err)
 	}
 }

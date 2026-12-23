@@ -41,9 +41,18 @@ func run(args []string, stderr io.Writer) int {
 	return 0
 }
 
+var (
+	createTemp = os.CreateTemp
+	writeTemp  = func(f *os.File, p []byte) (int, error) { return f.Write(p) }
+	chmodTemp  = func(f *os.File, mode os.FileMode) error { return f.Chmod(mode) }
+	syncTemp   = func(f *os.File) error { return f.Sync() }
+	closeTemp  = func(f *os.File) error { return f.Close() }
+	renameTemp = os.Rename
+)
+
 func writeAtomic(path string, data []byte) error {
 	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".budgets-*")
+	tmp, err := createTemp(dir, ".budgets-*")
 	if err != nil {
 		return err
 	}
@@ -54,22 +63,22 @@ func writeAtomic(path string, data []byte) error {
 			_ = os.Remove(name)
 		}
 	}()
-	if _, err := tmp.Write(data); err != nil {
+	if _, err := writeTemp(tmp, data); err != nil {
 		_ = tmp.Close()
 		return err
 	}
-	if err := tmp.Chmod(0o644); err != nil {
+	if err := chmodTemp(tmp, 0o644); err != nil {
 		_ = tmp.Close()
 		return err
 	}
-	if err := tmp.Sync(); err != nil {
+	if err := syncTemp(tmp); err != nil {
 		_ = tmp.Close()
 		return err
 	}
-	if err := tmp.Close(); err != nil {
+	if err := closeTemp(tmp); err != nil {
 		return err
 	}
-	if err := os.Rename(name, path); err != nil {
+	if err := renameTemp(name, path); err != nil {
 		return err
 	}
 	done = true

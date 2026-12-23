@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -106,5 +107,82 @@ func TestRunFailureLeavesOutputAndNoTemp(t *testing.T) {
 	}
 	if rc := run([]string{"-badflag"}, &stderr); rc != 2 {
 		t.Errorf("bad flag rc = %d; want 2", rc)
+	}
+}
+
+func TestRunMarshalAndCreateErrors(t *testing.T) {
+	dir := t.TempDir()
+	root := makeToolArtifacts(t)
+	// Make every CPU median huge so the computed budget is +Inf and JSON
+	// marshalling fails.
+	paths, err := filepath.Glob(filepath.Join(root, "job-*", "job-summary.json"))
+	if err != nil || len(paths) != 5 {
+		t.Fatalf("paths = %v, %v", paths, err)
+	}
+	for _, big := range paths {
+		data, err := os.ReadFile(big)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(data, &m); err != nil {
+			t.Fatal(err)
+		}
+		sc := m["scenarios"].([]any)[0].(map[string]any)
+		sc["median"].(map[string]any)["cpu_ms_median"] = 1e308
+		data, _ = json.Marshal(m)
+		if err := os.WriteFile(big, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var stderr bytes.Buffer
+	if rc := run([]string{"-in", root, "-out", filepath.Join(dir, "out.json")}, &stderr); rc != 1 {
+		t.Errorf("infinite budget rc = %d; want 1", rc)
+	}
+	if !strings.Contains(stderr.String(), "unsupported value") {
+		t.Errorf("stderr = %q; want marshal error", stderr.String())
+	}
+	stderr.Reset()
+	if rc := run([]string{"-in", makeToolArtifacts(t), "-out", filepath.Join(dir, "no", "out.json")}, &stderr); rc != 1 {
+		t.Errorf("missing output dir rc = %d; want 1", rc)
+	}
+}
+
+func TestWriteAtomicFailuresCleanUpTemp(t *testing.T) {
+	cases := []struct {
+		name    string
+		breakFn func()
+		restore func()
+	}{
+		{"write", func() { writeTemp = func(*os.File, []byte) (int, error) { return 0, errors.New("write") } }, func() { writeTemp = func(f *os.File, p []byte) (int, error) { return f.Write(p) } }},
+		{"chmod", func() { chmodTemp = func(*os.File, os.FileMode) error { return errors.New("chmod") } }, func() { chmodTemp = func(f *os.File, mode os.FileMode) error { return f.Chmod(mode) } }},
+		{"sync", func() { syncTemp = func(*os.File) error { return errors.New("sync") } }, func() { syncTemp = func(f *os.File) error { return f.Sync() } }},
+		{"close", func() {
+			closeTemp = func(f *os.File) error { _ = f.Close(); return errors.New("close") }
+		}, func() { closeTemp = func(f *os.File) error { return f.Close() } }},
+		{"rename", func() {
+			renameTemp = func(string, string) error { return errors.New("rename") }
+		}, func() { renameTemp = os.Rename }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			out := filepath.Join(dir, "out.json")
+			tc.breakFn()
+			err := writeAtomic(out, []byte("data\n"))
+			tc.restore()
+			if err == nil {
+				t.Fatal("writeAtomic succeeded")
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range entries {
+				if strings.HasPrefix(e.Name(), ".budgets-") {
+					t.Errorf("leftover temp file %s", e.Name())
+				}
+			}
+		})
 	}
 }
