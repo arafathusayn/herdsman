@@ -3,6 +3,7 @@ package project_test
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -267,5 +268,75 @@ func TestARestartKeepsAnEditSavedDuringTheRollback(t *testing.T) {
 	}
 	if last := list[0]; last.State != ops.OpFailed || !strings.Contains(last.Reason, filepath.Join(dir, configName)) {
 		t.Errorf("operation: %s %s", last.State, last.Reason)
+	}
+}
+
+// Two saves during the rollback leave a file each. The change stops, with its
+// locks, until a person has put them together.
+func TestTwoSavesDuringTheRollbackStopTheChange(t *testing.T) {
+	for _, driver := range []string{"the submitter", "a restart"} {
+		t.Run(driver, func(t *testing.T) {
+			s, db, p, dir := boundProject(t)
+			path := filepath.Join(dir, configName)
+			rename := func(s *project.Store) error {
+				_, err := s.UpdateProject(p.ID, project.ProjectPatch{Name: ptr("grove")})
+				return err
+			}
+			first, second := "", ""
+			save := func() {
+				takeName(t, s)
+				first = readConfig(t, dir) + branchEdit
+				second = first + "# again\n"
+				project.SaveTwiceAtRename(t, path, first, second)
+			}
+			if driver == "a restart" {
+				crashAt(t, db, "step:1:intended", func(s *project.Store) { _ = rename(s) })
+				save()
+				restart(t, db)
+			} else {
+				err := rename(project.New(db, engine(db, func(point string) {
+					if point == "step:1:intended" {
+						save()
+					}
+				})))
+				wantErr(t, err, project.ErrConflict, path)
+			}
+			asides, err := filepath.Glob(filepath.Join(dir, ".herdsman-config-*"))
+			if err != nil || len(asides) != 1 {
+				t.Fatalf("aside: %v %v", asides, err)
+			}
+			kept, err := os.ReadFile(asides[0])
+			if err != nil || string(kept) != first || readConfig(t, dir) != second {
+				t.Errorf("aside %q %v, the path %q", kept, err, readConfig(t, dir))
+			}
+			eng := engine(db, nil)
+			stopped := func() *ops.Operation {
+				t.Helper()
+				list, err := eng.List()
+				if err != nil {
+					t.Fatal(err)
+				}
+				return list[0]
+			}
+			op := stopped()
+			if op.State != ops.OpStopped || !strings.Contains(op.Reason, path) || !strings.Contains(op.Reason, asides[0]) {
+				t.Errorf("operation: %s %s", op.State, op.Reason)
+			}
+			var locked *ops.LockedError
+			if _, err := s.Unbind(dir); !errors.As(err, &locked) {
+				t.Errorf("another change went ahead: %v", err)
+			}
+			if err := os.Remove(asides[0]); err != nil {
+				t.Fatal(err)
+			}
+			if err := eng.Resolve(op.ID, 1, ops.ResolveRerun); err != nil {
+				t.Fatal(err)
+			}
+			restart(t, db)
+			if op := stopped(); op.State != ops.OpFailed || readConfig(t, dir) != second {
+				t.Errorf("operation: %s %s, the path %q", op.State, op.Reason, readConfig(t, dir))
+			}
+			wantName(t, s, p.ID, "orchard")
+		})
 	}
 }

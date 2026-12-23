@@ -2,9 +2,11 @@ package project
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -152,23 +154,90 @@ func TestAnEditKeepsASaveMadeMeanwhile(t *testing.T) {
 	}
 }
 
-// A save while the first one goes back is the newest.
-func TestTakingBackKeepsTheLastOfSeveralSaves(t *testing.T) {
+// saves notes the contents that an editor saved and did not itself replace.
+// Each of them has to be in a file whatever happens.
+type saves map[string]bool
+
+func (s saves) add(t *testing.T, path, text string) {
+	t.Helper()
+	if old, err := readContent(path); err == nil {
+		delete(s, old.text)
+	}
+	s[text] = true
+	saveByRename(t, path, text)
+}
+
+// check reads the folder after err was reported: with none, a save has to be at
+// the path and nothing aside; otherwise the error names the files.
+func (s saves) check(t *testing.T, c configStep, err error) {
+	t.Helper()
+	found := map[string]bool{}
+	left, rerr := filepath.Glob(filepath.Join(filepath.Dir(c.Path), "*"))
+	hidden, herr := filepath.Glob(filepath.Join(filepath.Dir(c.Path), ".*"))
+	if rerr != nil || herr != nil {
+		t.Fatal(rerr, herr)
+	}
+	for _, path := range append(left, hidden...) {
+		got, err := readContent(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found[got.text] = true
+	}
+	for text := range s {
+		if !found[text] {
+			t.Errorf("the save %q is lost; %v is left, err = %v", text, found, err)
+		}
+	}
+	live, lerr := readContent(c.Path)
+	aside, aerr := readContent(c.aside())
+	if lerr != nil || aerr != nil {
+		t.Fatal(lerr, aerr)
+	}
+	switch {
+	case !aside.exists && len(s) > 0 && !s[live.text]:
+		t.Errorf("the path holds %q, want a save", live.text)
+	case aside.exists && !c.own(aside) && (err == nil || !strings.Contains(err.Error(), c.Path+": "+asideNote+" "+c.aside())):
+		t.Errorf("a save is aside and the error is %v", err)
+	}
+}
+
+func TestTakingBackKeepsBothOfTwoSaves(t *testing.T) {
 	for name, swap := range swaps {
-		t.Run(name, func(t *testing.T) {
-			c := stepAt(t, swap.step, swap.start)
-			last := ""
-			atRename(t, func(n int, done bool) {
-				if n < 4 && !done {
-					last = strings.Repeat("newer", n)
-					saveByRename(t, c.Path, last)
+		if name == "restored" {
+			continue // the first save takes the free path
+		}
+		for count := 2; count <= 3; count++ {
+			t.Run(name, func(t *testing.T) {
+				c, made := stepAt(t, swap.step, swap.start), saves{}
+				atRename(t, func(n int, done bool) {
+					if n <= count && !done {
+						made.add(t, c.Path, strings.Repeat("newer", n))
+					}
+				})
+				err := c.takeBack()
+				made.check(t, c, err)
+				if !errors.Is(err, errTwoSaves) || len(made) < 2 {
+					t.Errorf("saves %v, err = %v", made, err)
+				}
+				if count == 2 {
+					if got, _ := readContent(c.Path); got.text != "newernewer" {
+						t.Errorf("the path holds %q, want the later save", got.text)
+					}
+				}
+				// The step stays with a person until one of the files is gone.
+				if v, _, err := c.probe(); v != ops.Unknown || !errors.Is(err, errTwoSaves) {
+					t.Errorf("verdict %v %v", v, err)
+				}
+				made.check(t, c, err)
+				if err := os.Remove(c.aside()); err != nil {
+					t.Fatal(err)
+				}
+				if v, _, err := c.probe(); v != ops.Different || err != nil {
+					t.Errorf("after one is gone: verdict %v %v", v, err)
 				}
 			})
-			if err := c.takeBack(); !errors.Is(err, errNewer) {
-				t.Errorf("err = %v", err)
-			}
-			wantOnly(t, c.Path, last)
-		})
+		}
 	}
 }
 
@@ -212,61 +281,56 @@ func TestAFileDeletedMeanwhileStaysDeleted(t *testing.T) {
 
 type crashed struct{}
 
-// The process may end at any rename, with or without a save just before one.
-// The path keeps a file throughout, except where the step removes it, and the
-// next look at the step puts a save back that was off its path.
+// crashAtRename takes the step back, saves before each of the first renames,
+// and ends the process at a point: before or after each rename in turn.
+func crashAtRename(t *testing.T, c configStep, count, at int) (made saves) {
+	t.Helper()
+	made = saves{} // a named result, to survive the panic
+	exchange, rename := exchangeNames, renameNew
+	defer func() {
+		exchangeNames, renameNew = exchange, rename
+		if r := recover(); r != nil && r != (crashed{}) {
+			panic(r)
+		}
+	}()
+	atRename(t, func(n int, done bool) {
+		if n <= count && !done {
+			made.add(t, c.Path, strings.Repeat("newer", n))
+		}
+		if (n-1)*2+map[bool]int{true: 1}[done] == at {
+			panic(crashed{})
+		}
+	})
+	_ = c.takeBack()
+	return made
+}
+
+// The path keeps a file at whatever point the process ends, except where the
+// step removes it, and the next look at the step loses no save either.
 func TestACrashDuringASwapLosesNoSave(t *testing.T) {
 	for name, swap := range swaps {
-		for _, saves := range []int{0, 1, 2} {
-			for at := range 6 {
-				t.Run(name, func(t *testing.T) {
+		for count := range 4 {
+			for at := range 8 {
+				t.Run(fmt.Sprintf("%s, %d saves, crash %d", name, count, at), func(t *testing.T) {
 					c := stepAt(t, swap.step, swap.start)
-					last := ""
-					exchange, rename := exchangeNames, renameNew
-					func() {
-						defer func() {
-							if r := recover(); r != nil && r != (crashed{}) {
-								panic(r)
-							}
-						}()
-						atRename(t, func(n int, done bool) {
-							if n <= saves && !done {
-								last = strings.Repeat("newer", n)
-								saveByRename(t, c.Path, last)
-								when := time.Now().Add(time.Duration(n) * time.Second)
-								if err := os.Chtimes(c.Path, when, when); err != nil {
-									t.Fatal(err)
-								}
-							}
-							if (n-1)*2+map[bool]int{true: 1}[done] == at {
-								panic(crashed{})
-							}
-						})
-						_ = c.takeBack()
-					}()
-					exchangeNames, renameNew = exchange, rename
+					made := crashAtRename(t, c, count, at)
+					if count > 0 && len(made) == 0 {
+						t.Fatal("no save was made")
+					}
 					if name == "replaced" {
 						if _, err := os.Stat(c.Path); err != nil {
-							t.Errorf("saves %d, crash %d: the path has no file: %v", saves, at, err)
+							t.Errorf("the path has no file: %v", err)
 						}
 					}
 					v, _, err := c.probe()
-					if err != nil {
-						t.Fatal(err)
-					}
-					if last != "" {
-						if v != ops.Different {
-							t.Errorf("saves %d, crash %d: verdict %v", saves, at, v)
-						}
-						wantOnly(t, c.Path, last)
-						return
-					}
-					if v != ops.Matches && v != ops.Absent {
-						t.Errorf("crash %d: verdict %v", at, v)
-					}
-					left, err := filepath.Glob(filepath.Join(filepath.Dir(c.Path), ".herdsman-config-*"))
-					if err != nil || len(left) != 0 {
-						t.Errorf("crash %d: files stayed: %v %v", at, left, err)
+					made.check(t, c, err)
+					switch {
+					case err != nil && !errors.Is(err, errTwoSaves):
+						t.Error(err)
+					case err == nil && len(made) > 0 && v != ops.Different:
+						t.Errorf("verdict %v", v)
+					case len(made) == 0 && v != ops.Matches && v != ops.Absent:
+						t.Errorf("verdict %v %v", v, err)
 					}
 				})
 			}
@@ -274,23 +338,111 @@ func TestACrashDuringASwapLosesNoSave(t *testing.T) {
 	}
 }
 
-func TestSettleKeepsTheLaterOfTwoSaves(t *testing.T) {
-	for _, later := range []string{"aside", "live"} {
-		c := stepAt(t, configStep{Before: "before", Existed: true, After: "after"}, content{text: "live", exists: true})
-		saveInPlace(t, c.aside(), "aside")
-		old := time.Now().Add(-time.Hour)
-		path := c.Path
-		if later == "live" {
-			path = c.aside()
+// Every rename can fail, when a change is taken back and when a restart settles
+// what a crash left.
+func TestAFailedRenameLosesNoSave(t *testing.T) {
+	failures := []error{syscall.EIO, syscall.ENOENT, syscall.EEXIST, syscall.EACCES}
+	failing := func(t *testing.T, at int, failure error, before func(n int)) {
+		t.Helper()
+		exchange, rename := exchangeNames, renameNew
+		t.Cleanup(func() { exchangeNames, renameNew = exchange, rename })
+		n := 0
+		around := func(call func(a, b string) error) func(a, b string) error {
+			return func(a, b string) error {
+				n++
+				before(n)
+				if n == at {
+					return &os.LinkError{Op: "rename", Old: a, New: b, Err: failure}
+				}
+				return call(a, b)
+			}
 		}
-		if err := os.Chtimes(path, old, old); err != nil {
-			t.Fatal(err)
-		}
-		if err := c.settle(); err != nil {
-			t.Fatal(err)
-		}
-		wantOnly(t, c.Path, later)
+		exchangeNames, renameNew = around(exchange), around(rename)
 	}
+	for name, swap := range swaps {
+		for _, failure := range failures {
+			for at := 1; at <= 4; at++ {
+				for count := range 4 {
+					t.Run(fmt.Sprintf("%s, %v at rename %d, %d saves", name, failure, at, count), func(t *testing.T) {
+						c, made := stepAt(t, swap.step, swap.start), saves{}
+						failing(t, at, failure, func(n int) {
+							if n <= count {
+								made.add(t, c.Path, strings.Repeat("newer", n))
+							}
+						})
+						made.check(t, c, c.takeBack())
+					})
+					// A crash left a save aside; more saves come while it is settled.
+					t.Run(fmt.Sprintf("%s, restart, %v at rename %d, %d saves", name, failure, at, count), func(t *testing.T) {
+						c := stepAt(t, swap.step, swap.start)
+						made := crashAtRename(t, c, 1, 1)
+						if !made["newer"] {
+							t.Fatal("no save was made")
+						}
+						failing(t, at, failure, func(n int) {
+							if n <= count {
+								made.add(t, c.Path, strings.Repeat("later", n))
+							}
+						})
+						made.check(t, c, c.settle())
+					})
+				}
+			}
+		}
+	}
+}
+
+// Times on the files do not tell which save is the later one.
+func TestSettleKeepsBothOfTwoSaves(t *testing.T) {
+	stamp := time.Unix(1700000000, 0)
+	for name, age := range map[string]time.Duration{"older": -time.Second, "as old": 0, "newer": time.Second} {
+		t.Run(name, func(t *testing.T) {
+			c, made := stepAt(t, swaps["replaced"].step, content{}), saves{"live": true, "aside": true}
+			saveInPlace(t, c.Path, "live")
+			saveInPlace(t, c.aside(), "aside")
+			if err := errors.Join(os.Chtimes(c.Path, stamp.Add(age), stamp.Add(age)), os.Chtimes(c.aside(), stamp, stamp)); err != nil {
+				t.Fatal(err)
+			}
+			err := c.settle()
+			made.check(t, c, err)
+			if !errors.Is(err, errTwoSaves) {
+				t.Errorf("err = %v", err)
+			}
+			if err := c.write(); !errors.Is(err, errTwoSaves) {
+				t.Errorf("a change went over the kept save: %v", err)
+			}
+			made.check(t, c, err)
+			// The same text twice is one save.
+			saveInPlace(t, c.Path, "aside")
+			if err := c.settle(); err != nil {
+				t.Error(err)
+			}
+			wantOnly(t, c.Path, "aside")
+		})
+	}
+}
+
+func TestSettleKeepsWhatItCannotRead(t *testing.T) {
+	c := stepAt(t, swaps["replaced"].step, swaps["replaced"].start)
+	if err := os.Mkdir(c.aside(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.settle(); err == nil || !strings.Contains(err.Error(), c.aside()) {
+		t.Errorf("err = %v", err)
+	}
+	if _, err := os.Stat(c.aside()); err != nil {
+		t.Error(err)
+	}
+}
+
+// SaveTwiceAtRename saves the file before the first two renames that follow.
+func SaveTwiceAtRename(t *testing.T, path, first, second string) {
+	t.Helper()
+	atRename(t, func(n int, done bool) {
+		if n <= 2 && !done {
+			saveByRename(t, path, []string{first, second}[n-1])
+		}
+	})
 }
 
 // Without the two calls the plain ones do, after the same comparison.

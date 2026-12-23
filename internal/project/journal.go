@@ -78,15 +78,17 @@ func (s *Store) runPlan(files *fileEdits, writes []statement) error {
 	if op, err = s.engine.DriveWaiting(ctx, op.ID); err != nil {
 		return err
 	}
-	switch op.State {
-	case ops.OpDone:
+	// The journal keeps a reason as text only, so the notes mark a conflict.
+	conflict := strings.Contains(op.Reason, keptNote) || strings.Contains(op.Reason, asideNote)
+	switch {
+	case op.State == ops.OpDone:
 		return nil
-	case ops.OpFailed:
-		// The journal keeps a reason as text only, so the note marks a conflict.
-		if strings.Contains(op.Reason, keptNote) {
-			return fmt.Errorf("%w: %s", ErrConflict, op.Reason)
-		}
+	case op.State == ops.OpFailed && conflict:
+		return fmt.Errorf("%w: %s", ErrConflict, op.Reason)
+	case op.State == ops.OpFailed:
 		return errors.New(op.Reason)
+	case conflict:
+		return fmt.Errorf("%w: operation %s is %s: %s", ErrConflict, op.ID, op.State, op.Reason)
 	}
 	return fmt.Errorf("%w: operation %s is %s: %s", ErrRefused, op.ID, op.State, op.Reason)
 }
@@ -139,7 +141,9 @@ func (p planned) Apply(ctx context.Context, st ops.Step) error {
 		}
 	} else {
 		for _, c := range edits {
-			if v, _, perr := c.probe(); perr == nil && v == ops.Absent {
+			if serr := c.settle(); serr != nil {
+				err = errors.Join(err, serr)
+			} else if v, _, perr := c.probe(); perr == nil && v == ops.Absent {
 				err = errors.Join(err, c.write())
 			}
 		}
@@ -160,9 +164,14 @@ func (p planned) Apply(ctx context.Context, st ops.Step) error {
 }
 
 // Probe cannot tell while the edits before the step cannot be read: the change
-// would otherwise end as failed with those edits left in place.
+// would otherwise end as failed with those edits left in place. Nor can it
+// while a save of one of their files is not at its path: that is for a person.
 func (p planned) Probe(ctx context.Context, st ops.Step) (ops.Verdict, string, error) {
-	if _, err := p.editsBefore(st); err != nil {
+	edits, err := p.editsBefore(st)
+	for _, c := range edits {
+		err = errors.Join(err, c.settle())
+	}
+	if err != nil {
 		return ops.Unknown, "", err
 	}
 	return p.Effect.Probe(ctx, st)
