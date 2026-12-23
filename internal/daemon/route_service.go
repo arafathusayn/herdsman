@@ -19,6 +19,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/launch"
 	"github.com/arafathusayn/herdsman/internal/ops"
+	"github.com/arafathusayn/herdsman/internal/policy"
 	"github.com/arafathusayn/herdsman/internal/project"
 	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/route/routechan"
@@ -48,7 +49,7 @@ func (d *Daemon) operationEffects(db store.Conn) map[string]ops.Effect {
 	}
 	d.worktrees.Backend, d.worktrees.OnCore, d.worktrees.CoreTask = d.taskBackend, d.taskOnCore, d.coreTask
 	effects := route.Effects(route.Deps{Callers: d.callers, Channel: routechan.Run, Recovery: d.routeRecovery(), Down: d.cfg.RouteDown, Teardown: teardown,
-		Runtime: d.runtimeRegistry(), Executions: d.recordExecution, Services: daemonServices{d}, CoreChannel: coreChannel{d}, Channels: routeChannels{d}, CoreApp: d.coreApp})
+		Runtime: d.runtimeRegistry(), Executions: d.recordExecution, Services: daemonServices{d}, CoreChannel: coreChannel{d}, Channels: routeChannels{d}, CoreApp: d.coreApp, Policy: policyNow})
 	d.worktrees.tasks = d.taskJournal()
 	maps.Copy(effects, d.worktrees.tasks.effects())
 	maps.Copy(effects, d.teardowns.effects())
@@ -60,6 +61,12 @@ func (d *Daemon) operationEffects(db store.Conn) map[string]ops.Effect {
 	}
 	d.traceLaunches(effects)
 	return effects
+}
+
+// policyNow is the policy that governs a repository at this moment.
+func policyNow(repo string) (policy.Policy, error) {
+	governing, _, err := repoPolicy(repo)
+	return governing, err
 }
 
 // Up plans a route's start and journals it, or picks up the start already
@@ -116,6 +123,11 @@ func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 	}
 	var plan *route.UpPlan
 	if req.GetContinue() && latest != nil {
+		if latest.State != ops.OpDone {
+			if err := route.AdmitJournaled(q.Policy, latest); err != nil {
+				return nil, rpc.Errorf(rpc.FailedPrecondition, "%s", err.Error())
+			}
+		}
 		plan, err = route.PlanOf(latest)
 		if err != nil {
 			return nil, rpc.Errorf(rpc.Internal, "the journaled start: %v", err)
@@ -279,7 +291,7 @@ func (s *routeService) verifiedCaller(ctx context.Context, claimed *daemonv1.UpC
 	facts := inspectCaller(peer.PID, systemProcFacts)
 	caller := route.Caller{
 		Pane: claimed.GetPane(), PID: peer.PID, Started: identity.Start, TTY: facts.tty,
-		HarnessAncestor: facts.harness, CoreCommand: facts.coreCommand, Confirmed: claimed.GetConfirmedChecksum(),
+		HarnessAncestor: facts.harness, CoreCommand: facts.coreCommand, Unread: facts.unread, Confirmed: claimed.GetConfirmedChecksum(),
 	}
 	// A caller is an agent when its process descends from a registered
 	// core execution's process: evidence, never what the request says.
@@ -329,6 +341,8 @@ type callerFacts struct {
 	// coreCommand names the program of the herdr-core terminal the caller
 	// runs in, when that program is not a shell a person types in.
 	coreCommand string
+	// unread is the process at which reading the chain stopped short.
+	unread int
 }
 
 // inspectCaller reads a process's controlling terminal and looks among it and
@@ -346,6 +360,7 @@ func inspectCaller(pid int, inspect func(int) (procFacts, error)) callerFacts {
 	for depth := 0; pid > 1 && depth < 64; depth++ {
 		facts, err := inspect(pid)
 		if err != nil {
+			out.unread = pid
 			return out
 		}
 		if depth == 0 && facts.tty != "" && !strings.HasPrefix(facts.tty, "?") {
@@ -363,6 +378,9 @@ func inspectCaller(pid int, inspect func(int) (procFacts, error)) callerFacts {
 			out.coreCommand = route.CoreTerminalCommand(below)
 		}
 		below, pid = facts.Process, facts.ppid
+	}
+	if pid > 1 {
+		out.unread = pid // the chain is longer than the walk
 	}
 	return out
 }

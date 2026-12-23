@@ -76,11 +76,14 @@ type Queue struct {
 	// scrolled marks panes this queue scrolled back into herdr's
 	// scrollback. Only the Run goroutine touches it.
 	scrolled map[string]bool
-	// redactor cleans what this queue records. NewServer sets both of these
-	// before Run starts.
+	// redactor cleans what this queue records. NewServer sets this and
+	// the two refusals below before Run starts.
 	redactor *secrets.Redactor
 	// refuseStart is why agents may not be started, or "".
 	refuseStart string
+	// refuseIn is why agents may not be started in a folder, or ""; nil asks
+	// nothing.
+	refuseIn func(folder string) string
 	// runtime is the daemon's RuntimeService, for actions keyed by an
 	// execution; nil when the server reaches no daemon.
 	runtime daemonv1.RuntimeService
@@ -161,6 +164,37 @@ var movesFocus = map[string]bool{"prompt": true, "keys": true, "text": true, "st
 // activity stream or the route log.
 var quiet = map[string]bool{"input": true}
 
+// startRefusal is why no agent may start in a pane, or "". The agent starts in
+// the folder the pane's shell is in now, so herdr is asked for it afresh.
+func (q *Queue) startRefusal(ctx context.Context, pane string) string {
+	if q.refuseStart != "" || q.refuseIn == nil {
+		return q.refuseStart
+	}
+	snap, err := q.client.Snapshot(ctx)
+	if err != nil {
+		return "the pane's folder is unknown, so its profile cannot be checked: " + err.Error()
+	}
+	known := false
+	for _, p := range snap.Panes {
+		if p.ID != pane {
+			continue
+		}
+		for _, folder := range []*string{p.ForegroundCwd, p.Cwd} {
+			if folder == nil || *folder == "" {
+				continue
+			}
+			known = true
+			if reason := q.refuseIn(*folder); reason != "" {
+				return reason
+			}
+		}
+	}
+	if !known {
+		return "the pane's folder is unknown, so its profile cannot be checked"
+	}
+	return ""
+}
+
 func (q *Queue) run(ctx context.Context, a Action) Result {
 	if a.Execution != "" {
 		return q.runtimeAction(ctx, a)
@@ -170,8 +204,10 @@ func (q *Queue) run(ctx context.Context, a Action) Result {
 	if a.Type == "scroll" {
 		return q.scroll(ctx, a)
 	}
-	if a.Type == "start" && q.refuseStart != "" {
-		return Result{Code: "refused", Error: q.refuseStart}
+	if a.Type == "start" {
+		if reason := q.startRefusal(ctx, a.Pane); reason != "" {
+			return Result{Code: "refused", Error: reason}
+		}
 	}
 	st := q.hub.Current()
 	method, params, summary, err := plan(a, st)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -70,5 +71,45 @@ func TestCloneStepStates(t *testing.T) {
 	}
 	if err := applyClone(ctx, Deps{}, nil, stepData{Clone: filepath.Join(dir, "new"), Repo: "relative"}); err == nil {
 		t.Fatal("accepted")
+	}
+}
+
+// A linked worktree shares the main repository's git folder, and a copy that
+// borrows objects can lose them, so neither is a task's own clone.
+func TestOnlyAnOwnCloneCountsAsTheClone(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	dir := t.TempDir()
+	repo := filepath.Join(dir, "repo")
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q", "-b", "main", repo)
+	git("-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first")
+	worktree, borrowing, link := filepath.Join(dir, "worktree"), filepath.Join(dir, "borrowing"), filepath.Join(dir, "link")
+	git("-C", repo, "worktree", "add", "-q", "-b", "other", worktree)
+	git("clone", "-q", "--shared", repo, borrowing)
+	if err := os.Symlink(repo, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{worktree, borrowing, link} {
+		d := stepData{Repo: repo, Clone: path, Branch: "harbor-orchestrator"}
+		if v, _, err := probeClone(ctx, Deps{}, nil, d); v != ops.Unknown || err == nil {
+			t.Errorf("probe of %s: %v %v", filepath.Base(path), v, err)
+		}
+		if err := applyClone(ctx, Deps{}, nil, d); err == nil {
+			t.Errorf("%s was taken for a clone", filepath.Base(path))
+		}
+	}
+	own := stepData{Repo: repo, Clone: filepath.Join(dir, "own"), Branch: "harbor-orchestrator"}
+	if err := applyClone(ctx, Deps{}, nil, own); err != nil {
+		t.Fatal(err)
+	}
+	if v, _, err := probeClone(ctx, Deps{}, nil, own); v != ops.Matches || err != nil {
+		t.Fatalf("the clone just made: %v %v", v, err)
 	}
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/ops"
+	"github.com/arafathusayn/herdsman/internal/profile"
 	"github.com/arafathusayn/herdsman/internal/wtree"
 )
 
@@ -62,7 +63,8 @@ func applyRecord(ctx context.Context, r *repository, spec treeSpec) error {
 	return r.state.PutWorktree(ctx, wtree.Worktree{Task: spec.Task, Branch: spec.Branch, Path: spec.Path, CreatedAt: time.Now()})
 }
 
-// probeClone says whether the task's own clone is there and on its branch.
+// probeClone says whether the task's own clone is there and on its branch. A
+// linked worktree, a link and a copy that borrows objects are not one.
 func probeClone(ctx context.Context, r *repository, spec treeSpec) (ops.Verdict, string, error) {
 	if _, err := os.Lstat(spec.Path); errors.Is(err, fs.ErrNotExist) {
 		return ops.Absent, "no clone at " + spec.Path, nil
@@ -75,6 +77,9 @@ func probeClone(ctx context.Context, r *repository, spec treeSpec) (ops.Verdict,
 	}
 	if strings.TrimSpace(string(out.Stdout)) != spec.Branch {
 		return ops.Different, spec.Path + " is on another branch", nil
+	}
+	if err := profile.CheckOwn(spec.Path); err != nil {
+		return ops.Different, err.Error(), nil
 	}
 	return ops.Matches, "", nil
 }

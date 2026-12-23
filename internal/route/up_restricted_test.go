@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/arafathusayn/herdsman/internal/launch"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/policy"
 	"github.com/arafathusayn/herdsman/internal/route"
@@ -228,5 +229,67 @@ func TestBadSecretReferencesAreRefused(t *testing.T) {
 	req.SecretRefs = "broken"
 	if _, err := route.PlanUp(req); err == nil {
 		t.Fatal("accepted")
+	}
+}
+
+// A command before the agent, and the agent's environment, are outside the
+// sandbox that confines it.
+func TestRestrictedRefusesAPreludeAndAnEnvironment(t *testing.T) {
+	r := newRig(t)
+	for _, line := range []string{"touch outside && codex", "CODEX_HOME=/tmp/other codex"} {
+		req := restrictedRequest(r)
+		req.OrchestratorCommand = line
+		if _, err := route.PlanUp(req); err == nil || !strings.Contains(err.Error(), "no prelude and no environment") {
+			t.Errorf("%s: err = %v", line, err)
+		}
+		req.Policy = policy.Policy{}
+		if _, err := route.PlanUp(req); err != nil {
+			t.Errorf("%s under trusted-local: %v", line, err)
+		}
+	}
+	req := restrictedRequest(r)
+	req.OrchestratorCommand = ""
+	req.Launch = &launch.Spec{Command: []string{"codex"}, Cwd: r.repo, Prelude: []launch.Step{{Command: launch.Command{Argv: []string{"make", "setup"}}}}}
+	if _, err := route.PlanUp(req); err == nil || !strings.Contains(err.Error(), "no prelude and no environment") {
+		t.Errorf("[launch]: err = %v", err)
+	}
+}
+
+// A herdsman command in a coordinator's pane hides the values the pane holds
+// only when it is told where they are stored.
+func TestACoordinatorsPaneNamesTheReferencesItsSecretsCameFrom(t *testing.T) {
+	const refs = "TOKEN=svc/acct"
+	r := newRig(t)
+	r.keychain = routeKeychain{"svc/acct": restrictedSecret}
+	req := r.request("claude", "codex")
+	req.PairManual, req.SecretRefs = true, refs
+	e, done := r.engine()
+	defer done()
+	drive(t, e, r.plan(req).Spec)
+	for _, label := range []string{"adjutant", "orchestrator"} {
+		if got := r.world.Env(r.world.PaneByLabel(label))["HERDSMAN_SECRETS"]; got != refs {
+			t.Errorf("%s: references %q", label, got)
+		}
+	}
+	c := newCoreRig(t)
+	core := c.request()
+	core.SecretRefs = refs
+	for _, s := range c.plan(core).Spec.Steps {
+		if s.Effect == "core.spawn" && !strings.Contains(s.Spec, `"HERDSMAN_SECRETS":"`+refs+`"`) {
+			t.Errorf("%s: the launch environment has no references", s.Name)
+		}
+	}
+}
+
+// The sandbox can keep a command from the keychain, and a command that cannot
+// read a listed secret refuses to run.
+func TestAConfinedCoordinatorIsNotGivenReferencesItMayBeUnableToRead(t *testing.T) {
+	r := newRig(t)
+	req := restrictedRequest(r)
+	req.SecretRefs = "TOKEN=svc/acct"
+	for _, s := range r.plan(req).Spec.Steps {
+		if strings.Contains(s.Spec, "HERDSMAN_SECRETS") {
+			t.Errorf("%s holds the references", s.Name)
+		}
 	}
 }

@@ -171,6 +171,12 @@ func repoRoot() string {
 	if err != nil {
 		return ""
 	}
+	return repoRootAbove(dir)
+}
+
+// repoRootAbove walks up from dir to the nearest repository, "" when there is
+// none.
+func repoRootAbove(dir string) string {
 	for {
 		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
 			return dir

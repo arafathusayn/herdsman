@@ -15,6 +15,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/plugin"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
+	pluginv1 "github.com/arafathusayn/herdsman/sdk/plugin/v1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
 
@@ -191,6 +192,53 @@ func TestBuiltinsDescribeAndVerifyWithoutAProcess(t *testing.T) {
 		t.Fatalf("%v %v", verified, err)
 	}
 	_, err = s.Remove(ctx, &daemonv1.PluginServiceRemoveRequest{Name: "json"})
+	wantCode(t, err, rpc.FailedPrecondition)
+}
+
+// emptyColumn stands for a built-in column.
+type emptyColumn struct{}
+
+func (emptyColumn) Compute(context.Context, *pluginv1.ComputeRequest) (*pluginv1.ComputeResponse, error) {
+	return &pluginv1.ComputeResponse{}, nil
+}
+
+// A plugin that replaces a built-in in the list is the one described, verified
+// and removed under that name.
+func TestAPluginNamedLikeABuiltinIsReachedByItsName(t *testing.T) {
+	s := newPluginService(t)
+	ctx := context.Background()
+	install(t, s, exampleColumnPlugin(t))
+	const name = "column-example"
+	if err := s.Registry.AddColumn(name, emptyColumn{}); err != nil {
+		t.Fatal(err)
+	}
+	describe := func() *daemonv1.PluginServiceDescribeResponse {
+		t.Helper()
+		described, err := s.Describe(ctx, &daemonv1.PluginServiceDescribeRequest{Name: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return described
+	}
+	if got := describe(); got.GetManifest().GetVersion() != "builtin" {
+		t.Fatalf("before the approval the built-in is in use: %v", got)
+	}
+	approve(t, s, name)
+	if got := describe(); got.GetManifest().GetVersion() != "0.1.0" || got.GetStatus().GetPath() == "" {
+		t.Fatalf("the plugin in use is not described: %v", got)
+	}
+	// The built-in here renders nothing, which its own checks would report.
+	verified, err := s.Verify(ctx, &daemonv1.PluginServiceVerifyRequest{Name: name})
+	if err != nil || !verified.GetPassed() {
+		t.Fatalf("%v %v", verified, err)
+	}
+	if _, err := s.Remove(ctx, &daemonv1.PluginServiceRemoveRequest{Name: name}); err != nil {
+		t.Fatal(err)
+	}
+	if got := describe(); got.GetManifest().GetVersion() != "builtin" {
+		t.Fatalf("the built-in is not back: %v", got)
+	}
+	_, err = s.Remove(ctx, &daemonv1.PluginServiceRemoveRequest{Name: name})
 	wantCode(t, err, rpc.FailedPrecondition)
 }
 

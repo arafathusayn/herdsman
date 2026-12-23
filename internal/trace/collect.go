@@ -264,7 +264,8 @@ func gitName(args []string) string {
 }
 
 var (
-	urlCredentials = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@\s]+@`)
+	// The match runs to the last @ before the path: a password may hold one.
+	urlCredentials = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s]+@`)
 	secretOption   = regexp.MustCompile(`(?i)(extraheader|authorization|password|passwd|token|secret)`)
 )
 

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/choices"
+	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 )
 
@@ -779,5 +780,47 @@ func TestRouteStopsWhenTheFreshSnapshotFails(t *testing.T) {
 	code, res := f.post(t, f.orchestrator())
 	if code != http.StatusBadGateway || res.Code != "server_busy" || len(mutations(f.herdr)) != 0 {
 		t.Fatalf("status %d: %+v", code, res)
+	}
+}
+
+// A route waits in the queue and takes a while to run, so each agent's start
+// asks the folder's policy again.
+func TestEachAgentOfARouteIsHeldToThePolicyOfItsStart(t *testing.T) {
+	for _, refuseFrom := range []int32{2, 3} { // the first call admits the request
+		f := newRouteFixture(t)
+		var asked atomic.Int32
+		refuse := func(folder string) string {
+			if asked.Add(1) >= refuseFrom {
+				return "profile restricted: " + folder
+			}
+			return ""
+		}
+		f.srv.cfg.RefuseAgentIn = refuse
+		NewServer(herdr.New(f.herdr.Socket), f.hub, f.queue, Config{RefuseAgentIn: refuse})
+		code, res := f.post(t, f.adjutant())
+		if res.OK || res.Code != "refused" || !strings.Contains(res.Error, "profile restricted") {
+			t.Fatalf("%d %+v", code, res)
+		}
+		starts := 0
+		for _, r := range mutations(f.herdr) {
+			if r.Method == "agent.start" {
+				starts++
+			}
+		}
+		if want := int(refuseFrom) - 2; starts != want {
+			t.Errorf("%d agents started, want %d", starts, want)
+		}
+		failed := 0
+		for _, s := range res.Steps {
+			if s.Status == "failed" {
+				failed++
+				if s.Method != "agent.start" || s.Code != "refused" || !strings.Contains(s.Reason, "profile restricted") {
+					t.Errorf("step %+v", s)
+				}
+			}
+		}
+		if last := res.Steps[len(res.Steps)-1]; failed != 1 || last.Status != "skipped" {
+			t.Errorf("%d failed steps, the last is %+v", failed, last)
+		}
 	}
 }

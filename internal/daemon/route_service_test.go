@@ -206,10 +206,14 @@ func TestInspectCallerReadsProgramPathsWithSpaces(t *testing.T) {
 		"an agent under a runtime":       {[]herdr.Process{up, script, shell, holder, server}, callerFacts{tty: tty, harness: "codex"}},
 	} {
 		got := inspectCaller(10, func(pid int) (procFacts, error) {
-			if pid-10 >= len(tc.rows) {
+			i, ppid := pid-10, pid+1
+			if i >= len(tc.rows) {
 				return procFacts{}, errors.New("no such process")
 			}
-			return procFacts{ppid: pid + 1, tty: "ttys26", Process: tc.rows[pid-10]}, nil
+			if i == len(tc.rows)-1 {
+				ppid = 1
+			}
+			return procFacts{ppid: ppid, tty: "ttys26", Process: tc.rows[i]}, nil
 		})
 		if got != tc.want {
 			t.Errorf("%s: got %+v, want %+v", name, got, tc.want)
