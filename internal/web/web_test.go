@@ -300,6 +300,30 @@ func TestGuardAndAuth(t *testing.T) {
 	}
 }
 
+// The app reads the revision before it is paired and after, whichever answer
+// it gets first.
+func TestEveryPairingAnswerCarriesTheRevision(t *testing.T) {
+	f := newFixture(t)
+	for _, tc := range []struct {
+		method, path, body string
+		hdr                map[string]string
+	}{
+		{"GET", "/api/pair", "", nil},
+		{"GET", "/api/pair", "", f.authed},
+		{"POST", "/api/session", "", f.authed},
+		{"POST", "/api/session", "", map[string]string{"X-Herdsman-Token": "secret-token"}},
+		{"POST", "/api/session", "", map[string]string{"X-Herdsman-Token": "nope"}},
+		{"POST", "/api/pair", `{"code":"1"}`, nil},
+		{"POST", "/api/pair", "not json", nil},
+	} {
+		var st pairState
+		res := f.request(t, tc.method, tc.path, tc.body, tc.hdr)
+		if err := json.NewDecoder(res.Body).Decode(&st); err != nil || st.Revision != apiRevision {
+			t.Errorf("%s %s %v: %+v, %v", tc.method, tc.path, tc.hdr, st, err)
+		}
+	}
+}
+
 // An action names its pane. One that names anything else is refused before it
 // reaches herdr: with the unknown name dropped it would act on the pane alone.
 func TestActionRefusesAnUnknownField(t *testing.T) {

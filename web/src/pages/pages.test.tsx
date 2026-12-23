@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
 
 import { attach, onCleanup } from "@reactre/core";
 
-import { bindHost } from "../sdk/index.ts";
+import { bindHost, noteHostRevision } from "../sdk/index.ts";
 import { type FakeElement, type FakeNode, installFakeDocument } from "../test-dom-core.ts";
 import { disposeMounted, mount } from "../test-mount.ts";
 import { dispatch } from "../testdom.ts";
@@ -88,6 +88,18 @@ test.each([
 ])("%s says so when the daemon does not serve its method", async (id, what) => {
   daemon({});
   expect(text(await render(id))).toContain(`${what} is not available in the web app yet.`);
+});
+
+test("a page names an older host, also when its revision comes after the failed read", async () => {
+  daemon({});
+  const root = await render("projects");
+  noteHostRevision(undefined);
+  await settle();
+  expect(text(root)).toContain("The project list needs a newer herdsman on this host.");
+  expect(text(root)).not.toContain("not available in the web app yet");
+  noteHostRevision(1);
+  await settle();
+  expect(text(root)).toContain("The project list is not available in the web app yet.");
 });
 
 test("a failed read shows the reason and can be retried", async () => {
