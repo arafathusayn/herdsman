@@ -508,6 +508,7 @@ func messageWaitFileFixture(t *testing.T, r *repeatEnv) *fixture {
 		"HERDSMAN_INBOX": c.Dir, "HERDSMAN_PREFLIGHT": c.Proof,
 		"HERDSMAN_NAME": inboxtest.Orchestrator, "HERDR_PANE_ID": "w9:pO",
 		"HERDR_SOCKET_PATH": srv.Socket, "RECHECK": "2", "DEADLINE": strconv.Itoa(fixtureLifetimeSeconds),
+		"HEALTH_AFTER": strconv.Itoa(fixtureLifetimeSeconds),
 	}
 	return &fixture{dir: r.repo, args: []string{"message", "wait"}, env: env, ready: func(context.Context) (bool, error) {
 		return srv.Subscribers() >= 1, nil
@@ -534,6 +535,7 @@ func messageCardWatchFixture(t *testing.T, r *repeatEnv) *fixture {
 	env := map[string]string{
 		"HERDSMAN_INBOX": c.Dir, "HERDSMAN_PREFLIGHT": c.Proof,
 		"HERDR_SOCKET_PATH": srv.Socket, "INTERVAL": "2", "RUN_FOR": "0",
+		"HEALTH_AFTER": strconv.Itoa(fixtureLifetimeSeconds),
 	}
 	return &fixture{dir: r.repo, args: []string{"message", "card-watch"}, env: env, ready: func(context.Context) (bool, error) {
 		return srv.Subscribers() >= 1, nil
