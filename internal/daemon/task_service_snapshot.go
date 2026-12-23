@@ -62,8 +62,9 @@ func loadSnapshotSettings(folder string) (snapshotSettings, error) {
 // RecordRestoredTree writes a restored tree back into its repository's task
 // records, which a clean removed. A snapshot with no repository has none, and
 // a task whose worktree still stands, there or where git moved it, keeps its
-// record.
-func RecordRestoredTree(ctx context.Context, recovery *ops.Recovery, id, target string) error {
+// record. It is recorded with what it is known by if the undo restored it.
+func RecordRestoredTree(ctx context.Context, recovery *ops.Recovery, id string, restored *ops.UndoResult) error {
+	target := restored.Target
 	records, err := recovery.Snapshots()
 	if err != nil {
 		return err
@@ -99,7 +100,8 @@ func RecordRestoredTree(ctx context.Context, recovery *ops.Recovery, id, target 
 		if slices.ContainsFunc(recorded, func(w wtree.Worktree) bool { return w.Task == record.Task && r.standsElsewhere(w, target) }) {
 			return nil
 		}
-		return putTree(ctx, r, wtree.Worktree{Task: record.Task, Branch: strings.TrimPrefix(manifest.Branch, "refs/heads/"), Path: target})
+		return state.PutWorktree(ctx, wtree.Worktree{Task: record.Task, Branch: strings.TrimPrefix(manifest.Branch, "refs/heads/"), Path: target,
+			Tree: madeBy(r, target, ops.UndoMarkerName, restored.Op.ID)})
 	}
 	return fmt.Errorf("snapshot %s has no record", id)
 }
@@ -118,11 +120,4 @@ func (r *repository) standsElsewhere(record wtree.Worktree, path string) bool {
 		return record.Tree.GitDirID == "" && !row.Main &&
 			(gitrefs.SamePlace(row.Path, record.Path) || row.Branch != "" && row.Branch == record.Branch)
 	})
-}
-
-// putTree records a worktree with what it is known by. One that the file system
-// cannot identify is recorded without it, as earlier versions did.
-func putTree(ctx context.Context, r *repository, tree wtree.Worktree) error {
-	tree.Tree, _ = gitrefs.IdentityAt(r.common, tree.Path)
-	return r.state.PutWorktree(ctx, tree)
 }

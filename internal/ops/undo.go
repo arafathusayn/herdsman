@@ -30,9 +30,9 @@ var ErrNoVolumeRuntime = errors.New("the snapshot holds volumes and no container
 // gitSymlinkMode is how a snapshot records a link.
 const gitSymlinkMode = 0o120000
 
-// undoMarkerName is a file in the restored tree's git folder naming the
+// UndoMarkerName is a file in the restored tree's git folder naming the
 // operation that published it: a matching head alone could be anyone's tree.
-const undoMarkerName = "herdsman-undo"
+const UndoMarkerName = "herdsman-undo"
 
 // ScratchArchive is one scratch folder, as a tar in the snapshot folder.
 type ScratchArchive struct {
@@ -300,7 +300,7 @@ func (fx undoEffect) Apply(ctx context.Context, st Step) (err error) {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(gitDir, undoMarkerName), []byte(st.OpID+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(gitDir, UndoMarkerName), []byte(st.OpID+"\n"), 0o600); err != nil {
 		return err
 	}
 	fx.r.eng.fault("undo:staged")
@@ -659,7 +659,7 @@ func (fx undoEffect) Probe(ctx context.Context, st Step) (Verdict, string, error
 	if err != nil {
 		return Different, spec.Target + " holds another tree (not a repository)", nil
 	}
-	mark, err := os.ReadFile(filepath.Join(gitDir, undoMarkerName))
+	mark, err := os.ReadFile(filepath.Join(gitDir, UndoMarkerName))
 	if err != nil || strings.TrimSpace(string(mark)) != st.OpID {
 		return Different, spec.Target + " holds another tree (not published by this operation)", nil
 	}

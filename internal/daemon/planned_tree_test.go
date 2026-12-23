@@ -279,7 +279,10 @@ func TestARecordIsMadeWithWhatItsTreeIsKnownBy(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.close()
-	if err := applyRecord(t.Context(), r, treeSpec{Main: f.main, Task: "clone", Branch: "main", Path: clone, OwnClone: true}); err != nil {
+	if err := os.WriteFile(filepath.Join(clone, ".git", taskMarkerName), []byte("op\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyRecord(t.Context(), r, treeSpec{Main: f.main, Task: "clone", Branch: "main", Path: clone, OwnClone: true}, "op"); err != nil {
 		t.Fatal(err)
 	}
 	known("clone", clone)
@@ -297,10 +300,102 @@ func TestARecordIsMadeWithWhatItsTreeIsKnownBy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := RecordRestoredTree(t.Context(), recovery, reports[0].Snapshot, restored.Target); err != nil {
+	if err := RecordRestoredTree(t.Context(), recovery, reports[0].Snapshot, restored); err != nil {
 		t.Fatal(err)
 	}
 	known("foo", trees["b"])
+}
+
+// Another worktree can stand at the path when the record of a new or a restored
+// one is written, after a crash or a move by hand. It is not recorded as that one.
+func TestATreeThatTookThePathIsNotRecordedAsTheNewOne(t *testing.T) {
+	for _, point := range []string{"step:0:done", "step:1:applied", "undo"} {
+		t.Run(point, func(t *testing.T) {
+			f := newCleanFixture(t, "[]")
+			other := filepath.Join(f.root, "personal")
+			fixtureGit(t, f.main, "worktree", "add", "-q", "-b", "personal", other)
+			// exchange puts the other tree in the place of the task's for as
+			// long as act takes.
+			exchange := func(tree string, act func()) {
+				f.move(tree, tree+"-parked")
+				f.move(other, tree)
+				act()
+				f.move(tree, other)
+				f.move(tree+"-parked", tree)
+			}
+			var tree string
+			if point == "undo" {
+				made, err := f.svc.New(t.Context(), WorktreeNewRequest{Dir: f.main, Task: "zulu"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				tree = made.Path
+				reports := f.cleanPlanned(f.plan(WorktreeCleanPlanRequest{Selector: tree}).Plans)
+				recovery, closeStore, err := f.svc.recovery()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer closeStore()
+				restored, err := recovery.Undo(t.Context(), ops.UndoRequest{Snapshot: reports[0].Snapshot})
+				if err != nil {
+					t.Fatal(err)
+				}
+				exchange(tree, func() {
+					if err := RecordRestoredTree(t.Context(), recovery, reports[0].Snapshot, restored); err != nil {
+						t.Fatal(err)
+					}
+				})
+			} else {
+				db := journalFor(t, f.svc).db
+				engineWith := func(fault func(string)) *ops.Engine {
+					var engine *ops.Engine
+					journal := &taskJournal{engine: func() *ops.Engine { return engine }}
+					engine = ops.NewEngine(db, ops.Options{Effects: journal.effects(), Fault: fault})
+					f.svc.tasks = journal
+					return engine
+				}
+				crashed := engineWith(func(at string) {
+					if at == point {
+						panic(at)
+					}
+				})
+				func() {
+					defer func() {
+						if got := recover(); got != point {
+							t.Fatalf("the crash: %v", got)
+						}
+					}()
+					_, err := f.svc.New(t.Context(), WorktreeNewRequest{Dir: f.main, Task: "zulu"})
+					t.Fatalf("no crash: %v", err)
+				}()
+				var spec treeSpec
+				if err := json.Unmarshal([]byte(oneOperation(t, crashed).Steps[0].Spec), &spec); err != nil {
+					t.Fatal(err)
+				}
+				tree = spec.Path
+				exchange(tree, func() {
+					engine := engineWith(func(string) {})
+					if err := engine.Recover(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+					if op := oneOperation(t, engine); op.State != ops.OpDone {
+						t.Fatalf("%s: %s", op.State, op.Reason)
+					}
+				})
+			}
+			theirs, err := gitrefs.IdentityAt(filepath.Join(f.main, ".git"), other)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := f.recorded("zulu"); got.Path != tree || got.Tree.SameTree(theirs) {
+				t.Errorf("recorded %+v; the other tree is %+v", got, theirs)
+			}
+			plans := f.plan(WorktreeCleanPlanRequest{All: true}).Plans
+			if len(plans) != 1 || plans[0].Task != "zulu" || plans[0].Path != tree {
+				t.Errorf("clean would take %+v", plans)
+			}
+		})
+	}
 }
 
 // What is done with the worktree of an earlier version's record does not tie the
@@ -958,7 +1053,7 @@ func TestARestoredTreeDoesNotTakeTheRecordAtItsPath(t *testing.T) {
 	if err != nil || restored.Target != trees["b"] {
 		t.Fatalf("%+v %v", restored, err)
 	}
-	if err := RecordRestoredTree(ctx, recovery, reports[0].Snapshot, restored.Target); err != nil {
+	if err := RecordRestoredTree(ctx, recovery, reports[0].Snapshot, restored); err != nil {
 		t.Fatal(err)
 	}
 	if plans, err := f.stopPlan(WorktreeTeardownPlanRequest{Selector: trees["b"]}); err == nil {
@@ -1037,7 +1132,7 @@ func TestARestoredTreeDoesNotTakeAMovedTreesRecord(t *testing.T) {
 	if err != nil || restored.Target != trees["b"] {
 		t.Fatalf("%+v %v", restored, err)
 	}
-	if err := RecordRestoredTree(ctx, recovery, reports[0].Snapshot, restored.Target); err != nil {
+	if err := RecordRestoredTree(ctx, recovery, reports[0].Snapshot, restored); err != nil {
 		t.Fatal(err)
 	}
 	if plans := f.plan(WorktreeCleanPlanRequest{All: true}).Plans; len(plans) != 1 || plans[0].Path != moved {

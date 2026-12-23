@@ -482,7 +482,7 @@ func TestARestoredTreeDoesNotTakeItsNamesakesRecord(t *testing.T) {
 	if err != nil || restored.Target != trees["b"] || !stands(t, trees["a"]) {
 		t.Fatalf("%+v %v", restored, err)
 	}
-	if err := RecordRestoredTree(ctx, recovery, reports[0].Snapshot, restored.Target); err != nil {
+	if err := RecordRestoredTree(ctx, recovery, reports[0].Snapshot, restored); err != nil {
 		t.Fatal(err)
 	}
 	if plans := f.plan(WorktreeCleanPlanRequest{All: true}).Plans; len(plans) != 1 || plans[0].Path != trees["a"] {
