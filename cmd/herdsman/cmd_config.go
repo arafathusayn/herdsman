@@ -380,11 +380,16 @@ func configUpdate(a *configArgs, stdout, _ io.Writer) error {
 }
 
 func configInit(a *configArgs, stdout, _ io.Writer) error {
-	format := a.format
+	format, path := a.format, a.path
+	if format == "" && path != "" {
+		format = strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), ".")
+		if format == "yml" {
+			format = config.FormatYAML
+		}
+	}
 	if format == "" {
 		format = config.FormatTOML
 	}
-	path := a.path
 	if path == "" {
 		root := repoRoot()
 		if root == "" {

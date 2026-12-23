@@ -501,6 +501,35 @@ func TestConfigExportWarnsOfWhatItDrops(t *testing.T) {
 	}
 }
 
+func TestConfigInitWritesTheFormatThePathNames(t *testing.T) {
+	configHome(t)
+	dir := t.TempDir()
+	for _, name := range []string{"a.json", "a.yaml", "a.yml", "a.toml", "a.bin", "a.JSON"} {
+		path := filepath.Join(dir, name)
+		if code, _, errText := configCmd(t, "init", "-c", path); code != 0 {
+			t.Fatalf("%s: %d %s", name, code, errText)
+		}
+		if _, err := config.ReadFile(path); err != nil {
+			t.Errorf("%s cannot be read back: %v", name, err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{
+		{"init", "--format", "toml", "-c", filepath.Join(dir, "b.json")},
+		{"init", "-c", filepath.Join(dir, "b.conf")},
+		{"init", "-c", filepath.Join(dir, "b")},
+	} {
+		if code, _, errText := configCmd(t, args...); code != 1 || errText == "" {
+			t.Errorf("%v: %d %q", args, code, errText)
+		}
+	}
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+		t.Fatalf("a refused init left %v %v", left, err)
+	}
+}
+
 // overridden makes a repository whose limits are written only under its own
 // name in the user's file.
 func overridden(t *testing.T) string {
