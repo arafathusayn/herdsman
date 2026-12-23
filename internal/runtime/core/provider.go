@@ -155,11 +155,17 @@ func (p *Provider) EnsureExecution(ctx context.Context, in runtime.Intent) (runt
 
 // MayRun reports whether an execution of the launch can still be at work. Only
 // a clear answer that it is not counts as one: what cannot be read, or cannot
-// be told apart, may run. A recovery shell left at its address is not it.
-func (p *Provider) MayRun(ctx context.Context, l Launch) bool {
+// be told apart, may run. A recovery shell left at its address is not it. Core
+// is not asked when the journal never reached the launch's spawn: the spawn
+// records the execution before it asks core for a terminal, so a launch without
+// a record has none.
+func (p *Provider) MayRun(ctx context.Context, l Launch, reached bool) bool {
 	rec, known, err := p.Records.ByIntent(ctx, l.Intent)
 	if err != nil {
 		return true
+	}
+	if !reached && !known {
+		return false
 	}
 	c, err := p.Dial(ctx)
 	if err != nil {

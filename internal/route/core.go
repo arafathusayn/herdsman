@@ -689,14 +689,33 @@ func coreLaunches(op *ops.Operation) []core.Launch {
 	return out
 }
 
-// MayRunOf names the agents that the operations, a start and its verbs,
-// launched on herdr-core and that can still be at work.
-func MayRunOf(ctx context.Context, cp *core.Provider, launched ...*ops.Operation) []string {
+// MayRunOf names the agents that the operations, starts and their verbs,
+// launched on herdr-core and that can still be at work. The launches of adopted
+// are left out: the caller goes on with those. Core is asked only about a
+// launch whose spawn step was reached in some operation.
+func MayRunOf(ctx context.Context, cp *core.Provider, launched []*ops.Operation, adopted *ops.Operation) []string {
+	var goOn []string
+	if adopted != nil {
+		for _, l := range coreLaunches(adopted) {
+			goOn = append(goOn, l.Intent)
+		}
+	}
 	var names []string
 	for _, op := range launched {
-		for _, l := range coreLaunches(op) {
-			if !slices.Contains(names, l.AgentName) && cp.MayRun(ctx, l) {
-				names = append(names, l.AgentName)
+		for _, st := range op.Steps {
+			if st.Effect != effectCoreSpawn {
+				continue
+			}
+			d, err := decode(st)
+			if err != nil || d.Core == nil {
+				names = append(names, "the agent of "+st.Key) // cannot be ruled out
+				continue
+			}
+			if slices.Contains(names, d.Core.Launch.AgentName) || slices.Contains(goOn, d.Core.Launch.Intent) {
+				continue
+			}
+			if cp.MayRun(ctx, d.Core.Launch, st.State != ops.StepPending) {
+				names = append(names, d.Core.Launch.AgentName)
 			}
 		}
 	}

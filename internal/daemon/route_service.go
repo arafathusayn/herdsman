@@ -97,9 +97,19 @@ func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 		return nil, rpc.Errorf(rpc.FailedPrecondition, "the route is %s; bring it back with: herdsman resume %s", state, q.Route)
 	}
 	var latest *ops.Operation
+	var tries []attempt
 	persisted := ""
 	if len(starts) > 0 && state != route.ControlDeleted {
 		latest = starts[len(starts)-1]
+		if tries, err = s.attempts(q.Repo, q.Route, starts); err != nil {
+			return nil, err
+		}
+		if len(tries) == 0 {
+			return nil, rpc.Errorf(rpc.FailedPrecondition, "the route was deleted while up looked at it; run up again")
+		}
+		if err := refuseResumed(q.Route, tries); err != nil {
+			return nil, err
+		}
 		q.Date = route.DateOf(latest)
 		persisted = route.BackendOf(latest)
 		q.Named = route.NamesOf(latest)
@@ -131,8 +141,8 @@ func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 		// Harness kinds come from the core adapter registry, never herdr.
 		q.Kinds = core.Kinds()
 		c.watch(c.ctx, q.Core.Socket)
-		if !req.GetContinue() && latest != nil && (latest.State == ops.OpFailed || latest.State == ops.OpStale) {
-			if err := s.refuseSecondPair(ctx, c, q, latest); err != nil {
+		if latest != nil && latest.State != ops.OpDone {
+			if err := refuseSecondPair(ctx, c, q, tries, req.GetContinue() || !startedOver(latest)); err != nil {
 				return nil, err
 			}
 		}
@@ -171,12 +181,9 @@ func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 	if len(verdicts) == 0 {
 		verdicts = nil
 	}
-	if latest != nil && (latest.State == ops.OpFailed || latest.State == ops.OpStale) {
-		verbs, err := s.controlOps(q.Repo, q.Route, latest.ID)
-		if err != nil {
-			return nil, err
-		}
-		if plan.Spec, err = route.Retry(plan.Spec, latest, len(verbs) > 0); err != nil {
+	if latest != nil && startedOver(latest) {
+		acted := len(tries[len(tries)-1].verbs) > 0
+		if plan.Spec, err = route.Retry(plan.Spec, latest, acted); err != nil {
 			return nil, rpc.Errorf(rpc.Internal, "plan the start: %v", err)
 		}
 	}
@@ -193,21 +200,77 @@ func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 	return &daemonv1.UpResponse{Start: startOf(op)}, nil
 }
 
-// refuseSecondPair refuses a newly planned start on herdr-core while an agent
-// of the failed one can still be at work: its launches are fresh, so it would
-// start a second set of agents next to the first. The person chooses whether to
-// go on with those agents, since the new plan can differ.
-func (s *routeService) refuseSecondPair(ctx context.Context, c *coreRuntime, q route.UpRequest, failed *ops.Operation) error {
-	verbs, err := s.controlOps(q.Repo, q.Route, failed.ID)
-	if err != nil {
-		return err
+// attempt is one start of a route with the verbs that acted on it.
+type attempt struct {
+	start *ops.Operation
+	verbs []*ops.Operation
+}
+
+// attempts are the starts of a route since the last delete that holds, oldest
+// first: the latest one and the failed ones it follows.
+func (s *routeService) attempts(repo, name string, starts []*ops.Operation) ([]attempt, error) {
+	undone := s.undone()
+	var out []attempt
+	for _, start := range slices.Backward(starts) {
+		verbs, err := s.controlOps(repo, name, start.ID)
+		if err != nil {
+			return nil, err
+		}
+		if route.ControlStateUndone(verbs, undone) == route.ControlDeleted {
+			break
+		}
+		out = append(out, attempt{start: start, verbs: verbs})
 	}
-	names := route.MayRunOf(ctx, c.provider(q.Core.Socket), append([]*ops.Operation{failed}, verbs...)...)
+	slices.Reverse(out)
+	return out, nil
+}
+
+func operationsOf(tries []attempt) []*ops.Operation {
+	var out []*ops.Operation
+	for _, try := range tries {
+		out = append(append(out, try.start), try.verbs...)
+	}
+	return out
+}
+
+// startedOver reports whether up makes a new start in place of this one.
+func startedOver(op *ops.Operation) bool {
+	return op.State == ops.OpFailed || op.State == ops.OpStale
+}
+
+// refuseResumed refuses to start a route over when a resume has acted on it
+// since a start failed. The resume started and told the agents in a history of
+// its own, so another start would launch or tell them a second time.
+func refuseResumed(name string, tries []attempt) error {
+	if tries[len(tries)-1].start.State == ops.OpDone {
+		return nil
+	}
+	for _, try := range tries {
+		if startedOver(try.start) && slices.ContainsFunc(try.verbs, func(op *ops.Operation) bool { return op.Kind == route.KindResume }) {
+			return rpc.Errorf(rpc.FailedPrecondition, "a start of the route failed and a resume has started its agents again since; up would launch or tell them a second time; end them and begin again with: herdsman delete %s --force, then up", name)
+		}
+	}
+	return nil
+}
+
+// refuseSecondPair refuses a start on herdr-core while an agent that it does
+// not take over can still be at work: it would launch a second one next to it.
+// A start that goes on takes over the launches of the latest one; a newly
+// planned one has only fresh launches, and the person chooses whether to go on
+// with the agents there are, since the new plan can differ.
+func refuseSecondPair(ctx context.Context, c *coreRuntime, q route.UpRequest, tries []attempt, goesOn bool) error {
+	var adopted *ops.Operation
+	ways := "end them and begin again with: herdsman delete " + q.Route + " --force, then up"
+	if goesOn {
+		adopted = tries[len(tries)-1].start
+	} else {
+		ways = "go on with them with: herdsman up " + q.Route + " --continue, or " + ways
+	}
+	names := route.MayRunOf(ctx, c.provider(q.Core.Socket), operationsOf(tries), adopted)
 	if len(names) == 0 {
 		return nil
 	}
-	return rpc.Errorf(rpc.FailedPrecondition, "the route's failed start left agents that may still run: %s; go on with them with: herdsman up %s --continue, or end them and begin again with: herdsman delete %s --force, then up",
-		strings.Join(names, ", "), q.Route, q.Route)
+	return rpc.Errorf(rpc.FailedPrecondition, "earlier launches of the route left agents that may still run: %s; %s", strings.Join(names, ", "), ways)
 }
 
 // heldNames are the names of every other route. A deleted one keeps its names,
