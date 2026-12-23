@@ -130,10 +130,18 @@ func self() (Sample, error) {
 		RSSBytes: int64(info.ri_resident_size), PrivateBytes: int64(info.ri_phys_footprint), FDs: fds}, nil
 }
 
+func rusageError(errno error, pid int) error {
+	if errors.Is(errno, unix.ESRCH) {
+		return ErrNoProcess
+	}
+	return fmt.Errorf("proc_pid_rusage(%d) failed: %v", pid, errno)
+}
+
 func rusageV4(pid int) (C.struct_rusage_info_v4, error) {
 	var info C.struct_rusage_info_v4
-	if rc := C.hs_rusage_v4(C.int(pid), &info); rc != 0 {
-		return info, fmt.Errorf("proc_pid_rusage(%d) failed: rc %d", pid, int(rc))
+	rc, errno := C.hs_rusage_v4(C.int(pid), &info)
+	if rc != 0 {
+		return info, rusageError(errno, pid)
 	}
 	return info, nil
 }

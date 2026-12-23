@@ -3,8 +3,12 @@
 package sys
 
 import (
+	"errors"
+	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestDarwinScaleAndChildren(t *testing.T) {
@@ -49,5 +53,14 @@ func TestDarwinScaleAndChildren(t *testing.T) {
 	}
 	if len(gotPIDs) != 2 || gotPIDs[0] != 5 || gotPIDs[1] != 6 {
 		t.Errorf("pids = %v; want [5 6]", gotPIDs)
+	}
+}
+
+func TestDarwinRusageErrorMapping(t *testing.T) {
+	if err := rusageError(unix.ESRCH, 42); !errors.Is(err, ErrNoProcess) {
+		t.Errorf("rusageError(ESRCH) = %v; want ErrNoProcess", err)
+	}
+	if err := rusageError(syscall.EPERM, 42); err == nil || errors.Is(err, ErrNoProcess) {
+		t.Errorf("rusageError(EPERM) = %v; want generic error", err)
 	}
 }
