@@ -147,6 +147,9 @@ type ControlRequest struct {
 	Verb Verb
 	// Start is the route's latest journaled start.
 	Start *ops.Operation
+	// Earlier are the route's starts since it was last deleted, that one and
+	// the failed ones before it, and their verbs.
+	Earlier []*ops.Operation
 	// Generation numbers the route's verbs, so that a repeated verb is new work
 	// and a retried one is not.
 	Generation int

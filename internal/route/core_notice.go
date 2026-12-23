@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -78,7 +79,7 @@ func applyCoreBrief(ctx context.Context, deps Deps, _ *herdr.Client, d stepData)
 			return err
 		}
 		for _, old := range all {
-			if old.Agent == d.Name && old.ID != rec.ID && old.Desired == runtime.DesiredStopped {
+			if old.Agent == d.Name && old.ID != rec.ID && old.Desired == runtime.DesiredStopped && slices.Contains(d.Core.Predecessors, old.LaunchIntent) {
 				got, err := svc.Reissue(ctx, old.ID, rec.ID, d.Op)
 				if err != nil {
 					return err

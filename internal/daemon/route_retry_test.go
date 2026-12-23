@@ -8,7 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
+	"github.com/arafathusayn/herdsman/internal/notice"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/runtime/core/coretest"
@@ -323,4 +325,61 @@ func TestUpAfterAFailureBeforeAnyLaunchDoesNotAskCore(t *testing.T) {
 	if n := r.w.Core.Calls("terminal.list"); n != asked {
 		t.Errorf("core was asked %d times", n-asked)
 	}
+}
+
+// A deleted route's work ended with it: a new route of the same name does not
+// get its brief when its agents start again. Its own brief does carry over.
+func TestAResumeCarriesOnlyTheRoutesOwnWork(t *testing.T) {
+	r := newSoloRoute(t, true)
+	r.req.Prompt = "old-brief"
+	if op := r.start(0); op.State != ops.OpDone {
+		t.Fatalf("the first route: %s: %s", op.State, op.Reason)
+	}
+	r.stop()
+	r.delete(true)
+	r.req.Prompt = "new-brief"
+	if op := r.start(1); op.State != ops.OpStopped {
+		t.Fatalf("the new route: %s: %s", op.State, op.Reason)
+	}
+	for _, round := range []string{"first", "second"} {
+		r.stop()
+		r.resume()
+		briefs := r.briefs()
+		if len(briefs) != 1 || !strings.Contains(briefs[0].Content, "new-brief") || strings.Contains(briefs[0].Content, "old-brief") {
+			t.Fatalf("after the %s resume the agent has the briefs %+v", round, briefs)
+		}
+		// The second resume finds the brief of the first and carries it on.
+		if carried := briefs[0].Previous != ""; carried != (round == "second") {
+			t.Errorf("after the %s resume the brief carries on %q", round, briefs[0].Previous)
+		}
+	}
+}
+
+// briefs are the briefs of the agents that are to run.
+func (r *soloRoute) briefs() []notice.Notice {
+	r.t.Helper()
+	var rows []store.Execution
+	if err := r.h.d.ops.Read(func(c store.Conn) error {
+		var err error
+		rows, err = store.Executions(c, r.repo, "harbor")
+		return err
+	}); err != nil {
+		r.t.Fatal(err)
+	}
+	var out []notice.Notice
+	for _, row := range rows {
+		if string(row.DesiredState) != "running" {
+			continue
+		}
+		got, err := r.h.d.coreRT().provider(r.w.Core.Socket).Notices.List(row.ID)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		for _, n := range got {
+			if n.Kind == notice.KindBrief {
+				out = append(out, n)
+			}
+		}
+	}
+	return out
 }

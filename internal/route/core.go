@@ -88,6 +88,10 @@ type coreData struct {
 	// Reissue: the brief step of a resume after a stop first carries on what
 	// the agent's predecessor left unhandled.
 	Reissue bool `json:"reissue,omitempty"`
+	// Predecessors are the launches whose work it may carry on: those of this
+	// start, of the failed ones before it and of their resumes. A route that
+	// was deleted had the same name and agents, and its work ended with it.
+	Predecessors []string `json:"predecessors,omitempty"`
 	// Service is the supporting service a service step registers.
 	Service *ServiceSpec `json:"service,omitempty"`
 }
@@ -959,7 +963,14 @@ func (b *controlBuilder) planCoreControl() error {
 		}
 		if b.q.From == ControlStopped {
 			b.add("end the route's stopping phase", effectCoreRestart, "core-restart#"+strconv.Itoa(b.q.Generation), b.base)
-			var intents []string
+			var intents, predecessors []string
+			for _, op := range append([]*ops.Operation{b.q.Start}, b.q.Earlier...) {
+				for _, l := range coreLaunches(op) {
+					if !slices.Contains(predecessors, l.Intent) {
+						predecessors = append(predecessors, l.Intent)
+					}
+				}
+			}
 			var briefs []stepData
 			for _, l := range launches {
 				fresh := remapLaunch(l)
@@ -989,7 +1000,7 @@ func (b *controlBuilder) planCoreControl() error {
 					}))
 				}
 				if br, ok := brief[l.AgentName]; ok {
-					briefs = append(briefs, step(func(c *coreData) { c.Brief, c.Reissue = br, true }))
+					briefs = append(briefs, step(func(c *coreData) { c.Brief, c.Reissue, c.Predecessors = br, true, predecessors }))
 				}
 			}
 			if enroll != nil {
