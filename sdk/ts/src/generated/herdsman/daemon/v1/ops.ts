@@ -19,6 +19,10 @@ export interface UndoResponse {
    * Whether the target is the snapshot's original path.
    */
   original?: boolean;
+  /**
+   * What did not come back with the tree, and what to do about it.
+   */
+  notes?: string[];
 }
 
 export interface ExportRequest {

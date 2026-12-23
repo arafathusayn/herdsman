@@ -906,7 +906,7 @@
     {
       "name": "export",
       "summary": "Copy the whole account to a new folder.",
-      "help": "usage: herdsman export <destination>\n\nCopies the whole account to a new folder: every database, every snapshot the\nrecords name and the rest of the state directory. Other operations wait until\nit ends. The folder appears complete or not at all.\n\nexit codes:\n  0  exported\n  1  refused or failed\n  2  bad usage\n",
+      "help": "usage: herdsman export <destination>\n\nCopies the whole account to a new folder: every database, every snapshot the\nrecords name and the rest of the state directory. Other operations wait until\nit ends. The folder appears complete or not at all.\n\nThe repositories that clean keeps with a snapshot, those of submodules and of a\ntask's own clone, are not in it: they stay in the project's repository. An undo\nfrom the export says so, and what to fetch.\n\nexit codes:\n  0  exported\n  1  refused or failed\n  2  bad usage\n",
       "usage": [
         "herdsman export <destination>"
       ],
@@ -3236,7 +3236,7 @@
     {
       "name": "undo",
       "summary": "Restore a snapshot.",
-      "help": "usage: herdsman undo <snapshot> [--to <path>] [--json]\n\nRestores a snapshot: the tree, its index, the branch and the ignored files it\nkept. Without --to it goes back to its original path, or beside it when that\npath is taken. Nothing is overwritten; a conflict stops with both sides named.\nA tree that goes elsewhere while its branch has moved or is checked out in\nanother worktree is restored at the recorded commit, on no branch.\n\nexit codes:\n  0  restored\n  1  refused or failed\n  2  bad usage\n",
+      "help": "usage: herdsman undo <snapshot> [--to <path>] [--json]\n\nRestores a snapshot: the tree, its index, the branch and the ignored files it\nkept. Without --to it goes back to its original path, or beside it when that\npath is taken. Nothing is overwritten; a conflict stops with both sides named.\nA tree that goes elsewhere while its branch has moved or is checked out in\nanother worktree is restored at the recorded commit, on no branch.\n\nA note says what did not come back with the tree, such as a repository that is\nnot kept with the snapshot, and what to do about it. With --json it is in\n\"notes\", which is left out when there is none.\n\nexit codes:\n  0  restored\n  1  refused or failed\n  2  bad usage\n",
       "usage": [
         "herdsman undo <snapshot> [--to <path>] [--json]"
       ],

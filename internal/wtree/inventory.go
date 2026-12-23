@@ -205,8 +205,7 @@ func ignoredIsRebuildable(rel string, patterns []string) bool {
 // submoduleProblem says what in a submodule exists nowhere else, or "" when
 // fetching want again would give back everything but rebuildable files.
 func submoduleProblem(ctx context.Context, git *gitrun.Runner, full, want string, rebuildable []string) (string, error) {
-	link, err := os.Lstat(filepath.Join(full, ".git"))
-	if err != nil {
+	if _, err := os.Lstat(filepath.Join(full, ".git")); err != nil {
 		entries, readErr := os.ReadDir(full)
 		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 			return "", readErr
@@ -247,13 +246,6 @@ func submoduleProblem(ctx context.Context, git *gitrun.Runner, full, want string
 	}
 	if len(strings.TrimSpace(string(unpushed.Stdout))) > 0 {
 		return "it has commits on no remote", nil
-	}
-	if link.IsDir() {
-		// Its repository is in the tree, and is deleted with the files.
-		work, err := repositoriesWithWork(ctx, git, full, "")
-		if err != nil || len(work) > 0 {
-			return strings.Join(work, "; "), err
-		}
 	}
 	return nestedProblem(ctx, git, full, rebuildable)
 }

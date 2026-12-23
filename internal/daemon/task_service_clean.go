@@ -142,7 +142,7 @@ func (r *repository) blockedReason(row wtree.Row, bulk bool) string {
 	switch {
 	case row.Main || row.Bare || row.IsDefault:
 		return "it is the repository's main tree"
-	case row.Locked:
+	case row.Locked && !r.leftLocked(row):
 		return "the worktree is locked"
 	case bulk && (r.dir == row.Path || strings.HasPrefix(r.dir, row.Path+string(filepath.Separator))):
 		return "it is the current tree"
@@ -158,6 +158,18 @@ func (r *repository) blockedReason(row wtree.Row, bulk bool) string {
 		return "its path " + row.Path + " is a link; run git worktree repair on the folder it leads to first"
 	}
 	return ""
+}
+
+// leftLocked says whether the tree is locked by a clean that was killed, and by
+// no person. A clean that still runs has the worktree, and the next one fails on
+// that.
+func (r *repository) leftLocked(row wtree.Row) bool {
+	tree, err := gitrefs.IdentityAt(r.common, row.Path)
+	if err != nil {
+		return false
+	}
+	reason, _ := gitrefs.LockReason(tree.GitDir)
+	return snapshot.IsLeftLock(r.common, tree, reason)
 }
 
 // runningLines lists what still runs in or for a tree. Beyond what teardown may
@@ -198,10 +210,11 @@ func (r *repository) planOne(ctx context.Context, row wtree.Row, bulk bool, req 
 		return plan, safety, err
 	}
 	plan.Proof, plan.NeedsForce, plan.Reason = safety.Proof, safety.NeedsForce(), safety.Reason()
-	if safety.Proof != "" && !req.KeepBranch && row.Branch != "" {
+	// A clone's branch goes with the clone, and one of its name here stays.
+	if safety.Proof != "" && !req.KeepBranch && row.Branch != "" && !row.Clone {
 		plan.BranchAction = "delete"
 	}
-	if safety.Proof == "" && req.DeleteBranch && row.Branch != "" && row.Head != "" {
+	if safety.Proof == "" && req.DeleteBranch && row.Branch != "" && row.Head != "" && !row.Clone {
 		equivalent, err := wtree.PatchEquivalent(ctx, r.git, r.main, row.Head, r.dflt)
 		if err != nil {
 			return plan, safety, err
@@ -376,7 +389,8 @@ func (s *WorktreeService) cleanOne(ctx context.Context, r *repository, rec *ops.
 			_, err := r.runner(vars, r.main).Start("post-clean", after)
 			return err
 		},
-		Drain: func(trashed string) error { return startDrain(r.common, trashed) },
+		Drain:  func(trashed string) error { return startDrain(r.common, trashed) },
+		Rehome: func(ctx context.Context) error { return rec.Rehome(ctx, r.common, row.Path, tree.Identity.GitDir) },
 	}
 	return wtree.Clean(ctx, deps, wtree.CleanRequest{
 		Common: r.common, Main: r.main, Task: row.Task, Branch: row.Branch, Path: row.Path, Head: row.Head, Default: r.dflt,

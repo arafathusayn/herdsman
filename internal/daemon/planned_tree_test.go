@@ -12,10 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/gitrefs"
 	"github.com/arafathusayn/herdsman/internal/gitrun"
 	"github.com/arafathusayn/herdsman/internal/ledger"
 	"github.com/arafathusayn/herdsman/internal/ops"
+	"github.com/arafathusayn/herdsman/internal/snapshot"
 	"github.com/arafathusayn/herdsman/internal/wtree"
 )
 
@@ -1046,6 +1048,465 @@ func TestTheSnapshotOfACloneOutlivesIt(t *testing.T) {
 	}
 	if _, err := os.Lstat(mark); !os.IsNotExist(err) {
 		t.Errorf("the restored clone is marked as made by the task: %v", err)
+	}
+}
+
+// repositoriesTree is a task's tree with a repository in it for each folder in
+// tips. That repository alone has the commit there, which its branch topic has
+// left.
+type repositoriesTree struct {
+	path string
+	mode string
+	tips map[string]string
+}
+
+func (f *cleanFixture) treeWithRepositories(mode string) repositoriesTree {
+	t := f.t
+	t.Helper()
+	tree := repositoriesTree{path: filepath.Join(f.root, "task"), mode: mode, tips: map[string]string{}}
+	if strings.Contains(mode, "clone") {
+		fixtureGit(t, f.main, "clone", "-q", f.main, tree.path)
+		fixtureGit(t, tree.path, "switch", "-qc", "feat/task")
+		f.record("task", "feat/task", tree.path)
+		tree.tips["."] = ""
+	} else {
+		tree.path, _ = f.addTask("task", true, time.Now())
+	}
+	if strings.Contains(mode, "submodule") {
+		local, source := filepath.Join(tree.path, "dep"), filepath.Join(f.root, "source")
+		fixtureGit(t, f.main, "init", "-q", "-b", "main", source)
+		if err := os.WriteFile(filepath.Join(source, "dep.txt"), []byte("dep\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		fixtureGit(t, source, "add", ".")
+		fixtureGit(t, source, "commit", "-qm", "base")
+		if strings.Contains(mode, "its own folder") {
+			fixtureGit(t, f.main, "clone", "-q", source, local)
+		}
+		fixtureGit(t, tree.path, "-c", "protocol.file.allow=always", "submodule", "add", "-q", source, "dep")
+		fixtureGit(t, tree.path, "commit", "-qam", "submodule")
+		tree.tips["dep"] = ""
+	}
+	for folder := range tree.tips {
+		local := filepath.Join(tree.path, folder)
+		tip := strings.TrimSpace(fixtureGit(t, local, "commit-tree", "-m", "draft", "HEAD^{tree}"))
+		fixtureGit(t, local, "branch", "topic", tip)
+		fixtureGit(t, local, "branch", "-f", "topic", "HEAD")
+		tree.tips[folder] = tip
+	}
+	return tree
+}
+
+// isBackAt checks that the restored tree has the repositories, and that what the
+// notes say about them is all there is to do.
+func (tree repositoriesTree) isBackAt(t *testing.T, target string, notes []string) {
+	t.Helper()
+	for folder, tip := range tree.tips {
+		gitDir := strings.TrimSpace(fixtureGit(t, target, "rev-parse", "--absolute-git-dir"))
+		switch {
+		case folder != "." && strings.Contains(tree.mode, "its own folder"):
+			gitDir = filepath.Join(target, folder, ".git")
+		case folder != ".":
+			gitDir = filepath.Join(gitDir, "modules", folder)
+		}
+		if got := fixtureGit(t, gitDir, "--git-dir=.", "--work-tree=.", "rev-parse", "topic@{1}"); strings.TrimSpace(got) != tip {
+			t.Errorf("topic@{1} in %s is %q, want %s", gitDir, got, tip)
+		}
+	}
+	switch dep := filepath.Join(target, "dep"); {
+	case strings.Contains(tree.mode, "its own folder"):
+		if len(notes) != 1 || !strings.Contains(notes[0], dep) || !strings.Contains(notes[0], "git restore .") {
+			t.Fatalf("notes %q", notes)
+		}
+		fixtureGit(t, dep, "restore", ".")
+	case len(notes) != 0:
+		t.Errorf("notes %q", notes)
+	case strings.Contains(tree.mode, "submodule"):
+		fixtureGit(t, target, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init")
+		if got := fixtureGit(t, dep, "rev-parse", "topic@{1}"); strings.TrimSpace(got) != tree.tips["dep"] {
+			t.Errorf("the submodule does not use its repository: %q", got)
+		}
+	}
+	if got := fixtureGit(t, target, "status", "--porcelain"); strings.TrimSpace(got) != "" {
+		t.Errorf("the restored tree is not clean:\n%s", got)
+	}
+}
+
+// killedClean leaves what a clean does that is killed when the tree is in the
+// trash and so many of its git directories are where they are kept.
+func (f *cleanFixture) killedClean(recovery *ops.Recovery, path string, moved int) (id, trashed, kept string) {
+	t := f.t
+	t.Helper()
+	common := filepath.Join(f.main, ".git")
+	id, manifest, err := takeSnapshot(recovery, common)(t.Context(), wtree.SnapshotQuery{Task: "task", Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := gitrefs.IdentityAt(common, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirs, err := snapshot.GitDirsIn(path, manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dirs) < moved {
+		t.Skip("the tree has no such git directory")
+	}
+	if !slices.ContainsFunc(dirs, func(dir snapshot.GitDir) bool { return dir.Place == snapshot.KeptOwn }) {
+		dirs = append(dirs, snapshot.GitDir{Path: identity.GitDir, Place: snapshot.KeptOwn})
+		done, err := identity.Lock(gitrefs.CleanLock(id), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done()
+	}
+	repositories, err := snapshot.Repositories(dirs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept = snapshot.KeptGitDirs(common, "task", id)
+	if err := (snapshot.Owner{Snapshot: id, Folder: snapshot.Folder(common, id), RootID: identity.RootID, Repositories: repositories}).Claim(kept); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range dirs[:moved] {
+		to := filepath.Join(kept, dir.Place)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(to), 0o700), os.Rename(dir.Path, to)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if trashed, err = wtree.MoveToTrash(common, path, "task-"+id); err != nil {
+		t.Fatal(err)
+	}
+	return id, trashed, kept
+}
+
+func TestUndoFinishesACleanThatWasKilled(t *testing.T) {
+	for _, mode := range []string{"clone", "submodule", "submodule in its own folder", "clone with a submodule in its own folder"} {
+		for moved := range 2 {
+			for _, elsewhere := range []string{"", "-copy"} {
+				t.Run(fmt.Sprintf("%s/%d moved/to it%s", mode, moved, elsewhere), func(t *testing.T) {
+					f := newCleanFixture(t, "[]")
+					tree := f.treeWithRepositories(mode)
+					recovery, closeStore, err := f.svc.recovery()
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer closeStore()
+					id, _, _ := f.killedClean(recovery, tree.path, moved)
+					fixtureGit(t, f.main, "worktree", "prune", "--expire=now")
+					target := tree.path + elsewhere
+					restored, err := recovery.Undo(t.Context(), ops.UndoRequest{Snapshot: id, Target: target})
+					if err != nil {
+						t.Fatal(err)
+					}
+					tree.isBackAt(t, target, restored.Notes)
+				})
+			}
+		}
+	}
+}
+
+// A clean that was killed before it took the tree left its lock, which is no
+// person's.
+func TestATreeThatAKilledCleanLockedCanBeCleaned(t *testing.T) {
+	f := newCleanFixture(t, "[]")
+	tree, _ := f.addTask("task", true, time.Now())
+	common := filepath.Join(f.main, ".git")
+	identity, err := gitrefs.IdentityAt(common, tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovery, closeStore, err := f.svc.recovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore()
+	id, _, err := takeSnapshot(recovery, common)(t.Context(), wtree.SnapshotQuery{Task: "task", Path: tree})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, err := identity.Lock(gitrefs.CleanLock(id), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The reason alone can be a person's, and what is kept can be of another tree.
+	kept := snapshot.KeptGitDirs(common, "task", id)
+	for _, root := range []string{"", "another", identity.RootID} {
+		if root != "" {
+			if err := (snapshot.Owner{Snapshot: id, Folder: snapshot.Folder(common, id), RootID: root, Repositories: []string{"git"}}).Claim(kept); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if root != identity.RootID {
+			if plans := f.plan(WorktreeCleanPlanRequest{Selector: tree}).Plans; len(plans) != 1 || !strings.Contains(plans[0].Blocked, "locked") {
+				t.Errorf("root %q: %+v", root, plans)
+			}
+			if err := os.RemoveAll(kept); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	plans := f.plan(WorktreeCleanPlanRequest{Selector: tree}).Plans
+	if reports := f.cleanPlanned(plans); !strings.Contains(reports[0].Error, "in use") || !stands(t, tree) {
+		t.Errorf("two cleans have one tree: %+v", reports)
+	}
+	done()
+	if reports := f.cleanPlanned(plans); reports[0].Error != "" || len(reports[0].Warnings) != 0 || stands(t, tree) {
+		t.Errorf("%+v", reports)
+	}
+}
+
+// A clone used to keep its own snapshots, and a submodule still does. They outlive
+// the tree, and each has its own time.
+func TestCleanKeepsTheSnapshotsThatAreInTheTree(t *testing.T) {
+	for _, mode := range []string{"clone", "submodule", "submodule in its own folder"} {
+		for _, first := range []string{"old", "new"} {
+			t.Run(mode+"/"+first+" expires first", func(t *testing.T) {
+				f := newCleanFixture(t, "[]")
+				tree := f.treeWithRepositories(mode)
+				recovery, closeStore, err := f.svc.recovery()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer closeStore()
+				of, common := tree.path, filepath.Join(f.main, ".git")
+				if mode != "clone" {
+					of = filepath.Join(tree.path, "dep")
+				}
+				writeFile(t, of, "private.txt", "mine\n")
+				op, err := recovery.Snapshot(t.Context(), ops.SnapshotRequest{Task: "task", Worktree: of})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(filepath.Join(of, "private.txt")); err != nil {
+					t.Fatal(err)
+				}
+
+				// Something else is in its place, so nothing may be moved.
+				inTheWay := snapshot.Folder(common, op.ID)
+				if err := os.MkdirAll(inTheWay, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				clean := func() WorktreeCleanReport {
+					return f.cleanTask("task", WorktreeCleanRequest{Force: true, PullRequestHeads: map[string]string{}})
+				}
+				if report := clean(); !strings.Contains(report.Error, op.ID) || !stands(t, tree.path) {
+					t.Fatalf("%+v", report)
+				}
+				if err := os.Remove(inTheWay); err != nil {
+					t.Fatal(err)
+				}
+				report := clean()
+				if report.Error != "" || stands(t, tree.path) {
+					t.Fatalf("%+v", report)
+				}
+
+				ids := map[string]string{"old": op.ID, "new": report.Snapshot}
+				undo := func(which, target string) {
+					t.Helper()
+					if _, err := recovery.Undo(t.Context(), ops.UndoRequest{Snapshot: ids[which], Target: target}); err != nil {
+						t.Fatal(err)
+					}
+					file := map[string]string{"old": "private.txt", "new": ".git"}[which]
+					if _, err := os.Lstat(filepath.Join(target, file)); err != nil {
+						t.Error(err)
+					}
+				}
+				undo("old", tree.path+"-old")
+				undo("new", tree.path+"-new")
+				if _, err := recovery.Export(t.Context(), filepath.Join(f.root, "export")); err != nil {
+					t.Error(err)
+				}
+
+				db, err := store.Open(filepath.Join(f.svc.StateDir, "daemon", "account.db"), store.Writer, store.KindAccount)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer db.Close()
+				expire := func(which string) {
+					t.Helper()
+					if _, err := db.Exec("UPDATE snapshots SET created = 1 WHERE id = ?", ids[which]); err != nil {
+						t.Fatal(err)
+					}
+					if gone, err := recovery.Sweep(t.Context()); err != nil || !slices.Equal(gone, []string{ids[which]}) {
+						t.Fatalf("%v %v", gone, err)
+					}
+				}
+				second := map[string]string{"old": "new", "new": "old"}[first]
+				expire(first)
+				undo(second, tree.path+"-again")
+				expire(second)
+				// The refused clean keeps the snapshot that it took.
+				records, err := recovery.Snapshots()
+				if err != nil || len(records) != 1 || records[0].ID == ids["old"] || records[0].ID == ids["new"] {
+					t.Fatalf("%+v %v", records, err)
+				}
+				if left, _ := filepath.Glob(filepath.Join(common, "herdsman", "snapshots", "*")); !slices.Equal(left, []string{records[0].Dir}) {
+					t.Errorf("left %v", left)
+				}
+				if left, _ := filepath.Glob(filepath.Join(common, "herdsman", "trash", "*-repositories")); len(left) != 0 {
+					t.Errorf("left %v", left)
+				}
+			})
+		}
+	}
+}
+
+// A person can start a reason with the same words, also between plan and clean.
+func TestCleanTakesNoTreeThatAPersonLocked(t *testing.T) {
+	f := newCleanFixture(t, "[]")
+	tree, _ := f.addTask("task", true, time.Now())
+	plans := f.plan(WorktreeCleanPlanRequest{Selector: tree}).Plans
+	fixtureGit(t, f.main, "worktree", "lock", "--reason", "herdsman clean must wait for release", tree)
+	if reports := f.cleanPlanned(plans); !strings.Contains(reports[0].Error, "locked") || !stands(t, tree) {
+		t.Errorf("%+v", reports)
+	}
+}
+
+// What cannot be moved out of the trash goes with the snapshot, so undo stops.
+func TestUndoStopsAtARepositoryInTheTrash(t *testing.T) {
+	f := newCleanFixture(t, "[]")
+	tree := f.treeWithRepositories("clone")
+	recovery, closeStore, err := f.svc.recovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore()
+	id, trashed, kept := f.killedClean(recovery, tree.path, 0)
+	inTheWay := filepath.Join(kept, snapshot.KeptOwn, "other")
+	if err := os.MkdirAll(inTheWay, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := recovery.Undo(t.Context(), ops.UndoRequest{Snapshot: id}); err == nil || !strings.Contains(err.Error(), trashed) || stands(t, tree.path) {
+		t.Fatalf("%v does not name %s", err, trashed)
+	}
+	if err := os.RemoveAll(filepath.Dir(inTheWay)); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := recovery.Undo(t.Context(), ops.UndoRequest{Snapshot: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree.isBackAt(t, tree.path, restored.Notes)
+}
+
+// Another folder can have come to the place in the trash.
+func TestUndoTakesNothingFromAnotherTreeInTheTrash(t *testing.T) {
+	f := newCleanFixture(t, "[]")
+	tree := f.treeWithRepositories("clone")
+	recovery, closeStore, err := f.svc.recovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore()
+	id, trashed, _ := f.killedClean(recovery, tree.path, 0)
+	if err := os.Rename(trashed, trashed+"-aside"); err != nil {
+		t.Fatal(err)
+	}
+	fixtureGit(t, f.main, "init", "-q", trashed)
+	restored, err := recovery.Undo(t.Context(), ops.UndoRequest{Snapshot: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stands(t, filepath.Join(trashed, ".git")) {
+		t.Error("the git directory of another tree was taken")
+	}
+	if len(restored.Notes) != 1 || !strings.Contains(restored.Notes[0], "not put back") {
+		t.Errorf("notes %q", restored.Notes)
+	}
+}
+
+// A submodule that is not checked out is in no snapshot, but its repository was
+// there.
+func TestUndoSaysThatTheRepositoryOfADeinitializedSubmoduleIsGone(t *testing.T) {
+	f := newCleanFixture(t, "[]")
+	tree := f.treeWithRepositories("submodule")
+	fixtureGit(t, f.main, "merge", "-q", "--ff-only", "feat/task")
+	fixtureGit(t, tree.path, "submodule", "deinit", "-q", "-f", "dep")
+	done := f.cleanPlanned(f.plan(WorktreeCleanPlanRequest{Selector: tree.path}).Plans)[0]
+	recovery, closeStore, err := f.svc.recovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore()
+	restored, err := recovery.Undo(t.Context(), ops.UndoRequest{Snapshot: done.Snapshot})
+	if err != nil || len(restored.Notes) != 0 {
+		t.Fatalf("%+v %v", restored, err)
+	}
+	kept := snapshot.KeptGitDirs(filepath.Join(f.main, ".git"), "task", done.Snapshot)
+	for gone, want := range map[string]string{filepath.Join(kept, "git", "modules", "dep"): "git/modules/dep", kept: "submodules dep"} {
+		if err := os.Rename(gone, gone+"-aside"); err != nil {
+			t.Fatal(err)
+		}
+		restored, err := recovery.Undo(t.Context(), ops.UndoRequest{Snapshot: done.Snapshot, Target: tree.path + "-" + filepath.Base(gone)})
+		if err != nil || len(restored.Notes) != 1 || !strings.Contains(restored.Notes[0], want) || !strings.Contains(restored.Notes[0], "only there") {
+			t.Fatalf("%+v %v", restored, err)
+		}
+		if err := os.Rename(gone+"-aside", gone); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The clean finds nothing to refuse here, and undo gives back what only the
+// repositories had, or says that it did not.
+func TestUndoPutsBackTheRepositoriesOfACleanedTree(t *testing.T) {
+	for _, mode := range []string{"clone", "submodule", "submodule in its own folder"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newCleanFixture(t, "[]")
+			ctx, tree := t.Context(), f.treeWithRepositories(mode)
+			path := tree.path
+			if mode != "clone" {
+				fixtureGit(t, f.main, "merge", "-q", "--ff-only", "feat/task")
+			}
+			// The main repository's branch of the same name is another one.
+			before := fixtureGit(t, f.main, "for-each-ref", "refs/heads/feat")
+			if mode == "clone" {
+				fixtureGit(t, f.main, "branch", "feat/task", "main")
+				before = fixtureGit(t, f.main, "for-each-ref", "refs/heads/feat")
+			}
+			plans := f.plan(WorktreeCleanPlanRequest{Selector: path}).Plans
+			if len(plans) != 1 || plans[0].NeedsForce || (plans[0].BranchAction == "keep") != (mode == "clone") {
+				t.Fatalf("%+v", plans)
+			}
+			plan := plans[0]
+			done, err := f.svc.Clean(ctx, WorktreeCleanRequest{Dir: f.main, PullRequestHeads: map[string]string{},
+				Trees: []WorktreeCleanTree{{Task: plan.Task, Branch: plan.Branch, Path: path, Head: plan.Head, Identity: plan.Identity}}})
+			if err != nil || done.Reports[0].Error != "" || len(done.Reports[0].Kept) != 1 || stands(t, path) {
+				t.Fatalf("%+v %v", done, err)
+			}
+			if after := fixtureGit(t, f.main, "for-each-ref", "refs/heads/feat"); (after == before) != (mode == "clone") || done.Reports[0].BranchDeleted == (mode == "clone") {
+				t.Errorf("the branches %q became %q, %+v", before, after, done.Reports[0])
+			}
+			recovery, closeStore, err := f.svc.recovery()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeStore()
+			// The repositories stay with the snapshot, so it can be restored twice.
+			for _, target := range []string{path, path + "-copy"} {
+				restored, err := recovery.Undo(ctx, ops.UndoRequest{Snapshot: done.Reports[0].Snapshot, Target: target})
+				if err != nil {
+					t.Fatal(err)
+				}
+				tree.isBackAt(t, target, restored.Notes)
+			}
+			if err := os.RemoveAll(snapshot.KeptGitDirs(filepath.Join(f.main, ".git"), "task", done.Reports[0].Snapshot)); err != nil {
+				t.Fatal(err)
+			}
+			restored, err := recovery.Undo(ctx, ops.UndoRequest{Snapshot: done.Reports[0].Snapshot, Target: path + "-without"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			advice := "git submodule update --init"
+			if mode == "clone" {
+				advice = "git fetch"
+			}
+			if len(restored.Notes) != 1 || !strings.Contains(restored.Notes[0], "not put back") || !strings.Contains(restored.Notes[0], advice) {
+				t.Errorf("notes %q", restored.Notes)
+			}
+		})
 	}
 }
 

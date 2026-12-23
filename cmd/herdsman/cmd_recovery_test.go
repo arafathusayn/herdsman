@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -16,12 +17,13 @@ type fakeOps struct {
 	daemonv1.OpsService
 	undo   *daemonv1.UndoRequest
 	export *daemonv1.ExportRequest
+	notes  []string
 	fail   error
 }
 
 func (f *fakeOps) Undo(_ context.Context, q *daemonv1.UndoRequest) (*daemonv1.UndoResponse, error) {
 	f.undo = q
-	return &daemonv1.UndoResponse{OperationId: "OP1", Target: "/x/tree", Original: true}, f.fail
+	return &daemonv1.UndoResponse{OperationId: "OP1", Target: "/x/tree", Original: true, Notes: f.notes}, f.fail
 }
 
 func (f *fakeOps) Export(_ context.Context, q *daemonv1.ExportRequest) (*daemonv1.ExportResponse, error) {
@@ -52,8 +54,13 @@ func withFakeImport(t *testing.T, fail error) *[2]string {
 
 func TestUndoVerb(t *testing.T) {
 	fake := withFakeOps(t, nil)
+	out, _, code := call(t, "undo", "OP1", "--json")
+	if code != 0 || strings.Contains(out, "notes") {
+		t.Fatalf("%d %q", code, out)
+	}
+	fake.notes = []string{"run git restore . in dep"}
 	out, errOut, code := call(t, "undo", "OP1", "--to", "/x/tree")
-	if code != 0 || !strings.Contains(out, "/x/tree") {
+	if code != 0 || out != "restored to /x/tree\n  note: run git restore . in dep\n" {
 		t.Fatalf("%d %q %q", code, out, errOut)
 	}
 	if fake.undo.GetSnapshot() != "OP1" || fake.undo.GetTarget() != "/x/tree" {
@@ -61,7 +68,8 @@ func TestUndoVerb(t *testing.T) {
 	}
 	out, _, code = call(t, "undo", "OP1", "--json")
 	var parsed map[string]any
-	if code != 0 || json.Unmarshal([]byte(out), &parsed) != nil || parsed["target"] != "/x/tree" {
+	if code != 0 || json.Unmarshal([]byte(out), &parsed) != nil || parsed["target"] != "/x/tree" ||
+		!reflect.DeepEqual(parsed["notes"], []any{"run git restore . in dep"}) {
 		t.Fatalf("%d %q", code, out)
 	}
 }

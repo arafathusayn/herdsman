@@ -2,12 +2,16 @@ package wtree
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/arafathusayn/herdsman/internal/gitrefs"
+	"github.com/arafathusayn/herdsman/internal/snapshot"
+	"github.com/arafathusayn/herdsman/internal/sys"
 )
 
 // newSubmoduleRig lands a tree with the submodule dep, which has one of its own
@@ -93,34 +97,318 @@ func TestCleanKeepsWorkThatOnlyASubmodulesRepositoryHas(t *testing.T) {
 			if err != nil || r.exists(r.tree) || r.exists(r.req.Tree.GitDir) {
 				t.Fatalf("%+v %v", report, err)
 			}
-			kept, err := filepath.Glob(filepath.Join(TrashDir(r.common), "*-repositories"))
-			if err != nil || len(kept) != 1 {
-				t.Fatalf("%v %v", kept, err)
-			}
-			if got := rigGit(t, filepath.Join(kept[0], repo), "--git-dir=.", "--work-tree=.", "cat-file", "-t", tip); got != "commit" {
+			if got := r.kept(report, "git/modules/"+repo, "cat-file", "-t", tip); got != "commit" {
 				t.Errorf("%s is a %q", tip, got)
-			}
-			if len(report.Warnings) != 1 || !strings.Contains(report.Warnings[0], kept[0]) {
-				t.Errorf("warnings %q do not say where %s is", report.Warnings, kept[0])
 			}
 		})
 	}
 }
 
-func TestCleanRemovesASubmodulesRepositoryThatIsPublished(t *testing.T) {
-	r, _, _ := newSubmoduleRig(t)
-	report, err := Clean(t.Context(), r.deps, r.req)
-	if err != nil || r.exists(r.req.Tree.GitDir) || len(report.Warnings) != 0 {
-		t.Fatalf("%+v %v", report, err)
+// kept runs git in one of the git directories that a clean kept, whose report
+// has to say where they are.
+func (r *cleanRig) kept(report *CleanReport, repo string, args ...string) string {
+	r.t.Helper()
+	at := snapshot.KeptGitDirs(r.common, r.req.Task, report.Snapshot)
+	if !strings.Contains(strings.Join(report.Kept, " "), at) || !strings.Contains(strings.Join(report.Kept, " "), "MiB") || len(report.Warnings) != 0 {
+		r.t.Errorf("%+v does not say where %s is, and its size", report, at)
 	}
-	if kept, _ := filepath.Glob(filepath.Join(TrashDir(r.common), "*-repositories")); len(kept) != 0 {
-		t.Errorf("kept %v", kept)
+	return rigGit(r.t, filepath.Join(at, repo), append([]string{"--git-dir=.", "--work-tree=."}, args...)...)
+}
+
+// What only a repository has cannot be told for sure. So the clean that finds
+// nothing to refuse loses nothing either.
+func TestCleanKeepsTheRepositoriesWhateverTheyHave(t *testing.T) {
+	aside := func(name string, args ...string) func(*testing.T, *cleanRig, string) string {
+		return func(t *testing.T, _ *cleanRig, inner string) string {
+			tip := commitAside(t, inner, "branch", name)
+			if len(args) > 0 {
+				rigGit(t, inner, args...)
+			}
+			return tip
+		}
+	}
+	for name, leave := range map[string]func(t *testing.T, r *cleanRig, inner string) string{
+		"an annotated tag of a published commit": func(t *testing.T, _ *cleanRig, inner string) string {
+			rigGit(t, inner, "tag", "-a", "only-here", "-m", "private notes", "HEAD")
+			return rigGit(t, inner, "rev-parse", "refs/tags/only-here")
+		},
+		"a ref to a file": func(t *testing.T, _ *cleanRig, inner string) string {
+			draft := filepath.Join(t.TempDir(), "draft")
+			write(t, draft, "only copy")
+			tip := rigGit(t, inner, "hash-object", "-w", draft)
+			rigGit(t, inner, "update-ref", "refs/drafts/private", tip)
+			return tip
+		},
+		"a commit that a branch left": aside("mine", "branch", "-f", "mine", "HEAD"),
+		"a ref in herdsman's own space": func(t *testing.T, _ *cleanRig, inner string) string {
+			return commitAside(t, inner, "update-ref", "refs/herdsman/notes")
+		},
+		"an earlier stash": func(t *testing.T, _ *cleanRig, inner string) string {
+			write(t, filepath.Join(inner, "inner.txt"), "private\n")
+			rigGit(t, inner, "stash", "-q")
+			tip := rigGit(t, inner, "rev-parse", "refs/stash")
+			rigGit(t, inner, "update-ref", "refs/stash", "HEAD")
+			return tip
+		},
+		"a branch that its remote has no more": func(t *testing.T, r *cleanRig, inner string) string {
+			tip := commitAside(t, inner, "branch", "personal")
+			rigGit(t, inner, "push", "-q", "origin", "personal")
+			rigGit(t, filepath.Join(filepath.Dir(r.tree), "inner"), "branch", "-q", "-D", "personal")
+			return tip
+		},
+		"a stash after the last question": func(t *testing.T, r *cleanRig, inner string) string {
+			write(t, filepath.Join(inner, "inner.txt"), "late\n")
+			tip := rigGit(t, inner, "stash", "create")
+			rigGit(t, inner, "checkout", "-q", "inner.txt")
+			asked := 0
+			r.deps.StillPlanned = func(context.Context) error {
+				if asked++; asked == 2 {
+					rigGit(t, inner, "stash", "store", tip)
+				}
+				return nil
+			}
+			return tip
+		},
+		"nothing": func(t *testing.T, _ *cleanRig, inner string) string { return rigGit(t, inner, "rev-parse", "HEAD") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, _, inner := newSubmoduleRig(t)
+			tip := leave(t, r, inner)
+			r.deps.Drain = os.RemoveAll
+			report, err := Clean(t.Context(), r.deps, r.req)
+			if err != nil || r.exists(r.req.Tree.GitDir) {
+				t.Fatalf("%+v %v", report, err)
+			}
+			r.kept(report, "git/modules/dep/modules/inner", "cat-file", "-e", tip)
+		})
 	}
 }
 
-// A repository that a submodule holds in its own folder is deleted with the
-// files, so there the loss has to be named.
-func TestCleanRefusesWorkInARepositoryInsideASubmodulesFolder(t *testing.T) {
+// A git directory that would lose something by the move, or make another
+// worktree lose it, stops the clean before anything is moved.
+func TestCleanRefusesARepositoryThatCannotBeKeptWhole(t *testing.T) {
+	borrow := func(where func(r *cleanRig, admin string) (store, line string)) func(*testing.T, *cleanRig, string, string) {
+		return func(t *testing.T, r *cleanRig, _, admin string) {
+			store, line := where(r, admin)
+			if err := os.MkdirAll(store, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(admin, "objects", "info", "alternates"), line+"\n")
+		}
+	}
+	for name, test := range map[string]struct {
+		change func(t *testing.T, r *cleanRig, inner, admin string)
+		want   string
+	}{
+		"it borrows from the tree": {borrow(func(r *cleanRig, _ string) (string, string) {
+			store := filepath.Join(r.tree, "node_modules", "objects")
+			return store, store
+		}), "git repack -a -d"},
+		"it borrows by a file that is a link": {func(t *testing.T, r *cleanRig, _, admin string) {
+			store, file := filepath.Join(r.tree, "node_modules", "objects"), filepath.Join(admin, "objects", "info", "alternates")
+			if err := os.MkdirAll(store, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			write(t, file+".local", store+"\n")
+			if err := os.Symlink("alternates.local", file); err != nil {
+				t.Fatal(err)
+			}
+		}, "git repack -a -d"},
+		"it borrows by a file in a folder that is a link": {func(t *testing.T, r *cleanRig, _, admin string) {
+			store, info := filepath.Join(r.tree, "node_modules", "objects"), filepath.Join(admin, "objects", "info")
+			if err := os.MkdirAll(store, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(admin, "shared", "alternates"), store+"\n")
+			if err := errors.Join(os.RemoveAll(info), os.Symlink("../shared", info)); err != nil {
+				t.Fatal(err)
+			}
+		}, "git repack -a -d"},
+		"it borrows through another store": {func(t *testing.T, r *cleanRig, _, admin string) {
+			store, outside := filepath.Join(r.tree, "node_modules", "objects"), filepath.Join(t.TempDir(), "objects")
+			if err := os.MkdirAll(store, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(outside, "info", "alternates"), store+"\n")
+			write(t, filepath.Join(admin, "objects", "info", "alternates"), outside+"\n")
+		}, "git repack -a -d"},
+		"it borrows by a relative path": {borrow(func(r *cleanRig, admin string) (string, string) {
+			store := filepath.Join(filepath.Dir(r.tree), "objects")
+			line, err := filepath.Rel(filepath.Join(admin, "objects"), store)
+			if err != nil {
+				r.t.Fatal(err)
+			}
+			return store, line
+		}), "git repack -a -d"},
+		"a part of it is in the tree": {func(t *testing.T, r *cleanRig, _, admin string) {
+			logs := filepath.Join(r.tree, "node_modules", "logs")
+			if err := os.MkdirAll(filepath.Dir(logs), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(filepath.Join(admin, "logs"), logs); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(logs, filepath.Join(admin, "logs")); err != nil {
+				t.Fatal(err)
+			}
+		}, "is a link to"},
+		"it has a worktree of its own": {func(t *testing.T, r *cleanRig, inner, _ string) {
+			rigGit(t, inner, "worktree", "add", "-q", "--detach", filepath.Join(filepath.Dir(r.tree), "mine"))
+		}, "remove that worktree first"},
+		"it cannot be read": {func(t *testing.T, _ *cleanRig, _, admin string) {
+			heads := filepath.Join(admin, "refs", "heads")
+			if err := os.Chmod(heads, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(heads, 0o755) })
+		}, "readable"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, _, inner := newSubmoduleRig(t)
+			admin := rigGit(t, inner, "rev-parse", "--absolute-git-dir")
+			test.change(t, r, inner, admin)
+			r.deps.Drain = func(string) error { t.Error("something was drained"); return nil }
+			for _, force := range []bool{false, true} {
+				r.req.Force = force
+				_, err := Clean(t.Context(), r.deps, r.req)
+				r.assertKept(err)
+				if !strings.Contains(err.Error(), test.want) || !r.exists(admin) {
+					t.Errorf("forced %v: %v", force, err)
+				}
+			}
+		})
+	}
+}
+
+// What a repository borrows from a place that stays is there afterwards, and a
+// hook that is a link to the tree's own script is no loss.
+func TestCleanKeepsARepositoryThatNeedsWhatStays(t *testing.T) {
+	r, _, inner := newSubmoduleRig(t)
+	admin := rigGit(t, inner, "rev-parse", "--absolute-git-dir")
+	store := filepath.Join(t.TempDir(), "store")
+	rigGit(t, r.main, "init", "-q", "--bare", store)
+	tip := rigGit(t, store, "commit-tree", "-m", "borrowed", rigGit(t, store, "mktree"))
+	write(t, filepath.Join(admin, "objects", "info", "alternates"), filepath.Join(store, "objects")+"\n")
+	if err := errors.Join(os.MkdirAll(filepath.Join(admin, "hooks"), 0o755), os.Symlink(filepath.Join(r.tree, "a.txt"), filepath.Join(admin, "hooks", "post-merge"))); err != nil {
+		t.Fatal(err)
+	}
+	report, err := Clean(t.Context(), r.deps, r.req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.kept(report, "git/modules/dep/modules/inner", "cat-file", "-e", tip)
+}
+
+// What clean owns is written down before the tree is in the trash, with the
+// repositories that are not checked out.
+func TestCleanWritesDownWhatItKeeps(t *testing.T) {
+	r, dep, _ := newSubmoduleRig(t)
+	rigGit(t, dep, "submodule", "deinit", "-q", "-f", "inner")
+	rigGit(t, r.tree, "submodule", "deinit", "-q", "-f", "dep")
+	report, err := Clean(t.Context(), r.deps, r.req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := snapshot.ReadOwner(snapshot.KeptGitDirs(r.common, "a", report.Snapshot))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := snapshot.Owner{Schema: "1.0.0", Snapshot: report.Snapshot, Folder: snapshot.Folder(r.common, report.Snapshot), RootID: r.req.Tree.RootID,
+		Repositories: []string{"git", "git/modules/dep", "git/modules/dep/modules/inner"}}
+	if !reflect.DeepEqual(*owner, want) {
+		t.Errorf("%+v, want %+v", *owner, want)
+	}
+}
+
+// Git takes a record without its tree for that of a deleted worktree. Until clean
+// has it, a prune must not.
+func TestAPruneLeavesTheRecordThatCleanCouldNotTake(t *testing.T) {
+	r, _, inner := newSubmoduleRig(t)
+	tip := commitAside(t, inner, "branch", "personal")
+	r.req.Force = true
+	records := filepath.Join(r.common, "worktrees")
+	if err := os.Chmod(records, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(records, 0o700) })
+	report, err := Clean(t.Context(), r.deps, r.req)
+	if err != nil || r.exists(r.tree) || !strings.Contains(strings.Join(report.Warnings, "\n"), "stays") {
+		t.Fatalf("%+v %v", report, err)
+	}
+	if err := os.Chmod(records, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rigGit(t, r.main, "worktree", "prune", "--expire=now")
+	rigGit(t, filepath.Join(r.req.Tree.GitDir, "modules", "dep", "modules", "inner"), "--git-dir=.", "--work-tree=.", "cat-file", "-e", tip)
+}
+
+// What clean keeps goes with the snapshot, so the snapshot must be there.
+func TestCleanHoldsItsSnapshot(t *testing.T) {
+	remove := func(r *cleanRig) error {
+		return snapshot.Remove(snapshot.Folder(r.common, "s1"), func() error { return nil })
+	}
+	r := newCleanRig(t)
+	r.land()
+	r.deps.PreClean = func(context.Context) error { return remove(r) }
+	_, err := Clean(t.Context(), r.deps, r.req)
+	r.assertKept(err)
+	if !strings.Contains(err.Error(), "the snapshot is gone") {
+		t.Error(err)
+	}
+
+	r = newCleanRig(t)
+	r.land()
+	var held []error
+	hooked := false
+	r.deps.PreClean = func(context.Context) error { hooked = true; return nil }
+	r.deps.StillPlanned = func(context.Context) error {
+		if hooked { // The first question comes before the hold.
+			held = append(held, remove(r))
+		}
+		return nil
+	}
+	r.deps.Drain = func(string) error { held = append(held, remove(r)); return nil }
+	if _, err := Clean(t.Context(), r.deps, r.req); err != nil {
+		t.Fatal(err)
+	}
+	if len(held) != 2 || !errors.Is(held[0], sys.ErrLocked) || !errors.Is(held[1], sys.ErrLocked) {
+		t.Errorf("%v", held)
+	}
+	if err := remove(r); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestCleanTakesNoPlaceThatHasSomething(t *testing.T) {
+	for _, trash := range []bool{false, true} {
+		r := newCleanRig(t)
+		r.land()
+		place := snapshot.KeptGitDirs(r.common, "a", "s1")
+		if trash {
+			place = snapshot.TrashedTree(r.common, "a", "s1")
+		}
+		write(t, filepath.Join(place, "private"), "mine")
+		_, err := Clean(t.Context(), r.deps, r.req)
+		r.assertKept(err)
+		left, err := os.ReadDir(TrashDir(r.common))
+		if err != nil || len(left) != 1 || !r.exists(filepath.Join(place, "private")) {
+			t.Errorf("%v %v", left, err)
+		}
+	}
+}
+
+func TestCleanSaysNothingOfATreeWithoutOtherRepositories(t *testing.T) {
+	r := newCleanRig(t)
+	r.land()
+	report, err := Clean(t.Context(), r.deps, r.req)
+	if err != nil || len(report.Kept)+len(report.Warnings) != 0 {
+		t.Fatalf("%+v %v", report, err)
+	}
+}
+
+// A submodule can have its repository in its own folder, in the tree that is
+// deleted.
+func TestCleanKeepsARepositoryInsideASubmodulesFolder(t *testing.T) {
 	r, dep, inner := newSubmoduleRig(t)
 	admin := rigGit(t, inner, "rev-parse", "--absolute-git-dir")
 	rigGit(t, dep, "submodule", "deinit", "-q", "-f", "inner")
@@ -128,13 +416,18 @@ func TestCleanRefusesWorkInARepositoryInsideASubmodulesFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	rigGit(t, dep, "clone", "-q", filepath.Join(filepath.Dir(r.tree), "inner"), "inner")
-	commitAside(t, inner, "branch", "personal")
-	r.req.Force = true
+	tip := commitAside(t, inner, "branch", "personal")
 	_, err := Clean(t.Context(), r.deps, r.req)
 	r.assertKept(err)
 	if !strings.Contains(err.Error(), "refs/heads/personal") {
 		t.Errorf("%v", err)
 	}
+	r.req.Force, r.deps.Drain = true, os.RemoveAll
+	report, err := Clean(t.Context(), r.deps, r.req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.kept(report, "tree/dep/inner/.git", "cat-file", "-e", tip)
 }
 
 // What stands at the path can change between the last question and the rename.
@@ -155,7 +448,7 @@ func TestCleanPutsBackAFolderThatIsNotThePlannedTree(t *testing.T) {
 	}
 	r.deps.Drain = func(string) error { t.Error("something was drained"); return nil }
 	_, err := Clean(t.Context(), r.deps, r.req)
-	if err == nil || !r.exists(filepath.Join(r.tree, "other.txt")) || !r.exists(filepath.Join(r.req.Tree.GitDir, "HEAD")) || !r.branchExists() {
+	if err == nil || !r.exists(filepath.Join(r.tree, "other.txt")) || !r.exists(filepath.Join(r.req.Tree.GitDir, "HEAD")) || r.exists(filepath.Join(r.req.Tree.GitDir, "locked")) || !r.branchExists() {
 		t.Errorf("%v", err)
 	}
 	if rows, err := r.state.Worktrees(t.Context()); err != nil || len(rows) != 1 {
