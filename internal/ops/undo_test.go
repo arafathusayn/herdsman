@@ -289,6 +289,9 @@ func TestUndoRestoresBesideAWorktreeThatStillHasTheBranch(t *testing.T) {
 	if res, err = r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id, Target: target}); err != nil {
 		t.Fatal(err)
 	}
+	if res.Original || res.Target != target {
+		t.Fatalf("restored elsewhere than asked: %+v", res)
+	}
 	assertBeside(t, target, head)
 	if got := read(t, filepath.Join(tree, "a.txt")); got != "later\n" {
 		t.Errorf("the live tree changed: %q", got)
