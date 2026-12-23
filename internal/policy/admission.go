@@ -100,7 +100,8 @@ func Admit(p Policy, op Operation, usage Usages, now time.Time) error {
 	return nil
 }
 
-// CheckCommand refuses a hook or automation command that runs a denied program.
+// CheckCommand refuses an automation command that runs a denied program. Hooks
+// are not checked: a person approves each of their commands instead.
 // It reads each simple command of a shell line, past redirections, assignments,
 // reserved words and wrappers such as env, and compares program base names. A
 // line whose program it cannot name for certain, because the name is computed

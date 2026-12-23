@@ -108,7 +108,7 @@ Policy holds safety limits. Unknown keys in this section are errors.
 
 | Key | Type | Description |
 | --- | --- | --- |
-| `deny` | array of string | Commands that hooks and automations may not run. |
+| `deny` | array of string | Commands that automations may not run. Hooks are not checked against this list; what guards them is a person's approval of each command. |
 | `landing` | string |  |
 | `max_agents` | integer |  |
 | `profile` | string |  |

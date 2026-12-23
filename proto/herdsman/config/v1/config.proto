@@ -255,7 +255,8 @@ enum LandMode {
 // Policy holds safety limits. Unknown keys in this section are errors.
 message Policy {
   PolicyBudget budget = 1;
-  // Commands that hooks and automations may not run.
+  // Commands that automations may not run. Hooks are not checked against this
+  // list; what guards them is a person's approval of each command.
   repeated string deny = 2;
   optional string landing = 3;
   optional int32 max_agents = 4;

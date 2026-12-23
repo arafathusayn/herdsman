@@ -331,7 +331,8 @@ export interface Merge {
 export interface Policy {
   budget?: PolicyBudget;
   /**
-   * Commands that hooks and automations may not run.
+   * Commands that automations may not run. Hooks are not checked against this
+   * list; what guards them is a person's approval of each command.
    */
   deny?: string[];
   landing?: string;

@@ -1747,7 +1747,8 @@ func (x *Merge) GetVerify() bool {
 type Policy struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	Budget *PolicyBudget          `protobuf:"bytes,1,opt,name=budget,proto3" json:"budget,omitempty"`
-	// Commands that hooks and automations may not run.
+	// Commands that automations may not run. Hooks are not checked against this
+	// list; what guards them is a person's approval of each command.
 	Deny      []string `protobuf:"bytes,2,rep,name=deny,proto3" json:"deny,omitempty"`
 	Landing   *string  `protobuf:"bytes,3,opt,name=landing,proto3,oneof" json:"landing,omitempty"`
 	MaxAgents *int32   `protobuf:"varint,4,opt,name=max_agents,json=maxAgents,proto3,oneof" json:"max_agents,omitempty"`
