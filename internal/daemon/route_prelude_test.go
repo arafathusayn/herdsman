@@ -149,6 +149,73 @@ func TestAPreludeStepRunsAsOftenAsItMay(t *testing.T) {
 	}
 }
 
+// A folder kept by a delete still holds the markers of the deleted start.
+func TestAStartInAKeptFolderRunsItsOwnPrelude(t *testing.T) {
+	halted, once := [2]string{"halted"}, [2]string{"once", "once = true\n"}
+	// 1.cmd is lost as an earlier version never wrote it, 2.rc as in a crash.
+	t.Run("another command", func(t *testing.T) {
+		startTwiceInOneFolder(t, [][2]string{{"old"}}, "1.cmd", [][2]string{{"new"}}, false, "ran old\nran new\n")
+	})
+	// Running the halted step again leaves the once step alone, whose number it has.
+	t.Run("changed places", func(t *testing.T) {
+		startTwiceInOneFolder(t, [][2]string{once, halted}, "2.rc", [][2]string{halted, once}, true, "ran once\nran halted\nran halted\n")
+	})
+}
+
+// startTwiceInOneFolder starts a route, loses a marker, deletes the route but
+// not its folder, and starts it again. A step is an argument and more settings.
+func startTwiceInOneFolder(t *testing.T, first [][2]string, lost string, second [][2]string, rerun bool, want string) {
+	t.Helper()
+	h := newHarness(t)
+	c := routeClient(t, h)
+	herdrtest.ServeWorld(h.fx).SetRun(true)
+	repo := filepath.Join(h.ph, "proj")
+	if err := os.MkdirAll(filepath.Join(repo, ".git", "info"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "init", "-q")
+	git(t, repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "base")
+	count, tool := filepath.Join(h.dir, "count"), filepath.Join(h.dir, "record")
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\necho \"ran $1\" >> '"+count+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	req := upRequest(repo)
+	req.DryRun, req.NoAdjutant, req.AdjutantCommand, req.OrchestratorCommand = false, true, "", ""
+	req.Caller = &daemonv1.UpCaller{Pid: int64(os.Getpid())}
+	up := func(steps [][2]string, want string) string {
+		t.Helper()
+		text := "[launch]\ncommand = [\"codex\"]\n"
+		for _, s := range steps {
+			text += "[[launch.prelude]]\nargv = [\"" + tool + "\", \"" + s[0] + "\"]\n" + s[1]
+		}
+		req.ConfigPath = writeLaunchConfig(t, h.dir, text)
+		if _, err := c.Route.Up(t.Context(), req); err != nil {
+			t.Fatal(err)
+		}
+		start := waitStart(t, c, req.Route, repo)
+		if start.GetState() != want {
+			t.Fatalf("%s: %s", start.GetState(), start.GetReason())
+		}
+		return filepath.Join(start.GetFolder(), ".steps", route.StepsOperation)
+	}
+	if err := os.Remove(filepath.Join(up(first, "done"), lost)); err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.Route.Delete(t.Context(), &daemonv1.RouteServiceDeleteRequest{Route: req.Route, Repo: repo, Force: true, KeepFolder: true, KeepWorktrees: true})
+	if err != nil || res.GetResult().GetState() != "done" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if rerun {
+		up(second, "stopped")
+		req.Continue, req.Verdicts = true, []*daemonv1.StepVerdict{{Step: 1, Verdict: "rerun"}}
+	}
+	up(second, "done")
+	got, err := os.ReadFile(count)
+	if err != nil || string(got) != want {
+		t.Fatalf("%q %v", got, err)
+	}
+}
+
 // A person can only confirm a pair whose checksum the route shows.
 func TestACoreRouteShowsThePairToConfirm(t *testing.T) {
 	h, w := newCoreHarness(t)

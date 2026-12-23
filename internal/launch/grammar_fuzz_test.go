@@ -1046,7 +1046,7 @@ func TestAReplacedCommandIsRemembered(t *testing.T) {
 		dir := t.TempDir()
 		run := func(n int, step Step, rc string) {
 			t.Helper()
-			if err := PrepareStep(dir, n, "/w", step); err != nil {
+			if err := PrepareStep(dir, n, Place{Cwd: "/w"}, step); err != nil {
 				t.Fatal(err)
 			}
 			writeFile(t, filepath.Join(dir, strconv.Itoa(n)+".start"), "")
@@ -1059,16 +1059,16 @@ func TestAReplacedCommandIsRemembered(t *testing.T) {
 		if c.n != 0 {
 			run(1, other, "0")
 		}
-		if got, err := ReadStepMarker(dir, n, "/w", c.step); err != nil || got != c.want {
+		if got, err := ReadStepMarker(dir, n, Place{Cwd: "/w"}, c.step); err != nil || got != c.want {
 			t.Errorf("%s: %+v %v, want %+v", name, got, err, c.want)
 		}
-		if got, err := ReadStepMarker(dir, n, "/elsewhere", c.step); err != nil || got != none {
+		if got, err := ReadStepMarker(dir, n, Place{Cwd: "/elsewhere"}, c.step); err != nil || got != none {
 			t.Errorf("%s, in another folder: %+v %v", name, got, err)
 		}
-		if err := ForgetStep(dir, n, "/w", c.step); err != nil {
+		if err := ForgetStep(dir, n, Place{Cwd: "/w"}, c.step); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := ReadStepMarker(dir, n, "/w", c.step); err != nil || got != none {
+		if got, err := ReadStepMarker(dir, n, Place{Cwd: "/w"}, c.step); err != nil || got != none {
 			t.Errorf("%s, forgotten: %+v %v", name, got, err)
 		}
 	}
@@ -1078,23 +1078,23 @@ func TestAReplacedCommandIsRemembered(t *testing.T) {
 func TestAStepThatMovedIsTheSameStep(t *testing.T) {
 	dir := t.TempDir()
 	once := Step{Command: Command{Argv: []string{"migrate"}}, Once: true}
-	if err := PrepareStep(dir, 1, "/w", once); err != nil {
+	if err := PrepareStep(dir, 1, Place{Cwd: "/w"}, once); err != nil {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(dir, "1.start"), "")
 	writeFile(t, filepath.Join(dir, "1.rc"), "0")
-	if got, err := ReadStepMarker(dir, 2, "/w", once); err != nil || got.State != MarkerFinished {
+	if got, err := ReadStepMarker(dir, 2, Place{Cwd: "/w"}, once); err != nil || got.State != MarkerFinished {
 		t.Fatalf("%+v %v", got, err)
 	}
 	// Two steps with one command are two steps, unless they may run only once.
 	twice := Step{Command: once.Command}
-	if got, err := ReadStepMarker(dir, 2, "/w", twice); err != nil || got.State != MarkerNotStarted {
+	if got, err := ReadStepMarker(dir, 2, Place{Cwd: "/w"}, twice); err != nil || got.State != MarkerNotStarted {
 		t.Fatalf("%+v %v", got, err)
 	}
-	if err := PrepareStep(dir, 2, "/w", twice); err != nil {
+	if err := PrepareStep(dir, 2, Place{Cwd: "/w"}, twice); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := ReadStepMarker(dir, 1, "/w", twice); err != nil || got.State != MarkerFinished {
+	if got, err := ReadStepMarker(dir, 1, Place{Cwd: "/w"}, twice); err != nil || got.State != MarkerFinished {
 		t.Fatalf("the first of the two lost its end: %+v %v", got, err)
 	}
 }
@@ -1102,13 +1102,22 @@ func TestAStepThatMovedIsTheSameStep(t *testing.T) {
 // The configuration and a launch line spell one command differently.
 func TestACommandHasOneIdentity(t *testing.T) {
 	line := Command{Argv: []string{"x"}}
-	if commandID("/w", line) != commandID("/w/", Command{Argv: []string{"x"}, Env: []EnvVar{}}) {
+	if commandID(Place{Cwd: "/w"}, line) != commandID(Place{Cwd: "/w/"}, Command{Argv: []string{"x"}, Env: []EnvVar{}}) {
 		t.Error("an empty environment is not none")
 	}
 	a := Command{Argv: []string{"x"}, Env: []EnvVar{{"A", "1"}, {"B", "2"}}}
 	b := Command{Argv: []string{"x"}, Env: []EnvVar{{"B", "2"}, {"A", "0"}, {"A", "1"}}}
-	if commandID("/w", a) != commandID("/w", b) || commandID("/w", a) == commandID("/w", line) {
+	if commandID(Place{Cwd: "/w"}, a) != commandID(Place{Cwd: "/w"}, b) || commandID(Place{Cwd: "/w"}, a) == commandID(Place{Cwd: "/w"}, line) {
 		t.Error("the environment's order or an overridden value counts")
+	}
+	// The launch's own variables count as much as the step's, Herdsman's never.
+	at := Place{Cwd: "/w", Env: map[string]string{"A": "0", "B": "2", "HERDSMAN_INBOX": "/i"}}
+	if commandID(at, Command{Argv: line.Argv, Env: []EnvVar{{"A", "1"}}}) != commandID(Place{Cwd: "/w"}, a) {
+		t.Error("a launch variable and a step's are not one environment")
+	}
+	at.Env["B"] = "3"
+	if commandID(at, line) == commandID(Place{Cwd: "/w"}, line) {
+		t.Error("the launch's environment does not count")
 	}
 }
 
@@ -1116,7 +1125,7 @@ func TestACommandHasOneIdentity(t *testing.T) {
 func TestOldMarkersGetTheirCommand(t *testing.T) {
 	dir := t.TempDir()
 	ran, now := Step{Command: Command{Argv: []string{"ran"}}}, Step{Command: Command{Argv: []string{"now"}}}
-	if err := NameMarkers(dir, 1, "/w", ran); err != nil {
+	if err := NameMarkers(dir, 1, Place{Cwd: "/w"}, ran); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "1.cmd")); err == nil {
@@ -1125,18 +1134,18 @@ func TestOldMarkersGetTheirCommand(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "1.start"), "")
 	writeFile(t, filepath.Join(dir, "1.rc"), "0")
 	for _, step := range []Step{ran, now} { // The first one counts.
-		if err := NameMarkers(dir, 1, "/w", step); err != nil {
+		if err := NameMarkers(dir, 1, Place{Cwd: "/w"}, step); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if got, err := ReadStepMarker(dir, 1, "/w", now); err != nil || got.State != MarkerNotStarted {
+	if got, err := ReadStepMarker(dir, 1, Place{Cwd: "/w"}, now); err != nil || got.State != MarkerNotStarted {
 		t.Fatalf("%+v %v", got, err)
 	}
-	if got, err := ReadStepMarker(dir, 1, "/w", ran); err != nil || got.State != MarkerFinished {
+	if got, err := ReadStepMarker(dir, 1, Place{Cwd: "/w"}, ran); err != nil || got.State != MarkerFinished {
 		t.Fatalf("%+v %v", got, err)
 	}
 	writeFile(t, filepath.Join(dir, "1.cmd"), "not a checksum")
-	if _, err := ReadStepMarker(dir, 1, "/w", ran); err == nil {
+	if _, err := ReadStepMarker(dir, 1, Place{Cwd: "/w"}, ran); err == nil {
 		t.Error("a damaged command was read")
 	}
 }
@@ -1148,7 +1157,7 @@ func TestMarkersBelongToTheirCommand(t *testing.T) {
 	first, second := Step{Command: Command{Argv: []string{"first"}}}, Step{Command: Command{Argv: []string{"second"}}}
 	read := func(step Step) Marker {
 		t.Helper()
-		marker, err := ReadStepMarker(dir, 1, dir, step)
+		marker, err := ReadStepMarker(dir, 1, Place{Cwd: dir}, step)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1162,7 +1171,7 @@ func TestMarkersBelongToTheirCommand(t *testing.T) {
 	if got := read(second); got.State != MarkerFinished {
 		t.Fatalf("a marker with no command: %+v", got)
 	}
-	if err := PrepareStep(dir, 1, dir, first); err != nil {
+	if err := PrepareStep(dir, 1, Place{Cwd: dir}, first); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(first); got.State != MarkerNotStarted {
@@ -1175,10 +1184,10 @@ func TestMarkersBelongToTheirCommand(t *testing.T) {
 	if got := read(second); got.State != MarkerNotStarted {
 		t.Fatalf("another command's marker: %+v", got)
 	}
-	if _, err := ReadStepMarker(dir, 0, dir, first); err == nil {
+	if _, err := ReadStepMarker(dir, 0, Place{Cwd: dir}, first); err == nil {
 		t.Error("step 0 was read")
 	}
-	if err := PrepareStep(dir, 0, dir, first); err == nil {
+	if err := PrepareStep(dir, 0, Place{Cwd: dir}, first); err == nil {
 		t.Error("step 0 was prepared")
 	}
 	if err := os.Remove(filepath.Join(dir, "1.cmd")); err != nil {
@@ -1187,10 +1196,10 @@ func TestMarkersBelongToTheirCommand(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, "1.cmd"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReadStepMarker(dir, 1, dir, first); err == nil {
+	if _, err := ReadStepMarker(dir, 1, Place{Cwd: dir}, first); err == nil {
 		t.Error("a folder was read as the command")
 	}
-	if err := PrepareStep(dir, 1, dir, first); err == nil {
+	if err := PrepareStep(dir, 1, Place{Cwd: dir}, first); err == nil {
 		t.Error("a folder was taken for the command")
 	}
 }

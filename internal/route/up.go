@@ -911,7 +911,7 @@ func applyPrelude(ctx context.Context, deps Deps, c *herdr.Client, d stepData) e
 		return err
 	}
 	step := *d.Launch
-	marker, err := launch.ReadStepMarker(stepsDir, d.N, d.paneFolder(), step)
+	marker, err := launch.ReadStepMarker(stepsDir, d.N, d.place(), step)
 	if err != nil {
 		return err
 	}
@@ -923,14 +923,14 @@ func applyPrelude(ctx context.Context, deps Deps, c *herdr.Client, d stepData) e
 		case launch.ActionFail, launch.ActionStop:
 			return errors.New(decisionText(decision))
 		case launch.ActionRun:
-			if err := launch.PrepareStep(stepsDir, d.N, d.paneFolder(), step); err != nil {
+			if err := launch.PrepareStep(stepsDir, d.N, d.place(), step); err != nil {
 				return err
 			}
 			line, err := launch.Wrap(stepsDir, d.N, step)
 			if err != nil {
 				return err
 			}
-			marker, err = submitAndWait(ctx, deps, c, d, line, func() (launch.Marker, error) { return launch.ReadStepMarker(stepsDir, d.N, d.paneFolder(), step) })
+			marker, err = submitAndWait(ctx, deps, c, d, line, func() (launch.Marker, error) { return launch.ReadStepMarker(stepsDir, d.N, d.place(), step) })
 			if err != nil {
 				return err
 			}
@@ -1009,7 +1009,7 @@ func probePrelude(_ context.Context, _ Deps, _ *herdr.Client, d stepData) (ops.V
 		return ops.Unknown, "", err
 	}
 	step := *d.Launch
-	marker, err := launch.ReadStepMarker(stepsDir, d.N, d.paneFolder(), step)
+	marker, err := launch.ReadStepMarker(stepsDir, d.N, d.place(), step)
 	if err != nil {
 		return ops.Unknown, err.Error(), nil
 	}
@@ -1160,7 +1160,7 @@ func Continue(e *ops.Engine, callers *Callers, p *UpPlan, op *ops.Operation, ove
 			if err != nil {
 				return err
 			}
-			if err := launch.ForgetStep(stepsDir, n, d.paneFolder(), *d.Launch); err != nil {
+			if err := launch.ForgetStep(stepsDir, n, d.place(), *d.Launch); err != nil {
 				return err
 			}
 		}
@@ -1202,13 +1202,13 @@ func NameMarkers(starts []*ops.Operation, folder string) error {
 				continue
 			}
 			if st.Effect == effectPrelude {
-				if err := launch.NameMarkers(stepsDir, d.N, d.paneFolder(), *d.Launch); err != nil {
+				if err := launch.NameMarkers(stepsDir, d.N, d.place(), *d.Launch); err != nil {
 					return err
 				}
 				continue
 			}
 			for _, s := range d.Core.Launch.Descriptor.Prelude {
-				if err := launch.NameMarkers(stepsDir, s.N, d.Core.Launch.Descriptor.Cwd, s.Step); err != nil {
+				if err := launch.NameMarkers(stepsDir, s.N, d.Core.Launch.Descriptor.Place(), s.Step); err != nil {
 					return err
 				}
 			}

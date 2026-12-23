@@ -53,18 +53,18 @@ func ReadMarker(stepsDir string, n int) (Marker, error) {
 	return readMarker(stepsDir, strconv.Itoa(n))
 }
 
-// ReadStepMarker reads the markers of step n as those of step in the folder cwd.
+// ReadStepMarker reads the markers of step n as those of step run at the place.
 // A later start of a route can have another command under the same number, or
-// the same one in another folder: that never ran, whatever the markers of the
+// the same one in another place: that never ran, whatever the markers of the
 // earlier one say. What is known of the command from another number, or from
 // before another one replaced it, counts when it must not be repeated: when it
 // was interrupted, and for a once step always. Markers that name no command, as
 // earlier versions left them, are the step's own; see NameMarkers.
-func ReadStepMarker(stepsDir string, n int, cwd string, step Step) (Marker, error) {
+func ReadStepMarker(stepsDir string, n int, at Place, step Step) (Marker, error) {
 	if err := checkStepNumber(n); err != nil {
 		return Marker{}, err
 	}
-	id := commandID(cwd, step.Command)
+	id := commandID(at, step.Command)
 	ran, err := markedCommand(stepsDir, n)
 	if err != nil {
 		return Marker{}, err
@@ -96,14 +96,24 @@ func ReadStepMarker(stepsDir string, n int, cwd string, step Step) (Marker, erro
 	return found, nil
 }
 
-// PrepareStep makes step n ready to run: it puts the markers of another command
-// aside, forgets this one's earlier runs and then records the command the next
-// markers will be of.
-func PrepareStep(stepsDir string, n int, cwd string, step Step) error {
+// PrepareStep makes step n ready to run: it forgets the step's earlier runs and
+// then records the command the next markers will be of.
+func PrepareStep(stepsDir string, n int, at Place, step Step) error {
+	if err := ForgetStep(stepsDir, n, at, step); err != nil {
+		return err
+	}
+	return nameMarkers(stepsDir, n, commandID(at, step.Command))
+}
+
+// ForgetStep removes what is known of step's runs, because it is to run again:
+// its markers under n, those put aside, and an interrupted run under another
+// number. A run that ended under another number is that step's. The markers of
+// another command under n are put aside.
+func ForgetStep(stepsDir string, n int, at Place, step Step) error {
 	if err := checkStepNumber(n); err != nil {
 		return err
 	}
-	id := commandID(cwd, step.Command)
+	id := commandID(at, step.Command)
 	ran, err := markedCommand(stepsDir, n)
 	if err != nil {
 		return err
@@ -119,20 +129,10 @@ func PrepareStep(stepsDir string, n int, cwd string, step Step) error {
 			}
 		}
 	}
-	if err := ForgetStep(stepsDir, n, cwd, step); err != nil {
-		return err
-	}
-	return nameMarkers(stepsDir, n, id)
-}
-
-// ForgetStep removes what is known of step's runs, because it is to run again:
-// step n's own markers, those put aside, and an interrupted run under another
-// number. A run that ended under another number is that step's.
-func ForgetStep(stepsDir string, n int, cwd string, step Step) error {
 	if err := ClearMarkers(stepsDir, n); err != nil {
 		return err
 	}
-	kept, err := earlierRuns(stepsDir, n, commandID(cwd, step.Command))
+	kept, err := earlierRuns(stepsDir, n, id)
 	if err != nil {
 		return err
 	}
@@ -152,7 +152,7 @@ func ForgetStep(stepsDir string, n int, cwd string, step Step) error {
 
 // NameMarkers records that step ran under n, for markers that an earlier version
 // left without a command.
-func NameMarkers(stepsDir string, n int, cwd string, step Step) error {
+func NameMarkers(stepsDir string, n int, at Place, step Step) error {
 	marker, err := ReadMarker(stepsDir, n)
 	if err != nil || marker.State == MarkerNotStarted {
 		return err
@@ -160,7 +160,7 @@ func NameMarkers(stepsDir string, n int, cwd string, step Step) error {
 	if ran, err := markedCommand(stepsDir, n); err != nil || ran != "" {
 		return err
 	}
-	return nameMarkers(stepsDir, n, commandID(cwd, step.Command))
+	return nameMarkers(stepsDir, n, commandID(at, step.Command))
 }
 
 func nameMarkers(stepsDir string, n int, id string) error {
@@ -224,11 +224,24 @@ func earlierRuns(stepsDir string, n int, id string) ([]string, error) {
 	return names, nil
 }
 
+// Place is where a prelude command runs: its folder, and the environment the
+// launch gives it.
+type Place struct {
+	Cwd string
+	Env map[string]string
+}
+
 // commandID is a checksum, so that the file holds none of the command's words.
 // It is the same for a command that the configuration and a launch line spell
-// differently.
-func commandID(cwd string, c Command) string {
+// differently. Herdsman's own variables are left out: they say which route and
+// agent this is, and a later version may add one.
+func commandID(at Place, c Command) string {
 	env := map[string]string{}
+	for name, value := range at.Env {
+		if !strings.HasPrefix(name, "HERDSMAN_") {
+			env[name] = value
+		}
+	}
 	for _, v := range c.Env {
 		env[v.Name] = v.Value
 	}
@@ -236,7 +249,7 @@ func commandID(cwd string, c Command) string {
 		Cwd  string
 		Env  map[string]string
 		Argv []string
-	}{filepath.Clean(cwd), env, c.Argv})
+	}{filepath.Clean(at.Cwd), env, c.Argv})
 	if err != nil {
 		panic(err) // the struct holds only strings
 	}

@@ -217,7 +217,7 @@ func (s *routeService) begin(ctx context.Context, plan *route.UpPlan, latest *op
 		if resume {
 			return nil, rpc.Errorf(rpc.FailedPrecondition, "the route has no start to continue")
 		}
-		return s.submit(ctx, plan.Spec)
+		return s.submit(ctx, plan, starts, plan.Spec.Key)
 	}
 	switch latest.State {
 	case ops.OpDone:
@@ -226,12 +226,7 @@ func (s *routeService) begin(ctx context.Context, plan *route.UpPlan, latest *op
 		}
 		return latest, nil
 	case ops.OpFailed, ops.OpStale:
-		if err := route.NameMarkers(starts, plan.Folder); err != nil {
-			return nil, rpc.Errorf(rpc.Internal, "the prelude's markers: %v", err)
-		}
-		next := plan.Spec
-		next.Key = fmt.Sprintf("%s#%d", plan.Key, len(starts)+1)
-		return s.submit(ctx, next)
+		return s.submit(ctx, plan, starts, fmt.Sprintf("%s#%d", plan.Key, len(starts)+1))
 	}
 	if latest.Plan != plan.Spec.Plan {
 		return nil, rpc.Errorf(rpc.FailedPrecondition, "the route's start in progress has a different plan; finish it with the same commands, or delete the route first")
@@ -246,7 +241,15 @@ func (s *routeService) begin(ctx context.Context, plan *route.UpPlan, latest *op
 	return op, nil
 }
 
-func (s *routeService) submit(ctx context.Context, spec ops.Spec) (*ops.Operation, error) {
+// submit journals a new start under key. The folder can be there from an earlier
+// one, a deleted one whose folder was kept included, so its prelude's markers
+// get their commands first.
+func (s *routeService) submit(ctx context.Context, plan *route.UpPlan, starts []*ops.Operation, key string) (*ops.Operation, error) {
+	if err := route.NameMarkers(starts, plan.Folder); err != nil {
+		return nil, rpc.Errorf(rpc.Internal, "the prelude's markers: %v", err)
+	}
+	spec := plan.Spec
+	spec.Key = key
 	op, err := s.d.ops.Submit(ctx, spec)
 	if err != nil {
 		return nil, rpc.Errorf(rpc.Internal, "journal the start: %v", err)
