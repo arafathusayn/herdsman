@@ -74,6 +74,18 @@ func applyCoreBrief(ctx context.Context, deps Deps, _ *herdr.Client, d stepData)
 	if !ok {
 		return fmt.Errorf("%s has no execution record for launch %s", d.Name, d.Core.Launch.Intent)
 	}
+	if err := issueBrief(ctx, deps, cp, svc, rec, d); err != nil {
+		return err
+	}
+	if left := leftBehind(d); left != "" {
+		_, err = cp.Deliver(ctx, runtime.Target{ExecutionID: rec.ID}, runtime.Delivery{Text: left, Kind: notice.KindContinue, Key: leftKey(d), Issuer: d.Op})
+	}
+	return err
+}
+
+// issueBrief gives an agent its first task: the one its predecessor was given
+// and had back, or else its own brief.
+func issueBrief(ctx context.Context, deps Deps, cp *core.Provider, svc *notice.Service, rec runtime.Execution, d stepData) error {
 	if d.Core.Reissue {
 		all, err := cp.Records.List(ctx, d.Repo, d.Route)
 		if err != nil {
@@ -100,7 +112,7 @@ func applyCoreBrief(ctx context.Context, deps Deps, _ *herdr.Client, d stepData)
 			return nil // the predecessor's brief carries on; no second one
 		}
 	}
-	_, err = cp.Deliver(ctx, runtime.Target{ExecutionID: rec.ID}, runtime.Delivery{Text: d.Core.Brief, Kind: notice.KindBrief, Key: briefKey(d), Issuer: d.Op})
+	_, err := cp.Deliver(ctx, runtime.Target{ExecutionID: rec.ID}, runtime.Delivery{Text: d.Core.Brief, Kind: notice.KindBrief, Key: briefKey(d), Issuer: d.Op})
 	return err
 }
 
@@ -124,14 +136,22 @@ func predecessors(ctx context.Context, deps Deps, d stepData) ([]string, error) 
 
 func briefKey(d stepData) string { return "brief:" + d.Core.Launch.Intent }
 
+// leftKey is the notice that names the messages left to an agent's predecessors.
+func leftKey(d stepData) string { return "left:" + d.Core.Launch.Intent }
+
 func probeCoreBrief(ctx context.Context, deps Deps, _ *herdr.Client, d stepData) (ops.Verdict, string, error) {
 	cp, err := coreProvider(deps)
 	if err != nil || cp.Notices == nil {
 		return ops.Unknown, "no notice service", nil
 	}
-	if _, found, err := cp.Notices.ByKey(briefKey(d)); err != nil {
+	_, found, err := cp.Notices.ByKey(briefKey(d))
+	if err == nil && found && leftBehind(d) != "" {
+		_, found, err = cp.Notices.ByKey(leftKey(d))
+	}
+	if err != nil {
 		return ops.Unknown, err.Error(), nil
-	} else if found {
+	}
+	if found {
 		return ops.Matches, "", nil
 	}
 	if d.Core.Reissue {

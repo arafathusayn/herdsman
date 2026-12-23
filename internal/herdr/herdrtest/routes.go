@@ -282,10 +282,14 @@ func (w *World) agentStart(p map[string]any) (any, string) {
 	}
 	w.mu.Lock()
 	w.starts[name]++
+	session := "session-" + name
+	if n := w.starts[name]; n > 1 {
+		session += fmt.Sprintf("-%d", n) // each start begins a conversation of its own
+	}
 	w.mu.Unlock()
-	rec := Agent(id, "session-"+name)
+	rec := Agent(id, session)
 	rec["name"], rec["agent"], rec["workspace_id"], rec["tab_id"] = name, kind, workspace, tab
-	rec["agent_session"] = map[string]any{"source": "hook", "agent": kind, "kind": "id", "value": "session-" + name}
+	rec["agent_session"] = map[string]any{"source": "hook", "agent": kind, "kind": "id", "value": session}
 	w.f.SetAgent(id, rec)
 	return map[string]any{"type": "agent_info", "agent": rec}, ""
 }

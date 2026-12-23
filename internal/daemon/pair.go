@@ -98,7 +98,24 @@ func rawRegistry(b []byte) ordered {
 // enroll records a party's pending enrollment (7.4) with its live
 // identity, as message-register.sh propose did.
 func (r *Route) enroll(name, role string, id inbox.Identity) (string, *APIError) {
-	a, e := r.admitEnroll(name, role, id)
+	return r.enrollParty(newParty{name: name, role: role, id: id})
+}
+
+// newParty is a party to enroll.
+type newParty struct {
+	name, role string
+	id         inbox.Identity
+	// generation is the one of the name that the party is, or zero for the one
+	// the name has.
+	generation int
+	// ended reports whether the agent of another pending entry has ended, so
+	// that the entry goes (nil: none has).
+	ended func(inbox.Identity) bool
+}
+
+func (r *Route) enrollParty(q newParty) (string, *APIError) {
+	name := q.name
+	a, e := r.admitParty(q)
 	if e != nil {
 		return "", e
 	}
@@ -127,6 +144,9 @@ func (r *Route) enroll(name, role string, id inbox.Identity) (string, *APIError)
 	}
 	rec := &Record{Op: "pair", State: "pending", Name: name, Payload: pl,
 		Event: &Event{Type: "pair", State: "pending", PendingChecksum: sum, Peers: peerInfos(nb)}}
+	if a.generation > 1 {
+		rec.N = a.generation
+	}
 	if err := r.commit(rec); err != nil {
 		return "", Errf("internal", "journal: %v", err)
 	}
@@ -139,14 +159,20 @@ func (r *Route) enroll(name, role string, id inbox.Identity) (string, *APIError)
 
 // enrollAdmission is what enroll needs once its checks have passed.
 type enrollAdmission struct {
-	pb        []byte
-	cur       ordered
-	candidate ordered
-	same      bool
+	pb         []byte
+	cur        ordered
+	candidate  ordered
+	same       bool
+	generation int
 }
 
 // admitEnroll runs the checks of an enrollment. It changes nothing.
 func (r *Route) admitEnroll(name, role string, id inbox.Identity) (enrollAdmission, *APIError) {
+	return r.admitParty(newParty{name: name, role: role, id: id})
+}
+
+func (r *Route) admitParty(q newParty) (enrollAdmission, *APIError) {
+	name, role, id := q.name, q.role, q.id
 	if !inbox.NameOK(name) {
 		return enrollAdmission{}, Errf("bad_request", "invalid name")
 	}
@@ -162,15 +188,27 @@ func (r *Route) admitEnroll(name, role string, id inbox.Identity) (enrollAdmissi
 	}
 	candidate := obj("role", role, "identity", identityObj(id))
 	cb, _ := encode(candidate)
-	if enrolled := r.path("enrolled", name+".json"); exists(enrolled) {
-		b, _ := readSmall(enrolled, 4096)
-		v1, _ := inbox.Decode(b)
-		v2, _ := inbox.Decode(cb)
-		if !inbox.Equal(v1, v2) {
+	all, err := r.root().Enrollments(name)
+	if err != nil {
+		return enrollAdmission{}, Errf("internal", "the enrollments of %s: %v", name, err)
+	}
+	generation := max(q.generation, 1)
+	if n := len(all); n > 0 {
+		newest := all[n-1]
+		if q.generation == 0 {
+			generation = newest.Generation
+		}
+		if generation < newest.Generation || generation == newest.Generation && (newest.Role != role || !newest.Identity.Same(id)) {
 			return enrollAdmission{}, Errf("name_retired", "name is immutable; use a fresh generation name")
 		}
 	}
-	cur := rawRegistry(pb)
+	var cur ordered
+	for _, e := range rawRegistry(pb) {
+		if e.K != name && q.ended != nil && q.ended(entryIdentity(e)) {
+			continue
+		}
+		cur = append(cur, e)
+	}
 	same := false
 	for _, e := range cur {
 		raw := e.V.(json.RawMessage)
@@ -188,7 +226,17 @@ func (r *Route) admitEnroll(name, role string, id inbox.Identity) (enrollAdmissi
 			return enrollAdmission{}, Errf("role_taken", "role or session already enrolled")
 		}
 	}
-	return enrollAdmission{pb: pb, cur: cur, candidate: candidate, same: same}, nil
+	return enrollAdmission{pb: pb, cur: cur, candidate: candidate, same: same, generation: generation}, nil
+}
+
+// entryIdentity is the identity of a registry entry.
+func entryIdentity(e kvPair) inbox.Identity {
+	var p struct {
+		Identity inbox.Identity `json:"identity"`
+	}
+	raw, _ := e.V.(json.RawMessage)
+	_ = json.Unmarshal(raw, &p) // the registry was checked as a whole
+	return p.Identity
 }
 
 func mustEncode(v any) []byte {
@@ -537,10 +585,10 @@ func (r *Route) redoPairFiles(rec *Record) error {
 				if err := mkdirs(r.inbox, "enrolled"); err != nil {
 					return err
 				}
-				if !exists(r.path("enrolled", rec.Name+".json")) {
+				if p := r.path("enrolled", inbox.EnrollmentFile(rec.Name, rec.N)); !exists(p) {
 					v, _ := inbox.Decode(e.V.(json.RawMessage))
 					b, _ := encode(v)
-					if err := writeDurable(r.path("enrolled", rec.Name+".json"), append(b, '\n'), 0o600); err != nil {
+					if err := writeDurable(p, append(b, '\n'), 0o600); err != nil {
 						return err
 					}
 				}

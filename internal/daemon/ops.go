@@ -220,11 +220,12 @@ func (r *Route) caps(q SendRequest) *APIError {
 		source = src
 	}
 	rt := r.root()
+	earlier, _ := rt.EarlierMail(q.To) // when it cannot tell, all of them count
 	backlog, service, sourceCount := 0, 0, 0
 	for _, d := range []string{"new", "ready", "cur", "quarantine"} {
 		for _, f := range inbox.MdFiles(filepath.Join(box, d)) {
 			id := strings.TrimSuffix(filepath.Base(f), ".md")
-			if r.acks.valid(rt, box, id) {
+			if r.acks.valid(rt, box, id) || earlier(f) {
 				continue
 			}
 			var m map[string]any
@@ -395,21 +396,33 @@ func (r *Route) claimExtensions(token string) int {
 	return n
 }
 
-// readyIDs lists a mailbox's ready messages, sorted, at most claimMaxIDs.
-func (r *Route) readyIDs(box string) []string {
+// readyIDs lists a mailbox's ready messages, sorted, at most claimMaxIDs. One
+// for an earlier generation of the party is not for the reader, so none is handed
+// out while the enrollments cannot be read.
+func (r *Route) readyIDs(box string) ([]string, *APIError) {
+	earlier, err := r.root().EarlierMail(box)
+	if err != nil {
+		return nil, Errf("internal", "%v", err)
+	}
 	var ids []string
 	for _, f := range inbox.MdFiles(r.path(box, "ready")) {
+		if earlier(f) {
+			continue
+		}
 		ids = append(ids, strings.TrimSuffix(filepath.Base(f), ".md"))
 		if len(ids) == claimMaxIDs {
 			break
 		}
 	}
-	return ids
+	return ids, nil
 }
 
 func (r *Route) firstClaim(me, readKey string) (ClaimResult, *APIError) {
 	token := randomHex(16)
-	ids := r.readyIDs(me)
+	ids, e := r.readyIDs(me)
+	if e != nil {
+		return ClaimResult{}, e
+	}
 	data, _ := encode(claimPayload{Token: token, N: 1, IDs: nonNil(ids)})
 	pl, err := r.writePayload(filepath.Join("state", "claims", token+"-1.json"), data)
 	if err != nil {
@@ -441,7 +454,10 @@ func (r *Route) extendClaim(me, token, extendKey string) (ClaimResult, *APIError
 	for exists(r.path("state", "claims", token+"-"+strconv.Itoa(n)+".json")) {
 		n++
 	}
-	ids := r.readyIDs(me)
+	ids, e := r.readyIDs(me)
+	if e != nil {
+		return ClaimResult{}, e
+	}
 	rec := &Record{Op: "claim_extend", Box: me, Token: token, ExtendKey: extendKey, N: n}
 	if len(ids) == 0 {
 		rec.Empty = true
@@ -550,14 +566,19 @@ func nonNil(s []string) []string {
 }
 
 // manifest is the pure function of the files (4.2): every cur entry bound
-// to the token and not acked, sorted by id.
+// to the token and not acked, sorted by id. One to an earlier agent of the name,
+// which a version without that check bound, is left out.
 func (r *Route) manifest(me, token string) (ClaimResult, *APIError) {
 	box := r.path(me)
 	rt := r.root()
+	earlier, err := rt.EarlierMail(me)
+	if err != nil {
+		return ClaimResult{}, Errf("internal", "%v", err)
+	}
 	res := ClaimResult{Claim: token, Manifest: []ManifestEntry{}}
 	for _, f := range inbox.MdFiles(filepath.Join(box, "cur")) {
 		id := strings.TrimSuffix(filepath.Base(f), ".md")
-		if r.acks.valid(rt, box, id) || strings.TrimSpace(readText(r.path("ids", id, "claim"))) != token {
+		if r.acks.valid(rt, box, id) || strings.TrimSpace(readText(r.path("ids", id, "claim"))) != token || earlier(f) {
 			continue
 		}
 		m, ok := inbox.Envelope(r.inbox, f)
@@ -706,6 +727,11 @@ func (r *Route) release(me, token string) *APIError {
 	if e := r.admitRelease(me, token); e != nil {
 		return e
 	}
+	return r.releaseClaim(me, token)
+}
+
+// releaseClaim records and applies the release of a mailbox's active claim.
+func (r *Route) releaseClaim(me, token string) *APIError {
 	rec := &Record{Op: "release", Box: me, Token: token}
 	if err := r.commit(rec); err != nil {
 		return Errf("internal", "journal: %v", err)
@@ -724,6 +750,9 @@ func (r *Route) admitRelease(me, token string) *APIError {
 	active := r.activeToken(me)
 	if active == "" || active != token {
 		return Errf("no_claim", "no such active claim")
+	}
+	if _, err := r.root().EarlierMail(me); err != nil {
+		return Errf("internal", "%v", err)
 	}
 	if len(r.unacked(r.path(me))) > 0 {
 		return Errf("unacked_work", "acknowledge all delivered work before releasing claim; read again first")

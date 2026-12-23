@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"syscall"
 
 	"github.com/arafathusayn/herdsman/internal/inbox"
@@ -95,29 +97,55 @@ func (d *Daemon) executionReplaced(id string) bool {
 
 // enrollExecution enrolls an execution under a party name. The name stays the
 // agent's across its executions: when the execution bound to it was replaced,
-// the binding moves to the new one and the pair waits for approval again; a
-// name bound to a running execution is never taken.
-func (r *Route) enrollExecution(name, role string, id inbox.Identity, replaced func(string) bool) (string, *APIError) {
+// the new one is the name's next generation, or the given one if that is later,
+// and the pair waits for approval again; a name bound to a running execution is
+// never taken. The enrollments before it stay.
+func (r *Route) enrollExecution(name, role string, id inbox.Identity, generation int, replaced func(string) bool) (string, *APIError) {
 	if _, ok := inbox.ExecutionOf(id); !ok {
 		return "", Errf("bad_request", "not an execution's identity")
 	}
-	enrolled := r.path("enrolled", name+".json")
-	if exists(enrolled) {
-		b, _ := readSmall(enrolled, 4096)
-		var prev struct {
-			Identity inbox.Identity `json:"identity"`
-		}
-		if json.Unmarshal(b, &prev) == nil && !prev.Identity.Same(id) {
-			old, ok := inbox.ExecutionOf(prev.Identity)
+	all, err := r.root().Enrollments(name)
+	if err != nil {
+		return "", Errf("internal", "the enrollments of %s: %v", name, err)
+	}
+	q := newParty{name: name, role: role, id: id, generation: generation, ended: func(o inbox.Identity) bool {
+		old, ok := inbox.ExecutionOf(o)
+		return ok && replaced(old)
+	}}
+	if n := len(all); n > 0 {
+		newest := all[n-1]
+		if newest.Identity.Same(id) {
+			q.generation = 0
+		} else {
+			old, ok := inbox.ExecutionOf(newest.Identity)
 			if !ok || !replaced(old) {
 				return "", Errf("name_retired", "name %s is bound to execution %s, which still runs", name, old)
 			}
-			if err := os.Remove(enrolled); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return "", Errf("internal", "rebind %s: %v", name, err)
+			q.generation = max(generation, newest.Generation+1)
+			if e := r.dropEndedClaim(name, id); e != nil {
+				return "", e
 			}
 		}
 	}
-	return r.enroll(name, role, id)
+	return r.enrollParty(q)
+}
+
+// dropEndedClaim releases the reader claim that an ended execution left on the
+// mailbox of its name: its token ended with it. The new execution has none
+// before its pair is approved, so the claim is not its own unless it is already
+// in the pending pair.
+func (r *Route) dropEndedClaim(name string, id inbox.Identity) *APIError {
+	token := r.activeToken(name)
+	if token == "" {
+		return nil
+	}
+	pb, _ := r.registryBytes("peers")
+	for _, e := range rawRegistry(pb) {
+		if e.K == name && entryIdentity(e).Same(id) {
+			return nil
+		}
+	}
+	return r.releaseClaim(name, token)
 }
 
 // coreBoundary is the boundary of a core route's setup proof: up's attested
@@ -197,14 +225,14 @@ func (ch coreChannel) Open(ctx context.Context, q route.ChannelOpen) error {
 
 // Enroll implements route.CoreChannel: the execution is proposed as a party,
 // with its execution's identity.
-func (ch coreChannel) Enroll(ctx context.Context, name, party, role string, e runtime.Execution) error {
+func (ch coreChannel) Enroll(ctx context.Context, name, party, role string, e runtime.Execution, generation int) error {
 	rt, ae := ch.d.route(name)
 	if ae != nil {
 		return ae
 	}
 	id := inbox.ExecutionIdentity(e.HarnessKind, e.ID)
 	return errOf(rt.do(ctx, func() *APIError {
-		_, e := rt.enrollExecution(party, role, id, ch.d.executionReplaced)
+		_, e := rt.enrollExecution(party, role, id, generation, ch.d.executionReplaced)
 		return e
 	}))
 }
@@ -275,8 +303,16 @@ func (ch coreChannel) Handshake(ctx context.Context, name, from, to, body string
 	if e != nil {
 		return e
 	}
+	key := "handshake\x00" + name + "\x00" + body
+	all, err := rt.root().Enrollments(to)
+	if err != nil {
+		return err
+	}
+	if n := len(all); n > 0 && all[n-1].Generation > 1 {
+		key += "\x00" + strconv.Itoa(all[n-1].Generation) // the pair before it had its own
+	}
 	return errOf(rt.do(ctx, func() *APIError {
-		_, e := rt.send(from, SendRequest{To: to, Kind: "observation", Body: body, Key: sha256Hex([]byte("handshake\x00" + name + "\x00" + body))[:32]})
+		_, e := rt.send(from, SendRequest{To: to, Kind: "observation", Body: body, Key: sha256Hex([]byte(key))[:32]})
 		return e
 	}))
 }
@@ -299,7 +335,7 @@ func (ch coreChannel) Hold(ctx context.Context, name, party string, held bool) e
 	return errOf(rt.do(ctx, func() *APIError {
 		var e *APIError
 		if held {
-			reason := "the route is paused"
+			reason := route.PauseReason
 			// A party joins the channel when its pair is approved. Before
 			// that there is nothing to hold, and up, which would approve
 			// it, is refused while the route is paused.
@@ -320,7 +356,10 @@ func (ch coreChannel) Held(name, party string) bool {
 		return false
 	}
 	owners, ok := rt.holdOwners(party)
-	return ok && len(owners) > 0
+	return ok && slices.ContainsFunc(owners, func(o kvPair) bool {
+		own, _ := holdOwner(o.V.(json.RawMessage))
+		return o.K == party && own.Reason == route.PauseReason
+	})
 }
 
 // errOf turns a route call's result into an error, so a nil *APIError is a

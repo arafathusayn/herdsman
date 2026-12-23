@@ -137,6 +137,9 @@ func (im *importer) classify(rel string) (string, *APIError) {
 		if party == "retired" {
 			return "legacy evidence: queued for a retired name; it stays for the human", nil
 		}
+		if im.toEarlier(parts[0], im.rt.Path(rel)) {
+			return "legacy evidence: queued for an earlier agent of the name, which has ended; it is not delivered", nil
+		}
 		// The daemon serves the adopted route from its files, and its
 		// intake delivers new/ at the route's first open (to ready/, or
 		// to quarantine/ with a sender notice).
