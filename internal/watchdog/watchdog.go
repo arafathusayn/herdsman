@@ -20,6 +20,7 @@ const (
 	ExitWatchdog   = 76
 	sampleInterval = 5 * time.Second
 	cleanupTimeout = 10 * time.Second
+	stderrQueue    = 8
 )
 
 type Mode string
@@ -61,6 +62,7 @@ type Handle struct {
 	exitOnce      sync.Once
 	exitDone      chan struct{}
 	warnDone      chan struct{}
+	logDone       chan struct{}
 	breached      atomic.Bool
 	dir           string
 	flagPath      string
@@ -114,10 +116,27 @@ func (h *Handle) Stop() {
 		if h.done != nil {
 			<-h.done
 		}
-		if !h.exitRequested.Load() && h.flagPath != "" {
-			_ = os.Remove(h.flagPath)
+		if !h.exitRequested.Load() {
+			h.waitLogs()
+			if h.flagPath != "" {
+				_ = os.Remove(h.flagPath)
+			}
 		}
 	})
+}
+
+func (h *Handle) waitLogs() {
+	if h.logDone == nil {
+		return
+	}
+	clk := h.clk
+	if clk == nil {
+		clk = realClock{}
+	}
+	select {
+	case <-h.logDone:
+	case <-clk.After(time.Second):
+	}
 }
 
 func (h *Handle) requestExit() {
@@ -290,8 +309,11 @@ func start(ctx context.Context, opts Options, smp sampler, clk clock) *Handle {
 		close(h.done)
 		return h
 	}
+	w.logCh = make(chan logLine, stderrQueue)
+	h.logDone = make(chan struct{})
 	ctx, cancel := context.WithCancel(ctx)
 	h.cancel = cancel
+	go w.writeLogs()
 	go w.run(ctx)
 	return h
 }
@@ -333,8 +355,14 @@ type metricResult struct {
 	reading reading
 }
 
+type logLine struct {
+	text string
+	done chan struct{}
+}
+
 type watcher struct {
 	h           *Handle
+	logCh       chan logLine
 	opts        Options
 	mode        Mode
 	getenv      func(string) string
@@ -381,8 +409,30 @@ func newWatcher(h *Handle, opts Options, mode Mode, getenv func(string) string, 
 	return w
 }
 
+func (w *watcher) writeLogs() {
+	defer close(w.h.logDone)
+	for item := range w.logCh {
+		_, _ = io.WriteString(w.opts.Stderr, item.text)
+		if item.done != nil {
+			close(item.done)
+		}
+	}
+}
+
+func (w *watcher) enqueue(text string, done chan struct{}) {
+	item := logLine{text: text, done: done}
+	select {
+	case w.logCh <- item:
+	default:
+		if done != nil {
+			close(done)
+		}
+	}
+}
+
 func (w *watcher) run(ctx context.Context) {
 	defer close(w.h.done)
+	defer close(w.logCh)
 	n := 0
 	for {
 		select {
@@ -395,7 +445,7 @@ func (w *watcher) run(ctx context.Context) {
 				// a row say so once.
 				w.sampleErrs++
 				if w.sampleErrs == 3 {
-					fmt.Fprintf(w.opts.Stderr, "herdsman watchdog: sampling failed 3 times: %v\n", err)
+					w.enqueue(fmt.Sprintf("herdsman watchdog: sampling failed 3 times: %v\n", err), nil)
 				}
 				continue
 			}
@@ -429,7 +479,7 @@ func (w *watcher) process(n int) {
 	cur := w.at(n)
 	if cur.s.Fallback && !w.fallbackLog {
 		w.fallbackLog = true
-		fmt.Fprintf(w.opts.Stderr, "herdsman watchdog: OS RSS unavailable; using runtime/metrics fallback (goroutines=%d)\n", cur.s.Goroutines)
+		w.enqueue(fmt.Sprintf("herdsman watchdog: OS RSS unavailable; using runtime/metrics fallback (goroutines=%d)\n", cur.s.Goroutines), nil)
 		changed := false
 		for _, name := range []string{"CPU", "FDS"} {
 			delete(w.metrics, name)
@@ -540,10 +590,7 @@ func (w *watcher) activate(r metricResult) {
 		w.h.warnDone = warnDone
 		w.h.requestExit()
 	}
-	fmt.Fprintln(w.opts.Stderr, warningLine(w.opts.Command, r.name, r.reading, time.Duration(m.over)*w.interval, w.mode))
-	if warnDone != nil {
-		close(warnDone)
-	}
+	w.enqueue(warningLine(w.opts.Command, r.name, r.reading, time.Duration(m.over)*w.interval, w.mode)+"\n", warnDone)
 }
 
 func (w *watcher) recover(name string) {
@@ -552,7 +599,7 @@ func (w *watcher) recover(name string) {
 	m.over = 0
 	m.under = 0
 	delete(w.activeFlags, name)
-	fmt.Fprintln(w.opts.Stderr, recoveryLine(w.opts.Command, name))
+	w.enqueue(recoveryLine(w.opts.Command, name)+"\n", nil)
 	w.writeFlags()
 	w.h.breached.Store(len(w.activeFlags) > 0)
 }
@@ -560,6 +607,6 @@ func (w *watcher) recover(name string) {
 func (w *watcher) writeFlags() {
 	if err := writeFlagFile(w.h.dir, w.h.flagPath, w.activeFlags); err != nil && !w.writeErrLog {
 		w.writeErrLog = true
-		fmt.Fprintf(w.opts.Stderr, "herdsman watchdog: cannot write flag file: %v\n", err)
+		w.enqueue(fmt.Sprintf("herdsman watchdog: cannot write flag file: %v\n", err), nil)
 	}
 }

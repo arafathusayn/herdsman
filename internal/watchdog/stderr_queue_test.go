@@ -1,0 +1,289 @@
+package watchdog
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/arafathusayn/herdsman/internal/limits"
+)
+
+type stderrBlockWriter struct{ ch chan struct{} }
+
+func (w stderrBlockWriter) Write(p []byte) (int, error) { <-w.ch; return len(p), nil }
+
+type stderrRecorder struct {
+	mu   sync.Mutex
+	data strings.Builder
+}
+
+func (w *stderrRecorder) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.data.Write(p)
+}
+
+func (w *stderrRecorder) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.data.String()
+}
+
+type constantSampler struct {
+	vals []sample
+	errs []error
+	mu   sync.Mutex
+	i    int
+}
+
+func (s *constantSampler) Sample() (sample, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := s.i
+	s.i++
+	if i < len(s.errs) && s.errs[i] != nil {
+		return sample{}, s.errs[i]
+	}
+	if len(s.vals) == 0 {
+		return sample{}, nil
+	}
+	j := i - len(s.errs)
+	if j < 0 {
+		j = 0
+	}
+	if j >= len(s.vals) {
+		j = len(s.vals) - 1
+	}
+	return s.vals[j], nil
+}
+
+func waitSample(t *testing.T, ch <-chan int, want int, limit time.Duration) {
+	t.Helper()
+	deadline := time.NewTimer(limit)
+	defer deadline.Stop()
+	for {
+		select {
+		case n := <-ch:
+			if n == want {
+				return
+			}
+		case <-deadline.C:
+			t.Fatalf("sample %d did not arrive within %v", want, limit)
+		}
+	}
+}
+
+func exited76(t *testing.T, exits <-chan int, limit time.Duration, unblock func()) {
+	t.Helper()
+	select {
+	case code := <-exits:
+		if code != ExitWatchdog {
+			t.Fatalf("exit %d, want %d", code, ExitWatchdog)
+		}
+	case <-time.After(limit):
+		unblock()
+		t.Fatalf("exit %d did not arrive within %v", ExitWatchdog, limit)
+	}
+}
+
+func blockedStderrOptions(dir string, mode string, budget limits.WatchdogBudget, stderr io.Writer, exits func(int), after func(int)) Options {
+	return Options{
+		Command: "web", Scenario: "idle", StateDir: dir, Stderr: stderr,
+		Exit:    exits,
+		Budgets: &limits.File{Schema: 1, Entries: []limits.Entry{{OS: "linux", Arch: "amd64", Command: "web", Scenario: "idle", Watchdog: budget}}},
+		getenv:  mapGetenv(map[string]string{"HERDSMAN_WATCHDOG": mode}), goos: "linux", goarch: "amd64",
+		afterSample: after,
+	}
+}
+
+func TestWatchdogBlockedStderrBadFlagFolderExits(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "wd")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	block := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(block) }) }
+	t.Cleanup(unblock)
+	exits := make(chan int, 2)
+	entry := limits.WatchdogBudget{PeakRSSBytes: 1}
+	opts := Options{Command: "wait", Scenario: "idle", StateDir: dir, Stderr: stderrBlockWriter{block},
+		Exit:     func(c int) { exits <- c },
+		Budgets:  &limits.File{Schema: 1, Entries: []limits.Entry{{OS: "linux", Arch: "amd64", Command: "wait", Scenario: "idle", Watchdog: entry}}},
+		Interval: 10 * time.Millisecond, goos: "linux", goarch: "amd64",
+		getenv: mapGetenv(map[string]string{"HERDSMAN_WATCHDOG": "exit"})}
+	h := start(context.Background(), opts, &constantSampler{vals: []sample{{Trigger: 100}}}, realClock{})
+	t.Cleanup(func() { unblock(); h.Stop() })
+	exited76(t, exits, cleanupTimeout+3*time.Second, unblock)
+}
+
+func TestWatchdogBlockedStderrKeepsSampling(t *testing.T) {
+	t.Run("after three sampling errors", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "wd")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chmod(dir, 0o770)
+		block := make(chan struct{})
+		var once sync.Once
+		unblock := func() { once.Do(func() { close(block) }) }
+		t.Cleanup(unblock)
+		exits := make(chan int, 2)
+		after := make(chan int, 16)
+		opts := blockedStderrOptions(dir, "exit", limits.WatchdogBudget{PeakRSSBytes: 1}, stderrBlockWriter{block}, func(c int) { exits <- c }, func(n int) { after <- n })
+		smp := &constantSampler{errs: []error{errors.New("boom"), errors.New("boom"), errors.New("boom")}, vals: payload(8, func(int) sample { return sample{Trigger: 2000} })}
+		fc := newFakeClock()
+		h := start(context.Background(), opts, smp, fc)
+		t.Cleanup(func() { unblock(); h.Stop() })
+		for i := 0; i < 3; i++ {
+			fc.advance(t, sampleInterval)
+		}
+		for n := 1; n <= 5; n++ {
+			fc.advance(t, sampleInterval)
+			waitSample(t, after, n, 2*time.Second)
+		}
+		fc.fireTimeout()
+		exited76(t, exits, 3*time.Second, unblock)
+	})
+	t.Run("after fallback line", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "wd")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chmod(dir, 0o770)
+		block := make(chan struct{})
+		var once sync.Once
+		unblock := func() { once.Do(func() { close(block) }) }
+		t.Cleanup(unblock)
+		exits := make(chan int, 2)
+		after := make(chan int, 16)
+		opts := blockedStderrOptions(dir, "exit", limits.WatchdogBudget{PeakRSSBytes: 1000}, stderrBlockWriter{block}, func(c int) { exits <- c }, func(n int) { after <- n })
+		vals := payload(8, func(int) sample { return sample{Trigger: 2000, Fallback: true} })
+		fc := newFakeClock()
+		h := start(context.Background(), opts, &constantSampler{vals: vals}, fc)
+		t.Cleanup(func() { unblock(); h.Stop() })
+		for n := 1; n <= 5; n++ {
+			fc.advance(t, sampleInterval)
+			waitSample(t, after, n, 2*time.Second)
+		}
+		fc.fireTimeout()
+		exited76(t, exits, 3*time.Second, unblock)
+	})
+	t.Run("after recovery of another metric", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "wd")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chmod(dir, 0o770)
+		block := make(chan struct{})
+		var once sync.Once
+		unblock := func() { once.Do(func() { close(block) }) }
+		t.Cleanup(unblock)
+		after := make(chan int, 16)
+		opts := blockedStderrOptions(dir, "warn", limits.WatchdogBudget{FDelta: 4}, stderrBlockWriter{block}, nil, func(n int) { after <- n })
+		vals := make([]sample, 8)
+		for i := range vals {
+			vals[i] = sample{FDs: 10}
+		}
+		vals[0], vals[1] = sample{FDs: 10}, sample{FDs: 10}
+		vals[2], vals[3], vals[4] = sample{FDs: 20}, sample{FDs: 20}, sample{FDs: 20}
+		vals[5], vals[6], vals[7] = sample{FDs: 10}, sample{FDs: 10}, sample{FDs: 10}
+		fc := newFakeClock()
+		h := start(context.Background(), opts, &constantSampler{vals: vals}, fc)
+		t.Cleanup(func() { unblock(); h.Stop() })
+		for n := 1; n <= 7; n++ {
+			fc.advance(t, sampleInterval)
+			waitSample(t, after, n, 2*time.Second)
+		}
+	})
+}
+
+func TestWatchdogWarnFinishBlockedStderrBounded(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.Chmod(dir, 0o700)
+	block := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(block) }) }
+	t.Cleanup(unblock)
+	after := make(chan int, 16)
+	opts := blockedStderrOptions(dir, "warn", limits.WatchdogBudget{PeakRSSBytes: 1}, stderrBlockWriter{block}, nil, func(n int) { after <- n })
+	fc := newFakeClock()
+	h := start(context.Background(), opts, &constantSampler{vals: payload(8, func(int) sample { return sample{Trigger: 2000} })}, fc)
+	t.Cleanup(func() { unblock(); h.Stop() })
+	for n := 1; n <= 5; n++ {
+		fc.advance(t, sampleInterval)
+		select {
+		case got := <-after:
+			if got != n {
+				t.Fatalf("sample = %d, want %d", got, n)
+			}
+		case <-time.After(300 * time.Millisecond):
+			t.Logf("sample %d did not complete before Finish; checking Finish anyway", n)
+		}
+	}
+	finished := make(chan struct{})
+	start := time.Now()
+	go func() { h.Finish(); close(finished) }()
+	select {
+	case <-finished:
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("Finish took %v with blocked stderr, want at most its 1s limit", elapsed)
+		}
+	case <-time.After(3 * time.Second):
+		unblock()
+		<-finished
+		t.Fatal("Finish blocked on stderr")
+	}
+}
+
+func TestWatchdogLogQueueOrderAndTexts(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "wd")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(dir, 0o770)
+	rec := &stderrRecorder{}
+	after := make(chan int, 16)
+	opts := blockedStderrOptions(dir, "warn", limits.WatchdogBudget{PeakRSSBytes: 1000}, rec, nil, func(n int) { after <- n })
+	errs := []error{errors.New("boom"), errors.New("boom"), errors.New("boom")}
+	vals := []sample{
+		{Trigger: 2000, Fallback: true, Goroutines: 7},
+		{Trigger: 2000, Fallback: true, Goroutines: 7},
+		{Trigger: 2000, Fallback: true, Goroutines: 7},
+		{Trigger: 2000, Fallback: true, Goroutines: 7},
+		{Trigger: 2000, Fallback: true, Goroutines: 7},
+		{Trigger: 0, Fallback: true, Goroutines: 7},
+		{Trigger: 0, Fallback: true, Goroutines: 7},
+	}
+	fc := newFakeClock()
+	h := start(context.Background(), opts, &constantSampler{errs: errs, vals: vals}, fc)
+	defer h.Stop()
+	for i := 0; i < 3; i++ {
+		fc.advance(t, sampleInterval)
+	}
+	for n := 1; n <= 7; n++ {
+		fc.advance(t, sampleInterval)
+		waitSample(t, after, n, 2*time.Second)
+	}
+	h.Stop()
+	got := rec.String()
+	want := []string{
+		"herdsman watchdog: sampling failed 3 times: boom\n",
+		"herdsman watchdog: OS RSS unavailable; using runtime/metrics fallback (goroutines=7)\n",
+		"herdsman watchdog: cannot write flag file: flag folder " + dir + " is writable by group or others\n",
+		"herdsman watchdog: web RSS=2000B budget=1000B sustained=15s (warning only; HERDSMAN_WATCHDOG=exit to exit)\n",
+		"herdsman watchdog: web RSS=recovered\n",
+	}
+	if got != strings.Join(want, "") {
+		t.Fatalf("stderr lines = %q, want %q", got, strings.Join(want, ""))
+	}
+}
