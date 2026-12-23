@@ -487,6 +487,11 @@ func admit(q UpRequest, coordinators []compiled) error {
 		if err := profile.CheckHarnessArgs(q.Policy, c.spec.Command[1:]); err != nil {
 			return err
 		}
+		// The prelude runs in the pane's shell, outside the sandbox, and an
+		// environment can name another configuration for the harness.
+		if profile.ShapeFor(q.Policy) == profile.ShapeOwnClone && (len(c.spec.Prelude) > 0 || len(c.spec.Env) > 0) {
+			return fmt.Errorf("profile restricted: the %s's command may hold no prelude and no environment", c.role)
+		}
 	}
 	return nil
 }

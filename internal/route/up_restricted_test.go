@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/arafathusayn/herdsman/internal/launch"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/policy"
 	"github.com/arafathusayn/herdsman/internal/route"
@@ -228,5 +229,28 @@ func TestBadSecretReferencesAreRefused(t *testing.T) {
 	req.SecretRefs = "broken"
 	if _, err := route.PlanUp(req); err == nil {
 		t.Fatal("accepted")
+	}
+}
+
+// A command before the agent, and the agent's environment, are outside the
+// sandbox that confines it.
+func TestRestrictedRefusesAPreludeAndAnEnvironment(t *testing.T) {
+	r := newRig(t)
+	for _, line := range []string{"touch outside && codex", "CODEX_HOME=/tmp/other codex"} {
+		req := restrictedRequest(r)
+		req.OrchestratorCommand = line
+		if _, err := route.PlanUp(req); err == nil || !strings.Contains(err.Error(), "no prelude and no environment") {
+			t.Errorf("%s: err = %v", line, err)
+		}
+		req.Policy = policy.Policy{}
+		if _, err := route.PlanUp(req); err != nil {
+			t.Errorf("%s under trusted-local: %v", line, err)
+		}
+	}
+	req := restrictedRequest(r)
+	req.OrchestratorCommand = ""
+	req.Launch = &launch.Spec{Command: []string{"codex"}, Cwd: r.repo, Prelude: []launch.Step{{Command: launch.Command{Argv: []string{"make", "setup"}}}}}
+	if _, err := route.PlanUp(req); err == nil || !strings.Contains(err.Error(), "no prelude and no environment") {
+		t.Errorf("[launch]: err = %v", err)
 	}
 }
