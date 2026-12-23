@@ -89,16 +89,23 @@ func TestReplaceFileReportsAMissingFolder(t *testing.T) {
 	}
 }
 
-func TestUndoReportsWhatItCouldNotRestore(t *testing.T) {
+func TestTakeBackReportsWhatItCouldNotRestore(t *testing.T) {
 	dir := t.TempDir()
-	created := filepath.Join(dir, "created")
-	edits := fileEdits{list: []*fileEdit{
-		{path: created, applied: true},
-		{path: filepath.Join(dir, "gone", "existing"), existed: true, before: "x", mode: 0o600, applied: true},
-		{path: filepath.Join(dir, "untouched")},
-	}}
-	if err := edits.undo(); err == nil {
-		t.Fatal("undo reported nothing")
+	if err := (configStep{Path: filepath.Join(dir, "gone", "existing"), Existed: true, Before: "x", Remove: true, Mode: 0o600}).takeBack(); err == nil {
+		t.Error("a file whose folder is gone was restored")
+	}
+	if err := (configStep{Path: dir, After: "x"}).takeBack(); err == nil {
+		t.Error("a folder was taken for a config")
+	}
+	edited := filepath.Join(dir, "edited")
+	if err := os.WriteFile(edited, []byte("theirs"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := (configStep{Path: edited, After: "ours"}).takeBack(); err == nil {
+		t.Error("someone's edit was not reported")
+	}
+	if err := (configStep{Path: filepath.Join(dir, "absent"), After: "x"}).takeBack(); err != nil {
+		t.Errorf("nothing to take back: %v", err)
 	}
 }
 

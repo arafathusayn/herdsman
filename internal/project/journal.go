@@ -6,7 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"slices"
+	"strings"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/ops"
@@ -74,17 +75,20 @@ func (s *Store) runPlan(files *fileEdits, writes []statement) error {
 	if err != nil {
 		return err
 	}
-	if op, err = s.engine.Drive(ctx, op.ID); err != nil {
+	if op, err = s.engine.DriveWaiting(ctx, op.ID); err != nil {
 		return err
 	}
-	switch op.State {
-	case ops.OpDone:
+	// The journal keeps a reason as text only, so the notes mark a conflict.
+	conflict := strings.Contains(op.Reason, keptNote) || strings.Contains(op.Reason, asideNote)
+	switch {
+	case op.State == ops.OpDone:
 		return nil
-	case ops.OpFailed:
-		for i, edit := range files.list {
-			edit.applied = op.Steps[i].State == ops.StepDone
-		}
-		return errors.Join(errors.New(op.Reason), files.undo())
+	case op.State == ops.OpFailed && conflict:
+		return fmt.Errorf("%w: %s", ErrConflict, op.Reason)
+	case op.State == ops.OpFailed:
+		return errors.New(op.Reason)
+	case conflict:
+		return fmt.Errorf("%w: operation %s is %s: %s", ErrConflict, op.ID, op.State, op.Reason)
 	}
 	return fmt.Errorf("%w: operation %s is %s: %s", ErrRefused, op.ID, op.State, op.Reason)
 }
@@ -110,7 +114,82 @@ func planSpec(files *fileEdits, writes []statement) (ops.Spec, error) {
 // Effects returns the step kinds of this package, for the account's engine: an
 // engine that lacks them stops these operations on restart.
 func Effects(db store.Conn) map[string]ops.Effect {
-	return map[string]ops.Effect{effectConfig: configEffect{}, effectRecords: recordsEffect{db: db}}
+	return map[string]ops.Effect{effectConfig: planned{configEffect{}, db}, effectRecords: planned{recordsEffect{db: db}, db}}
+}
+
+// keptNote is what a failed change says of a file that it leaves as it is.
+const keptNote = "was saved again after this change wrote it, so the newer content stays; check its [project] section"
+
+// planned is one step of a change that happens whole or not at all: a step that
+// fails takes back the edits before it. It does so itself, not its caller, so
+// that a change finished by a restart ends the same way, and while the
+// operation still locks the files against another change.
+type planned struct {
+	ops.Effect
+	db store.Conn
+}
+
+// Apply runs the step. The process may have ended after a failed step took
+// earlier edits back and before the journal said so; those are made again.
+func (p planned) Apply(ctx context.Context, st ops.Step) error {
+	edits, err := p.editsBefore(st)
+	if err != nil {
+		// The step does not run, but the edits are still to be taken back.
+		var again error
+		if edits, again = p.editsBefore(st); again != nil {
+			return errors.Join(err, again)
+		}
+	} else {
+		for _, c := range edits {
+			if serr := c.settle(); serr != nil {
+				err = errors.Join(err, serr)
+			} else if v, _, perr := c.probe(); perr == nil && v == ops.Absent {
+				err = errors.Join(err, c.write())
+			}
+		}
+	}
+	if err == nil {
+		err = p.Effect.Apply(ctx, st)
+	}
+	if err == nil {
+		return nil
+	}
+	if v, _, perr := p.Probe(ctx, st); perr != nil || v != ops.Absent {
+		return err // the step stops for a person, who may still finish the change
+	}
+	for _, c := range slices.Backward(edits) {
+		err = errors.Join(err, c.takeBack())
+	}
+	return err
+}
+
+// Probe cannot tell while the edits before the step cannot be read: the change
+// would otherwise end as failed with those edits left in place. Nor can it
+// while a save of one of their files is not at its path: that is for a person.
+func (p planned) Probe(ctx context.Context, st ops.Step) (ops.Verdict, string, error) {
+	edits, err := p.editsBefore(st)
+	for _, c := range edits {
+		err = errors.Join(err, c.settle())
+	}
+	if err != nil {
+		return ops.Unknown, "", err
+	}
+	return p.Effect.Probe(ctx, st)
+}
+
+// editsBefore returns the config edits that came before the step.
+func (p planned) editsBefore(st ops.Step) ([]configStep, error) {
+	specs, err := column(p.db, "SELECT spec FROM operation_steps WHERE op_id = ? AND ordinal < ? AND effect = ? ORDER BY ordinal", st.OpID, st.Ordinal, effectConfig)
+	if err != nil {
+		return nil, err
+	}
+	edits := make([]configStep, len(specs))
+	for i, spec := range specs {
+		if err := json.Unmarshal([]byte(spec), &edits[i]); err != nil {
+			return nil, err
+		}
+	}
+	return edits, nil
 }
 
 // configStep is one config edit as the journal holds it.
@@ -141,10 +220,35 @@ func (configEffect) Apply(ctx context.Context, st ops.Step) error {
 	case ops.Different:
 		return errors.New(detail)
 	}
-	if c.Remove {
-		return os.Remove(c.Path)
+	return c.write()
+}
+
+func (c configStep) write() error {
+	err := c.change(c.before(), c.after())
+	if errors.Is(err, errNewer) {
+		return fmt.Errorf("%s: %w", c.changed(), err)
 	}
-	return replaceFile(c.Path, c.After, os.FileMode(c.Mode))
+	return err
+}
+
+func (c configStep) changed() string { return c.Path + " changed since the operation read it" }
+
+// takeBack restores the file, but only while it holds exactly what the step
+// wrote.
+func (c configStep) takeBack() error {
+	v, _, err := c.probe()
+	switch {
+	case err != nil:
+		return err
+	case v == ops.Absent:
+		return nil
+	case v == ops.Different:
+		return errors.New(c.Path + " " + keptNote)
+	}
+	if err = c.change(c.after(), c.before()); errors.Is(err, errNewer) {
+		return fmt.Errorf("%s %s: %w", c.Path, keptNote, err)
+	}
+	return err
 }
 
 // Probe compares the file with the two contents the operation allows.
@@ -157,17 +261,20 @@ func (configEffect) Probe(ctx context.Context, st ops.Step) (ops.Verdict, string
 }
 
 func (c configStep) probe() (ops.Verdict, string, error) {
-	text, exists, err := readConfig(c.Path)
+	if err := c.settle(); err != nil {
+		return ops.Unknown, "", err
+	}
+	live, err := readContent(c.Path)
 	if err != nil {
 		return ops.Unknown, "", err
 	}
-	switch {
-	case c.Remove && !exists, !c.Remove && exists && text == c.After:
+	switch live {
+	case c.after():
 		return ops.Matches, "", nil
-	case !c.Existed && !exists, c.Existed && exists && text == c.Before:
+	case c.before():
 		return ops.Absent, "", nil
 	}
-	return ops.Different, c.Path + " changed since the operation read it", nil
+	return ops.Different, c.changed(), nil
 }
 
 type recordsEffect struct {
