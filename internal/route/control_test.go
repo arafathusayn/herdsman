@@ -96,6 +96,50 @@ func TestAVerbLeavesAPaneThatOnlyHasTheLabel(t *testing.T) {
 	}
 }
 
+// Two Herdr servers give their panes the same ids. A route whose last attempt was
+// on the server of another one does not touch that one's panes.
+func TestAVerbStaysInTheRoutesWorkspace(t *testing.T) {
+	for _, verb := range []route.Verb{route.VerbPause, route.VerbStop} {
+		t.Run(string(verb), func(t *testing.T) {
+			r, there := newRig(t), newRig(t)
+			e, done := r.engine()
+			defer done()
+			p := r.plan(r.request("claude --model opus", "codex"))
+			r.attest(p.Key)
+			first := drive(t, e, failingAfter(t, p.Spec, checkpointerStep(p.Spec)))
+
+			garden := there.request("claude --model opus", "codex")
+			garden.Route = "garden"
+			other := there.plan(garden)
+			there.attest(other.Key)
+			otherEngine, otherDone := there.engine()
+			defer otherDone()
+			if op := drive(t, otherEngine, other.Spec); op.State != ops.OpDone {
+				t.Fatalf("garden: %s: %s", op.State, op.Reason)
+			}
+			if r.world.PaneByLabel("checkpointer") != there.world.PaneByLabel("checkpointer") {
+				t.Fatal("the servers gave their panes other ids")
+			}
+
+			moved := r.request("claude --model opus", "codex")
+			moved.HerdrSocket = there.srv.Socket
+			there.fix.Fail("workspace.create", "internal")
+			second := drive(t, e, retried(t, r.plan(moved).Spec, first, 2))
+			there.fix.Fail("workspace.create", "")
+			if second.State != ops.OpFailed {
+				t.Fatalf("the retry: %s: %s", second.State, second.Reason)
+			}
+			there.srv.ForgetRequests()
+			drive(t, e, control(t, second, verb, 1).Spec)
+			for _, q := range there.srv.Requests() {
+				if q.Method == "pane.close" || q.Method == "pane.send_input" {
+					t.Errorf("garden's pane %v got %s", q.Params["pane_id"], q.Method)
+				}
+			}
+		})
+	}
+}
+
 func TestPauseInterruptsHoldsAndClosesNothing(t *testing.T) {
 	r := newRig(t)
 	p, start, e, done := upped(t, r)

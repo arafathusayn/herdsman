@@ -416,7 +416,7 @@ func servingEarlier(ctx context.Context, c *herdr.Client, d stepData) (ok bool, 
 	if !exists(paneRecord(d, agent.PaneID)) {
 		return true, "", nil
 	}
-	pane, err := labelledPane(ctx, c, d.Workspace, d.Label)
+	pane, err := labelledPane(ctx, c, d.Workspace, d.Label, "")
 	if err != nil || pane == "" {
 		return false, "", err
 	}

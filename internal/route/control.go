@@ -587,39 +587,34 @@ func applyInterrupt(ctx context.Context, deps Deps, c *herdr.Client, d stepData)
 	return writeRow(d, row)
 }
 
-func labelledPane(ctx context.Context, c *herdr.Client, workspace, label string) (string, error) {
+// labelledPane is the first pane in the workspace with the label, or empty. With
+// an id it is that pane or none.
+func labelledPane(ctx context.Context, c *herdr.Client, workspace, label, id string) (string, error) {
 	snapshot, err := c.Snapshot(ctx)
 	if err != nil {
 		return "", err
 	}
-	id := workspaceID(snapshot, workspace)
-	if id == "" {
+	within := workspaceID(snapshot, workspace)
+	if within == "" {
 		return "", nil
 	}
 	for _, p := range snapshot.Panes {
-		if p.WorkspaceID == id && labelOf(p) == label {
+		if p.WorkspaceID == within && labelOf(p) == label && (id == "" || p.ID == id) {
 			return p.ID, nil
 		}
 	}
 	return "", nil
 }
 
-// startedPane is the open pane with the step's label, or empty. Where the start
-// recorded which one it opened for the label, no other is the route's: a person
-// can give the label to any.
+// startedPane is the open pane in the route's workspace with the step's label,
+// or empty. Where the start recorded which one it opened for the label, no other
+// is the route's: a person can give the label to any.
 func startedPane(ctx context.Context, c *herdr.Client, d stepData) (string, error) {
 	own, err := openedFor(d)
 	if err != nil {
 		return "", err
 	}
-	if own == "" {
-		return labelledPane(ctx, c, d.Workspace, d.Label)
-	}
-	open, err := openPane(ctx, c, own, "")
-	if err != nil || open == nil || labelOf(*open) != d.Label {
-		return "", err
-	}
-	return own, nil
+	return labelledPane(ctx, c, d.Workspace, d.Label, own)
 }
 
 // applyQuiet ends the checkpointer's loop and clears its start record, so that
