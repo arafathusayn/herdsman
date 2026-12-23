@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/herdr"
+	"github.com/arafathusayn/herdsman/internal/inbox"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/runtime"
 )
@@ -356,7 +357,24 @@ type controlBuilder struct {
 	// unstarted are agents of the start that the verb has nothing to do with,
 	// because no start got as far as launching them.
 	unstarted []string
-	steps     []ops.StepSpec
+	// enrollment is the generation of the pair that a resume of a stopped
+	// route starts, or zero.
+	enrollment int
+	steps      []ops.StepSpec
+}
+
+// beginEnrollment takes the generation after every one the pair's names had.
+// Both agents get the same, whether or not each was enrolled before.
+func (b *controlBuilder) beginEnrollment() error {
+	if b.base.Inbox == "" {
+		return nil
+	}
+	n, err := (&inbox.Root{Dir: b.base.Inbox}).NextGeneration(b.agents...)
+	if err != nil {
+		return fmt.Errorf("the pair's enrollments: %w", err)
+	}
+	b.enrollment = n
+	return nil
 }
 
 // leaveOutUnstarted drops the agents that no start launched: a pause left them
@@ -471,6 +489,8 @@ func (b *controlBuilder) repeat(st ops.Step) error {
 	switch st.Effect {
 	case effectAttach:
 		d.Tag, d.Start = "attach-"+strconv.Itoa(b.q.Generation), b.q.Start.ID
+	case effectPropose:
+		d.Enrollment = b.enrollment
 	case effectApprove, effectAgent:
 		// A halt there names resume, not up, and a new agent leaves the
 		// records of the start's own texts alone.
@@ -487,6 +507,9 @@ func (b *controlBuilder) repeat(st ops.Step) error {
 
 func (b *controlBuilder) resume() error {
 	if b.q.From == ControlStopped {
+		if err := b.beginEnrollment(); err != nil {
+			return err
+		}
 		for _, st := range b.q.Start.Steps {
 			if !restartEffects[st.Effect] {
 				continue
@@ -516,6 +539,7 @@ func (b *controlBuilder) resume() error {
 	for _, name := range b.agents {
 		b.add("tell "+name+" to continue", effectContinue, "continue:"+name, b.with(func(d *stepData) {
 			d.Name, d.Tag, d.Start = name, "continue-"+strconv.Itoa(b.q.Generation), b.q.Start.ID
+			d.Enrollment = b.enrollment
 		}))
 	}
 	b.add("record the resume", effectRecord, "record", b.base)
@@ -726,19 +750,48 @@ func applyHold(ctx context.Context, deps Deps, c *herdr.Client, d stepData) erro
 	if err != nil {
 		return nil // the agent is gone, so nothing would read the channel
 	}
-	return runChannel(ctx, deps, d, record.PaneID, ChannelHold, d.Name, "hold", d.Name, "the route is paused")
+	return runChannel(ctx, deps, d, record.PaneID, ChannelHold, d.Name, "hold", d.Name, PauseReason)
+}
+
+// PauseReason is the reason of the hold that a pause puts on a party's channel,
+// in the party's own name.
+const PauseReason = "the route is paused"
+
+// pauseHeld reports whether the route's own pause holds the channel. A hold of
+// any other owner or reason is not the route's to see as its own or to lift.
+func pauseHeld(d stepData) (bool, error) {
+	b, err := os.ReadFile(holdFile(d))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var file struct {
+		Holds map[string]struct {
+			Reason string `json:"reason"`
+		} `json:"holds"`
+	}
+	if err := json.Unmarshal(b, &file); err != nil {
+		return false, fmt.Errorf("the hold record %s does not read: %w", holdFile(d), err)
+	}
+	own, ok := file.Holds[d.Name]
+	return ok && own.Reason == PauseReason, nil
 }
 
 func probeHold(_ context.Context, _ Deps, _ *herdr.Client, d stepData) (ops.Verdict, string, error) {
-	if _, err := os.Stat(holdFile(d)); err == nil {
+	switch held, err := pauseHeld(d); {
+	case err != nil:
+		return ops.Unknown, "", err
+	case held:
 		return ops.Matches, "", nil
 	}
 	return ops.Absent, "", nil
 }
 
 func applyUnhold(ctx context.Context, deps Deps, c *herdr.Client, d stepData) error {
-	if _, err := os.Stat(holdFile(d)); errors.Is(err, fs.ErrNotExist) {
-		return nil
+	if held, err := pauseHeld(d); err != nil || !held {
+		return err
 	}
 	record, err := c.AgentGet(ctx, d.Name)
 	if err != nil {
@@ -748,7 +801,10 @@ func applyUnhold(ctx context.Context, deps Deps, c *herdr.Client, d stepData) er
 }
 
 func probeUnhold(_ context.Context, _ Deps, _ *herdr.Client, d stepData) (ops.Verdict, string, error) {
-	if _, err := os.Stat(holdFile(d)); errors.Is(err, fs.ErrNotExist) {
+	switch held, err := pauseHeld(d); {
+	case err != nil:
+		return ops.Unknown, "", err
+	case !held:
 		return ops.Matches, "", nil
 	}
 	return ops.Absent, "", nil
@@ -887,6 +943,9 @@ func applyContinue(ctx context.Context, deps Deps, c *herdr.Client, d stepData) 
 				text += " When the route was " + map[Verb]string{VerbPause: "paused", VerbStop: "stopped"}[record.Verb] + " you were " + row.Status + "."
 			}
 		}
+	}
+	if left := leftBehind(d); left != "" {
+		text += " " + left
 	}
 	if d.Control.Note != "" {
 		text += " " + d.Control.Note

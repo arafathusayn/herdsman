@@ -144,12 +144,13 @@ func (e *Env) send(args []string) error {
 		source = src
 	}
 	box := e.path(to)
+	earlier, _ := e.ch.EarlierMail(to) // when it cannot tell, all of them count
 	for _, d := range []string{"new", "ready", "cur", "quarantine"} {
 		for _, f := range inbox.MdFiles(filepath.Join(box, d)) {
 			if _, err := os.Stat(f); err != nil {
 				continue
 			}
-			if e.ch.AckValid(box, strings.TrimSuffix(filepath.Base(f), ".md")) {
+			if e.ch.AckValid(box, strings.TrimSuffix(filepath.Base(f), ".md")) || earlier(f) {
 				continue
 			}
 			var m map[string]any

@@ -73,7 +73,7 @@ func TestCoreChannelCarriesThePairByExecution(t *testing.T) {
 		t.Fatal("the channel is not on core")
 	}
 	for _, e := range []runtime.Execution{adj, orc} {
-		if err := ch.Enroll(ctx, "harbor", e.Agent, e.Role, e); err != nil {
+		if err := ch.Enroll(ctx, "harbor", e.Agent, e.Role, e, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -149,10 +149,10 @@ func TestCoreChannelCarriesThePairByExecution(t *testing.T) {
 		t.Fatalf("a replacement used the old binding: %v", err)
 	}
 	// A name bound to a running execution is never taken.
-	if err := ch.Enroll(ctx, "harbor", orc.Agent, "orchestrator", adj2); err == nil {
+	if err := ch.Enroll(ctx, "harbor", orc.Agent, "orchestrator", adj2, 0); err == nil {
 		t.Fatal("a running execution's name was taken")
 	}
-	if err := ch.Enroll(ctx, "harbor", adj.Agent, "adjutant", adj2); err != nil {
+	if err := ch.Enroll(ctx, "harbor", adj.Agent, "adjutant", adj2, 0); err != nil {
 		t.Fatalf("rebind after replacement: %v", err)
 	}
 	if ch.Approved("harbor") {
@@ -226,7 +226,7 @@ func TestCoreForgedStatusGivesAShellNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, e := range []runtime.Execution{adj, orc} {
-		if err := ch.Enroll(ctx, "harbor", e.Agent, e.Role, e); err != nil {
+		if err := ch.Enroll(ctx, "harbor", e.Agent, e.Role, e, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -276,7 +276,7 @@ func TestCoreResumeGoalRaisesAttentionAndTypesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, e := range []runtime.Execution{adj, orc} {
-		if err := ch.Enroll(ctx, "harbor", e.Agent, e.Role, e); err != nil {
+		if err := ch.Enroll(ctx, "harbor", e.Agent, e.Role, e, 0); err != nil {
 			t.Fatal(err)
 		}
 	}

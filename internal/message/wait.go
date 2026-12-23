@@ -96,6 +96,9 @@ func (e *Env) wait(args []string) error {
 			notices := ""
 			pending := 0
 			if st, err := os.Stat(filepath.Join(box, "new")); err == nil && st.IsDir() {
+				// When it cannot tell, all of them count, and the read that
+				// follows says which record to repair.
+				earlier, _ := e.ch.EarlierMail(me)
 				for _, f := range e.ch.Unacked(box) {
 					found = append(found, filepath.Base(f))
 				}
@@ -113,7 +116,7 @@ func (e *Env) wait(args []string) error {
 				}
 				for _, f := range inbox.MdFiles(filepath.Join(box, "new")) {
 					stamp, err := inbox.Mtime(f)
-					if err != nil {
+					if err != nil || earlier(f) {
 						continue
 					}
 					if t-stamp > sweep {
