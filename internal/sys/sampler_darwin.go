@@ -92,17 +92,15 @@ func tree(pid int) (Sample, error) {
 		if err != nil {
 			return Sample{}, err
 		}
-		fds, err := fdCountDarwin(p)
-		if err != nil {
-			if p == pid {
-				return Sample{}, err
-			}
-			continue
-		}
 		out.CPU += cpu
 		out.PeakRSSBytes += int64(info.ri_lifetime_max_phys_footprint)
 		out.RSSBytes += int64(info.ri_resident_size)
 		out.PrivateBytes += int64(info.ri_phys_footprint)
+		fds, err := fdCountDarwin(p)
+		fds, err = treeFDContribution(fds, err, p == pid)
+		if err != nil {
+			return Sample{}, err
+		}
 		out.FDs += fds
 	}
 	return out, nil
@@ -182,16 +180,6 @@ func scaleTicks(ticks, numer, denom uint64) (time.Duration, error) {
 		return 0, errors.New("sampler: timebase scaling overflow")
 	}
 	return time.Duration(q), nil
-}
-
-func pidInfoError(retval int, errno error) error {
-	if retval < 0 || (retval == 0 && errno != nil) {
-		if errno != nil {
-			return errno
-		}
-		return errors.New("proc_pidinfo failed")
-	}
-	return nil
 }
 
 func fdCountDarwin(pid int) (int, error) {
