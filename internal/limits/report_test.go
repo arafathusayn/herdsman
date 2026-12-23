@@ -98,14 +98,22 @@ func TestEnforceWarnAndFail(t *testing.T) {
 	if !strings.Contains(warn.String(), "WARN limits") || !strings.Contains(warn.String(), budgets[0]) {
 		t.Errorf("warn output = %q", warn.String())
 	}
+	warn.Reset()
 	if err := enforceMode("warn", failures, budgets, &warn); err == nil || !strings.Contains(err.Error(), failures[0]) {
 		t.Errorf("warn mode = %v; want error naming failed scenario", err)
+	}
+	if !strings.Contains(warn.String(), budgets[0]) {
+		t.Errorf("warn mode output = %q; want budget breach %q", warn.String(), budgets[0])
 	}
 	if err := enforceMode("fail", nil, budgets, &warn); err == nil || !strings.Contains(err.Error(), budgets[0]) {
 		t.Errorf("fail mode = %v; want error naming budget breach", err)
 	}
 	if err := enforceMode("fail", failures, nil, &warn); err == nil || !strings.Contains(err.Error(), failures[0]) {
 		t.Errorf("fail mode = %v; want error naming failed scenario", err)
+	}
+	if err := enforceMode("fail", failures, budgets, &warn); err == nil ||
+		!strings.Contains(err.Error(), failures[0]) || !strings.Contains(err.Error(), budgets[0]) {
+		t.Errorf("fail mode = %v; want error naming both failure and budget breach", err)
 	}
 	if err := enforceMode("fail", nil, nil, &warn); err != nil {
 		t.Errorf("fail mode with no violations = %v", err)

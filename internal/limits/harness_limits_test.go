@@ -503,17 +503,20 @@ func enforceMode(mode string, failures, budgetViolations []string, warn io.Write
 	if mode != "warn" && mode != "fail" {
 		return fmt.Errorf("invalid LIMITS_ENFORCE %q", mode)
 	}
-	if len(failures) > 0 {
-		return fmt.Errorf("limits failures:\n%s", strings.Join(failures, "\n"))
-	}
 	if mode == "warn" {
 		for _, v := range budgetViolations {
 			fmt.Fprintf(warn, "WARN limits: %s\n", v)
 		}
-		return nil
 	}
-	if len(budgetViolations) > 0 {
-		return fmt.Errorf("limits violations:\n%s", strings.Join(budgetViolations, "\n"))
+	var parts []string
+	if len(failures) > 0 {
+		parts = append(parts, "limits failures:\n"+strings.Join(failures, "\n"))
+	}
+	if mode == "fail" && len(budgetViolations) > 0 {
+		parts = append(parts, "limits violations:\n"+strings.Join(budgetViolations, "\n"))
+	}
+	if len(parts) > 0 {
+		return errors.New(strings.Join(parts, "\n"))
 	}
 	return nil
 }
