@@ -12,9 +12,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
+	"github.com/arafathusayn/herdsman/internal/gitrefs"
 	"github.com/arafathusayn/herdsman/internal/snapshot"
 )
 
@@ -262,7 +264,7 @@ func (fx undoEffect) Apply(ctx context.Context, st Step) (err error) {
 	if err != nil {
 		return err
 	}
-	// What an interrupted attempt locked must be free for the prune below.
+	// What an interrupted attempt locked must be free to be dropped below.
 	if err := releaseUndoLocks(ctx, rec.Repo, st.OpID); err != nil {
 		return err
 	}
@@ -364,7 +366,7 @@ func linkWorktree(ctx context.Context, rec *SnapshotRecord, m *snapshot.Manifest
 		return err
 	}
 	// An interrupted attempt leaves a record whose folder never appeared.
-	if _, err := runGit(ctx, rec.Repo, "worktree", "prune"); err != nil {
+	if err := dropMissing(ctx, rec.Repo, m.Branch, holder, target); err != nil {
 		return err
 	}
 	add := []string{"worktree", "add", "-q", "--no-checkout"}
@@ -404,6 +406,39 @@ func linkWorktree(ctx context.Context, rec *SnapshotRecord, m *snapshot.Manifest
 		return err
 	}
 	return os.Rename(filepath.Join(holder, ".git"), filepath.Join(staging, ".git"))
+}
+
+// dropMissing removes the records of worktrees whose folder is gone when they
+// are in the way: at one of the paths, or on the branch. A prune would also drop
+// the others, and a tree that was moved by hand can be repaired only for as long
+// as it has its record.
+func dropMissing(ctx context.Context, repo, branch string, paths ...string) error {
+	list, err := runGit(ctx, repo, "worktree", "list", "--porcelain")
+	if err != nil {
+		return err
+	}
+	for entry := range strings.SplitSeq(list, "\n\n") {
+		lines := strings.Split(entry, "\n")
+		path := strings.TrimPrefix(lines[0], "worktree ")
+		if _, err := os.Stat(filepath.Join(path, ".git")); !errors.Is(err, fs.ErrNotExist) || slices.Contains(lines, "bare") {
+			continue
+		}
+		if slices.ContainsFunc(lines, func(line string) bool { return strings.HasPrefix(line, "locked") }) {
+			continue
+		}
+		inTheWay := slices.ContainsFunc(paths, func(p string) bool { return gitrefs.SamePlace(p, path) })
+		if !inTheWay && (branch == "" || !slices.Contains(lines, "branch "+branch)) {
+			continue
+		}
+		// Git drops no record while a folder stands there, not even an empty one.
+		// One that is not empty is in the way only if the branch is needed, and
+		// then git says so.
+		_ = syscall.Rmdir(path)
+		if _, err := runGit(ctx, repo, "worktree", "remove", "--", path); err != nil && inTheWay {
+			return err
+		}
+	}
+	return nil
 }
 
 // branchTaken reports whether the branch cannot follow a tree restored away

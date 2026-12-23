@@ -20,7 +20,10 @@ type Scope struct {
 	Task      string
 	Execution string
 	// Worktree must be resolved, as the paths lsof and docker report are.
-	Worktree  string
+	Worktree string
+	// Recorded is the path in the task's record, which stays behind when git
+	// moves the worktree.
+	Recorded  string
 	Compose   string
 	Ports     PortRange
 	Scratch   []string
@@ -123,7 +126,10 @@ type Plan struct {
 	// Identity is what git knows the worktree by. It is absent from a document
 	// older than 1.1.0 and when git could not tell the tree.
 	Identity *gitrefs.Identity `json:"identity,omitempty"`
-	Lines    []Line            `json:"lines"`
+	// Recorded is the path in the task's record that the plan was made from. A
+	// stop holds the record to it. It is absent from a document older than 1.1.0.
+	Recorded string `json:"recorded,omitempty"`
+	Lines    []Line `json:"lines"`
 }
 
 // Encode writes the plan as indented JSON.
@@ -266,7 +272,7 @@ func BuildPlan(snapshot Snapshot) Plan {
 			cmp.Compare(a.ID, b.ID),
 		)
 	})
-	return Plan{Schema: Schema{Version: SchemaVersion}, Task: snapshot.Task, Execution: snapshot.Execution, Worktree: snapshot.Worktree, Lines: lines}
+	return Plan{Schema: Schema{Version: SchemaVersion}, Task: snapshot.Task, Execution: snapshot.Execution, Worktree: snapshot.Worktree, Recorded: snapshot.Recorded, Lines: lines}
 }
 
 // LevelNoEvidence is the new level of a live resource that lost its line.

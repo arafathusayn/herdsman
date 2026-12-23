@@ -442,13 +442,25 @@ func (s *WorktreeService) plan(r *repository, hook string, vars wtree.Vars) (hoo
 	return plan, nil
 }
 
+// runner runs hooks in the tree that stands at path now, and stops when another
+// one takes its place.
 func (r *repository) runner(vars wtree.Vars, path string) *hooks.Runner {
+	var tree *gitrefs.Identity
+	if identity, err := gitrefs.IdentityAt(r.common, path); err == nil {
+		tree = &identity
+	}
+	return r.plannedRunner(vars, path, tree)
+}
+
+// plannedRunner runs hooks in the tree that a plan was made for. No command runs
+// once that tree does not stand at path.
+func (r *repository) plannedRunner(vars wtree.Vars, path string, planned *gitrefs.Identity) *hooks.Runner {
 	logs := filepath.Join(r.common, wtree.StateFolder, "logs")
 	// A hook run for a route is logged where that route's trace looks for it.
 	if folder := r.traceFolder; folder != "" {
 		logs = filepath.Join(folder, "logs", "hooks")
 	}
-	return &hooks.Runner{LogDir: logs, Dir: path, Environ: r.environ, Env: hooks.Env{
+	return &hooks.Runner{LogDir: logs, Dir: path, Common: r.common, Tree: planned, Environ: r.environ, Env: hooks.Env{
 		Task: vars.Values["task"], Branch: vars.Values["branch"], Worktree: path, Route: vars.Values["route"],
 	}}
 }

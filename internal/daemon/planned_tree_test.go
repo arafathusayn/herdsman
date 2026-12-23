@@ -15,10 +15,20 @@ import (
 	"github.com/arafathusayn/herdsman/internal/wtree"
 )
 
-// hook configures and approves hooks, by event.
+// hook configures and approves hooks of one command, by event.
 func (f *cleanFixture) hook(commands map[string]string) {
 	f.t.Helper()
-	config, err := json.Marshal(map[string]any{"hooks": commands})
+	lists := map[string][]string{}
+	for event, command := range commands {
+		lists[event] = []string{command}
+	}
+	f.hookSteps(lists)
+}
+
+// hookSteps configures and approves hooks whose commands run in turn.
+func (f *cleanFixture) hookSteps(steps map[string][]string) {
+	f.t.Helper()
+	config, err := json.Marshal(map[string]any{"hooks": steps})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -26,8 +36,8 @@ func (f *cleanFixture) hook(commands map[string]string) {
 		f.t.Fatal(err)
 	}
 	var templates []string
-	for _, command := range commands {
-		templates = append(templates, command)
+	for _, commands := range steps {
+		templates = append(templates, commands...)
 	}
 	approveHooks(f.t, f.svc, f.main, templates...)
 }
@@ -45,6 +55,16 @@ func (f *cleanFixture) folder(name string) string {
 func (f *cleanFixture) move(from, to string) {
 	f.t.Helper()
 	fixtureGit(f.t, f.main, "worktree", "move", from, to)
+}
+
+// madeLater has git's record of a worktree say that it was made a minute from
+// now, because the records of tasks count whole seconds.
+func (f *cleanFixture) madeLater(tree string) {
+	f.t.Helper()
+	later := time.Now().Add(time.Minute)
+	if err := os.Chtimes(filepath.Join(fixtureGit(f.t, tree, "rev-parse", "--absolute-git-dir"), "commondir"), later, later); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 // swap is the shell command that puts a/foo where b/foo stands, once.
@@ -130,6 +150,30 @@ func TestARecordWhoseTreeCannotBeToldIsRefused(t *testing.T) {
 			f.move(trees["b"], moved)
 			fixtureGit(t, f.main, "worktree", "add", "-q", "--force", twin, "b/foo")
 			return []string{trees["a"], moved, twin}
+		},
+		"it was moved to another name": func(t *testing.T, f *cleanFixture, trees map[string]string) []string {
+			f.move(trees["b"], trees["b"]+"-saved")
+			fixtureGit(t, f.main, "worktree", "add", "-q", "-b", "newer", trees["b"])
+			return []string{trees["a"], trees["b"]}
+		},
+		"its branch is out in two places": func(t *testing.T, f *cleanFixture, trees map[string]string) []string {
+			f.move(trees["b"], trees["b"]+"-saved")
+			fixtureGit(t, f.main, "worktree", "add", "-q", "--force", trees["b"], "b/foo")
+			return []string{trees["a"], trees["b"]}
+		},
+		"a later tree took its path when it had left its branch": func(t *testing.T, f *cleanFixture, trees map[string]string) []string {
+			fixtureGit(t, trees["b"], "switch", "-q", "--detach")
+			f.move(trees["b"], trees["b"]+"-saved")
+			fixtureGit(t, f.main, "worktree", "add", "-q", "-b", "newer", trees["b"])
+			f.madeLater(trees["b"])
+			return []string{trees["a"], trees["b"]}
+		},
+		"a later tree took its name and branch": func(t *testing.T, f *cleanFixture, trees map[string]string) []string {
+			later := filepath.Join(f.folder("c"), "foo")
+			fixtureGit(t, f.main, "worktree", "remove", trees["b"])
+			fixtureGit(t, f.main, "worktree", "add", "-q", later, "b/foo")
+			f.madeLater(later)
+			return []string{trees["a"], later}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -289,6 +333,212 @@ func TestTeardownHooksDoNotRunInATreeThatTookThePlace(t *testing.T) {
 	})
 }
 
+// The path of a planned tree can hold a folder that is no worktree, a worktree's
+// link file without its folder, or a new clone. Nothing runs there and nothing
+// is freed.
+func TestOnlyALiveCheckoutTakesThePlaceOfAPlannedTree(t *testing.T) {
+	aside := func(t *testing.T, tree string) {
+		if err := os.Rename(tree, tree+"-saved"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, put := range map[string]func(*testing.T, *cleanFixture, string){
+		"an empty folder": func(t *testing.T, _ *cleanFixture, tree string) {
+			aside(t, tree)
+			if err := os.Mkdir(tree, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"another folder with its link file": func(t *testing.T, _ *cleanFixture, tree string) {
+			aside(t, tree)
+			if err := os.Mkdir(tree, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(tree, ".git"), []byte(mustRead(t, tree+"-saved/.git")), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a clone of the same branch": func(t *testing.T, f *cleanFixture, tree string) {
+			aside(t, tree)
+			fixtureGit(t, f.main, "clone", "-q", "-b", "b/foo", f.main, tree)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, trees := hookedNamesakes(t, "b")
+			cleaned := f.plan(WorktreeCleanPlanRequest{Selector: trees["b"]}).Plans
+			stopped, err := f.stopPlan(WorktreeTeardownPlanRequest{Selector: trees["b"]})
+			if err != nil {
+				t.Fatal(err)
+			}
+			put(t, f, trees["b"])
+			untouched := func(step string) {
+				t.Helper()
+				if !stands(t, trees["b"]) || stands(t, filepath.Join(trees["b"], "before")) || !strings.Contains(f.branches(), "b/foo") {
+					t.Fatalf("%s acted on what stands at the path", step)
+				}
+			}
+			if reports := f.stop(stopped); reports[0].Error == "" {
+				t.Errorf("%+v", reports)
+			}
+			untouched("teardown")
+			if reports := f.cleanPlanned(cleaned); reports[0].Error == "" || reports[0].Snapshot != "" {
+				t.Errorf("%+v", reports)
+			}
+			untouched("clean")
+
+			// A plan made now is not for the worktree that git lists there either.
+			if stopped, err = f.stopPlan(WorktreeTeardownPlanRequest{Selector: trees["b"]}); err != nil {
+				t.Fatal(err)
+			}
+			f.stop(stopped)
+			if name == "another folder with its link file" {
+				return // Git takes this one for the worktree now, and so does a new plan.
+			}
+			untouched("a new teardown")
+			if plans := f.plan(WorktreeCleanPlanRequest{Selector: trees["b"]}).Plans; plans[0].Blocked == "" {
+				t.Errorf("%+v", plans)
+			}
+		})
+	}
+}
+
+// A task can be a repository of its own, and another one at its path can have
+// the same branch and commit.
+func TestAPlanForACloneIsNotForTheNextOne(t *testing.T) {
+	f := newCleanFixture(t, "[]")
+	useLedger(t, setupLedger(t).service)
+	journalFor(t, f.svc)
+	tree := filepath.Join(f.root, "foo")
+	fixtureGit(t, f.main, "branch", "feat/foo")
+	clone := func() { fixtureGit(t, f.main, "clone", "-q", "-b", "feat/foo", f.main, tree) }
+	clone()
+	f.record("foo", "feat/foo", tree)
+	f.hook(map[string]string{"pre-teardown": "touch before"})
+	cleaned := f.plan(WorktreeCleanPlanRequest{Selector: tree}).Plans
+	stopped, err := f.stopPlan(WorktreeTeardownPlanRequest{Selector: tree})
+	if err != nil || len(cleaned) != 1 || cleaned[0].Blocked != "" {
+		t.Fatalf("%+v %v", cleaned, err)
+	}
+	if err := os.Rename(tree, tree+"-saved"); err != nil {
+		t.Fatal(err)
+	}
+	clone()
+	if reports := f.stop(stopped); !strings.Contains(reports[0].Error, "no longer") || stands(t, filepath.Join(tree, "before")) {
+		t.Errorf("%+v", reports)
+	}
+	if reports := f.cleanPlanned(cleaned); !strings.Contains(reports[0].Error, "no longer") || !stands(t, tree) || !strings.Contains(f.branches(), "feat/foo") {
+		t.Fatalf("%+v", reports)
+	}
+	cleaned = f.plan(WorktreeCleanPlanRequest{Selector: tree}).Plans
+	if reports := f.cleanPlanned(cleaned); reports[0].Error != "" || stands(t, tree) {
+		t.Errorf("a new plan did not free the new clone: %+v", reports)
+	}
+}
+
+// A hook's commands can move trees too, so each is checked on its own turn.
+func TestEachCommandOfAHookIsCheckedOnItsTurn(t *testing.T) {
+	for _, event := range []string{"pre-teardown", "post-teardown", "pre-clean"} {
+		t.Run(event, func(t *testing.T) {
+			f, trees := namesakes(t, "b")
+			f.hookSteps(map[string][]string{event: {f.swap(trees), "touch second"}})
+			if event == "pre-clean" {
+				if reports := f.cleanPlanned(f.plan(WorktreeCleanPlanRequest{Selector: trees["b"]}).Plans); !strings.Contains(reports[0].Error, "no longer") {
+					t.Errorf("%+v", reports)
+				}
+			} else {
+				plans, err := f.stopPlan(WorktreeTeardownPlanRequest{Selector: trees["b"]})
+				if err != nil {
+					t.Fatal(err)
+				}
+				reports := f.stop(plans)
+				if (event == "pre-teardown") != strings.Contains(reports[0].Error, "no longer") {
+					t.Errorf("%+v", reports)
+				}
+			}
+			// A hook in the background writes its result when it is done.
+			var results []string
+			eventually(t, func() bool {
+				var err error
+				results, err = filepath.Glob(filepath.Join(f.main, ".git", wtree.StateFolder, "logs", "foo", event, "*", "result.json"))
+				return err == nil && len(results) == 1
+			})
+			if result := mustRead(t, results[0]); !strings.Contains(result, `"ok": false`) {
+				t.Error(result)
+			}
+			for _, tree := range []string{trees["b"], trees["b"] + "-saved"} {
+				if !stands(t, tree) || stands(t, filepath.Join(tree, "second")) {
+					t.Errorf("%s is gone, or the second command ran in it", tree)
+				}
+			}
+		})
+	}
+}
+
+// An approved stop is about the record as it was then. Neither the tree at the
+// recorded path nor its absence says anything about it, before the stop is
+// journaled or after.
+func TestAnApprovedStopFollowsTheRecordItWasApprovedWith(t *testing.T) {
+	reused := func(t *testing.T, f *cleanFixture, trees map[string]string, _ string) {
+		fixtureGit(t, f.main, "worktree", "add", "-q", "-b", "unrelated", trees["b"])
+	}
+	for name, change := range map[string]func(t *testing.T, f *cleanFixture, trees map[string]string, moved string){
+		"the recorded path was reused": reused,
+		"the tree was removed": func(t *testing.T, f *cleanFixture, _ map[string]string, moved string) {
+			fixtureGit(t, f.main, "worktree", "remove", moved)
+		},
+		"both": func(t *testing.T, f *cleanFixture, trees map[string]string, moved string) {
+			fixtureGit(t, f.main, "worktree", "remove", moved)
+			reused(t, f, trees, moved)
+		},
+	} {
+		for _, journaled := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, journaled %t", name, journaled), func(t *testing.T) {
+				f, trees := namesakes(t, "b")
+				world := f.serve(trees["b"])
+				moved := filepath.Join(f.folder("c"), "foo")
+				f.move(trees["b"], moved)
+				plans, err := f.stopPlan(WorktreeTeardownPlanRequest{Selector: moved})
+				if err != nil || len(plans) != 1 || len(plans[0].Lines) != 1 {
+					t.Fatalf("%+v %v", plans, err)
+				}
+				if journaled {
+					bench := journalFor(t, f.svc)
+					bench.crash(t, f.svc, "step:0:intended", WorktreeTeardownRequest{Dir: f.main, Plans: plans})
+					change(t, f, trees, moved)
+					engine := bench.restart(f.svc)
+					if err := engine.Recover(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+					if op := oneOperation(t, engine); op.State != ops.OpDone {
+						t.Errorf("%s: %s", op.State, op.Reason)
+					}
+				} else {
+					change(t, f, trees, moved)
+					if reports := f.stop(plans); reports[0].Error != "" {
+						t.Errorf("%+v", reports)
+					}
+				}
+				if len(world.calls) == 0 {
+					t.Error("the approved process was not stopped")
+				}
+			})
+		}
+	}
+	t.Run("the record is another tree's now", func(t *testing.T) {
+		f, trees := namesakes(t, "b")
+		world := f.serve(trees["b"])
+		plans, err := f.stopPlan(WorktreeTeardownPlanRequest{Selector: trees["b"]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fixtureGit(t, f.main, "worktree", "remove", trees["b"])
+		f.record("foo", "a/foo", trees["a"])
+		if reports := f.stop(plans); !strings.Contains(reports[0].Error, trees["a"]) || len(world.calls) != 0 {
+			t.Errorf("%+v %v", reports, world.calls)
+		}
+	})
+}
+
 // What was approved to stop is stopped even when its folder is gone, and what a
 // tree in its place runs is left alone.
 func TestAnApprovedStopFinishesWithoutItsTree(t *testing.T) {
@@ -391,6 +641,87 @@ func TestAPlanWithoutAnIdentityOnlyStops(t *testing.T) {
 	f.hook(map[string]string{})
 	if reports := f.stop(plans); reports[0].Error != "" {
 		t.Errorf("a plan with no hooks to run was refused: %+v", reports)
+	}
+}
+
+// A tree that git moved to another name still has the record of its old path, so
+// a tree restored to that path does not take it.
+func TestARestoredTreeDoesNotTakeTheRecordAtItsPath(t *testing.T) {
+	ctx := context.Background()
+	f, trees := namesakes(t, "b")
+	reports := f.cleanPlanned(f.plan(WorktreeCleanPlanRequest{Selector: trees["b"]}).Plans)
+	if reports[0].Error != "" {
+		t.Fatalf("%+v", reports)
+	}
+	fixtureGit(t, f.main, "worktree", "add", "-q", "-b", "newer", trees["b"])
+	f.record("foo", "newer", trees["b"])
+	f.serve(trees["b"])
+	f.move(trees["b"], trees["b"]+"-saved")
+	recovery, closeStore, err := f.svc.recovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore()
+	restored, err := recovery.Undo(ctx, ops.UndoRequest{Snapshot: reports[0].Snapshot})
+	if err != nil || restored.Target != trees["b"] {
+		t.Fatalf("%+v %v", restored, err)
+	}
+	if err := RecordRestoredTree(ctx, recovery, reports[0].Snapshot, restored.Target); err != nil {
+		t.Fatal(err)
+	}
+	if plans, err := f.stopPlan(WorktreeTeardownPlanRequest{Selector: trees["b"]}); err == nil {
+		t.Fatalf("the restored tree was given what the moved one runs: %+v", plans)
+	}
+}
+
+// Git can find a tree that was moved by hand for as long as it keeps its record
+// of it, which freeing or restoring another tree has no part in.
+func TestATreeMovedByHandCanStillBeRepairedAfterAnotherIsFreed(t *testing.T) {
+	ctx := context.Background()
+	f, trees := namesakes(t, "b")
+	if err := os.Rename(trees["a"], trees["a"]+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	listed := func(after string) {
+		t.Helper()
+		if list := fixtureGit(t, f.main, "worktree", "list", "--porcelain"); !strings.Contains(list, "worktree "+trees["a"]+"\n") {
+			t.Fatalf("%s: git lost the tree that was moved by hand:\n%s", after, list)
+		}
+	}
+	reports := f.cleanPlanned(f.plan(WorktreeCleanPlanRequest{Selector: trees["b"]}).Plans)
+	if reports[0].Error != "" || !reports[0].BranchDeleted {
+		t.Fatalf("%+v", reports)
+	}
+	listed("clean")
+	recovery, closeStore, err := f.svc.recovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore()
+	if restored, err := recovery.Undo(ctx, ops.UndoRequest{Snapshot: reports[0].Snapshot}); err != nil || restored.Target != trees["b"] {
+		t.Fatalf("%+v %v", restored, err)
+	}
+	listed("undo")
+	fixtureGit(t, trees["a"]+"-moved", "worktree", "repair")
+	if branch := fixtureGit(t, trees["a"]+"-moved", "branch", "--show-current"); branch != "a/foo" {
+		t.Errorf("the tree is on %q", branch)
+	}
+	if list := fixtureGit(t, f.main, "worktree", "list"); !strings.Contains(list, trees["a"]+"-moved ") {
+		t.Errorf("the tree was not repaired:\n%s", list)
+	}
+}
+
+// A path that is a link holds nothing to free: only the link would go.
+func TestCleanDoesNotFreeALinkToItsTree(t *testing.T) {
+	f, trees := namesakes(t, "b")
+	if err := os.Rename(trees["b"], trees["b"]+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(trees["b"]+"-moved", trees["b"]); err != nil {
+		t.Fatal(err)
+	}
+	if plans := f.plan(WorktreeCleanPlanRequest{Selector: trees["b"]}).Plans; len(plans) != 1 || !strings.Contains(plans[0].Blocked, "link") {
+		t.Fatalf("%+v", plans)
 	}
 }
 

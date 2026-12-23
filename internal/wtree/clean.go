@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -272,6 +273,10 @@ func Clean(ctx context.Context, deps CleanDeps, req CleanRequest) (*CleanReport,
 	if err := callHook(ctx, deps.StillPlanned); err != nil {
 		return nil, fmt.Errorf("after pre-clean: %w", err)
 	}
+	link, err := os.Lstat(filepath.Join(req.Path, ".git"))
+	if err != nil {
+		return nil, err
+	}
 	trashed, err := MoveToTrash(req.Common, req.Path, req.Task+"-"+filepath.Base(id))
 	if err != nil {
 		return nil, err
@@ -284,9 +289,13 @@ func Clean(ctx context.Context, deps CleanDeps, req CleanRequest) (*CleanReport,
 			report.Warnings = append(report.Warnings, "the trash was not drained: "+err.Error())
 		}
 	}
-	// The worktree record must go first: git counts a pruned tree's branch as free.
-	if _, err := deps.Git.Run(ctx, req.Main, "worktree", "prune"); err != nil {
-		return report, err
+	// The worktree record must go first: git counts a removed tree's branch as
+	// free. A prune would also drop other trees that were moved by hand, and a
+	// repository of its own has no such record.
+	if !link.IsDir() {
+		if _, err := deps.Git.Run(ctx, req.Main, "worktree", "remove", "--", req.Path); err != nil {
+			return report, err
+		}
 	}
 	if !req.KeepBranch {
 		deletion := proof

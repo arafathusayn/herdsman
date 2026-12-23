@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func identityOf(t *testing.T, repo, path string) Identity {
@@ -59,12 +60,30 @@ func TestIdentityOfAFolderThatIsGoneOrNotTheListedOne(t *testing.T) {
 	runGit(t, repo, "worktree", "add", "-q", "--detach", two)
 	made := identityOf(t, repo, one)
 
+	refused := func(what, path string) {
+		t.Helper()
+		if got, err := IdentityAt(filepath.Join(repo, ".git"), path); err == nil {
+			t.Errorf("%s: %+v", what, got)
+		}
+	}
 	if err := os.Rename(one, one+"-moved"); err != nil {
 		t.Fatal(err)
 	}
-	if gone := identityOf(t, repo, one); gone != made {
-		t.Errorf("%+v became %+v", made, gone)
+	refused("a folder that is gone", one)
+	refused("a tree git lists elsewhere", one+"-moved")
+	if err := os.Mkdir(one, 0o755); err != nil {
+		t.Fatal(err)
 	}
+	refused("a folder with no checkout", one)
+	runGit(t, one, "init", "-q")
+	refused("another repository", one)
+	if err := os.RemoveAll(one); err != nil {
+		t.Fatal(err)
+	}
+	other := newRepo(t, "sha1")
+	runGit(t, other, "worktree", "add", "-q", "--detach", one)
+	refused("another repository's worktree", one)
+	runGit(t, other, "worktree", "remove", one)
 	// A tree that was put elsewhere and linked is still the one listed here.
 	if err := os.Symlink(one+"-moved", one); err != nil {
 		t.Fatal(err)
@@ -73,12 +92,6 @@ func TestIdentityOfAFolderThatIsGoneOrNotTheListedOne(t *testing.T) {
 		t.Errorf("%+v", linked)
 	}
 
-	refused := func(what, path string) {
-		t.Helper()
-		if got, err := IdentityAt(filepath.Join(repo, ".git"), path); err == nil {
-			t.Errorf("%s: %+v", what, got)
-		}
-	}
 	for _, put := range []struct {
 		what string
 		do   func(from, to string) error
@@ -91,5 +104,36 @@ func TestIdentityOfAFolderThatIsGoneOrNotTheListedOne(t *testing.T) {
 		}
 		refused(put.what, one)
 	}
-	refused("a path git does not list", filepath.Join(root, "never"))
+}
+
+// A clone has no file that tells one from the next, only its folders.
+func TestIdentityOfACloneIsNotThatOfTheNextOne(t *testing.T) {
+	repo := newRepo(t, "sha1")
+	clone := filepath.Join(realPath(t, t.TempDir()), "clone")
+	runGit(t, repo, "clone", "-q", repo, clone)
+	made := identityOf(t, repo, clone)
+	if again := identityOf(t, repo, clone); again != made || made.GitDirID == "" || made.RootID == "" {
+		t.Fatalf("%+v became %+v", made, again)
+	}
+	if err := made.Check(filepath.Join(repo, ".git"), clone); err != nil {
+		t.Error(err)
+	}
+	if err := os.Rename(clone, clone+"-saved"); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "clone", "-q", repo, clone)
+	if err := made.Check(filepath.Join(repo, ".git"), clone); err == nil {
+		t.Error("the next clone is taken for the first one")
+	}
+}
+
+func TestMadeAfterCountsWholeSeconds(t *testing.T) {
+	moment := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	for made, want := range map[string]bool{
+		"": false, "2026-12-01T09:59:59.9Z": false, "2026-12-01T10:00:00.9Z": false, "2026-12-01T10:00:01Z": true,
+	} {
+		if got := (Identity{Made: made}).MadeAfter(moment); got != want {
+			t.Errorf("%q: %t", made, got)
+		}
+	}
 }

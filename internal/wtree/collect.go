@@ -42,6 +42,7 @@ type Row struct {
 	Bare      bool
 	Detached  bool
 	Locked    bool
+	Clone     bool // A repository of its own, so its branches are its own too.
 	IsDefault bool // The branch is the repository's default branch.
 
 	Status        Status
@@ -172,7 +173,7 @@ func (c *Collector) cloneRows(ctx context.Context, recorded []Worktree, known []
 		}
 		branch := strings.TrimPrefix(heads[0].Branch, headsPrefix)
 		out = append(out, Row{
-			Task: worktree.Task, Path: worktree.Path, Head: heads[0].Object, Branch: branch,
+			Task: worktree.Task, Path: worktree.Path, Head: heads[0].Object, Branch: branch, Clone: true,
 			Detached: heads[0].State == gitrefs.HeadDetached, IsDefault: branch != "" && branch == defaultName,
 		})
 	}

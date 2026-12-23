@@ -208,7 +208,8 @@ func TestATreeIsNotAnsweredForWithItsNamesakesRecords(t *testing.T) {
 // the name belongs to no other tree.
 func TestAMovedTreeKeepsItsRecord(t *testing.T) {
 	f := newCleanFixture(t, "[]")
-	tree, _ := f.addTask("foo", true, time.Now())
+	// A record is made after its tree, and counts whole seconds.
+	tree, _ := f.addTask("foo", true, time.Now().Add(time.Minute))
 	moved := filepath.Join(f.root, "moved", "foo")
 	if err := os.Mkdir(filepath.Dir(moved), 0o755); err != nil {
 		t.Fatal(err)

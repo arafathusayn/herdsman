@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/hooks"
 	"github.com/arafathusayn/herdsman/internal/ledger"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/wtree"
@@ -182,7 +183,7 @@ func runBeforeHooks(ctx context.Context, j *teardownJournal, _ string, step tear
 	if err != nil {
 		return err
 	}
-	_, err = r.runner(vars, row.Path).Run(ctx, "pre-teardown", plan)
+	_, err = r.plannedRunner(vars, row.Path, step.Plan.Identity).Run(ctx, "pre-teardown", plan)
 	return err
 }
 
@@ -207,30 +208,33 @@ func runAfterHooks(ctx context.Context, j *teardownJournal, _ string, step teard
 	if err != nil {
 		return err
 	}
-	_, err = r.runner(vars, row.Path).Start("post-teardown", plan)
+	_, err = r.plannedRunner(vars, row.Path, step.Plan.Identity).Start("post-teardown", plan)
 	return err
 }
 
 // teardownSteps lists one task's steps. Hooks that were not approved stop it
 // here, before anything is journaled or run.
 func (s *WorktreeService) teardownSteps(ctx context.Context, r *repository, req WorktreeTeardownRequest, plan ledger.Plan) ([]ops.StepSpec, error) {
-	row, _, err := r.stillPlanned(ctx, plan.Task, plan.Worktree, plan.Identity)
-	unidentified := errors.Is(err, errUnidentified)
-	if err != nil && !unidentified {
-		return nil, err
+	var before, after hooks.Plan
+	if len(r.hooks["pre-teardown"])+len(r.hooks["post-teardown"]) > 0 {
+		row, _, err := r.stillPlanned(ctx, plan.Task, plan.Worktree, plan.Identity)
+		if err != nil {
+			return nil, err
+		}
+		vars := r.vars(row.Task, row.Branch, row.Path, "feat", "", row.Head)
+		if before, err = s.plan(r, "pre-teardown", vars); err != nil {
+			return nil, err
+		}
+		if after, err = s.plan(r, "post-teardown", vars); err != nil {
+			return nil, err
+		}
 	}
-	vars := r.vars(row.Task, row.Branch, row.Path, "feat", "", row.Head)
-	before, err := s.plan(r, "pre-teardown", vars)
+	// A stop alone asks nothing of the tree, before it is journaled or after.
+	stop, err := r.stopRequest(ctx, plan)
 	if err != nil {
 		return nil, err
 	}
-	after, err := s.plan(r, "post-teardown", vars)
-	if err != nil {
-		return nil, err
-	}
-	if unidentified && len(before)+len(after) > 0 {
-		return nil, errUnidentified
-	}
+	plan.Worktree, plan.Recorded = stop.Worktree, stop.Recorded
 	// Not the caller's folder, which can be the tree itself and be gone when a
 	// step runs again.
 	spec, err := json.Marshal(teardownStep{Dir: r.main, Plan: plan, GraceSeconds: req.GraceSeconds, IncludeAssociated: req.IncludeAssociated})

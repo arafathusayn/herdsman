@@ -83,7 +83,7 @@ func resolved(path string) string {
 // check refuses the task's record when it was given to another tree since the
 // request was made.
 func (request LedgerRequest) check(record wtree.Worktree) error {
-	if request.Worktree == "" || record.Path == request.Recorded {
+	if request.Worktree == "" || record.Path == request.Recorded || gitrefs.SamePlace(record.Path, request.Recorded) {
 		return nil
 	}
 	return errRecordedElsewhere(record, request.Worktree)
@@ -120,7 +120,7 @@ func scopeOf(ctx context.Context, table *ledger.Table, records []ledger.Record, 
 		execution, earlier = executions[0], executions[1:]
 	}
 	return ledger.Scope{
-		Task: worktree.Task, Execution: execution, Worktree: resolved(worktree.Path),
+		Task: worktree.Task, Execution: execution, Worktree: resolved(worktree.Path), Recorded: worktree.Path,
 		Compose: recordedCompose(records, worktree.Task, execution), Ports: portBlock(worktree.Task),
 	}, earlier, nil
 }

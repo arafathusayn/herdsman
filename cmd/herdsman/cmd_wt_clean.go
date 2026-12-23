@@ -31,21 +31,18 @@ type stringList []string
 func (l *stringList) String() string     { return strings.Join(*l, ",") }
 func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
 
-// treeIdentity is what git knows a worktree by. Two worktrees can have the same
-// task, branch, path and head at different times, and never the same identity.
-type treeIdentity struct {
-	GitDir string `json:"git_dir"`
-	Made   string `json:"made,omitempty"`
-	Root   string `json:"root"`
-}
+// treeIdentity is what a worktree is known by, in the service's own words. Two
+// worktrees can have the same task, branch, path and head at different times,
+// and never the same identity. It is handed back whole and never read here.
+type treeIdentity = json.RawMessage
 
 // cleanTree is one planned tree, as it is handed back to be freed.
 type cleanTree struct {
-	Task     string        `json:"task"`
-	Branch   string        `json:"branch"`
-	Path     string        `json:"path"`
-	Head     string        `json:"head"`
-	Identity *treeIdentity `json:"identity,omitempty"`
+	Task     string       `json:"task"`
+	Branch   string       `json:"branch"`
+	Path     string       `json:"path"`
+	Head     string       `json:"head"`
+	Identity treeIdentity `json:"identity,omitempty"`
 }
 
 type cleanPlan struct {

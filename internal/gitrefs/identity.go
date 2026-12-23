@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -16,20 +17,25 @@ type Identity struct {
 	// GitDir is the folder git keeps about the tree. It stays the same when
 	// git moves the tree.
 	GitDir string `json:"git_dir"`
-	// Made is when git made that folder, because git gives the name of a
-	// removed worktree to the next one. It is empty for a repository of its own.
+	// GitDirID is what the file system knows that folder by, because another
+	// one can come to have its path.
+	GitDirID string `json:"git_dir_id"`
+	// Made is when git made that folder, if that can be told.
 	Made string `json:"made,omitempty"`
 	// Root is the folder the tree stands in, with every link followed.
 	Root string `json:"root"`
+	// RootID is what the file system knows Root by.
+	RootID string `json:"root_id"`
 }
 
 // IdentityAt reads the identity of the working tree that git lists at path. It
-// fails when the folder there is not the one git means, as after a move by hand.
+// fails when no checkout stands there and when the one there is not the one git
+// means, as after a move by hand.
 func IdentityAt(commonDir, path string) (Identity, error) {
 	dotGit := filepath.Join(path, ".git")
 	info, err := os.Stat(dotGit)
 	if errors.Is(err, fs.ErrNotExist) {
-		return identityOfMissing(commonDir, path)
+		return Identity{}, fmt.Errorf("no checkout stands at %s", path)
 	}
 	if err != nil {
 		return Identity{}, err
@@ -45,44 +51,69 @@ func IdentityAt(commonDir, path string) (Identity, error) {
 			return Identity{}, fmt.Errorf("gitrefs: %s names no git directory", dotGit)
 		}
 		gitDir = joinFrom(path, trimGitSpace(target))
-		// Only what git keeps about a linked worktree says where its tree is.
-		if exists(filepath.Join(gitDir, "commondir")) {
-			listed, err := listedPath(gitDir)
-			if err != nil {
-				return Identity{}, err
-			}
-			if inPlace(listed) != inPlace(path) {
-				return Identity{}, fmt.Errorf("the folder at %s is no longer the worktree that git lists there; run git worktree repair first", path)
-			}
-		}
 	}
 	if gitDir, err = filepath.EvalSymlinks(gitDir); err != nil {
 		return Identity{}, err
+	}
+	means, err := listsAt(commonDir, gitDir, path)
+	if err != nil {
+		return Identity{}, err
+	}
+	if !means {
+		return Identity{}, fmt.Errorf("the folder at %s is no longer the worktree that git lists there; run git worktree repair first", path)
 	}
 	root, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return Identity{}, err
 	}
-	return Identity{GitDir: gitDir, Made: madeAt(gitDir), Root: root}, nil
+	identity := Identity{GitDir: gitDir, Made: madeAt(gitDir), Root: root}
+	if identity.GitDirID, err = fileID(gitDir); err != nil {
+		return Identity{}, err
+	}
+	if identity.RootID, err = fileID(root); err != nil {
+		return Identity{}, err
+	}
+	return identity, nil
 }
 
-// identityOfMissing finds what git keeps about a worktree whose folder is gone.
-func identityOfMissing(commonDir, path string) (Identity, error) {
-	folder, err := filepath.EvalSymlinks(filepath.Join(commonDir, "worktrees"))
+// Check refuses when the tree that stands at path is not the one with this
+// identity.
+func (id Identity) Check(commonDir, path string) error {
+	now, err := IdentityAt(commonDir, path)
 	if err != nil {
-		return Identity{}, fmt.Errorf("no worktree is listed at %s: %w", path, err)
+		return err
+	}
+	if now != id {
+		return fmt.Errorf("%s is no longer the same worktree, but another one", path)
+	}
+	return nil
+}
+
+// listsAt says whether the repository means the tree of gitDir when it speaks of
+// path. Only what git keeps about a linked worktree says where its tree is; a
+// repository of its own is meant where no linked worktree is listed.
+func listsAt(commonDir, gitDir, path string) (bool, error) {
+	folder, err := filepath.EvalSymlinks(filepath.Join(commonDir, "worktrees"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return !exists(filepath.Join(gitDir, "commondir")), nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if exists(filepath.Join(gitDir, "commondir")) {
+		listed, err := listedPath(gitDir)
+		return filepath.Dir(gitDir) == folder && inPlace(listed) == inPlace(path), err
 	}
 	entries, err := os.ReadDir(folder)
 	if err != nil {
-		return Identity{}, err
+		return false, err
 	}
 	for _, entry := range entries {
-		gitDir := filepath.Join(folder, entry.Name())
-		if listed, err := listedPath(gitDir); err == nil && inPlace(listed) == inPlace(path) {
-			return Identity{GitDir: gitDir, Made: madeAt(gitDir), Root: inPlace(path)}, nil
+		if listed, err := listedPath(filepath.Join(folder, entry.Name())); err == nil && inPlace(listed) == inPlace(path) {
+			return false, nil
 		}
 	}
-	return Identity{}, fmt.Errorf("no worktree is listed at %s", path)
+	return true, nil
 }
 
 // listedPath is where git expects the tree of an administrative folder.
@@ -107,12 +138,40 @@ func inPlace(path string) string {
 // SamePlace says whether two paths name one place, whatever stands there.
 func SamePlace(a, b string) bool { return inPlace(a) == inPlace(b) }
 
-// madeAt reads when git made an administrative folder. Git writes its commondir
-// file then and never again.
-func madeAt(gitDir string) string {
-	info, err := os.Stat(filepath.Join(gitDir, "commondir"))
+// fileID is what the file system knows a folder by: its device and number and,
+// because a number is given again, when it was made where that is kept.
+func fileID(path string) (string, error) {
+	info, err := os.Stat(path)
 	if err != nil {
+		return "", err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || stat.Ino == 0 {
+		return "", fmt.Errorf("gitrefs: the file system does not identify %s", path)
+	}
+	id := fmt.Sprintf("%d:%d", stat.Dev, stat.Ino)
+	if born := bornAt(path); !born.IsZero() {
+		id += fmt.Sprintf(":%d", born.UnixNano())
+	}
+	return id, nil
+}
+
+// madeAt reads when git made the folder it keeps about a tree. Of a linked
+// worktree that is its commondir file, which git writes then and never again.
+func madeAt(gitDir string) string {
+	made := bornAt(gitDir)
+	if info, err := os.Stat(filepath.Join(gitDir, "commondir")); err == nil {
+		made = info.ModTime()
+	}
+	if made.IsZero() {
 		return ""
 	}
-	return info.ModTime().UTC().Format(time.RFC3339Nano)
+	return made.UTC().Format(time.RFC3339Nano)
+}
+
+// MadeAfter says whether the tree is known to be younger than a moment that was
+// kept in whole seconds.
+func (id Identity) MadeAfter(moment time.Time) bool {
+	made, err := time.Parse(time.RFC3339Nano, id.Made)
+	return err == nil && made.Truncate(time.Second).After(moment)
 }

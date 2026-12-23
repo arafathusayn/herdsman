@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"fmt"
@@ -55,7 +56,7 @@ func stopsOnly(plans []json.RawMessage, tree cleanPlan) bool {
 	if len(plans) != 1 || json.Unmarshal(plans[0], &plan) != nil {
 		return false
 	}
-	if plan.Identity != nil && tree.Identity != nil && *plan.Identity != *tree.Identity {
+	if plan.Identity != nil && tree.Identity != nil && !sameJSON(plan.Identity, tree.Identity) {
 		return false
 	}
 	path := tree.Path
@@ -63,6 +64,12 @@ func stopsOnly(plans []json.RawMessage, tree cleanPlan) bool {
 		path = real
 	}
 	return plan.Task == tree.Task && plan.Worktree == path
+}
+
+// sameJSON compares two values of one type, which can differ only in spacing.
+func sameJSON(a, b json.RawMessage) bool {
+	var one, two bytes.Buffer
+	return json.Compact(&one, a) == nil && json.Compact(&two, b) == nil && bytes.Equal(one.Bytes(), two.Bytes())
 }
 
 // stopHalf runs the teardown half and says whether the clean half may start.

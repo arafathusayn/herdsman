@@ -153,6 +153,10 @@ func (r *repository) blockedReason(row wtree.Row, bulk bool) string {
 	case found && at.Path != row.Path:
 		return "its path " + row.Path + " now leads to the worktree " + at.Path + "; run git worktree repair or prune first"
 	}
+	// Freeing a link would leave the folder it leads to.
+	if info, err := os.Lstat(row.Path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return "its path " + row.Path + " is a link; run git worktree repair on the folder it leads to first"
+	}
 	return ""
 }
 
@@ -390,7 +394,7 @@ func (s *WorktreeService) cleanOne(ctx context.Context, r *repository, rec *ops.
 			return err
 		},
 		PreClean: func(ctx context.Context) error {
-			_, err := r.runner(vars, row.Path).Run(ctx, "pre-clean", before)
+			_, err := r.plannedRunner(vars, row.Path, tree.Identity).Run(ctx, "pre-clean", before)
 			return err
 		},
 		// The tree is gone by now, so these hooks run from the main one.

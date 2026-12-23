@@ -104,7 +104,7 @@ func RecordRestoredTree(ctx context.Context, recovery *ops.Recovery, id, target 
 				return !gitrefs.SamePlace(holder.Path, target)
 			}
 			_, err := os.Lstat(filepath.Join(w.Path, ".git"))
-			return w.Path != target && err == nil
+			return w.Path != target && err == nil || len(r.onBranchElsewhere(w.Branch, target)) > 0
 		}) {
 			return nil
 		}

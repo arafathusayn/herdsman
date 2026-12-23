@@ -583,6 +583,31 @@ func TestUndoRetriesCleanlyAfterAKillBeforePublication(t *testing.T) {
 	assertRestored(t, tree)
 }
 
+// Git still lists a tree whose files were deleted by hand, so its record is in
+// the way of the restored one.
+func TestUndoReplacesATreeThatWasDeletedByHand(t *testing.T) {
+	for name, leave := range map[string]func(tree string) error{
+		"nothing":         func(string) error { return nil },
+		"an empty folder": func(tree string) error { return os.Mkdir(tree, 0o755) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, rigOptions{})
+			repo, tree := dirtyWorktree(t)
+			id := snapshotOf(t, r, "t1", tree)
+			if err := errors.Join(os.RemoveAll(tree), leave(tree)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id}); err != nil {
+				t.Fatal(err)
+			}
+			assertRestored(t, tree)
+			if list := git(t, repo, "worktree", "list"); strings.Count(list, "\n") != 1 {
+				t.Errorf("the repository lists\n%s", list)
+			}
+		})
+	}
+}
+
 func TestUndoProbeReportsWhatTheWorldHolds(t *testing.T) {
 	armed := true
 	r := newRig(t, rigOptions{fault: func(p string) {
