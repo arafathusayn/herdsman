@@ -793,6 +793,8 @@ func waitPidfile(path string, cap time.Duration) (int, error) {
 	return 0, errors.New("orphan pidfile was not written")
 }
 
+var sampleTree = sys.Tree
+
 func runRepeat(t *testing.T, spec scenarioSpec, rep int, opts options, r *repeatEnv) Artifact {
 	fx := spec.setup(t, r)
 	if fx.dir == "" {
@@ -953,10 +955,10 @@ func runRepeat(t *testing.T, spec scenarioSpec, rep int, opts options, r *repeat
 			art.Status, art.Error = "error", fmt.Sprintf("exited during window: %v: %s", err, tailOutput(r.out.String()))
 			break
 		}
-		s, err := sys.Tree(proc.pid)
+		s, err := sampleTree(proc.pid)
 		if err != nil {
 			treeFailures++
-			if treeFailures > 1 {
+			if errors.Is(err, sys.ErrNoProcess) || treeFailures > 1 {
 				art.Status, art.Error = "error", err.Error()
 				break
 			}
@@ -976,6 +978,11 @@ func runRepeat(t *testing.T, spec scenarioSpec, rep int, opts options, r *repeat
 		if !sleepContext(ctx, time.Second) {
 			timeout()
 			break
+		}
+	}
+	if art.Status == "ok" {
+		if done, err := proc.pollExit(); done {
+			art.Status, art.Error = "error", fmt.Sprintf("exited during window: %v: %s", err, tailOutput(r.out.String()))
 		}
 	}
 	art.Derived, art.Samples = deriveMetrics(samples, opts.window, false)
@@ -1588,6 +1595,55 @@ func TestTargetStopKillsGroupAfterLeaderExit(t *testing.T) {
 	groupsMu.Unlock()
 	if tracked {
 		t.Errorf("group %d still tracked after stop", cmd.Process.Pid)
+	}
+}
+
+func TestWindowSampleFailuresAndExit(t *testing.T) {
+	transient := errors.New("transient tree error")
+	cases := []struct {
+		name    string
+		step    func(call int, pid int) (sys.Sample, error)
+		wantErr string
+		wantOK  bool
+	}{
+		{name: "one transient passes", wantOK: true, step: func(call int, pid int) (sys.Sample, error) {
+			if call == 1 {
+				return sys.Sample{}, transient
+			}
+			return sys.Sample{At: time.Now()}, nil
+		}},
+		{name: "two transient fail", wantErr: "transient", step: func(call int, pid int) (sys.Sample, error) {
+			return sys.Sample{}, transient
+		}},
+		{name: "gone at window end fails", wantErr: "no such process", step: func(call int, pid int) (sys.Sample, error) {
+			if call == 1 {
+				return sys.Sample{At: time.Now()}, nil
+			}
+			return sys.Sample{}, fmt.Errorf("pid %d: %w", pid, sys.ErrNoProcess)
+		}},
+	}
+	orig := sampleTree
+	defer func() { sampleTree = orig }()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			sampleTree = func(pid int) (sys.Sample, error) {
+				calls++
+				return tc.step(calls, pid)
+			}
+			r := newRepeatEnv(t)
+			spec := scenarioSpec{name: "wait-idle", command: "wait", scenario: "idle", setup: waitFixture}
+			art := runRepeat(t, spec, 0, options{window: 100 * time.Millisecond}, r)
+			if tc.wantOK {
+				if art.Status != "ok" || len(art.Samples) == 0 {
+					t.Errorf("status=%q samples=%d error=%q; want ok with samples", art.Status, len(art.Samples), art.Error)
+				}
+				return
+			}
+			if art.Status != "error" || !strings.Contains(art.Error, tc.wantErr) {
+				t.Errorf("status=%q error=%q; want error containing %q", art.Status, art.Error, tc.wantErr)
+			}
+		})
 	}
 }
 
