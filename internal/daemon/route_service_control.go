@@ -324,7 +324,7 @@ func (s *routeService) finishInFlight(ctx context.Context, call controlCall, op 
 // that goes away cannot leave the route half way through a step. Nor does a
 // shutdown cancel it: a step cut short can need a person to settle it.
 func (s *routeService) driveControl(ctx context.Context, call controlCall, op *ops.Operation) (*daemonv1.RouteControl, error) {
-	done, err := s.d.ops.Drive(ctx, op.ID)
+	done, err := s.d.ops.Drive(context.WithoutCancel(ctx), op.ID)
 	if errors.Is(err, ops.ErrBusy) {
 		if done, err = s.d.ops.Get(op.ID); err != nil {
 			return nil, rpc.Errorf(rpc.Internal, "operation: %v", err)

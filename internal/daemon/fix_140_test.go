@@ -8,7 +8,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/route"
 )
 
-func TestG14RouteStopDriveEndsWithContext(t *testing.T) {
+func TestG14RouteStopRunsDespiteCancelledContext(t *testing.T) {
 	h := newHarness(t)
 	c := routeClient(t, h)
 	repo, _ := upNoAdjutant(t, h, c)
@@ -22,12 +22,15 @@ func TestG14RouteStopDriveEndsWithContext(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, _ = (&routeService{d: h.d}).driveControl(ctx, controlCall{verb: route.VerbStop}, op)
+	_, derr := (&routeService{d: h.d}).driveControl(ctx, controlCall{verb: route.VerbStop}, op)
+	if derr != nil {
+		t.Fatalf("route stop drive: %v", derr)
+	}
 	got, gerr := h.d.ops.Get(op.ID)
 	if gerr != nil {
 		t.Fatal(gerr)
 	}
-	if got.State != ops.OpRunning {
-		t.Fatalf("route stop drive ignored its context: state %s", got.State)
+	if got.State != ops.OpDone {
+		t.Fatalf("route stop did not run to its end with a cancelled request context: state %s", got.State)
 	}
 }
