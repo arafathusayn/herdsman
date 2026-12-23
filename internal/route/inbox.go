@@ -165,7 +165,7 @@ func probePropose(_ context.Context, _ Deps, _ *herdr.Client, d stepData) (ops.V
 	return ops.Absent, "", nil
 }
 
-func handshakeBody(d stepData) string { return filepath.Join(d.Folder, ".steps", "handshake-body") }
+func handshakeBody(d stepData) string { return stepRecord(d, "handshake-body") }
 
 func handshakeText(d stepData) string {
 	return fmt.Sprintf("handshake %s: adjutant %s, orchestrator %s\n", d.Route, d.Adjutant, d.Orchestrator)

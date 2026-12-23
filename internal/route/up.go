@@ -147,6 +147,11 @@ type stepData struct {
 	Sandbox    *sandboxData `json:"sandbox,omitempty"`
 	// Op is the running operation's id, filled in when a step is decoded.
 	Op string `json:"-"`
+	// Start is the start whose records in the route folder the step reads and
+	// writes, since a kept folder also holds those of earlier starts. A start's
+	// own steps are journaled before its id exists, with ownStart. A step
+	// journaled before records had an owner has none and keeps their old place.
+	Start string `json:"start,omitempty"`
 	// Tag says which delivery a prompt step is, for its record.
 	Tag string `json:"tag,omitempty"`
 	// Control is set on the steps of a pause, resume, stop or delete.
@@ -156,6 +161,14 @@ type stepData struct {
 	Backend string `json:"backend,omitempty"`
 	// Core is set on the steps of a herdr-core launch.
 	Core *coreData `json:"core,omitempty"`
+}
+
+// ownStart as a step's Start is the operation the step belongs to.
+const ownStart = "self"
+
+// stepRecord is where a start's step keeps a record of what it did.
+func stepRecord(d stepData, name string) string {
+	return filepath.Join(d.Folder, ".steps", d.Start, name)
 }
 
 // sandboxData is what confines one agent, resolved when the agent starts
@@ -354,7 +367,7 @@ func PlanUp(q UpRequest) (*UpPlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	base := stepData{Key: p.Key, Route: q.Route, Repo: q.Repo, Folder: p.Folder, Workspace: p.Workspace, Socket: q.HerdrSocket, Executable: q.Executable, Backend: q.Backend}
+	base := stepData{Key: p.Key, Route: q.Route, Repo: q.Repo, Folder: p.Folder, Workspace: p.Workspace, Socket: q.HerdrSocket, Executable: q.Executable, Backend: q.Backend, Start: ownStart}
 	var coordinators []compiled
 	if !q.NoAdjutant {
 		p.AdjutantName = repoName + "-" + q.Route + "-adjutant"
@@ -806,6 +819,9 @@ func decode(s ops.Step) (stepData, error) {
 	var d stepData
 	err := json.Unmarshal([]byte(s.Spec), &d)
 	d.Op = s.OpID
+	if d.Start == ownStart {
+		d.Start = s.OpID
+	}
 	return d, err
 }
 
@@ -1077,7 +1093,7 @@ func isNotFound(err error) bool { return legacytui.IsNotFound(err) }
 // sentStamp is written after a text reached an agent, the only record that a
 // prompt was delivered.
 func sentStamp(d stepData) string {
-	return filepath.Join(d.Folder, ".steps", "sent-"+d.Tag+"-"+strings.ReplaceAll(d.Name, "/", "-"))
+	return stepRecord(d, "sent-"+d.Tag+"-"+strings.ReplaceAll(d.Name, "/", "-"))
 }
 
 func applyPrompt(ctx context.Context, deps Deps, c *herdr.Client, d stepData) error {

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -283,7 +282,7 @@ type reportEntry struct {
 }
 
 func reportPath(d stepData) string {
-	return filepath.Join(controlDir(d.Folder), fmt.Sprintf("report-%d-%s.json", d.Control.Generation, d.Name))
+	return verbRecord(d, fmt.Sprintf("report-%d-%s.json", d.Control.Generation, d.Name))
 }
 
 func finalKey(op, exec string) string { return "final:" + op + ":" + exec }
@@ -337,7 +336,7 @@ func probeReportRow(_ context.Context, _ Deps, _ *herdr.Client, d stepData) (ops
 }
 
 func reportsPath(d stepData) string {
-	return filepath.Join(controlDir(d.Folder), fmt.Sprintf("reports-%d.done", d.Control.Generation))
+	return verbRecord(d, fmt.Sprintf("reports-%d.done", d.Control.Generation))
 }
 
 // applyCoreReports waits until every asked execution has reported or its

@@ -119,7 +119,7 @@ func planCore(q UpRequest, p *UpPlan, coordinators []compiled, text *strings.Bui
 	if err != nil {
 		return nil, err
 	}
-	base := stepData{Key: p.Key, Route: q.Route, Repo: q.Repo, Folder: p.Folder, Workspace: p.Workspace, Socket: q.Core.Socket, Executable: q.Executable, Backend: runtime.BackendCore}
+	base := stepData{Key: p.Key, Route: q.Route, Repo: q.Repo, Folder: p.Folder, Workspace: p.Workspace, Socket: q.Core.Socket, Executable: q.Executable, Backend: runtime.BackendCore, Start: ownStart}
 	var steps []ops.StepSpec
 	add := func(name, effect, key string, retry ops.Retry, d stepData) {
 		b, err := json.Marshal(d)
@@ -461,7 +461,7 @@ func probeCoreReady(ctx context.Context, deps Deps, _ *herdr.Client, d stepData)
 // lineFile keeps a start line that holds the prompt out of every reason and
 // log: the person reads it from a private file.
 func lineFile(d stepData) string {
-	return filepath.Join(d.Folder, ".steps", "start-line-"+strings.ReplaceAll(d.Name, "/", "-"))
+	return stepRecord(d, "start-line-"+strings.ReplaceAll(d.Name, "/", "-"))
 }
 
 // applyCoreAttach is the first of up's two waits for a person on core: the
@@ -506,32 +506,49 @@ type pairRecord struct {
 	Started    string   `json:"started,omitempty"`
 	TTY        string   `json:"tty,omitempty"`
 	Time       string   `json:"time"`
+	// Start is the start the pair belongs to, as in a step.
+	Start string `json:"start,omitempty"`
 }
 
 func pairPath(d stepData) string { return filepath.Join(d.Folder, ".steps", "core-pair.json") }
 
-// CorePairState reports the exact execution pair awaiting terminal confirmation.
-func CorePairState(folder string) (sum string, approved bool, err error) {
-	path := filepath.Join(folder, ".steps", "core-pair.json")
-	var pending, current pairRecord
-	b, err := os.ReadFile(path + ".pending")
+// readPair reads one of the folder's pair records. A record of another start
+// is as good as none.
+func readPair(path, start string) (pairRecord, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return pairRecord{}, err
+	}
+	var rec pairRecord
+	if err := json.Unmarshal(b, &rec); err != nil {
+		return pairRecord{}, err
+	}
+	if rec.Start != start {
+		return pairRecord{}, os.ErrNotExist
+	}
+	return rec, nil
+}
+
+// CorePairState reports the exact execution pair of a start that awaits
+// terminal confirmation.
+func CorePairState(start *ops.Operation) (sum string, approved bool, err error) {
+	if len(start.Steps) == 0 {
+		return "", false, nil
+	}
+	d, err := decode(start.Steps[0])
+	if err != nil {
+		return "", false, err
+	}
+	pending, err := readPair(pairPath(d)+".pending", d.Start)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", false, nil
 	}
 	if err != nil {
 		return "", false, err
 	}
-	if err := json.Unmarshal(b, &pending); err != nil {
-		return "", false, err
-	}
-	b, err = os.ReadFile(path)
+	current, err := readPair(pairPath(d), d.Start)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", false, err
-	}
-	if len(b) > 0 {
-		if err := json.Unmarshal(b, &current); err != nil {
-			return "", false, err
-		}
 	}
 	return pending.Checksum, pending.Checksum != "" && current.Checksum == pending.Checksum, nil
 }
@@ -573,18 +590,15 @@ func applyCoreEnroll(ctx context.Context, deps Deps, _ *herdr.Client, d stepData
 		}
 		return nil
 	}
-	if b, err := os.ReadFile(pairPath(d)); err == nil {
-		var prev pairRecord
-		if json.Unmarshal(b, &prev) == nil && prev.Checksum == sum {
-			if err := approve(); err != nil {
-				return err
-			}
-			// The same pair was attested: its channel is enrolled and
-			// approved again only if a crash came between.
-			return enrollChannel(ctx, deps, d, execs)
+	if prev, err := readPair(pairPath(d), d.Start); err == nil && prev.Checksum == sum {
+		if err := approve(); err != nil {
+			return err
 		}
+		// The same pair was attested: its channel is enrolled and
+		// approved again only if a crash came between.
+		return enrollChannel(ctx, deps, d, execs)
 	}
-	pending := pairRecord{Intents: d.Core.Intents, Checksum: sum}
+	pending := pairRecord{Intents: d.Core.Intents, Checksum: sum, Start: d.Start}
 	for _, e := range execs {
 		pending.Executions = append(pending.Executions, e.ID)
 	}
@@ -612,7 +626,7 @@ func applyCoreEnroll(ctx context.Context, deps Deps, _ *herdr.Client, d stepData
 	if err := verifyCaller(caller); err != nil {
 		return fmt.Errorf("the pair is left pending: %v; run herdsman up %s --continue from a terminal", err, d.Route)
 	}
-	rec := pairRecord{Intents: d.Core.Intents, Checksum: sum, By: "herdsman up", PID: caller.PID, TTY: caller.TTY, Time: time.Now().UTC().Format(time.RFC3339)}
+	rec := pairRecord{Intents: d.Core.Intents, Checksum: sum, By: "herdsman up", PID: caller.PID, TTY: caller.TTY, Time: time.Now().UTC().Format(time.RFC3339), Start: d.Start}
 	for _, e := range execs {
 		rec.Executions = append(rec.Executions, e.ID)
 	}
@@ -640,15 +654,11 @@ func probeCoreEnroll(ctx context.Context, deps Deps, _ *herdr.Client, d stepData
 	if err != nil {
 		return ops.Unknown, err.Error(), nil
 	}
-	b, err := os.ReadFile(pairPath(d))
+	rec, err := readPair(pairPath(d), d.Start)
 	if errors.Is(err, os.ErrNotExist) {
 		return ops.Unknown, "the pair is not enrolled", nil
 	}
 	if err != nil {
-		return ops.Unknown, err.Error(), nil
-	}
-	var rec pairRecord
-	if err := json.Unmarshal(b, &rec); err != nil {
 		return ops.Unknown, err.Error(), nil
 	}
 	execs, err := cp.Enrollable(ctx, d.Core.Intents)

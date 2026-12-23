@@ -468,7 +468,7 @@ func startOf(op *ops.Operation) *daemonv1.RouteStart {
 	if facts.Inbox != "" {
 		sum, approved, err := route.PairState(facts.Inbox)
 		if route.BackendOf(op) == runtime.BackendCore {
-			sum, approved, err = route.CorePairState(facts.Folder)
+			sum, approved, err = route.CorePairState(op)
 		}
 		if err == nil {
 			pair := &daemonv1.PairStatus{Checksum: sum, Approved: approved}

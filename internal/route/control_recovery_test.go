@@ -67,6 +67,135 @@ func TestARealDeleteIsUndoneByUndo(t *testing.T) {
 	}
 }
 
+// startedAgain starts a deleted route once more, under the key a second start
+// of the day gets.
+func startedAgain(t *testing.T, r *rig, e *ops.Engine, n int) (*route.UpPlan, *ops.Operation) {
+	t.Helper()
+	p := r.plan(r.request("claude --model opus", "codex"))
+	p.Spec.Key += "#" + itoa(n)
+	r.attest(p.Key)
+	op := drive(t, e, p.Spec)
+	if op.State != ops.OpDone {
+		t.Fatalf("start %d: %s: %s", n, op.State, op.Reason)
+	}
+	return p, op
+}
+
+// What the first start and its verbs left in a kept folder says nothing about
+// the next start of the day.
+func TestAStartInAKeptFolderDoesItsOwnSteps(t *testing.T) {
+	r, _ := undoable(t, ops.Retention{})
+	keep := func(q *route.ControlRequest) { q.KeepFolder = true }
+	p, start, e, done := upped(t, r)
+	defer done()
+	drive(t, e, control(t, start, route.VerbPause, 1).Spec)
+	// The agents are gone without a stop, so the services' records stay too.
+	drive(t, e, control(t, start, route.VerbResume, 2, func(q *route.ControlRequest) { q.From = route.ControlPaused }).Spec)
+	if op := drive(t, e, control(t, start, route.VerbDelete, 3, keep).Spec); op.State != ops.OpDone {
+		t.Fatalf("the delete: %s: %s", op.State, op.Reason)
+	}
+	r.srv.ForgetRequests()
+	_, start = startedAgain(t, r, e, 2)
+	texts := func(want string) (n int) {
+		for _, q := range r.srv.Requests() {
+			if text, _ := q.Params["text"].(string); q.Method == "agent.prompt" && strings.Contains(text, want) {
+				n++
+			}
+		}
+		return n
+	}
+	for _, line := range []string{"herdsman adjutant", "herdsman orchestrator", "fix the login redirect"} {
+		if texts(line) != 1 {
+			t.Errorf("%q reached %d of the new agents", line, texts(line))
+		}
+	}
+	for _, label := range []string{"courier", "card-watch", "checkpointer"} {
+		if pane := r.world.PaneByLabel(label); pane == "" || len(r.world.Inputs(pane)) == 0 {
+			t.Errorf("the %s service was not started", label)
+		}
+	}
+	if sent, _ := filepath.Glob(filepath.Join(p.Inbox, p.OrchestratorName, "new", "*.md")); len(sent) != 1 {
+		t.Errorf("the handshake was sent %d times", len(sent))
+	}
+	r.srv.ForgetRequests()
+	pause := drive(t, e, control(t, start, route.VerbPause, 1).Spec)
+	if got := r.keysSent("esc"); len(got) != 2 {
+		t.Errorf("the pause interrupted %v", got)
+	}
+	record, err := route.ReadControlRecord(p.Folder)
+	if err != nil || record.Operation != pause.ID {
+		t.Errorf("the last record is %+v %v, not the pause's", record, err)
+	}
+	drive(t, e, control(t, start, route.VerbResume, 2, func(q *route.ControlRequest) { q.From = route.ControlPaused }).Spec)
+	if n := texts("Continue from where you stopped"); n != 2 {
+		t.Errorf("%d agents were told to continue", n)
+	}
+}
+
+// A start journaled by a version that did not name its records' owner keeps
+// its records where that version wrote them, so none of its texts goes twice.
+func TestAStartOfAnOlderVersionSendsNothingTwice(t *testing.T) {
+	r := newRig(t)
+	p := r.plan(r.request("claude --model opus", "codex"))
+	r.attest(p.Key)
+	var sends []int
+	for i := range p.Spec.Steps {
+		var fields map[string]any
+		if err := json.Unmarshal([]byte(p.Spec.Steps[i].Spec), &fields); err != nil {
+			t.Fatal(err)
+		}
+		delete(fields, "start")
+		raw, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Spec.Steps[i].Spec = string(raw)
+		switch p.Spec.Steps[i].Effect {
+		case "route.attach", "route.brief", "route.service", "route.handshake":
+			sends = append(sends, i)
+		}
+	}
+	if len(sends) != 7 {
+		t.Fatalf("steps that send: %v", sends)
+	}
+	restart := func() *ops.Operation {
+		e, done := r.engine()
+		defer done()
+		defer func() {
+			if v := recover(); v != nil && v != any(crash{}) {
+				panic(v)
+			}
+		}()
+		if err := e.Recover(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		return drive(t, e, p.Spec)
+	}
+	for _, i := range sends {
+		r.crashOn = "step:" + itoa(i) + ":applied"
+		if op := restart(); op != nil {
+			t.Fatalf("no crash at step %d: %s", i, op.State)
+		}
+	}
+	if op := restart(); op == nil || op.State != ops.OpDone {
+		t.Fatalf("after the crashes: %+v", op)
+	}
+	sent := 0
+	for _, q := range r.srv.Requests() {
+		if q.Method == "agent.prompt" {
+			sent++
+		}
+	}
+	if sent != 3 {
+		t.Fatalf("%d texts were sent, not two start lines and the brief", sent)
+	}
+	for _, name := range []string{"service-courier", "service-card-watch", "service-checkpointer", "handshake-body.sent"} {
+		if _, err := os.Stat(filepath.Join(p.Folder, ".steps", name)); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
 func damageOneScratch(t *testing.T, dest string) {
 	t.Helper()
 	var res ops.Resources

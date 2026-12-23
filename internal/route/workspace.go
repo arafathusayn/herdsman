@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/ops"
@@ -171,7 +170,7 @@ func sendLine(ctx context.Context, c *herdr.Client, pane, line string) error {
 }
 
 func serviceStamp(d stepData) string {
-	return filepath.Join(d.Folder, ".steps", "service-"+d.Label)
+	return stepRecord(d, "service-"+d.Label)
 }
 
 func applyService(ctx context.Context, deps Deps, c *herdr.Client, d stepData) error {

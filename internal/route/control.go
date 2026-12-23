@@ -183,7 +183,7 @@ func PlanControl(ctx context.Context, q ControlRequest) (*ControlPlan, error) {
 	if q.Grace == 0 {
 		q.Grace = DefaultGrace
 	}
-	base := stepData{Key: first.Key, Route: first.Route, Repo: first.Repo, Folder: first.Folder, Inbox: first.Inbox, Workspace: first.Workspace, Socket: first.Socket, Executable: first.Executable}
+	base := stepData{Key: first.Key, Route: first.Route, Repo: first.Repo, Folder: first.Folder, Inbox: first.Inbox, Workspace: first.Workspace, Socket: first.Socket, Executable: first.Executable, Start: first.Start}
 	if base.Inbox == "" {
 		// A core start journals its folder step before the inbox is set,
 		// so the route's inbox is the one its channel step names.
@@ -355,25 +355,34 @@ func (b *controlBuilder) stop() {
 // prelude is left out on purpose: it already ran and may not be safe to repeat.
 var restartEffects = map[string]bool{effectAgent: true, effectTargets: true, effectAttach: true, effectPropose: true, effectApprove: true, effectService: true}
 
+// repeat adds a step of the start to the verb's own. Decoding names the start
+// in it, so that its records stay the start's in another operation.
+func (b *controlBuilder) repeat(st ops.Step) error {
+	d, err := decode(st)
+	if err != nil {
+		return fmt.Errorf("the journaled start: %w", err)
+	}
+	if st.Effect == effectAttach {
+		d.Tag = "attach-" + strconv.Itoa(b.q.Generation)
+	}
+	raw, err := json.Marshal(d)
+	if err != nil {
+		return err
+	}
+	st.Spec = string(raw)
+	b.steps = append(b.steps, st.StepSpec)
+	return nil
+}
+
 func (b *controlBuilder) resume() error {
 	if b.q.From == ControlStopped {
 		for _, st := range b.q.Start.Steps {
 			if !restartEffects[st.Effect] {
 				continue
 			}
-			if st.Effect == effectAttach {
-				d, err := decode(st)
-				if err != nil {
-					return fmt.Errorf("the journaled start: %w", err)
-				}
-				d.Tag = "attach-" + strconv.Itoa(b.q.Generation)
-				raw, err := json.Marshal(d)
-				if err != nil {
-					return err
-				}
-				st.Spec = string(raw)
+			if err := b.repeat(st); err != nil {
+				return err
 			}
-			b.steps = append(b.steps, st.StepSpec)
 		}
 	}
 	if b.base.Inbox != "" {
@@ -382,7 +391,9 @@ func (b *controlBuilder) resume() error {
 		}
 	}
 	if st, ok := b.hasCheckpointer(); ok && b.q.From == ControlPaused {
-		b.steps = append(b.steps, st.StepSpec)
+		if err := b.repeat(st); err != nil {
+			return err
+		}
 	}
 	for _, name := range b.agents {
 		b.add("tell "+name+" to continue", effectContinue, "continue:"+name, b.with(func(d *stepData) {
@@ -443,6 +454,12 @@ func controlEffects(deps Deps) map[string]ops.Effect {
 
 func controlDir(folder string) string { return filepath.Join(folder, ".control") }
 
+// verbRecord is where a verb's step keeps a record of what it did. The verbs
+// are numbered from 1 for each start, so the start is part of the place.
+func verbRecord(d stepData, name string) string {
+	return filepath.Join(controlDir(d.Folder), d.Start, name)
+}
+
 // AgentRow is what one agent was doing when a verb reached it.
 type AgentRow struct {
 	Name   string `json:"name"`
@@ -457,6 +474,8 @@ type ControlRecord struct {
 	Operation  string     `json:"operation"`
 	Time       string     `json:"time"`
 	Agents     []AgentRow `json:"agents"`
+	// Start is the start the verb acted on, as in a step.
+	Start string `json:"start,omitempty"`
 }
 
 // ReadControlRecord reads the last verb's record of a route folder.
@@ -473,7 +492,7 @@ func ReadControlRecord(folder string) (*ControlRecord, error) {
 }
 
 func rowPath(d stepData) string {
-	return filepath.Join(controlDir(d.Folder), fmt.Sprintf("row-%d-%s.json", d.Control.Generation, d.Name))
+	return verbRecord(d, fmt.Sprintf("row-%d-%s.json", d.Control.Generation, d.Name))
 }
 
 func writeRow(d stepData, row AgentRow) error {
@@ -603,7 +622,7 @@ func probeUnhold(_ context.Context, _ Deps, _ *herdr.Client, d stepData) (ops.Ve
 }
 
 func recordStamp(d stepData) string {
-	return filepath.Join(controlDir(d.Folder), fmt.Sprintf("recorded-%d-%s", d.Control.Generation, d.Control.Verb))
+	return verbRecord(d, fmt.Sprintf("recorded-%d-%s", d.Control.Generation, d.Control.Verb))
 }
 
 // applyRecord writes the verb's record and its run-state line once.
@@ -612,7 +631,7 @@ func applyRecord(_ context.Context, _ Deps, _ *herdr.Client, d stepData) error {
 		return nil
 	}
 	now := time.Now()
-	record := ControlRecord{Verb: d.Control.Verb, Generation: d.Control.Generation, Operation: d.Op, Time: now.UTC().Format(time.RFC3339)}
+	record := ControlRecord{Verb: d.Control.Verb, Generation: d.Control.Generation, Operation: d.Op, Time: now.UTC().Format(time.RFC3339), Start: d.Start}
 	for _, name := range d.Control.Agents {
 		row := AgentRow{Name: name, Status: StatusNotReached}
 		named := d
@@ -727,7 +746,7 @@ func applyContinue(ctx context.Context, deps Deps, c *herdr.Client, d stepData) 
 		return nil
 	}
 	text := "Continue from where you stopped."
-	if record, err := ReadControlRecord(d.Folder); err == nil {
+	if record, err := ReadControlRecord(d.Folder); err == nil && record.Start == d.Start {
 		for _, row := range record.Agents {
 			if row.Name == d.Name && row.Status != StatusNotReached {
 				text += " When the route was " + map[Verb]string{VerbPause: "paused", VerbStop: "stopped"}[record.Verb] + " you were " + row.Status + "."

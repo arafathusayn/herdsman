@@ -614,7 +614,7 @@ func TestCoreManualPairNeedsExactConfirmation(t *testing.T) {
 	}
 	cont()
 	cont() // acknowledge each harness's start line
-	sum, approved, err := route.CorePairState(p.Folder)
+	sum, approved, err := route.CorePairState(op)
 	if err != nil || approved || sum == "" || op.State != ops.OpStopped {
 		t.Fatalf("pending %s %v %v %s: %s", sum, approved, err, op.State, lastError(op))
 	}
@@ -631,7 +631,7 @@ func TestCoreManualPairNeedsExactConfirmation(t *testing.T) {
 	if op.State != ops.OpDone {
 		t.Fatalf("confirmation: %s", lastError(op))
 	}
-	_, approved, err = route.CorePairState(p.Folder)
+	_, approved, err = route.CorePairState(op)
 	if err != nil || !approved {
 		t.Fatalf("approval not persisted: %v", err)
 	}
