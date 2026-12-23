@@ -161,6 +161,25 @@ func newRigSampler(t *testing.T, opts Options, smp sampler, fs *fakeSampler) *ri
 	return &rig{h: h, fc: fc, fs: fs, stderr: buf, dir: opts.StateDir, after: after}
 }
 
+func attachLogQueue(t *testing.T, h *Handle, w *watcher, closesQueue bool) {
+	t.Helper()
+	if h.logDone == nil {
+		h.logDone = make(chan struct{})
+	}
+	w.logCh = make(chan logLine, stderrQueue)
+	go w.writeLogs()
+	t.Cleanup(func() {
+		if closesQueue {
+			close(w.logCh)
+		}
+		select {
+		case <-h.logDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("stderr writer did not finish")
+		}
+	})
+}
+
 func waitHandleLogs(t *testing.T, h *Handle) {
 	t.Helper()
 	h.Stop()

@@ -16,6 +16,18 @@ import (
 
 type stderrBlockWriter struct{ ch chan struct{} }
 
+type stderrEnterBlockWriter struct {
+	entered chan struct{}
+	block   chan struct{}
+	once    sync.Once
+}
+
+func (w *stderrEnterBlockWriter) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.entered) })
+	<-w.block
+	return len(p), nil
+}
+
 func (w stderrBlockWriter) Write(p []byte) (int, error) { <-w.ch; return len(p), nil }
 
 type stderrRecorder struct {
@@ -286,4 +298,56 @@ func TestWatchdogLogQueueOrderAndTexts(t *testing.T) {
 	if got != strings.Join(want, "") {
 		t.Fatalf("stderr lines = %q, want %q", got, strings.Join(want, ""))
 	}
+}
+
+func TestWatchdogFullQueueStillSamplesAndExits(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.Chmod(dir, 0o700)
+	writer := &stderrEnterBlockWriter{entered: make(chan struct{}), block: make(chan struct{})}
+	exits := make(chan int, 2)
+	after := make(chan int, 16)
+	opts := blockedStderrOptions(dir, "exit", limits.WatchdogBudget{PeakRSSBytes: 1000}, writer, func(c int) { exits <- c }, func(n int) { after <- n })
+	opts.StopCommand = func() <-chan struct{} { ch := make(chan struct{}); close(ch); return ch }
+	vals := payload(8, func(i int) sample {
+		if i < 2 {
+			return sample{Trigger: 500}
+		}
+		return sample{Trigger: 2000}
+	})
+	fc := newFakeClock()
+	h := &Handle{done: make(chan struct{}), dir: dir, flagPath: flagPath(dir, "web", os.Getpid()),
+		cleanupDone: make(chan struct{}), exitDone: make(chan struct{}), clk: fc,
+		exit: opts.Exit, stopCommand: opts.StopCommand}
+	w := newWatcher(h, opts, ModeExit, opts.getenv, opts.Budgets.Entries[0], &constantSampler{vals: vals}, fc)
+	attachLogQueue(t, h, w, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	go w.run(ctx)
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-h.done:
+		case <-time.After(2 * time.Second):
+			t.Error("watcher did not stop")
+		}
+	})
+	t.Cleanup(func() { close(writer.block) })
+	w.enqueue("herdsman watchdog: queued line 0\n", nil)
+	select {
+	case <-writer.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stderr writer did not start")
+	}
+	for i := 1; i <= stderrQueue; i++ {
+		w.enqueue("herdsman watchdog: queued line "+itoa(i)+"\n", nil)
+	}
+	if len(w.logCh) != stderrQueue {
+		t.Fatalf("queued lines = %d, want full queue %d", len(w.logCh), stderrQueue)
+	}
+	for n := 1; n <= 4; n++ {
+		fc.advance(t, sampleInterval)
+		waitSample(t, after, n, 2*time.Second)
+	}
+	fc.advance(t, sampleInterval)
+	waitSample(t, after, 5, 2*time.Second)
+	exited76(t, exits, 3*time.Second, func() {})
 }
