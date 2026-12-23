@@ -981,11 +981,30 @@ func TestCommandNeverKeepsASecret(t *testing.T) {
 		"tool --password two SECRET --port=1",
 		"tool --password=two SECRET --port=1",
 		"tool --password two -x SECRET",
+		"tool --password two HERDSMAN_TASK=SECRET",
+		"tool --password=two HERDSMAN_TASK=SECRET HERDSMAN_EXEC=SECRET HOME=/h",
+		"tool a=b --password two HERDSMAN_TASK=SECRET",
 	} {
 		got := must[[]Process](t)(ParsePS([]byte("1 1 1 Sun Nov  8 12:00:05 2026 "+column+"\n"), time.UTC))
 		if strings.Contains(got[0].Command, "SECRET") || slices.ContainsFunc(got[0].Env, func(e string) bool { return strings.Contains(e, "SECRET") }) {
 			t.Errorf("%q kept a secret: %+v", column, got[0])
 		}
+	}
+}
+
+// What follows a secret flag may be the secret, but an execution id has a shape
+// of its own, and without it a server of another execution would look unmarked.
+func TestAnExecutionIsKnownAfterASecretFlag(t *testing.T) {
+	first, last := NewExecution(at("12:00:00")), NewExecution(at("12:00:01"))
+	row := "5 1 5 Sun Nov  8 12:00:01 2026 server --token x HERDSMAN_EXEC=" + first + " HERDSMAN_TASK=web HERDSMAN_EXEC=" + last + " HERDSMAN_EXEC=no\n"
+	got := must[[]Process](t)(ParsePS([]byte(row), time.UTC))
+	if execution, ok := got[0].execution(); !ok || execution != last || len(got[0].Env) != 0 || !got[0].Cut {
+		t.Fatalf("%q %v %+v", execution, ok, got[0])
+	}
+	s := base()
+	s.Records, s.Cwds, s.Processes = nil, nil, got
+	if got := line(t, BuildPlan(s), KindPort, "4100/5"); got.Level != LevelShared || !slices.Contains(got.SharedWith, "execution:"+last) {
+		t.Fatalf("the port of another execution: %+v", got)
 	}
 }
 
