@@ -225,7 +225,7 @@ func TestIgnoredFilesSurviveCleanAndComeBackWithUndo(t *testing.T) {
 			t.Fatalf("snapshot does not preserve %s: %+v", name, manifest.Files)
 		}
 	}
-	if err := daemon.RecordRestoredTree(ctx, recovery, report.Snapshot, result.Target); err != nil {
+	if err := daemon.RecordRestoredTree(ctx, recovery, report.Snapshot, result); err != nil {
 		t.Fatal(err)
 	}
 	state, err := wtree.OpenState(filepath.Join(g.main, ".git"))

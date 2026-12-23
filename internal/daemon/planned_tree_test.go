@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -309,7 +310,7 @@ func TestARecordIsMadeWithWhatItsTreeIsKnownBy(t *testing.T) {
 // Another worktree can stand at the path when the record of a new or a restored
 // one is written, after a crash or a move by hand. It is not recorded as that one.
 func TestATreeThatTookThePathIsNotRecordedAsTheNewOne(t *testing.T) {
-	for _, point := range []string{"step:0:done", "step:1:applied", "undo"} {
+	for _, point := range []string{"step:0:done", "step:1:applied", "undo", "a hook of git"} {
 		t.Run(point, func(t *testing.T) {
 			f := newCleanFixture(t, "[]")
 			other := filepath.Join(f.root, "personal")
@@ -324,7 +325,27 @@ func TestATreeThatTookThePathIsNotRecordedAsTheNewOne(t *testing.T) {
 				f.move(tree+"-parked", tree)
 			}
 			var tree string
-			if point == "undo" {
+			switch point {
+			case "a hook of git":
+				tree = filepath.Join(f.root, "repo.worktrees", "zulu")
+				hook := filepath.Join(f.main, ".git", "hooks", "post-checkout")
+				script := "#!/bin/sh\nunset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE\ncd '" + f.main + "' && git worktree move '" + tree + "' '" + tree + "-parked' && git worktree move '" + other + "' '" + tree + "'\n"
+				if err := errors.Join(os.MkdirAll(filepath.Dir(hook), 0o755), os.WriteFile(hook, []byte(script), 0o755)); err != nil {
+					t.Fatal(err)
+				}
+				made, err := f.svc.New(t.Context(), WorktreeNewRequest{Dir: f.main, Task: "zulu"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if made.Path != tree || !stands(t, tree+"-parked") {
+					t.Fatalf("made %s, and the hook did not move it", made.Path)
+				}
+				if err := os.Remove(hook); err != nil {
+					t.Fatal(err)
+				}
+				f.move(tree, other)
+				f.move(tree+"-parked", tree)
+			case "undo":
 				made, err := f.svc.New(t.Context(), WorktreeNewRequest{Dir: f.main, Task: "zulu"})
 				if err != nil {
 					t.Fatal(err)
@@ -345,7 +366,7 @@ func TestATreeThatTookThePathIsNotRecordedAsTheNewOne(t *testing.T) {
 						t.Fatal(err)
 					}
 				})
-			} else {
+			default:
 				db := journalFor(t, f.svc).db
 				engineWith := func(fault func(string)) *ops.Engine {
 					var engine *ops.Engine

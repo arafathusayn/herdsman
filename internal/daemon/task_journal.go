@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -42,16 +43,33 @@ type treeSpec struct {
 // operation that made it.
 const taskMarkerName = "made-by-herdsman"
 
-// applyTree makes the worktree and marks it as made by the operation. One that
-// cannot be marked is recorded without what it is known by.
+// applyTree makes the worktree and marks it as made by the operation. Git's
+// hooks run before it is marked and can move another one to the path, so one that
+// was there before is never marked. One without the mark is recorded without what
+// it is known by.
 func (s *WorktreeService) applyTree(ctx context.Context, r *repository, spec treeSpec, op string, resp *WorktreeNewResponse) error {
+	before, unread := linkedTrees(r.common)
 	if err := s.addTree(ctx, r, spec, resp); err != nil {
 		return err
 	}
-	if made, err := gitrefs.IdentityAt(r.common, spec.Path); err == nil {
+	if made, err := gitrefs.IdentityAt(r.common, spec.Path); errors.Join(err, unread) == nil && !slices.ContainsFunc(before, made.SameTree) {
 		_ = os.WriteFile(filepath.Join(made.GitDir, taskMarkerName), []byte(op+"\n"), 0o600)
 	}
 	return nil
+}
+
+// linkedTrees is what the repository's linked worktrees are known by.
+func linkedTrees(common string) ([]gitrefs.Identity, error) {
+	entries, err := os.ReadDir(filepath.Join(common, "worktrees"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	var trees []gitrefs.Identity
+	for _, entry := range entries {
+		tree, unread := gitrefs.IdentityOf(filepath.Join(common, "worktrees", entry.Name()))
+		trees, err = append(trees, tree), errors.Join(err, unread)
+	}
+	return trees, err
 }
 
 // madeBy is what the worktree at path is known by, if the marker says that the
