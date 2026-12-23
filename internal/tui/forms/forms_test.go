@@ -473,3 +473,18 @@ func TestWithoutAnIDTheVerbAsksForItself(t *testing.T) {
 		t.Errorf("got %q\nwant %q", got, want)
 	}
 }
+
+// Every text field of the up form shows what is typed past the right edge.
+func TestTheUpFormShowsTheEndOfALongLine(t *testing.T) {
+	for i, name := range []string{"route", "prompt", "adjutant", "orchestrator", "config"} {
+		m, _ := tui.Model(upSpec().Form).Update(tui.Resize{Cols: 80, Rows: 40})
+		m = press(t, m, strings.Repeat("\t", i)+strings.Repeat("x", 95)+"TAIL")
+		shown := false
+		for _, line := range strings.Split(m.View(), "\n") {
+			shown = shown || strings.Contains(tui.Truncate(line, 80), "TAIL\x1b[7m")
+		}
+		if !shown {
+			t.Errorf("%s: the end of the line and the cursor are not on the screen:\n%s", name, m.View())
+		}
+	}
+}

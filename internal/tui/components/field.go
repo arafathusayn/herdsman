@@ -193,9 +193,11 @@ func (f TextInput) Update(msg tui.Msg) Field {
 // View draws the line.
 func (f TextInput) View(st tui.Style, focused bool) string { return f.buf.render(st, focused) }
 
-func (f TextInput) current() int { return 0 }
+// Current is the only line.
+func (f TextInput) Current() int { return 0 }
 
-func (f TextInput) within(cols int) Field {
+// Within hides the start of the cursor's line when it does not fit cols cells.
+func (f TextInput) Within(cols int) Field {
 	f.buf = f.buf.within(cols)
 	return f
 }
@@ -260,9 +262,11 @@ func (f TextArea) Update(msg tui.Msg) Field {
 // View draws the lines.
 func (f TextArea) View(st tui.Style, focused bool) string { return f.buf.render(st, focused) }
 
-func (f TextArea) current() int { return f.buf.line() }
+// Current is the cursor's line.
+func (f TextArea) Current() int { return f.buf.line() }
 
-func (f TextArea) within(cols int) Field {
+// Within hides the start of the cursor's line when it does not fit cols cells.
+func (f TextArea) Within(cols int) Field {
 	f.buf = f.buf.within(cols)
 	return f
 }
