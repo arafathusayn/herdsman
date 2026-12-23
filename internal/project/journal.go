@@ -74,7 +74,7 @@ func (s *Store) runPlan(files *fileEdits, writes []statement) error {
 	if err != nil {
 		return err
 	}
-	if op, err = s.engine.DriveWaiting(ctx, op.ID); err != nil {
+	if op, err = s.engine.Drive(ctx, op.ID); err != nil {
 		return err
 	}
 	switch op.State {

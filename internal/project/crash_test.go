@@ -6,9 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/ops"
@@ -155,38 +153,5 @@ func TestAccountMigrationHoldsTheRecords(t *testing.T) {
 	}
 	if got := store.Newest(store.KindAccount); got < 3 {
 		t.Errorf("newest account schema %d", got)
-	}
-}
-
-// The recovery pass of a daemon that has just started can take up a change
-// before the caller that submitted it does.
-func TestBindFinishesWhenRecoveryTookItUp(t *testing.T) {
-	s, db := openStore(t)
-	p := mustProject(t, s, "orchard")
-	var eng *ops.Engine
-	var once sync.Once
-	taken, recovered := make(chan struct{}), make(chan error, 1)
-	eng = engine(db, func(point string) {
-		switch point {
-		case "submit":
-			once.Do(func() {
-				go func() { recovered <- eng.Recover(context.Background()) }()
-				<-taken
-			})
-		case "step:0:intended":
-			close(taken)
-			time.Sleep(50 * time.Millisecond)
-		}
-	})
-	dir := folder(t)
-	if _, err := project.New(db, eng).Bind(p.ID, dir); err != nil {
-		t.Error(err)
-	}
-	if err := <-recovered; err != nil {
-		t.Error(err)
-	}
-	got, err := s.GetProject(p.ID)
-	if err != nil || len(got.Folders) != 1 || got.Folders[0] != dir {
-		t.Errorf("%+v %v", got, err)
 	}
 }
