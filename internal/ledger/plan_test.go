@@ -312,6 +312,50 @@ func TestRemoteClientMakesListenerShared(t *testing.T) {
 	}
 }
 
+// A server is shared as soon as anything that uses it is, however many of the
+// task's own processes stand between it and the outside client.
+func TestSharingReachesTheServersBehindASharedProcess(t *testing.T) {
+	process := func(pid int, command string) (Process, Record) {
+		start := at("12:00:00")
+		return Process{Pid: pid, Start: start, Command: command},
+			Record{Task: "api", Execution: execAPI, Kind: KindProcess, ID: strconv.Itoa(pid), Start: start, Command: command}
+	}
+	snapshot := Snapshot{
+		Scope:    Scope{Task: "api", Execution: execAPI, Worktree: "/w"},
+		Commands: map[int]string{},
+		Listeners: []Listener{
+			{Pid: 5, Host: "127.0.0.1", Port: 5000}, {Pid: 6, Host: "127.0.0.1", Port: 6000},
+			{Pid: 7, Host: "127.0.0.1", Port: 7000}, {Pid: 8, Host: "127.0.0.1", Port: 8000},
+		},
+		Connections: []Connection{
+			{Pid: 6, LocalHost: "127.0.0.1", LocalPort: 50001, RemoteHost: "127.0.0.1", RemotePort: 5000},
+			{Pid: 7, LocalHost: "127.0.0.1", LocalPort: 50002, RemoteHost: "127.0.0.1", RemotePort: 6000},
+			{Pid: 999, LocalHost: "127.0.0.1", LocalPort: 50003, RemoteHost: "127.0.0.1", RemotePort: 7000},
+			{Pid: 7, LocalHost: "127.0.0.1", LocalPort: 50004, RemoteHost: "127.0.0.1", RemotePort: 9000},
+			{Pid: 5, LocalHost: "127.0.0.1", LocalPort: 50005, RemoteHost: "127.0.0.1", RemotePort: 8000},
+		},
+	}
+	for pid, command := range map[int]string{5: "db", 6: "api", 7: "web", 8: "cache"} {
+		p, record := process(pid, command)
+		snapshot.Processes = append(snapshot.Processes, p)
+		snapshot.Records = append(snapshot.Records, record)
+		snapshot.Commands[pid] = command
+	}
+	plan := BuildPlan(snapshot)
+	for pid, user := range map[string]string{"7": "pid:999", "6": "pid:7", "5": "pid:6", "8": "pid:5"} {
+		if got := line(t, plan, KindProcess, pid); got.Level != LevelShared || !slices.Contains(got.SharedWith, user) {
+			t.Errorf("process %s = %+v, want shared with %s", pid, got, user)
+		}
+	}
+	snapshot.Connections = snapshot.Connections[:2]
+	plan = BuildPlan(snapshot)
+	for _, pid := range []string{"5", "6", "7", "8"} {
+		if got := line(t, plan, KindProcess, pid); got.Level != LevelExclusive {
+			t.Errorf("with no outside client process %s = %+v", pid, got)
+		}
+	}
+}
+
 func TestExcludedClientStaysInside(t *testing.T) {
 	agent := ProcessIdentity(6, at("12:00:00"))
 	snapshot := Snapshot{
