@@ -64,3 +64,18 @@ func TestDarwinRusageErrorMapping(t *testing.T) {
 		t.Errorf("rusageError(EPERM) = %v; want generic error", err)
 	}
 }
+
+func TestDarwinPIDInfoError(t *testing.T) {
+	if err := pidInfoError(0, nil); err != nil {
+		t.Errorf("zero without errno = %v; want nil (zero descriptors)", err)
+	}
+	if err := pidInfoError(0, unix.ESRCH); err == nil {
+		t.Errorf("zero with errno = nil; want error")
+	}
+	if err := pidInfoError(-1, nil); err == nil {
+		t.Errorf("negative result = nil; want error")
+	}
+	if err := pidInfoError(12, syscall.EPERM); err != nil {
+		t.Errorf("positive result with stale errno = %v; want nil", err)
+	}
+}

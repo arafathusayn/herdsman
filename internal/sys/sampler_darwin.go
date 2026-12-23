@@ -3,6 +3,7 @@
 package sys
 
 /*
+#include <errno.h>
 #include <libproc.h>
 #include <mach/mach_time.h>
 #include <stdlib.h>
@@ -27,6 +28,7 @@ static int hs_fd_size(void) {
 }
 
 static int hs_list_fds(int pid, void *buf, int bufsize) {
+	errno = 0;
 	return proc_pidinfo(pid, PROC_PIDLISTFDS, 0, buf, bufsize);
 }
 
@@ -182,36 +184,55 @@ func scaleTicks(ticks, numer, denom uint64) (time.Duration, error) {
 	return time.Duration(q), nil
 }
 
+func pidInfoError(retval int, errno error) error {
+	if retval < 0 || (retval == 0 && errno != nil) {
+		if errno != nil {
+			return errno
+		}
+		return errors.New("proc_pidinfo failed")
+	}
+	return nil
+}
+
 func fdCountDarwin(pid int) (int, error) {
 	size := int(C.hs_fd_size())
 	if size <= 0 {
 		return 0, errors.New("sampler: invalid PROC_PIDLISTFD_SIZE")
 	}
-	need := int(C.hs_list_fds(C.int(pid), nil, 0))
-	if need < 0 {
-		return 0, fmt.Errorf("proc_pidinfo(%d, PROC_PIDLISTFDS) size failed", pid)
+	need, errno := C.hs_list_fds(C.int(pid), nil, 0)
+	if err := pidInfoError(int(need), errno); err != nil {
+		return 0, fmt.Errorf("proc_pidinfo(%d, PROC_PIDLISTFDS) size failed: %w", pid, err)
 	}
-	capacity := (need+size-1)/size + 16
+	if int(need) == 0 {
+		return 0, nil
+	}
+	capacity := (int(need)+size-1)/size + 16
 	buf := make([]byte, capacity*size)
-	got := int(C.hs_list_fds(C.int(pid), unsafe.Pointer(&buf[0]), C.int(len(buf))))
-	if got < 0 {
-		return 0, fmt.Errorf("proc_pidinfo(%d, PROC_PIDLISTFDS) failed", pid)
+	got, errno := C.hs_list_fds(C.int(pid), unsafe.Pointer(&buf[0]), C.int(len(buf)))
+	if err := pidInfoError(int(got), errno); err != nil {
+		return 0, fmt.Errorf("proc_pidinfo(%d, PROC_PIDLISTFDS) failed: %w", pid, err)
 	}
-	if got >= len(buf) {
-		capacity = (got+size-1)/size + 16
+	if int(got) == 0 {
+		return 0, nil
+	}
+	if int(got) >= len(buf) {
+		capacity = (int(got)+size-1)/size + 16
 		if capacity < 2*(len(buf)/size) {
 			capacity = 2 * (len(buf) / size)
 		}
 		buf = make([]byte, capacity*size)
-		got = int(C.hs_list_fds(C.int(pid), unsafe.Pointer(&buf[0]), C.int(len(buf))))
-		if got < 0 {
-			return 0, fmt.Errorf("proc_pidinfo(%d, PROC_PIDLISTFDS) retry failed", pid)
+		got, errno = C.hs_list_fds(C.int(pid), unsafe.Pointer(&buf[0]), C.int(len(buf)))
+		if err := pidInfoError(int(got), errno); err != nil {
+			return 0, fmt.Errorf("proc_pidinfo(%d, PROC_PIDLISTFDS) retry failed: %w", pid, err)
 		}
-		if got >= len(buf) {
+		if int(got) == 0 {
+			return 0, nil
+		}
+		if int(got) >= len(buf) {
 			return 0, fmt.Errorf("proc_pidinfo(%d, PROC_PIDLISTFDS) still fills buffer", pid)
 		}
 	}
-	return got / size, nil
+	return int(got) / size, nil
 }
 
 func procChildPIDs(pid int, buf []int32) (int, error) {
