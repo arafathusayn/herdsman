@@ -116,6 +116,11 @@ func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 	}
 	var plan *route.UpPlan
 	if req.GetContinue() && latest != nil {
+		if latest.State != ops.OpDone {
+			if err := route.AdmitJournaled(q.Policy, latest); err != nil {
+				return nil, rpc.Errorf(rpc.FailedPrecondition, "%s", err.Error())
+			}
+		}
 		plan, err = route.PlanOf(latest)
 		if err != nil {
 			return nil, rpc.Errorf(rpc.Internal, "the journaled start: %v", err)

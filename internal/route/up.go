@@ -239,6 +239,39 @@ func PlanOf(op *ops.Operation) (*UpPlan, error) {
 	return p, nil
 }
 
+// AdmitJournaled refuses to go on with a journaled start that p would not let
+// begin: the repository can have become restricted after the start was planned.
+func AdmitJournaled(p policy.Policy, op *ops.Operation) error {
+	if profile.ShapeFor(p) != profile.ShapeOwnClone {
+		return nil
+	}
+	for _, st := range op.Steps {
+		d, err := decode(st)
+		if err != nil {
+			return fmt.Errorf("step %d: %w", st.Ordinal, err)
+		}
+		lacks := ""
+		switch st.Effect {
+		case effectAgent, effectCoreSpawn:
+			if d.Sandbox == nil {
+				lacks = "has no sandbox"
+			} else if d.Core != nil && len(d.Core.Launch.Descriptor.Prelude) > 0 {
+				lacks = "holds a prelude"
+			}
+		case effectPrelude:
+			lacks = "holds a prelude"
+		case effectApprove, effectCoreEnroll:
+			if !d.Manual {
+				lacks = "approves the pair without asking"
+			}
+		}
+		if lacks != "" {
+			return fmt.Errorf("profile restricted: the start was planned under another profile, and its step %q %s; delete the route and start it again", st.Name, lacks)
+		}
+	}
+	return nil
+}
+
 // HarnessNames lists the programs that count as a coding agent when found
 // among a caller's ancestors.
 var HarnessNames = []string{"pi", "claude", "codex", "gemini", "cursor", "cursor-agent", "devin", "agy", "cline", "omp", "mastracode", "opencode", "copilot", "kimi", "kiro", "droid", "amp", "grok", "hermes", "kilo", "qodercli", "qwen", "letta", "maki", "muse"}
