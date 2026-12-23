@@ -87,7 +87,7 @@ test.each([
   ["suggestions", "The suggestion catalog"],
 ])("%s says so when the daemon does not serve its method", async (id, what) => {
   daemon({});
-  expect(text(await render(id))).toContain(`${what} is not served by this daemon yet.`);
+  expect(text(await render(id))).toContain(`${what} is not available in the web app yet.`);
 });
 
 test("a failed read shows the reason and can be retried", async () => {
@@ -416,7 +416,7 @@ test("worktrees reads the ledger and its plan, and names the missing actions", a
     },
   });
   const root = await render("worktrees");
-  expect(text(root)).toContain("Queueing teardown, clean, down and undo is not served");
+  expect(text(root)).toContain("Teardown, clean, down and undo is not available");
   fill(all(root, "input")[0]!, "/r/.git");
   fill(all(root, "input")[1]!, "fix");
   dispatch(all(root, "form")[0]!, "submit");
@@ -438,8 +438,8 @@ test("worktrees shows a failed read", async () => {
 });
 
 test.each([
-  ["cost", "Cost reporting is not served", "herdsman cost"],
-  ["traces", "Trace reading is not served", "herdsman trace"],
+  ["cost", "Cost reporting is not available", "herdsman cost"],
+  ["traces", "Trace reading is not available", "herdsman trace"],
 ])("%s renders its notice without calling anything", async (id, notice, terminal) => {
   const calls = daemon({});
   const root = await render(id);
