@@ -243,6 +243,34 @@ func TestRestrictedNeverStartsAnAgentThroughHerdr(t *testing.T) {
 	}
 }
 
+// The profile can change while the hooks and the setup of a new task run.
+func TestHerdrStartsNoAgentOnceTheRepositoryIsRestricted(t *testing.T) {
+	for name, config := range map[string]string{
+		"restricted": "[schema]\nversion = \"1.0.0\"\n[policy]\nprofile = \"restricted\"\n",
+		"unreadable": "[broken",
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			server, _ := herdrWorld(t, w)
+			server.Handle("pane.send_input", func(map[string]any) (any, string) {
+				if err := os.WriteFile(filepath.Join(w.repo, "herdsman.config.toml"), []byte(config), 0o644); err != nil {
+					t.Error(err)
+				}
+				return map[string]any{}, ""
+			})
+			started := false
+			server.Handle("agent.start", func(map[string]any) (any, string) {
+				started = true
+				return map[string]any{}, ""
+			})
+			_, err := w.service.New(context.Background(), daemon.WorktreeNewRequest{Dir: w.repo, Task: "late", Agent: "codex"})
+			if err == nil || !strings.Contains(err.Error(), "the agent did not start") || started {
+				t.Fatalf("started %v: %v", started, err)
+			}
+		})
+	}
+}
+
 func TestLegacyFileCanStillAskForRestricted(t *testing.T) {
 	w := newWorld(t)
 	body := `{"policy":{"profile":"restricted"},"hooks":{"pre-start":{"slow":{"command":"true","timeout":"30s"}}}}`

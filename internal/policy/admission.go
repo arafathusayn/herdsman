@@ -100,12 +100,15 @@ func Admit(p Policy, op Operation, usage Usages, now time.Time) error {
 	return nil
 }
 
-// CheckCommand refuses a hook or automation command that runs a denied program.
+// CheckCommand refuses an automation command that runs a denied program. Hooks
+// are not checked: a person approves each of their commands instead.
 // It reads each simple command of a shell line, past redirections, assignments,
 // reserved words and wrappers such as env, and compares program base names. A
 // line whose program it cannot name for certain, because the name is computed
 // or another program would run it, is refused too: a deny list that can be
-// stepped around by spelling is not one. With no deny list nothing is parsed.
+// stepped around by spelling is not one. It reads the line alone: what a script
+// file or another language's interpreter goes on to run is not seen. With no
+// deny list nothing is parsed.
 func (p Policy) CheckCommand(command string) error {
 	if len(p.Deny) == 0 {
 		return nil
@@ -255,6 +258,9 @@ func (r *shellReader) doubleQuoted(line string, i int) int {
 		switch c := line[i]; {
 		case c == '\\' && i+1 < len(line):
 			i++
+			if line[i] == '\n' {
+				continue
+			}
 			if strings.IndexByte("$`\"\\", line[i]) < 0 {
 				r.word.WriteByte('\\')
 			}
@@ -356,11 +362,25 @@ func parseProgram(words []shellWord) (shellCommand, string) {
 				return command, base + " has an option this check does not read"
 			}
 			continue
-		case "eval", "source", ".", "xargs", "sudo", "doas", "nice", "ionice", "timeout", "stdbuf", "setsid", "watch", "parallel":
+		case "eval", "source", ".", "xargs", "sudo", "doas", "nice", "ionice", "timeout", "stdbuf", "setsid", "watch", "parallel",
+			"alias", "busybox", "caffeinate", "chroot", "chrt", "coproc", "flock", "linux32", "linux64", "ltrace", "nsenter",
+			"pkexec", "runuser", "sandbox-exec", "script", "setarch", "strace", "su", "systemd-run", "taskset", "toybox", "unshare":
 			return command, base + " runs another program"
-		case "sh", "bash", "dash", "zsh", "ksh", "fish":
+		case "arch":
+			// Alone it prints the machine's architecture.
+			if len(words) > 1 {
+				return command, base + " runs another program"
+			}
+		case "trap":
+			if setsTrap(words[1:]) {
+				return command, base + " runs another program"
+			}
+		case "sh", "bash", "dash", "zsh", "ksh", "fish", "ash", "csh", "mksh", "rbash", "tcsh":
 			if slices.ContainsFunc(words[1:], isShellCommandOption) {
 				return command, base + " is given a command to run"
+			}
+			if readsInput(words[1:], base != "csh") {
+				return command, base + " reads what it runs from its input"
 			}
 		case "find":
 			if slices.ContainsFunc(words[1:], isFindExec) {
@@ -381,6 +401,52 @@ func isShellCommandOption(word shellWord) bool {
 		return true
 	}
 	return strings.HasPrefix(word.text, "-") && !strings.HasPrefix(word.text, "--") && strings.Contains(word.text, "c")
+}
+
+// readsInput reports whether a shell with these arguments takes its commands
+// from standard input: it does unless one of them names a script file, or only
+// asks for the shell's version or help. An old csh reads such an option letter
+// by letter, so long says whether the shell knows the long ones.
+func readsInput(words []shellWord, long bool) bool {
+	for len(words) > 0 {
+		text := words[0].text
+		skip := 1
+		switch {
+		case text == "-" || text == "--":
+			words = words[1:]
+			return len(words) == 0 || isInputPath(words[0].text)
+		case long && !words[0].computed && (text == "--version" || text == "--help"):
+			return false
+		case text == "--rcfile" || text == "--init-file":
+			skip = 2
+		case strings.HasPrefix(text, "--"):
+		case strings.HasPrefix(text, "-") || strings.HasPrefix(text, "+"):
+			if text[0] == '-' && strings.Contains(text, "s") {
+				return true
+			}
+			if strings.HasSuffix(text, "o") || strings.HasSuffix(text, "O") {
+				skip = 2
+			}
+		default:
+			return isInputPath(text)
+		}
+		words = words[min(skip, len(words)):]
+	}
+	return true
+}
+
+// isInputPath says a script's path may be an open descriptor, not a file.
+func isInputPath(name string) bool {
+	return strings.HasPrefix(name, "/dev/") || strings.HasPrefix(name, "/proc/")
+}
+
+// setsTrap reports whether trap is given a command, rather than told to ignore,
+// reset or list its signals.
+func setsTrap(words []shellWord) bool {
+	if len(words) > 0 && words[0].text == "--" {
+		words = words[1:]
+	}
+	return len(words) > 1 && words[0].text != "" && words[0].text != "-" && words[0].text != "-p"
 }
 
 func isFindExec(word shellWord) bool {

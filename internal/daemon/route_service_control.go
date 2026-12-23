@@ -176,6 +176,16 @@ func (s *routeService) control(ctx context.Context, call controlCall) (*daemonv1
 	if err := s.deletable(call); err != nil {
 		return nil, err
 	}
+	if call.verb == route.VerbResume && state == route.ControlStopped {
+		// Each agent starts again, so the start must hold under today's policy.
+		governing, err := policyNow(call.repo)
+		if err != nil {
+			return nil, rpc.Errorf(rpc.FailedPrecondition, "the repository's configuration: %v", err)
+		}
+		if err := route.AdmitJournaled(governing, start); err != nil {
+			return nil, rpc.Errorf(rpc.FailedPrecondition, "%s", err.Error())
+		}
+	}
 	if n := len(verbs); n > 0 && inFlight(verbs[n-1]) {
 		return s.finishInFlight(ctx, call, verbs[n-1], state)
 	}

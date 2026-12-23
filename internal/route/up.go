@@ -239,6 +239,72 @@ func PlanOf(op *ops.Operation) (*UpPlan, error) {
 	return p, nil
 }
 
+// AdmitJournaled refuses to go on with a journaled start that p would not let
+// begin: the repository can have become restricted after the start was planned.
+func AdmitJournaled(p policy.Policy, op *ops.Operation) error {
+	for _, st := range op.Steps {
+		d, err := decode(st)
+		if err != nil {
+			return fmt.Errorf("step %d: %w", st.Ordinal, err)
+		}
+		if err := admitStep(p, st, d); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// policySteps are the steps of a start that the profile governs. On herdr-core
+// the spawn step only opens the terminal: the register step lets the wrapper
+// in it run the prelude and the harness.
+var policySteps = map[string]bool{effectPrelude: true, effectAgent: true, effectApprove: true, effectCoreSpawn: true, effectCoreRegister: true, effectCoreEnroll: true}
+
+// admitStep refuses one journaled step that p would not let a start hold.
+func admitStep(p policy.Policy, st ops.Step, d stepData) error {
+	if !policySteps[st.Effect] || profile.ShapeFor(p) != profile.ShapeOwnClone {
+		return nil
+	}
+	lacks := ""
+	switch st.Effect {
+	case effectPrelude:
+		lacks = "holds a prelude"
+	case effectApprove, effectCoreEnroll:
+		if !d.Manual {
+			lacks = "approves the pair without asking"
+		}
+	default:
+		env := d.Env
+		if d.Core != nil {
+			env = d.Core.Launch.Descriptor.Env
+		}
+		switch {
+		case d.Sandbox == nil:
+			lacks = "has no sandbox"
+		case d.Core != nil && len(d.Core.Launch.Descriptor.Prelude) > 0:
+			lacks = "holds a prelude"
+		case !onlyChannelEnv(env):
+			lacks = "holds an environment"
+		}
+	}
+	if lacks == "" {
+		return nil
+	}
+	return fmt.Errorf("profile restricted: the start was planned under another profile, and its step %q %s; delete the route and start it again", st.Name, lacks)
+}
+
+// onlyChannelEnv reports whether env holds no name but those herdsman itself
+// gives a coordinator, so that nothing in it came from the agent's command.
+func onlyChannelEnv(env map[string]string) bool {
+	for name := range env {
+		switch name {
+		case "HERDSMAN_ROUTE_FOLDER", "HERDSMAN_INBOX", "HERDSMAN_PREFLIGHT", "HERDSMAN_ORCHESTRATOR", "HERDSMAN_ADJUTANT", "HERDSMAN_NAME", secrets.RefsVariable:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // HarnessNames lists the programs that count as a coding agent when found
 // among a caller's ancestors.
 var HarnessNames = []string{"pi", "claude", "codex", "gemini", "cursor", "cursor-agent", "devin", "agy", "cline", "omp", "mastracode", "opencode", "copilot", "kimi", "kiro", "droid", "amp", "grok", "hermes", "kilo", "qodercli", "qwen", "letta", "maki", "muse"}
@@ -369,6 +435,7 @@ func PlanUp(q UpRequest) (*UpPlan, error) {
 	if !q.NoAdjutant {
 		add("create the private inbox", effectInbox, "inbox:"+p.Inbox, ops.RetryIdempotent, with(func(d *stepData) { d.PolicyFiles = q.PolicyFiles }))
 	}
+	secretEnv(channelEnv, q)
 	firstEnv := mergeEnv(channelEnv, coordinators[0].spec.Env)
 	sandboxes := map[string]*sandboxData{}
 	if profile.ShapeFor(q.Policy) == profile.ShapeOwnClone {
@@ -471,7 +538,8 @@ func PlanUp(q UpRequest) (*UpPlan, error) {
 
 // admit refuses a start the profile could not hold to its promises.
 func admit(q UpRequest, coordinators []compiled) error {
-	if !q.NoAdjutant {
+	// herdr-core enrolls a lone orchestrator too, and that is an approval.
+	if !q.NoAdjutant || runtime.LegacyBackend(q.Backend) == runtime.BackendCore {
 		mode := "auto"
 		if q.PairManual {
 			mode = profile.PairManual
@@ -486,6 +554,11 @@ func admit(q UpRequest, coordinators []compiled) error {
 		}
 		if err := profile.CheckHarnessArgs(q.Policy, c.spec.Command[1:]); err != nil {
 			return err
+		}
+		// The prelude runs in the pane's shell, outside the sandbox, and an
+		// environment can name another configuration for the harness.
+		if profile.ShapeFor(q.Policy) == profile.ShapeOwnClone && (len(c.spec.Prelude) > 0 || len(c.spec.Env) > 0) {
+			return fmt.Errorf("profile restricted: the %s's command may hold no prelude and no environment", c.role)
 		}
 	}
 	return nil
@@ -503,6 +576,15 @@ func announceStarted(steps []ops.StepSpec, p *UpPlan, q UpRequest) {
 		panic(err) // only strings
 	}
 	steps[len(steps)-1].Events = []ops.Event{{Topic: TopicStarted, Payload: string(payload)}}
+}
+
+// secretEnv names the secret references for the herdsman commands an agent
+// runs, so that they hide the values. A confined agent goes without: its
+// sandbox can keep the keychain from a command, which then refuses to run.
+func secretEnv(env map[string]string, q UpRequest) {
+	if q.SecretRefs != "" && profile.ShapeFor(q.Policy) != profile.ShapeOwnClone {
+		env[secrets.RefsVariable] = q.SecretRefs
+	}
 }
 
 // addCheckpointer adds the checkpointer pane when the orchestrator's kind has
@@ -647,6 +729,10 @@ type Deps struct {
 	// CoreApp is the app a herdr-core step shows its agents in, from the
 	// route's [runtime.app] (nil: the provider's own).
 	CoreApp func(coreconfig.App) *herdrapp.App
+	// Policy reads what governs a repository now. A step that starts an agent
+	// or approves a pair asks it each time it runs, since a journaled start can
+	// go on long after it was planned (nil: nothing is asked).
+	Policy func(repo string) (policy.Policy, error)
 
 	// rt is the provider of the step being applied or probed.
 	rt runtime.Provider
@@ -730,6 +816,15 @@ func (e effect) Apply(ctx context.Context, s ops.Step) error {
 		return err
 	}
 	deps := e.deps
+	if deps.Policy != nil && policySteps[s.Effect] {
+		governing, err := deps.Policy(d.Repo)
+		if err != nil {
+			return fmt.Errorf("the configuration of %s cannot be read, so its policy is unknown: %w", d.Repo, err)
+		}
+		if err := admitStep(governing, s, d); err != nil {
+			return err
+		}
+	}
 	if deps.rt, err = deps.open(d); err != nil {
 		return err
 	}

@@ -3,6 +3,7 @@ package doctor
 import (
 	"fmt"
 
+	"github.com/arafathusayn/herdsman/internal/repoconfig"
 	"github.com/arafathusayn/herdsman/internal/secrets"
 	"github.com/arafathusayn/herdsman/sdk/config"
 )
@@ -63,7 +64,7 @@ func requireTool(p Probes, add adder, tool, promise string) {
 // when no file sets one.
 func ConfiguredProfile(repoRoot string) func() (string, error) {
 	return func() (string, error) {
-		result, err := config.Load(config.Options{RepoRoot: repoRoot})
+		result, err := repoconfig.Load(config.Options{RepoRoot: repoRoot})
 		if err != nil {
 			return "", err
 		}

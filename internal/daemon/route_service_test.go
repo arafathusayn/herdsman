@@ -10,11 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/gitrun"
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/sdk/client"
+	"github.com/arafathusayn/herdsman/sdk/config"
 	corev1 "github.com/arafathusayn/herdsman/sdk/core/v1"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
@@ -206,10 +208,14 @@ func TestInspectCallerReadsProgramPathsWithSpaces(t *testing.T) {
 		"an agent under a runtime":       {[]herdr.Process{up, script, shell, holder, server}, callerFacts{tty: tty, harness: "codex"}},
 	} {
 		got := inspectCaller(10, func(pid int) (procFacts, error) {
-			if pid-10 >= len(tc.rows) {
+			i, ppid := pid-10, pid+1
+			if i >= len(tc.rows) {
 				return procFacts{}, errors.New("no such process")
 			}
-			return procFacts{ppid: pid + 1, tty: "ttys26", Process: tc.rows[pid-10]}, nil
+			if i == len(tc.rows)-1 {
+				ppid = 1
+			}
+			return procFacts{ppid: ppid, tty: "ttys26", Process: tc.rows[i]}, nil
 		})
 		if got != tc.want {
 			t.Errorf("%s: got %+v, want %+v", name, got, tc.want)
@@ -691,5 +697,59 @@ func TestUpReadsARelativeConfigFromTheRepository(t *testing.T) {
 	req.ConfigPath = "route.toml"
 	if _, err := c.Route.Up(context.Background(), req); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// overrideProfile makes a repository at repo whose restricted profile is
+// written only under its own name in the user's file, and returns that file's
+// folder.
+func overrideProfile(t *testing.T, repo string) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "https://github.com/acme/app.git"}} {
+		if _, err := (&gitrun.Runner{}).Run(context.Background(), repo, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	user := config.UserDir(os.Environ())
+	mustWrite(t, filepath.Join(user, "config.toml"), "[projects.\"github.com/acme/app\".policy]\nprofile = \"restricted\"\n")
+	return user
+}
+
+func TestUpReadsTheProfileFromTheUsersOverride(t *testing.T) {
+	h := newHarness(t)
+	c := routeClient(t, h)
+	repo := filepath.Join(h.ph, "proj")
+	overrideProfile(t, repo)
+	q := upRequest(repo)
+	q.AdjutantCommand = "codex"
+	if _, err := c.Route.Up(context.Background(), q); codeOf(err) != rpc.InvalidArgument || !strings.Contains(err.Error(), "--pair manual") {
+		t.Fatalf("automatic pair: %v", err)
+	}
+}
+
+func TestTasksReadTheProfileFromTheUsersOverride(t *testing.T) {
+	folder := t.TempDir()
+	repo := filepath.Join(folder, "proj")
+	s := &WorktreeService{ConfigDir: overrideProfile(t, repo)}
+	r := &repository{git: &gitrun.Runner{}, main: repo, common: filepath.Join(repo, ".git")}
+	shape, err := s.shapeOf(r)
+	if err != nil || !shape.ownClone {
+		t.Fatalf("%+v %v", shape, err)
+	}
+	// A file that predates the shared schema works alone, but may not loosen
+	// what the user wrote for this repository.
+	mustWrite(t, filepath.Join(folder, "herdsman.config.json"), `{"commit":{"generation":"auto"},"policy":{"profile":"trusted-local"}}`)
+	if _, _, err := loadPolicy(config.Options{RepoRoot: repo, UserDir: s.ConfigDir}); err == nil {
+		t.Fatal("the fixture fits the shared schema")
+	}
+	shape, err = s.shapeOf(r)
+	if err != nil || !shape.ownClone {
+		t.Fatalf("older file: %+v %v", shape, err)
 	}
 }

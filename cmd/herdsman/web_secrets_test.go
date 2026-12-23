@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -210,5 +211,29 @@ func TestWebAgentRefusal(t *testing.T) {
 		if got := webAgentRefusal(p); got != "" {
 			t.Errorf("%q: %q", p, got)
 		}
+	}
+}
+
+func TestTheWebReadsTheProfileOfTheFolderAnAgentStartsIn(t *testing.T) {
+	repo := writeProfile(t, "restricted")
+	inside := filepath.Join(repo, "pkg", "deep")
+	for _, dir := range []string{filepath.Join(repo, ".git"), inside} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, folder := range []string{repo, inside} {
+		if got := webFolderRefusal(folder); !strings.Contains(got, "restricted") {
+			t.Errorf("%s: %q", folder, got)
+		}
+	}
+	if got := webFolderRefusal(t.TempDir()); got != "" {
+		t.Errorf("a folder without a configuration: %q", got)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "herdsman.config.toml"), []byte("[broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := webFolderRefusal(inside); !strings.Contains(got, "cannot be read") {
+		t.Errorf("a broken configuration: %q", got)
 	}
 }

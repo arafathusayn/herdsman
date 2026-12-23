@@ -13,6 +13,7 @@ import (
 	"sort"
 
 	"github.com/arafathusayn/herdsman/internal/daemon"
+	"github.com/arafathusayn/herdsman/internal/doctor"
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/secrets"
 	"github.com/arafathusayn/herdsman/internal/suggest"
@@ -242,4 +243,14 @@ func webAgentRefusal(profile string) string {
 		return "profile restricted: the web cannot confine an agent, so it does not start any"
 	}
 	return ""
+}
+
+// webFolderRefusal is why the web may not start an agent in folder. The
+// repository there has a policy of its own, whichever folder the web runs in.
+func webFolderRefusal(folder string) string {
+	profile, err := doctor.ConfiguredProfile(repoRootAbove(folder))()
+	if err != nil {
+		return fmt.Sprintf("the configuration for %s cannot be read, so no agent starts there: %v", folder, err)
+	}
+	return webAgentRefusal(profile)
 }

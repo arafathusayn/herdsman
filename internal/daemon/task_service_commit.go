@@ -117,14 +117,42 @@ func (r *repository) commitSettings() (commitConfig, error) {
 		cfg.Generation.Enabled = generation.Enabled
 	}
 	cfg.Generation.Command, cfg.Generation.TemplateAppend = generation.GetCommand(), generation.GetTemplateAppend()
-	// A file in the repository comes with whatever was cloned or pulled, and
-	// nothing a project names runs without a person's approval.
-	const key = "commit.generation.command"
-	path := r.settings.ProjectPath
-	if named := cfg.Generation.Command; named != "" && named != "auto" && r.settings.Sources[key] == config.SourceProject && filepath.Dir(path) == r.main {
-		cfg.refused = fmt.Sprintf("%s in %s was not run, because the file is part of the repository; set it in a configuration file beside the repository to use it", key, path)
+	if r.settings.Sources[generatorKey] == config.SourceProject && !r.settingsNamed {
+		cfg.refuseFrom(r.settings.ProjectPath)
 	}
 	return cfg, nil
+}
+
+const generatorKey = "commit.generation.command"
+
+// refuseFrom keeps a generator from running when the file at path names it and
+// was only found. A file in a repository comes with whatever was cloned or
+// pulled, and nothing a project names runs without a person's approval.
+func (cfg *commitConfig) refuseFrom(path string) {
+	if command := cfg.Generation.Command; command != "" && command != "auto" && inCheckout(path) {
+		cfg.refused = fmt.Sprintf("%s in %s was not run, because the file is part of a repository; set it in your own configuration file, or name this file with HERDSMAN_CONFIG", generatorKey, path)
+	}
+}
+
+// inCheckout reports whether the file, or what a link there leads to, lies in
+// any checkout: the folder beside one can be part of another, as it is for a
+// submodule. What cannot be looked at counts as inside.
+func inCheckout(path string) bool {
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return true
+	}
+	for _, at := range []string{filepath.Clean(path), target} {
+		for dir := filepath.Dir(at); ; dir = filepath.Dir(dir) {
+			if _, err := os.Lstat(filepath.Join(dir, ".git")); !errors.Is(err, fs.ErrNotExist) {
+				return true
+			}
+			if dir == filepath.Dir(dir) {
+				break
+			}
+		}
+	}
+	return false
 }
 
 func loadCommitConfig(folder string) (commitConfig, error) {
@@ -150,6 +178,7 @@ func loadCommitConfig(folder string) (commitConfig, error) {
 	default:
 		return file.Commit, fmt.Errorf("%s: commit.stage is all, tracked or none, not %q", path, file.Commit.Stage)
 	}
+	file.Commit.refuseFrom(path)
 	return file.Commit, nil
 }
 
@@ -608,37 +637,26 @@ func settling(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 // record makes the commit. For a squash it moves the ref back first, lets git
-// commit as it always does, and puts the ref back if git then refuses. Between
-// the two the ref is at the base, and only a kill that nothing can catch leaves
-// it there.
+// commit as it always does but on that ref alone, and puts the ref back if
+// there is no commit. Between the two the ref is at the base, and only a kill
+// that nothing can catch leaves it there.
 func record(ctx context.Context, git *gitrun.Runner, path string, squash *squashMove, message string) (string, error) {
-	if squash != nil {
-		if err := squash.begin(ctx); err != nil {
-			return "", err
-		}
-	}
-	_, err := git.Run(ctx, path, "commit", "-q", "-m", message)
-	// From here on the commit may exist, whatever happens to the caller.
 	if squash == nil {
-		if err != nil {
+		if _, err := git.Run(ctx, path, "commit", "-q", "-m", message); err != nil {
 			return "", err
 		}
+		// The commit exists, whatever happens to the caller.
 		return headCommit(context.WithoutCancel(ctx), git, path), nil
 	}
+	guard, err := squash.guard(ctx)
 	if err != nil {
-		return "", errors.Join(err, squash.undo(ctx, nil))
+		return "", err
 	}
-	settled, cancel := settling(ctx)
-	defer cancel()
-	commit, err := squash.at(settled)
-	if err != nil {
-		return "", fmt.Errorf("git committed, but %w; %s", err, squash.ends())
+	defer guard.remove()
+	if err := squash.begin(ctx); err != nil {
+		return "", err
 	}
-	if commit == squash.base || commit == squash.head {
-		// HEAD went to another branch in the meantime, and git followed it.
-		return "", errors.Join(fmt.Errorf("the worktree left %s while git committed; the commit is %s", squash.name(), headCommit(settled, git, path)), squash.undo(ctx, nil))
-	}
-	return commit, nil
+	return squash.commit(ctx, git, guard, message)
 }
 
 // diffBase finds the commit a task's branch started from: the merge base with
