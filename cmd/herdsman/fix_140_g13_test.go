@@ -5,6 +5,8 @@ import (
 	"context"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -13,6 +15,75 @@ import (
 	"github.com/arafathusayn/herdsman/internal/limits"
 	"github.com/arafathusayn/herdsman/internal/secrets"
 )
+
+func init() {
+	register(command{name: "g13-block", run: g13BlockRun})
+}
+
+func g13BlockRun(_ []string, _ io.Reader, stdout, stderr io.Writer) int {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h, code := startWatchdog(ctx, "web", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil }, false)
+	if code != 0 {
+		return code
+	}
+	defer h.Finish()
+	_, _ = io.WriteString(stderr, "end sk")
+	big := bytes.Repeat([]byte("x"), 1<<16)
+	for i := 0; i < 64; i++ {
+		if _, err := stdout.Write(big); err != nil {
+			return 1
+		}
+	}
+	<-ctx.Done()
+	return 0
+}
+
+func TestQ3BlockedStdoutStillExits76(t *testing.T) {
+	wdDir := t.TempDir()
+	_ = os.Chmod(wdDir, 0o700)
+	gate := filepath.Join(wdDir, "gate")
+	cmd := exec.Command(os.Args[0], "g13-block")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = stdout
+	var stderr lockedBuffer
+	cmd.Stderr = &stderr
+	cmd.Env = subprocessEnv("HERDSMAN_TEST_MAIN=1", "HERDSMAN_TEST_WATCHDOG_FAST=1",
+		testWatchdogGateEnv+"="+gate, "HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=100", "HERDSMAN_WATCHDOG=exit",
+		"HERDSMAN_WATCHDOG_DIR="+wdDir, "HERDSMAN_SECRETS=T=s/a", "HERDSMAN_TEST_SECRET_VALUE=secretvalue",
+		"HOME="+t.TempDir())
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+		}
+	})
+	openWatchdogGate(t, gate)
+	start := time.Now()
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case <-done:
+		if code := cmd.ProcessState.ExitCode(); code != 76 {
+			t.Fatalf("exit %d, want 76; stderr %q", code, stderr.String())
+		}
+		if elapsed := time.Since(start); elapsed > 12*time.Second {
+			t.Fatalf("exit took %v", elapsed)
+		}
+	case <-time.After(15 * time.Second):
+		_ = cmd.Process.Kill()
+		<-done
+		t.Fatal("exit 76 blocked behind a full stdout pipe")
+	}
+	if !strings.Contains(stderr.String(), "end sk") {
+		t.Fatalf("stderr tail was lost behind blocked stdout: %q", stderr.String())
+	}
+}
 
 func TestG13RedactingTailClosedBeforeExit76(t *testing.T) {
 	const value = "sk-tail-Secret-value"

@@ -60,6 +60,20 @@ func testWatchdogWarnBudgets() *limits.File {
 
 func configureWatchdogTestHooks() {
 	configureSignalCleanupTestHooks()
+	if v := os.Getenv("HERDSMAN_TEST_SECRET_VALUE"); v != "" {
+		verbKeychain = mapKeychain{"s/a": v}
+	}
+	if gate := os.Getenv("HERDSMAN_TEST_WATCHDOG_EXIT_GATE"); gate != "" {
+		watchdogTestExitGate = func() {
+			_ = os.WriteFile(gate+".started", []byte("started\n"), 0o600)
+			for {
+				if _, err := os.Stat(gate + ".release"); err == nil {
+					return
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}
+	}
 	if os.Getenv("HERDSMAN_TEST_WATCHDOG_FAST") != "1" {
 		return
 	}

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/arafathusayn/herdsman/internal/daemon"
 	"github.com/arafathusayn/herdsman/internal/doctor"
@@ -230,8 +231,24 @@ func closeOutputClosers() {
 	outputClosers.mu.Lock()
 	list := append([]io.Closer(nil), outputClosers.list...)
 	outputClosers.mu.Unlock()
+	var wg sync.WaitGroup
 	for _, c := range list {
-		_ = c.Close()
+		wg.Add(1)
+		go func(c io.Closer) {
+			defer wg.Done()
+			_ = c.Close()
+		}(c)
+	}
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
 	}
 }
 

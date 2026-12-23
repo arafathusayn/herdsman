@@ -510,12 +510,14 @@ func (w *watcher) activate(r metricResult) {
 	flag := canonicalFlag(w.opts.Command, r.name, r.reading)
 	w.activeFlags[r.name] = flag
 	w.writeFlags()
-	fmt.Fprintln(w.opts.Stderr, warningLine(w.opts.Command, r.name, r.reading, time.Duration(m.over)*w.interval, w.mode))
 	w.h.breached.Store(len(w.activeFlags) > 0)
+	// Ask for the exit before reporting: a blocked stderr must not stop the
+	// exit, while the warning still prints in the normal case.
 	if w.mode == ModeExit && !w.exitCalled {
 		w.exitCalled = true
 		w.h.requestExit()
 	}
+	fmt.Fprintln(w.opts.Stderr, warningLine(w.opts.Command, r.name, r.reading, time.Duration(m.over)*w.interval, w.mode))
 }
 
 func (w *watcher) recover(name string) {

@@ -19,6 +19,9 @@ var (
 	watchdogExit         = os.Exit
 	watchdogTestBudgets  *limits.File
 	watchdogTestInterval time.Duration
+	// watchdogTestExitGate pauses the start of the exit in tests only; nil
+	// in production.
+	watchdogTestExitGate func()
 )
 
 func startWatchdog(ctx context.Context, command, scenario, stateDir string, getenv func(string) string, stderr io.Writer, stopCommand func() <-chan struct{}, noFDS bool) (*watchdog.Handle, int) {
@@ -46,14 +49,8 @@ func startWatchdog(ctx context.Context, command, scenario, stateDir string, gete
 			for range sigs {
 			}
 		}()
-		if gate := os.Getenv("HERDSMAN_TEST_WATCHDOG_EXIT_GATE"); gate != "" {
-			_ = os.WriteFile(gate+".started", []byte("started\n"), 0o600)
-			for {
-				if _, err := os.Stat(gate + ".release"); err == nil {
-					break
-				}
-				time.Sleep(5 * time.Millisecond)
-			}
+		if watchdogTestExitGate != nil {
+			watchdogTestExitGate()
 		}
 		if stopCommand == nil {
 			return nil
