@@ -1,0 +1,126 @@
+// Package repoconfig reads the configuration in force for one repository.
+//
+// The user's file can hold settings for a single repository, under
+// [projects."host/path"]. config.Load applies them only to a caller that names
+// the repository, so code that enforces a setting loads it from here: a limit
+// that `herdsman config show` prints is then a limit that holds.
+package repoconfig
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/arafathusayn/herdsman/sdk/config"
+	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
+)
+
+// identityTimeout bounds each git call that names a repository.
+const identityTimeout = 10 * time.Second
+
+// Load is config.Load with the user's settings for the repository at
+// opts.RepoRoot applied. opts.ProjectKey, when set, is the repository's name
+// already known. Git runs only when it is not and the user's file has settings
+// for some repository. If git then cannot name this one, Load fails, because a
+// limit written for it could otherwise be missed without a word.
+func Load(opts config.Options) (*config.Result, error) {
+	result, err := config.Load(opts)
+	if err != nil || opts.RepoRoot == "" && opts.ProjectKey == "" || result.UserPath == "" {
+		return result, err
+	}
+	user, err := config.ReadFile(result.UserPath)
+	if err != nil {
+		return nil, err
+	}
+	if len(user.Config.GetProjects()) == 0 {
+		return result, nil
+	}
+	name := opts.ProjectKey
+	if name == "" {
+		if name, err = Key(opts.RepoRoot); err != nil {
+			return nil, err
+		}
+	}
+	written, err := spelling(name, user.Config.GetProjects())
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", result.UserPath, err)
+	}
+	if written == opts.ProjectKey {
+		return result, nil
+	}
+	opts.ProjectKey = written
+	return config.Load(opts)
+}
+
+// spelling is how the user's file writes the repository's name, or empty when
+// it has no settings for it. Hosts treat a name in any letter case as the same
+// repository, so a name that differs only in case applies when none is exact.
+func spelling(name string, projects map[string]*configv1.Config) (string, error) {
+	if _, exact := projects[name]; exact {
+		return name, nil
+	}
+	var found []string
+	for written := range projects {
+		if strings.EqualFold(written, name) {
+			found = append(found, written)
+		}
+	}
+	slices.Sort(found)
+	switch len(found) {
+	case 0:
+		return "", nil
+	case 1:
+		return found[0], nil
+	}
+	return "", fmt.Errorf("the repository %s has settings under names that differ only in case: %s; keep one", name, strings.Join(found, ", "))
+}
+
+// Key is the name of the repository at root in the user's file, from its origin
+// remote. It is empty for a folder that is no repository and for a repository
+// with no origin; git failing for another reason is an error.
+func Key(root string) (string, error) {
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	out, err := git(root, "remote", "get-url", "origin")
+	if err == nil {
+		return config.RepositoryKey(out), nil
+	}
+	failed := fmt.Errorf("name the repository %s: %w", root, err)
+	var exited *exec.ExitError
+	if !errors.As(err, &exited) {
+		return "", failed
+	}
+	// Listing the remotes works in every readable repository, so when it does,
+	// only the origin is missing.
+	if _, err := git(root, "remote"); err == nil {
+		return "", nil
+	}
+	if _, err := os.Lstat(filepath.Join(root, ".git")); errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	return "", failed
+}
+
+// git runs in root, whatever repository the caller's environment names.
+func git(root string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), identityTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", root}, args...)...)
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(pair string) bool {
+		name, _, _ := strings.Cut(pair, "=")
+		return name == "GIT_DIR" || name == "GIT_WORK_TREE" || name == "GIT_COMMON_DIR"
+	})
+	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	return string(out), err
+}

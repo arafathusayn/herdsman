@@ -241,6 +241,19 @@ func TestRunWritesResultAndLog(t *testing.T) {
 	}
 }
 
+func TestRunReportsHowLongEachCommandTook(t *testing.T) {
+	r, _ := runner(t)
+	result, err := r.Run(context.Background(), "pre-start", planOf(t, []any{"sleep 0.05", "sleep 0.05; exit 3"}))
+	if err == nil || len(result.Commands) != 2 {
+		t.Fatalf("%v %+v", err, result)
+	}
+	for _, command := range result.Commands {
+		if command.DurationMS < 50 {
+			t.Errorf("%s took %v ms", command.Command, command.DurationMS)
+		}
+	}
+}
+
 func TestRunStopsThePipelineAtTheFirstFailure(t *testing.T) {
 	r, dir := runner(t)
 	marker := filepath.Join(dir, "never")

@@ -153,8 +153,9 @@ func commentTOML(data []byte) []byte {
 }
 
 // InitDetected writes the defaults plus what root's ecosystem implies to a new
-// file, with an explanation of each key when the format has comments. It never
-// replaces a file, and returns what it found so the caller can mention it.
+// file, with an explanation of each key when the format has comments. The path's
+// extension must name the format, since that is how the file is read back. It
+// never replaces a file, and returns what it found so the caller can mention it.
 func InitDetected(path, format, root string) (Ecosystem, error) {
 	implied, found, err := detected(root)
 	if err != nil {
@@ -168,6 +169,13 @@ func InitDetected(path, format, root string) (Ecosystem, error) {
 	}
 	if format == FormatTOML {
 		data = commentTOML(data)
+	}
+	named, err := formatOf(path)
+	if err != nil {
+		return Ecosystem{}, err
+	}
+	if named != format {
+		return Ecosystem{}, fmt.Errorf("%s: a %s file cannot be read back under this name", path, format)
 	}
 	file, err := openNew(path)
 	if err != nil {

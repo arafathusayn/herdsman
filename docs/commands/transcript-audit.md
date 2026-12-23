@@ -5,7 +5,7 @@
 Audit a Claude or Codex transcript for writes: transcript-audit claude|codex <transcript> <session-id> [root/ ...].
 
 ```text
-usage: herdsman transcript-audit claude|codex <transcript> <session-id> [allowed-write-root/ ...]
+usage: herdsman transcript-audit [--json] claude|codex <transcript> <session-id> [allowed-write-root/ ...]
 
 Audits a transcript for writes: GAP, FLAG and AUDIT lines. --json prints
 each line as an Event object. AUDIT_GRANT_FILE names the exact command

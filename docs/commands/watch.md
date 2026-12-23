@@ -5,7 +5,7 @@
 Watch implementers, the reviewer or pull requests: herdsman watch implementers|reviewer|prs.
 
 ```text
-usage: herdsman watch implementers|reviewer|prs
+usage: herdsman watch implementers|reviewer|prs [--json]
 
 implementers and reviewer print events until interrupted; prs returns on
 the first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a
@@ -23,7 +23,7 @@ exit codes:
 ## herdsman watch implementers
 
 ```text
-usage: herdsman watch implementers|reviewer|prs
+usage: herdsman watch implementers|reviewer|prs [--json]
 
 implementers and reviewer print events until interrupted; prs returns on
 the first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a
@@ -41,7 +41,7 @@ exit codes:
 ## herdsman watch prs
 
 ```text
-usage: herdsman watch implementers|reviewer|prs
+usage: herdsman watch implementers|reviewer|prs [--json]
 
 implementers and reviewer print events until interrupted; prs returns on
 the first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a
@@ -59,7 +59,7 @@ exit codes:
 ## herdsman watch reviewer
 
 ```text
-usage: herdsman watch implementers|reviewer|prs
+usage: herdsman watch implementers|reviewer|prs [--json]
 
 implementers and reviewer print events until interrupted; prs returns on
 the first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a

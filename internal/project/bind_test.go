@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/arafathusayn/herdsman/internal/project"
+	sdkconfig "github.com/arafathusayn/herdsman/sdk/config"
 )
 
 const configName = "herdsman.config.toml"
@@ -457,4 +458,185 @@ func TestResolveTask(t *testing.T) {
 	boom := errors.New("boom")
 	_, err = s.ResolveTask("@", project.Scope{Folder: dir}, func(string) (string, bool, error) { return "", false, boom })
 	wantErr(t, err, boom)
+}
+
+func TestBindReadsQuotesInsideMultiLineStrings(t *testing.T) {
+	const other = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	section := "[project]\nid = \"" + other + "\"\nname = \"other\"\n"
+	for name, before := range map[string]string{
+		"escaped delimiter":          `note = """a \""" b"""` + "\n\n",
+		"escaped quote":              `note = """a \"""""` + "\n\n",
+		"escaped backslash":          `note = """a \\"""` + "\n\n",
+		"quote before the delimiter": `note = ["""a"""", "b"]` + "\n\n",
+		"literal quote at the end":   `note = ['''a'''', "b"]` + "\n\n",
+		"backslash in a literal":     `note = '''a \'''` + "\n\n",
+		"delimiter on a later line":  "note = \"\"\"\na \\\"\"\" b\n\"\"\"\n\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := openStore(t)
+			p := mustProject(t, s, "orchard")
+			dir := folder(t)
+			if err := os.WriteFile(filepath.Join(dir, configName), []byte(before+section), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sdkconfig.ReadFile(filepath.Join(dir, configName)); err != nil {
+				t.Fatalf("the fixture is not valid: %v", err)
+			}
+			if _, err := s.Bind(p.ID, dir); !errors.Is(err, project.ErrConflict) {
+				t.Fatalf("the section of project %s was not seen: %v", other, err)
+			}
+			if got := readConfig(t, dir); got != before+section {
+				t.Fatalf("config:\n%s", got)
+			}
+		})
+	}
+}
+
+func TestBindKeepsAMissingFinalNewline(t *testing.T) {
+	s, _ := openStore(t)
+	p := mustProject(t, s, "orchard")
+	for _, before := range []string{"[merge]\nland = \"pr\"", "[merge]\nland = \"pr\"\n"} {
+		dir := folder(t)
+		if err := os.WriteFile(filepath.Join(dir, configName), []byte(before), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Bind(p.ID, dir); err != nil {
+			t.Fatal(err)
+		}
+		if b, ok, err := project.FindBinding(dir); err != nil || !ok || b.ID != p.ID {
+			t.Fatalf("%+v %v %v", b, ok, err)
+		}
+		if _, err := s.Unbind(dir); err != nil {
+			t.Fatal(err)
+		}
+		if got := readConfig(t, dir); got != before {
+			t.Errorf("got %q, want %q", got, before)
+		}
+	}
+	dir := folder(t)
+	before := "[project]\nid = \"" + p.ID + "\"\nname = \"old\"\n\n[merge]\nland = \"pr\""
+	if err := os.WriteFile(filepath.Join(dir, configName), []byte(before), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Bind(p.ID, dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := readConfig(t, dir); got != strings.Replace(before, "old", "orchard", 1) {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestUnbindRefusesAConfigAnotherFolderUses(t *testing.T) {
+	s, _ := openStore(t)
+	p := mustProject(t, s, "orchard")
+	first, second := folder(t), folder(t)
+	if _, err := s.Bind(p.ID, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(first, configName), filepath.Join(second, configName)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Bind(p.ID, second); err != nil {
+		t.Fatal(err)
+	}
+	for dir, other := range map[string]string{first: second, second: first} {
+		if _, err := s.Unbind(dir); !errors.Is(err, project.ErrConflict) || !strings.Contains(err.Error(), other) {
+			t.Fatalf("unbind %s: %v", dir, err)
+		}
+	}
+	got, err := s.GetProject(p.ID)
+	if err != nil || len(got.Folders) != 2 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	for _, dir := range []string{first, second} {
+		if b, ok, err := project.FindBinding(dir); err != nil || !ok || b.ID != p.ID {
+			t.Fatalf("%s: %+v %v %v", dir, b, ok, err)
+		}
+	}
+	// Without the link the two folders no longer depend on each other.
+	if err := os.Remove(filepath.Join(second, configName)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Unbind(second); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := project.FindBinding(first); err != nil || !ok {
+		t.Fatalf("the first folder lost its binding: %v %v", ok, err)
+	}
+	if _, err := s.Unbind(first); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// linkedInAnotherCase binds two folders to a project, the second through a link
+// that writes the first one's config in another letter case. It skips where
+// that names no file.
+func linkedInAnotherCase(t *testing.T, s *project.Store, id string) (first, second string) {
+	t.Helper()
+	first, second = folder(t), folder(t)
+	if _, err := s.Bind(id, first); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(first, strings.ToUpper(configName[:1])+configName[1:])
+	if _, err := os.Stat(other); err != nil {
+		t.Skip("this volume tells letter cases apart")
+	}
+	if err := os.Symlink(other, filepath.Join(second, configName)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Bind(id, second); err != nil {
+		t.Fatal(err)
+	}
+	return first, second
+}
+
+func TestUnbindSeesASharedConfigInAnyLetterCase(t *testing.T) {
+	s, _ := openStore(t)
+	p := mustProject(t, s, "orchard")
+	first, second := linkedInAnotherCase(t, s, p.ID)
+	for dir, other := range map[string]string{first: second, second: first} {
+		if _, err := s.Unbind(dir); !errors.Is(err, project.ErrConflict) || !strings.Contains(err.Error(), other) {
+			t.Errorf("unbind %s: %v", dir, err)
+		}
+		if b, ok, err := project.FindBinding(other); err != nil || !ok || b.ID != p.ID {
+			t.Errorf("%s: %+v %v %v", other, b, ok, err)
+		}
+	}
+}
+
+func TestDeleteClearsASharedConfigInAnyLetterCase(t *testing.T) {
+	s, _ := openStore(t)
+	p := mustProject(t, s, "orchard")
+	first, second := linkedInAnotherCase(t, s, p.ID)
+	if err := s.DeleteProject(p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{first, second} {
+		if _, ok, err := project.FindBinding(dir); err != nil || ok {
+			t.Errorf("%s is still bound: %v %v", dir, ok, err)
+		}
+	}
+}
+
+// An edit replaces the file under one name, so a second hard link keeps its own
+// content and the two folders do not depend on each other.
+func TestUnbindAllowsAHardLinkedConfig(t *testing.T) {
+	s, _ := openStore(t)
+	p := mustProject(t, s, "orchard")
+	first, second := folder(t), folder(t)
+	if _, err := s.Bind(p.ID, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(first, configName), filepath.Join(second, configName)); err != nil {
+		t.Skip(err)
+	}
+	if _, err := s.Bind(p.ID, second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Unbind(second); err != nil {
+		t.Fatal(err)
+	}
+	if b, ok, err := project.FindBinding(first); err != nil || !ok || b.ID != p.ID {
+		t.Fatalf("the first folder lost its binding: %+v %v %v", b, ok, err)
+	}
 }

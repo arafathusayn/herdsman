@@ -410,6 +410,27 @@ func newULID(t time.Time) string {
 	return sb.String()
 }
 
+// DriveWaiting is Drive for the caller that submitted the operation. The
+// recovery pass of a daemon that has just started takes up every running
+// operation, a new one too; its driver is waited for, and what it left is
+// finished.
+func (e *Engine) DriveWaiting(ctx context.Context, id string) (*Operation, error) {
+	for {
+		op, err := e.Drive(ctx, id)
+		if !errors.Is(err, ErrBusy) {
+			return op, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(drivePoll):
+		}
+	}
+}
+
+// drivePoll is how often DriveWaiting looks again.
+const drivePoll = 10 * time.Millisecond
+
 // acquireOperation excludes both execution and reconciliation of the same
 // operation. A probe must never reinterpret an effect that is still running.
 func (e *Engine) acquireOperation(id string) bool {
