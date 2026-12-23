@@ -28,6 +28,7 @@ type connection struct {
 
 	callsMu sync.Mutex
 	calls   map[string]context.CancelFunc
+	stopped bool
 	wg      sync.WaitGroup
 	broken  chan struct{} // closed at the first write error
 }
@@ -47,6 +48,12 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		// Nobody can read an answer, and the reader may wait for input that
 		// never ends: leave it behind.
 		return c.failure()
+	case <-ctx.Done():
+		// Cancel the calls, wait for them, and leave the reader behind as
+		// the write-error path does.
+		c.cancelAll()
+		c.wg.Wait()
+		return nil
 	}
 	stop()
 	c.wg.Wait()
@@ -120,6 +127,15 @@ func (c *connection) fail(id json.RawMessage, code int, message string) {
 	c.write(response{ID: id, Error: &rpcError{Code: code, Message: message}})
 }
 
+func (c *connection) cancelAll() {
+	c.callsMu.Lock()
+	c.stopped = true
+	for _, stop := range c.calls {
+		stop()
+	}
+	c.callsMu.Unlock()
+}
+
 func (c *connection) cancel(id json.RawMessage) {
 	c.callsMu.Lock()
 	defer c.callsMu.Unlock()
@@ -133,6 +149,10 @@ func (c *connection) cancel(id json.RawMessage) {
 func (c *connection) spawn(id json.RawMessage, t *tool, arguments json.RawMessage) {
 	key := string(id)
 	c.callsMu.Lock()
+	if c.stopped {
+		c.callsMu.Unlock()
+		return
+	}
 	_, duplicate := c.calls[key]
 	busy := len(c.calls) >= maxInFlight
 	var ctx context.Context
