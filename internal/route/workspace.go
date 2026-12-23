@@ -263,14 +263,17 @@ func serviceStamp(d stepData) string {
 
 // applyService starts a service in its pane, once for each pane it gets: a
 // record outlives the pane when a person closes it, and goes before a new one
-// is made.
+// is made. A checkpointer whose agent has another pane now is closed first.
 func applyService(ctx context.Context, deps Deps, c *herdr.Client, d stepData) error {
 	if exists(serviceStamp(d)) {
 		v, _, err := probePane(ctx, deps, c, d)
-		if err != nil || v == ops.Matches {
+		if err != nil || v == ops.Matches && !targetMoved(ctx, c, d) {
 			return err
 		}
-		if err := removeFile(serviceStamp(d)); err != nil {
+		if err := ownPane(ctx, c, d); err != nil {
+			return err
+		}
+		if err := applyClosePane(ctx, deps, c, d); err != nil {
 			return err
 		}
 	}
@@ -278,24 +281,55 @@ func applyService(ctx context.Context, deps Deps, c *herdr.Client, d stepData) e
 	if err != nil {
 		return err
 	}
-	line := d.Line
+	line, target := d.Line, ""
 	if d.Label == labelCheckpoint {
 		record, err := c.AgentGet(ctx, d.Name)
 		if err != nil {
 			return fmt.Errorf("agent %s: %w", d.Name, err)
 		}
-		line = "TARGET=" + record.PaneID + " INTERVAL=1800 LIMIT=1000000 " + line
+		target = record.PaneID
+		line = "TARGET=" + target + " INTERVAL=1800 LIMIT=1000000 " + line
 	}
 	if err := sendLine(ctx, c, pane, line); err != nil {
 		return err
 	}
-	return writeFileNew(serviceStamp(d), nil)
+	return writeFileNew(serviceStamp(d), []byte(target))
+}
+
+// ownPane refuses to close a pane with the step's label that no record of the
+// route is of: a person can have given the label to a pane of their own.
+func ownPane(ctx context.Context, c *herdr.Client, d stepData) error {
+	pane, err := labelledPane(ctx, c, d.Workspace, d.Label)
+	if err != nil || pane == "" {
+		return err
+	}
+	for _, record := range []string{paneRecord(d, pane), olderPaneRecord(d)} {
+		if known, _, err := openedAs(d, record); err != nil || known {
+			return err
+		}
+	}
+	return fmt.Errorf("the %s has to start again on %s's new pane, but the pane %s with its label is not one that this route opened; close it with herdr pane close %s and run up again", d.Label, d.Name, pane, pane)
+}
+
+// targetMoved reports whether the checkpointer was started on another pane than
+// its agent has now. A record of an earlier version names no pane, and an agent
+// that cannot be read has not moved for all that is known.
+func targetMoved(ctx context.Context, c *herdr.Client, d stepData) bool {
+	if d.Label != labelCheckpoint {
+		return false
+	}
+	target, err := os.ReadFile(serviceStamp(d))
+	if err != nil || len(target) == 0 {
+		return false
+	}
+	record, err := c.AgentGet(ctx, d.Name)
+	return err == nil && record.PaneID != "" && record.PaneID != string(target)
 }
 
 func probeService(ctx context.Context, deps Deps, c *herdr.Client, d stepData) (ops.Verdict, string, error) {
 	v, _, err := probePane(ctx, deps, c, d)
 	switch {
-	case err == nil && v == ops.Absent:
+	case err == nil && (v == ops.Absent || targetMoved(ctx, c, d)):
 		return ops.Absent, "", nil
 	case exists(serviceStamp(d)):
 		return ops.Matches, "", nil

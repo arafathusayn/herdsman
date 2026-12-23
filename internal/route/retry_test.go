@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -167,7 +168,7 @@ func (r *rig) textsTo() map[string]int {
 // stayed get nothing again, and nor does the new one after a crash.
 func TestARetryTellsAnAgentInANewPaneOnce(t *testing.T) {
 	for _, older := range []bool{false, true} {
-		for _, crashAt := range []string{"", "route.agent", "route.attach", "route.service"} {
+		for _, crashAt := range []string{"", "route.agent", "route.attach", "route.service", "service:checkpointer"} {
 			for _, point := range []string{"intended", "applied"} {
 				if crashAt == "" && point == "applied" {
 					continue
@@ -194,7 +195,7 @@ func TestARetryTellsAnAgentInANewPaneOnce(t *testing.T) {
 					}
 					r.closePane("orchestrator")
 					r.closePane("courier")
-					stayed := map[string]string{"card-watch": r.world.PaneByLabel("card-watch"), "checkpointer": r.world.PaneByLabel("checkpointer")}
+					cardWatch, checkpointer := r.world.PaneByLabel("card-watch"), r.world.PaneByLabel("checkpointer")
 					r.srv.ForgetRequests()
 					next := retried(t, r.plan(r.request("claude --model opus", "codex")).Spec, failed, 2)
 					var op *ops.Operation
@@ -203,7 +204,7 @@ func TestARetryTellsAnAgentInANewPaneOnce(t *testing.T) {
 						done()
 					} else {
 						for i, st := range next.Steps {
-							if st.Effect == crashAt && !strings.Contains(st.Key, "adjutant") && !strings.Contains(st.Key, "card-watch") && !strings.Contains(st.Key, "checkpointer") {
+							if st.Key == crashAt || st.Effect == crashAt && !strings.Contains(st.Key, "adjutant") && !strings.Contains(st.Key, "card-watch") && !strings.Contains(st.Key, "checkpointer") {
 								r.crashOn = "step:" + itoa(i) + ":" + point
 							}
 						}
@@ -246,10 +247,15 @@ func TestARetryTellsAnAgentInANewPaneOnce(t *testing.T) {
 					if pane := r.world.PaneByLabel("courier"); pane == "" || len(r.world.Inputs(pane)) != 1 {
 						t.Errorf("the new courier pane %q got %d lines", pane, len(r.world.Inputs(pane)))
 					}
-					for label, pane := range stayed {
-						if r.world.PaneByLabel(label) != pane || len(r.world.Inputs(pane)) != 1 {
-							t.Errorf("the %s pane that stayed got %d lines", label, len(r.world.Inputs(pane)))
-						}
+					if r.world.PaneByLabel("card-watch") != cardWatch || len(r.world.Inputs(cardWatch)) != 1 {
+						t.Errorf("the card-watch pane that stayed got %d lines", len(r.world.Inputs(cardWatch)))
+					}
+					// The checkpointer works on one pane, so it goes with the
+					// orchestrator's and starts again on the new one.
+					pane := r.world.PaneByLabel("checkpointer")
+					want := "TARGET=" + r.world.PaneByLabel("orchestrator") + " "
+					if in := r.world.Inputs(pane); pane == checkpointer || len(in) != 1 || !strings.HasPrefix(in[0], want) {
+						t.Errorf("the checkpointer in %s, before in %s, got %q, not %s", pane, checkpointer, in, want)
 					}
 				})
 			}
@@ -286,12 +292,12 @@ func TestAPaneLeftBeforeItsLabelIsToldOnce(t *testing.T) {
 					opened++
 				}
 			}
-			if opened != 1 {
-				t.Errorf("%d panes were opened", opened)
-			}
-			want := map[string]int{}
+			want, panes := map[string]int{}, 1
 			if label == "orchestrator" {
-				want[p.OrchestratorName] = 1
+				want[p.OrchestratorName], panes = 1, 2 // and its checkpointer's
+			}
+			if opened != panes {
+				t.Errorf("%d panes were opened, not %d", opened, panes)
 			}
 			if got := r.textsTo(); !maps.Equal(got, want) {
 				t.Errorf("texts to agents: %v, not %v", got, want)
@@ -305,36 +311,26 @@ func TestAPaneLeftBeforeItsLabelIsToldOnce(t *testing.T) {
 	}
 }
 
-// A resume after a stop starts the agents again and tells them its own text, so
-// up after that has nothing to send.
-func TestARetryAfterAResumeSendsNothingAgain(t *testing.T) {
+// A pane with the checkpointer's label that the route did not open is a
+// person's: it is not closed to start the checkpointer on another pane.
+func TestARetryDoesNotCloseAPaneOfAPerson(t *testing.T) {
 	r := newRig(t)
 	e, done := r.engine()
 	defer done()
 	p := r.plan(r.request("claude --model opus", "codex"))
 	r.attest(p.Key)
 	failed := drive(t, e, failingAfter(t, p.Spec, len(p.Spec.Steps)-1))
-	stop := drive(t, e, control(t, failed, route.VerbStop, 1).Spec)
-	resume := drive(t, e, control(t, failed, route.VerbResume, 2, func(q *route.ControlRequest) { q.From = route.ControlStopped }).Spec)
-	if stop.State != ops.OpDone || resume.State != ops.OpDone {
-		t.Fatalf("stop %s: %s; resume %s: %s", stop.State, stop.Reason, resume.State, resume.Reason)
-	}
-	r.srv.ForgetRequests()
-	next, err := route.Retry(p.Spec, failed, true)
-	if err != nil {
+	r.closePane("orchestrator")
+	pane := r.world.PaneByLabel("checkpointer")
+	if err := os.Remove(filepath.Join(p.Folder, ".steps", "pane-id-"+pane)); err != nil {
 		t.Fatal(err)
 	}
-	next.Key += "#2"
-	if op := drive(t, e, next); op.State != ops.OpDone {
-		t.Fatalf("the retry: %s: %s", op.State, op.Reason)
+	op := drive(t, e, retried(t, p.Spec, failed, 2))
+	if op.State != ops.OpFailed || !strings.Contains(lastError(op), "herdr pane close "+pane) {
+		t.Errorf("the retry: %s: %s", op.State, lastError(op))
 	}
-	if got := r.textsTo(); len(got) != 0 {
-		t.Errorf("texts to agents that were told already: %v", got)
-	}
-	for _, label := range []string{"courier", "card-watch", "checkpointer"} {
-		if pane := r.world.PaneByLabel(label); pane == "" || len(r.world.Inputs(pane)) != 1 {
-			t.Errorf("the %s pane got %d lines", label, len(r.world.Inputs(pane)))
-		}
+	if r.world.PaneByLabel("checkpointer") != pane || len(r.world.Inputs(pane)) != 1 {
+		t.Errorf("the pane was closed or got %v", r.world.Inputs(pane))
 	}
 }
 
