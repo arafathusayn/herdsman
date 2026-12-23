@@ -3,6 +3,7 @@ package route_test
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -108,7 +109,7 @@ func TestARetryOfAFailedStartSendsNothingTwice(t *testing.T) {
 				if op = drive(t, e, retried(t, failingAfter(t, up().Spec, i), op, 2)); op.State != ops.OpFailed {
 					t.Fatalf("the second start: %s: %s", op.State, op.Reason)
 				}
-				if again := panes(); len(opened) < 3 || !slices.Equal(opened, again) {
+				if again := panes(); len(opened) < 2 || !slices.Equal(opened, again) {
 					t.Errorf("the pane records %v became %v", opened, again)
 				}
 				if op = drive(t, e, retried(t, up().Spec, op, 3)); op.State != ops.OpDone {
@@ -136,6 +137,204 @@ func TestARetryOfAFailedStartSendsNothingTwice(t *testing.T) {
 	}
 	if tried != 7 {
 		t.Fatalf("%d steps send, not 7", tried)
+	}
+}
+
+// closePane ends a pane and the agent in it, as a person who closes it does.
+func (r *rig) closePane(label string) {
+	r.t.Helper()
+	pane := r.world.PaneByLabel(label)
+	if pane == "" {
+		r.t.Fatalf("no %s pane", label)
+	}
+	r.world.Destroy(pane)
+	r.fix.SetAgent(pane, nil)
+}
+
+// textsTo counts the texts each agent got since the requests were forgotten.
+func (r *rig) textsTo() map[string]int {
+	texts := map[string]int{}
+	for _, q := range r.srv.Requests() {
+		if target, _ := q.Params["target"].(string); q.Method == "agent.prompt" {
+			texts[target]++
+		}
+	}
+	return texts
+}
+
+// A person who closes a pane of a failed start and runs up again gets a new
+// agent or service there, which has been told nothing yet. The panes that
+// stayed get nothing again, and nor does the new one after a crash.
+func TestARetryTellsAnAgentInANewPaneOnce(t *testing.T) {
+	for _, older := range []bool{false, true} {
+		for _, crashAt := range []string{"", "route.agent", "route.attach", "route.service"} {
+			for _, point := range []string{"intended", "applied"} {
+				if crashAt == "" && point == "applied" {
+					continue
+				}
+				name := "no crash"
+				if crashAt != "" {
+					name = crashAt + " " + point
+				}
+				if older {
+					name += ", older version"
+				}
+				t.Run(name, func(t *testing.T) {
+					r := newRig(t)
+					e, done := r.engine()
+					p := r.plan(r.request("claude --model opus", "codex"))
+					r.attest(p.Key)
+					first := failingAfter(t, p.Spec, len(p.Spec.Steps)-1)
+					if older {
+						first = unowned(t, first)
+					}
+					failed := drive(t, e, first)
+					if failed.State != ops.OpFailed {
+						t.Fatalf("the first start: %s: %s", failed.State, failed.Reason)
+					}
+					r.closePane("orchestrator")
+					r.closePane("courier")
+					stayed := map[string]string{"card-watch": r.world.PaneByLabel("card-watch"), "checkpointer": r.world.PaneByLabel("checkpointer")}
+					r.srv.ForgetRequests()
+					next := retried(t, r.plan(r.request("claude --model opus", "codex")).Spec, failed, 2)
+					var op *ops.Operation
+					if crashAt == "" {
+						op = drive(t, e, next)
+						done()
+					} else {
+						for i, st := range next.Steps {
+							if st.Effect == crashAt && !strings.Contains(st.Key, "adjutant") && !strings.Contains(st.Key, "card-watch") && !strings.Contains(st.Key, "checkpointer") {
+								r.crashOn = "step:" + itoa(i) + ":" + point
+							}
+						}
+						crashDrive(t, e, next)
+						done()
+						if r.crashOn != "" {
+							t.Fatalf("no crash at %s", r.crashOn)
+						}
+						e, done = r.engine()
+						defer done()
+						if err := e.Recover(context.Background()); err != nil {
+							t.Fatal(err)
+						}
+						op, _ = e.Submit(context.Background(), next)
+						if op.State == ops.OpStopped {
+							// A crash before a text leaves it to a person to
+							// say whether it was sent. It was not.
+							for _, st := range op.Steps {
+								if st.State == ops.StepIntended {
+									if err := e.Resolve(op.ID, st.Ordinal, ops.ResolveRerun); err != nil {
+										t.Fatal(err)
+									}
+								}
+							}
+							var err error
+							if op, err = e.Drive(context.Background(), op.ID); err != nil {
+								t.Fatal(err)
+							}
+						}
+					}
+					if op.State != ops.OpDone {
+						t.Fatalf("the retry: %s: %s", op.State, op.Reason)
+					}
+					if n := r.world.Starts(p.OrchestratorName); n != 2 {
+						t.Errorf("the orchestrator was started %d times", n)
+					}
+					if got := r.textsTo(); got[p.OrchestratorName] != 1 || len(got) != 1 {
+						t.Errorf("texts to agents: %v", got)
+					}
+					if pane := r.world.PaneByLabel("courier"); pane == "" || len(r.world.Inputs(pane)) != 1 {
+						t.Errorf("the new courier pane %q got %d lines", pane, len(r.world.Inputs(pane)))
+					}
+					for label, pane := range stayed {
+						if r.world.PaneByLabel(label) != pane || len(r.world.Inputs(pane)) != 1 {
+							t.Errorf("the %s pane that stayed got %d lines", label, len(r.world.Inputs(pane)))
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// A retry that ends between a new pane and its label leaves a pane that nothing
+// was sent to. The next one takes that pane and sends its text there once.
+func TestAPaneLeftBeforeItsLabelIsToldOnce(t *testing.T) {
+	for _, label := range []string{"orchestrator", "courier"} {
+		t.Run(label, func(t *testing.T) {
+			r := newRig(t)
+			e, done := r.engine()
+			defer done()
+			p := r.plan(r.request("claude --model opus", "codex"))
+			r.attest(p.Key)
+			failed := drive(t, e, failingAfter(t, p.Spec, len(p.Spec.Steps)-1))
+			r.closePane(label)
+			r.srv.ForgetRequests()
+
+			r.fix.Fail("pane.rename", "internal")
+			second := drive(t, e, retried(t, p.Spec, failed, 2))
+			if second.State != ops.OpFailed {
+				t.Fatalf("the retry without a label: %s: %s", second.State, second.Reason)
+			}
+			r.fix.Fail("pane.rename", "")
+			if op := drive(t, e, retried(t, p.Spec, second, 3)); op.State != ops.OpDone {
+				t.Fatalf("the last retry: %s: %s", op.State, op.Reason)
+			}
+			opened := 0
+			for _, q := range r.srv.Requests() {
+				if q.Method == "pane.split" || q.Method == "tab.create" {
+					opened++
+				}
+			}
+			if opened != 1 {
+				t.Errorf("%d panes were opened", opened)
+			}
+			want := map[string]int{}
+			if label == "orchestrator" {
+				want[p.OrchestratorName] = 1
+			}
+			if got := r.textsTo(); !maps.Equal(got, want) {
+				t.Errorf("texts to agents: %v, not %v", got, want)
+			}
+			for _, service := range []string{"courier", "card-watch", "checkpointer"} {
+				if pane := r.world.PaneByLabel(service); pane == "" || len(r.world.Inputs(pane)) != 1 {
+					t.Errorf("the %s pane %q got %d lines", service, pane, len(r.world.Inputs(pane)))
+				}
+			}
+		})
+	}
+}
+
+// A resume after a stop starts the agents again and tells them its own text, so
+// up after that has nothing to send.
+func TestARetryAfterAResumeSendsNothingAgain(t *testing.T) {
+	r := newRig(t)
+	e, done := r.engine()
+	defer done()
+	p := r.plan(r.request("claude --model opus", "codex"))
+	r.attest(p.Key)
+	failed := drive(t, e, failingAfter(t, p.Spec, len(p.Spec.Steps)-1))
+	stop := drive(t, e, control(t, failed, route.VerbStop, 1).Spec)
+	resume := drive(t, e, control(t, failed, route.VerbResume, 2, func(q *route.ControlRequest) { q.From = route.ControlStopped }).Spec)
+	if stop.State != ops.OpDone || resume.State != ops.OpDone {
+		t.Fatalf("stop %s: %s; resume %s: %s", stop.State, stop.Reason, resume.State, resume.Reason)
+	}
+	r.srv.ForgetRequests()
+	next, err := route.Retry(p.Spec, failed, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.Key += "#2"
+	if op := drive(t, e, next); op.State != ops.OpDone {
+		t.Fatalf("the retry: %s: %s", op.State, op.Reason)
+	}
+	if got := r.textsTo(); len(got) != 0 {
+		t.Errorf("texts to agents that were told already: %v", got)
+	}
+	for _, label := range []string{"courier", "card-watch", "checkpointer"} {
+		if pane := r.world.PaneByLabel(label); pane == "" || len(r.world.Inputs(pane)) != 1 {
+			t.Errorf("the %s pane got %d lines", label, len(r.world.Inputs(pane)))
+		}
 	}
 }
 

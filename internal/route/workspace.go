@@ -264,9 +264,18 @@ func serviceStamp(d stepData) string {
 	return stepRecord(d, "service-"+d.Label)
 }
 
+// applyService starts a service in its pane, once for each pane it gets: a
+// record outlives the pane when a person closes it, and goes before a new one
+// is made.
 func applyService(ctx context.Context, deps Deps, c *herdr.Client, d stepData) error {
-	if _, err := os.Stat(serviceStamp(d)); err == nil {
-		return nil
+	if exists(serviceStamp(d)) {
+		v, _, err := probePane(ctx, deps, c, d)
+		if err != nil || v == ops.Matches {
+			return err
+		}
+		if err := removeFile(serviceStamp(d)); err != nil {
+			return err
+		}
 	}
 	pane, err := ensurePane(ctx, deps, c, d)
 	if err != nil {
@@ -287,15 +296,14 @@ func applyService(ctx context.Context, deps Deps, c *herdr.Client, d stepData) e
 }
 
 func probeService(ctx context.Context, deps Deps, c *herdr.Client, d stepData) (ops.Verdict, string, error) {
-	if _, err := os.Stat(serviceStamp(d)); err == nil {
-		return ops.Matches, "", nil
-	}
 	v, _, err := probePane(ctx, deps, c, d)
-	if err != nil {
-		return ops.Unknown, "", err
-	}
-	if v == ops.Absent {
+	switch {
+	case err == nil && v == ops.Absent:
 		return ops.Absent, "", nil
+	case exists(serviceStamp(d)):
+		return ops.Matches, "", nil
+	case err != nil:
+		return ops.Unknown, "", err
 	}
 	return ops.Unknown, "the " + d.Label + " pane exists but its start is not recorded", nil
 }

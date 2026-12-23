@@ -368,8 +368,10 @@ func (b *controlBuilder) repeat(st ops.Step) error {
 	switch st.Effect {
 	case effectAttach:
 		d.Tag, d.Start = "attach-"+strconv.Itoa(b.q.Generation), b.q.Start.ID
-	case effectApprove:
-		d.Control = b.control() // a halt there names resume, not up
+	case effectApprove, effectAgent:
+		// A halt there names resume, not up, and a new agent leaves the
+		// records of the start's own texts alone.
+		d.Control = b.control()
 	}
 	raw, err := json.Marshal(d)
 	if err != nil {
