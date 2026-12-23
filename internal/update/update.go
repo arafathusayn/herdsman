@@ -69,6 +69,12 @@ func Run(ctx context.Context, o Options) error {
 		fmt.Fprintf(o.Stdout, "herdsman %s is up to date\n", o.Current)
 		return nil
 	}
+	// The latest release is the newest final one, so a release candidate is often
+	// newer. Going back is only for a caller who asks for it.
+	if order < 0 && o.Target == "" && !o.AllowDowngrade {
+		fmt.Fprintf(o.Stdout, "herdsman %s is newer than the latest release, %s: nothing to update\n", o.Current, target)
+		return nil
+	}
 	if o.Check {
 		fmt.Fprintf(o.Stdout, "herdsman %s installed, %s available\n", o.Current, target)
 		return nil
