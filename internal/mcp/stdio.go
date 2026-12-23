@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 
 	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
@@ -29,6 +30,7 @@ type connection struct {
 	callsMu sync.Mutex
 	calls   map[string]context.CancelFunc
 	stopped bool
+	served  atomic.Bool
 	wg      sync.WaitGroup
 	broken  chan struct{} // closed at the first write error
 }
@@ -39,6 +41,7 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	c := &connection{server: s, ctx: ctx, out: out, calls: map[string]context.CancelFunc{}, broken: make(chan struct{})}
+	defer c.served.Store(true)
 	done := make(chan error, 1)
 	go func() { done <- c.read(bufio.NewReader(in)) }()
 	var err error
@@ -73,6 +76,9 @@ func (c *connection) failure() error {
 func (c *connection) read(in *bufio.Reader) error {
 	for {
 		line, tooLong, err := readLine(in)
+		if c.served.Load() {
+			return nil
+		}
 		switch line = bytes.TrimSpace(line); {
 		case tooLong:
 			c.fail(nil, codeInvalidRequest, "the message is too large")
@@ -105,6 +111,9 @@ func readLine(in *bufio.Reader) (line []byte, tooLong bool, err error) {
 }
 
 func (c *connection) write(r response) {
+	if c.served.Load() {
+		return
+	}
 	r.JSONRPC = "2.0"
 	// Results are maps and structs of JSON-safe values and raw JSON built here.
 	data, _ := json.Marshal(r)
@@ -160,6 +169,7 @@ func (c *connection) spawn(id json.RawMessage, t *tool, arguments json.RawMessag
 	if !duplicate && !busy {
 		ctx, stop = context.WithCancel(c.ctx)
 		c.calls[key] = stop
+		c.wg.Add(1)
 	}
 	c.callsMu.Unlock()
 	switch {
@@ -170,7 +180,6 @@ func (c *connection) spawn(id json.RawMessage, t *tool, arguments json.RawMessag
 		c.fail(id, codeBusy, "too many calls are running")
 		return
 	}
-	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
 		defer stop()
