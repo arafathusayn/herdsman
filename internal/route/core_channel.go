@@ -107,15 +107,14 @@ func channelApproved(deps Deps, d stepData) bool {
 
 // applyCoreHandshake seeds the pair's first message from the adjutant.
 func applyCoreHandshake(ctx context.Context, deps Deps, _ *herdr.Client, d stepData) error {
-	if exists(handshakeBody(d) + ".sent") {
-		return nil
+	if sent, err := handshakeSent(d); err != nil || sent {
+		return err
 	}
 	ch, err := coreChannel(deps)
 	if err != nil {
 		return err
 	}
-	body := fmt.Sprintf("handshake %s: adjutant %s, orchestrator %s\n", d.Route, d.Adjutant, d.Orchestrator)
-	if err := ch.Handshake(ctx, d.Route, d.Adjutant, d.Orchestrator, body); err != nil {
+	if err := ch.Handshake(ctx, d.Route, d.Adjutant, d.Orchestrator, handshakeText(d)); err != nil {
 		return fmt.Errorf("seed the handshake: %w", err)
 	}
 	return writeFileNew(handshakeBody(d)+".sent", nil)

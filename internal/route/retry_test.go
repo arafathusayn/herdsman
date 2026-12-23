@@ -334,6 +334,142 @@ func TestARetryDoesNotCloseAPaneOfAPerson(t *testing.T) {
 	}
 }
 
+func stepWith(t *testing.T, spec ops.Spec, effect string) int {
+	t.Helper()
+	i := slices.IndexFunc(spec.Steps, func(st ops.StepSpec) bool { return st.Effect == effect })
+	if i < 0 {
+		t.Fatalf("no %s step", effect)
+	}
+	return i
+}
+
+// handshakes are the messages in the orchestrator's queue, by its folder.
+func handshakes(p *route.UpPlan, state string) []string {
+	got, _ := filepath.Glob(filepath.Join(p.Inbox, p.OrchestratorName, state, "*.md"))
+	return got
+}
+
+// unstamped removes the one record that the handshake was sent, as a crash
+// right after the send leaves it.
+func unstamped(t *testing.T, p *route.UpPlan) {
+	t.Helper()
+	stamps, _ := filepath.Glob(filepath.Join(p.Folder, ".steps", "*", "handshake-body.sent"))
+	if len(stamps) != 1 {
+		t.Fatalf("the handshake's records: %v", stamps)
+	}
+	if err := os.Remove(stamps[0]); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A crash between the send and its record leaves the message as the only
+// evidence. The recovery keeps it, so that a later retry does not send another,
+// also when the message is gone by then.
+func TestARecoveredHandshakeIsNotSentAgain(t *testing.T) {
+	for _, gone := range []bool{false, true} {
+		t.Run(map[bool]string{false: "queued", true: "gone"}[gone], func(t *testing.T) {
+			r := newRig(t)
+			p := r.plan(r.request("claude --model opus", "codex"))
+			r.attest(p.Key)
+			i := stepWith(t, p.Spec, "route.handshake")
+			spec := failingAfter(t, p.Spec, i)
+			e, done := r.engine()
+			r.crashOn = "step:" + itoa(i) + ":applied"
+			crashDrive(t, e, spec)
+			done()
+			unstamped(t, p)
+			e, done = r.engine()
+			defer done()
+			if err := e.Recover(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			failed, err := e.Submit(context.Background(), spec)
+			if err != nil || failed.State != ops.OpFailed || failed.Steps[i].State != ops.StepDone {
+				t.Fatalf("the recovered start: %v %v", failed.State, err)
+			}
+			sent := handshakes(p, "new")
+			if len(sent) != 1 {
+				t.Fatalf("the first start sent %v", sent)
+			}
+			want := 1
+			if gone {
+				if want = 0; os.Remove(sent[0]) != nil {
+					t.Fatal("the message stayed")
+				}
+			}
+			if op := drive(t, e, retried(t, p.Spec, failed, 2)); op.State != ops.OpDone {
+				t.Fatalf("the retry: %s: %s", op.State, op.Reason)
+			}
+			if got := handshakes(p, "new"); len(got) != want {
+				t.Errorf("the queue holds %v, not %d", got, want)
+			}
+		})
+	}
+}
+
+// The send looks for the message too, on herdr-core as on the TUI.
+func TestACoreHandshakeInTheQueueIsNotSentAgain(t *testing.T) {
+	r := newCoreRig(t)
+	r.w.OpenApp()
+	e, done := r.engine()
+	defer done()
+	p := r.plan(r.request())
+	r.attestShell(p.Key)
+	i := stepWith(t, p.Spec, "core.handshake")
+	op := r.settled(e, p, failingAfter(t, p.Spec, i))
+	if op.State != ops.OpFailed {
+		t.Fatalf("the first start: %s %q", op.State, lastError(op))
+	}
+	unstamped(t, p)
+	if op = r.settled(e, p, retried(t, p.Spec, op, 2)); op.State != ops.OpDone {
+		t.Fatalf("the retry: %s %q", op.State, lastError(op))
+	}
+	if r.channel.handshake != 1 {
+		t.Errorf("the handshake was sent %d times", r.channel.handshake)
+	}
+}
+
+// A record of an earlier version names no start. One that a deleted route left
+// in a kept folder says nothing of the new inbox, so the message decides.
+func TestAnOldHandshakeRecordCountsOnlyWithItsMessage(t *testing.T) {
+	for _, state := range []string{"", "new", "cur"} {
+		t.Run("message in "+state, func(t *testing.T) {
+			r := newRig(t)
+			e, done := r.engine()
+			defer done()
+			p := r.plan(r.request("claude --model opus", "codex"))
+			r.attest(p.Key)
+			failed := drive(t, e, unowned(t, failingAfter(t, p.Spec, stepWith(t, p.Spec, "route.handshake"))))
+			if failed.State != ops.OpFailed {
+				t.Fatalf("the first start: %s: %s", failed.State, failed.Reason)
+			}
+			if _, err := os.Stat(filepath.Join(p.Folder, ".steps", "handshake-body.sent")); err != nil {
+				t.Fatal(err)
+			}
+			sent := handshakes(p, "new")
+			if len(sent) != 1 {
+				t.Fatalf("the first start sent %v", sent)
+			}
+			switch state {
+			case "":
+				if err := os.Remove(sent[0]); err != nil {
+					t.Fatal(err)
+				}
+			case "cur":
+				if err := os.Rename(sent[0], filepath.Join(p.Inbox, p.OrchestratorName, "cur", filepath.Base(sent[0]))); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if op := drive(t, e, retried(t, p.Spec, failed, 2)); op.State != ops.OpDone {
+				t.Fatalf("the retry: %s: %s", op.State, op.Reason)
+			}
+			if got := append(handshakes(p, "new"), handshakes(p, "cur")...); len(got) != 1 {
+				t.Errorf("the inbox holds %v", got)
+			}
+		})
+	}
+}
+
 // Verbs are numbered from 1 for each start, so those of a retry do not take
 // the records of the failed start's verbs for their own.
 func TestVerbsOfARetryDoTheirOwnSteps(t *testing.T) {

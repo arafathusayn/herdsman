@@ -2,7 +2,9 @@ package route_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -83,6 +85,7 @@ func (r *coreRig) engine() (*ops.Engine, func()) {
 type memChannel struct {
 	mu        sync.Mutex
 	opened    bool
+	inbox     string
 	parties   map[string]string // party name -> execution id
 	approved  map[string]string
 	held      map[string]bool
@@ -92,7 +95,7 @@ type memChannel struct {
 func (m *memChannel) Open(_ context.Context, q route.ChannelOpen) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.opened = true
+	m.opened, m.inbox = true, q.Inbox
 	// The daemon's channel makes the route's inbox, as Open does there.
 	return os.MkdirAll(q.Inbox, 0o700)
 }
@@ -125,11 +128,22 @@ func (m *memChannel) Approved(string) bool {
 	return m.approved != nil && maps.Equal(m.approved, m.parties)
 }
 
-func (m *memChannel) Handshake(context.Context, string, string, string, string) error {
+// Handshake puts the message in the queue, as the daemon's channel does.
+func (m *memChannel) Handshake(_ context.Context, _, from, to, body string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.handshake++
-	return nil
+	id := fmt.Sprintf("m%012d", m.handshake)
+	party := map[string]any{"pane": "p1", "session": map[string]any{"agent": "claude", "kind": "id", "source": "core", "value": "s-1"}}
+	b, err := json.Marshal(map[string]any{"version": 1, "id": id, "from": from, "to": to, "kind": "observation", "reply_to": "", "time": 1, "body": body, "from_identity": party, "to_identity": party})
+	if err != nil {
+		return err
+	}
+	queue := filepath.Join(m.inbox, to, "new")
+	if err := os.MkdirAll(queue, 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(queue, id+".md"), b, 0o600)
 }
 
 func (m *memChannel) Hold(_ context.Context, _, party string, held bool) error {
