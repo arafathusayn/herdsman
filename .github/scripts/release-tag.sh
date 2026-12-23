@@ -9,7 +9,7 @@
 #     Uploads the files of that second build, unchanged, then pushes the casks.
 #     It never builds; GoReleaser's own publishing would build a third time.
 #     A prerelease tag (v1.2.3-rc.1) reaches only the herdsman@preview cask. A
-#     final one reaches herdsman, and herdsman@preview unless that is ahead.
+#     final one reaches herdsman too. The preview never moves to an older version.
 #
 # RELEASE_STATE (default RUNNER_TEMP) holds the caches and the first checksums.
 set -euo pipefail
@@ -49,13 +49,21 @@ write_preview_cask() {
   fi
 }
 
+cask_version() {
+  sed -n 's/^  version "\(.*\)"$/\1/p' "$1"
+}
+
 # preview_is_ahead <cask> <version> says whether the published preview is of a
-# later version than this final release, as when an old release line gets a fix.
+# later version, as when an old line gets a fix or a candidate finishes late. A
+# final release comes after its candidates, so it sorts as if it ended in "-zz".
 preview_is_ahead() {
   local now
   [[ -f $1 ]] || return 1
-  now=$(sed -n 's/^  version "\([0-9.]*\).*/\1/p' "$1")
-  [[ $now != "$2" && $(printf '%s\n%s\n' "$now" "$2" | sort -V | tail -n 1) == "$now" ]]
+  now=$(cask_version "$1")
+  [[ -n $now && $now != "$2" ]] || return 1
+  [[ $now == *-* ]] || now+=-zz
+  [[ $2 == *-* ]] || set -- "$1" "$2-zz"
+  [[ $(printf '%s\n%s\n' "$now" "$2" | sort -V | tail -n 1) == "$now" ]]
 }
 
 publish() {
@@ -72,6 +80,11 @@ publish() {
       exit 1
     fi
   done
+  # Two tags on one commit could make the build take the other tag's version.
+  if [[ $(cask_version "$cask") != "${tag#v}" ]]; then
+    echo "release-tag: the build is of version $(cask_version "$cask"), not $tag" >&2
+    exit 1
+  fi
   write_preview_cask
 
   local assets=() name notes=(--generate-notes) pre=()
@@ -90,11 +103,17 @@ publish() {
   export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -F /dev/null"
   git clone --depth 1 --branch main "$tap" "$clone"
   mkdir -p "$clone/Casks"
-  if [[ $tag == *-* ]]; then
-    cp "$preview_cask" "$clone/Casks/"
+  local ahead=
+  if preview_is_ahead "$clone/Casks/herdsman@preview.rb" "${tag#v}"; then
+    ahead=1
+    echo "release-tag: herdsman@preview already carries a later version"
   else
+    cp "$preview_cask" "$clone/Casks/"
+  fi
+  if [[ $tag != *-* ]]; then
     cp "$cask" "$clone/Casks/"
-    preview_is_ahead "$clone/Casks/herdsman@preview.rb" "${tag#v}" || cp "$preview_cask" "$clone/Casks/"
+  elif [[ -n $ahead ]]; then
+    return 0
   fi
   git -C "$clone" add Casks
   git -C "$clone" -c user.name=herdsman-release -c user.email=release@users.noreply.github.com \

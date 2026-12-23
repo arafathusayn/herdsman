@@ -1,6 +1,7 @@
 package update
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,7 +15,7 @@ n=$(cat "$FAKE/count" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$FAKE/cou
 if [ "${DIFFER:-}" = 1 ]; then echo "$n" > dist/a.tar.gz; else echo same > dist/a.tar.gz; fi
 (cd dist && shasum -a 256 a.tar.gz > checksums.txt)
 echo sig > dist/checksums.txt.sig
-printf '%s\n' "${CASK:-cask \"herdsman\" do}" '  version "1.2.3"' '  binary "herdsman"' 'end' > dist/homebrew/Casks/herdsman.rb
+printf '%s\n' "${CASK:-cask \"herdsman\" do}" "  version \"${CASK_VERSION:-1.2.3}\"" '  binary "herdsman"' 'end' > dist/homebrew/Casks/herdsman.rb
 echo "goreleaser $GOCACHE $*" >> "$FAKE/log"
 `
 
@@ -69,7 +70,7 @@ func (b *releaseBench) log(t *testing.T) string {
 }
 
 func TestPublishSendsTheComparedBytesWithoutRebuilding(t *testing.T) {
-	b := newReleaseBench(t)
+	b := newReleaseBench(t, "CASK_VERSION=1.2.3-rc.1")
 	if out, err := b.run(t, "build"); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
@@ -102,7 +103,7 @@ func TestPublishFinalReleaseIsNotAPrerelease(t *testing.T) {
 }
 
 const previewCask = `cask "herdsman@preview" do
-  version "1.2.3"
+  version "%s"
   conflicts_with cask: "herdsman"
 
   binary "herdsman"
@@ -110,23 +111,26 @@ end
 `
 
 // A release candidate must not reach people who follow the stable cask, and a
-// final release must reach people who follow the preview, unless they are
-// already on a later version.
+// final release must reach people who follow the preview. Neither moves the
+// preview to an older version, whichever run finishes last.
 func TestPublishWritesTheCaskOfTheChannel(t *testing.T) {
-	const older, same, later = `  version "1.2.3-rc.4"`, `  version "1.2.3"`, `  version "1.10.0-rc.1"`
 	for name, c := range map[string]struct {
 		tag, preview   string
 		stable, change bool
 	}{
-		"candidate, no preview yet":     {tag: "v1.2.3-rc.5", change: true},
-		"candidate over an older one":   {tag: "v1.2.3-rc.5", preview: older, change: true},
-		"final, no preview yet":         {tag: "v1.2.3", stable: true, change: true},
-		"final over its candidate":      {tag: "v1.2.3", preview: older, stable: true, change: true},
-		"final over itself":             {tag: "v1.2.3", preview: same, stable: true, change: true},
-		"final while a later candidate": {tag: "v1.2.3", preview: later, stable: true},
+		"candidate, no preview yet":            {tag: "v1.2.3-rc.5", change: true},
+		"candidate over an older one":          {tag: "v1.2.3-rc.10", preview: "1.2.3-rc.9", change: true},
+		"candidate over an older final":        {tag: "v1.2.3-rc.1", preview: "1.2.2", change: true},
+		"late candidate after a newer one":     {tag: "v1.2.3-rc.9", preview: "1.2.3-rc.10"},
+		"late candidate after its final":       {tag: "v1.2.3-rc.5", preview: "1.2.3"},
+		"final, no preview yet":                {tag: "v1.2.3", stable: true, change: true},
+		"final over its candidate":             {tag: "v1.2.3", preview: "1.2.3-rc.10", stable: true, change: true},
+		"final over itself":                    {tag: "v1.2.3", preview: "1.2.3", stable: true, change: true},
+		"final while a later candidate is out": {tag: "v1.2.3", preview: "1.10.0-rc.1", stable: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			b := newReleaseBench(t)
+			version := strings.TrimPrefix(c.tag, "v")
+			b := newReleaseBench(t, "CASK_VERSION="+version)
 			casks := filepath.Join(b.state, "tap", "Casks")
 			if err := os.MkdirAll(casks, 0o755); err != nil {
 				t.Fatal(err)
@@ -137,8 +141,9 @@ func TestPublishWritesTheCaskOfTheChannel(t *testing.T) {
 				}
 			}
 			write("herdsman.rb", "old stable\n")
+			old := fmt.Sprintf("  version %q\n", c.preview)
 			if c.preview != "" {
-				write("herdsman@preview.rb", c.preview+"\n")
+				write("herdsman@preview.rb", old)
 			}
 			if out, err := b.run(t, "build"); err != nil {
 				t.Fatalf("build: %v\n%s", err, out)
@@ -156,25 +161,39 @@ func TestPublishWritesTheCaskOfTheChannel(t *testing.T) {
 			if changed := read("herdsman.rb") != "old stable\n"; changed != c.stable {
 				t.Errorf("stable cask changed: %v, want %v", changed, c.stable)
 			}
-			want := c.preview + "\n"
+			want := old
 			if c.change {
-				want = previewCask
+				want = fmt.Sprintf(previewCask, version)
 			}
 			if got := read("herdsman@preview.rb"); got != want {
 				t.Errorf("preview cask:\n%s\nwant:\n%s", got, want)
+			}
+			if pushed := strings.Contains(b.log(t), " push origin main"); pushed != (c.stable || c.change) {
+				t.Errorf("pushed to the tap: %v", pushed)
 			}
 		})
 	}
 }
 
-func TestPublishStopsOnACaskItCannotRename(t *testing.T) {
-	b := newReleaseBench(t, `CASK=cask "renamed" do`)
-	b.run(t, "build")
-	if out, err := b.run(t, "publish", "v1.2.3-rc.1"); err == nil {
-		t.Fatalf("published:\n%s", out)
-	}
-	if strings.Contains(b.log(t), "gh release") {
-		t.Fatal("the release was created")
+func TestPublishStopsOnTheWrongCask(t *testing.T) {
+	for name, c := range map[string]struct{ env, tag string }{
+		"another name":             {`CASK=cask "renamed" do`, "v1.2.3"},
+		"final tag, candidate":     {"CASK_VERSION=1.2.3-rc.1", "v1.2.3"},
+		"candidate tag, final":     {"CASK_VERSION=1.2.3", "v1.2.3-rc.1"},
+		"candidate tag, other one": {"CASK_VERSION=1.2.3-rc.1", "v1.2.3-rc.2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newReleaseBench(t, c.env)
+			if out, err := b.run(t, "build"); err != nil {
+				t.Fatalf("build: %v\n%s", err, out)
+			}
+			if out, err := b.run(t, "publish", c.tag); err == nil {
+				t.Fatalf("published:\n%s", out)
+			}
+			if log := b.log(t); strings.Contains(log, "gh ") || strings.Contains(log, "git ") {
+				t.Fatalf("something was published:\n%s", log)
+			}
+		})
 	}
 }
 
@@ -241,6 +260,7 @@ func TestReleaseWorkflowOrder(t *testing.T) {
 	if build < 0 || attest < build || publish < attest {
 		t.Fatalf("want build, attest, publish; at %d, %d, %d", build, attest, publish)
 	}
+	wantAll(t, f, text[:attest], "GORELEASER_CURRENT_TAG: ${{ github.ref_name }}")
 	if strings.Contains(text, "goreleaser release") {
 		t.Error("the workflow still rebuilds outside the compared build")
 	}
