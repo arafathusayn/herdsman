@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/ops"
@@ -75,13 +76,17 @@ func (s *Store) runPlan(files *fileEdits, writes []statement) error {
 	if err != nil {
 		return err
 	}
-	if op, err = s.engine.Drive(ctx, op.ID); err != nil {
+	if op, err = s.engine.DriveWaiting(ctx, op.ID); err != nil {
 		return err
 	}
 	switch op.State {
 	case ops.OpDone:
 		return nil
 	case ops.OpFailed:
+		// The journal keeps a reason as text only, so the note marks a conflict.
+		if strings.Contains(op.Reason, keptNote) {
+			return fmt.Errorf("%w: %s", ErrConflict, op.Reason)
+		}
 		return errors.New(op.Reason)
 	}
 	return fmt.Errorf("%w: operation %s is %s: %s", ErrRefused, op.ID, op.State, op.Reason)
@@ -111,9 +116,13 @@ func Effects(db store.Conn) map[string]ops.Effect {
 	return map[string]ops.Effect{effectConfig: planned{configEffect{}, db}, effectRecords: planned{recordsEffect{db: db}, db}}
 }
 
+// keptNote is what a failed change says of a file that it leaves as it is.
+const keptNote = "was saved again after this change wrote it, so the newer content stays; check its [project] section"
+
 // planned is one step of a change that happens whole or not at all: a step that
 // fails takes back the edits before it. It does so itself, not its caller, so
-// that a change finished by a restart ends the same way.
+// that a change finished by a restart ends the same way, and while the
+// operation still locks the files against another change.
 type planned struct {
 	ops.Effect
 	db store.Conn
@@ -124,11 +133,16 @@ type planned struct {
 func (p planned) Apply(ctx context.Context, st ops.Step) error {
 	edits, err := p.editsBefore(st)
 	if err != nil {
-		return err
-	}
-	for _, c := range edits {
-		if v, _, perr := c.probe(); perr == nil && v == ops.Absent {
-			err = errors.Join(err, c.write())
+		// The step does not run, but the edits are still to be taken back.
+		var again error
+		if edits, again = p.editsBefore(st); again != nil {
+			return errors.Join(err, again)
+		}
+	} else {
+		for _, c := range edits {
+			if v, _, perr := c.probe(); perr == nil && v == ops.Absent {
+				err = errors.Join(err, c.write())
+			}
 		}
 	}
 	if err == nil {
@@ -144,6 +158,15 @@ func (p planned) Apply(ctx context.Context, st ops.Step) error {
 		err = errors.Join(err, c.takeBack())
 	}
 	return err
+}
+
+// Probe cannot tell while the edits before the step cannot be read: the change
+// would otherwise end as failed with those edits left in place.
+func (p planned) Probe(ctx context.Context, st ops.Step) (ops.Verdict, string, error) {
+	if _, err := p.editsBefore(st); err != nil {
+		return ops.Unknown, "", err
+	}
+	return p.Effect.Probe(ctx, st)
 }
 
 // editsBefore returns the config edits that came before the step.
@@ -199,16 +222,17 @@ func (c configStep) write() error {
 	return replaceFile(c.Path, c.After, os.FileMode(c.Mode))
 }
 
-// takeBack restores the file, unless someone changed it since.
+// takeBack restores the file, but only while it holds exactly what the step
+// wrote.
 func (c configStep) takeBack() error {
-	v, detail, err := c.probe()
+	v, _, err := c.probe()
 	switch {
 	case err != nil:
 		return err
 	case v == ops.Absent:
 		return nil
 	case v == ops.Different:
-		return errors.New(detail)
+		return errors.New(c.Path + " " + keptNote)
 	case c.Existed:
 		return replaceFile(c.Path, c.Before, os.FileMode(c.Mode))
 	}
