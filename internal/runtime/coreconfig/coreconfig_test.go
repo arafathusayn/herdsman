@@ -2,6 +2,8 @@ package coreconfig_test
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -157,5 +159,46 @@ func TestTUIViewRequiresAnExplicitSocket(t *testing.T) {
 	}
 	if _, err := resolve(t, &configv1.Runtime{TuiView: &configv1.RuntimeTuiView{Enabled: proto.Bool(false)}}); err != nil {
 		t.Fatalf("enabled = false: %v", err)
+	}
+}
+
+// A repository can come from anyone, so the file in it does not choose a
+// program, unless a person named that file.
+func TestARepositoryDoesNotChooseThePrograms(t *testing.T) {
+	folder := t.TempDir()
+	repo := filepath.Join(folder, "repo")
+	for _, dir := range []string{filepath.Join(repo, ".git"), filepath.Join(repo, "sub")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inside, beside := filepath.Join(repo, "herdsman.config.toml"), filepath.Join(folder, "herdsman.config.toml")
+	if err := os.WriteFile(inside, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(inside, beside); err != nil {
+		t.Fatal(err)
+	}
+	for key, rt := range map[string]*configv1.Runtime{
+		"runtime.core.binary": {Core: &configv1.RuntimeCore{Binary: proto.String("./tool")}},
+		"runtime.app.binary":  {App: &configv1.RuntimeApp{Binary: proto.String("./tool")}},
+	} {
+		for name, c := range map[string]struct {
+			path, layer string
+			named, ok   bool
+		}{
+			"in the repository":         {path: inside, layer: "project"},
+			"below its top folder":      {path: filepath.Join(repo, "sub", "herdsman.config.toml"), layer: "project"},
+			"a link into it":            {path: beside, layer: "project"},
+			"named by a person":         {path: inside, layer: "project", named: true, ok: true},
+			"beside the repository":     {path: filepath.Join(folder, "other.toml"), layer: "project", ok: true},
+			"the user's file":           {path: inside, layer: "user", ok: true},
+			"the caller's environment ": {path: inside, layer: "env", ok: true},
+		} {
+			_, err := coreconfig.Resolve(coreconfig.Input{Runtime: rt, Getenv: agentEnv, ProjectPath: c.path, Named: c.named, Sources: map[string]string{key: c.layer}})
+			if (err == nil) != c.ok || err != nil && (!strings.Contains(err.Error(), key) || !strings.Contains(err.Error(), c.path)) {
+				t.Errorf("%s, %s: %v", key, name, err)
+			}
+		}
 	}
 }
