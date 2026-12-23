@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -61,6 +62,65 @@ func TestABusyVerbReportsItsProgress(t *testing.T) {
 	}
 	if err := <-first; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A verb decides from the route's state, so a second verb must not change that
+// state before the first is journaled.
+func TestOverlappingVerbsAreJournaledInOrder(t *testing.T) {
+	h := newHarness(t)
+	c := routeClient(t, h)
+	repo, _ := upNoAdjutant(t, h, c)
+	start := latestStart(t, h, repo)
+	s := &routeService{d: h.d}
+	ctx := context.Background()
+	id := &corev1.RouteId{Value: "harbor"}
+	req := &daemonv1.RouteServiceDeleteRequest{Route: id, Repo: repo, KeepWorktrees: true}
+
+	// The delete asks herdr which agents run, after it read the state.
+	entered, answer := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	h.srv.Handle("agent.get", func(map[string]any) (any, string) {
+		first := false
+		once.Do(func() { first = true })
+		if first {
+			close(entered)
+			<-answer
+		}
+		return nil, "agent_not_found"
+	})
+	deleted := make(chan error, 1)
+	go func() { _, err := s.Delete(ctx, req); deleted <- err }()
+	select {
+	case <-entered:
+	case err := <-deleted:
+		t.Fatalf("the delete never asked about its agents: %v", err)
+	}
+	paused := make(chan error, 1)
+	go func() {
+		_, err := s.Pause(ctx, &daemonv1.RouteServicePauseRequest{Route: id, Repo: repo})
+		paused <- err
+	}()
+	select {
+	case <-paused:
+		paused <- nil
+	case <-time.After(500 * time.Millisecond):
+	}
+	close(answer)
+	<-deleted
+	<-paused
+
+	verbs, err := s.controlOps(repo, "harbor", start.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, op := range verbs {
+		if generationOf(op) != i+1 {
+			t.Fatalf("verb %d of %d (%s) has number %d", i+1, len(verbs), op.Kind, generationOf(op))
+		}
+	}
+	if len(verbs) == 0 || verbs[0].Kind != route.KindOf(route.VerbDelete) {
+		t.Fatalf("the first verb was not journaled first: %+v", verbs)
 	}
 }
 

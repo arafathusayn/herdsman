@@ -116,10 +116,12 @@ type Daemon struct {
 	// pass the export gate. An export takes it second, so whoever finds it
 	// closed holds no export gate and no gated operation is under way.
 	waitingGate sync.RWMutex
-	opsCancel   context.CancelFunc
-	coreCancel  context.CancelFunc
-	opsCtx      context.Context
-	bg          sync.WaitGroup
+	// verbLocks holds one mutex for each route a lifecycle verb was asked of.
+	verbLocks  sync.Map
+	opsCancel  context.CancelFunc
+	coreCancel context.CancelFunc
+	opsCtx     context.Context
+	bg         sync.WaitGroup
 
 	turns   turnWatch       // agents seen working, for the route's trace
 	callers *route.Callers  // who asked for each route start
