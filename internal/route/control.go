@@ -82,6 +82,9 @@ type controlData struct {
 	Targets    []string `json:"targets,omitempty"`
 	// Force is a delete's --force: the route's agents may still run.
 	Force bool `json:"force,omitempty"`
+	// Start is the start the verb acts on, which owns the verb's records. A
+	// verb journaled before records had an owner has none.
+	Start string `json:"start,omitempty"`
 }
 
 // KindOf returns the operation kind of a verb.
@@ -290,7 +293,7 @@ func (b *controlBuilder) add(name, effectName, key string, d stepData) {
 }
 
 func (b *controlBuilder) control() *controlData {
-	return &controlData{Verb: b.q.Verb, Generation: b.q.Generation, Agents: b.agents, GraceMS: b.q.Grace.Milliseconds(), Note: b.q.Note, Force: b.q.Verb == VerbDelete && b.q.Force}
+	return &controlData{Verb: b.q.Verb, Generation: b.q.Generation, Agents: b.agents, GraceMS: b.q.Grace.Milliseconds(), Note: b.q.Note, Force: b.q.Verb == VerbDelete && b.q.Force, Start: b.q.Start.ID}
 }
 
 func (b *controlBuilder) with(edit func(*stepData)) stepData {
@@ -351,15 +354,16 @@ func (b *controlBuilder) stop() {
 // prelude is left out on purpose: it already ran and may not be safe to repeat.
 var restartEffects = map[string]bool{effectAgent: true, effectTargets: true, effectAttach: true, effectPropose: true, effectApprove: true, effectService: true}
 
-// repeat adds a step of the start to the verb's own. Decoding names the start
-// in it, so that its records stay the start's in another operation.
+// repeat adds a step of the start to the verb's own. Decoding names the owner
+// of the start's records in it, so that they stay the start's in another
+// operation; the text of an attach is the verb's own.
 func (b *controlBuilder) repeat(st ops.Step) error {
 	d, err := decode(st)
 	if err != nil {
 		return fmt.Errorf("the journaled start: %w", err)
 	}
 	if st.Effect == effectAttach {
-		d.Tag = "attach-" + strconv.Itoa(b.q.Generation)
+		d.Tag, d.Start = "attach-"+strconv.Itoa(b.q.Generation), b.q.Start.ID
 	}
 	raw, err := json.Marshal(d)
 	if err != nil {
@@ -393,7 +397,7 @@ func (b *controlBuilder) resume() error {
 	}
 	for _, name := range b.agents {
 		b.add("tell "+name+" to continue", effectContinue, "continue:"+name, b.with(func(d *stepData) {
-			d.Name, d.Tag = name, "continue-"+strconv.Itoa(b.q.Generation)
+			d.Name, d.Tag, d.Start = name, "continue-"+strconv.Itoa(b.q.Generation), b.q.Start.ID
 		}))
 	}
 	b.add("record the resume", effectRecord, "record", b.base)
@@ -451,9 +455,10 @@ func controlEffects(deps Deps) map[string]ops.Effect {
 func controlDir(folder string) string { return filepath.Join(folder, ".control") }
 
 // verbRecord is where a verb's step keeps a record of what it did. The verbs
-// are numbered from 1 for each start, so the start is part of the place.
+// are numbered from 1 for each start, a retry too, so the start is part of the
+// place.
 func verbRecord(d stepData, name string) string {
-	return filepath.Join(controlDir(d.Folder), d.Start, name)
+	return filepath.Join(controlDir(d.Folder), d.Control.Start, name)
 }
 
 // AgentRow is what one agent was doing when a verb reached it.
@@ -470,7 +475,8 @@ type ControlRecord struct {
 	Operation  string     `json:"operation"`
 	Time       string     `json:"time"`
 	Agents     []AgentRow `json:"agents"`
-	// Start is the start the verb acted on, as in a step.
+	// Start is the start the verb acted on; a record of an older version has
+	// none.
 	Start string `json:"start,omitempty"`
 }
 
@@ -627,7 +633,7 @@ func applyRecord(_ context.Context, _ Deps, _ *herdr.Client, d stepData) error {
 		return nil
 	}
 	now := time.Now()
-	record := ControlRecord{Verb: d.Control.Verb, Generation: d.Control.Generation, Operation: d.Op, Time: now.UTC().Format(time.RFC3339), Start: d.Start}
+	record := ControlRecord{Verb: d.Control.Verb, Generation: d.Control.Generation, Operation: d.Op, Time: now.UTC().Format(time.RFC3339), Start: d.Control.Start}
 	for _, name := range d.Control.Agents {
 		row := AgentRow{Name: name, Status: StatusNotReached}
 		named := d
@@ -742,7 +748,9 @@ func applyContinue(ctx context.Context, deps Deps, c *herdr.Client, d stepData) 
 		return nil
 	}
 	text := "Continue from where you stopped."
-	if record, err := ReadControlRecord(d.Folder); err == nil && record.Start == d.Start {
+	// A record without a start belongs to this one if its verb ran later: an
+	// operation's id sorts by time.
+	if record, err := ReadControlRecord(d.Folder); err == nil && (record.Start == d.Control.Start || record.Start == "" && record.Operation > d.Control.Start) {
 		for _, row := range record.Agents {
 			if row.Name == d.Name && row.Status != StatusNotReached {
 				text += " When the route was " + map[Verb]string{VerbPause: "paused", VerbStop: "stopped"}[record.Verb] + " you were " + row.Status + "."

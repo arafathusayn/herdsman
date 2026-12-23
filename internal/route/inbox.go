@@ -174,6 +174,9 @@ func handshakeText(d stepData) string {
 // applyHandshake seeds the pair's first message. The nonce derives from the
 // route, so a retried handshake is recognizably the same one.
 func applyHandshake(ctx context.Context, deps Deps, c *herdr.Client, d stepData) error {
+	if exists(handshakeBody(d) + ".sent") {
+		return nil
+	}
 	record, err := c.AgentGet(ctx, d.Adjutant)
 	if err != nil {
 		return fmt.Errorf("agent %s: %w", d.Adjutant, err)

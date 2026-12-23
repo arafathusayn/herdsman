@@ -107,6 +107,9 @@ func channelApproved(deps Deps, d stepData) bool {
 
 // applyCoreHandshake seeds the pair's first message from the adjutant.
 func applyCoreHandshake(ctx context.Context, deps Deps, _ *herdr.Client, d stepData) error {
+	if exists(handshakeBody(d) + ".sent") {
+		return nil
+	}
 	ch, err := coreChannel(deps)
 	if err != nil {
 		return err

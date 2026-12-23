@@ -1,0 +1,326 @@
+package route_test
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/arafathusayn/herdsman/internal/notice"
+	"github.com/arafathusayn/herdsman/internal/ops"
+	"github.com/arafathusayn/herdsman/internal/route"
+)
+
+// failingAfter is spec cut after step last, with a step that fails in place of
+// the rest.
+func failingAfter(t *testing.T, spec ops.Spec, last int) ops.Spec {
+	t.Helper()
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(spec.Steps[0].Spec), &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["folder"] = "/dev/null/route"
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.Steps = append(append([]ops.StepSpec{}, spec.Steps[:last+1]...),
+		ops.StepSpec{Name: "fail", Effect: "route.folder", Key: "fail", Spec: string(raw), Retry: ops.RetryIdempotent})
+	return spec
+}
+
+// unowned makes spec one of a version that did not name its records' owner.
+func unowned(t *testing.T, spec ops.Spec) ops.Spec {
+	t.Helper()
+	spec.Steps = append([]ops.StepSpec{}, spec.Steps...)
+	for i := range spec.Steps {
+		var fields map[string]any
+		if err := json.Unmarshal([]byte(spec.Steps[i].Spec), &fields); err != nil {
+			t.Fatal(err)
+		}
+		delete(fields, "start")
+		raw, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec.Steps[i].Spec = string(raw)
+	}
+	return spec
+}
+
+func retried(t *testing.T, spec ops.Spec, failed *ops.Operation, n int) ops.Spec {
+	t.Helper()
+	next, err := route.Retry(spec, failed, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.Key += "#" + itoa(n)
+	return next
+}
+
+// The agents and services of a failed start still run when up is run again, so
+// nothing a failed start sent goes a second time, however often it fails.
+func TestARetryOfAFailedStartSendsNothingTwice(t *testing.T) {
+	sends := map[string]bool{"route.attach": true, "route.brief": true, "route.service": true, "route.handshake": true}
+	probe := newRig(t)
+	steps := probe.plan(probe.request("claude --model opus", "codex")).Spec.Steps
+	tried := 0
+	for i, st := range steps {
+		if !sends[st.Effect] {
+			continue
+		}
+		tried++
+		for _, older := range []bool{false, true} {
+			name := st.Key
+			if older {
+				name += " of an older version"
+			}
+			t.Run(name, func(t *testing.T) {
+				r := newRig(t)
+				e, done := r.engine()
+				defer done()
+				up := func() *route.UpPlan {
+					p := r.plan(r.request("claude --model opus", "codex"))
+					r.attest(p.Key)
+					return p
+				}
+				p := up()
+				first := failingAfter(t, p.Spec, i)
+				if older {
+					first = unowned(t, first)
+				}
+				op := drive(t, e, first)
+				if op.State != ops.OpFailed {
+					t.Fatalf("the first start: %s: %s", op.State, op.Reason)
+				}
+				if op = drive(t, e, retried(t, failingAfter(t, up().Spec, i), op, 2)); op.State != ops.OpFailed {
+					t.Fatalf("the second start: %s: %s", op.State, op.Reason)
+				}
+				if op = drive(t, e, retried(t, up().Spec, op, 3)); op.State != ops.OpDone {
+					t.Fatalf("the third start: %s: %s", op.State, op.Reason)
+				}
+				texts := 0
+				for _, q := range r.srv.Requests() {
+					if q.Method == "agent.prompt" {
+						texts++
+					}
+				}
+				if texts != 3 {
+					t.Errorf("%d texts were sent, not two start lines and the brief", texts)
+				}
+				for _, label := range []string{"courier", "card-watch", "checkpointer"} {
+					if pane := r.world.PaneByLabel(label); pane == "" || len(r.world.Inputs(pane)) != 1 {
+						t.Errorf("the %s pane got %d lines", label, len(r.world.Inputs(pane)))
+					}
+				}
+				if sent, _ := filepath.Glob(filepath.Join(p.Inbox, p.OrchestratorName, "new", "*.md")); len(sent) != 1 {
+					t.Errorf("the handshake was sent %d times", len(sent))
+				}
+			})
+		}
+	}
+	if tried != 7 {
+		t.Fatalf("%d steps send, not 7", tried)
+	}
+}
+
+// Verbs are numbered from 1 for each start, so those of a retry do not take
+// the records of the failed start's verbs for their own.
+func TestVerbsOfARetryDoTheirOwnSteps(t *testing.T) {
+	for _, older := range []bool{false, true} {
+		r := newRig(t)
+		e, done := r.engine()
+		defer done()
+		p := r.plan(r.request("claude --model opus", "codex"))
+		r.attest(p.Key)
+		first := failingAfter(t, p.Spec, len(p.Spec.Steps)-1)
+		if older {
+			first = unowned(t, first)
+		}
+		round := func(start *ops.Operation) {
+			t.Helper()
+			r.srv.ForgetRequests()
+			pause := drive(t, e, control(t, start, route.VerbPause, 1).Spec)
+			if got := r.keysSent("esc"); len(got) != 2 {
+				t.Errorf("the pause interrupted %v", got)
+			}
+			if record, err := route.ReadControlRecord(p.Folder); err != nil || record.Operation != pause.ID {
+				t.Errorf("the last record is %+v %v, not the pause's", record, err)
+			}
+			drive(t, e, control(t, start, route.VerbResume, 2, func(q *route.ControlRequest) { q.From = route.ControlPaused }).Spec)
+			told := 0
+			for _, q := range r.srv.Requests() {
+				if text, _ := q.Params["text"].(string); q.Method == "agent.prompt" && strings.Contains(text, "When the route was paused") {
+					told++
+				}
+			}
+			if told != 2 {
+				t.Errorf("%d agents were told to continue after the pause", told)
+			}
+		}
+		op := drive(t, e, first)
+		if op.State != ops.OpFailed {
+			t.Fatalf("the first start: %s: %s", op.State, op.Reason)
+		}
+		round(op)
+		if op = drive(t, e, retried(t, p.Spec, op, 2)); op.State != ops.OpDone {
+			t.Fatalf("the retry: %s: %s", op.State, op.Reason)
+		}
+		round(op)
+	}
+}
+
+// settled drives a core start through its waits for a person.
+func (r *coreRig) settled(e *ops.Engine, p *route.UpPlan, spec ops.Spec) *ops.Operation {
+	r.t.Helper()
+	op := drive(r.t, e, spec)
+	for i := 0; op.State == ops.OpStopped; i++ {
+		if i > 12 {
+			r.t.Fatalf("start: %s %q", op.State, lastError(op))
+		}
+		if err := route.Continue(e, r.callers, p, op, nil); err != nil {
+			r.t.Fatal(err)
+		}
+		var err error
+		if op, err = e.Drive(context.Background(), op.ID); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	return op
+}
+
+// On herdr-core the briefs, the handshake, the services and the approved pair
+// of a failed start stand as well.
+func TestARetryOfAFailedCoreStartSendsNothingTwice(t *testing.T) {
+	sends := map[string]bool{"core.enroll": true, "core.brief": true, "core.service": true, "core.handshake": true}
+	probe := newCoreRig(t)
+	steps := probe.plan(probe.request()).Spec.Steps
+	tried := 0
+	for i, st := range steps {
+		if !sends[st.Effect] {
+			continue
+		}
+		tried++
+		for _, older := range []bool{false, true} {
+			name := st.Key
+			if older {
+				name += " of an older version"
+			}
+			t.Run(name, func(t *testing.T) {
+				r := newCoreRig(t)
+				r.w.OpenApp()
+				e, done := r.engine()
+				defer done()
+				p := r.plan(r.request())
+				r.attestShell(p.Key)
+				first := failingAfter(t, p.Spec, i)
+				if older {
+					first = unowned(t, first)
+				}
+				op := r.settled(e, p, first)
+				if op.State != ops.OpFailed {
+					t.Fatalf("the first start: %s %q", op.State, lastError(op))
+				}
+				sum, approved, err := route.CorePairState(op)
+				if err != nil || !approved {
+					t.Fatalf("the first start's pair: %v %v", approved, err)
+				}
+				if op = r.settled(e, p, retried(t, failingAfter(t, p.Spec, i), op, 2)); op.State != ops.OpFailed {
+					t.Fatalf("the second start: %s %q", op.State, lastError(op))
+				}
+				// The pair a person approved stands without a new approval.
+				if again, approved, err := route.CorePairState(op); err != nil || !approved || again != sum {
+					t.Errorf("the second start's pair: %s %v %v", again, approved, err)
+				}
+				if op = r.settled(e, p, retried(t, p.Spec, op, 3)); op.State != ops.OpDone {
+					t.Fatalf("the third start: %s %q", op.State, lastError(op))
+				}
+				if r.channel.handshake != 1 {
+					t.Errorf("the handshake was sent %d times", r.channel.handshake)
+				}
+				if len(r.services.starts) != len(r.services.names()) {
+					t.Errorf("services were started %v", r.services.starts)
+				}
+				execs, err := r.w.Records.List(context.Background(), r.repo, "harbor")
+				if err != nil || len(execs) != 2 {
+					t.Fatalf("%d executions: %v", len(execs), err)
+				}
+				for _, x := range execs {
+					got, err := r.w.Notices.List(x.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					briefs := 0
+					for _, n := range got {
+						if n.Kind == notice.KindBrief {
+							briefs++
+						}
+					}
+					if briefs != 1 {
+						t.Errorf("%s got %d briefs", x.Agent, briefs)
+					}
+				}
+			})
+		}
+	}
+	if tried < 5 {
+		t.Fatalf("only %d steps send", tried)
+	}
+}
+
+// Only a start that never got to end the phase an earlier delete left passes
+// that on. A retry after it, or one after a verb, leaves a person's hold.
+func TestARetryKeepsAPersonsHold(t *testing.T) {
+	r := newCoreRig(t)
+	r.w.OpenApp()
+	e, done := r.engine()
+	defer done()
+	p := r.plan(r.request())
+	r.attestShell(p.Key)
+	restart := -1
+	for i, st := range p.Spec.Steps {
+		if st.Effect == "core.restart" {
+			restart = i
+		}
+	}
+	if restart < 1 {
+		t.Fatal("a new start does not end an earlier phase")
+	}
+	restarts := func(spec ops.Spec) (n int) {
+		for _, st := range spec.Steps {
+			if st.Effect == "core.restart" {
+				n++
+			}
+		}
+		return n
+	}
+	before := drive(t, e, failingAfter(t, p.Spec, restart-1))
+	if got := restarts(retried(t, p.Spec, before, 2)); got != 0 {
+		// The step is absent from the cut start, as from one of an older version.
+		t.Errorf("a start without the step passed it on")
+	}
+	cut := failingAfter(t, p.Spec, restart-1)
+	cut.Key += "#2"
+	cut.Steps = append(cut.Steps, p.Spec.Steps[restart])
+	unreached := drive(t, e, cut)
+	if unreached.State != ops.OpFailed || restarts(retried(t, p.Spec, unreached, 3)) != 1 {
+		t.Errorf("a start that failed before the step did not pass it on (%s)", unreached.State)
+	}
+	if next, err := route.Retry(p.Spec, unreached, true); err != nil || restarts(next) != 0 {
+		t.Errorf("a retry after a verb ends the phase: %v", err)
+	}
+	later := failingAfter(t, p.Spec, restart)
+	later.Key += "#3"
+	op := drive(t, e, later)
+	if op.State != ops.OpFailed {
+		t.Fatalf("%s %q", op.State, lastError(op))
+	}
+	if err := r.w.Notices.Hold(r.repo, "harbor", true, "a pause"); err != nil {
+		t.Fatal(err)
+	}
+	r.settled(e, p, retried(t, p.Spec, op, 4))
+	if rs, err := r.w.Notices.RouteState(r.repo, "harbor"); err != nil || !rs.Held {
+		t.Errorf("the retry lifted the hold: %+v %v", rs, err)
+	}
+}

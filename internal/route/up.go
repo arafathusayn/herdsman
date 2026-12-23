@@ -148,7 +148,8 @@ type stepData struct {
 	// Op is the running operation's id, filled in when a step is decoded.
 	Op string `json:"-"`
 	// Start is the start whose records in the route folder the step reads and
-	// writes, since a kept folder also holds those of earlier starts. A start's
+	// writes, since a kept folder also holds those of earlier starts: its own,
+	// or for a retry those of the first start that failed (Retry). A start's
 	// own steps are journaled before its id exists, with ownStart. A step
 	// journaled before records had an owner has none and keeps their old place.
 	Start string `json:"start,omitempty"`
@@ -250,6 +251,43 @@ func PlanOf(op *ops.Operation) (*UpPlan, error) {
 	spec.Key = p.Key
 	p.Spec = spec
 	return p, nil
+}
+
+// Retry makes spec the start that follows failed, whose agents and services can
+// still run. The records of what failed sent, and of a failed start before it,
+// stay in force under their owner, so nothing is sent again. The phase that an
+// earlier delete left is ended only if failed never got to it and no verb has
+// acted on the route since: the hold can then be a person's.
+func Retry(spec ops.Spec, failed *ops.Operation, acted bool) (ops.Spec, error) {
+	if len(failed.Steps) == 0 {
+		return spec, errors.New("the failed start has no steps")
+	}
+	first, err := decode(failed.Steps[0])
+	if err != nil {
+		return spec, fmt.Errorf("the failed start: %w", err)
+	}
+	restart := !acted && slices.ContainsFunc(failed.Steps, func(st ops.Step) bool {
+		return st.Effect == effectCoreRestart && st.State != ops.StepDone
+	})
+	var steps []ops.StepSpec
+	for _, st := range spec.Steps {
+		if st.Effect == effectCoreRestart && !restart {
+			continue
+		}
+		var d stepData
+		if err := json.Unmarshal([]byte(st.Spec), &d); err != nil {
+			return spec, fmt.Errorf("%s: %w", st.Name, err)
+		}
+		d.Start = first.Start
+		raw, err := json.Marshal(d)
+		if err != nil {
+			return spec, err
+		}
+		st.Spec = string(raw)
+		steps = append(steps, st)
+	}
+	spec.Steps = steps
+	return spec, nil
 }
 
 // AdmitJournaled refuses to go on with a journaled start that p would not let

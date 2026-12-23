@@ -155,6 +155,15 @@ func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 	if len(verdicts) == 0 {
 		verdicts = nil
 	}
+	if latest != nil && (latest.State == ops.OpFailed || latest.State == ops.OpStale) {
+		verbs, err := s.controlOps(q.Repo, q.Route, latest.ID)
+		if err != nil {
+			return nil, err
+		}
+		if plan.Spec, err = route.Retry(plan.Spec, latest, len(verbs) > 0); err != nil {
+			return nil, rpc.Errorf(rpc.Internal, "plan the start: %v", err)
+		}
+	}
 	op, err := s.begin(ctx, plan, latest, starts, verdicts, req.GetContinue())
 	if err != nil {
 		return nil, err
