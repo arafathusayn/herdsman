@@ -207,11 +207,14 @@ func (s *State) PutWorktree(ctx context.Context, w Worktree) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO worktrees (task, branch, path, created_at) VALUES (?, ?, ?, ?)
-		ON CONFLICT(task) DO UPDATE SET branch = excluded.branch, path = excluded.path`,
-		w.Task, w.Branch, w.Path, time.Now().Unix()); err != nil {
+	var created int64
+	if err := tx.QueryRowContext(ctx, `INSERT INTO worktrees (task, branch, path, created_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT(task) DO UPDATE SET branch = excluded.branch, path = excluded.path
+		RETURNING created_at`,
+		w.Task, w.Branch, w.Path, time.Now().Unix()).Scan(&created); err != nil {
 		return err
 	}
+	w.CreatedAt = time.Unix(created, 0)
 	if err := identify(ctx, tx, w); err != nil {
 		return err
 	}
@@ -219,11 +222,12 @@ func (s *State) PutWorktree(ctx context.Context, w Worktree) error {
 }
 
 // IdentifyWorktree adds what its tree is known by to a record that an earlier
-// herdsman made, unless the record was changed since it was read.
+// herdsman made, unless the record was changed or made anew since it was read.
 func (s *State) IdentifyWorktree(ctx context.Context, w Worktree) error {
 	return identify(ctx, s.db, w)
 }
 
+// identify stores nothing when the tree is already another record's.
 func identify(ctx context.Context, db interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }, w Worktree) error {
@@ -231,9 +235,10 @@ func identify(ctx context.Context, db interface {
 		return nil
 	}
 	_, err := db.ExecContext(ctx, `INSERT INTO identities (task, git_dir, git_dir_id, made)
-		SELECT task, ?, ?, ? FROM worktrees WHERE task = ? AND branch = ? AND path = ?
+		SELECT task, ?1, ?2, ?3 FROM worktrees WHERE task = ?4 AND branch = ?5 AND path = ?6 AND created_at = ?7
+			AND NOT EXISTS (SELECT 1 FROM identities WHERE git_dir_id = ?2 AND made = ?3)
 		ON CONFLICT(task) DO NOTHING`,
-		w.Tree.GitDir, w.Tree.GitDirID, w.Tree.Made, w.Task, w.Branch, w.Path)
+		w.Tree.GitDir, w.Tree.GitDirID, w.Tree.Made, w.Task, w.Branch, w.Path, w.CreatedAt.Unix())
 	return err
 }
 

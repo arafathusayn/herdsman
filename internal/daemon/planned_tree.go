@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/arafathusayn/herdsman/internal/gitrefs"
 	"github.com/arafathusayn/herdsman/internal/ledger"
@@ -20,13 +21,17 @@ var errOnlyTasks = errors.New("the request names only a task and not its worktre
 
 // refresh reads the worktrees and their records again.
 func (r *repository) refresh(ctx context.Context) error {
-	collector := wtree.Collector{Refs: r.reader, State: r.state, Git: r.git, Common: r.common}
-	rows, err := collector.Skeleton(ctx)
+	rows, err := r.skeleton(ctx)
 	if err != nil {
 		return err
 	}
 	r.rows = rows
 	return nil
+}
+
+func (r *repository) skeleton(ctx context.Context) ([]wtree.Row, error) {
+	collector := wtree.Collector{Refs: r.reader, State: r.state, Git: r.git, Common: r.common}
+	return collector.Skeleton(ctx)
 }
 
 // stillPlanned answers whether the tree that a plan was made for still stands
@@ -70,21 +75,31 @@ func (r *repository) stillPlanned(ctx context.Context, task, path string, planne
 }
 
 // identify notes what a task's worktree is known by, when an earlier version
-// recorded it without that and it is beyond doubt. Only what writes the state
-// anyway calls it.
+// recorded it without that and it is beyond doubt. A record tied to the wrong
+// worktree stays tied to it, so what is noted was read together with the claim,
+// and the claim must hold still: a hook can have changed the trees since. Only
+// what writes the state anyway calls it.
 func (r *repository) identify(ctx context.Context, task string) error {
-	for _, row := range r.rows {
-		if row.Record == nil || row.Task != task || row.Record.Tree.GitDirID != "" {
-			continue
-		}
-		record := *row.Record
-		var err error
-		if record.Tree, err = gitrefs.IdentityAt(r.common, row.Path); err != nil {
-			return nil // It is told by its path and branch for as long as it cannot be identified.
-		}
-		return r.state.IdentifyWorktree(ctx, record)
+	at := slices.IndexFunc(r.rows, func(row wtree.Row) bool {
+		return row.Record != nil && row.Task == task && row.Record.Tree.GitDirID == ""
+	})
+	if at < 0 {
+		return nil
 	}
-	return nil
+	row := r.rows[at]
+	fresh, err := r.skeleton(ctx)
+	if err != nil {
+		return err
+	}
+	held := slices.ContainsFunc(fresh, func(now wtree.Row) bool {
+		return now.Record != nil && *now.Record == *row.Record && now.Path == row.Path && now.Tree.SameTree(row.Tree)
+	})
+	if now, err := gitrefs.IdentityAt(r.common, row.Path); err != nil || !now.SameTree(row.Tree) || !held || !wtree.MadeTogether(fresh, row) {
+		return nil // It is told by its path and branch for as long as there is a doubt.
+	}
+	record := *row.Record
+	record.Tree = row.Tree
+	return r.state.IdentifyWorktree(ctx, record)
 }
 
 // ledgerOf asks the ledger about one worktree, and refuses when nothing shows

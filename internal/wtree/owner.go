@@ -3,6 +3,7 @@ package wtree
 import (
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/arafathusayn/herdsman/internal/gitrefs"
 )
@@ -18,24 +19,45 @@ func (d *Doubt) Error() string { return d.Reason }
 
 // claim ties each record to the worktree it was made for, which has its task's
 // name wherever it stands. A worktree that a record only looks to be about is
-// told so instead.
+// told so instead. The records that name their tree come first, one of an
+// earlier version gets only what they leave, and two never share a worktree.
 func claim(rows []Row, recorded []Worktree) {
-	trees := make([]gitrefs.Identity, len(rows))
 	for i, row := range rows {
 		if row.GitDir != "" {
-			trees[i], _ = gitrefs.IdentityOf(row.GitDir) // One that cannot be told is no record's.
+			rows[i].Tree, _ = gitrefs.IdentityOf(row.GitDir) // One that cannot be told is no record's.
 		}
 	}
 	owners := make([]int, len(recorded))
-	for i := range recorded {
-		if owners[i] = ownerOf(rows, trees, recorded[i]); owners[i] >= 0 {
-			rows[owners[i]].Task, rows[owners[i]].Record = recorded[i].Task, &recorded[i]
+	taken := make([]bool, len(rows))
+	for _, named := range []bool{true, false} {
+		claims := make([][]int, len(rows))
+		for i, record := range recorded {
+			if named != (record.Tree.GitDirID != "") {
+				continue
+			}
+			if owners[i] = ownerOf(rows, record); owners[i] >= 0 && taken[owners[i]] {
+				owners[i] = -1
+			} else if owners[i] >= 0 {
+				claims[owners[i]] = append(claims[owners[i]], i)
+			}
+		}
+		for at, by := range claims {
+			taken[at] = taken[at] || len(by) > 0
+			if len(by) == 1 {
+				rows[at].Task, rows[at].Record = recorded[by[0]].Task, &recorded[by[0]]
+				continue
+			}
+			for _, i := range by {
+				owners[i] = -1
+				rows[at].Task = recorded[i].Task
+				rows[at].Doubt = &Doubt{Task: recorded[i].Task, Reason: fmt.Sprintf("ledger: the tasks %q and %q are both recorded for the worktree %s; remove it with git worktree remove and make the one it was for again", recorded[by[0]].Task, recorded[by[len(by)-1]].Task, rows[at].Path)}
+			}
 		}
 	}
 	for i, record := range recorded {
 		for j := range rows {
 			row := &rows[j]
-			if row.Record != nil {
+			if taken[j] {
 				continue
 			}
 			if owners[i] < 0 && gitrefs.SamePlace(row.Path, record.Path) {
@@ -66,15 +88,15 @@ func claim(rows []Row, recorded []Worktree) {
 // directory tells it, whatever its path, name and branch are by now. A record
 // of an earlier version has only the path and the branch, which another
 // worktree can have too, so that one must have both and nothing against it.
-func ownerOf(rows []Row, trees []gitrefs.Identity, record Worktree) int {
+func ownerOf(rows []Row, record Worktree) int {
 	if record.Tree.GitDirID != "" {
-		return slices.IndexFunc(trees, record.Tree.SameTree)
+		return slices.IndexFunc(rows, func(row Row) bool { return record.Tree.SameTree(row.Tree) })
 	}
 	at := slices.IndexFunc(rows, func(row Row) bool { return row.Path == record.Path })
 	if at < 0 {
 		at = slices.IndexFunc(rows, func(row Row) bool { return gitrefs.SamePlace(row.Path, record.Path) })
 	}
-	if at < 0 || rows[at].Branch != record.Branch || trees[at].MadeAfter(record.CreatedAt) {
+	if at < 0 || rows[at].Branch != record.Branch || rows[at].Tree.MadeAfter(record.CreatedAt) {
 		return -1
 	}
 	for i, row := range rows {
@@ -83,4 +105,18 @@ func ownerOf(rows []Row, trees []gitrefs.Identity, record Worktree) int {
 		}
 	}
 	return at
+}
+
+// MadeTogether says whether the row's record was made for its tree beyond
+// doubt: within a minute of the tree, with none of the others made in between.
+// Another tree can have the recorded path and branch for a while, and must not
+// be tied to the record for good.
+func MadeTogether(rows []Row, row Row) bool {
+	recorded, made := row.Record.CreatedAt, row.Tree.MadeAt()
+	if made.IsZero() || row.Tree.MadeAfter(recorded) || recorded.Sub(made) > time.Minute {
+		return false
+	}
+	return !slices.ContainsFunc(rows, func(other Row) bool {
+		return !other.Tree.SameTree(row.Tree) && !other.Tree.MadeAt().Before(made) && !other.Tree.MadeAfter(recorded)
+	})
 }

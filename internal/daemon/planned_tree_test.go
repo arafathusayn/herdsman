@@ -360,6 +360,66 @@ func TestARecordOfAnEarlierVersionLearnsItsTree(t *testing.T) {
 			t.Errorf("a record in doubt was tied to %+v", known)
 		}
 	})
+	t.Run("not after a hook that changed the trees", func(t *testing.T) {
+		f, trees := namesakes(t, "b")
+		f.recordEarlier("foo", "b/foo", trees["b"])
+		f.hook(map[string]string{"pre-switch": f.swap(trees)})
+		if _, err := f.svc.Go(t.Context(), WorktreeGoRequest{Dir: f.main, Selector: trees["b"]}); err != nil {
+			t.Fatal(err)
+		}
+		if !stands(t, trees["b"]+"-saved") {
+			t.Fatal("the hook did not run")
+		}
+		if known := f.recorded("foo").Tree; known.GitDirID != "" {
+			t.Errorf("the record was tied to %+v", known)
+		}
+	})
+}
+
+// Two worktrees can trade places for a while and be back later. What is done in
+// between must not tie one of them to the other's task for good.
+func TestATreeInAnothersPlaceIsNotTiedToItsTask(t *testing.T) {
+	for name, known := range map[string]bool{"the visitor is known": true, "nothing is known of either": false} {
+		t.Run(name, func(t *testing.T) {
+			f := newCleanFixture(t, "[]")
+			useLedger(t, setupLedger(t).service)
+			journalFor(t, f.svc)
+			visitor, host := filepath.Join(f.root, "alpha"), filepath.Join(f.root, "zulu")
+			fixtureGit(t, f.main, "worktree", "add", "-q", "-b", "feat/alpha", visitor)
+			f.recordEarlier("alpha", "feat/alpha", visitor)
+			if known {
+				f.record("alpha", "feat/alpha", visitor)
+			}
+			fixtureGit(t, f.main, "worktree", "add", "-q", "-b", "feat/zulu", host)
+			f.recordEarlier("zulu", "feat/zulu", host)
+
+			fixtureGit(t, host, "switch", "-q", "--detach")
+			f.move(host, host+"-parked")
+			f.move(visitor, host)
+			fixtureGit(t, host, "switch", "-q", "feat/zulu")
+			if _, err := f.svc.Go(t.Context(), WorktreeGoRequest{Dir: f.main, Selector: host}); err != nil {
+				t.Fatal(err)
+			}
+			if plans, err := f.stopPlan(WorktreeTeardownPlanRequest{Selector: host}); err != nil {
+				t.Fatal(err)
+			} else if reports := f.stop(plans); reports[0].Error != "" {
+				t.Fatalf("%+v", reports)
+			}
+			if got := f.recorded("zulu").Tree; got.GitDirID != "" {
+				t.Errorf("zulu was tied to the visitor: %+v", got)
+			}
+			fixtureGit(t, host, "switch", "-q", "feat/alpha")
+			f.move(host, visitor)
+			f.move(host+"-parked", host)
+			fixtureGit(t, host, "switch", "-q", "feat/zulu")
+
+			for task, tree := range map[string]string{"alpha": visitor, "zulu": host} {
+				if plans := f.plan(WorktreeCleanPlanRequest{Selector: tree}).Plans; len(plans) != 1 || plans[0].Task != task {
+					t.Errorf("%s is taken for %+v", tree, plans)
+				}
+			}
+		})
+	}
 }
 
 // Freeing one tree takes time and runs hooks, so the next is looked up again.

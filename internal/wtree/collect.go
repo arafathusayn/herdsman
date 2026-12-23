@@ -45,9 +45,10 @@ type Row struct {
 	Clone     bool // A repository of its own, so its branches are its own too.
 	IsDefault bool // The branch is the repository's default branch.
 
-	GitDir string    // The folder git keeps about it; empty when that is not known.
-	Record *Worktree // What is recorded for it, if anything is.
-	Doubt  *Doubt    // Why a record that looks like its own is not taken for that.
+	GitDir string           // The folder git keeps about it; empty when that is not known.
+	Tree   gitrefs.Identity // What that folder said when its record was looked for.
+	Record *Worktree        // What is recorded for it, if anything is.
+	Doubt  *Doubt           // Why a record that looks like its own is not taken for that.
 
 	Status        Status
 	Divergence    gitrefs.Divergence // Against the default branch.
