@@ -821,7 +821,11 @@ func TestAHandshakeInTheQueueIsNotSentAgain(t *testing.T) {
 			e, done := r.engine()
 			crashDrive(t, e, p.Spec)
 			done()
-			if err := os.Remove(filepath.Join(p.Folder, ".steps", "handshake-body.sent")); err != nil {
+			stamp, _ := filepath.Glob(filepath.Join(p.Folder, ".steps", "*", "handshake-body.sent"))
+			if len(stamp) != 1 {
+				t.Fatalf("handshake stamps %v", stamp)
+			}
+			if err := os.Remove(stamp[0]); err != nil {
 				t.Fatal(err)
 			}
 			box := filepath.Join(p.Inbox, p.OrchestratorName)

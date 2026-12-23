@@ -254,8 +254,17 @@ func (s *routeService) journalControl(ctx context.Context, call controlCall) (*o
 	if same {
 		return nil, &daemonv1.RouteControl{State: "unchanged", Control: state}, nil
 	}
+	tries, err := s.attempts(call.repo, call.name, starts)
+	if err != nil {
+		return nil, nil, err
+	}
+	if call.verb == route.VerbResume && state == route.ControlStopped {
+		if err := s.refuseUndelivered(call.name, tries); err != nil {
+			return nil, nil, err
+		}
+	}
 	plan, err := route.PlanControl(ctx, route.ControlRequest{
-		Verb: call.verb, Start: start, Generation: len(verbs) + 1, From: state, Note: call.note,
+		Verb: call.verb, Start: start, Earlier: operationsOf(tries), Generation: len(verbs) + 1, From: state, Note: call.note,
 		Grace: call.grace, Force: call.force, KeepFolder: call.keepFolder, KeepWorktrees: call.keepWorktrees, Teardown: call.teardown, Date: s.d.cfg.Now().Format("2006-01-02"),
 	})
 	if err != nil {

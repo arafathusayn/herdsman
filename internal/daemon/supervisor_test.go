@@ -577,10 +577,11 @@ func TestLifecycleExecSuccess(t *testing.T) {
 	}
 	t.Setenv("PATH", bin)
 	_, _, s := newSup(t, "darwin")
-	s.Run, s.Query = nil, nil
+	// The product's own limit: macOS can take seconds to start a new script.
+	s.Run, s.Query, s.Wait = nil, nil, 0
 	s.begin()
 	if loaded, pid, err := s.managed(); !loaded || pid != 4242 || err != nil {
-		t.Fatalf("%v %d", loaded, pid)
+		t.Fatalf("%v %d %v", loaded, pid, err)
 	}
 	if err := s.run("launchctl", "enable", s.service()); err != nil {
 		t.Fatal(err)

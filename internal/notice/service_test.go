@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -240,6 +241,80 @@ func TestNoticeLifecycle(t *testing.T) {
 	}
 	if len(w.kinds(EventReturned)) != 1 {
 		t.Fatalf("returned events: %v", w.events)
+	}
+}
+
+// A returned notice is carried on from its last copy, and not at all once a
+// copy was handled, however often its executions are replaced. An earlier
+// version also made copies of a notice that had one; they follow the same rule.
+func TestOnlyTheLastCopyOfANoticeIsCarriedOn(t *testing.T) {
+	ctx := context.Background()
+	for _, older := range []bool{false, true} {
+		t.Run(map[bool]string{false: "", true: "copies of an earlier version"}[older], func(t *testing.T) {
+			w := newWorld()
+			s := newService(t, w, NewMemStore())
+			var gone []string
+			// replace starts the next execution with what all before it left.
+			replace := func(id string) (runtime.Execution, []Notice) {
+				t.Helper()
+				e := w.add(id, "claude")
+				approved(t, s, e)
+				var got []Notice
+				// A retried step gets the same copies again.
+				for range 2 {
+					got = nil
+					for _, from := range gone {
+						re, err := s.Reissue(ctx, from, id, "op-resume")
+						if err != nil {
+							t.Fatal(err)
+						}
+						got = append(got, re...)
+					}
+				}
+				gone = append(gone, id)
+				return e, got
+			}
+			end := func(id string) {
+				t.Helper()
+				if _, err := s.ReturnExecution(id, "stopped"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a, _ := replace("e-a")
+			first := issue(t, s, a.ID, "k")
+			end(a.ID)
+			b, got := replace("e-b")
+			if len(got) != 1 || !strings.Contains(got[0].Previous, first.ID) {
+				t.Fatalf("the first replacement got %+v", got)
+			}
+			if older {
+				if _, err := s.Issue(ctx, IssueRequest{Key: "reissue:" + first.ID + ":" + b.ID + "-again", Kind: KindBrief, Execution: b.ID, Content: "do k", Issuer: "op", Previous: "notice " + first.ID}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			end(b.ID)
+			c, got := replace("e-c")
+			if len(got) != 1 {
+				t.Fatalf("the second replacement got %+v", got)
+			}
+			claim, err := s.Read(ctx, c, got[0].ID)
+			if err != nil || claim.Token == "" {
+				t.Fatalf("claim: %+v %v", claim, err)
+			}
+			if _, err := s.Ack(ctx, c, got[0].ID, claim.Token, OutcomeCompleted, "shipped"); err != nil {
+				t.Fatal(err)
+			}
+			if older {
+				if _, err := s.Issue(ctx, IssueRequest{Key: "reissue:" + first.ID + ":" + c.ID, Kind: KindBrief, Execution: c.ID, Content: "do k", Issuer: "op", Previous: "notice " + first.ID}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			other := issue(t, s, c.ID, "other")
+			end(c.ID)
+			if _, got := replace("e-d"); len(got) != 1 || !strings.Contains(got[0].Previous, other.ID) {
+				t.Fatalf("after the work was done the next replacement got %+v", got)
+			}
+		})
 	}
 }
 
@@ -881,5 +956,77 @@ func TestRepeatedFinalReportRespectsDeadline(t *testing.T) {
 	}
 	if _, err := s.Ack(ctx, e, n.ID, first.Token, OutcomeCompleted, "report sent"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A failed start and the one after it each give the agent the task under a key
+// of their own. A replacement gets only the later one, which can say something
+// else, and still gets what else is left of both.
+func TestALaterBriefTakesThePlaceOfTheEarlierOne(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld()
+	s := newService(t, w, NewMemStore())
+	// start adds the next execution of the one agent.
+	start := func(id string) {
+		t.Helper()
+		e := w.add(id, "claude")
+		e.Agent = "lead"
+		w.mu.Lock()
+		w.execs[id] = e
+		w.mu.Unlock()
+		approved(t, s, e)
+	}
+	for _, id := range []string{"e-a", "e-b"} {
+		start(id)
+		issue(t, s, id, "brief of "+id)
+		if _, err := s.Issue(ctx, IssueRequest{Key: "dispatch of " + id, Kind: KindDispatch, Execution: id, Content: "dispatch of " + id, Issuer: "op"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.ReturnExecution(id, "ended"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start("e-c")
+	var got []string
+	for _, from := range []string{"e-a", "e-b"} {
+		re, err := s.Reissue(ctx, from, "e-c", "op-resume")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range re {
+			got = append(got, n.Content)
+		}
+	}
+	if want := []string{"dispatch of e-a", "do brief of e-b", "dispatch of e-b"}; !slices.Equal(got, want) {
+		t.Fatalf("the replacement got %q, not %q", got, want)
+	}
+}
+
+// A copy that nobody read keeps what it says of the last claim, so that the
+// next replacement still reads its processing record before it acts.
+func TestAnUnreadCopyKeepsTheLastClaim(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld()
+	s := newService(t, w, NewMemStore())
+	a := w.add("e-a", "claude")
+	approved(t, s, a)
+	first := issue(t, s, a.ID, "k")
+	if claim, err := s.Read(ctx, a, first.ID); err != nil || claim.Token == "" {
+		t.Fatalf("claim: %+v %v", claim, err)
+	}
+	var previous []string
+	for _, step := range [][2]string{{"e-a", "e-b"}, {"e-b", "e-c"}} {
+		if _, err := s.ReturnExecution(step[0], "stopped"); err != nil {
+			t.Fatal(err)
+		}
+		approved(t, s, w.add(step[1], "claude"))
+		got, err := s.Reissue(ctx, step[0], step[1], "op-resume")
+		if err != nil || len(got) != 1 {
+			t.Fatalf("%s got %+v %v", step[1], got, err)
+		}
+		previous = append(previous, got[0].Previous)
+	}
+	if !strings.Contains(previous[0], "/records/"+first.ID+".md") || previous[1] != previous[0] {
+		t.Fatalf("the replacements read %q", previous)
 	}
 }

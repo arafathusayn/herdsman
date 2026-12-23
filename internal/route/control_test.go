@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/snapshot"
@@ -55,6 +56,88 @@ func (r *rig) keysSent(key string) []string {
 		}
 	}
 	return panes
+}
+
+// A person gives the checkpointer's pane another label, and its label to a pane
+// of their own. Pausing and stopping leave both alone.
+func TestAVerbLeavesAPaneThatOnlyHasTheLabel(t *testing.T) {
+	for _, verb := range []route.Verb{route.VerbPause, route.VerbStop} {
+		t.Run(string(verb), func(t *testing.T) {
+			r := newRig(t)
+			_, start, e, done := upped(t, r)
+			defer done()
+			c := herdr.New(r.srv.Socket)
+			own := r.world.PaneByLabel("checkpointer")
+			var split struct {
+				Pane struct {
+					PaneID string `json:"pane_id"`
+				} `json:"pane"`
+			}
+			if err := c.Call(t.Context(), "pane.split", map[string]any{"target_pane_id": own, "direction": "right"}, &split); err != nil {
+				t.Fatal(err)
+			}
+			theirs := split.Pane.PaneID
+			for _, x := range [][2]string{{own, "monitor"}, {theirs, "checkpointer"}} {
+				if err := c.Call(t.Context(), "pane.rename", map[string]any{"pane_id": x[0], "label": x[1]}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.srv.ForgetRequests()
+			if op := drive(t, e, control(t, start, verb, 1).Spec); op.State != ops.OpDone {
+				t.Fatalf("%s: %s", op.State, op.Reason)
+			}
+			if r.world.PaneByLabel("checkpointer") != theirs || r.world.PaneByLabel("monitor") != own {
+				t.Error("a relabelled pane was closed")
+			}
+			if got := r.keysSent("ctrl+c"); len(got) != 0 {
+				t.Errorf("ctrl+c went to %v", got)
+			}
+		})
+	}
+}
+
+// Two Herdr servers give their panes the same ids. A route whose last attempt was
+// on the server of another one does not touch that one's panes.
+func TestAVerbStaysInTheRoutesWorkspace(t *testing.T) {
+	for _, verb := range []route.Verb{route.VerbPause, route.VerbStop} {
+		t.Run(string(verb), func(t *testing.T) {
+			r, there := newRig(t), newRig(t)
+			e, done := r.engine()
+			defer done()
+			p := r.plan(r.request("claude --model opus", "codex"))
+			r.attest(p.Key)
+			first := drive(t, e, failingAfter(t, p.Spec, checkpointerStep(p.Spec)))
+
+			garden := there.request("claude --model opus", "codex")
+			garden.Route = "garden"
+			other := there.plan(garden)
+			there.attest(other.Key)
+			otherEngine, otherDone := there.engine()
+			defer otherDone()
+			if op := drive(t, otherEngine, other.Spec); op.State != ops.OpDone {
+				t.Fatalf("garden: %s: %s", op.State, op.Reason)
+			}
+			if r.world.PaneByLabel("checkpointer") != there.world.PaneByLabel("checkpointer") {
+				t.Fatal("the servers gave their panes other ids")
+			}
+
+			moved := r.request("claude --model opus", "codex")
+			moved.HerdrSocket = there.srv.Socket
+			there.fix.Fail("workspace.create", "internal")
+			second := drive(t, e, retried(t, r.plan(moved).Spec, first, 2))
+			there.fix.Fail("workspace.create", "")
+			if second.State != ops.OpFailed {
+				t.Fatalf("the retry: %s: %s", second.State, second.Reason)
+			}
+			there.srv.ForgetRequests()
+			drive(t, e, control(t, second, verb, 1).Spec)
+			for _, q := range there.srv.Requests() {
+				if q.Method == "pane.close" || q.Method == "pane.send_input" {
+					t.Errorf("garden's pane %v got %s", q.Params["pane_id"], q.Method)
+				}
+			}
+		})
+	}
 }
 
 func TestPauseInterruptsHoldsAndClosesNothing(t *testing.T) {

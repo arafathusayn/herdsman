@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -82,6 +83,9 @@ type controlData struct {
 	Targets    []string `json:"targets,omitempty"`
 	// Force is a delete's --force: the route's agents may still run.
 	Force bool `json:"force,omitempty"`
+	// Start is the start the verb acts on, which owns the verb's records. A
+	// verb journaled before records had an owner has none.
+	Start string `json:"start,omitempty"`
 }
 
 // KindOf returns the operation kind of a verb.
@@ -103,6 +107,50 @@ func IsControlKind(kind string) bool {
 		return true
 	}
 	return false
+}
+
+// Relaunches reports whether a verb starts the route's agents again. A resume
+// after a pause only lets go of the ones that are there.
+func Relaunches(op *ops.Operation) bool {
+	return op.Kind == KindResume && slices.ContainsFunc(op.Steps, func(st ops.Step) bool {
+		return st.Effect == effectAgent || st.Effect == effectCoreSpawn
+	})
+}
+
+// Delivered reports whether one of the operations, a route's starts and their
+// verbs, gave an agent the route's task: a start is done or a brief step is, or
+// the step was cut short and the brief has its record. On herdr-core that is
+// the notice, which issued looks for by its key.
+func Delivered(list []*ops.Operation, issued func(key string) (bool, error)) (bool, error) {
+	for _, op := range list {
+		if op.Kind == OperationKind && op.State == ops.OpDone {
+			return true, nil
+		}
+		for _, st := range op.Steps {
+			if st.Effect != effectBrief && st.Effect != effectCoreBrief || st.State == ops.StepPending {
+				continue
+			}
+			if st.State == ops.StepDone {
+				return true, nil
+			}
+			d, err := decode(st)
+			if err != nil {
+				return false, fmt.Errorf("step %d of operation %s: %w", st.Ordinal, op.ID, err)
+			}
+			sent := false
+			if st.Effect == effectBrief {
+				sent = exists(sentStamp(d))
+			} else if d.Core != nil {
+				if sent, err = issued(briefKey(d)); err != nil {
+					return false, err
+				}
+			}
+			if sent {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // ControlState reads a route's lifecycle state from its verbs, oldest first.
@@ -144,6 +192,9 @@ type ControlRequest struct {
 	Verb Verb
 	// Start is the route's latest journaled start.
 	Start *ops.Operation
+	// Earlier are the route's starts since it was last deleted, that one and
+	// the failed ones before it, and their verbs.
+	Earlier []*ops.Operation
 	// Generation numbers the route's verbs, so that a repeated verb is new work
 	// and a retried one is not.
 	Generation int
@@ -186,7 +237,7 @@ func PlanControl(ctx context.Context, q ControlRequest) (*ControlPlan, error) {
 	if q.Grace == 0 {
 		q.Grace = DefaultGrace
 	}
-	base := stepData{Key: first.Key, Route: first.Route, Repo: first.Repo, Folder: first.Folder, Inbox: first.Inbox, Workspace: first.Workspace, Socket: first.Socket, Executable: first.Executable}
+	base := stepData{Key: first.Key, Route: first.Route, Repo: first.Repo, Folder: first.Folder, Inbox: first.Inbox, Workspace: first.Workspace, Socket: first.Socket, Executable: first.Executable, Start: first.Start}
 	if base.Inbox == "" {
 		// A core start journals its folder step before the inbox is set,
 		// so the route's inbox is the one its channel step names.
@@ -200,11 +251,9 @@ func PlanControl(ctx context.Context, q ControlRequest) (*ControlPlan, error) {
 		}
 		snap := ""
 		if q.Verb == VerbDelete {
-			root, err := snapshotRoot(ctx, first.Repo)
-			if err != nil {
+			if snap, err = snapshotDest(ctx, q, first); err != nil {
 				return nil, err
 			}
-			snap = filepath.Join(root, fmt.Sprintf("%s-%s-%d", first.Route, q.Date, q.Generation))
 			b.remove(snap)
 		}
 		got, err := b.plan(first)
@@ -237,11 +286,9 @@ func PlanControl(ctx context.Context, q ControlRequest) (*ControlPlan, error) {
 		if q.Force {
 			b.stop()
 		}
-		root, err := snapshotRoot(ctx, first.Repo)
-		if err != nil {
+		if plan.Snapshot, err = snapshotDest(ctx, q, first); err != nil {
 			return nil, err
 		}
-		plan.Snapshot = filepath.Join(root, fmt.Sprintf("%s-%s-%d", first.Route, q.Date, q.Generation))
 		b.remove(plan.Snapshot)
 	default:
 		return nil, fmt.Errorf("unknown verb %q", q.Verb)
@@ -297,7 +344,7 @@ func (b *controlBuilder) add(name, effectName, key string, d stepData) {
 }
 
 func (b *controlBuilder) control() *controlData {
-	return &controlData{Verb: b.q.Verb, Generation: b.q.Generation, Agents: b.agents, GraceMS: b.q.Grace.Milliseconds(), Note: b.q.Note, Force: b.q.Verb == VerbDelete && b.q.Force}
+	return &controlData{Verb: b.q.Verb, Generation: b.q.Generation, Agents: b.agents, GraceMS: b.q.Grace.Milliseconds(), Note: b.q.Note, Force: b.q.Verb == VerbDelete && b.q.Force, Start: b.q.Start.ID}
 }
 
 func (b *controlBuilder) with(edit func(*stepData)) stepData {
@@ -358,29 +405,40 @@ func (b *controlBuilder) stop() {
 // prelude is left out on purpose: it already ran and may not be safe to repeat.
 var restartEffects = map[string]bool{effectAgent: true, effectTargets: true, effectAttach: true, effectPropose: true, effectApprove: true, effectService: true}
 
+// repeat adds a step of the start to the verb's own. Decoding names the owner
+// of the start's records in it, so that they stay the start's in another
+// operation; the text of an attach is the verb's own.
+func (b *controlBuilder) repeat(st ops.Step) error {
+	d, err := decode(st)
+	if err != nil {
+		return fmt.Errorf("the journaled start: %w", err)
+	}
+	switch st.Effect {
+	case effectAttach:
+		d.Tag, d.Start = "attach-"+strconv.Itoa(b.q.Generation), b.q.Start.ID
+	case effectApprove, effectAgent:
+		// A halt there names resume, not up, and a new agent leaves the
+		// records of the start's own texts alone.
+		d.Control = b.control()
+	}
+	raw, err := json.Marshal(d)
+	if err != nil {
+		return err
+	}
+	st.Spec = string(raw)
+	b.steps = append(b.steps, st.StepSpec)
+	return nil
+}
+
 func (b *controlBuilder) resume() error {
 	if b.q.From == ControlStopped {
 		for _, st := range b.q.Start.Steps {
 			if !restartEffects[st.Effect] {
 				continue
 			}
-			if st.Effect == effectAttach || st.Effect == effectApprove {
-				d, err := decode(st)
-				if err != nil {
-					return fmt.Errorf("the journaled start: %w", err)
-				}
-				if st.Effect == effectAttach {
-					d.Tag = "attach-" + strconv.Itoa(b.q.Generation)
-				} else {
-					d.Control = b.control() // a halt there names resume, not up
-				}
-				raw, err := json.Marshal(d)
-				if err != nil {
-					return err
-				}
-				st.Spec = string(raw)
+			if err := b.repeat(st); err != nil {
+				return err
 			}
-			b.steps = append(b.steps, st.StepSpec)
 		}
 	}
 	if b.base.Inbox != "" {
@@ -389,11 +447,13 @@ func (b *controlBuilder) resume() error {
 		}
 	}
 	if st, ok := b.hasCheckpointer(); ok && b.q.From == ControlPaused {
-		b.steps = append(b.steps, st.StepSpec)
+		if err := b.repeat(st); err != nil {
+			return err
+		}
 	}
 	for _, name := range b.agents {
 		b.add("tell "+name+" to continue", effectContinue, "continue:"+name, b.with(func(d *stepData) {
-			d.Name, d.Tag = name, "continue-"+strconv.Itoa(b.q.Generation)
+			d.Name, d.Tag, d.Start = name, "continue-"+strconv.Itoa(b.q.Generation), b.q.Start.ID
 		}))
 	}
 	b.add("record the resume", effectRecord, "record", b.base)
@@ -450,6 +510,13 @@ func controlEffects(deps Deps) map[string]ops.Effect {
 
 func controlDir(folder string) string { return filepath.Join(folder, ".control") }
 
+// verbRecord is where a verb's step keeps a record of what it did. The verbs
+// are numbered from 1 for each start, a retry too, so the start is part of the
+// place.
+func verbRecord(d stepData, name string) string {
+	return filepath.Join(controlDir(d.Folder), d.Control.Start, name)
+}
+
 // AgentRow is what one agent was doing when a verb reached it.
 type AgentRow struct {
 	Name   string `json:"name"`
@@ -464,6 +531,9 @@ type ControlRecord struct {
 	Operation  string     `json:"operation"`
 	Time       string     `json:"time"`
 	Agents     []AgentRow `json:"agents"`
+	// Start is the start the verb acted on; a record of an older version has
+	// none.
+	Start string `json:"start,omitempty"`
 }
 
 // ReadControlRecord reads the last verb's record of a route folder.
@@ -480,7 +550,7 @@ func ReadControlRecord(folder string) (*ControlRecord, error) {
 }
 
 func rowPath(d stepData) string {
-	return filepath.Join(controlDir(d.Folder), fmt.Sprintf("row-%d-%s.json", d.Control.Generation, d.Name))
+	return verbRecord(d, fmt.Sprintf("row-%d-%s.json", d.Control.Generation, d.Name))
 }
 
 func writeRow(d stepData, row AgentRow) error {
@@ -517,27 +587,40 @@ func applyInterrupt(ctx context.Context, deps Deps, c *herdr.Client, d stepData)
 	return writeRow(d, row)
 }
 
-func labelledPane(ctx context.Context, c *herdr.Client, workspace, label string) (string, error) {
+// labelledPane is the first pane in the workspace with the label, or empty. With
+// an id it is that pane or none.
+func labelledPane(ctx context.Context, c *herdr.Client, workspace, label, id string) (string, error) {
 	snapshot, err := c.Snapshot(ctx)
 	if err != nil {
 		return "", err
 	}
-	id := workspaceID(snapshot, workspace)
-	if id == "" {
+	within := workspaceID(snapshot, workspace)
+	if within == "" {
 		return "", nil
 	}
 	for _, p := range snapshot.Panes {
-		if p.WorkspaceID == id && labelOf(p) == label {
+		if p.WorkspaceID == within && labelOf(p) == label && (id == "" || p.ID == id) {
 			return p.ID, nil
 		}
 	}
 	return "", nil
 }
 
+// startedPane is the open pane in the route's workspace with the step's label,
+// or empty. Where the start recorded which one it opened for the label, no other
+// is the route's: a person can give the label to any.
+func startedPane(ctx context.Context, c *herdr.Client, d stepData) (string, error) {
+	own, err := openedFor(d)
+	if err != nil {
+		return "", err
+	}
+	return labelledPane(ctx, c, d.Workspace, d.Label, own)
+}
+
 // applyQuiet ends the checkpointer's loop and clears its start record, so that
 // resume starts it again. The pane stays open.
 func applyQuiet(ctx context.Context, _ Deps, c *herdr.Client, d stepData) error {
-	pane, err := labelledPane(ctx, c, d.Workspace, d.Label)
+	pane, err := startedPane(ctx, c, d)
 	if err != nil {
 		return err
 	}
@@ -610,7 +693,7 @@ func probeUnhold(_ context.Context, _ Deps, _ *herdr.Client, d stepData) (ops.Ve
 }
 
 func recordStamp(d stepData) string {
-	return filepath.Join(controlDir(d.Folder), fmt.Sprintf("recorded-%d-%s", d.Control.Generation, d.Control.Verb))
+	return verbRecord(d, fmt.Sprintf("recorded-%d-%s", d.Control.Generation, d.Control.Verb))
 }
 
 // applyRecord writes the verb's record and its run-state line once.
@@ -619,7 +702,7 @@ func applyRecord(_ context.Context, _ Deps, _ *herdr.Client, d stepData) error {
 		return nil
 	}
 	now := time.Now()
-	record := ControlRecord{Verb: d.Control.Verb, Generation: d.Control.Generation, Operation: d.Op, Time: now.UTC().Format(time.RFC3339)}
+	record := ControlRecord{Verb: d.Control.Verb, Generation: d.Control.Generation, Operation: d.Op, Time: now.UTC().Format(time.RFC3339), Start: d.Control.Start}
 	for _, name := range d.Control.Agents {
 		row := AgentRow{Name: name, Status: StatusNotReached}
 		named := d
@@ -685,7 +768,7 @@ func applyLastCall(ctx context.Context, deps Deps, c *herdr.Client, d stepData) 
 }
 
 func applyClosePane(ctx context.Context, deps Deps, c *herdr.Client, d stepData) error {
-	pane, err := labelledPane(ctx, c, d.Workspace, d.Label)
+	pane, err := startedPane(ctx, c, d)
 	if err != nil {
 		return err
 	}
@@ -698,7 +781,7 @@ func applyClosePane(ctx context.Context, deps Deps, c *herdr.Client, d stepData)
 }
 
 func probeClosePane(ctx context.Context, _ Deps, c *herdr.Client, d stepData) (ops.Verdict, string, error) {
-	pane, err := labelledPane(ctx, c, d.Workspace, d.Label)
+	pane, err := startedPane(ctx, c, d)
 	if err != nil {
 		return ops.Unknown, "", err
 	}
@@ -734,7 +817,9 @@ func applyContinue(ctx context.Context, deps Deps, c *herdr.Client, d stepData) 
 		return nil
 	}
 	text := "Continue from where you stopped."
-	if record, err := ReadControlRecord(d.Folder); err == nil {
+	// A record without a start belongs to this one if its verb ran later: an
+	// operation's id sorts by time.
+	if record, err := ReadControlRecord(d.Folder); err == nil && (record.Start == d.Control.Start || record.Start == "" && record.Operation > d.Control.Start) {
 		for _, row := range record.Agents {
 			if row.Name == d.Name && row.Status != StatusNotReached {
 				text += " When the route was " + map[Verb]string{VerbPause: "paused", VerbStop: "stopped"}[record.Verb] + " you were " + row.Status + "."

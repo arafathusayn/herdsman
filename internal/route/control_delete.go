@@ -30,6 +30,17 @@ func snapshotRoot(ctx context.Context, repo string) (string, error) {
 	return filepath.Join(strings.TrimSpace(string(out)), "herdsman", "snapshots", "routes"), nil
 }
 
+// snapshotDest names a delete's own snapshot folder. The start is part of the
+// name: verbs are numbered from 1 for each start, and the worktrees of a
+// repository share the root.
+func snapshotDest(ctx context.Context, q ControlRequest, first stepData) (string, error) {
+	root, err := snapshotRoot(ctx, first.Repo)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, fmt.Sprintf("%s-%s-%d-%s", first.Route, q.Date, q.Generation, q.Start.ID)), nil
+}
+
 // ErrNoRecovery means this build cannot undo a delete, so it refuses one.
 var ErrNoRecovery = errors.New("delete needs the recovery pipeline's snapshot and undo, which this build does not have")
 
@@ -168,9 +179,20 @@ func matchLive(root string, files map[string]snapshot.FileRecord) error {
 	return nil
 }
 
+// takenByAnother reports that the step's snapshot folder holds the snapshot of
+// another operation, which says nothing about what this one removes. A
+// snapshot whose manifest cannot be read is the verification's to refuse.
+func takenByAnother(d stepData) bool {
+	m, err := snapshot.ReadManifest(d.Control.Snapshot)
+	return err == nil && m.Op != d.Op
+}
+
 func verifyCaptures(ctx context.Context, deps Deps, d stepData) error {
 	if deps.Recovery == nil {
 		return ErrNoRecovery
+	}
+	if takenByAnother(d) {
+		return fmt.Errorf("%s is the snapshot of another operation; delete the route again to take its own", d.Control.Snapshot)
 	}
 	if err := deps.Recovery.Verify(ctx, d.Control.Snapshot, targetsOf(d.Control.Captures)); err != nil {
 		return fmt.Errorf("no verified snapshot: %w", err)
@@ -195,7 +217,7 @@ func applySnapshot(ctx context.Context, deps Deps, _ *herdr.Client, d stepData) 
 }
 
 func probeSnapshot(ctx context.Context, deps Deps, _ *herdr.Client, d stepData) (ops.Verdict, string, error) {
-	if deps.Recovery == nil || !exists(d.Control.Snapshot) {
+	if deps.Recovery == nil || !exists(d.Control.Snapshot) || takenByAnother(d) {
 		return ops.Absent, "", nil
 	}
 	if err := verifyCaptures(ctx, deps, d); err != nil {

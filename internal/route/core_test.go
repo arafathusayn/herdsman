@@ -2,7 +2,9 @@ package route_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -34,6 +36,8 @@ type coreRig struct {
 	coreApp func(coreconfig.App) *herdrapp.App
 	// policy reads what governs the repository, when set.
 	policy func(string) (policy.Policy, error)
+	// unread is why the journal cannot be asked for earlier launches, when set.
+	unread error
 	// opened are the providers the steps opened, in order.
 	openedMu sync.Mutex
 	opened   []*core.Provider
@@ -75,7 +79,21 @@ func (r *coreRig) engine() (*ops.Engine, func()) {
 	if r.channel == nil {
 		r.channel = &memChannel{parties: map[string]string{}, held: map[string]bool{}}
 	}
-	return r.rig.engineDeps(route.Deps{Callers: r.callers, PollEvery: time.Millisecond, AgentTimeout: 5 * time.Second, Runtime: reg, Services: r.services, CoreChannel: r.channel, Recovery: r.recovery, Down: r.down, Channels: r.channels, CoreApp: r.coreApp, Policy: r.policy})
+	// The rig has one route and no delete before a resume, so every other
+	// operation is one of the route's.
+	var e *ops.Engine
+	launches := func(_ context.Context, resume string) ([]string, error) {
+		if r.unread != nil {
+			return nil, r.unread
+		}
+		list, err := e.List()
+		if err != nil {
+			return nil, err
+		}
+		return route.LaunchIntents(slices.DeleteFunc(list, func(op *ops.Operation) bool { return op.ID == resume }))
+	}
+	e, done := r.rig.engineDeps(route.Deps{Callers: r.callers, PollEvery: time.Millisecond, AgentTimeout: 5 * time.Second, Runtime: reg, Services: r.services, CoreChannel: r.channel, Recovery: r.recovery, Down: r.down, Channels: r.channels, CoreApp: r.coreApp, Policy: r.policy, Launches: launches})
+	return e, done
 }
 
 // memChannel is the daemon's channel of a core route as a map: who is
@@ -83,6 +101,7 @@ func (r *coreRig) engine() (*ops.Engine, func()) {
 type memChannel struct {
 	mu        sync.Mutex
 	opened    bool
+	inbox     string
 	parties   map[string]string // party name -> execution id
 	approved  map[string]string
 	held      map[string]bool
@@ -92,7 +111,7 @@ type memChannel struct {
 func (m *memChannel) Open(_ context.Context, q route.ChannelOpen) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.opened = true
+	m.opened, m.inbox = true, q.Inbox
 	// The daemon's channel makes the route's inbox, as Open does there.
 	return os.MkdirAll(q.Inbox, 0o700)
 }
@@ -125,11 +144,22 @@ func (m *memChannel) Approved(string) bool {
 	return m.approved != nil && maps.Equal(m.approved, m.parties)
 }
 
-func (m *memChannel) Handshake(context.Context, string, string, string, string) error {
+// Handshake puts the message in the queue, as the daemon's channel does.
+func (m *memChannel) Handshake(_ context.Context, _, from, to, body string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.handshake++
-	return nil
+	id := fmt.Sprintf("m%012d", m.handshake)
+	party := map[string]any{"pane": "p1", "session": map[string]any{"agent": "claude", "kind": "id", "source": "core", "value": "s-1"}}
+	b, err := json.Marshal(map[string]any{"version": 1, "id": id, "from": from, "to": to, "kind": "observation", "reply_to": "", "time": 1, "body": body, "from_identity": party, "to_identity": party})
+	if err != nil {
+		return err
+	}
+	queue := filepath.Join(m.inbox, to, "new")
+	if err := os.MkdirAll(queue, 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(queue, id+".md"), b, 0o600)
 }
 
 func (m *memChannel) Hold(_ context.Context, _, party string, held bool) error {
@@ -614,7 +644,7 @@ func TestCoreManualPairNeedsExactConfirmation(t *testing.T) {
 	}
 	cont()
 	cont() // acknowledge each harness's start line
-	sum, approved, err := route.CorePairState(p.Folder)
+	sum, approved, err := route.CorePairState(op)
 	if err != nil || approved || sum == "" || op.State != ops.OpStopped {
 		t.Fatalf("pending %s %v %v %s: %s", sum, approved, err, op.State, lastError(op))
 	}
@@ -631,7 +661,7 @@ func TestCoreManualPairNeedsExactConfirmation(t *testing.T) {
 	if op.State != ops.OpDone {
 		t.Fatalf("confirmation: %s", lastError(op))
 	}
-	_, approved, err = route.CorePairState(p.Folder)
+	_, approved, err = route.CorePairState(op)
 	if err != nil || !approved {
 		t.Fatalf("approval not persisted: %v", err)
 	}

@@ -52,7 +52,7 @@ func (d *Daemon) operationEffects(db store.Conn) map[string]ops.Effect {
 		d.routeDown = noRouteTasks(d.worktrees)
 	}
 	effects := route.Effects(route.Deps{Callers: d.callers, Channel: routechan.Run, Recovery: d.routeRecovery(), Down: d.routeDown, Teardown: teardown,
-		Runtime: d.runtimeRegistry(), Executions: d.recordExecution, Services: daemonServices{d}, CoreChannel: coreChannel{d}, Channels: routeChannels{d}, CoreApp: d.coreApp, Policy: policyNow})
+		Runtime: d.runtimeRegistry(), Executions: d.recordExecution, Services: daemonServices{d}, CoreChannel: coreChannel{d}, Channels: routeChannels{d}, CoreApp: d.coreApp, Policy: policyNow, Launches: d.launchesBefore})
 	d.worktrees.tasks = d.taskJournal()
 	maps.Copy(effects, d.worktrees.tasks.effects())
 	maps.Copy(effects, d.teardowns.effects())
@@ -94,12 +94,31 @@ func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 		}
 	}
 	if state == route.ControlPaused || state == route.ControlStopped {
+		if state == route.ControlStopped {
+			tries, err := s.attempts(q.Repo, q.Route, starts)
+			if err != nil {
+				return nil, err
+			}
+			if err := s.refuseUndelivered(q.Route, tries); err != nil {
+				return nil, err
+			}
+		}
 		return nil, rpc.Errorf(rpc.FailedPrecondition, "the route is %s; bring it back with: herdsman resume %s", state, q.Route)
 	}
 	var latest *ops.Operation
+	var tries []attempt
 	persisted := ""
 	if len(starts) > 0 && state != route.ControlDeleted {
 		latest = starts[len(starts)-1]
+		if tries, err = s.attempts(q.Repo, q.Route, starts); err != nil {
+			return nil, err
+		}
+		if len(tries) == 0 {
+			return nil, rpc.Errorf(rpc.FailedPrecondition, "the route was deleted while up looked at it; run up again")
+		}
+		if err := refuseResumed(q.Route, tries); err != nil {
+			return nil, err
+		}
 		q.Date = route.DateOf(latest)
 		persisted = route.BackendOf(latest)
 		q.Named = route.NamesOf(latest)
@@ -131,6 +150,11 @@ func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 		// Harness kinds come from the core adapter registry, never herdr.
 		q.Kinds = core.Kinds()
 		c.watch(c.ctx, q.Core.Socket)
+		if latest != nil && latest.State != ops.OpDone {
+			if err := refuseSecondPair(ctx, c, q, tries, req.GetContinue() || !startedOver(latest)); err != nil {
+				return nil, err
+			}
+		}
 	}
 	var plan *route.UpPlan
 	if req.GetContinue() && latest != nil {
@@ -166,6 +190,12 @@ func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 	if len(verdicts) == 0 {
 		verdicts = nil
 	}
+	if latest != nil && startedOver(latest) {
+		acted := len(tries[len(tries)-1].verbs) > 0
+		if plan.Spec, err = route.Retry(plan.Spec, latest, acted); err != nil {
+			return nil, rpc.Errorf(rpc.Internal, "plan the start: %v", err)
+		}
+	}
 	op, err := s.begin(ctx, plan, latest, starts, verdicts, req.GetContinue())
 	if err != nil {
 		return nil, err
@@ -177,6 +207,136 @@ func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 	}
 	s.d.driveLater(op.ID)
 	return &daemonv1.UpResponse{Start: startOf(op)}, nil
+}
+
+// attempt is one start of a route with the verbs that acted on it.
+type attempt struct {
+	start *ops.Operation
+	verbs []*ops.Operation
+}
+
+// attempts are the starts of a route since the last delete that holds, oldest
+// first: the latest one and the failed ones it follows.
+func (s *routeService) attempts(repo, name string, starts []*ops.Operation) ([]attempt, error) {
+	undone := s.undone()
+	var out []attempt
+	for _, start := range slices.Backward(starts) {
+		verbs, err := s.controlOps(repo, name, start.ID)
+		if err != nil {
+			return nil, err
+		}
+		if route.ControlStateUndone(verbs, undone) == route.ControlDeleted {
+			break
+		}
+		out = append(out, attempt{start: start, verbs: verbs})
+	}
+	slices.Reverse(out)
+	return out, nil
+}
+
+func operationsOf(tries []attempt) []*ops.Operation {
+	var out []*ops.Operation
+	for _, try := range tries {
+		out = append(append(out, try.start), try.verbs...)
+	}
+	return out
+}
+
+// startedOver reports whether up makes a new start in place of this one.
+func startedOver(op *ops.Operation) bool {
+	return op.State == ops.OpFailed || op.State == ops.OpStale
+}
+
+// refuseResumed refuses to go on with a start, or to start the route over, when
+// a resume has started its agents again since. The resume launched and told
+// them in a history of its own, so up would do it a second time.
+func refuseResumed(name string, tries []attempt) error {
+	if tries[len(tries)-1].start.State == ops.OpDone {
+		return nil
+	}
+	for _, try := range tries {
+		if try.start.State != ops.OpDone && slices.ContainsFunc(try.verbs, route.Relaunches) {
+			return rpc.Errorf(rpc.FailedPrecondition, "a start of the route did not finish and a resume has started its agents again since; up would launch or tell them a second time; end them and begin again with: herdsman delete %s --force, then up", name)
+		}
+	}
+	return nil
+}
+
+// refuseUndelivered refuses to bring back a stopped route whose agents never
+// got its task. A resume only tells agents to go on, so the task would be lost,
+// and with it what a start sets up before it gives the task. A resume that is
+// already journaled goes on.
+func (s *routeService) refuseUndelivered(name string, tries []attempt) error {
+	if n := len(tries); n > 0 {
+		if verbs := tries[n-1].verbs; len(verbs) > 0 && inFlight(verbs[len(verbs)-1]) {
+			return nil
+		}
+	}
+	got, err := route.Delivered(operationsOf(tries), func(key string) (bool, error) {
+		svc := s.d.noticeSvc()
+		if svc == nil {
+			return false, errors.New("this daemon serves no notices")
+		}
+		_, found, err := svc.ByKey(key)
+		return found, err
+	})
+	if err != nil {
+		return rpc.Errorf(rpc.FailedPrecondition, "whether the route's agents got its task cannot be read: %v", err)
+	}
+	if got {
+		return nil
+	}
+	return rpc.Errorf(rpc.FailedPrecondition, "the route was stopped before its agents got its task, so there is no work to go on with; begin again with: herdsman delete %s --force, then up", name)
+}
+
+// launchesBefore are the launches whose work a resume may carry on: those of
+// the route's starts since its last delete that holds, and of their verbs, that
+// were journaled before the resume.
+func (d *Daemon) launchesBefore(_ context.Context, resume string) ([]string, error) {
+	op, err := d.ops.Get(resume)
+	if err != nil {
+		return nil, err
+	}
+	s := &routeService{d: d}
+	repo, name := route.RepoOf(op), route.Describe(op).Route
+	starts, err := s.starts(route.UpKey(repo, name))
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(starts, func(start *ops.Operation) bool { return start.ID == startOfVerb(op) })
+	if i < 0 {
+		return nil, fmt.Errorf("the start of the resume %s is not in the journal", resume)
+	}
+	tries, err := s.attempts(repo, name, starts[:i+1])
+	if err != nil {
+		return nil, err
+	}
+	if len(tries) == 0 {
+		return nil, fmt.Errorf("the route of the resume %s is deleted", resume)
+	}
+	last := &tries[len(tries)-1]
+	last.verbs = slices.DeleteFunc(last.verbs, func(verb *ops.Operation) bool { return generationOf(verb) >= generationOf(op) })
+	return route.LaunchIntents(operationsOf(tries))
+}
+
+// refuseSecondPair refuses a start on herdr-core while an agent that it does
+// not take over can still be at work: it would launch a second one next to it.
+// A start that goes on takes over the launches of the latest one; a newly
+// planned one has only fresh launches, and the person chooses whether to go on
+// with the agents there are, since the new plan can differ.
+func refuseSecondPair(ctx context.Context, c *coreRuntime, q route.UpRequest, tries []attempt, goesOn bool) error {
+	var adopted *ops.Operation
+	ways := "end them and begin again with: herdsman delete " + q.Route + " --force, then up"
+	if goesOn {
+		adopted = tries[len(tries)-1].start
+	} else {
+		ways = "go on with them with: herdsman up " + q.Route + " --continue, or " + ways
+	}
+	names := route.MayRunOf(ctx, c.provider(q.Core.Socket), operationsOf(tries), adopted)
+	if len(names) == 0 {
+		return nil
+	}
+	return rpc.Errorf(rpc.FailedPrecondition, "earlier launches of the route left agents that may still run: %s; %s", strings.Join(names, ", "), ways)
 }
 
 // heldNames are the names of every other route. A deleted one keeps its names,
@@ -517,7 +677,7 @@ func startOf(op *ops.Operation) *daemonv1.RouteStart {
 	if facts.Inbox != "" {
 		sum, approved, err := route.PairState(facts.Inbox)
 		if route.BackendOf(op) == runtime.BackendCore {
-			sum, approved, err = route.CorePairState(facts.Folder)
+			sum, approved, err = route.CorePairState(op)
 		}
 		if err == nil {
 			pair := &daemonv1.PairStatus{Checksum: sum, Approved: approved}
