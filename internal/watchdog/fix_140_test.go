@@ -199,7 +199,7 @@ func (s *g8SeqSampler) Sample() (sample, error) {
 
 func TestG8SamplerErrorsSkipAndLogThree(t *testing.T) {
 	opts := Options{
-		Command: "web", Scenario: "idle", StateDir: t.TempDir(),
+		Command: "web", Scenario: "idle", StateDir: t.TempDir(), goos: "linux",
 		Budgets: watchFile("linux", "web", "idle", limits.WatchdogBudget{PeakRSSBytes: 1000, FDelta: 3}),
 		getenv:  mapGetenv(nil),
 	}
@@ -226,7 +226,7 @@ func TestG8SamplerErrorsSkipAndLogThree(t *testing.T) {
 	// Three errors in a row skip samples and log one line.
 	var buf2 bytes.Buffer
 	opts2 := Options{
-		Command: "web", Scenario: "idle", StateDir: t.TempDir(),
+		Command: "web", Scenario: "idle", StateDir: t.TempDir(), goos: "linux",
 		Budgets: watchFile("linux", "web", "idle", limits.WatchdogBudget{PeakRSSBytes: 1000}),
 		getenv:  mapGetenv(nil),
 	}
@@ -312,7 +312,7 @@ func (s *g8CountingSampler) Sample() (sample, error) { s.calls++; return sample{
 func TestModeOffStartsNothing(t *testing.T) {
 	smp := &g8CountingSampler{}
 	dir := filepath.Join(t.TempDir(), "flags")
-	opts := Options{Command: "web", Scenario: "idle", StateDir: dir,
+	opts := Options{Command: "web", Scenario: "idle", StateDir: dir, goos: "linux",
 		Budgets: watchFile("linux", "web", "idle", limits.WatchdogBudget{PeakRSSBytes: 1}),
 		getenv:  mapGetenv(map[string]string{"HERDSMAN_WATCHDOG": "off"}), Stderr: &bytes.Buffer{}}
 	h := start(context.Background(), opts, smp, newFakeClock())
@@ -404,7 +404,7 @@ func s1Start(t *testing.T, stderr io.Writer, exit func(int)) *Handle {
 	dir := t.TempDir()
 	_ = os.Chmod(dir, 0o700)
 	after := make(chan int, 16)
-	opts := Options{Command: "web", Scenario: "idle", StateDir: dir, Stderr: stderr,
+	opts := Options{Command: "web", Scenario: "idle", StateDir: dir, Stderr: stderr, goos: "linux",
 		Budgets: watchFile("linux", "web", "idle", limits.WatchdogBudget{PeakRSSBytes: 1}),
 		getenv:  mapGetenv(map[string]string{"HERDSMAN_WATCHDOG": "exit"}), Exit: exit,
 		StopCommand: func() <-chan struct{} { ch := make(chan struct{}); close(ch); return ch },
