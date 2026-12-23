@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/arafathusayn/herdsman/internal/secrets"
 	"github.com/arafathusayn/herdsman/internal/tui/forms"
 	"github.com/arafathusayn/herdsman/sdk/config"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
@@ -359,6 +360,34 @@ func TestFormTerminalsRefuseAnythingElse(t *testing.T) {
 		if _, _, ok := defaultFormTerminals(c.in, c.out); ok {
 			t.Errorf("%T %T read as a terminal", c.in, c.out)
 		}
+	}
+}
+
+// A known secret puts a redacting stream before the terminal; a form and an
+// attached session still need the terminal under it.
+func TestTheTerminalUnderARedactedStreamIsFound(t *testing.T) {
+	device, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0) // a character device, as a terminal is
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer device.Close()
+	file, err := os.Create(filepath.Join(t.TempDir(), "out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	r := secrets.NewRedactor("a-known-secret-value")
+	if got := terminalUnder(r.Writer(device)); got != io.Writer(device) {
+		t.Errorf("the terminal is hidden behind %T", got)
+	}
+	// Output that is kept stays redacted.
+	for _, w := range []io.Writer{r.Writer(file), r.Writer(io.Discard)} {
+		if got := terminalUnder(w); got != w {
+			t.Errorf("%T lost its redaction", got)
+		}
+	}
+	if got := terminalUnder(io.Discard); got != io.Discard {
+		t.Errorf("got %T", got)
 	}
 }
 

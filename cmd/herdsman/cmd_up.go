@@ -639,7 +639,7 @@ func upAttach(ctx context.Context, noAttach bool, stdout, stderr io.Writer) int 
 		_ = tty.Close()
 	}
 	cmd := exec.CommandContext(ctx, "herdr", line...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, stdout, stderr
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, terminalUnder(stdout), terminalUnder(stderr)
 	if err := cmd.Run(); err != nil {
 		fmt.Fprintln(stderr, "herdsman up:", err)
 		return 1
