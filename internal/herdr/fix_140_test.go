@@ -15,7 +15,6 @@ func TestG14AgentPromptEndsWithContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
 	var conns []net.Conn
 	doneAccept := make(chan struct{})
 	go func() {
@@ -29,6 +28,8 @@ func TestG14AgentPromptEndsWithContext(t *testing.T) {
 		}
 	}()
 	t.Cleanup(func() {
+		_ = ln.Close()
+		<-doneAccept
 		for _, c := range conns {
 			_ = c.Close()
 		}
