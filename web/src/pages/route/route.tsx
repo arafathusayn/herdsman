@@ -94,7 +94,10 @@ export function RoutesPage() {
           </Show>
         )}
       </Async>
-      <NotServed what="Pausing, resuming, stopping and deleting a route" />
+      <NotServed
+        what="Pausing, resuming, stopping and deleting a route"
+        terminal="herdsman pause | resume | stop | delete <route>"
+      />
     </PageFrame>
   );
 }

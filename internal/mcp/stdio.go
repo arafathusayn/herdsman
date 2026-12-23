@@ -29,20 +29,38 @@ type connection struct {
 	callsMu sync.Mutex
 	calls   map[string]context.CancelFunc
 	wg      sync.WaitGroup
+	broken  chan struct{} // closed at the first write error
 }
 
 // Serve answers newline-delimited JSON-RPC from in until it ends. Calls still
 // running then are cancelled, since nobody is left to read their answers.
 func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	ctx, stop := context.WithCancel(ctx)
-	c := &connection{server: s, ctx: ctx, out: out, calls: map[string]context.CancelFunc{}}
-	err := c.read(bufio.NewReader(in))
+	defer stop()
+	c := &connection{server: s, ctx: ctx, out: out, calls: map[string]context.CancelFunc{}, broken: make(chan struct{})}
+	done := make(chan error, 1)
+	go func() { done <- c.read(bufio.NewReader(in)) }()
+	var err error
+	select {
+	case err = <-done:
+	case <-c.broken:
+		// Nobody can read an answer, and the reader may wait for input that
+		// never ends: leave it behind.
+		return c.failure()
+	}
 	stop()
 	c.wg.Wait()
 	if errors.Is(err, io.EOF) {
 		err = nil
 	}
-	return errors.Join(err, c.writeErr)
+	return errors.Join(err, c.failure())
+}
+
+// failure is the first write error.
+func (c *connection) failure() error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	return c.writeErr
 }
 
 func (c *connection) read(in *bufio.Reader) error {
@@ -87,6 +105,7 @@ func (c *connection) write(r response) {
 	defer c.writeMu.Unlock()
 	if _, err := c.out.Write(append(data, '\n')); err != nil && c.writeErr == nil {
 		c.writeErr = err
+		close(c.broken)
 	}
 }
 

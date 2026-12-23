@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/arafathusayn/herdsman/internal/sys"
 )
 
 // Runner runs a command and returns its standard output. A failed command
@@ -36,11 +38,36 @@ type Reader struct {
 	Self int
 	// Engine is the container tool; empty picks docker, then podman.
 	Engine string
+	// Began reads when a process was created, more exactly than ps; nil is none.
+	Began func(pid int) (time.Time, error)
 }
 
 // NewReader reads this machine.
 func NewReader() *Reader {
-	return &Reader{Run: ExecRunner, Location: time.Local, GOOS: runtime.GOOS, Self: os.Getpid()}
+	r := &Reader{Run: ExecRunner, Location: time.Local, GOOS: runtime.GOOS, Self: os.Getpid()}
+	if r.GOOS == "linux" {
+		r.Began = sys.Began
+	}
+	return r
+}
+
+// psEarly is how far before the true time a Linux ps start can be: ps adds the
+// boot time and the process's offset from it, each cut to a whole second. The
+// rest is for the tick that sys.Began adds.
+const psEarly = 2*time.Second + 50*time.Millisecond
+
+// began reads when a row's process was created. A time that does not fit the
+// row is dropped, because the pid may belong to another process by now, and
+// the age rule then uses the row's own time.
+func (r *Reader) began(row Process) time.Time {
+	if r.Began == nil {
+		return time.Time{}
+	}
+	began, err := r.Began(row.Pid)
+	if err != nil || began.Before(row.Start) || began.Sub(row.Start) > psEarly {
+		return time.Time{}
+	}
+	return began
 }
 
 const psFormat = "pid=,ppid=,pgid=,lstart=,command="
@@ -106,6 +133,7 @@ func (r *Reader) readProcesses(ctx context.Context) ([]Process, map[int]string, 
 	processes := make([]Process, 0, len(rows))
 	for _, row := range rows {
 		if running[row.Pid] {
+			row.Began = r.began(row)
 			processes = append(processes, row)
 		}
 	}

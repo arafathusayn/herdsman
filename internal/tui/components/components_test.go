@@ -3,6 +3,7 @@ package components
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -588,5 +589,48 @@ func TestPlainWriteErrors(t *testing.T) {
 	p := tui.NewPrompter(strings.NewReader(""), io.Discard)
 	if _, err := NewTextInput("A", "").Ask(p); !errors.Is(err, tui.ErrCanceled) {
 		t.Errorf("%v", err)
+	}
+}
+
+func TestATallListFollowsTheChoice(t *testing.T) {
+	var options []string
+	for i := range 30 {
+		options = append(options, fmt.Sprintf("task-%02d", i))
+	}
+	for name, field := range map[string]Field{"select": NewSelect("Task", options, 0), "multi": NewMultiSelect("Task", options, nil)} {
+		f, _ := send(t, NewForm("T", plain, Entry{Field: field}), tui.Resize{Cols: 80, Rows: 24})
+		for i := range options {
+			view := f.View()
+			if !strings.Contains(view, options[i]) || strings.Count(view, "\n") > 22 {
+				t.Fatalf("%s: option %d is not on the screen:\n%s", name, i, view)
+			}
+			f, _ = send(t, f, key(tui.KeyDown))
+		}
+	}
+	area, _ := send(t, NewForm("T", plain, Entry{Field: NewTextArea("A", strings.Repeat("x\n", 40)+"end")}), tui.Resize{Cols: 80, Rows: 10})
+	if !strings.Contains(area.View(), "end") {
+		t.Errorf("the cursor's line is not on the screen:\n%s", area.View())
+	}
+}
+
+func TestALongLineFollowsTheCursor(t *testing.T) {
+	long := strings.Repeat("0123456789", 20)
+	for name, field := range map[string]Field{"input": NewTextInput("A", long), "area": NewTextArea("A", "first\n"+long), "wide": NewTextInput("A", strings.Repeat("日本", 60))} {
+		f, _ := send(t, NewForm("T", plain, Entry{Field: field}), tui.Resize{Cols: 40, Rows: 24})
+		for step := range 210 {
+			seen := false
+			for _, line := range strings.Split(f.View(), "\n") {
+				before, _, found := strings.Cut(line, "\x1b[7m")
+				seen = seen || found && tui.Width(before) < 40 && strings.Contains(tui.Truncate(line, 40), "\x1b[7m")
+			}
+			if !seen {
+				t.Fatalf("%s: no cursor after %d steps left:\n%s", name, step, f.View())
+			}
+			f, _ = send(t, f, key(tui.KeyLeft))
+		}
+	}
+	short, _ := send(t, NewForm("T", plain, Entry{Field: NewTextInput("A", "short")}), tui.Resize{Cols: 40, Rows: 24})
+	if strings.Contains(short.View(), "…") {
+		t.Errorf("a line that fits was cut:\n%s", short.View())
 	}
 }

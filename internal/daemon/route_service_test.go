@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/route"
@@ -101,9 +102,9 @@ func TestVerifiedCallerIgnoresClaimedFacts(t *testing.T) {
 	inspect := func(pid int) (procFacts, error) {
 		switch pid {
 		case 10:
-			return procFacts{ppid: 20, tty: "ttys9", command: "herdsman up"}, nil
+			return procFacts{ppid: 20, tty: "ttys9", Process: herdr.Process{Command: "herdsman up"}}, nil
 		case 20:
-			return procFacts{ppid: 1, tty: "ttys9", command: "/opt/bin/claude --model x"}, nil
+			return procFacts{ppid: 1, tty: "ttys9", Process: herdr.Process{Command: "/opt/bin/claude --model x"}}, nil
 		}
 		return procFacts{ppid: 1}, nil
 	}
@@ -111,12 +112,14 @@ func TestVerifiedCallerIgnoresClaimedFacts(t *testing.T) {
 	if facts.tty != "/dev/ttys9" || facts.harness != "claude" {
 		t.Fatalf("%+v", facts)
 	}
-	none := func(int) (procFacts, error) { return procFacts{ppid: 1, tty: "??", command: "sshd"}, nil }
+	none := func(int) (procFacts, error) {
+		return procFacts{ppid: 1, tty: "??", Process: herdr.Process{Command: "sshd"}}, nil
+	}
 	if facts = inspectCaller(10, none); facts != (callerFacts{}) {
 		t.Fatalf("%+v", facts)
 	}
 	node := func(int) (procFacts, error) {
-		return procFacts{ppid: 1, tty: "ttys1", command: "node /usr/lib/node_modules/.bin/codex"}, nil
+		return procFacts{ppid: 1, tty: "ttys1", Process: herdr.Process{Command: "node /usr/lib/node_modules/.bin/codex"}}, nil
 	}
 	if facts = inspectCaller(10, node); facts.harness != "codex" {
 		t.Fatalf("a script harness was missed: %+v", facts)
@@ -147,7 +150,7 @@ func TestInspectCallerFindsACommandStartedThroughHerdrCore(t *testing.T) {
 			if i == len(rows)-1 {
 				ppid = 1
 			}
-			return procFacts{ppid: ppid, tty: "ttys26", command: rows[i]}, nil
+			return procFacts{ppid: ppid, tty: "ttys26", Process: herdr.Process{Command: rows[i]}}, nil
 		}
 	}
 	cases := []struct {
@@ -175,6 +178,42 @@ func TestInspectCallerFindsACommandStartedThroughHerdrCore(t *testing.T) {
 				t.Fatalf("got %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+// The app installs herdr-core in a bundle with a space in its name, and an agent
+// can be installed under such a path too.
+func TestInspectCallerReadsProgramPathsWithSpaces(t *testing.T) {
+	const (
+		app = "/Users/u/.local/share/herdr-core/active/Herdr Core.app/Contents/MacOS/herdr-core"
+		tty = "/dev/ttys26"
+	)
+	holder := herdr.Process{Name: app, Command: app + " hold --socket /state/default.holder.b62e89c8.sock"}
+	server := herdr.Process{Name: "/opt/bin/herdr-core", Command: "/opt/bin/herdr-core --hc-launchd /tmp/hc-launchd-1/ready"}
+	up := herdr.Process{Name: "herdsman", Command: "herdsman up r"}
+	shell := herdr.Process{Name: "-zsh", Command: "-zsh"}
+	agent := herdr.Process{Name: "/x/My Tools/v 2/claude", Command: "/x/My Tools/v 2/claude --model x"}
+	script := herdr.Process{Name: "/x/My Tools/v 2/node", Command: "/x/My Tools/v 2/node /usr/lib/codex"}
+	folder := herdr.Process{Name: "/x/claude code/node", Command: "/x/claude code/node cli.js"}
+	for name, tc := range map[string]struct {
+		rows []herdr.Process
+		want callerFacts
+	}{
+		"up is the terminal's program":   {[]herdr.Process{up, holder, server}, callerFacts{tty: tty, coreCommand: "herdsman"}},
+		"typed in the login shell":       {[]herdr.Process{up, shell, holder, server}, callerFacts{tty: tty}},
+		"an agent":                       {[]herdr.Process{up, agent, shell, holder, server}, callerFacts{tty: tty, harness: "claude"}},
+		"a runtime in an agent's folder": {[]herdr.Process{up, folder, shell, holder, server}, callerFacts{tty: tty, harness: "claude"}},
+		"an agent under a runtime":       {[]herdr.Process{up, script, shell, holder, server}, callerFacts{tty: tty, harness: "codex"}},
+	} {
+		got := inspectCaller(10, func(pid int) (procFacts, error) {
+			if pid-10 >= len(tc.rows) {
+				return procFacts{}, errors.New("no such process")
+			}
+			return procFacts{ppid: pid + 1, tty: "ttys26", Process: tc.rows[pid-10]}, nil
+		})
+		if got != tc.want {
+			t.Errorf("%s: got %+v, want %+v", name, got, tc.want)
+		}
 	}
 }
 

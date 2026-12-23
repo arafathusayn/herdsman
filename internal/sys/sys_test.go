@@ -601,3 +601,25 @@ func TestTerminalSize(t *testing.T) {
 		t.Fatal("no error on a file that is not a terminal")
 	}
 }
+
+func TestBeganIsNeverEarly(t *testing.T) {
+	for range 5 {
+		before := time.Now()
+		cmd := exec.Command("sleep", "30")
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		after := time.Now()
+		began, err := Began(cmd.Process.Pid)
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		// A little room for a clock that is being adjusted.
+		const room = 50 * time.Millisecond
+		if err != nil || began.Before(before.Add(-room)) || began.After(after.Add(room)) {
+			t.Fatalf("got %v, %v; want between %v and %v", began, err, before, after)
+		}
+	}
+	if _, err := Began(0); !errors.Is(err, ErrNoProcess) {
+		t.Fatalf("pid 0: %v", err)
+	}
+}
