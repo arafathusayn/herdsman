@@ -25,7 +25,7 @@ func TestV1InterruptAttachNilProcess(t *testing.T) {
 
 func TestV1InterruptAttachKillsIgnoringHelper(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "ready")
-	cmd := exec.Command("sh", "-c", "trap '' INT; touch "+marker+"; sleep 10")
+	cmd := exec.Command("sh", "-c", "trap '' INT; touch "+marker+"; sleep 6")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -49,8 +49,8 @@ func TestV1InterruptAttachKillsIgnoringHelper(t *testing.T) {
 	if err == nil {
 		t.Fatal("interruptAttach returned nil after killing the helper")
 	}
-	if elapsed < 1500*time.Millisecond {
-		t.Fatalf("interruptAttach returned after %v, before its 2s limit", elapsed)
+	if elapsed < 1500*time.Millisecond || elapsed > 4*time.Second {
+		t.Fatalf("interruptAttach returned after %v, want kill after its 2s limit", elapsed)
 	}
 }
 
@@ -115,7 +115,9 @@ func TestV1CheckFailureDuringAttachInterruptsHelper(t *testing.T) {
 	if err := os.WriteFile(path+".lease", lease, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err = Run(context.Background(), path, strings.NewReader(""), io.Discard, io.Discard)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	err = Run(ctx, path, strings.NewReader(""), io.Discard, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "lease expired") {
 		t.Fatalf("Run error = %v, want lease expired after interrupting attach", err)
 	}

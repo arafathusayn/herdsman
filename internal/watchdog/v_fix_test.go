@@ -25,6 +25,9 @@ func TestV1FlagsEdges(t *testing.T) {
 	if err := os.WriteFile(fileDir, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := flagDirOK(fileDir); err == nil || !strings.Contains(err.Error(), "not a directory") {
+		t.Fatalf("flagDirOK(file) = %v, want not a directory", err)
+	}
 	if err := writeFlagFile(fileDir, filepath.Join(fileDir, "x.flag"), map[string]string{"RSS": "watchdog web RSS 2B>1B"}); err == nil {
 		t.Fatal("writeFlagFile accepted a file as flag folder")
 	}
@@ -51,8 +54,8 @@ func TestV1FlagsEdges(t *testing.T) {
 	if err := os.WriteFile(parentFile, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeFlagFile(filepath.Join(parentFile, "child"), filepath.Join(parentFile, "child", "x.flag"), map[string]string{"RSS": "watchdog web RSS 2B>1B"}); err == nil {
-		t.Fatal("MkdirAll error not returned")
+	if err := writeFlagFile(filepath.Join(parentFile, "child"), filepath.Join(parentFile, "child", "x.flag"), map[string]string{"RSS": "watchdog web RSS 2B>1B"}); err == nil || !strings.Contains(err.Error(), "not a directory") {
+		t.Fatalf("MkdirAll error = %v, want not a directory", err)
 	}
 	// CreateTemp error: read-only owned folder (not group/other writable).
 	ro := filepath.Join(t.TempDir(), "ro")
@@ -86,7 +89,7 @@ func TestV1FlagsEdges(t *testing.T) {
 	if pidAlive(0) || pidAlive(-3) {
 		t.Fatal("pidAlive accepted non-positive pid")
 	}
-	for _, name := range []string{"noflag", "web-abc.flag", "web-0.flag", "web-.flag"} {
+	for _, name := range []string{"noflag", "web-123", "web-abc.flag", "web-0.flag", "web-.flag"} {
 		if _, ok := parseFlagPID(name); ok {
 			t.Errorf("parseFlagPID(%q) accepted", name)
 		}
