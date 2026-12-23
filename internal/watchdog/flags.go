@@ -3,9 +3,11 @@ package watchdog
 import (
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -13,8 +15,13 @@ import (
 	"time"
 )
 
+const maxFlagBytes = 64 << 10
+
 func ResolveDir(getenv func(string) string) string {
 	if v := getenv("HERDSMAN_WATCHDOG_DIR"); v != "" {
+		if !filepath.IsAbs(v) {
+			return ""
+		}
 		return v
 	}
 	base := getenv("HERDSMAN_STATE_DIR")
@@ -24,14 +31,24 @@ func ResolveDir(getenv func(string) string) string {
 	if base == "" {
 		base = filepath.Join(getenv("HOME"), ".herdsman-private")
 	}
-	return filepath.Join(base, "watchdog")
+	dir := filepath.Join(base, "watchdog")
+	if !filepath.IsAbs(dir) {
+		return ""
+	}
+	return dir
 }
 
 func resolveOptionsDir(opts Options, getenv func(string) string) string {
 	if v := getenv("HERDSMAN_WATCHDOG_DIR"); v != "" {
+		if !filepath.IsAbs(v) {
+			return ""
+		}
 		return v
 	}
 	if opts.StateDir != "" {
+		if !filepath.IsAbs(opts.StateDir) {
+			return ""
+		}
 		return opts.StateDir
 	}
 	return ResolveDir(getenv)
@@ -56,14 +73,44 @@ func flagFileName(command string, pid int) string {
 	return fmt.Sprintf("%s-%d.flag", sanitizeCommand(command), pid)
 }
 
+func flagDirOK(dir string) error {
+	if dir == "" || !filepath.IsAbs(dir) {
+		return fmt.Errorf("flag folder %q is not an absolute path", dir)
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("flag folder %s is not a directory", dir)
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || int(st.Uid) != os.Getuid() {
+		return fmt.Errorf("flag folder %s is not owned by this user", dir)
+	}
+	if fi.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("flag folder %s is writable by group or others", dir)
+	}
+	return nil
+}
+
 func writeFlagFile(dir, path string, flags map[string]string) error {
 	if len(flags) == 0 {
+		if path == "" {
+			return nil
+		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		return nil
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if dir == "" || !filepath.IsAbs(dir) || path == "" {
+		return fmt.Errorf("flag folder %q is not an absolute path", dir)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if err := flagDirOK(dir); err != nil {
 		return err
 	}
 	lines := make([]string, 0, len(flags))
@@ -80,7 +127,7 @@ func writeFlagFile(dir, path string, flags map[string]string) error {
 		_ = f.Close()
 		_ = os.Remove(tmp)
 	}
-	if err := f.Chmod(0o644); err != nil {
+	if err := f.Chmod(0o600); err != nil {
 		cleanup()
 		return err
 	}
@@ -100,24 +147,56 @@ func writeFlagFile(dir, path string, flags map[string]string) error {
 }
 
 func ReadFlags(dir string) []string {
+	if flagDirOK(dir) != nil {
+		return nil
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
 	}
 	seen := map[string]bool{}
+	now := time.Now()
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".flag") {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".flag") {
 			continue
 		}
-		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		fd, err := syscall.Open(filepath.Join(dir, name), syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 		if err != nil {
 			continue
 		}
+		f := os.NewFile(uintptr(fd), filepath.Join(dir, name))
+		fi, err := f.Stat()
+		if err != nil || !fi.Mode().IsRegular() || fi.Size() < 0 || fi.Size() > maxFlagBytes {
+			_ = f.Close()
+			continue
+		}
+		if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Getuid() {
+			_ = f.Close()
+			continue
+		}
+		b, err := io.ReadAll(io.LimitReader(f, maxFlagBytes+1))
+		_ = f.Close()
+		if err != nil || len(b) > maxFlagBytes {
+			continue
+		}
+		pid, hasPID := parseFlagPID(name)
+		exited := false
+		if hasPID && !pidAlive(pid) {
+			if now.Sub(fi.ModTime()) > time.Hour {
+				continue
+			}
+			exited = true
+		}
 		for _, line := range strings.Split(string(b), "\n") {
 			line = strings.TrimSpace(line)
-			if strings.HasPrefix(line, "watchdog ") {
-				seen[line] = true
+			if !canonicalFlagRE.MatchString(line) {
+				continue
 			}
+			if exited {
+				line += " (exited)"
+			}
+			seen[line] = true
 		}
 	}
 	out := make([]string, 0, len(seen))
@@ -128,6 +207,8 @@ func ReadFlags(dir string) []string {
 	return out
 }
 
+// pidAlive checks the pid only. A reused pid is not detected: Signal(0)
+// reports the process that took the number as alive.
 func pidAlive(pid int) bool {
 	if pid <= 0 {
 		return false
@@ -160,6 +241,9 @@ func parseFlagPID(name string) (int, bool) {
 }
 
 func trimStale(dir string, now time.Time) {
+	if flagDirOK(dir) != nil {
+		return
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
@@ -198,8 +282,12 @@ func formatCPU(ms float64) string {
 }
 
 func canonicalFlag(command, metric string, r reading) string {
-	return fmt.Sprintf("watchdog %s %s %s>=%s", command, metric, r.actual, r.budget)
+	return fmt.Sprintf("watchdog %s %s %s>%s", command, metric, r.actual, r.budget)
 }
+
+// canonicalFlagRE matches exactly the line canonicalFlag writes. Reading only
+// this shape rejects control characters, ANSI escapes and "<-- " at once.
+var canonicalFlagRE = regexp.MustCompile(`^watchdog [A-Za-z0-9][A-Za-z0-9._ -]* (?:CPU -?[0-9]+ms>-?[0-9]+ms/30s|(?:RSS|GROWTH) -?[0-9]+B>-?[0-9]+B|FDS -?[0-9]+>-?[0-9]+)$`)
 
 func warningLine(command, metric string, r reading, sustained time.Duration, mode Mode) string {
 	ending := "(warning only; HERDSMAN_WATCHDOG=exit to exit)"

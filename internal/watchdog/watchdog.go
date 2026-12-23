@@ -41,6 +41,9 @@ type Options struct {
 	// StopCommand asks the command to stop through its interrupt path, off the
 	// watcher goroutine. A returned channel reports when cleanup is complete.
 	StopCommand func() <-chan struct{}
+	// NoFDS turns the descriptor check off for commands whose clients open
+	// connections of their own.
+	NoFDS       bool
 	goos        string
 	getenv      func(string) string
 	afterSample func(int)
@@ -272,6 +275,8 @@ func start(ctx context.Context, opts Options, smp sampler, clk clock) *Handle {
 }
 
 func chooseEntry(f *limits.File, goos, command, scenario string) (limits.Entry, bool) {
+	// light is tried before idle on purpose: a command with both entries is
+	// budgeted for its active clients.
 	if e, ok := limits.Lookup(f, goos, command, "light"); ok {
 		return e, true
 	}
@@ -283,6 +288,9 @@ func chooseEntry(f *limits.File, goos, command, scenario string) (limits.Entry, 
 }
 
 func flagPath(dir, command string, pid int) string {
+	if dir == "" || !filepath.IsAbs(dir) {
+		return ""
+	}
 	return filepath.Join(dir, flagFileName(command, pid))
 }
 
@@ -321,6 +329,7 @@ type watcher struct {
 	fallbackLog bool
 	exitCalled  bool
 	writeErrLog bool
+	sampleErrs  int
 }
 
 func newWatcher(h *Handle, opts Options, mode Mode, getenv func(string) string, entry limits.Entry, smp sampler, clk clock) *watcher {
@@ -341,7 +350,7 @@ func newWatcher(h *Handle, opts Options, mode Mode, getenv func(string) string, 
 	if entry.Watchdog.GrowthBytes > 0 {
 		w.order = append(w.order, "GROWTH")
 	}
-	if entry.Watchdog.FDelta > 0 {
+	if entry.Watchdog.FDelta > 0 && !opts.NoFDS {
 		w.order = append(w.order, "FDS")
 	}
 	for _, name := range w.order {
@@ -360,8 +369,15 @@ func (w *watcher) run(ctx context.Context) {
 		case at := <-w.clk.After(w.interval):
 			s, err := w.smp.Sample()
 			if err != nil {
+				// A failed sample is skipped, not counted; after three in
+				// a row say so once.
+				w.sampleErrs++
+				if w.sampleErrs == 3 {
+					fmt.Fprintf(w.opts.Stderr, "herdsman watchdog: sampling failed 3 times: %v\n", err)
+				}
 				continue
 			}
+			w.sampleErrs = 0
 			n++
 			w.samples[n%len(w.samples)] = sampleRecord{at: at, s: s}
 			if n == 2 {
@@ -392,6 +408,20 @@ func (w *watcher) process(n int) {
 	if cur.s.Fallback && !w.fallbackLog {
 		w.fallbackLog = true
 		fmt.Fprintf(w.opts.Stderr, "herdsman watchdog: OS RSS unavailable; using runtime/metrics fallback (goroutines=%d)\n", cur.s.Goroutines)
+		changed := false
+		for _, name := range []string{"CPU", "FDS"} {
+			if _, ok := w.metrics[name]; ok {
+				delete(w.metrics, name)
+			}
+			if _, ok := w.activeFlags[name]; ok {
+				delete(w.activeFlags, name)
+				changed = true
+			}
+		}
+		if changed {
+			w.writeFlags()
+		}
+		w.h.breached.Store(len(w.activeFlags) > 0)
 	}
 	for _, r := range w.evaluate(n) {
 		m := w.metrics[r.name]
@@ -434,7 +464,7 @@ func (w *watcher) evaluate(n int) []metricResult {
 			v := int64(cur.s.FDs)
 			out = append(out, metricResult{
 				name: "FDS", breach: v > limit,
-				reading: reading{actual: strconv.FormatInt(v, 10), budget: strconv.FormatInt(w.entry.Watchdog.FDelta, 10)},
+				reading: reading{actual: strconv.FormatInt(v, 10), budget: strconv.FormatInt(limit, 10)},
 			})
 		}
 	}

@@ -103,6 +103,7 @@ func newRigSampler(t *testing.T, opts Options, smp sampler, fs *fakeSampler) *ri
 	if opts.StateDir == "" {
 		opts.StateDir = t.TempDir()
 	}
+	_ = os.Chmod(opts.StateDir, 0o700)
 	if opts.goos == "" {
 		opts.goos = "linux"
 	}
@@ -195,7 +196,7 @@ func TestBreachThenRecovery(t *testing.T) {
 	}
 	flag := flagPath(r.dir, "web", os.Getpid())
 	b, err := os.ReadFile(flag)
-	if err != nil || string(b) != "watchdog web RSS 2000B>=1000B\n" {
+	if err != nil || string(b) != "watchdog web RSS 2000B>1000B\n" {
 		t.Fatalf("flag file = %q, %v", b, err)
 	}
 	if !r.h.Breached() {
@@ -283,11 +284,11 @@ func TestEarliestTimesBoundaryAndFormat(t *testing.T) {
 		r.step(t)
 		s := r.stderr.String()
 		if count(s, "herdsman watchdog: web RSS=1001B budget=1000B sustained=15s") != 1 ||
-			count(s, "herdsman watchdog: web FDS=15 budget=4 sustained=15s") != 1 {
+			count(s, "herdsman watchdog: web FDS=15 budget=14 sustained=15s") != 1 {
 			t.Fatalf("t25 warnings = %q", s)
 		}
 		flags := ReadFlags(r.dir)
-		want := []string{"watchdog web FDS 15>=4", "watchdog web RSS 1001B>=1000B"}
+		want := []string{"watchdog web FDS 15>14", "watchdog web RSS 1001B>1000B"}
 		if strings.Join(flags, "\n") != strings.Join(want, "\n") {
 			t.Fatalf("flags = %v, want %v", flags, want)
 		}
@@ -318,7 +319,7 @@ func TestEarliestTimesBoundaryAndFormat(t *testing.T) {
 			t.Fatalf("t50 warnings = %q", s)
 		}
 		flags := ReadFlags(r.dir)
-		want := []string{"watchdog web CPU 10ms>=5ms/30s", "watchdog web GROWTH 200B>=100B"}
+		want := []string{"watchdog web CPU 10ms>5ms/30s", "watchdog web GROWTH 200B>100B"}
 		if strings.Join(flags, "\n") != strings.Join(want, "\n") {
 			t.Fatalf("flags = %v, want %v", flags, want)
 		}
@@ -353,6 +354,7 @@ func TestExit76OnceAndWarnNoExit(t *testing.T) {
 	}
 	t.Run("exit", func(t *testing.T) {
 		dir := t.TempDir()
+		_ = os.Chmod(dir, 0o700)
 		exits := make(chan int, 4)
 		cleanup := make(chan struct{})
 		stopEntered := make(chan bool, 1)
@@ -395,7 +397,7 @@ func TestExit76OnceAndWarnNoExit(t *testing.T) {
 			t.Fatalf("warning = %q", r.stderr.String())
 		}
 		flag := flagPath(dir, "web", os.Getpid())
-		if b, err := os.ReadFile(flag); err != nil || string(b) != "watchdog web RSS 2000B>=1000B\n" {
+		if b, err := os.ReadFile(flag); err != nil || string(b) != "watchdog web RSS 2000B>1000B\n" {
 			t.Fatalf("flag file = %q, %v", b, err)
 		}
 		close(cleanup)
@@ -444,6 +446,7 @@ func TestExit76OnceAndWarnNoExit(t *testing.T) {
 
 func TestExitCleanupHangsFallsBackAfterTimeout(t *testing.T) {
 	dir := t.TempDir()
+	_ = os.Chmod(dir, 0o700)
 	exits := make(chan int, 4)
 	cleanup := make(chan struct{})
 	stopCalled := make(chan struct{}, 1)
@@ -503,6 +506,7 @@ func TestInvalidWatchdogEnv(t *testing.T) {
 	var buf bytes.Buffer
 	var exits []int
 	dir := t.TempDir()
+	_ = os.Chmod(dir, 0o700)
 	opts := Options{
 		Command: "web", Scenario: "idle", StateDir: dir, Stderr: &buf,
 		getenv: mapGetenv(map[string]string{"HERDSMAN_WATCHDOG": "bogus"}),
@@ -630,7 +634,7 @@ func TestGoMetricsFallback(t *testing.T) {
 		if !strings.Contains(r.stderr.String(), "herdsman watchdog: web RSS=2000B budget=1000B sustained=15s") {
 			t.Fatalf("fallback warning = %q", r.stderr.String())
 		}
-		if flags := ReadFlags(r.dir); len(flags) != 1 || flags[0] != "watchdog web RSS 2000B>=1000B" {
+		if flags := ReadFlags(r.dir); len(flags) != 1 || flags[0] != "watchdog web RSS 2000B>1000B" {
 			t.Fatalf("fallback flags = %v", flags)
 		}
 	})
@@ -700,6 +704,7 @@ func TestDirResolution(t *testing.T) {
 
 func TestFlagFileLifecycleStaleTrim(t *testing.T) {
 	dir := t.TempDir()
+	_ = os.Chmod(dir, 0o700)
 	deadPID := 1 << 30
 	if pidAlive(deadPID) {
 		t.Fatalf("test dead pid %d is alive", deadPID)
@@ -715,10 +720,10 @@ func TestFlagFileLifecycleStaleTrim(t *testing.T) {
 		}
 	}
 	now := newFakeClock().Now()
-	write(fmt.Sprintf("old-%d.flag", deadPID), "watchdog old RSS 1B>=0B\n", now.Add(-2*time.Hour))
-	write(fmt.Sprintf("recent-%d.flag", deadPID), "watchdog recent RSS 1B>=0B\n", now.Add(-30*time.Minute))
-	write(fmt.Sprintf("live-%d.flag", os.Getpid()), "watchdog live RSS 1B>=0B\n", now.Add(-2*time.Hour))
-	write("malformed.flag", "watchdog bad RSS 1B>=0B\n", now.Add(-2*time.Hour))
+	write(fmt.Sprintf("old-%d.flag", deadPID), "watchdog old RSS 1B>0B\n", now.Add(-2*time.Hour))
+	write(fmt.Sprintf("recent-%d.flag", deadPID), "watchdog recent RSS 1B>0B\n", now.Add(-30*time.Minute))
+	write(fmt.Sprintf("live-%d.flag", os.Getpid()), "watchdog live RSS 1B>0B\n", now.Add(-2*time.Hour))
+	write("malformed.flag", "watchdog bad RSS 1B>0B\n", now.Add(-2*time.Hour))
 
 	opts := Options{Command: "web", Scenario: "idle", StateDir: dir, Budgets: watchFile("linux", "web", "idle", limits.WatchdogBudget{PeakRSSBytes: 100})}
 	vals := payload(6, func(i int) sample { return sample{Trigger: 500} })
@@ -734,10 +739,10 @@ func TestFlagFileLifecycleStaleTrim(t *testing.T) {
 	r.stepN(t, 5)
 	own := flagPath(dir, "web", os.Getpid())
 	b, err := os.ReadFile(own)
-	if err != nil || string(b) != "watchdog web RSS 500B>=100B\n" {
+	if err != nil || string(b) != "watchdog web RSS 500B>100B\n" {
 		t.Fatalf("own flag = %q, %v", b, err)
 	}
-	if st, err := os.Stat(own); err != nil || st.Mode().Perm() != 0o644 {
+	if st, err := os.Stat(own); err != nil || st.Mode().Perm() != 0o600 {
 		t.Fatalf("own flag mode = %v, %v", st, err)
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) > 0 {
@@ -747,12 +752,12 @@ func TestFlagFileLifecycleStaleTrim(t *testing.T) {
 			}
 		}
 	}
-	write("extra.flag", "watchdog extra FDS 9>=4\nwatchdog web RSS 500B>=100B\n", now)
+	write("extra.flag", "watchdog extra FDS 9>4\nwatchdog web RSS 500B>100B\n", now)
 	flags := ReadFlags(dir)
 	if !sort.StringsAreSorted(flags) {
 		t.Fatalf("ReadFlags not sorted: %v", flags)
 	}
-	want := []string{"watchdog bad RSS 1B>=0B", "watchdog extra FDS 9>=4", "watchdog live RSS 1B>=0B", "watchdog recent RSS 1B>=0B", "watchdog web RSS 500B>=100B"}
+	want := []string{"watchdog bad RSS 1B>0B", "watchdog extra FDS 9>4", "watchdog live RSS 1B>0B", "watchdog web RSS 500B>100B"}
 	if strings.Join(flags, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("ReadFlags = %v, want %v", flags, want)
 	}
@@ -784,10 +789,10 @@ func TestCanonicalFlagsAllMetrics(t *testing.T) {
 		canon  string
 		warn   string
 	}{
-		{"CPU", reading{"10ms", "5ms/30s"}, "watchdog web CPU 10ms>=5ms/30s", "herdsman watchdog: web CPU=10ms budget=5ms/30s sustained=15s (warning only; HERDSMAN_WATCHDOG=exit to exit)"},
-		{"RSS", reading{"41943040B", "33554432B"}, "watchdog web RSS 41943040B>=33554432B", "herdsman watchdog: web RSS=41943040B budget=33554432B sustained=15s (warning only; HERDSMAN_WATCHDOG=exit to exit)"},
-		{"GROWTH", reading{"4194304B", "2097152B"}, "watchdog web GROWTH 4194304B>=2097152B", "herdsman watchdog: web GROWTH=4194304B budget=2097152B sustained=15s (warning only; HERDSMAN_WATCHDOG=exit to exit)"},
-		{"FDS", reading{"12", "4"}, "watchdog web FDS 12>=4", "herdsman watchdog: web FDS=12 budget=4 sustained=15s (warning only; HERDSMAN_WATCHDOG=exit to exit)"},
+		{"CPU", reading{"10ms", "5ms/30s"}, "watchdog web CPU 10ms>5ms/30s", "herdsman watchdog: web CPU=10ms budget=5ms/30s sustained=15s (warning only; HERDSMAN_WATCHDOG=exit to exit)"},
+		{"RSS", reading{"41943040B", "33554432B"}, "watchdog web RSS 41943040B>33554432B", "herdsman watchdog: web RSS=41943040B budget=33554432B sustained=15s (warning only; HERDSMAN_WATCHDOG=exit to exit)"},
+		{"GROWTH", reading{"4194304B", "2097152B"}, "watchdog web GROWTH 4194304B>2097152B", "herdsman watchdog: web GROWTH=4194304B budget=2097152B sustained=15s (warning only; HERDSMAN_WATCHDOG=exit to exit)"},
+		{"FDS", reading{"12", "4"}, "watchdog web FDS 12>4", "herdsman watchdog: web FDS=12 budget=4 sustained=15s (warning only; HERDSMAN_WATCHDOG=exit to exit)"},
 	}
 	for _, c := range cases {
 		if got := canonicalFlag("web", c.metric, c.r); got != c.canon {
@@ -828,6 +833,7 @@ func TestSamplesStayBoundedAndResultsMatch(t *testing.T) {
 		vals[n-1] = s
 	}
 	dir := t.TempDir()
+	_ = os.Chmod(dir, 0o700)
 	after := make(chan int, 1)
 	opts := Options{Command: "long", Scenario: "idle", StateDir: dir, Budgets: f, goos: "linux", getenv: mapGetenv(nil),
 		afterSample: func(n int) { after <- n }}
@@ -858,7 +864,7 @@ func TestSamplesStayBoundedAndResultsMatch(t *testing.T) {
 	}
 	for _, want := range []string{
 		"herdsman watchdog: long RSS=2000B budget=1000B sustained=15s",
-		"herdsman watchdog: long FDS=15 budget=4 sustained=15s",
+		"herdsman watchdog: long FDS=15 budget=14 sustained=15s",
 		"herdsman watchdog: long GROWTH=200B budget=100B sustained=15s",
 		"herdsman watchdog: long CPU=10ms budget=5ms/30s sustained=15s",
 	} {
@@ -867,10 +873,10 @@ func TestSamplesStayBoundedAndResultsMatch(t *testing.T) {
 		}
 	}
 	wantFlags := []string{
-		"watchdog long CPU 10ms>=5ms/30s",
-		"watchdog long FDS 15>=4",
-		"watchdog long GROWTH 200B>=100B",
-		"watchdog long RSS 2000B>=1000B",
+		"watchdog long CPU 10ms>5ms/30s",
+		"watchdog long FDS 15>14",
+		"watchdog long GROWTH 200B>100B",
+		"watchdog long RSS 2000B>1000B",
 	}
 	if got := ReadFlags(dir); strings.Join(got, "\n") != strings.Join(wantFlags, "\n") {
 		t.Fatalf("flags = %v, want %v", got, wantFlags)

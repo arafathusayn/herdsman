@@ -1,0 +1,304 @@
+package watchdog
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/arafathusayn/herdsman/internal/limits"
+	"github.com/arafathusayn/herdsman/internal/sys"
+)
+
+func TestFlagModesFreshHomeAndRefusal(t *testing.T) {
+	home := t.TempDir()
+	dir := ResolveDir(mapGetenv(map[string]string{"HOME": home}))
+	path := filepath.Join(dir, "web-1.flag")
+	if err := writeFlagFile(dir, path, map[string]string{"RSS": "watchdog web RSS 2B>1B"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		p    string
+		want os.FileMode
+	}{
+		{filepath.Join(home, ".herdsman-private"), 0o700},
+		{dir, 0o700},
+		{path, 0o600},
+	} {
+		st, err := os.Stat(c.p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := st.Mode().Perm(); got != c.want {
+			t.Errorf("%s mode = %04o, want %04o", c.p, got, c.want)
+		}
+	}
+	shared := filepath.Join(home, "shared")
+	if err := os.Mkdir(shared, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(shared, 0o777)
+	if err := writeFlagFile(shared, filepath.Join(shared, "web-2.flag"), map[string]string{"RSS": "watchdog web RSS 2B>1B"}); err == nil {
+		t.Fatal("writeFlagFile accepted a group/other-writable folder")
+	}
+	if _, err := os.Stat(filepath.Join(shared, "web-2.flag")); !os.IsNotExist(err) {
+		t.Fatalf("flag written in refused folder: %v", err)
+	}
+}
+
+func TestReadFlagsRejectsUnsafeShapes(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.Chmod(dir, 0o700)
+	write := func(name, content string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("ok-1.flag", "watchdog web RSS 2B>1B\n", 0o600)
+	write("ansi-1.flag", "watchdog web FDS 99>3 \x1b[31mRED\x07\n", 0o600)
+	write("arrow-1.flag", "watchdog foo <-- bar\n", 0o600)
+	write("oldshape-1.flag", "watchdog web RSS 2B>=1B\n", 0o600)
+	target := filepath.Join(t.TempDir(), "secret")
+	_ = os.WriteFile(target, []byte("watchdog fake RSS 2B>1B\n"), 0o600)
+	if err := os.Symlink(target, filepath.Join(dir, "link-1.flag")); err != nil {
+		t.Fatal(err)
+	}
+	big := append([]byte("watchdog big RSS 2B>1B\n"), bytes.Repeat([]byte("\n"), 65<<10)...)
+	write("big-1.flag", string(big), 0o600)
+	flags := ReadFlags(dir)
+	for _, f := range flags {
+		if strings.ContainsAny(f, "\x1b\x07<") || strings.Contains(f, "fake") || strings.Contains(f, "big") || strings.Contains(f, ">=") {
+			t.Errorf("unsafe flag accepted: %q", f)
+		}
+	}
+	if len(flags) != 1 || flags[0] != "watchdog web RSS 2B>1B" {
+		t.Fatalf("ReadFlags = %q", flags)
+	}
+	// A group/other-writable folder yields nothing.
+	bad := filepath.Join(t.TempDir(), "bad")
+	_ = os.Mkdir(bad, 0o777)
+	_ = os.Chmod(bad, 0o777)
+	_ = os.WriteFile(filepath.Join(bad, "web-1.flag"), []byte("watchdog web RSS 2B>1B\n"), 0o600)
+	if got := ReadFlags(bad); got != nil {
+		t.Fatalf("ReadFlags on writable folder = %v", got)
+	}
+}
+
+func TestReadFlagsFIFODoesNotBlock(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.Chmod(dir, 0o700)
+	if err := syscall.Mkfifo(filepath.Join(dir, "hang-1.flag"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan []string, 1)
+	go func() { done <- ReadFlags(dir) }()
+	select {
+	case got := <-done:
+		if len(got) != 0 {
+			t.Fatalf("FIFO read %v", got)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("ReadFlags blocked on FIFO")
+	}
+}
+
+func TestReadFlagsDeadSuffixAndHour(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.Chmod(dir, 0o700)
+	dead := 1 << 30
+	write := func(name, line string, age time.Duration) {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(line+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mod := time.Now().Add(-age)
+		if err := os.Chtimes(p, mod, mod); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("wait-"+itoa(dead)+".flag", "watchdog wait RSS 2B>1B", 30*time.Minute)
+	write("old-"+itoa(dead)+".flag", "watchdog old RSS 2B>1B", 2*time.Hour)
+	write("live-"+itoa(os.Getpid())+".flag", "watchdog live RSS 2B>1B", 2*time.Hour)
+	got := ReadFlags(dir)
+	want := []string{"watchdog live RSS 2B>1B", "watchdog wait RSS 2B>1B (exited)"}
+	sort.Strings(want)
+	sort.Strings(got)
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("ReadFlags = %q, want %q", got, want)
+	}
+}
+
+func TestFDSLimitAndGtFlag(t *testing.T) {
+	opts := Options{
+		Command: "web", Scenario: "idle",
+		Budgets: watchFile("linux", "web", "idle", limits.WatchdogBudget{FDelta: 3}),
+		getenv:  mapGetenv(nil),
+	}
+	vals := []sample{{FDs: 10}, {FDs: 10}, {FDs: 13}, {FDs: 14}, {FDs: 14}, {FDs: 14}}
+	r := newRig(t, opts, vals)
+	r.stepN(t, 6)
+	if !strings.Contains(r.stderr.String(), "herdsman watchdog: web FDS=14 budget=13 sustained=15s") {
+		t.Fatalf("FDS warning = %q", r.stderr.String())
+	}
+	flags := ReadFlags(r.dir)
+	if len(flags) != 1 || flags[0] != "watchdog web FDS 14>13" {
+		t.Fatalf("FDS flag = %q, want watchdog web FDS 14>13", flags)
+	}
+	if got := canonicalFlag("web", "FDS", reading{"14", "13"}); got != "watchdog web FDS 14>13" {
+		t.Fatalf("canonical = %q", got)
+	}
+}
+
+func TestResolveEmptyHomeIsNoFolder(t *testing.T) {
+	if got := ResolveDir(mapGetenv(map[string]string{})); got != "" {
+		t.Errorf("ResolveDir(empty HOME) = %q, want no folder", got)
+	}
+	if got := ResolveDir(mapGetenv(map[string]string{"HERDSMAN_WATCHDOG_DIR": "rel"})); got != "" {
+		t.Errorf("ResolveDir(relative var) = %q, want no folder", got)
+	}
+	if got := resolveOptionsDir(Options{StateDir: "rel"}, mapGetenv(nil)); got != "" {
+		t.Errorf("resolveOptionsDir(relative StateDir) = %q, want no folder", got)
+	}
+	if err := writeFlagFile("", "", map[string]string{"RSS": "watchdog web RSS 2B>1B"}); err == nil {
+		t.Errorf("writeFlagFile with no folder succeeded")
+	}
+}
+
+type g8SeqSampler struct {
+	calls int
+	errAt map[int]bool
+	vals  []sample
+	done  chan int
+}
+
+func (s *g8SeqSampler) Sample() (sample, error) {
+	i := s.calls
+	s.calls++
+	s.done <- i
+	if s.errAt[i] {
+		return sample{}, errors.New("boom")
+	}
+	if len(s.vals) == 0 {
+		return sample{}, nil
+	}
+	if i >= len(s.vals) {
+		i = len(s.vals) - 1
+	}
+	return s.vals[i], nil
+}
+
+func TestG8SamplerErrorsSkipAndLogThree(t *testing.T) {
+	opts := Options{
+		Command: "web", Scenario: "idle", StateDir: t.TempDir(),
+		Budgets: watchFile("linux", "web", "idle", limits.WatchdogBudget{PeakRSSBytes: 1000, FDelta: 3}),
+		getenv:  mapGetenv(nil),
+	}
+	var buf bytes.Buffer
+	opts.Stderr = &buf
+	smp := &g8SeqSampler{errAt: map[int]bool{1: true}, vals: payload(8, func(int) sample { return sample{Trigger: 500, FDs: 10} }), done: make(chan int, 16)}
+	fc := newFakeClock()
+	h := start(context.Background(), opts, smp, fc)
+	defer h.Stop()
+	for i := 0; i < 6; i++ {
+		elapsed := newFakeClock()
+		_ = elapsed
+		fc.advance(t, sampleInterval)
+		<-smp.done
+		time.Sleep(5 * time.Millisecond)
+	}
+	if h.Breached() || strings.Contains(buf.String(), "FDS=") {
+		t.Fatalf("transient error at second sample caused FDS breach: %q", buf.String())
+	}
+	if smp.calls != 6 {
+		t.Fatalf("sample calls = %d, want 6", smp.calls)
+	}
+
+	// Three errors in a row skip samples and log one line.
+	var buf2 bytes.Buffer
+	opts2 := Options{
+		Command: "web", Scenario: "idle", StateDir: t.TempDir(),
+		Budgets: watchFile("linux", "web", "idle", limits.WatchdogBudget{PeakRSSBytes: 1000}),
+		getenv:  mapGetenv(nil),
+	}
+	opts2.Stderr = &buf2
+	smp2 := &g8SeqSampler{errAt: map[int]bool{0: true, 1: true, 2: true}, vals: payload(4, func(int) sample { return sample{Trigger: 500} }), done: make(chan int, 16)}
+	fc2 := newFakeClock()
+	h2 := start(context.Background(), opts2, smp2, fc2)
+	defer h2.Stop()
+	for i := 0; i < 4; i++ {
+		fc2.advance(t, sampleInterval)
+		<-smp2.done
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := count(buf2.String(), "sampling failed 3 times"); got != 1 {
+		t.Fatalf("three-error log count = %d in %q", got, buf2.String())
+	}
+}
+
+func TestG8OnlyErrUnsupportedFallsBack(t *testing.T) {
+	calls := 0
+	boom := &osSampler{self: func() (sys.Sample, error) {
+		calls++
+		return sys.Sample{}, errors.New("boom")
+	}, goos: "linux", metrics: func() runtimeMetrics { return runtimeMetrics{Total: 1, Heap: 1} }}
+	if _, err := boom.Sample(); err == nil {
+		t.Fatal("non-ErrUnsupported error did not return an error")
+	}
+	if calls != 1 {
+		t.Fatalf("boom calls = %d", calls)
+	}
+	unsupported := &osSampler{self: func() (sys.Sample, error) {
+		calls++
+		return sys.Sample{}, sys.ErrUnsupported
+	}, goos: "linux", metrics: func() runtimeMetrics { return runtimeMetrics{Total: 1, Heap: 1} }}
+	calls = 0
+	s1, err := unsupported.Sample()
+	if err != nil || !s1.Fallback {
+		t.Fatalf("unsupported sample = %+v, %v", s1, err)
+	}
+	s2, err := unsupported.Sample()
+	if err != nil || !s2.Fallback || calls != 1 {
+		t.Fatalf("fallback not for good: %+v, %v, calls=%d", s2, err, calls)
+	}
+	// Once fallback starts, CPU and descriptor checks are off.
+	entry := limits.Entry{Watchdog: limits.WatchdogBudget{CPUMSPer30S: 1, PeakRSSBytes: 1000, GrowthBytes: 1000, FDelta: 1}}
+	opts := Options{Command: "web", Scenario: "idle", Stderr: ioDiscard{}}
+	w := newWatcher(&Handle{}, opts, ModeWarn, mapGetenv(nil), entry, nil, newFakeClock())
+	w.samples[1] = sampleRecord{s: sample{Fallback: true, Trigger: 500, FDs: 10}}
+	w.process(1)
+	if _, ok := w.metrics["CPU"]; ok {
+		t.Error("CPU check stayed on after fallback")
+	}
+	if _, ok := w.metrics["FDS"]; ok {
+		t.Error("descriptor check stayed on after fallback")
+	}
+	if _, ok := w.metrics["RSS"]; !ok {
+		t.Error("RSS check was turned off by fallback")
+	}
+}
+
+type ioDiscard struct{}
+
+func (ioDiscard) Write(p []byte) (int, error) { return len(p), nil }
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var b [20]byte
+	i := len(b)
+	for n > 0 {
+		i--
+		b[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(b[i:])
+}

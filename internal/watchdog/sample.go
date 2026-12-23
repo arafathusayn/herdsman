@@ -1,6 +1,7 @@
 package watchdog
 
 import (
+	"errors"
 	"runtime/metrics"
 	"time"
 
@@ -23,6 +24,8 @@ type sampler interface {
 
 var sysSelf = sys.Self
 
+// osSample reads the process itself, while limits budgets are measured over
+// the processor tree; budgets are therefore looser than what is checked here.
 func triggerBytes(goos string, s sys.Sample) int64 {
 	if goos == "darwin" {
 		return s.PrivateBytes
@@ -67,16 +70,13 @@ func readRuntimeMetrics() runtimeMetrics {
 }
 
 type osSampler struct {
-	self    func() (sys.Sample, error)
-	goos    string
-	metrics func() runtimeMetrics
+	self     func() (sys.Sample, error)
+	goos     string
+	metrics  func() runtimeMetrics
+	fallback bool
 }
 
-func (s *osSampler) Sample() (sample, error) {
-	raw, err := s.self()
-	if err == nil {
-		return osSample(s.goos, raw), nil
-	}
+func (s *osSampler) fallbackSample() sample {
 	m := runtimeMetrics{}
 	if s.metrics != nil {
 		m = s.metrics()
@@ -86,5 +86,20 @@ func (s *osSampler) Sample() (sample, error) {
 		Growth:     int64(m.Heap),
 		Fallback:   true,
 		Goroutines: int64(m.Goroutines),
-	}, nil
+	}
+}
+
+func (s *osSampler) Sample() (sample, error) {
+	if s.fallback {
+		return s.fallbackSample(), nil
+	}
+	raw, err := s.self()
+	if err == nil {
+		return osSample(s.goos, raw), nil
+	}
+	if !errors.Is(err, sys.ErrUnsupported) {
+		return sample{}, err
+	}
+	s.fallback = true
+	return s.fallbackSample(), nil
 }
