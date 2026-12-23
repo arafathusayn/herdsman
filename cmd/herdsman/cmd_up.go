@@ -3,11 +3,12 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -25,6 +26,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/secrets"
 	"github.com/arafathusayn/herdsman/sdk/client"
 	"github.com/arafathusayn/herdsman/sdk/config"
+	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 	corev1 "github.com/arafathusayn/herdsman/sdk/core/v1"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 )
@@ -45,7 +47,10 @@ const upHelp = upUsage + `
 -a and -o are the commands that launch each coordinator's harness, typed as you
 would type them: "claude doctor && claude --model opus".
 -c names a config file. Its [launch] section starts the coordinator that has
-no -a or -o; a command given on the line wins.
+no -a or -o; a command given on the line wins. Its [policy] section does not
+govern the route: a file that states a stricter policy than the repository's
+configuration is refused, and so are HERDSMAN_CONFIG and HERDSMAN_POLICY__
+variables that do.
 --dry-run prints the whole plan and starts nothing.
 --web also starts the web app on the route.
 With no arguments, up opens a form on a terminal; --plain asks with line
@@ -199,6 +204,10 @@ func runUp(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer sdk.Close()
+	if err := admitStated(ctx, sdk, repo, f.config); err != nil {
+		fmt.Fprintln(stderr, "herdsman up:", err)
+		return 1
+	}
 	if f.route == "" {
 		if f.route, err = upHaltedRoute(ctx, sdk, repo); err != nil {
 			fmt.Fprintln(stderr, "herdsman up:", err)
@@ -286,6 +295,51 @@ func upBackend(ctx context.Context, sdk *client.Client, repo string, f upFlags) 
 		return "", "", errors.New("the daemon selected no backend")
 	}
 	return report.GetSelection().GetBackend(), report.GetSelection().GetExperiment(), nil
+}
+
+// admitStated refuses a start in repo that would run under a looser policy
+// than this command's environment, or the file at configPath, states. The
+// daemon checks the file as well; asking here stops before anything is started.
+func admitStated(ctx context.Context, sdk *client.Client, repo, configPath string) error {
+	governing := func() (repoconfig.Limits, error) {
+		shown, err := sdk.Config.Show(ctx, &configv1.ShowRequest{Target: &configv1.Target{RepoRoot: repo}})
+		if err != nil {
+			return repoconfig.Limits{}, err
+		}
+		return shownLimits(shown.GetValues())
+	}
+	if configPath != "" {
+		held, err := governing()
+		if err != nil {
+			return err
+		}
+		if err := repoconfig.AdmitFile(repo, configPath, held); err != nil {
+			return err
+		}
+	}
+	return repoconfig.AdmitEnvironment(config.Options{ConfigPath: configPath, RepoRoot: repo}, governing)
+}
+
+// shownLimits reads the limits among the values the daemon shows. It writes a
+// list as JSON.
+func shownLimits(values []*configv1.ShownValue) (repoconfig.Limits, error) {
+	var limits repoconfig.Limits
+	for _, value := range values {
+		var err error
+		switch value.GetKey() {
+		case "policy.profile":
+			limits.Profile = value.GetValue()
+		case "policy.deny":
+			err = json.Unmarshal([]byte(value.GetValue()), &limits.Deny)
+		case "policy.roots":
+			limits.NamesRoots = true
+			err = json.Unmarshal([]byte(value.GetValue()), &limits.Roots)
+		}
+		if err != nil {
+			return limits, fmt.Errorf("the daemon's %s: %w", value.GetKey(), err)
+		}
+	}
+	return limits, nil
 }
 
 // upPersonSteps is the plan's "needs a person" sections, one per agent: the
@@ -564,10 +618,13 @@ func upWeb(start *daemonv1.RouteStart, stdout io.Writer) error {
 	return upWebProcess(exe, start.GetFolder(), start.GetInbox(), 5*time.Second, stdout)
 }
 
-var upWebAddress = regexp.MustCompile(`http://[^\s]+`)
+// upWebAddress is the server's own link. A hosted app's link can be plain http
+// as well, and names another server.
+var upWebAddress = regexp.MustCompile(`http://[^\s/]+/#t=[^\s]+`)
 
-// upWebServing returns the newest address in the log if something answers on
-// it, so that a repeated up does not start a process that loses the port.
+// upWebServing returns the newest address in the log if the web app answers on
+// it, so that a repeated up does not start a process that loses the port, and
+// does not take another program on that port for the app.
 func upWebServing(log []byte) string {
 	found := upWebAddress.FindAll(log, -1)
 	if len(found) == 0 {
@@ -578,12 +635,26 @@ func upWebServing(log []byte) string {
 	if err != nil {
 		return ""
 	}
-	conn, err := net.DialTimeout("tcp", parsed.Host, 500*time.Millisecond)
-	if err != nil {
+	if !isWebApp(parsed.Host) {
 		return ""
 	}
-	_ = conn.Close()
 	return last
+}
+
+// isWebApp asks for the pairing state, which the app tells any browser and
+// which changes nothing.
+func isWebApp(host string) bool {
+	client := http.Client{Timeout: 500 * time.Millisecond, Transport: &http.Transport{DisableKeepAlives: true}}
+	res, err := client.Get("http://" + host + "/api/pair")
+	if err != nil {
+		return false
+	}
+	defer res.Body.Close()
+	var state struct {
+		Status string `json:"status"`
+	}
+	err = json.NewDecoder(io.LimitReader(res.Body, 1<<10)).Decode(&state)
+	return err == nil && res.StatusCode == http.StatusOK && state.Status == "none"
 }
 
 // upWebProcess reads only what this run adds to the append-only log: an
@@ -619,16 +690,19 @@ func upWebProcess(exe, folder, inbox string, wait time.Duration, stdout io.Write
 	for deadline := time.Now().Add(wait); time.Now().Before(deadline); {
 		select {
 		case err := <-exited:
-			// The address may have been written just before the exit.
-			if text := added(); err == nil && strings.Contains(text, "http://") {
+			// The process may have handed over to one that serves.
+			text := added()
+			if err == nil && upWebServing([]byte(text)) != "" {
 				fmt.Fprint(stdout, text)
 				return nil
-			} else {
-				return fmt.Errorf("the web app exited: %v: %s", err, strings.TrimSpace(text))
 			}
+			if err == nil {
+				err = errors.New("nothing is serving")
+			}
+			return fmt.Errorf("the web app exited: %w: %s", err, strings.TrimSpace(text))
 		case <-time.After(100 * time.Millisecond):
 		}
-		if text := added(); strings.Contains(text, "http://") {
+		if text := added(); upWebServing([]byte(text)) != "" {
 			fmt.Fprint(stdout, text)
 			return nil
 		}

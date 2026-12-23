@@ -81,9 +81,11 @@ func daemonAbsent(err error) bool {
 	return errors.As(err, &dial) && dial.Op == "dial"
 }
 
-// callTask makes one call through the SDK.
+// callTask makes one call through the SDK. A signal ends it, and with it the
+// hook it runs, which has a process group of its own.
 func callTask[Result any](call func(context.Context, daemonv1.TaskService) (Result, error)) (Result, error) {
-	ctx := context.Background()
+	ctx, stop := interruptible()
+	defer stop()
 	if service, closeService, err := dialTask(); err == nil {
 		defer closeService()
 		result, err := call(ctx, service)
@@ -111,6 +113,14 @@ func workingFolder() (string, error) {
 // callWorktree sends one request and returns the raw response.
 func callWorktree(method string, request any) ([]byte, error) {
 	return callWorktreeWith(context.Background(), method, request)
+}
+
+// callWorktreeHooks is callWorktree for a request that runs hooks. A hook has a
+// process group of its own, so a signal reaches it only through the context.
+func callWorktreeHooks(method string, request any) ([]byte, error) {
+	ctx, stop := interruptible()
+	defer stop()
+	return callWorktreeWith(ctx, method, request)
 }
 
 func callWorktreeWith(ctx context.Context, method string, request any) ([]byte, error) {

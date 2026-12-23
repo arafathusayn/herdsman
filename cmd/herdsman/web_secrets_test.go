@@ -207,6 +207,9 @@ func TestWebAgentRefusal(t *testing.T) {
 	if got := webAgentRefusal("restricted"); !strings.Contains(got, "restricted") {
 		t.Errorf("restricted: %q", got)
 	}
+	if got := webAgentRefusal("restrictd"); !strings.Contains(got, `unknown profile "restrictd"`) {
+		t.Errorf("a profile that does not exist: %q", got)
+	}
 	for _, p := range []string{"", "trusted-local"} {
 		if got := webAgentRefusal(p); got != "" {
 			t.Errorf("%q: %q", p, got)

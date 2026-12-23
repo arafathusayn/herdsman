@@ -239,10 +239,13 @@ func runCommand(c command, args []string, stdout, stderr io.Writer) error {
 // webAgentRefusal is why the web may not start agents under profile: it has no
 // way to give them a task's own clone or a confined root.
 func webAgentRefusal(profile string) string {
-	if profile == "restricted" {
+	switch profile {
+	case "", "trusted-local":
+		return ""
+	case "restricted":
 		return "profile restricted: the web cannot confine an agent, so it does not start any"
 	}
-	return ""
+	return fmt.Sprintf("unknown profile %q: nothing can enforce it, so the web does not start any agent", profile)
 }
 
 // webFolderRefusal is why the web may not start an agent in folder. The

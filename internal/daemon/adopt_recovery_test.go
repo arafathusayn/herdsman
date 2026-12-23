@@ -99,6 +99,51 @@ func TestAdoptStartDoesNotWaitOnDrain(t *testing.T) {
 	}
 }
 
+// A route that is removed while the scheduler retries it stays removed.
+func TestARetryDoesNotBringBackARemovedRoute(t *testing.T) {
+	h := newHarness(t)
+	h.do("POST", "/v1/routes", CreateRequest{Repo: "repo", Route: "r"}, nil)
+	rt, e := h.d.route("r")
+	if e != nil {
+		t.Fatal(e)
+	}
+	// The route is held, as after an open that failed.
+	h.d.mu.Lock()
+	delete(h.d.routes, "r")
+	h.d.held["r"] = "test"
+	h.d.mu.Unlock()
+	h.d.view.remove("r")
+	rt.stop()
+	for _, l := range rt.retained {
+		releaseLock(l)
+	}
+	// A removal is under way: it holds the registry and has not yet written it.
+	h.d.regMu.Lock()
+	retried := make(chan struct{})
+	go func() { defer close(retried); h.d.retryHeld() }()
+	time.Sleep(200 * time.Millisecond)
+	rf, err := ReadRoutes(h.d.cfg.PrivateHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(rf.Routes, "r")
+	if err := h.d.writeRoutes(rf); err != nil {
+		t.Fatal(err)
+	}
+	h.d.mu.Lock()
+	_, served := h.d.routes["r"]
+	delete(h.d.held, "r")
+	h.d.mu.Unlock()
+	h.d.regMu.Unlock()
+	<-retried
+	if served {
+		t.Fatal("the route was opened while its removal was under way")
+	}
+	if _, e := h.d.route("r"); e == nil || e.Code != "unknown_route" {
+		t.Fatalf("the removed route is back: %v", e)
+	}
+}
+
 // TestAdoptCredentialFailureStaysPending: credentials that cannot be
 // issued keep the adoption pending and the route unserved; once the
 // cause is gone the adoption finishes with them.

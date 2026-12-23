@@ -573,7 +573,8 @@ func (s *Service) Hold(repo, route string, held bool, by string) error {
 }
 
 // Stopping puts a route in the stopping phase for one stop operation. The
-// phase is not lifted for anything; only a resume from the stop clears it.
+// phase is not lifted for anything; only a resume from the stop clears it, or
+// a new start once the route is deleted.
 func (s *Service) Stopping(repo, route, op string, grace time.Duration) error {
 	return s.tx(func(tx Tx) error {
 		rs, _, err := tx.Route(repo, route)
@@ -588,8 +589,8 @@ func (s *Service) Stopping(repo, route, op string, grace time.Duration) error {
 	})
 }
 
-// Restart clears the stopping phase and the hold of a route that a resume
-// launches again.
+// Restart clears the stopping phase and the hold of a route that a resume, or
+// a new start after its delete, launches again.
 func (s *Service) Restart(repo, route string) error {
 	return s.tx(func(tx Tx) error {
 		rs, _, err := tx.Route(repo, route)
@@ -742,8 +743,73 @@ func (s *Service) ReturnExecution(execution, reason string) ([]Notice, error) {
 	return out, err
 }
 
+// reissueKey is the key of the copy that a replacement gets of a returned
+// notice. It names the notice, so the copies of one can be followed.
+func reissueKey(id, to string) string { return reissuePrefix + id + ":" + to }
+
+const reissuePrefix = "reissue:"
+
+// firstIssued is the notice that n is a copy of, through all copies between.
+func firstIssued(route map[string]Notice, n Notice) string {
+	for range route {
+		from, copied := strings.CutPrefix(n.Key, reissuePrefix)
+		if !copied {
+			break
+		}
+		id, _, _ := strings.Cut(from, ":")
+		prev, ok := route[id]
+		if !ok {
+			return id
+		}
+		n = prev
+	}
+	return n.ID
+}
+
+// lastClaim is the last notice that was claimed among n and those it is a copy
+// of. Its processing record tells what was done of the work.
+func lastClaim(route map[string]Notice, n Notice) (Notice, bool) {
+	for range len(route) + 1 {
+		if n.Token != "" {
+			return n, true
+		}
+		from, copied := strings.CutPrefix(n.Key, reissuePrefix)
+		if !copied {
+			break
+		}
+		id, _, _ := strings.Cut(from, ":")
+		prev, ok := route[id]
+		if !ok {
+			break
+		}
+		n = prev
+	}
+	return Notice{}, false
+}
+
+// superseded reports whether another execution than to had the work of the
+// returned notice n after n's own, or has finished it. An agent has one task at
+// a time, so a later brief also takes the place of every earlier one.
+func superseded(route map[string]Notice, n Notice, to string) bool {
+	first := firstIssued(route, n)
+	for _, o := range route {
+		if o.ID == n.ID || o.Execution == to {
+			continue
+		}
+		later := o.Seq > n.Seq
+		if later && n.Kind == KindBrief && o.Kind == KindBrief && o.Agent == n.Agent {
+			return true
+		}
+		if (later || o.State == StateHandled) && firstIssued(route, o) == first {
+			return true
+		}
+	}
+	return false
+}
+
 // Reissue gives a replacement execution a new notice for each ordinary notice
-// its predecessor left returned, with the old processing record attached. A
+// its predecessor left returned, with the old processing record attached. Only
+// the last copy of a notice is carried on, and none once a copy was handled. A
 // final report is never reissued.
 func (s *Service) Reissue(ctx context.Context, from string, to string, issuer string) ([]Notice, error) {
 	old, err := s.List(from)
@@ -751,8 +817,23 @@ func (s *Service) Reissue(ctx context.Context, from string, to string, issuer st
 		return nil, err
 	}
 	var out []Notice
+	routes := map[string]map[string]Notice{}
 	for _, n := range old {
 		if n.State != StateReturned || !n.Ordinary() {
+			continue
+		}
+		key := n.Repo + "\x00" + n.Route
+		if routes[key] == nil {
+			list, err := s.RouteList(n.Repo, n.Route)
+			if err != nil {
+				return out, err
+			}
+			routes[key] = map[string]Notice{}
+			for _, o := range list {
+				routes[key][o.ID] = o
+			}
+		}
+		if superseded(routes[key], n, to) {
 			continue
 		}
 		prev := "notice " + n.ID
@@ -760,10 +841,10 @@ func (s *Service) Reissue(ctx context.Context, from string, to string, issuer st
 			prev += ", processing record " + n.RecordPath
 		}
 		content := n.Content
-		if n.Token != "" {
-			prev = "This carries on notice " + n.ID + ", which your predecessor claimed and did not acknowledge; read " + prevRecord(n) + " before you act, and do not repeat work it records."
+		if claimed, ok := lastClaim(routes[key], n); ok {
+			prev = "This carries on notice " + claimed.ID + ", which your predecessor claimed and did not acknowledge; read " + prevRecord(claimed) + " before you act, and do not repeat work it records."
 		}
-		got, err := s.Issue(ctx, IssueRequest{Key: "reissue:" + n.ID + ":" + to, Kind: n.Kind, Execution: to, Content: content, Issuer: issuer, Previous: prev})
+		got, err := s.Issue(ctx, IssueRequest{Key: reissueKey(n.ID, to), Kind: n.Kind, Execution: to, Content: content, Issuer: issuer, Previous: prev})
 		if err != nil {
 			return out, err
 		}

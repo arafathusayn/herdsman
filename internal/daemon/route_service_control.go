@@ -13,6 +13,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/route"
+	"github.com/arafathusayn/herdsman/internal/runtime"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
@@ -141,18 +142,24 @@ func noRouteTasks(s *WorktreeService) func(context.Context, string, string) erro
 			return fmt.Errorf("the route's tasks cannot be read: %w; keep-worktrees deletes the route without them", err)
 		}
 		defer r.close()
-		rows, err := r.targets(ctx, WorktreeTeardownPlanRequest{Dir: repo, Route: folder})
+		chosen, err := r.targets(ctx, WorktreeTeardownPlanRequest{Dir: repo, Route: folder})
 		if err != nil {
 			return fmt.Errorf("the route's tasks cannot be read: %w; keep-worktrees deletes the route without them", err)
 		}
-		if len(rows) == 0 {
-			return nil
-		}
 		var names []string
-		for _, row := range rows {
+		for _, row := range chosen.rows {
 			names = append(names, row.Task)
 		}
-		return fmt.Errorf("the route still has tasks: %s; free them first with: herdsman down --route %s, or pass keep-worktrees to leave them", strings.Join(names, ", "), folder)
+		unplanned, warnings := r.unplanned(ctx, chosen)
+		names = append(names, unplanned...)
+		if len(names) == 0 {
+			return nil
+		}
+		said := ""
+		if len(warnings) > 0 {
+			said = " (" + strings.Join(warnings, "; ") + ")"
+		}
+		return fmt.Errorf("the route still has tasks: %s%s; free them first with: herdsman down --route %s, or pass keep-worktrees to leave them", strings.Join(names, ", "), said, folder)
 	}
 }
 
@@ -195,7 +202,11 @@ func (s *routeService) control(ctx context.Context, call controlCall) (*daemonv1
 		}
 		defer release()
 	}
-	op, res, err := s.journalControl(ctx, call)
+	var op *ops.Operation
+	res, err := afterExport(ctx, s.d, func() (res *daemonv1.RouteControl, err error) {
+		op, res, err = s.journalControl(ctx, call)
+		return res, err
+	})
 	if op == nil {
 		return res, err
 	}
@@ -246,11 +257,24 @@ func (s *routeService) journalControl(ctx context.Context, call controlCall) (*o
 	if err != nil {
 		return nil, nil, err
 	}
-	if same {
+	left := route.FailedRelaunches(verbs)
+	if same && (call.verb != route.VerbStop || len(left) == 0) {
 		return nil, &daemonv1.RouteControl{State: "unchanged", Control: state}, nil
 	}
+	tries, err := s.attempts(call.repo, call.name, starts)
+	if err != nil {
+		return nil, nil, err
+	}
+	if call.verb == route.VerbResume && state == route.ControlStopped {
+		if err := s.refuseUndelivered(call.name, tries); err != nil {
+			return nil, nil, err
+		}
+		if err := s.refuseSecondResume(ctx, call.name, start, left); err != nil {
+			return nil, nil, err
+		}
+	}
 	plan, err := route.PlanControl(ctx, route.ControlRequest{
-		Verb: call.verb, Start: start, Generation: len(verbs) + 1, From: state, Note: call.note,
+		Verb: call.verb, Start: start, Earlier: operationsOf(tries), Generation: len(verbs) + 1, From: state, Note: call.note,
 		Grace: call.grace, Force: call.force, KeepFolder: call.keepFolder, KeepWorktrees: call.keepWorktrees, Teardown: call.teardown, Date: s.d.cfg.Now().Format("2006-01-02"),
 	})
 	if err != nil {
@@ -266,11 +290,39 @@ func (s *routeService) journalControl(ctx context.Context, call controlCall) (*o
 	if err != nil {
 		var locked *ops.LockedError
 		if errors.As(err, &locked) {
-			return nil, nil, rpc.Errorf(rpc.FailedPrecondition, "%s", err.Error())
+			return nil, nil, err // afterExport answers for it
 		}
 		return nil, nil, rpc.Errorf(rpc.Internal, "journal the %s: %v", call.verb, err)
 	}
 	return op, nil, nil
+}
+
+// refuseSecondResume refuses a resume while an agent that a failed one started
+// can still be at work: on herdr-core it would launch a second one next to it,
+// and on the TUI tell that agent everything again. A stop ends the agent and
+// gives its work back, for the next resume to carry on.
+func (s *routeService) refuseSecondResume(ctx context.Context, name string, start *ops.Operation, left []*ops.Operation) error {
+	if len(left) == 0 {
+		return nil
+	}
+	var running []string
+	if route.BackendOf(start) == runtime.BackendCore {
+		c := s.d.coreRT()
+		if c == nil {
+			return runtimeFailure(runtime.Unavailable(runtime.BackendCore, "in this daemon: its launch socket is not open"))
+		}
+		endpoint, _ := route.CoreEndpointOf(start)
+		running = route.MayRunOf(ctx, c.provider(endpoint.Socket), left, nil)
+	} else {
+		var err error
+		if running, err = route.RunningAgents(ctx, start); err != nil {
+			return rpc.Errorf(rpc.Unavailable, "%s", err.Error())
+		}
+	}
+	if len(running) == 0 {
+		return nil
+	}
+	return rpc.Errorf(rpc.FailedPrecondition, "an earlier resume failed and left agents that may still run: %s; end them with: herdsman stop %s, then resume", strings.Join(running, ", "), name)
 }
 
 // admit makes the checks only a real run needs.
@@ -364,14 +416,17 @@ func teardownRoute(s *WorktreeService) func(context.Context, string, string) err
 		if err != nil {
 			return err
 		}
+		var failed []error
+		if len(plans.Unplanned) > 0 {
+			failed = append(failed, fmt.Errorf("what these tasks run was not stopped: %s; %s", strings.Join(plans.Unplanned, ", "), strings.Join(plans.Warnings, "; ")))
+		}
 		if len(plans.Plans) == 0 {
-			return nil
+			return errors.Join(failed...)
 		}
 		done, err := s.Teardown(ctx, WorktreeTeardownRequest{Dir: repo, Plans: plans.Plans})
 		if err != nil {
-			return err
+			return errors.Join(append(failed, err)...)
 		}
-		var failed []error
 		for _, report := range done.Reports {
 			if report.Error != "" {
 				failed = append(failed, fmt.Errorf("%s: %s", report.Task, report.Error))

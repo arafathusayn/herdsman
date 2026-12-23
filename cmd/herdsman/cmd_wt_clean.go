@@ -31,9 +31,22 @@ type stringList []string
 func (l *stringList) String() string     { return strings.Join(*l, ",") }
 func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
 
+// treeIdentity is what a worktree is known by, in the service's own words. Two
+// worktrees can have the same task, branch, path and head at different times,
+// and never the same identity. It is handed back whole and never read here.
+type treeIdentity = json.RawMessage
+
+// cleanTree is one planned tree, as it is handed back to be freed.
+type cleanTree struct {
+	Task     string       `json:"task"`
+	Branch   string       `json:"branch"`
+	Path     string       `json:"path"`
+	Head     string       `json:"head"`
+	Identity treeIdentity `json:"identity,omitempty"`
+}
+
 type cleanPlan struct {
-	Task         string   `json:"task"`
-	Branch       string   `json:"branch"`
+	cleanTree
 	NeedsForce   bool     `json:"needs_force"`
 	Reason       string   `json:"reason"`
 	Blocked      string   `json:"blocked"`
@@ -139,9 +152,9 @@ func printCleanPlans(w io.Writer, plans []cleanPlan) {
 	table.Flush()
 }
 
-// checkPlans returns the tasks to free or the message that stops them all.
-func (o *cleanOptions) checkPlans(plans []cleanPlan, allowRunning bool) ([]string, string) {
-	tasks := make([]string, 0, len(plans))
+// checkPlans returns the plans to carry out or the message that stops them all.
+func (o *cleanOptions) checkPlans(plans []cleanPlan, allowRunning bool) ([]cleanPlan, string) {
+	chosen := make([]cleanPlan, 0, len(plans))
 	for _, plan := range plans {
 		switch {
 		case plan.Blocked != "" && o.bulk():
@@ -153,9 +166,9 @@ func (o *cleanOptions) checkPlans(plans []cleanPlan, allowRunning bool) ([]strin
 		case plan.NeedsForce && !*o.force && !*o.archiveOnly:
 			return nil, fmt.Sprintf("%s: %s; --force goes on, because the snapshot holds it", plan.Task, plan.Reason)
 		}
-		tasks = append(tasks, plan.Task)
+		chosen = append(chosen, plan)
 	}
-	return tasks, ""
+	return chosen, ""
 }
 
 // approve asks when it must. --force always asks, because losing a tree with
@@ -226,16 +239,22 @@ func printCleanReports(stdout, stderr io.Writer, reports []cleanReport) int {
 	return code
 }
 
-// callClean hands back each plan's pull request head, so that one pass reads
-// GitHub once. The map is never nil: nil would ask the service to read again.
-func callClean(dir string, tasks []string, plans []cleanPlan, o *cleanOptions) ([]cleanReport, []json.RawMessage, error) {
+// callClean hands back each tree as its plan saw it, because a name can be
+// another tree's too. It also hands back each plan's pull request head, so that
+// one pass reads GitHub once. The map is never nil: nil would ask the service to
+// read again.
+func callClean(dir string, plans []cleanPlan, o *cleanOptions) ([]cleanReport, []json.RawMessage, error) {
 	heads := make(map[string]string, len(plans))
+	tasks := make([]string, 0, len(plans))
+	trees := make([]cleanTree, 0, len(plans))
 	for _, plan := range plans {
 		if plan.PRHead != "" {
 			heads[plan.Branch] = plan.PRHead
 		}
+		tasks = append(tasks, plan.Task)
+		trees = append(trees, plan.cleanTree)
 	}
-	raw, err := callWorktree("Clean", map[string]any{"dir": dir, "tasks": tasks, "force": *o.force, "keep_branch": *o.keepBranch, "delete_branch": *o.deleteBranch, "archive_only": *o.archiveOnly, "named": []string(*o.named), "pull_request_heads": heads})
+	raw, err := callWorktreeHooks("Clean", map[string]any{"dir": dir, "tasks": tasks, "trees": trees, "force": *o.force, "keep_branch": *o.keepBranch, "delete_branch": *o.deleteBranch, "archive_only": *o.archiveOnly, "named": []string(*o.named), "pull_request_heads": heads})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -284,12 +303,12 @@ func runClean(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if !*options.asJSON {
 		printCleanPlans(stdout, plans)
 	}
-	tasks, stop := options.checkPlans(plans, false)
+	chosen, stop := options.checkPlans(plans, false)
 	if stop != "" {
 		fmt.Fprintf(stderr, "herdsman: %s\n", stop)
 		return 1
 	}
-	if len(tasks) == 0 {
+	if len(chosen) == 0 {
 		if *options.asJSON {
 			return writeCleanJSON(stdout, stderr, rawPlans, nil, nil)
 		}
@@ -299,7 +318,7 @@ func runClean(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if ok, code := options.approve(stdin, stdout, stderr, "free these? [y/N] "); !ok {
 		return code
 	}
-	reports, rawReports, err := callClean(dir, tasks, plans, options)
+	reports, rawReports, err := callClean(dir, chosen, options)
 	if err != nil {
 		return fail(stderr, err)
 	}

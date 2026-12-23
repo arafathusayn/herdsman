@@ -86,14 +86,12 @@ func (f *cleanFixture) addTask(task string, landed bool, created time.Time) (str
 	if landed {
 		fixtureGit(f.t, f.main, "merge", "-q", "--no-edit", branch)
 	}
+	f.record(task, branch, tree)
 	state, err := wtree.OpenState(filepath.Join(f.main, ".git"))
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	defer state.Close()
-	if err := state.PutWorktree(context.Background(), wtree.Worktree{Task: task, Branch: branch, Path: tree, CreatedAt: created}); err != nil {
-		f.t.Fatal(err)
-	}
 	// PutWorktree stamps the current time; age tests need another one.
 	if _, err := state.DB().Exec(`UPDATE worktrees SET created_at = ? WHERE task = ?`, created.Unix(), task); err != nil {
 		f.t.Fatal(err)
@@ -154,10 +152,11 @@ func TestCleanMergedIsOnePassWithOneGitHubCall(t *testing.T) {
 	for _, p := range plan.Plans {
 		heads[p.Branch] = p.PullRequestHead
 	}
+	trees := plannedTrees(t, plan.Plans)
 	if heads["feat/b"] != headB {
 		t.Fatalf("plan carried %v", heads)
 	}
-	resp, err := f.svc.Clean(context.Background(), WorktreeCleanRequest{Dir: f.main, Tasks: names, PullRequestHeads: heads})
+	resp, err := f.svc.Clean(context.Background(), WorktreeCleanRequest{Dir: f.main, Trees: trees, PullRequestHeads: heads})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,6 +173,21 @@ func TestCleanMergedIsOnePassWithOneGitHubCall(t *testing.T) {
 			t.Fatalf("%s left: %v", tree, err)
 		}
 	}
+}
+
+// plannedTrees are a plan's own words about its trees, as the command hands
+// them back.
+func plannedTrees(t *testing.T, plans []WorktreeCleanPlan) []WorktreeCleanTree {
+	t.Helper()
+	raw, err := json.Marshal(plans)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var trees []WorktreeCleanTree
+	if err := json.Unmarshal(raw, &trees); err != nil {
+		t.Fatal(err)
+	}
+	return trees
 }
 
 func mustRead(t *testing.T, path string) string {
@@ -198,7 +212,7 @@ func TestCleanPlanNamesBlockersAndChangesNothing(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(tree, "dirt")); err != nil {
 		t.Fatal(err)
 	}
-	resp, err := f.svc.Clean(context.Background(), WorktreeCleanRequest{Dir: f.main, Tasks: []string{"a"}})
+	resp, err := f.svc.Clean(context.Background(), WorktreeCleanRequest{Dir: f.main, Trees: plannedTrees(t, plan.Plans)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,11 +227,12 @@ func TestCleanPlanBlocksTheMainTreeAndALockedOne(t *testing.T) {
 	if plan := f.plan(WorktreeCleanPlanRequest{Selector: "main"}); plan.Plans[0].Blocked == "" {
 		t.Fatalf("%+v", plan)
 	}
+	planned := plannedTrees(t, f.plan(WorktreeCleanPlanRequest{Selector: "a"}).Plans)
 	fixtureGit(t, f.main, "worktree", "lock", tree)
 	if plan := f.plan(WorktreeCleanPlanRequest{Selector: "a"}); !strings.Contains(plan.Plans[0].Blocked, "locked") {
 		t.Fatalf("%+v", plan)
 	}
-	resp, err := f.svc.Clean(context.Background(), WorktreeCleanRequest{Dir: f.main, Tasks: []string{"a"}})
+	resp, err := f.svc.Clean(context.Background(), WorktreeCleanRequest{Dir: f.main, Trees: planned})
 	if err != nil || !strings.Contains(resp.Reports[0].Error, "locked") {
 		t.Fatalf("%+v %v", resp, err)
 	}
@@ -280,7 +295,7 @@ func TestCleanCallDispatchesAndReportsBadInput(t *testing.T) {
 	if _, err := f.svc.Call(context.Background(), "CleanPlan", data); err != nil {
 		t.Fatal(err)
 	}
-	data, _ = json.Marshal(WorktreeCleanRequest{Dir: f.main, Tasks: []string{"missing"}})
+	data, _ = json.Marshal(WorktreeCleanRequest{Dir: f.main, Trees: []WorktreeCleanTree{{Task: "missing", Path: filepath.Join(f.root, "missing")}}})
 	raw, err := f.svc.Call(context.Background(), "Clean", data)
 	if err != nil || !strings.Contains(string(raw), "error") {
 		t.Fatalf("%s %v", raw, err)
@@ -298,7 +313,7 @@ func TestCleanCallDispatchesAndReportsBadInput(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(f.root, ".gitignore-not-a-dir"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.svc.Clean(context.Background(), WorktreeCleanRequest{Dir: f.main, Tasks: []string{"a"}}); err == nil {
+	if _, err := f.svc.Clean(context.Background(), WorktreeCleanRequest{Dir: f.main}); err == nil {
 		t.Fatal("unusable state folder accepted")
 	}
 }

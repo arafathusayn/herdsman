@@ -118,7 +118,7 @@ func (s *opsService) Undo(ctx context.Context, q *daemonv1.UndoRequest) (*daemon
 		return nil, rpcFailure(ctx, recoveryError(err))
 	}
 	// The tree is back whatever this says, so a failure here is not the undo's.
-	if err := RecordRestoredTree(run, s.d.recovery, q.GetSnapshot(), res.Target); err != nil && s.d.cfg.Log != nil {
+	if err := RecordRestoredTree(run, s.d.recovery, q.GetSnapshot(), res); err != nil && s.d.cfg.Log != nil {
 		s.d.cfg.Log("undo: the task record of " + res.Target + " was not written back: " + err.Error())
 	}
 	// The undo of a route delete brings the route back stopped, with the
@@ -190,10 +190,11 @@ func (s *opsService) Records(ctx context.Context, _ *daemonv1.RecordsRequest) (*
 }
 
 // configuredRetention reads [retention] from the user file. The daemon serves
-// the whole account, so a repository's own file has no say.
-func configuredRetention(environ []string) func() (ops.Retention, error) {
+// the whole account, so a repository's own file has no say. An empty userDir is
+// the standard folder.
+func configuredRetention(userDir string, environ []string) func() (ops.Retention, error) {
 	return func() (ops.Retention, error) {
-		result, err := config.Load(config.Options{Environ: environ})
+		result, err := config.Load(config.Options{UserDir: userDir, Environ: environ})
 		if err != nil {
 			return ops.Retention{}, err
 		}

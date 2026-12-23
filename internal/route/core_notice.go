@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,6 +39,7 @@ const (
 	statusNotWaiting    = "not_waiting"
 	statusInterrupted   = "interrupted"
 	statusResumePartial = "resume_partial"
+	statusNotApproved   = "not_approved"
 )
 
 func noticesOf(cp *core.Provider) (*notice.Service, error) {
@@ -78,22 +79,47 @@ func applyCoreBrief(ctx context.Context, deps Deps, _ *herdr.Client, d stepData)
 		if err != nil {
 			return err
 		}
+		from, err := predecessors(ctx, deps, d)
+		if err != nil {
+			return err
+		}
+		// Only what an ended execution was given back is carried on, whether
+		// the route stopped it or it was lost.
+		carried := false
 		for _, old := range all {
-			if old.Agent == d.Name && old.ID != rec.ID && old.Desired == runtime.DesiredStopped {
-				got, err := svc.Reissue(ctx, old.ID, rec.ID, d.Op)
-				if err != nil {
-					return err
-				}
-				for _, n := range got {
-					if n.Kind == notice.KindBrief {
-						return nil // the predecessor's brief carries on; no second one
-					}
-				}
+			if old.Agent != d.Name || old.ID == rec.ID || !slices.Contains(from, old.LaunchIntent) {
+				continue
 			}
+			got, err := svc.Reissue(ctx, old.ID, rec.ID, d.Op)
+			if err != nil {
+				return err
+			}
+			carried = carried || slices.ContainsFunc(got, func(n notice.Notice) bool { return n.Kind == notice.KindBrief })
+		}
+		if carried {
+			return nil // the predecessor's brief carries on; no second one
 		}
 	}
 	_, err = cp.Deliver(ctx, runtime.Target{ExecutionID: rec.ID}, runtime.Delivery{Text: d.Core.Brief, Kind: notice.KindBrief, Key: briefKey(d), Issuer: d.Op})
 	return err
+}
+
+// predecessors are the launches whose work the resume's brief step carries on:
+// those it names, or for a resume that an earlier version journaled, those that
+// the journal has before it. Without either no brief goes out, because it would
+// tell the agent to begin work that a predecessor may have begun.
+func predecessors(ctx context.Context, deps Deps, d stepData) ([]string, error) {
+	if d.Core.Predecessors != nil {
+		return d.Core.Predecessors, nil
+	}
+	err := errors.New("this daemon cannot look it up")
+	if deps.Launches != nil {
+		var from []string
+		if from, err = deps.Launches(ctx, d.Op); err == nil {
+			return from, nil
+		}
+	}
+	return nil, fmt.Errorf("the work that the route's earlier agents left cannot be read from the journal: %w; once it can be read, run herdsman resume %s again", err, d.Route)
 }
 
 func briefKey(d stepData) string { return "brief:" + d.Core.Launch.Intent }
@@ -107,6 +133,12 @@ func probeCoreBrief(ctx context.Context, deps Deps, _ *herdr.Client, d stepData)
 		return ops.Unknown, err.Error(), nil
 	} else if found {
 		return ops.Matches, "", nil
+	}
+	if d.Core.Reissue {
+		// A failed resume would launch the agents again; this one waits.
+		if _, err := predecessors(ctx, deps, d); err != nil {
+			return ops.Unknown, err.Error(), nil
+		}
 	}
 	return ops.Absent, "", nil
 }
@@ -214,7 +246,13 @@ func applyCoreResume(ctx context.Context, deps Deps, _ *herdr.Client, d stepData
 		default:
 			if _, err := cp.Deliver(ctx, runtime.Target{ExecutionID: rec.ID}, runtime.Delivery{Text: lastContinuePrompt, Kind: notice.KindContinue,
 				Key: "continue:" + rec.ID + ":" + d.Op, Issuer: d.Op}); err != nil {
-				return err
+				if notice.GateOf(err) != notice.GateApproval || d.Unapproved == "" || d.Unapproved != rec.LaunchIntent {
+					return err
+				}
+				// It had no work before the pause, so there is nothing to tell it: the
+				// start goes on with up --continue and gives it its brief.
+				statuses = append(statuses, statusNotApproved)
+				continue
 			}
 			status = statusContinue
 		}
@@ -236,6 +274,41 @@ func applyCoreResume(ctx context.Context, deps Deps, _ *herdr.Client, d stepData
 		statuses = append(statuses, status)
 	}
 	return writeRow(d, AgentRow{Name: d.Name, Pane: recs[0].TerminalAddress, Status: strings.Join(statuses, "; ")})
+}
+
+// unapproved reports whether the journal shows that a launch of a start was
+// given no work, because the start waits for a person at or before the approval
+// of its pair. Any sign of an approval or of a brief for that launch, in this
+// start, an earlier one or a verb, is against it, and so is a step that cannot
+// be read. The pair file says nothing here: it can be lost.
+func unapproved(start *ops.Operation, earlier []*ops.Operation, intent string) bool {
+	if start.State != ops.OpStopped || intent == "" {
+		return false
+	}
+	waits := false
+	for _, op := range append([]*ops.Operation{start}, earlier...) {
+		for _, st := range op.Steps {
+			if st.Effect != effectCoreEnroll && st.Effect != effectCoreBrief {
+				continue
+			}
+			d, err := decode(st)
+			if err != nil || d.Core == nil {
+				return false
+			}
+			switch {
+			case st.Effect == effectCoreBrief:
+				if d.Core.Launch.Intent == intent && st.State != ops.StepPending {
+					return false
+				}
+			case slices.Contains(d.Core.Intents, intent):
+				if st.State == ops.StepDone {
+					return false
+				}
+				waits = waits || op.ID == start.ID
+			}
+		}
+	}
+	return waits
 }
 
 // lastContinuePrompt is the continue prompt of a resume, with no task content.
@@ -283,7 +356,7 @@ type reportEntry struct {
 }
 
 func reportPath(d stepData) string {
-	return filepath.Join(controlDir(d.Folder), fmt.Sprintf("report-%d-%s.json", d.Control.Generation, d.Name))
+	return verbRecord(d, fmt.Sprintf("report-%d-%s.json", d.Control.Generation, d.Name))
 }
 
 func finalKey(op, exec string) string { return "final:" + op + ":" + exec }
@@ -337,7 +410,7 @@ func probeReportRow(_ context.Context, _ Deps, _ *herdr.Client, d stepData) (ops
 }
 
 func reportsPath(d stepData) string {
-	return filepath.Join(controlDir(d.Folder), fmt.Sprintf("reports-%d.done", d.Control.Generation))
+	return verbRecord(d, fmt.Sprintf("reports-%d.done", d.Control.Generation))
 }
 
 // applyCoreReports waits until every asked execution has reported or its
@@ -416,8 +489,8 @@ func reportOutcome(svc *notice.Service, d stepData, rec runtime.Execution) (stri
 	return notice.ReportTimeout, "unclaimed"
 }
 
-// restartCore clears a stopped route's stopping phase before a resume
-// launches its agents again.
+// applyCoreRestart clears a stopped route's stopping phase before a resume, or
+// a new start after its delete, launches agents again.
 func applyCoreRestart(_ context.Context, deps Deps, _ *herdr.Client, d stepData) error {
 	cp, err := coreProvider(deps)
 	if err != nil {

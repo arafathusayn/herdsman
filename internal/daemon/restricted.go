@@ -36,7 +36,7 @@ func loadPolicy(opts config.Options) (policy.Policy, []string, error) {
 		// message alone cannot tell from no list.
 		roots = []string{}
 	}
-	parsed, err := policy.Parse(policy.Section{Profile: section.GetProfile(), Roots: roots})
+	parsed, err := policy.Parse(policy.Section{Profile: section.GetProfile(), Roots: roots, Deny: section.GetDeny()})
 	if err != nil {
 		return policy.Policy{}, nil, err
 	}
@@ -47,6 +47,11 @@ func loadPolicy(opts config.Options) (policy.Policy, []string, error) {
 		}
 	}
 	return parsed, protected, nil
+}
+
+// limitsOf is p as what a caller states is compared with.
+func limitsOf(p policy.Policy) repoconfig.Limits {
+	return repoconfig.Limits{Profile: string(p.Profile), Deny: p.Deny, Roots: p.Roots, NamesRoots: p.NoRoots || len(p.Roots) > 0}
 }
 
 // taskShape is how the repository's profile governs a new task.
@@ -63,6 +68,12 @@ func (s *WorktreeService) shapeOf(r *repository) (taskShape, error) {
 	if err != nil {
 		var legacy bool
 		if governing, protected, legacy = legacyPolicy(r.main, s.ConfigDir); !legacy {
+			return taskShape{}, err
+		}
+	}
+	if s.caller != nil {
+		asked := config.Options{RepoRoot: r.main, UserDir: s.ConfigDir, Environ: s.caller}
+		if err := repoconfig.AdmitEnvironment(asked, func() (repoconfig.Limits, error) { return limitsOf(governing), nil }); err != nil {
 			return taskShape{}, err
 		}
 	}

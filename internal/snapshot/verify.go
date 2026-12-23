@@ -108,10 +108,14 @@ func checkManifest(ctx context.Context, m *Manifest) error {
 		}
 	}
 	for _, f := range m.Files {
-		if f.Source == SourceTree {
+		switch f.Source {
+		case SourceTree:
 			if err := safeRel(string(f.Path)); err != nil {
 				return err
 			}
+		case SourcePreserved:
+		default:
+			return fmt.Errorf("%q has an unknown source %q", f.Path, f.Source)
 		}
 	}
 	return nil

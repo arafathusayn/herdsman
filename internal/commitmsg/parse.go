@@ -77,8 +77,10 @@ func (m Message) String() string {
 	return strings.Join(parts, "\n\n")
 }
 
+// footerLine leaves the colon out before an issue number, except after the one
+// token with a space in it, which only the colon ends.
 func footerLine(footer Footer) string {
-	if strings.HasPrefix(footer.Value, "#") {
+	if strings.HasPrefix(footer.Value, "#") && footer.Token != "BREAKING CHANGE" {
 		return footer.Token + " " + footer.Value
 	}
 	return footer.Token + ": " + footer.Value

@@ -2,10 +2,12 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -383,6 +385,67 @@ func upNoAdjutant(t *testing.T, h *harness, c *client.Client) (string, *herdrtes
 	}
 	t.Fatal("up did not finish")
 	return "", nil
+}
+
+// Up after a failed start finds that start's agent at work and does not give it
+// its start line again.
+func TestUpAfterAFailedStartSendsNothingTwice(t *testing.T) {
+	h := newHarness(t)
+	c := routeClient(t, h)
+	herdrtest.ServeWorld(h.fx)
+	repo := filepath.Join(h.ph, "proj")
+	if err := os.MkdirAll(filepath.Join(repo, ".git", "info"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	req := upRequest(repo)
+	req.DryRun, req.NoAdjutant, req.AdjutantCommand = false, true, ""
+	req.Caller = &daemonv1.UpCaller{Pid: int64(os.Getpid())}
+	q, err := (&routeService{d: h.d}).request(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := route.PlanUp(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := plan.Spec
+	for i, st := range spec.Steps {
+		if st.Effect != "route.brief" {
+			continue
+		}
+		// The start fails right after its agent got the start line.
+		folder, err := json.Marshal(plan.Folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec.Steps = append(slices.Clone(spec.Steps[:i+1]), ops.StepSpec{Name: "fail", Effect: "route.folder", Key: "fail",
+			Spec: strings.Replace(spec.Steps[0].Spec, string(folder), `"/dev/null/route"`, 1), Retry: ops.RetryIdempotent})
+		break
+	}
+	failed, err := h.d.ops.Submit(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failed, err = h.d.ops.DriveWaiting(ctx, failed.ID); err != nil || failed.State != ops.OpFailed {
+		t.Fatalf("the first start: %+v %v", failed, err)
+	}
+	if _, err := c.Route.Up(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() bool { return latestStart(t, h, repo).State != ops.OpRunning })
+	if op := latestStart(t, h, repo); op.State != ops.OpDone || op.ID == failed.ID {
+		t.Fatalf("the second start: %s: %s", op.State, op.Reason)
+	}
+	texts := 0
+	for _, r := range h.srv.Requests() {
+		if r.Method == "agent.prompt" {
+			texts++
+		}
+	}
+	if texts != 1 {
+		t.Fatalf("%d start lines were sent", texts)
+	}
 }
 
 func TestEachVerbRepeatedChangesNothing(t *testing.T) {

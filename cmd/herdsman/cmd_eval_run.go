@@ -144,6 +144,9 @@ var dialEvalRoutes = func(ctx context.Context) (*evalRoutes, func(), error) {
 		return nil, nil, err
 	}
 	return &evalRoutes{service: sdk.Route, selectBackend: func(ctx context.Context, repo, route string) (string, error) {
+		if err := admitStated(ctx, sdk, repo, ""); err != nil {
+			return "", err
+		}
 		backend, _, err := upBackend(ctx, sdk, repo, upFlags{route: route})
 		return backend, err
 	}}, sdk.Close, nil

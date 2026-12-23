@@ -15,6 +15,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/daemon"
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 	"github.com/arafathusayn/herdsman/internal/landing/ghtest"
+	"github.com/arafathusayn/herdsman/internal/wtree"
 )
 
 func TestMain(m *testing.M) {
@@ -286,6 +287,158 @@ func TestNewFallsBackToGitWhenHerdrRefuses(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(resp.Path, ".git")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The git that herdr runs can fail after it has made the branch. A branch that
+// was there before the task is refused as ever.
+func TestNewUsesTheBranchThatHerdrMadeBeforeItFailed(t *testing.T) {
+	w := newWorld(t)
+	server := herdrtest.Start(t)
+	w.service.HerdrSocket = server.Socket
+	repo := w.repo
+	server.Handle("worktree.create", func(params map[string]any) (any, string) {
+		half := filepath.Join(repo, ".git", "worktrees", "half")
+		os.MkdirAll(half, 0o755)
+		os.WriteFile(filepath.Join(half, "gitdir"), []byte(filepath.Join(repo, "..", "half", ".git")+"\n"), 0o644)
+		os.WriteFile(filepath.Join(half, "commondir"), nil, 0o644)
+		defer os.RemoveAll(half)
+		// herdr answers with what git printed.
+		out, _ := exec.Command("git", "-C", repo, "worktree", "add", "-b", params["branch"].(string), params["path"].(string), params["base"].(string)).CombinedOutput()
+		return nil, string(out)
+	})
+	var path string
+	server.Handle("worktree.open", func(params map[string]any) (any, string) {
+		path = params["path"].(string)
+		return map[string]any{}, ""
+	})
+	server.Handle("pane.list", func(map[string]any) (any, string) {
+		return map[string]any{"panes": []map[string]any{{"pane_id": "p1", "cwd": path}}}, ""
+	})
+	server.Handle("pane.send_input", func(map[string]any) (any, string) { return map[string]any{}, "" })
+	resp := w.create(t, "t")
+	if got := git(t, resp.Path, "symbolic-ref", "--short", "HEAD"); got != "feat/t" || !resp.Herdr {
+		t.Fatalf("on %s: %+v", got, resp)
+	}
+	git(t, repo, "branch", "feat/taken")
+	if _, err := w.service.New(context.Background(), daemon.WorktreeNewRequest{Dir: repo, Task: "taken"}); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("%v", err)
+	}
+}
+
+// herdr's create takes a branch that exists, at its own commit. A new task is
+// refused one, with herdr as without it, and herdr is not asked.
+func TestNewRefusesABranchThatExists(t *testing.T) {
+	for _, throughHerdr := range []bool{true, false} {
+		for _, work := range []bool{true, false} {
+			t.Run(fmt.Sprintf("herdr %v, work %v", throughHerdr, work), func(t *testing.T) {
+				w := newWorld(t)
+				var server *herdrtest.Server
+				if throughHerdr {
+					server, _ = herdrWorld(t, w)
+				}
+				at := git(t, w.repo, "rev-parse", "main")
+				if work {
+					at = git(t, w.repo, "commit-tree", "-p", "main", "-m", "work", "main^{tree}")
+				}
+				git(t, w.repo, "branch", "feat/t", at)
+				_, err := w.service.New(context.Background(), daemon.WorktreeNewRequest{Dir: w.repo, Task: "t"})
+				if err == nil || !strings.Contains(err.Error(), "'feat/t' already exists") || !strings.Contains(err.Error(), "it is at "+at) || !strings.Contains(err.Error(), "another name") {
+					t.Fatalf("%v", err)
+				}
+				if throughHerdr && slices.Contains(server.Methods(), "worktree.create") {
+					t.Error("herdr was asked for the worktree")
+				}
+				if got := git(t, w.repo, "rev-parse", "refs/heads/feat/t"); got != at {
+					t.Errorf("the branch is at %s, want %s", got, at)
+				}
+			})
+		}
+	}
+}
+
+// A branch can appear between the look for it and herdr's create, which takes
+// it then.
+func TestNewRefusesAnotherCommitThanItAskedHerdrFor(t *testing.T) {
+	w := newWorld(t)
+	server, _ := herdrWorld(t, w)
+	other := git(t, w.repo, "commit-tree", "-p", "main", "-m", "other", "main^{tree}")
+	server.Handle("worktree.create", func(params map[string]any) (any, string) {
+		branch := params["branch"].(string)
+		out, err := exec.Command("git", "-C", w.repo, "worktree", "add", "-q", "-b", branch, params["path"].(string), other).CombinedOutput()
+		if err != nil {
+			return nil, string(out)
+		}
+		return map[string]any{}, ""
+	})
+	_, err := w.service.New(context.Background(), daemon.WorktreeNewRequest{Dir: w.repo, Task: "t"})
+	if err == nil || !strings.Contains(err.Error(), other) || !strings.Contains(err.Error(), git(t, w.repo, "rev-parse", "main")) {
+		t.Fatalf("%v", err)
+	}
+	state, err := wtree.OpenState(filepath.Join(w.repo, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	if recorded, err := state.Worktrees(context.Background()); err != nil || len(recorded) != 0 {
+		t.Fatalf("%+v %v", recorded, err)
+	}
+}
+
+// A branch that appeared while herdr failed can be anyone's, unless herdr's git
+// says that it made it, and it is where the task starts.
+func TestNewRefusesABranchThatAppearedWhileHerdrFailed(t *testing.T) {
+	stopped := "Preparing worktree (new branch 'feat/t')\nfatal: failed to read .git/worktrees/half/commondir: Success"
+	for name, test := range map[string]struct {
+		answer string
+		moved  bool
+	}{
+		"herdr ran no git":                     {"unavailable", false},
+		"its git stopped before it":            {strings.Replace(stopped, "new branch", "checking out", 1), false},
+		"its git made another":                 {strings.Replace(stopped, "feat/t", "feat/other", 1), false},
+		"its git made it, at another commit":   {stopped, true},
+		"its git failed after it, for another": {"Preparing worktree (new branch 'feat/t')\nfatal: could not create leading directories", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			server := herdrtest.Start(t)
+			w.service.HerdrSocket = server.Socket
+			at := git(t, w.repo, "rev-parse", "main")
+			if test.moved {
+				at = git(t, w.repo, "commit-tree", "-p", "main", "-m", "other", "main^{tree}")
+			}
+			server.Handle("worktree.create", func(params map[string]any) (any, string) {
+				_ = exec.Command("git", "-C", w.repo, "branch", params["branch"].(string), at).Run()
+				return nil, test.answer
+			})
+			_, err := w.service.New(context.Background(), daemon.WorktreeNewRequest{Dir: w.repo, Task: "t"})
+			if err == nil || !strings.Contains(err.Error(), "already exists") || !strings.Contains(err.Error(), "the branch feat/t, at "+at) {
+				t.Fatalf("%v", err)
+			}
+			if _, err := os.Stat(filepath.Join(w.root, "work", "repo.worktrees", "t")); err == nil {
+				t.Fatal("made a worktree of it")
+			}
+			if got := git(t, w.repo, "rev-parse", "refs/heads/feat/t"); got != at {
+				t.Fatalf("the branch is at %s, want %s", got, at)
+			}
+		})
+	}
+}
+
+// A fetch that fails would start the task at an old commit.
+func TestNewFetchesBesideAWorktreeThatIsHalfMade(t *testing.T) {
+	w := newWorld(t)
+	seed := filepath.Join(w.root, "seed")
+	git(t, seed, "commit", "-q", "--allow-empty", "-m", "second")
+	git(t, seed, "push", "-q", "origin", "main")
+	half := filepath.Join(w.repo, ".git", "worktrees", "half")
+	os.MkdirAll(half, 0o755)
+	os.WriteFile(filepath.Join(half, "gitdir"), []byte(filepath.Join(w.root, "half", ".git")+"\n"), 0o644)
+	os.WriteFile(filepath.Join(half, "commondir"), nil, 0o644)
+	time.AfterFunc(400*time.Millisecond, func() { os.RemoveAll(half) })
+	resp := w.create(t, "t")
+	if got, want := git(t, resp.Path, "rev-parse", "HEAD"), git(t, seed, "rev-parse", "HEAD"); got != want || len(resp.Warnings) != 0 {
+		t.Fatalf("at %s, want %s: %+v", got, want, resp)
 	}
 }
 

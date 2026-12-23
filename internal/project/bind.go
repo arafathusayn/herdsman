@@ -38,7 +38,6 @@ type fileEdit struct {
 	after   string
 	remove  bool
 	mode    os.FileMode
-	applied bool
 }
 
 // fileEdits collects a transaction's file changes. They are planned while the
@@ -75,22 +74,6 @@ func (e *fileEdits) add(path, before string, existed bool, after string) error {
 	}
 	e.list = append(e.list, edit)
 	return nil
-}
-
-// undo reverses the applied edits, newest first.
-func (e *fileEdits) undo() error {
-	var errs []error
-	for _, edit := range slices.Backward(e.list) {
-		if !edit.applied {
-			continue
-		}
-		if edit.existed {
-			errs = append(errs, replaceFile(edit.path, edit.before, edit.mode))
-		} else {
-			errs = append(errs, os.Remove(edit.path))
-		}
-	}
-	return errors.Join(errs...)
 }
 
 // Bind records folder under the project and writes the project's identity to

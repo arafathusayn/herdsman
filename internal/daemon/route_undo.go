@@ -68,9 +68,8 @@ func (d *Daemon) restoreChannel(del *ops.Operation) error {
 		d.regMu.Unlock()
 		return err
 	}
-	entry := rf.Routes[ch.Route]
+	d.openRoute(ch.Route, rf.Routes[ch.Route])
 	d.regMu.Unlock()
-	d.openRoute(ch.Route, entry)
 	d.logf("route %s: its channel is registered again at %s, which undo restored", ch.Route, ch.Inbox)
 	return nil
 }

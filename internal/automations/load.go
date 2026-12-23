@@ -18,5 +18,9 @@ func LoadProject(project string, environ []string) (Config, policy.Policy, error
 	if err != nil {
 		return Config{}, policy.Policy{}, err
 	}
-	return parsed, policy.Policy{Deny: result.Config.GetPolicy().GetDeny()}, nil
+	governing, err := policy.Parse(policy.Section{Deny: result.Config.GetPolicy().GetDeny()})
+	if err != nil {
+		return Config{}, policy.Policy{}, err
+	}
+	return parsed, governing, nil
 }

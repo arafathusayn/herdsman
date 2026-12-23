@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/snapshot"
@@ -55,6 +56,88 @@ func (r *rig) keysSent(key string) []string {
 		}
 	}
 	return panes
+}
+
+// A person gives the checkpointer's pane another label, and its label to a pane
+// of their own. Pausing and stopping leave both alone.
+func TestAVerbLeavesAPaneThatOnlyHasTheLabel(t *testing.T) {
+	for _, verb := range []route.Verb{route.VerbPause, route.VerbStop} {
+		t.Run(string(verb), func(t *testing.T) {
+			r := newRig(t)
+			_, start, e, done := upped(t, r)
+			defer done()
+			c := herdr.New(r.srv.Socket)
+			own := r.world.PaneByLabel("checkpointer")
+			var split struct {
+				Pane struct {
+					PaneID string `json:"pane_id"`
+				} `json:"pane"`
+			}
+			if err := c.Call(t.Context(), "pane.split", map[string]any{"target_pane_id": own, "direction": "right"}, &split); err != nil {
+				t.Fatal(err)
+			}
+			theirs := split.Pane.PaneID
+			for _, x := range [][2]string{{own, "monitor"}, {theirs, "checkpointer"}} {
+				if err := c.Call(t.Context(), "pane.rename", map[string]any{"pane_id": x[0], "label": x[1]}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.srv.ForgetRequests()
+			if op := drive(t, e, control(t, start, verb, 1).Spec); op.State != ops.OpDone {
+				t.Fatalf("%s: %s", op.State, op.Reason)
+			}
+			if r.world.PaneByLabel("checkpointer") != theirs || r.world.PaneByLabel("monitor") != own {
+				t.Error("a relabelled pane was closed")
+			}
+			if got := r.keysSent("ctrl+c"); len(got) != 0 {
+				t.Errorf("ctrl+c went to %v", got)
+			}
+		})
+	}
+}
+
+// Two Herdr servers give their panes the same ids. A route whose last attempt was
+// on the server of another one does not touch that one's panes.
+func TestAVerbStaysInTheRoutesWorkspace(t *testing.T) {
+	for _, verb := range []route.Verb{route.VerbPause, route.VerbStop} {
+		t.Run(string(verb), func(t *testing.T) {
+			r, there := newRig(t), newRig(t)
+			e, done := r.engine()
+			defer done()
+			p := r.plan(r.request("claude --model opus", "codex"))
+			r.attest(p.Key)
+			first := drive(t, e, failingAfter(t, p.Spec, checkpointerStep(p.Spec)))
+
+			garden := there.request("claude --model opus", "codex")
+			garden.Route = "garden"
+			other := there.plan(garden)
+			there.attest(other.Key)
+			otherEngine, otherDone := there.engine()
+			defer otherDone()
+			if op := drive(t, otherEngine, other.Spec); op.State != ops.OpDone {
+				t.Fatalf("garden: %s: %s", op.State, op.Reason)
+			}
+			if r.world.PaneByLabel("checkpointer") != there.world.PaneByLabel("checkpointer") {
+				t.Fatal("the servers gave their panes other ids")
+			}
+
+			moved := r.request("claude --model opus", "codex")
+			moved.HerdrSocket = there.srv.Socket
+			there.fix.Fail("workspace.create", "internal")
+			second := drive(t, e, retried(t, r.plan(moved).Spec, first, 2))
+			there.fix.Fail("workspace.create", "")
+			if second.State != ops.OpFailed {
+				t.Fatalf("the retry: %s: %s", second.State, second.Reason)
+			}
+			there.srv.ForgetRequests()
+			drive(t, e, control(t, second, verb, 1).Spec)
+			for _, q := range there.srv.Requests() {
+				if q.Method == "pane.close" || q.Method == "pane.send_input" {
+					t.Errorf("garden's pane %v got %s", q.Params["pane_id"], q.Method)
+				}
+			}
+		})
+	}
 }
 
 func TestPauseInterruptsHoldsAndClosesNothing(t *testing.T) {
@@ -177,6 +260,81 @@ func TestResumeOfAPausedRouteLiftsTheHoldAndContinues(t *testing.T) {
 	}
 	if n := r.world.Starts(p.AdjutantName); n != 1 {
 		t.Fatalf("a pause's resume restarted the agent: %d", n)
+	}
+}
+
+// A start can fail before it launched every agent, and the route be paused
+// then. The resume has nothing to say to an agent that never ran, and says so
+// in its plan; up goes on with the start afterwards.
+func TestResumeAfterAPauseLeavesOutAgentsThatNeverRan(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		launched int
+		retried  bool
+	}{
+		{"none ran", 0, false},
+		{"the adjutant ran", 1, false},
+		{"the adjutant ran, in the start before", 1, true},
+		{"both ran", 2, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t)
+			e, done := r.engine()
+			defer done()
+			p := r.plan(r.request("claude --model opus", "codex"))
+			r.attest(p.Key)
+			names, last := []string{p.AdjutantName, p.OrchestratorName}, -1
+			for i, seen := 0, 0; i < len(p.Spec.Steps); i++ {
+				if p.Spec.Steps[i].Effect != "route.agent" {
+					continue
+				}
+				if seen == c.launched {
+					last = i - 1
+					break
+				}
+				seen, last = seen+1, i
+			}
+			// The steps that a failed start did not reach stay in its journal.
+			failing := func(last int) ops.Spec {
+				spec := failingAfter(t, p.Spec, last)
+				spec.Steps = append(spec.Steps, p.Spec.Steps[last+1:]...)
+				return spec
+			}
+			start := drive(t, e, failing(last))
+			earlier := []*ops.Operation{start}
+			if c.retried {
+				start = drive(t, e, retried(t, failing(stepWith(t, p.Spec, "route.agent")-1), start, 2))
+				earlier = append(earlier, start)
+			}
+			if start.State != ops.OpFailed {
+				t.Fatalf("the start: %s: %s", start.State, start.Reason)
+			}
+			chain := func(q *route.ControlRequest) { q.Earlier, q.From = earlier, route.ControlPaused }
+			if op := drive(t, e, control(t, start, route.VerbPause, 1, chain).Spec); op.State != ops.OpDone {
+				t.Fatalf("pause: %s: %s", op.State, op.Reason)
+			}
+			r.srv.ForgetRequests()
+			plan := control(t, start, route.VerbResume, 2, chain)
+			if op := drive(t, e, plan.Spec); op.State != ops.OpDone {
+				t.Fatalf("resume: %s: %s", op.State, op.Reason)
+			}
+			told := r.textsTo()
+			for i, name := range names {
+				want := 0
+				if i < c.launched {
+					want = 1
+				}
+				if told[name] != want {
+					t.Errorf("%s was told %d times, not %d", name, told[name], want)
+				}
+				if said := strings.Contains(plan.Text, "leave out "+name+", which no start launched"); said != (want == 0) {
+					t.Errorf("the plan about %s:\n%s", name, plan.Text)
+				}
+			}
+			if op := drive(t, e, retried(t, p.Spec, start, 3)); op.State != ops.OpDone {
+				t.Fatalf("up after the resume: %s: %s", op.State, op.Reason)
+			}
+		})
 	}
 }
 

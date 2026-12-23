@@ -100,6 +100,17 @@ func TestLoadProjectRefusesABadSection(t *testing.T) {
 	}
 }
 
+func TestLoadProjectRefusesABlankDeniedCommand(t *testing.T) {
+	project := t.TempDir()
+	if err := os.WriteFile(filepath.Join(project, "herdsman.config.toml"), []byte("[policy]\ndeny = [\" \"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, pol, err := LoadProject(project, []string{"HOME=" + t.TempDir()})
+	if err == nil {
+		t.Fatalf("accepted, and checking a command says: %v", pol.CheckCommand("echo hi"))
+	}
+}
+
 func TestADryRunWithAnUnreadableSourceWritesNoLog(t *testing.T) {
 	r := newRig(t)
 	r.engine.DryRun = true

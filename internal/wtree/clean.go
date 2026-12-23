@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 
+	"github.com/arafathusayn/herdsman/internal/gitrefs"
 	"github.com/arafathusayn/herdsman/internal/gitrun"
 	"github.com/arafathusayn/herdsman/internal/snapshot"
 )
@@ -45,13 +47,16 @@ type SnapshotQuery struct {
 // CleanDeps are the effects Clean does not perform itself. A nil hook, Running
 // or Drain does nothing; Snapshot is required.
 type CleanDeps struct {
-	Git       *gitrun.Runner
-	State     *State
-	Snapshot  func(context.Context, SnapshotQuery) (string, *snapshot.Manifest, error)
-	Running   func(context.Context) ([]string, error)
-	PreClean  func(context.Context) error
-	PostClean func(context.Context) error
-	Drain     func(trashed string) error
+	Git      *gitrun.Runner
+	State    *State
+	Snapshot func(context.Context, SnapshotQuery) (string, *snapshot.Manifest, error)
+	Running  func(context.Context) ([]string, error)
+	// StillPlanned refuses when the tree at the path is no longer the one to
+	// free, or may no longer be freed. It is asked again before each act.
+	StillPlanned func(context.Context) error
+	PreClean     func(context.Context) error
+	PostClean    func(context.Context) error
+	Drain        func(trashed string) error
 }
 
 // CleanRequest describes one tree to free.
@@ -59,6 +64,8 @@ type CleanRequest struct {
 	Common, Main, Task, Branch, Path, Head, Default string
 	PullRequestHead                                 string
 	Landed, Force, KeepBranch                       bool
+	// Tree is what the planned tree is known by.
+	Tree gitrefs.Identity
 	// DeleteBranch accepts a patch-equivalent branch as integrated.
 	DeleteBranch bool
 	// ArchiveOnly stops once the snapshot is verified: nothing is removed.
@@ -159,11 +166,15 @@ func keptResources(ctx context.Context, state *State, task string) ([]string, er
 	return kept, nil
 }
 
-func forgetTask(ctx context.Context, state *State, task string) error {
-	if _, err := state.DB().ExecContext(ctx, `DELETE FROM resources WHERE task = ? AND kind NOT IN ('volume','network','scratch','database')`, task); err != nil {
-		return err
+// recordOf returns what is recorded for a task, or a zero record.
+func recordOf(ctx context.Context, state *State, task string) (Worktree, error) {
+	records, err := state.Worktrees(ctx)
+	for _, record := range records {
+		if record.Task == task {
+			return record, err
+		}
 	}
-	return state.DeleteWorktree(ctx, task)
+	return Worktree{}, err
 }
 
 func refuseWhileRunning(ctx context.Context, deps CleanDeps) error {
@@ -196,15 +207,35 @@ func accountFor(ctx context.Context, deps CleanDeps, req CleanRequest, manifest 
 	return inventory, nil
 }
 
-func checkSafe(ctx context.Context, deps CleanDeps, req CleanRequest, proof BranchProof) error {
+// checkSafe refuses work that is saved nowhere else unless it is forced. It
+// returns whether a repository that goes with the tree has such work, because
+// no snapshot holds that.
+func checkSafe(ctx context.Context, deps CleanDeps, req CleanRequest, proof BranchProof) (bool, error) {
 	safety, err := CheckSafety(ctx, deps.Git, req.Path, req.Head, proof)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if safety.NeedsForce() && !req.Force {
-		return fmt.Errorf("%w: %s; --force goes on, the snapshot holds it", ErrUnsafe, safety.Reason())
+		return false, fmt.Errorf("%w: %s; --force goes on, the snapshot holds it", ErrUnsafe, safety.Reason())
 	}
-	return nil
+	work, err := repositoriesWithWork(ctx, deps.Git, req.Path, req.Head)
+	if err != nil {
+		return false, err
+	}
+	if len(work) > 0 && !req.Force {
+		return false, fmt.Errorf("%w: %s; the snapshot does not hold it, --force goes on and keeps the repository in the trash", ErrUnsafe, strings.Join(work, "; "))
+	}
+	return len(work) > 0, nil
+}
+
+// trash moves the planned tree into the trash. Something else can have come to
+// its path since the last question, and that goes back.
+func (req CleanRequest) trash(name string) (string, error) {
+	trashed, err := MoveToTrash(req.Common, req.Path, name)
+	if err == nil && !req.Tree.IsRoot(trashed) {
+		err = errors.Join(fmt.Errorf("%s is no longer the same worktree, but another one", req.Path), os.Rename(trashed, req.Path))
+	}
+	return trashed, err
 }
 
 // Clean frees one tree. Each refusal comes before the rename, so a tree either
@@ -224,6 +255,9 @@ func Clean(ctx context.Context, deps CleanDeps, req CleanRequest) (*CleanReport,
 	}
 	report.Snapshot = id
 	if req.ArchiveOnly {
+		if err := callHook(ctx, deps.StillPlanned); err != nil {
+			return nil, fmt.Errorf("after the snapshot: %w", err)
+		}
 		report.ArchiveOnly = true
 		return report, nil
 	}
@@ -233,10 +267,13 @@ func Clean(ctx context.Context, deps CleanDeps, req CleanRequest) (*CleanReport,
 	}
 
 	proof := BranchProof{Target: req.Default, Landed: req.Landed, PullRequestHead: req.PullRequestHead}
-	if err := checkSafe(ctx, deps, req, proof); err != nil {
+	if _, err := checkSafe(ctx, deps, req, proof); err != nil {
 		return nil, err
 	}
 
+	if err := callHook(ctx, deps.StillPlanned); err != nil {
+		return nil, fmt.Errorf("before pre-clean: %w", err)
+	}
 	if err := callHook(ctx, deps.PreClean); err != nil {
 		return nil, fmt.Errorf("pre-clean: %w; nothing was removed", err)
 	}
@@ -249,7 +286,8 @@ func Clean(ctx context.Context, deps CleanDeps, req CleanRequest) (*CleanReport,
 	if err != nil {
 		return nil, fmt.Errorf("after pre-clean: %w", err)
 	}
-	if err := checkSafe(ctx, deps, req, proof); err != nil {
+	keep, err := checkSafe(ctx, deps, req, proof)
+	if err != nil {
 		return nil, fmt.Errorf("after pre-clean: %w", err)
 	}
 	report.Rebuildable, report.Lost, report.UnmatchedNames = inventory.Rebuildable, inventory.Named, inventory.UnmatchedNames
@@ -258,28 +296,72 @@ func Clean(ctx context.Context, deps CleanDeps, req CleanRequest) (*CleanReport,
 		return nil, err
 	}
 
-	trashed, err := MoveToTrash(req.Common, req.Path, req.Task+"-"+filepath.Base(id))
+	record, err := recordOf(ctx, deps.State, req.Task)
 	if err != nil {
 		return nil, err
 	}
-	if deps.Drain != nil {
-		if err := deps.Drain(trashed); err != nil {
-			report.Warnings = append(report.Warnings, "the trash was not drained: "+err.Error())
+
+	// The last question before the rename: reading the tree took time, and a hook
+	// can also have moved, locked or replaced it.
+	if err := callHook(ctx, deps.StillPlanned); err != nil {
+		return nil, fmt.Errorf("after pre-clean: %w", err)
+	}
+	link, err := os.Lstat(filepath.Join(req.Path, ".git"))
+	if err != nil {
+		return nil, err
+	}
+	trashed, err := req.trash(req.Task + "-" + filepath.Base(id))
+	if err != nil {
+		return nil, err
+	}
+	// The tree is gone, so an interrupt no longer saves anything: it would only
+	// leave the branch and the records behind.
+	ctx = context.WithoutCancel(ctx)
+	// Git's record of the worktree goes before its branch, which git counts as
+	// free only then. Only that record: a prune would also drop trees that were
+	// moved by hand, and git's own removal takes whatever stands at the path by
+	// now. A repository of its own has no such record.
+	kept := ""
+	if keep {
+		kept = trashed + "-repositories" // Beside the tree, because only that is drained.
+	}
+	drain := deps.Drain
+	if !link.IsDir() {
+		err = req.Tree.Retire(req.Path, kept)
+	} else if keep {
+		if err = os.Rename(filepath.Join(trashed, ".git"), kept); err != nil {
+			drain = nil
 		}
 	}
-	// The worktree record must go first: git counts a pruned tree's branch as free.
-	if _, err := deps.Git.Run(ctx, req.Main, "worktree", "prune"); err != nil {
-		return report, err
+	if err != nil {
+		report.Warnings = append(report.Warnings, err.Error())
+	} else if keep {
+		report.Warnings = append(report.Warnings, "work that no remote and no snapshot has is kept in "+kept)
+	}
+	if drain != nil {
+		if err := drain(trashed); err != nil {
+			report.Warnings = append(report.Warnings, "the trash was not drained: "+err.Error())
+		}
 	}
 	if !req.KeepBranch {
 		deletion := proof
 		deletion.AcceptEquivalent = req.DeleteBranch
-		if report.BranchDeleted, report.BranchReason, err = DeleteBranch(ctx, deps.Git, req.Main, req.Branch, req.Head, deletion); err != nil {
+		deleted, reason, err := DeleteBranch(ctx, deps.Git, req.Main, req.Branch, req.Head, deletion)
+		if err != nil {
 			return report, err
 		}
+		if deleted {
+			report.BranchDeleted, report.BranchReason = true, reason
+		} else if reason != "" {
+			report.Warnings = append(report.Warnings, "the branch "+req.Branch+" stays: a worktree has it checked out")
+		}
 	}
-	if err := forgetTask(ctx, deps.State, req.Task); err != nil {
+	forgotten, err := deps.State.forget(ctx, req.Task, record, req.Tree)
+	if err != nil {
 		return report, err
+	}
+	if !forgotten {
+		report.Warnings = append(report.Warnings, "the task "+req.Task+" is recorded for another worktree by now, and that record stays")
 	}
 	if err := callHook(ctx, deps.PostClean); err != nil {
 		report.Warnings = append(report.Warnings, "post-clean: "+err.Error())

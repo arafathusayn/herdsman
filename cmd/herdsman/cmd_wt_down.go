@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
@@ -27,16 +30,46 @@ func init() {
 	register(command{name: "down", summary: "Stop a task, then free what it holds.", help: downHelp, run: runDown})
 }
 
-func teardownPlansFor(dir string, tasks []string) ([]json.RawMessage, error) {
-	var plans []json.RawMessage
-	for _, task := range tasks {
-		planned, err := fetchTeardownPlans(&daemonv1.TeardownPlansRequest{Dir: dir, Selector: task})
+// teardownPlansFor plans the stop of each tree that a clean plan names. It also
+// says whether a teardown would run hooks.
+func teardownPlansFor(dir string, trees []cleanPlan) (teardownPlans, error) {
+	var all teardownPlans
+	for _, tree := range trees {
+		planned, err := fetchTeardownPlans(&daemonv1.TeardownPlansRequest{Dir: dir, Selector: cmp.Or(tree.Path, tree.Task)})
 		if err != nil {
-			return nil, err
+			return teardownPlans{}, err
 		}
-		plans = append(plans, planned.Plans...)
+		if tree.Path != "" && !stopsOnly(planned.Plans, tree) {
+			return teardownPlans{}, fmt.Errorf("%s: the stop was planned for another worktree than %s; nothing was stopped", tree.Task, tree.Path)
+		}
+		all.Plans = append(all.Plans, planned.Plans...)
+		all.Hooks = all.Hooks || planned.Hooks
 	}
-	return plans, nil
+	return all, nil
+}
+
+// stopsOnly says whether the stop was planned for the tree about to be freed. A
+// teardown plan carries its tree's path with every link followed, and the tree's
+// identity unless an older daemon made it.
+func stopsOnly(plans []json.RawMessage, tree cleanPlan) bool {
+	var plan teardownPlan
+	if len(plans) != 1 || json.Unmarshal(plans[0], &plan) != nil {
+		return false
+	}
+	if plan.Identity != nil && tree.Identity != nil && !sameJSON(plan.Identity, tree.Identity) {
+		return false
+	}
+	path := tree.Path
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	return plan.Task == tree.Task && plan.Worktree == path
+}
+
+// sameJSON compares two values of one type, which can differ only in spacing.
+func sameJSON(a, b json.RawMessage) bool {
+	var one, two bytes.Buffer
+	return json.Compact(&one, a) == nil && json.Compact(&two, b) == nil && bytes.Equal(one.Bytes(), two.Bytes())
 }
 
 // stopHalf runs the teardown half and says whether the clean half may start.
@@ -109,22 +142,23 @@ func runDown(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	tasks, stop := options.checkPlans(plans, true)
+	chosen, stop := options.checkPlans(plans, true)
 	if stop != "" {
 		fmt.Fprintf(stderr, "herdsman: %s\n", stop)
 		return 1
 	}
-	if len(tasks) == 0 {
+	if len(chosen) == 0 {
 		if *options.asJSON {
 			return writeDownJSON(stdout, stderr, nil, nil, rawPlans, nil, 0)
 		}
 		fmt.Fprintln(stdout, "nothing to take down")
 		return 0
 	}
-	stopping, err := teardownPlansFor(dir, tasks)
+	planned, err := teardownPlansFor(dir, chosen)
 	if err != nil {
 		return fail(stderr, err)
 	}
+	stopping := planned.Plans
 	if !*options.asJSON {
 		printTeardownPlans(stdout, stopping)
 		printCleanPlans(stdout, plans)
@@ -134,7 +168,7 @@ func runDown(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	includeAssociated := *include == "associated"
 	var stopped []teardownReport
-	if hasStops(stopping, includeAssociated) {
+	if planned.Hooks || hasStops(stopping, includeAssociated) {
 		var ok bool
 		if stopped, ok = stopHalf(dir, stopping, *grace, includeAssociated, *options.asJSON, stdout, stderr); !ok {
 			if *options.asJSON {
@@ -143,7 +177,7 @@ func runDown(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	reports, rawReports, err := callClean(dir, tasks, plans, options)
+	reports, rawReports, err := callClean(dir, chosen, options)
 	if err != nil {
 		return fail(stderr, err)
 	}

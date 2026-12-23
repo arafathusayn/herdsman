@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/arafathusayn/herdsman/internal/gitrefs"
+	"github.com/arafathusayn/herdsman/internal/gitrun"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/snapshot"
 	"github.com/arafathusayn/herdsman/internal/wtree"
@@ -59,8 +61,10 @@ func loadSnapshotSettings(folder string) (snapshotSettings, error) {
 
 // RecordRestoredTree writes a restored tree back into its repository's task
 // records, which a clean removed. A snapshot with no repository has none, and
-// a task whose worktree still stands keeps its record.
-func RecordRestoredTree(ctx context.Context, recovery *ops.Recovery, id, target string) error {
+// a task whose worktree still stands, there or where git moved it, keeps its
+// record. It is recorded with what it is known by if the undo restored it.
+func RecordRestoredTree(ctx context.Context, recovery *ops.Recovery, id string, restored *ops.UndoResult) error {
+	target := restored.Target
 	records, err := recovery.Snapshots()
 	if err != nil {
 		return err
@@ -81,17 +85,39 @@ func RecordRestoredTree(ctx context.Context, recovery *ops.Recovery, id, target 
 			return err
 		}
 		defer state.Close()
+		reader, err := gitrefs.Open(record.Repo)
+		if err != nil {
+			return err
+		}
+		r := &repository{git: &gitrun.Runner{}, state: state, reader: reader, common: record.Repo}
+		if err := r.refresh(ctx); err != nil {
+			return err
+		}
 		recorded, err := state.Worktrees(ctx)
 		if err != nil {
 			return err
 		}
-		if slices.ContainsFunc(recorded, func(w wtree.Worktree) bool {
-			_, err := os.Lstat(filepath.Join(w.Path, ".git"))
-			return w.Task == record.Task && w.Path != target && err == nil
-		}) {
+		if slices.ContainsFunc(recorded, func(w wtree.Worktree) bool { return w.Task == record.Task && r.standsElsewhere(w, target) }) {
 			return nil
 		}
-		return state.PutWorktree(ctx, wtree.Worktree{Task: record.Task, Branch: strings.TrimPrefix(manifest.Branch, "refs/heads/"), Path: target})
+		return state.PutWorktree(ctx, wtree.Worktree{Task: record.Task, Branch: strings.TrimPrefix(manifest.Branch, "refs/heads/"), Path: target,
+			Tree: madeBy(r, target, ops.UndoMarkerName, restored.Op.ID)})
 	}
 	return fmt.Errorf("snapshot %s has no record", id)
+}
+
+// standsElsewhere says whether a record can still be about a tree that is not at
+// path. Of a record that does not say what its tree is known by, that is any
+// tree at its path or on its branch.
+func (r *repository) standsElsewhere(record wtree.Worktree, path string) bool {
+	return slices.ContainsFunc(r.rows, func(row wtree.Row) bool {
+		switch {
+		case gitrefs.SamePlace(row.Path, path):
+			return false
+		case row.Record != nil:
+			return row.Task == record.Task
+		}
+		return record.Tree.GitDirID == "" && !row.Main &&
+			(gitrefs.SamePlace(row.Path, record.Path) || row.Branch != "" && row.Branch == record.Branch)
+	})
 }

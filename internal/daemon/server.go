@@ -33,6 +33,42 @@ func (d *Daemon) handler() http.Handler {
 	return d.limit(browserMark(mux))
 }
 
+// replyTimeout bounds how long a client may take to read replyChunk bytes of a
+// reply; tests shorten it. A client that stops reading would otherwise keep its
+// connection, its request's slot and what the request holds for ever. The time
+// before the reply is not counted, since a long poll waits first.
+var replyTimeout = 30 * time.Second
+
+const replyChunk = 64 << 10
+
+// timedWriter gives each part of a reply its own deadline. A stream takes the
+// connection over and sets its own.
+type timedWriter struct{ http.ResponseWriter }
+
+// Unwrap lets a ResponseController reach the connection.
+func (w timedWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w timedWriter) Write(b []byte) (n int, err error) {
+	for {
+		part := b[n:min(len(b), n+replyChunk)]
+		_ = http.NewResponseController(w.ResponseWriter).SetWriteDeadline(time.Now().Add(replyTimeout))
+		wrote, err := w.ResponseWriter.Write(part)
+		n += wrote
+		if err != nil || n == len(b) {
+			return n, err
+		}
+	}
+}
+
+// boundReplies serves next with every reply bounded by replyTimeout.
+func boundReplies(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The connection may still carry the deadline of its last reply.
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+		next.ServeHTTP(timedWriter{w}, r)
+	})
+}
+
 // webSessionHeader is what herdsman web's gateway sets on a paired browser's
 // call (internal/web.HeaderSession). It grants nothing: it only says that the
 // socket's peer, the web server, forwards a browser's request.

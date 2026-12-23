@@ -165,7 +165,7 @@ func probePropose(_ context.Context, _ Deps, _ *herdr.Client, d stepData) (ops.V
 	return ops.Absent, "", nil
 }
 
-func handshakeBody(d stepData) string { return filepath.Join(d.Folder, ".steps", "handshake-body") }
+func handshakeBody(d stepData) string { return stepRecord(d, "handshake-body") }
 
 func handshakeText(d stepData) string {
 	return fmt.Sprintf("handshake %s: adjutant %s, orchestrator %s\n", d.Route, d.Adjutant, d.Orchestrator)
@@ -174,6 +174,9 @@ func handshakeText(d stepData) string {
 // applyHandshake seeds the pair's first message. The nonce derives from the
 // route, so a retried handshake is recognizably the same one.
 func applyHandshake(ctx context.Context, deps Deps, c *herdr.Client, d stepData) error {
+	if sent, err := handshakeSent(d); err != nil || sent {
+		return err
+	}
 	record, err := c.AgentGet(ctx, d.Adjutant)
 	if err != nil {
 		return fmt.Errorf("agent %s: %w", d.Adjutant, err)
@@ -187,18 +190,34 @@ func applyHandshake(ctx context.Context, deps Deps, c *herdr.Client, d stepData)
 	return writeFileNew(handshakeBody(d)+".sent", nil)
 }
 
-// probeHandshake also looks in the orchestrator's queue, since a crash can fall
-// between the send and the stamp.
 func probeHandshake(_ context.Context, _ Deps, _ *herdr.Client, d stepData) (ops.Verdict, string, error) {
-	if _, err := os.Stat(handshakeBody(d) + ".sent"); err == nil {
+	sent, err := handshakeSent(d)
+	switch {
+	case err != nil:
+		return ops.Unknown, "", err
+	case sent:
 		return ops.Matches, "", nil
+	}
+	return ops.Absent, "", nil
+}
+
+// handshakeSent reports whether the inbox got the pair's first message. A crash
+// can fall between the send and its stamp, so a message that is there without
+// one, handled or not, gets it now, for a later start that finds it gone. A
+// stamp of an earlier version names no start and can be of a deleted route's
+// inbox: it counts only with the message, since a second handshake does no harm
+// and a missing one leaves the pair without its channel.
+func handshakeSent(d stepData) (bool, error) {
+	stamp := handshakeBody(d) + ".sent"
+	if d.Start != "" && exists(stamp) {
+		return true, nil
 	}
 	for _, state := range []string{"new", "ready", "cur"} {
 		for _, f := range inbox.MdFiles(filepath.Join(d.Inbox, d.Orchestrator, state)) {
 			if m, ok := inbox.Envelope(d.Inbox, f); ok && m["from"] == d.Adjutant && m["body"] == handshakeText(d) {
-				return ops.Matches, "", nil
+				return true, writeFileNew(stamp, nil)
 			}
 		}
 	}
-	return ops.Absent, "", nil
+	return false, nil
 }

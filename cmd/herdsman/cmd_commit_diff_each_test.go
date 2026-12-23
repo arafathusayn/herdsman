@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -1168,5 +1169,75 @@ func TestEachUsage(t *testing.T) {
 	}
 	if _, _, code := call(t, "each", "--nope"); code != 2 {
 		t.Fatal(code)
+	}
+}
+
+func TestASignalStopsTheHookThatAVerbRuns(t *testing.T) {
+	for name, c := range map[string]struct {
+		hook string
+		args []string
+	}{
+		"new":   {"pre-start", []string{"new", "t2"}},
+		"hook":  {"pre-start", []string{"hook", "pre-start"}},
+		"clean": {"pre-clean", []string{"clean", "one", "-y"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := exec.LookPath("lsof"); err != nil && name == "clean" {
+				t.Skip("clean needs lsof")
+			}
+			repo := commitRepo(t)
+			taskTree(t, repo)
+			t.Chdir(repo)
+			started := filepath.Join(t.TempDir(), "started")
+			configure(t, repo, `{"hooks":{"`+c.hook+`":"echo $$ > `+started+`.tmp && mv `+started+`.tmp `+started+` && exec sleep 60"}}`)
+			if _, errOut, code := call(t, "hook", c.hook, "--approve"); code != 0 {
+				t.Fatal(errOut)
+			}
+			cmd := exec.Command(os.Args[0], c.args...)
+			var output strings.Builder
+			cmd.Stdout, cmd.Stderr = &output, &output
+			// Clean looks for running processes with lsof, which macOS keeps in /usr/sbin.
+			cmd.Env = append(os.Environ(), "HERDSMAN_TEST_MAIN=1", "PATH="+os.Getenv("PATH")+string(os.PathListSeparator)+"/usr/sbin")
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			exited := make(chan struct{})
+			go func() { _ = cmd.Wait(); close(exited) }()
+			defer func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }()
+			var hook int
+			for deadline := time.Now().Add(15 * time.Second); hook == 0; time.Sleep(20 * time.Millisecond) {
+				if raw, err := os.ReadFile(started); err == nil {
+					hook, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
+					continue
+				}
+				select {
+				case <-exited:
+					t.Fatalf("the verb ended before its hook ran: %s", output.String())
+				default:
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the hook never ran")
+				}
+			}
+			defer func() { _ = syscall.Kill(hook, syscall.SIGKILL) }()
+			// The hook has its own process group, which a terminal does not signal.
+			if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGINT); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-exited:
+			case <-time.After(15 * time.Second):
+				t.Fatal("the verb did not stop")
+			}
+			if code := cmd.ProcessState.ExitCode(); code != 1 {
+				t.Errorf("exit %d: %s", code, output.String())
+			}
+			for deadline := time.Now().Add(3 * time.Second); syscall.Kill(hook, 0) == nil; time.Sleep(20 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("the hook outlived the verb that ran it")
+				}
+			}
+		})
 	}
 }

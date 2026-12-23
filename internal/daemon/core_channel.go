@@ -179,8 +179,8 @@ func (ch coreChannel) Open(ctx context.Context, q route.ChannelOpen) error {
 			d.regMu.Unlock()
 			return err
 		}
-		d.regMu.Unlock()
 		d.openRoute(q.Route, rf.Routes[q.Route])
+		d.regMu.Unlock()
 	}
 	rt, e := d.route(q.Route)
 	if e != nil {
@@ -300,7 +300,12 @@ func (ch coreChannel) Hold(ctx context.Context, name, party string, held bool) e
 		var e *APIError
 		if held {
 			reason := "the route is paused"
-			_, e = rt.hold(party, party, &reason)
+			// A party joins the channel when its pair is approved. Before
+			// that there is nothing to hold, and up, which would approve
+			// it, is refused while the route is paused.
+			if _, e = rt.hold(party, party, &reason); e != nil && e.Code == "unknown_target" {
+				return nil
+			}
 		} else {
 			_, e = rt.hold(party, party, nil)
 		}

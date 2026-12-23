@@ -302,7 +302,7 @@ func (a *AdminEnv) run(ph, home string) int {
 	a.Stderr = lg
 	logf := func(s string) { lg.Line(time.Now().Format(time.RFC3339) + " " + s) }
 	d := New(Config{PrivateHome: ph, Home: home, Version: a.Version, Executable: a.Executable, HerdrSocket: herdrDefaultSocket(), Log: logf, Inspect: a.Inspect, Sink: a.automationSink(ph, logf),
-		RetentionPolicy: configuredRetention(append(os.Environ(), "HOME="+home))})
+		RetentionPolicy: configuredRetention("", append(os.Environ(), "HOME="+home))})
 	if err := d.Start(); err != nil {
 		return a.fail(err)
 	}
