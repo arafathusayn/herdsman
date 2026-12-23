@@ -134,7 +134,8 @@ func findName(rows []Row, name string) (Row, error) {
 		return row, nil
 	}
 	if filepath.IsAbs(name) {
-		if row, ok := findPath(rows, name); ok {
+		// findPath compares text, so a ".." would match the folder it leaves.
+		if row, ok := findPath(rows, filepath.Clean(name)); ok {
 			return row, nil
 		}
 	}

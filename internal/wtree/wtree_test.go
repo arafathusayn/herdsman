@@ -321,13 +321,15 @@ func selectorRows() []Row {
 func TestResolveSelector(t *testing.T) {
 	ctx := SelectContext{Rows: selectorRows(), Default: "main", Current: "/src/acme.worktrees/api/sub", Previous: "fix-login"}
 	cases := map[string]string{
-		"^":                             "/src/acme",
-		"@":                             "/src/acme.worktrees/api",
-		"-":                             "/src/acme.worktrees/fix-login",
-		"fix-login":                     "/src/acme.worktrees/fix-login", // the task wins over api's branch
-		"feat/fix-login":                "/src/acme.worktrees/fix-login",
-		"/src/acme.worktrees/api":       "/src/acme.worktrees/api",
-		"/src/acme.worktrees/api/sub/x": "/src/acme.worktrees/api",
+		"^":                                    "/src/acme",
+		"@":                                    "/src/acme.worktrees/api",
+		"-":                                    "/src/acme.worktrees/fix-login",
+		"fix-login":                            "/src/acme.worktrees/fix-login", // the task wins over api's branch
+		"feat/fix-login":                       "/src/acme.worktrees/fix-login",
+		"/src/acme.worktrees/api":              "/src/acme.worktrees/api",
+		"/src/acme.worktrees/api/sub/x":        "/src/acme.worktrees/api",
+		"/src/acme.worktrees/api/../fix-login": "/src/acme.worktrees/fix-login",
+		"/src/acme.worktrees/api/":             "/src/acme.worktrees/api",
 	}
 	for in, want := range cases {
 		sel, err := ParseSelector(in)
