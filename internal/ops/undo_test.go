@@ -1762,3 +1762,23 @@ func TestRegisterHoldsToTheConfiguredCap(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Only an empty folder may give way to what an undo or an import publishes.
+func TestAFileThatAppearsBeforePublicationIsKept(t *testing.T) {
+	var tree string
+	r := newRig(t, rigOptions{fault: func(p string) {
+		if p == "undo:staged" {
+			write(t, tree, "someone else's work")
+		}
+	}})
+	var repo string
+	repo, tree = dirtyWorktree(t)
+	id := snapshotOf(t, r, "t1", tree)
+	removeWorktree(t, repo, tree)
+	if _, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id}); err == nil {
+		t.Fatal("the undo replaced a file")
+	}
+	if got := read(t, tree); got != "someone else's work" {
+		t.Fatalf("the file holds %q", got)
+	}
+}

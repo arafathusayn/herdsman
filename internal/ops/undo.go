@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/arafathusayn/herdsman/internal/snapshot"
 )
@@ -168,6 +169,15 @@ func pathFree(p string) (bool, error) {
 	return err == nil && len(entries) == 0, err
 }
 
+// dropEmptyFolder makes room for a rename onto p. It is rmdir and not remove: an
+// empty folder may be replaced, a file that appeared there never.
+func dropEmptyFolder(p string) error {
+	if err := syscall.Rmdir(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return &fs.PathError{Op: "rmdir", Path: p, Err: err}
+	}
+	return nil
+}
+
 func chooseTarget(q UndoRequest, id, original string) (string, bool, error) {
 	if q.Target != "" {
 		if !filepath.IsAbs(q.Target) {
@@ -287,7 +297,7 @@ func (fx undoEffect) Apply(ctx context.Context, st Step) error {
 		return err
 	}
 	fx.r.eng.fault("undo:staged")
-	if err := os.Remove(spec.Target); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := dropEmptyFolder(spec.Target); err != nil {
 		return err
 	}
 	if err := os.Rename(staging, spec.Target); err != nil {
@@ -438,7 +448,7 @@ func restoreScratch(archive, path string) error {
 		}
 		return nil
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := dropEmptyFolder(path); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
