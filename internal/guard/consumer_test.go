@@ -25,13 +25,13 @@ func consumerEnv(overrides ...string) []string {
 	return append(env, overrides...)
 }
 
-func runConsumerScript(t *testing.T, commit string, env []string) (string, error) {
+func runConsumerScript(t *testing.T, commit string, env []string, source ...string) (string, error) {
 	t.Helper()
 	script, err := filepath.Abs(filepath.Join(repoRoot, filepath.FromSlash(consumerScript)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("bash", script, commit)
+	cmd := exec.Command("bash", append([]string{script, commit}, source...)...)
 	cmd.Dir = t.TempDir()
 	cmd.Env = env
 	out, err := cmd.CombinedOutput()
@@ -140,6 +140,41 @@ func makeWritable(t *testing.T, root string) {
 func TestConsumerScriptBuildsAgainstTheCommit(t *testing.T) {
 	commit, env := consumerRepo(t, readRepoFile(t, "sdk/version/version.go"))
 	out, err := runConsumerScript(t, commit, env)
+	if err != nil {
+		t.Fatalf("script failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "sdk consumer ok at "+commit) {
+		t.Fatalf("script did not confirm the commit:\n%s", out)
+	}
+}
+
+// A pull request from a fork: only the fork has the commit. The git wrapper
+// stands in for GitHub and serves the fork's address from the local fixture;
+// any other address needs the network, which the fixture's git refuses.
+func TestConsumerScriptReadsAForksCommitFromTheFork(t *testing.T) {
+	const fork = "https://github.com/someone/herdsman.git"
+	commit, env := consumerRepo(t, readRepoFile(t, "sdk/version/version.go"))
+	var repo string
+	for _, entry := range env {
+		if base, ok := strings.CutPrefix(entry, "TMPDIR="); ok {
+			repo = filepath.Join(base, "herdsman") // The last one is the fixture's.
+		}
+	}
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	writeFile(t, filepath.Join(bin, "gitconfig"), "")
+	writeFile(t, filepath.Join(bin, "git"), "#!/bin/sh\nif [ \"$GIT_CONFIG_KEY_0\" = 'url."+fork+".insteadOf' ]; then\n  export GIT_CONFIG_KEY_0='url.file://"+repo+".insteadOf'\nfi\nexec \""+realGit+"\" \"$@\"\n")
+	if err := os.Chmod(filepath.Join(bin, "git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env = append(env, "GIT_CONFIG_GLOBAL="+filepath.Join(bin, "gitconfig"), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if out, err := runConsumerScript(t, commit, env); err == nil {
+		t.Fatalf("the commit was found without the fork:\n%s", out)
+	}
+	out, err := runConsumerScript(t, commit, env, fork)
 	if err != nil {
 		t.Fatalf("script failed: %v\n%s", err, out)
 	}
