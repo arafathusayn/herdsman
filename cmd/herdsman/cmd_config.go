@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/arafathusayn/herdsman/internal/approvals"
+	"github.com/arafathusayn/herdsman/internal/repoconfig"
 	contracts "github.com/arafathusayn/herdsman/proto"
 	"github.com/arafathusayn/herdsman/sdk/config"
 )
@@ -189,30 +189,14 @@ func repoRootAbove(dir string) string {
 	}
 }
 
-// repositoryKey names the repository at root in the user file, from its
-// origin remote. A repository with no remote has no overrides.
-func repositoryKey(root string) string {
-	if root == "" {
-		return ""
-	}
-	cmd := exec.Command("git", "-C", root, "remote", "get-url", "origin")
-	cmd.Env = slices.DeleteFunc(os.Environ(), func(pair string) bool {
-		return strings.HasPrefix(pair, "GIT_DIR=") || strings.HasPrefix(pair, "GIT_WORK_TREE=")
-	})
-	out, err := cmd.Output()
-	if err != nil {
-		return ""
-	}
-	return config.RepositoryKey(string(out))
-}
-
 func (a *configArgs) options() config.Options {
-	root := repoRoot()
-	return config.Options{ConfigPath: a.path, RepoRoot: root, ProjectKey: repositoryKey(root), Strict: a.strict}
+	return config.Options{ConfigPath: a.path, RepoRoot: repoRoot(), Strict: a.strict}
 }
 
+// load reads what is in force the way the code that enforces it does, so show
+// never prints a limit that does not hold or leaves out one that does.
 func (a *configArgs) load(stderr io.Writer) (*config.Result, error) {
-	result, err := config.Load(a.options())
+	result, err := repoconfig.Load(a.options())
 	if err != nil {
 		return nil, err
 	}
@@ -357,7 +341,7 @@ func configShow(a *configArgs, stdout, stderr io.Writer) error {
 	return nil
 }
 
-func configExport(a *configArgs, stdout, _ io.Writer) error {
+func configExport(a *configArgs, stdout, stderr io.Writer) error {
 	if a.format == "" {
 		return configUsageError("--format is required")
 	}
@@ -368,6 +352,13 @@ func configExport(a *configArgs, stdout, _ io.Writer) error {
 	data, err := config.ExportFile(path, a.format)
 	if err != nil {
 		return err
+	}
+	read, err := config.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	for _, warning := range read.Warnings {
+		fmt.Fprintln(stderr, "warning:", warning)
 	}
 	_, err = stdout.Write(data)
 	return err
@@ -386,11 +377,16 @@ func configUpdate(a *configArgs, stdout, _ io.Writer) error {
 }
 
 func configInit(a *configArgs, stdout, _ io.Writer) error {
-	format := a.format
+	format, path := a.format, a.path
+	if format == "" && path != "" {
+		format = strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), ".")
+		if format == "yml" {
+			format = config.FormatYAML
+		}
+	}
 	if format == "" {
 		format = config.FormatTOML
 	}
-	path := a.path
 	if path == "" {
 		root := repoRoot()
 		if root == "" {

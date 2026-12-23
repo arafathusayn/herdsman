@@ -21,6 +21,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/doctor"
 	"github.com/arafathusayn/herdsman/internal/herdr"
+	"github.com/arafathusayn/herdsman/internal/repoconfig"
 	"github.com/arafathusayn/herdsman/internal/secrets"
 	"github.com/arafathusayn/herdsman/sdk/client"
 	"github.com/arafathusayn/herdsman/sdk/config"
@@ -656,7 +657,7 @@ func upPairMode(f upFlags, repo string) string {
 	if f.pairSet {
 		return f.pair
 	}
-	result, err := config.Load(config.Options{RepoRoot: repo})
+	result, err := repoconfig.Load(config.Options{RepoRoot: repo})
 	if err == nil && result.Config.GetPolicy().GetProfile() == "restricted" {
 		return "manual"
 	}

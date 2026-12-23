@@ -65,7 +65,7 @@ func (e *fileEdits) add(path, before string, existed bool, after string) error {
 		edit.mode = info.Mode().Perm()
 	}
 	for _, other := range e.list {
-		if other.path != edit.path {
+		if !sameEntry(other.path, edit.path) {
 			continue
 		}
 		if other.after != edit.after {
@@ -125,7 +125,9 @@ func (s *Store) Bind(ref, folder string) (*Project, error) {
 	return out, err
 }
 
-// Unbind reverses Bind. The folder itself may be gone already.
+// Unbind reverses Bind. The folder itself may be gone already. It is refused
+// while another folder of the project reads the same config through a link,
+// because removing the section would release that folder too.
 func (s *Store) Unbind(folder string) (*Project, error) {
 	if !filepath.IsAbs(folder) {
 		return nil, fmt.Errorf("%w: folder %q is not absolute", ErrInvalid, folder)
@@ -143,6 +145,9 @@ func (s *Store) Unbind(folder string) (*Project, error) {
 		if len(ids) == 0 {
 			return fmt.Errorf("%w: %s is not bound", ErrNotFound, canon)
 		}
+		if err := refuseSharedBinding(c, canon, ids[0]); err != nil {
+			return err
+		}
 		if _, err := c.Exec("DELETE FROM project_folders WHERE path = ?", canon); err != nil {
 			return err
 		}
@@ -153,6 +158,50 @@ func (s *Store) Unbind(folder string) (*Project, error) {
 		return err
 	})
 	return out, err
+}
+
+// refuseSharedBinding stops when the config that binds folder to the project is
+// also the config of another of its folders.
+func refuseSharedBinding(c store.Conn, folder, id string) error {
+	path := filepath.Join(folder, ConfigFile)
+	text, exists, err := readConfig(path)
+	if err != nil || !exists {
+		return err
+	}
+	cfg, err := parseConfig(path, text)
+	if err != nil || cfg.id != id {
+		return err
+	}
+	file, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	others, err := column(c, "SELECT path FROM project_folders WHERE project_id = ? AND path <> ? ORDER BY path", id, folder)
+	if err != nil {
+		return err
+	}
+	for _, other := range others {
+		if target, err := filepath.EvalSymlinks(filepath.Join(other, ConfigFile)); err == nil && sameEntry(target, file) {
+			return fmt.Errorf("%w: %s and %s share one config, %s, so unbinding one would release both; give one of them its own file first", ErrConflict, folder, other, file)
+		}
+	}
+	return nil
+}
+
+// sameEntry says whether two resolved paths are one name in one folder, which a
+// volume that ignores letter case lets them spell apart. Hard links in two
+// folders are not: replacing one leaves the other as it was.
+func sameEntry(a, b string) bool {
+	return a == b || sameFile(filepath.Dir(a), filepath.Dir(b)) && sameFile(a, b)
+}
+
+func sameFile(a, b string) bool {
+	first, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	second, err := os.Stat(b)
+	return err == nil && os.SameFile(first, second)
 }
 
 func existingFolder(folder string) (string, error) {
@@ -183,6 +232,7 @@ type config struct {
 	nameLine int
 	id       string
 	name     string
+	open     bool // the last line has no newline
 }
 
 // lineScanner tracks whether a line begins at the top level of the file, which
@@ -198,11 +248,11 @@ func (s *lineScanner) topLevel(line string) bool {
 	for i := 0; i < len(line); {
 		rest := line[i:]
 		if s.multi != "" {
-			end := strings.Index(rest, s.multi)
+			end := closingDelimiter(rest, s.multi)
 			if end < 0 {
 				return top
 			}
-			i += end + len(s.multi)
+			i += end
 			s.multi = ""
 			continue
 		}
@@ -227,6 +277,27 @@ func (s *lineScanner) topLevel(line string) bool {
 	return top
 }
 
+// closingDelimiter finds the end of a multi-line string in rest, just after its
+// delimiter, or returns -1. A backslash escapes the next character of a basic
+// string, and up to two quotes right before the delimiter belong to the value.
+func closingDelimiter(rest, delimiter string) int {
+	for i := 0; i < len(rest); i++ {
+		if rest[i] == '\\' && delimiter == `"""` {
+			i++
+			continue
+		}
+		if !strings.HasPrefix(rest[i:], delimiter) {
+			continue
+		}
+		end := i + len(delimiter)
+		for extra := 0; extra < 2 && end < len(rest) && rest[end] == delimiter[0]; extra++ {
+			end++
+		}
+		return end
+	}
+	return -1
+}
+
 // stringLength measures the one-line string that opens rest, with its quotes.
 func stringLength(rest string) int {
 	quote := rest[0]
@@ -245,6 +316,7 @@ func parseConfig(path, text string) (*config, error) {
 	cfg := &config{start: -1, idLine: -1, nameLine: -1}
 	if text != "" {
 		cfg.lines = strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+		cfg.open = !strings.HasSuffix(text, "\n")
 	}
 	var scan lineScanner
 	inRoot := true
@@ -409,7 +481,11 @@ func (cfg *config) text() string {
 	if len(cfg.lines) == 0 {
 		return ""
 	}
-	return strings.Join(cfg.lines, "\n") + "\n"
+	text := strings.Join(cfg.lines, "\n")
+	if cfg.open {
+		return text
+	}
+	return text + "\n"
 }
 
 // readConfig returns the file's text; a missing file or folder reads as empty.

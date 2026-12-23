@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/arafathusayn/herdsman/internal/secrets"
+	"github.com/arafathusayn/herdsman/sdk/config"
 )
 
 func level(t *testing.T, cs []Check, part string) string {
@@ -146,5 +147,28 @@ func TestConfiguredProfileReadsTheProjectFile(t *testing.T) {
 	}
 	if _, err := ConfiguredProfile(repo)(); err == nil {
 		t.Fatal("a broken file was accepted")
+	}
+}
+
+func TestConfiguredProfileReadsTheUsersOverrideForTheRepository(t *testing.T) {
+	repo, home := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
+	for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "https://github.com/acme/app.git"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	user := config.UserDir(os.Environ())
+	if err := os.MkdirAll(user, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(user, "config.toml"), []byte("[projects.\"github.com/acme/app\".policy]\nprofile = \"restricted\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ConfiguredProfile(repo)(); err != nil || got != "restricted" {
+		t.Fatalf("%q %v", got, err)
 	}
 }

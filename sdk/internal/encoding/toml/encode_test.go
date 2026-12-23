@@ -379,3 +379,31 @@ func TestUnsetRefuses(t *testing.T) {
 		})
 	}
 }
+
+func TestSetExtendsATableOfDottedKeys(t *testing.T) {
+	for _, c := range []struct{ name, in, path, want string }{
+		{"at the root", "merge.land = \"pr\" # why\n", "merge.strategy", "merge.land = \"pr\" # why\nmerge.strategy = 1\n"},
+		{"before a section", "merge.land = \"pr\"\nx = 2\n\n[branch]\nname = \"b\"\n", "merge.strategy", "merge.land = \"pr\"\nmerge.strategy = 1\nx = 2\n\n[branch]\nname = \"b\"\n"},
+		{"above a deeper key", "commit.generation.enabled = true\n", "commit.stage", "commit.generation.enabled = true\ncommit.stage = 1\n"},
+		{"below a dotted table", "a.b.c = 2\n", "a.b.d", "a.b.c = 2\na.b.d = 1\n"},
+		{"after the last sibling", "a.x = 2\nb = 3\na.y = 4\n", "a.z", "a.x = 2\nb = 3\na.y = 4\na.z = 1\n"},
+		{"with no final newline", "a.x = 2", "a.y", "a.x = 2\na.y = 1\n"},
+		{"with CRLF", "a.x = 2\r\n", "a.y", "a.x = 2\r\na.y = 1\r\n"},
+		{"beside a subsection", "a.x = 2\n\n[a.s]\nk = 3\n", "a.y", "a.x = 2\na.y = 1\n\n[a.s]\nk = 3\n"},
+		{"a new subtable", "a.x = 2\n", "a.s.k", "a.x = 2\n\n[a.s]\nk = 1\n"},
+		{"another table", "a.x = 2\n", "b.k", "a.x = 2\n\n[b]\nk = 1\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			doc, err := Parse([]byte(c.in))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := doc.Set(strings.Split(c.path, "."), tree.NewInt(1)); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(doc.Encode()); got != c.want {
+				t.Errorf("got\n%q\nwant\n%q", got, c.want)
+			}
+		})
+	}
+}

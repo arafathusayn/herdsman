@@ -357,7 +357,7 @@ func (s *WorktreeService) open(ctx context.Context, dir string) (*repository, er
 	}
 	repo.main, repo.project = repo.rows[0].Path, repo.rows[0].Path
 	repo.dflt = repo.defaultBranch(ctx)
-	if err := s.loadSettings(ctx, repo); err != nil {
+	if err := s.loadSettings(repo); err != nil {
 		state.Close()
 		return nil, err
 	}
