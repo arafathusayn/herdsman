@@ -77,6 +77,24 @@ func TestStreamPaths(t *testing.T) {
 	}
 }
 
+// An agy record with 8 MiB of content keeps its top-level counts, and
+// memory stays flat: the content is passed over, not held.
+func TestAgyLargeRecord(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "t")
+	write(t, p, `{"type":"PLANNER_RESPONSE","content":"`+strings.Repeat("x", 8<<20)+`","input_tokens":2100,"cache_read_tokens":261000}`+"\n")
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	got := ContextTokens(p)
+	runtime.ReadMemStats(&after)
+	if got.String() != "263100" || got.Skipped != 0 {
+		t.Errorf("agy 8 MiB content: %+v", got)
+	}
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 1<<20 {
+		t.Errorf("allocated %d bytes", grew)
+	}
+}
+
 // Escaped spellings of the names and values read as the names.
 func TestStreamEscapes(t *testing.T) {
 	for in, want := range map[string]string{

@@ -44,7 +44,8 @@ type Env struct {
 // Choose picks the transcript as the script does. The file of the session
 // id herdr reports is always used when it exists; a newer file of the same
 // folder is a hint only. TRANSCRIPT overrides the choice. A Codex target
-// is read from its rollout file.
+// is read from its rollout file, and an agy target from
+// <Home>/.gemini/antigravity-cli/brain/<SID>/.system_generated/logs/transcript.jsonl.
 func Choose(s Session, e Env) Choice {
 	if e.Transcript != "" {
 		if isFile(e.Transcript) {
@@ -73,6 +74,22 @@ func Choose(s Session, e Env) Choice {
 			return Choice{File: named, Why: "the Codex rollout of the session id that Herdr reports ('" + sid + "')"}
 		}
 		return Choice{Why: "no Codex rollout for session id '" + sid + "' under " + dir}
+	}
+	if s.Agent == "agy" {
+		if sid == "" {
+			return Choice{Why: noSession(s)}
+		}
+		p := sid
+		if s.Kind != "path" {
+			if !safeElement(sid) {
+				return Choice{Why: "session id '" + sid + "' is not a safe folder name"}
+			}
+			p = filepath.Join(e.Home, ".gemini", "antigravity-cli", "brain", sid, ".system_generated", "logs", "transcript.jsonl")
+		}
+		if isFile(p) {
+			return Choice{File: p, Why: "the agy transcript of the session id that Herdr reports ('" + sid + "')"}
+		}
+		return Choice{Why: "no agy transcript for session id '" + sid + "' at " + p}
 	}
 	var named string
 	if sid != "" {
@@ -124,6 +141,12 @@ func isFile(p string) bool {
 	}
 	st, err := os.Stat(p)
 	return err == nil && st.Mode().IsRegular()
+}
+
+// safeElement reports whether s is one safe path element: not empty, not
+// "." or "..", and no separator or NUL.
+func safeElement(s string) bool {
+	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, "/\\\x00")
 }
 
 // escape quotes a value for a glob pattern, as "$sid" inside a bash glob is

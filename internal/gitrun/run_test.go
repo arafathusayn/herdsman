@@ -12,8 +12,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 )
 
@@ -377,5 +379,23 @@ func TestRunnerIndexUsesThatIndexFile(t *testing.T) {
 	out, err := (&Runner{}).Run(context.Background(), dir, "ls-files", "--cached")
 	if err != nil || len(out.Stdout) != 0 {
 		t.Fatalf("the repository's own index changed: %q %v", out.Stdout, err)
+	}
+}
+
+func TestOwnGroupKeepsGitOutOfTheCallersGroup(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "git")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexec ps -o pgid= -p $$\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, own := range []bool{false, true} {
+		runner := Runner{Git: script, OwnGroup: own}
+		out, err := runner.Run(context.Background(), t.TempDir(), "status")
+		if err != nil {
+			t.Fatal(err)
+		}
+		group, err := strconv.Atoi(strings.TrimSpace(string(out.Stdout)))
+		if err != nil || (group != syscall.Getpgrp()) != own {
+			t.Errorf("own group %v: git ran in %d, the caller in %d (%v)", own, group, syscall.Getpgrp(), err)
+		}
 	}
 }

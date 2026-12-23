@@ -19,6 +19,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/launch"
 	"github.com/arafathusayn/herdsman/internal/ops"
+	"github.com/arafathusayn/herdsman/internal/policy"
 	"github.com/arafathusayn/herdsman/internal/project"
 	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/route/routechan"
@@ -47,8 +48,11 @@ func (d *Daemon) operationEffects(db store.Conn) map[string]ops.Effect {
 		teardown = teardownRoute(d.worktrees)
 	}
 	d.worktrees.Backend, d.worktrees.OnCore, d.worktrees.CoreTask = d.taskBackend, d.taskOnCore, d.coreTask
-	effects := route.Effects(route.Deps{Callers: d.callers, Channel: routechan.Run, Recovery: d.routeRecovery(), Down: d.cfg.RouteDown, Teardown: teardown,
-		Runtime: d.runtimeRegistry(), Executions: d.recordExecution, Services: daemonServices{d}, CoreChannel: coreChannel{d}, Channels: routeChannels{d}, CoreApp: d.coreApp})
+	if d.routeDown = d.cfg.RouteDown; d.routeDown == nil {
+		d.routeDown = noRouteTasks(d.worktrees)
+	}
+	effects := route.Effects(route.Deps{Callers: d.callers, Channel: routechan.Run, Recovery: d.routeRecovery(), Down: d.routeDown, Teardown: teardown,
+		Runtime: d.runtimeRegistry(), Executions: d.recordExecution, Services: daemonServices{d}, CoreChannel: coreChannel{d}, Channels: routeChannels{d}, CoreApp: d.coreApp, Policy: policyNow})
 	d.worktrees.tasks = d.taskJournal()
 	maps.Copy(effects, d.worktrees.tasks.effects())
 	maps.Copy(effects, d.teardowns.effects())
@@ -62,6 +66,12 @@ func (d *Daemon) operationEffects(db store.Conn) map[string]ops.Effect {
 	return effects
 }
 
+// policyNow is the policy that governs a repository at this moment.
+func policyNow(repo string) (policy.Policy, error) {
+	governing, _, err := repoPolicy(repo)
+	return governing, err
+}
+
 // Up plans a route's start and journals it, or picks up the start already
 // journaled for the route. The start runs in the background; Get reports it.
 func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemonv1.UpResponse, error) {
@@ -69,6 +79,10 @@ func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 	if err != nil {
 		return nil, err
 	}
+	// A start's names are chosen and journaled in one go, so that two starts
+	// cannot choose the same.
+	s.d.upMu.Lock()
+	defer s.d.upMu.Unlock()
 	starts, err := s.starts(route.UpKey(q.Repo, q.Route))
 	if err != nil {
 		return nil, err
@@ -88,6 +102,10 @@ func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 		latest = starts[len(starts)-1]
 		q.Date = route.DateOf(latest)
 		persisted = route.BackendOf(latest)
+		q.Named = route.NamesOf(latest)
+	}
+	if q.Held, err = s.heldNames(q.Repo, q.Route); err != nil {
+		return nil, err
 	}
 	// The backend is chosen before anything is planned: a route that exists
 	// keeps its own, and a backend this build cannot run stops the start with
@@ -116,6 +134,11 @@ func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 	}
 	var plan *route.UpPlan
 	if req.GetContinue() && latest != nil {
+		if latest.State != ops.OpDone {
+			if err := route.AdmitJournaled(q.Policy, latest); err != nil {
+				return nil, rpc.Errorf(rpc.FailedPrecondition, "%s", err.Error())
+			}
+		}
 		plan, err = route.PlanOf(latest)
 		if err != nil {
 			return nil, rpc.Errorf(rpc.Internal, "the journaled start: %v", err)
@@ -156,13 +179,45 @@ func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 	return &daemonv1.UpResponse{Start: startOf(op)}, nil
 }
 
+// heldNames are the names of every other route. A deleted one keeps its names,
+// because undo of the delete brings its folder and inbox back.
+func (s *routeService) heldNames(repo, name string) ([]route.Names, error) {
+	starts, err := s.d.latestStarts()
+	if err != nil {
+		return nil, rpc.Errorf(rpc.Internal, "operations: %v", err)
+	}
+	var held []route.Names
+	for _, op := range starts {
+		facts := route.Describe(op)
+		if route.RepoOf(op) == repo && facts.Route == name {
+			continue
+		}
+		if names := route.NamesOf(op); names != nil {
+			held = append(held, *names)
+		} else {
+			held = append(held, route.Names{Workspace: facts.Workspace, Orchestrator: route.OrchestratorOf(op)})
+		}
+	}
+	return held, nil
+}
+
+// orchestratorOf is the name the route's newest start gave its orchestrator,
+// empty when the journal holds none.
+func (d *Daemon) orchestratorOf(repo, name string) string {
+	starts, err := (&routeService{d: d}).starts(route.UpKey(repo, name))
+	if err != nil || len(starts) == 0 {
+		return ""
+	}
+	return route.OrchestratorOf(starts[len(starts)-1])
+}
+
 // begin decides which operation carries this call.
 func (s *routeService) begin(ctx context.Context, plan *route.UpPlan, latest *ops.Operation, starts []*ops.Operation, verdicts map[int]string, resume bool) (*ops.Operation, error) {
 	if latest == nil {
 		if resume {
 			return nil, rpc.Errorf(rpc.FailedPrecondition, "the route has no start to continue")
 		}
-		return s.submit(ctx, plan.Spec)
+		return s.submit(ctx, plan, starts, plan.Spec.Key)
 	}
 	switch latest.State {
 	case ops.OpDone:
@@ -171,9 +226,7 @@ func (s *routeService) begin(ctx context.Context, plan *route.UpPlan, latest *op
 		}
 		return latest, nil
 	case ops.OpFailed, ops.OpStale:
-		next := plan.Spec
-		next.Key = fmt.Sprintf("%s#%d", plan.Key, len(starts)+1)
-		return s.submit(ctx, next)
+		return s.submit(ctx, plan, starts, fmt.Sprintf("%s#%d", plan.Key, len(starts)+1))
 	}
 	if latest.Plan != plan.Spec.Plan {
 		return nil, rpc.Errorf(rpc.FailedPrecondition, "the route's start in progress has a different plan; finish it with the same commands, or delete the route first")
@@ -188,7 +241,15 @@ func (s *routeService) begin(ctx context.Context, plan *route.UpPlan, latest *op
 	return op, nil
 }
 
-func (s *routeService) submit(ctx context.Context, spec ops.Spec) (*ops.Operation, error) {
+// submit journals a new start under key. The folder can be there from an earlier
+// one, a deleted one whose folder was kept included, so its prelude's markers
+// get their commands first.
+func (s *routeService) submit(ctx context.Context, plan *route.UpPlan, starts []*ops.Operation, key string) (*ops.Operation, error) {
+	if err := route.NameMarkers(starts, plan.Folder); err != nil {
+		return nil, rpc.Errorf(rpc.Internal, "the prelude's markers: %v", err)
+	}
+	spec := plan.Spec
+	spec.Key = key
 	op, err := s.d.ops.Submit(ctx, spec)
 	if err != nil {
 		return nil, rpc.Errorf(rpc.Internal, "journal the start: %v", err)
@@ -279,7 +340,7 @@ func (s *routeService) verifiedCaller(ctx context.Context, claimed *daemonv1.UpC
 	facts := inspectCaller(peer.PID, systemProcFacts)
 	caller := route.Caller{
 		Pane: claimed.GetPane(), PID: peer.PID, Started: identity.Start, TTY: facts.tty,
-		HarnessAncestor: facts.harness, CoreCommand: facts.coreCommand, Confirmed: claimed.GetConfirmedChecksum(),
+		HarnessAncestor: facts.harness, CoreCommand: facts.coreCommand, Unread: facts.unread, Confirmed: claimed.GetConfirmedChecksum(),
 	}
 	// A caller is an agent when its process descends from a registered
 	// core execution's process: evidence, never what the request says.
@@ -293,8 +354,9 @@ func (s *routeService) verifiedCaller(ctx context.Context, claimed *daemonv1.UpC
 
 // procFacts is one process-table row.
 type procFacts struct {
-	ppid         int
-	tty, command string
+	ppid int
+	tty  string
+	herdr.Process
 }
 
 func systemProcFacts(pid int) (procFacts, error) {
@@ -310,7 +372,13 @@ func systemProcFacts(pid int) (procFacts, error) {
 	if err != nil {
 		return procFacts{}, err
 	}
-	return procFacts{ppid: ppid, tty: fields[1], command: strings.Join(fields[2:], " ")}, nil
+	// A second read: a name may hold spaces, so it cannot share a row with
+	// the command line.
+	name, err := herdr.ProcessName(context.Background(), pid)
+	if err != nil {
+		return procFacts{}, err
+	}
+	return procFacts{ppid: ppid, tty: fields[1], Process: herdr.Process{Name: name, Command: strings.Join(fields[2:], " ")}}, nil
 }
 
 // callerFacts is what the process table says about a caller and its ancestors.
@@ -322,37 +390,46 @@ type callerFacts struct {
 	// coreCommand names the program of the herdr-core terminal the caller
 	// runs in, when that program is not a shell a person types in.
 	coreCommand string
+	// unread is the process at which reading the chain stopped short.
+	unread int
 }
 
 // inspectCaller reads a process's controlling terminal and looks among it and
 // its ancestors for a coding agent and for herdr-core. A script harness runs
-// under an interpreter, so the second word of a command line counts as well
-// as the first. The process just below a herdr-core process is the program
+// under an interpreter, so the first argument of a program counts as well as
+// the program. The first two words of the command line count too, wherever the
+// program's path ends: an agent's name there refuses the caller, never the
+// reverse. The process just below a herdr-core process is the program
 // herdr-core started in a terminal: the caller itself, or the ancestor it
 // descends from. A holder sits below herdr-core's server, so a herdr-core
 // process below another is not a terminal's program.
 func inspectCaller(pid int, inspect func(int) (procFacts, error)) callerFacts {
 	var out callerFacts
-	below := "" // the command line of the process one step down the chain
+	var below herdr.Process // one step down the chain
 	for depth := 0; pid > 1 && depth < 64; depth++ {
 		facts, err := inspect(pid)
 		if err != nil {
+			out.unread = pid
 			return out
 		}
 		if depth == 0 && facts.tty != "" && !strings.HasPrefix(facts.tty, "?") {
 			out.tty = "/dev/" + facts.tty
 		}
-		words := strings.Fields(facts.command)
-		for i := 0; i < len(words) && i < 2; i++ {
-			if name := filepath.Base(words[i]); slices.Contains(route.HarnessNames, name) {
+		program, args := facts.Split()
+		words := strings.Fields(facts.Command)
+		for _, path := range slices.Concat([]string{program}, args[:min(len(args), 1)], words[:min(len(words), 2)]) {
+			if name := filepath.Base(path); slices.Contains(route.HarnessNames, name) {
 				out.harness = name
 				return out
 			}
 		}
-		if depth > 0 && out.coreCommand == "" && herdr.IsCoreProcess(facts.command) && !herdr.IsCoreProcess(below) {
+		if depth > 0 && out.coreCommand == "" && facts.IsCore() && !below.IsCore() {
 			out.coreCommand = route.CoreTerminalCommand(below)
 		}
-		below, pid = facts.command, facts.ppid
+		below, pid = facts.Process, facts.ppid
+	}
+	if pid > 1 {
+		out.unread = pid // the chain is longer than the walk
 	}
 	return out
 }

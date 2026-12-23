@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/arafathusayn/herdsman/internal/herdr/herdrpin"
 )
 
 // World is a fake herdr layout on top of a Fixture: workspaces, tabs and panes
@@ -202,6 +204,9 @@ func (w *World) paneSplit(p map[string]any) (any, string) {
 }
 
 func (w *World) paneRename(p map[string]any) (any, string) {
+	if c := w.f.failed("pane.rename"); c != "" {
+		return nil, c
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	pane := w.panes[str(p, "pane_id")]
@@ -296,7 +301,7 @@ func (w *World) snapshot(map[string]any) (any, string) {
 			panes = append(panes, map[string]any{"pane_id": id, "workspace_id": p.workspace, "tab_id": p.tab, "label": p.label})
 		}
 	}
-	snapshot := map[string]any{"version": "0.9.5", "protocol": 22, "workspaces": append([]map[string]any{}, w.workspaces...),
+	snapshot := map[string]any{"version": herdrpin.Version(), "protocol": herdrpin.Protocol(), "workspaces": append([]map[string]any{}, w.workspaces...),
 		"tabs": append([]map[string]any{}, w.tabs...), "panes": panes, "layouts": []any{}}
 	w.mu.Unlock()
 	w.f.mu.Lock()

@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/arafathusayn/herdsman/internal/mcp"
+	"github.com/arafathusayn/herdsman/internal/repoconfig"
 	"github.com/arafathusayn/herdsman/sdk/client"
 	"github.com/arafathusayn/herdsman/sdk/config"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
@@ -72,7 +73,11 @@ func mcpCaller(socket string) mcp.Caller {
 			return nil, err
 		}
 		defer res.Body.Close()
-		return io.ReadAll(io.LimitReader(res.Body, rpc.MaxBody))
+		reply, err := io.ReadAll(io.LimitReader(res.Body, rpc.MaxBody+1))
+		if err == nil && len(reply) > rpc.MaxBody {
+			return nil, rpc.Errorf(rpc.ResourceExhausted, "the reply is larger than %d bytes: ask for less", rpc.MaxBody)
+		}
+		return reply, err
 	}
 }
 
@@ -81,7 +86,7 @@ func mcpCaller(socket string) mcp.Caller {
 // plus the command line's.
 func mcpDeny(configPath string, flags []string) func() ([]string, error) {
 	return func() ([]string, error) {
-		result, err := config.Load(config.Options{ConfigPath: configPath, RepoRoot: repoRoot()})
+		result, err := repoconfig.Load(config.Options{ConfigPath: configPath, RepoRoot: repoRoot()})
 		if err != nil {
 			return nil, err
 		}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/herdr"
+	"github.com/arafathusayn/herdsman/internal/herdr/herdrpin"
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 )
 
@@ -21,7 +22,7 @@ func TestCheckAcceptsKnownProtocol(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pong.Version != "0.9.4" || pong.Protocol != herdr.Protocol {
+	if pong.Version != herdrpin.Version() || pong.Protocol != herdrpin.Protocol() {
 		t.Fatalf("pong = %+v", pong)
 	}
 }
@@ -51,7 +52,7 @@ func TestSnapshotAndReadPane(t *testing.T) {
 	srv := herdrtest.Start(t)
 	srv.Handle("session.snapshot", func(map[string]any) (any, string) {
 		return map[string]any{"snapshot": map[string]any{
-			"version": "0.9.4", "protocol": 22,
+			"version": herdrpin.Version(), "protocol": herdrpin.Protocol(),
 			"agents": []map[string]any{{"pane_id": "w1:p1", "tab_id": "w1:t1", "workspace_id": "w1", "name": "im-a", "agent_status": "working"}},
 		}}, ""
 	})

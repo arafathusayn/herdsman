@@ -295,6 +295,52 @@ func TestStartWithinTheExecutionSecondIsNotOlder(t *testing.T) {
 	}
 }
 
+// ps on Linux shows a start up to two seconds early. The nearer reading decides
+// the age, and the identity keeps the time ps shows.
+func TestTheNearerReadingDecidesTheAge(t *testing.T) {
+	for name, tc := range map[string]struct {
+		began time.Time
+		older bool
+	}{
+		"created after the execution began":  {at("12:00:00").Add(950 * time.Millisecond), false},
+		"created before the execution began": {at("11:59:59").Add(900 * time.Millisecond), true},
+		"created earlier in the same second": {at("12:00:00").Add(200 * time.Millisecond), true},
+		"no nearer reading":                  {time.Time{}, true},
+	} {
+		snapshot := Snapshot{
+			Scope: Scope{Task: "api", Execution: execAPI, Worktree: "/w"}, Started: at("12:00:00").Add(900 * time.Millisecond),
+			Processes: []Process{{Pid: 5, Start: at("11:59:59"), Began: tc.began, Command: "x"}},
+			Cwds:      []CwdEntry{{Pid: 5, Path: "/w"}},
+		}
+		got := line(t, BuildPlan(snapshot), KindProcess, "5")
+		if slices.Contains(got.SharedWith, SharedOlder) != tc.older || got.Identity != ProcessIdentity(5, at("11:59:59")).String() {
+			t.Errorf("%s: shared %v, identity %s", name, got.SharedWith, got.Identity)
+		}
+	}
+}
+
+func TestAReadingThatDoesNotFitTheRowIsDropped(t *testing.T) {
+	row := Process{Pid: 5, Start: at("12:00:00")}
+	for name, tc := range map[string]struct {
+		began time.Time
+		err   error
+		kept  bool
+	}{
+		"within the error of ps":    {began: at("12:00:01").Add(990 * time.Millisecond), kept: true},
+		"a later process, same pid": {began: at("12:00:03")},
+		"before the row":            {began: at("11:59:59")},
+		"unreadable":                {began: at("12:00:01"), err: errors.New("gone")},
+	} {
+		r := &Reader{Began: func(int) (time.Time, error) { return tc.began, tc.err }}
+		if got := r.began(row); got.IsZero() == tc.kept {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	if got := (&Reader{}).began(row); !got.IsZero() {
+		t.Errorf("no reading: %v", got)
+	}
+}
+
 func TestRemoteClientMakesListenerShared(t *testing.T) {
 	snapshot := Snapshot{
 		Scope:       Scope{Task: "api", Execution: execAPI, Worktree: "/w", Ports: PortRange{First: 4100, Last: 4101}},
@@ -309,6 +355,50 @@ func TestRemoteClientMakesListenerShared(t *testing.T) {
 	}
 	if got := line(t, plan, KindPort, "4100/5"); got.Level != LevelShared {
 		t.Fatalf("port = %+v", got)
+	}
+}
+
+// A server is shared as soon as anything that uses it is, however many of the
+// task's own processes stand between it and the outside client.
+func TestSharingReachesTheServersBehindASharedProcess(t *testing.T) {
+	process := func(pid int, command string) (Process, Record) {
+		start := at("12:00:00")
+		return Process{Pid: pid, Start: start, Command: command},
+			Record{Task: "api", Execution: execAPI, Kind: KindProcess, ID: strconv.Itoa(pid), Start: start, Command: command}
+	}
+	snapshot := Snapshot{
+		Scope:    Scope{Task: "api", Execution: execAPI, Worktree: "/w"},
+		Commands: map[int]string{},
+		Listeners: []Listener{
+			{Pid: 5, Host: "127.0.0.1", Port: 5000}, {Pid: 6, Host: "127.0.0.1", Port: 6000},
+			{Pid: 7, Host: "127.0.0.1", Port: 7000}, {Pid: 8, Host: "127.0.0.1", Port: 8000},
+		},
+		Connections: []Connection{
+			{Pid: 6, LocalHost: "127.0.0.1", LocalPort: 50001, RemoteHost: "127.0.0.1", RemotePort: 5000},
+			{Pid: 7, LocalHost: "127.0.0.1", LocalPort: 50002, RemoteHost: "127.0.0.1", RemotePort: 6000},
+			{Pid: 999, LocalHost: "127.0.0.1", LocalPort: 50003, RemoteHost: "127.0.0.1", RemotePort: 7000},
+			{Pid: 7, LocalHost: "127.0.0.1", LocalPort: 50004, RemoteHost: "127.0.0.1", RemotePort: 9000},
+			{Pid: 5, LocalHost: "127.0.0.1", LocalPort: 50005, RemoteHost: "127.0.0.1", RemotePort: 8000},
+		},
+	}
+	for pid, command := range map[int]string{5: "db", 6: "api", 7: "web", 8: "cache"} {
+		p, record := process(pid, command)
+		snapshot.Processes = append(snapshot.Processes, p)
+		snapshot.Records = append(snapshot.Records, record)
+		snapshot.Commands[pid] = command
+	}
+	plan := BuildPlan(snapshot)
+	for pid, user := range map[string]string{"7": "pid:999", "6": "pid:7", "5": "pid:6", "8": "pid:5"} {
+		if got := line(t, plan, KindProcess, pid); got.Level != LevelShared || !slices.Contains(got.SharedWith, user) {
+			t.Errorf("process %s = %+v, want shared with %s", pid, got, user)
+		}
+	}
+	snapshot.Connections = snapshot.Connections[:2]
+	plan = BuildPlan(snapshot)
+	for _, pid := range []string{"5", "6", "7", "8"} {
+		if got := line(t, plan, KindProcess, pid); got.Level != LevelExclusive {
+			t.Errorf("with no outside client process %s = %+v", pid, got)
+		}
 	}
 }
 
@@ -888,11 +978,33 @@ func TestCommandNeverKeepsASecret(t *testing.T) {
 		"tool --token=SECRET --port=1",
 		"tool --password SECRET --port=1",
 		"tool --api-key=SECRET",
+		"tool --password two SECRET --port=1",
+		"tool --password=two SECRET --port=1",
+		"tool --password two -x SECRET",
+		"tool --password two HERDSMAN_TASK=SECRET",
+		"tool --password=two HERDSMAN_TASK=SECRET HERDSMAN_EXEC=SECRET HOME=/h",
+		"tool a=b --password two HERDSMAN_TASK=SECRET",
 	} {
 		got := must[[]Process](t)(ParsePS([]byte("1 1 1 Sun Nov  8 12:00:05 2026 "+column+"\n"), time.UTC))
 		if strings.Contains(got[0].Command, "SECRET") || slices.ContainsFunc(got[0].Env, func(e string) bool { return strings.Contains(e, "SECRET") }) {
 			t.Errorf("%q kept a secret: %+v", column, got[0])
 		}
+	}
+}
+
+// What follows a secret flag may be the secret, but an execution id has a shape
+// of its own, and without it a server of another execution would look unmarked.
+func TestAnExecutionIsKnownAfterASecretFlag(t *testing.T) {
+	first, last := NewExecution(at("12:00:00")), NewExecution(at("12:00:01"))
+	row := "5 1 5 Sun Nov  8 12:00:01 2026 server --token x HERDSMAN_EXEC=" + first + " HERDSMAN_TASK=web HERDSMAN_EXEC=" + last + " HERDSMAN_EXEC=no\n"
+	got := must[[]Process](t)(ParsePS([]byte(row), time.UTC))
+	if execution, ok := got[0].execution(); !ok || execution != last || len(got[0].Env) != 0 || !got[0].Cut {
+		t.Fatalf("%q %v %+v", execution, ok, got[0])
+	}
+	s := base()
+	s.Records, s.Cwds, s.Processes = nil, nil, got
+	if got := line(t, BuildPlan(s), KindPort, "4100/5"); got.Level != LevelShared || !slices.Contains(got.SharedWith, "execution:"+last) {
+		t.Fatalf("the port of another execution: %+v", got)
 	}
 }
 

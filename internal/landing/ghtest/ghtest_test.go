@@ -343,3 +343,43 @@ func TestServeDropsAnUnreadableRequest(t *testing.T) {
 		t.Errorf("calls = %v", f.Calls())
 	}
 }
+
+func TestAdvancedBaseFailsOnlyWhereHeadsMustBeUpToDate(t *testing.T) {
+	strictRule := func(on bool) []map[string]any {
+		return []map[string]any{{"type": "required_status_checks", "parameters": map[string]any{
+			"strict_required_status_checks_policy": on, "required_status_checks": []map[string]any{{"context": "test"}},
+		}}}
+	}
+	for name, c := range map[string]struct {
+		rules      []map[string]any
+		protection bool
+		advance    string
+		merges     int
+	}{
+		"strict ruleset":            {rules: strictRule(true), advance: "main"},
+		"strict protection":         {protection: true, advance: "main"},
+		"not strict":                {rules: strictRule(false), advance: "main", merges: 1},
+		"strict, another branch":    {rules: strictRule(true), advance: "release", merges: 1},
+		"strict, the base is still": {rules: strictRule(true), merges: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFake(t)
+			f.Configure(func() {
+				f.Rulesets["main"] = c.rules
+				f.Protection["main"] = c.protection
+			})
+			if c.advance != "" {
+				f.AdvanceBase(c.advance)
+			}
+			if _, stderr, code := gh(t, f, `{"sha":"aa","merge_method":"squash"}`, "api", "-i", "-X", "PUT", "repos/o/r/pulls/1/merge-async", "--input", "-"); code != 0 {
+				t.Fatalf("request: code %d, %q", code, stderr)
+			}
+			if _, stderr, code := gh(t, f, "", "api", "-i", "repos/o/r/pulls/1"); code != 0 {
+				t.Fatalf("read: code %d, %q", code, stderr)
+			}
+			if got := f.Merges(1); got != c.merges {
+				t.Fatalf("%d merges, want %d", got, c.merges)
+			}
+		})
+	}
+}

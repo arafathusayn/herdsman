@@ -5,6 +5,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"github.com/arafathusayn/herdsman/internal/herdr/herdrpin"
 )
 
 // benchSecret is a fake value, not a key. It is long enough to be matched
@@ -19,7 +21,7 @@ func benchStateBody(n int, secret string) []byte {
 	const field = `{"pane_id":"w1:p1","status":"working","text":"running the route checks"},`
 	var b strings.Builder
 	b.Grow(n + 128)
-	b.WriteString(`{"herdr":{"version":"0.9.4"},"snapshot":{"panes":[`)
+	b.WriteString(`{"herdr":{"version":"` + herdrpin.Version() + `"},"snapshot":{"panes":[`)
 	for b.Len()+len(field)+len(secret)+64 < n {
 		b.WriteString(field)
 	}

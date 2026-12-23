@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,8 @@ import (
 	"github.com/arafathusayn/herdsman/internal/commitmsg"
 	"github.com/arafathusayn/herdsman/internal/gitrun"
 	"github.com/arafathusayn/herdsman/internal/wtree"
+	"github.com/arafathusayn/herdsman/sdk/config"
+	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 )
 
 // Where a commit's message came from.
@@ -80,8 +83,7 @@ type WorktreeDiffResponse struct {
 	Exit   int    `json:"exit"` // 1 when the arguments asked git to report differences.
 }
 
-// commitConfig is the [commit] section. Until the configuration loader lands
-// it comes from the same file as the hooks.
+// commitConfig is the [commit] section.
 type commitConfig struct {
 	Stage      string `json:"stage"`
 	Generation struct {
@@ -89,6 +91,68 @@ type commitConfig struct {
 		Command        string `json:"command"`
 		TemplateAppend string `json:"template_append"`
 	} `json:"generation"`
+	// refused says why the generator that was named may not run.
+	refused string
+}
+
+// commitSettings reads the section from the layered configuration. A JSON file
+// beside the repository that the loader cannot read is taken alone, as its
+// hooks are.
+func (r *repository) commitSettings() (commitConfig, error) {
+	if r.settings == nil {
+		return loadCommitConfig(filepath.Dir(r.main))
+	}
+	var cfg commitConfig
+	section := r.settings.Config.GetCommit()
+	switch section.GetStage() {
+	case configv1.StagePolicy_STAGE_POLICY_TRACKED:
+		cfg.Stage = "tracked"
+	case configv1.StagePolicy_STAGE_POLICY_INDEX:
+		cfg.Stage = "none"
+	default:
+		cfg.Stage = "all"
+	}
+	generation := section.GetGeneration()
+	if generation != nil {
+		cfg.Generation.Enabled = generation.Enabled
+	}
+	cfg.Generation.Command, cfg.Generation.TemplateAppend = generation.GetCommand(), generation.GetTemplateAppend()
+	if r.settings.Sources[generatorKey] == config.SourceProject && !r.settingsNamed {
+		cfg.refuseFrom(r.settings.ProjectPath)
+	}
+	return cfg, nil
+}
+
+const generatorKey = "commit.generation.command"
+
+// refuseFrom keeps a generator from running when the file at path names it and
+// was only found. A file in a repository comes with whatever was cloned or
+// pulled, and nothing a project names runs without a person's approval.
+func (cfg *commitConfig) refuseFrom(path string) {
+	if command := cfg.Generation.Command; command != "" && command != "auto" && inCheckout(path) {
+		cfg.refused = fmt.Sprintf("%s in %s was not run, because the file is part of a repository; set it in your own configuration file, or name this file with HERDSMAN_CONFIG", generatorKey, path)
+	}
+}
+
+// inCheckout reports whether the file, or what a link there leads to, lies in
+// any checkout: the folder beside one can be part of another, as it is for a
+// submodule. What cannot be looked at counts as inside.
+func inCheckout(path string) bool {
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return true
+	}
+	for _, at := range []string{filepath.Clean(path), target} {
+		for dir := filepath.Dir(at); ; dir = filepath.Dir(dir) {
+			if _, err := os.Lstat(filepath.Join(dir, ".git")); !errors.Is(err, fs.ErrNotExist) {
+				return true
+			}
+			if dir == filepath.Dir(dir) {
+				break
+			}
+		}
+	}
+	return false
 }
 
 func loadCommitConfig(folder string) (commitConfig, error) {
@@ -114,6 +178,7 @@ func loadCommitConfig(folder string) (commitConfig, error) {
 	default:
 		return file.Commit, fmt.Errorf("%s: commit.stage is all, tracked or none, not %q", path, file.Commit.Stage)
 	}
+	file.Commit.refuseFrom(path)
 	return file.Commit, nil
 }
 
@@ -161,6 +226,12 @@ func headCommit(ctx context.Context, git *gitrun.Runner, path string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(out.Stdout))
+}
+
+// indexTree is the tree a commit of the index would hold.
+func indexTree(ctx context.Context, git *gitrun.Runner, path string) (string, error) {
+	out, err := git.Run(ctx, path, "write-tree")
+	return strings.TrimSpace(string(out.Stdout)), err
 }
 
 func resolveCommit(ctx context.Context, git *gitrun.Runner, path, ref string) (string, error) {
@@ -233,6 +304,10 @@ func writeMessage(ctx context.Context, git *gitrun.Runner, req WorktreeCommitReq
 		useFallback("generation is off; wrote the deterministic message")
 		return nil
 	}
+	if cfg.refused != "" {
+		useFallback(cfg.refused + "; wrote the deterministic message")
+		return nil
+	}
 	input, err := composeInput(ctx, git, path, base, files)
 	if err != nil {
 		return err
@@ -279,10 +354,17 @@ func (s *WorktreeService) Commit(ctx context.Context, req WorktreeCommitRequest)
 		return resp, err
 	}
 	resp.Task, resp.Branch = target.Task, target.Branch
-	if req.Squash != "" && target.IsDefault {
-		return resp, fmt.Errorf("--squash would rewrite the default branch %s", target.Branch)
+	// A squash belongs to the branch it starts on, whatever HEAD names later.
+	var ref string
+	if req.Squash != "" {
+		if ref, err = headRef(ctx, r.git, target.Path); err != nil {
+			return resp, err
+		}
+		if target.IsDefault || r.dflt != "" && ref == "refs/heads/"+r.dflt {
+			return resp, fmt.Errorf("--squash would rewrite the default branch %s", r.dflt)
+		}
 	}
-	cfg, err := loadCommitConfig(filepath.Dir(r.main))
+	cfg, err := r.commitSettings()
 	if err != nil {
 		return resp, err
 	}
@@ -301,7 +383,13 @@ func (s *WorktreeService) Commit(ctx context.Context, req WorktreeCommitRequest)
 		if err != nil {
 			return resp, err
 		}
-		if _, err := s.plan(r, "post-commit", vars); err != nil {
+		// The hook sees the new commit, and before the first one there is none
+		// to stand in for it.
+		pending := target.Head
+		if pending == "" {
+			pending = strings.Repeat("0", 40)
+		}
+		if _, err := s.plan(r, "post-commit", r.vars(target.Task, target.Branch, target.Path, kind, req.Squash, pending)); err != nil {
 			return resp, err // Refused now, not after the commit exists.
 		}
 		if _, err := r.runner(vars, target.Path).Run(ctx, "pre-commit", before); err != nil {
@@ -312,6 +400,17 @@ func (s *WorktreeService) Commit(ctx context.Context, req WorktreeCommitRequest)
 		return resp, err
 	}
 	head := headCommit(ctx, git, target.Path)
+	var staged string
+	if req.Squash != "" && !req.DryRun {
+		if now, err := headRef(ctx, git, target.Path); err != nil {
+			return resp, err
+		} else if now != ref {
+			return resp, fmt.Errorf("the worktree went from %s to %s meanwhile; nothing was committed, run the command again", ref, now)
+		}
+		if staged, err = indexTree(ctx, git, target.Path); err != nil {
+			return resp, err
+		}
+	}
 	base, err := squashBase(ctx, git, target.Path, head, req.Squash)
 	if err != nil {
 		return resp, err
@@ -330,7 +429,24 @@ func (s *WorktreeService) Commit(ctx context.Context, req WorktreeCommitRequest)
 	if req.DryRun {
 		return resp, nil
 	}
-	if resp.Commit, err = record(ctx, r.git, target.Path, head, base, req.Squash != "", resp.Message); err != nil {
+	// Writing the message can take minutes, and a squash moves the branch. What
+	// arrived meanwhile is in neither the message nor head.
+	var squash *squashMove
+	if req.Squash != "" {
+		now, err := indexTree(ctx, git, target.Path)
+		if err != nil {
+			return resp, err
+		}
+		at, err := headRef(ctx, git, target.Path)
+		if err != nil {
+			return resp, err
+		}
+		if now != staged || at != ref || headCommit(ctx, git, target.Path) != head {
+			return resp, errors.New("the worktree changed while the message was written; nothing was committed, run the command again")
+		}
+		squash = newSquashMove(r.git, target.Path, ref, head, base)
+	}
+	if resp.Commit, err = record(ctx, r.git, target.Path, squash, resp.Message); err != nil {
 		return resp, err
 	}
 	vars = r.vars(target.Task, target.Branch, target.Path, kind, req.Squash, resp.Commit)
@@ -358,38 +474,189 @@ func squashBase(ctx context.Context, git *gitrun.Runner, path, head, squash stri
 	return mergeBase(ctx, git, path, head, other)
 }
 
-// record makes the commit. A squash moves the branch back first and puts it
-// where it was if git then refuses the commit.
-func record(ctx context.Context, git *gitrun.Runner, path, head, base string, squash bool, message string) (string, error) {
-	if squash {
-		if _, err := git.Run(ctx, path, "reset", "-q", "--soft", base); err != nil {
-			return "", err
-		}
-	}
-	if _, err := git.Run(ctx, path, "commit", "-q", "-m", message); err != nil {
-		if squash {
-			if restoreErr := restoreBranch(ctx, git, path, head); restoreErr != nil {
-				return "", errors.Join(err, restoreErr)
-			}
-		}
-		return "", err
-	}
-	return headCommit(ctx, git, path), nil
+// squashMove is a squash's hold on what it moves: the branch HEAD named when
+// the squash began, or HEAD itself when no branch was checked out, and the
+// commits at both ends. Every move names the value it expects to replace, so
+// it never takes a commit that arrived in between, nor another branch.
+type squashMove struct {
+	git        *gitrun.Runner // In a group of its own: Ctrl-C must not cut a move in half.
+	path       string
+	ref        string // Full name, or "HEAD" when detached.
+	head, base string
 }
 
-// restoreBranch moves the branch back to head and checks that it arrived. It
-// outlives the caller's context: a cancelled commit must not strand the branch.
-func restoreBranch(ctx context.Context, git *gitrun.Runner, path, head string) error {
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), restoreTimeout)
-	defer cancel()
-	_, err := git.Run(cleanup, path, "reset", "-q", "--soft", head)
-	if err == nil && headCommit(cleanup, git, path) != head {
-		err = errors.New("the branch did not move")
+func newSquashMove(git *gitrun.Runner, path, ref, head, base string) *squashMove {
+	apart := *git
+	apart.OwnGroup = true
+	return &squashMove{git: &apart, path: path, ref: ref, head: head, base: base}
+}
+
+func (m squashMove) detached() bool { return m.ref == "HEAD" }
+
+// name is how messages call what is moved.
+func (m squashMove) name() string {
+	if m.detached() {
+		return "HEAD"
 	}
-	if err != nil {
-		return fmt.Errorf("the branch was left behind its commits; recover with `git reset --soft %s`: %w", head, err)
+	return "the branch " + strings.TrimPrefix(m.ref, "refs/heads/")
+}
+
+// ends names the commits a person needs to recover by hand.
+func (m squashMove) ends() string {
+	return fmt.Sprintf("the commits before the squash end at %s and it starts from %s", m.head, m.base)
+}
+
+// recovery adds the command, which refuses to run once the ref has left the
+// base, so it cannot drop a newer commit either.
+func (m squashMove) recovery() string {
+	option := ""
+	if m.detached() {
+		option = "--no-deref "
+	}
+	return fmt.Sprintf("%s; `git update-ref %s%s %s %s` puts them back", m.ends(), option, m.ref, m.head, m.base)
+}
+
+// headRef is the full name of the branch HEAD names, or "HEAD" when detached.
+func headRef(ctx context.Context, git *gitrun.Runner, path string) (string, error) {
+	out, err := git.Run(ctx, path, "symbolic-ref", "-q", "HEAD")
+	var exit *gitrun.ExitError
+	if errors.As(err, &exit) && exit.Code == 1 {
+		return "HEAD", nil
+	}
+	return strings.TrimSpace(string(out.Stdout)), err
+}
+
+// at is the commit the ref holds. A detached HEAD that has since got a branch
+// is no longer what the squash began with.
+func (m squashMove) at(ctx context.Context) (string, error) {
+	if m.detached() {
+		now, err := headRef(ctx, m.git, m.path)
+		if err != nil {
+			return "", err
+		}
+		if now != m.ref {
+			return "", fmt.Errorf("HEAD is on %s now", now)
+		}
+	}
+	return resolveCommit(ctx, m.git, m.path, m.ref)
+}
+
+// move swaps the ref from one commit to another in one step, or changes
+// nothing. The index and the files stay as they are.
+func (m squashMove) move(ctx context.Context, from, to, reason string) error {
+	if m.detached() {
+		if _, err := m.at(ctx); err != nil { // Swapping HEAD would detach it again.
+			return err
+		}
+	}
+	args := []string{"update-ref", "-m", reason}
+	if m.detached() {
+		args = append(args, "--no-deref") // Never the branch that HEAD may have got.
+	}
+	_, err := m.git.Run(ctx, m.path, append(args, m.ref, to, from)...)
+	return err
+}
+
+// begin moves the ref to the base, as a soft reset would. When it fails, the
+// ref is where it was, or the error says where it is.
+func (m squashMove) begin(ctx context.Context) error {
+	if _, err := m.git.Run(ctx, m.path, "rev-parse", "-q", "--verify", "MERGE_HEAD"); err == nil {
+		return errors.New("a merge is in progress; finish or abort it before a squash")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	settled, cancel := settling(ctx)
+	defer cancel()
+	// Where a reset leaves the old tip, for a person and against pruning.
+	if _, err := m.git.Run(settled, m.path, "update-ref", "ORIG_HEAD", m.head); err != nil {
+		return err
+	}
+	mark := make([]byte, 4)
+	if _, err := rand.Read(mark); err != nil {
+		return err
+	}
+	reason := fmt.Sprintf("reset: moving to %s (squash %x)", m.base, mark)
+	if err := m.move(settled, m.head, m.base, reason); err != nil {
+		return errors.Join(err, m.undo(ctx, func(ctx context.Context) bool {
+			out, err := m.git.Run(ctx, m.path, "log", "-g", "-1", "--no-show-signature", "--format=%gs", m.ref, "--")
+			return err == nil && strings.TrimSpace(string(out.Stdout)) == reason
+		}))
+	}
+	// A soft reset ends a cherry-pick or a revert; left alone, the commit
+	// would take its author from there.
+	for _, state := range []string{"CHERRY_PICK_HEAD", "REVERT_HEAD"} {
+		if _, err := m.git.Run(settled, m.path, "rev-parse", "-q", "--verify", state); err == nil {
+			_, _ = m.git.Run(settled, m.path, "update-ref", "-d", state)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return errors.Join(err, m.undo(ctx, nil))
 	}
 	return nil
+}
+
+// undo puts the ref back after a squash that did not finish. It acts only when
+// the ref is at the base and ours, which a nil test takes for granted, and
+// leaves every other state alone. It outlives the caller's context: a cancelled
+// squash must not strand the branch.
+func (m squashMove) undo(ctx context.Context, ours func(context.Context) bool) error {
+	settled, cancel := settling(ctx)
+	defer cancel()
+	now, err := m.at(settled)
+	switch {
+	case err != nil:
+		return fmt.Errorf("%s was left alone: %w; %s", m.name(), err, m.recovery())
+	case now == m.head:
+		return nil
+	case now != m.base:
+		return m.movedTo(now)
+	case m.head == m.base:
+		return nil
+	case ours != nil && !ours(settled):
+		return fmt.Errorf("%s is at the base, and nothing shows that this squash moved it, so it was left there; %s", m.name(), m.recovery())
+	}
+	moveErr := m.move(settled, m.base, m.head, "reset: moving to "+m.head)
+	switch now, err := m.at(settled); {
+	case err == nil && now == m.head:
+		return nil
+	case err == nil && now != m.base:
+		return m.movedTo(now)
+	default:
+		return errors.Join(moveErr, err, fmt.Errorf("%s was not put back; %s", m.name(), m.recovery()))
+	}
+}
+
+func (m squashMove) movedTo(now string) error {
+	return fmt.Errorf("%s moved to %s meanwhile and was left there; %s", m.name(), now, m.ends())
+}
+
+// settling is a bounded context that the caller's end does not cancel.
+func settling(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), restoreTimeout)
+}
+
+// record makes the commit. For a squash it moves the ref back first, lets git
+// commit as it always does but on that ref alone, and puts the ref back if
+// there is no commit. Between the two the ref is at the base, and only a kill
+// that nothing can catch leaves it there.
+func record(ctx context.Context, git *gitrun.Runner, path string, squash *squashMove, message string) (string, error) {
+	if squash == nil {
+		if _, err := git.Run(ctx, path, "commit", "-q", "-m", message); err != nil {
+			return "", err
+		}
+		// The commit exists, whatever happens to the caller.
+		return headCommit(context.WithoutCancel(ctx), git, path), nil
+	}
+	guard, err := squash.guard(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer guard.remove()
+	if err := squash.begin(ctx); err != nil {
+		return "", err
+	}
+	return squash.commit(ctx, git, guard, message)
 }
 
 // diffBase finds the commit a task's branch started from: the merge base with

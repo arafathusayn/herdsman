@@ -43,6 +43,8 @@ jobs:
         run: .github/scripts/release-tag.sh build
         env:
           GORELEASER: .tools/bin/goreleaser
+          # A final release is often tagged on its candidate's commit.
+          GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_TAP_SSH_KEY: ${{ secrets.HOMEBREW_TAP_SSH_KEY }}
           HERDSMAN_RELEASE_SIGNING_KEY: ${{ secrets.HERDSMAN_RELEASE_SIGNING_KEY }}

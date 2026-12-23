@@ -90,7 +90,8 @@ func encode(dotted string) string {
 // fieldNames are the fields the reading needs ("" is the line's value).
 var fieldNames = []string{"", "type", "isSidechain", "message", "message.usage",
 	"message.usage.input_tokens", "message.usage.cache_creation_input_tokens", "message.usage.cache_read_input_tokens",
-	"payload", "payload.type", "payload.info", "payload.info.last_token_usage", "payload.info.last_token_usage.input_tokens"}
+	"payload", "payload.type", "payload.info", "payload.info.last_token_usage", "payload.info.last_token_usage.input_tokens",
+	"input_tokens", "cache_read_tokens"}
 
 // wanted maps an encoded path to its field name; parents are the encoded
 // paths whose members can be wanted.

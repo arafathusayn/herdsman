@@ -239,3 +239,25 @@ func TestRuntimeDoctorReportsEachValueAndItsSource(t *testing.T) {
 		t.Errorf("tui-view: %q", got["tui-view"])
 	}
 }
+
+// The daemon runs the app's program, so a start refuses one that the
+// repository names, and accepts the same file when the person names it.
+func TestAStartRefusesTheRepositorysApp(t *testing.T) {
+	h, _ := newCoreHarness(t)
+	t.Setenv("HERDSMAN_CONFIG", "")
+	// In a folder of its own: the harness keeps a config beside its repository.
+	repo := filepath.Join(h.ph, "cloned", "proj")
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(repo, "herdsman.config.toml")
+	if err := os.WriteFile(path, []byte("[runtime.app]\nbinary = \"./tool\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h.d.launchRuntime(repo, "", "", ""); runtime.CodeOf(err) != runtime.CodeInvalidRuntimeConfig || !strings.Contains(err.Error(), "runtime.app.binary") {
+		t.Errorf("the repository's app: %v", err)
+	}
+	if rc, err := h.d.readRuntimeConfig(repo, path); err != nil || rc.Settings.AppBinary.Value != "./tool" {
+		t.Errorf("a file the person named: %+v %v", rc.Settings.AppBinary, err)
+	}
+}

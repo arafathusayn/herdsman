@@ -43,7 +43,11 @@ func approveLine(d stepData, sum string) string {
 }
 
 func pendingError(d stepData, sum, why string) error {
-	return fmt.Errorf("the pair is left pending: %s; run: %s; then: herdsman up %s --continue", why, approveLine(d, sum), d.Route)
+	next := "herdsman up " + d.Route + " --continue"
+	if d.Control != nil {
+		next = "herdsman resume " + d.Route
+	}
+	return fmt.Errorf("the pair is left pending: %s; run: %s; then: %s", why, approveLine(d, sum), next)
 }
 
 // approvalRecord names who approved a pair and from where.

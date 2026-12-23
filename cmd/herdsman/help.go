@@ -3,7 +3,7 @@ package main
 // The --help texts of the slice-1 commands: the usage, the settings, and
 // one table of exit codes each (A25).
 
-const runCheckHelp = `usage: herdsman run-check <command> [args]
+const runCheckHelp = `usage: herdsman run-check [--] <command> [args]
        herdsman run-check --publish <hours>
 
 Runs one heavy check at a time on this machine, under a shared lock, behind
@@ -29,8 +29,8 @@ exit codes:
   127 the command was not found
 `
 
-const statusHelp = `usage: herdsman status
-       herdsman status --route <route>
+const statusHelp = `usage: herdsman status [--json]
+       herdsman status --route <route> [--json]
 
 Prints a health snapshot of every agent in HERDSMAN_STATUS_SPECS
 ("name:pane:tree ...") and of the machine. LIMIT_MIN (30) flags a
@@ -49,8 +49,8 @@ exit codes:
      LIMIT_MIN
 `
 
-const routeHelp = `usage: herdsman route check <route folder> [plan|launch|close]
-       herdsman route log <path to 00-route.md> "<text>"
+const routeHelp = `usage: herdsman route check <route folder> [plan|launch|close] [--json]
+       herdsman route log <route folder | path to 00-route.md> "<text>"
 
 route check prints an "ok" or "MISSING" line per item of the route at a stage
 (plan by default); route log appends a dated run-state line.
@@ -61,7 +61,7 @@ exit codes:
   2  usage error
 `
 
-const waitHelp = `usage: herdsman wait
+const waitHelp = `usage: herdsman wait [--json]
 
 Polls every POLL (60) and returns after the first pass with events
 (REPORT, REPORT-UPDATED, REVIEW, BLOCKED, GOAL-DONE-NO-REPORT, STALL,
@@ -75,12 +75,14 @@ exit codes:
   2  usage error, or an invalid setting; nothing ran
 `
 
-const watchHelp = `usage: herdsman watch implementers|reviewer|prs
+const watchHelp = `usage: herdsman watch implementers|reviewer|prs [--json]
 
 implementers and reviewer print events until interrupted, polling every
 HERDSMAN_IMPLEMENTERS_POLL (120) and HERDSMAN_REVIEWER_POLL (60); prs
 returns on the first pull request change, or after HERDSMAN_PR_DEADLINE
-(1500) with a TICK line, polling every HERDSMAN_PR_INTERVAL (120).
+(1500) with a TICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull
+request delta over 4096 lines or 4 MiB prints one PR #<n> delta truncated
+after ... line and still updates the baseline.
 
 exit codes:
   0  a change or a TICK was printed, or the watcher was stopped
@@ -89,8 +91,8 @@ exit codes:
   2  usage error, or a missing or invalid setting; nothing ran
 `
 
-const gateHelp = `usage: herdsman approval-gate consume <go-file> <action> <target> <revision> <draft-file|->
-       herdsman approval-gate complete <request-id> <outcome>
+const gateHelp = `usage: herdsman approval-gate [--json] consume <go-file> <action> <target> <revision> <draft-file|->
+       herdsman approval-gate [--json] complete <request-id> <outcome>
 
 Binds a relayed go to one effect: consume checks the go and records the
 request (CONSUME, DUPLICATE, RECONCILE or REFUSED lines); complete records
@@ -112,7 +114,7 @@ exit codes:
   5  reconcile: consumed without an outcome; inspect external state first
 `
 
-const auditHelp = `usage: herdsman transcript-audit claude|codex <transcript> <session-id> [allowed-write-root/ ...]
+const auditHelp = `usage: herdsman transcript-audit [--json] claude|codex <transcript> <session-id> [allowed-write-root/ ...]
 
 Audits a transcript for writes: GAP, FLAG and AUDIT lines. --json prints
 each line as an Event object. AUDIT_GRANT_FILE names the exact command

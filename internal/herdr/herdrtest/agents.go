@@ -2,8 +2,10 @@ package herdrtest
 
 import (
 	"maps"
+	"slices"
 	"sort"
 	"sync"
+	"time"
 )
 
 // Fixture serves the calls the herdsman commands make, from values a test
@@ -28,7 +30,8 @@ func Serve(s *Server) *Fixture {
 	s.Handle("agent.list", f.agentList)
 	s.Handle("pane.list", f.paneList)
 	s.Handle("pane.read", f.paneRead)
-	for _, m := range []string{"agent.prompt", "tab.focus", "pane.report_metadata"} {
+	s.Handle("agent.prompt", f.agentPrompt)
+	for _, m := range []string{"tab.focus", "pane.report_metadata"} {
 		s.Handle(m, f.ok(m))
 	}
 	s.Handle("notification.show", f.notify)
@@ -158,6 +161,30 @@ func (f *Fixture) paneRead(p map[string]any) (any, string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return map[string]any{"type": "pane_read", "read": map[string]any{"pane_id": pane, "text": f.screen[pane]}}, ""
+}
+
+// agentPrompt answers a prompt at once, as if the agent had acted on it. With
+// wait options it answers when the agent shows one of the statuses, or with
+// herdr's timeout when it does not in time.
+func (f *Fixture) agentPrompt(p map[string]any) (any, string) {
+	if c := f.failed("agent.prompt"); c != "" {
+		return nil, c
+	}
+	wait, _ := p["wait"].(map[string]any)
+	until, _ := wait["until"].([]any)
+	ms, _ := wait["timeout_ms"].(float64)
+	for end := time.Now().Add(time.Duration(ms) * time.Millisecond); len(until) > 0; time.Sleep(5 * time.Millisecond) {
+		got, _ := f.agentGet(p)
+		info, _ := got.(map[string]any)
+		agent, _ := info["agent"].(map[string]any)
+		if slices.Contains(until, agent["agent_status"]) {
+			break
+		}
+		if time.Now().After(end) {
+			return nil, "timeout"
+		}
+	}
+	return map[string]any{"type": "ok"}, ""
 }
 
 func (f *Fixture) ok(method string) Handler {

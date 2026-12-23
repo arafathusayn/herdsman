@@ -36,17 +36,16 @@ func TestALeftPendingPairIsReportedAndTheRouteCanBeDeleted(t *testing.T) {
 	if !strings.Contains(status, "<-- PAIR PENDING") {
 		t.Fatalf("status does not report the pair:\n%s", status)
 	}
-	// Nothing in this build can free the route's tasks, so delete must be told
-	// to leave them; until then it refuses before it stops anything.
-	if out, err := m.verb("delete", "harbor", "--force", "--grace", "1", "-y"); err == nil || !strings.Contains(out, "keep-worktrees") {
-		t.Fatalf("delete that cannot run down: %v\n%s", err, out)
+	// A delete refuses before it stops anything.
+	if out, err := m.verb("delete", "harbor", "--grace", "1", "-y"); err == nil {
+		t.Fatalf("delete while agents run:\n%s", out)
 	}
 	before := m.must("status", "--route", "harbor")
 	if !strings.Contains(before, "route harbor: running") {
 		t.Fatalf("a refused delete changed the route:\n%s", before)
 	}
 	folder := strings.TrimSpace(before[strings.Index(before, "folder: ")+len("folder: ") : strings.Index(before, "\nreason")])
-	done, err := m.verb("delete", "harbor", "--force", "--keep-worktrees", "--grace", "1", "-y")
+	done, err := m.verb("delete", "harbor", "--force", "--grace", "1", "-y")
 	if err != nil || !strings.Contains(done, "route harbor is deleted") {
 		t.Fatalf("delete: %v\n%s", err, done)
 	}

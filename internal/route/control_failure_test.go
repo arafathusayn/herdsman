@@ -8,9 +8,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/arafathusayn/herdsman/internal/herdr"
+	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/snapshot"
 )
@@ -191,6 +194,106 @@ func TestAGoneHerdrIsBestEffortForAgents(t *testing.T) {
 				t.Fatalf("row %s", raw)
 			}
 		})
+	}
+}
+
+// The folder step is done only once git leaves the folder out of a commit.
+func TestAFolderGitStillSeesIsNotDone(t *testing.T) {
+	ctx := context.Background()
+	d := routeOnDisk(t)
+	exclude := filepath.Join(d.Repo, ".git", "info", "exclude")
+	if err := os.MkdirAll(filepath.Dir(exclude), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exclude, []byte(" .herdsman\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyFolder(ctx, Deps{}, nil, d); err == nil {
+		t.Fatal("a read-only exclude file was written")
+	}
+	if v, _, err := probeFolder(ctx, Deps{}, nil, d); v != ops.Absent || err != nil {
+		t.Fatalf("the step counts as done: %v %v", v, err)
+	}
+	if err := os.Chmod(exclude, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyFolder(ctx, Deps{}, nil, d); err != nil {
+		t.Fatal(err)
+	}
+	if v, _, err := probeFolder(ctx, Deps{}, nil, d); v != ops.Matches || err != nil {
+		t.Fatalf("after the write: %v %v", v, err)
+	}
+}
+
+// lastCall runs the last-call step for an idle agent whose herdr answers the
+// report request with prompt, and returns the agent's row and the keys sent.
+func lastCall(t *testing.T, prompt func(fix *herdrtest.Fixture, waits bool) string) (row string, keys int) {
+	t.Helper()
+	srv := herdrtest.Start(t)
+	fix := herdrtest.Serve(srv)
+	agent := herdrtest.Agent("p1", "s1")
+	agent["name"] = "orchestrator"
+	fix.SetAgent("p1", agent)
+	srv.Handle("pane.send_input", func(map[string]any) (any, string) { return map[string]any{"type": "ok"}, "" })
+	srv.Handle("agent.prompt", func(p map[string]any) (any, string) {
+		code := prompt(fix, p["wait"] != nil)
+		return map[string]any{"type": "agent_prompted"}, code
+	})
+	d := routeOnDisk(t)
+	d.Control.GraceMS = 5000
+	if err := applyLastCall(context.Background(), Deps{}, herdr.New(srv.Socket), d); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(rowPath(d))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range srv.Requests() {
+		if q.Method == "pane.send_input" {
+			keys++
+		}
+	}
+	return string(raw), keys
+}
+
+// The agent is idle when it is asked and starts its report a moment later, so
+// the idle status it already shows does not mean the report is written.
+func TestLastCallWaitsForAReportThatStartsLate(t *testing.T) {
+	var reported atomic.Bool
+	row, keys := lastCall(t, func(fix *herdrtest.Fixture, waits bool) string {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			time.Sleep(100 * time.Millisecond)
+			fix.Edit("p1", "agent_status", "working")
+			time.Sleep(100 * time.Millisecond)
+			reported.Store(true)
+			fix.Edit("p1", "agent_status", "done")
+		}()
+		if waits {
+			<-done
+		}
+		return ""
+	})
+	if !reported.Load() {
+		t.Fatal("the last call ended before the agent wrote its report")
+	}
+	if strings.Contains(row, StatusNotReached) || keys != 0 {
+		t.Fatalf("row %s, %d keys", row, keys)
+	}
+}
+
+func TestLastCallInterruptsAnAgentThatTakesTooLong(t *testing.T) {
+	row, keys := lastCall(t, func(*herdrtest.Fixture, bool) string { return "timeout" })
+	if strings.Contains(row, StatusNotReached) || keys != 1 {
+		t.Fatalf("row %s, %d keys", row, keys)
+	}
+}
+
+func TestLastCallNamesAnAgentThatNeverStarted(t *testing.T) {
+	row, keys := lastCall(t, func(*herdrtest.Fixture, bool) string { return "agent_prompt_stalled" })
+	if !strings.Contains(row, StatusNotReached) || keys != 0 {
+		t.Fatalf("row %s, %d keys", row, keys)
 	}
 }
 

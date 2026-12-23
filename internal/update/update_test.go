@@ -12,12 +12,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 var testPriv = ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))
@@ -283,16 +286,23 @@ func TestSyncDirIgnoresAMissingFolder(t *testing.T) {
 }
 
 func TestReplaceRefusesPackageManagerInstall(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "Caskroom", "herdsman", "1.0.0")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	exe := filepath.Join(dir, "herdsman")
-	if err := os.WriteFile(exe, []byte("old"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := Replace(context.Background(), exe, []byte("new"), "1.2.0", okSmoke); !errors.Is(err, ErrManaged) {
-		t.Fatalf("got %v", err)
+	for folder, hint := range map[string]string{
+		"Caskroom/herdsman/1.0.0":         "brew upgrade --cask herdsman",
+		"Caskroom/herdsman@preview/1.0.0": "brew upgrade --cask herdsman@preview",
+		"Cellar/herdsman/1.0.0":           "brew upgrade --cask herdsman",
+	} {
+		dir := filepath.Join(t.TempDir(), filepath.FromSlash(folder))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		exe := filepath.Join(dir, "herdsman")
+		if err := os.WriteFile(exe, []byte("old"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		err := Replace(context.Background(), exe, []byte("new"), "1.2.0", okSmoke)
+		if !errors.Is(err, ErrManaged) || !strings.HasSuffix(err.Error(), hint) {
+			t.Fatalf("%s: got %v, want the hint %q", folder, err, hint)
+		}
 	}
 }
 
@@ -434,6 +444,82 @@ func TestRunInstallsAVerifiedRelease(t *testing.T) {
 	}
 }
 
+// duringDownload runs do once, when the update asks for its archive.
+type duringDownload struct {
+	next http.RoundTripper
+	do   func()
+}
+
+func (d duringDownload) RoundTrip(q *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(q.URL.Path, ".tar.gz") {
+		d.do()
+	}
+	return d.next.RoundTrip(q)
+}
+
+// Another update finished while this one downloaded.
+func TestRunKeepsABinaryAnotherUpdateInstalled(t *testing.T) {
+	for _, c := range []struct {
+		installed string
+		fails     bool
+	}{{"1.3.0", true}, {"1.2.0", false}} {
+		t.Run(c.installed, func(t *testing.T) {
+			r := goodRelease(t, "v1.2.0")
+			o := options(t, r.server(t), io.Discard)
+			o.Smoke = func(_ context.Context, path string) (string, error) {
+				b, err := os.ReadFile(path)
+				if string(b) == "new binary" {
+					return "herdsman 1.2.0 (x)", err
+				}
+				return string(b), err
+			}
+			other := "herdsman " + c.installed + " (y)"
+			o.Client = &http.Client{Transport: duringDownload{o.Client.Transport, func() {
+				beside := o.Exe + ".other"
+				if err := os.WriteFile(beside, []byte(other), 0o755); err != nil {
+					t.Error(err)
+				}
+				if err := os.Rename(beside, o.Exe); err != nil {
+					t.Error(err)
+				}
+			}}}
+			if err := Run(context.Background(), o); (err != nil) != c.fails {
+				t.Fatalf("got %v", err)
+			}
+			binaryIs(t, o, other)
+			onlyEntry(t, filepath.Dir(o.Exe))
+		})
+	}
+}
+
+// The look at the installed binary and its replacement are one step.
+func TestRunWaitsForAnotherReplacement(t *testing.T) {
+	r := goodRelease(t, "v1.2.0")
+	o := options(t, r.server(t), io.Discard)
+	dir, err := os.Open(filepath.Dir(o.Exe))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- Run(context.Background(), o) }()
+	select {
+	case err := <-done:
+		t.Fatalf("replaced the binary under another replacement: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	binaryIs(t, o, "new binary")
+}
+
 func TestRunRefusesBadSignatureBeforeDownloadingTheArchive(t *testing.T) {
 	r := goodRelease(t, "v1.2.0")
 	other := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{3}, ed25519.SeedSize))
@@ -493,6 +579,25 @@ func TestRunDowngrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	binaryIs(t, o, "new binary")
+}
+
+// The latest release is the newest final one, so it is older than an installed
+// release candidate. That is no error and no reason to offer going back.
+func TestRunLeavesABinaryNewerThanTheLatestRelease(t *testing.T) {
+	for _, check := range []bool{false, true} {
+		r := goodRelease(t, "v0.6.0")
+		var out bytes.Buffer
+		o := options(t, r.server(t), &out)
+		o.Current, o.Check = "0.7.0-rc.2", check
+		if err := Run(context.Background(), o); err != nil {
+			t.Fatalf("check %v: %v", check, err)
+		}
+		binaryIs(t, o, "old")
+		got := out.String()
+		if !strings.Contains(got, "newer than the latest release, 0.6.0") || strings.Contains(got, "available") || r.archives != 0 {
+			t.Fatalf("check %v: output %q, archives %d", check, got, r.archives)
+		}
+	}
 }
 
 func TestRunAlreadyCurrent(t *testing.T) {
@@ -621,4 +726,46 @@ func TestRunNetworkAndInputFailures(t *testing.T) {
 			t.Fatal("no error")
 		}
 	})
+}
+
+// A path that led to no binary at the start can lead to one by the end.
+func TestRunKeepsABinaryThatAppeared(t *testing.T) {
+	r := goodRelease(t, "v1.2.0")
+	o := options(t, r.server(t), io.Discard)
+	if err := os.Rename(o.Exe, o.Exe+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	o.Client = &http.Client{Transport: duringDownload{o.Client.Transport, func() {
+		if err := os.WriteFile(o.Exe, []byte("newer"), 0o755); err != nil {
+			t.Error(err)
+		}
+	}}}
+	if err := Run(t.Context(), o); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a missing binary: %v", err)
+	}
+	if got, err := os.ReadFile(o.Exe); err == nil && string(got) != "newer" {
+		t.Errorf("the other binary was replaced with %q", got)
+	}
+}
+
+func TestRunStopsWaitingForAnotherUpdate(t *testing.T) {
+	r := goodRelease(t, "v1.2.0")
+	o := options(t, r.server(t), io.Discard)
+	unlock, err := lockBinary(t.Context(), o.Exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	ctx, cancel := context.WithCancel(t.Context())
+	o.Client = &http.Client{Transport: duringDownload{o.Client.Transport, func() { time.AfterFunc(200*time.Millisecond, cancel) }}}
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, o) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Error(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("still waiting for the other update")
+	}
 }

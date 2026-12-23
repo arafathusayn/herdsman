@@ -14,6 +14,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/ops"
+	"github.com/arafathusayn/herdsman/internal/profile"
 	"github.com/arafathusayn/herdsman/internal/wtree"
 )
 
@@ -62,7 +63,8 @@ func applyRecord(ctx context.Context, r *repository, spec treeSpec) error {
 	return r.state.PutWorktree(ctx, wtree.Worktree{Task: spec.Task, Branch: spec.Branch, Path: spec.Path, CreatedAt: time.Now()})
 }
 
-// probeClone says whether the task's own clone is there and on its branch.
+// probeClone says whether the task's own clone is there and on its branch. A
+// linked worktree, a link and a copy that borrows objects are not one.
 func probeClone(ctx context.Context, r *repository, spec treeSpec) (ops.Verdict, string, error) {
 	if _, err := os.Lstat(spec.Path); errors.Is(err, fs.ErrNotExist) {
 		return ops.Absent, "no clone at " + spec.Path, nil
@@ -75,6 +77,9 @@ func probeClone(ctx context.Context, r *repository, spec treeSpec) (ops.Verdict,
 	}
 	if strings.TrimSpace(string(out.Stdout)) != spec.Branch {
 		return ops.Different, spec.Path + " is on another branch", nil
+	}
+	if err := profile.CheckOwn(spec.Path); err != nil {
+		return ops.Different, err.Error(), nil
 	}
 	return ops.Matches, "", nil
 }
@@ -241,7 +246,7 @@ func (j *taskJournal) run(ctx context.Context, r *repository, spec treeSpec, res
 	if err != nil {
 		return err
 	}
-	op, err = driveTask(ctx, engine, op.ID)
+	op, err = engine.DriveWaiting(ctx, op.ID)
 	if err != nil {
 		return err
 	}
@@ -251,20 +256,4 @@ func (j *taskJournal) run(ctx context.Context, r *repository, spec treeSpec, res
 	resp.Herdr = result.Herdr
 	resp.Warnings = append(resp.Warnings, result.Warnings...)
 	return nil
-}
-
-// A recovery pass may already own the operation. Wait for that driver instead
-// of returning a spurious creation failure while it continues in the background.
-func driveTask(ctx context.Context, engine *ops.Engine, id string) (*ops.Operation, error) {
-	for {
-		op, err := engine.Drive(ctx, id)
-		if !errors.Is(err, ops.ErrBusy) {
-			return op, err
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
 }

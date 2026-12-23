@@ -115,7 +115,15 @@ test "${HERDR_ENV:-}" = 1
 
 When it fails, the orchestrator runs outside Herdr (for example in a desktop app): do not stop. Step 1 then asks where each role's agents run (Runner, below). Then, in one call: `herdr agent start --help` (kinds), `<harness> --version` for every harness in the route, `gh auth status`, and the git remote of the target repository.
 
-Then run `herdsman doctor` and tell the user what it flags before the interview. Reason: a machine that cannot run the route fails later, after agents and worktrees exist.
+Then, before `herdsman doctor`, run:
+
+```bash
+herdsman version --at-least 0.7.0-rc.2
+```
+
+It exits 0 and prints a line saying this build is at least the minimum (for a dev build, a note says the dev build is taken as current). If the command is missing, exits non-zero, or prints only the plain version line (an older binary ignores the flag and still exits 0), stop before the interview: ask nothing more, run nothing else, and tell the user the `herdsman` binary is missing or older than 0.7.0-rc.2, and how to install or update it: the Homebrew cask (`brew tap arafathusayn/tap`, `brew trust arafathusayn/tap`, `brew install --cask arafathusayn/tap/herdsman`; later `brew upgrade --cask herdsman`), the preview cask while the minimum is a release candidate with no final release yet (`brew uninstall --cask herdsman`, then `brew install --cask arafathusayn/tap/herdsman@preview`), or a release archive from https://github.com/arafathusayn/herdsman/releases. Reason: the skill updates separately from the binary, so a stale binary fails later, after agents and worktrees exist.
+
+After the version check passes, run `herdsman doctor` and tell the user what it flags before the interview. Reason: a machine that cannot run the route fails later, after agents and worktrees exist.
 
 Before a route, check that the installed skill is current: fetch the git checkout that `<skill>` resolves to (follow the link) and compare its `HEAD` with the remote default branch. When it is behind, ahead or on another branch, tell the user before the interview and ask whether to update it. When the fetch fails (no network or no credential for the remote), say so and compare with the last fetched ref. Reason: a stale skill runs old rules, and the route then repeats mistakes that the current rules already fix.
 

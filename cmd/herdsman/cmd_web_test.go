@@ -41,3 +41,22 @@ func TestGatewayOriginsNameOnlyTheHostedApp(t *testing.T) {
 		t.Fatalf("origins %v", got)
 	}
 }
+
+func TestGatewayOriginsAreWrittenAsABrowserSendsThem(t *testing.T) {
+	for address, want := range map[string]string{
+		"https://app.example:443":  "https://app.example",
+		"http://app.example:80/x":  "http://app.example",
+		"https://app.example:8443": "https://app.example:8443",
+		"http://app.example:443":   "http://app.example:443",
+		"https://App.Example":      "https://app.example",
+		"https://[::1]:443":        "https://[::1]",
+	} {
+		hosted, err := url.Parse(address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := gatewayOrigins(hosted); !slices.Equal(got, []string{want}) {
+			t.Errorf("%s: origins %v, want %s", address, got, want)
+		}
+	}
+}

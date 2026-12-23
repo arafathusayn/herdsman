@@ -749,3 +749,88 @@ func TestCheckCommandReadsQuotingEdges(t *testing.T) {
 		t.Errorf("--command: got %v", err)
 	}
 }
+
+func TestCheckCommandRefusesAShellThatReadsItsInput(t *testing.T) {
+	p := Policy{Deny: []string{"curl"}}
+	for _, cmd := range []string{
+		"printf 'curl x' | sh",
+		"base64 -d in | bash",
+		"sh <script",
+		"bash -s <<< 'curl x'",
+		"bash -es arg <in",
+		"bash -x <in",
+		"bash - <in",
+		"bash -- <in",
+		"bash -o pipefail <in",
+		"bash +o posix <in",
+		"bash --rcfile rc <in",
+		"sh /dev/stdin <in",
+		"sh /dev/fd/0 <in",
+		"bash -s --version <in",
+		"bash --rcfile --version <in",
+		"bash -o --help <in",
+		"bash --version$x <in",
+		"csh --version <in",
+		"zsh <<END\ncurl x\nEND",
+	} {
+		err := p.CheckCommand(cmd)
+		var refusal *Refusal
+		if !errors.As(err, &refusal) || refusal.Reason != ReasonUnclear {
+			t.Errorf("%q: got %v", cmd, err)
+		}
+	}
+	for _, cmd := range []string{
+		"bash -x ./setup.sh",
+		"bash -o pipefail ./setup.sh",
+		"bash -- ./setup.sh",
+		"bash --norc ./setup.sh -s",
+		"sh ./setup.sh <in",
+		"bash --version",
+		"/bin/bash --help",
+		"zsh --version | head -1",
+		"bash --norc --version",
+	} {
+		if err := p.CheckCommand(cmd); err != nil {
+			t.Errorf("%q: %v", cmd, err)
+		}
+	}
+}
+
+func TestCheckCommandJoinsAContinuedLineInsideQuotes(t *testing.T) {
+	p := Policy{Deny: []string{"curl"}}
+	err := p.CheckCommand("\"cu\\\nrl\" x")
+	var refusal *Refusal
+	if !errors.As(err, &refusal) || refusal.Reason != ReasonDenied {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestCheckCommandRefusesProgramsThatRunAnother(t *testing.T) {
+	p := Policy{Deny: []string{"curl"}}
+	for _, cmd := range []string{
+		"caffeinate curl x",
+		"chroot / curl x",
+		"script -q /dev/null curl x",
+		"arch -arm64 curl x",
+		"coproc curl x",
+		"trap 'curl x' EXIT",
+		"trap -- 'curl x' EXIT",
+		"alias c=curl",
+		"/usr/bin/flock lock curl x",
+		"busybox wget x",
+		"strace curl x",
+		"systemd-run curl x",
+		"sandbox-exec -p p curl x",
+	} {
+		err := p.CheckCommand(cmd)
+		var refusal *Refusal
+		if !errors.As(err, &refusal) || refusal.Reason != ReasonUnclear {
+			t.Errorf("%q: got %v", cmd, err)
+		}
+	}
+	for _, cmd := range []string{"trap '' INT", "trap - EXIT", "trap", "arch"} {
+		if err := p.CheckCommand(cmd); err != nil {
+			t.Errorf("%q: %v", cmd, err)
+		}
+	}
+}

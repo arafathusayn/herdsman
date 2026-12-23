@@ -5,12 +5,14 @@
 Watch implementers, the reviewer or pull requests: herdsman watch implementers|reviewer|prs.
 
 ```text
-usage: herdsman watch implementers|reviewer|prs
+usage: herdsman watch implementers|reviewer|prs [--json]
 
 implementers and reviewer print events until interrupted, polling every
 HERDSMAN_IMPLEMENTERS_POLL (120) and HERDSMAN_REVIEWER_POLL (60); prs
 returns on the first pull request change, or after HERDSMAN_PR_DEADLINE
-(1500) with a TICK line, polling every HERDSMAN_PR_INTERVAL (120).
+(1500) with a TICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull
+request delta over 4096 lines or 4 MiB prints one PR #<n> delta truncated
+after ... line and still updates the baseline.
 
 exit codes:
   0  a change or a TICK was printed, or the watcher was stopped
@@ -22,12 +24,14 @@ exit codes:
 ## herdsman watch implementers
 
 ```text
-usage: herdsman watch implementers|reviewer|prs
+usage: herdsman watch implementers|reviewer|prs [--json]
 
 implementers and reviewer print events until interrupted, polling every
 HERDSMAN_IMPLEMENTERS_POLL (120) and HERDSMAN_REVIEWER_POLL (60); prs
 returns on the first pull request change, or after HERDSMAN_PR_DEADLINE
-(1500) with a TICK line, polling every HERDSMAN_PR_INTERVAL (120).
+(1500) with a TICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull
+request delta over 4096 lines or 4 MiB prints one PR #<n> delta truncated
+after ... line and still updates the baseline.
 
 exit codes:
   0  a change or a TICK was printed, or the watcher was stopped
@@ -39,12 +43,14 @@ exit codes:
 ## herdsman watch prs
 
 ```text
-usage: herdsman watch implementers|reviewer|prs
+usage: herdsman watch implementers|reviewer|prs [--json]
 
 implementers and reviewer print events until interrupted, polling every
 HERDSMAN_IMPLEMENTERS_POLL (120) and HERDSMAN_REVIEWER_POLL (60); prs
 returns on the first pull request change, or after HERDSMAN_PR_DEADLINE
-(1500) with a TICK line, polling every HERDSMAN_PR_INTERVAL (120).
+(1500) with a TICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull
+request delta over 4096 lines or 4 MiB prints one PR #<n> delta truncated
+after ... line and still updates the baseline.
 
 exit codes:
   0  a change or a TICK was printed, or the watcher was stopped
@@ -56,12 +62,14 @@ exit codes:
 ## herdsman watch reviewer
 
 ```text
-usage: herdsman watch implementers|reviewer|prs
+usage: herdsman watch implementers|reviewer|prs [--json]
 
 implementers and reviewer print events until interrupted, polling every
 HERDSMAN_IMPLEMENTERS_POLL (120) and HERDSMAN_REVIEWER_POLL (60); prs
 returns on the first pull request change, or after HERDSMAN_PR_DEADLINE
-(1500) with a TICK line, polling every HERDSMAN_PR_INTERVAL (120).
+(1500) with a TICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull
+request delta over 4096 lines or 4 MiB prints one PR #<n> delta truncated
+after ... line and still updates the baseline.
 
 exit codes:
   0  a change or a TICK was printed, or the watcher was stopped

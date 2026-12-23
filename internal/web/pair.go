@@ -24,6 +24,7 @@ const (
 	pairTTL      = 2 * time.Minute
 	pairAttempts = 5
 	maxPending   = 8
+	maxPaired    = 64
 	// Guessing is bounded across requests too: after maxFailures wrong codes
 	// the link's token is replaced, so each leaked link allows that many
 	// guesses in all, and the terminal prints the new link.
@@ -45,6 +46,11 @@ type pairing struct {
 	attempts int
 }
 
+type pairedDevice struct {
+	name string
+	used uint64
+}
+
 type devices struct {
 	mu  sync.Mutex
 	now func() time.Time
@@ -52,13 +58,14 @@ type devices struct {
 	// requests, so a request can never open on a token that was just
 	// replaced.
 	token    string
-	pending  map[string]*pairing // by sha256 of the pairing secret
-	paired   map[string]string   // sha256 of the device secret -> device name
-	failures int                 // wrong codes since the token was last replaced
+	pending  map[string]*pairing     // by sha256 of the pairing secret
+	paired   map[string]pairedDevice // sha256 of the device secret -> name and last use
+	failures int                     // wrong codes since the token was last replaced
+	seq      uint64
 }
 
 func newDevices(token string) *devices {
-	return &devices{now: time.Now, token: token, pending: map[string]*pairing{}, paired: map[string]string{}}
+	return &devices{now: time.Now, token: token, pending: map[string]*pairing{}, paired: map[string]pairedDevice{}}
 }
 
 func (d *devices) tokenOK(t string) bool {
@@ -167,7 +174,19 @@ func (d *devices) confirm(sec, code string) (string, error) {
 	}
 	delete(d.pending, key)
 	dev := secret()
-	d.paired[digest(dev)] = p.device
+	key = digest(dev)
+	if _, ok := d.paired[key]; !ok && len(d.paired) >= maxPaired {
+		var oldestKey string
+		var oldestUsed uint64
+		for k, entry := range d.paired {
+			if oldestKey == "" || entry.used < oldestUsed {
+				oldestKey, oldestUsed = k, entry.used
+			}
+		}
+		delete(d.paired, oldestKey)
+	}
+	d.seq++
+	d.paired[key] = pairedDevice{name: p.device, used: d.seq}
 	return dev, nil
 }
 
@@ -177,8 +196,15 @@ func (d *devices) isPaired(dev string) bool {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	_, ok := d.paired[digest(dev)]
-	return ok
+	key := digest(dev)
+	entry, ok := d.paired[key]
+	if !ok {
+		return false
+	}
+	d.seq++
+	entry.used = d.seq
+	d.paired[key] = entry
+	return true
 }
 
 var (

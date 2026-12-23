@@ -128,6 +128,48 @@ func skillCommands(text string, verbs map[string]bool) (int, []string) {
 	return len(matches), unknown
 }
 
+func TestSkillVersionGateRunsBeforeDoctor(t *testing.T) {
+	data, err := os.ReadFile("../../skills/herdsman/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, step0, found := strings.Cut(string(data), "## 0. Preconditions\n")
+	if !found {
+		t.Fatal("the skill has no step 0")
+	}
+	step0, _, found = strings.Cut(step0, "\n## 1.")
+	if !found {
+		t.Fatal("step 0 has no end")
+	}
+	last := -1
+	for _, want := range []string{
+		`test "${HERDR_ENV:-}" = 1`,
+		"herdsman version --at-least 0.7.0-rc.2",
+		"run `herdsman doctor`",
+	} {
+		i := strings.Index(step0, want)
+		if i < 0 {
+			t.Fatalf("step 0 lacks %q", want)
+		}
+		if i <= last {
+			t.Fatalf("step 0 puts %q out of order", want)
+		}
+		last = i
+	}
+	for _, want := range []string{
+		"is at least",
+		"prints only the plain version line",
+		"stop before the interview",
+		"missing or older than 0.7.0-rc.2",
+		"Homebrew cask",
+		"release archive",
+	} {
+		if !strings.Contains(step0, want) {
+			t.Errorf("step 0 lacks %q", want)
+		}
+	}
+}
+
 func TestSkillCommandsCatchesAnUnknownVerb(t *testing.T) {
 	text := "Run `herdsman wait`, then `herdsman nosuchverb --flag`. Not `/herdsman run`."
 	found, unknown := skillCommands(text, map[string]bool{"wait": true})

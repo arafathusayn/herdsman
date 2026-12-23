@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/secrets"
 	"github.com/arafathusayn/herdsman/internal/tui"
 	"github.com/arafathusayn/herdsman/internal/tui/forms"
 	"github.com/arafathusayn/herdsman/sdk/config"
@@ -47,9 +48,20 @@ func defaultExecVerb(argv []string) error {
 	return syscall.Exec(self, append([]string{"herdsman"}, argv...), os.Environ())
 }
 
+// terminalUnder is the terminal a redacted stream writes to, for a form or a
+// program that draws on it; any other stream is returned as it is.
+func terminalUnder(w io.Writer) io.Writer {
+	if redacted, ok := w.(*secrets.Writer); ok {
+		if f, ok := redacted.Under().(*os.File); ok && isTerminal(f) {
+			return f
+		}
+	}
+	return w
+}
+
 func defaultFormTerminals(stdin io.Reader, stdout io.Writer) (*os.File, *os.File, bool) {
 	in, isFile := stdin.(*os.File)
-	out, outIsFile := stdout.(*os.File)
+	out, outIsFile := terminalUnder(stdout).(*os.File)
 	if !isFile || !outIsFile || !tui.IsTerminal(in) || !tui.IsTerminal(out) {
 		return nil, nil, false
 	}
@@ -158,6 +170,17 @@ func foundHarnesses() []string {
 	return found
 }
 
+// withoutDaemon says what Enter does when no plan could be made because the
+// daemon, which makes it, is not running.
+func withoutDaemon(plan string) string {
+	if !strings.Contains(plan, daemonDown) {
+		return plan
+	}
+	return "There is no plan to show, because the daemon is not running.\n" +
+		"Enter starts the daemon and then the route, without showing a plan.\n" +
+		"To see the plan first, press Esc, run herdsman daemon start, and try again."
+}
+
 func openUpForm(args *[]string, stdin io.Reader, stdout, stderr io.Writer) (int, bool) {
 	return presentForm(args, stdin, stdout, stderr, func() (forms.Spec, bool) {
 		path, err := projectFile(config.Options{RepoRoot: repoRoot()})
@@ -165,7 +188,10 @@ func openUpForm(args *[]string, stdin io.Reader, stdout, stderr io.Writer) (int,
 			path = ""
 		}
 		backend, note := formBackend(repoRoot(), path)
-		return forms.Up(forms.UpDefaults{Common: formCommon(), Harnesses: foundHarnesses(), Config: path, Backend: backend, BackendNote: note}), true
+		common := formCommon()
+		plan := common.Plan
+		common.Plan = func(argv []string) string { return withoutDaemon(plan(argv)) }
+		return forms.Up(forms.UpDefaults{Common: common, Harnesses: foundHarnesses(), Config: path, Backend: backend, BackendNote: note}), true
 	})
 }
 

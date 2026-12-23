@@ -36,7 +36,7 @@ func blockingSnapshot(t *testing.T, f *fixture) (entered chan struct{}, rel *rel
 		}
 		<-rel.ch
 		return map[string]any{"snapshot": map[string]any{
-			"version": "0.9.4", "protocol": 22, "focused_tab_id": "w1:t2",
+			"version": pinnedHerdrVersion, "protocol": pinnedHerdrProtocol, "focused_tab_id": "w1:t2",
 			"panes":  []map[string]any{{"pane_id": "w1:p1", "tab_id": "w1:t1", "workspace_id": "w1"}},
 			"agents": []map[string]any{{"pane_id": "w1:p1", "tab_id": "w1:t1", "name": "orch", "agent_status": "idle"}},
 		}}, ""
@@ -74,7 +74,7 @@ func TestHubStaleCallersShareOneRefresh(t *testing.T) {
 	f.herdr.Handle("session.snapshot", func(map[string]any) (any, string) {
 		snaps.Add(1)
 		time.Sleep(50 * time.Millisecond)
-		return map[string]any{"snapshot": map[string]any{"version": "0.9.4", "protocol": 22}}, ""
+		return map[string]any{"snapshot": map[string]any{"version": pinnedHerdrVersion, "protocol": pinnedHerdrProtocol}}, ""
 	})
 	// Hold every caller at the point where it has found the state stale,
 	// until all of them are there: they then race for the refresh, as
@@ -115,7 +115,7 @@ func TestHubStaleCallersShareOneRefresh(t *testing.T) {
 // first snapshot completes, not return the zero State.
 func TestHubEmptyStaleReadWaitsForFirstSnapshot(t *testing.T) {
 	f := newFixture(t)
-	h := NewHub(herdr.New(f.herdr.Socket), herdr.Pong{Version: "0.9.4", Protocol: 22}, nil)
+	h := NewHub(herdr.New(f.herdr.Socket), pinnedPong(), nil)
 	h.every = time.Hour
 	rel := newRelease()
 	t.Cleanup(rel.close)
@@ -126,7 +126,7 @@ func TestHubEmptyStaleReadWaitsForFirstSnapshot(t *testing.T) {
 		default:
 		}
 		<-rel.ch
-		return map[string]any{"snapshot": map[string]any{"version": "0.9.4", "protocol": 22, "focused_tab_id": "w1:t1"}}, ""
+		return map[string]any{"snapshot": map[string]any{"version": pinnedHerdrVersion, "protocol": pinnedHerdrProtocol, "focused_tab_id": "w1:t1"}}, ""
 	})
 	got := make(chan State, 1)
 	go func() { got <- h.Current() }()
@@ -152,7 +152,7 @@ func TestHubEmptyStaleReadWaitsForFirstSnapshot(t *testing.T) {
 // stale however recently a failed refresh bumped the clock.
 func TestHubEmptyIsAlwaysStale(t *testing.T) {
 	f := newFixture(t)
-	h := NewHub(herdr.New(f.herdr.Socket), herdr.Pong{Version: "0.9.4", Protocol: 22}, nil)
+	h := NewHub(herdr.New(f.herdr.Socket), pinnedPong(), nil)
 	h.every = time.Hour
 	if h.loaded.Load() {
 		t.Fatal("a new hub reports a loaded snapshot")

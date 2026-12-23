@@ -204,6 +204,28 @@ func New(store Store, execs Executions, cfg Config) *Service {
 
 func (s *Service) now() time.Time { return s.cfg.Now() }
 
+// pruneExecsLocked forgets the wait state of executions that are not in active,
+// a list read at or after listed. An execution can start and hold its first wait
+// after the list was read, so a hold that reaches past listed is kept: it is
+// dropped by a later tick, once it has passed and the execution is still absent.
+func (s *Service) pruneExecsLocked(active map[string]bool, listed time.Time) {
+	for id, until := range s.heldUntil {
+		if !active[id] && s.attached[id] == nil && until.Before(listed) {
+			delete(s.heldUntil, id)
+		}
+	}
+	for id := range s.notWaiting {
+		if !active[id] && s.attached[id] == nil {
+			delete(s.notWaiting, id)
+		}
+	}
+	for id := range s.restSince {
+		if !active[id] && s.attached[id] == nil {
+			delete(s.restSince, id)
+		}
+	}
+}
+
 // Close ends every wait with an answer that tells its command to connect
 // again, as the event wait does at a daemon stop.
 func (s *Service) Close() {
@@ -1275,6 +1297,7 @@ func (s *Service) Ack(ctx context.Context, caller runtime.Execution, id, token, 
 // acknowledgement, and notices that wait for a person on an attended
 // execution. It raises each event once per episode.
 func (s *Service) Tick(ctx context.Context) error {
+	listed := s.now()
 	execs, err := s.execs.Running(ctx)
 	if err != nil {
 		return err
@@ -1289,6 +1312,11 @@ func (s *Service) Tick(ctx context.Context) error {
 				s.broadcast()
 			}
 		}()
+		active := make(map[string]bool, len(execs))
+		for _, e := range execs {
+			active[e.ID] = true
+		}
+		s.pruneExecsLocked(active, listed)
 		for _, e := range execs {
 			if e.Backend != runtime.BackendCore || e.Evidence.PID <= 0 {
 				continue

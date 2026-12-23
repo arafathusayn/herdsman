@@ -79,6 +79,25 @@ func Clone(ctx context.Context, o CloneOptions) error {
 	return os.Rename(repo, o.Dest)
 }
 
+// CheckOwn refuses a repository that shares its history with another one: a
+// linked worktree, whose .git is a file, a folder reached through a link, and
+// a copy that borrows objects.
+func CheckOwn(repo string) error {
+	for _, path := range []string{repo, filepath.Join(repo, ".git")} {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("%s is not a clone of its own: %s is not a folder", repo, path)
+		}
+	}
+	if err := refuseBorrowed(repo); err != nil {
+		return fmt.Errorf("%s: %w", repo, err)
+	}
+	return nil
+}
+
 func refuseBorrowed(repo string) error {
 	b, err := os.ReadFile(filepath.Join(repo, ".git", "objects", "info", "alternates"))
 	if errors.Is(err, os.ErrNotExist) || (err == nil && len(bytes.TrimSpace(b)) == 0) {

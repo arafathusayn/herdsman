@@ -60,7 +60,15 @@ type cardWatcher struct {
 // cardWatch is the card watch's pass on core.
 func (s *coreServices) cardWatch(sp route.ServiceSpec) func(context.Context) error {
 	w := &cardWatcher{s: s, sp: sp, seen: map[string]string{}, raised: map[string]bool{}}
-	return w.pass
+	return func(ctx context.Context) error {
+		// An export is copying the routes: the screens are read again on the
+		// next pass.
+		if !s.c.d.exportGate.TryRLock() {
+			return nil
+		}
+		defer s.c.d.exportGate.RUnlock()
+		return w.pass(ctx)
+	}
 }
 
 func (w *cardWatcher) pass(ctx context.Context) error {

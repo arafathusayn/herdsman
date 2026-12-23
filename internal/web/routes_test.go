@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/choices"
+	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 )
 
@@ -45,7 +46,7 @@ func newRouteFixture(t *testing.T) *routeFixture {
 	prev := f.herdr
 	snapshot := func(map[string]any) (any, string) {
 		return map[string]any{"snapshot": map[string]any{
-			"version": "0.9.4", "protocol": 22, "focused_tab_id": f.focused.Load(),
+			"version": pinnedHerdrVersion, "protocol": pinnedHerdrProtocol, "focused_tab_id": f.focused.Load(),
 			"workspaces": []map[string]any{{"workspace_id": "w1", "label": "main", "focused": true}},
 			"panes":      []map[string]any{{"pane_id": "w1:p2", "tab_id": "w1:t2", "workspace_id": "w1", "cwd": f.folder}},
 			"agents":     []map[string]any{{"pane_id": "w1:p2", "tab_id": "w1:t2", "workspace_id": "w1", "name": "im-auth"}},
@@ -163,6 +164,40 @@ func TestRouteOrchestratorCheckpointerOn(t *testing.T) {
 		return strings.Contains(e.Text, fmt.Sprintf("request of %d characters", len(`fix "auth" \ now`)))
 	}) {
 		t.Fatal("no log line with the request length")
+	}
+}
+
+func TestRouteAgyOrchestratorCheckpointerOn(t *testing.T) {
+	f := newRouteFixture(t)
+	out := realOutputs(t)
+	out["agy --help"] = []byte("Usage of agy:\n  --model <model>  Model for the current CLI session\n  --effort <effort>  Reasoning effort (low|medium|high|xhigh|max)\nAvailable subcommands:\n  models  List available models\n")
+	out["agy models"] = []byte("model-a\n")
+	f.srv.catalog = newCatalogSource(fakeRunner(out, nil, nil))
+	req := f.orchestrator()
+	req.Kind, req.Model, req.Effort = "agy", "model-a", "low"
+	code, res := f.post(t, req)
+	if code != 200 || !res.OK {
+		t.Fatalf("status %d: %+v", code, res)
+	}
+	folder := realPath(f.folder)
+	want := []string{
+		`tab.create {"cwd":"` + folder + `","focus":false,"label":"my-repo-git-orchestrator","workspace_id":"w1"}`,
+		`agent.start {"args":["--model","model-a","--effort","low"],"kind":"agy","name":"orch-1","pane_id":"w1:p11","timeout_ms":90000}`,
+		`agent.prompt {"target":"w1:p11","text":"/herdsman run \"fix \\\"auth\\\" \\\\ now\""}`,
+		`pane.split {"cwd":"` + folder + `","direction":"right","focus":false,"target_pane_id":"w1:p11"}`,
+		`pane.rename {"label":"checkpointer","pane_id":"w1:p21"}`,
+		`pane.send_text {"pane_id":"w1:p21","text":"TARGET=w1:p11 INTERVAL=900 LIMIT=250000 '` + f.script + `' checkpointer"}`,
+		`pane.send_keys {"keys":["enter"],"pane_id":"w1:p21"}`,
+	}
+	var got []string
+	for _, r := range mutations(f.herdr) {
+		got = append(got, r.Method+" "+jsonOf(r.Params))
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if res.OrchestratorPane != "w1:p11" || res.CheckpointerPane != "w1:p21" || len(res.Steps) != 7 {
+		t.Fatalf("result = %+v", res)
 	}
 }
 
@@ -493,6 +528,9 @@ func TestCatalogEndpoint(t *testing.T) {
 	if c.Kinds[0].Kind != "claude" || c.Kinds[0].SkillInstalled || !c.CheckpointerOK || c.Home != f.home || len(c.Today) != 10 {
 		t.Fatalf("catalog = %+v", c)
 	}
+	if a := c.kind("agy"); a == nil || !a.Checkpointer {
+		t.Fatalf("agy = %+v", a)
+	}
 	if err := os.MkdirAll(filepath.Join(f.home, ".claude", "skills", "herdsman"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -717,7 +755,7 @@ func TestRouteRechecksNamesInsideTheJob(t *testing.T) {
 	// since started an agent with the same name.
 	f.herdr.Handle("session.snapshot", func(map[string]any) (any, string) {
 		return map[string]any{"snapshot": map[string]any{
-			"version": "0.9.4", "protocol": 22, "focused_tab_id": f.focused.Load(),
+			"version": pinnedHerdrVersion, "protocol": pinnedHerdrProtocol, "focused_tab_id": f.focused.Load(),
 			"workspaces": []map[string]any{{"workspace_id": "w1", "label": "main", "focused": true}},
 			"agents":     []map[string]any{{"pane_id": "w1:p7", "tab_id": "w1:t7", "workspace_id": "w1", "name": "orch-1"}},
 		}}, ""
@@ -742,5 +780,47 @@ func TestRouteStopsWhenTheFreshSnapshotFails(t *testing.T) {
 	code, res := f.post(t, f.orchestrator())
 	if code != http.StatusBadGateway || res.Code != "server_busy" || len(mutations(f.herdr)) != 0 {
 		t.Fatalf("status %d: %+v", code, res)
+	}
+}
+
+// A route waits in the queue and takes a while to run, so each agent's start
+// asks the folder's policy again.
+func TestEachAgentOfARouteIsHeldToThePolicyOfItsStart(t *testing.T) {
+	for _, refuseFrom := range []int32{2, 3} { // the first call admits the request
+		f := newRouteFixture(t)
+		var asked atomic.Int32
+		refuse := func(folder string) string {
+			if asked.Add(1) >= refuseFrom {
+				return "profile restricted: " + folder
+			}
+			return ""
+		}
+		f.srv.cfg.RefuseAgentIn = refuse
+		NewServer(herdr.New(f.herdr.Socket), f.hub, f.queue, Config{RefuseAgentIn: refuse})
+		code, res := f.post(t, f.adjutant())
+		if res.OK || res.Code != "refused" || !strings.Contains(res.Error, "profile restricted") {
+			t.Fatalf("%d %+v", code, res)
+		}
+		starts := 0
+		for _, r := range mutations(f.herdr) {
+			if r.Method == "agent.start" {
+				starts++
+			}
+		}
+		if want := int(refuseFrom) - 2; starts != want {
+			t.Errorf("%d agents started, want %d", starts, want)
+		}
+		failed := 0
+		for _, s := range res.Steps {
+			if s.Status == "failed" {
+				failed++
+				if s.Method != "agent.start" || s.Code != "refused" || !strings.Contains(s.Reason, "profile restricted") {
+					t.Errorf("step %+v", s)
+				}
+			}
+		}
+		if last := res.Steps[len(res.Steps)-1]; failed != 1 || last.Status != "skipped" {
+			t.Errorf("%d failed steps, the last is %+v", failed, last)
+		}
 	}
 }

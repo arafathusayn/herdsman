@@ -286,6 +286,24 @@ func (r *Route) runOp(fn func() *APIError) *APIError {
 	if r.removed {
 		return Errf("unknown_route", "route %s was removed", r.name)
 	}
+	if e := r.waitingWork(); e != nil {
+		return e
+	}
+	return fn()
+}
+
+// waitingWork does the route's waiting work before an operation. It moves
+// files between folders, so a copy taken meanwhile could miss them in both:
+// while an export copies, the work goes on waiting, and only an operation that
+// needs none of it is admitted.
+func (r *Route) waitingWork() *APIError {
+	if !r.d.waitingGate.TryRLock() {
+		if len(r.unfinished) > 0 {
+			return Errf("busy", "an export is running and route %s has a committed record to finish; retry", r.name)
+		}
+		return nil
+	}
+	defer r.d.waitingGate.RUnlock()
 	// A committed operation is finished before any other is admitted.
 	if e := r.finishUnfinished(); e != nil {
 		return e
@@ -310,7 +328,7 @@ func (r *Route) runOp(fn func() *APIError) *APIError {
 			return Errf("internal", "journal rotation: %v", err)
 		}
 	}
-	return fn()
+	return nil
 }
 
 // failed records one recovered failure; three in ten minutes degrade the

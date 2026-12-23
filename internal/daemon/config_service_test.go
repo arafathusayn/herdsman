@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/arafathusayn/herdsman/internal/gitrun"
+	"github.com/arafathusayn/herdsman/internal/policy"
 	"github.com/arafathusayn/herdsman/internal/wtree"
 	"github.com/arafathusayn/herdsman/sdk/config"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
@@ -331,7 +332,7 @@ func settingsIn(t *testing.T, folder string) (*repository, error) {
 		t.Fatal(err)
 	}
 	r := &repository{git: &gitrun.Runner{}, main: main}
-	return r, (&WorktreeService{ConfigDir: t.TempDir()}).loadSettings(context.Background(), r)
+	return r, (&WorktreeService{ConfigDir: t.TempDir()}).loadSettings(r)
 }
 
 func TestHooksLoadFromEveryFormat(t *testing.T) {
@@ -439,5 +440,93 @@ func TestEmptyInstallDisablesDetectedCommand(t *testing.T) {
 	plan, commands, err := (&WorktreeService{}).setupPlan(r, wtree.Vars{}, detected)
 	if err != nil || len(plan) != 0 || len(commands) != 0 {
 		t.Fatalf("explicit empty install ran detection: %+v, %v, %v", plan, commands, err)
+	}
+}
+
+func TestConfigServiceIgnoresTheCaseOfARepositorysName(t *testing.T) {
+	for name, inspect := range map[string]bool{"running": false, "inspect": true} {
+		t.Run(name, func(t *testing.T) {
+			client := configClient(t, inspect)
+			repo := t.TempDir()
+			runGit(t, repo, "init", "-q")
+			runGit(t, repo, "remote", "add", "origin", "https://github.com/acme/web.git")
+			mustWrite(t, filepath.Join(config.UserDir(os.Environ()), "config.toml"), "[projects.\"github.com/Acme/Web\".policy]\nprofile = \"restricted\"\n")
+			target := &configv1.Target{RepoRoot: repo}
+			got, err := client.Get(context.Background(), &configv1.GetRequest{Target: target, Key: "policy.profile"})
+			if err != nil || got.GetValue() != "restricted" {
+				t.Fatalf("get: %v %v", got, err)
+			}
+			shown, err := client.Show(context.Background(), &configv1.ShowRequest{Target: target})
+			if err != nil || !strings.Contains(shown.String(), "restricted") {
+				t.Fatalf("show: %v %v", shown, err)
+			}
+			mustWrite(t, filepath.Join(config.UserDir(os.Environ()), "config.toml"), "[projects.\"github.com/Acme/Web\".policy]\nprofile = \"restricted\"\n[projects.\"github.com/ACME/WEB\".policy]\nprofile = \"restricted\"\n")
+			if _, err := client.Validate(context.Background(), &configv1.ValidateRequest{Target: target}); codeOf(err) != rpc.InvalidArgument {
+				t.Fatalf("two spellings: %v", err)
+			}
+		})
+	}
+}
+
+// The user's settings for a repository reach its worktrees in whatever letter
+// case the file writes the name.
+func TestWorktreeSettingsMatchTheRepositorysNameInAnyCase(t *testing.T) {
+	main := filepath.Join(t.TempDir(), "web")
+	if err := os.MkdirAll(main, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, main, "init", "-q")
+	runGit(t, main, "remote", "add", "origin", "https://github.com/Acme/Web.git")
+	user := t.TempDir()
+	settings := func(text string) (*repository, error) {
+		mustWrite(t, filepath.Join(user, "config.toml"), text)
+		r := &repository{main: main, git: &gitrun.Runner{}}
+		return r, (&WorktreeService{ConfigDir: user}).loadSettings(r)
+	}
+	for _, name := range []string{"github.com/acme/web", "github.com/Acme/Web", "GitHub.com/ACME/web"} {
+		r, err := settings("[projects.\"" + name + "\".branch]\nname = \"special\"\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.naming.BranchName != "special" {
+			t.Errorf("%s: branch name = %q", name, r.naming.BranchName)
+		}
+	}
+	exact := "[projects.\"github.com/Acme/Web\".branch]\nname = \"exact\"\n[projects.\"github.com/ACME/WEB\".branch]\nname = \"other\"\n"
+	if r, err := settings(exact); err != nil || r.naming.BranchName != "exact" {
+		t.Errorf("the exact name beside another case: %+v, err = %v", r.naming, err)
+	}
+	if _, err := settings("[projects.\"github.com/ACME/web\".branch]\nname = \"a\"\n[projects.\"github.com/Acme/WEB\".branch]\nname = \"b\"\n"); err == nil || !strings.Contains(err.Error(), "differ only in case") {
+		t.Errorf("two spellings: err = %v", err)
+	}
+}
+
+// What governs a task is the stricter of the user's and the repository's
+// files, and a repository cannot grant a folder the user's file leaves out.
+func TestARepositorysFileCannotLoosenTheUsersPolicy(t *testing.T) {
+	main := filepath.Join(t.TempDir(), "web")
+	if err := os.MkdirAll(main, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, main, "init", "-q")
+	user := t.TempDir()
+	mustWrite(t, filepath.Join(user, "config.toml"), "[policy]\nprofile = \"restricted\"\nroots = [\"/a\"]\n")
+	for name, tc := range map[string]struct {
+		written string
+		roots   []string
+		none    bool
+	}{
+		"nothing":     {"", []string{"/a"}, false},
+		"looser":      {"[policy]\nprofile = \"trusted-local\"\nroots = [\"/\", \"/a\"]\n", []string{"/a"}, false},
+		"other roots": {"[policy]\nprofile = \"\"\nroots = [\"/\"]\n", nil, true},
+	} {
+		mustWrite(t, filepath.Join(main, "herdsman.config.toml"), tc.written)
+		got, _, err := loadPolicy(config.Options{RepoRoot: main, UserDir: user})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Profile != policy.ProfileRestricted || !slices.Equal(got.Roots, tc.roots) || got.NoRoots != tc.none {
+			t.Errorf("%s: %+v", name, got)
+		}
 	}
 }

@@ -88,10 +88,9 @@ func unavailable(k Kind, why string) Kind {
 // probeKind asks one kind for its list; installed is false when its
 // program is not on PATH.
 func probeKind(ctx context.Context, run Runner, kind string) (Kind, bool) {
-	base := Kind{Kind: kind, Label: label(kind), Models: []Model{}, SkillPrefix: "/"}
+	base := Kind{Kind: kind, Label: label(kind), Models: []Model{}, SkillPrefix: "/", Checkpointer: kind == "claude" || kind == "codex" || kind == "agy"}
 	switch kind {
 	case "claude", "codex":
-		base.Checkpointer = true
 		if kind == "codex" {
 			base.SkillPrefix = "$"
 		}

@@ -1,16 +1,30 @@
 #!/usr/bin/env bash
 # The external-consumer smoke test: a throwaway module outside the repository
 # requires the SDK at one commit and builds, the way a third party would.
-# Usage: sdk-consumer.sh <full commit id>
+# Usage: sdk-consumer.sh <full commit id> [<clone url>]
+# The clone url is where the commit was pushed, when that is a fork: Go finds a
+# commit only through a branch or tag of the repository it asks.
 set -euo pipefail
 
 commit=${1:-}
+source=${2:-}
 if [[ ! $commit =~ ^[0-9a-f]{40}$ ]]; then
   echo "sdk-consumer: need a full commit id, got '$commit'" >&2
   exit 2
 fi
 
 module=github.com/arafathusayn/herdsman/sdk
+
+if [[ -n $source ]]; then
+  if [[ ! $source =~ ^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+    echo "sdk-consumer: not a GitHub clone url: '$source'" >&2
+    exit 2
+  fi
+  # Only this run's git calls see the redirect.
+  export GIT_CONFIG_COUNT=1
+  export GIT_CONFIG_KEY_0="url.$source.insteadOf"
+  export GIT_CONFIG_VALUE_0=https://github.com/arafathusayn/herdsman
+fi
 
 # Refuse, never clear: an inherited -mod=vendor would turn this independence
 # test into a vendored build, so its arrival is the failure to report.

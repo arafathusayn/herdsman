@@ -47,7 +47,9 @@ A new upstream is a decision. Record it in `docs/adr/`, add it to `dependencyBud
 
 ## Releases
 
-A pushed `v*` tag runs `.github/workflows/release.yml`. `.github/scripts/release-tag.sh` builds the tag twice from empty caches and compares `checksums.txt`; a difference stops the run before anything is public. The second build's files are then attested and uploaded unchanged, and the Homebrew cask is pushed last. Nothing is built after the comparison.
+A pushed `v*` tag runs `.github/workflows/release.yml`. `.github/scripts/release-tag.sh` builds the tag twice from empty caches and compares `checksums.txt`; a difference stops the run before anything is public. The second build's files are then attested and uploaded unchanged, and the Homebrew casks are pushed last. Nothing is built after the comparison.
+
+The tag picks the Homebrew channel. A prerelease tag such as `v1.2.3-rc.1` updates only the `herdsman@preview` cask. A final tag updates `herdsman` and `herdsman@preview`. The preview never moves to an older version, whichever run finishes last. Publishing stops when the built version is not the tag's.
 
 What a release carries:
 
