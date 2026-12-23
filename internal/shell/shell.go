@@ -31,6 +31,8 @@ var Shells = []string{"bash", "zsh", "fish"}
 type Env struct {
 	Home    string
 	ZDotDir string
+	// ConfigHome is XDG_CONFIG_HOME; empty means .config in the home folder.
+	ConfigHome string
 }
 
 const posixWrapper = `herdsman() {
@@ -113,7 +115,11 @@ func RCFile(name string, env Env) (string, error) {
 		}
 		return filepath.Join(env.Home, ".zshrc"), nil
 	case "fish":
-		return filepath.Join(env.Home, ".config", "fish", "conf.d", "herdsman.fish"), nil
+		config := env.ConfigHome
+		if config == "" {
+			config = filepath.Join(env.Home, ".config")
+		}
+		return filepath.Join(config, "fish", "conf.d", "herdsman.fish"), nil
 	}
 	return "", fmt.Errorf("no shell integration for %q", name)
 }

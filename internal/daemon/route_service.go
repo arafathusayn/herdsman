@@ -48,7 +48,10 @@ func (d *Daemon) operationEffects(db store.Conn) map[string]ops.Effect {
 		teardown = teardownRoute(d.worktrees)
 	}
 	d.worktrees.Backend, d.worktrees.OnCore, d.worktrees.CoreTask = d.taskBackend, d.taskOnCore, d.coreTask
-	effects := route.Effects(route.Deps{Callers: d.callers, Channel: routechan.Run, Recovery: d.routeRecovery(), Down: d.cfg.RouteDown, Teardown: teardown,
+	if d.routeDown = d.cfg.RouteDown; d.routeDown == nil {
+		d.routeDown = noRouteTasks(d.worktrees)
+	}
+	effects := route.Effects(route.Deps{Callers: d.callers, Channel: routechan.Run, Recovery: d.routeRecovery(), Down: d.routeDown, Teardown: teardown,
 		Runtime: d.runtimeRegistry(), Executions: d.recordExecution, Services: daemonServices{d}, CoreChannel: coreChannel{d}, Channels: routeChannels{d}, CoreApp: d.coreApp, Policy: policyNow})
 	d.worktrees.tasks = d.taskJournal()
 	maps.Copy(effects, d.worktrees.tasks.effects())
@@ -76,6 +79,10 @@ func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 	if err != nil {
 		return nil, err
 	}
+	// A start's names are chosen and journaled in one go, so that two starts
+	// cannot choose the same.
+	s.d.upMu.Lock()
+	defer s.d.upMu.Unlock()
 	starts, err := s.starts(route.UpKey(q.Repo, q.Route))
 	if err != nil {
 		return nil, err
@@ -95,6 +102,10 @@ func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 		latest = starts[len(starts)-1]
 		q.Date = route.DateOf(latest)
 		persisted = route.BackendOf(latest)
+		q.Named = route.NamesOf(latest)
+	}
+	if q.Held, err = s.heldNames(q.Repo, q.Route); err != nil {
+		return nil, err
 	}
 	// The backend is chosen before anything is planned: a route that exists
 	// keeps its own, and a backend this build cannot run stops the start with
@@ -177,13 +188,45 @@ func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 	return &daemonv1.UpResponse{Start: startOf(op)}, nil
 }
 
+// heldNames are the names of every other route. A deleted one keeps its names,
+// because undo of the delete brings its folder and inbox back.
+func (s *routeService) heldNames(repo, name string) ([]route.Names, error) {
+	starts, err := s.d.latestStarts()
+	if err != nil {
+		return nil, rpc.Errorf(rpc.Internal, "operations: %v", err)
+	}
+	var held []route.Names
+	for _, op := range starts {
+		facts := route.Describe(op)
+		if route.RepoOf(op) == repo && facts.Route == name {
+			continue
+		}
+		if names := route.NamesOf(op); names != nil {
+			held = append(held, *names)
+		} else {
+			held = append(held, route.Names{Workspace: facts.Workspace, Orchestrator: route.OrchestratorOf(op)})
+		}
+	}
+	return held, nil
+}
+
+// orchestratorOf is the name the route's newest start gave its orchestrator,
+// empty when the journal holds none.
+func (d *Daemon) orchestratorOf(repo, name string) string {
+	starts, err := (&routeService{d: d}).starts(route.UpKey(repo, name))
+	if err != nil || len(starts) == 0 {
+		return ""
+	}
+	return route.OrchestratorOf(starts[len(starts)-1])
+}
+
 // begin decides which operation carries this call.
 func (s *routeService) begin(ctx context.Context, plan *route.UpPlan, latest *ops.Operation, starts []*ops.Operation, verdicts map[int]string, resume bool) (*ops.Operation, error) {
 	if latest == nil {
 		if resume {
 			return nil, rpc.Errorf(rpc.FailedPrecondition, "the route has no start to continue")
 		}
-		return s.submit(ctx, plan.Spec)
+		return s.submit(ctx, plan, starts, plan.Spec.Key)
 	}
 	switch latest.State {
 	case ops.OpDone:
@@ -192,9 +235,7 @@ func (s *routeService) begin(ctx context.Context, plan *route.UpPlan, latest *op
 		}
 		return latest, nil
 	case ops.OpFailed, ops.OpStale:
-		next := plan.Spec
-		next.Key = fmt.Sprintf("%s#%d", plan.Key, len(starts)+1)
-		return s.submit(ctx, next)
+		return s.submit(ctx, plan, starts, fmt.Sprintf("%s#%d", plan.Key, len(starts)+1))
 	}
 	if latest.Plan != plan.Spec.Plan {
 		return nil, rpc.Errorf(rpc.FailedPrecondition, "the route's start in progress has a different plan; finish it with the same commands, or delete the route first")
@@ -209,7 +250,15 @@ func (s *routeService) begin(ctx context.Context, plan *route.UpPlan, latest *op
 	return op, nil
 }
 
-func (s *routeService) submit(ctx context.Context, spec ops.Spec) (*ops.Operation, error) {
+// submit journals a new start under key. The folder can be there from an earlier
+// one, a deleted one whose folder was kept included, so its prelude's markers
+// get their commands first.
+func (s *routeService) submit(ctx context.Context, plan *route.UpPlan, starts []*ops.Operation, key string) (*ops.Operation, error) {
+	if err := route.NameMarkers(starts, plan.Folder); err != nil {
+		return nil, rpc.Errorf(rpc.Internal, "the prelude's markers: %v", err)
+	}
+	spec := plan.Spec
+	spec.Key = key
 	op, err := s.d.ops.Submit(ctx, spec)
 	if err != nil {
 		return nil, rpc.Errorf(rpc.Internal, "journal the start: %v", err)

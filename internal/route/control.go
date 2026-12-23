@@ -183,6 +183,9 @@ func PlanControl(ctx context.Context, q ControlRequest) (*ControlPlan, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the journaled start: %w", err)
 	}
+	if q.Grace < 0 {
+		return nil, errors.New("the grace is negative")
+	}
 	if q.Grace == 0 {
 		q.Grace = DefaultGrace
 	}
@@ -362,8 +365,11 @@ func (b *controlBuilder) repeat(st ops.Step) error {
 	if err != nil {
 		return fmt.Errorf("the journaled start: %w", err)
 	}
-	if st.Effect == effectAttach {
+	switch st.Effect {
+	case effectAttach:
 		d.Tag, d.Start = "attach-"+strconv.Itoa(b.q.Generation), b.q.Start.ID
+	case effectApprove:
+		d.Control = b.control() // a halt there names resume, not up
 	}
 	raw, err := json.Marshal(d)
 	if err != nil {
@@ -421,7 +427,7 @@ func (b *controlBuilder) remove(dest string) {
 	}
 	b.add("take and verify the route's snapshot", effectSnapshot, "snapshot", data())
 	if !b.q.KeepWorktrees {
-		b.add("free the route's tasks", effectDown, "down", data())
+		b.add("see that the route's tasks are freed", effectDown, "down", data())
 	}
 	name := "verify the snapshot again, close the workspace and remove the route"
 	if b.base.Backend == runtime.BackendCore {

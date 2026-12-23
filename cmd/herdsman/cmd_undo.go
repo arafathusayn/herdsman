@@ -15,6 +15,8 @@ const undoHelp = `usage: herdsman undo <snapshot> [--to <path>] [--json]
 Restores a snapshot: the tree, its index, the branch and the ignored files it
 kept. Without --to it goes back to its original path, or beside it when that
 path is taken. Nothing is overwritten; a conflict stops with both sides named.
+A tree that goes elsewhere while its branch has moved or is checked out in
+another worktree is restored at the recorded commit, on no branch.
 
 exit codes:
   0  restored

@@ -218,6 +218,17 @@ func TestTheInstalledSinkNeedsAnApprovalForEachEdit(t *testing.T) {
 	}
 }
 
+func harborOrchestrator(string, string) string { return "proj-harbor-orchestrator" }
+
+func TestRouteAgentsNeedAJournaledStart(t *testing.T) {
+	server := herdrtest.Start(t)
+	herdrtest.Serve(server)
+	unknown := func(string, string) string { return "" }
+	if _, err := routeAgents(herdr.New(server.Socket), unknown)(context.Background(), automations.Event{Project: "/x/proj", Values: map[string]string{"route": "harbor"}}); err == nil || !strings.Contains(err.Error(), "no start of route harbor") {
+		t.Fatal(err)
+	}
+}
+
 func TestRouteAgentsAreTheOrchestratorsWorkspace(t *testing.T) {
 	server := herdrtest.Start(t)
 	fixture := herdrtest.Serve(server)
@@ -229,7 +240,7 @@ func TestRouteAgentsAreTheOrchestratorsWorkspace(t *testing.T) {
 	named("pane-o", "w1", "proj-harbor-orchestrator")
 	named("pane-i", "w1", "builder")
 	named("pane-x", "w2", "proj-harbor-b-orchestrator")
-	got, err := routeAgents(herdr.New(server.Socket))(context.Background(), automations.Event{Project: "/x/proj", Values: map[string]string{"route": "harbor"}})
+	got, err := routeAgents(herdr.New(server.Socket), harborOrchestrator)(context.Background(), automations.Event{Project: "/x/proj", Values: map[string]string{"route": "harbor"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +253,7 @@ func TestRouteAgentsAreTheOrchestratorsWorkspace(t *testing.T) {
 func TestRouteAgentsSayWhenTheRouteHasNoOrchestrator(t *testing.T) {
 	server := herdrtest.Start(t)
 	herdrtest.Serve(server)
-	if _, err := routeAgents(herdr.New(server.Socket))(context.Background(), automations.Event{Project: "/x/proj", Values: map[string]string{"route": "harbor"}}); err == nil {
+	if _, err := routeAgents(herdr.New(server.Socket), harborOrchestrator)(context.Background(), automations.Event{Project: "/x/proj", Values: map[string]string{"route": "harbor"}}); err == nil {
 		t.Fatal("no error")
 	}
 }
@@ -273,7 +284,7 @@ func TestNoUserFolderMeansNothingIsApproved(t *testing.T) {
 }
 
 func TestRouteAgentsReportAnUnreachableHerdr(t *testing.T) {
-	if _, err := routeAgents(herdr.New("/nonexistent"))(context.Background(), automations.Event{}); err == nil {
+	if _, err := routeAgents(herdr.New("/nonexistent"), harborOrchestrator)(context.Background(), automations.Event{Project: "/x/proj", Values: map[string]string{"route": "harbor"}}); err == nil {
 		t.Fatal("no error")
 	}
 }

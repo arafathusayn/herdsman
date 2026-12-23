@@ -66,7 +66,11 @@ func runCommit(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	data, err := callWorktree("Commit", map[string]any{
+	// A squash moves the branch before git's hooks run, so an interrupted one
+	// has to put it back before it exits.
+	ctx, stop := interruptible()
+	defer stop()
+	data, err := callWorktreeWith(ctx, "Commit", map[string]any{
 		"dir": dir, "squash": *squash, "dry_run": *dryRun, "message": *message, "type": *kind, "scope": *scope,
 	})
 	if err != nil {

@@ -489,9 +489,9 @@ func upFollow(ctx context.Context, sdk *client.Client, req *daemonv1.UpRequest, 
 			return start, 0
 		case "stopped", "conflict", "failed", "stale":
 			sum := start.GetPair().GetChecksum()
-			if req.GetPairManual() && sum != "" && !start.GetPair().GetApproved() && asked != sum && strings.Contains(start.GetReason(), "confirm") {
+			if sum != "" && !start.GetPair().GetApproved() && asked != sum && asksForPair(start.GetReason()) {
 				asked = sum
-				if ok, err := upConfirmTTY(start); err == nil && ok {
+				if ok, err := confirmPair(start); err == nil && ok {
 					upConfirmedPair(req, sum)
 					if _, err := sdk.Route.Up(ctx, req); err != nil {
 						fmt.Fprintln(stderr, "herdsman up:", err)
@@ -521,6 +521,16 @@ func upConfirmedPair(req *daemonv1.UpRequest, sum string) {
 	req.Continue = true
 	req.Verdicts = nil
 }
+
+// asksForPair reports whether a halt waits for a person's word on the pair. The
+// journaled start says so, whichever flags this call has: the Herdr TUI and
+// herdr-core each have their own words for it.
+func asksForPair(reason string) bool {
+	return strings.Contains(reason, "confirm the identities") || strings.Contains(reason, "confirm the execution identities")
+}
+
+// confirmPair is replaced by tests.
+var confirmPair = upConfirmTTY
 
 // upConfirmTTY shows the pair on the controlling terminal and asks.
 func upConfirmTTY(start *daemonv1.RouteStart) (bool, error) {
@@ -645,7 +655,7 @@ func upAttach(ctx context.Context, noAttach bool, stdout, stderr io.Writer) int 
 		_ = tty.Close()
 	}
 	cmd := exec.CommandContext(ctx, "herdr", line...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, stdout, stderr
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, terminalUnder(stdout), terminalUnder(stderr)
 	if err := cmd.Run(); err != nil {
 		fmt.Fprintln(stderr, "herdsman up:", err)
 		return 1

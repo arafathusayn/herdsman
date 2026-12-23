@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"github.com/arafathusayn/herdsman/internal/herdrapp"
@@ -61,6 +62,7 @@ func (d *Daemon) readRuntimeConfig(repo, configPath string) (runtimeConfig, erro
 	}
 	in.Runtime, in.Sources = result.Config.GetRuntime(), result.Sources
 	in.ProjectPath, in.UserPath = result.ProjectPath, result.UserPath
+	in.Named = configPath != "" || os.Getenv("HERDSMAN_CONFIG") != ""
 	if configPath != "" {
 		in.ProjectPath = configPath
 	}

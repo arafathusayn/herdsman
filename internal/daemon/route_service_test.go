@@ -17,6 +17,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/route"
+	"github.com/arafathusayn/herdsman/internal/wtree"
 	"github.com/arafathusayn/herdsman/sdk/client"
 	"github.com/arafathusayn/herdsman/sdk/config"
 	corev1 "github.com/arafathusayn/herdsman/sdk/core/v1"
@@ -559,14 +560,61 @@ func TestDeleteThroughTheServiceIsUndoneByUndo(t *testing.T) {
 	}
 }
 
-func TestDeleteNeedsDownUnlessWorktreesAreKept(t *testing.T) {
+func TestDeleteRefusesWhileTheRouteHasTasksUnlessTheyAreKept(t *testing.T) {
 	h := newHarness(t)
 	c := routeClient(t, h)
 	repo, _ := upNoAdjutant(t, h, c)
+	git(t, repo, "init", "-q", "-b", "main")
+	git(t, repo, "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "--allow-empty", "-m", "base")
+	worktree := filepath.Join(h.ph, "wt")
+	git(t, repo, "worktree", "add", "-q", "-b", "task", worktree)
+	ctx := context.Background()
 	id := &corev1.RouteId{Value: "harbor"}
-	_, err := c.Route.Delete(context.Background(), &daemonv1.RouteServiceDeleteRequest{Route: id, Repo: repo, Force: true})
-	if codeOf(err) != rpc.FailedPrecondition || !strings.Contains(err.Error(), "down") {
-		t.Fatalf("got %v", err)
+	got, err := c.Route.Get(ctx, &daemonv1.RouteServiceGetRequest{Route: id, Repo: repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := wtree.OpenState(filepath.Join(repo, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = state.PutWorktree(ctx, wtree.Worktree{Task: "task", Branch: "task", Path: worktree})
+	if err == nil {
+		_, err = state.DB().ExecContext(ctx, `INSERT INTO tasks (task, route, created_at) VALUES (?, ?, 1)`, "task", got.GetStart().GetFolder())
+	}
+	state.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	remove := func(dry, keep bool) (*daemonv1.RouteControl, error) {
+		res, err := c.Route.Delete(ctx, &daemonv1.RouteServiceDeleteRequest{Route: id, Repo: repo, Force: true, DryRun: dry, KeepWorktrees: keep})
+		return res.GetResult(), err
+	}
+	for _, dry := range []bool{true, false} {
+		if _, err := remove(dry, false); codeOf(err) != rpc.FailedPrecondition || !strings.Contains(err.Error(), "still has tasks: task") || !strings.Contains(err.Error(), "down --route") {
+			t.Fatalf("dry run %v: %v", dry, err)
+		}
+	}
+	if _, err := os.Stat(got.GetStart().GetFolder()); err != nil {
+		t.Fatalf("a refused delete touched the route: %v", err)
+	}
+	if res, err := remove(false, true); err != nil || res.GetControl() != "deleted" {
+		t.Fatalf("%v %v", res, err)
+	}
+	if _, err := os.Stat(worktree); err != nil {
+		t.Fatalf("the task's worktree is gone: %v", err)
+	}
+}
+
+func TestAPlainDeleteOfARouteWithNoTasks(t *testing.T) {
+	h := newHarness(t)
+	c := routeClient(t, h)
+	repo, _ := upNoAdjutant(t, h, c)
+	git(t, repo, "init", "-q")
+	git(t, repo, "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "--allow-empty", "-m", "base")
+	res, err := c.Route.Delete(context.Background(), &daemonv1.RouteServiceDeleteRequest{Route: &corev1.RouteId{Value: "harbor"}, Repo: repo, Force: true})
+	if err != nil || res.GetResult().GetState() != "done" || res.GetResult().GetControl() != "deleted" {
+		t.Fatalf("%v %v", res, err)
 	}
 }
 

@@ -24,15 +24,16 @@ func TestDetect(t *testing.T) {
 
 func TestRCFileLocations(t *testing.T) {
 	cases := []struct {
-		shell, zdot, want string
+		shell, zdot, config, want string
 	}{
-		{"bash", "", "/h/.bashrc"},
-		{"zsh", "", "/h/.zshrc"},
-		{"zsh", "/z", "/z/.zshrc"},
-		{"fish", "", "/h/.config/fish/conf.d/herdsman.fish"},
+		{"bash", "", "/x", "/h/.bashrc"},
+		{"zsh", "", "/x", "/h/.zshrc"},
+		{"zsh", "/z", "", "/z/.zshrc"},
+		{"fish", "", "", "/h/.config/fish/conf.d/herdsman.fish"},
+		{"fish", "", "/x", "/x/fish/conf.d/herdsman.fish"},
 	}
 	for _, c := range cases {
-		got, err := RCFile(c.shell, Env{Home: "/h", ZDotDir: c.zdot})
+		got, err := RCFile(c.shell, Env{Home: "/h", ZDotDir: c.zdot, ConfigHome: c.config})
 		if err != nil || got != c.want {
 			t.Errorf("%+v: %s %v", c, got, err)
 		}

@@ -553,7 +553,9 @@ type RuntimeCore struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The hc program Herdsman runs, such as in `herdsman doctor`; a bare name is
 	// looked up on PATH. The default is "hc". The daemon itself reaches core
-	// over its socket.
+	// over its socket. A file inside a repository cannot set it, because the
+	// repository would choose what runs, unless -c or HERDSMAN_CONFIG names that
+	// file.
 	Binary *string `protobuf:"bytes,1,opt,name=binary,proto3,oneof" json:"binary,omitempty"`
 	// An absolute socket path. Unset resolves the session under hc's path
 	// rules (XDG_RUNTIME_DIR, else the state directory).
@@ -652,7 +654,7 @@ func (x *RuntimeCore) GetExperimental() bool {
 type RuntimeApp struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The app program; a bare name is looked up on PATH. The default is
-	// "herdr-app".
+	// "herdr-app". As for core, a file inside a repository cannot set it.
 	Binary *string `protobuf:"bytes,1,opt,name=binary,proto3,oneof" json:"binary,omitempty"`
 	// An absolute app home; unset means the user's main app.
 	Home *string `protobuf:"bytes,2,opt,name=home,proto3,oneof" json:"home,omitempty"`

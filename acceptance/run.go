@@ -42,6 +42,7 @@ var Gates = []Gate{
 	{Name: "up-verdict-then-pair", Package: "./acceptance/up", Test: "TestVerdictSurvivesThePairQuestion", Needs: []string{"pty", "signals"}},
 	{Name: "clean-undo-ignored-data", Package: "./acceptance/clean", Test: "TestIgnoredFilesSurviveCleanAndComeBackWithUndo"},
 	{Name: "clean-failed-snapshot", Package: "./acceptance/clean", Test: "TestAFailedSnapshotRefusesDeletion"},
+	{Name: "clean-undo-verb", Package: "./acceptance/recovery", Test: "TestUndoVerbRestoresWhatCleanTook"},
 	{Name: "restore-without-source", Package: "./acceptance/recovery", Test: "TestRestoreNeedsNoSourceRepository"},
 	{Name: "merge-moved-target", Package: "./acceptance/landing", Test: "TestMovedTargetStopsExactLanding"},
 	{Name: "merge-stale-review", Package: "./acceptance/landing", Test: "TestWhitespaceEditInvalidatesReview"},

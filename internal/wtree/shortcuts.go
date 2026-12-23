@@ -3,10 +3,14 @@ package wtree
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
+	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // SelectorKind says what a worktree selector refers to.
@@ -108,7 +112,11 @@ func ResolveSelector(sel Selector, ctx SelectContext) (Row, error) {
 		}
 		return Row{}, fmt.Errorf("no worktree has the default branch %q checked out", ctx.Default)
 	case SelectCurrent:
-		if row, ok := findPath(ctx.Rows, ctx.Current); ok {
+		row, ok, err := selectPath(ctx.Rows, ctx.Current)
+		if err != nil {
+			return Row{}, fmt.Errorf("%q is not inside a worktree of this repository: %w", ctx.Current, err)
+		}
+		if ok {
 			return row, nil
 		}
 		return Row{}, fmt.Errorf("%q is not inside a worktree of this repository", ctx.Current)
@@ -134,11 +142,91 @@ func findName(rows []Row, name string) (Row, error) {
 		return row, nil
 	}
 	if filepath.IsAbs(name) {
-		if row, ok := findPath(rows, name); ok {
+		row, ok, err := selectPath(rows, name)
+		if err != nil {
+			return Row{}, fmt.Errorf("no worktree matches %q: %w", name, err)
+		}
+		if ok {
 			return row, nil
 		}
 	}
 	return Row{}, fmt.Errorf("no worktree matches %q", name)
+}
+
+// selectPath is findPath for a path from outside: the worktree that opening the
+// path would lead into. A path that cannot be followed selects nothing.
+func selectPath(rows []Row, path string) (Row, bool, error) {
+	target, err := follow(path)
+	if err != nil {
+		return Row{}, false, err
+	}
+	resolved := slices.Clone(rows)
+	for i := range resolved {
+		if at, err := follow(resolved[i].Path); err == nil {
+			resolved[i].Path = at
+		}
+	}
+	found, ok := findPath(resolved, target)
+	if !ok {
+		return Row{}, false, nil
+	}
+	// A worktree that was moved by hand stays listed at its old path. When that
+	// path now leads into another worktree, the one listed there itself is meant.
+	var here, listed []int
+	for i := range resolved {
+		if resolved[i].Path == found.Path {
+			here = append(here, i)
+			if filepath.Clean(rows[i].Path) == found.Path {
+				listed = append(listed, i)
+			}
+		}
+	}
+	if len(here) > 1 && len(listed) == 1 {
+		here = listed
+	}
+	if len(here) > 1 {
+		return Row{}, false, fmt.Errorf("%s and %s both lead to %s; run git worktree repair or prune first", rows[here[0]].Path, rows[here[1]].Path, found.Path)
+	}
+	return rows[here[0]], true, nil
+}
+
+// follow resolves an absolute path one part at a time, as the kernel does: a
+// link is followed where it stands, so ".." is the parent of the folder really
+// reached. The end of the path may be missing, for a file yet to be made or a
+// worktree that is gone, but nothing says where a ".." leads from there.
+func follow(path string) (string, error) {
+	at, missing := "/", false
+	for _, part := range strings.Split(path, "/") {
+		switch part {
+		case "", ".":
+		case "..":
+			info, err := os.Lstat(at)
+			if err != nil {
+				return "", err
+			}
+			if !info.IsDir() {
+				return "", &fs.PathError{Op: "open", Path: at, Err: syscall.ENOTDIR}
+			}
+			at = filepath.Dir(at)
+		default:
+			at = filepath.Join(at, part)
+			if missing {
+				continue
+			}
+			info, err := os.Lstat(at)
+			switch {
+			case errors.Is(err, fs.ErrNotExist):
+				missing = true
+			case err != nil:
+				return "", err
+			case info.Mode()&fs.ModeSymlink != 0:
+				if at, err = filepath.EvalSymlinks(at); err != nil {
+					return "", err
+				}
+			}
+		}
+	}
+	return at, nil
 }
 
 func findBranch(rows []Row, branch string) (Row, bool) {

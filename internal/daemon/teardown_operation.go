@@ -251,7 +251,7 @@ func (s *WorktreeService) teardownOne(ctx context.Context, r *repository, req Wo
 	if err != nil {
 		return nil, err
 	}
-	done, err := s.engine.Drive(ctx, op.ID)
+	done, err := s.engine.DriveWaiting(ctx, op.ID)
 	if err != nil {
 		return nil, err
 	}

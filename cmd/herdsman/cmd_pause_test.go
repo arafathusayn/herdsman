@@ -61,6 +61,13 @@ func TestParseControlTakesTheRouteBeforeOrAfterFlags(t *testing.T) {
 			t.Fatalf("%s: %+v %v", v.name, f, ok)
 		}
 	}
+	for _, v := range []controlVerb{stopVerb, deleteVerb} {
+		for _, grace := range []string{"-1", "2147483648"} {
+			if _, _, ok = parseControl(v, []string{"harbor", "--grace", grace}, &stderr); ok {
+				t.Fatalf("%s took a grace of %s seconds", v.name, grace)
+			}
+		}
+	}
 	if _, _, ok = parseControl(pauseVerb, nil, &stderr); ok {
 		t.Fatal("no route was accepted")
 	}
