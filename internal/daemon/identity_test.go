@@ -71,10 +71,17 @@ func TestStopAfterUpgrade(t *testing.T) {
 	if err := s.checkIdentity(l); err != nil {
 		t.Fatalf("started through the stable link: %v", err)
 	}
-	s, l = identityCase(t, link, ProcID{Executable: old, Start: at}, ProcID{Executable: old, Args: run, Start: at})
-	err := s.checkIdentity(l)
-	if err == nil || !strings.Contains(err.Error(), "not this herdsman") || !strings.Contains(err.Error(), "herdsman daemon stop") {
-		t.Fatalf("old version's own path: %v", err)
+	// The same once the upgrade removed the old version's folder, whose file
+	// Linux then marks as deleted.
+	gone := filepath.Join(root, "Cellar", "0.9.0", "bin", "herdsman")
+	for _, exe := range []string{old, gone, gone + " (deleted)"} {
+		s, l = identityCase(t, link, ProcID{Executable: strings.TrimSuffix(exe, " (deleted)"), Start: at}, ProcID{Executable: exe, Args: run, Start: at})
+		err := s.checkIdentity(l)
+		for _, want := range []string{"not this herdsman", "nothing was signalled", "ps -o lstart=,command= -p 4242", "kill 4242", "herdsman daemon restart"} {
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("%s: %v, want %q", exe, err, want)
+			}
+		}
 	}
 	// The resolved path of the current binary matches too.
 	cur := filepath.Join(root, "Cellar", "1.0.1", "bin", "herdsman")
