@@ -302,3 +302,30 @@ func TestCleanCallDispatchesAndReportsBadInput(t *testing.T) {
 		t.Fatal("unusable state folder accepted")
 	}
 }
+
+func TestCleanPlanFollowsTheLinksOfAPath(t *testing.T) {
+	f := newCleanFixture(t, "[]")
+	one, _ := f.addTask("one", true, time.Unix(1000, 0))
+	two, _ := f.addTask("two", true, time.Unix(1000, 0))
+	for _, dir := range []string{one + "/sub/dir", one + "/two", two + "/sub"} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, to := range map[string]string{"link": "sub/dir", "away": "../two"} {
+		if err := os.Symlink(to, filepath.Join(one, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, want := range map[string]string{
+		"link/../../two": "one",
+		"away":           "two",
+		"away/new.txt":   "two",
+		"away/sub/..":    "two",
+	} {
+		plans := f.plan(WorktreeCleanPlanRequest{Selector: one + "/" + path}).Plans
+		if len(plans) != 1 || plans[0].Task != want {
+			t.Errorf("%s: want %s, got %+v", path, want, plans)
+		}
+	}
+}

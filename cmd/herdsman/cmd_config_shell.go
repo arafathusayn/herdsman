@@ -40,7 +40,7 @@ func runConfigShell(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	env := shell.Env{Home: home, ZDotDir: os.Getenv("ZDOTDIR")}
+	env := shell.Env{Home: home, ZDotDir: os.Getenv("ZDOTDIR"), ConfigHome: os.Getenv("XDG_CONFIG_HOME")}
 	if args[1] == "install" {
 		path, err := shell.Install(name, env)
 		if err != nil {

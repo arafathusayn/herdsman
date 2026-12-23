@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/secrets"
 	"github.com/arafathusayn/herdsman/internal/tui"
 	"github.com/arafathusayn/herdsman/internal/tui/forms"
 	"github.com/arafathusayn/herdsman/sdk/config"
@@ -47,9 +48,20 @@ func defaultExecVerb(argv []string) error {
 	return syscall.Exec(self, append([]string{"herdsman"}, argv...), os.Environ())
 }
 
+// terminalUnder is the terminal a redacted stream writes to, for a form or a
+// program that draws on it; any other stream is returned as it is.
+func terminalUnder(w io.Writer) io.Writer {
+	if redacted, ok := w.(*secrets.Writer); ok {
+		if f, ok := redacted.Under().(*os.File); ok && isTerminal(f) {
+			return f
+		}
+	}
+	return w
+}
+
 func defaultFormTerminals(stdin io.Reader, stdout io.Writer) (*os.File, *os.File, bool) {
 	in, isFile := stdin.(*os.File)
-	out, outIsFile := stdout.(*os.File)
+	out, outIsFile := terminalUnder(stdout).(*os.File)
 	if !isFile || !outIsFile || !tui.IsTerminal(in) || !tui.IsTerminal(out) {
 		return nil, nil, false
 	}

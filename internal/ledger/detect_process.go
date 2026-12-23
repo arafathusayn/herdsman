@@ -38,9 +38,14 @@ type Process struct {
 	// a plain word followed the environment boundary, from a value with a space
 	// or a KEY=value argument. Proof never reads Command; see commandProven.
 	Cut bool
+	// late is the execution read after a secret flag; see splitCommandEnv.
+	late string
 }
 
 func (p Process) execution() (string, bool) {
+	if p.late != "" {
+		return p.late, true
+	}
 	// The last token wins: ps -E prints arguments first, so an argument can
 	// spell the variable and only the real environment comes after it.
 	for _, entry := range slices.Backward(p.Env) {
@@ -163,8 +168,9 @@ func parsePSLine(line string, location *time.Location) (Process, error) {
 	if err != nil {
 		return Process{}, fmt.Errorf("ledger: ps start in %q: %w", line, err)
 	}
-	command, env, cut := splitCommandEnv(strings.TrimSpace(rest))
-	return Process{Pid: ids[0], Parent: ids[1], Group: ids[2], Start: start, Command: command, Env: env, Cut: cut}, nil
+	process := Process{Pid: ids[0], Parent: ids[1], Group: ids[2], Start: start}
+	process.splitCommandEnv(strings.TrimSpace(rest))
+	return process, nil
 }
 
 // splitCommandEnv separates what `ps -E` joins: the environment starts at the
@@ -174,7 +180,11 @@ func parsePSLine(line string, location *time.Location) (Process, error) {
 // boundary sets cut, as does an environment value with a space. A cut with
 // only KEY=value tokens
 // after it cannot be told from the environment.
-func splitCommandEnv(column string) (string, []string, bool) {
+//
+// The value of a secret flag may go on over any number of tokens, so no
+// variable after the first such flag is kept. An execution id alone is still
+// read there: it has a shape of its own and tells whose process it is.
+func (p *Process) splitCommandEnv(column string) {
 	tokens := strings.Split(column, " ")
 	boundary := len(tokens)
 	for i := 1; i < len(tokens); i++ {
@@ -183,16 +193,22 @@ func splitCommandEnv(column string) (string, []string, bool) {
 			break
 		}
 	}
-	var env []string
-	cut := false
+	command, secret := redactArgs(tokens[:boundary])
+	p.Command, p.Cut = strings.Join(command, " "), secret
 	for _, token := range tokens[boundary:] {
-		cut = cut || !startsEnv(token)
-		if strings.HasPrefix(token, "HERDSMAN_") && isEnvToken(token) {
-			env = append(env, token)
+		p.Cut = p.Cut || !startsEnv(token)
+		secret = secret || secretFlag(token)
+		if !secret && strings.HasPrefix(token, "HERDSMAN_") && isEnvToken(token) {
+			p.Env = append(p.Env, token)
+		}
+		if id, ok := strings.CutPrefix(token, envExec+"="); secret && ok && isExecution(id) {
+			p.late = id
 		}
 	}
-	command, redacted := redactArgs(tokens[:boundary])
-	return strings.Join(command, " "), env, cut || redacted
+}
+
+func isExecution(id string) bool {
+	return len(id) == executionLength && strings.Trim(id, crockford) == ""
 }
 
 func startsEnv(token string) bool {
@@ -200,29 +216,34 @@ func startsEnv(token string) bool {
 }
 
 // redactArgs hides the value of a flag whose name says it holds a secret, in
-// both the --name=value and the --name value forms.
+// both the --name=value and the --name value forms. The ps column does not
+// quote, so a value may go on over any number of tokens, flags among them, and
+// everything after the first such flag is left out.
 func redactArgs(tokens []string) ([]string, bool) {
 	const hidden = "<redacted>"
-	out := slices.Clone(tokens)
-	redacted := false
-	for i := 1; i < len(out); i++ {
-		name, _, inline := strings.Cut(out[i], "=")
-		if !strings.HasPrefix(name, "-") || !secretName(name) {
+	for i := 1; i < len(tokens); i++ {
+		if !secretFlag(tokens[i]) {
 			continue
 		}
-		redacted = true
+		name, _, inline := strings.Cut(tokens[i], "=")
+		out := slices.Clone(tokens[:i+1])
 		if inline {
 			out[i] = name + "=" + hidden
-		} else if i+1 < len(out) {
-			i++
-			out[i] = hidden
+		} else if i+1 < len(tokens) {
+			out = append(out, hidden)
 		}
+		return out, true
 	}
-	return out, redacted
+	return tokens, false
 }
 
-func secretName(flag string) bool {
-	lower := strings.ToLower(flag)
+// secretFlag reports a flag whose name says that its value is a secret.
+func secretFlag(token string) bool {
+	name, _, _ := strings.Cut(token, "=")
+	if !strings.HasPrefix(name, "-") {
+		return false
+	}
+	lower := strings.ToLower(name)
 	for _, word := range []string{"token", "secret", "password", "passwd", "api-key", "apikey", "auth", "credential"} {
 		if strings.Contains(lower, word) {
 			return true

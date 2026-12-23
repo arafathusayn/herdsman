@@ -8,7 +8,7 @@ type Action string
 const (
 	// ActionSkip leaves a step already recorded done.
 	ActionSkip Action = "skip"
-	// ActionRun submits the step, after ClearMarkers.
+	// ActionRun submits the step, after PrepareStep.
 	ActionRun Action = "run"
 	// ActionProbe submits the step's probe, after ClearProbeMarkers. Never
 	// ClearMarkers here: it would erase the evidence that the step may have run.

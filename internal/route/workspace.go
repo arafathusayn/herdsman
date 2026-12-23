@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/arafathusayn/herdsman/internal/herdr"
+	"github.com/arafathusayn/herdsman/internal/launch"
 	"github.com/arafathusayn/herdsman/internal/ops"
 )
 
@@ -67,6 +68,9 @@ func (d stepData) paneFolder() string {
 	}
 	return d.Repo
 }
+
+// place is where the step's prelude command runs.
+func (d stepData) place() launch.Place { return launch.Place{Cwd: d.paneFolder(), Env: d.Env} }
 
 // ensurePane finds the pane with the step's label or makes it: an unlabeled
 // pane is the one a crash left before its rename, a pane of the same group

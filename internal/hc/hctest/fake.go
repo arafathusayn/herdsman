@@ -687,6 +687,11 @@ func (c *Core) dispatch(x *conn, method string, p map[string]any) (any, *rpcErro
 		s := &subscription{labels: labelsOf(p, "labels"), terminal: str(p, "terminal")}
 		c.mu.Lock()
 		defer c.mu.Unlock()
+		// A snapshot holds no change whose event is still to come, or the
+		// subscriber would hear of it twice.
+		for c.posting > 0 {
+			c.settled.Wait()
+		}
 		if s.terminal != "" && c.find(s.terminal) == nil {
 			return nil, failure("not_found", fmt.Sprintf("no terminal %q", s.terminal)), nil
 		}

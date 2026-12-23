@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,6 +84,10 @@ func parseControl(v controlVerb, args []string, stderr io.Writer) (string, contr
 	}
 	if name == "" {
 		fmt.Fprint(stderr, v.usage)
+		return "", f, false
+	}
+	if f.grace < 0 || f.grace > math.MaxInt32 {
+		fmt.Fprintf(stderr, "--grace must be a number of seconds from 0 up\n%s", v.usage)
 		return "", f, false
 	}
 	return name, f, true
@@ -204,20 +209,9 @@ func runControl(v controlVerb, args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	if v.name == "resume" && res.GetState() == "stopped" && strings.Contains(res.GetReason(), "confirm the execution identities") {
-		got, err := sdk.Route.Get(ctx, &daemonv1.RouteServiceGetRequest{Route: id, Repo: repo})
-		if err != nil {
+	if v.name == "resume" && res.GetState() == "stopped" && asksForPair(res.GetReason()) {
+		if res, err = resumeConfirmed(ctx, v, sdk, id, repo, f, res); err != nil {
 			return fail(err)
-		}
-		start := got.GetStart()
-		if ok, err := upConfirmTTY(start); err != nil {
-			return fail(err)
-		} else if ok {
-			f.confirmed = start.GetPair().GetChecksum()
-			res, err = v.call(ctx, sdk, id, repo, false, f)
-			if err != nil {
-				return fail(err)
-			}
 		}
 	}
 	switch res.GetState() {
@@ -232,6 +226,21 @@ func runControl(v controlVerb, args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	return fail(fmt.Errorf("the %s is %s: %s", v.name, res.GetState(), res.GetReason()))
+}
+
+// resumeConfirmed asks a person about the pair a resume halted at and resumes
+// again with the answer; without a yes it returns the halted result.
+func resumeConfirmed(ctx context.Context, v controlVerb, sdk *client.Client, id *corev1.RouteId, repo string, f controlFlags, halted *daemonv1.RouteControl) (*daemonv1.RouteControl, error) {
+	got, err := sdk.Route.Get(ctx, &daemonv1.RouteServiceGetRequest{Route: id, Repo: repo})
+	if err != nil {
+		return nil, err
+	}
+	start := got.GetStart()
+	if ok, err := confirmPair(start); err != nil || !ok {
+		return halted, err
+	}
+	f.confirmed = start.GetPair().GetChecksum()
+	return v.call(ctx, sdk, id, repo, false, f)
 }
 
 // routeStatusText prints a route's lifecycle and pair. A flag at the line's end

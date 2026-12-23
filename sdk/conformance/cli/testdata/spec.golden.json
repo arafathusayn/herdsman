@@ -487,7 +487,7 @@
     {
       "name": "delete",
       "summary": "Remove a route, once a verified snapshot makes that undoable.",
-      "help": "usage: herdsman delete <route> [--force] [--keep-folder] [--keep-worktrees] [--grace <seconds>] [-y] [--dry-run]\n\nRefuses while an agent of the route runs, unless --force, which stops the route\nfirst. Takes a snapshot of the route folder and private inbox through the\nrecovery pipeline, and removes nothing unless that snapshot verifies and covers\nevery path it removes. The result names the operation to give \"herdsman undo\".\n--keep-folder leaves the route folder in place; --keep-worktrees leaves the\nroute's tasks and their worktrees alone. Once the inbox is removed, the daemon\nforgets a channel it held for the route. Undo of the delete puts the folder and\ninbox back, registers that channel again, and leaves the route stopped: its\nagents ended with the delete, and \"herdsman resume\" starts them again as new\nexecutions.\n",
+      "help": "usage: herdsman delete <route> [--force] [--keep-folder] [--keep-worktrees] [--grace <seconds>] [-y] [--dry-run]\n\nRefuses while an agent of the route runs, unless --force, which stops the route\nfirst. Takes a snapshot of the route folder and private inbox through the\nrecovery pipeline, and removes nothing unless that snapshot verifies and covers\nevery path it removes. The result names the operation to give \"herdsman undo\".\n--keep-folder leaves the route folder in place. Delete frees no task: while one\nis recorded for the route it refuses, and \"herdsman down\" frees it first;\n--keep-worktrees leaves the route's tasks and their worktrees alone. Once the\ninbox is removed, the daemon forgets a channel it held for the route. Undo of\nthe delete puts the folder and inbox back, registers that channel again, and\nleaves the route stopped: its agents ended with the delete, and \"herdsman\nresume\" starts them again as new executions.\n",
       "usage": [
         "herdsman delete <route> [--force] [--keep-folder] [--keep-worktrees] [--grace <seconds>] [-y] [--dry-run]"
       ],
@@ -3236,7 +3236,7 @@
     {
       "name": "undo",
       "summary": "Restore a snapshot.",
-      "help": "usage: herdsman undo <snapshot> [--to <path>] [--json]\n\nRestores a snapshot: the tree, its index, the branch and the ignored files it\nkept. Without --to it goes back to its original path, or beside it when that\npath is taken. Nothing is overwritten; a conflict stops with both sides named.\n\nexit codes:\n  0  restored\n  1  refused or failed\n  2  bad usage\n",
+      "help": "usage: herdsman undo <snapshot> [--to <path>] [--json]\n\nRestores a snapshot: the tree, its index, the branch and the ignored files it\nkept. Without --to it goes back to its original path, or beside it when that\npath is taken. Nothing is overwritten; a conflict stops with both sides named.\nA tree that goes elsewhere while its branch has moved or is checked out in\nanother worktree is restored at the recorded commit, on no branch.\n\nexit codes:\n  0  restored\n  1  refused or failed\n  2  bad usage\n",
       "usage": [
         "herdsman undo <snapshot> [--to <path>] [--json]"
       ],

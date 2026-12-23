@@ -188,6 +188,9 @@ func CoreEnv(d CoreDescriptor, own []string, granted []string) []string {
 	return out
 }
 
+// Place is where the prelude runs.
+func (d CoreDescriptor) Place() Place { return Place{Cwd: d.Cwd, Env: d.Env} }
+
 // Argv is the exact harness command, including a daemon-owned sandbox.
 func (d CoreDescriptor) Argv() []string {
 	if len(d.Harness) == 0 {
