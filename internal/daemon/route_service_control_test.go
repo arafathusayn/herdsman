@@ -250,7 +250,7 @@ func TestShutdownWaitsForARunningVerb(t *testing.T) {
 		t.Fatal("the daemon did not stop")
 	}
 	<-stopped
-	h.start()
+	h.restart()
 	list, err := h.d.ops.List()
 	if err != nil {
 		t.Fatal(err)
