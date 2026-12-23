@@ -100,7 +100,8 @@ func (f Select) View(st tui.Style, focused bool) string {
 	return strings.Join(lines, "\n")
 }
 
-func (f Select) current() int { return max(f.pos, 0) }
+// Current is the chosen option's line.
+func (f Select) Current() int { return max(f.pos, 0) }
 
 // Ask reads the number of an option. A blank answer keeps the current one, and
 // an answer out of range asks again.
@@ -193,7 +194,8 @@ func (f MultiSelect) View(st tui.Style, focused bool) string {
 	return strings.Join(lines, "\n")
 }
 
-func (f MultiSelect) current() int { return f.pos }
+// Current is the line the cursor is on.
+func (f MultiSelect) Current() int { return f.pos }
 
 // Ask reads option numbers separated by spaces or commas. A blank answer keeps
 // the current choice, and a number out of range asks again.
