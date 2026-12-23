@@ -101,11 +101,12 @@ func readFS(ref SourceRef, fsys fs.FS) ([]file, []Problem, error) {
 	}
 	var files []file
 	var problems []Problem
+	seen := 0 // refused files count too, so that the problems are bounded
 	for _, d := range dirents {
 		if d.IsDir() || !strings.HasSuffix(d.Name(), ".md") {
 			continue
 		}
-		if len(files) == MaxSourceEntries {
+		if seen++; seen > MaxSourceEntries {
 			problems = append(problems, tooMany(ref))
 			break
 		}

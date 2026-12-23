@@ -252,8 +252,12 @@ var caseInsensitiveHosts = []string{"github.com"}
 // host is always folded; the path only on a host in caseInsensitiveHosts.
 func normalizeRepo(s string) string {
 	s = strings.TrimSpace(s)
-	for _, prefix := range []string{"https://", "ssh://", "git@"} {
+	for _, prefix := range []string{"https://", "ssh://"} {
 		s = strings.TrimPrefix(s, prefix)
+	}
+	// Who signs in is no part of the address.
+	if at := strings.IndexByte(s, '@'); at >= 0 && !strings.Contains(s[:at], "/") {
+		s = s[at+1:]
 	}
 	i := strings.IndexAny(s, "/:")
 	if i < 0 {
