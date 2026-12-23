@@ -364,12 +364,16 @@ func (b *controlBuilder) resume() error {
 			if !restartEffects[st.Effect] {
 				continue
 			}
-			if st.Effect == effectAttach {
+			if st.Effect == effectAttach || st.Effect == effectApprove {
 				d, err := decode(st)
 				if err != nil {
 					return fmt.Errorf("the journaled start: %w", err)
 				}
-				d.Tag = "attach-" + strconv.Itoa(b.q.Generation)
+				if st.Effect == effectAttach {
+					d.Tag = "attach-" + strconv.Itoa(b.q.Generation)
+				} else {
+					d.Control = b.control() // a halt there names resume, not up
+				}
 				raw, err := json.Marshal(d)
 				if err != nil {
 					return err

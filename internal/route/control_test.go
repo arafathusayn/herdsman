@@ -777,6 +777,9 @@ func TestResumePastAPendingPairFinishesOnAFreshAttestation(t *testing.T) {
 	if sum, approved, _ := route.PairState(p.Inbox); sum == "" || approved {
 		t.Fatalf("the pair should wait: %q %v", sum, approved)
 	}
+	if !strings.Contains(op.Reason, "herdsman resume harbor") || strings.Contains(op.Reason, "herdsman up") {
+		t.Fatalf("a stopped route goes on with resume: %s", op.Reason)
+	}
 	r.attest(p.Key)
 	if err := route.ResolveHalted(e, op); err != nil {
 		t.Fatal(err)
