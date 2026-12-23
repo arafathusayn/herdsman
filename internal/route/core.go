@@ -394,7 +394,7 @@ func applyCoreRegister(ctx context.Context, deps Deps, _ *herdr.Client, d stepDa
 		return err
 	}
 	if d.Sandbox != nil {
-		roots, err := profile.ResolveRoots(profile.RootRequest{Role: profile.RoleImplementer, TaskRoot: d.Sandbox.Root, Grants: d.Sandbox.Grants, Protected: d.Sandbox.Protected})
+		roots, err := sandboxRoots(d.Sandbox)
 		if err != nil {
 			return err
 		}

@@ -51,10 +51,7 @@ func confinedArgs(d stepData) ([]string, error) {
 	if d.Sandbox == nil {
 		return d.Args, nil
 	}
-	roots, err := profile.ResolveRoots(profile.RootRequest{
-		Policy: policy.Policy{Profile: policy.ProfileRestricted}, Role: profile.RoleImplementer,
-		TaskRoot: d.Sandbox.Root, Grants: d.Sandbox.Grants, Protected: d.Sandbox.Protected,
-	})
+	roots, err := sandboxRoots(d.Sandbox)
 	if err != nil {
 		return nil, err
 	}
@@ -63,6 +60,19 @@ func confinedArgs(d stepData) ([]string, error) {
 		return nil, err
 	}
 	return append(args, d.Args...), nil
+}
+
+// sandboxRoots resolves what a confined agent may write, right before it
+// starts. Its clone was made earlier, maybe before a stop, so what is there now
+// must still be a clone of its own.
+func sandboxRoots(s *sandboxData) (profile.Roots, error) {
+	if err := profile.CheckOwn(s.Root); err != nil {
+		return profile.Roots{}, err
+	}
+	return profile.ResolveRoots(profile.RootRequest{
+		Policy: policy.Policy{Profile: policy.ProfileRestricted}, Role: profile.RoleImplementer,
+		TaskRoot: s.Root, Grants: s.Grants, Protected: s.Protected,
+	})
 }
 
 // cloneExists reports whether the task's own clone is at its place. Another
