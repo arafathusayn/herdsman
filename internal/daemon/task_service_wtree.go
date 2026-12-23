@@ -361,7 +361,7 @@ func (s *WorktreeService) open(ctx context.Context, dir string) (*repository, er
 	}
 	repo.main, repo.project = repo.rows[0].Path, repo.rows[0].Path
 	repo.dflt = repo.defaultBranch(ctx)
-	if err := s.loadSettings(ctx, repo); err != nil {
+	if err := s.loadSettings(repo); err != nil {
 		state.Close()
 		return nil, err
 	}
@@ -682,7 +682,7 @@ func (s *WorktreeService) New(ctx context.Context, req WorktreeNewRequest) (Work
 		}
 		return resp, nil
 	}
-	if err := s.enterWorkspace(ctx, req, &resp); err != nil {
+	if err := s.enterWorkspace(ctx, r, req, &resp); err != nil {
 		return resp, fmt.Errorf("worktree %s was created, but: %w", path, err)
 	}
 	return resp, nil
@@ -700,7 +700,7 @@ func (s *WorktreeService) enterCore(ctx context.Context, r *repository, req Work
 		return err
 	}
 	q := route.TaskLaunch{Repo: r.main, Path: resp.Path, Task: resp.Task, Branch: resp.Branch, Command: spec.Command, Env: spec.Env, Prelude: spec.Prelude, Prompt: req.Prompt}
-	shape, err := s.shapeOf(r)
+	shape, err := s.startShape(r, req.Agent, resp.Path)
 	if err != nil {
 		return err
 	}
@@ -714,6 +714,13 @@ func (s *WorktreeService) enterCore(ctx context.Context, r *repository, req Work
 			return err
 		}
 		q.RestrictedRoots = &roots
+	}
+	q.Admit = func() error {
+		now, err := s.startShape(r, req.Agent, resp.Path)
+		if err == nil && now.ownClone && q.RestrictedRoots == nil {
+			err = errors.New("profile restricted: the agent was to start without a sandbox")
+		}
+		return err
 	}
 	got, err := s.CoreTask(ctx, q)
 	if err != nil {
@@ -753,7 +760,7 @@ func workspacePane(ctx context.Context, client *herdr.Client, path string) (stri
 // enterWorkspace gives the worktree's herdr pane the task's environment and
 // starts the agent there. herdr's worktree calls take no environment, so the
 // values are exported at the pane's shell prompt.
-func (s *WorktreeService) enterWorkspace(ctx context.Context, req WorktreeNewRequest, resp *WorktreeNewResponse) error {
+func (s *WorktreeService) enterWorkspace(ctx context.Context, r *repository, req WorktreeNewRequest, resp *WorktreeNewResponse) error {
 	if !resp.Herdr {
 		return nil
 	}
@@ -776,6 +783,13 @@ func (s *WorktreeService) enterWorkspace(ctx context.Context, req WorktreeNewReq
 	}
 	if len(words) == 0 {
 		return nil
+	}
+	shape, err := s.startShape(r, req.Agent, resp.Path)
+	if err == nil && shape.ownClone {
+		err = errors.New("profile restricted: herdr would start it without a sandbox")
+	}
+	if err != nil {
+		return fmt.Errorf("the agent did not start: %w", err)
 	}
 	if _, err := client.AgentStart(ctx, resp.Task, words[0], pane, words[1:], int(agentStartTimeout.Milliseconds())); err != nil {
 		return fmt.Errorf("the agent did not start: %w; run the launch line", err)

@@ -98,9 +98,10 @@ func (r *Runner) execute(ctx context.Context, hook string, plan Plan, folder str
 	return result, errors.Join(failure, writeResult(&result))
 }
 
-func (r *Runner) runOne(ctx context.Context, hook string, command Planned, logPath string) CommandResult {
-	result := CommandResult{Name: command.Name, Command: command.Rendered, Exit: -1, Log: logPath}
+func (r *Runner) runOne(ctx context.Context, hook string, command Planned, logPath string) (result CommandResult) {
+	result = CommandResult{Name: command.Name, Command: command.Rendered, Exit: -1, Log: logPath}
 	start := time.Now()
+	// The result is named so that this still reaches the caller.
 	defer func() { result.DurationMS = float64(time.Since(start).Microseconds()) / 1000 }()
 	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {

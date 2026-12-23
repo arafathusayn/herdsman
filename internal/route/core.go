@@ -153,6 +153,7 @@ func planCore(q UpRequest, p *UpPlan, coordinators []compiled, text *strings.Bui
 		// inbox in the daemon's route registry.
 		fmt.Fprintf(text, "channel: the daemon's, callers identified by their execution\n")
 	}
+	secretEnv(channelEnv, q)
 	routeID := core.UUIDOf(q.Core.Owner, q.Repo, q.Route)
 	space := core.OpaqueID(q.Core.Owner, q.Repo, q.Route, "space")
 	n := 0
@@ -393,7 +394,7 @@ func applyCoreRegister(ctx context.Context, deps Deps, _ *herdr.Client, d stepDa
 		return err
 	}
 	if d.Sandbox != nil {
-		roots, err := profile.ResolveRoots(profile.RootRequest{Role: profile.RoleImplementer, TaskRoot: d.Sandbox.Root, Grants: d.Sandbox.Grants, Protected: d.Sandbox.Protected})
+		roots, err := sandboxRoots(d.Sandbox)
 		if err != nil {
 			return err
 		}

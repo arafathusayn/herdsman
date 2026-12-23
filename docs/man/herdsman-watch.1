@@ -3,7 +3,7 @@
 herdsman-watch \- Watch implementers, the reviewer or pull requests: herdsman watch implementers|reviewer|prs.
 .SH DESCRIPTION
 .nf
-usage: herdsman watch implementers|reviewer|prs
+usage: herdsman watch implementers|reviewer|prs [--json]
 
 implementers and reviewer print events until interrupted; prs returns on
 the first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a
@@ -18,7 +18,7 @@ exit codes:
   2  usage error, or a missing or invalid setting; nothing ran
 
 watch implementers:
-usage: herdsman watch implementers|reviewer|prs
+usage: herdsman watch implementers|reviewer|prs [--json]
 
 implementers and reviewer print events until interrupted; prs returns on
 the first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a
@@ -33,7 +33,7 @@ exit codes:
   2  usage error, or a missing or invalid setting; nothing ran
 
 watch prs:
-usage: herdsman watch implementers|reviewer|prs
+usage: herdsman watch implementers|reviewer|prs [--json]
 
 implementers and reviewer print events until interrupted; prs returns on
 the first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a
@@ -48,7 +48,7 @@ exit codes:
   2  usage error, or a missing or invalid setting; nothing ran
 
 watch reviewer:
-usage: herdsman watch implementers|reviewer|prs
+usage: herdsman watch implementers|reviewer|prs [--json]
 
 implementers and reviewer print events until interrupted; prs returns on
 the first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a

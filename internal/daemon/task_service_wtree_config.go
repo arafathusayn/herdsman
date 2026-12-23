@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/arafathusayn/herdsman/internal/hooks"
+	"github.com/arafathusayn/herdsman/internal/repoconfig"
 	"github.com/arafathusayn/herdsman/internal/wtree"
 	"github.com/arafathusayn/herdsman/sdk/config"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
@@ -88,20 +88,10 @@ func loadedHooks(section *configv1.Hooks) map[string]any {
 	return raw
 }
 
-// projectKey is the repository's host and path, which selects the overrides of
-// the user's file.
-func (r *repository) projectKey(ctx context.Context) string {
-	out, err := r.git.Run(ctx, r.main, "config", "--get", "remote.origin.url")
-	if err != nil {
-		return ""
-	}
-	return remoteAddress(string(out.Stdout))
-}
-
 // loadSettings reads what the verbs need from the layered configuration. A file
 // that cannot be read stops the command: running without the hooks someone
 // wrote would be worse than refusing.
-func (s *WorktreeService) loadSettings(ctx context.Context, r *repository) error {
+func (s *WorktreeService) loadSettings(r *repository) error {
 	// Two files side by side are refused here because the fallback below would
 	// otherwise let the JSON one win without a word.
 	if _, err := config.FileIn(filepath.Dir(r.main)); err != nil {
@@ -113,7 +103,7 @@ func (s *WorktreeService) loadSettings(ctx context.Context, r *repository) error
 	}
 	r.naming = wtree.DefaultNaming()
 	r.ports = wtree.PortBlock
-	loaded, err := config.Load(config.Options{RepoRoot: r.main, UserDir: s.ConfigDir, ProjectKey: r.projectKey(ctx), Environ: s.caller})
+	loaded, err := repoconfig.Load(config.Options{RepoRoot: r.main, UserDir: s.ConfigDir, Environ: s.caller})
 	if err != nil {
 		var strict *config.StrictError
 		if !hasJSON || errors.As(err, &strict) {

@@ -120,12 +120,13 @@ func (s *PluginService) started(ctx context.Context, name string) (*sdkplugin.Pr
 	return process, found, nil
 }
 
-// Describe implements daemonv1.PluginService.
+// Describe implements daemonv1.PluginService. As in the list, a plugin that can
+// start stands before a built-in of the same name.
 func (s *PluginService) Describe(ctx context.Context, r *daemonv1.PluginServiceDescribeRequest) (*daemonv1.PluginServiceDescribeResponse, error) {
-	if manifest, _, ok := s.Registry.Builtin(r.GetName()); ok {
+	process, found, err := s.started(ctx, r.GetName())
+	if manifest, _, ok := s.Registry.Builtin(r.GetName()); ok && err != nil {
 		return &daemonv1.PluginServiceDescribeResponse{Manifest: manifest, Status: builtinStatus(manifest), Protocol: sdkplugin.Protocol()}, nil
 	}
-	process, found, err := s.started(ctx, r.GetName())
 	if err != nil {
 		return nil, err
 	}
@@ -230,12 +231,12 @@ func (s *PluginService) Remove(_ context.Context, r *daemonv1.PluginServiceRemov
 	if !sdkplugin.ValidName(name) {
 		return nil, rpc.Errorf(rpc.InvalidArgument, "invalid plugin name %q", name)
 	}
-	if _, _, builtin := s.Registry.Builtin(name); builtin {
-		return nil, rpc.Errorf(rpc.FailedPrecondition, "%s is built in", name)
-	}
 	if _, err := os.Stat(s.Host.InstalledPath(name)); err != nil {
 		if _, onPath, findErr := s.Host.Find(name); findErr == nil && onPath {
 			return nil, rpc.Errorf(rpc.FailedPrecondition, "%s is on PATH, not installed by herdsman: delete the file yourself", name)
+		}
+		if _, _, builtin := s.Registry.Builtin(name); builtin {
+			return nil, rpc.Errorf(rpc.FailedPrecondition, "%s is built in", name)
 		}
 		return nil, rpc.Errorf(rpc.NotFound, "no installed plugin named %q", name)
 	}
@@ -251,15 +252,16 @@ func (s *PluginService) Remove(_ context.Context, r *daemonv1.PluginServiceRemov
 // Verify implements daemonv1.PluginService.
 func (s *PluginService) Verify(ctx context.Context, r *daemonv1.PluginServiceVerifyRequest) (*daemonv1.PluginServiceVerifyResponse, error) {
 	var checks []sdkplugin.Check
-	if manifest, clients, ok := s.Registry.Builtin(r.GetName()); ok {
-		checks = sdkplugin.Verify(ctx, manifest, clients)
-	} else {
-		process, _, err := s.started(ctx, r.GetName())
-		if err != nil {
-			return nil, err
-		}
+	process, _, err := s.started(ctx, r.GetName())
+	manifest, clients, builtin := s.Registry.Builtin(r.GetName())
+	switch {
+	case err == nil:
 		defer process.Close()
 		checks = sdkplugin.Verify(ctx, process.Manifest, process.Clients)
+	case builtin:
+		checks = sdkplugin.Verify(ctx, manifest, clients)
+	default:
+		return nil, err
 	}
 	response := &daemonv1.PluginServiceVerifyResponse{Name: r.GetName(), Passed: true, Protocol: sdkplugin.Protocol()}
 	for _, check := range checks {

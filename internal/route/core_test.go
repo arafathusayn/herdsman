@@ -32,6 +32,8 @@ type coreRig struct {
 	channel  *memChannel
 	// coreApp is the daemon's app of a route's [runtime.app], when set.
 	coreApp func(coreconfig.App) *herdrapp.App
+	// policy reads what governs the repository, when set.
+	policy func(string) (policy.Policy, error)
 	// opened are the providers the steps opened, in order.
 	openedMu sync.Mutex
 	opened   []*core.Provider
@@ -73,7 +75,7 @@ func (r *coreRig) engine() (*ops.Engine, func()) {
 	if r.channel == nil {
 		r.channel = &memChannel{parties: map[string]string{}, held: map[string]bool{}}
 	}
-	return r.rig.engineDeps(route.Deps{Callers: r.callers, PollEvery: time.Millisecond, AgentTimeout: 5 * time.Second, Runtime: reg, Services: r.services, CoreChannel: r.channel, Recovery: r.recovery, Down: r.down, Channels: r.channels, CoreApp: r.coreApp})
+	return r.rig.engineDeps(route.Deps{Callers: r.callers, PollEvery: time.Millisecond, AgentTimeout: 5 * time.Second, Runtime: reg, Services: r.services, CoreChannel: r.channel, Recovery: r.recovery, Down: r.down, Channels: r.channels, CoreApp: r.coreApp, Policy: r.policy})
 }
 
 // memChannel is the daemon's channel of a core route as a map: who is
