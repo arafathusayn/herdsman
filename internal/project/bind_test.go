@@ -525,3 +525,45 @@ func TestBindKeepsAMissingFinalNewline(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestUnbindRefusesAConfigAnotherFolderUses(t *testing.T) {
+	s, _ := openStore(t)
+	p := mustProject(t, s, "orchard")
+	first, second := folder(t), folder(t)
+	if _, err := s.Bind(p.ID, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(first, configName), filepath.Join(second, configName)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Bind(p.ID, second); err != nil {
+		t.Fatal(err)
+	}
+	for dir, other := range map[string]string{first: second, second: first} {
+		if _, err := s.Unbind(dir); !errors.Is(err, project.ErrConflict) || !strings.Contains(err.Error(), other) {
+			t.Fatalf("unbind %s: %v", dir, err)
+		}
+	}
+	got, err := s.GetProject(p.ID)
+	if err != nil || len(got.Folders) != 2 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	for _, dir := range []string{first, second} {
+		if b, ok, err := project.FindBinding(dir); err != nil || !ok || b.ID != p.ID {
+			t.Fatalf("%s: %+v %v %v", dir, b, ok, err)
+		}
+	}
+	// Without the link the two folders no longer depend on each other.
+	if err := os.Remove(filepath.Join(second, configName)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Unbind(second); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := project.FindBinding(first); err != nil || !ok {
+		t.Fatalf("the first folder lost its binding: %v %v", ok, err)
+	}
+	if _, err := s.Unbind(first); err != nil {
+		t.Fatal(err)
+	}
+}

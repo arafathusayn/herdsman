@@ -125,7 +125,9 @@ func (s *Store) Bind(ref, folder string) (*Project, error) {
 	return out, err
 }
 
-// Unbind reverses Bind. The folder itself may be gone already.
+// Unbind reverses Bind. The folder itself may be gone already. It is refused
+// while another folder of the project reads the same config through a link,
+// because removing the section would release that folder too.
 func (s *Store) Unbind(folder string) (*Project, error) {
 	if !filepath.IsAbs(folder) {
 		return nil, fmt.Errorf("%w: folder %q is not absolute", ErrInvalid, folder)
@@ -143,6 +145,9 @@ func (s *Store) Unbind(folder string) (*Project, error) {
 		if len(ids) == 0 {
 			return fmt.Errorf("%w: %s is not bound", ErrNotFound, canon)
 		}
+		if err := refuseSharedBinding(c, canon, ids[0]); err != nil {
+			return err
+		}
 		if _, err := c.Exec("DELETE FROM project_folders WHERE path = ?", canon); err != nil {
 			return err
 		}
@@ -153,6 +158,34 @@ func (s *Store) Unbind(folder string) (*Project, error) {
 		return err
 	})
 	return out, err
+}
+
+// refuseSharedBinding stops when the config that binds folder to the project is
+// also the config of another of its folders.
+func refuseSharedBinding(c store.Conn, folder, id string) error {
+	path := filepath.Join(folder, ConfigFile)
+	text, exists, err := readConfig(path)
+	if err != nil || !exists {
+		return err
+	}
+	cfg, err := parseConfig(path, text)
+	if err != nil || cfg.id != id {
+		return err
+	}
+	file, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	others, err := column(c, "SELECT path FROM project_folders WHERE project_id = ? AND path <> ? ORDER BY path", id, folder)
+	if err != nil {
+		return err
+	}
+	for _, other := range others {
+		if target, err := filepath.EvalSymlinks(filepath.Join(other, ConfigFile)); err == nil && target == file {
+			return fmt.Errorf("%w: %s and %s share one config, %s, so unbinding one would release both; give one of them its own file first", ErrConflict, folder, other, file)
+		}
+	}
+	return nil
 }
 
 func existingFolder(folder string) (string, error) {
