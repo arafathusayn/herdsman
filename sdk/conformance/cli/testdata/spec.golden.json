@@ -3249,7 +3249,7 @@
     {
       "name": "undo",
       "summary": "Restore a snapshot.",
-      "help": "usage: herdsman undo <snapshot> [--to <path>] [--json]\n\nRestores a snapshot: the tree, its index, the branch and the ignored files it\nkept. Without --to it goes back to its original path, or beside it when that\npath is taken. Nothing is overwritten; a conflict stops with both sides named.\n\nexit codes:\n  0  restored\n  1  refused or failed\n  2  bad usage\n",
+      "help": "usage: herdsman undo <snapshot> [--to <path>] [--json]\n\nRestores a snapshot: the tree, its index, the branch and the ignored files it\nkept. Without --to it goes back to its original path, or beside it when that\npath is taken. Nothing is overwritten; a conflict stops with both sides named.\nA tree that goes elsewhere while its branch has moved or is checked out in\nanother worktree is restored at the recorded commit, on no branch.\n\nexit codes:\n  0  restored\n  1  refused or failed\n  2  bad usage\n",
       "usage": [
         "herdsman undo <snapshot> [--to <path>] [--json]"
       ],
