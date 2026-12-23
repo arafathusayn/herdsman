@@ -502,6 +502,25 @@ func TestRunDowngrade(t *testing.T) {
 	binaryIs(t, o, "new binary")
 }
 
+// The latest release is the newest final one, so it is older than an installed
+// release candidate. That is no error and no reason to offer going back.
+func TestRunLeavesABinaryNewerThanTheLatestRelease(t *testing.T) {
+	for _, check := range []bool{false, true} {
+		r := goodRelease(t, "v0.6.0")
+		var out bytes.Buffer
+		o := options(t, r.server(t), &out)
+		o.Current, o.Check = "0.7.0-rc.2", check
+		if err := Run(context.Background(), o); err != nil {
+			t.Fatalf("check %v: %v", check, err)
+		}
+		binaryIs(t, o, "old")
+		got := out.String()
+		if !strings.Contains(got, "newer than the latest release, 0.6.0") || strings.Contains(got, "available") || r.archives != 0 {
+			t.Fatalf("check %v: output %q, archives %d", check, got, r.archives)
+		}
+	}
+}
+
 func TestRunAlreadyCurrent(t *testing.T) {
 	r := goodRelease(t, "v1.0.0")
 	var out bytes.Buffer
