@@ -312,26 +312,60 @@ func TestAPaneLeftBeforeItsLabelIsToldOnce(t *testing.T) {
 	}
 }
 
-// A pane with the checkpointer's label that the route did not open is a
-// person's: it is not closed to start the checkpointer on another pane.
-func TestARetryDoesNotCloseAPaneOfAPerson(t *testing.T) {
-	r := newRig(t)
-	e, done := r.engine()
-	defer done()
-	p := r.plan(r.request("claude --model opus", "codex"))
-	r.attest(p.Key)
-	failed := drive(t, e, failingAfter(t, p.Spec, len(p.Spec.Steps)-1))
-	r.closePane("orchestrator")
-	pane := r.world.PaneByLabel("checkpointer")
-	if err := os.Remove(filepath.Join(p.Folder, ".steps", "pane-id-"+pane)); err != nil {
-		t.Fatal(err)
-	}
-	op := drive(t, e, retried(t, p.Spec, failed, 2))
-	if op.State != ops.OpFailed || !strings.Contains(lastError(op), "herdr pane close "+pane) {
-		t.Errorf("the retry: %s: %s", op.State, lastError(op))
-	}
-	if r.world.PaneByLabel("checkpointer") != pane || len(r.world.Inputs(pane)) != 1 {
-		t.Errorf("the pane was closed or got %v", r.world.Inputs(pane))
+// A service is the pane that got its line, whatever label a person gives that or
+// another one: it is not started twice, and no other service is closed for it.
+func TestARetryKnowsAServiceByItsPane(t *testing.T) {
+	for _, name := range []string{"courier", "checkpointer", "swapped"} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			e, done := r.engine()
+			defer done()
+			p := r.plan(r.request("claude --model opus", "codex"))
+			r.attest(p.Key)
+			failed := drive(t, e, failingAfter(t, p.Spec, checkpointerStep(p.Spec)))
+			courier, checkpointer := r.world.PaneByLabel("courier"), r.world.PaneByLabel("checkpointer")
+			rename := func(pane, label string) {
+				t.Helper()
+				if err := herdr.New(r.srv.Socket).Call(t.Context(), "pane.rename", map[string]any{"pane_id": pane, "label": label}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch name {
+			case "swapped":
+				rename(checkpointer, "monitor")
+				rename(courier, "checkpointer")
+				rename(checkpointer, "courier")
+				r.closePane("orchestrator")
+			default:
+				rename(r.world.PaneByLabel(name), "monitor")
+			}
+			op := drive(t, e, retried(t, p.Spec, failed, 2))
+			if name == "swapped" {
+				if op.State != ops.OpFailed || !strings.Contains(lastError(op), "herdr pane rename "+courier) {
+					t.Fatalf("the retry: %s: %s", op.State, lastError(op))
+				}
+				rename(courier, "courier")
+				op = drive(t, e, retried(t, p.Spec, op, 3))
+				checkpointer = r.world.PaneByLabel("checkpointer")
+				r.checkpointed("after the last retry")
+			}
+			if op.State != ops.OpDone {
+				t.Fatalf("the last retry: %s: %s", op.State, lastError(op))
+			}
+			for _, pane := range []string{courier, checkpointer} {
+				if in := r.world.Inputs(pane); len(in) != 1 {
+					t.Errorf("%s got %q", pane, in)
+				}
+			}
+			for _, q := range r.srv.Requests() {
+				if q.Method == "pane.close" && q.Params["pane_id"] == courier {
+					t.Error("the courier was closed")
+				}
+			}
+			if name != "swapped" && r.world.PaneByLabel(name) != "" {
+				t.Errorf("the %s was started again in %s", name, r.world.PaneByLabel(name))
+			}
+		})
 	}
 }
 
@@ -367,7 +401,7 @@ func TestARetryLeavesAPaneThatGotTheLabelMeanwhile(t *testing.T) {
 		return map[string]any{"type": "ok"}, ""
 	})
 	op := drive(t, e, retried(t, p.Spec, failed, 2))
-	if op.State != ops.OpFailed || !strings.Contains(lastError(op), "herdr pane close "+theirs) {
+	if op.State != ops.OpFailed || !strings.Contains(lastError(op), "herdr pane rename "+theirs) {
 		t.Errorf("the retry: %s: %s", op.State, lastError(op))
 	}
 	if !slices.Equal(closed, []string{own}) || len(r.world.Inputs(theirs)) != 0 {
@@ -411,7 +445,7 @@ func TestARetryLeavesAPaneThatGotTheLabelBetweenRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	op := drive(t, e, retried(t, p.Spec, second, 3))
-	if op.State != ops.OpFailed || !strings.Contains(lastError(op), "herdr pane close "+theirs) {
+	if op.State != ops.OpFailed || !strings.Contains(lastError(op), "herdr pane rename "+theirs) {
 		t.Errorf("the next retry: %s: %s", op.State, lastError(op))
 	}
 	if in := r.world.Inputs(theirs); len(in) != 0 {
