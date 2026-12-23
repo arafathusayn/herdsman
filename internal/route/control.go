@@ -604,35 +604,22 @@ func labelledPane(ctx context.Context, c *herdr.Client, workspace, label string)
 	return "", nil
 }
 
-// startedPane is the open pane of the start for the step's label, or empty. Where
-// the start recorded one, the label alone does not make a pane the route's: a
-// person can give it to any.
+// startedPane is the open pane with the step's label, or empty. Where the start
+// recorded which one it opened for the label, no other is the route's: a person
+// can give the label to any.
 func startedPane(ctx context.Context, c *herdr.Client, d stepData) (string, error) {
 	own, err := openedFor(d)
 	if err != nil {
 		return "", err
 	}
-	terminal := ""
-	if stamp, err := os.ReadFile(serviceStamp(d)); err == nil && len(stamp) > 0 {
-		fields := append(strings.Split(string(stamp), "\n"), "", "")
-		own, terminal = fields[0], fields[2]
-	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return "", err
-	}
 	if own == "" {
 		return labelledPane(ctx, c, d.Workspace, d.Label)
 	}
-	snapshot, err := c.Snapshot(ctx)
-	if err != nil {
+	open, err := openPane(ctx, c, own, "")
+	if err != nil || open == nil || labelOf(*open) != d.Label {
 		return "", err
 	}
-	workspace := workspaceID(snapshot, d.Workspace)
-	for _, p := range snapshot.Panes {
-		if terminal != "" && p.TerminalID == terminal || p.ID == own && p.WorkspaceID == workspace && labelOf(p) == d.Label {
-			return p.ID, nil
-		}
-	}
-	return "", nil
+	return own, nil
 }
 
 // applyQuiet ends the checkpointer's loop and clears its start record, so that

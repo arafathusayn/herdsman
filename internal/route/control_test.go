@@ -59,8 +59,8 @@ func (r *rig) keysSent(key string) []string {
 }
 
 // A person gives the checkpointer's pane another label, and its label to a pane
-// of their own. Pausing and stopping still act on the checkpointer's.
-func TestAVerbKnowsAServiceByItsPane(t *testing.T) {
+// of their own. Pausing and stopping leave both alone.
+func TestAVerbLeavesAPaneThatOnlyHasTheLabel(t *testing.T) {
 	for _, verb := range []route.Verb{route.VerbPause, route.VerbStop} {
 		t.Run(string(verb), func(t *testing.T) {
 			r := newRig(t)
@@ -86,17 +86,11 @@ func TestAVerbKnowsAServiceByItsPane(t *testing.T) {
 			if op := drive(t, e, control(t, start, verb, 1).Spec); op.State != ops.OpDone {
 				t.Fatalf("%s: %s", op.State, op.Reason)
 			}
-			if r.world.PaneByLabel("checkpointer") != theirs {
-				t.Error("the other pane was closed")
+			if r.world.PaneByLabel("checkpointer") != theirs || r.world.PaneByLabel("monitor") != own {
+				t.Error("a relabelled pane was closed")
 			}
-			if verb == route.VerbStop {
-				if r.world.PaneByLabel("monitor") != "" {
-					t.Error("the checkpointer's pane is still open")
-				}
-				return
-			}
-			if got := r.keysSent("ctrl+c"); !slices.Equal(got, []string{own}) {
-				t.Errorf("ctrl+c went to %v, not %s", got, own)
+			if got := r.keysSent("ctrl+c"); len(got) != 0 {
+				t.Errorf("ctrl+c went to %v", got)
 			}
 		})
 	}
