@@ -192,10 +192,12 @@ func TestBuildBudgetsFromArtifacts(t *testing.T) {
 
 	short := t.TempDir()
 	for i := 0; i < 4; i++ {
-		writeSummary(t, filepath.Join(short, "job-"+string(rune('a'+i))), makeSummary("r", cp[i], peak[i], "ubuntu/24.04", "go1.27.5"))
+		writeSummary(t, filepath.Join(short, "job-"+string(rune('a'+i))), makeSummary("short-"+strconv.Itoa(i), cp[i], peak[i], "ubuntu/24.04", "go1.27.5"))
 	}
 	if _, err := BuildFromArtifacts(short); err == nil {
 		t.Error("BuildFromArtifacts accepted only 4 jobs")
+	} else if !strings.Contains(err.Error(), "need 5 baseline jobs") {
+		t.Errorf("4-job error = %v; want need 5 baseline jobs", err)
 	}
 
 	dup := t.TempDir()
@@ -335,8 +337,8 @@ func TestBuildBudgetsRefusesSymlinkAndOversize(t *testing.T) {
 	}
 	if _, err := BuildFromArtifacts(fifoRoot); err == nil {
 		t.Error("BuildFromArtifacts accepted a FIFO job-summary.json")
-	} else if !strings.Contains(err.Error(), fifoPath) {
-		t.Errorf("FIFO error %q does not name %s", err, fifoPath)
+	} else if !strings.Contains(err.Error(), fifoPath) || !strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("FIFO error %q does not name %s as not regular", err, fifoPath)
 	}
 }
 

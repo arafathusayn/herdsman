@@ -1274,6 +1274,9 @@ func TestBudgetEnforcementRerunAndModes(t *testing.T) {
 }
 
 func TestEnvScrub(t *testing.T) {
+	for _, k := range []string{"HERDR_ENV", "HERDR_SOCKET_PATH", "HERDSMAN_INBOX", "HERDSMAN_PRIVATE_HOME", "GH_TOKEN", "GITHUB_TOKEN", "HTTP_PROXY", "HTTPS_PROXY", "HERDSMAN_STATE_DIR"} {
+		t.Setenv(k, "hostile-"+k)
+	}
 	wantKeys := map[string]bool{
 		"HOME": true, "TMPDIR": true, "XDG_CONFIG_HOME": true, "XDG_STATE_HOME": true,
 		"XDG_RUNTIME_DIR": true, "PATH": true,
