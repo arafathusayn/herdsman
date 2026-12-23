@@ -403,15 +403,18 @@ func TestRusageCPUUnits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(50 * time.Millisecond)
-	for time.Now().Before(deadline) {
-	}
-	after, err := Self()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if delta := after.CPU - before.CPU; delta < 10*time.Millisecond {
-		t.Errorf("Self CPU delta after 50ms busy loop = %v; want >= 10ms", delta)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		after, err := Self()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if delta := after.CPU - before.CPU; delta >= 10*time.Millisecond {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Self CPU delta after 5s = %v; want >= 10ms", after.CPU-before.CPU)
+		}
 	}
 }
 

@@ -1,6 +1,10 @@
 package hctest
 
-import "testing"
+import (
+	"strconv"
+	"sync"
+	"testing"
+)
 
 func TestAddPIDUsesChosenPID(t *testing.T) {
 	c := Start(t)
@@ -23,4 +27,35 @@ func TestAddPIDUsesChosenPID(t *testing.T) {
 	if addr0 := c.AddPID(nil, 0); c.Terminal(addr0)["pid"].(uint32) == 0 {
 		t.Fatal("AddPID(0) produced a zero pid; want next fake pid")
 	}
+}
+
+func TestConcurrentAddPIDNoRace(t *testing.T) {
+	c := Start(t)
+	const n = 300
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			for i := 1; i <= n; i++ {
+				c.Mutate("t"+strconv.Itoa(i), func(term map[string]any) { term["title"] = "mutated" })
+			}
+		}
+	}()
+	for i := 1; i <= n; i++ {
+		addr := c.AddPID(map[string]string{"role": "fixture"}, uint32(1000+i))
+		if addr != "t"+strconv.Itoa(i) {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("AddPID address = %q; want t%d", addr, i)
+		}
+	}
+	close(stop)
+	wg.Wait()
 }

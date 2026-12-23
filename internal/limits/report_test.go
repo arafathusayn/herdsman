@@ -164,22 +164,21 @@ func TestTailOutputRedactsSecrets(t *testing.T) {
 
 func TestWebStreamRequestEndsWithContext(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(300 * time.Millisecond)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
 		_, _ = w.Write([]byte("event: state\n"))
 	}))
 	defer srv.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	start := time.Now()
 	resp, err := webStreamRequest(ctx, newHTTPClient(), srv.URL, "device")
 	if err == nil {
 		_ = resp.Body.Close()
-		t.Fatal("webStreamRequest returned a response for a server that sent no headers")
+		t.Fatal("webStreamRequest returned a response for a server that held its headers")
 	}
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("webStreamRequest error = %v; want DeadlineExceeded", err)
-	}
-	if elapsed := time.Since(start); elapsed > 250*time.Millisecond {
-		t.Errorf("webStreamRequest took %s; want it to end with the context", elapsed)
 	}
 }
