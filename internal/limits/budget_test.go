@@ -515,3 +515,24 @@ func TestBuildFromArtifactsNoRunIDAndSortKeys(t *testing.T) {
 		t.Errorf("sort-key error = %v; want need 5 baseline jobs", err)
 	}
 }
+
+func TestNegativeGrowthMedianRoundTrips(t *testing.T) {
+	root := t.TempDir()
+	for i := 0; i < 5; i++ {
+		sum := makeSummary("neg-growth-"+strconv.Itoa(i), 10, 100<<20, "ubuntu/24.04", "go1.27.5")
+		sum.Scenarios[0].Median.GrowthBytesMedian = -(1 << 20)
+		writeSummary(t, filepath.Join(root, "job-"+string(rune('a'+i))), sum)
+	}
+	f, err := BuildFromArtifacts(root)
+	if err != nil {
+		t.Fatalf("BuildFromArtifacts: %v", err)
+	}
+	data, err := json.MarshalIndent(f, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = append(data, '\n')
+	if _, err := parseFile(data); err != nil {
+		t.Errorf("parseFile rejected a negative baseline growth median: %v", err)
+	}
+}

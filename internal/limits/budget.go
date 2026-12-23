@@ -236,7 +236,7 @@ func parseFile(data []byte) (*File, error) {
 			return nil, fmt.Errorf("budgets entry %d window_ms = %d; want positive", i, e.WindowMS)
 		}
 		if e.Runs < 0 || e.Baseline.CPUMSMedian < 0 || e.Baseline.PeakRSSBytesMedian < 0 ||
-			e.Baseline.GrowthBytesMedian < 0 || e.Baseline.FDsMedian < 0 ||
+			e.Baseline.FDsMedian < 0 ||
 			e.Budgets.CPUMS < 0 || e.Budgets.PeakRSSBytes < 0 || e.Budgets.GrowthBytes < 0 || e.Budgets.FDelta < 0 ||
 			e.Watchdog.CPUMSPer30S < 0 || e.Watchdog.PeakRSSBytes < 0 || e.Watchdog.GrowthBytes < 0 || e.Watchdog.FDelta < 0 {
 			return nil, fmt.Errorf("budgets entry %d has a negative number", i)
