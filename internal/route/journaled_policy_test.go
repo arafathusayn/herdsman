@@ -1,6 +1,7 @@
 package route_test
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -40,5 +41,57 @@ func TestAJournaledStartIsHeldToTodaysPolicy(t *testing.T) {
 	confined := journal("confined", func(q *route.UpRequest) { q.Policy, q.PairManual = restricted, true })
 	if err := route.AdmitJournaled(restricted, confined); err != nil {
 		t.Errorf("a start planned under the profile: %v", err)
+	}
+}
+
+// The environment herdsman gives a coordinator is known by its names, so any
+// other name in a journaled start came from the agent's command.
+func TestAJournaledStartWithAnEnvironmentOfItsOwnIsRefused(t *testing.T) {
+	restricted := policy.Policy{Profile: policy.ProfileRestricted}
+	r, c := newRig(t), newCoreRig(t)
+	tui := r.request("codex", "codex")
+	tui.Policy, tui.PairManual = restricted, true
+	core := c.request()
+	core.Policy, core.PairManual = restricted, true
+	core.AdjutantCommand, core.OrchestratorCommand = "codex --no-daemon", "codex --no-daemon"
+	core.Core.NoticeSocket = "/srv/worker.sock"
+	for effect, steps := range map[string][]ops.StepSpec{"route.agent": r.plan(tui).Spec.Steps, "core.spawn": c.plan(core).Spec.Steps} {
+		op := &ops.Operation{}
+		for _, s := range steps {
+			op.Steps = append(op.Steps, ops.Step{StepSpec: s})
+		}
+		if err := route.AdmitJournaled(restricted, op); err != nil {
+			t.Errorf("%s: herdsman's own environment: %v", effect, err)
+		}
+		edited := 0
+		for i := range op.Steps {
+			if op.Steps[i].Effect != effect {
+				continue
+			}
+			var data map[string]any
+			if err := json.Unmarshal([]byte(op.Steps[i].Spec), &data); err != nil {
+				t.Fatal(err)
+			}
+			holder := data
+			if effect == "core.spawn" {
+				holder = data["core"].(map[string]any)["launch"].(map[string]any)["descriptor"].(map[string]any)
+			}
+			holder["env"].(map[string]any)["CODEX_HOME"] = "/tmp/other"
+			raw, err := json.Marshal(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			op.Steps[i].Spec = string(raw)
+			edited++
+		}
+		if edited == 0 {
+			t.Fatalf("no %s step", effect)
+		}
+		if err := route.AdmitJournaled(restricted, op); err == nil || !strings.Contains(err.Error(), "holds an environment") {
+			t.Errorf("%s: err = %v", effect, err)
+		}
+		if err := route.AdmitJournaled(policy.Policy{}, op); err != nil {
+			t.Errorf("%s under trusted-local: %v", effect, err)
+		}
 	}
 }

@@ -271,17 +271,36 @@ func admitStep(p policy.Policy, st ops.Step, d stepData) error {
 			lacks = "approves the pair without asking"
 		}
 	default:
+		env := d.Env
+		if d.Core != nil {
+			env = d.Core.Launch.Descriptor.Env
+		}
 		switch {
 		case d.Sandbox == nil:
 			lacks = "has no sandbox"
 		case d.Core != nil && len(d.Core.Launch.Descriptor.Prelude) > 0:
 			lacks = "holds a prelude"
+		case !onlyChannelEnv(env):
+			lacks = "holds an environment"
 		}
 	}
 	if lacks == "" {
 		return nil
 	}
 	return fmt.Errorf("profile restricted: the start was planned under another profile, and its step %q %s; delete the route and start it again", st.Name, lacks)
+}
+
+// onlyChannelEnv reports whether env holds no name but those herdsman itself
+// gives a coordinator, so that nothing in it came from the agent's command.
+func onlyChannelEnv(env map[string]string) bool {
+	for name := range env {
+		switch name {
+		case "HERDSMAN_ROUTE_FOLDER", "HERDSMAN_INBOX", "HERDSMAN_PREFLIGHT", "HERDSMAN_ORCHESTRATOR", "HERDSMAN_ADJUTANT", "HERDSMAN_NAME", secrets.RefsVariable:
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // HarnessNames lists the programs that count as a coding agent when found
