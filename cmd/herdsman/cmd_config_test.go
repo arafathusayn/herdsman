@@ -485,6 +485,22 @@ func TestConfigApprovalsReportsADamagedStore(t *testing.T) {
 	}
 }
 
+func TestConfigExportWarnsOfWhatItDrops(t *testing.T) {
+	path := configHome(t)
+	writeConfig(t, path, "[branch]\nnmae = \"custom\"\n")
+	code, out, errText := configCmd(t, "export", "--format", "json", "-c", path)
+	if code != 0 || strings.Contains(out, "custom") || strings.Contains(out, "warning") {
+		t.Fatalf("code %d, out %s", code, out)
+	}
+	if !strings.Contains(errText, "warning:") || !strings.Contains(errText, "branch.nmae") {
+		t.Fatalf("the dropped key is not named: %q", errText)
+	}
+	writeConfig(t, path, "[branch]\nname = \"custom\"\n")
+	if code, _, errText := configCmd(t, "export", "--format", "json", "-c", path); code != 0 || errText != "" {
+		t.Fatalf("code %d, err %q", code, errText)
+	}
+}
+
 // overridden makes a repository whose limits are written only under its own
 // name in the user's file.
 func overridden(t *testing.T) string {

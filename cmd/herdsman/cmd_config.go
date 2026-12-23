@@ -344,7 +344,7 @@ func configShow(a *configArgs, stdout, stderr io.Writer) error {
 	return nil
 }
 
-func configExport(a *configArgs, stdout, _ io.Writer) error {
+func configExport(a *configArgs, stdout, stderr io.Writer) error {
 	if a.format == "" {
 		return configUsageError("--format is required")
 	}
@@ -355,6 +355,13 @@ func configExport(a *configArgs, stdout, _ io.Writer) error {
 	data, err := config.ExportFile(path, a.format)
 	if err != nil {
 		return err
+	}
+	read, err := config.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	for _, warning := range read.Warnings {
+		fmt.Fprintln(stderr, "warning:", warning)
 	}
 	_, err = stdout.Write(data)
 	return err
