@@ -673,22 +673,14 @@ func (p *targetProc) pollExit() (bool, error) {
 	}
 }
 
+// SIGKILL cannot be caught; the moment before the pidfile is read, SIGQUIT,
+// and a -timeout panic can still escape cleanup.
 func (p *targetProc) stop() {
 	if p.stdin != nil {
 		_ = p.stdin.Close()
 	}
-	if p.orphan {
-		_ = syscall.Kill(-p.pid, syscall.SIGKILL)
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			if err := syscall.Kill(p.pid, 0); errors.Is(err, syscall.ESRCH) {
-				break
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-		untrackGroup(p.pid)
-	} else if !p.exited {
-		_ = syscall.Kill(-p.pid, syscall.SIGKILL)
+	_ = syscall.Kill(-p.pid, syscall.SIGKILL)
+	if !p.orphan && !p.exited {
 		select {
 		case err := <-p.exitCh:
 			p.exited, p.err = true, err
@@ -701,6 +693,14 @@ func (p *targetProc) stop() {
 			}
 		}
 	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := syscall.Kill(-p.pid, 0); errors.Is(err, syscall.ESRCH) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	untrackGroup(p.pid)
 	if p.master != nil {
 		_ = p.master.Close()
 	}
@@ -749,9 +749,7 @@ func startTarget(t *testing.T, fx *fixture, r *repeatEnv, env map[string]string)
 	p := &targetProc{pid: cmd.Process.Pid, cmd: cmd, exitCh: make(chan error, 1), stdin: stdin}
 	trackGroup(p.pid)
 	go func() {
-		err := cmd.Wait()
-		untrackGroup(p.pid)
-		p.exitCh <- err
+		p.exitCh <- cmd.Wait()
 	}()
 	if fx.interact != nil {
 		if err := fx.interact(stdin); err != nil {
@@ -1521,6 +1519,58 @@ func TestInheritedFDsAreClosedOnExec(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "total") && !strings.Contains(string(out), " -> ") && !strings.Contains(string(out), "fd") {
 		t.Errorf("descriptor listing did not run:\n%s", out)
+	}
+}
+
+func TestTargetStopKillsGroupAfterLeaderExit(t *testing.T) {
+	dir := t.TempDir()
+	pidPath := filepath.Join(dir, "child.pid")
+	cmd := exec.Command("/bin/sh", "-c", fmt.Sprintf("sleep 30 & echo $! > %q", pidPath))
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	trackGroup(cmd.Process.Pid)
+	p := &targetProc{pid: cmd.Process.Pid, cmd: cmd, exitCh: make(chan error, 1)}
+	go func() { p.exitCh <- cmd.Wait() }()
+	var child int
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if b, err := os.ReadFile(pidPath); err == nil {
+			if n, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && n > 1 {
+				child = n
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if child <= 1 {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		t.Fatal("child pid not written")
+	}
+	for time.Now().Before(deadline) {
+		if done, _ := p.pollExit(); done {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !p.exited {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		t.Fatal("leader did not exit")
+	}
+	if err := syscall.Kill(child, 0); err != nil {
+		t.Fatalf("child %d already gone before stop: %v", child, err)
+	}
+	p.stop()
+	if err := syscall.Kill(child, 0); !errors.Is(err, syscall.ESRCH) {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		t.Errorf("child %d survived stop after leader exit: %v", child, err)
+	}
+	groupsMu.Lock()
+	tracked := groups[cmd.Process.Pid]
+	groupsMu.Unlock()
+	if tracked {
+		t.Errorf("group %d still tracked after stop", cmd.Process.Pid)
 	}
 }
 

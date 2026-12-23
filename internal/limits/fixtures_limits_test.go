@@ -818,12 +818,15 @@ func evalFixture(t *testing.T, r *repeatEnv) *fixture {
 func launchViewFixture(t *testing.T, r *repeatEnv) *fixture {
 	coreFake := hctest.Start(t)
 	sleeper := exec.Command("sleep", "600")
+	sleeper.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := sleeper.Start(); err != nil {
 		t.Fatal(err)
 	}
+	trackGroup(sleeper.Process.Pid)
 	t.Cleanup(func() {
-		_ = sleeper.Process.Kill()
+		_ = syscall.Kill(-sleeper.Process.Pid, syscall.SIGKILL)
 		_ = sleeper.Wait()
+		untrackGroup(sleeper.Process.Pid)
 	})
 	ev, err := core.Evidence(core.SystemProcs{}, sleeper.Process.Pid)
 	if err != nil {
