@@ -706,7 +706,24 @@ func (s *SuggestService) machine(dir string) suggest.Machine {
 	return m
 }
 
-var remoteURLLine = regexp.MustCompile(`(?m)^\s*url\s*=\s*(\S+)\s*$`)
+var (
+	configSection = regexp.MustCompile(`^\s*\[(.*)\]\s*$`)
+	remoteURLLine = regexp.MustCompile(`^\s*url\s*=\s*(\S+)\s*$`)
+)
+
+// originURL reads the address of the origin remote from a git configuration.
+// Another remote, such as upstream, may come first.
+func originURL(config string) string {
+	origin := false
+	for line := range strings.Lines(config) {
+		if section := configSection.FindStringSubmatch(line); section != nil {
+			origin = section[1] == `remote "origin"`
+		} else if match := remoteURLLine.FindStringSubmatch(line); origin && match != nil {
+			return match[1]
+		}
+	}
+	return ""
+}
 
 // installed reads the skills folder: each folder is an id, and its git origin
 // is a repository, so that a skill under another name is still recognized.
@@ -723,8 +740,8 @@ func (s *SuggestService) installed() suggest.Installed {
 		if err != nil {
 			continue
 		}
-		if match := remoteURLLine.FindSubmatch(config); match != nil {
-			found.Repos = append(found.Repos, string(match[1]))
+		if url := originURL(string(config)); url != "" {
+			found.Repos = append(found.Repos, url)
 		}
 	}
 	return found

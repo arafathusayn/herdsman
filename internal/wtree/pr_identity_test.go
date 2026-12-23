@@ -3,9 +3,11 @@ package wtree_test
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/arafathusayn/herdsman/internal/daemon"
 )
@@ -244,5 +246,40 @@ func TestADefaultPortIsTheSameRemote(t *testing.T) {
 	got, err := goTo(w, "pr:38")
 	if err != nil || got.PushRemote != "someone" {
 		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+// The author of a pull request chooses its branch name, and approval of a hook
+// says nothing about that name.
+func TestAPullRequestsBranchNameNeverRunsInAHook(t *testing.T) {
+	for name, open := range map[string]func(*world) error{
+		"new": func(w *world) error {
+			_, err := w.service.New(context.Background(), daemon.WorktreeNewRequest{Dir: w.repo, Task: "review-it", From: "pr:41"})
+			return err
+		},
+		"go": func(w *world) error { _, err := goTo(w, "pr:41"); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			ran := filepath.Join(w.root, "ran")
+			w.config(t, map[string]any{"pre-start": "echo {{ branch }}", "post-start": "echo {{ branch }}", "pre-switch": "echo {{ branch }}", "post-switch": "echo {{ branch }}"})
+			if _, err := w.service.Hook(context.Background(), daemon.WorktreeHookRequest{Dir: w.repo, Approve: true}); err != nil {
+				t.Fatal(err)
+			}
+			sha := forkCommit(t, w, 41)
+			w.service.Repo = "acme/repo"
+			w.service.GH = fakeGH(t, w, forkBody(41, "x;touch${IFS}"+ran, sha, "fork"))
+			err := open(w)
+			if err == nil || !strings.Contains(err.Error(), "HERDSMAN_BRANCH") {
+				t.Errorf("got %v", err)
+			}
+			time.Sleep(200 * time.Millisecond) // a background hook would have run by now
+			if _, err := os.Stat(ran); err == nil {
+				t.Error("the branch name ran as a command")
+			}
+			if rows := git(t, w.repo, "worktree", "list"); name == "new" && strings.Contains(rows, "\n") {
+				t.Errorf("a worktree was left behind:\n%s", rows)
+			}
+		})
 	}
 }

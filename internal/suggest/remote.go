@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -90,7 +91,8 @@ type Remote struct {
 	CacheDir string
 	Git      Runner
 
-	mu sync.Mutex // one fetch at a time: FETCH_HEAD is per repository
+	once sync.Once
+	busy chan struct{} // holds one value while a fetch runs
 }
 
 // NewRemote returns a Remote that caches under cacheDir.
@@ -105,17 +107,28 @@ func execGit(limit int) Runner {
 		cmd.Env = gitEnv(os.Environ())
 		cmd.Stdin = bytes.NewReader(stdin)
 		stdout := &cappedBuffer{limit: limit}
-		var stderr bytes.Buffer
+		var stderr headBuffer
 		cmd.Stdout, cmd.Stderr = stdout, &stderr
 		err := cmd.Run()
 		if stdout.over {
 			return nil, fmt.Errorf("git %s: output is larger than %d bytes", args[0], limit)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+			return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.buf.String()))
 		}
 		return stdout.buf.Bytes(), nil
 	}
+}
+
+// headBuffer keeps the start of what is written and drops the rest: a remote
+// decides how much git prints.
+type headBuffer struct{ buf bytes.Buffer }
+
+const maxGitMessage = 64 << 10
+
+func (h *headBuffer) Write(p []byte) (int, error) {
+	h.buf.Write(p[:min(len(p), max(maxGitMessage-h.buf.Len(), 0))])
+	return len(p), nil
 }
 
 type cappedBuffer struct {
@@ -172,8 +185,13 @@ func (r *Remote) fetch(ctx context.Context, url, ref string) (Pin, []file, []Pro
 	if !refPattern.MatchString(ref) || strings.Contains(ref, "..") {
 		return Pin{}, nil, nil, badSource("%q is not a commit, tag or branch name", ref)
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.once.Do(func() { r.busy = make(chan struct{}, 1) })
+	select {
+	case r.busy <- struct{}{}:
+		defer func() { <-r.busy }()
+	case <-ctx.Done():
+		return Pin{}, nil, nil, ctx.Err()
+	}
 	commit, err := r.resolve(ctx, url, ref)
 	if err != nil {
 		return Pin{}, nil, nil, err
@@ -191,10 +209,14 @@ func (r *Remote) resolve(ctx context.Context, url, ref string) (string, error) {
 		return "", err
 	}
 	dir := r.gitDir(url)
-	if _, err := r.Git(ctx, nil, dir, "fetch", "--quiet", "--no-tags", "--no-auto-gc", "--no-recurse-submodules", "--depth=1", url, ref); err != nil {
+	// A ref of this call's own, not FETCH_HEAD: another process may fetch into
+	// the same cache at the same time.
+	fetched := "refs/herdsman/fetch/" + rand.Text()
+	if _, err := r.Git(ctx, nil, dir, "fetch", "--quiet", "--no-tags", "--no-auto-gc", "--no-recurse-submodules", "--depth=1", url, "+"+ref+":"+fetched); err != nil {
 		return "", err
 	}
-	out, err := r.Git(ctx, nil, dir, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
+	defer func() { _, _ = r.Git(context.WithoutCancel(ctx), nil, dir, "update-ref", "-d", fetched) }()
+	out, err := r.Git(ctx, nil, dir, "rev-parse", "--verify", fetched+"^{commit}")
 	if err != nil {
 		return "", err
 	}
@@ -298,6 +320,7 @@ type treeBlob struct{ name, hash string }
 func parseTree(ref SourceRef, tree []byte) ([]treeBlob, []Problem, error) {
 	var wanted []treeBlob
 	var problems []Problem
+	seen := 0 // refused files count too, so that the problems are bounded
 	for _, record := range strings.Split(string(tree), "\x00") {
 		if record == "" {
 			continue
@@ -313,7 +336,7 @@ func parseTree(ref SourceRef, tree []byte) ([]treeBlob, []Problem, error) {
 		if len(fields) != 4 {
 			return nil, nil, fmt.Errorf("malformed git tree line %q", record)
 		}
-		if len(wanted) == MaxSourceEntries {
+		if seen++; seen > MaxSourceEntries {
 			problems = append(problems, tooMany(ref))
 			break
 		}

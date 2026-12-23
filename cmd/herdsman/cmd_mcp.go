@@ -73,7 +73,11 @@ func mcpCaller(socket string) mcp.Caller {
 			return nil, err
 		}
 		defer res.Body.Close()
-		return io.ReadAll(io.LimitReader(res.Body, rpc.MaxBody))
+		reply, err := io.ReadAll(io.LimitReader(res.Body, rpc.MaxBody+1))
+		if err == nil && len(reply) > rpc.MaxBody {
+			return nil, rpc.Errorf(rpc.ResourceExhausted, "the reply is larger than %d bytes: ask for less", rpc.MaxBody)
+		}
+		return reply, err
 	}
 }
 

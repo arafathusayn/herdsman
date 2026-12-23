@@ -374,3 +374,39 @@ func TestApprovalsAreTheStoreTheConfigCommandReads(t *testing.T) {
 		t.Fatalf("still approved after clear: %v %v", ok, err)
 	}
 }
+
+func TestABranchNameThatAShellCanRunIsRefused(t *testing.T) {
+	config, err := Parse(map[string]any{
+		"pre-start":  "echo {{ branch }}",
+		"post-start": "echo {{ task }} \"$HERDSMAN_BRANCH\"",
+		"pre-commit": "echo '{{ branch | sanitize }}'",
+		"pre-merge":  "git diff {{ base }}",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, branch := range []string{"x;touch${IFS}y", "$(id)", "a`id`", "a&b", "a|b", "a'b", `a"b`, "a>b", "a(b)", "a b", "a\nb", "-rf", "#x", "a{b,c}", "!x", "~x", "feat/#skip", "feat/-rf", "feat/~x", "a\u00a0b", "a\u200bb", "a\xffb"} {
+		v := vars("/w")
+		v.Values["branch"], v.Values["base"] = branch, branch
+		for hook, name := range map[string]string{"pre-start": "branch", "pre-commit": "branch", "pre-merge": "base"} {
+			_, err := config.Plan(hook, v)
+			var unsafe *UnsafeValueError
+			if !errors.As(err, &unsafe) || unsafe.Name != name || unsafe.Value != branch {
+				t.Errorf("%s with %q: %v", hook, branch, err)
+			}
+		}
+		// A template that does not read the name still runs.
+		if _, err := config.Plan("post-start", v); err != nil {
+			t.Errorf("post-start with %q: %v", branch, err)
+		}
+	}
+	for _, branch := range []string{"feat/t1", "fix-#12", "user/ünï_1.2", "dependabot/npm_and_yarn/@types/node-20.1", "a+b=c", "HEAD~2", "HEAD^", "@{u}", "feat/हिन्दी", "fix/cafe\u0301", "feature/🚀", "feat/x-1#2"} {
+		v := vars("/w")
+		v.Values["branch"], v.Values["base"] = branch, branch
+		for hook := range config {
+			if _, err := config.Plan(hook, v); err != nil {
+				t.Errorf("%s with %q: %v", hook, branch, err)
+			}
+		}
+	}
+}

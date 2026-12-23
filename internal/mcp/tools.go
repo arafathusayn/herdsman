@@ -101,6 +101,10 @@ var peopleOnlyMethods = map[protoreflect.FullName]bool{
 	"herdsman.daemon.v1.MessageService.RetirePair":       true,
 	"herdsman.daemon.v1.MessageService.RevokeCredential": true,
 	"herdsman.daemon.v1.MessageService.ResetEvents":      true,
+	// A setup proof says that a person checked the sandbox, and a resolution is
+	// journaled as a person's word on a step whose outcome is unknown.
+	"herdsman.daemon.v1.MessageService.PutSetup":         true,
+	"herdsman.daemon.v1.MessageService.ResolveOperation": true,
 	"herdsman.daemon.v1.OpsService.Export":               true,
 	"herdsman.daemon.v1.OpsService.Import":               true,
 	"herdsman.config.v1.ConfigService.Set":               true,
