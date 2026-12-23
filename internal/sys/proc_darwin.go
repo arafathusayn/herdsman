@@ -20,3 +20,5 @@ func processStart(pid int) (time.Time, error) {
 	st := kp.Proc.P_starttime
 	return time.Unix(st.Sec, int64(st.Usec)*int64(time.Microsecond)), nil
 }
+
+func processBegan(pid int) (time.Time, error) { return processStart(pid) }

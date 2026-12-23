@@ -295,6 +295,51 @@ func TestStartWithinTheExecutionSecondIsNotOlder(t *testing.T) {
 	}
 }
 
+// ps on Linux shows a start up to two seconds early. The nearer reading decides
+// the age, and the identity keeps the time ps shows.
+func TestTheNearerReadingDecidesTheAge(t *testing.T) {
+	for name, tc := range map[string]struct {
+		began time.Time
+		older bool
+	}{
+		"created after the execution began":  {at("12:00:00").Add(950 * time.Millisecond), false},
+		"created before the execution began": {at("11:59:59").Add(900 * time.Millisecond), true},
+		"no nearer reading":                  {time.Time{}, true},
+	} {
+		snapshot := Snapshot{
+			Scope: Scope{Task: "api", Execution: execAPI, Worktree: "/w"}, Started: at("12:00:00").Add(900 * time.Millisecond),
+			Processes: []Process{{Pid: 5, Start: at("11:59:59"), Began: tc.began, Command: "x"}},
+			Cwds:      []CwdEntry{{Pid: 5, Path: "/w"}},
+		}
+		got := line(t, BuildPlan(snapshot), KindProcess, "5")
+		if slices.Contains(got.SharedWith, SharedOlder) != tc.older || got.Identity != ProcessIdentity(5, at("11:59:59")).String() {
+			t.Errorf("%s: shared %v, identity %s", name, got.SharedWith, got.Identity)
+		}
+	}
+}
+
+func TestAReadingThatDoesNotFitTheRowIsDropped(t *testing.T) {
+	row := Process{Pid: 5, Start: at("12:00:00")}
+	for name, tc := range map[string]struct {
+		began time.Time
+		err   error
+		kept  bool
+	}{
+		"within the error of ps":    {began: at("12:00:01").Add(990 * time.Millisecond), kept: true},
+		"a later process, same pid": {began: at("12:00:03")},
+		"before the row":            {began: at("11:59:59")},
+		"unreadable":                {began: at("12:00:01"), err: errors.New("gone")},
+	} {
+		r := &Reader{Began: func(int) (time.Time, error) { return tc.began, tc.err }}
+		if got := r.began(row); got.IsZero() == tc.kept {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	if got := (&Reader{}).began(row); !got.IsZero() {
+		t.Errorf("no reading: %v", got)
+	}
+}
+
 func TestRemoteClientMakesListenerShared(t *testing.T) {
 	snapshot := Snapshot{
 		Scope:       Scope{Task: "api", Execution: execAPI, Worktree: "/w", Ports: PortRange{First: 4100, Last: 4101}},

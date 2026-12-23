@@ -209,7 +209,7 @@ func (p *planner) port(listener Listener, owner *candidate, users []string) *can
 		c.ev.add(SignalCandidateListener)
 	} else if process, ok := p.byPid[listener.Pid]; ok {
 		c.line.Identity = ProcessIdentity(process.Pid, process.Start).String()
-		p.older(&c.ev, process.Start, false)
+		p.older(&c.ev, process.created(), false)
 	} else {
 		c.ev.Unverified = true
 	}

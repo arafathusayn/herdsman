@@ -34,6 +34,16 @@ func Identify(pid int) (Process, error) {
 	return Process{PID: pid, Start: start}, nil
 }
 
+// Began reads when the running process with this pid was created, as near as the
+// system can tell and never early. It is for comparing with other times, not for
+// identity: on Linux two reads of one process can differ a little.
+func Began(pid int) (time.Time, error) {
+	if pid <= 0 {
+		return time.Time{}, ErrNoProcess
+	}
+	return processBegan(pid)
+}
+
 // Same reports whether two identities name one process. On Linux the start time
 // is derived from the boot time, which moves when the clock is stepped, so a
 // difference means "not proven to be the same process", the safe reading for a
@@ -60,11 +70,7 @@ const userHZ = 100
 // <pid>/stat counts clock ticks since boot, and the btime line of stat is the
 // boot time in seconds.
 func startFromProc(root string, pid int) (time.Time, error) {
-	stat, err := os.ReadFile(filepath.Join(root, strconv.Itoa(pid), "stat"))
-	if err != nil {
-		return time.Time{}, mapGone(err, os.ErrNotExist, syscall.ESRCH)
-	}
-	ticks, err := parseStartTicks(stat)
+	ticks, err := ticksFromProc(root, pid)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -77,6 +83,15 @@ func startFromProc(root string, pid int) (time.Time, error) {
 		return time.Time{}, err
 	}
 	return time.Unix(boot+ticks/userHZ, (ticks%userHZ)*int64(time.Second/userHZ)), nil
+}
+
+// ticksFromProc reads a process's start time in clock ticks since boot.
+func ticksFromProc(root string, pid int) (int64, error) {
+	stat, err := os.ReadFile(filepath.Join(root, strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return 0, mapGone(err, os.ErrNotExist, syscall.ESRCH)
+	}
+	return parseStartTicks(stat)
 }
 
 // parseStartTicks finds the start time in a /proc/<pid>/stat line. The command
