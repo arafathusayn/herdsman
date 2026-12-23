@@ -689,6 +689,20 @@ func coreLaunches(op *ops.Operation) []core.Launch {
 	return out
 }
 
+// MayRunOf names the agents that the operations, a start and its verbs,
+// launched on herdr-core and that can still be at work.
+func MayRunOf(ctx context.Context, cp *core.Provider, launched ...*ops.Operation) []string {
+	var names []string
+	for _, op := range launched {
+		for _, l := range coreLaunches(op) {
+			if !slices.Contains(names, l.AgentName) && cp.MayRun(ctx, l) {
+				names = append(names, l.AgentName)
+			}
+		}
+	}
+	return names
+}
+
 // liveRecords are the agent's executions the daemon still wants running, on
 // every generation of the route: a resume after a stop launches new ones.
 func liveRecords(ctx context.Context, cp *core.Provider, d stepData) ([]runtime.Execution, error) {

@@ -131,6 +131,11 @@ func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 		// Harness kinds come from the core adapter registry, never herdr.
 		q.Kinds = core.Kinds()
 		c.watch(c.ctx, q.Core.Socket)
+		if !req.GetContinue() && latest != nil && (latest.State == ops.OpFailed || latest.State == ops.OpStale) {
+			if err := s.refuseSecondPair(ctx, c, q, latest); err != nil {
+				return nil, err
+			}
+		}
 	}
 	var plan *route.UpPlan
 	if req.GetContinue() && latest != nil {
@@ -186,6 +191,23 @@ func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 	}
 	s.d.driveLater(op.ID)
 	return &daemonv1.UpResponse{Start: startOf(op)}, nil
+}
+
+// refuseSecondPair refuses a newly planned start on herdr-core while an agent
+// of the failed one can still be at work: its launches are fresh, so it would
+// start a second set of agents next to the first. The person chooses whether to
+// go on with those agents, since the new plan can differ.
+func (s *routeService) refuseSecondPair(ctx context.Context, c *coreRuntime, q route.UpRequest, failed *ops.Operation) error {
+	verbs, err := s.controlOps(q.Repo, q.Route, failed.ID)
+	if err != nil {
+		return err
+	}
+	names := route.MayRunOf(ctx, c.provider(q.Core.Socket), append([]*ops.Operation{failed}, verbs...)...)
+	if len(names) == 0 {
+		return nil
+	}
+	return rpc.Errorf(rpc.FailedPrecondition, "the route's failed start left agents that may still run: %s; go on with them with: herdsman up %s --continue, or end them and begin again with: herdsman delete %s --force, then up",
+		strings.Join(names, ", "), q.Route, q.Route)
 }
 
 // heldNames are the names of every other route. A deleted one keeps its names,
