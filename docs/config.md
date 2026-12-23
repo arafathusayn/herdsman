@@ -231,7 +231,7 @@ RuntimeCore says how to reach herdr-core. A new route resolves its endpoint once
 
 | Key | Type | Description |
 | --- | --- | --- |
-| `binary` | string | The hc program Herdsman runs, such as in `herdsman doctor`; a bare name is looked up on PATH. The default is "hc". The daemon itself reaches core over its socket. |
+| `binary` | string | The hc program Herdsman runs, such as in `herdsman doctor`; a bare name is looked up on PATH. The default is "hc". The daemon itself reaches core over its socket. A file inside a repository cannot set it, because the repository would choose what runs, unless -c or HERDSMAN_CONFIG names that file. |
 | `socket` | string | An absolute socket path. Unset resolves the session under hc's path rules (XDG_RUNTIME_DIR, else the state directory). |
 | `session` | string | The core session, one path segment. The default is "default". A socket and a session that name different endpoints stop the run with both named. |
 | `connect_timeout` | string | How long a connection to core may take to answer, such as "5s". The default is 5 seconds. |
@@ -244,7 +244,7 @@ RuntimeApp says which native herdr app shows a route's agents. The app's binding
 
 | Key | Type | Description |
 | --- | --- | --- |
-| `binary` | string | The app program; a bare name is looked up on PATH. The default is "herdr-app". |
+| `binary` | string | The app program; a bare name is looked up on PATH. The default is "herdr-app". As for core, a file inside a repository cannot set it. |
 | `home` | string | An absolute app home; unset means the user's main app. |
 | `visibility_timeout` | string | How long to wait for an agent to appear in the app, such as "15s". The default is 15 seconds. |
 

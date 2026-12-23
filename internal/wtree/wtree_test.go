@@ -410,6 +410,41 @@ func TestAPathSelectsTheWorktreeItLeadsTo(t *testing.T) {
 	}
 }
 
+// A worktree moved by hand stays listed at its old path, which can lead into
+// another worktree by now. It must not be taken for that one.
+func TestAPathIsNotAMovedWorktreesOldPlace(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	two := filepath.Join(root, "two")
+	if err := os.MkdirAll(two, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, link := range []string{"one", "three"} {
+		if err := os.Symlink("two", filepath.Join(root, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	moved, other := Row{Task: "moved", Path: filepath.Join(root, "one")}, Row{Task: "other", Path: filepath.Join(root, "three")}
+	for name, c := range map[string]struct {
+		rows []Row
+		want string
+	}{
+		"listed first":            {[]Row{moved, {Task: "second", Path: two}}, "second"},
+		"listed last":             {[]Row{{Task: "second", Path: two}, moved}, "second"},
+		"nothing listed there":    {[]Row{moved, other}, ""},
+		"one worktree by a link ": {[]Row{moved}, "moved"},
+	} {
+		for _, in := range []string{two, two + "/two.txt", filepath.Join(root, "one", "two.txt")} {
+			row, err := ResolveSelector(Selector{Kind: SelectName, Value: in}, SelectContext{Rows: c.rows})
+			if c.want == "" && err == nil || c.want != "" && (err != nil || row.Task != c.want) {
+				t.Errorf("%s, %s: %q %v, want %q", name, in, row.Task, err, c.want)
+			}
+		}
+	}
+}
+
 func TestResolveSelectorFailures(t *testing.T) {
 	rows := selectorRows()
 	cases := []struct {

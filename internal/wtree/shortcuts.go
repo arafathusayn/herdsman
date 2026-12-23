@@ -170,7 +170,24 @@ func selectPath(rows []Row, path string) (Row, bool, error) {
 	if !ok {
 		return Row{}, false, nil
 	}
-	return rows[slices.IndexFunc(resolved, func(row Row) bool { return row.Path == found.Path })], true, nil
+	// A worktree that was moved by hand stays listed at its old path. When that
+	// path now leads into another worktree, the one listed there itself is meant.
+	var here, listed []int
+	for i := range resolved {
+		if resolved[i].Path == found.Path {
+			here = append(here, i)
+			if filepath.Clean(rows[i].Path) == found.Path {
+				listed = append(listed, i)
+			}
+		}
+	}
+	if len(here) > 1 && len(listed) == 1 {
+		here = listed
+	}
+	if len(here) > 1 {
+		return Row{}, false, fmt.Errorf("%s and %s both lead to %s; run git worktree repair or prune first", rows[here[0]].Path, rows[here[1]].Path, found.Path)
+	}
+	return rows[here[0]], true, nil
 }
 
 // follow resolves an absolute path one part at a time, as the kernel does: a
