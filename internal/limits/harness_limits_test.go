@@ -832,7 +832,7 @@ func evaluateScenarioBudget(f *File, spec scenarioSpec, sum ScenarioSummary, rer
 	if f == nil {
 		return sum, nil
 	}
-	e, ok := Lookup(f, runtime.GOOS, spec.command, spec.scenario)
+	e, ok := Lookup(f, runtime.GOOS, runtime.GOARCH, spec.command, spec.scenario)
 	if !ok || sum.Status != "ok" {
 		return sum, nil
 	}

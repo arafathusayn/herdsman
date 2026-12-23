@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -19,8 +21,13 @@ func TestEmbeddedBudgetsSchema(t *testing.T) {
 	if f.Entries == nil {
 		t.Error("entries is nil; want empty array")
 	}
-	if len(f.Entries) != 0 {
-		t.Errorf("entries has %d items; want 0 placeholder", len(f.Entries))
+	for i, e := range f.Entries {
+		if e.OS == "" || e.Arch == "" || e.Command == "" || e.Scenario == "" || e.WindowMS <= 0 {
+			t.Errorf("entry %d is incomplete: %+v", i, e)
+		}
+	}
+	if _, err := parseFile([]byte(`{"schema":1,"entries":[{"os":"linux","arch":"amd64","command":"wait","scenario":"idle","window_ms":20000,"budgets":{"cpu_ms":-1}}]}`)); err == nil {
+		t.Error("parseFile accepted a negative budget")
 	}
 	if f.Formula.CPU == "" || f.Formula.PeakRSS == "" || f.Formula.Growth == "" || f.Formula.FDelta != 2 {
 		t.Errorf("formula = %+v", f.Formula)
@@ -98,16 +105,26 @@ func TestBudgetFormulaFromFiveRuns(t *testing.T) {
 func TestBudgetLookup(t *testing.T) {
 	f := &File{Schema: 1, Entries: []Entry{
 		{OS: "linux", Arch: "amd64", Command: "web", Scenario: "idle"},
+		{OS: "linux", Arch: "arm64", Command: "web", Scenario: "idle"},
 		{OS: "linux", Arch: "amd64", Command: "web", Scenario: "light"},
 	}}
-	if e, ok := Lookup(f, "linux", "web", "light"); !ok || e.Scenario != "light" {
+	if e, ok := Lookup(f, "linux", "amd64", "web", "light"); !ok || e.Scenario != "light" {
 		t.Errorf("Lookup light = %+v, %v", e, ok)
 	}
-	if _, ok := Lookup(f, "linux", "web", "missing"); ok {
+	if e, ok := Lookup(f, "linux", "arm64", "web", "idle"); !ok || e.Arch != "arm64" {
+		t.Errorf("Lookup arm64 idle = %+v, %v; want arm64", e, ok)
+	}
+	if _, ok := Lookup(f, "linux", "riscv64", "web", "idle"); ok {
+		t.Error("Lookup fell back to another architecture")
+	}
+	if _, ok := Lookup(f, "linux", "amd64", "web", "missing"); ok {
 		t.Error("Lookup found missing scenario")
 	}
-	if _, ok := Lookup(f, "darwin", "web", "idle"); ok {
+	if _, ok := Lookup(f, "darwin", "amd64", "web", "idle"); ok {
 		t.Error("Lookup found wrong OS")
+	}
+	if _, ok := Lookup(nil, "linux", "amd64", "web", "idle"); ok {
+		t.Error("Lookup(nil) found an entry")
 	}
 }
 
@@ -205,5 +222,122 @@ func TestBuildBudgetsRejectsNonOKScenario(t *testing.T) {
 	}
 	if _, err := BuildFromArtifacts(root); err == nil {
 		t.Error("BuildFromArtifacts accepted a non-ok scenario summary")
+	}
+}
+
+func TestParseFileRejectsInvalid(t *testing.T) {
+	good := `{"schema":1,"formula":{"cpu":"x","peak_rss":"x","growth":"x","fd_delta":2},` +
+		`"watchdog_slack":{"cpu_multiplier":2,"peak_rss_extra":"x","growth_multiplier":2,"fd_multiplier":2},` +
+		`"entries":[{"os":"linux","arch":"amd64","command":"wait","scenario":"idle","window_ms":20000,` +
+		`"baseline":{"cpu_ms_median":1},"budgets":{"cpu_ms":1},"watchdog":{"cpu_ms_per_30s":1}}]}`
+	if _, err := parseFile([]byte(good)); err != nil {
+		t.Fatalf("valid file rejected: %v", err)
+	}
+	cases := []struct {
+		name string
+		data string
+	}{
+		{"trailing", good + `{"schema":1}`},
+		{"missing os", strings.Replace(good, `"os":"linux"`, `"os":""`, 1)},
+		{"missing arch", strings.Replace(good, `"arch":"amd64"`, `"arch":""`, 1)},
+		{"missing command", strings.Replace(good, `"command":"wait"`, `"command":""`, 1)},
+		{"missing scenario", strings.Replace(good, `"scenario":"idle"`, `"scenario":""`, 1)},
+		{"zero window", strings.Replace(good, `"window_ms":20000`, `"window_ms":0`, 1)},
+		{"negative window", strings.Replace(good, `"window_ms":20000`, `"window_ms":-1`, 1)},
+		{"negative baseline", strings.Replace(good, `"cpu_ms_median":1`, `"cpu_ms_median":-1`, 1)},
+		{"negative budget", strings.Replace(good, `"cpu_ms":1`, `"cpu_ms":-1`, 1)},
+		{"negative watchdog", strings.Replace(good, `"cpu_ms_per_30s":1`, `"cpu_ms_per_30s":-1`, 1)},
+		{"duplicate key", strings.Replace(good, `]}`,
+			`,{"os":"linux","arch":"amd64","command":"wait","scenario":"idle","window_ms":20000}]}`, 1)},
+	}
+	for _, tc := range cases {
+		if _, err := parseFile([]byte(tc.data)); err == nil {
+			t.Errorf("parseFile accepted %s", tc.name)
+		}
+	}
+}
+
+func TestMedianEvenMean(t *testing.T) {
+	if got := medianFloat([]float64{10, 20}); got != 15 {
+		t.Errorf("medianFloat([10 20]) = %v; want 15", got)
+	}
+	if got := medianInt64([]int64{10, 20}); got != 15 {
+		t.Errorf("medianInt64([10 20]) = %v; want 15", got)
+	}
+	if got := medianFloat([]float64{30, 10, 20, 40}); got != 25 {
+		t.Errorf("medianFloat([30 10 20 40]) = %v; want 25", got)
+	}
+}
+
+func TestBuildBudgetsRefusesSymlinkAndOversize(t *testing.T) {
+	cp := []float64{10, 20, 30, 40, 50}
+	peak := []int64{100 << 20, 100 << 20, 100 << 20, 100 << 20, 100 << 20}
+	root := t.TempDir()
+	for i := 0; i < 5; i++ {
+		writeSummary(t, filepath.Join(root, "job-"+string(rune('a'+i))), makeSummary("run-"+string(rune('a'+i)), cp[i], peak[i], "ubuntu/24.04", "go1.27.5"))
+	}
+	linkJob := filepath.Join(root, "job-a")
+	linkPath := filepath.Join(linkJob, "job-summary.json")
+	target := filepath.Join(t.TempDir(), "target.json")
+	data, err := json.MarshalIndent(makeSummary("run-a", cp[0], peak[0], "ubuntu/24.04", "go1.27.5"), "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(linkPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BuildFromArtifacts(root); err == nil {
+		t.Error("BuildFromArtifacts followed a symlinked job-summary.json")
+	} else if !strings.Contains(err.Error(), linkPath) {
+		t.Errorf("symlink error %q does not name %s", err, linkPath)
+	}
+
+	bigRoot := t.TempDir()
+	for i := 0; i < 5; i++ {
+		writeSummary(t, filepath.Join(bigRoot, "job-"+string(rune('a'+i))), makeSummary("run-"+string(rune('a'+i)), cp[i], peak[i], "ubuntu/24.04", "go1.27.5"))
+	}
+	bigPath := filepath.Join(bigRoot, "job-a", "job-summary.json")
+	if err := os.WriteFile(bigPath, append(data, make([]byte, 16<<20+1)...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BuildFromArtifacts(bigRoot); err == nil {
+		t.Error("BuildFromArtifacts accepted a job-summary larger than 16 MiB")
+	} else if !strings.Contains(err.Error(), bigPath) {
+		t.Errorf("size error %q does not name %s", err, bigPath)
+	}
+
+	fifoRoot := t.TempDir()
+	for i := 0; i < 5; i++ {
+		writeSummary(t, filepath.Join(fifoRoot, "job-"+string(rune('a'+i))), makeSummary("run-"+string(rune('a'+i)), cp[i], peak[i], "ubuntu/24.04", "go1.27.5"))
+	}
+	fifoPath := filepath.Join(fifoRoot, "job-a", "job-summary.json")
+	if err := os.Remove(fifoPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BuildFromArtifacts(fifoRoot); err == nil {
+		t.Error("BuildFromArtifacts accepted a FIFO job-summary.json")
+	} else if !strings.Contains(err.Error(), fifoPath) {
+		t.Errorf("FIFO error %q does not name %s", err, fifoPath)
+	}
+}
+
+func TestBuildBudgetsRejectsEmptyScenarios(t *testing.T) {
+	root := t.TempDir()
+	for i := 0; i < 5; i++ {
+		sum := makeSummary("run-"+string(rune('a'+i)), 10, 100<<20, "ubuntu/24.04", "go1.27.5")
+		sum.Scenarios = nil
+		writeSummary(t, filepath.Join(root, "job-"+string(rune('a'+i))), sum)
+	}
+	if _, err := BuildFromArtifacts(root); err == nil {
+		t.Error("BuildFromArtifacts accepted job summaries without scenarios")
 	}
 }
