@@ -201,12 +201,16 @@ func helperIgnoredHUP() {
 }
 
 func helperListChildFDs() {
-	cmd := exec.Command("/bin/sh", "-c", "ls -l /proc/self/fd 2>/dev/null || ls -l /dev/fd")
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
+	var st syscall.Stat_t
+	if err := syscall.Fstat(3, &st); err != nil {
+		if errors.Is(err, syscall.EBADF) {
+			fmt.Println("fd3=closed")
+			os.Exit(0)
+		}
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	fmt.Println("fd3=open")
 	os.Exit(0)
 }
 
@@ -1512,13 +1516,10 @@ func TestInheritedFDsAreClosedOnExec(t *testing.T) {
 	cmd.ExtraFiles = []*os.File{f}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("fd list helper: %v\n%s", err, out)
+		t.Fatalf("fd helper: %v\n%s", err, out)
 	}
-	if strings.Contains(string(out), f.Name()) {
-		t.Errorf("child inherited the inherited descriptor %s:\n%s", f.Name(), out)
-	}
-	if !strings.Contains(string(out), "total") && !strings.Contains(string(out), " -> ") && !strings.Contains(string(out), "fd") {
-		t.Errorf("descriptor listing did not run:\n%s", out)
+	if got := strings.TrimSpace(string(out)); got != "fd3=closed" {
+		t.Errorf("fd3 result = %q; want %q", got, "fd3=closed")
 	}
 }
 
