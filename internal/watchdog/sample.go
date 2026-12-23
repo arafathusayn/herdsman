@@ -24,8 +24,6 @@ type sampler interface {
 
 var sysSelf = sys.Self
 
-// osSample reads the process itself, while limits budgets are measured over
-// the processor tree; budgets are therefore looser than what is checked here.
 func triggerBytes(goos string, s sys.Sample) int64 {
 	if goos == "darwin" {
 		return s.PrivateBytes
@@ -33,6 +31,8 @@ func triggerBytes(goos string, s sys.Sample) int64 {
 	return s.RSSBytes
 }
 
+// osSample reads the process itself, while limits budgets are measured over
+// the process tree; budgets are therefore looser than what is checked here.
 func osSample(goos string, s sys.Sample) sample {
 	return sample{
 		CPU:     s.CPU,
