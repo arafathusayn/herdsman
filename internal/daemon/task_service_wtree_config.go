@@ -124,6 +124,7 @@ func (s *WorktreeService) loadSettings(ctx context.Context, r *repository) error
 		r.hooks, err = hooks.Parse(written)
 		return err
 	}
+	r.settings = loaded
 	raw := written
 	if raw == nil {
 		raw = loadedHooks(loaded.Config.GetHooks())

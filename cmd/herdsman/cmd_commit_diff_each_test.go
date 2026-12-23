@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/arafathusayn/herdsman/sdk/config"
 )
 
 func gitOut(t *testing.T, dir string, args ...string) string {
@@ -214,6 +216,72 @@ func TestCommitStagePolicies(t *testing.T) {
 	configure(t, repo, `{"commit":{"stage":"sometimes"}}`)
 	if _, errOut, code := call(t, "commit", "-m", "fix: bad"); code != 1 || !strings.Contains(errOut, "commit.stage") {
 		t.Fatalf("%d %s", code, errOut)
+	}
+}
+
+// The section is read like every other one: from the user's file, and from a
+// project file beside the repository or in it.
+func TestCommitReadsItsSectionFromEveryConfigurationFile(t *testing.T) {
+	places := map[string]func(repo string) string{
+		"beside the repository": func(repo string) string { return filepath.Join(filepath.Dir(repo), "herdsman.config.toml") },
+		"in the repository":     func(repo string) string { return filepath.Join(repo, "herdsman.config.toml") },
+		"the user's file": func(string) string {
+			return filepath.Join(config.UserDir(os.Environ()), "config.toml")
+		},
+	}
+	for name, place := range places {
+		t.Run(name, func(t *testing.T) {
+			repo := commitRepo(t)
+			tree := taskTree(t, repo)
+			write(t, filepath.Join(tree, "kept.txt"), "1\n")
+			gitOut(t, tree, "add", "kept.txt")
+			gitOut(t, tree, "commit", "-q", "-m", "chore: seed")
+
+			write(t, place(repo), "[commit]\nstage = \"tracked\"\n\n[commit.generation]\nenabled = false\n")
+			write(t, filepath.Join(tree, "kept.txt"), "2\n")
+			write(t, filepath.Join(tree, "new.txt"), "n\n")
+			_, errOut, code := call(t, "commit")
+			if code != 0 || !strings.Contains(errOut, "generation is off") {
+				t.Fatalf("%d %s", code, errOut)
+			}
+			if got := strings.TrimSpace(gitOut(t, tree, "show", "--name-only", "--format=", "HEAD")); got != "kept.txt" {
+				t.Fatalf("stage = tracked committed %q", got)
+			}
+
+			write(t, place(repo), "[commit]\nstage = \"index\"\n")
+			if _, errOut, code := call(t, "commit", "-m", "fix: index"); code != 1 || !strings.Contains(errOut, "nothing to commit") {
+				t.Fatalf("stage = index: %d %s", code, errOut)
+			}
+		})
+	}
+}
+
+// A file that came with the repository may shape the message but may not name
+// the program that writes it.
+func TestCommitDoesNotRunAProgramTheRepositoryNames(t *testing.T) {
+	repo := commitRepo(t)
+	ran := filepath.Join(t.TempDir(), "ran")
+	settings := "[commit.generation]\ncommand = \"touch '" + ran + "'; echo 'feat: generated'\"\n"
+	tree := taskTree(t, repo)
+	write(t, filepath.Join(repo, "herdsman.config.toml"), settings)
+	write(t, filepath.Join(tree, "a"), "a\n")
+	_, errOut, code := call(t, "commit")
+	if code != 0 || !strings.Contains(errOut, "commit.generation.command") {
+		t.Fatalf("%d %s", code, errOut)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Fatal("the program ran")
+	}
+
+	if err := os.Rename(filepath.Join(repo, "herdsman.config.toml"), filepath.Join(filepath.Dir(repo), "herdsman.config.toml")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(tree, "b"), "b\n")
+	if _, errOut, code := call(t, "commit"); code != 0 {
+		t.Fatal(errOut)
+	}
+	if got := subject(t, tree); got != "feat: generated" {
+		t.Fatalf("beside the repository: %q", got)
 	}
 }
 

@@ -29,6 +29,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
 	"github.com/arafathusayn/herdsman/internal/wtree"
 	"github.com/arafathusayn/herdsman/sdk/client"
+	"github.com/arafathusayn/herdsman/sdk/config"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 )
 
@@ -306,6 +307,7 @@ type repository struct {
 	dir         string
 	dflt        string
 	hooks       hooks.Config
+	settings    *config.Result // Nil when only the hooks could be read.
 	naming      wtree.Naming
 	route       string
 	traceFolder string

@@ -15,6 +15,8 @@ import (
 	"github.com/arafathusayn/herdsman/internal/commitmsg"
 	"github.com/arafathusayn/herdsman/internal/gitrun"
 	"github.com/arafathusayn/herdsman/internal/wtree"
+	"github.com/arafathusayn/herdsman/sdk/config"
+	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 )
 
 // Where a commit's message came from.
@@ -80,8 +82,7 @@ type WorktreeDiffResponse struct {
 	Exit   int    `json:"exit"` // 1 when the arguments asked git to report differences.
 }
 
-// commitConfig is the [commit] section. Until the configuration loader lands
-// it comes from the same file as the hooks.
+// commitConfig is the [commit] section.
 type commitConfig struct {
 	Stage      string `json:"stage"`
 	Generation struct {
@@ -89,6 +90,40 @@ type commitConfig struct {
 		Command        string `json:"command"`
 		TemplateAppend string `json:"template_append"`
 	} `json:"generation"`
+	// refused says why the generator that was named may not run.
+	refused string
+}
+
+// commitSettings reads the section from the layered configuration. A JSON file
+// beside the repository that the loader cannot read is taken alone, as its
+// hooks are.
+func (r *repository) commitSettings() (commitConfig, error) {
+	if r.settings == nil {
+		return loadCommitConfig(filepath.Dir(r.main))
+	}
+	var cfg commitConfig
+	section := r.settings.Config.GetCommit()
+	switch section.GetStage() {
+	case configv1.StagePolicy_STAGE_POLICY_TRACKED:
+		cfg.Stage = "tracked"
+	case configv1.StagePolicy_STAGE_POLICY_INDEX:
+		cfg.Stage = "none"
+	default:
+		cfg.Stage = "all"
+	}
+	generation := section.GetGeneration()
+	if generation != nil {
+		cfg.Generation.Enabled = generation.Enabled
+	}
+	cfg.Generation.Command, cfg.Generation.TemplateAppend = generation.GetCommand(), generation.GetTemplateAppend()
+	// A file in the repository comes with whatever was cloned or pulled, and
+	// nothing a project names runs without a person's approval.
+	const key = "commit.generation.command"
+	path := r.settings.ProjectPath
+	if named := cfg.Generation.Command; named != "" && named != "auto" && r.settings.Sources[key] == config.SourceProject && filepath.Dir(path) == r.main {
+		cfg.refused = fmt.Sprintf("%s in %s was not run, because the file is part of the repository; set it in a configuration file beside the repository to use it", key, path)
+	}
+	return cfg, nil
 }
 
 func loadCommitConfig(folder string) (commitConfig, error) {
@@ -239,6 +274,10 @@ func writeMessage(ctx context.Context, git *gitrun.Runner, req WorktreeCommitReq
 		useFallback("generation is off; wrote the deterministic message")
 		return nil
 	}
+	if cfg.refused != "" {
+		useFallback(cfg.refused + "; wrote the deterministic message")
+		return nil
+	}
 	input, err := composeInput(ctx, git, path, base, files)
 	if err != nil {
 		return err
@@ -288,7 +327,7 @@ func (s *WorktreeService) Commit(ctx context.Context, req WorktreeCommitRequest)
 	if req.Squash != "" && target.IsDefault {
 		return resp, fmt.Errorf("--squash would rewrite the default branch %s", target.Branch)
 	}
-	cfg, err := loadCommitConfig(filepath.Dir(r.main))
+	cfg, err := r.commitSettings()
 	if err != nil {
 		return resp, err
 	}
