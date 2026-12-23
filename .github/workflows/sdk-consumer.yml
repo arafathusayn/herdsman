@@ -20,5 +20,9 @@ jobs:
           go-version-file: go.mod
       - name: Build the consumer
         # On a pull request github.sha is a merge commit Go cannot fetch by id;
-        # the head commit is the one that was pushed.
-        run: .github/scripts/sdk-consumer.sh "${{ github.event.pull_request.head.sha || github.sha }}"
+        # the head commit is the one that was pushed, to the fork when the pull
+        # request comes from one.
+        env:
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          SOURCE: ${{ github.event.pull_request.head.repo.clone_url }}
+        run: .github/scripts/sdk-consumer.sh "$COMMIT" "$SOURCE"

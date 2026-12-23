@@ -88,6 +88,7 @@ func TestRestartStartsANewEpochWithItsOwnSequence(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	core.Settle()
 	updates := make(chan hc.Update, 32)
 	ctx, cancel := context.WithCancel(testCtx(t))
 	done := make(chan error, 1)

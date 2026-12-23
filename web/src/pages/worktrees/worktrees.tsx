@@ -91,7 +91,10 @@ export function WorktreesPage() {
           </>
         )}
       </Show>
-      <NotServed what="Queueing teardown, clean, down and undo" terminal="herdsman teardown <task>" />
+      <NotServed
+        what="Teardown, clean, down and undo"
+        terminal="herdsman teardown | clean | down <task>, herdsman undo"
+      />
     </PageFrame>
   );
 }

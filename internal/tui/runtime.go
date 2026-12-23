@@ -13,6 +13,9 @@ const (
 	leaveScreen = "\r\n\x1b[?2004l\x1b[?25h"
 
 	defaultEscDelay = 50 * time.Millisecond
+
+	// closeGrace is how long commands may still answer after the input ended.
+	closeGrace = time.Second
 )
 
 // ErrInputClosed is returned when the input ends while a program is running.
@@ -73,6 +76,7 @@ type loop struct {
 	term     Terminal
 	msgs     chan Msg
 	done     chan struct{}
+	running  int // Commands whose result has not arrived.
 	finished bool
 }
 
@@ -90,13 +94,14 @@ func Run(ctx context.Context, m Model, o Options) (final Model, err error) {
 	if err != nil {
 		return m, fmt.Errorf("tui: terminal size: %w", err)
 	}
-	if _, err := io.WriteString(o.Out, enterScreen); err != nil {
-		return m, err
-	}
+	// Before the first write, which may reach the terminal in part.
 	defer func() {
 		_, leaveErr := io.WriteString(o.Out, leaveScreen)
 		err = errors.Join(err, leaveErr)
 	}()
+	if _, err := io.WriteString(o.Out, enterScreen); err != nil {
+		return m, err
+	}
 
 	l := &loop{
 		model:  m,
@@ -119,21 +124,29 @@ func (l *loop) run(ctx context.Context, o Options, first Resize) (Model, error) 
 	}
 
 	var parser Parser
-	var esc <-chan time.Time
+	var esc, closing <-chan time.Time
+	input := o.In.chunks
 	for !l.finished {
+		if input == nil && l.running == 0 {
+			return l.model, fmt.Errorf("%w: %w", ErrInputClosed, o.In.err)
+		}
 		var batch []Msg
 		select {
 		case <-ctx.Done():
 			return l.model, ctx.Err()
-		case chunk, ok := <-o.In.chunks:
+		case chunk, ok := <-input:
 			if !ok {
-				return l.model, fmt.Errorf("%w: %w", ErrInputClosed, o.In.err)
+				// A command such as Quit may still be on its way.
+				input, closing = nil, time.After(closeGrace)
+				continue
 			}
 			batch = parser.Feed(chunk)
 			esc = nil
 			if parser.Pending() {
 				esc = time.After(delay)
 			}
+		case <-closing:
+			return l.model, fmt.Errorf("%w: %w", ErrInputClosed, o.In.err)
 		case <-esc:
 			batch = parser.Flush()
 			esc = nil
@@ -147,6 +160,7 @@ func (l *loop) run(ctx context.Context, o Options, first Resize) (Model, error) 
 			}
 			batch = []Msg{Resize{Cols: cols, Rows: rows}}
 		case msg := <-l.msgs:
+			l.running--
 			batch = []Msg{msg}
 		}
 		if err := l.handle(batch...); err != nil {
@@ -186,6 +200,7 @@ func (l *loop) dispatch(cmd Cmd) {
 	if cmd == nil {
 		return
 	}
+	l.running++
 	go func() {
 		msg := cmd()
 		select {
