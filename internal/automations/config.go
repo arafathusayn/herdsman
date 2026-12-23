@@ -36,9 +36,10 @@ const (
 
 var builtins = []string{BuiltinRoutePause, BuiltinTaskStart}
 
-// A filter would receive the shell reference that stands in for a value, not
-// the value, and quietly produce nonsense.
-var templateFilter = regexp.MustCompile(`\{\{[^}]*\|`)
+// The one thing a template may do is name a variable. A filter, a function or a
+// condition would receive the marker that stands in for a value, not the value,
+// and quietly produce nonsense or a broken marker.
+var templateVariable = regexp.MustCompile(`\{\{-?\s*[a-z_]+\s*-?\}\}`)
 
 // Rule is one event kind and its action. Timeout zero means the engine's.
 type Rule struct {
@@ -112,8 +113,8 @@ func checkBody(rule Rule) error {
 		if strings.TrimSpace(rule.Body) == "" {
 			return errors.New("run is empty")
 		}
-		if templateFilter.MatchString(rule.Body) {
-			return errors.New("run: template filters are not available here, because values reach the shell as variables")
+		if strings.Contains(templateVariable.ReplaceAllString(rule.Body, ""), "{{") {
+			return errors.New("run: only {{ name }} is available here, with no filter or function, because values reach the shell as variables")
 		}
 	case KindBuiltin:
 		if !slices.Contains(builtins, rule.Body) {
