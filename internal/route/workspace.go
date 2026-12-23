@@ -88,18 +88,15 @@ func (d stepData) paneFolder() string {
 // place is where the step's prelude command runs.
 func (d stepData) place() launch.Place { return launch.Place{Cwd: d.paneFolder(), Env: d.Env} }
 
-// panePrefix starts the name of every record of how a pane was opened.
-const panePrefix = "pane-"
-
 // paneRecord is the file that says how one pane was opened.
 func paneRecord(d stepData, pane string) string {
-	return filepath.Join(d.Folder, ".steps", panePrefix+"id-"+url.PathEscape(pane))
+	return filepath.Join(d.Folder, ".steps", "pane-id-"+url.PathEscape(pane))
 }
 
 // olderPaneRecord says how the pane with the step's label was opened, when an
 // earlier version opened it and kept no record of its own.
 func olderPaneRecord(d stepData) string {
-	return filepath.Join(d.Folder, ".steps", panePrefix+"label-"+d.Label)
+	return filepath.Join(d.Folder, ".steps", "pane-label-"+d.Label)
 }
 
 // opening is a checksum of what a pane keeps from its opening for as long as it

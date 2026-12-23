@@ -276,7 +276,12 @@ func TestAPaneOfOtherSettingsIsNotUsed(t *testing.T) {
 					t.Fatal(records, err)
 				}
 				for _, record := range records {
+					// An interrupted upgrade leaves some of the records, of any label.
 					if legacy && refused == 0 {
+						other := filepath.Join(filepath.Dir(record), "pane-label-adjutant")
+						if err := os.WriteFile(other, nil, 0o600); err != nil {
+							t.Fatal(err)
+						}
 						if err := os.Remove(record); err != nil {
 							t.Fatal(err)
 						}
