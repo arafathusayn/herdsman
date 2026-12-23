@@ -109,6 +109,25 @@ func (c *Client) AgentPrompt(ctx context.Context, target, text string) error {
 	return c.Call(ctx, "agent.prompt", map[string]any{"target": target, "text": text}, nil)
 }
 
+// promptWaitMargin is what the server gets beyond the timeout it keeps itself.
+const promptWaitMargin = 10 * time.Second
+
+// AgentPromptWait is AgentPrompt that also waits until the agent, having
+// started on the text, shows one of the statuses. The server watches from
+// before it types, so the status an idle agent already shows does not count.
+// ErrWaitTimeout says the agent started and did not get there in time.
+func (c *Client) AgentPromptWait(ctx context.Context, target, text string, until []Status, timeout time.Duration) error {
+	wctx, cancel := context.WithTimeout(ctx, timeout+promptWaitMargin)
+	defer cancel()
+	err := c.Call(wctx, "agent.prompt", map[string]any{"target": target, "text": text,
+		"wait": map[string]any{"until": until, "timeout_ms": timeout.Milliseconds()}}, nil)
+	var he *Error
+	if errors.As(err, &he) && he.Code == "timeout" || wctx.Err() != nil && ctx.Err() == nil {
+		return ErrWaitTimeout
+	}
+	return err
+}
+
 // TabFocus focuses a tab ("tab.focus").
 func (c *Client) TabFocus(ctx context.Context, tabID string) error {
 	return c.Call(ctx, "tab.focus", map[string]any{"tab_id": tabID}, nil)

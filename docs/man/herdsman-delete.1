@@ -9,12 +9,13 @@ Refuses while an agent of the route runs, unless --force, which stops the route
 first. Takes a snapshot of the route folder and private inbox through the
 recovery pipeline, and removes nothing unless that snapshot verifies and covers
 every path it removes. The result names the operation to give "herdsman undo".
---keep-folder leaves the route folder in place; --keep-worktrees leaves the
-route's tasks and their worktrees alone. Once the inbox is removed, the daemon
-forgets a channel it held for the route. Undo of the delete puts the folder and
-inbox back, registers that channel again, and leaves the route stopped: its
-agents ended with the delete, and "herdsman resume" starts them again as new
-executions.
+--keep-folder leaves the route folder in place. Delete frees no task: while one
+is recorded for the route it refuses, and "herdsman down" frees it first;
+--keep-worktrees leaves the route's tasks and their worktrees alone. Once the
+inbox is removed, the daemon forgets a channel it held for the route. Undo of
+the delete puts the folder and inbox back, registers that channel again, and
+leaves the route stopped: its agents ended with the delete, and "herdsman
+resume" starts them again as new executions.
 .fi
 .SH SEE ALSO
 .BR herdsman (1)

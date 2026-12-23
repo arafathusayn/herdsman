@@ -135,7 +135,9 @@ func (p *Parser) takePaste() (Msg, bool) {
 	}
 	keep := len(pasteEnd) - 1
 	cut := len(p.buf) - keep
-	for cut > 0 && !utf8.RuneStart(p.buf[cut]) {
+	// Step back to the start of a character. Bytes that are no character at all
+	// are cut where they are, or nothing would be released.
+	for back := 0; back < utf8.UTFMax && !utf8.RuneStart(p.buf[cut]); back++ {
 		cut--
 	}
 	text := p.buf[:cut]

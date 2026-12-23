@@ -53,8 +53,8 @@ func (d UpDefaults) resolved() string {
 }
 
 func routeName(v any) error {
-	if !routename.Valid(text(v)) {
-		return errors.New("use letters, digits, dots, dashes and underscores")
+	if !routename.New.MatchString(text(v)) {
+		return errors.New("use up to 63 lowercase letters, digits and dashes, starting with a letter or digit")
 	}
 	return nil
 }

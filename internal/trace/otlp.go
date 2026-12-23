@@ -127,20 +127,20 @@ func toOTLP(span Span) otlpSpan {
 // otlpURL makes the address to post to: the base address of a collector, or
 // the full traces path. Plain HTTP is for this machine only, since spans name
 // commands and tasks, and credentials in the address are refused so that they
-// never reach a log.
+// never reach a log. For the same reason no error repeats the address.
 func otlpURL(endpoint string) (string, error) {
 	parsed, err := url.Parse(endpoint)
 	if err != nil {
-		return "", fmt.Errorf("trace: otlp endpoint: %w", err)
+		return "", errors.New("trace: otlp endpoint is not a valid address")
 	}
 	if parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-		return "", fmt.Errorf("trace: otlp endpoint %q must be an http or https address", endpoint)
+		return "", errors.New("trace: otlp endpoint must be an http or https address")
 	}
 	if parsed.User != nil {
 		return "", errors.New("trace: otlp endpoint must not hold credentials")
 	}
 	if parsed.Scheme == "http" && !loopback(parsed.Hostname()) {
-		return "", fmt.Errorf("trace: otlp endpoint %q: plain http is only for this machine; use https", endpoint)
+		return "", errors.New("trace: otlp endpoint: plain http is only for this machine; use https")
 	}
 	if !strings.HasSuffix(parsed.Path, otlpPath) {
 		parsed.Path = strings.TrimRight(parsed.Path, "/") + otlpPath
@@ -193,6 +193,10 @@ func postOTLP(ctx context.Context, client *http.Client, target string, payload o
 	request.Header.Set("Content-Type", "application/json")
 	response, err := client.Do(request)
 	if err != nil {
+		// The client's error repeats the address, whose query may hold a token.
+		if failed, ok := errors.AsType[*url.Error](err); ok {
+			return failed.Err
+		}
 		return err
 	}
 	defer response.Body.Close()

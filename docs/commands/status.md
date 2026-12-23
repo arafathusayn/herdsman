@@ -5,8 +5,8 @@
 Print a health snapshot of every agent in HERDSMAN_STATUS_SPECS and of the machine.
 
 ```text
-usage: herdsman status
-       herdsman status --route <route>
+usage: herdsman status [--json]
+       herdsman status --route <route> [--json]
 
 Prints a health snapshot of every agent in HERDSMAN_STATUS_SPECS
 ("name:pane:tree ...") and of the machine. LIMIT_MIN (30) flags a

@@ -5,7 +5,7 @@
 Run one heavy check at a time on this machine, behind a load gate (--publish <hours>: the load reading).
 
 ```text
-usage: herdsman run-check <command> [args]
+usage: herdsman run-check [--] <command> [args]
        herdsman run-check --publish <hours>
 
 Runs one heavy check at a time on this machine, under a shared lock, behind

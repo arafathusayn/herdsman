@@ -56,20 +56,20 @@ func TestPipelineWithFakeBinaries(t *testing.T) {
 	if strings.Join(order, ",") != "claude,codex,opencode,agy,gemini" {
 		t.Fatalf("kinds %v (pi is not installed)", order)
 	}
-	if c := byKind["claude"]; c.Unavailable != "" || len(c.Models) == 0 || c.Version != "claude 9.9" {
+	if c := byKind["claude"]; c.Unavailable != "" || len(c.Models) == 0 || c.Version != "claude 9.9" || !c.Checkpointer {
 		t.Errorf("claude %+v", c)
 	}
-	if c := byKind["codex"]; !c.Offline || len(c.Models) != 0 || !strings.HasPrefix(c.Unavailable, "codex debug models: ") {
+	if c := byKind["codex"]; !c.Offline || len(c.Models) != 0 || !strings.HasPrefix(c.Unavailable, "codex debug models: ") || !c.Checkpointer {
 		t.Errorf("malformed codex %+v", c)
 	}
 	o := byKind["opencode"]
-	if o.Unavailable != "" || len(o.Models) != 2 || o.Models[0].ID != "prov-a/model-a" || o.Models[1].ID != "prov-b/model-b" {
+	if o.Unavailable != "" || len(o.Models) != 2 || o.Models[0].ID != "prov-a/model-a" || o.Models[1].ID != "prov-b/model-b" || o.Checkpointer {
 		t.Errorf("opencode %+v", o)
 	}
-	if a := byKind["agy"]; !a.Offline || len(a.Models) != 0 || !strings.HasPrefix(a.Unavailable, "agy models: ") || a.EffortFlag != "--effort" {
+	if a := byKind["agy"]; !a.Offline || len(a.Models) != 0 || !strings.HasPrefix(a.Unavailable, "agy models: ") || a.EffortFlag != "--effort" || !a.Checkpointer {
 		t.Errorf("failed agy %+v", a)
 	}
-	if g := byKind["gemini"]; !g.Offline || g.Unavailable != "gemini lists no models" {
+	if g := byKind["gemini"]; !g.Offline || g.Unavailable != "gemini lists no models" || g.Checkpointer {
 		t.Errorf("gemini %+v", g)
 	}
 

@@ -333,6 +333,12 @@ brew install --cask arafathusayn/tap/herdsman</code></pre>
                 once. To get a new release later:
               </p>
               <pre><code>brew upgrade --cask herdsman</code></pre>
+              <p>
+                Release candidates have their own cask, <code>herdsman@preview</code>, which carries the newest release,
+                candidate or final. Only one of the two casks can be installed, so to switch:
+              </p>
+              <pre><code>brew uninstall --cask herdsman
+brew install --cask arafathusayn/tap/herdsman@preview</code></pre>
             </div>
             <div class="tab-panel" role="tabpanel" id="ins-release" aria-labelledby="ins-release-tab">
               <p class="tab-title">Release archive</p>

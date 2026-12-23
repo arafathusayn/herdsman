@@ -230,7 +230,7 @@ func pickKinds(picks []choices.Pick) []CatalogKind {
 		i, ok := at[p.Harness]
 		if !ok {
 			k := CatalogKind{Kind: p.Harness, Label: p.Harness, Models: []CatalogModel{}, SkillPrefix: "/", Saved: true}
-			k.Checkpointer = p.Harness == "claude" || p.Harness == "codex"
+			k.Checkpointer = p.Harness == "claude" || p.Harness == "codex" || p.Harness == "agy"
 			if p.Harness == "codex" {
 				k.SkillPrefix = "$"
 			}

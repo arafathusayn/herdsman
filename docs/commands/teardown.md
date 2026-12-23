@@ -7,6 +7,7 @@ Stop what a task runs, keeping what it holds.
 ```text
 usage: herdsman teardown [<task>|<selector>] [--route <folder>|--all] [-y]
                          [--grace <seconds>] [--include associated] [--json]
+                         [--plain|--no-tui]
 
 Stops what a task runs and keeps everything it holds: it prints what it would do, asks,
 then signals only what the task exclusively owns, checking each one again just

@@ -56,7 +56,7 @@ func (r *Recovery) Export(ctx context.Context, dest string) (*Operation, error) 
 	if err != nil {
 		return nil, err
 	}
-	return finished(r.eng.Drive(ctx, op.ID))
+	return finished(r.eng.DriveWaiting(ctx, op.ID))
 }
 
 type exportEffect struct{ r *Recovery }

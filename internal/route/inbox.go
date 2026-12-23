@@ -167,6 +167,10 @@ func probePropose(_ context.Context, _ Deps, _ *herdr.Client, d stepData) (ops.V
 
 func handshakeBody(d stepData) string { return filepath.Join(d.Folder, ".steps", "handshake-body") }
 
+func handshakeText(d stepData) string {
+	return fmt.Sprintf("handshake %s: adjutant %s, orchestrator %s\n", d.Route, d.Adjutant, d.Orchestrator)
+}
+
 // applyHandshake seeds the pair's first message. The nonce derives from the
 // route, so a retried handshake is recognizably the same one.
 func applyHandshake(ctx context.Context, deps Deps, c *herdr.Client, d stepData) error {
@@ -174,8 +178,7 @@ func applyHandshake(ctx context.Context, deps Deps, c *herdr.Client, d stepData)
 	if err != nil {
 		return fmt.Errorf("agent %s: %w", d.Adjutant, err)
 	}
-	body := fmt.Sprintf("handshake %s: adjutant %s, orchestrator %s\n", d.Route, d.Adjutant, d.Orchestrator)
-	if err := writeFileNew(handshakeBody(d), []byte(body)); err != nil {
+	if err := writeFileNew(handshakeBody(d), []byte(handshakeText(d))); err != nil {
 		return err
 	}
 	if err := runChannel(ctx, deps, d, record.PaneID, ChannelSend, d.Adjutant, d.Orchestrator, handshakeBody(d), "observation"); err != nil {
@@ -184,9 +187,18 @@ func applyHandshake(ctx context.Context, deps Deps, c *herdr.Client, d stepData)
 	return writeFileNew(handshakeBody(d)+".sent", nil)
 }
 
+// probeHandshake also looks in the orchestrator's queue, since a crash can fall
+// between the send and the stamp.
 func probeHandshake(_ context.Context, _ Deps, _ *herdr.Client, d stepData) (ops.Verdict, string, error) {
 	if _, err := os.Stat(handshakeBody(d) + ".sent"); err == nil {
 		return ops.Matches, "", nil
+	}
+	for _, state := range []string{"new", "ready", "cur"} {
+		for _, f := range inbox.MdFiles(filepath.Join(d.Inbox, d.Orchestrator, state)) {
+			if m, ok := inbox.Envelope(d.Inbox, f); ok && m["from"] == d.Adjutant && m["body"] == handshakeText(d) {
+				return ops.Matches, "", nil
+			}
+		}
 	}
 	return ops.Absent, "", nil
 }

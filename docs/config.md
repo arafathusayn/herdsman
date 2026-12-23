@@ -104,16 +104,16 @@ Merge controls how a task lands.
 
 ## [policy]
 
-Policy holds safety limits. Unknown keys in this section are errors.
+Policy holds safety limits. Unknown keys in this section are errors. The project file can only tighten what the user file sets: the lower limit and the stricter landing, review and profile hold, the lists of what is denied, protected or required join, and only the roots both files name stay granted. Within the user file, the settings for one repository are laid over the general ones and may be looser. The environment and flags are laid over both files.
 
 | Key | Type | Description |
 | --- | --- | --- |
-| `deny` | array of string | Commands that hooks and automations may not run. |
+| `deny` | array of string | Commands that automations may not run. Hooks are not checked against this list; what guards them is a person's approval of each command. |
 | `landing` | string |  |
 | `max_agents` | integer |  |
 | `profile` | string |  |
 | `protected` | array of string | Branch patterns that verbs must not move or delete. |
-| `roots` | array of string | Folders an integrator may reach under the restricted profile. |
+| `roots` | array of string | Folders an integrator may reach under the restricted profile. An empty list grants none. |
 | `required_checks` | array of string |  |
 | `review` | string |  |
 
@@ -231,7 +231,7 @@ RuntimeCore says how to reach herdr-core. A new route resolves its endpoint once
 
 | Key | Type | Description |
 | --- | --- | --- |
-| `binary` | string | The hc program Herdsman runs, such as in `herdsman doctor`; a bare name is looked up on PATH. The default is "hc". The daemon itself reaches core over its socket. |
+| `binary` | string | The hc program Herdsman runs, such as in `herdsman doctor`; a bare name is looked up on PATH. The default is "hc". The daemon itself reaches core over its socket. A file inside a repository cannot set it, because the repository would choose what runs, unless -c or HERDSMAN_CONFIG names that file. |
 | `socket` | string | An absolute socket path. Unset resolves the session under hc's path rules (XDG_RUNTIME_DIR, else the state directory). |
 | `session` | string | The core session, one path segment. The default is "default". A socket and a session that name different endpoints stop the run with both named. |
 | `connect_timeout` | string | How long a connection to core may take to answer, such as "5s". The default is 5 seconds. |
@@ -244,7 +244,7 @@ RuntimeApp says which native herdr app shows a route's agents. The app's binding
 
 | Key | Type | Description |
 | --- | --- | --- |
-| `binary` | string | The app program; a bare name is looked up on PATH. The default is "herdr-app". |
+| `binary` | string | The app program; a bare name is looked up on PATH. The default is "herdr-app". As for core, a file inside a repository cannot set it. |
 | `home` | string | An absolute app home; unset means the user's main app. |
 | `visibility_timeout` | string | How long to wait for an agent to appear in the app, such as "15s". The default is 15 seconds. |
 

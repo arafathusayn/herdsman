@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/arafathusayn/herdsman/internal/wtree"
 )
@@ -150,9 +152,86 @@ func parseCommandTable(name string, table map[string]any) (Command, error) {
 	return command, nil
 }
 
+// remoteValues are the variables whose text can come from somebody else: a pull
+// request names its branch, and its author chooses the name.
+var remoteValues = []string{"base", "branch", "target"}
+
+// UnsafeValueError stops a hook whose command would hold a value that the shell
+// may read as code. Approval covers the template, not such a value.
+type UnsafeValueError struct {
+	Name  string // The template variable.
+	Value string
+}
+
+func (e *UnsafeValueError) Error() string {
+	message := fmt.Sprintf("{{ %s }} is %q here, which a shell can read as code; rename the branch", e.Name, e.Value)
+	if e.Name == "branch" {
+		message += `, or write "$HERDSMAN_BRANCH" in place of the template variable`
+	}
+	return message
+}
+
+// plainWord reports that a shell reads value as itself, in or outside quotes.
+// It accepts the names git gives commits, such as HEAD~2 and @{u}.
+func plainWord(value string) bool {
+	if !utf8.ValidString(value) || strings.Contains(value, "{") && strings.Contains(value, ",") {
+		return false // {a,b} becomes two words.
+	}
+	start := true
+	for _, r := range value {
+		switch {
+		case r >= utf8.RuneSelf:
+			// A shell gives no meaning to other scripts, only to their spaces.
+			if !unicode.IsGraphic(r) || unicode.IsSpace(r) {
+				return false
+			}
+		case unicode.IsLetter(r), unicode.IsDigit(r), strings.ContainsRune("/._+@%,:=", r):
+		case !start && strings.ContainsRune("-#~^{}", r):
+			// At the start, - is an option, # opens a comment and ~ is a folder.
+		default:
+			return false
+		}
+		// A filter such as basename can make any part between slashes the start.
+		start = r == '/'
+	}
+	return true
+}
+
+// guardRemote refuses a template that would place an unsafe remote value. It
+// expands the template a second time without the value: a template that does not
+// read the variable gives the same answer either way.
+func guardRemote(label, template string, vars wtree.Vars) error {
+	for _, name := range remoteValues {
+		value, ok := vars.Values[name]
+		if !ok || plainWord(value) {
+			continue
+		}
+		without := vars
+		without.Values = maps.Clone(vars.Values)
+		delete(without.Values, name)
+		var unknown *wtree.UnknownVariableError
+		if _, err := wtree.Render(label, template, without); errors.As(err, &unknown) && unknown.Name == name {
+			return &UnsafeValueError{Name: name, Value: value}
+		}
+	}
+	return nil
+}
+
 // Plan expands the templates of one hook. Each command also sees hook_type and
-// its own hook_name.
+// its own hook_name. A value that came from a pull request is refused when the
+// shell could read it as code.
 func (c Config) Plan(hook string, vars wtree.Vars) (Plan, error) {
+	return c.expand(hook, vars, guardRemote)
+}
+
+// Describe expands the templates of one hook to be read or approved, and never
+// to be run. A variable without a value yet stands for itself, and no value is
+// checked, because the check belongs to the values a run would use.
+func (c Config) Describe(hook string, vars wtree.Vars) (Plan, error) {
+	return c.expand(hook, vars.WithPlaceholders(), nil)
+}
+
+func (c Config) expand(hook string, vars wtree.Vars, guard func(label, template string, vars wtree.Vars) error) (Plan, error) {
 	plan := make(Plan, 0, len(c[hook]))
 	for _, step := range c[hook] {
 		planned := make([]Planned, 0, len(step))
@@ -164,6 +243,11 @@ func (c Config) Plan(hook string, vars wtree.Vars) (Plan, error) {
 			}
 			scoped.Values["hook_type"] = hook
 			scoped.Values["hook_name"] = command.Name
+			if guard != nil {
+				if err := guard(hook+" "+command.Name, command.Template, scoped); err != nil {
+					return nil, fmt.Errorf("hooks: %s %s: %w", hook, command.Name, err)
+				}
+			}
 			rendered, err := wtree.Render(hook+" "+command.Name, command.Template, scoped)
 			if err != nil {
 				return nil, fmt.Errorf("hooks: %s %s: %w", hook, command.Name, err)

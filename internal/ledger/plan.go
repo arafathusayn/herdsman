@@ -185,6 +185,19 @@ func (p *planner) older(ev *Evidence, start time.Time, adopted bool) {
 	}
 }
 
+// olderProcess applies the age rule to a process. With the nearer reading there
+// is no whole second to allow for, so a process created earlier in the same
+// second as the execution is older too.
+func (p *planner) olderProcess(ev *Evidence, process *Process, adopted bool) {
+	if process.Began.IsZero() {
+		p.older(ev, process.Start, adopted)
+		return
+	}
+	if !adopted && !p.s.Started.IsZero() && process.Began.Before(p.s.Started) {
+		ev.share(SharedOlder)
+	}
+}
+
 func actionFor(line Line) Action {
 	switch {
 	case line.Role != "":

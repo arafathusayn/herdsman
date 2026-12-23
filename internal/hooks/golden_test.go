@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,6 +24,9 @@ func TestEveryHookRendersEveryVariable(t *testing.T) {
 	for _, name := range goldenVariables {
 		if name != "hook_name" && name != "hook_type" && name != "compose" {
 			values[name] = "<" + name + ">"
+		}
+		if slices.Contains(remoteValues, name) {
+			values[name] = "the-" + name // These refuse a value a shell reads as code.
 		}
 		fmt.Fprintf(&template, "%s={{ %s }}\n", name, name)
 	}

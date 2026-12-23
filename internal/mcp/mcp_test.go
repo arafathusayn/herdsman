@@ -382,7 +382,7 @@ func TestPeopleOnlyMethodsHaveNoTool(t *testing.T) {
 	for _, tool := range s.Tools() {
 		names[tool.Name] = true
 	}
-	for _, name := range []protoreflect.Name{"Shutdown", "Enroll", "ApprovePair", "RetirePair", "RevokeCredential", "ResetEvents"} {
+	for _, name := range []protoreflect.Name{"Shutdown", "Enroll", "ApprovePair", "RetirePair", "RevokeCredential", "ResetEvents", "PutSetup", "ResolveOperation"} {
 		if service.Methods().ByName(name) == nil {
 			t.Errorf("%s is no longer in the contract", name)
 		}
@@ -411,7 +411,7 @@ func TestOnlyToolsThatPlanAdvertiseDryRun(t *testing.T) {
 			t.Errorf("%s: dry_run in the schema %v, description %q", tool.Name, hasDry, tool.Description)
 		}
 	}
-	if want := []string{"daemon_message_ack", "daemon_message_adopt_route", "daemon_message_claim", "daemon_message_create_route", "daemon_message_hold", "daemon_message_put_setup", "daemon_message_release", "daemon_message_remove_route", "daemon_message_resolve_operation", "daemon_message_send", "daemon_message_unhold", "daemon_route_delete", "daemon_route_pause", "daemon_route_resume", "daemon_route_stop", planTool}; !reflect.DeepEqual(planning, want) {
+	if want := []string{"daemon_message_ack", "daemon_message_adopt_route", "daemon_message_claim", "daemon_message_create_route", "daemon_message_hold", "daemon_message_release", "daemon_message_remove_route", "daemon_message_send", "daemon_message_unhold", "daemon_route_delete", "daemon_route_pause", "daemon_route_resume", "daemon_route_stop", planTool}; !reflect.DeepEqual(planning, want) {
 		t.Fatalf("tools offering dry_run %v, want %v", planning, want)
 	}
 }
@@ -1122,3 +1122,30 @@ func TestOpsTools(t *testing.T) {
 		}
 	}
 }
+
+func TestServingEndsWhenTheOutputBreaks(t *testing.T) {
+	s, err := NewServer(Files(), Options{Call: (&fake{}).call, Deny: noDeny})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, input := io.Pipe() // stays open, as a client's does
+	defer input.Close()
+	broken := errors.New("nobody reads")
+	done := make(chan error, 1)
+	go func() { done <- s.Serve(context.Background(), in, brokenWriter{broken}) }()
+	if _, err := io.WriteString(input, `{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, broken) {
+			t.Fatalf("got %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("still serving")
+	}
+}
+
+type brokenWriter struct{ err error }
+
+func (w brokenWriter) Write([]byte) (int, error) { return 0, w.err }

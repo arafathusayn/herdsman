@@ -1,6 +1,7 @@
 package route
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,7 +9,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,6 +21,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/policy"
 	"github.com/arafathusayn/herdsman/internal/profile"
+	"github.com/arafathusayn/herdsman/internal/routename"
 	"github.com/arafathusayn/herdsman/internal/runtime"
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
 	"github.com/arafathusayn/herdsman/internal/runtime/coreconfig"
@@ -69,7 +70,7 @@ const (
 	labelCheckpoint  = "checkpointer"
 )
 
-var routeNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+var routeNameRe = routename.New
 
 // UpRequest is everything a route's start depends on.
 type UpRequest struct {
@@ -96,6 +97,11 @@ type UpRequest struct {
 	Backend string
 	// Core configures a start on herdr-core; the daemon fills it.
 	Core *CoreLaunch
+	// Named are the names the route's journaled start gave, which a route
+	// keeps; nil when there is none.
+	Named *Names
+	// Held are the names that other routes have, which this one must not take.
+	Held []Names
 }
 
 // UpPlan is the computed start: the journal's operation and what to print.
@@ -181,7 +187,8 @@ func Describe(op *ops.Operation) Facts {
 	if err != nil {
 		return Facts{}
 	}
-	return Facts{Route: d.Route, Folder: d.Folder, Inbox: d.Inbox, Workspace: d.Workspace}
+	// On herdr-core the first step is made before the inbox has its name.
+	return Facts{Route: d.Route, Folder: d.Folder, Inbox: cmp.Or(d.Inbox, journaledInbox(op)), Workspace: d.Workspace}
 }
 
 // BackendOf is the execution backend a journaled start runs on. A start
@@ -239,6 +246,72 @@ func PlanOf(op *ops.Operation) (*UpPlan, error) {
 	return p, nil
 }
 
+// AdmitJournaled refuses to go on with a journaled start that p would not let
+// begin: the repository can have become restricted after the start was planned.
+func AdmitJournaled(p policy.Policy, op *ops.Operation) error {
+	for _, st := range op.Steps {
+		d, err := decode(st)
+		if err != nil {
+			return fmt.Errorf("step %d: %w", st.Ordinal, err)
+		}
+		if err := admitStep(p, st, d); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// policySteps are the steps of a start that the profile governs. On herdr-core
+// the spawn step only opens the terminal: the register step lets the wrapper
+// in it run the prelude and the harness.
+var policySteps = map[string]bool{effectPrelude: true, effectAgent: true, effectApprove: true, effectCoreSpawn: true, effectCoreRegister: true, effectCoreEnroll: true}
+
+// admitStep refuses one journaled step that p would not let a start hold.
+func admitStep(p policy.Policy, st ops.Step, d stepData) error {
+	if !policySteps[st.Effect] || profile.ShapeFor(p) != profile.ShapeOwnClone {
+		return nil
+	}
+	lacks := ""
+	switch st.Effect {
+	case effectPrelude:
+		lacks = "holds a prelude"
+	case effectApprove, effectCoreEnroll:
+		if !d.Manual {
+			lacks = "approves the pair without asking"
+		}
+	default:
+		env := d.Env
+		if d.Core != nil {
+			env = d.Core.Launch.Descriptor.Env
+		}
+		switch {
+		case d.Sandbox == nil:
+			lacks = "has no sandbox"
+		case d.Core != nil && len(d.Core.Launch.Descriptor.Prelude) > 0:
+			lacks = "holds a prelude"
+		case !onlyChannelEnv(env):
+			lacks = "holds an environment"
+		}
+	}
+	if lacks == "" {
+		return nil
+	}
+	return fmt.Errorf("profile restricted: the start was planned under another profile, and its step %q %s; delete the route and start it again", st.Name, lacks)
+}
+
+// onlyChannelEnv reports whether env holds no name but those herdsman itself
+// gives a coordinator, so that nothing in it came from the agent's command.
+func onlyChannelEnv(env map[string]string) bool {
+	for name := range env {
+		switch name {
+		case "HERDSMAN_ROUTE_FOLDER", "HERDSMAN_INBOX", "HERDSMAN_PREFLIGHT", "HERDSMAN_ORCHESTRATOR", "HERDSMAN_ADJUTANT", "HERDSMAN_NAME", secrets.RefsVariable:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // HarnessNames lists the programs that count as a coding agent when found
 // among a caller's ancestors.
 var HarnessNames = []string{"pi", "claude", "codex", "gemini", "cursor", "cursor-agent", "devin", "agy", "cline", "omp", "mastracode", "opencode", "copilot", "kimi", "kiro", "droid", "amp", "grok", "hermes", "kilo", "qodercli", "qwen", "letta", "maki", "muse"}
@@ -277,11 +350,15 @@ func PlanUp(q UpRequest) (*UpPlan, error) {
 		return nil, errors.New("[launch] describes one agent; give the other coordinator its command with -a or -o")
 	}
 	repoName := filepath.Base(q.Repo)
+	names, err := q.names()
+	if err != nil {
+		return nil, err
+	}
 	p := &UpPlan{
 		Key:              UpKey(q.Repo, q.Route),
 		Folder:           filepath.Join(q.Repo, ".herdsman", q.Route+"-"+q.Date),
-		Workspace:        repoName + "-" + q.Route,
-		OrchestratorName: repoName + "-" + q.Route + "-orchestrator",
+		Workspace:        names.Workspace,
+		OrchestratorName: names.Orchestrator,
 		Prelude:          map[int]launch.Step{},
 	}
 	stepsDir, err := launch.StepsDir(p.Folder, StepsOperation)
@@ -291,8 +368,8 @@ func PlanUp(q UpRequest) (*UpPlan, error) {
 	base := stepData{Key: p.Key, Route: q.Route, Repo: q.Repo, Folder: p.Folder, Workspace: p.Workspace, Socket: q.HerdrSocket, Executable: q.Executable, Backend: q.Backend}
 	var coordinators []compiled
 	if !q.NoAdjutant {
-		p.AdjutantName = repoName + "-" + q.Route + "-adjutant"
-		p.Inbox = filepath.Join(q.PrivateHome, repoName+"-"+q.Route)
+		p.AdjutantName = names.Adjutant
+		p.Inbox = filepath.Join(q.PrivateHome, p.Workspace)
 		base.Inbox = p.Inbox
 		c, err := compileRole(roleAdjutant, p.AdjutantName, q.AdjutantCommand, q.AdjutantKind, "--adjutant-kind", q)
 		if err != nil {
@@ -369,6 +446,7 @@ func PlanUp(q UpRequest) (*UpPlan, error) {
 	if !q.NoAdjutant {
 		add("create the private inbox", effectInbox, "inbox:"+p.Inbox, ops.RetryIdempotent, with(func(d *stepData) { d.PolicyFiles = q.PolicyFiles }))
 	}
+	secretEnv(channelEnv, q)
 	firstEnv := mergeEnv(channelEnv, coordinators[0].spec.Env)
 	sandboxes := map[string]*sandboxData{}
 	if profile.ShapeFor(q.Policy) == profile.ShapeOwnClone {
@@ -471,7 +549,8 @@ func PlanUp(q UpRequest) (*UpPlan, error) {
 
 // admit refuses a start the profile could not hold to its promises.
 func admit(q UpRequest, coordinators []compiled) error {
-	if !q.NoAdjutant {
+	// herdr-core enrolls a lone orchestrator too, and that is an approval.
+	if !q.NoAdjutant || runtime.LegacyBackend(q.Backend) == runtime.BackendCore {
 		mode := "auto"
 		if q.PairManual {
 			mode = profile.PairManual
@@ -486,6 +565,11 @@ func admit(q UpRequest, coordinators []compiled) error {
 		}
 		if err := profile.CheckHarnessArgs(q.Policy, c.spec.Command[1:]); err != nil {
 			return err
+		}
+		// The prelude runs in the pane's shell, outside the sandbox, and an
+		// environment can name another configuration for the harness.
+		if profile.ShapeFor(q.Policy) == profile.ShapeOwnClone && (len(c.spec.Prelude) > 0 || len(c.spec.Env) > 0) {
+			return fmt.Errorf("profile restricted: the %s's command may hold no prelude and no environment", c.role)
 		}
 	}
 	return nil
@@ -503,6 +587,15 @@ func announceStarted(steps []ops.StepSpec, p *UpPlan, q UpRequest) {
 		panic(err) // only strings
 	}
 	steps[len(steps)-1].Events = []ops.Event{{Topic: TopicStarted, Payload: string(payload)}}
+}
+
+// secretEnv names the secret references for the herdsman commands an agent
+// runs, so that they hide the values. A confined agent goes without: its
+// sandbox can keep the keychain from a command, which then refuses to run.
+func secretEnv(env map[string]string, q UpRequest) {
+	if q.SecretRefs != "" && profile.ShapeFor(q.Policy) != profile.ShapeOwnClone {
+		env[secrets.RefsVariable] = q.SecretRefs
+	}
 }
 
 // addCheckpointer adds the checkpointer pane when the orchestrator's kind has
@@ -523,6 +616,9 @@ func compileRole(role, name, line, kind, flag string, q UpRequest) (compiled, er
 		if err != nil {
 			return compiled{}, err
 		}
+		if err := ownProgram(q, role, resolved, spec); err != nil {
+			return compiled{}, err
+		}
 		return compiled{role: role, name: name, kind: resolved, line: launch.Command{Argv: spec.Command}.String(), spec: spec}, nil
 	}
 	spec, err := launch.Compile(line, launch.Options{})
@@ -538,7 +634,19 @@ func compileRole(role, name, line, kind, flag string, q UpRequest) (compiled, er
 	if err != nil {
 		return compiled{}, err
 	}
+	if err := ownProgram(q, role, resolved, spec); err != nil {
+		return compiled{}, err
+	}
 	return compiled{role: role, name: name, kind: resolved, line: line, spec: spec}, nil
+}
+
+// ownProgram refuses a program given by its path on the Herdr TUI: herdr takes a
+// kind and starts its own program of that kind, never the one at the path.
+func ownProgram(q UpRequest, role, kind string, spec launch.Spec) error {
+	if runtime.LegacyBackend(q.Backend) != runtime.BackendTUI || !strings.ContainsRune(spec.Command[0], filepath.Separator) {
+		return nil
+	}
+	return fmt.Errorf("%s: herdr starts its own %s and cannot start %s; write the program's name without a path, or use --backend %s", role, kind, spec.Command[0], runtime.BackendCore)
 }
 
 // resolveKind reads the harness kind from the agent command, the last program
@@ -647,6 +755,10 @@ type Deps struct {
 	// CoreApp is the app a herdr-core step shows its agents in, from the
 	// route's [runtime.app] (nil: the provider's own).
 	CoreApp func(coreconfig.App) *herdrapp.App
+	// Policy reads what governs a repository now. A step that starts an agent
+	// or approves a pair asks it each time it runs, since a journaled start can
+	// go on long after it was planned (nil: nothing is asked).
+	Policy func(repo string) (policy.Policy, error)
 
 	// rt is the provider of the step being applied or probed.
 	rt runtime.Provider
@@ -730,6 +842,15 @@ func (e effect) Apply(ctx context.Context, s ops.Step) error {
 		return err
 	}
 	deps := e.deps
+	if deps.Policy != nil && policySteps[s.Effect] {
+		governing, err := deps.Policy(d.Repo)
+		if err != nil {
+			return fmt.Errorf("the configuration of %s cannot be read, so its policy is unknown: %w", d.Repo, err)
+		}
+		if err := admitStep(governing, s, d); err != nil {
+			return err
+		}
+	}
 	if deps.rt, err = deps.open(d); err != nil {
 		return err
 	}
@@ -790,7 +911,7 @@ func applyPrelude(ctx context.Context, deps Deps, c *herdr.Client, d stepData) e
 		return err
 	}
 	step := *d.Launch
-	marker, err := launch.ReadMarker(stepsDir, d.N)
+	marker, err := launch.ReadStepMarker(stepsDir, d.N, d.place(), step)
 	if err != nil {
 		return err
 	}
@@ -802,14 +923,14 @@ func applyPrelude(ctx context.Context, deps Deps, c *herdr.Client, d stepData) e
 		case launch.ActionFail, launch.ActionStop:
 			return errors.New(decisionText(decision))
 		case launch.ActionRun:
-			if err := launch.ClearMarkers(stepsDir, d.N); err != nil {
+			if err := launch.PrepareStep(stepsDir, d.N, d.place(), step); err != nil {
 				return err
 			}
 			line, err := launch.Wrap(stepsDir, d.N, step)
 			if err != nil {
 				return err
 			}
-			marker, err = submitAndWait(ctx, deps, c, d, line, func() (launch.Marker, error) { return launch.ReadMarker(stepsDir, d.N) })
+			marker, err = submitAndWait(ctx, deps, c, d, line, func() (launch.Marker, error) { return launch.ReadStepMarker(stepsDir, d.N, d.place(), step) })
 			if err != nil {
 				return err
 			}
@@ -888,7 +1009,7 @@ func probePrelude(_ context.Context, _ Deps, _ *herdr.Client, d stepData) (ops.V
 		return ops.Unknown, "", err
 	}
 	step := *d.Launch
-	marker, err := launch.ReadMarker(stepsDir, d.N)
+	marker, err := launch.ReadStepMarker(stepsDir, d.N, d.place(), step)
 	if err != nil {
 		return ops.Unknown, err.Error(), nil
 	}
@@ -1035,7 +1156,11 @@ func Continue(e *ops.Engine, callers *Callers, p *UpPlan, op *ops.Operation, ove
 			if err != nil {
 				return err
 			}
-			if err := launch.ClearMarkers(stepsDir, n); err != nil {
+			d, err := decode(st)
+			if err != nil {
+				return err
+			}
+			if err := launch.ForgetStep(stepsDir, n, d.place(), *d.Launch); err != nil {
 				return err
 			}
 		}
@@ -1050,6 +1175,52 @@ func Continue(e *ops.Engine, callers *Callers, p *UpPlan, op *ops.Operation, ove
 		for _, st := range op.Steps {
 			if st.Effect == effectApprove && st.State == ops.StepIntended {
 				return e.Resolve(op.ID, st.Ordinal, ops.ResolveRerun)
+			}
+		}
+	}
+	return nil
+}
+
+// NameMarkers records which command the prelude's markers in folder are of, and
+// how the route's panes were opened, for those that an earlier version left
+// without a record: as the first of the route's starts that came to the step.
+// A pane with a record of its own never needs the one written here.
+func NameMarkers(starts []*ops.Operation, folder string) error {
+	stepsDir, err := launch.StepsDir(folder, StepsOperation)
+	if err != nil {
+		return err
+	}
+	kept := exists(filepath.Join(folder, ".steps"))
+	for _, op := range starts {
+		for _, st := range op.Steps {
+			if st.State == ops.StepPending || !slices.Contains([]string{effectPrelude, effectCoreSpawn, effectPane}, st.Effect) {
+				continue
+			}
+			d, err := decode(st)
+			if err != nil {
+				return err
+			}
+			if d.Folder != folder {
+				continue
+			}
+			if st.Effect == effectPane {
+				if kept && !exists(olderPaneRecord(d)) {
+					if err := writeFileNew(olderPaneRecord(d), []byte(opening(d))); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+			if st.Effect == effectPrelude {
+				if err := launch.NameMarkers(stepsDir, d.N, d.place(), *d.Launch); err != nil {
+					return err
+				}
+				continue
+			}
+			for _, s := range d.Core.Launch.Descriptor.Prelude {
+				if err := launch.NameMarkers(stepsDir, s.N, d.Core.Launch.Descriptor.Place(), s.Step); err != nil {
+					return err
+				}
 			}
 		}
 	}

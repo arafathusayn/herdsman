@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -24,6 +25,7 @@ func newForward(dial func(ctx context.Context, network, addr string) (net.Conn, 
 				}
 			}
 			p.Out.Header.Set(HeaderSession, session)
+			p.Out.Body = untilLength(p.Out.Body, p.Out.ContentLength)
 		},
 		Transport: &http.Transport{
 			DialContext:        dial,
@@ -35,6 +37,20 @@ func newForward(dial func(ctx context.Context, network, addr string) (net.Conn, 
 			writeFailure(w, rpc.Unavailable, "the herdsman daemon is not reachable")
 		},
 	}
+}
+
+// untilLength ends a body of known length without another read. The transport
+// looks past the last byte for the end, and by then the daemon may have
+// answered. Answering the browser closes its request body, the look fails, and
+// the transport drops the connection with the reply still on it.
+func untilLength(body io.ReadCloser, length int64) io.ReadCloser {
+	if body == nil || length <= 0 {
+		return body
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{io.LimitReader(body, length), body}
 }
 
 // browserOnly names what must not cross to the daemon: the browser's secrets,

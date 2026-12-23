@@ -10,10 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/gitrun"
+	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/route"
+	"github.com/arafathusayn/herdsman/internal/wtree"
 	"github.com/arafathusayn/herdsman/sdk/client"
+	"github.com/arafathusayn/herdsman/sdk/config"
 	corev1 "github.com/arafathusayn/herdsman/sdk/core/v1"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
@@ -101,9 +105,9 @@ func TestVerifiedCallerIgnoresClaimedFacts(t *testing.T) {
 	inspect := func(pid int) (procFacts, error) {
 		switch pid {
 		case 10:
-			return procFacts{ppid: 20, tty: "ttys9", command: "herdsman up"}, nil
+			return procFacts{ppid: 20, tty: "ttys9", Process: herdr.Process{Command: "herdsman up"}}, nil
 		case 20:
-			return procFacts{ppid: 1, tty: "ttys9", command: "/opt/bin/claude --model x"}, nil
+			return procFacts{ppid: 1, tty: "ttys9", Process: herdr.Process{Command: "/opt/bin/claude --model x"}}, nil
 		}
 		return procFacts{ppid: 1}, nil
 	}
@@ -111,12 +115,14 @@ func TestVerifiedCallerIgnoresClaimedFacts(t *testing.T) {
 	if facts.tty != "/dev/ttys9" || facts.harness != "claude" {
 		t.Fatalf("%+v", facts)
 	}
-	none := func(int) (procFacts, error) { return procFacts{ppid: 1, tty: "??", command: "sshd"}, nil }
+	none := func(int) (procFacts, error) {
+		return procFacts{ppid: 1, tty: "??", Process: herdr.Process{Command: "sshd"}}, nil
+	}
 	if facts = inspectCaller(10, none); facts != (callerFacts{}) {
 		t.Fatalf("%+v", facts)
 	}
 	node := func(int) (procFacts, error) {
-		return procFacts{ppid: 1, tty: "ttys1", command: "node /usr/lib/node_modules/.bin/codex"}, nil
+		return procFacts{ppid: 1, tty: "ttys1", Process: herdr.Process{Command: "node /usr/lib/node_modules/.bin/codex"}}, nil
 	}
 	if facts = inspectCaller(10, node); facts.harness != "codex" {
 		t.Fatalf("a script harness was missed: %+v", facts)
@@ -147,7 +153,7 @@ func TestInspectCallerFindsACommandStartedThroughHerdrCore(t *testing.T) {
 			if i == len(rows)-1 {
 				ppid = 1
 			}
-			return procFacts{ppid: ppid, tty: "ttys26", command: rows[i]}, nil
+			return procFacts{ppid: ppid, tty: "ttys26", Process: herdr.Process{Command: rows[i]}}, nil
 		}
 	}
 	cases := []struct {
@@ -175,6 +181,46 @@ func TestInspectCallerFindsACommandStartedThroughHerdrCore(t *testing.T) {
 				t.Fatalf("got %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+// The app installs herdr-core in a bundle with a space in its name, and an agent
+// can be installed under such a path too.
+func TestInspectCallerReadsProgramPathsWithSpaces(t *testing.T) {
+	const (
+		app = "/Users/u/.local/share/herdr-core/active/Herdr Core.app/Contents/MacOS/herdr-core"
+		tty = "/dev/ttys26"
+	)
+	holder := herdr.Process{Name: app, Command: app + " hold --socket /state/default.holder.b62e89c8.sock"}
+	server := herdr.Process{Name: "/opt/bin/herdr-core", Command: "/opt/bin/herdr-core --hc-launchd /tmp/hc-launchd-1/ready"}
+	up := herdr.Process{Name: "herdsman", Command: "herdsman up r"}
+	shell := herdr.Process{Name: "-zsh", Command: "-zsh"}
+	agent := herdr.Process{Name: "/x/My Tools/v 2/claude", Command: "/x/My Tools/v 2/claude --model x"}
+	script := herdr.Process{Name: "/x/My Tools/v 2/node", Command: "/x/My Tools/v 2/node /usr/lib/codex"}
+	folder := herdr.Process{Name: "/x/claude code/node", Command: "/x/claude code/node cli.js"}
+	for name, tc := range map[string]struct {
+		rows []herdr.Process
+		want callerFacts
+	}{
+		"up is the terminal's program":   {[]herdr.Process{up, holder, server}, callerFacts{tty: tty, coreCommand: "herdsman"}},
+		"typed in the login shell":       {[]herdr.Process{up, shell, holder, server}, callerFacts{tty: tty}},
+		"an agent":                       {[]herdr.Process{up, agent, shell, holder, server}, callerFacts{tty: tty, harness: "claude"}},
+		"a runtime in an agent's folder": {[]herdr.Process{up, folder, shell, holder, server}, callerFacts{tty: tty, harness: "claude"}},
+		"an agent under a runtime":       {[]herdr.Process{up, script, shell, holder, server}, callerFacts{tty: tty, harness: "codex"}},
+	} {
+		got := inspectCaller(10, func(pid int) (procFacts, error) {
+			i, ppid := pid-10, pid+1
+			if i >= len(tc.rows) {
+				return procFacts{}, errors.New("no such process")
+			}
+			if i == len(tc.rows)-1 {
+				ppid = 1
+			}
+			return procFacts{ppid: ppid, tty: "ttys26", Process: tc.rows[i]}, nil
+		})
+		if got != tc.want {
+			t.Errorf("%s: got %+v, want %+v", name, got, tc.want)
+		}
 	}
 }
 
@@ -451,14 +497,61 @@ func TestDeleteThroughTheServiceIsUndoneByUndo(t *testing.T) {
 	}
 }
 
-func TestDeleteNeedsDownUnlessWorktreesAreKept(t *testing.T) {
+func TestDeleteRefusesWhileTheRouteHasTasksUnlessTheyAreKept(t *testing.T) {
 	h := newHarness(t)
 	c := routeClient(t, h)
 	repo, _ := upNoAdjutant(t, h, c)
+	git(t, repo, "init", "-q", "-b", "main")
+	git(t, repo, "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "--allow-empty", "-m", "base")
+	worktree := filepath.Join(h.ph, "wt")
+	git(t, repo, "worktree", "add", "-q", "-b", "task", worktree)
+	ctx := context.Background()
 	id := &corev1.RouteId{Value: "harbor"}
-	_, err := c.Route.Delete(context.Background(), &daemonv1.RouteServiceDeleteRequest{Route: id, Repo: repo, Force: true})
-	if codeOf(err) != rpc.FailedPrecondition || !strings.Contains(err.Error(), "down") {
-		t.Fatalf("got %v", err)
+	got, err := c.Route.Get(ctx, &daemonv1.RouteServiceGetRequest{Route: id, Repo: repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := wtree.OpenState(filepath.Join(repo, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = state.PutWorktree(ctx, wtree.Worktree{Task: "task", Branch: "task", Path: worktree})
+	if err == nil {
+		_, err = state.DB().ExecContext(ctx, `INSERT INTO tasks (task, route, created_at) VALUES (?, ?, 1)`, "task", got.GetStart().GetFolder())
+	}
+	state.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	remove := func(dry, keep bool) (*daemonv1.RouteControl, error) {
+		res, err := c.Route.Delete(ctx, &daemonv1.RouteServiceDeleteRequest{Route: id, Repo: repo, Force: true, DryRun: dry, KeepWorktrees: keep})
+		return res.GetResult(), err
+	}
+	for _, dry := range []bool{true, false} {
+		if _, err := remove(dry, false); codeOf(err) != rpc.FailedPrecondition || !strings.Contains(err.Error(), "still has tasks: task") || !strings.Contains(err.Error(), "down --route") {
+			t.Fatalf("dry run %v: %v", dry, err)
+		}
+	}
+	if _, err := os.Stat(got.GetStart().GetFolder()); err != nil {
+		t.Fatalf("a refused delete touched the route: %v", err)
+	}
+	if res, err := remove(false, true); err != nil || res.GetControl() != "deleted" {
+		t.Fatalf("%v %v", res, err)
+	}
+	if _, err := os.Stat(worktree); err != nil {
+		t.Fatalf("the task's worktree is gone: %v", err)
+	}
+}
+
+func TestAPlainDeleteOfARouteWithNoTasks(t *testing.T) {
+	h := newHarness(t)
+	c := routeClient(t, h)
+	repo, _ := upNoAdjutant(t, h, c)
+	git(t, repo, "init", "-q")
+	git(t, repo, "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "--allow-empty", "-m", "base")
+	res, err := c.Route.Delete(context.Background(), &daemonv1.RouteServiceDeleteRequest{Route: &corev1.RouteId{Value: "harbor"}, Repo: repo, Force: true})
+	if err != nil || res.GetResult().GetState() != "done" || res.GetResult().GetControl() != "deleted" {
+		t.Fatalf("%v %v", res, err)
 	}
 }
 
@@ -652,5 +745,59 @@ func TestUpReadsARelativeConfigFromTheRepository(t *testing.T) {
 	req.ConfigPath = "route.toml"
 	if _, err := c.Route.Up(context.Background(), req); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// overrideProfile makes a repository at repo whose restricted profile is
+// written only under its own name in the user's file, and returns that file's
+// folder.
+func overrideProfile(t *testing.T, repo string) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "https://github.com/acme/app.git"}} {
+		if _, err := (&gitrun.Runner{}).Run(context.Background(), repo, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	user := config.UserDir(os.Environ())
+	mustWrite(t, filepath.Join(user, "config.toml"), "[projects.\"github.com/acme/app\".policy]\nprofile = \"restricted\"\n")
+	return user
+}
+
+func TestUpReadsTheProfileFromTheUsersOverride(t *testing.T) {
+	h := newHarness(t)
+	c := routeClient(t, h)
+	repo := filepath.Join(h.ph, "proj")
+	overrideProfile(t, repo)
+	q := upRequest(repo)
+	q.AdjutantCommand = "codex"
+	if _, err := c.Route.Up(context.Background(), q); codeOf(err) != rpc.InvalidArgument || !strings.Contains(err.Error(), "--pair manual") {
+		t.Fatalf("automatic pair: %v", err)
+	}
+}
+
+func TestTasksReadTheProfileFromTheUsersOverride(t *testing.T) {
+	folder := t.TempDir()
+	repo := filepath.Join(folder, "proj")
+	s := &WorktreeService{ConfigDir: overrideProfile(t, repo)}
+	r := &repository{git: &gitrun.Runner{}, main: repo, common: filepath.Join(repo, ".git")}
+	shape, err := s.shapeOf(r)
+	if err != nil || !shape.ownClone {
+		t.Fatalf("%+v %v", shape, err)
+	}
+	// A file that predates the shared schema works alone, but may not loosen
+	// what the user wrote for this repository.
+	mustWrite(t, filepath.Join(folder, "herdsman.config.json"), `{"commit":{"generation":"auto"},"policy":{"profile":"trusted-local"}}`)
+	if _, _, err := loadPolicy(config.Options{RepoRoot: repo, UserDir: s.ConfigDir}); err == nil {
+		t.Fatal("the fixture fits the shared schema")
+	}
+	shape, err = s.shapeOf(r)
+	if err != nil || !shape.ownClone {
+		t.Fatalf("older file: %+v %v", shape, err)
 	}
 }

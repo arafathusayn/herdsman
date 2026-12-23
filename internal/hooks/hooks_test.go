@@ -241,6 +241,19 @@ func TestRunWritesResultAndLog(t *testing.T) {
 	}
 }
 
+func TestRunReportsHowLongEachCommandTook(t *testing.T) {
+	r, _ := runner(t)
+	result, err := r.Run(context.Background(), "pre-start", planOf(t, []any{"sleep 0.05", "sleep 0.05; exit 3"}))
+	if err == nil || len(result.Commands) != 2 {
+		t.Fatalf("%v %+v", err, result)
+	}
+	for _, command := range result.Commands {
+		if command.DurationMS < 50 {
+			t.Errorf("%s took %v ms", command.Command, command.DurationMS)
+		}
+	}
+}
+
 func TestRunStopsThePipelineAtTheFirstFailure(t *testing.T) {
 	r, dir := runner(t)
 	marker := filepath.Join(dir, "never")
@@ -372,5 +385,70 @@ func TestApprovalsAreTheStoreTheConfigCommandReads(t *testing.T) {
 	}
 	if ok, err := store.Approved("p", "echo a"); err != nil || ok {
 		t.Fatalf("still approved after clear: %v %v", ok, err)
+	}
+}
+
+func TestABranchNameThatAShellCanRunIsRefused(t *testing.T) {
+	config, err := Parse(map[string]any{
+		"pre-start":  "echo {{ branch }}",
+		"post-start": "echo {{ task }} \"$HERDSMAN_BRANCH\"",
+		"pre-commit": "echo '{{ branch | sanitize }}'",
+		"pre-merge":  "git diff {{ base }}",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, branch := range []string{"x;touch${IFS}y", "$(id)", "a`id`", "a&b", "a|b", "a'b", `a"b`, "a>b", "a(b)", "a b", "a\nb", "-rf", "#x", "a{b,c}", "!x", "~x", "feat/#skip", "feat/-rf", "feat/~x", "a\u00a0b", "a\u200bb", "a\xffb"} {
+		v := vars("/w")
+		v.Values["branch"], v.Values["base"] = branch, branch
+		for hook, name := range map[string]string{"pre-start": "branch", "pre-commit": "branch", "pre-merge": "base"} {
+			_, err := config.Plan(hook, v)
+			var unsafe *UnsafeValueError
+			if !errors.As(err, &unsafe) || unsafe.Name != name || unsafe.Value != branch {
+				t.Errorf("%s with %q: %v", hook, branch, err)
+			}
+		}
+		// A template that does not read the name still runs.
+		if _, err := config.Plan("post-start", v); err != nil {
+			t.Errorf("post-start with %q: %v", branch, err)
+		}
+	}
+	for _, branch := range []string{"feat/t1", "fix-#12", "user/ünï_1.2", "dependabot/npm_and_yarn/@types/node-20.1", "a+b=c", "HEAD~2", "HEAD^", "@{u}", "feat/हिन्दी", "fix/cafe\u0301", "feature/🚀", "feat/x-1#2"} {
+		v := vars("/w")
+		v.Values["branch"], v.Values["base"] = branch, branch
+		for hook := range config {
+			if _, err := config.Plan(hook, v); err != nil {
+				t.Errorf("%s with %q: %v", hook, branch, err)
+			}
+		}
+	}
+}
+
+func TestDescribeShowsAValueThatAPlanRefuses(t *testing.T) {
+	config, err := Parse(map[string]any{"pre-start": "git diff {{ base }} {{ branch }}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := vars("/w")
+	delete(v.Values, "base")
+	delete(v.Values, "branch")
+	described, err := config.Describe("pre-start", v)
+	if err != nil || described[0][0].Rendered != "git diff {{ base }} {{ branch }}" || described[0][0].Template != "git diff {{ base }} {{ branch }}" {
+		t.Fatalf("%+v %v", described, err)
+	}
+	if plan, err := config.Plan("pre-start", v); err == nil {
+		t.Fatalf("planned without a value: %+v", plan)
+	}
+	// The text a description shows is no value that a run accepts.
+	var unsafe *UnsafeValueError
+	if plan, err := config.Plan("pre-start", v.WithPlaceholders()); !errors.As(err, &unsafe) {
+		t.Fatalf("a placeholder was planned: %+v %v", plan, err)
+	}
+	v.Values["base"], v.Values["branch"] = "main", "$(id)"
+	if described, err = config.Describe("pre-start", v); err != nil || described[0][0].Rendered != "git diff main $(id)" {
+		t.Fatalf("%+v %v", described, err)
+	}
+	if _, err := config.Plan("pre-start", v); !errors.As(err, &unsafe) || unsafe.Name != "branch" {
+		t.Fatalf("an unsafe branch was planned: %v", err)
 	}
 }

@@ -168,7 +168,9 @@ func (c *candidate) insideTask() bool {
 
 // ports is detector 2: the listeners of candidates and anything listening in
 // the task's block. It runs before the process lines are final because a
-// server with outside clients is shared, and so is the process behind it.
+// server with outside clients is shared, and so is the process behind it. That
+// process is then an outside client itself, so the listeners are read again
+// until no owner changes; an owner only ever leaves inside, which ends it.
 func (p *planner) ports(processes map[int]*candidate) []*candidate {
 	inside := make(map[int]bool, len(processes))
 	for pid, c := range processes {
@@ -187,8 +189,16 @@ func (p *planner) ports(processes map[int]*candidate) []*candidate {
 		relevant = append(relevant, listener)
 	}
 	users := make([][]string, len(relevant))
+	for changed := true; changed; {
+		changed = false
+		for i, listener := range relevant {
+			users[i] = p.listenerShares(listener, inside)
+			if len(users[i]) > 0 && inside[listener.Pid] && processes[listener.Pid].line.Role == "" {
+				inside[listener.Pid], changed = false, true
+			}
+		}
+	}
 	for i, listener := range relevant {
-		users[i] = p.listenerShares(listener, inside)
 		if owner, ok := processes[listener.Pid]; ok {
 			owner.ev.SharedWith = append(owner.ev.SharedWith, users[i]...)
 		}
@@ -209,7 +219,7 @@ func (p *planner) port(listener Listener, owner *candidate, users []string) *can
 		c.ev.add(SignalCandidateListener)
 	} else if process, ok := p.byPid[listener.Pid]; ok {
 		c.line.Identity = ProcessIdentity(process.Pid, process.Start).String()
-		p.older(&c.ev, process.Start, false)
+		p.olderProcess(&c.ev, process, false)
 	} else {
 		c.ev.Unverified = true
 	}

@@ -15,8 +15,9 @@ import (
 )
 
 // Caller is who asked for a route's start. The daemon fills PID, Started, TTY,
-// HarnessAncestor and CoreCommand from the system and the socket's peer, never
-// from the request; Pane and Confirmed are the caller's word, and are checked.
+// HarnessAncestor, CoreCommand and Unread from the system and the socket's
+// peer, never from the request; Pane and Confirmed are the caller's word, and
+// are checked.
 // It lives only as long as the daemon holds it: a restart forgets it, and the
 // pair then waits for a new call with a fresh attestation.
 type Caller struct {
@@ -30,6 +31,9 @@ type Caller struct {
 	// CoreCommand names the program herdr-core started in the caller's
 	// terminal, when that program is not a shell a person types in.
 	CoreCommand string
+	// Unread is a process among the caller and its ancestors that the process
+	// table would not show, 0 when the whole chain was read.
+	Unread int
 	// Confirmed is the checksum a person confirmed on the terminal, for
 	// --pair manual.
 	Confirmed string
@@ -75,16 +79,16 @@ var ShellNames = []string{"sh", "bash", "zsh", "fish", "dash", "ksh", "mksh", "t
 // A shell counts as one a person types in only with nothing but flags after
 // its name, and without a flag that carries a command: an operand is a script
 // or a command string.
-func CoreTerminalCommand(program string) string {
-	words := strings.Fields(program)
-	if len(words) == 0 {
+func CoreTerminalCommand(p herdr.Process) string {
+	program, args := p.Split()
+	if program == "" {
 		return "unknown"
 	}
-	name := strings.TrimPrefix(filepath.Base(words[0]), "-") // a login shell shows as -zsh
+	name := strings.TrimPrefix(filepath.Base(program), "-") // a login shell shows as -zsh
 	if !slices.Contains(ShellNames, name) {
 		return name
 	}
-	for _, word := range words[1:] {
+	for _, word := range args {
 		switch {
 		case !strings.HasPrefix(word, "-"):
 			return name
@@ -177,6 +181,9 @@ func verifyCaller(caller Caller) error {
 	if caller.CoreCommand != "" {
 		return fmt.Errorf("up runs in a herdr-core terminal started with the command %s, not typed in a shell", caller.CoreCommand)
 	}
+	if caller.Unread != 0 {
+		return fmt.Errorf("process %d, the caller or an ancestor of it, cannot be read, so a coding agent there would go unseen", caller.Unread)
+	}
 	if caller.TTY == "" {
 		return errors.New("up runs without a controlling terminal")
 	}
@@ -202,7 +209,8 @@ func processInfo(ctx context.Context, c *herdr.Client, pane string) (paneProcess
 }
 
 // paneOfTerminal finds the pane that owns a terminal, so a caller inside herdr
-// cannot pass for one outside it by leaving out its pane.
+// cannot pass for one outside it by leaving out its pane. A pane that cannot be
+// read could be the caller's, so only one that is gone is left out.
 func paneOfTerminal(ctx context.Context, c *herdr.Client, tty string) (string, error) {
 	snapshot, err := c.Snapshot(ctx)
 	if err != nil {
@@ -210,8 +218,11 @@ func paneOfTerminal(ctx context.Context, c *herdr.Client, tty string) (string, e
 	}
 	for _, p := range snapshot.Panes {
 		info, err := processInfo(ctx, c, p.ID)
-		if err != nil {
+		if isNotFound(err) {
 			continue // a pane closing now holds no caller
+		}
+		if err != nil {
+			return "", fmt.Errorf("herdr cannot attest pane %s: %w", p.ID, err)
 		}
 		if info.TTY != nil && *info.TTY == tty {
 			return p.ID, nil

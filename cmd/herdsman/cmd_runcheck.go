@@ -45,6 +45,9 @@ func runRunCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		defer wd.Finish()
 		return runcheck.Publish(c, hours, stderr)
 	}
+	if len(args) > 0 && args[0] == "--" {
+		args = args[1:]
+	}
 	began := time.Now().UTC()
 	code := runcheck.Run(c, args, stdin, stdout, stderr)
 	recordCheckSpan(args, began, code, stderr)

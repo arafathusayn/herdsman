@@ -5,8 +5,8 @@
 Bind a relayed go before its effect: approval-gate consume ... | complete <request-id> <outcome>.
 
 ```text
-usage: herdsman approval-gate consume <go-file> <action> <target> <revision> <draft-file|->
-       herdsman approval-gate complete <request-id> <outcome>
+usage: herdsman approval-gate [--json] consume <go-file> <action> <target> <revision> <draft-file|->
+       herdsman approval-gate [--json] complete <request-id> <outcome>
 
 Binds a relayed go to one effect: consume checks the go and records the
 request (CONSUME, DUPLICATE, RECONCILE or REFUSED lines); complete records

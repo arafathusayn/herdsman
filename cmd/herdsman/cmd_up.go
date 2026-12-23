@@ -21,6 +21,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/doctor"
 	"github.com/arafathusayn/herdsman/internal/herdr"
+	"github.com/arafathusayn/herdsman/internal/repoconfig"
 	"github.com/arafathusayn/herdsman/internal/secrets"
 	"github.com/arafathusayn/herdsman/sdk/client"
 	"github.com/arafathusayn/herdsman/sdk/config"
@@ -35,8 +36,9 @@ func init() {
 const upUsage = `usage: herdsman up <route> -p <prompt> -a <command> -o <command> [-c <config>]
                    [--adjutant-kind <kind>] [--orchestrator-kind <kind>] [--no-adjutant]
                    [--pair auto|manual] [--web] [--no-attach] [--dry-run]
-                   [--backend herdr-core|herdr-tui]
+                   [--backend herdr-core|herdr-tui] [--no-tui]
        herdsman up [<route>] --continue [--step <n>=done|rerun]...
+       herdsman up [--plain]
 `
 
 const upHelp = upUsage + `
@@ -46,6 +48,8 @@ would type them: "claude doctor && claude --model opus".
 no -a or -o; a command given on the line wins.
 --dry-run prints the whole plan and starts nothing.
 --web also starts the web app on the route.
+With no arguments, up opens a form on a terminal; --plain asks with line
+prompts instead. --no-tui never opens it, for a script.
 --pair manual asks on the terminal before the pair is approved. Under the
 restricted profile it is the default and auto is refused.
 --backend picks where a new route's agents run; the route keeps the choice.
@@ -386,6 +390,8 @@ func upHerdr(ctx context.Context, dryRun bool) (string, error) {
 	return "", errors.New("the herdr server did not come up")
 }
 
+const daemonDown = "the daemon is not running; start it with: herdsman daemon start"
+
 // upDaemon reaches the daemon, starting it when it is down.
 func upDaemon(ctx context.Context, dryRun bool) (*client.Client, error) {
 	sdk, err := client.Dial(client.Options{})
@@ -400,7 +406,7 @@ func upDaemon(ctx context.Context, dryRun bool) (*client.Client, error) {
 		return sdk, nil
 	}
 	if dryRun {
-		return nil, errors.New("the daemon is not running; start it with: herdsman daemon start")
+		return nil, errors.New(daemonDown)
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -483,9 +489,9 @@ func upFollow(ctx context.Context, sdk *client.Client, req *daemonv1.UpRequest, 
 			return start, 0
 		case "stopped", "conflict", "failed", "stale":
 			sum := start.GetPair().GetChecksum()
-			if req.GetPairManual() && sum != "" && !start.GetPair().GetApproved() && asked != sum && strings.Contains(start.GetReason(), "confirm") {
+			if sum != "" && !start.GetPair().GetApproved() && asked != sum && asksForPair(start.GetReason()) {
 				asked = sum
-				if ok, err := upConfirmTTY(start); err == nil && ok {
+				if ok, err := confirmPair(start); err == nil && ok {
 					upConfirmedPair(req, sum)
 					if _, err := sdk.Route.Up(ctx, req); err != nil {
 						fmt.Fprintln(stderr, "herdsman up:", err)
@@ -515,6 +521,16 @@ func upConfirmedPair(req *daemonv1.UpRequest, sum string) {
 	req.Continue = true
 	req.Verdicts = nil
 }
+
+// asksForPair reports whether a halt waits for a person's word on the pair. The
+// journaled start says so, whichever flags this call has: the Herdr TUI and
+// herdr-core each have their own words for it.
+func asksForPair(reason string) bool {
+	return strings.Contains(reason, "confirm the identities") || strings.Contains(reason, "confirm the execution identities")
+}
+
+// confirmPair is replaced by tests.
+var confirmPair = upConfirmTTY
 
 // upConfirmTTY shows the pair on the controlling terminal and asks.
 func upConfirmTTY(start *daemonv1.RouteStart) (bool, error) {
@@ -639,7 +655,7 @@ func upAttach(ctx context.Context, noAttach bool, stdout, stderr io.Writer) int 
 		_ = tty.Close()
 	}
 	cmd := exec.CommandContext(ctx, "herdr", line...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, stdout, stderr
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, terminalUnder(stdout), terminalUnder(stderr)
 	if err := cmd.Run(); err != nil {
 		fmt.Fprintln(stderr, "herdsman up:", err)
 		return 1
@@ -654,7 +670,7 @@ func upPairMode(f upFlags, repo string) string {
 	if f.pairSet {
 		return f.pair
 	}
-	result, err := config.Load(config.Options{RepoRoot: repo})
+	result, err := repoconfig.Load(config.Options{RepoRoot: repo})
 	if err == nil && result.Config.GetPolicy().GetProfile() == "restricted" {
 		return "manual"
 	}

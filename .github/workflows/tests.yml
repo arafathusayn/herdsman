@@ -68,6 +68,26 @@ jobs:
           path: .tools/limits
           if-no-files-found: error
 
+  herdr-contract:
+    # Downloads the pinned herdr binary, checks its sha256 and compares its
+    # bundled API schema with the committed golden. No herdr server runs.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Download and verify pinned herdr
+        run: go run ./cmd/herdr-pin fetch -out "$RUNNER_TEMP/herdr"
+      - name: Schema contract
+        run: |
+          env -u HERDR_BIN_PATH -u HERDR_CLIENT_SOCKET_PATH -u HERDR_ENV -u HERDR_PANE_ID -u HERDR_SESSION -u HERDR_SOCKET_PATH -u HERDR_TAB_ID -u HERDR_WORKSPACE_ID -u HERDR_CONFIG_PATH "$RUNNER_TEMP/herdr" api schema --json > "$RUNNER_TEMP/schema.json"
+          diff -u internal/herdr/testdata/herdr-schema.golden.json "$RUNNER_TEMP/schema.json"
+
   teardown-container:
     # Stops a real container and proves it stays on the machine. Hosted Linux
     # runners have an engine; this job must never skip the gate.

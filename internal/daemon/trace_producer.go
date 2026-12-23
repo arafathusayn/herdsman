@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +39,18 @@ type observedTurn struct {
 	name    string
 	agent   string
 	session json.RawMessage
+}
+
+// retain forgets the open turns of every route start that is not in active.
+func (t *turnWatch) retain(active map[string]bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for key := range t.working {
+		id, _, ok := strings.Cut(key, "\x00")
+		if !ok || !active[id] {
+			delete(t.working, key)
+		}
+	}
 }
 
 // turnKind tells a review from other work by the agent's name: herdsman names
@@ -82,6 +93,7 @@ func (d *Daemon) observeTurns(ctx context.Context) {
 		return
 	}
 	services := &routeService{d: d}
+	active := map[string]bool{}
 	for _, op := range all {
 		// TUI turn status is not part of core's protocol. Core launches,
 		// notices and submissions have their own trace producers.
@@ -89,15 +101,33 @@ func (d *Daemon) observeTurns(ctx context.Context) {
 			continue
 		}
 		name, repo := startOf(op).GetRoute().GetValue(), route.RepoOf(op)
-		if control, err := services.controlState(repo, name, op.ID); err != nil || control != route.ControlRunning {
+		control, err := services.controlState(repo, name, op.ID)
+		if err != nil {
+			active[op.ID] = true
 			continue
 		}
+		if control == route.ControlPaused {
+			// Not looked at while paused, but its open turns stay: the first
+			// look after a resume ends and records them.
+			active[op.ID] = true
+			continue
+		}
+		if control == route.ControlStopped {
+			// A stop closed the agents' panes, which ended their turns.
+			d.observeRoute(op.ID, "", startOf(op).GetFolder(), nil)
+			continue
+		}
+		if control != route.ControlRunning {
+			continue
+		}
+		active[op.ID] = true
 		agents, err := herdr.New(route.SocketOf(op)).AgentList(ctx)
 		if err != nil {
 			continue
 		}
-		d.observeRoute(op.ID, filepath.Base(repo)+"-"+name+"-orchestrator", startOf(op).GetFolder(), agents)
+		d.observeRoute(op.ID, route.OrchestratorOf(op), startOf(op).GetFolder(), agents)
 	}
+	d.turns.retain(active)
 }
 
 // observeRoute moves each of the route's agents along: one seen working starts

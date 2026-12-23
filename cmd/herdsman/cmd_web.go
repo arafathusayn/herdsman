@@ -166,7 +166,7 @@ func runWeb(args []string, stdout, stderr io.Writer) error {
 	qr := !*noQR && isTerminal(stdout)
 	srv := &http.Server{
 		Handler: web.NewServer(client, hub, queue, web.Config{
-			Token: token, Redactor: redactor, RefuseAgentStart: webAgentRefusal(profile), Port: actual, Hosts: hosts, Inbox: *inbox, Executable: runningBinary(),
+			Token: token, Redactor: redactor, RefuseAgentStart: webAgentRefusal(profile), RefuseAgentIn: webFolderRefusal, Port: actual, Hosts: hosts, Inbox: *inbox, Executable: runningBinary(),
 			DaemonSocket: gateway,
 			Origins:      gatewayOrigins(clientURL),
 			Choices:      webChoices(),
@@ -388,5 +388,10 @@ func gatewayOrigins(hosted *neturl.URL) []string {
 	if hosted == nil {
 		return nil
 	}
-	return []string{hosted.Scheme + "://" + hosted.Host}
+	host := strings.ToLower(hosted.Host)
+	// A browser leaves its scheme's default port out of the origin it sends.
+	if port := map[string]string{"http": ":80", "https": ":443"}[hosted.Scheme]; port != "" {
+		host = strings.TrimSuffix(host, port)
+	}
+	return []string{hosted.Scheme + "://" + host}
 }

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/arafathusayn/herdsman/internal/secrets"
 	"github.com/arafathusayn/herdsman/internal/tui/forms"
 	"github.com/arafathusayn/herdsman/sdk/config"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
@@ -133,7 +134,7 @@ func TestFormAndExecFailuresReport(t *testing.T) {
 func TestEveryVerbOpensItsForm(t *testing.T) {
 	oldTargets := formTargets
 	t.Cleanup(func() { formTargets = oldTargets })
-	formTargets = func() []string { return []string{"alpha"} }
+	formTargets = func(bool) []string { return []string{"alpha"} }
 	for name, open := range map[string]func(*[]string, io.Reader, io.Writer, io.Writer) (int, bool){
 		"up": openUpForm, "go": openGoForm, "teardown": openTeardownForm,
 		"clean": openCleanForm, "down": openDownForm, "task create": openTaskCreateForm,
@@ -149,7 +150,7 @@ func TestEveryVerbOpensItsForm(t *testing.T) {
 func TestPickersFallThroughWithNoWorktrees(t *testing.T) {
 	oldTargets := formTargets
 	t.Cleanup(func() { formTargets = oldTargets })
-	formTargets = func() []string { return nil }
+	formTargets = func(bool) []string { return nil }
 	for name, open := range map[string]func(*[]string, io.Reader, io.Writer, io.Writer) (int, bool){
 		"go": openGoForm, "teardown": openTeardownForm, "clean": openCleanForm, "down": openDownForm,
 	} {
@@ -287,7 +288,7 @@ func TestConsentCarriesTheIDOfTheLastPlanShown(t *testing.T) {
 func TestVerbEntryPointsOpenTheirForms(t *testing.T) {
 	oldTargets := formTargets
 	t.Cleanup(func() { formTargets = oldTargets })
-	formTargets = func() []string { return []string{"alpha"} }
+	formTargets = func(bool) []string { return []string{"alpha"} }
 	for name, run := range map[string]func([]string, io.Reader, io.Writer, io.Writer) int{"up": runUp, "go": runGo, "teardown": runTeardown} {
 		_, _, opens := stubForms(t, true, []string{"x"}, true, nil)
 		if code, _, stderr := runVerb(run); code != 0 || *opens != 1 {
@@ -320,12 +321,23 @@ func TestFormTargetsNameTasksThenBranches(t *testing.T) {
 	formList = func(listRequest) (listResult, []byte, error) {
 		return listResult{Rows: []listRow{{Task: "a", Branch: "feat/a"}, {Branch: "main"}, {}}}, nil, nil
 	}
-	if got := formTargets(); !reflect.DeepEqual(got, []string{"a", "main"}) {
+	if got := formTargets(false); !reflect.DeepEqual(got, []string{"a", "main"}) {
 		t.Errorf("got %q", got)
 	}
 	formList = func(listRequest) (listResult, []byte, error) { return listResult{}, nil, errors.New("no") }
-	if got := formTargets(); got != nil {
+	if got := formTargets(false); got != nil {
 		t.Errorf("got %q", got)
+	}
+}
+
+func TestThePickerTellsWorktreesOfOneNameApart(t *testing.T) {
+	old := formList
+	t.Cleanup(func() { formList = old })
+	formList = func(listRequest) (listResult, []byte, error) {
+		return listResult{Rows: []listRow{{Task: "app", Path: "/src/app"}, {Task: "fix", Path: "/src/fix"}, {Task: "app", Path: "/tmp/app"}, {Branch: "fix"}}}, nil, nil
+	}
+	if got, want := formTargets(true), []string{"/src/app", "/src/fix", "/tmp/app", "fix"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 
@@ -359,6 +371,34 @@ func TestFormTerminalsRefuseAnythingElse(t *testing.T) {
 		if _, _, ok := defaultFormTerminals(c.in, c.out); ok {
 			t.Errorf("%T %T read as a terminal", c.in, c.out)
 		}
+	}
+}
+
+// A known secret puts a redacting stream before the terminal; a form and an
+// attached session still need the terminal under it.
+func TestTheTerminalUnderARedactedStreamIsFound(t *testing.T) {
+	device, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0) // a character device, as a terminal is
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer device.Close()
+	file, err := os.Create(filepath.Join(t.TempDir(), "out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	r := secrets.NewRedactor("a-known-secret-value")
+	if got := terminalUnder(r.Writer(device)); got != io.Writer(device) {
+		t.Errorf("the terminal is hidden behind %T", got)
+	}
+	// Output that is kept stays redacted.
+	for _, w := range []io.Writer{r.Writer(file), r.Writer(io.Discard)} {
+		if got := terminalUnder(w); got != w {
+			t.Errorf("%T lost its redaction", got)
+		}
+	}
+	if got := terminalUnder(io.Discard); got != io.Discard {
+		t.Errorf("got %T", got)
 	}
 }
 
@@ -420,5 +460,14 @@ func TestPlanIDCoversAnUnreadablePlan(t *testing.T) {
 	two := teardownPlanID([]json.RawMessage{json.RawMessage(`also not json`)})
 	if one == two {
 		t.Error("two unreadable plans share an id")
+	}
+}
+
+func TestTheUpFormSaysWhenThereIsNoPlan(t *testing.T) {
+	if got := withoutDaemon("herdsman: " + daemonDown); !strings.Contains(got, "There is no plan") || !strings.Contains(got, "Enter starts the daemon") {
+		t.Errorf("got %q", got)
+	}
+	if got := withoutDaemon("start route r1"); got != "start route r1" {
+		t.Errorf("a plan was replaced: %q", got)
 	}
 }

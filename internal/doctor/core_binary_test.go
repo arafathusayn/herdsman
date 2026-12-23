@@ -3,7 +3,9 @@ package doctor
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -43,5 +45,35 @@ func TestCoreCommandPinsTheResolvedSocket(t *testing.T) {
 	want := []string{"PATH=/usr/bin", "HC_SOCKET=/run/herdr-core/work.sock"}
 	if !slices.Equal(cmd.Env, want) || !slices.Equal(cmd.Args, []string{"/opt/hc", "server", "status", "--json"}) {
 		t.Fatalf("env %v args %v", cmd.Env, cmd.Args)
+	}
+}
+
+// The doctor runs the program, so a cloned repository must not name it.
+func TestTheDoctorDoesNotRunARepositorysProgram(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ran := filepath.Join(repo, "ran")
+	if err := os.WriteFile(filepath.Join(repo, "tool"), []byte("#!/bin/sh\ntouch '"+ran+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(repo, "herdsman.config.toml")
+	if err := os.WriteFile(path, []byte("[runtime.core]\nbinary = \"./tool\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HERDSMAN_CONFIG", "")
+	t.Chdir(repo)
+	if _, err := coreState(t.Context()); err == nil || !strings.Contains(err.Error(), "runtime.core.binary") {
+		t.Errorf("a program named by the repository: %v", err)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("the repository's program ran")
+	}
+	t.Setenv("HERDSMAN_CONFIG", path)
+	if binary, _, err := configuredCore(); err != nil || binary != "./tool" {
+		t.Errorf("a file the person named: %q %v", binary, err)
 	}
 }

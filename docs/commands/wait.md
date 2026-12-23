@@ -5,7 +5,7 @@
 Wait for the next event of the loop (a report, a review, a blocked or stalled agent, a health flag), or TICK.
 
 ```text
-usage: herdsman wait
+usage: herdsman wait [--json]
 
 Polls every POLL (60) and returns after the first pass with events
 (REPORT, REPORT-UPDATED, REVIEW, BLOCKED, GOAL-DONE-NO-REPORT, STALL,

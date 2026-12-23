@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -64,7 +66,8 @@ func TestSavedPicksStartWithoutProbe(t *testing.T) {
 }
 
 // A saved default pick of another kind starts as saved, but never with the
-// checkpointer, which reads Claude Code and Codex transcripts only.
+// checkpointer, which reads Claude Code, Codex and Antigravity (agy)
+// transcripts only.
 func TestSavedDefaultPickRefusesTheCheckpointer(t *testing.T) {
 	f := newRouteFixture(t)
 	st := &choices.Store{Path: filepath.Join(t.TempDir(), "herdsman", "choices.json")}
@@ -74,11 +77,44 @@ func TestSavedDefaultPickRefusesTheCheckpointer(t *testing.T) {
 	f.srv.cfg.Choices = st
 	req := f.orchestrator()
 	req.Kind, req.Model, req.Effort = "pi", "", ""
-	if code, out := f.post(t, req); code != 400 || out.Field != "checkpointer" {
+	if code, out := f.post(t, req); code != 400 || out.Field != "checkpointer" || !strings.Contains(out.Error, "Claude Code, Codex and Antigravity (agy)") {
 		t.Fatalf("%d %+v", code, out)
 	}
 	req.Checkpointer.On = false
 	if code, out := f.post(t, req); code != 200 || !out.OK {
 		t.Fatalf("%d %+v", code, out)
+	}
+}
+
+// A saved agy default pick starts with the checkpointer on, as Claude Code
+// and Codex do.
+func TestSavedAgyPickStartsWithCheckpointer(t *testing.T) {
+	f := newRouteFixture(t)
+	st := &choices.Store{Path: filepath.Join(t.TempDir(), "herdsman", "choices.json")}
+	if err := st.Save(choices.Pick{Role: "orchestrator", Runner: "herdr", Harness: "agy"}); err != nil {
+		t.Fatal(err)
+	}
+	f.srv.cfg.Choices = st
+	res := f.request(t, http.MethodGet, "/api/catalog?probe=0", "", f.authed)
+	var c Catalog
+	if err := json.NewDecoder(res.Body).Decode(&c); err != nil {
+		t.Fatal(err)
+	}
+	if a := c.kind("agy"); a == nil || !a.Checkpointer {
+		t.Fatalf("catalog from picks %+v", c)
+	}
+	req := f.orchestrator()
+	req.Kind, req.Model, req.Effort = "agy", "", ""
+	code, out := f.post(t, req)
+	if code != 200 || !out.OK {
+		t.Fatalf("%d %+v", code, out)
+	}
+	var methods []string
+	for _, r := range mutations(f.herdr) {
+		methods = append(methods, r.Method)
+	}
+	want := []string{"tab.create", "agent.start", "agent.prompt", "pane.split", "pane.rename", "pane.send_text", "pane.send_keys"}
+	if !slices.Equal(methods, want) || out.CheckpointerPane == "" {
+		t.Fatalf("methods = %v, result = %+v", methods, out)
 	}
 }

@@ -206,3 +206,51 @@ func TestRestrictedProfileRefusesToCreateARoute(t *testing.T) {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
 }
+
+func refuseIn(folder string) func(string) string {
+	return func(asked string) string {
+		if asked == folder {
+			return "profile restricted: " + folder
+		}
+		return ""
+	}
+}
+
+func TestAStartIsHeldToThePolicyOfThePanesFolder(t *testing.T) {
+	f := newRouteFixture(t)
+	NewServer(herdr.New(f.herdr.Socket), f.hub, f.queue, Config{RefuseAgentIn: refuseIn(f.folder)})
+	res := f.queue.Do(t.Context(), Action{Type: "start", Pane: "w1:p2", Name: "agent-a", Kind: "codex"})
+	if res.OK || res.Code != "refused" || !strings.Contains(res.Error, f.folder) {
+		t.Fatalf("res = %+v", res)
+	}
+	res = f.queue.Do(t.Context(), Action{Type: "start", Pane: "w1:p9", Name: "agent-a", Kind: "codex"})
+	if res.OK || res.Code != "refused" || !strings.Contains(res.Error, "folder") {
+		t.Fatalf("a pane whose folder is unknown: %+v", res)
+	}
+	for _, m := range mutations(f.herdr) {
+		t.Errorf("herdr was asked for %s", m.Method)
+	}
+	NewServer(herdr.New(f.herdr.Socket), f.hub, f.queue, Config{RefuseAgentIn: refuseIn("/elsewhere")})
+	if res = f.queue.Do(t.Context(), Action{Type: "start", Pane: "w1:p2", Name: "agent-a", Kind: "codex"}); !res.OK {
+		t.Fatalf("a folder without the profile: %+v", res)
+	}
+}
+
+func TestANewRouteIsHeldToThePolicyOfItsFolder(t *testing.T) {
+	f := newRouteFixture(t)
+	folder, err := filepath.EvalSymlinks(f.folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.srv.cfg.RefuseAgentIn = refuseIn(folder)
+	b, _ := json.Marshal(f.orchestrator())
+	res := f.request(t, http.MethodPost, "/api/routes", string(b), f.authed)
+	defer res.Body.Close()
+	var got struct{ Error string }
+	if err := json.NewDecoder(res.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusForbidden || !strings.Contains(got.Error, "restricted") || len(mutations(f.herdr)) != 0 {
+		t.Fatalf("%d %q, %d calls", res.StatusCode, got.Error, len(mutations(f.herdr)))
+	}
+}

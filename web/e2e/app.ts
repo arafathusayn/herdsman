@@ -45,7 +45,7 @@ const sdkPageChecks: [id: string, text: string][] = [
   ["tasks", "Write the docs"],
   ["route", "waiting for a pair"],
   ["suggestions", "A very useful linter"],
-  ["worktrees", "Queueing teardown"],
+  ["worktrees", "Teardown, clean, down and undo"],
   ["cost", "herdsman cost"],
   ["traces", "herdsman trace"],
   ["new-route", "Orchestrator launch command"],
@@ -225,8 +225,14 @@ async function frameAndNavigation(browser: Browser, mock: Mock, check: Check, er
   check("palette filters", rows.length > 0 && rows.every((r) => /togg/i.test(r ?? "")), JSON.stringify(rows));
   check("palette marks", (await page.$$eval(".palette-row mark", (es) => es.length)) > 0);
   await page.keyboard.press("Escape");
-  await sleep(50);
-  check("palette closes", (await page.$("dialog.palette")) === null);
+  const closed = page.waitForFunction(() => document.querySelector("dialog.palette") === null, { timeout: 2000 });
+  check(
+    "palette closes",
+    await closed.then(
+      () => true,
+      () => false,
+    ),
+  );
   // The app's shortcut is ⌘K on a Mac and Ctrl+K elsewhere (CI runs Linux).
   const mod = (await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)))
     ? "Meta"

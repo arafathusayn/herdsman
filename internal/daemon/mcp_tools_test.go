@@ -42,7 +42,7 @@ func TestMCPToolsAreExactlyWhatTheDaemonServes(t *testing.T) {
 	}
 	// Submit is a person's typed submit: people only, never an agent's tool.
 	// Ledger methods, including task creation, remain CLI/SDK surfaces.
-	withheld := []string{"Set", "Unset", "New", "Go", "Submit", "Stream", "Shutdown", "Enroll", "ApprovePair", "RetirePair", "RevokeCredential", "ResetEvents", "Export", "Import", "Resources", "Plan", "AddResource", "TeardownPlans", "Teardown", "RegisterResource", "LedgerHealth", "NewWorktree",
+	withheld := []string{"Set", "Unset", "New", "Go", "Submit", "Stream", "Shutdown", "Enroll", "ApprovePair", "RetirePair", "RevokeCredential", "ResetEvents", "PutSetup", "ResolveOperation", "Export", "Import", "Resources", "Plan", "AddResource", "TeardownPlans", "Teardown", "RegisterResource", "LedgerHealth", "NewWorktree",
 		"ContextInit", "ContextCheck", "ContextNote", "Log", "SetDefault", "Read"}
 	for _, procedure := range served {
 		if strings.Contains(procedure, "/herdsman.trace.v1.TraceService/") {

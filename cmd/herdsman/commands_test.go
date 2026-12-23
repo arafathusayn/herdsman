@@ -53,6 +53,7 @@ func TestEveryDocumentedCommandHelp(t *testing.T) {
 		{"models save", "usage: herdsman models"},
 		{"afk", "usage: herdsman afk"},
 		{"web", "-port"},
+		{"version", "usage: herdsman version"},
 		{"doctor", "usage: herdsman doctor"},
 		{"review start", "usage: herdsman review start"},
 	}

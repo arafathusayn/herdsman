@@ -330,6 +330,10 @@ type Writer struct {
 // Writer returns a stream that redacts into w.
 func (r *Redactor) Writer(w io.Writer) *Writer { return &Writer{r: r, to: w} }
 
+// Under is the stream w redacts into. It is only for a program that needs the
+// terminal itself; what is written there is not redacted.
+func (w *Writer) Under() io.Writer { return w.to }
+
 // Write takes all of p unless the destination fails.
 //
 // It scans the whole buffer once: the spans are computed there and passed

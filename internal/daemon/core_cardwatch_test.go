@@ -162,6 +162,29 @@ func TestCoreCardWatchRelaysCardsAndRaisesAlerts(t *testing.T) {
 	}
 }
 
+// The card watch writes to the route's inbox, so it waits for an export.
+func TestCoreCardWatchWaitsForAnExport(t *testing.T) {
+	h, w := newCoreHarness(t)
+	ctx := context.Background()
+	repo, box, adj, orc := corePair(t, h, w)
+	pass := h.d.coreRT().services.cardWatch(route.ServiceSpec{Repo: repo, Route: "harbor", Name: route.ServiceCardWatch, Inbox: box})
+	setScreen(w, orc.TerminalAddress, " ✦ Heads up: the build agent finished\n")
+	release := h.d.quiesce()
+	if err := pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if n := len(relayed(t, h, orc.Agent, adj.Agent)); n != 0 {
+		t.Fatalf("relayed %d cards while an export copied", n)
+	}
+	if err := pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(relayed(t, h, orc.Agent, adj.Agent)); n != 1 {
+		t.Fatalf("relayed %d cards after the export", n)
+	}
+}
+
 // The relay waits at the human boundary: with a pair change waiting on a
 // person, no card moves and no alert is raised.
 func TestCoreCardWatchWaitsAtTheHumanBoundary(t *testing.T) {

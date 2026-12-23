@@ -85,7 +85,9 @@ export interface RuntimeCore {
   /**
    * The hc program Herdsman runs, such as in `herdsman doctor`; a bare name is
    * looked up on PATH. The default is "hc". The daemon itself reaches core
-   * over its socket.
+   * over its socket. A file inside a repository cannot set it, because the
+   * repository would choose what runs, unless -c or HERDSMAN_CONFIG names that
+   * file.
    */
   binary?: string;
   /**
@@ -123,7 +125,7 @@ export interface RuntimeCore {
 export interface RuntimeApp {
   /**
    * The app program; a bare name is looked up on PATH. The default is
-   * "herdr-app".
+   * "herdr-app". As for core, a file inside a repository cannot set it.
    */
   binary?: string;
   /**
@@ -326,12 +328,19 @@ export interface Merge {
 }
 
 /**
- * Policy holds safety limits. Unknown keys in this section are errors.
+ * Policy holds safety limits. Unknown keys in this section are errors. The
+ * project file can only tighten what the user file sets: the lower limit and
+ * the stricter landing, review and profile hold, the lists of what is denied,
+ * protected or required join, and only the roots both files name stay granted.
+ * Within the user file, the settings for one repository are laid over the
+ * general ones and may be looser. The environment and flags are laid over both
+ * files.
  */
 export interface Policy {
   budget?: PolicyBudget;
   /**
-   * Commands that hooks and automations may not run.
+   * Commands that automations may not run. Hooks are not checked against this
+   * list; what guards them is a person's approval of each command.
    */
   deny?: string[];
   landing?: string;
@@ -342,7 +351,8 @@ export interface Policy {
    */
   protected?: string[];
   /**
-   * Folders an integrator may reach under the restricted profile.
+   * Folders an integrator may reach under the restricted profile. An empty list
+   * grants none.
    */
   roots?: string[];
   requiredChecks?: string[];

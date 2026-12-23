@@ -91,6 +91,8 @@ type PR struct {
 	BaseRef        string
 	MergeCommit    string
 	MergeableState string
+
+	behind bool // the base branch has commits this head lacks
 }
 
 // Call is one recorded invocation. Path keeps its escaping and has no query.
@@ -237,6 +239,33 @@ func (f *Fake) PushHead(number int, sha string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.prs[number].HeadSHA = sha
+}
+
+// AdvanceBase adds a commit to a branch, as another merge would: every open pull
+// request into it is then behind, with its head and base name unchanged. Where
+// the branch requires up-to-date heads, a merge of one that is behind fails.
+func (f *Fake) AdvanceBase(branch string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, pr := range f.prs {
+		if pr.State == "open" && pr.BaseRef == branch {
+			pr.behind, pr.MergeableState = true, "behind"
+		}
+	}
+}
+
+// requiresUpToDate says whether a branch refuses heads that lack its newest commit.
+func (f *Fake) requiresUpToDate(branch string) bool {
+	if f.Protection[branch] {
+		return true
+	}
+	for _, rule := range f.Rulesets[branch] {
+		params, _ := rule["parameters"].(map[string]any)
+		if strict, _ := params["strict_required_status_checks_policy"].(bool); strict && rule["type"] == "required_status_checks" {
+			return true
+		}
+	}
+	return false
 }
 
 // Retarget changes a pull request's base, as an edit would.
@@ -645,6 +674,8 @@ func (f *Fake) advance() {
 			req.status, req.message = "failed", "head commit changed"
 		case pr.Merged || pr.State != "open":
 			req.status, req.message = "failed", "pull request is closed"
+		case pr.behind && f.requiresUpToDate(pr.BaseRef):
+			req.status, req.message = "failed", "head branch is not up to date with the base branch"
 		case f.FailMerge != "":
 			req.status, req.message = "failed", f.FailMerge
 		default:

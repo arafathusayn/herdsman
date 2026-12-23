@@ -2,6 +2,7 @@ package automations
 
 import (
 	"github.com/arafathusayn/herdsman/internal/policy"
+	"github.com/arafathusayn/herdsman/internal/repoconfig"
 	"github.com/arafathusayn/herdsman/sdk/config"
 )
 
@@ -9,7 +10,7 @@ import (
 // a repository: its own file merged with the user's, as every other command
 // reads them.
 func LoadProject(project string, environ []string) (Config, policy.Policy, error) {
-	result, err := config.Load(config.Options{RepoRoot: project, Environ: environ})
+	result, err := repoconfig.Load(config.Options{RepoRoot: project, Environ: environ})
 	if err != nil {
 		return Config{}, policy.Policy{}, err
 	}
