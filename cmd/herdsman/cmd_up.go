@@ -195,6 +195,7 @@ func runUp(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "herdsman up:", err)
 		return 1
 	}
+	warnInactive(stderr, upInactive(f, repo)...)
 	ctx := context.Background()
 	// The daemon picks the backend before anything is started: a start on
 	// herdr-core never runs herdr, its server or its doctor.
@@ -735,6 +736,20 @@ func upAttach(ctx context.Context, noAttach bool, stdout, stderr io.Writer) int 
 		return 1
 	}
 	return 0
+}
+
+// upInactive lists the policy keys that nothing enforces yet, in the
+// repository's configuration and in the file -c names. An unreadable file is
+// the service's to report.
+func upInactive(f upFlags, repo string) []string {
+	var lines []string
+	if result, err := repoconfig.Load(config.Options{RepoRoot: repo}); err == nil {
+		lines = repoconfig.Inactive(result)
+	}
+	if line := repoconfig.InactiveIn(f.config); line != "" && !slices.Contains(lines, line) {
+		lines = append(lines, line)
+	}
+	return lines
 }
 
 // upPairMode is the pair mode to request. Without an explicit --pair, the

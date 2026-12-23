@@ -31,7 +31,8 @@ export type VolumePolicy = "VOLUME_POLICY_UNSPECIFIED" | "VOLUME_POLICY_NEVER" |
  */
 export interface Config {
   /**
-   * Short command names, each expanding to a herdsman command line.
+   * Short command names, each expanding to a herdsman command line. Not enforced
+   * yet.
    */
   aliases?: Record<string, string>;
   branch?: Branch;
@@ -193,7 +194,7 @@ export interface Branch {
    */
   name?: string;
   /**
-   * The change types a branch name may start with.
+   * The change types a branch name may start with. Not enforced yet.
    */
   types?: string[];
 }
@@ -203,10 +204,14 @@ export interface Branch {
  */
 export interface Commit {
   /**
-   * Names the message style the generator and the checks expect.
+   * Names the message style the generator and the checks expect. Not enforced
+   * yet.
    */
   convention?: string;
   generation?: CommitGeneration;
+  /**
+   * What a commit takes from the working tree.
+   */
   stage?: StagePolicy;
 }
 
@@ -218,9 +223,12 @@ export interface CommitGeneration {
    * "auto", or a program reading a prompt on stdin and printing the message.
    */
   command?: string;
+  /**
+   * Whether commit messages are generated.
+   */
   enabled?: boolean;
   /**
-   * Whether branch listings show a generated one-line summary.
+   * Whether branch listings show a generated one-line summary. Not enforced yet.
    */
   summary?: boolean;
   /**
@@ -312,18 +320,31 @@ export interface LaunchStep {
  */
 export interface List {
   /**
-   * Extra columns, by name, each a template.
+   * Extra columns, by name, each a template. Not enforced yet.
    */
   columns?: Record<string, string>;
 }
 
 /**
- * Merge controls how a task lands.
+ * Merge controls how a task lands. No key of it is enforced yet: the values are
+ * accepted and kept, and nothing acts on them.
  */
 export interface Merge {
+  /**
+   * Whether a landed task's worktree is removed. Not enforced yet.
+   */
   clean?: boolean;
+  /**
+   * Where a landing goes. Not enforced yet.
+   */
   land?: LandMode;
+  /**
+   * The shape of the landed history. Not enforced yet.
+   */
   strategy?: MergeStrategy;
+  /**
+   * Whether checks must pass before a landing. Not enforced yet.
+   */
   verify?: boolean;
 }
 
@@ -334,20 +355,34 @@ export interface Merge {
  * protected or required join, and only the roots both files name stay granted.
  * Within the user file, the settings for one repository are laid over the
  * general ones and may be looser. The environment and flags are laid over both
- * files.
+ * files. A key marked "Not enforced yet" is accepted and keeps its value, but
+ * nothing acts on it: do not rely on it as a limit.
  */
 export interface Policy {
   budget?: PolicyBudget;
   /**
-   * Commands that automations may not run. Hooks are not checked against this
-   * list; what guards them is a person's approval of each command.
+   * Commands that automations may not run, and tools that `herdsman mcp`
+   * refuses. Hooks are not checked against this list; what guards them is a
+   * person's approval of each command.
    */
   deny?: string[];
+  /**
+   * What a landing promises about the tree that lands: "exact" or "delegated".
+   * Not enforced yet.
+   */
   landing?: string;
+  /**
+   * How many agents may run at once. Not enforced yet.
+   */
   maxAgents?: number;
+  /**
+   * How far agents are confined. "trusted-local", the default, adds no sandbox.
+   * "restricted" gives each agent its own clone and a sandbox, and refuses a
+   * harness it cannot confine.
+   */
   profile?: string;
   /**
-   * Branch patterns that verbs must not move or delete.
+   * Branch patterns that verbs must not move or delete. Not enforced yet.
    */
   protected?: string[];
   /**
@@ -355,17 +390,37 @@ export interface Policy {
    * grants none.
    */
   roots?: string[];
+  /**
+   * Checks that must pass before a landing. Not enforced yet.
+   */
   requiredChecks?: string[];
+  /**
+   * Whether a landing needs a review: "required" or "optional". Not enforced
+   * yet.
+   */
   review?: string;
 }
 
 /**
- * PolicyBudget limits one task or route.
+ * PolicyBudget limits one task or route. No budget is enforced yet.
  */
 export interface PolicyBudget {
+  /**
+   * The most a task or route may cost, such as "5.00". Not enforced yet.
+   */
   cost?: string;
+  /**
+   * The most machine time a task or route may use, such as "2h". Not enforced
+   * yet.
+   */
   machine?: string;
+  /**
+   * The most tokens a task or route may use. Not enforced yet.
+   */
   tokens?: string;
+  /**
+   * The longest a task or route may run, such as "8h". Not enforced yet.
+   */
   wall?: string;
 }
 
@@ -455,11 +510,17 @@ export interface Suggest {
  * Teardown controls how a task's processes and data stop.
  */
 export interface Teardown {
+  /**
+   * How a task's containers are found and stopped. Not enforced yet.
+   */
   containers?: string;
   /**
-   * Seconds between the polite signal and the forced one.
+   * Seconds between the polite signal and the forced one. Not enforced yet.
    */
   grace?: number;
+  /**
+   * When a task's container volumes are removed. Not enforced yet.
+   */
   volumes?: VolumePolicy;
 }
 

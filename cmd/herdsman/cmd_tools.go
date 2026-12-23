@@ -30,6 +30,8 @@ a person.
 A "deprecated" line appears for each old key or variable in use, each old flag,
 and each installed shell wrapper that differs from this binary's, with its
 replacement and fix.
+An "inactive" line names each configuration file that sets a key herdsman does
+not enforce yet, with the keys.
 --json prints one object {"ok": bool, "checks": [{"level","check","detail"}]};
 a deprecated check adds "deprecation": {"kind","name","replacement","since","fix"}.
 
@@ -44,7 +46,9 @@ var doctorProbes = configuredDoctorProbes
 
 func configuredDoctorProbes() doctor.Probes {
 	p := doctor.Default()
-	p.Profile = doctor.ConfiguredProfile(repoRoot())
+	root := repoRoot()
+	p.Profile = doctor.ConfiguredProfile(root)
+	p.Inactive = doctor.ConfiguredInactive(root)
 	return p
 }
 

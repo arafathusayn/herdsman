@@ -86,14 +86,22 @@ func TestCostNamesRecordsWithoutTheGroupField(t *testing.T) {
 
 func TestCostSaysSoWhenNothingWasMeasured(t *testing.T) {
 	writeUsage(t, "")
-	code, out, _ := runCostArgs()
-	if code != 0 || !strings.Contains(out, "no measured usage") {
-		t.Fatalf("exit %d out %q", code, out)
+	const unrecorded = "does not record usage yet"
+	code, out, errOut := runCostArgs()
+	if code != 0 || !strings.Contains(out, "no measured usage") || strings.Count(errOut, unrecorded) != 1 {
+		t.Fatalf("exit %d out %q err %q", code, out, errOut)
 	}
-	code, out, _ = runCostArgs("--json")
+	code, out, errOut = runCostArgs("--json")
 	var got costReport
 	if err := json.Unmarshal([]byte(out), &got); err != nil || code != 0 || len(got.Rows) != 0 || got.Rows == nil {
 		t.Fatalf("exit %d err %v out %s", code, err, out)
+	}
+	if strings.Count(errOut, unrecorded) != 1 {
+		t.Fatalf("err %q", errOut)
+	}
+	writeUsage(t, usageFixture)
+	if _, _, errOut := runCostArgs(); errOut != "" {
+		t.Fatalf("a measured report warns: %q", errOut)
 	}
 }
 

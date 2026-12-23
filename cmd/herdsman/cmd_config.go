@@ -41,7 +41,10 @@ list.
 
 show prints the file in use and then one "key = value (source)" line each.
 A warning goes to stderr; --strict makes it an error. An unknown key in the
-policy or launch section always stops the command.
+policy or launch section always stops the command. A key that herdsman does not
+enforce yet is only warned of, also with --strict, and so is a value of it that
+is not valid; the configuration reference marks these keys. Values that init
+puts into every new file are not warned of.
 
 shell adds or removes the wrapper that lets herdsman go change the shell's
 folder, with static completions. The shell defaults to $SHELL.
@@ -194,7 +197,8 @@ func (a *configArgs) options() config.Options {
 }
 
 // load reads what is in force the way the code that enforces it does, so show
-// never prints a limit that does not hold or leaves out one that does.
+// never leaves out a limit that holds. A key that nothing enforces yet is named
+// on stderr.
 func (a *configArgs) load(stderr io.Writer) (*config.Result, error) {
 	result, err := repoconfig.Load(a.options())
 	if err != nil {
@@ -203,7 +207,18 @@ func (a *configArgs) load(stderr io.Writer) (*config.Result, error) {
 	for _, warning := range result.Warnings {
 		fmt.Fprintln(stderr, "warning:", warning)
 	}
+	warnInactive(stderr, repoconfig.Inactive(result)...)
 	return result, nil
+}
+
+// warnInactive prints a line for each file that sets policy keys nothing
+// enforces yet. It never changes a command's exit code.
+func warnInactive(stderr io.Writer, lines ...string) {
+	for _, line := range lines {
+		if line != "" {
+			fmt.Fprintln(stderr, "warning:", line)
+		}
+	}
 }
 
 // target is the project file an edit acts on.
@@ -288,7 +303,7 @@ func (a *configArgs) setTarget() (path string, created bool, err error) {
 	return path, true, os.WriteFile(path, nil, 0o644)
 }
 
-func configSet(a *configArgs, stdout, _ io.Writer) error {
+func configSet(a *configArgs, stdout, stderr io.Writer) error {
 	path, created, err := a.setTarget()
 	if err != nil {
 		return err
@@ -305,6 +320,7 @@ func configSet(a *configArgs, stdout, _ io.Writer) error {
 		old = edit.Old
 	}
 	fmt.Fprintf(stdout, "%s: %s -> %s (%s)\n", edit.Key, old, edit.New, edit.Path)
+	warnInactive(stderr, repoconfig.InactiveIn(path))
 	return nil
 }
 
@@ -360,6 +376,7 @@ func configExport(a *configArgs, stdout, stderr io.Writer) error {
 	for _, warning := range read.Warnings {
 		fmt.Fprintln(stderr, "warning:", warning)
 	}
+	warnInactive(stderr, repoconfig.InactiveIn(path))
 	_, err = stdout.Write(data)
 	return err
 }

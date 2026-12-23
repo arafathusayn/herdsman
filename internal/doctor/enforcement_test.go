@@ -150,6 +150,33 @@ func TestConfiguredProfileReadsTheProjectFile(t *testing.T) {
 	}
 }
 
+func TestInactivePolicyKeysAreWarnedOf(t *testing.T) {
+	repo := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	path := filepath.Join(repo, "herdsman.config.toml")
+	for text, want := range map[string]int{
+		"[policy]\nprotected = [\"main\"]\n":      1,
+		"[policy]\nprofile = \"trusted-local\"\n": 0,
+		"[broken": 0,
+		"[policy.budget]\ntokens = 5\nwall = \"1h\"": 1,
+	} {
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		p := fakes(t, nil)
+		p.Inactive = ConfiguredInactive(repo)
+		cs := run(t, p)
+		got := find(cs, "inactive")
+		if len(got) != want || Failed(cs) {
+			t.Errorf("%q: want %d, got %+v", text, want, got)
+		}
+		if len(got) == 1 && (got[0].Level != Warn || !strings.HasPrefix(got[0].Detail, path+" sets policy.")) {
+			t.Errorf("%q: %+v", text, got[0])
+		}
+	}
+}
+
 func TestConfiguredProfileReadsTheUsersOverrideForTheRepository(t *testing.T) {
 	repo, home := t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)

@@ -104,23 +104,19 @@ var keyComments = map[string]string{
 	"schema.version":            "The version of the settings contract this file follows.",
 	"worktree.path":             "Where a task's worktree is created.",
 	"branch.name":               "How a task's branch is named.",
-	"branch.types":              "The change types a branch name may start with.",
+	"branch.types":              "The change types a branch name may start with. Not enforced yet.",
 	"setup.env":                 "Ignored files copied into each worktree; none are copied unless listed.",
 	"setup.install":             "The command that installs dependencies in a new worktree.",
 	"setup.ports":               "How many ports each task reserves.",
 	"setup.share":               "Ignored folders cloned copy-on-write from the main tree.",
-	"teardown.containers":       "How a task's containers are found and stopped.",
-	"teardown.grace":            "Seconds between asking a process to stop and forcing it.",
-	"teardown.volumes":          "When a task's container volumes are removed.",
-	"merge.strategy":            "How a task's commits land on the target branch.",
-	"merge.land":                "Whether landing goes through a pull request or directly.",
-	"merge.verify":              "Whether checks must pass before landing.",
-	"merge.clean":               "Whether a landed task's worktree is removed.",
+	"teardown.containers":       "How a task's containers are found and stopped. Not enforced yet.",
+	"teardown.grace":            "Seconds between asking a process to stop and forcing it. Not enforced yet.",
+	"teardown.volumes":          "When a task's container volumes are removed. Not enforced yet.",
 	"commit.stage":              "What a commit takes from the working tree.",
-	"commit.convention":         "The message style commits follow.",
+	"commit.convention":         "The message style commits follow. Not enforced yet.",
 	"commit.generation.enabled": "Whether commit messages are generated.",
 	"commit.generation.command": "\"auto\", or a program that reads a prompt and prints the message.",
-	"commit.generation.summary": "Whether branch listings show a generated summary.",
+	"commit.generation.summary": "Whether branch listings show a generated summary. Not enforced yet.",
 }
 
 // InitExplanations describes every key of a new file, for formats that cannot
@@ -161,7 +157,7 @@ func InitDetected(path, format, root string) (Ecosystem, error) {
 	if err != nil {
 		return Ecosystem{}, err
 	}
-	settings := Defaults()
+	settings := fileDefaults()
 	proto.Merge(settings, implied)
 	data, err := encodeMessage(settings, format)
 	if err != nil {
