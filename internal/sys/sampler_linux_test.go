@@ -380,8 +380,12 @@ func TestClockTicksAuxvEdges(t *testing.T) {
 
 func TestTreeRejectsNonPositivePID(t *testing.T) {
 	for _, pid := range []int{0, -1} {
-		if _, err := Tree(pid); !errors.Is(err, ErrNoProcess) {
+		err := func() error { _, err := Tree(pid); return err }()
+		if !errors.Is(err, ErrNoProcess) {
 			t.Errorf("Tree(%d) error = %v; want ErrNoProcess", pid, err)
+		}
+		if !strings.Contains(err.Error(), "pid") {
+			t.Errorf("Tree(%d) error = %v; want pid in message", pid, err)
 		}
 	}
 }

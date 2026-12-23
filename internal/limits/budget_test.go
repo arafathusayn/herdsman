@@ -1,6 +1,7 @@
 package limits
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -36,7 +37,8 @@ func TestEmbeddedBudgetsSchema(t *testing.T) {
 	if f.WatchdogSlack.CPUMultiplier != 2 || f.WatchdogSlack.PeakRSSExtra == "" || f.WatchdogSlack.GrowthMultiplier != 2 || f.WatchdogSlack.FDeltaMultiplier != 2 {
 		t.Errorf("watchdog slack = %+v", f.WatchdogSlack)
 	}
-	if _, err := parseFile([]byte(`{"schema":1,"unknown":true,"entries":[]}`)); err == nil {
+	if _, err := parseFile([]byte(`{"schema":1,"unknown":true,"formula":{"cpu":"x","peak_rss":"x","growth":"x","fd_delta":2},` +
+		`"watchdog_slack":{"cpu_multiplier":2,"peak_rss_extra":"x","growth_multiplier":2,"fd_multiplier":2},"entries":[]}`)); err == nil {
 		t.Error("strict decode accepted unknown field")
 	}
 }
@@ -315,13 +317,13 @@ func TestBuildBudgetsRefusesSymlinkAndOversize(t *testing.T) {
 		writeSummary(t, filepath.Join(bigRoot, "job-"+string(rune('a'+i))), makeSummary("run-"+string(rune('a'+i)), cp[i], peak[i], "ubuntu/24.04", "go1.27.5"))
 	}
 	bigPath := filepath.Join(bigRoot, "job-a", "job-summary.json")
-	if err := os.WriteFile(bigPath, append(data, make([]byte, 16<<20+1)...), 0o644); err != nil {
+	if err := os.WriteFile(bigPath, append(append([]byte{}, data...), bytes.Repeat([]byte(" "), 16<<20+1)...), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := BuildFromArtifacts(bigRoot); err == nil {
 		t.Error("BuildFromArtifacts accepted a job-summary larger than 16 MiB")
-	} else if !strings.Contains(err.Error(), bigPath) {
-		t.Errorf("size error %q does not name %s", err, bigPath)
+	} else if !strings.Contains(err.Error(), bigPath) || !strings.Contains(err.Error(), "exceeds") {
+		t.Errorf("size error %q does not name %s as exceeds", err, bigPath)
 	}
 
 	fifoRoot := t.TempDir()

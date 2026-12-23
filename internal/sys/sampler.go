@@ -2,6 +2,7 @@ package sys
 
 import (
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -28,7 +29,7 @@ type Sample struct {
 // reused during the scan is not distinguished from the process first seen.
 func Tree(pid int) (Sample, error) {
 	if pid <= 0 {
-		return Sample{}, ErrNoProcess
+		return Sample{}, fmt.Errorf("pid %d: %w", pid, ErrNoProcess)
 	}
 	return tree(pid)
 }
