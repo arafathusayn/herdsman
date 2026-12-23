@@ -341,7 +341,10 @@ func TestACrashDuringASwapLosesNoSave(t *testing.T) {
 // Every rename can fail, when a change is taken back and when a restart settles
 // what a crash left.
 func TestAFailedRenameLosesNoSave(t *testing.T) {
-	failures := []error{syscall.EIO, syscall.ENOENT, syscall.EEXIST, syscall.EACCES}
+	failures := []error{
+		syscall.EIO, syscall.ENOENT, syscall.EEXIST, syscall.EACCES, syscall.ENOTSUP,
+		fmt.Errorf("%w: %w", errors.ErrUnsupported, syscall.EINVAL), // as package sys reports it
+	}
 	failing := func(t *testing.T, at int, failure error, before func(n int)) {
 		t.Helper()
 		exchange, rename := exchangeNames, renameNew
@@ -364,6 +367,9 @@ func TestAFailedRenameLosesNoSave(t *testing.T) {
 			for at := 1; at <= 4; at++ {
 				for count := range 4 {
 					t.Run(fmt.Sprintf("%s, %v at rename %d, %d saves", name, failure, at, count), func(t *testing.T) {
+						if at == 1 && count > 0 && errors.Is(failure, errors.ErrUnsupported) {
+							t.Skip("the plain calls cannot see a save made after the comparison")
+						}
 						c, made := stepAt(t, swap.step, swap.start), saves{}
 						failing(t, at, failure, func(n int) {
 							if n <= count {

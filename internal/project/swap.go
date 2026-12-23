@@ -118,15 +118,16 @@ func (c configStep) change(from, to content) error {
 	if err != nil {
 		return errors.Join(err, c.drop(aside))
 	}
+	var plain bool
 	switch {
 	case !from.exists:
-		err = c.create(aside)
+		plain, err = c.create(aside)
 	case !to.exists:
-		err = c.remove(aside, from)
+		plain, err = c.remove(aside, from)
 	default:
-		err = c.exchange(aside, from)
+		plain, err = c.exchange(aside, from)
 	}
-	if !errors.Is(err, errors.ErrUnsupported) {
+	if !plain {
 		return err
 	}
 	// This filesystem only has the plain calls; the comparison just made is
@@ -140,53 +141,61 @@ func (c configStep) change(from, to content) error {
 	return nil
 }
 
+// create, remove and exchange report plain when their first rename does not
+// exist here, and so moved nothing. An error after a rename that worked is
+// never that, whatever it is: a save can be off its path by then.
+
 // create gives the staged file its name, if that is still free.
-func (c configStep) create(aside string) error {
-	err := renameNew(aside, c.Path)
+func (c configStep) create(aside string) (plain bool, err error) {
+	err = renameNew(aside, c.Path)
 	switch {
-	case err == nil, errors.Is(err, errors.ErrUnsupported):
-		return err
+	case err == nil:
+		return false, nil
+	case errors.Is(err, errors.ErrUnsupported):
+		return true, nil
 	case errors.Is(err, fs.ErrExist):
 		err = errNewer
 	}
-	return errors.Join(err, c.drop(aside))
+	return false, errors.Join(err, c.drop(aside))
 }
 
 // remove takes the file off its path before it compares and deletes it.
-func (c configStep) remove(aside string, from content) error {
-	err := renameNew(c.Path, aside)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
+func (c configStep) remove(aside string, from content) (plain bool, err error) {
+	err = renameNew(c.Path, aside)
+	switch {
+	case errors.Is(err, errors.ErrUnsupported):
+		return true, nil
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, err
 	}
 	got, err := readContent(aside)
 	if got == from {
-		return c.drop(aside)
+		return false, c.drop(aside)
 	}
-	return errors.Join(errNewer, err, c.putBack(aside))
+	return false, errors.Join(errNewer, err, c.putBack(aside))
 }
 
 // exchange swaps the staged file with the live one and then looks at what came
 // off the path. When that is not what was expected it goes back. The path names
 // a whole file throughout.
-func (c configStep) exchange(aside string, from content) error {
-	err := exchangeNames(aside, c.Path)
+func (c configStep) exchange(aside string, from content) (plain bool, err error) {
+	err = exchangeNames(aside, c.Path)
 	if errors.Is(err, errors.ErrUnsupported) {
-		return err
+		return true, nil
 	}
 	if errors.Is(err, fs.ErrNotExist) {
 		err = errNewer // the file was deleted
 	}
 	if err != nil {
-		return errors.Join(err, c.drop(aside))
+		return false, errors.Join(err, c.drop(aside))
 	}
 	got, err := readContent(aside)
 	if got == from {
-		return c.drop(aside)
+		return false, c.drop(aside)
 	}
-	return errors.Join(errNewer, err, c.restore(aside))
+	return false, errors.Join(errNewer, err, c.restore(aside))
 }
 
 // restore returns a save from aside to its path, where one of the step's own
