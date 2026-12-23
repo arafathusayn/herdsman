@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -725,4 +726,46 @@ func TestRunNetworkAndInputFailures(t *testing.T) {
 			t.Fatal("no error")
 		}
 	})
+}
+
+// A path that led to no binary at the start can lead to one by the end.
+func TestRunKeepsABinaryThatAppeared(t *testing.T) {
+	r := goodRelease(t, "v1.2.0")
+	o := options(t, r.server(t), io.Discard)
+	if err := os.Rename(o.Exe, o.Exe+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	o.Client = &http.Client{Transport: duringDownload{o.Client.Transport, func() {
+		if err := os.WriteFile(o.Exe, []byte("newer"), 0o755); err != nil {
+			t.Error(err)
+		}
+	}}}
+	if err := Run(t.Context(), o); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a missing binary: %v", err)
+	}
+	if got, err := os.ReadFile(o.Exe); err == nil && string(got) != "newer" {
+		t.Errorf("the other binary was replaced with %q", got)
+	}
+}
+
+func TestRunStopsWaitingForAnotherUpdate(t *testing.T) {
+	r := goodRelease(t, "v1.2.0")
+	o := options(t, r.server(t), io.Discard)
+	unlock, err := lockBinary(t.Context(), o.Exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	ctx, cancel := context.WithCancel(t.Context())
+	o.Client = &http.Client{Transport: duringDownload{o.Client.Transport, func() { time.AfterFunc(200*time.Millisecond, cancel) }}}
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, o) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Error(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("still waiting for the other update")
+	}
 }

@@ -187,6 +187,14 @@ func (s *routeService) control(ctx context.Context, call controlCall) (*daemonv1
 	if call.grace < 0 {
 		return nil, rpc.Errorf(rpc.InvalidArgument, "the grace is negative")
 	}
+	if !call.dryRun {
+		// A shutdown waits for the verb before it closes the database.
+		_, release, e := s.d.recoveryContext()
+		if e != nil {
+			return nil, rpcFailure(ctx, e)
+		}
+		defer release()
+	}
 	op, res, err := s.journalControl(ctx, call)
 	if op == nil {
 		return res, err
@@ -313,7 +321,8 @@ func (s *routeService) finishInFlight(ctx context.Context, call controlCall, op 
 }
 
 // driveControl runs the verb. It outlives the caller's connection, so a client
-// that goes away cannot leave the route half way through a step.
+// that goes away cannot leave the route half way through a step. Nor does a
+// shutdown cancel it: a step cut short can need a person to settle it.
 func (s *routeService) driveControl(ctx context.Context, call controlCall, op *ops.Operation) (*daemonv1.RouteControl, error) {
 	done, err := s.d.ops.Drive(context.WithoutCancel(ctx), op.ID)
 	if errors.Is(err, ops.ErrBusy) {

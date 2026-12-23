@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -207,5 +208,54 @@ func TestRouteTeardownStopsTheRoutesTasks(t *testing.T) {
 	}
 	if len(w.calls) == 0 {
 		t.Fatal("the route's task was not stopped")
+	}
+}
+
+// A shutdown waits for a verb that is under way, so that its end is journaled.
+func TestShutdownWaitsForARunningVerb(t *testing.T) {
+	h := newHarness(t)
+	c := routeClient(t, h)
+	repo, _ := upNoAdjutant(t, h, c)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	h.srv.Handle("agent.prompt", func(p map[string]any) (any, string) {
+		if p["wait"] != nil {
+			once.Do(func() { close(entered) })
+			<-release
+		}
+		return map[string]any{"type": "agent_prompted"}, ""
+	})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		// The connection may end before the answer; the journal has the result.
+		_, _ = c.Route.Stop(context.Background(), &daemonv1.RouteServiceStopRequest{Route: &corev1.RouteId{Value: "harbor"}, Repo: repo, GraceSeconds: 20})
+	}()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		close(release)
+		t.Fatal("no agent was asked for its last report")
+	}
+	go h.d.Stop("test")
+	select {
+	case <-h.d.Done():
+		t.Error("the daemon stopped while a verb was running")
+	case <-time.After(4 * time.Second): // beyond the drain of the connections
+	}
+	close(release)
+	select {
+	case <-h.d.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the daemon did not stop")
+	}
+	<-stopped
+	h.start()
+	list, err := h.d.ops.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if i := slices.IndexFunc(list, func(op *ops.Operation) bool { return op.Kind == route.KindOf(route.VerbStop) }); i < 0 || list[i].State != ops.OpDone {
+		t.Errorf("the stop is not journaled as done: %+v", list)
 	}
 }
