@@ -28,6 +28,18 @@ func g13BlockRun(_ []string, _ io.Reader, stdout, stderr io.Writer) int {
 		return code
 	}
 	defer h.Finish()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		flags, _ := filepath.Glob(filepath.Join(os.Getenv("HERDSMAN_WATCHDOG_DIR"), "*.flag"))
+		if len(flags) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			return 1
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
 	_, _ = io.WriteString(stderr, "end se")
 	big := bytes.Repeat([]byte("x"), 1<<16)
 	for i := 0; i < 64; i++ {
