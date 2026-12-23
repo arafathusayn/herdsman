@@ -257,11 +257,16 @@ func (fx undoEffect) load(st Step) (*undoSpec, *SnapshotRecord, *snapshot.Manife
 
 // Apply puts the resources back first and publishes the tree last, by one
 // rename: the tree's presence means the undo finished.
-func (fx undoEffect) Apply(ctx context.Context, st Step) error {
+func (fx undoEffect) Apply(ctx context.Context, st Step) (err error) {
 	spec, rec, m, err := fx.load(st)
 	if err != nil {
 		return err
 	}
+	// What an interrupted attempt locked must be free for the prune below.
+	if err := releaseUndoLocks(ctx, rec.Repo, st.OpID); err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, releaseUndoLocks(context.WithoutCancel(ctx), rec.Repo, st.OpID)) }()
 	if free, err := pathFree(spec.Target); err != nil {
 		return err
 	} else if !free {
@@ -285,7 +290,7 @@ func (fx undoEffect) Apply(ctx context.Context, st Step) error {
 		return err
 	}
 	if repoAvailable(ctx, rec.Repo) && m.Head != "" {
-		if err := linkWorktree(ctx, rec, m, staging, holder, spec.Target); err != nil {
+		if err := linkWorktree(ctx, rec, m, st.OpID, staging, holder, spec.Target); err != nil {
 			return err
 		}
 	}
@@ -315,11 +320,45 @@ func repoAvailable(ctx context.Context, repo string) bool {
 	return err == nil
 }
 
+// worktreeLockName is git's file for the reason a worktree is locked.
+const worktreeLockName = "locked"
+
+func undoLockReason(opID string) string { return "herdsman undo " + opID }
+
+// releaseUndoLocks unlocks what one undo locked in the repository, and nothing
+// that a person or another undo did.
+func releaseUndoLocks(ctx context.Context, repo, opID string) error {
+	if !repoAvailable(ctx, repo) {
+		return nil
+	}
+	common, err := runGit(ctx, repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return err
+	}
+	records, err := os.ReadDir(filepath.Join(common, "worktrees"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	for _, record := range records {
+		lock := filepath.Join(common, "worktrees", record.Name(), worktreeLockName)
+		reason, err := os.ReadFile(lock)
+		if err != nil || strings.TrimSpace(string(reason)) != undoLockReason(opID) {
+			continue
+		}
+		if err := os.Remove(lock); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
 // linkWorktree turns the standalone restored repository into a worktree of
 // the source repository: the objects and the branch go into the repository,
 // and the folder keeps only the link and its index. The worktree's record is
-// written with its final path, so nothing has to change after the rename.
-func linkWorktree(ctx context.Context, rec *SnapshotRecord, m *snapshot.Manifest, staging, holder, target string) error {
+// written with its final path, so nothing has to change after the rename. Until
+// then git takes that record for a deleted tree's, so a lock keeps it from any
+// other `git worktree prune`.
+func linkWorktree(ctx context.Context, rec *SnapshotRecord, m *snapshot.Manifest, opID, staging, holder, target string) error {
 	bundle := filepath.Join(rec.Dir, snapshot.BundleName)
 	if _, err := runGit(ctx, rec.Repo, "fetch", "-q", "--no-auto-maintenance", bundle, "+"+m.SnapshotRef+":"+m.SnapshotRef); err != nil {
 		return err
@@ -353,6 +392,9 @@ func linkWorktree(ctx context.Context, rec *SnapshotRecord, m *snapshot.Manifest
 		return err
 	}
 	if err := copyFile(filepath.Join(staging, ".git", "index"), filepath.Join(admin, "index"), 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(admin, worktreeLockName), []byte(undoLockReason(opID)+"\n"), 0o644); err != nil {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(admin, "gitdir"), []byte(filepath.Join(target, ".git")+"\n"), 0o644); err != nil {
@@ -559,8 +601,13 @@ func sameTree(a, b string) (bool, error) {
 // Probe compares the target's head with the snapshot, not only its presence:
 // another tree at that path is a conflict for a person.
 func (fx undoEffect) Probe(ctx context.Context, st Step) (Verdict, string, error) {
-	spec, _, m, err := fx.load(st)
+	spec, rec, m, err := fx.load(st)
 	if err != nil {
+		return Unknown, "", err
+	}
+	// A kill can leave the lock on a tree that was published, or on one that
+	// never will be, and no Apply follows this probe in either case.
+	if err := releaseUndoLocks(ctx, rec.Repo, st.OpID); err != nil {
 		return Unknown, "", err
 	}
 	free, err := pathFree(spec.Target)

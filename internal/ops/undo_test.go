@@ -1782,3 +1782,64 @@ func TestAFileThatAppearsBeforePublicationIsKept(t *testing.T) {
 		t.Fatalf("the file holds %q", got)
 	}
 }
+
+func TestAnotherPruneDoesNotBreakAnUndo(t *testing.T) {
+	var repo, tree string
+	r := newRig(t, rigOptions{fault: func(p string) {
+		if p == "undo:staged" {
+			git(t, repo, "worktree", "prune")
+		}
+	}})
+	repo, tree = dirtyWorktree(t)
+	id := snapshotOf(t, r, "t1", tree)
+	removeWorktree(t, repo, tree)
+	if _, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id}); err != nil {
+		t.Fatal(err)
+	}
+	assertRestored(t, tree)
+	if got := git(t, tree, "branch", "--show-current"); got != "feat/x" {
+		t.Fatalf("branch %q", got)
+	}
+	if list := git(t, repo, "worktree", "list", "--porcelain"); strings.Contains(list, "locked") {
+		t.Fatalf("the restored worktree stayed locked:\n%s", list)
+	}
+}
+
+func TestAnInterruptedUndoLeavesNoLock(t *testing.T) {
+	for _, point := range []string{"undo:staged", "undo:published"} {
+		t.Run(point, func(t *testing.T) {
+			armed := true
+			r := newRig(t, rigOptions{fault: func(p string) {
+				if p == point && armed {
+					armed = false
+					panic("killed")
+				}
+			}})
+			repo, tree := dirtyWorktree(t)
+			id := snapshotOf(t, r, "t1", tree)
+			removeWorktree(t, repo, tree)
+			func() {
+				defer func() { _ = recover() }()
+				_, _ = r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id})
+			}()
+			again := openRig(t, r.state, rigOptions{})
+			// A kill runs no deferred call, so the lock is still there.
+			list, err := again.eng.List()
+			if err != nil {
+				t.Fatal(err)
+			}
+			admins, err := filepath.Glob(filepath.Join(repo, ".git", "worktrees", "*"))
+			if err != nil || len(admins) != 1 {
+				t.Fatalf("%v %v", admins, err)
+			}
+			write(t, filepath.Join(admins[0], "locked"), "herdsman undo "+list[0].ID+"\n")
+			if err := again.eng.Recover(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			assertRestored(t, tree)
+			if list := git(t, repo, "worktree", "list", "--porcelain"); strings.Contains(list, "locked") || strings.Count(list, "worktree ") != 2 {
+				t.Fatalf("after recovery:\n%s", list)
+			}
+		})
+	}
+}
