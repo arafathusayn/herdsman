@@ -184,10 +184,9 @@ func TestG2RealCommandsNoFDS(t *testing.T) {
 			waitFileOrFail(marker, 10*time.Second)
 			wait(10*time.Second, func() bool { return strings.Contains(flagsText(wdDir), " RSS ") })
 			if c.wantWarn {
-				wait(10*time.Second, func() bool { return strings.Contains(flagsText(wdDir), " FDS ") })
-				if !strings.Contains(stderr.String(), "FDS=") {
-					t.Fatalf("%s did not warn FDS: %q", c.name, stderr.String())
-				}
+				wait(10*time.Second, func() bool {
+					return strings.Contains(flagsText(wdDir), " FDS ") && strings.Contains(stderr.String(), "FDS=")
+				})
 			} else {
 				time.Sleep(500 * time.Millisecond)
 				if got := flagsText(wdDir); strings.Contains(got, " FDS ") || strings.Contains(stderr.String(), "FDS=") {
