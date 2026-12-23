@@ -312,13 +312,6 @@ func health(ctx context.Context, env Env, d Deps, st *state, specs string, every
 		return nil
 	}
 	flags := status.Flags(out.String())
-	kept := flags[:0]
-	for _, f := range flags {
-		if !strings.HasPrefix(f, "watchdog ") {
-			kept = append(kept, f)
-		}
-	}
-	flags = kept
 	prev := strings.Split(st.read("health-flags"), "\n")
 	st.write("health-flags", strings.Join(flags, "\n")+"\n")
 	var events []string

@@ -229,13 +229,22 @@ func Flags(snapshot string) []string {
 	who := "machine"
 	seen := map[string]bool{}
 	var out []string
+	watchdogSection := false
 	for _, l := range strings.Split(snapshot, "\n") {
+		if l == "== watchdog" {
+			watchdogSection = true
+			continue
+		}
 		if strings.HasPrefix(l, "== ") {
+			watchdogSection = false
 			if f := strings.Fields(l); len(f) > 1 {
 				who = f[1]
 			} else {
 				who = ""
 			}
+		}
+		if watchdogSection {
+			continue
 		}
 		if i := strings.LastIndex(l, "<-- "); i >= 0 {
 			flag := who + " " + l[i+4:]
