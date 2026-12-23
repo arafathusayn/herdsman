@@ -48,17 +48,15 @@ func run(args []string, stderr io.Writer) int {
 }
 
 var (
-	createTemp = os.CreateTemp
-	writeTemp  = func(f *os.File, p []byte) (int, error) { return f.Write(p) }
-	chmodTemp  = func(f *os.File, mode os.FileMode) error { return f.Chmod(mode) }
-	syncTemp   = func(f *os.File) error { return f.Sync() }
-	closeTemp  = func(f *os.File) error { return f.Close() }
-	renameTemp = os.Rename
+	writeTemp = func(f *os.File, p []byte) (int, error) { return f.Write(p) }
+	chmodTemp = func(f *os.File, mode os.FileMode) error { return f.Chmod(mode) }
+	syncTemp  = func(f *os.File) error { return f.Sync() }
+	closeTemp = func(f *os.File) error { return f.Close() }
 )
 
 func writeAtomic(path string, data []byte) error {
 	dir := filepath.Dir(path)
-	tmp, err := createTemp(dir, ".budgets-*")
+	tmp, err := os.CreateTemp(dir, ".budgets-*")
 	if err != nil {
 		return err
 	}
@@ -84,7 +82,7 @@ func writeAtomic(path string, data []byte) error {
 	if err := closeTemp(tmp); err != nil {
 		return err
 	}
-	if err := renameTemp(name, path); err != nil {
+	if err := os.Rename(name, path); err != nil {
 		return err
 	}
 	done = true

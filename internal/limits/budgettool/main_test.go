@@ -160,9 +160,6 @@ func TestWriteAtomicFailuresCleanUpTemp(t *testing.T) {
 		{"close", func() {
 			closeTemp = func(f *os.File) error { _ = f.Close(); return errors.New("close") }
 		}, func() { closeTemp = func(f *os.File) error { return f.Close() } }},
-		{"rename", func() {
-			renameTemp = func(string, string) error { return errors.New("rename") }
-		}, func() { renameTemp = os.Rename }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -205,6 +202,26 @@ func TestRunRefusedTableLeavesOutput(t *testing.T) {
 	got, err := os.ReadFile(out)
 	if err != nil || string(got) != "keep\n" {
 		t.Errorf("output after refused table = %q, %v; want keep", got, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".budgets-") {
+			t.Errorf("leftover temp file %s", e.Name())
+		}
+	}
+}
+
+func TestWriteAtomicRenameDirectory(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "out.json")
+	if err := os.Mkdir(out, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomic(out, []byte("data\n")); err == nil {
+		t.Fatal("writeAtomic over a directory succeeded")
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
