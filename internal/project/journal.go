@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/ops"
@@ -81,10 +82,7 @@ func (s *Store) runPlan(files *fileEdits, writes []statement) error {
 	case ops.OpDone:
 		return nil
 	case ops.OpFailed:
-		for i, edit := range files.list {
-			edit.applied = op.Steps[i].State == ops.StepDone
-		}
-		return errors.Join(errors.New(op.Reason), files.undo())
+		return errors.New(op.Reason)
 	}
 	return fmt.Errorf("%w: operation %s is %s: %s", ErrRefused, op.ID, op.State, op.Reason)
 }
@@ -110,7 +108,57 @@ func planSpec(files *fileEdits, writes []statement) (ops.Spec, error) {
 // Effects returns the step kinds of this package, for the account's engine: an
 // engine that lacks them stops these operations on restart.
 func Effects(db store.Conn) map[string]ops.Effect {
-	return map[string]ops.Effect{effectConfig: configEffect{}, effectRecords: recordsEffect{db: db}}
+	return map[string]ops.Effect{effectConfig: planned{configEffect{}, db}, effectRecords: planned{recordsEffect{db: db}, db}}
+}
+
+// planned is one step of a change that happens whole or not at all: a step that
+// fails takes back the edits before it. It does so itself, not its caller, so
+// that a change finished by a restart ends the same way.
+type planned struct {
+	ops.Effect
+	db store.Conn
+}
+
+// Apply runs the step. The process may have ended after a failed step took
+// earlier edits back and before the journal said so; those are made again.
+func (p planned) Apply(ctx context.Context, st ops.Step) error {
+	edits, err := p.editsBefore(st)
+	if err != nil {
+		return err
+	}
+	for _, c := range edits {
+		if v, _, perr := c.probe(); perr == nil && v == ops.Absent {
+			err = errors.Join(err, c.write())
+		}
+	}
+	if err == nil {
+		err = p.Effect.Apply(ctx, st)
+	}
+	if err == nil {
+		return nil
+	}
+	if v, _, perr := p.Probe(ctx, st); perr != nil || v != ops.Absent {
+		return err // the step stops for a person, who may still finish the change
+	}
+	for _, c := range slices.Backward(edits) {
+		err = errors.Join(err, c.takeBack())
+	}
+	return err
+}
+
+// editsBefore returns the config edits that came before the step.
+func (p planned) editsBefore(st ops.Step) ([]configStep, error) {
+	specs, err := column(p.db, "SELECT spec FROM operation_steps WHERE op_id = ? AND ordinal < ? AND effect = ? ORDER BY ordinal", st.OpID, st.Ordinal, effectConfig)
+	if err != nil {
+		return nil, err
+	}
+	edits := make([]configStep, len(specs))
+	for i, spec := range specs {
+		if err := json.Unmarshal([]byte(spec), &edits[i]); err != nil {
+			return nil, err
+		}
+	}
+	return edits, nil
 }
 
 // configStep is one config edit as the journal holds it.
@@ -141,10 +189,30 @@ func (configEffect) Apply(ctx context.Context, st ops.Step) error {
 	case ops.Different:
 		return errors.New(detail)
 	}
+	return c.write()
+}
+
+func (c configStep) write() error {
 	if c.Remove {
 		return os.Remove(c.Path)
 	}
 	return replaceFile(c.Path, c.After, os.FileMode(c.Mode))
+}
+
+// takeBack restores the file, unless someone changed it since.
+func (c configStep) takeBack() error {
+	v, detail, err := c.probe()
+	switch {
+	case err != nil:
+		return err
+	case v == ops.Absent:
+		return nil
+	case v == ops.Different:
+		return errors.New(detail)
+	case c.Existed:
+		return replaceFile(c.Path, c.Before, os.FileMode(c.Mode))
+	}
+	return os.Remove(c.Path)
 }
 
 // Probe compares the file with the two contents the operation allows.
