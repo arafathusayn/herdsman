@@ -211,3 +211,24 @@ func TestStatusRouteUnchanged(t *testing.T) {
 		t.Fatalf("route status JSON = %q", js.String())
 	}
 }
+
+func TestStatusWaitShowsExitedFlag(t *testing.T) {
+	waitWatchdogTestEnv(t)
+	dead := 1 << 30
+	name := fmt.Sprintf("web-%d.flag", dead)
+	writeFlag(t, flagDirFromPrivateHome(t), name, "watchdog web RSS 2000B>1000B\n")
+	t.Setenv("HERDSMAN_STATUS_SPECS", "im-a:w9:p1:")
+	out, errOut, code := call(t, "status")
+	if code != 0 || errOut != "" || !strings.Contains(out, "\n== watchdog\n   <-- web RSS 2000B>1000B (exited)\n") {
+		t.Fatalf("status exited flag: %d %q %q", code, errOut, out)
+	}
+	jout, _, _ := call(t, "status", "--json")
+	var s StatusJSON
+	if err := json.Unmarshal([]byte(jout), &s); err != nil || len(s.Watchdog) != 1 || s.Watchdog[0] != "watchdog web RSS 2000B>1000B (exited)" {
+		t.Fatalf("json exited flag: %q %v", jout, err)
+	}
+	wout, _, wcode := call(t, "wait")
+	if wcode != 0 || !strings.Contains(wout, "HEALTH watchdog web RSS 2000B>1000B (exited) ") {
+		t.Fatalf("wait exited flag: %d %q", wcode, wout)
+	}
+}
