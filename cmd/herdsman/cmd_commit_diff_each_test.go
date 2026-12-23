@@ -275,6 +275,63 @@ func TestCommitSquashRestoresTheBranchWhenGitRefuses(t *testing.T) {
 	}
 }
 
+// squashTree is a task's worktree with one commit to fold.
+func squashTree(t *testing.T, repo string) (tree, head string) {
+	t.Helper()
+	tree = taskTree(t, repo)
+	write(t, filepath.Join(tree, "a"), "a\n")
+	gitOut(t, tree, "add", "a")
+	gitOut(t, tree, "commit", "-q", "-m", "chore: a")
+	return tree, strings.TrimSpace(gitOut(t, tree, "rev-parse", "HEAD"))
+}
+
+func TestCommitSquashRefusesACommitMadeWhileTheMessageIsWritten(t *testing.T) {
+	repo := commitRepo(t)
+	generator(t, repo, "cat > /dev/null\necho z > landed\ngit add landed\ngit commit -qm 'fix: landed meanwhile' || exit 1\necho 'feat: only a'\n")
+	tree, head := squashTree(t, repo)
+	_, errOut, code := call(t, "commit", "--squash", "main")
+	if code != 1 || !strings.Contains(errOut, "changed while") {
+		t.Fatalf("%d %s", code, errOut)
+	}
+	if got := subject(t, tree); got != "fix: landed meanwhile" {
+		t.Fatalf("the branch is at %q", got)
+	}
+	if got := strings.TrimSpace(gitOut(t, tree, "rev-parse", "HEAD~1")); got != head {
+		t.Fatalf("%s != %s", got, head)
+	}
+}
+
+func TestCommitSquashRefusesAnIndexThatChangedWhileTheMessageIsWritten(t *testing.T) {
+	repo := commitRepo(t)
+	generator(t, repo, "cat > /dev/null\necho z > late\ngit add late\necho 'feat: only a'\n")
+	tree, head := squashTree(t, repo)
+	_, errOut, code := call(t, "commit", "--squash", "main")
+	if code != 1 || !strings.Contains(errOut, "changed while") {
+		t.Fatalf("%d %s", code, errOut)
+	}
+	if got := strings.TrimSpace(gitOut(t, tree, "rev-parse", "HEAD")); got != head {
+		t.Fatalf("%s != %s", got, head)
+	}
+}
+
+// Putting the branch back must not drop a commit that git's own hooks, or
+// anyone else, added after the branch was moved.
+func TestCommitSquashKeepsACommitMadeWhileGitCommits(t *testing.T) {
+	repo := commitRepo(t)
+	tree, head := squashTree(t, repo)
+	hook := "#!/bin/sh\ngit update-ref HEAD $(git commit-tree -p HEAD -m 'fix: landed meanwhile' 'HEAD^{tree}')\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(repo, ".git", "hooks", "pre-commit"), []byte(hook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, errOut, code := call(t, "commit", "--squash", "main", "-m", "feat: x")
+	if code != 1 || !strings.Contains(errOut, head) {
+		t.Fatalf("%d %s", code, errOut)
+	}
+	if got := subject(t, tree); got != "fix: landed meanwhile" {
+		t.Fatalf("the branch is at %q", got)
+	}
+}
+
 func TestCommitSquashRefusals(t *testing.T) {
 	repo := commitRepo(t)
 	write(t, filepath.Join(repo, "a"), "a\n")

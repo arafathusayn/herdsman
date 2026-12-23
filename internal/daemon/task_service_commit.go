@@ -163,6 +163,12 @@ func headCommit(ctx context.Context, git *gitrun.Runner, path string) string {
 	return strings.TrimSpace(string(out.Stdout))
 }
 
+// indexTree is the tree a commit of the index would hold.
+func indexTree(ctx context.Context, git *gitrun.Runner, path string) (string, error) {
+	out, err := git.Run(ctx, path, "write-tree")
+	return strings.TrimSpace(string(out.Stdout)), err
+}
+
 func resolveCommit(ctx context.Context, git *gitrun.Runner, path, ref string) (string, error) {
 	out, err := git.Run(ctx, path, "rev-parse", "-q", "--verify", "--end-of-options", ref+"^{commit}")
 	if err != nil {
@@ -312,6 +318,12 @@ func (s *WorktreeService) Commit(ctx context.Context, req WorktreeCommitRequest)
 		return resp, err
 	}
 	head := headCommit(ctx, git, target.Path)
+	var staged string
+	if req.Squash != "" && !req.DryRun {
+		if staged, err = indexTree(ctx, git, target.Path); err != nil {
+			return resp, err
+		}
+	}
 	base, err := squashBase(ctx, git, target.Path, head, req.Squash)
 	if err != nil {
 		return resp, err
@@ -329,6 +341,17 @@ func (s *WorktreeService) Commit(ctx context.Context, req WorktreeCommitRequest)
 	}
 	if req.DryRun {
 		return resp, nil
+	}
+	// Writing the message can take minutes, and a squash moves the branch. What
+	// arrived meanwhile is in neither the message nor head.
+	if req.Squash != "" {
+		now, err := indexTree(ctx, git, target.Path)
+		if err != nil {
+			return resp, err
+		}
+		if now != staged || headCommit(ctx, git, target.Path) != head {
+			return resp, errors.New("the worktree changed while the message was written; nothing was committed, run the command again")
+		}
 	}
 	if resp.Commit, err = record(ctx, r.git, target.Path, head, base, req.Squash != "", resp.Message); err != nil {
 		return resp, err
@@ -368,6 +391,11 @@ func record(ctx context.Context, git *gitrun.Runner, path, head, base string, sq
 	}
 	if _, err := git.Run(ctx, path, "commit", "-q", "-m", message); err != nil {
 		if squash {
+			// One of git's hooks, or anyone else, may have committed since the
+			// reset. Moving the branch back would drop that commit.
+			if now := headCommit(context.WithoutCancel(ctx), git, path); now != "" && now != base {
+				return "", errors.Join(err, fmt.Errorf("the branch moved to %s meanwhile and was left there; the commits before the squash end at %s", now, head))
+			}
 			if restoreErr := restoreBranch(ctx, git, path, head); restoreErr != nil {
 				return "", errors.Join(err, restoreErr)
 			}
