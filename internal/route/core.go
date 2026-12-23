@@ -138,6 +138,9 @@ func planCore(q UpRequest, p *UpPlan, coordinators []compiled, text *strings.Bui
 	add("create the route folder", effectFolder, "folder:"+p.Folder, ops.RetryIdempotent, with(func(d *stepData) {
 		d.Prompt, d.Config, d.Adjutant, d.Orchestrator = q.Prompt, q.ConfigPath, p.AdjutantName, p.OrchestratorName
 	}))
+	// A route deleted after a stop or a pause leaves its phase behind, and a
+	// start over an earlier one is let through only after its delete.
+	add("end an earlier start's stopping phase and hold", effectCoreRestart, "core-restart", ops.RetryIdempotent, base)
 	channelEnv := map[string]string{"HERDSMAN_ROUTE_FOLDER": p.Folder}
 	if !q.NoAdjutant {
 		base.Inbox = p.Inbox

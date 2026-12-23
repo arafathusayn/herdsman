@@ -415,8 +415,8 @@ func reportOutcome(svc *notice.Service, d stepData, rec runtime.Execution) (stri
 	return notice.ReportTimeout, "unclaimed"
 }
 
-// restartCore clears a stopped route's stopping phase before a resume
-// launches its agents again.
+// applyCoreRestart clears a stopped route's stopping phase before a resume, or
+// a new start after its delete, launches agents again.
 func applyCoreRestart(_ context.Context, deps Deps, _ *herdr.Client, d stepData) error {
 	cp, err := coreProvider(deps)
 	if err != nil {

@@ -573,7 +573,8 @@ func (s *Service) Hold(repo, route string, held bool, by string) error {
 }
 
 // Stopping puts a route in the stopping phase for one stop operation. The
-// phase is not lifted for anything; only a resume from the stop clears it.
+// phase is not lifted for anything; only a resume from the stop clears it, or
+// a new start once the route is deleted.
 func (s *Service) Stopping(repo, route, op string, grace time.Duration) error {
 	return s.tx(func(tx Tx) error {
 		rs, _, err := tx.Route(repo, route)
@@ -588,8 +589,8 @@ func (s *Service) Stopping(repo, route, op string, grace time.Duration) error {
 	})
 }
 
-// Restart clears the stopping phase and the hold of a route that a resume
-// launches again.
+// Restart clears the stopping phase and the hold of a route that a resume, or
+// a new start after its delete, launches again.
 func (s *Service) Restart(repo, route string) error {
 	return s.tx(func(tx Tx) error {
 		rs, _, err := tx.Route(repo, route)
