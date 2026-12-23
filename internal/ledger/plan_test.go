@@ -304,6 +304,7 @@ func TestTheNearerReadingDecidesTheAge(t *testing.T) {
 	}{
 		"created after the execution began":  {at("12:00:00").Add(950 * time.Millisecond), false},
 		"created before the execution began": {at("11:59:59").Add(900 * time.Millisecond), true},
+		"created earlier in the same second": {at("12:00:00").Add(200 * time.Millisecond), true},
 		"no nearer reading":                  {time.Time{}, true},
 	} {
 		snapshot := Snapshot{

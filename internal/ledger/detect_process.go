@@ -29,7 +29,8 @@ type Process struct {
 	Group  int
 	// Start is the ps start time, the one a record's identity holds.
 	Start time.Time
-	// Began is a nearer reading of the same moment for the age rule, or zero.
+	// Began is a nearer reading of the same moment for the age rule, late by a
+	// hundredth of a second at most, or zero.
 	Began   time.Time
 	Command string
 	Env     []string
@@ -37,14 +38,6 @@ type Process struct {
 	// a plain word followed the environment boundary, from a value with a space
 	// or a KEY=value argument. Proof never reads Command; see commandProven.
 	Cut bool
-}
-
-// created is the best reading of when the process was created.
-func (p Process) created() time.Time {
-	if p.Began.IsZero() {
-		return p.Start
-	}
-	return p.Began
 }
 
 func (p Process) execution() (string, bool) {
@@ -314,7 +307,7 @@ func (p *planner) process(process *Process, cwd string) *candidate {
 	if !c.proven && c.line.Role == "" {
 		c.ev.share(SharedUnproven)
 	}
-	p.older(&c.ev, process.created(), adopted)
+	p.olderProcess(&c.ev, process, adopted)
 	c.line.Parent, c.line.Group = process.Parent, process.Group
 	c.line.Restart = &Restart{Command: process.Command, Folder: cwd, Env: process.Env, Cut: process.Cut}
 	return c
