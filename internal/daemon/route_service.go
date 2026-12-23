@@ -279,7 +279,7 @@ func (s *routeService) verifiedCaller(ctx context.Context, claimed *daemonv1.UpC
 	facts := inspectCaller(peer.PID, systemProcFacts)
 	caller := route.Caller{
 		Pane: claimed.GetPane(), PID: peer.PID, Started: identity.Start, TTY: facts.tty,
-		HarnessAncestor: facts.harness, CoreCommand: facts.coreCommand, Confirmed: claimed.GetConfirmedChecksum(),
+		HarnessAncestor: facts.harness, CoreCommand: facts.coreCommand, Unread: facts.unread, Confirmed: claimed.GetConfirmedChecksum(),
 	}
 	// A caller is an agent when its process descends from a registered
 	// core execution's process: evidence, never what the request says.
@@ -322,6 +322,8 @@ type callerFacts struct {
 	// coreCommand names the program of the herdr-core terminal the caller
 	// runs in, when that program is not a shell a person types in.
 	coreCommand string
+	// unread is the process at which reading the chain stopped short.
+	unread int
 }
 
 // inspectCaller reads a process's controlling terminal and looks among it and
@@ -337,6 +339,7 @@ func inspectCaller(pid int, inspect func(int) (procFacts, error)) callerFacts {
 	for depth := 0; pid > 1 && depth < 64; depth++ {
 		facts, err := inspect(pid)
 		if err != nil {
+			out.unread = pid
 			return out
 		}
 		if depth == 0 && facts.tty != "" && !strings.HasPrefix(facts.tty, "?") {
@@ -353,6 +356,9 @@ func inspectCaller(pid int, inspect func(int) (procFacts, error)) callerFacts {
 			out.coreCommand = route.CoreTerminalCommand(below)
 		}
 		below, pid = facts.command, facts.ppid
+	}
+	if pid > 1 {
+		out.unread = pid // the chain is longer than the walk
 	}
 	return out
 }
