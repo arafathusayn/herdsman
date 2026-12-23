@@ -190,7 +190,7 @@ func readShellRC(name string) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	path, err := shell.RCFile(name, shell.Env{Home: home, ZDotDir: os.Getenv("ZDOTDIR")})
+	path, err := shell.RCFile(name, shell.Env{Home: home, ZDotDir: os.Getenv("ZDOTDIR"), ConfigHome: os.Getenv("XDG_CONFIG_HOME")})
 	if err != nil {
 		return "", "", err
 	}
