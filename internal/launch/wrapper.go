@@ -21,7 +21,7 @@ func StepsDir(routeFolder, op string) (string, error) {
 
 // Wrap returns the line submitted to the pane with pane.run for step n, whose
 // markers go under stepsDir. Every value is quoted, so the line runs exactly
-// the step's words and nothing else. On ActionRun, call ClearMarkers first.
+// the step's words and nothing else. On ActionRun, call PrepareStep first.
 func Wrap(stepsDir string, n int, step Step) (string, error) {
 	if err := checkWrap(stepsDir, n, step); err != nil {
 		return "", err

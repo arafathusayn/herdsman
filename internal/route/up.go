@@ -888,7 +888,7 @@ func applyPrelude(ctx context.Context, deps Deps, c *herdr.Client, d stepData) e
 		return err
 	}
 	step := *d.Launch
-	marker, err := launch.ReadMarker(stepsDir, d.N)
+	marker, err := launch.ReadStepMarker(stepsDir, d.N, step)
 	if err != nil {
 		return err
 	}
@@ -900,14 +900,14 @@ func applyPrelude(ctx context.Context, deps Deps, c *herdr.Client, d stepData) e
 		case launch.ActionFail, launch.ActionStop:
 			return errors.New(decisionText(decision))
 		case launch.ActionRun:
-			if err := launch.ClearMarkers(stepsDir, d.N); err != nil {
+			if err := launch.PrepareStep(stepsDir, d.N, step); err != nil {
 				return err
 			}
 			line, err := launch.Wrap(stepsDir, d.N, step)
 			if err != nil {
 				return err
 			}
-			marker, err = submitAndWait(ctx, deps, c, d, line, func() (launch.Marker, error) { return launch.ReadMarker(stepsDir, d.N) })
+			marker, err = submitAndWait(ctx, deps, c, d, line, func() (launch.Marker, error) { return launch.ReadStepMarker(stepsDir, d.N, step) })
 			if err != nil {
 				return err
 			}
@@ -986,7 +986,7 @@ func probePrelude(_ context.Context, _ Deps, _ *herdr.Client, d stepData) (ops.V
 		return ops.Unknown, "", err
 	}
 	step := *d.Launch
-	marker, err := launch.ReadMarker(stepsDir, d.N)
+	marker, err := launch.ReadStepMarker(stepsDir, d.N, step)
 	if err != nil {
 		return ops.Unknown, err.Error(), nil
 	}

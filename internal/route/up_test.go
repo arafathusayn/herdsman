@@ -886,3 +886,41 @@ func TestAFinishedStartLeavesOneStartedEvent(t *testing.T) {
 		}
 	}
 }
+
+// A failed start leaves its markers behind; they say nothing of a command the
+// next start has in the same place.
+func TestAChangedPreludeRunsOnTheNextStart(t *testing.T) {
+	r := newRig(t)
+	r.world.SetRun(true)
+	one, two := filepath.Join(r.repo, "one"), filepath.Join(r.repo, "two")
+	start := func(prelude string, attempt int) *ops.Operation {
+		req := r.request("", prelude+" && codex")
+		req.NoAdjutant = true
+		p := r.plan(req)
+		p.Spec.Key = p.Key + "#" + itoa(attempt)
+		e, done := r.engine()
+		defer done()
+		return drive(t, e, p.Spec)
+	}
+	r.fix.Fail("agent.start", "internal")
+	if op := start("touch "+one, 1); op.State == ops.OpDone {
+		t.Fatal("the first start did not fail")
+	}
+	r.fix.Fail("agent.start", "")
+	if op := start("touch "+two, 2); op.State != ops.OpDone {
+		t.Fatalf("%s: %s", op.State, op.Reason)
+	}
+	if _, err := os.Stat(two); err != nil {
+		t.Fatalf("the new command did not run: %v", err)
+	}
+	// The same command again stays done.
+	if err := os.Remove(two); err != nil {
+		t.Fatal(err)
+	}
+	if op := start("touch "+two, 3); op.State != ops.OpDone {
+		t.Fatalf("%s: %s", op.State, op.Reason)
+	}
+	if _, err := os.Stat(two); err == nil {
+		t.Fatal("a finished step ran again")
+	}
+}

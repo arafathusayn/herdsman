@@ -1016,3 +1016,57 @@ func FuzzWrapQuoting(f *testing.F) {
 		}
 	})
 }
+
+// A marker counts only for the command it was written for; one that names no
+// command is from a start of an earlier version and stays the step's own.
+func TestMarkersBelongToTheirCommand(t *testing.T) {
+	dir := t.TempDir()
+	first, second := Step{Command: Command{Argv: []string{"first"}}}, Step{Command: Command{Argv: []string{"second"}}}
+	read := func(step Step) Marker {
+		t.Helper()
+		marker, err := ReadStepMarker(dir, 1, step)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return marker
+	}
+	finish := func() {
+		writeFile(t, filepath.Join(dir, "1.start"), "")
+		writeFile(t, filepath.Join(dir, "1.rc"), "0")
+	}
+	finish()
+	if got := read(second); got.State != MarkerFinished {
+		t.Fatalf("a marker with no command: %+v", got)
+	}
+	if err := PrepareStep(dir, 1, first); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(first); got.State != MarkerNotStarted {
+		t.Fatalf("a prepared step: %+v", got)
+	}
+	finish()
+	if got := read(first); got.State != MarkerFinished {
+		t.Fatalf("the step's own marker: %+v", got)
+	}
+	if got := read(second); got.State != MarkerNotStarted {
+		t.Fatalf("another command's marker: %+v", got)
+	}
+	if _, err := ReadStepMarker(dir, 0, first); err == nil {
+		t.Error("step 0 was read")
+	}
+	if err := PrepareStep(dir, 0, first); err == nil {
+		t.Error("step 0 was prepared")
+	}
+	if err := os.Remove(filepath.Join(dir, "1.cmd")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "1.cmd"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadStepMarker(dir, 1, first); err == nil {
+		t.Error("a folder was read as the command")
+	}
+	if err := PrepareStep(dir, 1, first); err == nil {
+		t.Error("a folder was taken for the command")
+	}
+}

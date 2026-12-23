@@ -1,6 +1,9 @@
 package launch
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,6 +15,8 @@ import (
 const (
 	startSuffix = ".start"
 	rcSuffix    = ".rc"
+	// cmdSuffix names the file that says which command a step's markers are of.
+	cmdSuffix = ".cmd"
 	// maxRCSize is the length of the largest exit status, 255.
 	maxRCSize = 3
 )
@@ -45,6 +50,57 @@ func ReadMarker(stepsDir string, n int) (Marker, error) {
 		return Marker{}, err
 	}
 	return readMarker(stepsDir, strconv.Itoa(n))
+}
+
+// ReadStepMarker reads the markers of step n as step's. A later start of a route
+// can have another command under the same number: that command never ran,
+// whatever the markers of the earlier one say. Markers that name no command, as
+// earlier versions left them, are taken as the step's own.
+func ReadStepMarker(stepsDir string, n int, step Step) (Marker, error) {
+	if err := checkStepNumber(n); err != nil {
+		return Marker{}, err
+	}
+	path := filepath.Join(stepsDir, strconv.Itoa(n)+cmdSuffix)
+	info, err := statMarker(path)
+	if err != nil {
+		return Marker{}, err
+	}
+	if info != nil {
+		ran, err := os.ReadFile(path)
+		if err != nil {
+			return Marker{}, fmt.Errorf("read marker: %w", err)
+		}
+		if string(ran) != commandID(step.Command) {
+			return Marker{State: MarkerNotStarted}, nil
+		}
+	}
+	return ReadMarker(stepsDir, n)
+}
+
+// PrepareStep makes step n ready to run: it removes the old markers and then
+// records the command the next ones will be of.
+func PrepareStep(stepsDir string, n int, step Step) error {
+	if err := ClearMarkers(stepsDir, n); err != nil {
+		return err
+	}
+	path := filepath.Join(stepsDir, strconv.Itoa(n)+cmdSuffix)
+	if _, err := statMarker(path); err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, []byte(commandID(step.Command)), 0o600); err != nil {
+		return fmt.Errorf("record the command of step %d: %w", n, err)
+	}
+	return nil
+}
+
+// commandID is a checksum, so that the file holds none of the command's words.
+func commandID(c Command) string {
+	b, err := json.Marshal(c)
+	if err != nil {
+		panic(err) // the struct holds only strings
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 // ReadProbeMarker reads the markers of step n's probe.
