@@ -291,3 +291,57 @@ func TestAPaneOfOtherSettingsIsNotUsed(t *testing.T) {
 		}
 	}
 }
+
+// A shell that a failed start left without its label says nothing about the
+// start that finds it. The folder's name is no pattern either.
+func TestAnUnlabeledPaneIsNotTakenForAnother(t *testing.T) {
+	h := newHarness(t)
+	c := routeClient(t, h)
+	world := herdrtest.ServeWorld(h.fx)
+	world.SetRun(true)
+	h.fx.Fail("agent.start", "internal")
+	count, tool := filepath.Join(h.dir, "count"), filepath.Join(h.dir, "record")
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\necho \"$REVIEW_TARGET\" >> '"+count+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	up := func(name, target string) string {
+		repo := filepath.Join(h.ph, name)
+		if err := os.MkdirAll(filepath.Join(repo, ".git", "info"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		req := upRequest(repo)
+		req.DryRun, req.NoAdjutant, req.AdjutantCommand, req.OrchestratorCommand = false, true, "", ""
+		req.Caller = &daemonv1.UpCaller{Pid: int64(os.Getpid())}
+		req.ConfigPath = writeLaunchConfig(t, h.dir, "[launch]\ncommand = [\"codex\"]\nenv = { REVIEW_TARGET = \""+target+"\" }\n[[launch.prelude]]\nargv = [\""+tool+"\"]\nonce = true\n")
+		if _, err := c.Route.Up(t.Context(), req); err != nil {
+			t.Fatal(err)
+		}
+		return waitStart(t, c, req.Route, repo).GetFolder()
+	}
+	ran := func() string {
+		got, _ := os.ReadFile(count)
+		return string(got)
+	}
+	h.fx.Fail("pane.rename", "internal")
+	first := up("proj[1", "first")
+	h.fx.Fail("pane.rename", "")
+	h.fx.Fail("tab.create", "internal")
+	up("proj[1", "second")
+	h.fx.Fail("tab.create", "")
+	if got := ran(); got != "" {
+		t.Fatalf("no pane was ready: %q", got)
+	}
+	up("proj[1", "second")
+	if got := ran(); got != "second\n" {
+		t.Errorf("%q", got)
+	}
+	before, err := os.ReadDir(filepath.Join(first, ".steps"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	up("proj[[]1", "third")
+	after, err := os.ReadDir(filepath.Join(first, ".steps"))
+	if err != nil || len(after) != len(before) {
+		t.Errorf("another checkout's start changed the records: %d, then %d (%v)", len(before), len(after), err)
+	}
+}

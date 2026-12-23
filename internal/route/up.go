@@ -1244,13 +1244,14 @@ func NameMarkers(starts []*ops.Operation, folder string) error {
 	if err != nil {
 		return err
 	}
-	opened, err := filepath.Glob(paneRecord(stepData{Folder: folder}, "*"))
-	if err != nil {
+	entries, err := os.ReadDir(filepath.Join(folder, ".steps"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
+	older := err == nil && !slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return strings.HasPrefix(e.Name(), panePrefix) })
 	for _, op := range starts {
 		for _, st := range op.Steps {
-			if st.State == ops.StepPending || !slices.Contains([]string{effectPrelude, effectCoreSpawn, effectWorkspace, effectPane}, st.Effect) {
+			if st.State == ops.StepPending || !slices.Contains([]string{effectPrelude, effectCoreSpawn, effectPane}, st.Effect) {
 				continue
 			}
 			d, err := decode(st)
@@ -1260,9 +1261,9 @@ func NameMarkers(starts []*ops.Operation, folder string) error {
 			if d.Folder != folder {
 				continue
 			}
-			if st.Effect == effectWorkspace || st.Effect == effectPane {
-				if len(opened) == 0 {
-					if err := nameOpened(d); err != nil {
+			if st.Effect == effectPane {
+				if older && !exists(olderPaneRecord(d)) {
+					if err := writeFileNew(olderPaneRecord(d), []byte(opening(d))); err != nil {
 						return err
 					}
 				}
@@ -1282,18 +1283,6 @@ func NameMarkers(starts []*ops.Operation, folder string) error {
 		}
 	}
 	return nil
-}
-
-// nameOpened records the step's pane when nothing does. A route whose folder is
-// gone has no pane either.
-func nameOpened(d stepData) error {
-	if _, err := os.Stat(filepath.Join(d.Folder, ".steps")); errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if _, err := os.Stat(paneRecord(d, d.Label)); !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return recordPane(d)
 }
 
 func findStep(op *ops.Operation, key string) (ops.Step, bool) {

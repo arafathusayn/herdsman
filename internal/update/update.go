@@ -48,7 +48,7 @@ func Run(ctx context.Context, o Options) error {
 	if !o.Check && len(o.Keys) == 0 {
 		return ErrNoKeys
 	}
-	before, _ := os.Stat(o.Exe) // a missing binary is Replace's to report
+	before, statErr := os.Stat(o.Exe)
 	target := o.Target
 	if target == "" {
 		tag, err := latestTag(ctx, o)
@@ -83,6 +83,9 @@ func Run(ctx context.Context, o Options) error {
 	}
 	if order < 0 && !o.AllowDowngrade {
 		return fmt.Errorf("%w: %s is older than %s; pass --allow-downgrade to install it", ErrDowngrade, target, o.Current)
+	}
+	if statErr != nil {
+		return fmt.Errorf("replace the binary: %w", statErr)
 	}
 	return install(ctx, o, before, target)
 }
@@ -123,8 +126,12 @@ func install(ctx context.Context, o Options, before os.FileInfo, version string)
 	if err != nil {
 		return err
 	}
-	defer lockBinary(o.Exe)()
-	if now, err := os.Stat(o.Exe); err == nil && before != nil && !sameBinary(before, now) {
+	unlock, err := lockBinary(ctx, o.Exe)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if now, err := os.Stat(o.Exe); err == nil && !sameBinary(before, now) {
 		if out, err := o.Smoke(ctx, o.Exe); err == nil && reportsVersion(out, version) {
 			fmt.Fprintf(o.Stdout, "herdsman %s was installed by another update; restart a running daemon to use it\n", version)
 			return nil

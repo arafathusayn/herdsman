@@ -83,9 +83,11 @@ func excludeFolder(ctx context.Context, repo string) error {
 	return os.WriteFile(path, append(current, ".herdsman\n"...), 0o644)
 }
 
+// excludesRoutes reads the file as git does: a space before a pattern is part of
+// it, one after it is not.
 func excludesRoutes(exclude []byte) bool {
 	for line := range strings.SplitSeq(string(exclude), "\n") {
-		if strings.TrimSpace(line) == ".herdsman" {
+		if strings.TrimRight(strings.TrimSuffix(line, "\r"), " ") == ".herdsman" {
 			return true
 		}
 	}

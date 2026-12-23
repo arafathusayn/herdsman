@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 
@@ -37,14 +38,19 @@ func applyWorkspace(ctx context.Context, deps Deps, c *herdr.Client, d stepData)
 	if err != nil {
 		return err
 	}
-	if err := forgetPanes(d); err != nil {
-		return err
-	}
-	if err := recordPane(d); err != nil {
-		return err
+	var r struct {
+		RootPane struct {
+			PaneID string `json:"pane_id"`
+		} `json:"root_pane"`
 	}
 	params := map[string]any{"label": d.Workspace, "cwd": d.paneFolder(), "focus": false, "env": env}
-	return c.Call(ctx, "workspace.create", params, nil)
+	if err := c.Call(ctx, "workspace.create", params, &r); err != nil {
+		return err
+	}
+	if r.RootPane.PaneID == "" {
+		return errors.New("herdr answered without a pane id")
+	}
+	return recordPane(d, r.RootPane.PaneID)
 }
 
 func probeWorkspace(ctx context.Context, _ Deps, c *herdr.Client, d stepData) (ops.Verdict, string, error) {
@@ -82,16 +88,23 @@ func (d stepData) paneFolder() string {
 // place is where the step's prelude command runs.
 func (d stepData) place() launch.Place { return launch.Place{Cwd: d.paneFolder(), Env: d.Env} }
 
-// paneRecord is the file that says how the pane with the step's label was
-// opened. The workspace step has no label: its record is for the pane that a new
-// workspace comes with.
-func paneRecord(d stepData, label string) string {
-	return filepath.Join(d.Folder, ".steps", "pane-"+label)
+// panePrefix starts the name of every record of how a pane was opened.
+const panePrefix = "pane-"
+
+// paneRecord is the file that says how one pane was opened.
+func paneRecord(d stepData, pane string) string {
+	return filepath.Join(d.Folder, ".steps", panePrefix+"id-"+url.PathEscape(pane))
 }
 
-// paneID is a checksum of what a pane keeps from its opening for as long as it
+// olderPaneRecord says how the pane with the step's label was opened, when an
+// earlier version opened it and kept no record of its own.
+func olderPaneRecord(d stepData) string {
+	return filepath.Join(d.Folder, ".steps", panePrefix+"label-"+d.Label)
+}
+
+// opening is a checksum of what a pane keeps from its opening for as long as it
 // lives, so that the record holds no value of the environment.
-func paneID(d stepData) string {
+func opening(d stepData) string {
 	b, err := json.Marshal(struct {
 		Cwd        string
 		Env        map[string]string
@@ -104,43 +117,43 @@ func paneID(d stepData) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// recordPane writes how the step's pane opens. It comes before the pane does, so
-// that a crash between the two leaves no pane without a record.
-func recordPane(d stepData) error { return writeFileNew(paneRecord(d, d.Label), []byte(paneID(d))) }
+// recordPane writes how the pane was opened. It comes before the pane gets its
+// label, so a crash leaves either a record or a pane that no step takes.
+func recordPane(d stepData, pane string) error {
+	return writeFileNew(paneRecord(d, pane), []byte(opening(d)))
+}
 
-// forgetPanes drops the records of a workspace that is gone.
-func forgetPanes(d stepData) error {
-	records, err := filepath.Glob(paneRecord(d, "*"))
-	if err != nil {
-		return err
+// openedAs says whether a record exists and whether it is of an opening as the
+// step needs it.
+func openedAs(d stepData, record string) (known, same bool, err error) {
+	got, err := os.ReadFile(record)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, false, nil
 	}
-	for _, record := range records {
-		if err := os.Remove(record); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	return err == nil, string(got) == opening(d), err
+}
+
+// checkOpening refuses the pane that has the step's label when it was opened
+// otherwise. A pane that nothing is known of passes.
+func checkOpening(d stepData, pane string) error {
+	for _, record := range []string{paneRecord(d, pane), olderPaneRecord(d)} {
+		known, same, err := openedAs(d, record)
+		if err != nil || same {
 			return err
+		}
+		if known {
+			return fmt.Errorf("the %s pane was opened with another folder, environment or set of secrets than this start has; close it with herdr pane close %s and run up again, or put the earlier settings back", d.Label, pane)
 		}
 	}
 	return nil
 }
 
-// opensAs says whether the pane recorded under one of the labels, the first that
-// has a record, was opened as the step needs it. A pane without a record is an
-// earlier version's and passes.
-func opensAs(d stepData, labels ...string) (bool, error) {
-	for _, label := range labels {
-		got, err := os.ReadFile(paneRecord(d, label))
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		return err == nil && string(got) == paneID(d), err
-	}
-	return true, nil
-}
-
 // ensurePane finds the pane with the step's label or makes it: an unlabeled
-// pane is the one a crash left before its rename, a pane of the same group
-// splits, and otherwise the group gets a new tab. A shell keeps the folder and
-// the environment it was opened with, so a pane that was opened with others is
-// never used: an agent or a command would run with settings of an earlier start.
+// pane that is recorded as opened for this is the workspace's first one, or the
+// one a crash left before its rename; a pane of the same group splits, and
+// otherwise the group gets a new tab. A shell keeps the folder and the
+// environment it was opened with, so a pane that was opened with others is never
+// used: an agent or a command would run with settings of an earlier start.
 func ensurePane(ctx context.Context, deps Deps, c *herdr.Client, d stepData) (string, error) {
 	snapshot, err := c.Snapshot(ctx)
 	if err != nil {
@@ -157,35 +170,20 @@ func ensurePane(ctx context.Context, deps Deps, c *herdr.Client, d stepData) (st
 		}
 		switch label := labelOf(p); {
 		case label == d.Label:
-			same, err := opensAs(d, d.Label)
+			return p.ID, checkOpening(d, p.ID)
+		case label == "":
+			_, same, err := openedAs(d, paneRecord(d, p.ID))
 			if err != nil {
 				return "", err
 			}
-			if !same {
-				return "", fmt.Errorf("the %s pane was opened with another folder, environment or set of secrets than this start has; close it with herdr pane close %s and run up again, or put the earlier settings back", d.Label, p.ID)
-			}
-			return p.ID, nil
-		case label == "":
-			if unlabeled == "" {
+			if same && unlabeled == "" {
 				unlabeled = p.ID
 			}
 		case inGroup(d.Group, label):
 			sibling = p.ID
 		}
 	}
-	if unlabeled != "" {
-		same, err := opensAs(d, d.Label, "")
-		if err != nil {
-			return "", err
-		}
-		if !same {
-			unlabeled = ""
-		}
-	}
 	pane := unlabeled
-	if err := recordPane(d); err != nil {
-		return "", err
-	}
 	var env map[string]string
 	if pane == "" {
 		if env, err = paneEnv(deps, d); err != nil {
@@ -219,6 +217,9 @@ func ensurePane(ctx context.Context, deps Deps, c *herdr.Client, d stepData) (st
 	}
 	if pane == "" {
 		return "", errors.New("herdr answered without a pane id")
+	}
+	if err := recordPane(d, pane); err != nil {
+		return "", err
 	}
 	if err := c.Call(ctx, "pane.rename", map[string]any{"pane_id": pane, "label": d.Label}, nil); err != nil {
 		return "", err

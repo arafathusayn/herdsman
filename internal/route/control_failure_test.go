@@ -205,7 +205,7 @@ func TestAFolderGitStillSeesIsNotDone(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(exclude), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(exclude, []byte("*.log\n"), 0o444); err != nil {
+	if err := os.WriteFile(exclude, []byte(" .herdsman\n"), 0o444); err != nil {
 		t.Fatal(err)
 	}
 	if err := applyFolder(ctx, Deps{}, nil, d); err == nil {
