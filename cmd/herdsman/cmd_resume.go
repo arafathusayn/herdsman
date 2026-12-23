@@ -31,6 +31,9 @@ var resumeVerb = controlVerb{name: "resume", usage: resumeUsage,
 		fs.StringVar(&f.note, "p", "", "a note for every continue prompt")
 	},
 	call: func(ctx context.Context, sdk *client.Client, id *corev1.RouteId, repo string, dry bool, f controlFlags) (*daemonv1.RouteControl, error) {
+		if err := admitStated(ctx, sdk, repo, ""); err != nil {
+			return nil, err
+		}
 		caller := upCaller()
 		caller.ConfirmedChecksum = f.confirmed
 		res, err := sdk.Route.Resume(ctx, &daemonv1.RouteServiceResumeRequest{Route: id, Repo: repo, DryRun: dry, Note: f.note, Caller: caller})

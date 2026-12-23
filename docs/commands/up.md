@@ -15,7 +15,10 @@ usage: herdsman up <route> -p <prompt> -a <command> -o <command> [-c <config>]
 -a and -o are the commands that launch each coordinator's harness, typed as you
 would type them: "claude doctor && claude --model opus".
 -c names a config file. Its [launch] section starts the coordinator that has
-no -a or -o; a command given on the line wins.
+no -a or -o; a command given on the line wins. Its [policy] section does not
+govern the route: a file that states a stricter policy than the repository's
+configuration is refused, and so are HERDSMAN_CONFIG and HERDSMAN_POLICY__
+variables that do.
 --dry-run prints the whole plan and starts nothing.
 --web also starts the web app on the route.
 With no arguments, up opens a form on a terminal; --plain asks with line
