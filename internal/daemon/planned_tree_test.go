@@ -310,11 +310,13 @@ func TestARecordIsMadeWithWhatItsTreeIsKnownBy(t *testing.T) {
 // Another worktree can stand at the path when the record of a new or a restored
 // one is written, after a crash or a move by hand. It is not recorded as that one.
 func TestATreeThatTookThePathIsNotRecordedAsTheNewOne(t *testing.T) {
-	for _, point := range []string{"step:0:done", "step:1:applied", "undo", "a hook of git"} {
+	for _, point := range []string{"step:0:done", "step:1:applied", "undo", "a hook moves one", "a hook makes one"} {
 		t.Run(point, func(t *testing.T) {
 			f := newCleanFixture(t, "[]")
 			other := filepath.Join(f.root, "personal")
-			fixtureGit(t, f.main, "worktree", "add", "-q", "-b", "personal", other)
+			if point != "a hook makes one" {
+				fixtureGit(t, f.main, "worktree", "add", "-q", "-b", "personal", other)
+			}
 			// exchange puts the other tree in the place of the task's for as
 			// long as act takes.
 			exchange := func(tree string, act func()) {
@@ -326,10 +328,14 @@ func TestATreeThatTookThePathIsNotRecordedAsTheNewOne(t *testing.T) {
 			}
 			var tree string
 			switch point {
-			case "a hook of git":
+			case "a hook moves one", "a hook makes one":
 				tree = filepath.Join(f.root, "repo.worktrees", "zulu")
 				hook := filepath.Join(f.main, ".git", "hooks", "post-checkout")
-				script := "#!/bin/sh\nunset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE\ncd '" + f.main + "' && git worktree move '" + tree + "' '" + tree + "-parked' && git worktree move '" + other + "' '" + tree + "'\n"
+				act := "git worktree move '" + other + "' '" + tree + "'"
+				if point == "a hook makes one" {
+					act = "git -c core.hooksPath=/dev/null worktree add -q -b personal '" + tree + "' main"
+				}
+				script := "#!/bin/sh\nunset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE\ncd '" + f.main + "' && git worktree move '" + tree + "' '" + tree + "-parked' && " + act + "\n"
 				if err := errors.Join(os.MkdirAll(filepath.Dir(hook), 0o755), os.WriteFile(hook, []byte(script), 0o755)); err != nil {
 					t.Fatal(err)
 				}
@@ -417,6 +423,45 @@ func TestATreeThatTookThePathIsNotRecordedAsTheNewOne(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A new worktree is not known while another new one cannot be explained. Tasks
+// that are made at the same time explain each other's.
+func TestANewTreeIsKnownBesideThoseOfOtherTasks(t *testing.T) {
+	f := newCleanFixture(t, "[]")
+	journal := &taskJournal{}
+	f.svc.tasks = journal
+	common := filepath.Join(f.main, ".git")
+	mine, other := filepath.Join(f.root, "mine"), filepath.Join(f.root, "other")
+	before, err := linkedTrees(common)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tree := range []string{mine, other} {
+		fixtureGit(t, f.main, "worktree", "add", "-q", tree)
+	}
+	theirs, err := gitrefs.IdentityAt(common, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	known := func(when string, want bool) {
+		t.Helper()
+		if _, err := f.svc.newTree(common, mine, before); (err == nil) != want {
+			t.Errorf("%s: %v", when, err)
+		}
+	}
+	known("nothing says who made the other", false)
+	journal.pending.Store(treeStep+other, nil)
+	known("a task is about to make the other", true)
+	journal.pending.Delete(treeStep + other)
+	if err := os.WriteFile(filepath.Join(theirs.GitDir, taskMarkerName), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	known("a task made the other", true)
+	if before, err = linkedTrees(common); err != nil {
+		t.Fatal(err)
+	}
+	known("it was there before", false)
 }
 
 // What is done with the worktree of an earlier version's record does not tie the

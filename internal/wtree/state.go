@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -58,6 +59,10 @@ type Worktree struct {
 	Tree gitrefs.Identity
 }
 
+// opening lets one state at a time be opened for the first time. SQLite does not
+// wait for another connection that turns the write-ahead log on: it fails.
+var opening sync.Mutex
+
 // OpenState opens the state under the repository's common git directory,
 // creating it on first use and migrating it forward.
 //
@@ -79,6 +84,8 @@ func OpenState(commonDir string) (*State, error) {
 		return nil, fmt.Errorf("wtree: open state: %w", err)
 	}
 	db.SetMaxOpenConns(1)
+	opening.Lock()
+	defer opening.Unlock()
 	if err := migrate(context.Background(), db, migrations); err != nil {
 		db.Close()
 		return nil, err

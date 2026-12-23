@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/arafathusayn/herdsman/internal/gitrefs"
 	"github.com/arafathusayn/herdsman/internal/herdr"
@@ -43,19 +44,55 @@ type treeSpec struct {
 // operation that made it.
 const taskMarkerName = "made-by-herdsman"
 
-// applyTree makes the worktree and marks it as made by the operation. Git's
-// hooks run before it is marked and can move another one to the path, so one that
-// was there before is never marked. One without the mark is recorded without what
-// it is known by.
+// applyTree makes the worktree and marks it as made by the operation, if that is
+// certain. One without the mark is recorded without what it is known by.
 func (s *WorktreeService) applyTree(ctx context.Context, r *repository, spec treeSpec, op string, resp *WorktreeNewResponse) error {
 	before, unread := linkedTrees(r.common)
 	if err := s.addTree(ctx, r, spec, resp); err != nil {
 		return err
 	}
-	if made, err := gitrefs.IdentityAt(r.common, spec.Path); errors.Join(err, unread) == nil && !slices.ContainsFunc(before, made.SameTree) {
+	if made, err := s.newTree(r.common, spec.Path, before); errors.Join(err, unread) == nil {
 		_ = os.WriteFile(filepath.Join(made.GitDir, taskMarkerName), []byte(op+"\n"), 0o600)
 	}
 	return nil
+}
+
+// newTree is what the worktree just made at path is known by. Git's hooks have
+// run by then and can have moved another one there, or made one. So it is known
+// only when it was not there before, and when every other new one is that of a
+// task that was made or is being made at the same time.
+func (s *WorktreeService) newTree(common, path string, before []gitrefs.Identity) (gitrefs.Identity, error) {
+	made, err := gitrefs.IdentityAt(common, path)
+	if err != nil {
+		return made, err
+	}
+	after, err := linkedTrees(common)
+	if err != nil {
+		return made, err
+	}
+	// By the folder alone: git was perhaps still filling one that is in before.
+	known := func(tree gitrefs.Identity) bool {
+		return slices.ContainsFunc(before, func(old gitrefs.Identity) bool { return old.GitDirID == tree.GitDirID })
+	}
+	if known(made) {
+		return made, fmt.Errorf("the worktree at %s is an earlier one", path)
+	}
+	for _, tree := range after {
+		if tree.GitDirID != made.GitDirID && !known(tree) && !s.ofATask(tree) {
+			return made, fmt.Errorf("%s was made at the same time as the worktree at %s", tree.GitDir, path)
+		}
+	}
+	return made, nil
+}
+
+// ofATask says whether a task's operation made the worktree or is about to.
+func (s *WorktreeService) ofATask(tree gitrefs.Identity) bool {
+	// In this order, because the mark is there before the call ends.
+	if s.tasks != nil && s.tasks.making(tree.GitDir) {
+		return true
+	}
+	_, err := os.Stat(filepath.Join(tree.GitDir, taskMarkerName))
+	return err == nil
 }
 
 // linkedTrees is what the repository's linked worktrees are known by.
@@ -191,6 +228,30 @@ type taskJournal struct {
 	pending sync.Map
 }
 
+// treeStep is the key of the step that makes the worktree at path.
+const treeStep = "wtree-tree:"
+
+// making says whether a call in progress makes the worktree that git keeps in
+// the folder.
+func (j *taskJournal) making(gitDir string) bool {
+	var link []byte
+	for range 100 { // Git makes the folder first, and writes the path right after.
+		if link, _ = os.ReadFile(filepath.Join(gitDir, "gitdir")); len(link) > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(link) == 0 {
+		return false
+	}
+	path, found := filepath.Dir(strings.TrimSpace(string(link))), false
+	j.pending.Range(func(key, _ any) bool {
+		found = gitrefs.SamePlace(strings.TrimPrefix(key.(string), treeStep), path)
+		return !found
+	})
+	return found
+}
+
 func (d *Daemon) taskJournal() *taskJournal {
 	d.tasksOnce.Do(func() { d.tasks = &taskJournal{engine: func() *ops.Engine { return d.ops }} })
 	return d.tasks
@@ -207,7 +268,7 @@ func (e taskEffect) open(ctx context.Context, st ops.Step) (*WorktreeService, *r
 	if err := json.Unmarshal([]byte(st.Spec), &spec); err != nil {
 		return nil, nil, spec, err
 	}
-	service := &WorktreeService{HerdrSocket: spec.Socket}
+	service := &WorktreeService{HerdrSocket: spec.Socket, tasks: e.journal}
 	r, err := service.open(ctx, spec.Main)
 	return service, r, spec, err
 }
@@ -285,7 +346,7 @@ func (j *taskJournal) run(ctx context.Context, r *repository, spec treeSpec, res
 		return err
 	}
 	engine := j.engine()
-	treeKey, recordKey := "wtree-tree:"+spec.Path, "wtree-record:"+spec.Path
+	treeKey, recordKey := treeStep+spec.Path, "wtree-record:"+spec.Path
 
 	// Publish an isolated result before Submit: recovery may drive the operation
 	// as soon as it is durable. Never expose a response it can still mutate.
