@@ -75,16 +75,16 @@ var ShellNames = []string{"sh", "bash", "zsh", "fish", "dash", "ksh", "mksh", "t
 // A shell counts as one a person types in only with nothing but flags after
 // its name, and without a flag that carries a command: an operand is a script
 // or a command string.
-func CoreTerminalCommand(program string) string {
-	words := strings.Fields(program)
-	if len(words) == 0 {
+func CoreTerminalCommand(p herdr.Process) string {
+	program, args := p.Split()
+	if program == "" {
 		return "unknown"
 	}
-	name := strings.TrimPrefix(filepath.Base(words[0]), "-") // a login shell shows as -zsh
+	name := strings.TrimPrefix(filepath.Base(program), "-") // a login shell shows as -zsh
 	if !slices.Contains(ShellNames, name) {
 		return name
 	}
-	for _, word := range words[1:] {
+	for _, word := range args {
 		switch {
 		case !strings.HasPrefix(word, "-"):
 			return name

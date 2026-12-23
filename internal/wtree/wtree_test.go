@@ -321,15 +321,14 @@ func selectorRows() []Row {
 func TestResolveSelector(t *testing.T) {
 	ctx := SelectContext{Rows: selectorRows(), Default: "main", Current: "/src/acme.worktrees/api/sub", Previous: "fix-login"}
 	cases := map[string]string{
-		"^":                                    "/src/acme",
-		"@":                                    "/src/acme.worktrees/api",
-		"-":                                    "/src/acme.worktrees/fix-login",
-		"fix-login":                            "/src/acme.worktrees/fix-login", // the task wins over api's branch
-		"feat/fix-login":                       "/src/acme.worktrees/fix-login",
-		"/src/acme.worktrees/api":              "/src/acme.worktrees/api",
-		"/src/acme.worktrees/api/sub/x":        "/src/acme.worktrees/api",
-		"/src/acme.worktrees/api/../fix-login": "/src/acme.worktrees/fix-login",
-		"/src/acme.worktrees/api/":             "/src/acme.worktrees/api",
+		"^":                             "/src/acme",
+		"@":                             "/src/acme.worktrees/api",
+		"-":                             "/src/acme.worktrees/fix-login",
+		"fix-login":                     "/src/acme.worktrees/fix-login", // the task wins over api's branch
+		"feat/fix-login":                "/src/acme.worktrees/fix-login",
+		"/src/acme.worktrees/api":       "/src/acme.worktrees/api",
+		"/src/acme.worktrees/api/sub/x": "/src/acme.worktrees/api",
+		"/src/acme.worktrees/api/":      "/src/acme.worktrees/api",
 	}
 	for in, want := range cases {
 		sel, err := ParseSelector(in)
@@ -339,6 +338,50 @@ func TestResolveSelector(t *testing.T) {
 		got, err := ResolveSelector(sel, ctx)
 		if err != nil || got.Path != want {
 			t.Errorf("%s: %+v %v", in, got, err)
+		}
+	}
+}
+
+func TestASelectorClimbsAsTheKernelDoes(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	one, two := filepath.Join(root, "one"), filepath.Join(root, "two")
+	for _, dir := range []string{"one/sub/dir", "one/two", "two"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, to := range map[string]string{"one/link": "sub/dir", "one/loop": "loop", "one/away": two, "alias": root} {
+		if err := os.Symlink(to, filepath.Join(root, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(one, "file"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx := SelectContext{Rows: []Row{{Task: "first", Path: one}, {Task: "second", Path: two}}}
+	for in, want := range map[string]string{
+		one + "/../two":            two,
+		one + "/./sub//../../two/": two,
+		one + "/link/../../two":    one, // The link leads to one/sub/dir, so this is one/two.
+		one + "/link/../..":        one,
+		one + "/away/../one/sub":   one,
+		root + "/alias/one/../two": "", // Written through a link that no worktree is listed under.
+		root + "/alias/../one/x":   "",
+		one + "/gone/../../two":    "",
+		one + "/loop/../../two":    "",
+		one + "/file/../../two":    "",
+		"/../../.." + two:          two,
+	} {
+		row, err := ResolveSelector(Selector{Kind: SelectName, Value: in}, ctx)
+		if want == "" {
+			if err == nil {
+				t.Errorf("%s: selected %s", in, row.Path)
+			}
+		} else if err != nil || row.Path != want {
+			t.Errorf("%s: %q %v, want %s", in, row.Path, err, want)
 		}
 	}
 }

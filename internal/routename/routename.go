@@ -11,6 +11,10 @@ import (
 
 var re = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
+// New is the narrower rule for the name of a route that a person starts: it
+// becomes part of agent names, branches and folders.
+var New = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
 // Valid reports whether s is a route or repository name: 1 to 64 of
 // letters, digits, '.', '_' and '-', starting with a letter or digit,
 // with no "..".

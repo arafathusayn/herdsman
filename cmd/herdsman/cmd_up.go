@@ -387,6 +387,8 @@ func upHerdr(ctx context.Context, dryRun bool) (string, error) {
 	return "", errors.New("the herdr server did not come up")
 }
 
+const daemonDown = "the daemon is not running; start it with: herdsman daemon start"
+
 // upDaemon reaches the daemon, starting it when it is down.
 func upDaemon(ctx context.Context, dryRun bool) (*client.Client, error) {
 	sdk, err := client.Dial(client.Options{})
@@ -401,7 +403,7 @@ func upDaemon(ctx context.Context, dryRun bool) (*client.Client, error) {
 		return sdk, nil
 	}
 	if dryRun {
-		return nil, errors.New("the daemon is not running; start it with: herdsman daemon start")
+		return nil, errors.New(daemonDown)
 	}
 	exe, err := os.Executable()
 	if err != nil {

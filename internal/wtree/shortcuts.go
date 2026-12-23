@@ -3,10 +3,13 @@ package wtree
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // SelectorKind says what a worktree selector refers to.
@@ -134,12 +137,48 @@ func findName(rows []Row, name string) (Row, error) {
 		return row, nil
 	}
 	if filepath.IsAbs(name) {
-		// findPath compares text, so a ".." would match the folder it leaves.
-		if row, ok := findPath(rows, filepath.Clean(name)); ok {
+		path, err := climb(name)
+		if err != nil {
+			return Row{}, fmt.Errorf("no worktree matches %q: %w", name, err)
+		}
+		if row, ok := findPath(rows, path); ok {
 			return row, nil
 		}
 	}
 	return Row{}, fmt.Errorf("no worktree matches %q", name)
+}
+
+// climb takes the ".." out of an absolute path, because findPath compares text.
+// As in the kernel, ".." after a link is the parent of the folder the link
+// leads to, so each folder it leaves must be there to look at. The rest of the
+// path stays as written.
+func climb(path string) (string, error) {
+	at := "/"
+	for _, part := range strings.Split(path, "/") {
+		switch part {
+		case "", ".":
+		case "..":
+			info, err := os.Lstat(at)
+			if err != nil {
+				return "", err
+			}
+			if info.Mode()&fs.ModeSymlink != 0 {
+				if at, err = filepath.EvalSymlinks(at); err != nil {
+					return "", err
+				}
+				if info, err = os.Lstat(at); err != nil {
+					return "", err
+				}
+			}
+			if !info.IsDir() {
+				return "", &fs.PathError{Op: "open", Path: at, Err: syscall.ENOTDIR}
+			}
+			at = filepath.Dir(at)
+		default:
+			at = filepath.Join(at, part)
+		}
+	}
+	return at, nil
 }
 
 func findBranch(rows []Row, branch string) (Row, bool) {

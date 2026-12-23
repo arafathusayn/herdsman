@@ -83,11 +83,17 @@ func placeReferences(text string) (string, error) {
 	}
 	var out strings.Builder
 	single, double := false, false
+	// A # that starts a word outside quotes opens a comment, where a quote is
+	// only a character.
+	wordStart, comment := true, false
 	for i := 0; i < len(text); i++ {
 		c := text[i]
 		if c == markerStart[0] {
-			size := strings.IndexByte(text[i:], markerEnd[0])
-			name := text[i+1 : i+size]
+			name, ok := markerName(text[i:])
+			if !ok {
+				return "", errors.New("a variable was cut by the template")
+			}
+			size := len(markerStart) + len(name)
 			if single || containsAny(text, unprovable) {
 				return refuse(name)
 			}
@@ -97,13 +103,29 @@ func placeReferences(text string) (string, error) {
 				out.WriteString(`"${HERDSMAN_EVENT_` + strings.ToUpper(name) + `}"`)
 			}
 			i += size
+			wordStart = false
 			continue
 		}
 		out.WriteByte(c)
+		if comment {
+			comment = c != '\n'
+			wordStart = !comment
+			continue
+		}
+		if c == '#' && wordStart && !single && !double {
+			comment = true
+			continue
+		}
+		escape := c == '\\' && !single && i+1 < len(text)
+		// An escaped line end joins two lines and is no part of a word.
+		if !escape || text[i+1] != '\n' {
+			wordStart = !escape && strings.IndexByte(" \t\n;&|()", c) >= 0
+		}
 		switch {
-		case c == '\\' && !single && i+1 < len(text):
+		case escape:
 			if text[i+1] == markerStart[0] {
-				return refuse(text[i+2 : i+1+strings.IndexByte(text[i+1:], markerEnd[0])])
+				name, _ := markerName(text[i+1:])
+				return refuse(name)
 			}
 			i++
 			out.WriteByte(text[i])
@@ -114,6 +136,12 @@ func placeReferences(text string) (string, error) {
 		}
 	}
 	return out.String(), nil
+}
+
+// markerName reads the name of the marker that text starts with.
+func markerName(text string) (string, bool) {
+	name, _, ok := strings.Cut(strings.TrimPrefix(text, markerStart), markerEnd)
+	return name, ok && valueName.MatchString(name)
 }
 
 func containsAny(text string, parts []string) bool {
@@ -153,8 +181,12 @@ func (e *Engine) run(ctx context.Context, rule Rule, ev Event, shell shellComman
 			out.failWith(StatusUnavailable, errors.New("automations: plugin actions are not available in this build"))
 			return
 		}
-		plugin, action, _ := strings.Cut(rule.Body, " ")
-		out.finish(e.Plugins.RunAction(limited, plugin, strings.TrimSpace(action), ev))
+		words := strings.Fields(rule.Body)
+		if len(words) != 2 {
+			out.failWith(StatusError, fmt.Errorf("automations: %q does not name a plugin and its action", rule.Body))
+			return
+		}
+		out.finish(e.Plugins.RunAction(limited, words[0], words[1], ev))
 	}
 }
 

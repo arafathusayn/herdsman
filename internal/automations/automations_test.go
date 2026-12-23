@@ -118,6 +118,9 @@ func TestFromProtoRefusesBadActions(t *testing.T) {
 		"bad timeout":     {Run: str("a"), Timeout: str("soon")},
 		"zero timeout":    {Run: str("a"), Timeout: str("0s")},
 		"filter":          {Run: str("echo {{ task | sanitize }}")},
+		"function":        {Run: str("echo {{ slice route 0 2 }}")},
+		"format":          {Run: str(`echo {{ printf "%.3s" route }}`)},
+		"condition":       {Run: str(`{{ if eq task "t1" }}echo yes{{ end }}`)},
 	} {
 		if _, err := FromProto(&configv1.Automations{On: map[string]*configv1.AutomationAction{"task.done": action}}); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -747,5 +750,51 @@ func TestEscapesAndQuotesAreTrackedAroundAVariable(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(filepath.Join(r.dir, "out")); string(data) != `<a"b><it><'><x y><"x y>` {
 		t.Fatalf("%q", data)
+	}
+}
+
+// Approval is for a checksum, so a template from an earlier build can still
+// reach the engine: it must fail the rule and never the daemon.
+func TestATemplateThatCutsAVariableFailsTheRule(t *testing.T) {
+	for _, body := range []string{"touch ran; echo {{ slice route 0 2 }}", `touch ran; echo {{ printf "%.3s" route }}`, `touch ran; echo \\{{ slice route 0 2 }}`} {
+		rule := shellRule("task.done", body)
+		r := newRig(t, rule)
+		r.approve(t, rule)
+		ev := event("task.done", "k1")
+		ev.Values["route"] = "harbor"
+		if got := one(t, r.engine.Fire(context.Background(), ev)); got.Status != StatusError {
+			t.Errorf("%s: %+v", body, got)
+		}
+		if _, err := os.Stat(filepath.Join(r.dir, "ran")); err == nil {
+			t.Errorf("%s ran", body)
+		}
+	}
+}
+
+func TestAQuoteInACommentChangesNothing(t *testing.T) {
+	for name, body := range map[string]string{
+		"double quote":         "# say \"hi\nprintf '<%s>' {{ task }} > out",
+		"single quote":         "# don't\nprintf '<%s>' {{ task }} > out",
+		"after a command":      "true;# it's\nprintf '<%s>' {{ task }} > out",
+		"not a comment":        "printf '<%s>' a#\"b c\"{{ task }} > out",
+		"joined to the word":   "printf '<%s>' a\\\n#\"b c\"{{ task }} > out",
+		"a comment to the end": "printf '<%s>' {{ task }} > out # \"{{ task }}",
+	} {
+		rule := shellRule("task.done", body)
+		r := newRig(t, rule)
+		r.approve(t, rule)
+		ev := event("task.done", "k1")
+		ev.Values["task"] = "x  y"
+		if got := one(t, r.engine.Fire(context.Background(), ev)); got.Status != StatusRan {
+			t.Errorf("%s: %+v", name, got)
+			continue
+		}
+		want := "<x  y>"
+		if strings.Contains(body, "b c") {
+			want = "<a#b cx  y>"
+		}
+		if data, _ := os.ReadFile(filepath.Join(r.dir, "out")); string(data) != want {
+			t.Errorf("%s: %q, want %q", name, data, want)
+		}
 	}
 }

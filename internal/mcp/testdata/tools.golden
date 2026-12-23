@@ -531,83 +531,6 @@
     }
   },
   {
-    "name": "daemon_message_put_setup",
-    "description": "Calls herdsman.daemon.v1.MessageService/PutSetup. Changes state; with dry_run it returns the plan and acts on nothing.",
-    "inputSchema": {
-      "$defs": {
-        "herdsman.core.v1.RouteId": {
-          "additionalProperties": false,
-          "properties": {
-            "value": {
-              "type": "string"
-            }
-          },
-          "type": "object"
-        },
-        "herdsman.daemon.v1.Probe": {
-          "additionalProperties": false,
-          "properties": {
-            "identity_json": {
-              "type": "string"
-            },
-            "inbox_write_denied": {
-              "type": "boolean"
-            },
-            "recorded_by": {
-              "type": "string"
-            },
-            "socket_connect_denied": {
-              "type": "boolean"
-            }
-          },
-          "type": "object"
-        }
-      },
-      "additionalProperties": false,
-      "properties": {
-        "binary": {
-          "type": "string"
-        },
-        "boundary_json": {
-          "type": "string"
-        },
-        "dry_run": {
-          "type": "boolean"
-        },
-        "policy_verified": {
-          "type": "boolean"
-        },
-        "probes": {
-          "items": {
-            "$ref": "#/$defs/herdsman.daemon.v1.Probe"
-          },
-          "type": "array"
-        },
-        "resume_targets_json": {
-          "type": "string"
-        },
-        "route": {
-          "$ref": "#/$defs/herdsman.core.v1.RouteId"
-        },
-        "rules": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "watch_targets_json": {
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": true,
-      "openWorldHint": false
-    }
-  },
-  {
     "name": "daemon_message_release",
     "description": "Calls herdsman.daemon.v1.MessageService/Release. Changes state; with dry_run it returns the plan and acts on nothing.",
     "inputSchema": {
@@ -664,35 +587,6 @@
         },
         "route": {
           "$ref": "#/$defs/herdsman.core.v1.RouteId"
-        }
-      },
-      "type": "object"
-    },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": true,
-      "openWorldHint": false
-    }
-  },
-  {
-    "name": "daemon_message_resolve_operation",
-    "description": "Calls herdsman.daemon.v1.MessageService/ResolveOperation. Changes state; with dry_run it returns the plan and acts on nothing.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "properties": {
-        "decision": {
-          "type": "string"
-        },
-        "dry_run": {
-          "type": "boolean"
-        },
-        "id": {
-          "type": "string"
-        },
-        "step": {
-          "maximum": 2147483647,
-          "minimum": -2147483648,
-          "type": "integer"
         }
       },
       "type": "object"

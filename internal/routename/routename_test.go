@@ -17,3 +17,16 @@ func TestValid(t *testing.T) {
 		}
 	}
 }
+
+func TestNew(t *testing.T) {
+	for _, s := range []string{"r", "1x", "harbor-2", strings.Repeat("a", 63)} {
+		if !New.MatchString(s) || !Valid(s) {
+			t.Errorf("%q is refused", s)
+		}
+	}
+	for _, s := range []string{"", "Harbor", "a.b", "a_b", "-a", strings.Repeat("a", 64)} {
+		if New.MatchString(s) {
+			t.Errorf("%q is accepted", s)
+		}
+	}
+}

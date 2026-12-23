@@ -445,6 +445,250 @@ func TestCommitSquashPutsTheBranchBackOnASignal(t *testing.T) {
 	}
 }
 
+// gitHook installs one of git's own hooks.
+func gitHook(t *testing.T, repo, name, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(repo, ".git", "hooks", name), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func revision(t *testing.T, tree, name string) string {
+	t.Helper()
+	return strings.TrimSpace(gitOut(t, tree, "rev-parse", name))
+}
+
+func TestCommitSquashRefusesAnotherBranchAtTheSameCommit(t *testing.T) {
+	repo := commitRepo(t)
+	generator(t, repo, "cat > /dev/null\ngit switch -q other || exit 1\necho 'feat: x'\n")
+	tree, head := squashTree(t, repo)
+	gitOut(t, tree, "branch", "other")
+	_, errOut, code := call(t, "commit", "--squash", "main")
+	if code != 1 || !strings.Contains(errOut, "changed while") {
+		t.Errorf("%d %s", code, errOut)
+	}
+	for _, branch := range []string{"other", "feat/one"} {
+		if got := revision(t, tree, branch); got != head {
+			t.Errorf("%s is at %s, want %s", branch, got, head)
+		}
+	}
+}
+
+// HEAD can leave the branch after the last look at it. Whatever git then does,
+// the branch that was squashed gets its commits back.
+func TestCommitSquashPutsItsBranchBackWhenHEADLeavesIt(t *testing.T) {
+	for name, at := range map[string]string{"a branch at the old tip": "HEAD", "a branch at the base": "main"} {
+		t.Run(name, func(t *testing.T) {
+			repo := commitRepo(t)
+			tree, head := squashTree(t, repo)
+			gitOut(t, tree, "branch", "other", at)
+			other := revision(t, tree, "other")
+			gitHook(t, repo, "pre-commit", "git symbolic-ref HEAD refs/heads/other\n")
+			_, errOut, code := call(t, "commit", "--squash", "main", "-m", "feat: x")
+			if code != 1 {
+				t.Errorf("%d %s", code, errOut)
+			}
+			if got := revision(t, tree, "feat/one"); got != head {
+				t.Errorf("the branch is at %s, want %s", got, head)
+			}
+			if got := revision(t, tree, "other"); got != other && revision(t, tree, "other~1") != other {
+				t.Errorf("the other branch lost %s", other)
+			}
+		})
+	}
+}
+
+func TestCommitSquashPutsTheBranchBackOnASignalDuringItsMove(t *testing.T) {
+	repo := commitRepo(t)
+	tree, head := squashTree(t, repo)
+	started := filepath.Join(t.TempDir(), "started")
+	gitHook(t, repo, "reference-transaction", "cat > /dev/null\n[ \"$1\" = committed ] && [ \"$(git rev-parse HEAD)\" = "+revision(t, tree, "main")+
+		" ] && [ ! -f '"+started+"' ] || exit 0\ntouch '"+started+"'\nsleep 2\n")
+	cmd := exec.Command(os.Args[0], "commit", "--squash", "main", "-m", "feat: x")
+	cmd.Env = append(os.Environ(), "HERDSMAN_TEST_MAIN=1")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }()
+	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the branch never moved")
+		}
+	}
+	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	if code := cmd.ProcessState.ExitCode(); code != 1 {
+		t.Errorf("exit %d", code)
+	}
+	if got := revision(t, tree, "HEAD"); got != head {
+		t.Errorf("the branch is at %s, want %s", got, head)
+	}
+}
+
+// interleave puts a commit on the branch right before the next command of ours
+// that moves a ref, once the file at when exists.
+func interleave(t *testing.T, when string) {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	script := `#!/bin/sh
+dir=$2
+case " $* " in *" reset "*|*" update-ref "*)
+	if [ -z "$INTERLEAVED" ] && [ -f '` + when + `' ]; then
+		export INTERLEAVED=1
+		rm '` + when + `'
+		'` + real + `' -C "$dir" update-ref HEAD "$('` + real + `' -C "$dir" commit-tree -p HEAD -m 'fix: landed meanwhile' 'HEAD^{tree}')"
+	fi;;
+esac
+exec '` + real + `' "$@"
+`
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestCommitSquashNeverReplacesACommitThatLandsBeforeAMove(t *testing.T) {
+	for _, move := range []string{"to the base", "back"} {
+		t.Run(move, func(t *testing.T) {
+			repo := commitRepo(t)
+			tree, head := squashTree(t, repo)
+			when := filepath.Join(t.TempDir(), "when")
+			gitHook(t, repo, "pre-commit", "touch '"+when+"'\nexit 1\n")
+			if move == "to the base" {
+				write(t, when, "")
+			}
+			interleave(t, when)
+			_, errOut, code := call(t, "commit", "--squash", "main", "-m", "feat: x")
+			if code != 1 || !strings.Contains(errOut, head) || strings.Contains(errOut, "puts them back") {
+				t.Errorf("%d %s", code, errOut)
+			}
+			if got := subject(t, tree); got != "fix: landed meanwhile" {
+				t.Errorf("the branch is at %q", got)
+			}
+		})
+	}
+}
+
+func TestCommitSquashOnADetachedHEAD(t *testing.T) {
+	repo := commitRepo(t)
+	tree, head := squashTree(t, repo)
+	gitOut(t, tree, "checkout", "-q", "--detach")
+	gitHook(t, repo, "pre-commit", "exit 1\n")
+	if _, errOut, code := call(t, "commit", "--squash", "main", "-m", "feat: x"); code != 1 {
+		t.Fatalf("%d %s", code, errOut)
+	}
+	if got := revision(t, tree, "HEAD"); got != head {
+		t.Fatalf("HEAD is at %s, want %s", got, head)
+	}
+
+	// A person can give HEAD a branch while git's hook runs.
+	gitHook(t, repo, "pre-commit", "git symbolic-ref HEAD refs/heads/feat/one\nexit 1\n")
+	if _, errOut, code := call(t, "commit", "--squash", "main", "-m", "feat: x"); code != 1 || !strings.Contains(errOut, head) {
+		t.Fatalf("%d %s", code, errOut)
+	}
+	if got := strings.TrimSpace(gitOut(t, tree, "symbolic-ref", "HEAD")); got != "refs/heads/feat/one" {
+		t.Fatalf("HEAD is on %q", got)
+	}
+	gitOut(t, tree, "checkout", "-q", "--detach")
+
+	gitHook(t, repo, "pre-commit", "exit 0\n")
+	if _, errOut, code := call(t, "commit", "--squash", "main", "-m", "feat: x"); code != 0 {
+		t.Fatal(errOut)
+	}
+	if got := revision(t, tree, "HEAD~1"); got != revision(t, tree, "main") {
+		t.Fatalf("the squash is on %s", got)
+	}
+	if got := revision(t, tree, "feat/one"); got != head {
+		t.Fatalf("the branch is at %s, want %s", got, head)
+	}
+	if out, err := exec.Command("git", "-C", tree, "symbolic-ref", "-q", "HEAD").Output(); err == nil {
+		t.Fatalf("HEAD is on %s", out)
+	}
+}
+
+// A squash is an ordinary commit to git's hooks, to the settings and to the
+// reflog.
+func TestCommitSquashCommitsAsGitDoes(t *testing.T) {
+	repo := commitRepo(t)
+	tree, head := squashTree(t, repo)
+	t.Setenv("GIT_AUTHOR_NAME", "Someone")
+	seen := filepath.Join(t.TempDir(), "seen")
+	note := func(name string) string {
+		return "echo " + name + " $(git symbolic-ref --short HEAD) >> '" + seen + "'\n"
+	}
+	gitHook(t, repo, "pre-commit", note("pre-commit")+"git diff --cached --name-only HEAD >> '"+seen+"'\necho h > from-hook\ngit add from-hook\n")
+	gitHook(t, repo, "prepare-commit-msg", note("prepare-commit-msg"))
+	gitHook(t, repo, "commit-msg", note("commit-msg")+"printf '\\nRefs: #7\\n' >> \"$1\"\n")
+	gitHook(t, repo, "post-commit", note("post-commit")+"[ -f '"+seen+".done' ] && exit 0\ntouch '"+seen+".done'\ngit commit -q --allow-empty -m 'chore: from a hook'\n")
+	if _, errOut, code := call(t, "commit", "--squash", "main", "-m", "feat: x"); code != 0 {
+		t.Fatal(errOut)
+	}
+	raw, err := os.ReadFile(seen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(raw); !strings.HasPrefix(got, "pre-commit feat/one\na\nprepare-commit-msg feat/one\ncommit-msg feat/one\npost-commit feat/one\n") {
+		t.Errorf("the hooks saw %q", got)
+	}
+	if got := subject(t, tree); got != "chore: from a hook" {
+		t.Errorf("the hook's commit is gone: %q", got)
+	}
+	if got := gitOut(t, tree, "show", "-s", "--format=%an %s %b", "HEAD~1"); !strings.HasPrefix(got, "Someone feat: x") || !strings.Contains(got, "Refs: #7") {
+		t.Errorf("the squash is %q", got)
+	}
+	if got := strings.Fields(gitOut(t, tree, "show", "--name-only", "--format=", "HEAD~1")); strings.Join(got, " ") != "a from-hook" {
+		t.Errorf("the squash holds %v", got)
+	}
+	if got := revision(t, tree, "HEAD~2"); got != revision(t, tree, "main") {
+		t.Errorf("the squash is on %s", got)
+	}
+	for _, name := range []string{"HEAD", "feat/one"} {
+		if log := gitOut(t, tree, "reflog", "--format=%gs", name); !strings.Contains(log, "commit: feat: x\nreset: moving to ") {
+			t.Errorf("the reflog of %s: %q", name, log)
+		}
+	}
+	if got := revision(t, tree, "ORIG_HEAD"); got != head {
+		t.Errorf("ORIG_HEAD is %s, want %s", got, head)
+	}
+}
+
+func TestCommitSquashDuringAnotherOperation(t *testing.T) {
+	repo := commitRepo(t)
+	tree, head := squashTree(t, repo)
+	gitOut(t, tree, "branch", "other", "main")
+	merging := strings.TrimSpace(gitOut(t, tree, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD"))
+	write(t, merging, revision(t, tree, "other")+"\n")
+	if _, errOut, code := call(t, "commit", "--squash", "main", "-m", "feat: x"); code != 1 || !strings.Contains(errOut, "merge") {
+		t.Fatalf("%d %s", code, errOut)
+	}
+	if got := revision(t, tree, "HEAD"); got != head {
+		t.Fatalf("the branch is at %s, want %s", got, head)
+	}
+	if err := os.Remove(merging); err != nil {
+		t.Fatal(err)
+	}
+
+	picked := strings.TrimSpace(gitOut(t, tree, "-c", "user.name=t", "commit-tree", "-p", "main", "-m", "fix: picked", "main^{tree}"))
+	gitOut(t, tree, "update-ref", "CHERRY_PICK_HEAD", picked)
+	t.Setenv("GIT_AUTHOR_NAME", "Someone")
+	if _, errOut, code := call(t, "commit", "--squash", "main", "-m", "feat: x"); code != 0 {
+		t.Fatal(errOut)
+	}
+	if got := strings.TrimSpace(gitOut(t, tree, "show", "-s", "--format=%an")); got != "Someone" {
+		t.Fatalf("the author is %q", got)
+	}
+}
+
 func TestCommitSquashRefusals(t *testing.T) {
 	repo := commitRepo(t)
 	write(t, filepath.Join(repo, "a"), "a\n")

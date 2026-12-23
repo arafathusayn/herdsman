@@ -24,10 +24,14 @@ type CwdEntry struct {
 // Process is one row of ps. Env holds only the HERDSMAN_* variables, so that
 // no other environment value, which may be a secret, reaches a plan.
 type Process struct {
-	Pid     int
-	Parent  int
-	Group   int
-	Start   time.Time
+	Pid    int
+	Parent int
+	Group  int
+	// Start is the ps start time, the one a record's identity holds.
+	Start time.Time
+	// Began is a nearer reading of the same moment for the age rule, late by a
+	// hundredth of a second at most, or zero.
+	Began   time.Time
 	Command string
 	Env     []string
 	// Cut marks a Command that may differ from what ran: a value was hidden, or
@@ -303,7 +307,7 @@ func (p *planner) process(process *Process, cwd string) *candidate {
 	if !c.proven && c.line.Role == "" {
 		c.ev.share(SharedUnproven)
 	}
-	p.older(&c.ev, process.Start, adopted)
+	p.olderProcess(&c.ev, process, adopted)
 	c.line.Parent, c.line.Group = process.Parent, process.Group
 	c.line.Restart = &Restart{Command: process.Command, Folder: cwd, Env: process.Env, Cut: process.Cut}
 	return c
