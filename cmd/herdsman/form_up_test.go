@@ -134,7 +134,7 @@ func TestFormAndExecFailuresReport(t *testing.T) {
 func TestEveryVerbOpensItsForm(t *testing.T) {
 	oldTargets := formTargets
 	t.Cleanup(func() { formTargets = oldTargets })
-	formTargets = func() []string { return []string{"alpha"} }
+	formTargets = func(bool) []string { return []string{"alpha"} }
 	for name, open := range map[string]func(*[]string, io.Reader, io.Writer, io.Writer) (int, bool){
 		"up": openUpForm, "go": openGoForm, "teardown": openTeardownForm,
 		"clean": openCleanForm, "down": openDownForm, "task create": openTaskCreateForm,
@@ -150,7 +150,7 @@ func TestEveryVerbOpensItsForm(t *testing.T) {
 func TestPickersFallThroughWithNoWorktrees(t *testing.T) {
 	oldTargets := formTargets
 	t.Cleanup(func() { formTargets = oldTargets })
-	formTargets = func() []string { return nil }
+	formTargets = func(bool) []string { return nil }
 	for name, open := range map[string]func(*[]string, io.Reader, io.Writer, io.Writer) (int, bool){
 		"go": openGoForm, "teardown": openTeardownForm, "clean": openCleanForm, "down": openDownForm,
 	} {
@@ -288,7 +288,7 @@ func TestConsentCarriesTheIDOfTheLastPlanShown(t *testing.T) {
 func TestVerbEntryPointsOpenTheirForms(t *testing.T) {
 	oldTargets := formTargets
 	t.Cleanup(func() { formTargets = oldTargets })
-	formTargets = func() []string { return []string{"alpha"} }
+	formTargets = func(bool) []string { return []string{"alpha"} }
 	for name, run := range map[string]func([]string, io.Reader, io.Writer, io.Writer) int{"up": runUp, "go": runGo, "teardown": runTeardown} {
 		_, _, opens := stubForms(t, true, []string{"x"}, true, nil)
 		if code, _, stderr := runVerb(run); code != 0 || *opens != 1 {
@@ -321,12 +321,23 @@ func TestFormTargetsNameTasksThenBranches(t *testing.T) {
 	formList = func(listRequest) (listResult, []byte, error) {
 		return listResult{Rows: []listRow{{Task: "a", Branch: "feat/a"}, {Branch: "main"}, {}}}, nil, nil
 	}
-	if got := formTargets(); !reflect.DeepEqual(got, []string{"a", "main"}) {
+	if got := formTargets(false); !reflect.DeepEqual(got, []string{"a", "main"}) {
 		t.Errorf("got %q", got)
 	}
 	formList = func(listRequest) (listResult, []byte, error) { return listResult{}, nil, errors.New("no") }
-	if got := formTargets(); got != nil {
+	if got := formTargets(false); got != nil {
 		t.Errorf("got %q", got)
+	}
+}
+
+func TestThePickerTellsWorktreesOfOneNameApart(t *testing.T) {
+	old := formList
+	t.Cleanup(func() { formList = old })
+	formList = func(listRequest) (listResult, []byte, error) {
+		return listResult{Rows: []listRow{{Task: "app", Path: "/src/app"}, {Task: "fix", Path: "/src/fix"}, {Task: "app", Path: "/tmp/app"}, {Branch: "fix"}}}, nil, nil
+	}
+	if got, want := formTargets(true), []string{"/src/app", "/src/fix", "/tmp/app", "fix"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 
