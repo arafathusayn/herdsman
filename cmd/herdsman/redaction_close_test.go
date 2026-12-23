@@ -155,3 +155,40 @@ func TestRedactingTailReachesSlowReader(t *testing.T) {
 		})
 	}
 }
+
+func TestRedactingTailReachesSlowReaderWithHealthyWatchdog(t *testing.T) {
+	const value = "sk-healthy-Secret-value"
+	withVerbKeychain(t, "T=s/a", mapKeychain{"s/a": value})
+	oldBudgets, oldInterval := watchdogTestBudgets, watchdogTestInterval
+	t.Cleanup(func() { watchdogTestBudgets, watchdogTestInterval = oldBudgets, oldInterval })
+	watchdogTestBudgets = &limits.File{Schema: 1, Entries: []limits.Entry{{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: "web", Scenario: "idle",
+		Watchdog: limits.WatchdogBudget{PeakRSSBytes: 1 << 50}}}}
+	watchdogTestInterval = 10 * time.Millisecond
+	t.Setenv("HERDSMAN_WATCHDOG", "warn")
+	slow := &slowStderrWriter{pause: 2 * time.Second}
+	var out bytes.Buffer
+	name := "redact-healthy-slow"
+	commands[name] = command{name: name, run: func(_ []string, _ io.Reader, stdout, stderr io.Writer) int {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		h, code := startWatchdog(ctx, "web", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil }, false)
+		if code != 0 {
+			return code
+		}
+		_, _ = io.WriteString(stderr, "visible "+value[:7])
+		h.Finish()
+		return 0
+	}}
+	t.Cleanup(func() { delete(commands, name) })
+	start := time.Now()
+	if err := runCommand(commands[name], []string{name}, &out, slow); err != nil {
+		t.Fatalf("runCommand: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < 2*time.Second {
+		t.Fatalf("runCommand returned after %v, before the slow reader finished", elapsed)
+	}
+	got := slow.String()
+	if !strings.Contains(got, "visible "+secrets.Marker) || strings.Contains(got, value[:7]) {
+		t.Fatalf("stderr tail = %q, want the redacted tail after the slow reader", got)
+	}
+}

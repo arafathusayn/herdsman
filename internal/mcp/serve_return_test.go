@@ -204,16 +204,32 @@ func (w *countingOutput) count() int {
 	return w.writes
 }
 
+type firstCheckPassed struct {
+	passed chan struct{}
+	once   sync.Once
+}
+
+func (m *firstCheckPassed) MarshalJSON() ([]byte, error) {
+	m.once.Do(func() { close(m.passed) })
+	return []byte(`"queued"`), nil
+}
+
 func TestMCPWriteDropsAnswerQueuedWhenServeReturns(t *testing.T) {
 	out := &countingOutput{}
 	c := &connection{out: out, calls: map[string]context.CancelFunc{}, served: atomic.Bool{}, broken: make(chan struct{})}
+	sig := &firstCheckPassed{passed: make(chan struct{})}
 	c.writeMu.Lock()
 	done := make(chan struct{})
 	go func() {
-		c.write(response{ID: []byte(`1`), Result: "queued"})
+		c.write(response{ID: []byte(`1`), Result: sig})
 		close(done)
 	}()
-	time.Sleep(30 * time.Millisecond)
+	select {
+	case <-sig.passed:
+	case <-time.After(5 * time.Second):
+		c.writeMu.Unlock()
+		t.Fatal("write did not pass the first served check")
+	}
 	c.served.Store(true)
 	c.writeMu.Unlock()
 	select {
