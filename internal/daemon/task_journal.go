@@ -96,12 +96,7 @@ func (s *WorktreeService) addTree(ctx context.Context, r *repository, spec treeS
 	if !spec.GitOnly {
 		return s.create(ctx, r, taskShape{}, spec.Task, spec.Branch, spec.Path, spec.Start, false, resp)
 	}
-	args := []string{"worktree", "add", "-q", spec.Path, spec.Branch}
-	if spec.Start != "" {
-		args = []string{"worktree", "add", "-q", "-b", spec.Branch, spec.Path, spec.Start}
-	}
-	_, err := r.git.Run(ctx, r.main, args...)
-	return err
+	return r.addWorktree(ctx, spec.Branch, spec.Path, spec.Start)
 }
 
 // applyRecord writes down what the worktree is, with what it is known by if the
@@ -141,7 +136,7 @@ func probeTree(ctx context.Context, r *repository, spec treeSpec, _ string) (ops
 	if spec.OwnClone {
 		return probeClone(ctx, r, spec)
 	}
-	out, err := r.git.Run(ctx, r.main, "worktree", "list", "--porcelain")
+	out, err := r.besideOthers(ctx, "worktree", "list", "--porcelain")
 	if err != nil {
 		return ops.Unknown, "", err
 	}
@@ -150,6 +145,11 @@ func probeTree(ctx context.Context, r *repository, spec treeSpec, _ string) (ops
 			continue
 		}
 		if strings.Contains(block+"\n", "branch refs/heads/"+spec.Branch+"\n") {
+			if commit := r.commitOf(ctx, spec.Start); spec.Start != "" && commit != "" {
+				if err := r.startedAt(ctx, spec.Branch, spec.Path, commit); err != nil {
+					return ops.Different, err.Error(), nil
+				}
+			}
 			return ops.Matches, "", nil
 		}
 		return ops.Different, spec.Path + " is a worktree of another branch", nil
