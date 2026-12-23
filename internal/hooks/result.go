@@ -16,6 +16,8 @@ type CommandResult struct {
 	TimedOut   bool    `json:"timed_out,omitempty"`
 	DurationMS float64 `json:"duration_ms"`
 	Log        string  `json:"log"`
+
+	refused error // Why the command was never started.
 }
 
 // Result is one run of a hook, kept beside its logs.

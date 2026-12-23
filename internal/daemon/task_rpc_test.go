@@ -179,7 +179,7 @@ func TestTreeProbeTellsAbsentMatchingAndForeign(t *testing.T) {
 	spec := treeSpec{Main: r.main, Task: "t", Branch: "feat/t", Path: path}
 	check := func(want ops.Verdict) {
 		t.Helper()
-		if got, _, err := probeTree(context.Background(), r, spec); err != nil || got != want {
+		if got, _, err := probeTree(context.Background(), r, spec, ""); err != nil || got != want {
 			t.Fatalf("%v, want %v, %v", got, want, err)
 		}
 	}
@@ -215,7 +215,7 @@ func TestTheProbeKnowsATasksOwnClone(t *testing.T) {
 	spec := treeSpec{Main: repo, Task: "one", Branch: "feat/one", Path: path, OwnClone: true}
 	check := func(want ops.Verdict) {
 		t.Helper()
-		if got, detail, err := probeTree(context.Background(), r, spec); err != nil || got != want {
+		if got, detail, err := probeTree(context.Background(), r, spec, ""); err != nil || got != want {
 			t.Fatalf("%s %q %v", got, detail, err)
 		}
 	}
@@ -267,7 +267,7 @@ func TestTheProbeTakesOnlyAnOwnClone(t *testing.T) {
 	}
 	for path, want := range map[string]ops.Verdict{worktree: ops.Different, borrowing: ops.Different, link: ops.Different, own: ops.Matches} {
 		spec := treeSpec{Main: repo, Task: "one", Branch: "feat/one", Path: path, OwnClone: true}
-		got, detail, err := probeTree(context.Background(), r, spec)
+		got, detail, err := probeTree(context.Background(), r, spec, "")
 		if err != nil || got != want || (want == ops.Different) != strings.Contains(detail, path) {
 			t.Errorf("%s: %s %q %v", filepath.Base(path), got, detail, err)
 		}

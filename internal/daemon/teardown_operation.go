@@ -5,9 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/gitrun"
+	"github.com/arafathusayn/herdsman/internal/hooks"
 	"github.com/arafathusayn/herdsman/internal/ledger"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/wtree"
@@ -113,7 +118,7 @@ func (fx teardownEffect) Apply(ctx context.Context, st ops.Step) error {
 
 // Probe says what a step left behind. A hook's effects cannot be read back, so
 // an interrupted one stays undecided and a person resolves it. A stop can be:
-// nothing left to stop means it finished.
+// it finished when nothing that was approved runs any more.
 func (fx teardownEffect) Probe(ctx context.Context, st ops.Step) (ops.Verdict, string, error) {
 	if fx.journal.ranAndFailed(st) {
 		return ops.Absent, "the step ran here and failed", nil
@@ -125,25 +130,29 @@ func (fx teardownEffect) Probe(ctx context.Context, st ops.Step) (ops.Verdict, s
 	if err != nil {
 		return ops.Unknown, "", err
 	}
-	current, err := fx.journal.service.currentPlan(ctx, step.Dir, step.Plan.Task)
+	r, stop, err := fx.journal.service.stopContext(ctx, step)
 	if err != nil {
 		return ops.Unknown, "", err
 	}
-	for _, line := range current.Lines {
-		if line.Action == ledger.ActionStop || line.Action == ledger.ActionAsk && step.IncludeAssociated {
-			return ops.Unknown, line.Kind + " " + line.ID + " still runs", nil
-		}
+	defer r.close()
+	running, err := ledgerService.StillRuns(ctx, stop)
+	if err != nil {
+		return ops.Unknown, "", err
+	}
+	if running != "" {
+		return ops.Unknown, running + " still runs", nil
 	}
 	return ops.Matches, "", nil
 }
 
-// hookContext opens the repository a step's hooks belong to.
-func (s *WorktreeService) hookContext(ctx context.Context, dir, task string) (*repository, wtree.Row, wtree.Vars, error) {
+// hookContext opens the repository a step's hooks belong to. It refuses when
+// the tree they would run in is not the one that was planned.
+func (s *WorktreeService) hookContext(ctx context.Context, dir string, approved ledger.Plan) (*repository, wtree.Row, wtree.Vars, error) {
 	r, err := s.open(ctx, dir)
 	if err != nil {
 		return nil, wtree.Row{}, wtree.Vars{}, err
 	}
-	row, err := wtree.ResolveSelector(wtree.Selector{Kind: wtree.SelectName, Value: task}, r.selectContext(""))
+	row, _, err := r.stillPlanned(ctx, approved.Task, approved.Worktree, approved.Identity)
 	if err != nil {
 		r.close()
 		return nil, wtree.Row{}, wtree.Vars{}, err
@@ -151,17 +160,73 @@ func (s *WorktreeService) hookContext(ctx context.Context, dir, task string) (*r
 	return r, row, r.vars(row.Task, row.Branch, row.Path, "feat", "", row.Head), nil
 }
 
-func (s *WorktreeService) currentPlan(ctx context.Context, dir, task string) (ledger.Plan, error) {
+// stopContext opens the repository a stop belongs to and says what to stop.
+func (s *WorktreeService) stopContext(ctx context.Context, step teardownStep) (*repository, TeardownRequest, error) {
+	r, err := s.open(ctx, step.Dir)
+	if err != nil {
+		var around error
+		if r, around = s.openAround(ctx, step); around != nil {
+			return nil, TeardownRequest{}, fmt.Errorf("%w; %w", err, around)
+		}
+	}
+	request, err := r.stopRequest(ctx, step.Plan)
+	if err != nil {
+		r.close()
+		return nil, TeardownRequest{}, err
+	}
+	return r, TeardownRequest{
+		LedgerRequest: request, Approved: step.Plan,
+		Grace: time.Duration(step.GraceSeconds) * time.Second, IncludeAssociated: step.IncludeAssociated,
+	}, nil
+}
+
+// openAround finds the repository of a stop whose folder is gone. An earlier
+// version journaled the caller's folder, which can be the tree itself. It is the
+// repository around what is left of that folder, if the approved execution is
+// on record for the task there.
+func (s *WorktreeService) openAround(ctx context.Context, step teardownStep) (*repository, error) {
+	dir := step.Dir
+	for !exists(dir) && dir != filepath.Dir(dir) {
+		dir = filepath.Dir(dir)
+	}
+	unproven := fmt.Errorf("nothing shows that the repository of task %q is around %s", step.Plan.Task, dir)
+	out, err := (&gitrun.Runner{}).Run(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	// To open a repository makes its state, which another one must not be given.
+	if err != nil || !exists(filepath.Join(strings.TrimSpace(string(out.Stdout)), wtree.StateFolder, "state.db")) {
+		return nil, unproven
+	}
 	r, err := s.open(ctx, dir)
 	if err != nil {
-		return ledger.Plan{}, err
+		return nil, err
 	}
-	defer r.close()
-	return ledgerService.Plan(ctx, LedgerRequest{CommonDir: r.common, Task: task})
+	executions, err := ledger.NewTable(r.state.DB()).Executions(ctx, step.Plan.Task)
+	if err == nil && !slices.Contains(executions, step.Plan.Execution) {
+		err = unproven
+	}
+	if err != nil {
+		r.close()
+		return nil, err
+	}
+	return r, nil
+}
+
+// byHand names what was approved to stop, for a person to stop when the step
+// cannot.
+func (step teardownStep) byHand() string {
+	var left []string
+	for _, line := range step.Plan.Lines {
+		if line.Action == ledger.ActionStop || line.Action == ledger.ActionAsk && step.IncludeAssociated {
+			left = append(left, strings.TrimSpace(line.Kind+" "+line.ID+" "+line.Identity))
+		}
+	}
+	if len(left) == 0 {
+		return "nothing was approved to stop"
+	}
+	return "stop by hand what still runs of it: " + strings.Join(left, ", ")
 }
 
 func runBeforeHooks(ctx context.Context, j *teardownJournal, _ string, step teardownStep) error {
-	r, row, vars, err := j.service.hookContext(ctx, step.Dir, step.Plan.Task)
+	r, row, vars, err := j.service.hookContext(ctx, step.Dir, step.Plan)
 	if err != nil {
 		return err
 	}
@@ -170,26 +235,23 @@ func runBeforeHooks(ctx context.Context, j *teardownJournal, _ string, step tear
 	if err != nil {
 		return err
 	}
-	_, err = r.runner(vars, row.Path).Run(ctx, "pre-teardown", plan)
+	_, err = r.plannedRunner(vars, row.Path, step.Plan.Identity).Run(ctx, "pre-teardown", plan)
 	return err
 }
 
 func runStop(ctx context.Context, j *teardownJournal, opID string, step teardownStep) error {
-	r, err := j.service.open(ctx, step.Dir)
+	r, stop, err := j.service.stopContext(ctx, step)
 	if err != nil {
-		return err
+		return fmt.Errorf("task %q was not stopped, %s: %w", step.Plan.Task, step.byHand(), err)
 	}
 	defer r.close()
-	outcomes, err := ledgerService.Teardown(ctx, TeardownRequest{
-		LedgerRequest: LedgerRequest{CommonDir: r.common, Task: step.Plan.Task}, Approved: step.Plan,
-		Grace: time.Duration(step.GraceSeconds) * time.Second, IncludeAssociated: step.IncludeAssociated,
-	})
+	outcomes, err := ledgerService.Teardown(ctx, stop)
 	j.keep(opID, outcomes)
 	return err
 }
 
 func runAfterHooks(ctx context.Context, j *teardownJournal, _ string, step teardownStep) error {
-	r, row, vars, err := j.service.hookContext(ctx, step.Dir, step.Plan.Task)
+	r, row, vars, err := j.service.hookContext(ctx, step.Dir, step.Plan)
 	if err != nil {
 		return err
 	}
@@ -198,27 +260,36 @@ func runAfterHooks(ctx context.Context, j *teardownJournal, _ string, step teard
 	if err != nil {
 		return err
 	}
-	_, err = r.runner(vars, row.Path).Start("post-teardown", plan)
+	_, err = r.plannedRunner(vars, row.Path, step.Plan.Identity).Start("post-teardown", plan)
 	return err
 }
 
 // teardownSteps lists one task's steps. Hooks that were not approved stop it
 // here, before anything is journaled or run.
 func (s *WorktreeService) teardownSteps(ctx context.Context, r *repository, req WorktreeTeardownRequest, plan ledger.Plan) ([]ops.StepSpec, error) {
-	row, err := wtree.ResolveSelector(wtree.Selector{Kind: wtree.SelectName, Value: plan.Task}, r.selectContext(""))
+	var before, after hooks.Plan
+	if len(r.hooks["pre-teardown"])+len(r.hooks["post-teardown"]) > 0 {
+		row, _, err := r.stillPlanned(ctx, plan.Task, plan.Worktree, plan.Identity)
+		if err != nil {
+			return nil, err
+		}
+		vars := r.vars(row.Task, row.Branch, row.Path, "feat", "", row.Head)
+		if before, err = s.plan(r, "pre-teardown", vars); err != nil {
+			return nil, err
+		}
+		if after, err = s.plan(r, "post-teardown", vars); err != nil {
+			return nil, err
+		}
+	}
+	// A stop alone asks nothing of the tree, before it is journaled or after.
+	stop, err := r.stopRequest(ctx, plan)
 	if err != nil {
 		return nil, err
 	}
-	vars := r.vars(row.Task, row.Branch, row.Path, "feat", "", row.Head)
-	before, err := s.plan(r, "pre-teardown", vars)
-	if err != nil {
-		return nil, err
-	}
-	after, err := s.plan(r, "post-teardown", vars)
-	if err != nil {
-		return nil, err
-	}
-	spec, err := json.Marshal(teardownStep{Dir: req.Dir, Plan: plan, GraceSeconds: req.GraceSeconds, IncludeAssociated: req.IncludeAssociated})
+	plan.Worktree, plan.Recorded = stop.Worktree, stop.Recorded
+	// Not the caller's folder, which can be the tree itself and be gone when a
+	// step runs again.
+	spec, err := json.Marshal(teardownStep{Dir: r.main, Plan: plan, GraceSeconds: req.GraceSeconds, IncludeAssociated: req.IncludeAssociated})
 	if err != nil {
 		return nil, err
 	}

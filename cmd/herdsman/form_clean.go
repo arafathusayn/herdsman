@@ -7,7 +7,7 @@ import (
 )
 
 func openCleanForm(args *[]string, stdin io.Reader, stdout, stderr io.Writer) (int, bool) {
-	return presentTargetForm(args, stdin, stdout, stderr, false, func(targets []string) forms.Spec {
+	return presentTargetForm(args, stdin, stdout, stderr, func(targets []string) forms.Spec {
 		return forms.Clean(forms.TargetDefaults{Common: consentCommon(), Targets: targets})
 	})
 }

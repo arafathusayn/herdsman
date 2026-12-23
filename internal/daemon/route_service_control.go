@@ -141,16 +141,21 @@ func noRouteTasks(s *WorktreeService) func(context.Context, string, string) erro
 			return fmt.Errorf("the route's tasks cannot be read: %w; keep-worktrees deletes the route without them", err)
 		}
 		defer r.close()
-		rows, err := r.targets(ctx, WorktreeTeardownPlanRequest{Dir: repo, Route: folder})
+		rows, skipped, err := r.targets(ctx, WorktreeTeardownPlanRequest{Dir: repo, Route: folder})
 		if err != nil {
 			return fmt.Errorf("the route's tasks cannot be read: %w; keep-worktrees deletes the route without them", err)
 		}
-		if len(rows) == 0 {
+		if len(rows)+len(skipped) == 0 {
 			return nil
 		}
 		var names []string
 		for _, row := range rows {
 			names = append(names, row.Task)
+		}
+		for _, row := range skipped {
+			if !slices.Contains(names, row.Doubt.Task) {
+				names = append(names, row.Doubt.Task)
+			}
 		}
 		return fmt.Errorf("the route still has tasks: %s; free them first with: herdsman down --route %s, or pass keep-worktrees to leave them", strings.Join(names, ", "), folder)
 	}
@@ -364,14 +369,17 @@ func teardownRoute(s *WorktreeService) func(context.Context, string, string) err
 		if err != nil {
 			return err
 		}
+		var failed []error
+		if len(plans.Unplanned) > 0 {
+			failed = append(failed, fmt.Errorf("what these tasks run was not stopped: %s; %s", strings.Join(plans.Unplanned, ", "), strings.Join(plans.Warnings, "; ")))
+		}
 		if len(plans.Plans) == 0 {
-			return nil
+			return errors.Join(failed...)
 		}
 		done, err := s.Teardown(ctx, WorktreeTeardownRequest{Dir: repo, Plans: plans.Plans})
 		if err != nil {
-			return err
+			return errors.Join(append(failed, err)...)
 		}
-		var failed []error
 		for _, report := range done.Reports {
 			if report.Error != "" {
 				failed = append(failed, fmt.Errorf("%s: %s", report.Task, report.Error))

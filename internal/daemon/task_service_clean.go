@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
+	"github.com/arafathusayn/herdsman/internal/gitrefs"
 	"github.com/arafathusayn/herdsman/internal/ledger"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/snapshot"
@@ -36,14 +37,16 @@ type WorktreeCleanPlanRequest struct {
 // WorktreeCleanPlan says what cleaning one tree would do and what stands in
 // its way.
 type WorktreeCleanPlan struct {
-	Task       string `json:"task"`
-	Branch     string `json:"branch"`
-	Path       string `json:"path"`
-	Head       string `json:"head"`
-	Proof      string `json:"proof,omitempty"`
-	NeedsForce bool   `json:"needs_force,omitempty"`
-	Reason     string `json:"reason,omitempty"`
-	Blocked    string `json:"blocked,omitempty"`
+	Task   string `json:"task"`
+	Branch string `json:"branch"`
+	Path   string `json:"path"`
+	Head   string `json:"head"`
+	// Identity is what git knows the tree by. A blocked tree can have none.
+	Identity   *gitrefs.Identity `json:"identity,omitempty"`
+	Proof      string            `json:"proof,omitempty"`
+	NeedsForce bool              `json:"needs_force,omitempty"`
+	Reason     string            `json:"reason,omitempty"`
+	Blocked    string            `json:"blocked,omitempty"`
 	// PullRequestHead is the merged pull request's head, passed back to Clean
 	// so that a whole pass reads GitHub once. A stale value proves nothing,
 	// because it must equal the branch's head when it is used.
@@ -62,14 +65,28 @@ type WorktreeCleanPlanResponse struct {
 	FirstRebuildable []string `json:"first_rebuildable,omitempty"`
 }
 
-// WorktreeCleanRequest frees the named tasks. Each is checked again here,
+// WorktreeCleanTree is one tree as its plan saw it, in the plan's own words.
+type WorktreeCleanTree struct {
+	Task     string            `json:"task"`
+	Branch   string            `json:"branch"`
+	Path     string            `json:"path"`
+	Head     string            `json:"head"`
+	Identity *gitrefs.Identity `json:"identity,omitempty"`
+}
+
+// WorktreeCleanRequest frees the planned trees. Each is checked again here,
 // because the machine may have changed since its plan was printed.
 type WorktreeCleanRequest struct {
-	Dir        string   `json:"dir"`
-	Tasks      []string `json:"tasks"`
-	Force      bool     `json:"force,omitempty"`
-	KeepBranch bool     `json:"keep_branch,omitempty"`
-	Named      []string `json:"named,omitempty"`
+	Dir string `json:"dir"`
+	// Tasks is all that an earlier command line sends. That is refused, because
+	// a name does not say which tree was planned.
+	Tasks []string `json:"tasks"`
+	// Trees are the planned trees. Each is found by its path and refused when
+	// it is no longer the one that was planned, or the plan does not identify it.
+	Trees      []WorktreeCleanTree `json:"trees,omitempty"`
+	Force      bool                `json:"force,omitempty"`
+	KeepBranch bool                `json:"keep_branch,omitempty"`
+	Named      []string            `json:"named,omitempty"`
 	// DeleteBranch accepts a patch-equivalent branch as integrated.
 	DeleteBranch bool `json:"delete_branch,omitempty"`
 	// ArchiveOnly takes the snapshot and removes nothing.
@@ -130,31 +147,28 @@ func (r *repository) blockedReason(row wtree.Row, bulk bool) string {
 	case bulk && (r.dir == row.Path || strings.HasPrefix(r.dir, row.Path+string(filepath.Separator))):
 		return "it is the current tree"
 	}
+	switch at, found, err := wtree.TreeAt(r.rows, row.Path); {
+	case err != nil:
+		return err.Error()
+	case found && at.Path != row.Path:
+		return "its path " + row.Path + " now leads to the worktree " + at.Path + "; run git worktree repair or prune first"
+	}
+	// Freeing a link would leave the folder it leads to.
+	if info, err := os.Lstat(row.Path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return "its path " + row.Path + " is a link; run git worktree repair on the folder it leads to first"
+	}
 	return ""
 }
 
-func (r *repository) cleanTargets(ctx context.Context, req WorktreeCleanPlanRequest) ([]wtree.Row, error) {
-	return r.targets(ctx, WorktreeTeardownPlanRequest{Dir: req.Dir, Selector: req.Selector, Route: req.Route, All: req.All || req.Merged})
-}
-
-// ages maps each recorded task to when its worktree was made.
-func (r *repository) ages(ctx context.Context) (map[string]time.Time, error) {
-	worktrees, err := r.state.Worktrees(ctx)
+// runningLines lists what still runs in or for a tree. Beyond what teardown may
+// stop, it counts any process working inside the tree whatever its evidence:
+// such a process may not be this task's to stop, but its folder is about to go.
+func (r *repository) runningLines(ctx context.Context, row wtree.Row) ([]string, error) {
+	request, err := r.ledgerOf(row)
 	if err != nil {
 		return nil, err
 	}
-	created := make(map[string]time.Time, len(worktrees))
-	for _, worktree := range worktrees {
-		created[worktree.Task] = worktree.CreatedAt
-	}
-	return created, nil
-}
-
-// runningLines lists what still runs in or for a task. Beyond what teardown may
-// stop, it counts any process working inside the tree whatever its evidence:
-// such a process may not be this task's to stop, but its folder is about to go.
-func runningLines(ctx context.Context, common, task string) ([]string, error) {
-	plan, err := ledgerService.Plan(ctx, LedgerRequest{CommonDir: common, Task: task})
+	plan, err := ledgerService.Plan(ctx, request)
 	if err != nil {
 		return nil, err
 	}
@@ -173,6 +187,12 @@ func (r *repository) planOne(ctx context.Context, row wtree.Row, bulk bool, req 
 	if plan.Blocked = r.blockedReason(row, bulk); plan.Blocked != "" {
 		return plan, wtree.Safety{}, nil
 	}
+	identity, err := gitrefs.IdentityAt(r.common, row.Path)
+	if err != nil {
+		plan.Blocked = err.Error()
+		return plan, wtree.Safety{}, nil
+	}
+	plan.Identity = &identity
 	safety, err := wtree.CheckSafety(ctx, r.git, row.Path, row.Head, wtree.BranchProof{Target: r.dflt, PullRequestHead: heads[row.Branch]})
 	if err != nil {
 		return plan, safety, err
@@ -190,7 +210,7 @@ func (r *repository) planOne(ctx context.Context, row wtree.Row, bulk bool, req 
 			plan.BranchAction = "delete"
 		}
 	}
-	plan.Running, err = runningLines(ctx, r.common, row.Task)
+	plan.Running, err = r.runningLines(ctx, row)
 	return plan, safety, err
 }
 
@@ -202,14 +222,11 @@ func (s *WorktreeService) CleanPlan(ctx context.Context, req WorktreeCleanPlanRe
 		return resp, err
 	}
 	defer r.close()
-	rows, err := r.cleanTargets(ctx, req)
+	rows, skipped, err := r.targets(ctx, WorktreeTeardownPlanRequest{Dir: req.Dir, Selector: req.Selector, Route: req.Route, All: req.All || req.Merged})
 	if err != nil {
 		return resp, err
 	}
-	created, err := r.ages(ctx)
-	if err != nil {
-		return resp, err
-	}
+	resp.Warnings = skippedWarnings(skipped)
 	settings, err := loadSnapshotSettings(filepath.Dir(r.main))
 	if err != nil {
 		return resp, err
@@ -227,7 +244,7 @@ func (s *WorktreeService) CleanPlan(ctx context.Context, req WorktreeCleanPlanRe
 	}
 	bulk := req.All || req.Merged || req.Route != ""
 	for _, row := range rows {
-		if req.MinAgeSeconds > 0 && time.Since(created[row.Task]) < time.Duration(req.MinAgeSeconds)*time.Second {
+		if req.MinAgeSeconds > 0 && row.Record != nil && time.Since(row.Record.CreatedAt) < time.Duration(req.MinAgeSeconds)*time.Second {
 			continue
 		}
 		plan, _, err := r.planOne(ctx, row, bulk, req, heads)
@@ -260,7 +277,7 @@ func (s *WorktreeService) recovery() (*ops.Recovery, func(), error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("account database: %w", err)
 	}
-	rec := ops.NewRecovery(ops.RecoveryOptions{StateDir: root})
+	rec := ops.NewRecovery(ops.RecoveryOptions{StateDir: root, Policy: configuredRetention(s.ConfigDir, s.caller)})
 	rec.Attach(ops.NewEngine(db, ops.Options{Effects: rec.Effects()}))
 	return rec, func() { db.Close() }, nil
 }
@@ -284,13 +301,26 @@ func takeSnapshot(rec *ops.Recovery) func(context.Context, wtree.SnapshotQuery) 
 	}
 }
 
-func (s *WorktreeService) cleanOne(ctx context.Context, r *repository, rec *ops.Recovery, req WorktreeCleanRequest, task string, heads map[string]string, settings snapshotSettings) (*wtree.CleanReport, error) {
-	row, err := wtree.ResolveSelector(wtree.Selector{Kind: wtree.SelectName, Value: task}, r.selectContext(""))
+// mayFree returns a planned tree that is still the one planned, on the same
+// branch and commit, and that nothing keeps from being freed.
+func (r *repository) mayFree(ctx context.Context, tree WorktreeCleanTree) (wtree.Row, error) {
+	row, _, err := r.stillPlanned(ctx, tree.Task, tree.Path, tree.Identity)
 	if err != nil {
-		return nil, err
+		return wtree.Row{}, err
+	}
+	if row.Path != tree.Path || row.Branch != tree.Branch || row.Head != tree.Head {
+		return wtree.Row{}, fmt.Errorf("%s is no longer as it was planned: branch %q at %q is now %s on branch %q at %q", tree.Path, tree.Branch, tree.Head, row.Path, row.Branch, row.Head)
 	}
 	if reason := r.blockedReason(row, false); reason != "" {
-		return nil, errors.New(reason)
+		return wtree.Row{}, errors.New(reason)
+	}
+	return row, nil
+}
+
+func (s *WorktreeService) cleanOne(ctx context.Context, r *repository, rec *ops.Recovery, req WorktreeCleanRequest, tree WorktreeCleanTree, heads map[string]string, settings snapshotSettings) (*wtree.CleanReport, error) {
+	row, err := r.mayFree(ctx, tree)
+	if err != nil {
+		return nil, err
 	}
 	vars := r.vars(row.Task, row.Branch, row.Path, "feat", "", row.Head)
 	before, err := s.plan(r, "pre-clean", vars)
@@ -303,9 +333,13 @@ func (s *WorktreeService) cleanOne(ctx context.Context, r *repository, rec *ops.
 	}
 	deps := wtree.CleanDeps{
 		Git: r.git, State: r.state, Snapshot: takeSnapshot(rec),
-		Running: func(ctx context.Context) ([]string, error) { return runningLines(ctx, r.common, row.Task) },
+		Running: func(ctx context.Context) ([]string, error) { return r.runningLines(ctx, row) },
+		StillPlanned: func(ctx context.Context) error {
+			_, err := r.mayFree(ctx, tree)
+			return err
+		},
 		PreClean: func(ctx context.Context) error {
-			_, err := r.runner(vars, row.Path).Run(ctx, "pre-clean", before)
+			_, err := r.plannedRunner(vars, row.Path, tree.Identity).Run(ctx, "pre-clean", before)
 			return err
 		},
 		// The tree is gone by now, so these hooks run from the main one.
@@ -320,13 +354,17 @@ func (s *WorktreeService) cleanOne(ctx context.Context, r *repository, rec *ops.
 		PullRequestHead: heads[row.Branch], Force: req.Force, KeepBranch: req.KeepBranch, Named: req.Named,
 		DeleteBranch: req.DeleteBranch, ArchiveOnly: req.ArchiveOnly,
 		Rebuildable: settings.Rebuildable, FileCap: cmp.Or(s.FileCap, settings.FileCap),
+		Tree: *tree.Identity, // mayFree refuses a plan without one.
 	})
 }
 
-// Clean frees each task in turn. One refusal does not stop the next task,
+// Clean frees each planned tree in turn. One refusal does not stop the next,
 // because each tree's safety stands alone.
 func (s *WorktreeService) Clean(ctx context.Context, req WorktreeCleanRequest) (WorktreeCleanResponse, error) {
 	var resp WorktreeCleanResponse
+	if len(req.Trees) == 0 && len(req.Tasks) > 0 {
+		return resp, errOnlyTasks
+	}
 	r, err := s.open(ctx, req.Dir)
 	if err != nil {
 		return resp, err
@@ -347,9 +385,9 @@ func (s *WorktreeService) Clean(ctx context.Context, req WorktreeCleanRequest) (
 			resp.Warnings = append(resp.Warnings, "merged pull requests are not considered: "+err.Error())
 		}
 	}
-	for _, task := range req.Tasks {
-		report := WorktreeCleanReport{CleanReport: wtree.CleanReport{Task: task}}
-		done, err := s.cleanOne(ctx, r, rec, req, task, heads, settings)
+	for _, tree := range req.Trees {
+		report := WorktreeCleanReport{CleanReport: wtree.CleanReport{Task: tree.Task}}
+		done, err := s.cleanOne(ctx, r, rec, req, tree, heads, settings)
 		if done != nil {
 			report.CleanReport = *done
 		}

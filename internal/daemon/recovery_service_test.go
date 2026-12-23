@@ -503,7 +503,7 @@ func writeUserConfig(t *testing.T, environ []string, text string) {
 func TestRetentionComesFromTheUserConfig(t *testing.T) {
 	home := t.TempDir()
 	environ := []string{"HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, ".config")}
-	policy := configuredRetention(environ)
+	policy := configuredRetention("", environ)
 	got, err := policy()
 	if err != nil || got != (ops.Retention{}) {
 		t.Fatalf("no file: %+v %v", got, err)

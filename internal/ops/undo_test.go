@@ -583,6 +583,77 @@ func TestUndoRetriesCleanlyAfterAKillBeforePublication(t *testing.T) {
 	assertRestored(t, tree)
 }
 
+// Git still lists a tree whose files were deleted by hand, so its record is in
+// the way of the restored one.
+func TestUndoReplacesATreeThatWasDeletedByHand(t *testing.T) {
+	for name, leave := range map[string]func(tree string) error{
+		"nothing":         func(string) error { return nil },
+		"an empty folder": func(tree string) error { return os.Mkdir(tree, 0o755) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, rigOptions{})
+			repo, tree := dirtyWorktree(t)
+			id := snapshotOf(t, r, "t1", tree)
+			if err := errors.Join(os.RemoveAll(tree), leave(tree)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id}); err != nil {
+				t.Fatal(err)
+			}
+			assertRestored(t, tree)
+			if list := git(t, repo, "worktree", "list"); strings.Count(list, "\n") != 1 {
+				t.Errorf("the repository lists\n%s", list)
+			}
+		})
+	}
+}
+
+// A tree that was moved by hand is listed at a path where nothing stands, and git
+// can repair it for as long as it has its record. An undo that only needs its
+// branch goes without it.
+func TestUndoLeavesTheRecordOfATreeThatOnlyHasItsBranch(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	repo, tree := dirtyWorktree(t)
+	head := git(t, tree, "rev-parse", "HEAD")
+	id := snapshotOf(t, r, "t1", tree)
+	git(t, repo, "worktree", "move", tree, tree+"-other")
+	write(t, filepath.Join(tree+"-other", "a.txt"), "only in the index\n")
+	git(t, tree+"-other", "add", "a.txt")
+	if err := os.Rename(tree+"-other", tree+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{tree + "-copy", tree} {
+		if _, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id, Target: target}); err != nil {
+			t.Fatal(err)
+		}
+		assertBeside(t, target, head)
+	}
+	git(t, repo, "worktree", "repair", tree+"-moved")
+	if got := git(t, tree+"-moved", "show", ":a.txt"); got != "only in the index" {
+		t.Errorf("staged a.txt = %q", got)
+	}
+	if got := git(t, tree+"-moved", "symbolic-ref", "HEAD"); got != "refs/heads/feat/x" {
+		t.Errorf("the moved tree is on %s", got)
+	}
+}
+
+func TestUndoRefusesThePathOfALockedTreeThatIsGone(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	repo, tree := dirtyWorktree(t)
+	id := snapshotOf(t, r, "t1", tree)
+	git(t, repo, "worktree", "lock", tree)
+	if err := os.Rename(tree, tree+"-away"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id}); err == nil || !strings.Contains(err.Error(), "locked") {
+		t.Fatalf("err = %v", err)
+	}
+	if err := os.Rename(tree+"-away", tree); err != nil {
+		t.Fatal(err)
+	}
+	assertRestored(t, tree)
+}
+
 func TestUndoProbeReportsWhatTheWorldHolds(t *testing.T) {
 	armed := true
 	r := newRig(t, rigOptions{fault: func(p string) {
@@ -1749,4 +1820,100 @@ func TestUndoProbeAcceptsAnUntouchedTree(t *testing.T) {
 		t.Fatalf("state %s", state)
 	}
 	assertRestored(t, tree)
+}
+
+func TestRegisterHoldsToTheConfiguredCap(t *testing.T) {
+	limit := int64(1)
+	r := newRig(t, rigOptions{policy: func() (ops.Retention, error) { return ops.Retention{Cap: limit}, nil }})
+	content := t.TempDir()
+	write(t, filepath.Join(content, "file"), "more than one byte")
+	record := ops.SnapshotRecord{ID: "taken", Task: "t", Dir: content}
+	if err := r.rec.Register(record, content); err == nil {
+		t.Fatal("a snapshot was registered over the cap")
+	}
+	limit = 1 << 20
+	if err := r.rec.Register(record, content); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Only an empty folder may give way to what an undo or an import publishes.
+func TestAFileThatAppearsBeforePublicationIsKept(t *testing.T) {
+	var tree string
+	r := newRig(t, rigOptions{fault: func(p string) {
+		if p == "undo:staged" {
+			write(t, tree, "someone else's work")
+		}
+	}})
+	var repo string
+	repo, tree = dirtyWorktree(t)
+	id := snapshotOf(t, r, "t1", tree)
+	removeWorktree(t, repo, tree)
+	if _, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id}); err == nil {
+		t.Fatal("the undo replaced a file")
+	}
+	if got := read(t, tree); got != "someone else's work" {
+		t.Fatalf("the file holds %q", got)
+	}
+}
+
+func TestAnotherPruneDoesNotBreakAnUndo(t *testing.T) {
+	var repo, tree string
+	r := newRig(t, rigOptions{fault: func(p string) {
+		if p == "undo:staged" {
+			git(t, repo, "worktree", "prune")
+		}
+	}})
+	repo, tree = dirtyWorktree(t)
+	id := snapshotOf(t, r, "t1", tree)
+	removeWorktree(t, repo, tree)
+	if _, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id}); err != nil {
+		t.Fatal(err)
+	}
+	assertRestored(t, tree)
+	if got := git(t, tree, "branch", "--show-current"); got != "feat/x" {
+		t.Fatalf("branch %q", got)
+	}
+	if list := git(t, repo, "worktree", "list", "--porcelain"); strings.Contains(list, "locked") {
+		t.Fatalf("the restored worktree stayed locked:\n%s", list)
+	}
+}
+
+func TestAnInterruptedUndoLeavesNoLock(t *testing.T) {
+	for _, point := range []string{"undo:staged", "undo:published"} {
+		t.Run(point, func(t *testing.T) {
+			armed := true
+			r := newRig(t, rigOptions{fault: func(p string) {
+				if p == point && armed {
+					armed = false
+					panic("killed")
+				}
+			}})
+			repo, tree := dirtyWorktree(t)
+			id := snapshotOf(t, r, "t1", tree)
+			removeWorktree(t, repo, tree)
+			func() {
+				defer func() { _ = recover() }()
+				_, _ = r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id})
+			}()
+			again := openRig(t, r.state, rigOptions{})
+			// A kill runs no deferred call, so the lock is still there.
+			list, err := again.eng.List()
+			if err != nil {
+				t.Fatal(err)
+			}
+			admins, err := filepath.Glob(filepath.Join(repo, ".git", "worktrees", "*"))
+			if err != nil || len(admins) != 1 {
+				t.Fatalf("%v %v", admins, err)
+			}
+			write(t, filepath.Join(admins[0], "locked"), "herdsman undo "+list[0].ID+"\n")
+			if err := again.eng.Recover(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			assertRestored(t, tree)
+			if list := git(t, repo, "worktree", "list", "--porcelain"); strings.Contains(list, "locked") || strings.Count(list, "worktree ") != 2 {
+				t.Fatalf("after recovery:\n%s", list)
+			}
+		})
+	}
 }

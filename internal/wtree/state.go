@@ -10,11 +10,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
 	// Registers the SQLite driver; only that package names it.
 	_ "github.com/arafathusayn/herdsman/internal/daemon/store"
+	"github.com/arafathusayn/herdsman/internal/gitrefs"
 )
 
 //go:embed schema.sql
@@ -26,6 +28,12 @@ var schemaTwo string
 // migrations holds one script per schema version, in order. Versions only go
 // forward: a script is added here and never edited or removed.
 var migrations = []string{schemaOne, schemaTwo}
+
+// identitySchema is no migration, because an earlier herdsman refuses a file of
+// a version it does not know, but takes no notice of a table it does not know.
+//
+//go:embed schema_identities.sql
+var identitySchema string
 
 // StateFolder is the state's folder inside a repository's common git directory.
 const StateFolder = "herdsman"
@@ -46,7 +54,14 @@ type Worktree struct {
 	Branch    string
 	Path      string
 	CreatedAt time.Time
+	// Tree is what git's folder about the worktree says of it. Its GitDirID is
+	// empty when an earlier herdsman made the record.
+	Tree gitrefs.Identity
 }
+
+// opening lets one state at a time be opened for the first time. SQLite does not
+// wait for another connection that turns the write-ahead log on: it fails.
+var opening sync.Mutex
 
 // OpenState opens the state under the repository's common git directory,
 // creating it on first use and migrating it forward.
@@ -69,9 +84,15 @@ func OpenState(commonDir string) (*State, error) {
 		return nil, fmt.Errorf("wtree: open state: %w", err)
 	}
 	db.SetMaxOpenConns(1)
+	opening.Lock()
+	defer opening.Unlock()
 	if err := migrate(context.Background(), db, migrations); err != nil {
 		db.Close()
 		return nil, err
+	}
+	if _, err := db.Exec(identitySchema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("wtree: identities of worktrees: %w", err)
 	}
 	return &State{db: db}, nil
 }
@@ -188,15 +209,40 @@ func (s *State) SchemaVersion(ctx context.Context) (int, error) {
 
 // PutWorktree records a worktree, or updates the row of its task.
 func (s *State) PutWorktree(ctx context.Context, w Worktree) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO worktrees (task, branch, path, created_at) VALUES (?, ?, ?, ?)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO worktrees (task, branch, path, created_at) VALUES (?, ?, ?, ?)
 		ON CONFLICT(task) DO UPDATE SET branch = excluded.branch, path = excluded.path`,
-		w.Task, w.Branch, w.Path, time.Now().Unix())
+		w.Task, w.Branch, w.Path, time.Now().Unix()); err != nil {
+		return err
+	}
+	if err := identify(ctx, tx, w); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// identify stores what the tree of the record just written is known by, unless
+// the tree is already another record's. A record of an earlier version never
+// gets it later: another tree can have its path and branch for a while.
+func identify(ctx context.Context, tx *sql.Tx, w Worktree) error {
+	if w.Tree.GitDirID == "" {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO identities (task, git_dir, git_dir_id, made)
+		SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM identities WHERE git_dir_id = ?3 AND made = ?4)
+		ON CONFLICT(task) DO NOTHING`,
+		w.Task, w.Tree.GitDir, w.Tree.GitDirID, w.Tree.Made)
 	return err
 }
 
 // Worktrees lists the recorded worktrees by task.
 func (s *State) Worktrees(ctx context.Context) ([]Worktree, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT task, branch, path, created_at FROM worktrees ORDER BY task`)
+	rows, err := s.db.QueryContext(ctx, `SELECT task, branch, path, created_at, IFNULL(git_dir, ''), IFNULL(git_dir_id, ''), IFNULL(made, '')
+		FROM worktrees LEFT JOIN identities USING (task) ORDER BY task`)
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +251,7 @@ func (s *State) Worktrees(ctx context.Context) ([]Worktree, error) {
 	for rows.Next() {
 		var w Worktree
 		var created int64
-		if err := rows.Scan(&w.Task, &w.Branch, &w.Path, &created); err != nil {
+		if err := rows.Scan(&w.Task, &w.Branch, &w.Path, &created, &w.Tree.GitDir, &w.Tree.GitDirID, &w.Tree.Made); err != nil {
 			return nil, err
 		}
 		w.CreatedAt = time.Unix(created, 0)

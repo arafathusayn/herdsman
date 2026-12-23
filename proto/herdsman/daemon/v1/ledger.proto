@@ -130,6 +130,8 @@ message TeardownPlansResponse {
   repeated bytes plans = 1;
   // hooks says a teardown would run configured hooks even with nothing to stop.
   bool hooks = 2;
+  // warnings names each worktree that was left out, and why.
+  repeated string warnings = 3;
 }
 
 message TeardownRequest {

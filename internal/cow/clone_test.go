@@ -795,3 +795,71 @@ func TestALinkDestinationThatAppearsIsReportedAsExisting(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestAFailureAfterAFolderBecameReadOnlyRemovesThePartialTree(t *testing.T) {
+	src := sampleTree(t)
+	dst := filepath.Join(t.TempDir(), "dst")
+	boom := errors.New("boom")
+	oldMode := chmodDir
+	defer func() { chmodDir = oldMode }()
+	chmodDir = func(path string, mode fs.FileMode) error {
+		if path == dst {
+			return boom // The root is the last folder to get its mode.
+		}
+		return oldMode(path, mode)
+	}
+	if _, err := run(src, dst, noClone); !errors.Is(err, boom) {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the partial tree stayed: %v", err)
+	}
+}
+
+func TestADirectoryKeepsItsSetgidAndStickyBits(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "src")
+	write(t, filepath.Join(src, "shared", "file"), "x", 0o644)
+	want := fs.ModeDir | fs.ModeSetgid | fs.ModeSticky | 0o770
+	if err := os.Chown(filepath.Join(src, "shared"), -1, os.Getgid()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(src, "shared"), want&^fs.ModeDir); err != nil {
+		t.Skip("this system does not let the test set the bits:", err)
+	}
+	parent := t.TempDir()
+	if err := os.Chown(parent, -1, os.Getgid()); err != nil { // A new folder takes this group on macOS.
+		t.Fatal(err)
+	}
+	dst := filepath.Join(parent, "dst")
+	if _, err := Clone(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(dst, "shared"))
+	if err != nil || info.Mode() != want {
+		t.Fatalf("mode %v, want %v (%v)", info.Mode(), want, err)
+	}
+}
+
+// A system may refuse the bits, for a group the user is not in for example.
+func TestABitTheSystemRefusesDoesNotFailTheClone(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "src")
+	write(t, filepath.Join(src, "file"), "x", 0o644)
+	if err := os.Chmod(src, 0o750|fs.ModeSticky); err != nil {
+		t.Skip(err)
+	}
+	oldMode := chmodDir
+	defer func() { chmodDir = oldMode }()
+	chmodDir = func(path string, mode fs.FileMode) error {
+		if mode != mode.Perm() {
+			return syscall.EPERM
+		}
+		return oldMode(path, mode)
+	}
+	dst := filepath.Join(t.TempDir(), "dst")
+	if _, err := Clone(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(dst); err != nil || info.Mode().Perm() != 0o750 {
+		t.Fatalf("%v %v", info, err)
+	}
+}

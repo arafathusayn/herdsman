@@ -196,6 +196,10 @@ func (r *repository) ignoredBytes(ctx context.Context, path string) (int64, erro
 // fillLocal sets the cells that come from this repository's records and disk.
 func (r *repository) fillLocal(ctx context.Context, resp *WorktreeListResponse) error {
 	var failure error
+	doubted := map[string]bool{}
+	for _, row := range r.rows {
+		doubted[row.Path] = row.Doubt != nil
+	}
 	for i := range resp.Rows {
 		row := &resp.Rows[i]
 		if row.Path == "" {
@@ -207,6 +211,9 @@ func (r *repository) fillLocal(ctx context.Context, resp *WorktreeListResponse) 
 			failure = errors.Join(failure, err)
 		}
 		row.DiskBytes = size
+		if doubted[row.Path] {
+			continue
+		}
 		resources, err := r.state.Resources(ctx, row.Task)
 		if err != nil {
 			failure = errors.Join(failure, err)

@@ -12,8 +12,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 
+	"github.com/arafathusayn/herdsman/internal/gitrefs"
 	"github.com/arafathusayn/herdsman/internal/snapshot"
 )
 
@@ -27,9 +30,9 @@ var ErrNoVolumeRuntime = errors.New("the snapshot holds volumes and no container
 // gitSymlinkMode is how a snapshot records a link.
 const gitSymlinkMode = 0o120000
 
-// undoMarkerName is a file in the restored tree's git folder naming the
+// UndoMarkerName is a file in the restored tree's git folder naming the
 // operation that published it: a matching head alone could be anyone's tree.
-const undoMarkerName = "herdsman-undo"
+const UndoMarkerName = "herdsman-undo"
 
 // ScratchArchive is one scratch folder, as a tar in the snapshot folder.
 type ScratchArchive struct {
@@ -168,6 +171,15 @@ func pathFree(p string) (bool, error) {
 	return err == nil && len(entries) == 0, err
 }
 
+// dropEmptyFolder makes room for a rename onto p. It is rmdir and not remove: an
+// empty folder may be replaced, a file that appeared there never.
+func dropEmptyFolder(p string) error {
+	if err := syscall.Rmdir(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return &fs.PathError{Op: "rmdir", Path: p, Err: err}
+	}
+	return nil
+}
+
 func chooseTarget(q UndoRequest, id, original string) (string, bool, error) {
 	if q.Target != "" {
 		if !filepath.IsAbs(q.Target) {
@@ -247,11 +259,16 @@ func (fx undoEffect) load(st Step) (*undoSpec, *SnapshotRecord, *snapshot.Manife
 
 // Apply puts the resources back first and publishes the tree last, by one
 // rename: the tree's presence means the undo finished.
-func (fx undoEffect) Apply(ctx context.Context, st Step) error {
+func (fx undoEffect) Apply(ctx context.Context, st Step) (err error) {
 	spec, rec, m, err := fx.load(st)
 	if err != nil {
 		return err
 	}
+	// What an interrupted attempt locked must be free to be dropped below.
+	if err := releaseUndoLocks(ctx, rec.Repo, st.OpID); err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, releaseUndoLocks(context.WithoutCancel(ctx), rec.Repo, st.OpID)) }()
 	if free, err := pathFree(spec.Target); err != nil {
 		return err
 	} else if !free {
@@ -275,7 +292,7 @@ func (fx undoEffect) Apply(ctx context.Context, st Step) error {
 		return err
 	}
 	if repoAvailable(ctx, rec.Repo) && m.Head != "" {
-		if err := linkWorktree(ctx, rec, m, staging, holder, spec.Target); err != nil {
+		if err := linkWorktree(ctx, rec, m, st.OpID, staging, holder, spec.Target); err != nil {
 			return err
 		}
 	}
@@ -283,11 +300,11 @@ func (fx undoEffect) Apply(ctx context.Context, st Step) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(gitDir, undoMarkerName), []byte(st.OpID+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(gitDir, UndoMarkerName), []byte(st.OpID+"\n"), 0o600); err != nil {
 		return err
 	}
 	fx.r.eng.fault("undo:staged")
-	if err := os.Remove(spec.Target); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := dropEmptyFolder(spec.Target); err != nil {
 		return err
 	}
 	if err := os.Rename(staging, spec.Target); err != nil {
@@ -305,28 +322,67 @@ func repoAvailable(ctx context.Context, repo string) bool {
 	return err == nil
 }
 
+// worktreeLockName is git's file for the reason a worktree is locked.
+const worktreeLockName = "locked"
+
+func undoLockReason(opID string) string { return "herdsman undo " + opID }
+
+// releaseUndoLocks unlocks what one undo locked in the repository, and nothing
+// that a person or another undo did.
+func releaseUndoLocks(ctx context.Context, repo, opID string) error {
+	if !repoAvailable(ctx, repo) {
+		return nil
+	}
+	common, err := runGit(ctx, repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return err
+	}
+	records, err := os.ReadDir(filepath.Join(common, "worktrees"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	for _, record := range records {
+		lock := filepath.Join(common, "worktrees", record.Name(), worktreeLockName)
+		reason, err := os.ReadFile(lock)
+		if err != nil || strings.TrimSpace(string(reason)) != undoLockReason(opID) {
+			continue
+		}
+		if err := os.Remove(lock); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
 // linkWorktree turns the standalone restored repository into a worktree of
 // the source repository: the objects and the branch go into the repository,
 // and the folder keeps only the link and its index. The worktree's record is
-// written with its final path, so nothing has to change after the rename.
-func linkWorktree(ctx context.Context, rec *SnapshotRecord, m *snapshot.Manifest, staging, holder, target string) error {
+// written with its final path, so nothing has to change after the rename. Until
+// then git takes that record for a deleted tree's, so a lock keeps it from any
+// other `git worktree prune`.
+func linkWorktree(ctx context.Context, rec *SnapshotRecord, m *snapshot.Manifest, opID, staging, holder, target string) error {
 	bundle := filepath.Join(rec.Dir, snapshot.BundleName)
 	if _, err := runGit(ctx, rec.Repo, "fetch", "-q", "--no-auto-maintenance", bundle, "+"+m.SnapshotRef+":"+m.SnapshotRef); err != nil {
 		return err
 	}
-	// An interrupted attempt leaves a record whose folder never appeared.
-	if _, err := runGit(ctx, rec.Repo, "worktree", "prune"); err != nil {
+	gone, err := goneAt(ctx, rec.Repo, holder, target)
+	if err != nil {
 		return err
 	}
-	add := []string{"worktree", "add", "-q", "--no-checkout"}
-	detach := m.Branch == ""
-	if !detach && target != m.Worktree {
-		taken, err := branchTaken(ctx, rec.Repo, m)
+	detach, err := branchTaken(ctx, rec.Repo, m, target, gone)
+	if err != nil {
+		return err
+	}
+	for _, tree := range gone {
+		id, err := gitrefs.IdentityOf(tree.GitDir)
+		if err == nil {
+			err = id.Retire(tree.Path)
+		}
 		if err != nil {
 			return err
 		}
-		detach = taken
 	}
+	add := []string{"worktree", "add", "-q", "--no-checkout"}
 	if detach {
 		add = append(add, "--detach", holder, m.Head)
 	} else {
@@ -345,6 +401,9 @@ func linkWorktree(ctx context.Context, rec *SnapshotRecord, m *snapshot.Manifest
 	if err := copyFile(filepath.Join(staging, ".git", "index"), filepath.Join(admin, "index"), 0o644); err != nil {
 		return err
 	}
+	if err := os.WriteFile(filepath.Join(admin, worktreeLockName), []byte(undoLockReason(opID)+"\n"), 0o644); err != nil {
+		return err
+	}
 	if err := os.WriteFile(filepath.Join(admin, "gitdir"), []byte(filepath.Join(target, ".git")+"\n"), 0o644); err != nil {
 		return err
 	}
@@ -354,12 +413,43 @@ func linkWorktree(ctx context.Context, rec *SnapshotRecord, m *snapshot.Manifest
 	return os.Rename(filepath.Join(holder, ".git"), filepath.Join(staging, ".git"))
 }
 
-// branchTaken reports whether the branch cannot follow a tree restored away
-// from its original path: it moved since the snapshot, or a worktree has it
-// checked out. Such a tree is restored at the recorded commit, on no branch.
-func branchTaken(ctx context.Context, repo string, m *snapshot.Manifest) (bool, error) {
-	at, err := runGit(ctx, repo, "for-each-ref", "--format=%(objectname)%(worktreepath)", m.Branch)
-	return at != "" && at != m.Head, err
+// goneAt lists the worktrees whose folder is gone from one of the paths, such as
+// one that an interrupted attempt left. Only their records make room for the
+// restored tree: any other tree without a folder can have been moved by hand,
+// and git can repair that one for as long as it has its record.
+func goneAt(ctx context.Context, repo string, paths ...string) ([]gitrefs.LinkedTree, error) {
+	common, err := runGit(ctx, repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return nil, err
+	}
+	linked, err := gitrefs.LinkedTrees(common)
+	return slices.DeleteFunc(linked, func(tree gitrefs.LinkedTree) bool {
+		_, err := os.Stat(filepath.Join(tree.Path, ".git"))
+		return !errors.Is(err, fs.ErrNotExist) ||
+			!slices.ContainsFunc(paths, func(path string) bool { return gitrefs.SamePlace(path, tree.Path) })
+	}), err
+}
+
+// branchTaken reports whether the tree is restored at the recorded commit and on
+// no branch: it had none, a worktree other than those gone has it checked out,
+// or it moved since the snapshot and the tree goes elsewhere than it was.
+func branchTaken(ctx context.Context, repo string, m *snapshot.Manifest, target string, gone []gitrefs.LinkedTree) (bool, error) {
+	if m.Branch == "" {
+		return true, nil
+	}
+	list, err := runGit(ctx, repo, "worktree", "list", "--porcelain")
+	if err != nil {
+		return false, err
+	}
+	for entry := range strings.SplitSeq(list, "\n\n") {
+		lines := strings.Split(entry, "\n")
+		path := strings.TrimPrefix(lines[0], "worktree ")
+		if slices.Contains(lines, "branch "+m.Branch) && !slices.ContainsFunc(gone, func(tree gitrefs.LinkedTree) bool { return tree.Path == path }) {
+			return true, nil
+		}
+	}
+	at, err := runGit(ctx, repo, "for-each-ref", "--format=%(objectname)", m.Branch)
+	return target != m.Worktree && at != "" && at != m.Head, err
 }
 
 // recreateBranch creates the branch, accepts it at the recorded commit and
@@ -438,7 +528,7 @@ func restoreScratch(archive, path string) error {
 		}
 		return nil
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := dropEmptyFolder(path); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
@@ -549,8 +639,13 @@ func sameTree(a, b string) (bool, error) {
 // Probe compares the target's head with the snapshot, not only its presence:
 // another tree at that path is a conflict for a person.
 func (fx undoEffect) Probe(ctx context.Context, st Step) (Verdict, string, error) {
-	spec, _, m, err := fx.load(st)
+	spec, rec, m, err := fx.load(st)
 	if err != nil {
+		return Unknown, "", err
+	}
+	// A kill can leave the lock on a tree that was published, or on one that
+	// never will be, and no Apply follows this probe in either case.
+	if err := releaseUndoLocks(ctx, rec.Repo, st.OpID); err != nil {
 		return Unknown, "", err
 	}
 	free, err := pathFree(spec.Target)
@@ -564,7 +659,7 @@ func (fx undoEffect) Probe(ctx context.Context, st Step) (Verdict, string, error
 	if err != nil {
 		return Different, spec.Target + " holds another tree (not a repository)", nil
 	}
-	mark, err := os.ReadFile(filepath.Join(gitDir, undoMarkerName))
+	mark, err := os.ReadFile(filepath.Join(gitDir, UndoMarkerName))
 	if err != nil || strings.TrimSpace(string(mark)) != st.OpID {
 		return Different, spec.Target + " holds another tree (not published by this operation)", nil
 	}

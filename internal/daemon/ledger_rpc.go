@@ -160,7 +160,7 @@ func (l ledgerRPC) TeardownPlans(_ context.Context, req *daemonv1.TeardownPlansR
 	if err != nil {
 		return nil, rpc.Errorf(rpc.FailedPrecondition, "%v", err)
 	}
-	res := &daemonv1.TeardownPlansResponse{Hooks: planned.Hooks}
+	res := &daemonv1.TeardownPlansResponse{Hooks: planned.Hooks, Warnings: planned.Warnings}
 	for _, plan := range planned.Plans {
 		document, err := json.Marshal(plan)
 		if err != nil {

@@ -779,6 +779,12 @@ func TestVerifyFindsManifestProblems(t *testing.T) {
 		"unsafe path": {func(m *Manifest) {
 			m.Files = append(m.Files, FileRecord{Path: "../x", Mode: 0o100644, Source: SourceTree})
 		}, ManifestName},
+		"unknown source": {func(m *Manifest) {
+			m.Files = append(m.Files, FileRecord{Path: "/missing/file", Mode: 0o100644, Source: "elsewhere"})
+		}, ManifestName},
+		"unsafe preserved path": {func(m *Manifest) {
+			m.Files = append(m.Files, FileRecord{Path: "/missing/file", Mode: 0o100644, Source: SourcePreserved})
+		}, PreservedName},
 		"bad head":          {func(m *Manifest) { m.Head = "not-an-id" }, ManifestName},
 		"bad commit id":     {func(m *Manifest) { m.StagedTree = "--flag" }, ManifestName},
 		"no head or branch": {func(m *Manifest) { m.Head, m.Branch = "", "" }, ManifestName},

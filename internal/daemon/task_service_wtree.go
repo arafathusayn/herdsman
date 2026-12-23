@@ -350,8 +350,7 @@ func (s *WorktreeService) open(ctx context.Context, dir string) (*repository, er
 	}
 	reader.SetRunner(git)
 	repo := &repository{git: git, state: state, reader: reader, common: common, dir: dir, route: s.getenv("HERDSMAN_ROUTE"), environ: s.caller, traceFolder: s.getenv(routeFolderEnv)}
-	collector := wtree.Collector{Refs: reader, State: state, Git: git}
-	if repo.rows, err = collector.Skeleton(ctx); err != nil {
+	if err := repo.refresh(ctx); err != nil {
 		state.Close()
 		return nil, err
 	}
@@ -443,13 +442,25 @@ func (s *WorktreeService) plan(r *repository, hook string, vars wtree.Vars) (hoo
 	return plan, nil
 }
 
+// runner runs hooks in the tree that stands at path now, and stops when another
+// one takes its place.
 func (r *repository) runner(vars wtree.Vars, path string) *hooks.Runner {
+	var tree *gitrefs.Identity
+	if identity, err := gitrefs.IdentityAt(r.common, path); err == nil {
+		tree = &identity
+	}
+	return r.plannedRunner(vars, path, tree)
+}
+
+// plannedRunner runs hooks in the tree that a plan was made for. No command runs
+// once that tree does not stand at path.
+func (r *repository) plannedRunner(vars wtree.Vars, path string, planned *gitrefs.Identity) *hooks.Runner {
 	logs := filepath.Join(r.common, wtree.StateFolder, "logs")
 	// A hook run for a route is logged where that route's trace looks for it.
 	if folder := r.traceFolder; folder != "" {
 		logs = filepath.Join(folder, "logs", "hooks")
 	}
-	return &hooks.Runner{LogDir: logs, Dir: path, Environ: r.environ, Env: hooks.Env{
+	return &hooks.Runner{LogDir: logs, Dir: path, Common: r.common, Tree: planned, Environ: r.environ, Env: hooks.Env{
 		Task: vars.Values["task"], Branch: vars.Values["branch"], Worktree: path, Route: vars.Values["route"],
 	}}
 }
@@ -637,6 +648,12 @@ func (s *WorktreeService) New(ctx context.Context, req WorktreeNewRequest) (Work
 	after, err := s.plan(r, "post-start", vars)
 	if err != nil {
 		return resp, err
+	}
+	// The record goes to the new tree, and with it what the old one runs.
+	for _, row := range r.rows {
+		if row.Record != nil && row.Task == req.Task && row.Path != path {
+			return resp, fmt.Errorf("task %s already has the worktree %s", req.Task, row.Path)
+		}
 	}
 	if err := r.clearPath(path, req.Clobber); err != nil {
 		return resp, err
@@ -1010,7 +1027,12 @@ func (s *WorktreeService) Go(ctx context.Context, req WorktreeGoRequest) (Worktr
 	}
 	current, err := wtree.ResolveSelector(wtree.Selector{Kind: wtree.SelectCurrent}, r.selectContext(""))
 	if err == nil && current.Path != target.Path {
-		if err := r.state.SetPrevious(ctx, current.Task); err != nil {
+		// A name that another tree shares would not lead back.
+		name := current.Task
+		if slices.ContainsFunc(r.rows, func(row wtree.Row) bool { return row.Task == name && row.Path != current.Path }) {
+			name = current.Path
+		}
+		if err := r.state.SetPrevious(ctx, name); err != nil {
 			return resp, err
 		}
 	}

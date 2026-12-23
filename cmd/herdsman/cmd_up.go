@@ -3,11 +3,12 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -564,10 +565,13 @@ func upWeb(start *daemonv1.RouteStart, stdout io.Writer) error {
 	return upWebProcess(exe, start.GetFolder(), start.GetInbox(), 5*time.Second, stdout)
 }
 
-var upWebAddress = regexp.MustCompile(`http://[^\s]+`)
+// upWebAddress is the server's own link. A hosted app's link can be plain http
+// as well, and names another server.
+var upWebAddress = regexp.MustCompile(`http://[^\s/]+/#t=[^\s]+`)
 
-// upWebServing returns the newest address in the log if something answers on
-// it, so that a repeated up does not start a process that loses the port.
+// upWebServing returns the newest address in the log if the web app answers on
+// it, so that a repeated up does not start a process that loses the port, and
+// does not take another program on that port for the app.
 func upWebServing(log []byte) string {
 	found := upWebAddress.FindAll(log, -1)
 	if len(found) == 0 {
@@ -578,12 +582,26 @@ func upWebServing(log []byte) string {
 	if err != nil {
 		return ""
 	}
-	conn, err := net.DialTimeout("tcp", parsed.Host, 500*time.Millisecond)
-	if err != nil {
+	if !isWebApp(parsed.Host) {
 		return ""
 	}
-	_ = conn.Close()
 	return last
+}
+
+// isWebApp asks for the pairing state, which the app tells any browser and
+// which changes nothing.
+func isWebApp(host string) bool {
+	client := http.Client{Timeout: 500 * time.Millisecond, Transport: &http.Transport{DisableKeepAlives: true}}
+	res, err := client.Get("http://" + host + "/api/pair")
+	if err != nil {
+		return false
+	}
+	defer res.Body.Close()
+	var state struct {
+		Status string `json:"status"`
+	}
+	err = json.NewDecoder(io.LimitReader(res.Body, 1<<10)).Decode(&state)
+	return err == nil && res.StatusCode == http.StatusOK && state.Status == "none"
 }
 
 // upWebProcess reads only what this run adds to the append-only log: an
@@ -619,16 +637,19 @@ func upWebProcess(exe, folder, inbox string, wait time.Duration, stdout io.Write
 	for deadline := time.Now().Add(wait); time.Now().Before(deadline); {
 		select {
 		case err := <-exited:
-			// The address may have been written just before the exit.
-			if text := added(); err == nil && strings.Contains(text, "http://") {
+			// The process may have handed over to one that serves.
+			text := added()
+			if err == nil && upWebServing([]byte(text)) != "" {
 				fmt.Fprint(stdout, text)
 				return nil
-			} else {
-				return fmt.Errorf("the web app exited: %v: %s", err, strings.TrimSpace(text))
 			}
+			if err == nil {
+				err = errors.New("nothing is serving")
+			}
+			return fmt.Errorf("the web app exited: %w: %s", err, strings.TrimSpace(text))
 		case <-time.After(100 * time.Millisecond):
 		}
-		if text := added(); strings.Contains(text, "http://") {
+		if text := added(); upWebServing([]byte(text)) != "" {
 			fmt.Fprint(stdout, text)
 			return nil
 		}

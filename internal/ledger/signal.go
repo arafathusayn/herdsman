@@ -177,7 +177,7 @@ func (e *Execution) send(ctx context.Context, target Line, signal syscall.Signal
 		e.Log.refused(target, err)
 		return nil, err
 	}
-	if !check.processAlive(target) {
+	if !check.snapshot.processAlive(target) {
 		return nil, nil
 	}
 	if err := check.stillAuthorized(target); err != nil {
@@ -186,10 +186,12 @@ func (e *Execution) send(ctx context.Context, target Line, signal syscall.Signal
 	}
 	reached := []int{pidOf(target)}
 	destination := pidOf(target)
-	if groupOwned(check, approved, target.Group) {
-		destination = -target.Group
+	// The group it is in now: a process can have left the approved one, and a
+	// signal to that group would miss it.
+	if group := check.lines[lineKey{target.Kind, target.ID}].Group; groupOwned(check, approved, group) {
+		destination = -group
 		for _, process := range check.snapshot.Processes {
-			if process.Group == target.Group {
+			if process.Group == group {
 				reached = append(reached, process.Pid)
 			}
 		}
@@ -293,9 +295,8 @@ func (e *Execution) composeOwned(check *revalidation, targets []Line) bool {
 		return false
 	}
 	members := 0
-	live := []string{"running", "paused", "restarting"}
 	for _, container := range check.snapshot.Containers {
-		if container.Labels[LabelComposeProject] != e.Compose || !container.LabelsExact || !slices.Contains(live, container.State) {
+		if container.Labels[LabelComposeProject] != e.Compose || !container.LabelsExact || !slices.Contains(liveStates, container.State) {
 			continue
 		}
 		line, ok := check.lines[lineKey{KindContainer, container.ID}]
