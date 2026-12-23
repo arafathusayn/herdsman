@@ -303,77 +303,27 @@ func TestARecordIsMadeWithWhatItsTreeIsKnownBy(t *testing.T) {
 	known("foo", trees["b"])
 }
 
-// A record of an earlier version gets what its tree is known by from what
-// writes the state anyway, and not from a look.
-func TestARecordOfAnEarlierVersionLearnsItsTree(t *testing.T) {
-	for name, act := range map[string]struct {
-		run    func(f *cleanFixture, tree string) error
-		learns bool
-	}{
-		"go": {func(f *cleanFixture, tree string) error {
-			_, err := f.svc.Go(f.t.Context(), WorktreeGoRequest{Dir: f.main, Selector: tree})
-			return err
-		}, true},
-		"resource add": {func(f *cleanFixture, tree string) error {
-			_, err := f.svc.ResourceAdd(f.t.Context(), WorktreeResourceAddRequest{Dir: tree, Execution: "zz", Kind: ledger.KindPort, ID: "5"})
-			return err
-		}, true},
-		"teardown": {func(f *cleanFixture, tree string) error {
-			plans, err := f.stopPlan(WorktreeTeardownPlanRequest{Selector: tree})
-			if err == nil && f.stop(plans)[0].Error != "" {
-				err = fmt.Errorf("%+v", f.stop(plans))
-			}
-			return err
-		}, true},
-		"looks": {func(f *cleanFixture, tree string) error {
-			f.plan(WorktreeCleanPlanRequest{Selector: tree})
-			if _, err := f.svc.List(f.t.Context(), WorktreeListRequest{Dir: f.main, Full: true}); err != nil {
-				return err
-			}
-			_, err := f.stopPlan(WorktreeTeardownPlanRequest{Selector: tree})
-			return err
-		}, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f, trees := namesakes(t, "b")
-			f.recordEarlier("foo", "b/foo", trees["b"])
-			if err := act.run(f, trees["b"]); err != nil {
-				t.Fatal(err)
-			}
-			now, err := gitrefs.IdentityAt(filepath.Join(f.main, ".git"), trees["b"])
-			if err != nil {
-				t.Fatal(err)
-			}
-			if known := f.recorded("foo").Tree; known.SameTree(now) != act.learns {
-				t.Errorf("the record knows %+v, and the tree is %+v", known, now)
-			}
-		})
+// What is done with the worktree of an earlier version's record does not tie the
+// record to it: another one can have the recorded path and branch for a while.
+func TestARecordOfAnEarlierVersionIsNeverTiedToATree(t *testing.T) {
+	f, trees := namesakes(t, "b")
+	f.recordEarlier("foo", "b/foo", trees["b"])
+	if _, err := f.svc.Go(t.Context(), WorktreeGoRequest{Dir: f.main, Selector: trees["b"]}); err != nil {
+		t.Fatal(err)
 	}
-	t.Run("never in doubt", func(t *testing.T) {
-		f, trees := namesakes(t, "b")
-		f.recordEarlier("foo", "b/foo", trees["b"])
-		fixtureGit(t, f.main, "worktree", "add", "-q", "--force", trees["b"]+"-twin", "b/foo")
-		if _, err := f.svc.Go(t.Context(), WorktreeGoRequest{Dir: f.main, Selector: trees["b"]}); err != nil {
-			t.Fatal(err)
-		}
-		if known := f.recorded("foo").Tree; known.GitDirID != "" {
-			t.Errorf("a record in doubt was tied to %+v", known)
-		}
-	})
-	t.Run("not after a hook that changed the trees", func(t *testing.T) {
-		f, trees := namesakes(t, "b")
-		f.recordEarlier("foo", "b/foo", trees["b"])
-		f.hook(map[string]string{"pre-switch": f.swap(trees)})
-		if _, err := f.svc.Go(t.Context(), WorktreeGoRequest{Dir: f.main, Selector: trees["b"]}); err != nil {
-			t.Fatal(err)
-		}
-		if !stands(t, trees["b"]+"-saved") {
-			t.Fatal("the hook did not run")
-		}
-		if known := f.recorded("foo").Tree; known.GitDirID != "" {
-			t.Errorf("the record was tied to %+v", known)
-		}
-	})
+	if _, err := f.svc.ResourceAdd(t.Context(), WorktreeResourceAddRequest{Dir: trees["b"], Execution: "zz", Kind: ledger.KindPort, ID: "5"}); err != nil {
+		t.Fatal(err)
+	}
+	plans, err := f.stopPlan(WorktreeTeardownPlanRequest{Selector: trees["b"]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reports := f.stop(plans); reports[0].Error != "" {
+		t.Fatalf("%+v", reports)
+	}
+	if known := f.recorded("foo").Tree; known.GitDirID != "" {
+		t.Errorf("the record was tied to %+v", known)
+	}
 }
 
 // Two worktrees can trade places for a while and be back later. What is done in

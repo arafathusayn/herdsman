@@ -1032,7 +1032,7 @@ func (s *WorktreeService) Go(ctx context.Context, req WorktreeGoRequest) (Worktr
 		if slices.ContainsFunc(r.rows, func(row wtree.Row) bool { return row.Task == name && row.Path != current.Path }) {
 			name = current.Path
 		}
-		if err := errors.Join(r.state.SetPrevious(ctx, name), r.identify(ctx, current.Task), r.identify(ctx, target.Task)); err != nil {
+		if err := r.state.SetPrevious(ctx, name); err != nil {
 			return resp, err
 		}
 	}

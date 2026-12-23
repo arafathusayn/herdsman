@@ -3,7 +3,6 @@ package wtree
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/arafathusayn/herdsman/internal/gitrefs"
 )
@@ -71,39 +70,6 @@ func TestAnEarlierVersionOpensTheStateAndLeavesNoStaleIdentity(t *testing.T) {
 	}
 }
 
-// An identity is added only to the record it was read for, and never replaces
-// one that is there.
-func TestIdentifyWorktreeAddsOnlyWhatIsMissing(t *testing.T) {
-	ctx := context.Background()
-	st, _ := openState(t)
-	first, second := gitrefs.Identity{GitDir: "/1", GitDirID: "1"}, gitrefs.Identity{GitDir: "/2", GitDirID: "2"}
-	if err := st.PutWorktree(ctx, Worktree{Task: "a", Branch: "feat/a", Path: "/a"}); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := st.Worktrees(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	made := rows[0].CreatedAt
-	for _, step := range []struct {
-		record Worktree
-		want   gitrefs.Identity
-	}{
-		{Worktree{Task: "a", Branch: "feat/a", Path: "/earlier", CreatedAt: made, Tree: first}, gitrefs.Identity{}},
-		{Worktree{Task: "gone", Branch: "feat/a", Path: "/a", CreatedAt: made, Tree: first}, gitrefs.Identity{}},
-		{Worktree{Task: "a", Branch: "feat/a", Path: "/a", CreatedAt: made.Add(-10 * time.Second), Tree: first}, gitrefs.Identity{}},
-		{Worktree{Task: "a", Branch: "feat/a", Path: "/a", CreatedAt: made, Tree: first}, first},
-		{Worktree{Task: "a", Branch: "feat/a", Path: "/a", CreatedAt: made, Tree: second}, first},
-	} {
-		if err := st.IdentifyWorktree(ctx, step.record); err != nil {
-			t.Fatal(err)
-		}
-		if rows, err := st.Worktrees(ctx); err != nil || len(rows) != 1 || rows[0].Tree != step.want {
-			t.Errorf("after %+v: %+v %v", step.record, rows, err)
-		}
-	}
-}
-
 // What one record's tree is known by is never stored for a second record, even
 // where the first one's tree stands at the second one's path.
 func TestOneIdentityIsNeverStoredTwice(t *testing.T) {
@@ -122,13 +88,6 @@ func TestOneIdentityIsNeverStoredTwice(t *testing.T) {
 	rows, err := st.Worktrees(ctx)
 	if err != nil || len(rows) != 3 {
 		t.Fatalf("%+v %v", rows, err)
-	}
-	rows[1].Tree = tree
-	if err := st.IdentifyWorktree(ctx, rows[1]); err != nil {
-		t.Fatal(err)
-	}
-	if rows, err = st.Worktrees(ctx); err != nil {
-		t.Fatal(err)
 	}
 	for _, row := range rows {
 		if (row.Tree.GitDirID != "") != (row.Task == "a") {

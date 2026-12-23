@@ -558,9 +558,6 @@ func (s *WorktreeService) ResourceAdd(ctx context.Context, req WorktreeResourceA
 			return ledger.Record{}, fmt.Errorf("%q names more than one worktree: %s; run this inside the one that is meant", shared.Name, strings.Join(shared.Paths, ", "))
 		}
 	}
-	if err := r.identify(ctx, request.Task); err != nil {
-		return ledger.Record{}, err
-	}
 	return ledgerService.AddResource(ctx, request,
 		ledger.Record{Execution: req.Execution, Kind: req.Kind, ID: req.ID}, "resource add")
 }

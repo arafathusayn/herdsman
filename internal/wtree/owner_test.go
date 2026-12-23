@@ -58,35 +58,3 @@ func TestOneWorktreeIsNeverTwoTasks(t *testing.T) {
 		})
 	}
 }
-
-// A path and a branch do not show that a tree is the one a record was made for:
-// another can have both for a while. It has to be made when the record was.
-func TestARecordWasMadeWithItsTree(t *testing.T) {
-	made := time.Date(2026, 12, 1, 10, 0, 0, 500, time.UTC)
-	tree := func(after time.Duration) Row {
-		return Row{Tree: gitrefs.Identity{GitDirID: after.String(), Made: made.Add(after).Format(time.RFC3339Nano)}}
-	}
-	for name, test := range map[string]struct {
-		recorded time.Duration
-		others   []Row
-		want     bool
-	}{
-		"right after it":                      {time.Second, []Row{tree(-time.Hour), tree(time.Hour)}, true},
-		"in the same second":                  {0, nil, true},
-		"long after it":                       {time.Hour, nil, false},
-		"before it":                           {-time.Minute, nil, false},
-		"right after another that came later": {5 * time.Second, []Row{tree(2 * time.Second)}, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			row := tree(0)
-			row.Record = &Worktree{Task: "a", CreatedAt: made.Add(test.recorded).Truncate(time.Second)}
-			if got := MadeTogether(append(test.others, row), row); got != test.want {
-				t.Errorf("got %t", got)
-			}
-		})
-	}
-	unknown := Row{Record: &Worktree{Task: "a", CreatedAt: made}}
-	if MadeTogether([]Row{unknown}, unknown) {
-		t.Error("a tree that does not say when it was made")
-	}
-}

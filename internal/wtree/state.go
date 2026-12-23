@@ -207,38 +207,28 @@ func (s *State) PutWorktree(ctx context.Context, w Worktree) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var created int64
-	if err := tx.QueryRowContext(ctx, `INSERT INTO worktrees (task, branch, path, created_at) VALUES (?, ?, ?, ?)
-		ON CONFLICT(task) DO UPDATE SET branch = excluded.branch, path = excluded.path
-		RETURNING created_at`,
-		w.Task, w.Branch, w.Path, time.Now().Unix()).Scan(&created); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO worktrees (task, branch, path, created_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT(task) DO UPDATE SET branch = excluded.branch, path = excluded.path`,
+		w.Task, w.Branch, w.Path, time.Now().Unix()); err != nil {
 		return err
 	}
-	w.CreatedAt = time.Unix(created, 0)
 	if err := identify(ctx, tx, w); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-// IdentifyWorktree adds what its tree is known by to a record that an earlier
-// herdsman made, unless the record was changed or made anew since it was read.
-func (s *State) IdentifyWorktree(ctx context.Context, w Worktree) error {
-	return identify(ctx, s.db, w)
-}
-
-// identify stores nothing when the tree is already another record's.
-func identify(ctx context.Context, db interface {
-	ExecContext(context.Context, string, ...any) (sql.Result, error)
-}, w Worktree) error {
+// identify stores what the tree of the record just written is known by, unless
+// the tree is already another record's. A record of an earlier version never
+// gets it later: another tree can have its path and branch for a while.
+func identify(ctx context.Context, tx *sql.Tx, w Worktree) error {
 	if w.Tree.GitDirID == "" {
 		return nil
 	}
-	_, err := db.ExecContext(ctx, `INSERT INTO identities (task, git_dir, git_dir_id, made)
-		SELECT task, ?1, ?2, ?3 FROM worktrees WHERE task = ?4 AND branch = ?5 AND path = ?6 AND created_at = ?7
-			AND NOT EXISTS (SELECT 1 FROM identities WHERE git_dir_id = ?2 AND made = ?3)
+	_, err := tx.ExecContext(ctx, `INSERT INTO identities (task, git_dir, git_dir_id, made)
+		SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM identities WHERE git_dir_id = ?3 AND made = ?4)
 		ON CONFLICT(task) DO NOTHING`,
-		w.Tree.GitDir, w.Tree.GitDirID, w.Tree.Made, w.Task, w.Branch, w.Path, w.CreatedAt.Unix())
+		w.Task, w.Tree.GitDir, w.Tree.GitDirID, w.Tree.Made)
 	return err
 }
 

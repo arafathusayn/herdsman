@@ -3,7 +3,6 @@ package wtree
 import (
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/arafathusayn/herdsman/internal/gitrefs"
 )
@@ -105,18 +104,4 @@ func ownerOf(rows []Row, record Worktree) int {
 		}
 	}
 	return at
-}
-
-// MadeTogether says whether the row's record was made for its tree beyond
-// doubt: within a minute of the tree, with none of the others made in between.
-// Another tree can have the recorded path and branch for a while, and must not
-// be tied to the record for good.
-func MadeTogether(rows []Row, row Row) bool {
-	recorded, made := row.Record.CreatedAt, row.Tree.MadeAt()
-	if made.IsZero() || row.Tree.MadeAfter(recorded) || recorded.Sub(made) > time.Minute {
-		return false
-	}
-	return !slices.ContainsFunc(rows, func(other Row) bool {
-		return !other.Tree.SameTree(row.Tree) && !other.Tree.MadeAt().Before(made) && !other.Tree.MadeAfter(recorded)
-	})
 }

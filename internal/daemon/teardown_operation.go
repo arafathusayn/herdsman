@@ -286,9 +286,6 @@ func (s *WorktreeService) teardownSteps(ctx context.Context, r *repository, req 
 	if err != nil {
 		return nil, err
 	}
-	if err := r.identify(ctx, plan.Task); err != nil {
-		return nil, err
-	}
 	plan.Worktree, plan.Recorded = stop.Worktree, stop.Recorded
 	// Not the caller's folder, which can be the tree itself and be gone when a
 	// step runs again.

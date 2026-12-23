@@ -240,11 +240,6 @@ func madeAt(gitDir string) string {
 // MadeAfter says whether the tree is known to be younger than a moment that was
 // kept in whole seconds.
 func (id Identity) MadeAfter(moment time.Time) bool {
-	return id.MadeAt().Truncate(time.Second).After(moment)
-}
-
-// MadeAt is when git made the folder it keeps about the tree, or zero.
-func (id Identity) MadeAt() time.Time {
-	made, _ := time.Parse(time.RFC3339Nano, id.Made)
-	return made
+	made, err := time.Parse(time.RFC3339Nano, id.Made)
+	return err == nil && made.Truncate(time.Second).After(moment)
 }
