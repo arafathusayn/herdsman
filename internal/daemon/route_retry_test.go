@@ -272,6 +272,34 @@ func TestUpDoesNotStartOverWhatAResumeStartedAgain(t *testing.T) {
 	}
 }
 
+// A resume that starts the agents again says so also after a start that waits
+// for a person, and one that only ends a pause does not.
+func TestOnlyAResumeThatRelaunchesEndsAStart(t *testing.T) {
+	for _, onCore := range []bool{false, true} {
+		t.Run(map[bool]string{false: "herdr-tui", true: "herdr-core"}[onCore], func(t *testing.T) {
+			r := newSoloRoute(t, onCore)
+			if onCore {
+				if op := r.start(1); op.State != ops.OpStopped {
+					t.Fatalf("the start: %s: %s", op.State, op.Reason)
+				}
+			} else {
+				r.failed(route.UpKey(r.repo, "harbor"), "route.agent")
+				res, err := r.c.Route.Pause(t.Context(), &daemonv1.RouteServicePauseRequest{Route: r.req.Route, Repo: r.repo})
+				if err != nil || res.GetResult().GetState() != "done" {
+					t.Fatalf("pause: %v %v", res, err)
+				}
+				r.resume()
+				if err := r.up(true, true); err != nil {
+					t.Fatalf("up after a pause: %v", err)
+				}
+			}
+			r.stop()
+			r.resume()
+			r.refused("after a resume that started the agents again")
+		})
+	}
+}
+
 // A failed start that was not resumed is started over as before.
 func TestUpStartsOverAFailedStartThatAnEarlierRouteResumed(t *testing.T) {
 	r := newSoloRoute(t, false)

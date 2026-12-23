@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -106,6 +107,14 @@ func IsControlKind(kind string) bool {
 		return true
 	}
 	return false
+}
+
+// Relaunches reports whether a verb starts the route's agents again. A resume
+// after a pause only lets go of the ones that are there.
+func Relaunches(op *ops.Operation) bool {
+	return op.Kind == KindResume && slices.ContainsFunc(op.Steps, func(st ops.Step) bool {
+		return st.Effect == effectAgent || st.Effect == effectCoreSpawn
+	})
 }
 
 // ControlState reads a route's lifecycle state from its verbs, oldest first.

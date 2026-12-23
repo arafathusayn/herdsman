@@ -238,16 +238,16 @@ func startedOver(op *ops.Operation) bool {
 	return op.State == ops.OpFailed || op.State == ops.OpStale
 }
 
-// refuseResumed refuses to start a route over when a resume has acted on it
-// since a start failed. The resume started and told the agents in a history of
-// its own, so another start would launch or tell them a second time.
+// refuseResumed refuses to go on with a start, or to start the route over, when
+// a resume has started its agents again since. The resume launched and told
+// them in a history of its own, so up would do it a second time.
 func refuseResumed(name string, tries []attempt) error {
 	if tries[len(tries)-1].start.State == ops.OpDone {
 		return nil
 	}
 	for _, try := range tries {
-		if startedOver(try.start) && slices.ContainsFunc(try.verbs, func(op *ops.Operation) bool { return op.Kind == route.KindResume }) {
-			return rpc.Errorf(rpc.FailedPrecondition, "a start of the route failed and a resume has started its agents again since; up would launch or tell them a second time; end them and begin again with: herdsman delete %s --force, then up", name)
+		if try.start.State != ops.OpDone && slices.ContainsFunc(try.verbs, route.Relaunches) {
+			return rpc.Errorf(rpc.FailedPrecondition, "a start of the route did not finish and a resume has started its agents again since; up would launch or tell them a second time; end them and begin again with: herdsman delete %s --force, then up", name)
 		}
 	}
 	return nil
