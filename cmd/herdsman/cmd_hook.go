@@ -48,7 +48,7 @@ func runHook(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	data, err := callWorktree("Hook", map[string]any{"dir": dir, "type": kind, "from": *from, "dry_run": *dryRun, "approve": *approve})
+	data, err := callWorktreeHooks("Hook", map[string]any{"dir": dir, "type": kind, "from": *from, "dry_run": *dryRun, "approve": *approve})
 	if err != nil {
 		return fail(stderr, err)
 	}

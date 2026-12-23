@@ -101,7 +101,7 @@ func TestImportSourceBoundary(t *testing.T) {
 		"fifo binding claim": func(t *testing.T, x *importInbox) { claimed(t, x); fifo("ids/m000000000003/claim")(t, x) },
 		"fifo claim token":   func(t *testing.T, x *importInbox) { claimed(t, x); fifo("orch-1/claim/token")(t, x) },
 		"fifo ack claim":     fifo("ids/m000000000002/claim"),
-		"fifo enrolled":      fifo("enrolled/adj-1"),
+		"fifo enrolled":      fifo("enrolled/adj-1.json"),
 		"fifo sequence":      fifo("state/sequence"),
 		"fifo envelope":      fifo("ids/m000000000001/envelope"),
 		"writable message":   chmod("orch-1/ready/m000000000001.md", 0o666),
@@ -125,7 +125,7 @@ func TestImportSourceBoundary(t *testing.T) {
 		"missing mailbox":  func(t *testing.T, x *importInbox) { _ = os.RemoveAll(filepath.Join(x.dir, "orch-1")) },
 		"writable inbox":   chmod(".", 0o777),
 		"linked sequence":  func(t *testing.T, x *importInbox) { x.link(t, "state/sequence") },
-		"linked enrolled":  func(t *testing.T, x *importInbox) { x.link(t, "enrolled/adj-1") },
+		"linked enrolled":  func(t *testing.T, x *importInbox) { x.link(t, "enrolled/adj-1.json") },
 		"linked ack":       func(t *testing.T, x *importInbox) { x.link(t, "orch-1/ack/m000000000002.md.json") },
 		"linked ack claim": func(t *testing.T, x *importInbox) { x.link(t, "ids/m000000000002/claim") },
 		"non-JSON allocation": func(t *testing.T, x *importInbox) {

@@ -1,13 +1,17 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/gitrefs"
 	"github.com/arafathusayn/herdsman/internal/ledger"
 	"github.com/arafathusayn/herdsman/internal/wtree"
 )
@@ -44,6 +48,15 @@ func NewLedgerService() *LedgerService {
 type LedgerRequest struct {
 	CommonDir string
 	Task      string
+	// Worktree is the tree the caller means. A folder can carry the name of a
+	// task that is recorded for another tree, and then the request is refused.
+	// Empty means the recorded tree, wherever it is. Links in it are not followed.
+	Worktree string
+	// Recorded is the path in the task's record that speaks for Worktree. The
+	// two differ once git moved the tree.
+	Recorded string
+	// Identity is what git knows Worktree by, for the plan to carry.
+	Identity *gitrefs.Identity
 }
 
 // LedgerResources are a task's records and its live plan.
@@ -65,6 +78,19 @@ func resolved(path string) string {
 		return real
 	}
 	return path
+}
+
+// check refuses the task's record when it was given to another tree since the
+// request was made.
+func (request LedgerRequest) check(record wtree.Worktree) error {
+	if request.Worktree == "" || record.Path == request.Recorded || gitrefs.SamePlace(record.Path, request.Recorded) {
+		return nil
+	}
+	return errRecordedElsewhere(record, request.Worktree)
+}
+
+func errRecordedElsewhere(record wtree.Worktree, path string) error {
+	return fmt.Errorf("ledger: task %q is recorded for the worktree %s, not for %s", record.Task, record.Path, path)
 }
 
 func portBlock(task string) ledger.PortRange {
@@ -94,13 +120,13 @@ func scopeOf(ctx context.Context, table *ledger.Table, records []ledger.Record, 
 		execution, earlier = executions[0], executions[1:]
 	}
 	return ledger.Scope{
-		Task: worktree.Task, Execution: execution, Worktree: resolved(worktree.Path),
+		Task: worktree.Task, Execution: execution, Worktree: resolved(worktree.Path), Recorded: worktree.Path,
 		Compose: recordedCompose(records, worktree.Task, execution), Ports: portBlock(worktree.Task),
 	}, earlier, nil
 }
 
 // assemble builds the part of a snapshot that the machine cannot give.
-func assemble(ctx context.Context, state *wtree.State, task string) (ledger.Snapshot, error) {
+func assemble(ctx context.Context, state *wtree.State, request LedgerRequest) (ledger.Snapshot, error) {
 	worktrees, err := state.Worktrees(ctx)
 	if err != nil {
 		return ledger.Snapshot{}, err
@@ -113,11 +139,17 @@ func assemble(ctx context.Context, state *wtree.State, task string) (ledger.Snap
 	snapshot := ledger.Snapshot{Records: records}
 	found := false
 	for _, worktree := range worktrees {
+		if worktree.Task == request.Task {
+			if err := request.check(worktree); err != nil {
+				return ledger.Snapshot{}, err
+			}
+		}
 		scope, earlier, err := scopeOf(ctx, table, records, worktree)
 		if err != nil {
 			return ledger.Snapshot{}, err
 		}
-		if worktree.Task == task {
+		if worktree.Task == request.Task {
+			scope.Worktree = cmp.Or(request.Worktree, scope.Worktree)
 			snapshot.Scope, snapshot.Earlier, found = scope, earlier, true
 			snapshot.Started = ledger.ExecutionTime(scope.Execution)
 			continue
@@ -125,7 +157,7 @@ func assemble(ctx context.Context, state *wtree.State, task string) (ledger.Snap
 		snapshot.Others = append(snapshot.Others, scope)
 	}
 	if !found {
-		return ledger.Snapshot{}, fmt.Errorf("ledger: no worktree for task %q", task)
+		return ledger.Snapshot{}, fmt.Errorf("ledger: no worktree for task %q", request.Task)
 	}
 	return snapshot, nil
 }
@@ -136,7 +168,7 @@ func (s *LedgerService) snapshotOf(ctx context.Context, request LedgerRequest) (
 	if err != nil {
 		return ledger.Snapshot{}, nil, err
 	}
-	base, err := assemble(ctx, state, request.Task)
+	base, err := assemble(ctx, state, request)
 	if err != nil {
 		state.Close()
 		return ledger.Snapshot{}, nil, err
@@ -165,10 +197,30 @@ func (s *LedgerService) Plan(ctx context.Context, request LedgerRequest) (ledger
 		return ledger.Plan{}, err
 	}
 	plan := ledger.BuildPlan(live)
+	plan.Identity = request.Identity
 	if err := ledger.NewTable(state.DB()).Observe(ctx, plan); err != nil {
 		return ledger.Plan{}, err
 	}
 	return plan, nil
+}
+
+// StillRuns names something the approved plan would stop that runs yet, or
+// nothing.
+func (s *LedgerService) StillRuns(ctx context.Context, request TeardownRequest) (string, error) {
+	base, state, err := s.snapshotOf(ctx, request.LedgerRequest)
+	if err != nil {
+		return "", err
+	}
+	defer state.Close()
+	live, err := s.Read(ctx, base)
+	if err != nil {
+		return "", err
+	}
+	line, runs := ledger.StillRuns(request.Approved, request.IncludeAssociated, live)
+	if !runs {
+		return "", nil
+	}
+	return line.Kind + " " + line.ID, nil
 }
 
 // Resources lists a task's records and its live plan.
@@ -203,6 +255,17 @@ func (s *LedgerService) AddResource(ctx context.Context, request LedgerRequest, 
 		return ledger.Record{}, err
 	}
 	defer state.Close()
+	worktrees, err := state.Worktrees(ctx)
+	if err != nil {
+		return ledger.Record{}, err
+	}
+	for _, worktree := range worktrees {
+		if worktree.Task == request.Task {
+			if err := request.check(worktree); err != nil {
+				return ledger.Record{}, err
+			}
+		}
+	}
 	table := ledger.NewTable(state.DB())
 	record.Task = request.Task
 	if record.Execution == "" {
@@ -253,7 +316,7 @@ func (s *LedgerService) Teardown(ctx context.Context, request TeardownRequest) (
 		// The records are read again each time, so that a claim another task
 		// makes during the grace period is seen before the next signal.
 		Read: func(ctx context.Context) (ledger.Snapshot, error) {
-			current, err := assemble(ctx, state, request.Task)
+			current, err := assemble(ctx, state, request.LedgerRequest)
 			if err != nil {
 				return ledger.Snapshot{}, err
 			}
@@ -280,6 +343,11 @@ type WorktreeTeardownPlanResponse struct {
 	Plans []ledger.Plan `json:"plans"`
 	// Hooks says a teardown would run configured hooks even with nothing to stop.
 	Hooks bool `json:"hooks,omitempty"`
+	// Warnings say which trees a pass over many skipped, and why.
+	Warnings []string `json:"warnings,omitempty"`
+	// Unplanned are the tasks that no plan is for although something of them can
+	// still run.
+	Unplanned []string `json:"-"`
 }
 
 // WorktreeTeardownRequest carries what a person approved.
@@ -321,33 +389,99 @@ type WorktreeLedgerHealthResponse struct {
 	Running []ledger.Line `json:"running"`
 }
 
-// targets resolves a request to worktree rows that have a state record.
-func (r *repository) targets(ctx context.Context, req WorktreeTeardownPlanRequest) ([]wtree.Row, error) {
+// selection is what a request is about.
+type selection struct {
+	rows []wtree.Row
+	// skipped are the trees that a task's record only looks to be about.
+	skipped []wtree.Row
+	// missing are the records that no tree is known to belong to.
+	missing []wtree.Worktree
+}
+
+// targets resolves a request to worktree rows. What a pass over many leaves out
+// is returned too.
+func (r *repository) targets(ctx context.Context, req WorktreeTeardownPlanRequest) (selection, error) {
+	var chosen selection
+	records, err := r.state.Worktrees(ctx)
+	if err != nil {
+		return chosen, err
+	}
+	for _, record := range records {
+		if !slices.ContainsFunc(r.rows, func(row wtree.Row) bool {
+			return row.Doubt == nil && row.Task == record.Task || row.Doubt != nil && row.Doubt.Task == record.Task
+		}) {
+			chosen.missing = append(chosen.missing, record)
+		}
+	}
 	if req.All || req.Route != "" {
 		names, err := r.taskNames(ctx, req.Route)
 		if err != nil {
-			return nil, err
+			return chosen, err
 		}
-		var rows []wtree.Row
 		for _, row := range r.rows {
-			if slices.Contains(names, row.Task) {
-				rows = append(rows, row)
+			switch {
+			case row.Doubt != nil && slices.Contains(names, row.Doubt.Task):
+				chosen.skipped = append(chosen.skipped, row)
+			case row.Doubt == nil && slices.Contains(names, row.Task):
+				chosen.rows = append(chosen.rows, row)
 			}
 		}
-		return rows, nil
+		chosen.missing = slices.DeleteFunc(chosen.missing, func(record wtree.Worktree) bool { return !slices.Contains(names, record.Task) })
+		return chosen, nil
 	}
 	selector := wtree.Selector{Kind: wtree.SelectCurrent}
 	if req.Selector != "" {
-		var err error
 		if selector, err = wtree.ParseSelector(req.Selector); err != nil {
-			return nil, err
+			return chosen, err
 		}
 	}
 	row, err := wtree.ResolveSelector(selector, r.selectContext(""))
-	if err != nil {
-		return nil, err
+	chosen.rows = []wtree.Row{row}
+	chosen.missing = slices.DeleteFunc(chosen.missing, func(record wtree.Worktree) bool { return !gitrefs.SamePlace(record.Path, row.Path) })
+	return chosen, err
+}
+
+// warnings says what a pass left out and why.
+func (chosen selection) warnings() []string {
+	var warnings []string
+	for _, row := range chosen.skipped {
+		warnings = append(warnings, "skipped "+row.Path+": "+row.Doubt.Reason)
 	}
-	return []wtree.Row{row}, nil
+	for _, record := range chosen.missing {
+		warnings = append(warnings, fmt.Sprintf("skipped the task %q: no worktree is known to be the one that was recorded for it at %s", record.Task, record.Path))
+	}
+	return warnings
+}
+
+// unplanned lists the tasks that no plan is for although something of them can
+// run, with what is known of that. A task without a tree counts only while it
+// does run something.
+func (r *repository) unplanned(ctx context.Context, chosen selection) (tasks, warnings []string) {
+	for _, row := range chosen.skipped {
+		planned := slices.ContainsFunc(chosen.rows, func(planned wtree.Row) bool { return planned.Task == row.Doubt.Task })
+		if !planned && !slices.Contains(tasks, row.Doubt.Task) {
+			tasks = append(tasks, row.Doubt.Task)
+		}
+	}
+	for _, record := range chosen.missing {
+		plan, err := ledgerService.Plan(ctx, LedgerRequest{CommonDir: r.common, Task: record.Task, Worktree: record.Path, Recorded: record.Path})
+		var running []string
+		for _, line := range plan.Lines {
+			if line.Action == ledger.ActionStop {
+				running = append(running, line.Kind+" "+line.ID)
+			}
+		}
+		switch {
+		case err != nil:
+			warnings = append(warnings, fmt.Sprintf("what the task %q runs cannot be told: %v", record.Task, err))
+		case len(running) > 0:
+			warnings = append(warnings, fmt.Sprintf("the task %q still runs %s; stop that by hand", record.Task, strings.Join(running, ", ")))
+		default:
+			continue
+		}
+		tasks = append(tasks, record.Task)
+	}
+	return tasks, warnings
 }
 
 // taskNames lists every recorded worktree's task, or those of one route.
@@ -391,12 +525,18 @@ func (s *WorktreeService) TeardownPlan(ctx context.Context, req WorktreeTeardown
 		return resp, err
 	}
 	defer r.close()
-	rows, err := r.targets(ctx, req)
+	chosen, err := r.targets(ctx, req)
 	if err != nil {
 		return resp, err
 	}
-	for _, row := range rows {
-		plan, err := ledgerService.Plan(ctx, LedgerRequest{CommonDir: r.common, Task: row.Task})
+	unplanned, warnings := r.unplanned(ctx, chosen)
+	resp.Unplanned, resp.Warnings = unplanned, append(chosen.warnings(), warnings...)
+	for _, row := range chosen.rows {
+		request, err := r.ledgerOf(row)
+		if err != nil {
+			return resp, err
+		}
+		plan, err := ledgerService.Plan(ctx, request)
 		if err != nil {
 			return resp, err
 		}
@@ -452,15 +592,24 @@ func (s *WorktreeService) ResourceAdd(ctx context.Context, req WorktreeResourceA
 		return ledger.Record{}, err
 	}
 	defer r.close()
-	task := req.Task
-	if task == "" {
+	request := LedgerRequest{CommonDir: r.common, Task: req.Task}
+	if req.Task == "" {
 		row, err := wtree.ResolveSelector(wtree.Selector{Kind: wtree.SelectCurrent}, r.selectContext(""))
 		if err != nil {
 			return ledger.Record{}, err
 		}
-		task = row.Task
+		if request, err = r.ledgerOf(row); err != nil {
+			return ledger.Record{}, err
+		}
+	} else {
+		// A task need not have a worktree; only a name that several share is refused.
+		_, err := wtree.ResolveSelector(wtree.Selector{Kind: wtree.SelectName, Value: req.Task}, r.selectContext(""))
+		var shared *wtree.AmbiguousError
+		if errors.As(err, &shared) {
+			return ledger.Record{}, fmt.Errorf("%q names more than one worktree: %s; run this inside the one that is meant", shared.Name, strings.Join(shared.Paths, ", "))
+		}
 	}
-	return ledgerService.AddResource(ctx, LedgerRequest{CommonDir: r.common, Task: task},
+	return ledgerService.AddResource(ctx, request,
 		ledger.Record{Execution: req.Execution, Kind: req.Kind, ID: req.ID}, "resource add")
 }
 
@@ -477,7 +626,11 @@ func (s *WorktreeService) LedgerHealth(ctx context.Context, req WorktreeLedgerHe
 	if err != nil {
 		return resp, err
 	}
-	plan, err := ledgerService.Plan(ctx, LedgerRequest{CommonDir: r.common, Task: row.Task})
+	request, err := r.ledgerOf(row)
+	if err != nil {
+		return resp, err
+	}
+	plan, err := ledgerService.Plan(ctx, request)
 	if err != nil {
 		return resp, err
 	}

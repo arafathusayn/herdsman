@@ -3,6 +3,7 @@ package ledger
 import (
 	"context"
 	"fmt"
+	"slices"
 )
 
 // Read gives a fresh snapshot of the machine.
@@ -57,11 +58,31 @@ func (v *revalidation) stillAuthorized(target Line) error {
 
 // processAlive reports the target's pid and start time among the running
 // processes; a reused pid has another start time and so another identity.
-func (v *revalidation) processAlive(target Line) bool {
-	for _, process := range v.snapshot.Processes {
+func (s Snapshot) processAlive(target Line) bool {
+	for _, process := range s.Processes {
 		if ProcessIdentity(process.Pid, process.Start).String() == target.Identity {
 			return true
 		}
 	}
 	return false
+}
+
+// StillRuns returns a line that carrying out the approved plan would stop and
+// that runs yet, whatever its evidence is by now.
+func StillRuns(approved Plan, includeAssociated bool, fresh Snapshot) (Line, bool) {
+	for _, line := range approved.Lines {
+		running := false
+		switch {
+		case line.Kind == KindProcess && line.Action == ActionStop:
+			running = fresh.processAlive(line)
+		case line.Kind == KindContainer && (line.Action == ActionStop || line.Action == ActionAsk && includeAssociated):
+			running = slices.ContainsFunc(fresh.Containers, func(c Container) bool {
+				return c.ID == line.ID && slices.Contains(liveStates, c.State)
+			})
+		}
+		if running {
+			return line, true
+		}
+	}
+	return Line{}, false
 }

@@ -78,6 +78,7 @@ func runPrune(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	tasks := []string{}
+	var chosen []cleanPlan
 	skipped := []pruneSkipped{}
 	for _, plan := range plans {
 		if reason := pruneSkip(plan); reason != "" {
@@ -87,7 +88,7 @@ func runPrune(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			}
 			continue
 		}
-		tasks = append(tasks, plan.Task)
+		tasks, chosen = append(tasks, plan.Task), append(chosen, plan)
 	}
 	document := map[string]any{"plans": orEmpty(rawPlans), "tasks": tasks, "skipped": skipped, "dry_run": *dryRun, "reports": []json.RawMessage{}}
 	if *asJSON && (len(tasks) == 0 || *dryRun) {
@@ -102,7 +103,7 @@ func runPrune(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 0
 	}
 	force, keep := false, false
-	reports, rawReports, err := callClean(dir, tasks, plans, &cleanOptions{force: &force, keepBranch: &keep, deleteBranch: new(bool), archiveOnly: new(bool), named: &stringList{}})
+	reports, rawReports, err := callClean(dir, chosen, &cleanOptions{force: &force, keepBranch: &keep, deleteBranch: new(bool), archiveOnly: new(bool), named: &stringList{}})
 	if err != nil {
 		return fail(stderr, err)
 	}

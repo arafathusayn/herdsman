@@ -39,8 +39,10 @@ type teardownLine struct {
 }
 
 type teardownPlan struct {
-	Task  string         `json:"task"`
-	Lines []teardownLine `json:"lines"`
+	Task     string         `json:"task"`
+	Worktree string         `json:"worktree"`
+	Identity treeIdentity   `json:"identity"`
+	Lines    []teardownLine `json:"lines"`
 }
 
 type teardownOutcome struct {
@@ -65,8 +67,9 @@ var dialLedger = func() (daemonv1.LedgerService, func(), error) {
 }
 
 type teardownPlans struct {
-	Plans []json.RawMessage
-	Hooks bool
+	Plans    []json.RawMessage
+	Hooks    bool
+	Warnings []string
 }
 
 func fetchTeardownPlans(request *daemonv1.TeardownPlansRequest) (teardownPlans, error) {
@@ -79,7 +82,7 @@ func fetchTeardownPlans(request *daemonv1.TeardownPlansRequest) (teardownPlans, 
 	if err != nil {
 		return teardownPlans{}, err
 	}
-	planned := teardownPlans{Hooks: res.GetHooks()}
+	planned := teardownPlans{Hooks: res.GetHooks(), Warnings: res.GetWarnings()}
 	for _, document := range res.GetPlans() {
 		planned.Plans = append(planned.Plans, json.RawMessage(document))
 	}
@@ -197,6 +200,9 @@ func runTeardown(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	planned, err := fetchTeardownPlans(&daemonv1.TeardownPlansRequest{Dir: dir, Selector: selector, Route: *route, All: *all})
 	if err != nil {
 		return fail(stderr, err)
+	}
+	for _, warning := range planned.Warnings {
+		fmt.Fprintf(stderr, "herdsman: warning: %s\n", warning)
 	}
 	if !*asJSON {
 		printTeardownPlans(stdout, planned.Plans)

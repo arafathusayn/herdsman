@@ -96,11 +96,23 @@ type SelectContext struct {
 	Rows     []Row
 	Default  string // Short name of the default branch.
 	Current  string // The caller's folder, absolute.
-	Previous string // Task or branch used last.
+	Previous string // Task, branch or exact path used last.
+}
+
+// AmbiguousError reports a name that several worktrees share, so that it says
+// nothing about which one is meant.
+type AmbiguousError struct {
+	Name  string
+	Paths []string
+}
+
+func (e *AmbiguousError) Error() string {
+	return fmt.Sprintf("%q names more than one worktree: %s; name one by its path", e.Name, strings.Join(e.Paths, ", "))
 }
 
 // ResolveSelector finds the worktree a selector means. A name is tried as a
-// task, then a branch, then a path. Request selectors return ErrNeedsFetch.
+// task, then a branch, then a path. A name that several worktrees share returns
+// an AmbiguousError. Request selectors return ErrNeedsFetch.
 func ResolveSelector(sel Selector, ctx SelectContext) (Row, error) {
 	switch sel.Kind {
 	case SelectDefault:
@@ -124,6 +136,14 @@ func ResolveSelector(sel Selector, ctx SelectContext) (Row, error) {
 		if ctx.Previous == "" {
 			return Row{}, errors.New("no previous worktree yet")
 		}
+		if filepath.IsAbs(ctx.Previous) {
+			// Exactly that tree: one around it is not the one that was left.
+			at := slices.IndexFunc(ctx.Rows, func(row Row) bool { return row.Path == ctx.Previous })
+			if at < 0 {
+				return Row{}, fmt.Errorf("the previous worktree is no longer at %s", ctx.Previous)
+			}
+			return ctx.Rows[at], nil
+		}
 		return findName(ctx.Rows, ctx.Previous)
 	case SelectPullRequest, SelectMergeRequest:
 		return Row{}, fmt.Errorf("%w: number %d", ErrNeedsFetch, sel.Number)
@@ -133,13 +153,13 @@ func ResolveSelector(sel Selector, ctx SelectContext) (Row, error) {
 }
 
 func findName(rows []Row, name string) (Row, error) {
-	for _, row := range rows {
-		if row.Task == name {
-			return row, nil
+	for _, named := range []func(Row) bool{
+		func(row Row) bool { return row.Task == name },
+		func(row Row) bool { return row.Branch == name },
+	} {
+		if row, found, err := onlyRow(rows, name, named); found || err != nil {
+			return row, err
 		}
-	}
-	if row, ok := findBranch(rows, name); ok {
-		return row, nil
 	}
 	if filepath.IsAbs(name) {
 		row, ok, err := selectPath(rows, name)
@@ -151,6 +171,45 @@ func findName(rows []Row, name string) (Row, error) {
 		}
 	}
 	return Row{}, fmt.Errorf("no worktree matches %q", name)
+}
+
+// onlyRow returns the one row that carries the name, or refuses when several do.
+func onlyRow(rows []Row, name string, named func(Row) bool) (Row, bool, error) {
+	var found []Row
+	var paths []string
+	for _, row := range rows {
+		if named(row) {
+			found, paths = append(found, row), append(paths, row.Path)
+		}
+	}
+	switch len(found) {
+	case 0:
+		return Row{}, false, nil
+	case 1:
+		return found[0], true, nil
+	}
+	return Row{}, false, &AmbiguousError{Name: name, Paths: paths}
+}
+
+// TreeAt returns the worktree that stands at path itself, not one around it.
+// Like any path it goes by the folder really reached, so that a worktree whose
+// old path leads into another one is not taken for that one.
+func TreeAt(rows []Row, path string) (Row, bool, error) {
+	if !filepath.IsAbs(path) {
+		return Row{}, false, nil
+	}
+	row, ok, err := selectPath(rows, path)
+	if err != nil || !ok {
+		return Row{}, false, err
+	}
+	target, err := follow(path)
+	if err != nil {
+		return Row{}, false, err
+	}
+	if at, err := follow(row.Path); err != nil || at != target {
+		return Row{}, false, err
+	}
+	return row, true, nil
 }
 
 // selectPath is findPath for a path from outside: the worktree that opening the

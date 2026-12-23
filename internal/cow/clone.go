@@ -62,7 +62,8 @@ type Result struct {
 
 // Clone duplicates src, a file, a symbolic link or a directory, at dst. Parents
 // of dst are created; dst itself must not exist. Modes and modification times
-// are kept, also a symbolic link's own time, and links are not followed. When
+// are kept, also a symbolic link's own time, and links are not followed. Only
+// the setuid and setgid bits of a file are dropped, as clonefile does. When
 // Clone fails, a directory it had started at dst is removed.
 func Clone(src, dst string) (Result, error) {
 	return run(src, dst, platformClone)
@@ -146,6 +147,10 @@ func run(src, dst string, clone cloneFunc) (Result, error) {
 	}
 	if err != nil {
 		if len(directories) > 0 {
+			// Some may have their read-only mode already.
+			for _, entry := range directories {
+				_ = os.Chmod(entry.path, 0o700)
+			}
 			err = errors.Join(err, os.RemoveAll(dst))
 		}
 		if errors.Is(err, fs.ErrExist) && len(directories) == 0 && len(jobs) == 0 {
@@ -314,11 +319,21 @@ func finishDirectories(directories []directory) error {
 		if err := stampDir(entry.path, time.Time{}, entry.info.ModTime()); err != nil {
 			return err
 		}
-		if err := chmodDir(entry.path, entry.info.Mode().Perm()); err != nil {
+		if err := setDirMode(entry.path, entry.info.Mode()); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// setDirMode keeps setgid and sticky, which say how a shared folder is used. A
+// system can refuse them, for a group the user is not in for example; the
+// permissions alone must then do.
+func setDirMode(path string, mode fs.FileMode) error {
+	if special := mode & (fs.ModeSetgid | fs.ModeSticky); special != 0 && chmodDir(path, mode.Perm()|special) == nil {
+		return nil
+	}
+	return chmodDir(path, mode.Perm())
 }
 
 // These calls are variables so that a test can make each one fail.

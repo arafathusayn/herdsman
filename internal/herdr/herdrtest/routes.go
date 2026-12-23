@@ -298,7 +298,7 @@ func (w *World) snapshot(map[string]any) (any, string) {
 	panes := make([]map[string]any, 0, len(w.order))
 	for _, id := range w.order {
 		if p := w.panes[id]; p != nil {
-			panes = append(panes, map[string]any{"pane_id": id, "workspace_id": p.workspace, "tab_id": p.tab, "label": p.label})
+			panes = append(panes, map[string]any{"pane_id": id, "terminal_id": fmt.Sprintf("term-%p-%s", w, id), "workspace_id": p.workspace, "tab_id": p.tab, "label": p.label})
 		}
 	}
 	snapshot := map[string]any{"version": herdrpin.Version(), "protocol": herdrpin.Protocol(), "workspaces": append([]map[string]any{}, w.workspaces...),

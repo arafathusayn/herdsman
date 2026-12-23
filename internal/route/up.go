@@ -153,6 +153,12 @@ type stepData struct {
 	Sandbox    *sandboxData `json:"sandbox,omitempty"`
 	// Op is the running operation's id, filled in when a step is decoded.
 	Op string `json:"-"`
+	// Start is the start whose records in the route folder the step reads and
+	// writes, since a kept folder also holds those of earlier starts: its own,
+	// or for a retry those of the first start that failed (Retry). A start's
+	// own steps are journaled before its id exists, with ownStart. A step
+	// journaled before records had an owner has none and keeps their old place.
+	Start string `json:"start,omitempty"`
 	// Tag says which delivery a prompt step is, for its record.
 	Tag string `json:"tag,omitempty"`
 	// Control is set on the steps of a pause, resume, stop or delete.
@@ -162,6 +168,18 @@ type stepData struct {
 	Backend string `json:"backend,omitempty"`
 	// Core is set on the steps of a herdr-core launch.
 	Core *coreData `json:"core,omitempty"`
+	// Unapproved, on the resume step of an agent, is its launch when the journal
+	// showed that the start still waits for the approval of its pair, so that
+	// the agent was given no work. A step journaled before it existed has none.
+	Unapproved string `json:"unapproved,omitempty"`
+}
+
+// ownStart as a step's Start is the operation the step belongs to.
+const ownStart = "self"
+
+// stepRecord is where a start's step keeps a record of what it did.
+func stepRecord(d stepData, name string) string {
+	return filepath.Join(d.Folder, ".steps", d.Start, name)
 }
 
 // sandboxData is what confines one agent, resolved when the agent starts
@@ -244,6 +262,43 @@ func PlanOf(op *ops.Operation) (*UpPlan, error) {
 	spec.Key = p.Key
 	p.Spec = spec
 	return p, nil
+}
+
+// Retry makes spec the start that follows failed, whose agents and services can
+// still run. The records of what failed sent, and of a failed start before it,
+// stay in force under their owner, so nothing is sent again. The phase that an
+// earlier delete left is ended only if failed never got to it and no verb has
+// acted on the route since: the hold can then be a person's.
+func Retry(spec ops.Spec, failed *ops.Operation, acted bool) (ops.Spec, error) {
+	if len(failed.Steps) == 0 {
+		return spec, errors.New("the failed start has no steps")
+	}
+	first, err := decode(failed.Steps[0])
+	if err != nil {
+		return spec, fmt.Errorf("the failed start: %w", err)
+	}
+	restart := !acted && slices.ContainsFunc(failed.Steps, func(st ops.Step) bool {
+		return st.Effect == effectCoreRestart && st.State != ops.StepDone
+	})
+	var steps []ops.StepSpec
+	for _, st := range spec.Steps {
+		if st.Effect == effectCoreRestart && !restart {
+			continue
+		}
+		var d stepData
+		if err := json.Unmarshal([]byte(st.Spec), &d); err != nil {
+			return spec, fmt.Errorf("%s: %w", st.Name, err)
+		}
+		d.Start = first.Start
+		raw, err := json.Marshal(d)
+		if err != nil {
+			return spec, err
+		}
+		st.Spec = string(raw)
+		steps = append(steps, st)
+	}
+	spec.Steps = steps
+	return spec, nil
 }
 
 // AdmitJournaled refuses to go on with a journaled start that p would not let
@@ -365,7 +420,7 @@ func PlanUp(q UpRequest) (*UpPlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	base := stepData{Key: p.Key, Route: q.Route, Repo: q.Repo, Folder: p.Folder, Workspace: p.Workspace, Socket: q.HerdrSocket, Executable: q.Executable, Backend: q.Backend}
+	base := stepData{Key: p.Key, Route: q.Route, Repo: q.Repo, Folder: p.Folder, Workspace: p.Workspace, Socket: q.HerdrSocket, Executable: q.Executable, Backend: q.Backend, Start: ownStart}
 	var coordinators []compiled
 	if !q.NoAdjutant {
 		p.AdjutantName = names.Adjutant
@@ -502,7 +557,7 @@ func PlanUp(q UpRequest) (*UpPlan, error) {
 	orchestratorKind := coordinators[len(coordinators)-1].kind
 	if q.NoAdjutant {
 		add("send the first brief", effectBrief, "brief:"+p.OrchestratorName, ops.RetryNever, with(func(d *stepData) {
-			d.Name, d.Tag, d.Prompt = p.OrchestratorName, "brief", skillPrefix(orchestratorKind)+"herdsman run "+shellQuote(q.Prompt)
+			d.Name, d.Tag, d.Prompt = p.OrchestratorName, tagBrief, skillPrefix(orchestratorKind)+"herdsman run "+shellQuote(q.Prompt)
 		}))
 		addCheckpointer(add, with, orchestratorKind, p, channelEnv, q)
 		announceStarted(steps, p, q)
@@ -515,10 +570,10 @@ func PlanUp(q UpRequest) (*UpPlan, error) {
 	add("write the channel targets", effectTargets, "targets:"+p.Inbox, ops.RetryIdempotent, with(func(d *stepData) { d.Peers = identities }))
 	adjutantKind := coordinators[0].kind
 	add("attach the adjutant", effectAttach, "attach:"+p.AdjutantName, ops.RetryNever, with(func(d *stepData) {
-		d.Name, d.Tag, d.Prompt = p.AdjutantName, "attach", skillPrefix(adjutantKind)+"herdsman adjutant --name "+p.AdjutantName+" --orchestrator "+p.OrchestratorName+" --inbox "+p.Inbox
+		d.Name, d.Tag, d.Prompt = p.AdjutantName, tagAttach, skillPrefix(adjutantKind)+"herdsman adjutant --name "+p.AdjutantName+" --orchestrator "+p.OrchestratorName+" --inbox "+p.Inbox
 	}))
 	add("attach the orchestrator", effectAttach, "attach:"+p.OrchestratorName, ops.RetryNever, with(func(d *stepData) {
-		d.Name, d.Tag, d.Prompt = p.OrchestratorName, "attach", skillPrefix(orchestratorKind)+"herdsman orchestrator --adjutant "+p.AdjutantName+" --name "+p.OrchestratorName+" --inbox "+p.Inbox
+		d.Name, d.Tag, d.Prompt = p.OrchestratorName, tagAttach, skillPrefix(orchestratorKind)+"herdsman orchestrator --adjutant "+p.AdjutantName+" --name "+p.OrchestratorName+" --inbox "+p.Inbox
 	}))
 	for _, c := range coordinators {
 		add("enroll "+c.name, effectPropose, "propose:"+c.name, ops.RetryIdempotent, with(func(d *stepData) {
@@ -539,7 +594,7 @@ func PlanUp(q UpRequest) (*UpPlan, error) {
 		d.Adjutant, d.Orchestrator = p.AdjutantName, p.OrchestratorName
 	}))
 	add("send the first brief", effectBrief, "brief:"+p.AdjutantName, ops.RetryNever, with(func(d *stepData) {
-		d.Name, d.Tag, d.Prompt = p.AdjutantName, "brief", q.Prompt
+		d.Name, d.Tag, d.Prompt = p.AdjutantName, tagBrief, q.Prompt
 	}))
 	announceStarted(steps, p, q)
 	p.Spec = ops.Spec{Key: p.Key, Kind: OperationKind, Plan: text.String(), Steps: steps}
@@ -748,6 +803,10 @@ type Deps struct {
 	// CoreChannel is the daemon's pair channel for routes on herdr-core
 	// (nil: a core start with an adjutant fails by name).
 	CoreChannel CoreChannel
+	// Launches are the launch intents of a route's starts since its last
+	// delete that holds, and of their verbs, before the given resume (nil: a
+	// resume of an earlier version that needs them waits for a person).
+	Launches func(ctx context.Context, resume string) ([]string, error)
 	// Channels is the daemon's registry of route channels, which a delete
 	// tells to forget the route once its inbox is gone (nil: nothing is
 	// registered, and nothing is forgotten).
@@ -832,6 +891,9 @@ func decode(s ops.Step) (stepData, error) {
 	var d stepData
 	err := json.Unmarshal([]byte(s.Spec), &d)
 	d.Op = s.OpID
+	if d.Start == ownStart {
+		d.Start = s.OpID
+	}
 	return d, err
 }
 
@@ -1044,6 +1106,9 @@ func applyAgent(ctx context.Context, deps Deps, c *herdr.Client, d stepData) err
 			if err != nil {
 				return "", nil, err
 			}
+			if err := forgetSent(ctx, rt, d); err != nil {
+				return "", nil, err
+			}
 			pane, err := ensurePane(ctx, deps, c, d)
 			return pane, args, err
 		},
@@ -1052,6 +1117,34 @@ func applyAgent(ctx context.Context, deps Deps, c *herdr.Client, d stepData) err
 		return err
 	}
 	return recordExecution(ctx, deps, rt, d, got)
+}
+
+// The tags of the texts that a start sends to an agent.
+const (
+	tagAttach = "attach"
+	tagBrief  = "brief"
+)
+
+// forgetSent drops the records of what a start sent to an agent of this name,
+// right before a new one is started: they are of an agent that is gone. A
+// resume tells its new agents what they need under its own records.
+func forgetSent(ctx context.Context, rt runtime.Provider, d stepData) error {
+	if d.Control != nil {
+		return nil
+	}
+	got, err := rt.Inspect(ctx, runtime.Target{Name: d.Name})
+	if err != nil {
+		return fmt.Errorf("look for %s before its start: %w", d.Name, err)
+	}
+	if got.Exists {
+		return nil
+	}
+	for _, d.Tag = range []string{tagAttach, tagBrief} {
+		if err := removeFile(sentStamp(d)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // launchIntent names one agent's launch. On the Herdr TUI an agent is its
@@ -1103,7 +1196,7 @@ func isNotFound(err error) bool { return legacytui.IsNotFound(err) }
 // sentStamp is written after a text reached an agent, the only record that a
 // prompt was delivered.
 func sentStamp(d stepData) string {
-	return filepath.Join(d.Folder, ".steps", "sent-"+d.Tag+"-"+strings.ReplaceAll(d.Name, "/", "-"))
+	return stepRecord(d, "sent-"+d.Tag+"-"+strings.ReplaceAll(d.Name, "/", "-"))
 }
 
 func applyPrompt(ctx context.Context, deps Deps, c *herdr.Client, d stepData) error {

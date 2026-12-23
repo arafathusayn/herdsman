@@ -122,7 +122,14 @@ func newGate(t *testing.T) *gate {
 
 func (g *gate) clean(req daemon.WorktreeCleanRequest) daemon.WorktreeCleanReport {
 	g.t.Helper()
-	req.Dir, req.Tasks = g.main, []string{"a"}
+	planned, err := g.svc.CleanPlan(context.Background(), daemon.WorktreeCleanPlanRequest{Dir: g.main, Selector: "a"})
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	req.Dir = g.main
+	for _, plan := range planned.Plans {
+		req.Trees = append(req.Trees, daemon.WorktreeCleanTree{Task: plan.Task, Branch: plan.Branch, Path: plan.Path, Head: plan.Head, Identity: plan.Identity})
+	}
 	resp, err := g.svc.Clean(context.Background(), req)
 	if err != nil {
 		g.t.Fatal(err)
@@ -218,7 +225,7 @@ func TestIgnoredFilesSurviveCleanAndComeBackWithUndo(t *testing.T) {
 			t.Fatalf("snapshot does not preserve %s: %+v", name, manifest.Files)
 		}
 	}
-	if err := daemon.RecordRestoredTree(ctx, recovery, report.Snapshot, result.Target); err != nil {
+	if err := daemon.RecordRestoredTree(ctx, recovery, report.Snapshot, result); err != nil {
 		t.Fatal(err)
 	}
 	state, err := wtree.OpenState(filepath.Join(g.main, ".git"))

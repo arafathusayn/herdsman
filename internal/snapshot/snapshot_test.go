@@ -19,6 +19,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/arafathusayn/herdsman/internal/gitrefs"
 )
 
 var updateGolden = flag.Bool("update", false, "rewrite testdata golden files")
@@ -779,6 +781,12 @@ func TestVerifyFindsManifestProblems(t *testing.T) {
 		"unsafe path": {func(m *Manifest) {
 			m.Files = append(m.Files, FileRecord{Path: "../x", Mode: 0o100644, Source: SourceTree})
 		}, ManifestName},
+		"unknown source": {func(m *Manifest) {
+			m.Files = append(m.Files, FileRecord{Path: "/missing/file", Mode: 0o100644, Source: "elsewhere"})
+		}, ManifestName},
+		"unsafe preserved path": {func(m *Manifest) {
+			m.Files = append(m.Files, FileRecord{Path: "/missing/file", Mode: 0o100644, Source: SourcePreserved})
+		}, PreservedName},
 		"bad head":          {func(m *Manifest) { m.Head = "not-an-id" }, ManifestName},
 		"bad commit id":     {func(m *Manifest) { m.StagedTree = "--flag" }, ManifestName},
 		"no head or branch": {func(m *Manifest) { m.Head, m.Branch = "", "" }, ManifestName},
@@ -1080,7 +1088,8 @@ func goldenManifest() *Manifest {
 		Schema: SchemaVersion, Task: "task", Op: "op",
 		StartedAt: at, FinishedAt: at.Add(time.Second),
 		Worktree: "/repo", WorktreeMode: 0o755, ObjectFormat: "sha1",
-		Head: strings.Repeat("a", 40), Branch: "refs/heads/main",
+		WorktreeIdentity: &gitrefs.Identity{GitDir: "/main/.git/worktrees/repo", GitDirID: "1:2", Made: "2026-11-08T11:00:00Z"},
+		Head:             strings.Repeat("a", 40), Branch: "refs/heads/main",
 		SnapshotRef: "refs/herdsman/snapshot/task/op", SnapshotCommit: strings.Repeat("b", 40),
 		StagedTree: strings.Repeat("c", 40), WorkingTree: strings.Repeat("d", 40),
 		Bundle:      Artifact{Name: BundleName, SHA256: strings.Repeat("e", 64), Size: 10},

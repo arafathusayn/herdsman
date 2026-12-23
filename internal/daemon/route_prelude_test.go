@@ -236,7 +236,7 @@ func TestACoreRouteShowsThePairToConfirm(t *testing.T) {
 		if !strings.Contains(start.GetReason(), "confirm the execution identities") {
 			continue
 		}
-		sum, _, err := route.CorePairState(start.GetFolder())
+		sum, _, err := route.CorePairState(latestStart(t, h, repo))
 		if err != nil || sum == "" || start.GetPair().GetChecksum() != sum || start.GetInbox() == "" {
 			t.Fatalf("inbox %q, pair %+v, on disk %q %v", start.GetInbox(), start.GetPair(), sum, err)
 		}

@@ -32,7 +32,7 @@ func newImportInbox(t *testing.T) *importInbox {
 	reg := prettyJSON(obj("adj-1", obj("role", "adjutant", "identity", identityObj(adj)), "orch-1", obj("role", "orchestrator", "identity", identityObj(orch))))
 	x.write(t, "peers", reg)
 	x.write(t, "peers.approved", reg)
-	x.write(t, "enrolled/adj-1", []byte("p1\n"))
+	x.write(t, "enrolled/adj-1.json", enrollmentBytes("adjutant", "p1", "s1"))
 	for _, b := range []string{"adj-1", "orch-1"} {
 		_ = mkdirs(x.dir, b+"/tmp", b+"/new", b+"/ready", b+"/cur", b+"/quarantine", b+"/ack", b+"/notices")
 	}
@@ -140,7 +140,7 @@ func TestImportCore(t *testing.T) {
 		t.Fatalf("high water %v", got)
 	}
 	logged := strings.Join(rowsOf(t, c, `SELECT path || ' ' || disposition FROM import_log ORDER BY path`), "\n")
-	for _, want := range []string{"peers parties", "peers.approved parties", "enrolled/adj-1 parties", "orch-1/ready/m000000000001.md messages ready",
+	for _, want := range []string{"peers parties", "peers.approved parties", "enrolled/adj-1.json parties", "orch-1/ready/m000000000001.md messages ready",
 		"orch-1/cur/m000000000002.md messages handled", "orch-1/ack/m000000000002.md.json acks", "ids/m000000000002/terminal.json acks",
 		"ids/m000000000002/claim acks", "orch-1/cur/m000000000003.md messages cur", "adj-1/quarantine/m000000000004.md messages quarantined",
 		"ids/m000000000004/terminal.json terminals", "ids/m000000000001/envelope messages ready", "state/sequence meta last_message_id"} {

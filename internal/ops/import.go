@@ -70,7 +70,7 @@ func Import(ctx context.Context, src, state string) error {
 	if err := syncTree(tmp); err != nil {
 		return err
 	}
-	if err := os.Remove(state); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := dropEmptyFolder(state); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, state); err != nil {

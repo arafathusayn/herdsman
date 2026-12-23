@@ -37,7 +37,8 @@ func decodeAgent(raw json.RawMessage) (AgentRecord, error) {
 	return a, nil
 }
 
-// AgentGet reads one agent by name or pane id ("agent.get").
+// AgentGet reads one agent by name or pane id ("agent.get"). An agent always has
+// a pane, so an answer without one is an error.
 func (c *Client) AgentGet(ctx context.Context, target string) (AgentRecord, error) {
 	var r struct {
 		Agent json.RawMessage `json:"agent"`
@@ -48,7 +49,11 @@ func (c *Client) AgentGet(ctx context.Context, target string) (AgentRecord, erro
 	if len(r.Agent) == 0 || string(r.Agent) == "null" {
 		return AgentRecord{}, errors.New("agent.get: no agent in the response")
 	}
-	return decodeAgent(r.Agent)
+	a, err := decodeAgent(r.Agent)
+	if err == nil && a.PaneID == "" {
+		return AgentRecord{}, errors.New("agent.get: the agent in the response has no pane_id")
+	}
+	return a, err
 }
 
 // AgentList reads every agent of the server ("agent.list"). An empty or

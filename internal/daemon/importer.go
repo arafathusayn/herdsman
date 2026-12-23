@@ -19,7 +19,8 @@ import (
 // The importer of `route adopt` (sqlite-storage.md section 5, step 3):
 // it reads a file-mode inbox, which nothing writes while adoption holds
 // its locks, into a staging route database in the caller's transaction.
-// This file holds the core (S13): the approved pair, the messages of
+// This file holds the core (S13): the approved pair and the names retired
+// before it (importer_enrolled.go), the messages of their mailboxes'
 // ready/, cur/ and quarantine/ with their terminals, the acks byte for
 // byte, an active reader claim, the id high-water mark and one import_log
 // row per source file read. Every file and folder is read through
@@ -40,27 +41,37 @@ type importer struct {
 // importCore imports the core of the file-mode inbox dir into tx.
 func importCore(tx store.Conn, dir string, now int64) *APIError {
 	im := &importer{tx: tx, rt: &inbox.Root{Dir: dir}, now: now, seen: map[int64]string{}, logged: map[string]bool{}}
-	peers, e := im.parties()
+	boxes, ended, e := im.parties()
 	if e != nil {
 		return e
 	}
-	for _, p := range peers {
+	for _, name := range boxes {
 		// The mailbox itself must be there and safe before any of its
 		// folders may be absent.
-		if err := inbox.SourceDir(dir, im.rt.Path(p.Name)); err != nil {
-			return importErr("unsafe source: mailbox %s: %v", p.Name, err)
+		if err := inbox.SourceDir(dir, im.rt.Path(name)); err != nil {
+			return importErr("unsafe source: mailbox %s: %v", name, err)
 		}
-		token, e := im.claim(p.Name)
+	}
+	// The mailbox of a retired name stays until the human has reconciled it.
+	for _, name := range ended {
+		if err := inbox.SourceDir(dir, im.rt.Path(name)); err == nil {
+			boxes = append(boxes, name)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return importErr("unsafe source: mailbox %s: %v", name, err)
+		}
+	}
+	for _, name := range boxes {
+		token, e := im.claim(name)
 		if e != nil {
 			return e
 		}
-		if e := im.box(p.Name, token); e != nil {
+		if e := im.box(name, token); e != nil {
 			return e
 		}
 	}
 	// Notices name messages of any mailbox: after every message is in.
-	for _, p := range peers {
-		if e := im.notices(p.Name); e != nil {
+	for _, name := range boxes {
+		if e := im.notices(name); e != nil {
 			return e
 		}
 	}
@@ -158,13 +169,14 @@ func (im *importer) names(dir string) ([]string, *APIError) {
 }
 
 // parties imports the approved pair: one adjutant and one orchestrator,
-// peers equal to peers.approved, else checksum_mismatch.
-func (im *importer) parties() ([]inbox.Peer, *APIError) {
+// peers equal to peers.approved, else checksum_mismatch. It also imports the
+// names that were retired before them, which it returns apart.
+func (im *importer) parties() (pair, ended []string, e *APIError) {
 	files := map[string][]byte{}
 	for _, f := range []string{"peers", "peers.approved"} {
 		b, e := im.raw(im.rt.Path(f))
 		if e != nil {
-			return nil, e
+			return nil, nil, e
 		}
 		files[f] = b
 	}
@@ -174,31 +186,35 @@ func (im *importer) parties() ([]inbox.Peer, *APIError) {
 		roles[p.Role]++
 	}
 	if !ok || len(peers) != 2 || roles["adjutant"] != 1 || roles["orchestrator"] != 1 {
-		return nil, Errf("checksum_mismatch", "import: the registry is not an approved pair (one adjutant, one orchestrator) with no pending change")
+		return nil, nil, Errf("checksum_mismatch", "import: the registry is not an approved pair (one adjutant, one orchestrator) with no pending change")
 	}
 	for _, f := range []string{"peers", "peers.approved"} {
 		if e := im.log(im.rt.Path(f), files[f], "parties"); e != nil {
-			return nil, e
+			return nil, nil, e
 		}
 	}
+	records, retired, e := im.enrollments()
+	if e != nil {
+		return nil, nil, e
+	}
+	registered := map[string]bool{}
 	for _, p := range peers {
+		generation, e := enrolledGeneration(p, records[p.Name])
+		if e != nil {
+			return nil, nil, e
+		}
 		session, _ := json.Marshal(p.Identity.Session)
 		if _, err := im.tx.Exec(`INSERT INTO parties(name, role, pane, session, generation, state, enrolled_at, approved_at)
-			VALUES (?, ?, ?, ?, 1, 'approved', ?, ?)`, p.Name, p.Role, p.Identity.Pane, string(session), im.now, im.now); err != nil {
-			return nil, importErr("party %s: %v", p.Name, err)
+			VALUES (?, ?, ?, ?, ?, 'approved', ?, ?)`, p.Name, p.Role, p.Identity.Pane, string(session), generation, im.now, im.now); err != nil {
+			return nil, nil, importErr("party %s: %v", p.Name, err)
 		}
-		f := im.rt.Path("enrolled", p.Name)
-		b, ok, e := im.read(f)
-		if e != nil {
-			return nil, e
-		}
-		if ok {
-			if e := im.log(f, b, "parties"); e != nil {
-				return nil, e
-			}
-		}
+		registered[p.Name] = true
+		pair = append(pair, p.Name)
 	}
-	return peers, nil
+	if ended, e = im.retiredParties(registered, records, retired); e != nil {
+		return nil, nil, e
+	}
+	return pair, ended, im.logEnrollments(registered, records, retired)
 }
 
 // claimTokenOK accepts the two token forms of the route schema (D1): 32

@@ -2,6 +2,9 @@ package route_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -67,6 +70,52 @@ func controlPlan(t *testing.T, start *ops.Operation, v route.Verb, gen int, edit
 		t.Fatal(err)
 	}
 	return plan
+}
+
+// A resume marks an agent as one without work only when the journal shows that
+// its start still waits for the approval. Any other history leaves it unmarked,
+// and a refused delivery is then an error.
+func TestAResumeMarksOnlyAnAgentWhoseStartWaits(t *testing.T) {
+	r := newCoreRig(t)
+	e, done := r.engine()
+	defer done()
+	p := r.plan(r.request())
+	start := drive(t, e, p.Spec)
+	enroll, brief := stepWith(t, p.Spec, "core.enroll"), stepWith(t, p.Spec, "core.brief")
+	if start.State != ops.OpStopped || start.Steps[brief].State != ops.StepPending {
+		t.Fatalf("the start: %s: %s", start.State, start.Reason)
+	}
+	changed := func(edit func(op *ops.Operation)) *ops.Operation {
+		op := *start
+		op.Steps = slices.Clone(start.Steps)
+		edit(&op)
+		return &op
+	}
+	for name, c := range map[string]struct {
+		start  *ops.Operation
+		other  *ops.Operation
+		marked bool
+	}{
+		"waits":                         {start: start, marked: true},
+		"waits at the approval":         {start: changed(func(op *ops.Operation) { op.Steps[enroll].State = ops.StepIntended }), marked: true},
+		"approved":                      {start: changed(func(op *ops.Operation) { op.Steps[enroll].State = ops.StepDone })},
+		"perhaps briefed":               {start: changed(func(op *ops.Operation) { op.Steps[brief].State = ops.StepIntended })},
+		"done":                          {start: changed(func(op *ops.Operation) { op.State = ops.OpDone })},
+		"failed":                        {start: changed(func(op *ops.Operation) { op.State = ops.OpFailed })},
+		"without an approval step":      {start: changed(func(op *ops.Operation) { op.Steps = op.Steps[:enroll] })},
+		"approved in another operation": {start: start, other: changed(func(op *ops.Operation) { op.ID, op.Steps[enroll].State = "another", ops.StepDone })},
+		"briefed in another operation":  {start: start, other: changed(func(op *ops.Operation) { op.ID, op.Steps[brief].State = "another", ops.StepDone })},
+	} {
+		plan := controlPlan(t, c.start, route.VerbResume, 2, func(q *route.ControlRequest) {
+			q.From, q.Earlier = route.ControlPaused, []*ops.Operation{c.start}
+			if c.other != nil {
+				q.Earlier = append(q.Earlier, c.other)
+			}
+		})
+		if got := strings.Contains(plan.Spec.Steps[stepWith(t, plan.Spec, "core.resume")].Spec, `"unapproved":"`); got != c.marked {
+			t.Errorf("%s: marked %t", name, got)
+		}
+	}
 }
 
 // holder is an agent's background `herdsman notice wait`, polled until ctx
@@ -363,6 +412,109 @@ func TestCorePauseInATurnAndResume(t *testing.T) {
 		if n := r.w.Core.Calls(m); n != 0 {
 			t.Errorf("%s called %d times", m, n)
 		}
+	}
+}
+
+// A resume that an earlier version journaled does not name the launches whose
+// work it carries on. They come from the journal, and while that cannot be read
+// the resume waits for a person. A resume that names none carries on nothing.
+func TestCoreResumeOfAnEarlierVersionFindsTheWorkLeft(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		predecessors any
+		unread       bool
+		carries      bool
+	}{
+		{name: "no list", carries: true},
+		{name: "no list, journal not readable at first", unread: true, carries: true},
+		{name: "an empty list", predecessors: []string{}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newCoreRig(t)
+			r.w.OpenApp()
+			e, closeDB := r.engine()
+			defer closeDB()
+			q := r.request()
+			q.NoAdjutant = true
+			p, start := startCore(t, r, e, q)
+			old := r.execByRole(t, "orchestrator")
+			brief, err := r.w.Notices.Read(t.Context(), old, "")
+			if err != nil || brief.Token == "" || brief.Notice.Kind != notice.KindBrief {
+				t.Fatalf("claim the brief: %+v %v", brief, err)
+			}
+			order := notice.IssueRequest{Key: "order", Kind: notice.KindDispatch, Execution: old.ID, Content: "the pending order", Issuer: "op-t"}
+			if _, err := r.w.Notices.Issue(t.Context(), order); err != nil {
+				t.Fatal(err)
+			}
+			if op := drive(t, e, controlPlan(t, start, route.VerbStop, 1, nil).Spec); op.State != ops.OpDone {
+				t.Fatalf("stop: %s %q", op.State, lastError(op))
+			}
+
+			spec := controlPlan(t, start, route.VerbResume, 2, func(q *route.ControlRequest) { q.From = route.ControlStopped }).Spec
+			i := stepWith(t, spec, "core.brief")
+			var fields map[string]any
+			if err := json.Unmarshal([]byte(spec.Steps[i].Spec), &fields); err != nil {
+				t.Fatal(err)
+			}
+			launch := fields["core"].(map[string]any)
+			if launch["predecessors"] == nil {
+				t.Fatal("the resume names no predecessors")
+			}
+			delete(launch, "predecessors")
+			if c.predecessors != nil {
+				launch["predecessors"] = c.predecessors
+			}
+			raw, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec.Steps[i].Spec = string(raw)
+
+			if c.unread {
+				r.unread = errors.New("the journal is locked")
+			}
+			op := drive(t, e, spec)
+			waited := false
+			for n := 0; n < 7 && op.State == ops.OpStopped; n++ {
+				if op.Steps[i].State != ops.StepPending {
+					waited = true
+					if !strings.Contains(op.Reason, "the journal is locked") || !strings.Contains(op.Reason, "herdsman resume harbor again") {
+						t.Fatalf("the resume says: %s", op.Reason)
+					}
+					r.unread = nil
+				}
+				r.attestShell(p.Key)
+				if err := route.ResolveHalted(e, op); err != nil {
+					t.Fatal(err)
+				}
+				if op, err = e.Drive(t.Context(), op.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if op.State != ops.OpDone || waited != c.unread {
+				t.Fatalf("the resume: %s, waited for the journal %v: %s", op.State, waited, lastError(op))
+			}
+
+			got, err := r.w.Notices.List(r.execByRole(t, "orchestrator").ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			briefs, orders := 0, 0
+			for _, n := range got {
+				switch n.Kind {
+				case notice.KindBrief:
+					briefs++
+					if carried := strings.Contains(n.Previous, brief.Notice.ID); carried != c.carries {
+						t.Errorf("the brief carries on %q", n.Previous)
+					}
+				case notice.KindDispatch:
+					orders++
+				}
+			}
+			if briefs != 1 || (orders == 1) != c.carries || orders > 1 {
+				t.Errorf("the new agent has %d briefs and %d orders", briefs, orders)
+			}
+		})
 	}
 }
 

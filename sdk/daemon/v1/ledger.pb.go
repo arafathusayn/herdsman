@@ -880,7 +880,9 @@ type TeardownPlansResponse struct {
 	// them back byte for byte, so the identity of what was approved holds.
 	Plans [][]byte `protobuf:"bytes,1,rep,name=plans,proto3" json:"plans,omitempty"`
 	// hooks says a teardown would run configured hooks even with nothing to stop.
-	Hooks         bool `protobuf:"varint,2,opt,name=hooks,proto3" json:"hooks,omitempty"`
+	Hooks bool `protobuf:"varint,2,opt,name=hooks,proto3" json:"hooks,omitempty"`
+	// warnings names each worktree that was left out, and why.
+	Warnings      []string `protobuf:"bytes,3,rep,name=warnings,proto3" json:"warnings,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -927,6 +929,13 @@ func (x *TeardownPlansResponse) GetHooks() bool {
 		return x.Hooks
 	}
 	return false
+}
+
+func (x *TeardownPlansResponse) GetWarnings() []string {
+	if x != nil {
+		return x.Warnings
+	}
+	return nil
 }
 
 type TeardownRequest struct {
@@ -1460,10 +1469,11 @@ const file_herdsman_daemon_v1_ledger_proto_rawDesc = "" +
 	"\x03dir\x18\x01 \x01(\tR\x03dir\x12\x1a\n" +
 	"\bselector\x18\x02 \x01(\tR\bselector\x12\x14\n" +
 	"\x05route\x18\x03 \x01(\tR\x05route\x12\x10\n" +
-	"\x03all\x18\x04 \x01(\bR\x03all\"C\n" +
+	"\x03all\x18\x04 \x01(\bR\x03all\"_\n" +
 	"\x15TeardownPlansResponse\x12\x14\n" +
 	"\x05plans\x18\x01 \x03(\fR\x05plans\x12\x14\n" +
-	"\x05hooks\x18\x02 \x01(\bR\x05hooks\"\x8d\x01\n" +
+	"\x05hooks\x18\x02 \x01(\bR\x05hooks\x12\x1a\n" +
+	"\bwarnings\x18\x03 \x03(\tR\bwarnings\"\x8d\x01\n" +
 	"\x0fTeardownRequest\x12\x10\n" +
 	"\x03dir\x18\x01 \x01(\tR\x03dir\x12\x14\n" +
 	"\x05plans\x18\x02 \x03(\fR\x05plans\x12#\n" +

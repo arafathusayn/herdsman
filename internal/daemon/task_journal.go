@@ -2,16 +2,18 @@ package daemon
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
-	"time"
 
+	"github.com/arafathusayn/herdsman/internal/gitrefs"
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/profile"
@@ -37,30 +39,75 @@ type treeSpec struct {
 	OwnClone bool   `json:"own_clone,omitempty"` // The restricted profile: a clone of its own, not a worktree.
 }
 
-// applyTree makes the worktree, through herdr unless the spec says git.
-func (s *WorktreeService) applyTree(ctx context.Context, r *repository, spec treeSpec, resp *WorktreeNewResponse) error {
+// taskMarkerName is a file in the git folder of a worktree that names the
+// operation that made it.
+const taskMarkerName = "made-by-herdsman"
+
+// applyTree makes the worktree and marks it as made by the operation. Git's
+// hooks run before it is marked and can move another one to the path, so one that
+// was there before is never marked. One without the mark is recorded without what
+// it is known by.
+func (s *WorktreeService) applyTree(ctx context.Context, r *repository, spec treeSpec, op string, resp *WorktreeNewResponse) error {
+	before, unread := linkedTrees(r.common)
+	if err := s.addTree(ctx, r, spec, resp); err != nil {
+		return err
+	}
+	if made, err := gitrefs.IdentityAt(r.common, spec.Path); errors.Join(err, unread) == nil && !slices.ContainsFunc(before, made.SameTree) {
+		_ = os.WriteFile(filepath.Join(made.GitDir, taskMarkerName), []byte(op+"\n"), 0o600)
+	}
+	return nil
+}
+
+// linkedTrees is what the repository's linked worktrees are known by.
+func linkedTrees(common string) ([]gitrefs.Identity, error) {
+	entries, err := os.ReadDir(filepath.Join(common, "worktrees"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	var trees []gitrefs.Identity
+	for _, entry := range entries {
+		tree, unread := gitrefs.IdentityOf(filepath.Join(common, "worktrees", entry.Name()))
+		trees, err = append(trees, tree), errors.Join(err, unread)
+	}
+	return trees, err
+}
+
+// madeBy is what the worktree at path is known by, if the marker says that the
+// operation made it. Between the making and the recording, after a crash above
+// all, another worktree can have been moved to the path.
+func madeBy(r *repository, path, marker, op string) gitrefs.Identity {
+	tree, err := gitrefs.IdentityAt(r.common, path)
+	if err != nil || !marked(tree.GitDir, marker, op) {
+		return gitrefs.Identity{}
+	}
+	return tree
+}
+
+func marked(gitDir, marker, op string) bool {
+	mark, err := os.ReadFile(filepath.Join(gitDir, marker))
+	return err == nil && op != "" && strings.TrimSpace(string(mark)) == op
+}
+
+// addTree makes the worktree, through herdr unless the spec says git.
+func (s *WorktreeService) addTree(ctx context.Context, r *repository, spec treeSpec, resp *WorktreeNewResponse) error {
 	if spec.OwnClone {
 		return r.cloneTask(ctx, spec.Branch, spec.Path, spec.Start)
 	}
 	if !spec.GitOnly {
 		return s.create(ctx, r, taskShape{}, spec.Task, spec.Branch, spec.Path, spec.Start, false, resp)
 	}
-	args := []string{"worktree", "add", "-q", spec.Path, spec.Branch}
-	if spec.Start != "" {
-		args = []string{"worktree", "add", "-q", "-b", spec.Branch, spec.Path, spec.Start}
-	}
-	_, err := r.git.Run(ctx, r.main, args...)
-	return err
+	return r.addWorktree(ctx, spec.Branch, spec.Path, spec.Start)
 }
 
-// applyRecord writes down what the worktree is.
-func applyRecord(ctx context.Context, r *repository, spec treeSpec) error {
+// applyRecord writes down what the worktree is, with what it is known by if the
+// operation made it.
+func applyRecord(ctx context.Context, r *repository, spec treeSpec, op string) error {
 	if spec.Identity != "" {
 		if _, err := r.git.Run(ctx, r.main, "config", requestMarker(spec.Branch), spec.Identity); err != nil {
 			return err
 		}
 	}
-	return r.state.PutWorktree(ctx, wtree.Worktree{Task: spec.Task, Branch: spec.Branch, Path: spec.Path, CreatedAt: time.Now()})
+	return r.state.PutWorktree(ctx, wtree.Worktree{Task: spec.Task, Branch: spec.Branch, Path: spec.Path, Tree: madeBy(r, spec.Path, taskMarkerName, op)})
 }
 
 // probeClone says whether the task's own clone is there and on its branch. A
@@ -85,11 +132,11 @@ func probeClone(ctx context.Context, r *repository, spec treeSpec) (ops.Verdict,
 }
 
 // probeTree says whether the worktree the spec names is there, and is that one.
-func probeTree(ctx context.Context, r *repository, spec treeSpec) (ops.Verdict, string, error) {
+func probeTree(ctx context.Context, r *repository, spec treeSpec, _ string) (ops.Verdict, string, error) {
 	if spec.OwnClone {
 		return probeClone(ctx, r, spec)
 	}
-	out, err := r.git.Run(ctx, r.main, "worktree", "list", "--porcelain")
+	out, err := r.besideOthers(ctx, "worktree", "list", "--porcelain")
 	if err != nil {
 		return ops.Unknown, "", err
 	}
@@ -98,6 +145,11 @@ func probeTree(ctx context.Context, r *repository, spec treeSpec) (ops.Verdict, 
 			continue
 		}
 		if strings.Contains(block+"\n", "branch refs/heads/"+spec.Branch+"\n") {
+			if commit := r.commitOf(ctx, spec.Start); spec.Start != "" && commit != "" {
+				if err := r.startedAt(ctx, spec.Branch, spec.Path, commit); err != nil {
+					return ops.Different, err.Error(), nil
+				}
+			}
 			return ops.Matches, "", nil
 		}
 		return ops.Different, spec.Path + " is a worktree of another branch", nil
@@ -110,7 +162,7 @@ func probeTree(ctx context.Context, r *repository, spec treeSpec) (ops.Verdict, 
 	return ops.Different, spec.Path + " exists and is not a worktree", nil
 }
 
-func probeRecord(ctx context.Context, r *repository, spec treeSpec) (ops.Verdict, string, error) {
+func probeRecord(ctx context.Context, r *repository, spec treeSpec, op string) (ops.Verdict, string, error) {
 	rows, err := r.state.Worktrees(ctx)
 	if err != nil {
 		return ops.Unknown, "", err
@@ -118,6 +170,12 @@ func probeRecord(ctx context.Context, r *repository, spec treeSpec) (ops.Verdict
 	for _, row := range rows {
 		if row.Task == spec.Task {
 			if row.Path == spec.Path {
+				if row.Tree.GitDirID != "" && marked(row.Tree.GitDir, taskMarkerName, op) {
+					return ops.Matches, "", nil // Whatever stands at the path by now.
+				}
+				if now, err := gitrefs.IdentityAt(r.common, spec.Path); err == nil && !row.Tree.SameTree(now) {
+					return ops.Absent, "the record of " + spec.Task + " is of an earlier worktree at " + spec.Path, nil
+				}
 				return ops.Matches, "", nil
 			}
 			return ops.Different, "task " + spec.Task + " is recorded at " + row.Path, nil
@@ -141,7 +199,7 @@ func (d *Daemon) taskJournal() *taskJournal {
 type taskEffect struct {
 	journal *taskJournal
 	apply   func(context.Context, *WorktreeService, *repository, treeSpec, ops.Step, *taskJournal) error
-	probe   func(context.Context, *repository, treeSpec) (ops.Verdict, string, error)
+	probe   func(context.Context, *repository, treeSpec, string) (ops.Verdict, string, error)
 }
 
 func (e taskEffect) open(ctx context.Context, st ops.Step) (*WorktreeService, *repository, treeSpec, error) {
@@ -171,7 +229,7 @@ func (e taskEffect) Probe(ctx context.Context, st ops.Step) (ops.Verdict, string
 		return ops.Unknown, "", err
 	}
 	defer r.close()
-	return e.probe(ctx, r, spec)
+	return e.probe(ctx, r, spec, st.OpID)
 }
 
 func (j *taskJournal) effects() map[string]ops.Effect {
@@ -180,10 +238,10 @@ func (j *taskJournal) effects() map[string]ops.Effect {
 		if waiting, ok := j.pending.Load(st.Key); ok {
 			resp = waiting.(*WorktreeNewResponse)
 		}
-		return service.applyTree(ctx, r, spec, resp)
+		return service.applyTree(ctx, r, spec, st.OpID, resp)
 	}
-	record := func(ctx context.Context, _ *WorktreeService, r *repository, spec treeSpec, _ ops.Step, _ *taskJournal) error {
-		return applyRecord(ctx, r, spec)
+	record := func(ctx context.Context, _ *WorktreeService, r *repository, spec treeSpec, st ops.Step, _ *taskJournal) error {
+		return applyRecord(ctx, r, spec, st.OpID)
 	}
 	return map[string]ops.Effect{
 		effectTree:   taskEffect{journal: j, apply: tree, probe: probeTree},
@@ -208,10 +266,11 @@ func (s *WorktreeService) herdrSocket(r *repository) string {
 // serves the call.
 func (s *WorktreeService) makeTree(ctx context.Context, r *repository, spec treeSpec, resp *WorktreeNewResponse) error {
 	if s.tasks == nil {
-		if err := s.applyTree(ctx, r, spec, resp); err != nil {
+		op := rand.Text()
+		if err := s.applyTree(ctx, r, spec, op, resp); err != nil {
 			return err
 		}
-		if err := applyRecord(ctx, r, spec); err != nil {
+		if err := applyRecord(ctx, r, spec, op); err != nil {
 			return fmt.Errorf("worktree %s was created, but: %w", spec.Path, err)
 		}
 		return nil

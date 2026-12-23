@@ -108,7 +108,7 @@ func Open(path string) (*Reader, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s", ErrNotRepository, path)
 	}
-	gitDir, ok := findGitDir(resolved)
+	gitDir, ok := FindGitDir(resolved)
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrNotRepository, path)
 	}
@@ -162,7 +162,9 @@ func through[T any](ctx context.Context, r *Reader, read func(*repoState) (T, er
 	return fork(ctx)
 }
 
-func findGitDir(path string) (string, bool) {
+// FindGitDir returns the git directory of the checkout at path, or path itself
+// when that is one.
+func FindGitDir(path string) (string, bool) {
 	dotGit := filepath.Join(path, ".git")
 	info, err := os.Stat(dotGit)
 	if err != nil {

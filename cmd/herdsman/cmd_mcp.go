@@ -91,7 +91,11 @@ func mcpDeny(configPath string, flags []string) func() ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		return append(slices.Clone(flags), result.Config.GetPolicy().GetDeny()...), nil
+		limits, err := repoconfig.LimitsOf(result)
+		if err != nil {
+			return nil, err
+		}
+		return append(slices.Clone(flags), limits.Deny...), nil
 	}
 }
 

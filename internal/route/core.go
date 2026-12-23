@@ -88,6 +88,12 @@ type coreData struct {
 	// Reissue: the brief step of a resume after a stop first carries on what
 	// the agent's predecessor left unhandled.
 	Reissue bool `json:"reissue,omitempty"`
+	// Predecessors are the launches whose work it may carry on: those of this
+	// start, of the failed ones before it and of their resumes. A route that
+	// was deleted had the same name and agents, and its work ended with it. A
+	// step of an earlier version has no such list, which is not an empty one:
+	// the journal is asked then.
+	Predecessors []string `json:"predecessors,omitzero"`
 	// Service is the supporting service a service step registers.
 	Service *ServiceSpec `json:"service,omitempty"`
 }
@@ -119,7 +125,7 @@ func planCore(q UpRequest, p *UpPlan, coordinators []compiled, text *strings.Bui
 	if err != nil {
 		return nil, err
 	}
-	base := stepData{Key: p.Key, Route: q.Route, Repo: q.Repo, Folder: p.Folder, Workspace: p.Workspace, Socket: q.Core.Socket, Executable: q.Executable, Backend: runtime.BackendCore}
+	base := stepData{Key: p.Key, Route: q.Route, Repo: q.Repo, Folder: p.Folder, Workspace: p.Workspace, Socket: q.Core.Socket, Executable: q.Executable, Backend: runtime.BackendCore, Start: ownStart}
 	var steps []ops.StepSpec
 	add := func(name, effect, key string, retry ops.Retry, d stepData) {
 		b, err := json.Marshal(d)
@@ -138,6 +144,9 @@ func planCore(q UpRequest, p *UpPlan, coordinators []compiled, text *strings.Bui
 	add("create the route folder", effectFolder, "folder:"+p.Folder, ops.RetryIdempotent, with(func(d *stepData) {
 		d.Prompt, d.Config, d.Adjutant, d.Orchestrator = q.Prompt, q.ConfigPath, p.AdjutantName, p.OrchestratorName
 	}))
+	// A route deleted after a stop or a pause leaves its phase behind. A start
+	// that follows a failed one leaves this step out (Retry).
+	add("end an earlier start's stopping phase and hold", effectCoreRestart, "core-restart", ops.RetryIdempotent, base)
 	channelEnv := map[string]string{"HERDSMAN_ROUTE_FOLDER": p.Folder}
 	if !q.NoAdjutant {
 		base.Inbox = p.Inbox
@@ -461,7 +470,7 @@ func probeCoreReady(ctx context.Context, deps Deps, _ *herdr.Client, d stepData)
 // lineFile keeps a start line that holds the prompt out of every reason and
 // log: the person reads it from a private file.
 func lineFile(d stepData) string {
-	return filepath.Join(d.Folder, ".steps", "start-line-"+strings.ReplaceAll(d.Name, "/", "-"))
+	return stepRecord(d, "start-line-"+strings.ReplaceAll(d.Name, "/", "-"))
 }
 
 // applyCoreAttach is the first of up's two waits for a person on core: the
@@ -506,32 +515,49 @@ type pairRecord struct {
 	Started    string   `json:"started,omitempty"`
 	TTY        string   `json:"tty,omitempty"`
 	Time       string   `json:"time"`
+	// Start is the start the pair belongs to, as in a step.
+	Start string `json:"start,omitempty"`
 }
 
 func pairPath(d stepData) string { return filepath.Join(d.Folder, ".steps", "core-pair.json") }
 
-// CorePairState reports the exact execution pair awaiting terminal confirmation.
-func CorePairState(folder string) (sum string, approved bool, err error) {
-	path := filepath.Join(folder, ".steps", "core-pair.json")
-	var pending, current pairRecord
-	b, err := os.ReadFile(path + ".pending")
+// readPair reads one of the folder's pair records. A record of another start
+// is as good as none.
+func readPair(path, start string) (pairRecord, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return pairRecord{}, err
+	}
+	var rec pairRecord
+	if err := json.Unmarshal(b, &rec); err != nil {
+		return pairRecord{}, err
+	}
+	if rec.Start != start {
+		return pairRecord{}, os.ErrNotExist
+	}
+	return rec, nil
+}
+
+// CorePairState reports the exact execution pair of a start that awaits
+// terminal confirmation.
+func CorePairState(start *ops.Operation) (sum string, approved bool, err error) {
+	if len(start.Steps) == 0 {
+		return "", false, nil
+	}
+	d, err := decode(start.Steps[0])
+	if err != nil {
+		return "", false, err
+	}
+	pending, err := readPair(pairPath(d)+".pending", d.Start)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", false, nil
 	}
 	if err != nil {
 		return "", false, err
 	}
-	if err := json.Unmarshal(b, &pending); err != nil {
-		return "", false, err
-	}
-	b, err = os.ReadFile(path)
+	current, err := readPair(pairPath(d), d.Start)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", false, err
-	}
-	if len(b) > 0 {
-		if err := json.Unmarshal(b, &current); err != nil {
-			return "", false, err
-		}
 	}
 	return pending.Checksum, pending.Checksum != "" && current.Checksum == pending.Checksum, nil
 }
@@ -573,18 +599,15 @@ func applyCoreEnroll(ctx context.Context, deps Deps, _ *herdr.Client, d stepData
 		}
 		return nil
 	}
-	if b, err := os.ReadFile(pairPath(d)); err == nil {
-		var prev pairRecord
-		if json.Unmarshal(b, &prev) == nil && prev.Checksum == sum {
-			if err := approve(); err != nil {
-				return err
-			}
-			// The same pair was attested: its channel is enrolled and
-			// approved again only if a crash came between.
-			return enrollChannel(ctx, deps, d, execs)
+	if prev, err := readPair(pairPath(d), d.Start); err == nil && prev.Checksum == sum {
+		if err := approve(); err != nil {
+			return err
 		}
+		// The same pair was attested: its channel is enrolled and
+		// approved again only if a crash came between.
+		return enrollChannel(ctx, deps, d, execs)
 	}
-	pending := pairRecord{Intents: d.Core.Intents, Checksum: sum}
+	pending := pairRecord{Intents: d.Core.Intents, Checksum: sum, Start: d.Start}
 	for _, e := range execs {
 		pending.Executions = append(pending.Executions, e.ID)
 	}
@@ -612,7 +635,7 @@ func applyCoreEnroll(ctx context.Context, deps Deps, _ *herdr.Client, d stepData
 	if err := verifyCaller(caller); err != nil {
 		return fmt.Errorf("the pair is left pending: %v; run herdsman up %s --continue from a terminal", err, d.Route)
 	}
-	rec := pairRecord{Intents: d.Core.Intents, Checksum: sum, By: "herdsman up", PID: caller.PID, TTY: caller.TTY, Time: time.Now().UTC().Format(time.RFC3339)}
+	rec := pairRecord{Intents: d.Core.Intents, Checksum: sum, By: "herdsman up", PID: caller.PID, TTY: caller.TTY, Time: time.Now().UTC().Format(time.RFC3339), Start: d.Start}
 	for _, e := range execs {
 		rec.Executions = append(rec.Executions, e.ID)
 	}
@@ -640,15 +663,11 @@ func probeCoreEnroll(ctx context.Context, deps Deps, _ *herdr.Client, d stepData
 	if err != nil {
 		return ops.Unknown, err.Error(), nil
 	}
-	b, err := os.ReadFile(pairPath(d))
+	rec, err := readPair(pairPath(d), d.Start)
 	if errors.Is(err, os.ErrNotExist) {
 		return ops.Unknown, "the pair is not enrolled", nil
 	}
 	if err != nil {
-		return ops.Unknown, err.Error(), nil
-	}
-	var rec pairRecord
-	if err := json.Unmarshal(b, &rec); err != nil {
 		return ops.Unknown, err.Error(), nil
 	}
 	execs, err := cp.Enrollable(ctx, d.Core.Intents)
@@ -659,6 +678,27 @@ func probeCoreEnroll(ctx context.Context, deps Deps, _ *herdr.Client, d stepData
 		return ops.Unknown, "the pair's channel is not approved", nil
 	}
 	return ops.Matches, "", nil
+}
+
+// LaunchIntents are the core launches that starts and their verbs reserved,
+// never nil. A launch that cannot be read is an error: work could be left there.
+func LaunchIntents(list []*ops.Operation) ([]string, error) {
+	out := []string{}
+	for _, op := range list {
+		for _, st := range op.Steps {
+			if st.Effect != effectCoreSpawn {
+				continue
+			}
+			d, err := decode(st)
+			if err != nil || d.Core == nil {
+				return nil, fmt.Errorf("step %d of operation %s names no launch: %v", st.Ordinal, op.ID, err)
+			}
+			if !slices.Contains(out, d.Core.Launch.Intent) {
+				out = append(out, d.Core.Launch.Intent)
+			}
+		}
+	}
+	return out, nil
 }
 
 // coreLaunches lists the core launches a journaled start reserved, in start
@@ -674,6 +714,39 @@ func coreLaunches(op *ops.Operation) []core.Launch {
 		}
 	}
 	return out
+}
+
+// MayRunOf names the agents that the operations, starts and their verbs,
+// launched on herdr-core and that can still be at work. The launches of adopted
+// are left out: the caller goes on with those. Core is asked only about a
+// launch whose spawn step was reached in some operation.
+func MayRunOf(ctx context.Context, cp *core.Provider, launched []*ops.Operation, adopted *ops.Operation) []string {
+	var goOn []string
+	if adopted != nil {
+		for _, l := range coreLaunches(adopted) {
+			goOn = append(goOn, l.Intent)
+		}
+	}
+	var names []string
+	for _, op := range launched {
+		for _, st := range op.Steps {
+			if st.Effect != effectCoreSpawn {
+				continue
+			}
+			d, err := decode(st)
+			if err != nil || d.Core == nil {
+				names = append(names, "the agent of "+st.Key) // cannot be ruled out
+				continue
+			}
+			if slices.Contains(names, d.Core.Launch.AgentName) || slices.Contains(goOn, d.Core.Launch.Intent) {
+				continue
+			}
+			if cp.MayRun(ctx, d.Core.Launch, st.State != ops.StepPending) {
+				names = append(names, d.Core.Launch.AgentName)
+			}
+		}
+	}
+	return names
 }
 
 // liveRecords are the agent's executions the daemon still wants running, on
@@ -906,14 +979,23 @@ func (b *controlBuilder) planCoreControl() error {
 					b.add("lift the channel hold for "+name, effectCoreChanHold, "core-unhold:"+name, b.with(func(d *stepData) { d.Name = name }))
 				}
 			}
-			for _, name := range b.agents {
-				b.add("restore "+name, effectCoreResume, "core-resume:"+name, b.with(func(d *stepData) { d.Name = name }))
+			for _, l := range launches {
+				b.add("restore "+l.AgentName, effectCoreResume, "core-resume:"+l.AgentName, b.with(func(d *stepData) {
+					d.Name = l.AgentName
+					if unapproved(b.q.Start, b.q.Earlier, l.Intent) {
+						d.Unapproved = l.Intent
+					}
+				}))
 			}
 			startService(ServiceCheckpoint, "core-service:"+ServiceCheckpoint+"#"+strconv.Itoa(b.q.Generation))
 		}
 		if b.q.From == ControlStopped {
 			b.add("end the route's stopping phase", effectCoreRestart, "core-restart#"+strconv.Itoa(b.q.Generation), b.base)
 			var intents []string
+			predecessors, err := LaunchIntents(append([]*ops.Operation{b.q.Start}, b.q.Earlier...))
+			if err != nil {
+				return err
+			}
 			var briefs []stepData
 			for _, l := range launches {
 				fresh := remapLaunch(l)
@@ -943,7 +1025,7 @@ func (b *controlBuilder) planCoreControl() error {
 					}))
 				}
 				if br, ok := brief[l.AgentName]; ok {
-					briefs = append(briefs, step(func(c *coreData) { c.Brief, c.Reissue = br, true }))
+					briefs = append(briefs, step(func(c *coreData) { c.Brief, c.Reissue, c.Predecessors = br, true, predecessors }))
 				}
 			}
 			if enroll != nil {
@@ -1067,7 +1149,7 @@ func probeControlRow(_ context.Context, _ Deps, _ *herdr.Client, d stepData) (op
 
 // continueCore settles the person waits of a halted core start: a start line
 // a person says they submitted is done, and the steps that wait on the app,
-// the harness or a caller run again.
+// the harness or a caller run again, as does a brief that was not issued.
 func continueCore(e *ops.Engine, op *ops.Operation) error {
 	for _, st := range op.Steps {
 		if st.State != ops.StepIntended && st.State != ops.StepConflict {
@@ -1076,7 +1158,7 @@ func continueCore(e *ops.Engine, op *ops.Operation) error {
 		switch st.Effect {
 		case effectCoreAttach:
 			return e.Resolve(op.ID, st.Ordinal, ops.ResolveDone)
-		case effectCoreVisible, effectCoreReady, effectCoreEnroll:
+		case effectCoreVisible, effectCoreReady, effectCoreEnroll, effectCoreBrief:
 			return e.Resolve(op.ID, st.Ordinal, ops.ResolveRerun)
 		}
 	}

@@ -50,6 +50,12 @@ func TestAgentGetRejectsAnEmptyAnswer(t *testing.T) {
 	if _, err := herdr.New(srv.Socket).AgentGet(context.Background(), "x"); err == nil {
 		t.Fatal("no error for a malformed agent")
 	}
+	srv.Handle("agent.get", func(map[string]any) (any, string) {
+		return map[string]any{"agent": map[string]any{"name": "x"}}, ""
+	})
+	if _, err := herdr.New(srv.Socket).AgentGet(context.Background(), "x"); err == nil || !strings.Contains(err.Error(), "pane_id") {
+		t.Fatalf("an agent without a pane: %v", err)
+	}
 }
 
 func TestAgentListAndPaneList(t *testing.T) {

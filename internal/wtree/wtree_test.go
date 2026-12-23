@@ -445,6 +445,77 @@ func TestAPathIsNotAMovedWorktreesOldPlace(t *testing.T) {
 	}
 }
 
+func TestASharedNameSelectsNothing(t *testing.T) {
+	rows := []Row{
+		{Task: "foo", Branch: "one", Path: "/a/foo"},
+		{Task: "foo", Branch: "two", Path: "/b/foo"},
+		{Task: "bar", Branch: "foo", Path: "/c/bar"},
+		{Task: "x", Branch: "both", Path: "/c/x"},
+		{Task: "y", Branch: "both", Path: "/c/y"},
+	}
+	for name, want := range map[string]string{"foo": "/a/foo, /b/foo", "both": "/c/x, /c/y"} {
+		for _, selector := range []Selector{{Kind: SelectName, Value: name}, {Kind: SelectPrevious}} {
+			row, err := ResolveSelector(selector, SelectContext{Rows: rows, Previous: name})
+			var shared *AmbiguousError
+			if !errors.As(err, &shared) || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: %+v %v", name, row, err)
+			}
+		}
+	}
+	for name, want := range map[string]string{"one": "/a/foo", "two": "/b/foo", "/b/foo": "/b/foo"} {
+		if row, err := ResolveSelector(Selector{Kind: SelectName, Value: name}, SelectContext{Rows: rows}); err != nil || row.Path != want {
+			t.Errorf("%s: %+v %v", name, row, err)
+		}
+	}
+}
+
+// The tree that was left is that tree, never the one its folder was in.
+func TestAPreviousPathIsExact(t *testing.T) {
+	rows := []Row{{Task: "main", Path: "/src"}, {Task: "foo", Path: "/src/trees/foo"}}
+	for previous, want := range map[string]string{"/src/trees/foo": "foo", "/src": "main", "/src/trees/gone": ""} {
+		row, err := ResolveSelector(Selector{Kind: SelectPrevious}, SelectContext{Rows: rows, Previous: previous})
+		if row.Task != want || (err == nil) != (want != "") {
+			t.Errorf("%s: %+v %v", previous, row, err)
+		}
+	}
+}
+
+func TestTreeAtIsTheTreeItself(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "two", "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for link, to := range map[string]string{"one": "two", "three": "two", "loop": "loop"} {
+		if err := os.Symlink(to, filepath.Join(root, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	one, two, three := Row{Task: "one", Path: root + "/one"}, Row{Task: "two", Path: root + "/two"}, Row{Task: "three", Path: root + "/three"}
+	for _, c := range []struct {
+		path, want string
+		rows       []Row
+		refused    bool
+	}{
+		{path: two.Path, want: "two", rows: []Row{one, two, three}},
+		{path: one.Path, want: "two", rows: []Row{one, two, three}},
+		{path: two.Path, want: "one", rows: []Row{one}},
+		{path: two.Path, rows: []Row{one, three}, refused: true},
+		{path: two.Path + "/sub", rows: []Row{two}},
+		{path: root + "/gone", rows: []Row{two}},
+		{path: root + "/loop", rows: []Row{two}, refused: true},
+		{path: "two", rows: []Row{two}},
+		{path: "", rows: []Row{two}},
+	} {
+		row, found, err := TreeAt(c.rows, c.path)
+		if row.Task != c.want || found != (c.want != "") || (err != nil) != c.refused {
+			t.Errorf("%s: %+v %v %v", c.path, row, found, err)
+		}
+	}
+}
+
 func TestResolveSelectorFailures(t *testing.T) {
 	rows := selectorRows()
 	cases := []struct {
@@ -1687,8 +1758,10 @@ func TestABareRepositoryCollectsItsLinkedWorktrees(t *testing.T) {
 }
 
 func TestComposeNameKeepsOnlyWhatComposeAllows(t *testing.T) {
-	if got := composeName("My.Repo-fix_1"); got != "my-repo-fix_1" {
-		t.Fatalf("%q", got)
+	for name, want := range map[string]string{"My.Repo-fix_1": "my-repo-fix_1", "_app-fix": "app-fix", ".dot_-files-a": "dot_-files-a", "9lives-a": "9lives-a"} {
+		if got := composeName(name); got != want {
+			t.Errorf("%q: %q, want %q", name, got, want)
+		}
 	}
 }
 

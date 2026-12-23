@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/arafathusayn/herdsman/internal/gitrefs"
 )
 
 // Options says what to capture and where.
@@ -108,6 +110,14 @@ func Take(ctx context.Context, opts Options) (m *Manifest, err error) {
 	if err != nil {
 		return nil, err
 	}
+	gitDir, err := gitPath(ctx, root, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return nil, err
+	}
+	identity, err := gitrefs.IdentityOf(gitDir)
+	if err != nil {
+		return nil, err
+	}
 	existing := firstExisting(filepath.Dir(opts.Dest))
 	if err := makeFolder(opts.Dest); err != nil {
 		return nil, err
@@ -126,7 +136,7 @@ func Take(ctx context.Context, opts Options) (m *Manifest, err error) {
 
 	m = &Manifest{
 		Schema: SchemaVersion, Task: opts.Task, Op: opts.Op, StartedAt: started.UTC(),
-		Worktree: root, WorktreeMode: uint32(info.Mode().Perm()), SnapshotRef: ref,
+		Worktree: root, WorktreeIdentity: &identity, WorktreeMode: uint32(info.Mode().Perm()), SnapshotRef: ref,
 		FileCap: opts.FileCap, Rebuildable: append([]string{}, opts.Rebuildable...),
 	}
 	if m.ObjectFormat, err = gitText(ctx, root, "rev-parse", "--show-object-format"); err != nil {

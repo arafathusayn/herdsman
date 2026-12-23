@@ -18,9 +18,10 @@ func (f *cleanFixture) config(text string) {
 	}
 }
 
-func (f *cleanFixture) cleanTask(req WorktreeCleanRequest) WorktreeCleanReport {
+// cleanTask plans a task's tree and frees it.
+func (f *cleanFixture) cleanTask(task string, req WorktreeCleanRequest) WorktreeCleanReport {
 	f.t.Helper()
-	req.Dir = f.main
+	req.Dir, req.Trees = f.main, plannedTrees(f.t, f.plan(WorktreeCleanPlanRequest{Selector: task}).Plans)
 	resp, err := f.svc.Clean(context.Background(), req)
 	if err != nil {
 		f.t.Fatal(err)
@@ -91,7 +92,7 @@ func TestAConfiguredPatternDecidesWhatIsRebuildable(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	report := f.cleanTask(WorktreeCleanRequest{Tasks: []string{"a"}, PullRequestHeads: map[string]string{}})
+	report := f.cleanTask("a", WorktreeCleanRequest{PullRequestHeads: map[string]string{}})
 	if report.Error != "" {
 		t.Fatal(report.Error)
 	}
@@ -107,7 +108,7 @@ func TestABadSnapshotSectionStopsPlanAndClean(t *testing.T) {
 	if _, err := f.svc.CleanPlan(context.Background(), WorktreeCleanPlanRequest{Dir: f.main, Selector: "a"}); err == nil {
 		t.Error("plan")
 	}
-	if _, err := f.svc.Clean(context.Background(), WorktreeCleanRequest{Dir: f.main, Tasks: []string{"a"}, PullRequestHeads: map[string]string{}}); err == nil {
+	if _, err := f.svc.Clean(context.Background(), WorktreeCleanRequest{Dir: f.main, PullRequestHeads: map[string]string{}}); err == nil {
 		t.Error("clean")
 	}
 }
@@ -123,7 +124,7 @@ func TestTheFirstCleanOfARepositoryShowsTheRebuildableSetOnce(t *testing.T) {
 	if again := f.plan(WorktreeCleanPlanRequest{Selector: "a"}); len(again.FirstRebuildable) == 0 {
 		t.Fatal("a plan alone changed nothing, so the set is still unseen")
 	}
-	if report := f.cleanTask(WorktreeCleanRequest{Tasks: []string{"a"}, PullRequestHeads: map[string]string{}}); report.Error != "" {
+	if report := f.cleanTask("a", WorktreeCleanRequest{PullRequestHeads: map[string]string{}}); report.Error != "" {
 		t.Fatal(report.Error)
 	}
 	if later := f.plan(WorktreeCleanPlanRequest{Selector: "b"}); len(later.FirstRebuildable) != 0 {
@@ -134,7 +135,7 @@ func TestTheFirstCleanOfARepositoryShowsTheRebuildableSetOnce(t *testing.T) {
 func TestArchiveOnlyPassesThroughAndKeepsTheTree(t *testing.T) {
 	f := newCleanFixture(t, `[]`)
 	tree, _ := f.addTask("a", false, time.Unix(1000, 0))
-	report := f.cleanTask(WorktreeCleanRequest{Tasks: []string{"a"}, ArchiveOnly: true, PullRequestHeads: map[string]string{}})
+	report := f.cleanTask("a", WorktreeCleanRequest{ArchiveOnly: true, PullRequestHeads: map[string]string{}})
 	if report.Error != "" || !report.ArchiveOnly || report.Snapshot == "" {
 		t.Fatalf("%+v", report)
 	}
@@ -157,5 +158,23 @@ func TestThePlanSaysAnEquivalentBranchGoesOnlyWithTheFlag(t *testing.T) {
 	}
 	if got := f.plan(WorktreeCleanPlanRequest{Selector: "a", DeleteBranch: true}).Plans[0].BranchAction; got != "delete" {
 		t.Fatalf("with the flag: %s", got)
+	}
+}
+
+func TestCleanHoldsToTheConfiguredSnapshotCap(t *testing.T) {
+	f := newCleanFixture(t, "[]")
+	f.svc.ConfigDir = filepath.Join(f.root, "user")
+	if err := os.MkdirAll(f.svc.ConfigDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.svc.ConfigDir, "config.toml"), []byte("[retention]\ncap = \"1\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tree, _ := f.addTask("a", true, time.Unix(1000, 0))
+	if report := f.cleanTask("a", WorktreeCleanRequest{}); report.Error == "" {
+		t.Fatalf("a snapshot over the cap was taken: %+v", report)
+	}
+	if _, err := os.Stat(tree); err != nil {
+		t.Fatal(err)
 	}
 }

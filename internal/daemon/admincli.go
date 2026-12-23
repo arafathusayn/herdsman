@@ -317,7 +317,7 @@ func (a *AdminEnv) run(ph, home string) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cfg := Config{PrivateHome: ph, Home: home, Version: a.Version, Executable: a.Executable, HerdrSocket: herdrDefaultSocket(), Log: logf, Inspect: a.Inspect, Sink: a.automationSink(ph, logf),
-		RetentionPolicy: configuredRetention(append(os.Environ(), "HOME="+home))}
+		RetentionPolicy: configuredRetention("", append(os.Environ(), "HOME="+home))}
 	if a.WatchdogControl != nil {
 		start := a.WatchdogControl
 		stateDir := filepath.Join(ph, "watchdog")

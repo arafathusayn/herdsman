@@ -89,6 +89,7 @@ func TestMessageRoundTrips(t *testing.T) {
 	for _, text := range []string{
 		"feat(x)!: a\n\nwhy\n\nRefs #1\nAcked-by: b",
 		"fix: a\n\nBREAKING CHANGE: c",
+		"fix: a\n\nBREAKING CHANGE: #12 is no longer read",
 		"docs: a",
 	} {
 		message, err := Parse(text)

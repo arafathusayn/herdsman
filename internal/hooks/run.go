@@ -11,6 +11,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/arafathusayn/herdsman/internal/gitrefs"
 )
 
 const killGrace = 2 * time.Second
@@ -28,6 +30,10 @@ type Runner struct {
 	LogDir string
 	Dir    string
 	Env    Env
+	// Tree, when set, is the worktree of the repository Common that must stand
+	// at Dir. Each command is refused once another one does.
+	Common string            `json:",omitempty"`
+	Tree   *gitrefs.Identity `json:",omitempty"`
 	// Environ is the commands' base environment; nil means this process's.
 	Environ []string
 }
@@ -89,6 +95,9 @@ func (r *Runner) execute(ctx context.Context, hook string, plan Plan, folder str
 			if done.Exit != 0 && failure == nil {
 				result.OK = false
 				failure = &FailedError{Hook: hook, Name: done.Name, Exit: done.Exit}
+				if done.refused != nil {
+					failure = fmt.Errorf("hook %s: command %q did not run: %w", hook, done.Name, done.refused)
+				}
 			}
 		}
 		if failure != nil {
@@ -118,6 +127,14 @@ func (r *Runner) runOne(ctx context.Context, hook string, command Planned, logPa
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = killGrace
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	// The last thing before the start, because the commands before this one can
+	// have moved or replaced the tree.
+	if r.Tree != nil {
+		if result.refused = r.Tree.Check(r.Common, r.Dir); result.refused != nil {
+			fmt.Fprintln(log, "hook did not start:", result.refused)
+			return result
+		}
+	}
 	err = cmd.Run()
 	result.TimedOut = errors.Is(limited.Err(), context.DeadlineExceeded)
 	var exit *exec.ExitError

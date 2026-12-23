@@ -153,6 +153,37 @@ func (p *Provider) EnsureExecution(ctx context.Context, in runtime.Intent) (runt
 	return runtime.Ensured{Outcome: runtime.OutcomeCreated, Execution: inspection(t, rec.Evidence)}, nil
 }
 
+// MayRun reports whether an execution of the launch can still be at work. Only
+// a clear answer that it is not counts as one: what cannot be read, or cannot
+// be told apart, may run. A recovery shell left at its address is not it. Core
+// is not asked when the journal never reached the launch's spawn: the spawn
+// records the execution before it asks core for a terminal, so a launch without
+// a record has none.
+func (p *Provider) MayRun(ctx context.Context, l Launch, reached bool) bool {
+	rec, known, err := p.Records.ByIntent(ctx, l.Intent)
+	if err != nil {
+		return true
+	}
+	if !reached && !known {
+		return false
+	}
+	c, err := p.Dial(ctx)
+	if err != nil {
+		return true
+	}
+	defer c.Close()
+	found, err := Reconcile(ctx, c, p.procs(), l, rec.Evidence)
+	switch {
+	case err != nil, found.Verdict == Adopt, found.Verdict == Conflict && found.Terminal.Address == "":
+		return true
+	case registered(rec):
+		alive, err := Alive(p.procs(), rec.Evidence)
+		return alive || err != nil
+	}
+	// A terminal that was started and that core knows nothing of.
+	return found.Verdict == Absent && known && running(rec) && rec.TerminalAddress != ""
+}
+
 func inspection(t hc.Terminal, ev runtime.ProcessEvidence) runtime.Inspection {
 	ins := runtime.Inspection{Exists: true, TerminalAddress: t.Address, Evidence: ev, Kind: ""}
 	ins.Observation.Process = runtime.ProcessStarting

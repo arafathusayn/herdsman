@@ -155,3 +155,67 @@ func TestAccountMigrationHoldsTheRecords(t *testing.T) {
 		t.Errorf("newest account schema %d", got)
 	}
 }
+
+// A change that fails after a restart is taken back like one that fails at
+// once: the folders of a project never keep different names.
+func TestRestartTakesBackAChangeItCannotFinish(t *testing.T) {
+	s, db := openStore(t)
+	p := mustProject(t, s, "orchard")
+	first, second := twoBound(t, s, p)
+	before := readConfig(t, first)
+	crashAt(t, db, "step:0:done", func(s *project.Store) {
+		s.UpdateProject(p.ID, project.ProjectPatch{Name: ptr("grove")})
+	})
+	if readConfig(t, first) == before {
+		t.Fatal("the crash came before the first edit")
+	}
+	lockFolder(t, second)
+	restart(t, db)
+	if got := readConfig(t, first); got != before {
+		t.Errorf("the first folder kept the new name:\n%s", got)
+	}
+	got, err := s.GetProject(p.ID)
+	if err != nil || got.Name != "orchard" {
+		t.Errorf("%+v %v", got, err)
+	}
+}
+
+// A process can end after it took an edit back and before it recorded the
+// failure. The restart then finishes the change, with that edit made again.
+func TestRestartRepeatsAnEditThatWasTakenBack(t *testing.T) {
+	s, db := openStore(t)
+	p := mustProject(t, s, "orchard")
+	first, second := twoBound(t, s, p)
+	before := readConfig(t, first)
+	crashAt(t, db, "step:1:intended", func(s *project.Store) {
+		s.UpdateProject(p.ID, project.ProjectPatch{Name: ptr("grove")})
+	})
+	writeConfig(t, first, before)
+	restart(t, db)
+	for _, d := range []string{first, second} {
+		if !strings.Contains(readConfig(t, d), `name = "grove"`) {
+			t.Errorf("%s:\n%s", d, readConfig(t, d))
+		}
+	}
+	got, err := s.GetProject(p.ID)
+	if err != nil || got.Name != "grove" {
+		t.Errorf("%+v %v", got, err)
+	}
+}
+
+// What a person wrote between the crash and the restart is theirs.
+func TestRestartKeepsAnEditMadeSinceTheCrash(t *testing.T) {
+	s, db := openStore(t)
+	p := mustProject(t, s, "orchard")
+	first, second := twoBound(t, s, p)
+	crashAt(t, db, "step:0:done", func(s *project.Store) {
+		s.UpdateProject(p.ID, project.ProjectPatch{Name: ptr("grove")})
+	})
+	edited := readConfig(t, first) + "\n[mine]\nx = 1\n"
+	writeConfig(t, first, edited)
+	lockFolder(t, second)
+	restart(t, db)
+	if got := readConfig(t, first); got != edited {
+		t.Errorf("the edit was overwritten:\n%s", got)
+	}
+}

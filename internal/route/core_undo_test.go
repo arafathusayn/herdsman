@@ -117,6 +117,76 @@ func TestUndoneCoreDeleteResumesUnderFreshLaunches(t *testing.T) {
 	}
 }
 
+// A core start in a folder an earlier start of the day left does not read that
+// start's pair or reports as its own, and its delete has its own snapshot.
+func TestACoreStartInAKeptFolderDoesItsOwnSteps(t *testing.T) {
+	r := newCoreRig(t)
+	for _, args := range [][]string{{"init", "-q"}, {"-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "--allow-empty", "-m", "base"}} {
+		if out, err := exec.Command("git", append([]string{"-C", r.repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	r.recovery = &pipeline{repo: r.repo}
+	r.down = func(context.Context, string, string) error { r.downs++; return nil }
+	r.w.OpenApp()
+	e, closeDB := r.engine()
+	defer closeDB()
+	q := r.request()
+	q.NoAdjutant = true
+	removal := func(start *ops.Operation) (stop, del *ops.Operation) {
+		t.Helper()
+		stop = drive(t, e, controlPlan(t, start, route.VerbStop, 1, nil).Spec)
+		if stop.State != ops.OpDone {
+			t.Fatalf("stop: %s %q", stop.State, lastError(stop))
+		}
+		del = drive(t, e, controlPlan(t, start, route.VerbDelete, 2, func(q *route.ControlRequest) { q.KeepFolder = true }).Spec)
+		if del.State != ops.OpDone {
+			t.Fatalf("delete: %s %q", del.State, lastError(del))
+		}
+		return stop, del
+	}
+	p, start := startedCoreRoute(t, r, e, q)
+	_, first := removal(start)
+
+	r.callers = route.NewCallers()
+	again := r.plan(q)
+	again.Spec.Key += "#2"
+	op := drive(t, e, again.Spec)
+	if _, approved, err := route.CorePairState(op); err != nil || approved {
+		t.Fatalf("the new start's pair is approved before it was enrolled: %v %v", approved, err)
+	}
+	r.attestShell(again.Key)
+	for i := 0; op.State != ops.OpDone; i++ {
+		if i > 8 || op.State == ops.OpFailed {
+			t.Fatalf("the second start: %s %q", op.State, lastError(op))
+		}
+		if err := route.Continue(e, r.callers, again, op, nil); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		if op, err = e.Drive(context.Background(), op.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, approved, err := route.CorePairState(op); err != nil || !approved {
+		t.Fatalf("the enrolled pair: %v %v", approved, err)
+	}
+	stop, second := removal(op)
+	outcomes := map[string]bool{}
+	for _, ev := range r.w.EventsOf("report_outcome") {
+		outcomes[ev.Execution] = true
+	}
+	if execs, _ := r.w.Records.List(context.Background(), r.repo, "harbor"); len(outcomes) != len(execs) || len(execs) != 2 {
+		t.Errorf("report outcomes for %d of %d executions", len(outcomes), len(execs))
+	}
+	if record, err := route.ReadControlRecord(p.Folder); err != nil || record.Operation != stop.ID {
+		t.Errorf("the last record is %+v %v, not the stop's", record, err)
+	}
+	if route.SnapshotOf(first) == route.SnapshotOf(second) {
+		t.Errorf("both deletes name the snapshot %s", route.SnapshotOf(first))
+	}
+}
+
 // A finished delete names the channel it forgot; a delete of a route without
 // an inbox names none, and nor does another operation.
 func TestForgottenChannelOfADelete(t *testing.T) {

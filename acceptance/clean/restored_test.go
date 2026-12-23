@@ -25,7 +25,7 @@ func TestARestoredTreeIsKnownToTheTaskRecordsAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := daemon.RecordRestoredTree(ctx, recovery, report.Snapshot, result.Target); err != nil {
+	if err := daemon.RecordRestoredTree(ctx, recovery, report.Snapshot, result); err != nil {
 		t.Fatal(err)
 	}
 	state, err := wtree.OpenState(filepath.Join(g.main, ".git"))

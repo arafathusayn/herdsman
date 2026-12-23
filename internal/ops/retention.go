@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
+	"github.com/arafathusayn/herdsman/internal/gitrefs"
 	"github.com/arafathusayn/herdsman/internal/snapshot"
 )
 
@@ -202,6 +203,9 @@ type SnapshotRequest struct {
 	Worktree    string   `json:"worktree"`
 	Rebuildable []string `json:"rebuildable,omitempty"`
 	FileCap     int64    `json:"file_cap,omitempty"`
+	// Store is the common git folder that keeps the snapshot, when that is not
+	// the worktree's own. A clone's own goes with the clone.
+	Store string `json:"store,omitempty"`
 }
 
 // SnapshotStep is the step a destructive operation puts before the steps that
@@ -311,7 +315,13 @@ func (fx snapshotEffect) Apply(ctx context.Context, st Step) error {
 	if err != nil {
 		return err
 	}
-	dest := filepath.Join(common, "herdsman", "snapshots", st.OpID)
+	// A clone is restored as a repository of its own, because another one can
+	// stand at its path by then. So the snapshot names none.
+	repo, keeper := common, common
+	if q.Store != "" && !gitrefs.SamePlace(q.Store, common) {
+		repo, keeper = "", q.Store
+	}
+	dest := filepath.Join(keeper, "herdsman", "snapshots", st.OpID)
 	if err := os.RemoveAll(dest); err != nil {
 		return err
 	}
@@ -327,12 +337,16 @@ func (fx snapshotEffect) Apply(ctx context.Context, st Step) error {
 		if err := admit(c, limits.Cap, size); err != nil {
 			return err
 		}
-		_, err := c.Exec("INSERT INTO snapshots(id, task, dir, repo, size, created) VALUES (?,?,?,?,?,?)", st.OpID, q.Task, dest, common, size, r.eng.now())
+		_, err := c.Exec("INSERT INTO snapshots(id, task, dir, repo, size, created) VALUES (?,?,?,?,?,?)", st.OpID, q.Task, dest, repo, size, r.eng.now())
 		return err
 	})
 	if err != nil {
 		_, refErr := runGit(ctx, common, "update-ref", "-d", m.SnapshotRef)
 		return errors.Join(err, refErr, os.RemoveAll(dest))
+	}
+	if repo == "" {
+		// Pruning cannot find the ref, and the bundle does without it.
+		_, _ = runGit(ctx, common, "update-ref", "-d", m.SnapshotRef)
 	}
 	return nil
 }
@@ -344,12 +358,16 @@ func (r *Recovery) Register(rec SnapshotRecord, content string) error {
 	if _, err := r.snapshotByID(rec.ID); err == nil || !errors.Is(err, ErrNotFound) {
 		return err
 	}
+	limits, err := r.limits()
+	if err != nil {
+		return err
+	}
 	size, err := treeSize(content)
 	if err != nil {
 		return err
 	}
 	return r.eng.tx(func(c store.Conn) error {
-		if err := admit(c, r.opt.Retention.Cap, size); err != nil {
+		if err := admit(c, limits.Cap, size); err != nil {
 			return err
 		}
 		_, err := c.Exec("INSERT INTO snapshots(id, task, dir, repo, size, created) VALUES (?,?,?,?,?,?)", rec.ID, rec.Task, rec.Dir, rec.Repo, size, r.eng.now())

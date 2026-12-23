@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/gitrefs"
 	"github.com/arafathusayn/herdsman/internal/wtree"
 
 	"github.com/arafathusayn/herdsman/internal/approvals"
@@ -281,6 +283,53 @@ func TestRunMapFormIsConcurrent(t *testing.T) {
 	result, err := r.Run(context.Background(), "pre-start", planOf(t, map[string]any{"a": wait(a, b), "b": wait(b, a)}))
 	if err != nil {
 		t.Fatalf("%v %+v", err, result)
+	}
+}
+
+// Every command is checked for itself, those of one step too, whether the hook
+// runs here or in the background.
+func TestNoCommandStartsOnceAnotherTreeStandsThere(t *testing.T) {
+	r, dir := runner(t)
+	tree := filepath.Join(dir, "tree")
+	repository := func() {
+		if out, err := exec.Command("git", "init", "-q", tree).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	repository()
+	identity, err := gitrefs.IdentityAt(filepath.Join(tree, ".git"), tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Dir, r.Common, r.Tree = tree, filepath.Join(tree, ".git"), &identity
+	plan := planOf(t, []any{"touch first", map[string]any{"one": "touch one", "two": "touch two"}})
+	if result, err := r.Run(context.Background(), "pre-start", plan); err != nil || len(result.Commands) != 3 {
+		t.Fatalf("%+v %v", result, err)
+	}
+	if err := os.Rename(tree, tree+"-saved"); err != nil {
+		t.Fatal(err)
+	}
+	repository()
+	result, err := r.Run(context.Background(), "pre-start", plan[1:])
+	if err == nil || !strings.Contains(err.Error(), "did not run") || !strings.Contains(err.Error(), "no longer") || len(result.Commands) != 2 {
+		t.Fatalf("%+v %v", result, err)
+	}
+	for _, command := range result.Commands {
+		if log, _ := os.ReadFile(command.Log); command.Exit != -1 || !strings.Contains(string(log), "did not start") {
+			t.Errorf("%+v: %s", command, log)
+		}
+	}
+	logs, err := r.Start("pre-start", plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := awaitResult(t, logs); result.OK || len(result.Commands) != 1 {
+		t.Errorf("%+v", result)
+	}
+	for _, name := range []string{"first", "one", "two"} {
+		if _, err := os.Stat(filepath.Join(tree, name)); err == nil {
+			t.Errorf("%s ran in the other tree", name)
+		}
 	}
 }
 
