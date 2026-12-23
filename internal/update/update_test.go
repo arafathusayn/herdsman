@@ -283,16 +283,23 @@ func TestSyncDirIgnoresAMissingFolder(t *testing.T) {
 }
 
 func TestReplaceRefusesPackageManagerInstall(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "Caskroom", "herdsman", "1.0.0")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	exe := filepath.Join(dir, "herdsman")
-	if err := os.WriteFile(exe, []byte("old"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := Replace(context.Background(), exe, []byte("new"), "1.2.0", okSmoke); !errors.Is(err, ErrManaged) {
-		t.Fatalf("got %v", err)
+	for folder, hint := range map[string]string{
+		"Caskroom/herdsman/1.0.0":         "brew upgrade --cask herdsman",
+		"Caskroom/herdsman@preview/1.0.0": "brew upgrade --cask herdsman@preview",
+		"Cellar/herdsman/1.0.0":           "brew upgrade --cask herdsman",
+	} {
+		dir := filepath.Join(t.TempDir(), filepath.FromSlash(folder))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		exe := filepath.Join(dir, "herdsman")
+		if err := os.WriteFile(exe, []byte("old"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		err := Replace(context.Background(), exe, []byte("new"), "1.2.0", okSmoke)
+		if !errors.Is(err, ErrManaged) || !strings.HasSuffix(err.Error(), hint) {
+			t.Fatalf("%s: got %v, want the hint %q", folder, err, hint)
+		}
 	}
 }
 
