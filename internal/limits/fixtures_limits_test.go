@@ -924,7 +924,8 @@ type fakeNoticeService struct {
 
 func (f *fakeNoticeService) Wait(ctx context.Context, _ *daemonv1.NoticeServiceWaitRequest) (*daemonv1.NoticeServiceWaitResponse, error) {
 	f.waitCalls.Add(1)
-	timer := time.NewTimer(time.Duration(fixtureLifetimeSeconds) * time.Second)
+	// Return so the command polls again and exercises the poll-again path.
+	timer := time.NewTimer(30 * time.Second)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
@@ -1039,11 +1040,8 @@ func (f *fakeMessageService) Wait(ctx context.Context, req *daemonv1.WaitRequest
 	if req.GetWaitMs() == 0 {
 		return &daemonv1.WaitResponse{}, nil
 	}
-	d := time.Duration(req.GetWaitMs()) * time.Millisecond
-	if floor := time.Duration(fixtureLifetimeSeconds) * time.Second; d < floor {
-		d = floor
-	}
-	timer := time.NewTimer(d)
+	// Return so the command polls again and exercises the poll-again path.
+	timer := time.NewTimer(time.Duration(req.GetWaitMs()) * time.Millisecond)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
