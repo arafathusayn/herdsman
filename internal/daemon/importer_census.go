@@ -42,15 +42,18 @@ var censusRules = []censusRule{
 	{under("herdr-mutation.lock/"), "stays in place: the input lock"},
 	{under("approvals/"), "stays in place: the gate's files"},
 	{func(rel string) bool { return rel == "state/route.lock" || strings.HasPrefix(rel, "state/route.lock/") }, "stays in place: the route ownership lock"},
-	{stateFile("boundary-tainted", "exposure-pending"), "stays in place: the boundary files (section 6)"},
+	{stateFile("boundary-tainted"), "stays in place: the boundary files (section 6)"},
+	{under("state/exposure-pending/"), "stays in place: the boundary files (section 6)"},
 	{under("state/legacy/"), "legacy evidence: the contract 2 legacy folder"},
 	{func(rel string) bool {
 		return rel == "setup" || rel == "setup.json" || strings.HasPrefix(rel, "setup/")
 	}, "legacy evidence: the setup proof; HUMAN until setup writes version 3"},
 	{stateFile("ring-*"), "not imported: courier ring marker, file channel service state"},
 	{stateFile("automation-held", "card-visible-*"), "not imported: card watcher service state; the daemon's watcher decides afresh"},
-	{stateFile("heartbeat", "watch-heartbeat", "diagnostic-*", "agent-list-failures", "allocations", "allocations-seeded",
+	{stateFile("heartbeat", "watch-heartbeat", "diagnostic-*", "agent-list-failures", "allocations-seeded",
 		"blocked-*", "count-*", "wait-*", "timing.json"), "not imported: file channel service state"},
+	{under("state/allocations/"), "not imported: file channel service state"},
+	{func(rel string) bool { return rel == "pair-approval.json" }, "legacy evidence: who approved the pair in file mode"},
 	{func(rel string) bool {
 		top, _, _ := strings.Cut(rel, "/")
 		return top == "channel.lock" || top == "courier.lock" || top == "watch.lock"
@@ -123,14 +126,17 @@ func (im *importer) classify(rel string) (string, *APIError) {
 	if len(parts) != 3 {
 		return "", nil
 	}
-	box, e := im.isBox(parts[0])
-	if e != nil || !box {
+	party, e := im.partyState(parts[0])
+	if e != nil || party == "" {
 		return "", e
 	}
 	switch parts[1] {
 	case "tmp", "recovery":
 		return "partial-write", nil
 	case "new":
+		if party == "retired" {
+			return "legacy evidence: queued for a retired name; it stays for the human", nil
+		}
 		// The daemon serves the adopted route from its files, and its
 		// intake delivers new/ at the route's first open (to ready/, or
 		// to quarantine/ with a sender notice).
@@ -141,11 +147,11 @@ func (im *importer) classify(rel string) (string, *APIError) {
 	return "", nil
 }
 
-// isBox reports a mailbox of the imported pair.
-func (im *importer) isBox(name string) (bool, *APIError) {
-	n := int64(0)
-	if err := im.tx.Query(`SELECT count(*) FROM parties WHERE name = ?`, []any{name}, func(r store.Row) error { n = r.Int64(0); return nil }); err != nil {
-		return false, importErr("party %s: %v", name, err)
+// partyState is the state of the imported party with a mailbox's name, or "".
+func (im *importer) partyState(name string) (string, *APIError) {
+	state := ""
+	if err := im.tx.Query(`SELECT state FROM parties WHERE name = ?`, []any{name}, func(r store.Row) error { state = r.Text(0); return nil }); err != nil {
+		return "", importErr("party %s: %v", name, err)
 	}
-	return n == 1, nil
+	return state, nil
 }
