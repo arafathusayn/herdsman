@@ -375,6 +375,50 @@ func TestARetryLeavesAPaneThatGotTheLabelMeanwhile(t *testing.T) {
 	}
 }
 
+// The same holds when the label goes to that pane after a retry that closed the
+// route's own pane and could not open another.
+func TestARetryLeavesAPaneThatGotTheLabelBetweenRetries(t *testing.T) {
+	r := newRig(t)
+	e, done := r.engine()
+	defer done()
+	p := r.plan(r.request("claude --model opus", "codex"))
+	r.attest(p.Key)
+	i := checkpointerStep(p.Spec)
+	failed := drive(t, e, failingAfter(t, p.Spec, i))
+	c := herdr.New(r.srv.Socket)
+	var split struct {
+		Pane struct {
+			PaneID string `json:"pane_id"`
+		} `json:"pane"`
+	}
+	if err := c.Call(t.Context(), "pane.split", map[string]any{"target_pane_id": r.world.PaneByLabel("checkpointer"), "direction": "right"}, &split); err != nil {
+		t.Fatal(err)
+	}
+	theirs := split.Pane.PaneID
+	r.closePane("orchestrator")
+	r.srv.Handle("pane.close", func(q map[string]any) (any, string) {
+		pane, _ := q["pane_id"].(string)
+		r.world.Destroy(pane)
+		r.srv.Handle("pane.split", func(map[string]any) (any, string) { return nil, "internal" })
+		r.srv.Handle("tab.create", func(map[string]any) (any, string) { return nil, "internal" })
+		return map[string]any{"type": "ok"}, ""
+	})
+	second := drive(t, e, retried(t, p.Spec, failed, 2))
+	if second.State != ops.OpFailed || r.world.PaneByLabel("checkpointer") != "" {
+		t.Fatalf("the retry that cannot open a pane: %s: %s", second.State, lastError(second))
+	}
+	if err := c.Call(t.Context(), "pane.rename", map[string]any{"pane_id": theirs, "label": "checkpointer"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	op := drive(t, e, retried(t, p.Spec, second, 3))
+	if op.State != ops.OpFailed || !strings.Contains(lastError(op), "herdr pane close "+theirs) {
+		t.Errorf("the next retry: %s: %s", op.State, lastError(op))
+	}
+	if in := r.world.Inputs(theirs); len(in) != 0 {
+		t.Errorf("the other pane got %v", in)
+	}
+}
+
 // checkpointerStep is the ordinal of the step that starts the checkpointer.
 func checkpointerStep(spec ops.Spec) int {
 	return slices.IndexFunc(spec.Steps, func(st ops.StepSpec) bool { return st.Key == "service:checkpointer" })
