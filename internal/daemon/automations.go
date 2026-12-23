@@ -118,8 +118,8 @@ func (s *AutomationSink) Deliver(ctx context.Context, ev ops.OutboxEvent) error 
 
 // RoutePause returns the built-in that sends each of a route's agents the
 // interrupt key, which the agent acts on at its next turn boundary. An agent
-// that cannot be reached does not stop the others; reaching none is a failure,
-// so that the log never claims a pause that did not happen.
+// that cannot be reached does not stop the others, but it is a failure, so that
+// the log never claims a pause while an agent may still be working.
 func RoutePause(client *herdr.Client, agents func(context.Context, automations.Event) ([]string, error)) automations.Builtin {
 	return func(ctx context.Context, ev automations.Event) error {
 		route := ev.Values["route"]
@@ -145,6 +145,9 @@ func RoutePause(client *herdr.Client, agents func(context.Context, automations.E
 		}
 		if reached == 0 {
 			return fmt.Errorf("route pause: no agent of %s was reached: %w", route, errors.Join(failures...))
+		}
+		if len(failures) > 0 {
+			return fmt.Errorf("route pause: %d of %d agents of %s were not reached: %w", len(failures), len(names), route, errors.Join(failures...))
 		}
 		return nil
 	}

@@ -95,3 +95,44 @@ func TestAJournaledStartWithAnEnvironmentOfItsOwnIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// A start the profile lets begin may go on while the profile stays the same.
+func TestAnAdmittedRestrictedStartIsAdmittedAgain(t *testing.T) {
+	restricted := policy.Policy{Profile: policy.ProfileRestricted}
+	r, c := newRig(t), newCoreRig(t)
+	for _, backend := range []string{"tui", "core"} {
+		for _, solo := range []bool{false, true} {
+			for _, manual := range []bool{false, true} {
+				q := r.request("codex", "codex")
+				if backend == "core" {
+					q = c.request()
+					q.AdjutantCommand, q.OrchestratorCommand = "codex --no-daemon", "codex --no-daemon"
+					q.Core.NoticeSocket = "/srv/worker.sock"
+				}
+				if solo {
+					q.NoAdjutant, q.AdjutantCommand = true, ""
+				}
+				q.Policy, q.PairManual = restricted, manual
+				plan, err := route.PlanUp(q)
+				// Only a start with no approval in it may leave the choice out.
+				if admitted := manual || (solo && backend == "tui"); !admitted {
+					if err == nil || !strings.Contains(err.Error(), "--pair manual") {
+						t.Errorf("%s solo=%v: err = %v", backend, solo, err)
+					}
+					continue
+				}
+				if err != nil {
+					t.Errorf("%s solo=%v manual=%v: %v", backend, solo, manual, err)
+					continue
+				}
+				op := &ops.Operation{}
+				for _, s := range plan.Spec.Steps {
+					op.Steps = append(op.Steps, ops.Step{StepSpec: s})
+				}
+				if err := route.AdmitJournaled(restricted, op); err != nil {
+					t.Errorf("%s solo=%v manual=%v is refused when it goes on: %v", backend, solo, manual, err)
+				}
+			}
+		}
+	}
+}

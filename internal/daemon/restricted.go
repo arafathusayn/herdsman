@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -64,6 +65,23 @@ func (s *WorktreeService) shapeOf(r *repository) (taskShape, error) {
 	}
 	protected = slices.Concat(protected, []string{r.common}, policyFiles(home))
 	return taskShape{policy: governing, protected: protected, ownClone: profile.ShapeFor(governing) == profile.ShapeOwnClone}, nil
+}
+
+// startShape reads the profile again right before a task's agent starts. The
+// hooks and the setup in between can take minutes, so what was admitted before
+// the tree was made is admitted again, and the tree must be a clone of its own.
+func (s *WorktreeService) startShape(r *repository, agent, path string) (taskShape, error) {
+	shape, err := s.shapeOf(r)
+	if err != nil || !shape.ownClone {
+		return shape, err
+	}
+	if _, err := shape.admit(agent); err != nil {
+		return shape, err
+	}
+	if err := profile.CheckOwn(path); err != nil {
+		return shape, fmt.Errorf("profile restricted: %w", err)
+	}
+	return shape, nil
 }
 
 // legacyPolicy governs a repository whose herdsman.config.json predates the

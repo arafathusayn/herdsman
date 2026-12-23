@@ -593,18 +593,10 @@ func maskQuotedText(cmd string) string {
 		case c == '(' && !in.double:
 			scopes = append(scopes, scope{close: ')'})
 		case c == '\'':
-			stops := "'\n"
-			if in.double {
-				stops = "'\n\"`"
-			}
-			end := strings.IndexAny(cmd[i+1:], stops)
-			if end < 0 || cmd[i+1+end] != '\'' {
-				continue // an apostrophe, as in the text of a here-document
-			}
-			if in.double && strings.Contains(cmd[i:i+1+end], "$(") {
+			end := quoteEnd(cmd, i, in.double, slices.ContainsFunc(scopes, func(s scope) bool { return s.close == '`' }))
+			if end < 0 {
 				continue
 			}
-			end += i + 2
 			if quotedText.MatchString(cmd[i:end]) && !startsCommand(cmd[:i]) {
 				out.WriteString(cmd[last:i] + "Q")
 				last = end
@@ -614,6 +606,31 @@ func maskQuotedText(cmd string) string {
 	}
 	out.WriteString(cmd[last:])
 	return out.String()
+}
+
+// quoteEnd returns the index after the single quote that closes the one at i, or
+// -1 when the text between them can run something or is no quoted text: an
+// apostrophe, as in the text of a here-document. Inside double quotes a
+// backslash makes the character after it plain. Backticks take one layer of
+// backslashes away before they run, so in them an escaped quote or
+// substitution still counts.
+func quoteEnd(cmd string, i int, double, ticked bool) int {
+	for j := i + 1; j < len(cmd); j++ {
+		plain := strings.TrimPrefix(cmd[j:], `\`)
+		switch c := cmd[j]; {
+		case c == '\'':
+			return j + 1
+		case c == '\n':
+			return -1
+		case ticked && (strings.HasPrefix(plain, "$(") || c == '\\' && plain != "" && strings.IndexByte("`\"\\", plain[0]) >= 0):
+			return -1
+		case double && c == '\\' && plain != "" && strings.IndexByte("$`\"\\", plain[0]) >= 0:
+			j++
+		case double && (c == '"' || c == '`' || strings.HasPrefix(cmd[j:], "$(")):
+			return -1
+		}
+	}
+	return -1
 }
 
 // startsCommand reports whether the text after before is a command word:

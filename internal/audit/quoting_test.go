@@ -15,6 +15,13 @@ func TestQuotesHideOnlyWhatTheShellDoesNotRun(t *testing.T) {
 		`echo "$(echo 'a b')'$(/tmp/do-push.sh)'"`,
 		`echo "\$( '$(/tmp/do-push.sh)'"`,
 		"echo \x00 \"'$(/tmp/do-push.sh)'\"",
+		`echo "'a \\" ; /tmp/do-push.sh 'b'`,
+		`echo "'\\$(/tmp/do-push.sh)'"`,
+		`echo "'\$ $(/tmp/do-push.sh)'"`,
+		"echo \"'\\\\`/tmp/do-push.sh`'\"",
+		// Backticks take one layer of backslashes away before they run.
+		"echo `echo \"'\\$(/tmp/do-push.sh)'\"`",
+		"echo \"`echo \\\"'$(/tmp/do-push.sh)'\\\"`\"",
 	}
 	for _, cmd := range runs {
 		if got := (auditor{}).scriptRun(cmd); got != "script-run do-push.sh" {
@@ -22,6 +29,10 @@ func TestQuotesHideOnlyWhatTheShellDoesNotRun(t *testing.T) {
 		}
 	}
 	clean := []string{
+		`echo "'a \" ; /tmp/do-push.sh '"`,
+		`echo "'\$(/tmp/do-push.sh)'"`,
+		"echo \"'run \\`/tmp/do-push.sh\\`'\"",
+		"echo `awk '/a b/ {print \\$1; /c/}' file`",
 		`echo '$(/tmp/do-push.sh)'`,
 		`x="$(awk '/a b/ {print $1; next} /c/' file)"`,
 		"cat <<EOF\ndon't\nEOF\ngrep 'a b; /c/d' file",

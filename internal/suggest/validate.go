@@ -80,7 +80,7 @@ func validateInstall(in Install) []error {
 	if in.SkillRepo != "" && !validRepoURL(in.SkillRepo, false) {
 		errs = append(errs, fmt.Errorf("install skill_repo %q must be an https, ssh or git@ address", in.SkillRepo))
 	}
-	if len(in.Touches) == 0 {
+	if len(in.Touches) == 0 || slices.ContainsFunc(in.Touches, func(s string) bool { return strings.TrimSpace(s) == "" }) {
 		errs = append(errs, errors.New("install touches must list the files the recipe changes"))
 	}
 	return errs

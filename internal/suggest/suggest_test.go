@@ -183,6 +183,7 @@ func TestValidateReportsEveryRuleBroken(t *testing.T) {
 		"no recipe":  {func(e *Entry) { e.Install = &Install{Touches: []string{"x"}} }, "exactly one"},
 		"two recipe": {func(e *Entry) { e.Install = &Install{Command: "a", MCP: "b", Touches: []string{"x"}} }, "exactly one"},
 		"skill repo": {func(e *Entry) { e.Install = &Install{SkillRepo: "-x", Touches: []string{"x"}} }, "skill_repo"},
+		"blank file": {func(e *Entry) { e.Install = &Install{Command: "a", Touches: []string{"x", " "}} }, "touches"},
 		"touches":    {func(e *Entry) { e.Install = &Install{Command: "a"} }, "touches"},
 	} {
 		e := goodEntry()
@@ -775,7 +776,7 @@ func TestNormalizeRepoMatchesEveryForm(t *testing.T) {
 		}
 	}
 	generic := normalizeRepo("https://git.example/team/Tool")
-	for _, u := range []string{"git@git.example:team/Tool.git", "ssh://git@GIT.example/team/Tool/"} {
+	for _, u := range []string{"git@git.example:team/Tool.git", "ssh://git@GIT.example/team/Tool/", "ssh://alice@git.example/team/Tool", "https://user:x@git.example/team/Tool.git"} {
 		if got := normalizeRepo(u); got != generic {
 			t.Errorf("%q: %q want %q", u, got, generic)
 		}
@@ -1021,4 +1022,41 @@ func TestExecGitLimitsOutputAndCleansTheEnvironment(t *testing.T) {
 	if strings.Contains(joined, "GIT_DIR") || strings.Contains(joined, "GIT_WORK_TREE") || strings.Contains(joined, "GIT_INDEX_FILE") || strings.Contains(joined, "=ext") || !strings.Contains(joined, "HOME=/h") || !strings.Contains(joined, "GIT_ALLOW_PROTOCOL=file:https:ssh") || !strings.Contains(joined, "GIT_TERMINAL_PROMPT=0") {
 		t.Fatalf("%v", env)
 	}
+}
+
+func TestRefusedFilesCountTowardTheLimit(t *testing.T) {
+	var tree strings.Builder
+	for i := range 3 * MaxSourceEntries {
+		fmt.Fprintf(&tree, "120000 blob %040d 7\t%d.md\x00", i, i)
+	}
+	_, problems, err := parseTree(SourceRef{}, []byte(tree.String()))
+	if err != nil || len(problems) != MaxSourceEntries+1 {
+		t.Fatalf("tree: %d problems, %v", len(problems), err)
+	}
+	files := fstest.MapFS{}
+	for i := range MaxSourceEntries + 50 {
+		files[fmt.Sprintf("%d.md", i)] = &fstest.MapFile{Mode: fs.ModeSymlink}
+	}
+	if _, problems, err = readFS(SourceRef{}, files); err != nil || len(problems) != MaxSourceEntries+1 {
+		t.Fatalf("folder: %d problems, %v", len(problems), err)
+	}
+}
+
+func TestAWaitingFetchEndsWithItsCaller(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	r := &Remote{CacheDir: t.TempDir(), Git: func(context.Context, []byte, ...string) ([]byte, error) {
+		close(started)
+		<-release
+		return nil, errors.New("stopped")
+	}}
+	first := make(chan error, 1)
+	go func() { _, err := r.Fetch(context.Background(), "https://git.example/a/b", ""); first <- err }()
+	<-started
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := r.Fetch(ctx, "https://git.example/a/b", ""); !errors.Is(err, context.Canceled) {
+		t.Errorf("got %v", err)
+	}
+	close(release)
+	<-first
 }

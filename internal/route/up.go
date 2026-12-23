@@ -260,8 +260,10 @@ func AdmitJournaled(p policy.Policy, op *ops.Operation) error {
 	return nil
 }
 
-// policySteps are the steps of a start that the profile governs.
-var policySteps = map[string]bool{effectPrelude: true, effectAgent: true, effectApprove: true, effectCoreSpawn: true, effectCoreEnroll: true}
+// policySteps are the steps of a start that the profile governs. On herdr-core
+// the spawn step only opens the terminal: the register step lets the wrapper
+// in it run the prelude and the harness.
+var policySteps = map[string]bool{effectPrelude: true, effectAgent: true, effectApprove: true, effectCoreSpawn: true, effectCoreRegister: true, effectCoreEnroll: true}
 
 // admitStep refuses one journaled step that p would not let a start hold.
 func admitStep(p policy.Policy, st ops.Step, d stepData) error {
@@ -542,7 +544,8 @@ func PlanUp(q UpRequest) (*UpPlan, error) {
 
 // admit refuses a start the profile could not hold to its promises.
 func admit(q UpRequest, coordinators []compiled) error {
-	if !q.NoAdjutant {
+	// herdr-core enrolls a lone orchestrator too, and that is an approval.
+	if !q.NoAdjutant || runtime.LegacyBackend(q.Backend) == runtime.BackendCore {
 		mode := "auto"
 		if q.PairManual {
 			mode = profile.PairManual

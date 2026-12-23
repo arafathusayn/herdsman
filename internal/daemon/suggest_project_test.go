@@ -349,3 +349,13 @@ func TestAnOrdinaryBoundFolderFindsTheProjectsContextRepo(t *testing.T) {
 		t.Fatalf("%v", kinds)
 	}
 }
+
+func TestOriginURLSkipsOtherRemotes(t *testing.T) {
+	config := "[remote \"upstream\"]\n\turl = https://git.example/up/tool\n[remote \"origin\"]\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n\turl = https://git.example/me/tool\n[branch \"main\"]\n"
+	if got := originURL(config); got != "https://git.example/me/tool" {
+		t.Errorf("got %q", got)
+	}
+	if got := originURL("[remote \"upstream\"]\n\turl = https://git.example/up/tool\n"); got != "" {
+		t.Errorf("no origin: %q", got)
+	}
+}
