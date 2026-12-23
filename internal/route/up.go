@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -1181,17 +1182,21 @@ func Continue(e *ops.Engine, callers *Callers, p *UpPlan, op *ops.Operation, ove
 	return nil
 }
 
-// NameMarkers records which command the prelude's markers in folder are of, for
-// those that an earlier version left without one: the command of the first of
-// the route's starts that came to the step.
+// NameMarkers records which command the prelude's markers in folder are of, and
+// how the route's panes were opened, for those that an earlier version left
+// without a record: as the first of the route's starts that came to the step.
 func NameMarkers(starts []*ops.Operation, folder string) error {
 	stepsDir, err := launch.StepsDir(folder, StepsOperation)
 	if err != nil {
 		return err
 	}
+	opened, err := filepath.Glob(paneRecord(stepData{Folder: folder}, "*"))
+	if err != nil {
+		return err
+	}
 	for _, op := range starts {
 		for _, st := range op.Steps {
-			if st.State == ops.StepPending || st.Effect != effectPrelude && st.Effect != effectCoreSpawn {
+			if st.State == ops.StepPending || !slices.Contains([]string{effectPrelude, effectCoreSpawn, effectWorkspace, effectPane}, st.Effect) {
 				continue
 			}
 			d, err := decode(st)
@@ -1199,6 +1204,14 @@ func NameMarkers(starts []*ops.Operation, folder string) error {
 				return err
 			}
 			if d.Folder != folder {
+				continue
+			}
+			if st.Effect == effectWorkspace || st.Effect == effectPane {
+				if len(opened) == 0 {
+					if err := nameOpened(d); err != nil {
+						return err
+					}
+				}
 				continue
 			}
 			if st.Effect == effectPrelude {
@@ -1215,6 +1228,18 @@ func NameMarkers(starts []*ops.Operation, folder string) error {
 		}
 	}
 	return nil
+}
+
+// nameOpened records the step's pane when nothing does. A route whose folder is
+// gone has no pane either.
+func nameOpened(d stepData) error {
+	if _, err := os.Stat(filepath.Join(d.Folder, ".steps")); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if _, err := os.Stat(paneRecord(d, d.Label)); !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return recordPane(d)
 }
 
 func findStep(op *ops.Operation, key string) (ops.Step, bool) {

@@ -74,11 +74,12 @@ func TestTwoCheckoutsNeverShareAnInbox(t *testing.T) {
 
 // failedStarts starts a route that never gets as far as its agent, once with
 // each of the configurations, and returns how often the prelude's tool ran.
-func failedStarts(t *testing.T, between func(folder string), configs ...func(tool string) (config, line string)) string {
+func failedStarts(t *testing.T, between func(*herdrtest.World, *daemonv1.RouteStart), configs ...func(tool string) (config, line string)) string {
 	t.Helper()
 	h := newHarness(t)
 	c := routeClient(t, h)
-	herdrtest.ServeWorld(h.fx).SetRun(true)
+	world := herdrtest.ServeWorld(h.fx)
+	world.SetRun(true)
 	h.fx.Fail("agent.start", "internal")
 	repo := filepath.Join(h.ph, "proj")
 	if err := os.MkdirAll(filepath.Join(repo, ".git", "info"), 0o755); err != nil {
@@ -103,7 +104,7 @@ func failedStarts(t *testing.T, between func(folder string), configs ...func(too
 			t.Fatalf("%s: %s", start.GetState(), start.GetReason())
 		}
 		if between != nil {
-			between(start.GetFolder())
+			between(world, start)
 		}
 	}
 	got, err := os.ReadFile(count)
@@ -136,8 +137,8 @@ func TestAPreludeStepRunsAsOftenAsItMay(t *testing.T) {
 		t.Errorf("one command from the configuration and from a line: %q", got)
 	}
 	// An earlier version left markers that name no command.
-	old := func(folder string) {
-		if err := os.Remove(filepath.Join(folder, ".steps", route.StepsOperation, "1.cmd")); err != nil {
+	old := func(_ *herdrtest.World, start *daemonv1.RouteStart) {
+		if err := os.Remove(filepath.Join(start.GetFolder(), ".steps", route.StepsOperation, "1.cmd")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -242,4 +243,51 @@ func TestACoreRouteShowsThePairToConfirm(t *testing.T) {
 		return
 	}
 	t.Fatal("the start never asked for a confirmation")
+}
+
+// A shell keeps the environment it was opened with, so a command that has another
+// one now must not run there, nor count as run there.
+func TestAPaneOfOtherSettingsIsNotUsed(t *testing.T) {
+	target := func(value string) func(string) (string, string) {
+		return func(tool string) (string, string) {
+			script := "#!/bin/sh\necho \"${REVIEW_TARGET-unset}\" >> '" + filepath.Join(filepath.Dir(tool), "count") + "'\n"
+			if err := os.WriteFile(tool, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			env := ""
+			if value != "" {
+				env = "env = { REVIEW_TARGET = \"" + value + "\" }\n"
+			}
+			return env + "[[launch.prelude]]\nargv = [\"" + tool + "\"]\nonce = true\n", ""
+		}
+	}
+	for _, second := range []string{"second", ""} {
+		for _, legacy := range []bool{false, true} {
+			var pane string
+			refused := 0
+			between := func(world *herdrtest.World, start *daemonv1.RouteStart) {
+				if strings.Contains(start.GetReason(), "herdr pane close "+pane) && pane != "" {
+					refused++
+					world.Destroy(pane)
+				}
+				pane = world.PaneByLabel("orchestrator")
+				records, err := filepath.Glob(filepath.Join(start.GetFolder(), ".steps", "pane-*"))
+				if err != nil || len(records) == 0 {
+					t.Fatal(records, err)
+				}
+				for _, record := range records {
+					if legacy && refused == 0 {
+						if err := os.Remove(record); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			}
+			want := "first\n" + map[string]string{"second": "second\n", "": "unset\n"}[second]
+			got := failedStarts(t, between, target("first"), target("first"), target(second), target(second), target(second))
+			if got != want || refused != 1 {
+				t.Errorf("%q, legacy %v: %q after %d refusals", second, legacy, got, refused)
+			}
+		}
+	}
 }

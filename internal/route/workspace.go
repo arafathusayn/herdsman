@@ -2,8 +2,12 @@ package route
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -31,6 +35,12 @@ func applyWorkspace(ctx context.Context, deps Deps, c *herdr.Client, d stepData)
 	}
 	env, err := paneEnv(deps, d)
 	if err != nil {
+		return err
+	}
+	if err := forgetPanes(d); err != nil {
+		return err
+	}
+	if err := recordPane(d); err != nil {
 		return err
 	}
 	params := map[string]any{"label": d.Workspace, "cwd": d.paneFolder(), "focus": false, "env": env}
@@ -72,9 +82,65 @@ func (d stepData) paneFolder() string {
 // place is where the step's prelude command runs.
 func (d stepData) place() launch.Place { return launch.Place{Cwd: d.paneFolder(), Env: d.Env} }
 
+// paneRecord is the file that says how the pane with the step's label was
+// opened. The workspace step has no label: its record is for the pane that a new
+// workspace comes with.
+func paneRecord(d stepData, label string) string {
+	return filepath.Join(d.Folder, ".steps", "pane-"+label)
+}
+
+// paneID is a checksum of what a pane keeps from its opening for as long as it
+// lives, so that the record holds no value of the environment.
+func paneID(d stepData) string {
+	b, err := json.Marshal(struct {
+		Cwd        string
+		Env        map[string]string
+		SecretRefs string
+	}{filepath.Clean(d.paneFolder()), mergeEnv(d.Env), d.SecretRefs})
+	if err != nil {
+		panic(err) // the struct holds only strings
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// recordPane writes how the step's pane opens. It comes before the pane does, so
+// that a crash between the two leaves no pane without a record.
+func recordPane(d stepData) error { return writeFileNew(paneRecord(d, d.Label), []byte(paneID(d))) }
+
+// forgetPanes drops the records of a workspace that is gone.
+func forgetPanes(d stepData) error {
+	records, err := filepath.Glob(paneRecord(d, "*"))
+	if err != nil {
+		return err
+	}
+	for _, record := range records {
+		if err := os.Remove(record); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+// opensAs says whether the pane recorded under one of the labels, the first that
+// has a record, was opened as the step needs it. A pane without a record is an
+// earlier version's and passes.
+func opensAs(d stepData, labels ...string) (bool, error) {
+	for _, label := range labels {
+		got, err := os.ReadFile(paneRecord(d, label))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		return err == nil && string(got) == paneID(d), err
+	}
+	return true, nil
+}
+
 // ensurePane finds the pane with the step's label or makes it: an unlabeled
 // pane is the one a crash left before its rename, a pane of the same group
-// splits, and otherwise the group gets a new tab.
+// splits, and otherwise the group gets a new tab. A shell keeps the folder and
+// the environment it was opened with, so a pane that was opened with others is
+// never used: an agent or a command would run with settings of an earlier start.
 func ensurePane(ctx context.Context, deps Deps, c *herdr.Client, d stepData) (string, error) {
 	snapshot, err := c.Snapshot(ctx)
 	if err != nil {
@@ -91,6 +157,13 @@ func ensurePane(ctx context.Context, deps Deps, c *herdr.Client, d stepData) (st
 		}
 		switch label := labelOf(p); {
 		case label == d.Label:
+			same, err := opensAs(d, d.Label)
+			if err != nil {
+				return "", err
+			}
+			if !same {
+				return "", fmt.Errorf("the %s pane was opened with another folder, environment or set of secrets than this start has; close it with herdr pane close %s and run up again, or put the earlier settings back", d.Label, p.ID)
+			}
 			return p.ID, nil
 		case label == "":
 			if unlabeled == "" {
@@ -100,7 +173,19 @@ func ensurePane(ctx context.Context, deps Deps, c *herdr.Client, d stepData) (st
 			sibling = p.ID
 		}
 	}
+	if unlabeled != "" {
+		same, err := opensAs(d, d.Label, "")
+		if err != nil {
+			return "", err
+		}
+		if !same {
+			unlabeled = ""
+		}
+	}
 	pane := unlabeled
+	if err := recordPane(d); err != nil {
+		return "", err
+	}
 	var env map[string]string
 	if pane == "" {
 		if env, err = paneEnv(deps, d); err != nil {
