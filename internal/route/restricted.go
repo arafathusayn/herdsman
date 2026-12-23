@@ -65,10 +65,16 @@ func confinedArgs(d stepData) ([]string, error) {
 	return append(args, d.Args...), nil
 }
 
+// cloneExists reports whether the task's own clone is at its place. Another
+// kind of checkout there is an error: the sandbox would open the repository it
+// belongs to.
 func cloneExists(d stepData) (bool, error) {
-	_, err := os.Stat(filepath.Join(d.Clone, ".git"))
+	_, err := os.Lstat(filepath.Join(d.Clone, ".git"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
+	}
+	if err == nil {
+		err = profile.CheckOwn(d.Clone)
 	}
 	return err == nil, err
 }
