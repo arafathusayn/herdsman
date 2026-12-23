@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/notice"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/route"
@@ -331,6 +332,46 @@ func TestARetryDoesNotCloseAPaneOfAPerson(t *testing.T) {
 	}
 	if r.world.PaneByLabel("checkpointer") != pane || len(r.world.Inputs(pane)) != 1 {
 		t.Errorf("the pane was closed or got %v", r.world.Inputs(pane))
+	}
+}
+
+// The label can go to a pane of a person's while the route closes its own. That
+// pane is neither closed nor used.
+func TestARetryLeavesAPaneThatGotTheLabelMeanwhile(t *testing.T) {
+	r := newRig(t)
+	e, done := r.engine()
+	defer done()
+	p := r.plan(r.request("claude --model opus", "codex"))
+	r.attest(p.Key)
+	failed := drive(t, e, failingAfter(t, p.Spec, checkpointerStep(p.Spec)))
+	own := r.world.PaneByLabel("checkpointer")
+	c := herdr.New(r.srv.Socket)
+	var split struct {
+		Pane struct {
+			PaneID string `json:"pane_id"`
+		} `json:"pane"`
+	}
+	if err := c.Call(t.Context(), "pane.split", map[string]any{"target_pane_id": own, "direction": "right"}, &split); err != nil {
+		t.Fatal(err)
+	}
+	theirs := split.Pane.PaneID
+	r.closePane("orchestrator")
+	var closed []string
+	r.srv.Handle("pane.close", func(q map[string]any) (any, string) {
+		pane, _ := q["pane_id"].(string)
+		closed = append(closed, pane)
+		r.world.Destroy(pane)
+		if err := c.Call(t.Context(), "pane.rename", map[string]any{"pane_id": theirs, "label": "checkpointer"}, nil); err != nil {
+			t.Error(err)
+		}
+		return map[string]any{"type": "ok"}, ""
+	})
+	op := drive(t, e, retried(t, p.Spec, failed, 2))
+	if op.State != ops.OpFailed || !strings.Contains(lastError(op), "herdr pane close "+theirs) {
+		t.Errorf("the retry: %s: %s", op.State, lastError(op))
+	}
+	if !slices.Equal(closed, []string{own}) || len(r.world.Inputs(theirs)) != 0 {
+		t.Errorf("closed %v, not only %s; the other pane got %v", closed, own, r.world.Inputs(theirs))
 	}
 }
 

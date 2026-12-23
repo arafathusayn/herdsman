@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -955,5 +956,77 @@ func TestRepeatedFinalReportRespectsDeadline(t *testing.T) {
 	}
 	if _, err := s.Ack(ctx, e, n.ID, first.Token, OutcomeCompleted, "report sent"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A failed start and the one after it each give the agent the task under a key
+// of their own. A replacement gets only the later one, which can say something
+// else, and still gets what else is left of both.
+func TestALaterBriefTakesThePlaceOfTheEarlierOne(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld()
+	s := newService(t, w, NewMemStore())
+	// start adds the next execution of the one agent.
+	start := func(id string) {
+		t.Helper()
+		e := w.add(id, "claude")
+		e.Agent = "lead"
+		w.mu.Lock()
+		w.execs[id] = e
+		w.mu.Unlock()
+		approved(t, s, e)
+	}
+	for _, id := range []string{"e-a", "e-b"} {
+		start(id)
+		issue(t, s, id, "brief of "+id)
+		if _, err := s.Issue(ctx, IssueRequest{Key: "dispatch of " + id, Kind: KindDispatch, Execution: id, Content: "dispatch of " + id, Issuer: "op"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.ReturnExecution(id, "ended"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start("e-c")
+	var got []string
+	for _, from := range []string{"e-a", "e-b"} {
+		re, err := s.Reissue(ctx, from, "e-c", "op-resume")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range re {
+			got = append(got, n.Content)
+		}
+	}
+	if want := []string{"dispatch of e-a", "do brief of e-b", "dispatch of e-b"}; !slices.Equal(got, want) {
+		t.Fatalf("the replacement got %q, not %q", got, want)
+	}
+}
+
+// A copy that nobody read keeps what it says of the last claim, so that the
+// next replacement still reads its processing record before it acts.
+func TestAnUnreadCopyKeepsTheLastClaim(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld()
+	s := newService(t, w, NewMemStore())
+	a := w.add("e-a", "claude")
+	approved(t, s, a)
+	first := issue(t, s, a.ID, "k")
+	if claim, err := s.Read(ctx, a, first.ID); err != nil || claim.Token == "" {
+		t.Fatalf("claim: %+v %v", claim, err)
+	}
+	var previous []string
+	for _, step := range [][2]string{{"e-a", "e-b"}, {"e-b", "e-c"}} {
+		if _, err := s.ReturnExecution(step[0], "stopped"); err != nil {
+			t.Fatal(err)
+		}
+		approved(t, s, w.add(step[1], "claude"))
+		got, err := s.Reissue(ctx, step[0], step[1], "op-resume")
+		if err != nil || len(got) != 1 {
+			t.Fatalf("%s got %+v %v", step[1], got, err)
+		}
+		previous = append(previous, got[0].Previous)
+	}
+	if !strings.Contains(previous[0], "/records/"+first.ID+".md") || previous[1] != previous[0] {
+		t.Fatalf("the replacements read %q", previous)
 	}
 }

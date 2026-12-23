@@ -15,6 +15,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/launch"
 	"github.com/arafathusayn/herdsman/internal/ops"
+	"github.com/arafathusayn/herdsman/internal/runtime"
 )
 
 func workspaceID(snapshot herdr.Snapshot, label string) string {
@@ -275,10 +276,10 @@ func applyService(ctx context.Context, deps Deps, c *herdr.Client, d stepData) e
 				return err
 			}
 		}
-		if err := ownPane(ctx, c, d); err != nil {
+		if err := closeOwnPane(ctx, deps, c, d); err != nil {
 			return err
 		}
-		if err := applyClosePane(ctx, deps, c, d); err != nil {
+		if err := removeFile(serviceStamp(d)); err != nil {
 			return err
 		}
 	}
@@ -301,15 +302,26 @@ func applyService(ctx context.Context, deps Deps, c *herdr.Client, d stepData) e
 	return writeFileNew(serviceStamp(d), []byte(target))
 }
 
-// ownPane refuses to close a pane with the step's label that no record of the
-// route is of: a person can have given the label to a pane of their own.
-func ownPane(ctx context.Context, c *herdr.Client, d stepData) error {
+// closeOwnPane closes the pane with the step's label if the route opened it. A
+// person can have given the label to a pane of their own, before this looked or
+// since, and that one is neither closed nor used.
+func closeOwnPane(ctx context.Context, deps Deps, c *herdr.Client, d stepData) error {
 	pane, err := labelledPane(ctx, c, d.Workspace, d.Label)
 	if err != nil || pane == "" {
 		return err
 	}
-	for _, record := range []string{paneRecord(d, pane), olderPaneRecord(d)} {
-		if known, _, err := openedAs(d, record); err != nil || known {
+	known, _, err := openedAs(d, paneRecord(d, pane))
+	if err == nil && !known {
+		known, _, err = openedAs(d, olderPaneRecord(d))
+	}
+	if err != nil {
+		return err
+	}
+	if known {
+		if _, err := deps.provider(c).Stop(ctx, runtime.Target{Pane: pane}); err != nil {
+			return err
+		}
+		if pane, err = labelledPane(ctx, c, d.Workspace, d.Label); err != nil || pane == "" {
 			return err
 		}
 	}

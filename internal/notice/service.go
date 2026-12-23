@@ -767,11 +767,19 @@ func firstIssued(route map[string]Notice, n Notice) string {
 }
 
 // superseded reports whether another execution than to had the work of the
-// returned notice n after n's own, or has finished it.
+// returned notice n after n's own, or has finished it. An agent has one task at
+// a time, so a later brief also takes the place of every earlier one.
 func superseded(route map[string]Notice, n Notice, to string) bool {
 	first := firstIssued(route, n)
 	for _, o := range route {
-		if o.ID != n.ID && o.Execution != to && (o.State == StateHandled || o.Seq > n.Seq) && firstIssued(route, o) == first {
+		if o.ID == n.ID || o.Execution == to {
+			continue
+		}
+		later := o.Seq > n.Seq
+		if later && n.Kind == KindBrief && o.Kind == KindBrief && o.Agent == n.Agent {
+			return true
+		}
+		if (later || o.State == StateHandled) && firstIssued(route, o) == first {
 			return true
 		}
 	}
@@ -812,7 +820,10 @@ func (s *Service) Reissue(ctx context.Context, from string, to string, issuer st
 			prev += ", processing record " + n.RecordPath
 		}
 		content := n.Content
-		if n.Token != "" {
+		switch {
+		case n.Token == "" && n.Previous != "":
+			prev = n.Previous // nobody read this copy, so what it says of the last claim holds
+		case n.Token != "":
 			prev = "This carries on notice " + n.ID + ", which your predecessor claimed and did not acknowledge; read " + prevRecord(n) + " before you act, and do not repeat work it records."
 		}
 		got, err := s.Issue(ctx, IssueRequest{Key: reissueKey(n.ID, to), Kind: n.Kind, Execution: to, Content: content, Issuer: issuer, Previous: prev})
