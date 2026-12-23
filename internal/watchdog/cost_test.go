@@ -52,9 +52,9 @@ func TestWatchdogOwnCost(t *testing.T) {
 	runtime.ReadMemStats(&memBefore)
 	h := start(context.Background(), opts, smp, fc)
 	runningG := runtime.NumGoroutine()
-	if runningG-beforeG > 1 {
+	if runningG-beforeG > 2 {
 		h.Stop()
-		t.Fatalf("running goroutines = %d, before = %d; watchdog added more than one", runningG, beforeG)
+		t.Fatalf("running goroutines = %d, before = %d; watchdog added more than watcher and writer", runningG, beforeG)
 	}
 	for i := 0; i < n; i++ {
 		fc.advance(t, sampleInterval)
