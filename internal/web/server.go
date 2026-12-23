@@ -33,7 +33,6 @@ import (
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/secrets"
-	"github.com/arafathusayn/herdsman/sdk/client"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
 
@@ -136,13 +135,6 @@ func NewServer(c *herdr.Client, hub *Hub, q *Queue, cfg Config) *Server {
 	}
 	if q != nil {
 		q.redactor, q.refuseStart, q.refuseIn = cfg.Redactor, cfg.RefuseAgentStart, cfg.RefuseAgentIn
-		if cfg.DaemonSocket != "" && q.runtime == nil {
-			// Actions keyed by an execution go to the daemon's
-			// RuntimeService, through the SDK like every other surface.
-			if sdk, err := client.Dial(client.Options{Socket: cfg.DaemonSocket}); err == nil {
-				q.runtime = sdk.Runtime
-			}
-		}
 	}
 	return &Server{
 		hub: hub, queue: q, client: c, cfg: cfg, devices: newDevices(cfg.Token), assets: sub,
@@ -171,7 +163,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/pair", s.pairStatus)
 	mux.HandleFunc("POST /api/pair", s.pair)
 	mux.Handle("GET /api/stream", s.auth(http.HandlerFunc(s.stream)))
-	mux.Handle("GET /api/state", s.auth(http.HandlerFunc(s.stateJSON)))
 	mux.Handle("GET /api/pane/{id}", s.auth(http.HandlerFunc(s.pane)))
 	mux.Handle("GET /api/route/file", s.auth(http.HandlerFunc(s.routeFile)))
 	mux.Handle("GET /api/route/diff", s.auth(http.HandlerFunc(s.routeDiff)))
@@ -432,10 +423,6 @@ var streamWriteTimeout = 30 * time.Second
 // open; tests shorten it.
 var streamPing = 15 * time.Second
 
-func (s *Server) stateJSON(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.hub.Current())
-}
-
 // pane returns the last lines of a pane, with ?format=ansi in color. The
 // ETag lets a browser that polls once a second get a bodyless 304 while
 // nothing changes.
@@ -683,7 +670,7 @@ func Listen(host string, port int) (net.Listener, int, error) {
 
 // polled are the GET endpoints the app reads on its own timers; a request to
 // any other paired endpoint is the user's action or navigation (A33).
-var polled = []string{"/api/stream", "/api/state", "/api/pane/", "/api/route/diff", "/api/routes/inbox", "/api/messages", "/api/artifacts"}
+var polled = []string{"/api/stream", "/api/pane/", "/api/route/diff", "/api/routes/inbox", "/api/messages", "/api/artifacts"}
 
 // userAction says whether a paired request is the user's own: a change, or
 // a GET outside the polled endpoints (opening New route, a file, a message).

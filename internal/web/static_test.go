@@ -275,9 +275,9 @@ func TestStaticFallbackAndAPIUntouched(t *testing.T) {
 	if res := staticGet(t, f, "/some/client/route", nil); res.StatusCode != 200 {
 		t.Fatalf("fallback: %d", res.StatusCode)
 	}
-	res := f.request(t, http.MethodGet, "/api/state", "", f.authed)
-	var st State
+	res := f.request(t, http.MethodGet, "/api/pair", "", f.authed)
+	var st pairState
 	if err := json.NewDecoder(res.Body).Decode(&st); err != nil || res.Header.Get("Content-Type") != "application/json" {
-		t.Fatalf("state: %v, %q", err, res.Header.Get("Content-Type"))
+		t.Fatalf("pair: %v, %q", err, res.Header.Get("Content-Type"))
 	}
 }
