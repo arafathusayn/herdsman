@@ -536,7 +536,8 @@ func PlanUp(q UpRequest) (*UpPlan, error) {
 
 // admit refuses a start the profile could not hold to its promises.
 func admit(q UpRequest, coordinators []compiled) error {
-	if !q.NoAdjutant {
+	// herdr-core enrolls a lone orchestrator too, and that is an approval.
+	if !q.NoAdjutant || runtime.LegacyBackend(q.Backend) == runtime.BackendCore {
 		mode := "auto"
 		if q.PairManual {
 			mode = profile.PairManual
