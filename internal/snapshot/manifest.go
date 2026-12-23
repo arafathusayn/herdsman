@@ -14,11 +14,13 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/arafathusayn/herdsman/internal/gitrefs"
 )
 
 const (
 	// SchemaVersion is the SemVer of the manifest format.
-	SchemaVersion = "1.0.0"
+	SchemaVersion = "1.1.0"
 
 	ManifestName  = "snapshot.json"
 	BundleName    = "bundle.git"
@@ -124,12 +126,16 @@ type Exclusion struct {
 
 // Manifest says exactly what a snapshot holds.
 type Manifest struct {
-	Schema         string       `json:"schema"`
-	Task           string       `json:"task"`
-	Op             string       `json:"op"`
-	StartedAt      time.Time    `json:"started_at"`
-	FinishedAt     time.Time    `json:"finished_at"`
-	Worktree       string       `json:"worktree"`
+	Schema     string    `json:"schema"`
+	Task       string    `json:"task"`
+	Op         string    `json:"op"`
+	StartedAt  time.Time `json:"started_at"`
+	FinishedAt time.Time `json:"finished_at"`
+	Worktree   string    `json:"worktree"`
+	// WorktreeIdentity is what git's folder about the worktree is known by.
+	// Schema 1.0 does not have it.
+	WorktreeIdentity *gitrefs.Identity `json:"worktree_identity,omitempty"`
+
 	WorktreeMode   uint32       `json:"worktree_mode"`
 	ObjectFormat   string       `json:"object_format"`
 	Head           string       `json:"head"`

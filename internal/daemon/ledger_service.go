@@ -345,7 +345,8 @@ type WorktreeTeardownPlanResponse struct {
 	Hooks bool `json:"hooks,omitempty"`
 	// Warnings say which trees a pass over many skipped, and why.
 	Warnings []string `json:"warnings,omitempty"`
-	// Unplanned are the tasks of skipped trees that no plan is for.
+	// Unplanned are the tasks that no plan is for although something of them can
+	// still run.
 	Unplanned []string `json:"-"`
 }
 
@@ -388,44 +389,99 @@ type WorktreeLedgerHealthResponse struct {
 	Running []ledger.Line `json:"running"`
 }
 
-// targets resolves a request to worktree rows. A pass over many skips those that
-// a task's record only looks to be about, and returns them too.
-func (r *repository) targets(ctx context.Context, req WorktreeTeardownPlanRequest) (rows, skipped []wtree.Row, err error) {
+// selection is what a request is about.
+type selection struct {
+	rows []wtree.Row
+	// skipped are the trees that a task's record only looks to be about.
+	skipped []wtree.Row
+	// missing are the records that no tree is known to belong to.
+	missing []wtree.Worktree
+}
+
+// targets resolves a request to worktree rows. What a pass over many leaves out
+// is returned too.
+func (r *repository) targets(ctx context.Context, req WorktreeTeardownPlanRequest) (selection, error) {
+	var chosen selection
+	records, err := r.state.Worktrees(ctx)
+	if err != nil {
+		return chosen, err
+	}
+	for _, record := range records {
+		if !slices.ContainsFunc(r.rows, func(row wtree.Row) bool {
+			return row.Doubt == nil && row.Task == record.Task || row.Doubt != nil && row.Doubt.Task == record.Task
+		}) {
+			chosen.missing = append(chosen.missing, record)
+		}
+	}
 	if req.All || req.Route != "" {
 		names, err := r.taskNames(ctx, req.Route)
 		if err != nil {
-			return nil, nil, err
+			return chosen, err
 		}
 		for _, row := range r.rows {
 			switch {
 			case row.Doubt != nil && slices.Contains(names, row.Doubt.Task):
-				skipped = append(skipped, row)
+				chosen.skipped = append(chosen.skipped, row)
 			case row.Doubt == nil && slices.Contains(names, row.Task):
-				rows = append(rows, row)
+				chosen.rows = append(chosen.rows, row)
 			}
 		}
-		return rows, skipped, nil
+		chosen.missing = slices.DeleteFunc(chosen.missing, func(record wtree.Worktree) bool { return !slices.Contains(names, record.Task) })
+		return chosen, nil
 	}
 	selector := wtree.Selector{Kind: wtree.SelectCurrent}
 	if req.Selector != "" {
 		if selector, err = wtree.ParseSelector(req.Selector); err != nil {
-			return nil, nil, err
+			return chosen, err
 		}
 	}
 	row, err := wtree.ResolveSelector(selector, r.selectContext(""))
-	if err != nil {
-		return nil, nil, err
-	}
-	return []wtree.Row{row}, nil, nil
+	chosen.rows = []wtree.Row{row}
+	chosen.missing = slices.DeleteFunc(chosen.missing, func(record wtree.Worktree) bool { return !gitrefs.SamePlace(record.Path, row.Path) })
+	return chosen, err
 }
 
-// skippedWarnings says which trees a pass left out and why.
-func skippedWarnings(skipped []wtree.Row) []string {
+// warnings says what a pass left out and why.
+func (chosen selection) warnings() []string {
 	var warnings []string
-	for _, row := range skipped {
+	for _, row := range chosen.skipped {
 		warnings = append(warnings, "skipped "+row.Path+": "+row.Doubt.Reason)
 	}
+	for _, record := range chosen.missing {
+		warnings = append(warnings, fmt.Sprintf("skipped the task %q: no worktree is known to be the one that was recorded for it at %s", record.Task, record.Path))
+	}
 	return warnings
+}
+
+// unplanned lists the tasks that no plan is for although something of them can
+// run, with what is known of that. A task without a tree counts only while it
+// does run something.
+func (r *repository) unplanned(ctx context.Context, chosen selection) (tasks, warnings []string) {
+	for _, row := range chosen.skipped {
+		planned := slices.ContainsFunc(chosen.rows, func(planned wtree.Row) bool { return planned.Task == row.Doubt.Task })
+		if !planned && !slices.Contains(tasks, row.Doubt.Task) {
+			tasks = append(tasks, row.Doubt.Task)
+		}
+	}
+	for _, record := range chosen.missing {
+		plan, err := ledgerService.Plan(ctx, LedgerRequest{CommonDir: r.common, Task: record.Task, Worktree: record.Path, Recorded: record.Path})
+		var running []string
+		for _, line := range plan.Lines {
+			if line.Action == ledger.ActionStop {
+				running = append(running, line.Kind+" "+line.ID)
+			}
+		}
+		switch {
+		case err != nil:
+			warnings = append(warnings, fmt.Sprintf("what the task %q runs cannot be told: %v", record.Task, err))
+		case len(running) > 0:
+			warnings = append(warnings, fmt.Sprintf("the task %q still runs %s; stop that by hand", record.Task, strings.Join(running, ", ")))
+		default:
+			continue
+		}
+		tasks = append(tasks, record.Task)
+	}
+	return tasks, warnings
 }
 
 // taskNames lists every recorded worktree's task, or those of one route.
@@ -469,18 +525,13 @@ func (s *WorktreeService) TeardownPlan(ctx context.Context, req WorktreeTeardown
 		return resp, err
 	}
 	defer r.close()
-	rows, skipped, err := r.targets(ctx, req)
+	chosen, err := r.targets(ctx, req)
 	if err != nil {
 		return resp, err
 	}
-	resp.Warnings = skippedWarnings(skipped)
-	for _, row := range skipped {
-		planned := slices.ContainsFunc(rows, func(planned wtree.Row) bool { return planned.Task == row.Doubt.Task })
-		if !planned && !slices.Contains(resp.Unplanned, row.Doubt.Task) {
-			resp.Unplanned = append(resp.Unplanned, row.Doubt.Task)
-		}
-	}
-	for _, row := range rows {
+	unplanned, warnings := r.unplanned(ctx, chosen)
+	resp.Unplanned, resp.Warnings = unplanned, append(chosen.warnings(), warnings...)
+	for _, row := range chosen.rows {
 		request, err := r.ledgerOf(row)
 		if err != nil {
 			return resp, err

@@ -1,10 +1,15 @@
 {
-  "schema": "1.0.0",
+  "schema": "1.1.0",
   "task": "task",
   "op": "op",
   "started_at": "2026-11-08T12:00:00Z",
   "finished_at": "2026-11-08T12:00:01Z",
   "worktree": "/repo",
+  "worktree_identity": {
+    "git_dir": "/main/.git/worktrees/repo",
+    "git_dir_id": "1:2",
+    "made": "2026-11-08T11:00:00Z"
+  },
   "worktree_mode": 493,
   "object_format": "sha1",
   "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

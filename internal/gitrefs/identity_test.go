@@ -198,7 +198,7 @@ func TestRetireRemovesOnlyTheRecordOfTheTreeThatWasTaken(t *testing.T) {
 			test.change(t, repo, tree, made)
 			before, _ := os.ReadDir(filepath.Join(repo, ".git"))
 			kept := exists(made.GitDir)
-			err := made.Retire(tree)
+			err := made.Retire(tree, "")
 			if test.want == "" {
 				if err != nil || exists(made.GitDir) {
 					t.Errorf("the record stayed: %v", err)
