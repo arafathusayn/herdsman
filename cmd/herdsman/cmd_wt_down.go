@@ -27,16 +27,18 @@ func init() {
 	register(command{name: "down", summary: "Stop a task, then free what it holds.", help: downHelp, run: runDown})
 }
 
-func teardownPlansFor(dir string, tasks []string) ([]json.RawMessage, error) {
-	var plans []json.RawMessage
+// teardownPlansFor also says whether a teardown would run hooks.
+func teardownPlansFor(dir string, tasks []string) (teardownPlans, error) {
+	var all teardownPlans
 	for _, task := range tasks {
 		planned, err := fetchTeardownPlans(&daemonv1.TeardownPlansRequest{Dir: dir, Selector: task})
 		if err != nil {
-			return nil, err
+			return teardownPlans{}, err
 		}
-		plans = append(plans, planned.Plans...)
+		all.Plans = append(all.Plans, planned.Plans...)
+		all.Hooks = all.Hooks || planned.Hooks
 	}
-	return plans, nil
+	return all, nil
 }
 
 // stopHalf runs the teardown half and says whether the clean half may start.
@@ -121,10 +123,11 @@ func runDown(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "nothing to take down")
 		return 0
 	}
-	stopping, err := teardownPlansFor(dir, tasks)
+	planned, err := teardownPlansFor(dir, tasks)
 	if err != nil {
 		return fail(stderr, err)
 	}
+	stopping := planned.Plans
 	if !*options.asJSON {
 		printTeardownPlans(stdout, stopping)
 		printCleanPlans(stdout, plans)
@@ -134,7 +137,7 @@ func runDown(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	includeAssociated := *include == "associated"
 	var stopped []teardownReport
-	if hasStops(stopping, includeAssociated) {
+	if planned.Hooks || hasStops(stopping, includeAssociated) {
 		var ok bool
 		if stopped, ok = stopHalf(dir, stopping, *grace, includeAssociated, *options.asJSON, stdout, stderr); !ok {
 			if *options.asJSON {

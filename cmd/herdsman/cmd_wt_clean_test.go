@@ -373,3 +373,32 @@ func TestPruneJSON(t *testing.T) {
 		t.Fatalf("%d %s", code, out)
 	}
 }
+
+func TestDownRunsTheTeardownHooksWhenNothingRuns(t *testing.T) {
+	calls := stubWorktree(t, map[string]string{
+		"CleanPlan": safeCleanPlan, "TeardownPlan": hookOnlyPlan,
+		"Teardown": `{"reports":[{"task":"a"}]}`, "Clean": `{"reports":[{"task":"a","snapshot":"S1"}]}`,
+	})
+	if code, _, errText := runVerb(runDown, "a", "-y"); code != 0 {
+		t.Fatalf("%d %s", code, errText)
+	}
+	var order []string
+	for _, call := range *calls {
+		order = append(order, call.method)
+	}
+	if strings.Join(order, ",") != "CleanPlan,TeardownPlan,Teardown,Clean" {
+		t.Fatalf("order %v", order)
+	}
+
+	calls = stubWorktree(t, map[string]string{
+		"CleanPlan": safeCleanPlan, "TeardownPlan": hookOnlyPlan, "Teardown": `{"reports":[{"task":"a","error":"pre-teardown: exit 1"}]}`,
+	})
+	if code, _, errText := runVerb(runDown, "a", "-y"); code != 1 || !strings.Contains(errText, "pre-teardown") {
+		t.Fatalf("%d %s", code, errText)
+	}
+	for _, call := range *calls {
+		if call.method == "Clean" {
+			t.Fatal("clean ran after a failed hook")
+		}
+	}
+}
