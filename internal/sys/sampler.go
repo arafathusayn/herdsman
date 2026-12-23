@@ -21,8 +21,11 @@ type Sample struct {
 	Children     int
 }
 
-// Tree measures pid and its live descendants. CPU and memory are summed over
-// the tree; Children is the number of live descendants.
+// Tree measures pid and its live descendants in one /proc scan. CPU and
+// memory are summed over the tree; Children is the number of live descendants.
+// It does not guarantee a consistent snapshot: a descendant that exits during
+// the scan can keep counted CPU while losing memory and descriptors, and a pid
+// reused during the scan is not distinguished from the process first seen.
 func Tree(pid int) (Sample, error) {
 	if pid <= 0 {
 		return Sample{}, ErrNoProcess

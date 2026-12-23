@@ -20,7 +20,6 @@ type procStat struct {
 	STicks  int64
 	CuTicks int64
 	CsTicks int64
-	Start   int64
 }
 
 type procStatus struct {
@@ -93,6 +92,9 @@ func treeFromProc(root string, pid int, hz int64) (Sample, error) {
 			}
 			continue
 		}
+		out.RSSBytes += usage.RSSBytes
+		out.PeakRSSBytes += usage.PeakRSSBytes
+		out.PrivateBytes += usage.PrivateBytes
 		fds, err := countFDs(root, p)
 		if err != nil {
 			if p == pid {
@@ -100,9 +102,6 @@ func treeFromProc(root string, pid int, hz int64) (Sample, error) {
 			}
 			continue
 		}
-		out.RSSBytes += usage.RSSBytes
-		out.PeakRSSBytes += usage.PeakRSSBytes
-		out.PrivateBytes += usage.PrivateBytes
 		out.FDs += fds
 	}
 	out.Children = len(pids) - 1
@@ -123,10 +122,14 @@ func self() (Sample, error) {
 	if err != nil {
 		return Sample{}, err
 	}
+	return Sample{At: time.Now(), CPU: rusageCPU(&ru), PeakRSSBytes: usage.PeakRSSBytes, RSSBytes: usage.RSSBytes,
+		PrivateBytes: usage.PrivateBytes, FDs: fds}, nil
+}
+
+func rusageCPU(ru *unix.Rusage) time.Duration {
 	cpu := time.Duration(int64(ru.Utime.Sec))*time.Second + time.Duration(int64(ru.Utime.Usec))*time.Microsecond
 	cpu += time.Duration(int64(ru.Stime.Sec))*time.Second + time.Duration(int64(ru.Stime.Usec))*time.Microsecond
-	return Sample{At: time.Now(), CPU: cpu, PeakRSSBytes: usage.PeakRSSBytes, RSSBytes: usage.RSSBytes,
-		PrivateBytes: usage.PrivateBytes, FDs: fds}, nil
+	return cpu
 }
 
 func readProcStat(root string, pid int) (procStat, error) {
@@ -166,9 +169,6 @@ func parseProcStat(stat []byte) (procStat, error) {
 		return procStat{}, err
 	}
 	if st.CsTicks, err = parse(14); err != nil {
-		return procStat{}, err
-	}
-	if st.Start, err = parse(19); err != nil {
 		return procStat{}, err
 	}
 	return st, nil
