@@ -168,6 +168,10 @@ type stepData struct {
 	Backend string `json:"backend,omitempty"`
 	// Core is set on the steps of a herdr-core launch.
 	Core *coreData `json:"core,omitempty"`
+	// Unapproved, on the resume step of an agent, is its launch when the journal
+	// showed that the start still waits for the approval of its pair, so that
+	// the agent was given no work. A step journaled before it existed has none.
+	Unapproved string `json:"unapproved,omitempty"`
 }
 
 // ownStart as a step's Start is the operation the step belongs to.

@@ -75,6 +75,10 @@ func policyNow(repo string) (policy.Policy, error) {
 // Up plans a route's start and journals it, or picks up the start already
 // journaled for the route. The start runs in the background; Get reports it.
 func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemonv1.UpResponse, error) {
+	return afterExport(ctx, s.d, func() (*daemonv1.UpResponse, error) { return s.up(ctx, req) })
+}
+
+func (s *routeService) up(ctx context.Context, req *daemonv1.UpRequest) (*daemonv1.UpResponse, error) {
 	q, err := s.request(req)
 	if err != nil {
 		return nil, err
@@ -412,9 +416,45 @@ func (s *routeService) submit(ctx context.Context, plan *route.UpPlan, starts []
 	spec.Key = key
 	op, err := s.d.ops.Submit(ctx, spec)
 	if err != nil {
+		var locked *ops.LockedError
+		if errors.As(err, &locked) {
+			return nil, err // afterExport answers for it
+		}
 		return nil, rpc.Errorf(rpc.Internal, "journal the start: %v", err)
 	}
 	return op, nil
+}
+
+// afterExport runs call again once the export that held it up has ended. The
+// call makes all its checks again, since the wait can be long. A shutdown ends
+// the wait: the call has journaled nothing yet, and the export may go on only
+// in the next daemon.
+func afterExport[T any](ctx context.Context, d *Daemon, call func() (T, error)) (T, error) {
+	wait, stop := context.WithCancel(ctx)
+	defer stop()
+	d.mu.Lock()
+	running := d.opsCtx
+	d.mu.Unlock()
+	if running != nil {
+		defer context.AfterFunc(running, stop)()
+	}
+	for {
+		res, err := call()
+		if err == nil {
+			return res, nil
+		}
+		err = d.ops.AwaitExport(wait, err)
+		if wait.Err() != nil && ctx.Err() == nil {
+			return res, rpc.Errorf(rpc.FailedPrecondition, "the daemon stopped while the call waited for an export; nothing was changed, so make the call again")
+		}
+		if err != nil {
+			var locked *ops.LockedError
+			if errors.As(err, &locked) {
+				err = rpc.Errorf(rpc.FailedPrecondition, "%s", err.Error())
+			}
+			return res, err
+		}
+	}
 }
 
 // request fills a plan's request from the wire and the daemon's own facts.

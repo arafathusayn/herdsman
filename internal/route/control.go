@@ -117,6 +117,22 @@ func Relaunches(op *ops.Operation) bool {
 	})
 }
 
+// FailedRelaunches are the resumes among a start's verbs, oldest first, that
+// failed after the route was last stopped and may have started agents. The route
+// counts as stopped all the same, and only another stop ends those agents.
+func FailedRelaunches(verbs []*ops.Operation) []*ops.Operation {
+	var out []*ops.Operation
+	for _, op := range verbs {
+		switch {
+		case op.State == ops.OpDone:
+			out = nil
+		case op.State == ops.OpFailed && Relaunches(op):
+			out = append(out, op)
+		}
+	}
+	return out
+}
+
 // Delivered reports whether one of the operations, a route's starts and their
 // verbs, gave an agent the route's task: a start is done or a brief step is, or
 // the step was cut short and the brief has its record. On herdr-core that is
@@ -277,6 +293,11 @@ func PlanControl(ctx context.Context, q ControlRequest) (*ControlPlan, error) {
 	case VerbPause:
 		b.pause()
 	case VerbResume:
+		if q.From == ControlPaused {
+			if err := b.leaveOutUnstarted(); err != nil {
+				return nil, err
+			}
+		}
 		if err := b.resume(); err != nil {
 			return nil, err
 		}
@@ -320,6 +341,9 @@ func (b *controlBuilder) plan(first stepData) (*ControlPlan, error) {
 	for _, st := range b.steps {
 		fmt.Fprintf(&text, "- %s\n", st.Name)
 	}
+	for _, name := range b.unstarted {
+		fmt.Fprintf(&text, "- leave out %s, which no start launched\n", name)
+	}
 	plan := &ControlPlan{Text: text.String()}
 	plan.Spec = ops.Spec{Key: key, Kind: KindOf(q.Verb), Plan: plan.Text, Locks: []string{RouteLock(first.Repo, first.Route)}, Steps: b.steps}
 	return plan, nil
@@ -329,7 +353,38 @@ type controlBuilder struct {
 	q      ControlRequest
 	base   stepData
 	agents []string
-	steps  []ops.StepSpec
+	// unstarted are agents of the start that the verb has nothing to do with,
+	// because no start got as far as launching them.
+	unstarted []string
+	steps     []ops.StepSpec
+}
+
+// leaveOutUnstarted drops the agents that no start launched: a pause left them
+// as they were, and there is no pane to tell anything in.
+func (b *controlBuilder) leaveOutUnstarted() error {
+	launched := map[string]bool{}
+	for _, op := range append([]*ops.Operation{b.q.Start}, b.q.Earlier...) {
+		for _, st := range op.Steps {
+			if st.Effect != effectAgent || st.State == ops.StepPending {
+				continue
+			}
+			d, err := decode(st)
+			if err != nil {
+				return fmt.Errorf("step %d of operation %s: %w", st.Ordinal, op.ID, err)
+			}
+			launched[d.Name] = true
+		}
+	}
+	all := b.agents
+	b.agents = nil
+	for _, name := range all {
+		if launched[name] {
+			b.agents = append(b.agents, name)
+		} else {
+			b.unstarted = append(b.unstarted, name)
+		}
+	}
+	return nil
 }
 
 func (b *controlBuilder) add(name, effectName, key string, d stepData) {
@@ -447,8 +502,15 @@ func (b *controlBuilder) resume() error {
 		}
 	}
 	if st, ok := b.hasCheckpointer(); ok && b.q.From == ControlPaused {
-		if err := b.repeat(st); err != nil {
-			return err
+		d, err := decode(st)
+		if err != nil {
+			return fmt.Errorf("the journaled start: %w", err)
+		}
+		// It works on an agent's pane, so it goes with an agent left out.
+		if !slices.Contains(b.unstarted, d.Name) {
+			if err := b.repeat(st); err != nil {
+				return err
+			}
 		}
 	}
 	for _, name := range b.agents {

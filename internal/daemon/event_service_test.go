@@ -973,6 +973,33 @@ func (s *eventService) closeAll() {
 	}
 }
 
+// A topic with more events than a reply holds leaves the others their share.
+func TestABusyTopicLeavesRoomForTheOthers(t *testing.T) {
+	s := newEventServer(t, nil)
+	publishN(s.hub, "busy", 0, 3*maxWaitEvents)
+	publishN(s.hub, "quiet", 0, 2)
+	res, err := s.waiter().Wait(context.Background(), &daemonv1.EventServiceWaitRequest{
+		Topics: []*daemonv1.TopicCursor{{Topic: "busy"}, {Topic: "quiet"}}, WaitMs: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var busy, quiet []string
+	for _, event := range res.GetEvents() {
+		if event.GetTopic() == "quiet" {
+			quiet = append(quiet, string(event.GetPayload()))
+		} else {
+			busy = append(busy, string(event.GetPayload()))
+		}
+	}
+	if !slices.Equal(quiet, []string{"e0", "e1"}) {
+		t.Fatalf("the quiet topic's events: %v", quiet)
+	}
+	// What the quiet topic leaves is the busy one's, in order and once.
+	if len(busy) != maxWaitEvents-2 || busy[0] != "e0" || busy[len(busy)-1] != fmt.Sprintf("e%d", len(busy)-1) {
+		t.Fatalf("the busy topic's %d events: %v", len(busy), busy)
+	}
+}
+
 // One reply stays inside its byte budget however many topics have events, and
 // a topic that did not fit keeps its cursor so the next call delivers it.
 func TestWaitByteBudgetSpansAllTopics(t *testing.T) {

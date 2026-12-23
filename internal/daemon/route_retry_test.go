@@ -2,7 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
-	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -78,12 +78,7 @@ func (r *soloRoute) confirm(op *ops.Operation) *ops.Operation {
 	if err := route.ResolveHalted(r.h.d.ops, op); err != nil {
 		r.t.Fatal(err)
 	}
-	var driven *ops.Operation
-	var err error
-	eventually(r.t, func() bool {
-		driven, err = r.h.d.ops.Drive(r.t.Context(), op.ID)
-		return !errors.Is(err, ops.ErrBusy)
-	})
+	driven, err := r.h.d.ops.DriveWaiting(r.t.Context(), op.ID)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -117,6 +112,27 @@ func (r *soloRoute) start(halts int) *ops.Operation {
 	}
 	r.t.Fatal("the start does not end")
 	return nil
+}
+
+// pending starts the route until its pair waits for a person's confirmation.
+func (r *soloRoute) pending() *ops.Operation {
+	r.t.Helper()
+	op := r.start(1)
+	for i := 0; i < 5 && op.State == ops.OpStopped && !strings.Contains(op.Reason, pendingPair); i++ {
+		eventually(r.t, func() bool {
+			err := r.up(false, true)
+			if err != nil && !strings.Contains(err.Error(), "already being driven") {
+				r.t.Fatal(err)
+			}
+			return err == nil
+		})
+		eventually(r.t, func() bool { return latestStart(r.t, r.h, r.repo).State != ops.OpRunning })
+		op = latestStart(r.t, r.h, r.repo)
+	}
+	if !strings.Contains(op.Reason, pendingPair) {
+		r.t.Fatalf("the start does not wait for the approval: %s: %s", op.State, op.Reason)
+	}
+	return op
 }
 
 // brief is the effect of the step that gives the agent its task.
@@ -190,7 +206,7 @@ func (r *soloRoute) drive(op *ops.Operation) *ops.Operation {
 		r.t.Fatal(err)
 	}
 	r.h.d.callers.Set(route.UpKey(r.repo, "harbor"), route.Caller{PID: self.PID, Started: self.Start})
-	op, err = r.h.d.ops.Drive(r.t.Context(), op.ID)
+	op, err = r.h.d.ops.DriveWaiting(r.t.Context(), op.ID)
 	for i := 0; i < 5 && err == nil && op.State == ops.OpStopped; i++ {
 		op = r.confirm(op)
 	}
@@ -388,6 +404,111 @@ func TestAStoppedRouteWithoutItsTaskIsNotResumed(t *testing.T) {
 	}
 }
 
+// A resume that failed after it started the agents leaves them at work, though
+// the route counts as stopped. Another resume would start or tell them a second
+// time, so it is refused until a stop has ended them, and then it carries on
+// the work that the failed one had taken over.
+func TestAResumeAfterAFailedOneNeedsAStop(t *testing.T) {
+	for _, onCore := range []bool{false, true} {
+		t.Run(map[bool]string{false: "herdr-tui", true: "herdr-core"}[onCore], func(t *testing.T) {
+			r := newSoloRoute(t, onCore)
+			if op := r.start(0); op.State != ops.OpDone {
+				t.Fatalf("the start: %s: %s", op.State, op.Reason)
+			}
+			running := func() (n int) {
+				if onCore {
+					return len(r.w.Core.Live())
+				}
+				names, err := route.RunningAgents(t.Context(), latestStart(t, r.h, r.repo))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return len(names)
+			}
+			texts := func() (n int) {
+				for _, q := range r.h.srv.Requests() {
+					if q.Method == "agent.prompt" {
+						n++
+					}
+				}
+				return n
+			}
+			stop := func(dry bool) string {
+				res, err := r.c.Route.Stop(t.Context(), &daemonv1.RouteServiceStopRequest{Route: r.req.Route, Repo: r.repo, GraceSeconds: 1, DryRun: dry})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return res.GetResult().GetState()
+			}
+			r.stop()
+			if state := stop(false); state != "unchanged" {
+				t.Fatalf("a second stop with nothing left: %s", state)
+			}
+
+			// Two rounds, because the first stop must not hide the second.
+			for round := range 2 {
+				start := latestStart(t, r.h, r.repo)
+				verbs, err := (&routeService{d: r.h.d}).controlOps(r.repo, "harbor", start.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				plan, err := route.PlanControl(t.Context(), route.ControlRequest{Verb: route.VerbResume, Start: start, Earlier: verbs, Generation: len(verbs) + 1, From: route.ControlStopped})
+				if err != nil {
+					t.Fatal(err)
+				}
+				last := "route.continue"
+				if onCore {
+					last = "core.brief"
+				}
+				r.failing(plan.Spec, plan.Spec.Key, last)
+				if n := running(); n != 1 {
+					t.Fatalf("round %d: the failed resume left %d agents", round, n)
+				}
+				var taken []notice.Notice
+				if onCore {
+					if taken = r.briefs(); len(taken) != 1 {
+						t.Fatalf("round %d: the failed resume left the briefs %+v", round, taken)
+					}
+				}
+
+				before, told := r.operations(), texts()
+				for _, dry := range []bool{true, false} {
+					_, err := r.c.Route.Resume(t.Context(), &daemonv1.RouteServiceResumeRequest{Route: r.req.Route, Repo: r.repo, DryRun: dry, Caller: r.req.Caller})
+					if codeOf(err) != rpc.FailedPrecondition || !strings.Contains(err.Error(), "herdsman stop harbor, then resume") {
+						t.Fatalf("round %d: resume (dry run %v): %v", round, dry, err)
+					}
+				}
+				if r.operations() != before || running() != 1 || texts() != told {
+					t.Fatalf("round %d: a refused resume did something", round)
+				}
+
+				if state := stop(true); state != "planned" {
+					t.Fatalf("round %d: the plan of a stop: %s", round, state)
+				}
+				r.stop()
+				if n := running(); n != 0 {
+					t.Fatalf("round %d: the stop left %d agents", round, n)
+				}
+				if state := stop(false); state != "unchanged" {
+					t.Fatalf("round %d: a stop after that: %s", round, state)
+				}
+				if round == 0 {
+					continue
+				}
+				r.resume()
+				if n := running(); n != 1 {
+					t.Fatalf("%d agents run after the resume", n)
+				}
+				if onCore {
+					if got := r.briefs(); len(got) != 1 || !strings.Contains(got[0].Previous, taken[0].ID) {
+						t.Fatalf("after the resume the agent has the briefs %+v, not one that carries on %s", got, taken[0].ID)
+					}
+				}
+			}
+		})
+	}
+}
+
 // A brief that a crash cut short right after it was sent has its record, and
 // that is a delivery.
 func TestABriefWithItsRecordIsDelivered(t *testing.T) {
@@ -536,8 +657,134 @@ func TestAResumeCarriesOnlyTheRoutesOwnWork(t *testing.T) {
 	}
 }
 
+// A start that waits for a person can be paused and brought back before its
+// pair is approved. The resume tells the agents nothing, because the gate is
+// closed and they have no work to go on with; the start goes on and gives each
+// its brief once.
+func TestAPauseBeforeThePairIsApprovedIsLifted(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		adjutant      bool
+		halts, briefs int
+	}{
+		{"orchestrator alone", false, 1, 1},
+		{"pair, first start line", true, 1, 2},
+		{"pair, second start line", true, 2, 2},
+		{"pair, its approval", true, 0, 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newSoloRoute(t, true)
+			if c.adjutant {
+				r.req.NoAdjutant, r.req.AdjutantCommand = false, "claude"
+			}
+			waiting := func() *ops.Operation {
+				if c.halts > 0 {
+					return r.start(c.halts)
+				}
+				return r.pending()
+			}()
+			if waiting.State != ops.OpStopped {
+				t.Fatalf("the start: %s: %s", waiting.State, waiting.Reason)
+			}
+			pause, err := r.c.Route.Pause(t.Context(), &daemonv1.RouteServicePauseRequest{Route: r.req.Route, Repo: r.repo})
+			if err != nil || pause.GetResult().GetState() != "done" {
+				t.Fatalf("pause: %v %v", pause, err)
+			}
+			res, err := r.c.Route.Resume(t.Context(), &daemonv1.RouteServiceResumeRequest{Route: r.req.Route, Repo: r.repo, Caller: r.req.Caller})
+			if err != nil || res.GetResult().GetState() != "done" {
+				t.Fatalf("resume: %v %v", res, err)
+			}
+			if got := r.notices(); len(got) != 0 {
+				t.Fatalf("an agent outside an approved pair was told %+v", got)
+			}
+			if err := r.up(false, true); err != nil {
+				t.Fatalf("up --continue: %v", err)
+			}
+			eventually(t, func() bool { return latestStart(t, r.h, r.repo).State != ops.OpRunning })
+			op := latestStart(t, r.h, r.repo)
+			for i := 0; i < 5 && op.State == ops.OpStopped; i++ {
+				if strings.Contains(op.Reason, pendingPair) {
+					op = r.confirm(op)
+					continue
+				}
+				eventually(t, func() bool {
+					err = r.up(false, true)
+					return err == nil || !strings.Contains(err.Error(), "already being driven")
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				eventually(t, func() bool { return latestStart(t, r.h, r.repo).State != ops.OpRunning })
+				op = latestStart(t, r.h, r.repo)
+			}
+			if op.State != ops.OpDone {
+				t.Fatalf("the start after the resume: %s: %s", op.State, op.Reason)
+			}
+			if all, briefs := r.notices(), r.briefs(); len(all) != c.briefs || len(briefs) != c.briefs {
+				t.Fatalf("the agents were told %+v", all)
+			}
+		})
+	}
+}
+
+// A resume does not take an approval that is gone for a pair that was never
+// approved: it goes on failing at the gate, whatever became of the pair's file.
+func TestAResumeStillFailsWhenTheApprovalIsGone(t *testing.T) {
+	for name, pairFile := range map[string]func(path string) error{
+		"withdrawn":             func(string) error { return nil },
+		"its file is lost":      os.Remove,
+		"file of another start": func(path string) error { return os.WriteFile(path, []byte(`{"start":"another"}`), 0o600) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newSoloRoute(t, true)
+			op := r.start(0)
+			if op.State != ops.OpDone {
+				t.Fatalf("the start: %s: %s", op.State, op.Reason)
+			}
+			// Its brief is handled, so that the resume has something to say.
+			svc := r.h.d.coreRT().provider(r.w.Core.Socket).Notices
+			for _, n := range r.notices() {
+				if _, err := svc.ReturnExecution(n.Execution, "test"); err != nil {
+					t.Fatal(err)
+				}
+				if err := svc.Withdraw(n.Execution); err != nil {
+					t.Fatal(err)
+				}
+			}
+			plan, err := route.PlanOf(op)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(plan.Folder, ".steps", "core-pair.json")
+			if _, err := os.Stat(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := pairFile(path); err != nil {
+				t.Fatal(err)
+			}
+			pause, err := r.c.Route.Pause(t.Context(), &daemonv1.RouteServicePauseRequest{Route: r.req.Route, Repo: r.repo})
+			if err != nil || pause.GetResult().GetState() != "done" {
+				t.Fatalf("pause: %v %v", pause, err)
+			}
+			res, err := r.c.Route.Resume(t.Context(), &daemonv1.RouteServiceResumeRequest{Route: r.req.Route, Repo: r.repo, Caller: r.req.Caller})
+			if err == nil && res.GetResult().GetState() == "done" {
+				t.Fatal("the resume went past an approval that is gone")
+			}
+			if said := fmt.Sprint(res, err); !strings.Contains(said, "approved pair") {
+				t.Fatalf("the resume says: %s", said)
+			}
+		})
+	}
+}
+
 // briefs are the briefs of the agents that are to run.
 func (r *soloRoute) briefs() []notice.Notice {
+	r.t.Helper()
+	return slices.DeleteFunc(r.notices(), func(n notice.Notice) bool { return n.Kind != notice.KindBrief })
+}
+
+// notices are all notices of the agents that are to run.
+func (r *soloRoute) notices() []notice.Notice {
 	r.t.Helper()
 	var rows []store.Execution
 	if err := r.h.d.ops.Read(func(c store.Conn) error {
@@ -556,11 +803,7 @@ func (r *soloRoute) briefs() []notice.Notice {
 		if err != nil {
 			r.t.Fatal(err)
 		}
-		for _, n := range got {
-			if n.Kind == notice.KindBrief {
-				out = append(out, n)
-			}
-		}
+		out = append(out, got...)
 	}
 	return out
 }
