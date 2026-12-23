@@ -94,13 +94,14 @@ func TestAVerbIsRefusedWhenTheDaemonCannotRunIt(t *testing.T) {
 	}
 	root := t.TempDir()
 	d := New(Config{PrivateHome: root, Home: root, Version: testVersion, Executable: filepath.Join(root, "bin"), Log: func(string) {}})
-	if _, _, err := (ledgerRPC{d: d}).admit(); err == nil {
+	if _, _, _, err := (ledgerRPC{d: d}).admit(); err == nil {
 		t.Error("before the daemon started")
 	}
 	d.opsCtx = ctx
-	if _, _, err := (ledgerRPC{d: d}).admit(); err == nil {
+	if _, _, _, err := (ledgerRPC{d: d}).admit(); err == nil {
 		t.Error("with no worktree service")
 	}
+	d.bg.Wait() // a refused verb holds nothing open
 }
 
 func raiseOn(t *testing.T, common, statement string) {

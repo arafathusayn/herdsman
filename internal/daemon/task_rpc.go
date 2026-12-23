@@ -32,10 +32,11 @@ func (t *worktreeRPC) New(ctx context.Context, in *daemonv1.TaskServiceNewReques
 	if t.d == nil && in.GetAgent() != "" {
 		return nil, refusal(errors.New("agent launch requires a running daemon to select and verify its backend"))
 	}
-	ctx, service, err := t.admit(ctx)
+	ctx, release, service, err := t.admit(ctx)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	made, err := service.forCaller(in.GetEnviron()).New(ctx, WorktreeNewRequest{
 		Dir: in.GetDir(), Task: in.GetTask(), Base: in.GetBase(), From: in.GetFrom(), Type: in.GetType(),
 		Agent: in.GetAgent(), Prompt: in.GetPrompt(), NoSetup: in.GetNoSetup(), Clobber: in.GetClobber(), Integrator: in.GetIntegrator(),
@@ -56,10 +57,11 @@ func (t *worktreeRPC) New(ctx context.Context, in *daemonv1.TaskServiceNewReques
 
 // Go implements TaskService.
 func (t *worktreeRPC) Go(ctx context.Context, in *daemonv1.TaskServiceGoRequest) (*daemonv1.TaskServiceGoResponse, error) {
-	ctx, service, err := t.admit(ctx)
+	ctx, release, service, err := t.admit(ctx)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	found, err := service.forCaller(in.GetEnviron()).Go(ctx, WorktreeGoRequest{Dir: in.GetDir(), Selector: in.GetSelector(), Focus: in.GetFocus()})
 	if err != nil {
 		return nil, refusal(err)
@@ -70,9 +72,9 @@ func (t *worktreeRPC) Go(ctx context.Context, in *daemonv1.TaskServiceGoRequest)
 	}, nil
 }
 
-func (t *worktreeRPC) admit(ctx context.Context) (context.Context, *WorktreeService, error) {
+func (t *worktreeRPC) admit(ctx context.Context) (run context.Context, release func(), service *WorktreeService, err error) {
 	if t.d == nil {
-		return ctx, t.service, nil
+		return ctx, func() {}, t.service, nil
 	}
 	return (ledgerRPC{d: t.d, inspect: t.d.cfg.Inspect}).admit()
 }

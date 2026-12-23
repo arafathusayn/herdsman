@@ -71,14 +71,16 @@ func (d *Daemon) quiesce() func() {
 }
 
 // recoveryContext outlives the request: a client that goes away must not stop
-// an undo or an export halfway.
-func (d *Daemon) recoveryContext() (context.Context, *APIError) {
+// an undo or an export halfway. The daemon keeps its database open until done
+// is called.
+func (d *Daemon) recoveryContext() (ctx context.Context, done func(), e *APIError) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.opsCtx == nil || d.upgrading {
-		return nil, Errf("failed_precondition", "the daemon is not accepting operations now")
+		return nil, nil, Errf("failed_precondition", "the daemon is not accepting operations now")
 	}
-	return d.opsCtx, nil
+	d.bg.Add(1)
+	return d.opsCtx, d.bg.Done, nil
 }
 
 func recoveryError(err error) *APIError {
@@ -92,24 +94,25 @@ func recoveryError(err error) *APIError {
 type opsService struct{ d *Daemon }
 
 // admit refuses a change in inspect mode and gives the change a context that
-// outlives the call.
-func (s *opsService) admit(ctx context.Context) (context.Context, error) {
+// outlives the call. The change calls done when it ends.
+func (s *opsService) admit(ctx context.Context) (run context.Context, done func(), err error) {
 	if s.d.cfg.Inspect {
-		return nil, rpcFailure(ctx, Errf("failed_precondition", "this daemon runs in inspect mode and changes nothing"))
+		return nil, nil, rpcFailure(ctx, Errf("failed_precondition", "this daemon runs in inspect mode and changes nothing"))
 	}
-	run, e := s.d.recoveryContext()
+	run, done, e := s.d.recoveryContext()
 	if e != nil {
-		return nil, rpcFailure(ctx, e)
+		return nil, nil, rpcFailure(ctx, e)
 	}
-	return run, nil
+	return run, done, nil
 }
 
 // Undo restores a snapshot.
 func (s *opsService) Undo(ctx context.Context, q *daemonv1.UndoRequest) (*daemonv1.UndoResponse, error) {
-	run, err := s.admit(ctx)
+	run, done, err := s.admit(ctx)
 	if err != nil {
 		return nil, err
 	}
+	defer done()
 	res, err := s.d.recovery.Undo(run, ops.UndoRequest{Snapshot: q.GetSnapshot(), Target: q.GetTarget()})
 	if err != nil {
 		return nil, rpcFailure(ctx, recoveryError(err))
@@ -128,10 +131,11 @@ func (s *opsService) Undo(ctx context.Context, q *daemonv1.UndoRequest) (*daemon
 
 // Export copies the account to a new folder.
 func (s *opsService) Export(ctx context.Context, q *daemonv1.ExportRequest) (*daemonv1.ExportResponse, error) {
-	run, err := s.admit(ctx)
+	run, done, err := s.admit(ctx)
 	if err != nil {
 		return nil, err
 	}
+	defer done()
 	op, err := s.d.recovery.Export(run, q.GetDest())
 	if err != nil {
 		return nil, rpcFailure(ctx, recoveryError(err))
@@ -142,10 +146,11 @@ func (s *opsService) Export(ctx context.Context, q *daemonv1.ExportRequest) (*da
 // Import rebuilds an account in another state directory: this daemon's own
 // is in use by this daemon.
 func (s *opsService) Import(ctx context.Context, q *daemonv1.ImportRequest) (*daemonv1.ImportResponse, error) {
-	run, err := s.admit(ctx)
+	run, done, err := s.admit(ctx)
 	if err != nil {
 		return nil, err
 	}
+	defer done()
 	target := q.GetStateDir()
 	if target == "" {
 		return nil, rpc.Errorf(rpc.InvalidArgument, "the request names no state directory")

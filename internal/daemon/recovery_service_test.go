@@ -81,6 +81,35 @@ func TestUndoOfAnUnknownSnapshotIsNotFound(t *testing.T) {
 	wantFailure(t, err, rpc.NotFound)
 }
 
+// Stop waits for a change that outlives its call, before the database closes.
+func TestStopWaitsForAnExportThatStillRuns(t *testing.T) {
+	h := newHarness(t)
+	h.stop()
+	entered, release := make(chan struct{}), make(chan struct{})
+	h.cfg.OpsFault = func(p string) {
+		if p == "export:barrier" {
+			close(entered)
+			<-release
+		}
+	}
+	h.start()
+	sdk, dest := dialOps(t, h.ph), filepath.Join(t.TempDir(), "export")
+	go func() { _, _ = sdk.Export(context.Background(), &daemonv1.ExportRequest{Dest: dest}) }()
+	<-entered
+	go h.d.Stop("test")
+	select {
+	case <-h.d.Done():
+		t.Fatal("the daemon stopped and closed its database under an export")
+	case <-time.After(4 * time.Second): // Stop gives the calls three seconds
+	}
+	close(release)
+	select {
+	case <-h.d.Done():
+	case <-time.After(30 * time.Second):
+		t.Fatal("the daemon did not stop after the export ended")
+	}
+}
+
 func TestExportOverAnExistingFolderIsRefused(t *testing.T) {
 	root := recoveryRoot(t)
 	_, stop := serving(t, root, false)
