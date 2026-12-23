@@ -9,6 +9,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/arafathusayn/herdsman/internal/sys"
 )
 
 // Identity tells one working tree from another that has the same path, branch
@@ -150,7 +152,7 @@ func fileID(path string) (string, error) {
 		return "", fmt.Errorf("gitrefs: the file system does not identify %s", path)
 	}
 	id := fmt.Sprintf("%d:%d", stat.Dev, stat.Ino)
-	if born := bornAt(path); !born.IsZero() {
+	if born := sys.BornAt(path); !born.IsZero() {
 		id += fmt.Sprintf(":%d", born.UnixNano())
 	}
 	return id, nil
@@ -159,7 +161,7 @@ func fileID(path string) (string, error) {
 // madeAt reads when git made the folder it keeps about a tree. Of a linked
 // worktree that is its commondir file, which git writes then and never again.
 func madeAt(gitDir string) string {
-	made := bornAt(gitDir)
+	made := sys.BornAt(gitDir)
 	if info, err := os.Stat(filepath.Join(gitDir, "commondir")); err == nil {
 		made = info.ModTime()
 	}
