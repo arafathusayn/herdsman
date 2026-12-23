@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -42,6 +43,9 @@ func (c *fakeClock) Now() time.Time {
 func (c *fakeClock) After(d time.Duration) <-chan time.Time {
 	if d == 10*time.Second {
 		return c.timeout
+	}
+	if d == time.Second {
+		return time.After(d)
 	}
 	return c.step
 }
@@ -142,7 +146,7 @@ func (r *rig) stepN(t *testing.T, n int) {
 
 func watchFile(goos, command, scenario string, wb limits.WatchdogBudget) *limits.File {
 	return &limits.File{Schema: 1, Entries: []limits.Entry{{
-		OS: goos, Command: command, Scenario: scenario, Watchdog: wb,
+		OS: goos, Arch: runtime.GOARCH, Command: command, Scenario: scenario, Watchdog: wb,
 	}}}
 }
 
@@ -574,16 +578,21 @@ func TestUnknownBudgetNoOpDebug(t *testing.T) {
 }
 
 func TestBudgetsLookupLightIdle(t *testing.T) {
+	arch := runtime.GOARCH
 	f := &limits.File{Schema: 1, Entries: []limits.Entry{
-		{OS: "linux", Command: "web", Scenario: "light", Watchdog: limits.WatchdogBudget{PeakRSSBytes: 5000}},
-		{OS: "linux", Command: "web", Scenario: "idle", Watchdog: limits.WatchdogBudget{PeakRSSBytes: 1000}},
-		{OS: "linux", Command: "wait", Scenario: "idle", Watchdog: limits.WatchdogBudget{PeakRSSBytes: 1000}},
+		{OS: "linux", Arch: arch, Command: "web", Scenario: "light", Watchdog: limits.WatchdogBudget{PeakRSSBytes: 5000}},
+		{OS: "linux", Arch: arch, Command: "web", Scenario: "idle", Watchdog: limits.WatchdogBudget{PeakRSSBytes: 1000}},
+		{OS: "linux", Arch: arch, Command: "wait", Scenario: "idle", Watchdog: limits.WatchdogBudget{PeakRSSBytes: 1000}},
+		{OS: "linux", Arch: "not-" + arch, Command: "other", Scenario: "idle", Watchdog: limits.WatchdogBudget{PeakRSSBytes: 7}},
 	}}
-	if e, ok := chooseEntry(f, "linux", "web", "idle"); !ok || e.Watchdog.PeakRSSBytes != 5000 {
+	if e, ok := chooseEntry(f, "linux", arch, "web", "idle"); !ok || e.Watchdog.PeakRSSBytes != 5000 {
 		t.Fatalf("web scenario = %+v ok=%v, want light", e.Watchdog, ok)
 	}
-	if e, ok := chooseEntry(f, "linux", "wait", ""); !ok || e.Watchdog.PeakRSSBytes != 1000 {
+	if e, ok := chooseEntry(f, "linux", arch, "wait", ""); !ok || e.Watchdog.PeakRSSBytes != 1000 {
 		t.Fatalf("wait scenario = %+v ok=%v, want idle", e.Watchdog, ok)
+	}
+	if _, ok := chooseEntry(f, "linux", "wrong-arch", "wait", "idle"); ok {
+		t.Fatal("chooseEntry ignored the architecture")
 	}
 	vals := payload(6, func(i int) sample { return sample{Trigger: 2000} })
 	r := newRig(t, Options{Command: "web", Scenario: "idle", Budgets: f}, vals)
@@ -811,7 +820,7 @@ func TestSamplesStayBoundedAndResultsMatch(t *testing.T) {
 	const steps = 5015
 	budget := limits.WatchdogBudget{CPUMSPer30S: 5, PeakRSSBytes: 1000, GrowthBytes: 100, FDelta: 4}
 	f := watchFile("linux", "long", "idle", budget)
-	entry, ok := chooseEntry(f, "linux", "long", "idle")
+	entry, ok := chooseEntry(f, "linux", runtime.GOARCH, "long", "idle")
 	if !ok {
 		t.Fatal("budget entry not found")
 	}

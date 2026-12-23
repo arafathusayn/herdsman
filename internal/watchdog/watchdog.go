@@ -45,6 +45,7 @@ type Options struct {
 	// connections of their own.
 	NoFDS       bool
 	goos        string
+	goarch      string
 	getenv      func(string) string
 	afterSample func(int)
 }
@@ -59,6 +60,7 @@ type Handle struct {
 	exitRequested atomic.Bool
 	exitOnce      sync.Once
 	exitDone      chan struct{}
+	warnDone      chan struct{}
 	breached      atomic.Bool
 	dir           string
 	flagPath      string
@@ -149,6 +151,16 @@ func (h *Handle) finishExit() {
 		if h.cancel != nil {
 			h.cancel()
 		}
+		if h.warnDone != nil {
+			clk := h.clk
+			if clk == nil {
+				clk = realClock{}
+			}
+			select {
+			case <-h.warnDone:
+			case <-clk.After(time.Second):
+			}
+		}
 		if h.exit != nil {
 			h.exit(ExitWatchdog)
 		}
@@ -208,6 +220,11 @@ func Start(ctx context.Context, opts Options) *Handle {
 		goos = runtime.GOOS
 		opts.goos = goos
 	}
+	arch := opts.goarch
+	if arch == "" {
+		arch = runtime.GOARCH
+		opts.goarch = arch
+	}
 	return start(ctx, opts, &osSampler{self: sysSelf, goos: goos, metrics: readRuntimeMetrics}, realClock{})
 }
 
@@ -223,6 +240,11 @@ func start(ctx context.Context, opts Options, smp sampler, clk clock) *Handle {
 	if goos == "" {
 		goos = runtime.GOOS
 		opts.goos = goos
+	}
+	arch := opts.goarch
+	if arch == "" {
+		arch = runtime.GOARCH
+		opts.goarch = arch
 	}
 	mode, err := ModeFromEnv(getenv)
 	if err != nil {
@@ -245,7 +267,7 @@ func start(ctx context.Context, opts Options, smp sampler, clk clock) *Handle {
 			return closedHandle()
 		}
 	}
-	entry, ok := chooseEntry(budgets, goos, opts.Command, opts.Scenario)
+	entry, ok := chooseEntry(budgets, goos, arch, opts.Command, opts.Scenario)
 	if !ok {
 		if getenv("HERDSMAN_WATCHDOG_DEBUG") == "1" {
 			scenario := opts.Scenario
@@ -274,17 +296,17 @@ func start(ctx context.Context, opts Options, smp sampler, clk clock) *Handle {
 	return h
 }
 
-func chooseEntry(f *limits.File, goos, command, scenario string) (limits.Entry, bool) {
+func chooseEntry(f *limits.File, goos, goarch, command, scenario string) (limits.Entry, bool) {
 	// light is tried before idle on purpose: a command with both entries is
 	// budgeted for its active clients.
-	if e, ok := limits.Lookup(f, goos, command, "light"); ok {
+	if e, ok := limits.Lookup(f, goos, goarch, command, "light"); ok {
 		return e, true
 	}
 	want := scenario
 	if want == "" || want == "light" {
 		want = "idle"
 	}
-	return limits.Lookup(f, goos, command, want)
+	return limits.Lookup(f, goos, goarch, command, want)
 }
 
 func flagPath(dir, command string, pid int) string {
@@ -512,12 +534,18 @@ func (w *watcher) activate(r metricResult) {
 	w.writeFlags()
 	w.h.breached.Store(len(w.activeFlags) > 0)
 	// Ask for the exit before reporting: a blocked stderr must not stop the
-	// exit, while the warning still prints in the normal case.
+	// exit; the exit waits at most one second for the warning line.
+	var warnDone chan struct{}
 	if w.mode == ModeExit && !w.exitCalled {
 		w.exitCalled = true
+		warnDone = make(chan struct{})
+		w.h.warnDone = warnDone
 		w.h.requestExit()
 	}
 	fmt.Fprintln(w.opts.Stderr, warningLine(w.opts.Command, r.name, r.reading, time.Duration(m.over)*w.interval, w.mode))
+	if warnDone != nil {
+		close(warnDone)
+	}
 }
 
 func (w *watcher) recover(name string) {

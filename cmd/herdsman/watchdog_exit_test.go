@@ -28,6 +28,8 @@ const (
 
 var testWatchdogGateBlock []byte
 
+var testOpenFDs []*os.File
+
 func watchdogFastBudgets() *limits.File {
 	f := &limits.File{Schema: 1}
 	for _, command := range []string{
@@ -36,7 +38,7 @@ func watchdogFastBudgets() *limits.File {
 		"message courier", "message card-watch", "notice wait", "daemon run", "mcp", "launch --view",
 	} {
 		f.Entries = append(f.Entries, limits.Entry{
-			OS: runtime.GOOS, Command: command, Scenario: "idle",
+			OS: runtime.GOOS, Arch: runtime.GOARCH, Command: command, Scenario: "idle",
 			Watchdog: limits.WatchdogBudget{PeakRSSBytes: 256 << 20},
 		})
 	}
@@ -51,7 +53,7 @@ func testWatchdogWarnBudgets() *limits.File {
 		"message courier", "message card-watch", "notice wait", "daemon run", "mcp", "launch --view",
 	} {
 		f.Entries = append(f.Entries, limits.Entry{
-			OS: runtime.GOOS, Command: command, Scenario: "idle",
+			OS: runtime.GOOS, Arch: runtime.GOARCH, Command: command, Scenario: "idle",
 			Watchdog: limits.WatchdogBudget{PeakRSSBytes: 1},
 		})
 	}
@@ -74,10 +76,28 @@ func configureWatchdogTestHooks() {
 			}
 		}
 	}
+	if n, err := strconv.Atoi(os.Getenv("HERDSMAN_TEST_OPEN_FDS")); err == nil && n > 0 {
+		go func() {
+			time.Sleep(300 * time.Millisecond)
+			for i := 0; i < n; i++ {
+				if f, err := os.Open("/dev/null"); err == nil {
+					testOpenFDs = append(testOpenFDs, f)
+				}
+			}
+		}()
+	}
 	if os.Getenv("HERDSMAN_TEST_WATCHDOG_FAST") != "1" {
 		return
 	}
 	watchdogTestBudgets = watchdogFastBudgets()
+	if os.Getenv("HERDSMAN_TEST_FDS_BUDGET") == "1" {
+		f := &limits.File{Schema: 1}
+		for _, command := range []string{"web", "daemon run", "mcp", "wait"} {
+			f.Entries = append(f.Entries, limits.Entry{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: command, Scenario: "idle",
+				Watchdog: limits.WatchdogBudget{FDelta: 1}})
+		}
+		watchdogTestBudgets = f
+	}
 	ms := 20
 	if v := os.Getenv("HERDSMAN_TEST_WATCHDOG_INTERVAL_MS"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {

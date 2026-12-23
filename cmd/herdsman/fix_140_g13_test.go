@@ -28,7 +28,7 @@ func g13BlockRun(_ []string, _ io.Reader, stdout, stderr io.Writer) int {
 		return code
 	}
 	defer h.Finish()
-	_, _ = io.WriteString(stderr, "end sk")
+	_, _ = io.WriteString(stderr, "end se")
 	big := bytes.Repeat([]byte("x"), 1<<16)
 	for i := 0; i < 64; i++ {
 		if _, err := stdout.Write(big); err != nil {
@@ -80,7 +80,7 @@ func TestQ3BlockedStdoutStillExits76(t *testing.T) {
 		<-done
 		t.Fatal("exit 76 blocked behind a full stdout pipe")
 	}
-	if !strings.Contains(stderr.String(), "end sk") {
+	if !strings.Contains(stderr.String(), "end se") {
 		t.Fatalf("stderr tail was lost behind blocked stdout: %q", stderr.String())
 	}
 }
@@ -90,7 +90,7 @@ func TestG13RedactingTailClosedBeforeExit76(t *testing.T) {
 	withVerbKeychain(t, "T=s/a", mapKeychain{"s/a": value})
 	oldBudgets, oldInterval, oldExit := watchdogTestBudgets, watchdogTestInterval, watchdogExit
 	t.Cleanup(func() { watchdogTestBudgets, watchdogTestInterval, watchdogExit = oldBudgets, oldInterval, oldExit })
-	watchdogTestBudgets = &limits.File{Schema: 1, Entries: []limits.Entry{{OS: runtime.GOOS, Command: "web", Scenario: "idle",
+	watchdogTestBudgets = &limits.File{Schema: 1, Entries: []limits.Entry{{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: "web", Scenario: "idle",
 		Watchdog: limits.WatchdogBudget{PeakRSSBytes: 1}}}}
 	watchdogTestInterval = 10 * time.Millisecond
 	var out, errOut bytes.Buffer

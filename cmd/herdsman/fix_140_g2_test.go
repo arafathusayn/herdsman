@@ -5,12 +5,14 @@ import (
 	"context"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 	"github.com/arafathusayn/herdsman/internal/limits"
 )
 
@@ -27,7 +29,7 @@ func TestG2ClientsHaveNoDescriptorCheck(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.command, func(t *testing.T) {
-			watchdogTestBudgets = &limits.File{Schema: 1, Entries: []limits.Entry{{OS: runtime.GOOS, Command: tc.command, Scenario: "idle",
+			watchdogTestBudgets = &limits.File{Schema: 1, Entries: []limits.Entry{{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: tc.command, Scenario: "idle",
 				Watchdog: limits.WatchdogBudget{PeakRSSBytes: 1 << 60, FDelta: 1}}}}
 			dir := filepath.Join(t.TempDir(), "watchdog")
 			if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -66,4 +68,106 @@ func TestG2ClientsHaveNoDescriptorCheck(t *testing.T) {
 			_ = io.Discard
 		})
 	}
+}
+
+func TestG2RealCommandsNoFDS(t *testing.T) {
+	type tc struct {
+		name     string
+		args     []string
+		stdin    bool
+		setup    func(t *testing.T) []string
+		wantWarn bool
+	}
+	cases := []tc{
+		{name: "web", args: []string{"web", "--port", "0", "--no-qr", "--client", "none", "--host", "127.0.0.1"},
+			setup: func(t *testing.T) []string {
+				srv := herdrtest.Start(t)
+				fx := herdrtest.Serve(srv)
+				herdrtest.ServeWorld(fx)
+				return []string{"HERDR_SOCKET_PATH=" + srv.Socket}
+			}},
+		{name: "daemon run", args: []string{"daemon", "run"},
+			setup: func(t *testing.T) []string {
+				srv := herdrtest.Start(t)
+				fx := herdrtest.Serve(srv)
+				herdrtest.ServeWorld(fx)
+				ph := g2ShortDir(t)
+				return []string{"HERDSMAN_PRIVATE_HOME=" + ph, "HERDR_SOCKET_PATH=" + srv.Socket}
+			}},
+		{name: "mcp", args: []string{"mcp"}, stdin: true,
+			setup: func(t *testing.T) []string {
+				return []string{"HERDR_SOCKET_PATH=" + filepath.Join(t.TempDir(), "none.sock")}
+			}},
+		{name: "wait", args: []string{"wait"}, wantWarn: true,
+			setup: func(t *testing.T) []string {
+				srv := herdrtest.Start(t)
+				fx := herdrtest.Serve(srv)
+				fx.SetAgent("w9:pR", herdrtest.Agent("w9:pR", "sess-r"))
+				return []string{"HERDR_SOCKET_PATH=" + srv.Socket, "HERDSMAN_IMPLEMENTERS=", "HERDSMAN_REVIEWERS=rv-1:w9:pR",
+					"HERDSMAN_REVIEWER_PANE=w9:pR", "HERDSMAN_REPORTS=" + t.TempDir(), "HERDSMAN_STATE=" + t.TempDir(),
+					"POLL=2", "DEADLINE=30"}
+			}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			wdDir := t.TempDir()
+			_ = os.Chmod(wdDir, 0o700)
+			cmd := exec.Command(os.Args[0], c.args...)
+			env := append(c.setup(t), "HERDSMAN_TEST_MAIN=1", "HERDSMAN_TEST_WATCHDOG_FAST=1",
+				"HERDSMAN_TEST_FDS_BUDGET=1", "HERDSMAN_TEST_OPEN_FDS=4", "HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=100",
+				"HERDSMAN_WATCHDOG=warn", "HERDSMAN_WATCHDOG_DIR="+wdDir, "HOME="+t.TempDir())
+			cmd.Env = subprocessEnv(env...)
+			var stdout, stderr lockedBuffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			var stdin io.WriteCloser
+			if c.stdin {
+				p, err := cmd.StdinPipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				stdin = p
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if stdin != nil {
+					_ = stdin.Close()
+				}
+				if cmd.ProcessState == nil {
+					_ = cmd.Process.Kill()
+				}
+			})
+			done := make(chan error, 1)
+			go func() { done <- cmd.Wait() }()
+			select {
+			case err := <-done:
+				t.Fatalf("%s exited early: %v stdout=%q stderr=%q", c.name, err, stdout.String(), stderr.String())
+			case <-time.After(900 * time.Millisecond):
+			}
+			flags, _ := filepath.Glob(filepath.Join(wdDir, "*.flag"))
+			if c.wantWarn {
+				if len(flags) == 0 || !strings.Contains(stderr.String(), "FDS=") {
+					t.Fatalf("%s did not warn on descriptors: flags=%v stderr=%q", c.name, flags, stderr.String())
+				}
+			} else {
+				if len(flags) != 0 || strings.Contains(stderr.String(), "FDS=") {
+					t.Fatalf("%s warned on descriptors: flags=%v stderr=%q", c.name, flags, stderr.String())
+				}
+			}
+			_ = cmd.Process.Kill()
+			<-done
+		})
+	}
+}
+
+func g2ShortDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "g2d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(dir, 0o700)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
 }

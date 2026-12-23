@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -64,7 +66,7 @@ func TestReadFlagsRejectsUnsafeShapes(t *testing.T) {
 	write("ok-1.flag", "watchdog web RSS 2B>1B\n", 0o600)
 	write("ansi-1.flag", "watchdog web FDS 99>3 \x1b[31mRED\x07\n", 0o600)
 	write("arrow-1.flag", "watchdog foo <-- bar\n", 0o600)
-	write("oldshape-1.flag", "watchdog web RSS 2B>=1B\n", 0o600)
+	write("oldshape-1.flag", "watchdog web RSS 2B>=B\n", 0o600)
 	target := filepath.Join(t.TempDir(), "secret")
 	_ = os.WriteFile(target, []byte("watchdog fake RSS 2B>1B\n"), 0o600)
 	if err := os.Symlink(target, filepath.Join(dir, "link-1.flag")); err != nil {
@@ -361,4 +363,101 @@ func TestShippedBudgetsReachStart(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+}
+
+func TestChooseEntryUsesArchitecture(t *testing.T) {
+	f := &limits.File{Schema: 1, Entries: []limits.Entry{
+		{OS: "linux", Arch: "amd64", Command: "web", Scenario: "idle", Watchdog: limits.WatchdogBudget{PeakRSSBytes: 1}},
+		{OS: "linux", Arch: "arm64", Command: "web", Scenario: "idle", Watchdog: limits.WatchdogBudget{PeakRSSBytes: 2}},
+	}}
+	if e, ok := chooseEntry(f, "linux", "amd64", "web", "idle"); !ok || e.Watchdog.PeakRSSBytes != 1 {
+		t.Fatalf("amd64 entry = %+v ok=%v", e.Watchdog, ok)
+	}
+	if e, ok := chooseEntry(f, "linux", "arm64", "web", "idle"); !ok || e.Watchdog.PeakRSSBytes != 2 {
+		t.Fatalf("arm64 entry = %+v ok=%v", e.Watchdog, ok)
+	}
+	if _, ok := chooseEntry(f, "linux", "riscv64", "web", "idle"); ok {
+		t.Fatal("chooseEntry matched the wrong architecture")
+	}
+}
+
+type s1SlowWriter struct {
+	delay time.Duration
+	wrote int32
+}
+
+func (w *s1SlowWriter) Write(p []byte) (int, error) {
+	time.Sleep(w.delay)
+	atomic.StoreInt32(&w.wrote, 1)
+	return len(p), nil
+}
+
+type s1BlockWriter struct{ block chan struct{} }
+
+func (w s1BlockWriter) Write(p []byte) (int, error) {
+	<-w.block
+	return len(p), nil
+}
+
+func s1Start(t *testing.T, stderr io.Writer, exit func(int)) *Handle {
+	t.Helper()
+	dir := t.TempDir()
+	_ = os.Chmod(dir, 0o700)
+	after := make(chan int, 16)
+	opts := Options{Command: "web", Scenario: "idle", StateDir: dir, Stderr: stderr,
+		Budgets: watchFile("linux", "web", "idle", limits.WatchdogBudget{PeakRSSBytes: 1}),
+		getenv:  mapGetenv(map[string]string{"HERDSMAN_WATCHDOG": "exit"}), Exit: exit,
+		StopCommand: func() <-chan struct{} { ch := make(chan struct{}); close(ch); return ch },
+		afterSample: func(n int) { after <- n }}
+	smp := &fakeSampler{values: payload(8, func(int) sample { return sample{Trigger: 2000} })}
+	fc := newFakeClock()
+	h := start(context.Background(), opts, smp, fc)
+	for i := 0; i < 4; i++ {
+		fc.advance(t, sampleInterval)
+		select {
+		case <-after:
+		case <-time.After(2 * time.Second):
+			t.Fatal("sample timed out")
+		}
+	}
+	fc.advance(t, sampleInterval) // fifth sample activates; afterSample may wait behind stderr
+	return h
+}
+
+func TestS1ExitWaitsForWarning(t *testing.T) {
+	t.Run("slow stderr is written before Exit", func(t *testing.T) {
+		slow := &s1SlowWriter{delay: 200 * time.Millisecond}
+		exits := make(chan int, 2)
+		h := s1Start(t, slow, func(code int) {
+			if atomic.LoadInt32(&slow.wrote) == 0 {
+				t.Errorf("Exit(%d) called before the warning line was written", code)
+			}
+			exits <- code
+		})
+		select {
+		case code := <-exits:
+			if code != 76 {
+				t.Fatalf("exit %d", code)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("Exit was not called")
+		}
+		h.Stop()
+	})
+	t.Run("blocked stderr still exits 76", func(t *testing.T) {
+		block := make(chan struct{})
+		exits := make(chan int, 2)
+		h := s1Start(t, s1BlockWriter{block: block}, func(code int) { exits <- code })
+		select {
+		case code := <-exits:
+			if code != 76 {
+				t.Fatalf("exit %d, want 76", code)
+			}
+		case <-time.After(3 * time.Second):
+			close(block)
+			t.Fatal("Exit was blocked by stderr")
+		}
+		close(block)
+		h.Stop()
+	})
 }

@@ -3,6 +3,7 @@ package watch
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -30,27 +31,27 @@ func TestWaitWatchdogFlagsPassOne(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
 			wd := filepath.Join(h.dir, "watchdog")
-			flagFile(t, wd, "web-123.flag", "watchdog web RSS 1001B>=1000B\n")
+			flagFile(t, wd, fmt.Sprintf("web-%d.flag", os.Getpid()), "watchdog web RSS 1001B>1000B\n")
 			extra := []string{"HERDSMAN_WATCHDOG_DIR", wd, "HERDSMAN_STATUS_SPECS", specs}
 			out := h.wait(extra...)
-			match(t, "pass 1 watchdog HEALTH", `HEALTH watchdog web RSS 1001B>=1000B \d{2}:\d{2}`, out)
+			match(t, "pass 1 watchdog HEALTH", `HEALTH watchdog web RSS 1001B>1000B \d{2}:\d{2}`, out)
 			st, err := openState(h.env["HERDSMAN_STATE"])
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := st.read("watchdog-flags"); got != "watchdog web RSS 1001B>=1000B" {
+			if got := st.read("watchdog-flags"); got != "watchdog web RSS 1001B>1000B" {
 				t.Fatalf("watchdog-flags = %q", got)
 			}
 			out = h.wait(extra...)
 			noMatch(t, "dedup on next run", `HEALTH watchdog`, out)
-			if err := os.Remove(filepath.Join(wd, "web-123.flag")); err != nil {
+			if err := os.Remove(filepath.Join(wd, fmt.Sprintf("web-%d.flag", os.Getpid()))); err != nil {
 				t.Fatal(err)
 			}
 			out = h.wait(extra...)
 			noMatch(t, "clear is silent", `HEALTH watchdog`, out)
-			flagFile(t, wd, "web-123.flag", "watchdog web RSS 1001B>=1000B\n")
+			flagFile(t, wd, fmt.Sprintf("web-%d.flag", os.Getpid()), "watchdog web RSS 1001B>1000B\n")
 			out = h.wait(extra...)
-			match(t, "re-emitted after clearing", `HEALTH watchdog web RSS 1001B>=1000B`, out)
+			match(t, "re-emitted after clearing", `HEALTH watchdog web RSS 1001B>1000B`, out)
 		})
 	}
 }
@@ -65,7 +66,7 @@ func TestWaitHealthFilterAndPreserve(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.write("health-at", "0")
-	h.status = "12:00:00\nmachine: load 1.00 (5 min) on 4 cores, memory free 50%\n== im-a (w9:p1) state=working model=m\n   <-- OVER 30m\n== watchdog\n   <-- web RSS 1001B>=1000B\n"
+	h.status = "12:00:00\nmachine: load 1.00 (5 min) on 4 cores, memory free 50%\n== im-a (w9:p1) state=working model=m\n   <-- OVER 30m\n== watchdog\n   <-- web RSS 1001B>1000B\n"
 	var out bytes.Buffer
 	d := Deps{
 		Now:    func() time.Time { return time.Unix(100000, 0) },
@@ -85,7 +86,7 @@ func TestWaitHealthFilterAndPreserve(t *testing.T) {
 	}
 
 	wd := filepath.Join(h.dir, "watchdog")
-	flagFile(t, wd, "web-123.flag", "watchdog web RSS 1001B>=1000B\n")
+	flagFile(t, wd, fmt.Sprintf("web-%d.flag", os.Getpid()), "watchdog web RSS 1001B>1000B\n")
 	env := Env(func(k string) (string, bool) {
 		if k == "HERDSMAN_WATCHDOG_DIR" {
 			return wd, true
@@ -93,19 +94,19 @@ func TestWaitHealthFilterAndPreserve(t *testing.T) {
 		return "", false
 	})
 	ev := watchdogHealth(env, st, "12:01")
-	if strings.Join(ev, "\n") != "HEALTH watchdog web RSS 1001B>=1000B 12:01" {
+	if strings.Join(ev, "\n") != "HEALTH watchdog web RSS 1001B>1000B 12:01" {
 		t.Fatalf("watchdog events = %v", ev)
 	}
 	if got := st.read("health-flags"); got != "im-a OVER 30m" {
 		t.Fatalf("watchdog changed health-flags = %q", got)
 	}
-	if got := st.read("watchdog-flags"); got != "watchdog web RSS 1001B>=1000B" {
+	if got := st.read("watchdog-flags"); got != "watchdog web RSS 1001B>1000B" {
 		t.Fatalf("watchdog-flags = %q", got)
 	}
 	if ev := watchdogHealth(env, st, "12:02"); len(ev) != 0 {
 		t.Fatalf("dedup watchdog events = %v", ev)
 	}
-	_ = os.Remove(filepath.Join(wd, "web-123.flag"))
+	_ = os.Remove(filepath.Join(wd, fmt.Sprintf("web-%d.flag", os.Getpid())))
 	if ev := watchdogHealth(env, st, "12:03"); len(ev) != 0 {
 		t.Fatalf("clear emitted = %v", ev)
 	}

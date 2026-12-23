@@ -9,8 +9,8 @@ import (
 
 func TestWatchdogSectionAndFlags(t *testing.T) {
 	flags := []string{
-		"watchdog web RSS 41943040B>=33554432B",
-		"watchdog web GROWTH 4194304B>=2097152B",
+		"watchdog web RSS 41943040B>33554432B",
+		"watchdog web GROWTH 4194304B>2097152B",
 	}
 	var b bytes.Buffer
 	Write(t.Context(), &b, Options{
@@ -19,13 +19,11 @@ func TestWatchdogSectionAndFlags(t *testing.T) {
 		WatchdogFlags: flags,
 	})
 	out := b.String()
-	if !strings.Contains(out, "\n== watchdog\n   <-- web GROWTH 4194304B>=2097152B\n   <-- web RSS 41943040B>=33554432B\n") {
+	if !strings.Contains(out, "\n== watchdog\n   <-- web GROWTH 4194304B>2097152B\n   <-- web RSS 41943040B>33554432B\n") {
 		t.Fatalf("snapshot = %q", out)
 	}
-	got := Flags(out)
-	want := []string{"watchdog web GROWTH 4194304B>=2097152B", "watchdog web RSS 41943040B>=33554432B"}
-	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("Flags = %v, want %v", got, want)
+	if got := Flags(out); len(got) != 0 {
+		t.Fatalf("Flags mixed the watchdog section into agent flags: %v", got)
 	}
 	b.Reset()
 	Write(t.Context(), &b, Options{Now: time.Unix(0, 0), Machine: Machine{Load5: "1", CPUs: "4", Free: "50"}})

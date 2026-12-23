@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -12,10 +13,9 @@ import (
 )
 
 func TestG1DaemonAcceptsPrivateHomeAfterWatchdogFlags(t *testing.T) {
-	home := t.TempDir()
-	_ = os.Chmod(home, 0o700)
+	home := shortDir(t)
 	ph := filepath.Join(home, ".herdsman-private")
-	budgets := &limits.File{Schema: 1, Entries: []limits.Entry{{OS: "linux", Command: "web", Scenario: "idle",
+	budgets := &limits.File{Schema: 1, Entries: []limits.Entry{{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: "web", Scenario: "idle",
 		Watchdog: limits.WatchdogBudget{PeakRSSBytes: 1}}}}
 	h := watchdog.Start(context.Background(), watchdog.Options{Command: "web", Scenario: "idle",
 		StateDir: filepath.Join(ph, "watchdog"), Stderr: os.Stderr, Exit: func(int) {}, Budgets: budgets,
