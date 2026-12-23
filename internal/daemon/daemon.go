@@ -112,10 +112,14 @@ type Daemon struct {
 	teardowns *teardownJournal
 	// exportGate keeps route and registry writers out of an export's copy.
 	exportGate sync.RWMutex
-	opsCancel  context.CancelFunc
-	coreCancel context.CancelFunc
-	opsCtx     context.Context
-	bg         sync.WaitGroup
+	// waitingGate keeps a route's waiting work out of it, for the calls that
+	// pass the export gate. An export takes it second, so whoever finds it
+	// closed holds no export gate and no gated operation is under way.
+	waitingGate sync.RWMutex
+	opsCancel   context.CancelFunc
+	coreCancel  context.CancelFunc
+	opsCtx      context.Context
+	bg          sync.WaitGroup
 
 	turns   turnWatch       // agents seen working, for the route's trace
 	callers *route.Callers  // who asked for each route start

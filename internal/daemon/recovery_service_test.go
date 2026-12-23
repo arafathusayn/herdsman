@@ -217,6 +217,39 @@ func TestExportHoldsBackRouteChangesUntilItEnds(t *testing.T) {
 	}
 }
 
+// A read passes the export gate, but the route's waiting work, which moves
+// messages between folders, does not run under the copy.
+func TestAReadDuringAnExportMovesNoMessage(t *testing.T) {
+	x := newDirect(t)
+	id := "m000000000001"
+	legacyEntry(t, x.dir, id, "adj", "orch", "body", "tampered")
+	x.r.intakeDue, x.r.intakeAt = true, time.Time{}
+	waiting := x.path("orch", "new", id+".md")
+
+	release := x.d.quiesce()
+	read := false
+	if e := x.r.runOp(func() *APIError { read = true; return nil }); e != nil || !read {
+		t.Fatalf("the read was not answered: %v", e)
+	}
+	if !exists(waiting) {
+		t.Fatal("a read moved a message while an export copied")
+	}
+	x.r.unfinished = []*Record{{Op: "send", Seq: 1}}
+	read = false
+	if e := x.r.runOp(func() *APIError { read = true; return nil }); e == nil || e.Code != "busy" || read {
+		t.Fatalf("a call passed an unfinished record: %v", e)
+	}
+	x.r.unfinished = nil
+	release()
+
+	if e := x.r.runOp(func() *APIError { return nil }); e != nil {
+		t.Fatal(e)
+	}
+	if exists(waiting) {
+		t.Fatal("the message still waits after the export")
+	}
+}
+
 func git(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)

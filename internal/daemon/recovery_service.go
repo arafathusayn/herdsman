@@ -63,7 +63,11 @@ func (d *Daemon) enterMutation(ctx context.Context) (func(), *APIError) {
 // quiesce holds back every writer outside the journal for an export.
 func (d *Daemon) quiesce() func() {
 	d.exportGate.Lock()
-	return d.exportGate.Unlock
+	d.waitingGate.Lock()
+	return func() {
+		d.waitingGate.Unlock()
+		d.exportGate.Unlock()
+	}
 }
 
 // recoveryContext outlives the request: a client that goes away must not stop
