@@ -794,7 +794,7 @@ func waitPidfile(path string, cap time.Duration) (int, error) {
 	return 0, errors.New("orphan pidfile was not written")
 }
 
-var sampleTree = sys.Tree
+var sampleTree = func(proc *targetProc) (sys.Sample, error) { return sys.Tree(proc.pid) }
 
 func runRepeat(t *testing.T, spec scenarioSpec, rep int, opts options, r *repeatEnv) Artifact {
 	fx := spec.setup(t, r)
@@ -956,7 +956,7 @@ func runRepeat(t *testing.T, spec scenarioSpec, rep int, opts options, r *repeat
 			art.Status, art.Error = "error", fmt.Sprintf("exited during window: %v: %s", err, tailOutput(r.out.String()))
 			break
 		}
-		s, err := sampleTree(proc.pid)
+		s, err := sampleTree(proc)
 		if err != nil {
 			treeFailures++
 			if errors.Is(err, sys.ErrNoProcess) || treeFailures > 1 {
@@ -1601,40 +1601,45 @@ func TestTargetStopKillsGroupAfterLeaderExit(t *testing.T) {
 
 func TestWindowSampleFailuresAndExit(t *testing.T) {
 	transient := errors.New("transient tree error")
+	window := 100 * time.Millisecond
 	cases := []struct {
 		name    string
-		step    func(call int, pid int) (sys.Sample, error)
+		step    func(t *testing.T, call int, proc *targetProc) (sys.Sample, error)
 		wantErr string
 		wantOK  bool
 	}{
-		{name: "one transient passes", wantOK: true, step: func(call int, pid int) (sys.Sample, error) {
+		{name: "one transient passes", wantOK: true, step: func(_ *testing.T, call int, _ *targetProc) (sys.Sample, error) {
 			if call == 1 {
 				return sys.Sample{}, transient
 			}
 			return sys.Sample{At: time.Now()}, nil
 		}},
-		{name: "two transient fail", wantErr: "transient", step: func(call int, pid int) (sys.Sample, error) {
+		{name: "two transient fail", wantErr: "transient", step: func(_ *testing.T, _ int, _ *targetProc) (sys.Sample, error) {
 			return sys.Sample{}, transient
 		}},
-		{name: "gone at window end fails", wantErr: "no such process", step: func(call int, pid int) (sys.Sample, error) {
+		{name: "gone at window end fails", wantErr: "no such process", step: func(_ *testing.T, call int, proc *targetProc) (sys.Sample, error) {
 			if call == 1 {
 				return sys.Sample{At: time.Now()}, nil
 			}
-			return sys.Sample{}, fmt.Errorf("pid %d: %w", pid, sys.ErrNoProcess)
+			return sys.Sample{}, fmt.Errorf("pid %d: %w", proc.pid, sys.ErrNoProcess)
 		}},
-		{name: "process ends inside last sample", wantErr: "exited during window", step: func(call int, pid int) (sys.Sample, error) {
-			if call == 2 {
-				if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
-					return sys.Sample{}, err
+		{name: "process ends inside last sample", wantErr: "exited during window", step: func(t *testing.T, _ int, proc *targetProc) (sys.Sample, error) {
+			// Run past the window inside this sample so whichever call this is
+			// is the last one, independent of the machine's speed.
+			time.Sleep(window + 50*time.Millisecond)
+			if err := syscall.Kill(proc.pid, syscall.SIGKILL); err != nil {
+				return sys.Sample{}, err
+			}
+			const deliverCap = 30 * time.Second
+			deadline := time.Now().Add(deliverCap)
+			for {
+				if done, _ := proc.pollExit(); done {
+					break
 				}
-				deadline := time.Now().Add(2 * time.Second)
-				for time.Now().Before(deadline) {
-					if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
-						time.Sleep(50 * time.Millisecond)
-						break
-					}
-					time.Sleep(5 * time.Millisecond)
+				if time.Now().After(deadline) {
+					t.Fatalf("target exit was not delivered within %s", deliverCap)
 				}
+				time.Sleep(10 * time.Millisecond)
 			}
 			return sys.Sample{At: time.Now()}, nil
 		}},
@@ -1644,13 +1649,13 @@ func TestWindowSampleFailuresAndExit(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			sampleTree = func(pid int) (sys.Sample, error) {
+			sampleTree = func(proc *targetProc) (sys.Sample, error) {
 				calls++
-				return tc.step(calls, pid)
+				return tc.step(t, calls, proc)
 			}
 			r := newRepeatEnv(t)
 			spec := scenarioSpec{name: "wait-idle", command: "wait", scenario: "idle", setup: waitFixture}
-			art := runRepeat(t, spec, 0, options{window: 100 * time.Millisecond}, r)
+			art := runRepeat(t, spec, 0, options{window: window}, r)
 			if tc.wantOK {
 				if art.Status != "ok" || len(art.Samples) == 0 {
 					t.Errorf("status=%q samples=%d error=%q; want ok with samples", art.Status, len(art.Samples), art.Error)
