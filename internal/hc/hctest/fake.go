@@ -313,9 +313,10 @@ func (c *Core) AddPID(labels map[string]string, pid uint32) string {
 	if pid != 0 {
 		t["pid"] = pid
 	}
+	out := maps.Clone(t)
 	c.mu.Unlock()
-	c.emit(t["address"].(string), "created", maps.Clone(t))
-	return t["address"].(string)
+	c.emit(out["address"].(string), "created", out)
+	return out["address"].(string)
 }
 
 // AddRemote creates a live terminal on another machine of this core, as hc
