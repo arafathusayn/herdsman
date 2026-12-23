@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/arafathusayn/herdsman/internal/wtree"
 )
@@ -173,18 +174,25 @@ func (e *UnsafeValueError) Error() string {
 // plainWord reports that a shell reads value as itself, in or outside quotes.
 // It accepts the names git gives commits, such as HEAD~2 and @{u}.
 func plainWord(value string) bool {
-	if strings.Contains(value, "{") && strings.Contains(value, ",") {
+	if !utf8.ValidString(value) || strings.Contains(value, "{") && strings.Contains(value, ",") {
 		return false // {a,b} becomes two words.
 	}
-	for i, r := range value {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("/._+@%,:=", r) {
-			continue
+	start := true
+	for _, r := range value {
+		switch {
+		case r >= utf8.RuneSelf:
+			// A shell gives no meaning to other scripts, only to their spaces.
+			if !unicode.IsGraphic(r) || unicode.IsSpace(r) {
+				return false
+			}
+		case unicode.IsLetter(r), unicode.IsDigit(r), strings.ContainsRune("/._+@%,:=", r):
+		case !start && strings.ContainsRune("-#~^{}", r):
+			// At the start, - is an option, # opens a comment and ~ is a folder.
+		default:
+			return false
 		}
-		// At the start, - is an option, # opens a comment and ~ is a folder.
-		if i > 0 && strings.ContainsRune("-#~^{}", r) {
-			continue
-		}
-		return false
+		// A filter such as basename can make any part between slashes the start.
+		start = r == '/'
 	}
 	return true
 }

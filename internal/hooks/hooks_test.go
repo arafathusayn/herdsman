@@ -385,7 +385,7 @@ func TestABranchNameThatAShellCanRunIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, branch := range []string{"x;touch${IFS}y", "$(id)", "a`id`", "a&b", "a|b", "a'b", `a"b`, "a>b", "a(b)", "a b", "a\nb", "-rf", "#x", "a{b,c}", "!x", "~x"} {
+	for _, branch := range []string{"x;touch${IFS}y", "$(id)", "a`id`", "a&b", "a|b", "a'b", `a"b`, "a>b", "a(b)", "a b", "a\nb", "-rf", "#x", "a{b,c}", "!x", "~x", "feat/#skip", "feat/-rf", "feat/~x", "a\u00a0b", "a\u200bb", "a\xffb"} {
 		v := vars("/w")
 		v.Values["branch"], v.Values["base"] = branch, branch
 		for hook, name := range map[string]string{"pre-start": "branch", "pre-commit": "branch", "pre-merge": "base"} {
@@ -400,7 +400,7 @@ func TestABranchNameThatAShellCanRunIsRefused(t *testing.T) {
 			t.Errorf("post-start with %q: %v", branch, err)
 		}
 	}
-	for _, branch := range []string{"feat/t1", "fix-#12", "user/ünï_1.2", "dependabot/npm_and_yarn/@types/node-20.1", "a+b=c", "HEAD~2", "HEAD^", "@{u}"} {
+	for _, branch := range []string{"feat/t1", "fix-#12", "user/ünï_1.2", "dependabot/npm_and_yarn/@types/node-20.1", "a+b=c", "HEAD~2", "HEAD^", "@{u}", "feat/हिन्दी", "fix/cafe\u0301", "feature/🚀", "feat/x-1#2"} {
 		v := vars("/w")
 		v.Values["branch"], v.Values["base"] = branch, branch
 		for hook := range config {
