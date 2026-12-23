@@ -98,10 +98,21 @@ func TestAppendPublishesAllOrNothing(t *testing.T) {
 	}
 }
 
+func TestAppendAcceptsAFolderThatCannotBeSynced(t *testing.T) {
+	dir := newRepo(t)
+	replace(t, &fsyncDir, func(*os.File) error { return syscall.EINVAL })
+	if _, err := Append(dir, faultInput); err != nil {
+		t.Fatal(err)
+	}
+	if names := eventFiles(t, dir); len(names) != 1 {
+		t.Fatalf("files: %v", names)
+	}
+}
+
 // Once linked the event exists; a failure to sync the folder is still reported.
 func TestAppendReportsAFailureAfterPublishing(t *testing.T) {
 	dir := newRepo(t)
-	replace(t, &openDir, func(string) (*os.File, error) { return nil, errFault })
+	replace(t, &fsyncDir, func(*os.File) error { return errFault })
 	if _, err := Append(dir, faultInput); !errors.Is(err, errFault) {
 		t.Fatalf("error %v", err)
 	}

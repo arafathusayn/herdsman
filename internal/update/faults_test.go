@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -99,27 +100,19 @@ func TestReplaceReportsABinaryThatVanishes(t *testing.T) {
 	}
 }
 
-type fakeDir struct{ err error }
-
-func (d fakeDir) Sync() error  { return d.err }
-func (d fakeDir) Close() error { return nil }
-
-func TestSyncDirCountsOnlyARealIOError(t *testing.T) {
-	planted := errors.New("planted io")
-	swap(t, &openDir, func(string) (dirSyncer, error) { return fakeDir{planted}, nil })
-	if err := syncDir("x"); !errors.Is(err, planted) {
-		t.Fatalf("a real I/O error was dropped: %v", err)
-	}
-	swap(t, &openDir, func(string) (dirSyncer, error) { return fakeDir{os.ErrInvalid}, nil })
-	if err := syncDir("x"); err != nil {
-		t.Fatalf("a folder that cannot sync is not a failure: %v", err)
+func TestReplaceCountsOnlyARealSyncError(t *testing.T) {
+	for errno, reported := range map[syscall.Errno]bool{syscall.EIO: true, syscall.EINVAL: false} {
+		swap(t, &fsyncDir, func(d *os.File) error { return &os.PathError{Op: "sync", Path: d.Name(), Err: errno} })
+		if err := Replace(context.Background(), exeFile(t), []byte("new"), "1.2.0", okSmoke); reported != errors.Is(err, errno) || !reported && err != nil {
+			t.Errorf("%v: got %v", errno, err)
+		}
 	}
 }
 
 func TestReplaceReportsADirectorySyncFailureAfterTheSwap(t *testing.T) {
 	exe := exeFile(t)
 	planted := errors.New("planted io")
-	swap(t, &openDir, func(string) (dirSyncer, error) { return fakeDir{planted}, nil })
+	swap(t, &fsyncDir, func(*os.File) error { return planted })
 	if err := Replace(context.Background(), exe, []byte("new"), "1.2.0", okSmoke); !errors.Is(err, planted) {
 		t.Fatalf("err = %v", err)
 	}

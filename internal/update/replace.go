@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/arafathusayn/herdsman/internal/sys"
 )
 
 // SmokeFunc runs a candidate binary and returns what `version` printed.
@@ -60,12 +62,6 @@ type candidateFile interface {
 	Name() string
 }
 
-// dirSyncer is the part of *os.File that makes a rename durable.
-type dirSyncer interface {
-	Sync() error
-	Close() error
-}
-
 // These are replaced by tests: the failures they stand for cannot be caused
 // on demand on a healthy disk.
 var (
@@ -77,13 +73,7 @@ var (
 		}
 		return f, nil
 	}
-	openDir = func(dir string) (dirSyncer, error) {
-		f, err := os.Open(dir)
-		if err != nil {
-			return nil, err
-		}
-		return f, nil
-	}
+	fsyncDir = (*os.File).Sync
 )
 
 // Replace installs binary over the file at exe, following links to the real
@@ -175,15 +165,10 @@ func reportsVersion(out, version string) bool {
 	return regexp.MustCompile(`(^|\s)` + regexp.QuoteMeta(version) + `(\s|$)`).MatchString(out)
 }
 
-// syncDir makes the rename durable. Some filesystems refuse to sync a folder;
-// the rename has happened by then, so only a real I/O error counts.
+// syncDir makes the rename durable. A folder that is gone by now has nothing to
+// sync.
 func syncDir(dir string) error {
-	d, err := openDir(dir)
-	if err != nil {
-		return nil
-	}
-	defer d.Close()
-	if err := d.Sync(); err != nil && !errors.Is(err, os.ErrInvalid) {
+	if err := sys.SyncDir(dir, fsyncDir); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("sync %s: %w", dir, err)
 	}
 	return nil

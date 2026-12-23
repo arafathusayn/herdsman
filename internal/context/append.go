@@ -9,6 +9,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/arafathusayn/herdsman/internal/sys"
 )
 
 // tempFile is the part of a file that publishing an event uses.
@@ -26,7 +28,7 @@ var (
 	flock      = syscall.Flock
 	createTemp = func(dir, pattern string) (tempFile, error) { return os.CreateTemp(dir, pattern) }
 	linkFile   = os.Link
-	openDir    = os.Open
+	fsyncDir   = (*os.File).Sync
 )
 
 // Input is what a caller says about a new event.
@@ -178,10 +180,5 @@ func writeEvent(dir, name string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	parent, err := openDir(dir)
-	if err != nil {
-		return err
-	}
-	defer parent.Close()
-	return parent.Sync()
+	return sys.SyncDir(dir, fsyncDir)
 }
