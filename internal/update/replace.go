@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -134,6 +135,30 @@ func Replace(ctx context.Context, exe string, binary []byte, version string, smo
 		return fmt.Errorf("replace the binary: %w", err)
 	}
 	return syncDir(filepath.Dir(target))
+}
+
+// sameBinary says whether the file was neither replaced nor written between
+// two looks at it.
+func sameBinary(before, now os.FileInfo) bool {
+	return os.SameFile(before, now) && before.Size() == now.Size() && before.ModTime().Equal(now.ModTime())
+}
+
+// lockBinary holds the folder of the real binary, so that the last look at the
+// binary and its replacement are one step among updates. The lock leaves no
+// file behind and the kernel drops it if the process dies. A filesystem that
+// cannot lock a folder does not stop an update: the look alone stays.
+func lockBinary(exe string) (unlock func()) {
+	target, err := filepath.EvalSymlinks(exe)
+	if err != nil {
+		return func() {}
+	}
+	dir, err := os.Open(filepath.Dir(target))
+	if err != nil {
+		return func() {}
+	}
+	for errors.Is(syscall.Flock(int(dir.Fd()), syscall.LOCK_EX), syscall.EINTR) {
+	}
+	return func() { dir.Close() }
 }
 
 func reportsVersion(out, version string) bool {

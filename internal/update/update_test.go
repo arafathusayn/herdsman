@@ -17,7 +17,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 var testPriv = ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))
@@ -439,6 +441,82 @@ func TestRunInstallsAVerifiedRelease(t *testing.T) {
 	if !strings.Contains(out.String(), "1.0.0") || !strings.Contains(out.String(), "1.2.0") {
 		t.Fatalf("output %q", out.String())
 	}
+}
+
+// duringDownload runs do once, when the update asks for its archive.
+type duringDownload struct {
+	next http.RoundTripper
+	do   func()
+}
+
+func (d duringDownload) RoundTrip(q *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(q.URL.Path, ".tar.gz") {
+		d.do()
+	}
+	return d.next.RoundTrip(q)
+}
+
+// Another update finished while this one downloaded.
+func TestRunKeepsABinaryAnotherUpdateInstalled(t *testing.T) {
+	for _, c := range []struct {
+		installed string
+		fails     bool
+	}{{"1.3.0", true}, {"1.2.0", false}} {
+		t.Run(c.installed, func(t *testing.T) {
+			r := goodRelease(t, "v1.2.0")
+			o := options(t, r.server(t), io.Discard)
+			o.Smoke = func(_ context.Context, path string) (string, error) {
+				b, err := os.ReadFile(path)
+				if string(b) == "new binary" {
+					return "herdsman 1.2.0 (x)", err
+				}
+				return string(b), err
+			}
+			other := "herdsman " + c.installed + " (y)"
+			o.Client = &http.Client{Transport: duringDownload{o.Client.Transport, func() {
+				beside := o.Exe + ".other"
+				if err := os.WriteFile(beside, []byte(other), 0o755); err != nil {
+					t.Error(err)
+				}
+				if err := os.Rename(beside, o.Exe); err != nil {
+					t.Error(err)
+				}
+			}}}
+			if err := Run(context.Background(), o); (err != nil) != c.fails {
+				t.Fatalf("got %v", err)
+			}
+			binaryIs(t, o, other)
+			onlyEntry(t, filepath.Dir(o.Exe))
+		})
+	}
+}
+
+// The look at the installed binary and its replacement are one step.
+func TestRunWaitsForAnotherReplacement(t *testing.T) {
+	r := goodRelease(t, "v1.2.0")
+	o := options(t, r.server(t), io.Discard)
+	dir, err := os.Open(filepath.Dir(o.Exe))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- Run(context.Background(), o) }()
+	select {
+	case err := <-done:
+		t.Fatalf("replaced the binary under another replacement: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	binaryIs(t, o, "new binary")
 }
 
 func TestRunRefusesBadSignatureBeforeDownloadingTheArchive(t *testing.T) {
