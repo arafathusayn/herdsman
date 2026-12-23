@@ -777,6 +777,9 @@ func TestResumePastAPendingPairFinishesOnAFreshAttestation(t *testing.T) {
 	if sum, approved, _ := route.PairState(p.Inbox); sum == "" || approved {
 		t.Fatalf("the pair should wait: %q %v", sum, approved)
 	}
+	if !strings.Contains(op.Reason, "herdsman resume harbor") || strings.Contains(op.Reason, "herdsman up") {
+		t.Fatalf("a stopped route goes on with resume: %s", op.Reason)
+	}
 	r.attest(p.Key)
 	if err := route.ResolveHalted(e, op); err != nil {
 		t.Fatal(err)
@@ -790,6 +793,15 @@ func TestResumePastAPendingPairFinishesOnAFreshAttestation(t *testing.T) {
 	}
 	if err := route.ResolveHalted(e, op); err != nil {
 		t.Fatalf("a finished operation: %v", err)
+	}
+}
+
+func TestANegativeGraceIsRefused(t *testing.T) {
+	r := newRig(t)
+	_, start, _, done := upped(t, r)
+	defer done()
+	if _, err := route.PlanControl(context.Background(), route.ControlRequest{Verb: route.VerbStop, Start: start, Generation: 1, From: route.ControlRunning, Grace: -time.Second}); err == nil || !strings.Contains(err.Error(), "grace") {
+		t.Fatalf("err = %v", err)
 	}
 }
 
