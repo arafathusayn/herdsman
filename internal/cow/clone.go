@@ -146,6 +146,10 @@ func run(src, dst string, clone cloneFunc) (Result, error) {
 	}
 	if err != nil {
 		if len(directories) > 0 {
+			// Some may have their read-only mode already.
+			for _, entry := range directories {
+				_ = os.Chmod(entry.path, 0o700)
+			}
 			err = errors.Join(err, os.RemoveAll(dst))
 		}
 		if errors.Is(err, fs.ErrExist) && len(directories) == 0 && len(jobs) == 0 {

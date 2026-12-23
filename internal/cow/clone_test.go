@@ -795,3 +795,23 @@ func TestALinkDestinationThatAppearsIsReportedAsExisting(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestAFailureAfterAFolderBecameReadOnlyRemovesThePartialTree(t *testing.T) {
+	src := sampleTree(t)
+	dst := filepath.Join(t.TempDir(), "dst")
+	boom := errors.New("boom")
+	oldMode := chmodDir
+	defer func() { chmodDir = oldMode }()
+	chmodDir = func(path string, mode fs.FileMode) error {
+		if path == dst {
+			return boom // The root is the last folder to get its mode.
+		}
+		return oldMode(path, mode)
+	}
+	if _, err := run(src, dst, noClone); !errors.Is(err, boom) {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the partial tree stayed: %v", err)
+	}
+}
