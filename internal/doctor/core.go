@@ -90,7 +90,8 @@ func configuredCore() (binary, socket string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	s, err := coreconfig.Resolve(coreconfig.Input{Runtime: result.Config.GetRuntime(), Sources: result.Sources, ProjectPath: result.ProjectPath, UserPath: result.UserPath})
+	s, err := coreconfig.Resolve(coreconfig.Input{Runtime: result.Config.GetRuntime(), Sources: result.Sources, ProjectPath: result.ProjectPath, UserPath: result.UserPath,
+		Named: os.Getenv("HERDSMAN_CONFIG") != ""})
 	if err != nil {
 		return "", "", err
 	}

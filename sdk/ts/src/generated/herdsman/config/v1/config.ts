@@ -85,7 +85,9 @@ export interface RuntimeCore {
   /**
    * The hc program Herdsman runs, such as in `herdsman doctor`; a bare name is
    * looked up on PATH. The default is "hc". The daemon itself reaches core
-   * over its socket.
+   * over its socket. A file inside a repository cannot set it, because the
+   * repository would choose what runs, unless -c or HERDSMAN_CONFIG names that
+   * file.
    */
   binary?: string;
   /**
@@ -123,7 +125,7 @@ export interface RuntimeCore {
 export interface RuntimeApp {
   /**
    * The app program; a bare name is looked up on PATH. The default is
-   * "herdr-app".
+   * "herdr-app". As for core, a file inside a repository cannot set it.
    */
   binary?: string;
   /**

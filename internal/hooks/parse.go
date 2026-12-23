@@ -221,6 +221,17 @@ func guardRemote(label, template string, vars wtree.Vars) error {
 // its own hook_name. A value that came from a pull request is refused when the
 // shell could read it as code.
 func (c Config) Plan(hook string, vars wtree.Vars) (Plan, error) {
+	return c.expand(hook, vars, guardRemote)
+}
+
+// Describe expands the templates of one hook to be read or approved, and never
+// to be run. A variable without a value yet stands for itself, and no value is
+// checked, because the check belongs to the values a run would use.
+func (c Config) Describe(hook string, vars wtree.Vars) (Plan, error) {
+	return c.expand(hook, vars.WithPlaceholders(), nil)
+}
+
+func (c Config) expand(hook string, vars wtree.Vars, guard func(label, template string, vars wtree.Vars) error) (Plan, error) {
 	plan := make(Plan, 0, len(c[hook]))
 	for _, step := range c[hook] {
 		planned := make([]Planned, 0, len(step))
@@ -232,8 +243,10 @@ func (c Config) Plan(hook string, vars wtree.Vars) (Plan, error) {
 			}
 			scoped.Values["hook_type"] = hook
 			scoped.Values["hook_name"] = command.Name
-			if err := guardRemote(hook+" "+command.Name, command.Template, scoped); err != nil {
-				return nil, fmt.Errorf("hooks: %s %s: %w", hook, command.Name, err)
+			if guard != nil {
+				if err := guard(hook+" "+command.Name, command.Template, scoped); err != nil {
+					return nil, fmt.Errorf("hooks: %s %s: %w", hook, command.Name, err)
+				}
 			}
 			rendered, err := wtree.Render(hook+" "+command.Name, command.Template, scoped)
 			if err != nil {
