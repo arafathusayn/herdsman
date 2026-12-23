@@ -100,6 +100,15 @@ func TestBudgetFormulaFromFiveRuns(t *testing.T) {
 	if _, err := ComputeEntry(meta, jobs[:4]); err == nil {
 		t.Error("ComputeEntry accepted 4 runs; want error")
 	}
+	scaled := meta
+	scaled.WindowMS = 10000
+	s, err := ComputeEntry(scaled, jobs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Watchdog.CPUMSPer30S != 540 {
+		t.Errorf("watchdog cpu/30s at 10s window = %v; want 540", s.Watchdog.CPUMSPer30S)
+	}
 }
 
 func TestBudgetLookup(t *testing.T) {

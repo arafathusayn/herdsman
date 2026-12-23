@@ -5,6 +5,8 @@ package limits
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -82,5 +84,40 @@ func TestReadinessTimeout(t *testing.T) {
 		return false, sentinel
 	}); !errors.Is(err, sentinel) {
 		t.Errorf("check error = %v; want sentinel", err)
+	}
+}
+
+func TestMedianSamplePrivateEven(t *testing.T) {
+	samples := []sys.Sample{{PrivateBytes: 10}, {PrivateBytes: 20}}
+	if got := medianSamplePrivate(samples, 0, 2); got != 15 {
+		t.Errorf("medianSamplePrivate([10 20]) = %d; want 15", got)
+	}
+	if got := medianSamplePrivate(samples, 1, 1); got != 0 {
+		t.Errorf("medianSamplePrivate(empty) = %d; want 0", got)
+	}
+	samples = append(samples, sys.Sample{PrivateBytes: 30})
+	if got := medianSamplePrivate(samples, 0, 3); got != 20 {
+		t.Errorf("medianSamplePrivate([10 20 30]) = %d; want 20", got)
+	}
+}
+
+func TestRerunArtifactPathsDoNotOverwrite(t *testing.T) {
+	dir := t.TempDir()
+	first := artifactPath(dir, "wait-idle", 0, 0)
+	rerun := artifactPath(dir, "wait-idle", 0, 1)
+	if first == rerun {
+		t.Fatalf("rerun path %s equals first path", rerun)
+	}
+	if filepath.Base(first) != "wait-idle-r0.json" || filepath.Base(rerun) != "wait-idle-r0-rerun1.json" {
+		t.Errorf("paths = %s, %s", filepath.Base(first), filepath.Base(rerun))
+	}
+	if err := os.WriteFile(first, []byte("first"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rerun, []byte("rerun"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(first); err != nil || string(got) != "first" {
+		t.Errorf("first artifact = %q, %v; want first", got, err)
 	}
 }

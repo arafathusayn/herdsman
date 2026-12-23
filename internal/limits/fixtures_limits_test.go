@@ -190,6 +190,15 @@ func newHTTPClient() *http.Client {
 	return &http.Client{Transport: tr}
 }
 
+func webStreamRequest(ctx context.Context, client *http.Client, base, device string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/stream", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+device)
+	return client.Do(req)
+}
+
 func serveUnixHTTP(t *testing.T, socket string, handler http.Handler) *http.Server {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
@@ -279,9 +288,7 @@ func webFixture(t *testing.T, r *repeatEnv, light bool) *fixture {
 			device = st.Device
 		}
 		if !streamOpened {
-			req, _ := http.NewRequest(http.MethodGet, base+"/api/stream", nil)
-			req.Header.Set("Authorization", "Bearer "+device)
-			resp, err := client.Do(req)
+			resp, err := webStreamRequest(ctx, client, base, device)
 			if err != nil {
 				return false, nil
 			}
@@ -733,9 +740,11 @@ func startDaemonHelper(t *testing.T, r *repeatEnv, env map[string]string, ph str
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	trackGroup(cmd.Process.Pid)
 	t.Cleanup(func() {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		_ = cmd.Wait()
+		untrackGroup(cmd.Process.Pid)
 	})
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {

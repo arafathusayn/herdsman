@@ -4,7 +4,11 @@ package limits
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -85,21 +89,28 @@ func TestArtifactJSONSchema(t *testing.T) {
 }
 
 func TestEnforceWarnAndFail(t *testing.T) {
-	violations := []string{"web repeat 0 status=readiness_timeout: timeout", "wait/idle cpu 60ms > 50ms"}
+	failures := []string{"web repeat 0 status=readiness_timeout: timeout"}
+	budgets := []string{"wait/idle cpu 60ms > 50ms"}
 	var warn bytes.Buffer
-	if err := enforceMode("warn", violations, &warn); err != nil {
-		t.Errorf("warn mode returned error: %v", err)
+	if err := enforceMode("warn", nil, budgets, &warn); err != nil {
+		t.Errorf("warn mode returned error for budget breach: %v", err)
 	}
-	if !strings.Contains(warn.String(), "WARN limits") || !strings.Contains(warn.String(), violations[0]) {
+	if !strings.Contains(warn.String(), "WARN limits") || !strings.Contains(warn.String(), budgets[0]) {
 		t.Errorf("warn output = %q", warn.String())
 	}
-	if err := enforceMode("fail", violations, &warn); err == nil || !strings.Contains(err.Error(), violations[1]) {
-		t.Errorf("fail mode = %v; want error naming violation", err)
+	if err := enforceMode("warn", failures, budgets, &warn); err == nil || !strings.Contains(err.Error(), failures[0]) {
+		t.Errorf("warn mode = %v; want error naming failed scenario", err)
 	}
-	if err := enforceMode("fail", nil, &warn); err != nil {
+	if err := enforceMode("fail", nil, budgets, &warn); err == nil || !strings.Contains(err.Error(), budgets[0]) {
+		t.Errorf("fail mode = %v; want error naming budget breach", err)
+	}
+	if err := enforceMode("fail", failures, nil, &warn); err == nil || !strings.Contains(err.Error(), failures[0]) {
+		t.Errorf("fail mode = %v; want error naming failed scenario", err)
+	}
+	if err := enforceMode("fail", nil, nil, &warn); err != nil {
 		t.Errorf("fail mode with no violations = %v", err)
 	}
-	if err := enforceMode("bogus", nil, &warn); err == nil {
+	if err := enforceMode("bogus", nil, nil, &warn); err == nil {
 		t.Error("invalid enforce mode accepted")
 	}
 }
@@ -115,5 +126,52 @@ func TestParsePairCode(t *testing.T) {
 	}
 	if _, ok := parsePairCode("no pairing code here"); ok {
 		t.Error("parsed a code from unrelated text")
+	}
+}
+
+func TestTailOutputRedactsSecrets(t *testing.T) {
+	cases := []struct {
+		name, in string
+		forbid   []string
+		want     string
+	}{
+		{"token", "open http://127.0.0.1:3456/#t=SECRET_TOKEN-123 now", []string{"SECRET_TOKEN-123"}, "#t=[redacted]"},
+		{"token at end cut", strings.Repeat("x", 700) + " #t=SECRET_TOKEN-456", []string{"SECRET_TOKEN-456", "SECRET_"}, "[redacted]"},
+		{"code ansi", "Code: \x1b[1m123 456\x1b[0m  (expires 10:00:00)", []string{"123 456"}, "Code: [redacted]"},
+		{"code ansi between", "Code: \x1b[1m1\x1b[0m23 456 (expires)", []string{"23 456"}, "Code: [redacted]"},
+		{"plain", "nothing secret here", nil, "nothing secret here"},
+	}
+	for _, tc := range cases {
+		got := tailOutput(tc.in)
+		for _, bad := range tc.forbid {
+			if strings.Contains(got, bad) {
+				t.Errorf("%s: tailOutput contains %q: %q", tc.name, bad, got)
+			}
+		}
+		if !strings.Contains(got, tc.want) {
+			t.Errorf("%s: tailOutput = %q; want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestWebStreamRequestEndsWithContext(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+		_, _ = w.Write([]byte("event: state\n"))
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	resp, err := webStreamRequest(ctx, newHTTPClient(), srv.URL, "device")
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("webStreamRequest returned a response for a server that sent no headers")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("webStreamRequest error = %v; want DeadlineExceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > 250*time.Millisecond {
+		t.Errorf("webStreamRequest took %s; want it to end with the context", elapsed)
 	}
 }
