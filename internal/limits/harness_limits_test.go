@@ -181,9 +181,10 @@ func installSignalCleanup() {
 			catch = append(catch, s)
 		}
 	}
-	if len(catch) > 0 {
-		signal.Notify(sigs, catch...)
+	if len(catch) == 0 {
+		return
 	}
+	signal.Notify(sigs, catch...)
 	go func() {
 		sig := <-sigs
 		killTrackedGroups()
