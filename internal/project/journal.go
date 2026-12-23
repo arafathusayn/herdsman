@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 
@@ -216,11 +215,14 @@ func (configEffect) Apply(ctx context.Context, st ops.Step) error {
 }
 
 func (c configStep) write() error {
-	if c.Remove {
-		return os.Remove(c.Path)
+	err := c.change(c.before(), c.after())
+	if errors.Is(err, errNewer) {
+		return fmt.Errorf("%s: %w", c.changed(), err)
 	}
-	return replaceFile(c.Path, c.After, os.FileMode(c.Mode))
+	return err
 }
+
+func (c configStep) changed() string { return c.Path + " changed since the operation read it" }
 
 // takeBack restores the file, but only while it holds exactly what the step
 // wrote.
@@ -233,10 +235,11 @@ func (c configStep) takeBack() error {
 		return nil
 	case v == ops.Different:
 		return errors.New(c.Path + " " + keptNote)
-	case c.Existed:
-		return replaceFile(c.Path, c.Before, os.FileMode(c.Mode))
 	}
-	return os.Remove(c.Path)
+	if err = c.change(c.after(), c.before()); errors.Is(err, errNewer) {
+		return fmt.Errorf("%s %s: %w", c.Path, keptNote, err)
+	}
+	return err
 }
 
 // Probe compares the file with the two contents the operation allows.
@@ -249,17 +252,20 @@ func (configEffect) Probe(ctx context.Context, st ops.Step) (ops.Verdict, string
 }
 
 func (c configStep) probe() (ops.Verdict, string, error) {
-	text, exists, err := readConfig(c.Path)
+	if err := c.settle(); err != nil {
+		return ops.Unknown, "", err
+	}
+	live, err := readContent(c.Path)
 	if err != nil {
 		return ops.Unknown, "", err
 	}
-	switch {
-	case c.Remove && !exists, !c.Remove && exists && text == c.After:
+	switch live {
+	case c.after():
 		return ops.Matches, "", nil
-	case !c.Existed && !exists, c.Existed && exists && text == c.Before:
+	case c.before():
 		return ops.Absent, "", nil
 	}
-	return ops.Different, c.Path + " changed since the operation read it", nil
+	return ops.Different, c.changed(), nil
 }
 
 type recordsEffect struct {

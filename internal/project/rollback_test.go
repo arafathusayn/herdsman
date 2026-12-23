@@ -247,3 +247,25 @@ func TestAFailedStatementNeverLeavesHalfAChange(t *testing.T) {
 		wantName(t, s, p.ID, "orchard")
 	}
 }
+
+// The recovery pass takes the change back while an editor saves the file.
+func TestARestartKeepsAnEditSavedDuringTheRollback(t *testing.T) {
+	s, db, p, dir := boundProject(t)
+	crashAt(t, db, "step:1:intended", func(s *project.Store) {
+		_, _ = s.UpdateProject(p.ID, project.ProjectPatch{Name: ptr("grove")})
+	})
+	takeName(t, s)
+	edited := readConfig(t, dir) + branchEdit
+	project.SaveDuringSync(t, func() { writeConfig(t, dir, edited) })
+	restart(t, db)
+	if got := readConfig(t, dir); got != edited {
+		t.Errorf("the edit was lost:\n%s", got)
+	}
+	list, err := engine(db, nil).List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := list[0]; last.State != ops.OpFailed || !strings.Contains(last.Reason, filepath.Join(dir, configName)) {
+		t.Errorf("operation: %s %s", last.State, last.Reason)
+	}
+}
