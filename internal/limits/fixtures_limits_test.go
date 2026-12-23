@@ -35,6 +35,8 @@ import (
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 )
 
+const fixtureLifetimeSeconds = 3600
+
 func flockExclusive(f *os.File) error {
 	return syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 }
@@ -340,7 +342,7 @@ func waitFixture(t *testing.T, r *repeatEnv) *fixture {
 	_ = os.MkdirAll(reports, 0o755)
 	_ = os.MkdirAll(state, 0o755)
 	env := map[string]string{
-		"HERDR_SOCKET_PATH": srv.Socket, "POLL": "2", "DEADLINE": "120",
+		"HERDR_SOCKET_PATH": srv.Socket, "POLL": "2", "DEADLINE": strconv.Itoa(fixtureLifetimeSeconds),
 		"HERDSMAN_IMPLEMENTERS": "", "HERDSMAN_REVIEWERS": "rv-1:w9:pR", "HERDSMAN_REVIEWER_PANE": "w9:pR",
 		"HERDSMAN_REPORTS": reports, "HERDSMAN_STATE": state,
 	}
@@ -402,7 +404,7 @@ exit 0
 	writeFileMode(t, filepath.Join(r.bin, "gh"), script, 0o755)
 	env := map[string]string{
 		"HERDSMAN_PRS": "1", "HERDSMAN_REPO": "o/r", "HERDSMAN_PR_STATE": prState,
-		"HERDSMAN_PR_INTERVAL": "2", "HERDSMAN_PR_DEADLINE": "120", "HERDR_SOCKET_PATH": filepath.Join(r.tmp, "none.sock"),
+		"HERDSMAN_PR_INTERVAL": "2", "HERDSMAN_PR_DEADLINE": strconv.Itoa(fixtureLifetimeSeconds), "HERDR_SOCKET_PATH": filepath.Join(r.tmp, "none.sock"),
 	}
 	ready := func(context.Context) (bool, error) {
 		if _, err := os.Stat(filepath.Join(prState, "pr-1.txt")); err != nil {
@@ -423,7 +425,7 @@ func runCheckPublishFixture(t *testing.T, r *repeatEnv) *fixture {
 	lock := filepath.Join(r.tmp, "checks.lock")
 	env := map[string]string{
 		"HERDR_SOCKET_PATH":      filepath.Join(r.tmp, "none.sock"),
-		"HERDSMAN_PUBLISH_EVERY": "2", "HERDSMAN_PUBLISH_SECONDS": "120",
+		"HERDSMAN_PUBLISH_EVERY": "2", "HERDSMAN_PUBLISH_SECONDS": strconv.Itoa(fixtureLifetimeSeconds),
 		"HERDSMAN_READING": reading, "HERDSMAN_LOCK": lock,
 	}
 	ready := func(context.Context) (bool, error) {
@@ -450,7 +452,7 @@ func runCheckCmdFixture(t *testing.T, r *repeatEnv) *fixture {
 	})
 	env := map[string]string{
 		"HERDR_SOCKET_PATH": filepath.Join(r.tmp, "none.sock"),
-		"HERDSMAN_LOCK":     lock, "HERDSMAN_READING": reading, "HERDSMAN_LOCK_WAIT": "120",
+		"HERDSMAN_LOCK":     lock, "HERDSMAN_READING": reading, "HERDSMAN_LOCK_WAIT": strconv.Itoa(fixtureLifetimeSeconds),
 	}
 	ready := func(context.Context) (bool, error) {
 		return strings.Contains(r.out.String(), "waiting for the machine lock"), nil
@@ -505,7 +507,7 @@ func messageWaitFileFixture(t *testing.T, r *repeatEnv) *fixture {
 	env := map[string]string{
 		"HERDSMAN_INBOX": c.Dir, "HERDSMAN_PREFLIGHT": c.Proof,
 		"HERDSMAN_NAME": inboxtest.Orchestrator, "HERDR_PANE_ID": "w9:pO",
-		"HERDR_SOCKET_PATH": srv.Socket, "RECHECK": "2", "DEADLINE": "120",
+		"HERDR_SOCKET_PATH": srv.Socket, "RECHECK": "2", "DEADLINE": strconv.Itoa(fixtureLifetimeSeconds),
 	}
 	return &fixture{dir: r.repo, args: []string{"message", "wait"}, env: env, ready: func(context.Context) (bool, error) {
 		return srv.Subscribers() >= 1, nil
@@ -556,7 +558,7 @@ func messageWaitDaemonFixture(t *testing.T, r *repeatEnv) *fixture {
 	serveUnixHTTP(t, sock, capture)
 	env := map[string]string{
 		"HERDSMAN_PRIVATE_HOME": ph, "HERDSMAN_ROUTE": "harbor", "HERDSMAN_NAME": "adj-1",
-		"DEADLINE": "120", "HEALTH_GRACE": "10", "HERDR_SOCKET_PATH": filepath.Join(r.tmp, "none.sock"),
+		"DEADLINE": strconv.Itoa(fixtureLifetimeSeconds), "HEALTH_GRACE": "10", "HERDR_SOCKET_PATH": filepath.Join(r.tmp, "none.sock"),
 	}
 	return &fixture{dir: r.repo, args: []string{"message", "wait"}, env: env, ready: func(context.Context) (bool, error) {
 		return svc.waitCount() > 0, nil
@@ -817,7 +819,7 @@ func evalFixture(t *testing.T, r *repeatEnv) *fixture {
 
 func launchViewFixture(t *testing.T, r *repeatEnv) *fixture {
 	coreFake := hctest.Start(t)
-	sleeper := exec.Command("sleep", "600")
+	sleeper := exec.Command("sleep", strconv.Itoa(fixtureLifetimeSeconds))
 	sleeper.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := sleeper.Start(); err != nil {
 		t.Fatal(err)
@@ -834,7 +836,7 @@ func launchViewFixture(t *testing.T, r *repeatEnv) *fixture {
 	}
 	termAddr := coreFake.AddPID(map[string]string{"role": "fixture"}, uint32(sleeper.Process.Pid))
 	hcScript := filepath.Join(r.bin, "hc")
-	writeFileMode(t, hcScript, "#!/bin/sh\nexec sleep 300\n", 0o755)
+	writeFileMode(t, hcScript, fmt.Sprintf("#!/bin/sh\nexec sleep %d\n", fixtureLifetimeSeconds), 0o755)
 	srv, _ := startHerdr(t, false)
 	var helperPID atomic.Int64
 	srv.Handle("session.snapshot", func(map[string]any) (any, string) {
@@ -922,7 +924,7 @@ type fakeNoticeService struct {
 
 func (f *fakeNoticeService) Wait(ctx context.Context, _ *daemonv1.NoticeServiceWaitRequest) (*daemonv1.NoticeServiceWaitResponse, error) {
 	f.waitCalls.Add(1)
-	timer := time.NewTimer(30 * time.Second)
+	timer := time.NewTimer(time.Duration(fixtureLifetimeSeconds) * time.Second)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
@@ -1037,7 +1039,11 @@ func (f *fakeMessageService) Wait(ctx context.Context, req *daemonv1.WaitRequest
 	if req.GetWaitMs() == 0 {
 		return &daemonv1.WaitResponse{}, nil
 	}
-	timer := time.NewTimer(time.Duration(req.GetWaitMs()) * time.Millisecond)
+	d := time.Duration(req.GetWaitMs()) * time.Millisecond
+	if floor := time.Duration(fixtureLifetimeSeconds) * time.Second; d < floor {
+		d = floor
+	}
+	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
