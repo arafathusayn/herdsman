@@ -312,6 +312,8 @@ type repository struct {
 	route       string
 	traceFolder string
 	environ     []string
+	// Whether a person named the file that settings came from.
+	settingsNamed bool
 	// What setup.env and setup.share list, and setup.ports.
 	envFiles, shared     []string
 	shareSet, installSet bool

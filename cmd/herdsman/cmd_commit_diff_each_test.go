@@ -285,6 +285,58 @@ func TestCommitDoesNotRunAProgramTheRepositoryNames(t *testing.T) {
 	}
 }
 
+// The folder beside a checkout can be part of another one, as it is for a
+// submodule. Only a file that a person named is theirs wherever it lies.
+func TestCommitTakesTheProgramOfAFileInAnyRepositoryOnlyWhenNamed(t *testing.T) {
+	toml := func(command string) string { return "[commit.generation]\ncommand = \"" + command + "\"\n" }
+	for name, c := range map[string]struct {
+		file, text  string
+		link, named bool
+	}{
+		"beside a nested checkout":           {file: "herdsman.config.toml"},
+		"a link into a repository":           {file: "herdsman.config.toml", link: true},
+		"JSON that only this verb can read":  {file: "herdsman.config.json", text: `{"commit":{"stage":"none","generation":{"command":"COMMAND"}}}`},
+		"named by a person":                  {file: "herdsman.config.toml", named: true},
+		"named by a person, and inside this": {file: "repo/herdsman.config.toml", named: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := commitRepo(t)
+			outer := filepath.Dir(repo)
+			ran := filepath.Join(t.TempDir(), "ran")
+			command := "touch '" + ran + "'; echo 'feat: generated'"
+			text := toml(command)
+			if c.text != "" {
+				text = strings.ReplaceAll(c.text, "COMMAND", command)
+			}
+			tree := taskTree(t, repo)
+			path := filepath.Join(outer, c.file)
+			if c.link {
+				other := t.TempDir()
+				gitOut(t, other, "init", "-q")
+				write(t, filepath.Join(other, "sub", "settings.toml"), text)
+				if err := os.Symlink(filepath.Join(other, "sub", "settings.toml"), path); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				gitOut(t, outer, "init", "-q")
+				write(t, path, text)
+			}
+			if c.named {
+				t.Setenv("HERDSMAN_CONFIG", path)
+			}
+			write(t, filepath.Join(tree, "a"), "a\n")
+			gitOut(t, tree, "add", "a")
+			_, errOut, code := call(t, "commit")
+			if code != 0 || strings.Contains(errOut, "commit.generation.command") == c.named {
+				t.Fatalf("%d %s", code, errOut)
+			}
+			if _, err := os.Stat(ran); (err == nil) != c.named {
+				t.Fatalf("ran: %v, named: %v", err == nil, c.named)
+			}
+		})
+	}
+}
+
 func TestCommitDryRunChangesNothing(t *testing.T) {
 	repo := commitRepo(t)
 	generator(t, repo, "cat > /dev/null\necho 'feat: preview'\n")

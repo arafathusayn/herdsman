@@ -117,14 +117,42 @@ func (r *repository) commitSettings() (commitConfig, error) {
 		cfg.Generation.Enabled = generation.Enabled
 	}
 	cfg.Generation.Command, cfg.Generation.TemplateAppend = generation.GetCommand(), generation.GetTemplateAppend()
-	// A file in the repository comes with whatever was cloned or pulled, and
-	// nothing a project names runs without a person's approval.
-	const key = "commit.generation.command"
-	path := r.settings.ProjectPath
-	if named := cfg.Generation.Command; named != "" && named != "auto" && r.settings.Sources[key] == config.SourceProject && filepath.Dir(path) == r.main {
-		cfg.refused = fmt.Sprintf("%s in %s was not run, because the file is part of the repository; set it in a configuration file beside the repository to use it", key, path)
+	if r.settings.Sources[generatorKey] == config.SourceProject && !r.settingsNamed {
+		cfg.refuseFrom(r.settings.ProjectPath)
 	}
 	return cfg, nil
+}
+
+const generatorKey = "commit.generation.command"
+
+// refuseFrom keeps a generator from running when the file at path names it and
+// was only found. A file in a repository comes with whatever was cloned or
+// pulled, and nothing a project names runs without a person's approval.
+func (cfg *commitConfig) refuseFrom(path string) {
+	if command := cfg.Generation.Command; command != "" && command != "auto" && inCheckout(path) {
+		cfg.refused = fmt.Sprintf("%s in %s was not run, because the file is part of a repository; set it in your own configuration file, or name this file with HERDSMAN_CONFIG", generatorKey, path)
+	}
+}
+
+// inCheckout reports whether the file, or what a link there leads to, lies in
+// any checkout: the folder beside one can be part of another, as it is for a
+// submodule. What cannot be looked at counts as inside.
+func inCheckout(path string) bool {
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return true
+	}
+	for _, at := range []string{filepath.Clean(path), target} {
+		for dir := filepath.Dir(at); ; dir = filepath.Dir(dir) {
+			if _, err := os.Lstat(filepath.Join(dir, ".git")); !errors.Is(err, fs.ErrNotExist) {
+				return true
+			}
+			if dir == filepath.Dir(dir) {
+				break
+			}
+		}
+	}
+	return false
 }
 
 func loadCommitConfig(folder string) (commitConfig, error) {
@@ -150,6 +178,7 @@ func loadCommitConfig(folder string) (commitConfig, error) {
 	default:
 		return file.Commit, fmt.Errorf("%s: commit.stage is all, tracked or none, not %q", path, file.Commit.Stage)
 	}
+	file.Commit.refuseFrom(path)
 	return file.Commit, nil
 }
 
