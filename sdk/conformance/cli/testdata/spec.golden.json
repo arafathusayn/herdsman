@@ -31,10 +31,10 @@
     {
       "name": "approval-gate",
       "summary": "Bind a relayed go before its effect: approval-gate consume ... | complete <request-id> <outcome>.",
-      "help": "usage: herdsman approval-gate consume <go-file> <action> <target> <revision> <draft-file|->\n       herdsman approval-gate complete <request-id> <outcome>\n\nBinds a relayed go to one effect: consume checks the go and records the\nrequest (CONSUME, DUPLICATE, RECONCILE or REFUSED lines); complete records\nits outcome (COMPLETED). --json prints each line as an Event object.\n\nsettings: HERDSMAN_INBOX (the inbox folder) is required. HERDSMAN_PREFLIGHT\nnames the setup proof, <inbox>/setup.json, which must name this herdsman\nbinary with its checksum. HEALTH_AFTER (1 to 86400) and LOCK_WAIT (1 to 60) are\nstrict settings. Herdr is reached through HERDR_SOCKET_PATH.\n\nexit codes:\n  0  consumed or completed; act once\n  1  refused: the go does not bind this effect\n  2  usage error, HERDSMAN_INBOX is not set, an invalid setting, or the\n     inbox cannot be used\n  3  a human must repeat the setup: the proof is missing, stale, or does\n     not name this herdsman binary (an old proof that lists scripts too)\n  4  a duplicate: the request already has an outcome\n  5  reconcile: consumed without an outcome; inspect external state first\n",
+      "help": "usage: herdsman approval-gate [--json] consume <go-file> <action> <target> <revision> <draft-file|->\n       herdsman approval-gate [--json] complete <request-id> <outcome>\n\nBinds a relayed go to one effect: consume checks the go and records the\nrequest (CONSUME, DUPLICATE, RECONCILE or REFUSED lines); complete records\nits outcome (COMPLETED). --json prints each line as an Event object.\n\nsettings: HERDSMAN_INBOX (the inbox folder) is required. HERDSMAN_PREFLIGHT\nnames the setup proof, <inbox>/setup.json, which must name this herdsman\nbinary with its checksum. HEALTH_AFTER (1 to 86400) and LOCK_WAIT (1 to 60) are\nstrict settings. Herdr is reached through HERDR_SOCKET_PATH.\n\nexit codes:\n  0  consumed or completed; act once\n  1  refused: the go does not bind this effect\n  2  usage error, HERDSMAN_INBOX is not set, an invalid setting, or the\n     inbox cannot be used\n  3  a human must repeat the setup: the proof is missing, stale, or does\n     not name this herdsman binary (an old proof that lists scripts too)\n  4  a duplicate: the request already has an outcome\n  5  reconcile: consumed without an outcome; inspect external state first\n",
       "usage": [
-        "herdsman approval-gate consume <go-file> <action> <target> <revision> <draft-file|->",
-        "herdsman approval-gate complete <request-id> <outcome>"
+        "herdsman approval-gate [--json] consume <go-file> <action> <target> <revision> <draft-file|->",
+        "herdsman approval-gate [--json] complete <request-id> <outcome>"
       ],
       "positionals": [
         {
@@ -165,7 +165,7 @@
       "summary": "Free what a task holds, after a verified snapshot.",
       "help": "usage: herdsman clean [<task>|--merged|--route <folder>|--all] [-y] [--force]\n                      [--keep-branch] [--delete-branch] [--archive-only]\n                      [--force-irreversible <path>]... [--json]\n\nFrees what a task holds. A verified snapshot comes first, including ignored files;\nevery path must then be captured, rebuildable or named, or nothing is removed.\nThe branch is deleted only with proof that it was integrated; --delete-branch\nalso accepts a branch whose every commit is patch-identical on the default one.\n--archive-only stops after the snapshot and removes nothing, so it alone lets\n--force run with -y and no terminal.\n\nexit codes:\n  0  every selected tree was freed\n  1  a tree was refused, or a step failed\n  2  bad usage, or no terminal to ask on\n",
       "usage": [
-        "herdsman clean [<task>|--merged|--route <folder>|--all] [-y] [--force]"
+        "herdsman clean [<task>|--merged|--route <folder>|--all] [-y] [--force] [--keep-branch] [--delete-branch] [--archive-only] [--force-irreversible <path>]... [--json]"
       ],
       "positionals": [
         {
@@ -303,7 +303,7 @@
         },
         {
           "name": "--format",
-          "valueName": "jsonschema|descriptor|proto"
+          "valueName": "toml|yaml|json|bin|jsonschema|descriptor|proto"
         },
         {
           "name": "--json"
@@ -408,7 +408,7 @@
         },
         {
           "name": "--credential",
-          "valueName": "name"
+          "valueName": "<name>=identity|file|keychain"
         },
         {
           "name": "--herdr-socket",
@@ -539,9 +539,6 @@
           "name": "--committed"
         },
         {
-          "name": "--exit-code"
-        },
-        {
           "name": "--json"
         },
         {
@@ -598,7 +595,7 @@
       "summary": "Stop a task, then free what it holds.",
       "help": "usage: herdsman down [<task>|--merged|--route <folder>|--all] [-y] [--force]\n                     [--grace <seconds>] [--keep-branch] [--delete-branch] [--archive-only]\n                     [--include associated]\n                     [--force-irreversible <path>]... [--json]\n\nStops what a task runs, then frees what it holds, as one plan with one question.\nA stop that fails ends the command before anything is removed.\n\nexit codes:\n  0  every selected task was stopped and freed\n  1  a stop or a clean failed\n  2  bad usage, or no terminal to ask on\n",
       "usage": [
-        "herdsman down [<task>|--merged|--route <folder>|--all] [-y] [--force]"
+        "herdsman down [<task>|--merged|--route <folder>|--all] [-y] [--force] [--grace <seconds>] [--keep-branch] [--delete-branch] [--archive-only] [--include associated] [--force-irreversible <path>]... [--json]"
       ],
       "positionals": [
         {
@@ -627,7 +624,8 @@
           "valueName": "seconds"
         },
         {
-          "name": "--include"
+          "name": "--include",
+          "valueName": "associated"
         },
         {
           "name": "--json"
@@ -704,7 +702,8 @@
       "usage": [
         "herdsman eval --experimental-eval <suite folder> [--json] [--findings <route folder>]... [--rank]",
         "herdsman eval --experimental-eval run <suite folder> [--local] [--json]",
-        "herdsman eval --experimental-eval finding add <route folder> --reviewer <name> --severity <level>"
+        "herdsman eval --experimental-eval finding add <route folder> --reviewer <name> --severity <level> --title <text> [--id <id>] [--task <task>] [--head <commit>] [--file <path>] [--line <n>]",
+        "herdsman eval --experimental-eval finding outcome <route folder> <id> dismissed|accepted|fixed"
       ],
       "positionals": [
         {
@@ -712,12 +711,14 @@
         },
         {
           "name": "route folder"
+        },
+        {
+          "name": "id"
         }
       ],
       "flags": [
         {
-          "name": "--experimental-eval",
-          "valueName": "suite folder"
+          "name": "--experimental-eval"
         },
         {
           "name": "--file",
@@ -790,7 +791,8 @@
           "usage": [
             "herdsman eval --experimental-eval <suite folder> [--json] [--findings <route folder>]... [--rank]",
             "herdsman eval --experimental-eval run <suite folder> [--local] [--json]",
-            "herdsman eval --experimental-eval finding add <route folder> --reviewer <name> --severity <level>"
+            "herdsman eval --experimental-eval finding add <route folder> --reviewer <name> --severity <level> --title <text> [--id <id>] [--task <task>] [--head <commit>] [--file <path>] [--line <n>]",
+            "herdsman eval --experimental-eval finding outcome <route folder> <id> dismissed|accepted|fixed"
           ],
           "positionals": [
             {
@@ -798,12 +800,14 @@
             },
             {
               "name": "route folder"
+            },
+            {
+              "name": "id"
             }
           ],
           "flags": [
             {
-              "name": "--experimental-eval",
-              "valueName": "suite folder"
+              "name": "--experimental-eval"
             },
             {
               "name": "--file",
@@ -876,7 +880,8 @@
           "usage": [
             "herdsman eval --experimental-eval <suite folder> [--json] [--findings <route folder>]... [--rank]",
             "herdsman eval --experimental-eval run <suite folder> [--local] [--json]",
-            "herdsman eval --experimental-eval finding add <route folder> --reviewer <name> --severity <level>"
+            "herdsman eval --experimental-eval finding add <route folder> --reviewer <name> --severity <level> --title <text> [--id <id>] [--task <task>] [--head <commit>] [--file <path>] [--line <n>]",
+            "herdsman eval --experimental-eval finding outcome <route folder> <id> dismissed|accepted|fixed"
           ],
           "positionals": [
             {
@@ -884,12 +889,14 @@
             },
             {
               "name": "route folder"
+            },
+            {
+              "name": "id"
             }
           ],
           "flags": [
             {
-              "name": "--experimental-eval",
-              "valueName": "suite folder"
+              "name": "--experimental-eval"
             },
             {
               "name": "--file",
@@ -1659,9 +1666,6 @@
           "valueName": "kind"
         },
         {
-          "name": "--help"
-        },
-        {
           "name": "--json"
         },
         {
@@ -1701,14 +1705,14 @@
       "summary": "Make a task's branch and worktree.",
       "help": "usage: herdsman new <task> [--base <ref>] [--from pr:<n>] [--type <type>] [--no-setup]\n                    [--clobber] [--agent <command>] [--integrator] [--json] [-- <prompt>]\n\nMakes the task's branch and worktree from the fetched base, then runs its hooks\nand setup.\n\nexit codes:\n  0  the worktree is ready\n  1  it could not be made, or a hook or the setup failed (the message says which)\n  2  bad usage\n",
       "usage": [
-        "herdsman new <task> [--base <ref>] [--from pr:<n>] [--type <type>] [--no-setup]"
+        "herdsman new <task> [--base <ref>] [--from pr:<n>] [--type <type>] [--no-setup] [--clobber] [--agent <command>] [--integrator] [--json] [-- <prompt>]"
       ],
       "positionals": [
         {
           "name": "task"
         },
         {
-          "name": "n"
+          "name": "prompt"
         }
       ],
       "flags": [
@@ -1724,7 +1728,8 @@
           "name": "--clobber"
         },
         {
-          "name": "--from"
+          "name": "--from",
+          "valueName": "pr:<n>"
         },
         {
           "name": "--integrator"
@@ -1951,10 +1956,14 @@
       "usage": [
         "herdsman plugin --experimental-plugins <verb> [args] [--json]"
       ],
+      "positionals": [
+        {
+          "name": "verb"
+        }
+      ],
       "flags": [
         {
-          "name": "--experimental-plugins",
-          "valueName": "verb"
+          "name": "--experimental-plugins"
         },
         {
           "name": "--json"
@@ -1985,7 +1994,10 @@
         "herdsman project create <name> [--description <text>] [--repo <spec>]... [--folder <path>] [--bind] [--json]",
         "herdsman project show [<project>] [--json]",
         "herdsman project list [--archived] [--json]",
-        "herdsman project update [<project>] [--name <name>] [--description <text>]"
+        "herdsman project update [<project>] [--name <name>] [--description <text>] [--add-repo <spec>]... [--remove-repo <name>]... [--json]",
+        "herdsman project delete [<project>] [--force]",
+        "herdsman project bind [<project>] [--folder <path>] [--json]",
+        "herdsman project unbind [--folder <path>] [--json]"
       ],
       "positionals": [
         {
@@ -2185,11 +2197,24 @@
       "summary": "The same as suggest.",
       "help": "usage: herdsman suggest [<query>...] [--kind tip|mcp|skill|plugin|mod|repo]\n                        [--for <harness>] [--tag <tag>] [--json]\n       herdsman suggest show <id> [--json]\n       herdsman suggest add --title <text> --tag <tag>... --body-file <path> [--id <id>]\n                        [--kind <kind>] [--url <url>] [--repo <url>] [--project] [--json]\n       herdsman suggest apply <id> [--run] [--json]\n       herdsman suggest source add <url> [--ref <commit|tag>] [--json]\n       herdsman suggest source list [--json]\n       herdsman suggest source remove <url>\n       herdsman suggest source update <url> [--ref <commit|tag>] [--yes] [--json]\n\nSearches the catalog, ranked for this machine and project. apply prints a\nrecipe; --run executes it, on a terminal only, after approving its checksum.\nsource update shows the changes before it moves the pin.\n\nexit codes:\n  0  done\n  1  the entry or source was not found, or a recipe was refused or failed\n  2  bad usage\n",
       "usage": [
-        "herdsman suggest [<query>...] [--kind tip|mcp|skill|plugin|mod|repo]"
+        "herdsman suggest [<query>...] [--kind tip|mcp|skill|plugin|mod|repo] [--for <harness>] [--tag <tag>] [--json]",
+        "herdsman suggest show <id> [--json]",
+        "herdsman suggest add --title <text> --tag <tag>... --body-file <path> [--id <id>] [--kind <kind>] [--url <url>] [--repo <url>] [--project] [--json]",
+        "herdsman suggest apply <id> [--run] [--json]",
+        "herdsman suggest source add <url> [--ref <commit|tag>] [--json]",
+        "herdsman suggest source list [--json]",
+        "herdsman suggest source remove <url>",
+        "herdsman suggest source update <url> [--ref <commit|tag>] [--yes] [--json]"
       ],
       "positionals": [
         {
           "name": "query"
+        },
+        {
+          "name": "id"
+        },
+        {
+          "name": "url"
         }
       ],
       "flags": [
@@ -2210,7 +2235,7 @@
         },
         {
           "name": "--kind",
-          "valueName": "kind"
+          "valueName": "tip|mcp|skill|plugin|mod|repo"
         },
         {
           "name": "--project"
@@ -2335,9 +2360,6 @@
         {
           "name": "--cache-root",
           "valueName": "dir"
-        },
-        {
-          "name": "--detach"
         },
         {
           "name": "--head",
@@ -2845,11 +2867,24 @@
       "summary": "Search the catalog of tips and tools.",
       "help": "usage: herdsman suggest [<query>...] [--kind tip|mcp|skill|plugin|mod|repo]\n                        [--for <harness>] [--tag <tag>] [--json]\n       herdsman suggest show <id> [--json]\n       herdsman suggest add --title <text> --tag <tag>... --body-file <path> [--id <id>]\n                        [--kind <kind>] [--url <url>] [--repo <url>] [--project] [--json]\n       herdsman suggest apply <id> [--run] [--json]\n       herdsman suggest source add <url> [--ref <commit|tag>] [--json]\n       herdsman suggest source list [--json]\n       herdsman suggest source remove <url>\n       herdsman suggest source update <url> [--ref <commit|tag>] [--yes] [--json]\n\nSearches the catalog, ranked for this machine and project. apply prints a\nrecipe; --run executes it, on a terminal only, after approving its checksum.\nsource update shows the changes before it moves the pin.\n\nexit codes:\n  0  done\n  1  the entry or source was not found, or a recipe was refused or failed\n  2  bad usage\n",
       "usage": [
-        "herdsman suggest [<query>...] [--kind tip|mcp|skill|plugin|mod|repo]"
+        "herdsman suggest [<query>...] [--kind tip|mcp|skill|plugin|mod|repo] [--for <harness>] [--tag <tag>] [--json]",
+        "herdsman suggest show <id> [--json]",
+        "herdsman suggest add --title <text> --tag <tag>... --body-file <path> [--id <id>] [--kind <kind>] [--url <url>] [--repo <url>] [--project] [--json]",
+        "herdsman suggest apply <id> [--run] [--json]",
+        "herdsman suggest source add <url> [--ref <commit|tag>] [--json]",
+        "herdsman suggest source list [--json]",
+        "herdsman suggest source remove <url>",
+        "herdsman suggest source update <url> [--ref <commit|tag>] [--yes] [--json]"
       ],
       "positionals": [
         {
           "name": "query"
+        },
+        {
+          "name": "id"
+        },
+        {
+          "name": "url"
         }
       ],
       "flags": [
@@ -2870,7 +2905,7 @@
         },
         {
           "name": "--kind",
-          "valueName": "kind"
+          "valueName": "tip|mcp|skill|plugin|mod|repo"
         },
         {
           "name": "--project"
@@ -2922,11 +2957,22 @@
       "summary": "Keep the tasks of each project.",
       "help": "usage: herdsman task create <title> [--project <project>] [--id <slug>] [--slug <slug>]\n                            [--body <text>] [--body-file <path>]\n                            [--label <label>]... [--repo <name>]... [--json]\n       herdsman task show <task> [--project <project>] [--json]\n       herdsman task list [--project <project>] [--all] [--status <status>]\n                          [--repo <name>] [--label <label>] [--json]\n       herdsman task update <task> [--project <project>] [--title <text>] [--body <text>]\n                            [--status <status>] [--add-repo <name>]... [--remove-repo <name>]...\n                            [--label <label>]... [--unlabel <label>]...\n                            [--add-label <label>]... [--remove-label <label>]... [--json]\n       herdsman task delete <task> [--project <project>] [--force]\n       herdsman task link <task> <link> [--project <project>] [--repo <name>] [--json]\n\nKeeps the tasks of each project. <task> is a slug, an id, or @ for the task of\nthe current worktree. A <status> is todo, doing, review, done or archived. A\n<link> is pr:<n>, issue:<n> or a URL; --repo may be left out when the task\nnames one repository. A task's project cannot change. delete refuses a task\nthat still has a worktree or runs in a route, and names down. --slug is --id,\n--add-label is --label and --remove-label is --unlabel. With no arguments on a\nterminal, task create opens a form.\n\nexit codes:\n  0  done\n  1  the record was not found, the change was refused, or the call failed\n  2  bad usage\n",
       "usage": [
-        "herdsman task create <title> [--project <project>] [--id <slug>] [--slug <slug>]"
+        "herdsman task create <title> [--project <project>] [--id <slug>] [--slug <slug>] [--body <text>] [--body-file <path>] [--label <label>]... [--repo <name>]... [--json]",
+        "herdsman task show <task> [--project <project>] [--json]",
+        "herdsman task list [--project <project>] [--all] [--status <status>] [--repo <name>] [--label <label>] [--json]",
+        "herdsman task update <task> [--project <project>] [--title <text>] [--body <text>] [--status <status>] [--add-repo <name>]... [--remove-repo <name>]... [--label <label>]... [--unlabel <label>]... [--add-label <label>]... [--remove-label <label>]... [--json]",
+        "herdsman task delete <task> [--project <project>] [--force]",
+        "herdsman task link <task> <link> [--project <project>] [--repo <name>] [--json]"
       ],
       "positionals": [
         {
           "name": "title"
+        },
+        {
+          "name": "task"
+        },
+        {
+          "name": "link"
         }
       ],
       "flags": [
@@ -3016,7 +3062,7 @@
       "summary": "Stop what a task runs, keeping what it holds.",
       "help": "usage: herdsman teardown [<task>|<selector>] [--route <folder>|--all] [-y]\n                         [--grace <seconds>] [--include associated] [--json]\n\nStops what a task runs and keeps everything it holds: it prints what it would do, asks,\nthen signals only what the task exclusively owns, checking each one again just\nbefore its signal. Nothing is removed.\n\nexit codes:\n  0  everything approved was stopped\n  1  a plan stopped because the machine changed, or a stop failed\n  2  bad usage, or no terminal to ask on and no -y\n",
       "usage": [
-        "herdsman teardown [<task>|<selector>] [--route <folder>|--all] [-y]"
+        "herdsman teardown [<task>|<selector>] [--route <folder>|--all] [-y] [--grace <seconds>] [--include associated] [--json]"
       ],
       "positionals": [
         {
@@ -3035,7 +3081,8 @@
           "valueName": "seconds"
         },
         {
-          "name": "--include"
+          "name": "--include",
+          "valueName": "associated"
         },
         {
           "name": "--json"
@@ -3070,7 +3117,7 @@
       "help": "usage: herdsman trace <route folder> [--json | --otlp <endpoint>] [--hook-logs <folder>]...\n       herdsman trace add <route folder> --kind <kind> --name <name> [--task <task>]\n                          [--start <RFC 3339>] [--duration-ms <n>] [--exit <n>]\n                          [--tokens <n>] [--cost-micros <n>]\n\nShows one route as spans: git commands, hooks, checks, reviews and agent\nturns, each with its timing and whatever exit or usage was reported. --json\nprints them; --otlp posts them to an OpenTelemetry collector over HTTP (plain\nhttp only to this machine). Each --hook-logs folder adds every hook run in it,\nsince a hook result does not name its route. Secrets are kept out: git\narguments are redacted and hook command text is left out.\n\ntrace add records a span (check, turn, review, hook or command) in the route.\nWithout --start the span ends now.\n\nexit codes:\n  0  reported or recorded, including when the route has no spans\n  1  the route or a log could not be read, or the export failed\n  2  bad usage\n",
       "usage": [
         "herdsman trace <route folder> [--json | --otlp <endpoint>] [--hook-logs <folder>]...",
-        "herdsman trace add <route folder> --kind <kind> --name <name> [--task <task>]"
+        "herdsman trace add <route folder> --kind <kind> --name <name> [--task <task>] [--start <RFC 3339>] [--duration-ms <n>] [--exit <n>] [--tokens <n>] [--cost-micros <n>]"
       ],
       "positionals": [
         {
@@ -3142,7 +3189,7 @@
           "help": "usage: herdsman trace <route folder> [--json | --otlp <endpoint>] [--hook-logs <folder>]...\n       herdsman trace add <route folder> --kind <kind> --name <name> [--task <task>]\n                          [--start <RFC 3339>] [--duration-ms <n>] [--exit <n>]\n                          [--tokens <n>] [--cost-micros <n>]\n\nShows one route as spans: git commands, hooks, checks, reviews and agent\nturns, each with its timing and whatever exit or usage was reported. --json\nprints them; --otlp posts them to an OpenTelemetry collector over HTTP (plain\nhttp only to this machine). Each --hook-logs folder adds every hook run in it,\nsince a hook result does not name its route. Secrets are kept out: git\narguments are redacted and hook command text is left out.\n\ntrace add records a span (check, turn, review, hook or command) in the route.\nWithout --start the span ends now.\n\nexit codes:\n  0  reported or recorded, including when the route has no spans\n  1  the route or a log could not be read, or the export failed\n  2  bad usage\n",
           "usage": [
             "herdsman trace <route folder> [--json | --otlp <endpoint>] [--hook-logs <folder>]...",
-            "herdsman trace add <route folder> --kind <kind> --name <name> [--task <task>]"
+            "herdsman trace add <route folder> --kind <kind> --name <name> [--task <task>] [--start <RFC 3339>] [--duration-ms <n>] [--exit <n>] [--tokens <n>] [--cost-micros <n>]"
           ],
           "positionals": [
             {
@@ -3214,9 +3261,9 @@
     {
       "name": "transcript-audit",
       "summary": "Audit a Claude or Codex transcript for writes: transcript-audit claude|codex <transcript> <session-id> [root/ ...].",
-      "help": "usage: herdsman transcript-audit claude|codex <transcript> <session-id> [allowed-write-root/ ...]\n\nAudits a transcript for writes: GAP, FLAG and AUDIT lines. --json prints\neach line as an Event object. AUDIT_GRANT_FILE names the exact command\nlines an administrative grant permits.\n\nexit codes:\n  0  clean\n  1  flagged calls: report each to the human and stop work\n  2  a gap: the transcript could not be audited\n",
+      "help": "usage: herdsman transcript-audit [--json] claude|codex <transcript> <session-id> [allowed-write-root/ ...]\n\nAudits a transcript for writes: GAP, FLAG and AUDIT lines. --json prints\neach line as an Event object. AUDIT_GRANT_FILE names the exact command\nlines an administrative grant permits.\n\nexit codes:\n  0  clean\n  1  flagged calls: report each to the human and stop work\n  2  a gap: the transcript could not be audited\n",
       "usage": [
-        "herdsman transcript-audit claude|codex <transcript> <session-id> [allowed-write-root/ ...]"
+        "herdsman transcript-audit [--json] claude|codex <transcript> <session-id> [allowed-write-root/ ...]"
       ],
       "positionals": [
         {
@@ -3285,9 +3332,11 @@
     {
       "name": "up",
       "summary": "Start a route: workspace, private inbox, both coordinators, the pair and the first brief.",
-      "help": "usage: herdsman up <route> -p <prompt> -a <command> -o <command> [-c <config>]\n                   [--adjutant-kind <kind>] [--orchestrator-kind <kind>] [--no-adjutant]\n                   [--pair auto|manual] [--web] [--no-attach] [--dry-run]\n                   [--backend herdr-core|herdr-tui]\n       herdsman up [<route>] --continue [--step <n>=done|rerun]...\n\n-a and -o are the commands that launch each coordinator's harness, typed as you\nwould type them: \"claude doctor && claude --model opus\".\n-c names a config file. Its [launch] section starts the coordinator that has\nno -a or -o; a command given on the line wins.\n--dry-run prints the whole plan and starts nothing.\n--web also starts the web app on the route.\n--pair manual asks on the terminal before the pair is approved. Under the\nrestricted profile it is the default and auto is refused.\n--backend picks where a new route's agents run; the route keeps the choice.\nWithout it the config file's [runtime] backend decides, then the installation\ndefault (herdsman runtime default). A route that exists keeps its own backend.\nA second up on the same route picks up where the first stopped.\nherdr-core is the default of a new installation; [runtime.core] experimental\nis accepted without effect. On herdr-core, up runs no herdr command and types\ninto no terminal. Before it starts, it prints each agent's steps that will\nneed a person, as runtime doctor reports each harness. It stops for a person,\nexits 1 and says \"waiting for a person\": until the herdr app has shown the\ncore once (waiting_for_visibility), and for each harness's start line, which\na person submits in the agent's pane (needs_attention). Then run up\n--continue. The restricted profile runs only Codex, the harness it can\nconfine.\n",
+      "help": "usage: herdsman up <route> -p <prompt> -a <command> -o <command> [-c <config>]\n                   [--adjutant-kind <kind>] [--orchestrator-kind <kind>] [--no-adjutant]\n                   [--pair auto|manual] [--web] [--no-attach] [--dry-run]\n                   [--backend herdr-core|herdr-tui]\n       herdsman up [<route>] --continue [--step <n>=done|rerun]...\n       herdsman up [--plain|--no-tui]\n\n-a and -o are the commands that launch each coordinator's harness, typed as you\nwould type them: \"claude doctor && claude --model opus\".\n-c names a config file. Its [launch] section starts the coordinator that has\nno -a or -o; a command given on the line wins.\n--dry-run prints the whole plan and starts nothing.\n--web also starts the web app on the route.\nWith no arguments, up opens a form on a terminal; --plain asks with line\nprompts instead and --no-tui never opens it.\n--pair manual asks on the terminal before the pair is approved. Under the\nrestricted profile it is the default and auto is refused.\n--backend picks where a new route's agents run; the route keeps the choice.\nWithout it the config file's [runtime] backend decides, then the installation\ndefault (herdsman runtime default). A route that exists keeps its own backend.\nA second up on the same route picks up where the first stopped.\nherdr-core is the default of a new installation; [runtime.core] experimental\nis accepted without effect. On herdr-core, up runs no herdr command and types\ninto no terminal. Before it starts, it prints each agent's steps that will\nneed a person, as runtime doctor reports each harness. It stops for a person,\nexits 1 and says \"waiting for a person\": until the herdr app has shown the\ncore once (waiting_for_visibility), and for each harness's start line, which\na person submits in the agent's pane (needs_attention). Then run up\n--continue. The restricted profile runs only Codex, the harness it can\nconfine.\n",
       "usage": [
-        "herdsman up <route> -p <prompt> -a <command> -o <command> [-c <config>]"
+        "herdsman up <route> -p <prompt> -a <command> -o <command> [-c <config>] [--adjutant-kind <kind>] [--orchestrator-kind <kind>] [--no-adjutant] [--pair auto|manual] [--web] [--no-attach] [--dry-run] [--backend herdr-core|herdr-tui]",
+        "herdsman up [<route>] --continue [--step <n>=done|rerun]...",
+        "herdsman up [--plain|--no-tui]"
       ],
       "positionals": [
         {
@@ -3310,13 +3359,13 @@
           "name": "--dry-run"
         },
         {
-          "name": "--model"
-        },
-        {
           "name": "--no-adjutant"
         },
         {
           "name": "--no-attach"
+        },
+        {
+          "name": "--no-tui"
         },
         {
           "name": "--orchestrator-kind",
@@ -3327,8 +3376,11 @@
           "valueName": "auto|manual"
         },
         {
+          "name": "--plain"
+        },
+        {
           "name": "--step",
-          "valueName": "n"
+          "valueName": "<n>=done|rerun"
         },
         {
           "name": "--web"
@@ -3371,7 +3423,7 @@
         },
         {
           "name": "--version",
-          "valueName": "v"
+          "valueName": "version"
         }
       ],
       "exitCodes": [

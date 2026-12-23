@@ -37,6 +37,7 @@ const upUsage = `usage: herdsman up <route> -p <prompt> -a <command> -o <command
                    [--pair auto|manual] [--web] [--no-attach] [--dry-run]
                    [--backend herdr-core|herdr-tui]
        herdsman up [<route>] --continue [--step <n>=done|rerun]...
+       herdsman up [--plain|--no-tui]
 `
 
 const upHelp = upUsage + `
@@ -46,6 +47,8 @@ would type them: "claude doctor && claude --model opus".
 no -a or -o; a command given on the line wins.
 --dry-run prints the whole plan and starts nothing.
 --web also starts the web app on the route.
+With no arguments, up opens a form on a terminal; --plain asks with line
+prompts instead and --no-tui never opens it.
 --pair manual asks on the terminal before the pair is approved. Under the
 restricted profile it is the default and auto is refused.
 --backend picks where a new route's agents run; the route keeps the choice.

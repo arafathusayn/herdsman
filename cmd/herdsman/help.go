@@ -90,8 +90,8 @@ exit codes:
   2  usage error, or a missing or invalid setting; nothing ran
 `
 
-const gateHelp = `usage: herdsman approval-gate consume <go-file> <action> <target> <revision> <draft-file|->
-       herdsman approval-gate complete <request-id> <outcome>
+const gateHelp = `usage: herdsman approval-gate [--json] consume <go-file> <action> <target> <revision> <draft-file|->
+       herdsman approval-gate [--json] complete <request-id> <outcome>
 
 Binds a relayed go to one effect: consume checks the go and records the
 request (CONSUME, DUPLICATE, RECONCILE or REFUSED lines); complete records
@@ -113,7 +113,7 @@ exit codes:
   5  reconcile: consumed without an outcome; inspect external state first
 `
 
-const auditHelp = `usage: herdsman transcript-audit claude|codex <transcript> <session-id> [allowed-write-root/ ...]
+const auditHelp = `usage: herdsman transcript-audit [--json] claude|codex <transcript> <session-id> [allowed-write-root/ ...]
 
 Audits a transcript for writes: GAP, FLAG and AUDIT lines. --json prints
 each line as an Event object. AUDIT_GRANT_FILE names the exact command
