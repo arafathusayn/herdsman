@@ -26,6 +26,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/secrets"
 	"github.com/arafathusayn/herdsman/sdk/client"
 	"github.com/arafathusayn/herdsman/sdk/config"
+	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 	corev1 "github.com/arafathusayn/herdsman/sdk/core/v1"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 )
@@ -46,7 +47,10 @@ const upHelp = upUsage + `
 -a and -o are the commands that launch each coordinator's harness, typed as you
 would type them: "claude doctor && claude --model opus".
 -c names a config file. Its [launch] section starts the coordinator that has
-no -a or -o; a command given on the line wins.
+no -a or -o; a command given on the line wins. Its [policy] section does not
+govern the route: a file that states a stricter policy than the repository's
+configuration is refused, and so are HERDSMAN_CONFIG and HERDSMAN_POLICY__
+variables that do.
 --dry-run prints the whole plan and starts nothing.
 --web also starts the web app on the route.
 With no arguments, up opens a form on a terminal; --plain asks with line
@@ -200,6 +204,10 @@ func runUp(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer sdk.Close()
+	if err := admitStated(ctx, sdk, repo, f.config); err != nil {
+		fmt.Fprintln(stderr, "herdsman up:", err)
+		return 1
+	}
 	if f.route == "" {
 		if f.route, err = upHaltedRoute(ctx, sdk, repo); err != nil {
 			fmt.Fprintln(stderr, "herdsman up:", err)
@@ -287,6 +295,51 @@ func upBackend(ctx context.Context, sdk *client.Client, repo string, f upFlags) 
 		return "", "", errors.New("the daemon selected no backend")
 	}
 	return report.GetSelection().GetBackend(), report.GetSelection().GetExperiment(), nil
+}
+
+// admitStated refuses a start in repo that would run under a looser policy
+// than this command's environment, or the file at configPath, states. The
+// daemon checks the file as well; asking here stops before anything is started.
+func admitStated(ctx context.Context, sdk *client.Client, repo, configPath string) error {
+	governing := func() (repoconfig.Limits, error) {
+		shown, err := sdk.Config.Show(ctx, &configv1.ShowRequest{Target: &configv1.Target{RepoRoot: repo}})
+		if err != nil {
+			return repoconfig.Limits{}, err
+		}
+		return shownLimits(shown.GetValues())
+	}
+	if configPath != "" {
+		held, err := governing()
+		if err != nil {
+			return err
+		}
+		if err := repoconfig.AdmitFile(repo, configPath, held); err != nil {
+			return err
+		}
+	}
+	return repoconfig.AdmitEnvironment(config.Options{ConfigPath: configPath, RepoRoot: repo}, governing)
+}
+
+// shownLimits reads the limits among the values the daemon shows. It writes a
+// list as JSON.
+func shownLimits(values []*configv1.ShownValue) (repoconfig.Limits, error) {
+	var limits repoconfig.Limits
+	for _, value := range values {
+		var err error
+		switch value.GetKey() {
+		case "policy.profile":
+			limits.Profile = value.GetValue()
+		case "policy.deny":
+			err = json.Unmarshal([]byte(value.GetValue()), &limits.Deny)
+		case "policy.roots":
+			limits.NamesRoots = true
+			err = json.Unmarshal([]byte(value.GetValue()), &limits.Roots)
+		}
+		if err != nil {
+			return limits, fmt.Errorf("the daemon's %s: %w", value.GetKey(), err)
+		}
+	}
+	return limits, nil
 }
 
 // upPersonSteps is the plan's "needs a person" sections, one per agent: the

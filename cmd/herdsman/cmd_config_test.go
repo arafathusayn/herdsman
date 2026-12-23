@@ -548,6 +548,14 @@ func TestRepositoryOverridesReachTheToolDenyList(t *testing.T) {
 	}
 }
 
+func TestTheToolDenyListRefusesABlankEntry(t *testing.T) {
+	path := configHome(t)
+	writeConfig(t, path, "[policy]\ndeny = [\" \"]\n")
+	if deny, err := mcpDeny(path, nil)(); err == nil {
+		t.Fatalf("%q", deny)
+	}
+}
+
 func TestRepositoryOverridesReachThePairMode(t *testing.T) {
 	root := overridden(t)
 	if got := upPairMode(parsed(t), root); got != "manual" {

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
 	suggestv1 "github.com/arafathusayn/herdsman/sdk/suggest/v1"
@@ -59,6 +60,7 @@ type Client struct {
 	Trace   tracev1.TraceService
 	Task    daemonv1.TaskService
 	Runtime daemonv1.RuntimeService
+	Config  configv1.ConfigService
 
 	http *http.Client
 }
@@ -119,6 +121,7 @@ func Dial(options Options) (*Client, error) {
 		Trace:   tracev1.NewTraceServiceClient(hc, base),
 		Task:    daemonv1.NewTaskServiceClient(hc, base),
 		Runtime: daemonv1.NewRuntimeServiceClient(hc, base),
+		Config:  configv1.NewConfigServiceClient(hc, base),
 		http:    &http.Client{Transport: transport},
 	}, nil
 }

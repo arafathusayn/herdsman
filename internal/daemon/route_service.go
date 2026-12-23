@@ -21,6 +21,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/policy"
 	"github.com/arafathusayn/herdsman/internal/project"
+	"github.com/arafathusayn/herdsman/internal/repoconfig"
 	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/route/routechan"
 	"github.com/arafathusayn/herdsman/internal/runtime"
@@ -431,12 +432,25 @@ func (s *routeService) request(req *daemonv1.UpRequest) (route.UpRequest, error)
 	if err != nil {
 		return route.UpRequest{}, rpc.Errorf(rpc.FailedPrecondition, "the repository's configuration: %v", err)
 	}
-	var configured *launch.Spec
-	if path := req.GetConfigPath(); path != "" && !req.GetContinue() {
+	path := req.GetConfigPath()
+	if path != "" {
 		// The daemon's own folder means nothing to the caller.
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(req.GetRepo(), path)
 		}
+		// The file does not govern the route, so a start that goes on is
+		// checked too: it may not run under less than the file states.
+		if err := repoconfig.AdmitFile(req.GetRepo(), path, limitsOf(governing)); err != nil {
+			code := rpc.InvalidArgument
+			var stricter *repoconfig.StricterError
+			if errors.As(err, &stricter) {
+				code = rpc.FailedPrecondition
+			}
+			return route.UpRequest{}, rpc.Errorf(code, "the configuration: %v", err)
+		}
+	}
+	var configured *launch.Spec
+	if path != "" && !req.GetContinue() {
 		result, err := config.Load(config.Options{ConfigPath: path, RepoRoot: req.GetRepo()})
 		if err != nil {
 			return route.UpRequest{}, rpc.Errorf(rpc.InvalidArgument, "the configuration: %v", err)
