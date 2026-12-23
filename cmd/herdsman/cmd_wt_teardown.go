@@ -39,8 +39,9 @@ type teardownLine struct {
 }
 
 type teardownPlan struct {
-	Task  string         `json:"task"`
-	Lines []teardownLine `json:"lines"`
+	Task     string         `json:"task"`
+	Worktree string         `json:"worktree"`
+	Lines    []teardownLine `json:"lines"`
 }
 
 type teardownOutcome struct {

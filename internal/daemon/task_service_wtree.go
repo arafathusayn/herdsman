@@ -1010,7 +1010,12 @@ func (s *WorktreeService) Go(ctx context.Context, req WorktreeGoRequest) (Worktr
 	}
 	current, err := wtree.ResolveSelector(wtree.Selector{Kind: wtree.SelectCurrent}, r.selectContext(""))
 	if err == nil && current.Path != target.Path {
-		if err := r.state.SetPrevious(ctx, current.Task); err != nil {
+		// A name that another tree shares would not lead back.
+		name := current.Task
+		if slices.ContainsFunc(r.rows, func(row wtree.Row) bool { return row.Task == name && row.Path != current.Path }) {
+			name = current.Path
+		}
+		if err := r.state.SetPrevious(ctx, name); err != nil {
 			return resp, err
 		}
 	}

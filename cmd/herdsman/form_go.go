@@ -22,11 +22,17 @@ func listedTargets() []string {
 	if err != nil {
 		return nil
 	}
+	trees := map[string]int{}
+	for _, row := range result.Rows {
+		trees[row.Task]++
+	}
 	var targets []string
 	for _, row := range result.Rows {
 		target := row.Task
 		if target == "" {
 			target = row.Branch
+		} else if trees[target] > 1 && row.Path != "" {
+			target = row.Path // The name would not say which one.
 		}
 		if target != "" {
 			targets = append(targets, target)

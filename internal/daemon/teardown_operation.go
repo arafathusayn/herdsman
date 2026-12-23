@@ -125,7 +125,7 @@ func (fx teardownEffect) Probe(ctx context.Context, st ops.Step) (ops.Verdict, s
 	if err != nil {
 		return ops.Unknown, "", err
 	}
-	current, err := fx.journal.service.currentPlan(ctx, step.Dir, step.Plan.Task)
+	current, err := fx.journal.service.currentPlan(ctx, step.Dir, step.Plan)
 	if err != nil {
 		return ops.Unknown, "", err
 	}
@@ -137,13 +137,49 @@ func (fx teardownEffect) Probe(ctx context.Context, st ops.Step) (ops.Verdict, s
 	return ops.Matches, "", nil
 }
 
+var errTreeGone = errors.New("no worktree stands at the planned path")
+
+// stoppedTree finds the worktree a teardown plan was made for and what the
+// ledger is asked about it. A plan that carries no path has only the task's
+// name to go by.
+func (r *repository) stoppedTree(ctx context.Context, plan ledger.Plan) (wtree.Row, LedgerRequest, error) {
+	var row wtree.Row
+	var err error
+	if plan.Worktree == "" {
+		row, err = wtree.ResolveSelector(wtree.Selector{Kind: wtree.SelectName, Value: plan.Task}, r.selectContext(""))
+	} else {
+		var found bool
+		if row, found, err = wtree.TreeAt(r.rows, plan.Worktree); err == nil && !found {
+			err = fmt.Errorf("task %q at %s: %w", plan.Task, plan.Worktree, errTreeGone)
+		}
+	}
+	if err != nil {
+		return wtree.Row{}, LedgerRequest{}, err
+	}
+	if row.Task != plan.Task {
+		return wtree.Row{}, LedgerRequest{}, fmt.Errorf("%s is no longer the worktree of task %q, but of %q", row.Path, plan.Task, row.Task)
+	}
+	request, err := r.ledgerOf(ctx, row)
+	return row, request, err
+}
+
+// ledgerPlanned asks the ledger about the worktree a plan was made for. What a
+// task runs can outlive its folder, so a tree that is gone is still asked about.
+func (r *repository) ledgerPlanned(ctx context.Context, plan ledger.Plan) (LedgerRequest, error) {
+	_, request, err := r.stoppedTree(ctx, plan)
+	if errors.Is(err, errTreeGone) {
+		return LedgerRequest{CommonDir: r.common, Task: plan.Task, Worktree: plan.Worktree}, nil
+	}
+	return request, err
+}
+
 // hookContext opens the repository a step's hooks belong to.
-func (s *WorktreeService) hookContext(ctx context.Context, dir, task string) (*repository, wtree.Row, wtree.Vars, error) {
+func (s *WorktreeService) hookContext(ctx context.Context, dir string, approved ledger.Plan) (*repository, wtree.Row, wtree.Vars, error) {
 	r, err := s.open(ctx, dir)
 	if err != nil {
 		return nil, wtree.Row{}, wtree.Vars{}, err
 	}
-	row, err := wtree.ResolveSelector(wtree.Selector{Kind: wtree.SelectName, Value: task}, r.selectContext(""))
+	row, _, err := r.stoppedTree(ctx, approved)
 	if err != nil {
 		r.close()
 		return nil, wtree.Row{}, wtree.Vars{}, err
@@ -151,17 +187,21 @@ func (s *WorktreeService) hookContext(ctx context.Context, dir, task string) (*r
 	return r, row, r.vars(row.Task, row.Branch, row.Path, "feat", "", row.Head), nil
 }
 
-func (s *WorktreeService) currentPlan(ctx context.Context, dir, task string) (ledger.Plan, error) {
+func (s *WorktreeService) currentPlan(ctx context.Context, dir string, approved ledger.Plan) (ledger.Plan, error) {
 	r, err := s.open(ctx, dir)
 	if err != nil {
 		return ledger.Plan{}, err
 	}
 	defer r.close()
-	return ledgerService.Plan(ctx, LedgerRequest{CommonDir: r.common, Task: task})
+	request, err := r.ledgerPlanned(ctx, approved)
+	if err != nil {
+		return ledger.Plan{}, err
+	}
+	return ledgerService.Plan(ctx, request)
 }
 
 func runBeforeHooks(ctx context.Context, j *teardownJournal, _ string, step teardownStep) error {
-	r, row, vars, err := j.service.hookContext(ctx, step.Dir, step.Plan.Task)
+	r, row, vars, err := j.service.hookContext(ctx, step.Dir, step.Plan)
 	if err != nil {
 		return err
 	}
@@ -180,8 +220,12 @@ func runStop(ctx context.Context, j *teardownJournal, opID string, step teardown
 		return err
 	}
 	defer r.close()
+	request, err := r.ledgerPlanned(ctx, step.Plan)
+	if err != nil {
+		return err
+	}
 	outcomes, err := ledgerService.Teardown(ctx, TeardownRequest{
-		LedgerRequest: LedgerRequest{CommonDir: r.common, Task: step.Plan.Task}, Approved: step.Plan,
+		LedgerRequest: request, Approved: step.Plan,
 		Grace: time.Duration(step.GraceSeconds) * time.Second, IncludeAssociated: step.IncludeAssociated,
 	})
 	j.keep(opID, outcomes)
@@ -189,7 +233,7 @@ func runStop(ctx context.Context, j *teardownJournal, opID string, step teardown
 }
 
 func runAfterHooks(ctx context.Context, j *teardownJournal, _ string, step teardownStep) error {
-	r, row, vars, err := j.service.hookContext(ctx, step.Dir, step.Plan.Task)
+	r, row, vars, err := j.service.hookContext(ctx, step.Dir, step.Plan)
 	if err != nil {
 		return err
 	}
@@ -205,7 +249,7 @@ func runAfterHooks(ctx context.Context, j *teardownJournal, _ string, step teard
 // teardownSteps lists one task's steps. Hooks that were not approved stop it
 // here, before anything is journaled or run.
 func (s *WorktreeService) teardownSteps(ctx context.Context, r *repository, req WorktreeTeardownRequest, plan ledger.Plan) ([]ops.StepSpec, error) {
-	row, err := wtree.ResolveSelector(wtree.Selector{Kind: wtree.SelectName, Value: plan.Task}, r.selectContext(""))
+	row, _, err := r.stoppedTree(ctx, plan)
 	if err != nil {
 		return nil, err
 	}

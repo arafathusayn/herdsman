@@ -14,9 +14,10 @@ import (
 // planIDPrefix marks the line that a plan preview adds after the plan.
 const planIDPrefix = "plan-id "
 
-// teardownPlanID names what a plan would do. It covers each task and every
-// field of its lines that the run acts on, in a fixed order, and leaves out a
-// process's momentary state, which can differ between two reads of one plan.
+// teardownPlanID names what a plan would do. It covers each task with its tree
+// and every field of its lines that the run acts on, in a fixed order, and
+// leaves out a process's momentary state, which can differ between two reads of
+// one plan.
 func teardownPlanID(plans []json.RawMessage) string {
 	var rows []string
 	for _, raw := range plans {
@@ -29,7 +30,7 @@ func teardownPlanID(plans []json.RawMessage) string {
 			encoded, _ := json.Marshal(line)
 			rows = append(rows, plan.Task+" "+string(encoded))
 		}
-		rows = append(rows, plan.Task)
+		rows = append(rows, plan.Task+" "+plan.Worktree)
 	}
 	slices.Sort(rows)
 	sum := sha256.Sum256([]byte(strings.Join(rows, "\n")))
