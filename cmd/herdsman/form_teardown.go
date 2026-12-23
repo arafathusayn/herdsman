@@ -30,7 +30,8 @@ func teardownPlanID(plans []json.RawMessage) string {
 			encoded, _ := json.Marshal(line)
 			rows = append(rows, plan.Task+" "+string(encoded))
 		}
-		rows = append(rows, plan.Task+" "+plan.Worktree)
+		identity, _ := json.Marshal(plan.Identity)
+		rows = append(rows, plan.Task+" "+plan.Worktree+" "+string(identity))
 	}
 	slices.Sort(rows)
 	sum := sha256.Sum256([]byte(strings.Join(rows, "\n")))

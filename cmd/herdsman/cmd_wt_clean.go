@@ -31,11 +31,25 @@ type stringList []string
 func (l *stringList) String() string     { return strings.Join(*l, ",") }
 func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
 
+// treeIdentity is what git knows a worktree by. Two worktrees can have the same
+// task, branch, path and head at different times, and never the same identity.
+type treeIdentity struct {
+	GitDir string `json:"git_dir"`
+	Made   string `json:"made,omitempty"`
+	Root   string `json:"root"`
+}
+
+// cleanTree is one planned tree, as it is handed back to be freed.
+type cleanTree struct {
+	Task     string        `json:"task"`
+	Branch   string        `json:"branch"`
+	Path     string        `json:"path"`
+	Head     string        `json:"head"`
+	Identity *treeIdentity `json:"identity,omitempty"`
+}
+
 type cleanPlan struct {
-	Task         string   `json:"task"`
-	Branch       string   `json:"branch"`
-	Path         string   `json:"path"`
-	Head         string   `json:"head"`
+	cleanTree
 	NeedsForce   bool     `json:"needs_force"`
 	Reason       string   `json:"reason"`
 	Blocked      string   `json:"blocked"`
@@ -235,13 +249,13 @@ func printCleanReports(stdout, stderr io.Writer, reports []cleanReport) int {
 func callClean(dir string, plans []cleanPlan, o *cleanOptions) ([]cleanReport, []json.RawMessage, error) {
 	heads := make(map[string]string, len(plans))
 	tasks := make([]string, 0, len(plans))
-	trees := make([]map[string]string, 0, len(plans))
+	trees := make([]cleanTree, 0, len(plans))
 	for _, plan := range plans {
 		if plan.PRHead != "" {
 			heads[plan.Branch] = plan.PRHead
 		}
 		tasks = append(tasks, plan.Task)
-		trees = append(trees, map[string]string{"task": plan.Task, "branch": plan.Branch, "path": plan.Path, "head": plan.Head})
+		trees = append(trees, plan.cleanTree)
 	}
 	raw, err := callWorktreeHooks("Clean", map[string]any{"dir": dir, "tasks": tasks, "trees": trees, "force": *o.force, "keep_branch": *o.keepBranch, "delete_branch": *o.deleteBranch, "archive_only": *o.archiveOnly, "named": []string(*o.named), "pull_request_heads": heads})
 	if err != nil {

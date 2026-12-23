@@ -350,8 +350,7 @@ func (s *WorktreeService) open(ctx context.Context, dir string) (*repository, er
 	}
 	reader.SetRunner(git)
 	repo := &repository{git: git, state: state, reader: reader, common: common, dir: dir, route: s.getenv("HERDSMAN_ROUTE"), environ: s.caller, traceFolder: s.getenv(routeFolderEnv)}
-	collector := wtree.Collector{Refs: reader, State: state, Git: git}
-	if repo.rows, err = collector.Skeleton(ctx); err != nil {
+	if err := repo.refresh(ctx); err != nil {
 		state.Close()
 		return nil, err
 	}

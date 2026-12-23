@@ -8,10 +8,12 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/arafathusayn/herdsman/internal/gitrefs"
 )
 
 // SchemaVersion is the version of the plan document. It only grows.
-const SchemaVersion = "1.0.0"
+const SchemaVersion = "1.1.0"
 
 // Scope is what identifies one task on the machine.
 type Scope struct {
@@ -118,7 +120,10 @@ type Plan struct {
 	Task      string `json:"task"`
 	Execution string `json:"execution"`
 	Worktree  string `json:"worktree"`
-	Lines     []Line `json:"lines"`
+	// Identity is what git knows the worktree by. It is absent from a document
+	// older than 1.1.0 and when git could not tell the tree.
+	Identity *gitrefs.Identity `json:"identity,omitempty"`
+	Lines    []Line            `json:"lines"`
 }
 
 // Encode writes the plan as indented JSON.
@@ -198,13 +203,16 @@ func (p *planner) olderProcess(ev *Evidence, process *Process, adopted bool) {
 	}
 }
 
+// liveStates are the states of a container that a stop can end.
+var liveStates = []string{"running", "paused", "restarting"}
+
 func actionFor(line Line) Action {
 	switch {
 	case line.Role != "":
 		return ActionExclude
 	case line.Kind != KindProcess && line.Kind != KindContainer:
 		return ActionReport
-	case line.Kind == KindContainer && !slices.Contains([]string{"running", "paused", "restarting"}, line.State):
+	case line.Kind == KindContainer && !slices.Contains(liveStates, line.State):
 		return ActionReport
 	case line.Level == LevelExclusive:
 		return ActionStop

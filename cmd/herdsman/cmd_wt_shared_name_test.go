@@ -57,24 +57,27 @@ func TestCleanAndPruneActOnTheTreeTheirPlanNamed(t *testing.T) {
 	}
 }
 
-const plannedFoo = `{"plans":[{"task":"foo","branch":"b/foo","path":"/w/b/foo","head":"abc"}]}`
+const plannedFoo = `{"plans":[{"task":"foo","branch":"b/foo","path":"/w/b/foo","head":"abc","identity":{"git_dir":"/g/foo","made":"then","root":"/w/b/foo"}}]}`
 
 func TestDownStopsAndFreesTheTreeItsPlanNamed(t *testing.T) {
-	calls := stubWorktree(t, map[string]string{
-		"CleanPlan":    plannedFoo,
-		"TeardownPlan": `{"plans":[{"task":"foo","worktree":"/w/b/foo","lines":[]}],"hooks":true}`,
-		"Teardown":     `{"reports":[{"task":"foo","outcomes":[]}]}`,
-		"Clean":        `{"reports":[{"task":"foo"}]}`,
-	})
-	if code, _, errText := runVerb(runDown, "/w/b/foo", "-y"); code != 0 {
-		t.Fatalf("%d %s", code, errText)
-	}
-	if got := (*calls)[1].body["selector"]; got != "/w/b/foo" {
-		t.Errorf("the stop was planned for %q", got)
-	}
-	want := []any{map[string]any{"task": "foo", "branch": "b/foo", "path": "/w/b/foo", "head": "abc"}}
-	if got := (*calls)[3].body["trees"]; !reflect.DeepEqual(got, want) {
-		t.Errorf("trees %v", got)
+	// An older daemon's plan has no identity.
+	for _, identity := range []string{`"identity":{"git_dir":"/g/foo","made":"then","root":"/w/b/foo"},`, ``} {
+		calls := stubWorktree(t, map[string]string{
+			"CleanPlan":    plannedFoo,
+			"TeardownPlan": `{"plans":[{"task":"foo","worktree":"/w/b/foo",` + identity + `"lines":[]}],"hooks":true}`,
+			"Teardown":     `{"reports":[{"task":"foo","outcomes":[]}]}`,
+			"Clean":        `{"reports":[{"task":"foo"}]}`,
+		})
+		if code, _, errText := runVerb(runDown, "/w/b/foo", "-y"); code != 0 {
+			t.Fatalf("%d %s", code, errText)
+		}
+		if got := (*calls)[1].body["selector"]; got != "/w/b/foo" {
+			t.Errorf("the stop was planned for %q", got)
+		}
+		want := []any{map[string]any{"task": "foo", "branch": "b/foo", "path": "/w/b/foo", "head": "abc", "identity": map[string]any{"git_dir": "/g/foo", "made": "then", "root": "/w/b/foo"}}}
+		if got := (*calls)[3].body["trees"]; !reflect.DeepEqual(got, want) {
+			t.Errorf("trees %v", got)
+		}
 	}
 }
 
@@ -82,6 +85,7 @@ func TestDownStopsNothingWhenTheStopIsForAnotherTree(t *testing.T) {
 	for _, plans := range []string{
 		`[{"task":"foo","worktree":"/w/a/foo","lines":[]}]`,
 		`[{"task":"bar","worktree":"/w/b/foo","lines":[]}]`,
+		`[{"task":"foo","worktree":"/w/b/foo","identity":{"git_dir":"/g/foo1","made":"then","root":"/w/b/foo"},"lines":[]}]`,
 		`[]`,
 	} {
 		calls := stubWorktree(t, map[string]string{"CleanPlan": plannedFoo, "TeardownPlan": `{"plans":` + plans + `,"hooks":true}`})
@@ -93,10 +97,10 @@ func TestDownStopsNothingWhenTheStopIsForAnotherTree(t *testing.T) {
 }
 
 func TestAPlanIDCoversTheTree(t *testing.T) {
-	id := func(path string) string {
-		return teardownPlanID([]json.RawMessage{json.RawMessage(`{"task":"foo","worktree":"` + path + `","lines":[]}`)})
+	id := func(path, gitDir string) string {
+		return teardownPlanID([]json.RawMessage{json.RawMessage(`{"task":"foo","worktree":"` + path + `","identity":{"git_dir":"` + gitDir + `"},"lines":[]}`)})
 	}
-	if id("/w/a/foo") == id("/w/b/foo") {
+	if id("/w/a/foo", "/g/foo") == id("/w/b/foo", "/g/foo") || id("/w/b/foo", "/g/foo") == id("/w/b/foo", "/g/foo1") {
 		t.Error("one consent covers two trees")
 	}
 }

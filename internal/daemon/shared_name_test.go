@@ -345,34 +345,26 @@ func TestTeardownRefusesATreeThatIsNoLongerTheOnePlanned(t *testing.T) {
 	}
 }
 
-// linkedNamesakes moves the recorded tree b/foo away by hand and leaves a link
-// to a/foo in its place. Git still lists b/foo at its old path.
-func linkedNamesakes(t *testing.T) (*cleanFixture, map[string]string) {
-	t.Helper()
+// Here b/foo was moved away by hand and a link to a/foo left in its place. Git
+// still lists b/foo at its old path, so that two listed paths lead to one folder,
+// and only the tree listed at the folder itself may be taken for it.
+func TestAPlannedTreeIsNotOneWhosePathLeadsIntoIt(t *testing.T) {
+	ctx := context.Background()
 	f, trees := hookedNamesakes(t, "b")
+	planned := f.plan(WorktreeCleanPlanRequest{Selector: trees["b"]}).Plans
 	if err := os.Rename(trees["b"], trees["b"]+"-moved"); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(trees["a"], trees["b"]); err != nil {
 		t.Fatal(err)
 	}
-	return f, trees
-}
-
-// Two listed paths then lead to one folder, and only the tree listed at the
-// folder itself may be taken for it.
-func TestAPlannedTreeIsNotOneWhosePathLeadsIntoIt(t *testing.T) {
-	ctx := context.Background()
-	f, trees := linkedNamesakes(t)
-	head := fixtureGit(t, trees["a"], "rev-parse", "HEAD")
 	untouched := func(step string) {
 		t.Helper()
 		if !stands(t, trees["a"]) || !stands(t, trees["b"]+"-moved") || stands(t, filepath.Join(trees["a"], "before")) || !strings.Contains(f.branches(), "a/foo") || !strings.Contains(f.branches(), "b/foo") {
 			t.Fatalf("%s touched a tree", step)
 		}
 	}
-	// What a plan made before the move would hand back.
-	if reports := f.cleanPlanned([]WorktreeCleanPlan{{Task: "foo", Branch: "b/foo", Path: trees["b"], Head: head}}); !strings.Contains(reports[0].Error, "no longer") {
+	if reports := f.cleanPlanned(planned); !strings.Contains(reports[0].Error, "no longer") {
 		t.Fatalf("%+v", reports)
 	}
 	untouched("clean")

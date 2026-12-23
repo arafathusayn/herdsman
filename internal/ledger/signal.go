@@ -177,7 +177,7 @@ func (e *Execution) send(ctx context.Context, target Line, signal syscall.Signal
 		e.Log.refused(target, err)
 		return nil, err
 	}
-	if !check.processAlive(target) {
+	if !check.snapshot.processAlive(target) {
 		return nil, nil
 	}
 	if err := check.stillAuthorized(target); err != nil {
@@ -295,9 +295,8 @@ func (e *Execution) composeOwned(check *revalidation, targets []Line) bool {
 		return false
 	}
 	members := 0
-	live := []string{"running", "paused", "restarting"}
 	for _, container := range check.snapshot.Containers {
-		if container.Labels[LabelComposeProject] != e.Compose || !container.LabelsExact || !slices.Contains(live, container.State) {
+		if container.Labels[LabelComposeProject] != e.Compose || !container.LabelsExact || !slices.Contains(liveStates, container.State) {
 			continue
 		}
 		line, ok := check.lines[lineKey{KindContainer, container.ID}]

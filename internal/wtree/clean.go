@@ -45,13 +45,16 @@ type SnapshotQuery struct {
 // CleanDeps are the effects Clean does not perform itself. A nil hook, Running
 // or Drain does nothing; Snapshot is required.
 type CleanDeps struct {
-	Git       *gitrun.Runner
-	State     *State
-	Snapshot  func(context.Context, SnapshotQuery) (string, *snapshot.Manifest, error)
-	Running   func(context.Context) ([]string, error)
-	PreClean  func(context.Context) error
-	PostClean func(context.Context) error
-	Drain     func(trashed string) error
+	Git      *gitrun.Runner
+	State    *State
+	Snapshot func(context.Context, SnapshotQuery) (string, *snapshot.Manifest, error)
+	Running  func(context.Context) ([]string, error)
+	// StillPlanned refuses when the tree at the path is no longer the one to
+	// free, or may no longer be freed. It is asked again before each act.
+	StillPlanned func(context.Context) error
+	PreClean     func(context.Context) error
+	PostClean    func(context.Context) error
+	Drain        func(trashed string) error
 }
 
 // CleanRequest describes one tree to free.
@@ -224,6 +227,9 @@ func Clean(ctx context.Context, deps CleanDeps, req CleanRequest) (*CleanReport,
 	}
 	report.Snapshot = id
 	if req.ArchiveOnly {
+		if err := callHook(ctx, deps.StillPlanned); err != nil {
+			return nil, fmt.Errorf("after the snapshot: %w", err)
+		}
 		report.ArchiveOnly = true
 		return report, nil
 	}
@@ -237,6 +243,9 @@ func Clean(ctx context.Context, deps CleanDeps, req CleanRequest) (*CleanReport,
 		return nil, err
 	}
 
+	if err := callHook(ctx, deps.StillPlanned); err != nil {
+		return nil, fmt.Errorf("before pre-clean: %w", err)
+	}
 	if err := callHook(ctx, deps.PreClean); err != nil {
 		return nil, fmt.Errorf("pre-clean: %w; nothing was removed", err)
 	}
@@ -258,6 +267,11 @@ func Clean(ctx context.Context, deps CleanDeps, req CleanRequest) (*CleanReport,
 		return nil, err
 	}
 
+	// The last question before the rename: reading the tree took time, and a hook
+	// can also have moved, locked or replaced it.
+	if err := callHook(ctx, deps.StillPlanned); err != nil {
+		return nil, fmt.Errorf("after pre-clean: %w", err)
+	}
 	trashed, err := MoveToTrash(req.Common, req.Path, req.Task+"-"+filepath.Base(id))
 	if err != nil {
 		return nil, err

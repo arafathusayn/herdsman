@@ -48,10 +48,14 @@ func teardownPlansFor(dir string, trees []cleanPlan) (teardownPlans, error) {
 }
 
 // stopsOnly says whether the stop was planned for the tree about to be freed. A
-// teardown plan carries its tree's path with every link followed.
+// teardown plan carries its tree's path with every link followed, and the tree's
+// identity unless an older daemon made it.
 func stopsOnly(plans []json.RawMessage, tree cleanPlan) bool {
 	var plan teardownPlan
 	if len(plans) != 1 || json.Unmarshal(plans[0], &plan) != nil {
+		return false
+	}
+	if plan.Identity != nil && tree.Identity != nil && *plan.Identity != *tree.Identity {
 		return false
 	}
 	path := tree.Path

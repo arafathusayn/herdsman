@@ -41,6 +41,7 @@ type teardownLine struct {
 type teardownPlan struct {
 	Task     string         `json:"task"`
 	Worktree string         `json:"worktree"`
+	Identity *treeIdentity  `json:"identity"`
 	Lines    []teardownLine `json:"lines"`
 }
 

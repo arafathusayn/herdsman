@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/arafathusayn/herdsman/internal/gitrefs"
+	"github.com/arafathusayn/herdsman/internal/gitrun"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/snapshot"
 	"github.com/arafathusayn/herdsman/internal/wtree"
@@ -59,7 +61,8 @@ func loadSnapshotSettings(folder string) (snapshotSettings, error) {
 
 // RecordRestoredTree writes a restored tree back into its repository's task
 // records, which a clean removed. A snapshot with no repository has none, and
-// a task whose worktree still stands keeps its record.
+// a task whose worktree still stands, there or where git moved it, keeps its
+// record.
 func RecordRestoredTree(ctx context.Context, recovery *ops.Recovery, id, target string) error {
 	records, err := recovery.Snapshots()
 	if err != nil {
@@ -81,13 +84,27 @@ func RecordRestoredTree(ctx context.Context, recovery *ops.Recovery, id, target 
 			return err
 		}
 		defer state.Close()
+		reader, err := gitrefs.Open(record.Repo)
+		if err != nil {
+			return err
+		}
+		r := &repository{git: &gitrun.Runner{}, state: state, reader: reader, common: record.Repo}
+		if err := r.refresh(ctx); err != nil {
+			return err
+		}
 		recorded, err := state.Worktrees(ctx)
 		if err != nil {
 			return err
 		}
 		if slices.ContainsFunc(recorded, func(w wtree.Worktree) bool {
+			if w.Task != record.Task {
+				return false
+			}
+			if holder, found := r.holder(w); found {
+				return !gitrefs.SamePlace(holder.Path, target)
+			}
 			_, err := os.Lstat(filepath.Join(w.Path, ".git"))
-			return w.Task == record.Task && w.Path != target && err == nil
+			return w.Path != target && err == nil
 		}) {
 			return nil
 		}

@@ -382,6 +382,36 @@ func container(id, state, project, dir string) Container {
 		Labels: map[string]string{LabelComposeProject: project, LabelComposeDir: dir}}
 }
 
+// What was approved still runs for as long as it is there, with or without any
+// evidence, and what was not approved does not count.
+func TestStillRunsCountsOnlyWhatWasApproved(t *testing.T) {
+	server := Process{Pid: 5, Start: testStart}
+	stop := func(kind, id, identity string, action Action) Plan {
+		return Plan{Lines: []Line{{Kind: kind, ID: id, Identity: identity, Action: action}}}
+	}
+	process := ProcessIdentity(5, testStart).String()
+	for name, test := range map[string]struct {
+		approved Plan
+		include  bool
+		fresh    Snapshot
+		want     bool
+	}{
+		"a process":                {stop(KindProcess, "5", process, ActionStop), false, Snapshot{Processes: []Process{server}}, true},
+		"a process that is gone":   {stop(KindProcess, "5", process, ActionStop), false, Snapshot{}, false},
+		"its pid was reused":       {stop(KindProcess, "5", process, ActionStop), false, Snapshot{Processes: []Process{{Pid: 5, Start: testStart.Add(time.Minute)}}}, false},
+		"another process":          {Plan{}, false, Snapshot{Processes: []Process{server}}, false},
+		"a process only asked of":  {stop(KindProcess, "5", process, ActionAsk), true, Snapshot{Processes: []Process{server}}, false},
+		"a container":              {stop(KindContainer, "c", "container:c", ActionStop), false, Snapshot{Containers: []Container{container("c", "paused", "p", "/w")}}, true},
+		"a container that stopped": {stop(KindContainer, "c", "container:c", ActionStop), false, Snapshot{Containers: []Container{container("c", "exited", "p", "/w")}}, false},
+		"an included container":    {stop(KindContainer, "c", "container:c", ActionAsk), true, Snapshot{Containers: []Container{container("c", "running", "p", "/w")}}, true},
+		"a container left out":     {stop(KindContainer, "c", "container:c", ActionAsk), false, Snapshot{Containers: []Container{container("c", "running", "p", "/w")}}, false},
+	} {
+		if line, got := StillRuns(test.approved, test.include, test.fresh); got != test.want {
+			t.Errorf("%s: %v %+v", name, got, line)
+		}
+	}
+}
+
 func recordContainer(s *Snapshot, id string) {
 	s.Records = append(s.Records, Record{Task: "a", Execution: testExec, Kind: KindContainer, ID: id})
 }

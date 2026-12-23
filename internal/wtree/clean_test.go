@@ -345,6 +345,40 @@ func TestCleanRefusesWhatAPreCleanHookStarted(t *testing.T) {
 	}
 }
 
+func TestCleanAsksForTheTreeBeforeEachAct(t *testing.T) {
+	changed := errors.New("changed")
+	for name, test := range map[string]struct {
+		refuseAt    int
+		archiveOnly bool
+		want        string
+	}{
+		"before the hook":    {1, false, "ask"},
+		"before the removal": {2, false, "ask,pre,ask"},
+		"after an archive":   {1, true, "ask"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newCleanRig(t)
+			r.land()
+			r.req.ArchiveOnly = test.archiveOnly
+			var order []string
+			asked := 0
+			r.deps.StillPlanned = func(context.Context) error {
+				order = append(order, "ask")
+				if asked++; asked == test.refuseAt {
+					return changed
+				}
+				return nil
+			}
+			r.deps.PreClean = func(context.Context) error { order = append(order, "pre"); return nil }
+			_, err := Clean(context.Background(), r.deps, r.req)
+			r.assertKept(err)
+			if !errors.Is(err, changed) || strings.Join(order, ",") != test.want {
+				t.Fatalf("%v %v", order, err)
+			}
+		})
+	}
+}
+
 func TestCleanSafetyIgnoresGitDisplaySettings(t *testing.T) {
 	r := newCleanRig(t)
 	r.land()
