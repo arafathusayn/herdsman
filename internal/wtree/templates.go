@@ -161,9 +161,10 @@ func (v Vars) port(names []string) (int, error) {
 	}
 }
 
-// composeName keeps what a compose project name allows.
+// composeName keeps what a compose project name allows. Such a name starts with
+// a letter or a digit.
 func composeName(name string) string {
-	return strings.Map(func(r rune) rune {
+	return strings.TrimLeft(strings.Map(func(r rune) rune {
 		if r >= 'A' && r <= 'Z' {
 			return r + ('a' - 'A')
 		}
@@ -171,7 +172,7 @@ func composeName(name string) string {
 			return r
 		}
 		return '-'
-	}, name)
+	}, name), "-_")
 }
 
 // Sanitize makes a value safe as one path component.

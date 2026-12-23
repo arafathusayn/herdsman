@@ -1585,8 +1585,10 @@ func TestABareRepositoryCollectsItsLinkedWorktrees(t *testing.T) {
 }
 
 func TestComposeNameKeepsOnlyWhatComposeAllows(t *testing.T) {
-	if got := composeName("My.Repo-fix_1"); got != "my-repo-fix_1" {
-		t.Fatalf("%q", got)
+	for name, want := range map[string]string{"My.Repo-fix_1": "my-repo-fix_1", "_app-fix": "app-fix", ".dot_-files-a": "dot_-files-a", "9lives-a": "9lives-a"} {
+		if got := composeName(name); got != want {
+			t.Errorf("%q: %q, want %q", name, got, want)
+		}
 	}
 }
 
