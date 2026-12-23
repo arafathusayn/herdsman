@@ -197,6 +197,34 @@ func TestAGoneHerdrIsBestEffortForAgents(t *testing.T) {
 	}
 }
 
+// The folder step is done only once git leaves the folder out of a commit.
+func TestAFolderGitStillSeesIsNotDone(t *testing.T) {
+	ctx := context.Background()
+	d := routeOnDisk(t)
+	exclude := filepath.Join(d.Repo, ".git", "info", "exclude")
+	if err := os.MkdirAll(filepath.Dir(exclude), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exclude, []byte("*.log\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyFolder(ctx, Deps{}, nil, d); err == nil {
+		t.Fatal("a read-only exclude file was written")
+	}
+	if v, _, err := probeFolder(ctx, Deps{}, nil, d); v != ops.Absent || err != nil {
+		t.Fatalf("the step counts as done: %v %v", v, err)
+	}
+	if err := os.Chmod(exclude, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyFolder(ctx, Deps{}, nil, d); err != nil {
+		t.Fatal(err)
+	}
+	if v, _, err := probeFolder(ctx, Deps{}, nil, d); v != ops.Matches || err != nil {
+		t.Fatalf("after the write: %v %v", v, err)
+	}
+}
+
 // lastCall runs the last-call step for an idle agent whose herdr answers the
 // report request with prompt, and returns the agent's row and the keys sent.
 func lastCall(t *testing.T, prompt func(fix *herdrtest.Fixture, waits bool) string) (row string, keys int) {
