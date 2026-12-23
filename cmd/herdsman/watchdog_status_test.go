@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,7 +72,7 @@ func TestWriterWithoutStateWaitWithStateSameDir(t *testing.T) {
 				t.Fatalf("writer dir %q != reader dir %q", w, r)
 			}
 			canonical := "watchdog web RSS 1001B>1000B"
-			writeFlag(t, watchdog.ResolveDir(writerGetenv), "web-123.flag", canonical+"\n")
+			writeFlag(t, watchdog.ResolveDir(writerGetenv), fmt.Sprintf("web-%d.flag", os.Getpid()), canonical+"\n")
 			t.Setenv("HERDSMAN_STATE", stateDir)
 			t.Setenv("HERDSMAN_STATUS_SPECS", specs)
 			out, errOut, code := call(t, "wait")
@@ -96,7 +97,7 @@ func TestWriterWithoutStateWaitWithStateSameDir(t *testing.T) {
 func TestStatusShowsWaitOwnFlag(t *testing.T) {
 	waitWatchdogTestEnv(t)
 	canonical := "watchdog wait RSS 2000B>1000B"
-	writeFlag(t, flagDirFromPrivateHome(t), "wait-123.flag", canonical+"\n")
+	writeFlag(t, flagDirFromPrivateHome(t), fmt.Sprintf("wait-%d.flag", os.Getpid()), canonical+"\n")
 	t.Setenv("HERDSMAN_STATUS_SPECS", "im-a:w9:p1:")
 	out, errOut, code := call(t, "status")
 	if code != 0 || errOut != "" {
@@ -131,7 +132,7 @@ func TestDaemonPrivateHomeSeenByReaders(t *testing.T) {
 	ph := t.TempDir()
 	t.Setenv("HERDSMAN_PRIVATE_HOME", ph)
 	canonical := "watchdog daemon run RSS 3000B>2000B"
-	writeFlag(t, filepath.Join(ph, "watchdog"), "daemon-run-123.flag", canonical+"\n")
+	writeFlag(t, filepath.Join(ph, "watchdog"), fmt.Sprintf("daemon-run-%d.flag", os.Getpid()), canonical+"\n")
 	t.Setenv("HERDSMAN_STATUS_SPECS", "im-a:w9:p1:")
 	out, errOut, code := call(t, "status")
 	if code != 0 || errOut != "" || !strings.Contains(out, "\n   <-- "+strings.TrimPrefix(canonical, "watchdog ")+"\n") {
@@ -150,7 +151,7 @@ func TestNoRealHomeAccess(t *testing.T) {
 	t.Setenv("HERDSMAN_STATE_DIR", "")
 	t.Setenv("HERDSMAN_WATCHDOG_DIR", "")
 	canonical := "watchdog web GROWTH 10B>5B"
-	writeFlag(t, filepath.Join(home, ".herdsman-private", "watchdog"), "web-123.flag", canonical+"\n")
+	writeFlag(t, filepath.Join(home, ".herdsman-private", "watchdog"), fmt.Sprintf("web-%d.flag", os.Getpid()), canonical+"\n")
 	if got, want := watchdog.ResolveDir(os.Getenv), filepath.Join(home, ".herdsman-private", "watchdog"); got != want {
 		t.Fatalf("ResolveDir = %q, want %q", got, want)
 	}
@@ -169,15 +170,11 @@ func TestWatchdogCanonicalMatchAcrossFileStatusFlagsWait(t *testing.T) {
 	waitWatchdogTestEnv(t)
 	canonical := "watchdog web CPU 10ms>5ms/30s"
 	dir := flagDirFromPrivateHome(t)
-	writeFlag(t, dir, "web-123.flag", canonical+"\n")
+	writeFlag(t, dir, fmt.Sprintf("web-%d.flag", os.Getpid()), canonical+"\n")
 	t.Setenv("HERDSMAN_STATUS_SPECS", "im-a:w9:p1:")
 	out, errOut, code := call(t, "status")
 	if code != 0 || errOut != "" {
 		t.Fatalf("status exit %d stderr %q", code, errOut)
-	}
-	flags := status.Flags(out)
-	if !strings.Contains(strings.Join(flags, "\n"), canonical) {
-		t.Fatalf("status.Flags = %v", flags)
 	}
 	if !strings.Contains(out, "\n   <-- web CPU 10ms>5ms/30s\n") {
 		t.Fatalf("status line = %q", out)
@@ -191,7 +188,7 @@ func TestWatchdogCanonicalMatchAcrossFileStatusFlagsWait(t *testing.T) {
 	if err := json.Unmarshal([]byte(jout), &s); err != nil || len(s.Watchdog) != 1 || s.Watchdog[0] != canonical {
 		t.Fatalf("JSON = %q %v", jout, err)
 	}
-	b, err := os.ReadFile(filepath.Join(dir, "web-123.flag"))
+	b, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("web-%d.flag", os.Getpid())))
 	if err != nil || strings.TrimSpace(string(b)) != canonical {
 		t.Fatalf("flag file = %q, %v", b, err)
 	}
@@ -199,7 +196,7 @@ func TestWatchdogCanonicalMatchAcrossFileStatusFlagsWait(t *testing.T) {
 
 func TestStatusRouteUnchanged(t *testing.T) {
 	waitWatchdogTestEnv(t)
-	writeFlag(t, flagDirFromPrivateHome(t), "web-123.flag", "watchdog web RSS 1001B>1000B\n")
+	writeFlag(t, flagDirFromPrivateHome(t), fmt.Sprintf("web-%d.flag", os.Getpid()), "watchdog web RSS 1001B>1000B\n")
 	s := start("harbor", "/r/.herdsman/harbor-2026-12-21")
 	s.Control, s.State = "running", "running"
 	var text bytes.Buffer

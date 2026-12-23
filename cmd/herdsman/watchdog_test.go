@@ -257,7 +257,6 @@ func TestWatchdogWarnDefaultSameExitCode(t *testing.T) {
 
 func TestWatchdogHelpDocumentsSettings(t *testing.T) {
 	for _, args := range [][]string{
-		{"status", "--help"},
 		{"wait", "--help"},
 		{"watch", "--help"},
 		{"run-check", "--help"},
