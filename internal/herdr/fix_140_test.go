@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-func TestG14AgentPromptEndsWithContext(t *testing.T) {
+func TestAgentPromptEndsWithContext(t *testing.T) {
 	sock := filepath.Join(t.TempDir(), "h.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {

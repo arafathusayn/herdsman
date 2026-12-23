@@ -13,7 +13,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/limits"
 )
 
-func TestV1FlagsEdges(t *testing.T) {
+func TestFlagModeHelpersRejectBadFoldersAndErrors(t *testing.T) {
 	if got := resolveOptionsDir(Options{}, mapGetenv(map[string]string{"HERDSMAN_WATCHDOG_DIR": "rel"})); got != "" {
 		t.Fatalf("relative watchdog dir in options = %q, want none", got)
 	}
@@ -96,14 +96,14 @@ func TestV1FlagsEdges(t *testing.T) {
 	}
 }
 
-func TestV1ReadRuntimeMetricsPositive(t *testing.T) {
+func TestRuntimeMetricsArePositive(t *testing.T) {
 	m := readRuntimeMetrics()
 	if m.Total == 0 || m.Heap == 0 || m.Goroutines == 0 {
 		t.Fatalf("readRuntimeMetrics = %+v; want all above zero", m)
 	}
 }
 
-func TestV1FinishExitRequestedDuringStop(t *testing.T) {
+func TestFinishSignalsCleanupWhenExitRequestedDuringStop(t *testing.T) {
 	done := make(chan struct{})
 	cleanupDone := make(chan struct{})
 	exitDone := make(chan struct{})
@@ -132,7 +132,7 @@ func TestV1FinishExitRequestedDuringStop(t *testing.T) {
 	}
 }
 
-func TestV1SecondRequestExit(t *testing.T) {
+func TestSecondExitRequestIsIgnoredWhileExitInFlight(t *testing.T) {
 	var stopCalls atomic.Int32
 	entered := make(chan struct{}, 2)
 	release := make(chan struct{})
@@ -160,7 +160,7 @@ func TestV1SecondRequestExit(t *testing.T) {
 	}
 }
 
-func TestV1NoLimitsStartsNothing(t *testing.T) {
+func TestZeroBudgetStartsNoSampler(t *testing.T) {
 	smp := &g8CountingSampler{}
 	dir := filepath.Join(t.TempDir(), "flags")
 	opts := Options{Command: "web", Scenario: "idle", StateDir: dir, goos: "linux",
@@ -181,7 +181,7 @@ func TestV1NoLimitsStartsNothing(t *testing.T) {
 	}
 }
 
-func TestV1FallbackClearsActiveCPUFDSKeepsRSS(t *testing.T) {
+func TestFallbackClearsCPUFDSKeepsRSS(t *testing.T) {
 	dir := t.TempDir()
 	_ = os.Chmod(dir, 0o700)
 	entry := limits.Entry{OS: "linux", Arch: "amd64", Command: "web", Scenario: "idle",
@@ -211,7 +211,7 @@ func TestV1FallbackClearsActiveCPUFDSKeepsRSS(t *testing.T) {
 	}
 }
 
-func TestV1ZeroWindowUsesThirtySeconds(t *testing.T) {
+func TestZeroWindowUsesThirtySeconds(t *testing.T) {
 	entry := limits.Entry{Watchdog: limits.WatchdogBudget{CPUMSPer30S: 5}}
 	opts := Options{Command: "web", Scenario: "idle", Stderr: &bytes.Buffer{}}
 	w := newWatcher(&Handle{}, opts, ModeWarn, mapGetenv(nil), entry, nil, newFakeClock())
@@ -224,7 +224,7 @@ func TestV1ZeroWindowUsesThirtySeconds(t *testing.T) {
 	}
 }
 
-func TestV1WriteErrorLoggedOnce(t *testing.T) {
+func TestFlagWriteErrorLoggedOnce(t *testing.T) {
 	var buf bytes.Buffer
 	h := &Handle{dir: "/nonexistent-parent-file/x", flagPath: "/nonexistent-parent-file/x/web-1.flag"}
 	opts := Options{Command: "web", Scenario: "idle", Stderr: &buf}

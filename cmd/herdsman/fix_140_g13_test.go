@@ -73,7 +73,7 @@ func g13BlockRun(_ []string, _ io.Reader, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func TestQ3BlockedStdoutStillExits76(t *testing.T) {
+func TestBlockedStdoutStillExits76(t *testing.T) {
 	wdDir := t.TempDir()
 	_ = os.Chmod(wdDir, 0o700)
 	gate := filepath.Join(wdDir, "gate")
@@ -120,7 +120,7 @@ func TestQ3BlockedStdoutStillExits76(t *testing.T) {
 	}
 }
 
-func TestG13RedactingTailClosedBeforeExit76(t *testing.T) {
+func TestRedactingTailClosedBeforeExit76(t *testing.T) {
 	const value = "sk-tail-Secret-value"
 	withVerbKeychain(t, "T=s/a", mapKeychain{"s/a": value})
 	oldBudgets, oldInterval, oldExit := watchdogTestBudgets, watchdogTestInterval, watchdogExit

@@ -16,7 +16,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/limits"
 )
 
-func TestG2ClientsHaveNoDescriptorCheck(t *testing.T) {
+func TestClientsHaveNoDescriptorCheck(t *testing.T) {
 	oldBudgets, oldInterval, oldExit := watchdogTestBudgets, watchdogTestInterval, watchdogExit
 	t.Cleanup(func() { watchdogTestBudgets, watchdogTestInterval, watchdogExit = oldBudgets, oldInterval, oldExit })
 	watchdogTestInterval = 10 * time.Millisecond
@@ -70,7 +70,7 @@ func TestG2ClientsHaveNoDescriptorCheck(t *testing.T) {
 	}
 }
 
-func TestG2RealCommandsNoFDS(t *testing.T) {
+func TestRealCommandsNoFDS(t *testing.T) {
 	type tc struct {
 		name     string
 		args     []string

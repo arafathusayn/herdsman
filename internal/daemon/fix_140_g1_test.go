@@ -12,7 +12,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/watchdog"
 )
 
-func TestG1DaemonAcceptsPrivateHomeAfterWatchdogFlags(t *testing.T) {
+func TestDaemonAcceptsPrivateHomeAfterWatchdogFlags(t *testing.T) {
 	home := shortDir(t)
 	ph := filepath.Join(home, ".herdsman-private")
 	budgets := &limits.File{Schema: 1, Entries: []limits.Entry{{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: "web", Scenario: "idle",

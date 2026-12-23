@@ -10,7 +10,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-func TestV1ConnectionCancelAllAndNoNewCall(t *testing.T) {
+func TestConnectionCancelAllAndNoNewCall(t *testing.T) {
 	file := parseFile(t, widgetProto)
 	b := &blocker{started: make(chan struct{}, 4), ended: make(chan struct{}, 4)}
 	s, err := NewServer([]protoreflect.FileDescriptor{file}, Options{Call: b.call, Deny: noDeny})

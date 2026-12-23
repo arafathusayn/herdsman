@@ -197,7 +197,7 @@ func (s *g8SeqSampler) Sample() (sample, error) {
 	return s.vals[i], nil
 }
 
-func TestG8SamplerErrorsSkipAndLogThree(t *testing.T) {
+func TestSamplerErrorsSkipAndLogThree(t *testing.T) {
 	opts := Options{
 		Command: "web", Scenario: "idle", StateDir: t.TempDir(), goos: "linux",
 		Budgets: watchFile("linux", "web", "idle", limits.WatchdogBudget{PeakRSSBytes: 1000, FDelta: 3}),
@@ -245,7 +245,7 @@ func TestG8SamplerErrorsSkipAndLogThree(t *testing.T) {
 	}
 }
 
-func TestG8OnlyErrUnsupportedFallsBack(t *testing.T) {
+func TestOnlyErrUnsupportedFallsBack(t *testing.T) {
 	calls := 0
 	boom := &osSampler{self: func() (sys.Sample, error) {
 		calls++
@@ -424,7 +424,7 @@ func s1Start(t *testing.T, stderr io.Writer, exit func(int)) *Handle {
 	return h
 }
 
-func TestS1ExitWaitsForWarning(t *testing.T) {
+func TestExitWaitsForWarning(t *testing.T) {
 	t.Run("slow stderr is written before Exit", func(t *testing.T) {
 		slow := &s1SlowWriter{delay: 200 * time.Millisecond}
 		exits := make(chan int, 2)

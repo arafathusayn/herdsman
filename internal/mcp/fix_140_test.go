@@ -10,7 +10,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-func TestG5ServeEndsOnCanceledContext(t *testing.T) {
+func TestServeEndsOnCanceledContext(t *testing.T) {
 	t.Run("idle stdin", func(t *testing.T) {
 		s, err := NewServer(nil, Options{Call: (&fake{}).call, Deny: noDeny})
 		if err != nil {

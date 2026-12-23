@@ -8,7 +8,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/route"
 )
 
-func TestG14RouteStopRunsDespiteCancelledContext(t *testing.T) {
+func TestRouteStopRunsDespiteCancelledContext(t *testing.T) {
 	h := newHarness(t)
 	c := routeClient(t, h)
 	repo, _ := upNoAdjutant(t, h, c)

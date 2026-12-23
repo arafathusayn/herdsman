@@ -13,14 +13,14 @@ func rpcWriteError(w http.ResponseWriter, r *http.Request) {
 	rpc.WriteError(w, rpcFailure(r.Context(), Errf("busy", "closed")))
 }
 
-func TestV1MessagePauseNormal(t *testing.T) {
+func TestMessagePauseNormal(t *testing.T) {
 	e := &MessageEnv{Ctx: context.Background()}
 	if !e.pause(0) {
 		t.Fatal("pause with active context did not end normally")
 	}
 }
 
-func TestV1WaitCanceledBranches(t *testing.T) {
+func TestWaitCanceledBranches(t *testing.T) {
 	t.Run("before run", func(t *testing.T) {
 		ph := fakeDaemon(t, func(*http.ServeMux) {})
 		ctx, cancel := context.WithCancel(context.Background())

@@ -17,13 +17,13 @@ import (
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
 )
 
-func TestV1InterruptAttachNilProcess(t *testing.T) {
+func TestInterruptAttachNilProcess(t *testing.T) {
 	if err := interruptAttach(&exec.Cmd{}, nil); err != nil {
 		t.Fatalf("interruptAttach nil process = %v", err)
 	}
 }
 
-func TestV1InterruptAttachKillsIgnoringHelper(t *testing.T) {
+func TestInterruptAttachKillsAfterLimit(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "ready")
 	cmd := exec.Command("sh", "-c", "trap '' INT; touch "+marker+"; sleep 6")
 	if err := cmd.Start(); err != nil {
@@ -54,7 +54,7 @@ func TestV1InterruptAttachKillsIgnoringHelper(t *testing.T) {
 	}
 }
 
-func TestV1CheckFailureDuringAttachInterruptsHelper(t *testing.T) {
+func TestAttachCheckErrorInterruptsHelper(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("no sh")
 	}

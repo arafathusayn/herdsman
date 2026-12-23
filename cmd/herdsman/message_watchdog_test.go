@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestV1MessageNoArgs(t *testing.T) {
+func TestMessageWatchdogNoArgs(t *testing.T) {
 	scrubWatchdogTestEnv(t)
 	t.Setenv("HERDSMAN_NAME", "")
 	t.Setenv("HERDSMAN_ROUTE", "")
@@ -18,7 +18,7 @@ func TestV1MessageNoArgs(t *testing.T) {
 	}
 }
 
-func TestV1MessageRouteInvalidWatchdog(t *testing.T) {
+func TestMessageRouteInvalidWatchdog(t *testing.T) {
 	scrubWatchdogTestEnv(t)
 	inboxDir := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(inboxDir, "state"), 0o700)

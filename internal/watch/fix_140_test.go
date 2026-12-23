@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func TestG15CanceledPRReadIsNotCounted(t *testing.T) {
+func TestCanceledPRReadIsNotCounted(t *testing.T) {
 	r := newPRRig(t)
 	r.fixture("7-view.json", view("OPEN", "aaaa1111"))
 	run := func(t *testing.T, ctx context.Context, env map[string]string, gh func(context.Context, []string, ...string) ([]byte, error)) (string, int) {
