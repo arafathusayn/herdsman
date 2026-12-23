@@ -29,7 +29,13 @@ func loadPolicy(opts config.Options) (policy.Policy, []string, error) {
 		return policy.Policy{}, nil, err
 	}
 	section := result.Config.GetPolicy()
-	parsed, err := policy.Parse(policy.Section{Profile: section.GetProfile(), Roots: section.GetRoots()})
+	roots := section.GetRoots()
+	if len(roots) == 0 && result.Sources["policy.roots"] != "" {
+		// Files that grant nothing in common leave an empty list, which the
+		// message alone cannot tell from no list.
+		roots = []string{}
+	}
+	parsed, err := policy.Parse(policy.Section{Profile: section.GetProfile(), Roots: roots})
 	if err != nil {
 		return policy.Policy{}, nil, err
 	}

@@ -252,7 +252,13 @@ enum LandMode {
   LAND_MODE_PUSH = 3;
 }
 
-// Policy holds safety limits. Unknown keys in this section are errors.
+// Policy holds safety limits. Unknown keys in this section are errors. The
+// project file can only tighten what the user file sets: the lower limit and
+// the stricter landing, review and profile hold, the lists of what is denied,
+// protected or required join, and only the roots both files name stay granted.
+// Within the user file, the settings for one repository are laid over the
+// general ones and may be looser. The environment and flags are laid over both
+// files.
 message Policy {
   PolicyBudget budget = 1;
   // Commands that automations may not run. Hooks are not checked against this
@@ -263,7 +269,8 @@ message Policy {
   optional string profile = 5;
   // Branch patterns that verbs must not move or delete.
   repeated string protected = 6;
-  // Folders an integrator may reach under the restricted profile.
+  // Folders an integrator may reach under the restricted profile. An empty list
+  // grants none.
   repeated string roots = 7;
   repeated string required_checks = 8;
   optional string review = 9;

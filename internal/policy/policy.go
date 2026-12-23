@@ -60,11 +60,13 @@ type Section struct {
 	Protected      []string
 	RequiredChecks []string
 	Deny           []string
-	Roots          []string
-	Landing        string
-	Review         string
-	MaxAgents      int
-	Profile        string
+	// Roots grants folders. An empty list grants none, whatever a later file
+	// says; nil states nothing.
+	Roots     []string
+	Landing   string
+	Review    string
+	MaxAgents int
+	Profile   string
 }
 
 // Policy is one validated section, or the composition of several. A zero limit
@@ -76,8 +78,9 @@ type Policy struct {
 	RequiredChecks []string
 	Deny           []string
 	Roots          []string
-	// NoRoots records that files granted roots and none survived composition,
-	// which differs from no file having granted any.
+	// NoRoots records that a file granted an empty list, or that files granted
+	// roots and none survived composition. Both differ from no file having
+	// said anything about roots.
 	NoRoots   bool
 	Landing   Contract
 	Review    Review
@@ -110,6 +113,7 @@ func Parse(s Section) (Policy, error) {
 		RequiredChecks: s.RequiredChecks,
 		Deny:           s.Deny,
 		Roots:          s.Roots,
+		NoRoots:        s.Roots != nil && len(s.Roots) == 0,
 		MaxAgents:      s.MaxAgents,
 	}
 	if p.Budget.Wall, err = parseLimit("wall", s.Budget.Wall); err != nil {

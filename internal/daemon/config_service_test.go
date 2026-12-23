@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/arafathusayn/herdsman/internal/gitrun"
+	"github.com/arafathusayn/herdsman/internal/policy"
 	"github.com/arafathusayn/herdsman/internal/wtree"
 	"github.com/arafathusayn/herdsman/sdk/config"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
@@ -497,5 +498,35 @@ func TestWorktreeSettingsMatchTheRepositorysNameInAnyCase(t *testing.T) {
 	}
 	if _, err := settings("[projects.\"github.com/ACME/web\".branch]\nname = \"a\"\n[projects.\"github.com/Acme/WEB\".branch]\nname = \"b\"\n"); err == nil || !strings.Contains(err.Error(), "differ only in case") {
 		t.Errorf("two spellings: err = %v", err)
+	}
+}
+
+// What governs a task is the stricter of the user's and the repository's
+// files, and a repository cannot grant a folder the user's file leaves out.
+func TestARepositorysFileCannotLoosenTheUsersPolicy(t *testing.T) {
+	main := filepath.Join(t.TempDir(), "web")
+	if err := os.MkdirAll(main, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, main, "init", "-q")
+	user := t.TempDir()
+	mustWrite(t, filepath.Join(user, "config.toml"), "[policy]\nprofile = \"restricted\"\nroots = [\"/a\"]\n")
+	for name, tc := range map[string]struct {
+		written string
+		roots   []string
+		none    bool
+	}{
+		"nothing":     {"", []string{"/a"}, false},
+		"looser":      {"[policy]\nprofile = \"trusted-local\"\nroots = [\"/\", \"/a\"]\n", []string{"/a"}, false},
+		"other roots": {"[policy]\nprofile = \"\"\nroots = [\"/\"]\n", nil, true},
+	} {
+		mustWrite(t, filepath.Join(main, "herdsman.config.toml"), tc.written)
+		got, _, err := loadPolicy(config.Options{RepoRoot: main, UserDir: user})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Profile != policy.ProfileRestricted || !slices.Equal(got.Roots, tc.roots) || got.NoRoots != tc.none {
+			t.Errorf("%s: %+v", name, got)
+		}
 	}
 }
