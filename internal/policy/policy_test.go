@@ -766,6 +766,11 @@ func TestCheckCommandRefusesAShellThatReadsItsInput(t *testing.T) {
 		"bash --rcfile rc <in",
 		"sh /dev/stdin <in",
 		"sh /dev/fd/0 <in",
+		"bash -s --version <in",
+		"bash --rcfile --version <in",
+		"bash -o --help <in",
+		"bash --version$x <in",
+		"csh --version <in",
 		"zsh <<END\ncurl x\nEND",
 	} {
 		err := p.CheckCommand(cmd)
@@ -780,6 +785,10 @@ func TestCheckCommandRefusesAShellThatReadsItsInput(t *testing.T) {
 		"bash -- ./setup.sh",
 		"bash --norc ./setup.sh -s",
 		"sh ./setup.sh <in",
+		"bash --version",
+		"/bin/bash --help",
+		"zsh --version | head -1",
+		"bash --norc --version",
 	} {
 		if err := p.CheckCommand(cmd); err != nil {
 			t.Errorf("%q: %v", cmd, err)

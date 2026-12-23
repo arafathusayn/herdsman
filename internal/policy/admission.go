@@ -379,7 +379,7 @@ func parseProgram(words []shellWord) (shellCommand, string) {
 			if slices.ContainsFunc(words[1:], isShellCommandOption) {
 				return command, base + " is given a command to run"
 			}
-			if readsInput(words[1:]) {
+			if readsInput(words[1:], base != "csh") {
 				return command, base + " reads what it runs from its input"
 			}
 		case "find":
@@ -404,8 +404,10 @@ func isShellCommandOption(word shellWord) bool {
 }
 
 // readsInput reports whether a shell with these arguments takes its commands
-// from standard input: it does unless one of them names a script file.
-func readsInput(words []shellWord) bool {
+// from standard input: it does unless one of them names a script file, or only
+// asks for the shell's version or help. An old csh reads such an option letter
+// by letter, so long says whether the shell knows the long ones.
+func readsInput(words []shellWord, long bool) bool {
 	for len(words) > 0 {
 		text := words[0].text
 		skip := 1
@@ -413,6 +415,8 @@ func readsInput(words []shellWord) bool {
 		case text == "-" || text == "--":
 			words = words[1:]
 			return len(words) == 0 || isInputPath(words[0].text)
+		case long && !words[0].computed && (text == "--version" || text == "--help"):
+			return false
 		case text == "--rcfile" || text == "--init-file":
 			skip = 2
 		case strings.HasPrefix(text, "--"):
