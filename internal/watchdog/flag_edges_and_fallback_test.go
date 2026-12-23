@@ -163,7 +163,7 @@ func TestSecondExitRequestIsIgnoredWhileExitInFlight(t *testing.T) {
 }
 
 func TestZeroBudgetStartsNoSampler(t *testing.T) {
-	smp := &g8CountingSampler{}
+	smp := &callCountingSampler{}
 	dir := filepath.Join(t.TempDir(), "flags")
 	opts := Options{Command: "web", Scenario: "idle", StateDir: dir, goos: "linux",
 		Budgets: watchFile("linux", "web", "idle", limits.WatchdogBudget{}),

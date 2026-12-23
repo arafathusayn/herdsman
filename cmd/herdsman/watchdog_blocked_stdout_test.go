@@ -19,7 +19,7 @@ import (
 
 func init() {
 	if os.Getenv("HERDSMAN_TEST_BLOCK_CMD") == "1" {
-		register(command{name: "g13-block", run: g13BlockRun})
+		register(command{name: "blocked-output", run: blockedOutputRun})
 	}
 }
 
@@ -36,7 +36,7 @@ func (r *watchdogReasonWriter) Write(p []byte) (int, error) {
 	return r.w.Write(p)
 }
 
-func g13BlockRun(_ []string, _ io.Reader, stdout, stderr io.Writer) int {
+func blockedOutputRun(_ []string, _ io.Reader, stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	reason := make(chan struct{})
@@ -77,7 +77,7 @@ func TestBlockedStdoutStillExits76(t *testing.T) {
 	wdDir := t.TempDir()
 	_ = os.Chmod(wdDir, 0o700)
 	gate := filepath.Join(wdDir, "gate")
-	cmd := exec.Command(os.Args[0], "g13-block")
+	cmd := exec.Command(os.Args[0], "blocked-output")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)

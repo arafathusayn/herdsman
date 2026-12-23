@@ -91,7 +91,7 @@ func TestRealCommandsNoFDS(t *testing.T) {
 				srv := herdrtest.Start(t)
 				fx := herdrtest.Serve(srv)
 				herdrtest.ServeWorld(fx)
-				ph := g2ShortDir(t)
+				ph := shortSocketDir(t)
 				return []string{"HERDSMAN_PRIVATE_HOME=" + ph, "HERDR_SOCKET_PATH=" + srv.Socket}
 			}},
 		{name: "mcp", args: []string{"mcp"}, stdin: true,
@@ -199,7 +199,7 @@ func TestRealCommandsNoFDS(t *testing.T) {
 	}
 }
 
-func g2ShortDir(t *testing.T) string {
+func shortSocketDir(t *testing.T) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "g2d")
 	if err != nil {
