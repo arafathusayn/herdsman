@@ -1747,3 +1747,18 @@ func TestUndoProbeAcceptsAnUntouchedTree(t *testing.T) {
 	}
 	assertRestored(t, tree)
 }
+
+func TestRegisterHoldsToTheConfiguredCap(t *testing.T) {
+	limit := int64(1)
+	r := newRig(t, rigOptions{policy: func() (ops.Retention, error) { return ops.Retention{Cap: limit}, nil }})
+	content := t.TempDir()
+	write(t, filepath.Join(content, "file"), "more than one byte")
+	record := ops.SnapshotRecord{ID: "taken", Task: "t", Dir: content}
+	if err := r.rec.Register(record, content); err == nil {
+		t.Fatal("a snapshot was registered over the cap")
+	}
+	limit = 1 << 20
+	if err := r.rec.Register(record, content); err != nil {
+		t.Fatal(err)
+	}
+}

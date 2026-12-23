@@ -344,12 +344,16 @@ func (r *Recovery) Register(rec SnapshotRecord, content string) error {
 	if _, err := r.snapshotByID(rec.ID); err == nil || !errors.Is(err, ErrNotFound) {
 		return err
 	}
+	limits, err := r.limits()
+	if err != nil {
+		return err
+	}
 	size, err := treeSize(content)
 	if err != nil {
 		return err
 	}
 	return r.eng.tx(func(c store.Conn) error {
-		if err := admit(c, r.opt.Retention.Cap, size); err != nil {
+		if err := admit(c, limits.Cap, size); err != nil {
 			return err
 		}
 		_, err := c.Exec("INSERT INTO snapshots(id, task, dir, repo, size, created) VALUES (?,?,?,?,?,?)", rec.ID, rec.Task, rec.Dir, rec.Repo, size, r.eng.now())

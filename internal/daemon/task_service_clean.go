@@ -260,7 +260,7 @@ func (s *WorktreeService) recovery() (*ops.Recovery, func(), error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("account database: %w", err)
 	}
-	rec := ops.NewRecovery(ops.RecoveryOptions{StateDir: root})
+	rec := ops.NewRecovery(ops.RecoveryOptions{StateDir: root, Policy: configuredRetention(s.ConfigDir, s.caller)})
 	rec.Attach(ops.NewEngine(db, ops.Options{Effects: rec.Effects()}))
 	return rec, func() { db.Close() }, nil
 }

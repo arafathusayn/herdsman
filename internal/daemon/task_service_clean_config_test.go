@@ -159,3 +159,21 @@ func TestThePlanSaysAnEquivalentBranchGoesOnlyWithTheFlag(t *testing.T) {
 		t.Fatalf("with the flag: %s", got)
 	}
 }
+
+func TestCleanHoldsToTheConfiguredSnapshotCap(t *testing.T) {
+	f := newCleanFixture(t, "[]")
+	f.svc.ConfigDir = filepath.Join(f.root, "user")
+	if err := os.MkdirAll(f.svc.ConfigDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.svc.ConfigDir, "config.toml"), []byte("[retention]\ncap = \"1\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tree, _ := f.addTask("a", true, time.Unix(1000, 0))
+	if report := f.cleanTask(WorktreeCleanRequest{Tasks: []string{"a"}}); report.Error == "" {
+		t.Fatalf("a snapshot over the cap was taken: %+v", report)
+	}
+	if _, err := os.Stat(tree); err != nil {
+		t.Fatal(err)
+	}
+}

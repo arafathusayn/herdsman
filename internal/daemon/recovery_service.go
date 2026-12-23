@@ -181,10 +181,11 @@ func (s *opsService) Records(ctx context.Context, _ *daemonv1.RecordsRequest) (*
 }
 
 // configuredRetention reads [retention] from the user file. The daemon serves
-// the whole account, so a repository's own file has no say.
-func configuredRetention(environ []string) func() (ops.Retention, error) {
+// the whole account, so a repository's own file has no say. An empty userDir is
+// the standard folder.
+func configuredRetention(userDir string, environ []string) func() (ops.Retention, error) {
 	return func() (ops.Retention, error) {
-		result, err := config.Load(config.Options{Environ: environ})
+		result, err := config.Load(config.Options{UserDir: userDir, Environ: environ})
 		if err != nil {
 			return ops.Retention{}, err
 		}
