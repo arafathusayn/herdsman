@@ -1100,3 +1100,29 @@ func TestStoppingOneProjectLeavesOtherTargetsToTheirOwnStop(t *testing.T) {
 		t.Fatalf("outcomes = %v", outcomes)
 	}
 }
+
+func TestAProcessThatLeftItsGroupIsStillSignaled(t *testing.T) {
+	m := newMachine(proc(10, 1, 7), proc(11, 10, 7))
+	e := execution(m)
+	m.onRead = func(m *machine, read int) {
+		if read == 1 {
+			for i := range m.snapshot.Processes {
+				if m.snapshot.Processes[i].Pid == 11 {
+					m.snapshot.Processes[i].Group = 11
+				}
+			}
+		}
+	}
+	outcomes, err := e.Execute(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(m.calls, "-11:15") && !slices.Contains(m.calls, "11:15") || slices.ContainsFunc(m.calls, func(call string) bool { return strings.HasSuffix(call, ":9") }) {
+		t.Fatalf("calls = %v", m.calls)
+	}
+	for _, outcome := range outcomes {
+		if outcome.Result != ResultStopped {
+			t.Fatalf("outcomes = %v", outcomes)
+		}
+	}
+}

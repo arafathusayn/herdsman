@@ -186,10 +186,12 @@ func (e *Execution) send(ctx context.Context, target Line, signal syscall.Signal
 	}
 	reached := []int{pidOf(target)}
 	destination := pidOf(target)
-	if groupOwned(check, approved, target.Group) {
-		destination = -target.Group
+	// The group it is in now: a process can have left the approved one, and a
+	// signal to that group would miss it.
+	if group := check.lines[lineKey{target.Kind, target.ID}].Group; groupOwned(check, approved, group) {
+		destination = -group
 		for _, process := range check.snapshot.Processes {
-			if process.Group == target.Group {
+			if process.Group == group {
 				reached = append(reached, process.Pid)
 			}
 		}
