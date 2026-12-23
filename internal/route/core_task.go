@@ -32,6 +32,9 @@ type TaskLaunch struct {
 	RestrictedRoots *profile.Roots
 	// Prompt is the task's first instruction, issued as a task notice.
 	Prompt string
+	// Admit, when set, is asked right before the launch registers, which lets
+	// the wrapper in the terminal run the prelude and the harness.
+	Admit func() error
 	// StateDir is where the launch's step markers go.
 	StateDir string
 	Core     *CoreLaunch
@@ -126,6 +129,11 @@ func LaunchTask(ctx context.Context, cp *core.Provider, q TaskLaunch) (TaskStart
 		resolved, err := resolvedLaunch(ctx, cp, l)
 		if err != nil {
 			return out, err
+		}
+		if q.Admit != nil {
+			if err := q.Admit(); err != nil {
+				return out, err
+			}
 		}
 		if _, err := cp.RegisterStep(ctx, resolved, q.Core.Timeouts); err != nil {
 			return out, err

@@ -484,3 +484,93 @@ func TestConfigApprovalsReportsADamagedStore(t *testing.T) {
 		t.Fatal("cleared a damaged store")
 	}
 }
+
+func TestConfigExportWarnsOfWhatItDrops(t *testing.T) {
+	path := configHome(t)
+	writeConfig(t, path, "[branch]\nnmae = \"custom\"\n")
+	code, out, errText := configCmd(t, "export", "--format", "json", "-c", path)
+	if code != 0 || strings.Contains(out, "custom") || strings.Contains(out, "warning") {
+		t.Fatalf("code %d, out %s", code, out)
+	}
+	if !strings.Contains(errText, "warning:") || !strings.Contains(errText, "branch.nmae") {
+		t.Fatalf("the dropped key is not named: %q", errText)
+	}
+	writeConfig(t, path, "[branch]\nname = \"custom\"\n")
+	if code, _, errText := configCmd(t, "export", "--format", "json", "-c", path); code != 0 || errText != "" {
+		t.Fatalf("code %d, err %q", code, errText)
+	}
+}
+
+func TestConfigInitWritesTheFormatThePathNames(t *testing.T) {
+	configHome(t)
+	dir := t.TempDir()
+	for _, name := range []string{"a.json", "a.yaml", "a.yml", "a.toml", "a.bin", "a.JSON"} {
+		path := filepath.Join(dir, name)
+		if code, _, errText := configCmd(t, "init", "-c", path); code != 0 {
+			t.Fatalf("%s: %d %s", name, code, errText)
+		}
+		if _, err := config.ReadFile(path); err != nil {
+			t.Errorf("%s cannot be read back: %v", name, err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{
+		{"init", "--format", "toml", "-c", filepath.Join(dir, "b.json")},
+		{"init", "-c", filepath.Join(dir, "b.conf")},
+		{"init", "-c", filepath.Join(dir, "b")},
+	} {
+		if code, _, errText := configCmd(t, args...); code != 1 || errText == "" {
+			t.Errorf("%v: %d %q", args, code, errText)
+		}
+	}
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+		t.Fatalf("a refused init left %v %v", left, err)
+	}
+}
+
+// overridden makes a repository whose limits are written only under its own
+// name in the user's file.
+func overridden(t *testing.T) string {
+	t.Helper()
+	configHome(t)
+	root := gitRepo(t, "git@github.com:acme/app.git")
+	userConfig(t, "[projects.\"github.com/acme/app\".policy]\nprofile = \"restricted\"\ndeny = [\"daemon_*\"]\n")
+	return root
+}
+
+func TestRepositoryOverridesReachTheToolDenyList(t *testing.T) {
+	overridden(t)
+	deny, err := mcpDeny("", []string{"suggest_*"})()
+	if err != nil || strings.Join(deny, " ") != "suggest_* daemon_*" {
+		t.Fatalf("%v %v", deny, err)
+	}
+}
+
+func TestRepositoryOverridesReachThePairMode(t *testing.T) {
+	root := overridden(t)
+	if got := upPairMode(parsed(t), root); got != "manual" {
+		t.Fatalf("mode = %s", got)
+	}
+}
+
+func TestConfigShowsWhatIsEnforced(t *testing.T) {
+	configHome(t)
+	root := gitRepo(t, "https://github.com/acme/web.git")
+	userConfig(t, "[projects.\"github.com/Acme/Web\".policy]\nprofile = \"restricted\"\n")
+	code, out, errText := configCmd(t, "show")
+	if code != 0 || !strings.Contains(out, "policy.profile = ") || !strings.Contains(out, "restricted") {
+		t.Fatalf("code %d, out %s, err %s", code, out, errText)
+	}
+	userConfig(t, "[projects.\"github.com/Acme/Web\".policy]\nprofile = \"restricted\"\n[projects.\"github.com/ACME/WEB\".policy]\nprofile = \"trusted-local\"\n")
+	if code, _, errText := configCmd(t, "show"); code != 1 || !strings.Contains(errText, "github.com/ACME/WEB") {
+		t.Fatalf("two spellings: code %d, err %q", code, errText)
+	}
+	// A repository git cannot read is refused by whatever enforces a limit.
+	userConfig(t, "[projects.\"github.com/acme/web\".policy]\nprofile = \"restricted\"\n")
+	writeConfig(t, filepath.Join(root, ".git", "config"), "[broken")
+	if code, _, _ := configCmd(t, "show"); code != 1 {
+		t.Fatalf("an unreadable repository: code %d", code)
+	}
+}

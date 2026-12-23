@@ -1745,18 +1745,26 @@ func (x *Merge) GetVerify() bool {
 	return false
 }
 
-// Policy holds safety limits. Unknown keys in this section are errors.
+// Policy holds safety limits. Unknown keys in this section are errors. The
+// project file can only tighten what the user file sets: the lower limit and
+// the stricter landing, review and profile hold, the lists of what is denied,
+// protected or required join, and only the roots both files name stay granted.
+// Within the user file, the settings for one repository are laid over the
+// general ones and may be looser. The environment and flags are laid over both
+// files.
 type Policy struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	Budget *PolicyBudget          `protobuf:"bytes,1,opt,name=budget,proto3" json:"budget,omitempty"`
-	// Commands that hooks and automations may not run.
+	// Commands that automations may not run. Hooks are not checked against this
+	// list; what guards them is a person's approval of each command.
 	Deny      []string `protobuf:"bytes,2,rep,name=deny,proto3" json:"deny,omitempty"`
 	Landing   *string  `protobuf:"bytes,3,opt,name=landing,proto3,oneof" json:"landing,omitempty"`
 	MaxAgents *int32   `protobuf:"varint,4,opt,name=max_agents,json=maxAgents,proto3,oneof" json:"max_agents,omitempty"`
 	Profile   *string  `protobuf:"bytes,5,opt,name=profile,proto3,oneof" json:"profile,omitempty"`
 	// Branch patterns that verbs must not move or delete.
 	Protected []string `protobuf:"bytes,6,rep,name=protected,proto3" json:"protected,omitempty"`
-	// Folders an integrator may reach under the restricted profile.
+	// Folders an integrator may reach under the restricted profile. An empty list
+	// grants none.
 	Roots          []string `protobuf:"bytes,7,rep,name=roots,proto3" json:"roots,omitempty"`
 	RequiredChecks []string `protobuf:"bytes,8,rep,name=required_checks,json=requiredChecks,proto3" json:"required_checks,omitempty"`
 	Review         *string  `protobuf:"bytes,9,opt,name=review,proto3,oneof" json:"review,omitempty"`

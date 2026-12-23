@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/arafathusayn/herdsman/internal/gitrun"
+	"github.com/arafathusayn/herdsman/internal/repoconfig"
 	"github.com/arafathusayn/herdsman/sdk/config"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
@@ -20,21 +20,23 @@ type configRPC struct {
 	inspect bool
 }
 
-// options says where a request's settings come from. Only a repository the
-// caller named is asked for its identity.
-func (c *configRPC) options(ctx context.Context, target *configv1.Target) config.Options {
+// options says where a request's settings come from. An inspect daemon names
+// the repository here, because it may not start git to do so later.
+func (c *configRPC) options(target *configv1.Target) config.Options {
 	opts := config.Options{ConfigPath: target.GetConfigPath(), RepoRoot: target.GetRepoRoot()}
-	root := target.GetRepoRoot()
-	switch {
-	case !filepath.IsAbs(root):
-	case c.inspect:
-		opts.ProjectKey = config.RepositoryKey(recordedOrigin(root))
-	default:
-		if out, err := (&gitrun.Runner{}).Run(ctx, root, "remote", "get-url", "origin"); err == nil {
-			opts.ProjectKey = config.RepositoryKey(string(out.Stdout))
-		}
+	if c.inspect && filepath.IsAbs(opts.RepoRoot) {
+		opts.ProjectKey = config.RepositoryKey(recordedOrigin(opts.RepoRoot))
 	}
 	return opts
+}
+
+// load reads the settings in force. Only a repository the caller named by its
+// whole path is asked for its identity.
+func (c *configRPC) load(opts config.Options) (*config.Result, error) {
+	if opts.ProjectKey == "" && (c.inspect || !filepath.IsAbs(opts.RepoRoot)) {
+		return config.Load(opts)
+	}
+	return repoconfig.Load(opts)
 }
 
 // recordedOrigin reads the origin address from a repository's own config file,
@@ -100,8 +102,8 @@ func projectFile(opts config.Options) (string, error) {
 	return path, nil
 }
 
-func (c *configRPC) Export(ctx context.Context, r *configv1.ExportRequest) (*configv1.ExportResponse, error) {
-	path, err := projectFile(c.options(ctx, r.GetTarget()))
+func (c *configRPC) Export(_ context.Context, r *configv1.ExportRequest) (*configv1.ExportResponse, error) {
+	path, err := projectFile(c.options(r.GetTarget()))
 	if err != nil {
 		return nil, err
 	}
@@ -112,8 +114,8 @@ func (c *configRPC) Export(ctx context.Context, r *configv1.ExportRequest) (*con
 	return &configv1.ExportResponse{Data: data}, nil
 }
 
-func (c *configRPC) Get(ctx context.Context, r *configv1.GetRequest) (*configv1.GetResponse, error) {
-	result, err := config.Load(c.options(ctx, r.GetTarget()))
+func (c *configRPC) Get(_ context.Context, r *configv1.GetRequest) (*configv1.GetResponse, error) {
+	result, err := c.load(c.options(r.GetTarget()))
 	if err != nil {
 		return nil, invalidConfig(err)
 	}
@@ -128,8 +130,8 @@ func (c *configRPC) Get(ctx context.Context, r *configv1.GetRequest) (*configv1.
 	return &configv1.GetResponse{Value: value, Source: source}, nil
 }
 
-func (c *configRPC) Set(ctx context.Context, r *configv1.SetRequest) (*configv1.SetResponse, error) {
-	path, err := projectFile(c.options(ctx, r.GetTarget()))
+func (c *configRPC) Set(_ context.Context, r *configv1.SetRequest) (*configv1.SetResponse, error) {
+	path, err := projectFile(c.options(r.GetTarget()))
 	if err != nil {
 		return nil, err
 	}
@@ -139,10 +141,10 @@ func (c *configRPC) Set(ctx context.Context, r *configv1.SetRequest) (*configv1.
 	return &configv1.SetResponse{Path: path}, nil
 }
 
-func (c *configRPC) Show(ctx context.Context, r *configv1.ShowRequest) (*configv1.ShowResponse, error) {
-	opts := c.options(ctx, r.GetTarget())
+func (c *configRPC) Show(_ context.Context, r *configv1.ShowRequest) (*configv1.ShowResponse, error) {
+	opts := c.options(r.GetTarget())
 	opts.Strict = r.GetStrict()
-	result, err := config.Load(opts)
+	result, err := c.load(opts)
 	if err != nil {
 		return nil, invalidConfig(err)
 	}
@@ -153,8 +155,8 @@ func (c *configRPC) Show(ctx context.Context, r *configv1.ShowRequest) (*configv
 	return out, nil
 }
 
-func (c *configRPC) Unset(ctx context.Context, r *configv1.UnsetRequest) (*configv1.UnsetResponse, error) {
-	path, err := projectFile(c.options(ctx, r.GetTarget()))
+func (c *configRPC) Unset(_ context.Context, r *configv1.UnsetRequest) (*configv1.UnsetResponse, error) {
+	path, err := projectFile(c.options(r.GetTarget()))
 	if err != nil {
 		return nil, err
 	}
@@ -165,10 +167,10 @@ func (c *configRPC) Unset(ctx context.Context, r *configv1.UnsetRequest) (*confi
 	return &configv1.UnsetResponse{Path: path, Removed: removed}, nil
 }
 
-func (c *configRPC) Validate(ctx context.Context, r *configv1.ValidateRequest) (*configv1.ValidateResponse, error) {
-	opts := c.options(ctx, r.GetTarget())
+func (c *configRPC) Validate(_ context.Context, r *configv1.ValidateRequest) (*configv1.ValidateResponse, error) {
+	opts := c.options(r.GetTarget())
 	opts.Strict = r.GetStrict()
-	result, err := config.Load(opts)
+	result, err := c.load(opts)
 	if err != nil {
 		return nil, invalidConfig(err)
 	}

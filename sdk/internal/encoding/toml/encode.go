@@ -493,20 +493,43 @@ func (d *Document) insert(path []string, text string) error {
 		return err
 	}
 	nl := d.newline()
+	at := d.insertionPoint(section)
 	if section < 0 && len(path) > 1 {
-		return d.appendSection(path, text, nl)
+		// A header cannot name a table that dotted keys define, so a new key of
+		// one goes beside them.
+		sibling := d.lastDottedSibling(path)
+		if sibling < 0 {
+			return d.appendSection(path, text, nl)
+		}
+		at = sibling + 1
 	}
 	sectionLen := 0
 	if section >= 0 {
 		sectionLen = len(d.stmts[section].path)
 	}
-	at := d.insertionPoint(section)
 	line := statement{kind: keyValue, head: keyText(path[sectionLen:]) + " = ", value: text, tail: nl}
 	stmts := make([]statement, 0, len(d.stmts)+1)
 	stmts = append(stmts, d.stmts[:at]...)
 	terminateLast(stmts, nl)
 	stmts = append(append(stmts, line), d.stmts[at:]...)
 	return d.commit(stmts)
+}
+
+// lastDottedSibling returns the index of the last dotted key at the root that
+// lies in the table holding path's key, or -1.
+func (d *Document) lastDottedSibling(path []string) int {
+	last := -1
+	for i := range d.stmts {
+		switch d.stmts[i].kind {
+		case keyValue:
+			if hasPathPrefix(d.stmts[i].path, path[:len(path)-1]) {
+				last = i
+			}
+		case tableHeader, arrayHeader:
+			return last
+		}
+	}
+	return last
 }
 
 // insertionPoint returns the index just after the section's last key, or

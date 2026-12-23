@@ -238,6 +238,42 @@ func TestTheProbeKnowsATasksOwnClone(t *testing.T) {
 	check(ops.Matches)
 }
 
+// Recovery must not take another kind of checkout for the task's own clone,
+// even one on the expected branch: the agent's sandbox would open the
+// repository it shares.
+func TestTheProbeTakesOnlyAnOwnClone(t *testing.T) {
+	repo, environ := taskRepo(t)
+	service := (&WorktreeService{}).forCaller(environ)
+	r, err := service.open(context.Background(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.close()
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Env = environ
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	worktree, borrowing, own, link := filepath.Join(dir, "worktree"), filepath.Join(dir, "borrowing"), filepath.Join(dir, "own"), filepath.Join(dir, "link")
+	git("-C", repo, "worktree", "add", "-q", "-b", "feat/one", worktree)
+	git("clone", "-q", "--shared", "-b", "feat/one", repo, borrowing)
+	git("clone", "-q", "--no-hardlinks", "-b", "feat/one", repo, own)
+	if err := os.Symlink(own, link); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]ops.Verdict{worktree: ops.Different, borrowing: ops.Different, link: ops.Different, own: ops.Matches} {
+		spec := treeSpec{Main: repo, Task: "one", Branch: "feat/one", Path: path, OwnClone: true}
+		got, detail, err := probeTree(context.Background(), r, spec)
+		if err != nil || got != want || (want == ops.Different) != strings.Contains(detail, path) {
+			t.Errorf("%s: %s %q %v", filepath.Base(path), got, detail, err)
+		}
+	}
+}
+
 func TestLocalTaskServiceRefusesAgentLaunchBeforeCreatingWorktree(t *testing.T) {
 	repo, environ := taskRepo(t)
 	_, err := LocalTaskService().New(context.Background(), &daemonv1.TaskServiceNewRequest{Dir: repo, Task: "one", Agent: "claude", Environ: environ})

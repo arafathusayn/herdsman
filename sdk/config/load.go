@@ -81,7 +81,8 @@ func configDescriptor() protoreflect.MessageDescriptor {
 }
 
 // Load layers defaults, the user file, the project file, the environment and
-// flags, weakest first.
+// flags, weakest first. In the policy section the project file can only tighten
+// what the user file sets.
 func Load(opts Options) (*Result, error) {
 	environ := opts.Environ
 	if environ == nil {
@@ -123,7 +124,14 @@ func Load(opts Options) (*Result, error) {
 			return nil, err
 		}
 		result.ProjectPath = projectPath
-		merge(merged, layer, "", SourceProject, sources)
+		if err := mergeProject(merged, layer, sources); err != nil {
+			path := projectPath
+			var side *sideError
+			if errors.As(err, &side) && side.source == SourceUser {
+				path = userPath
+			}
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
 	}
 	if err := applyEnvironment(merged, environ, md, rep, sources); err != nil {
 		return nil, err

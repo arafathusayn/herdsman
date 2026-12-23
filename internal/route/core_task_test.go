@@ -2,9 +2,11 @@ package route_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/arafathusayn/herdsman/internal/notice"
@@ -137,5 +139,25 @@ func TestCoreTaskAfterStopUsesNewExecutionAndNotice(t *testing.T) {
 	repeat, err := route.LaunchTask(ctx, cp, q)
 	if err != nil || repeat.Execution.ID != second.Execution.ID || repeat.Notice != second.Notice {
 		t.Fatalf("retry changed new attempt: %+v %v", repeat, err)
+	}
+}
+
+// The wrapper runs the prelude and the harness once the launch registers, so a
+// refusal right before that starts nothing.
+func TestCoreTaskAsksAgainBeforeItRegisters(t *testing.T) {
+	r := newCoreRig(t)
+	r.w.OpenApp()
+	cp := r.w.NewProvider(r.w.Core.Socket)
+	q := route.TaskLaunch{Repo: r.repo, Path: r.repo, Task: "late", Command: []string{"claude"}, StateDir: t.TempDir(), Core: r.request().Core,
+		Admit: func() error { return errors.New("profile restricted") }}
+	if _, err := route.LaunchTask(context.Background(), cp, q); err == nil || !strings.Contains(err.Error(), "profile restricted") {
+		t.Fatalf("err = %v", err)
+	}
+	execs, err := r.w.Records.List(context.Background(), "", "")
+	if err != nil || len(execs) != 1 {
+		t.Fatalf("%d records: %v", len(execs), err)
+	}
+	if ran := r.w.Execed(execs[0].LaunchIntent); len(ran) != 0 {
+		t.Fatalf("ran %v", ran)
 	}
 }

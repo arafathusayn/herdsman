@@ -433,11 +433,18 @@ func (q *Queue) runRoute(ctx context.Context, p *routePlan) RouteResult {
 				res.Steps = append(res.Steps, RouteStep{Step: s.step, Method: s.method, Status: "skipped", Reason: "an earlier step failed"})
 				continue
 			}
-			id, err := s.run(ctx)
+			var id string
+			err := q.stepRefusal(s, p.folder)
+			if err == nil {
+				id, err = s.run(ctx)
+			}
 			rs := RouteStep{Step: s.step, Method: s.method, Status: "ok", ID: strings.TrimSpace(id)}
 			if err != nil {
 				failed = err
 				rs.Status, rs.Reason = "failed", err.Error()
+				if errors.Is(err, errRefused) {
+					rs.Code = "refused"
+				}
 				if he, ok := errors.AsType[*herdr.Error](err); ok {
 					rs.Code = he.Code
 				}
@@ -457,6 +464,21 @@ func (q *Queue) runRoute(ctx context.Context, p *routePlan) RouteResult {
 	}
 	q.hub.Refresh()
 	return res
+}
+
+// errRefused marks a step that the folder's policy does not let run.
+var errRefused = errors.New("refused")
+
+// stepRefusal asks the folder's policy right before an agent starts: the job
+// waited in the queue, and the steps before this one took their time.
+func (q *Queue) stepRefusal(s routeStep, folder string) error {
+	if s.method != "agent.start" || q.refuseIn == nil {
+		return nil
+	}
+	if reason := q.refuseIn(folder); reason != "" {
+		return fmt.Errorf("%w: %s", errRefused, reason)
+	}
+	return nil
 }
 
 func orDefault(s, d string) string {
@@ -490,6 +512,12 @@ func (s *Server) createRoute(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusBadRequest, RouteResult{Code: "invalid_route", Field: field, Error: err.Error(), Steps: []RouteStep{}, Tabs: []string{}})
 		return
+	}
+	if s.cfg.RefuseAgentIn != nil {
+		if reason := s.cfg.RefuseAgentIn(p.folder); reason != "" {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": reason})
+			return
+		}
 	}
 	// The result travels in the job's completion message: once the browser
 	// leaves, the handler never reads what the queue's worker writes. The job

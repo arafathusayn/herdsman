@@ -80,7 +80,10 @@ type Config struct {
 	Redactor *secrets.Redactor
 	// RefuseAgentStart, when set, is why this server may not start agents.
 	RefuseAgentStart string
-	Port             int
+	// RefuseAgentIn, when set, is asked before an agent starts in a folder:
+	// why the policy of that folder forbids it, or "".
+	RefuseAgentIn func(folder string) string
+	Port          int
 	// Hosts names the non-loopback address bound with --host and the names
 	// given with --allow-host (a proxy's domain); requests for any other
 	// Host are refused.
@@ -132,7 +135,7 @@ func NewServer(c *herdr.Client, hub *Hub, q *Queue, cfg Config) *Server {
 		cfg.OnRotate = func(string) {}
 	}
 	if q != nil {
-		q.redactor, q.refuseStart = cfg.Redactor, cfg.RefuseAgentStart
+		q.redactor, q.refuseStart, q.refuseIn = cfg.Redactor, cfg.RefuseAgentStart, cfg.RefuseAgentIn
 		if cfg.DaemonSocket != "" && q.runtime == nil {
 			// Actions keyed by an execution go to the daemon's
 			// RuntimeService, through the SDK like every other surface.
