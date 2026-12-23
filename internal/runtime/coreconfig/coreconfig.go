@@ -8,7 +8,10 @@ package coreconfig
 import (
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/hcpath"
@@ -104,6 +107,9 @@ type Input struct {
 	// Sources), and ProjectPath and UserPath name the files of the layers.
 	Sources               map[string]string
 	ProjectPath, UserPath string
+	// Named says that a person named the project file, with -c or in the
+	// environment. Otherwise it was found, and a repository may have brought it.
+	Named bool
 	// Getenv reads the variables of hc's path rules (XDG_RUNTIME_DIR,
 	// XDG_STATE_HOME, HOME) when a session is named; nil is the process
 	// environment. HC_SOCKET and HC_SESSION are never read.
@@ -158,13 +164,27 @@ func Resolve(in Input) (Settings, error) {
 		}
 		return Setting{Value: def, From: FromDefault}
 	}
+	// A repository can come from anyone, and these programs run without a
+	// question, so a file that was only found in one does not choose them.
+	program := func(key string) error {
+		if in.Sources[key] != "project" || in.Named || !inRepository(in.ProjectPath) {
+			return nil
+		}
+		return fmt.Errorf("%s in %s names a program to run, and that file is part of a repository; set it in your own config file, or name this file with -c or HERDSMAN_CONFIG", key, in.ProjectPath)
+	}
 	var s Settings
 	if c.Binary != nil && c.GetBinary() == "" {
 		return s, errors.New("[runtime.core] binary is empty; unset it for hc, or name the program")
 	}
+	if err := program("runtime.core.binary"); err != nil {
+		return s, err
+	}
 	s.Binary = str("runtime.core.binary", c.Binary != nil, c.GetBinary(), DefaultBinary)
 	if a.Binary != nil && a.GetBinary() == "" {
 		return s, errors.New("[runtime.app] binary is empty; unset it for herdr-app, or name the program")
+	}
+	if err := program("runtime.app.binary"); err != nil {
+		return s, err
 	}
 	s.AppBinary = str("runtime.app.binary", a.Binary != nil, a.GetBinary(), DefaultAppBinary)
 	if a.Home != nil && !filepath.IsAbs(a.GetHome()) {
@@ -257,4 +277,25 @@ func (s *Settings) endpoint(in Input, c *configv1.RuntimeCore, from func(string)
 		s.Session = Setting{Value: "", From: FromDefault}
 	}
 	return nil
+}
+
+// inRepository reports whether the file, or what a link there leads to, lies in
+// a checkout. A file beside one checkout can still be part of another, as beside
+// a submodule. What cannot be read counts as inside.
+func inRepository(path string) bool {
+	paths := []string{filepath.Clean(path)}
+	if target, err := filepath.EvalSymlinks(path); err == nil && target != paths[0] {
+		paths = append(paths, target)
+	}
+	for _, at := range paths {
+		for dir := filepath.Dir(at); ; dir = filepath.Dir(dir) {
+			if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil || !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+				return true
+			}
+			if dir == filepath.Dir(dir) {
+				break
+			}
+		}
+	}
+	return false
 }
