@@ -432,9 +432,7 @@ func (w *watcher) process(n int) {
 		fmt.Fprintf(w.opts.Stderr, "herdsman watchdog: OS RSS unavailable; using runtime/metrics fallback (goroutines=%d)\n", cur.s.Goroutines)
 		changed := false
 		for _, name := range []string{"CPU", "FDS"} {
-			if _, ok := w.metrics[name]; ok {
-				delete(w.metrics, name)
-			}
+			delete(w.metrics, name)
 			if _, ok := w.activeFlags[name]; ok {
 				delete(w.activeFlags, name)
 				changed = true

@@ -17,7 +17,9 @@ import (
 )
 
 func init() {
-	register(command{name: "g13-block", run: g13BlockRun})
+	if os.Getenv("HERDSMAN_TEST_BLOCK_CMD") == "1" {
+		register(command{name: "g13-block", run: g13BlockRun})
+	}
 }
 
 func g13BlockRun(_ []string, _ io.Reader, stdout, stderr io.Writer) int {
@@ -66,6 +68,7 @@ func TestQ3BlockedStdoutStillExits76(t *testing.T) {
 	cmd.Env = subprocessEnv("HERDSMAN_TEST_MAIN=1", "HERDSMAN_TEST_WATCHDOG_FAST=1",
 		testWatchdogGateEnv+"="+gate, "HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=100", "HERDSMAN_WATCHDOG=exit",
 		"HERDSMAN_WATCHDOG_DIR="+wdDir, "HERDSMAN_SECRETS=T=s/a", "HERDSMAN_TEST_SECRET_VALUE=secretvalue",
+		"HERDSMAN_TEST_BLOCK_CMD=1",
 		"HOME="+t.TempDir())
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
