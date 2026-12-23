@@ -23,6 +23,43 @@ func mapGetenv(kv map[string]string) func(string) string {
 	return func(k string) string { return kv[k] }
 }
 
+type rigStderr struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (w *rigStderr) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.Write(p)
+}
+
+func (w *rigStderr) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.String()
+}
+
+func (w *rigStderr) Len() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.Len()
+}
+
+func waitRigText(t *testing.T, w *rigStderr, sub string, want int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if count(w.String(), sub) >= want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("stderr did not contain %q %d time(s) in %q", sub, want, w.String())
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 type fakeClock struct {
 	mu      sync.Mutex
 	now     time.Time
@@ -90,7 +127,7 @@ type rig struct {
 	h      *Handle
 	fc     *fakeClock
 	fs     *fakeSampler
-	stderr *bytes.Buffer
+	stderr *rigStderr
 	dir    string
 	after  chan int
 	steps  int
@@ -114,25 +151,37 @@ func newRigSampler(t *testing.T, opts Options, smp sampler, fs *fakeSampler) *ri
 	if opts.getenv == nil {
 		opts.getenv = mapGetenv(nil)
 	}
-	var buf bytes.Buffer
-	opts.Stderr = &buf
+	buf := &rigStderr{}
+	opts.Stderr = buf
 	after := make(chan int, 256)
 	opts.afterSample = func(n int) { after <- n }
 	fc := newFakeClock()
 	h := start(context.Background(), opts, smp, fc)
 	t.Cleanup(h.Stop)
-	return &rig{h: h, fc: fc, fs: fs, stderr: &buf, dir: opts.StateDir, after: after}
+	return &rig{h: h, fc: fc, fs: fs, stderr: buf, dir: opts.StateDir, after: after}
 }
 
-func waitLogsDrained(t *testing.T, h *Handle) {
+func waitHandleLogs(t *testing.T, h *Handle) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for h.logPending.Load() != 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("stderr writer did not drain")
-		}
-		time.Sleep(time.Millisecond)
+	h.Stop()
+	if h.logDone == nil {
+		return
 	}
+	select {
+	case <-h.logDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stderr writer did not finish")
+	}
+}
+
+func (r *rig) waitFor(t *testing.T, sub string, want int) {
+	t.Helper()
+	waitRigText(t, r.stderr, sub, want)
+}
+
+func (r *rig) stopAndWait(t *testing.T) {
+	t.Helper()
+	waitHandleLogs(t, r.h)
 }
 
 func (r *rig) step(t *testing.T) {
@@ -151,7 +200,6 @@ func (r *rig) stepN(t *testing.T, n int) {
 		case <-timer.C:
 			t.Fatal("watchdog did not finish a sample")
 		}
-		waitLogsDrained(t, r.h)
 		r.steps++
 	}
 }
@@ -183,7 +231,8 @@ func TestExitWarningSaysExits(t *testing.T) {
 	r := newRig(t, opts, vals)
 	r.stepN(t, 5)
 	want := "herdsman watchdog: web RSS=2000B budget=1000B sustained=15s (exiting with code 76)\n"
-	if got := count(r.stderr.String(), want); got != 1 {
+	r.waitFor(t, want, 1)
+	if got := count(r.stderr.String(), want); got != 1 || count(r.stderr.String(), "herdsman watchdog:") != 1 {
 		t.Fatalf("exit warning count = %d, want 1 in %q", got, r.stderr.String())
 	}
 }
@@ -199,14 +248,12 @@ func TestBreachThenRecovery(t *testing.T) {
 	}
 	r := newRig(t, opts, vals)
 	r.stepN(t, 4)
-	if got := count(r.stderr.String(), "herdsman watchdog:"); got != 0 {
-		t.Fatalf("warned before 3 breaches: %q", r.stderr.String())
-	}
 	if r.h.Breached() {
 		t.Fatal("breached before warning")
 	}
 	r.step(t)
 	wantWarn := "herdsman watchdog: web RSS=2000B budget=1000B sustained=15s (warning only; HERDSMAN_WATCHDOG=exit to exit)\n"
+	r.waitFor(t, wantWarn, 1)
 	if got := count(r.stderr.String(), wantWarn); got != 1 {
 		t.Fatalf("warning lines = %d, want 1 in %q", got, r.stderr.String())
 	}
@@ -219,10 +266,11 @@ func TestBreachThenRecovery(t *testing.T) {
 		t.Fatal("not breached after warning")
 	}
 	r.step(t) // one under sample: no recovery yet
-	if strings.Contains(r.stderr.String(), "RSS=recovered") {
+	if !r.h.Breached() {
 		t.Fatal("recovered after one sample")
 	}
 	r.step(t) // second under sample: recovery
+	r.waitFor(t, "herdsman watchdog: web RSS=recovered\n", 1)
 	if got := count(r.stderr.String(), "herdsman watchdog: web RSS=recovered\n"); got != 1 {
 		t.Fatalf("recovery lines = %d in %q", got, r.stderr.String())
 	}
@@ -233,15 +281,20 @@ func TestBreachThenRecovery(t *testing.T) {
 		t.Fatal("still breached after recovery")
 	}
 	r.stepN(t, 3) // second episode: warn again
+	r.waitFor(t, wantWarn, 2)
 	if got := count(r.stderr.String(), wantWarn); got != 2 {
 		t.Fatalf("warning lines = %d, want 2 in %q", got, r.stderr.String())
 	}
 	if _, err := os.Stat(flag); err != nil {
 		t.Fatalf("flag file not written on second episode: %v", err)
 	}
-	r.h.Stop()
+	r.stopAndWait(t)
 	if _, err := os.Stat(flag); !os.IsNotExist(err) {
 		t.Fatalf("flag file after Stop: %v", err)
+	}
+	wantOut := wantWarn + "herdsman watchdog: web RSS=recovered\n" + wantWarn
+	if got := r.stderr.String(); got != wantOut {
+		t.Fatalf("stderr = %q, want %q", got, wantOut)
 	}
 }
 
@@ -259,17 +312,18 @@ func TestSpikeNeverWarnsOrExits(t *testing.T) {
 			vals[2].Trigger = 2000
 			r := newRig(t, opts, vals)
 			r.stepN(t, 10)
-			if got := r.stderr.String(); got != "" {
-				t.Fatalf("spike produced output %q", got)
-			}
-			if len(exits) != 0 {
-				t.Fatalf("spike called Exit %v", exits)
-			}
 			if r.h.Breached() {
 				t.Fatal("spike breached")
 			}
 			if _, err := os.Stat(flagPath(r.dir, "web", os.Getpid())); !os.IsNotExist(err) {
 				t.Fatalf("spike flag file: %v", err)
+			}
+			r.stopAndWait(t)
+			if got := r.stderr.String(); got != "" {
+				t.Fatalf("spike produced output %q", got)
+			}
+			if len(exits) != 0 {
+				t.Fatalf("spike called Exit %v", exits)
 			}
 		})
 	}
@@ -281,6 +335,7 @@ func TestEarliestTimesBoundaryAndFormat(t *testing.T) {
 		vals := payload(10, func(i int) sample { return sample{Trigger: 1000} })
 		r := newRig(t, opts, vals)
 		r.stepN(t, 10)
+		r.stopAndWait(t)
 		if r.stderr.Len() != 0 || r.h.Breached() {
 			t.Fatalf("equal threshold breached: %q", r.stderr.String())
 		}
@@ -294,13 +349,16 @@ func TestEarliestTimesBoundaryAndFormat(t *testing.T) {
 		}
 		r := newRig(t, opts, vals)
 		r.stepN(t, 4)
-		if r.stderr.Len() != 0 {
-			t.Fatalf("warned before t25: %q", r.stderr.String())
+		if r.h.Breached() {
+			t.Fatal("breached before t25")
 		}
 		r.step(t)
+		r.waitFor(t, "herdsman watchdog: web RSS=1001B budget=1000B sustained=15s", 1)
+		r.waitFor(t, "herdsman watchdog: web FDS=15 budget=14 sustained=15s", 1)
 		s := r.stderr.String()
 		if count(s, "herdsman watchdog: web RSS=1001B budget=1000B sustained=15s") != 1 ||
-			count(s, "herdsman watchdog: web FDS=15 budget=14 sustained=15s") != 1 {
+			count(s, "herdsman watchdog: web FDS=15 budget=14 sustained=15s") != 1 ||
+			count(s, "herdsman watchdog:") != 2 || count(s, "sustained=10s") != 0 {
 			t.Fatalf("t25 warnings = %q", s)
 		}
 		flags := ReadFlags(r.dir)
@@ -325,13 +383,16 @@ func TestEarliestTimesBoundaryAndFormat(t *testing.T) {
 		}
 		r := newRig(t, opts, vals)
 		r.stepN(t, 9)
-		if count(r.stderr.String(), "herdsman watchdog:") != 0 {
-			t.Fatalf("warned before t50: %q", r.stderr.String())
+		if r.h.Breached() {
+			t.Fatal("breached before t50")
 		}
 		r.step(t)
+		r.waitFor(t, "herdsman watchdog: web CPU=10ms budget=5ms/30s sustained=15s", 1)
+		r.waitFor(t, "herdsman watchdog: web GROWTH=200B budget=100B sustained=15s", 1)
 		s := r.stderr.String()
 		if count(s, "herdsman watchdog: web CPU=10ms budget=5ms/30s sustained=15s") != 1 ||
-			count(s, "herdsman watchdog: web GROWTH=200B budget=100B sustained=15s") != 1 {
+			count(s, "herdsman watchdog: web GROWTH=200B budget=100B sustained=15s") != 1 ||
+			count(s, "herdsman watchdog:") != 2 || count(s, "sustained=10s") != 0 {
 			t.Fatalf("t50 warnings = %q", s)
 		}
 		flags := ReadFlags(r.dir)
@@ -354,6 +415,7 @@ func TestEarliestTimesBoundaryAndFormat(t *testing.T) {
 		}
 		r := newRig(t, opts, vals)
 		r.stepN(t, 10)
+		r.stopAndWait(t)
 		if r.stderr.Len() != 0 || r.h.Breached() {
 			t.Fatalf("boundary breached: %q", r.stderr.String())
 		}
@@ -409,6 +471,7 @@ func TestExit76OnceAndWarnNoExit(t *testing.T) {
 			t.Fatalf("Exit(%d) ran before cleanup finished", code)
 		default:
 		}
+		r.waitFor(t, "herdsman watchdog: web RSS=2000B budget=1000B sustained=15s", 1)
 		if !strings.Contains(r.stderr.String(), "herdsman watchdog: web RSS=2000B budget=1000B sustained=15s") {
 			t.Fatalf("warning = %q", r.stderr.String())
 		}
@@ -451,10 +514,12 @@ func TestExit76OnceAndWarnNoExit(t *testing.T) {
 		}
 		r := newRig(t, opts, vals)
 		r.stepN(t, 10)
+		r.waitFor(t, "sustained=15s", 2)
+		r.stopAndWait(t)
 		if len(exits) != 0 {
 			t.Fatalf("warn mode called Exit %v", exits)
 		}
-		if got := count(r.stderr.String(), "sustained=15s"); got != 2 {
+		if got := count(r.stderr.String(), "sustained=15s"); got != 2 || count(r.stderr.String(), "herdsman watchdog:") != 3 {
 			t.Fatalf("warning count = %d in %q", got, r.stderr.String())
 		}
 	})
@@ -479,6 +544,7 @@ func TestExitCleanupHangsFallsBackAfterTimeout(t *testing.T) {
 	}
 	r := newRig(t, opts, vals)
 	r.stepN(t, 5)
+	r.waitFor(t, "herdsman watchdog: web RSS=2000B budget=1000B sustained=15s (exiting with code 76)", 1)
 	select {
 	case <-stopCalled:
 	case <-time.After(2 * time.Second):
@@ -503,6 +569,9 @@ func TestExitCleanupHangsFallsBackAfterTimeout(t *testing.T) {
 	case code := <-exits:
 		t.Fatalf("Exit called twice: %d", code)
 	default:
+	}
+	if got := count(r.stderr.String(), "herdsman watchdog:"); got != 1 {
+		t.Fatalf("warning count = %d in %q", got, r.stderr.String())
 	}
 	flag := flagPath(dir, "web", os.Getpid())
 	if _, err := os.Stat(flag); err != nil {
@@ -609,12 +678,14 @@ func TestBudgetsLookupLightIdle(t *testing.T) {
 	vals := payload(6, func(i int) sample { return sample{Trigger: 2000} })
 	r := newRig(t, Options{Command: "web", Scenario: "idle", Budgets: f}, vals)
 	r.stepN(t, 5)
+	r.stopAndWait(t)
 	if r.stderr.Len() != 0 || r.h.Breached() {
 		t.Fatalf("web used idle budget: %q", r.stderr.String())
 	}
 	r2 := newRig(t, Options{Command: "wait", Scenario: "idle", Budgets: f}, vals)
 	r2.stepN(t, 5)
-	if count(r2.stderr.String(), "herdsman watchdog: wait RSS=2000B budget=1000B") != 1 {
+	r2.waitFor(t, "herdsman watchdog: wait RSS=2000B budget=1000B", 1)
+	if count(r2.stderr.String(), "herdsman watchdog: wait RSS=2000B budget=1000B") != 1 || count(r2.stderr.String(), "herdsman watchdog:") != 1 {
 		t.Fatalf("wait warning = %q", r2.stderr.String())
 	}
 }
@@ -629,11 +700,15 @@ func TestSamplesNonBreachingBudget(t *testing.T) {
 	if r.fs.calls != 10 {
 		t.Fatalf("samples = %d, want 10", r.fs.calls)
 	}
-	if r.stderr.Len() != 0 || r.h.Breached() {
-		t.Fatalf("non-breaching budget warned/breached: %q", r.stderr.String())
+	if r.h.Breached() {
+		t.Fatal("non-breaching budget breached")
 	}
 	if entries, _ := os.ReadDir(r.dir); len(entries) != 0 {
 		t.Fatalf("non-breaching budget wrote flags: %v", entries)
+	}
+	r.stopAndWait(t)
+	if r.stderr.Len() != 0 {
+		t.Fatalf("non-breaching budget warned: %q", r.stderr.String())
 	}
 }
 
@@ -649,7 +724,9 @@ func TestGoMetricsFallback(t *testing.T) {
 		}
 		r := newRigSampler(t, opts, smp, nil)
 		r.stepN(t, 5)
-		if got := count(r.stderr.String(), "runtime/metrics fallback"); got != 1 {
+		r.waitFor(t, "runtime/metrics fallback", 1)
+		r.waitFor(t, "herdsman watchdog: web RSS=2000B budget=1000B sustained=15s", 1)
+		if got := count(r.stderr.String(), "runtime/metrics fallback"); got != 1 || count(r.stderr.String(), "herdsman watchdog:") != 2 {
 			t.Fatalf("fallback log = %d in %q", got, r.stderr.String())
 		}
 		if !strings.Contains(r.stderr.String(), "herdsman watchdog: web RSS=2000B budget=1000B sustained=15s") {
@@ -670,7 +747,9 @@ func TestGoMetricsFallback(t *testing.T) {
 		}
 		r := newRig(t, opts, vals)
 		r.stepN(t, 10)
-		if got := count(r.stderr.String(), "runtime/metrics fallback"); got != 1 {
+		r.waitFor(t, "runtime/metrics fallback", 1)
+		r.waitFor(t, "herdsman watchdog: web GROWTH=200B budget=100B sustained=15s", 1)
+		if got := count(r.stderr.String(), "runtime/metrics fallback"); got != 1 || count(r.stderr.String(), "herdsman watchdog:") != 2 {
 			t.Fatalf("fallback log = %d in %q", got, r.stderr.String())
 		}
 		if !strings.Contains(r.stderr.String(), "herdsman watchdog: web GROWTH=200B budget=100B sustained=15s") {
@@ -758,6 +837,10 @@ func TestFlagFileLifecycleStaleTrim(t *testing.T) {
 		}
 	}
 	r.stepN(t, 5)
+	r.waitFor(t, "herdsman watchdog: web RSS=500B budget=100B sustained=15s", 1)
+	if got := count(r.stderr.String(), "herdsman watchdog:"); got != 1 {
+		t.Fatalf("warning count = %d in %q", got, r.stderr.String())
+	}
 	own := flagPath(dir, "web", os.Getpid())
 	b, err := os.ReadFile(own)
 	if err != nil || string(b) != "watchdog web RSS 500B>100B\n" {

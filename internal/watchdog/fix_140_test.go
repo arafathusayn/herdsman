@@ -147,7 +147,8 @@ func TestFDSLimitAndGtFlag(t *testing.T) {
 	vals := []sample{{FDs: 10}, {FDs: 10}, {FDs: 13}, {FDs: 14}, {FDs: 14}, {FDs: 14}}
 	r := newRig(t, opts, vals)
 	r.stepN(t, 6)
-	if !strings.Contains(r.stderr.String(), "herdsman watchdog: web FDS=14 budget=13 sustained=15s") {
+	r.waitFor(t, "herdsman watchdog: web FDS=14 budget=13 sustained=15s", 1)
+	if !strings.Contains(r.stderr.String(), "herdsman watchdog: web FDS=14 budget=13 sustained=15s") || count(r.stderr.String(), "herdsman watchdog:") != 1 {
 		t.Fatalf("FDS warning = %q", r.stderr.String())
 	}
 	flags := ReadFlags(r.dir)
@@ -204,8 +205,8 @@ func TestSamplerErrorsSkipAndLogThree(t *testing.T) {
 		Budgets: watchFile("linux", "web", "idle", limits.WatchdogBudget{PeakRSSBytes: 1000, FDelta: 3}),
 		getenv:  mapGetenv(nil), afterSample: func(n int) { after <- n },
 	}
-	var buf bytes.Buffer
-	opts.Stderr = &buf
+	buf := &rigStderr{}
+	opts.Stderr = buf
 	smp := &g8SeqSampler{errAt: map[int]bool{1: true}, vals: payload(8, func(int) sample { return sample{Trigger: 500, FDs: 10} }), done: make(chan int, 16)}
 	fc := newFakeClock()
 	h := start(context.Background(), opts, smp, fc)
@@ -221,7 +222,7 @@ func TestSamplerErrorsSkipAndLogThree(t *testing.T) {
 			}
 		}
 	}
-	waitLogsDrained(t, h)
+	waitHandleLogs(t, h)
 	if h.Breached() || strings.Contains(buf.String(), "FDS=") {
 		t.Fatalf("transient error at second sample caused FDS breach: %q", buf.String())
 	}
@@ -230,14 +231,14 @@ func TestSamplerErrorsSkipAndLogThree(t *testing.T) {
 	}
 
 	// Three errors in a row skip samples and log one line.
-	var buf2 bytes.Buffer
+	buf2 := &rigStderr{}
 	after2 := make(chan int, 16)
 	opts2 := Options{
 		Command: "web", Scenario: "idle", StateDir: t.TempDir(), goos: "linux",
 		Budgets: watchFile("linux", "web", "idle", limits.WatchdogBudget{PeakRSSBytes: 1000}),
 		getenv:  mapGetenv(nil), afterSample: func(n int) { after2 <- n },
 	}
-	opts2.Stderr = &buf2
+	opts2.Stderr = buf2
 	smp2 := &g8SeqSampler{errAt: map[int]bool{0: true, 1: true, 2: true}, vals: payload(4, func(int) sample { return sample{Trigger: 500} }), done: make(chan int, 16)}
 	fc2 := newFakeClock()
 	h2 := start(context.Background(), opts2, smp2, fc2)
@@ -253,8 +254,8 @@ func TestSamplerErrorsSkipAndLogThree(t *testing.T) {
 			}
 		}
 	}
-	waitLogsDrained(t, h2)
-	if got := count(buf2.String(), "sampling failed 3 times"); got != 1 {
+	waitRigText(t, buf2, "sampling failed 3 times", 1)
+	if got := count(buf2.String(), "sampling failed 3 times"); got != 1 || count(buf2.String(), "herdsman watchdog:") != 1 {
 		t.Fatalf("three-error log count = %d in %q", got, buf2.String())
 	}
 }
