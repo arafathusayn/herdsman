@@ -29,8 +29,8 @@ exit codes:
   127 the command was not found
 `
 
-const statusHelp = `usage: herdsman status
-       herdsman status --route <route>
+const statusHelp = `usage: herdsman status [--json]
+       herdsman status --route <route> [--json]
 
 Prints a health snapshot of every agent in HERDSMAN_STATUS_SPECS
 ("name:pane:tree ...") and of the machine. LIMIT_MIN (30) flags a
@@ -49,7 +49,7 @@ exit codes:
      LIMIT_MIN
 `
 
-const routeHelp = `usage: herdsman route check <route folder> [plan|launch|close]
+const routeHelp = `usage: herdsman route check <route folder> [plan|launch|close] [--json]
        herdsman route log <route folder | path to 00-route.md> "<text>"
 
 route check prints an "ok" or "MISSING" line per item of the route at a stage
@@ -61,7 +61,7 @@ exit codes:
   2  usage error
 `
 
-const waitHelp = `usage: herdsman wait
+const waitHelp = `usage: herdsman wait [--json]
 
 Polls every POLL (60) and returns after the first pass with events
 (REPORT, REPORT-UPDATED, REVIEW, BLOCKED, GOAL-DONE-NO-REPORT, STALL,
@@ -75,7 +75,7 @@ exit codes:
   2  usage error, or an invalid setting; nothing ran
 `
 
-const watchHelp = `usage: herdsman watch implementers|reviewer|prs
+const watchHelp = `usage: herdsman watch implementers|reviewer|prs [--json]
 
 implementers and reviewer print events until interrupted; prs returns on
 the first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a

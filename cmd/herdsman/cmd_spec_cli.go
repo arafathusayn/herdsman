@@ -73,17 +73,31 @@ func commandSpec(c command) *cliv1.CommandSpec {
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		spec.Subcommands = append(spec.Subcommands, specFromHelp(name, c.subHelp[name]))
+		spec.Subcommands = append(spec.Subcommands, specFromUsage(name, c.subHelp[name], ownForms(name, usageLines(c.subHelp[name]))))
 	}
 	return spec
 }
 
 func specFromHelp(name, help string) *cliv1.CommandSpec {
+	return specFromUsage(name, help, usageLines(help))
+}
+
+// ownForms are the usage lines that name the subcommand, or all of them when
+// none does. Several subcommands can share one help text.
+func ownForms(name string, usage []string) []string {
+	own := slices.DeleteFunc(slices.Clone(usage), func(line string) bool { return !slices.Contains(strings.Fields(line), name) })
+	if len(own) == 0 {
+		return usage
+	}
+	return own
+}
+
+func specFromUsage(name, help string, usage []string) *cliv1.CommandSpec {
 	spec := &cliv1.CommandSpec{Name: name, Help: help}
 	if help == "" {
 		return spec
 	}
-	spec.Usage = usageLines(help)
+	spec.Usage = usage
 	spec.Flags = flagsIn(help, spec.Usage)
 	spec.ExitCodes = exitCodesIn(help)
 	seen := map[string]bool{}

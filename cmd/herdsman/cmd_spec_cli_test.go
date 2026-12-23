@@ -258,3 +258,26 @@ func TestCommandSpecReadsWhatAUsageLineSays(t *testing.T) {
 		}
 	}
 }
+
+func TestASubcommandKeepsToItsOwnForms(t *testing.T) {
+	shared := "usage: herdsman demo <folder> [--rank]\n       herdsman demo run <suite> [--local]\n       herdsman demo find <id> --title <text>\n"
+	got := commandSpec(command{name: "demo", summary: "One line.", help: shared, subHelp: map[string]string{"run": shared, "find": shared, "other": shared}})
+	if len(got.GetFlags()) != 3 || len(got.GetPositionals()) != 3 {
+		t.Errorf("the command: %v", got)
+	}
+	for _, sub := range got.GetSubcommands() {
+		want := map[string][3]string{"run": {"--local", "suite", "1"}, "find": {"--title", "id", "1"}}[sub.GetName()]
+		if want[0] == "" {
+			if len(sub.GetUsage()) != 3 {
+				t.Errorf("a subcommand that no form names: %v", sub.GetUsage())
+			}
+			continue
+		}
+		if len(sub.GetUsage()) != 1 || len(sub.GetFlags()) != 1 || sub.GetFlags()[0].GetName() != want[0] || len(sub.GetPositionals()) != 1 || sub.GetPositionals()[0].GetName() != want[1] {
+			t.Errorf("%s: %v", sub.GetName(), sub)
+		}
+		if sub.GetHelp() != shared {
+			t.Errorf("%s: the help text changed", sub.GetName())
+		}
+	}
+}

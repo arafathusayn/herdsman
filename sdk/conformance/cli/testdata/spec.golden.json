@@ -789,15 +789,10 @@
           "name": "finding",
           "help": "usage: herdsman eval --experimental-eval <suite folder> [--json] [--findings <route folder>]... [--rank]\n       herdsman eval --experimental-eval run <suite folder> [--local] [--json]\n       herdsman eval --experimental-eval finding add <route folder> --reviewer <name> --severity <level>\n                     --title <text> [--id <id>] [--task <task>] [--head <commit>] [--file <path>] [--line <n>]\n       herdsman eval --experimental-eval finding outcome <route folder> <id> dismissed|accepted|fixed\n\nExperimental: the flag is required and the format can change between minor\nreleases. Reports a suite's recorded runs (runs.jsonl in the suite folder) per\narm: counts, and 95% confidence intervals of pass rate, duration and cost, with\nan A/A control of two groups of the same arm. Every arm needs its own control;\na suite with an arm that has none is refused. Only ranges are reported, never a single value.\n\nrun executes the suite described by suite.json in the folder: {\"tasks\":\n[{\"id\",\"prompt\",\"check\"}], \"arms\":[{\"name\",\"kind\",\"command\"}], \"runs\",\n\"control_runs\", \"timeout_seconds\"}. Every run gets a new repository and its own\nroute, started as up starts one with the arm's command as the agent; ordinary\nruns and the two halves of each arm's A/A control are interleaved, then the\nreport above is printed. The agent is told to create .eval-done when finished;\na run passes when it did and the task's check exits 0. It may write\n{\"tokens\",\"cost_micros\"} to .eval-usage.json. The route is stopped afterwards.\nWith --local a command runs directly, with no route or herdr: it gets the prompt\nin HERDSMAN_EVAL_PROMPT and may report usage in the file HERDSMAN_EVAL_USAGE\nnames, and a run passes when the command and the check exit 0.\n\nEach --findings route adds its reviewer findings, counted by outcome. --rank\nnever ranks: it reports why not, and exits 3.\n\nexit codes:\n  0  reported or recorded\n  1  a file could not be read or written, or the suite has no A/A control\n  2  bad usage, or the experimental flag is missing\n  3  a ranking was asked for and refused\n",
           "usage": [
-            "herdsman eval --experimental-eval <suite folder> [--json] [--findings <route folder>]... [--rank]",
-            "herdsman eval --experimental-eval run <suite folder> [--local] [--json]",
             "herdsman eval --experimental-eval finding add <route folder> --reviewer <name> --severity <level> --title <text> [--id <id>] [--task <task>] [--head <commit>] [--file <path>] [--line <n>]",
             "herdsman eval --experimental-eval finding outcome <route folder> <id> dismissed|accepted|fixed"
           ],
           "positionals": [
-            {
-              "name": "suite folder"
-            },
             {
               "name": "route folder"
             },
@@ -814,10 +809,6 @@
               "valueName": "path"
             },
             {
-              "name": "--findings",
-              "valueName": "route folder"
-            },
-            {
               "name": "--head",
               "valueName": "commit"
             },
@@ -826,17 +817,8 @@
               "valueName": "id"
             },
             {
-              "name": "--json"
-            },
-            {
               "name": "--line",
               "valueName": "n"
-            },
-            {
-              "name": "--local"
-            },
-            {
-              "name": "--rank"
             },
             {
               "name": "--reviewer",
@@ -878,20 +860,11 @@
           "name": "run",
           "help": "usage: herdsman eval --experimental-eval <suite folder> [--json] [--findings <route folder>]... [--rank]\n       herdsman eval --experimental-eval run <suite folder> [--local] [--json]\n       herdsman eval --experimental-eval finding add <route folder> --reviewer <name> --severity <level>\n                     --title <text> [--id <id>] [--task <task>] [--head <commit>] [--file <path>] [--line <n>]\n       herdsman eval --experimental-eval finding outcome <route folder> <id> dismissed|accepted|fixed\n\nExperimental: the flag is required and the format can change between minor\nreleases. Reports a suite's recorded runs (runs.jsonl in the suite folder) per\narm: counts, and 95% confidence intervals of pass rate, duration and cost, with\nan A/A control of two groups of the same arm. Every arm needs its own control;\na suite with an arm that has none is refused. Only ranges are reported, never a single value.\n\nrun executes the suite described by suite.json in the folder: {\"tasks\":\n[{\"id\",\"prompt\",\"check\"}], \"arms\":[{\"name\",\"kind\",\"command\"}], \"runs\",\n\"control_runs\", \"timeout_seconds\"}. Every run gets a new repository and its own\nroute, started as up starts one with the arm's command as the agent; ordinary\nruns and the two halves of each arm's A/A control are interleaved, then the\nreport above is printed. The agent is told to create .eval-done when finished;\na run passes when it did and the task's check exits 0. It may write\n{\"tokens\",\"cost_micros\"} to .eval-usage.json. The route is stopped afterwards.\nWith --local a command runs directly, with no route or herdr: it gets the prompt\nin HERDSMAN_EVAL_PROMPT and may report usage in the file HERDSMAN_EVAL_USAGE\nnames, and a run passes when the command and the check exit 0.\n\nEach --findings route adds its reviewer findings, counted by outcome. --rank\nnever ranks: it reports why not, and exits 3.\n\nexit codes:\n  0  reported or recorded\n  1  a file could not be read or written, or the suite has no A/A control\n  2  bad usage, or the experimental flag is missing\n  3  a ranking was asked for and refused\n",
           "usage": [
-            "herdsman eval --experimental-eval <suite folder> [--json] [--findings <route folder>]... [--rank]",
-            "herdsman eval --experimental-eval run <suite folder> [--local] [--json]",
-            "herdsman eval --experimental-eval finding add <route folder> --reviewer <name> --severity <level> --title <text> [--id <id>] [--task <task>] [--head <commit>] [--file <path>] [--line <n>]",
-            "herdsman eval --experimental-eval finding outcome <route folder> <id> dismissed|accepted|fixed"
+            "herdsman eval --experimental-eval run <suite folder> [--local] [--json]"
           ],
           "positionals": [
             {
               "name": "suite folder"
-            },
-            {
-              "name": "route folder"
-            },
-            {
-              "name": "id"
             }
           ],
           "flags": [
@@ -899,45 +872,10 @@
               "name": "--experimental-eval"
             },
             {
-              "name": "--file",
-              "valueName": "path"
-            },
-            {
-              "name": "--findings",
-              "valueName": "route folder"
-            },
-            {
-              "name": "--head",
-              "valueName": "commit"
-            },
-            {
-              "name": "--id",
-              "valueName": "id"
-            },
-            {
               "name": "--json"
             },
             {
-              "name": "--line",
-              "valueName": "n"
-            },
-            {
               "name": "--local"
-            },
-            {
-              "name": "--rank"
-            },
-            {
-              "name": "--reviewer",
-              "valueName": "name"
-            },
-            {
-              "name": "--severity",
-              "valueName": "level"
-            },
-            {
-              "name": "--task",
-              "valueName": "task"
             },
             {
               "name": "--title",
@@ -995,9 +933,9 @@
     {
       "name": "go",
       "summary": "Enter a worktree.",
-      "help": "usage: herdsman go [<task>|<branch>|<path>|^|@|-|pr:<n>|<url>] [--no-cd] [--focus] [--json]\n\nFinds a worktree, making one for a pull request, and enters it when the shell\nwrapper is installed (herdsman config shell install). With no argument it prints\nthe table and, on a terminal, reads a selector.\n\nexit codes:\n  0  found\n  1  nothing matched, or the switch hook failed\n  2  bad usage\n",
+      "help": "usage: herdsman go [<task>|<branch>|<path>|^|@|-|pr:<n>|<url>] [--no-cd] [--focus] [--json]\n                   [--plain|--no-tui]\n\nFinds a worktree, making one for a pull request, and enters it when the shell\nwrapper is installed (herdsman config shell install). With no argument it prints\nthe table and, on a terminal, reads a selector.\n\nexit codes:\n  0  found\n  1  nothing matched, or the switch hook failed\n  2  bad usage\n",
       "usage": [
-        "herdsman go [<task>|<branch>|<path>|^|@|-|pr:<n>|<url>] [--no-cd] [--focus] [--json]"
+        "herdsman go [<task>|<branch>|<path>|^|@|-|pr:<n>|<url>] [--no-cd] [--focus] [--json] [--plain|--no-tui]"
       ],
       "positionals": [
         {
@@ -1025,6 +963,12 @@
         },
         {
           "name": "--no-cd"
+        },
+        {
+          "name": "--no-tui"
+        },
+        {
+          "name": "--plain"
         }
       ],
       "exitCodes": [
@@ -2395,9 +2339,9 @@
     {
       "name": "route",
       "summary": "Check a route folder (route check) or append a run-state line (route log).",
-      "help": "usage: herdsman route check <route folder> [plan|launch|close]\n       herdsman route log <route folder | path to 00-route.md> \"<text>\"\n\nroute check prints an \"ok\" or \"MISSING\" line per item of the route at a stage\n(plan by default); route log appends a dated run-state line.\n\nexit codes:\n  0  nothing is missing, or the line was written\n  1  something is missing, or the line could not be written\n  2  usage error\n",
+      "help": "usage: herdsman route check <route folder> [plan|launch|close] [--json]\n       herdsman route log <route folder | path to 00-route.md> \"<text>\"\n\nroute check prints an \"ok\" or \"MISSING\" line per item of the route at a stage\n(plan by default); route log appends a dated run-state line.\n\nexit codes:\n  0  nothing is missing, or the line was written\n  1  something is missing, or the line could not be written\n  2  usage error\n",
       "usage": [
-        "herdsman route check <route folder> [plan|launch|close]",
+        "herdsman route check <route folder> [plan|launch|close] [--json]",
         "herdsman route log <route folder | path to 00-route.md> \"<text>\""
       ],
       "positionals": [
@@ -2409,6 +2353,11 @@
         },
         {
           "name": "text"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--json"
         }
       ],
       "exitCodes": [
@@ -2428,20 +2377,18 @@
       "subcommands": [
         {
           "name": "check",
-          "help": "usage: herdsman route check <route folder> [plan|launch|close]\n       herdsman route log <route folder | path to 00-route.md> \"<text>\"\n\nroute check prints an \"ok\" or \"MISSING\" line per item of the route at a stage\n(plan by default); route log appends a dated run-state line.\n\nexit codes:\n  0  nothing is missing, or the line was written\n  1  something is missing, or the line could not be written\n  2  usage error\n",
+          "help": "usage: herdsman route check <route folder> [plan|launch|close] [--json]\n       herdsman route log <route folder | path to 00-route.md> \"<text>\"\n\nroute check prints an \"ok\" or \"MISSING\" line per item of the route at a stage\n(plan by default); route log appends a dated run-state line.\n\nexit codes:\n  0  nothing is missing, or the line was written\n  1  something is missing, or the line could not be written\n  2  usage error\n",
           "usage": [
-            "herdsman route check <route folder> [plan|launch|close]",
-            "herdsman route log <route folder | path to 00-route.md> \"<text>\""
+            "herdsman route check <route folder> [plan|launch|close] [--json]"
           ],
           "positionals": [
             {
               "name": "route folder"
-            },
+            }
+          ],
+          "flags": [
             {
-              "name": "route folder | path to 00-route.md"
-            },
-            {
-              "name": "text"
+              "name": "--json"
             }
           ],
           "exitCodes": [
@@ -2461,15 +2408,11 @@
         },
         {
           "name": "log",
-          "help": "usage: herdsman route check <route folder> [plan|launch|close]\n       herdsman route log <route folder | path to 00-route.md> \"<text>\"\n\nroute check prints an \"ok\" or \"MISSING\" line per item of the route at a stage\n(plan by default); route log appends a dated run-state line.\n\nexit codes:\n  0  nothing is missing, or the line was written\n  1  something is missing, or the line could not be written\n  2  usage error\n",
+          "help": "usage: herdsman route check <route folder> [plan|launch|close] [--json]\n       herdsman route log <route folder | path to 00-route.md> \"<text>\"\n\nroute check prints an \"ok\" or \"MISSING\" line per item of the route at a stage\n(plan by default); route log appends a dated run-state line.\n\nexit codes:\n  0  nothing is missing, or the line was written\n  1  something is missing, or the line could not be written\n  2  usage error\n",
           "usage": [
-            "herdsman route check <route folder> [plan|launch|close]",
             "herdsman route log <route folder | path to 00-route.md> \"<text>\""
           ],
           "positionals": [
-            {
-              "name": "route folder"
-            },
             {
               "name": "route folder | path to 00-route.md"
             },
@@ -2811,12 +2754,15 @@
     {
       "name": "status",
       "summary": "Print a health snapshot of every agent in HERDSMAN_STATUS_SPECS and of the machine.",
-      "help": "usage: herdsman status\n       herdsman status --route <route>\n\nPrints a health snapshot of every agent in HERDSMAN_STATUS_SPECS\n(\"name:pane:tree ...\") and of the machine. LIMIT_MIN (30) flags a\nbackground job running that many minutes or more.\n\nWith --route, prints one route's lifecycle state and its pair, flagging\na pair left pending, then each execution as the daemon's RuntimeService\nreports it: identity, process, readiness, program status, visibility\n(with the app open or closed), why it waits on a person, unresolved\nitems, notices by state, and the controls its backend allows, each on\nits own line. <route> is a route name, a route folder, or @.\n\nexit codes:\n  0  the snapshot was printed\n  2  usage error, HERDSMAN_STATUS_SPECS is not set, or an invalid\n     LIMIT_MIN\n",
+      "help": "usage: herdsman status [--json]\n       herdsman status --route <route> [--json]\n\nPrints a health snapshot of every agent in HERDSMAN_STATUS_SPECS\n(\"name:pane:tree ...\") and of the machine. LIMIT_MIN (30) flags a\nbackground job running that many minutes or more.\n\nWith --route, prints one route's lifecycle state and its pair, flagging\na pair left pending, then each execution as the daemon's RuntimeService\nreports it: identity, process, readiness, program status, visibility\n(with the app open or closed), why it waits on a person, unresolved\nitems, notices by state, and the controls its backend allows, each on\nits own line. <route> is a route name, a route folder, or @.\n\nexit codes:\n  0  the snapshot was printed\n  2  usage error, HERDSMAN_STATUS_SPECS is not set, or an invalid\n     LIMIT_MIN\n",
       "usage": [
-        "herdsman status",
-        "herdsman status --route <route>"
+        "herdsman status [--json]",
+        "herdsman status --route <route> [--json]"
       ],
       "flags": [
+        {
+          "name": "--json"
+        },
         {
           "name": "--route",
           "valueName": "route"
@@ -3060,9 +3006,9 @@
     {
       "name": "teardown",
       "summary": "Stop what a task runs, keeping what it holds.",
-      "help": "usage: herdsman teardown [<task>|<selector>] [--route <folder>|--all] [-y]\n                         [--grace <seconds>] [--include associated] [--json]\n\nStops what a task runs and keeps everything it holds: it prints what it would do, asks,\nthen signals only what the task exclusively owns, checking each one again just\nbefore its signal. Nothing is removed.\n\nexit codes:\n  0  everything approved was stopped\n  1  a plan stopped because the machine changed, or a stop failed\n  2  bad usage, or no terminal to ask on and no -y\n",
+      "help": "usage: herdsman teardown [<task>|<selector>] [--route <folder>|--all] [-y]\n                         [--grace <seconds>] [--include associated] [--json]\n                         [--plain|--no-tui]\n\nStops what a task runs and keeps everything it holds: it prints what it would do, asks,\nthen signals only what the task exclusively owns, checking each one again just\nbefore its signal. Nothing is removed.\n\nexit codes:\n  0  everything approved was stopped\n  1  a plan stopped because the machine changed, or a stop failed\n  2  bad usage, or no terminal to ask on and no -y\n",
       "usage": [
-        "herdsman teardown [<task>|<selector>] [--route <folder>|--all] [-y] [--grace <seconds>] [--include associated] [--json]"
+        "herdsman teardown [<task>|<selector>] [--route <folder>|--all] [-y] [--grace <seconds>] [--include associated] [--json] [--plain|--no-tui]"
       ],
       "positionals": [
         {
@@ -3086,6 +3032,12 @@
         },
         {
           "name": "--json"
+        },
+        {
+          "name": "--no-tui"
+        },
+        {
+          "name": "--plain"
         },
         {
           "name": "--route",
@@ -3188,7 +3140,6 @@
           "name": "add",
           "help": "usage: herdsman trace <route folder> [--json | --otlp <endpoint>] [--hook-logs <folder>]...\n       herdsman trace add <route folder> --kind <kind> --name <name> [--task <task>]\n                          [--start <RFC 3339>] [--duration-ms <n>] [--exit <n>]\n                          [--tokens <n>] [--cost-micros <n>]\n\nShows one route as spans: git commands, hooks, checks, reviews and agent\nturns, each with its timing and whatever exit or usage was reported. --json\nprints them; --otlp posts them to an OpenTelemetry collector over HTTP (plain\nhttp only to this machine). Each --hook-logs folder adds every hook run in it,\nsince a hook result does not name its route. Secrets are kept out: git\narguments are redacted and hook command text is left out.\n\ntrace add records a span (check, turn, review, hook or command) in the route.\nWithout --start the span ends now.\n\nexit codes:\n  0  reported or recorded, including when the route has no spans\n  1  the route or a log could not be read, or the export failed\n  2  bad usage\n",
           "usage": [
-            "herdsman trace <route folder> [--json | --otlp <endpoint>] [--hook-logs <folder>]...",
             "herdsman trace add <route folder> --kind <kind> --name <name> [--task <task>] [--start <RFC 3339>] [--duration-ms <n>] [--exit <n>] [--tokens <n>] [--cost-micros <n>]"
           ],
           "positionals": [
@@ -3210,23 +3161,12 @@
               "valueName": "n"
             },
             {
-              "name": "--hook-logs",
-              "valueName": "folder"
-            },
-            {
-              "name": "--json"
-            },
-            {
               "name": "--kind",
               "valueName": "kind"
             },
             {
               "name": "--name",
               "valueName": "name"
-            },
-            {
-              "name": "--otlp",
-              "valueName": "endpoint"
             },
             {
               "name": "--start",
@@ -3332,11 +3272,11 @@
     {
       "name": "up",
       "summary": "Start a route: workspace, private inbox, both coordinators, the pair and the first brief.",
-      "help": "usage: herdsman up <route> -p <prompt> -a <command> -o <command> [-c <config>]\n                   [--adjutant-kind <kind>] [--orchestrator-kind <kind>] [--no-adjutant]\n                   [--pair auto|manual] [--web] [--no-attach] [--dry-run]\n                   [--backend herdr-core|herdr-tui]\n       herdsman up [<route>] --continue [--step <n>=done|rerun]...\n       herdsman up [--plain|--no-tui]\n\n-a and -o are the commands that launch each coordinator's harness, typed as you\nwould type them: \"claude doctor && claude --model opus\".\n-c names a config file. Its [launch] section starts the coordinator that has\nno -a or -o; a command given on the line wins.\n--dry-run prints the whole plan and starts nothing.\n--web also starts the web app on the route.\nWith no arguments, up opens a form on a terminal; --plain asks with line\nprompts instead and --no-tui never opens it.\n--pair manual asks on the terminal before the pair is approved. Under the\nrestricted profile it is the default and auto is refused.\n--backend picks where a new route's agents run; the route keeps the choice.\nWithout it the config file's [runtime] backend decides, then the installation\ndefault (herdsman runtime default). A route that exists keeps its own backend.\nA second up on the same route picks up where the first stopped.\nherdr-core is the default of a new installation; [runtime.core] experimental\nis accepted without effect. On herdr-core, up runs no herdr command and types\ninto no terminal. Before it starts, it prints each agent's steps that will\nneed a person, as runtime doctor reports each harness. It stops for a person,\nexits 1 and says \"waiting for a person\": until the herdr app has shown the\ncore once (waiting_for_visibility), and for each harness's start line, which\na person submits in the agent's pane (needs_attention). Then run up\n--continue. The restricted profile runs only Codex, the harness it can\nconfine.\n",
+      "help": "usage: herdsman up <route> -p <prompt> -a <command> -o <command> [-c <config>]\n                   [--adjutant-kind <kind>] [--orchestrator-kind <kind>] [--no-adjutant]\n                   [--pair auto|manual] [--web] [--no-attach] [--dry-run]\n                   [--backend herdr-core|herdr-tui] [--no-tui]\n       herdsman up [<route>] --continue [--step <n>=done|rerun]...\n       herdsman up [--plain]\n\n-a and -o are the commands that launch each coordinator's harness, typed as you\nwould type them: \"claude doctor && claude --model opus\".\n-c names a config file. Its [launch] section starts the coordinator that has\nno -a or -o; a command given on the line wins.\n--dry-run prints the whole plan and starts nothing.\n--web also starts the web app on the route.\nWith no arguments, up opens a form on a terminal; --plain asks with line\nprompts instead. --no-tui never opens it, for a script.\n--pair manual asks on the terminal before the pair is approved. Under the\nrestricted profile it is the default and auto is refused.\n--backend picks where a new route's agents run; the route keeps the choice.\nWithout it the config file's [runtime] backend decides, then the installation\ndefault (herdsman runtime default). A route that exists keeps its own backend.\nA second up on the same route picks up where the first stopped.\nherdr-core is the default of a new installation; [runtime.core] experimental\nis accepted without effect. On herdr-core, up runs no herdr command and types\ninto no terminal. Before it starts, it prints each agent's steps that will\nneed a person, as runtime doctor reports each harness. It stops for a person,\nexits 1 and says \"waiting for a person\": until the herdr app has shown the\ncore once (waiting_for_visibility), and for each harness's start line, which\na person submits in the agent's pane (needs_attention). Then run up\n--continue. The restricted profile runs only Codex, the harness it can\nconfine.\n",
       "usage": [
-        "herdsman up <route> -p <prompt> -a <command> -o <command> [-c <config>] [--adjutant-kind <kind>] [--orchestrator-kind <kind>] [--no-adjutant] [--pair auto|manual] [--web] [--no-attach] [--dry-run] [--backend herdr-core|herdr-tui]",
+        "herdsman up <route> -p <prompt> -a <command> -o <command> [-c <config>] [--adjutant-kind <kind>] [--orchestrator-kind <kind>] [--no-adjutant] [--pair auto|manual] [--web] [--no-attach] [--dry-run] [--backend herdr-core|herdr-tui] [--no-tui]",
         "herdsman up [<route>] --continue [--step <n>=done|rerun]...",
-        "herdsman up [--plain|--no-tui]"
+        "herdsman up [--plain]"
       ],
       "positionals": [
         {
@@ -3472,9 +3412,14 @@
     {
       "name": "wait",
       "summary": "Wait for the next event of the loop (a report, a review, a blocked or stalled agent, a health flag), or TICK.",
-      "help": "usage: herdsman wait\n\nPolls every POLL (60) and returns after the first pass with events\n(REPORT, REPORT-UPDATED, REVIEW, BLOCKED, GOAL-DONE-NO-REPORT, STALL,\nOVERDUE, HEALTH), or after DEADLINE (1500) with a TICK line.\nHERDSMAN_HEALTH_EVERY (300) paces the health check; HERDSMAN_DUE_<name> is\na due time in Unix seconds. Durations are seconds or a number with s, m, h\nor d, at most a day.\n\nexit codes:\n  0  events or a TICK were printed\n  2  usage error, or an invalid setting; nothing ran\n",
+      "help": "usage: herdsman wait [--json]\n\nPolls every POLL (60) and returns after the first pass with events\n(REPORT, REPORT-UPDATED, REVIEW, BLOCKED, GOAL-DONE-NO-REPORT, STALL,\nOVERDUE, HEALTH), or after DEADLINE (1500) with a TICK line.\nHERDSMAN_HEALTH_EVERY (300) paces the health check; HERDSMAN_DUE_<name> is\na due time in Unix seconds. Durations are seconds or a number with s, m, h\nor d, at most a day.\n\nexit codes:\n  0  events or a TICK were printed\n  2  usage error, or an invalid setting; nothing ran\n",
       "usage": [
-        "herdsman wait"
+        "herdsman wait [--json]"
+      ],
+      "flags": [
+        {
+          "name": "--json"
+        }
       ],
       "exitCodes": [
         {
@@ -3490,9 +3435,14 @@
     {
       "name": "watch",
       "summary": "Watch implementers, the reviewer or pull requests: herdsman watch implementers|reviewer|prs.",
-      "help": "usage: herdsman watch implementers|reviewer|prs\n\nimplementers and reviewer print events until interrupted; prs returns on\nthe first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a\nTICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull request delta\nover 4096 lines or 4 MiB prints one PR #<n> delta truncated after ... line\nand still updates the baseline.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, or a pull request could not be read three polls in a\n     row\n  2  usage error, or a missing or invalid setting; nothing ran\n",
+      "help": "usage: herdsman watch implementers|reviewer|prs [--json]\n\nimplementers and reviewer print events until interrupted; prs returns on\nthe first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a\nTICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull request delta\nover 4096 lines or 4 MiB prints one PR #<n> delta truncated after ... line\nand still updates the baseline.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, or a pull request could not be read three polls in a\n     row\n  2  usage error, or a missing or invalid setting; nothing ran\n",
       "usage": [
-        "herdsman watch implementers|reviewer|prs"
+        "herdsman watch implementers|reviewer|prs [--json]"
+      ],
+      "flags": [
+        {
+          "name": "--json"
+        }
       ],
       "exitCodes": [
         {
@@ -3511,9 +3461,14 @@
       "subcommands": [
         {
           "name": "implementers",
-          "help": "usage: herdsman watch implementers|reviewer|prs\n\nimplementers and reviewer print events until interrupted; prs returns on\nthe first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a\nTICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull request delta\nover 4096 lines or 4 MiB prints one PR #<n> delta truncated after ... line\nand still updates the baseline.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, or a pull request could not be read three polls in a\n     row\n  2  usage error, or a missing or invalid setting; nothing ran\n",
+          "help": "usage: herdsman watch implementers|reviewer|prs [--json]\n\nimplementers and reviewer print events until interrupted; prs returns on\nthe first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a\nTICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull request delta\nover 4096 lines or 4 MiB prints one PR #<n> delta truncated after ... line\nand still updates the baseline.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, or a pull request could not be read three polls in a\n     row\n  2  usage error, or a missing or invalid setting; nothing ran\n",
           "usage": [
-            "herdsman watch implementers|reviewer|prs"
+            "herdsman watch implementers|reviewer|prs [--json]"
+          ],
+          "flags": [
+            {
+              "name": "--json"
+            }
           ],
           "exitCodes": [
             {
@@ -3532,9 +3487,14 @@
         },
         {
           "name": "prs",
-          "help": "usage: herdsman watch implementers|reviewer|prs\n\nimplementers and reviewer print events until interrupted; prs returns on\nthe first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a\nTICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull request delta\nover 4096 lines or 4 MiB prints one PR #<n> delta truncated after ... line\nand still updates the baseline.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, or a pull request could not be read three polls in a\n     row\n  2  usage error, or a missing or invalid setting; nothing ran\n",
+          "help": "usage: herdsman watch implementers|reviewer|prs [--json]\n\nimplementers and reviewer print events until interrupted; prs returns on\nthe first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a\nTICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull request delta\nover 4096 lines or 4 MiB prints one PR #<n> delta truncated after ... line\nand still updates the baseline.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, or a pull request could not be read three polls in a\n     row\n  2  usage error, or a missing or invalid setting; nothing ran\n",
           "usage": [
-            "herdsman watch implementers|reviewer|prs"
+            "herdsman watch implementers|reviewer|prs [--json]"
+          ],
+          "flags": [
+            {
+              "name": "--json"
+            }
           ],
           "exitCodes": [
             {
@@ -3553,9 +3513,14 @@
         },
         {
           "name": "reviewer",
-          "help": "usage: herdsman watch implementers|reviewer|prs\n\nimplementers and reviewer print events until interrupted; prs returns on\nthe first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a\nTICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull request delta\nover 4096 lines or 4 MiB prints one PR #<n> delta truncated after ... line\nand still updates the baseline.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, or a pull request could not be read three polls in a\n     row\n  2  usage error, or a missing or invalid setting; nothing ran\n",
+          "help": "usage: herdsman watch implementers|reviewer|prs [--json]\n\nimplementers and reviewer print events until interrupted; prs returns on\nthe first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a\nTICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull request delta\nover 4096 lines or 4 MiB prints one PR #<n> delta truncated after ... line\nand still updates the baseline.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, or a pull request could not be read three polls in a\n     row\n  2  usage error, or a missing or invalid setting; nothing ran\n",
           "usage": [
-            "herdsman watch implementers|reviewer|prs"
+            "herdsman watch implementers|reviewer|prs [--json]"
+          ],
+          "flags": [
+            {
+              "name": "--json"
+            }
           ],
           "exitCodes": [
             {
