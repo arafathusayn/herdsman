@@ -1,6 +1,7 @@
 package route
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -96,6 +97,11 @@ type UpRequest struct {
 	Backend string
 	// Core configures a start on herdr-core; the daemon fills it.
 	Core *CoreLaunch
+	// Named are the names the route's journaled start gave, which a route
+	// keeps; nil when there is none.
+	Named *Names
+	// Held are the names that other routes have, which this one must not take.
+	Held []Names
 }
 
 // UpPlan is the computed start: the journal's operation and what to print.
@@ -181,7 +187,8 @@ func Describe(op *ops.Operation) Facts {
 	if err != nil {
 		return Facts{}
 	}
-	return Facts{Route: d.Route, Folder: d.Folder, Inbox: d.Inbox, Workspace: d.Workspace}
+	// On herdr-core the first step is made before the inbox has its name.
+	return Facts{Route: d.Route, Folder: d.Folder, Inbox: cmp.Or(d.Inbox, journaledInbox(op)), Workspace: d.Workspace}
 }
 
 // BackendOf is the execution backend a journaled start runs on. A start
@@ -343,11 +350,15 @@ func PlanUp(q UpRequest) (*UpPlan, error) {
 		return nil, errors.New("[launch] describes one agent; give the other coordinator its command with -a or -o")
 	}
 	repoName := filepath.Base(q.Repo)
+	names, err := q.names()
+	if err != nil {
+		return nil, err
+	}
 	p := &UpPlan{
 		Key:              UpKey(q.Repo, q.Route),
 		Folder:           filepath.Join(q.Repo, ".herdsman", q.Route+"-"+q.Date),
-		Workspace:        repoName + "-" + q.Route,
-		OrchestratorName: repoName + "-" + q.Route + "-orchestrator",
+		Workspace:        names.Workspace,
+		OrchestratorName: names.Orchestrator,
 		Prelude:          map[int]launch.Step{},
 	}
 	stepsDir, err := launch.StepsDir(p.Folder, StepsOperation)
@@ -357,8 +368,8 @@ func PlanUp(q UpRequest) (*UpPlan, error) {
 	base := stepData{Key: p.Key, Route: q.Route, Repo: q.Repo, Folder: p.Folder, Workspace: p.Workspace, Socket: q.HerdrSocket, Executable: q.Executable, Backend: q.Backend}
 	var coordinators []compiled
 	if !q.NoAdjutant {
-		p.AdjutantName = repoName + "-" + q.Route + "-adjutant"
-		p.Inbox = filepath.Join(q.PrivateHome, repoName+"-"+q.Route)
+		p.AdjutantName = names.Adjutant
+		p.Inbox = filepath.Join(q.PrivateHome, p.Workspace)
 		base.Inbox = p.Inbox
 		c, err := compileRole(roleAdjutant, p.AdjutantName, q.AdjutantCommand, q.AdjutantKind, "--adjutant-kind", q)
 		if err != nil {
@@ -605,6 +616,9 @@ func compileRole(role, name, line, kind, flag string, q UpRequest) (compiled, er
 		if err != nil {
 			return compiled{}, err
 		}
+		if err := ownProgram(q, role, resolved, spec); err != nil {
+			return compiled{}, err
+		}
 		return compiled{role: role, name: name, kind: resolved, line: launch.Command{Argv: spec.Command}.String(), spec: spec}, nil
 	}
 	spec, err := launch.Compile(line, launch.Options{})
@@ -620,7 +634,19 @@ func compileRole(role, name, line, kind, flag string, q UpRequest) (compiled, er
 	if err != nil {
 		return compiled{}, err
 	}
+	if err := ownProgram(q, role, resolved, spec); err != nil {
+		return compiled{}, err
+	}
 	return compiled{role: role, name: name, kind: resolved, line: line, spec: spec}, nil
+}
+
+// ownProgram refuses a program given by its path on the Herdr TUI: herdr takes a
+// kind and starts its own program of that kind, never the one at the path.
+func ownProgram(q UpRequest, role, kind string, spec launch.Spec) error {
+	if runtime.LegacyBackend(q.Backend) != runtime.BackendTUI || !strings.ContainsRune(spec.Command[0], filepath.Separator) {
+		return nil
+	}
+	return fmt.Errorf("%s: herdr starts its own %s and cannot start %s; write the program's name without a path, or use --backend %s", role, kind, spec.Command[0], runtime.BackendCore)
 }
 
 // resolveKind reads the harness kind from the agent command, the last program
@@ -885,7 +911,7 @@ func applyPrelude(ctx context.Context, deps Deps, c *herdr.Client, d stepData) e
 		return err
 	}
 	step := *d.Launch
-	marker, err := launch.ReadMarker(stepsDir, d.N)
+	marker, err := launch.ReadStepMarker(stepsDir, d.N, d.place(), step)
 	if err != nil {
 		return err
 	}
@@ -897,14 +923,14 @@ func applyPrelude(ctx context.Context, deps Deps, c *herdr.Client, d stepData) e
 		case launch.ActionFail, launch.ActionStop:
 			return errors.New(decisionText(decision))
 		case launch.ActionRun:
-			if err := launch.ClearMarkers(stepsDir, d.N); err != nil {
+			if err := launch.PrepareStep(stepsDir, d.N, d.place(), step); err != nil {
 				return err
 			}
 			line, err := launch.Wrap(stepsDir, d.N, step)
 			if err != nil {
 				return err
 			}
-			marker, err = submitAndWait(ctx, deps, c, d, line, func() (launch.Marker, error) { return launch.ReadMarker(stepsDir, d.N) })
+			marker, err = submitAndWait(ctx, deps, c, d, line, func() (launch.Marker, error) { return launch.ReadStepMarker(stepsDir, d.N, d.place(), step) })
 			if err != nil {
 				return err
 			}
@@ -983,7 +1009,7 @@ func probePrelude(_ context.Context, _ Deps, _ *herdr.Client, d stepData) (ops.V
 		return ops.Unknown, "", err
 	}
 	step := *d.Launch
-	marker, err := launch.ReadMarker(stepsDir, d.N)
+	marker, err := launch.ReadStepMarker(stepsDir, d.N, d.place(), step)
 	if err != nil {
 		return ops.Unknown, err.Error(), nil
 	}
@@ -1130,7 +1156,11 @@ func Continue(e *ops.Engine, callers *Callers, p *UpPlan, op *ops.Operation, ove
 			if err != nil {
 				return err
 			}
-			if err := launch.ClearMarkers(stepsDir, n); err != nil {
+			d, err := decode(st)
+			if err != nil {
+				return err
+			}
+			if err := launch.ForgetStep(stepsDir, n, d.place(), *d.Launch); err != nil {
 				return err
 			}
 		}
@@ -1145,6 +1175,52 @@ func Continue(e *ops.Engine, callers *Callers, p *UpPlan, op *ops.Operation, ove
 		for _, st := range op.Steps {
 			if st.Effect == effectApprove && st.State == ops.StepIntended {
 				return e.Resolve(op.ID, st.Ordinal, ops.ResolveRerun)
+			}
+		}
+	}
+	return nil
+}
+
+// NameMarkers records which command the prelude's markers in folder are of, and
+// how the route's panes were opened, for those that an earlier version left
+// without a record: as the first of the route's starts that came to the step.
+// A pane with a record of its own never needs the one written here.
+func NameMarkers(starts []*ops.Operation, folder string) error {
+	stepsDir, err := launch.StepsDir(folder, StepsOperation)
+	if err != nil {
+		return err
+	}
+	kept := exists(filepath.Join(folder, ".steps"))
+	for _, op := range starts {
+		for _, st := range op.Steps {
+			if st.State == ops.StepPending || !slices.Contains([]string{effectPrelude, effectCoreSpawn, effectPane}, st.Effect) {
+				continue
+			}
+			d, err := decode(st)
+			if err != nil {
+				return err
+			}
+			if d.Folder != folder {
+				continue
+			}
+			if st.Effect == effectPane {
+				if kept && !exists(olderPaneRecord(d)) {
+					if err := writeFileNew(olderPaneRecord(d), []byte(opening(d))); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+			if st.Effect == effectPrelude {
+				if err := launch.NameMarkers(stepsDir, d.N, d.place(), *d.Launch); err != nil {
+					return err
+				}
+				continue
+			}
+			for _, s := range d.Core.Launch.Descriptor.Prelude {
+				if err := launch.NameMarkers(stepsDir, s.N, d.Core.Launch.Descriptor.Place(), s.Step); err != nil {
+					return err
+				}
 			}
 		}
 	}

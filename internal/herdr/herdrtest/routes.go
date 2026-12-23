@@ -204,6 +204,9 @@ func (w *World) paneSplit(p map[string]any) (any, string) {
 }
 
 func (w *World) paneRename(p map[string]any) (any, string) {
+	if c := w.f.failed("pane.rename"); c != "" {
+		return nil, c
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	pane := w.panes[str(p, "pane_id")]

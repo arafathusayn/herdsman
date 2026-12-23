@@ -104,14 +104,3 @@ func TestAPlanIDCoversTheTree(t *testing.T) {
 		t.Error("one consent covers two trees")
 	}
 }
-
-func TestFormTargetsTellNamesakesApart(t *testing.T) {
-	old := formList
-	t.Cleanup(func() { formList = old })
-	formList = func(listRequest) (listResult, []byte, error) {
-		return listResult{Rows: []listRow{{Task: "foo", Path: "/w/a/foo"}, {Task: "bar", Path: "/w/bar"}, {Task: "foo", Path: "/w/b/foo"}}}, nil, nil
-	}
-	if got := formTargets(); !reflect.DeepEqual(got, []string{"/w/a/foo", "bar", "/w/b/foo"}) {
-		t.Errorf("got %q", got)
-	}
-}

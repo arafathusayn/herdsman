@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -126,7 +125,7 @@ func (d *Daemon) observeTurns(ctx context.Context) {
 		if err != nil {
 			continue
 		}
-		d.observeRoute(op.ID, filepath.Base(repo)+"-"+name+"-orchestrator", startOf(op).GetFolder(), agents)
+		d.observeRoute(op.ID, route.OrchestratorOf(op), startOf(op).GetFolder(), agents)
 	}
 	d.turns.retain(active)
 }

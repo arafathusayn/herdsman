@@ -16,6 +16,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 	"github.com/arafathusayn/herdsman/internal/inbox"
+	"github.com/arafathusayn/herdsman/internal/launch"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/route/routechan"
@@ -282,6 +283,30 @@ func TestPlanRefusesAmbiguousKinds(t *testing.T) {
 	}
 	if _, err := route.PlanUp(r.request("foo; rm -rf x", "codex")); err == nil {
 		t.Fatal("a refused line was planned")
+	}
+}
+
+// Herdr starts its own program of a kind, so a plan must not show another one.
+func TestPlanRefusesAProgramPathHerdrCannotStart(t *testing.T) {
+	r := newRig(t)
+	for _, line := range []string{"/opt/custom/claude --model x", "true && ./bin/claude"} {
+		for _, kind := range []string{"", "claude"} {
+			q := r.request(line, "codex")
+			q.AdjutantKind = kind
+			if _, err := route.PlanUp(q); err == nil || !strings.Contains(err.Error(), "herdr starts its own claude") {
+				t.Errorf("%s, kind %q: %v", line, kind, err)
+			}
+		}
+	}
+	q := r.request("", "codex")
+	q.Launch = &launch.Spec{Command: []string{"/opt/custom/claude"}, Cwd: r.repo}
+	if _, err := route.PlanUp(q); err == nil || !strings.Contains(err.Error(), "herdr starts its own claude") {
+		t.Errorf("a configured launch: %v", err)
+	}
+	core := newCoreRig(t).request()
+	core.OrchestratorCommand = "/opt/custom/claude"
+	if _, err := route.PlanUp(core); err != nil {
+		t.Errorf("herdr-core starts the program at a path: %v", err)
 	}
 }
 
@@ -884,5 +909,43 @@ func TestAFinishedStartLeavesOneStartedEvent(t *testing.T) {
 		if carrying != 1 {
 			t.Fatalf("%d steps carry the event", carrying)
 		}
+	}
+}
+
+// A failed start leaves its markers behind; they say nothing of a command the
+// next start has in the same place.
+func TestAChangedPreludeRunsOnTheNextStart(t *testing.T) {
+	r := newRig(t)
+	r.world.SetRun(true)
+	one, two := filepath.Join(r.repo, "one"), filepath.Join(r.repo, "two")
+	start := func(prelude string, attempt int) *ops.Operation {
+		req := r.request("", prelude+" && codex")
+		req.NoAdjutant = true
+		p := r.plan(req)
+		p.Spec.Key = p.Key + "#" + itoa(attempt)
+		e, done := r.engine()
+		defer done()
+		return drive(t, e, p.Spec)
+	}
+	r.fix.Fail("agent.start", "internal")
+	if op := start("touch "+one, 1); op.State == ops.OpDone {
+		t.Fatal("the first start did not fail")
+	}
+	r.fix.Fail("agent.start", "")
+	if op := start("touch "+two, 2); op.State != ops.OpDone {
+		t.Fatalf("%s: %s", op.State, op.Reason)
+	}
+	if _, err := os.Stat(two); err != nil {
+		t.Fatalf("the new command did not run: %v", err)
+	}
+	// The same command again stays done.
+	if err := os.Remove(two); err != nil {
+		t.Fatal(err)
+	}
+	if op := start("touch "+two, 3); op.State != ops.OpDone {
+		t.Fatalf("%s: %s", op.State, op.Reason)
+	}
+	if _, err := os.Stat(two); err == nil {
+		t.Fatal("a finished step ran again")
 	}
 }
