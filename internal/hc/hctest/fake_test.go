@@ -29,6 +29,8 @@ func TestAddPIDUsesChosenPID(t *testing.T) {
 	}
 }
 
+// This test has no hook in the fake: it finds a clone after the unlock only by
+// chance. It never fails wrongly.
 func TestConcurrentAddPIDNoRace(t *testing.T) {
 	c := Start(t)
 	const n = 100
