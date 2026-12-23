@@ -186,3 +186,33 @@ func TestWriteAtomicFailuresCleanUpTemp(t *testing.T) {
 		})
 	}
 }
+
+func TestRunRefusedTableLeavesOutput(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "budgets.json")
+	if err := os.WriteFile(out, []byte("keep\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	orig := marshalIndent
+	marshalIndent = func(v any, prefix, indent string) ([]byte, error) {
+		return []byte(`{"schema":1}`), nil
+	}
+	defer func() { marshalIndent = orig }()
+	var stderr bytes.Buffer
+	if rc := run([]string{"-in", makeToolArtifacts(t), "-out", out}, &stderr); rc != 1 {
+		t.Fatalf("refused table rc = %d; want 1; stderr=%s", rc, stderr.String())
+	}
+	got, err := os.ReadFile(out)
+	if err != nil || string(got) != "keep\n" {
+		t.Errorf("output after refused table = %q, %v; want keep", got, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".budgets-") {
+			t.Errorf("leftover temp file %s", e.Name())
+		}
+	}
+}

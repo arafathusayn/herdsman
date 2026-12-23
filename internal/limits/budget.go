@@ -256,6 +256,11 @@ func Load() (*File, error) {
 	return parseFile(embeddedBudgets)
 }
 
+// Parse validates a budgets table with the same rules as Load.
+func Parse(data []byte) (*File, error) {
+	return parseFile(data)
+}
+
 // Lookup finds the budget entry for an OS, architecture, command and scenario.
 func Lookup(f *File, goos, goarch, command, scenario string) (Entry, bool) {
 	if f == nil {

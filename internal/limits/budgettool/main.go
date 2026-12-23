@@ -11,6 +11,8 @@ import (
 	"github.com/arafathusayn/herdsman/internal/limits"
 )
 
+var marshalIndent = json.MarshalIndent
+
 func main() {
 	os.Exit(run(os.Args[1:], os.Stderr))
 }
@@ -28,12 +30,16 @@ func run(args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "limits-budgets: %v\n", err)
 		return 1
 	}
-	data, err := json.MarshalIndent(f, "", "  ")
+	data, err := marshalIndent(f, "", "  ")
 	if err != nil {
 		fmt.Fprintf(stderr, "limits-budgets: %v\n", err)
 		return 1
 	}
 	data = append(data, '\n')
+	if _, err := limits.Parse(data); err != nil {
+		fmt.Fprintf(stderr, "limits-budgets: refused table: %v\n", err)
+		return 1
+	}
 	if err := writeAtomic(*out, data); err != nil {
 		fmt.Fprintf(stderr, "limits-budgets: %v\n", err)
 		return 1
