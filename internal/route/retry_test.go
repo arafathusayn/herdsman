@@ -334,6 +334,99 @@ func TestARetryDoesNotCloseAPaneOfAPerson(t *testing.T) {
 	}
 }
 
+// checkpointerStep is the ordinal of the step that starts the checkpointer.
+func checkpointerStep(spec ops.Spec) int {
+	return slices.IndexFunc(spec.Steps, func(st ops.StepSpec) bool { return st.Key == "service:checkpointer" })
+}
+
+// checkpointed checks that the one line in the checkpointer's pane names the
+// orchestrator's pane.
+func (r *rig) checkpointed(when string) {
+	r.t.Helper()
+	want := "TARGET=" + r.world.PaneByLabel("orchestrator") + " "
+	if in := r.world.Inputs(r.world.PaneByLabel("checkpointer")); len(in) != 1 || !strings.HasPrefix(in[0], want) {
+		r.t.Errorf("%s the checkpointer got %q, not %s", when, in, want)
+	}
+}
+
+// A lookup of the orchestrator that fails does not say that its pane is the
+// same: the step fails, and the next start looks again.
+func TestARetryDoesNotTakeAFailedLookupForTheSamePane(t *testing.T) {
+	r := newRig(t)
+	e, done := r.engine()
+	defer done()
+	p := r.plan(r.request("claude --model opus", "codex"))
+	r.attest(p.Key)
+	i := checkpointerStep(p.Spec)
+	failed := drive(t, e, failingAfter(t, p.Spec, i))
+	r.closePane("orchestrator")
+	r.onFault = func(point string) {
+		if point == "step:"+itoa(i)+":intended" {
+			r.fix.Fail("agent.get", "internal")
+		}
+	}
+	second := drive(t, e, retried(t, p.Spec, failed, 2))
+	if second.State != ops.OpFailed || second.Steps[i].State != ops.StepPending {
+		t.Fatalf("the retry without a lookup: %s, the step %s: %s", second.State, second.Steps[i].State, lastError(second))
+	}
+	r.onFault = nil
+	r.fix.Fail("agent.get", "")
+	if op := drive(t, e, retried(t, p.Spec, second, 3)); op.State != ops.OpDone {
+		t.Fatalf("the next retry: %s: %s", op.State, lastError(op))
+	}
+	r.checkpointed("after the next retry")
+}
+
+// An earlier version did not record which pane its checkpointer works on. When
+// the orchestrator got another pane since, a person closes the checkpointer's;
+// otherwise the checkpointer stays as it is.
+func TestARetryAsksAboutACheckpointerOfAnEarlierVersion(t *testing.T) {
+	for _, moved := range []bool{true, false} {
+		t.Run(map[bool]string{true: "new pane", false: "same pane"}[moved], func(t *testing.T) {
+			r := newRig(t)
+			e, done := r.engine()
+			defer done()
+			p := r.plan(r.request("claude --model opus", "codex"))
+			r.attest(p.Key)
+			failed := drive(t, e, unowned(t, failingAfter(t, p.Spec, checkpointerStep(p.Spec))))
+			if failed.State != ops.OpFailed {
+				t.Fatalf("the first start: %s: %s", failed.State, lastError(failed))
+			}
+			records, _ := filepath.Glob(filepath.Join(p.Folder, ".steps", "pane-*"))
+			for _, record := range records {
+				if err := os.Remove(record); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(p.Folder, ".steps", "service-checkpointer"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := route.NameMarkers([]*ops.Operation{failed}, p.Folder); err != nil {
+				t.Fatal(err)
+			}
+			pane := r.world.PaneByLabel("checkpointer")
+			if moved {
+				r.closePane("orchestrator")
+			}
+			op := drive(t, e, retried(t, p.Spec, failed, 2))
+			if moved {
+				if op.State != ops.OpFailed || !strings.Contains(op.Reason, "herdr pane close "+pane+" and run up again") {
+					t.Fatalf("the retry: %s: %s", op.State, op.Reason)
+				}
+				r.closePane("checkpointer")
+				op = drive(t, e, retried(t, p.Spec, op, 3))
+			}
+			if op.State != ops.OpDone {
+				t.Fatalf("the last retry: %s: %s", op.State, lastError(op))
+			}
+			if now := r.world.PaneByLabel("checkpointer"); (now != pane) != moved {
+				t.Errorf("the checkpointer was in %s and is in %s", pane, now)
+			}
+			r.checkpointed("after the last retry")
+		})
+	}
+}
+
 func stepWith(t *testing.T, spec ops.Spec, effect string) int {
 	t.Helper()
 	i := slices.IndexFunc(spec.Steps, func(st ops.StepSpec) bool { return st.Effect == effect })

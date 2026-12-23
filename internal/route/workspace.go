@@ -267,8 +267,13 @@ func serviceStamp(d stepData) string {
 func applyService(ctx context.Context, deps Deps, c *herdr.Client, d stepData) error {
 	if exists(serviceStamp(d)) {
 		v, _, err := probePane(ctx, deps, c, d)
-		if err != nil || v == ops.Matches && !targetMoved(ctx, c, d) {
+		if err != nil {
 			return err
+		}
+		if v == ops.Matches {
+			if moved, err := targetMoved(ctx, c, d); err != nil || !moved {
+				return err
+			}
 		}
 		if err := ownPane(ctx, c, d); err != nil {
 			return err
@@ -312,29 +317,52 @@ func ownPane(ctx context.Context, c *herdr.Client, d stepData) error {
 }
 
 // targetMoved reports whether the checkpointer was started on another pane than
-// its agent has now. A record of an earlier version names no pane, and an agent
-// that cannot be read has not moved for all that is known.
-func targetMoved(ctx context.Context, c *herdr.Client, d stepData) bool {
+// its agent has now. The record of an earlier version names no pane, and that
+// version kept no record of the panes it opened: an agent's pane that has one
+// was made later, so the checkpointer works on another and only a person can
+// say whose its pane is.
+func targetMoved(ctx context.Context, c *herdr.Client, d stepData) (bool, error) {
 	if d.Label != labelCheckpoint {
-		return false
+		return false, nil
 	}
 	target, err := os.ReadFile(serviceStamp(d))
-	if err != nil || len(target) == 0 {
-		return false
+	if err != nil {
+		return false, err
 	}
 	record, err := c.AgentGet(ctx, d.Name)
-	return err == nil && record.PaneID != "" && record.PaneID != string(target)
+	if err != nil {
+		return false, fmt.Errorf("agent %s: %w", d.Name, err)
+	}
+	if len(target) > 0 {
+		return record.PaneID != string(target), nil
+	}
+	if !exists(paneRecord(d, record.PaneID)) {
+		return false, nil
+	}
+	pane, err := labelledPane(ctx, c, d.Workspace, d.Label)
+	if err != nil || pane == "" {
+		return true, err
+	}
+	return false, fmt.Errorf("the %s was started before %s got its pane %s, and nothing says which pane it works on; close it with herdr pane close %s and run up again", d.Label, d.Name, record.PaneID, pane)
 }
 
 func probeService(ctx context.Context, deps Deps, c *herdr.Client, d stepData) (ops.Verdict, string, error) {
 	v, _, err := probePane(ctx, deps, c, d)
 	switch {
-	case err == nil && (v == ops.Absent || targetMoved(ctx, c, d)):
-		return ops.Absent, "", nil
 	case exists(serviceStamp(d)):
-		return ops.Matches, "", nil
+		if err == nil && v == ops.Matches {
+			var moved bool
+			if moved, err = targetMoved(ctx, c, d); err == nil && !moved {
+				return ops.Matches, "", nil
+			}
+		}
+		// The step can run again as it is: it looks at the same things first
+		// and says what is wrong.
+		return ops.Absent, "", nil
 	case err != nil:
 		return ops.Unknown, "", err
+	case v == ops.Absent:
+		return ops.Absent, "", nil
 	}
 	return ops.Unknown, "the " + d.Label + " pane exists but its start is not recorded", nil
 }
