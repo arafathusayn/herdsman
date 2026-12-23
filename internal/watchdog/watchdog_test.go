@@ -958,14 +958,14 @@ func TestSamplesStayBoundedAndResultsMatch(t *testing.T) {
 	dir := t.TempDir()
 	_ = os.Chmod(dir, 0o700)
 	after := make(chan int, 1)
+	rec := &rigStderr{}
 	opts := Options{Command: "long", Scenario: "idle", StateDir: dir, Budgets: f, goos: "linux", getenv: mapGetenv(nil),
-		afterSample: func(n int) { after <- n }}
+		Stderr: rec, afterSample: func(n int) { after <- n }}
 	h := &Handle{done: make(chan struct{}), dir: dir, flagPath: flagPath(dir, "long", os.Getpid())}
 	fs := &fakeSampler{values: vals}
 	fc := newFakeClock()
 	w := newWatcher(h, opts, ModeWarn, opts.getenv, entry, fs, fc)
-	var buf bytes.Buffer
-	w.opts.Stderr = &buf
+	attachLogQueue(t, h, w, false)
 	ctx, cancel := context.WithCancel(context.Background())
 	go w.run(ctx)
 	t.Cleanup(func() { cancel(); <-h.done })
@@ -985,14 +985,17 @@ func TestSamplesStayBoundedAndResultsMatch(t *testing.T) {
 	if got := len(w.samples); got != 7 {
 		t.Fatalf("retained samples = %d, want 7 after %d steps", got, steps)
 	}
+	cancel()
+	<-h.done
+	<-h.logDone
 	for _, want := range []string{
 		"herdsman watchdog: long RSS=2000B budget=1000B sustained=15s",
 		"herdsman watchdog: long FDS=15 budget=14 sustained=15s",
 		"herdsman watchdog: long GROWTH=200B budget=100B sustained=15s",
 		"herdsman watchdog: long CPU=10ms budget=5ms/30s sustained=15s",
 	} {
-		if got := count(buf.String(), want); got != 1 {
-			t.Fatalf("warning %q count = %d in %q", want, got, buf.String())
+		if got := count(rec.String(), want); got != 1 {
+			t.Fatalf("warning %q count = %d in %q", want, got, rec.String())
 		}
 	}
 	wantFlags := []string{

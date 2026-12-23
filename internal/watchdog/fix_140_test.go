@@ -288,7 +288,9 @@ func TestOnlyErrUnsupportedFallsBack(t *testing.T) {
 	// Once fallback starts, CPU and descriptor checks are off.
 	entry := limits.Entry{Watchdog: limits.WatchdogBudget{CPUMSPer30S: 1, PeakRSSBytes: 1000, GrowthBytes: 1000, FDelta: 1}}
 	opts := Options{Command: "web", Scenario: "idle", Stderr: ioDiscard{}}
-	w := newWatcher(&Handle{}, opts, ModeWarn, mapGetenv(nil), entry, nil, newFakeClock())
+	h := &Handle{}
+	w := newWatcher(h, opts, ModeWarn, mapGetenv(nil), entry, nil, newFakeClock())
+	attachLogQueue(t, h, w, true)
 	w.samples[1] = sampleRecord{s: sample{Fallback: true, Trigger: 500, FDs: 10}}
 	w.process(1)
 	if _, ok := w.metrics["CPU"]; ok {

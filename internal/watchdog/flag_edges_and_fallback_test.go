@@ -191,6 +191,7 @@ func TestFallbackClearsCPUFDSKeepsRSS(t *testing.T) {
 	opts := Options{Command: "web", Scenario: "idle", Stderr: &bytes.Buffer{}}
 	h := &Handle{dir: dir, flagPath: filepath.Join(dir, "web-1.flag")}
 	w := newWatcher(h, opts, ModeWarn, mapGetenv(nil), entry, nil, newFakeClock())
+	attachLogQueue(t, h, w, true)
 	w.metrics["RSS"].active, w.metrics["CPU"].active, w.metrics["FDS"].active = true, true, true
 	w.activeFlags["RSS"] = "watchdog web RSS 500B>1000B"
 	w.activeFlags["CPU"] = "watchdog web CPU 1ms>1ms/30s"
@@ -216,7 +217,9 @@ func TestFallbackClearsCPUFDSKeepsRSS(t *testing.T) {
 func TestZeroWindowUsesThirtySeconds(t *testing.T) {
 	entry := limits.Entry{Watchdog: limits.WatchdogBudget{CPUMSPer30S: 5}}
 	opts := Options{Command: "web", Scenario: "idle", Stderr: &bytes.Buffer{}}
-	w := newWatcher(&Handle{}, opts, ModeWarn, mapGetenv(nil), entry, nil, newFakeClock())
+	h := &Handle{}
+	w := newWatcher(h, opts, ModeWarn, mapGetenv(nil), entry, nil, newFakeClock())
+	attachLogQueue(t, h, w, true)
 	now := time.Now()
 	w.samples[2] = sampleRecord{at: now, s: sample{CPU: 0}}
 	w.samples[1] = sampleRecord{at: now, s: sample{CPU: 10 * time.Millisecond}}
@@ -232,14 +235,16 @@ func TestFlagWriteErrorLoggedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(parent, "x")
-	var buf bytes.Buffer
+	rec := &rigStderr{}
 	h := &Handle{dir: dir, flagPath: filepath.Join(dir, "web-1.flag")}
-	opts := Options{Command: "web", Scenario: "idle", Stderr: &buf}
+	opts := Options{Command: "web", Scenario: "idle", Stderr: rec}
 	w := newWatcher(h, opts, ModeWarn, mapGetenv(nil), limits.Entry{}, nil, newFakeClock())
+	attachLogQueue(t, h, w, true)
 	w.activeFlags["RSS"] = "watchdog web RSS 1B>0B"
 	w.writeFlags()
 	w.writeFlags()
-	if n := strings.Count(buf.String(), "cannot write flag file"); n != 1 {
-		t.Fatalf("write error logged %d times, want 1: %q", n, buf.String())
+	waitRigText(t, rec, "cannot write flag file", 1)
+	if n := strings.Count(rec.String(), "cannot write flag file"); n != 1 {
+		t.Fatalf("write error logged %d times, want 1: %q", n, rec.String())
 	}
 }

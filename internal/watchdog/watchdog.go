@@ -421,13 +421,6 @@ func (w *watcher) writeLogs() {
 
 func (w *watcher) enqueue(text string, done chan struct{}) {
 	item := logLine{text: text, done: done}
-	if w.logCh == nil {
-		_, _ = io.WriteString(w.opts.Stderr, text)
-		if done != nil {
-			close(done)
-		}
-		return
-	}
 	select {
 	case w.logCh <- item:
 	default:
@@ -439,9 +432,7 @@ func (w *watcher) enqueue(text string, done chan struct{}) {
 
 func (w *watcher) run(ctx context.Context) {
 	defer close(w.h.done)
-	if w.logCh != nil {
-		defer close(w.logCh)
-	}
+	defer close(w.logCh)
 	n := 0
 	for {
 		select {
