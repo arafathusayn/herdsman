@@ -410,3 +410,32 @@ func TestABranchNameThatAShellCanRunIsRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestDescribeShowsAValueThatAPlanRefuses(t *testing.T) {
+	config, err := Parse(map[string]any{"pre-start": "git diff {{ base }} {{ branch }}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := vars("/w")
+	delete(v.Values, "base")
+	delete(v.Values, "branch")
+	described, err := config.Describe("pre-start", v)
+	if err != nil || described[0][0].Rendered != "git diff {{ base }} {{ branch }}" || described[0][0].Template != "git diff {{ base }} {{ branch }}" {
+		t.Fatalf("%+v %v", described, err)
+	}
+	if plan, err := config.Plan("pre-start", v); err == nil {
+		t.Fatalf("planned without a value: %+v", plan)
+	}
+	// The text a description shows is no value that a run accepts.
+	var unsafe *UnsafeValueError
+	if plan, err := config.Plan("pre-start", v.WithPlaceholders()); !errors.As(err, &unsafe) {
+		t.Fatalf("a placeholder was planned: %+v %v", plan, err)
+	}
+	v.Values["base"], v.Values["branch"] = "main", "$(id)"
+	if described, err = config.Describe("pre-start", v); err != nil || described[0][0].Rendered != "git diff main $(id)" {
+		t.Fatalf("%+v %v", described, err)
+	}
+	if _, err := config.Plan("pre-start", v); !errors.As(err, &unsafe) || unsafe.Name != "branch" {
+		t.Fatalf("an unsafe branch was planned: %v", err)
+	}
+}

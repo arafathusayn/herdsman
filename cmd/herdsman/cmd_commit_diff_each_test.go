@@ -519,16 +519,21 @@ func TestTheFirstCommitRunsAPostHookThatNamesIt(t *testing.T) {
 
 func TestAHookThatNamesTheBaseCanBeApproved(t *testing.T) {
 	repo := commitRepo(t)
-	configure(t, repo, `{"hooks":{"pre-start":"echo {{ base }} {{ repo }} > from-hook"}}`)
+	configure(t, repo, `{"hooks":{"pre-start":"echo {{ base }} {{ branch }} {{ repo }} > from-hook"}}`)
 	out, errOut, code := call(t, "hook", "pre-start", "--dry-run")
-	if code != 0 || !strings.Contains(out, "echo {{ base }} repo > from-hook") {
+	if code != 0 || !strings.Contains(out, "echo {{ base }} main repo > from-hook") {
 		t.Fatalf("%d %q %s", code, out, errOut)
 	}
-	if _, errOut, code := call(t, "hook", "pre-start", "--approve"); code != 0 {
-		t.Fatalf("%d %s", code, errOut)
+	// A detached checkout has no branch either.
+	gitOut(t, repo, "checkout", "-q", "--detach")
+	out, errOut, code = call(t, "hook", "pre-start", "--approve")
+	if code != 0 || !strings.Contains(out, "echo {{ base }} {{ branch }} repo > from-hook") {
+		t.Fatalf("%d %q %s", code, out, errOut)
 	}
+	gitOut(t, repo, "checkout", "-q", "main")
 	tree := taskTree(t, repo)
-	if got, err := os.ReadFile(filepath.Join(tree, "from-hook")); err != nil || strings.TrimSpace(string(got)) != "main repo" {
+	branch := strings.TrimSpace(gitOut(t, tree, "branch", "--show-current"))
+	if got, err := os.ReadFile(filepath.Join(tree, "from-hook")); err != nil || branch == "" || strings.TrimSpace(string(got)) != "main "+branch+" repo" {
 		t.Fatalf("%q %v", got, err)
 	}
 

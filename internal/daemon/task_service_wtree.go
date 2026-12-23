@@ -1418,7 +1418,7 @@ func (s *WorktreeService) Hook(ctx context.Context, req WorktreeHookRequest) (Wo
 		if req.Type == "" && len(r.hooks[setupHook]) > 0 {
 			types = append(slices.Clone(types), setupHook)
 		}
-		return s.describeHooks(r, store, types, vars.WithPlaceholders(), req.Approve)
+		return s.describeHooks(r, store, types, vars, req.Approve)
 	}
 	plan, err := s.plan(r, req.Type, vars)
 	if err != nil {
@@ -1432,7 +1432,7 @@ func (s *WorktreeService) Hook(ctx context.Context, req WorktreeHookRequest) (Wo
 func (s *WorktreeService) describeHooks(r *repository, store *hooks.Approvals, types []string, vars wtree.Vars, approve bool) (WorktreeHookResponse, error) {
 	var resp WorktreeHookResponse
 	for _, hook := range types {
-		plan, err := r.hooks.Plan(hook, vars)
+		plan, err := r.hooks.Describe(hook, vars)
 		if err != nil {
 			return resp, err
 		}
