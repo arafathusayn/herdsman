@@ -66,7 +66,7 @@ func TestReadFlagsRejectsUnsafeShapes(t *testing.T) {
 	write("ok-1.flag", "watchdog web RSS 2B>1B\n", 0o600)
 	write("ansi-1.flag", "watchdog web FDS 99>3 \x1b[31mRED\x07\n", 0o600)
 	write("arrow-1.flag", "watchdog foo <-- bar\n", 0o600)
-	write("oldshape-1.flag", "watchdog web RSS 2B>=B\n", 0o600)
+	write("oldshape-1.flag", "watchdog web RSS 2B>=1B\n", 0o600)
 	target := filepath.Join(t.TempDir(), "secret")
 	_ = os.WriteFile(target, []byte("watchdog fake RSS 2B>1B\n"), 0o600)
 	if err := os.Symlink(target, filepath.Join(dir, "link-1.flag")); err != nil {

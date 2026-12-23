@@ -449,6 +449,7 @@ func TestWatchdogExitNoSignalPrompt(t *testing.T) {
 				for _, a := range []map[string]any{herdrtest.Agent("sender-pane", "sender-session"), herdrtest.Agent("receiver-pane", "receiver-session")} {
 					fx.SetAgent(a["pane_id"].(string), a)
 				}
+				c.Write(filepath.Join(c.Dir, "state", "watch-heartbeat"), "")
 				return append(c.Env(), "HERDSMAN_NAME="+inboxtest.Orchestrator, "HERDR_PANE_ID=receiver-pane",
 					"HERDR_SOCKET_PATH="+srv.Socket, "RECHECK=2", "DEADLINE=120"), func() bool { return srv.Subscribers() >= 1 }
 			},

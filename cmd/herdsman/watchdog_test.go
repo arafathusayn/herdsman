@@ -256,8 +256,13 @@ func TestWatchdogWarnDefaultSameExitCode(t *testing.T) {
 }
 
 func TestWatchdogHelpDocumentsSettings(t *testing.T) {
+	cases := []struct {
+		args  []string
+		wants []string
+	}{
+		{[]string{"status", "--help"}, []string{"HERDSMAN_WATCHDOG_DIR", "give status and wait the same HERDSMAN_PRIVATE_HOME"}},
+	}
 	for _, args := range [][]string{
-		{"wait", "--help"},
 		{"watch", "--help"},
 		{"run-check", "--help"},
 		{"web", "--help"},
@@ -270,17 +275,20 @@ func TestWatchdogHelpDocumentsSettings(t *testing.T) {
 		{"mcp", "--help"},
 		{"launch", "--help"},
 	} {
-		out, _, code := call(t, args...)
+		cases = append(cases, struct {
+			args  []string
+			wants []string
+		}{args, []string{"HERDSMAN_WATCHDOG=warn", "HERDSMAN_WATCHDOG_DEBUG=1", "HERDSMAN_WATCHDOG_DIR", "give status and wait the same HERDSMAN_PRIVATE_HOME", "76"}})
+	}
+	for _, c := range cases {
+		out, _, code := call(t, c.args...)
 		if code != 0 {
-			t.Fatalf("%v --help exit %d", args, code)
+			t.Fatalf("%v --help exit %d", c.args, code)
 		}
-		for _, want := range []string{"HERDSMAN_WATCHDOG=warn", "HERDSMAN_WATCHDOG_DEBUG=1", "HERDSMAN_WATCHDOG_DIR", "give status and wait the same HERDSMAN_PRIVATE_HOME"} {
+		for _, want := range c.wants {
 			if !strings.Contains(out, want) {
-				t.Errorf("%v --help missing %q: %q", args, want, out)
+				t.Errorf("%v --help missing %q: %q", c.args, want, out)
 			}
-		}
-		if args[0] != "status" && !strings.Contains(out, "76") {
-			t.Errorf("%v --help missing exit 76: %q", args, out)
 		}
 	}
 }

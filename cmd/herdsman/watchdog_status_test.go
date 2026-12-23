@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/arafathusayn/herdsman/internal/status"
 	"github.com/arafathusayn/herdsman/internal/watchdog"
 )
 

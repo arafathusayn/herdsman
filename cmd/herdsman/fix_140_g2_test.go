@@ -108,14 +108,24 @@ func TestG2RealCommandsNoFDS(t *testing.T) {
 					"POLL=2", "DEADLINE=30"}
 			}},
 	}
+	flagsText := func(dir string) string {
+		flags, _ := filepath.Glob(filepath.Join(dir, "*.flag"))
+		var b strings.Builder
+		for _, f := range flags {
+			c, _ := os.ReadFile(f)
+			b.Write(c)
+		}
+		return b.String()
+	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			wdDir := t.TempDir()
 			_ = os.Chmod(wdDir, 0o700)
+			marker := filepath.Join(wdDir, "fds-open")
 			cmd := exec.Command(os.Args[0], c.args...)
 			env := append(c.setup(t), "HERDSMAN_TEST_MAIN=1", "HERDSMAN_TEST_WATCHDOG_FAST=1",
-				"HERDSMAN_TEST_FDS_BUDGET=1", "HERDSMAN_TEST_OPEN_FDS=4", "HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=100",
-				"HERDSMAN_WATCHDOG=warn", "HERDSMAN_WATCHDOG_DIR="+wdDir, "HOME="+t.TempDir())
+				"HERDSMAN_TEST_FDS_BUDGET=1", "HERDSMAN_TEST_OPEN_FDS=4", "HERDSMAN_TEST_OPEN_FDS_MARKER="+marker,
+				"HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=100", "HERDSMAN_WATCHDOG=warn", "HERDSMAN_WATCHDOG_DIR="+wdDir, "HOME="+t.TempDir())
 			cmd.Env = subprocessEnv(env...)
 			var stdout, stderr lockedBuffer
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -140,19 +150,48 @@ func TestG2RealCommandsNoFDS(t *testing.T) {
 			})
 			done := make(chan error, 1)
 			go func() { done <- cmd.Wait() }()
-			select {
-			case err := <-done:
-				t.Fatalf("%s exited early: %v stdout=%q stderr=%q", c.name, err, stdout.String(), stderr.String())
-			case <-time.After(900 * time.Millisecond):
+			waitFileOrFail := func(path string, timeout time.Duration) {
+				deadline := time.Now().Add(timeout)
+				for {
+					if _, err := os.Stat(path); err == nil {
+						return
+					}
+					select {
+					case err := <-done:
+						t.Fatalf("%s exited early: %v stdout=%q stderr=%q", c.name, err, stdout.String(), stderr.String())
+					default:
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("%s did not reach %s; flags=%q stderr=%q", c.name, path, flagsText(wdDir), stderr.String())
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
 			}
-			flags, _ := filepath.Glob(filepath.Join(wdDir, "*.flag"))
+			wait := func(timeout time.Duration, f func() bool) {
+				deadline := time.Now().Add(timeout)
+				for !f() {
+					select {
+					case err := <-done:
+						t.Fatalf("%s exited early: %v stdout=%q stderr=%q", c.name, err, stdout.String(), stderr.String())
+					default:
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("%s wait timed out; flags=%q stderr=%q", c.name, flagsText(wdDir), stderr.String())
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			waitFileOrFail(marker, 10*time.Second)
+			wait(10*time.Second, func() bool { return strings.Contains(flagsText(wdDir), " RSS ") })
 			if c.wantWarn {
-				if len(flags) == 0 || !strings.Contains(stderr.String(), "FDS=") {
-					t.Fatalf("%s did not warn on descriptors: flags=%v stderr=%q", c.name, flags, stderr.String())
+				wait(10*time.Second, func() bool { return strings.Contains(flagsText(wdDir), " FDS ") })
+				if !strings.Contains(stderr.String(), "FDS=") {
+					t.Fatalf("%s did not warn FDS: %q", c.name, stderr.String())
 				}
 			} else {
-				if len(flags) != 0 || strings.Contains(stderr.String(), "FDS=") {
-					t.Fatalf("%s warned on descriptors: flags=%v stderr=%q", c.name, flags, stderr.String())
+				time.Sleep(500 * time.Millisecond)
+				if got := flagsText(wdDir); strings.Contains(got, " FDS ") || strings.Contains(stderr.String(), "FDS=") {
+					t.Fatalf("%s warned on descriptors: flags=%q stderr=%q", c.name, got, stderr.String())
 				}
 			}
 			_ = cmd.Process.Kill()

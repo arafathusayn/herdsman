@@ -62,6 +62,7 @@ func TestRouteCheckJSON(t *testing.T) {
 func TestWaitJSONThroughTheCommand(t *testing.T) {
 	t.Setenv("HERDR_SOCKET_PATH", filepath.Join(t.TempDir(), "none.sock"))
 	t.Setenv("HERDSMAN_STATE", t.TempDir())
+	t.Setenv("HERDSMAN_WATCHDOG_DIR", t.TempDir())
 	t.Setenv("HERDSMAN_REPORTS", t.TempDir())
 	t.Setenv("HERDSMAN_IMPLEMENTERS", "im-a")
 	t.Setenv("DEADLINE", "0")

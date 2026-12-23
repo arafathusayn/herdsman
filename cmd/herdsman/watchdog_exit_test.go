@@ -84,6 +84,9 @@ func configureWatchdogTestHooks() {
 					testOpenFDs = append(testOpenFDs, f)
 				}
 			}
+			if m := os.Getenv("HERDSMAN_TEST_OPEN_FDS_MARKER"); m != "" {
+				_ = os.WriteFile(m, []byte("open\n"), 0o600)
+			}
 		}()
 	}
 	if os.Getenv("HERDSMAN_TEST_WATCHDOG_FAST") != "1" {
@@ -94,7 +97,7 @@ func configureWatchdogTestHooks() {
 		f := &limits.File{Schema: 1}
 		for _, command := range []string{"web", "daemon run", "mcp", "wait"} {
 			f.Entries = append(f.Entries, limits.Entry{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: command, Scenario: "idle",
-				Watchdog: limits.WatchdogBudget{FDelta: 1}})
+				Watchdog: limits.WatchdogBudget{PeakRSSBytes: 1, FDelta: 1}})
 		}
 		watchdogTestBudgets = f
 	}
