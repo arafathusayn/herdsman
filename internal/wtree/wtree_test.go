@@ -342,46 +342,70 @@ func TestResolveSelector(t *testing.T) {
 	}
 }
 
-func TestASelectorClimbsAsTheKernelDoes(t *testing.T) {
+// A path selects the worktree that opening it would lead into, or none.
+func TestAPathSelectsTheWorktreeItLeadsTo(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	one, two := filepath.Join(root, "one"), filepath.Join(root, "two")
-	for _, dir := range []string{"one/sub/dir", "one/two", "two"} {
+	one, two, gone := filepath.Join(root, "one"), filepath.Join(root, "two"), filepath.Join(root, "gone")
+	for _, dir := range []string{"one/sub/dir", "one/two", "two/sub/deep", "out"} {
 		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for link, to := range map[string]string{"one/link": "sub/dir", "one/loop": "loop", "one/away": two, "alias": root} {
+	for link, to := range map[string]string{"one/link": "sub/dir", "one/loop": "loop", "one/lost": "../nowhere", "one/away": "../two", "alias": root, "two/back": "../one/sub", "out/to-one": one} {
 		if err := os.Symlink(to, filepath.Join(root, link)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(one, "file"), nil, 0o644); err != nil {
-		t.Fatal(err)
+	for _, file := range []string{"one/file", "two/two.txt"} {
+		if err := os.WriteFile(filepath.Join(root, file), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	ctx := SelectContext{Rows: []Row{{Task: "first", Path: one}, {Task: "second", Path: two}}}
+	// A row can be listed under a link, or for a folder that is gone.
+	ctx := SelectContext{Rows: []Row{{Task: "first", Path: one}, {Task: "second", Path: root + "/alias/two"}, {Task: "third", Path: gone}}}
 	for in, want := range map[string]string{
-		one + "/../two":            two,
-		one + "/./sub//../../two/": two,
-		one + "/link/../../two":    one, // The link leads to one/sub/dir, so this is one/two.
-		one + "/link/../..":        one,
-		one + "/away/../one/sub":   one,
-		root + "/alias/one/../two": "", // Written through a link that no worktree is listed under.
-		root + "/alias/../one/x":   "",
-		one + "/gone/../../two":    "",
-		one + "/loop/../../two":    "",
-		one + "/file/../../two":    "",
-		"/../../.." + two:          two,
+		one + "/../two":                 "second",
+		one + "/./sub//../../two/":      "second",
+		one + "/link/../../two":         "first", // The link leads to one/sub/dir, so this is one/two.
+		one + "/link/../..":             "first",
+		one + "/away":                   "second",
+		one + "/away/two.txt":           "second",
+		one + "/away/new.txt":           "second",
+		one + "/away/sub":               "second",
+		one + "/away/sub/..":            "second",
+		one + "/away/sub/../two.txt":    "second",
+		one + "/away/sub/deep/../..":    "second",
+		one + "/away/sub/deep/../../..": "",
+		one + "/away/back/..":           "first",
+		one + "/away/../one/sub":        "first",
+		two + "/back/dir":               "first",
+		root + "/alias/one/../two":      "second",
+		root + "/alias/one/file":        "first",
+		root + "/alias/../one/x":        "",
+		root + "/out/to-one/sub":        "first",
+		gone:                            "third",
+		gone + "/sub":                   "third",
+		root + "/alias/gone":            "third",
+		gone + "/../two":                "",
+		one + "/none/../../two":         "",
+		one + "/loop":                   "",
+		one + "/loop/../../two":         "",
+		one + "/lost":                   "",
+		one + "/lost/x":                 "",
+		one + "/file/../../two":         "",
+		one + "/file/x":                 "",
+		"/../../.." + two:               "second",
 	} {
-		row, err := ResolveSelector(Selector{Kind: SelectName, Value: in}, ctx)
-		if want == "" {
-			if err == nil {
-				t.Errorf("%s: selected %s", in, row.Path)
+		selectors := map[string]Selector{"name": {Kind: SelectName, Value: in}, "current": {Kind: SelectCurrent}}
+		for kind, selector := range selectors {
+			ctx.Current = in
+			row, err := ResolveSelector(selector, ctx)
+			if want == "" && err == nil || want != "" && (err != nil || row.Task != want) {
+				t.Errorf("%s %s: %q %v, want %q", kind, in, row.Task, err, want)
 			}
-		} else if err != nil || row.Path != want {
-			t.Errorf("%s: %q %v, want %s", in, row.Path, err, want)
 		}
 	}
 }
