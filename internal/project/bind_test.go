@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/arafathusayn/herdsman/internal/project"
+	sdkconfig "github.com/arafathusayn/herdsman/sdk/config"
 )
 
 const configName = "herdsman.config.toml"
@@ -457,4 +458,36 @@ func TestResolveTask(t *testing.T) {
 	boom := errors.New("boom")
 	_, err = s.ResolveTask("@", project.Scope{Folder: dir}, func(string) (string, bool, error) { return "", false, boom })
 	wantErr(t, err, boom)
+}
+
+func TestBindReadsQuotesInsideMultiLineStrings(t *testing.T) {
+	const other = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	section := "[project]\nid = \"" + other + "\"\nname = \"other\"\n"
+	for name, before := range map[string]string{
+		"escaped delimiter":          `note = """a \""" b"""` + "\n\n",
+		"escaped quote":              `note = """a \"""""` + "\n\n",
+		"escaped backslash":          `note = """a \\"""` + "\n\n",
+		"quote before the delimiter": `note = ["""a"""", "b"]` + "\n\n",
+		"literal quote at the end":   `note = ['''a'''', "b"]` + "\n\n",
+		"backslash in a literal":     `note = '''a \'''` + "\n\n",
+		"delimiter on a later line":  "note = \"\"\"\na \\\"\"\" b\n\"\"\"\n\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := openStore(t)
+			p := mustProject(t, s, "orchard")
+			dir := folder(t)
+			if err := os.WriteFile(filepath.Join(dir, configName), []byte(before+section), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sdkconfig.ReadFile(filepath.Join(dir, configName)); err != nil {
+				t.Fatalf("the fixture is not valid: %v", err)
+			}
+			if _, err := s.Bind(p.ID, dir); !errors.Is(err, project.ErrConflict) {
+				t.Fatalf("the section of project %s was not seen: %v", other, err)
+			}
+			if got := readConfig(t, dir); got != before+section {
+				t.Fatalf("config:\n%s", got)
+			}
+		})
+	}
 }

@@ -198,11 +198,11 @@ func (s *lineScanner) topLevel(line string) bool {
 	for i := 0; i < len(line); {
 		rest := line[i:]
 		if s.multi != "" {
-			end := strings.Index(rest, s.multi)
+			end := closingDelimiter(rest, s.multi)
 			if end < 0 {
 				return top
 			}
-			i += end + len(s.multi)
+			i += end
 			s.multi = ""
 			continue
 		}
@@ -225,6 +225,27 @@ func (s *lineScanner) topLevel(line string) bool {
 		}
 	}
 	return top
+}
+
+// closingDelimiter finds the end of a multi-line string in rest, just after its
+// delimiter, or returns -1. A backslash escapes the next character of a basic
+// string, and up to two quotes right before the delimiter belong to the value.
+func closingDelimiter(rest, delimiter string) int {
+	for i := 0; i < len(rest); i++ {
+		if rest[i] == '\\' && delimiter == `"""` {
+			i++
+			continue
+		}
+		if !strings.HasPrefix(rest[i:], delimiter) {
+			continue
+		}
+		end := i + len(delimiter)
+		for extra := 0; extra < 2 && end < len(rest) && rest[end] == delimiter[0]; extra++ {
+			end++
+		}
+		return end
+	}
+	return -1
 }
 
 // stringLength measures the one-line string that opens rest, with its quotes.
