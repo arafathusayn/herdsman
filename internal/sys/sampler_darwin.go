@@ -86,7 +86,7 @@ func tree(pid int) (Sample, error) {
 			}
 			continue
 		}
-		cpu, err := scaleTicks(uint64(info.ri_user_time)+uint64(info.ri_system_time), numer, denom)
+		cpu, err := scaleTicks(cpuTicks(info.ri_user_time, info.ri_system_time, info.ri_child_user_time, info.ri_child_system_time), numer, denom)
 		if err != nil {
 			return Sample{}, err
 		}
@@ -104,6 +104,10 @@ func tree(pid int) (Sample, error) {
 		out.FDs += fds
 	}
 	return out, nil
+}
+
+func cpuTicks(user, system, childUser, childSystem uint64) uint64 {
+	return user + system + childUser + childSystem
 }
 
 func self() (Sample, error) {

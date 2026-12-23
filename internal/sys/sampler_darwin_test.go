@@ -8,6 +8,9 @@ import (
 )
 
 func TestDarwinScaleAndChildren(t *testing.T) {
+	if got := cpuTicks(1, 2, 3, 4); got != 10 {
+		t.Errorf("cpuTicks = %d; want 10 including exited children", got)
+	}
 	got, err := scaleTicks(3, 125, 3)
 	if err != nil || got != 125*time.Nanosecond {
 		t.Errorf("scaleTicks(3,125,3) = %v, %v; want 125ns", got, err)
