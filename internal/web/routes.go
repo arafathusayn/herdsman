@@ -491,6 +491,12 @@ func (s *Server) createRoute(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, RouteResult{Code: "invalid_route", Field: field, Error: err.Error(), Steps: []RouteStep{}, Tabs: []string{}})
 		return
 	}
+	if s.cfg.RefuseAgentIn != nil {
+		if reason := s.cfg.RefuseAgentIn(p.folder); reason != "" {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": reason})
+			return
+		}
+	}
 	// The result travels in the job's completion message: once the browser
 	// leaves, the handler never reads what the queue's worker writes. The job
 	// saves the picks of a started route itself, so they do not depend on the

@@ -157,7 +157,7 @@ func runWeb(args []string, stdout, stderr io.Writer) error {
 	qr := !*noQR && isTerminal(stdout)
 	srv := &http.Server{
 		Handler: web.NewServer(client, hub, queue, web.Config{
-			Token: token, Redactor: redactor, RefuseAgentStart: webAgentRefusal(profile), Port: actual, Hosts: hosts, Inbox: *inbox, Executable: runningBinary(),
+			Token: token, Redactor: redactor, RefuseAgentStart: webAgentRefusal(profile), RefuseAgentIn: webFolderRefusal, Port: actual, Hosts: hosts, Inbox: *inbox, Executable: runningBinary(),
 			DaemonSocket: gateway,
 			Origins:      gatewayOrigins(clientURL),
 			Choices:      webChoices(),
