@@ -302,3 +302,63 @@ func itoa(n int) string {
 	}
 	return string(b[i:])
 }
+
+type g8CountingSampler struct{ calls int }
+
+func (s *g8CountingSampler) Sample() (sample, error) { s.calls++; return sample{}, nil }
+
+func TestModeOffStartsNothing(t *testing.T) {
+	smp := &g8CountingSampler{}
+	dir := filepath.Join(t.TempDir(), "flags")
+	opts := Options{Command: "web", Scenario: "idle", StateDir: dir,
+		Budgets: watchFile("linux", "web", "idle", limits.WatchdogBudget{PeakRSSBytes: 1}),
+		getenv:  mapGetenv(map[string]string{"HERDSMAN_WATCHDOG": "off"}), Stderr: &bytes.Buffer{}}
+	h := start(context.Background(), opts, smp, newFakeClock())
+	select {
+	case <-h.Done():
+	default:
+		t.Fatal("off did not return a closed handle")
+	}
+	h.Finish()
+	if smp.calls != 0 {
+		t.Fatalf("off sampled %d times", smp.calls)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("off created the flag folder: %v", err)
+	}
+}
+
+// Run with -overlay replacing internal/limits/budgets.json and
+// HERDSMAN_TEST_SHIPPED_BUDGETS=1 to cover the shipped limits.Load path.
+func TestShippedBudgetsReachStart(t *testing.T) {
+	f, err := limits.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Entries) == 0 {
+		if os.Getenv("HERDSMAN_TEST_SHIPPED_BUDGETS") == "1" {
+			t.Fatal("limits.Load returned an empty table under the shipped-budgets overlay")
+		}
+		t.Skip("no budgets committed")
+	}
+	dir := filepath.Join(t.TempDir(), "flags")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	opts := Options{Command: "web", Scenario: "idle", StateDir: dir, Interval: 5 * time.Millisecond,
+		Stderr: &stderr, Exit: func(int) {}, getenv: mapGetenv(map[string]string{"HERDSMAN_WATCHDOG": "exit"})}
+	h := Start(context.Background(), opts)
+	defer h.Stop()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		flags, _ := filepath.Glob(filepath.Join(dir, "*.flag"))
+		if len(flags) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("shipped budget path did not start a watcher: %q", stderr.String())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}

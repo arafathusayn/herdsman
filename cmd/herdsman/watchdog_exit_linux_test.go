@@ -138,6 +138,7 @@ func TestWatchdogExitLaunchViewRestoresTerminal(t *testing.T) {
 	markerDir := t.TempDir()
 	wdDir := t.TempDir()
 	_ = os.Chmod(wdDir, 0o700)
+	exitGate := filepath.Join(wdDir, "exitgate")
 	gate := filepath.Join(wdDir, "gate")
 	master, slave := openPTY(t)
 	_ = master

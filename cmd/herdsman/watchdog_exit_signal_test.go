@@ -493,7 +493,6 @@ func TestWatchdogExitNoSignalPrompt(t *testing.T) {
 						t.Fatal(err)
 					}
 					stdin = p
-					cmd.Stdin = p
 				}
 				env := append(extra, "HERDSMAN_TEST_MAIN=1", "HERDSMAN_TEST_WATCHDOG_FAST=1",
 					testWatchdogGateEnv+"="+gate, "HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=400", "HERDSMAN_WATCHDOG=exit", "HERDSMAN_WATCHDOG_DIR="+wdDir)
