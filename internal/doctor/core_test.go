@@ -6,7 +6,17 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/arafathusayn/herdsman/internal/herdr"
 )
+
+func holders(commands ...string) []herdr.Process {
+	var out []herdr.Process
+	for _, command := range commands {
+		out = append(out, herdr.Process{Command: command})
+	}
+	return out
+}
 
 // The holder command lines are the ones herdr-core 0.1.19 shows: under the
 // name hc when hc started the core, under herdr-core when the Herdr app did.
@@ -14,6 +24,7 @@ func TestCheckCore(t *testing.T) {
 	const (
 		hold    = "/opt/bin/hc hold --socket /run/herdr-core/default.holder.3cd8168b.sock"
 		appHold = "/opt/bin/herdr-core hold --socket /state/herdr-core/default/default.holder.8f6529c6.sock"
+		bundle  = "/Users/u/.local/share/herdr-core/active/Herdr Core.app/Contents/MacOS/herdr-core"
 	)
 	cases := []struct {
 		name   string
@@ -25,10 +36,11 @@ func TestCheckCore(t *testing.T) {
 		{name: "not installed"},
 		{name: "not running", state: &CoreState{Version: "hc 0.1.19"}, level: OK, detail: "hc 0.1.19 is not running"},
 		{name: "no live terminal", state: &CoreState{Version: "hc 0.1.19", Running: true}, level: OK, detail: "no live terminal"},
-		{name: "a holder named hc", state: &CoreState{Version: "hc 0.1.19", Running: true, Holders: []string{hold}}, level: OK, detail: "knows its holder process (hc hold)"},
-		{name: "a holder named herdr-core", state: &CoreState{Version: "hc 0.1.19", Running: true, Holders: []string{appHold}}, level: OK, detail: "knows its holder process (herdr-core hold)"},
-		{name: "a renamed subcommand", state: &CoreState{Version: "hc 0.2.0", Running: true, Holders: []string{"/opt/bin/hc keep --socket /run/x.sock"}}, level: OK, detail: "(hc keep)"},
-		{name: "a holder under another program", state: &CoreState{Version: "hc 0.2.0", Running: true, Holders: []string{hold, "/opt/libexec/hc-holder --socket /run/x.sock"}}, level: Fail, detail: "hc 0.2.0: the launcher check does not know its holder process (hc-holder --socket)"},
+		{name: "a holder named hc", state: &CoreState{Version: "hc 0.1.19", Running: true, Holders: holders(hold)}, level: OK, detail: "knows its holder process (hc hold)"},
+		{name: "a holder named herdr-core", state: &CoreState{Version: "hc 0.1.19", Running: true, Holders: holders(appHold)}, level: OK, detail: "knows its holder process (herdr-core hold)"},
+		{name: "a holder in the app's bundle", state: &CoreState{Version: "hc 0.1.23", Running: true, Holders: []herdr.Process{{Name: bundle, Command: bundle + " hold --socket /run/x.sock"}}}, level: OK, detail: "knows its holder process (herdr-core hold)"},
+		{name: "a renamed subcommand", state: &CoreState{Version: "hc 0.2.0", Running: true, Holders: holders("/opt/bin/hc keep --socket /run/x.sock")}, level: OK, detail: "(hc keep)"},
+		{name: "a holder under another program", state: &CoreState{Version: "hc 0.2.0", Running: true, Holders: holders(hold, "/opt/libexec/hc-holder --socket /run/x.sock")}, level: Fail, detail: "hc 0.2.0: the launcher check does not know its holder process (hc-holder --socket)"},
 		{name: "the status cannot be read", err: errors.New("hc server status: no holders list"), level: Warn, detail: "not tested against herdr-core: hc server status: no holders list"},
 	}
 	for _, tc := range cases {
@@ -58,7 +70,7 @@ func TestNoCoreProbeAddsNoLine(t *testing.T) {
 func TestAnUnknownHolderFailsTheReport(t *testing.T) {
 	p := fakes(t, nil)
 	p.Core = func(context.Context) (*CoreState, error) {
-		return &CoreState{Version: "hc 0.2.0", Running: true, Holders: []string{"/opt/libexec/hc-holder"}}, nil
+		return &CoreState{Version: "hc 0.2.0", Running: true, Holders: holders("/opt/libexec/hc-holder")}, nil
 	}
 	if !Failed(run(t, p)) {
 		t.Fatal("an unknown holder did not fail the report")
@@ -103,7 +115,7 @@ func TestProcessName(t *testing.T) {
 		"hc":                                    "hc",
 		"":                                      "no command line",
 	} {
-		if got := processName(command); got != want {
+		if got := processName(herdr.Process{Command: command}); got != want {
 			t.Errorf("processName(%q) = %q, want %q", command, got, want)
 		}
 	}

@@ -24,14 +24,13 @@ type CoreState struct {
 	Version string
 	// Running says a herdr-core process is in the process table.
 	Running bool
-	// Holders are the command lines of the holder processes the running core
-	// lists, as the process table shows them.
-	Holders []string
+	// Holders are the holder processes the running core lists.
+	Holders []herdr.Process
 }
 
 // checkCore tests what the launcher check assumes about herdr-core against the
 // installed program: that a holder, the parent of each terminal's program,
-// runs under a name herdr.IsCoreProcess knows. A change in herdr-core that
+// runs under a name herdr.Process.IsCore knows. A change in herdr-core that
 // breaks the assumption would otherwise go unseen, and a command started
 // through herdr-core would pass as typed by a person. It reads what a running
 // core reports and starts nothing, so with no live terminal there is nothing
@@ -53,8 +52,8 @@ func checkCore(ctx context.Context, p Probes, add adder) {
 		add(OK, "herdr-core", st.Version+" has no live terminal, so the launcher check is not tested against it")
 	default:
 		for _, holder := range st.Holders {
-			if !herdr.IsCoreProcess(holder) {
-				add(Fail, "herdr-core", fmt.Sprintf("%s: the launcher check does not know its holder process (%s), so a command started through herdr-core passes as typed by a person; update herdsman", st.Version, processName(holder)))
+			if !holder.IsCore() {
+				add(Fail, "herdr-core", fmt.Sprintf("%s: the launcher check does not know its holder process (%s), so a command started through herdr-core passes as typed by a person; update herdsman, or report this if it is the newest", st.Version, processName(holder)))
 				return
 			}
 		}
@@ -62,15 +61,14 @@ func checkCore(ctx context.Context, p Probes, add adder) {
 	}
 }
 
-// processName shortens a command line to its program's name and first
-// argument, such as "hc hold".
-func processName(command string) string {
-	words := strings.Fields(command)
-	if len(words) == 0 {
+// processName shortens a process to its program's name and first argument,
+// such as "hc hold".
+func processName(p herdr.Process) string {
+	program, args := p.Split()
+	if program == "" {
 		return "no command line"
 	}
-	words[0] = filepath.Base(words[0])
-	return strings.Join(words[:min(len(words), 2)], " ")
+	return strings.Join(append([]string{filepath.Base(program)}, args[:min(len(args), 1)]...), " ")
 }
 
 // coreState reads the installed herdr-core, or returns nil when none is on
@@ -151,11 +149,13 @@ func coreStateOf(ctx context.Context, binary, socket string) (*CoreState, error)
 		return nil, fmt.Errorf("%s --version: %w", name, err)
 	}
 	st := &CoreState{Version: strings.TrimSpace(string(out))}
-	table, err := exec.CommandContext(ctx, "ps", "-axo", "command=").Output()
+	table, err := exec.CommandContext(ctx, "ps", "-axo", "comm=").Output()
 	if err != nil {
 		return nil, fmt.Errorf("read the process table: %w", err)
 	}
-	st.Running = slices.ContainsFunc(strings.Split(string(table), "\n"), herdr.IsCoreProcess)
+	st.Running = slices.ContainsFunc(strings.Split(string(table), "\n"), func(name string) bool {
+		return herdr.Process{Name: name, Command: name}.IsCore()
+	})
 	if !st.Running {
 		return st, nil
 	}
@@ -172,8 +172,12 @@ func coreStateOf(ctx context.Context, binary, socket string) (*CoreState, error)
 		if err != nil {
 			continue // the holder ended after the core listed it
 		}
+		name, err := herdr.ProcessName(ctx, pid)
+		if err != nil {
+			continue
+		}
 		if command := strings.TrimSpace(string(row)); command != "" {
-			st.Holders = append(st.Holders, command)
+			st.Holders = append(st.Holders, herdr.Process{Name: name, Command: command})
 		}
 	}
 	return st, nil
