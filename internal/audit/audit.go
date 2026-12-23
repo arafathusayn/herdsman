@@ -562,16 +562,55 @@ var wrappers = []string{"env", "exec", "nohup", "time", "command", "builtin", "s
 var interpreters = regexp.MustCompile(`^(bash|sh|zsh|dash|ksh|fish|python|python2|python3|python3\..*|perl|ruby|node|deno|bun|php|lua|osascript|tclsh|awk|gawk|mawk)$`)
 
 // maskQuotedText replaces quoted argument text. Text at the start of a
-// command stays: there a quoted path with a space still runs a program.
+// command stays: there a quoted path with a space still runs a program. Inside
+// double quotes a single quote is a plain character, so text between two of
+// them stays when a command substitution in it runs, and never reaches past
+// the closing double quote.
 func maskQuotedText(cmd string) string {
 	var out strings.Builder
 	last := 0
-	for _, loc := range quotedText.FindAllStringIndex(cmd, -1) {
-		if startsCommand(cmd[:loc[0]]) {
-			continue
+	// One entry for the command and one for each substitution or group open in
+	// it: how it closes, and whether a double-quoted string is open there.
+	type scope struct {
+		close  byte
+		double bool
+	}
+	scopes := []scope{{}}
+	for i := 0; i < len(cmd); i++ {
+		in := &scopes[len(scopes)-1]
+		switch c := cmd[i]; {
+		case c == '\\':
+			i++
+		case c == '"':
+			in.double = !in.double
+		case len(scopes) > 1 && c == in.close && !in.double:
+			scopes = scopes[:len(scopes)-1]
+		case c == '`':
+			scopes = append(scopes, scope{close: '`'})
+		case strings.HasPrefix(cmd[i:], "$("):
+			scopes = append(scopes, scope{close: ')'})
+			i++
+		case c == '(' && !in.double:
+			scopes = append(scopes, scope{close: ')'})
+		case c == '\'':
+			stops := "'\n"
+			if in.double {
+				stops = "'\n\"`"
+			}
+			end := strings.IndexAny(cmd[i+1:], stops)
+			if end < 0 || cmd[i+1+end] != '\'' {
+				continue // an apostrophe, as in the text of a here-document
+			}
+			if in.double && strings.Contains(cmd[i:i+1+end], "$(") {
+				continue
+			}
+			end += i + 2
+			if quotedText.MatchString(cmd[i:end]) && !startsCommand(cmd[:i]) {
+				out.WriteString(cmd[last:i] + "Q")
+				last = end
+			}
+			i = end - 1
 		}
-		out.WriteString(cmd[last:loc[0]] + "Q")
-		last = loc[1]
 	}
 	out.WriteString(cmd[last:])
 	return out.String()
