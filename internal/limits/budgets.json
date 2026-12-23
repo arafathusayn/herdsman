@@ -8,6 +8,7 @@
     "fd_delta": 2
   },
   "watchdog_slack": {
+    "cpu_min_ms_per_30s": 3000,
     "cpu_multiplier": 2,
     "peak_rss_extra": "max(8MiB,20%)",
     "growth_multiplier": 2,

@@ -26,6 +26,7 @@ const (
 	GrowthBudgetBytes         = int64(2 << 20)
 	FDeltaBudget              = int64(2)
 	WatchdogCPUMultiplier     = 2.0
+	WatchdogMinCPUPer30SMS    = 3000.0
 	WatchdogPeakMinExtraBytes = int64(8 << 20)
 	WatchdogGrowthMultiplier  = 2.0
 	WatchdogFDeltaMultiplier  = 2.0
@@ -55,6 +56,7 @@ type Formula struct {
 }
 
 type WatchdogSlack struct {
+	CPUMinPer30SMS   float64 `json:"cpu_min_ms_per_30s"`
 	CPUMultiplier    float64 `json:"cpu_multiplier"`
 	PeakRSSExtra     string  `json:"peak_rss_extra"`
 	GrowthMultiplier float64 `json:"growth_multiplier"`
@@ -197,7 +199,7 @@ func defaultFormula() Formula {
 }
 
 func defaultWatchdogSlack() WatchdogSlack {
-	return WatchdogSlack{CPUMultiplier: WatchdogCPUMultiplier, PeakRSSExtra: "max(8MiB,20%)",
+	return WatchdogSlack{CPUMinPer30SMS: WatchdogMinCPUPer30SMS, CPUMultiplier: WatchdogCPUMultiplier, PeakRSSExtra: "max(8MiB,20%)",
 		GrowthMultiplier: WatchdogGrowthMultiplier, FDeltaMultiplier: WatchdogFDeltaMultiplier}
 }
 
@@ -223,7 +225,7 @@ func parseFile(data []byte) (*File, error) {
 	if f.Formula.CPU == "" || f.Formula.PeakRSS == "" || f.Formula.Growth == "" || f.Formula.FDelta <= 0 {
 		return nil, errors.New("budgets formula is incomplete")
 	}
-	if f.WatchdogSlack.CPUMultiplier <= 0 || f.WatchdogSlack.PeakRSSExtra == "" ||
+	if f.WatchdogSlack.CPUMinPer30SMS <= 0 || f.WatchdogSlack.CPUMultiplier <= 0 || f.WatchdogSlack.PeakRSSExtra == "" ||
 		f.WatchdogSlack.GrowthMultiplier <= 0 || f.WatchdogSlack.FDeltaMultiplier <= 0 {
 		return nil, errors.New("budgets watchdog_slack is incomplete")
 	}
@@ -334,7 +336,9 @@ func ComputeEntry(meta EntryMeta, jobs []Baseline) (Entry, error) {
 	peakExtra := int64(math.Ceil(math.Max(float64(RSSMinExtraBytes), 0.25*float64(base.PeakRSSBytesMedian))))
 	peakBudget := base.PeakRSSBytesMedian + peakExtra
 	watchdogPeakExtra := int64(math.Ceil(math.Max(float64(WatchdogPeakMinExtraBytes), 0.20*float64(peakBudget))))
-	watchdogCPU := cpuBudget * WatchdogCPUMultiplier * float64(WatchdogWindowMS) / float64(meta.WindowMS)
+	// A normally busy command (mcp ~360ms/30s) must not trip the watchdog;
+	// the floor leaves it to find a spinning command (~30000ms/30s).
+	watchdogCPU := math.Max(cpuBudget*WatchdogCPUMultiplier*float64(WatchdogWindowMS)/float64(meta.WindowMS), WatchdogMinCPUPer30SMS)
 	return Entry{
 		OS: meta.OS, Arch: meta.Arch, RunnerImage: meta.RunnerImage, GoVersion: meta.GoVersion,
 		Command: meta.Command, Scenario: meta.Scenario, WindowMS: meta.WindowMS, Runs: len(jobs),

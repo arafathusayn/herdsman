@@ -37,8 +37,15 @@ func TestEmbeddedBudgetsSchema(t *testing.T) {
 	if f.WatchdogSlack.CPUMultiplier != 2 || f.WatchdogSlack.PeakRSSExtra == "" || f.WatchdogSlack.GrowthMultiplier != 2 || f.WatchdogSlack.FDeltaMultiplier != 2 {
 		t.Errorf("watchdog slack = %+v", f.WatchdogSlack)
 	}
+	slackJSON, err := json.Marshal(f.WatchdogSlack)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(slackJSON), `"cpu_min_ms_per_30s":3000`) {
+		t.Errorf("watchdog slack JSON = %s; want cpu_min_ms_per_30s 3000", slackJSON)
+	}
 	if _, err := parseFile([]byte(`{"schema":1,"unknown":true,"formula":{"cpu":"x","peak_rss":"x","growth":"x","fd_delta":2},` +
-		`"watchdog_slack":{"cpu_multiplier":2,"peak_rss_extra":"x","growth_multiplier":2,"fd_multiplier":2},"entries":[]}`)); err == nil {
+		`"watchdog_slack":{"cpu_min_ms_per_30s":3000,"cpu_multiplier":2,"peak_rss_extra":"x","growth_multiplier":2,"fd_multiplier":2},"entries":[]}`)); err == nil {
 		t.Error("strict decode accepted unknown field")
 	}
 }
@@ -73,8 +80,8 @@ func TestBudgetFormulaFromFiveRuns(t *testing.T) {
 	if e.Budgets.GrowthBytes != 2<<20 || e.Budgets.FDelta != 2 {
 		t.Errorf("growth/fd = %d/%d; want 2MiB/2", e.Budgets.GrowthBytes, e.Budgets.FDelta)
 	}
-	if e.Watchdog.CPUMSPer30S != 270 {
-		t.Errorf("watchdog cpu/30s = %v; want 270", e.Watchdog.CPUMSPer30S)
+	if e.Watchdog.CPUMSPer30S != 3000 {
+		t.Errorf("watchdog cpu/30s = %v; want floor 3000", e.Watchdog.CPUMSPer30S)
 	}
 	if e.Watchdog.PeakRSSBytes != 150<<20 {
 		t.Errorf("watchdog peak = %d; want 150 MiB", e.Watchdog.PeakRSSBytes)
@@ -100,6 +107,35 @@ func TestBudgetFormulaFromFiveRuns(t *testing.T) {
 	if lowEntry.Budgets.PeakRSSBytes != 11<<20 {
 		t.Errorf("peak floor = %d; want 11 MiB (1 + 10)", lowEntry.Budgets.PeakRSSBytes)
 	}
+	if lowEntry.Watchdog.CPUMSPer30S != 3000 {
+		t.Errorf("low watchdog cpu/30s = %v; want floor 3000", lowEntry.Watchdog.CPUMSPer30S)
+	}
+	high := []Baseline{
+		{CPUMSMedian: 400, PeakRSSBytesMedian: 100 << 20},
+		{CPUMSMedian: 400, PeakRSSBytesMedian: 100 << 20},
+		{CPUMSMedian: 400, PeakRSSBytesMedian: 100 << 20},
+		{CPUMSMedian: 400, PeakRSSBytesMedian: 100 << 20},
+		{CPUMSMedian: 400, PeakRSSBytesMedian: 100 << 20},
+	}
+	hi, err := ComputeEntry(meta, high)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hi.Budgets.CPUMS != 1200 {
+		t.Errorf("high cpu budget = %v; want 1200 (floor not on harness budget)", hi.Budgets.CPUMS)
+	}
+	if hi.Watchdog.CPUMSPer30S != 3600 {
+		t.Errorf("high watchdog cpu/30s = %v; want 3600", hi.Watchdog.CPUMSPer30S)
+	}
+	highScaled := meta
+	highScaled.WindowMS = 10000
+	hs, err := ComputeEntry(highScaled, high)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hs.Budgets.CPUMS != 1200 || hs.Watchdog.CPUMSPer30S != 7200 {
+		t.Errorf("high 10s budget/watchdog = %v/%v; want 1200/7200", hs.Budgets.CPUMS, hs.Watchdog.CPUMSPer30S)
+	}
 	if _, err := ComputeEntry(meta, jobs[:4]); err == nil {
 		t.Error("ComputeEntry accepted 4 runs; want error")
 	}
@@ -109,8 +145,11 @@ func TestBudgetFormulaFromFiveRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.Watchdog.CPUMSPer30S != 540 {
-		t.Errorf("watchdog cpu/30s at 10s window = %v; want 540", s.Watchdog.CPUMSPer30S)
+	if s.Budgets.CPUMS != 90 {
+		t.Errorf("10s cpu budget = %v; want 90 unchanged", s.Budgets.CPUMS)
+	}
+	if s.Watchdog.CPUMSPer30S != 3000 {
+		t.Errorf("watchdog cpu/30s at 10s window = %v; want floor 3000", s.Watchdog.CPUMSPer30S)
 	}
 }
 
@@ -241,7 +280,7 @@ func TestBuildBudgetsRejectsNonOKScenario(t *testing.T) {
 
 func TestParseFileRejectsInvalid(t *testing.T) {
 	good := `{"schema":1,"formula":{"cpu":"x","peak_rss":"x","growth":"x","fd_delta":2},` +
-		`"watchdog_slack":{"cpu_multiplier":2,"peak_rss_extra":"x","growth_multiplier":2,"fd_multiplier":2},` +
+		`"watchdog_slack":{"cpu_min_ms_per_30s":3000,"cpu_multiplier":2,"peak_rss_extra":"x","growth_multiplier":2,"fd_multiplier":2},` +
 		`"entries":[{"os":"linux","arch":"amd64","command":"wait","scenario":"idle","window_ms":20000,` +
 		`"baseline":{"cpu_ms_median":1},"budgets":{"cpu_ms":1},"watchdog":{"cpu_ms_per_30s":1}}]}`
 	if _, err := parseFile([]byte(good)); err != nil {
@@ -358,7 +397,7 @@ func TestBuildBudgetsRejectsEmptyScenarios(t *testing.T) {
 
 func TestParseFileValidationEdges(t *testing.T) {
 	base := `{"schema":1,"formula":{"cpu":"x","peak_rss":"x","growth":"x","fd_delta":2},` +
-		`"watchdog_slack":{"cpu_multiplier":2,"peak_rss_extra":"x","growth_multiplier":2,"fd_multiplier":2},"entries":%s}`
+		`"watchdog_slack":{"cpu_min_ms_per_30s":3000,"cpu_multiplier":2,"peak_rss_extra":"x","growth_multiplier":2,"fd_multiplier":2},"entries":%s}`
 	valid := strings.Replace(base, `%s`, `[]`, 1)
 	if _, err := parseFile([]byte(valid)); err != nil {
 		t.Fatalf("empty entries rejected: %v", err)
@@ -368,6 +407,8 @@ func TestParseFileValidationEdges(t *testing.T) {
 		{"schema", strings.Replace(valid, `"schema":1`, `"schema":2`, 1)},
 		{"nil entries", strings.Replace(base, `%s`, `null`, 1)},
 		{"slack", strings.Replace(valid, `"cpu_multiplier":2`, `"cpu_multiplier":0`, 1)},
+		{"missing cpu floor", strings.Replace(valid, `"cpu_min_ms_per_30s":3000,`, ``, 1)},
+		{"zero cpu floor", strings.Replace(valid, `"cpu_min_ms_per_30s":3000`, `"cpu_min_ms_per_30s":0`, 1)},
 	}
 	for _, tc := range cases {
 		if _, err := parseFile([]byte(tc.data)); err == nil {
