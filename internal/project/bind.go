@@ -183,6 +183,7 @@ type config struct {
 	nameLine int
 	id       string
 	name     string
+	open     bool // the last line has no newline
 }
 
 // lineScanner tracks whether a line begins at the top level of the file, which
@@ -266,6 +267,7 @@ func parseConfig(path, text string) (*config, error) {
 	cfg := &config{start: -1, idLine: -1, nameLine: -1}
 	if text != "" {
 		cfg.lines = strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+		cfg.open = !strings.HasSuffix(text, "\n")
 	}
 	var scan lineScanner
 	inRoot := true
@@ -430,7 +432,11 @@ func (cfg *config) text() string {
 	if len(cfg.lines) == 0 {
 		return ""
 	}
-	return strings.Join(cfg.lines, "\n") + "\n"
+	text := strings.Join(cfg.lines, "\n")
+	if cfg.open {
+		return text
+	}
+	return text + "\n"
 }
 
 // readConfig returns the file's text; a missing file or folder reads as empty.

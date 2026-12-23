@@ -491,3 +491,37 @@ func TestBindReadsQuotesInsideMultiLineStrings(t *testing.T) {
 		})
 	}
 }
+
+func TestBindKeepsAMissingFinalNewline(t *testing.T) {
+	s, _ := openStore(t)
+	p := mustProject(t, s, "orchard")
+	for _, before := range []string{"[merge]\nland = \"pr\"", "[merge]\nland = \"pr\"\n"} {
+		dir := folder(t)
+		if err := os.WriteFile(filepath.Join(dir, configName), []byte(before), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Bind(p.ID, dir); err != nil {
+			t.Fatal(err)
+		}
+		if b, ok, err := project.FindBinding(dir); err != nil || !ok || b.ID != p.ID {
+			t.Fatalf("%+v %v %v", b, ok, err)
+		}
+		if _, err := s.Unbind(dir); err != nil {
+			t.Fatal(err)
+		}
+		if got := readConfig(t, dir); got != before {
+			t.Errorf("got %q, want %q", got, before)
+		}
+	}
+	dir := folder(t)
+	before := "[project]\nid = \"" + p.ID + "\"\nname = \"old\"\n\n[merge]\nland = \"pr\""
+	if err := os.WriteFile(filepath.Join(dir, configName), []byte(before), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Bind(p.ID, dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := readConfig(t, dir); got != strings.Replace(before, "old", "orchard", 1) {
+		t.Errorf("got %q", got)
+	}
+}
