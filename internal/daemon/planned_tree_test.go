@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/gitrefs"
 	"github.com/arafathusayn/herdsman/internal/ledger"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/wtree"
@@ -132,72 +134,232 @@ func TestARecordFollowsOnlyItsOwnMovedTree(t *testing.T) {
 	}
 }
 
-// A record whose tree cannot be told is nobody's.
-func TestARecordWhoseTreeCannotBeToldIsRefused(t *testing.T) {
-	for name, change := range map[string]func(*testing.T, *cleanFixture, map[string]string) []string{
-		"the tree was removed": func(t *testing.T, f *cleanFixture, trees map[string]string) []string {
+// A record is the tree's that it was made for, wherever git moved it, or else
+// nobody's. One of an earlier version does not say which tree that is, so it is
+// nobody's once anything speaks against the tree at its path.
+func TestARecordIsOnlyItsOwnTrees(t *testing.T) {
+	// Each returns where the recorded tree is by now, and the others that have
+	// its name, its path or its branch.
+	for name, change := range map[string]func(*testing.T, *cleanFixture, map[string]string) (string, []string){
+		"the tree was removed": func(t *testing.T, f *cleanFixture, trees map[string]string) (string, []string) {
 			fixtureGit(t, f.main, "worktree", "remove", trees["b"])
-			return []string{trees["a"]}
+			return "", []string{trees["a"]}
 		},
-		"a new tree took its path": func(t *testing.T, f *cleanFixture, trees map[string]string) []string {
+		"a new tree took its path": func(t *testing.T, f *cleanFixture, trees map[string]string) (string, []string) {
 			moved := filepath.Join(f.folder("c"), "foo")
 			f.move(trees["b"], moved)
 			fixtureGit(t, f.main, "worktree", "add", "-q", "-b", "newer", trees["b"])
-			return []string{trees["a"], trees["b"], moved}
+			return moved, []string{trees["a"], trees["b"]}
 		},
-		"two trees have its name and branch": func(t *testing.T, f *cleanFixture, trees map[string]string) []string {
+		"two trees have its name and branch": func(t *testing.T, f *cleanFixture, trees map[string]string) (string, []string) {
 			moved, twin := filepath.Join(f.folder("c"), "foo"), filepath.Join(f.folder("d"), "foo")
 			f.move(trees["b"], moved)
 			fixtureGit(t, f.main, "worktree", "add", "-q", "--force", twin, "b/foo")
-			return []string{trees["a"], moved, twin}
+			return moved, []string{trees["a"], twin}
 		},
-		"it was moved to another name": func(t *testing.T, f *cleanFixture, trees map[string]string) []string {
+		"it was moved to another name": func(t *testing.T, f *cleanFixture, trees map[string]string) (string, []string) {
 			f.move(trees["b"], trees["b"]+"-saved")
 			fixtureGit(t, f.main, "worktree", "add", "-q", "-b", "newer", trees["b"])
-			return []string{trees["a"], trees["b"]}
+			return trees["b"] + "-saved", []string{trees["a"], trees["b"]}
 		},
-		"its branch is out in two places": func(t *testing.T, f *cleanFixture, trees map[string]string) []string {
+		"its branch is out in two places": func(t *testing.T, f *cleanFixture, trees map[string]string) (string, []string) {
 			f.move(trees["b"], trees["b"]+"-saved")
 			fixtureGit(t, f.main, "worktree", "add", "-q", "--force", trees["b"], "b/foo")
-			return []string{trees["a"], trees["b"]}
+			return trees["b"] + "-saved", []string{trees["a"], trees["b"]}
 		},
-		"a later tree took its path when it had left its branch": func(t *testing.T, f *cleanFixture, trees map[string]string) []string {
+		"a later tree took its path when it had left its branch": func(t *testing.T, f *cleanFixture, trees map[string]string) (string, []string) {
 			fixtureGit(t, trees["b"], "switch", "-q", "--detach")
 			f.move(trees["b"], trees["b"]+"-saved")
 			fixtureGit(t, f.main, "worktree", "add", "-q", "-b", "newer", trees["b"])
-			f.madeLater(trees["b"])
-			return []string{trees["a"], trees["b"]}
+			return trees["b"] + "-saved", []string{trees["a"], trees["b"]}
 		},
-		"a later tree took its name and branch": func(t *testing.T, f *cleanFixture, trees map[string]string) []string {
+		"a later tree took its path and branch": func(t *testing.T, f *cleanFixture, trees map[string]string) (string, []string) {
+			fixtureGit(t, f.main, "worktree", "remove", trees["b"])
+			fixtureGit(t, f.main, "worktree", "add", "-q", trees["b"], "b/foo")
+			f.madeLater(trees["b"])
+			return "", []string{trees["a"], trees["b"]}
+		},
+		"a later tree took its name and branch": func(t *testing.T, f *cleanFixture, trees map[string]string) (string, []string) {
 			later := filepath.Join(f.folder("c"), "foo")
 			fixtureGit(t, f.main, "worktree", "remove", trees["b"])
 			fixtureGit(t, f.main, "worktree", "add", "-q", later, "b/foo")
-			f.madeLater(later)
-			return []string{trees["a"], later}
+			return "", []string{trees["a"], later}
 		},
+		"a clone has its name and branch": func(t *testing.T, f *cleanFixture, trees map[string]string) (string, []string) {
+			clone := filepath.Join(f.folder("c"), "foo")
+			fixtureGit(t, f.main, "clone", "-q", "-b", "b/foo", f.main, clone)
+			f.record("clone", "b/foo", clone)
+			f.move(trees["b"], trees["b"]+"-saved")
+			return trees["b"] + "-saved", []string{trees["a"]}
+		},
+	} {
+		for _, earlier := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, of an earlier version %t", name, earlier), func(t *testing.T) {
+				f, trees := namesakes(t, "b")
+				f.serve(trees["b"])
+				if earlier {
+					f.recordEarlier("foo", "b/foo", trees["b"])
+				}
+				own, others := change(t, f, trees)
+				for _, path := range others {
+					if plans, err := f.stopPlan(WorktreeTeardownPlanRequest{Selector: path}); err == nil || !strings.Contains(err.Error(), trees["b"]) || !strings.Contains(err.Error(), path) {
+						t.Errorf("%s: %+v %v", path, plans, err)
+					}
+					if _, err := f.svc.LedgerHealth(t.Context(), WorktreeLedgerHealthRequest{Dir: path}); err == nil {
+						t.Errorf("%s: its health was answered with another tree's records", path)
+					}
+					if _, err := f.svc.ResourceAdd(t.Context(), WorktreeResourceAddRequest{Dir: path, Execution: "zz", Kind: ledger.KindPort, ID: "5"}); err == nil {
+						t.Errorf("%s: a resource was recorded for another tree", path)
+					}
+				}
+				// The clone of one case is a task of its own.
+				ofTask := func(plans []string) []string {
+					return slices.DeleteFunc(plans, func(path string) bool { return path == filepath.Join(f.root, "c", "foo") && path != own })
+				}
+				var want []string
+				if own != "" {
+					plans, err := f.stopPlan(WorktreeTeardownPlanRequest{Selector: own})
+					found := err == nil && len(plans) == 1 && len(plans[0].Lines) == 1
+					if found == earlier {
+						t.Errorf("%s: %+v %v", own, plans, err)
+					}
+					if !earlier {
+						want = []string{own}
+					}
+				}
+				stops, err := f.svc.TeardownPlan(t.Context(), WorktreeTeardownPlanRequest{Dir: f.main, All: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				cleans := f.plan(WorktreeCleanPlanRequest{All: true})
+				var stopped, cleaned []string
+				for _, plan := range stops.Plans {
+					stopped = append(stopped, plan.Worktree)
+				}
+				for _, plan := range cleans.Plans {
+					cleaned = append(cleaned, plan.Path)
+				}
+				if !slices.Equal(ofTask(stopped), want) || !slices.Equal(ofTask(cleaned), want) {
+					t.Errorf("a pass stops %v and cleans %v, want %v", stopped, cleaned, want)
+				}
+				for _, path := range others {
+					skipped := func(warning string) bool { return strings.HasPrefix(warning, "skipped "+path+": ledger: task \"foo\"") }
+					if !slices.ContainsFunc(stops.Warnings, skipped) || !slices.ContainsFunc(cleans.Warnings, skipped) {
+						t.Errorf("nothing says why %s was skipped: %q %q", path, stops.Warnings, cleans.Warnings)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A tree's record says what it is known by from the start, whether the tree was
+// made or restored, and is linked or a clone.
+func TestARecordIsMadeWithWhatItsTreeIsKnownBy(t *testing.T) {
+	f, trees := namesakes(t, "b")
+	known := func(task, tree string) {
+		t.Helper()
+		now, err := gitrefs.IdentityAt(filepath.Join(f.main, ".git"), tree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := f.recorded(task); !got.Tree.SameTree(now) || got.Path != tree {
+			t.Errorf("%s is recorded as %+v, and is %+v", tree, got, now)
+		}
+	}
+	made, err := f.svc.New(t.Context(), WorktreeNewRequest{Dir: f.main, Task: "made"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	known("made", made.Path)
+	clone := filepath.Join(f.root, "clone")
+	fixtureGit(t, f.main, "clone", "-q", f.main, clone)
+	r, err := f.svc.open(t.Context(), f.main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.close()
+	if err := applyRecord(t.Context(), r, treeSpec{Main: f.main, Task: "clone", Branch: "main", Path: clone, OwnClone: true}); err != nil {
+		t.Fatal(err)
+	}
+	known("clone", clone)
+
+	reports := f.cleanPlanned(f.plan(WorktreeCleanPlanRequest{Selector: trees["b"]}).Plans)
+	if reports[0].Error != "" {
+		t.Fatalf("%+v", reports)
+	}
+	recovery, closeStore, err := f.svc.recovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore()
+	restored, err := recovery.Undo(t.Context(), ops.UndoRequest{Snapshot: reports[0].Snapshot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordRestoredTree(t.Context(), recovery, reports[0].Snapshot, restored.Target); err != nil {
+		t.Fatal(err)
+	}
+	known("foo", trees["b"])
+}
+
+// A record of an earlier version gets what its tree is known by from what
+// writes the state anyway, and not from a look.
+func TestARecordOfAnEarlierVersionLearnsItsTree(t *testing.T) {
+	for name, act := range map[string]struct {
+		run    func(f *cleanFixture, tree string) error
+		learns bool
+	}{
+		"go": {func(f *cleanFixture, tree string) error {
+			_, err := f.svc.Go(f.t.Context(), WorktreeGoRequest{Dir: f.main, Selector: tree})
+			return err
+		}, true},
+		"resource add": {func(f *cleanFixture, tree string) error {
+			_, err := f.svc.ResourceAdd(f.t.Context(), WorktreeResourceAddRequest{Dir: tree, Execution: "zz", Kind: ledger.KindPort, ID: "5"})
+			return err
+		}, true},
+		"teardown": {func(f *cleanFixture, tree string) error {
+			plans, err := f.stopPlan(WorktreeTeardownPlanRequest{Selector: tree})
+			if err == nil && f.stop(plans)[0].Error != "" {
+				err = fmt.Errorf("%+v", f.stop(plans))
+			}
+			return err
+		}, true},
+		"looks": {func(f *cleanFixture, tree string) error {
+			f.plan(WorktreeCleanPlanRequest{Selector: tree})
+			if _, err := f.svc.List(f.t.Context(), WorktreeListRequest{Dir: f.main, Full: true}); err != nil {
+				return err
+			}
+			_, err := f.stopPlan(WorktreeTeardownPlanRequest{Selector: tree})
+			return err
+		}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, trees := namesakes(t, "b")
-			f.serve(trees["b"])
-			for _, path := range change(t, f, trees) {
-				if plans, err := f.stopPlan(WorktreeTeardownPlanRequest{Selector: path}); err == nil || !strings.Contains(err.Error(), trees["b"]) {
-					t.Errorf("%s: %+v %v", path, plans, err)
-				}
-				if _, err := f.svc.LedgerHealth(context.Background(), WorktreeLedgerHealthRequest{Dir: path}); err == nil {
-					t.Errorf("%s: its health was answered with another tree's records", path)
-				}
-				if _, err := f.svc.ResourceAdd(context.Background(), WorktreeResourceAddRequest{Dir: path, Execution: "zz", Kind: ledger.KindPort, ID: "5"}); err == nil {
-					t.Errorf("%s: a resource was recorded for another tree", path)
-				}
+			f.recordEarlier("foo", "b/foo", trees["b"])
+			if err := act.run(f, trees["b"]); err != nil {
+				t.Fatal(err)
 			}
-			if plans, err := f.stopPlan(WorktreeTeardownPlanRequest{All: true}); err != nil || len(plans) != 0 {
-				t.Errorf("%+v %v", plans, err)
+			now, err := gitrefs.IdentityAt(filepath.Join(f.main, ".git"), trees["b"])
+			if err != nil {
+				t.Fatal(err)
 			}
-			if plans := f.plan(WorktreeCleanPlanRequest{All: true}).Plans; len(plans) != 0 {
-				t.Errorf("%+v", plans)
+			if known := f.recorded("foo").Tree; known.SameTree(now) != act.learns {
+				t.Errorf("the record knows %+v, and the tree is %+v", known, now)
 			}
 		})
 	}
+	t.Run("never in doubt", func(t *testing.T) {
+		f, trees := namesakes(t, "b")
+		f.recordEarlier("foo", "b/foo", trees["b"])
+		fixtureGit(t, f.main, "worktree", "add", "-q", "--force", trees["b"]+"-twin", "b/foo")
+		if _, err := f.svc.Go(t.Context(), WorktreeGoRequest{Dir: f.main, Selector: trees["b"]}); err != nil {
+			t.Fatal(err)
+		}
+		if known := f.recorded("foo").Tree; known.GitDirID != "" {
+			t.Errorf("a record in doubt was tied to %+v", known)
+		}
+	})
 }
 
 // Freeing one tree takes time and runs hooks, so the next is looked up again.
@@ -429,6 +591,10 @@ func TestAPlanForACloneIsNotForTheNextOne(t *testing.T) {
 	if reports := f.cleanPlanned(cleaned); !strings.Contains(reports[0].Error, "no longer") || !stands(t, tree) || !strings.Contains(f.branches(), "feat/foo") {
 		t.Fatalf("%+v", reports)
 	}
+	if plans, err := f.svc.CleanPlan(t.Context(), WorktreeCleanPlanRequest{Dir: f.main, Selector: tree}); err == nil || !strings.Contains(err.Error(), "not for "+tree) {
+		t.Errorf("the new clone was taken for the recorded one: %+v %v", plans, err)
+	}
+	f.record("foo", "feat/foo", tree)
 	cleaned = f.plan(WorktreeCleanPlanRequest{Selector: tree}).Plans
 	if reports := f.cleanPlanned(cleaned); reports[0].Error != "" || stands(t, tree) {
 		t.Errorf("a new plan did not free the new clone: %+v", reports)
@@ -585,6 +751,122 @@ func TestAnApprovedStopFinishesWithoutItsTree(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// An earlier version journaled the folder of the caller, which can be the tree
+// that is gone by the time the stop runs again.
+func TestAnOldStopWhoseFolderIsGone(t *testing.T) {
+	for name, test := range map[string]struct {
+		tree   string
+		around func(t *testing.T, f *cleanFixture)
+		stops  bool
+	}{
+		"the tree stood in its repository": {"repo/trees/foo", func(*testing.T, *cleanFixture) {}, true},
+		"it stood elsewhere":               {"c/foo", func(*testing.T, *cleanFixture) {}, false},
+		"it stood in another repository": {"c/foo", func(t *testing.T, f *cleanFixture) {
+			fixtureGit(t, filepath.Join(f.root, "c"), "init", "-q")
+		}, false},
+		"that one has a task of this name": {"c/foo", func(t *testing.T, f *cleanFixture) {
+			outer := filepath.Join(f.root, "c")
+			fixtureGit(t, outer, "init", "-q")
+			state, err := wtree.OpenState(filepath.Join(outer, ".git"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer state.Close()
+			if err := state.PutWorktree(t.Context(), wtree.Worktree{Task: "foo", Branch: "feat/foo", Path: filepath.Join(outer, "foo")}); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCleanFixture(t, "[]")
+			tree := filepath.Join(f.root, test.tree)
+			fixtureGit(t, f.main, "worktree", "add", "-q", "-b", "feat/foo", tree)
+			f.record("foo", "feat/foo", tree)
+			world := f.serve(tree)
+			bench := journalFor(t, f.svc)
+			plans, err := f.stopPlan(WorktreeTeardownPlanRequest{Selector: tree})
+			if err != nil {
+				t.Fatal(err)
+			}
+			plans[0].Identity, plans[0].Recorded = nil, ""
+			spec, err := json.Marshal(teardownStep{Dir: tree, Plan: plans[0], GraceSeconds: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			op, err := f.svc.engine.Submit(t.Context(), ops.Spec{Kind: "teardown", Plan: "teardown of foo", Steps: []ops.StepSpec{{Name: "stop", Effect: effectTeardownStop, Key: "stop", Spec: string(spec), Retry: ops.RetryIdempotent}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			bench.stop = "step:0:intended"
+			func() {
+				defer func() { _ = recover() }()
+				_, _ = f.svc.engine.Drive(t.Context(), op.ID)
+			}()
+			bench.stop = ""
+			fixtureGit(t, f.main, "worktree", "remove", tree)
+			test.around(t, f)
+
+			engine := bench.restart(f.svc)
+			_ = engine.Recover(t.Context())
+			got := oneOperation(t, engine)
+			if test.stops {
+				if got.State != ops.OpDone || len(world.calls) == 0 {
+					t.Errorf("%s: %s, signalled %v", got.State, got.Reason, world.calls)
+				}
+				return
+			}
+			if got.State != ops.OpFailed || len(world.calls) != 0 {
+				t.Errorf("%s, signalled %v", got.State, world.calls)
+			}
+			for _, want := range []string{`task "foo" was not stopped`, "stop by hand", "process 5"} {
+				if !strings.Contains(got.Reason, want) {
+					t.Errorf("%q does not say %q", got.Reason, want)
+				}
+			}
+		})
+	}
+}
+
+// Whoever takes a route down is told of a task whose tree is in doubt, because
+// it can still run something.
+func TestARouteWithATaskInDoubtIsNotTakenDownSilently(t *testing.T) {
+	f, trees := namesakes(t, "b")
+	folder := filepath.Join(f.root, ".herdsman", "harbor")
+	state, err := wtree.OpenState(filepath.Join(f.main, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = state.DB().Exec(`INSERT INTO tasks (task, route, created_at) VALUES ('foo', ?, 1)`, folder)
+	state.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	world := f.serve(trees["b"])
+	f.recordEarlier("foo", "b/foo", trees["b"])
+	fixtureGit(t, trees["b"], "switch", "-q", "-c", "elsewhere")
+	for name, take := range map[string]func(*WorktreeService) func(context.Context, string, string) error{"teardown": teardownRoute, "deletion": noRouteTasks} {
+		if err := take(f.svc)(t.Context(), f.main, folder); err == nil || strings.Count(err.Error(), "foo") == 0 {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if len(world.calls) != 0 {
+		t.Errorf("signalled %v", world.calls)
+	}
+}
+
+// The record goes to a new tree with all that is known of the task, so it is not
+// taken from one that only moved.
+func TestATaskWithAMovedTreeIsNotMadeAgain(t *testing.T) {
+	f, trees := namesakes(t, "b")
+	f.move(trees["b"], trees["b"]+"-moved")
+	if made, err := f.svc.New(t.Context(), WorktreeNewRequest{Dir: f.main, Task: "foo"}); err == nil || !strings.Contains(err.Error(), trees["b"]+"-moved") {
+		t.Fatalf("%+v %v", made, err)
+	}
+	if got := f.recorded("foo"); got.Path != trees["b"] {
+		t.Errorf("%+v", got)
 	}
 }
 

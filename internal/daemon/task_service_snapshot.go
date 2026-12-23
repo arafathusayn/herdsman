@@ -96,19 +96,33 @@ func RecordRestoredTree(ctx context.Context, recovery *ops.Recovery, id, target 
 		if err != nil {
 			return err
 		}
-		if slices.ContainsFunc(recorded, func(w wtree.Worktree) bool {
-			if w.Task != record.Task {
-				return false
-			}
-			if holder, found := r.holder(w); found {
-				return !gitrefs.SamePlace(holder.Path, target)
-			}
-			_, err := os.Lstat(filepath.Join(w.Path, ".git"))
-			return w.Path != target && err == nil || len(r.onBranchElsewhere(w.Branch, target)) > 0
-		}) {
+		if slices.ContainsFunc(recorded, func(w wtree.Worktree) bool { return w.Task == record.Task && r.standsElsewhere(w, target) }) {
 			return nil
 		}
-		return state.PutWorktree(ctx, wtree.Worktree{Task: record.Task, Branch: strings.TrimPrefix(manifest.Branch, "refs/heads/"), Path: target})
+		return putTree(ctx, r, wtree.Worktree{Task: record.Task, Branch: strings.TrimPrefix(manifest.Branch, "refs/heads/"), Path: target})
 	}
 	return fmt.Errorf("snapshot %s has no record", id)
+}
+
+// standsElsewhere says whether a record can still be about a tree that is not at
+// path. Of a record that does not say what its tree is known by, that is any
+// tree at its path or on its branch.
+func (r *repository) standsElsewhere(record wtree.Worktree, path string) bool {
+	return slices.ContainsFunc(r.rows, func(row wtree.Row) bool {
+		switch {
+		case gitrefs.SamePlace(row.Path, path):
+			return false
+		case row.Record != nil:
+			return row.Task == record.Task
+		}
+		return record.Tree.GitDirID == "" && !row.Main &&
+			(gitrefs.SamePlace(row.Path, record.Path) || row.Branch != "" && row.Branch == record.Branch)
+	})
+}
+
+// putTree records a worktree with what it is known by. One that the file system
+// cannot identify is recorded without it, as earlier versions did.
+func putTree(ctx context.Context, r *repository, tree wtree.Worktree) error {
+	tree.Tree, _ = gitrefs.IdentityAt(r.common, tree.Path)
+	return r.state.PutWorktree(ctx, tree)
 }

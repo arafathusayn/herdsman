@@ -3,6 +3,7 @@ package gitrefs
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -124,6 +125,93 @@ func TestIdentityOfACloneIsNotThatOfTheNextOne(t *testing.T) {
 	runGit(t, repo, "clone", "-q", repo, clone)
 	if err := made.Check(filepath.Join(repo, ".git"), clone); err == nil {
 		t.Error("the next clone is taken for the first one")
+	}
+}
+
+func TestSameTreeFollowsAMoveAndNothingElse(t *testing.T) {
+	repo := newRepo(t, "sha1")
+	tree := filepath.Join(realPath(t, t.TempDir()), "one")
+	add := func() Identity {
+		runGit(t, repo, "worktree", "add", "-q", "--detach", tree)
+		return identityOf(t, repo, tree)
+	}
+	made := add()
+	runGit(t, repo, "worktree", "move", tree, tree+"-moved")
+	if moved := identityOf(t, repo, tree+"-moved"); !moved.SameTree(made) {
+		t.Errorf("%+v became %+v", made, moved)
+	}
+	runGit(t, repo, "worktree", "remove", tree+"-moved")
+	if again := add(); again.SameTree(made) {
+		t.Errorf("%+v is taken for %+v", again, made)
+	}
+	if (Identity{}).SameTree(Identity{}) {
+		t.Error("two trees that nothing is known of are the same")
+	}
+}
+
+// Retire removes the folder git keeps about one tree, and only while that folder
+// is still about the tree that was at the path.
+func TestRetireRemovesOnlyTheRecordOfTheTreeThatWasTaken(t *testing.T) {
+	for name, test := range map[string]struct {
+		change func(t *testing.T, repo, tree string, made Identity)
+		want   string // Why the record stays; empty when it goes.
+	}{
+		"the folder was taken": {func(*testing.T, string, string, Identity) {}, ""},
+		"another repository is at the path": {func(t *testing.T, repo, tree string, _ Identity) {
+			runGit(t, repo, "clone", "-q", repo, tree)
+		}, ""},
+		"it was moved by hand and repaired": {func(t *testing.T, _, tree string, _ Identity) {
+			runGit(t, tree+"-taken", "worktree", "repair")
+		}, "it is about the worktree at"},
+		"it is locked": {func(t *testing.T, repo, tree string, _ Identity) {
+			runGit(t, repo, "worktree", "lock", tree)
+		}, "it is locked"},
+		"the folder is back": {func(t *testing.T, _, tree string, _ Identity) {
+			if err := os.Rename(tree+"-taken", tree); err != nil {
+				t.Fatal(err)
+			}
+		}, "a checkout there uses it"},
+		"a new worktree took the path and the record's name": {func(t *testing.T, repo, tree string, made Identity) {
+			runGit(t, repo, "worktree", "add", "-q", "-f", "--detach", tree)
+			if now := identityOf(t, repo, tree); now.GitDir != made.GitDir {
+				t.Fatalf("%+v has another folder than %+v", now, made)
+			}
+		}, "a checkout there uses it"},
+		"so did one whose folder is gone": {func(t *testing.T, repo, tree string, _ Identity) {
+			runGit(t, repo, "worktree", "add", "-q", "-f", "--detach", tree)
+			if err := os.Rename(tree, tree+"-second"); err != nil {
+				t.Fatal(err)
+			}
+		}, "another worktree's by now"},
+		"it is gone": {func(t *testing.T, repo, tree string, _ Identity) {
+			runGit(t, repo, "worktree", "remove", tree)
+		}, "no such file"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := newRepo(t, "sha1")
+			tree := filepath.Join(realPath(t, t.TempDir()), "one")
+			runGit(t, repo, "worktree", "add", "-q", "--detach", tree)
+			made := identityOf(t, repo, tree)
+			if err := os.Rename(tree, tree+"-taken"); err != nil {
+				t.Fatal(err)
+			}
+			test.change(t, repo, tree, made)
+			before, _ := os.ReadDir(filepath.Join(repo, ".git"))
+			kept := exists(made.GitDir)
+			err := made.Retire(tree)
+			if test.want == "" {
+				if err != nil || exists(made.GitDir) {
+					t.Errorf("the record stayed: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), test.want) || exists(made.GitDir) != kept {
+				t.Errorf("%v, want %q", err, test.want)
+			}
+			if after, _ := os.ReadDir(filepath.Join(repo, ".git")); len(after) != len(before) {
+				t.Errorf("%v became %v", before, after)
+			}
+		})
 	}
 }
 

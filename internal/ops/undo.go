@@ -365,19 +365,24 @@ func linkWorktree(ctx context.Context, rec *SnapshotRecord, m *snapshot.Manifest
 	if _, err := runGit(ctx, rec.Repo, "fetch", "-q", "--no-auto-maintenance", bundle, "+"+m.SnapshotRef+":"+m.SnapshotRef); err != nil {
 		return err
 	}
-	// An interrupted attempt leaves a record whose folder never appeared.
-	if err := dropMissing(ctx, rec.Repo, m.Branch, holder, target); err != nil {
+	gone, err := goneAt(ctx, rec.Repo, holder, target)
+	if err != nil {
 		return err
 	}
-	add := []string{"worktree", "add", "-q", "--no-checkout"}
-	detach := m.Branch == ""
-	if !detach && target != m.Worktree {
-		taken, err := branchTaken(ctx, rec.Repo, m)
+	detach, err := branchTaken(ctx, rec.Repo, m, target, gone)
+	if err != nil {
+		return err
+	}
+	for _, tree := range gone {
+		id, err := gitrefs.IdentityOf(tree.GitDir)
+		if err == nil {
+			err = id.Retire(tree.Path)
+		}
 		if err != nil {
 			return err
 		}
-		detach = taken
 	}
+	add := []string{"worktree", "add", "-q", "--no-checkout"}
 	if detach {
 		add = append(add, "--detach", holder, m.Head)
 	} else {
@@ -408,45 +413,43 @@ func linkWorktree(ctx context.Context, rec *SnapshotRecord, m *snapshot.Manifest
 	return os.Rename(filepath.Join(holder, ".git"), filepath.Join(staging, ".git"))
 }
 
-// dropMissing removes the records of worktrees whose folder is gone when they
-// are in the way: at one of the paths, or on the branch. A prune would also drop
-// the others, and a tree that was moved by hand can be repaired only for as long
-// as it has its record.
-func dropMissing(ctx context.Context, repo, branch string, paths ...string) error {
+// goneAt lists the worktrees whose folder is gone from one of the paths, such as
+// one that an interrupted attempt left. Only their records make room for the
+// restored tree: any other tree without a folder can have been moved by hand,
+// and git can repair that one for as long as it has its record.
+func goneAt(ctx context.Context, repo string, paths ...string) ([]gitrefs.LinkedTree, error) {
+	common, err := runGit(ctx, repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return nil, err
+	}
+	linked, err := gitrefs.LinkedTrees(common)
+	return slices.DeleteFunc(linked, func(tree gitrefs.LinkedTree) bool {
+		_, err := os.Stat(filepath.Join(tree.Path, ".git"))
+		return !errors.Is(err, fs.ErrNotExist) ||
+			!slices.ContainsFunc(paths, func(path string) bool { return gitrefs.SamePlace(path, tree.Path) })
+	}), err
+}
+
+// branchTaken reports whether the tree is restored at the recorded commit and on
+// no branch: it had none, a worktree other than those gone has it checked out,
+// or it moved since the snapshot and the tree goes elsewhere than it was.
+func branchTaken(ctx context.Context, repo string, m *snapshot.Manifest, target string, gone []gitrefs.LinkedTree) (bool, error) {
+	if m.Branch == "" {
+		return true, nil
+	}
 	list, err := runGit(ctx, repo, "worktree", "list", "--porcelain")
 	if err != nil {
-		return err
+		return false, err
 	}
 	for entry := range strings.SplitSeq(list, "\n\n") {
 		lines := strings.Split(entry, "\n")
 		path := strings.TrimPrefix(lines[0], "worktree ")
-		if _, err := os.Stat(filepath.Join(path, ".git")); !errors.Is(err, fs.ErrNotExist) || slices.Contains(lines, "bare") {
-			continue
-		}
-		if slices.ContainsFunc(lines, func(line string) bool { return strings.HasPrefix(line, "locked") }) {
-			continue
-		}
-		inTheWay := slices.ContainsFunc(paths, func(p string) bool { return gitrefs.SamePlace(p, path) })
-		if !inTheWay && (branch == "" || !slices.Contains(lines, "branch "+branch)) {
-			continue
-		}
-		// Git drops no record while a folder stands there, not even an empty one.
-		// One that is not empty is in the way only if the branch is needed, and
-		// then git says so.
-		_ = syscall.Rmdir(path)
-		if _, err := runGit(ctx, repo, "worktree", "remove", "--", path); err != nil && inTheWay {
-			return err
+		if slices.Contains(lines, "branch "+m.Branch) && !slices.ContainsFunc(gone, func(tree gitrefs.LinkedTree) bool { return tree.Path == path }) {
+			return true, nil
 		}
 	}
-	return nil
-}
-
-// branchTaken reports whether the branch cannot follow a tree restored away
-// from its original path: it moved since the snapshot, or a worktree has it
-// checked out. Such a tree is restored at the recorded commit, on no branch.
-func branchTaken(ctx context.Context, repo string, m *snapshot.Manifest) (bool, error) {
-	at, err := runGit(ctx, repo, "for-each-ref", "--format=%(objectname)%(worktreepath)", m.Branch)
-	return at != "" && at != m.Head, err
+	at, err := runGit(ctx, repo, "for-each-ref", "--format=%(objectname)", m.Branch)
+	return target != m.Worktree && at != "" && at != m.Head, err
 }
 
 // recreateBranch creates the branch, accepts it at the recorded commit and

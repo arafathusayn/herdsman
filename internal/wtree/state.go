@@ -15,6 +15,7 @@ import (
 
 	// Registers the SQLite driver; only that package names it.
 	_ "github.com/arafathusayn/herdsman/internal/daemon/store"
+	"github.com/arafathusayn/herdsman/internal/gitrefs"
 )
 
 //go:embed schema.sql
@@ -26,6 +27,12 @@ var schemaTwo string
 // migrations holds one script per schema version, in order. Versions only go
 // forward: a script is added here and never edited or removed.
 var migrations = []string{schemaOne, schemaTwo}
+
+// identitySchema is no migration, because an earlier herdsman refuses a file of
+// a version it does not know, but takes no notice of a table it does not know.
+//
+//go:embed schema_identities.sql
+var identitySchema string
 
 // StateFolder is the state's folder inside a repository's common git directory.
 const StateFolder = "herdsman"
@@ -46,6 +53,9 @@ type Worktree struct {
 	Branch    string
 	Path      string
 	CreatedAt time.Time
+	// Tree is what git's folder about the worktree says of it. Its GitDirID is
+	// empty when an earlier herdsman made the record.
+	Tree gitrefs.Identity
 }
 
 // OpenState opens the state under the repository's common git directory,
@@ -72,6 +82,10 @@ func OpenState(commonDir string) (*State, error) {
 	if err := migrate(context.Background(), db, migrations); err != nil {
 		db.Close()
 		return nil, err
+	}
+	if _, err := db.Exec(identitySchema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("wtree: identities of worktrees: %w", err)
 	}
 	return &State{db: db}, nil
 }
@@ -188,15 +202,45 @@ func (s *State) SchemaVersion(ctx context.Context) (int, error) {
 
 // PutWorktree records a worktree, or updates the row of its task.
 func (s *State) PutWorktree(ctx context.Context, w Worktree) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO worktrees (task, branch, path, created_at) VALUES (?, ?, ?, ?)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO worktrees (task, branch, path, created_at) VALUES (?, ?, ?, ?)
 		ON CONFLICT(task) DO UPDATE SET branch = excluded.branch, path = excluded.path`,
-		w.Task, w.Branch, w.Path, time.Now().Unix())
+		w.Task, w.Branch, w.Path, time.Now().Unix()); err != nil {
+		return err
+	}
+	if err := identify(ctx, tx, w); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// IdentifyWorktree adds what its tree is known by to a record that an earlier
+// herdsman made, unless the record was changed since it was read.
+func (s *State) IdentifyWorktree(ctx context.Context, w Worktree) error {
+	return identify(ctx, s.db, w)
+}
+
+func identify(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, w Worktree) error {
+	if w.Tree.GitDirID == "" {
+		return nil
+	}
+	_, err := db.ExecContext(ctx, `INSERT INTO identities (task, git_dir, git_dir_id, made)
+		SELECT task, ?, ?, ? FROM worktrees WHERE task = ? AND branch = ? AND path = ?
+		ON CONFLICT(task) DO NOTHING`,
+		w.Tree.GitDir, w.Tree.GitDirID, w.Tree.Made, w.Task, w.Branch, w.Path)
 	return err
 }
 
 // Worktrees lists the recorded worktrees by task.
 func (s *State) Worktrees(ctx context.Context) ([]Worktree, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT task, branch, path, created_at FROM worktrees ORDER BY task`)
+	rows, err := s.db.QueryContext(ctx, `SELECT task, branch, path, created_at, IFNULL(git_dir, ''), IFNULL(git_dir_id, ''), IFNULL(made, '')
+		FROM worktrees LEFT JOIN identities USING (task) ORDER BY task`)
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +249,7 @@ func (s *State) Worktrees(ctx context.Context) ([]Worktree, error) {
 	for rows.Next() {
 		var w Worktree
 		var created int64
-		if err := rows.Scan(&w.Task, &w.Branch, &w.Path, &created); err != nil {
+		if err := rows.Scan(&w.Task, &w.Branch, &w.Path, &created, &w.Tree.GitDir, &w.Tree.GitDirID, &w.Tree.Made); err != nil {
 			return nil, err
 		}
 		w.CreatedAt = time.Unix(created, 0)

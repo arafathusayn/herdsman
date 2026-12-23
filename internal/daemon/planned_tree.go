@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/arafathusayn/herdsman/internal/gitrefs"
 	"github.com/arafathusayn/herdsman/internal/ledger"
@@ -15,9 +14,13 @@ import (
 // only by what another tree can have too.
 var errUnidentified = errors.New("the plan does not say which worktree it was made for; plan it again")
 
+// errOnlyTasks refuses what an earlier command line sends: the name of a task
+// says nothing about which worktree was looked at when it was approved.
+var errOnlyTasks = errors.New("the request names only a task and not its worktree; upgrade the herdsman command line and plan again")
+
 // refresh reads the worktrees and their records again.
 func (r *repository) refresh(ctx context.Context) error {
-	collector := wtree.Collector{Refs: r.reader, State: r.state, Git: r.git}
+	collector := wtree.Collector{Refs: r.reader, State: r.state, Git: r.git, Common: r.common}
 	rows, err := collector.Skeleton(ctx)
 	if err != nil {
 		return err
@@ -29,8 +32,7 @@ func (r *repository) refresh(ctx context.Context) error {
 // stillPlanned answers whether the tree that a plan was made for still stands
 // where it was planned, and returns it with what the ledger is asked about it.
 // Everything is read again, so it is called right before each act on a tree.
-// With errUnidentified the tree is returned too: all else agrees. Such a plan
-// may even name no path, and then the task's name has to do.
+// With errUnidentified the tree is returned too: all else agrees.
 func (r *repository) stillPlanned(ctx context.Context, task, path string, planned *gitrefs.Identity) (wtree.Row, LedgerRequest, error) {
 	refuse := func(err error) (wtree.Row, LedgerRequest, error) { return wtree.Row{}, LedgerRequest{}, err }
 	if err := r.refresh(ctx); err != nil {
@@ -38,10 +40,8 @@ func (r *repository) stillPlanned(ctx context.Context, task, path string, planne
 	}
 	row, found, err := wtree.TreeAt(r.rows, path)
 	switch {
-	case path == "" && planned == nil:
-		if row, err = wtree.ResolveSelector(wtree.Selector{Kind: wtree.SelectName, Value: task}, r.selectContext("")); err != nil {
-			return refuse(err)
-		}
+	case path == "":
+		return refuse(errOnlyTasks)
 	case err != nil:
 		return refuse(fmt.Errorf("the planned worktree is no longer at %s: %w", path, err))
 	case !found:
@@ -55,7 +55,7 @@ func (r *repository) stillPlanned(ctx context.Context, task, path string, planne
 	if row.Task != task {
 		return refuse(fmt.Errorf("%s is no longer the worktree of task %q, but of %q", row.Path, task, row.Task))
 	}
-	request, err := r.ledgerOf(ctx, row)
+	request, err := r.ledgerOf(row)
 	if err != nil {
 		return refuse(err)
 	}
@@ -69,89 +69,33 @@ func (r *repository) stillPlanned(ctx context.Context, task, path string, planne
 	return row, request, nil
 }
 
-// holder finds the worktree that a task's record is about: the one listed at
-// its path or, when git moved that one, the only one on its branch, if it kept
-// its name. The record is nobody's when anything speaks against that tree: its
-// branch is out in another one too, whatever its name, or a tree that does not
-// fit the record is younger than it.
-func (r *repository) holder(record wtree.Worktree) (wtree.Row, bool) {
-	at := slices.IndexFunc(r.rows, func(row wtree.Row) bool { return row.Path == record.Path })
-	if at < 0 {
-		at = slices.IndexFunc(r.rows, func(row wtree.Row) bool { return gitrefs.SamePlace(row.Path, record.Path) })
-	}
-	younger := func(row wtree.Row) bool {
-		identity, err := gitrefs.IdentityAt(r.common, row.Path)
-		return err == nil && identity.MadeAfter(record.CreatedAt)
-	}
-	moved := r.onBranchElsewhere(record.Branch, record.Path)
-	if at < 0 {
-		if len(moved) == 1 && moved[0].Task == record.Task && !younger(moved[0]) {
-			return moved[0], true
-		}
-		return wtree.Row{}, false
-	}
-	row := r.rows[at]
-	switch {
-	case row.Branch == record.Branch && len(moved) == 0:
-		return row, true
-	// The branch of a clone and the same one of this repository are two.
-	case (len(moved) == 0 || row.Clone) && !younger(row):
-		return row, true
-	}
-	return wtree.Row{}, false
-}
-
-// onBranchElsewhere lists the linked worktrees on a branch that stand at another
-// path. Git never moves the main tree, and a clone has branches of its own.
-func (r *repository) onBranchElsewhere(branch, path string) []wtree.Row {
-	var found []wtree.Row
+// identify notes what a task's worktree is known by, when an earlier version
+// recorded it without that and it is beyond doubt. Only what writes the state
+// anyway calls it.
+func (r *repository) identify(ctx context.Context, task string) error {
 	for _, row := range r.rows {
-		if branch != "" && row.Branch == branch && !row.Main && !row.Clone && !gitrefs.SamePlace(row.Path, path) {
-			found = append(found, row)
-		}
-	}
-	return found
-}
-
-// namesakes lists the paths of the trees whose name is a task recorded for
-// another tree, so that nothing recorded under the name is theirs.
-func (r *repository) namesakes(ctx context.Context) (map[string]bool, error) {
-	worktrees, err := r.state.Worktrees(ctx)
-	if err != nil {
-		return nil, err
-	}
-	paths := map[string]bool{}
-	for _, record := range worktrees {
-		holder, found := r.holder(record)
-		for _, row := range r.rows {
-			if row.Task == record.Task && (!found || row.Path != holder.Path) {
-				paths[row.Path] = true
-			}
-		}
-	}
-	return paths, nil
-}
-
-// ledgerOf asks the ledger about one worktree, and refuses when what is
-// recorded under its name is another tree's.
-func (r *repository) ledgerOf(ctx context.Context, row wtree.Row) (LedgerRequest, error) {
-	worktrees, err := r.state.Worktrees(ctx)
-	if err != nil {
-		return LedgerRequest{}, err
-	}
-	request := LedgerRequest{CommonDir: r.common, Task: row.Task, Worktree: row.Path}
-	for _, record := range worktrees {
-		if record.Task != row.Task {
+		if row.Record == nil || row.Task != task || row.Record.Tree.GitDirID != "" {
 			continue
 		}
-		holder, found := r.holder(record)
-		if !found {
-			return LedgerRequest{}, fmt.Errorf("ledger: task %q is recorded for the worktree %s on branch %q, and nothing shows that %s is that one", record.Task, record.Path, record.Branch, row.Path)
+		record := *row.Record
+		var err error
+		if record.Tree, err = gitrefs.IdentityAt(r.common, row.Path); err != nil {
+			return nil // It is told by its path and branch for as long as it cannot be identified.
 		}
-		if holder.Path != row.Path {
-			return LedgerRequest{}, errRecordedElsewhere(record, row.Path)
-		}
-		request.Recorded = record.Path
+		return r.state.IdentifyWorktree(ctx, record)
+	}
+	return nil
+}
+
+// ledgerOf asks the ledger about one worktree, and refuses when nothing shows
+// that what is recorded under its name is its own.
+func (r *repository) ledgerOf(row wtree.Row) (LedgerRequest, error) {
+	if row.Doubt != nil {
+		return LedgerRequest{}, row.Doubt
+	}
+	request := LedgerRequest{CommonDir: r.common, Task: row.Task, Worktree: row.Path}
+	if row.Record != nil {
+		request.Recorded = row.Record.Path
 	}
 	// Without an identity, as when its folder is gone, what the tree runs can be
 	// stopped, but no hook runs for it and nothing of it is removed.
@@ -168,15 +112,15 @@ func (r *repository) ledgerOf(ctx context.Context, row wtree.Row) (LedgerRequest
 // stopped, each by its own identity.
 func (r *repository) stopRequest(ctx context.Context, plan ledger.Plan) (LedgerRequest, error) {
 	request := LedgerRequest{CommonDir: r.common, Task: plan.Task, Worktree: plan.Worktree, Recorded: plan.Recorded}
+	if plan.Worktree == "" {
+		return LedgerRequest{}, errOnlyTasks
+	}
 	if plan.Recorded == "" {
-		// An earlier version planned only at the recorded path, or named no path.
+		// An earlier version planned only at the recorded path.
 		_, found, err := r.stillPlanned(ctx, plan.Task, plan.Worktree, plan.Identity)
-		switch {
-		case err == nil, errors.Is(err, errUnidentified):
+		if err == nil || errors.Is(err, errUnidentified) {
 			request = found
-		case plan.Worktree == "":
-			return LedgerRequest{}, err
-		default:
+		} else {
 			request.Recorded = plan.Worktree
 		}
 	}

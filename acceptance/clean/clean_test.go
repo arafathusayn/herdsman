@@ -122,7 +122,14 @@ func newGate(t *testing.T) *gate {
 
 func (g *gate) clean(req daemon.WorktreeCleanRequest) daemon.WorktreeCleanReport {
 	g.t.Helper()
-	req.Dir, req.Tasks = g.main, []string{"a"}
+	planned, err := g.svc.CleanPlan(context.Background(), daemon.WorktreeCleanPlanRequest{Dir: g.main, Selector: "a"})
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	req.Dir = g.main
+	for _, plan := range planned.Plans {
+		req.Trees = append(req.Trees, daemon.WorktreeCleanTree{Task: plan.Task, Branch: plan.Branch, Path: plan.Path, Head: plan.Head, Identity: plan.Identity})
+	}
 	resp, err := g.svc.Clean(context.Background(), req)
 	if err != nil {
 		g.t.Fatal(err)

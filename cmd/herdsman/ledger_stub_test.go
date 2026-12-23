@@ -25,13 +25,14 @@ func (ledgerStub) ask(method string, body map[string]any, reply any) error {
 
 func (s ledgerStub) TeardownPlans(_ context.Context, q *daemonv1.TeardownPlansRequest) (*daemonv1.TeardownPlansResponse, error) {
 	var reply struct {
-		Plans []json.RawMessage `json:"plans"`
-		Hooks bool              `json:"hooks"`
+		Plans    []json.RawMessage `json:"plans"`
+		Hooks    bool              `json:"hooks"`
+		Warnings []string          `json:"warnings"`
 	}
 	if err := s.ask("TeardownPlan", map[string]any{"dir": q.GetDir(), "selector": q.GetSelector(), "route": q.GetRoute(), "all": q.GetAll()}, &reply); err != nil {
 		return nil, err
 	}
-	res := &daemonv1.TeardownPlansResponse{Hooks: reply.Hooks}
+	res := &daemonv1.TeardownPlansResponse{Hooks: reply.Hooks, Warnings: reply.Warnings}
 	for _, plan := range reply.Plans {
 		res.Plans = append(res.Plans, []byte(plan))
 	}

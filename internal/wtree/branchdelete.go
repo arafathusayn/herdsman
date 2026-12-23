@@ -85,7 +85,8 @@ func checkedOut(ctx context.Context, git *gitrun.Runner, dir, branch string) (bo
 
 // DeleteBranch removes a branch only with proof, only while no worktree holds
 // it, and only at head: the delete is conditional on the ref's value, so a
-// branch that moved since it was read stays. It returns the proof it used.
+// branch that moved since it was read stays. It returns the proof it used, or
+// that it had when only a worktree kept the branch.
 func DeleteBranch(ctx context.Context, git *gitrun.Runner, dir, branch, head string, proof BranchProof) (bool, string, error) {
 	if branch == "" || branch == proof.Target {
 		return false, "", nil
@@ -107,8 +108,11 @@ func DeleteBranch(ctx context.Context, git *gitrun.Runner, dir, branch, head str
 		return false, "", nil
 	}
 	held, err := checkedOut(ctx, git, dir, branch)
-	if err != nil || held {
+	if err != nil {
 		return false, "", err
+	}
+	if held {
+		return false, reason, nil
 	}
 	_, err = git.Run(ctx, dir, "update-ref", "-d", "refs/heads/"+branch, head)
 	var exit *gitrun.ExitError

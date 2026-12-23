@@ -649,6 +649,12 @@ func (s *WorktreeService) New(ctx context.Context, req WorktreeNewRequest) (Work
 	if err != nil {
 		return resp, err
 	}
+	// The record goes to the new tree, and with it what the old one runs.
+	for _, row := range r.rows {
+		if row.Record != nil && row.Task == req.Task && row.Path != path {
+			return resp, fmt.Errorf("task %s already has the worktree %s", req.Task, row.Path)
+		}
+	}
 	if err := r.clearPath(path, req.Clobber); err != nil {
 		return resp, err
 	}
@@ -1026,7 +1032,7 @@ func (s *WorktreeService) Go(ctx context.Context, req WorktreeGoRequest) (Worktr
 		if slices.ContainsFunc(r.rows, func(row wtree.Row) bool { return row.Task == name && row.Path != current.Path }) {
 			name = current.Path
 		}
-		if err := r.state.SetPrevious(ctx, name); err != nil {
+		if err := errors.Join(r.state.SetPrevious(ctx, name), r.identify(ctx, current.Task), r.identify(ctx, target.Task)); err != nil {
 			return resp, err
 		}
 	}

@@ -129,6 +129,10 @@ export interface TeardownPlansResponse {
    * hooks says a teardown would run configured hooks even with nothing to stop.
    */
   hooks?: boolean;
+  /**
+   * warnings names each worktree that was left out, and why.
+   */
+  warnings?: string[];
 }
 
 export interface TeardownRequest {

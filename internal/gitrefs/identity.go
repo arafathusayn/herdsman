@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -68,14 +69,63 @@ func IdentityAt(commonDir, path string) (Identity, error) {
 	if err != nil {
 		return Identity{}, err
 	}
-	identity := Identity{GitDir: gitDir, Made: madeAt(gitDir), Root: root}
-	if identity.GitDirID, err = fileID(gitDir); err != nil {
+	identity, err := IdentityOf(gitDir)
+	if err != nil {
 		return Identity{}, err
 	}
+	identity.Root = root
 	if identity.RootID, err = fileID(root); err != nil {
 		return Identity{}, err
 	}
 	return identity, nil
+}
+
+// IdentityOf reads what the folder that git keeps about a tree says alone. That
+// part stays the same when git moves the tree, and when the tree is gone.
+func IdentityOf(gitDir string) (Identity, error) {
+	id, err := fileID(gitDir)
+	return Identity{GitDir: gitDir, GitDirID: id, Made: madeAt(gitDir)}, err
+}
+
+// SameTree says whether two identities are of one tree, wherever it stands and
+// wherever its repository was moved to.
+func (id Identity) SameTree(other Identity) bool {
+	return id.GitDirID != "" && id.GitDirID == other.GitDirID && id.Made == other.Made
+}
+
+// Retire removes what git keeps about this linked worktree, once its checkout
+// was taken from path. It removes nothing else: git's own command goes by the
+// path, where another checkout can stand by now.
+func (id Identity) Retire(path string) error {
+	kept := func(reason string) error {
+		return fmt.Errorf("git's record %s of the worktree that was at %s stays: %s", id.GitDir, path, reason)
+	}
+	listed, err := listedPath(id.GitDir)
+	switch {
+	case err != nil:
+		return kept(err.Error())
+	case !SamePlace(listed, path):
+		return kept("it is about the worktree at " + listed)
+	case exists(filepath.Join(id.GitDir, "locked")):
+		return kept("it is locked")
+	}
+	if now, ok := findGitDir(path); ok && SamePlace(now, id.GitDir) {
+		return kept("a checkout there uses it")
+	}
+	// Out of git's sight first, so that what is removed is what was looked at.
+	aside, err := os.MkdirTemp(filepath.Dir(filepath.Dir(id.GitDir)), "retired-")
+	if err != nil {
+		return kept(err.Error())
+	}
+	defer os.Remove(aside)
+	moved := filepath.Join(aside, filepath.Base(id.GitDir))
+	if err := os.Rename(id.GitDir, moved); err != nil {
+		return kept(err.Error())
+	}
+	if now, err := IdentityOf(moved); err != nil || !now.SameTree(id) {
+		return errors.Join(kept("it is another worktree's by now"), os.Rename(moved, id.GitDir))
+	}
+	return os.RemoveAll(moved)
 }
 
 // Check refuses when the tree that stands at path is not the one with this
@@ -106,16 +156,31 @@ func listsAt(commonDir, gitDir, path string) (bool, error) {
 		listed, err := listedPath(gitDir)
 		return filepath.Dir(gitDir) == folder && inPlace(listed) == inPlace(path), err
 	}
+	linked, err := LinkedTrees(commonDir)
+	return !slices.ContainsFunc(linked, func(tree LinkedTree) bool { return SamePlace(tree.Path, path) }), err
+}
+
+// LinkedTree is a linked worktree as git lists it, whether or not it stands.
+type LinkedTree struct {
+	Path   string
+	GitDir string // The folder git keeps about it.
+}
+
+// LinkedTrees lists a repository's linked worktrees.
+func LinkedTrees(commonDir string) ([]LinkedTree, error) {
+	folder := filepath.Join(commonDir, "worktrees")
 	entries, err := os.ReadDir(folder)
-	if err != nil {
-		return false, err
+	if isAbsent(err) {
+		return nil, nil
 	}
+	var trees []LinkedTree
 	for _, entry := range entries {
-		if listed, err := listedPath(filepath.Join(folder, entry.Name())); err == nil && inPlace(listed) == inPlace(path) {
-			return false, nil
+		gitDir := filepath.Join(folder, entry.Name())
+		if path, err := listedPath(gitDir); err == nil {
+			trees = append(trees, LinkedTree{Path: path, GitDir: gitDir})
 		}
 	}
-	return true, nil
+	return trees, err
 }
 
 // listedPath is where git expects the tree of an administrative folder.
@@ -140,8 +205,9 @@ func inPlace(path string) string {
 // SamePlace says whether two paths name one place, whatever stands there.
 func SamePlace(a, b string) bool { return inPlace(a) == inPlace(b) }
 
-// fileID is what the file system knows a folder by: its device and number and,
-// because a number is given again, when it was made where that is kept.
+// fileID is what the file system knows a folder by: its number and, because a
+// number is given again, when it was made where that is kept. Its device is left
+// out, because a device can have another number after a restart.
 func fileID(path string) (string, error) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -151,7 +217,7 @@ func fileID(path string) (string, error) {
 	if !ok || stat.Ino == 0 {
 		return "", fmt.Errorf("gitrefs: the file system does not identify %s", path)
 	}
-	id := fmt.Sprintf("%d:%d", stat.Dev, stat.Ino)
+	id := fmt.Sprint(stat.Ino)
 	if born := sys.BornAt(path); !born.IsZero() {
 		id += fmt.Sprintf(":%d", born.UnixNano())
 	}

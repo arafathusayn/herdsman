@@ -608,6 +608,52 @@ func TestUndoReplacesATreeThatWasDeletedByHand(t *testing.T) {
 	}
 }
 
+// A tree that was moved by hand is listed at a path where nothing stands, and git
+// can repair it for as long as it has its record. An undo that only needs its
+// branch goes without it.
+func TestUndoLeavesTheRecordOfATreeThatOnlyHasItsBranch(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	repo, tree := dirtyWorktree(t)
+	head := git(t, tree, "rev-parse", "HEAD")
+	id := snapshotOf(t, r, "t1", tree)
+	git(t, repo, "worktree", "move", tree, tree+"-other")
+	write(t, filepath.Join(tree+"-other", "a.txt"), "only in the index\n")
+	git(t, tree+"-other", "add", "a.txt")
+	if err := os.Rename(tree+"-other", tree+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{tree + "-copy", tree} {
+		if _, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id, Target: target}); err != nil {
+			t.Fatal(err)
+		}
+		assertBeside(t, target, head)
+	}
+	git(t, repo, "worktree", "repair", tree+"-moved")
+	if got := git(t, tree+"-moved", "show", ":a.txt"); got != "only in the index" {
+		t.Errorf("staged a.txt = %q", got)
+	}
+	if got := git(t, tree+"-moved", "symbolic-ref", "HEAD"); got != "refs/heads/feat/x" {
+		t.Errorf("the moved tree is on %s", got)
+	}
+}
+
+func TestUndoRefusesThePathOfALockedTreeThatIsGone(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	repo, tree := dirtyWorktree(t)
+	id := snapshotOf(t, r, "t1", tree)
+	git(t, repo, "worktree", "lock", tree)
+	if err := os.Rename(tree, tree+"-away"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id}); err == nil || !strings.Contains(err.Error(), "locked") {
+		t.Fatalf("err = %v", err)
+	}
+	if err := os.Rename(tree+"-away", tree); err != nil {
+		t.Fatal(err)
+	}
+	assertRestored(t, tree)
+}
+
 func TestUndoProbeReportsWhatTheWorldHolds(t *testing.T) {
 	armed := true
 	r := newRig(t, rigOptions{fault: func(p string) {

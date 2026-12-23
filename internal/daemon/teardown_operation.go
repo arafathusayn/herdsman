@@ -5,9 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/gitrun"
 	"github.com/arafathusayn/herdsman/internal/hooks"
 	"github.com/arafathusayn/herdsman/internal/ledger"
 	"github.com/arafathusayn/herdsman/internal/ops"
@@ -160,7 +164,10 @@ func (s *WorktreeService) hookContext(ctx context.Context, dir string, approved 
 func (s *WorktreeService) stopContext(ctx context.Context, step teardownStep) (*repository, TeardownRequest, error) {
 	r, err := s.open(ctx, step.Dir)
 	if err != nil {
-		return nil, TeardownRequest{}, err
+		var around error
+		if r, around = s.openAround(ctx, step); around != nil {
+			return nil, TeardownRequest{}, fmt.Errorf("%w; %w", err, around)
+		}
 	}
 	request, err := r.stopRequest(ctx, step.Plan)
 	if err != nil {
@@ -171,6 +178,51 @@ func (s *WorktreeService) stopContext(ctx context.Context, step teardownStep) (*
 		LedgerRequest: request, Approved: step.Plan,
 		Grace: time.Duration(step.GraceSeconds) * time.Second, IncludeAssociated: step.IncludeAssociated,
 	}, nil
+}
+
+// openAround finds the repository of a stop whose folder is gone. An earlier
+// version journaled the caller's folder, which can be the tree itself. It is the
+// repository around what is left of that folder, if the approved execution is
+// on record for the task there.
+func (s *WorktreeService) openAround(ctx context.Context, step teardownStep) (*repository, error) {
+	dir := step.Dir
+	for !exists(dir) && dir != filepath.Dir(dir) {
+		dir = filepath.Dir(dir)
+	}
+	unproven := fmt.Errorf("nothing shows that the repository of task %q is around %s", step.Plan.Task, dir)
+	out, err := (&gitrun.Runner{}).Run(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	// To open a repository makes its state, which another one must not be given.
+	if err != nil || !exists(filepath.Join(strings.TrimSpace(string(out.Stdout)), wtree.StateFolder, "state.db")) {
+		return nil, unproven
+	}
+	r, err := s.open(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	executions, err := ledger.NewTable(r.state.DB()).Executions(ctx, step.Plan.Task)
+	if err == nil && !slices.Contains(executions, step.Plan.Execution) {
+		err = unproven
+	}
+	if err != nil {
+		r.close()
+		return nil, err
+	}
+	return r, nil
+}
+
+// byHand names what was approved to stop, for a person to stop when the step
+// cannot.
+func (step teardownStep) byHand() string {
+	var left []string
+	for _, line := range step.Plan.Lines {
+		if line.Action == ledger.ActionStop || line.Action == ledger.ActionAsk && step.IncludeAssociated {
+			left = append(left, strings.TrimSpace(line.Kind+" "+line.ID+" "+line.Identity))
+		}
+	}
+	if len(left) == 0 {
+		return "nothing was approved to stop"
+	}
+	return "stop by hand what still runs of it: " + strings.Join(left, ", ")
 }
 
 func runBeforeHooks(ctx context.Context, j *teardownJournal, _ string, step teardownStep) error {
@@ -190,7 +242,7 @@ func runBeforeHooks(ctx context.Context, j *teardownJournal, _ string, step tear
 func runStop(ctx context.Context, j *teardownJournal, opID string, step teardownStep) error {
 	r, stop, err := j.service.stopContext(ctx, step)
 	if err != nil {
-		return err
+		return fmt.Errorf("task %q was not stopped, %s: %w", step.Plan.Task, step.byHand(), err)
 	}
 	defer r.close()
 	outcomes, err := ledgerService.Teardown(ctx, stop)
@@ -232,6 +284,9 @@ func (s *WorktreeService) teardownSteps(ctx context.Context, r *repository, req 
 	// A stop alone asks nothing of the tree, before it is journaled or after.
 	stop, err := r.stopRequest(ctx, plan)
 	if err != nil {
+		return nil, err
+	}
+	if err := r.identify(ctx, plan.Task); err != nil {
 		return nil, err
 	}
 	plan.Worktree, plan.Recorded = stop.Worktree, stop.Recorded

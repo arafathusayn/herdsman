@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
+	"github.com/arafathusayn/herdsman/internal/gitrefs"
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/profile"
@@ -60,7 +60,7 @@ func applyRecord(ctx context.Context, r *repository, spec treeSpec) error {
 			return err
 		}
 	}
-	return r.state.PutWorktree(ctx, wtree.Worktree{Task: spec.Task, Branch: spec.Branch, Path: spec.Path, CreatedAt: time.Now()})
+	return putTree(ctx, r, wtree.Worktree{Task: spec.Task, Branch: spec.Branch, Path: spec.Path})
 }
 
 // probeClone says whether the task's own clone is there and on its branch. A
@@ -118,6 +118,9 @@ func probeRecord(ctx context.Context, r *repository, spec treeSpec) (ops.Verdict
 	for _, row := range rows {
 		if row.Task == spec.Task {
 			if row.Path == spec.Path {
+				if now, err := gitrefs.IdentityAt(r.common, spec.Path); err == nil && !row.Tree.SameTree(now) {
+					return ops.Absent, "the record of " + spec.Task + " is of an earlier worktree at " + spec.Path, nil
+				}
 				return ops.Matches, "", nil
 			}
 			return ops.Different, "task " + spec.Task + " is recorded at " + row.Path, nil

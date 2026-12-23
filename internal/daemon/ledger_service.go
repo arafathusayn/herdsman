@@ -343,6 +343,10 @@ type WorktreeTeardownPlanResponse struct {
 	Plans []ledger.Plan `json:"plans"`
 	// Hooks says a teardown would run configured hooks even with nothing to stop.
 	Hooks bool `json:"hooks,omitempty"`
+	// Warnings say which trees a pass over many skipped, and why.
+	Warnings []string `json:"warnings,omitempty"`
+	// Unplanned are the tasks of skipped trees that no plan is for.
+	Unplanned []string `json:"-"`
 }
 
 // WorktreeTeardownRequest carries what a person approved.
@@ -384,37 +388,44 @@ type WorktreeLedgerHealthResponse struct {
 	Running []ledger.Line `json:"running"`
 }
 
-// targets resolves a request to worktree rows that have a state record.
-func (r *repository) targets(ctx context.Context, req WorktreeTeardownPlanRequest) ([]wtree.Row, error) {
+// targets resolves a request to worktree rows. A pass over many skips those that
+// a task's record only looks to be about, and returns them too.
+func (r *repository) targets(ctx context.Context, req WorktreeTeardownPlanRequest) (rows, skipped []wtree.Row, err error) {
 	if req.All || req.Route != "" {
 		names, err := r.taskNames(ctx, req.Route)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		namesakes, err := r.namesakes(ctx)
-		if err != nil {
-			return nil, err
-		}
-		var rows []wtree.Row
 		for _, row := range r.rows {
-			if slices.Contains(names, row.Task) && !namesakes[row.Path] {
+			switch {
+			case row.Doubt != nil && slices.Contains(names, row.Doubt.Task):
+				skipped = append(skipped, row)
+			case row.Doubt == nil && slices.Contains(names, row.Task):
 				rows = append(rows, row)
 			}
 		}
-		return rows, nil
+		return rows, skipped, nil
 	}
 	selector := wtree.Selector{Kind: wtree.SelectCurrent}
 	if req.Selector != "" {
-		var err error
 		if selector, err = wtree.ParseSelector(req.Selector); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	row, err := wtree.ResolveSelector(selector, r.selectContext(""))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return []wtree.Row{row}, nil
+	return []wtree.Row{row}, nil, nil
+}
+
+// skippedWarnings says which trees a pass left out and why.
+func skippedWarnings(skipped []wtree.Row) []string {
+	var warnings []string
+	for _, row := range skipped {
+		warnings = append(warnings, "skipped "+row.Path+": "+row.Doubt.Reason)
+	}
+	return warnings
 }
 
 // taskNames lists every recorded worktree's task, or those of one route.
@@ -458,12 +469,19 @@ func (s *WorktreeService) TeardownPlan(ctx context.Context, req WorktreeTeardown
 		return resp, err
 	}
 	defer r.close()
-	rows, err := r.targets(ctx, req)
+	rows, skipped, err := r.targets(ctx, req)
 	if err != nil {
 		return resp, err
 	}
+	resp.Warnings = skippedWarnings(skipped)
+	for _, row := range skipped {
+		planned := slices.ContainsFunc(rows, func(planned wtree.Row) bool { return planned.Task == row.Doubt.Task })
+		if !planned && !slices.Contains(resp.Unplanned, row.Doubt.Task) {
+			resp.Unplanned = append(resp.Unplanned, row.Doubt.Task)
+		}
+	}
 	for _, row := range rows {
-		request, err := r.ledgerOf(ctx, row)
+		request, err := r.ledgerOf(row)
 		if err != nil {
 			return resp, err
 		}
@@ -529,7 +547,7 @@ func (s *WorktreeService) ResourceAdd(ctx context.Context, req WorktreeResourceA
 		if err != nil {
 			return ledger.Record{}, err
 		}
-		if request, err = r.ledgerOf(ctx, row); err != nil {
+		if request, err = r.ledgerOf(row); err != nil {
 			return ledger.Record{}, err
 		}
 	} else {
@@ -539,6 +557,9 @@ func (s *WorktreeService) ResourceAdd(ctx context.Context, req WorktreeResourceA
 		if errors.As(err, &shared) {
 			return ledger.Record{}, fmt.Errorf("%q names more than one worktree: %s; run this inside the one that is meant", shared.Name, strings.Join(shared.Paths, ", "))
 		}
+	}
+	if err := r.identify(ctx, request.Task); err != nil {
+		return ledger.Record{}, err
 	}
 	return ledgerService.AddResource(ctx, request,
 		ledger.Record{Execution: req.Execution, Kind: req.Kind, ID: req.ID}, "resource add")
@@ -557,7 +578,7 @@ func (s *WorktreeService) LedgerHealth(ctx context.Context, req WorktreeLedgerHe
 	if err != nil {
 		return resp, err
 	}
-	request, err := r.ledgerOf(ctx, row)
+	request, err := r.ledgerOf(row)
 	if err != nil {
 		return resp, err
 	}

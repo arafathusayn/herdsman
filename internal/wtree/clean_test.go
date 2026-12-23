@@ -6,10 +6,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/arafathusayn/herdsman/internal/gitrefs"
 	"github.com/arafathusayn/herdsman/internal/gitrun"
 	"github.com/arafathusayn/herdsman/internal/snapshot"
 )
@@ -76,11 +77,15 @@ func newCleanRig(t *testing.T) *cleanRig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { state.Close() })
-	if err := state.PutWorktree(context.Background(), Worktree{Task: "a", Branch: "feat/a", Path: tree, CreatedAt: time.Unix(1, 0)}); err != nil {
+	identity, err := gitrefs.IdentityAt(common, tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.PutWorktree(context.Background(), Worktree{Task: "a", Branch: "feat/a", Path: tree, Tree: identity}); err != nil {
 		t.Fatal(err)
 	}
 	r := &cleanRig{t: t, main: main, common: common, tree: tree, state: state, head: rigGit(t, tree, "rev-parse", "HEAD")}
-	r.req = CleanRequest{Common: common, Main: main, Task: "a", Branch: "feat/a", Path: tree, Head: r.head, Default: "main", Rebuildable: []string{"node_modules"}}
+	r.req = CleanRequest{Common: common, Main: main, Task: "a", Branch: "feat/a", Path: tree, Head: r.head, Default: "main", Rebuildable: []string{"node_modules"}, Tree: identity}
 	dest := filepath.Join(root, "snapshots", "s1")
 	r.deps = CleanDeps{
 		Git: &gitrun.Runner{}, State: state,
@@ -503,14 +508,75 @@ func TestCleanLeavesRecordsOfWhatItKept(t *testing.T) {
 	}
 }
 
+// The path is free once the tree is in the trash, so another checkout can stand
+// there while the rest is done.
+func TestCleanTouchesNothingThatCameToThePathItVacated(t *testing.T) {
+	for name, test := range map[string]struct {
+		at         string
+		come       []string
+		branchLeft bool
+	}{
+		"a worktree on another branch":  {"", []string{"worktree", "add", "-q", "-b", "newer"}, false},
+		"a worktree on the same branch": {"", []string{"worktree", "add", "-q"}, true},
+		"the same branch elsewhere":     {"-twin", []string{"worktree", "add", "-q"}, true},
+		"a clone":                       {"", []string{"clone", "-q", "-b", "feat/a", "."}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newCleanRig(t)
+			r.land()
+			r.deps.Drain = func(string) error {
+				args := append(slices.Clone(test.come), r.tree+test.at)
+				if test.branchLeft {
+					args = append(args, "feat/a")
+				}
+				rigGit(t, r.main, args...)
+				return nil
+			}
+			report, err := Clean(context.Background(), r.deps, r.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !r.exists(filepath.Join(r.tree+test.at, "a.txt")) || rigGit(t, r.tree+test.at, "status", "--porcelain") != "" {
+				t.Error("the new checkout was touched")
+			}
+			if r.branchExists() != test.branchLeft || report.BranchDeleted == test.branchLeft || (report.BranchReason != "") == test.branchLeft {
+				t.Errorf("the branch: %+v", report)
+			}
+			if test.branchLeft != (len(report.Warnings) == 1) {
+				t.Errorf("warnings %q", report.Warnings)
+			}
+		})
+	}
+}
+
+// Git's record of the freed tree goes only while it is about that tree.
+func TestCleanLeavesARecordThatIsNoLongerTheTrees(t *testing.T) {
+	r := newCleanRig(t)
+	r.land()
+	r.deps.PreClean = func(context.Context) error {
+		write(t, filepath.Join(r.req.Tree.GitDir, "gitdir"), r.tree+"-moved/.git\n")
+		return nil
+	}
+	report, err := Clean(context.Background(), r.deps, r.req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.exists(filepath.Join(r.req.Tree.GitDir, "HEAD")) || !r.branchExists() || r.exists(r.tree) {
+		t.Errorf("%+v", report)
+	}
+	if len(report.Warnings) != 2 || !strings.Contains(report.Warnings[0], r.tree+"-moved") || !strings.Contains(report.Warnings[1], "feat/a stays") {
+		t.Errorf("warnings %q", report.Warnings)
+	}
+}
+
 func TestDeleteBranchRefusesAMovedOrCheckedOutBranch(t *testing.T) {
 	r := newCleanRig(t)
 	ctx := context.Background()
 	git := &gitrun.Runner{}
 	r.land()
 	proof := BranchProof{Target: "main"}
-	if deleted, _, err := DeleteBranch(ctx, git, r.main, "feat/a", r.head, proof); err != nil || deleted {
-		t.Fatalf("checked out: %v %v", deleted, err)
+	if deleted, reason, err := DeleteBranch(ctx, git, r.main, "feat/a", r.head, proof); err != nil || deleted || reason != ProofAncestry {
+		t.Fatalf("checked out: %v %q %v", deleted, reason, err)
 	}
 	rigGit(t, r.main, "worktree", "remove", "--force", r.tree)
 	stale := rigGit(t, r.main, "rev-parse", "main~1")

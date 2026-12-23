@@ -45,6 +45,10 @@ type Row struct {
 	Clone     bool // A repository of its own, so its branches are its own too.
 	IsDefault bool // The branch is the repository's default branch.
 
+	GitDir string    // The folder git keeps about it; empty when that is not known.
+	Record *Worktree // What is recorded for it, if anything is.
+	Doubt  *Doubt    // Why a record that looks like its own is not taken for that.
+
 	Status        Status
 	Divergence    gitrefs.Divergence // Against the default branch.
 	HasDivergence bool
@@ -90,7 +94,8 @@ type Collector struct {
 	Refs    RefSource
 	State   *State
 	Git     *gitrun.Runner
-	Workers int // Concurrent status calls; zero means the core count.
+	Common  string // The common git directory, which knows a moved worktree.
+	Workers int    // Concurrent status calls; zero means the core count.
 
 	statusHook func() func() // Test seam: runs around each status call.
 }
@@ -129,9 +134,13 @@ func (c *Collector) Skeleton(ctx context.Context) ([]Row, error) {
 	if err != nil {
 		return nil, fmt.Errorf("wtree: read state: %w", err)
 	}
-	tasks := make(map[string]string, len(recorded))
-	for _, worktree := range recorded {
-		tasks[worktree.Path] = worktree.Task
+	linked, err := gitrefs.LinkedTrees(c.Common)
+	if err != nil {
+		return nil, fmt.Errorf("wtree: read worktrees: %w", err)
+	}
+	gitDirs := map[string]string{}
+	for _, tree := range linked {
+		gitDirs[tree.Path] = tree.GitDir
 	}
 	defaultName := defaultBranch(refs)
 	rows := make([]Row, 0, len(heads))
@@ -140,15 +149,15 @@ func (c *Collector) Skeleton(ctx context.Context) ([]Row, error) {
 			Task: filepath.Base(head.Path), Path: head.Path, Head: head.Object, Main: i == 0,
 			Branch: strings.TrimPrefix(head.Branch, headsPrefix),
 			Bare:   head.State == gitrefs.HeadBare, Detached: head.State == gitrefs.HeadDetached,
-		}
-		if task, ok := tasks[head.Path]; ok {
-			row.Task = task
+			GitDir: gitDirs[filepath.Clean(head.Path)],
 		}
 		row.IsDefault = row.Branch != "" && row.Branch == defaultName
 		row.Locked = !row.Main && isLocked(head.Path)
 		rows = append(rows, row)
 	}
-	return append(rows, c.cloneRows(ctx, recorded, rows, defaultName)...), nil
+	rows = append(rows, c.cloneRows(ctx, recorded, rows, defaultName)...)
+	claim(rows, recorded)
+	return rows, nil
 }
 
 // cloneRows adds the recorded tasks that are repositories of their own, which
@@ -173,7 +182,8 @@ func (c *Collector) cloneRows(ctx context.Context, recorded []Worktree, known []
 		}
 		branch := strings.TrimPrefix(heads[0].Branch, headsPrefix)
 		out = append(out, Row{
-			Task: worktree.Task, Path: worktree.Path, Head: heads[0].Object, Branch: branch, Clone: true,
+			Task: filepath.Base(worktree.Path), Path: worktree.Path, Head: heads[0].Object, Branch: branch, Clone: true,
+			GitDir:   filepath.Join(worktree.Path, ".git"),
 			Detached: heads[0].State == gitrefs.HeadDetached, IsDefault: branch != "" && branch == defaultName,
 		})
 	}

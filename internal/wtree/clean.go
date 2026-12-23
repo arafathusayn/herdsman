@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/arafathusayn/herdsman/internal/gitrefs"
 	"github.com/arafathusayn/herdsman/internal/gitrun"
 	"github.com/arafathusayn/herdsman/internal/snapshot"
 )
@@ -63,6 +64,8 @@ type CleanRequest struct {
 	Common, Main, Task, Branch, Path, Head, Default string
 	PullRequestHead                                 string
 	Landed, Force, KeepBranch                       bool
+	// Tree is what the planned tree is known by.
+	Tree gitrefs.Identity
 	// DeleteBranch accepts a patch-equivalent branch as integrated.
 	DeleteBranch bool
 	// ArchiveOnly stops once the snapshot is verified: nothing is removed.
@@ -284,24 +287,31 @@ func Clean(ctx context.Context, deps CleanDeps, req CleanRequest) (*CleanReport,
 	// The tree is gone, so an interrupt no longer saves anything: it would only
 	// leave the branch and the records behind.
 	ctx = context.WithoutCancel(ctx)
+	// Git's record of the worktree goes before its branch, which git counts as
+	// free only then. Only that record: a prune would also drop trees that were
+	// moved by hand, and git's own removal takes whatever stands at the path by
+	// now. A repository of its own has no such record.
+	if !link.IsDir() {
+		if err := req.Tree.Retire(req.Path); err != nil {
+			report.Warnings = append(report.Warnings, err.Error())
+		}
+	}
 	if deps.Drain != nil {
 		if err := deps.Drain(trashed); err != nil {
 			report.Warnings = append(report.Warnings, "the trash was not drained: "+err.Error())
 		}
 	}
-	// The worktree record must go first: git counts a removed tree's branch as
-	// free. A prune would also drop other trees that were moved by hand, and a
-	// repository of its own has no such record.
-	if !link.IsDir() {
-		if _, err := deps.Git.Run(ctx, req.Main, "worktree", "remove", "--", req.Path); err != nil {
-			return report, err
-		}
-	}
 	if !req.KeepBranch {
 		deletion := proof
 		deletion.AcceptEquivalent = req.DeleteBranch
-		if report.BranchDeleted, report.BranchReason, err = DeleteBranch(ctx, deps.Git, req.Main, req.Branch, req.Head, deletion); err != nil {
+		deleted, reason, err := DeleteBranch(ctx, deps.Git, req.Main, req.Branch, req.Head, deletion)
+		if err != nil {
 			return report, err
+		}
+		if deleted {
+			report.BranchDeleted, report.BranchReason = true, reason
+		} else if reason != "" {
+			report.Warnings = append(report.Warnings, "the branch "+req.Branch+" stays: a worktree has it checked out")
 		}
 	}
 	if err := forgetTask(ctx, deps.State, req.Task); err != nil {

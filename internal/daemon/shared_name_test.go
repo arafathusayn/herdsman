@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/gitrefs"
 	"github.com/arafathusayn/herdsman/internal/ledger"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/wtree"
@@ -32,16 +33,54 @@ func namesakes(t *testing.T, recorded string) (*cleanFixture, map[string]string)
 	return f, trees
 }
 
+// record records the tree at path for a task, as its making does.
 func (f *cleanFixture) record(task, branch, path string) {
+	f.t.Helper()
+	identity, err := gitrefs.IdentityAt(filepath.Join(f.main, ".git"), path)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.put(wtree.Worktree{Task: task, Branch: branch, Path: path, Tree: identity})
+}
+
+// recordEarlier records a tree as versions did that kept only its path and
+// branch.
+func (f *cleanFixture) recordEarlier(task, branch, path string) {
+	f.t.Helper()
+	f.put(wtree.Worktree{Task: task, Branch: branch, Path: path})
+}
+
+func (f *cleanFixture) put(record wtree.Worktree) {
 	f.t.Helper()
 	state, err := wtree.OpenState(filepath.Join(f.main, ".git"))
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	defer state.Close()
-	if err := state.PutWorktree(context.Background(), wtree.Worktree{Task: task, Branch: branch, Path: path}); err != nil {
+	if err := state.PutWorktree(context.Background(), record); err != nil {
 		f.t.Fatal(err)
 	}
+}
+
+// recorded reads the record of a task.
+func (f *cleanFixture) recorded(task string) wtree.Worktree {
+	f.t.Helper()
+	state, err := wtree.OpenState(filepath.Join(f.main, ".git"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer state.Close()
+	records, err := state.Worktrees(context.Background())
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	for _, record := range records {
+		if record.Task == task {
+			return record
+		}
+	}
+	f.t.Fatalf("no record of %s in %+v", task, records)
+	return wtree.Worktree{}
 }
 
 func (f *cleanFixture) branches() string {
@@ -125,14 +164,6 @@ func TestANameTwoTreesShareIsRefusedWithBothPaths(t *testing.T) {
 	ctx := context.Background()
 	for _, folder := range []string{"a", "b"} {
 		f, trees := namesakes(t, folder)
-		cleaned, err := f.svc.Clean(ctx, WorktreeCleanRequest{Dir: f.main, Tasks: []string{"foo"}, PullRequestHeads: map[string]string{}})
-		if err != nil || len(cleaned.Reports) != 1 || !namesBoth(errors.New(cleaned.Reports[0].Error), trees) {
-			t.Errorf("clean: %+v %v", cleaned, err)
-		}
-		stopped, err := f.svc.Teardown(ctx, WorktreeTeardownRequest{Dir: f.main, Plans: []ledger.Plan{{Task: "foo"}}})
-		if err != nil || len(stopped.Reports) != 1 || !namesBoth(errors.New(stopped.Reports[0].Error), trees) {
-			t.Errorf("teardown: %+v %v", stopped, err)
-		}
 		for verb, ask := range map[string]func() error{
 			"clean plan": func() error {
 				_, err := f.svc.CleanPlan(ctx, WorktreeCleanPlanRequest{Dir: f.main, Selector: "foo"})
@@ -160,6 +191,27 @@ func TestANameTwoTreesShareIsRefusedWithBothPaths(t *testing.T) {
 		if !stands(t, trees["a"]) || !stands(t, trees["b"]) {
 			t.Fatal("a tree was freed")
 		}
+	}
+}
+
+// A command line of an earlier version sends the names of tasks alone. They do
+// not say which tree was looked at, even when only one has the name now.
+func TestWhatNamesOnlyATaskIsRefused(t *testing.T) {
+	ctx := context.Background()
+	f, trees := namesakes(t, "a")
+	fixtureGit(t, f.main, "worktree", "remove", trees["b"])
+	f.hook(map[string]string{"pre-clean": "touch before", "pre-teardown": "touch before"})
+	const want = "upgrade the herdsman command line and plan again"
+	if cleaned, err := f.svc.Clean(ctx, WorktreeCleanRequest{Dir: f.main, Tasks: []string{"foo"}, Force: true}); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("clean: %+v %v", cleaned, err)
+	}
+	for name, plan := range map[string]ledger.Plan{"no path": {Task: "foo"}, "no path, but a record": {Task: "foo", Recorded: trees["a"]}} {
+		if reports := f.stop([]ledger.Plan{plan}); !strings.Contains(reports[0].Error, want) {
+			t.Errorf("teardown, %s: %+v", name, reports)
+		}
+	}
+	if !stands(t, trees["a"]) || stands(t, filepath.Join(trees["a"], "before")) || !strings.Contains(f.branches(), "a/foo") {
+		t.Fatal("the tree was acted on")
 	}
 }
 
