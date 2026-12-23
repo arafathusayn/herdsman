@@ -58,6 +58,20 @@ func TestConsumerScriptRejectsAShortCommit(t *testing.T) {
 	}
 }
 
+func TestConsumerScriptRejectsASourceThatIsNoCloneURL(t *testing.T) {
+	script, err := filepath.Abs(filepath.Join(repoRoot, filepath.FromSlash(consumerScript)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{"http://github.com/a/b", "https://example.com/a/b", "https://github.com/a/b?x", "--upload-pack=x"} {
+		cmd := exec.Command("bash", script, fakeCommit, source)
+		cmd.Dir, cmd.Env = t.TempDir(), consumerEnv()
+		if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "not a GitHub clone url") {
+			t.Errorf("%s: %v\n%s", source, err, out)
+		}
+	}
+}
+
 // git runs one git command in dir with the test's own global config.
 func git(t *testing.T, dir string, env []string, args ...string) string {
 	t.Helper()
