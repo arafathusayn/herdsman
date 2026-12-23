@@ -518,7 +518,7 @@ func (r *repository) clearPath(path string, clobber bool) error {
 		return err
 	}
 	for _, row := range r.rows {
-		if row.Path == path {
+		if gitrefs.SamePlace(row.Path, path) {
 			return fmt.Errorf("%s is already the worktree of %s", path, row.Task)
 		}
 	}
@@ -1375,10 +1375,14 @@ func (r *repository) fetchRequest(ctx context.Context, pr *pullRequest) (branch,
 		}
 	}
 	ref := "refs/heads/" + branch
-	if _, err := r.git.Run(ctx, r.main, "merge-base", "--is-ancestor", ref, fetched); err != nil {
+	if out, err = r.git.Run(ctx, r.main, "rev-parse", "--verify", "-q", ref); err != nil {
+		return "", "", err
+	}
+	at := strings.TrimSpace(string(out.Stdout))
+	if _, err := r.git.Run(ctx, r.main, "merge-base", "--is-ancestor", at, fetched); err != nil {
 		return "", "", fmt.Errorf("pull request %d: local branch %s has commits the request does not", pr.Number, branch)
 	}
-	if _, err := r.git.Run(ctx, r.main, "update-ref", ref, fetched); err != nil {
+	if _, err := r.git.Run(ctx, r.main, "update-ref", ref, fetched, at); err != nil {
 		return "", "", err
 	}
 	return branch, "", nil

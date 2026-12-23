@@ -3,6 +3,7 @@ package wtree
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -86,12 +87,14 @@ func newCleanRig(t *testing.T) *cleanRig {
 	}
 	r := &cleanRig{t: t, main: main, common: common, tree: tree, state: state, head: rigGit(t, tree, "rev-parse", "HEAD")}
 	r.req = CleanRequest{Common: common, Main: main, Task: "a", Branch: "feat/a", Path: tree, Head: r.head, Default: "main", Rebuildable: []string{"node_modules"}, Tree: identity}
-	dest := filepath.Join(root, "snapshots", "s1")
+	taken := 0
 	r.deps = CleanDeps{
 		Git: &gitrun.Runner{}, State: state,
 		Snapshot: func(ctx context.Context, q SnapshotQuery) (string, *snapshot.Manifest, error) {
-			m, err := snapshot.Take(ctx, snapshot.Options{Worktree: q.Path, Dest: dest, Task: q.Task, Op: "s1", Rebuildable: q.Rebuildable, FileCap: r.cap})
-			return "s1", m, err
+			taken++
+			id := fmt.Sprintf("s%d", taken)
+			m, err := snapshot.Take(ctx, snapshot.Options{Worktree: q.Path, Dest: filepath.Join(root, "snapshots", id), Task: q.Task, Op: id, Rebuildable: q.Rebuildable, FileCap: r.cap})
+			return id, m, err
 		},
 		Drain: func(string) error { return nil },
 	}

@@ -266,6 +266,30 @@ func (s *State) DeleteWorktree(ctx context.Context, task string) error {
 	return err
 }
 
+// forget removes what is recorded for a task whose tree is gone, but for the
+// resources that stay, and says whether it did. A task can have been recorded
+// again since the record was read, and what is known of another tree stays.
+func (s *State) forget(ctx context.Context, task string, record Worktree, tree gitrefs.Identity) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM worktrees WHERE task = ?1 AND branch = ?2 AND path = ?3 AND created_at = ?4
+		AND NOT EXISTS (SELECT 1 FROM identities WHERE task = ?1 AND (git_dir_id <> ?5 OR made <> ?6))`,
+		task, record.Branch, record.Path, record.CreatedAt.Unix(), tree.GitDirID, tree.Made); err != nil {
+		return false, err
+	}
+	var stays bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM worktrees WHERE task = ?)`, task).Scan(&stays); err != nil || stays {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM resources WHERE task = ? AND kind NOT IN ('volume','network','scratch','database')`, task); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
 // SetPrevious remembers the worktree the "-" selector returns to.
 func (s *State) SetPrevious(ctx context.Context, name string) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES (?, ?)

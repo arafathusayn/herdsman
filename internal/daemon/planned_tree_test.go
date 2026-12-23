@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/gitrefs"
+	"github.com/arafathusayn/herdsman/internal/gitrun"
 	"github.com/arafathusayn/herdsman/internal/ledger"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/wtree"
@@ -998,6 +999,187 @@ func TestARouteWithATaskInDoubtIsNotTakenDownSilently(t *testing.T) {
 	}
 	if len(world.calls) != 0 {
 		t.Errorf("signalled %v", world.calls)
+	}
+}
+
+// A task's own clone has a common folder of its own, which goes with it, and
+// what is committed there is not known to the main repository.
+func TestTheSnapshotOfACloneOutlivesIt(t *testing.T) {
+	f, _ := namesakes(t, "b")
+	clone := filepath.Join(f.root, "clone")
+	fixtureGit(t, f.main, "clone", "-q", f.main, clone)
+	fixtureGit(t, clone, "switch", "-q", "-c", "feat/clone")
+	if err := os.WriteFile(filepath.Join(clone, "work.txt"), []byte("work\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fixtureGit(t, clone, "add", ".")
+	fixtureGit(t, clone, "commit", "-qm", "work")
+	mark := filepath.Join(clone, ".git", taskMarkerName)
+	if err := os.WriteFile(mark, []byte("01MADE\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.record("clone", "feat/clone", clone)
+	plans := f.plan(WorktreeCleanPlanRequest{Selector: clone}).Plans
+	if len(plans) != 1 || !plans[0].NeedsForce {
+		t.Fatalf("%+v", plans)
+	}
+	plan := plans[0]
+	done, err := f.svc.Clean(t.Context(), WorktreeCleanRequest{Dir: f.main, Force: true, PullRequestHeads: map[string]string{},
+		Trees: []WorktreeCleanTree{{Task: plan.Task, Branch: plan.Branch, Path: plan.Path, Head: plan.Head, Identity: plan.Identity}}})
+	if err != nil || done.Reports[0].Error != "" || stands(t, clone) {
+		t.Fatalf("%+v %v", done, err)
+	}
+	recovery, closeStore, err := f.svc.recovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore()
+	records, err := recovery.Snapshots()
+	if err != nil || len(records) != 1 || !strings.HasPrefix(records[0].Dir, filepath.Join(f.main, ".git")+string(filepath.Separator)) {
+		t.Fatalf("%+v %v", records, err)
+	}
+	if _, err := recovery.Undo(t.Context(), ops.UndoRequest{Snapshot: records[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	if got := fixtureGit(t, clone, "show", "feat/clone:work.txt"); strings.TrimSpace(got) != "work" {
+		t.Errorf("work.txt = %q", got)
+	}
+	if _, err := os.Lstat(mark); !os.IsNotExist(err) {
+		t.Errorf("the restored clone is marked as made by the task: %v", err)
+	}
+}
+
+// A tree can hold the repository that would keep its snapshot.
+func TestNothingIsCleanedWithASnapshotInsideTheTree(t *testing.T) {
+	f, trees := namesakes(t, "b")
+	recovery, closeStore, err := f.svc.recovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore()
+	link := filepath.Join(f.root, "link")
+	if err := os.Symlink(trees["b"], link); err != nil {
+		t.Fatal(err)
+	}
+	for _, store := range []string{trees["b"], filepath.Join(link, "deeper")} {
+		_, _, err := takeSnapshot(recovery, store)(t.Context(), wtree.SnapshotQuery{Task: "foo", Path: trees["b"]})
+		if err == nil || !strings.Contains(err.Error(), "inside") {
+			t.Errorf("%s: %v", store, err)
+		}
+	}
+	if _, _, err := takeSnapshot(recovery, filepath.Join(f.main, ".git"))(t.Context(), wtree.SnapshotQuery{Task: "foo", Path: trees["b"]}); err != nil {
+		t.Error(err)
+	}
+}
+
+// Clobber is for a stale folder, and a worktree is none by any of its paths.
+func TestClobberTakesNoWorktreeForAStaleFolder(t *testing.T) {
+	f, trees := namesakes(t, "b")
+	link := filepath.Join(f.root, "link")
+	if err := os.Symlink(filepath.Dir(trees["b"]), link); err != nil {
+		t.Fatal(err)
+	}
+	r, err := f.svc.open(t.Context(), f.main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.close()
+	if err := r.clearPath(filepath.Join(link, "foo"), true); err == nil || !stands(t, trees["b"]) {
+		t.Errorf("the worktree was moved aside: %v", err)
+	}
+}
+
+// The branch is moved only from the commit it was judged at.
+func TestAPullRequestDoesNotMoveABranchThatGotWork(t *testing.T) {
+	f := newCleanFixture(t, "[]")
+	origin := filepath.Join(f.root, "origin")
+	fixtureGit(t, f.main, "clone", "-q", f.main, origin)
+	fixtureGit(t, f.main, "remote", "set-url", "origin", origin)
+	fixtureGit(t, f.main, "branch", "topic")
+	commit := func(dir, message string) string {
+		fixtureGit(t, dir, "commit", "-q", "--allow-empty", "-m", message)
+		return strings.TrimSpace(fixtureGit(t, dir, "rev-parse", "HEAD"))
+	}
+	request := commit(origin, "request")
+	fixtureGit(t, origin, "update-ref", "refs/pull/7/head", request)
+	fixtureGit(t, f.main, "switch", "-q", "--detach")
+	work := commit(f.main, "work")
+	fixtureGit(t, f.main, "switch", "-q", "main")
+	script := filepath.Join(f.root, "git")
+	body := "#!/bin/sh\ncase \"$*\" in *is-ancestor*) git \"$@\" || exit; exec git -C '" + f.main + "' update-ref refs/heads/topic " + work + ";; esac\nexec git \"$@\"\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r, err := f.svc.open(t.Context(), f.main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.close()
+	r.git = &gitrun.Runner{Git: script}
+	pr := &pullRequest{Number: 7, sameRepo: true}
+	pr.Head.Ref, pr.Head.SHA = "topic", request
+	_, _, err = r.fetchRequest(t.Context(), pr)
+	if at := strings.TrimSpace(fixtureGit(t, f.main, "rev-parse", "topic")); err == nil || at != work {
+		t.Errorf("topic is at %s, not at %s: %v", at, work, err)
+	}
+}
+
+// What a task runs can outlive its tree, and then no tree leads to it.
+func TestARouteWithATaskWhoseTreeIsGoneIsNotTakenDownSilently(t *testing.T) {
+	for name, serves := range map[string]bool{"it runs": true, "nothing runs": false} {
+		t.Run(name, func(t *testing.T) {
+			f, trees := namesakes(t, "b")
+			folder := filepath.Join(f.root, ".herdsman", "harbor")
+			state, err := wtree.OpenState(filepath.Join(f.main, ".git"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = state.DB().Exec(`INSERT INTO tasks (task, route, created_at) VALUES ('foo', ?, 1)`, folder)
+			state.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			world := f.serve(trees["b"])
+			if !serves {
+				world.pids = nil
+			}
+			for _, tree := range trees {
+				fixtureGit(t, f.main, "worktree", "remove", "--force", tree)
+			}
+			plan, err := f.svc.TeardownPlan(t.Context(), WorktreeTeardownPlanRequest{Dir: f.main, All: true})
+			if err != nil || len(plan.Plans) != 0 || (len(plan.Unplanned) == 1) != serves || !strings.Contains(strings.Join(plan.Warnings, " "), trees["b"]) {
+				t.Errorf("%+v %v", plan, err)
+			}
+			if cleaned := f.plan(WorktreeCleanPlanRequest{All: true}); !strings.Contains(strings.Join(cleaned.Warnings, " "), trees["b"]) {
+				t.Errorf("%+v", cleaned)
+			}
+			for name, take := range map[string]func(*WorktreeService) func(context.Context, string, string) error{"teardown": teardownRoute, "deletion": noRouteTasks} {
+				if err := take(f.svc)(t.Context(), f.main, folder); (err != nil) != serves || serves && !strings.Contains(err.Error(), "foo") {
+					t.Errorf("%s: %v", name, err)
+				}
+			}
+			if len(world.calls) != 0 {
+				t.Errorf("signalled %v", world.calls)
+			}
+		})
+	}
+}
+
+// Of two records of one tree the one that has it by its identity is planned for,
+// and the other is not passed over in silence.
+func TestTheTaskThatGotNoTreeIsReported(t *testing.T) {
+	f, trees := namesakes(t, "b")
+	link := filepath.Join(f.root, "link")
+	if err := os.Symlink(filepath.Dir(trees["b"]), link); err != nil {
+		t.Fatal(err)
+	}
+	f.put(wtree.Worktree{Task: "second", Branch: "b/foo", Path: filepath.Join(link, "foo")})
+	for name, req := range map[string]WorktreeTeardownPlanRequest{"all": {All: true}, "one": {Selector: trees["b"]}} {
+		req.Dir = f.main
+		plan, err := f.svc.TeardownPlan(t.Context(), req)
+		if err != nil || len(plan.Plans) != 1 || plan.Plans[0].Task != "foo" || !strings.Contains(strings.Join(plan.Warnings, " "), `"second"`) {
+			t.Errorf("%s: %+v %v", name, plan, err)
+		}
 	}
 }
 

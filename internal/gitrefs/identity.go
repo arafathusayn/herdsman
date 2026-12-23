@@ -26,9 +26,9 @@ type Identity struct {
 	// Made is when git made that folder, if that can be told.
 	Made string `json:"made,omitempty"`
 	// Root is the folder the tree stands in, with every link followed.
-	Root string `json:"root"`
+	Root string `json:"root,omitempty"`
 	// RootID is what the file system knows Root by.
-	RootID string `json:"root_id"`
+	RootID string `json:"root_id,omitempty"`
 }
 
 // IdentityAt reads the identity of the working tree that git lists at path. It
@@ -93,10 +93,22 @@ func (id Identity) SameTree(other Identity) bool {
 	return id.GitDirID != "" && id.GitDirID == other.GitDirID && id.Made == other.Made
 }
 
+// IsRoot says whether the folder at path is the one the tree stood in, wherever
+// it was moved to.
+func (id Identity) IsRoot(path string) bool {
+	now, err := fileID(path)
+	return err == nil && now == id.RootID
+}
+
+// ModulesDir is the folder in a git directory that holds the repositories of
+// its submodules.
+const ModulesDir = "modules"
+
 // Retire removes what git keeps about this linked worktree, once its checkout
 // was taken from path. It removes nothing else: git's own command goes by the
-// path, where another checkout can stand by now.
-func (id Identity) Retire(path string) error {
+// path, where another checkout can stand by now. With modules set, the
+// repositories of the submodules are moved there first, if there are any.
+func (id Identity) Retire(path, modules string) error {
 	kept := func(reason string) error {
 		return fmt.Errorf("git's record %s of the worktree that was at %s stays: %s", id.GitDir, path, reason)
 	}
@@ -109,7 +121,7 @@ func (id Identity) Retire(path string) error {
 	case exists(filepath.Join(id.GitDir, "locked")):
 		return kept("it is locked")
 	}
-	if now, ok := findGitDir(path); ok && SamePlace(now, id.GitDir) {
+	if now, ok := FindGitDir(path); ok && SamePlace(now, id.GitDir) {
 		return kept("a checkout there uses it")
 	}
 	// Out of git's sight first, so that what is removed is what was looked at.
@@ -124,6 +136,11 @@ func (id Identity) Retire(path string) error {
 	}
 	if now, err := IdentityOf(moved); err != nil || !now.SameTree(id) {
 		return errors.Join(kept("it is another worktree's by now"), os.Rename(moved, id.GitDir))
+	}
+	if modules != "" {
+		if err := os.Rename(filepath.Join(moved, ModulesDir), modules); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return errors.Join(kept(err.Error()), os.Rename(moved, id.GitDir))
+		}
 	}
 	return os.RemoveAll(moved)
 }

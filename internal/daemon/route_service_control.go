@@ -141,23 +141,24 @@ func noRouteTasks(s *WorktreeService) func(context.Context, string, string) erro
 			return fmt.Errorf("the route's tasks cannot be read: %w; keep-worktrees deletes the route without them", err)
 		}
 		defer r.close()
-		rows, skipped, err := r.targets(ctx, WorktreeTeardownPlanRequest{Dir: repo, Route: folder})
+		chosen, err := r.targets(ctx, WorktreeTeardownPlanRequest{Dir: repo, Route: folder})
 		if err != nil {
 			return fmt.Errorf("the route's tasks cannot be read: %w; keep-worktrees deletes the route without them", err)
 		}
-		if len(rows)+len(skipped) == 0 {
-			return nil
-		}
 		var names []string
-		for _, row := range rows {
+		for _, row := range chosen.rows {
 			names = append(names, row.Task)
 		}
-		for _, row := range skipped {
-			if !slices.Contains(names, row.Doubt.Task) {
-				names = append(names, row.Doubt.Task)
-			}
+		unplanned, warnings := r.unplanned(ctx, chosen)
+		names = append(names, unplanned...)
+		if len(names) == 0 {
+			return nil
 		}
-		return fmt.Errorf("the route still has tasks: %s; free them first with: herdsman down --route %s, or pass keep-worktrees to leave them", strings.Join(names, ", "), folder)
+		said := ""
+		if len(warnings) > 0 {
+			said = " (" + strings.Join(warnings, "; ") + ")"
+		}
+		return fmt.Errorf("the route still has tasks: %s%s; free them first with: herdsman down --route %s, or pass keep-worktrees to leave them", strings.Join(names, ", "), said, folder)
 	}
 }
 

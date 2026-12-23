@@ -637,6 +637,172 @@ func TestUndoLeavesTheRecordOfATreeThatOnlyHasItsBranch(t *testing.T) {
 	}
 }
 
+// Another tree that was moved by hand is still on record at the path it left,
+// and only that record can bring it back.
+func TestUndoRefusesAPathThatIsOnRecordForAnotherTree(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	repo, tree := dirtyWorktree(t)
+	id := snapshotOf(t, r, "t1", tree)
+	removeWorktree(t, repo, tree)
+	place := func(at, branch string) string {
+		git(t, repo, "worktree", "add", "-q", "-b", branch, at)
+		write(t, filepath.Join(at, "a.txt"), "only in the index\n")
+		git(t, at, "add", "a.txt")
+		admin := git(t, at, "rev-parse", "--absolute-git-dir")
+		if err := os.Rename(at, at+"-moved"); err != nil {
+			t.Fatal(err)
+		}
+		return admin
+	}
+	for _, test := range []struct{ at, branch, target string }{
+		{tree, "feat/x", ""}, // The path and the branch are the same, the tree is not.
+		{tree + "-other", "unrelated", tree + "-other"},
+	} {
+		admin := place(test.at, test.branch)
+		before, err := r.eng.List()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id, Target: test.target})
+		if err == nil || !strings.Contains(err.Error(), admin) || !strings.Contains(err.Error(), "git worktree repair") {
+			t.Errorf("%s: %v", test.at, err)
+		}
+		if after, err := r.eng.List(); err != nil || len(after) != len(before) {
+			t.Errorf("the refusal was journaled: %v %v", after, err)
+		}
+		git(t, repo, "worktree", "repair", test.at+"-moved")
+		if got := git(t, test.at+"-moved", "show", ":a.txt"); got != "only in the index" {
+			t.Errorf("staged a.txt = %q", got)
+		}
+	}
+}
+
+// A snapshot of an earlier version does not say which tree it was taken of.
+func TestUndoOfAnOlderSnapshotReplacesOnlyWhatLooksLikeItsTree(t *testing.T) {
+	for name, test := range map[string]struct {
+		change  func(t *testing.T, tree string)
+		refused bool
+	}{
+		"as it was":      {func(*testing.T, string) {}, false},
+		"another commit": {func(t *testing.T, tree string) { git(t, tree, "commit", "-qam", "later") }, true},
+		"another branch": {func(t *testing.T, tree string) { git(t, tree, "switch", "-q", "-c", "other") }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, rigOptions{})
+			_, tree := dirtyWorktree(t)
+			id := snapshotOf(t, r, "t1", tree)
+			file := filepath.Join(snapshotRecord(t, r, id).Dir, snapshot.ManifestName)
+			var manifest map[string]any
+			if err := json.Unmarshal([]byte(read(t, file)), &manifest); err != nil {
+				t.Fatal(err)
+			}
+			delete(manifest, "worktree_identity")
+			raw, err := json.Marshal(manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, file, string(raw))
+			test.change(t, tree)
+			if err := os.RemoveAll(tree); err != nil {
+				t.Fatal(err)
+			}
+			_, err = r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id})
+			if test.refused {
+				if err == nil || !strings.Contains(err.Error(), "git worktree repair") {
+					t.Errorf("%v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertRestored(t, tree)
+		})
+	}
+}
+
+// loseStaged takes away what an undo is about to publish at tree.
+func loseStaged(t *testing.T, tree string) {
+	t.Helper()
+	staged, err := filepath.Glob(filepath.Join(filepath.Dir(tree), ".herdsman-undo-*"))
+	if err != nil || len(staged) == 0 {
+		t.Fatalf("%v %v", staged, err)
+	}
+	for _, folder := range staged {
+		if err := os.RemoveAll(folder); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The repositories of submodules are in the record that makes room, and no
+// snapshot holds what was committed there.
+func TestUndoKeepsTheRepositoriesOfSubmodules(t *testing.T) {
+	for name, fails := range map[string]bool{"restored": false, "failed": true} {
+		t.Run(name, func(t *testing.T) {
+			var repo, tree string
+			r := newRig(t, rigOptions{fault: func(p string) {
+				if p == "undo:staged" && fails {
+					loseStaged(t, tree)
+				}
+			}})
+			repo, tree = dirtyWorktree(t)
+			id := snapshotOf(t, r, "t1", tree)
+			admin := git(t, tree, "rev-parse", "--absolute-git-dir")
+			git(t, repo, "init", "-q", "--bare", filepath.Join(admin, "modules", "dep"))
+			write(t, filepath.Join(admin, "modules", "dep", "work.txt"), "only here\n")
+			write(t, filepath.Join(admin, "made-by-herdsman"), "01MADE\n")
+			write(t, filepath.Join(admin, ops.UndoMarkerName), "01EARLIER\n")
+			if err := os.RemoveAll(tree); err != nil {
+				t.Fatal(err)
+			}
+			done, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id})
+			if !fails && err == nil {
+				// Only the repositories go along: the marks are another tree's.
+				now := git(t, tree, "rev-parse", "--absolute-git-dir")
+				if _, err := os.Lstat(filepath.Join(now, "made-by-herdsman")); err == nil || read(t, filepath.Join(now, ops.UndoMarkerName)) != done.Op.ID+"\n" {
+					t.Error("the restored tree has a mark of the one it replaced")
+				}
+			}
+			at := filepath.Join(repo, ".git", "worktrees", "*", "modules", "dep", "work.txt")
+			if fails {
+				at = filepath.Join(repo, ".git", "herdsman", "trash", "*", "dep", "work.txt")
+			}
+			found, _ := filepath.Glob(at)
+			if (err != nil) != fails || len(found) != 1 || read(t, found[0]) != "only here\n" {
+				t.Fatalf("found %v, %v", found, err)
+			}
+			if fails && !strings.Contains(err.Error(), filepath.Dir(filepath.Dir(found[0]))) {
+				t.Errorf("%q does not say where they are", err)
+			}
+		})
+	}
+}
+
+func TestUndoThatFailsLeavesNoRecordOfItsTree(t *testing.T) {
+	var repo, tree string
+	armed := true
+	r := newRig(t, rigOptions{fault: func(p string) {
+		if p == "undo:staged" && armed {
+			armed = false
+			loseStaged(t, tree)
+		}
+	}})
+	repo, tree = dirtyWorktree(t)
+	id := snapshotOf(t, r, "t1", tree)
+	removeWorktree(t, repo, tree)
+	if _, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id}); err == nil {
+		t.Fatal("the undo finished without a tree")
+	}
+	if list := git(t, repo, "worktree", "list", "--porcelain"); strings.Contains(list, tree) || strings.Contains(list, ".herdsman-undo-") {
+		t.Errorf("a record stayed:\n%s", list)
+	}
+	if _, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id}); err != nil {
+		t.Fatal(err)
+	}
+	assertRestored(t, tree)
+}
+
 func TestUndoRefusesThePathOfALockedTreeThatIsGone(t *testing.T) {
 	r := newRig(t, rigOptions{})
 	repo, tree := dirtyWorktree(t)

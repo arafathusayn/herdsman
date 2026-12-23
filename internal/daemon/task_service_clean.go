@@ -222,11 +222,11 @@ func (s *WorktreeService) CleanPlan(ctx context.Context, req WorktreeCleanPlanRe
 		return resp, err
 	}
 	defer r.close()
-	rows, skipped, err := r.targets(ctx, WorktreeTeardownPlanRequest{Dir: req.Dir, Selector: req.Selector, Route: req.Route, All: req.All || req.Merged})
+	chosen, err := r.targets(ctx, WorktreeTeardownPlanRequest{Dir: req.Dir, Selector: req.Selector, Route: req.Route, All: req.All || req.Merged})
 	if err != nil {
 		return resp, err
 	}
-	resp.Warnings = skippedWarnings(skipped)
+	resp.Warnings = chosen.warnings()
 	settings, err := loadSnapshotSettings(filepath.Dir(r.main))
 	if err != nil {
 		return resp, err
@@ -243,7 +243,7 @@ func (s *WorktreeService) CleanPlan(ctx context.Context, req WorktreeCleanPlanRe
 		resp.Warnings = append(resp.Warnings, "merged pull requests are not considered: "+err.Error())
 	}
 	bulk := req.All || req.Merged || req.Route != ""
-	for _, row := range rows {
+	for _, row := range chosen.rows {
 		if req.MinAgeSeconds > 0 && row.Record != nil && time.Since(row.Record.CreatedAt) < time.Duration(req.MinAgeSeconds)*time.Second {
 			continue
 		}
@@ -282,9 +282,11 @@ func (s *WorktreeService) recovery() (*ops.Recovery, func(), error) {
 	return rec, func() { db.Close() }, nil
 }
 
-func takeSnapshot(rec *ops.Recovery) func(context.Context, wtree.SnapshotQuery) (string, *snapshot.Manifest, error) {
+// takeSnapshot keeps the snapshot in the common git folder. It fails when that
+// is in the tree, because the tree is about to be deleted.
+func takeSnapshot(rec *ops.Recovery, common string) func(context.Context, wtree.SnapshotQuery) (string, *snapshot.Manifest, error) {
 	return func(ctx context.Context, q wtree.SnapshotQuery) (string, *snapshot.Manifest, error) {
-		op, err := rec.Snapshot(ctx, ops.SnapshotRequest{Task: q.Task, Worktree: q.Path, Rebuildable: q.Rebuildable, FileCap: q.FileCap})
+		op, err := rec.Snapshot(ctx, ops.SnapshotRequest{Task: q.Task, Worktree: q.Path, Rebuildable: q.Rebuildable, FileCap: q.FileCap, Store: common})
 		if err != nil {
 			return "", nil, err
 		}
@@ -296,8 +298,35 @@ func takeSnapshot(rec *ops.Recovery) func(context.Context, wtree.SnapshotQuery) 
 		if at < 0 {
 			return "", nil, fmt.Errorf("snapshot %s has no record", op.ID)
 		}
+		if within, err := inside(q.Path, records[at].Dir); err != nil {
+			return "", nil, err
+		} else if within {
+			return "", nil, fmt.Errorf("it is kept in %s, inside the tree that it is of", records[at].Dir)
+		}
 		manifest, err := snapshot.ReadManifest(records[at].Dir)
 		return op.ID, manifest, err
+	}
+}
+
+// inside says whether a folder goes when the tree does, whatever the two are
+// called.
+func inside(tree, folder string) (bool, error) {
+	root, err := os.Stat(tree)
+	if err != nil {
+		return false, err
+	}
+	if folder, err = filepath.EvalSymlinks(folder); err != nil {
+		return false, err
+	}
+	for {
+		at, err := os.Stat(folder)
+		if err != nil || os.SameFile(at, root) {
+			return err == nil, err
+		}
+		if folder == filepath.Dir(folder) {
+			return false, nil
+		}
+		folder = filepath.Dir(folder)
 	}
 }
 
@@ -332,7 +361,7 @@ func (s *WorktreeService) cleanOne(ctx context.Context, r *repository, rec *ops.
 		return nil, err
 	}
 	deps := wtree.CleanDeps{
-		Git: r.git, State: r.state, Snapshot: takeSnapshot(rec),
+		Git: r.git, State: r.state, Snapshot: takeSnapshot(rec, r.common),
 		Running: func(ctx context.Context) ([]string, error) { return r.runningLines(ctx, row) },
 		StillPlanned: func(ctx context.Context) error {
 			_, err := r.mayFree(ctx, tree)
