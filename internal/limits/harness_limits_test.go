@@ -1602,7 +1602,8 @@ func TestTargetStopKillsGroupAfterLeaderExit(t *testing.T) {
 
 func TestWindowSampleFailuresAndExit(t *testing.T) {
 	transient := errors.New("transient tree error")
-	window := 100 * time.Millisecond
+	// runRepeat sleeps 1 s between samples; 900 ms keeps the first sample inside a loaded window at about the same runtime.
+	window := 900 * time.Millisecond
 	cases := []struct {
 		name    string
 		step    func(t *testing.T, call int, proc *targetProc) (sys.Sample, error)
