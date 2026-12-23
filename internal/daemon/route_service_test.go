@@ -194,14 +194,16 @@ func TestInspectCallerReadsProgramPathsWithSpaces(t *testing.T) {
 	shell := herdr.Process{Name: "-zsh", Command: "-zsh"}
 	agent := herdr.Process{Name: "/x/My Tools/v 2/claude", Command: "/x/My Tools/v 2/claude --model x"}
 	script := herdr.Process{Name: "/x/My Tools/v 2/node", Command: "/x/My Tools/v 2/node /usr/lib/codex"}
+	folder := herdr.Process{Name: "/x/claude code/node", Command: "/x/claude code/node cli.js"}
 	for name, tc := range map[string]struct {
 		rows []herdr.Process
 		want callerFacts
 	}{
-		"up is the terminal's program": {[]herdr.Process{up, holder, server}, callerFacts{tty: tty, coreCommand: "herdsman"}},
-		"typed in the login shell":     {[]herdr.Process{up, shell, holder, server}, callerFacts{tty: tty}},
-		"an agent":                     {[]herdr.Process{up, agent, shell, holder, server}, callerFacts{tty: tty, harness: "claude"}},
-		"an agent under a runtime":     {[]herdr.Process{up, script, shell, holder, server}, callerFacts{tty: tty, harness: "codex"}},
+		"up is the terminal's program":   {[]herdr.Process{up, holder, server}, callerFacts{tty: tty, coreCommand: "herdsman"}},
+		"typed in the login shell":       {[]herdr.Process{up, shell, holder, server}, callerFacts{tty: tty}},
+		"an agent":                       {[]herdr.Process{up, agent, shell, holder, server}, callerFacts{tty: tty, harness: "claude"}},
+		"a runtime in an agent's folder": {[]herdr.Process{up, folder, shell, holder, server}, callerFacts{tty: tty, harness: "claude"}},
+		"an agent under a runtime":       {[]herdr.Process{up, script, shell, holder, server}, callerFacts{tty: tty, harness: "codex"}},
 	} {
 		got := inspectCaller(10, func(pid int) (procFacts, error) {
 			if pid-10 >= len(tc.rows) {

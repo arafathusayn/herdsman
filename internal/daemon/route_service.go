@@ -334,7 +334,9 @@ type callerFacts struct {
 // inspectCaller reads a process's controlling terminal and looks among it and
 // its ancestors for a coding agent and for herdr-core. A script harness runs
 // under an interpreter, so the first argument of a program counts as well as
-// the program. The process just below a herdr-core process is the program
+// the program. The first two words of the command line count too, wherever the
+// program's path ends: an agent's name there refuses the caller, never the
+// reverse. The process just below a herdr-core process is the program
 // herdr-core started in a terminal: the caller itself, or the ancestor it
 // descends from. A holder sits below herdr-core's server, so a herdr-core
 // process below another is not a terminal's program.
@@ -350,7 +352,8 @@ func inspectCaller(pid int, inspect func(int) (procFacts, error)) callerFacts {
 			out.tty = "/dev/" + facts.tty
 		}
 		program, args := facts.Split()
-		for _, path := range append([]string{program}, args[:min(len(args), 1)]...) {
+		words := strings.Fields(facts.Command)
+		for _, path := range slices.Concat([]string{program}, args[:min(len(args), 1)], words[:min(len(words), 2)]) {
 			if name := filepath.Base(path); slices.Contains(route.HarnessNames, name) {
 				out.harness = name
 				return out
