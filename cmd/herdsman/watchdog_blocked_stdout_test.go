@@ -136,7 +136,7 @@ func TestRedactingTailClosedBeforeExit76(t *testing.T) {
 		exitCh <- code
 	}
 	t.Setenv("HERDSMAN_WATCHDOG", "exit")
-	commands["g13-probe"] = command{name: "g13-probe", run: func(_ []string, _ io.Reader, stdout, stderr io.Writer) int {
+	commands["redact-tail-probe"] = command{name: "redact-tail-probe", run: func(_ []string, _ io.Reader, stdout, stderr io.Writer) int {
 		_, _ = io.WriteString(stdout, "visible "+value[:7])
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -152,8 +152,8 @@ func TestRedactingTailClosedBeforeExit76(t *testing.T) {
 			return 1
 		}
 	}}
-	t.Cleanup(func() { delete(commands, "g13-probe") })
-	_ = runCommand(commands["g13-probe"], []string{"g13-probe"}, &out, &errOut)
+	t.Cleanup(func() { delete(commands, "redact-tail-probe") })
+	_ = runCommand(commands["redact-tail-probe"], []string{"redact-tail-probe"}, &out, &errOut)
 	select {
 	case code := <-exitCh:
 		if code != 76 {

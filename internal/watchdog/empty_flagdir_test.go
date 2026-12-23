@@ -3,6 +3,7 @@ package watchdog
 import (
 	"context"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -24,7 +25,7 @@ func TestWatchdogNoFlagFolderWritesNoFileAndWarns(t *testing.T) {
 			rec := &stderrRecorder{}
 			after := make(chan int, 16)
 			opts := Options{
-				Command: "web", Scenario: "idle", StateDir: "", Stderr: rec, goos: "linux", goarch: "amd64",
+				Command: "web", Scenario: "idle", StateDir: "", Stderr: rec, goos: "linux", goarch: runtime.GOARCH,
 				Budgets: watchFile("linux", "web", "idle", limits.WatchdogBudget{PeakRSSBytes: 1000}),
 				getenv:  mapGetenv(tc.env), afterSample: func(n int) { after <- n },
 			}

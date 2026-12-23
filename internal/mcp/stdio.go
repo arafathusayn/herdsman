@@ -119,6 +119,9 @@ func (c *connection) write(r response) {
 	data, _ := json.Marshal(r)
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	if c.served.Load() {
+		return
+	}
 	if _, err := c.out.Write(append(data, '\n')); err != nil && c.writeErr == nil {
 		c.writeErr = err
 		close(c.broken)

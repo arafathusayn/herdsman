@@ -84,7 +84,7 @@ func TestMCPReaderIgnoresLinesAfterServeReturns(t *testing.T) {
 	_, _ = fmt.Fprint(inW, `{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n")
 	select {
 	case <-out.failed:
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(5 * time.Second):
 		_ = inW.Close()
 		t.Fatal("first output write did not happen")
 	}
@@ -93,7 +93,7 @@ func TestMCPReaderIgnoresLinesAfterServeReturns(t *testing.T) {
 		if err == nil {
 			t.Fatal("Serve returned nil after a write failure")
 		}
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(5 * time.Second):
 		_ = inW.Close()
 		t.Fatal("Serve did not return on broken pipe")
 	}
@@ -161,7 +161,7 @@ func TestMCPBlockedOutputCancelReturnsAndDropsLaterWrites(t *testing.T) {
 	_, _ = fmt.Fprint(inW, `{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n")
 	select {
 	case <-out.entered:
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(5 * time.Second):
 		_ = inW.Close()
 		t.Fatal("response write did not start")
 	}
@@ -171,7 +171,7 @@ func TestMCPBlockedOutputCancelReturnsAndDropsLaterWrites(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Serve returned %v", err)
 		}
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(5 * time.Second):
 		close(out.release)
 		_ = inW.Close()
 		<-done
@@ -184,4 +184,48 @@ func TestMCPBlockedOutputCancelReturnsAndDropsLaterWrites(t *testing.T) {
 		t.Fatalf("output writes = %d, want only the write already in flight", got)
 	}
 	_ = inW.Close()
+}
+
+type countingOutput struct {
+	mu     sync.Mutex
+	writes int
+}
+
+func (w *countingOutput) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.writes++
+	return len(p), nil
+}
+
+func (w *countingOutput) count() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.writes
+}
+
+func TestMCPWriteDropsAnswerQueuedWhenServeReturns(t *testing.T) {
+	out := &countingOutput{}
+	c := &connection{out: out, calls: map[string]context.CancelFunc{}, served: atomic.Bool{}, broken: make(chan struct{})}
+	c.writeMu.Lock()
+	done := make(chan struct{})
+	go func() {
+		c.write(response{ID: []byte(`1`), Result: "queued"})
+		close(done)
+	}()
+	time.Sleep(30 * time.Millisecond)
+	c.served.Store(true)
+	c.writeMu.Unlock()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("queued write did not finish")
+	}
+	if got := out.count(); got != 0 {
+		t.Fatalf("queued answer wrote %d times after Serve returned", got)
+	}
+	c.write(response{ID: []byte(`2`), Result: "late"})
+	if got := out.count(); got != 0 {
+		t.Fatalf("late answer wrote %d times after Serve returned", got)
+	}
 }

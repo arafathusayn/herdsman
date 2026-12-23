@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -22,6 +23,9 @@ var (
 	// watchdogTestExitGate pauses the start of the exit in tests only; nil
 	// in production.
 	watchdogTestExitGate func()
+	// watchdogLogWaitTimedOut says this process's watchdog log wait hit its
+	// one-second limit, so runCommand must bound the redacting stderr close.
+	watchdogLogWaitTimedOut atomic.Bool
 )
 
 func startWatchdog(ctx context.Context, command, scenario, stateDir string, getenv func(string) string, stderr io.Writer, stopCommand func() <-chan struct{}, noFDS bool) (*watchdog.Handle, int) {
@@ -66,6 +70,7 @@ func startWatchdog(ctx context.Context, command, scenario, stateDir string, gete
 			watchdogExit(code)
 		},
 		Budgets: watchdogTestBudgets, Interval: watchdogTestInterval, StopCommand: stop, NoFDS: noFDS,
+		LogWaitTimeout: func() { watchdogLogWaitTimedOut.Store(true) },
 	})
 	return h, 0
 }

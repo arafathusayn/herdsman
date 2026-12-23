@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,15 +49,15 @@ func TestWaitCanceledBranches(t *testing.T) {
 	t.Run("in pause", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		attempted := false
+		var attempted atomic.Bool
 		ph := fakeDaemon(t, func(m *http.ServeMux) {
 			m.HandleFunc(fakePath("Wait"), func(w http.ResponseWriter, r *http.Request) {
-				attempted = true
+				attempted.Store(true)
 				rpcWriteError(w, r)
 			})
 		})
 		e := &MessageEnv{Ctx: ctx, Now: func() time.Time {
-			if attempted {
+			if attempted.Load() {
 				cancel()
 			}
 			return time.Now()

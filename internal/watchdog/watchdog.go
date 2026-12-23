@@ -44,31 +44,35 @@ type Options struct {
 	StopCommand func() <-chan struct{}
 	// NoFDS turns the descriptor check off for commands whose clients open
 	// connections of their own.
-	NoFDS       bool
-	goos        string
-	goarch      string
-	getenv      func(string) string
-	afterSample func(int)
+	NoFDS bool
+	// LogWaitTimeout reports that Stop gave up waiting for the log writer, so
+	// a caller closing a redacting stderr can bound that close in time.
+	LogWaitTimeout func()
+	goos           string
+	goarch         string
+	getenv         func(string) string
+	afterSample    func(int)
 }
 
 type Handle struct {
-	done          chan struct{}
-	cancel        context.CancelFunc
-	stopOnce      sync.Once
-	finishOnce    sync.Once
-	cleanupDone   chan struct{}
-	cleanupOnce   sync.Once
-	exitRequested atomic.Bool
-	exitOnce      sync.Once
-	exitDone      chan struct{}
-	warnDone      chan struct{}
-	logDone       chan struct{}
-	breached      atomic.Bool
-	dir           string
-	flagPath      string
-	clk           clock
-	exit          func(int)
-	stopCommand   func() <-chan struct{}
+	done           chan struct{}
+	cancel         context.CancelFunc
+	stopOnce       sync.Once
+	finishOnce     sync.Once
+	cleanupDone    chan struct{}
+	cleanupOnce    sync.Once
+	exitRequested  atomic.Bool
+	exitOnce       sync.Once
+	exitDone       chan struct{}
+	warnDone       chan struct{}
+	logDone        chan struct{}
+	breached       atomic.Bool
+	dir            string
+	flagPath       string
+	clk            clock
+	exit           func(int)
+	stopCommand    func() <-chan struct{}
+	logWaitTimeout func()
 }
 
 func (h *Handle) Done() <-chan struct{} { return h.done }
@@ -136,6 +140,9 @@ func (h *Handle) waitLogs() {
 	select {
 	case <-h.logDone:
 	case <-clk.After(time.Second):
+		if h.logWaitTimeout != nil {
+			h.logWaitTimeout()
+		}
 	}
 }
 
@@ -302,7 +309,7 @@ func start(ctx context.Context, opts Options, smp sampler, clk clock) *Handle {
 	h := &Handle{
 		done: make(chan struct{}), dir: dir, flagPath: flagPath(dir, opts.Command, os.Getpid()),
 		cleanupDone: make(chan struct{}), exitDone: make(chan struct{}),
-		clk: clk, exit: opts.Exit, stopCommand: opts.StopCommand,
+		clk: clk, exit: opts.Exit, stopCommand: opts.StopCommand, logWaitTimeout: opts.LogWaitTimeout,
 	}
 	w := newWatcher(h, opts, mode, getenv, entry, smp, clk)
 	if len(w.order) == 0 {
@@ -463,9 +470,6 @@ func (w *watcher) run(ctx context.Context) {
 			w.process(n)
 			if w.opts.afterSample != nil {
 				w.opts.afterSample(n)
-			}
-			if w.mode == ModeExit && w.h.ExitRequested() {
-				return
 			}
 		}
 	}

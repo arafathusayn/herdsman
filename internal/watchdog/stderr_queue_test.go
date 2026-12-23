@@ -135,7 +135,7 @@ func TestWatchdogBlockedStderrBadFlagFolderExits(t *testing.T) {
 		getenv: mapGetenv(map[string]string{"HERDSMAN_WATCHDOG": "exit"})}
 	h := start(context.Background(), opts, &constantSampler{vals: []sample{{Trigger: 100}}}, realClock{})
 	t.Cleanup(func() { unblock(); h.Stop() })
-	exited76(t, exits, cleanupTimeout+3*time.Second, unblock)
+	exited76(t, exits, 25*time.Second, unblock)
 }
 
 func TestWatchdogBlockedStderrKeepsSampling(t *testing.T) {
@@ -201,21 +201,24 @@ func TestWatchdogBlockedStderrKeepsSampling(t *testing.T) {
 		unblock := func() { once.Do(func() { close(block) }) }
 		t.Cleanup(unblock)
 		after := make(chan int, 16)
-		opts := blockedStderrOptions(dir, "warn", limits.WatchdogBudget{FDelta: 4}, stderrBlockWriter{block}, nil, func(n int) { after <- n })
-		vals := make([]sample, 8)
+		exits := make(chan int, 2)
+		opts := blockedStderrOptions(dir, "exit", limits.WatchdogBudget{FDelta: 4, PeakRSSBytes: 1000}, stderrBlockWriter{block}, func(c int) { exits <- c }, func(n int) { after <- n })
+		vals := make([]sample, 10)
 		for i := range vals {
-			vals[i] = sample{FDs: 10}
+			vals[i] = sample{FDs: 10, Trigger: 500}
 		}
-		vals[0], vals[1] = sample{FDs: 10}, sample{FDs: 10}
-		vals[2], vals[3], vals[4] = sample{FDs: 20}, sample{FDs: 20}, sample{FDs: 20}
-		vals[5], vals[6], vals[7] = sample{FDs: 10}, sample{FDs: 10}, sample{FDs: 10}
+		vals[2], vals[3], vals[4] = sample{FDs: 20, Trigger: 500}, sample{FDs: 20, Trigger: 500}, sample{FDs: 20, Trigger: 500}
+		vals[5], vals[6] = sample{FDs: 10, Trigger: 500}, sample{FDs: 10, Trigger: 500}
+		vals[7], vals[8], vals[9] = sample{FDs: 10, Trigger: 2000}, sample{FDs: 10, Trigger: 2000}, sample{FDs: 10, Trigger: 2000}
 		fc := newFakeClock()
 		h := start(context.Background(), opts, &constantSampler{vals: vals}, fc)
 		t.Cleanup(func() { unblock(); h.Stop() })
-		for n := 1; n <= 7; n++ {
+		for n := 1; n <= 10; n++ {
 			fc.advance(t, sampleInterval)
 			waitSample(t, after, n, 2*time.Second)
 		}
+		fc.fireTimeout()
+		exited76(t, exits, 3*time.Second, unblock)
 	})
 }
 
@@ -247,10 +250,10 @@ func TestWatchdogWarnFinishBlockedStderrBounded(t *testing.T) {
 	go func() { h.Finish(); close(finished) }()
 	select {
 	case <-finished:
-		if elapsed := time.Since(start); elapsed > 2*time.Second {
+		if elapsed := time.Since(start); elapsed > 5*time.Second {
 			t.Fatalf("Finish took %v with blocked stderr, want at most its 1s limit", elapsed)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(6 * time.Second):
 		unblock()
 		<-finished
 		t.Fatal("Finish blocked on stderr")

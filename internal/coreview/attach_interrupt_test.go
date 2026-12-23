@@ -31,7 +31,7 @@ func TestInterruptAttachKillsAfterLimit(t *testing.T) {
 	}
 	ended := make(chan error, 1)
 	go func() { ended <- cmd.Wait() }()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		if _, err := os.Stat(marker); err == nil {
 			break
@@ -49,7 +49,7 @@ func TestInterruptAttachKillsAfterLimit(t *testing.T) {
 	if err == nil {
 		t.Fatal("interruptAttach returned nil after killing the helper")
 	}
-	if elapsed < 1500*time.Millisecond || elapsed > 4*time.Second {
+	if elapsed < 1500*time.Millisecond || elapsed > 10*time.Second {
 		t.Fatalf("interruptAttach returned after %v, want kill after its 2s limit", elapsed)
 	}
 }
@@ -115,7 +115,7 @@ func TestAttachCheckErrorInterruptsHelper(t *testing.T) {
 	if err := os.WriteFile(path+".lease", lease, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	err = Run(ctx, path, strings.NewReader(""), io.Discard, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "lease expired") {

@@ -252,6 +252,20 @@ func closeOutputClosers() {
 	}
 }
 
+func closeWithin(c io.Closer, limit time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		_ = c.Close()
+		close(done)
+	}()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+}
+
 // runCommand is the one place every verb starts, so that none can show a known
 // secret by forgetting to load the list.
 func runCommand(c command, args []string, stdout, stderr io.Writer) error {
@@ -279,10 +293,15 @@ func runCommand(c command, args []string, stdout, stderr io.Writer) error {
 	}
 	out, errOut := forStdout.Writer(stdout), r.Writer(stderr)
 	untrack := trackOutputClosers(out, errOut)
+	watchdogLogWaitTimedOut.Store(false)
 	code := c.run(args[1:], os.Stdin, out, errOut)
 	untrack()
 	_ = out.Close()
-	_ = errOut.Close()
+	if watchdogLogWaitTimedOut.Load() {
+		closeWithin(errOut, time.Second)
+	} else {
+		_ = errOut.Close()
+	}
 	return exit(code)
 }
 
