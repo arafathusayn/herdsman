@@ -187,6 +187,61 @@ func TestAnExistingCoreRouteKeepsWhatItStartedWith(t *testing.T) {
 	}
 }
 
+// [launch] counts only with a file named by -c. The user's settings for the
+// repository fill what that file leaves out.
+func TestLaunchTakesTheRepositorysOverridesBelowTheNamedFile(t *testing.T) {
+	h := newHarness(t)
+	s := &routeService{d: h.d}
+	repo := coreRepo(t, h)
+	write := userSettings(t, repo)
+	own := "[projects.\"github.com/Acme/App\".launch]\ncommand = [\"own\"]\n"
+	general := "[launch]\ncommand = [\"general\"]\n[launch.env]\nA = \"general\"\nB = \"general\"\nC = \"general\"\n"
+	write(general + own + "[projects.\"github.com/Acme/App\".launch.env]\nB = \"own\"\nC = \"own\"\n")
+	read := func(file string) (route.UpRequest, error) {
+		t.Helper()
+		req := upRequest(repo)
+		if file != "" {
+			req.ConfigPath = writeLaunchConfig(t, h.dir, file)
+		}
+		return s.request(req)
+	}
+	q, err := read("[launch.env]\nC = \"named\"\n")
+	if err != nil || q.Launch == nil || q.Launch.Command[0] != "own" || q.Launch.Env["A"] != "general" || q.Launch.Env["B"] != "own" || q.Launch.Env["C"] != "named" {
+		t.Fatalf("%+v %v", q.Launch, err)
+	}
+	if q, err = read("[launch]\ncommand = [\"named\"]\n"); err != nil || q.Launch.Command[0] != "named" {
+		t.Fatalf("the named file: %+v %v", q.Launch, err)
+	}
+	mustWrite(t, filepath.Join(repo, "herdsman.config.toml"), "[launch]\ncommand = [\"repository\"]\n")
+	if q, err = read(""); err != nil || q.Launch != nil {
+		t.Fatalf("without -c: %+v %v", q.Launch, err)
+	}
+
+	// The same command goes on with a start that is on its way, also when the
+	// settings came after it or are of no use.
+	write("")
+	req := upRequest(repo)
+	req.DryRun, req.OrchestratorCommand, req.Caller = false, "", &daemonv1.UpCaller{Pid: int64(os.Getpid())}
+	req.ConfigPath = writeLaunchConfig(t, h.dir, "[launch]\ncommand = [\"codex\"]\n")
+	client := routeClient(t, h)
+	if _, err := client.Route.Up(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	waitHalt(t, client, repo)
+	for _, env := range []string{"[projects.\"github.com/Acme/App\".launch.env]\nLATER = \"yes\"\n", "[projects.\"github.com/Acme/App\".launch]\nprelude_timeout = \"soon\"\n"} {
+		write(env)
+		if _, err := client.Route.Up(context.Background(), req); err != nil {
+			t.Fatalf("up again with %q: %v", env, err)
+		}
+		waitHalt(t, client, repo)
+	}
+	fresh := upRequest(repo)
+	fresh.Route, fresh.OrchestratorCommand, fresh.ConfigPath = &corev1.RouteId{Value: "other"}, "", req.ConfigPath
+	if _, err := client.Route.Up(context.Background(), fresh); codeOf(err) != rpc.InvalidArgument || !strings.Contains(err.Error(), "prelude_timeout") {
+		t.Fatalf("a new route on a bad value: %v", err)
+	}
+}
+
 // A standalone task has no start in the journal: its record holds the core and
 // the app it was launched with.
 func TestACoreTaskKeepsItsCoreAndApp(t *testing.T) {

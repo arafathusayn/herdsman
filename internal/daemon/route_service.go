@@ -224,6 +224,16 @@ func (s *routeService) upOnce(ctx context.Context, req *daemonv1.UpRequest) (*da
 	} else if plan, err = route.PlanUp(q); err != nil {
 		return nil, rpc.Errorf(rpc.InvalidArgument, "%s", err.Error())
 	}
+	if latest != nil && q.Launch != nil && plan.Spec.Plan != latest.Plan {
+		// The start may be from before the user's settings for this
+		// repository alone were there: the same command goes on with it.
+		without := q
+		if without.Launch, err = configuredLaunch(q.Repo, q.ConfigPath, config.Load); err == nil {
+			if before, err := route.PlanUp(without); err == nil && before.Spec.Plan == latest.Plan {
+				plan = before
+			}
+		}
+	}
 	if state == route.ControlDeleted {
 		plan.Spec.Key = fmt.Sprintf("%s#%d", plan.Key, len(starts)+1)
 	}
@@ -549,11 +559,12 @@ func (s *routeService) request(req *daemonv1.UpRequest) (route.UpRequest, error)
 	}
 	var configured *launch.Spec
 	if path != "" && !req.GetContinue() {
-		result, err := config.Load(config.Options{ConfigPath: path, RepoRoot: req.GetRepo()})
-		if err != nil {
-			return route.UpRequest{}, rpc.Errorf(rpc.InvalidArgument, "the configuration: %v", err)
+		if configured, err = configuredLaunch(req.GetRepo(), path, repoconfig.Load); err != nil && s.hasStarted(req.GetRepo(), name) {
+			// The user's settings for this repository alone stop only what
+			// is new.
+			configured, err = configuredLaunch(req.GetRepo(), path, config.Load)
 		}
-		if configured, err = route.ConfigLaunch(result.Config.GetLaunch(), req.GetRepo()); err != nil {
+		if err != nil {
 			return route.UpRequest{}, rpc.Errorf(rpc.InvalidArgument, "the configuration: %v", err)
 		}
 	}
@@ -566,6 +577,26 @@ func (s *routeService) request(req *daemonv1.UpRequest) (route.UpRequest, error)
 		HerdrSocket: socket, PrivateHome: s.d.cfg.PrivateHome, Executable: s.d.cfg.Executable,
 		Date: orToday(req.GetDate(), s.d.cfg.Now()), PolicyFiles: policyFiles(s.d.cfg.Home), Kinds: req.GetKinds(),
 	}, nil
+}
+
+// configuredLaunch is the [launch] section of the file a person named, over the
+// user's own settings.
+func configuredLaunch(repo, path string, load func(config.Options) (*config.Result, error)) (*launch.Spec, error) {
+	result, err := load(config.Options{ConfigPath: path, RepoRoot: repo})
+	if err != nil {
+		return nil, err
+	}
+	return route.ConfigLaunch(result.Config.GetLaunch(), repo)
+}
+
+// hasStarted reports whether the route has a start that was not deleted.
+func (s *routeService) hasStarted(repo, name string) bool {
+	starts, err := s.starts(route.UpKey(repo, name))
+	if err != nil || len(starts) == 0 {
+		return false
+	}
+	state, err := s.controlState(repo, name, starts[len(starts)-1].ID)
+	return err == nil && state != route.ControlDeleted
 }
 
 func orToday(date string, now time.Time) string {
