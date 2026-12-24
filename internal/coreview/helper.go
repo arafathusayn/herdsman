@@ -64,9 +64,16 @@ func prove(ctx context.Context, e Entry) error {
 	return nil
 }
 
+// attachEnd is how long an attach program that is asked to end has before it
+// is killed. A variable so that a test can tell the two apart.
+var attachEnd = 2 * time.Second
+
 // Run attaches only to the recorded core/address after proving its process.
 // Display reports have a short native TTL: daemon death, helper death, core
 // loss and reporting failures all expire without a lifecycle override.
+//
+// A signal ends the attach program, puts the terminal back and then ends this
+// process as that signal does; a second one kills the attach program at once.
 func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Writer) error {
 	var e Entry
 	if err := read(path, &e); err != nil {
@@ -93,9 +100,13 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	sigs := make(chan os.Signal, 4)
-	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	for _, s := range []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
+		if !signal.Ignored(s) { // as under nohup
+			signal.Notify(sigs, s)
+		}
+	}
 	defer signal.Stop(sigs)
-	signaled := make(chan os.Signal, 1)
+	signaled, again := make(chan os.Signal, 1), make(chan struct{})
 	watchDone := make(chan struct{})
 	defer close(watchDone)
 	go func() {
@@ -103,6 +114,12 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 		case s := <-sigs:
 			signaled <- s
 			cancel()
+		case <-watchDone:
+			return
+		}
+		select {
+		case <-sigs:
+			close(again)
 		case <-watchDone:
 		}
 	}()
@@ -171,7 +188,7 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 		attachCtx, stop := context.WithCancel(runCtx)
 		cmd := exec.CommandContext(attachCtx, binary, "attach", e.Execution.TerminalAddress)
 		cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
-		cmd.WaitDelay = 2 * time.Second
+		cmd.WaitDelay = attachEnd
 		cmd.Env = append(cleanEnv(os.Environ(), e.Socket), "HC_SOCKET="+e.CoreSocket)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 		if err := cmd.Start(); err != nil {
@@ -180,6 +197,15 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 		}
 		ended := make(chan error, 1)
 		go func() { ended <- cmd.Wait() }()
+		end := func() {
+			stop()
+			select {
+			case <-ended:
+			case <-again: // a second signal waits for no attach program
+				_ = cmd.Process.Kill()
+				<-ended
+			}
+		}
 		tick := time.NewTicker(time.Second)
 		var result error
 	wait:
@@ -188,14 +214,12 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 			case result = <-ended:
 				break wait
 			case <-runCtx.Done():
-				stop()
-				<-ended
+				end()
 				result = runCtx.Err()
 				break wait
 			case <-tick.C:
 				if err := check(); err != nil {
-					stop()
-					<-ended
+					end()
 					result = err
 					break wait
 				}

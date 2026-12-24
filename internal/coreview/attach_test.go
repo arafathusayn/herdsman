@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -113,6 +114,7 @@ type viewEnv struct {
 	path          string
 	logFile       string
 	termFile      string
+	under         []string // a command that becomes the view, if any
 	hr            *herdrtest.Server
 }
 
@@ -190,7 +192,8 @@ func (e *viewEnv) start(mode string) *viewRun {
 		e.t.Fatal(err)
 	}
 	ready := filepath.Join(e.t.TempDir(), "ready")
-	v := &viewRun{t: e.t, env: e, cmd: exec.Command(self, "launch", "--view", e.path), exited: make(chan struct{}), ready: ready}
+	args := append(slices.Clone(e.under), self, "launch", "--view", e.path)
+	v := &viewRun{t: e.t, env: e, cmd: exec.Command(args[0], args[1:]...), exited: make(chan struct{}), ready: ready}
 	v.cmd.Stdin = e.slave
 	v.cmd.Env = append(os.Environ(), "COREVIEW_ATTACH_MODE="+mode, "COREVIEW_ATTACH_READY="+ready,
 		"COREVIEW_ATTACH_LOG="+e.logFile, "COREVIEW_ATTACH_TERM="+e.termFile)
@@ -417,20 +420,55 @@ func TestViewRestoresTerminalWhenTerminalIsGone(t *testing.T) {
 	}
 }
 
-func TestViewSecondSignalDuringCleanupDoesNotHang(t *testing.T) {
+// A signal that was ignored when the view began, as under nohup, stays ignored.
+func TestViewLeavesAnIgnoredSignalIgnored(t *testing.T) {
+	e := newViewEnv(t)
+	e.under = []string{"/bin/sh", "-c", `trap "" HUP; exec "$@"`, "sh"}
+	v := e.start("raw")
+	v.waitReady()
+	v.signal(syscall.SIGHUP)
+	seq := func() uint64 {
+		var s helperState
+		_ = read(e.path+".helper", &s)
+		return s.Seq
+	}
+	// Two more reports: the view goes on after the signal.
+	for from, deadline := seq(), time.Now().Add(30*time.Second); seq() < from+2; time.Sleep(20 * time.Millisecond) {
+		select {
+		case <-v.exited:
+			t.Fatalf("the ignored signal ended the view: %v", v.waitErr)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the view does not report")
+		}
+	}
+	v.signal(syscall.SIGTERM)
+	if ws := v.wait(15 * time.Second); !ws.Signaled() || ws.Signal() != syscall.SIGTERM {
+		t.Fatalf("the helper ended with %v, want signal %v", ws, syscall.SIGTERM)
+	}
+}
+
+// A second signal does not wait for an attach program that goes on, and still
+// puts the terminal back.
+func TestViewSecondSignalKillsTheAttach(t *testing.T) {
+	t.Setenv("COREVIEW_ATTACH_END", "1h")
 	e := newViewEnv(t)
 	before, err := terminalState(e.slave)
 	if err != nil {
 		t.Fatal(err)
 	}
 	v := e.start("ignore-term")
-	v.waitReady()
+	pid := v.waitReady()
 	v.signal(syscall.SIGTERM)
 	waitForFile(t, e.termFile, 5*time.Second)
 	v.signal(syscall.SIGTERM)
 	ws := v.wait(15 * time.Second)
 	if !ws.Signaled() || ws.Signal() != syscall.SIGTERM {
 		t.Fatalf("the helper ended with %v, want signal %v", ws, syscall.SIGTERM)
+	}
+	if err := syscall.Kill(pid, 0); err != syscall.ESRCH {
+		t.Errorf("the attach program is still alive: %v", err)
 	}
 	after, err := terminalState(e.slave)
 	if err != nil {
