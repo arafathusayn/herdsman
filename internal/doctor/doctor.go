@@ -37,13 +37,27 @@ const (
 // Check is one line of the report, `<level> <check> <detail>`.
 //
 // JSON fields: level ("ok", "warn" or "fail"), check (herdr, herdr-core, gh,
-// gh-account, binary, inbox, sandbox, load, enforcement or deprecated), detail
-// (free text) and, on a deprecated line that names one thing, deprecation.
+// gh-account, binary, inbox, setup, sandbox, load, enforcement or deprecated),
+// detail (free text), on a deprecated line that names one thing, deprecation,
+// and on a setup line that names a route, setup.
 type Check struct {
 	Level       string       `json:"level"`
 	Name        string       `json:"check"`
 	Detail      string       `json:"detail"`
 	Deprecation *Deprecation `json:"deprecation,omitempty"`
+	Setup       *Setup       `json:"setup,omitempty"`
+}
+
+// Setup is a route of the daemon whose setup proof is stale or missing.
+//
+// JSON fields: route, command, what a person runs to renew the proof, and
+// note, what they do before that.
+type Setup struct {
+	Route   string `json:"route"`
+	Command string `json:"command"`
+	Note    string `json:"note"`
+	// Detail is the check's text.
+	Detail string `json:"-"`
 }
 
 // Failed says whether any check failed.
@@ -92,6 +106,9 @@ type Probes struct {
 	// Inactive lists, one line per file, the policy keys in use that nothing
 	// enforces yet; nil leaves them out.
 	Inactive func() []string
+	// StaleSetups lists the daemon's routes whose setup proof is stale or
+	// missing; nil leaves them out.
+	StaleSetups func() ([]Setup, error)
 	// ShellRC returns a shell's startup file and its text.
 	ShellRC func(name string) (path, text string, err error)
 }
@@ -203,6 +220,7 @@ func Run(ctx context.Context, p Probes) ([]Check, error) {
 	if dir := p.Getenv("HERDSMAN_INBOX"); dir != "" {
 		checkInbox(p, dir, add)
 	}
+	cs = append(cs, checkSetups(p)...)
 	checkSandbox(p, add)
 	checkLoad(p, lim, add)
 	checkEnforcement(p, add)
@@ -324,6 +342,24 @@ func checkInbox(p Probes, dir string, add adder) {
 	default:
 		add(OK, "inbox", dir+": setup proof valid")
 	}
+}
+
+// checkSetups warns of each route whose inbox waits for a person to renew its
+// setup proof, as after a change of version. The machine can still run a
+// route, so it is no failure.
+func checkSetups(p Probes) []Check {
+	if p.StaleSetups == nil {
+		return nil
+	}
+	setups, err := p.StaleSetups()
+	if err != nil {
+		return []Check{{Level: Warn, Name: "setup", Detail: "cannot tell which routes need a setup: " + err.Error()}}
+	}
+	var cs []Check
+	for _, s := range setups {
+		cs = append(cs, Check{Level: Warn, Name: "setup", Detail: s.Detail, Setup: &s})
+	}
+	return cs
 }
 
 func checkSandbox(p Probes, add adder) {
