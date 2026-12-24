@@ -9,6 +9,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/sdk/internal/encoding/toml"
 	"github.com/arafathusayn/herdsman/sdk/internal/encoding/tree"
+	"google.golang.org/protobuf/proto"
 )
 
 func repoWith(t *testing.T, names ...string) string {
@@ -140,9 +141,26 @@ func TestEveryDefaultKeyHasAnExplanation(t *testing.T) {
 			walk(item, joinKey(prefix, key))
 		}
 	}
-	walk(messageTree(fileDefaults().ProtoReflect()), "")
+	walk(messageTree(NewFile().ProtoReflect()), "")
 	if text := strings.Join(InitExplanations(), "\n"); strings.Contains(text, "merge.") || !strings.Contains(text, "commit.stage: ") || !strings.Contains(text, "setup.env: ") {
 		t.Fatalf("explanations:\n%s", text)
+	}
+}
+
+// With nothing to detect, both ways to make a file make the same one.
+func TestInitDetectedAddsOnlyWhatItFoundToANewFile(t *testing.T) {
+	for _, format := range fixtureFormats {
+		path := filepath.Join(t.TempDir(), "herdsman.config."+format)
+		if _, err := InitDetected(path, format, t.TempDir()); err != nil {
+			t.Fatal(err)
+		}
+		got, err := ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Config.GetRuntime().GetBackend() != NewFileBackend || !proto.Equal(got.Config, NewFile()) {
+			t.Errorf("%s: %v", format, got.Config)
+		}
 	}
 }
 
