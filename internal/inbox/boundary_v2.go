@@ -209,6 +209,10 @@ func hashRegular(p string) (string, error) {
 // tests swap the file there.
 var beforeHash func(p string)
 
+// ErrRouteBusy is a list that failed only because the route was busy: the
+// same check can hold a moment later.
+var ErrRouteBusy = errors.New("the route is busy")
+
 // ListedInventory is an agent list another component reads, such as the
 // daemon's setup inventory of a herdr-core route: every listed agent the
 // boundary does not know is unknown. A failed list is a failure.
