@@ -101,7 +101,10 @@ func fakeAttach(_ string) int {
 	if mode == "crash" {
 		return 7
 	}
-	select {}
+	// Not an empty select: with nothing else to wait for, the runtime ends the
+	// program as a deadlock.
+	time.Sleep(time.Hour)
+	return 0
 }
 
 type viewEnv struct {
