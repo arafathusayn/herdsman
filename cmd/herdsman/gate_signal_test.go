@@ -19,6 +19,9 @@ import (
 // herdsman process (HERDSMAN_TEST_MAIN=1).
 func TestMain(m *testing.M) {
 	if os.Getenv("HERDSMAN_TEST_MAIN") == "1" {
+		if dir := os.Getenv(testAttach); dir != "" && len(os.Args) > 1 && os.Args[1] == "attach" {
+			fakeAttach(dir)
+		}
 		main()
 		os.Exit(0)
 	}

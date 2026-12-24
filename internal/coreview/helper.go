@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"syscall"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/hc"
@@ -60,6 +61,10 @@ func prove(ctx context.Context, e Entry) error {
 	}
 	return nil
 }
+
+// attachEnd is how long an attachment that is asked to end has to put the
+// terminal back before it is killed.
+const attachEnd = 2 * time.Second
 
 // Run attaches only to the recorded core/address after proving its process.
 // Display reports have a short native TTL: daemon death, helper death, core
@@ -128,6 +133,10 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 		cmd := exec.CommandContext(attachCtx, binary, "attach", e.Execution.TerminalAddress)
 		cmd.Env = append(cleanEnv(os.Environ(), e.Socket), "HC_SOCKET="+e.CoreSocket)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
+		// The attachment holds the terminal in raw mode and puts it back only
+		// when it is asked to end; a kill would leave it raw.
+		cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+		cmd.WaitDelay = attachEnd
 		if err := cmd.Start(); err != nil {
 			stop()
 			return err

@@ -5,6 +5,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"github.com/arafathusayn/herdsman/internal/coreview"
 	"github.com/arafathusayn/herdsman/internal/launch"
@@ -45,11 +49,7 @@ func runLaunch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return launch.ExitUsage
 	}
 	if *view != "" && *socket == "" && *intent == "" {
-		if err := coreview.Run(context.Background(), *view, stdin, stdout, stderr); err != nil {
-			fmt.Fprintln(stderr, err)
-			return launch.ExitConnection
-		}
-		return 0
+		return runView(*view, stdin, stdout, stderr)
 	}
 	if *view != "" || *socket == "" || *intent == "" {
 		fmt.Fprint(stderr, launchHelp)
@@ -57,4 +57,38 @@ func runLaunch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	w := &launch.Wrapper{Socket: *socket, Intent: *intent, Stderr: stderr, VerifySandbox: profile.CheckCoreLaunch}
 	return w.Main(context.Background())
+}
+
+// runView attaches the view. A signal first ends the attachment, which puts
+// the terminal back, and then the view, as that signal does by default; a
+// second signal ends it at once.
+func runView(path string, stdin io.Reader, stdout, stderr io.Writer) int {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sigs := make(chan os.Signal, 1)
+	for _, s := range []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP} {
+		if !signal.Ignored(s) {
+			signal.Notify(sigs, s)
+		}
+	}
+	got := make(chan syscall.Signal, 1)
+	go func() {
+		s := <-sigs
+		signal.Stop(sigs)
+		got <- s.(syscall.Signal)
+		cancel()
+	}()
+	err := coreview.Run(ctx, path, stdin, stdout, stderr)
+	select {
+	case s := <-got:
+		_ = syscall.Kill(os.Getpid(), s)
+		time.Sleep(time.Second) // the signal ends the process here
+		return 128 + int(s)
+	default:
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return launch.ExitConnection
+	}
+	return 0
 }
