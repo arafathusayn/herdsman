@@ -117,6 +117,7 @@ var keyComments = map[string]string{
 	"commit.generation.enabled": "Whether commit messages are generated.",
 	"commit.generation.command": "\"auto\", or a program that reads a prompt and prints the message.",
 	"commit.generation.summary": "Whether branch listings show a generated summary. Not enforced yet.",
+	"runtime.backend":           "Where the agents of a new route run: \"herdr-core\" or \"herdr-tui\". Without it the installation default decides.",
 }
 
 // InitExplanations describes every key of a new file, for formats that cannot
@@ -148,7 +149,7 @@ func commentTOML(data []byte) []byte {
 	return []byte(out.String())
 }
 
-// InitDetected writes the defaults plus what root's ecosystem implies to a new
+// InitDetected writes NewFile plus what root's ecosystem implies to a new
 // file, with an explanation of each key when the format has comments. The path's
 // extension must name the format, since that is how the file is read back. It
 // never replaces a file, and returns what it found so the caller can mention it.
@@ -157,7 +158,7 @@ func InitDetected(path, format, root string) (Ecosystem, error) {
 	if err != nil {
 		return Ecosystem{}, err
 	}
-	settings := fileDefaults()
+	settings := NewFile()
 	proto.Merge(settings, implied)
 	data, err := encodeMessage(settings, format)
 	if err != nil {

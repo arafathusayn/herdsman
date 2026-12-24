@@ -109,6 +109,25 @@ func TestConfigServiceValidateReportsWarningsAndStrictness(t *testing.T) {
 	}
 }
 
+// A key that this build does not define is not exported, and is named.
+func TestConfigServiceExportNamesTheKeysItLeavesOut(t *testing.T) {
+	client := configClient(t, false)
+	for text, want := range map[string][]string{
+		"[branch]\nname = \"x\"\n":                                 {},
+		"[branch]\nname = \"x\"\nnmae = \"y\"\n[later]\nkey = 1\n": {"nmae", "later"},
+	} {
+		got, err := client.Export(t.Context(), &configv1.ExportRequest{Target: configTarget(t, text), Format: "json"})
+		if err != nil || !strings.Contains(string(got.GetData()), "\"x\"") || len(got.GetWarnings()) != len(want) {
+			t.Fatalf("%q: %v %v", text, got, err)
+		}
+		for i, key := range want {
+			if !strings.Contains(got.GetWarnings()[i], key) || strings.Contains(string(got.GetData()), key) {
+				t.Errorf("%q: %s %v", key, got.GetData(), got.GetWarnings())
+			}
+		}
+	}
+}
+
 // A policy key nothing enforces yet is warned of and never refused.
 func TestConfigServiceWarnsOfAnInactivePolicyKey(t *testing.T) {
 	client := configClient(t, false)

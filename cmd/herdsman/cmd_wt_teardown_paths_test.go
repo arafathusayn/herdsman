@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -34,8 +36,39 @@ func TestAHookOnlyPlanAsksAboutTheHooks(t *testing.T) {
 func TestAHookOnlyPlanWithoutApprovalStaysOneJSONDocument(t *testing.T) {
 	stubWorktree(t, map[string]string{"TeardownPlan": hookOnlyPlan})
 	code, out, _ := runVerb(runTeardown, "a", "--json")
-	if code != 0 || !strings.HasPrefix(out, "{") || strings.Contains(out, "nothing to stop") {
+	if code != 0 || !json.Valid([]byte(out)) {
 		t.Fatalf("code = %d, out = %q", code, out)
+	}
+}
+
+func TestTeardownJSONCarriesTheWarnings(t *testing.T) {
+	const skipped = `"warnings":["skipped /tmp/app: not this one"]`
+	stops := strings.TrimSuffix(stopPlan, "}") + "," + skipped + "}"
+	for name, test := range map[string]struct {
+		plan string
+		args []string
+		want []string
+	}{
+		"nothing to stop": {`{"plans":[],` + skipped + `}`, []string{"--all"}, []string{"skipped /tmp/app: not this one"}},
+		"after a stop":    {stops, []string{"a", "-y"}, []string{"skipped /tmp/app: not this one"}},
+		"hooks not run":   {hookOnlyPlan, []string{"a"}, []string{"nothing to stop, and the teardown hooks did not run: pass -y to run them"}},
+		"none":            {stopPlan, []string{"a", "-y"}, []string{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stubWorktree(t, map[string]string{"TeardownPlan": test.plan, "Teardown": `{"reports":[{"task":"a"}]}`})
+			code, out, stderr := runVerb(runTeardown, append(test.args, "--json")...)
+			var got struct {
+				Warnings []string `json:"warnings"`
+			}
+			if err := json.Unmarshal([]byte(out), &got); err != nil || code != 0 || got.Warnings == nil || !slices.Equal(got.Warnings, test.want) {
+				t.Fatalf("code = %d, out = %q, %v", code, out, err)
+			}
+			for _, warning := range test.want {
+				if !strings.Contains(stderr, warning) {
+					t.Errorf("stderr = %q", stderr)
+				}
+			}
+		})
 	}
 }
 
@@ -58,14 +91,14 @@ func TestAPlanItCannotDecodeIsSkipped(t *testing.T) {
 
 func TestTeardownJSONThatCannotBeWrittenFails(t *testing.T) {
 	var stderr bytes.Buffer
-	if code := writeTeardownJSON(failingStream{}, nil, nil, &stderr); code != 1 {
+	if code := writeTeardownJSON(failingStream{}, teardownPlans{}, nil, &stderr); code != 1 {
 		t.Fatalf("code = %d", code)
 	}
 }
 
 func TestTeardownJSONReportsAFailedTask(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if code := writeTeardownJSON(&stdout, nil, []teardownReport{{Task: "a", Error: "x"}}, &stderr); code != 1 {
+	if code := writeTeardownJSON(&stdout, teardownPlans{}, []teardownReport{{Task: "a", Error: "x"}}, &stderr); code != 1 {
 		t.Fatalf("code = %d", code)
 	}
 }
