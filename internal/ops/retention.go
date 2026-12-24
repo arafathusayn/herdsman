@@ -80,6 +80,17 @@ func (s *SnapshotRecord) place() (common, name string) {
 	return s.Repo, s.ID + "-" + hex.EncodeToString(sum[:4])
 }
 
+// TaskRepository returns the common folder of the repository whose task the
+// snapshot is of, or "". A clone is a task of the repository that keeps its
+// snapshot, and not of itself.
+func (s *SnapshotRecord) TaskRepository() string {
+	if s.Repo != "" {
+		return s.Repo
+	}
+	common, _ := s.place()
+	return common
+}
+
 // errNotItsOwn is the error of kept when the folder has no owner, or another one.
 var errNotItsOwn = errors.New("it does not say that it is")
 

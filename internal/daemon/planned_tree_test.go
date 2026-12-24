@@ -1258,6 +1258,64 @@ func TestATreeThatAKilledCleanLockedCanBeCleaned(t *testing.T) {
 	}
 }
 
+// The main repository has the task again once the undo is done, and not the clone.
+func TestARestoredCloneIsATaskAgain(t *testing.T) {
+	f := newCleanFixture(t, "[]")
+	tree := f.treeWithRepositories("clone")
+	recovery, closeStore, err := f.svc.recovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore()
+	listed := func() bool {
+		t.Helper()
+		list, err := f.svc.List(t.Context(), WorktreeListRequest{Dir: f.main, Skeleton: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(list.Rows, func(row WorktreeRow) bool { return row.Task == "task" && row.Path == tree.path })
+	}
+	for _, old := range []bool{false, false, true} { // The last snapshot was in the clone.
+		var id string
+		if old {
+			op, err := recovery.Snapshot(t.Context(), ops.SnapshotRequest{Task: "task", Worktree: tree.path})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id = op.ID
+		}
+		report := f.cleanTask("task", WorktreeCleanRequest{Force: true, PullRequestHeads: map[string]string{}})
+		if report.Error != "" || stands(t, tree.path) || listed() {
+			t.Fatalf("%+v", report)
+		}
+		if !old {
+			id = report.Snapshot
+		}
+		restored, err := recovery.Undo(t.Context(), ops.UndoRequest{Snapshot: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := RecordRestoredTree(t.Context(), recovery, id, restored); err != nil {
+			t.Fatal(err)
+		}
+		now, err := gitrefs.IdentityAt(filepath.Join(f.main, ".git"), tree.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := f.recorded("task"); !listed() || !got.Tree.SameTree(now) || got.Branch != "feat/task" {
+			t.Errorf("listed %t, %+v", listed(), got)
+		}
+		if _, err := os.Lstat(filepath.Join(tree.path, ".git", "herdsman", "state.db")); !os.IsNotExist(err) {
+			t.Errorf("the clone has records of its own: %v", err)
+		}
+		// Down stops what the task runs by this plan, and then cleans it.
+		down, err := f.svc.TeardownPlan(t.Context(), WorktreeTeardownPlanRequest{Dir: f.main, Selector: "task"})
+		if err != nil || len(down.Plans) != 1 || down.Plans[0].Task != "task" {
+			t.Errorf("%+v %v", down, err)
+		}
+	}
+}
+
 // A clone used to keep its own snapshots, and a submodule still does. They outlive
 // the tree, and each has its own time.
 func TestCleanKeepsTheSnapshotsThatAreInTheTree(t *testing.T) {
