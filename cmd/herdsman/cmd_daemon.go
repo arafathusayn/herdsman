@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 
 	"github.com/arafathusayn/herdsman/internal/daemon"
+	"github.com/arafathusayn/herdsman/internal/doctor"
+	"github.com/arafathusayn/herdsman/internal/routedb"
 )
 
 func init() {
@@ -39,6 +41,21 @@ func calledPath(name string) string {
 func runDaemon(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return daemon.RunDaemon(&daemon.AdminEnv{Getenv: os.Getenv, Stdin: stdin, Stdout: stdout, Stderr: stderr,
 		Version: daemonVersion(), Executable: executable(), Called: calledPath(os.Args[0]), Attended: isTerminal(stdout) && stdinTerminal(stdin)}, args)
+}
+
+// staleSetups lists, for the doctor, the routes of this account's private
+// home whose setup proof is stale. It only reads their files.
+func staleSetups() ([]doctor.Setup, error) {
+	home, err := routedb.PrivateHome("", os.Getenv)
+	if err != nil {
+		return nil, err
+	}
+	stale, err := daemon.StaleSetups(home, executable())
+	var out []doctor.Setup
+	for _, s := range stale {
+		out = append(out, doctor.Setup{Route: s.Route, Command: s.Command, Note: s.Note, Detail: s.String()})
+	}
+	return out, err
 }
 
 func stdinTerminal(r io.Reader) bool {

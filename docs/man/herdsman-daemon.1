@@ -17,6 +17,7 @@ usage: herdsman daemon [--json] [--private-home <folder>] <command> [args]
   pair retire <route> <name> <sha256>
   credential revoke <route> <name>
   automations list | approve <event> | dry-run <event> [--project <path>] [--value <name=value>]...   experimental: an action runs only once a person approves its checksum
+install, start and restart name each route whose setup proof is stale, as it is after a change of version, with the setup command a person runs.
 The private home is --private-home, else HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private.
 
 exit codes:

@@ -370,6 +370,20 @@ message Probe {
   string recorded_by = 4;
 }
 
+// OmittedTarget is what the person saw of a target file that the setup leaves
+// out. Exactly one field is set.
+message OmittedTarget {
+  // There was no file.
+  bool absent = 1;
+  // The person approved the removal of the file with this SHA-256, in
+  // lowercase hex.
+  string remove_sha256 = 2;
+}
+
+// PutSetupRequest leaves a target file out with an empty JSON field. The
+// daemon then compares the file with what the person saw, and records nothing
+// when it differs. With no word on what they saw, it refuses if there is a
+// file.
 message PutSetupRequest {
   herdsman.core.v1.RouteId route = 1;
   repeated string rules = 2;
@@ -381,6 +395,10 @@ message PutSetupRequest {
   repeated Probe probes = 8;
   // Check the call and return its plan, changing nothing.
   bool dry_run = 9;
+  // Set only when watch_targets_json is empty.
+  OmittedTarget watch_targets_omitted = 10;
+  // Set only when resume_targets_json is empty.
+  OmittedTarget resume_targets_omitted = 11;
 }
 
 message PutSetupResponse {

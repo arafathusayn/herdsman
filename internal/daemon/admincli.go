@@ -62,6 +62,7 @@ const DaemonHelp = `usage: herdsman daemon [--json] [--private-home <folder>] <c
   pair retire <route> <name> <sha256>
   credential revoke <route> <name>
   automations list | approve <event> | dry-run <event> [--project <path>] [--value <name=value>]...   experimental: an action runs only once a person approves its checksum
+install, start and restart name each route whose setup proof is stale, as it is after a change of version, with the setup command a person runs.
 The private home is --private-home, else HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private.
 
 exit codes:
@@ -205,7 +206,7 @@ func RunDaemon(a *AdminEnv, args []string) int {
 		if err != nil {
 			return a.fail(err)
 		}
-		a.out(map[string]any{"installed": true, "version": v, "socket": SocketPath(ph)}, fmt.Sprintf("installed herdsman %s; socket %s", v, SocketPath(ph)))
+		a.outWithStale(map[string]any{"installed": true, "version": v, "socket": SocketPath(ph)}, fmt.Sprintf("installed herdsman %s; socket %s", v, SocketPath(ph)), ph, option)
 		return 0
 	case "uninstall":
 		if err := sup.Uninstall(); err != nil {
@@ -221,7 +222,7 @@ func RunDaemon(a *AdminEnv, args []string) int {
 		if err != nil {
 			return a.fail(err)
 		}
-		a.out(map[string]any{"started": true, "version": v}, "started herdsman "+v)
+		a.outWithStale(map[string]any{"started": true, "version": v}, "started herdsman "+v, ph, option)
 		return 0
 	case "stop":
 		if err := sup.Stop(); err != nil {
@@ -234,7 +235,7 @@ func RunDaemon(a *AdminEnv, args []string) int {
 		if err != nil {
 			return a.fail(err)
 		}
-		a.out(map[string]any{"restarted": true, "version": v}, "restarted herdsman "+v)
+		a.outWithStale(map[string]any{"restarted": true, "version": v}, "restarted herdsman "+v, ph, option)
 		return 0
 	case "status":
 		h, err := c.Health(ctx)
@@ -283,7 +284,7 @@ func RunDaemon(a *AdminEnv, args []string) int {
 	case "route":
 		return a.route(ctx, c, rest)
 	case "setup":
-		return a.setup(ctx, c, rest)
+		return a.setup(ctx, c, ph, rest)
 	case "pair":
 		return a.pair(ctx, c, rest)
 	case "credential":
@@ -429,8 +430,9 @@ var boundaryFields = []string{"private_home", "inventory_current", "human_checke
 
 // setup is `herdsman daemon setup <route>`: it shows the live inventory,
 // asks the human to confirm each boundary field, and writes the version
-// 2 proof. It refuses without an attended terminal.
-func (a *AdminEnv) setup(ctx context.Context, c *Client, args []string) int {
+// 2 proof. It removes a target file whose option was left out only when the
+// human says so. It refuses without an attended terminal.
+func (a *AdminEnv) setup(ctx context.Context, c *Client, privateHome string, args []string) int {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		return a.usage("setup <route> --rule <file>...")
 	}
@@ -514,6 +516,43 @@ func (a *AdminEnv) setup(ctx context.Context, c *Client, args []string) int {
 		return a.noAnswer(timeout)
 	}
 	q.PolicyVerified = verified
+	rf, err := ReadRoutes(privateHome)
+	if err != nil {
+		return a.fail(err)
+	}
+	entry, ok := rf.Routes[route]
+	if !ok {
+		return a.fail(fmt.Errorf("no route %s in %s", route, privateHome))
+	}
+	// The daemon compares what is seen here with the files before it changes
+	// one: another setup may have saved them while the questions were open.
+	for i, x := range []struct {
+		targets json.RawMessage
+		saw     **OmittedTarget
+	}{{q.WatchTargets, &q.WatchOmitted}, {q.ResumeTargets, &q.ResumeOmitted}} {
+		p := filepath.Join(entry.Inbox, targetFiles[i])
+		if len(x.targets) > 0 {
+			continue
+		}
+		if !mayExist(p) {
+			*x.saw = &OmittedTarget{Absent: true}
+			continue
+		}
+		sum, err := targetSum(p)
+		if err != nil {
+			fmt.Fprintf(a.Stderr, "herdsman daemon setup: nothing recorded; %s cannot be read (%v): look at it yourself, then run setup again\n", p, err)
+			return 2
+		}
+		*x.saw = &OmittedTarget{RemoveSHA256: sum}
+		yes, ok := ask("Remove " + p + " (" + targetOption(targetFiles[i]) + " was left out)?")
+		if !ok {
+			return a.noAnswer(timeout)
+		}
+		if !yes {
+			fmt.Fprintf(a.Stderr, "herdsman daemon setup: nothing recorded; to keep %s, name the targets with %s <file>\n", p, targetOption(targetFiles[i]))
+			return 2
+		}
+	}
 	q.Boundary, _ = json.Marshal(boundary)
 	res, err := c.PutSetup(ctx, route, q)
 	if err != nil {

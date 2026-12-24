@@ -387,6 +387,12 @@ func (c *Client) GetSetup(ctx context.Context, route string) (SetupInventory, er
 func (c *Client) PutSetup(ctx context.Context, route string, q SetupRequest) (SetupResult, error) {
 	req := &daemonv1.PutSetupRequest{Route: routeID(route), Rules: q.Rules, Binary: q.Binary, PolicyVerified: q.PolicyVerified,
 		BoundaryJson: string(q.Boundary), WatchTargetsJson: string(q.WatchTargets), ResumeTargetsJson: string(q.ResumeTargets)}
+	if x := q.WatchOmitted; x != nil {
+		req.WatchTargetsOmitted = &daemonv1.OmittedTarget{Absent: x.Absent, RemoveSha256: x.RemoveSHA256}
+	}
+	if x := q.ResumeOmitted; x != nil {
+		req.ResumeTargetsOmitted = &daemonv1.OmittedTarget{Absent: x.Absent, RemoveSha256: x.RemoveSHA256}
+	}
 	for _, p := range q.Probes {
 		req.Probes = append(req.Probes, &daemonv1.Probe{IdentityJson: string(p.Identity), InboxWriteDenied: p.InboxWriteDenied,
 			SocketConnectDenied: p.SocketConnectDenied, RecordedBy: p.RecordedBy})
