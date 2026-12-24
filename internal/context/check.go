@@ -119,52 +119,68 @@ func graphProblems(events []Event) []Problem {
 			children[parent] = append(children[parent], e.ID)
 		}
 	}
-	// Peeling from the roots leaves cycles and what follows them; peeling the
-	// rest from the leaves leaves only the cycles.
-	left := peel(known, parents, children)
-	left = peel(left, children, parents)
+	cyclic := onCycle(events, parents, children)
 	for _, e := range events {
-		if left[e.ID] {
+		if cyclic[e.ID] {
 			problems = append(problems, Problem{File: e.ID + eventExt, Code: CodeCycle, Detail: "the event is its own ancestor"})
 		}
 	}
 	return problems
 }
 
-// peel removes nodes with no remaining incoming edge until none is left to
-// remove, and returns the nodes that stayed.
-func peel(nodes map[string]bool, incoming, outgoing map[string][]string) map[string]bool {
-	count := make(map[string]int, len(nodes))
-	var queue []string
-	for id := range nodes {
-		for _, from := range incoming[id] {
-			if nodes[from] {
-				count[id]++
-			}
-		}
-		if count[id] == 0 {
-			queue = append(queue, id)
-		}
+// onCycle returns the events that are their own ancestor. Two events reach each
+// other exactly when they share a cycle, so it finds the groups that do: one
+// walk along the children orders the events by when they are finished, and a
+// walk along the parents, latest finished first, stays inside one group.
+func onCycle(events []Event, parents, children map[string][]string) map[string]bool {
+	var finished []string
+	seen := make(map[string]bool, len(events))
+	for _, e := range events {
+		finished = append(finished, walk(e.ID, children, seen)...)
 	}
-	left := make(map[string]bool, len(nodes))
-	for id := range nodes {
-		left[id] = true
-	}
-	for len(queue) > 0 {
-		id := queue[0]
-		queue = queue[1:]
-		delete(left, id)
-		for _, to := range outgoing[id] {
-			if !left[to] {
-				continue
-			}
-			count[to]--
-			if count[to] == 0 {
-				queue = append(queue, to)
-			}
+	cyclic := map[string]bool{}
+	clear(seen)
+	for _, id := range slices.Backward(finished) {
+		group := walk(id, parents, seen)
+		if len(group) == 1 && !slices.Contains(parents[id], id) {
+			continue
+		}
+		for _, member := range group {
+			cyclic[member] = true
 		}
 	}
-	return left
+	return cyclic
+}
+
+// walk follows the links from id to every event not seen yet, depth first, and
+// returns them in the order they are finished. It keeps its own stack, because
+// a history can be long.
+func walk(id string, links map[string][]string, seen map[string]bool) []string {
+	if seen[id] {
+		return nil
+	}
+	seen[id] = true
+	type step struct {
+		id   string
+		next int // the link to follow next
+	}
+	var finished []string
+	stack := []step{{id: id}}
+	for len(stack) > 0 {
+		top := &stack[len(stack)-1]
+		if top.next == len(links[top.id]) {
+			finished = append(finished, top.id)
+			stack = stack[:len(stack)-1]
+			continue
+		}
+		to := links[top.id][top.next]
+		top.next++
+		if !seen[to] {
+			seen[to] = true
+			stack = append(stack, step{id: to})
+		}
+	}
+	return finished
 }
 
 // orderProblems holds each actor to one order: ids, times and parent links
