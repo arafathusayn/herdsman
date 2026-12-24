@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -993,6 +994,108 @@ func TestUndoPublishesNothingWhereSnapshotsAreKept(t *testing.T) {
 	}
 	if left, _ := filepath.Glob(filepath.Join(trash, "back")); len(left) != 0 {
 		t.Errorf("published %v", left)
+	}
+}
+
+// A snapshot that is half removed has no manifest, and the next sweep removes the
+// rest of its folder with all that came into it.
+func TestUndoRefusesTheFolderOfASnapshotThatIsHalfRemoved(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, staged := filepath.Join(base, "way"), func() {}
+	r := newRig(t, rigOptions{now: func() time.Time { return now }, retention: ops.Retention{Undo: time.Hour}, fault: func(point string) {
+		if point == "undo:staged" {
+			staged()
+		}
+	}})
+	repo, tree := dirtyWorktree(t)
+	folder := filepath.Join(repo, ".git", "herdsman", "snapshots")
+	outside := filepath.Join(base, "outside")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(folder), 0o700), os.Mkdir(outside, 0o700), os.Symlink(outside, folder)); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(outside, snapshotOf(t, r, "t1", tree))
+	blocked := filepath.Join(old, "blocked")
+	write(t, filepath.Join(blocked, "file"), "x")
+	if err := os.Chmod(blocked, 0); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(2 * time.Hour)
+	_, _ = r.rec.Sweep(t.Context())
+	if err := os.Chmod(blocked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(old, snapshot.ManifestName)); !errors.Is(err, fs.ErrNotExist) || snapshotRecord(t, r, filepath.Base(old)).ID == "" {
+		t.Fatalf("it is not half removed: %v", err)
+	}
+
+	_, second := dirtyWorktree(t)
+	id := snapshotOf(t, r, "t2", second)
+	undo := func(target string) {
+		t.Helper()
+		if _, err := r.rec.Undo(t.Context(), ops.UndoRequest{Snapshot: id, Target: target}); err == nil || !strings.Contains(err.Error(), "restore elsewhere") {
+			t.Errorf("%s: %v", target, err)
+		}
+		if _, err := os.Lstat(target); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s: published, %v", target, err)
+		}
+	}
+	undo(filepath.Join(old, "live"))
+	undo(filepath.Join(outside, "live"))
+	if err := os.Mkdir(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	staged = func() {
+		moved := filepath.Join(old, "way")
+		if err := errors.Join(os.Rename(parent, moved), os.Symlink(moved, parent)); err != nil {
+			t.Error(err)
+		}
+	}
+	undo(filepath.Join(parent, "live"))
+
+	staged = func() {}
+	if err := os.Chmod(base, 0); err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.rec.Undo(t.Context(), ops.UndoRequest{Snapshot: id, Target: filepath.Join(t.TempDir(), "live")})
+	if chmod := os.Chmod(base, 0o700); chmod != nil || err == nil || !strings.Contains(err.Error(), "cannot be told") {
+		t.Errorf("%v %v", err, chmod)
+	}
+}
+
+// A linked worktree can stand where a clone was that kept its own snapshot. Its
+// .git is a file, and the snapshot is lost like any other that is gone.
+func TestASnapshotWhoseCloneBecameALinkedWorktreeIsInNobodysWay(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	var logged []string
+	r := newRig(t, rigOptions{now: func() time.Time { return now }, retention: ops.Retention{Undo: time.Hour}, log: func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }})
+	main, _ := dirtyWorktree(t)
+	clone := filepath.Join(filepath.Dir(main), "clone")
+	git(t, main, "clone", "-q", main, clone)
+	lost := snapshotOf(t, r, "t1", clone)
+	if err := os.Rename(clone, clone+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	git(t, main, "worktree", "add", "-q", "-b", "linked", clone)
+	now = now.Add(40 * time.Minute)
+	other, tree := dirtyWorktree(t)
+	id := snapshotOf(t, r, "t2", tree)
+
+	if _, err := r.rec.Undo(t.Context(), ops.UndoRequest{Snapshot: id, Target: filepath.Join(t.TempDir(), "back")}); err != nil {
+		t.Error(err)
+	}
+	if err := r.rec.Rehome(t.Context(), filepath.Join(other, ".git"), clone); err != nil {
+		t.Error(err)
+	}
+	now = now.Add(40 * time.Minute)
+	if gone, err := r.rec.Sweep(t.Context()); err != nil || !reflect.DeepEqual(gone, []string{lost}) || len(logged) != 0 {
+		t.Errorf("%v %v, logged %q", gone, err, logged)
+	}
+	if info, err := os.Lstat(filepath.Join(clone, ".git")); err != nil || !info.Mode().IsRegular() {
+		t.Errorf("the linked worktree lost its .git: %v", err)
 	}
 }
 

@@ -2,6 +2,8 @@ package ops_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,7 +32,8 @@ func TestRehomeIsSafeWhenKilled(t *testing.T) {
 			if now := snapshotRecord(t, r, id); now.Dir != from {
 				t.Fatalf("the row names %s before the step ended", now.Dir)
 			}
-			r = openRig(t, r.state, rigOptions{})
+			var logged []string
+			r = openRig(t, r.state, rigOptions{log: func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }})
 			if err := r.eng.Recover(context.Background()); err != nil {
 				t.Fatal(err)
 			}
@@ -46,8 +49,64 @@ func TestRehomeIsSafeWhenKilled(t *testing.T) {
 			if _, err := snapshot.Verify(context.Background(), now.Dir); err != nil {
 				t.Error(err)
 			}
-			if left, _ := filepath.Glob(filepath.Join(common, "herdsman", "snapshots", "*")); len(left) != 1 {
-				t.Errorf("left %v", left)
+			// A copy that was cut off stays, and is named.
+			left, _ := filepath.Glob(filepath.Join(common, "herdsman", "snapshots", "*.partial-*"))
+			if cut := at == "rehome:copied"; (len(left) == 1) != cut || cut && !strings.Contains(strings.Join(logged, "\n"), left[0]) {
+				t.Errorf("left %v, logged %q", left, logged)
+			}
+		})
+	}
+}
+
+// Someone can have a folder next to where the copy goes, whatever it is called.
+func TestRehomeRemovesNothingItDidNotMake(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	repo, tree := dirtyWorktree(t)
+	other, _ := dirtyWorktree(t)
+	id, common := snapshotOf(t, r, "t1", tree), filepath.Join(other, ".git")
+	var mine []string
+	for _, name := range []string{".partial", ".partial-1"} {
+		mine = append(mine, filepath.Join(snapshot.Folder(common, id)+name, "mine"))
+		write(t, mine[len(mine)-1], "mine")
+	}
+	if err := r.rec.Rehome(t.Context(), common, repo); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range mine {
+		if read(t, file) != "mine" {
+			t.Errorf("%s is gone", file)
+		}
+	}
+	if left, _ := filepath.Glob(filepath.Join(common, "herdsman", "snapshots", "*")); len(left) != 3 {
+		t.Errorf("left %v", left)
+	}
+}
+
+// Links out of the tree go with the tree, and then nothing leads to the snapshot.
+func TestRehomeKeepsASnapshotThatALinkLeadsTo(t *testing.T) {
+	for _, linked := range []string{"all snapshots", "this snapshot"} {
+		t.Run(linked, func(t *testing.T) {
+			r := newRig(t, rigOptions{})
+			repo, tree := dirtyWorktree(t)
+			other, _ := dirtyWorktree(t)
+			id, common := snapshotOf(t, r, "t1", tree), filepath.Join(other, ".git")
+			at := snapshotRecord(t, r, id).Dir
+			if linked == "all snapshots" {
+				at = filepath.Dir(at)
+			}
+			outside := filepath.Join(t.TempDir(), "outside")
+			if err := errors.Join(os.Rename(at, outside), os.Symlink(outside, at)); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.rec.Rehome(t.Context(), common, repo); err != nil {
+				t.Fatal(err)
+			}
+			if err := errors.Join(os.RemoveAll(repo), os.RemoveAll(outside)); err != nil {
+				t.Fatal(err)
+			}
+			now := snapshotRecord(t, r, id)
+			if _, err := snapshot.Verify(t.Context(), now.Dir); err != nil || now.Dir != snapshot.Folder(common, id) {
+				t.Errorf("%+v %v", now, err)
 			}
 		})
 	}

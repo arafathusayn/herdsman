@@ -233,7 +233,7 @@ func (r *Recovery) Undo(ctx context.Context, q UndoRequest) (*UndoResult, error)
 	if err != nil {
 		return nil, err
 	}
-	if err := rec.refuseStore(target); err != nil {
+	if err := r.refuseStore(rec, target); err != nil {
 		return nil, err
 	}
 	if linksWorktree(ctx, rec, m) {
@@ -428,7 +428,7 @@ func (fx undoEffect) Apply(ctx context.Context, st Step) (err error) {
 	}
 	fx.r.eng.fault("undo:staged")
 	// The way to the target can lead elsewhere by now.
-	if err := rec.refuseStore(spec.Target); err != nil {
+	if err := fx.r.refuseStore(rec, spec.Target); err != nil {
 		return err
 	}
 	if err := dropEmptyFolder(spec.Target); err != nil {
@@ -553,7 +553,13 @@ func linkWorktree(ctx context.Context, rec *SnapshotRecord, m *snapshot.Manifest
 // exists counts what cannot be looked at as there.
 func exists(path string) bool {
 	_, err := os.Lstat(path)
-	return !errors.Is(err, fs.ErrNotExist)
+	return !nothingThere(err)
+}
+
+// nothingThere says whether a look at a path failed because nothing can be
+// there. A linked worktree can stand where a clone was, and its .git is a file.
+func nothingThere(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
 // finishClean moves what a clean that was killed left with the tree in the
@@ -710,8 +716,7 @@ func goneAt(ctx context.Context, repo string, paths ...string) ([]goneTree, erro
 	var gone []goneTree
 	for _, tree := range linked {
 		_, err := os.Stat(filepath.Join(tree.Path, ".git"))
-		missing := errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
-		if !missing || !slices.ContainsFunc(paths, func(path string) bool { return gitrefs.SamePlace(path, tree.Path) }) {
+		if !nothingThere(err) || !slices.ContainsFunc(paths, func(path string) bool { return gitrefs.SamePlace(path, tree.Path) }) {
 			continue
 		}
 		id, err := gitrefs.IdentityOf(tree.GitDir)
@@ -804,29 +809,38 @@ func unsavedWork(ctx context.Context, m *snapshot.Manifest, gitDir string) (stri
 // account knows it or not, keeps its snapshots and what goes with them: retention
 // removes things there. Both the path and where it leads to count. A link can
 // lead there without the usual names, so what is in the folders counts too, and
-// for the repository of this snapshot where its own lead.
-func (s *SnapshotRecord) refuseStore(target string) error {
-	var stores []fs.FileInfo
-	common, _ := s.place()
-	for _, repo := range []string{common, s.Repo} {
-		if repo == "" {
-			continue
+// for the repository of this snapshot where its own lead. What is in them does
+// not show it for a snapshot that is half removed, so the folder of every one on
+// record counts as well, and the folder that is in.
+func (r *Recovery) refuseStore(rec *SnapshotRecord, target string) error {
+	list, err := r.Snapshots()
+	if err != nil {
+		return err
+	}
+	var places []string
+	for _, other := range list {
+		places = append(places, other.Dir, filepath.Dir(other.Dir))
+	}
+	common, _ := rec.place()
+	for _, repo := range []string{common, rec.Repo} {
+		if repo != "" {
+			places = append(places, filepath.Dir(snapshot.Folder(repo, rec.ID)), filepath.Dir(snapshot.TrashedTree(repo, rec.Task, rec.ID)))
 		}
-		for _, at := range []string{filepath.Dir(snapshot.Folder(repo, s.ID)), filepath.Dir(snapshot.TrashedTree(repo, s.Task, s.ID))} {
-			info, err := os.Stat(at)
-			if err == nil {
-				stores = append(stores, info)
-			} else if !errors.Is(err, fs.ErrNotExist) {
-				return err
-			}
+	}
+	var stores []fs.FileInfo
+	for _, at := range places {
+		info, err := os.Stat(at)
+		if err == nil {
+			stores = append(stores, info)
+		} else if !nothingThere(err) {
+			return fmt.Errorf("undo: whether %s is where snapshots are kept cannot be told: %w", target, err)
 		}
 	}
 	at, rest := filepath.Clean(target), ""
 	for !exists(at) {
 		at, rest = filepath.Dir(at), filepath.Join(filepath.Base(at), rest)
 	}
-	at, err := filepath.EvalSymlinks(at)
-	if err != nil {
+	if at, err = filepath.EvalSymlinks(at); err != nil {
 		return err
 	}
 	for _, folder := range []string{filepath.Join(at, rest), filepath.Clean(target)} {
@@ -834,6 +848,9 @@ func (s *SnapshotRecord) refuseStore(target string) error {
 			// A file system can take another case for the same name.
 			named := strings.EqualFold(filepath.Base(folder), "herdsman") && isRepository(filepath.Dir(folder))
 			info, err := os.Stat(folder)
+			if err != nil && !nothingThere(err) {
+				return fmt.Errorf("undo: whether %s is where snapshots are kept cannot be told: %w", target, err)
+			}
 			if err == nil && slices.ContainsFunc(stores, func(store fs.FileInfo) bool { return os.SameFile(info, store) }) {
 				named = true
 			}

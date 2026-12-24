@@ -125,7 +125,7 @@ func (o *Owner) PlaceRecord(kept string, itsOwn bool) (string, error) {
 // exists counts what cannot be looked at as there.
 func exists(path string) bool {
 	_, err := os.Lstat(path)
-	return !errors.Is(err, fs.ErrNotExist)
+	return !gone(err)
 }
 
 // ReadOwner says whose the folder is. The error is fs.ErrNotExist when the
@@ -244,7 +244,7 @@ func Hold(folder string) (release func(), err error) {
 func Remove(folder string, before func() error) error {
 	release, err := lockFolder(folder)
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	case gone(err):
 		return before()
 	case err == nil:
 		defer release()

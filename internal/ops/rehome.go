@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/snapshot"
@@ -31,7 +32,7 @@ func (r *Recovery) Rehome(ctx context.Context, common string, folders ...string)
 	}
 	for _, rec := range list {
 		in, err := within(rec.Dir, folders)
-		if errors.Is(err, fs.ErrNotExist) || err == nil && !in {
+		if nothingThere(err) || err == nil && !in {
 			continue
 		}
 		if err == nil {
@@ -50,10 +51,12 @@ func (r *Recovery) Rehome(ctx context.Context, common string, folders ...string)
 	return nil
 }
 
-// within says whether the path is in one of the folders, whatever they are
-// called. The error is fs.ErrNotExist when nothing is at the path.
+// within says whether the path leads through one of the folders, whatever they
+// are called. One that a link takes out again does too: without the folder
+// nothing leads to what is there. The error is one of nothingThere when nothing
+// is at the path.
 func within(path string, folders []string) (bool, error) {
-	at, err := filepath.EvalSymlinks(path)
+	way, err := foldersOnTheWay(path)
 	if err != nil {
 		return false, err
 	}
@@ -65,18 +68,41 @@ func within(path string, folders []string) (bool, error) {
 		}
 		roots = append(roots, info)
 	}
-	for ; ; at = filepath.Dir(at) {
-		info, err := os.Stat(at)
+	return slices.ContainsFunc(way, func(at fs.FileInfo) bool {
+		return slices.ContainsFunc(roots, func(root fs.FileInfo) bool { return os.SameFile(at, root) })
+	}), nil
+}
+
+// foldersOnTheWay follows an absolute path one name and one link at a time and
+// returns all that it passes.
+func foldersOnTheWay(path string) ([]fs.FileInfo, error) {
+	const separator = string(filepath.Separator)
+	var way []fs.FileInfo
+	at, rest := separator, strings.Split(path, separator)
+	for links := 0; len(rest) > 0; {
+		next := filepath.Join(at, rest[0]) // No link is left in at, so ".." is its folder.
+		rest = rest[1:]
+		info, err := os.Lstat(next)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
-		if slices.ContainsFunc(roots, func(root fs.FileInfo) bool { return os.SameFile(info, root) }) {
-			return true, nil
+		if info.Mode()&fs.ModeSymlink == 0 {
+			at, way = next, append(way, info)
+			continue
 		}
-		if at == filepath.Dir(at) {
-			return false, nil
+		if links++; links > 255 {
+			return nil, fmt.Errorf("%s has too many links", path)
 		}
+		to, err := os.Readlink(next)
+		if err != nil {
+			return nil, err
+		}
+		if filepath.IsAbs(to) {
+			at = separator
+		}
+		rest = append(strings.Split(to, separator), rest...)
 	}
+	return way, nil
 }
 
 type rehomeEffect struct{ r *Recovery }
@@ -107,20 +133,37 @@ func (fx rehomeEffect) Apply(ctx context.Context, st Step) error {
 	if trashed := rec.trashedTree(); owner != nil || trashed != "" && exists(trashed) {
 		return fmt.Errorf("what a clean kept for it is in %s, and would go too", filepath.Dir(kept))
 	}
+	from, err := filepath.EvalSymlinks(rec.Dir) // The copy is not to be a link.
+	if err != nil {
+		return err
+	}
+	beside, partial := filepath.Dir(home), rec.ID+".partial-"
+	entries, _ := os.ReadDir(beside) // Only for the log.
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), partial) {
+			fx.r.log("snapshot %s: %s looks like a copy that was cut off; nothing removes it", rec.ID, filepath.Join(beside, entry.Name()))
+		}
+	}
 	if !exists(home) {
-		partial := home + ".partial"
-		if err := errors.Join(os.RemoveAll(partial), os.MkdirAll(filepath.Dir(home), 0o700)); err != nil {
+		if err := os.MkdirAll(beside, 0o700); err != nil {
 			return err
 		}
-		if err := copyTree(rec.Dir, partial, nil); err != nil {
-			return errors.Join(err, os.RemoveAll(partial))
+		// Nothing shows whose a folder with a known name is, so each attempt has
+		// one of its own and removes no other.
+		own, err := os.MkdirTemp(beside, partial)
+		if err != nil {
+			return err
 		}
-		fx.r.eng.fault("rehome:copied")
-		if err := os.Rename(partial, home); err != nil {
+		whole := filepath.Join(own, "copy")
+		if err = copyTree(from, whole, nil); err == nil {
+			fx.r.eng.fault("rehome:copied")
+			err = os.Rename(whole, home)
+		}
+		if err = errors.Join(err, os.RemoveAll(own)); err != nil {
 			return err
 		}
 	}
-	if same, err := sameTree(rec.Dir, home); err != nil {
+	if same, err := sameTree(from, home); err != nil {
 		return err
 	} else if !same {
 		return fmt.Errorf("%s is not a copy of it", home)
