@@ -7,11 +7,14 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/hc"
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
+	hsys "github.com/arafathusayn/herdsman/internal/sys"
 )
 
 // helperPane verifies both the immutable TUI terminal and its foreground
@@ -87,7 +90,48 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 	if err := write(path+".helper", state); err != nil {
 		return err
 	}
-	defer func() { state.Detached = true; _ = write(path+".helper", state) }()
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	sigs := make(chan os.Signal, 4)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(sigs)
+	signaled := make(chan os.Signal, 1)
+	watchDone := make(chan struct{})
+	defer close(watchDone)
+	go func() {
+		select {
+		case s := <-sigs:
+			signaled <- s
+			cancel()
+		case <-watchDone:
+		}
+	}()
+	pendingSignal := func() os.Signal {
+		select {
+		case s := <-signaled:
+			return s
+		default:
+			return nil
+		}
+	}
+	restore := func() {}
+	if f, ok := stdin.(*os.File); ok && hsys.IsTerminal(int(f.Fd())) {
+		mode, err := hsys.SaveMode(int(f.Fd()))
+		if err != nil {
+			return err
+		}
+		restore = func() { _ = mode.Restore() }
+	}
+	defer func() {
+		restore()
+		if sig := pendingSignal(); sig != nil {
+			_ = write(path+".helper", state)
+			endBySignal(sig)
+			return
+		}
+		state.Detached = true
+		_ = write(path+".helper", state)
+	}()
 	c := herdr.New(e.Socket)
 	check := func() error {
 		var lease heartbeat
@@ -97,10 +141,10 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 		if time.Now().After(lease.Until) {
 			return errors.New("mirror daemon lease expired")
 		}
-		if err := prove(ctx, e); err != nil {
+		if err := prove(runCtx, e); err != nil {
 			return err
 		}
-		pane, err := helperPane(ctx, c, e, os.Getpid())
+		pane, err := helperPane(runCtx, c, e, os.Getpid())
 		if err != nil {
 			return err
 		}
@@ -111,10 +155,10 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 		// Metadata is display-only, never agent.report_session or native identity.
 		// No lifecycle override survives the helper's lease or crash.
 		title := fmt.Sprintf("%s · %s · %s", e.Execution.Agent, lease.State, e.Execution.HarnessKind)
-		return c.Call(ctx, "pane.report_metadata", map[string]any{"pane_id": pane.ID, "source": "herdsman-core-view", "seq": state.Seq, "title": title, "display_agent": "core: " + e.Execution.HarnessKind, "ttl_ms": 3000}, nil)
+		return c.Call(runCtx, "pane.report_metadata", map[string]any{"pane_id": pane.ID, "source": "herdsman-core-view", "seq": state.Seq, "title": title, "display_agent": "core: " + e.Execution.HarnessKind, "ttl_ms": 3000}, nil)
 	}
 	for attempt := 0; attempt < 3; attempt++ {
-		checkCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		checkCtx, cancel := context.WithTimeout(runCtx, 3*time.Second)
 		err := prove(checkCtx, e)
 		cancel()
 		if err != nil {
@@ -124,8 +168,10 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 		if binary == "" {
 			binary = "hc"
 		}
-		attachCtx, stop := context.WithCancel(ctx)
+		attachCtx, stop := context.WithCancel(runCtx)
 		cmd := exec.CommandContext(attachCtx, binary, "attach", e.Execution.TerminalAddress)
+		cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+		cmd.WaitDelay = 2 * time.Second
 		cmd.Env = append(cleanEnv(os.Environ(), e.Socket), "HC_SOCKET="+e.CoreSocket)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 		if err := cmd.Start(); err != nil {
@@ -141,10 +187,10 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 			select {
 			case result = <-ended:
 				break wait
-			case <-ctx.Done():
+			case <-runCtx.Done():
 				stop()
 				<-ended
-				result = ctx.Err()
+				result = runCtx.Err()
 				break wait
 			case <-tick.C:
 				if err := check(); err != nil {
@@ -157,22 +203,37 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 		}
 		tick.Stop()
 		stop()
+		restore()
 		if result == nil {
 			return nil
 		} // user detach is sticky, never an automatic reattach
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if runCtx.Err() != nil {
+			return runCtx.Err()
 		}
 		if err := check(); err != nil {
 			return err
 		}
 		timer := time.NewTimer(time.Duration(attempt+1) * time.Second)
 		select {
-		case <-ctx.Done():
+		case <-runCtx.Done():
 			timer.Stop()
-			return ctx.Err()
+			return runCtx.Err()
 		case <-timer.C:
 		}
 	}
 	return errors.New("mirror attachment failed after three attempts; runtime show may retry")
+}
+
+// endBySignal ends the helper by sig so that its parent sees that signal as
+// the exit status. It sleeps before os.Exit because the signal may arrive late
+// or be ignored.
+func endBySignal(sig os.Signal) {
+	s, ok := sig.(syscall.Signal)
+	if !ok {
+		os.Exit(1)
+	}
+	signal.Reset(sig)
+	_ = syscall.Kill(os.Getpid(), s)
+	time.Sleep(time.Second)
+	os.Exit(128 + int(s))
 }

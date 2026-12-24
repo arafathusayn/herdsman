@@ -18,6 +18,9 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) == 3 && os.Args[1] == "attach" {
+		os.Exit(fakeAttach(os.Args[2]))
+	}
 	if len(os.Args) == 4 && os.Args[1] == "launch" && os.Args[2] == "--view" {
 		if err := Run(context.Background(), os.Args[3], os.Stdin, os.Stdout, os.Stderr); err != nil {
 			fmt.Fprintln(os.Stderr, err)
