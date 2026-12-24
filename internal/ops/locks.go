@@ -146,6 +146,7 @@ func (e *Engine) AwaitExport(ctx context.Context, failed error) error {
 				return errors.Join(failed, err)
 			}
 		}
+		e.fault("export:await")
 		select {
 		case <-ctx.Done():
 			return ctx.Err()

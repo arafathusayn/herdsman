@@ -132,15 +132,31 @@ func TestRouteCallsWaitForAnExport(t *testing.T) {
 	h := newHarness(t)
 	h.stop()
 	entered, release := make(chan struct{}), make(chan struct{})
+	awaiting := make(chan struct{}, 1)
 	h.cfg.OpsFault = func(p string) {
-		if p == "export:barrier" {
+		switch p {
+		case "export:barrier":
 			entered <- struct{}{}
 			<-release
+		case "export:await":
+			select {
+			case awaiting <- struct{}{}:
+			default:
+			}
 		}
 	}
 	h.start()
 	c := routeClient(t, h)
 	sdk := dialOps(t, h.ph)
+	drainAwaiting := func() {
+		for {
+			select {
+			case <-awaiting:
+			default:
+				return
+			}
+		}
+	}
 	underExport := func(name string, during func(), call func() error) error {
 		t.Helper()
 		dest := filepath.Join(t.TempDir(), "export")
@@ -150,12 +166,17 @@ func TestRouteCallsWaitForAnExport(t *testing.T) {
 			exported <- err
 		}()
 		<-entered
+		drainAwaiting()
 		go func() { called <- call() }()
+		var callErr error
+		finished := false
 		select {
-		case err := <-called:
-			t.Errorf("%s did not wait for the export: %v", name, err)
-			called <- nil
-		case <-time.After(200 * time.Millisecond):
+		case callErr = <-called:
+			finished = true
+			t.Errorf("%s did not wait for the export: %v", name, callErr)
+		case <-awaiting:
+		case <-time.After(30 * time.Second):
+			t.Errorf("%s did not reach the wait for the export", name)
 		}
 		if during != nil {
 			during()
@@ -164,7 +185,14 @@ func TestRouteCallsWaitForAnExport(t *testing.T) {
 		if err := <-exported; err != nil {
 			t.Fatal(err)
 		}
-		return <-called
+		if !finished {
+			select {
+			case callErr = <-called:
+			case <-time.After(30 * time.Second):
+				t.Fatalf("%s did not return after the export ended", name)
+			}
+		}
+		return callErr
 	}
 	herdrtest.ServeWorld(h.fx)
 	up := func(repo string) func() error {
@@ -205,6 +233,7 @@ func TestRouteCallsWaitForAnExport(t *testing.T) {
 	last := filepath.Join(t.TempDir(), "export")
 	go func() { _, _ = sdk.Export(context.Background(), &daemonv1.ExportRequest{Dest: last}) }()
 	<-entered
+	drainAwaiting()
 	called := make(chan error, 1)
 	go func() {
 		_, err := c.Route.Resume(context.Background(), &daemonv1.RouteServiceResumeRequest{Route: &corev1.RouteId{Value: "harbor"}, Repo: repo})
@@ -213,7 +242,9 @@ func TestRouteCallsWaitForAnExport(t *testing.T) {
 	select {
 	case err := <-called:
 		t.Errorf("resume did not wait for the export: %v", err)
-	case <-time.After(200 * time.Millisecond):
+		release <- struct{}{}
+		return
+	case <-awaiting:
 		go h.d.Stop("test")
 		select {
 		case err := <-called:
@@ -223,6 +254,12 @@ func TestRouteCallsWaitForAnExport(t *testing.T) {
 		case <-time.After(20 * time.Second):
 			t.Error("resume waits on in a daemon that stops")
 		}
+	case <-time.After(30 * time.Second):
+		t.Errorf("resume did not reach the wait for the export")
+		release <- struct{}{}
+		go h.d.Stop("test")
+		<-h.d.Done()
+		return
 	}
 	release <- struct{}{}
 	<-h.d.Done()

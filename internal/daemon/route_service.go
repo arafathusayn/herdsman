@@ -1,8 +1,10 @@
 package daemon
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -79,10 +81,57 @@ func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 	return afterExport(ctx, s.d, func() (*daemonv1.UpResponse, error) { return s.up(ctx, req) })
 }
 
+var errConfigChanged = errors.New("the repository's configuration changed while up checked the start")
+
 func (s *routeService) up(ctx context.Context, req *daemonv1.UpRequest) (*daemonv1.UpResponse, error) {
+	for changes := 0; ; {
+		res, err := s.upOnce(ctx, req)
+		if !errors.Is(err, errConfigChanged) {
+			return res, err
+		}
+		changes++
+		if changes >= 3 {
+			return nil, rpc.Errorf(rpc.FailedPrecondition, "the repository's configuration changed three times in a row while up checked the start; wait for it to settle, then run up again")
+		}
+	}
+}
+
+// requestState is the request as JSON without the date: a date that rolls over
+// at midnight and the order of a map do not change what a start may do. The
+// bytes are taken when the first request is read, so later changes to q's
+// slices, maps and pointers do not change the copy.
+func requestState(q route.UpRequest) ([]byte, error) {
+	q.Date = ""
+	return json.Marshal(q)
+}
+
+func (s *routeService) upOnce(ctx context.Context, req *daemonv1.UpRequest) (*daemonv1.UpResponse, error) {
 	q, err := s.request(req)
 	if err != nil {
 		return nil, err
+	}
+	first, err := requestState(q)
+	if err != nil {
+		return nil, rpc.Errorf(rpc.Internal, "compare the request: %v", err)
+	}
+	unchanged := func() error {
+		fresh, err := s.request(req)
+		if err != nil {
+			return err
+		}
+		state, err := requestState(fresh)
+		if err != nil {
+			return rpc.Errorf(rpc.Internal, "compare the request: %v", err)
+		}
+		if !bytes.Equal(first, state) {
+			return errConfigChanged
+		}
+		return nil
+	}
+	fault := func(point string) {
+		if f := s.d.cfg.OpsFault; f != nil {
+			f(point)
+		}
 	}
 	// A start's names are chosen and journaled in one go, so that two starts
 	// cannot choose the same.
@@ -179,6 +228,10 @@ func (s *routeService) up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 		plan.Spec.Key = fmt.Sprintf("%s#%d", plan.Key, len(starts)+1)
 	}
 	if req.GetDryRun() {
+		fault("up:planned")
+		if err := unchanged(); err != nil {
+			return nil, err
+		}
 		return &daemonv1.UpResponse{Start: &daemonv1.RouteStart{
 			Route: &corev1.RouteId{Value: q.Route}, State: "planned", Folder: plan.Folder, Inbox: plan.Inbox, Workspace: plan.Workspace, Plan: plan.Text, Backend: sel.Backend,
 		}}, nil
@@ -200,6 +253,10 @@ func (s *routeService) up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 		if plan.Spec, err = route.Retry(plan.Spec, latest, acted); err != nil {
 			return nil, rpc.Errorf(rpc.Internal, "plan the start: %v", err)
 		}
+	}
+	fault("up:submit")
+	if err := unchanged(); err != nil {
+		return nil, err
 	}
 	op, err := s.begin(ctx, plan, latest, starts, verdicts, req.GetContinue())
 	if err != nil {
