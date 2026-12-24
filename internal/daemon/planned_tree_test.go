@@ -1002,6 +1002,46 @@ func TestARouteWithATaskInDoubtIsNotTakenDownSilently(t *testing.T) {
 	}
 }
 
+// A route that is not deleted because of a task in doubt says why it is in
+// doubt, and what to do is what ends the refusal.
+func TestTheRefusedDeletionSaysWhyATaskIsInDoubt(t *testing.T) {
+	f, trees := namesakes(t, "b")
+	folder := filepath.Join(f.root, ".herdsman", "harbor")
+	state, err := wtree.OpenState(filepath.Join(f.main, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = state.DB().Exec(`INSERT INTO tasks (task, route, created_at) VALUES ('foo', ?, 1)`, folder)
+	state.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusal := func() string {
+		t.Helper()
+		err := noRouteTasks(f.svc)(t.Context(), f.main, folder)
+		if err == nil {
+			t.Fatal("the route has no task")
+		}
+		return err.Error()
+	}
+	down := "herdsman down --route " + folder
+	if got := refusal(); !strings.Contains(got, "foo; free them first with: "+down) {
+		t.Errorf("%q", got)
+	}
+	moved := trees["b"] + "-moved"
+	f.move(trees["b"], moved)
+	got := refusal()
+	for _, want := range []string{"git moved that one to ", "git worktree move ", "settle that first", down, "keep-worktrees"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q does not say %q", got, want)
+		}
+	}
+	f.move(moved, trees["b"])
+	if got := refusal(); strings.Contains(got, "settle") {
+		t.Errorf("%q", got)
+	}
+}
+
 // A task's own clone has a common folder of its own, which goes with it, and
 // what is committed there is not known to the main repository.
 func TestTheSnapshotOfACloneOutlivesIt(t *testing.T) {
