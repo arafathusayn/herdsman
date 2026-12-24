@@ -237,6 +237,9 @@ func TestUpRefusesWhenThePolicyChangesOnEveryRead(t *testing.T) {
 	if len(list.GetStarts()) != 0 {
 		t.Fatalf("a start was journaled: %+v", list.GetStarts())
 	}
+	if caller, ok := h.d.callers.Get(route.UpKey(repo, "harbor")); ok {
+		t.Fatalf("a refused start left its caller: %+v", caller)
+	}
 }
 
 // A date that rolls over between the reads does not refuse a start.

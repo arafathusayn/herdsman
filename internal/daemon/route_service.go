@@ -240,7 +240,6 @@ func (s *routeService) upOnce(ctx context.Context, req *daemonv1.UpRequest) (*da
 	if err != nil {
 		return nil, err
 	}
-	s.d.callers.Set(plan.Key, caller)
 	verdicts := map[int]string{}
 	for _, v := range req.GetVerdicts() {
 		verdicts[int(v.GetStep())] = v.GetVerdict()
@@ -258,6 +257,8 @@ func (s *routeService) upOnce(ctx context.Context, req *daemonv1.UpRequest) (*da
 	if err := unchanged(); err != nil {
 		return nil, err
 	}
+	// Not before the last refusal: the route keeps the caller of its last start.
+	s.d.callers.Set(plan.Key, caller)
 	op, err := s.begin(ctx, plan, latest, starts, verdicts, req.GetContinue())
 	if err != nil {
 		return nil, err
