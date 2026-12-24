@@ -118,6 +118,26 @@ func TestEvalFindingsFlow(t *testing.T) {
 	}
 }
 
+func TestEvalJSONCountsTheUnreadableFindings(t *testing.T) {
+	// Two routes, so that the count has to be that of both.
+	one, two := t.TempDir(), t.TempDir()
+	writeTraceFile(t, filepath.Join(one, "trace", "findings.jsonl"), "garbage\n")
+	writeTraceFile(t, filepath.Join(two, "trace", "findings.jsonl"), "garbage\nmore\n")
+	code, out, errOut := runEvalArgs(evalFlag, evalSuite(t), "--findings", one, "--findings", two, "--json")
+	var got struct {
+		Skipped  int `json:"skipped"`
+		Findings struct {
+			Skipped *int `json:"skipped"`
+		} `json:"findings"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil || code != 0 || got.Findings.Skipped == nil || *got.Findings.Skipped != 3 || got.Skipped != 0 {
+		t.Fatalf("%d %q %q %v", code, out, errOut, err)
+	}
+	if !strings.Contains(errOut, "skipped 1 unreadable finding lines in "+one) || !strings.Contains(errOut, "skipped 2 unreadable finding lines in "+two) {
+		t.Errorf("%q", errOut)
+	}
+}
+
 func TestEvalUsageAndFailures(t *testing.T) {
 	route := t.TempDir()
 	usage := [][]string{

@@ -112,6 +112,10 @@ export interface FindingCounts {
   labeled?: number;
   open?: number;
   reviewers?: ReviewerCounts[];
+  /**
+   * Lines that could not be read and that no count holds.
+   */
+  skipped?: number;
 }
 
 /**
