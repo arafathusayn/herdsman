@@ -175,15 +175,11 @@ func TestMailOfAnAgentWithoutAnEnrollmentGoesToNoOther(t *testing.T) {
 	m := newMailRoute(t)
 	m.stop(0)
 	// That version removed the record of the agent before, and left its claim.
-	for _, e := range m.pairs[0] {
-		if err := os.Remove(m.root.Path("enrolled", e.Agent+".json")); err != nil {
-			t.Fatal(err)
-		}
-	}
+	m.withoutEnrollment(0)
 	m.enroll(1, 0)
 	m.approve(1)
-	if _, err := m.read(1); err == nil || !strings.Contains(err.Error(), "claim_held") {
-		t.Fatalf("the claim of the first agent is not in the way: %v", err)
+	if got, err := m.read(1); err != nil || len(got.Manifest) != 0 {
+		t.Fatalf("the claim of the first agent is in the way: %+v %v", got, err)
 	}
 	m.stop(1)
 	m.enroll(2, 2)
@@ -195,6 +191,63 @@ func TestMailOfAnAgentWithoutAnEnrollmentGoesToNoOther(t *testing.T) {
 		t.Errorf("left behind: %v %v, want %v", left, err, want)
 	}
 	m.only(2, fresh)
+}
+
+func (m *mailRoute) withoutEnrollment(pair int) {
+	m.Helper()
+	for _, e := range m.pairs[pair] {
+		if err := os.Remove(m.root.Path("enrolled", e.Agent+".json")); err != nil {
+			m.Fatal(err)
+		}
+	}
+}
+
+// Without an enrollment, a claim goes only when the approved agent is recorded
+// as ended. One that runs, or that no record knows, keeps it.
+func TestAClaimWithoutAnEnrollmentStaysUnlessItsAgentEnded(t *testing.T) {
+	for _, c := range []struct {
+		name           string
+		ended, unknown bool
+	}{
+		{name: "runs"},
+		{name: "unknown", unknown: true},
+		{name: "ended", ended: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := newMailRoute(t)
+			m.withoutEnrollment(0)
+			token := readText(m.box("claim", "token"))
+			if token == "" {
+				t.Fatal("the first agent has no claim")
+			}
+			rt, ae := m.h.d.route("harbor")
+			if ae != nil {
+				t.Fatal(ae)
+			}
+			var asked []string
+			next := m.pairs[1][1]
+			if err := errOf(rt.do(context.Background(), func() *APIError {
+				_, e := rt.enrollExecution(next.Agent, next.Role, inbox.ExecutionIdentity(next.HarnessKind, next.ID), 0, func(id string) (bool, bool) {
+					asked = append(asked, id)
+					return c.ended && id == execOrc, c.unknown
+				})
+				return e
+			})); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(asked, execOrc) {
+				t.Errorf("asked about %v, not the approved agent", asked)
+			}
+			want := token
+			if c.ended {
+				want = ""
+			}
+			if got := readText(m.box("claim", "token")); got != want {
+				t.Errorf("the claim is %q, want %q", got, want)
+			}
+			m.stays()
+		})
+	}
 }
 
 // A version without generations can start a route again that has them. Its new

@@ -71,28 +71,36 @@ func (d *Daemon) coreCallerOf(ctx context.Context, name string, pid int) (inbox.
 // executionReplaced reports whether an execution no longer runs: its record
 // says it was stopped, replaced, lost or finished, or it is unknown.
 func (d *Daemon) executionReplaced(id string) bool {
+	ended, unknown := d.executionEnded(id)
+	return ended || unknown
+}
+
+// executionEnded reports whether the record of an execution says that it no
+// longer runs, and whether it has none. Both are false when the records cannot
+// be read.
+func (d *Daemon) executionEnded(id string) (ended, unknown bool) {
 	c := d.coreRT()
 	if c == nil {
-		return false
+		return false, false
 	}
 	all, err := c.records.List(context.Background(), "", "")
 	if err != nil {
-		return false
+		return false, false
 	}
 	for _, e := range all {
 		if e.ID != id {
 			continue
 		}
 		if e.Desired != runtime.DesiredRunning {
-			return true
+			return true, false
 		}
 		switch e.Observation.Process {
 		case runtime.ProcessLost, runtime.ProcessReplaced, runtime.ProcessFinished:
-			return true
+			return true, false
 		}
-		return false
+		return false, false
 	}
-	return true
+	return false, true
 }
 
 // enrollExecution enrolls an execution under a party name. The name stays the
@@ -100,13 +108,17 @@ func (d *Daemon) executionReplaced(id string) bool {
 // the new one is the name's next generation, or the given one if that is later,
 // and the pair waits for approval again; a name bound to a running execution is
 // never taken. The enrollments before it stay.
-func (r *Route) enrollExecution(name, role string, id inbox.Identity, generation int, replaced func(string) bool) (string, *APIError) {
+func (r *Route) enrollExecution(name, role string, id inbox.Identity, generation int, state func(string) (ended, unknown bool)) (string, *APIError) {
 	if _, ok := inbox.ExecutionOf(id); !ok {
 		return "", Errf("bad_request", "not an execution's identity")
 	}
 	all, err := r.root().Enrollments(name)
 	if err != nil {
 		return "", Errf("internal", "the enrollments of %s: %v", name, err)
+	}
+	replaced := func(old string) bool {
+		ended, unknown := state(old)
+		return ended || unknown
 	}
 	q := newParty{name: name, role: role, id: id, generation: generation, ended: func(o inbox.Identity) bool {
 		old, ok := inbox.ExecutionOf(o)
@@ -126,8 +138,29 @@ func (r *Route) enrollExecution(name, role string, id inbox.Identity, generation
 				return "", e
 			}
 		}
+	} else if old, ok := r.approvedExecution(name); ok {
+		// A version without generations removed the record before it wrote the
+		// next one. The approved pair still tells whose claim is left; no
+		// enrollment vouches for it, so its execution must be known to have
+		// ended.
+		if ended, _ := state(old); ended {
+			if e := r.dropEndedClaim(name, id); e != nil {
+				return "", e
+			}
+		}
 	}
 	return r.enrollParty(q)
+}
+
+// approvedExecution is the execution that the approved pair binds to a name.
+func (r *Route) approvedExecution(name string) (string, bool) {
+	b, _ := r.registryBytes("peers.approved")
+	for _, e := range rawRegistry(b) {
+		if e.K == name {
+			return inbox.ExecutionOf(entryIdentity(e))
+		}
+	}
+	return "", false
 }
 
 // dropEndedClaim releases the reader claim that an ended execution left on the
@@ -232,7 +265,7 @@ func (ch coreChannel) Enroll(ctx context.Context, name, party, role string, e ru
 	}
 	id := inbox.ExecutionIdentity(e.HarnessKind, e.ID)
 	return errOf(rt.do(ctx, func() *APIError {
-		_, e := rt.enrollExecution(party, role, id, generation, ch.d.executionReplaced)
+		_, e := rt.enrollExecution(party, role, id, generation, ch.d.executionEnded)
 		return e
 	}))
 }

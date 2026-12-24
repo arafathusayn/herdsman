@@ -590,7 +590,7 @@ func (d *Daemon) enroll(ctx context.Context, name string, q EnrollRequest, sum *
 		}
 		return rt.do(ctx, func() *APIError {
 			var e *APIError
-			*sum, e = rt.enrollExecution(q.Name, q.Role, id, 0, d.executionReplaced)
+			*sum, e = rt.enrollExecution(q.Name, q.Role, id, 0, d.executionEnded)
 			return e
 		})
 	}
