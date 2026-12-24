@@ -301,7 +301,10 @@ type Config struct {
 	Policy  *Policy           `protobuf:"bytes,8,opt,name=policy,proto3" json:"policy,omitempty"`
 	Project *Project          `protobuf:"bytes,9,opt,name=project,proto3" json:"project,omitempty"`
 	// Overrides for one repository, keyed by its host and path. Each value has
-	// the shape of this message. A value may not hold projects or aliases.
+	// the shape of this message. A value may not hold projects or aliases. It
+	// counts above the general settings of the user file and below the
+	// repository's own file. A route or task that exists keeps what it started
+	// with.
 	Projects      map[string]*Config `protobuf:"bytes,10,rep,name=projects,proto3" json:"projects,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	Schema        *Schema            `protobuf:"bytes,11,opt,name=schema,proto3" json:"schema,omitempty"`
 	Setup         *Setup             `protobuf:"bytes,12,opt,name=setup,proto3" json:"setup,omitempty"`
@@ -777,7 +780,9 @@ func (x *RuntimeTuiView) GetSocket() string {
 
 // Retention bounds the snapshots that undo can restore. The daemon reads it from
 // the user file each time it applies a limit. A value that cannot be read stops
-// the sweep and refuses new snapshots; nothing is deleted on a guess.
+// the sweep and refuses new snapshots; nothing is deleted on a guess. The limits
+// hold for the snapshots of all repositories together, so in the overrides for
+// one repository this section has no effect.
 type Retention struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// How long a snapshot is kept: a Go duration or a count of days, as "720h"
@@ -1478,7 +1483,9 @@ func (*PipelineStage_Command) isPipelineStage_Form() {}
 func (*PipelineStage_Named) isPipelineStage_Form() {}
 
 // Launch is the structured form of how an agent is started. Unknown keys in
-// this section are errors.
+// this section are errors. It counts only when herdsman up names a file with -c;
+// the user file, its overrides for one repository included, then fills only what
+// that file leaves out.
 type Launch struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The agent executable and its arguments.
@@ -2231,7 +2238,9 @@ func (x *Setup) GetShare() []string {
 // Suggest controls the suggestion catalogs.
 type Suggest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Remote catalogs, each pinned to a commit.
+	// Remote catalogs, each pinned to a commit. When one address has several pins,
+	// the user file's override for the repository counts first, then its general
+	// list, so a repository's own file never replaces a commit the user pinned.
 	Sources       []string `protobuf:"bytes,1,rep,name=sources,proto3" json:"sources,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

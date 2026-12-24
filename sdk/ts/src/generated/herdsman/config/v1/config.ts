@@ -45,7 +45,10 @@ export interface Config {
   project?: Project;
   /**
    * Overrides for one repository, keyed by its host and path. Each value has
-   * the shape of this message. A value may not hold projects or aliases.
+   * the shape of this message. A value may not hold projects or aliases. It
+   * counts above the general settings of the user file and below the
+   * repository's own file. A route or task that exists keeps what it started
+   * with.
    */
   projects?: Record<string, Config>;
   schema?: Schema;
@@ -160,7 +163,9 @@ export interface RuntimeTuiView {
 /**
  * Retention bounds the snapshots that undo can restore. The daemon reads it from
  * the user file each time it applies a limit. A value that cannot be read stops
- * the sweep and refuses new snapshots; nothing is deleted on a guess.
+ * the sweep and refuses new snapshots; nothing is deleted on a guess. The limits
+ * hold for the snapshots of all repositories together, so in the overrides for
+ * one repository this section has no effect.
  */
 export interface Retention {
   /**
@@ -288,7 +293,9 @@ export interface PipelineStage {
 
 /**
  * Launch is the structured form of how an agent is started. Unknown keys in
- * this section are errors.
+ * this section are errors. It counts only when herdsman up names a file with -c;
+ * the user file, its overrides for one repository included, then fills only what
+ * that file leaves out.
  */
 export interface Launch {
   /**
@@ -503,7 +510,9 @@ export interface Setup {
  */
 export interface Suggest {
   /**
-   * Remote catalogs, each pinned to a commit.
+   * Remote catalogs, each pinned to a commit. When one address has several pins,
+   * the user file's override for the repository counts first, then its general
+   * list, so a repository's own file never replaces a commit the user pinned.
    */
   sources?: string[];
 }
