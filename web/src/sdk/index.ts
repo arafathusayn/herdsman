@@ -7,6 +7,7 @@ import { RouteService } from "@herdsman/sdk/herdsman/daemon/v1/route";
 import { RuntimeService } from "@herdsman/sdk/herdsman/daemon/v1/runtime";
 import { TaskService } from "@herdsman/sdk/herdsman/daemon/v1/task";
 import { SuggestService } from "@herdsman/sdk/herdsman/suggest/v1/suggest";
+import { signal } from "@reactre/core";
 
 export interface SdkHost {
   url: string;
@@ -52,6 +53,22 @@ export function services(): Services {
 /** Whether the daemon behind this host has no such method yet. */
 export function notServed(error: unknown): boolean {
   return error instanceof HerdsmanError && error.code === "unimplemented";
+}
+
+/** The revision of the host's API that this app was built for: apiRevision in internal/web/server.go. */
+const builtFor = 1;
+
+// The host answers after the first page has started to read, so this is a signal.
+const [hostRevision, setHostRevision] = signal<number>(builtFor);
+
+/** Keeps the revision of a pairing answer; a host from before the number sends none. */
+export function noteHostRevision(revision: number | undefined): void {
+  setHostRevision(revision ?? 0);
+}
+
+/** Whether the host runs an older herdsman than this app was built for. */
+export function hostIsOlder(): boolean {
+  return hostRevision() < builtFor;
 }
 
 /** One sentence for a failed call. */

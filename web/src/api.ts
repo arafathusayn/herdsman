@@ -1,4 +1,5 @@
 import type { Host } from "./hosts.ts";
+import { noteHostRevision } from "./sdk/index.ts";
 import type {
   Action,
   ActionResult,
@@ -28,6 +29,14 @@ export interface PairState {
   /** A new pairing request's secret, or a newly paired browser's device secret. */
   pair?: string;
   device?: string;
+  /** The revision of the host's API; absent from hosts older than the number. */
+  revision?: number;
+}
+
+async function pairState(res: Response): Promise<PairState> {
+  const st = (await res.json()) as PairState;
+  noteHostRevision(st.revision);
+  return st;
 }
 
 // The host every call goes to. Calls carry secrets in headers, never
@@ -86,7 +95,7 @@ export async function startSession(token: string): Promise<PairState> {
     headers: headers({ "X-Herdsman-Token": token }),
     signal: AbortSignal.timeout(answerWithin),
   });
-  const st = (await res.json()) as PairState;
+  const st = await pairState(res);
   if (st.pair) setPairing(st.pair);
   return st;
 }
@@ -96,7 +105,7 @@ export async function pairStatus(): Promise<PairState> {
   const h = headers();
   if (pairing) h["X-Herdsman-Pair"] = pairing;
   const res = await call("/api/pair", { headers: h, signal: AbortSignal.timeout(answerWithin) });
-  return (await res.json()) as PairState;
+  return pairState(res);
 }
 
 /** Sends the code from the terminal; on success the state carries the device secret. */
@@ -106,7 +115,7 @@ export async function pair(code: string): Promise<PairState> {
     headers: { "Content-Type": "application/json", "X-Herdsman-Pair": pairing },
     body: JSON.stringify({ code }),
   });
-  const st = (await res.json()) as PairState;
+  const st = await pairState(res);
   if (st.status !== "pairing") setPairing("");
   if (st.device) device = st.device;
   return st;
