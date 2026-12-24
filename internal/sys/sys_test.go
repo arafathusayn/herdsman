@@ -562,6 +562,31 @@ func TestRawModeAndRestore(t *testing.T) {
 	}
 }
 
+func TestSaveModeDoesNotChangeTheTerminal(t *testing.T) {
+	fd := openPTY(t)
+	before, err := unix.IoctlGetTermios(fd, reqGetTermios)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode, err := SaveMode(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := unix.IoctlGetTermios(fd, reqGetTermios)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *after != *before {
+		t.Fatalf("saving changed the mode from %+v to %+v", *before, *after)
+	}
+	if err := mode.Restore(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SaveMode(notATerminal(t)); err == nil {
+		t.Fatal("saving the mode of a file that is not a terminal succeeded")
+	}
+}
+
 func TestRawModeFailures(t *testing.T) {
 	if mode, err := MakeRaw(notATerminal(t)); err == nil {
 		t.Fatalf("no error, got %+v", mode)

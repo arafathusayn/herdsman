@@ -249,16 +249,36 @@ func fieldInt(out, key string) int {
 	return 0
 }
 
-// manual reports the account lock's daemon when it runs outside the
-// supervisor: the lock is held (held, from accountLockState, which each
-// caller checks first so an unreadable lock fails closed) and the
-// manager's pid is not its pid.
-func (s *Supervisor) manual(held bool, pid int) (AccountLock, bool) {
-	if !held {
-		return AccountLock{}, false
+// running is what a lifecycle command finds before it changes anything. The
+// daemon it may stop is the one of this look: another one can take the account
+// lock while the service manager works, and is left alone.
+type running struct {
+	held   bool        // the account lock is held
+	lock   AccountLock // its record then; empty when it cannot be read
+	loaded bool        // the service manager's unit is loaded
+	pid    int         // and runs this process (0: none)
+}
+
+// look reads the account lock and its record first, then the service
+// manager's state. A lock that cannot be checked is an error, so every caller
+// fails closed (S38 F3).
+func (s *Supervisor) look() (running, error) {
+	held, err := accountLockState(s.Home)
+	if err != nil {
+		return running{}, err
 	}
-	l, _ := ReadAccountLock(s.Home)
-	return l, l.PID == 0 || l.PID != pid
+	r := running{held: held}
+	if held {
+		r.lock, _ = ReadAccountLock(s.Home)
+	}
+	r.loaded, r.pid, err = s.managed()
+	return r, err
+}
+
+// manual reports whether the daemon runs outside the supervisor: the lock is
+// held, and the manager's pid is not the pid of its record.
+func (r running) manual() bool {
+	return r.held && (r.lock.PID == 0 || r.lock.PID != r.pid)
 }
 
 // waitHello waits for the daemon's hello and returns its version.
@@ -294,6 +314,30 @@ func (s *Supervisor) waitFree() error {
 	}
 }
 
+// ended reports whether the daemon of the record first has given the account
+// lock up; with wait it gives it until the command's deadline. A lock that
+// another daemon has taken, or whose record cannot be read any more, is an
+// error that names no command to end it.
+func (s *Supervisor) ended(first AccountLock, wait bool) (bool, error) {
+	for {
+		held, err := accountLockState(s.Home)
+		if err != nil || !held {
+			return err == nil, err
+		}
+		now, readErr := readAccountLock(s.Home)
+		if readErr == nil && now != first {
+			return false, fmt.Errorf("another daemon (pid %d, version %s) took the account lock meanwhile, and it was left alone; look at it with herdsman daemon status", now.PID, now.Version)
+		}
+		if !wait || s.remaining() == 0 {
+			if readErr != nil {
+				return false, fmt.Errorf("the account lock is held, but its record cannot be read (%v); inspect %s", readErr, AccountLockPath(s.Home))
+			}
+			return false, nil
+		}
+		s.sleep(200 * time.Millisecond)
+	}
+}
+
 // Install writes the unit with the binary's absolute path and starts it;
 // it refuses while a daemon of this account runs outside the supervisor.
 // Run again, it converges: a loaded unit is reloaded with the new text.
@@ -305,17 +349,13 @@ func (s *Supervisor) Install() (string, error) {
 	if err := checkPrivateHome(s.PrivateHome); err != nil {
 		return "", err
 	}
-	// An account lock that cannot be checked installs nothing (S38 F3).
-	held, err := accountLockState(s.Home)
+	found, err := s.look()
 	if err != nil {
 		return "", err
 	}
-	loaded, pid, err := s.managed()
-	if err != nil {
-		return "", err
-	}
-	if l, ok := s.manual(held, pid); ok {
-		return "", &ErrRunning{Holder: l}
+	loaded := found.loaded
+	if found.manual() {
+		return "", &ErrRunning{Holder: found.lock}
 	}
 	text, err := s.UnitText()
 	if err != nil {
@@ -386,23 +426,22 @@ func (s *Supervisor) start() error {
 // Stop stops the daemon so it stays stopped: the supervisor's automatic
 // restart is disabled first and every manager error is reported; a
 // daemon that runs outside the supervisor gets SIGTERM only after its
-// process is checked against the account lock. It waits until the lock
-// is free, all within the command's deadline.
+// process is checked against the account lock, and where that check
+// refuses, it is asked over its socket instead. It waits until the lock
+// is free, all within the command's deadline. Only the daemon that ran when
+// the command began is stopped.
 func (s *Supervisor) Stop() error {
 	s.begin()
-	return s.stop()
+	found, err := s.look()
+	if err != nil {
+		return err
+	}
+	return s.stop(found)
 }
 
-func (s *Supervisor) stop() error {
-	// An account lock that cannot be checked stops nothing (S38 F3).
-	held, err := accountLockState(s.Home)
-	if err != nil {
-		return err
-	}
-	loaded, pid, err := s.managed()
-	if err != nil {
-		return err
-	}
+// stop is Stop for the daemon that look found.
+func (s *Supervisor) stop(found running) error {
+	loaded := found.loaded
 	if loaded || s.Installed() {
 		if s.goos() == "darwin" {
 			if err := s.run("launchctl", "disable", s.service()); err != nil {
@@ -422,9 +461,17 @@ func (s *Supervisor) stop() error {
 			}
 		}
 	}
-	if l, ok := s.manual(held, pid); ok {
-		if err := s.checkIdentity(l); err != nil {
+	if !found.held {
+		return s.waitFree()
+	}
+	l := found.lock
+	if found.manual() {
+		// The manager's work took time.
+		if ended, err := s.ended(l, false); ended || err != nil {
 			return err
+		}
+		if refusal := s.checkIdentity(l); refusal != nil {
+			return s.askToStop(l, refusal)
 		}
 		sig := s.Signal
 		if sig == nil {
@@ -434,7 +481,10 @@ func (s *Supervisor) stop() error {
 			return fmt.Errorf("signal pid %d: %v", l.PID, err)
 		}
 	}
-	return s.waitFree()
+	if ended, err := s.ended(l, true); ended || err != nil {
+		return err
+	}
+	return fmt.Errorf("the daemon still holds the account lock after %s", s.wait())
 }
 
 // ProcID is a process's native identity: its executable as the kernel
@@ -553,8 +603,7 @@ func (s *Supervisor) checkIdentity(l AccountLock) error {
 // Uninstall disables automatic start, stops the daemon, waits for the
 // lock, removes the unit and reloads the supervisor.
 func (s *Supervisor) Uninstall() error {
-	s.begin()
-	if err := s.stop(); err != nil {
+	if err := s.Stop(); err != nil {
 		return err
 	}
 	if err := os.Remove(s.UnitPath()); err != nil && !os.IsNotExist(err) {
@@ -566,20 +615,17 @@ func (s *Supervisor) Uninstall() error {
 	return nil
 }
 
-// restartRefusal is why Restart would refuse to stop the running daemon, or
-// nil. It changes nothing.
+// restartRefusal is why Restart can neither signal the running daemon nor ask
+// it to stop, or nil. It reads only and asks the daemon nothing, so a daemon
+// that would decline, such as one in inspect mode, shows first in Restart.
 func (s *Supervisor) restartRefusal() error {
 	s.begin()
-	held, err := accountLockState(s.Home)
+	found, err := s.look()
 	if err != nil {
 		return err
 	}
-	_, pid, err := s.managed()
-	if err != nil {
-		return err
-	}
-	if l, ok := s.manual(held, pid); ok {
-		return s.checkIdentity(l)
+	if found.manual() && s.cannotAsk(found.lock) != nil {
+		return s.checkIdentity(found.lock)
 	}
 	return nil
 }
@@ -596,20 +642,16 @@ func (s *Supervisor) staleUnit(err error) error {
 	return fmt.Errorf("%w; %s was not written for this herdsman (%s): write it again with herdsman daemon install", err, s.UnitPath(), s.Binary)
 }
 
-// Restart restarts the daemon without the socket API, so it works when
-// the running daemon's version differs; it then checks the new daemon's
-// version equals this client's.
+// Restart restarts the daemon, also when the running daemon's version
+// differs: of the socket API it uses at most the one request every version
+// accepts. It then checks the new daemon's version equals this client's.
 func (s *Supervisor) Restart() (string, error) {
 	s.begin()
-	held, err := accountLockState(s.Home)
+	found, err := s.look()
 	if err != nil {
 		return "", err
 	}
-	loaded, pid, err := s.managed()
-	if err != nil {
-		return "", err
-	}
-	_, manual := s.manual(held, pid)
+	loaded, manual := found.loaded, found.manual()
 	explain := func(err error) error { return err }
 	switch {
 	case !manual && loaded && s.goos() == "darwin":
@@ -623,7 +665,7 @@ func (s *Supervisor) Restart() (string, error) {
 			return "", explain(err)
 		}
 	default:
-		if err := s.stop(); err != nil {
+		if err := s.stop(found); err != nil {
 			return "", err
 		}
 		cmd := exec.Command(s.Binary, "daemon", "run", "--private-home", s.PrivateHome)

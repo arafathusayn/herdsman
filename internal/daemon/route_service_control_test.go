@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -129,54 +128,45 @@ func TestOverlappingVerbsAreJournaledInOrder(t *testing.T) {
 	}
 }
 
-// goroutineWith reports whether the trace of some goroutine, its wait state
-// and the functions it is in, holds all the texts.
-func goroutineWith(texts ...string) bool {
-	buf := make([]byte, 4<<20)
-	for _, trace := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
-		if !slices.ContainsFunc(texts, func(text string) bool { return !strings.Contains(trace, text) }) {
-			return true
-		}
-	}
-	return false
-}
-
-// reaches waits until there is true, or until the call ends before that. A
-// slow machine only makes it wait longer.
-func reaches(t *testing.T, called chan error, there func() bool) (ended bool, err error) {
+// reaches waits until the call is there, or until it ends before that. A slow
+// machine only makes it wait longer.
+func reaches(t *testing.T, called chan error, there <-chan struct{}) (ended bool, err error) {
 	t.Helper()
-	for deadline := time.Now().Add(testWait); !there(); time.Sleep(2 * time.Millisecond) {
-		select {
-		case err := <-called:
-			return true, err
-		default:
-		}
-		if time.Now().After(deadline) {
-			// Not fatal: what the test holds must be let go first.
-			t.Error("the call neither ended nor got to where it waits")
-			return false, nil
-		}
+	select {
+	case err := <-called:
+		return true, err
+	case <-there:
+	case <-time.After(testWait):
+		// Not fatal: what the test holds must be let go first.
+		t.Error("the call neither ended nor got to where it waits")
 	}
 	return false, nil
 }
 
-// awaitsExport reports whether a call found the journal held by an export and
-// waits for its end.
-func awaitsExport() bool { return goroutineWith("ops.(*Engine).AwaitExport(") }
-
 // holdExports makes each export of the harness wait, once it holds the
-// account, for a value on release.
-func holdExports(h *harness) (entered, release chan struct{}) {
+// account, for a value on release. awaiting has a value once a call has found
+// the journal held by that export and waits for its end.
+func holdExports(h *harness) (entered, release, awaiting chan struct{}) {
 	h.stop()
-	entered, release = make(chan struct{}), make(chan struct{})
+	entered, release, awaiting = make(chan struct{}), make(chan struct{}), make(chan struct{}, 1)
 	h.cfg.OpsFault = func(p string) {
-		if p == "export:barrier" {
+		switch p {
+		case "export:barrier":
+			select {
+			case <-awaiting: // of a call that waited for the export before
+			default:
+			}
 			entered <- struct{}{}
 			<-release
+		case "export:await":
+			select {
+			case awaiting <- struct{}{}:
+			default:
+			}
 		}
 	}
 	h.start()
-	return entered, release
+	return entered, release, awaiting
 }
 
 // upCall is a start of the route harbor in a new repository, with no adjutant.
@@ -196,9 +186,9 @@ func upCall(t *testing.T, c *client.Client, repo string) func() error {
 
 const unknownProfileConfig = "[schema]\nversion = \"1.0.0\"\n[policy]\nprofile = \"open\"\n"
 
-// A start that has read the repository's policy but gets to the journal only
-// after an export has nothing to wait for, so it is accepted under the policy
-// it read. The policy that holds by then still keeps its agent from starting.
+// A start reads the repository's policy for the last time just before the
+// journal, so one that changes right after that is accepted. The policy that
+// holds by then still keeps its agent from starting.
 func TestAStartAcceptedUnderAnEarlierPolicyLaunchesNoAgent(t *testing.T) {
 	for name, tc := range map[string]struct {
 		config, state, reason string
@@ -210,31 +200,19 @@ func TestAStartAcceptedUnderAnEarlierPolicyLaunchesNoAgent(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
-			entered, release := holdExports(h)
-			c, sdk, world := routeClient(t, h), dialOps(t, h.ph), herdrtest.ServeWorld(h.fx)
+			h.stop()
 			repo := filepath.Join(h.ph, "proj")
-			up := upCall(t, c, repo)
-			dest := filepath.Join(t.TempDir(), "export")
-			exported, called := make(chan error, 1), make(chan error, 1)
-			go func() {
-				_, err := sdk.Export(context.Background(), &daemonv1.ExportRequest{Dest: dest})
-				exported <- err
-			}()
-			<-entered
-			h.d.upMu.Lock() // holds the call between the policy and the journal
-			go func() { called <- up() }()
-			ended, err := reaches(t, called, func() bool { return goroutineWith("[sync.Mutex.Lock", "(*routeService).up(") })
-			if tc.config != "" {
-				writeRepoConfig(t, repo, tc.config)
+			h.cfg.OpsFault = func(p string) {
+				if p == "submit" && tc.config != "" {
+					if err := os.WriteFile(filepath.Join(repo, "herdsman.config.toml"), []byte(tc.config), 0o644); err != nil {
+						t.Error(err)
+					}
+				}
 			}
-			release <- struct{}{}
-			exportErr := <-exported
-			h.d.upMu.Unlock()
-			if ended || exportErr != nil {
-				t.Fatalf("the call ended: %v (%v); the export: %v", ended, err, exportErr)
-			}
-			if err := <-called; err != nil {
-				t.Fatalf("a start that did not meet the export: %v", err)
+			h.start()
+			c, world := routeClient(t, h), herdrtest.ServeWorld(h.fx)
+			if err := upCall(t, c, repo)(); err != nil {
+				t.Fatalf("a start whose policy changed after the journal: %v", err)
 			}
 			eventually(t, func() bool { return latestStart(t, h, repo).State != ops.OpRunning })
 			res, err := c.Route.Get(context.Background(), &daemonv1.RouteServiceGetRequest{Route: &corev1.RouteId{Value: "harbor"}, Repo: repo})
@@ -254,7 +232,7 @@ func TestAStartAcceptedUnderAnEarlierPolicyLaunchesNoAgent(t *testing.T) {
 // A start and a verb wait for an export instead of failing under it.
 func TestRouteCallsWaitForAnExport(t *testing.T) {
 	h := newHarness(t)
-	entered, release := holdExports(h)
+	entered, release, awaiting := holdExports(h)
 	c := routeClient(t, h)
 	sdk := dialOps(t, h.ph)
 	underExport := func(name string, during func(), call func() error) error {
@@ -267,7 +245,7 @@ func TestRouteCallsWaitForAnExport(t *testing.T) {
 		}()
 		<-entered
 		go func() { called <- call() }()
-		if ended, err := reaches(t, called, awaitsExport); ended {
+		if ended, err := reaches(t, called, awaiting); ended {
 			t.Errorf("%s did not wait for the export: %v", name, err)
 			called <- nil
 		}
@@ -309,7 +287,7 @@ func TestRouteCallsWaitForAnExport(t *testing.T) {
 		_, err := c.Route.Resume(context.Background(), &daemonv1.RouteServiceResumeRequest{Route: &corev1.RouteId{Value: "harbor"}, Repo: repo})
 		called <- err
 	}()
-	if ended, err := reaches(t, called, awaitsExport); ended {
+	if ended, err := reaches(t, called, awaiting); ended {
 		t.Errorf("resume did not wait for the export: %v", err)
 	} else {
 		go h.d.Stop("test")
