@@ -1,0 +1,319 @@
+package daemon
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/arafathusayn/herdsman/internal/gitrun"
+	"github.com/arafathusayn/herdsman/internal/ops"
+	"github.com/arafathusayn/herdsman/internal/route"
+	"github.com/arafathusayn/herdsman/internal/runtime"
+	"github.com/arafathusayn/herdsman/internal/runtime/coreconfig"
+	"github.com/arafathusayn/herdsman/sdk/config"
+	corev1 "github.com/arafathusayn/herdsman/sdk/core/v1"
+	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
+	"github.com/arafathusayn/herdsman/sdk/rpc"
+)
+
+const appSection = "[projects.\"github.com/Acme/App\"]"
+
+// userSettings makes repo the repository acme/app and returns a writer of the
+// user's file. The file spells the name in another letter case.
+func userSettings(t *testing.T, repo string) func(text string) (path string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
+	for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "https://github.com/acme/app.git"}} {
+		if _, err := (&gitrun.Runner{}).Run(context.Background(), repo, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(config.UserDir(os.Environ()), "config.toml")
+	return func(text string) string {
+		mustWrite(t, path, text)
+		return path
+	}
+}
+
+// overriding is a [runtime.core] and what follows it, for this repository alone.
+func overriding(core string) string {
+	return "[projects.\"github.com/Acme/App\".runtime.core]\n" + core + "\n"
+}
+
+func TestANewStartTakesTheRepositorysOverrides(t *testing.T) {
+	h, w := newCoreHarness(t)
+	repo := coreRepo(t, h)
+	write := userSettings(t, repo)
+	optIn := filepath.Join(h.ph, "herdsman.config.toml")
+	if err := os.Remove(optIn); err != nil {
+		t.Fatal(err)
+	}
+	h.setDefaultBackend(runtime.BackendTUI)
+	const general = "[runtime]\nbackend = \"herdr-tui\"\n[runtime.core]\nready_timeout = \"3s\"\nconnect_timeout = \"4s\"\n"
+	path := write(general + "[projects.\"github.com/Acme/App\".runtime]\nbackend = \"herdr-core\"\n" + overriding("ready_timeout = \"7s\""))
+
+	sel, rc, err := h.d.selectRuntime(repo, "", "", "")
+	if err != nil || sel.Backend != runtime.BackendCore || sel.ConfigPath != path || sel.ConfigSection != appSection {
+		t.Fatalf("the override's backend: %+v %v", sel, err)
+	}
+	if got := rc.Settings.ReadyTimeout; got.Value != "7s" || got.From != "user file "+path+" "+appSection {
+		t.Errorf("ready timeout %v", got)
+	}
+	if got := rc.Settings.ConnectTimeout; got.Value != "4s" || got.From != "user file "+path {
+		t.Errorf("connect timeout %v", got)
+	}
+
+	// Each stronger source wins, and is the one named.
+	if sel, _, err := h.d.selectRuntime(repo, "", runtime.BackendTUI, ""); err != nil || sel.Backend != runtime.BackendTUI || sel.Source != runtime.SourceFlag || sel.ConfigSection != "" {
+		t.Errorf("--backend: %+v %v", sel, err)
+	}
+	named := filepath.Join(t.TempDir(), "named.toml")
+	mustWrite(t, named, "[runtime]\nbackend = \"herdr-tui\"\n")
+	sel, rc, err = h.d.selectRuntime(repo, named, "", "")
+	if err != nil || sel.Backend != runtime.BackendTUI || sel.ConfigPath != named || sel.ConfigSection != "" || rc.Settings.ReadyTimeout.Value != "7s" {
+		t.Errorf("-c: %+v %v %v", sel, rc.Settings.ReadyTimeout, err)
+	}
+	mustWrite(t, optIn, "[runtime.core]\nready_timeout = \"9s\"\n")
+	sel, rc, err = h.d.selectRuntime(repo, "", "", "")
+	if err != nil || rc.Settings.ReadyTimeout.Value != "9s" || !strings.HasPrefix(rc.Settings.ReadyTimeout.From, "project file ") {
+		t.Errorf("the repository's file: %v %v", rc.Settings.ReadyTimeout, err)
+	}
+	// That file says nothing of the backend, so it is not where it comes from.
+	if sel.ConfigPath != path || sel.ConfigSection != appSection {
+		t.Errorf("the backend's source: %+v", sel)
+	}
+
+	// Settings that are not this repository's change and hurt nothing.
+	other := "[projects.\"github.com/other/x\".runtime]\nbackend = \"nope\"\n[projects.\"github.com/other/x\".runtime.core]\nready_timeout = [1]\n"
+	write(general + other)
+	if sel, _, err := h.d.selectRuntime(repo, "", "", ""); err != nil || sel.Backend != runtime.BackendTUI || sel.ConfigPath != path || sel.ConfigSection != "" {
+		t.Errorf("another repository's settings: %+v %v", sel, err)
+	}
+	write(general + "[projects.\"github.com/acme/app\".runtime]\nbackend = \"nope\"\n")
+	if _, _, err := h.d.selectRuntime(repo, "", "", ""); runtime.CodeOf(err) != runtime.CodeUnknownBackend || !strings.Contains(err.Error(), path+" [projects.\"github.com/acme/app\"]") {
+		t.Errorf("a bad backend of its own: %v", err)
+	}
+	if err := h.d.taskBackend(context.Background(), repo); err == nil {
+		t.Error("a task started on a bad override")
+	}
+	_ = w
+}
+
+// A start that is on its way goes on with what it recorded, whatever the user's
+// settings for this repository alone say by then, and also after a restart of
+// the daemon.
+func TestAnExistingCoreRouteKeepsWhatItStartedWith(t *testing.T) {
+	h, w := newCoreHarness(t)
+	ctx := context.Background()
+	repo := coreRepo(t, h)
+	write := userSettings(t, repo)
+	first := "[projects.\"github.com/Acme/App\".runtime.app]\nbinary = \"first-app\"\n"
+	write(first)
+	if _, err := routeClient(t, h).Route.Up(ctx, coreUp(repo)); err != nil {
+		t.Fatal(err)
+	}
+	if start := waitHalt(t, routeClient(t, h), repo); start.GetState() != "stopped" {
+		t.Fatalf("the start is not on its way: %+v", start)
+	}
+	if app := route.CoreAppOf(journaledStart(t, h, repo, "harbor")); app.Binary != "first-app" {
+		t.Fatalf("the start's app: %+v", app)
+	}
+	elsewhere := filepath.Join(h.ph, "elsewhere.sock")
+	for name, text := range map[string]string{
+		"another core and app":   overriding("socket = \""+elsewhere+"\"") + "[projects.\"github.com/Acme/App\".runtime.app]\nbinary = \"second-app\"\n",
+		"over a general core":    "[runtime.core]\nsocket = \"/srv/general.sock\"\n" + overriding("socket = \""+elsewhere+"\""),
+		"a value that is no use": overriding("ready_timeout = \"soon\""),
+		"nothing changed":        first,
+		"another backend":        "[projects.\"github.com/Acme/App\".runtime]\nbackend = \"nope\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			write(text)
+			h.restart()
+			c := routeClient(t, h)
+			// Without --continue a halted start on core is always told apart
+			// from a new plan, and the settings change nothing about that.
+			if _, err := c.Route.Up(ctx, coreUp(repo)); err == nil || !strings.Contains(err.Error(), "has a different plan") {
+				t.Fatalf("up again: %v", err)
+			}
+			again := coreUp(repo)
+			again.Continue = true
+			res, err := c.Route.Up(ctx, again)
+			if err != nil || res.GetStart().GetBackend() != runtime.BackendCore {
+				t.Fatalf("up --continue: %v %v", res, err)
+			}
+			waitHalt(t, c, repo)
+			op := journaledStart(t, h, repo, "harbor")
+			ep, _ := route.CoreEndpointOf(op)
+			if ep.Socket != w.Core.Socket || route.CoreAppOf(op).Binary != "first-app" || h.d.coreRT().endpointOf(repo, "harbor") != w.Core.Socket {
+				t.Fatalf("the start moved: %+v %+v", ep, route.CoreAppOf(op))
+			}
+			doc, err := (&runtimeService{d: h.d}).Doctor(ctx, &daemonv1.RuntimeServiceDoctorRequest{Repo: repo, Route: &corev1.RouteId{Value: "harbor"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]*daemonv1.RuntimeCheck{}
+			for _, ch := range doc.GetChecks() {
+				got[ch.GetName()] = ch
+			}
+			if name == "another backend" || name == "nothing changed" {
+				return // The route has its own, so there is nothing to say.
+			}
+			if ch := got["repository-settings"]; ch.GetState() != "warn" {
+				t.Errorf("doctor does not say that the settings are not used: %v", doc.GetChecks())
+			}
+			if ch := got["core-socket"]; ch.GetState() != "ok" || !strings.Contains(ch.GetDetail(), w.Core.Socket) || !strings.HasPrefix(got["app-binary"].GetDetail(), "first-app") {
+				t.Errorf("doctor's socket and app: %v, %v", ch, got["app-binary"])
+			}
+		})
+	}
+	// Only what is new stops.
+	write(overriding("ready_timeout = \"soon\""))
+	fresh := coreUp(repo)
+	fresh.Route, fresh.DryRun = &corev1.RouteId{Value: "other"}, true
+	if _, err := routeClient(t, h).Route.Up(ctx, fresh); codeOf(err) != rpc.InvalidArgument || !strings.Contains(err.Error(), "ready_timeout") {
+		t.Fatalf("a new route on a bad value: %v", err)
+	}
+	// The general settings are compared as before.
+	write("[runtime.core]\nsocket = \"" + elsewhere + "\"\n")
+	again := coreUp(repo)
+	again.Continue = true
+	if _, err := routeClient(t, h).Route.Up(ctx, again); codeOf(err) != rpc.FailedPrecondition || !strings.Contains(err.Error(), runtime.CodeBackendMigrationRequired) {
+		t.Fatalf("another core in the general settings: %v", err)
+	}
+}
+
+// A standalone task has no start in the journal: its record holds the core and
+// the app it was launched with.
+func TestACoreTaskKeepsItsCoreAndApp(t *testing.T) {
+	h, w := newCoreHarness(t)
+	ctx := context.Background()
+	w.OpenApp()
+	h.setDefaultBackend(runtime.BackendCore)
+	repo := coreRepo(t, h)
+	write := userSettings(t, repo)
+	write("[projects.\"github.com/Acme/App\".runtime.app]\nhome = \"" + w.AppHome + "\"\n")
+	got, err := h.d.coreTask(ctx, route.TaskLaunch{Repo: repo, Path: repo, Task: "fix", Branch: "fix", Command: []string{"claude"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := h.d.coreRT()
+	e, ok := c.viewExecution(ctx, got.Execution.ID)
+	if !ok || e.App == nil || e.App.Chosen == nil || e.App.Chosen.Home != w.AppHome {
+		t.Fatalf("the record's app: %+v", e.App)
+	}
+	write(overriding("socket = \"/srv/other.sock\"") + "[projects.\"github.com/Acme/App\".runtime.app]\nhome = \"/srv/other-app\"\n")
+	if app := c.appFor(e); app == nil || app.Home != w.AppHome {
+		t.Errorf("the task's app moved: %+v", app)
+	}
+	if ep := c.executionEndpoint(e); ep.Socket != w.Core.Socket {
+		t.Errorf("the task's core moved: %+v", ep)
+	}
+	// A record from before either was kept reads as it did then.
+	e.App = &runtime.AppBinding{}
+	if ep, app := c.executionEndpoint(e), c.appFor(e); ep.Socket != w.Core.Socket || app != nil {
+		t.Errorf("an older record: %+v %+v", ep, app)
+	}
+
+	// The view only displays the agent, so it follows the settings in force, and
+	// one that cannot be used is no reason to say that nothing was shown.
+	for text, want := range map[string]string{
+		"[projects.\"github.com/Acme/App\".runtime.tui_view]\nenabled = true\n": "absolute socket",
+		overriding("ready_timeout = \"soon\""):                                  "ready_timeout",
+	} {
+		write(text)
+		shown, err := (&runtimeService{d: h.d}).Show(ctx, &daemonv1.RuntimeServiceShowRequest{ExecutionId: got.Execution.ID})
+		if err != nil || shown.GetBackend() != runtime.BackendCore || len(shown.GetProblems()) != 1 || !strings.Contains(shown.GetProblems()[0], want) {
+			t.Errorf("show with %q: %v %v", text, shown, err)
+		}
+	}
+}
+
+// The view loop asks for every agent every few seconds.
+func TestARepositorysNameIsRememberedForAMinute(t *testing.T) {
+	repo := t.TempDir()
+	userSettings(t, repo)
+	var names repositoryNames
+	at := time.Unix(1794000000, 0)
+	if key, err := names.key(repo, at); err != nil || key != "github.com/acme/app" {
+		t.Fatalf("%q %v", key, err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	if key, err := names.key(repo, at.Add(59*time.Second)); err != nil || key != "github.com/acme/app" {
+		t.Fatalf("git ran again: %q %v", key, err)
+	}
+	if _, err := names.key(repo, at.Add(time.Minute)); err == nil {
+		t.Fatal("the name was not asked for again")
+	}
+}
+
+func TestTheRuntimeDoctorGoesOnWithoutTheRepositorysName(t *testing.T) {
+	h, _ := newCoreHarness(t)
+	repo := coreRepo(t, h)
+	write := userSettings(t, repo)
+	write(overriding("ready_timeout = \"7s\""))
+	if err := os.WriteFile(filepath.Join(repo, ".git", "config"), []byte("[broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := (&runtimeService{d: h.d}).Doctor(context.Background(), &daemonv1.RuntimeServiceDoctorRequest{Repo: repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	said := ""
+	for _, ch := range doc.GetChecks() {
+		if ch.GetName() == "repository-settings" && ch.GetState() == "warn" {
+			said = ch.GetDetail()
+		}
+	}
+	if !strings.Contains(said, "remote get-url origin") || doc.GetSelection().GetBackend() != runtime.BackendCore {
+		t.Fatalf("said %q, selected %v", said, doc.GetSelection())
+	}
+	if _, _, err := h.d.selectRuntime(repo, "", "", ""); err == nil {
+		t.Fatal("a start went on without its repository's settings")
+	}
+}
+
+// An inspect daemon starts no process, so it reads the name from the
+// repository's own files.
+func TestInspectRuntimeSettingsRunNoGit(t *testing.T) {
+	common := filepath.Join(t.TempDir(), "main.git")
+	linked, repo, plain := filepath.Join(common, "worktrees", "one"), t.TempDir(), t.TempDir()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	marker := fakeGit(t)
+	mustWrite(t, filepath.Join(common, "config"), "[remote \"origin\"]\n\turl = git@github.com:acme/app.git\n")
+	mustWrite(t, filepath.Join(linked, "commondir"), "../..\n")
+	mustWrite(t, filepath.Join(repo, ".git"), "gitdir: "+linked+"\n")
+	mustWrite(t, filepath.Join(plain, ".git", "config"), "[core]\n\tbare = false\n")
+	mustWrite(t, filepath.Join(config.UserDir(os.Environ()), "config.toml"), "[runtime.core]\nready_timeout = \"3s\"\n"+overriding("ready_timeout = \"7s\""))
+	d := &Daemon{cfg: Config{Inspect: true}}
+	for root, want := range map[string]string{repo: "7s", plain: "3s"} {
+		rc, err := d.readRuntimeConfig(root, "")
+		if err != nil || rc.Settings.ReadyTimeout.Value != want {
+			t.Errorf("%s: %v %v, want %s", root, rc.Settings.ReadyTimeout, err, want)
+		}
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("an inspect read ran git")
+	}
+}
+
+// A start from before the program and the app were recorded has the defaults,
+// not what the settings say by now.
+func TestAnOlderStartTakesNoNewProgram(t *testing.T) {
+	rc := runtimeConfig{Existing: true, Settings: coreconfig.Settings{Binary: coreconfig.Setting{Value: "/new", From: "user file"}}}
+	op := &ops.Operation{Steps: []ops.Step{{StepSpec: ops.StepSpec{Spec: `{"backend":"herdr-core","socket":"/srv/old.sock"}`}}}}
+	ep, err := keptEndpoint(rc, op, runtime.BackendCore)
+	if err != nil || ep.Socket != "/srv/old.sock" || ep.Binary != coreconfig.DefaultBinary {
+		t.Fatalf("%+v %v", ep, err)
+	}
+	s := coreconfig.Settings{AppBinary: coreconfig.Setting{Value: "/new-app", From: "user file"}, AppHome: coreconfig.Setting{Value: "/new", From: "user file"}}
+	if app := keptApp(s, op).App(); app != (coreconfig.App{}) {
+		t.Fatalf("the app: %+v", app)
+	}
+}

@@ -200,7 +200,7 @@ func (s *routeService) upOnce(ctx context.Context, req *daemonv1.UpRequest) (*da
 		if err != nil {
 			return nil, runtimeFailure(err)
 		}
-		q.Core = c.launchFor(rc.Settings, endpoint)
+		q.Core = c.launchFor(keptApp(rc.Settings, latest), endpoint)
 		// Harness kinds come from the core adapter registry, never herdr.
 		q.Kinds = core.Kinds()
 		c.watch(c.ctx, q.Core.Socket)

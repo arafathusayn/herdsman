@@ -1006,7 +1006,9 @@ func (x *RuntimeServiceShowRequest) GetExecutionId() string {
 type RuntimeServiceShowResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The backend that showed it.
-	Backend       string `protobuf:"bytes,1,opt,name=backend,proto3" json:"backend,omitempty"`
+	Backend string `protobuf:"bytes,1,opt,name=backend,proto3" json:"backend,omitempty"`
+	// Settings that could not be used although the agent was shown.
+	Problems      []string `protobuf:"bytes,2,rep,name=problems,proto3" json:"problems,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1046,6 +1048,13 @@ func (x *RuntimeServiceShowResponse) GetBackend() string {
 		return x.Backend
 	}
 	return ""
+}
+
+func (x *RuntimeServiceShowResponse) GetProblems() []string {
+	if x != nil {
+		return x.Problems
+	}
+	return nil
 }
 
 type RuntimeServiceListExecutionsRequest struct {
@@ -1317,7 +1326,10 @@ type RuntimeSelection struct {
 	ConfigPath string `protobuf:"bytes,3,opt,name=config_path,json=configPath,proto3" json:"config_path,omitempty"`
 	// The one line a run says while the selected backend ships as an
 	// experiment; empty for a stable backend.
-	Experiment    string `protobuf:"bytes,4,opt,name=experiment,proto3" json:"experiment,omitempty"`
+	Experiment string `protobuf:"bytes,4,opt,name=experiment,proto3" json:"experiment,omitempty"`
+	// The table of that file that set it, such as [projects."host/path"], when
+	// it is one of the user's settings for this repository alone.
+	ConfigSection string `protobuf:"bytes,5,opt,name=config_section,json=configSection,proto3" json:"config_section,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1376,6 +1388,13 @@ func (x *RuntimeSelection) GetConfigPath() string {
 func (x *RuntimeSelection) GetExperiment() string {
 	if x != nil {
 		return x.Experiment
+	}
+	return ""
+}
+
+func (x *RuntimeSelection) GetConfigSection() string {
+	if x != nil {
+		return x.ConfigSection
 	}
 	return ""
 }
@@ -2030,9 +2049,10 @@ const file_herdsman_daemon_v1_runtime_proto_rawDesc = "" +
 	"open_claim\x18\x05 \x01(\tR\topenClaim\x12\x1b\n" +
 	"\theld_gate\x18\x06 \x01(\tR\bheldGate\">\n" +
 	"\x19RuntimeServiceShowRequest\x12!\n" +
-	"\fexecution_id\x18\x01 \x01(\tR\vexecutionId\"6\n" +
+	"\fexecution_id\x18\x01 \x01(\tR\vexecutionId\"R\n" +
 	"\x1aRuntimeServiceShowResponse\x12\x18\n" +
-	"\abackend\x18\x01 \x01(\tR\abackend\"j\n" +
+	"\abackend\x18\x01 \x01(\tR\abackend\x12\x1a\n" +
+	"\bproblems\x18\x02 \x03(\tR\bproblems\"j\n" +
 	"#RuntimeServiceListExecutionsRequest\x12/\n" +
 	"\x05route\x18\x01 \x01(\v2\x19.herdsman.core.v1.RouteIdR\x05route\x12\x12\n" +
 	"\x04repo\x18\x02 \x01(\tR\x04repo\"e\n" +
@@ -2049,7 +2069,7 @@ const file_herdsman_daemon_v1_runtime_proto_rawDesc = "" +
 	"\vconfig_path\x18\x02 \x01(\tR\n" +
 	"configPath\x12\x18\n" +
 	"\abackend\x18\x03 \x01(\tR\abackend\x12/\n" +
-	"\x05route\x18\x04 \x01(\v2\x19.herdsman.core.v1.RouteIdR\x05route\"\x85\x01\n" +
+	"\x05route\x18\x04 \x01(\v2\x19.herdsman.core.v1.RouteIdR\x05route\"\xac\x01\n" +
 	"\x10RuntimeSelection\x12\x18\n" +
 	"\abackend\x18\x01 \x01(\tR\abackend\x12\x16\n" +
 	"\x06source\x18\x02 \x01(\tR\x06source\x12\x1f\n" +
@@ -2057,7 +2077,8 @@ const file_herdsman_daemon_v1_runtime_proto_rawDesc = "" +
 	"configPath\x12\x1e\n" +
 	"\n" +
 	"experiment\x18\x04 \x01(\tR\n" +
-	"experiment\"{\n" +
+	"experiment\x12%\n" +
+	"\x0econfig_section\x18\x05 \x01(\tR\rconfigSection\"{\n" +
 	"\rBackendReport\x12\x18\n" +
 	"\abackend\x18\x01 \x01(\tR\abackend\x12\x1c\n" +
 	"\tavailable\x18\x02 \x01(\bR\tavailable\x12\x16\n" +

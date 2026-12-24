@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"slices"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
@@ -148,12 +149,16 @@ func (s *runtimeService) Show(ctx context.Context, req *daemonv1.RuntimeServiceS
 		}
 		return nil, rpc.Errorf(rpc.Unavailable, "%v", err)
 	}
+	res := &daemonv1.RuntimeServiceShowResponse{Backend: row.Backend}
 	if c := s.d.coreRT(); c != nil && row.Backend == runtime.BackendCore {
 		if e, ok := c.viewExecution(ctx, row.ID); ok {
-			if err := c.ensureView(ctx, e, true); err != nil {
+			var unusable viewSettingsError
+			if err := c.ensureView(ctx, e, true); errors.As(err, &unusable) {
+				res.Problems = append(res.Problems, "optional TUI view: "+err.Error())
+			} else if err != nil {
 				return nil, rpc.Errorf(rpc.Unavailable, "native app shown; optional TUI view: %v", err)
 			}
 		}
 	}
-	return &daemonv1.RuntimeServiceShowResponse{Backend: row.Backend}, nil
+	return res, nil
 }

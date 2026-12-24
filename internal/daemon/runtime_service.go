@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	goruntime "runtime"
@@ -12,9 +13,11 @@ import (
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/ops"
+	"github.com/arafathusayn/herdsman/internal/repoconfig"
 	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/runtime"
 	"github.com/arafathusayn/herdsman/internal/runtime/coreconfig"
+	"github.com/arafathusayn/herdsman/sdk/config"
 	corev1 "github.com/arafathusayn/herdsman/sdk/core/v1"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
@@ -70,20 +73,38 @@ func (d *Daemon) installationDefault() (backend, source string, at int64, err er
 // herdr-core launches with. persisted is the backend an existing route
 // started on; empty for a new route. Every launch path calls it: up, task
 // launches and the doctor. An unusable key stops every run, on either
-// backend, as an unknown key in [runtime] does.
+// backend, as an unknown key in [runtime] does; one in the user's settings for
+// this repository alone stops only what is new.
 func (d *Daemon) selectRuntime(repo, configPath, flag, persisted string) (runtime.Selection, runtimeConfig, error) {
-	rc, err := d.readRuntimeConfig(repo, configPath)
+	read := d.readRuntimeConfig
+	if persisted != "" {
+		read = d.existingRuntimeConfig
+	}
+	return d.selectRuntimeFrom(read, repo, configPath, flag, persisted)
+}
+
+// configurationError is a refusal that keeps what the config was refused for.
+type configurationError struct {
+	refusal *runtime.Error
+	cause   error
+}
+
+func (e *configurationError) Error() string   { return e.refusal.Error() }
+func (e *configurationError) Unwrap() []error { return []error{e.refusal, e.cause} }
+
+func (d *Daemon) selectRuntimeFrom(read func(repo, configPath string) (runtimeConfig, error), repo, configPath, flag, persisted string) (runtime.Selection, runtimeConfig, error) {
+	rc, err := read(repo, configPath)
 	if err != nil {
 		if runtime.CodeOf(err) != "" {
 			return runtime.Selection{}, rc, err
 		}
-		return runtime.Selection{}, rc, &runtime.Error{Code: runtime.CodeUnknownBackend, Msg: "the configuration: " + err.Error()}
+		return runtime.Selection{}, rc, &configurationError{refusal: &runtime.Error{Code: runtime.CodeUnknownBackend, Msg: "the configuration: " + err.Error()}, cause: err}
 	}
 	installed, _, _, err := d.installationDefault()
 	if err != nil {
 		return runtime.Selection{}, rc, err
 	}
-	sel, err := runtime.Resolve(runtime.Inputs{Flag: flag, Config: rc.Backend, ConfigPath: rc.Path, Installation: installed, Persisted: persisted, Experimental: rc.Experimental})
+	sel, err := runtime.Resolve(runtime.Inputs{Flag: flag, Config: rc.Backend, ConfigPath: rc.Path, ConfigSection: rc.Section, Installation: installed, Persisted: persisted, Experimental: rc.Experimental})
 	return sel, rc, err
 }
 
@@ -396,16 +417,28 @@ func (s *runtimeService) Doctor(ctx context.Context, req *daemonv1.RuntimeServic
 		}
 	}
 	sel, rc, err := s.d.selectRuntime(req.GetRepo(), req.GetConfigPath(), req.GetBackend(), persisted)
+	var unnamed *repoconfig.UnnamedError
+	if errors.As(err, &unnamed) {
+		// The rest is still worth a report, on the general settings.
+		check("repository-settings", "warn", unnamed.Error()+"; this report uses the general settings, and a new start would stop")
+		sel, rc, err = s.d.selectRuntimeFrom(func(repo, configPath string) (runtimeConfig, error) {
+			return s.d.runtimeConfigFrom(repo, configPath, config.Load)
+		}, req.GetRepo(), req.GetConfigPath(), req.GetBackend(), persisted)
+	}
 	var endpoint coreconfig.Endpoint
 	if err == nil && sel.Backend == runtime.BackendCore {
 		var eerr error
 		endpoint, eerr = keptEndpoint(rc, latest, persisted)
+		rc.Settings = keptApp(rc.Settings, latest)
 		s.d.doctorSettings(rc.Settings, endpoint, eerr, check)
+	}
+	if why := rc.keptOutBy(endpoint); err == nil && why != "" {
+		check("repository-settings", "warn", why)
 	}
 	if err != nil {
 		check("selection", "fail", err.Error())
 	} else {
-		out.Selection = &daemonv1.RuntimeSelection{Backend: sel.Backend, Source: string(sel.Source), ConfigPath: sel.ConfigPath}
+		out.Selection = &daemonv1.RuntimeSelection{Backend: sel.Backend, Source: string(sel.Source), ConfigPath: sel.ConfigPath, ConfigSection: sel.ConfigSection}
 		check("selection", "ok", fmt.Sprintf("%s, from %s", sel.Backend, sel.Source))
 		if sel.Experimental {
 			out.Selection.Experiment = runtime.ExperimentNotice

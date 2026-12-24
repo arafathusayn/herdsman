@@ -238,6 +238,9 @@ func backendFromDoctor(report *daemonv1.RuntimeServiceDoctorResponse) (backend, 
 	if sel.GetConfigPath() != "" {
 		note += " " + sel.GetConfigPath()
 	}
+	if sel.GetConfigSection() != "" {
+		note += " " + sel.GetConfigSection()
+	}
 	for _, b := range report.GetBackends() {
 		if b.GetBackend() == sel.GetBackend() && !b.GetAvailable() {
 			other := backendTUIName

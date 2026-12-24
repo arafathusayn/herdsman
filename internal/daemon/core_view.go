@@ -6,6 +6,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/runtime"
 	"github.com/arafathusayn/herdsman/internal/runtime/coreconfig"
+	"github.com/arafathusayn/herdsman/sdk/config"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 )
 
@@ -17,16 +18,28 @@ func (c *coreRuntime) executionEndpoint(e runtime.Execution) coreconfig.Endpoint
 	if rc, ok := c.routeOf(e.Repo, e.Route); ok {
 		return rc.endpoint
 	}
-	if rc, err := c.d.readRuntimeConfig(e.Repo, ""); err == nil {
+	// A record without its core is from before settings for one repository
+	// counted here, so they do not say where it runs.
+	if rc, err := c.d.runtimeConfigFrom(e.Repo, "", config.Load); err == nil {
 		return rc.Settings.Endpoint()
 	}
 	return coreconfig.Endpoint{Socket: c.cfg.Socket}
 }
 
+// viewSettingsError is a view that is not there because its settings cannot be
+// used, as opposed to one that failed.
+type viewSettingsError struct{ error }
+
+// ensureView follows the settings in force now, unlike what the agent runs on:
+// the view only displays it. The view loop asks every few seconds, so the
+// repository's name is remembered between.
 func (c *coreRuntime) ensureView(ctx context.Context, e runtime.Execution, show bool) error {
-	rc, err := c.d.readRuntimeConfig(e.Repo, "")
+	rc, err := c.d.runtimeConfigFrom(e.Repo, "", func(opts config.Options) (*config.Result, error) {
+		settings := &configRPC{inspect: c.d.cfg.Inspect}
+		return settings.loadNamed(settings.identified(opts), func(root string) (string, error) { return c.names.key(root, c.d.cfg.Now()) })
+	})
 	if err != nil {
-		return err
+		return viewSettingsError{err}
 	}
 	if rc.Settings.TUIView.Value != "on" {
 		return nil

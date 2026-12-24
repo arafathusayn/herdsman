@@ -94,6 +94,7 @@ type coreRuntime struct {
 	services *coreServices
 	// routes are what each route on core persisted with its start.
 	routes map[string]routeCore
+	names  repositoryNames
 }
 
 // launchSocket is where the core wrappers find this daemon.

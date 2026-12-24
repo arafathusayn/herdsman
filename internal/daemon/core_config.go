@@ -4,9 +4,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
+	"time"
 
 	"github.com/arafathusayn/herdsman/internal/herdrapp"
 	"github.com/arafathusayn/herdsman/internal/ops"
+	"github.com/arafathusayn/herdsman/internal/repoconfig"
 	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/runtime"
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
@@ -22,19 +25,108 @@ import (
 // take that agent's core as a route's authority.
 
 // runtimeConfig is the [runtime] section of the config a run uses, read and
-// checked: the backend, the file that set it, the experiment's marker and the
-// resolved core and app settings.
+// checked: the backend, the file and the table that set it, the experiment's
+// marker and the resolved core and app settings.
 type runtimeConfig struct {
-	Backend, Path string
-	Experimental  bool
-	Settings      coreconfig.Settings
+	Backend, Path, Section string
+	Experimental           bool
+	Settings               coreconfig.Settings
+	// EndpointOverridden is true when the user's settings for this repository
+	// alone name the endpoint, in the table Overrides.
+	EndpointOverridden bool
+	Overrides          string
+	// Existing is true for the settings of a route that exists, and Unused is
+	// then why the user's settings for this repository alone do not count.
+	Existing bool
+	Unused   error
 }
 
-// readRuntimeConfig loads the config of a run in repo (configPath first) and
-// resolves its runtime keys against this daemon's defaults. An unknown key, a
-// duration that does not parse, an endpoint that contradicts itself and an
-// enabled TUI view without an explicit endpoint stop here.
+// readRuntimeConfig loads the config of a run in repo (configPath first), with
+// the user's settings for that repository alone, and resolves its runtime keys
+// against this daemon's defaults. An unknown key, a duration that does not
+// parse, an endpoint that contradicts itself and an enabled TUI view without an
+// explicit endpoint stop here.
 func (d *Daemon) readRuntimeConfig(repo, configPath string) (runtimeConfig, error) {
+	return d.runtimeConfigFrom(repo, configPath, d.repositorySettings)
+}
+
+// repositorySettings loads the config with the user's settings for one
+// repository. An inspect daemon starts no process to name it.
+func (d *Daemon) repositorySettings(opts config.Options) (*config.Result, error) {
+	c := &configRPC{inspect: d.cfg.Inspect}
+	return c.load(c.identified(opts))
+}
+
+// existingRuntimeConfig is readRuntimeConfig for a route that has started. Its
+// start recorded what it runs on, so the user's settings for this repository
+// alone, which change apart from it, give it only timeouts and the view, and
+// cannot stop it. The config without them is checked as for a new start.
+func (d *Daemon) existingRuntimeConfig(repo, configPath string) (runtimeConfig, error) {
+	rc, err := d.runtimeConfigFrom(repo, configPath, config.Load)
+	if err != nil {
+		return rc, err
+	}
+	rc.Existing = true
+	full, err := d.readRuntimeConfig(repo, configPath)
+	if err != nil {
+		rc.Unused = err
+		return rc, nil
+	}
+	rc.EndpointOverridden, rc.Overrides = full.EndpointOverridden, full.Overrides
+	if full.EndpointOverridden {
+		rc.Settings.Socket, rc.Settings.Session, rc.Settings.Explicit = full.Settings.Socket, full.Settings.Session, full.Settings.Explicit
+	}
+	s, from := &rc.Settings, full.Settings
+	s.ConnectTimeout, s.Connect, s.ConnectSet = from.ConnectTimeout, from.Connect, from.ConnectSet
+	s.ReadyTimeout, s.Ready, s.ReadySet = from.ReadyTimeout, from.Ready, from.ReadySet
+	s.VisibilityTimeout, s.Visibility, s.VisibilitySet = from.VisibilityTimeout, from.Visibility, from.VisibilitySet
+	s.TUIView, s.TUIViewSocket = from.TUIView, from.TUIViewSocket
+	return rc, nil
+}
+
+// keptOutBy says what the user's settings for this repository alone would have
+// changed for a route that exists on endpoint, or is empty.
+func (rc runtimeConfig) keptOutBy(kept coreconfig.Endpoint) string {
+	switch {
+	case !rc.Existing:
+	case rc.Unused != nil:
+		return "the settings for this repository alone cannot be used, and would stop a new start: " + rc.Unused.Error()
+	case rc.EndpointOverridden && kept.Socket != "" && filepath.Clean(kept.Socket) != filepath.Clean(rc.Settings.Socket.Value):
+		return fmt.Sprintf("the route stays on the core at %s, where it started; %s counts for new routes", kept.Socket, rc.Settings.Socket)
+	}
+	return ""
+}
+
+// repositoryNames remembers the names of repositories for a minute, for what
+// asks again every few seconds.
+type repositoryNames struct {
+	mu    sync.Mutex
+	known map[string]rememberedName
+}
+
+type rememberedName struct {
+	key string
+	at  time.Time
+}
+
+func (n *repositoryNames) key(root string, now time.Time) (string, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if got, ok := n.known[root]; ok && now.Sub(got.at) < time.Minute {
+		return got.key, nil
+	}
+	key, err := repoconfig.Key(root)
+	if err != nil {
+		return "", err
+	}
+	if n.known == nil {
+		n.known = map[string]rememberedName{}
+	}
+	n.known[root] = rememberedName{key: key, at: now}
+	return key, nil
+}
+
+func (d *Daemon) runtimeConfigFrom(repo, configPath string, load func(config.Options) (*config.Result, error)) (runtimeConfig, error) {
 	in := coreconfig.Input{Getenv: d.cfg.Core.Getenv}
 	if c := d.coreRT(); c != nil {
 		in.DefaultSocket, in.DefaultAppHome = c.cfg.Socket, c.cfg.AppHome
@@ -46,22 +138,27 @@ func (d *Daemon) readRuntimeConfig(repo, configPath string) (runtimeConfig, erro
 	if configPath != "" && !filepath.IsAbs(configPath) && repo != "" {
 		configPath = filepath.Join(repo, configPath)
 	}
-	result, err := config.Load(config.Options{ConfigPath: configPath, RepoRoot: repo})
+	result, err := load(config.Options{ConfigPath: configPath, RepoRoot: repo})
 	if err != nil {
 		return runtimeConfig{}, err
 	}
-	rc := runtimeConfig{Backend: result.Config.GetRuntime().GetBackend(), Experimental: result.Config.GetRuntime().GetCore().GetExperimental()}
-	if rc.Backend != "" {
+	rc := runtimeConfig{Backend: result.Config.GetRuntime().GetBackend(), Experimental: result.Config.GetRuntime().GetCore().GetExperimental(),
+		EndpointOverridden: result.Overridden("runtime.core.socket") || result.Overridden("runtime.core.session"), Overrides: repoconfig.Section(result)}
+	switch result.Sources["runtime.backend"] {
+	case config.SourceProject:
 		rc.Path = result.ProjectPath
 		if configPath != "" {
 			rc.Path = configPath
 		}
-		if rc.Path == "" {
-			rc.Path = result.UserPath
+	case config.SourceUser:
+		rc.Path = result.UserPath
+		if result.Overridden("runtime.backend") {
+			rc.Section = rc.Overrides
 		}
 	}
 	in.Runtime, in.Sources = result.Config.GetRuntime(), result.Sources
 	in.ProjectPath, in.UserPath = result.ProjectPath, result.UserPath
+	in.Section, in.Overridden = rc.Overrides, result.Overridden
 	in.Named = configPath != "" || os.Getenv("HERDSMAN_CONFIG") != ""
 	if configPath != "" {
 		in.ProjectPath = configPath
@@ -75,7 +172,10 @@ func (d *Daemon) readRuntimeConfig(repo, configPath string) (runtimeConfig, erro
 // keptEndpoint is the endpoint a run of a route on core uses: the one its
 // latest start persisted, for a route that exists, else the config's. A
 // config that names another endpoint for an existing route is refused with
-// backend_migration_required: the route never moves to another core.
+// backend_migration_required: the route never moves to another core. The user's
+// settings for this repository alone name one for new routes only, so they
+// refuse nothing here, and neither does a config whose own word on the endpoint
+// they would replace or that cannot be told because they are unusable.
 func keptEndpoint(rc runtimeConfig, latest *ops.Operation, persisted string) (coreconfig.Endpoint, error) {
 	want := rc.Settings.Endpoint()
 	if latest == nil || persisted != runtime.BackendCore {
@@ -85,15 +185,37 @@ func keptEndpoint(rc runtimeConfig, latest *ops.Operation, persisted string) (co
 	if !ok {
 		return want, nil
 	}
-	if rc.Settings.Explicit && filepath.Clean(kept.Socket) != filepath.Clean(want.Socket) {
+	if rc.Settings.Explicit && !rc.EndpointOverridden && rc.Unused == nil && filepath.Clean(kept.Socket) != filepath.Clean(want.Socket) {
 		return kept, &runtime.Error{Code: runtime.CodeBackendMigrationRequired, Msg: fmt.Sprintf(
 			"the route runs on the core at %s, persisted with its start; the config names %s (%s). Remove socket and session from [runtime.core], or stop the route and start it again under another name to run it there",
 			kept.Socket, want.Socket, rc.Settings.Socket.From)}
 	}
 	if kept.Binary == "" {
-		kept.Binary = want.Binary
+		// The start is from before the program was recorded.
+		kept.Binary = coreconfig.DefaultBinary
 	}
 	return kept, nil
+}
+
+// keptApp is the settings with the app of a route's latest start in place of
+// the config's. A start from before the app was recorded has the daemon's own.
+func keptApp(s coreconfig.Settings, latest *ops.Operation) coreconfig.Settings {
+	if _, ok := route.CoreEndpointOf(latest); !ok {
+		return s
+	}
+	const from = "the route's app, persisted with its start"
+	app := route.CoreAppOf(latest)
+	s.AppBinary = coreconfig.Setting{Value: coreconfig.DefaultAppBinary, From: coreconfig.FromDefault}
+	if s.AppHome.From != coreconfig.FromDefault {
+		s.AppHome = coreconfig.Setting{Value: "the daemon's own", From: coreconfig.FromDefault}
+	}
+	if app.Binary != "" {
+		s.AppBinary = coreconfig.Setting{Value: app.Binary, From: from}
+	}
+	if app.Home != "" {
+		s.AppHome = coreconfig.Setting{Value: app.Home, From: from}
+	}
+	return s
 }
 
 // timeouts are a launch's timeouts: what the config sets, else what the
@@ -219,9 +341,16 @@ func (c *coreRuntime) routeProvider(repo, name string) *core.Provider {
 // journaled it; nil for the daemon's own.
 func (c *coreRuntime) appFor(e runtime.Execution) *herdrapp.App {
 	if e.Route == "" {
-		// A task agent has no route start: its repository's config chose
-		// its app when it launched.
-		if rc, err := c.d.readRuntimeConfig(e.Repo, ""); err == nil && rc.Settings.App() != (coreconfig.App{}) {
+		// A task agent has no route start: its record holds the app it was
+		// launched with. One from before that was kept has the app of its
+		// repository's config, without settings that did not count then.
+		if e.App != nil && e.App.Chosen != nil {
+			if app := (coreconfig.App{Binary: e.App.Chosen.Binary, Home: e.App.Chosen.Home}); app != (coreconfig.App{}) {
+				return c.appOf(app)
+			}
+			return nil
+		}
+		if rc, err := c.d.runtimeConfigFrom(e.Repo, "", config.Load); err == nil && rc.Settings.App() != (coreconfig.App{}) {
 			return c.appOf(rc.Settings.App())
 		}
 		return nil

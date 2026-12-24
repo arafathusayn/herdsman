@@ -149,6 +149,9 @@ func runRuntimeShow(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
+	for _, problem := range res.GetProblems() {
+		fmt.Fprintln(stderr, "warning:", problem)
+	}
 	fmt.Fprintf(stdout, "shown on %s\n", res.GetBackend())
 	return 0
 }
@@ -314,6 +317,9 @@ func runRuntimeDoctor(args []string, stdout, stderr io.Writer) int {
 			from := sel.GetSource()
 			if sel.GetConfigPath() != "" {
 				from += " " + sel.GetConfigPath()
+			}
+			if sel.GetConfigSection() != "" {
+				from += " " + sel.GetConfigSection()
 			}
 			fmt.Fprintf(stdout, "backend: %s (from %s)\n", sel.GetBackend(), from)
 		}

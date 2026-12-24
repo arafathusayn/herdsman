@@ -33,6 +33,15 @@ func Load(opts config.Options) (*config.Result, error) {
 	return LoadNamed(opts, Key)
 }
 
+// Section is the table of the user's file with the overrides that apply, as a
+// person finds it there, or empty when none do.
+func Section(result *config.Result) string {
+	if result.ProjectKey == "" {
+		return ""
+	}
+	return fmt.Sprintf("[projects.%q]", result.ProjectKey)
+}
+
 // UnnamedError says that the user's file has settings for single repositories
 // and that it is not known which of them are this one's.
 type UnnamedError struct {

@@ -57,7 +57,7 @@ func starting(l Launch, coreID string, now time.Time) runtime.Execution {
 		ArgvDigest: l.Descriptor.ArgvDigest(), PolicyDigest: l.Descriptor.Digest(), Desired: runtime.DesiredRunning,
 		Observation: runtime.Observation{Process: runtime.ProcessStarting, Readiness: runtime.ReadinessWaiting, Program: runtime.ProgramUnknown,
 			Visibility: runtime.VisibilityUnverified, Orchestration: runtime.OrchestrationActive, ObservedAt: now},
-		App: &runtime.AppBinding{Socket: l.CoreSocket, Binary: l.CoreBinary, CoreID: coreID, SpaceID: l.Placement.Space, TabID: l.Placement.Tab, Visibility: runtime.VisibilityUnverified},
+		App: &runtime.AppBinding{Socket: l.CoreSocket, Binary: l.CoreBinary, Chosen: l.Chosen, CoreID: coreID, SpaceID: l.Placement.Space, TabID: l.Placement.Tab, Visibility: runtime.VisibilityUnverified},
 	}
 }
 
@@ -255,12 +255,12 @@ func (p *Provider) VisibilityStep(ctx context.Context, l Launch, timeouts Timeou
 	if err != nil {
 		return rec, err
 	}
-	endpointSocket, endpointBinary := l.CoreSocket, l.CoreBinary
+	endpointSocket, endpointBinary, chosen := l.CoreSocket, l.CoreBinary, l.Chosen
 	if rec.App != nil && rec.App.Socket != "" {
-		endpointSocket, endpointBinary = rec.App.Socket, rec.App.Binary
+		endpointSocket, endpointBinary, chosen = rec.App.Socket, rec.App.Binary, rec.App.Chosen
 	}
 	rec.App = res.AppBinding(c.Core().ID)
-	rec.App.Socket, rec.App.Binary = endpointSocket, endpointBinary
+	rec.App.Socket, rec.App.Binary, rec.App.Chosen = endpointSocket, endpointBinary, chosen
 	rec.Observation.Visibility = runtime.Visibility(res.State)
 	rec.Observation.App = runtime.AppOpen
 	if res.AppClosed {

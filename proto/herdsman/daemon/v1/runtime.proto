@@ -203,6 +203,8 @@ message RuntimeServiceShowRequest {
 message RuntimeServiceShowResponse {
   // The backend that showed it.
   string backend = 1;
+  // Settings that could not be used although the agent was shown.
+  repeated string problems = 2;
 }
 
 message RuntimeServiceListExecutionsRequest {
@@ -246,6 +248,9 @@ message RuntimeSelection {
   // The one line a run says while the selected backend ships as an
   // experiment; empty for a stable backend.
   string experiment = 4;
+  // The table of that file that set it, such as [projects."host/path"], when
+  // it is one of the user's settings for this repository alone.
+  string config_section = 5;
 }
 
 // BackendReport says whether one backend can run on this machine.
