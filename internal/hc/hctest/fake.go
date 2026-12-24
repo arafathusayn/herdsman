@@ -299,10 +299,11 @@ func (c *Core) Live() []map[string]any {
 // announces it, as a terminal another client started.
 func (c *Core) Add(labels map[string]string) string {
 	c.mu.Lock()
-	t := c.newTerminal([]string{"sh"}, labels, false, "")
+	out := maps.Clone(c.newTerminal([]string{"sh"}, labels, false, ""))
 	c.mu.Unlock()
-	c.emit(t["address"].(string), "created", maps.Clone(t))
-	return t["address"].(string)
+	addr := out["address"].(string)
+	c.emit(addr, "created", out)
+	return addr
 }
 
 // AddRemote creates a live terminal on another machine of this core, as hc
