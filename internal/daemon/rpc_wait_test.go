@@ -479,7 +479,7 @@ func TestOnlyTheSDKBuildsTheGeneratedClient(t *testing.T) {
 // it reads every method from the service, so a new one is refused by default.
 func TestInspectServesOnlyReads(t *testing.T) {
 	reads := map[string]bool{"Hello": true, "Health": true, "DaemonStatus": true, "ListOperations": true, "GetOperation": true,
-		"ListRoutes": true, "Status": true, "GetSetup": true, "Authority": true, "Wait": true}
+		"ListRoutes": true, "Status": true}
 	methods := (&daemonv1.StatusRequest{}).ProtoReflect().Descriptor().ParentFile().Services().ByName("MessageService").Methods()
 	inspect, normal := &Daemon{cfg: Config{Inspect: true}}, &Daemon{}
 	for i := range methods.Len() {

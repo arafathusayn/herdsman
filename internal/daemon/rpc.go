@@ -177,6 +177,13 @@ func (s *messageService) Status(ctx context.Context, req *daemonv1.StatusRequest
 	if name == "" {
 		return nil, rpc.Errorf(rpc.InvalidArgument, "the request names no route")
 	}
+	if s.d.cfg.Inspect {
+		st, e := s.d.inspectedStatus(name)
+		if e != nil {
+			return nil, rpcFailure(ctx, e)
+		}
+		return statusToProto(st), nil
+	}
 	rt, e := s.d.route(name)
 	if e != nil {
 		return nil, rpcFailure(ctx, e)
