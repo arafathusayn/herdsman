@@ -593,6 +593,9 @@ func TestCollectorFixtureReceivesTheSpans(t *testing.T) {
 	if attribute(turn, "herdsman.kind")["stringValue"] != KindTurn || attribute(turn, "herdsman.tokens")["intValue"] != "900" {
 		t.Errorf("turn %v", turn)
 	}
+	if attribute(seen["post-start/deps"], "herdsman.start_approximate")["boolValue"] != true || attribute(turn, "herdsman.start_approximate") != nil {
+		t.Errorf("only the hook's start is approximate: hook %v, turn %v", seen["post-start/deps"], turn)
+	}
 	begin := time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC)
 	if turn["startTimeUnixNano"] != strconv.FormatInt(begin.UnixNano(), 10) || turn["endTimeUnixNano"] != strconv.FormatInt(begin.Add(5*time.Second).UnixNano(), 10) {
 		t.Errorf("times %v %v", turn["startTimeUnixNano"], turn["endTimeUnixNano"])
