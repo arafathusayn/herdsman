@@ -97,7 +97,7 @@ func brokenConfig(t *testing.T, s *SuggestService) {
 func TestAConfigurationThatCannotBeParsedIsReported(t *testing.T) {
 	s := newSuggestService(t)
 	brokenConfig(t, s)
-	if _, err := s.pins(""); err == nil {
+	if _, _, err := s.pins(""); err == nil {
 		t.Fatal("reading pins must report a broken configuration")
 	}
 	if _, err := s.changeablePins(); err == nil {

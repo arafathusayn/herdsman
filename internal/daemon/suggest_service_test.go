@@ -689,7 +689,7 @@ func TestSuggestReportsAnUnusableConfigFolder(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(s.sourcesPath(), "keep"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.pins(""); err == nil {
+	if _, _, err := s.pins(""); err == nil {
 		t.Fatal("pins must report an unreadable file")
 	}
 	if err := s.storePins(nil); err == nil {

@@ -17,6 +17,7 @@ func (d *Daemon) rpcProcedures() []rpc.Procedure {
 	runtimes := &runtimeService{d: d}
 	projectContext := &projectContextService{}
 	suggestions := &suggestRPC{s: productionSuggest(func() store.Conn { return d.acctDB }), inspect: d.cfg.Inspect}
+	suggestions.s.Inspect = d.cfg.Inspect
 	traces := &traceRPC{inspect: d.cfg.Inspect}
 	settings := &configRPC{inspect: d.cfg.Inspect}
 	records := &recordsRPC{d: d}

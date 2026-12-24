@@ -13,6 +13,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/runtime"
 	"github.com/arafathusayn/herdsman/internal/runtime/coreconfig"
+	"github.com/arafathusayn/herdsman/internal/suggest"
 	"github.com/arafathusayn/herdsman/sdk/config"
 	corev1 "github.com/arafathusayn/herdsman/sdk/core/v1"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
@@ -355,6 +356,75 @@ func TestInspectRuntimeSettingsRunNoGit(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("an inspect read ran git")
+	}
+}
+
+func TestSuggestCatalogsFollowTheRepositorysOverrides(t *testing.T) {
+	s := newSuggestService(t)
+	repo := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
+	mustWrite(t, filepath.Join(repo, ".git", "refs", "keep"), "")
+	mustWrite(t, filepath.Join(repo, ".git", "objects", "keep"), "")
+	origin := func(text string) { mustWrite(t, filepath.Join(repo, ".git", "config"), text) }
+	origin("[remote \"origin\"]\n\turl = https://github.com/acme/app.git\n")
+	pin := func(name, digit string) string {
+		return "https://example.test/" + name + "@" + strings.Repeat(digit, 40)
+	}
+	list := func(pins ...string) string { return "sources = [\"" + strings.Join(pins, "\", \"") + "\"]\n" }
+	user := filepath.Join(s.userConfigFolder(), "config.toml")
+	mustWrite(t, user, "[suggest]\n"+list(pin("a", "1"), pin("b", "1"))+
+		"[projects.\"github.com/Acme/App\".suggest]\n"+list(pin("a", "2"), pin("c", "2"))+
+		"[projects.\"github.com/other/x\".suggest]\n"+list("not a pin"))
+	mustWrite(t, filepath.Join(repo, "herdsman.config.toml"), "[suggest]\n"+list(pin("a", "3"), pin("b", "3"), pin("c", "3"), pin("d", "3")))
+	read := func() (string, []suggest.Problem) {
+		t.Helper()
+		res, err := s.Sources(context.Background(), SuggestSourcesRequest{Dir: repo})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, p := range res.Sources {
+			out = append(out, strings.TrimPrefix(p.URL, "https://example.test/")+p.Commit[:1])
+		}
+		return strings.Join(out, " "), res.Problems
+	}
+	if got, problems := read(); got != "a2 c2 b1 d3" || len(problems) != 0 {
+		t.Errorf("sources %q, problems %v", got, problems)
+	}
+	// The commands that edit go on with the general list.
+	if pins, err := s.changeablePins(); err != nil || len(pins) != 2 || pins[0].String() != pin("a", "1") {
+		t.Errorf("the list to edit: %v %v", pins, err)
+	}
+
+	// Without a name the general settings count, and that is said.
+	origin("[broken")
+	got, problems := read()
+	if got != "a1 b1 c3 d3" || len(problems) != 1 || problems[0].File != user || !strings.Contains(problems[0].Err, "remote get-url origin") {
+		t.Errorf("without a name: %q, %v", got, problems)
+	}
+	mustWrite(t, user, "[projects.\"github.com/acme/app\".suggest]\n"+list(pin("a", "2")))
+	mustWrite(t, filepath.Join(repo, "herdsman.config.toml"), "")
+	found, err := s.Search(context.Background(), SuggestSearchRequest{Dir: repo})
+	if err != nil || len(found.Problems) != 1 || len(found.Items) == 0 {
+		t.Errorf("a search without a name: %d items, %v, %v", len(found.Items), found.Problems, err)
+	}
+
+	// An inspect daemon reads the name from the repository's files.
+	origin("[remote \"origin\"]\n\turl = https://github.com/acme/app.git\n")
+	marker := fakeGit(t)
+	s.Inspect = true
+	if got, problems := read(); got != "a2" || len(problems) != 0 {
+		t.Errorf("in inspect mode: %q, %v", got, problems)
+	}
+	origin("[core]\n")
+	if got, problems := read(); got != "" || len(problems) != 0 {
+		t.Errorf("in inspect mode without an origin: %q, %v", got, problems)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("an inspect read ran git")
 	}
 }
 

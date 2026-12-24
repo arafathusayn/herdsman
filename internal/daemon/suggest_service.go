@@ -16,6 +16,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/approvals"
 	"github.com/arafathusayn/herdsman/internal/hooks"
+	"github.com/arafathusayn/herdsman/internal/repoconfig"
 	"github.com/arafathusayn/herdsman/internal/suggest"
 	"github.com/arafathusayn/herdsman/sdk/config"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
@@ -41,6 +42,8 @@ type SuggestService struct {
 	ContextDir func(dir string) string // The project's context repo; "" or nil means none.
 	// Labels gives the labels of the project dir belongs to; nil means none.
 	Labels func(dir string) []string
+	// Inspect starts no git to learn which repository a folder is.
+	Inspect bool
 
 	pinsMu     sync.Mutex // Held from reading the pins to storing them.
 	remoteOnce sync.Once
@@ -128,7 +131,8 @@ type SuggestSourcesRequest struct {
 
 // SuggestSourcesResponse lists the pinned remote catalogs.
 type SuggestSourcesResponse struct {
-	Sources []suggest.Pin `json:"sources"`
+	Sources  []suggest.Pin     `json:"sources"`
+	Problems []suggest.Problem `json:"problems,omitempty"`
 }
 
 // SuggestSourceAddRequest adds a remote catalog; Ref is resolved to a commit.
@@ -222,7 +226,7 @@ func (s *SuggestService) contextDir(dir string) string {
 }
 
 func (s *SuggestService) load(ctx context.Context, dir string) (suggest.Catalog, error) {
-	pins, err := s.pins(dir)
+	pins, problems, err := s.pins(dir)
 	if err != nil {
 		return suggest.Catalog{}, err
 	}
@@ -237,7 +241,9 @@ func (s *SuggestService) load(ctx context.Context, dir string) (suggest.Catalog,
 	for _, pin := range pins {
 		sources = append(sources, remote.Source(ctx, pin))
 	}
-	return suggest.Load(sources...), nil
+	catalog := suggest.Load(sources...)
+	catalog.Problems = append(problems, catalog.Problems...)
+	return catalog, nil
 }
 
 // Search ranks the catalog for this machine and project.
@@ -459,22 +465,45 @@ func repositoryRoot(dir string) string {
 	}
 }
 
-// pins are the effective remote catalogs for dir: the configuration in its
-// usual precedence, then any left in the older file.
-func (s *SuggestService) pins(dir string) ([]suggest.Pin, error) {
-	result, err := config.Load(config.Options{RepoRoot: repositoryRoot(dir), UserDir: s.userConfigFolder()})
-	if err != nil {
-		return nil, err
+// pins are the effective remote catalogs for dir: the user's for this
+// repository alone, the user's for every one, the repository's own, then any
+// left in the older file. When git cannot name the repository the first are
+// left out, and the problem says so.
+func (s *SuggestService) pins(dir string) ([]suggest.Pin, []suggest.Problem, error) {
+	settings := configRPC{inspect: s.Inspect}
+	opts := settings.identified(config.Options{RepoRoot: repositoryRoot(dir), UserDir: s.userConfigFolder()})
+	result, err := settings.load(opts)
+	var problems []suggest.Problem
+	var unnamed *repoconfig.UnnamedError
+	if errors.As(err, &unnamed) {
+		problems = append(problems, suggest.Problem{Source: suggest.SourceRef{Kind: suggest.SourceUser, Name: "user"},
+			File: unnamed.UserPath, Err: err.Error() + "; until then the general settings count"})
+		result, err = config.Load(opts)
 	}
-	configured, err := parseConfiguredPins(result.Config.GetSuggest().GetSources())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	sources := result.Config.GetSuggest().GetSources()
+	configured, err := parseConfiguredPins(sources)
+	if err != nil {
+		return nil, nil, err
+	}
+	overrides, err := result.Overrides()
+	if err != nil {
+		return nil, nil, err
+	}
+	// The environment replaces the joined list, and with it these.
+	own, err := parseConfiguredPins(slices.DeleteFunc(slices.Clone(overrides.GetSuggest().GetSources()), func(source string) bool {
+		return !slices.Contains(sources, source)
+	}))
+	if err != nil {
+		return nil, nil, err
 	}
 	legacy, err := s.legacyPins()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return mergePins(configured, legacy), nil
+	return mergePins(own, configured, legacy), problems, nil
 }
 
 // userFile is the user's configuration file, the one a change to the pins goes
@@ -557,8 +586,8 @@ func (s *SuggestService) storePins(pins []suggest.Pin) error {
 
 // Sources lists the remote catalogs with their pins.
 func (s *SuggestService) Sources(_ context.Context, r SuggestSourcesRequest) (SuggestSourcesResponse, error) {
-	pins, err := s.pins(r.Dir)
-	return SuggestSourcesResponse{Sources: pins}, err
+	pins, problems, err := s.pins(r.Dir)
+	return SuggestSourcesResponse{Sources: pins, Problems: problems}, err
 }
 
 func indexOfPin(pins []suggest.Pin, url string) int {
@@ -890,7 +919,7 @@ func (r *suggestRPC) Sources(ctx context.Context, req *suggestv1.SourcesRequest)
 	if err != nil {
 		return nil, suggestFailure(ctx, err)
 	}
-	res := &suggestv1.SourcesResponse{}
+	res := &suggestv1.SourcesResponse{Problems: problemsToProto(listed.Problems)}
 	for _, pin := range listed.Sources {
 		res.Sources = append(res.Sources, pinToProto(pin))
 	}

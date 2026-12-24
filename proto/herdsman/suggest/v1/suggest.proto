@@ -153,6 +153,8 @@ message SourcesRequest {
 
 message SourcesResponse {
   repeated Pin sources = 1;
+  // Settings that were left out of the list, and why.
+  repeated Problem problems = 2;
 }
 
 message SourceAddRequest {
