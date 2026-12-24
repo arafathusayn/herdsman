@@ -9,7 +9,7 @@ import (
 const SchemaVersion = "1.0.0"
 
 // NewFileBackend is the execution backend a new config file names. It is
-// written by InitFile only and is never a default of Load: a file without a
+// written into new files only and is never a default of Load: a file without a
 // [runtime] backend falls back to the installation default, so an existing
 // file keeps the backend it has. New files select core explicitly; the TUI
 // remains available through an explicit backend setting.
@@ -49,9 +49,9 @@ func Defaults() *configv1.Config {
 	}
 }
 
-// NewFile returns what InitFile writes: the defaults of a new file, plus the
-// execution backend, so the choice is visible where it applies. UpdateFile never
-// adds it.
+// NewFile returns what InitFile writes, and InitDetected before it adds what it
+// found: the defaults of a new file, plus the execution backend, so the choice
+// is visible where it applies. UpdateFile never adds it.
 func NewFile() *configv1.Config {
 	c := fileDefaults()
 	c.Runtime = &configv1.Runtime{Backend: proto.String(NewFileBackend)}
