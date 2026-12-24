@@ -22,6 +22,7 @@ func TestMain(m *testing.M) {
 		if dir := os.Getenv(testAttach); dir != "" && len(os.Args) > 1 && os.Args[1] == "attach" {
 			fakeAttach(dir)
 		}
+		holdWrite(os.Getenv(testHoldWrite), os.Getenv(testHeldMark))
 		main()
 		os.Exit(0)
 	}

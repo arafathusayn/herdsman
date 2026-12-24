@@ -204,12 +204,12 @@ func (e *Env) send(args []string) error {
 		"from_identity", identityObj(me.peer.Identity), "to_identity", identityObj(recipient.Identity),
 		"time", e.unix(), "kind", kind, "reply_to", reply, "body", string(body))
 	data := pretty(env)
-	tmp, err := os.CreateTemp(filepath.Join(box, "tmp"), ".send.")
+	tmp, err := e.stage(filepath.Join(box, "tmp"))
 	if err != nil {
 		return die("cannot stage the envelope")
 	}
 	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
+	defer e.unstage()
 	_, werr := tmp.Write(data)
 	if cerr := tmp.Close(); werr != nil || cerr != nil {
 		return die("cannot stage the envelope")

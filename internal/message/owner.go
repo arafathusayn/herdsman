@@ -1,6 +1,8 @@
 package message
 
 import (
+	"errors"
+	"os"
 	"sync"
 	"time"
 
@@ -16,6 +18,7 @@ type owner struct {
 	mu      sync.Mutex
 	held    []heldLock
 	drained bool
+	staged  string // the envelope a send is writing, until it is queued
 }
 
 type heldLock struct {
@@ -126,15 +129,48 @@ func (e *Env) releaseAll() {
 	o.held = kept
 }
 
+// stage creates the file a send writes its envelope to, listed so that the
+// signal path removes it. A draining run stages nothing.
+func (e *Env) stage(dir string) (*os.File, error) {
+	o := e.owner()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.drained {
+		return nil, errors.New("interrupted")
+	}
+	f, err := os.CreateTemp(dir, ".send.")
+	if err == nil {
+		o.staged = f.Name()
+	}
+	return f, err
+}
+
+// unstage removes the staged file; once the envelope is queued there is none.
+func (e *Env) unstage() {
+	o := e.owner()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.unstage()
+}
+
+func (o *owner) unstage() {
+	if o.staged != "" {
+		_ = os.Remove(o.staged)
+		o.staged = ""
+	}
+}
+
 // Release is the signal path: it waits for any owner-only publication in
 // progress (AsOwner), marks the run drained so nothing is taken or
-// published as owner again, then frees every lock of the process. A signal
-// handler calls it from its own goroutine while the command runs.
+// published as owner again, then removes the run's staged envelope and frees
+// every lock of the process. A signal handler calls it from its own goroutine
+// while the command runs.
 func (e *Env) Release() {
 	o := e.owner()
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.drained = true
+	o.unstage()
 	for i := len(o.held) - 1; i >= 0; i-- {
 		_ = o.held[i].l.Release()
 	}
