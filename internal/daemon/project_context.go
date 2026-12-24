@@ -49,6 +49,8 @@ func contextFolder(scope *daemonv1.Scope) (string, error) {
 func contextFailure(err error) error {
 	var invalid *contextrepo.InvalidError
 	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return err
 	case errors.Is(err, contextrepo.ErrInvalid), errors.Is(err, project.ErrInvalid):
 		return rpc.Errorf(rpc.InvalidArgument, "%s", err)
 	case errors.Is(err, contextrepo.ErrNotGitRepo), errors.Is(err, contextrepo.ErrNotContextRepo),
@@ -89,12 +91,12 @@ func (*projectContextService) ContextCheck(_ context.Context, req *daemonv1.Proj
 }
 
 // ContextNote adds a note written by a person or an agent.
-func (*projectContextService) ContextNote(_ context.Context, req *daemonv1.ProjectServiceContextNoteRequest) (*daemonv1.ProjectServiceContextNoteResponse, error) {
+func (*projectContextService) ContextNote(ctx context.Context, req *daemonv1.ProjectServiceContextNoteRequest) (*daemonv1.ProjectServiceContextNoteResponse, error) {
 	folder, err := contextFolder(req.GetScope())
 	if err != nil {
 		return nil, err
 	}
-	event, err := contextrepo.Append(folder, contextrepo.Input{
+	event, err := contextrepo.Append(ctx, folder, contextrepo.Input{
 		Kind: contextrepo.KindNote, Actor: req.GetActor(), Task: req.GetTask(),
 		Repos: req.GetRepos(), Parents: req.GetParents(), Body: req.GetBody(),
 	})

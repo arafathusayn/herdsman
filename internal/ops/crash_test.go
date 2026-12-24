@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/arafathusayn/herdsman/internal/agenttest"
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/ops/crashharness"
@@ -18,7 +19,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv(crashharness.EnvDir) != "" {
 		os.Exit(crashharness.Child())
 	}
-	os.Exit(m.Run())
+	os.Exit(agenttest.Main(m))
 }
 
 func runChild(t *testing.T, dir, phase, point, trace string) error {

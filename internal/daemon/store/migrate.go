@@ -206,6 +206,11 @@ func backupPath(dbPath string, v int) string {
 	return dbPath + ".v" + strconv.Itoa(v) + ".bak"
 }
 
+var backupName = regexp.MustCompile(`\.db\.v[0-9]+\.bak$`)
+
+// IsBackup reports whether name is that of a copy a migration left.
+func IsBackup(name string) bool { return backupName.MatchString(name) }
+
 // backup copies the database from version v with VACUUM INTO into a
 // private temporary file (mode 600), syncs it, renames it to its final
 // name and syncs the folder (F_FULLFSYNC on darwin through Go's Sync), so

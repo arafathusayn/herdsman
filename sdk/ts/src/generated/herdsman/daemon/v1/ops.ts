@@ -30,11 +30,34 @@ export interface ExportRequest {
    * An absolute path that does not exist yet.
    */
   dest?: string;
+  /**
+   * The ids of snapshots to leave out because their folders are gone for good. A
+   * missing folder that is not named here stops the export, and so does the id of
+   * a snapshot that is there or is not recorded.
+   */
+  leaveOut?: string[];
 }
 
 export interface ExportResponse {
   operationId?: string;
   dest?: string;
+  /**
+   * The snapshots that were recorded and that the export leaves out on request,
+   * because their folders are missing.
+   */
+  lostSnapshots?: LostSnapshot[];
+}
+
+/**
+ * LostSnapshot is a recorded snapshot whose folder is missing.
+ */
+export interface LostSnapshot {
+  id?: string;
+  task?: string;
+  /**
+   * Where the snapshot was.
+   */
+  folder?: string;
 }
 
 export interface ImportRequest {

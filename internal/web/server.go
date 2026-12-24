@@ -27,7 +27,6 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/afk"
-	"github.com/arafathusayn/herdsman/internal/catalog"
 	"github.com/arafathusayn/herdsman/internal/choices"
 	"github.com/arafathusayn/herdsman/internal/doctor"
 	"github.com/arafathusayn/herdsman/internal/herdr"
@@ -140,7 +139,7 @@ func NewServer(c *herdr.Client, hub *Hub, q *Queue, cfg Config) *Server {
 		hub: hub, queue: q, client: c, cfg: cfg, devices: newDevices(cfg.Token), assets: sub,
 		diffSlots: make(chan struct{}, 2), artifacts: newArtifacts(),
 		diffTTL: diffTTL,
-		catalog: newCatalogSource(catalog.ExecRunner), now: time.Now,
+		catalog: newCatalogSource(runAgent), now: time.Now,
 	}
 }
 

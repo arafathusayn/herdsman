@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/arafathusayn/herdsman/internal/agenttest"
 	"github.com/arafathusayn/herdsman/internal/policy"
 )
 
@@ -18,7 +19,7 @@ var restricted = policy.Policy{Profile: policy.ProfileRestricted}
 func TestMain(m *testing.M) {
 	os.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	os.Exit(m.Run())
+	os.Exit(agenttest.Main(m))
 }
 
 func git(t *testing.T, dir string, args ...string) string {

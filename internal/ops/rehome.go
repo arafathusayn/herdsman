@@ -31,8 +31,17 @@ func (r *Recovery) Rehome(ctx context.Context, common string, folders ...string)
 		return err
 	}
 	for _, rec := range list {
-		in, err := within(rec.Dir, folders)
-		if nothingThere(err) || err == nil && !in {
+		in, linked, err := within(rec.Dir, folders)
+		if nothingThere(err) {
+			// The tree is there to look at, so what is missing in it is gone. What a
+			// link in it leads to can be on a volume that is not connected.
+			if !in || !linked {
+				continue
+			}
+			return fmt.Errorf("the snapshot %s of the task %s is recorded in %s, where a link in the tree leads to a place without it; connect the volume that it is on, or remove the link if the snapshot is gone for good, and clean again",
+				rec.ID, rec.Task, rec.Dir)
+		}
+		if err == nil && !in {
 			continue
 		}
 		if err == nil {
@@ -53,28 +62,30 @@ func (r *Recovery) Rehome(ctx context.Context, common string, folders ...string)
 
 // within says whether the path leads through one of the folders, whatever they
 // are called. One that a link takes out again does too: without the folder
-// nothing leads to what is there. The error is one of nothingThere when nothing
-// is at the path.
-func within(path string, folders []string) (bool, error) {
-	way, err := foldersOnTheWay(path)
-	if err != nil {
-		return false, err
-	}
+// nothing leads to what is there. linked says whether a link comes after the
+// folder. When nothing is at the path, nothingThere is true of the error and both
+// are of the way as far as it goes.
+func within(path string, folders []string) (in, linked bool, err error) {
+	way, wayErr := foldersOnTheWay(path)
 	var roots []fs.FileInfo
 	for _, folder := range folders {
 		info, err := os.Stat(folder)
 		if err != nil {
-			return false, fmt.Errorf("%s cannot be read: %v", folder, err)
+			return false, false, fmt.Errorf("%s cannot be read: %v", folder, err)
 		}
 		roots = append(roots, info)
 	}
-	return slices.ContainsFunc(way, func(at fs.FileInfo) bool {
+	first := slices.IndexFunc(way, func(at fs.FileInfo) bool {
 		return slices.ContainsFunc(roots, func(root fs.FileInfo) bool { return os.SameFile(at, root) })
-	}), nil
+	})
+	if first < 0 {
+		return false, false, wayErr
+	}
+	return true, slices.ContainsFunc(way[first:], func(at fs.FileInfo) bool { return at.Mode()&fs.ModeSymlink != 0 }), wayErr
 }
 
 // foldersOnTheWay follows an absolute path one name and one link at a time and
-// returns all that it passes.
+// returns all that it passes, links too, up to where it fails.
 func foldersOnTheWay(path string) ([]fs.FileInfo, error) {
 	const separator = string(filepath.Separator)
 	var way []fs.FileInfo
@@ -84,10 +95,11 @@ func foldersOnTheWay(path string) ([]fs.FileInfo, error) {
 		rest = rest[1:]
 		info, err := os.Lstat(next)
 		if err != nil {
-			return nil, err
+			return way, err
 		}
+		way = append(way, info)
 		if info.Mode()&fs.ModeSymlink == 0 {
-			at, way = next, append(way, info)
+			at = next
 			continue
 		}
 		if links++; links > 255 {

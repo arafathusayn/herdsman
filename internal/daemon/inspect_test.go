@@ -513,3 +513,99 @@ func TestResolveThroughTheDaemon(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// inspectState is a state directory with one route whose inbox holds one
+// message.
+func inspectState(t *testing.T, inbox string) string {
+	t.Helper()
+	root := filepath.Join(shortDir(t), "s")
+	if inbox == "" {
+		inbox = filepath.Join(root, "inbox")
+	}
+	for _, dir := range []string{filepath.Join(root, "daemon", "routes"), filepath.Join(inbox, "worker", "ready"), filepath.Join(inbox, "state")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, dir := range []string{root, filepath.Join(root, "daemon"), filepath.Join(root, "daemon", "routes")} {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite(t, filepath.Join(inbox, "worker", "ready", "m000000000001.md"), "hello")
+	b, _ := json.Marshal(RoutesFile{Version: 1, Routes: map[string]RouteEntry{"alpha": {Inbox: inbox, Repo: "r", HerdrSocket: "/nonexistent.sock", Created: 5}}})
+	mustWrite(t, filepath.Join(root, "daemon", "routes.json"), string(b))
+	return root
+}
+
+func inspectedMessages(t *testing.T, root string) int {
+	t.Helper()
+	c, stop := serving(t, root, true)
+	defer stop()
+	var st StatusDetail
+	if _, err := c.Do(context.Background(), "GET", "/v1/status", nil, &st); err != nil {
+		t.Fatal(err)
+	}
+	return st.Counts.Messages
+}
+
+// An adopted route has a database, but its files hold what came since.
+func TestInspectCountsTheMessagesOfAnAdoptedRoute(t *testing.T) {
+	root := inspectState(t, "")
+	mustWrite(t, filepath.Join(root, "inbox", "state", "owner.json"), `{"owner":"daemon","epoch":"e1","contract":2}`)
+	db, err := store.Open(filepath.Join(root, "daemon", "routes", "alpha.db"), store.Writer, store.KindRoute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := inspectedMessages(t, root); got != 1 {
+		t.Fatalf("%d messages, want the one in the files", got)
+	}
+}
+
+// A folder copied by hand still names the original's inboxes.
+func TestInspectOfACopyReadsTheCopysInbox(t *testing.T) {
+	original := inspectState(t, "")
+	copied := copyState(t, original)
+	mustWrite(t, filepath.Join(original, "inbox", "worker", "ready", "m000000000002.md"), "later")
+	if got := inspectedMessages(t, copied); got != 1 {
+		t.Fatalf("%d messages, want the one that was copied", got)
+	}
+	// An inbox kept outside the state is not in the copy: it is read there.
+	outside := filepath.Join(shortDir(t), "elsewhere")
+	if got := inspectedMessages(t, copyState(t, inspectState(t, outside))); got != 1 {
+		t.Fatalf("%d messages of an outside inbox, want 1", got)
+	}
+}
+
+// A daemon that is refused leaves every lock file as it found it: status
+// prints the process a lock file names.
+func TestARefusedDaemonIsNamedNowhere(t *testing.T) {
+	base := shortDir(t)
+	root, home, other := filepath.Join(base, "s"), filepath.Join(base, "h"), filepath.Join(base, "o")
+	for _, dir := range []string{home, other} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := New(Config{PrivateHome: root, Home: home, Version: testVersion, Log: func(string) {}})
+	if err := first.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer first.Stop("stop")
+	before := `{"pid":1,"version":"0.0.1","start":1,"private_home":"/elsewhere","socket":"x"}`
+	mustWrite(t, AccountLockPath(other), before)
+	second := New(Config{PrivateHome: root, Home: other, Version: testVersion, Log: func(string) {}})
+	var running *ErrRunning
+	if err := second.Start(); !errors.As(err, &running) {
+		t.Fatalf("second daemon on one state directory: %v", err)
+	}
+	if got, err := os.ReadFile(AccountLockPath(other)); err != nil || string(got) != before {
+		t.Fatalf("the other account's lock file: %s, %v", got, err)
+	}
+	if l, ok := ReadAccountLock(home); !ok || l.PID != os.Getpid() || l.PrivateHome != root {
+		t.Fatalf("the running daemon's record: %+v", l)
+	}
+}

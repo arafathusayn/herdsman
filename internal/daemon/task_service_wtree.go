@@ -1350,15 +1350,18 @@ func (r *repository) fetchRequest(ctx context.Context, pr *pullRequest) (branch,
 		return "", "", fmt.Errorf("pull request %d: GitHub named no head commit", pr.Number)
 	}
 	private := "refs/herdsman/pull/" + strconv.Itoa(pr.Number)
+	if _, err := ops.RefExists(ctx, r.main, private); err != nil { // The fetch would follow a symbolic one.
+		return "", "", err
+	}
 	if _, err := r.git.Run(ctx, r.main, "fetch", "-q", "origin", fmt.Sprintf("+refs/pull/%d/head:%s", pr.Number, private)); err != nil {
 		return "", "", err
 	}
-	defer r.git.Run(context.WithoutCancel(ctx), r.main, "update-ref", "-d", private)
 	out, err := r.git.Run(ctx, r.main, "rev-parse", "--verify", "-q", private+"^{commit}")
 	if err != nil {
 		return "", "", err
 	}
 	fetched := strings.TrimSpace(string(out.Stdout))
+	defer func() { _ = ops.DeleteRef(context.WithoutCancel(ctx), r.main, private, fetched) }()
 	if !strings.EqualFold(fetched, pr.Head.SHA) {
 		return "", "", fmt.Errorf("pull request %d: fetched %s, but GitHub names %s as its head", pr.Number, fetched, pr.Head.SHA)
 	}

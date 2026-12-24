@@ -108,9 +108,14 @@ func (c configStep) change(from, to content) error {
 	}
 	if to.exists {
 		if err := replaceFile(aside, to.text, os.FileMode(c.Mode)); err != nil {
-			return err
+			return errors.Join(err, c.drop(aside)) // there when only the folder did not sync
 		}
 	}
+	return errors.Join(c.swap(aside, from, to), syncFolder(filepath.Dir(c.Path)))
+}
+
+// swap is change once the new content is staged.
+func (c configStep) swap(aside string, from, to content) error {
 	live, err := readContent(c.Path)
 	if err == nil && live != from {
 		err = errNewer
@@ -239,7 +244,14 @@ func (c configStep) settle() error {
 	if err != nil {
 		return c.keep(aside, err)
 	}
-	if !got.exists || c.own(got) {
+	if !got.exists {
+		return nil
+	}
+	return errors.Join(c.finish(aside, got), syncFolder(filepath.Dir(c.Path)))
+}
+
+func (c configStep) finish(aside string, got content) error {
+	if c.own(got) {
 		return c.drop(aside)
 	}
 	live, err := readContent(c.Path)

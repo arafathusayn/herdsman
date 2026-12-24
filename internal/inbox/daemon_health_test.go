@@ -155,3 +155,41 @@ func TestDaemonLivenessFutureHeartbeat(t *testing.T) {
 		t.Fatalf("pid %s age %d", pid, age)
 	}
 }
+
+// TestDaemonLivenessOfAStateDirectory: a daemon with a state directory of its
+// own holds its account lock there, whatever the home's lock says.
+func TestDaemonLivenessOfAStateDirectory(t *testing.T) {
+	ph := t.TempDir()
+	dir := filepath.Join(ph, "r")
+	inboxtest.DaemonOwn(t, dir, "e1", false)
+	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".herdsman-daemon.lock"), []byte(`{"pid":2,"private_home":"/elsewhere"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(ph, "daemon"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ph, "daemon", "heartbeat"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(filepath.Join(ph, ".herdsman-daemon.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(`{"pid":7,"private_home":"` + ph + `"}`); err != nil {
+		t.Fatal(err)
+	}
+	if pid, age := inbox.DaemonLiveness(dir, time.Now()); pid != "none" || age != -1 {
+		t.Fatalf("a lock nobody holds: pid %s age %d", pid, age)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	if pid, age := inbox.DaemonLiveness(dir, time.Now()); pid != "7" || age < 0 {
+		t.Fatalf("a running daemon: pid %s age %d", pid, age)
+	}
+	t.Setenv("HOME", "")
+	if pid, _ := inbox.DaemonLiveness(dir, time.Now()); pid != "7" {
+		t.Fatalf("without a home: pid %s", pid)
+	}
+}

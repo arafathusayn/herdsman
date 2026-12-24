@@ -1736,6 +1736,42 @@ func TestAPullRequestDoesNotMoveABranchThatGotWork(t *testing.T) {
 	}
 }
 
+// The ref that a pull request is fetched to is no way to a branch.
+func TestAPullRequestIsNotFetchedThroughASymbolicRef(t *testing.T) {
+	f := newCleanFixture(t, "[]")
+	origin := filepath.Join(f.root, "origin")
+	fixtureGit(t, f.main, "clone", "-q", f.main, origin)
+	fixtureGit(t, f.main, "remote", "set-url", "origin", origin)
+	fixtureGit(t, origin, "commit", "-q", "--allow-empty", "-m", "request")
+	request := strings.TrimSpace(fixtureGit(t, origin, "rev-parse", "HEAD"))
+	fixtureGit(t, origin, "update-ref", "refs/pull/7/head", request)
+	fixtureGit(t, f.main, "branch", "keep")
+	heads := fixtureGit(t, f.main, "for-each-ref", "refs/heads")
+	r, err := f.svc.open(t.Context(), f.main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.close()
+	pr := &pullRequest{Number: 7, sameRepo: true}
+	pr.Head.Ref, pr.Head.SHA = "topic", request
+	const private = "refs/herdsman/pull/7"
+	fixtureGit(t, f.main, "symbolic-ref", private, "refs/heads/keep")
+	if _, _, err := r.fetchRequest(t.Context(), pr); err == nil || !strings.Contains(err.Error(), "symbolic") {
+		t.Errorf("%v", err)
+	}
+	if got := fixtureGit(t, f.main, "for-each-ref", "refs/heads"); got != heads {
+		t.Errorf("the branches changed from\n%s\nto\n%s", heads, got)
+	}
+	// One that an interrupted fetch left is in no way.
+	fixtureGit(t, f.main, "update-ref", "--no-deref", private, "HEAD")
+	if branch, start, err := r.fetchRequest(t.Context(), pr); err != nil || branch != "topic" || start != request {
+		t.Errorf("%s at %s, %v", branch, start, err)
+	}
+	if got := fixtureGit(t, f.main, "for-each-ref", "refs/herdsman"); got != "" {
+		t.Errorf("left %s", got)
+	}
+}
+
 // What a task runs can outlive its tree, and then no tree leads to it.
 func TestARouteWithATaskWhoseTreeIsGoneIsNotTakenDownSilently(t *testing.T) {
 	for name, serves := range map[string]bool{"it runs": true, "nothing runs": false} {

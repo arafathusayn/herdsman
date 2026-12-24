@@ -53,6 +53,9 @@ func inspect(folder string) (Report, []Event, error) {
 // load parses the events folder. Events come back in id order, and each file
 // that is no valid event is a problem. Dot files are not events.
 func load(folder string) ([]Event, []Problem, error) {
+	if err := refuseLinkedEvents(folder); err != nil {
+		return nil, nil, err
+	}
 	dir := filepath.Join(folder, EventsDir)
 	entries, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {

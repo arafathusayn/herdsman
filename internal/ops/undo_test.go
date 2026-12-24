@@ -1638,11 +1638,12 @@ func TestExportCopiesTheStateDirectoryAndSkipsRuntimeFiles(t *testing.T) {
 	}
 }
 
-func TestExportFailsWholeWhenAReferencedSnapshotIsMissing(t *testing.T) {
+// A snapshot that is there and not whole is damage, which a person has to see.
+func TestExportFailsWholeWhenPartOfASnapshotIsMissing(t *testing.T) {
 	r := newRig(t, rigOptions{})
 	_, tree := dirtyWorktree(t)
 	id := snapshotOf(t, r, "t1", tree)
-	if err := os.RemoveAll(snapshotRecord(t, r, id).Dir); err != nil {
+	if err := os.Remove(filepath.Join(snapshotRecord(t, r, id).Dir, snapshot.PreservedName)); err != nil {
 		t.Fatal(err)
 	}
 	parent := t.TempDir()

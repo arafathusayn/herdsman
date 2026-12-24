@@ -148,7 +148,11 @@ func (x *UndoResponse) GetNotes() []string {
 type ExportRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// An absolute path that does not exist yet.
-	Dest          string `protobuf:"bytes,1,opt,name=dest,proto3" json:"dest,omitempty"`
+	Dest string `protobuf:"bytes,1,opt,name=dest,proto3" json:"dest,omitempty"`
+	// The ids of snapshots to leave out because their folders are gone for good. A
+	// missing folder that is not named here stops the export, and so does the id of
+	// a snapshot that is there or is not recorded.
+	LeaveOut      []string `protobuf:"bytes,2,rep,name=leave_out,json=leaveOut,proto3" json:"leave_out,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -190,10 +194,20 @@ func (x *ExportRequest) GetDest() string {
 	return ""
 }
 
+func (x *ExportRequest) GetLeaveOut() []string {
+	if x != nil {
+		return x.LeaveOut
+	}
+	return nil
+}
+
 type ExportResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	OperationId   string                 `protobuf:"bytes,1,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
-	Dest          string                 `protobuf:"bytes,2,opt,name=dest,proto3" json:"dest,omitempty"`
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	OperationId string                 `protobuf:"bytes,1,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
+	Dest        string                 `protobuf:"bytes,2,opt,name=dest,proto3" json:"dest,omitempty"`
+	// The snapshots that were recorded and that the export leaves out on request,
+	// because their folders are missing.
+	LostSnapshots []*LostSnapshot `protobuf:"bytes,3,rep,name=lost_snapshots,json=lostSnapshots,proto3" json:"lost_snapshots,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -242,6 +256,75 @@ func (x *ExportResponse) GetDest() string {
 	return ""
 }
 
+func (x *ExportResponse) GetLostSnapshots() []*LostSnapshot {
+	if x != nil {
+		return x.LostSnapshots
+	}
+	return nil
+}
+
+// LostSnapshot is a recorded snapshot whose folder is missing.
+type LostSnapshot struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Task  string                 `protobuf:"bytes,2,opt,name=task,proto3" json:"task,omitempty"`
+	// Where the snapshot was.
+	Folder        string `protobuf:"bytes,3,opt,name=folder,proto3" json:"folder,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LostSnapshot) Reset() {
+	*x = LostSnapshot{}
+	mi := &file_herdsman_daemon_v1_ops_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LostSnapshot) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LostSnapshot) ProtoMessage() {}
+
+func (x *LostSnapshot) ProtoReflect() protoreflect.Message {
+	mi := &file_herdsman_daemon_v1_ops_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LostSnapshot.ProtoReflect.Descriptor instead.
+func (*LostSnapshot) Descriptor() ([]byte, []int) {
+	return file_herdsman_daemon_v1_ops_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *LostSnapshot) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *LostSnapshot) GetTask() string {
+	if x != nil {
+		return x.Task
+	}
+	return ""
+}
+
+func (x *LostSnapshot) GetFolder() string {
+	if x != nil {
+		return x.Folder
+	}
+	return ""
+}
+
 type ImportRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The folder an export wrote.
@@ -254,7 +337,7 @@ type ImportRequest struct {
 
 func (x *ImportRequest) Reset() {
 	*x = ImportRequest{}
-	mi := &file_herdsman_daemon_v1_ops_proto_msgTypes[4]
+	mi := &file_herdsman_daemon_v1_ops_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -266,7 +349,7 @@ func (x *ImportRequest) String() string {
 func (*ImportRequest) ProtoMessage() {}
 
 func (x *ImportRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_ops_proto_msgTypes[4]
+	mi := &file_herdsman_daemon_v1_ops_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -279,7 +362,7 @@ func (x *ImportRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportRequest.ProtoReflect.Descriptor instead.
 func (*ImportRequest) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_ops_proto_rawDescGZIP(), []int{4}
+	return file_herdsman_daemon_v1_ops_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *ImportRequest) GetSource() string {
@@ -305,7 +388,7 @@ type ImportResponse struct {
 
 func (x *ImportResponse) Reset() {
 	*x = ImportResponse{}
-	mi := &file_herdsman_daemon_v1_ops_proto_msgTypes[5]
+	mi := &file_herdsman_daemon_v1_ops_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -317,7 +400,7 @@ func (x *ImportResponse) String() string {
 func (*ImportResponse) ProtoMessage() {}
 
 func (x *ImportResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_ops_proto_msgTypes[5]
+	mi := &file_herdsman_daemon_v1_ops_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -330,7 +413,7 @@ func (x *ImportResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportResponse.ProtoReflect.Descriptor instead.
 func (*ImportResponse) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_ops_proto_rawDescGZIP(), []int{5}
+	return file_herdsman_daemon_v1_ops_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *ImportResponse) GetStateDir() string {
@@ -348,7 +431,7 @@ type RecordsRequest struct {
 
 func (x *RecordsRequest) Reset() {
 	*x = RecordsRequest{}
-	mi := &file_herdsman_daemon_v1_ops_proto_msgTypes[6]
+	mi := &file_herdsman_daemon_v1_ops_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -360,7 +443,7 @@ func (x *RecordsRequest) String() string {
 func (*RecordsRequest) ProtoMessage() {}
 
 func (x *RecordsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_ops_proto_msgTypes[6]
+	mi := &file_herdsman_daemon_v1_ops_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -373,7 +456,7 @@ func (x *RecordsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RecordsRequest.ProtoReflect.Descriptor instead.
 func (*RecordsRequest) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_ops_proto_rawDescGZIP(), []int{6}
+	return file_herdsman_daemon_v1_ops_proto_rawDescGZIP(), []int{7}
 }
 
 type RecordsResponse struct {
@@ -388,7 +471,7 @@ type RecordsResponse struct {
 
 func (x *RecordsResponse) Reset() {
 	*x = RecordsResponse{}
-	mi := &file_herdsman_daemon_v1_ops_proto_msgTypes[7]
+	mi := &file_herdsman_daemon_v1_ops_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -400,7 +483,7 @@ func (x *RecordsResponse) String() string {
 func (*RecordsResponse) ProtoMessage() {}
 
 func (x *RecordsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_ops_proto_msgTypes[7]
+	mi := &file_herdsman_daemon_v1_ops_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -413,7 +496,7 @@ func (x *RecordsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RecordsResponse.ProtoReflect.Descriptor instead.
 func (*RecordsResponse) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_ops_proto_rawDescGZIP(), []int{7}
+	return file_herdsman_daemon_v1_ops_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *RecordsResponse) GetRecords() []*AccountRecord {
@@ -449,7 +532,7 @@ type AccountRecord struct {
 
 func (x *AccountRecord) Reset() {
 	*x = AccountRecord{}
-	mi := &file_herdsman_daemon_v1_ops_proto_msgTypes[8]
+	mi := &file_herdsman_daemon_v1_ops_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -461,7 +544,7 @@ func (x *AccountRecord) String() string {
 func (*AccountRecord) ProtoMessage() {}
 
 func (x *AccountRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_ops_proto_msgTypes[8]
+	mi := &file_herdsman_daemon_v1_ops_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -474,7 +557,7 @@ func (x *AccountRecord) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountRecord.ProtoReflect.Descriptor instead.
 func (*AccountRecord) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_ops_proto_rawDescGZIP(), []int{8}
+	return file_herdsman_daemon_v1_ops_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *AccountRecord) GetKind() string {
@@ -511,7 +594,7 @@ type SnapshotInfo struct {
 
 func (x *SnapshotInfo) Reset() {
 	*x = SnapshotInfo{}
-	mi := &file_herdsman_daemon_v1_ops_proto_msgTypes[9]
+	mi := &file_herdsman_daemon_v1_ops_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -523,7 +606,7 @@ func (x *SnapshotInfo) String() string {
 func (*SnapshotInfo) ProtoMessage() {}
 
 func (x *SnapshotInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_ops_proto_msgTypes[9]
+	mi := &file_herdsman_daemon_v1_ops_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -536,7 +619,7 @@ func (x *SnapshotInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SnapshotInfo.ProtoReflect.Descriptor instead.
 func (*SnapshotInfo) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_ops_proto_rawDescGZIP(), []int{9}
+	return file_herdsman_daemon_v1_ops_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *SnapshotInfo) GetId() string {
@@ -579,12 +662,18 @@ const file_herdsman_daemon_v1_ops_proto_rawDesc = "" +
 	"\foperation_id\x18\x01 \x01(\tR\voperationId\x12\x16\n" +
 	"\x06target\x18\x02 \x01(\tR\x06target\x12\x1a\n" +
 	"\boriginal\x18\x03 \x01(\bR\boriginal\x12\x14\n" +
-	"\x05notes\x18\x04 \x03(\tR\x05notes\"#\n" +
+	"\x05notes\x18\x04 \x03(\tR\x05notes\"@\n" +
 	"\rExportRequest\x12\x12\n" +
-	"\x04dest\x18\x01 \x01(\tR\x04dest\"G\n" +
+	"\x04dest\x18\x01 \x01(\tR\x04dest\x12\x1b\n" +
+	"\tleave_out\x18\x02 \x03(\tR\bleaveOut\"\x90\x01\n" +
 	"\x0eExportResponse\x12!\n" +
 	"\foperation_id\x18\x01 \x01(\tR\voperationId\x12\x12\n" +
-	"\x04dest\x18\x02 \x01(\tR\x04dest\"D\n" +
+	"\x04dest\x18\x02 \x01(\tR\x04dest\x12G\n" +
+	"\x0elost_snapshots\x18\x03 \x03(\v2 .herdsman.daemon.v1.LostSnapshotR\rlostSnapshots\"J\n" +
+	"\fLostSnapshot\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
+	"\x04task\x18\x02 \x01(\tR\x04task\x12\x16\n" +
+	"\x06folder\x18\x03 \x01(\tR\x06folder\"D\n" +
 	"\rImportRequest\x12\x16\n" +
 	"\x06source\x18\x01 \x01(\tR\x06source\x12\x1b\n" +
 	"\tstate_dir\x18\x02 \x01(\tR\bstateDir\"-\n" +
@@ -623,35 +712,37 @@ func file_herdsman_daemon_v1_ops_proto_rawDescGZIP() []byte {
 	return file_herdsman_daemon_v1_ops_proto_rawDescData
 }
 
-var file_herdsman_daemon_v1_ops_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_herdsman_daemon_v1_ops_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_herdsman_daemon_v1_ops_proto_goTypes = []any{
 	(*UndoRequest)(nil),     // 0: herdsman.daemon.v1.UndoRequest
 	(*UndoResponse)(nil),    // 1: herdsman.daemon.v1.UndoResponse
 	(*ExportRequest)(nil),   // 2: herdsman.daemon.v1.ExportRequest
 	(*ExportResponse)(nil),  // 3: herdsman.daemon.v1.ExportResponse
-	(*ImportRequest)(nil),   // 4: herdsman.daemon.v1.ImportRequest
-	(*ImportResponse)(nil),  // 5: herdsman.daemon.v1.ImportResponse
-	(*RecordsRequest)(nil),  // 6: herdsman.daemon.v1.RecordsRequest
-	(*RecordsResponse)(nil), // 7: herdsman.daemon.v1.RecordsResponse
-	(*AccountRecord)(nil),   // 8: herdsman.daemon.v1.AccountRecord
-	(*SnapshotInfo)(nil),    // 9: herdsman.daemon.v1.SnapshotInfo
+	(*LostSnapshot)(nil),    // 4: herdsman.daemon.v1.LostSnapshot
+	(*ImportRequest)(nil),   // 5: herdsman.daemon.v1.ImportRequest
+	(*ImportResponse)(nil),  // 6: herdsman.daemon.v1.ImportResponse
+	(*RecordsRequest)(nil),  // 7: herdsman.daemon.v1.RecordsRequest
+	(*RecordsResponse)(nil), // 8: herdsman.daemon.v1.RecordsResponse
+	(*AccountRecord)(nil),   // 9: herdsman.daemon.v1.AccountRecord
+	(*SnapshotInfo)(nil),    // 10: herdsman.daemon.v1.SnapshotInfo
 }
 var file_herdsman_daemon_v1_ops_proto_depIdxs = []int32{
-	8, // 0: herdsman.daemon.v1.RecordsResponse.records:type_name -> herdsman.daemon.v1.AccountRecord
-	9, // 1: herdsman.daemon.v1.RecordsResponse.snapshots:type_name -> herdsman.daemon.v1.SnapshotInfo
-	0, // 2: herdsman.daemon.v1.OpsService.Undo:input_type -> herdsman.daemon.v1.UndoRequest
-	2, // 3: herdsman.daemon.v1.OpsService.Export:input_type -> herdsman.daemon.v1.ExportRequest
-	4, // 4: herdsman.daemon.v1.OpsService.Import:input_type -> herdsman.daemon.v1.ImportRequest
-	6, // 5: herdsman.daemon.v1.OpsService.Records:input_type -> herdsman.daemon.v1.RecordsRequest
-	1, // 6: herdsman.daemon.v1.OpsService.Undo:output_type -> herdsman.daemon.v1.UndoResponse
-	3, // 7: herdsman.daemon.v1.OpsService.Export:output_type -> herdsman.daemon.v1.ExportResponse
-	5, // 8: herdsman.daemon.v1.OpsService.Import:output_type -> herdsman.daemon.v1.ImportResponse
-	7, // 9: herdsman.daemon.v1.OpsService.Records:output_type -> herdsman.daemon.v1.RecordsResponse
-	6, // [6:10] is the sub-list for method output_type
-	2, // [2:6] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	4,  // 0: herdsman.daemon.v1.ExportResponse.lost_snapshots:type_name -> herdsman.daemon.v1.LostSnapshot
+	9,  // 1: herdsman.daemon.v1.RecordsResponse.records:type_name -> herdsman.daemon.v1.AccountRecord
+	10, // 2: herdsman.daemon.v1.RecordsResponse.snapshots:type_name -> herdsman.daemon.v1.SnapshotInfo
+	0,  // 3: herdsman.daemon.v1.OpsService.Undo:input_type -> herdsman.daemon.v1.UndoRequest
+	2,  // 4: herdsman.daemon.v1.OpsService.Export:input_type -> herdsman.daemon.v1.ExportRequest
+	5,  // 5: herdsman.daemon.v1.OpsService.Import:input_type -> herdsman.daemon.v1.ImportRequest
+	7,  // 6: herdsman.daemon.v1.OpsService.Records:input_type -> herdsman.daemon.v1.RecordsRequest
+	1,  // 7: herdsman.daemon.v1.OpsService.Undo:output_type -> herdsman.daemon.v1.UndoResponse
+	3,  // 8: herdsman.daemon.v1.OpsService.Export:output_type -> herdsman.daemon.v1.ExportResponse
+	6,  // 9: herdsman.daemon.v1.OpsService.Import:output_type -> herdsman.daemon.v1.ImportResponse
+	8,  // 10: herdsman.daemon.v1.OpsService.Records:output_type -> herdsman.daemon.v1.RecordsResponse
+	7,  // [7:11] is the sub-list for method output_type
+	3,  // [3:7] is the sub-list for method input_type
+	3,  // [3:3] is the sub-list for extension type_name
+	3,  // [3:3] is the sub-list for extension extendee
+	0,  // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_herdsman_daemon_v1_ops_proto_init() }
@@ -665,7 +756,7 @@ func file_herdsman_daemon_v1_ops_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_herdsman_daemon_v1_ops_proto_rawDesc), len(file_herdsman_daemon_v1_ops_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   10,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

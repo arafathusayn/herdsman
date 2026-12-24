@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -28,6 +29,12 @@ func Import(ctx context.Context, src, state string) error {
 	m, err := readExportManifest(src)
 	if err != nil {
 		return err
+	}
+	// A link would lead every write below to where the export has its state.
+	if info, err := os.Lstat(filepath.Join(src, exportStateDir)); err != nil {
+		return fmt.Errorf("import: %w", err)
+	} else if !info.IsDir() {
+		return fmt.Errorf("import: %s is not a folder of the export's own; put what it leads to in its place", filepath.Join(src, exportStateDir))
 	}
 	free, err := pathFree(state)
 	if err != nil {
@@ -57,7 +64,12 @@ func Import(ctx context.Context, src, state string) error {
 		return err
 	}
 	for _, id := range m.Snapshots {
-		if err := copySnapshot(ctx, filepath.Join(src, exportSnapshotDir, id), filepath.Join(tmp, exportSnapshotDir, id)); err != nil {
+		copied := filepath.Join(tmp, exportSnapshotDir, id)
+		err := copySnapshot(ctx, filepath.Join(src, exportSnapshotDir, id), copied)
+		if err == nil {
+			err = rebaseResources(copied, m.StateRoot, state)
+		}
+		if err != nil {
 			return fmt.Errorf("import: snapshot %s: %w", id, err)
 		}
 	}
@@ -82,8 +94,7 @@ func Import(ctx context.Context, src, state string) error {
 // refuseLeavingLinks fails on a link in the staged state that does not resolve
 // to a place inside it. The folder is private to this attempt, so nothing can
 // add one after the walk. A link that resolves nowhere is refused too: a write
-// through it would create its target. Snapshots are copied after this and keep
-// their own links, which are data: nothing writes through them.
+// through it would create its target.
 func refuseLeavingLinks(root string) error {
 	real, err := filepath.EvalSymlinks(root)
 	if err != nil {
@@ -246,8 +257,154 @@ func adoptDatabase(path, state string, m *exportManifest) error {
 				return err
 			}
 		}
+		if err := rebaseSteps(tx, m.StateRoot, state, m.Snapshots); err != nil {
+			return err
+		}
 		return endExportOperation(tx, m.Op)
 	})
+}
+
+// stepPaths are the fields of a route's step, on either backend, that hold a
+// path which can be in the state directory: the route's inbox, what is in it,
+// and the daemon's own sockets. The other steps name repositories, which an
+// import does not move. A prompt or an argument that happens to be such a path
+// is what a person wrote, and stays. What a delete removed goes with the inbox.
+var stepPaths = map[string]bool{
+	"inbox":                                         true,
+	"env.HERDSMAN_INBOX":                            true,
+	"env.HERDSMAN_PREFLIGHT":                        true,
+	"sandbox.grants[]":                              true,
+	"sandbox.protected[]":                           true,
+	"control.captures[]":                            true,
+	"control.targets[]":                             true,
+	"core.service.inbox":                            true,
+	"core.launch.wrapper[]":                         true,
+	"core.launch.descriptor.env.HERDSMAN_INBOX":     true,
+	"core.launch.descriptor.env.HERDSMAN_PREFLIGHT": true,
+	"core.launch.descriptor.notice_socket":          true,
+}
+
+// rebaseSteps moves the paths in the text of every step of a route. A step that
+// is done counts too: pausing or stopping a route reads what its start did. The
+// snapshot of a delete has the id of its operation, and is with the others now.
+func rebaseSteps(tx store.Conn, from, to string, snapshots []string) error {
+	type row struct {
+		op      string
+		ordinal int64
+		text    string
+	}
+	var rows []row
+	err := tx.Query("SELECT op_id, ordinal, spec FROM operation_steps WHERE effect LIKE 'route.%' OR effect LIKE 'core.%'", nil, func(r store.Row) error {
+		rows = append(rows, row{r.Text(0), r.Int64(1), r.Text(2)})
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		next := rebaseText(r.text, func(at, path string) string {
+			if at == "control.snapshot" && slices.Contains(snapshots, r.op) {
+				return filepath.Join(to, exportSnapshotDir, r.op)
+			}
+			if !stepPaths[at] {
+				return path
+			}
+			return rebase(path, from, to)
+		})
+		if next == r.text {
+			continue
+		}
+		if _, err := tx.Exec("UPDATE operation_steps SET spec = ? WHERE op_id = ? AND ordinal = ?", next, r.op, r.ordinal); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// rebaseResources moves the folders in the state directory that a snapshot has
+// an archive of. An undo puts them where the imported account looks for them.
+func rebaseResources(folder, from, to string) error {
+	name := filepath.Join(folder, ResourcesName)
+	raw, err := os.ReadFile(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	next := rebaseText(string(raw), func(at, path string) string {
+		if at != "scratch[].path" {
+			return path
+		}
+		return rebase(path, from, to)
+	})
+	if next == string(raw) {
+		return nil
+	}
+	return os.WriteFile(name, []byte(next), 0o600)
+}
+
+// rebaseText gives each string of a JSON document to move, with its place there,
+// and keeps every byte of those that stay the same. Text that is not one JSON
+// document comes back as it is.
+func rebaseText(text string, move func(at, value string) string) string {
+	m := mover{text: text, move: move, dec: json.NewDecoder(strings.NewReader(text))}
+	if err := m.value(""); err != nil {
+		return text
+	}
+	if _, err := m.dec.Token(); !errors.Is(err, io.EOF) {
+		return text
+	}
+	return m.out.String() + text[m.copied:]
+}
+
+type mover struct {
+	text   string
+	move   func(at, value string) string
+	dec    *json.Decoder
+	out    strings.Builder
+	copied int // how much of text is in out
+}
+
+// value reads one value, whose place in the document is at.
+func (m *mover) value(at string) error {
+	before := m.dec.InputOffset()
+	token, err := m.dec.Token()
+	if err != nil {
+		return err
+	}
+	switch token := token.(type) {
+	case string:
+		next := m.move(at, token)
+		if next == token {
+			return nil
+		}
+		quoted, err := json.Marshal(next)
+		if err != nil {
+			return err
+		}
+		start := int(before) + strings.IndexByte(m.text[before:], '"')
+		m.out.WriteString(m.text[m.copied:start])
+		m.out.Write(quoted)
+		m.copied = int(m.dec.InputOffset())
+	case json.Delim:
+		for m.dec.More() {
+			below := at + "[]"
+			if token == '{' {
+				name, err := m.dec.Token()
+				if err != nil {
+					return err
+				}
+				below = strings.TrimPrefix(fmt.Sprintf("%s.%s", at, name), ".")
+			}
+			if err := m.value(below); err != nil {
+				return err
+			}
+		}
+		_, err := m.dec.Token()
+		return err
+	}
+	return nil
 }
 
 func endExportOperation(tx store.Conn, op string) error {

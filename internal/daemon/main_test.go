@@ -4,6 +4,8 @@ import (
 	"os"
 	"syscall"
 	"testing"
+
+	"github.com/arafathusayn/herdsman/internal/agenttest"
 )
 
 // TestMain runs the package's tests with plain fsync(2) behind the fsync
@@ -16,7 +18,7 @@ import (
 // Tests that make fsync fail or count its calls replace the hook as before.
 func TestMain(m *testing.M) {
 	fsync = plainFsync
-	os.Exit(m.Run())
+	os.Exit(agenttest.Main(m))
 }
 
 // plainFsync is fsync(2) on f's descriptor, without Fd's side effect of

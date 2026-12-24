@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
+	"github.com/arafathusayn/herdsman/internal/sys"
 )
 
 // ConfigFile is the per-folder configuration file that records a binding.
@@ -584,5 +585,17 @@ func replaceFile(path, text string, mode os.FileMode) (err error) {
 	if err = tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	if err = os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	return syncFolder(filepath.Dir(path))
 }
+
+// syncFolder makes a rename or a removal in dir durable, where the file system
+// can: the config is in the user's own folder.
+func syncFolder(dir string) error {
+	return sys.SyncDir(dir, fsyncFolder)
+}
+
+// fsyncFolder is replaced by the tests that prove what happens when it fails.
+var fsyncFolder = (*os.File).Sync

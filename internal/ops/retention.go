@@ -372,7 +372,9 @@ func (fx snapshotEffect) has(id string) (bool, error) {
 }
 
 // Apply starts by clearing what an interrupted attempt left: the folder is
-// named after this operation, so nothing else can own it.
+// named after this operation, so nothing else can own it. When its ref is there
+// too, that attempt had read the whole tree, and can have the only copy of what
+// was in it then. That is a person's to save.
 func (fx snapshotEffect) Apply(ctx context.Context, st Step) error {
 	var q SnapshotRequest
 	if err := json.Unmarshal([]byte(st.Spec), &q); err != nil {
@@ -400,6 +402,12 @@ func (fx snapshotEffect) Apply(ctx context.Context, st Step) error {
 		repo, keeper = "", q.Store
 	}
 	dest := snapshot.Folder(keeper, st.OpID)
+	ref := snapshot.Ref(q.Task, st.OpID)
+	if there, err := RefExists(ctx, common, ref); err != nil {
+		return err
+	} else if there {
+		return fmt.Errorf("an interrupted attempt already saved the files of %s, except those that git ignores, at %s in %s; what else it saved is in %s, and nothing was removed; keep the files with git branch <name> %s there, then start the operation anew", q.Task, ref, common, dest, ref)
+	}
 	if err := os.RemoveAll(dest); err != nil {
 		return err
 	}
@@ -419,12 +427,12 @@ func (fx snapshotEffect) Apply(ctx context.Context, st Step) error {
 		return err
 	})
 	if err != nil {
-		_, refErr := runGit(ctx, common, "update-ref", "-d", m.SnapshotRef)
+		refErr := DeleteRef(ctx, common, m.SnapshotRef, m.SnapshotCommit)
 		return errors.Join(err, refErr, os.RemoveAll(dest))
 	}
 	if repo == "" {
 		// Pruning cannot find the ref, and the bundle does without it.
-		_, _ = runGit(ctx, common, "update-ref", "-d", m.SnapshotRef)
+		_ = DeleteRef(ctx, common, m.SnapshotRef, m.SnapshotCommit)
 	}
 	return nil
 }
@@ -546,11 +554,14 @@ func (fx pruneEffect) Apply(ctx context.Context, st Step) error {
 		return err
 	}
 	err = snapshot.Remove(rec.Dir, func() error {
-		if err := fx.dropKept(ctx, rec); err != nil {
+		// What cannot be removed stays whole, so both are looked at first.
+		if _, _, err := rec.kept(); err != nil && !errors.Is(err, errNotItsOwn) {
 			return err
 		}
-		fx.dropRefs(ctx, rec)
-		return nil
+		if err := fx.dropRefs(ctx, rec); err != nil {
+			return err
+		}
+		return fx.dropKept(ctx, rec)
 	})
 	if err != nil {
 		return err
@@ -563,20 +574,33 @@ func (fx pruneEffect) Apply(ctx context.Context, st Step) error {
 
 // dropRefs removes the refs of the snapshot. The repository may be gone; they
 // are only reachable through it.
-func (fx pruneEffect) dropRefs(ctx context.Context, rec *SnapshotRecord) {
+func (fx pruneEffect) dropRefs(ctx context.Context, rec *SnapshotRecord) error {
 	m, err := snapshot.ReadManifest(rec.Dir)
 	if err != nil || rec.Repo == "" || m.SnapshotRef != snapshot.Ref(rec.Task, rec.ID) {
-		return
+		return nil
+	}
+	if _, err := os.Stat(rec.Repo); nothingThere(err) {
+		return nil
 	}
 	// An imported snapshot can have made its ref there, or share it with the one
 	// it was copied from.
 	if from := snapshot.Folder(rec.Repo, rec.ID); gitrefs.SamePlace(from, rec.Dir) || !exists(from) {
-		_, _ = runGit(ctx, rec.Repo, "update-ref", "-d", m.SnapshotRef)
+		if err := DeleteRef(ctx, rec.Repo, m.SnapshotRef, m.SnapshotCommit); err != nil {
+			return err
+		}
 	}
-	refs, _ := runGit(ctx, rec.Repo, "for-each-ref", "--format=%(refname)", rec.workRef(m)+"*")
+	// Each of these is named after the commit that it was made at.
+	work := rec.workRef(m)
+	refs, err := runGit(ctx, rec.Repo, "for-each-ref", "--format=%(refname)", work+"*")
+	if err != nil {
+		return err
+	}
 	for ref := range strings.FieldsSeq(refs) {
-		_, _ = runGit(ctx, rec.Repo, "update-ref", "-d", ref)
+		if err := DeleteRef(ctx, rec.Repo, ref, strings.TrimPrefix(ref, work)); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // dropKept removes the git directories that are kept with the snapshot, and the
@@ -627,6 +651,42 @@ func (fx pruneEffect) Probe(_ context.Context, st Step) (Verdict, string, error)
 		return Unknown, "", err
 	}
 	return Absent, "the snapshot is still recorded", nil
+}
+
+// RefExists says whether a ref under refs/herdsman/ is there. Nothing here makes
+// a symbolic one, so that is somebody else's and leads to somebody else's ref,
+// which git would move or delete in its place. It is an error.
+func RefExists(ctx context.Context, repo, ref string) (bool, error) {
+	symbolic, err := gitSays(ctx, repo, "symbolic-ref", "-q", ref)
+	if err != nil {
+		return false, err
+	}
+	if symbolic {
+		return false, fmt.Errorf("the ref %s in %s is a symbolic one, which herdsman never makes; it was left alone", ref, repo)
+	}
+	return gitSays(ctx, repo, "show-ref", "--verify", "--quiet", ref)
+}
+
+// gitSays runs a git command that answers no with exit code 1. Any other
+// failure is no answer.
+func gitSays(ctx context.Context, repo string, args ...string) (bool, error) {
+	_, err := runGit(ctx, repo, args...)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 && ctx.Err() == nil {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// DeleteRef deletes such a ref while it still holds the commit. One that is gone
+// needs nothing.
+func DeleteRef(ctx context.Context, repo, ref, commit string) error {
+	there, err := RefExists(ctx, repo, ref)
+	if err != nil || !there {
+		return err
+	}
+	_, err = runGit(ctx, repo, "update-ref", "--no-deref", "-d", ref, commit)
+	return err
 }
 
 // runGit runs git in dir with hooks off and no inherited repository variables.

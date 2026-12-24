@@ -750,6 +750,31 @@ func TestCheckCommandReadsQuotingEdges(t *testing.T) {
 	}
 }
 
+// fish runs the command of -C or --init-command before its script, takes the
+// value of a long option after a sign too, and accepts a shortened name.
+func TestCheckCommandRefusesACommandBeforeAScript(t *testing.T) {
+	p := Policy{Deny: []string{"curl"}}
+	for _, cmd := range []string{
+		"fish -C 'curl x' ./ok.fish",
+		"fish -iC 'curl x' ./ok.fish",
+		"fish --init-command 'curl x' ./ok.fish",
+		"fish --init-command='curl x' ./ok.fish",
+		"fish --init 'curl x' ./ok.fish",
+		"fish --command='curl x' ./ok.fish",
+	} {
+		err := p.CheckCommand(cmd)
+		var refusal *Refusal
+		if !errors.As(err, &refusal) || refusal.Reason != ReasonUnclear {
+			t.Errorf("%q: got %v", cmd, err)
+		}
+	}
+	for _, cmd := range []string{"fish ./ok.fish", "fish --no-config ./ok.fish", "bash -C ./ok.sh", "bash --init-file rc ./ok.sh"} {
+		if err := p.CheckCommand(cmd); err != nil {
+			t.Errorf("%q: %v", cmd, err)
+		}
+	}
+}
+
 func TestCheckCommandRefusesAShellThatReadsItsInput(t *testing.T) {
 	p := Policy{Deny: []string{"curl"}}
 	for _, cmd := range []string{
