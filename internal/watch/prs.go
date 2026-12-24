@@ -131,10 +131,7 @@ func PRs(ctx context.Context, env Env, d Deps) int {
 			if baseline {
 				// A baseline is silent, except for a pull request that is already merged.
 				if hasLine(st.path(old), "state MERGED") {
-					line := fmt.Sprintf("PR %s NEW state MERGED", n)
-					if !events.add(line) {
-						markers = append(markers, fmt.Sprintf("PR #%s delta truncated after %s", n, events.reason))
-					}
+					events.keep(fmt.Sprintf("PR %s NEW state MERGED", n))
 				}
 				continue
 			}
@@ -142,7 +139,17 @@ func PRs(ctx context.Context, env Env, d Deps) int {
 				continue
 			}
 			// Wake only on what needs a decision: comments, reviews, heads, state,
-			// failed checks, and the named checks reaching SUCCESS.
+			// failed checks, and the named checks reaching SUCCESS. The state and
+			// the head come first, and the limits cut only the comments and
+			// reviews: the snapshot is saved, so a line that is cut never comes
+			// again.
+			for _, kind := range []string{"state ", "head "} {
+				for _, l := range added.lines {
+					if strings.HasPrefix(l, kind) {
+						events.keep(fmt.Sprintf("PR %s NEW %s", n, l))
+					}
+				}
+			}
 			var checks []string
 			reason := ""
 			if added.truncated {
@@ -150,7 +157,7 @@ func PRs(ctx context.Context, env Env, d Deps) int {
 			}
 			dropped := false
 			for _, l := range added.lines {
-				if strings.HasPrefix(l, "check ") {
+				if ofView(l) {
 					if wanted.MatchString(l) {
 						checks = append(checks, l)
 					}
@@ -164,12 +171,7 @@ func PRs(ctx context.Context, env Env, d Deps) int {
 				}
 			}
 			for _, l := range checks {
-				if !events.add(fmt.Sprintf("PR %s NEW %s", n, l)) {
-					dropped = true
-					if reason == "" {
-						reason = events.reason
-					}
-				}
+				events.keep(fmt.Sprintf("PR %s NEW %s", n, l))
 			}
 			if added.truncated || dropped {
 				markers = append(markers, fmt.Sprintf("PR #%s delta truncated after %s", n, reason))
@@ -283,9 +285,20 @@ func (d *delta) add(l string) bool {
 		d.truncated, d.reason = true, deltaBytes
 		return false
 	}
+	d.keep(l)
+	return true
+}
+
+// keep adds a line that the limits never cut.
+func (d *delta) keep(l string) {
 	d.lines = append(d.lines, l)
 	d.bytes += len(l) + 1
-	return true
+}
+
+// ofView reports whether a snapshot line is one of prView's: the state, the
+// head or a check. They are few, unlike the comments and reviews.
+func ofView(l string) bool {
+	return strings.HasPrefix(l, "state ") || strings.HasPrefix(l, "head ") || strings.HasPrefix(l, "check ")
 }
 
 // runWriter is an external sort: lines are buffered up to runLines, each
@@ -691,7 +704,10 @@ func addedSince(path, next string) (delta, error) {
 	cur.next()
 	var out delta
 	keep := func() {
-		if cur.line != "" {
+		switch {
+		case ofView(cur.line):
+			out.keep(cur.line)
+		case cur.line != "":
 			out.add(cur.line)
 		}
 		cur.next()
