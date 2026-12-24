@@ -209,9 +209,17 @@ func (s *messageService) GetSetup(ctx context.Context, req *daemonv1.GetSetupReq
 	return res, nil
 }
 
+func omittedTarget(x *daemonv1.OmittedTarget) *OmittedTarget {
+	if x == nil {
+		return nil
+	}
+	return &OmittedTarget{Absent: x.GetAbsent(), RemoveSHA256: x.GetRemoveSha256()}
+}
+
 func (s *messageService) PutSetup(ctx context.Context, req *daemonv1.PutSetupRequest) (*daemonv1.PutSetupResponse, error) {
 	q := SetupRequest{Rules: req.GetRules(), Binary: req.GetBinary(), PolicyVerified: req.GetPolicyVerified(),
-		Boundary: rawJSON(req.GetBoundaryJson()), WatchTargets: rawJSON(req.GetWatchTargetsJson()), ResumeTargets: rawJSON(req.GetResumeTargetsJson())}
+		Boundary: rawJSON(req.GetBoundaryJson()), WatchTargets: rawJSON(req.GetWatchTargetsJson()), ResumeTargets: rawJSON(req.GetResumeTargetsJson()),
+		WatchOmitted: omittedTarget(req.GetWatchTargetsOmitted()), ResumeOmitted: omittedTarget(req.GetResumeTargetsOmitted())}
 	for _, p := range req.GetProbes() {
 		q.Probes = append(q.Probes, Probe{Identity: rawJSON(p.GetIdentityJson()), InboxWriteDenied: p.GetInboxWriteDenied(),
 			SocketConnectDenied: p.GetSocketConnectDenied(), RecordedBy: p.GetRecordedBy()})

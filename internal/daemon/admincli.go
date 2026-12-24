@@ -524,11 +524,26 @@ func (a *AdminEnv) setup(ctx context.Context, c *Client, privateHome string, arg
 	if !ok {
 		return a.fail(fmt.Errorf("no route %s in %s", route, privateHome))
 	}
-	for i, raw := range []json.RawMessage{q.WatchTargets, q.ResumeTargets} {
+	// The daemon compares what is seen here with the files before it changes
+	// one: another setup may have saved them while the questions were open.
+	for i, x := range []struct {
+		targets json.RawMessage
+		saw     **OmittedTarget
+	}{{q.WatchTargets, &q.WatchOmitted}, {q.ResumeTargets, &q.ResumeOmitted}} {
 		p := filepath.Join(entry.Inbox, targetFiles[i])
-		if len(raw) > 0 || !mayExist(p) {
+		if len(x.targets) > 0 {
 			continue
 		}
+		if !mayExist(p) {
+			*x.saw = &OmittedTarget{Absent: true}
+			continue
+		}
+		sum, err := targetSum(p)
+		if err != nil {
+			fmt.Fprintf(a.Stderr, "herdsman daemon setup: nothing recorded; %s cannot be read (%v): look at it yourself, then run setup again\n", p, err)
+			return 2
+		}
+		*x.saw = &OmittedTarget{RemoveSHA256: sum}
 		yes, ok := ask("Remove " + p + " (" + targetOption(targetFiles[i]) + " was left out)?")
 		if !ok {
 			return a.noAnswer(timeout)
