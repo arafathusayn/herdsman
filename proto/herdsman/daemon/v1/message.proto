@@ -353,6 +353,9 @@ message GetSetupResponse {
   repeated InventoryAgent inventory = 2;
   // The current proof as JSON; empty when there is none.
   string proof_json = 3;
+  // The route's inbox and epoch, for the expected fields of PutSetupRequest.
+  string inbox = 4;
+  string epoch = 5;
 }
 
 // InventoryAgent is one live agent on the route's Herdr server.
@@ -403,6 +406,11 @@ message PutSetupRequest {
   OmittedTarget watch_targets_omitted = 10;
   // Set only when resume_targets_json is empty.
   OmittedTarget resume_targets_omitted = 11;
+  // The inbox and epoch the person was shown by GetSetup. Another route may
+  // have taken the name since then; one that differs refuses the setup. An
+  // empty field is not compared.
+  string expected_inbox = 12;
+  string expected_epoch = 13;
 }
 
 message PutSetupResponse {

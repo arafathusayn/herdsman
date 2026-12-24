@@ -2428,7 +2428,10 @@ type GetSetupResponse struct {
 	Version   *v1.Version            `protobuf:"bytes,1,opt,name=version,proto3" json:"version,omitempty"`
 	Inventory []*InventoryAgent      `protobuf:"bytes,2,rep,name=inventory,proto3" json:"inventory,omitempty"`
 	// The current proof as JSON; empty when there is none.
-	ProofJson     string `protobuf:"bytes,3,opt,name=proof_json,json=proofJson,proto3" json:"proof_json,omitempty"`
+	ProofJson string `protobuf:"bytes,3,opt,name=proof_json,json=proofJson,proto3" json:"proof_json,omitempty"`
+	// The route's inbox and epoch, for the expected fields of PutSetupRequest.
+	Inbox         string `protobuf:"bytes,4,opt,name=inbox,proto3" json:"inbox,omitempty"`
+	Epoch         string `protobuf:"bytes,5,opt,name=epoch,proto3" json:"epoch,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2480,6 +2483,20 @@ func (x *GetSetupResponse) GetInventory() []*InventoryAgent {
 func (x *GetSetupResponse) GetProofJson() string {
 	if x != nil {
 		return x.ProofJson
+	}
+	return ""
+}
+
+func (x *GetSetupResponse) GetInbox() string {
+	if x != nil {
+		return x.Inbox
+	}
+	return ""
+}
+
+func (x *GetSetupResponse) GetEpoch() string {
+	if x != nil {
+		return x.Epoch
 	}
 	return ""
 }
@@ -2702,8 +2719,13 @@ type PutSetupRequest struct {
 	WatchTargetsOmitted *OmittedTarget `protobuf:"bytes,10,opt,name=watch_targets_omitted,json=watchTargetsOmitted,proto3" json:"watch_targets_omitted,omitempty"`
 	// Set only when resume_targets_json is empty.
 	ResumeTargetsOmitted *OmittedTarget `protobuf:"bytes,11,opt,name=resume_targets_omitted,json=resumeTargetsOmitted,proto3" json:"resume_targets_omitted,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// The inbox and epoch the person was shown by GetSetup. Another route may
+	// have taken the name since then; one that differs refuses the setup. An
+	// empty field is not compared.
+	ExpectedInbox string `protobuf:"bytes,12,opt,name=expected_inbox,json=expectedInbox,proto3" json:"expected_inbox,omitempty"`
+	ExpectedEpoch string `protobuf:"bytes,13,opt,name=expected_epoch,json=expectedEpoch,proto3" json:"expected_epoch,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PutSetupRequest) Reset() {
@@ -2811,6 +2833,20 @@ func (x *PutSetupRequest) GetResumeTargetsOmitted() *OmittedTarget {
 		return x.ResumeTargetsOmitted
 	}
 	return nil
+}
+
+func (x *PutSetupRequest) GetExpectedInbox() string {
+	if x != nil {
+		return x.ExpectedInbox
+	}
+	return ""
+}
+
+func (x *PutSetupRequest) GetExpectedEpoch() string {
+	if x != nil {
+		return x.ExpectedEpoch
+	}
+	return ""
 }
 
 type PutSetupResponse struct {
@@ -4950,12 +4986,14 @@ const file_herdsman_daemon_v1_message_proto_rawDesc = "" +
 	"\x06target\x18\x01 \x01(\tR\x06target\x12\x16\n" +
 	"\x06owners\x18\x02 \x03(\tR\x06owners\"B\n" +
 	"\x0fGetSetupRequest\x12/\n" +
-	"\x05route\x18\x01 \x01(\v2\x19.herdsman.core.v1.RouteIdR\x05route\"\xa8\x01\n" +
+	"\x05route\x18\x01 \x01(\v2\x19.herdsman.core.v1.RouteIdR\x05route\"\xd4\x01\n" +
 	"\x10GetSetupResponse\x123\n" +
 	"\aversion\x18\x01 \x01(\v2\x19.herdsman.core.v1.VersionR\aversion\x12@\n" +
 	"\tinventory\x18\x02 \x03(\v2\".herdsman.daemon.v1.InventoryAgentR\tinventory\x12\x1d\n" +
 	"\n" +
-	"proof_json\x18\x03 \x01(\tR\tproofJson\"\x95\x01\n" +
+	"proof_json\x18\x03 \x01(\tR\tproofJson\x12\x14\n" +
+	"\x05inbox\x18\x04 \x01(\tR\x05inbox\x12\x14\n" +
+	"\x05epoch\x18\x05 \x01(\tR\x05epoch\"\x95\x01\n" +
 	"\x0eInventoryAgent\x12\x12\n" +
 	"\x04pane\x18\x01 \x01(\tR\x04pane\x12!\n" +
 	"\fsession_json\x18\x02 \x01(\tR\vsessionJson\x12\x14\n" +
@@ -4969,7 +5007,7 @@ const file_herdsman_daemon_v1_message_proto_rawDesc = "" +
 	"recordedBy\"L\n" +
 	"\rOmittedTarget\x12\x16\n" +
 	"\x06absent\x18\x01 \x01(\bR\x06absent\x12#\n" +
-	"\rremove_sha256\x18\x02 \x01(\tR\fremoveSha256\"\x98\x04\n" +
+	"\rremove_sha256\x18\x02 \x01(\tR\fremoveSha256\"\xe6\x04\n" +
 	"\x0fPutSetupRequest\x12/\n" +
 	"\x05route\x18\x01 \x01(\v2\x19.herdsman.core.v1.RouteIdR\x05route\x12\x14\n" +
 	"\x05rules\x18\x02 \x03(\tR\x05rules\x12\x16\n" +
@@ -4982,7 +5020,9 @@ const file_herdsman_daemon_v1_message_proto_rawDesc = "" +
 	"\adry_run\x18\t \x01(\bR\x06dryRun\x12U\n" +
 	"\x15watch_targets_omitted\x18\n" +
 	" \x01(\v2!.herdsman.daemon.v1.OmittedTargetR\x13watchTargetsOmitted\x12W\n" +
-	"\x16resume_targets_omitted\x18\v \x01(\v2!.herdsman.daemon.v1.OmittedTargetR\x14resumeTargetsOmitted\"\x96\x01\n" +
+	"\x16resume_targets_omitted\x18\v \x01(\v2!.herdsman.daemon.v1.OmittedTargetR\x14resumeTargetsOmitted\x12%\n" +
+	"\x0eexpected_inbox\x18\f \x01(\tR\rexpectedInbox\x12%\n" +
+	"\x0eexpected_epoch\x18\r \x01(\tR\rexpectedEpoch\"\x96\x01\n" +
 	"\x10PutSetupResponse\x123\n" +
 	"\aversion\x18\x01 \x01(\v2\x19.herdsman.core.v1.VersionR\aversion\x12!\n" +
 	"\fproof_sha256\x18\x02 \x01(\tR\vproofSha256\x12*\n" +

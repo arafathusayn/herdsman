@@ -369,7 +369,7 @@ func (c *Client) GetSetup(ctx context.Context, route string) (SetupInventory, er
 	if err != nil {
 		return SetupInventory{}, err
 	}
-	out := SetupInventory{Inventory: []InventoryAgent{}}
+	out := SetupInventory{Inventory: []InventoryAgent{}, Inbox: res.GetInbox(), Epoch: res.GetEpoch()}
 	for _, a := range res.GetInventory() {
 		out.Inventory = append(out.Inventory, InventoryAgent{Pane: a.GetPane(), Session: rawJSON(a.GetSessionJson()), Agent: a.GetAgent()})
 	}
@@ -386,7 +386,8 @@ func (c *Client) GetSetup(ctx context.Context, route string) (SetupInventory, er
 // PutSetup records the human's setup proof.
 func (c *Client) PutSetup(ctx context.Context, route string, q SetupRequest) (SetupResult, error) {
 	req := &daemonv1.PutSetupRequest{Route: routeID(route), Rules: q.Rules, Binary: q.Binary, PolicyVerified: q.PolicyVerified,
-		BoundaryJson: string(q.Boundary), WatchTargetsJson: string(q.WatchTargets), ResumeTargetsJson: string(q.ResumeTargets)}
+		BoundaryJson: string(q.Boundary), WatchTargetsJson: string(q.WatchTargets), ResumeTargetsJson: string(q.ResumeTargets),
+		ExpectedInbox: q.ExpectedInbox, ExpectedEpoch: q.ExpectedEpoch}
 	if x := q.WatchOmitted; x != nil {
 		req.WatchTargetsOmitted = &daemonv1.OmittedTarget{Absent: x.Absent, RemoveSha256: x.RemoveSHA256}
 	}

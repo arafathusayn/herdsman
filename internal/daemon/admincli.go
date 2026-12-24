@@ -284,7 +284,7 @@ func RunDaemon(a *AdminEnv, args []string) int {
 	case "route":
 		return a.route(ctx, c, rest)
 	case "setup":
-		return a.setup(ctx, c, ph, rest)
+		return a.setup(ctx, c, rest)
 	case "pair":
 		return a.pair(ctx, c, rest)
 	case "credential":
@@ -432,7 +432,7 @@ var boundaryFields = []string{"private_home", "inventory_current", "human_checke
 // asks the human to confirm each boundary field, and writes the version
 // 2 proof. It removes a target file whose option was left out only when the
 // human says so. It refuses without an attended terminal.
-func (a *AdminEnv) setup(ctx context.Context, c *Client, privateHome string, args []string) int {
+func (a *AdminEnv) setup(ctx context.Context, c *Client, args []string) int {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		return a.usage("setup <route> --rule <file>...")
 	}
@@ -486,6 +486,12 @@ func (a *AdminEnv) setup(ctx context.Context, c *Client, privateHome string, arg
 	if err != nil {
 		return a.fail(err)
 	}
+	// The daemon compares no empty field, so without both the answers could
+	// go to another route.
+	if inv.Inbox == "" || inv.Epoch == "" {
+		fmt.Fprintf(a.Stderr, "herdsman daemon setup: nothing recorded; the daemon did not say which route %s is now (its inbox and epoch): run setup again\n", route)
+		return 2
+	}
 	fmt.Fprintln(a.Stdout, "Live agents on the route's Herdr server:")
 	for _, x := range inv.Inventory {
 		fmt.Fprintf(a.Stdout, "  %s %s %s\n", x.Pane, x.Agent, x.Session)
@@ -516,21 +522,15 @@ func (a *AdminEnv) setup(ctx context.Context, c *Client, privateHome string, arg
 		return a.noAnswer(timeout)
 	}
 	q.PolicyVerified = verified
-	rf, err := ReadRoutes(privateHome)
-	if err != nil {
-		return a.fail(err)
-	}
-	entry, ok := rf.Routes[route]
-	if !ok {
-		return a.fail(fmt.Errorf("no route %s in %s", route, privateHome))
-	}
-	// The daemon compares what is seen here with the files before it changes
-	// one: another setup may have saved them while the questions were open.
+	// The daemon compares what is seen here with the route and its files before
+	// it changes one: while the questions are open another setup may save them,
+	// and another route may take the name.
+	q.ExpectedInbox, q.ExpectedEpoch = inv.Inbox, inv.Epoch
 	for i, x := range []struct {
 		targets json.RawMessage
 		saw     **OmittedTarget
 	}{{q.WatchTargets, &q.WatchOmitted}, {q.ResumeTargets, &q.ResumeOmitted}} {
-		p := filepath.Join(entry.Inbox, targetFiles[i])
+		p := filepath.Join(inv.Inbox, targetFiles[i])
 		if len(x.targets) > 0 {
 			continue
 		}

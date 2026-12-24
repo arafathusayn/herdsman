@@ -198,7 +198,7 @@ func (s *messageService) GetSetup(ctx context.Context, req *daemonv1.GetSetupReq
 	if e := s.d.getSetup(ctx, req.GetRoute().GetValue(), &out); e != nil {
 		return nil, rpcFailure(ctx, e)
 	}
-	res := &daemonv1.GetSetupResponse{Version: s.contract()}
+	res := &daemonv1.GetSetupResponse{Version: s.contract(), Inbox: out.Inbox, Epoch: out.Epoch}
 	for _, a := range out.Inventory {
 		res.Inventory = append(res.Inventory, &daemonv1.InventoryAgent{Pane: a.Pane, SessionJson: string(a.Session), Agent: a.Agent, Runtime: tuiRef(a.Pane)})
 	}
@@ -219,7 +219,8 @@ func omittedTarget(x *daemonv1.OmittedTarget) *OmittedTarget {
 func (s *messageService) PutSetup(ctx context.Context, req *daemonv1.PutSetupRequest) (*daemonv1.PutSetupResponse, error) {
 	q := SetupRequest{Rules: req.GetRules(), Binary: req.GetBinary(), PolicyVerified: req.GetPolicyVerified(),
 		Boundary: rawJSON(req.GetBoundaryJson()), WatchTargets: rawJSON(req.GetWatchTargetsJson()), ResumeTargets: rawJSON(req.GetResumeTargetsJson()),
-		WatchOmitted: omittedTarget(req.GetWatchTargetsOmitted()), ResumeOmitted: omittedTarget(req.GetResumeTargetsOmitted())}
+		WatchOmitted: omittedTarget(req.GetWatchTargetsOmitted()), ResumeOmitted: omittedTarget(req.GetResumeTargetsOmitted()),
+		ExpectedInbox: req.GetExpectedInbox(), ExpectedEpoch: req.GetExpectedEpoch()}
 	for _, p := range req.GetProbes() {
 		q.Probes = append(q.Probes, Probe{Identity: rawJSON(p.GetIdentityJson()), InboxWriteDenied: p.GetInboxWriteDenied(),
 			SocketConnectDenied: p.GetSocketConnectDenied(), RecordedBy: p.GetRecordedBy()})

@@ -469,6 +469,8 @@ func (r *Route) resetEpoch(epoch string) error {
 type SetupInventory struct {
 	Inventory []InventoryAgent `json:"inventory"`
 	Proof     *SetupV2         `json:"proof,omitempty"`
+	Inbox     string           `json:"inbox"`
+	Epoch     string           `json:"epoch"`
 }
 
 // InventoryAgent is one live agent of the inventory.
@@ -486,6 +488,14 @@ func (d *Daemon) getSetup(parent context.Context, name string, out *SetupInvento
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	out.Inventory = []InventoryAgent{}
+	out.Inbox = rt.inbox
+	current := func() *APIError {
+		out.Epoch = rt.epoch
+		if doc, ok := rt.readSetup(); ok {
+			out.Proof = doc
+		}
+		return nil
+	}
 	if c := d.coreRT(); c != nil && d.channelOnCore(name) {
 		// A route on herdr-core: the shared-core inventory of section 6,
 		// every terminal its rule calls a fault, named by address and
@@ -500,13 +510,7 @@ func (d *Daemon) getSetup(parent context.Context, name string, out *SetupInvento
 			agent, _ := u.Agent.(string)
 			out.Inventory = append(out.Inventory, InventoryAgent{Pane: u.Pane, Session: u.Session, Agent: agent})
 		}
-		_ = rt.do(parent, func() *APIError {
-			if doc, ok := rt.readSetup(); ok {
-				out.Proof = doc
-			}
-			return nil
-		})
-		return nil
+		return rt.do(parent, current)
 	}
 	agents, err := d.herdrFor(name).AgentList(ctx)
 	if err != nil {
@@ -522,13 +526,7 @@ func (d *Daemon) getSetup(parent context.Context, name string, out *SetupInvento
 		}
 		out.Inventory = append(out.Inventory, ia)
 	}
-	_ = rt.do(parent, func() *APIError {
-		if doc, ok := rt.readSetup(); ok {
-			out.Proof = doc
-		}
-		return nil
-	})
-	return nil
+	return rt.do(parent, current)
 }
 
 func (d *Daemon) putSetup(ctx context.Context, name string, q SetupRequest, res *SetupResult) *APIError {
