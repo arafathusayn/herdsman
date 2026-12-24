@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/sdk/config"
-	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 )
 
 // identityTimeout bounds each git call that names a repository.
@@ -27,29 +26,49 @@ const identityTimeout = 10 * time.Second
 // Load is config.Load with the user's settings for the repository at
 // opts.RepoRoot applied. opts.ProjectKey, when set, is the repository's name
 // already known. Git runs only when it is not and the user's file has settings
-// for some repository. If git then cannot name this one, Load fails, because a
-// limit written for it could otherwise be missed without a word.
+// for some repository. If git then cannot name this one, Load fails with an
+// UnnamedError, because a limit written for it could otherwise be missed
+// without a word.
 func Load(opts config.Options) (*config.Result, error) {
+	return LoadNamed(opts, Key)
+}
+
+// UnnamedError says that the user's file has settings for single repositories
+// and that it is not known which of them are this one's.
+type UnnamedError struct {
+	UserPath string
+	Err      error
+}
+
+func (e *UnnamedError) Error() string {
+	return fmt.Sprintf("%s has settings for single repositories: %v", e.UserPath, e.Err)
+}
+
+func (e *UnnamedError) Unwrap() error { return e.Err }
+
+// LoadNamed is Load with name in place of Key, for a caller that may start no
+// process or that remembers names.
+func LoadNamed(opts config.Options, name func(root string) (string, error)) (*config.Result, error) {
 	result, err := config.Load(opts)
 	if err != nil || opts.RepoRoot == "" && opts.ProjectKey == "" || result.UserPath == "" {
 		return result, err
 	}
-	user, err := config.ReadFile(result.UserPath)
+	projects, err := config.ProjectKeys(result.UserPath)
 	if err != nil {
 		return nil, err
 	}
-	if len(user.Config.GetProjects()) == 0 {
+	if len(projects) == 0 {
 		return result, nil
 	}
-	name := opts.ProjectKey
-	if name == "" {
-		if name, err = Key(opts.RepoRoot); err != nil {
-			return nil, err
+	key := opts.ProjectKey
+	if key == "" {
+		if key, err = name(opts.RepoRoot); err != nil {
+			return nil, &UnnamedError{UserPath: result.UserPath, Err: fmt.Errorf("%w; make this work, or take those settings out: git -C %s remote get-url origin", err, opts.RepoRoot)}
 		}
 	}
-	written, err := spelling(name, user.Config.GetProjects())
+	written, err := spelling(key, projects)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", result.UserPath, err)
+		return nil, &UnnamedError{UserPath: result.UserPath, Err: err}
 	}
 	if written == opts.ProjectKey {
 		return result, nil
@@ -61,12 +80,12 @@ func Load(opts config.Options) (*config.Result, error) {
 // spelling is how the user's file writes the repository's name, or empty when
 // it has no settings for it. Hosts treat a name in any letter case as the same
 // repository, so a name that differs only in case applies when none is exact.
-func spelling(name string, projects map[string]*configv1.Config) (string, error) {
-	if _, exact := projects[name]; exact {
+func spelling(name string, projects []string) (string, error) {
+	if slices.Contains(projects, name) {
 		return name, nil
 	}
 	var found []string
-	for written := range projects {
+	for _, written := range projects {
 		if strings.EqualFold(written, name) {
 			found = append(found, written)
 		}

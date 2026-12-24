@@ -2,6 +2,7 @@ package repoconfig
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -109,8 +110,10 @@ func TestLoadFailsWhenTheRepositoryCannotBeNamed(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(broken, ".git"), []byte("gitdir: /nonexistent\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Load(options(t, broken, override)); err == nil {
-		t.Fatal("the overrides were skipped without a word")
+	_, err := Load(options(t, broken, override))
+	var unnamed *UnnamedError
+	if !errors.As(err, &unnamed) || !strings.Contains(err.Error(), "config.toml has settings for single repositories") || !strings.Contains(err.Error(), "git -C "+broken+" remote get-url origin") {
+		t.Fatalf("the overrides were skipped without a word: %v", err)
 	}
 	t.Setenv("PATH", t.TempDir())
 	if _, err := Load(options(t, repositoryFolder(t), override)); err == nil {
@@ -126,6 +129,51 @@ func TestLoadAsksGitOnlyForOverrides(t *testing.T) {
 		if _, err := Load(options(t, repositoryFolder(t), text)); err != nil {
 			t.Fatalf("%q: %v", text, err)
 		}
+	}
+}
+
+// The names are enough to choose a repository's settings, so a value of a wrong
+// type stops only the repository it was written for.
+func TestAWrongValueStopsOnlyItsOwnRepository(t *testing.T) {
+	text := override + "[projects.\"github.com/acme/other\".runtime.core]\nready_timeout = [1]\n[projects.\"github.com/acme/other\".suggest]\nsources = 5\n"
+	if got := profile(t, options(t, repository(t, "https://github.com/acme/app.git"), text)); got != "restricted" {
+		t.Fatalf("profile %q", got)
+	}
+	if got := profile(t, options(t, repository(t, ""), text)); got != "" {
+		t.Fatalf("a repository with no origin: profile %q", got)
+	}
+	if _, err := Load(options(t, repository(t, "https://github.com/acme/other.git"), text)); err == nil || !strings.Contains(err.Error(), "ready_timeout") {
+		t.Fatalf("its own repository: %v", err)
+	}
+}
+
+func TestLoadSaysWhichKeysAnOverrideSet(t *testing.T) {
+	root := repository(t, "https://github.com/acme/app.git")
+	text := "[runtime]\nbackend = \"herdr-tui\"\n[runtime.core]\nready_timeout = \"5s\"\nconnect_timeout = \"6s\"\n" +
+		"[projects.\"github.com/Acme/App\".runtime]\nbackend = \"herdr-core\"\n[projects.\"github.com/Acme/App\".runtime.core]\nready_timeout = \"7s\"\n"
+	if err := os.WriteFile(filepath.Join(root, "herdsman.config.toml"), []byte("[runtime]\nbackend = \"herdr-tui\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Load(options(t, root, text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, err := result.Overrides()
+	if err != nil || result.ProjectKey != "github.com/Acme/App" || own.GetRuntime().GetBackend() != "herdr-core" {
+		t.Fatalf("%q %v %v", result.ProjectKey, own, err)
+	}
+	// The repository's own file replaced the backend, and nothing overrides the
+	// connect timeout.
+	for key, want := range map[string]bool{"runtime.core.ready_timeout": true, "runtime.core.connect_timeout": false, "runtime.backend": false} {
+		if result.Overridden(key) != want {
+			t.Errorf("%s: overridden %v, source %q", key, !want, result.Sources[key])
+		}
+	}
+	if result, err = Load(options(t, repository(t, ""), text)); err != nil || result.ProjectKey != "" || result.Overridden("runtime.core.ready_timeout") {
+		t.Fatalf("no origin: %v %v", result, err)
+	}
+	if own, err := result.Overrides(); own != nil || err != nil {
+		t.Fatalf("no origin: %v %v", own, err)
 	}
 }
 
