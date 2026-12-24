@@ -32,6 +32,7 @@ const (
 	orphanEnv       = "HERDSMAN_LIMITS_ORPHAN"
 	pidfileEnv      = "HERDSMAN_LIMITS_PIDFILE"
 	fdListEnv       = "HERDSMAN_LIMITS_FD_LIST"
+	fdPathEnv       = "HERDSMAN_LIMITS_FD_PATH"
 	fdProbeEnv      = "HERDSMAN_LIMITS_FD_PROBE"
 	hupHelperEnv    = "HERDSMAN_LIMITS_HUP_HELPER"
 	signalHelperEnv = "HERDSMAN_LIMITS_SIGNAL_HELPER"
@@ -207,16 +208,35 @@ func helperIgnoredHUP() {
 }
 
 func helperProbeFD3() {
-	var st syscall.Stat_t
-	if err := syscall.Fstat(3, &st); err != nil {
-		if errors.Is(err, syscall.EBADF) {
+	path := os.Getenv(fdPathEnv)
+	if path == "" {
+		fmt.Fprintln(os.Stderr, "missing inherited file path")
+		os.Exit(1)
+	}
+	want, err := os.Stat(path)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	f := os.NewFile(3, "fd3")
+	if f == nil {
+		fmt.Fprintln(os.Stderr, "fd3: invalid descriptor")
+		os.Exit(1)
+	}
+	got, err := f.Stat()
+	if err != nil {
+		if errors.Is(err, syscall.EBADF) || errors.Is(err, os.ErrClosed) {
 			fmt.Println("fd3=closed")
 			os.Exit(0)
 		}
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	fmt.Println("fd3=open")
+	if os.SameFile(got, want) {
+		fmt.Println("fd3=open")
+	} else {
+		fmt.Println("fd3=closed")
+	}
 	os.Exit(0)
 }
 
@@ -1536,7 +1556,7 @@ func TestInheritedFDsAreClosedOnExec(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(os.Args[0])
-	cmd.Env = append(os.Environ(), fdListEnv+"=1")
+	cmd.Env = append(os.Environ(), fdListEnv+"=1", fdPathEnv+"="+f.Name())
 	cmd.ExtraFiles = []*os.File{f}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
