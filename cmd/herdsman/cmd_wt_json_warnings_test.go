@@ -98,6 +98,22 @@ func TestDownJSONSaysWhatWasStoppedWhenTheCleanFails(t *testing.T) {
 	}
 }
 
+func TestDownJSONSaysWhyTheStopRequestFailed(t *testing.T) {
+	const failure = "no reply for Teardown"
+	stubWorktree(t, map[string]string{"CleanPlan": safeCleanPlan, "TeardownPlan": stopPlan})
+	code, out, stderr := runVerb(runDown, "a", "-y", "--json")
+	document := decodeOne(t, out)
+	reason, _ := document["error"].(string)
+	if code != 1 || !strings.Contains(reason, failure) || strings.Count(stderr, failure) != 1 {
+		t.Fatalf("code = %d, out = %q, stderr = %q", code, out, stderr)
+	}
+	// A stop that was tried and failed has its reason in its report.
+	stubWorktree(t, map[string]string{"CleanPlan": safeCleanPlan, "TeardownPlan": stopPlan, "Teardown": `{"reports":[{"task":"a","error":"changed"}]}`})
+	if code, out, _ := runVerb(runDown, "a", "-y", "--json"); code != 1 || decodeOne(t, out)["error"] != nil {
+		t.Fatalf("code = %d, out = %q", code, out)
+	}
+}
+
 func TestDownJSONCarriesTheWarningsOfBothHalves(t *testing.T) {
 	const skipped, running = "skipped /tmp/app: not this one", "the task b still runs process 6; stop that by hand"
 	cleanPlan := `{"plans":[{"task":"a"}],"warnings":["` + skipped + `"]}`
