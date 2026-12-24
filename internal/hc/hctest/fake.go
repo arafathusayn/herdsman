@@ -300,9 +300,11 @@ func (c *Core) Live() []map[string]any {
 func (c *Core) Add(labels map[string]string) string {
 	c.mu.Lock()
 	t := c.newTerminal([]string{"sh"}, labels, false, "")
+	addr := t["address"].(string)
+	out := maps.Clone(t)
 	c.mu.Unlock()
-	c.emit(t["address"].(string), "created", maps.Clone(t))
-	return t["address"].(string)
+	c.emit(addr, "created", out)
+	return addr
 }
 
 // AddRemote creates a live terminal on another machine of this core, as hc
@@ -778,8 +780,9 @@ func (c *Core) SetStatus(addr, state string) {
 	t["status"] = st
 	t["status_ms"] = uint64(time.Now().UnixMilli())
 	t["reported"] = true
+	out := maps.Clone(st)
 	c.mu.Unlock()
-	c.emit(addr, "status", maps.Clone(st))
+	c.emit(addr, "status", out)
 }
 
 func (c *Core) send(p map[string]any) (any, *rpcError, func()) {
