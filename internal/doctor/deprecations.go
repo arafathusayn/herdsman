@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -61,8 +62,8 @@ func checkDeprecations(p Probes, table []Deprecation) []Check {
 	for _, d := range table {
 		switch d.Kind {
 		case KindKey:
-			if slices.Contains(keys, d.Name) {
-				found(Warn, d)
+			if used, where := usedIn(keys, d.Name); used {
+				cs = append(cs, Check{Level: Warn, Name: "deprecated", Detail: describe(d, where), Deprecation: &d})
 			}
 		case KindVariable:
 			if p.Getenv(d.Name) != "" {
@@ -90,6 +91,24 @@ func readKeys(p Probes, table []Deprecation) ([]string, error) {
 		return nil, nil
 	}
 	return p.ConfigKeys()
+}
+
+// usedIn looks for a key in the settings in force and in those for single
+// repositories, and names the latter.
+func usedIn(keys []string, name string) (used bool, where string) {
+	var tables []string
+	for _, key := range keys {
+		if key == name {
+			return true, ""
+		}
+		if table, found := strings.CutSuffix(key, `".`+name); found && strings.HasPrefix(key, projectPrefix) {
+			tables = append(tables, "["+table+`"]`)
+		}
+	}
+	if len(tables) == 0 {
+		return false, ""
+	}
+	return true, " in " + strings.Join(tables, ", ")
 }
 
 func describe(d Deprecation, where string) string {
@@ -149,8 +168,13 @@ func wrapperBlock(name string) string {
 	return wrapperStart + "\n" + wrapper + "\n" + completions + "\n" + wrapperEnd
 }
 
+// projectPrefix starts a key of the settings for one repository, which reads
+// projects."host/path".key.
+const projectPrefix = `projects."`
+
 // configKeysInUse lists the keys a file, the environment or a flag set,
-// including keys the schema no longer defines.
+// including keys the schema no longer defines, and those of the settings for
+// every single repository, which need no git to be found.
 func configKeysInUse() ([]string, error) {
 	dir, _ := os.Getwd()
 	result, err := config.Load(config.Options{RepoRoot: nearestRepository(dir)})
@@ -165,6 +189,18 @@ func configKeysInUse() ([]string, error) {
 	}
 	for _, warning := range result.Warnings {
 		keys = append(keys, warning.Key)
+	}
+	if result.UserPath == "" {
+		return keys, nil
+	}
+	projects, err := config.ProjectSettings(result.UserPath)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range slices.Sorted(maps.Keys(projects)) {
+		for _, key := range projects[name] {
+			keys = append(keys, projectPrefix+name+`".`+key)
+		}
 	}
 	return keys, nil
 }

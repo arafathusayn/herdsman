@@ -218,6 +218,44 @@ func ProjectKeys(path string) ([]string, error) {
 	return slices.Clone(projects.Keys()), nil
 }
 
+// ProjectSettings lists, for each repository a file has overrides for, the
+// dotted keys they set, the tables among them and keys this build does not
+// define included. Like ProjectKeys it does not look at the values.
+func ProjectSettings(path string) (map[string][]string, error) {
+	names, err := ProjectKeys(path)
+	if err != nil {
+		return nil, err
+	}
+	rep := &report{}
+	layer, err := readLayer(path, rep)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]string, len(names))
+	for _, name := range names {
+		node, _ := layer.Lookup("projects", name)
+		out[name] = dottedKeys(node, "")
+		for _, warning := range rep.warnings {
+			if key, found := strings.CutPrefix(warning.Key, joinKey(joinKey("projects", name), "")); found {
+				out[name] = append(out[name], key)
+			}
+		}
+	}
+	return out, nil
+}
+
+func dottedKeys(node *tree.Node, prefix string) []string {
+	if node == nil || node.Kind != tree.Table {
+		return nil
+	}
+	var out []string
+	for _, key := range node.Keys() {
+		child, _ := node.Get(key)
+		out = append(append(out, prefix+key), dottedKeys(child, prefix+key+".")...)
+	}
+	return out
+}
+
 // ReadFile reads one file on its own, with no defaults and no other layer.
 func ReadFile(path string) (*Result, error) {
 	rep := &report{}
