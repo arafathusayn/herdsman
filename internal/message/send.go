@@ -208,10 +208,12 @@ func (e *Env) send(args []string) error {
 	if err != nil {
 		return die("cannot stage the envelope")
 	}
-	tmpName := tmp.Name()
+	tmpName, queued := tmp.Name(), false
 	defer func() {
-		_ = os.Remove(tmpName)
-		e.unstage(tmpName)
+		if !queued { // once it is, the name is not this send's any more
+			_ = os.Remove(tmpName)
+			e.unstage(tmpName)
+		}
 	}()
 	_, werr := tmp.Write(data)
 	if cerr := tmp.Close(); werr != nil || cerr != nil {
@@ -231,6 +233,7 @@ func (e *Env) send(args []string) error {
 		_ = e.ch.Atomic(e.path("ids", id, "terminal.json"), pretty(obj("id", id, "state", "abandoned")))
 		return err
 	}
+	queued = true
 	e.unstage(tmpName)
 	if err := e.release(lock); err != nil {
 		return err

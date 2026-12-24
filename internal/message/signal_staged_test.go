@@ -77,6 +77,34 @@ func TestReleaseAfterMoveKeepsQueuedMessage(t *testing.T) {
 	}
 }
 
+// Once the message is queued, the staged name is free for another sender: the
+// rest of the send removes nothing under it.
+func TestSendLeavesTheStagedNameAloneAfterTheMove(t *testing.T) {
+	c := newCase(t, true)
+	e := openEnv(t, c, map[string]string{"HERDR_PANE_ID": "sender-pane", "WATCH_REQUIRED": "0"})
+	staged := ""
+	defer inbox.SetFileOps(inbox.FileOps{Rename: func(oldpath, newpath string) error {
+		if newpath == c.ob("new", ID+".md") {
+			staged = oldpath
+		}
+		return os.Rename(oldpath, newpath)
+	}})()
+	reported := false
+	c.srv.Handle("pane.report_metadata", func(map[string]any) (any, string) {
+		if staged != "" && !reported {
+			reported = true
+			c.write(staged, "another sender's\n")
+		}
+		return map[string]any{"type": "ok"}, ""
+	})
+	if code := e.Send([]string{A, O, c.base("body.txt"), "brief"}); code != 0 || !reported {
+		t.Fatalf("exit %d, reported %v", code, reported)
+	}
+	if !inbox.Exists(staged) {
+		t.Fatal("the send removed a file that is not its own")
+	}
+}
+
 func TestSubRunReleaseDoesNotTouchAnotherEnvsStagedFile(t *testing.T) {
 	c := newCase(t, true)
 	e := openEnv(t, c, map[string]string{"HERDR_PANE_ID": "sender-pane", "WATCH_REQUIRED": "0"})
