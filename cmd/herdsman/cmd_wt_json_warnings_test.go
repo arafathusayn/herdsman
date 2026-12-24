@@ -63,6 +63,41 @@ func TestPruneJSONCarriesTheWarnings(t *testing.T) {
 	}
 }
 
+func TestDownJSONSaysWhatWasStoppedWhenTheCleanFails(t *testing.T) {
+	stopped := `{"reports":[{"task":"a","outcomes":[{"kind":"process","id":"5","result":"stopped"}]}]}`
+	for name, clean := range map[string]string{"the clean fails": "", "the clean works": `{"reports":[{"task":"a"}]}`} {
+		t.Run(name, func(t *testing.T) {
+			replies := map[string]string{"CleanPlan": safeCleanPlan, "TeardownPlan": stopPlan, "Teardown": stopped}
+			wantCode, wantError := 1, "no reply for Clean"
+			if clean != "" {
+				replies["Clean"], wantCode, wantError = clean, 0, ""
+			}
+			stubWorktree(t, replies)
+			code, out, stderr := runVerb(runDown, "a", "-y", "--json")
+			if code != wantCode || !strings.Contains(stderr, wantError) {
+				t.Fatalf("code = %d, stderr = %q", code, stderr)
+			}
+			var got struct {
+				Teardown struct {
+					Reports []teardownReport `json:"reports"`
+				} `json:"teardown"`
+				Plans   []any   `json:"plans"`
+				Reports []any   `json:"reports"`
+				Error   *string `json:"error"`
+			}
+			if err := json.Unmarshal([]byte(out), &got); err != nil {
+				t.Fatalf("%v in %q", err, out)
+			}
+			if len(got.Teardown.Reports) != 1 || got.Teardown.Reports[0].Outcomes[0].Result != "stopped" || len(got.Plans) != 1 || got.Reports == nil {
+				t.Errorf("out = %q", out)
+			}
+			if (got.Error != nil) != (clean == "") || got.Error != nil && !strings.Contains(*got.Error, wantError) {
+				t.Errorf("out = %q", out)
+			}
+		})
+	}
+}
+
 func TestDownJSONCarriesTheWarningsOfBothHalves(t *testing.T) {
 	const skipped, running = "skipped /tmp/app: not this one", "the task b still runs process 6; stop that by hand"
 	cleanPlan := `{"plans":[{"task":"a"}],"warnings":["` + skipped + `"]}`
