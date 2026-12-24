@@ -105,6 +105,35 @@ func TestCostSaysSoWhenNothingWasMeasured(t *testing.T) {
 	}
 }
 
+func TestCostJSONCarriesTheWarnings(t *testing.T) {
+	const unrecorded = "herdsman does not record usage yet"
+	for name, test := range map[string]struct {
+		usage string
+		want  []string
+	}{
+		"nothing measured":   {"", []string{unrecorded}},
+		"some lines bad":     {usageFixture + "not json\n", []string{"skipped 1 unreadable lines"}},
+		"only bad lines":     {"not json\n", []string{"skipped 1 unreadable lines", unrecorded}},
+		"everything is read": {usageFixture, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			writeUsage(t, test.usage)
+			code, out, errOut := runCostArgs("--json")
+			var got struct {
+				Warnings []string `json:"warnings"`
+			}
+			if err := json.Unmarshal([]byte(out), &got); err != nil || code != 0 || got.Warnings == nil || len(got.Warnings) != len(test.want) {
+				t.Fatalf("exit %d err %v out %s", code, err, out)
+			}
+			for i, want := range test.want {
+				if !strings.HasPrefix(got.Warnings[i], want) || strings.Count(errOut, "cost: "+got.Warnings[i]+"\n") != 1 {
+					t.Errorf("warnings %q err %q", got.Warnings, errOut)
+				}
+			}
+		})
+	}
+}
+
 func TestCostCountsAndWarnsAboutBadLines(t *testing.T) {
 	writeUsage(t, `{"task":"a","tokens":2}`+"\nnot json\n"+`{"task":"a","tokens":-4}`+"\n"+`{"task":"a","cost_micros":-1}`+"\n\n")
 	code, out, errOut := runCostArgs()
