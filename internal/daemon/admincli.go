@@ -61,7 +61,7 @@ const DaemonHelp = `usage: herdsman daemon [--json] [--private-home <folder>] <c
   pair approve <route> <sha256> [--interaction <ask reference> [--asked-by <adjutant>]] [--credential <name>=identity|file|keychain]...
   pair retire <route> <name> <sha256>
   credential revoke <route> <name>
-  automations list | approve <event> | dry-run <event> [--project <path>] [--value <name=value>]...   experimental: an action runs only once a person approves its checksum
+  automations list | approve <event> | dry-run <event> [--project <path>] [--value <name=value>]...   experimental: an action runs only once its checksum is approved, which any program that runs as you can do with approve
 install, start and restart name each route whose setup proof is stale, as it is after a change of version, with the setup command a person runs.
 The private home is --private-home, else HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private.
 

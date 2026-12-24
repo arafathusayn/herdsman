@@ -274,8 +274,9 @@ enum LandMode {
 message Policy {
   PolicyBudget budget = 1;
   // Commands that automations may not run, and tools that `herdsman mcp`
-  // refuses. Hooks are not checked against this list; what guards them is a
-  // person's approval of each command.
+  // refuses. Hooks are not checked against this list: each command needs an
+  // approval, which any program that runs as you can give with
+  // `herdsman hook <type> --approve`.
   repeated string deny = 2;
   // What a landing promises about the tree that lands: "exact" or "delegated".
   // Not enforced yet.
@@ -312,8 +313,9 @@ message PolicyBudget {
 }
 
 // Automations run an action when the daemon sees an event. The surface is
-// experimental, so nothing fires until opted in, and each action also needs a
-// person's approval of its exact checksum.
+// experimental, so nothing fires until opted in, and each action also needs an
+// approval of its exact checksum, which any program that runs as you can give
+// with `herdsman daemon automations approve <event>`.
 message Automations {
   // Must be true for any action to fire.
   optional bool experimental = 1;

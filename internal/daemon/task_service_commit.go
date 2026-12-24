@@ -127,7 +127,7 @@ const generatorKey = "commit.generation.command"
 
 // refuseFrom keeps a generator from running when the file at path names it and
 // was only found. A file in a repository comes with whatever was cloned or
-// pulled, and nothing a project names runs without a person's approval.
+// pulled, and no command that a project names runs without an approval.
 func (cfg *commitConfig) refuseFrom(path string) {
 	if command := cfg.Generation.Command; command != "" && command != "auto" && inCheckout(path) {
 		cfg.refused = fmt.Sprintf("%s in %s was not run, because the file is part of a repository; set it in your own configuration file, or name this file with HERDSMAN_CONFIG", generatorKey, path)

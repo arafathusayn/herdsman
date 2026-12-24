@@ -20,12 +20,16 @@ const (
 // the profile needs and the machine cannot provide is a failure, because that
 // profile exists only where its restrictions hold.
 func checkEnforcement(p Probes, add adder) {
-	checkSecretRefs(p, add)
 	if p.Profile == nil {
+		checkSecretRefs(p, add, "unknown")
 		add(Warn, "enforcement", "profile unknown: this build does not read the policy file, so restricted cannot be confirmed")
 		return
 	}
 	active, err := p.Profile()
+	if err != nil {
+		active = "unknown"
+	}
+	checkSecretRefs(p, add, active)
 	if err != nil {
 		add(Fail, "enforcement", "policy unreadable: "+err.Error())
 		return
@@ -97,8 +101,10 @@ func ConfiguredProfile(repoRoot string) func() (string, error) {
 }
 
 // checkSecretRefs validates the reference list without reading any value, so
-// that a report can never prompt for or contain a secret.
-func checkSecretRefs(p Probes, add adder) {
+// that a report can never prompt for or contain a secret. It says where the
+// values are hidden under the profile: a confined coordinator holds them but
+// not the references, by which a herdsman command knows what to hide.
+func checkSecretRefs(p Probes, add adder, active string) {
 	refs, err := secrets.ParseRefs(p.Getenv(secrets.RefsVariable))
 	if err != nil {
 		add(Fail, "enforcement", err.Error())
@@ -111,5 +117,13 @@ func checkSecretRefs(p Probes, add adder) {
 		add(Fail, "enforcement", secrets.ToolName+" not found: the listed secrets cannot be read")
 		return
 	}
-	add(OK, "enforcement", fmt.Sprintf("%d secrets come from the keychain and are redacted from logs and tails", len(refs)))
+	from := fmt.Sprintf("%d secrets come from the keychain; ", len(refs))
+	switch active {
+	case "", profileTrustedLocal:
+		add(OK, "enforcement", from+"herdsman commands that coordinators run hide them")
+	case profileRestricted:
+		add(Warn, "enforcement", from+"herdsman commands that coordinators run do not hide them under this profile")
+	default:
+		add(OK, "enforcement", from+"herdsman commands that coordinators run hide them, except under profile restricted")
+	}
 }

@@ -9,7 +9,7 @@ import (
 )
 
 // DecodeApprovals reads the approvals file: for each project, the exact hook
-// templates a person approved.
+// templates that were approved.
 func DecodeApprovals(data []byte) (map[string][]string, error) {
 	root, err := toml.Decode(data)
 	if err != nil {
