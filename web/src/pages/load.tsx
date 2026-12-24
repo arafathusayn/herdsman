@@ -6,7 +6,7 @@ import type { Child } from "@reactre/core/jsx-runtime";
 import { Icon } from "../components/icons.tsx";
 import { icons } from "../icons.ts";
 import { latest } from "../latest.ts";
-import { explain, notServed } from "../sdk/index.ts";
+import { explain, hostIsOlder, notServed } from "../sdk/index.ts";
 
 export interface Loaded<T> {
   data: () => T | undefined;
@@ -93,9 +93,21 @@ export function NotServed(props: { what: string; terminal?: string }) {
   );
 }
 
+/** Stands in for data that the host has no method for. */
+function Missing(props: { what: string }) {
+  return (
+    <Show when={hostIsOlder()} fallback={<NotServed what={props.what} />}>
+      <div class="page-note" role="status">
+        <strong>{`${props.what} needs a newer herdsman on this host.`}</strong>
+        <span>Update herdsman there, then start herdsman web again.</span>
+      </div>
+    </Show>
+  );
+}
+
 export function Failure(props: { error: unknown; what: string; retry?: () => void }) {
   return (
-    <Show when={!notServed(props.error)} fallback={<NotServed what={props.what} />}>
+    <Show when={!notServed(props.error)} fallback={<Missing what={props.what} />}>
       <div class="page-note danger" role="alert">
         <strong>{explain(props.error)}</strong>
         <Show when={props.retry}>

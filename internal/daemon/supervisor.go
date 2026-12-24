@@ -510,10 +510,13 @@ func sameExecutable(exe, binary string) bool {
 // never signals another process.
 func (s *Supervisor) checkIdentity(l AccountLock) error {
 	if l.PID <= 1 {
-		return fmt.Errorf("the account lock is held but names no process; inspect %s", AccountLockPath(s.Home))
+		return fmt.Errorf("the account lock is held but names no process; inspect %s, and find its holder with lsof %q", AccountLockPath(s.Home), AccountLockPath(s.Home))
 	}
+	// A refusal leads on to what a person can do: only a person may decide
+	// that the process is the daemon after all.
 	refuse := func(why string) error {
-		return fmt.Errorf("pid %d of the account lock %s; inspect %s, nothing was signalled", l.PID, why, AccountLockPath(s.Home))
+		return fmt.Errorf("pid %d of the account lock %s; inspect %s, nothing was signalled. See what the process is: ps -o lstart=,command= -p %d. Only if it is your herdsman daemon, end it: kill %d. Once it has ended, start this version: herdsman daemon restart",
+			l.PID, why, AccountLockPath(s.Home), l.PID, l.PID)
 	}
 	rec, ok := readDaemonIdentity(s.PrivateHome)
 	if !ok {
@@ -536,7 +539,7 @@ func (s *Supervisor) checkIdentity(l AccountLock) error {
 	case !daemonRunArgv(p.Args):
 		return refuse("does not match: not herdsman daemon run")
 	case !sameExecutable(p.Executable, s.Binary):
-		return refuse(fmt.Sprintf("runs %q, not this herdsman (%s); after an upgrade, stop the old daemon through its supervisor (herdsman daemon stop with the unit installed) or end that pid yourself once you have checked it", p.Executable, s.Binary))
+		return refuse(fmt.Sprintf("runs %q, not this herdsman (%s), as an older version's daemon does after an upgrade", p.Executable, s.Binary))
 	case p.Executable != rec.Executable:
 		return refuse(fmt.Sprintf("does not match: executable %q, recorded %q", p.Executable, rec.Executable))
 	case !p.Start.Equal(recStart):
@@ -563,6 +566,36 @@ func (s *Supervisor) Uninstall() error {
 	return nil
 }
 
+// restartRefusal is why Restart would refuse to stop the running daemon, or
+// nil. It changes nothing.
+func (s *Supervisor) restartRefusal() error {
+	s.begin()
+	held, err := accountLockState(s.Home)
+	if err != nil {
+		return err
+	}
+	_, pid, err := s.managed()
+	if err != nil {
+		return err
+	}
+	if l, ok := s.manual(held, pid); ok {
+		return s.checkIdentity(l)
+	}
+	return nil
+}
+
+// staleUnit adds the way out to a supervised restart's failure when the
+// installed unit does not start this herdsman, such as one written with the
+// folder of an older version.
+func (s *Supervisor) staleUnit(err error) error {
+	want, textErr := s.UnitText()
+	have, readErr := os.ReadFile(s.UnitPath())
+	if textErr != nil || readErr != nil || string(have) == want {
+		return err
+	}
+	return fmt.Errorf("%w; %s was not written for this herdsman (%s): write it again with herdsman daemon install", err, s.UnitPath(), s.Binary)
+}
+
 // Restart restarts the daemon without the socket API, so it works when
 // the running daemon's version differs; it then checks the new daemon's
 // version equals this client's.
@@ -577,14 +610,17 @@ func (s *Supervisor) Restart() (string, error) {
 		return "", err
 	}
 	_, manual := s.manual(held, pid)
+	explain := func(err error) error { return err }
 	switch {
 	case !manual && loaded && s.goos() == "darwin":
+		explain = s.staleUnit
 		if err := s.run("launchctl", "kickstart", "-k", s.service()); err != nil {
-			return "", err
+			return "", explain(err)
 		}
 	case !manual && loaded:
+		explain = s.staleUnit
 		if err := s.run("systemctl", "--user", "restart", systemdUnit); err != nil {
-			return "", err
+			return "", explain(err)
 		}
 	default:
 		if err := s.stop(); err != nil {
@@ -599,10 +635,10 @@ func (s *Supervisor) Restart() (string, error) {
 	}
 	v, err := s.waitHello()
 	if err != nil {
-		return "", err
+		return "", explain(err)
 	}
 	if v != s.Version {
-		return v, fmt.Errorf("the restarted daemon reports %s, not this client's %s; install one herdsman on PATH", v, s.Version)
+		return v, explain(fmt.Errorf("the restarted daemon reports %s, not this client's %s; install one herdsman on PATH", v, s.Version))
 	}
 	return v, nil
 }

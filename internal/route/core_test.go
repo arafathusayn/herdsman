@@ -116,7 +116,7 @@ func (m *memChannel) Open(_ context.Context, q route.ChannelOpen) error {
 	return os.MkdirAll(q.Inbox, 0o700)
 }
 
-func (m *memChannel) Enroll(_ context.Context, _, party, _ string, e runtime.Execution) error {
+func (m *memChannel) Enroll(_ context.Context, _, party, _ string, e runtime.Execution, _ int) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.parties[party] = e.ID

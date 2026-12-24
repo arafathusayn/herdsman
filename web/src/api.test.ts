@@ -1,6 +1,38 @@
 import { expect, test } from "bun:test";
 
-import { forgetPane, listArtifacts, openArtifact, paneGenerationsSize, readPane, routeDiff, sseParser } from "./api.ts";
+import {
+  forgetPane,
+  listArtifacts,
+  openArtifact,
+  pair,
+  pairStatus,
+  paneGenerationsSize,
+  readPane,
+  routeDiff,
+  sseParser,
+  startSession,
+} from "./api.ts";
+import { hostIsOlder, noteHostRevision } from "./sdk/index.ts";
+
+test.each([
+  ["startSession", () => startSession("t")],
+  ["pairStatus", () => pairStatus()],
+  ["pair", () => pair("123456")],
+])("%s keeps the host's revision", async (_, ask) => {
+  const real = globalThis.fetch;
+  let answer: object = { status: "none" };
+  globalThis.fetch = (() => Promise.resolve(Response.json(answer))) as unknown as typeof fetch;
+  try {
+    await ask();
+    expect(hostIsOlder()).toBe(true);
+    answer = { status: "none", revision: 1 };
+    await ask();
+    expect(hostIsOlder()).toBe(false);
+  } finally {
+    globalThis.fetch = real;
+    noteHostRevision(1);
+  }
+});
 
 // A read still in flight when its panel closes must not bring back the ETag
 // the close dropped: the reopened panel would get a 304 with nothing to show.

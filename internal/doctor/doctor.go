@@ -89,6 +89,9 @@ type Probes struct {
 	GOOS string
 	// ConfigKeys lists the configuration keys set by anything but a default.
 	ConfigKeys func() ([]string, error)
+	// Inactive lists, one line per file, the policy keys in use that nothing
+	// enforces yet; nil leaves them out.
+	Inactive func() []string
 	// ShellRC returns a shell's startup file and its text.
 	ShellRC func(name string) (path, text string, err error)
 }
@@ -203,6 +206,7 @@ func Run(ctx context.Context, p Probes) ([]Check, error) {
 	checkSandbox(p, add)
 	checkLoad(p, lim, add)
 	checkEnforcement(p, add)
+	checkInactive(p, add)
 	cs = append(cs, checkDeprecations(p, deprecated)...)
 	return cs, nil
 }

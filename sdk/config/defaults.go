@@ -49,10 +49,20 @@ func Defaults() *configv1.Config {
 	}
 }
 
-// NewFile returns what InitFile writes: the defaults, plus the execution
-// backend, so the choice is visible where it applies. UpdateFile never adds it.
+// NewFile returns what InitFile writes: the defaults of a new file, plus the
+// execution backend, so the choice is visible where it applies. UpdateFile never
+// adds it.
 func NewFile() *configv1.Config {
-	c := Defaults()
+	c := fileDefaults()
 	c.Runtime = &configv1.Runtime{Backend: proto.String(NewFileBackend)}
+	return c
+}
+
+// fileDefaults are the defaults that a new file states. They leave out the merge
+// section, which nothing acts on yet: a file should not promise what does not
+// hold.
+func fileDefaults() *configv1.Config {
+	c := Defaults()
+	c.Merge = nil
 	return c
 }

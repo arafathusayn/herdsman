@@ -383,3 +383,47 @@ func TestAdvancedBaseFailsOnlyWhereHeadsMustBeUpToDate(t *testing.T) {
 		})
 	}
 }
+
+func TestPushHeadClearsBehindUnderTheStrictRule(t *testing.T) {
+	strict := []map[string]any{{"type": "required_status_checks", "parameters": map[string]any{
+		"strict_required_status_checks_policy": true, "required_status_checks": []map[string]any{{"context": "test"}},
+	}}}
+	for _, c := range []struct {
+		name         string
+		advanceAgain bool
+		merges       int
+		wantState    bool
+	}{
+		{"push clears behind", false, 1, true},
+		{"advance after push", true, 0, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFake(t)
+			f.Configure(func() { f.Rulesets["main"] = strict })
+			f.AdvanceBase("main")
+			f.PushHead(1, "bb")
+			if c.advanceAgain {
+				f.AdvanceBase("main")
+			}
+			if _, stderr, code := gh(t, f, `{"sha":"bb","merge_method":"squash"}`, "api", "-i", "-X", "PUT", "repos/o/r/pulls/1/merge-async", "--input", "-"); code != 0 {
+				t.Fatalf("request: code %d, %q", code, stderr)
+			}
+			out, stderr, code := gh(t, f, "", "api", "-i", "repos/o/r/pulls/1")
+			if code != 0 {
+				t.Fatalf("read: code %d, %q", code, stderr)
+			}
+			var pr struct {
+				MergeableState string `json:"mergeable_state"`
+			}
+			if err := json.Unmarshal([]byte(body(t, out)), &pr); err != nil {
+				t.Fatal(err)
+			}
+			if c.wantState && pr.MergeableState == "behind" {
+				t.Fatalf("mergeable_state = %q after the push", pr.MergeableState)
+			}
+			if got := f.Merges(1); got != c.merges {
+				t.Fatalf("%d merges, want %d", got, c.merges)
+			}
+		})
+	}
+}

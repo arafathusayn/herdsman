@@ -172,6 +172,9 @@ func (c *tc) run(pane string, extra map[string]string, cmd string, args ...strin
 				c.onSleep()
 			}
 		}, Events: c.events, Executable: env["@EXE"]}
+	if g := env["@GENERATION"]; g != "" { // what a route's own step sets
+		fmt.Sscan(g, &e.Generation)
+	}
 	var code int
 	switch cmd {
 	case "message":

@@ -257,7 +257,7 @@ The `herdsman` command holds the web app, the tools the skill runs and the workt
 | `resume` *(next release)* | Continues a paused route, or restarts a stopped one from its record. |
 | `stop` *(next release)* | Ends a route's sessions and service panes; the work stays on disk. |
 | `delete` *(next release)* | Removes a route, once a verified snapshot makes that undoable, and the daemon's channel for it. |
-| `cost` *(next release)* | Reports measured tokens and cost per task, project or route. |
+| `cost` *(next release)* | Reports measured tokens and cost per task, project or route. Nothing in herdsman records them yet, so the report is empty. |
 | `trace` *(next release)* | Shows one route's spans, or exports them as OpenTelemetry. |
 | `eval` *(next release)* | Reports a suite's runs with intervals and an A/A control. [Experimental](docs/experimental.md). |
 

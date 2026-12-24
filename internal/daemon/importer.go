@@ -36,16 +36,24 @@ type importer struct {
 	lastID int64
 	seen   map[int64]string // message id to the file that brought it
 	logged map[string]bool  // import_log paths written
+	// earlier tells, for each party of the pair, whether a file of its mailbox
+	// is to an earlier generation of it, whose agent has ended.
+	earlier map[string]func(file string) bool
 }
 
 // importCore imports the core of the file-mode inbox dir into tx.
 func importCore(tx store.Conn, dir string, now int64) *APIError {
-	im := &importer{tx: tx, rt: &inbox.Root{Dir: dir}, now: now, seen: map[int64]string{}, logged: map[string]bool{}}
+	im := &importer{tx: tx, rt: &inbox.Root{Dir: dir}, now: now, seen: map[int64]string{}, logged: map[string]bool{}, earlier: map[string]func(string) bool{}}
 	boxes, ended, e := im.parties()
 	if e != nil {
 		return e
 	}
 	for _, name := range boxes {
+		earlier, err := im.rt.EarlierMail(name)
+		if err != nil {
+			return importErr("%v", err)
+		}
+		im.earlier[name] = earlier
 		// The mailbox itself must be there and safe before any of its
 		// folders may be absent.
 		if err := inbox.SourceDir(dir, im.rt.Path(name)); err != nil {
@@ -249,7 +257,7 @@ func (im *importer) claim(box string) (string, *APIError) {
 		return "", importErr("%s is not a reader claim (a token and an owner)", im.rel(dir))
 	}
 	if !claimTokenOK(token) {
-		return "", importErr("%s: token %q is not a claim token (32 hex characters, or .claim.<digits>)", im.rel(dir), token)
+		return "", importErr("%s: token %q is not a claim token (32 hex characters, or .claim.<digits>); finish or release that claim before adopting", im.rel(dir), token)
 	}
 	if _, err := im.tx.Exec(`INSERT INTO claims(token, box, owner, read_key, state, created_at) VALUES (?, ?, ?, ?, 'active', ?)`,
 		token, box, owner, "import-"+token, im.now); err != nil {
@@ -259,6 +267,13 @@ func (im *importer) claim(box string) (string, *APIError) {
 		return "", e
 	}
 	return token, im.log(filepath.Join(dir, "owner"), ob, "claims")
+}
+
+// toEarlier reports whether a file of a party's mailbox is to an agent before
+// the party's present one.
+func (im *importer) toEarlier(box, p string) bool {
+	earlier := im.earlier[box]
+	return earlier != nil && earlier(p)
 }
 
 // box imports one mailbox's ready/, cur/ and quarantine/ messages.
@@ -289,7 +304,9 @@ func messageID(s string) (int64, bool) {
 
 // message imports one queue file with its envelope, terminal and ack.
 // ready/ and cur/ entries must be contract 1 envelopes (inbox.Envelope's
-// rules); a quarantined entry that is none stays legacy evidence.
+// rules); a quarantined entry that is none stays legacy evidence. A message that
+// an ended agent before the party's present one was sent, and did not
+// acknowledge, is imported as abandoned: it is no work of the present one.
 func (im *importer) message(box, queue, p, token string) *APIError {
 	idText, ok := strings.CutSuffix(filepath.Base(p), ".md")
 	id, idOK := messageID(idText)
@@ -351,6 +368,10 @@ func (im *importer) message(box, queue, p, token string) *APIError {
 		// or quarantined one is inconsistent, never dropped.
 		return importErr("%s is an ack of a message in %s/, not cur/; reconcile before adopting", im.rel(ackPath), queue)
 	}
+	left := !acked && queue != "quarantine" && im.toEarlier(box, p)
+	if left {
+		state = "abandoned"
+	}
 	var claimTok any
 	claimRec := im.rt.Path("ids", idText, "claim")
 	held, cb, cok, e := im.text(claimRec)
@@ -363,7 +384,7 @@ func (im *importer) message(box, queue, p, token string) *APIError {
 		if e := im.checkAck(idText, ack, raw, held, cok); e != nil {
 			return e
 		}
-	case cok && queue == "cur" && token != "" && held == token:
+	case cok && queue == "cur" && token != "" && held == token && !left:
 		claimTok = token
 		if e := im.log(claimRec, cb, "claims binding"); e != nil {
 			return e
@@ -392,6 +413,12 @@ func (im *importer) message(box, queue, p, token string) *APIError {
 	}
 	if acked {
 		return im.ack(idText, id, ackPath, ack, cb)
+	}
+	if left {
+		if _, err := im.tx.Exec(`INSERT INTO terminals(id, state, reason) VALUES (?, 'abandoned', ?)`,
+			id, "sent to an earlier agent named "+box+", which ended without acknowledging it"); err != nil {
+			return importErr("terminal %s: %v", idText, err)
+		}
 	}
 	if queue == "quarantine" {
 		return im.terminal(idText, id)

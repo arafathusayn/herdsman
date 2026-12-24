@@ -321,7 +321,10 @@ func TestMaxClaimRecord(t *testing.T) {
 		id := "m" + strings.Repeat("0", 12-len(itoa(int64(i)))) + itoa(int64(i))
 		_ = os.WriteFile(x.path("orch", "ready", id+".md"), []byte("{}"), 0o600)
 	}
-	ids := x.r.readyIDs("orch")
+	ids, e := x.r.readyIDs("orch")
+	if e != nil {
+		t.Fatal(e)
+	}
 	data, _ := encode(claimPayload{Token: strings.Repeat("a", 32), N: 1, IDs: ids})
 	if len(ids) != claimMaxIDs || len(data) > 20<<10 {
 		t.Fatalf("%d ids, %d bytes", len(ids), len(data))

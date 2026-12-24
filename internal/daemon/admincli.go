@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,7 +34,10 @@ type AdminEnv struct {
 	Stderr     io.Writer
 	Version    string
 	Executable string
-	JSON       bool
+	// Called is the path this herdsman was called by, links kept. The daemon
+	// is started by it, so that the next version knows it as herdsman.
+	Called string
+	JSON   bool
 	// Attended reports whether stdin and stdout are a terminal (the
 	// attended-terminal check of setup and pair approve; 7.3, 7.5).
 	Attended bool
@@ -172,7 +176,7 @@ func RunDaemon(a *AdminEnv, args []string) int {
 	}
 	sup := a.Supervisor
 	if sup == nil {
-		sup = &Supervisor{Home: home, PrivateHome: ph, Binary: a.Executable, Version: a.Version}
+		sup = &Supervisor{Home: home, PrivateHome: ph, Binary: cmp.Or(a.Called, a.Executable), Version: a.Version}
 	}
 	c := NewClient(SocketPath(ph), a.Version)
 	defer c.Close()
@@ -247,6 +251,14 @@ func RunDaemon(a *AdminEnv, args []string) int {
 			if IsDown(err) {
 				a.out(map[string]any{"status": "down"}, "daemon down")
 				return 1
+			}
+			if e, ok := AsAPIError(err); ok && e.Update == "daemon" && !dir.Overridden {
+				// Do not send the person to a restart that would refuse.
+				if refusal := sup.restartRefusal(); refusal != nil {
+					l, _ := ReadAccountLock(lockHome)
+					e.Message = fmt.Sprintf("The running herdsman daemon (%s) does not fit this client (%s), and herdsman daemon restart cannot replace it yet: %v", l.Version, a.Version, refusal)
+					return a.fail(e)
+				}
 			}
 			return a.fail(err)
 		}

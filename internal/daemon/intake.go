@@ -24,30 +24,38 @@ import (
 // intakeRetry spaces intake attempts while an entry waits.
 const intakeRetry = 30 * time.Second
 
-// intakeEntries lists the new/ entries of every mailbox, in id order.
-func (r *Route) intakeEntries() [][2]string {
-	var out [][2]string
+// intakeEntries lists the new/ entries of every mailbox, in id order. held says
+// that a mailbox has entries which wait, because the enrollments of its party
+// cannot be read: they stay in new/ until the record is repaired.
+func (r *Route) intakeEntries() (out [][2]string, held bool) {
 	for _, box := range r.boxes() {
 		ents, err := os.ReadDir(r.path(box, "new"))
+		if err != nil || len(ents) == 0 {
+			continue
+		}
+		earlier, err := r.root().EarlierMail(box)
 		if err != nil {
+			r.d.logf("route %s: intake waits: %v", r.name, err)
+			held = true
 			continue
 		}
 		for _, e := range ents {
-			if id, ok := strings.CutSuffix(e.Name(), ".md"); ok && inbox.IDOK(id) {
+			// An entry for an earlier generation of the party stays as it is.
+			if id, ok := strings.CutSuffix(e.Name(), ".md"); ok && inbox.IDOK(id) && !earlier(r.path(box, "new", e.Name())) {
 				out = append(out, [2]string{box, id})
 			}
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i][1] < out[j][1] })
-	return out
+	return out, held
 }
 
 // intake verifies and disposes of every legacy new/ entry; it reports
 // whether one still waits.
 func (r *Route) intake() bool {
 	r.intakeAt = r.now()
-	waiting := false
-	for _, e := range r.intakeEntries() {
+	entries, waiting := r.intakeEntries()
+	for _, e := range entries {
 		switch state := r.verifyEntry(e[0], e[1]); state {
 		case "verified", "quarantined":
 			if err := r.dispose(e[0], e[1], state); err != nil {

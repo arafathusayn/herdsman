@@ -20,6 +20,10 @@ Reports what harnesses measured: tokens and cost per task, or per project or
 route with the flag. Only usage a harness reported is counted, so a harness
 that reports nothing adds nothing here.
 
+No part of herdsman records usage yet, so the report is empty unless another
+program writes the usage log, usage.jsonl in ~/.herdsman or in
+$HERDSMAN_STATE_DIR.
+
 exit codes:
   0  reported, including when nothing has been measured yet
   1  the usage log could not be read
@@ -100,6 +104,9 @@ func runCost(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	}
 	if report.Skipped > 0 {
 		fmt.Fprintf(stderr, "cost: skipped %d unreadable lines in %s; totals leave them out\n", report.Skipped, file)
+	}
+	if !measured {
+		fmt.Fprintln(stderr, "cost: herdsman does not record usage yet, so an empty report does not mean that nothing was spent")
 	}
 	if *asJSON {
 		encoder := json.NewEncoder(stdout)

@@ -483,7 +483,21 @@ func (c *courier) sweep() error {
 				}
 			}
 		}
-		for _, f := range inbox.MdFiles(filepath.Join(box, "new")) {
+		queued := inbox.MdFiles(filepath.Join(box, "new"))
+		earlier, err := r.EarlierMail(name)
+		held := err != nil
+		if held {
+			queued = nil // they stay in new/ until the record is repaired
+			if err := e.notify("enrollment-"+name, "Message delivery held", err.Error()); err != nil {
+				return err
+			}
+		} else if err := e.resolveAlert("enrollment-" + name); err != nil {
+			return err
+		}
+		for _, f := range queued {
+			if earlier(f) {
+				continue // it waits for no one: the agent it was sent to has ended
+			}
 			if err := r.SafeTouch(e.path("state", "heartbeat")); err != nil {
 				return err
 			}
@@ -537,9 +551,13 @@ func (c *courier) sweep() error {
 		} else if err := e.notify("identity-"+name, "Message peer identity unavailable", "Reconcile pane/session; pending work stays bound to its generation."); err != nil {
 			return err
 		}
-		for _, d := range []string{"new", "ready", "cur"} {
+		aging := []string{"new", "ready", "cur"}
+		if held {
+			aging = nil // the alert that they are held stands for them
+		}
+		for _, d := range aging {
 			for _, f := range inbox.MdFiles(filepath.Join(box, d)) {
-				if !inbox.Regular(r.Dir, f) || r.AckValid(box, strings.TrimSuffix(filepath.Base(f), ".md")) {
+				if !inbox.Regular(r.Dir, f) || r.AckValid(box, strings.TrimSuffix(filepath.Base(f), ".md")) || earlier(f) {
 					continue
 				}
 				stamp, err := inbox.Mtime(f)

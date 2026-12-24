@@ -297,15 +297,17 @@ func MdFiles(dir string) []string {
 func CountState(dir string) int { return len(mdEntries(dir)) }
 
 // Unacked is the scripts' unacked: the ready and cur messages of a mailbox
-// without a valid ack.
+// without a valid ack, less those of an earlier generation of its party. When
+// those cannot be told, all of them count.
 func (r *Root) Unacked(box string) []string {
+	earlier, _ := r.EarlierMail(filepath.Base(box))
 	var out []string
 	for _, d := range []string{"ready", "cur"} {
 		for _, f := range MdFiles(filepath.Join(box, d)) {
 			if _, err := os.Stat(f); err != nil {
 				continue
 			}
-			if !r.AckValid(box, strings.TrimSuffix(filepath.Base(f), ".md")) {
+			if !r.AckValid(box, strings.TrimSuffix(filepath.Base(f), ".md")) && !earlier(f) {
 				out = append(out, f)
 			}
 		}

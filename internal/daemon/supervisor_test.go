@@ -207,6 +207,41 @@ func TestRestartWaitsForHello(t *testing.T) {
 	s.Version = "9.9.9"
 	if _, err := s.Restart(); err == nil || !strings.Contains(err.Error(), "not this client's 9.9.9") {
 		t.Fatalf("unequal versions: %v", err)
+	} else if strings.Contains(err.Error(), "herdsman daemon install") {
+		t.Fatalf("the unit already starts this herdsman: %v", err)
+	}
+}
+
+// TestRestartStaleUnit: a unit that was written for another version's file
+// starts that version again, or nothing once the file is gone; the failure
+// says to write the unit again, and install then does so.
+func TestRestartStaleUnit(t *testing.T) {
+	for _, goos := range []string{"darwin", "linux"} {
+		t.Run(goos, func(t *testing.T) {
+			h, f, s := newSup(t, goos)
+			h.stop()
+			if _, err := s.Install(); err != nil {
+				t.Fatal(err)
+			}
+			s.Binary, s.Version = "/opt/next/herdsman", "9.9.9"
+			stale := func(when string) {
+				t.Helper()
+				_, err := s.Restart()
+				if err == nil || !strings.Contains(err.Error(), s.UnitPath()) || !strings.Contains(err.Error(), "herdsman daemon install") {
+					t.Fatalf("%s: %v", when, err)
+				}
+			}
+			stale("the unit starts the old version")
+			f.fail = map[string]error{"kickstart": errors.New("no such file"), "restart " + systemdUnit: errors.New("no such file")}
+			stale("the manager cannot start the old version")
+			f.fail, s.Version = nil, testVersion
+			if _, err := s.Install(); err != nil {
+				t.Fatal(err)
+			}
+			if b, _ := os.ReadFile(s.UnitPath()); !strings.Contains(string(b), s.Binary) {
+				t.Fatalf("install kept the old unit:\n%s", b)
+			}
+		})
 	}
 }
 

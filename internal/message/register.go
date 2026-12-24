@@ -1,6 +1,7 @@
 package message
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/arafathusayn/herdsman/internal/inbox"
@@ -10,6 +11,12 @@ import (
 // approve <checksum> | retire <name> <checksum>. Approve and retire are
 // human-run registry administration, never a message action.
 func (e *Env) Register(args []string) int { return e.finish(e.register(args)) }
+
+// enrolledAt reports whether a name's newest enrollment is of generation n.
+func (e *Env) enrolledAt(name string, n int) bool {
+	all, err := e.ch.Enrollments(name)
+	return err == nil && len(all) > 0 && all[len(all)-1].Generation == n
+}
 
 func (e *Env) register(args []string) error {
 	if len(args) < 1 {
@@ -76,28 +83,55 @@ func (e *Env) register(args []string) error {
 			return die("retired name; use a fresh generation")
 		}
 		candidate := obj("role", role, "identity", identityObj(identity))
-		if enrolled := e.path("enrolled", name+".json"); inbox.Exists(enrolled) {
-			v, err := decodeFile(enrolled)
-			if err != nil || !inbox.Equal(v, toAny(candidate)) {
+		all, err := r.Enrollments(name)
+		if err != nil {
+			return die("%s", err.Error())
+		}
+		generation := max(e.Generation, 1)
+		if n := len(all); n > 0 {
+			newest := all[n-1]
+			if e.Generation == 0 {
+				generation = newest.Generation
+			}
+			if generation < newest.Generation || generation == newest.Generation && (newest.Role != role || !newest.Identity.Same(identity)) {
 				return die("name is immutable; use a fresh generation name")
 			}
+			if !newest.Identity.Same(identity) && inbox.Exists(e.path(name, "claim")) {
+				// The claim is of the agent that ended, whose token went with
+				// it: this one is not enrolled yet and has not read.
+				if err := e.dropClaim(e.path(name)); err != nil {
+					return err
+				}
+			}
 		}
-		current, _ := inbox.Decode(pb)
-		for k, x := range inbox.Object(current) {
-			if k == name {
+		o, _ := rawObject(pb)
+		if e.Generation > 0 {
+			// The pair is replaced as a whole: an entry of an earlier
+			// generation goes, and the pair is complete again, and can be
+			// approved, once both parties are enrolled in this one.
+			var kept kv
+			for _, x := range o {
+				if x.K == name || e.enrolledAt(x.K, e.Generation) {
+					kept = append(kept, x)
+				}
+			}
+			o = kept
+		}
+		for _, x := range o {
+			if x.K == name {
 				continue
 			}
-			p := inbox.Object(x)
+			v, _ := inbox.Decode(x.V.(json.RawMessage))
+			p := inbox.Object(v)
 			pid := inbox.Object(p["identity"])
 			if p["role"] == role || pid["pane"] == identity.Pane || inbox.Equal(pid["session"], toAny(sessionObj(identity.Session))) {
 				return die("role/session already enrolled")
 			}
 		}
 		c, _ := compact(candidate)
-		if err := r.WriteText(e.path("enrolled", name+".json"), string(c)); err != nil {
+		if err := r.WriteText(e.path("enrolled", inbox.EnrollmentFile(name, generation)), string(c)); err != nil {
 			return writeFailed(err)
 		}
-		o, _ := rawObject(pb)
 		replaced := false
 		for i := range o {
 			if o[i].K == name {

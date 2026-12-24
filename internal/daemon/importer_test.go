@@ -175,6 +175,77 @@ func TestImportActiveClaim(t *testing.T) {
 	}
 }
 
+// TestImportMailOfAnEarlierGeneration: what an ended agent of a name was sent
+// and did not acknowledge is imported as abandoned, not as work of the agent
+// that has the name now. What it acknowledged stays handled. The same holds when
+// only the present agent has a record.
+func TestImportMailOfAnEarlierGeneration(t *testing.T) {
+	first, second := enrollmentBytes("orchestrator", "p2", "s2"), enrollmentBytes("orchestrator", "p2", "s3")
+	for name, records := range map[string]map[string][]byte{
+		"both enrolled":        {"orch-1.json": first, "orch-1.g2.json": second},
+		"one enrollment, last": {"orch-1.json": second},
+	} {
+		t.Run(name, func(t *testing.T) { importsEarlierMailAsAbandoned(t, records) })
+	}
+	x := newImportInbox(t)
+	x.write(t, "enrolled/orch-1.json", enrollmentBytes("orchestrator", "p2", "s1"))
+	if _, e := x.run(t); e == nil {
+		t.Error("an inbox whose present agent has no enrollment among others is adopted")
+	}
+}
+
+func importsEarlierMailAsAbandoned(t *testing.T, records map[string][]byte) {
+	x := newImportInbox(t)
+	for name, b := range records {
+		x.write(t, "enrolled/"+name, b)
+	}
+	reg := func(session string) []byte {
+		b, err := os.ReadFile(filepath.Join(x.dir, "peers"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []byte(strings.Replace(string(b), `"s2"`, `"`+session+`"`, 1))
+	}("s3")
+	x.write(t, "peers", reg)
+	x.write(t, "peers.approved", reg)
+	// m3 is bound to a claim that is still there, m5 is for the present agent
+	// and m6 waits in new/ for the ended one.
+	x.write(t, "orch-1/claim/token", []byte(x.token+"\n"))
+	x.write(t, "orch-1/claim/owner", []byte("p2:4242\n"))
+	x.write(t, "ids/m000000000003/claim", []byte(x.token+"\n"))
+	old, err := os.ReadFile(filepath.Join(x.dir, "orch-1", "ready", "m000000000001.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, queue := range map[string]string{"m000000000005": "ready", "m000000000006": "new"} {
+		env := strings.ReplaceAll(string(old), "m000000000001", id)
+		if queue == "ready" {
+			env = strings.Replace(env, `"s2"`, `"s3"`, 1)
+		}
+		x.write(t, "ids/"+id+"/envelope", []byte(env))
+		x.write(t, "orch-1/"+queue+"/"+id+".md", []byte(env))
+	}
+	c, e := x.run(t)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if got := strings.Join(rowsOf(t, c, `SELECT id || ' ' || state || ' ' || coalesce(claim_token, '-') FROM messages ORDER BY id`), "\n"); got !=
+		"1 abandoned -\n2 handled -\n3 abandoned -\n4 quarantined -\n5 ready -" {
+		t.Errorf("messages:\n%s", got)
+	}
+	if got := strings.Join(rowsOf(t, c, `SELECT id || ' ' || reason FROM terminals WHERE state = 'abandoned' ORDER BY id`), "\n"); strings.Count(got, "an earlier agent named orch-1") != 2 {
+		t.Errorf("terminals:\n%s", got)
+	}
+	logged := strings.Join(rowsOf(t, c, `SELECT path || ' ' || disposition FROM import_log ORDER BY path`), "\n") + "\n"
+	for _, want := range []string{"orch-1/ready/m000000000001.md messages abandoned", "orch-1/cur/m000000000003.md messages abandoned",
+		"ids/m000000000003/claim legacy evidence: the claim of an earlier reader", "orch-1/ready/m000000000005.md messages ready",
+		"orch-1/new/m000000000006.md legacy evidence: queued for an earlier agent of the name, which has ended; it is not delivered"} {
+		if !strings.Contains(logged, want+"\n") {
+			t.Errorf("import_log misses %q:\n%s", want, logged)
+		}
+	}
+}
+
 // TestImportRefusals: a pending registry, an id in two queues, an
 // envelope that does not match its file, a linked queue folder and a
 // linked message file each refuse, and nothing is committed.

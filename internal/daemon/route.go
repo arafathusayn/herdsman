@@ -445,7 +445,8 @@ func (r *Route) open() error {
 		return fmt.Errorf("route %s: credentials: %w", r.name, err)
 	}
 	r.recoverOrphans()
-	r.intakeDue = len(r.intakeEntries()) > 0
+	entries, held := r.intakeEntries()
+	r.intakeDue = held || len(entries) > 0
 	// Step 6: a checkpoint completes everything replayed. Records left
 	// unfinished (a protected write waiting for the input lock) keep
 	// visibility below them and no checkpoint passes them.
