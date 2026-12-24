@@ -280,13 +280,13 @@ func TestGuardAndAuth(t *testing.T) {
 		origin string
 		want   int
 	}{
-		{name: "state without token", method: "GET", path: "/api/state", want: 401},
-		{name: "state with wrong token", method: "GET", path: "/api/state", hdr: map[string]string{"X-Herdsman-Token": "nope"}, want: 401},
-		{name: "token alone is not access", method: "GET", path: "/api/state", hdr: map[string]string{"X-Herdsman-Token": "secret-token"}, want: 401},
-		{name: "paired browser", method: "GET", path: "/api/state", hdr: f.authed, want: 200},
-		{name: "rebinding host", method: "GET", path: "/api/state", hdr: map[string]string{"Authorization": f.authed["Authorization"], "Host": "evil.example:80"}, want: 403},
-		{name: "wrong bearer", method: "GET", path: "/api/state", hdr: map[string]string{"Authorization": "Bearer nope"}, want: 401},
-		{name: "a cookie is not access", method: "GET", path: "/api/state", hdr: map[string]string{"Cookie": "herdsman=" + strings.TrimPrefix(f.authed["Authorization"], "Bearer ")}, want: 401},
+		{name: "stream without token", method: "GET", path: "/api/stream", want: 401},
+		{name: "stream with wrong token", method: "GET", path: "/api/stream", hdr: map[string]string{"X-Herdsman-Token": "nope"}, want: 401},
+		{name: "token alone is not access", method: "GET", path: "/api/stream", hdr: map[string]string{"X-Herdsman-Token": "secret-token"}, want: 401},
+		{name: "paired browser", method: "GET", path: "/api/stream", hdr: f.authed, want: 200},
+		{name: "rebinding host", method: "GET", path: "/api/stream", hdr: map[string]string{"Authorization": f.authed["Authorization"], "Host": "evil.example:80"}, want: 403},
+		{name: "wrong bearer", method: "GET", path: "/api/stream", hdr: map[string]string{"Authorization": "Bearer nope"}, want: 401},
+		{name: "a cookie is not access", method: "GET", path: "/api/stream", hdr: map[string]string{"Cookie": "herdsman=" + strings.TrimPrefix(f.authed["Authorization"], "Bearer ")}, want: 401},
 		{name: "page is public", method: "GET", path: "/", want: 200},
 		{name: "session with wrong token", method: "POST", path: "/api/session", hdr: map[string]string{"X-Herdsman-Token": "nope"}, want: 401},
 		{name: "action from another origin without a secret", method: "POST", path: "/api/actions", hdr: map[string]string{"Origin": "http://evil.example"}, want: 401},
@@ -300,6 +300,46 @@ func TestGuardAndAuth(t *testing.T) {
 	}
 }
 
+// The app reads the revision before it is paired and after, whichever answer
+// it gets first.
+func TestEveryPairingAnswerCarriesTheRevision(t *testing.T) {
+	f := newFixture(t)
+	for _, tc := range []struct {
+		method, path, body string
+		hdr                map[string]string
+	}{
+		{"GET", "/api/pair", "", nil},
+		{"GET", "/api/pair", "", f.authed},
+		{"POST", "/api/session", "", f.authed},
+		{"POST", "/api/session", "", map[string]string{"X-Herdsman-Token": "secret-token"}},
+		{"POST", "/api/session", "", map[string]string{"X-Herdsman-Token": "nope"}},
+		{"POST", "/api/pair", `{"code":"1"}`, nil},
+		{"POST", "/api/pair", "not json", nil},
+	} {
+		var st pairState
+		res := f.request(t, tc.method, tc.path, tc.body, tc.hdr)
+		if err := json.NewDecoder(res.Body).Decode(&st); err != nil || st.Revision != apiRevision {
+			t.Errorf("%s %s %v: %+v, %v", tc.method, tc.path, tc.hdr, st, err)
+		}
+	}
+}
+
+// An action names its pane. One that names anything else is refused before it
+// reaches herdr: with the unknown name dropped it would act on the pane alone.
+func TestActionRefusesAnUnknownField(t *testing.T) {
+	f := newFixture(t)
+	f.herdr.ForgetRequests()
+	res := f.request(t, http.MethodPost, "/api/actions", `{"type":"prompt","pane":"w1:p2","execution":"e-1","text":"hi"}`, f.authed)
+	if res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+	for _, r := range f.herdr.Requests() {
+		if r.Method == "agent.prompt" {
+			t.Fatal("the prompt reached herdr")
+		}
+	}
+}
+
 // With --host or --allow-host, the server also answers to those names, on
 // any port (a proxy may front it), and to no other name.
 func TestGuardAllowsTheNamedHosts(t *testing.T) {
@@ -310,7 +350,7 @@ func TestGuardAllowsTheNamedHosts(t *testing.T) {
 		"192.168.1.20:7878": 401, "127.0.0.1:7878": 401, "[::1]:7878": 401, "192.168.1.20:443": 401,
 		"herdsman.example.com": 401, "192.168.1.21:7878": 403, "evil.example": 403,
 	} {
-		req := httptest.NewRequest(http.MethodGet, "/api/state", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/stream", nil)
 		req.Host = host
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -513,7 +553,7 @@ func TestTooManyWrongCodesReplaceTheLinkToken(t *testing.T) {
 	}
 	<-f.codes
 	// A browser paired before the rotation keeps working.
-	if res := f.request(t, http.MethodGet, "/api/state", "", f.authed); res.StatusCode != 200 {
+	if res := f.request(t, http.MethodGet, "/api/stream", "", f.authed); res.StatusCode != 200 {
 		t.Fatalf("paired browser after rotation: status %d", res.StatusCode)
 	}
 }

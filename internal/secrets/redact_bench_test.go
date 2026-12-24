@@ -16,7 +16,7 @@ const benchSecret = "stub-bench-value-not-a-real-key0"
 
 // benchStateBody is a JSON state response of about n bytes, one line as
 // json.Marshal writes it, with many short pane texts and the secret at the
-// end: the bytes the response writer redacts for /api/state.
+// end: the bytes the response writer redacts for a state event of /api/stream.
 func benchStateBody(n int, secret string) []byte {
 	const field = `{"pane_id":"w1:p1","status":"working","text":"running the route checks"},`
 	var b strings.Builder
@@ -45,7 +45,7 @@ func benchPanesBody(n int) []byte {
 }
 
 // The response writer redacts a state body with one Writer per response; the
-// body is one line of JSON with the secret at its end, as /api/state sends.
+// body is one line of JSON with the secret at its end, as a state event is.
 func BenchmarkRedactStateBody(b *testing.B) {
 	body := benchStateBody(109<<10, benchSecret)
 	r := NewRedactor(benchSecret).JSON()

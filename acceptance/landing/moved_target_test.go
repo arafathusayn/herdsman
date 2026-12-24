@@ -468,8 +468,10 @@ func requireUpToDate(fake *ghtest.Fake) {
 
 // checkAdvancedTarget moves main itself after the checks, with the head and the
 // base name unchanged. Under an exact contract nothing lands. Without the
-// up-to-date rule the service would land it, and there the contract is only
-// delegated, which policy refuses before a merge is asked for.
+// up-to-date rule the service would land it. There the contract is delegated,
+// and the test checks that CheckLanding refuses the delegated contract. Nothing
+// outside tests joins that check to a merge yet. The test sends the merge
+// itself as the control that shows the up-to-date rule makes the difference.
 func checkAdvancedTarget(t *testing.T) {
 	for _, c := range []struct {
 		name     string

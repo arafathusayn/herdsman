@@ -234,11 +234,18 @@ func (f *Fake) AddPR(pr PR) {
 	f.prs[pr.Number] = &pr
 }
 
-// PushHead moves a pull request's head, as a push would.
+// PushHead moves a pull request's head, as a push would. A pushed head counts
+// as up to date with its base, so it clears behind and changes a MergeableState
+// of "behind" to "clean"; any other value stays.
 func (f *Fake) PushHead(number int, sha string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.prs[number].HeadSHA = sha
+	pr := f.prs[number]
+	pr.HeadSHA = sha
+	pr.behind = false
+	if pr.MergeableState == "behind" {
+		pr.MergeableState = "clean"
+	}
 }
 
 // AdvanceBase adds a commit to a branch, as another merge would: every open pull

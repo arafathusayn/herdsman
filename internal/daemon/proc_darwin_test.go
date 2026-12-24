@@ -39,16 +39,20 @@ func TestParseProcArgsEnvEnd(t *testing.T) {
 	}
 }
 
-// TestProcIdentityDarwin: this process's identity is its arguments and a
-// start time in the past; a pid that no longer exists is an error; a
-// zombie is not listed.
+// testsBegan is just after this process started, however long its tests take
+// or the machine sleeps.
+var testsBegan = time.Now()
+
+// TestProcIdentityDarwin: this process's identity is its arguments and the
+// time it started; a pid that no longer exists is an error; a zombie is not
+// listed.
 func TestProcIdentityDarwin(t *testing.T) {
 	p, err := procIdentity(os.Getpid())
 	if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
 		t.Skip("sandbox: sysctl denied")
 	}
 	exe, _ := os.Executable()
-	if err != nil || !slices.Equal(p.Args, os.Args) || p.Executable != exe || !p.Start.Before(time.Now()) || time.Since(p.Start) > time.Hour {
+	if err != nil || !slices.Equal(p.Args, os.Args) || p.Executable != exe || !p.Start.Before(testsBegan) || testsBegan.Sub(p.Start) > time.Minute {
 		t.Fatalf("%+v %v (executable %s)", p, err, exe)
 	}
 	cmd := exec.Command("/usr/bin/true")

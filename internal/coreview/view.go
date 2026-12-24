@@ -19,6 +19,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/runtime"
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
+	"github.com/arafathusayn/herdsman/internal/sys"
 )
 
 const Lease = 15 * time.Second
@@ -76,6 +77,9 @@ func read(path string, out any) error {
 	return json.NewDecoder(f).Decode(out)
 }
 
+// fsyncDir is replaced by the tests that prove what happens when it fails.
+var fsyncDir = (*os.File).Sync
+
 func write(path string, value any) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
@@ -103,12 +107,7 @@ func write(path string, value any) error {
 	if err := os.Rename(name, path); err != nil {
 		return err
 	}
-	dir, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	return dir.Sync()
+	return sys.SyncDir(filepath.Dir(path), fsyncDir)
 }
 
 // session pins this socket incarnation, independently of reusable pane IDs.

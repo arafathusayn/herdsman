@@ -19,7 +19,7 @@ func TestActivityRecordsUserActions(t *testing.T) {
 	clock := time.Unix(1_800_000_000, 0)
 	f.srv.now = func() time.Time { return clock }
 
-	for _, path := range []string{"/api/state", "/api/pane/w1:p2?lines=5", "/api/route/diff?route=x", "/api/routes/inbox?path=x", "/api/messages", "/api/artifacts"} {
+	for _, path := range []string{"/api/stream", "/api/pane/w1:p2?lines=5", "/api/route/diff?route=x", "/api/routes/inbox?path=x", "/api/messages", "/api/artifacts"} {
 		f.request(t, http.MethodGet, path, "", f.authed)
 	}
 	if _, err := os.Stat(file); err == nil {
