@@ -25,7 +25,11 @@ type MessageService interface {
 	Hello(context.Context, *HelloRequest) (*HelloResponse, error)
 	// Health reports every route and every Herdr link.
 	Health(context.Context, *HealthRequest) (*HealthResponse, error)
-	// Shutdown asks the daemon to stop.
+	// Shutdown asks the daemon to stop. A client of another version can do so
+	// with one request, which every version accepts and which never changes: an
+	// HTTP/1.1 POST to this method's path with the content type application/json,
+	// the body {"reason":"stop"} and no Herdsman-Version header. With that header
+	// the versions must match, and a daemon in inspect mode always refuses.
 	Shutdown(context.Context, *ShutdownRequest) (*ShutdownResponse, error)
 	// ListRoutes lists the registered routes.
 	ListRoutes(context.Context, *ListRoutesRequest) (*ListRoutesResponse, error)

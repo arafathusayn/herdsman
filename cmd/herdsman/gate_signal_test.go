@@ -24,6 +24,7 @@ func TestMain(m *testing.M) {
 		if v := os.Getenv("HERDSMAN_TEST_VERSION"); v != "" {
 			version = v
 		}
+		holdWrite(os.Getenv(testHoldWrite), os.Getenv(testHeldMark))
 		main()
 		os.Exit(0)
 	}

@@ -1,6 +1,7 @@
 package message
 
 import (
+	"os"
 	"sync"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 type owner struct {
 	mu      sync.Mutex
 	held    []heldLock
+	staged  []stagedFile
 	drained bool
 }
 
@@ -22,6 +24,11 @@ type heldLock struct {
 	by       *Env
 	l        *inbox.Lock
 	mutation bool
+}
+
+type stagedFile struct {
+	by   *Env
+	path string
 }
 
 // owner is the run's ownership state, shared with its sub-runs.
@@ -107,11 +114,53 @@ func (e *Env) release(l *inbox.Lock) error {
 	return l.Release()
 }
 
+// stage creates a temporary file with pattern in dir and lists it with the
+// owner under o.mu, so a signal that runs Release cannot miss it; once the
+// run is drained nothing is created.
+func (e *Env) stage(dir, pattern string) (*os.File, error) {
+	o := e.owner()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.drained {
+		return nil, os.ErrClosed
+	}
+	f, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return nil, err
+	}
+	o.staged = append(o.staged, stagedFile{by: e, path: f.Name()})
+	return f, nil
+}
+
+// unstage clears the entry for a staged file that has moved or was removed.
+func (e *Env) unstage(path string) {
+	o := e.owner()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	kept := o.staged[:0]
+	for _, s := range o.staged {
+		if s.by == e && s.path == path {
+			continue
+		}
+		kept = append(kept, s)
+	}
+	o.staged = kept
+}
+
 // releaseAll frees the locks this Env took (a sub-Env leaves its parent's).
 func (e *Env) releaseAll() {
 	o := e.owner()
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	keptFiles := o.staged[:0]
+	for _, s := range o.staged {
+		if s.by == e {
+			_ = os.Remove(s.path)
+		} else {
+			keptFiles = append(keptFiles, s)
+		}
+	}
+	o.staged = keptFiles
 	kept := o.held[:0]
 	for i := len(o.held) - 1; i >= 0; i-- {
 		if o.held[i].by == e {
@@ -128,13 +177,18 @@ func (e *Env) releaseAll() {
 
 // Release is the signal path: it waits for any owner-only publication in
 // progress (AsOwner), marks the run drained so nothing is taken or
-// published as owner again, then frees every lock of the process. A signal
-// handler calls it from its own goroutine while the command runs.
+// published as owner again, removes every staged file, and then frees every
+// lock of the process. A signal handler calls it from its own goroutine
+// while the command runs.
 func (e *Env) Release() {
 	o := e.owner()
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.drained = true
+	for _, s := range o.staged {
+		_ = os.Remove(s.path)
+	}
+	o.staged = nil
 	for i := len(o.held) - 1; i >= 0; i-- {
 		_ = o.held[i].l.Release()
 	}

@@ -114,19 +114,29 @@ func runMessage(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 			Version: daemonVersion(), JSON: asJSON, Route: route}, rest)
 	}
 	e := &message.Env{Getenv: os.Getenv, Stdout: stdout, Stderr: stderr, Client: herdrClient(), Executable: executable()}
-	// As the scripts' traps: an interrupted command frees its locks and
-	// exits 130, 143 or 129.
+	// As the scripts' traps: an interrupted command frees its locks, removes
+	// what it staged and exits 130, 143 or 129. A second signal ends it at
+	// once.
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer close(sigs)
 	defer signal.Stop(sigs)
+	interrupted := make(chan struct{})
 	go func() {
 		s, ok := <-sigs
 		if !ok {
 			return
 		}
+		signal.Stop(sigs)
+		close(interrupted)
 		e.Release()
 		os.Exit(128 + int(s.(syscall.Signal)))
 	}()
-	return e.Main(args)
+	code := e.Main(args)
+	select {
+	case <-interrupted:
+		select {} // the signal's exit code, not that of the command it cut off
+	default:
+		return code
+	}
 }
