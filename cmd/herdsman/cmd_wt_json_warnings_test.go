@@ -44,6 +44,25 @@ func TestCleanJSONCarriesTheWarnings(t *testing.T) {
 	}
 }
 
+func TestPruneJSONCarriesTheWarnings(t *testing.T) {
+	const unread = "merged pull requests are not considered: no network"
+	for name, test := range map[string]struct {
+		plan string
+		args []string
+		want []string
+	}{
+		"nothing to prune": {`{"plans":[],"warnings":["` + unread + `"]}`, nil, []string{unread}},
+		"a dry run":        {`{"plans":[{"task":"a"}],"warnings":["` + unread + `"]}`, []string{"--dry-run"}, []string{unread}},
+		"after a prune":    {`{"plans":[{"task":"a"}],"warnings":["` + unread + `"]}`, nil, []string{unread}},
+		"none":             {safeCleanPlan, nil, []string{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stubWorktree(t, map[string]string{"CleanPlan": test.plan, "Clean": `{"reports":[{"task":"a"}]}`})
+			checkJSONWarnings(t, runPrune, test.args, 0, test.want)
+		})
+	}
+}
+
 func TestDownJSONCarriesTheWarningsOfBothHalves(t *testing.T) {
 	const skipped, running = "skipped /tmp/app: not this one", "the task b still runs process 6; stop that by hand"
 	cleanPlan := `{"plans":[{"task":"a"}],"warnings":["` + skipped + `"]}`

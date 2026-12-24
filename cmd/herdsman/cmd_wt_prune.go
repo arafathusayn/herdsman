@@ -73,7 +73,7 @@ func runPrune(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	plans, rawPlans, _, err := callCleanPlan(map[string]any{"dir": dir, "merged": true, "min_age_seconds": int64(age.Seconds())}, stderr)
+	plans, rawPlans, warnings, err := callCleanPlan(map[string]any{"dir": dir, "merged": true, "min_age_seconds": int64(age.Seconds())}, stderr)
 	if err != nil {
 		return fail(stderr, err)
 	}
@@ -90,7 +90,7 @@ func runPrune(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		tasks, chosen = append(tasks, plan.Task), append(chosen, plan)
 	}
-	document := map[string]any{"plans": orEmpty(rawPlans), "tasks": tasks, "skipped": skipped, "dry_run": *dryRun, "reports": []json.RawMessage{}}
+	document := map[string]any{"plans": orEmpty(rawPlans), "tasks": tasks, "skipped": skipped, "dry_run": *dryRun, "reports": []json.RawMessage{}, "warnings": append([]string{}, warnings...)}
 	if *asJSON && (len(tasks) == 0 || *dryRun) {
 		return writePruneJSON(stdout, stderr, document, 0)
 	}
