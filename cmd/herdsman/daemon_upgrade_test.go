@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -121,6 +120,12 @@ func (u *upgradeCase) end(pid int) {
 	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
 		u.t.Fatal(err)
 	}
+	u.gone(pid)
+}
+
+// gone waits until the process is gone; its lock is free a little earlier.
+func (u *upgradeCase) gone(pid int) {
+	u.t.Helper()
 	for range 200 {
 		if syscall.Kill(pid, 0) != nil {
 			return
@@ -130,67 +135,85 @@ func (u *upgradeCase) end(pid int) {
 	u.t.Fatalf("pid %d did not end", pid)
 }
 
-// A daemon that restart started through a link is stopped and restarted by
-// the version the link leads to next. On Linux the kernel names only the
-// version's own file, so there the next version refuses, and its message leads
-// on; TestDaemonRestartRefusalLeadsOn follows it.
+// The next version stops and restarts a daemon that the version before it
+// started, whether through a link or from its own file, and also once that
+// file is gone. Status sends the person there and ends nothing.
 func TestDaemonRestartAfterUpgrade(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("the kernel reports the resolved executable")
-	}
-	for _, command := range []string{"restart", "stop"} {
-		t.Run(command, func(t *testing.T) {
-			u := newUpgradeCase(t)
-			if out, err := u.call("1.0.0", u.link, "herdsman", "restart"); err != nil {
-				t.Fatalf("restart by the old version: %v\n%s", err, out)
-			}
-			before := u.pid()
-			u.pointAt(u.newFile)
-			if out, err := u.call("1.0.1", u.link, "herdsman", command); err != nil {
-				t.Fatalf("%s by the new version: %v\n%s", command, err, out)
-			}
-			if syscall.Kill(before, 0) == nil {
-				t.Fatalf("the old daemon, pid %d, still runs", before)
-			}
-		})
+	for _, started := range []string{"through the link", "from its own file", "from a file since removed"} {
+		for _, command := range []string{"restart", "stop", "uninstall"} {
+			t.Run(started+"/"+command, func(t *testing.T) {
+				u := newUpgradeCase(t)
+				path, name := u.oldFile, u.oldFile
+				if started == "through the link" {
+					path, name = u.link, "herdsman"
+				}
+				if out, err := u.call("1.0.0", path, name, "restart"); err != nil {
+					t.Fatalf("restart by the old version: %v\n%s", err, out)
+				}
+				before := u.pid()
+				u.pointAt(u.newFile)
+				if started == "from a file since removed" {
+					if err := os.RemoveAll(filepath.Dir(u.oldFile)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				out, err := u.call("1.0.1", u.link, "herdsman", "status")
+				if err == nil || !strings.Contains(out, "herdsman daemon restart") || strings.Contains(out, "kill") {
+					t.Fatalf("status by the new version: %v\n%s", err, out)
+				}
+				if syscall.Kill(before, 0) != nil {
+					t.Fatal("status ended the daemon")
+				}
+				if out, err := u.call("1.0.1", u.link, "herdsman", command); err != nil {
+					t.Fatalf("%s by the new version: %v\n%s", command, err, out)
+				}
+				u.gone(before)
+				if after, ok := daemon.ReadAccountLock(u.home); command == "restart" && (!ok || after.PID == before || after.Version != "1.0.1") {
+					t.Fatalf("after the restart the account lock names %+v", after)
+				}
+			})
+		}
 	}
 }
 
-// A daemon that runs from the old version's own file is not signalled. Status
-// and restart name its pid and the commands that work, and those do work.
+// A daemon in inspect mode does not stop when it is asked. Restart and stop of
+// the next version then name its pid and the commands that work, and those do
+// work.
 func TestDaemonRestartRefusalLeadsOn(t *testing.T) {
-	for _, folder := range []string{"kept", "removed"} {
-		t.Run("old folder "+folder, func(t *testing.T) {
-			u := newUpgradeCase(t)
-			if out, err := u.call("1.0.0", u.oldFile, u.oldFile, "restart"); err != nil {
-				t.Fatalf("restart by the old version: %v\n%s", err, out)
+	u := newUpgradeCase(t)
+	inspect := &exec.Cmd{Path: u.oldFile, Args: []string{u.oldFile, "daemon", "run", "--inspect"},
+		Env: append([]string{"HERDSMAN_TEST_VERSION=1.0.0"}, u.env...), Dir: u.home}
+	if err := inspect.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = inspect.Wait() }()
+	pid := inspect.Process.Pid
+	t.Cleanup(func() { _ = inspect.Process.Kill() })
+	u.pointAt(u.newFile)
+	for range 200 {
+		// It answers, so it holds the lock and serves its socket.
+		if out, _ := u.call("1.0.1", u.link, "herdsman", "status"); u.pid() == pid && strings.Contains(out, "1.0.0") {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	for _, command := range []string{"restart", "stop"} {
+		out, err := u.call("1.0.1", u.link, "herdsman", command)
+		if err == nil {
+			t.Fatalf("%s: no error\n%s", command, out)
+		}
+		for _, want := range []string{"inspect mode", fmt.Sprintf("ps -o lstart=,command= -p %d", pid), fmt.Sprintf("kill %d", pid), "herdsman daemon restart"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("%s does not say %q:\n%s", command, want, out)
 			}
-			pid := u.pid()
-			u.pointAt(u.newFile)
-			if folder == "removed" {
-				if err := os.RemoveAll(filepath.Dir(u.oldFile)); err != nil {
-					t.Fatal(err)
-				}
-			}
-			for _, command := range []string{"status", "restart", "stop"} {
-				out, err := u.call("1.0.1", u.link, "herdsman", command)
-				if err == nil {
-					t.Fatalf("%s: no error\n%s", command, out)
-				}
-				for _, want := range []string{fmt.Sprintf("ps -o lstart=,command= -p %d", pid), fmt.Sprintf("kill %d", pid), "herdsman daemon restart"} {
-					if !strings.Contains(out, want) {
-						t.Errorf("%s does not say %q:\n%s", command, want, out)
-					}
-				}
-				if syscall.Kill(pid, 0) != nil {
-					t.Fatalf("%s ended the daemon it refused", command)
-				}
-			}
-			u.end(pid)
-			if out, err := u.call("1.0.1", u.link, "herdsman", "restart"); err != nil {
-				t.Fatalf("restart once the old daemon has ended: %v\n%s", err, out)
-			}
-		})
+		}
+		if syscall.Kill(pid, 0) != nil {
+			t.Fatalf("%s ended the daemon it refused", command)
+		}
+	}
+	u.end(pid)
+	if out, err := u.call("1.0.1", u.link, "herdsman", "restart"); err != nil {
+		t.Fatalf("restart once the old daemon has ended: %v\n%s", err, out)
 	}
 }
 

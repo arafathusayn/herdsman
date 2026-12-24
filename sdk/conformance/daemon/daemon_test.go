@@ -4,6 +4,7 @@
 package daemon
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -301,6 +302,11 @@ func TestShutdownStopsTheDaemon(t *testing.T) {
 	if err != nil || got != okay {
 		t.Fatalf("code %v, error %v", got, err)
 	}
+	stopsListening(t, socket)
+}
+
+func stopsListening(t *testing.T, socket string) {
+	t.Helper()
 	for end := time.Now().Add(startWait); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
 		conn, err := net.Dial("unix", socket)
 		if err != nil {
@@ -309,4 +315,68 @@ func TestShutdownStopsTheDaemon(t *testing.T) {
 		_ = conn.Close()
 	}
 	t.Fatal("the daemon still listens after Shutdown")
+}
+
+// frozenShutdown is the request a client of any version may send to stop a
+// daemon of any version, with extra header lines. The contract is its bytes: a
+// change here breaks every herdsman already released.
+func frozenShutdown(headers string) string {
+	return "POST /rpc/herdsman.daemon.v1.MessageService/Shutdown HTTP/1.1\r\n" +
+		"Host: herdsman\r\n" +
+		"Content-Type: application/json\r\n" +
+		"Content-Length: 17\r\n" +
+		"Connection: close\r\n" + headers + "\r\n" +
+		`{"reason":"stop"}`
+}
+
+// TestFrozenShutdownRequest: the daemon refuses the request with a version that
+// is not its own or not one version, and goes on; it obeys the one that
+// declares none.
+func TestFrozenShutdownRequest(t *testing.T) {
+	if os.Getenv("HERDSMAN_CONFORMANCE_SOCKET") != "" {
+		t.Skip("does not stop a daemon it did not start")
+	}
+	socket := startDaemon(t)
+	send := func(request string) (int, string) {
+		t.Helper()
+		conn, err := net.Dial("unix", socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if err := conn.SetDeadline(time.Now().Add(startWait)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(conn, request); err != nil {
+			t.Fatal(err)
+		}
+		res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		body, err := io.ReadAll(res.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.StatusCode, string(body)
+	}
+	for name, headers := range map[string]string{
+		"another version": "Herdsman-Version: 99.0.0\r\n",
+		"no version":      "Herdsman-Version: newest\r\n",
+		"an empty one":    "Herdsman-Version:\r\n",
+		"two versions":    "Herdsman-Version: 99.0.0\r\nHerdsman-Version: 99.0.0\r\n",
+	} {
+		if status, body := send(frozenShutdown(headers)); status != http.StatusBadRequest || !strings.Contains(body, "herdsman.daemon.v1.VersionRefusal") {
+			t.Errorf("%s: %d %s", name, status, body)
+		}
+	}
+	if t.Failed() {
+		return
+	}
+	// None of them stopped it: it still answers.
+	if status, body := send(frozenShutdown("")); status != http.StatusOK {
+		t.Fatalf("the frozen request: %d %s", status, body)
+	}
+	stopsListening(t, socket)
 }
