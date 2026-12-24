@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
+	"github.com/arafathusayn/herdsman/internal/gitrefs"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/snapshot"
 )
@@ -42,6 +44,7 @@ type rigOptions struct {
 	extra     map[string]ops.Effect
 	quiesce   func() func()
 	policy    func() (ops.Retention, error)
+	log       func(string, ...any)
 }
 
 func newRig(t *testing.T, o rigOptions) *rig {
@@ -62,7 +65,7 @@ func openRig(t *testing.T, state string, o rigOptions) *rig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	rec := ops.NewRecovery(ops.RecoveryOptions{StateDir: state, Retention: o.retention, Volumes: o.volumes, Quiesce: o.quiesce, Policy: o.policy})
+	rec := ops.NewRecovery(ops.RecoveryOptions{StateDir: state, Retention: o.retention, Volumes: o.volumes, Quiesce: o.quiesce, Policy: o.policy, Log: o.log})
 	effects := rec.Effects()
 	for k, v := range o.extra {
 		effects[k] = v
@@ -342,10 +345,14 @@ func TestUndoStandaloneWhenTheRepositoryIsGone(t *testing.T) {
 	}
 	r := openRig(t, state, rigOptions{})
 	target := filepath.Join(t.TempDir(), "restored")
-	if _, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id, Target: target}); err != nil {
+	restored, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id, Target: target})
+	if err != nil {
 		t.Fatal(err)
 	}
 	assertRestored(t, target)
+	if len(restored.Notes) != 1 || !strings.Contains(restored.Notes[0], filepath.Join(repo, ".git")) || !strings.Contains(restored.Notes[0], "git fetch") {
+		t.Errorf("notes %q", restored.Notes)
+	}
 }
 
 func TestUndoOfAnUnknownSnapshot(t *testing.T) {
@@ -678,47 +685,44 @@ func TestUndoRefusesAPathThatIsOnRecordForAnotherTree(t *testing.T) {
 }
 
 // A snapshot of an earlier version does not say which tree it was taken of.
-func TestUndoOfAnOlderSnapshotReplacesOnlyWhatLooksLikeItsTree(t *testing.T) {
-	for name, test := range map[string]struct {
-		change  func(t *testing.T, tree string)
-		refused bool
-	}{
-		"as it was":      {func(*testing.T, string) {}, false},
-		"another commit": {func(t *testing.T, tree string) { git(t, tree, "commit", "-qam", "later") }, true},
-		"another branch": {func(t *testing.T, tree string) { git(t, tree, "switch", "-q", "-c", "other") }, true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := newRig(t, rigOptions{})
-			_, tree := dirtyWorktree(t)
-			id := snapshotOf(t, r, "t1", tree)
-			file := filepath.Join(snapshotRecord(t, r, id).Dir, snapshot.ManifestName)
-			var manifest map[string]any
-			if err := json.Unmarshal([]byte(read(t, file)), &manifest); err != nil {
-				t.Fatal(err)
-			}
-			delete(manifest, "worktree_identity")
-			raw, err := json.Marshal(manifest)
-			if err != nil {
-				t.Fatal(err)
-			}
-			write(t, file, string(raw))
-			test.change(t, tree)
-			if err := os.RemoveAll(tree); err != nil {
-				t.Fatal(err)
-			}
-			_, err = r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id})
-			if test.refused {
-				if err == nil || !strings.Contains(err.Error(), "git worktree repair") {
-					t.Errorf("%v", err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			assertRestored(t, tree)
-		})
+// Another one at the same place can have had its branch and commit.
+func TestUndoOfAnOlderSnapshotReplacesNoRecord(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	repo, tree := dirtyWorktree(t)
+	id := snapshotOf(t, r, "t1", tree)
+	file := filepath.Join(snapshotRecord(t, r, id).Dir, snapshot.ManifestName)
+	var manifest map[string]any
+	if err := json.Unmarshal([]byte(read(t, file)), &manifest); err != nil {
+		t.Fatal(err)
 	}
+	manifest["schema"] = "1.0.0"
+	delete(manifest, "worktree_identity")
+	raw, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, file, string(raw))
+	removeWorktree(t, repo, tree)
+	place := func(at, branch string) string {
+		git(t, repo, "worktree", "add", "-q", "-b", branch, at, "main")
+		admin := git(t, at, "rev-parse", "--absolute-git-dir")
+		if err := os.Rename(at, at+"-aside"); err != nil {
+			t.Fatal(err)
+		}
+		return admin
+	}
+	for _, at := range []string{tree, tree + "-elsewhere"} {
+		admin := place(at, filepath.Base(at))
+		_, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id, Target: at})
+		if err == nil || !strings.Contains(err.Error(), admin) || !strings.Contains(err.Error(), "older snapshot") || !strings.Contains(err.Error(), "restore elsewhere") {
+			t.Errorf("%s: %v", at, err)
+		}
+		git(t, repo, "worktree", "repair", at+"-aside")
+	}
+	if _, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id, Target: tree + "-free"}); err != nil {
+		t.Fatal(err)
+	}
+	assertRestored(t, tree+"-free")
 }
 
 // loseStaged takes away what an undo is about to publish at tree.
@@ -735,47 +739,407 @@ func loseStaged(t *testing.T, tree string) {
 	}
 }
 
-// The repositories of submodules are in the record that makes room, and no
-// snapshot holds what was committed there.
-func TestUndoKeepsTheRepositoriesOfSubmodules(t *testing.T) {
-	for name, fails := range map[string]bool{"restored": false, "failed": true} {
+// The record that makes room has the repositories of submodules and an index of
+// its own, and no snapshot holds those. The first go to the restored tree, and
+// all of it stays with the snapshot, also when the undo fails or is killed.
+func TestUndoKeepsWhatTheRecordHas(t *testing.T) {
+	for name, fault := range map[string]func(t *testing.T, tree string){
+		"restored": nil,
+		"failed":   loseStaged,
+		"killed":   func(*testing.T, string) { panic("killed") },
+	} {
 		t.Run(name, func(t *testing.T) {
 			var repo, tree string
-			r := newRig(t, rigOptions{fault: func(p string) {
-				if p == "undo:staged" && fails {
-					loseStaged(t, tree)
+			now, armed := time.Unix(1_000_000, 0), fault != nil
+			r := newRig(t, rigOptions{retention: ops.Retention{Undo: time.Hour}, now: func() time.Time { return now }, fault: func(p string) {
+				if p == "undo:staged" && armed {
+					armed = false
+					fault(t, tree)
 				}
 			}})
 			repo, tree = dirtyWorktree(t)
 			id := snapshotOf(t, r, "t1", tree)
 			admin := git(t, tree, "rev-parse", "--absolute-git-dir")
-			git(t, repo, "init", "-q", "--bare", filepath.Join(admin, "modules", "dep"))
-			write(t, filepath.Join(admin, "modules", "dep", "work.txt"), "only here\n")
-			write(t, filepath.Join(admin, "made-by-herdsman"), "01MADE\n")
+			module := filepath.Join(admin, "modules", "dep")
+			git(t, repo, "init", "-q", "--bare", module)
+			draft := git(t, module, "hash-object", "-w", filepath.Join(tree, "b.txt"))
+			git(t, module, "update-ref", "refs/drafts/private", draft)
+			write(t, filepath.Join(admin, ops.TaskMarkerName), "01MADE\n")
 			write(t, filepath.Join(admin, ops.UndoMarkerName), "01EARLIER\n")
+			write(t, filepath.Join(tree, "a.txt"), "staged after the snapshot\n")
+			git(t, tree, "add", "a.txt")
+			index := read(t, filepath.Join(admin, "index"))
 			if err := os.RemoveAll(tree); err != nil {
 				t.Fatal(err)
 			}
-			done, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id})
-			if !fails && err == nil {
-				// Only the repositories go along: the marks are another tree's.
-				now := git(t, tree, "rev-parse", "--absolute-git-dir")
-				if _, err := os.Lstat(filepath.Join(now, "made-by-herdsman")); err == nil || read(t, filepath.Join(now, ops.UndoMarkerName)) != done.Op.ID+"\n" {
-					t.Error("the restored tree has a mark of the one it replaced")
+			kept := snapshot.KeptGitDirs(filepath.Join(repo, ".git"), "t1", id)
+			if fault != nil {
+				func() {
+					defer func() { _ = recover() }()
+					if _, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id}); err == nil || !strings.Contains(err.Error(), kept) {
+						t.Errorf("%v does not say what is in %s", err, kept)
+					}
+				}()
+				r = openRig(t, r.state, rigOptions{retention: ops.Retention{Undo: time.Hour}, now: func() time.Time { return now }})
+			}
+			if name == "killed" {
+				if err := r.eng.Recover(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				restored, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(restored.Notes) != 1 || !strings.Contains(restored.Notes[0], tree) || !strings.Contains(restored.Notes[0], filepath.Join(kept, snapshot.KeptOwn)) {
+					t.Errorf("notes %q", restored.Notes)
 				}
 			}
-			at := filepath.Join(repo, ".git", "worktrees", "*", "modules", "dep", "work.txt")
-			if fails {
-				at = filepath.Join(repo, ".git", "herdsman", "trash", "*", "dep", "work.txt")
+			assertRestored(t, tree)
+			fresh := git(t, tree, "rev-parse", "--absolute-git-dir")
+			for _, own := range []string{fresh, filepath.Join(kept, snapshot.KeptOwn)} {
+				if got := git(t, filepath.Join(own, "modules", "dep"), "cat-file", "-p", "refs/drafts/private"); got != "two" {
+					t.Errorf("%s has the draft %q", own, got)
+				}
 			}
-			found, _ := filepath.Glob(at)
-			if (err != nil) != fails || len(found) != 1 || read(t, found[0]) != "only here\n" {
-				t.Fatalf("found %v, %v", found, err)
+			// Only the repositories go along: the marks are another tree's.
+			if _, err := os.Lstat(filepath.Join(fresh, ops.TaskMarkerName)); err == nil || read(t, filepath.Join(fresh, ops.UndoMarkerName)) == "01EARLIER\n" {
+				t.Error("the restored tree has a mark of the one it replaced")
 			}
-			if fails && !strings.Contains(err.Error(), filepath.Dir(filepath.Dir(found[0]))) {
-				t.Errorf("%q does not say where they are", err)
+			if read(t, filepath.Join(kept, snapshot.KeptOwn, "index")) != index {
+				t.Error("the index of the tree is not the kept one")
+			}
+			now = now.Add(2 * time.Hour)
+			if pruned, err := r.rec.Sweep(context.Background()); err != nil || len(pruned) != 1 {
+				t.Fatalf("%v %v", pruned, err)
+			}
+			if left, _ := filepath.Glob(filepath.Join(repo, ".git", "herdsman", "trash", "*")); len(left) != 0 {
+				t.Errorf("%v outlived the snapshot", left)
+			}
+			assertRestored(t, tree)
+			if got := git(t, filepath.Join(fresh, "modules", "dep"), "cat-file", "-p", "refs/drafts/private"); got != "two" {
+				t.Errorf("the restored tree lost the draft: %q", got)
 			}
 		})
+	}
+}
+
+// Git keeps what only the record's index and HEAD lead to for as long as it has
+// the record. A ref does that as long as the snapshot is there.
+func TestUndoHoldsTheWorkOfTheRecordItReplaces(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	r := newRig(t, rigOptions{retention: ops.Retention{Undo: time.Hour}, now: func() time.Time { return now }})
+	repo, tree := dirtyWorktree(t)
+	git(t, tree, "switch", "-q", "--detach")
+	id := snapshotOf(t, r, "t1", tree)
+	git(t, tree, "commit", "-q", "-m", "after the snapshot")
+	tip := git(t, tree, "rev-parse", "HEAD")
+	write(t, filepath.Join(tree, "a.txt"), "staged later\n")
+	git(t, tree, "add", "a.txt")
+	blob := git(t, tree, "rev-parse", ":a.txt")
+	if err := os.Rename(tree, tree+"-aside"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id}); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "gc", "-q", "--prune=now")
+	index := filepath.Join(snapshot.KeptGitDirs(filepath.Join(repo, ".git"), "t1", id), snapshot.KeptOwn, "index")
+	cmd := exec.Command("git", "cat-file", "-p", ":a.txt")
+	cmd.Dir, cmd.Env = repo, append(os.Environ(), "GIT_INDEX_FILE="+index)
+	if got, err := cmd.CombinedOutput(); err != nil || string(got) != "staged later\n" {
+		t.Errorf("the kept index has %q, %v", got, err)
+	}
+	git(t, repo, "cat-file", "-e", tip)
+	now = now.Add(2 * time.Hour)
+	if _, err := r.rec.Sweep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if left := git(t, repo, "for-each-ref", "refs/herdsman"); left != "" {
+		t.Errorf("refs outlived the snapshot:\n%s", left)
+	}
+	git(t, repo, "gc", "-q", "--prune=now")
+	if exec.Command("git", "-C", repo, "cat-file", "-e", blob).Run() == nil {
+		t.Error("the staged file outlived the snapshot")
+	}
+}
+
+func TestUndoReplacesNoRecordWithAnUnmergedIndex(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	repo, tree := dirtyWorktree(t)
+	id := snapshotOf(t, r, "t1", tree)
+	admin := git(t, tree, "rev-parse", "--absolute-git-dir")
+	cmd := exec.Command("git", "update-index", "--index-info")
+	cmd.Dir, cmd.Stdin = tree, strings.NewReader("0 "+strings.Repeat("0", 40)+"\ta.txt\n100644 "+git(t, tree, "rev-parse", ":b.txt")+" 2\ta.txt\n")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if err := os.Rename(tree, tree+"-aside"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id})
+	if err == nil || !strings.Contains(err.Error(), admin) || !strings.Contains(err.Error(), "index") || !strings.Contains(err.Error(), "restore elsewhere") {
+		t.Errorf("%v", err)
+	}
+	git(t, repo, "worktree", "repair", tree+"-aside")
+	if _, err := os.Lstat(filepath.Join(repo, ".git", "herdsman", "trash")); !os.IsNotExist(err) {
+		t.Errorf("a refusal left something in the trash: %v", err)
+	}
+}
+
+// The two names in the trash say nothing of whose the folders are.
+func TestWhatIsNotOfTheSnapshotStaysInTheTrash(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	var logged []string
+	r := newRig(t, rigOptions{retention: ops.Retention{Undo: time.Hour}, now: func() time.Time { return now },
+		log: func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }})
+	repo, tree := dirtyWorktree(t)
+	id, common := snapshotOf(t, r, "t1", tree), filepath.Join(repo, ".git")
+	places := []string{snapshot.TrashedTree(common, "t1", id), snapshot.KeptGitDirs(common, "t1", id)}
+	// Another repository keeps things for snapshots that nothing here knows of.
+	other, bare, link := filepath.Join(tree+"-other", ".git"), tree+"-bare", tree+"-link"
+	git(t, repo, "init", "-q", filepath.Dir(other))
+	git(t, repo, "init", "-q", "--bare", bare)
+	if err := errors.Join(os.MkdirAll(filepath.Join(other, "herdsman", "trash"), 0o700), os.Symlink(filepath.Join(other, "herdsman", "trash"), link)); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{places[0], filepath.Join(common, "herdsman", "trash", "new"), filepath.Join(common, "herdsman", "trash", "deep", "new"),
+		filepath.Join(other, "herdsman", "trash", "new"), filepath.Join(link, "deep", "new"), filepath.Join(bare, "herdsman", "new"), filepath.Join(bare, "HERDSMAN")} {
+		if _, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id, Target: target}); err == nil || !strings.Contains(err.Error(), "restore elsewhere") {
+			t.Errorf("%s: %v", target, err)
+		}
+	}
+	for _, place := range places {
+		git(t, repo, "init", "-q", place)
+	}
+	restored, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id, Target: tree + "-copy"})
+	if err != nil || len(restored.Notes) != 1 || !strings.Contains(restored.Notes[0], places[1]) {
+		t.Fatalf("%+v %v", restored, err)
+	}
+	now = now.Add(2 * time.Hour)
+	if pruned, err := r.rec.Sweep(context.Background()); err != nil || len(pruned) != 1 {
+		t.Fatalf("%v %v", pruned, err)
+	}
+	for _, place := range places {
+		if _, err := os.Lstat(filepath.Join(place, ".git", "HEAD")); err != nil {
+			t.Error(err)
+		}
+		if !strings.Contains(strings.Join(logged, "\n"), place) {
+			t.Errorf("%q does not name %s", logged, place)
+		}
+	}
+}
+
+// A link can lead to where snapshots are kept from a path without those names.
+func TestUndoRefusesAStoreByWhatIsInIt(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	repo, tree := dirtyWorktree(t)
+	common := filepath.Join(repo, ".git")
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	trash, others := filepath.Join(base, "bin"), filepath.Join(base, "others")
+	if err := errors.Join(os.MkdirAll(filepath.Join(common, "herdsman"), 0o700), os.Mkdir(trash, 0o700), os.Symlink(trash, filepath.Join(common, "herdsman", "trash")),
+		os.Mkdir(others, 0o700), os.Symlink(others, filepath.Join(base, "link"))); err != nil {
+		t.Fatal(err)
+	}
+	id := snapshotOf(t, r, "t1", tree)
+	// These are of a repository that nothing here knows of.
+	kept := filepath.Join(others, "x-repositories")
+	if err := (snapshot.Owner{Snapshot: "x", Folder: "/elsewhere"}).Claim(kept); err != nil {
+		t.Fatal(err)
+	}
+	damaged := filepath.Join(others, "y-repositories")
+	write(t, filepath.Join(damaged, "owner.json"), "{")
+	if err := os.CopyFS(filepath.Join(others, "z"), os.DirFS(snapshotRecord(t, r, id).Dir)); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{filepath.Join(trash, "new"), filepath.Join(kept, "tree", "live"), filepath.Join(others, "x", "live"),
+		filepath.Join(damaged, "live"), filepath.Join(others, "z", "live"), filepath.Join(base, "link", "x-repositories", "live")} {
+		if _, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id, Target: target}); err == nil || !strings.Contains(err.Error(), "restore elsewhere") {
+			t.Errorf("%s: %v", target, err)
+		}
+	}
+	// A file of a person can have the same name.
+	write(t, filepath.Join(others, "owner.json"), `{"owner":"me"}`)
+	if _, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id, Target: filepath.Join(others, "fine")}); err != nil {
+		t.Error(err)
+	}
+}
+
+// The way to the target can change while the tree is made.
+func TestUndoPublishesNothingWhereSnapshotsAreKept(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var trash string
+	parent := filepath.Join(base, "herdsman")
+	r := newRig(t, rigOptions{fault: func(point string) {
+		if point == "undo:staged" {
+			if err := errors.Join(os.MkdirAll(filepath.Dir(trash), 0o700), os.Rename(parent, trash), os.Symlink(trash, parent)); err != nil {
+				t.Error(err)
+			}
+		}
+	}})
+	repo, tree := dirtyWorktree(t)
+	id := snapshotOf(t, r, "t1", tree)
+	trash = filepath.Join(repo, ".git", "herdsman", "trash")
+	if err := os.Mkdir(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id, Target: filepath.Join(parent, "back")}); err == nil || !strings.Contains(err.Error(), "restore elsewhere") {
+		t.Error(err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(trash, "back")); len(left) != 0 {
+		t.Errorf("published %v", left)
+	}
+}
+
+// A snapshot that is half removed has no manifest, and the next sweep removes the
+// rest of its folder with all that came into it.
+func TestUndoRefusesTheFolderOfASnapshotThatIsHalfRemoved(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, staged := filepath.Join(base, "way"), func() {}
+	r := newRig(t, rigOptions{now: func() time.Time { return now }, retention: ops.Retention{Undo: time.Hour}, fault: func(point string) {
+		if point == "undo:staged" {
+			staged()
+		}
+	}})
+	repo, tree := dirtyWorktree(t)
+	folder := filepath.Join(repo, ".git", "herdsman", "snapshots")
+	outside := filepath.Join(base, "outside")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(folder), 0o700), os.Mkdir(outside, 0o700), os.Symlink(outside, folder)); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(outside, snapshotOf(t, r, "t1", tree))
+	blocked := filepath.Join(old, "blocked")
+	write(t, filepath.Join(blocked, "file"), "x")
+	if err := os.Chmod(blocked, 0); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(2 * time.Hour)
+	_, _ = r.rec.Sweep(t.Context())
+	if err := os.Chmod(blocked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(old, snapshot.ManifestName)); !errors.Is(err, fs.ErrNotExist) || snapshotRecord(t, r, filepath.Base(old)).ID == "" {
+		t.Fatalf("it is not half removed: %v", err)
+	}
+
+	_, second := dirtyWorktree(t)
+	id := snapshotOf(t, r, "t2", second)
+	undo := func(target string) {
+		t.Helper()
+		if _, err := r.rec.Undo(t.Context(), ops.UndoRequest{Snapshot: id, Target: target}); err == nil || !strings.Contains(err.Error(), "restore elsewhere") {
+			t.Errorf("%s: %v", target, err)
+		}
+		if _, err := os.Lstat(target); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s: published, %v", target, err)
+		}
+	}
+	undo(filepath.Join(old, "live"))
+	undo(filepath.Join(outside, "live"))
+	if err := os.Mkdir(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	staged = func() {
+		moved := filepath.Join(old, "way")
+		if err := errors.Join(os.Rename(parent, moved), os.Symlink(moved, parent)); err != nil {
+			t.Error(err)
+		}
+	}
+	undo(filepath.Join(parent, "live"))
+
+	staged = func() {}
+	if err := os.Chmod(base, 0); err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.rec.Undo(t.Context(), ops.UndoRequest{Snapshot: id, Target: filepath.Join(t.TempDir(), "live")})
+	if chmod := os.Chmod(base, 0o700); chmod != nil || err == nil || !strings.Contains(err.Error(), "cannot be told") {
+		t.Errorf("%v %v", err, chmod)
+	}
+}
+
+// A linked worktree can stand where a clone was that kept its own snapshot. Its
+// .git is a file, and the snapshot is lost like any other that is gone.
+func TestASnapshotWhoseCloneBecameALinkedWorktreeIsInNobodysWay(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	var logged []string
+	r := newRig(t, rigOptions{now: func() time.Time { return now }, retention: ops.Retention{Undo: time.Hour}, log: func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }})
+	main, _ := dirtyWorktree(t)
+	clone := filepath.Join(filepath.Dir(main), "clone")
+	git(t, main, "clone", "-q", main, clone)
+	lost := snapshotOf(t, r, "t1", clone)
+	if err := os.Rename(clone, clone+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	git(t, main, "worktree", "add", "-q", "-b", "linked", clone)
+	now = now.Add(40 * time.Minute)
+	other, tree := dirtyWorktree(t)
+	id := snapshotOf(t, r, "t2", tree)
+
+	if _, err := r.rec.Undo(t.Context(), ops.UndoRequest{Snapshot: id, Target: filepath.Join(t.TempDir(), "back")}); err != nil {
+		t.Error(err)
+	}
+	if err := r.rec.Rehome(t.Context(), filepath.Join(other, ".git"), clone); err != nil {
+		t.Error(err)
+	}
+	now = now.Add(40 * time.Minute)
+	if gone, err := r.rec.Sweep(t.Context()); err != nil || !reflect.DeepEqual(gone, []string{lost}) || len(logged) != 0 {
+		t.Errorf("%v %v, logged %q", gone, err, logged)
+	}
+	if info, err := os.Lstat(filepath.Join(clone, ".git")); err != nil || !info.Mode().IsRegular() {
+		t.Errorf("the linked worktree lost its .git: %v", err)
+	}
+}
+
+// An imported account has its own copy of a snapshot, and nothing else of it.
+func TestAnImportedSnapshotLeavesWhatTheOriginalHas(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	clock := func() time.Time { return now }
+	r := newRig(t, rigOptions{now: clock})
+	repo, tree := dirtyWorktree(t)
+	id, common := snapshotOf(t, r, "t1", tree), filepath.Join(repo, ".git")
+	kept := snapshot.KeptGitDirs(common, "t1", id)
+	if err := (snapshot.Owner{Snapshot: id, Folder: snapshot.Folder(common, id)}).Claim(kept); err != nil {
+		t.Fatal(err)
+	}
+	dest, state := filepath.Join(t.TempDir(), "export"), filepath.Join(t.TempDir(), "imported")
+	if _, err := r.rec.Export(context.Background(), dest); err != nil {
+		t.Fatal(err)
+	}
+	if err := ops.Import(context.Background(), dest, state); err != nil {
+		t.Fatal(err)
+	}
+	second := openRig(t, state, rigOptions{now: clock, retention: ops.Retention{Undo: time.Hour}})
+	// The record that it replaces is its own to keep and to remove.
+	if err := os.RemoveAll(tree); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := second.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id})
+	if err != nil || len(restored.Notes) != 1 || !strings.Contains(restored.Notes[0], "made room") {
+		t.Fatalf("%+v %v", restored, err)
+	}
+	assertRestored(t, tree)
+	now = now.Add(2 * time.Hour)
+	if pruned, err := second.rec.Sweep(context.Background()); err != nil || len(pruned) != 1 {
+		t.Fatalf("%v %v", pruned, err)
+	}
+	left, err := filepath.Glob(filepath.Join(common, "herdsman", "trash", "*"))
+	if err != nil || len(left) != 1 || left[0] != kept {
+		t.Errorf("%v %v, want %s alone", left, err, kept)
+	}
+	if ref := git(t, repo, "for-each-ref", "refs/herdsman/snapshot"); !strings.Contains(ref, id) {
+		t.Errorf("the ref of the original is gone: %q", ref)
+	}
+	if _, err := snapshot.Verify(context.Background(), snapshotRecord(t, r, id).Dir); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -936,6 +1300,109 @@ func TestSweepPrunesOnlyExpiredSnapshots(t *testing.T) {
 	}
 	if pruned, err := r.rec.Sweep(context.Background()); err != nil || len(pruned) != 0 {
 		t.Fatalf("second sweep: %v %v", pruned, err)
+	}
+}
+
+// A snapshot that cannot be removed stays whole, with what is kept for it, and
+// stands in the way of no other.
+func TestSweepRemovesTheOthersWhenOneFails(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	var logged []string
+	r := newRig(t, rigOptions{retention: ops.Retention{Undo: time.Hour}, now: func() time.Time { return now },
+		log: func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }})
+	repo, tree := dirtyWorktree(t)
+	common := filepath.Join(repo, ".git")
+	identity, err := gitrefs.IdentityAt(common, tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := map[string]string{}
+	var ids []string
+	for _, task := range []string{"unreadable", "damaged", "held", "busy", "free"} {
+		now = now.Add(time.Second) // They are listed by age.
+		id := snapshotOf(t, r, task, tree)
+		ids, kept[task] = append(ids, id), snapshot.KeptGitDirs(common, task, id)
+		if err := (snapshot.Owner{Snapshot: id, Folder: snapshot.Folder(common, id), RootID: identity.RootID,
+			Repositories: []string{"git", "git/modules/dep", "tree/dep/.git"}, Replaced: []string{"replaced-1/git"}}).Claim(kept[task]); err != nil {
+			t.Fatal(err)
+		}
+		// Only what is written down goes. A name like it says nothing.
+		for _, name := range []string{"git", "git/modules/dep", "tree/dep/.git", "replaced-1/git", "tree/live", "replaced-2/git", "mine"} {
+			write(t, filepath.Join(kept[task], name, "file"), name)
+		}
+	}
+	free := ids[4]
+	done, err := identity.Lock(gitrefs.CleanLock(free), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done()
+	owner := filepath.Join(kept["damaged"], "owner.json")
+	saved := read(t, owner)
+	write(t, owner, "{")
+	if err := os.Chmod(kept["unreadable"], 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(kept["unreadable"], 0o700) })
+	release, err := snapshot.Hold(snapshot.Folder(common, ids[2]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	busy, err := r.eng.Submit(context.Background(), ops.Spec{Kind: "k", Plan: "p", Locks: []string{ops.SnapshotLock(ids[3])}, Steps: []ops.StepSpec{ops.SnapshotStep(ops.SnapshotRequest{Task: "x", Worktree: "gone"})}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now = now.Add(2 * time.Hour)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	pruned, err := r.rec.Sweep(ctx)
+	if !reflect.DeepEqual(pruned, []string{free}) || err == nil {
+		t.Fatalf("pruned %v, %v; want %s", pruned, err, free)
+	}
+	for _, id := range ids[:4] {
+		if !strings.Contains(err.Error(), id) {
+			t.Errorf("%v does not name %s", err, id)
+		}
+		if _, err := snapshot.Verify(ctx, snapshotRecord(t, r, id).Dir); err != nil {
+			t.Error(err)
+		}
+		if ref := git(t, repo, "for-each-ref", "refs/herdsman/snapshot"); !strings.Contains(ref, id) {
+			t.Errorf("the ref of %s is gone: %s", id, ref)
+		}
+	}
+	if reason, locked := gitrefs.LockReason(identity.GitDir); locked {
+		t.Errorf("the lock of the clean outlived its snapshot: %q", reason)
+	}
+	left := func(folder string) (names []string) {
+		for _, pattern := range []string{"*", "tree/*"} {
+			found, _ := filepath.Glob(filepath.Join(folder, pattern))
+			for _, path := range found {
+				names = append(names, strings.TrimPrefix(path, folder+"/"))
+			}
+		}
+		return names
+	}
+	private := []string{"mine", "replaced-2", "tree", "tree/live"}
+	if got := left(kept["free"]); !reflect.DeepEqual(got, private) || !strings.Contains(strings.Join(logged, "\n"), filepath.Join(kept["free"], "mine")) {
+		t.Errorf("left %v, logged %q", got, logged)
+	}
+
+	release()
+	write(t, owner, saved)
+	if err := os.Chmod(kept["unreadable"], 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.eng.Drive(ctx, busy.ID); err != nil {
+		t.Fatal(err)
+	}
+	if pruned, err := r.rec.Sweep(ctx); err != nil || !reflect.DeepEqual(pruned, ids[:4]) {
+		t.Fatalf("pruned %v, %v; want %v", pruned, err, ids[:4])
+	}
+	for task, folder := range kept {
+		if got := left(folder); !reflect.DeepEqual(got, private) {
+			t.Errorf("%s: %v", task, got)
+		}
 	}
 }
 
@@ -1511,7 +1978,7 @@ func TestPruneProbeAndApplyOfAGoneSnapshot(t *testing.T) {
 		t.Fatalf("%v %v", v, err)
 	}
 	r.seedSnapshot(t, "held", 1)
-	if v, _, err := fx.Probe(context.Background(), ops.Step{StepSpec: ops.StepSpec{Spec: "held"}}); err != nil || v != ops.Unknown {
+	if v, _, err := fx.Probe(context.Background(), ops.Step{StepSpec: ops.StepSpec{Spec: "held"}}); err != nil || v != ops.Absent {
 		t.Fatalf("%v %v", v, err)
 	}
 }

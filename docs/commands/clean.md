@@ -14,7 +14,8 @@ every path must then be captured, rebuildable or named, or nothing is removed.
 The branch is deleted only with proof that it was integrated; --delete-branch
 also accepts a branch whose every commit is patch-identical on the default one.
 --archive-only stops after the snapshot and removes nothing, so it alone lets
---force run with -y and no terminal.
+--force run with -y and no terminal. No snapshot holds the work in a submodule:
+it names each one that has some.
 
 exit codes:
   0  every selected tree was freed

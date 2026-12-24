@@ -30,6 +30,8 @@ message UndoResponse {
   string target = 2;
   // Whether the target is the snapshot's original path.
   bool original = 3;
+  // What did not come back with the tree, and what to do about it.
+  repeated string notes = 4;
 }
 
 message ExportRequest {

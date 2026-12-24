@@ -32,7 +32,8 @@ type Options struct {
 	FileCap int64
 }
 
-func snapshotRef(task, op string) string {
+// Ref is the ref of the snapshot that the operation took of a task's tree.
+func Ref(task, op string) string {
 	return "refs/herdsman/snapshot/" + task + "/" + op
 }
 
@@ -49,7 +50,7 @@ func (o *Options) check(ctx context.Context) error {
 	if o.FileCap == 0 {
 		o.FileCap = DefaultFileCap
 	}
-	_, err := runGit(ctx, "", nil, nil, "check-ref-format", snapshotRef(o.Task, o.Op))
+	_, err := runGit(ctx, "", nil, nil, "check-ref-format", Ref(o.Task, o.Op))
 	return err
 }
 
@@ -122,7 +123,7 @@ func Take(ctx context.Context, opts Options) (m *Manifest, err error) {
 	if err := makeFolder(opts.Dest); err != nil {
 		return nil, err
 	}
-	ref := snapshotRef(opts.Task, opts.Op)
+	ref := Ref(opts.Task, opts.Op)
 	refMade := false
 	defer func() {
 		if err != nil {

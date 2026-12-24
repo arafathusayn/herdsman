@@ -126,7 +126,7 @@ func (s *opsService) Undo(ctx context.Context, q *daemonv1.UndoRequest) (*daemon
 	if err := s.d.restoreDeletedRoute(q.GetSnapshot()); err != nil {
 		s.d.logf("undo: the channel of the route of %s was not registered again: %v", q.GetSnapshot(), err)
 	}
-	return &daemonv1.UndoResponse{OperationId: res.Op.ID, Target: res.Target, Original: res.Original}, nil
+	return &daemonv1.UndoResponse{OperationId: res.Op.ID, Target: res.Target, Original: res.Original, Notes: res.Notes}, nil
 }
 
 // Export copies the account to a new folder.

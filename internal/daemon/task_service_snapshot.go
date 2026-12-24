@@ -59,10 +59,11 @@ func loadSnapshotSettings(folder string) (snapshotSettings, error) {
 	return settings, nil
 }
 
-// RecordRestoredTree writes a restored tree back into its repository's task
-// records, which a clean removed. A snapshot with no repository has none, and
-// a task whose worktree still stands, there or where git moved it, keeps its
-// record. It is recorded with what it is known by if the undo restored it.
+// RecordRestoredTree writes a restored tree back into the task records of the
+// repository that had the task, which a clean removed. A snapshot with no
+// repository has none, and a task whose worktree still stands, there or where git
+// moved it, keeps its record. It is recorded with what it is known by if the undo
+// restored it.
 func RecordRestoredTree(ctx context.Context, recovery *ops.Recovery, id string, restored *ops.UndoResult) error {
 	target := restored.Target
 	records, err := recovery.Snapshots()
@@ -73,23 +74,24 @@ func RecordRestoredTree(ctx context.Context, recovery *ops.Recovery, id string, 
 		if record.ID != id {
 			continue
 		}
-		if record.Repo == "" {
+		common := record.TaskRepository()
+		if common == "" {
 			return nil
 		}
 		manifest, err := snapshot.ReadManifest(record.Dir)
 		if err != nil {
 			return err
 		}
-		state, err := wtree.OpenState(record.Repo)
+		state, err := wtree.OpenState(common)
 		if err != nil {
 			return err
 		}
 		defer state.Close()
-		reader, err := gitrefs.Open(record.Repo)
+		reader, err := gitrefs.Open(common)
 		if err != nil {
 			return err
 		}
-		r := &repository{git: &gitrun.Runner{}, state: state, reader: reader, common: record.Repo}
+		r := &repository{git: &gitrun.Runner{}, state: state, reader: reader, common: common}
 		if err := r.refresh(ctx); err != nil {
 			return err
 		}

@@ -80,7 +80,9 @@ type UndoResponse struct {
 	OperationId string                 `protobuf:"bytes,1,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
 	Target      string                 `protobuf:"bytes,2,opt,name=target,proto3" json:"target,omitempty"`
 	// Whether the target is the snapshot's original path.
-	Original      bool `protobuf:"varint,3,opt,name=original,proto3" json:"original,omitempty"`
+	Original bool `protobuf:"varint,3,opt,name=original,proto3" json:"original,omitempty"`
+	// What did not come back with the tree, and what to do about it.
+	Notes         []string `protobuf:"bytes,4,rep,name=notes,proto3" json:"notes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -134,6 +136,13 @@ func (x *UndoResponse) GetOriginal() bool {
 		return x.Original
 	}
 	return false
+}
+
+func (x *UndoResponse) GetNotes() []string {
+	if x != nil {
+		return x.Notes
+	}
+	return nil
 }
 
 type ExportRequest struct {
@@ -565,11 +574,12 @@ const file_herdsman_daemon_v1_ops_proto_rawDesc = "" +
 	"\x1cherdsman/daemon/v1/ops.proto\x12\x12herdsman.daemon.v1\"A\n" +
 	"\vUndoRequest\x12\x1a\n" +
 	"\bsnapshot\x18\x01 \x01(\tR\bsnapshot\x12\x16\n" +
-	"\x06target\x18\x02 \x01(\tR\x06target\"e\n" +
+	"\x06target\x18\x02 \x01(\tR\x06target\"{\n" +
 	"\fUndoResponse\x12!\n" +
 	"\foperation_id\x18\x01 \x01(\tR\voperationId\x12\x16\n" +
 	"\x06target\x18\x02 \x01(\tR\x06target\x12\x1a\n" +
-	"\boriginal\x18\x03 \x01(\bR\boriginal\"#\n" +
+	"\boriginal\x18\x03 \x01(\bR\boriginal\x12\x14\n" +
+	"\x05notes\x18\x04 \x03(\tR\x05notes\"#\n" +
 	"\rExportRequest\x12\x12\n" +
 	"\x04dest\x18\x01 \x01(\tR\x04dest\"G\n" +
 	"\x0eExportResponse\x12!\n" +

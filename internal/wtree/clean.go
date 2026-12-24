@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -57,6 +58,8 @@ type CleanDeps struct {
 	PreClean     func(context.Context) error
 	PostClean    func(context.Context) error
 	Drain        func(trashed string) error
+	// Rehome keeps the snapshots elsewhere that are in what goes with the tree.
+	Rehome func(context.Context) error
 }
 
 // CleanRequest describes one tree to free.
@@ -90,6 +93,10 @@ type CleanReport struct {
 	FreeBefore     uint64   `json:"free_before,omitempty"`
 	FreeAfter      uint64   `json:"free_after,omitempty"`
 	Warnings       []string `json:"warnings,omitempty"`
+
+	// UnsavedSubmodules have work that the snapshot does not hold. Only a report
+	// with ArchiveOnly lists them; any other clean refuses or keeps it.
+	UnsavedSubmodules []UnsavedSubmodule `json:"unsaved_submodules,omitempty"`
 }
 
 // Safety says what removing a tree would put at risk.
@@ -207,25 +214,82 @@ func accountFor(ctx context.Context, deps CleanDeps, req CleanRequest, manifest 
 	return inventory, nil
 }
 
-// checkSafe refuses work that is saved nowhere else unless it is forced. It
-// returns whether a repository that goes with the tree has such work, because
-// no snapshot holds that.
-func checkSafe(ctx context.Context, deps CleanDeps, req CleanRequest, proof BranchProof) (bool, error) {
+// gitDirs lists the git directories that go with the tree, its own among them.
+func (req CleanRequest) gitDirs(manifest *snapshot.Manifest) ([]snapshot.GitDir, error) {
+	dirs, err := snapshot.GitDirsIn(req.Path, manifest)
+	if !slices.ContainsFunc(dirs, func(dir snapshot.GitDir) bool { return dir.Place == snapshot.KeptOwn }) {
+		dirs = append(dirs, snapshot.GitDir{Path: req.Tree.GitDir, Place: snapshot.KeptOwn})
+	}
+	return dirs, err
+}
+
+// onlyTheCommits is what a snapshot has of submodules.
+const onlyTheCommits = "the snapshot saves only which commit each submodule is at"
+
+// checkSafe refuses work that is saved nowhere else unless it is forced, and
+// git directories that cannot be kept in any case. It returns those, and their
+// size.
+func checkSafe(ctx context.Context, deps CleanDeps, req CleanRequest, manifest *snapshot.Manifest, proof BranchProof) ([]snapshot.GitDir, int64, error) {
 	safety, err := CheckSafety(ctx, deps.Git, req.Path, req.Head, proof)
 	if err != nil {
-		return false, err
+		return nil, 0, err
 	}
 	if safety.NeedsForce() && !req.Force {
-		return false, fmt.Errorf("%w: %s; --force goes on, the snapshot holds it", ErrUnsafe, safety.Reason())
+		// What was named as lost is not refused above, and still not in it.
+		unsaved, err := UnsavedSubmodules(ctx, deps.Git, req.Path, manifest.Rebuildable)
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(unsaved) > 0 {
+			return nil, 0, fmt.Errorf("%w: %s; the snapshot does not hold what %s has", ErrUnsafe, safety.Reason(), unsaved[0])
+		}
+		if len(manifest.Submodules) > 0 {
+			return nil, 0, fmt.Errorf("%w: %s; --force goes on, but %s", ErrUnsafe, safety.Reason(), onlyTheCommits)
+		}
+		return nil, 0, fmt.Errorf("%w: %s; --force goes on, the snapshot holds it", ErrUnsafe, safety.Reason())
 	}
-	work, err := repositoriesWithWork(ctx, deps.Git, req.Path, req.Head)
+	dirs, err := req.gitDirs(manifest)
 	if err != nil {
-		return false, err
+		return nil, 0, err
 	}
-	if len(work) > 0 && !req.Force {
-		return false, fmt.Errorf("%w: %s; the snapshot does not hold it, --force goes on and keeps the repository in the trash", ErrUnsafe, strings.Join(work, "; "))
+	var total int64
+	for _, dir := range dirs {
+		size, err := checkMovable(dir.Path, req.Path, req.Common)
+		if err != nil {
+			return nil, 0, err
+		}
+		total += size
 	}
-	return len(work) > 0, nil
+	if req.Force {
+		return dirs, total, nil
+	}
+	names := map[string]string{}
+	if err := checkouts(ctx, deps.Git, "", req.Path, names); err != nil {
+		return nil, 0, err
+	}
+	work, err := repositoriesWithWork(ctx, deps.Git, req.Path, req.Head, dirs, names)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(work) > 0 {
+		var named []string
+		for _, repository := range work {
+			named = append(named, repository.String())
+		}
+		return nil, 0, fmt.Errorf("%w: %s; the snapshot does not hold it, --force goes on and keeps the repository for as long as the snapshot", ErrUnsafe, strings.Join(named, "; "))
+	}
+	return dirs, total, nil
+}
+
+// keptRepositories says where the repositories are that went with a tree, or ""
+// when it had none.
+func keptRepositories(kept string, clone bool, size int64) string {
+	modules, _ := os.ReadDir(filepath.Join(kept, snapshot.KeptOwn, gitrefs.ModulesDir))
+	inTree, _ := os.ReadDir(filepath.Join(kept, snapshot.KeptInTree))
+	if !clone && len(modules)+len(inTree) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("its repositories (%.1f MiB) in %s for as long as the snapshot", float64(size)/(1<<20), kept)
 }
 
 // trash moves the planned tree into the trash. Something else can have come to
@@ -259,6 +323,12 @@ func Clean(ctx context.Context, deps CleanDeps, req CleanRequest) (*CleanReport,
 			return nil, fmt.Errorf("after the snapshot: %w", err)
 		}
 		report.ArchiveOnly = true
+		if len(manifest.Submodules) > 0 {
+			report.Warnings = append(report.Warnings, onlyTheCommits+", and the list of work found in them can be incomplete")
+		}
+		if report.UnsavedSubmodules, err = notInTheSnapshot(ctx, deps.Git, req, manifest); err != nil {
+			report.Warnings = append(report.Warnings, fmt.Sprintf("the submodules cannot be checked, and the snapshot holds nothing of them: %v", err))
+		}
 		return report, nil
 	}
 
@@ -267,7 +337,7 @@ func Clean(ctx context.Context, deps CleanDeps, req CleanRequest) (*CleanReport,
 	}
 
 	proof := BranchProof{Target: req.Default, Landed: req.Landed, PullRequestHead: req.PullRequestHead}
-	if _, err := checkSafe(ctx, deps, req, proof); err != nil {
+	if _, _, err := checkSafe(ctx, deps, req, manifest, proof); err != nil {
 		return nil, err
 	}
 
@@ -282,13 +352,25 @@ func Clean(ctx context.Context, deps CleanDeps, req CleanRequest) (*CleanReport,
 	if err := refuseWhileRunning(ctx, deps); err != nil {
 		return nil, fmt.Errorf("after pre-clean: %w", err)
 	}
+	owner := snapshot.Owner{Snapshot: filepath.Base(id), RootID: req.Tree.RootID}
+	owner.Folder = snapshot.Folder(req.Common, owner.Snapshot)
+	// Retention can remove the snapshot while the hook runs. It must not from
+	// here on: what is kept goes only when the snapshot goes.
+	release, err := snapshot.Hold(owner.Folder)
+	if err != nil {
+		return nil, fmt.Errorf("after pre-clean: %w; nothing was removed", err)
+	}
+	defer release()
 	inventory, err := accountFor(ctx, deps, req, manifest)
 	if err != nil {
 		return nil, fmt.Errorf("after pre-clean: %w", err)
 	}
-	keep, err := checkSafe(ctx, deps, req, proof)
+	dirs, size, err := checkSafe(ctx, deps, req, manifest, proof)
 	if err != nil {
 		return nil, fmt.Errorf("after pre-clean: %w", err)
+	}
+	if owner.Repositories, err = snapshot.Repositories(dirs); err != nil {
+		return nil, err
 	}
 	report.Rebuildable, report.Lost, report.UnmatchedNames = inventory.Rebuildable, inventory.Named, inventory.UnmatchedNames
 	report.Submodules = inventory.Submodules
@@ -301,6 +383,9 @@ func Clean(ctx context.Context, deps CleanDeps, req CleanRequest) (*CleanReport,
 		return nil, err
 	}
 
+	if err := callHook(ctx, deps.Rehome); err != nil {
+		return nil, fmt.Errorf("%w; nothing was removed", err)
+	}
 	// The last question before the rename: reading the tree took time, and a hook
 	// can also have moved, locked or replaced it.
 	if err := callHook(ctx, deps.StillPlanned); err != nil {
@@ -310,40 +395,62 @@ func Clean(ctx context.Context, deps CleanDeps, req CleanRequest) (*CleanReport,
 	if err != nil {
 		return nil, err
 	}
-	trashed, err := req.trash(req.Task + "-" + filepath.Base(id))
+	clone := link.IsDir()
+	// Whose the tree in the trash is has to be written down before it is there:
+	// undo and retention go by that, also when this process is killed.
+	kept := snapshot.KeptGitDirs(req.Common, req.Task, owner.Snapshot)
+	if err := owner.Claim(kept); err != nil {
+		return nil, fmt.Errorf("the place to keep the git directories of the tree: %w; nothing was removed", err)
+	}
+	refuse := func(err error) (*CleanReport, error) {
+		_, dropErr := owner.Drop(kept)
+		return nil, errors.Join(err, dropErr)
+	}
+	lock := gitrefs.CleanLock(owner.Snapshot)
+	if !clone {
+		done, err := req.Tree.Lock(lock, func(reason string) bool { return snapshot.IsLeftLock(req.Common, req.Tree, reason) })
+		if err != nil {
+			return refuse(fmt.Errorf("%w; nothing was removed", err))
+		}
+		defer done()
+	}
+	trashed, err := req.trash(req.Task + "-" + owner.Snapshot)
 	if err != nil {
-		return nil, err
+		if lockErr := gitrefs.Unlock(req.Tree.GitDir, lock); lockErr != nil {
+			// Without an owner the lock would be a person's.
+			return nil, errors.Join(err, lockErr)
+		}
+		return refuse(err)
 	}
 	// The tree is gone, so an interrupt no longer saves anything: it would only
 	// leave the branch and the records behind.
 	ctx = context.WithoutCancel(ctx)
+	drain := deps.Drain
+	// Undo goes on here when this process is killed.
+	if err := snapshot.KeepGitDirs(trashed, kept, manifest); err != nil {
+		drain = nil
+		report.Warnings = append(report.Warnings, fmt.Sprintf("a repository was not moved to %s, so the tree stays in %s: %v", kept, trashed, err))
+	}
 	// Git's record of the worktree goes before its branch, which git counts as
 	// free only then. Only that record: a prune would also drop trees that were
 	// moved by hand, and git's own removal takes whatever stands at the path by
 	// now. A repository of its own has no such record.
-	kept := ""
-	if keep {
-		kept = trashed + "-repositories" // Beside the tree, because only that is drained.
-	}
-	drain := deps.Drain
-	if !link.IsDir() {
-		err = req.Tree.Retire(req.Path, kept)
-	} else if keep {
-		if err = os.Rename(filepath.Join(trashed, ".git"), kept); err != nil {
-			drain = nil
+	if !clone {
+		if err := req.Tree.Retire(req.Path, filepath.Join(kept, snapshot.KeptOwn), lock); err != nil {
+			report.Warnings = append(report.Warnings, err.Error())
 		}
 	}
-	if err != nil {
-		report.Warnings = append(report.Warnings, err.Error())
-	} else if keep {
-		report.Warnings = append(report.Warnings, "work that no remote and no snapshot has is kept in "+kept)
+	if where := keptRepositories(kept, clone, size); where != "" {
+		report.Kept = append(report.Kept, where)
 	}
 	if drain != nil {
 		if err := drain(trashed); err != nil {
 			report.Warnings = append(report.Warnings, "the trash was not drained: "+err.Error())
 		}
 	}
-	if !req.KeepBranch {
+	// The main repository can have a branch of the same name as a clone's. That
+	// is another branch.
+	if !req.KeepBranch && !clone {
 		deletion := proof
 		deletion.AcceptEquivalent = req.DeleteBranch
 		deleted, reason, err := DeleteBranch(ctx, deps.Git, req.Main, req.Branch, req.Head, deletion)
