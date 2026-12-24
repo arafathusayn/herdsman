@@ -3435,7 +3435,7 @@
     {
       "name": "watch",
       "summary": "Watch implementers, the reviewer or pull requests: herdsman watch implementers|reviewer|prs.",
-      "help": "usage: herdsman watch implementers|reviewer|prs [--json]\n\nimplementers and reviewer print events until interrupted; prs returns on\nthe first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a\nTICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull request delta\nover 4096 lines or 4 MiB prints one PR #<n> delta truncated after ... line\nand still updates the baseline.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, or a pull request could not be read three polls in a\n     row\n  2  usage error, or a missing or invalid setting; nothing ran\n",
+      "help": "usage: herdsman watch implementers|reviewer|prs [--json]\n\nimplementers and reviewer print events until interrupted; prs returns on\nthe first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a\nTICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull request delta\nover 4096 lines or 4 MiB prints one PR #<n> delta truncated after ... line\nand still updates the baseline; only comments and reviews are cut, never a\nchange of the state, the head or a check.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, or a pull request could not be read three polls in a\n     row\n  2  usage error, or a missing or invalid setting; nothing ran\n",
       "usage": [
         "herdsman watch implementers|reviewer|prs [--json]"
       ],
@@ -3461,7 +3461,7 @@
       "subcommands": [
         {
           "name": "implementers",
-          "help": "usage: herdsman watch implementers|reviewer|prs [--json]\n\nimplementers and reviewer print events until interrupted; prs returns on\nthe first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a\nTICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull request delta\nover 4096 lines or 4 MiB prints one PR #<n> delta truncated after ... line\nand still updates the baseline.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, or a pull request could not be read three polls in a\n     row\n  2  usage error, or a missing or invalid setting; nothing ran\n",
+          "help": "usage: herdsman watch implementers|reviewer|prs [--json]\n\nimplementers and reviewer print events until interrupted; prs returns on\nthe first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a\nTICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull request delta\nover 4096 lines or 4 MiB prints one PR #<n> delta truncated after ... line\nand still updates the baseline; only comments and reviews are cut, never a\nchange of the state, the head or a check.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, or a pull request could not be read three polls in a\n     row\n  2  usage error, or a missing or invalid setting; nothing ran\n",
           "usage": [
             "herdsman watch implementers|reviewer|prs [--json]"
           ],
@@ -3487,7 +3487,7 @@
         },
         {
           "name": "prs",
-          "help": "usage: herdsman watch implementers|reviewer|prs [--json]\n\nimplementers and reviewer print events until interrupted; prs returns on\nthe first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a\nTICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull request delta\nover 4096 lines or 4 MiB prints one PR #<n> delta truncated after ... line\nand still updates the baseline.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, or a pull request could not be read three polls in a\n     row\n  2  usage error, or a missing or invalid setting; nothing ran\n",
+          "help": "usage: herdsman watch implementers|reviewer|prs [--json]\n\nimplementers and reviewer print events until interrupted; prs returns on\nthe first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a\nTICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull request delta\nover 4096 lines or 4 MiB prints one PR #<n> delta truncated after ... line\nand still updates the baseline; only comments and reviews are cut, never a\nchange of the state, the head or a check.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, or a pull request could not be read three polls in a\n     row\n  2  usage error, or a missing or invalid setting; nothing ran\n",
           "usage": [
             "herdsman watch implementers|reviewer|prs [--json]"
           ],
@@ -3513,7 +3513,7 @@
         },
         {
           "name": "reviewer",
-          "help": "usage: herdsman watch implementers|reviewer|prs [--json]\n\nimplementers and reviewer print events until interrupted; prs returns on\nthe first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a\nTICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull request delta\nover 4096 lines or 4 MiB prints one PR #<n> delta truncated after ... line\nand still updates the baseline.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, or a pull request could not be read three polls in a\n     row\n  2  usage error, or a missing or invalid setting; nothing ran\n",
+          "help": "usage: herdsman watch implementers|reviewer|prs [--json]\n\nimplementers and reviewer print events until interrupted; prs returns on\nthe first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a\nTICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull request delta\nover 4096 lines or 4 MiB prints one PR #<n> delta truncated after ... line\nand still updates the baseline; only comments and reviews are cut, never a\nchange of the state, the head or a check.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, or a pull request could not be read three polls in a\n     row\n  2  usage error, or a missing or invalid setting; nothing ran\n",
           "usage": [
             "herdsman watch implementers|reviewer|prs [--json]"
           ],
