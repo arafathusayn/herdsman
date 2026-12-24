@@ -143,7 +143,10 @@ func (s *messageService) previewPutSetup(ctx context.Context, name string, q Set
 		return nil, rpcFailure(ctx, e)
 	}
 	if e := rt.do(ctx, func() *APIError {
-		_, _, _, e := rt.admitSetup(q)
+		if _, _, _, e := rt.admitSetup(q); e != nil {
+			return e
+		}
+		_, e := rt.checkOmitted(q)
 		return e
 	}); e != nil {
 		return nil, rpcFailure(ctx, e)
