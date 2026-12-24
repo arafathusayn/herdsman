@@ -219,11 +219,13 @@ func runTeardown(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	hooksOnly := !hasStops(planned.Plans, includeAssociated)
 	unapproved := !*yes && *approved == ""
 	if hooksOnly && unapproved && planned.Hooks && !stdinIsTerminal(stdin) {
-		fmt.Fprintln(stderr, "herdsman: nothing to stop, and the teardown hooks did not run: pass -y to run them")
+		const unrun = "nothing to stop, and the teardown hooks did not run: pass -y to run them"
+		fmt.Fprintln(stderr, "herdsman: "+unrun)
+		planned.Warnings = append(planned.Warnings, unrun)
 	}
 	if hooksOnly && (!planned.Hooks || unapproved && !stdinIsTerminal(stdin)) {
 		if *asJSON {
-			return writeTeardownJSON(stdout, planned.Plans, nil, stderr)
+			return writeTeardownJSON(stdout, planned, nil, stderr)
 		}
 		fmt.Fprintln(stdout, "nothing to stop")
 		return 0
@@ -250,7 +252,7 @@ func runTeardown(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	if *asJSON {
-		return writeTeardownJSON(stdout, planned.Plans, reports, stderr)
+		return writeTeardownJSON(stdout, planned, reports, stderr)
 	}
 	code := 0
 	for _, report := range reports {
@@ -268,10 +270,13 @@ func runTeardown(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return code
 }
 
-func writeTeardownJSON(stdout io.Writer, plans []json.RawMessage, reports []teardownReport, stderr io.Writer) int {
+// writeTeardownJSON emits one document. Its warnings are on stderr too, where a
+// reader of the document does not see them; they are a list even when empty.
+func writeTeardownJSON(stdout io.Writer, planned teardownPlans, reports []teardownReport, stderr io.Writer) int {
 	encoder := json.NewEncoder(stdout)
 	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(map[string]any{"plans": plans, "reports": reports}); err != nil {
+	warnings := append([]string{}, planned.Warnings...)
+	if err := encoder.Encode(map[string]any{"plans": planned.Plans, "reports": reports, "warnings": warnings}); err != nil {
 		return fail(stderr, err)
 	}
 	for _, report := range reports {

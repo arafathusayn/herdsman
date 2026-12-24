@@ -111,7 +111,11 @@ func (c *configRPC) Export(_ context.Context, r *configv1.ExportRequest) (*confi
 	if err != nil {
 		return nil, invalidConfig(err)
 	}
-	return &configv1.ExportResponse{Data: data}, nil
+	read, err := config.ReadFile(path)
+	if err != nil {
+		return nil, invalidConfig(err)
+	}
+	return &configv1.ExportResponse{Data: data, Warnings: unknownKeys(read)}, nil
 }
 
 func (c *configRPC) Get(_ context.Context, r *configv1.GetRequest) (*configv1.GetResponse, error) {
@@ -179,9 +183,14 @@ func (c *configRPC) Validate(_ context.Context, r *configv1.ValidateRequest) (*c
 
 // warningLines are the unknown keys, then the policy keys nothing enforces yet.
 func warningLines(result *config.Result) []string {
+	return append(unknownKeys(result), repoconfig.Inactive(result)...)
+}
+
+// unknownKeys has one line for each key that this build does not define.
+func unknownKeys(result *config.Result) []string {
 	out := make([]string, 0, len(result.Warnings))
 	for _, warning := range result.Warnings {
 		out = append(out, strings.TrimSpace(warning.String()))
 	}
-	return append(out, repoconfig.Inactive(result)...)
+	return out
 }

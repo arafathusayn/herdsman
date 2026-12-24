@@ -2491,8 +2491,11 @@ func (x *ExportRequest) GetFormat() string {
 }
 
 type ExportResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Data          []byte                 `protobuf:"bytes,1,opt,name=data,proto3" json:"data,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Data  []byte                 `protobuf:"bytes,1,opt,name=data,proto3" json:"data,omitempty"`
+	// The keys of the file that this build does not define. They are not in
+	// data, except when a bin file is exported as bin.
+	Warnings      []string `protobuf:"bytes,2,rep,name=warnings,proto3" json:"warnings,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2530,6 +2533,13 @@ func (*ExportResponse) Descriptor() ([]byte, []int) {
 func (x *ExportResponse) GetData() []byte {
 	if x != nil {
 		return x.Data
+	}
+	return nil
+}
+
+func (x *ExportResponse) GetWarnings() []string {
+	if x != nil {
+		return x.Warnings
 	}
 	return nil
 }
@@ -3373,9 +3383,10 @@ const file_herdsman_config_v1_config_proto_rawDesc = "" +
 	"\trepo_root\x18\x02 \x01(\tR\brepoRoot\"[\n" +
 	"\rExportRequest\x122\n" +
 	"\x06target\x18\x01 \x01(\v2\x1a.herdsman.config.v1.TargetR\x06target\x12\x16\n" +
-	"\x06format\x18\x02 \x01(\tR\x06format\"$\n" +
+	"\x06format\x18\x02 \x01(\tR\x06format\"@\n" +
 	"\x0eExportResponse\x12\x12\n" +
-	"\x04data\x18\x01 \x01(\fR\x04data\"R\n" +
+	"\x04data\x18\x01 \x01(\fR\x04data\x12\x1a\n" +
+	"\bwarnings\x18\x02 \x03(\tR\bwarnings\"R\n" +
 	"\n" +
 	"GetRequest\x122\n" +
 	"\x06target\x18\x01 \x01(\v2\x1a.herdsman.config.v1.TargetR\x06target\x12\x10\n" +

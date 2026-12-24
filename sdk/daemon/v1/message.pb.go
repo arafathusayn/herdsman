@@ -2625,6 +2625,67 @@ func (x *Probe) GetRecordedBy() string {
 	return ""
 }
 
+// OmittedTarget is what the person saw of a target file that the setup leaves
+// out. Exactly one field is set.
+type OmittedTarget struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// There was no file.
+	Absent bool `protobuf:"varint,1,opt,name=absent,proto3" json:"absent,omitempty"`
+	// The person approved the removal of the file with this SHA-256, in
+	// lowercase hex.
+	RemoveSha256  string `protobuf:"bytes,2,opt,name=remove_sha256,json=removeSha256,proto3" json:"remove_sha256,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OmittedTarget) Reset() {
+	*x = OmittedTarget{}
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[41]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OmittedTarget) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OmittedTarget) ProtoMessage() {}
+
+func (x *OmittedTarget) ProtoReflect() protoreflect.Message {
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[41]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OmittedTarget.ProtoReflect.Descriptor instead.
+func (*OmittedTarget) Descriptor() ([]byte, []int) {
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{41}
+}
+
+func (x *OmittedTarget) GetAbsent() bool {
+	if x != nil {
+		return x.Absent
+	}
+	return false
+}
+
+func (x *OmittedTarget) GetRemoveSha256() string {
+	if x != nil {
+		return x.RemoveSha256
+	}
+	return ""
+}
+
+// PutSetupRequest leaves a target file out with an empty JSON field. The
+// daemon then compares the file with what the person saw, and records nothing
+// when it differs. With no word on what they saw, it refuses if there is a
+// file.
 type PutSetupRequest struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	Route             *v1.RouteId            `protobuf:"bytes,1,opt,name=route,proto3" json:"route,omitempty"`
@@ -2636,14 +2697,18 @@ type PutSetupRequest struct {
 	ResumeTargetsJson string                 `protobuf:"bytes,7,opt,name=resume_targets_json,json=resumeTargetsJson,proto3" json:"resume_targets_json,omitempty"`
 	Probes            []*Probe               `protobuf:"bytes,8,rep,name=probes,proto3" json:"probes,omitempty"`
 	// Check the call and return its plan, changing nothing.
-	DryRun        bool `protobuf:"varint,9,opt,name=dry_run,json=dryRun,proto3" json:"dry_run,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	DryRun bool `protobuf:"varint,9,opt,name=dry_run,json=dryRun,proto3" json:"dry_run,omitempty"`
+	// Set only when watch_targets_json is empty.
+	WatchTargetsOmitted *OmittedTarget `protobuf:"bytes,10,opt,name=watch_targets_omitted,json=watchTargetsOmitted,proto3" json:"watch_targets_omitted,omitempty"`
+	// Set only when resume_targets_json is empty.
+	ResumeTargetsOmitted *OmittedTarget `protobuf:"bytes,11,opt,name=resume_targets_omitted,json=resumeTargetsOmitted,proto3" json:"resume_targets_omitted,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *PutSetupRequest) Reset() {
 	*x = PutSetupRequest{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[41]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2655,7 +2720,7 @@ func (x *PutSetupRequest) String() string {
 func (*PutSetupRequest) ProtoMessage() {}
 
 func (x *PutSetupRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[41]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2668,7 +2733,7 @@ func (x *PutSetupRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PutSetupRequest.ProtoReflect.Descriptor instead.
 func (*PutSetupRequest) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{41}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *PutSetupRequest) GetRoute() *v1.RouteId {
@@ -2734,6 +2799,20 @@ func (x *PutSetupRequest) GetDryRun() bool {
 	return false
 }
 
+func (x *PutSetupRequest) GetWatchTargetsOmitted() *OmittedTarget {
+	if x != nil {
+		return x.WatchTargetsOmitted
+	}
+	return nil
+}
+
+func (x *PutSetupRequest) GetResumeTargetsOmitted() *OmittedTarget {
+	if x != nil {
+		return x.ResumeTargetsOmitted
+	}
+	return nil
+}
+
 type PutSetupResponse struct {
 	state       protoimpl.MessageState `protogen:"open.v1"`
 	Version     *v1.Version            `protobuf:"bytes,1,opt,name=version,proto3" json:"version,omitempty"`
@@ -2746,7 +2825,7 @@ type PutSetupResponse struct {
 
 func (x *PutSetupResponse) Reset() {
 	*x = PutSetupResponse{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[42]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2758,7 +2837,7 @@ func (x *PutSetupResponse) String() string {
 func (*PutSetupResponse) ProtoMessage() {}
 
 func (x *PutSetupResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[42]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2771,7 +2850,7 @@ func (x *PutSetupResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PutSetupResponse.ProtoReflect.Descriptor instead.
 func (*PutSetupResponse) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{42}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *PutSetupResponse) GetVersion() *v1.Version {
@@ -2808,7 +2887,7 @@ type EnrollRequest struct {
 
 func (x *EnrollRequest) Reset() {
 	*x = EnrollRequest{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[43]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2820,7 +2899,7 @@ func (x *EnrollRequest) String() string {
 func (*EnrollRequest) ProtoMessage() {}
 
 func (x *EnrollRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[43]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2833,7 +2912,7 @@ func (x *EnrollRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnrollRequest.ProtoReflect.Descriptor instead.
 func (*EnrollRequest) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{43}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *EnrollRequest) GetRoute() *v1.RouteId {
@@ -2876,7 +2955,7 @@ type EnrollResponse struct {
 
 func (x *EnrollResponse) Reset() {
 	*x = EnrollResponse{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[44]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2888,7 +2967,7 @@ func (x *EnrollResponse) String() string {
 func (*EnrollResponse) ProtoMessage() {}
 
 func (x *EnrollResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[44]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2901,7 +2980,7 @@ func (x *EnrollResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnrollResponse.ProtoReflect.Descriptor instead.
 func (*EnrollResponse) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{44}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *EnrollResponse) GetVersion() *v1.Version {
@@ -2940,7 +3019,7 @@ type ApprovePairRequest struct {
 
 func (x *ApprovePairRequest) Reset() {
 	*x = ApprovePairRequest{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[45]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2952,7 +3031,7 @@ func (x *ApprovePairRequest) String() string {
 func (*ApprovePairRequest) ProtoMessage() {}
 
 func (x *ApprovePairRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[45]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2965,7 +3044,7 @@ func (x *ApprovePairRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApprovePairRequest.ProtoReflect.Descriptor instead.
 func (*ApprovePairRequest) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{45}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *ApprovePairRequest) GetRoute() *v1.RouteId {
@@ -3024,7 +3103,7 @@ type ApprovePairResponse struct {
 
 func (x *ApprovePairResponse) Reset() {
 	*x = ApprovePairResponse{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[46]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3036,7 +3115,7 @@ func (x *ApprovePairResponse) String() string {
 func (*ApprovePairResponse) ProtoMessage() {}
 
 func (x *ApprovePairResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[46]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3049,7 +3128,7 @@ func (x *ApprovePairResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApprovePairResponse.ProtoReflect.Descriptor instead.
 func (*ApprovePairResponse) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{46}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *ApprovePairResponse) GetVersion() *v1.Version {
@@ -3098,7 +3177,7 @@ type ApprovedCredential struct {
 
 func (x *ApprovedCredential) Reset() {
 	*x = ApprovedCredential{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[47]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3110,7 +3189,7 @@ func (x *ApprovedCredential) String() string {
 func (*ApprovedCredential) ProtoMessage() {}
 
 func (x *ApprovedCredential) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[47]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3123,7 +3202,7 @@ func (x *ApprovedCredential) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApprovedCredential.ProtoReflect.Descriptor instead.
 func (*ApprovedCredential) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{47}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *ApprovedCredential) GetName() string {
@@ -3153,7 +3232,7 @@ type RetirePairRequest struct {
 
 func (x *RetirePairRequest) Reset() {
 	*x = RetirePairRequest{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[48]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3165,7 +3244,7 @@ func (x *RetirePairRequest) String() string {
 func (*RetirePairRequest) ProtoMessage() {}
 
 func (x *RetirePairRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[48]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3178,7 +3257,7 @@ func (x *RetirePairRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RetirePairRequest.ProtoReflect.Descriptor instead.
 func (*RetirePairRequest) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{48}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *RetirePairRequest) GetRoute() *v1.RouteId {
@@ -3222,7 +3301,7 @@ type RetirePairResponse struct {
 
 func (x *RetirePairResponse) Reset() {
 	*x = RetirePairResponse{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[49]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3234,7 +3313,7 @@ func (x *RetirePairResponse) String() string {
 func (*RetirePairResponse) ProtoMessage() {}
 
 func (x *RetirePairResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[49]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3247,7 +3326,7 @@ func (x *RetirePairResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RetirePairResponse.ProtoReflect.Descriptor instead.
 func (*RetirePairResponse) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{49}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *RetirePairResponse) GetVersion() *v1.Version {
@@ -3290,7 +3369,7 @@ type RevokeCredentialRequest struct {
 
 func (x *RevokeCredentialRequest) Reset() {
 	*x = RevokeCredentialRequest{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[50]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3302,7 +3381,7 @@ func (x *RevokeCredentialRequest) String() string {
 func (*RevokeCredentialRequest) ProtoMessage() {}
 
 func (x *RevokeCredentialRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[50]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3315,7 +3394,7 @@ func (x *RevokeCredentialRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeCredentialRequest.ProtoReflect.Descriptor instead.
 func (*RevokeCredentialRequest) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{50}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *RevokeCredentialRequest) GetRoute() *v1.RouteId {
@@ -3351,7 +3430,7 @@ type RevokeCredentialResponse struct {
 
 func (x *RevokeCredentialResponse) Reset() {
 	*x = RevokeCredentialResponse{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[51]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3363,7 +3442,7 @@ func (x *RevokeCredentialResponse) String() string {
 func (*RevokeCredentialResponse) ProtoMessage() {}
 
 func (x *RevokeCredentialResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[51]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3376,7 +3455,7 @@ func (x *RevokeCredentialResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeCredentialResponse.ProtoReflect.Descriptor instead.
 func (*RevokeCredentialResponse) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{51}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *RevokeCredentialResponse) GetVersion() *v1.Version {
@@ -3417,7 +3496,7 @@ type SendRequest struct {
 
 func (x *SendRequest) Reset() {
 	*x = SendRequest{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[52]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3429,7 +3508,7 @@ func (x *SendRequest) String() string {
 func (*SendRequest) ProtoMessage() {}
 
 func (x *SendRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[52]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3442,7 +3521,7 @@ func (x *SendRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SendRequest.ProtoReflect.Descriptor instead.
 func (*SendRequest) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{52}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *SendRequest) GetRoute() *v1.RouteId {
@@ -3508,7 +3587,7 @@ type SendResponse struct {
 
 func (x *SendResponse) Reset() {
 	*x = SendResponse{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[53]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3520,7 +3599,7 @@ func (x *SendResponse) String() string {
 func (*SendResponse) ProtoMessage() {}
 
 func (x *SendResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[53]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3533,7 +3612,7 @@ func (x *SendResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SendResponse.ProtoReflect.Descriptor instead.
 func (*SendResponse) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{53}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *SendResponse) GetVersion() *v1.Version {
@@ -3585,7 +3664,7 @@ type ClaimRequest struct {
 
 func (x *ClaimRequest) Reset() {
 	*x = ClaimRequest{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[54]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3597,7 +3676,7 @@ func (x *ClaimRequest) String() string {
 func (*ClaimRequest) ProtoMessage() {}
 
 func (x *ClaimRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[54]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3610,7 +3689,7 @@ func (x *ClaimRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClaimRequest.ProtoReflect.Descriptor instead.
 func (*ClaimRequest) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{54}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *ClaimRequest) GetRoute() *v1.RouteId {
@@ -3663,7 +3742,7 @@ type ClaimResponse struct {
 
 func (x *ClaimResponse) Reset() {
 	*x = ClaimResponse{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[55]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3675,7 +3754,7 @@ func (x *ClaimResponse) String() string {
 func (*ClaimResponse) ProtoMessage() {}
 
 func (x *ClaimResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[55]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3688,7 +3767,7 @@ func (x *ClaimResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClaimResponse.ProtoReflect.Descriptor instead.
 func (*ClaimResponse) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{55}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *ClaimResponse) GetVersion() *v1.Version {
@@ -3749,7 +3828,7 @@ type ManifestEntry struct {
 
 func (x *ManifestEntry) Reset() {
 	*x = ManifestEntry{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[56]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3761,7 +3840,7 @@ func (x *ManifestEntry) String() string {
 func (*ManifestEntry) ProtoMessage() {}
 
 func (x *ManifestEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[56]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3774,7 +3853,7 @@ func (x *ManifestEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ManifestEntry.ProtoReflect.Descriptor instead.
 func (*ManifestEntry) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{56}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *ManifestEntry) GetId() *v1.MessageId {
@@ -3840,7 +3919,7 @@ type AckRequest struct {
 
 func (x *AckRequest) Reset() {
 	*x = AckRequest{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[57]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3852,7 +3931,7 @@ func (x *AckRequest) String() string {
 func (*AckRequest) ProtoMessage() {}
 
 func (x *AckRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[57]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3865,7 +3944,7 @@ func (x *AckRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AckRequest.ProtoReflect.Descriptor instead.
 func (*AckRequest) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{57}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *AckRequest) GetRoute() *v1.RouteId {
@@ -3917,7 +3996,7 @@ type AckResponse struct {
 
 func (x *AckResponse) Reset() {
 	*x = AckResponse{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[58]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3929,7 +4008,7 @@ func (x *AckResponse) String() string {
 func (*AckResponse) ProtoMessage() {}
 
 func (x *AckResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[58]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3942,7 +4021,7 @@ func (x *AckResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AckResponse.ProtoReflect.Descriptor instead.
 func (*AckResponse) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{58}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *AckResponse) GetVersion() *v1.Version {
@@ -3992,7 +4071,7 @@ type ReleaseRequest struct {
 
 func (x *ReleaseRequest) Reset() {
 	*x = ReleaseRequest{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[59]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4004,7 +4083,7 @@ func (x *ReleaseRequest) String() string {
 func (*ReleaseRequest) ProtoMessage() {}
 
 func (x *ReleaseRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[59]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4017,7 +4096,7 @@ func (x *ReleaseRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseRequest.ProtoReflect.Descriptor instead.
 func (*ReleaseRequest) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{59}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *ReleaseRequest) GetRoute() *v1.RouteId {
@@ -4053,7 +4132,7 @@ type ReleaseResponse struct {
 
 func (x *ReleaseResponse) Reset() {
 	*x = ReleaseResponse{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[60]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4065,7 +4144,7 @@ func (x *ReleaseResponse) String() string {
 func (*ReleaseResponse) ProtoMessage() {}
 
 func (x *ReleaseResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[60]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4078,7 +4157,7 @@ func (x *ReleaseResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseResponse.ProtoReflect.Descriptor instead.
 func (*ReleaseResponse) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{60}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *ReleaseResponse) GetVersion() *v1.Version {
@@ -4115,7 +4194,7 @@ type HoldRequest struct {
 
 func (x *HoldRequest) Reset() {
 	*x = HoldRequest{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[61]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4127,7 +4206,7 @@ func (x *HoldRequest) String() string {
 func (*HoldRequest) ProtoMessage() {}
 
 func (x *HoldRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[61]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4140,7 +4219,7 @@ func (x *HoldRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HoldRequest.ProtoReflect.Descriptor instead.
 func (*HoldRequest) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{61}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *HoldRequest) GetRoute() *v1.RouteId {
@@ -4183,7 +4262,7 @@ type HoldResponse struct {
 
 func (x *HoldResponse) Reset() {
 	*x = HoldResponse{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[62]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4195,7 +4274,7 @@ func (x *HoldResponse) String() string {
 func (*HoldResponse) ProtoMessage() {}
 
 func (x *HoldResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[62]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4208,7 +4287,7 @@ func (x *HoldResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HoldResponse.ProtoReflect.Descriptor instead.
 func (*HoldResponse) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{62}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *HoldResponse) GetVersion() *v1.Version {
@@ -4244,7 +4323,7 @@ type UnholdRequest struct {
 
 func (x *UnholdRequest) Reset() {
 	*x = UnholdRequest{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[63]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4256,7 +4335,7 @@ func (x *UnholdRequest) String() string {
 func (*UnholdRequest) ProtoMessage() {}
 
 func (x *UnholdRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[63]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4269,7 +4348,7 @@ func (x *UnholdRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnholdRequest.ProtoReflect.Descriptor instead.
 func (*UnholdRequest) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{63}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *UnholdRequest) GetRoute() *v1.RouteId {
@@ -4305,7 +4384,7 @@ type UnholdResponse struct {
 
 func (x *UnholdResponse) Reset() {
 	*x = UnholdResponse{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[64]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4317,7 +4396,7 @@ func (x *UnholdResponse) String() string {
 func (*UnholdResponse) ProtoMessage() {}
 
 func (x *UnholdResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[64]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4330,7 +4409,7 @@ func (x *UnholdResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnholdResponse.ProtoReflect.Descriptor instead.
 func (*UnholdResponse) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{64}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *UnholdResponse) GetVersion() *v1.Version {
@@ -4365,7 +4444,7 @@ type HoldOwner struct {
 
 func (x *HoldOwner) Reset() {
 	*x = HoldOwner{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[65]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4377,7 +4456,7 @@ func (x *HoldOwner) String() string {
 func (*HoldOwner) ProtoMessage() {}
 
 func (x *HoldOwner) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[65]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4390,7 +4469,7 @@ func (x *HoldOwner) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HoldOwner.ProtoReflect.Descriptor instead.
 func (*HoldOwner) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{65}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *HoldOwner) GetReason() string {
@@ -4416,7 +4495,7 @@ type AuthorityRequest struct {
 
 func (x *AuthorityRequest) Reset() {
 	*x = AuthorityRequest{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[66]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4428,7 +4507,7 @@ func (x *AuthorityRequest) String() string {
 func (*AuthorityRequest) ProtoMessage() {}
 
 func (x *AuthorityRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[66]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4441,7 +4520,7 @@ func (x *AuthorityRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuthorityRequest.ProtoReflect.Descriptor instead.
 func (*AuthorityRequest) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{66}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *AuthorityRequest) GetRoute() *v1.RouteId {
@@ -4463,7 +4542,7 @@ type AuthorityResponse struct {
 
 func (x *AuthorityResponse) Reset() {
 	*x = AuthorityResponse{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[67]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4475,7 +4554,7 @@ func (x *AuthorityResponse) String() string {
 func (*AuthorityResponse) ProtoMessage() {}
 
 func (x *AuthorityResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[67]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4488,7 +4567,7 @@ func (x *AuthorityResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuthorityResponse.ProtoReflect.Descriptor instead.
 func (*AuthorityResponse) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{67}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *AuthorityResponse) GetVersion() *v1.Version {
@@ -4525,7 +4604,7 @@ type WaitRequest struct {
 
 func (x *WaitRequest) Reset() {
 	*x = WaitRequest{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[68]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4537,7 +4616,7 @@ func (x *WaitRequest) String() string {
 func (*WaitRequest) ProtoMessage() {}
 
 func (x *WaitRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[68]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4550,7 +4629,7 @@ func (x *WaitRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WaitRequest.ProtoReflect.Descriptor instead.
 func (*WaitRequest) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{68}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *WaitRequest) GetRoute() *v1.RouteId {
@@ -4586,7 +4665,7 @@ type WaitResponse struct {
 
 func (x *WaitResponse) Reset() {
 	*x = WaitResponse{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[69]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4598,7 +4677,7 @@ func (x *WaitResponse) String() string {
 func (*WaitResponse) ProtoMessage() {}
 
 func (x *WaitResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[69]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4611,7 +4690,7 @@ func (x *WaitResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WaitResponse.ProtoReflect.Descriptor instead.
 func (*WaitResponse) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{69}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *WaitResponse) GetVersion() *v1.Version {
@@ -4649,7 +4728,7 @@ type EventFrame struct {
 
 func (x *EventFrame) Reset() {
 	*x = EventFrame{}
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[70]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4661,7 +4740,7 @@ func (x *EventFrame) String() string {
 func (*EventFrame) ProtoMessage() {}
 
 func (x *EventFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[70]
+	mi := &file_herdsman_daemon_v1_message_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4674,7 +4753,7 @@ func (x *EventFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventFrame.ProtoReflect.Descriptor instead.
 func (*EventFrame) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{70}
+	return file_herdsman_daemon_v1_message_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *EventFrame) GetCursor() string {
@@ -4887,7 +4966,10 @@ const file_herdsman_daemon_v1_message_proto_rawDesc = "" +
 	"\x12inbox_write_denied\x18\x02 \x01(\bR\x10inboxWriteDenied\x122\n" +
 	"\x15socket_connect_denied\x18\x03 \x01(\bR\x13socketConnectDenied\x12\x1f\n" +
 	"\vrecorded_by\x18\x04 \x01(\tR\n" +
-	"recordedBy\"\xe8\x02\n" +
+	"recordedBy\"L\n" +
+	"\rOmittedTarget\x12\x16\n" +
+	"\x06absent\x18\x01 \x01(\bR\x06absent\x12#\n" +
+	"\rremove_sha256\x18\x02 \x01(\tR\fremoveSha256\"\x98\x04\n" +
 	"\x0fPutSetupRequest\x12/\n" +
 	"\x05route\x18\x01 \x01(\v2\x19.herdsman.core.v1.RouteIdR\x05route\x12\x14\n" +
 	"\x05rules\x18\x02 \x03(\tR\x05rules\x12\x16\n" +
@@ -4897,7 +4979,10 @@ const file_herdsman_daemon_v1_message_proto_rawDesc = "" +
 	"\x12watch_targets_json\x18\x06 \x01(\tR\x10watchTargetsJson\x12.\n" +
 	"\x13resume_targets_json\x18\a \x01(\tR\x11resumeTargetsJson\x121\n" +
 	"\x06probes\x18\b \x03(\v2\x19.herdsman.daemon.v1.ProbeR\x06probes\x12\x17\n" +
-	"\adry_run\x18\t \x01(\bR\x06dryRun\"\x96\x01\n" +
+	"\adry_run\x18\t \x01(\bR\x06dryRun\x12U\n" +
+	"\x15watch_targets_omitted\x18\n" +
+	" \x01(\v2!.herdsman.daemon.v1.OmittedTargetR\x13watchTargetsOmitted\x12W\n" +
+	"\x16resume_targets_omitted\x18\v \x01(\v2!.herdsman.daemon.v1.OmittedTargetR\x14resumeTargetsOmitted\"\x96\x01\n" +
 	"\x10PutSetupResponse\x123\n" +
 	"\aversion\x18\x01 \x01(\v2\x19.herdsman.core.v1.VersionR\aversion\x12!\n" +
 	"\fproof_sha256\x18\x02 \x01(\tR\vproofSha256\x12*\n" +
@@ -5102,7 +5187,7 @@ func file_herdsman_daemon_v1_message_proto_rawDescGZIP() []byte {
 	return file_herdsman_daemon_v1_message_proto_rawDescData
 }
 
-var file_herdsman_daemon_v1_message_proto_msgTypes = make([]protoimpl.MessageInfo, 74)
+var file_herdsman_daemon_v1_message_proto_msgTypes = make([]protoimpl.MessageInfo, 75)
 var file_herdsman_daemon_v1_message_proto_goTypes = []any{
 	(*ResumeGoalRequest)(nil),        // 0: herdsman.daemon.v1.ResumeGoalRequest
 	(*ResumeGoalResponse)(nil),       // 1: herdsman.daemon.v1.ResumeGoalResponse
@@ -5145,204 +5230,207 @@ var file_herdsman_daemon_v1_message_proto_goTypes = []any{
 	(*GetSetupResponse)(nil),         // 38: herdsman.daemon.v1.GetSetupResponse
 	(*InventoryAgent)(nil),           // 39: herdsman.daemon.v1.InventoryAgent
 	(*Probe)(nil),                    // 40: herdsman.daemon.v1.Probe
-	(*PutSetupRequest)(nil),          // 41: herdsman.daemon.v1.PutSetupRequest
-	(*PutSetupResponse)(nil),         // 42: herdsman.daemon.v1.PutSetupResponse
-	(*EnrollRequest)(nil),            // 43: herdsman.daemon.v1.EnrollRequest
-	(*EnrollResponse)(nil),           // 44: herdsman.daemon.v1.EnrollResponse
-	(*ApprovePairRequest)(nil),       // 45: herdsman.daemon.v1.ApprovePairRequest
-	(*ApprovePairResponse)(nil),      // 46: herdsman.daemon.v1.ApprovePairResponse
-	(*ApprovedCredential)(nil),       // 47: herdsman.daemon.v1.ApprovedCredential
-	(*RetirePairRequest)(nil),        // 48: herdsman.daemon.v1.RetirePairRequest
-	(*RetirePairResponse)(nil),       // 49: herdsman.daemon.v1.RetirePairResponse
-	(*RevokeCredentialRequest)(nil),  // 50: herdsman.daemon.v1.RevokeCredentialRequest
-	(*RevokeCredentialResponse)(nil), // 51: herdsman.daemon.v1.RevokeCredentialResponse
-	(*SendRequest)(nil),              // 52: herdsman.daemon.v1.SendRequest
-	(*SendResponse)(nil),             // 53: herdsman.daemon.v1.SendResponse
-	(*ClaimRequest)(nil),             // 54: herdsman.daemon.v1.ClaimRequest
-	(*ClaimResponse)(nil),            // 55: herdsman.daemon.v1.ClaimResponse
-	(*ManifestEntry)(nil),            // 56: herdsman.daemon.v1.ManifestEntry
-	(*AckRequest)(nil),               // 57: herdsman.daemon.v1.AckRequest
-	(*AckResponse)(nil),              // 58: herdsman.daemon.v1.AckResponse
-	(*ReleaseRequest)(nil),           // 59: herdsman.daemon.v1.ReleaseRequest
-	(*ReleaseResponse)(nil),          // 60: herdsman.daemon.v1.ReleaseResponse
-	(*HoldRequest)(nil),              // 61: herdsman.daemon.v1.HoldRequest
-	(*HoldResponse)(nil),             // 62: herdsman.daemon.v1.HoldResponse
-	(*UnholdRequest)(nil),            // 63: herdsman.daemon.v1.UnholdRequest
-	(*UnholdResponse)(nil),           // 64: herdsman.daemon.v1.UnholdResponse
-	(*HoldOwner)(nil),                // 65: herdsman.daemon.v1.HoldOwner
-	(*AuthorityRequest)(nil),         // 66: herdsman.daemon.v1.AuthorityRequest
-	(*AuthorityResponse)(nil),        // 67: herdsman.daemon.v1.AuthorityResponse
-	(*WaitRequest)(nil),              // 68: herdsman.daemon.v1.WaitRequest
-	(*WaitResponse)(nil),             // 69: herdsman.daemon.v1.WaitResponse
-	(*EventFrame)(nil),               // 70: herdsman.daemon.v1.EventFrame
-	nil,                              // 71: herdsman.daemon.v1.ApprovePairRequest.CredentialsEntry
-	nil,                              // 72: herdsman.daemon.v1.HoldResponse.HoldsEntry
-	nil,                              // 73: herdsman.daemon.v1.UnholdResponse.HoldsEntry
-	(*v1.RouteId)(nil),               // 74: herdsman.core.v1.RouteId
-	(*v1.Version)(nil),               // 75: herdsman.core.v1.Version
-	(*v1.RuntimeRef)(nil),            // 76: herdsman.core.v1.RuntimeRef
-	(*v1.Plan)(nil),                  // 77: herdsman.core.v1.Plan
-	(*v1.MessageHeader)(nil),         // 78: herdsman.core.v1.MessageHeader
-	(*v1.MessageId)(nil),             // 79: herdsman.core.v1.MessageId
+	(*OmittedTarget)(nil),            // 41: herdsman.daemon.v1.OmittedTarget
+	(*PutSetupRequest)(nil),          // 42: herdsman.daemon.v1.PutSetupRequest
+	(*PutSetupResponse)(nil),         // 43: herdsman.daemon.v1.PutSetupResponse
+	(*EnrollRequest)(nil),            // 44: herdsman.daemon.v1.EnrollRequest
+	(*EnrollResponse)(nil),           // 45: herdsman.daemon.v1.EnrollResponse
+	(*ApprovePairRequest)(nil),       // 46: herdsman.daemon.v1.ApprovePairRequest
+	(*ApprovePairResponse)(nil),      // 47: herdsman.daemon.v1.ApprovePairResponse
+	(*ApprovedCredential)(nil),       // 48: herdsman.daemon.v1.ApprovedCredential
+	(*RetirePairRequest)(nil),        // 49: herdsman.daemon.v1.RetirePairRequest
+	(*RetirePairResponse)(nil),       // 50: herdsman.daemon.v1.RetirePairResponse
+	(*RevokeCredentialRequest)(nil),  // 51: herdsman.daemon.v1.RevokeCredentialRequest
+	(*RevokeCredentialResponse)(nil), // 52: herdsman.daemon.v1.RevokeCredentialResponse
+	(*SendRequest)(nil),              // 53: herdsman.daemon.v1.SendRequest
+	(*SendResponse)(nil),             // 54: herdsman.daemon.v1.SendResponse
+	(*ClaimRequest)(nil),             // 55: herdsman.daemon.v1.ClaimRequest
+	(*ClaimResponse)(nil),            // 56: herdsman.daemon.v1.ClaimResponse
+	(*ManifestEntry)(nil),            // 57: herdsman.daemon.v1.ManifestEntry
+	(*AckRequest)(nil),               // 58: herdsman.daemon.v1.AckRequest
+	(*AckResponse)(nil),              // 59: herdsman.daemon.v1.AckResponse
+	(*ReleaseRequest)(nil),           // 60: herdsman.daemon.v1.ReleaseRequest
+	(*ReleaseResponse)(nil),          // 61: herdsman.daemon.v1.ReleaseResponse
+	(*HoldRequest)(nil),              // 62: herdsman.daemon.v1.HoldRequest
+	(*HoldResponse)(nil),             // 63: herdsman.daemon.v1.HoldResponse
+	(*UnholdRequest)(nil),            // 64: herdsman.daemon.v1.UnholdRequest
+	(*UnholdResponse)(nil),           // 65: herdsman.daemon.v1.UnholdResponse
+	(*HoldOwner)(nil),                // 66: herdsman.daemon.v1.HoldOwner
+	(*AuthorityRequest)(nil),         // 67: herdsman.daemon.v1.AuthorityRequest
+	(*AuthorityResponse)(nil),        // 68: herdsman.daemon.v1.AuthorityResponse
+	(*WaitRequest)(nil),              // 69: herdsman.daemon.v1.WaitRequest
+	(*WaitResponse)(nil),             // 70: herdsman.daemon.v1.WaitResponse
+	(*EventFrame)(nil),               // 71: herdsman.daemon.v1.EventFrame
+	nil,                              // 72: herdsman.daemon.v1.ApprovePairRequest.CredentialsEntry
+	nil,                              // 73: herdsman.daemon.v1.HoldResponse.HoldsEntry
+	nil,                              // 74: herdsman.daemon.v1.UnholdResponse.HoldsEntry
+	(*v1.RouteId)(nil),               // 75: herdsman.core.v1.RouteId
+	(*v1.Version)(nil),               // 76: herdsman.core.v1.Version
+	(*v1.RuntimeRef)(nil),            // 77: herdsman.core.v1.RuntimeRef
+	(*v1.Plan)(nil),                  // 78: herdsman.core.v1.Plan
+	(*v1.MessageHeader)(nil),         // 79: herdsman.core.v1.MessageHeader
+	(*v1.MessageId)(nil),             // 80: herdsman.core.v1.MessageId
 }
 var file_herdsman_daemon_v1_message_proto_depIdxs = []int32{
-	74,  // 0: herdsman.daemon.v1.ResumeGoalRequest.route:type_name -> herdsman.core.v1.RouteId
-	75,  // 1: herdsman.daemon.v1.ResumeGoalResponse.version:type_name -> herdsman.core.v1.Version
-	76,  // 2: herdsman.daemon.v1.ResumeGoalResponse.execution:type_name -> herdsman.core.v1.RuntimeRef
-	75,  // 3: herdsman.daemon.v1.DaemonStatusResponse.version:type_name -> herdsman.core.v1.Version
-	75,  // 4: herdsman.daemon.v1.ListOperationsResponse.version:type_name -> herdsman.core.v1.Version
-	75,  // 5: herdsman.daemon.v1.GetOperationResponse.version:type_name -> herdsman.core.v1.Version
-	75,  // 6: herdsman.daemon.v1.ResolveOperationResponse.version:type_name -> herdsman.core.v1.Version
-	77,  // 7: herdsman.daemon.v1.ResolveOperationResponse.plan:type_name -> herdsman.core.v1.Plan
-	75,  // 8: herdsman.daemon.v1.HelloResponse.version:type_name -> herdsman.core.v1.Version
-	75,  // 9: herdsman.daemon.v1.HealthResponse.version:type_name -> herdsman.core.v1.Version
+	75,  // 0: herdsman.daemon.v1.ResumeGoalRequest.route:type_name -> herdsman.core.v1.RouteId
+	76,  // 1: herdsman.daemon.v1.ResumeGoalResponse.version:type_name -> herdsman.core.v1.Version
+	77,  // 2: herdsman.daemon.v1.ResumeGoalResponse.execution:type_name -> herdsman.core.v1.RuntimeRef
+	76,  // 3: herdsman.daemon.v1.DaemonStatusResponse.version:type_name -> herdsman.core.v1.Version
+	76,  // 4: herdsman.daemon.v1.ListOperationsResponse.version:type_name -> herdsman.core.v1.Version
+	76,  // 5: herdsman.daemon.v1.GetOperationResponse.version:type_name -> herdsman.core.v1.Version
+	76,  // 6: herdsman.daemon.v1.ResolveOperationResponse.version:type_name -> herdsman.core.v1.Version
+	78,  // 7: herdsman.daemon.v1.ResolveOperationResponse.plan:type_name -> herdsman.core.v1.Plan
+	76,  // 8: herdsman.daemon.v1.HelloResponse.version:type_name -> herdsman.core.v1.Version
+	76,  // 9: herdsman.daemon.v1.HealthResponse.version:type_name -> herdsman.core.v1.Version
 	15,  // 10: herdsman.daemon.v1.HealthResponse.routes:type_name -> herdsman.daemon.v1.RouteHealth
 	16,  // 11: herdsman.daemon.v1.HealthResponse.herdr:type_name -> herdsman.daemon.v1.HerdrHealth
-	74,  // 12: herdsman.daemon.v1.RouteHealth.route:type_name -> herdsman.core.v1.RouteId
-	75,  // 13: herdsman.daemon.v1.ShutdownResponse.version:type_name -> herdsman.core.v1.Version
-	77,  // 14: herdsman.daemon.v1.ShutdownResponse.plan:type_name -> herdsman.core.v1.Plan
-	75,  // 15: herdsman.daemon.v1.ListRoutesResponse.version:type_name -> herdsman.core.v1.Version
+	75,  // 12: herdsman.daemon.v1.RouteHealth.route:type_name -> herdsman.core.v1.RouteId
+	76,  // 13: herdsman.daemon.v1.ShutdownResponse.version:type_name -> herdsman.core.v1.Version
+	78,  // 14: herdsman.daemon.v1.ShutdownResponse.plan:type_name -> herdsman.core.v1.Plan
+	76,  // 15: herdsman.daemon.v1.ListRoutesResponse.version:type_name -> herdsman.core.v1.Version
 	21,  // 16: herdsman.daemon.v1.ListRoutesResponse.routes:type_name -> herdsman.daemon.v1.RouteInfo
-	74,  // 17: herdsman.daemon.v1.RouteInfo.route:type_name -> herdsman.core.v1.RouteId
-	74,  // 18: herdsman.daemon.v1.CreateRouteRequest.route:type_name -> herdsman.core.v1.RouteId
-	75,  // 19: herdsman.daemon.v1.CreateRouteResponse.version:type_name -> herdsman.core.v1.Version
-	74,  // 20: herdsman.daemon.v1.CreateRouteResponse.route:type_name -> herdsman.core.v1.RouteId
-	77,  // 21: herdsman.daemon.v1.CreateRouteResponse.plan:type_name -> herdsman.core.v1.Plan
-	74,  // 22: herdsman.daemon.v1.AdoptRouteRequest.route:type_name -> herdsman.core.v1.RouteId
-	75,  // 23: herdsman.daemon.v1.AdoptRouteResponse.version:type_name -> herdsman.core.v1.Version
-	74,  // 24: herdsman.daemon.v1.AdoptRouteResponse.route:type_name -> herdsman.core.v1.RouteId
-	77,  // 25: herdsman.daemon.v1.AdoptRouteResponse.plan:type_name -> herdsman.core.v1.Plan
-	74,  // 26: herdsman.daemon.v1.RemoveRouteRequest.route:type_name -> herdsman.core.v1.RouteId
-	75,  // 27: herdsman.daemon.v1.RemoveRouteResponse.version:type_name -> herdsman.core.v1.Version
-	77,  // 28: herdsman.daemon.v1.RemoveRouteResponse.plan:type_name -> herdsman.core.v1.Plan
-	74,  // 29: herdsman.daemon.v1.ResetEventsRequest.route:type_name -> herdsman.core.v1.RouteId
-	75,  // 30: herdsman.daemon.v1.ResetEventsResponse.version:type_name -> herdsman.core.v1.Version
-	77,  // 31: herdsman.daemon.v1.ResetEventsResponse.plan:type_name -> herdsman.core.v1.Plan
-	74,  // 32: herdsman.daemon.v1.StatusRequest.route:type_name -> herdsman.core.v1.RouteId
-	75,  // 33: herdsman.daemon.v1.StatusResponse.version:type_name -> herdsman.core.v1.Version
+	75,  // 17: herdsman.daemon.v1.RouteInfo.route:type_name -> herdsman.core.v1.RouteId
+	75,  // 18: herdsman.daemon.v1.CreateRouteRequest.route:type_name -> herdsman.core.v1.RouteId
+	76,  // 19: herdsman.daemon.v1.CreateRouteResponse.version:type_name -> herdsman.core.v1.Version
+	75,  // 20: herdsman.daemon.v1.CreateRouteResponse.route:type_name -> herdsman.core.v1.RouteId
+	78,  // 21: herdsman.daemon.v1.CreateRouteResponse.plan:type_name -> herdsman.core.v1.Plan
+	75,  // 22: herdsman.daemon.v1.AdoptRouteRequest.route:type_name -> herdsman.core.v1.RouteId
+	76,  // 23: herdsman.daemon.v1.AdoptRouteResponse.version:type_name -> herdsman.core.v1.Version
+	75,  // 24: herdsman.daemon.v1.AdoptRouteResponse.route:type_name -> herdsman.core.v1.RouteId
+	78,  // 25: herdsman.daemon.v1.AdoptRouteResponse.plan:type_name -> herdsman.core.v1.Plan
+	75,  // 26: herdsman.daemon.v1.RemoveRouteRequest.route:type_name -> herdsman.core.v1.RouteId
+	76,  // 27: herdsman.daemon.v1.RemoveRouteResponse.version:type_name -> herdsman.core.v1.Version
+	78,  // 28: herdsman.daemon.v1.RemoveRouteResponse.plan:type_name -> herdsman.core.v1.Plan
+	75,  // 29: herdsman.daemon.v1.ResetEventsRequest.route:type_name -> herdsman.core.v1.RouteId
+	76,  // 30: herdsman.daemon.v1.ResetEventsResponse.version:type_name -> herdsman.core.v1.Version
+	78,  // 31: herdsman.daemon.v1.ResetEventsResponse.plan:type_name -> herdsman.core.v1.Plan
+	75,  // 32: herdsman.daemon.v1.StatusRequest.route:type_name -> herdsman.core.v1.RouteId
+	76,  // 33: herdsman.daemon.v1.StatusResponse.version:type_name -> herdsman.core.v1.Version
 	32,  // 34: herdsman.daemon.v1.StatusResponse.daemon:type_name -> herdsman.daemon.v1.DaemonState
-	74,  // 35: herdsman.daemon.v1.StatusResponse.route:type_name -> herdsman.core.v1.RouteId
+	75,  // 35: herdsman.daemon.v1.StatusResponse.route:type_name -> herdsman.core.v1.RouteId
 	33,  // 36: herdsman.daemon.v1.StatusResponse.registry:type_name -> herdsman.daemon.v1.RegistryState
 	34,  // 37: herdsman.daemon.v1.StatusResponse.peers:type_name -> herdsman.daemon.v1.PeerInfo
 	35,  // 38: herdsman.daemon.v1.StatusResponse.boxes:type_name -> herdsman.daemon.v1.BoxCount
 	36,  // 39: herdsman.daemon.v1.StatusResponse.holds:type_name -> herdsman.daemon.v1.HoldInfo
-	78,  // 40: herdsman.daemon.v1.StatusResponse.messages:type_name -> herdsman.core.v1.MessageHeader
-	76,  // 41: herdsman.daemon.v1.PeerInfo.runtime:type_name -> herdsman.core.v1.RuntimeRef
-	74,  // 42: herdsman.daemon.v1.GetSetupRequest.route:type_name -> herdsman.core.v1.RouteId
-	75,  // 43: herdsman.daemon.v1.GetSetupResponse.version:type_name -> herdsman.core.v1.Version
+	79,  // 40: herdsman.daemon.v1.StatusResponse.messages:type_name -> herdsman.core.v1.MessageHeader
+	77,  // 41: herdsman.daemon.v1.PeerInfo.runtime:type_name -> herdsman.core.v1.RuntimeRef
+	75,  // 42: herdsman.daemon.v1.GetSetupRequest.route:type_name -> herdsman.core.v1.RouteId
+	76,  // 43: herdsman.daemon.v1.GetSetupResponse.version:type_name -> herdsman.core.v1.Version
 	39,  // 44: herdsman.daemon.v1.GetSetupResponse.inventory:type_name -> herdsman.daemon.v1.InventoryAgent
-	76,  // 45: herdsman.daemon.v1.InventoryAgent.runtime:type_name -> herdsman.core.v1.RuntimeRef
-	74,  // 46: herdsman.daemon.v1.PutSetupRequest.route:type_name -> herdsman.core.v1.RouteId
+	77,  // 45: herdsman.daemon.v1.InventoryAgent.runtime:type_name -> herdsman.core.v1.RuntimeRef
+	75,  // 46: herdsman.daemon.v1.PutSetupRequest.route:type_name -> herdsman.core.v1.RouteId
 	40,  // 47: herdsman.daemon.v1.PutSetupRequest.probes:type_name -> herdsman.daemon.v1.Probe
-	75,  // 48: herdsman.daemon.v1.PutSetupResponse.version:type_name -> herdsman.core.v1.Version
-	77,  // 49: herdsman.daemon.v1.PutSetupResponse.plan:type_name -> herdsman.core.v1.Plan
-	74,  // 50: herdsman.daemon.v1.EnrollRequest.route:type_name -> herdsman.core.v1.RouteId
-	75,  // 51: herdsman.daemon.v1.EnrollResponse.version:type_name -> herdsman.core.v1.Version
-	77,  // 52: herdsman.daemon.v1.EnrollResponse.plan:type_name -> herdsman.core.v1.Plan
-	74,  // 53: herdsman.daemon.v1.ApprovePairRequest.route:type_name -> herdsman.core.v1.RouteId
-	71,  // 54: herdsman.daemon.v1.ApprovePairRequest.credentials:type_name -> herdsman.daemon.v1.ApprovePairRequest.CredentialsEntry
-	75,  // 55: herdsman.daemon.v1.ApprovePairResponse.version:type_name -> herdsman.core.v1.Version
-	47,  // 56: herdsman.daemon.v1.ApprovePairResponse.credentials:type_name -> herdsman.daemon.v1.ApprovedCredential
-	77,  // 57: herdsman.daemon.v1.ApprovePairResponse.plan:type_name -> herdsman.core.v1.Plan
-	74,  // 58: herdsman.daemon.v1.RetirePairRequest.route:type_name -> herdsman.core.v1.RouteId
-	75,  // 59: herdsman.daemon.v1.RetirePairResponse.version:type_name -> herdsman.core.v1.Version
-	77,  // 60: herdsman.daemon.v1.RetirePairResponse.plan:type_name -> herdsman.core.v1.Plan
-	74,  // 61: herdsman.daemon.v1.RevokeCredentialRequest.route:type_name -> herdsman.core.v1.RouteId
-	75,  // 62: herdsman.daemon.v1.RevokeCredentialResponse.version:type_name -> herdsman.core.v1.Version
-	77,  // 63: herdsman.daemon.v1.RevokeCredentialResponse.plan:type_name -> herdsman.core.v1.Plan
-	74,  // 64: herdsman.daemon.v1.SendRequest.route:type_name -> herdsman.core.v1.RouteId
-	75,  // 65: herdsman.daemon.v1.SendResponse.version:type_name -> herdsman.core.v1.Version
-	79,  // 66: herdsman.daemon.v1.SendResponse.id:type_name -> herdsman.core.v1.MessageId
-	77,  // 67: herdsman.daemon.v1.SendResponse.plan:type_name -> herdsman.core.v1.Plan
-	74,  // 68: herdsman.daemon.v1.ClaimRequest.route:type_name -> herdsman.core.v1.RouteId
-	75,  // 69: herdsman.daemon.v1.ClaimResponse.version:type_name -> herdsman.core.v1.Version
-	56,  // 70: herdsman.daemon.v1.ClaimResponse.manifest:type_name -> herdsman.daemon.v1.ManifestEntry
-	77,  // 71: herdsman.daemon.v1.ClaimResponse.plan:type_name -> herdsman.core.v1.Plan
-	79,  // 72: herdsman.daemon.v1.ManifestEntry.id:type_name -> herdsman.core.v1.MessageId
-	74,  // 73: herdsman.daemon.v1.AckRequest.route:type_name -> herdsman.core.v1.RouteId
-	79,  // 74: herdsman.daemon.v1.AckRequest.id:type_name -> herdsman.core.v1.MessageId
-	75,  // 75: herdsman.daemon.v1.AckResponse.version:type_name -> herdsman.core.v1.Version
-	79,  // 76: herdsman.daemon.v1.AckResponse.id:type_name -> herdsman.core.v1.MessageId
-	77,  // 77: herdsman.daemon.v1.AckResponse.plan:type_name -> herdsman.core.v1.Plan
-	74,  // 78: herdsman.daemon.v1.ReleaseRequest.route:type_name -> herdsman.core.v1.RouteId
-	75,  // 79: herdsman.daemon.v1.ReleaseResponse.version:type_name -> herdsman.core.v1.Version
-	77,  // 80: herdsman.daemon.v1.ReleaseResponse.plan:type_name -> herdsman.core.v1.Plan
-	74,  // 81: herdsman.daemon.v1.HoldRequest.route:type_name -> herdsman.core.v1.RouteId
-	75,  // 82: herdsman.daemon.v1.HoldResponse.version:type_name -> herdsman.core.v1.Version
-	72,  // 83: herdsman.daemon.v1.HoldResponse.holds:type_name -> herdsman.daemon.v1.HoldResponse.HoldsEntry
-	77,  // 84: herdsman.daemon.v1.HoldResponse.plan:type_name -> herdsman.core.v1.Plan
-	74,  // 85: herdsman.daemon.v1.UnholdRequest.route:type_name -> herdsman.core.v1.RouteId
-	75,  // 86: herdsman.daemon.v1.UnholdResponse.version:type_name -> herdsman.core.v1.Version
-	73,  // 87: herdsman.daemon.v1.UnholdResponse.holds:type_name -> herdsman.daemon.v1.UnholdResponse.HoldsEntry
-	77,  // 88: herdsman.daemon.v1.UnholdResponse.plan:type_name -> herdsman.core.v1.Plan
-	74,  // 89: herdsman.daemon.v1.AuthorityRequest.route:type_name -> herdsman.core.v1.RouteId
-	75,  // 90: herdsman.daemon.v1.AuthorityResponse.version:type_name -> herdsman.core.v1.Version
-	74,  // 91: herdsman.daemon.v1.WaitRequest.route:type_name -> herdsman.core.v1.RouteId
-	75,  // 92: herdsman.daemon.v1.WaitResponse.version:type_name -> herdsman.core.v1.Version
-	70,  // 93: herdsman.daemon.v1.WaitResponse.frames:type_name -> herdsman.daemon.v1.EventFrame
-	65,  // 94: herdsman.daemon.v1.HoldResponse.HoldsEntry.value:type_name -> herdsman.daemon.v1.HoldOwner
-	65,  // 95: herdsman.daemon.v1.UnholdResponse.HoldsEntry.value:type_name -> herdsman.daemon.v1.HoldOwner
-	10,  // 96: herdsman.daemon.v1.MessageService.Hello:input_type -> herdsman.daemon.v1.HelloRequest
-	13,  // 97: herdsman.daemon.v1.MessageService.Health:input_type -> herdsman.daemon.v1.HealthRequest
-	17,  // 98: herdsman.daemon.v1.MessageService.Shutdown:input_type -> herdsman.daemon.v1.ShutdownRequest
-	19,  // 99: herdsman.daemon.v1.MessageService.ListRoutes:input_type -> herdsman.daemon.v1.ListRoutesRequest
-	22,  // 100: herdsman.daemon.v1.MessageService.CreateRoute:input_type -> herdsman.daemon.v1.CreateRouteRequest
-	24,  // 101: herdsman.daemon.v1.MessageService.AdoptRoute:input_type -> herdsman.daemon.v1.AdoptRouteRequest
-	26,  // 102: herdsman.daemon.v1.MessageService.RemoveRoute:input_type -> herdsman.daemon.v1.RemoveRouteRequest
-	28,  // 103: herdsman.daemon.v1.MessageService.ResetEvents:input_type -> herdsman.daemon.v1.ResetEventsRequest
-	30,  // 104: herdsman.daemon.v1.MessageService.Status:input_type -> herdsman.daemon.v1.StatusRequest
-	37,  // 105: herdsman.daemon.v1.MessageService.GetSetup:input_type -> herdsman.daemon.v1.GetSetupRequest
-	41,  // 106: herdsman.daemon.v1.MessageService.PutSetup:input_type -> herdsman.daemon.v1.PutSetupRequest
-	43,  // 107: herdsman.daemon.v1.MessageService.Enroll:input_type -> herdsman.daemon.v1.EnrollRequest
-	45,  // 108: herdsman.daemon.v1.MessageService.ApprovePair:input_type -> herdsman.daemon.v1.ApprovePairRequest
-	48,  // 109: herdsman.daemon.v1.MessageService.RetirePair:input_type -> herdsman.daemon.v1.RetirePairRequest
-	50,  // 110: herdsman.daemon.v1.MessageService.RevokeCredential:input_type -> herdsman.daemon.v1.RevokeCredentialRequest
-	52,  // 111: herdsman.daemon.v1.MessageService.Send:input_type -> herdsman.daemon.v1.SendRequest
-	54,  // 112: herdsman.daemon.v1.MessageService.Claim:input_type -> herdsman.daemon.v1.ClaimRequest
-	57,  // 113: herdsman.daemon.v1.MessageService.Ack:input_type -> herdsman.daemon.v1.AckRequest
-	59,  // 114: herdsman.daemon.v1.MessageService.Release:input_type -> herdsman.daemon.v1.ReleaseRequest
-	61,  // 115: herdsman.daemon.v1.MessageService.Hold:input_type -> herdsman.daemon.v1.HoldRequest
-	63,  // 116: herdsman.daemon.v1.MessageService.Unhold:input_type -> herdsman.daemon.v1.UnholdRequest
-	66,  // 117: herdsman.daemon.v1.MessageService.Authority:input_type -> herdsman.daemon.v1.AuthorityRequest
-	2,   // 118: herdsman.daemon.v1.MessageService.DaemonStatus:input_type -> herdsman.daemon.v1.DaemonStatusRequest
-	4,   // 119: herdsman.daemon.v1.MessageService.ListOperations:input_type -> herdsman.daemon.v1.ListOperationsRequest
-	6,   // 120: herdsman.daemon.v1.MessageService.GetOperation:input_type -> herdsman.daemon.v1.GetOperationRequest
-	8,   // 121: herdsman.daemon.v1.MessageService.ResolveOperation:input_type -> herdsman.daemon.v1.ResolveOperationRequest
-	68,  // 122: herdsman.daemon.v1.MessageService.Wait:input_type -> herdsman.daemon.v1.WaitRequest
-	0,   // 123: herdsman.daemon.v1.MessageService.ResumeGoal:input_type -> herdsman.daemon.v1.ResumeGoalRequest
-	11,  // 124: herdsman.daemon.v1.MessageService.Hello:output_type -> herdsman.daemon.v1.HelloResponse
-	14,  // 125: herdsman.daemon.v1.MessageService.Health:output_type -> herdsman.daemon.v1.HealthResponse
-	18,  // 126: herdsman.daemon.v1.MessageService.Shutdown:output_type -> herdsman.daemon.v1.ShutdownResponse
-	20,  // 127: herdsman.daemon.v1.MessageService.ListRoutes:output_type -> herdsman.daemon.v1.ListRoutesResponse
-	23,  // 128: herdsman.daemon.v1.MessageService.CreateRoute:output_type -> herdsman.daemon.v1.CreateRouteResponse
-	25,  // 129: herdsman.daemon.v1.MessageService.AdoptRoute:output_type -> herdsman.daemon.v1.AdoptRouteResponse
-	27,  // 130: herdsman.daemon.v1.MessageService.RemoveRoute:output_type -> herdsman.daemon.v1.RemoveRouteResponse
-	29,  // 131: herdsman.daemon.v1.MessageService.ResetEvents:output_type -> herdsman.daemon.v1.ResetEventsResponse
-	31,  // 132: herdsman.daemon.v1.MessageService.Status:output_type -> herdsman.daemon.v1.StatusResponse
-	38,  // 133: herdsman.daemon.v1.MessageService.GetSetup:output_type -> herdsman.daemon.v1.GetSetupResponse
-	42,  // 134: herdsman.daemon.v1.MessageService.PutSetup:output_type -> herdsman.daemon.v1.PutSetupResponse
-	44,  // 135: herdsman.daemon.v1.MessageService.Enroll:output_type -> herdsman.daemon.v1.EnrollResponse
-	46,  // 136: herdsman.daemon.v1.MessageService.ApprovePair:output_type -> herdsman.daemon.v1.ApprovePairResponse
-	49,  // 137: herdsman.daemon.v1.MessageService.RetirePair:output_type -> herdsman.daemon.v1.RetirePairResponse
-	51,  // 138: herdsman.daemon.v1.MessageService.RevokeCredential:output_type -> herdsman.daemon.v1.RevokeCredentialResponse
-	53,  // 139: herdsman.daemon.v1.MessageService.Send:output_type -> herdsman.daemon.v1.SendResponse
-	55,  // 140: herdsman.daemon.v1.MessageService.Claim:output_type -> herdsman.daemon.v1.ClaimResponse
-	58,  // 141: herdsman.daemon.v1.MessageService.Ack:output_type -> herdsman.daemon.v1.AckResponse
-	60,  // 142: herdsman.daemon.v1.MessageService.Release:output_type -> herdsman.daemon.v1.ReleaseResponse
-	62,  // 143: herdsman.daemon.v1.MessageService.Hold:output_type -> herdsman.daemon.v1.HoldResponse
-	64,  // 144: herdsman.daemon.v1.MessageService.Unhold:output_type -> herdsman.daemon.v1.UnholdResponse
-	67,  // 145: herdsman.daemon.v1.MessageService.Authority:output_type -> herdsman.daemon.v1.AuthorityResponse
-	3,   // 146: herdsman.daemon.v1.MessageService.DaemonStatus:output_type -> herdsman.daemon.v1.DaemonStatusResponse
-	5,   // 147: herdsman.daemon.v1.MessageService.ListOperations:output_type -> herdsman.daemon.v1.ListOperationsResponse
-	7,   // 148: herdsman.daemon.v1.MessageService.GetOperation:output_type -> herdsman.daemon.v1.GetOperationResponse
-	9,   // 149: herdsman.daemon.v1.MessageService.ResolveOperation:output_type -> herdsman.daemon.v1.ResolveOperationResponse
-	69,  // 150: herdsman.daemon.v1.MessageService.Wait:output_type -> herdsman.daemon.v1.WaitResponse
-	1,   // 151: herdsman.daemon.v1.MessageService.ResumeGoal:output_type -> herdsman.daemon.v1.ResumeGoalResponse
-	124, // [124:152] is the sub-list for method output_type
-	96,  // [96:124] is the sub-list for method input_type
-	96,  // [96:96] is the sub-list for extension type_name
-	96,  // [96:96] is the sub-list for extension extendee
-	0,   // [0:96] is the sub-list for field type_name
+	41,  // 48: herdsman.daemon.v1.PutSetupRequest.watch_targets_omitted:type_name -> herdsman.daemon.v1.OmittedTarget
+	41,  // 49: herdsman.daemon.v1.PutSetupRequest.resume_targets_omitted:type_name -> herdsman.daemon.v1.OmittedTarget
+	76,  // 50: herdsman.daemon.v1.PutSetupResponse.version:type_name -> herdsman.core.v1.Version
+	78,  // 51: herdsman.daemon.v1.PutSetupResponse.plan:type_name -> herdsman.core.v1.Plan
+	75,  // 52: herdsman.daemon.v1.EnrollRequest.route:type_name -> herdsman.core.v1.RouteId
+	76,  // 53: herdsman.daemon.v1.EnrollResponse.version:type_name -> herdsman.core.v1.Version
+	78,  // 54: herdsman.daemon.v1.EnrollResponse.plan:type_name -> herdsman.core.v1.Plan
+	75,  // 55: herdsman.daemon.v1.ApprovePairRequest.route:type_name -> herdsman.core.v1.RouteId
+	72,  // 56: herdsman.daemon.v1.ApprovePairRequest.credentials:type_name -> herdsman.daemon.v1.ApprovePairRequest.CredentialsEntry
+	76,  // 57: herdsman.daemon.v1.ApprovePairResponse.version:type_name -> herdsman.core.v1.Version
+	48,  // 58: herdsman.daemon.v1.ApprovePairResponse.credentials:type_name -> herdsman.daemon.v1.ApprovedCredential
+	78,  // 59: herdsman.daemon.v1.ApprovePairResponse.plan:type_name -> herdsman.core.v1.Plan
+	75,  // 60: herdsman.daemon.v1.RetirePairRequest.route:type_name -> herdsman.core.v1.RouteId
+	76,  // 61: herdsman.daemon.v1.RetirePairResponse.version:type_name -> herdsman.core.v1.Version
+	78,  // 62: herdsman.daemon.v1.RetirePairResponse.plan:type_name -> herdsman.core.v1.Plan
+	75,  // 63: herdsman.daemon.v1.RevokeCredentialRequest.route:type_name -> herdsman.core.v1.RouteId
+	76,  // 64: herdsman.daemon.v1.RevokeCredentialResponse.version:type_name -> herdsman.core.v1.Version
+	78,  // 65: herdsman.daemon.v1.RevokeCredentialResponse.plan:type_name -> herdsman.core.v1.Plan
+	75,  // 66: herdsman.daemon.v1.SendRequest.route:type_name -> herdsman.core.v1.RouteId
+	76,  // 67: herdsman.daemon.v1.SendResponse.version:type_name -> herdsman.core.v1.Version
+	80,  // 68: herdsman.daemon.v1.SendResponse.id:type_name -> herdsman.core.v1.MessageId
+	78,  // 69: herdsman.daemon.v1.SendResponse.plan:type_name -> herdsman.core.v1.Plan
+	75,  // 70: herdsman.daemon.v1.ClaimRequest.route:type_name -> herdsman.core.v1.RouteId
+	76,  // 71: herdsman.daemon.v1.ClaimResponse.version:type_name -> herdsman.core.v1.Version
+	57,  // 72: herdsman.daemon.v1.ClaimResponse.manifest:type_name -> herdsman.daemon.v1.ManifestEntry
+	78,  // 73: herdsman.daemon.v1.ClaimResponse.plan:type_name -> herdsman.core.v1.Plan
+	80,  // 74: herdsman.daemon.v1.ManifestEntry.id:type_name -> herdsman.core.v1.MessageId
+	75,  // 75: herdsman.daemon.v1.AckRequest.route:type_name -> herdsman.core.v1.RouteId
+	80,  // 76: herdsman.daemon.v1.AckRequest.id:type_name -> herdsman.core.v1.MessageId
+	76,  // 77: herdsman.daemon.v1.AckResponse.version:type_name -> herdsman.core.v1.Version
+	80,  // 78: herdsman.daemon.v1.AckResponse.id:type_name -> herdsman.core.v1.MessageId
+	78,  // 79: herdsman.daemon.v1.AckResponse.plan:type_name -> herdsman.core.v1.Plan
+	75,  // 80: herdsman.daemon.v1.ReleaseRequest.route:type_name -> herdsman.core.v1.RouteId
+	76,  // 81: herdsman.daemon.v1.ReleaseResponse.version:type_name -> herdsman.core.v1.Version
+	78,  // 82: herdsman.daemon.v1.ReleaseResponse.plan:type_name -> herdsman.core.v1.Plan
+	75,  // 83: herdsman.daemon.v1.HoldRequest.route:type_name -> herdsman.core.v1.RouteId
+	76,  // 84: herdsman.daemon.v1.HoldResponse.version:type_name -> herdsman.core.v1.Version
+	73,  // 85: herdsman.daemon.v1.HoldResponse.holds:type_name -> herdsman.daemon.v1.HoldResponse.HoldsEntry
+	78,  // 86: herdsman.daemon.v1.HoldResponse.plan:type_name -> herdsman.core.v1.Plan
+	75,  // 87: herdsman.daemon.v1.UnholdRequest.route:type_name -> herdsman.core.v1.RouteId
+	76,  // 88: herdsman.daemon.v1.UnholdResponse.version:type_name -> herdsman.core.v1.Version
+	74,  // 89: herdsman.daemon.v1.UnholdResponse.holds:type_name -> herdsman.daemon.v1.UnholdResponse.HoldsEntry
+	78,  // 90: herdsman.daemon.v1.UnholdResponse.plan:type_name -> herdsman.core.v1.Plan
+	75,  // 91: herdsman.daemon.v1.AuthorityRequest.route:type_name -> herdsman.core.v1.RouteId
+	76,  // 92: herdsman.daemon.v1.AuthorityResponse.version:type_name -> herdsman.core.v1.Version
+	75,  // 93: herdsman.daemon.v1.WaitRequest.route:type_name -> herdsman.core.v1.RouteId
+	76,  // 94: herdsman.daemon.v1.WaitResponse.version:type_name -> herdsman.core.v1.Version
+	71,  // 95: herdsman.daemon.v1.WaitResponse.frames:type_name -> herdsman.daemon.v1.EventFrame
+	66,  // 96: herdsman.daemon.v1.HoldResponse.HoldsEntry.value:type_name -> herdsman.daemon.v1.HoldOwner
+	66,  // 97: herdsman.daemon.v1.UnholdResponse.HoldsEntry.value:type_name -> herdsman.daemon.v1.HoldOwner
+	10,  // 98: herdsman.daemon.v1.MessageService.Hello:input_type -> herdsman.daemon.v1.HelloRequest
+	13,  // 99: herdsman.daemon.v1.MessageService.Health:input_type -> herdsman.daemon.v1.HealthRequest
+	17,  // 100: herdsman.daemon.v1.MessageService.Shutdown:input_type -> herdsman.daemon.v1.ShutdownRequest
+	19,  // 101: herdsman.daemon.v1.MessageService.ListRoutes:input_type -> herdsman.daemon.v1.ListRoutesRequest
+	22,  // 102: herdsman.daemon.v1.MessageService.CreateRoute:input_type -> herdsman.daemon.v1.CreateRouteRequest
+	24,  // 103: herdsman.daemon.v1.MessageService.AdoptRoute:input_type -> herdsman.daemon.v1.AdoptRouteRequest
+	26,  // 104: herdsman.daemon.v1.MessageService.RemoveRoute:input_type -> herdsman.daemon.v1.RemoveRouteRequest
+	28,  // 105: herdsman.daemon.v1.MessageService.ResetEvents:input_type -> herdsman.daemon.v1.ResetEventsRequest
+	30,  // 106: herdsman.daemon.v1.MessageService.Status:input_type -> herdsman.daemon.v1.StatusRequest
+	37,  // 107: herdsman.daemon.v1.MessageService.GetSetup:input_type -> herdsman.daemon.v1.GetSetupRequest
+	42,  // 108: herdsman.daemon.v1.MessageService.PutSetup:input_type -> herdsman.daemon.v1.PutSetupRequest
+	44,  // 109: herdsman.daemon.v1.MessageService.Enroll:input_type -> herdsman.daemon.v1.EnrollRequest
+	46,  // 110: herdsman.daemon.v1.MessageService.ApprovePair:input_type -> herdsman.daemon.v1.ApprovePairRequest
+	49,  // 111: herdsman.daemon.v1.MessageService.RetirePair:input_type -> herdsman.daemon.v1.RetirePairRequest
+	51,  // 112: herdsman.daemon.v1.MessageService.RevokeCredential:input_type -> herdsman.daemon.v1.RevokeCredentialRequest
+	53,  // 113: herdsman.daemon.v1.MessageService.Send:input_type -> herdsman.daemon.v1.SendRequest
+	55,  // 114: herdsman.daemon.v1.MessageService.Claim:input_type -> herdsman.daemon.v1.ClaimRequest
+	58,  // 115: herdsman.daemon.v1.MessageService.Ack:input_type -> herdsman.daemon.v1.AckRequest
+	60,  // 116: herdsman.daemon.v1.MessageService.Release:input_type -> herdsman.daemon.v1.ReleaseRequest
+	62,  // 117: herdsman.daemon.v1.MessageService.Hold:input_type -> herdsman.daemon.v1.HoldRequest
+	64,  // 118: herdsman.daemon.v1.MessageService.Unhold:input_type -> herdsman.daemon.v1.UnholdRequest
+	67,  // 119: herdsman.daemon.v1.MessageService.Authority:input_type -> herdsman.daemon.v1.AuthorityRequest
+	2,   // 120: herdsman.daemon.v1.MessageService.DaemonStatus:input_type -> herdsman.daemon.v1.DaemonStatusRequest
+	4,   // 121: herdsman.daemon.v1.MessageService.ListOperations:input_type -> herdsman.daemon.v1.ListOperationsRequest
+	6,   // 122: herdsman.daemon.v1.MessageService.GetOperation:input_type -> herdsman.daemon.v1.GetOperationRequest
+	8,   // 123: herdsman.daemon.v1.MessageService.ResolveOperation:input_type -> herdsman.daemon.v1.ResolveOperationRequest
+	69,  // 124: herdsman.daemon.v1.MessageService.Wait:input_type -> herdsman.daemon.v1.WaitRequest
+	0,   // 125: herdsman.daemon.v1.MessageService.ResumeGoal:input_type -> herdsman.daemon.v1.ResumeGoalRequest
+	11,  // 126: herdsman.daemon.v1.MessageService.Hello:output_type -> herdsman.daemon.v1.HelloResponse
+	14,  // 127: herdsman.daemon.v1.MessageService.Health:output_type -> herdsman.daemon.v1.HealthResponse
+	18,  // 128: herdsman.daemon.v1.MessageService.Shutdown:output_type -> herdsman.daemon.v1.ShutdownResponse
+	20,  // 129: herdsman.daemon.v1.MessageService.ListRoutes:output_type -> herdsman.daemon.v1.ListRoutesResponse
+	23,  // 130: herdsman.daemon.v1.MessageService.CreateRoute:output_type -> herdsman.daemon.v1.CreateRouteResponse
+	25,  // 131: herdsman.daemon.v1.MessageService.AdoptRoute:output_type -> herdsman.daemon.v1.AdoptRouteResponse
+	27,  // 132: herdsman.daemon.v1.MessageService.RemoveRoute:output_type -> herdsman.daemon.v1.RemoveRouteResponse
+	29,  // 133: herdsman.daemon.v1.MessageService.ResetEvents:output_type -> herdsman.daemon.v1.ResetEventsResponse
+	31,  // 134: herdsman.daemon.v1.MessageService.Status:output_type -> herdsman.daemon.v1.StatusResponse
+	38,  // 135: herdsman.daemon.v1.MessageService.GetSetup:output_type -> herdsman.daemon.v1.GetSetupResponse
+	43,  // 136: herdsman.daemon.v1.MessageService.PutSetup:output_type -> herdsman.daemon.v1.PutSetupResponse
+	45,  // 137: herdsman.daemon.v1.MessageService.Enroll:output_type -> herdsman.daemon.v1.EnrollResponse
+	47,  // 138: herdsman.daemon.v1.MessageService.ApprovePair:output_type -> herdsman.daemon.v1.ApprovePairResponse
+	50,  // 139: herdsman.daemon.v1.MessageService.RetirePair:output_type -> herdsman.daemon.v1.RetirePairResponse
+	52,  // 140: herdsman.daemon.v1.MessageService.RevokeCredential:output_type -> herdsman.daemon.v1.RevokeCredentialResponse
+	54,  // 141: herdsman.daemon.v1.MessageService.Send:output_type -> herdsman.daemon.v1.SendResponse
+	56,  // 142: herdsman.daemon.v1.MessageService.Claim:output_type -> herdsman.daemon.v1.ClaimResponse
+	59,  // 143: herdsman.daemon.v1.MessageService.Ack:output_type -> herdsman.daemon.v1.AckResponse
+	61,  // 144: herdsman.daemon.v1.MessageService.Release:output_type -> herdsman.daemon.v1.ReleaseResponse
+	63,  // 145: herdsman.daemon.v1.MessageService.Hold:output_type -> herdsman.daemon.v1.HoldResponse
+	65,  // 146: herdsman.daemon.v1.MessageService.Unhold:output_type -> herdsman.daemon.v1.UnholdResponse
+	68,  // 147: herdsman.daemon.v1.MessageService.Authority:output_type -> herdsman.daemon.v1.AuthorityResponse
+	3,   // 148: herdsman.daemon.v1.MessageService.DaemonStatus:output_type -> herdsman.daemon.v1.DaemonStatusResponse
+	5,   // 149: herdsman.daemon.v1.MessageService.ListOperations:output_type -> herdsman.daemon.v1.ListOperationsResponse
+	7,   // 150: herdsman.daemon.v1.MessageService.GetOperation:output_type -> herdsman.daemon.v1.GetOperationResponse
+	9,   // 151: herdsman.daemon.v1.MessageService.ResolveOperation:output_type -> herdsman.daemon.v1.ResolveOperationResponse
+	70,  // 152: herdsman.daemon.v1.MessageService.Wait:output_type -> herdsman.daemon.v1.WaitResponse
+	1,   // 153: herdsman.daemon.v1.MessageService.ResumeGoal:output_type -> herdsman.daemon.v1.ResumeGoalResponse
+	126, // [126:154] is the sub-list for method output_type
+	98,  // [98:126] is the sub-list for method input_type
+	98,  // [98:98] is the sub-list for extension type_name
+	98,  // [98:98] is the sub-list for extension extendee
+	0,   // [0:98] is the sub-list for field type_name
 }
 
 func init() { file_herdsman_daemon_v1_message_proto_init() }
@@ -5357,7 +5445,7 @@ func file_herdsman_daemon_v1_message_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_herdsman_daemon_v1_message_proto_rawDesc), len(file_herdsman_daemon_v1_message_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   74,
+			NumMessages:   75,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

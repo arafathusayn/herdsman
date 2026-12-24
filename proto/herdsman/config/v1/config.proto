@@ -411,6 +411,9 @@ message ExportRequest {
 
 message ExportResponse {
   bytes data = 1;
+  // The keys of the file that this build does not define. They are not in
+  // data, except when a bin file is exported as bin.
+  repeated string warnings = 2;
 }
 
 message GetRequest {

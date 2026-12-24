@@ -54,6 +54,16 @@ type SetupRequest struct {
 	WatchTargets   json.RawMessage `json:"watch_targets,omitempty"`
 	ResumeTargets  json.RawMessage `json:"resume_targets,omitempty"`
 	Probes         []Probe         `json:"probes,omitempty"`
+	// WatchOmitted and ResumeOmitted go with targets that are left out.
+	WatchOmitted  *OmittedTarget `json:"watch_targets_omitted,omitempty"`
+	ResumeOmitted *OmittedTarget `json:"resume_targets_omitted,omitempty"`
+}
+
+// OmittedTarget is what the person saw of a target file that a setup leaves
+// out: no file, or one whose removal they approved, by its SHA-256.
+type OmittedTarget struct {
+	Absent       bool   `json:"absent,omitempty"`
+	RemoveSHA256 string `json:"remove_sha256,omitempty"`
 }
 
 // SetupResult is the answer of a setup write.
@@ -237,8 +247,49 @@ func (r *Route) setup(q SetupRequest) (SetupResult, *APIError) {
 	if e != nil {
 		return SetupResult{}, e
 	}
-	return r.recordSetup(q, doc, data, bin)
+	remove, e := r.checkOmitted(q)
+	if e != nil {
+		return SetupResult{}, e
+	}
+	return r.recordSetup(q, doc, data, bin, remove)
 }
+
+// checkOmitted compares each target file that a setup leaves out with what the
+// person saw of it, and returns which ones to remove, by targetFiles. A file
+// that appeared, changed or went since then, or that the request says nothing
+// of, refuses the setup. It changes nothing.
+func (r *Route) checkOmitted(q SetupRequest) ([]bool, *APIError) {
+	remove := make([]bool, len(targetFiles))
+	for i, x := range []struct {
+		targets json.RawMessage
+		saw     *OmittedTarget
+	}{{q.WatchTargets, q.WatchOmitted}, {q.ResumeTargets, q.ResumeOmitted}} {
+		name := targetFiles[i]
+		switch {
+		case x.saw != nil && len(x.targets) > 0:
+			return nil, Errf("bad_request", "%s is both given and left out", name)
+		case x.saw != nil && x.saw.Absent == (x.saw.RemoveSHA256 != ""):
+			return nil, Errf("bad_request", "%s is left out: say that it was absent, or name the checksum of the file to remove", name)
+		case len(x.targets) > 0:
+			continue
+		}
+		there := mayExist(r.path(name))
+		if !there && (x.saw == nil || x.saw.Absent) {
+			continue
+		}
+		if x.saw == nil {
+			return nil, Errf("failed_precondition", "%s exists, and this setup leaves it out without an approved removal; nothing was changed. Name its targets, or approve the removal in herdsman daemon setup", name)
+		}
+		if sum, err := targetSum(r.path(name)); !there || x.saw.Absent || err != nil || sum != x.saw.RemoveSHA256 {
+			return nil, Errf("failed_precondition", "%s changed while this setup was answered; nothing was changed: run setup again", name)
+		}
+		remove[i] = true
+	}
+	return remove, nil
+}
+
+// targetSum is the SHA-256 of a target file as it is now, from no cache.
+func targetSum(p string) (string, error) { return new(hashCache).sum(p) }
 
 // admitSetup runs the checks of a setup and returns the document to record,
 // its bytes and the binary it names. It changes nothing.
@@ -282,15 +333,16 @@ func (r *Route) admitSetup(q SetupRequest) (SetupV2, []byte, string, *APIError) 
 	return doc, data, bin, nil
 }
 
-// recordSetup writes an admitted setup.
-func (r *Route) recordSetup(q SetupRequest, doc SetupV2, data []byte, bin string) (SetupResult, *APIError) {
+// recordSetup writes an admitted setup and removes the target files that
+// checkOmitted names.
+func (r *Route) recordSetup(q SetupRequest, doc SetupV2, data []byte, bin string, remove []bool) (SetupResult, *APIError) {
 	for i, raw := range []json.RawMessage{doc.WatchTargets, doc.ResumeTargets} {
 		p := r.path(targetFiles[i])
 		var err error
 		if len(raw) > 0 {
 			err = writeDurable(p, append(append([]byte{}, raw...), '\n'), 0o600)
-		} else if err = os.Remove(p); errors.Is(err, os.ErrNotExist) {
-			err = nil
+		} else if remove[i] {
+			err = os.Remove(p)
 		}
 		if err != nil {
 			return SetupResult{}, Errf("internal", "%s: %v", targetFiles[i], err)
