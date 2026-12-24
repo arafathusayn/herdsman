@@ -32,13 +32,8 @@ func TestPRDeltaFloodDoesNotHideMerge(t *testing.T) {
 	if got := strings.Count(out, "PR 7 NEW comment "); got != 4096 {
 		t.Fatalf("printed %d comment lines, want 4096", got)
 	}
-	headAt := strings.Index(out, "\nPR 7 NEW head eeee5678\n")
-	stateAt := strings.Index(out, "\nPR 7 NEW state MERGED\n")
-	if headAt < 0 || stateAt < 0 {
-		t.Fatalf("merge or head hidden: %q", out)
-	}
-	if stateAt < headAt {
-		t.Fatalf("printed order changed: head %d state %d", headAt, stateAt)
+	if !strings.HasPrefix(out, "PR 7 NEW state MERGED\nPR 7 NEW head eeee5678\n") {
+		t.Fatalf("the merge and the head do not come first: %q", out)
 	}
 	next, _, code := runPRWatch(t, r, "7", "pr-flood-merge", 0, stream)
 	if code != 0 || !strings.Contains(next, "TICK no PR change") || strings.Contains(next, "MERGED") || strings.Contains(next, "eeee5678") {
@@ -105,7 +100,7 @@ func TestPRDeltaFloodDoesNotHideNewHead(t *testing.T) {
 		if got := strings.Count(out, "PR 7 NEW comment "); got != 4096 {
 			t.Fatalf("printed %d comment lines, want 4096", got)
 		}
-		if !strings.Contains(out, "\nPR 7 NEW head 12345678\n") {
+		if !strings.HasPrefix(out, "PR 7 NEW head 12345678\n") {
 			t.Fatalf("new head hidden: %q", out)
 		}
 		if !strings.Contains(out, "PR #7 delta truncated after 4096 lines") {

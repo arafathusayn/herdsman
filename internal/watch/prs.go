@@ -142,7 +142,17 @@ func PRs(ctx context.Context, env Env, d Deps) int {
 				continue
 			}
 			// Wake only on what needs a decision: comments, reviews, heads, state,
-			// failed checks, and the named checks reaching SUCCESS.
+			// failed checks, and the named checks reaching SUCCESS. The state and
+			// the head come first, and the limits cut only the comments and
+			// reviews: the snapshot is saved, so a line that is cut never comes
+			// again.
+			for _, first := range []string{"state", "head"} {
+				for _, l := range added.lines {
+					if _, kind := keyLine(l); kind == first {
+						events.add(fmt.Sprintf("PR %s NEW %s", n, l))
+					}
+				}
+			}
 			var checks []string
 			reason := ""
 			if added.truncated {
@@ -156,6 +166,9 @@ func PRs(ctx context.Context, env Env, d Deps) int {
 					}
 					continue
 				}
+				if _, kind := keyLine(l); kind != "" {
+					continue
+				}
 				if !events.add(fmt.Sprintf("PR %s NEW %s", n, l)) {
 					dropped = true
 					if reason == "" {
@@ -164,12 +177,7 @@ func PRs(ctx context.Context, env Env, d Deps) int {
 				}
 			}
 			for _, l := range checks {
-				if !events.add(fmt.Sprintf("PR %s NEW %s", n, l)) {
-					dropped = true
-					if reason == "" {
-						reason = events.reason
-					}
-				}
+				events.keep(fmt.Sprintf("PR %s NEW %s", n, l))
 			}
 			if added.truncated || dropped {
 				markers = append(markers, fmt.Sprintf("PR #%s delta truncated after %s", n, reason))
@@ -293,6 +301,9 @@ func keyLine(l string) (pr, kind string) {
 	}
 	return pr, kind
 }
+
+// keep adds a line that no limit cuts and that takes no room from the others.
+func (d *delta) keep(l string) { d.lines = append(d.lines, l) }
 
 func (d *delta) add(l string) bool {
 	if pr, kind := keyLine(l); kind != "" {
@@ -731,7 +742,10 @@ func addedSince(path, next string) (delta, error) {
 	cur.next()
 	var out delta
 	keep := func() {
-		if cur.line != "" {
+		switch {
+		case strings.HasPrefix(cur.line, "check "): // few, one for each check
+			out.keep(cur.line)
+		case cur.line != "":
 			out.add(cur.line)
 		}
 		cur.next()
