@@ -86,6 +86,13 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "limits harness:", err)
 		os.Exit(1)
 	}
+	resolved, err := filepath.EvalSymlinks(binDir)
+	if err != nil {
+		_ = os.RemoveAll(binDir)
+		fmt.Fprintln(os.Stderr, "limits harness: resolve bin dir:", err)
+		os.Exit(1)
+	}
+	binDir = resolved
 	limitsBin = filepath.Join(binDir, "herdsman")
 	build := exec.Command("go", "build", "-trimpath", "-o", limitsBin, "./cmd/herdsman")
 	build.Dir = repoRoot
