@@ -354,6 +354,7 @@ func TestInstallConvergesWhenLoaded(t *testing.T) {
 // refuses, and stop takes the manual path with its identity check.
 func TestStaleUnitFileIsNotSupervision(t *testing.T) {
 	h, _, s := newSup(t, "darwin")
+	unaskable(t, h)
 	_ = os.MkdirAll(filepath.Dir(s.UnitPath()), 0o755)
 	_ = os.WriteFile(s.UnitPath(), []byte("old"), 0o644)
 	if _, err := s.Install(); err == nil || !strings.Contains(err.Error(), "another daemon runs") {
@@ -383,6 +384,7 @@ func writeIdentity(t *testing.T, ph string, pid int, exe string, start time.Time
 // signals nothing.
 func TestManualStopChecksIdentity(t *testing.T) {
 	h, f, s := newSup(t, "linux")
+	unaskable(t, h)
 	l, _ := ReadAccountLock(h.home)
 	lockAt := time.Unix(l.Start, 0)
 	started := lockAt.Add(-300 * time.Millisecond)
@@ -583,6 +585,7 @@ func TestSupervisorErrorPaths(t *testing.T) {
 // a daemon run, so it is refused), and restart stops on that refusal.
 func TestManualIdentityEdges(t *testing.T) {
 	h, _, s := newSup(t, "linux")
+	unaskable(t, h)
 	s.Identity = nil
 	l, _ := ReadAccountLock(h.home)
 	writeIdentity(t, h.ph, l.PID, "/x/herdsman", time.Unix(l.Start, 0))

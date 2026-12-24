@@ -725,7 +725,11 @@ export const MessageService = {
       signature: undefined as unknown as (request: HealthRequest) => HealthResponse,
     },
     /**
-     * Shutdown asks the daemon to stop.
+     * Shutdown asks the daemon to stop. A client of another version can do so
+     * with one request, which every version accepts and which never changes: an
+     * HTTP/1.1 POST to this method's path with the content type application/json,
+     * the body {"reason":"stop"} and no Herdsman-Version header. With that header
+     * the versions must match, and a daemon in inspect mode always refuses.
      */
     shutdown: {
       path: "/rpc/herdsman.daemon.v1.MessageService/Shutdown",
