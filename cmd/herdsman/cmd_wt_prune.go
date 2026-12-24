@@ -73,7 +73,7 @@ func runPrune(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	plans, rawPlans, err := callCleanPlan(map[string]any{"dir": dir, "merged": true, "min_age_seconds": int64(age.Seconds())}, stderr)
+	plans, rawPlans, _, err := callCleanPlan(map[string]any{"dir": dir, "merged": true, "min_age_seconds": int64(age.Seconds())}, stderr)
 	if err != nil {
 		return fail(stderr, err)
 	}

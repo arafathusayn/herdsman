@@ -133,10 +133,12 @@ func (o *cleanOptions) selector(positional []string) (string, error) {
 
 func (o *cleanOptions) bulk() bool { return *o.route != "" || *o.all || *o.merged }
 
-func callCleanPlan(request map[string]any, stderr io.Writer) ([]cleanPlan, []json.RawMessage, error) {
+// callCleanPlan prints the warnings of the plans on stderr and hands them back,
+// for a document to carry them too.
+func callCleanPlan(request map[string]any, stderr io.Writer) ([]cleanPlan, []json.RawMessage, []string, error) {
 	raw, err := callWorktree("CleanPlan", request)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var typed struct {
 		Plans            []cleanPlan `json:"plans"`
@@ -144,7 +146,7 @@ func callCleanPlan(request map[string]any, stderr io.Writer) ([]cleanPlan, []jso
 		FirstRebuildable []string    `json:"first_rebuildable"`
 	}
 	if err := json.Unmarshal(raw, &typed); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	for _, warning := range typed.Warnings {
 		fmt.Fprintf(stderr, "herdsman: warning: %s\n", warning)
@@ -156,9 +158,9 @@ func callCleanPlan(request map[string]any, stderr io.Writer) ([]cleanPlan, []jso
 		Plans []json.RawMessage `json:"plans"`
 	}
 	if err := json.Unmarshal(raw, &plain); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return typed.Plans, plain.Plans, nil
+	return typed.Plans, plain.Plans, typed.Warnings, nil
 }
 
 func printCleanPlans(w io.Writer, plans []cleanPlan) {
@@ -328,7 +330,7 @@ func runClean(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	plans, rawPlans, err := callCleanPlan(cleanPlanRequest(dir, selector, options), stderr)
+	plans, rawPlans, warnings, err := callCleanPlan(cleanPlanRequest(dir, selector, options), stderr)
 	if err != nil {
 		return fail(stderr, err)
 	}
@@ -342,7 +344,7 @@ func runClean(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if len(chosen) == 0 {
 		if *options.asJSON {
-			return writeCleanJSON(stdout, stderr, rawPlans, nil, nil)
+			return writeCleanJSON(stdout, stderr, rawPlans, warnings, nil, nil)
 		}
 		fmt.Fprintln(stdout, "nothing to clean")
 		return 0
@@ -355,7 +357,7 @@ func runClean(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	if *options.asJSON {
-		return writeCleanJSON(stdout, stderr, rawPlans, rawReports, reports)
+		return writeCleanJSON(stdout, stderr, rawPlans, warnings, rawReports, reports)
 	}
 	return printCleanReports(stdout, stderr, reports)
 }
@@ -367,10 +369,12 @@ func orEmpty(list []json.RawMessage) []json.RawMessage {
 	return list
 }
 
-func writeCleanJSON(stdout, stderr io.Writer, plans, rawReports []json.RawMessage, reports []cleanReport) int {
+// writeCleanJSON emits one document. Its warnings are on stderr too, where a
+// reader of the document does not see them; they are a list even when empty.
+func writeCleanJSON(stdout, stderr io.Writer, plans []json.RawMessage, warnings []string, rawReports []json.RawMessage, reports []cleanReport) int {
 	encoder := json.NewEncoder(stdout)
 	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(map[string]any{"plans": orEmpty(plans), "reports": orEmpty(rawReports)}); err != nil {
+	if err := encoder.Encode(map[string]any{"plans": orEmpty(plans), "reports": orEmpty(rawReports), "warnings": append([]string{}, warnings...)}); err != nil {
 		return fail(stderr, err)
 	}
 	for _, report := range reports {
