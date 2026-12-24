@@ -70,7 +70,7 @@ func TestPolicyGateDefaultsToTheRealClock(t *testing.T) {
 func TestAppendUsageWritesOneLinePerRecordPrivately(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "state", "usage.jsonl")
 	for _, tokens := range []int64{1, 2} {
-		if err := AppendUsage(file, UsageRecord{Task: "t", Tokens: tokens, CostMicros: 3}); err != nil {
+		if err := AppendUsage(file, UsageRecord{Task: "t", RouteFolder: "/r", Tokens: tokens, CostMicros: 3}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -79,7 +79,7 @@ func TestAppendUsageWritesOneLinePerRecordPrivately(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(lines) != 2 || !strings.Contains(lines[0], `"tokens":1`) || !strings.Contains(lines[1], `"schema":"1.0.0"`) {
+	if len(lines) != 2 || !strings.Contains(lines[0], `"tokens":1`) || !strings.Contains(lines[1], `"schema":"1.1.0"`) || !strings.Contains(lines[1], `"route_folder":"/r"`) {
 		t.Fatalf("lines: %q", lines)
 	}
 	info, err := os.Stat(file)

@@ -225,6 +225,35 @@ func TestCollectSkipsBadRecords(t *testing.T) {
 	}
 }
 
+func TestUsageOfARouteFolderIsNotThatOfItsNamesake(t *testing.T) {
+	base := t.TempDir()
+	routes := []string{filepath.Join(base, "one", "routes", "same"), filepath.Join(base, "two", "routes", "same")}
+	for _, route := range routes {
+		writeFile(t, filepath.Join(route, "trace/spans.jsonl"), `{"kind":"turn","name":"n","start":"2026-01-01T00:00:00Z","duration_ms":1}`+"\n")
+	}
+	linked := filepath.Join(base, "link")
+	if err := os.Symlink(filepath.Join(base, "one"), linked); err != nil {
+		t.Fatal(err)
+	}
+	usage := filepath.Join(base, "usage.jsonl")
+	writeFile(t, usage, `{"route":"same","route_folder":"`+routes[0]+`","tokens":1}
+{"route":"same","route_folder":"`+filepath.Join(linked, "routes", "same")+`","tokens":2}
+{"route":"same","route_folder":"`+routes[1]+`","tokens":10}
+{"route":"same","route_folder":"`+filepath.Join(base, "gone", "same")+`","tokens":100}
+{"route":"same","tokens":1000}
+`)
+	// The line without a folder is told by its name, so both routes have it.
+	for i, want := range []int64{1003, 1010} {
+		tr, err := Collect(Sources{Route: routes[i], UsageFile: usage})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := tr.Spans[0].Tokens; tr.Skipped != 0 || got == nil || *got != want {
+			t.Errorf("%s: root %+v, skipped %d, want %d tokens", routes[i], tr.Spans[0], tr.Skipped, want)
+		}
+	}
+}
+
 func TestRootSumsSpansWithoutUsage(t *testing.T) {
 	route := t.TempDir()
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
