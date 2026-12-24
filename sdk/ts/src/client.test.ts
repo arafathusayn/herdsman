@@ -189,6 +189,23 @@ describe("createClient", () => {
     expect((await failure(call)).code).toBe("canceled");
   });
 
+  test("the client's shared signal cancels a call that has a timeout or a signal of its own", async () => {
+    const own = new AbortController();
+    for (const options of [{ timeoutMs: 1000 }, { signal: own.signal }, { signal: own.signal, timeoutMs: 1000 }, {}]) {
+      const shared = new AbortController();
+      const client = createClient(MessageService, {
+        baseUrl: "http://d",
+        fetch: hanging,
+        init: { signal: shared.signal },
+      });
+      const call = failure(client.status({}, options));
+      shared.abort();
+      // Without the signal this call would hang, or end at its deadline.
+      const ended = await Promise.race([call, Bun.sleep(200).then(() => undefined)]);
+      expect(ended?.code).toBe("canceled");
+    }
+  });
+
   test("a passed timeout is deadline_exceeded", async () => {
     const call = createClient(MessageService, { baseUrl: "http://d", fetch: hanging }).status({}, { timeoutMs: 5 });
     expect((await failure(call)).code).toBe("deadline_exceeded");
