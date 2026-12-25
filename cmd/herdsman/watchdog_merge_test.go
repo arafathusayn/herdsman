@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -19,6 +20,27 @@ import (
 	"github.com/arafathusayn/herdsman/internal/inbox/inboxtest"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 )
+
+func waitBlockedInFinish(t *testing.T, done <-chan int, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	buf := make([]byte, 1<<20)
+	for {
+		select {
+		case code := <-done:
+			t.Fatalf("message wait returned %d while exit 76 was still pending", code)
+		default:
+		}
+		n := runtime.Stack(buf, true)
+		if strings.Contains(string(buf[:n]), "watchdog.(*Handle).Finish") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("message wait did not reach watchdog Finish")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
 
 // TestMessageWatchdogExitBeatsCommandReturn: a watchdog exit releases the
 // command, which makes its main return its own code; the process must still
@@ -86,11 +108,7 @@ func TestMessageWatchdogExitBeatsCommandReturn(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the watchdog did not request exit 76")
 	}
-	select {
-	case code := <-done:
-		t.Fatalf("message wait returned %d while exit 76 was still pending", code)
-	case <-time.After(200 * time.Millisecond):
-	}
+	waitBlockedInFinish(t, done, 10*time.Second)
 	close(releaseExit)
 	select {
 	case <-done:
@@ -197,10 +215,27 @@ func TestWatchdogExitAndDaemonSocketStopTogether(t *testing.T) {
 	if err := c.Shutdown(ctx, "stop"); err != nil {
 		t.Fatalf("shutdown over the socket during the watchdog exit: %v", err)
 	}
+	waitFileGone(t, socket, 10*time.Second)
+	lockPath := daemon.AccountLockPath(home)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		lock, err := os.OpenFile(lockPath, os.O_RDWR, 0o600)
+		if err == nil {
+			err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+			_ = lock.Close()
+			if err == nil {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the account lock was not released after the socket stop")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	select {
 	case err := <-waiter:
 		t.Fatalf("the process ended before the exit 76 gate opened: %v; stderr %q", err, stderr.String())
-	case <-time.After(150 * time.Millisecond):
+	default:
 	}
 	if err := os.WriteFile(exitGate+".release", []byte("go\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -310,11 +345,7 @@ func TestMessageFileModeWatchdogExitBeatsReturn(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("file-mode message wait did not reach its deadline tick")
 	}
-	select {
-	case code := <-done:
-		t.Fatalf("file-mode message wait returned %d while exit 76 was pending", code)
-	case <-time.After(100 * time.Millisecond):
-	}
+	waitBlockedInFinish(t, done, 10*time.Second)
 	release()
 	select {
 	case code := <-done:

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"io"
 	"os"
@@ -9,12 +8,23 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 	"github.com/arafathusayn/herdsman/internal/limits"
 )
+
+func watchdogFlagsText(dir string) string {
+	flags, _ := filepath.Glob(filepath.Join(dir, "*.flag"))
+	var b strings.Builder
+	for _, f := range flags {
+		c, _ := os.ReadFile(f)
+		b.Write(c)
+	}
+	return b.String()
+}
 
 func TestClientsHaveNoDescriptorCheck(t *testing.T) {
 	oldBudgets, oldInterval, oldExit := watchdogTestBudgets, watchdogTestInterval, watchdogExit
@@ -23,49 +33,103 @@ func TestClientsHaveNoDescriptorCheck(t *testing.T) {
 	watchdogExit = func(int) {}
 	cases := []struct {
 		command string
+		noFDS   bool
 		breach  bool
 	}{
-		{"web", false}, {"daemon run", false}, {"mcp", false}, {"wait", true},
+		{"web", true, false}, {"daemon run", true, false}, {"mcp", true, false}, {"wait", false, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.command, func(t *testing.T) {
+			budget := limits.WatchdogBudget{PeakRSSBytes: 1 << 60, FDelta: 1}
+			if !tc.breach {
+				budget = limits.WatchdogBudget{PeakRSSBytes: 1, GrowthBytes: 1, FDelta: 1}
+			}
 			watchdogTestBudgets = &limits.File{Schema: 1, Entries: []limits.Entry{{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: tc.command, Scenario: "idle",
-				Watchdog: limits.WatchdogBudget{PeakRSSBytes: 1 << 60, FDelta: 1}}}}
+				Watchdog: budget}}}
 			dir := filepath.Join(t.TempDir(), "watchdog")
 			if err := os.MkdirAll(dir, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			var stderr bytes.Buffer
+			var stderr lockedBuffer
 			t.Setenv("HERDSMAN_WATCHDOG", "warn")
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			h, code := startWatchdog(ctx, tc.command, "idle", dir, os.Getenv, &stderr, func() <-chan struct{} { cancel(); return nil }, tc.command == "web" || tc.command == "daemon run" || tc.command == "mcp")
+			h, code := startWatchdog(ctx, tc.command, "idle", dir, os.Getenv, &stderr, func() <-chan struct{} { cancel(); return nil }, tc.noFDS)
 			if code != 0 {
 				t.Fatalf("start code %d", code)
 			}
 			defer h.Stop()
-			time.Sleep(25 * time.Millisecond)
-			var files []*os.File
-			for i := 0; i < 10; i++ {
-				f, err := os.CreateTemp(t.TempDir(), "fd")
-				if err != nil {
-					t.Fatal(err)
+			waitFlag := func(metric string) {
+				t.Helper()
+				deadline := time.Now().Add(10 * time.Second)
+				for {
+					if strings.Contains(watchdogFlagsText(dir), metric) {
+						return
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("no %s flag; flags=%q stderr=%q", metric, watchdogFlagsText(dir), stderr.String())
+					}
+					time.Sleep(10 * time.Millisecond)
 				}
-				files = append(files, f)
 			}
+			waitStderr := func(sub string) {
+				t.Helper()
+				deadline := time.Now().Add(10 * time.Second)
+				for {
+					if strings.Contains(stderr.String(), sub) {
+						return
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("no %q in stderr; flags=%q stderr=%q", sub, watchdogFlagsText(dir), stderr.String())
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			fdDir := t.TempDir()
+			var files []*os.File
 			defer func() {
 				for _, f := range files {
 					_ = f.Close()
 				}
 			}()
-			time.Sleep(150 * time.Millisecond)
-			if h.Breached() != tc.breach {
-				t.Fatalf("breached=%v want %v; stderr=%q", h.Breached(), tc.breach, stderr.String())
+			if tc.breach {
+				deadline := time.Now().Add(10 * time.Second)
+				for !h.Breached() {
+					if len(files) < 150 {
+						f, err := os.CreateTemp(fdDir, "fd")
+						if err != nil {
+							t.Fatal(err)
+						}
+						files = append(files, f)
+					}
+					if time.Now().After(deadline) {
+						break
+					}
+					time.Sleep(50 * time.Millisecond)
+				}
+				if !h.Breached() {
+					t.Fatalf("breached=false want true; stderr=%q", stderr.String())
+				}
+				waitStderr("FDS=")
+				return
 			}
-			if !tc.breach && strings.Contains(stderr.String(), "FDS=") {
-				t.Fatalf("client command warned FDS: %q", stderr.String())
+			waitFlag(" RSS ")
+			for i := 0; i < 10; i++ {
+				f, err := os.CreateTemp(fdDir, "fd")
+				if err != nil {
+					t.Fatal(err)
+				}
+				files = append(files, f)
 			}
-			_ = io.Discard
+			oldBlock := growTestProcess()
+			waitFlag(" GROWTH ")
+			waitStderr("GROWTH=")
+			if oldBlock != nil {
+				_ = syscall.Munmap(oldBlock)
+			}
+			if got := watchdogFlagsText(dir); strings.Contains(got, " FDS ") || strings.Contains(stderr.String(), "FDS=") {
+				t.Fatalf("%s warned on descriptors: flags=%q stderr=%q", tc.command, got, stderr.String())
+			}
 		})
 	}
 }
@@ -107,15 +171,6 @@ func TestRealCommandsNoFDS(t *testing.T) {
 					"HERDSMAN_REVIEWER_PANE=w9:pR", "HERDSMAN_REPORTS=" + t.TempDir(), "HERDSMAN_STATE=" + t.TempDir(),
 					"POLL=2", "DEADLINE=30"}
 			}},
-	}
-	flagsText := func(dir string) string {
-		flags, _ := filepath.Glob(filepath.Join(dir, "*.flag"))
-		var b strings.Builder
-		for _, f := range flags {
-			c, _ := os.ReadFile(f)
-			b.Write(c)
-		}
-		return b.String()
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -162,7 +217,7 @@ func TestRealCommandsNoFDS(t *testing.T) {
 					default:
 					}
 					if time.Now().After(deadline) {
-						t.Fatalf("%s did not reach %s; flags=%q stderr=%q", c.name, path, flagsText(wdDir), stderr.String())
+						t.Fatalf("%s did not reach %s; flags=%q stderr=%q", c.name, path, watchdogFlagsText(wdDir), stderr.String())
 					}
 					time.Sleep(10 * time.Millisecond)
 				}
@@ -176,20 +231,22 @@ func TestRealCommandsNoFDS(t *testing.T) {
 					default:
 					}
 					if time.Now().After(deadline) {
-						t.Fatalf("%s wait timed out; flags=%q stderr=%q", c.name, flagsText(wdDir), stderr.String())
+						t.Fatalf("%s wait timed out; flags=%q stderr=%q", c.name, watchdogFlagsText(wdDir), stderr.String())
 					}
 					time.Sleep(10 * time.Millisecond)
 				}
 			}
 			waitFileOrFail(marker, 10*time.Second)
-			wait(10*time.Second, func() bool { return strings.Contains(flagsText(wdDir), " RSS ") })
+			wait(10*time.Second, func() bool { return strings.Contains(watchdogFlagsText(wdDir), " RSS ") })
 			if c.wantWarn {
 				wait(10*time.Second, func() bool {
-					return strings.Contains(flagsText(wdDir), " FDS ") && strings.Contains(stderr.String(), "FDS=")
+					return strings.Contains(watchdogFlagsText(wdDir), " FDS ") && strings.Contains(stderr.String(), "FDS=")
 				})
 			} else {
-				time.Sleep(500 * time.Millisecond)
-				if got := flagsText(wdDir); strings.Contains(got, " FDS ") || strings.Contains(stderr.String(), "FDS=") {
+				wait(10*time.Second, func() bool {
+					return strings.Contains(watchdogFlagsText(wdDir), " GROWTH ") && strings.Contains(stderr.String(), "GROWTH=")
+				})
+				if got := watchdogFlagsText(wdDir); strings.Contains(got, " FDS ") || strings.Contains(stderr.String(), "FDS=") {
 					t.Fatalf("%s warned on descriptors: flags=%q stderr=%q", c.name, got, stderr.String())
 				}
 			}

@@ -30,6 +30,21 @@ var testWatchdogGateBlock []byte
 
 var testOpenFDs []*os.File
 
+var testGrowthBlock []byte
+
+func growTestProcess() []byte {
+	old := testGrowthBlock
+	block, err := syscall.Mmap(-1, 0, 32<<20, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE)
+	if err != nil {
+		panic(err)
+	}
+	for i := 0; i < len(block); i += 4096 {
+		block[i] = 1
+	}
+	testGrowthBlock = block
+	return old
+}
+
 func watchdogFastBudgets() *limits.File {
 	f := &limits.File{Schema: 1}
 	for _, command := range []string{
@@ -78,7 +93,14 @@ func configureWatchdogTestHooks() {
 	}
 	if n, err := strconv.Atoi(os.Getenv("HERDSMAN_TEST_OPEN_FDS")); err == nil && n > 0 {
 		go func() {
-			time.Sleep(300 * time.Millisecond)
+			dir := os.Getenv("HERDSMAN_WATCHDOG_DIR")
+			deadline := time.Now().Add(10 * time.Second)
+			for {
+				if strings.Contains(watchdogFlagsText(dir), " RSS ") || time.Now().After(deadline) {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
 			for i := 0; i < n; i++ {
 				if f, err := os.Open("/dev/null"); err == nil {
 					testOpenFDs = append(testOpenFDs, f)
@@ -87,6 +109,7 @@ func configureWatchdogTestHooks() {
 			if m := os.Getenv("HERDSMAN_TEST_OPEN_FDS_MARKER"); m != "" {
 				_ = os.WriteFile(m, []byte("open\n"), 0o600)
 			}
+			growTestProcess()
 		}()
 	}
 	if os.Getenv("HERDSMAN_TEST_WATCHDOG_FAST") != "1" {
@@ -97,7 +120,7 @@ func configureWatchdogTestHooks() {
 		f := &limits.File{Schema: 1}
 		for _, command := range []string{"web", "daemon run", "mcp", "wait"} {
 			f.Entries = append(f.Entries, limits.Entry{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: command, Scenario: "idle",
-				Watchdog: limits.WatchdogBudget{PeakRSSBytes: 1, FDelta: 1}})
+				Watchdog: limits.WatchdogBudget{PeakRSSBytes: 1, GrowthBytes: 1, FDelta: 1}})
 		}
 		watchdogTestBudgets = f
 	}
@@ -175,6 +198,20 @@ func waitFile(t *testing.T, path string, timeout time.Duration) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("file %s did not appear", path)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func waitFileGone(t *testing.T, path string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("file %s still exists", path)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -317,10 +354,25 @@ func runWatchdogExitDaemon(t *testing.T, signalDuring, inspect bool) {
 		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 			t.Fatalf("signal during exit was too late: %v", err)
 		}
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			select {
+			case err := <-waiter:
+				t.Fatalf("signal ended daemon during exit: %v", err)
+			default:
+			}
+			if _, err := os.Stat(socket); os.IsNotExist(err) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("daemon did not react to SIGTERM during exit")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 		select {
 		case err := <-waiter:
 			t.Fatalf("signal ended daemon during exit: %v", err)
-		case <-time.After(150 * time.Millisecond):
+		default:
 		}
 		if err := os.WriteFile(exitGate+".release", []byte("go\n"), 0o600); err != nil {
 			t.Fatal(err)
