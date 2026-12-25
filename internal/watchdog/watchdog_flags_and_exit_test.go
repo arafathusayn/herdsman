@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -399,13 +400,18 @@ func TestChooseEntryUsesArchitecture(t *testing.T) {
 }
 
 type slowStderrWriter struct {
-	delay time.Duration
-	wrote int32
+	entered chan struct{}
+	release chan struct{}
+	wrote   atomic.Bool
 }
 
 func (w *slowStderrWriter) Write(p []byte) (int, error) {
-	time.Sleep(w.delay)
-	atomic.StoreInt32(&w.wrote, 1)
+	select {
+	case w.entered <- struct{}{}:
+	default:
+	}
+	<-w.release
+	w.wrote.Store(true)
 	return len(p), nil
 }
 
@@ -443,14 +449,23 @@ func startExitingWatchdog(t *testing.T, stderr io.Writer, exit func(int)) *Handl
 
 func TestExitWaitsForWarning(t *testing.T) {
 	t.Run("slow stderr is written before Exit", func(t *testing.T) {
-		slow := &slowStderrWriter{delay: 200 * time.Millisecond}
+		slow := &slowStderrWriter{entered: make(chan struct{}, 1), release: make(chan struct{})}
+		var once sync.Once
+		unblock := func() { once.Do(func() { close(slow.release) }) }
+		t.Cleanup(unblock)
 		exits := make(chan int, 2)
 		h := startExitingWatchdog(t, slow, func(code int) {
-			if atomic.LoadInt32(&slow.wrote) == 0 {
+			if !slow.wrote.Load() {
 				t.Errorf("Exit(%d) called before the warning line was written", code)
 			}
 			exits <- code
 		})
+		select {
+		case <-slow.entered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the warning write did not start")
+		}
+		unblock()
 		select {
 		case code := <-exits:
 			if code != 76 {

@@ -191,17 +191,12 @@ func TestWatchdogExitLaunchViewRestoresTerminal(t *testing.T) {
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("signal during launch --view exit was too late: %v", err)
 	}
-	select {
-	case err := <-waiter:
-		t.Fatalf("signal ended launch --view during exit: %v", err)
-	case <-time.After(150 * time.Millisecond):
-	}
 	if err := os.WriteFile(exitGate+".release", []byte("go\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	code, _ := waitCode(t, cmd, waiter, 12*time.Second)
 	if code != 76 {
-		t.Fatalf("exit %d, want 76; stderr %q", code, stderr.String())
+		t.Fatalf("exit %d, want 76 after a signal during exit; stderr %q", code, stderr.String())
 	}
 	elapsed := time.Since(at)
 	if elapsed >= 6*time.Second {

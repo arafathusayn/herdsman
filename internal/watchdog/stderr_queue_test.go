@@ -226,25 +226,24 @@ func TestWatchdogBlockedStderrKeepsSampling(t *testing.T) {
 func TestWatchdogWarnFinishBlockedStderrBounded(t *testing.T) {
 	dir := t.TempDir()
 	_ = os.Chmod(dir, 0o700)
-	block := make(chan struct{})
+	writer := &stderrEnterBlockWriter{entered: make(chan struct{}), block: make(chan struct{})}
 	var once sync.Once
-	unblock := func() { once.Do(func() { close(block) }) }
+	unblock := func() { once.Do(func() { close(writer.block) }) }
 	t.Cleanup(unblock)
 	after := make(chan int, 16)
-	opts := blockedStderrOptions(dir, "warn", limits.WatchdogBudget{PeakRSSBytes: 1}, stderrBlockWriter{block}, nil, func(n int) { after <- n })
+	opts := blockedStderrOptions(dir, "warn", limits.WatchdogBudget{PeakRSSBytes: 1}, writer, nil, func(n int) { after <- n })
 	fc := newFakeClock()
 	h := start(context.Background(), opts, &constantSampler{vals: payload(8, func(int) sample { return sample{Trigger: 2000} })}, fc)
 	t.Cleanup(func() { unblock(); h.Stop() })
 	for n := 1; n <= 5; n++ {
 		fc.advance(t, sampleInterval)
-		select {
-		case got := <-after:
-			if got != n {
-				t.Fatalf("sample = %d, want %d", got, n)
-			}
-		case <-time.After(300 * time.Millisecond):
-			t.Logf("sample %d did not complete before Finish; checking Finish anyway", n)
-		}
+		waitSample(t, after, n, 2*time.Second)
+	}
+	select {
+	case <-writer.entered:
+	case <-time.After(2 * time.Second):
+		unblock()
+		t.Fatal("the blocked warning write did not start before Finish")
 	}
 	finished := make(chan struct{})
 	start := time.Now()
