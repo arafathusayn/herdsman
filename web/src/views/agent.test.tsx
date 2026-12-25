@@ -826,7 +826,11 @@ test("the arrow keys step the panel width by 32 px and keep focus", () => {
   expect(cssWidth()).toBe(608);
 });
 
-test("a reload puts back the panel width it was dragged to", async () => {
+// The six async tests below await reads or sends while the panel and its
+// imports read the fake document, window, localStorage and fetch installed on
+// globalThis: those browser globals cannot be split between concurrent tests
+// in one process, so these tests run serially.
+test.serial("a reload puts back the panel width it was dragged to", async () => {
   localStorage.setItem("herdsman.panel-width", "820");
   const { loadWidths } = await import("../resize.tsx");
   loadWidths();
@@ -870,10 +874,6 @@ test("the details fold open and closed", () => {
   expect(byClass(p.el, "meta").getAttribute("hidden")).toBe("");
 });
 
-// These two await sends while the panel reads the fake document, window,
-// localStorage and fetch installed on globalThis: those browser globals
-// cannot be split between concurrent tests in one process, so they run
-// serially.
 test.serial("the terminal view takes typing and keeps keys from the page", async () => {
   const p = panel();
   p.update(member, null);
@@ -959,7 +959,7 @@ test.serial("the composer sends with Ctrl+Enter and submit, and the close button
   expect(store.app.view.pane).toBe("");
 });
 
-test("a disposed panel ignores a late unauthorized pane response", async () => {
+test.serial("a disposed panel ignores a late unauthorized pane response", async () => {
   let finish!: (response: Response) => void;
   globalThis.fetch = (async () =>
     new Promise<Response>((resolve) => {
@@ -974,7 +974,7 @@ test("a disposed panel ignores a late unauthorized pane response", async () => {
   expect(store.app.fatal).toBe(fatal);
 });
 
-test("disposing a panel drops terminal input queued behind an in-flight send", async () => {
+test.serial("disposing a panel drops terminal input queued behind an in-flight send", async () => {
   let finish!: (response: Response) => void;
   const sent: unknown[] = [];
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
@@ -998,7 +998,7 @@ test("disposing a panel drops terminal input queued behind an in-flight send", a
   expect(sent).toEqual([{ type: "input", pane: "p7", text: "first" }]);
 });
 
-test("the composer retains edits made while its previous message is sending", async () => {
+test.serial("the composer retains edits made while its previous message is sending", async () => {
   let finish!: (response: Response) => void;
   globalThis.fetch = (async (url: string) => {
     if (!url.includes("/api/actions")) return pendingPane();
