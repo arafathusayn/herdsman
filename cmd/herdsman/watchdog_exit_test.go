@@ -120,7 +120,7 @@ func configureWatchdogTestHooks() {
 		f := &limits.File{Schema: 1}
 		for _, command := range []string{"web", "daemon run", "mcp", "wait"} {
 			f.Entries = append(f.Entries, limits.Entry{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: command, Scenario: "idle",
-				Watchdog: limits.WatchdogBudget{PeakRSSBytes: 1, GrowthBytes: 1, FDelta: 1}})
+				Watchdog: limits.WatchdogBudget{PeakRSSBytes: 1, GrowthBytes: 16 << 20, FDelta: 1}})
 		}
 		watchdogTestBudgets = f
 	}

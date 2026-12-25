@@ -32,8 +32,10 @@ func waitBlockedInFinish(t *testing.T, done <-chan int, timeout time.Duration) {
 		default:
 		}
 		n := runtime.Stack(buf, true)
-		if strings.Contains(string(buf[:n]), "watchdog.(*Handle).Finish") {
-			return
+		for _, block := range strings.Split(string(buf[:n]), "\n\n") {
+			if strings.Contains(block, "cmd/herdsman.runMessage") && strings.Contains(block, "watchdog.(*Handle).Finish") {
+				return
+			}
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("message wait did not reach watchdog Finish")

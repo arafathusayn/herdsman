@@ -42,7 +42,7 @@ func TestClientsHaveNoDescriptorCheck(t *testing.T) {
 		t.Run(tc.command, func(t *testing.T) {
 			budget := limits.WatchdogBudget{PeakRSSBytes: 1 << 60, FDelta: 1}
 			if !tc.breach {
-				budget = limits.WatchdogBudget{PeakRSSBytes: 1, GrowthBytes: 1, FDelta: 1}
+				budget = limits.WatchdogBudget{PeakRSSBytes: 1, GrowthBytes: 16 << 20, FDelta: 1}
 			}
 			watchdogTestBudgets = &limits.File{Schema: 1, Entries: []limits.Entry{{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: tc.command, Scenario: "idle",
 				Watchdog: budget}}}
