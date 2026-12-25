@@ -31,6 +31,7 @@ Review this file in the yearly routine (`MAINTAINING.md`), and whenever a new in
 | Launch environment before registration | An authenticated launch wrapper | Granted secrets reach the prelude and the harness only; authentication gives no standing as an agent | `internal/launch` |
 | Terminals a member starts on core | A managed agent | Classified by evidence; an agent that reports nothing and carries no known harness name is not recognised | `internal/runtime` |
 | Recovery shells | herdr-core, after a lost program | May be a person's shell by then; never stopped unless a person names it | `internal/runtime`, `internal/ledger` |
+| Watchdog flag folder | Commands writing flags and files found in the flag folder | Resolved absolute folder of this user, not group/other-writable; files opened without following links or blocking, regular, owner-only, at most 64 KiB; only exact canonical flag lines; folders 0700 and files 0600; flags are display and health data | `internal/watchdog` |
 
 ## Inputs still to come
 

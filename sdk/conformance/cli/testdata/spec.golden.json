@@ -94,7 +94,7 @@
     {
       "name": "checkpointer",
       "summary": "Checkpoint the orchestrator's memory and compact it: TARGET=<pane> checkpointer [--once|--probe] | checkpointer guard <name> <pane>.",
-      "help": "usage: TARGET=<pane> herdsman checkpointer [--once|--probe [--json]]\n       herdsman checkpointer guard <orchestrator-name> <pane>\n\nSettings (environment): TARGET (required), INTERVAL=900 (seconds, or with\nan s, m, h or d suffix), LIMIT=250000, LOG=$TMPDIR/checkpointer.log,\nCOMPACT=/compact, PROMPT, TRANSCRIPT, CODEX_HOME; adjutant mode:\nHERDSMAN_ORCHESTRATOR, HERDSMAN_INBOX, HERDSMAN_PREFLIGHT, LOCK_WAIT=6.\n\nWith --json, --probe prints one object: {\"why\",\"hint\",\"file\",\"context\"}\n(context: the tokens read, or null).\n\nExit codes:\n  0  --probe printed; --once sent its checkpoint (and compact when due); guard OK\n  1  --once: no transcript, an input not sent, or a wait that failed\n  2  usage, a bad setting, or a guard refusal\n",
+      "help": "usage: TARGET=<pane> herdsman checkpointer [--once|--probe [--json]]\n       herdsman checkpointer guard <orchestrator-name> <pane>\n\nSettings (environment): TARGET (required), INTERVAL=900 (seconds, or with\nan s, m, h or d suffix), LIMIT=250000, LOG=$TMPDIR/checkpointer.log,\nCOMPACT=/compact, PROMPT, TRANSCRIPT, CODEX_HOME; adjutant mode:\nHERDSMAN_ORCHESTRATOR, HERDSMAN_INBOX, HERDSMAN_PREFLIGHT, LOCK_WAIT=6.\n\nWith --json, --probe prints one object: {\"why\",\"hint\",\"file\",\"context\"}\n(context: the tokens read, or null).\n\nWatchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.\n\nExit codes:\n  0  --probe printed; --once sent its checkpoint (and compact when due); guard OK\n  1  --once: no transcript, an input not sent, or a wait that failed\n  2  usage, a bad setting, or a guard refusal\n  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach (loop mode)\n",
       "usage": [
         "TARGET=<pane> herdsman checkpointer [--once|--probe [--json]]",
         "herdsman checkpointer guard <orchestrator-name> <pane>"
@@ -130,6 +130,10 @@
         {
           "code": "2",
           "meaning": "usage, a bad setting, or a guard refusal"
+        },
+        {
+          "code": "76",
+          "meaning": "HERDSMAN_WATCHDOG=exit: a sustained watchdog breach (loop mode)"
         }
       ],
       "subcommands": [
@@ -380,7 +384,7 @@
     {
       "name": "daemon",
       "summary": "The per-user message channel daemon: run|install|uninstall|start|stop|restart|status|route|setup|pair|credential.",
-      "help": "usage: herdsman daemon [--json] [--private-home <folder>] <command> [args]\n  run [--inspect]                       the daemon itself (the supervisor starts it); --inspect migrates and serves reads, with no effect at all\n  ops list | show <id> | resolve <id> <step> done|rerun   the journaled operations\n  install | uninstall                   write and start, or stop and remove, the LaunchAgent or systemd user unit\n  start | stop | restart                through the supervisor; stop stays stopped until start\n  status                                health of every route and Herdr link\n  route create --repo <repo> --route <route> [--herdr-socket <path>]\n  route adopt --inbox <path> --route <route> --confirm <peers.approved sha256>\n  route remove <route> | route reset-events <route> | route list\n  setup <route> --rule <policy file>... [--binary <path>] [--boundary <file>] [--watch-targets <file>] [--resume-targets <file>]\n  pair approve <route> <sha256> [--interaction <ask reference> [--asked-by <adjutant>]] [--credential <name>=identity|file|keychain]...\n  pair retire <route> <name> <sha256>\n  credential revoke <route> <name>\n  automations list | approve <event> | dry-run <event> [--project <path>] [--value <name=value>]...   experimental: an action runs only once a person approves its checksum\ninstall, start and restart name each route whose setup proof is stale, as it is after a change of version, with the setup command a person runs.\nThe private home is --private-home, else HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private.\n\nexit codes:\n  0   done\n  1   status: the daemon is down or degraded; start, stop, restart, uninstall: no hello or the lock still held after 10 s\n  2   usage, a refusal, another daemon of this account running (daemon_running), no attended terminal\n  3   human_boundary\n  75  retryable: busy, route_unowned, herdr_unreachable, daemon not answering\n",
+      "help": "usage: herdsman daemon [--json] [--private-home <folder>] <command> [args]\n  run [--inspect]                       the daemon itself (the supervisor starts it); --inspect migrates and serves reads, with no effect at all\n  ops list | show <id> | resolve <id> <step> done|rerun   the journaled operations\n  install | uninstall                   write and start, or stop and remove, the LaunchAgent or systemd user unit\n  start | stop | restart                through the supervisor; stop stays stopped until start\n  status                                health of every route and Herdr link\n  route create --repo <repo> --route <route> [--herdr-socket <path>]\n  route adopt --inbox <path> --route <route> --confirm <peers.approved sha256>\n  route remove <route> | route reset-events <route> | route list\n  setup <route> --rule <policy file>... [--binary <path>] [--boundary <file>] [--watch-targets <file>] [--resume-targets <file>]\n  pair approve <route> <sha256> [--interaction <ask reference> [--asked-by <adjutant>]] [--credential <name>=identity|file|keychain]...\n  pair retire <route> <name> <sha256>\n  credential revoke <route> <name>\n  automations list | approve <event> | dry-run <event> [--project <path>] [--value <name=value>]...   experimental: an action runs only once a person approves its checksum\ninstall, start and restart name each route whose setup proof is stale, as it is after a change of version, with the setup command a person runs.\nThe private home is --private-home, else HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private.\n\nWatchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.\n\nexit codes:\n  0   done\n  1   status: the daemon is down or degraded; start, stop, restart, uninstall: no hello or the lock still held after 10 s\n  2   usage, a refusal, another daemon of this account running (daemon_running), no attended terminal\n  3   human_boundary\n  75  retryable: busy, route_unowned, herdr_unreachable, daemon not answering\n  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach (run)\n",
       "usage": [
         "herdsman daemon [--json] [--private-home <folder>] <command> [args]"
       ],
@@ -481,6 +485,10 @@
         {
           "code": "75",
           "meaning": "retryable: busy, route_unowned, herdr_unreachable, daemon not answering"
+        },
+        {
+          "code": "76",
+          "meaning": "HERDSMAN_WATCHDOG=exit: a sustained watchdog breach (run)"
         }
       ]
     },
@@ -1078,7 +1086,7 @@
     {
       "name": "launch",
       "summary": "Run one agent launch in a herdr-core terminal; herdr-core runs it, not a person.",
-      "help": "usage: herdsman launch --socket <path> --intent <id>\n       herdsman launch --view <descriptor>\n\nThe program herdr-core starts in the terminal of a reserved launch. It proves\nto the daemon that it is that terminal's process, runs the prelude, registers,\nand then becomes the harness. A person never runs it; up does, through core.\nThe optional TUI view uses --view to attach a helper to an existing execution.\nClosing that view never stops the execution.\n\nexit codes:\n  0   never: on success the process becomes the harness\n  64  usage error\n  70  the daemon refused the launch\n  71  a prelude step failed\n  72  the launch was not registered\n  73  the harness could not start\n  74  the daemon's launch socket could not be reached\n",
+      "help": "usage: herdsman launch --socket <path> --intent <id>\n       herdsman launch --view <descriptor>\n\nThe program herdr-core starts in the terminal of a reserved launch. It proves\nto the daemon that it is that terminal's process, runs the prelude, registers,\nand then becomes the harness. A person never runs it; up does, through core.\nThe optional TUI view uses --view to attach a helper to an existing execution.\nClosing that view never stops the execution.\n\nWatchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.\n\nexit codes:\n  0   never: on success the process becomes the harness\n  64  usage error\n  70  the daemon refused the launch\n  71  a prelude step failed\n  72  the launch was not registered\n  73  the harness could not start\n  74  the daemon's launch socket could not be reached\n  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach (--view)\n",
       "usage": [
         "herdsman launch --socket <path> --intent <id>",
         "herdsman launch --view <descriptor>"
@@ -1125,6 +1133,10 @@
         {
           "code": "74",
           "meaning": "the daemon's launch socket could not be reached"
+        },
+        {
+          "code": "76",
+          "meaning": "HERDSMAN_WATCHDOG=exit: a sustained watchdog breach (--view)"
         }
       ]
     },
@@ -1172,7 +1184,7 @@
     {
       "name": "mcp",
       "summary": "Serve the daemon's services as MCP tools over stdio.",
-      "help": "usage: herdsman mcp [--socket <path>] [--config <file>] [--deny <tool>]...\n\nServes the daemon's services as MCP tools on stdin and stdout.\n\n  --socket  the daemon's socket (default: found as other commands find it)\n  --config  the configuration file (default: found as other commands find it)\n  --deny    refuse a tool: a name, a name pattern, or service/method (repeatable)\n\nThe [policy] deny list of the configuration refuses tools in the same three\nforms, and --deny adds to it. The configuration is read on every call; while it\ncannot be read, every tool is refused.\n\nCalls that act for a party identify it by HERDR_PANE_ID and HERDSMAN_NAME.\n\nExit codes:\n  0  the client closed the connection\n  1  serving failed\n  2  bad usage\n",
+      "help": "usage: herdsman mcp [--socket <path>] [--config <file>] [--deny <tool>]...\n\nServes the daemon's services as MCP tools on stdin and stdout.\n\n  --socket  the daemon's socket (default: found as other commands find it)\n  --config  the configuration file (default: found as other commands find it)\n  --deny    refuse a tool: a name, a name pattern, or service/method (repeatable)\n\nThe [policy] deny list of the configuration refuses tools in the same three\nforms, and --deny adds to it. The configuration is read on every call; while it\ncannot be read, every tool is refused.\n\nCalls that act for a party identify it by HERDR_PANE_ID and HERDSMAN_NAME.\n\nWatchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.\n\nExit codes:\n  0  the client closed the connection\n  1  serving failed\n  2  bad usage\n  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach\n",
       "usage": [
         "herdsman mcp [--socket <path>] [--config <file>] [--deny <tool>]..."
       ],
@@ -1202,6 +1214,10 @@
         {
           "code": "2",
           "meaning": "bad usage"
+        },
+        {
+          "code": "76",
+          "meaning": "HERDSMAN_WATCHDOG=exit: a sustained watchdog breach"
         }
       ]
     },
@@ -1270,7 +1286,7 @@
         },
         {
           "name": "card-watch",
-          "help": "usage: herdsman message [--json] card-watch [--json]\n  INTERVAL=5 RUN_FOR=0 (it prints no event lines; alerts go to herdr)\n\nsettings: HERDSMAN_INBOX is required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n",
+          "help": "usage: herdsman message [--json] card-watch [--json]\n  INTERVAL=5 RUN_FOR=0 (it prints no event lines; alerts go to herdr)\n\nsettings: HERDSMAN_INBOX is required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nWatchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.\n\n\nexit codes:\n  0  done\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n  76 HERDSMAN_WATCHDOG=exit: a sustained watchdog breach\n",
           "usage": [
             "herdsman message [--json] card-watch [--json]"
           ],
@@ -1287,12 +1303,16 @@
             {
               "code": "2",
               "meaning": "usage, an invalid or missing setting, or a refusal (the reason on stderr)"
+            },
+            {
+              "code": "76",
+              "meaning": "HERDSMAN_WATCHDOG=exit: a sustained watchdog breach"
             }
           ]
         },
         {
           "name": "courier",
-          "help": "usage: herdsman message [--json] courier\n  SWEEP=60 ALERT_AFTER=600 RUN_FOR=0\n\nsettings: HERDSMAN_INBOX is required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n",
+          "help": "usage: herdsman message [--json] courier\n  SWEEP=60 ALERT_AFTER=600 RUN_FOR=0\n\nsettings: HERDSMAN_INBOX is required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nWatchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.\n\n\nexit codes:\n  0  done\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n  76 HERDSMAN_WATCHDOG=exit: a sustained watchdog breach\n",
           "usage": [
             "herdsman message [--json] courier"
           ],
@@ -1309,6 +1329,10 @@
             {
               "code": "2",
               "meaning": "usage, an invalid or missing setting, or a refusal (the reason on stderr)"
+            },
+            {
+              "code": "76",
+              "meaning": "HERDSMAN_WATCHDOG=exit: a sustained watchdog breach"
             }
           ]
         },
@@ -1570,7 +1594,7 @@
         },
         {
           "name": "wait",
-          "help": "usage: herdsman message [--json] wait\n  wait for a message or a health change (--json: one event object)\n\nsettings: HERDSMAN_NAME and HERDSMAN_INBOX are required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done (a message or TICK)\n  1  HEALTH\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n",
+          "help": "usage: herdsman message [--json] wait\n  wait for a message or a health change (--json: one event object)\n\nsettings: HERDSMAN_NAME and HERDSMAN_INBOX are required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nWatchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.\n\n\nexit codes:\n  0  done (a message or TICK)\n  1  HEALTH\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n  76 HERDSMAN_WATCHDOG=exit: a sustained watchdog breach\n",
           "usage": [
             "herdsman message [--json] wait"
           ],
@@ -1591,6 +1615,10 @@
             {
               "code": "2",
               "meaning": "usage, an invalid or missing setting, or a refusal (the reason on stderr)"
+            },
+            {
+              "code": "76",
+              "meaning": "HERDSMAN_WATCHDOG=exit: a sustained watchdog breach"
             }
           ]
         }
@@ -1716,7 +1744,7 @@
     {
       "name": "notice",
       "summary": "A managed agent's instructions on herdr-core: notice wait, notice read, notice ack.",
-      "help": "usage: herdsman notice wait [--after <id>] [--json]\n       herdsman notice read [<id>] [--json]\n       herdsman notice ack <id> --token <token> --outcome <outcome> --record <text|@file> [--json]\n\nHow a managed agent on herdr-core pulls its instructions. The commands reach\nthe daemon's worker socket, which the core wrapper names in\nHERDSMAN_NOTICE_SOCKET, and answer only for the calling agent's own\nexecution, identified by its process. Every reply prints the next command.\n\nexit codes:\n  0  done: something to act on was printed\n  1  the daemon refused, or this is not a managed execution\n  2  bad usage\n  3  wait only: this wait was replaced by a newer one, or the execution stopped\n",
+      "help": "usage: herdsman notice wait [--after <id>] [--json]\n       herdsman notice read [<id>] [--json]\n       herdsman notice ack <id> --token <token> --outcome <outcome> --record <text|@file> [--json]\n\nHow a managed agent on herdr-core pulls its instructions. The commands reach\nthe daemon's worker socket, which the core wrapper names in\nHERDSMAN_NOTICE_SOCKET, and answer only for the calling agent's own\nexecution, identified by its process. Every reply prints the next command.\n\nexit codes:\n  0  done: something to act on was printed\n  1  the daemon refused, or this is not a managed execution\n  2  bad usage\n  3  wait only: this wait was replaced by a newer one, or the execution stopped\n  76 wait: HERDSMAN_WATCHDOG=exit: a sustained watchdog breach\n",
       "usage": [
         "herdsman notice wait [--after <id>] [--json]",
         "herdsman notice read [<id>] [--json]",
@@ -1764,6 +1792,10 @@
         {
           "code": "3",
           "meaning": "wait only: this wait was replaced by a newer one, or the execution stopped"
+        },
+        {
+          "code": "76",
+          "meaning": "wait: HERDSMAN_WATCHDOG=exit: a sustained watchdog breach"
         }
       ],
       "subcommands": [
@@ -1843,7 +1875,7 @@
         },
         {
           "name": "wait",
-          "help": "usage: herdsman notice wait [--after <id>] [--json]\n\nWaits until a notice of this execution can be claimed, and prints its id and\nthe command that reads it. Hold it as a background command. With --after,\nthe wait says that you work on that claim: it is answered by the route's\nfinal-report notice, by the claim when recovery is due, or by the next notice\nonce the claim is acknowledged. One command polls many times; a newer wait of\nthe same execution replaces it, and it exits with code 3.\n\nexit codes:\n  0  a notice or an open claim was printed\n  1  the daemon refused, or this is not a managed execution\n  2  bad usage\n  3  replaced by a newer wait, or the execution stopped\n",
+          "help": "usage: herdsman notice wait [--after <id>] [--json]\n\nWaits until a notice of this execution can be claimed, and prints its id and\nthe command that reads it. Hold it as a background command. With --after,\nthe wait says that you work on that claim: it is answered by the route's\nfinal-report notice, by the claim when recovery is due, or by the next notice\nonce the claim is acknowledged. One command polls many times; a newer wait of\nthe same execution replaces it, and it exits with code 3.\n\nWatchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.\n\nexit codes:\n  0  a notice or an open claim was printed\n  1  the daemon refused, or this is not a managed execution\n  2  bad usage\n  3  replaced by a newer wait, or the execution stopped\n  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach\n",
           "usage": [
             "herdsman notice wait [--after <id>] [--json]"
           ],
@@ -1872,6 +1904,10 @@
             {
               "code": "3",
               "meaning": "replaced by a newer wait, or the execution stopped"
+            },
+            {
+              "code": "76",
+              "meaning": "HERDSMAN_WATCHDOG=exit: a sustained watchdog breach"
             }
           ]
         }
@@ -2449,7 +2485,7 @@
     {
       "name": "run-check",
       "summary": "Run one heavy check at a time on this machine, behind a load gate (--publish <hours>: the load reading).",
-      "help": "usage: herdsman run-check [--] <command> [args]\n       herdsman run-check --publish <hours>\n\nRuns one heavy check at a time on this machine, under a shared lock, behind\na load gate, at a lower priority. --publish writes the machine's load\nreading every HERDSMAN_PUBLISH_EVERY for <hours> (or\nHERDSMAN_PUBLISH_SECONDS), at most a day.\n\nsettings: HERDSMAN_LOCK, HERDSMAN_READING, HERDSMAN_LOCK_WAIT (5400),\nHERDSMAN_GATE_WAIT (600), HERDSMAN_GATE_POLL (15), HERDSMAN_MIN_FREE (10),\nHERDSMAN_NICE (10), HERDSMAN_LOAD_LIMIT (the core count), HERDSMAN_PROBES,\nHERDSMAN_PUBLISH_EVERY (15), HERDSMAN_PUBLISH_SECONDS. Durations are seconds\nor a number with s, m, h or d.\n\nexit codes:\n  N   the check's own exit code\n  2   an invalid setting or hour count; nothing ran\n  64  usage error\n  69  the lock file cannot be opened or locked\n  70  the start marker cannot be written\n  73  the publisher cannot write its reading (--publish)\n  75  the load gate gave up, or no lock came within HERDSMAN_LOCK_WAIT\n  126 the command cannot be started\n  127 the command was not found\n",
+      "help": "usage: herdsman run-check [--] <command> [args]\n       herdsman run-check --publish <hours>\n\nRuns one heavy check at a time on this machine, under a shared lock, behind\na load gate, at a lower priority. --publish writes the machine's load\nreading every HERDSMAN_PUBLISH_EVERY for <hours> (or\nHERDSMAN_PUBLISH_SECONDS), at most a day.\n\nsettings: HERDSMAN_LOCK, HERDSMAN_READING, HERDSMAN_LOCK_WAIT (5400),\nHERDSMAN_GATE_WAIT (600), HERDSMAN_GATE_POLL (15), HERDSMAN_MIN_FREE (10),\nHERDSMAN_NICE (10), HERDSMAN_LOAD_LIMIT (the core count), HERDSMAN_PROBES,\nHERDSMAN_PUBLISH_EVERY (15), HERDSMAN_PUBLISH_SECONDS. Durations are seconds\nor a number with s, m, h or d.\n\nWatchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.\n\nexit codes:\n  N   the check's own exit code\n  2   an invalid setting or hour count; nothing ran\n  64  usage error\n  69  the lock file cannot be opened or locked\n  70  the start marker cannot be written\n  73  the publisher cannot write its reading (--publish)\n  75  the load gate gave up, or no lock came within HERDSMAN_LOCK_WAIT\n  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach (--publish)\n  126 the command cannot be started\n  127 the command was not found\n",
       "usage": [
         "herdsman run-check [--] <command> [args]",
         "herdsman run-check --publish <hours>"
@@ -2493,6 +2529,10 @@
         {
           "code": "75",
           "meaning": "the load gate gave up, or no lock came within HERDSMAN_LOCK_WAIT"
+        },
+        {
+          "code": "76",
+          "meaning": "HERDSMAN_WATCHDOG=exit: a sustained watchdog breach (--publish)"
         },
         {
           "code": "126",
@@ -2763,7 +2803,7 @@
     {
       "name": "status",
       "summary": "Print a health snapshot of every agent in HERDSMAN_STATUS_SPECS and of the machine.",
-      "help": "usage: herdsman status [--json]\n       herdsman status --route <route> [--json]\n\nPrints a health snapshot of every agent in HERDSMAN_STATUS_SPECS\n(\"name:pane:tree ...\") and of the machine. LIMIT_MIN (30) flags a\nbackground job running that many minutes or more.\n\nWith --route, prints one route's lifecycle state and its pair, flagging\na pair left pending, then each execution as the daemon's RuntimeService\nreports it: identity, process, readiness, program status, visibility\n(with the app open or closed), why it waits on a person, unresolved\nitems, notices by state, and the controls its backend allows, each on\nits own line. <route> is a route name, a route folder, or @.\n\nexit codes:\n  0  the snapshot was printed\n  2  usage error, HERDSMAN_STATUS_SPECS is not set, or an invalid\n     LIMIT_MIN\n",
+      "help": "usage: herdsman status [--json]\n       herdsman status --route <route> [--json]\n\nPrints a health snapshot of every agent in HERDSMAN_STATUS_SPECS\n(\"name:pane:tree ...\") and of the machine. LIMIT_MIN (30) flags a\nbackground job running that many minutes or more.\n\nWith --route, prints one route's lifecycle state and its pair, flagging\na pair left pending, then each execution as the daemon's RuntimeService\nreports it: identity, process, readiness, program status, visibility\n(with the app open or closed), why it waits on a person, unresolved\nitems, notices by state, and the controls its backend allows, each on\nits own line. <route> is a route name, a route folder, or @.\n\nThe snapshot prints active watchdog flags under == watchdog; --route does not.\nFlags are read from HERDSMAN_WATCHDOG_DIR, else HERDSMAN_STATE_DIR, else\nHERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended; with\ndaemon run --private-home <dir>, give status and wait the same\nHERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR.\n\nexit codes:\n  0  the snapshot was printed\n  2  usage error, HERDSMAN_STATUS_SPECS is not set, or an invalid\n     LIMIT_MIN\n",
       "usage": [
         "herdsman status [--json]",
         "herdsman status --route <route> [--json]"
@@ -3421,7 +3461,7 @@
     {
       "name": "wait",
       "summary": "Wait for the next event of the loop (a report, a review, a blocked or stalled agent, a health flag), or TICK.",
-      "help": "usage: herdsman wait [--json]\n\nPolls every POLL (60) and returns after the first pass with events\n(REPORT, REPORT-UPDATED, REVIEW, BLOCKED, GOAL-DONE-NO-REPORT, STALL,\nOVERDUE, HEALTH), or after DEADLINE (1500) with a TICK line.\nHERDSMAN_HEALTH_EVERY (300) paces the health check; HERDSMAN_DUE_<name> is\na due time in Unix seconds. Durations are seconds or a number with s, m, h\nor d, at most a day.\n\nexit codes:\n  0  events or a TICK were printed\n  2  usage error, or an invalid setting; nothing ran\n",
+      "help": "usage: herdsman wait [--json]\n\nPolls every POLL (60) and returns after the first pass with events\n(REPORT, REPORT-UPDATED, REVIEW, BLOCKED, GOAL-DONE-NO-REPORT, STALL,\nOVERDUE, HEALTH), or after DEADLINE (1500) with a TICK line.\nHERDSMAN_HEALTH_EVERY (300) paces the health check; HERDSMAN_DUE_<name> is\na due time in Unix seconds. Durations are seconds or a number with s, m, h\nor d, at most a day.\n\nWatchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.\n\nexit codes:\n  0  events or a TICK were printed\n  2  usage error, or an invalid setting; nothing ran\n  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach\n",
       "usage": [
         "herdsman wait [--json]"
       ],
@@ -3438,13 +3478,17 @@
         {
           "code": "2",
           "meaning": "usage error, or an invalid setting; nothing ran"
+        },
+        {
+          "code": "76",
+          "meaning": "HERDSMAN_WATCHDOG=exit: a sustained watchdog breach"
         }
       ]
     },
     {
       "name": "watch",
       "summary": "Watch implementers, the reviewer or pull requests: herdsman watch implementers|reviewer|prs.",
-      "help": "usage: herdsman watch implementers|reviewer|prs [--json]\n\nimplementers and reviewer print events until interrupted; prs returns on\nthe first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a\nTICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull request delta\nover 4096 lines or 4 MiB prints one PR #<n> delta truncated after ... line\nand still updates the baseline; only comments and reviews are cut, never a\nchange of the state, the head or a check.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, or a pull request could not be read three polls in a\n     row\n  2  usage error, or a missing or invalid setting; nothing ran\n",
+      "help": "usage: herdsman watch implementers|reviewer|prs [--json]\n\nimplementers and reviewer print events until interrupted, polling every\nHERDSMAN_IMPLEMENTERS_POLL (120) and HERDSMAN_REVIEWER_POLL (60); prs\nreturns on the first pull request change, or after HERDSMAN_PR_DEADLINE\n(1500) with a TICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull\nrequest delta over 4096 lines or 4 MiB prints one PR #<n> delta truncated\nafter ... line and still updates the baseline; only comments and reviews\nare cut, never a change of the state, the head or a check.\n\nWatchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, or a pull request could not be read three polls in a\n     row\n  2  usage error, or a missing or invalid setting; nothing ran\n  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach\n",
       "usage": [
         "herdsman watch implementers|reviewer|prs [--json]"
       ],
@@ -3465,12 +3509,16 @@
         {
           "code": "2",
           "meaning": "usage error, or a missing or invalid setting; nothing ran"
+        },
+        {
+          "code": "76",
+          "meaning": "HERDSMAN_WATCHDOG=exit: a sustained watchdog breach"
         }
       ],
       "subcommands": [
         {
           "name": "implementers",
-          "help": "usage: herdsman watch implementers|reviewer|prs [--json]\n\nimplementers and reviewer print events until interrupted; prs returns on\nthe first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a\nTICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull request delta\nover 4096 lines or 4 MiB prints one PR #<n> delta truncated after ... line\nand still updates the baseline; only comments and reviews are cut, never a\nchange of the state, the head or a check.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, or a pull request could not be read three polls in a\n     row\n  2  usage error, or a missing or invalid setting; nothing ran\n",
+          "help": "usage: herdsman watch implementers|reviewer|prs [--json]\n\nimplementers and reviewer print events until interrupted, polling every\nHERDSMAN_IMPLEMENTERS_POLL (120) and HERDSMAN_REVIEWER_POLL (60); prs\nreturns on the first pull request change, or after HERDSMAN_PR_DEADLINE\n(1500) with a TICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull\nrequest delta over 4096 lines or 4 MiB prints one PR #<n> delta truncated\nafter ... line and still updates the baseline; only comments and reviews\nare cut, never a change of the state, the head or a check.\n\nWatchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, or a pull request could not be read three polls in a\n     row\n  2  usage error, or a missing or invalid setting; nothing ran\n  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach\n",
           "usage": [
             "herdsman watch implementers|reviewer|prs [--json]"
           ],
@@ -3491,12 +3539,16 @@
             {
               "code": "2",
               "meaning": "usage error, or a missing or invalid setting; nothing ran"
+            },
+            {
+              "code": "76",
+              "meaning": "HERDSMAN_WATCHDOG=exit: a sustained watchdog breach"
             }
           ]
         },
         {
           "name": "prs",
-          "help": "usage: herdsman watch implementers|reviewer|prs [--json]\n\nimplementers and reviewer print events until interrupted; prs returns on\nthe first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a\nTICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull request delta\nover 4096 lines or 4 MiB prints one PR #<n> delta truncated after ... line\nand still updates the baseline; only comments and reviews are cut, never a\nchange of the state, the head or a check.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, or a pull request could not be read three polls in a\n     row\n  2  usage error, or a missing or invalid setting; nothing ran\n",
+          "help": "usage: herdsman watch implementers|reviewer|prs [--json]\n\nimplementers and reviewer print events until interrupted, polling every\nHERDSMAN_IMPLEMENTERS_POLL (120) and HERDSMAN_REVIEWER_POLL (60); prs\nreturns on the first pull request change, or after HERDSMAN_PR_DEADLINE\n(1500) with a TICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull\nrequest delta over 4096 lines or 4 MiB prints one PR #<n> delta truncated\nafter ... line and still updates the baseline; only comments and reviews\nare cut, never a change of the state, the head or a check.\n\nWatchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, or a pull request could not be read three polls in a\n     row\n  2  usage error, or a missing or invalid setting; nothing ran\n  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach\n",
           "usage": [
             "herdsman watch implementers|reviewer|prs [--json]"
           ],
@@ -3517,12 +3569,16 @@
             {
               "code": "2",
               "meaning": "usage error, or a missing or invalid setting; nothing ran"
+            },
+            {
+              "code": "76",
+              "meaning": "HERDSMAN_WATCHDOG=exit: a sustained watchdog breach"
             }
           ]
         },
         {
           "name": "reviewer",
-          "help": "usage: herdsman watch implementers|reviewer|prs [--json]\n\nimplementers and reviewer print events until interrupted; prs returns on\nthe first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a\nTICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull request delta\nover 4096 lines or 4 MiB prints one PR #<n> delta truncated after ... line\nand still updates the baseline; only comments and reviews are cut, never a\nchange of the state, the head or a check.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, or a pull request could not be read three polls in a\n     row\n  2  usage error, or a missing or invalid setting; nothing ran\n",
+          "help": "usage: herdsman watch implementers|reviewer|prs [--json]\n\nimplementers and reviewer print events until interrupted, polling every\nHERDSMAN_IMPLEMENTERS_POLL (120) and HERDSMAN_REVIEWER_POLL (60); prs\nreturns on the first pull request change, or after HERDSMAN_PR_DEADLINE\n(1500) with a TICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull\nrequest delta over 4096 lines or 4 MiB prints one PR #<n> delta truncated\nafter ... line and still updates the baseline; only comments and reviews\nare cut, never a change of the state, the head or a check.\n\nWatchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, or a pull request could not be read three polls in a\n     row\n  2  usage error, or a missing or invalid setting; nothing ran\n  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach\n",
           "usage": [
             "herdsman watch implementers|reviewer|prs [--json]"
           ],
@@ -3543,6 +3599,10 @@
             {
               "code": "2",
               "meaning": "usage error, or a missing or invalid setting; nothing ran"
+            },
+            {
+              "code": "76",
+              "meaning": "HERDSMAN_WATCHDOG=exit: a sustained watchdog breach"
             }
           ]
         }
@@ -3551,7 +3611,7 @@
     {
       "name": "web",
       "summary": "Serve the web app and print its URL, with a one-run token, and a QR code.",
-      "help": "usage: herdsman web [--host <address>] [--port <n>] [--no-qr] [--open] [--session <name>] [--inbox <folder>] [--client <url>] [--public-url <url>] [--route <folder>]... [--allow-host <host>]...\n\nServes the web app and prints its URL, with a one-run token, and a QR code.\n\n  --port <n>          port to listen on, 0 picks a free one (default 7878)\n  --host <address>    address to listen on: loopback, or one LAN or Tailscale address (default 127.0.0.1)\n  --no-qr             do not print the QR code\n  --open              open the app in the default browser\n  --session <name>    herdr session name (default: HERDR_SESSION or the default session)\n  --inbox <folder>    private message folder of the adjutant channel (default: HERDSMAN_INBOX)\n  --client <url>      URL of a hosted web app to print a link for, or none (default: HERDSMAN_CLIENT, else the hosted app)\n  --public-url <url>  HTTPS address in front of this server; the QR code then opens the hosted app\n  --route <folder>    route folder to show first (repeatable)\n  --allow-host <host> another host name to answer to, such as a proxy or tunnel's (repeatable)\n\nexit codes:\n  0  stopped, or printed this help\n  1  a bad argument, or the server could not start\n",
+      "help": "usage: herdsman web [--host <address>] [--port <n>] [--no-qr] [--open] [--session <name>] [--inbox <folder>] [--client <url>] [--public-url <url>] [--route <folder>]... [--allow-host <host>]...\n\nServes the web app and prints its URL, with a one-run token, and a QR code.\n\n  --port <n>          port to listen on, 0 picks a free one (default 7878)\n  --host <address>    address to listen on: loopback, or one LAN or Tailscale address (default 127.0.0.1)\n  --no-qr             do not print the QR code\n  --open              open the app in the default browser\n  --session <name>    herdr session name (default: HERDR_SESSION or the default session)\n  --inbox <folder>    private message folder of the adjutant channel (default: HERDSMAN_INBOX)\n  --client <url>      URL of a hosted web app to print a link for, or none (default: HERDSMAN_CLIENT, else the hosted app)\n  --public-url <url>  HTTPS address in front of this server; the QR code then opens the hosted app\n  --route <folder>    route folder to show first (repeatable)\n  --allow-host <host> another host name to answer to, such as a proxy or tunnel's (repeatable)\n\nWatchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.\n\nexit codes:\n  0  stopped, or printed this help\n  1  a bad argument, or the server could not start\n  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach\n",
       "usage": [
         "herdsman web [--host <address>] [--port <n>] [--no-qr] [--open] [--session <name>] [--inbox <folder>] [--client <url>] [--public-url <url>] [--route <folder>]... [--allow-host <host>]..."
       ],
@@ -3605,6 +3665,10 @@
         {
           "code": "1",
           "meaning": "a bad argument, or the server could not start"
+        },
+        {
+          "code": "76",
+          "meaning": "HERDSMAN_WATCHDOG=exit: a sustained watchdog breach"
         }
       ]
     }

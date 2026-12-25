@@ -43,9 +43,10 @@ Serves the web app and prints its URL, with a one-run token, and a QR code.
   --route <folder>    route folder to show first (repeatable)
   --allow-host <host> another host name to answer to, such as a proxy or tunnel's (repeatable)
 
-exit codes:
+` + watchdogHelpText + `exit codes:
   0  stopped, or printed this help
   1  a bad argument, or the server could not start
+  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 `
 
 func runWeb(args []string, stdout, stderr io.Writer) error {
@@ -119,16 +120,25 @@ func runWeb(args []string, stdout, stderr io.Writer) error {
 		routes[i] = abs
 	}
 
+	sigCtx, stop := webContext()
+	defer stop()
+	ctx, cancel := context.WithCancel(sigCtx)
+	defer cancel()
+	// Web browsers keep streams open: no descriptor check.
+	wd, code := startWatchdog(ctx, "web", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil }, true)
+	if code != 0 {
+		return &exitError{code: code}
+	}
+	defer wd.Finish()
+
 	sock, err := herdr.SocketPath(*session)
 	if err != nil {
 		return err
 	}
 	client := herdr.New(sock)
-	ctx, stop := webContext()
-	defer stop()
-	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	cctx, checkCancel := context.WithTimeout(ctx, 5*time.Second)
 	pong, err := client.Check(cctx)
-	cancel()
+	checkCancel()
 	if err != nil {
 		return err
 	}

@@ -29,10 +29,11 @@ HERDSMAN_ORCHESTRATOR, HERDSMAN_INBOX, HERDSMAN_PREFLIGHT, LOCK_WAIT=6.
 With --json, --probe prints one object: {"why","hint","file","context"}
 (context: the tokens read, or null).
 
-Exit codes:
+` + watchdogHelpText + `Exit codes:
   0  --probe printed; --once sent its checkpoint (and compact when due); guard OK
   1  --once: no transcript, an input not sent, or a wait that failed
   2  usage, a bad setting, or a guard refusal
+  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach (loop mode)
 `
 
 const guardHelp = checkpoint.GuardUsage + `
@@ -121,6 +122,14 @@ func runCheckpointer(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	if mode == "--once" {
 		code = c.Once(ctx)
 	} else {
+		wd, wdCode := startWatchdog(ctx, "checkpointer", "idle", "", os.Getenv, stderr, func() <-chan struct{} {
+			cancel()
+			return nil
+		}, false)
+		if wdCode != 0 {
+			return wdCode
+		}
+		defer wd.Finish()
 		_ = c.Loop(ctx) // runs until a signal
 	}
 	select {

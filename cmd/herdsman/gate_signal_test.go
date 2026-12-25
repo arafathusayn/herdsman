@@ -20,6 +20,10 @@ import (
 // herdsman process (HERDSMAN_TEST_MAIN=1), as the version that
 // HERDSMAN_TEST_VERSION names.
 func TestMain(m *testing.M) {
+	if os.Getenv("HERDSMAN_TEST_FAKE_HC") == "1" && len(os.Args) > 1 && os.Args[1] == "attach" {
+		os.Exit(fakeHCAttach())
+	}
+	configureWatchdogTestHooks()
 	if os.Getenv("HERDSMAN_TEST_MAIN") == "1" {
 		if v := os.Getenv("HERDSMAN_TEST_VERSION"); v != "" {
 			version = v

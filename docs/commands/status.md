@@ -19,6 +19,12 @@ reports it: identity, process, readiness, program status, visibility
 items, notices by state, and the controls its backend allows, each on
 its own line. <route> is a route name, a route folder, or @.
 
+The snapshot prints active watchdog flags under == watchdog; --route does not.
+Flags are read from HERDSMAN_WATCHDOG_DIR, else HERDSMAN_STATE_DIR, else
+HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended; with
+daemon run --private-home <dir>, give status and wait the same
+HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR.
+
 exit codes:
   0  the snapshot was printed
   2  usage error, HERDSMAN_STATUS_SPECS is not set, or an invalid

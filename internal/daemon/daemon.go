@@ -83,6 +83,8 @@ type Config struct {
 	// Notice tunes the notice service and its worker socket (zero: the
 	// defaults of the herdr-core spec, section 10).
 	Notice NoticeConfig
+	// Watchdog starts the runtime watchdog for this serve, returning its stop.
+	Watchdog func(ctx context.Context) (stop func())
 }
 
 // Daemon is one running daemon.
@@ -510,6 +512,11 @@ func (d *Daemon) unwindStart() {
 
 // Serve answers requests until Stop; it runs the scheduler too.
 func (d *Daemon) Serve(ctx context.Context) error {
+	if d.cfg.Watchdog != nil {
+		if stop := d.cfg.Watchdog(ctx); stop != nil {
+			defer stop()
+		}
+	}
 	if !d.cfg.Inspect {
 		go d.scheduler(ctx)
 		d.observeTurnsLater(ctx)

@@ -1,17 +1,20 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 
 	"github.com/arafathusayn/herdsman/internal/daemon"
 	"github.com/arafathusayn/herdsman/internal/inbox"
 	"github.com/arafathusayn/herdsman/internal/message"
 	"github.com/arafathusayn/herdsman/internal/routedb"
+	"github.com/arafathusayn/herdsman/internal/watchdog"
 )
 
 func init() {
@@ -108,15 +111,71 @@ func messageSubHelp() map[string]string {
 	return h
 }
 
+func messageWatchdogKey(rest []string, daemon bool) (string, bool) {
+	if len(rest) == 0 {
+		return "", false
+	}
+	switch rest[0] {
+	case "wait":
+		if daemon {
+			return "message wait daemon", true
+		}
+		return "message wait", true
+	case "courier":
+		return "message courier", true
+	case "card-watch":
+		return "message card-watch", true
+	}
+	return "", false
+}
+
+func messageSignalExit(s os.Signal, release, stop func()) int {
+	release()
+	if stop != nil {
+		stop()
+	}
+	return 128 + int(s.(syscall.Signal))
+}
+
 func runMessage(args []string, _ io.Reader, stdout, stderr io.Writer) int {
-	if route, rest, asJSON, ok := daemonPath(args, os.Getenv); ok {
+	route, rest, asJSON, ok := daemonPath(args, os.Getenv)
+	key, monitored := messageWatchdogKey(rest, ok)
+	monitored = monitored && !hasHelpArg(args)
+	if ok {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		if monitored {
+			wd, code := startWatchdog(ctx, key, "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil }, false)
+			if code != 0 {
+				return code
+			}
+			defer wd.Finish()
+		}
 		return daemon.RunMessage(&daemon.MessageEnv{Getenv: os.Getenv, Stdout: stdout, Stderr: stderr,
-			Version: daemonVersion(), JSON: asJSON, Route: route}, rest)
+			Version: daemonVersion(), JSON: asJSON, Route: route, Ctx: ctx}, rest)
 	}
 	e := &message.Env{Getenv: os.Getenv, Stdout: stdout, Stderr: stderr, Client: herdrClient(), Executable: executable()}
+	var wd *watchdog.Handle
+	releaseDone := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() {
+		e.Release()
+		releaseOnce.Do(func() { close(releaseDone) })
+	}
+	if monitored {
+		h, code := startWatchdog(context.Background(), key, "idle", "", os.Getenv, stderr, func() <-chan struct{} {
+			release()
+			return releaseDone
+		}, false)
+		if code != 0 {
+			return code
+		}
+		wd = h
+		defer wd.Finish()
+	}
 	// As the scripts' traps: an interrupted command frees its locks, removes
 	// what it staged and exits 130, 143 or 129. A second signal ends it at
-	// once.
+	// once. During a watchdog exit the watchdog owns the exit and code 76.
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer close(sigs)
@@ -127,10 +186,17 @@ func runMessage(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		if !ok {
 			return
 		}
+		if wd != nil && wd.ExitRequested() {
+			release()
+			return
+		}
 		signal.Stop(sigs)
 		close(interrupted)
-		e.Release()
-		os.Exit(128 + int(s.(syscall.Signal)))
+		var stop func()
+		if wd != nil {
+			stop = wd.Finish
+		}
+		os.Exit(messageSignalExit(s, release, stop))
 	}()
 	code := e.Main(args)
 	select {

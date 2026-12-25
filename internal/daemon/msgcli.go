@@ -33,6 +33,8 @@ type MessageEnv struct {
 	Route   string // --route; "" takes HERDSMAN_ROUTE
 	Now     func() time.Time
 	Sleep   func(time.Duration)
+	// Ctx bounds the command; nil means background.
+	Ctx context.Context
 	// Keychain reads keychain credentials (nil: the system's).
 	Keychain Keychain
 	// AttemptTimeout bounds one attempt of a keyed request (0: 10 s).
@@ -56,12 +58,13 @@ const MessageHelp = `usage: herdsman message [--json] [--route <route>] <action>
 settings: DEADLINE (wait, default 270s) and HEALTH_GRACE (wait, default 30s) are durations
 (seconds, or with an s, m, h or d suffix). A bad value exits 2 first.
 
-exit codes:
+` + daemonWatchdogHelp + `exit codes:
   0   done (wait: an event or TICK; authority: RELAY)
   1   wait: HEALTH (daemon unreachable, version mismatch, resync, route removed); status: daemon down
   2   usage, an invalid setting, or a refusal (the reason on stderr)
   3   authority: HUMAN; human_boundary; resume-goal: HELD
   75  retryable: busy, route_unowned, herdr_unreachable, daemon not answering
+  76  wait: HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 `
 
 func (e *MessageEnv) env(k string) string {
@@ -69,6 +72,13 @@ func (e *MessageEnv) env(k string) string {
 		return os.Getenv(k)
 	}
 	return e.Getenv(k)
+}
+
+func (e *MessageEnv) ctx() context.Context {
+	if e.Ctx == nil {
+		return context.Background()
+	}
+	return e.Ctx
 }
 
 func (e *MessageEnv) now() time.Time {
@@ -84,6 +94,21 @@ func (e *MessageEnv) sleep(d time.Duration) {
 		return
 	}
 	e.Sleep(d)
+}
+
+func (e *MessageEnv) pause(d time.Duration) bool {
+	if e.Ctx == nil {
+		e.sleep(d)
+		return true
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-e.Ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }
 
 // fail prints a refusal in the command's form and returns its exit code.
@@ -224,7 +249,7 @@ func RunMessage(e *MessageEnv, args []string) int {
 	if action == "enroll" {
 		c.Name = ""
 	}
-	ctx := context.Background()
+	ctx := e.ctx()
 	switch action {
 	case "status":
 		if len(rest) != 0 {
@@ -721,11 +746,14 @@ func (w *waiter) health(text string, j any) int {
 
 func (w *waiter) run(deadline time.Duration) int {
 	end := w.e.now().Add(deadline)
-	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(deadline))
+	ctx, cancel := context.WithDeadline(w.e.ctx(), time.Now().Add(deadline))
 	defer cancel()
 	var downSince time.Time
 	backoff := 200 * time.Millisecond
 	for {
+		if w.e.ctx().Err() != nil {
+			return 0
+		}
 		if !w.e.now().Before(end) || ctx.Err() != nil {
 			return w.tick()
 		}
@@ -741,6 +769,9 @@ func (w *waiter) run(deadline time.Duration) int {
 		}
 		if err != nil {
 			acancel()
+			if w.e.ctx().Err() != nil {
+				return 0
+			}
 			if ctx.Err() != nil {
 				return w.tick()
 			}
@@ -762,7 +793,9 @@ func (w *waiter) run(deadline time.Duration) int {
 				}
 				return w.health("HEALTH daemon-unreachable", obj("type", "health", "flags", []string{"daemon-unreachable"}, "reason", reason))
 			}
-			w.e.sleep(backoff)
+			if !w.e.pause(backoff) {
+				return 0
+			}
 			backoff = min(backoff*2, 5*time.Second)
 			continue
 		}
@@ -782,7 +815,9 @@ func (w *waiter) run(deadline time.Duration) int {
 		if w.e.now().Sub(attempt) >= stableStream {
 			backoff = 200 * time.Millisecond
 		}
-		w.e.sleep(backoff)
+		if !w.e.pause(backoff) {
+			return 0
+		}
 		backoff = min(backoff*2, 5*time.Second)
 	}
 }

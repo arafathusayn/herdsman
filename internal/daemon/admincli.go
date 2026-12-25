@@ -21,7 +21,9 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/arafathusayn/herdsman/internal/inbox"
+	"github.com/arafathusayn/herdsman/internal/settings"
 	"github.com/arafathusayn/herdsman/internal/statedir"
+	"github.com/arafathusayn/herdsman/internal/watchdog"
 )
 
 // AdminEnv is one run of `herdsman daemon ...`.
@@ -45,9 +47,15 @@ type AdminEnv struct {
 	Signals <-chan os.Signal
 	// Inspect is `daemon run --inspect`.
 	Inspect bool
+	// Watchdog starts the runtime watchdog for daemon run, returning its stop.
+	Watchdog func(ctx context.Context, stateDir string, stderr io.Writer) (stop func())
+	// WatchdogControl starts it with the daemon's stop path for exit mode.
+	WatchdogControl func(ctx context.Context, stateDir string, stderr io.Writer, stop func()) (cleanup func())
 }
 
 // DaemonHelp is `herdsman daemon --help`.
+const daemonWatchdogHelp = watchdog.HelpText
+
 const DaemonHelp = `usage: herdsman daemon [--json] [--private-home <folder>] <command> [args]
   run [--inspect]                       the daemon itself (the supervisor starts it); --inspect migrates and serves reads, with no effect at all
   ops list | show <id> | resolve <id> <step> done|rerun   the journaled operations
@@ -65,12 +73,13 @@ const DaemonHelp = `usage: herdsman daemon [--json] [--private-home <folder>] <c
 install, start and restart name each route whose setup proof is stale, as it is after a change of version, with the setup command a person runs.
 The private home is --private-home, else HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private.
 
-exit codes:
+` + daemonWatchdogHelp + `exit codes:
   0   done
   1   status: the daemon is down or degraded; start, stop, restart, uninstall: no hello or the lock still held after 10 s
   2   usage, a refusal, another daemon of this account running (daemon_running), no attended terminal
   3   human_boundary
   75  retryable: busy, route_unowned, herdr_unreachable, daemon not answering
+  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach (run)
 `
 
 func (a *AdminEnv) env(k string) string {
@@ -302,6 +311,10 @@ func RunDaemon(a *AdminEnv, args []string) int {
 
 // run is `herdsman daemon run`: start, serve until a signal, drain.
 func (a *AdminEnv) run(ph, home string) int {
+	if err := watchdog.ValidateEnv(a.env); err != nil {
+		fmt.Fprintf(a.Stderr, "herdsman watchdog: %v\n", err)
+		return settings.ExitInvalid
+	}
 	// The private home is checked before anything is written in it: a
 	// refused home gets its diagnostic on stderr only.
 	if err := checkPrivateHome(ph); err != nil {
@@ -314,8 +327,22 @@ func (a *AdminEnv) run(ph, home string) int {
 	// the bounded log (9.3): a KeepAlive restart loop cannot grow it.
 	a.Stderr = lg
 	logf := func(s string) { lg.Line(time.Now().Format(time.RFC3339) + " " + s) }
-	d := New(Config{PrivateHome: ph, Home: home, Version: a.Version, Executable: a.Executable, HerdrSocket: herdrDefaultSocket(), Log: logf, Inspect: a.Inspect, Sink: a.automationSink(ph, logf),
-		RetentionPolicy: configuredRetention("", append(os.Environ(), "HOME="+home))})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cfg := Config{PrivateHome: ph, Home: home, Version: a.Version, Executable: a.Executable, HerdrSocket: herdrDefaultSocket(), Log: logf, Inspect: a.Inspect, Sink: a.automationSink(ph, logf),
+		RetentionPolicy: configuredRetention("", append(os.Environ(), "HOME="+home))}
+	if a.WatchdogControl != nil {
+		start := a.WatchdogControl
+		stateDir := filepath.Join(ph, "watchdog")
+		stderr := a.Stderr
+		cfg.Watchdog = func(ctx context.Context) func() { return start(ctx, stateDir, stderr, cancel) }
+	} else if a.Watchdog != nil {
+		start := a.Watchdog
+		stateDir := filepath.Join(ph, "watchdog")
+		stderr := a.Stderr
+		cfg.Watchdog = func(ctx context.Context) func() { return start(ctx, stateDir, stderr) }
+	}
+	d := New(cfg)
 	if err := d.Start(); err != nil {
 		return a.fail(err)
 	}
@@ -331,7 +358,6 @@ func (a *AdminEnv) run(ph, home string) int {
 		defer signal.Stop(ch)
 		sigs = ch
 	}
-	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		select {
 		case <-sigs:

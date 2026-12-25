@@ -30,6 +30,7 @@ exit codes:
   1  the daemon refused, or this is not a managed execution
   2  bad usage
   3  wait only: this wait was replaced by a newer one, or the execution stopped
+  76 wait: HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 `
 
 const noticeWaitHelp = `usage: herdsman notice wait [--after <id>] [--json]
@@ -41,11 +42,12 @@ final-report notice, by the claim when recovery is due, or by the next notice
 once the claim is acknowledged. One command polls many times; a newer wait of
 the same execution replaces it, and it exits with code 3.
 
-exit codes:
+` + watchdogHelpText + `exit codes:
   0  a notice or an open claim was printed
   1  the daemon refused, or this is not a managed execution
   2  bad usage
   3  replaced by a newer wait, or the execution stopped
+  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 `
 
 const noticeReadHelp = `usage: herdsman notice read [<id>] [--json]
@@ -139,6 +141,13 @@ func runNoticeWait(args []string, stdout, stderr io.Writer) int {
 	if len(positional) != 0 {
 		return usageError(stderr, "notice wait takes no argument")
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	wd, wdCode := startWatchdog(ctx, "notice wait", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil }, false)
+	if wdCode != 0 {
+		return wdCode
+	}
+	defer wd.Finish()
 	service, closeService, err := dialNotice()
 	if err != nil {
 		return fail(stderr, err)
@@ -149,12 +158,21 @@ func runNoticeWait(args []string, stdout, stderr io.Writer) int {
 	// failure it repeats its first call while it has no generation.
 	req := &daemonv1.NoticeServiceWaitRequest{WaitId: newWaitID(), After: *after}
 	for attempt := 0; ; {
-		res, err := service.Wait(context.Background(), req)
+		res, err := service.Wait(ctx, req)
 		if err != nil {
+			if ctx.Err() != nil {
+				return 0
+			}
 			if !retryable(err) {
 				return fail(stderr, err)
 			}
-			time.Sleep(noticePause(attempt))
+			timer := time.NewTimer(noticePause(attempt))
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return 0
+			case <-timer.C:
+			}
 			attempt++
 			continue
 		}

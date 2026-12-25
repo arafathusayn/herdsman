@@ -17,6 +17,22 @@ import (
 	hsys "github.com/arafathusayn/herdsman/internal/sys"
 )
 
+type dropSignalsKey struct{}
+type finishExitKey struct{}
+
+// WithSignalDrop makes Run ignore INT, TERM and HUP while drop reports true.
+// A watchdog exit uses it so the exit code stays its own.
+func WithSignalDrop(ctx context.Context, drop func() bool) context.Context {
+	return context.WithValue(ctx, dropSignalsKey{}, drop)
+}
+
+// WithFinish makes Run call finish after restoring the terminal and writing
+// the helper state, right before it ends the process by the signal. A finish
+// that waits for a watchdog exit lets exit 76 win; a normal one returns.
+func WithFinish(ctx context.Context, finish func()) context.Context {
+	return context.WithValue(ctx, finishExitKey{}, finish)
+}
+
 // helperPane verifies both the immutable TUI terminal and its foreground
 // process ancestry. Moving a pane is fine; replacing its helper is not.
 func helperPane(ctx context.Context, c *herdr.Client, e Entry, pid int) (herdr.Pane, error) {
@@ -99,6 +115,8 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	dropSignals, _ := ctx.Value(dropSignalsKey{}).(func() bool)
+	finish, _ := ctx.Value(finishExitKey{}).(func())
 	sigs := make(chan os.Signal, 4)
 	for _, s := range []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
 		if !signal.Ignored(s) { // as under nohup
@@ -110,17 +128,29 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 	watchDone := make(chan struct{})
 	defer close(watchDone)
 	go func() {
-		select {
-		case s := <-sigs:
-			signaled <- s
-			cancel()
-		case <-watchDone:
-			return
-		}
-		select {
-		case <-sigs:
-			close(again)
-		case <-watchDone:
+		for {
+			select {
+			case s := <-sigs:
+				if dropSignals != nil && dropSignals() {
+					continue
+				}
+				signaled <- s
+				cancel()
+				for {
+					select {
+					case <-sigs:
+						if dropSignals != nil && dropSignals() {
+							continue
+						}
+						close(again)
+						return
+					case <-watchDone:
+						return
+					}
+				}
+			case <-watchDone:
+				return
+			}
 		}
 	}()
 	pendingSignal := func() os.Signal {
@@ -143,6 +173,9 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 		restore()
 		if sig := pendingSignal(); sig != nil {
 			_ = write(path+".helper", state)
+			if finish != nil {
+				finish()
+			}
 			endBySignal(sig)
 			return
 		}

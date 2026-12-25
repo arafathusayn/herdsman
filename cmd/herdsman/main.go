@@ -11,6 +11,8 @@ import (
 	"os"
 	"slices"
 	"sort"
+	"sync"
+	"time"
 
 	"github.com/arafathusayn/herdsman/internal/daemon"
 	"github.com/arafathusayn/herdsman/internal/doctor"
@@ -204,6 +206,66 @@ var verbKeychain = secrets.System()
 // stderr to bound its log, and reads no pane text.
 var rawOutputVerbs = map[string]bool{"doctor": true, "daemon": true}
 
+var outputClosers struct {
+	mu   sync.Mutex
+	list []io.Closer
+}
+
+// trackOutputClosers registers the redacting writers so an exit 76 can
+// release their held tails before os.Exit.
+func trackOutputClosers(cs ...io.Closer) func() {
+	outputClosers.mu.Lock()
+	start := len(outputClosers.list)
+	outputClosers.list = append(outputClosers.list, cs...)
+	outputClosers.mu.Unlock()
+	return func() {
+		outputClosers.mu.Lock()
+		if len(outputClosers.list) >= start+len(cs) {
+			outputClosers.list = append(outputClosers.list[:start], outputClosers.list[start+len(cs):]...)
+		}
+		outputClosers.mu.Unlock()
+	}
+}
+
+func closeOutputClosers() {
+	outputClosers.mu.Lock()
+	list := append([]io.Closer(nil), outputClosers.list...)
+	outputClosers.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, c := range list {
+		wg.Add(1)
+		go func(c io.Closer) {
+			defer wg.Done()
+			_ = c.Close()
+		}(c)
+	}
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+}
+
+func closeWithin(c io.Closer, limit time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		_ = c.Close()
+		close(done)
+	}()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+}
+
 // runCommand is the one place every verb starts, so that none can show a known
 // secret by forgetting to load the list.
 func runCommand(c command, args []string, stdout, stderr io.Writer) error {
@@ -230,9 +292,16 @@ func runCommand(c command, args []string, stdout, stderr io.Writer) error {
 		forStdout = r.JSON()
 	}
 	out, errOut := forStdout.Writer(stdout), r.Writer(stderr)
+	untrack := trackOutputClosers(out, errOut)
+	watchdogLogWaitTimedOut.Store(false)
 	code := c.run(args[1:], os.Stdin, out, errOut)
+	untrack()
 	_ = out.Close()
-	_ = errOut.Close()
+	if watchdogLogWaitTimedOut.Load() {
+		closeWithin(errOut, time.Second)
+	} else {
+		_ = errOut.Close()
+	}
 	return exit(code)
 }
 

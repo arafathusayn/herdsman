@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 
 	"github.com/arafathusayn/herdsman/internal/coreview"
 	"github.com/arafathusayn/herdsman/internal/launch"
@@ -24,7 +25,7 @@ and then becomes the harness. A person never runs it; up does, through core.
 The optional TUI view uses --view to attach a helper to an existing execution.
 Closing that view never stops the execution.
 
-exit codes:
+` + watchdogHelpText + `exit codes:
   0   never: on success the process becomes the harness
   64  usage error
   70  the daemon refused the launch
@@ -32,6 +33,7 @@ exit codes:
   72  the launch was not registered
   73  the harness could not start
   74  the daemon's launch socket could not be reached
+  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach (--view)
 `
 
 func runLaunch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -45,7 +47,17 @@ func runLaunch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return launch.ExitUsage
 	}
 	if *view != "" && *socket == "" && *intent == "" {
-		if err := coreview.Run(context.Background(), *view, stdin, stdout, stderr); err != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		wd, code := startWatchdog(ctx, "launch --view", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil }, false)
+		if code != 0 {
+			return code
+		}
+		defer wd.Finish()
+		if err := coreview.Run(coreview.WithFinish(coreview.WithSignalDrop(ctx, wd.ExitRequested), wd.Finish), *view, stdin, stdout, stderr); err != nil {
+			if ctx.Err() != nil {
+				return 0
+			}
 			fmt.Fprintln(stderr, err)
 			return launch.ExitConnection
 		}

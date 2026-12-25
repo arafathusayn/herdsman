@@ -51,9 +51,13 @@ durations (seconds, or with an s, m, h or d suffix; blanks around it allowed; cl
 command's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line
 naming it, exit 2, before anything runs.
 
+Watchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.
+
+
 exit codes:
   0  done
   2  usage, an invalid or missing setting, or a refusal (the reason on stderr)
+  76 HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 ```
 
 ## herdsman message courier
@@ -68,9 +72,13 @@ durations (seconds, or with an s, m, h or d suffix; blanks around it allowed; cl
 command's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line
 naming it, exit 2, before anything runs.
 
+Watchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.
+
+
 exit codes:
   0  done
   2  usage, an invalid or missing setting, or a refusal (the reason on stderr)
+  76 HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 ```
 
 ## herdsman message hold
@@ -232,8 +240,12 @@ durations (seconds, or with an s, m, h or d suffix; blanks around it allowed; cl
 command's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line
 naming it, exit 2, before anything runs.
 
+Watchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.
+
+
 exit codes:
   0  done (a message or TICK)
   1  HEALTH
   2  usage, an invalid or missing setting, or a refusal (the reason on stderr)
+  76 HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 ```

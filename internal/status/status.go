@@ -78,6 +78,8 @@ type Options struct {
 	Client     *herdr.Client
 	Now        time.Time
 	Machine    Machine
+	// WatchdogFlags are the canonical watchdog flags to print under == watchdog.
+	WatchdogFlags []string
 }
 
 var (
@@ -174,6 +176,14 @@ func Write(ctx context.Context, w io.Writer, o Options) {
 		}
 		fmt.Fprintf(w, "   files changed in last 10m under %s: %s%s\n", filepath.Base(s.Tree), count, flag)
 	}
+	if len(o.WatchdogFlags) > 0 {
+		flags := append([]string(nil), o.WatchdogFlags...)
+		sort.Strings(flags)
+		fmt.Fprintln(w, "== watchdog")
+		for _, f := range flags {
+			fmt.Fprintf(w, "   <-- %s\n", strings.TrimPrefix(f, "watchdog "))
+		}
+	}
 }
 
 func or(s, d string) string {
@@ -219,13 +229,22 @@ func Flags(snapshot string) []string {
 	who := "machine"
 	seen := map[string]bool{}
 	var out []string
+	watchdogSection := false
 	for _, l := range strings.Split(snapshot, "\n") {
+		if l == "== watchdog" {
+			watchdogSection = true
+			continue
+		}
 		if strings.HasPrefix(l, "== ") {
+			watchdogSection = false
 			if f := strings.Fields(l); len(f) > 1 {
 				who = f[1]
 			} else {
 				who = ""
 			}
+		}
+		if watchdogSection {
+			continue
 		}
 		if i := strings.LastIndex(l, "<-- "); i >= 0 {
 			flag := who + " " + l[i+4:]

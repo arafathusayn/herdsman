@@ -20,7 +20,10 @@ Serves the web app and prints its URL, with a one-run token, and a QR code.
   --route <folder>    route folder to show first (repeatable)
   --allow-host <host> another host name to answer to, such as a proxy or tunnel's (repeatable)
 
+Watchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.
+
 exit codes:
   0  stopped, or printed this help
   1  a bad argument, or the server could not start
+  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 ```

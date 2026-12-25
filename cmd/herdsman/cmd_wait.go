@@ -127,8 +127,15 @@ func runWait(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "herdsman wait: %v\n", err)
 		return 2
 	}
-	ctx, cancel := signalContext()
+	sigCtx, stop := signalContext()
+	defer stop()
+	ctx, cancel := context.WithCancel(sigCtx)
 	defer cancel()
+	wd, code := startWatchdog(ctx, "wait", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil }, false)
+	if code != 0 {
+		return code
+	}
+	defer wd.Finish()
 	return watch.Wait(ctx, os.LookupEnv, watchDeps(stdout, stderr))
 }
 
@@ -144,8 +151,27 @@ func runWatch(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, watchUsage)
 		return 2
 	}
-	ctx, cancel := signalContext()
+	sigCtx, stop := signalContext()
+	defer stop()
+	ctx, cancel := context.WithCancel(sigCtx)
 	defer cancel()
+	var key string
+	switch args[0] {
+	case "implementers":
+		key = "watch implementers"
+	case "reviewer":
+		key = "watch reviewer"
+	case "prs":
+		key = "watch prs"
+	default:
+		fmt.Fprintln(stderr, watchUsage)
+		return 2
+	}
+	wd, code := startWatchdog(ctx, key, "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil }, false)
+	if code != 0 {
+		return code
+	}
+	defer wd.Finish()
 	d := watchDeps(stdout, stderr)
 	switch args[0] {
 	case "implementers":
@@ -165,7 +191,13 @@ func runWatch(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 
 // longRunning sets a soft memory limit for the long-running commands (A24:
 // under 30 MB of resident memory): the collector runs earlier as the heap
-// nears it, instead of letting it grow to twice the live data.
-func longRunning() { debug.SetMemoryLimit(longRunningMemory) }
+// nears it, instead of letting it grow to twice the live data. A user-set
+// GOMEMLIMIT wins.
+func longRunning() {
+	if os.Getenv("GOMEMLIMIT") != "" {
+		return
+	}
+	debug.SetMemoryLimit(longRunningMemory)
+}
 
 const longRunningMemory = 14 << 20
