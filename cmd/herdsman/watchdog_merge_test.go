@@ -1,0 +1,226 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/arafathusayn/herdsman/internal/daemon"
+	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
+)
+
+// TestMessageWatchdogExitBeatsCommandReturn: a watchdog exit releases the
+// command, which makes its main return its own code; the process must still
+// exit 76. The test hooks the process exit to pause it after 76 is requested
+// and checks that runMessage does not return its command code first.
+func TestMessageWatchdogExitBeatsCommandReturn(t *testing.T) {
+	scrubWatchdogTestEnv(t)
+	ph, err := os.MkdirTemp("", "wdr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(ph) })
+	inboxDir := filepath.Join(ph, "inbox")
+	if err := os.MkdirAll(filepath.Join(inboxDir, "state"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(inboxDir, "state", "owner.json"),
+		[]byte(`{"owner":"daemon","epoch":"e1","contract":2}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(ph, "daemon"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	routes := fmt.Sprintf(`{"version":1,"routes":{"harbor":{"inbox":%q,"repo":"repo","herdr_socket":"","created":1}}}`+"\n", inboxDir)
+	if err := os.WriteFile(filepath.Join(ph, "daemon", "routes.json"), []byte(routes), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc := &testMessageWait{}
+	capture := &testVersionCapture{h: daemonv1.NewMessageServiceHandler(svc)}
+	svc.versionFn = capture.version
+	serveTestUnixHTTP(t, daemon.SocketPath(ph), capture)
+	t.Setenv("HERDSMAN_PRIVATE_HOME", ph)
+	t.Setenv("HERDSMAN_ROUTE", "harbor")
+	t.Setenv("HERDSMAN_NAME", "adj-1")
+	t.Setenv("DEADLINE", "120")
+	t.Setenv("HEALTH_GRACE", "10")
+	t.Setenv("HERDR_SOCKET_PATH", filepath.Join(ph, "none.sock"))
+	t.Setenv("HERDSMAN_WATCHDOG", "exit")
+	t.Setenv("HERDSMAN_WATCHDOG_DIR", t.TempDir())
+	t.Setenv("HERDSMAN_INBOX", inboxDir)
+	oldBudgets, oldInterval, oldExit := watchdogTestBudgets, watchdogTestInterval, watchdogExit
+	watchdogTestBudgets = testWatchdogWarnBudgets()
+	watchdogTestInterval = 10 * time.Millisecond
+	exitCalled := make(chan int, 1)
+	releaseExit := make(chan struct{})
+	watchdogExit = func(code int) {
+		exitCalled <- code
+		<-releaseExit
+	}
+	t.Cleanup(func() {
+		watchdogTestBudgets, watchdogTestInterval, watchdogExit = oldBudgets, oldInterval, oldExit
+	})
+	done := make(chan int, 1)
+	go func() {
+		done <- runMessage([]string{"wait"}, nil, io.Discard, io.Discard)
+	}()
+	select {
+	case code := <-exitCalled:
+		if code != 76 {
+			t.Fatalf("watchdog exit code %d, want 76", code)
+		}
+	case code := <-done:
+		t.Fatalf("message wait returned %d before the watchdog exit 76", code)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the watchdog did not request exit 76")
+	}
+	select {
+	case code := <-done:
+		t.Fatalf("message wait returned %d while exit 76 was still pending", code)
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(releaseExit)
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("message wait did not return after the test exit hook was released")
+	}
+}
+
+// TestWatchdogDaemonSocketStopIsNormalEnd: a daemon asked over its socket to
+// stop ends normally under HERDSMAN_WATCHDOG=exit: exit 0, no report, no
+// flag file left and no second release.
+func TestWatchdogDaemonSocketStopIsNormalEnd(t *testing.T) {
+	base, err := os.MkdirTemp("", "wds")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	home, ph := filepath.Join(base, "h"), filepath.Join(base, "p")
+	for _, dir := range []string{home, ph} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command(os.Args[0], "daemon", "run", "--private-home", ph)
+	cmd.Env = subprocessEnv("HERDSMAN_TEST_MAIN=1", "HERDSMAN_TEST_WATCHDOG_FAST=1",
+		"HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=100", "HERDSMAN_WATCHDOG=exit",
+		"HOME="+home, "HERDR_SOCKET_PATH="+filepath.Join(base, "no-herdr.sock"))
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+		}
+	})
+	socket := daemon.SocketPath(ph)
+	waitFile(t, socket, 10*time.Second)
+	c := daemon.NewClient(socket, daemonVersion())
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := c.Shutdown(ctx, "stop"); err != nil {
+		t.Fatalf("shutdown over the socket: %v", err)
+	}
+	code, _ := waitCommand(t, cmd, 10*time.Second)
+	if code != 0 {
+		t.Fatalf("daemon exit %d, want 0; stderr %q", code, stderr.String())
+	}
+	if _, err := os.Stat(socket); !os.IsNotExist(err) {
+		t.Fatalf("daemon socket still exists after a normal stop: %v", err)
+	}
+	if flags, _ := filepath.Glob(filepath.Join(ph, "watchdog", "*.flag")); len(flags) != 0 {
+		t.Fatalf("a normal stop left watchdog flags: %v", flags)
+	}
+	log, _ := os.ReadFile(filepath.Join(ph, "daemon", "daemon.log"))
+	if strings.Contains(string(log), "herdsman watchdog:") || strings.Contains(stderr.String(), "herdsman watchdog:") {
+		t.Fatalf("a normal stop reported the watchdog: log %q stderr %q", log, stderr.String())
+	}
+}
+
+// TestWatchdogExitAndDaemonSocketStopTogether: a watchdog exit paused at its
+// test gate and a stop asked over the daemon's socket at the same time end
+// the process with 76, without a hang or a double close.
+func TestWatchdogExitAndDaemonSocketStopTogether(t *testing.T) {
+	base, err := os.MkdirTemp("", "wdt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	home, ph := filepath.Join(base, "h"), filepath.Join(base, "p")
+	for _, dir := range []string{home, ph} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gate, exitGate := filepath.Join(base, "gate"), filepath.Join(base, "exitgate")
+	cmd := exec.Command(os.Args[0], "daemon", "run", "--private-home", ph)
+	cmd.Env = subprocessEnv("HERDSMAN_TEST_MAIN=1", "HERDSMAN_TEST_WATCHDOG_FAST=1",
+		testWatchdogGateEnv+"="+gate, "HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=100", "HERDSMAN_WATCHDOG=exit",
+		"HERDSMAN_TEST_WATCHDOG_EXIT_GATE="+exitGate,
+		"HOME="+home, "HERDR_SOCKET_PATH="+filepath.Join(base, "no-herdr.sock"))
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+		}
+	})
+	socket := daemon.SocketPath(ph)
+	waitFile(t, socket, 10*time.Second)
+	openWatchdogGate(t, gate)
+	waitAnyFlagTime(t, filepath.Join(ph, "watchdog"), 10*time.Second)
+	waitFile(t, exitGate+".started", 10*time.Second)
+	waiter := startWait(cmd)
+	c := daemon.NewClient(socket, daemonVersion())
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := c.Shutdown(ctx, "stop"); err != nil {
+		t.Fatalf("shutdown over the socket during the watchdog exit: %v", err)
+	}
+	select {
+	case err := <-waiter:
+		t.Fatalf("the process ended before the exit 76 gate opened: %v; stderr %q", err, stderr.String())
+	case <-time.After(150 * time.Millisecond):
+	}
+	if err := os.WriteFile(exitGate+".release", []byte("go\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, _ := waitCode(t, cmd, waiter, 12*time.Second)
+	if code != 76 {
+		t.Fatalf("daemon exit %d, want 76; stderr %q", code, stderr.String())
+	}
+	if _, err := os.Stat(socket); !os.IsNotExist(err) {
+		t.Fatalf("daemon socket still exists after exit 76: %v", err)
+	}
+	lock, err := os.OpenFile(daemon.AccountLockPath(home), os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatalf("open account lock: %v", err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatalf("the account lock is still held after exit 76: %v", err)
+	}
+	_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	log, _ := os.ReadFile(filepath.Join(ph, "daemon", "daemon.log"))
+	for _, s := range []string{"panic:", "close of closed channel", "all goroutines are asleep"} {
+		if strings.Contains(string(log), s) || strings.Contains(stderr.String(), s) {
+			t.Fatalf("exit 76 with a socket stop at the same time hit %q: log %q stderr %q", s, log, stderr.String())
+		}
+	}
+}
