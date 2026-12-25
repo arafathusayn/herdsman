@@ -54,7 +54,7 @@ func runLaunch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return code
 		}
 		defer wd.Finish()
-		if err := coreview.Run(coreview.WithSignalDrop(ctx, wd.ExitRequested), *view, stdin, stdout, stderr); err != nil {
+		if err := coreview.Run(coreview.WithFinish(coreview.WithSignalDrop(ctx, wd.ExitRequested), wd.Finish), *view, stdin, stdout, stderr); err != nil {
 			if ctx.Err() != nil {
 				return 0
 			}

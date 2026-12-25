@@ -18,11 +18,19 @@ import (
 )
 
 type dropSignalsKey struct{}
+type finishExitKey struct{}
 
 // WithSignalDrop makes Run ignore INT, TERM and HUP while drop reports true.
 // A watchdog exit uses it so the exit code stays its own.
 func WithSignalDrop(ctx context.Context, drop func() bool) context.Context {
 	return context.WithValue(ctx, dropSignalsKey{}, drop)
+}
+
+// WithFinish makes Run call finish after restoring the terminal and writing
+// the helper state, right before it ends the process by the signal. A finish
+// that waits for a watchdog exit lets exit 76 win; a normal one returns.
+func WithFinish(ctx context.Context, finish func()) context.Context {
+	return context.WithValue(ctx, finishExitKey{}, finish)
 }
 
 // helperPane verifies both the immutable TUI terminal and its foreground
@@ -108,6 +116,7 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	dropSignals, _ := ctx.Value(dropSignalsKey{}).(func() bool)
+	finish, _ := ctx.Value(finishExitKey{}).(func())
 	sigs := make(chan os.Signal, 4)
 	for _, s := range []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
 		if !signal.Ignored(s) { // as under nohup
@@ -164,6 +173,9 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 		restore()
 		if sig := pendingSignal(); sig != nil {
 			_ = write(path+".helper", state)
+			if finish != nil {
+				finish()
+			}
 			endBySignal(sig)
 			return
 		}
