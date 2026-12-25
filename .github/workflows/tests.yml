@@ -38,6 +38,36 @@ jobs:
       - name: Release config
         run: make release-check
 
+  limits:
+    # The 20-scenario limits harness against fakes; failed scenarios fail, budget breaches warn until budgets are committed.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - name: Limits check
+        run: make limits-check LIMITS_ENFORCE=warn
+        env:
+          LIMITS_OUT: .tools/limits
+      - name: Upload limits artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: limits-${{ matrix.os }}
+          path: .tools/limits
+          if-no-files-found: error
+
   herdr-contract:
     # Downloads the pinned herdr binary, checks its sha256 and compares its
     # bundled API schema with the committed golden. No herdr server runs.

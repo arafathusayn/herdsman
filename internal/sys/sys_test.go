@@ -648,3 +648,36 @@ func TestBeganIsNeverEarly(t *testing.T) {
 		t.Fatalf("pid 0: %v", err)
 	}
 }
+
+func TestDarwinPIDInfoErrorMapping(t *testing.T) {
+	if err := pidInfoError(0, nil); err != nil {
+		t.Errorf("zero without errno = %v; want nil (zero descriptors)", err)
+	}
+	if err := pidInfoError(0, syscall.ESRCH); !errors.Is(err, ErrNoProcess) {
+		t.Errorf("zero with ESRCH = %v; want ErrNoProcess", err)
+	}
+	if err := pidInfoError(-1, syscall.ESRCH); !errors.Is(err, ErrNoProcess) {
+		t.Errorf("negative with ESRCH = %v; want ErrNoProcess", err)
+	}
+	if err := pidInfoError(-1, nil); err == nil {
+		t.Error("negative result without errno accepted")
+	}
+	if err := pidInfoError(0, syscall.EPERM); err == nil || errors.Is(err, ErrNoProcess) {
+		t.Errorf("zero with EPERM = %v; want generic error", err)
+	}
+	if err := pidInfoError(12, syscall.EPERM); err != nil {
+		t.Errorf("positive result with stale errno = %v; want nil", err)
+	}
+}
+
+func TestTreeFDContribution(t *testing.T) {
+	if fds, err := treeFDContribution(7, nil, false); fds != 7 || err != nil {
+		t.Errorf("ok child = %d, %v; want 7, nil", fds, err)
+	}
+	if fds, err := treeFDContribution(0, errors.New("fd count"), false); fds != 0 || err != nil {
+		t.Errorf("child fd error = %d, %v; want 0, nil (drop only descriptors)", fds, err)
+	}
+	if _, err := treeFDContribution(0, errors.New("fd count"), true); err == nil {
+		t.Error("root fd error accepted")
+	}
+}
