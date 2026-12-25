@@ -123,12 +123,26 @@ func TestClientsHaveNoDescriptorCheck(t *testing.T) {
 				}
 				files = append(files, f)
 			}
-			oldBlock := growTestProcess()
-			waitFlag(" GROWTH ")
-			waitStderr("GROWTH=")
-			if oldBlock != nil {
-				_ = syscall.Munmap(oldBlock)
+			var blocks [][]byte
+			t.Cleanup(func() {
+				for _, b := range blocks {
+					_ = syscall.Munmap(b)
+				}
+			})
+			deadline := time.Now().Add(10 * time.Second)
+			for !strings.Contains(watchdogFlagsText(dir), " GROWTH ") {
+				if len(blocks) < 32 {
+					blocks = append(blocks, mapAndTouch(32<<20))
+				}
+				if time.Now().After(deadline) {
+					break
+				}
+				time.Sleep(100 * time.Millisecond)
 			}
+			if !strings.Contains(watchdogFlagsText(dir), " GROWTH ") {
+				t.Fatalf("no GROWTH flag after %d blocks; flags=%q stderr=%q", len(blocks), watchdogFlagsText(dir), stderr.String())
+			}
+			waitStderr("GROWTH=")
 			if got := watchdogFlagsText(dir); strings.Contains(got, " FDS ") || strings.Contains(stderr.String(), "FDS=") {
 				t.Fatalf("%s warned on descriptors: flags=%q stderr=%q", tc.command, got, stderr.String())
 			}

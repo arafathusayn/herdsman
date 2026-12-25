@@ -31,19 +31,15 @@ var testWatchdogGateBlock []byte
 
 var testOpenFDs []*os.File
 
-var testGrowthBlock []byte
-
-func growTestProcess() []byte {
-	old := testGrowthBlock
-	block, err := syscall.Mmap(-1, 0, 32<<20, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE)
+func mapAndTouch(size int) []byte {
+	block, err := syscall.Mmap(-1, 0, size, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE)
 	if err != nil {
 		panic(err)
 	}
 	for i := 0; i < len(block); i += 4096 {
 		block[i] = 1
 	}
-	testGrowthBlock = block
-	return old
+	return block
 }
 
 func watchdogFastBudgets() *limits.File {
@@ -111,7 +107,17 @@ func configureWatchdogTestHooks() {
 			if m := os.Getenv("HERDSMAN_TEST_OPEN_FDS_MARKER"); m != "" {
 				_ = os.WriteFile(m, []byte("open\n"), 0o600)
 			}
-			growTestProcess()
+			var blocks [][]byte
+			deadline = time.Now().Add(10 * time.Second)
+			for !strings.Contains(watchdogFlagsText(dir), " GROWTH ") {
+				if len(blocks) < 32 {
+					blocks = append(blocks, mapAndTouch(32<<20))
+				}
+				if time.Now().After(deadline) {
+					break
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
 		}()
 	}
 	if os.Getenv("HERDSMAN_TEST_WATCHDOG_FAST") != "1" {
