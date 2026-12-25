@@ -30,8 +30,13 @@ a person.
 A "deprecated" line appears for each old key or variable in use, each old flag,
 and each installed shell wrapper that differs from this binary's, with its
 replacement and fix.
+An "inactive" line names each configuration file that sets a key herdsman does
+not enforce yet, with the keys.
+A "setup" line names each route whose setup proof is stale, as it is after a
+change of version, with the command a person runs to renew it.
 --json prints one object {"ok": bool, "checks": [{"level","check","detail"}]};
-a deprecated check adds "deprecation": {"kind","name","replacement","since","fix"}.
+a deprecated check adds "deprecation": {"kind","name","replacement","since","fix"}
+and a setup check adds "setup": {"route","command","note"}.
 
 Exit codes:
   0  no check failed
@@ -44,7 +49,10 @@ var doctorProbes = configuredDoctorProbes
 
 func configuredDoctorProbes() doctor.Probes {
 	p := doctor.Default()
-	p.Profile = doctor.ConfiguredProfile(repoRoot())
+	root := repoRoot()
+	p.Profile = doctor.ConfiguredProfile(root)
+	p.Inactive = doctor.ConfiguredInactive(root)
+	p.StaleSetups = staleSetups
 	return p
 }
 

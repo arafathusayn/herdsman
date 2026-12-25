@@ -34,11 +34,6 @@ func Actions(backend string) []string {
 	return slices.Clone(actions[backend])
 }
 
-// Allows reports whether a backend lists an action.
-func Allows(backend, action string) bool {
-	return slices.Contains(actions[backend], action)
-}
-
 // Types reports whether an action puts text or keys into a terminal. On
 // herdr-core every such action becomes a person's typed submit or is refused.
 func Types(action string) bool {

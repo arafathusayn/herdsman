@@ -30,16 +30,33 @@ message UndoResponse {
   string target = 2;
   // Whether the target is the snapshot's original path.
   bool original = 3;
+  // What did not come back with the tree, and what to do about it.
+  repeated string notes = 4;
 }
 
 message ExportRequest {
   // An absolute path that does not exist yet.
   string dest = 1;
+  // The ids of snapshots to leave out because their folders are gone for good. A
+  // missing folder that is not named here stops the export, and so does the id of
+  // a snapshot that is there or is not recorded.
+  repeated string leave_out = 2;
 }
 
 message ExportResponse {
   string operation_id = 1;
   string dest = 2;
+  // The snapshots that were recorded and that the export leaves out on request,
+  // because their folders are missing.
+  repeated LostSnapshot lost_snapshots = 3;
+}
+
+// LostSnapshot is a recorded snapshot whose folder is missing.
+message LostSnapshot {
+  string id = 1;
+  string task = 2;
+  // Where the snapshot was.
+  string folder = 3;
 }
 
 message ImportRequest {

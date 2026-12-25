@@ -32,7 +32,8 @@ type Options struct {
 	FileCap int64
 }
 
-func snapshotRef(task, op string) string {
+// Ref is the ref of the snapshot that the operation took of a task's tree.
+func Ref(task, op string) string {
 	return "refs/herdsman/snapshot/" + task + "/" + op
 }
 
@@ -49,7 +50,7 @@ func (o *Options) check(ctx context.Context) error {
 	if o.FileCap == 0 {
 		o.FileCap = DefaultFileCap
 	}
-	_, err := runGit(ctx, "", nil, nil, "check-ref-format", snapshotRef(o.Task, o.Op))
+	_, err := runGit(ctx, "", nil, nil, "check-ref-format", Ref(o.Task, o.Op))
 	return err
 }
 
@@ -122,13 +123,13 @@ func Take(ctx context.Context, opts Options) (m *Manifest, err error) {
 	if err := makeFolder(opts.Dest); err != nil {
 		return nil, err
 	}
-	ref := snapshotRef(opts.Task, opts.Op)
-	refMade := false
+	ref := Ref(opts.Task, opts.Op)
+	refMade := "" // the commit it was made at
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, osRemoveAll(opts.Dest))
-			if refMade {
-				_, refErr := runGit(context.WithoutCancel(ctx), root, nil, nil, "update-ref", "-d", ref)
+			if refMade != "" {
+				_, refErr := runGit(context.WithoutCancel(ctx), root, nil, nil, "update-ref", "--no-deref", "-d", ref, refMade)
 				err = errors.Join(err, refErr)
 			}
 		}
@@ -170,10 +171,10 @@ func Take(ctx context.Context, opts Options) (m *Manifest, err error) {
 	if m.SnapshotCommit, err = c.commit(m); err != nil {
 		return nil, err
 	}
-	if _, err := runGit(ctx, root, nil, nil, "update-ref", ref, m.SnapshotCommit, ""); err != nil {
+	if _, err := runGit(ctx, root, nil, nil, "update-ref", "--no-deref", ref, m.SnapshotCommit, ""); err != nil {
 		return nil, err
 	}
-	refMade = true
+	refMade = m.SnapshotCommit
 
 	bundleFile, preservedFile := filepath.Join(opts.Dest, BundleName), filepath.Join(opts.Dest, PreservedName)
 	if err := createBundle(ctx, root, bundleFile, ref); err != nil {

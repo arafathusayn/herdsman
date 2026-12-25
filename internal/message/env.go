@@ -48,6 +48,10 @@ type Env struct {
 	// Verifier checks a caller's or a peer's live identity (nil: the Herdr
 	// TUI's, through Client). Every identity check goes through it.
 	Verifier inbox.Verifier
+	// Generation is the generation that a route's own step enrolls a name in.
+	// Zero, for a command, is the one the name has: only a route that starts
+	// its agents again begins another.
+	Generation int
 
 	ch      *inbox.Channel
 	own     *owner // lock ownership, shared with sub-runs (owner.go)

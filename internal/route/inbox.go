@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/arafathusayn/herdsman/internal/herdr"
@@ -143,7 +144,7 @@ func runChannel(ctx context.Context, deps Deps, d stepData, pane, action string,
 	if deps.Channel == nil {
 		return errors.New("this build has no channel runner")
 	}
-	return deps.Channel(ctx, ChannelCall{Inbox: d.Inbox, Socket: d.Socket, Executable: d.Executable, Pane: pane, Action: action, Args: args})
+	return deps.Channel(ctx, ChannelCall{Inbox: d.Inbox, Socket: d.Socket, Executable: d.Executable, Pane: pane, Action: action, Args: args, Generation: d.Enrollment})
 }
 
 func applyPropose(ctx context.Context, deps Deps, c *herdr.Client, d stepData) error {
@@ -151,19 +152,117 @@ func applyPropose(ctx context.Context, deps Deps, c *herdr.Client, d stepData) e
 	if err != nil {
 		return fmt.Errorf("agent %s: %w", d.Name, err)
 	}
+	if d.Enrollment, err = enrollmentFor(ctx, deps, c, d); err != nil {
+		return err
+	}
 	if err := runChannel(ctx, deps, d, record.PaneID, ChannelRegister, "propose", d.Name, d.Role); err != nil {
 		return fmt.Errorf("enroll %s: %w", d.Name, err)
 	}
 	return nil
 }
 
-func probePropose(_ context.Context, _ Deps, _ *herdr.Client, d stepData) (ops.Verdict, string, error) {
-	b, err := os.ReadFile(filepath.Join(d.Inbox, "peers"))
-	if err == nil && bytes.Contains(b, []byte(`"`+d.Name+`"`)) {
-		return ops.Matches, "", nil
+// enrollmentFor is the generation to enroll a party in: the recorded one, or
+// zero for the one its name has. A start that follows a failed one can find
+// both agents of the pair (Peers) still at work, and then no other is begun.
+func enrollmentFor(ctx context.Context, deps Deps, c *herdr.Client, d stepData) (int, error) {
+	if d.Enrollment == 0 || len(d.Peers) == 0 {
+		return d.Enrollment, nil
 	}
-	return ops.Absent, "", nil
+	for _, name := range d.Peers {
+		all, err := (&inbox.Root{Dir: d.Inbox}).Enrollments(name)
+		if err != nil {
+			return 0, err
+		}
+		if len(all) == 0 {
+			continue
+		}
+		newest := all[len(all)-1]
+		if newest.Generation >= d.Enrollment {
+			return d.Enrollment, nil // the other party of the pair began it
+		}
+		id, err := liveIdentity(ctx, deps, c, name)
+		if err != nil {
+			return 0, err
+		}
+		if !id.Same(newest.Identity) {
+			return d.Enrollment, nil
+		}
+	}
+	return 0, nil
 }
+
+// liveIdentity is the pane and the session of the agent that runs under name.
+func liveIdentity(ctx context.Context, deps Deps, c *herdr.Client, name string) (inbox.Identity, error) {
+	record, err := c.AgentGet(ctx, name)
+	if err != nil {
+		return inbox.Identity{}, fmt.Errorf("agent %s: %w", name, err)
+	}
+	id, code, note := deps.verifier(c).Live(ctx, inbox.PaneRef(record.PaneID))
+	if code != inbox.LiveOK {
+		return inbox.Identity{}, fmt.Errorf("agent %s has no live identity: %s", name, note)
+	}
+	return id, nil
+}
+
+// probePropose looks for the agent that runs now, in the generation it is to
+// have: after a stop the pending pair still names the one that ended.
+func probePropose(ctx context.Context, deps Deps, c *herdr.Client, d stepData) (ops.Verdict, string, error) {
+	b, err := os.ReadFile(filepath.Join(d.Inbox, "peers"))
+	if err != nil {
+		return ops.Absent, "", nil
+	}
+	peers, _ := inbox.ValidRegistry(b)
+	at := slices.IndexFunc(peers, func(p inbox.Peer) bool { return p.Name == d.Name })
+	if at < 0 {
+		return ops.Absent, "", nil
+	}
+	id, err := liveIdentity(ctx, deps, c, d.Name)
+	if err != nil {
+		return ops.Unknown, "", err
+	}
+	if !id.Same(peers[at].Identity) {
+		return ops.Absent, d.Name + " is enrolled with another pane or session", nil
+	}
+	n, err := enrollmentFor(ctx, deps, c, d)
+	if err != nil {
+		return ops.Unknown, "", err
+	}
+	if n > 0 && !enrolledAt(d, d.Name, n) {
+		return ops.Absent, d.Name + " is enrolled in an earlier generation", nil
+	}
+	return ops.Matches, "", nil
+}
+
+// enrolledAt reports whether a name's newest enrollment is of generation n.
+func enrolledAt(d stepData, name string, n int) bool {
+	all, err := (&inbox.Root{Dir: d.Inbox}).Enrollments(name)
+	return err == nil && len(all) > 0 && all[len(all)-1].Generation == n
+}
+
+// leftBehind says which messages the agents before this one were sent under its
+// name and did not acknowledge. They are named and not delivered: each was for
+// an agent that ended, and the pair decides what still holds.
+func leftBehind(d stepData) string {
+	if d.Enrollment == 0 || d.Inbox == "" {
+		return ""
+	}
+	ids, err := (&inbox.Root{Dir: d.Inbox}).LeftBehind(d.Name)
+	if err != nil {
+		return "Whether the agent before you left messages that it did not acknowledge is not known: " + err.Error() + "."
+	}
+	if len(ids) == 0 {
+		return ""
+	}
+	more := ""
+	if n := len(ids) - maxLeftBehind; n > 0 {
+		ids, more = ids[n:], fmt.Sprintf(" and %d older ones", n)
+	}
+	return "The agent before you was sent messages that it did not acknowledge: " + strings.Join(ids, ", ") + more +
+		". They are records at " + filepath.Join(d.Inbox, "ids") + "/<id>/envelope and are not delivered to you; ask the other agent of the pair before you act on one."
+}
+
+// maxLeftBehind is how many messages leftBehind names, the latest ones.
+const maxLeftBehind = 20
 
 func handshakeBody(d stepData) string { return stepRecord(d, "handshake-body") }
 
@@ -206,15 +305,22 @@ func probeHandshake(_ context.Context, _ Deps, _ *herdr.Client, d stepData) (ops
 // one, handled or not, gets it now, for a later start that finds it gone. A
 // stamp of an earlier version names no start and can be of a deleted route's
 // inbox: it counts only with the message, since a second handshake does no harm
-// and a missing one leaves the pair without its channel.
+// and a missing one leaves the pair without its channel. A stamp also says
+// nothing once this start enrolled the orchestrator in a new generation, and a
+// message to an earlier one is not this orchestrator's.
 func handshakeSent(d stepData) (bool, error) {
 	stamp := handshakeBody(d) + ".sent"
-	if d.Start != "" && exists(stamp) {
+	renewed := d.Enrollment > 0 && enrolledAt(d, d.Orchestrator, d.Enrollment)
+	if d.Start != "" && !renewed && exists(stamp) {
 		return true, nil
+	}
+	earlier, err := (&inbox.Root{Dir: d.Inbox}).EarlierMail(d.Orchestrator)
+	if err != nil {
+		return false, err
 	}
 	for _, state := range []string{"new", "ready", "cur"} {
 		for _, f := range inbox.MdFiles(filepath.Join(d.Inbox, d.Orchestrator, state)) {
-			if m, ok := inbox.Envelope(d.Inbox, f); ok && m["from"] == d.Adjutant && m["body"] == handshakeText(d) {
+			if m, ok := inbox.Envelope(d.Inbox, f); ok && m["from"] == d.Adjutant && m["body"] == handshakeText(d) && !earlier(f) {
 				return true, writeFileNew(stamp, nil)
 			}
 		}

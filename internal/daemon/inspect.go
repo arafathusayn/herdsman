@@ -36,7 +36,8 @@ func (d *Daemon) openOps() error {
 	d.mu.Lock()
 	shared := newSerialConn(c)
 	d.acctDB = shared
-	d.recovery = ops.NewRecovery(ops.RecoveryOptions{StateDir: d.cfg.PrivateHome, Retention: d.cfg.Retention, Policy: d.cfg.RetentionPolicy, Quiesce: d.quiesce})
+	d.recovery = ops.NewRecovery(ops.RecoveryOptions{StateDir: d.cfg.PrivateHome, Retention: d.cfg.Retention, Policy: d.cfg.RetentionPolicy, Quiesce: d.quiesce,
+		Log: func(format string, args ...any) { d.logf("retention: "+format, args...) }})
 	effects := d.recovery.Effects()
 	maps.Copy(effects, d.operationEffects(shared))
 	d.ops = ops.NewEngine(shared, ops.Options{Effects: effects, Checks: d.cfg.Checks, Now: d.cfg.Now, Fault: d.cfg.OpsFault})
@@ -191,7 +192,9 @@ func (d *Daemon) collectStatus() (StatusDetail, error) {
 		return st, err
 	}
 	for _, n := range names {
-		msgs, err := d.routeMessages(n, rf.Routes[n])
+		e := rf.Routes[n]
+		e.Inbox = d.ownInbox(e.Inbox)
+		msgs, err := d.routeMessages(n, e)
 		if err != nil {
 			return st, err
 		}
@@ -202,9 +205,28 @@ func (d *Daemon) collectStatus() (StatusDetail, error) {
 	return st, nil
 }
 
-// routeMessages reads a route's messages from its database when it has one,
-// and from its mailbox folders otherwise.
+// ownInbox is where this state directory has an inbox. In inspect mode the
+// directory may be a copy made by hand, whose registry still names the inbox of
+// the original; the copy's own, when it has one, is the one to look at.
+func (d *Daemon) ownInbox(dir string) string {
+	rel, err := filepath.Rel(d.cfg.PrivateHome, dir)
+	if !d.cfg.Inspect || err == nil && filepath.IsLocal(rel) {
+		return dir
+	}
+	copied := filepath.Join(d.cfg.PrivateHome, filepath.Base(dir))
+	if st, err := os.Lstat(copied); err != nil || !st.IsDir() {
+		return dir
+	}
+	return copied
+}
+
+// routeMessages reads a route's messages from its mailbox folders while those
+// are what serves it, and from its database otherwise. An adopted route has
+// both, and its database is only what the adoption found.
 func (d *Daemon) routeMessages(name string, e RouteEntry) ([]store.Record, error) {
+	if mode, _, _ := routedb.Classify(e.Inbox, d.cfg.PrivateHome, name); mode == routedb.Files {
+		return mailboxRecords(name, e.Inbox)
+	}
 	p := routedb.Path(d.cfg.PrivateHome, name)
 	if _, err := os.Lstat(p); err == nil {
 		c, err := store.Open(p, store.Reader, store.KindRoute)

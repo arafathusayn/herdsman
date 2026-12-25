@@ -160,7 +160,7 @@ func TestProofTargetDrift(t *testing.T) {
 	if x.r.proofValid() {
 		t.Fatal("changed watch targets still prove the route")
 	}
-	q.WatchTargets = nil
+	q.WatchTargets, q.WatchOmitted = nil, &OmittedTarget{RemoveSHA256: sha256Hex([]byte("[]\n"))}
 	if _, e := x.r.setup(q); e != nil {
 		t.Fatal(e)
 	}

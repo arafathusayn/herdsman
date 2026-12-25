@@ -32,9 +32,9 @@ func TestSystemProcsNative(t *testing.T) {
 		t.Fatalf("args %q, want %q", p.Args, os.Args)
 	}
 	// The environment is the one at exec; t.Setenv changed only ours, so
-	// check a variable the process started with.
-	if home := os.Getenv("PATH"); home != "" && !slices.Contains(p.Env, "PATH="+home) {
-		t.Fatalf("env misses PATH")
+	// check a variable the process started with and TestMain leaves alone.
+	if home := os.Getenv("HOME"); home != "" && !slices.Contains(p.Env, "HOME="+home) {
+		t.Fatalf("env misses HOME")
 	}
 }
 

@@ -10,19 +10,25 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/agenttest"
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 	"github.com/arafathusayn/herdsman/internal/inbox"
 	"github.com/arafathusayn/herdsman/internal/inbox/inboxtest"
 )
 
 // TestMain runs the command itself when a test starts this binary as a
-// herdsman process (HERDSMAN_TEST_MAIN=1).
+// herdsman process (HERDSMAN_TEST_MAIN=1), as the version that
+// HERDSMAN_TEST_VERSION names.
 func TestMain(m *testing.M) {
 	if os.Getenv("HERDSMAN_TEST_MAIN") == "1" {
+		if v := os.Getenv("HERDSMAN_TEST_VERSION"); v != "" {
+			version = v
+		}
+		holdWrite(os.Getenv(testHoldWrite), os.Getenv(testHeldMark))
 		main()
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	os.Exit(agenttest.Main(m))
 }
 
 // R2 finding 6: a gate interrupted while it holds the action lock and the

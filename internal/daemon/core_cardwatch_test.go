@@ -29,7 +29,7 @@ func corePair(t *testing.T, h *harness, w *coretest.World) (repo, box string, ad
 		t.Fatal(err)
 	}
 	for _, e := range []runtime.Execution{adj, orc} {
-		if err := ch.Enroll(ctx, "harbor", e.Agent, e.Role, e); err != nil {
+		if err := ch.Enroll(ctx, "harbor", e.Agent, e.Role, e, 0); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -144,6 +144,12 @@ type stepData struct {
 	Line         string            `json:"line,omitempty"`
 	Manual       bool              `json:"manual,omitempty"`
 	Peers        []string          `json:"peers,omitempty"`
+	// Enrollment is the generation of the pair for agents that replace others
+	// under the same names: those a resume of a stopped route starts, or those
+	// a start puts in the place of a failed one's that ended. It is journaled
+	// before any of them is launched, so a retry enrolls in the same one. A
+	// step of a first start, or of an earlier version, has none.
+	Enrollment int `json:"enrollment,omitempty"`
 	// Cwd is the folder a coordinator's pane opens in; empty means the repository.
 	Cwd string `json:"cwd,omitempty"`
 	// SecretRefs holds references only, so a value never enters the journal.
@@ -266,9 +272,10 @@ func PlanOf(op *ops.Operation) (*UpPlan, error) {
 
 // Retry makes spec the start that follows failed, whose agents and services can
 // still run. The records of what failed sent, and of a failed start before it,
-// stay in force under their owner, so nothing is sent again. The phase that an
-// earlier delete left is ended only if failed never got to it and no verb has
-// acted on the route since: the hold can then be a person's.
+// stay in force under their owner, so nothing is sent again. An agent that ended
+// is started again, and the pair is then enrolled as its next generation. The
+// phase that an earlier delete left is ended only if failed never got to it and
+// no verb has acted on the route since: the hold can then be a person's.
 func Retry(spec ops.Spec, failed *ops.Operation, acted bool) (ops.Spec, error) {
 	if len(failed.Steps) == 0 {
 		return spec, errors.New("the failed start has no steps")
@@ -280,6 +287,10 @@ func Retry(spec ops.Spec, failed *ops.Operation, acted bool) (ops.Spec, error) {
 	restart := !acted && slices.ContainsFunc(failed.Steps, func(st ops.Step) bool {
 		return st.Effect == effectCoreRestart && st.State != ops.StepDone
 	})
+	pair, enrollment, err := nextPair(spec)
+	if err != nil {
+		return spec, err
+	}
 	var steps []ops.StepSpec
 	for _, st := range spec.Steps {
 		if st.Effect == effectCoreRestart && !restart {
@@ -290,6 +301,12 @@ func Retry(spec ops.Spec, failed *ops.Operation, acted bool) (ops.Spec, error) {
 			return spec, fmt.Errorf("%s: %w", st.Name, err)
 		}
 		d.Start = first.Start
+		switch st.Effect {
+		case effectPropose:
+			d.Enrollment, d.Peers = enrollment, pair
+		case effectHandshake, effectCoreEnroll, effectCoreHandshake, effectCoreBrief:
+			d.Enrollment = enrollment
+		}
 		raw, err := json.Marshal(d)
 		if err != nil {
 			return spec, err
@@ -299,6 +316,30 @@ func Retry(spec ops.Spec, failed *ops.Operation, acted bool) (ops.Spec, error) {
 	}
 	spec.Steps = steps
 	return spec, nil
+}
+
+// nextPair is the pair that a planned start enrolls and the generation after
+// every one its names had, or zero for a pair that was never enrolled.
+func nextPair(spec ops.Spec) ([]string, int, error) {
+	for _, st := range spec.Steps {
+		if st.Effect != effectHandshake && st.Effect != effectCoreHandshake {
+			continue
+		}
+		var d stepData
+		if err := json.Unmarshal([]byte(st.Spec), &d); err != nil {
+			return nil, 0, fmt.Errorf("%s: %w", st.Name, err)
+		}
+		pair := []string{d.Adjutant, d.Orchestrator}
+		n, err := (&inbox.Root{Dir: d.Inbox}).NextGeneration(pair...)
+		if err != nil {
+			return nil, 0, fmt.Errorf("the pair's enrollments: %w", err)
+		}
+		if n == 1 {
+			n = 0
+		}
+		return pair, n, nil
+	}
+	return nil, 0, nil
 }
 
 // AdmitJournaled refuses to go on with a journaled start that p would not let
@@ -768,6 +809,8 @@ const (
 type ChannelCall struct {
 	Inbox, Socket, Executable, Pane, Action string
 	Args                                    []string
+	// Generation is the one an enrollment is for; zero keeps the name's own.
+	Generation int
 }
 
 // Deps is what the effects reach outside the journal.

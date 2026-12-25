@@ -20,6 +20,36 @@ func TestArchiveOnlyNeedsNoForceAndNoTerminal(t *testing.T) {
 	}
 }
 
+func TestTheWorkInSubmodulesIsNotCalledSaved(t *testing.T) {
+	withCleanTerminal(t, false)
+	const unsaved = `"unsaved_submodules":[{"submodule":"dep","work":["it has untracked files","it has commits on no remote"]}]`
+	stubWorktree(t, map[string]string{
+		"CleanPlan": `{"plans":[{"task":"a","needs_force":true,"reason":"dirty",` + unsaved + `}]}`,
+		"Clean":     `{"reports":[{"task":"a","snapshot":"S1","archive_only":true,"warnings":["odd"],` + unsaved + `}]}`,
+	})
+	const named = "the submodule dep (it has untracked files; it has commits on no remote)"
+	code, out, errText := runVerb(runClean, "a", "--archive-only", "-y")
+	if code != 0 || !strings.Contains(out, "not in the snapshot: "+named) || !strings.Contains(errText, "odd") {
+		t.Errorf("%d %q %q", code, out, errText)
+	}
+	if code, out, _ := runVerb(runClean, "a", "--archive-only", "-y", "--json"); code != 0 || strings.Count(out, `"unsaved_submodules"`) != 2 {
+		t.Errorf("%d %q", code, out)
+	}
+	code, _, errText = runVerb(runClean, "a", "-y")
+	if code != 1 || !strings.Contains(errText, "does not hold what these have: "+named) || strings.Contains(errText, "snapshot holds it") {
+		t.Errorf("%d %q", code, errText)
+	}
+
+	// Nothing was found, and that does not say that all is saved.
+	for submodules, holds := range map[string]bool{"": true, `,"has_submodules":true`: false} {
+		stubWorktree(t, map[string]string{"CleanPlan": `{"plans":[{"task":"a","needs_force":true,"reason":"dirty"` + submodules + `}]}`})
+		code, _, errText := runVerb(runClean, "a", "-y")
+		if code != 1 || strings.Contains(errText, "the snapshot holds it") != holds || strings.Contains(errText, "only which commit each submodule is at") == holds {
+			t.Errorf("%s: %d %q", submodules, code, errText)
+		}
+	}
+}
+
 func TestForceRunsUnattendedOnlyWithArchiveOnly(t *testing.T) {
 	withCleanTerminal(t, false)
 	stubWorktree(t, map[string]string{"CleanPlan": safeCleanPlan, "Clean": `{"reports":[{"task":"a","snapshot":"S1","archive_only":true}]}`})

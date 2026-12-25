@@ -9,6 +9,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/sdk/internal/encoding/toml"
 	"github.com/arafathusayn/herdsman/sdk/internal/encoding/tree"
+	"google.golang.org/protobuf/proto"
 )
 
 func repoWith(t *testing.T, names ...string) string {
@@ -108,6 +109,9 @@ func TestInitWritesDetectedDefaultsWithACommentOnEveryKey(t *testing.T) {
 	if install, ok := decoded.Lookup("setup", "install"); !ok || install.Str != "bun install --frozen-lockfile" {
 		t.Fatalf("no detected install:\n%s", data)
 	}
+	if strings.Contains(string(data), "merge") {
+		t.Errorf("a new file states settings that nothing acts on:\n%s", data)
+	}
 	lines := strings.Split(string(data), "\n")
 	section := ""
 	for i, line := range lines {
@@ -137,9 +141,26 @@ func TestEveryDefaultKeyHasAnExplanation(t *testing.T) {
 			walk(item, joinKey(prefix, key))
 		}
 	}
-	walk(messageTree(Defaults().ProtoReflect()), "")
-	if text := strings.Join(InitExplanations(), "\n"); !strings.Contains(text, "merge.strategy: ") || !strings.Contains(text, "setup.env: ") {
+	walk(messageTree(NewFile().ProtoReflect()), "")
+	if text := strings.Join(InitExplanations(), "\n"); strings.Contains(text, "merge.") || !strings.Contains(text, "commit.stage: ") || !strings.Contains(text, "setup.env: ") {
 		t.Fatalf("explanations:\n%s", text)
+	}
+}
+
+// With nothing to detect, both ways to make a file make the same one.
+func TestInitDetectedAddsOnlyWhatItFoundToANewFile(t *testing.T) {
+	for _, format := range fixtureFormats {
+		path := filepath.Join(t.TempDir(), "herdsman.config."+format)
+		if _, err := InitDetected(path, format, t.TempDir()); err != nil {
+			t.Fatal(err)
+		}
+		got, err := ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Config.GetRuntime().GetBackend() != NewFileBackend || !proto.Equal(got.Config, NewFile()) {
+			t.Errorf("%s: %v", format, got.Config)
+		}
 	}
 }
 

@@ -178,7 +178,7 @@ func TestWorkerSocketServesTheCallingExecutionOnly(t *testing.T) {
 		return d.DialContext(ctx, "unix", r.sock)
 	}}}
 	t.Cleanup(hc.CloseIdleConnections)
-	for _, path := range []string{"/herdsman.daemon.v1.RouteService/Up", "/herdsman.daemon.v1.RuntimeService/Submit", "/herdsman.daemon.v1.DaemonService/Status"} {
+	for _, path := range []string{"/herdsman.daemon.v1.RouteService/Up", "/herdsman.daemon.v1.RuntimeService/Submit", "/herdsman.daemon.v1.DaemonService/Status", "/rpc/herdsman.daemon.v1.MessageService/Shutdown"} {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://notice"+path, bytes.NewReader([]byte("{}")))
 		req.Header.Set("Content-Type", "application/json")
 		res, err := hc.Do(req)

@@ -1,6 +1,7 @@
 package context
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/arafathusayn/herdsman/internal/sys"
 )
 
 // tempFile is the part of a file that publishing an event uses.
@@ -20,13 +23,17 @@ type tempFile interface {
 	Close() error
 }
 
+// lockPoll is how often a waiting Append tries the lock again: a blocking wait
+// could not be given up.
+const lockPoll = 10 * time.Millisecond
+
 // The system calls Append depends on, replaced by the tests that prove what
 // happens when one fails.
 var (
 	flock      = syscall.Flock
 	createTemp = func(dir, pattern string) (tempFile, error) { return os.CreateTemp(dir, pattern) }
 	linkFile   = os.Link
-	openDir    = os.Open
+	fsyncDir   = (*os.File).Sync
 )
 
 // Input is what a caller says about a new event.
@@ -45,22 +52,26 @@ type Input struct {
 // Append adds one event. Its id sorts after every event of the same actor,
 // even one from a clock ahead of this one. Its time is the id's time, or the
 // actor's latest recorded time when that is later, so an actor's ids and times
-// cannot disagree.
-func Append(folder string, in Input) (Event, error) {
+// cannot disagree. It waits its turn while another process adds an event; once
+// ctx ends it adds none. It refuses a history that Log would refuse.
+func Append(ctx context.Context, folder string, in Input) (Event, error) {
 	if err := validate(in); err != nil {
 		return Event{}, err
 	}
-	unlock, err := lockEvents(folder)
+	unlock, err := lockEvents(ctx, folder)
 	if err != nil {
 		return Event{}, err
 	}
 	defer unlock()
-	events, problems, err := load(folder)
+	report, events, err := inspect(folder)
 	if err != nil {
 		return Event{}, err
 	}
-	if len(problems) > 0 {
-		return Event{}, fmt.Errorf("%w: %s: %s", ErrMalformed, problems[0].File, problems[0].Detail)
+	if i := slices.IndexFunc(report.Problems, func(p Problem) bool { return p.Code == CodeMalformed }); i >= 0 {
+		return Event{}, fmt.Errorf("%w: %s: %s", ErrMalformed, report.Problems[i].File, report.Problems[i].Detail)
+	}
+	if len(report.Problems) > 0 {
+		return Event{}, &InvalidError{Report: report}
 	}
 	parents := heads(events)
 	if len(in.Parents) > 0 {
@@ -98,6 +109,9 @@ func Append(folder string, in Input) (Event, error) {
 	}
 	if e.Body != "" && !strings.HasSuffix(e.Body, "\n") {
 		e.Body += "\n"
+	}
+	if err := ctx.Err(); err != nil {
+		return Event{}, err
 	}
 	if err := writeEvent(filepath.Join(folder, EventsDir), id+eventExt, formatEvent(e)); err != nil {
 		return Event{}, err
@@ -137,22 +151,32 @@ func validate(in Input) error {
 
 // lockEvents takes the folder's lock, held on the events folder itself so that
 // no lock file can reach git. The lock ends when the process does.
-func lockEvents(folder string) (func(), error) {
+func lockEvents(ctx context.Context, folder string) (func(), error) {
+	if err := refuseLinkedEvents(folder); err != nil {
+		return nil, err
+	}
 	dir, err := os.Open(filepath.Join(folder, EventsDir))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s", ErrNotContextRepo, folder)
 	}
 	for {
-		err = flock(int(dir.Fd()), syscall.LOCK_EX)
-		if !errors.Is(err, syscall.EINTR) {
-			break
+		err = flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		switch {
+		case err == nil:
+			return func() { dir.Close() }, nil
+		case errors.Is(err, syscall.EINTR):
+			continue
+		case !errors.Is(err, syscall.EWOULDBLOCK):
+			dir.Close()
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			dir.Close()
+			return nil, ctx.Err()
+		case <-time.After(lockPoll):
 		}
 	}
-	if err != nil {
-		dir.Close()
-		return nil, err
-	}
-	return func() { dir.Close() }, nil
 }
 
 // writeEvent publishes a complete file under its final name or not at all. A
@@ -178,10 +202,5 @@ func writeEvent(dir, name string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	parent, err := openDir(dir)
-	if err != nil {
-		return err
-	}
-	defer parent.Close()
-	return parent.Sync()
+	return sys.SyncDir(dir, fsyncDir)
 }

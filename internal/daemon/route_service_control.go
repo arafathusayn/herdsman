@@ -155,11 +155,18 @@ func noRouteTasks(s *WorktreeService) func(context.Context, string, string) erro
 		if len(names) == 0 {
 			return nil
 		}
-		said := ""
-		if len(warnings) > 0 {
-			said = " (" + strings.Join(warnings, "; ") + ")"
+		var doubts []string
+		for _, row := range chosen.skipped {
+			if slices.Contains(unplanned, row.Doubt.Task) {
+				doubts = append(doubts, row.Doubt.Reason)
+			}
 		}
-		return fmt.Errorf("the route still has tasks: %s%s; free them first with: herdsman down --route %s, or pass keep-worktrees to leave them", strings.Join(names, ", "), said, folder)
+		said, first := "", "free them first with"
+		if warnings = append(doubts, warnings...); len(warnings) > 0 {
+			said = " (" + strings.Join(warnings, "; ") + ")"
+			first = "settle that first, because down passes over such a task, and then free what is left with"
+		}
+		return fmt.Errorf("the route still has tasks: %s%s; %s: herdsman down --route %s, or pass keep-worktrees to leave them", strings.Join(names, ", "), said, first, folder)
 	}
 }
 

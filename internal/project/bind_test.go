@@ -568,6 +568,48 @@ func TestUnbindRefusesAConfigAnotherFolderUses(t *testing.T) {
 	}
 }
 
+// A shell keeps the name of the link it went through as the current folder.
+func TestFindBindingFollowsALinkedFolder(t *testing.T) {
+	s, _ := openStore(t)
+	p := mustProject(t, s, "orchard")
+	bound := folder(t)
+	if _, err := s.Bind(p.ID, bound); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(bound, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(folder(t), "alias")
+	if err := os.Symlink(sub, alias); err != nil {
+		t.Fatal(err)
+	}
+	if b, ok, err := project.FindBinding(alias); err != nil || !ok || b.Folder != bound || b.ID != p.ID {
+		t.Errorf("through a link into the folder: %+v %v %v", b, ok, err)
+	}
+	// A folder reached through a linked parent keeps the name it was given.
+	parent := filepath.Join(folder(t), "parent")
+	if err := os.Symlink(filepath.Dir(bound), parent); err != nil {
+		t.Fatal(err)
+	}
+	named := filepath.Join(parent, filepath.Base(bound))
+	if b, ok, err := project.FindBinding(filepath.Join(named, "sub")); err != nil || !ok || b.Folder != named {
+		t.Errorf("under a linked parent: %+v %v %v, want the folder %s", b, ok, err, named)
+	}
+	// A link inside a bound folder that leaves it is still found by its name.
+	away := filepath.Join(bound, "away")
+	if err := os.Symlink(folder(t), away); err != nil {
+		t.Fatal(err)
+	}
+	if b, ok, err := project.FindBinding(away); err != nil || !ok || b.Folder != bound {
+		t.Errorf("through a link out of the folder: %+v %v %v", b, ok, err)
+	}
+	// So is a folder that does not exist yet.
+	if b, ok, err := project.FindBinding(filepath.Join(bound, "new", "one")); err != nil || !ok || b.Folder != bound {
+		t.Errorf("a missing folder: %+v %v %v", b, ok, err)
+	}
+}
+
 // linkedInAnotherCase binds two folders to a project, the second through a link
 // that writes the first one's config in another letter case. It skips where
 // that names no file.

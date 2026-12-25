@@ -288,7 +288,7 @@ export function startMock(dist: string): Mock {
     }
     if (p === "/api/pair" && req.method === "POST")
       return Response.json({ status: "pairing", error: "That code is wrong.", left: 2 });
-    if (p === "/api/pair") return Response.json({ status: mock.mode });
+    if (p === "/api/pair") return Response.json({ status: mock.mode, revision: 1 });
     if (p === "/api/session" && req.method === "POST") return Response.json({ status: "paired" });
     if (p === "/api/messages") return Response.json({ configured: false, messages: [] });
     if (p === "/api/catalog") {

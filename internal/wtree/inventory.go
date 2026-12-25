@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -202,83 +203,142 @@ func ignoredIsRebuildable(rel string, patterns []string) bool {
 	return false
 }
 
-// submoduleProblem says what in a submodule exists nowhere else, or "" when
-// fetching want again would give back everything but rebuildable files.
-func submoduleProblem(ctx context.Context, git *gitrun.Runner, full, want string, rebuildable []string) (string, error) {
-	link, err := os.Lstat(filepath.Join(full, ".git"))
-	if err != nil {
+// UnsavedSubmodule is a submodule with work that a snapshot does not hold.
+type UnsavedSubmodule struct {
+	Submodule string   `json:"submodule"` // Its path in the tree.
+	Work      []string `json:"work"`      // Each kind of work, as "it has untracked files".
+}
+
+func (u UnsavedSubmodule) String() string {
+	return "the submodule " + u.Submodule + " (" + strings.Join(u.Work, "; ") + ")"
+}
+
+// headOnlyHere is the work of a submodule whose HEAD is not published.
+const headOnlyHere = "it has commits on no remote"
+
+// unsavedIn says what in a submodule, and in those below it, exists nowhere else:
+// nothing when fetching want again would give back everything but rebuildable
+// files.
+func unsavedIn(ctx context.Context, git *gitrun.Runner, name, full, want string, rebuildable []string) ([]UnsavedSubmodule, error) {
+	if _, err := os.Lstat(filepath.Join(full, ".git")); err != nil {
 		entries, readErr := os.ReadDir(full)
 		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
-			return "", readErr
+			return nil, readErr
 		}
 		if len(entries) > 0 {
-			return "it is not initialized but holds files", nil
+			return []UnsavedSubmodule{{name, []string{"it is not initialized but holds files"}}}, nil
 		}
-		return "", nil
+		return nil, nil
 	}
+	var work []string
 	head, err := git.Run(ctx, full, "rev-parse", "HEAD")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if strings.TrimSpace(string(head.Stdout)) != want {
-		return "it moved from the recorded commit", nil
+		work = append(work, "it moved from the recorded commit")
 	}
-	if hidden, err := hidesChanges(ctx, git, full); err != nil || hidden != "" {
-		return hidden, err
+	if hidden, err := hidesChanges(ctx, git, full); err != nil {
+		return nil, err
+	} else if hidden != "" {
+		work = append(work, hidden)
 	}
 	status, err := git.Run(ctx, full, append(fullStatus, "-z", "--ignored")...)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	for _, entry := range strings.Split(string(status.Stdout), "\x00") {
-		if entry == "" {
+		kind := "it has uncommitted changes"
+		switch {
+		case entry == "" || strings.HasPrefix(entry, "!! ") && ignoredIsRebuildable(entry[3:], rebuildable):
 			continue
+		case strings.HasPrefix(entry, "!! "):
+			kind = "it holds ignored files: " + entry[3:]
+		case strings.HasPrefix(entry, "?? "):
+			kind = "it has untracked files"
 		}
-		if !strings.HasPrefix(entry, "!! ") {
-			return "it has uncommitted changes", nil
-		}
-		if !ignoredIsRebuildable(entry[3:], rebuildable) {
-			return "it holds ignored files: " + entry[3:], nil
+		if !slices.Contains(work, kind) {
+			work = append(work, kind)
 		}
 	}
 	unpushed, err := git.Run(ctx, full, "rev-list", "-n", "1", "HEAD", "--not", "--remotes")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if len(strings.TrimSpace(string(unpushed.Stdout))) > 0 {
-		return "it has commits on no remote", nil
+		work = append(work, headOnlyHere)
 	}
-	if link.IsDir() {
-		// Its repository is in the tree, and is deleted with the files.
-		work, err := repositoriesWithWork(ctx, git, full, "")
-		if err != nil || len(work) > 0 {
-			return strings.Join(work, "; "), err
-		}
+	below, err := unsavedBelow(ctx, git, name, full, rebuildable)
+	if len(work) > 0 {
+		below = append([]UnsavedSubmodule{{name, work}}, below...)
 	}
-	return nestedProblem(ctx, git, full, rebuildable)
+	return below, err
 }
 
-// nestedProblem applies the same test to the submodules of a submodule.
-func nestedProblem(ctx context.Context, git *gitrun.Runner, full string, rebuildable []string) (string, error) {
+// gitlink is a submodule as the index of a repository has it.
+type gitlink struct{ path, commit string }
+
+func gitlinks(ctx context.Context, git *gitrun.Runner, full string) ([]gitlink, error) {
 	listed, err := git.Run(ctx, full, "ls-files", "-z", "-s")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
+	var links []gitlink
 	for _, line := range strings.Split(string(listed.Stdout), "\x00") {
 		meta, rel, _ := strings.Cut(line, "\t")
-		fields := strings.Fields(meta)
-		if len(fields) < 2 || fields[0] != "160000" {
-			continue
-		}
-		problem, err := submoduleProblem(ctx, git, filepath.Join(full, rel), fields[1], rebuildable)
-		if err != nil {
-			return "", err
-		}
-		if problem != "" {
-			return rel + ": " + problem, nil
+		if fields := strings.Fields(meta); len(fields) > 1 && fields[0] == "160000" {
+			links = append(links, gitlink{rel, fields[1]})
 		}
 	}
-	return "", nil
+	return links, nil
+}
+
+// HasSubmodules says whether a snapshot of the tree would leave out what its
+// submodules have.
+func HasSubmodules(ctx context.Context, git *gitrun.Runner, tree string) (bool, error) {
+	links, err := gitlinks(ctx, git, tree)
+	return len(links) > 0, err
+}
+
+// unsavedBelow applies the same test to the submodules of a repository.
+func unsavedBelow(ctx context.Context, git *gitrun.Runner, name, full string, rebuildable []string) ([]UnsavedSubmodule, error) {
+	links, err := gitlinks(ctx, git, full)
+	if err != nil {
+		return nil, err
+	}
+	var found []UnsavedSubmodule
+	for _, link := range links {
+		below := path.Join(name, link.path)
+		unsaved, err := unsavedIn(ctx, git, below, filepath.Join(full, link.path), link.commit, rebuildable)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err != nil {
+			unsaved = []UnsavedSubmodule{{below, []string{"it cannot be read: " + err.Error()}}}
+		}
+		found = append(found, unsaved...)
+	}
+	return found, nil
+}
+
+// UnsavedSubmodules lists the submodules of a tree, and theirs, whose folders
+// have work that no snapshot of the tree holds.
+func UnsavedSubmodules(ctx context.Context, git *gitrun.Runner, tree string, rebuildable []string) ([]UnsavedSubmodule, error) {
+	return unsavedBelow(ctx, git, "", tree, rebuildable)
+}
+
+// submoduleProblem names one thing that a submodule has and that exists nowhere
+// else, or "".
+func submoduleProblem(ctx context.Context, git *gitrun.Runner, full, want string, rebuildable []string) (string, error) {
+	unsaved, err := unsavedIn(ctx, git, "", full, want, rebuildable)
+	if err != nil || len(unsaved) == 0 {
+		return "", err
+	}
+	first := unsaved[0]
+	if first.Submodule != "" {
+		return first.Submodule + ": " + first.Work[0], nil
+	}
+	return first.Work[0], nil
 }
 
 // CheckSubmodules tests every submodule the manifest recorded.

@@ -60,6 +60,30 @@ func requireTool(p Probes, add adder, tool, promise string) {
 	add(OK, "enforcement", tool+": "+promise)
 }
 
+// checkInactive names the policy keys that are set and do nothing yet, so that
+// nobody relies on a limit that does not hold.
+func checkInactive(p Probes, add adder) {
+	if p.Inactive == nil {
+		return
+	}
+	for _, line := range p.Inactive() {
+		add(Warn, "inactive", line)
+	}
+}
+
+// ConfiguredInactive lists the policy keys the configuration of repoRoot sets
+// and nothing enforces yet. A configuration that cannot be read lists none: the
+// profile's check reports it.
+func ConfiguredInactive(repoRoot string) func() []string {
+	return func() []string {
+		result, err := repoconfig.Load(config.Options{RepoRoot: repoRoot})
+		if err != nil {
+			return nil
+		}
+		return repoconfig.Inactive(result)
+	}
+}
+
 // ConfiguredProfile reads the profile from the configuration of repoRoot, ""
 // when no file sets one.
 func ConfiguredProfile(repoRoot string) func() (string, error) {

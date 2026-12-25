@@ -2,6 +2,8 @@ package ops
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +25,7 @@ import (
 const (
 	EffectSnapshot = "snapshot.take"
 	effectPrune    = "snapshot.prune"
+	effectRehome   = "snapshot.rehome"
 	effectUndo     = "undo.restore"
 	effectExport   = "account.export"
 )
@@ -62,6 +65,72 @@ type SnapshotRecord struct {
 	Repo    string `json:"repo,omitempty"`
 	Size    int64  `json:"size"`
 	Created int64  `json:"created"`
+}
+
+// place says in which repository, by its common folder, and by which name the
+// tree of the snapshot and its git directories are kept. An imported snapshot
+// has another name than the one it was copied from, because that one's are not
+// its own. It has no repository when it is of a clone.
+func (s *SnapshotRecord) place() (common, name string) {
+	common = filepath.Dir(filepath.Dir(filepath.Dir(s.Dir)))
+	if s.Dir == snapshot.Folder(common, s.ID) && isRepository(common) {
+		return common, s.ID
+	}
+	sum := sha256.Sum256([]byte(s.Dir))
+	return s.Repo, s.ID + "-" + hex.EncodeToString(sum[:4])
+}
+
+// TaskRepository returns the common folder of the repository whose task the
+// snapshot is of, or "". A clone is a task of the repository that keeps its
+// snapshot, and not of itself.
+func (s *SnapshotRecord) TaskRepository() string {
+	if s.Repo != "" {
+		return s.Repo
+	}
+	common, _ := s.place()
+	return common
+}
+
+// errNotItsOwn is the error of kept when the folder has no owner, or another one.
+var errNotItsOwn = errors.New("it does not say that it is")
+
+// kept returns the folder with what is kept for this snapshot, and whose it says
+// it is. There is no owner when nothing is kept, and an error when the folder is
+// not this snapshot's or cannot be read.
+func (s *SnapshotRecord) kept() (string, *snapshot.Owner, error) {
+	common, name := s.place()
+	if common == "" {
+		return "", nil, nil
+	}
+	dir := snapshot.KeptGitDirs(common, s.Task, name)
+	if !exists(dir) {
+		return dir, nil, nil
+	}
+	owner, err := snapshot.ReadOwner(dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		err = errNotItsOwn
+	case err == nil && (owner.Snapshot != s.ID || !gitrefs.SamePlace(owner.Folder, s.Dir)):
+		err = fmt.Errorf("%w, but that it is of the one in %s", errNotItsOwn, owner.Folder)
+	}
+	if err != nil {
+		return dir, nil, fmt.Errorf("%s is not known to be of the snapshot %s: %w", dir, s.ID, err)
+	}
+	return dir, owner, nil
+}
+
+// trashedTree is where the tree is when a clean took it, until it is deleted.
+func (s *SnapshotRecord) trashedTree() string {
+	common, name := s.place()
+	if common == "" {
+		return ""
+	}
+	return snapshot.TrashedTree(common, s.Task, name)
+}
+
+// tookTree says whether the folder is the tree that the clean took.
+func tookTree(owner *snapshot.Owner, folder string) bool {
+	return owner != nil && gitrefs.Identity{RootID: owner.RootID}.IsRoot(folder)
 }
 
 // ParseRetention reads the two [retention] values. An empty value leaves that
@@ -132,6 +201,14 @@ type RecoveryOptions struct {
 	// held back by it must not be waiting on a journal lock, or the two wait
 	// for each other.
 	Quiesce func() (release func())
+	// Log, when set, is told what a sweep leaves alone.
+	Log func(format string, args ...any)
+}
+
+func (r *Recovery) log(format string, args ...any) {
+	if r.opt.Log != nil {
+		r.opt.Log(format, args...)
+	}
 }
 
 // Recovery is undo, retention, export and import over one engine.
@@ -166,6 +243,7 @@ func (r *Recovery) Effects() map[string]Effect {
 	return map[string]Effect{
 		EffectSnapshot: snapshotEffect{r},
 		effectPrune:    pruneEffect{r},
+		effectRehome:   rehomeEffect{r},
 		effectUndo:     undoEffect{r},
 		effectExport:   exportEffect{r},
 	}
@@ -294,7 +372,9 @@ func (fx snapshotEffect) has(id string) (bool, error) {
 }
 
 // Apply starts by clearing what an interrupted attempt left: the folder is
-// named after this operation, so nothing else can own it.
+// named after this operation, so nothing else can own it. When its ref is there
+// too, that attempt had read the whole tree, and can have the only copy of what
+// was in it then. That is a person's to save.
 func (fx snapshotEffect) Apply(ctx context.Context, st Step) error {
 	var q SnapshotRequest
 	if err := json.Unmarshal([]byte(st.Spec), &q); err != nil {
@@ -321,7 +401,13 @@ func (fx snapshotEffect) Apply(ctx context.Context, st Step) error {
 	if q.Store != "" && !gitrefs.SamePlace(q.Store, common) {
 		repo, keeper = "", q.Store
 	}
-	dest := filepath.Join(keeper, "herdsman", "snapshots", st.OpID)
+	dest := snapshot.Folder(keeper, st.OpID)
+	ref := snapshot.Ref(q.Task, st.OpID)
+	if there, err := RefExists(ctx, common, ref); err != nil {
+		return err
+	} else if there {
+		return fmt.Errorf("an interrupted attempt already saved the files of %s, except those that git ignores, at %s in %s; what else it saved is in %s, and nothing was removed; keep the files with git branch <name> %s there, then start the operation anew", q.Task, ref, common, dest, ref)
+	}
 	if err := os.RemoveAll(dest); err != nil {
 		return err
 	}
@@ -341,12 +427,12 @@ func (fx snapshotEffect) Apply(ctx context.Context, st Step) error {
 		return err
 	})
 	if err != nil {
-		_, refErr := runGit(ctx, common, "update-ref", "-d", m.SnapshotRef)
+		refErr := DeleteRef(ctx, common, m.SnapshotRef, m.SnapshotCommit)
 		return errors.Join(err, refErr, os.RemoveAll(dest))
 	}
 	if repo == "" {
 		// Pruning cannot find the ref, and the bundle does without it.
-		_, _ = runGit(ctx, common, "update-ref", "-d", m.SnapshotRef)
+		_ = DeleteRef(ctx, common, m.SnapshotRef, m.SnapshotCommit)
 	}
 	return nil
 }
@@ -407,7 +493,9 @@ func treeSize(root string) (int64, error) {
 }
 
 // Sweep prunes every snapshot older than the retention period. The cap plays
-// no part: only age removes a snapshot without someone asking.
+// no part: only age removes a snapshot without someone asking. Each is an
+// operation of its own, so that one that fails, or that another operation has,
+// stays for the next sweep alone. It returns those that are gone.
 func (r *Recovery) Sweep(ctx context.Context) ([]string, error) {
 	limits, err := r.limits()
 	if err != nil {
@@ -418,29 +506,45 @@ func (r *Recovery) Sweep(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	cutoff := r.eng.opt.Now().Add(-limits.Undo).Unix()
-	var ids, locks []string
-	var steps []StepSpec
+	var ids []string
+	var failed error
 	for _, s := range list {
 		if s.Created >= cutoff {
 			continue
 		}
+		err := r.prune(ctx, s.ID)
+		if ctx.Err() != nil {
+			return ids, errors.Join(failed, ctx.Err())
+		}
+		if err != nil {
+			failed = errors.Join(failed, fmt.Errorf("the expired snapshot %s stays until the next sweep: %w", s.ID, err))
+			continue
+		}
 		ids = append(ids, s.ID)
-		locks = append(locks, SnapshotLock(s.ID))
-		steps = append(steps, StepSpec{Name: "prune " + s.ID, Effect: effectPrune, Key: "prune:" + s.ID, Spec: s.ID, Retry: RetryIdempotent})
 	}
-	if len(steps) == 0 {
-		return nil, nil
+	return ids, failed
+}
+
+// prune removes one snapshot. It waits for an export, and for no other operation.
+func (r *Recovery) prune(ctx context.Context, id string) error {
+	spec := Spec{Kind: "retention.sweep", Plan: "prune the expired snapshot " + id, Locks: []string{SnapshotLock(id)},
+		Steps: []StepSpec{{Name: "prune " + id, Effect: effectPrune, Key: "prune:" + id, Spec: id, Retry: RetryIdempotent}}}
+	op, err := r.eng.Submit(ctx, spec)
+	for err != nil {
+		if err := r.eng.AwaitExport(ctx, err); err != nil {
+			return err
+		}
+		op, err = r.eng.Submit(ctx, spec)
 	}
-	if _, err := r.run(ctx, Spec{Kind: "retention.sweep", Plan: fmt.Sprintf("prune %d expired snapshots", len(steps)), Locks: locks, Steps: steps}); err != nil {
-		return nil, err
-	}
-	return ids, nil
+	_, err = finished(r.eng.DriveWaiting(ctx, op.ID))
+	return err
 }
 
 type pruneEffect struct{ r *Recovery }
 
-// Apply removes the folder before the row, so an interruption leaves a row
-// that the retry finishes rather than a folder nothing points at.
+// Apply removes what goes with the snapshot, then its folder and then the row, so
+// an interruption leaves a row that the retry finishes rather than a folder
+// nothing points at. A clean that needs the snapshot is a failure.
 func (fx pruneEffect) Apply(ctx context.Context, st Step) error {
 	rec, err := fx.r.snapshotByID(st.Spec)
 	if errors.Is(err, ErrNotFound) {
@@ -449,11 +553,17 @@ func (fx pruneEffect) Apply(ctx context.Context, st Step) error {
 	if err != nil {
 		return err
 	}
-	if m, err := snapshot.ReadManifest(rec.Dir); err == nil && rec.Repo != "" {
-		// The repository may be gone; the ref is only reachable through it.
-		_, _ = runGit(ctx, rec.Repo, "update-ref", "-d", m.SnapshotRef)
-	}
-	if err := os.RemoveAll(rec.Dir); err != nil {
+	err = snapshot.Remove(rec.Dir, func() error {
+		// What cannot be removed stays whole, so both are looked at first.
+		if _, _, err := rec.kept(); err != nil && !errors.Is(err, errNotItsOwn) {
+			return err
+		}
+		if err := fx.dropRefs(ctx, rec); err != nil {
+			return err
+		}
+		return fx.dropKept(ctx, rec)
+	})
+	if err != nil {
 		return err
 	}
 	return fx.r.eng.tx(func(c store.Conn) error {
@@ -462,7 +572,76 @@ func (fx pruneEffect) Apply(ctx context.Context, st Step) error {
 	})
 }
 
-// Probe is Matches once the row is gone; otherwise the retry finishes it.
+// dropRefs removes the refs of the snapshot. The repository may be gone; they
+// are only reachable through it.
+func (fx pruneEffect) dropRefs(ctx context.Context, rec *SnapshotRecord) error {
+	m, err := snapshot.ReadManifest(rec.Dir)
+	if err != nil || rec.Repo == "" || m.SnapshotRef != snapshot.Ref(rec.Task, rec.ID) {
+		return nil
+	}
+	if _, err := os.Stat(rec.Repo); nothingThere(err) {
+		return nil
+	}
+	// An imported snapshot can have made its ref there, or share it with the one
+	// it was copied from.
+	if from := snapshot.Folder(rec.Repo, rec.ID); gitrefs.SamePlace(from, rec.Dir) || !exists(from) {
+		if err := DeleteRef(ctx, rec.Repo, m.SnapshotRef, m.SnapshotCommit); err != nil {
+			return err
+		}
+	}
+	// Each of these is named after the commit that it was made at.
+	work := rec.workRef(m)
+	refs, err := runGit(ctx, rec.Repo, "for-each-ref", "--format=%(refname)", work+"*")
+	if err != nil {
+		return err
+	}
+	for ref := range strings.FieldsSeq(refs) {
+		if err := DeleteRef(ctx, rec.Repo, ref, strings.TrimPrefix(ref, work)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dropKept removes the git directories that are kept with the snapshot, and the
+// tree in the trash when they could not all be moved out of it. What is in the
+// place of either and is not known to be the snapshot's stays.
+func (fx pruneEffect) dropKept(ctx context.Context, rec *SnapshotRecord) error {
+	kept, owner, err := rec.kept()
+	if errors.Is(err, errNotItsOwn) {
+		fx.r.log("%v; it stays", err)
+	} else if err != nil {
+		return err
+	}
+	if trashed := rec.trashedTree(); trashed != "" && exists(trashed) {
+		if _, err := os.Stat(trashed); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if !tookTree(owner, trashed) {
+			fx.r.log("%s is not known to be the tree of the snapshot %s; it stays", trashed, rec.ID)
+		} else if err := os.RemoveAll(trashed); err != nil {
+			return err
+		}
+	}
+	if owner == nil {
+		return nil
+	}
+	// A clean that was killed left git's record locked. Nothing needs it now.
+	if owner.RootID != "" {
+		common, _ := rec.place()
+		if err := unlockWorktrees(ctx, common, gitrefs.CleanLock(rec.ID), gitrefs.UnlockLeft); err != nil {
+			return err
+		}
+	}
+	left, err := owner.Drop(kept)
+	for _, path := range left {
+		fx.r.log("%s was not put there for the snapshot %s; it stays", path, rec.ID)
+	}
+	return err
+}
+
+// Probe is Matches once the row is gone. Until then the snapshot is there, or a
+// part of it, and Apply can start anew: a failure needs no person.
 func (fx pruneEffect) Probe(_ context.Context, st Step) (Verdict, string, error) {
 	_, err := fx.r.snapshotByID(st.Spec)
 	if errors.Is(err, ErrNotFound) {
@@ -471,11 +650,52 @@ func (fx pruneEffect) Probe(_ context.Context, st Step) (Verdict, string, error)
 	if err != nil {
 		return Unknown, "", err
 	}
-	return Unknown, "the snapshot is still recorded", nil
+	return Absent, "the snapshot is still recorded", nil
+}
+
+// RefExists says whether a ref under refs/herdsman/ is there. Nothing here makes
+// a symbolic one, so that is somebody else's and leads to somebody else's ref,
+// which git would move or delete in its place. It is an error.
+func RefExists(ctx context.Context, repo, ref string) (bool, error) {
+	symbolic, err := gitSays(ctx, repo, "symbolic-ref", "-q", ref)
+	if err != nil {
+		return false, err
+	}
+	if symbolic {
+		return false, fmt.Errorf("the ref %s in %s is a symbolic one, which herdsman never makes; it was left alone", ref, repo)
+	}
+	return gitSays(ctx, repo, "show-ref", "--verify", "--quiet", ref)
+}
+
+// gitSays runs a git command that answers no with exit code 1. Any other
+// failure is no answer.
+func gitSays(ctx context.Context, repo string, args ...string) (bool, error) {
+	_, err := runGit(ctx, repo, args...)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 && ctx.Err() == nil {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// DeleteRef deletes such a ref while it still holds the commit. One that is gone
+// needs nothing.
+func DeleteRef(ctx context.Context, repo, ref, commit string) error {
+	there, err := RefExists(ctx, repo, ref)
+	if err != nil || !there {
+		return err
+	}
+	_, err = runGit(ctx, repo, "update-ref", "--no-deref", "-d", ref, commit)
+	return err
 }
 
 // runGit runs git in dir with hooks off and no inherited repository variables.
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
+	return runGitWith(ctx, dir, nil, args...)
+}
+
+// runGitWith also sets variables.
+func runGitWith(ctx context.Context, dir string, env []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-replace-objects", "-c", "core.hooksPath=/dev/null"}, args...)...)
 	cmd.Dir = dir
 	for _, kv := range os.Environ() {
@@ -483,6 +703,7 @@ func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
+	cmd.Env = append(cmd.Env, env...)
 	out, err := cmd.CombinedOutput()
 	text := strings.TrimRight(string(out), "\n")
 	if err != nil {

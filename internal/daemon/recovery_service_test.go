@@ -340,6 +340,39 @@ func TestUndoThroughTheSDKRestoresARealSnapshot(t *testing.T) {
 	}
 }
 
+func TestAMissingSnapshotIsNamedThroughTheSDK(t *testing.T) {
+	h := newHarness(t)
+	_, tree := linkedTree(t)
+	op, err := h.d.recovery.Snapshot(context.Background(), ops.SnapshotRequest{Task: "t1", Worktree: tree})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := h.d.recovery.Snapshots()
+	if err != nil || len(list) != 1 {
+		t.Fatalf("%+v, %v", list, err)
+	}
+	if err := os.RemoveAll(list[0].Dir); err != nil {
+		t.Fatal(err)
+	}
+	sdk, dest := dialOps(t, h.ph), filepath.Join(t.TempDir(), "export")
+	_, err = sdk.Export(context.Background(), &daemonv1.ExportRequest{Dest: dest})
+	if failure := wantFailure(t, err, rpc.FailedPrecondition); !strings.Contains(failure.Message, "--leave-out "+op.ID) {
+		t.Fatalf("%v", failure)
+	}
+	res, err := sdk.Export(context.Background(), &daemonv1.ExportRequest{Dest: dest, LeaveOut: []string{op.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lost := res.GetLostSnapshots()
+	if len(lost) != 1 || lost[0].GetId() != op.ID || lost[0].GetTask() != "t1" || lost[0].GetFolder() != list[0].Dir {
+		t.Fatalf("%v", lost)
+	}
+	_, err = sdk.Undo(context.Background(), &daemonv1.UndoRequest{Snapshot: op.ID})
+	if failure := wantFailure(t, err, rpc.FailedPrecondition); !strings.Contains(failure.Message, "missing") {
+		t.Fatalf("%v", failure)
+	}
+}
+
 // TestExportGateThroughTheSDK is the export gate read only through the
 // client: what the barrier saw equals what the imported daemon serves.
 func TestExportGateThroughTheSDK(t *testing.T) {

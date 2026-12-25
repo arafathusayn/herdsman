@@ -28,7 +28,10 @@ list.
 
 show prints the file in use and then one "key = value (source)" line each.
 A warning goes to stderr; --strict makes it an error. An unknown key in the
-policy or launch section always stops the command.
+policy or launch section always stops the command. A key that herdsman does not
+enforce yet is only warned of, also with --strict, and so is a value of it that
+is not valid; the configuration reference marks these keys. Values that init
+puts into every new file are not warned of.
 
 shell adds or removes the wrapper that lets herdsman go change the shell's
 folder, with static completions. The shell defaults to $SHELL.

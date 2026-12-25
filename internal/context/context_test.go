@@ -110,26 +110,26 @@ func TestInitRefuses(t *testing.T) {
 
 func TestForkedChronology(t *testing.T) {
 	dir := newRepo(t)
-	root, err := Append(dir, Input{Kind: KindTaskCreated, Actor: "maintainer", Task: "alpha"})
+	root, err := Append(t.Context(), dir, Input{Kind: KindTaskCreated, Actor: "maintainer", Task: "alpha"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(root.Parents) != 0 {
 		t.Fatalf("the first event has parents: %v", root.Parents)
 	}
-	north, err := Append(dir, Input{Kind: KindTaskStarted, Actor: "north", Parents: []string{root.ID}, Repos: []string{"core"}})
+	north, err := Append(t.Context(), dir, Input{Kind: KindTaskStarted, Actor: "north", Parents: []string{root.ID}, Repos: []string{"core"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	south, err := Append(dir, Input{Kind: KindTaskStarted, Actor: "south", Parents: []string{root.ID}})
+	south, err := Append(t.Context(), dir, Input{Kind: KindTaskStarted, Actor: "south", Parents: []string{root.ID}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	southNext, err := Append(dir, Input{Kind: KindNote, Actor: "south", Parents: []string{south.ID}, Body: "still going"})
+	southNext, err := Append(t.Context(), dir, Input{Kind: KindNote, Actor: "south", Parents: []string{south.ID}, Body: "still going"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	join, err := Append(dir, Input{Kind: KindMergeLanded, Actor: "maintainer", Commits: map[string]string{"core": "abc"}})
+	join, err := Append(t.Context(), dir, Input{Kind: KindMergeLanded, Actor: "maintainer", Commits: map[string]string{"core": "abc"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,18 +163,18 @@ func TestForkedChronology(t *testing.T) {
 func TestAppendStaysMonotoneWhenTheClockGoesBack(t *testing.T) {
 	dir := newRepo(t)
 	late := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
-	first, err := Append(dir, Input{Kind: KindNote, Actor: "a", Now: late})
+	first, err := Append(t.Context(), dir, Input{Kind: KindNote, Actor: "a", Now: late})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := Append(dir, Input{Kind: KindNote, Actor: "a", Now: late.Add(-time.Hour)})
+	second, err := Append(t.Context(), dir, Input{Kind: KindNote, Actor: "a", Now: late.Add(-time.Hour)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if second.ID <= first.ID || second.At.Before(first.At) {
 		t.Fatalf("not monotone: %s %v then %s %v", first.ID, first.At, second.ID, second.At)
 	}
-	other, err := Append(dir, Input{Kind: KindNote, Actor: "b", Now: late.Add(-time.Hour)})
+	other, err := Append(t.Context(), dir, Input{Kind: KindNote, Actor: "b", Now: late.Add(-time.Hour)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestConcurrentAppends(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range n {
 		wg.Go(func() {
-			_, errs[i] = Append(dir, Input{Kind: KindNote, Actor: "same"})
+			_, errs[i] = Append(t.Context(), dir, Input{Kind: KindNote, Actor: "same"})
 		})
 	}
 	wg.Wait()
@@ -225,15 +225,15 @@ func TestAppendRefuses(t *testing.T) {
 		"comment":      {Kind: KindNote, Actor: "a", Extra: map[string]string{"k": "x #y"}},
 	}
 	for name, in := range cases {
-		if _, err := Append(dir, in); !errors.Is(err, ErrInvalid) {
+		if _, err := Append(t.Context(), dir, in); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if _, err := Append(t.TempDir(), Input{Kind: KindNote, Actor: "a"}); !errors.Is(err, ErrNotContextRepo) {
+	if _, err := Append(t.Context(), t.TempDir(), Input{Kind: KindNote, Actor: "a"}); !errors.Is(err, ErrNotContextRepo) {
 		t.Errorf("no layout: %v", err)
 	}
 	put(t, dir, idA+".md", "not an event")
-	if _, err := Append(dir, Input{Kind: KindNote, Actor: "a"}); !errors.Is(err, ErrMalformed) {
+	if _, err := Append(t.Context(), dir, Input{Kind: KindNote, Actor: "a"}); !errors.Is(err, ErrMalformed) {
 		t.Errorf("beside a malformed file: %v", err)
 	}
 }
@@ -245,7 +245,7 @@ func TestAppendReportsAFolderItCannotWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(events, 0o755) })
-	if _, err := Append(dir, Input{Kind: KindNote, Actor: "a"}); err == nil {
+	if _, err := Append(t.Context(), dir, Input{Kind: KindNote, Actor: "a"}); err == nil {
 		t.Fatal("the write failed but Append reported success")
 	}
 }
@@ -254,7 +254,7 @@ func TestAppendQuotesAwkwardValues(t *testing.T) {
 	dir := newRepo(t)
 	in := Input{Kind: KindNote, Actor: "Ada, the #1: [x]", Task: "t", Repos: []string{"a b", `q"r`},
 		Commits: map[string]string{"x,y": "1 2"}, Extra: map[string]string{"ticket": "42"}, Body: "no newline"}
-	got, err := Append(dir, in)
+	got, err := Append(t.Context(), dir, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +348,7 @@ func TestUnreadableFolders(t *testing.T) {
 	if _, err := Log(dir, Query{}); err == nil {
 		t.Error("log of an unreadable folder succeeded")
 	}
-	if _, err := Append(dir, Input{Kind: KindNote, Actor: "a"}); err == nil {
+	if _, err := Append(t.Context(), dir, Input{Kind: KindNote, Actor: "a"}); err == nil {
 		t.Error("append to an unreadable folder succeeded")
 	}
 }

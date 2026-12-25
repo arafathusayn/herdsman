@@ -272,7 +272,7 @@ func reviewMachine() modelcheck.Machine {
 			Guard: func(vars modelcheck.Vars) bool { return vars["puts"] != "0" }, Forbidden: true},
 	}
 	return modelcheck.Machine{
-		Name:        "stale-review",
+		Name:        "review-policy-and-head-pin",
 		States:      states,
 		Initial:     []modelcheck.Config{{State: "candidate", Vars: reviewInitial("candidate")}, {State: "reviewed", Vars: reviewInitial("reviewed")}},
 		Events:      events,
@@ -653,13 +653,13 @@ func checkReviewPin(t *testing.T) {
 		t.Fatal(err)
 	}
 	if result.State != landing.MergeHeadMoved {
-		t.Fatalf("stale pin state = %s, want head_moved", result.State)
+		t.Fatalf("moved head state = %s, want head_moved", result.State)
 	}
 	if merges := fake.Merges(7); merges != 0 {
-		t.Fatalf("stale pin merged %d times", merges)
+		t.Fatalf("moved head merged %d times", merges)
 	}
 	if puts := fake.Count("PUT", mergeCall); puts != 0 {
-		t.Fatalf("stale pin sent %d PUT calls", puts)
+		t.Fatalf("moved head sent %d PUT calls", puts)
 	}
 
 	shortFake := ghtest.New(t, repo)
@@ -691,7 +691,7 @@ func TestReviewPolicyAndHeadPin(t *testing.T) {
 		_ = newReviewFixture(t)
 	})
 	t.Run("policy", checkReviewPolicy)
-	t.Run("stale pin", checkReviewPin)
+	t.Run("head pin", checkReviewPin)
 	t.Run("modelcheck", func(t *testing.T) {
 		modelcheck.Conform(t, reviewMachine(), &reviewDriver{})
 	})

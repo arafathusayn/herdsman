@@ -8,7 +8,8 @@ option go_package = "github.com/arafathusayn/herdsman/sdk/config/v1;configv1";
 
 // Config is the whole file. It has sections only, never a bare setting.
 message Config {
-  // Short command names, each expanding to a herdsman command line.
+  // Short command names, each expanding to a herdsman command line. Not enforced
+  // yet.
   map<string, string> aliases = 1;
   Branch branch = 2;
   Commit commit = 3;
@@ -122,15 +123,17 @@ message Schema {
 message Branch {
   // A template for the branch name.
   optional string name = 1;
-  // The change types a branch name may start with.
+  // The change types a branch name may start with. Not enforced yet.
   repeated string types = 2;
 }
 
 // Commit controls commits the worktree layer makes.
 message Commit {
-  // Names the message style the generator and the checks expect.
+  // Names the message style the generator and the checks expect. Not enforced
+  // yet.
   optional string convention = 1;
   CommitGeneration generation = 2;
+  // What a commit takes from the working tree.
   StagePolicy stage = 3;
 }
 
@@ -138,8 +141,9 @@ message Commit {
 message CommitGeneration {
   // "auto", or a program reading a prompt on stdin and printing the message.
   optional string command = 1;
+  // Whether commit messages are generated.
   optional bool enabled = 2;
-  // Whether branch listings show a generated one-line summary.
+  // Whether branch listings show a generated one-line summary. Not enforced yet.
   optional bool summary = 3;
   // Added to the end of the prompt.
   optional string template_append = 4;
@@ -226,15 +230,20 @@ enum RetryPolicy {
 
 // List controls the task listing.
 message List {
-  // Extra columns, by name, each a template.
+  // Extra columns, by name, each a template. Not enforced yet.
   map<string, string> columns = 1;
 }
 
-// Merge controls how a task lands.
+// Merge controls how a task lands. No key of it is enforced yet: the values are
+// accepted and kept, and nothing acts on them.
 message Merge {
+  // Whether a landed task's worktree is removed. Not enforced yet.
   optional bool clean = 1;
+  // Where a landing goes. Not enforced yet.
   LandMode land = 2;
+  // The shape of the landed history. Not enforced yet.
   MergeStrategy strategy = 3;
+  // Whether checks must pass before a landing. Not enforced yet.
   optional bool verify = 4;
 }
 
@@ -260,29 +269,45 @@ enum LandMode {
 // protected or required join, and only the roots both files name stay granted.
 // Within the user file, the settings for one repository are laid over the
 // general ones and may be looser. The environment and flags are laid over both
-// files.
+// files. A key marked "Not enforced yet" is accepted and keeps its value, but
+// nothing acts on it: do not rely on it as a limit.
 message Policy {
   PolicyBudget budget = 1;
-  // Commands that automations may not run. Hooks are not checked against this
-  // list; what guards them is a person's approval of each command.
+  // Commands that automations may not run, and tools that `herdsman mcp`
+  // refuses. Hooks are not checked against this list; what guards them is a
+  // person's approval of each command.
   repeated string deny = 2;
+  // What a landing promises about the tree that lands: "exact" or "delegated".
+  // Not enforced yet.
   optional string landing = 3;
+  // How many agents may run at once. Not enforced yet.
   optional int32 max_agents = 4;
+  // How far agents are confined. "trusted-local", the default, adds no sandbox.
+  // "restricted" gives each agent its own clone and a sandbox, and refuses a
+  // harness it cannot confine.
   optional string profile = 5;
-  // Branch patterns that verbs must not move or delete.
+  // Branch patterns that verbs must not move or delete. Not enforced yet.
   repeated string protected = 6;
   // Folders an integrator may reach under the restricted profile. An empty list
   // grants none.
   repeated string roots = 7;
+  // Checks that must pass before a landing. Not enforced yet.
   repeated string required_checks = 8;
+  // Whether a landing needs a review: "required" or "optional". Not enforced
+  // yet.
   optional string review = 9;
 }
 
-// PolicyBudget limits one task or route.
+// PolicyBudget limits one task or route. No budget is enforced yet.
 message PolicyBudget {
+  // The most a task or route may cost, such as "5.00". Not enforced yet.
   optional string cost = 1;
+  // The most machine time a task or route may use, such as "2h". Not enforced
+  // yet.
   optional string machine = 2;
+  // The most tokens a task or route may use. Not enforced yet.
   optional int64 tokens = 3;
+  // The longest a task or route may run, such as "8h". Not enforced yet.
   optional string wall = 4;
 }
 
@@ -338,9 +363,11 @@ message Suggest {
 
 // Teardown controls how a task's processes and data stop.
 message Teardown {
+  // How a task's containers are found and stopped. Not enforced yet.
   optional string containers = 1;
-  // Seconds between the polite signal and the forced one.
+  // Seconds between the polite signal and the forced one. Not enforced yet.
   optional int32 grace = 2;
+  // When a task's container volumes are removed. Not enforced yet.
   VolumePolicy volumes = 3;
 }
 
@@ -384,6 +411,9 @@ message ExportRequest {
 
 message ExportResponse {
   bytes data = 1;
+  // The keys of the file that this build does not define. They are not in
+  // data, except when a bin file is exported as bin.
+  repeated string warnings = 2;
 }
 
 message GetRequest {

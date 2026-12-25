@@ -102,13 +102,14 @@ func (c *ackCache) valid(r *inbox.Root, box, id string) bool {
 // messages of a mailbox without a valid ack.
 func (r *Route) unacked(box string) []string {
 	rt := r.root()
+	earlier, _ := rt.EarlierMail(filepath.Base(box)) // when it cannot tell, all of them count
 	var out []string
 	for _, d := range []string{"ready", "cur"} {
 		for _, f := range inbox.MdFiles(filepath.Join(box, d)) {
 			if _, err := os.Stat(f); err != nil {
 				continue
 			}
-			if !r.acks.valid(rt, box, strings.TrimSuffix(filepath.Base(f), ".md")) {
+			if !r.acks.valid(rt, box, strings.TrimSuffix(filepath.Base(f), ".md")) && !earlier(f) {
 				out = append(out, f)
 			}
 		}

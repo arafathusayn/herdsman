@@ -48,6 +48,10 @@ func (e *Env) read(args []string) error {
 		return err
 	}
 	r := e.ch
+	earlier, err := r.EarlierMail(me)
+	if err != nil {
+		return die("%s", err.Error())
+	}
 	box := e.path(me)
 	claim := filepath.Join(box, "claim")
 	if !inbox.NoLinks(claim) {
@@ -83,18 +87,9 @@ func (e *Env) read(args []string) error {
 		if len(r.Unacked(box)) > 0 {
 			return die("acknowledge all delivered work before releasing claim")
 		}
-		released, err := os.MkdirTemp(filepath.Join(box, "tmp"), ".released.")
-		if err != nil {
-			return die("claim release failed")
+		if err := e.dropClaim(box); err != nil {
+			return err
 		}
-		_ = os.Remove(released)
-		_ = os.Rename(claim, released)
-		if inbox.Exists(claim) {
-			return die("claim release failed")
-		}
-		_ = os.Remove(filepath.Join(released, "token"))
-		_ = os.Remove(filepath.Join(released, "owner"))
-		_ = os.Remove(released)
 		fmt.Fprintln(e.Stdout, `{"type":"released"}`)
 		return nil
 	}
@@ -102,7 +97,7 @@ func (e *Env) read(args []string) error {
 		return inbox.Equal(m["to_identity"], toAny(identityObjMap(s.peer.Identity)))
 	}
 	for _, f := range inbox.MdFiles(filepath.Join(box, "ready")) {
-		if _, err := os.Stat(f); err != nil {
+		if _, err := os.Stat(f); err != nil || earlier(f) {
 			continue
 		}
 		id := strings.TrimSuffix(filepath.Base(f), ".md")
@@ -125,7 +120,7 @@ func (e *Env) read(args []string) error {
 	}
 	e.Stdout.Write(line(obj("type", "claim", "token", token)))
 	for _, f := range inbox.MdFiles(filepath.Join(box, "cur")) {
-		if _, err := os.Stat(f); err != nil {
+		if _, err := os.Stat(f); err != nil || earlier(f) {
 			continue
 		}
 		id := strings.TrimSuffix(filepath.Base(f), ".md")
@@ -150,6 +145,24 @@ func (e *Env) read(args []string) error {
 	}
 	e.Stdout.Write(line(obj("type", "summary", "pending_new", inbox.CountState(filepath.Join(box, "new")),
 		"quarantine", inbox.CountState(filepath.Join(box, "quarantine")))))
+	return nil
+}
+
+// dropClaim ends a mailbox's reader claim.
+func (e *Env) dropClaim(box string) error {
+	claim := filepath.Join(box, "claim")
+	released, err := os.MkdirTemp(filepath.Join(box, "tmp"), ".released.")
+	if err != nil {
+		return die("claim release failed")
+	}
+	_ = os.Remove(released)
+	_ = os.Rename(claim, released)
+	if inbox.Exists(claim) {
+		return die("claim release failed")
+	}
+	_ = os.Remove(filepath.Join(released, "token"))
+	_ = os.Remove(filepath.Join(released, "owner"))
+	_ = os.Remove(released)
 	return nil
 }
 

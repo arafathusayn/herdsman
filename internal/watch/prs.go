@@ -142,7 +142,17 @@ func PRs(ctx context.Context, env Env, d Deps) int {
 				continue
 			}
 			// Wake only on what needs a decision: comments, reviews, heads, state,
-			// failed checks, and the named checks reaching SUCCESS.
+			// failed checks, and the named checks reaching SUCCESS. The state and
+			// the head come first, and the limits cut only the comments and
+			// reviews: the snapshot is saved, so a line that is cut never comes
+			// again.
+			for _, first := range []string{"state", "head"} {
+				for _, l := range added.lines {
+					if _, kind := keyLine(l); kind == first {
+						events.add(fmt.Sprintf("PR %s NEW %s", n, l))
+					}
+				}
+			}
 			var checks []string
 			reason := ""
 			if added.truncated {
@@ -156,6 +166,9 @@ func PRs(ctx context.Context, env Env, d Deps) int {
 					}
 					continue
 				}
+				if _, kind := keyLine(l); kind != "" {
+					continue
+				}
 				if !events.add(fmt.Sprintf("PR %s NEW %s", n, l)) {
 					dropped = true
 					if reason == "" {
@@ -164,12 +177,7 @@ func PRs(ctx context.Context, env Env, d Deps) int {
 				}
 			}
 			for _, l := range checks {
-				if !events.add(fmt.Sprintf("PR %s NEW %s", n, l)) {
-					dropped = true
-					if reason == "" {
-						reason = events.reason
-					}
-				}
+				events.keep(fmt.Sprintf("PR %s NEW %s", n, l))
 			}
 			if added.truncated || dropped {
 				markers = append(markers, fmt.Sprintf("PR #%s delta truncated after %s", n, reason))
@@ -262,20 +270,56 @@ const (
 	deltaMaxBytes = 4 << 20
 	deltaLines    = "4096 lines"
 	deltaBytes    = "4 MiB"
+	// keyLineMax bounds the state and head lines that pass a delta limit for
+	// one pull request: a snapshot has one of each.
+	keyLineMax = 2
 )
 
 type delta struct {
 	lines     []string
+	count     int
 	bytes     int
 	truncated bool
 	reason    string
+	keys      map[string]int
 }
 
+// keyLine reports the pull request and kind of a state or head line, in a
+// snapshot line or a "PR <n> NEW <line>" event. The kind is the first word:
+// snapshotTo keeps every GitHub value on one line, so no value from GitHub
+// can start a line with another kind.
+func keyLine(l string) (pr, kind string) {
+	line := l
+	if rest, ok := strings.CutPrefix(l, "PR "); ok {
+		if n, tail, ok := strings.Cut(rest, " NEW "); ok && n != "" {
+			pr, line = n, tail
+		}
+	}
+	kind, _, _ = strings.Cut(line, " ")
+	if kind != "state" && kind != "head" {
+		return "", ""
+	}
+	return pr, kind
+}
+
+// keep adds a line that no limit cuts and that takes no room from the others.
+func (d *delta) keep(l string) { d.lines = append(d.lines, l) }
+
 func (d *delta) add(l string) bool {
+	if pr, kind := keyLine(l); kind != "" {
+		if d.keys == nil {
+			d.keys = map[string]int{}
+		}
+		if d.keys[pr] < keyLineMax {
+			d.keys[pr]++
+			d.lines = append(d.lines, l)
+			return true
+		}
+	}
 	if d.truncated {
 		return false
 	}
-	if len(d.lines) >= deltaMaxLines {
+	if d.count >= deltaMaxLines {
 		d.truncated, d.reason = true, deltaLines
 		return false
 	}
@@ -284,6 +328,7 @@ func (d *delta) add(l string) bool {
 		return false
 	}
 	d.lines = append(d.lines, l)
+	d.count++
 	d.bytes += len(l) + 1
 	return true
 }
@@ -490,13 +535,19 @@ func alt(a, b any) any {
 	return a
 }
 
+// oneLine keeps a value from GitHub on one snapshot line, so a value from
+// one kind cannot pose as a state or head line of another.
+func oneLine(s string) string {
+	return strings.NewReplacer("\r", " ", "\n", " ").Replace(s)
+}
+
 // str prints a value as jq's string interpolation does.
 func str(v any) string {
 	switch x := v.(type) {
 	case nil:
 		return "null"
 	case string:
-		return x
+		return oneLine(x)
 	case json.Number:
 		return x.String()
 	default:
@@ -691,7 +742,10 @@ func addedSince(path, next string) (delta, error) {
 	cur.next()
 	var out delta
 	keep := func() {
-		if cur.line != "" {
+		switch {
+		case strings.HasPrefix(cur.line, "check "): // few, one for each check
+			out.keep(cur.line)
+		case cur.line != "":
 			out.add(cur.line)
 		}
 		cur.next()

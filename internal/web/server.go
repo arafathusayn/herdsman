@@ -27,13 +27,11 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/afk"
-	"github.com/arafathusayn/herdsman/internal/catalog"
 	"github.com/arafathusayn/herdsman/internal/choices"
 	"github.com/arafathusayn/herdsman/internal/doctor"
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/secrets"
-	"github.com/arafathusayn/herdsman/sdk/client"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
 
@@ -136,19 +134,12 @@ func NewServer(c *herdr.Client, hub *Hub, q *Queue, cfg Config) *Server {
 	}
 	if q != nil {
 		q.redactor, q.refuseStart, q.refuseIn = cfg.Redactor, cfg.RefuseAgentStart, cfg.RefuseAgentIn
-		if cfg.DaemonSocket != "" && q.runtime == nil {
-			// Actions keyed by an execution go to the daemon's
-			// RuntimeService, through the SDK like every other surface.
-			if sdk, err := client.Dial(client.Options{Socket: cfg.DaemonSocket}); err == nil {
-				q.runtime = sdk.Runtime
-			}
-		}
 	}
 	return &Server{
 		hub: hub, queue: q, client: c, cfg: cfg, devices: newDevices(cfg.Token), assets: sub,
 		diffSlots: make(chan struct{}, 2), artifacts: newArtifacts(),
 		diffTTL: diffTTL,
-		catalog: newCatalogSource(catalog.ExecRunner), now: time.Now,
+		catalog: newCatalogSource(runAgent), now: time.Now,
 	}
 }
 
@@ -171,7 +162,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/pair", s.pairStatus)
 	mux.HandleFunc("POST /api/pair", s.pair)
 	mux.Handle("GET /api/stream", s.auth(http.HandlerFunc(s.stream)))
-	mux.Handle("GET /api/state", s.auth(http.HandlerFunc(s.stateJSON)))
 	mux.Handle("GET /api/pane/{id}", s.auth(http.HandlerFunc(s.pane)))
 	mux.Handle("GET /api/route/file", s.auth(http.HandlerFunc(s.routeFile)))
 	mux.Handle("GET /api/route/diff", s.auth(http.HandlerFunc(s.routeDiff)))
@@ -278,15 +268,29 @@ func (s *Server) auth(next http.Handler) http.Handler {
 	})
 }
 
+// apiRevision counts what the app can ask of this server. The hosted app comes
+// from another build than the server, so it compares this number with the one
+// it was built for. Raise it here and in web/src/sdk/index.ts when the app
+// starts to need something that older servers do not have.
+const apiRevision = 1
+
 type pairState struct {
-	Status  string `json:"status"` // "paired", "pairing" or "none"
-	Error   string `json:"error,omitempty"`
-	Left    int    `json:"left,omitempty"`
-	Expires string `json:"expires,omitempty"`
+	Status string `json:"status"` // "paired", "pairing" or "none"
+	// Revision is this server's apiRevision; servers from before it send none.
+	Revision int    `json:"revision"`
+	Error    string `json:"error,omitempty"`
+	Left     int    `json:"left,omitempty"`
+	Expires  string `json:"expires,omitempty"`
 	// Pair is the secret of a new pairing request, Device the secret of a
 	// newly paired browser; each is sent once, to the browser that asked.
 	Pair   string `json:"pair,omitempty"`
 	Device string `json:"device,omitempty"`
+}
+
+// writePair answers a pairing request, always with the revision.
+func writePair(w http.ResponseWriter, status int, st pairState) {
+	st.Revision = apiRevision
+	writeJSON(w, status, st)
 }
 
 const oldTokenMessage = "The token in this URL is wrong or from an older run."
@@ -297,16 +301,16 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 	// A paired browser stays paired whatever link it opens: a wrong or old
 	// token must not make it drop its device secret.
 	if s.devices.isPaired(bearer(r)) {
-		writeJSON(w, http.StatusOK, pairState{Status: "paired"})
+		writePair(w, http.StatusOK, pairState{Status: "paired"})
 		return
 	}
 	tok := r.Header.Get("X-Herdsman-Token")
 	if !s.devices.validToken(tok) {
-		writeJSON(w, http.StatusUnauthorized, pairState{Status: "none", Error: oldTokenMessage})
+		writePair(w, http.StatusUnauthorized, pairState{Status: "none", Error: oldTokenMessage})
 		return
 	}
 	if sec := r.Header.Get("X-Herdsman-Pair"); s.devices.isPending(sec) {
-		writeJSON(w, http.StatusOK, pairState{Status: "pairing"})
+		writePair(w, http.StatusOK, pairState{Status: "pairing"})
 		return
 	}
 	device := describeDevice(r.UserAgent())
@@ -314,25 +318,25 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 	// replaced since the check above.
 	sec, code, expires, err := s.devices.begin(tok, device)
 	if errors.Is(err, errOldToken) {
-		writeJSON(w, http.StatusUnauthorized, pairState{Status: "none", Error: oldTokenMessage})
+		writePair(w, http.StatusUnauthorized, pairState{Status: "none", Error: oldTokenMessage})
 		return
 	}
 	if err != nil {
-		writeJSON(w, http.StatusTooManyRequests, pairState{Status: "none", Error: err.Error()})
+		writePair(w, http.StatusTooManyRequests, pairState{Status: "none", Error: err.Error()})
 		return
 	}
 	s.cfg.OnPair(PairNotice{Code: code, Device: device, Remote: remoteIP(r.RemoteAddr), Expires: expires})
-	writeJSON(w, http.StatusOK, pairState{Status: "pairing", Expires: expires.Format(time.RFC3339), Pair: sec})
+	writePair(w, http.StatusOK, pairState{Status: "pairing", Expires: expires.Format(time.RFC3339), Pair: sec})
 }
 
 func (s *Server) pairStatus(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case s.devices.isPaired(bearer(r)):
-		writeJSON(w, http.StatusOK, pairState{Status: "paired"})
+		writePair(w, http.StatusOK, pairState{Status: "paired"})
 	case s.devices.isPending(r.Header.Get("X-Herdsman-Pair")):
-		writeJSON(w, http.StatusOK, pairState{Status: "pairing"})
+		writePair(w, http.StatusOK, pairState{Status: "pairing"})
 	default:
-		writeJSON(w, http.StatusOK, pairState{Status: "none"})
+		writePair(w, http.StatusOK, pairState{Status: "none"})
 	}
 }
 
@@ -342,7 +346,7 @@ func (s *Server) pair(w http.ResponseWriter, r *http.Request) {
 		Code string `json:"code"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, pairState{Status: "pairing", Error: "bad request"})
+		writePair(w, http.StatusBadRequest, pairState{Status: "pairing", Error: "bad request"})
 		return
 	}
 	code := strings.Map(func(c rune) rune {
@@ -365,10 +369,10 @@ func (s *Server) pair(w http.ResponseWriter, r *http.Request) {
 				s.cfg.OnRotate(e.token)
 			}
 		}
-		writeJSON(w, http.StatusForbidden, st)
+		writePair(w, http.StatusForbidden, st)
 		return
 	}
-	writeJSON(w, http.StatusOK, pairState{Status: "paired", Device: dev})
+	writePair(w, http.StatusOK, pairState{Status: "paired", Device: dev})
 }
 
 func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
@@ -431,10 +435,6 @@ var streamWriteTimeout = 30 * time.Second
 // streamPing is how often an idle stream sends a comment, so proxies keep it
 // open; tests shorten it.
 var streamPing = 15 * time.Second
-
-func (s *Server) stateJSON(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.hub.Current())
-}
 
 // pane returns the last lines of a pane, with ?format=ansi in color. The
 // ETag lets a browser that polls once a second get a bodyless 304 while
@@ -683,7 +683,7 @@ func Listen(host string, port int) (net.Listener, int, error) {
 
 // polled are the GET endpoints the app reads on its own timers; a request to
 // any other paired endpoint is the user's action or navigation (A33).
-var polled = []string{"/api/stream", "/api/state", "/api/pane/", "/api/route/diff", "/api/routes/inbox", "/api/messages", "/api/artifacts"}
+var polled = []string{"/api/stream", "/api/pane/", "/api/route/diff", "/api/routes/inbox", "/api/messages", "/api/artifacts"}
 
 // userAction says whether a paired request is the user's own: a change, or
 // a GET outside the polled endpoints (opening New route, a file, a message).

@@ -37,8 +37,9 @@ type CoreChannel interface {
 	Open(ctx context.Context, q ChannelOpen) error
 	// Enroll proposes an execution as the party named party: its registry
 	// identity is the execution's. A name whose execution was replaced is
-	// bound to the new one.
-	Enroll(ctx context.Context, route, party, role string, e runtime.Execution) error
+	// bound to the new one, in a generation of its own: the given one, or the
+	// next with zero.
+	Enroll(ctx context.Context, route, party, role string, e runtime.Execution, generation int) error
 	// Approve approves the pending pair that up's caller attested: only
 	// when it is exactly these executions under their agents' names.
 	Approve(ctx context.Context, route string, pair []runtime.Execution) error
@@ -48,7 +49,8 @@ type CoreChannel interface {
 	Handshake(ctx context.Context, route, from, to, body string) error
 	// Hold holds or lifts a party's channel.
 	Hold(ctx context.Context, route, party string, held bool) error
-	// Held reports a party's channel held.
+	// Held reports whether Hold holds a party's channel. A hold of another
+	// owner is not counted, and Hold leaves it.
 	Held(route, party string) bool
 }
 
@@ -90,7 +92,7 @@ func enrollChannel(ctx context.Context, deps Deps, d stepData, execs []runtime.E
 		return err
 	}
 	for _, e := range execs {
-		if err := ch.Enroll(ctx, d.Route, e.Agent, e.Role, e); err != nil {
+		if err := ch.Enroll(ctx, d.Route, e.Agent, e.Role, e, d.Enrollment); err != nil {
 			return fmt.Errorf("enroll %s: %w", e.Agent, err)
 		}
 	}

@@ -24,7 +24,7 @@ func Run(ctx context.Context, call route.ChannelCall) error {
 	}
 	var stdout, stderr bytes.Buffer
 	env := &message.Env{Getenv: func(k string) string { return values[k] }, Stdout: &stdout, Stderr: &stderr,
-		Client: herdr.New(call.Socket), Executable: call.Executable, Ctx: ctx}
+		Client: herdr.New(call.Socket), Executable: call.Executable, Ctx: ctx, Generation: call.Generation}
 	defer env.Release()
 	var code int
 	switch call.Action {

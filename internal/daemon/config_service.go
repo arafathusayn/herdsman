@@ -111,7 +111,11 @@ func (c *configRPC) Export(_ context.Context, r *configv1.ExportRequest) (*confi
 	if err != nil {
 		return nil, invalidConfig(err)
 	}
-	return &configv1.ExportResponse{Data: data}, nil
+	read, err := config.ReadFile(path)
+	if err != nil {
+		return nil, invalidConfig(err)
+	}
+	return &configv1.ExportResponse{Data: data, Warnings: unknownKeys(read)}, nil
 }
 
 func (c *configRPC) Get(_ context.Context, r *configv1.GetRequest) (*configv1.GetResponse, error) {
@@ -148,7 +152,7 @@ func (c *configRPC) Show(_ context.Context, r *configv1.ShowRequest) (*configv1.
 	if err != nil {
 		return nil, invalidConfig(err)
 	}
-	out := &configv1.ShowResponse{ProjectPath: result.ProjectPath, Warnings: warningLines(result.Warnings)}
+	out := &configv1.ShowResponse{ProjectPath: result.ProjectPath, Warnings: warningLines(result)}
 	for _, value := range result.Show() {
 		out.Values = append(out.Values, &configv1.ShownValue{Key: value.Key, Value: value.Value, Source: value.Source})
 	}
@@ -174,12 +178,18 @@ func (c *configRPC) Validate(_ context.Context, r *configv1.ValidateRequest) (*c
 	if err != nil {
 		return nil, invalidConfig(err)
 	}
-	return &configv1.ValidateResponse{Warnings: warningLines(result.Warnings)}, nil
+	return &configv1.ValidateResponse{Warnings: warningLines(result)}, nil
 }
 
-func warningLines(warnings []config.Warning) []string {
-	out := make([]string, 0, len(warnings))
-	for _, warning := range warnings {
+// warningLines are the unknown keys, then the policy keys nothing enforces yet.
+func warningLines(result *config.Result) []string {
+	return append(unknownKeys(result), repoconfig.Inactive(result)...)
+}
+
+// unknownKeys has one line for each key that this build does not define.
+func unknownKeys(result *config.Result) []string {
+	out := make([]string, 0, len(result.Warnings))
+	for _, warning := range result.Warnings {
 		out = append(out, strings.TrimSpace(warning.String()))
 	}
 	return out

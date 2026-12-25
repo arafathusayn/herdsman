@@ -144,12 +144,13 @@ func (e *Env) send(args []string) error {
 		source = src
 	}
 	box := e.path(to)
+	earlier, _ := e.ch.EarlierMail(to) // when it cannot tell, all of them count
 	for _, d := range []string{"new", "ready", "cur", "quarantine"} {
 		for _, f := range inbox.MdFiles(filepath.Join(box, d)) {
 			if _, err := os.Stat(f); err != nil {
 				continue
 			}
-			if e.ch.AckValid(box, strings.TrimSuffix(filepath.Base(f), ".md")) {
+			if e.ch.AckValid(box, strings.TrimSuffix(filepath.Base(f), ".md")) || earlier(f) {
 				continue
 			}
 			var m map[string]any
@@ -203,12 +204,17 @@ func (e *Env) send(args []string) error {
 		"from_identity", identityObj(me.peer.Identity), "to_identity", identityObj(recipient.Identity),
 		"time", e.unix(), "kind", kind, "reply_to", reply, "body", string(body))
 	data := pretty(env)
-	tmp, err := os.CreateTemp(filepath.Join(box, "tmp"), ".send.")
+	tmp, err := e.stage(filepath.Join(box, "tmp"), ".send.")
 	if err != nil {
 		return die("cannot stage the envelope")
 	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
+	tmpName, queued := tmp.Name(), false
+	defer func() {
+		if !queued { // once it is, the name is not this send's any more
+			_ = os.Remove(tmpName)
+			e.unstage(tmpName)
+		}
+	}()
 	_, werr := tmp.Write(data)
 	if cerr := tmp.Close(); werr != nil || cerr != nil {
 		return die("cannot stage the envelope")
@@ -227,6 +233,8 @@ func (e *Env) send(args []string) error {
 		_ = e.ch.Atomic(e.path("ids", id, "terminal.json"), pretty(obj("id", id, "state", "abandoned")))
 		return err
 	}
+	queued = true
+	e.unstage(tmpName)
 	if err := e.release(lock); err != nil {
 		return err
 	}

@@ -990,6 +990,9 @@ func (b *controlBuilder) planCoreControl() error {
 			startService(ServiceCheckpoint, "core-service:"+ServiceCheckpoint+"#"+strconv.Itoa(b.q.Generation))
 		}
 		if b.q.From == ControlStopped {
+			if err := b.beginEnrollment(); err != nil {
+				return err
+			}
 			b.add("end the route's stopping phase", effectCoreRestart, "core-restart#"+strconv.Itoa(b.q.Generation), b.base)
 			var intents []string
 			predecessors, err := LaunchIntents(append([]*ops.Operation{b.q.Start}, b.q.Earlier...))
@@ -1032,9 +1035,17 @@ func (b *controlBuilder) planCoreControl() error {
 				b.add("enroll the agents", effectCoreEnroll, "core-enroll#"+strconv.Itoa(b.q.Generation), b.with(func(d *stepData) {
 					d.Core = &coreData{Intents: intents}
 					d.Manual = manual
+					d.Enrollment = b.enrollment
 				}))
+				if b.base.Inbox != "" {
+					// The route may have been paused before it was stopped.
+					for _, name := range b.agents {
+						b.add("lift the channel hold for "+name, effectCoreChanHold, "core-unhold:"+name, b.with(func(d *stepData) { d.Name = name }))
+					}
+				}
 			}
 			for _, d := range briefs {
+				d.Enrollment = b.enrollment
 				b.add("issue "+d.Name+"'s first brief as a notice", effectCoreBrief, "core-brief:"+d.Name+"#"+strconv.Itoa(b.q.Generation), d)
 			}
 			for _, name := range []string{ServiceCheckpoint, ServiceCourier, ServiceCardWatch} {
