@@ -870,7 +870,11 @@ test("the details fold open and closed", () => {
   expect(byClass(p.el, "meta").getAttribute("hidden")).toBe("");
 });
 
-test("the terminal view takes typing and keeps keys from the page", async () => {
+// These two await sends while the panel reads the fake document, window,
+// localStorage and fetch installed on globalThis: those browser globals
+// cannot be split between concurrent tests in one process, so they run
+// serially.
+test.serial("the terminal view takes typing and keeps keys from the page", async () => {
   const p = panel();
   p.update(member, null);
   const [, termBtn] = elements(byClass(p.el, "view-switch"));
@@ -924,7 +928,7 @@ test("the terminal view takes typing and keeps keys from the page", async () => 
   expect(actions.at(-1)).toEqual({ type: "keys", pane: "p7", keys: ["esc"] });
 });
 
-test("the composer sends with Ctrl+Enter and submit, and the close button closes the panel", async () => {
+test.serial("the composer sends with Ctrl+Enter and submit, and the close button closes the panel", async () => {
   const p = panel();
   p.update(member, null, true);
   const box = elements(byClass(p.el, "composer"))[0]!;
