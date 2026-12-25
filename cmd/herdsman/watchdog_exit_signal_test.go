@@ -229,15 +229,21 @@ func TestWatchdogExitSignalDuringCleanupCheckpointer(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFile(t, filepath.Join(markers, "canceled"), 10*time.Second)
+	waiter := startWait(cmd)
 	for range 2 {
 		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 			t.Fatal(err)
 		}
 	}
+	select {
+	case err := <-waiter:
+		t.Fatalf("signal ended the checkpointer during cleanup: %v; stderr %q", err, stderr.String())
+	case <-time.After(150 * time.Millisecond):
+	}
 	if err := os.WriteFile(filepath.Join(markers, "release"), []byte("release\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, _ := waitCommand(t, cmd, 10*time.Second)
+	code, _ := waitCode(t, cmd, waiter, 10*time.Second)
 	if code != 76 {
 		t.Fatalf("checkpointer exit %d, want 76; stderr %q", code, stderr.String())
 	}
@@ -545,6 +551,11 @@ func TestWatchdogExitNoSignalPrompt(t *testing.T) {
 					if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 						t.Fatalf("signal during exit was too late: %v", err)
 					}
+					select {
+					case err := <-waiter:
+						t.Fatalf("signal ended the process during exit: %v; stderr %q", err, stderr.String())
+					case <-time.After(150 * time.Millisecond):
+					}
 					if err := os.WriteFile(exitGate+".release", []byte("go\n"), 0o600); err != nil {
 						t.Fatal(err)
 					}
@@ -639,6 +650,7 @@ func TestWatchdogExitSignalDuringCleanupWeb(t *testing.T) {
 	openWatchdogGate(t, gate)
 	waitFile(t, filepath.Join(wdDir, fmt.Sprintf("web-%d.flag", cmd.Process.Pid)), 10*time.Second)
 	waitFile(t, exitGate+".started", 10*time.Second)
+	waiter := startWait(cmd)
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
@@ -648,8 +660,13 @@ func TestWatchdogExitSignalDuringCleanupWeb(t *testing.T) {
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
+	select {
+	case err := <-waiter:
+		t.Fatalf("signal ended web during cleanup: %v; stderr %q stdout %q", err, stderr.String(), out.String())
+	case <-time.After(150 * time.Millisecond):
+	}
 	_ = conn.Close()
-	code, _ := waitCommand(t, cmd, 10*time.Second)
+	code, _ := waitCode(t, cmd, waiter, 10*time.Second)
 	if code != 76 {
 		t.Fatalf("web exit %d, want 76; stderr %q stdout %q", code, stderr.String(), out.String())
 	}

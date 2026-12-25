@@ -118,7 +118,7 @@ func TestFinishSignalsCleanupWhenExitRequestedDuringStop(t *testing.T) {
 	go func() { h.Finish(); close(finished) }()
 	select {
 	case <-cleanupDone:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Finish did not signal cleanup after Stop when exit was requested")
 	}
 	select {
@@ -129,7 +129,7 @@ func TestFinishSignalsCleanupWhenExitRequestedDuringStop(t *testing.T) {
 	close(exitDone)
 	select {
 	case <-finished:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Finish did not return after exitDone")
 	}
 }

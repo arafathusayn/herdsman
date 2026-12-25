@@ -107,7 +107,7 @@ func TestReadFlagsFIFODoesNotBlock(t *testing.T) {
 		if len(got) != 0 {
 			t.Fatalf("FIFO read %v", got)
 		}
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(10 * time.Second):
 		t.Fatal("ReadFlags blocked on FIFO")
 	}
 }

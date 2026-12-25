@@ -155,6 +155,7 @@ func startLaunchView(t *testing.T, fx launchViewFixture, slave *os.File, env ...
 	cmd.Stdin, cmd.Stdout = slave, slave
 	var stderr lockedBuffer
 	cmd.Stderr = &stderr
+	cmd.WaitDelay = 100 * time.Millisecond
 	all := append(append([]string{}, env...), "HOME="+t.TempDir(), "HERDR_SOCKET_PATH="+fx.socket)
 	cmd.Env = subprocessEnv(all...)
 	if err := cmd.Start(); err != nil {
@@ -190,6 +191,11 @@ func TestWatchdogExitLaunchViewRestoresTerminal(t *testing.T) {
 	waiter := startWait(cmd)
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("signal during launch --view exit was too late: %v", err)
+	}
+	select {
+	case err := <-waiter:
+		t.Fatalf("signal ended launch --view during exit: %v", err)
+	case <-time.After(150 * time.Millisecond):
 	}
 	if err := os.WriteFile(exitGate+".release", []byte("go\n"), 0o600); err != nil {
 		t.Fatal(err)

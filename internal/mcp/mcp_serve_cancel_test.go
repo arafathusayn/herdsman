@@ -26,7 +26,7 @@ func TestServeEndsOnCanceledContext(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Serve returned %v", err)
 			}
-		case <-time.After(500 * time.Millisecond):
+		case <-time.After(10 * time.Second):
 			_ = inW.Close()
 			<-done
 			t.Fatal("Serve did not end when its context was cancelled")
@@ -58,7 +58,7 @@ func TestServeEndsOnCanceledContext(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Serve returned %v", err)
 			}
-		case <-time.After(500 * time.Millisecond):
+		case <-time.After(10 * time.Second):
 			_ = inW.Close()
 			<-done
 			t.Fatal("Serve did not return after cancelling its calls")

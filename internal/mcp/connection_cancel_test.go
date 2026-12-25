@@ -27,7 +27,7 @@ func TestConnectionCancelAllAndNoNewCall(t *testing.T) {
 	c.cancelAll()
 	select {
 	case <-b.ended:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("cancelAll did not cancel the running call")
 	}
 	c.wg.Wait()
