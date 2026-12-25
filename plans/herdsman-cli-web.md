@@ -129,7 +129,7 @@ Done through `v0.6.0` in a stack of five pull requests, in this order: the core 
 | `messages/*.sh` | `herdsman message <action>` and `herdsman message register\|courier\|card-watch\|resume-goal\|authority\|leak-gate` |
 
 - Behavior parity first, for valid input. A script behavior that is a defect (an error on the wrong path, an ignored failure, a race, an unbounded wait) is fixed in Go with a test, not ported. Every case of the shell suites becomes a Go table test, with the fake `herdr` (as a fake socket) and the fake `gh` (still on `PATH`, because `watch-prs` keeps running `gh`).
-- Update `SKILL.md` and every reference that names a script. The README documents the binary under Web app (`README.md:305-318`) but its Install steps (`README.md:125-163`) still omit a binary step. The skill's start gate still checks only `HERDR_ENV=1` and then runs `herdsman doctor` (`skills/herdsman/SKILL.md:112-118`); adding `herdsman version` remains open.
+- Update `SKILL.md` and every reference that names a script. The README documents the binary under Web app (`README.md:305-318`) but its Install steps (`README.md:125-163`) still omit a binary step. The skill's start gate checks `HERDR_ENV=1`, then runs `herdsman version --at-least 0.7.0-rc.2` before `herdsman doctor` (`skills/herdsman/SKILL.md:112-126`, `cmd/herdsman/cmd_version.go:15-74`, `cmd/herdsman/docs_test.go:147-155`).
 - `run-check`: the route folder keeps a small `run-check.sh` wrapper that sets the route's limits and runs `exec herdsman run-check "$@"` (`skills/herdsman/references/shared-environment.md:15-20`). The binary must sit on a `PATH` that every harness sandbox can run; the shared-environment reference documents that wrapper for Codex and Claude Code sandboxes.
 - Long-running commands (`web`, `wait`, `watch`, `run-check --publish`, the checkpointer loop, the message waiter and services, the daemon) idle near zero CPU and keep memory flat: they wait on Herdr socket events instead of polling, bound their reads and prune what they remember. Bounded-cache and idle tests exist (`internal/web/hub_idle_test.go`, `internal/web/diff_cache_measure_test.go`); measured long-run resource limits on the built binary remain open (see Open release items).
 - Done: `skills/herdsman/scripts/` was deleted in the last pull request of the stack after every case ran in Go; the directory does not exist on `v0.7.0-rc.1`.
@@ -144,7 +144,6 @@ Done through `v0.6.0` in a stack of five pull requests, in this order: the core 
 ## Open release items
 
 - `v1.0.0` tag and release notes: pre-release `v0.7.0-rc.1` is tagged (`9e60fd6`); `v1.0.0` is not yet tagged.
-- `herdsman version` in the skill start gate: `skills/herdsman/SKILL.md:112-118` checks only `HERDR_ENV=1` and runs `herdsman doctor`.
 - Measured long-run resource limits on the built binary: bounded caches and idle tests exist (`internal/web/hub_idle_test.go`, `internal/web/diff_cache_measure_test.go`), but measured long-run limits remain to record.
 - CI herdr pin and recorded-event contract test: no herdr pin appears in `.github/workflows/`, and the recorded-schema contract remains open.
 - Homebrew publication verification: `.goreleaser.yaml:151-161` targets `arafathusayn/homebrew-tap`; publication and the README tap name (`arafathusayn/tap`, `README.md:310-312`) remain to verify.
