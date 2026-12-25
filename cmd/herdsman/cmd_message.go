@@ -203,9 +203,6 @@ func runMessage(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	case <-interrupted:
 		select {} // the signal's exit code, not that of the command it cut off
 	default:
+		return code
 	}
-	if wd != nil && wd.ExitRequested() {
-		select {} // the watchdog's exit code 76, not that of the command it cut off
-	}
-	return code
 }
