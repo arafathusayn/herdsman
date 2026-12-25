@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"syscall"
@@ -92,6 +93,7 @@ func configureWatchdogTestHooks() {
 		}
 	}
 	if n, err := strconv.Atoi(os.Getenv("HERDSMAN_TEST_OPEN_FDS")); err == nil && n > 0 {
+		debug.FreeOSMemory()
 		go func() {
 			dir := os.Getenv("HERDSMAN_WATCHDOG_DIR")
 			deadline := time.Now().Add(10 * time.Second)

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"testing"
@@ -52,6 +53,7 @@ func TestClientsHaveNoDescriptorCheck(t *testing.T) {
 			}
 			var stderr lockedBuffer
 			t.Setenv("HERDSMAN_WATCHDOG", "warn")
+			debug.FreeOSMemory()
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			h, code := startWatchdog(ctx, tc.command, "idle", dir, os.Getenv, &stderr, func() <-chan struct{} { cancel(); return nil }, tc.noFDS)
