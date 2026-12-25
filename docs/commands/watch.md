@@ -12,7 +12,8 @@ HERDSMAN_IMPLEMENTERS_POLL (120) and HERDSMAN_REVIEWER_POLL (60); prs
 returns on the first pull request change, or after HERDSMAN_PR_DEADLINE
 (1500) with a TICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull
 request delta over 4096 lines or 4 MiB prints one PR #<n> delta truncated
-after ... line and still updates the baseline.
+after ... line and still updates the baseline; only comments and reviews
+are cut, never a change of the state, the head or a check.
 
 Watchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.
 
@@ -34,7 +35,8 @@ HERDSMAN_IMPLEMENTERS_POLL (120) and HERDSMAN_REVIEWER_POLL (60); prs
 returns on the first pull request change, or after HERDSMAN_PR_DEADLINE
 (1500) with a TICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull
 request delta over 4096 lines or 4 MiB prints one PR #<n> delta truncated
-after ... line and still updates the baseline.
+after ... line and still updates the baseline; only comments and reviews
+are cut, never a change of the state, the head or a check.
 
 Watchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.
 
@@ -56,7 +58,8 @@ HERDSMAN_IMPLEMENTERS_POLL (120) and HERDSMAN_REVIEWER_POLL (60); prs
 returns on the first pull request change, or after HERDSMAN_PR_DEADLINE
 (1500) with a TICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull
 request delta over 4096 lines or 4 MiB prints one PR #<n> delta truncated
-after ... line and still updates the baseline.
+after ... line and still updates the baseline; only comments and reviews
+are cut, never a change of the state, the head or a check.
 
 Watchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.
 
@@ -78,7 +81,8 @@ HERDSMAN_IMPLEMENTERS_POLL (120) and HERDSMAN_REVIEWER_POLL (60); prs
 returns on the first pull request change, or after HERDSMAN_PR_DEADLINE
 (1500) with a TICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull
 request delta over 4096 lines or 4 MiB prints one PR #<n> delta truncated
-after ... line and still updates the baseline.
+after ... line and still updates the baseline; only comments and reviews
+are cut, never a change of the state, the head or a check.
 
 Watchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.
 

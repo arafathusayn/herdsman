@@ -1151,7 +1151,7 @@ func TestTakeStopsOnEveryGitFailureAndCleansUp(t *testing.T) {
 	patterns := []string{
 		"--show-object-format", "--git-path index", "ls-files -z -s", "ls-files -z --others --exclude-standard",
 		"--others --ignored", "init -q --bare", "hash-object --no-filters", "hash-object -w --stdin", "write-tree", "update-index",
-		"mktree", "commit-tree", "update-ref refs/herdsman", "bundle create", "bundle verify", "fetch", "ls-tree -r", "cat-file -e",
+		"mktree", "commit-tree", "update-ref --no-deref refs/herdsman", "bundle create", "bundle verify", "fetch", "ls-tree -r", "cat-file -e",
 	}
 	for _, pattern := range patterns {
 		t.Run(pattern, func(t *testing.T) {
@@ -1731,6 +1731,16 @@ func TestTakeStopsOnEveryPlantedFailureAndCleansUp(t *testing.T) {
 	}
 }
 
+// A ref of the snapshot's name that leads to a branch gives Take no hold on it.
+func TestTakeMakesNoBranchThroughASymbolicRef(t *testing.T) {
+	root := dirtyRepo(t)
+	runGitT(t, root, "symbolic-ref", Ref("t", "o"), "refs/heads/other")
+	_, _ = Take(context.Background(), testOptions(root, filepath.Join(t.TempDir(), "snap"), "t", "o"))
+	if refs := runGitT(t, root, "for-each-ref", "refs/heads/other"); len(refs) != 0 {
+		t.Errorf("the branch was made: %s", refs)
+	}
+}
+
 func TestTakeReportsCleanupFailures(t *testing.T) {
 	t.Run("folder", func(t *testing.T) {
 		root := dirtyRepo(t)
@@ -1744,9 +1754,9 @@ func TestTakeReportsCleanupFailures(t *testing.T) {
 	t.Run("ref", func(t *testing.T) {
 		root := dirtyRepo(t)
 		failChmod(t, BundleName)
-		failGit(t, "update-ref -d")
+		failGit(t, "update-ref --no-deref -d")
 		_, err := Take(context.Background(), testOptions(root, filepath.Join(t.TempDir(), "snap"), "t", "o"))
-		if !errors.Is(err, errPlanted) || !strings.Contains(err.Error(), "update-ref -d") {
+		if !errors.Is(err, errPlanted) || !strings.Contains(err.Error(), "update-ref --no-deref -d") {
 			t.Fatalf("err = %v", err)
 		}
 	})

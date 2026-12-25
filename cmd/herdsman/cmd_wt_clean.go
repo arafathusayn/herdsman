@@ -18,7 +18,8 @@ every path must then be captured, rebuildable or named, or nothing is removed.
 The branch is deleted only with proof that it was integrated; --delete-branch
 also accepts a branch whose every commit is patch-identical on the default one.
 --archive-only stops after the snapshot and removes nothing, so it alone lets
---force run with -y and no terminal.
+--force run with -y and no terminal. No snapshot holds the work in a submodule:
+it names each one that has some.
 
 exit codes:
   0  every selected tree was freed
@@ -53,6 +54,25 @@ type cleanPlan struct {
 	Running      []string `json:"running"`
 	BranchAction string   `json:"branch_action"`
 	PRHead       string   `json:"pull_request_head"`
+
+	HasSubmodules     bool               `json:"has_submodules"`
+	UnsavedSubmodules []unsavedSubmodule `json:"unsaved_submodules"`
+}
+
+// unsavedSubmodule is a submodule with work that a snapshot of its tree does not
+// hold.
+type unsavedSubmodule struct {
+	Submodule string   `json:"submodule"`
+	Work      []string `json:"work"`
+}
+
+// describeUnsaved names the submodules, each with the kinds of its work.
+func describeUnsaved(unsaved []unsavedSubmodule) string {
+	named := make([]string, 0, len(unsaved))
+	for _, one := range unsaved {
+		named = append(named, "the submodule "+one.Submodule+" ("+strings.Join(one.Work, "; ")+")")
+	}
+	return strings.Join(named, ", ")
 }
 
 type cleanReport struct {
@@ -67,6 +87,8 @@ type cleanReport struct {
 	Kept           []string `json:"kept"`
 	Warnings       []string `json:"warnings"`
 	Error          string   `json:"error"`
+
+	UnsavedSubmodules []unsavedSubmodule `json:"unsaved_submodules"`
 }
 
 // cleanOptions are the flags clean and down share.
@@ -163,6 +185,10 @@ func (o *cleanOptions) checkPlans(plans []cleanPlan, allowRunning bool) ([]clean
 			return nil, fmt.Sprintf("%s: %s", plan.Task, plan.Blocked)
 		case len(plan.Running) > 0 && !allowRunning:
 			return nil, fmt.Sprintf("%s still runs %s; run herdsman teardown or herdsman down first", plan.Task, strings.Join(plan.Running, ", "))
+		case plan.NeedsForce && !*o.force && !*o.archiveOnly && len(plan.UnsavedSubmodules) > 0:
+			return nil, fmt.Sprintf("%s: %s; the snapshot does not hold what these have: %s; commit and push it there, then commit the submodules in the tree", plan.Task, plan.Reason, describeUnsaved(plan.UnsavedSubmodules))
+		case plan.NeedsForce && !*o.force && !*o.archiveOnly && plan.HasSubmodules:
+			return nil, fmt.Sprintf("%s: %s; --force goes on, but the snapshot saves only which commit each submodule is at", plan.Task, plan.Reason)
 		case plan.NeedsForce && !*o.force && !*o.archiveOnly:
 			return nil, fmt.Sprintf("%s: %s; --force goes on, because the snapshot holds it", plan.Task, plan.Reason)
 		}
@@ -210,6 +236,12 @@ func printCleanReports(stdout, stderr io.Writer, reports []cleanReport) int {
 		}
 		if report.ArchiveOnly {
 			fmt.Fprintf(stdout, "%s: archived as %s, nothing removed\n", report.Task, report.Snapshot)
+			if len(report.UnsavedSubmodules) > 0 {
+				fmt.Fprintf(stdout, "  not in the snapshot: %s; commit and push it there\n", describeUnsaved(report.UnsavedSubmodules))
+			}
+			for _, warning := range report.Warnings {
+				fmt.Fprintf(stderr, "herdsman: %s: warning: %s\n", report.Task, warning)
+			}
 			continue
 		}
 		branch := "branch kept"

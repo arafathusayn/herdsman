@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/snapshot"
@@ -28,11 +29,18 @@ type Pipeline struct{ Recovery *ops.Recovery }
 
 func snapshotTask(route string) string { return "route-" + route }
 
-// dropSnapshotRef removes the ref a capture made. The bundle holds the commit,
-// and no later step of the delete or its undo reads the ref: an undo restores a
-// standalone tree, because the repository's branch is usually still checked out.
-func dropSnapshotRef(ctx context.Context, repo, task, op string) error {
-	return exec.CommandContext(ctx, "git", "-C", repo, "update-ref", "-d", "refs/herdsman/snapshot/"+task+"/"+op).Run()
+// dropLeftRef removes the ref of an interrupted capture, at whatever it holds:
+// the name has the id of the operation, and the tree it was made of still stands.
+func dropLeftRef(ctx context.Context, repo, ref string) error {
+	there, err := ops.RefExists(ctx, repo, ref)
+	if err != nil || !there {
+		return err
+	}
+	commit, err := exec.CommandContext(ctx, "git", "-C", repo, "rev-parse", "--verify", ref).Output()
+	if err != nil {
+		return err
+	}
+	return ops.DeleteRef(ctx, repo, ref, strings.TrimSpace(string(commit)))
 }
 
 // Capture builds the snapshot beside its destination, registers it, and only
@@ -44,8 +52,11 @@ func (p Pipeline) Capture(ctx context.Context, q SnapshotRequest) (err error) {
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(partial)) }()
 	task := snapshotTask(q.Route)
-	_ = dropSnapshotRef(ctx, q.Repo, task, q.Operation) // an interrupted attempt's, if any
-	if _, err := snapshot.Take(ctx, snapshot.Options{Worktree: q.Repo, Dest: partial, Task: task, Op: q.Operation}); err != nil {
+	if err := dropLeftRef(ctx, q.Repo, snapshot.Ref(task, q.Operation)); err != nil {
+		return err
+	}
+	m, err := snapshot.Take(ctx, snapshot.Options{Worktree: q.Repo, Dest: partial, Task: task, Op: q.Operation})
+	if err != nil {
 		return err
 	}
 	var res ops.Resources
@@ -70,7 +81,10 @@ func (p Pipeline) Capture(ctx context.Context, q SnapshotRequest) (err error) {
 	if err := os.Rename(partial, q.Dest); err != nil {
 		return err
 	}
-	return dropSnapshotRef(ctx, q.Repo, task, q.Operation)
+	// The bundle holds the commit, and no later step of the delete or its undo
+	// reads the ref: an undo restores a standalone tree, because the repository's
+	// branch is usually still checked out.
+	return ops.DeleteRef(ctx, q.Repo, m.SnapshotRef, m.SnapshotCommit)
 }
 
 // Verify proves the snapshot is registered and whole, and binds it to every

@@ -41,7 +41,7 @@ type treeSpec struct {
 
 // taskMarkerName is a file in the git folder of a worktree that names the
 // operation that made it.
-const taskMarkerName = "made-by-herdsman"
+const taskMarkerName = ops.TaskMarkerName
 
 // applyTree makes the worktree and marks it as made by the operation. Git's
 // hooks run before it is marked and can move another one to the path, so one that

@@ -7,6 +7,7 @@ package context
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -45,6 +46,9 @@ func Init(folder string) error {
 	if _, err := os.Lstat(filepath.Join(folder, ".git")); err != nil {
 		return fmt.Errorf("%w: %s", ErrNotGitRepo, folder)
 	}
+	if err := refuseLinkedEvents(folder); err != nil {
+		return err
+	}
 	for _, sub := range []string{KnowledgeDir, EventsDir, SuggestDir} {
 		if err := os.MkdirAll(filepath.Join(folder, sub), 0o755); err != nil {
 			return err
@@ -56,15 +60,38 @@ func Init(folder string) error {
 	return writeIfAbsent(filepath.Join(folder, ReadmeFile), readme)
 }
 
+// refuseLinkedEvents fails when the events folder is a link: git would keep the
+// link, and the events would be written outside the repository.
+func refuseLinkedEvents(folder string) error {
+	info, err := os.Lstat(filepath.Join(folder, EventsDir))
+	if err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%w: %s: its %s folder is a link", ErrNotContextRepo, folder, EventsDir)
+	}
+	return nil
+}
+
 // writeIfAbsent creates a file, leaves an existing one alone and refuses
 // anything at path that is not a regular file.
 func writeIfAbsent(path, text string) error {
-	info, err := os.Lstat(path)
-	if err == nil {
-		if !info.Mode().IsRegular() {
+	f, err := createFile(path)
+	if errors.Is(err, fs.ErrExist) {
+		info, err := os.Lstat(path)
+		if err == nil && !info.Mode().IsRegular() {
 			return fmt.Errorf("%s is not a regular file", path)
 		}
-		return nil
+		return err
 	}
-	return os.WriteFile(path, []byte(text), 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(text)
+	return errors.Join(err, f.Close())
 }
+
+// newFile creates a file that nothing has made yet, not even as a link.
+func newFile(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+}
+
+// createFile is replaced by the tests that prove what another process can do.
+var createFile = newFile

@@ -31,10 +31,23 @@ type WorktreeTask func(folder string) (slug string, ok bool, err error)
 
 // FindBinding walks up from start to the nearest folder whose config has a
 // [project] section. A folder with a config but no section does not stop it.
+// When start's own name finds nothing, the walk starts again at the folder that
+// start leads to.
 func FindBinding(start string) (Binding, bool, error) {
 	if !filepath.IsAbs(start) {
 		return Binding{}, false, fmt.Errorf("%w: folder %q is not absolute", ErrInvalid, start)
 	}
+	b, ok, err := bindingAbove(start)
+	if ok || err != nil {
+		return b, ok, err
+	}
+	if real, err := filepath.EvalSymlinks(start); err == nil && real != filepath.Clean(start) {
+		return bindingAbove(real)
+	}
+	return Binding{}, false, nil
+}
+
+func bindingAbove(start string) (Binding, bool, error) {
 	for dir := filepath.Clean(start); ; dir = filepath.Dir(dir) {
 		b, ok, err := bindingIn(dir)
 		if ok || err != nil {

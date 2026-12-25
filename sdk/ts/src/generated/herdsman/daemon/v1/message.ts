@@ -394,6 +394,28 @@ export interface Probe {
   recordedBy?: string;
 }
 
+/**
+ * OmittedTarget is what the person saw of a target file that the setup leaves
+ * out. Exactly one field is set.
+ */
+export interface OmittedTarget {
+  /**
+   * There was no file.
+   */
+  absent?: boolean;
+  /**
+   * The person approved the removal of the file with this SHA-256, in
+   * lowercase hex.
+   */
+  removeSha256?: string;
+}
+
+/**
+ * PutSetupRequest leaves a target file out with an empty JSON field. The
+ * daemon then compares the file with what the person saw, and records nothing
+ * when it differs. With no word on what they saw, it refuses if there is a
+ * file.
+ */
 export interface PutSetupRequest {
   route?: herdsman_core_v1_core.RouteId;
   rules?: string[];
@@ -407,6 +429,14 @@ export interface PutSetupRequest {
    * Check the call and return its plan, changing nothing.
    */
   dryRun?: boolean;
+  /**
+   * Set only when watch_targets_json is empty.
+   */
+  watchTargetsOmitted?: OmittedTarget;
+  /**
+   * Set only when resume_targets_json is empty.
+   */
+  resumeTargetsOmitted?: OmittedTarget;
 }
 
 export interface PutSetupResponse {
@@ -725,7 +755,11 @@ export const MessageService = {
       signature: undefined as unknown as (request: HealthRequest) => HealthResponse,
     },
     /**
-     * Shutdown asks the daemon to stop.
+     * Shutdown asks the daemon to stop. A client of another version can do so
+     * with one request, which every version accepts and which never changes: an
+     * HTTP/1.1 POST to this method's path with the content type application/json,
+     * the body {"reason":"stop"} and no Herdsman-Version header. With that header
+     * the versions must match, and a daemon in inspect mode always refuses.
      */
     shutdown: {
       path: "/rpc/herdsman.daemon.v1.MessageService/Shutdown",

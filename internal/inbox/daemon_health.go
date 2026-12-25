@@ -68,13 +68,21 @@ func DaemonHeartbeatAge(dir string, now time.Time) int64 {
 
 // DaemonLiveness is the daemon's pid as its account lock records it and
 // its heartbeat age (DaemonHeartbeatAge); "none" and -1 when no live
-// daemon of the inbox's private home holds the lock.
+// daemon of the inbox's private home holds the lock. The lock is in the
+// user's home, or in the private home itself for a daemon that was given
+// a state directory of its own (statedir.Dir.LockHome).
 func DaemonLiveness(dir string, now time.Time) (pid string, age int64) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "none", -1
+	if home, err := os.UserHomeDir(); err == nil {
+		if pid, age = livenessBy(home, dir, now); pid != "none" {
+			return pid, age
+		}
 	}
-	lock := filepath.Join(home, ".herdsman-daemon.lock")
+	return livenessBy(filepath.Dir(dir), dir, now)
+}
+
+// livenessBy is DaemonLiveness by the account lock in one folder.
+func livenessBy(lockHome, dir string, now time.Time) (pid string, age int64) {
+	lock := filepath.Join(lockHome, ".herdsman-daemon.lock")
 	l := strictObject(lock, 4096)
 	ph, ok := String(l, "private_home")
 	if !ok || ph == "" || filepath.Dir(dir) != filepath.Clean(ph) {

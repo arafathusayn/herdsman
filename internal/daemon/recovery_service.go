@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -126,7 +127,7 @@ func (s *opsService) Undo(ctx context.Context, q *daemonv1.UndoRequest) (*daemon
 	if err := s.d.restoreDeletedRoute(q.GetSnapshot()); err != nil {
 		s.d.logf("undo: the channel of the route of %s was not registered again: %v", q.GetSnapshot(), err)
 	}
-	return &daemonv1.UndoResponse{OperationId: res.Op.ID, Target: res.Target, Original: res.Original}, nil
+	return &daemonv1.UndoResponse{OperationId: res.Op.ID, Target: res.Target, Original: res.Original, Notes: res.Notes}, nil
 }
 
 // Export copies the account to a new folder.
@@ -136,11 +137,19 @@ func (s *opsService) Export(ctx context.Context, q *daemonv1.ExportRequest) (*da
 		return nil, err
 	}
 	defer done()
-	op, err := s.d.recovery.Export(run, q.GetDest())
+	op, err := s.d.recovery.Export(run, q.GetDest(), q.GetLeaveOut()...)
 	if err != nil {
 		return nil, rpcFailure(ctx, recoveryError(err))
 	}
-	return &daemonv1.ExportResponse{OperationId: op.ID, Dest: q.GetDest()}, nil
+	lost, err := ops.ExportLost(q.GetDest())
+	if err != nil {
+		return nil, rpcFailure(ctx, recoveryError(fmt.Errorf("the account was exported, but the export cannot be read back: %w", err)))
+	}
+	resp := &daemonv1.ExportResponse{OperationId: op.ID, Dest: q.GetDest()}
+	for _, s := range lost {
+		resp.LostSnapshots = append(resp.LostSnapshots, &daemonv1.LostSnapshot{Id: s.ID, Task: s.Task, Folder: s.Folder})
+	}
+	return resp, nil
 }
 
 // Import rebuilds an account in another state directory: this daemon's own

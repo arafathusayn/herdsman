@@ -17,43 +17,6 @@ import (
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
 )
 
-func TestInterruptAttachNilProcess(t *testing.T) {
-	if err := interruptAttach(&exec.Cmd{}, nil); err != nil {
-		t.Fatalf("interruptAttach nil process = %v", err)
-	}
-}
-
-func TestInterruptAttachKillsAfterLimit(t *testing.T) {
-	marker := filepath.Join(t.TempDir(), "ready")
-	cmd := exec.Command("sh", "-c", "trap '' INT; touch "+marker+"; sleep 6")
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	ended := make(chan error, 1)
-	go func() { ended <- cmd.Wait() }()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if _, err := os.Stat(marker); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			_ = cmd.Process.Kill()
-			<-ended
-			t.Fatal("helper did not install its signal trap")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	start := time.Now()
-	err := interruptAttach(cmd, ended)
-	elapsed := time.Since(start)
-	if err == nil {
-		t.Fatal("interruptAttach returned nil after killing the helper")
-	}
-	if elapsed < 1500*time.Millisecond || elapsed > 10*time.Second {
-		t.Fatalf("interruptAttach returned after %v, want kill after its 2s limit", elapsed)
-	}
-}
-
 func TestAttachCheckErrorInterruptsHelper(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("no sh")

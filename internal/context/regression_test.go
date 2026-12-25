@@ -17,7 +17,7 @@ func TestAppendPreservesCheckedActorClock(t *testing.T) {
 		t.Fatalf("fixture: %+v, %v", report, err)
 	}
 
-	added, err := Append(dir, Input{Kind: KindNote, Actor: "someone", Body: "next", Now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)})
+	added, err := Append(t.Context(), dir, Input{Kind: KindNote, Actor: "someone", Body: "next", Now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestAppendPreservesFractionalActorClock(t *testing.T) {
 	dir := newRepo(t)
 	old := newULID(time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC))
 	put(t, dir, old+eventExt, event(old, "someone", "2030-01-01T00:00:00.123456Z", ""))
-	if _, err := Append(dir, Input{Kind: KindNote, Actor: "someone", Body: "next", Now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}); err != nil {
+	if _, err := Append(t.Context(), dir, Input{Kind: KindNote, Actor: "someone", Body: "next", Now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}); err != nil {
 		t.Fatal(err)
 	}
 	report, err := Check(dir)
@@ -65,7 +65,7 @@ func TestClonesDoNotReuseULID(t *testing.T) {
 		clones[i] = newRepo(t)
 		put(t, clones[i], ahead+eventExt, shared)
 		var err error
-		if added[i], err = Append(clones[i], Input{Kind: KindNote, Actor: actor, Body: "from a clone", Now: now}); err != nil {
+		if added[i], err = Append(t.Context(), clones[i], Input{Kind: KindNote, Actor: actor, Body: "from a clone", Now: now}); err != nil {
 			t.Fatal(err)
 		}
 		if added[i].ID <= ahead {

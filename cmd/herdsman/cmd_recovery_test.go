@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,17 +18,19 @@ type fakeOps struct {
 	daemonv1.OpsService
 	undo   *daemonv1.UndoRequest
 	export *daemonv1.ExportRequest
+	notes  []string
+	lost   []*daemonv1.LostSnapshot
 	fail   error
 }
 
 func (f *fakeOps) Undo(_ context.Context, q *daemonv1.UndoRequest) (*daemonv1.UndoResponse, error) {
 	f.undo = q
-	return &daemonv1.UndoResponse{OperationId: "OP1", Target: "/x/tree", Original: true}, f.fail
+	return &daemonv1.UndoResponse{OperationId: "OP1", Target: "/x/tree", Original: true, Notes: f.notes}, f.fail
 }
 
 func (f *fakeOps) Export(_ context.Context, q *daemonv1.ExportRequest) (*daemonv1.ExportResponse, error) {
 	f.export = q
-	return &daemonv1.ExportResponse{OperationId: "OP2", Dest: q.GetDest()}, f.fail
+	return &daemonv1.ExportResponse{OperationId: "OP2", Dest: q.GetDest(), LostSnapshots: f.lost}, f.fail
 }
 
 func withFakeOps(t *testing.T, fail error) *fakeOps {
@@ -52,8 +56,13 @@ func withFakeImport(t *testing.T, fail error) *[2]string {
 
 func TestUndoVerb(t *testing.T) {
 	fake := withFakeOps(t, nil)
+	out, _, code := call(t, "undo", "OP1", "--json")
+	if code != 0 || strings.Contains(out, "notes") {
+		t.Fatalf("%d %q", code, out)
+	}
+	fake.notes = []string{"run git restore . in dep"}
 	out, errOut, code := call(t, "undo", "OP1", "--to", "/x/tree")
-	if code != 0 || !strings.Contains(out, "/x/tree") {
+	if code != 0 || out != "restored to /x/tree\n  note: run git restore . in dep\n" {
 		t.Fatalf("%d %q %q", code, out, errOut)
 	}
 	if fake.undo.GetSnapshot() != "OP1" || fake.undo.GetTarget() != "/x/tree" {
@@ -61,7 +70,8 @@ func TestUndoVerb(t *testing.T) {
 	}
 	out, _, code = call(t, "undo", "OP1", "--json")
 	var parsed map[string]any
-	if code != 0 || json.Unmarshal([]byte(out), &parsed) != nil || parsed["target"] != "/x/tree" {
+	if code != 0 || json.Unmarshal([]byte(out), &parsed) != nil || parsed["target"] != "/x/tree" ||
+		!reflect.DeepEqual(parsed["notes"], []any{"run git restore . in dep"}) {
 		t.Fatalf("%d %q", code, out)
 	}
 }
@@ -75,6 +85,36 @@ func TestExportVerbMakesTheDestinationAbsolute(t *testing.T) {
 	}
 	if dest := fake.export.GetDest(); !filepath.IsAbs(dest) || filepath.Base(dest) != "backup" {
 		t.Fatalf("dest = %q", dest)
+	}
+}
+
+// The rest was exported, so the command succeeds and still says what is not in it.
+func TestExportVerbNamesWhatItLeavesOut(t *testing.T) {
+	fake := withFakeOps(t, nil)
+	out, errOut, code := call(t, "export", "/x/backup", "--json")
+	if want := `{"operation":"OP2","destination":"/x/backup","lost_snapshots":[]}` + "\n"; code != 0 || out != want || errOut != "" {
+		t.Fatalf("%d %q %q", code, out, errOut)
+	}
+	if got := fake.export.GetLeaveOut(); len(got) != 0 {
+		t.Errorf("left out %v unasked", got)
+	}
+	fake.lost = []*daemonv1.LostSnapshot{{Id: "S1", Task: "t1", Folder: "/x/gone"}}
+	out, errOut, code = call(t, "export", "--leave-out", "S1", "/x/backup", "--leave-out", "S2")
+	if got := fake.export.GetLeaveOut(); !slices.Equal(got, []string{"S1", "S2"}) {
+		t.Errorf("left out %v", got)
+	}
+	if code != 0 || !strings.Contains(out, "OP2") {
+		t.Fatalf("%d %q %q", code, out, errOut)
+	}
+	for _, want := range []string{"S1", "t1", "/x/gone", "missing"} {
+		if !strings.Contains(errOut, want) {
+			t.Errorf("%q does not name %s", errOut, want)
+		}
+	}
+	out, errOut, code = call(t, "export", "/x/backup", "--json")
+	want := `{"operation":"OP2","destination":"/x/backup","lost_snapshots":[{"id":"S1","task":"t1","folder":"/x/gone"}]}` + "\n"
+	if code != 0 || out != want || !strings.Contains(errOut, "S1") {
+		t.Fatalf("%d %q %q", code, out, errOut)
 	}
 }
 

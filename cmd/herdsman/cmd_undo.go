@@ -18,6 +18,10 @@ path is taken. Nothing is overwritten; a conflict stops with both sides named.
 A tree that goes elsewhere while its branch has moved or is checked out in
 another worktree is restored at the recorded commit, on no branch.
 
+A note says what did not come back with the tree, such as a repository that is
+not kept with the snapshot, and what to do about it. With --json it is in
+"notes", which is left out when there is none.
+
 exit codes:
   0  restored
   1  refused or failed
@@ -59,10 +63,11 @@ func runUndo(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	}
 	if *asJSON {
 		data, err := json.Marshal(struct {
-			Operation string `json:"operation"`
-			Target    string `json:"target"`
-			Original  bool   `json:"original"`
-		}{result.GetOperationId(), result.GetTarget(), result.GetOriginal()})
+			Operation string   `json:"operation"`
+			Target    string   `json:"target"`
+			Original  bool     `json:"original"`
+			Notes     []string `json:"notes,omitempty"`
+		}{result.GetOperationId(), result.GetTarget(), result.GetOriginal(), result.GetNotes()})
 		if err != nil {
 			return fail(stderr, err)
 		}
@@ -70,5 +75,8 @@ func runUndo(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		return 0
 	}
 	fmt.Fprintln(stdout, "restored to", result.GetTarget())
+	for _, note := range result.GetNotes() {
+		fmt.Fprintln(stdout, "  note:", note)
+	}
 	return 0
 }

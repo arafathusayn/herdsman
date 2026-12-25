@@ -93,7 +93,7 @@ func newCleanRig(t *testing.T) *cleanRig {
 		Snapshot: func(ctx context.Context, q SnapshotQuery) (string, *snapshot.Manifest, error) {
 			taken++
 			id := fmt.Sprintf("s%d", taken)
-			m, err := snapshot.Take(ctx, snapshot.Options{Worktree: q.Path, Dest: filepath.Join(root, "snapshots", id), Task: q.Task, Op: id, Rebuildable: q.Rebuildable, FileCap: r.cap})
+			m, err := snapshot.Take(ctx, snapshot.Options{Worktree: q.Path, Dest: snapshot.Folder(common, id), Task: q.Task, Op: id, Rebuildable: q.Rebuildable, FileCap: r.cap})
 			return id, m, err
 		},
 		Drain: func(string) error { return nil },

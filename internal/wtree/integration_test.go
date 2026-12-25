@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/agenttest"
 	"github.com/arafathusayn/herdsman/internal/daemon"
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 	"github.com/arafathusayn/herdsman/internal/landing/ghtest"
@@ -20,7 +21,7 @@ import (
 
 func TestMain(m *testing.M) {
 	ghtest.Main()
-	os.Exit(m.Run())
+	os.Exit(agenttest.Main(m))
 }
 
 func git(t *testing.T, dir string, args ...string) string {

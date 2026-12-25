@@ -149,9 +149,9 @@ func TestSameTreeFollowsAMoveAndNothingElse(t *testing.T) {
 	}
 }
 
-// Retire removes the folder git keeps about one tree, and only while that folder
-// is still about the tree that was at the path.
-func TestRetireRemovesOnlyTheRecordOfTheTreeThatWasTaken(t *testing.T) {
+// Retire moves the folder aside that git keeps about one tree, and only while
+// that folder is still about the tree that was at the path.
+func TestRetireTakesOnlyTheRecordOfTheTreeThatWasTaken(t *testing.T) {
 	for name, test := range map[string]struct {
 		change func(t *testing.T, repo, tree string, made Identity)
 		want   string // Why the record stays; empty when it goes.
@@ -166,6 +166,12 @@ func TestRetireRemovesOnlyTheRecordOfTheTreeThatWasTaken(t *testing.T) {
 		"it is locked": {func(t *testing.T, repo, tree string, _ Identity) {
 			runGit(t, repo, "worktree", "lock", tree)
 		}, "it is locked"},
+		"its own clean locked it": {func(t *testing.T, repo, tree string, _ Identity) {
+			runGit(t, repo, "worktree", "lock", "--reason", CleanLock("one"), tree)
+		}, ""},
+		"another clean locked it": {func(t *testing.T, repo, tree string, _ Identity) {
+			runGit(t, repo, "worktree", "lock", "--reason", CleanLock("two"), tree)
+		}, "it is locked: herdsman clean two"},
 		"the folder is back": {func(t *testing.T, _, tree string, _ Identity) {
 			if err := os.Rename(tree+"-taken", tree); err != nil {
 				t.Fatal(err)
@@ -198,14 +204,15 @@ func TestRetireRemovesOnlyTheRecordOfTheTreeThatWasTaken(t *testing.T) {
 			test.change(t, repo, tree, made)
 			before, _ := os.ReadDir(filepath.Join(repo, ".git"))
 			kept := exists(made.GitDir)
-			err := made.Retire(tree, "")
+			aside := filepath.Join(t.TempDir(), "kept", "git")
+			err := made.Retire(tree, aside, CleanLock("one"))
 			if test.want == "" {
-				if err != nil || exists(made.GitDir) {
-					t.Errorf("the record stayed: %v", err)
+				if now, asideErr := IdentityOf(aside); err != nil || asideErr != nil || exists(made.GitDir) || !now.SameTree(made) {
+					t.Errorf("the record was not moved aside: %v %v", err, asideErr)
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), test.want) || exists(made.GitDir) != kept {
+			if err == nil || !strings.Contains(err.Error(), test.want) || exists(made.GitDir) != kept || exists(aside) {
 				t.Errorf("%v, want %q", err, test.want)
 			}
 			if after, _ := os.ReadDir(filepath.Join(repo, ".git")); len(after) != len(before) {

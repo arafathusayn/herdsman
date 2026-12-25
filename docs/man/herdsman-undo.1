@@ -11,6 +11,10 @@ path is taken. Nothing is overwritten; a conflict stops with both sides named.
 A tree that goes elsewhere while its branch has moved or is checked out in
 another worktree is restored at the recorded commit, on no branch.
 
+A note says what did not come back with the tree, such as a repository that is
+not kept with the snapshot, and what to do about it. With --json it is in
+"notes", which is left out when there is none.
+
 exit codes:
   0  restored
   1  refused or failed

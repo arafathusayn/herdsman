@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/agenttest"
 	"github.com/arafathusayn/herdsman/internal/commitmsg"
 	"github.com/arafathusayn/herdsman/internal/landing"
 	"github.com/arafathusayn/herdsman/internal/ledger"
@@ -33,7 +34,7 @@ func TestMain(m *testing.M) {
 		}
 		return
 	}
-	os.Exit(m.Run())
+	os.Exit(agenttest.Main(m))
 }
 
 // helperEnv makes this test binary act as a plugin named helper.

@@ -104,45 +104,39 @@ func (id Identity) IsRoot(path string) bool {
 // its submodules.
 const ModulesDir = "modules"
 
-// Retire removes what git keeps about this linked worktree, once its checkout
-// was taken from path. It removes nothing else: git's own command goes by the
-// path, where another checkout can stand by now. With modules set, the
-// repositories of the submodules are moved there first, if there are any.
-func (id Identity) Retire(path, modules string) error {
+// Retire takes from git what it keeps about this linked worktree, once its
+// checkout was taken from path, and nothing else: git's own command goes by the
+// path, where another checkout can stand by now. It is moved to aside whole,
+// because its index, its logs and the repositories of its submodules can have
+// what nothing else has. Only a lock with the caller's own reason, when it has
+// one, does not keep it.
+func (id Identity) Retire(path, aside, own string) error {
 	kept := func(reason string) error {
 		return fmt.Errorf("git's record %s of the worktree that was at %s stays: %s", id.GitDir, path, reason)
 	}
 	listed, err := listedPath(id.GitDir)
+	reason, locked := LockReason(id.GitDir)
 	switch {
 	case err != nil:
 		return kept(err.Error())
 	case !SamePlace(listed, path):
 		return kept("it is about the worktree at " + listed)
-	case exists(filepath.Join(id.GitDir, "locked")):
-		return kept("it is locked")
+	case locked && (own == "" || reason != own):
+		return kept(strings.TrimSuffix("it is locked: "+reason, ": "))
 	}
 	if now, ok := FindGitDir(path); ok && SamePlace(now, id.GitDir) {
 		return kept("a checkout there uses it")
 	}
-	// Out of git's sight first, so that what is removed is what was looked at.
-	aside, err := os.MkdirTemp(filepath.Dir(filepath.Dir(id.GitDir)), "retired-")
-	if err != nil {
+	if err := os.MkdirAll(filepath.Dir(aside), 0o700); err != nil {
 		return kept(err.Error())
 	}
-	defer os.Remove(aside)
-	moved := filepath.Join(aside, filepath.Base(id.GitDir))
-	if err := os.Rename(id.GitDir, moved); err != nil {
+	if err := os.Rename(id.GitDir, aside); err != nil {
 		return kept(err.Error())
 	}
-	if now, err := IdentityOf(moved); err != nil || !now.SameTree(id) {
-		return errors.Join(kept("it is another worktree's by now"), os.Rename(moved, id.GitDir))
+	if now, err := IdentityOf(aside); err != nil || !now.SameTree(id) {
+		return errors.Join(kept("it is another worktree's by now"), os.Rename(aside, id.GitDir))
 	}
-	if modules != "" {
-		if err := os.Rename(filepath.Join(moved, ModulesDir), modules); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return errors.Join(kept(err.Error()), os.Rename(moved, id.GitDir))
-		}
-	}
-	return os.RemoveAll(moved)
+	return nil
 }
 
 // Check refuses when the tree that stands at path is not the one with this

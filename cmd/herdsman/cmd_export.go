@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -9,14 +10,23 @@ import (
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 )
 
-const exportHelp = `usage: herdsman export <destination>
+const exportHelp = `usage: herdsman export <destination> [--leave-out <snapshot-id>]... [--json]
 
 Copies the whole account to a new folder: every database, every snapshot the
 records name and the rest of the state directory. Other operations wait until
 it ends. The folder appears complete or not at all.
 
+The repositories that clean keeps with a snapshot, those of submodules and of a
+task's own clone, are not in it: they stay in the project's repository. An undo
+from the export says so, and what to fetch.
+
+A snapshot whose folder is missing stops the export, which names all of them:
+connect the volume that they are on and export again. If they are gone for good,
+name each with --leave-out. The export goes on without those, and names them on
+standard error, in its export.json and with --json.
+
 exit codes:
-  0  exported
+  0  exported, also without the snapshots of --leave-out
   1  refused or failed
   2  bad usage
 `
@@ -27,6 +37,9 @@ func init() {
 
 func runExport(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	fs := verbFlags("export", stderr)
+	asJSON := fs.Bool("json", false, "print the result as JSON")
+	var without repeatedFlag
+	fs.Var(&without, "leave-out", "the id of a snapshot that is gone for good; repeatable")
 	positional, _, err := parseVerb(fs, args)
 	if err != nil {
 		return 2
@@ -43,10 +56,34 @@ func runExport(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	defer closeService()
-	result, err := service.Export(context.Background(), &daemonv1.ExportRequest{Dest: dest})
+	result, err := service.Export(context.Background(), &daemonv1.ExportRequest{Dest: dest, LeaveOut: without})
 	if err != nil {
 		return fail(stderr, err)
 	}
+	lost := []lostSnapshot{}
+	for _, s := range result.GetLostSnapshots() {
+		lost = append(lost, lostSnapshot{ID: s.GetId(), Task: s.GetTask(), Folder: s.GetFolder()})
+		fmt.Fprintf(stderr, "herdsman: warning: snapshot %s of task %s was left out: its folder %s is missing\n", s.GetId(), s.GetTask(), s.GetFolder())
+	}
+	if *asJSON {
+		data, err := json.Marshal(struct {
+			Operation     string         `json:"operation"`
+			Destination   string         `json:"destination"`
+			LostSnapshots []lostSnapshot `json:"lost_snapshots"`
+		}{result.GetOperationId(), dest, lost})
+		if err != nil {
+			return fail(stderr, err)
+		}
+		fmt.Fprintln(stdout, string(data))
+		return 0
+	}
 	fmt.Fprintf(stdout, "exported to %s (operation %s)\n", dest, result.GetOperationId())
 	return 0
+}
+
+// lostSnapshot is a snapshot that an export left out, as --json prints it.
+type lostSnapshot struct {
+	ID     string `json:"id"`
+	Task   string `json:"task"`
+	Folder string `json:"folder"`
 }

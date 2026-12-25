@@ -558,6 +558,11 @@ export interface ExportRequest {
 
 export interface ExportResponse {
   data?: string;
+  /**
+   * The keys of the file that this build does not define. They are not in
+   * data, except when a bin file is exported as bin.
+   */
+  warnings?: string[];
 }
 
 export interface GetRequest {

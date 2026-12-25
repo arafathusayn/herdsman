@@ -173,13 +173,14 @@ func runMessage(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		wd = h
 		defer wd.Finish()
 	}
-	// As the scripts' traps: an interrupted command frees its locks and
-	// exits 130, 143 or 129. During a watchdog exit the watchdog owns the
-	// exit and code 76.
+	// As the scripts' traps: an interrupted command frees its locks, removes
+	// what it staged and exits 130, 143 or 129. A second signal ends it at
+	// once. During a watchdog exit the watchdog owns the exit and code 76.
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer close(sigs)
 	defer signal.Stop(sigs)
+	interrupted := make(chan struct{})
 	go func() {
 		s, ok := <-sigs
 		if !ok {
@@ -189,11 +190,22 @@ func runMessage(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 			release()
 			return
 		}
+		signal.Stop(sigs)
+		close(interrupted)
 		var stop func()
 		if wd != nil {
 			stop = wd.Finish
 		}
 		os.Exit(messageSignalExit(s, release, stop))
 	}()
-	return e.Main(args)
+	code := e.Main(args)
+	select {
+	case <-interrupted:
+		select {} // the signal's exit code, not that of the command it cut off
+	default:
+	}
+	if wd != nil && wd.ExitRequested() {
+		select {} // the watchdog's exit code 76, not that of the command it cut off
+	}
+	return code
 }

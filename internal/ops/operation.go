@@ -362,10 +362,25 @@ func (op *Operation) started() bool {
 	return false
 }
 
+// probeGrace is how much longer the probe of a failed step may run once its
+// caller has ended. A daemon that stops waits for it, and whoever stopped the
+// daemon waits ten seconds.
+const probeGrace = 5 * time.Second
+
+// outlast returns a context that ends a grace after ctx does.
+func outlast(ctx context.Context, grace time.Duration) (context.Context, context.CancelFunc) {
+	own, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() { time.AfterFunc(grace, cancel) })
+	return own, func() { stop(); cancel() }
+}
+
 // afterFailure asks the probe what a failed Apply left behind. It reports
-// whether the operation may go on.
+// whether the operation may go on. The Apply may have failed because its context
+// ended, so the probe has one that ends later.
 func (e *Engine) afterFailure(ctx context.Context, op *Operation, st Step, aerr error) (bool, error) {
-	v, detail, err := e.opt.Effects[st.Effect].Probe(ctx, st)
+	pctx, cancel := outlast(ctx, probeGrace)
+	defer cancel()
+	v, detail, err := e.opt.Effects[st.Effect].Probe(pctx, st)
 	if err != nil {
 		v, detail = Unknown, err.Error()
 	}

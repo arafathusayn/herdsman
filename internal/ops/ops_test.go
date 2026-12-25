@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
@@ -474,6 +475,79 @@ func TestCancelledContextStopsBetweenSteps(t *testing.T) {
 	if _, err := e.Drive(ctx, op.ID); !errors.Is(err, context.Canceled) || fx.applied != 0 {
 		t.Fatalf("%v applied %d", err, fx.applied)
 	}
+}
+
+// cutOff is an effect whose caller ends during Apply. Its probe can tell what
+// was left behind only while its own context lasts.
+type cutOff struct {
+	end     context.CancelFunc
+	verdict ops.Verdict
+	applied int
+}
+
+func (c *cutOff) Apply(ctx context.Context, _ ops.Step) error {
+	c.applied++
+	c.end()
+	return ctx.Err()
+}
+
+func (c *cutOff) Probe(ctx context.Context, _ ops.Step) (ops.Verdict, string, error) {
+	return c.verdict, "", ctx.Err()
+}
+
+func TestAStepThatItsCallersEndCutsOffIsStillProbed(t *testing.T) {
+	for verdict, want := range map[ops.Verdict]struct {
+		op   ops.OpState
+		step ops.StepState
+	}{
+		ops.Matches: {ops.OpRunning, ops.StepDone},
+		ops.Absent:  {ops.OpFailed, ops.StepPending},
+	} {
+		t.Run(verdict.String(), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			fx, next := &cutOff{end: cancel, verdict: verdict}, &scripted{}
+			e, _ := openEngine(t, ops.Options{Effects: map[string]ops.Effect{"fx": fx, "next": next}})
+			spec := oneStep(ops.RetryNever)
+			spec.Steps = append(spec.Steps, ops.StepSpec{Name: "n", Effect: "next", Key: "agent-b", Spec: "{}", Retry: ops.RetryNever})
+			op, err := e.Submit(ctx, spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = e.Drive(ctx, op.ID)
+			got, err := e.Get(op.ID)
+			if err != nil || got.State != want.op || got.Steps[0].State != want.step || next.applied != 0 {
+				t.Fatalf("%v: %s, step %s, %q, next applied %d", err, got.State, got.Steps[0].State, got.Reason, next.applied)
+			}
+			if err := e.Recover(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got, err = e.Get(op.ID); err != nil || verdict == ops.Matches && (got.State != ops.OpDone || next.applied != 1) || fx.applied != 1 {
+				t.Errorf("%v: %s, applied %d and %d", err, got.State, fx.applied, next.applied)
+			}
+		})
+	}
+}
+
+func TestTheProbeOfACutOffStepHasADeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		own, release := ops.OutlastForTest(ctx, 5*time.Second)
+		defer release()
+		time.Sleep(time.Hour)
+		if own.Err() != nil {
+			t.Fatal("it ended before its caller")
+		}
+		cancel()
+		time.Sleep(4 * time.Second)
+		if own.Err() != nil {
+			t.Error("it ended with its caller")
+		}
+		time.Sleep(2 * time.Second)
+		if own.Err() == nil {
+			t.Error("it has no end")
+		}
+	})
 }
 
 func TestSchemaFileMatchesTheShippedMigration(t *testing.T) {

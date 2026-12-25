@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,104 @@ import (
 	"github.com/arafathusayn/herdsman/internal/inbox"
 	"github.com/arafathusayn/herdsman/internal/inbox/inboxtest"
 )
+
+// testHoldWrite names the channel file whose write a command started by a
+// test stops at, and testHeldMark the file it creates once it has stopped.
+const (
+	testHoldWrite = "HERDSMAN_TEST_HOLD_WRITE"
+	testHeldMark  = "HERDSMAN_TEST_HELD_MARK"
+)
+
+func holdWrite(name, mark string) {
+	if name == "" {
+		return
+	}
+	inbox.SetFileOps(inbox.FileOps{Rename: func(from, to string) error {
+		if filepath.Base(to) == name {
+			_ = os.WriteFile(mark, nil, 0o600)
+			time.Sleep(10 * time.Second)
+		}
+		return os.Rename(from, to)
+	}})
+}
+
+// startHeldSend starts a `herdsman message send` that stops at the write of
+// the file named hold, and returns it with its standard error.
+func startHeldSend(t *testing.T, c *inboxtest.Case, hold, kind string) (*exec.Cmd, *bytes.Buffer) {
+	t.Helper()
+	srv := herdrtest.Start(t)
+	fx := herdrtest.Serve(srv)
+	c.Enroll("sender-pane", "sender-session", "receiver-pane", "receiver-session")
+	for _, a := range []map[string]any{herdrtest.Agent("sender-pane", "sender-session"), herdrtest.Agent("receiver-pane", "receiver-session")} {
+		fx.SetAgent(a["pane_id"].(string), a)
+	}
+	body, mark := filepath.Join(c.Base, "body.txt"), filepath.Join(c.Base, "held")
+	c.Write(body, "full brief\n")
+	cmd := exec.Command(os.Args[0], "message", "send", inboxtest.Orchestrator, body, kind)
+	cmd.Env = append(append(os.Environ(), c.Env()...), "HERDSMAN_TEST_MAIN=1", "HERDR_SOCKET_PATH="+srv.Socket,
+		"HERDR_PANE_ID=sender-pane", "HERDSMAN_NAME="+inboxtest.Adjutant, testHoldWrite+"="+hold, testHeldMark+"="+mark)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	for deadline := time.Now().Add(10 * time.Second); !inbox.Exists(mark); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the send never wrote %s", hold)
+		}
+	}
+	return cmd, &stderr
+}
+
+// An interrupted send removes the envelope it staged, and no other file that
+// is staged beside it.
+func TestMessageSignalRemovesItsStagedEnvelope(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
+		t.Run(sig.String(), func(t *testing.T) {
+			c := inboxtest.New(t)
+			box := filepath.Join(c.Dir, inboxtest.Orchestrator)
+			other := filepath.Join(box, "tmp", ".send.other")
+			c.Write(other, "another sender's\n")
+			cmd, stderr := startHeldSend(t, c, "envelope", "brief")
+			staged := func() []string {
+				all, _ := filepath.Glob(filepath.Join(box, "tmp", ".send.*"))
+				return all
+			}
+			if n := len(staged()); n != 2 {
+				t.Fatalf("%d staged files, want the send's and the other", n)
+			}
+			_ = cmd.Process.Signal(sig)
+			err := cmd.Wait()
+			if code := cmd.ProcessState.ExitCode(); code != 128+int(sig) {
+				t.Errorf("exit %d (%v), want %d", code, err, 128+int(sig))
+			}
+			if left := staged(); len(left) != 1 || left[0] != other {
+				t.Errorf("staged files after the signal: %q, want only %q", left, other)
+			}
+			if inbox.Exists(filepath.Join(c.Dir, inbox.ChannelLock)) {
+				t.Error("the queue lock is left behind")
+			}
+			if stderr.Len() > 0 {
+				t.Errorf("an interrupted send printed %q", stderr)
+			}
+		})
+	}
+}
+
+// The first signal waits for a publication in progress; the second does not.
+func TestMessageSecondSignalEndsAtOnce(t *testing.T) {
+	c := inboxtest.New(t)
+	c.Write(filepath.Join(c.Dir, "state", "exposure-pending", "1.json"), `{"agents":[],"time":1}`+"\n")
+	cmd, _ := startHeldSend(t, c, "boundary-tainted", "side_agent_data")
+	_ = cmd.Process.Signal(syscall.SIGTERM)
+	time.Sleep(300 * time.Millisecond)
+	_ = cmd.Process.Signal(syscall.SIGINT)
+	_ = cmd.Wait()
+	if st, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); !ok || !st.Signaled() || st.Signal() != syscall.SIGINT {
+		t.Errorf("the send ended with %v, want the second signal", cmd.ProcessState)
+	}
+}
 
 // A running herdsman message courier that gets INT, TERM or HUP frees its
 // courier lock and exits 128+signal, as the script's traps do.
