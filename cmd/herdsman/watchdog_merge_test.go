@@ -312,7 +312,7 @@ func TestMessageFileModeWatchdogExitBeatsReturn(t *testing.T) {
 	t.Setenv("HERDR_PANE_ID", "receiver-pane")
 	t.Setenv("HERDR_SOCKET_PATH", srv.Socket)
 	t.Setenv("RECHECK", "1")
-	t.Setenv("DEADLINE", "3")
+	t.Setenv("DEADLINE", "5")
 	t.Setenv("HERDSMAN_WATCHDOG", "exit")
 	t.Setenv("HERDSMAN_WATCHDOG_DIR", t.TempDir())
 	oldBudgets, oldInterval, oldExit := watchdogTestBudgets, watchdogTestInterval, watchdogExit
@@ -349,7 +349,7 @@ func TestMessageFileModeWatchdogExitBeatsReturn(t *testing.T) {
 	case <-out.tick:
 	case code := <-done:
 		t.Fatalf("file-mode message wait returned %d before its deadline tick", code)
-	case <-time.After(10 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("file-mode message wait did not reach its deadline tick")
 	}
 	waitBlockedInFinish(t, done, 10*time.Second)

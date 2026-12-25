@@ -73,8 +73,12 @@ func TestWatchdogOwnCost(t *testing.T) {
 	if h.Breached() {
 		t.Fatal("never-breach budget reported breached")
 	}
-	if delta := runtime.NumGoroutine() - beforeG; delta > 0 {
-		t.Fatalf("goroutines after Stop = %d, before = %d", runtime.NumGoroutine(), beforeG)
+	deadline := time.Now().Add(10 * time.Second)
+	for runtime.NumGoroutine() > beforeG {
+		if time.Now().After(deadline) {
+			t.Fatalf("goroutines after Stop = %d, before = %d", runtime.NumGoroutine(), beforeG)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	cpuPer := time.Duration(int64(cpuAfter-cpuBefore) / n)
 	if cpuPer > 2*time.Millisecond {

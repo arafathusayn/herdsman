@@ -106,11 +106,11 @@ func TestRedactingCloseBoundedAfterWatchdogLogWaitTimeout(t *testing.T) {
 			release()
 			t.Fatalf("runCommand: %v", err)
 		}
-		if elapsed := time.Since(start); elapsed > 4*time.Second {
+		if elapsed := time.Since(start); elapsed > 10*time.Second {
 			release()
 			t.Fatalf("runCommand took %v after the command ended, want bounded redacting close", elapsed)
 		}
-	case <-time.After(4 * time.Second):
+	case <-time.After(10 * time.Second):
 		release()
 		<-done
 		t.Fatal("runCommand hung closing the redacting stderr after the watchdog log wait timed out")

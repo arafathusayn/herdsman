@@ -674,9 +674,6 @@ func TestWatchdogExitSignalDuringCleanupWeb(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitWebRefuses(t, hostport)
-	if err := os.WriteFile(exitGate+".release", []byte("go\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
@@ -684,6 +681,9 @@ func TestWatchdogExitSignalDuringCleanupWeb(t *testing.T) {
 	case err := <-waiter:
 		t.Fatalf("signal ended web during cleanup: %v; stderr %q stdout %q", err, stderr.String(), out.String())
 	case <-time.After(150 * time.Millisecond):
+	}
+	if err := os.WriteFile(exitGate+".release", []byte("go\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	_ = conn.Close()
 	code, _ := waitCode(t, cmd, waiter, 10*time.Second)
