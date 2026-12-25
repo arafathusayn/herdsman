@@ -111,6 +111,11 @@ func TestMessageWatchdogExitBeatsCommandReturn(t *testing.T) {
 		t.Fatal("the watchdog did not request exit 76")
 	}
 	waitBlockedInFinish(t, done, 10*time.Second)
+	select {
+	case code := <-done:
+		t.Fatalf("message wait returned %d while exit 76 was still pending", code)
+	case <-time.After(200 * time.Millisecond):
+	}
 	close(releaseExit)
 	select {
 	case <-done:
@@ -237,7 +242,7 @@ func TestWatchdogExitAndDaemonSocketStopTogether(t *testing.T) {
 	select {
 	case err := <-waiter:
 		t.Fatalf("the process ended before the exit 76 gate opened: %v; stderr %q", err, stderr.String())
-	default:
+	case <-time.After(200 * time.Millisecond):
 	}
 	if err := os.WriteFile(exitGate+".release", []byte("go\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -307,7 +312,7 @@ func TestMessageFileModeWatchdogExitBeatsReturn(t *testing.T) {
 	t.Setenv("HERDR_PANE_ID", "receiver-pane")
 	t.Setenv("HERDR_SOCKET_PATH", srv.Socket)
 	t.Setenv("RECHECK", "1")
-	t.Setenv("DEADLINE", "1")
+	t.Setenv("DEADLINE", "3")
 	t.Setenv("HERDSMAN_WATCHDOG", "exit")
 	t.Setenv("HERDSMAN_WATCHDOG_DIR", t.TempDir())
 	oldBudgets, oldInterval, oldExit := watchdogTestBudgets, watchdogTestInterval, watchdogExit
@@ -348,6 +353,11 @@ func TestMessageFileModeWatchdogExitBeatsReturn(t *testing.T) {
 		t.Fatal("file-mode message wait did not reach its deadline tick")
 	}
 	waitBlockedInFinish(t, done, 10*time.Second)
+	select {
+	case code := <-done:
+		t.Fatalf("file-mode message wait returned %d while exit 76 was pending", code)
+	case <-time.After(200 * time.Millisecond):
+	}
 	release()
 	select {
 	case code := <-done:

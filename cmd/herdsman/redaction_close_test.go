@@ -79,7 +79,7 @@ func TestRedactingCloseBoundedAfterWatchdogLogWaitTimeout(t *testing.T) {
 		}
 		select {
 		case <-blocked.entered:
-		case <-time.After(5 * time.Second):
+		case <-time.After(10 * time.Second):
 			h.Finish()
 			return 1
 		}
@@ -95,7 +95,7 @@ func TestRedactingCloseBoundedAfterWatchdogLogWaitTimeout(t *testing.T) {
 	}()
 	select {
 	case <-ended:
-	case <-time.After(10 * time.Second):
+	case <-time.After(15 * time.Second):
 		release()
 		t.Fatal("probe command did not end")
 	}

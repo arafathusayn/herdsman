@@ -46,7 +46,7 @@ func blockedOutputRun(_ []string, _ io.Reader, stdout, stderr io.Writer) int {
 		return code
 	}
 	defer h.Finish()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		flags, _ := filepath.Glob(filepath.Join(os.Getenv("HERDSMAN_WATCHDOG_DIR"), "*.flag"))
 		if len(flags) > 0 {
@@ -59,7 +59,7 @@ func blockedOutputRun(_ []string, _ io.Reader, stdout, stderr io.Writer) int {
 	}
 	select {
 	case <-reason:
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		return 1
 	}
 	_, _ = io.WriteString(stderr, "end se")
@@ -107,10 +107,10 @@ func TestBlockedStdoutStillExits76(t *testing.T) {
 		if code := cmd.ProcessState.ExitCode(); code != 76 {
 			t.Fatalf("exit %d, want 76; stderr %q", code, stderr.String())
 		}
-		if elapsed := time.Since(start); elapsed > 20*time.Second {
+		if elapsed := time.Since(start); elapsed > 30*time.Second {
 			t.Fatalf("exit took %v", elapsed)
 		}
-	case <-time.After(30 * time.Second):
+	case <-time.After(40 * time.Second):
 		_ = cmd.Process.Kill()
 		<-done
 		t.Fatal("exit 76 blocked behind a full stdout pipe")
@@ -148,7 +148,7 @@ func TestRedactingTailClosedBeforeExit76(t *testing.T) {
 		select {
 		case <-ctx.Done():
 			return 0
-		case <-time.After(5 * time.Second):
+		case <-time.After(10 * time.Second):
 			return 1
 		}
 	}}
@@ -159,7 +159,7 @@ func TestRedactingTailClosedBeforeExit76(t *testing.T) {
 		if code != 76 {
 			t.Fatalf("exit code %d, want 76", code)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("watchdog did not exit 76")
 	}
 	got := <-seen

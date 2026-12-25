@@ -356,7 +356,7 @@ func runWatchdogExitDaemon(t *testing.T, signalDuring, inspect bool) {
 	var flagAt time.Time
 	var waiter <-chan error
 	if signalDuring {
-		flagAt = waitAnyFlagTime(t, filepath.Join(ph, "watchdog"), 10*time.Second)
+		waitAnyFlagTime(t, filepath.Join(ph, "watchdog"), 10*time.Second)
 		waitFile(t, exitGate+".started", 10*time.Second)
 		waiter = startWait(cmd)
 		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
@@ -380,11 +380,12 @@ func runWatchdogExitDaemon(t *testing.T, signalDuring, inspect bool) {
 		select {
 		case err := <-waiter:
 			t.Fatalf("signal ended daemon during exit: %v", err)
-		default:
+		case <-time.After(200 * time.Millisecond):
 		}
 		if err := os.WriteFile(exitGate+".release", []byte("go\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		flagAt = time.Now()
 	} else {
 		flagAt = waitAnyFlagTime(t, filepath.Join(ph, "watchdog"), 10*time.Second)
 	}
