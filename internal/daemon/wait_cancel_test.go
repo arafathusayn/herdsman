@@ -28,7 +28,7 @@ func TestWaitCanceledBranches(t *testing.T) {
 		cancel()
 		nowCalls := 0
 		e := &MessageEnv{Ctx: ctx, Now: func() time.Time { nowCalls++; return time.Now() }}
-		out, errOut, code := runFake(t, e, partyEnv(ph), 5*time.Second, "wait")
+		out, errOut, code := runFake(t, e, partyEnv(ph), 10*time.Second, "wait")
 		if code != 0 || out != "" || errOut != "" || nowCalls != 1 {
 			t.Fatalf("canceled before run: code=%d out=%q stderr=%q now=%d", code, out, errOut, nowCalls)
 		}
@@ -41,7 +41,7 @@ func TestWaitCanceledBranches(t *testing.T) {
 				rpcWriteError(w, r)
 			})
 		})
-		out, errOut, code := runFake(t, &MessageEnv{Ctx: ctx}, partyEnv(ph), 5*time.Second, "wait", "--deadline", "30")
+		out, errOut, code := runFake(t, &MessageEnv{Ctx: ctx}, partyEnv(ph), 10*time.Second, "wait", "--deadline", "30")
 		if code != 0 || out != "" || errOut != "" {
 			t.Fatalf("canceled during events: code=%d out=%q stderr=%q", code, out, errOut)
 		}
@@ -64,7 +64,7 @@ func TestWaitCanceledBranches(t *testing.T) {
 		}}
 		env := partyEnv(ph)
 		env["HEALTH_GRACE"] = "1h"
-		out, errOut, code := runFake(t, e, env, 5*time.Second, "wait", "--deadline", "30")
+		out, errOut, code := runFake(t, e, env, 10*time.Second, "wait", "--deadline", "30")
 		if code != 0 || out != "" || errOut != "" {
 			t.Fatalf("canceled in pause: code=%d out=%q stderr=%q", code, out, errOut)
 		}

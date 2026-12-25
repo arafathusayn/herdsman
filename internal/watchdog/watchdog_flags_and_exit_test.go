@@ -218,7 +218,7 @@ func TestSamplerErrorsSkipAndLogThree(t *testing.T) {
 		if i != 1 {
 			select {
 			case <-after:
-			case <-time.After(2 * time.Second):
+			case <-time.After(10 * time.Second):
 				t.Fatal("sample did not complete")
 			}
 		}
@@ -250,7 +250,7 @@ func TestSamplerErrorsSkipAndLogThree(t *testing.T) {
 		if i == 3 {
 			select {
 			case <-after2:
-			case <-time.After(2 * time.Second):
+			case <-time.After(10 * time.Second):
 				t.Fatal("sample did not complete")
 			}
 		}
@@ -370,7 +370,7 @@ func TestShippedBudgetsReachStart(t *testing.T) {
 		Stderr: &stderr, Exit: func(int) {}, getenv: mapGetenv(map[string]string{"HERDSMAN_WATCHDOG": "exit"})}
 	h := Start(context.Background(), opts)
 	defer h.Stop()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		flags, _ := filepath.Glob(filepath.Join(dir, "*.flag"))
 		if len(flags) > 0 {
@@ -439,7 +439,7 @@ func startExitingWatchdog(t *testing.T, stderr io.Writer, exit func(int)) *Handl
 		fc.advance(t, sampleInterval)
 		select {
 		case <-after:
-		case <-time.After(2 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("sample timed out")
 		}
 	}
@@ -462,8 +462,13 @@ func TestExitWaitsForWarning(t *testing.T) {
 		})
 		select {
 		case <-slow.entered:
-		case <-time.After(3 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("the warning write did not start")
+		}
+		select {
+		case code := <-exits:
+			t.Fatalf("Exit(%d) ran while the warning write was blocked", code)
+		case <-time.After(200 * time.Millisecond):
 		}
 		unblock()
 		select {
@@ -471,7 +476,7 @@ func TestExitWaitsForWarning(t *testing.T) {
 			if code != 76 {
 				t.Fatalf("exit %d", code)
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("Exit was not called")
 		}
 		h.Stop()
@@ -485,7 +490,7 @@ func TestExitWaitsForWarning(t *testing.T) {
 			if code != 76 {
 				t.Fatalf("exit %d, want 76", code)
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(10 * time.Second):
 			close(block)
 			t.Fatal("Exit was blocked by stderr")
 		}

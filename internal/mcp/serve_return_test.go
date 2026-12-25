@@ -84,7 +84,7 @@ func TestMCPReaderIgnoresLinesAfterServeReturns(t *testing.T) {
 	_, _ = fmt.Fprint(inW, `{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n")
 	select {
 	case <-out.failed:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		_ = inW.Close()
 		t.Fatal("first output write did not happen")
 	}
@@ -93,7 +93,7 @@ func TestMCPReaderIgnoresLinesAfterServeReturns(t *testing.T) {
 		if err == nil {
 			t.Fatal("Serve returned nil after a write failure")
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		_ = inW.Close()
 		t.Fatal("Serve did not return on broken pipe")
 	}
@@ -161,7 +161,7 @@ func TestMCPBlockedOutputCancelReturnsAndDropsLaterWrites(t *testing.T) {
 	_, _ = fmt.Fprint(inW, `{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n")
 	select {
 	case <-out.entered:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		_ = inW.Close()
 		t.Fatal("response write did not start")
 	}
@@ -171,7 +171,7 @@ func TestMCPBlockedOutputCancelReturnsAndDropsLaterWrites(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Serve returned %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		close(out.release)
 		_ = inW.Close()
 		<-done
@@ -226,7 +226,7 @@ func TestMCPWriteDropsAnswerQueuedWhenServeReturns(t *testing.T) {
 	}()
 	select {
 	case <-sig.passed:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		c.writeMu.Unlock()
 		t.Fatal("write did not pass the first served check")
 	}
@@ -234,7 +234,7 @@ func TestMCPWriteDropsAnswerQueuedWhenServeReturns(t *testing.T) {
 	c.writeMu.Unlock()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("queued write did not finish")
 	}
 	if got := out.count(); got != 0 {

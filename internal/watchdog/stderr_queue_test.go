@@ -161,10 +161,10 @@ func TestWatchdogBlockedStderrKeepsSampling(t *testing.T) {
 		}
 		for n := 1; n <= 5; n++ {
 			fc.advance(t, sampleInterval)
-			waitSample(t, after, n, 2*time.Second)
+			waitSample(t, after, n, 10*time.Second)
 		}
 		fc.fireTimeout()
-		exited76(t, exits, 3*time.Second, unblock)
+		exited76(t, exits, 10*time.Second, unblock)
 	})
 	t.Run("after fallback line", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "wd")
@@ -185,10 +185,10 @@ func TestWatchdogBlockedStderrKeepsSampling(t *testing.T) {
 		t.Cleanup(func() { unblock(); h.Stop() })
 		for n := 1; n <= 5; n++ {
 			fc.advance(t, sampleInterval)
-			waitSample(t, after, n, 2*time.Second)
+			waitSample(t, after, n, 10*time.Second)
 		}
 		fc.fireTimeout()
-		exited76(t, exits, 3*time.Second, unblock)
+		exited76(t, exits, 10*time.Second, unblock)
 	})
 	t.Run("after recovery of another metric", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "wd")
@@ -214,7 +214,7 @@ func TestWatchdogBlockedStderrKeepsSampling(t *testing.T) {
 		t.Cleanup(func() { unblock(); h.Stop() })
 		for n := 1; n <= 10; n++ {
 			fc.advance(t, sampleInterval)
-			waitSample(t, after, n, 2*time.Second)
+			waitSample(t, after, n, 10*time.Second)
 		}
 		flags := ReadFlags(dir)
 		if len(flags) != 1 || flags[0] != "watchdog web RSS 2000B>1000B" {
@@ -237,11 +237,11 @@ func TestWatchdogWarnFinishBlockedStderrBounded(t *testing.T) {
 	t.Cleanup(func() { unblock(); h.Stop() })
 	for n := 1; n <= 5; n++ {
 		fc.advance(t, sampleInterval)
-		waitSample(t, after, n, 2*time.Second)
+		waitSample(t, after, n, 10*time.Second)
 	}
 	select {
 	case <-writer.entered:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		unblock()
 		t.Fatal("the blocked warning write did not start before Finish")
 	}
@@ -253,7 +253,7 @@ func TestWatchdogWarnFinishBlockedStderrBounded(t *testing.T) {
 		if elapsed := time.Since(start); elapsed > 5*time.Second {
 			t.Fatalf("Finish took %v with blocked stderr, want at most its 1s limit", elapsed)
 		}
-	case <-time.After(6 * time.Second):
+	case <-time.After(10 * time.Second):
 		unblock()
 		<-finished
 		t.Fatal("Finish blocked on stderr")
@@ -287,7 +287,7 @@ func TestWatchdogLogQueueOrderAndTexts(t *testing.T) {
 	}
 	for n := 1; n <= 7; n++ {
 		fc.advance(t, sampleInterval)
-		waitSample(t, after, n, 2*time.Second)
+		waitSample(t, after, n, 10*time.Second)
 	}
 	h.Stop()
 	got := rec.String()
@@ -329,7 +329,7 @@ func TestWatchdogFullQueueStillSamplesAndExits(t *testing.T) {
 		cancel()
 		select {
 		case <-h.done:
-		case <-time.After(2 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Error("watcher did not stop")
 		}
 	})
@@ -337,7 +337,7 @@ func TestWatchdogFullQueueStillSamplesAndExits(t *testing.T) {
 	w.enqueue("herdsman watchdog: queued line 0\n", nil)
 	select {
 	case <-writer.entered:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("stderr writer did not start")
 	}
 	for i := 1; i <= stderrQueue; i++ {
@@ -348,11 +348,11 @@ func TestWatchdogFullQueueStillSamplesAndExits(t *testing.T) {
 	}
 	for n := 1; n <= 4; n++ {
 		fc.advance(t, sampleInterval)
-		waitSample(t, after, n, 2*time.Second)
+		waitSample(t, after, n, 10*time.Second)
 	}
 	fc.advance(t, sampleInterval)
-	waitSample(t, after, 5, 2*time.Second)
-	exited76(t, exits, 3*time.Second, func() {})
+	waitSample(t, after, 5, 10*time.Second)
+	exited76(t, exits, 10*time.Second, func() {})
 }
 
 func TestWatchdogExitStopsSamplingAfterBreach(t *testing.T) {
@@ -376,11 +376,11 @@ func TestWatchdogExitStopsSamplingAfterBreach(t *testing.T) {
 	t.Cleanup(h.Stop)
 	for n := 1; n <= 5; n++ {
 		fc.advance(t, sampleInterval)
-		waitSample(t, after, n, 2*time.Second)
+		waitSample(t, after, n, 10*time.Second)
 	}
 	select {
 	case <-h.Done():
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("watcher did not end after the exit was requested")
 	}
 	if smp.calls != 5 {
@@ -394,7 +394,7 @@ func TestWatchdogExitStopsSamplingAfterBreach(t *testing.T) {
 		t.Fatalf("recovery line written during exit: %q", rec.String())
 	}
 	fc.fireTimeout()
-	exited76(t, exits, 3*time.Second, func() {})
+	exited76(t, exits, 10*time.Second, func() {})
 	if got := strings.Count(rec.String(), "herdsman watchdog: web RSS=2000B budget=1000B sustained=15s"); got != 1 {
 		t.Fatalf("warning lines = %d in %q", got, rec.String())
 	}

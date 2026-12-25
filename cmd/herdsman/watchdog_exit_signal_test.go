@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -170,6 +171,23 @@ func waitAnyFlagTime(t *testing.T, dir string, timeout time.Duration) time.Time 
 	}
 }
 
+func waitWebRefuses(t *testing.T, hostport string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		c, err := net.DialTimeout("tcp", hostport, 500*time.Millisecond)
+		if err == nil {
+			_ = c.Close()
+		} else if errors.Is(err, syscall.ECONNREFUSED) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("web still accepted connections after the first signal")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func exitAfterFlagTime(t *testing.T, cmd *exec.Cmd, at time.Time, stderr, stdout string) time.Duration {
 	t.Helper()
 	code, _ := waitCommand(t, cmd, 12*time.Second)
@@ -225,15 +243,16 @@ func TestWatchdogExitSignalDuringCleanupCheckpointer(t *testing.T) {
 	flag := filepath.Join(wdDir, fmt.Sprintf("checkpointer-%d.flag", cmd.Process.Pid))
 	waitFile(t, flag, 10*time.Second)
 	waitFile(t, exitGate+".started", 10*time.Second)
-	if err := os.WriteFile(exitGate+".release", []byte("go\n"), 0o600); err != nil {
+	waiter := startWait(cmd)
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
 	waitFile(t, filepath.Join(markers, "canceled"), 10*time.Second)
-	waiter := startWait(cmd)
-	for range 2 {
-		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(exitGate+".release", []byte("go\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
 	}
 	select {
 	case err := <-waiter:
@@ -654,6 +673,7 @@ func TestWatchdogExitSignalDuringCleanupWeb(t *testing.T) {
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
+	waitWebRefuses(t, hostport)
 	if err := os.WriteFile(exitGate+".release", []byte("go\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

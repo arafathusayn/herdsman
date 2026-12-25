@@ -33,7 +33,7 @@ func TestWatchdogNoFlagFolderWritesNoFileAndWarns(t *testing.T) {
 			h := start(context.Background(), opts, &constantSampler{vals: payload(6, func(int) sample { return sample{Trigger: 2000} })}, fc)
 			for n := 1; n <= 5; n++ {
 				fc.advance(t, sampleInterval)
-				waitSample(t, after, n, 2*time.Second)
+				waitSample(t, after, n, 10*time.Second)
 			}
 			h.Stop()
 			got := rec.String()

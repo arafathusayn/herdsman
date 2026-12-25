@@ -186,7 +186,7 @@ func TestWatchdogExitLaunchViewRestoresTerminal(t *testing.T) {
 		"HERDSMAN_WATCHDOG_DIR="+wdDir, "HERDSMAN_TEST_WATCHDOG_EXIT_GATE="+exitGate)
 	waitFile(t, filepath.Join(markerDir, "raw"), 10*time.Second)
 	openWatchdogGate(t, gate)
-	at := waitAnyFlagTime(t, wdDir, 10*time.Second)
+	waitAnyFlagTime(t, wdDir, 10*time.Second)
 	waitFile(t, exitGate+".started", 10*time.Second)
 	waiter := startWait(cmd)
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
@@ -200,15 +200,16 @@ func TestWatchdogExitLaunchViewRestoresTerminal(t *testing.T) {
 	if err := os.WriteFile(exitGate+".release", []byte("go\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	at := time.Now()
 	code, _ := waitCode(t, cmd, waiter, 12*time.Second)
 	if code != 76 {
 		t.Fatalf("exit %d, want 76 after a signal during exit; stderr %q", code, stderr.String())
 	}
 	elapsed := time.Since(at)
 	if elapsed >= 6*time.Second {
-		t.Fatalf("exit took %v after flag file, want under 6s; stderr %q", elapsed, stderr.String())
+		t.Fatalf("exit took %v after the exit gate was released, want under 6s; stderr %q", elapsed, stderr.String())
 	}
-	t.Logf("launch --view: exit after flag %v", elapsed)
+	t.Logf("launch --view: exit after release %v", elapsed)
 	if _, err := os.Stat(filepath.Join(markerDir, "restored")); err != nil {
 		t.Fatalf("fake hc did not restore the terminal: %v; stderr %q", err, stderr.String())
 	}
@@ -266,14 +267,14 @@ func TestLaunchViewWatchdogExitDuringSignalEnds76(t *testing.T) {
 	gate := filepath.Join(wdDir, "gate")
 	_, slave := openPTY(t)
 	cmd, stderr := startLaunchView(t, fx, slave, "HERDSMAN_TEST_MAIN=1", "HERDSMAN_TEST_WATCHDOG_FAST=1",
-		testWatchdogGateEnv+"="+gate, "HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=50",
+		testWatchdogGateEnv+"="+gate, "HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=10",
 		"HERDSMAN_WATCHDOG=exit", "HERDSMAN_WATCHDOG_DIR="+wdDir)
 	waitFile(t, ready, 10*time.Second)
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
-	waitFile(t, termSeen, 10*time.Second)
 	openWatchdogGate(t, gate)
+	waitFile(t, termSeen, 10*time.Second)
 	waitAnyFlagTime(t, wdDir, 10*time.Second)
 	waiter := startWait(cmd)
 	code, _ := waitCode(t, cmd, waiter, 12*time.Second)

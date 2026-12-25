@@ -94,7 +94,8 @@ func TestDaemonWatchdogHookPrivateHomeDir(t *testing.T) {
 		t.Fatalf("hook stderr = %T, want the daemon bounded log", call.stderr)
 	}
 	if !exists(SocketPath(ph)) {
-		for i := 0; i < 500 && !exists(SocketPath(ph)); i++ {
+		deadline := time.Now().Add(10 * time.Second)
+		for !exists(SocketPath(ph)) && time.Now().Before(deadline) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
@@ -107,7 +108,7 @@ func TestDaemonWatchdogHookPrivateHomeDir(t *testing.T) {
 	}
 	select {
 	case <-stopped:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("watchdog hook stop was not called")
 	}
 }

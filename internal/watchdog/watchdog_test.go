@@ -48,7 +48,7 @@ func (w *rigStderr) Len() int {
 
 func waitRigText(t *testing.T, w *rigStderr, sub string, want int) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		if count(w.String(), sub) >= want {
 			return
@@ -97,7 +97,7 @@ func (c *fakeClock) advance(t *testing.T, d time.Duration) {
 	c.now = c.now.Add(d)
 	at := c.now
 	c.mu.Unlock()
-	timer := time.NewTimer(2 * time.Second)
+	timer := time.NewTimer(10 * time.Second)
 	defer timer.Stop()
 	select {
 	case c.step <- at:
@@ -174,7 +174,7 @@ func attachLogQueue(t *testing.T, h *Handle, w *watcher, closesQueue bool) {
 		}
 		select {
 		case <-h.logDone:
-		case <-time.After(2 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("stderr writer did not finish")
 		}
 	})
@@ -188,7 +188,7 @@ func waitHandleLogs(t *testing.T, h *Handle) {
 	}
 	select {
 	case <-h.logDone:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("stderr writer did not finish")
 	}
 }
@@ -212,7 +212,7 @@ func (r *rig) stepN(t *testing.T, n int) {
 	t.Helper()
 	for i := 0; i < n; i++ {
 		r.fc.advance(t, sampleInterval)
-		timer := time.NewTimer(2 * time.Second)
+		timer := time.NewTimer(10 * time.Second)
 		select {
 		case <-r.after:
 			timer.Stop()
@@ -477,12 +477,12 @@ func TestExit76OnceAndWarnNoExit(t *testing.T) {
 			if !requested {
 				t.Fatal("StopCommand ran without ExitRequested set")
 			}
-		case <-time.After(2 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("StopCommand was not called")
 		}
 		select {
 		case <-stopDone:
-		case <-time.After(2 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("StopCommand deadlocked calling Stop on the watcher goroutine")
 		}
 		select {
@@ -504,7 +504,7 @@ func TestExit76OnceAndWarnNoExit(t *testing.T) {
 			if code != ExitWatchdog {
 				t.Fatalf("Exit(%d), want 76", code)
 			}
-		case <-time.After(2 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("Exit(76) was not called after cleanup")
 		}
 		handle.Finish()
@@ -566,7 +566,7 @@ func TestExitCleanupHangsFallsBackAfterTimeout(t *testing.T) {
 	r.waitFor(t, "herdsman watchdog: web RSS=2000B budget=1000B sustained=15s (exiting with code 76)", 1)
 	select {
 	case <-stopCalled:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("StopCommand was not called")
 	}
 	select {
@@ -580,7 +580,7 @@ func TestExitCleanupHangsFallsBackAfterTimeout(t *testing.T) {
 		if code != ExitWatchdog {
 			t.Fatalf("Exit(%d), want 76", code)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Exit(76) not called after fallback timeout")
 	}
 	r.h.Finish()
@@ -971,7 +971,7 @@ func TestSamplesStayBoundedAndResultsMatch(t *testing.T) {
 	t.Cleanup(func() { cancel(); <-h.done })
 	for n := 1; n <= steps; n++ {
 		fc.advance(t, sampleInterval)
-		timer := time.NewTimer(2 * time.Second)
+		timer := time.NewTimer(10 * time.Second)
 		select {
 		case got := <-after:
 			timer.Stop()

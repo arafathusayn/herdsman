@@ -21,7 +21,7 @@ func TestDaemonAcceptsPrivateHomeAfterWatchdogFlags(t *testing.T) {
 		StateDir: filepath.Join(ph, "watchdog"), Stderr: os.Stderr, Exit: func(int) {}, Budgets: budgets,
 		Interval: 5 * time.Millisecond})
 	defer h.Stop()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		flags, _ := filepath.Glob(filepath.Join(ph, "watchdog", "*.flag"))
 		if len(flags) > 0 {

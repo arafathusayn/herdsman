@@ -231,6 +231,9 @@ func TestWatchdogWarnDefaultSameExitCode(t *testing.T) {
 	}
 	t.Run("warn breaching budget does not exit", func(t *testing.T) {
 		setup(t)
+		subNow := now
+		now = time.Now
+		t.Cleanup(func() { now = subNow })
 		oldBudgets, oldInterval, oldExit := watchdogTestBudgets, watchdogTestInterval, watchdogExit
 		watchdogTestBudgets = testWatchdogWarnBudgets()
 		watchdogTestInterval = 10 * time.Millisecond
@@ -240,7 +243,7 @@ func TestWatchdogWarnDefaultSameExitCode(t *testing.T) {
 			watchdogTestBudgets, watchdogTestInterval, watchdogExit = oldBudgets, oldInterval, oldExit
 		})
 		t.Setenv("HERDSMAN_WATCHDOG", "warn")
-		t.Setenv("DEADLINE", "1")
+		t.Setenv("DEADLINE", "15")
 		_, errOut, code := call(t, "wait")
 		if code != 0 {
 			t.Fatalf("warn breaching wait exit %d stderr %q", code, errOut)

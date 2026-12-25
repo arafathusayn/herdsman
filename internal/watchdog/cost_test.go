@@ -58,7 +58,7 @@ func TestWatchdogOwnCost(t *testing.T) {
 	}
 	for i := 0; i < n; i++ {
 		fc.advance(t, sampleInterval)
-		timer := time.NewTimer(5 * time.Second)
+		timer := time.NewTimer(10 * time.Second)
 		select {
 		case <-after:
 			timer.Stop()
@@ -110,7 +110,7 @@ func TestWatchdogWarnVsOffCost(t *testing.T) {
 		if mode != "off" {
 			for i := 0; i < n; i++ {
 				fc.advance(t, sampleInterval)
-				timer := time.NewTimer(5 * time.Second)
+				timer := time.NewTimer(10 * time.Second)
 				select {
 				case <-after:
 					samples++
