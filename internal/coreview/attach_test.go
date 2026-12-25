@@ -129,6 +129,10 @@ type viewRun struct {
 }
 
 func newViewEnv(t *testing.T) *viewEnv {
+	return newViewEnvCore(t, "")
+}
+
+func newViewEnvCore(t *testing.T, coreBinary string) *viewEnv {
 	t.Helper()
 	master, slave := openPTY(t)
 	t.Cleanup(func() {
@@ -173,9 +177,12 @@ func newViewEnv(t *testing.T) *viewEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if coreBinary == "" {
+		coreBinary = self
+	}
 	entry := Entry{Execution: runtime.Execution{ID: runtime.NewExecutionID(), Backend: runtime.BackendCore, Agent: "view", HarnessKind: "fixture",
 		EndpointID: hcCore.ID, TerminalAddress: addr, Evidence: ev, Desired: runtime.DesiredRunning, Observation: runtime.Observation{Program: runtime.ProgramWorking}},
-		CoreSocket: hcCore.Socket, CoreBinary: self, Socket: hr.Socket, Session: key, Terminal: terminalID, Label: "view-test", Phase: "starting", Helper: self}
+		CoreSocket: hcCore.Socket, CoreBinary: coreBinary, Socket: hr.Socket, Session: key, Terminal: terminalID, Label: "view-test", Phase: "starting", Helper: self}
 	if err := write(e.path, entry); err != nil {
 		t.Fatal(err)
 	}

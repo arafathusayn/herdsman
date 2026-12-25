@@ -67,7 +67,15 @@ func termiosOf(t *testing.T, f *os.File) syscall.Termios {
 	return state
 }
 
-func TestWatchdogExitLaunchViewRestoresTerminal(t *testing.T) {
+type launchViewFixture struct {
+	self      string
+	path      string
+	socket    string
+	helperPID *atomic.Int64
+}
+
+func newLaunchViewFixture(t *testing.T, coreBinary string) launchViewFixture {
+	t.Helper()
 	coreFake := hctest.Start(t)
 	sleeper := exec.Command("sleep", "600")
 	if err := sleeper.Start(); err != nil {
@@ -112,13 +120,16 @@ func TestWatchdogExitLaunchViewRestoresTerminal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if coreBinary == "" {
+		coreBinary = self
+	}
 	desc := coreview.Entry{
 		Execution: hruntime.Execution{
 			ID: "exec-view-fixture", Backend: hruntime.BackendCore, EndpointID: coreFake.ID,
 			TerminalAddress: termAddr, Evidence: ev, Agent: "claude", HarnessKind: "claude",
 			Desired: hruntime.DesiredRunning, Observation: hruntime.Observation{Program: hruntime.ProgramWorking},
 		},
-		CoreSocket: coreFake.Socket, CoreBinary: self, Socket: srv.Socket,
+		CoreSocket: coreFake.Socket, CoreBinary: coreBinary, Socket: srv.Socket,
 		Session: st.ModTime().UTC().Format(time.RFC3339Nano), Label: "fixture-view",
 		Terminal: termAddr, Pane: "w9:pV", Phase: "starting", Helper: "herdsman",
 	}
@@ -135,6 +146,31 @@ func TestWatchdogExitLaunchViewRestoresTerminal(t *testing.T) {
 	if err := os.WriteFile(path+".lease", lease, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return launchViewFixture{self: self, path: path, socket: srv.Socket, helperPID: &helperPID}
+}
+
+func startLaunchView(t *testing.T, fx launchViewFixture, slave *os.File, env ...string) (*exec.Cmd, *lockedBuffer) {
+	t.Helper()
+	cmd := exec.Command(fx.self, "launch", "--view", fx.path)
+	cmd.Stdin, cmd.Stdout = slave, slave
+	var stderr lockedBuffer
+	cmd.Stderr = &stderr
+	all := append(append([]string{}, env...), "HOME="+t.TempDir(), "HERDR_SOCKET_PATH="+fx.socket)
+	cmd.Env = subprocessEnv(all...)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	fx.helperPID.Store(int64(cmd.Process.Pid))
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+		}
+	})
+	return cmd, &stderr
+}
+
+func TestWatchdogExitLaunchViewRestoresTerminal(t *testing.T) {
+	fx := newLaunchViewFixture(t, "")
 	markerDir := t.TempDir()
 	wdDir := t.TempDir()
 	_ = os.Chmod(wdDir, 0o700)
@@ -143,23 +179,10 @@ func TestWatchdogExitLaunchViewRestoresTerminal(t *testing.T) {
 	master, slave := openPTY(t)
 	_ = master
 	before := termiosOf(t, slave)
-	cmd := exec.Command(self, "launch", "--view", path)
-	cmd.Stdin, cmd.Stdout = slave, slave
-	var stderr lockedBuffer
-	cmd.Stderr = &stderr
-	cmd.Env = subprocessEnv("HERDSMAN_TEST_MAIN=1", "HERDSMAN_TEST_WATCHDOG_FAST=1",
+	cmd, stderr := startLaunchView(t, fx, slave, "HERDSMAN_TEST_MAIN=1", "HERDSMAN_TEST_WATCHDOG_FAST=1",
 		testWatchdogGateEnv+"="+gate, "HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=300", "HERDSMAN_TEST_FAKE_HC=1",
 		"HERDSMAN_TEST_FAKE_HC_DIR="+markerDir, "HERDSMAN_WATCHDOG=exit",
-		"HERDSMAN_WATCHDOG_DIR="+wdDir, "HERDSMAN_TEST_WATCHDOG_EXIT_GATE="+exitGate, "HOME="+t.TempDir(), "HERDR_SOCKET_PATH="+srv.Socket)
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	helperPID.Store(int64(cmd.Process.Pid))
-	t.Cleanup(func() {
-		if cmd.ProcessState == nil {
-			_ = cmd.Process.Kill()
-		}
-	})
+		"HERDSMAN_WATCHDOG_DIR="+wdDir, "HERDSMAN_TEST_WATCHDOG_EXIT_GATE="+exitGate)
 	waitFile(t, filepath.Join(markerDir, "raw"), 10*time.Second)
 	openWatchdogGate(t, gate)
 	at := waitAnyFlagTime(t, wdDir, 10*time.Second)
@@ -191,6 +214,70 @@ func TestWatchdogExitLaunchViewRestoresTerminal(t *testing.T) {
 	after := termiosOf(t, slave)
 	if after != before {
 		t.Fatalf("terminal state changed after launch --view exit 76: before %+v after %+v", before, after)
+	}
+	if flags, _ := filepath.Glob(filepath.Join(wdDir, "*.flag")); len(flags) == 0 {
+		t.Fatal("launch --view flag file did not stay after exit 76")
+	}
+}
+
+func TestLaunchViewSignalExitRemovesWatchdogFlag(t *testing.T) {
+	fx := newLaunchViewFixture(t, "")
+	markerDir := t.TempDir()
+	wdDir := t.TempDir()
+	_ = os.Chmod(wdDir, 0o700)
+	gate := filepath.Join(wdDir, "gate")
+	_, slave := openPTY(t)
+	cmd, stderr := startLaunchView(t, fx, slave, "HERDSMAN_TEST_MAIN=1", "HERDSMAN_TEST_WATCHDOG_FAST=1",
+		testWatchdogGateEnv+"="+gate, "HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=100",
+		"HERDSMAN_TEST_FAKE_HC=1", "HERDSMAN_TEST_FAKE_HC_DIR="+markerDir,
+		"HERDSMAN_WATCHDOG=warn", "HERDSMAN_WATCHDOG_DIR="+wdDir)
+	waitFile(t, filepath.Join(markerDir, "raw"), 10*time.Second)
+	openWatchdogGate(t, gate)
+	waitAnyFlagTime(t, wdDir, 10*time.Second)
+	waiter := startWait(cmd)
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	waitCode(t, cmd, waiter, 10*time.Second)
+	ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
+	if !ok || !ws.Signaled() || ws.Signal() != syscall.SIGTERM {
+		t.Fatalf("launch --view ended with %v, want signal SIGTERM; stderr %q", cmd.ProcessState, stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(markerDir, "restored")); err != nil {
+		t.Fatalf("fake hc did not restore the terminal: %v; stderr %q", err, stderr.String())
+	}
+	if flags, _ := filepath.Glob(filepath.Join(wdDir, "*.flag")); len(flags) != 0 {
+		t.Fatalf("launch --view signal exit left watchdog flags: %v; stderr %q", flags, stderr.String())
+	}
+}
+
+func TestLaunchViewWatchdogExitDuringSignalEnds76(t *testing.T) {
+	ready := filepath.Join(t.TempDir(), "ready")
+	termSeen := filepath.Join(t.TempDir(), "term-seen")
+	script := filepath.Join(t.TempDir(), "ignore-term-hc")
+	body := fmt.Sprintf("#!/bin/sh\ntrap 'touch \"%s\"' TERM\ntouch \"%s\"\nwhile :; do sleep 0.05; done\n", termSeen, ready)
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fx := newLaunchViewFixture(t, script)
+	wdDir := t.TempDir()
+	_ = os.Chmod(wdDir, 0o700)
+	gate := filepath.Join(wdDir, "gate")
+	_, slave := openPTY(t)
+	cmd, stderr := startLaunchView(t, fx, slave, "HERDSMAN_TEST_MAIN=1", "HERDSMAN_TEST_WATCHDOG_FAST=1",
+		testWatchdogGateEnv+"="+gate, "HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=50",
+		"HERDSMAN_WATCHDOG=exit", "HERDSMAN_WATCHDOG_DIR="+wdDir)
+	waitFile(t, ready, 10*time.Second)
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	waitFile(t, termSeen, 10*time.Second)
+	openWatchdogGate(t, gate)
+	waitAnyFlagTime(t, wdDir, 10*time.Second)
+	waiter := startWait(cmd)
+	code, _ := waitCode(t, cmd, waiter, 12*time.Second)
+	if code != 76 {
+		t.Fatalf("launch --view exit %d, want 76 after a watchdog exit began during signal cleanup; stderr %q", code, stderr.String())
 	}
 	if flags, _ := filepath.Glob(filepath.Join(wdDir, "*.flag")); len(flags) == 0 {
 		t.Fatal("launch --view flag file did not stay after exit 76")

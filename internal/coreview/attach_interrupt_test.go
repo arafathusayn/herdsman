@@ -85,3 +85,22 @@ func TestAttachCheckErrorInterruptsHelper(t *testing.T) {
 		t.Fatalf("Run error = %v, want lease expired after interrupting attach", err)
 	}
 }
+
+func TestRunMissingCoreBinaryReturnsErrorAndDetaches(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing-hc")
+	e := newViewEnvCore(t, missing)
+	err := Run(context.Background(), e.path, strings.NewReader(""), io.Discard, io.Discard)
+	if err == nil {
+		t.Fatal("Run returned nil with a missing CoreBinary")
+	}
+	if !strings.Contains(err.Error(), missing) {
+		t.Fatalf("Run error = %v, want the start error naming %s", err, missing)
+	}
+	var state helperState
+	if err := read(e.path+".helper", &state); err != nil {
+		t.Fatalf("read helper state: %v", err)
+	}
+	if !state.Detached {
+		t.Fatalf("helper state after a start error = %+v, want detached", state)
+	}
+}

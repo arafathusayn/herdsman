@@ -9,11 +9,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/daemon"
+	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
+	"github.com/arafathusayn/herdsman/internal/inbox/inboxtest"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 )
 
@@ -222,5 +225,101 @@ func TestWatchdogExitAndDaemonSocketStopTogether(t *testing.T) {
 		if strings.Contains(string(log), s) || strings.Contains(stderr.String(), s) {
 			t.Fatalf("exit 76 with a socket stop at the same time hit %q: log %q stderr %q", s, log, stderr.String())
 		}
+	}
+}
+
+type tickWriter struct {
+	mu   sync.Mutex
+	buf  bytes.Buffer
+	tick chan struct{}
+	once sync.Once
+}
+
+func (w *tickWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n, err := w.buf.Write(p)
+	if strings.Contains(w.buf.String(), "TICK message-wait deadline") {
+		w.once.Do(func() { close(w.tick) })
+	}
+	return n, err
+}
+
+// TestMessageFileModeWatchdogExitBeatsReturn: the file-mode branch of
+// runMessage returns from e.Main at its deadline while a watchdog exit 76 is
+// pending; its deferred wd.Finish must keep the command's own code from
+// winning.
+func TestMessageFileModeWatchdogExitBeatsReturn(t *testing.T) {
+	scrubWatchdogTestEnv(t)
+	srv := herdrtest.Start(t)
+	fx := herdrtest.Serve(srv)
+	c := inboxtest.New(t)
+	c.Enroll("sender-pane", "sender-session", "receiver-pane", "receiver-session")
+	for _, a := range []map[string]any{herdrtest.Agent("sender-pane", "sender-session"), herdrtest.Agent("receiver-pane", "receiver-session")} {
+		fx.SetAgent(a["pane_id"].(string), a)
+	}
+	c.Write(filepath.Join(c.Dir, "state", "watch-heartbeat"), "")
+	for _, kv := range c.Env() {
+		k, v, _ := strings.Cut(kv, "=")
+		t.Setenv(k, v)
+	}
+	t.Setenv("HERDSMAN_ROUTE", "")
+	t.Setenv("HERDSMAN_NAME", inboxtest.Orchestrator)
+	t.Setenv("HERDR_PANE_ID", "receiver-pane")
+	t.Setenv("HERDR_SOCKET_PATH", srv.Socket)
+	t.Setenv("RECHECK", "1")
+	t.Setenv("DEADLINE", "1")
+	t.Setenv("HERDSMAN_WATCHDOG", "exit")
+	t.Setenv("HERDSMAN_WATCHDOG_DIR", t.TempDir())
+	oldBudgets, oldInterval, oldExit := watchdogTestBudgets, watchdogTestInterval, watchdogExit
+	watchdogTestBudgets = testWatchdogWarnBudgets()
+	watchdogTestInterval = 10 * time.Millisecond
+	exitCalled := make(chan int, 1)
+	releaseExit := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseExit) }) }
+	watchdogExit = func(code int) {
+		exitCalled <- code
+		<-releaseExit
+	}
+	t.Cleanup(func() {
+		release()
+		watchdogTestBudgets, watchdogTestInterval, watchdogExit = oldBudgets, oldInterval, oldExit
+	})
+	out := &tickWriter{tick: make(chan struct{})}
+	done := make(chan int, 1)
+	go func() {
+		done <- runMessage([]string{"wait"}, nil, out, io.Discard)
+	}()
+	select {
+	case code := <-exitCalled:
+		if code != 76 {
+			t.Fatalf("watchdog exit code %d, want 76", code)
+		}
+	case code := <-done:
+		t.Fatalf("file-mode message wait returned %d before watchdog exit 76", code)
+	case <-time.After(10 * time.Second):
+		t.Fatal("watchdog did not request exit 76")
+	}
+	select {
+	case <-out.tick:
+	case code := <-done:
+		t.Fatalf("file-mode message wait returned %d before its deadline tick", code)
+	case <-time.After(10 * time.Second):
+		t.Fatal("file-mode message wait did not reach its deadline tick")
+	}
+	select {
+	case code := <-done:
+		t.Fatalf("file-mode message wait returned %d while exit 76 was pending", code)
+	case <-time.After(100 * time.Millisecond):
+	}
+	release()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("file-mode message wait returned %d after the deadline, want 0", code)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("file-mode message wait did not return after releaseExit")
 	}
 }
