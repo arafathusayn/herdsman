@@ -8,6 +8,7 @@ herdsman runs a team of coding agents inside Herdr. Start with the [README](../R
 - [Configuration](config.md): every section and key of the configuration file.
 - [SDK](sdk.md): talking to the daemon from Go or TypeScript, and reading the contracts.
 - [Plugins](plugins.md): extending herdsman with a separate process.
+- [Compatibility](compatibility.md): the herdr-core coupling and runtime-reference contract rows.
 - [Experimental surfaces](experimental.md): what is exempt from the compatibility promise.
 - [Threat model](threat-model.md): what herdsman defends against and what it leaves to you.
 - [Design decisions](adr/README.md): why things are the way they are.

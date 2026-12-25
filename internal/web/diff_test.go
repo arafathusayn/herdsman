@@ -1,8 +1,10 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/route"
+	"github.com/arafathusayn/herdsman/internal/secrets"
 )
 
 func gitIn(t *testing.T, dir string, args ...string) {
@@ -160,5 +163,66 @@ func TestRouteDiffEndpoint(t *testing.T) {
 	hdr := map[string]string{"Authorization": f.authed["Authorization"], "If-None-Match": res.Header.Get("ETag")}
 	if res := f.request(t, http.MethodGet, "/api/route/diff?route="+routeID(f.routeDir, "t-2026-10-24"), "", hdr); res.StatusCode != http.StatusNotModified {
 		t.Fatalf("repeat: %d, want 304", res.StatusCode)
+	}
+}
+
+// /api/route/diff revalidates on an ETag over the redacted bytes: two diffs
+// that differ only inside a hidden value get the same ETag, a visible change
+// gets a new one, and a repeat read is a bodyless 304.
+func TestRouteDiffETagOverRedactedText(t *testing.T) {
+	f := newFixture(t)
+	const otherSecret = "sk-other-Secret-value-97"
+	f.setRedactor(t, secrets.NewRedactor(testSecret, otherSecret))
+	f.srv.diffTTL = 0
+	var body []byte
+	prev := diffCompute
+	diffCompute = func(context.Context, *RouteView, func() State) ([]byte, error) {
+		return body, nil
+	}
+	t.Cleanup(func() { diffCompute = prev })
+	diffBody := func(patch string) []byte {
+		b, err := json.Marshal(map[string]any{"sources": []map[string]any{{
+			"id": "project", "kind": "checkout", "label": "Project checkout",
+			"diff": map[string]any{
+				"base": "main", "head": "main",
+				"files": []map[string]any{{"path": "a.txt", "status": "M", "add": 1}},
+				"patch": patch,
+			},
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	q := "/api/route/diff?route=" + routeID(f.routeDir, "t-2026-10-24")
+	body = diffBody("@@ -1 +1,2 @@\n base\n+key " + testSecret + "\n")
+	res := f.request(t, http.MethodGet, q, "", f.authed)
+	got, _ := io.ReadAll(res.Body)
+	etag := res.Header.Get("ETag")
+	if res.StatusCode != http.StatusOK || etag == "" || bytes.Contains(got, []byte(testSecret)) || !bytes.Contains(got, []byte(secrets.Marker)) {
+		t.Fatalf("status %d etag %q body %s", res.StatusCode, etag, got)
+	}
+	if res.Header.Get("Cache-Control") != "no-cache" {
+		t.Fatalf("cache-control = %q", res.Header.Get("Cache-Control"))
+	}
+	res = f.request(t, http.MethodGet, q, "", map[string]string{"Authorization": f.authed["Authorization"], "If-None-Match": etag})
+	if b, _ := io.ReadAll(res.Body); res.StatusCode != http.StatusNotModified || len(b) != 0 {
+		t.Fatalf("repeat: %d, %d bytes", res.StatusCode, len(b))
+	}
+	// Only the hidden value changes: the browser gets the same bytes, so the tag stays.
+	body = diffBody("@@ -1 +1,2 @@\n base\n+key " + otherSecret + "\n")
+	res = f.request(t, http.MethodGet, q, "", f.authed)
+	got, _ = io.ReadAll(res.Body)
+	if gotTag := res.Header.Get("ETag"); gotTag != etag {
+		t.Fatalf("ETag over raw bytes differs: %q vs %q (body %s)", gotTag, etag, got)
+	}
+	if bytes.Contains(got, []byte(otherSecret)) || !bytes.Contains(got, []byte(secrets.Marker)) {
+		t.Fatalf("body = %s", got)
+	}
+	// A visible change gets a new tag.
+	body = diffBody("@@ -1 +1,2 @@\n base\n+key " + otherSecret + " more\n")
+	res = f.request(t, http.MethodGet, q, "", f.authed)
+	if gotTag := res.Header.Get("ETag"); gotTag == etag {
+		t.Fatal("a visible change kept the ETag")
 	}
 }
