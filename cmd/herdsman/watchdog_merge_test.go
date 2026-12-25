@@ -25,12 +25,13 @@ import (
 // exit 76. The test hooks the process exit to pause it after 76 is requested
 // and checks that runMessage does not return its command code first.
 func TestMessageWatchdogExitBeatsCommandReturn(t *testing.T) {
-	scrubWatchdogTestEnv(t)
+	// Make the socket folder before the scrub so its TMPDIR is short (a Mac allows 103 characters).
 	ph, err := os.MkdirTemp("", "wdr")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(ph) })
+	scrubWatchdogTestEnv(t)
 	inboxDir := filepath.Join(ph, "inbox")
 	if err := os.MkdirAll(filepath.Join(inboxDir, "state"), 0o700); err != nil {
 		t.Fatal(err)
@@ -250,8 +251,9 @@ func (w *tickWriter) Write(p []byte) (int, error) {
 // pending; its deferred wd.Finish must keep the command's own code from
 // winning.
 func TestMessageFileModeWatchdogExitBeatsReturn(t *testing.T) {
-	scrubWatchdogTestEnv(t)
+	// Start the fake Herdr before the scrub so its socket stays under the short TMPDIR (a Mac allows 103 characters).
 	srv := herdrtest.Start(t)
+	scrubWatchdogTestEnv(t)
 	fx := herdrtest.Serve(srv)
 	c := inboxtest.New(t)
 	c.Enroll("sender-pane", "sender-session", "receiver-pane", "receiver-session")
