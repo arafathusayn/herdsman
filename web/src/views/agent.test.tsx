@@ -826,10 +826,11 @@ test("the arrow keys step the panel width by 32 px and keep focus", () => {
   expect(cssWidth()).toBe(608);
 });
 
-// The six async tests below await reads or sends while the panel and its
-// imports read the fake document, window, localStorage and fetch installed on
-// globalThis: those browser globals cannot be split between concurrent tests
-// in one process, so these tests run serially.
+// The six async tests below await reads or sends while they share the file's
+// recorded actions list and the fake document, window, localStorage and fetch
+// installed on globalThis: other tests' hooks reset that state and the browser
+// globals cannot be split between concurrent tests in one process, so these
+// tests run serially.
 test.serial("a reload puts back the panel width it was dragged to", async () => {
   localStorage.setItem("herdsman.panel-width", "820");
   const { loadWidths } = await import("../resize.tsx");
