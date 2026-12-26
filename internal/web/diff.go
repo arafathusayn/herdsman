@@ -360,7 +360,16 @@ func (s *Server) computeShared(ctx context.Context, rv *RouteView) ([]byte, erro
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	return diffCompute(ctx, rv, s.hub.Current)
+	b, err := diffCompute(ctx, rv, s.hub.Current)
+	if err != nil {
+		return nil, err
+	}
+	// The answer is redacted once with the shared read, so the ETag covers
+	// the bytes the browser gets and a poll does not redact a large diff again.
+	if s.cfg.Redactor.Active() {
+		return []byte(s.cfg.Redactor.JSON().String(string(b))), nil
+	}
+	return b, nil
 }
 
 // pruneDiffs drops the answers of routes the hub no longer holds.
@@ -383,8 +392,8 @@ func (s *Server) pruneDiffs(routes []RouteView) {
 
 // routeDiff serves the code diffs of one route. Reading them runs git a few
 // times per task, so one run serves every caller and the read stands for
-// the ttl; the ETag lets a polling browser get a bodyless 304 while nothing
-// changes.
+// the ttl; the ETag is over the redacted bytes and lets a polling browser
+// get a bodyless 304 while nothing changes.
 func (s *Server) routeDiff(w http.ResponseWriter, r *http.Request) {
 	routes := s.hub.Current().Routes
 	s.pruneDiffs(routes)

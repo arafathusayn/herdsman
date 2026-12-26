@@ -826,7 +826,12 @@ test("the arrow keys step the panel width by 32 px and keep focus", () => {
   expect(cssWidth()).toBe(608);
 });
 
-test("a reload puts back the panel width it was dragged to", async () => {
+// The six async tests below await reads or sends while they share the file's
+// recorded actions list and the fake document, window, localStorage and fetch
+// installed on globalThis: other tests' hooks reset that state and the browser
+// globals cannot be split between concurrent tests in one process, so these
+// tests run serially.
+test.serial("a reload puts back the panel width it was dragged to", async () => {
   localStorage.setItem("herdsman.panel-width", "820");
   const { loadWidths } = await import("../resize.tsx");
   loadWidths();
@@ -870,7 +875,7 @@ test("the details fold open and closed", () => {
   expect(byClass(p.el, "meta").getAttribute("hidden")).toBe("");
 });
 
-test("the terminal view takes typing and keeps keys from the page", async () => {
+test.serial("the terminal view takes typing and keeps keys from the page", async () => {
   const p = panel();
   p.update(member, null);
   const [, termBtn] = elements(byClass(p.el, "view-switch"));
@@ -924,7 +929,7 @@ test("the terminal view takes typing and keeps keys from the page", async () => 
   expect(actions.at(-1)).toEqual({ type: "keys", pane: "p7", keys: ["esc"] });
 });
 
-test("the composer sends with Ctrl+Enter and submit, and the close button closes the panel", async () => {
+test.serial("the composer sends with Ctrl+Enter and submit, and the close button closes the panel", async () => {
   const p = panel();
   p.update(member, null, true);
   const box = elements(byClass(p.el, "composer"))[0]!;
@@ -955,7 +960,7 @@ test("the composer sends with Ctrl+Enter and submit, and the close button closes
   expect(store.app.view.pane).toBe("");
 });
 
-test("a disposed panel ignores a late unauthorized pane response", async () => {
+test.serial("a disposed panel ignores a late unauthorized pane response", async () => {
   let finish!: (response: Response) => void;
   globalThis.fetch = (async () =>
     new Promise<Response>((resolve) => {
@@ -970,7 +975,7 @@ test("a disposed panel ignores a late unauthorized pane response", async () => {
   expect(store.app.fatal).toBe(fatal);
 });
 
-test("disposing a panel drops terminal input queued behind an in-flight send", async () => {
+test.serial("disposing a panel drops terminal input queued behind an in-flight send", async () => {
   let finish!: (response: Response) => void;
   const sent: unknown[] = [];
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
@@ -994,7 +999,7 @@ test("disposing a panel drops terminal input queued behind an in-flight send", a
   expect(sent).toEqual([{ type: "input", pane: "p7", text: "first" }]);
 });
 
-test("the composer retains edits made while its previous message is sending", async () => {
+test.serial("the composer retains edits made while its previous message is sending", async () => {
   let finish!: (response: Response) => void;
   globalThis.fetch = (async (url: string) => {
     if (!url.includes("/api/actions")) return pendingPane();

@@ -11,7 +11,7 @@ import {
   reapplyWidths,
   resetWidths,
 } from "./resize.tsx";
-import { FakeElement, FakeEvent, FakeText, installFakeDocument } from "./test-dom-core.ts";
+import { FakeElement, FakeEvent, FakeText } from "./test-dom-core.ts";
 
 // The columns' real layout is the stylesheet's: these tests need only the
 // window's width, the two rects it gives them, and storage. Whatever the test
@@ -293,7 +293,7 @@ test("a collapsed sidebar has no width at all, not its floor", () => {
 });
 
 test("a resize handle has the markup the h() version had", () => {
-  installFakeDocument();
+  installResizeDom(1200);
   const col = document.createElement("aside");
   const handle = navResizer(col) as unknown as FakeElement;
   // The h() version set tabIndex as a property, which the browser reflects as tabindex.
