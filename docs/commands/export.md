@@ -12,8 +12,10 @@ records name and the rest of the state directory. Other operations wait until
 it ends. The folder appears complete or not at all.
 
 The repositories that clean keeps with a snapshot, those of submodules and of a
-task's own clone, are not in it: they stay in the project's repository. An undo
-from the export says so, and what to fetch.
+task's own clone, are not in it: they stay in the project's repository. The
+export names each and where it is on standard error, in its export.json and with
+--json. Copy them yourself before you delete the project: work that was never
+pushed can be only there. An undo from the export says what to fetch.
 
 A snapshot whose folder is missing stops the export, which names all of them:
 connect the volume that they are on and export again. If they are gone for good,

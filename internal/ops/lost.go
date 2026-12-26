@@ -27,6 +27,14 @@ type LostSnapshot struct {
 
 // ExportLost lists the snapshots that the export at dest leaves out.
 func ExportLost(dest string) ([]LostSnapshot, error) {
+	m, err := manifestOf(dest)
+	if err != nil {
+		return nil, err
+	}
+	return m.Lost, nil
+}
+
+func manifestOf(dest string) (*exportManifest, error) {
 	raw, err := os.ReadFile(filepath.Join(dest, ExportManifestName))
 	if err != nil {
 		return nil, err
@@ -35,7 +43,7 @@ func ExportLost(dest string) ([]LostSnapshot, error) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return nil, fmt.Errorf("%s: %w", ExportManifestName, err)
 	}
-	return m.Lost, nil
+	return &m, nil
 }
 
 // missing says whether nothing is at the folder of the snapshot. It is an error

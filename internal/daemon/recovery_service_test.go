@@ -351,7 +351,8 @@ func TestAMissingSnapshotIsNamedThroughTheSDK(t *testing.T) {
 	if err != nil || len(list) != 1 {
 		t.Fatalf("%+v, %v", list, err)
 	}
-	if err := os.RemoveAll(list[0].Dir); err != nil {
+	kept := snapshot.KeptGitDirs(filepath.Dir(filepath.Dir(filepath.Dir(list[0].Dir))), "t1", op.ID)
+	if err := errors.Join(os.RemoveAll(list[0].Dir), os.MkdirAll(kept, 0o700)); err != nil {
 		t.Fatal(err)
 	}
 	sdk, dest := dialOps(t, h.ph), filepath.Join(t.TempDir(), "export")
@@ -366,6 +367,10 @@ func TestAMissingSnapshotIsNamedThroughTheSDK(t *testing.T) {
 	lost := res.GetLostSnapshots()
 	if len(lost) != 1 || lost[0].GetId() != op.ID || lost[0].GetTask() != "t1" || lost[0].GetFolder() != list[0].Dir {
 		t.Fatalf("%v", lost)
+	}
+	not := res.GetRepositoriesNotExported()
+	if len(not) != 1 || not[0].GetSnapshot() != op.ID || not[0].GetTask() != "t1" || not[0].GetFolder() != kept || not[0].GetProblem() == "" {
+		t.Errorf("%v", not)
 	}
 	_, err = sdk.Undo(context.Background(), &daemonv1.UndoRequest{Snapshot: op.ID})
 	if failure := wantFailure(t, err, rpc.FailedPrecondition); !strings.Contains(failure.Message, "missing") {

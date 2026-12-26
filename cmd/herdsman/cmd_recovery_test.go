@@ -20,6 +20,7 @@ type fakeOps struct {
 	export *daemonv1.ExportRequest
 	notes  []string
 	lost   []*daemonv1.LostSnapshot
+	not    []*daemonv1.RepositoryNotExported
 	fail   error
 }
 
@@ -30,7 +31,7 @@ func (f *fakeOps) Undo(_ context.Context, q *daemonv1.UndoRequest) (*daemonv1.Un
 
 func (f *fakeOps) Export(_ context.Context, q *daemonv1.ExportRequest) (*daemonv1.ExportResponse, error) {
 	f.export = q
-	return &daemonv1.ExportResponse{OperationId: "OP2", Dest: q.GetDest(), LostSnapshots: f.lost}, f.fail
+	return &daemonv1.ExportResponse{OperationId: "OP2", Dest: q.GetDest(), LostSnapshots: f.lost, RepositoriesNotExported: f.not}, f.fail
 }
 
 func withFakeOps(t *testing.T, fail error) *fakeOps {
@@ -92,7 +93,7 @@ func TestExportVerbMakesTheDestinationAbsolute(t *testing.T) {
 func TestExportVerbNamesWhatItLeavesOut(t *testing.T) {
 	fake := withFakeOps(t, nil)
 	out, errOut, code := call(t, "export", "/x/backup", "--json")
-	if want := `{"operation":"OP2","destination":"/x/backup","lost_snapshots":[]}` + "\n"; code != 0 || out != want || errOut != "" {
+	if want := `{"operation":"OP2","destination":"/x/backup","lost_snapshots":[],"repositories_not_exported":[]}` + "\n"; code != 0 || out != want || errOut != "" {
 		t.Fatalf("%d %q %q", code, out, errOut)
 	}
 	if got := fake.export.GetLeaveOut(); len(got) != 0 {
@@ -112,9 +113,31 @@ func TestExportVerbNamesWhatItLeavesOut(t *testing.T) {
 		}
 	}
 	out, errOut, code = call(t, "export", "/x/backup", "--json")
-	want := `{"operation":"OP2","destination":"/x/backup","lost_snapshots":[{"id":"S1","task":"t1","folder":"/x/gone"}]}` + "\n"
+	want := `{"operation":"OP2","destination":"/x/backup","lost_snapshots":[{"id":"S1","task":"t1","folder":"/x/gone"}],"repositories_not_exported":[]}` + "\n"
 	if code != 0 || out != want || !strings.Contains(errOut, "S1") {
 		t.Fatalf("%d %q %q", code, out, errOut)
+	}
+}
+
+func TestExportVerbNamesTheRepositoriesThatAreNotInIt(t *testing.T) {
+	fake := withFakeOps(t, nil)
+	fake.not = []*daemonv1.RepositoryNotExported{{Snapshot: "S1", Task: "t1", Folder: "/x/dep"}, {Snapshot: "S2", Task: "t2", Folder: "/x/away", Problem: "nobody knows"}}
+	out, errOut, code := call(t, "export", "/x/backup")
+	if code != 0 || !strings.Contains(out, "OP2") {
+		t.Fatalf("%d %q %q", code, out, errOut)
+	}
+	lines := strings.Split(strings.TrimSpace(errOut), "\n")
+	for i, want := range [][]string{{"S1", "t1", "/x/dep", "not in the export"}, {"S2", "t2", "/x/away", "nobody knows"}} {
+		for _, text := range want {
+			if len(lines) != 2 || !strings.Contains(lines[i], text) {
+				t.Errorf("%q does not name %s", errOut, text)
+			}
+		}
+	}
+	out, _, code = call(t, "export", "/x/backup", "--json")
+	want := `"repositories_not_exported":[{"snapshot":"S1","task":"t1","folder":"/x/dep"},{"snapshot":"S2","task":"t2","folder":"/x/away","problem":"nobody knows"}]}` + "\n"
+	if code != 0 || !strings.HasSuffix(out, want) {
+		t.Fatalf("%d %q", code, out)
 	}
 }
 

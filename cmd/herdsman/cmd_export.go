@@ -17,8 +17,10 @@ records name and the rest of the state directory. Other operations wait until
 it ends. The folder appears complete or not at all.
 
 The repositories that clean keeps with a snapshot, those of submodules and of a
-task's own clone, are not in it: they stay in the project's repository. An undo
-from the export says so, and what to fetch.
+task's own clone, are not in it: they stay in the project's repository. The
+export names each and where it is on standard error, in its export.json and with
+--json. Copy them yourself before you delete the project: work that was never
+pushed can be only there. An undo from the export says what to fetch.
 
 A snapshot whose folder is missing stops the export, which names all of them:
 connect the volume that they are on and export again. If they are gone for good,
@@ -65,12 +67,22 @@ func runExport(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		lost = append(lost, lostSnapshot{ID: s.GetId(), Task: s.GetTask(), Folder: s.GetFolder()})
 		fmt.Fprintf(stderr, "herdsman: warning: snapshot %s of task %s was left out: its folder %s is missing\n", s.GetId(), s.GetTask(), s.GetFolder())
 	}
+	not := []repositoryNotExported{}
+	for _, r := range result.GetRepositoriesNotExported() {
+		not = append(not, repositoryNotExported{Snapshot: r.GetSnapshot(), Task: r.GetTask(), Folder: r.GetFolder(), Problem: r.GetProblem()})
+		what := "the repository " + r.GetFolder()
+		if r.GetProblem() != "" {
+			what = fmt.Sprintf("whatever repositories are in %s (%s)", r.GetFolder(), r.GetProblem())
+		}
+		fmt.Fprintf(stderr, "herdsman: warning: not in the export: %s, which clean set aside with snapshot %s of task %s; copy it yourself before you delete the project, because work that was never pushed can be only there\n", what, r.GetSnapshot(), r.GetTask())
+	}
 	if *asJSON {
 		data, err := json.Marshal(struct {
-			Operation     string         `json:"operation"`
-			Destination   string         `json:"destination"`
-			LostSnapshots []lostSnapshot `json:"lost_snapshots"`
-		}{result.GetOperationId(), dest, lost})
+			Operation     string                  `json:"operation"`
+			Destination   string                  `json:"destination"`
+			LostSnapshots []lostSnapshot          `json:"lost_snapshots"`
+			NotExported   []repositoryNotExported `json:"repositories_not_exported"`
+		}{result.GetOperationId(), dest, lost, not})
 		if err != nil {
 			return fail(stderr, err)
 		}
@@ -79,6 +91,15 @@ func runExport(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "exported to %s (operation %s)\n", dest, result.GetOperationId())
 	return 0
+}
+
+// repositoryNotExported is a repository that an export does not have, as --json
+// prints it.
+type repositoryNotExported struct {
+	Snapshot string `json:"snapshot"`
+	Task     string `json:"task"`
+	Folder   string `json:"folder"`
+	Problem  string `json:"problem,omitempty"`
 }
 
 // lostSnapshot is a snapshot that an export left out, as --json prints it.
