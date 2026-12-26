@@ -18,7 +18,19 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+      - name: Cached Go tools
+        id: tools
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # Not the folder: make check-sdk builds its own plugins into it.
+          path: |
+            .tools/bin/staticcheck
+            .tools/bin/govulncheck
+            .tools/bin/goreleaser
+            .tools/bin/buf
+          key: go-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Makefile', 'go.mod') }}
       - name: Pinned Go tools
+        if: steps.tools.outputs.cache-hit != 'true'
         run: make tools-go
       - name: Check
         run: make vuln
