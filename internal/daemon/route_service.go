@@ -248,6 +248,10 @@ func (s *routeService) upOnce(ctx context.Context, req *daemonv1.UpRequest) (*da
 			Route: &corev1.RouteId{Value: q.Route}, State: "planned", Folder: plan.Folder, Inbox: plan.Inbox, Workspace: plan.Workspace, Plan: plan.Text, Backend: sel.Backend,
 		}}, nil
 	}
+	// The steps of a start on its way take the caller from here on.
+	if err := refuseOther(plan, latest, req.GetContinue()); err != nil {
+		return nil, err
+	}
 	caller, err := s.verifiedCaller(ctx, req.GetCaller())
 	if err != nil {
 		return nil, err
@@ -446,6 +450,22 @@ func (d *Daemon) orchestratorOf(repo, name string) string {
 	return route.OrchestratorOf(starts[len(starts)-1])
 }
 
+// refuseOther refuses to go on with a start in progress by a call that asks for
+// something else, or that does not say what the start waits to be told.
+func refuseOther(plan *route.UpPlan, latest *ops.Operation, resume bool) error {
+	if latest == nil || latest.State == ops.OpDone || startedOver(latest) {
+		return nil
+	}
+	name := route.Describe(latest).Route
+	if !route.SamePlan(plan.Spec, latest) {
+		return rpc.Errorf(rpc.FailedPrecondition, "the route's start in progress has a different plan; finish it with the same commands, prompt, pairing and settings, %s, or delete the route first", goOnWith(name))
+	}
+	if !resume && route.WaitsForStartLine(latest) {
+		return rpc.Errorf(rpc.FailedPrecondition, "the route's start waits for a person, who says that it is done with: herdsman up %s --continue; it stopped with: %s", name, latest.Reason)
+	}
+	return nil
+}
+
 // begin decides which operation carries this call.
 func (s *routeService) begin(ctx context.Context, plan *route.UpPlan, latest *ops.Operation, starts []*ops.Operation, verdicts map[int]string, resume bool) (*ops.Operation, error) {
 	if latest == nil {
@@ -462,13 +482,6 @@ func (s *routeService) begin(ctx context.Context, plan *route.UpPlan, latest *op
 		return latest, nil
 	case ops.OpFailed, ops.OpStale:
 		return s.submit(ctx, plan, starts, fmt.Sprintf("%s#%d", plan.Key, len(starts)+1))
-	}
-	name := route.Describe(latest).Route
-	if !route.SamePlan(plan.Spec, latest) {
-		return nil, rpc.Errorf(rpc.FailedPrecondition, "the route's start in progress has a different plan; finish it with the same commands, %s, or delete the route first", goOnWith(name))
-	}
-	if !resume && route.WaitsForStartLine(latest) {
-		return nil, rpc.Errorf(rpc.FailedPrecondition, "the route's start waits for a person, who says that it is done with: herdsman up %s --continue; it stopped with: %s", name, latest.Reason)
 	}
 	if err := route.Continue(s.d.ops, s.d.callers, plan, latest, verdicts); err != nil {
 		return nil, rpc.Errorf(rpc.FailedPrecondition, "%s", err.Error())
@@ -599,7 +612,7 @@ func configuredLaunch(q route.UpRequest, load func(config.Options) (*config.Resu
 // way. Up starts nothing new then, so the user's settings for this repository
 // alone, which can be younger than the start or of no use, do not get in its
 // way: the same command without them goes on too. What goes on is the journaled
-// plan, because one that reads the same need not launch the same.
+// plan, with the ids it reserved.
 func planAgain(q route.UpRequest, latest *ops.Operation) (*route.UpPlan, error) {
 	planWith := func(load func(config.Options) (*config.Result, error)) (*route.UpPlan, error) {
 		var err error
