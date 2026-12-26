@@ -348,7 +348,8 @@ message AutomationAction {
   // A built-in action, such as "route pause". On a herdr-core route it pauses
   // through the route's pause verb and types nothing in a pane.
   optional string builtin = 2;
-  // A plugin's action, written "<plugin> <action>".
+  // A plugin's action, written "<plugin> <action>". herdsman does not run
+  // plugins, so nothing runs and the outcome is "unavailable".
   optional string plugin = 3;
   // How long the action may run, such as "90s".
   optional string timeout = 4;

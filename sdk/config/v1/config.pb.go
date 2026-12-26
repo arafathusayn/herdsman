@@ -2044,7 +2044,8 @@ type AutomationAction struct {
 	// A built-in action, such as "route pause". On a herdr-core route it pauses
 	// through the route's pause verb and types nothing in a pane.
 	Builtin *string `protobuf:"bytes,2,opt,name=builtin,proto3,oneof" json:"builtin,omitempty"`
-	// A plugin's action, written "<plugin> <action>".
+	// A plugin's action, written "<plugin> <action>". herdsman does not run
+	// plugins, so nothing runs and the outcome is "unavailable".
 	Plugin *string `protobuf:"bytes,3,opt,name=plugin,proto3,oneof" json:"plugin,omitempty"`
 	// How long the action may run, such as "90s".
 	Timeout       *string `protobuf:"bytes,4,opt,name=timeout,proto3,oneof" json:"timeout,omitempty"`

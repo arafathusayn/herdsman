@@ -118,7 +118,7 @@ func TestPluginWithoutAHostSaysSo(t *testing.T) {
 	old := pluginService
 	pluginService = nil
 	defer func() { pluginService = old }()
-	if code, _, errOut := pluginCommand("", "list"); code != 1 || !strings.Contains(errOut, "no plugin host") {
+	if code, _, errOut := pluginCommand("", "list"); code != 1 || !strings.Contains(errOut, "herdsman does not run them") {
 		t.Fatalf("%d %s", code, errOut)
 	}
 }

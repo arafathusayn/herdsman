@@ -18,8 +18,9 @@ import (
 // PluginServiceName is the service's full protobuf name.
 const PluginServiceName = "herdsman.daemon.v1.PluginService"
 
-// PluginService manages the installed plugins. It is experimental, and it has
-// no method that approves one: approval needs a person at a terminal.
+// PluginService manages the installed plugins. It is experimental, and the
+// daemon does not serve it: herdsman does not run plugins. It has no method
+// that approves one: approval needs a person at a terminal.
 type PluginService interface {
 	// List reports every plugin found, including those that cannot be used.
 	List(context.Context, *PluginServiceListRequest) (*PluginServiceListResponse, error)

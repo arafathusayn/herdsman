@@ -31,7 +31,7 @@ Generated from `herdsman spec cli`.
 - [`new`](new.md): Make a task's branch and worktree.
 - [`notice`](notice.md): A managed agent's instructions on herdr-core: notice wait, notice read, notice ack.
 - [`pause`](pause.md): Interrupt a route's agents and hold its channel; every pane stays open.
-- [`plugin`](plugin.md): Manage plugins (experimental).
+- [`plugin`](plugin.md): Refuses every verb: herdsman does not run plugins (experimental).
 - [`project`](project.md): Keep projects, their folders and repositories, and work on their context repo.
 - [`prune`](prune.md): Free integrated worktrees past a minimum age.
 - [`recommend`](recommend.md): The same as suggest.

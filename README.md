@@ -284,7 +284,7 @@ The `herdsman` command holds the web app, the tools the skill runs and the workt
 | `recommend` | The same as `suggest`. |
 | `spec` | Prints the contracts: `cli`, `proto` or `descriptor`. See the [SDK](docs/sdk.md). |
 | `mcp` | Serves the daemon's services as MCP tools over stdio. A person's typed line and another agent's screen are never tools. |
-| `plugin` | Manages [plugins](docs/plugins.md). Experimental. |
+| `plugin` | Refuses every verb: herdsman does not run [plugins](docs/plugins.md). Only the contract and the Go package for writing one exist. |
 | `task` | Keeps the tasks of each project: `task create\|show\|list\|update\|delete\|link`. |
 | `update` | Installs the latest signed release over this binary. |
 | `version` | Prints the version, commit and platform. |

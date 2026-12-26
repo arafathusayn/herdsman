@@ -2270,8 +2270,8 @@
     },
     {
       "name": "plugin",
-      "summary": "Manage plugins (experimental).",
-      "help": "usage: herdsman plugin --experimental-plugins <verb> [args] [--json]\n\n  list                   the plugins found, usable or not\n  describe <name>        a plugin's manifest\n  install <path|name>    copy an executable into the plugin folder and ask for approval\n  remove <name>          delete an installed plugin and its approval\n  verify <name>          run the conformance checks for its extension points\n  run <name>             start it in the foreground, for development\n\nPlugins are experimental, so every use needs --experimental-plugins. A plugin\nruns only after a person approves its exact checksum, at a terminal.\n\nexit codes:\n  0  done\n  1  it failed, or a plugin did not pass verify\n  2  bad usage\n",
+      "summary": "Refuses every verb: herdsman does not run plugins (experimental).",
+      "help": "usage: herdsman plugin --experimental-plugins <verb> [args] [--json]\n\nherdsman does not run plugins, so it refuses every verb with exit code 1. Only\nthe contract (herdsman spec proto) and the Go package for writing a plugin\n(sdk/plugin) exist, and both are experimental.\n\nThe verbs it knows and refuses:\n\n  list                   the plugins found, usable or not\n  describe <name>        a plugin's manifest\n  install <path|name>    copy an executable into the plugin folder and ask for approval\n  remove <name>          delete an installed plugin and its approval\n  verify <name>          run the conformance checks for its extension points\n  run <name>             start it in the foreground, for development\n\nexit codes:\n  0  this help was printed\n  1  refused: herdsman does not run plugins\n  2  bad usage, or no --experimental-plugins\n",
       "usage": [
         "herdsman plugin --experimental-plugins <verb> [args] [--json]"
       ],
@@ -2291,15 +2291,15 @@
       "exitCodes": [
         {
           "code": "0",
-          "meaning": "done"
+          "meaning": "this help was printed"
         },
         {
           "code": "1",
-          "meaning": "it failed, or a plugin did not pass verify"
+          "meaning": "refused: herdsman does not run plugins"
         },
         {
           "code": "2",
-          "meaning": "bad usage"
+          "meaning": "bad usage, or no --experimental-plugins"
         }
       ]
     },

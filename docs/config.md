@@ -205,7 +205,7 @@ Actions keyed by event kind, such as "merge.landed", or a runtime event as "runt
 | --- | --- | --- |
 | `run` | string | A shell template. Event values reach the shell as variables, never as text. |
 | `builtin` | string | A built-in action, such as "route pause". On a herdr-core route it pauses through the route's pause verb and types nothing in a pane. |
-| `plugin` | string | A plugin's action, written "<plugin> <action>". |
+| `plugin` | string | A plugin's action, written "<plugin> <action>". herdsman does not run plugins, so nothing runs and the outcome is "unavailable". |
 | `timeout` | string | How long the action may run, such as "90s". |
 
 ## [retention]

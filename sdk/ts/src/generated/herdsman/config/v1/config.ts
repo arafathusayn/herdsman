@@ -474,7 +474,8 @@ export interface AutomationAction {
    */
   builtin?: string;
   /**
-   * A plugin's action, written "<plugin> <action>".
+   * A plugin's action, written "<plugin> <action>". herdsman does not run
+   * plugins, so nothing runs and the outcome is "unavailable".
    */
   plugin?: string;
   /**
