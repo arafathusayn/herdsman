@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/arafathusayn/herdsman/acceptance/internal/account"
 )
 
 //go:embed requirements.md
@@ -249,6 +251,13 @@ func probesFor(goos string) map[string]Probe {
 			}
 			_, err := exec.LookPath("secret-tool")
 			return err
+		},
+		"disposable-account": func() error {
+			a, err := account.Current(goos)
+			if err != nil {
+				return err
+			}
+			return a.Disposable()
 		},
 		"herdr-core": func() error {
 			if err := appleSilicon(goos); err != nil {

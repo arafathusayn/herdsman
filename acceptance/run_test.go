@@ -167,9 +167,9 @@ func TestGateEnvironmentCarriesNoHostIdentity(t *testing.T) {
 	host := []string{
 		"PATH=/usr/bin", "HOME=/somewhere/real", "GH_TOKEN=x", "GITHUB_TOKEN=x", "GH_ENTERPRISE_TOKEN=x",
 		"ANTHROPIC_API_KEY=x", "CLAUDE_CONFIG_DIR=x", "OPENAI_API_KEY=x", "HERDR_SOCKET_PATH=x", "HERDR_ENV=1",
-		"HERDSMAN_INBOX=x", "GOFLAGS=-mod=vendor", "TMPDIR=/t", "DOCKER_HOST=unix:///d",
+		"HERDSMAN_INBOX=x", "GITHUB_ACTIONS=true", "RUNNER_ENVIRONMENT=github-hosted", "XDG_RUNTIME_DIR=/r", "GOFLAGS=-mod=vendor", "TMPDIR=/t", "DOCKER_HOST=unix:///d",
 	}
-	env := gateEnv(host, "/poison", "/fresh-home", map[string]string{"GOCACHE": "/gc", "GOMODCACHE": "/gm"})
+	env := gateEnv(Gate{}, host, "/poison", "/fresh-home", map[string]string{"GOCACHE": "/gc", "GOMODCACHE": "/gm"})
 	got := map[string]string{}
 	for _, kv := range env {
 		k, v, _ := strings.Cut(kv, "=")
@@ -178,7 +178,7 @@ func TestGateEnvironmentCarriesNoHostIdentity(t *testing.T) {
 		}
 		got[k] = v
 	}
-	for _, k := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR", "OPENAI_API_KEY", "HERDR_SOCKET_PATH", "HERDR_ENV", "HERDSMAN_INBOX"} {
+	for _, k := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR", "OPENAI_API_KEY", "HERDR_SOCKET_PATH", "HERDR_ENV", "HERDSMAN_INBOX", "GITHUB_ACTIONS", "RUNNER_ENVIRONMENT", "XDG_RUNTIME_DIR"} {
 		if _, ok := got[k]; ok {
 			t.Errorf("%s reached the gate", k)
 		}
@@ -190,6 +190,17 @@ func TestGateEnvironmentCarriesNoHostIdentity(t *testing.T) {
 		if got[k] != want {
 			t.Errorf("%s = %q, want %q", k, got[k], want)
 		}
+	}
+}
+
+// The gate checks the account again, so it needs what the probe read, and still
+// no token.
+func TestOnlyTheServiceGateLearnsWhereItRuns(t *testing.T) {
+	host := []string{"PATH=/usr/bin", "GITHUB_TOKEN=x", "GITHUB_ACTIONS=true", "RUNNER_ENVIRONMENT=github-hosted", "XDG_RUNTIME_DIR=/r"}
+	env := gateEnv(Gate{Needs: []string{"disposable-account"}}, host, "/poison", "/fresh-home", nil)
+	want := []string{"GITHUB_ACTIONS=true", "RUNNER_ENVIRONMENT=github-hosted", "XDG_RUNTIME_DIR=/r", "PATH=/poison:/usr/bin", "HOME=/fresh-home"}
+	if !slices.Equal(env, want) {
+		t.Fatalf("%q, want %q", env, want)
 	}
 }
 
