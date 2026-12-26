@@ -679,8 +679,8 @@ func TestAFreshStartAfterDeleteIsRunningAndControllable(t *testing.T) {
 	q := upRequest(repo)
 	q.DryRun, q.NoAdjutant, q.AdjutantCommand = false, true, ""
 	q.Caller = &daemonv1.UpCaller{Pid: int64(os.Getpid())}
-	if _, err := c.Route.Pause(ctx, &daemonv1.RouteServicePauseRequest{Route: id, Repo: repo}); err != nil {
-		t.Fatal(err)
+	if paused, err := c.Route.Pause(ctx, &daemonv1.RouteServicePauseRequest{Route: id, Repo: repo}); err != nil || paused.GetResult().GetControl() != "paused" {
+		t.Fatalf("pause: %v %v", paused, err)
 	}
 	if _, err := c.Route.Up(ctx, q); codeOf(err) != rpc.FailedPrecondition {
 		t.Fatalf("up on a paused route: %v", err)
