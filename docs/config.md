@@ -256,3 +256,20 @@ RuntimeTuiView mirrors core agents in the Herdr TUI. It never changes the execut
 | --- | --- | --- |
 | `enabled` | boolean | Mirror core agents in dedicated TUI workspaces. Off unless set. Enabling requires an explicit absolute socket path. |
 | `socket` | string | The TUI's absolute socket path. No ambient pane or session is used. |
+
+## [usage]
+
+Usage reports to an organisation who uses herdsman and how much of a subscription's limits is used. It is off unless set, and no command uses it yet. The section is strict: an unknown key stops the command. It counts only in the user's own file, or in a file outside every checkout that -c or HERDSMAN_CONFIG names; a repository's file, an entry of [projects] and a variable cannot set it. It holds no secret.
+
+| Key | Type | Description |
+| --- | --- | --- |
+| `enabled` | boolean | Whether usage is reported. Unset means off. |
+| `endpoint` | string | The OTLP over HTTP base address that receives the reports: https, or http on this machine. |
+| `services` | array of string | The services whose use is reported: "claude", "codex" and "antigravity". None unless listed. |
+| `company_accounts` | array of string | The accounts that belong to the organisation, as "claude:<organisation id>". Any other account counts as personal. |
+| `sandbox_programs` | array of string | Launch programs that run the agent in a container. |
+| `receiver_port` | integer | The port on this machine that receives the numbers of the agents' tools, 1024 to 65535. The default is 14318. |
+| `issuer` | string | The address of the OpenID Connect provider that people sign in with: https, or http on this machine. |
+| `client_id` | string | The id of herdsman's client at that provider. It is not a secret. |
+| `notice_url` | string | The https address of the notice to staff. |
+| `required_claims` | table of string | Claims that an identity must have with exactly these values, such as hd for the domain of a Google Workspace. |
