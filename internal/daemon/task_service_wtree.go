@@ -725,7 +725,8 @@ func (s *WorktreeService) New(ctx context.Context, req WorktreeNewRequest) (Work
 		return resp, err
 	}
 	defer r.close()
-	if err := s.admitSettings(r, !req.NoSetup); err != nil {
+	// A pull request's tree gets no setup, so its settings need no approval.
+	if err := s.admitSettings(r, !req.NoSetup && req.From == ""); err != nil {
 		return resp, err
 	}
 	shape, err := s.shapeOf(r)
@@ -791,13 +792,21 @@ func (s *WorktreeService) New(ctx context.Context, req WorktreeNewRequest) (Work
 		}
 	}
 	vars := r.vars(req.Task, branch, path, kind, resp.Base, start)
-	before, err := s.plan(r, "pre-start", vars)
-	if err != nil {
-		return resp, err
-	}
-	after, err := s.plan(r, "post-start", vars)
-	if err != nil {
-		return resp, err
+	var before, after hooks.Plan
+	if request == nil {
+		if before, err = s.plan(r, "pre-start", vars); err != nil {
+			return resp, err
+		}
+		if after, err = s.plan(r, "post-start", vars); err != nil {
+			return resp, err
+		}
+	} else {
+		// They do not run there, but a name that no hook can take is refused now.
+		for _, hook := range []string{"pre-start", "post-start"} {
+			if _, err := r.hooks.Plan(hook, vars); err != nil {
+				return resp, err
+			}
+		}
 	}
 	// The record goes to the new tree, and with it what the old one runs.
 	for _, row := range r.rows {
@@ -840,7 +849,15 @@ func (s *WorktreeService) New(ctx context.Context, req WorktreeNewRequest) (Work
 	} else if req.Prompt != "" {
 		resp.Warnings = append(resp.Warnings, "the prompt was ignored: no agent was named")
 	}
-	if err := s.finishNew(ctx, r, req, vars, before, after, &resp); err != nil {
+	if request != nil {
+		detected, err := wtree.Detect(path)
+		if err != nil {
+			return resp, fmt.Errorf("worktree %s was created, but: %w", path, err)
+		}
+		if warning := r.leftToRead(request.Number, detected, !req.NoSetup); warning != "" {
+			resp.Warnings = append(resp.Warnings, warning)
+		}
+	} else if err := s.finishNew(ctx, r, req, vars, before, after, &resp); err != nil {
 		return resp, fmt.Errorf("worktree %s was created, but: %w", path, err)
 	}
 	if onCore {
@@ -1037,9 +1054,12 @@ func (s *WorktreeService) finishNew(ctx context.Context, r *repository, req Work
 			r.shareIgnored(ctx, folder, resp)
 		}
 		r.bringListed(ctx, listed, resp)
-		setup, installs, err := s.setupPlan(r, vars, detected)
+		setup, installs, warning, err := s.setupPlan(r, vars, detected)
 		if err != nil {
 			return err
+		}
+		if warning != "" {
+			resp.Warnings = append(resp.Warnings, warning)
 		}
 		if _, err := runner.Run(ctx, "setup", setup); err != nil {
 			return err
@@ -1608,6 +1628,13 @@ func (s *WorktreeService) Hook(ctx context.Context, req WorktreeHookRequest) (Wo
 		return resp, err
 	}
 	vars := r.vars(target.Task, target.Branch, target.Path, "feat", "", target.Head)
+	if req.Type == "" || req.Type == setupHook {
+		detected, err := wtree.Detect(target.Path)
+		if err != nil {
+			return resp, err
+		}
+		r.offerDetected(detected)
+	}
 	store, err := s.approvals()
 	if err != nil {
 		return resp, err
