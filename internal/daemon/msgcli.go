@@ -65,6 +65,20 @@ exit codes:
   75  retryable: busy, route_unowned, herdr_unreachable, daemon not answering
 `
 
+// EnrollHelp is `herdsman message enroll --help`.
+const EnrollHelp = `usage: herdsman message [--json] [--route <route>] enroll <name> adjutant|orchestrator
+  enroll this pane, started with herdr agent start, as a party of the route
+
+The daemon must own the route. HERDSMAN_ROUTE names it when --route is not given.
+
+exit codes:
+  0   enrolled
+  1   an internal error
+  2   usage, a missing route, or a refusal (the reason on stderr)
+  3   only a person can do it
+  75  try again: busy, or the daemon or herdr does not answer
+`
+
 func (e *MessageEnv) env(k string) string {
 	if e.Getenv == nil {
 		return os.Getenv(k)
@@ -200,7 +214,11 @@ func RunMessage(e *MessageEnv, args []string) int {
 		args = []string{"status"}
 	}
 	if args[0] == "help" || slices.ContainsFunc(args, func(a string) bool { return a == "-h" || a == "--help" }) {
-		fmt.Fprint(e.Stdout, MessageHelp)
+		help := MessageHelp
+		if args[0] == "enroll" {
+			help = EnrollHelp
+		}
+		fmt.Fprint(e.Stdout, help)
 		return 0
 	}
 	action, rest := args[0], args[1:]

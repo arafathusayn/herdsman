@@ -547,3 +547,28 @@ func TestTaskDeleteIgnoresARepositoryThatIsGoneOrNotGit(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The status counts the task records, so that a person sees whether a restored
+// account has them.
+func TestDaemonStatusCountsTheTasks(t *testing.T) {
+	c := routeClient(t, newHarness(t))
+	count := func() int32 {
+		t.Helper()
+		res, err := c.Message.DaemonStatus(t.Context(), &daemonv1.DaemonStatusRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.GetTaskCount()
+	}
+	if n := count(); n != 0 {
+		t.Fatalf("%d tasks in an empty account", n)
+	}
+	createProject(t, c, "orchard", "api")
+	createProject(t, c, "meadow", "web")
+	createTask(t, c, "orchard", "Fix lights")
+	createTask(t, c, "orchard", "Fix doors")
+	createTask(t, c, "meadow", "Mow")
+	if n := count(); n != 3 {
+		t.Fatalf("%d tasks, want 3", n)
+	}
+}

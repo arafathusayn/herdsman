@@ -41,6 +41,10 @@ export interface DaemonStatusResponse {
   schemaCurrent?: number;
   schemaExpected?: number;
   routeCount?: number;
+  /**
+   * The task records of all projects, archived ones too. A daemon from before
+   * 1.0.0 always says 0.
+   */
   taskCount?: number;
   messageCount?: number;
   digest?: string;
