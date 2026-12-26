@@ -170,7 +170,8 @@ export interface RuntimeTuiView {
 export interface Retention {
   /**
    * How long a snapshot is kept: a Go duration or a count of days, as "720h"
-   * or "30d". The default is 30 days.
+   * or "30d". The default is 30 days. An expired one that can be on a volume
+   * that is not connected waits until it is, or until an export leaves it out.
    */
   undo?: string;
   /**

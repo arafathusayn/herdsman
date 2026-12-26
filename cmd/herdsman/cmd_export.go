@@ -25,7 +25,8 @@ pushed can be only there. An undo from the export says what to fetch.
 A snapshot whose folder is missing stops the export, which names all of them:
 connect the volume that they are on and export again. If they are gone for good,
 name each with --leave-out. The export goes on without those, and names them on
-standard error, in its export.json and with --json.
+standard error, in its export.json and with --json. This account forgets each of
+those too, once it has expired and is still missing.
 
 exit codes:
   0  exported, also without the snapshots of --leave-out
