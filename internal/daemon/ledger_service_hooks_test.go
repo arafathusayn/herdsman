@@ -15,6 +15,7 @@ import (
 func hookRepo(t *testing.T, config string) (*WorktreeService, string, string) {
 	t.Helper()
 	s, repo, worktree, _ := verbRepo(t)
+	afterBackgroundHooks(t, repo)
 	if err := os.WriteFile(filepath.Join(filepath.Dir(repo), "herdsman.config.json"), []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}

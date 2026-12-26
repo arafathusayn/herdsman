@@ -256,8 +256,13 @@ func fullQueue(t *testing.T, rt *Route) {
 	t.Cleanup(func() { close(end) })
 	rt.ops <- func() { close(started); <-end }
 	<-started
-	for range cap(rt.ops) {
-		rt.ops <- func() {}
+	// The daemon queues work of its own too, so the free places are not counted.
+	for {
+		select {
+		case rt.ops <- func() {}:
+		default:
+			return
+		}
 	}
 }
 
