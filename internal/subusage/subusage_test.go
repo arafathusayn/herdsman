@@ -96,6 +96,26 @@ func TestParse(t *testing.T) {
 	}
 }
 
+// Each of these reads as something else when a number or a time goes through a
+// type that cannot hold it.
+func TestParseIsExact(t *testing.T) {
+	now := time.Unix(1798320114, 200000000).UTC()
+	for service, in := range map[string]string{
+		"claude":      `{"rate_limits":{"five_hour":{"used_percentage":87,"resets_at":1798320114.2}}}`,
+		"codex":       `{"rateLimits":{"primary":{"usedPercent":-1e-400}}}`,
+		"antigravity": `{"quota":{"a":{"remaining_fraction":0.5,"reset_time":"2027-01-01T00:00:00+24:60"}}}`,
+	} {
+		got, err := subusageParsers[service]([]byte(in), now)
+		if err != nil || len(got) != 1 || subusageLine(got[0]) != subusageNothing {
+			t.Errorf("%s: %v %v", service, got, err)
+		}
+	}
+	got, err := ParseClaudeStatusLine([]byte(`{"rate_limits":{"five_hour":{"used_percentage":-0.0,"resets_at":1798320114.200000001}}}`), now)
+	if err != nil || len(got) != 1 || got[0].ResetsAt == nil || got[0].ResetsAt.Sub(now) != time.Nanosecond || got[0].Used == nil || math.Signbit(*got[0].Used) {
+		t.Errorf("one nanosecond left: %v %v", got, err)
+	}
+}
+
 func TestParseRefusesWhatIsNotAnObject(t *testing.T) {
 	for service, parse := range subusageParsers {
 		for _, in := range []string{"", "null", "[]", `"x"`, "3", "{", "{} {}"} {
