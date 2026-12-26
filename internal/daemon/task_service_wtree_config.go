@@ -214,7 +214,7 @@ func (s *WorktreeService) setupPlan(r *repository, vars wtree.Vars, detected wtr
 }
 
 // leftOut is the warning for hooks that herdsman does not run by itself, because
-// the branch was made for a pull request. It is empty when they do run, or when
+// the worktree was made for a pull request. It is empty when they do run, or when
 // there are none.
 func (r *repository) leftOut(ctx context.Context, branch, path string, types ...string) string {
 	var found []string
@@ -226,7 +226,7 @@ func (r *repository) leftOut(ctx context.Context, branch, path string, types ...
 	if len(found) == 0 {
 		return ""
 	}
-	request := r.markedRequest(ctx, branch)
+	request := r.treeRequest(ctx, branch, path)
 	if request == "" {
 		return ""
 	}

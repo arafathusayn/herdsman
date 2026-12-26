@@ -1368,6 +1368,30 @@ func (r *repository) markedRequest(ctx context.Context, branch string) string {
 	return strings.TrimSpace(string(out.Stdout))
 }
 
+// treeRequest says which pull request the worktree at path was made for, if
+// any. The tree's own mark holds on whatever branch it is, also on none; the
+// branch's is that of a tree from before trees had one.
+func (r *repository) treeRequest(ctx context.Context, branch, path string) string {
+	if tree, err := gitrefs.IdentityAt(r.common, path); err == nil {
+		request, err := gitrefs.PullRequest(tree.GitDir)
+		if err != nil {
+			return "that " + err.Error() + " hides"
+		}
+		if request != "" {
+			return request
+		}
+	}
+	return r.markedRequest(ctx, branch)
+}
+
+func (r *repository) markTree(path, request string) error {
+	tree, err := gitrefs.IdentityAt(r.common, path)
+	if err != nil {
+		return err
+	}
+	return gitrefs.MarkPullRequest(tree.GitDir, request)
+}
+
 func (r *repository) markRequest(ctx context.Context, pr *pullRequest, branch string) error {
 	_, err := r.git.Run(ctx, r.main, "config", requestMarker(branch), pr.identity)
 	return err
@@ -1477,7 +1501,7 @@ func (r *repository) existingRequest(ctx context.Context, pr *pullRequest, task 
 		// A worktree made before branches carried the marker counts only when
 		// it really holds the request's commit.
 		if row.Branch == pr.Head.Ref && !row.Main && r.markedRequest(ctx, row.Branch) == "" && r.holdsCommit(ctx, row, pr.Head.SHA) {
-			return row, true, r.markRequest(ctx, pr, row.Branch)
+			return row, true, errors.Join(r.markRequest(ctx, pr, row.Branch), r.markTree(row.Path, pr.identity))
 		}
 		return wtree.Row{}, false, fmt.Errorf("task %s is other work, on branch %s; pull request %d needs that name", task, row.Branch, pr.Number)
 	}

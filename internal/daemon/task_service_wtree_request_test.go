@@ -37,9 +37,9 @@ func TestNoHookRunsByItselfInAPullRequestsWorktree(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				quiet := func(when string) {
+				quiet := func(when string, selectors ...string) {
 					t.Helper()
-					for _, selector := range []string{path, "pr:7"} {
+					for _, selector := range selectors {
 						entered, err := f.svc.Go(ctx, WorktreeGoRequest{Dir: f.main, Selector: selector})
 						if err != nil || entered.Path != path || !strings.Contains(strings.Join(entered.Warnings, "\n"), "pre-switch, post-switch did not run") {
 							t.Errorf("%s: %+v %v", when, entered, err)
@@ -49,7 +49,17 @@ func TestNoHookRunsByItselfInAPullRequestsWorktree(t *testing.T) {
 						t.Errorf("%s: ran %v", when, ran)
 					}
 				}
-				quiet("entered")
+				quiet("entered", path, "pr:7")
+
+				// Neither another branch nor none makes it another tree.
+				fixtureGit(t, path, "switch", "-q", "-c", "mine")
+				if entered, err := f.svc.Go(ctx, WorktreeGoRequest{Dir: f.main, Selector: path}); err != nil || len(entered.Warnings) == 0 || len(whatRan(t, path)) != 0 {
+					t.Errorf("on another branch: %+v %v, ran %v", entered, err, whatRan(t, path))
+				}
+				fixtureGit(t, path, "switch", "-q", "--detach")
+				if entered, err := f.svc.Go(ctx, WorktreeGoRequest{Dir: f.main, Selector: path}); err != nil || len(entered.Warnings) == 0 || len(whatRan(t, path)) != 0 {
+					t.Errorf("on no branch: %+v %v, ran %v", entered, err, whatRan(t, path))
+				}
 
 				planned, err := f.svc.TeardownPlan(ctx, WorktreeTeardownPlanRequest{Dir: f.main, Selector: path})
 				if err != nil || planned.Hooks || !strings.Contains(strings.Join(planned.Warnings, "\n"), "pre-teardown, post-teardown do not run") {
@@ -84,7 +94,7 @@ func TestNoHookRunsByItselfInAPullRequestsWorktree(t *testing.T) {
 				if err := RecordRestoredTree(ctx, recovery, report.Snapshot, restored); err != nil {
 					t.Fatal(err)
 				}
-				quiet("brought back")
+				quiet("brought back", path) // Detached, as it was cleaned.
 
 				fixtureGit(t, f.main, "config", requestMarker("feat/own"), "acme/web#3")
 				own, err := f.svc.New(ctx, WorktreeNewRequest{Dir: f.main, Task: "own", Base: "main", NoSetup: true})

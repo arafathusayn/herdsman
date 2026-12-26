@@ -135,6 +135,8 @@ type Manifest struct {
 	// WorktreeIdentity is what git's folder about the worktree is known by.
 	// Schema 1.0 does not have it.
 	WorktreeIdentity *gitrefs.Identity `json:"worktree_identity,omitempty"`
+	// PullRequest is the one that the worktree was made for, if any.
+	PullRequest string `json:"pull_request,omitempty"`
 
 	WorktreeMode   uint32       `json:"worktree_mode"`
 	ObjectFormat   string       `json:"object_format"`

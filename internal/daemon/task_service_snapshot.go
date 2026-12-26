@@ -95,6 +95,11 @@ func RecordRestoredTree(ctx context.Context, recovery *ops.Recovery, id string, 
 			return err
 		}
 		r := &repository{git: &gitrun.Runner{}, state: state, reader: reader, common: common}
+		if manifest.PullRequest != "" {
+			if err := r.markTree(target, manifest.PullRequest); err != nil {
+				return err
+			}
+		}
 		if err := r.refresh(ctx); err != nil {
 			return err
 		}

@@ -140,6 +140,9 @@ func Take(ctx context.Context, opts Options) (m *Manifest, err error) {
 		Worktree: root, WorktreeIdentity: &identity, WorktreeMode: uint32(info.Mode().Perm()), SnapshotRef: ref,
 		FileCap: opts.FileCap, Rebuildable: append([]string{}, opts.Rebuildable...),
 	}
+	if m.PullRequest, err = gitrefs.PullRequest(identity.GitDir); err != nil {
+		return nil, err
+	}
 	if m.ObjectFormat, err = gitText(ctx, root, "rev-parse", "--show-object-format"); err != nil {
 		return nil, err
 	}
