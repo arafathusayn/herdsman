@@ -147,7 +147,7 @@ func TestLackSkipsOnlyWhatThisMachineDoesNotHave(t *testing.T) {
 func TestEveryProbeFailsWithoutItsTool(t *testing.T) {
 	// A planted missing tool: nothing resolves on an empty PATH.
 	t.Setenv("PATH", t.TempDir())
-	for _, name := range []string{"ps", "lsof", "docker", "btrfs-loopback", "keychain", "herdr-core", "herdr-app"} {
+	for _, name := range []string{"ps", "lsof", "docker", "btrfs-loopback", "keychain", "herdr-core", "herdr-app", "disposable-account"} {
 		if err := probes()[name](); err == nil {
 			t.Errorf("%s probe passed with no tools on PATH", name)
 		}

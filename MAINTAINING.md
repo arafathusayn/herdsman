@@ -8,7 +8,7 @@ Every Go command runs in one of three modes, never a mix.
 | --- | --- | --- |
 | Repository | `GOPROXY=off`, `GOFLAGS=-mod=vendor` | Each `Makefile` target that builds or tests Go, including `make check`, and the release build |
 | Maintenance | `GOFLAGS` unset, a module proxy | `make tools-go`, `make vendor`, `make deps-verify`, `go mod tidy` |
-| External consumer | `GOWORK=off`, `GOFLAGS` empty | `.github/scripts/sdk-consumer.sh` |
+| External consumer | `GOWORK=off`, `GOFLAGS` empty | `.github/scripts/sdk-consumer.sh`, `.github/scripts/sdk-docs.sh` |
 
 The `Makefile` exports the repository mode for every target; the maintenance targets leave it explicitly.
 

@@ -792,3 +792,14 @@ func TestStatusNamesInstallForAUnitOfAnotherHerdsman(t *testing.T) {
 		})
 	}
 }
+
+// launchctl kickstart -k returns only ten seconds after the daemon's last
+// start, so a restart right after a start needs more than that.
+func TestLaunchdHasTimeForItsPauseBetweenStarts(t *testing.T) {
+	if got := (&Supervisor{GOOS: "darwin"}).wait(); got < 20*time.Second {
+		t.Errorf("macOS: %s", got)
+	}
+	if got := (&Supervisor{GOOS: "linux"}).wait(); got != 10*time.Second {
+		t.Errorf("Linux: %s", got)
+	}
+}

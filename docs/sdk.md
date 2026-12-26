@@ -67,6 +67,8 @@ bun add ../herdsman/sdk/ts
 
 Your project then refers to that folder, so keep the clone, and build again after you update it. The types are the TypeScript sources; the code is what the build writes to `dist`.
 
+A type check needs `"moduleResolution": "bundler"` in your `tsconfig.json`, which `bun init` sets. It fails with `node16` and `nodenext`, because the sources import each other without file extensions.
+
 ```ts
 import { createClient } from "@herdsman/sdk";
 import { MessageService } from "@herdsman/sdk/herdsman/daemon/v1/message";

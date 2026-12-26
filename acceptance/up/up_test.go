@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/acceptance/internal/pty"
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 )
 
@@ -166,6 +167,16 @@ func TestMissingFlagsAreAUsageError(t *testing.T) {
 	if err == nil || !asExit(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(out, "usage: herdsman up") {
 		t.Fatalf("%v: %s", err, out)
 	}
+}
+
+// openPTY returns a new pseudo-terminal's controlling and terminal sides.
+func openPTY(t *testing.T) (master, slave *os.File) {
+	t.Helper()
+	master, slave, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return master, slave
 }
 
 func asExit(err error, target **exec.ExitError) bool {

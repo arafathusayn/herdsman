@@ -16,6 +16,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+
+	"github.com/arafathusayn/herdsman/acceptance/internal/account"
 )
 
 // Gate is one scripted failure case: one test in one package.
@@ -48,6 +50,7 @@ var Gates = []Gate{
 	{Name: "restricted-maintenance", Package: "./acceptance/restricted", Test: "TestTaskSurvivesSourceCleanup"},
 	{Name: "drill-export-restore", Package: "./acceptance/drills", Test: "TestRestoreFromExportOnACleanMachine"},
 	{Name: "core-launch-registers", Package: "./acceptance/core", Test: "TestRealCoreLaunchRegistersAndStops", Needs: []string{"herdr-core", "ps", "signals"}},
+	{Name: "daemon-service-upgrade", Package: "./acceptance/service", Test: "TestTheServiceSurvivesAnUpgrade", Needs: []string{"disposable-account", "ps", "pty", "signals"}},
 }
 
 // Suite is one run on one platform.
@@ -173,14 +176,21 @@ func poisonUse(marker string) string {
 // settings and live herdr sessions are left behind by not being listed.
 var gateKeep = []string{"TMPDIR", "LANG", "LC_ALL", "TERM", "USER", "GOFLAGS", "GOROOT", "GOMAXPROCS", "CGO_ENABLED", "DOCKER_HOST"}
 
-func gateEnv(host []string, poison, home string, goEnv map[string]string) []string {
+// needKeep lists the variables that a gate with this need inherits as well.
+var needKeep = map[string][]string{"disposable-account": account.Variables}
+
+func gateEnv(gate Gate, host []string, poison, home string, goEnv map[string]string) []string {
+	keep := slices.Clone(gateKeep)
+	for _, need := range gate.Needs {
+		keep = append(keep, needKeep[need]...)
+	}
 	var env []string
 	path := ""
 	for _, kv := range host {
 		key, value, _ := strings.Cut(kv, "=")
 		if key == "PATH" {
 			path = value
-		} else if slices.Contains(gateKeep, key) {
+		} else if slices.Contains(keep, key) {
 			env = append(env, kv)
 		}
 	}
@@ -235,7 +245,7 @@ func execGate(ctx context.Context, gate Gate, goEnv map[string]string) Result {
 		return fail(err)
 	}
 	cmd := exec.CommandContext(ctx, "go", "test", "-p", "1", "-tags", "acceptance", "-count=1", "-timeout", "15m", "-json", "-run", "^"+gate.Test+"$", gate.Package)
-	cmd.Env = gateEnv(os.Environ(), poison, home, goEnv)
+	cmd.Env = gateEnv(gate, os.Environ(), poison, home, goEnv)
 	var output bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &output, &output
 	runErr := cmd.Run()

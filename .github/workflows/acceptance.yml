@@ -32,5 +32,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y lsof btrfs-progs
           docker pull alpine:3
+      - name: Start the service manager of the runner's account
+        if: runner.os == 'Linux'
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          export XDG_RUNTIME_DIR=/run/user/$(id -u)
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          for _ in $(seq 60); do
+            systemctl --user show-environment && exit 0
+            sleep 0.5
+          done
+          exit 1
       - name: Run the suite
         run: make acceptance LACKS=${{ matrix.lacks }}
