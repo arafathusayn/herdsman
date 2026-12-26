@@ -5,13 +5,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"runtime/debug"
 	"syscall"
 
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/status"
+	"github.com/arafathusayn/herdsman/internal/sys"
 	"github.com/arafathusayn/herdsman/internal/watch"
 
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
@@ -109,7 +109,7 @@ func ledgerRunning(ctx context.Context, tree string) []*daemonv1.ResourceLine {
 }
 
 func signalContext() (context.Context, context.CancelFunc) {
-	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	return sys.NotifyContext(os.Interrupt, syscall.SIGTERM)
 }
 
 func runWait(args []string, _ io.Reader, stdout, stderr io.Writer) int {

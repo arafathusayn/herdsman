@@ -3,6 +3,7 @@ package coreview
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/runtime"
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
+	"github.com/arafathusayn/herdsman/internal/secrets"
 )
 
 func TestMain(m *testing.M) {
@@ -26,7 +28,12 @@ func TestMain(m *testing.M) {
 		if d, err := time.ParseDuration(os.Getenv("COREVIEW_ATTACH_END")); err == nil {
 			attachEnd = d
 		}
-		if err := Run(context.Background(), os.Args[3], os.Stdin, os.Stdout, os.Stderr); err != nil {
+		var stdout io.Writer = os.Stdout
+		if words := os.Getenv("COREVIEW_LAST_WORDS"); words != "" {
+			stdout = secrets.NewRedactor("supersecretvalue").Writer(stdout)
+			fmt.Fprint(stdout, words)
+		}
+		if err := Run(context.Background(), os.Args[3], os.Stdin, stdout, os.Stderr); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

@@ -14,6 +14,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/hc"
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
+	"github.com/arafathusayn/herdsman/internal/secrets"
 	hsys "github.com/arafathusayn/herdsman/internal/sys"
 )
 
@@ -100,11 +101,7 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	sigs := make(chan os.Signal, 4)
-	for _, s := range []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
-		if !signal.Ignored(s) { // as under nohup
-			signal.Notify(sigs, s)
-		}
-	}
+	hsys.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(sigs)
 	signaled, again := make(chan os.Signal, 1), make(chan struct{})
 	watchDone := make(chan struct{})
@@ -131,6 +128,7 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 			return nil
 		}
 	}
+	var output copies
 	restore := func() {}
 	if f, ok := stdin.(*os.File); ok && hsys.IsTerminal(int(f.Fd())) {
 		mode, err := hsys.SaveMode(int(f.Fd()))
@@ -143,6 +141,7 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 		restore()
 		if sig := pendingSignal(); sig != nil {
 			_ = write(path+".helper", state)
+			secrets.CloseForExit(output.drain, stdout, stderr)
 			endBySignal(sig)
 			return
 		}
@@ -190,8 +189,8 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 		cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 		cmd.WaitDelay = attachEnd
 		cmd.Env = append(cleanEnv(os.Environ(), e.Socket), "HC_SOCKET="+e.CoreSocket)
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
-		if err := cmd.Start(); err != nil {
+		cmd.Stdin = stdin
+		if err := output.start(cmd, stdout, stderr); err != nil {
 			stop()
 			return err
 		}
@@ -228,6 +227,8 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 		tick.Stop()
 		stop()
 		restore()
+		output.end()
+		output.wait(runCtx)
 		if result == nil {
 			return nil
 		} // user detach is sticky, never an automatic reattach
@@ -246,6 +247,116 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 		}
 	}
 	return errors.New("mirror attachment failed after three attempts; runtime show may retry")
+}
+
+// copies are the outputs of the attach program on their way to a stream that
+// is no file. The program is waited for apart from them, so that a reader that
+// takes nothing doesn't hold up its end.
+type copies []*outputCopy
+
+type outputCopy struct {
+	to    io.Writer
+	from  *os.File
+	ended chan struct{} // closed when the program has ended
+	done  chan struct{}
+	// What is still read after that. The program's own output is in the pipe by
+	// then, so this only limits a child that it left behind.
+	wait  time.Duration
+	bytes int
+}
+
+// leftBytes is more than a pipe holds.
+const leftBytes = 1 << 20
+
+// Read counts only the time that it waits for output, not the time that a slow
+// reader takes to accept it.
+func (o *outputCopy) Read(p []byte) (int, error) {
+	select {
+	case <-o.ended:
+	default:
+		return o.from.Read(p)
+	}
+	if o.bytes <= 0 {
+		return 0, io.EOF
+	}
+	start := time.Now()
+	_ = o.from.SetReadDeadline(start.Add(o.wait))
+	n, err := o.from.Read(p)
+	o.wait -= time.Since(start)
+	o.bytes -= n
+	return n, err
+}
+
+// end says that the program has ended, also to a read that waits already.
+func (c copies) end() {
+	for _, one := range c {
+		close(one.ended)
+		_ = one.from.SetReadDeadline(time.Now().Add(attachEnd))
+	}
+}
+
+// start starts cmd with these outputs.
+func (c *copies) start(cmd *exec.Cmd, stdout, stderr io.Writer) error {
+	*c = nil
+	var ours, theirs []*os.File
+	closeAll := func(files []*os.File) {
+		for _, f := range files {
+			_ = f.Close()
+		}
+	}
+	defer func() { closeAll(theirs) }() // the program has its own by then
+	for _, o := range []struct {
+		to   io.Writer
+		into *io.Writer
+	}{{stdout, &cmd.Stdout}, {stderr, &cmd.Stderr}} {
+		if _, ok := o.to.(*os.File); ok || o.to == nil {
+			*o.into = o.to
+			continue
+		}
+		r, w, err := os.Pipe()
+		if err != nil {
+			closeAll(ours)
+			return err
+		}
+		ours, theirs = append(ours, r), append(theirs, w)
+		*o.into = w
+		*c = append(*c, &outputCopy{
+			to: o.to, from: r, ended: make(chan struct{}), done: make(chan struct{}),
+			wait: attachEnd, bytes: leftBytes,
+		})
+	}
+	if err := cmd.Start(); err != nil {
+		closeAll(ours)
+		*c = nil
+		return err
+	}
+	for _, one := range *c {
+		go func() {
+			_, _ = io.Copy(one.to, one)
+			_ = one.from.Close()
+			close(one.done)
+		}()
+	}
+	return nil
+}
+
+// wait waits for all of the output, or for the end of ctx. It comes after end.
+func (c copies) wait(ctx context.Context) {
+	for _, one := range c {
+		select {
+		case <-one.done:
+		case <-ctx.Done():
+		}
+	}
+}
+
+// drain waits for all of the output to w.
+func (c copies) drain(w io.Writer) {
+	for _, one := range c {
+		if one.to == w {
+			<-one.done
+		}
+	}
 }
 
 // endBySignal ends the helper by sig so that its parent sees that signal as

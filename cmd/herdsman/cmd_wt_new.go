@@ -9,12 +9,11 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/signal"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 
+	"github.com/arafathusayn/herdsman/internal/sys"
 	"github.com/arafathusayn/herdsman/sdk/client"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
@@ -135,12 +134,7 @@ func callWorktreeWith(ctx context.Context, method string, request any) ([]byte, 
 // supervisor stops a command with, so that a verb can put back what it changed
 // before it exits. A signal the caller had ignored stays ignored.
 func interruptible() (context.Context, context.CancelFunc) {
-	signals := []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP}
-	signals = slices.DeleteFunc(signals, signal.Ignored)
-	if len(signals) == 0 {
-		return context.WithCancel(context.Background()) // Notify with no signal means all of them.
-	}
-	return signal.NotifyContext(context.Background(), signals...)
+	return sys.NotifyContext(os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 }
 
 // parseVerb reads flags on either side of the positional arguments, since

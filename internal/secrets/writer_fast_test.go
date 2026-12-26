@@ -2,8 +2,10 @@ package secrets
 
 import (
 	"bytes"
+	"io"
 	"strings"
 	"testing"
+	"time"
 )
 
 // escapeFreeText is a line of output with no escape and no control byte,
@@ -14,17 +16,17 @@ const escapeFreeText = "2026-12-06T10:04:11Z INFO some ordinary line of output"
 // the bytes, so no per-byte origin index is allocated.
 func TestScanKeepsPlainTextAsItself(t *testing.T) {
 	b := []byte(escapeFreeText)
-	v := scan(b)
+	v := scan(nil, b)
 	if v.origin != nil || v.pending != -1 || v.settled != len(b) || !bytes.Equal(v.text, b) {
 		t.Fatalf("plain scan = %+v", v)
 	}
 	mixed := []byte("a\x1b[32mb\x00c")
-	v = scan(mixed)
+	v = scan(nil, mixed)
 	if v.origin == nil || string(v.text) != "abc" || len(v.origin) != 3 {
 		t.Fatalf("escape scan = %+v", v)
 	}
 	// A line end is a control byte: a wrapped secret is still matched.
-	wrapped := scan([]byte("ab\ncd"))
+	wrapped := scan(nil, []byte("ab\ncd"))
 	if wrapped.origin == nil || string(wrapped.text) != "abcd" {
 		t.Fatalf("wrapped scan = %+v", wrapped)
 	}
@@ -91,6 +93,39 @@ func TestWriterSingleScanKeepsTheHoldback(t *testing.T) {
 	_ = w.Close()
 	if got := buf.String(); got != "key "+Marker+"\n" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// After the end of the stream nothing is shown any more: the start of a secret
+// was replaced, so its rest could not be recognized.
+func TestWriterTakesNothingAfterClose(t *testing.T) {
+	for _, r := range []*Redactor{NewRedactor(value), NewRedactor(value).JSON()} {
+		var buf bytes.Buffer
+		w := r.Writer(&buf)
+		_, _ = w.Write([]byte(value[:7]))
+		_ = w.Close()
+		if _, err := w.Write([]byte(value[7:])); err == nil || buf.String() != Marker {
+			t.Errorf("%v, got %q", err, buf.String())
+		}
+	}
+}
+
+func TestCloseForExitDoesNotWaitForABlockedReader(t *testing.T) {
+	r := NewRedactor(value)
+	_, blocked := io.Pipe()
+	var buf bytes.Buffer
+	stuck, w := r.Writer(blocked), r.Writer(&buf)
+	go func() { _, _ = stuck.Write([]byte("nobody reads this")) }()
+	_, _ = w.Write([]byte("last words " + value[:7]))
+	time.Sleep(50 * time.Millisecond) // the first write is under way
+	start := time.Now()
+	CloseForExit(nil, stuck, w, io.Discard)
+	if took := time.Since(start); took < exitWait || took > 5*exitWait {
+		t.Errorf("took %v", took)
+	}
+	_ = w.Close() // it is closed: this only waits for it
+	if got := buf.String(); got != "last words "+Marker {
+		t.Errorf("got %q", got)
 	}
 }
 

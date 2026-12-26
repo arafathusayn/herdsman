@@ -12,6 +12,8 @@ import (
 	"github.com/arafathusayn/herdsman/internal/inbox"
 	"github.com/arafathusayn/herdsman/internal/message"
 	"github.com/arafathusayn/herdsman/internal/routedb"
+	"github.com/arafathusayn/herdsman/internal/secrets"
+	"github.com/arafathusayn/herdsman/internal/sys"
 )
 
 func init() {
@@ -118,7 +120,7 @@ func runMessage(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	// what it staged and exits 130, 143 or 129. A second signal ends it at
 	// once.
 	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	sys.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer close(sigs)
 	defer signal.Stop(sigs)
 	interrupted := make(chan struct{})
@@ -130,6 +132,7 @@ func runMessage(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		signal.Stop(sigs)
 		close(interrupted)
 		e.Release()
+		secrets.CloseForExit(nil, stdout, stderr)
 		os.Exit(128 + int(s.(syscall.Signal)))
 	}()
 	code := e.Main(args)

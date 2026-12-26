@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"syscall"
 	"testing"
@@ -24,11 +27,78 @@ func TestMain(m *testing.M) {
 		if v := os.Getenv("HERDSMAN_TEST_VERSION"); v != "" {
 			version = v
 		}
+		if words := os.Getenv(testLastWords); words != "" {
+			message := commands["message"]
+			run := message.run
+			message.run = func(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+				fmt.Fprint(stdout, words)
+				return run(args, stdin, stdout, stderr)
+			}
+			commands["message"] = message
+		}
 		holdWrite(os.Getenv(testHoldWrite), os.Getenv(testHeldMark))
 		main()
 		os.Exit(0)
 	}
 	os.Exit(agenttest.Main(m))
+}
+
+// startHeldGate starts a gate, as a program of under if any, and holds it in
+// its authority check, where it has the action lock and the input lock.
+func startHeldGate(t *testing.T, under ...string) (cmd *exec.Cmd, apr string, locks []string) {
+	t.Helper()
+	srv := herdrtest.Start(t)
+	fx := herdrtest.Serve(srv)
+	c := inboxtest.New(t)
+	c.Enroll("sender-pane", "sender-session", "receiver-pane", "receiver-session")
+	agents := []map[string]any{herdrtest.Agent("sender-pane", "sender-session"), herdrtest.Agent("receiver-pane", "receiver-session")}
+	for _, a := range agents {
+		fx.SetAgent(a["pane_id"].(string), a)
+	}
+	c.RelayBoundary(agents...)
+	apr = filepath.Join(c.Dir, "approvals")
+	draft := filepath.Join(c.Base, "draft.txt")
+	c.Write(draft, "reviewed text\n")
+	sum, _ := inbox.DigestFile(draft)
+	goFile := filepath.Join(c.Base, "go.json")
+	c.WriteJSON(goFile, map[string]any{"version": 1, "type": "user_go", "question_id": "choice", "request_id": "s1", "action": "post",
+		"target": "pr-comment", "revision": "head1", "draft_hash": sum, "expires_at": time.Now().Unix() + 600, "text": "post this draft",
+		"human_interaction": "ask-s1"})
+	c.WriteJSON(filepath.Join(apr, "interactions", "ask-s1.json"), map[string]any{"source": "ask-tool", "asked_by": inboxtest.Adjutant, "question_id": "choice",
+		"request_id": "s1", "revision": "head1", "approved": true, "action": "post", "target": "pr-comment", "draft_hash": sum})
+	// The authority check lists the agents: hold it there.
+	called, release := make(chan struct{}, 1), make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	srv.Handle("agent.list", func(map[string]any) (any, string) {
+		select {
+		case called <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+		case <-time.After(10 * time.Second):
+		}
+		return map[string]any{"agents": []any{}}, ""
+	})
+	args := append(under, os.Args[0], "approval-gate", "consume", goFile, "post", "pr-comment", "head1", draft)
+	cmd = exec.Command(args[0], args[1:]...)
+	cmd.Env = append(append(os.Environ(), c.Env()...), "HERDSMAN_TEST_MAIN=1", "HERDR_SOCKET_PATH="+srv.Socket)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-called:
+	case <-time.After(10 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatal("the gate never reached its authority check")
+	}
+	locks = []string{filepath.Join(apr, inbox.ActionLock), filepath.Join(c.Dir, inbox.MutationLock)}
+	for _, l := range locks {
+		if !inbox.Exists(l) {
+			t.Fatalf("the gate does not hold %s", l)
+		}
+	}
+	return cmd, apr, locks
 }
 
 // R2 finding 6: a gate interrupted while it holds the action lock and the
@@ -37,61 +107,13 @@ func TestMain(m *testing.M) {
 func TestGateSignalReleasesItsLocks(t *testing.T) {
 	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
 		t.Run(sig.String(), func(t *testing.T) {
-			srv := herdrtest.Start(t)
-			fx := herdrtest.Serve(srv)
-			c := inboxtest.New(t)
-			c.Enroll("sender-pane", "sender-session", "receiver-pane", "receiver-session")
-			agents := []map[string]any{herdrtest.Agent("sender-pane", "sender-session"), herdrtest.Agent("receiver-pane", "receiver-session")}
-			for _, a := range agents {
-				fx.SetAgent(a["pane_id"].(string), a)
-			}
-			c.RelayBoundary(agents...)
-			apr := filepath.Join(c.Dir, "approvals")
-			draft := filepath.Join(c.Base, "draft.txt")
-			c.Write(draft, "reviewed text\n")
-			sum, _ := inbox.DigestFile(draft)
-			goFile := filepath.Join(c.Base, "go.json")
-			c.WriteJSON(goFile, map[string]any{"version": 1, "type": "user_go", "question_id": "choice", "request_id": "s1", "action": "post",
-				"target": "pr-comment", "revision": "head1", "draft_hash": sum, "expires_at": time.Now().Unix() + 600, "text": "post this draft",
-				"human_interaction": "ask-s1"})
-			c.WriteJSON(filepath.Join(apr, "interactions", "ask-s1.json"), map[string]any{"source": "ask-tool", "asked_by": inboxtest.Adjutant, "question_id": "choice",
-				"request_id": "s1", "revision": "head1", "approved": true, "action": "post", "target": "pr-comment", "draft_hash": sum})
-			// The authority check lists the agents: hold it there.
-			called, release := make(chan struct{}, 1), make(chan struct{})
-			t.Cleanup(func() { close(release) })
-			srv.Handle("agent.list", func(map[string]any) (any, string) {
-				select {
-				case called <- struct{}{}:
-				default:
-				}
-				select {
-				case <-release:
-				case <-time.After(10 * time.Second):
-				}
-				return map[string]any{"agents": []any{}}, ""
-			})
-			cmd := exec.Command(os.Args[0], "approval-gate", "consume", goFile, "post", "pr-comment", "head1", draft)
-			cmd.Env = append(append(os.Environ(), c.Env()...), "HERDSMAN_TEST_MAIN=1", "HERDR_SOCKET_PATH="+srv.Socket)
-			if err := cmd.Start(); err != nil {
-				t.Fatal(err)
-			}
-			select {
-			case <-called:
-			case <-time.After(10 * time.Second):
-				_ = cmd.Process.Kill()
-				t.Fatal("the gate never reached its authority check")
-			}
-			for _, l := range []string{filepath.Join(apr, inbox.ActionLock), filepath.Join(c.Dir, inbox.MutationLock)} {
-				if !inbox.Exists(l) {
-					t.Fatalf("the gate does not hold %s", l)
-				}
-			}
+			cmd, apr, locks := startHeldGate(t)
 			_ = cmd.Process.Signal(sig)
 			err := cmd.Wait()
 			if code := cmd.ProcessState.ExitCode(); code != 128+int(sig) {
 				t.Errorf("exit %d (%v), want %s", code, err, strconv.Itoa(128+int(sig)))
 			}
-			for _, l := range []string{filepath.Join(apr, inbox.ActionLock), filepath.Join(c.Dir, inbox.MutationLock)} {
+			for _, l := range locks {
 				if inbox.Exists(l) {
 					t.Errorf("%s is left behind", l)
 				}
@@ -101,6 +123,26 @@ func TestGateSignalReleasesItsLocks(t *testing.T) {
 			}
 		})
 	}
+}
+
+// ignoringHUP starts a program with the hangup signal ignored, as nohup does.
+var ignoringHUP = []string{"/bin/sh", "-c", `trap "" HUP; exec "$@"`, "sh"}
+
+// endsOnTERMOnly sends cmd a hangup, which it ignores, and then a TERM.
+func endsOnTERMOnly(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
+	_ = cmd.Process.Signal(syscall.SIGHUP)
+	time.Sleep(300 * time.Millisecond)
+	_ = cmd.Process.Signal(syscall.SIGTERM)
+	err := cmd.Wait()
+	if code := cmd.ProcessState.ExitCode(); code != 128+int(syscall.SIGTERM) {
+		t.Errorf("exit %d (%v), want %d", code, err, 128+int(syscall.SIGTERM))
+	}
+}
+
+func TestGateIgnoresAnIgnoredHangup(t *testing.T) {
+	cmd, _, _ := startHeldGate(t, slices.Clone(ignoringHUP)...)
+	endsOnTERMOnly(t, cmd)
 }
 
 // PR #25 (P1): the gate's lock wait ends at once when its context ends
