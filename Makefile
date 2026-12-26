@@ -47,7 +47,7 @@ define need-tool
 	@test -x $(TOOLS_BIN)/$(1) || { echo "$(1) is not installed: run make tools-go"; exit 1; }
 endef
 
-.PHONY: tools-wt herdr-pin bench bench-up bench-results docs acceptance live-core live-app proto proto-check proto-plugin tools-bun tools-go all tools web pages web-check web-e2e web-fmt build check check-root check-sdk check-conformance check-sdk-ts check-web guard-report test lint lint-fmt vuln vendor deps-verify release-check clean
+.PHONY: tools-wt herdr-pin bench bench-up bench-results docs acceptance live-core live-app proto proto-check proto-baseline proto-plugin tools-bun tools-go all tools web pages web-check web-e2e web-fmt build check check-root check-sdk check-conformance check-sdk-ts check-web guard-report test lint lint-fmt vuln vendor deps-verify release-check clean
 
 all: check build
 
@@ -293,6 +293,16 @@ proto-check: proto-plugin
 	while read -r file; do \
 		cmp "$$dir/sdk/$$file" "sdk/$$file" || { echo "$$file is stale: run make proto"; exit 1; }; \
 	done < "$$dir/fresh"
+
+## proto-baseline: write the contracts that proto-check compares with, as they
+## are now. Run it when a contract is added and before a release: whatever came
+## after the last run is not protected. It refuses a breaking change, so the
+## baseline only grows
+proto-baseline:
+	$(call need-tool,buf)
+	$(TOOLS_BIN)/buf breaking --against proto/baseline.binpb
+	$(TOOLS_BIN)/buf build --as-file-descriptor-set --exclude-source-info -o proto/baseline.new.binpb
+	mv proto/baseline.new.binpb proto/baseline.binpb
 
 ## release-check: validate the goreleaser config
 release-check:

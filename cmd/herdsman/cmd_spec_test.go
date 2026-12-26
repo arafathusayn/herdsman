@@ -88,6 +88,35 @@ func TestSpecDescriptorCoversEveryContract(t *testing.T) {
 	}
 }
 
+// buf compares only what the baseline holds, so a contract it lacks could
+// change in any way without failing proto-check.
+func TestBreakingBaselineHoldsEveryContract(t *testing.T) {
+	data, err := os.ReadFile("../../proto/baseline.binpb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var baseline descriptorpb.FileDescriptorSet
+	if err := proto.Unmarshal(data, &baseline); err != nil {
+		t.Fatal(err)
+	}
+	held := map[string]bool{}
+	for _, file := range baseline.GetFile() {
+		held[file.GetName()] = true
+	}
+	sources, err := fs.Glob(contracts.Files, "herdsman/*/v1/*.proto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sources) == 0 {
+		t.Fatal("no embedded contracts")
+	}
+	for _, source := range sources {
+		if !held[source] {
+			t.Errorf("proto/baseline.binpb lacks %s: run make proto-baseline", source)
+		}
+	}
+}
+
 func TestSpecProtoPrintsEverySource(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := runSpec([]string{"proto"}, nil, &stdout, &stderr); code != 0 {
