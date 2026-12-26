@@ -27,6 +27,7 @@ type Redactor struct {
 	needles [][]byte
 	longest int
 	json    *Redactor
+	plain   *Redactor // set on the JSON redactor only: the one it was made from
 }
 
 // NewRedactor prepares the secrets in the forms text commonly carries them.
@@ -44,7 +45,7 @@ func NewRedactor(secrets ...string) *Redactor {
 			}
 		}
 	}
-	r.json = &Redactor{}
+	r.json = &Redactor{plain: r}
 	for _, n := range r.needles {
 		if json.Valid([]byte(`"` + string(n) + `"`)) {
 			r.json.needles = append(r.json.needles, n)
@@ -56,7 +57,10 @@ func NewRedactor(secrets ...string) *Redactor {
 
 // JSON is a redactor for text known to be JSON. A secret's raw form may hold a
 // quote, which in JSON text could only be a delimiter, so forms that cannot
-// occur inside a JSON string are left out.
+// occur inside a JSON string are looked for only in what a string says. JSON
+// stays JSON: a number or a word that holds a secret becomes the string
+// "<redacted>", and the punctuation between the values is never replaced.
+// Other text is redacted as String does it.
 func (r *Redactor) JSON() *Redactor {
 	if r == nil {
 		return nil
@@ -113,6 +117,9 @@ func (r *Redactor) String(s string) string {
 }
 
 func (r *Redactor) bytes(b []byte) []byte {
+	if r.plain != nil {
+		return r.jsonBytes(b)
+	}
 	spans := r.spans(b, scan(b))
 	if len(spans) == 0 {
 		// No secret: the bytes are already the answer.
@@ -121,16 +128,13 @@ func (r *Redactor) bytes(b []byte) []byte {
 	return replace(b, spans)
 }
 
-// replaceUpTo is replace over b's first end bytes: spans that run past end
-// are left out, so the bytes they cover stay out of the output.
-func replaceUpTo(b []byte, spans []span, end int) []byte {
-	var keep []span
-	for _, s := range spans {
-		if s.from < end {
-			keep = append(keep, s)
-		}
+// upTo leaves out the spans that start at end or later.
+func upTo(spans []span, end int) []span {
+	i := slices.IndexFunc(spans, func(s span) bool { return s.from >= end })
+	if i < 0 {
+		return spans
 	}
-	return replace(b[:end], keep)
+	return spans[:i]
 }
 
 // replace returns b with each span, in order, as the marker.
@@ -248,9 +252,16 @@ func escapeLen(b []byte) int {
 	return 0
 }
 
-// spans finds every secret, both through the view and in the raw bytes, which
+// spans finds every secret in b, in order.
+func (r *Redactor) spans(b []byte, v view) []span { return merge(r.found(b, v)) }
+
+// found finds every secret, both through the view and in the raw bytes, which
 // is where a value inside an escape sequence such as a window title shows.
-func (r *Redactor) spans(b []byte, v view) []span {
+func (r *Redactor) found(b []byte, v view) []span {
+	return append(r.inView(v), r.inView(view{text: b})...)
+}
+
+func (r *Redactor) inView(v view) []span {
 	var found []span
 	for _, n := range r.needles {
 		for at := 0; ; {
@@ -262,15 +273,12 @@ func (r *Redactor) spans(b []byte, v view) []span {
 			found = append(found, span{v.at(start), v.at(start+len(n)-1) + 1})
 			at = start + 1
 		}
-		for at := 0; ; {
-			i := bytes.Index(b[at:], n)
-			if i < 0 {
-				break
-			}
-			found = append(found, span{at + i, at + i + len(n)})
-			at += i + 1
-		}
 	}
+	return found
+}
+
+// merge sorts spans and joins those that touch.
+func merge(found []span) []span {
 	slices.SortFunc(found, func(a, c span) int { return a.from - c.from })
 	var merged []span
 	for _, s := range found {
@@ -310,10 +318,22 @@ func (r *Redactor) holdFrom(b []byte, v view, spans []span) int {
 	if v.pending >= 0 {
 		cut = min(cut, v.pending)
 	}
+	return r.beforeSpan(cut, spans, -1)
+}
+
+// beforeSpan moves a cut that falls inside a secret to its start: another one
+// that begins in it may go on in later bytes. Where secrets follow each other
+// without end the cut goes behind them instead, unless an unfinished unit
+// starts before that.
+func (r *Redactor) beforeSpan(cut int, spans []span, unit int) int {
 	for _, s := range spans {
-		if cut > s.from && cut < s.to {
-			cut = s.to
+		if cut <= s.from || cut >= s.to {
+			continue
 		}
+		if s.to-s.from > r.longest+escapeLimit && (unit < 0 || s.to <= unit) {
+			return s.to
+		}
+		return s.from
 	}
 	return cut
 }
@@ -325,10 +345,13 @@ type Writer struct {
 	r   *Redactor
 	to  io.Writer
 	buf []byte
+	// For JSON: how far it was read, and what each byte of buf is.
+	lex   lexer
+	marks []byte
 }
 
 // Writer returns a stream that redacts into w.
-func (r *Redactor) Writer(w io.Writer) *Writer { return &Writer{r: r, to: w} }
+func (r *Redactor) Writer(w io.Writer) *Writer { return &Writer{r: r, to: w, lex: lexer{unit: -1}} }
 
 // Under is the stream w redacts into. It is only for a program that needs the
 // terminal itself; what is written there is not redacted.
@@ -345,6 +368,9 @@ func (w *Writer) Write(p []byte) (int, error) {
 	defer w.mu.Unlock()
 	if !w.r.Active() {
 		return w.to.Write(p)
+	}
+	if w.r.plain != nil {
+		return w.writeJSON(p)
 	}
 	if len(w.buf) == 0 && plainText(p) && !w.r.any(p) && w.r.partial(p) == 0 {
 		// Nothing held, nothing to map and nothing that could start a
@@ -363,8 +389,29 @@ func (w *Writer) Write(p []byte) (int, error) {
 	}
 	// Only the spans that end by the cut are served: a secret the cut falls
 	// inside stays in the buffer whole for the next write.
-	_, err := w.to.Write(replaceUpTo(w.buf, spans, cut))
+	_, err := w.to.Write(replace(w.buf[:cut], upTo(spans, cut)))
 	w.buf = append(w.buf[:0], w.buf[cut:]...)
+	if err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func (w *Writer) writeJSON(p []byte) (int, error) {
+	w.buf = append(w.buf, p...)
+	w.marks = w.lex.mark(w.buf, w.marks)
+	t := newJSONText(w.buf, w.marks)
+	spans := w.r.jsonSpans(t)
+	cut := w.r.jsonHold(t, spans, w.lex.unit)
+	if cut == 0 {
+		return len(p), nil
+	}
+	_, err := w.to.Write(replaceJSON(w.buf[:cut], w.marks[:cut], upTo(spans, cut)))
+	w.buf = append(w.buf[:0], w.buf[cut:]...)
+	w.marks = append(w.marks[:0], w.marks[cut:]...)
+	if w.lex.unit >= 0 {
+		w.lex.unit -= cut
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -379,11 +426,18 @@ func (w *Writer) Close() error {
 	if len(w.buf) == 0 {
 		return nil
 	}
-	out := w.r.bytes(w.buf)
-	if w.r.partial(settledText(w.buf)) >= truncatedMin {
+	var out []byte
+	switch {
+	case w.r.plain != nil:
+		w.lex.endBare(w.buf, w.marks)
+		t := newJSONText(w.buf, w.marks)
+		out = replaceJSON(w.buf, w.marks, w.r.jsonSpans(t, w.r.tails(t)...))
+	case w.r.partial(settledText(w.buf)) >= truncatedMin:
 		out = []byte(Marker)
+	default:
+		out = w.r.bytes(w.buf)
 	}
-	w.buf = nil
+	w.buf, w.marks = nil, nil
 	_, err := w.to.Write(out)
 	return err
 }
