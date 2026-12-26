@@ -113,11 +113,16 @@ func spelling(name string, projects []string) (string, error) {
 // remote. It is empty for a folder that is no repository and for a repository
 // with no origin; git failing for another reason is an error.
 func Key(root string) (string, error) {
+	return KeyContext(context.Background(), root)
+}
+
+// KeyContext is Key for a caller that may end before git does.
+func KeyContext(ctx context.Context, root string) (string, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return "", err
 	}
-	out, err := git(root, "remote", "get-url", "origin")
+	out, err := git(ctx, root, "remote", "get-url", "origin")
 	if err == nil {
 		return config.RepositoryKey(out), nil
 	}
@@ -128,7 +133,7 @@ func Key(root string) (string, error) {
 	}
 	// Listing the remotes works in every readable repository, so when it does,
 	// only the origin is missing.
-	if _, err := git(root, "remote"); err == nil {
+	if _, err := git(ctx, root, "remote"); err == nil {
 		return "", nil
 	}
 	if _, err := os.Lstat(filepath.Join(root, ".git")); errors.Is(err, os.ErrNotExist) {
@@ -138,10 +143,12 @@ func Key(root string) (string, error) {
 }
 
 // git runs in root, whatever repository the caller's environment names.
-func git(root string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), identityTimeout)
+func git(ctx context.Context, root string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, identityTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", root}, args...)...)
+	// What git started can hold its output open after it was ended.
+	cmd.WaitDelay = time.Second
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(pair string) bool {
 		name, _, _ := strings.Cut(pair, "=")
 		return name == "GIT_DIR" || name == "GIT_WORK_TREE" || name == "GIT_COMMON_DIR"

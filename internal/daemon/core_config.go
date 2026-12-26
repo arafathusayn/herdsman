@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -112,33 +114,82 @@ func (rc runtimeConfig) keptOutBy(kept coreconfig.Endpoint) string {
 	return ""
 }
 
-// repositoryNames remembers the names of repositories for a minute, for what
-// asks again every few seconds.
+// How long the name of a repository, or the failure to learn it, is remembered.
+const (
+	nameKept        = time.Minute
+	nameFailureKept = 10 * time.Second
+)
+
+// errNamePending says that git still looks for a repository's name.
+var errNamePending = errors.New("the repository's name is still being looked up")
+
+// repositoryNames remembers the names of repositories, for what asks again
+// every few seconds. Each is looked up on its own, so a git that hangs in one
+// repository holds up no other.
 type repositoryNames struct {
+	ctx   context.Context // The end of it ends every lookup.
+	now   func() time.Time
 	mu    sync.Mutex
-	known map[string]rememberedName
+	known map[string]*rememberedName
 }
 
+// rememberedName has its other fields once done is closed.
 type rememberedName struct {
-	key string
-	at  time.Time
+	done  chan struct{}
+	key   string
+	err   error
+	until time.Time
 }
 
-func (n *repositoryNames) key(root string, now time.Time) (string, error) {
+// key is the name of the repository at root. A caller that does not wait gets
+// errNamePending until the name is there.
+func (n *repositoryNames) key(ctx context.Context, root string, wait bool) (string, error) {
+	name := n.lookup(root)
+	if !wait {
+		select {
+		case <-name.done:
+			return name.key, name.err
+		default:
+			return "", errNamePending
+		}
+	}
+	select {
+	case <-name.done:
+		return name.key, name.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+// lookup returns what is known of root, and starts git when that is nothing or
+// too old.
+func (n *repositoryNames) lookup(root string) *rememberedName {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if got, ok := n.known[root]; ok && now.Sub(got.at) < time.Minute {
-		return got.key, nil
+	if name := n.known[root]; name != nil {
+		select {
+		case <-name.done:
+			if n.now().Before(name.until) {
+				return name
+			}
+		default:
+			return name
+		}
 	}
-	key, err := repoconfig.Key(root)
-	if err != nil {
-		return "", err
-	}
+	name := &rememberedName{done: make(chan struct{})}
 	if n.known == nil {
-		n.known = map[string]rememberedName{}
+		n.known = map[string]*rememberedName{}
 	}
-	n.known[root] = rememberedName{key: key, at: now}
-	return key, nil
+	n.known[root] = name
+	go func() {
+		defer close(name.done)
+		kept := nameKept
+		if name.key, name.err = repoconfig.KeyContext(n.ctx, root); name.err != nil {
+			kept = nameFailureKept
+		}
+		name.until = n.now().Add(kept)
+	}()
+	return name
 }
 
 func (d *Daemon) runtimeConfigFrom(repo, configPath string, load func(config.Options) (*config.Result, error)) (runtimeConfig, error) {

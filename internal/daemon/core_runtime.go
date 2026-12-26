@@ -147,7 +147,8 @@ func (d *Daemon) startCore(ctx context.Context) error {
 		}
 	}
 	c := &coreRuntime{d: d, ctx: ctx, cfg: cfg, owner: owner, records: storeRecords{d}, app: herdrapp.New(cfg.App, cfg.AppHome),
-		bindings: &core.FileBindings{Path: filepath.Join(d.daemonDir(), "core-bindings.json")}, reconcilers: map[string]*core.Reconciler{}}
+		bindings: &core.FileBindings{Path: filepath.Join(d.daemonDir(), "core-bindings.json")}, reconcilers: map[string]*core.Reconciler{},
+		names: repositoryNames{ctx: ctx, now: d.cfg.Now}}
 	c.views = &coreview.Manager{Root: filepath.Join(d.daemonDir(), "core-views"), Helper: d.cfg.Executable}
 	if !cfg.NoReconcile {
 		d.bg.Add(1)

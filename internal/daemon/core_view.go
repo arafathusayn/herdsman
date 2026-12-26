@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/runtime"
@@ -32,12 +33,16 @@ type viewSettingsError struct{ error }
 
 // ensureView follows the settings in force now, unlike what the agent runs on:
 // the view only displays it. The view loop asks every few seconds, so the
-// repository's name is remembered between.
+// repository's name is remembered between, and only a person, who asked to be
+// shown the agent, waits for it: the loop gets errNamePending.
 func (c *coreRuntime) ensureView(ctx context.Context, e runtime.Execution, show bool) error {
 	rc, err := c.d.runtimeConfigFrom(e.Repo, "", func(opts config.Options) (*config.Result, error) {
 		settings := &configRPC{inspect: c.d.cfg.Inspect}
-		return settings.loadNamed(settings.identified(opts), func(root string) (string, error) { return c.names.key(root, c.d.cfg.Now()) })
+		return settings.loadNamed(settings.identified(opts), func(root string) (string, error) { return c.names.key(ctx, root, show) })
 	})
+	if errors.Is(err, errNamePending) {
+		return err
+	}
 	if err != nil {
 		return viewSettingsError{err}
 	}
@@ -72,6 +77,12 @@ func (c *coreRuntime) runViews(ctx context.Context) {
 			step, cancel := context.WithTimeout(ctx, 5*time.Second)
 			err := c.ensureView(step, e, false)
 			cancel()
+			if ctx.Err() != nil {
+				return
+			}
+			if errors.Is(err, errNamePending) {
+				continue // The next round has it.
+			}
 			message := ""
 			if err != nil {
 				message = err.Error()

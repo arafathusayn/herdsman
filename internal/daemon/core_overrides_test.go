@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -457,21 +458,136 @@ func TestACoreTaskKeepsItsCoreAndApp(t *testing.T) {
 	}
 }
 
+// scriptedGit puts a git first in PATH that notes each call with its folder. It
+// hangs in a folder whose name has "hangs" and fails in one with "fails".
+func scriptedGit(t *testing.T) (calls func(folder string) int) {
+	t.Helper()
+	bin, notes := t.TempDir(), filepath.Join(t.TempDir(), "calls")
+	script := "#!/bin/sh\necho \"$2\" >> '" + notes + "'\ncase \"$2\" in\n*hangs*) sleep 60 ;;\n*fails*) exit 3 ;;\nesac\necho https://github.com/acme/app.git\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return func(folder string) int {
+		text, _ := os.ReadFile(notes)
+		return strings.Count(string(text), folder+"\n")
+	}
+}
+
+// folderNamed is a new folder that git is asked about.
+func folderNamed(t *testing.T, name string) string {
+	t.Helper()
+	folder := filepath.Join(t.TempDir(), name)
+	if err := os.MkdirAll(filepath.Join(folder, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return folder
+}
+
 // The view loop asks for every agent every few seconds.
-func TestARepositorysNameIsRememberedForAMinute(t *testing.T) {
-	repo := t.TempDir()
-	userSettings(t, repo)
-	var names repositoryNames
+func TestTheNameOfARepositoryIsRemembered(t *testing.T) {
+	calls := scriptedGit(t)
 	at := time.Unix(1794000000, 0)
-	if key, err := names.key(repo, at); err != nil || key != "github.com/acme/app" {
-		t.Fatalf("%q %v", key, err)
+	names := repositoryNames{ctx: t.Context(), now: func() time.Time { return at }}
+	good, bad := folderNamed(t, "good"), folderNamed(t, "fails")
+	ask := func() {
+		t.Helper()
+		if key, err := names.key(t.Context(), good, true); err != nil || key != "github.com/acme/app" {
+			t.Fatalf("%q %v", key, err)
+		}
+		if key, err := names.key(t.Context(), bad, true); err == nil {
+			t.Fatalf("a failure gave the name %q", key)
+		}
 	}
-	t.Setenv("PATH", t.TempDir())
-	if key, err := names.key(repo, at.Add(59*time.Second)); err != nil || key != "github.com/acme/app" {
-		t.Fatalf("git ran again: %q %v", key, err)
+	ask()
+	once := calls(bad)
+	at = at.Add(nameFailureKept - time.Second)
+	ask()
+	if calls(good) != 1 || calls(bad) != once {
+		t.Fatalf("git ran again: %d and %d calls", calls(good), calls(bad))
 	}
-	if _, err := names.key(repo, at.Add(time.Minute)); err == nil {
-		t.Fatal("the name was not asked for again")
+	at = at.Add(time.Second)
+	ask()
+	if calls(good) != 1 || calls(bad) != 2*once {
+		t.Fatalf("after a failure's time: %d and %d calls", calls(good), calls(bad))
+	}
+	at = at.Add(nameKept)
+	ask()
+	if calls(good) != 2 {
+		t.Fatalf("after a name's time: %d calls", calls(good))
+	}
+}
+
+// A git that hangs in one repository holds up neither the others nor the end.
+func TestALookupThatHangsHoldsUpNothing(t *testing.T) {
+	calls := scriptedGit(t)
+	life, end := context.WithCancel(t.Context())
+	names := repositoryNames{ctx: life, now: time.Now}
+	stuck, good := folderNamed(t, "hangs"), folderNamed(t, "good")
+	begun := time.Now()
+	for range 3 {
+		if _, err := names.key(t.Context(), stuck, false); !errors.Is(err, errNamePending) {
+			t.Fatalf("%v", err)
+		}
+	}
+	if key, err := names.key(t.Context(), good, true); err != nil || key != "github.com/acme/app" {
+		t.Fatalf("another repository: %q %v", key, err)
+	}
+	impatient, giveUp := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer giveUp()
+	if _, err := names.key(impatient, stuck, true); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a caller that gave up: %v", err)
+	}
+	end()
+	if _, err := names.key(t.Context(), stuck, true); !errors.Is(err, context.Canceled) {
+		t.Fatalf("after the end: %v", err)
+	}
+	if took := time.Since(begun); took > 5*time.Second || calls(stuck) > 1 {
+		t.Fatalf("it took %s and %d calls", took, calls(stuck))
+	}
+}
+
+// The daemon waits for the view loop when it stops.
+func TestTheViewLoopEndsWhileGitHangs(t *testing.T) {
+	h, w := newCoreHarness(t)
+	w.OpenApp()
+	h.setDefaultBackend(runtime.BackendCore)
+	repo := filepath.Join(h.ph, "hangs")
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got, err := h.d.coreTask(t.Context(), route.TaskLaunch{Repo: repo, Path: repo, Task: "fix", Branch: "fix", Command: []string{"claude"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
+	mustWrite(t, filepath.Join(config.UserDir(os.Environ()), "config.toml"), overriding("ready_timeout = \"7s\""))
+	calls := scriptedGit(t)
+	c := h.d.coreRT()
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	c.names = repositoryNames{ctx: ctx, now: time.Now}
+	ended := make(chan struct{})
+	go func() { defer close(ended); c.runViews(ctx) }()
+	for deadline := time.Now().Add(20 * time.Second); calls(repo) == 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the loop never asked for the name")
+		}
+	}
+	e, ok := c.viewExecution(t.Context(), got.Execution.ID)
+	if !ok {
+		t.Fatal("no execution")
+	}
+	if err := c.ensureView(t.Context(), e, false); !errors.Is(err, errNamePending) {
+		t.Fatalf("the loop's question: %v", err)
+	}
+	stop()
+	select {
+	case <-ended:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the loop goes on after the daemon's stop")
 	}
 }
 
