@@ -22,6 +22,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/inbox"
 	"github.com/arafathusayn/herdsman/internal/statedir"
+	"github.com/arafathusayn/herdsman/internal/sys"
 )
 
 // AdminEnv is one run of `herdsman daemon ...`.
@@ -327,7 +328,7 @@ func (a *AdminEnv) run(ph, home string) int {
 	sigs := a.Signals
 	if sigs == nil {
 		ch := make(chan os.Signal, 1)
-		signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
+		sys.Notify(ch, os.Interrupt, syscall.SIGTERM)
 		defer signal.Stop(ch)
 		sigs = ch
 	}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/checkpoint"
 	"github.com/arafathusayn/herdsman/internal/settings"
+	"github.com/arafathusayn/herdsman/internal/sys"
 )
 
 func init() {
@@ -106,7 +107,7 @@ func runCheckpointer(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	sys.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(sigs)
 	got := make(chan int, 1)
 	go func() {

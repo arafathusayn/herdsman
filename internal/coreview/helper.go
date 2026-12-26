@@ -100,11 +100,7 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	sigs := make(chan os.Signal, 4)
-	for _, s := range []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
-		if !signal.Ignored(s) { // as under nohup
-			signal.Notify(sigs, s)
-		}
-	}
+	hsys.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(sigs)
 	signaled, again := make(chan os.Signal, 1), make(chan struct{})
 	watchDone := make(chan struct{})

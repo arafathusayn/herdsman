@@ -15,6 +15,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/gate"
 	"github.com/arafathusayn/herdsman/internal/inbox"
 	"github.com/arafathusayn/herdsman/internal/settings"
+	"github.com/arafathusayn/herdsman/internal/sys"
 	"github.com/arafathusayn/herdsman/sdk/client"
 	corev1 "github.com/arafathusayn/herdsman/sdk/core/v1"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
@@ -124,7 +125,7 @@ func runGate(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	// stops it at its next write and ends its context; Run then frees the
 	// locks on its own goroutine, so no write follows a freed lock.
 	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	sys.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer close(sigs)
 	defer signal.Stop(sigs)
 	go func() {
