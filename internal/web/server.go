@@ -281,6 +281,9 @@ type pairState struct {
 	Error    string `json:"error,omitempty"`
 	Left     int    `json:"left,omitempty"`
 	Expires  string `json:"expires,omitempty"`
+	// Link names the current link: its weblink.Digest, for whoever has the link and
+	// asks whether it still works.
+	Link string `json:"link,omitempty"`
 	// Pair is the secret of a new pairing request, Device the secret of a
 	// newly paired browser; each is sent once, to the browser that asked.
 	Pair   string `json:"pair,omitempty"`
@@ -336,7 +339,7 @@ func (s *Server) pairStatus(w http.ResponseWriter, r *http.Request) {
 	case s.devices.isPending(r.Header.Get("X-Herdsman-Pair")):
 		writePair(w, http.StatusOK, pairState{Status: "pairing"})
 	default:
-		writePair(w, http.StatusOK, pairState{Status: "none"})
+		writePair(w, http.StatusOK, pairState{Status: "none", Link: s.devices.link()})
 	}
 }
 
