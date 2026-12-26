@@ -101,21 +101,21 @@ Purple is planning with you, blue is agents at work, grey is the orchestrator as
 **Stay responsive and healthy**
 
 - **An optional adjutant.** You talk to an adjutant while the orchestrator works. Messages go through a private file channel: an approved pair, a courier that checks every message, a watcher, and alerts when either stops ([`references/messages.md`](skills/herdsman/references/messages.md)).
-- **A message channel daemon** *(next release)*. One `herdsman daemon` per user, installed as a LaunchAgent or a systemd user unit, can own a route's channel in place of that route's courier and watcher: it serves the message commands over a local socket, imports the route into a SQLite database with a journal and crash replay, and file-mode writers refuse an inbox it owns. `message status` and the web app read its liveness, even while it is down.
+- **A message channel daemon**. One `herdsman daemon` per user, installed as a LaunchAgent or a systemd user unit, can own a route's channel in place of that route's courier and watcher: it serves the message commands over a local socket, imports the route into a SQLite database with a journal and crash replay, and file-mode writers refuse an inbox it owns. `message status` and the web app read its liveness, even while it is down.
 - **Event-driven waits.** The orchestrator wakes on a new report, a new review, a blocked agent or a stalled one, and sleeps otherwise.
 - **Health checks.** Each wake shows every agent's state, model, background jobs and their ages, recent file writes, and the machine's load and free memory. Long-running jobs, idle trees and a loaded machine are flagged. Between wakes the waiter checks every ten minutes and wakes the orchestrator only for a new flag.
 - **One heavy check at a time.** Type checks, lint, tests and builds go through `herdsman run-check`: a machine-wide lock with a load gate, at lower CPU priority, so checks queue instead of piling up.
 
 **Work in worktrees and measure**
 
-- **Worktree commands** *(next release)*. `new`, `go`, `ls`, `diff`, `commit`, `each` and `teardown` work on a task's worktree by name. `teardown` stops only what the task owns.
-- **One-command start** *(next release)*. `herdsman up` starts a route and picks up where it stopped when you run it again.
-- **herdr-core by default** *(next release)*. New installations use `backend = "herdr-core"` in `[runtime]`: each agent runs as a herdr-core terminal shown in the herdr app. Agents pull their instructions as notices and nothing is typed into their terminals; `up` names the steps that need a person first. Existing installations retain their stored backend. The Herdr TUI remains an explicit alternative backend and an optional view of core executions ([release notes](docs/releases/v0.11.0.md)).
-- **Cost and traces** *(next release)*. `cost` reports the tokens that harnesses measured, and `trace` exports a route's spans as OpenTelemetry.
+- **Worktree commands**. `new`, `go`, `ls`, `diff`, `commit`, `each` and `teardown` work on a task's worktree by name. `teardown` stops only what the task owns.
+- **One-command start**. `herdsman up` starts a route and picks up where it stopped when you run it again.
+- **herdr-core by default**. New installations use `backend = "herdr-core"` in `[runtime]`: each agent runs as a herdr-core terminal shown in the herdr app. Agents pull their instructions as notices and nothing is typed into their terminals; `up` names the steps that need a person first. Existing installations retain their stored backend. The Herdr TUI remains an explicit alternative backend and an optional view of core executions ([release notes](docs/releases/v0.11.0.md)).
+- **Cost and traces**. `cost` reports the tokens that harnesses measured, and `trace` exports a route's spans as OpenTelemetry.
 
 **Build on it**
 
-- **Contracts, an SDK and MCP** *(next release)*. The commands and the daemon's services are defined as contracts, with Go and TypeScript clients, and `herdsman mcp` serves them to agents.
+- **Contracts, an SDK and MCP**. The commands and the daemon's services are defined as contracts, with Go and TypeScript clients, and `herdsman mcp` serves them to agents.
 
 **Manage context**
 
@@ -161,6 +161,16 @@ A skill from `main` needs a `herdsman` built from the same clone (`make build`),
 </details>
 
 **3. Start the orchestrator** inside a herdr pane. Step 0 first checks `herdsman version --at-least 0.7.0-rc.2` and stops before the interview, with install or update steps, when the binary is missing or older than 0.7.0-rc.2. Outside herdr (`HERDR_ENV` is not `1`), the skill asks whether each role's agents run in herdr panes or as background subagents of the orchestrator's harness.
+
+**On Linux or an Intel Mac**, choose the Herdr TUI for the agents that `herdsman` starts itself, such as with `herdsman up`. A new installation starts them on herdr-core, which is supported, with its app, only on macOS on Apple silicon. The skill always uses the TUI and needs no setting.
+
+```sh
+herdsman config set runtime.backend herdr-tui --user
+herdsman daemon install          # runtime doctor asks the daemon
+herdsman runtime doctor          # run it inside your repository: the first line says herdr-tui
+```
+
+`herdsman up --backend herdr-tui` chooses it for one new route. A route that exists keeps the backend it started on.
 
 ## Usage
 
@@ -217,8 +227,8 @@ The `herdsman` command holds the web app, the tools the skill runs and the workt
 | `status` | A health snapshot of every agent in `HERDSMAN_STATUS_SPECS` and of the machine. |
 | `route check\|log` | `route check` prints an `ok` or `MISSING` line per item of a route folder at a stage (`plan`, `launch` or `close`); `route log` appends a dated run-state line. |
 | `checkpointer` | The checkpointer loop (`TARGET=<pane>`), one checkpoint (`--once`) or a probe of the context size (`--probe`). `checkpointer guard <name> <pane>` checks, in adjutant mode, that the approved registry still names that pane as the orchestrator. |
-| `message` | The adjutant message channel: `status`, `wait`, `read`, `release`, `ack`, `send`, `hold` and `unhold`, and its services `register`, `courier`, `card-watch`, `resume-goal`, `authority` and `leak-gate`. For a route the daemon owns (`--route`, or `HERDSMAN_ROUTE`), the same actions go through the daemon, plus `enroll` *(next release)*. |
-| `daemon` *(next release)* | The per-user message channel daemon: `run`, `install`, `uninstall`, `start`, `stop`, `restart`, `status`, `route`, `setup`, `pair` and `credential` ([below](#the-daemon)). |
+| `message` | The adjutant message channel: `status`, `wait`, `read`, `release`, `ack`, `send`, `hold` and `unhold`, and its services `register`, `courier`, `card-watch`, `resume-goal`, `authority` and `leak-gate`. For a route the daemon owns (`--route`, or `HERDSMAN_ROUTE`), the same actions go through the daemon, plus `enroll`. |
+| `daemon` | The per-user message channel daemon: `run`, `install`, `uninstall`, `start`, `stop`, `restart`, `status`, `route`, `setup`, `pair` and `credential` ([below](#the-daemon)). |
 | `approval-gate consume\|complete` | Binds a relayed go to one effect before it runs (`consume`), and records its outcome (`complete`). |
 | `transcript-audit claude\|codex` | Audits a Claude or Codex transcript for writes outside the allowed roots: `GAP`, `FLAG` and `AUDIT` lines. |
 | `run-check` | Runs one heavy check at a time on this machine, under a shared lock, behind a load gate, at a lower priority. `--publish <hours>` writes the machine's load reading for the gate. |
@@ -231,60 +241,58 @@ The `herdsman` command holds the web app, the tools the skill runs and the workt
 
 | Command | What it does |
 | --- | --- |
-| `new` *(next release)* | Makes a task's branch and worktree from the fetched base, then runs its hooks and setup. |
-| `go` *(next release)* | Enters a worktree by task, branch, path or pull request, making one for a pull request when needed. |
-| `ls` *(next release)* | Lists the repository's worktrees, with a form for status lines. |
-| `diff` *(next release)* | Shows a worktree's changes. |
-| `commit` *(next release)* | Commits a worktree with a Conventional Commits message. |
-| `each` *(next release)* | Runs a command in every worktree. |
-| `hook` *(next release)* | Shows, approves or runs a worktree hook. |
-| `resource` *(next release)* | Records a resource that a task created. |
-| `teardown` *(next release)* | Stops what a task runs and keeps what it holds. |
-| `down` *(next release)* | Stops a task, then frees what it holds. |
-| `clean` *(next release)* | Frees what a task holds, after a verified snapshot. |
-| `prune` *(next release)* | Frees integrated worktrees past a minimum age. |
-| `undo` *(next release)* | Restores a snapshot. |
+| `new` | Makes a task's branch and worktree from the fetched base, then runs its hooks and setup. |
+| `go` | Enters a worktree by task, branch, path or pull request, making one for a pull request when needed. |
+| `ls` | Lists the repository's worktrees, with a form for status lines. |
+| `diff` | Shows a worktree's changes. |
+| `commit` | Commits a worktree with a Conventional Commits message. |
+| `each` | Runs a command in every worktree. |
+| `hook` | Shows, approves or runs a worktree hook. |
+| `resource` | Records a resource that a task created. |
+| `teardown` | Stops what a task runs and keeps what it holds. |
+| `down` | Stops a task, then frees what it holds. |
+| `clean` | Frees what a task holds, after a verified snapshot. |
+| `prune` | Frees integrated worktrees past a minimum age. |
+| `undo` | Restores a snapshot. |
 
 **Routes and measurement**
 
 | Command | What it does |
 | --- | --- |
-| `up` *(next release)* | Starts a route in one command: workspace, private inbox, both coordinators, the pair and the first brief. `--backend herdr-core` runs the agents on herdr-core, the default for new installations. |
-| `runtime` *(next release)* | `runtime doctor` says which backend a route uses and why, and which steps need a person; `runtime ls` lists agent executions; `runtime default` reads or sets the installation default; `runtime show` brings an agent's terminal forward in the app; `runtime submit` types one line as a person. |
-| `launch` *(next release)* | Run by herdr-core, not by a person: proves a reserved terminal is the agent's, runs its prelude and starts its harness. |
-| `notice` *(next release)* | Run by a managed agent on herdr-core: `notice wait`, `notice read` and `notice ack` pull its instructions through the daemon's worker socket; no automation types into its terminal. |
-| `pause` *(next release)* | Interrupts a route's agents and holds its channel; every pane stays open. |
-| `resume` *(next release)* | Continues a paused route, or restarts a stopped one from its record. |
-| `stop` *(next release)* | Ends a route's sessions and service panes; the work stays on disk. |
-| `delete` *(next release)* | Removes a route, once a verified snapshot makes that undoable, and the daemon's channel for it. |
-| `cost` *(next release)* | Reports measured tokens and cost per task, project or route. Nothing in herdsman records them yet, so the report is empty. |
-| `trace` *(next release)* | Shows one route's spans, or exports them as OpenTelemetry. |
-| `eval` *(next release)* | Reports a suite's runs with intervals and an A/A control. [Experimental](docs/experimental.md). |
+| `up` | Starts a route in one command: workspace, private inbox, both coordinators, the pair and the first brief. `--backend herdr-core` runs the agents on herdr-core, the default for new installations. |
+| `runtime` | `runtime doctor` says which backend a route uses and why, and which steps need a person; `runtime ls` lists agent executions; `runtime default` reads or sets the installation default; `runtime show` brings an agent's terminal forward in the app; `runtime submit` types one line as a person. |
+| `launch` | Run by herdr-core, not by a person: proves a reserved terminal is the agent's, runs its prelude and starts its harness. |
+| `notice` | Run by a managed agent on herdr-core: `notice wait`, `notice read` and `notice ack` pull its instructions through the daemon's worker socket; no automation types into its terminal. |
+| `pause` | Interrupts a route's agents and holds its channel; every pane stays open. |
+| `resume` | Continues a paused route, or restarts a stopped one from its record. |
+| `stop` | Ends a route's sessions and service panes; the work stays on disk. |
+| `delete` | Removes a route, once a verified snapshot makes that undoable, and the daemon's channel for it. |
+| `cost` | Reports measured tokens and cost per task, project or route. Nothing in herdsman records them yet, so the report is empty. |
+| `trace` | Shows one route's spans, or exports them as OpenTelemetry. |
+| `eval` | Reports a suite's runs with intervals and an A/A control. [Experimental](docs/experimental.md). |
 
 **Setup and integration**
 
 | Command | What it does |
 | --- | --- |
 | `web` | Serves the web app and prints its URL, a one-run token and a QR code. |
-| `config` *(next release)* | Reads and changes the configuration, and installs the shell integration. See the [configuration reference](docs/config.md). |
-| `project` *(next release)* | Keeps projects, their folders and repositories: `project create\|show\|list\|update\|delete\|bind\|unbind`. Works on a project's context repository: `project context init\|check\|note` and `project log`. |
-| `export` *(next release)* | Copies the whole account to a new folder. |
-| `import` *(next release)* | Rebuilds an account from an export. |
-| `suggest` *(next release)* | Searches the catalog of tips and tools, ranked for this machine and project. |
-| `recommend` *(next release)* | The same as `suggest`. |
-| `spec` *(next release)* | Prints the contracts: `cli`, `proto` or `descriptor`. See the [SDK](docs/sdk.md). |
-| `mcp` *(next release)* | Serves the daemon's services as MCP tools over stdio. A person's typed line and another agent's screen are never tools. |
-| `plugin` *(next release)* | Manages [plugins](docs/plugins.md). Experimental. |
-| `task` *(next release)* | Keeps the tasks of each project: `task create\|show\|list\|update\|delete\|link`. |
-| `update` *(next release)* | Installs the latest signed release over this binary. |
+| `config` | Reads and changes the configuration, and installs the shell integration. See the [configuration reference](docs/config.md). |
+| `project` | Keeps projects, their folders and repositories: `project create\|show\|list\|update\|delete\|bind\|unbind`. Works on a project's context repository: `project context init\|check\|note` and `project log`. |
+| `export` | Copies the whole account to a new folder. |
+| `import` | Rebuilds an account from an export. |
+| `suggest` | Searches the catalog of tips and tools, ranked for this machine and project. |
+| `recommend` | The same as `suggest`. |
+| `spec` | Prints the contracts: `cli`, `proto` or `descriptor`. See the [SDK](docs/sdk.md). |
+| `mcp` | Serves the daemon's services as MCP tools over stdio. A person's typed line and another agent's screen are never tools. |
+| `plugin` | Manages [plugins](docs/plugins.md). Experimental. |
+| `task` | Keeps the tasks of each project: `task create\|show\|list\|update\|delete\|link`. |
+| `update` | Installs the latest signed release over this binary. |
 | `version` | Prints the version, commit and platform. |
 | `help` | Prints the commands. |
 
-Commands marked *next release* are on `main`; build from source to use them now.
-
 ### The daemon
 
-Without the daemon, each route with an adjutant runs its own courier and watcher as `herdsman message` services. `herdsman daemon` is one process per user that can own a route's channel instead. It is on `main` and comes with the next release; the skill's routes still start the file-mode services, so moving a route to the daemon is a step you run by hand.
+Without the daemon, each route with an adjutant runs its own courier and watcher as `herdsman message` services. `herdsman daemon` is one process per user that can own a route's channel instead. The skill's routes still start the file-mode services, so moving a route to the daemon is a step you run by hand.
 
 ```sh
 herdsman daemon install          # write and start the LaunchAgent (macOS) or the systemd user unit (Linux)
@@ -372,7 +380,7 @@ herdsman web --public-url https://<machine>.<tailnet>.ts.net
 | GitHub CLI (`gh`) | A version with `gh skill` (tested with 2.101.0) to install the skill; any recent version when the route opens pull requests. |
 | Memory checkpoint command | Needed in the orchestrator's harness. The checkpointer's default prompt is built into `herdsman checkpointer` (`PROMPT` overrides it). |
 
-`gh skill install` takes the skill from the latest release. Keep the skill and the `herdsman` binary on the same release: `gh skill update` for the skill, `brew upgrade --cask herdsman` for the binary (`herdsman@preview` on the preview channel). The latest release is never a release candidate, so on the preview channel name the binary's version when you install the skill: `gh skill install arafathusayn/herdsman herdsman --pin v<version>`. The daemon is on `main` and comes with the next release; a skill linked from a clone of `main` needs a `herdsman` built from `main`.
+`gh skill install` takes the skill from the latest release. Keep the skill and the `herdsman` binary on the same release: `gh skill update` for the skill, `brew upgrade --cask herdsman` for the binary (`herdsman@preview` on the preview channel). The latest release is never a release candidate, so on the preview channel name the binary's version when you install the skill: `gh skill install arafathusayn/herdsman herdsman --pin v<version>`. A skill linked from a clone of `main` needs a `herdsman` built from `main`.
 
 ## Develop
 

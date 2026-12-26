@@ -47,8 +47,10 @@ export interface Config {
    * Overrides for one repository, keyed by its host and path. Each value has
    * the shape of this message. A value may not hold projects or aliases. It
    * counts above the general settings of the user file and below the
-   * repository's own file. A route or task that exists keeps what it started
-   * with.
+   * repository's own file. A route or task that exists keeps the backend, the
+   * core endpoint and the app that its start recorded. Runtime settings here
+   * that cannot be used stop only new starts in that repository; a route that
+   * exists goes on with the general settings.
    */
   projects?: Record<string, Config>;
   schema?: Schema;
@@ -69,7 +71,9 @@ export interface Runtime {
   /**
    * "herdr-core" or "herdr-tui". Unset means the installation default, which
    * `herdsman runtime default` prints: herdr-core for a new installation.
-   * Existing installations and routes retain their recorded backend.
+   * An existing installation keeps its recorded default. A route that exists
+   * keeps the backend its latest start recorded, and another one set here
+   * counts for new routes only.
    */
   backend?: string;
   core?: RuntimeCore;
@@ -79,11 +83,14 @@ export interface Runtime {
 
 /**
  * RuntimeCore says how to reach herdr-core. A new route resolves its endpoint
- * once, from socket, else session, else hc's default session, and keeps it:
- * a config that later names another endpoint for that route is refused with
- * backend_migration_required. HC_SOCKET, HC_SESSION and HC_TERMINAL_ID in the
- * daemon's environment never choose the endpoint. A value that cannot be used
- * stops every run with invalid_runtime_config.
+ * once, from socket, else session, else hc's default session, and keeps it.
+ * When a socket or a session set later names another endpoint, a run of that
+ * route is refused with backend_migration_required; one set under projects
+ * counts for new routes only and refuses nothing. The timeouts are read again
+ * for each launch. HC_SOCKET, HC_SESSION and HC_TERMINAL_ID in the daemon's
+ * environment never choose the endpoint. A value that cannot be used stops
+ * every run with invalid_runtime_config; one under projects stops only new
+ * starts.
  */
 export interface RuntimeCore {
   /**
@@ -122,9 +129,10 @@ export interface RuntimeCore {
 }
 
 /**
- * RuntimeApp says which native herdr app shows a route's agents. The app's
- * binding to core is verified per app home, so a changed home is verified
- * again before a new agent is dispatched.
+ * RuntimeApp says which native herdr app shows a route's agents. A route that
+ * exists keeps the app its latest start recorded: another binary or home counts
+ * for new routes only. The app's binding to core is verified per app home, so a
+ * new home is verified before an agent is dispatched there.
  */
 export interface RuntimeApp {
   /**

@@ -1,6 +1,6 @@
 # Plugins
 
-A plugin is a separate executable that adds to herdsman without being compiled into it. Plugins are not in a release yet and are [experimental](experimental.md): the protocol can change between minor releases.
+A plugin is a separate executable that adds to herdsman without being compiled into it. Plugins are [experimental](experimental.md): the protocol can change between minor releases.
 
 ## What a plugin can add
 
