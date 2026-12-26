@@ -2,7 +2,7 @@
 
 The daemon's services, the configuration file and the plugin protocol are contracts defined in Protocol Buffers. The `herdsman` command calls the daemon through them, and you can use the same contracts from your own program.
 
-Not everything goes through them. Some commands do their work without the daemon, such as `herdsman run-check`. The web app uses the SDK for some of its pages; for the rest, `herdsman web` reads the inbox, the route folders and herdr itself.
+Not everything goes through them. Some commands do their work without the daemon, such as `herdsman run-check`. The web app uses the SDK for some of its pages; for the rest, `herdsman web` reads the inbox, the route folders and herdr itself, and serves them over an [internal HTTP API](experimental.md#internal-is-different-from-experimental) that is not meant for other programs.
 
 ## Reading the contracts
 
@@ -67,7 +67,7 @@ The SDK never sends your program's environment. `Up` and `Resume` have no field 
 
 ## Compatibility
 
-A released contract only grows; see [ADR 0003](adr/0003-public-interfaces-only-ever-grow.md). `sdk/version` holds the contract version, which `spec cli` also reports. The exceptions are listed under [experimental surfaces](experimental.md).
+A released contract only grows; see [ADR 0003](adr/0003-public-interfaces-only-ever-grow.md). `sdk/version` holds the contract version, which `spec cli` also reports. The exceptions are listed under [experimental surfaces](experimental.md), and so is what is internal.
 
 ## Mutation previews
 

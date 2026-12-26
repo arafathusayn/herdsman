@@ -1,6 +1,6 @@
 # Experimental surfaces
 
-Most of herdsman follows the compatibility promise in [ADR 0003](adr/0003-public-interfaces-only-ever-grow.md): a released interface can gain things but cannot lose or change them. The surfaces on this page are the exceptions. They are here so they can be tried and reshaped before anyone has to depend on them.
+Most of herdsman follows the compatibility promise in [ADR 0003](adr/0003-public-interfaces-only-ever-grow.md): a released interface can gain things but cannot lose or change them. The surfaces on this page are the exceptions. They are here so they can be tried and reshaped before anyone has to depend on them. What is [internal](#internal-is-different-from-experimental) is not covered either.
 
 | Surface | How to turn it on | Version label |
 | --- | --- | --- |
@@ -25,3 +25,15 @@ It stops needing the flag, and the normal promise applies from that release on. 
 ## Deprecated is different
 
 An experimental surface can change without notice. A stable one that is replaced is deprecated instead: the old name keeps working, and `herdsman doctor` names it with its replacement and the fix. `herdsman doctor --json` gives the same in each check's `deprecation` field.
+
+## Internal is different from experimental
+
+An experimental surface is there for you to try. An internal one is not for you to use at all: it connects two parts of herdsman, it can change or go in any release, and the release notes need not say so.
+
+The web app's HTTP API is internal: every path under `/api/` and `/artifact/` that `herdsman web` serves. It needs no flag, because `herdsman web` itself relies on it. See [ADR 0037](adr/0037-the-web-app-s-http-api-is-internal.md).
+
+These are stable, and the normal promise covers them:
+
+- the `herdsman web` command and its options;
+- the links it prints;
+- the RPCs under `/rpc/`, which are the same [contracts](sdk.md) that the daemon serves on its socket. `herdsman web` serves them only to a paired browser on the same machine.
