@@ -8,6 +8,7 @@ import (
 	"errors"
 	"maps"
 	"math"
+	"math/big"
 	"slices"
 	"strings"
 	"time"
@@ -190,9 +191,11 @@ func (r *Reading) fill(entry object, usedKey string, convert func(float64) float
 		if json.Unmarshal(raw, &used) != nil {
 			return false
 		}
-		if used = convert(used); used < 0 || math.IsInf(used, 0) {
+		used = convert(used)
+		if used < 0 || math.IsInf(used, 0) || used == 0 && belowZero(raw) {
 			return false
 		}
+		used = math.Abs(used) // -0 is 0
 		r.Used, r.State = &used, StateReported
 	}
 	if raw, ok := entry[resetKey]; ok {
@@ -205,19 +208,33 @@ func (r *Reading) fill(entry object, usedKey string, convert func(float64) float
 	return true
 }
 
+// belowZero reports whether a number is negative, even one so small that a
+// float64 holds it as -0.
+func belowZero(number json.RawMessage) bool {
+	digits, _, _ := strings.Cut(strings.ToLower(string(number)), "e")
+	return strings.HasPrefix(digits, "-") && strings.ContainsAny(digits, "123456789")
+}
+
 func asGiven(used float64) float64 { return used }
 
 func usedOfLeft(fraction float64) float64 { return (1 - fraction) * 100 }
 
 // unixTime reads seconds since 1970, up to the last year that RFC 3339 can write.
+// It is exact to the nanosecond, which a float64 is not.
 func unixTime(raw json.RawMessage) (time.Time, bool) {
 	const lastSecond = 253402300799
 	var seconds float64
 	if json.Unmarshal(raw, &seconds) != nil || seconds < 0 || seconds > lastSecond {
 		return time.Time{}, false
 	}
-	whole, part := math.Modf(seconds)
-	return time.Unix(int64(whole), int64(part*1e9)).UTC(), true
+	exact, _, err := big.ParseFloat(string(raw), 10, 128, big.ToNearestEven)
+	if err != nil {
+		return time.Time{}, false
+	}
+	exact.Mul(exact, big.NewFloat(1e9))
+	nanos, _ := exact.Add(exact, big.NewFloat(0.5)).Int(nil)
+	whole, part := new(big.Int).DivMod(nanos, big.NewInt(1e9), new(big.Int))
+	return time.Unix(whole.Int64(), part.Int64()).UTC(), true
 }
 
 func rfc3339Time(raw json.RawMessage) (time.Time, bool) {
@@ -225,8 +242,18 @@ func rfc3339Time(raw json.RawMessage) (time.Time, bool) {
 	if json.Unmarshal(raw, &s) != nil {
 		return time.Time{}, false
 	}
-	at, err := time.Parse(time.RFC3339, s)
-	return at.UTC(), err == nil
+	var at time.Time
+	if at.UnmarshalText([]byte(s)) != nil {
+		return time.Time{}, false
+	}
+	// It takes offsets that do not exist, such as +24:60. Two digits compare
+	// as text.
+	if !strings.HasSuffix(s, "Z") {
+		if offset := s[len(s)-len("00:00"):]; offset[:2] > "23" || offset[3:] > "59" {
+			return time.Time{}, false
+		}
+	}
+	return at.UTC(), true
 }
 
 // orNotReported never leaves a list empty: no usable entry is an answer too.
