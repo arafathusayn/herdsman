@@ -19,7 +19,13 @@ One exit code is in no table: every command but `help`, `version`, `doctor` and 
 
 ## Go
 
-The module is `github.com/arafathusayn/herdsman/sdk`. `client.Dial` finds the daemon's socket the way the `herdsman` command does, and the returned client holds one field per service.
+The module is `github.com/arafathusayn/herdsman/sdk`. It has a version of its own, so its tag in the repository is `sdk/v1.0.0`:
+
+```sh
+go get github.com/arafathusayn/herdsman/sdk@v1.0.0
+```
+
+`client.Dial` finds the daemon's socket the way the `herdsman` command does, and the returned client holds one field per service.
 
 ```go
 package main
@@ -50,7 +56,29 @@ func main() {
 
 ## TypeScript
 
-The package `@herdsman/sdk` lives in `sdk/ts`. It runs on plain `fetch` and JSON: `createClient(service, options)` takes a generated service table from `sdk/ts/src/generated` and a `baseUrl`, and returns one typed function per method. A failed call throws a `HerdsmanError` carrying its error code. Under Bun, pass `init: { unix: path }` to reach a Unix socket. `openStream` opens the frame stream.
+The package `@herdsman/sdk` is not published to npm or another registry. Use it from a clone of the repository. Build it with [Bun](https://bun.sh), then add its folder to your project:
+
+```sh
+git clone https://github.com/arafathusayn/herdsman
+(cd herdsman/sdk/ts && bun run build.ts)
+cd your-project
+bun add ../herdsman/sdk/ts
+```
+
+Your project then refers to that folder, so keep the clone, and build again after you update it. The types are the TypeScript sources; the code is what the build writes to `dist`.
+
+```ts
+import { createClient } from "@herdsman/sdk";
+import { MessageService } from "@herdsman/sdk/herdsman/daemon/v1/message";
+
+const daemon = createClient(MessageService, {
+  baseUrl: "http://herdsman",
+  init: { unix: process.argv[2] } as RequestInit, // ~/.herdsman-private/run/daemon.sock, unless you moved it
+});
+console.log(await daemon.daemonStatus({}));
+```
+
+It runs on plain `fetch` and JSON: `createClient(service, options)` takes a generated service table from `sdk/ts/src/generated` and a `baseUrl`, and returns one typed function per method. A failed call throws a `HerdsmanError` carrying its error code. `init: { unix: path }`, which reaches the daemon's Unix socket, works under Bun only. Elsewhere, pass a `fetch` that can reach it. `openStream` opens the frame stream.
 
 ## Policy checks
 
@@ -67,7 +95,7 @@ The SDK never sends your program's environment. `Up` and `Resume` have no field 
 
 ## Compatibility
 
-A released contract only grows; see [ADR 0003](adr/0003-public-interfaces-only-ever-grow.md). `sdk/version` holds the contract version, which `spec cli` also reports. The exceptions are listed under [experimental surfaces](experimental.md), and so is what is internal.
+A released contract only grows; see [ADR 0003](adr/0003-public-interfaces-only-ever-grow.md). `sdk/version` holds the contract version. The daemon reports it as `version.contract` in its answers, and `spec cli` as `contract`; the Go module and the TypeScript package carry the same one. It is information: neither side refuses another version. The previews before 1.0.0 report `0.0.0-dev`. The exceptions are listed under [experimental surfaces](experimental.md), and so is what is internal.
 
 ## Mutation previews
 

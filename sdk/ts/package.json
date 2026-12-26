@@ -1,6 +1,6 @@
 {
   "name": "@herdsman/sdk",
-  "version": "0.0.0-dev",
+  "version": "1.0.0",
   "description": "Typed client for the herdsman daemon's RPC services.",
   "license": "MIT",
   "type": "module",
