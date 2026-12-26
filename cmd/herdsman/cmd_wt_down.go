@@ -76,11 +76,12 @@ func sameJSON(a, b json.RawMessage) bool {
 
 // stopHalf runs the teardown half and says whether the clean half may start.
 // Its outcomes are printed only in text mode; JSON carries them in the report.
-func stopHalf(dir string, plans []json.RawMessage, grace int, include, asJSON bool, stdout, stderr io.Writer) ([]teardownReport, bool) {
+// The error is that of the request itself, printed here too.
+func stopHalf(dir string, plans []json.RawMessage, grace int, include, asJSON bool, stdout, stderr io.Writer) ([]teardownReport, bool, error) {
 	reports, err := runTeardownPlans(dir, plans, grace, include)
 	if err != nil {
 		fail(stderr, err)
-		return nil, false
+		return nil, false, err
 	}
 	ok := true
 	for _, report := range reports {
@@ -97,12 +98,12 @@ func stopHalf(dir string, plans []json.RawMessage, grace int, include, asJSON bo
 			ok = false
 		}
 	}
-	return reports, ok
+	return reports, ok, nil
 }
 
 // writeDownJSON emits one document holding both halves. Its warnings are those of
-// both, on stderr too, and a list even when empty. A failure is why the clean
-// half has no reports; the document has an error only then.
+// both, on stderr too, and a list even when empty. A failure is why a half
+// that was asked for has no reports; the document has an error only then.
 func writeDownJSON(stdout, stderr io.Writer, stopPlans []json.RawMessage, stopped []teardownReport, plans []json.RawMessage, warnings []string, rawReports []json.RawMessage, failure error, code int) int {
 	if stopped == nil {
 		stopped = []teardownReport{}
@@ -184,9 +185,10 @@ func runDown(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var stopped []teardownReport
 	if planned.Hooks || hasStops(stopping, includeAssociated) {
 		var ok bool
-		if stopped, ok = stopHalf(dir, stopping, *grace, includeAssociated, *options.asJSON, stdout, stderr); !ok {
+		var failure error
+		if stopped, ok, failure = stopHalf(dir, stopping, *grace, includeAssociated, *options.asJSON, stdout, stderr); !ok {
 			if *options.asJSON {
-				return writeDownJSON(stdout, stderr, stopping, stopped, rawPlans, warnings, nil, nil, 1)
+				return writeDownJSON(stdout, stderr, stopping, stopped, rawPlans, warnings, nil, failure, 1)
 			}
 			return 1
 		}

@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/trace"
@@ -169,6 +171,25 @@ func reportToProto(report trace.Report) *tracev1.EvalReport {
 	return out
 }
 
+// distinctFolders keeps the first name of each folder, however else it is
+// spelled or linked to. A name that leads nowhere is kept, for its reader to
+// judge.
+func distinctFolders(names []string) []string {
+	var kept []string
+	var seen []fs.FileInfo
+	for _, name := range names {
+		info, err := os.Stat(name)
+		if err == nil && slices.ContainsFunc(seen, func(other fs.FileInfo) bool { return os.SameFile(info, other) }) {
+			continue
+		}
+		if err == nil {
+			seen = append(seen, info)
+		}
+		kept = append(kept, name)
+	}
+	return kept
+}
+
 // Evaluate reports a suite's recorded runs and any findings asked for.
 func (r *traceRPC) Evaluate(ctx context.Context, req *tracev1.EvaluateRequest) (*tracev1.EvaluateResponse, error) {
 	if err := needAbsolute("suite folder", req.GetSuite()); err != nil {
@@ -185,7 +206,7 @@ func (r *traceRPC) Evaluate(ctx context.Context, req *tracev1.EvaluateRequest) (
 	res := &tracev1.EvaluateResponse{}
 	var found []trace.Finding
 	skippedFindings := 0
-	for _, route := range req.GetFindingRoutes() {
+	for _, route := range distinctFolders(req.GetFindingRoutes()) {
 		some, unreadable, err := trace.LoadFindings(route)
 		if err != nil {
 			return nil, traceFailure(ctx, err)

@@ -74,7 +74,7 @@ func Collect(sources Sources) (Trace, error) {
 			return Trace{}, err
 		}
 	}
-	usage, err := collected.usage(sources.UsageFile, name)
+	usage, err := collected.usage(sources.UsageFile, name, info)
 	if err != nil {
 		return Trace{}, err
 	}
@@ -217,23 +217,36 @@ func (c *collection) hookResult(path string) bool {
 	return true
 }
 
-// usage sums the route's lines of the usage log, or returns nil without any.
-func (c *collection) usage(path, route string) (*measured, error) {
+// usage sums the route's lines of the usage log, or returns nil without any. A
+// line that names a route folder is that folder's alone, since routes of two
+// repositories can share a name; one without it can only be told by the name.
+func (c *collection) usage(path, route string, folder fs.FileInfo) (*measured, error) {
 	if path == "" {
 		return nil, nil
 	}
 	var total measured
 	found := false
+	ours := map[string]bool{}
 	skipped, err := eachLine(path, func(line []byte) bool {
 		var record struct {
-			Route      string `json:"route"`
-			Tokens     *int64 `json:"tokens"`
-			CostMicros *int64 `json:"cost_micros"`
+			Route       string `json:"route"`
+			RouteFolder string `json:"route_folder"`
+			Tokens      *int64 `json:"tokens"`
+			CostMicros  *int64 `json:"cost_micros"`
 		}
 		if json.Unmarshal(line, &record) != nil || negative(record.Tokens) || negative(record.CostMicros) {
 			return false
 		}
-		if record.Route == route {
+		matches := record.Route == route
+		if named := record.RouteFolder; named != "" {
+			known := false
+			if matches, known = ours[named]; !known {
+				info, err := os.Stat(named)
+				matches = err == nil && filepath.IsAbs(named) && os.SameFile(info, folder)
+				ours[named] = matches
+			}
+		}
+		if matches {
 			addMeasure(&total.tokens, record.Tokens)
 			addMeasure(&total.costMicros, record.CostMicros)
 			found = found || record.Tokens != nil || record.CostMicros != nil

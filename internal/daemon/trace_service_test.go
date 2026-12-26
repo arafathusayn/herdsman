@@ -135,6 +135,48 @@ func recordRun(t *testing.T, client tracev1.TraceService, suite, control string,
 	}
 }
 
+func TestAFindingsRouteNamedTwiceCountsOnce(t *testing.T) {
+	client, ctx, suite, base := traceTransport(t, false), context.Background(), t.TempDir(), t.TempDir()
+	for _, control := range []string{"", "a", "a", "b", "b"} {
+		recordRun(t, client, suite, control, 2)
+	}
+	one, two, link := filepath.Join(base, "one"), filepath.Join(base, "two"), filepath.Join(base, "link")
+	for _, route := range []string{one, two} {
+		if err := os.Mkdir(route, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.AddFinding(ctx, &tracev1.AddFindingRequest{Route: route, Finding: &tracev1.Finding{Reviewer: "r", Severity: "P1", Title: "t"}}); err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(route, "trace", trace.FindingsFile)
+		if err := os.WriteFile(file, appendTo(t, file, "garbage\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(one, link); err != nil {
+		t.Fatal(err)
+	}
+	// The same finding in another route is another finding.
+	for name, test := range map[string]struct {
+		routes []string
+		want   int32
+	}{
+		"twice":        {[]string{one, one}, 1},
+		"two names":    {[]string{one, one + "/", base + "/two/../one"}, 1},
+		"a link":       {[]string{link, one}, 1},
+		"two routes":   {[]string{one, two, one}, 2},
+		"one is empty": {[]string{one, filepath.Join(base, "gone")}, 1},
+	} {
+		res, err := client.Evaluate(ctx, &tracev1.EvaluateRequest{Suite: suite, FindingRoutes: test.routes})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if found := res.GetReport().GetFindings(); found.GetRecorded() != test.want || found.GetSkipped() != test.want || len(res.GetWarnings()) != int(test.want) {
+			t.Errorf("%s: %v, warnings %q", name, found, res.GetWarnings())
+		}
+	}
+}
+
 func TestTraceServiceEvaluatesRecordedRuns(t *testing.T) {
 	client, ctx, suite, route := traceTransport(t, false), context.Background(), t.TempDir(), t.TempDir()
 	if _, err := client.Evaluate(ctx, &tracev1.EvaluateRequest{Suite: suite}); err == nil || !strings.HasPrefix(err.Error(), string(rpc.NotFound)+": ") {
