@@ -409,7 +409,7 @@ func upDoctor(ctx context.Context, repo, socket string, stdout io.Writer) error 
 	}
 	if doctor.Failed(checks) {
 		for _, c := range checks {
-			fmt.Fprintf(stdout, "%v\n", c)
+			fmt.Fprintf(stdout, "%s %s %s\n", c.Level, c.Name, c.Detail)
 		}
 		return errors.New("doctor found a failed check; fix it and run up again")
 	}

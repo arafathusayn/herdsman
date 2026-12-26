@@ -126,7 +126,7 @@ Purple is planning with you, blue is agents at work, grey is the orchestrator as
 
 **1. Install herdr and your harnesses.** Get [herdr](https://github.com/herdrdev/herdr), plus the coding-agent harnesses you want for each role.
 
-**2. Install the skill** for the orchestrator's harness with the [GitHub CLI](https://cli.github.com/manual/gh_skill_install):
+**2. Install the skill** for the orchestrator's harness with the [GitHub CLI](https://cli.github.com/manual/gh_skill_install), after `gh auth login`:
 
 **Claude Code** (then run it as `/herdsman`):
 

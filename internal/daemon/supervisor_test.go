@@ -726,3 +726,34 @@ func TestStartWithoutAnInstalledService(t *testing.T) {
 		})
 	}
 }
+
+// TestLifecycleWithoutASystemdSession: a daemon that a person started where no
+// user manager runs, as in a container, can be stopped, and install writes no
+// unit that nothing would read. With a unit there, the daemon can be the
+// manager's of another session, so stop leaves it alone.
+func TestLifecycleWithoutASystemdSession(t *testing.T) {
+	none := errors.New("systemctl --user: exit status 1: Failed to connect to bus: No medium found")
+	h, _, s := newSup(t, "linux")
+	s.Query = func(string, ...string) (string, error) { return "", none }
+	s.Run = func(string, ...string) error { return none }
+	if err := s.Start(); err == nil || !strings.Contains(err.Error(), "herdsman daemon run") {
+		t.Fatalf("start: %v", err)
+	}
+	if err := s.Uninstall(); err != nil {
+		t.Fatalf("uninstall: %v", err)
+	}
+	if lockHeld(h.home) {
+		t.Fatal("the daemon still runs")
+	}
+	if _, err := s.Install(); err == nil || !strings.Contains(err.Error(), "herdsman daemon run") || s.Installed() {
+		t.Fatalf("install: %v, unit written: %v", err, s.Installed())
+	}
+
+	h, _, s = newSup(t, "linux")
+	s.Query = func(string, ...string) (string, error) { return "", none }
+	_ = os.MkdirAll(filepath.Dir(s.UnitPath()), 0o755)
+	_ = os.WriteFile(s.UnitPath(), []byte("unit"), 0o644)
+	if err := s.Stop(); err == nil || !strings.Contains(err.Error(), "no systemd user session") || !lockHeld(h.home) {
+		t.Fatalf("stop with a unit: %v", err)
+	}
+}

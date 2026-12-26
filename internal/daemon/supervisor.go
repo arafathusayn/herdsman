@@ -221,6 +221,9 @@ func (s *Supervisor) managed() (loaded bool, pid int, err error) {
 	}
 	out, err := s.query("systemctl", "--user", "show", "-p", "ActiveState", "-p", "MainPID", systemdUnit)
 	if err != nil {
+		if noManager(err) {
+			return false, 0, fmt.Errorf("%w (%v)", errNoManager, err)
+		}
 		return false, 0, fmt.Errorf("reading the systemd unit's state: %v", err)
 	}
 	state := ""
@@ -236,6 +239,14 @@ func (s *Supervisor) managed() (loaded bool, pid int, err error) {
 		return true, fieldInt(out, "MainPID="), nil
 	}
 	return false, 0, fmt.Errorf("reading the systemd unit's state: unknown ActiveState %q", state)
+}
+
+// errNoManager is a session in which systemd's user manager does not answer, as
+// in a plain container.
+var errNoManager = errors.New("there is no systemd user session here; log in as this user, or run the daemon yourself with: herdsman daemon run")
+
+func noManager(err error) bool {
+	return strings.Contains(err.Error(), "Failed to connect to") || errors.Is(err, exec.ErrNotFound) || strings.Contains(err.Error(), exec.ErrNotFound.Error())
 }
 
 // fieldInt is the integer after the first line that starts with key.
@@ -257,6 +268,9 @@ type running struct {
 	lock   AccountLock // its record then; empty when it cannot be read
 	loaded bool        // the service manager's unit is loaded
 	pid    int         // and runs this process (0: none)
+	// noManager is set when no service manager answers and no unit was ever
+	// written, so that a daemon that runs was started by hand.
+	noManager error
 }
 
 // look reads the account lock and its record first, then the service
@@ -272,6 +286,9 @@ func (s *Supervisor) look() (running, error) {
 		r.lock, _ = ReadAccountLock(s.Home)
 	}
 	r.loaded, r.pid, err = s.managed()
+	if errors.Is(err, errNoManager) && !s.Installed() {
+		r.noManager, err = err, nil
+	}
 	return r, err
 }
 
@@ -357,6 +374,9 @@ func (s *Supervisor) Install() (string, error) {
 	if found.manual() {
 		return "", &ErrRunning{Holder: found.lock}
 	}
+	if found.noManager != nil {
+		return "", found.noManager
+	}
 	text, err := s.UnitText()
 	if err != nil {
 		return "", err
@@ -425,6 +445,9 @@ func (s *Supervisor) start() error {
 		return s.run("launchctl", "bootstrap", s.domain(), s.UnitPath())
 	}
 	if err := s.run("systemctl", "--user", "daemon-reload"); err != nil {
+		if noManager(err) {
+			return fmt.Errorf("%w (%v)", errNoManager, err)
+		}
 		return err
 	}
 	err := s.run("systemctl", "--user", "enable", "--now", systemdUnit)
@@ -618,7 +641,11 @@ func (s *Supervisor) Uninstall() error {
 	if err := s.Stop(); err != nil {
 		return err
 	}
-	if err := os.Remove(s.UnitPath()); err != nil && !os.IsNotExist(err) {
+	err := os.Remove(s.UnitPath())
+	if os.IsNotExist(err) {
+		return nil // Nothing for a manager to read again.
+	}
+	if err != nil {
 		return err
 	}
 	if s.goos() != "darwin" {
