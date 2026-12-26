@@ -59,11 +59,14 @@ export interface ServiceTable {
   readonly methods: Readonly<Record<string, ServiceMethod>>;
 }
 
+// Not HeadersInit, which TypeScript knows only with the DOM library.
+type HeaderValues = NonNullable<RequestInit["headers"]>;
+
 export interface ClientOptions {
   /** The server's origin and any path before `/rpc`. */
   baseUrl: string;
   fetch?: FetchLike;
-  headers?: HeadersInit;
+  headers?: HeaderValues;
   /** The default deadline of each call, in milliseconds. */
   timeoutMs?: number;
   /** Passed to every fetch; under Bun, `{ unix: path }` reaches a Unix socket. */
@@ -74,7 +77,7 @@ export interface CallOptions {
   signal?: AbortSignal;
   /** This call's deadline in milliseconds, over the client's. */
   timeoutMs?: number;
-  headers?: HeadersInit;
+  headers?: HeaderValues;
 }
 
 type MethodOf<M extends ServiceMethod> = M["signature"] extends (request: infer Request) => infer Response
