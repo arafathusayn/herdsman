@@ -13,6 +13,10 @@ import (
 // since then. A checkout cannot write it.
 const requestFile = "herdsman-pr"
 
+// BranchRequestKey is the setting that names the pull request a branch was made
+// for. Trees from before they had a mark of their own are known by it alone.
+func BranchRequestKey(branch string) string { return "branch." + branch + ".herdsman-pr" }
+
 // PullRequest is the pull request that the tree of this git folder was made
 // for, or "" when it was made for none.
 func PullRequest(gitDir string) (string, error) {

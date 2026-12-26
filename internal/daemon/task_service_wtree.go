@@ -1354,7 +1354,7 @@ func httpBody(out []byte) []byte {
 	return out
 }
 
-func requestMarker(branch string) string { return "branch." + branch + ".herdsman-pr" }
+func requestMarker(branch string) string { return gitrefs.BranchRequestKey(branch) }
 
 // markedRequest says which pull request a local branch was made for, if any.
 func (r *repository) markedRequest(ctx context.Context, branch string) string {

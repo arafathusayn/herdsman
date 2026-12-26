@@ -435,6 +435,9 @@ func (fx undoEffect) Apply(ctx context.Context, st Step) (err error) {
 	if err := putBackGitDirs(ctx, rec, m, staging, gitDir); err != nil {
 		return fmt.Errorf("undo: the repositories of the tree were not put back: %w", err)
 	}
+	if err := markRequest(ctx, rec, m, gitDir); err != nil {
+		return fmt.Errorf("undo: the pull request of the tree was not written back: %w", err)
+	}
 	if err := os.WriteFile(filepath.Join(gitDir, UndoMarkerName), []byte(st.OpID+"\n"), 0o600); err != nil {
 		return err
 	}
@@ -451,6 +454,23 @@ func (fx undoEffect) Apply(ctx context.Context, st Step) (err error) {
 	}
 	fx.r.eng.fault("undo:published")
 	return nil
+}
+
+// markRequest writes down which pull request the restored tree was made for,
+// before anybody can enter the tree. Of a snapshot that does not say, the
+// settings of its branch can still tell.
+func markRequest(ctx context.Context, rec *SnapshotRecord, m *snapshot.Manifest, gitDir string) error {
+	request := m.PullRequest
+	if repo := rec.TaskRepository(); request == "" && repoAvailable(ctx, repo) {
+		var err error
+		if request, err = snapshot.BranchPullRequest(ctx, repo, m.Branch); err != nil {
+			return err
+		}
+	}
+	if request == "" {
+		return nil
+	}
+	return gitrefs.MarkPullRequest(gitDir, request)
 }
 
 func repoAvailable(ctx context.Context, repo string) bool {

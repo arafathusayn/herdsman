@@ -434,7 +434,7 @@ func (fx snapshotEffect) Apply(ctx context.Context, st Step) error {
 	if err := os.RemoveAll(dest); err != nil {
 		return err
 	}
-	m, err := snapshot.Take(ctx, snapshot.Options{Worktree: q.Worktree, Dest: dest, Task: q.Task, Op: st.OpID, Rebuildable: q.Rebuildable, FileCap: q.FileCap})
+	m, err := snapshot.Take(ctx, snapshot.Options{Worktree: q.Worktree, Dest: dest, Task: q.Task, Op: st.OpID, Rebuildable: q.Rebuildable, FileCap: q.FileCap, Store: q.Store})
 	if err != nil {
 		return err
 	}

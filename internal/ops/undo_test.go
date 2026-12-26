@@ -2531,6 +2531,9 @@ func TestAnInterruptedUndoLeavesNoLock(t *testing.T) {
 				}
 			}})
 			repo, tree := dirtyWorktree(t)
+			if err := gitrefs.MarkPullRequest(git(t, tree, "rev-parse", "--absolute-git-dir"), "acme/web#7"); err != nil {
+				t.Fatal(err)
+			}
 			id := snapshotOf(t, r, "t1", tree)
 			removeWorktree(t, repo, tree)
 			func() {
@@ -2555,6 +2558,74 @@ func TestAnInterruptedUndoLeavesNoLock(t *testing.T) {
 			if list := git(t, repo, "worktree", "list", "--porcelain"); strings.Contains(list, "locked") || strings.Count(list, "worktree ") != 2 {
 				t.Fatalf("after recovery:\n%s", list)
 			}
+			if got := requestOf(t, tree); got != "acme/web#7" {
+				t.Fatalf("the tree came back as that of %q", got)
+			}
 		})
+	}
+}
+
+func requestOf(t *testing.T, tree string) string {
+	t.Helper()
+	request, err := gitrefs.PullRequest(git(t, tree, "rev-parse", "--absolute-git-dir"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return request
+}
+
+// A tree from before trees had a mark is known by its branch's setting. Its
+// snapshot says so, and an undo writes the mark, also of an older snapshot.
+func TestUndoMarksATreeKnownByItsBranchOnly(t *testing.T) {
+	const key, request = "branch.feat/x.herdsman-pr", "acme/web#7"
+	for name, older := range map[string]bool{"this version's snapshot": false, "an older snapshot": true} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, rigOptions{})
+			repo, tree := dirtyWorktree(t)
+			if !older {
+				git(t, repo, "config", key, request)
+			}
+			id := snapshotOf(t, r, "t1", tree)
+			records, err := r.rec.Snapshots()
+			if err != nil || len(records) != 1 {
+				t.Fatalf("%v %v", records, err)
+			}
+			m, err := snapshot.ReadManifest(records[0].Dir)
+			if err != nil || (m.PullRequest == request) == older {
+				t.Fatalf("%q %v", m.PullRequest, err)
+			}
+			removeWorktree(t, repo, tree) // The branch's settings go with it.
+			if older {
+				git(t, repo, "config", key, request)
+			}
+			if _, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: id}); err != nil {
+				t.Fatal(err)
+			}
+			if got := requestOf(t, tree); got != request {
+				t.Fatalf("the tree came back as that of %q", got)
+			}
+		})
+	}
+}
+
+// The settings about a clone's branch are in the repository whose task it is.
+func TestACloneIsMarkedFromTheRepositoryOfItsTask(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	repo, tree := dirtyWorktree(t)
+	clone := filepath.Join(t.TempDir(), "clone")
+	git(t, repo, "clone", "-q", "--branch", git(t, tree, "branch", "--show-current"), repo, clone)
+	git(t, repo, "config", "branch.feat/x.herdsman-pr", "acme/web#7")
+	op, err := r.rec.Snapshot(context.Background(), ops.SnapshotRequest{Task: "t1", Worktree: clone, Store: filepath.Join(repo, ".git")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(clone); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.rec.Undo(context.Background(), ops.UndoRequest{Snapshot: op.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if got := requestOf(t, clone); got != "acme/web#7" {
+		t.Fatalf("the clone came back as that of %q", got)
 	}
 }

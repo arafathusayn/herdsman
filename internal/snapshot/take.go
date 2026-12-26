@@ -1,11 +1,13 @@
 package snapshot
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"sort"
@@ -30,6 +32,9 @@ type Options struct {
 	Rebuildable []string
 	// FileCap is the largest file captured, 0 meaning DefaultFileCap.
 	FileCap int64
+	// Store is the repository whose settings name the pull request of the
+	// tree's branch. Empty means the worktree's own; a clone has another.
+	Store string
 }
 
 // Ref is the ref of the snapshot that the operation took of a task's tree.
@@ -96,6 +101,21 @@ func syncParents(dest, existing string) error {
 	}
 }
 
+// BranchPullRequest is the pull request that the repository's settings name for
+// a branch, given as a full ref, or "" when they name none.
+func BranchPullRequest(ctx context.Context, repo, ref string) (string, error) {
+	branch, ok := strings.CutPrefix(ref, "refs/heads/")
+	if !ok {
+		return "", nil
+	}
+	request, err := gitText(ctx, repo, "config", "--get", gitrefs.BranchRequestKey(branch))
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return "", nil // Git's answer for a setting that is not there.
+	}
+	return request, err
+}
+
 // Take captures the worktree into opts.Dest and verifies the result. On any
 // failure it removes what it made, so a folder with a manifest is complete.
 func Take(ctx context.Context, opts Options) (m *Manifest, err error) {
@@ -140,9 +160,6 @@ func Take(ctx context.Context, opts Options) (m *Manifest, err error) {
 		Worktree: root, WorktreeIdentity: &identity, WorktreeMode: uint32(info.Mode().Perm()), SnapshotRef: ref,
 		FileCap: opts.FileCap, Rebuildable: append([]string{}, opts.Rebuildable...),
 	}
-	if m.PullRequest, err = gitrefs.PullRequest(identity.GitDir); err != nil {
-		return nil, err
-	}
 	if m.ObjectFormat, err = gitText(ctx, root, "rev-parse", "--show-object-format"); err != nil {
 		return nil, err
 	}
@@ -151,6 +168,14 @@ func Take(ctx context.Context, opts Options) (m *Manifest, err error) {
 	m.Head, _ = gitText(ctx, root, "rev-parse", "-q", "--verify", "HEAD^{commit}")
 	if m.Head == "" && m.Branch == "" {
 		return nil, errors.New("snapshot: HEAD resolves to neither a commit nor a branch")
+	}
+	if m.PullRequest, err = gitrefs.PullRequest(identity.GitDir); err != nil {
+		return nil, err
+	}
+	if m.PullRequest == "" {
+		if m.PullRequest, err = BranchPullRequest(ctx, cmp.Or(opts.Store, root), m.Branch); err != nil {
+			return nil, err
+		}
 	}
 
 	work := filepath.Join(opts.Dest, workDirName)
