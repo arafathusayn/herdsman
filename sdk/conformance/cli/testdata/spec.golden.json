@@ -344,7 +344,7 @@
     {
       "name": "cost",
       "summary": "Report measured tokens and cost per task, project or route.",
-      "help": "usage: herdsman cost [--project|--task|--route] [--json]\n\nReports what harnesses measured: tokens and cost per task, or per project or\nroute with the flag. Only usage a harness reported is counted, so a harness\nthat reports nothing adds nothing here.\n\nNo part of herdsman records usage yet, so the report is empty unless another\nprogram writes the usage log, usage.jsonl in ~/.herdsman or in\n$HERDSMAN_STATE_DIR.\n\nexit codes:\n  0  reported, including when nothing has been measured yet\n  1  the usage log could not be read\n  2  bad usage\n",
+      "help": "usage: herdsman cost [--project|--task|--route] [--json]\n\nReports what harnesses measured: tokens and cost per task, or per project or\nroute with the flag. Only usage a harness reported is counted, so a harness\nthat reports nothing adds nothing here, and an amount nobody measured shows\nas \"-\".\n\nRoutes in different projects can share a name. A usage line that names its\nroute_folder counts for that route alone. A task or route total \"may mix\nroutes\" when its lines do not all name the same folder.\n\nNo part of herdsman records usage yet, so the report is empty unless another\nprogram writes the usage log, usage.jsonl in ~/.herdsman or in\n$HERDSMAN_STATE_DIR.\n\nexit codes:\n  0  reported, including when nothing has been measured yet\n  1  the usage log could not be read\n  2  bad usage\n",
       "usage": [
         "herdsman cost [--project|--task|--route] [--json]"
       ],
