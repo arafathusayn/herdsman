@@ -3,6 +3,7 @@ package secrets
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -37,6 +38,9 @@ const (
 	atBare // more of a bare value
 	atError
 )
+
+// maxNesting is how deep JSON may go, as in encoding/json.
+const maxNesting = 10000
 
 // eventLabel comes before the JSON of a server-sent event.
 const eventLabel = "data: "
@@ -170,6 +174,8 @@ func (l *lexer) structure(c byte, i int) byte {
 	switch l.at {
 	case atLine, atValue, atFirstValue:
 		switch {
+		case (c == '{' || c == '[') && len(l.open) == maxNesting:
+			return l.fail()
 		case c == '{':
 			l.open, l.at = append(l.open, c), atFirstKey
 		case c == '[':
@@ -233,29 +239,25 @@ func mayBeBare(b []byte) bool {
 	return false
 }
 
-// decode is the view of b's strings that hold an escape, as a reader of the
-// JSON gets them. A line end, which no needle holds, stands after each. The
-// other strings read the same in b itself.
-func decode(b, marks []byte) view {
-	v := view{pending: -1, origin: []int{}}
-	if bytes.IndexByte(b, '\\') < 0 {
-		return v
-	}
-	add := func(at int, text ...byte) {
-		for _, c := range text {
-			if !isControl(c) {
-				v.text, v.origin = append(v.text, c), append(v.origin, at)
-			}
+// decode is the view of b's strings as a reader of the JSON gets them. A line
+// end, which no needle holds, stands after each. While b holds no escape they
+// read the same in b itself, so then only the string that goes on from before
+// is read, unless all are asked for.
+func decode(before, b, marks []byte, all bool) view {
+	v := view{text: bytes.Clone(before), origin: []int{}, carried: len(before), pending: -1}
+	add := func(at int, c byte) {
+		if !isControl(c) {
+			v.text, v.origin = append(v.text, c), append(v.origin, at)
 		}
 	}
-	for i := 0; i < len(b); {
-		end := i
+	all = all || bytes.IndexByte(b, '\\') >= 0
+	for i := 0; i < len(b) && (all || len(before) > 0); {
+		first, end := i == 0 && len(before) > 0, i
 		for end < len(b) && marks[end]&kindMask == inString {
 			end++
 		}
-		if bytes.IndexByte(b[i:end], '\\') < 0 {
-			i = end + 1
-			continue
+		if !all && !first {
+			break
 		}
 		for i < end {
 			if b[i] != '\\' {
@@ -268,9 +270,13 @@ func decode(b, marks []byte) view {
 				v.pending = i
 				break
 			}
-			text := utf8.AppendRune(nil, r)
-			add(i, text[0])
-			add(i+n-min(n, 6), text[1:]...) // the second half of a pair
+			for k, c := range utf8.AppendRune(nil, r) {
+				if n == 12 && k > 0 {
+					add(i+6, c) // the second half of a pair
+				} else {
+					add(i, c)
+				}
+			}
 			i += n
 		}
 		if end < len(b) {
@@ -321,99 +327,18 @@ func hexRune(b []byte) (rune, bool) {
 	return rune(n), err == nil
 }
 
-// jsonText is JSON text ready to be searched, as it is and with its escapes
-// read.
-type jsonText struct {
-	b, marks     []byte
-	raw, decoded view
-}
-
-func newJSONText(b, marks []byte) jsonText {
-	return jsonText{b, marks, scan(b), decode(b, marks)}
-}
-
-// jsonSpans finds every secret as text that is not JSON would show it, and every
-// one that a reader of the JSON would get. extra are further parts to hide.
-func (r *Redactor) jsonSpans(t jsonText, extra ...span) []span {
-	found := append(r.found(t.b, t.raw), r.plain.inView(t.decoded)...)
-	found = append(found, extra...)
-	for i, s := range found {
-		for t.marks[s.from]&starts == 0 {
-			s.from--
-		}
-		for s.to < len(t.b) && t.marks[s.to]&starts == 0 {
-			s.to++
-		}
-		found[i] = s
-	}
-	return merge(found)
-}
-
-// jsonHold is holdFrom for JSON text; unit is where its unfinished unit
-// starts, or -1.
-func (r *Redactor) jsonHold(t jsonText, spans []span, unit int) int {
-	cut := len(t.b)
-	for _, v := range []view{t.raw, t.decoded} {
-		if l := r.plain.partial(v.text[:v.settled]); l > 0 {
-			cut = min(cut, v.at(v.settled-l))
-		}
-		if v.pending >= 0 {
-			cut = min(cut, v.pending)
-		}
-	}
-	if unit >= 0 {
-		cut = min(cut, unit)
-	}
-	for cut < len(t.b) && t.marks[cut]&starts == 0 {
-		cut--
-	}
-	return r.plain.beforeSpan(cut, spans, unit)
-}
-
-// tails are the ends of t that start a secret and were cut off.
-func (r *Redactor) tails(t jsonText) []span {
-	var found []span
-	for _, v := range []view{t.raw, t.decoded} {
-		if l := r.plain.partial(v.text[:v.settled]); l >= truncatedMin {
-			found = append(found, span{v.at(v.settled - l), len(t.b)})
-		}
-	}
-	return found
-}
-
-// jsonBytes returns b with every secret replaced.
-func (r *Redactor) jsonBytes(b []byte) []byte {
-	l := lexer{unit: -1}
-	marks := l.mark(b, nil)
-	l.endBare(b, marks)
-	return replaceJSON(b, marks, r.jsonSpans(newJSONText(b, marks)))
-}
-
-// replaceJSON returns b with each span, in order, hidden.
-func replaceJSON(b, marks []byte, spans []span) []byte {
-	if len(spans) == 0 {
-		return b
-	}
-	var out bytes.Buffer
-	at := 0
-	for _, s := range spans {
-		out.Write(b[at:s.from])
-		hideJSON(&out, b[s.from:s.to], marks[s.from:s.to])
-		at = s.to
-	}
-	out.Write(b[at:])
-	return out.Bytes()
+// hasOther says whether a part of what marks stand for is not JSON.
+func hasOther(marks []byte) bool {
+	return slices.ContainsFunc(marks, func(m byte) bool { return m&kindMask == notJSON })
 }
 
 // hideJSON writes the marker for what b holds in a string, the marker as a
 // string for a bare value, and the punctuation of the JSON as it is. When a
 // part of b is not JSON, one marker stands for all of it.
 func hideJSON(out *bytes.Buffer, b, marks []byte) {
-	for _, m := range marks {
-		if m&kindMask == notJSON {
-			out.WriteString(Marker)
-			return
-		}
+	if hasOther(marks) {
+		out.WriteString(Marker)
+		return
 	}
 	for i := 0; i < len(b); {
 		kind, from := marks[i]&kindMask, i

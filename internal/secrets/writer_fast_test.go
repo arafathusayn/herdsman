@@ -16,17 +16,17 @@ const escapeFreeText = "2026-12-06T10:04:11Z INFO some ordinary line of output"
 // the bytes, so no per-byte origin index is allocated.
 func TestScanKeepsPlainTextAsItself(t *testing.T) {
 	b := []byte(escapeFreeText)
-	v := scan(b)
+	v := scan(nil, b)
 	if v.origin != nil || v.pending != -1 || v.settled != len(b) || !bytes.Equal(v.text, b) {
 		t.Fatalf("plain scan = %+v", v)
 	}
 	mixed := []byte("a\x1b[32mb\x00c")
-	v = scan(mixed)
+	v = scan(nil, mixed)
 	if v.origin == nil || string(v.text) != "abc" || len(v.origin) != 3 {
 		t.Fatalf("escape scan = %+v", v)
 	}
 	// A line end is a control byte: a wrapped secret is still matched.
-	wrapped := scan([]byte("ab\ncd"))
+	wrapped := scan(nil, []byte("ab\ncd"))
 	if wrapped.origin == nil || string(wrapped.text) != "abcd" {
 		t.Fatalf("wrapped scan = %+v", wrapped)
 	}

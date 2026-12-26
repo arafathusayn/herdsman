@@ -241,7 +241,12 @@ func TestJSONRedactorOnRandomText(t *testing.T) {
 	for n := range 30000 {
 		m.secrets = []string{m.pick(secrets...), m.pick(secrets...)}
 		r := NewRedactor(m.secrets...)
-		before := &Redactor{needles: r.json.needles, longest: r.json.longest}
+		before := &Redactor{}
+		for i, needle := range r.needles {
+			if r.inJSON[i] {
+				before.needles = append(before.needles, needle)
+			}
+		}
 		in := m.value(3) + m.pick("", "\n", "\n"+m.value(1)+"\n")
 		broken := m.IntN(3) == 0
 		if broken {
@@ -254,7 +259,7 @@ func TestJSONRedactorOnRandomText(t *testing.T) {
 			// Whatever was hidden before is hidden, except for lone punctuation.
 			old := before.String(in)
 			shown := flatten(strings.ReplaceAll(got, `"`+Marker+`"`, Marker)) // the quotes are the marker's own
-			for _, needle := range r.json.needles {
+			for _, needle := range before.needles {
 				if strings.Trim(string(needle), "{}[]:, ") == "" || bytes.Contains(flatten(old), needle) {
 					continue
 				}
