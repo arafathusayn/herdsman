@@ -132,7 +132,7 @@ func runMessage(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		signal.Stop(sigs)
 		close(interrupted)
 		e.Release()
-		secrets.CloseForExit(stdout, stderr)
+		secrets.CloseForExit(nil, stdout, stderr)
 		os.Exit(128 + int(s.(syscall.Signal)))
 	}()
 	code := e.Main(args)

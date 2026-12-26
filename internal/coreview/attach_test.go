@@ -104,6 +104,13 @@ func fakeAttach(_ string) int {
 	if mode == "crash" {
 		return 7
 	}
+	if mode == "flood" {
+		fmt.Print(strings.Repeat("0123456789abcde\n", 16<<10))
+	}
+	if mode == "print-exit" {
+		fmt.Print(strings.Repeat("0123456789abcde\n", 512))
+		return 0
+	}
 	// Not an empty select: with nothing else to wait for, the runtime ends the
 	// program as a deadlock.
 	time.Sleep(time.Hour)
@@ -466,6 +473,76 @@ func TestViewKeepsItsLastWordsOnASignal(t *testing.T) {
 	}
 	if got := out.String(); got != "last words "+secrets.Marker {
 		t.Errorf("output %q", got)
+	}
+}
+
+// A reader that takes nothing holds up neither the terminal nor the exit.
+func TestViewEndsOnASignalWithABlockedReader(t *testing.T) {
+	t.Setenv("COREVIEW_LAST_WORDS", "x")
+	e := newViewEnv(t)
+	before, err := terminalState(e.slave)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	e.stdout = w
+	v := e.start("flood")
+	v.waitReady()
+	time.Sleep(200 * time.Millisecond) // the pipe is full
+	v.signal(syscall.SIGTERM)
+	if ws := v.wait(4 * time.Second); !ws.Signaled() || ws.Signal() != syscall.SIGTERM {
+		t.Errorf("the helper ended with %v, want signal %v", ws, syscall.SIGTERM)
+	}
+	if after, err := terminalState(e.slave); err != nil || after != before {
+		t.Errorf("the terminal was left raw: %v", err)
+	}
+}
+
+// Without a signal the view waits for a slow reader, with the terminal as it was.
+func TestViewLosesNoOutputToASlowReader(t *testing.T) {
+	t.Setenv("COREVIEW_LAST_WORDS", "super") // held back, so it doesn't block
+	t.Setenv("COREVIEW_ATTACH_END", "100ms")
+	e := newViewEnv(t)
+	before, err := terminalState(e.slave)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	full := 0 // the pipe takes nothing more
+	_ = w.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
+	for err == nil {
+		var n int
+		n, err = w.Write(make([]byte, 1024))
+		full += n
+	}
+	e.stdout = w
+	v := e.start("print-exit")
+	_ = w.Close()
+	v.waitReady()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if after, err := terminalState(e.slave); err == nil && after == before {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the terminal is raw while the output drains")
+		}
+	}
+	time.Sleep(300 * time.Millisecond) // longer than an attach program that goes on has
+	got, err := io.ReadAll(r)
+	if err != nil || len(got) != full+len("super")+(8<<10) {
+		t.Errorf("read %d bytes after the %d, %v", len(got)-full, full, err)
+	}
+	if ws := v.wait(5 * time.Second); ws.ExitStatus() != 0 {
+		t.Errorf("the helper ended with %v", ws)
 	}
 }
 

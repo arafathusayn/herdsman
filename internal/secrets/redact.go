@@ -524,13 +524,19 @@ func (w *Writer) Close() error {
 const exitWait = time.Second
 
 // CloseForExit closes the redacting streams among outputs, for a process that
-// a signal is about to end: what they hold back would be lost. A reader that
-// takes nothing holds the exit up for a second at most.
-func CloseForExit(outputs ...io.Writer) {
+// a signal is about to end: what they hold back would be lost. drain, if any,
+// waits for what is still on its way to one of them. A reader that takes
+// nothing holds the exit up for a second at most, all in all.
+func CloseForExit(drain func(io.Writer), outputs ...io.Writer) {
 	var closing sync.WaitGroup
 	for _, output := range outputs {
 		if w, ok := output.(*Writer); ok {
-			closing.Go(func() { _ = w.Close() })
+			closing.Go(func() {
+				if drain != nil {
+					drain(w)
+				}
+				_ = w.Close()
+			})
 		}
 	}
 	done := make(chan struct{})

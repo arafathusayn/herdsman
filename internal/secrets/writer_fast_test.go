@@ -119,7 +119,7 @@ func TestCloseForExitDoesNotWaitForABlockedReader(t *testing.T) {
 	_, _ = w.Write([]byte("last words " + value[:7]))
 	time.Sleep(50 * time.Millisecond) // the first write is under way
 	start := time.Now()
-	CloseForExit(stuck, w, io.Discard)
+	CloseForExit(nil, stuck, w, io.Discard)
 	if took := time.Since(start); took < exitWait || took > 5*exitWait {
 		t.Errorf("took %v", took)
 	}
