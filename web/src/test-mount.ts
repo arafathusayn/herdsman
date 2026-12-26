@@ -9,7 +9,10 @@ export function disposeMounted(): void {
   for (const dispose of mounted.splice(0).reverse()) dispose();
 }
 
-/** Mount a real component, retaining its owner until the test ends. */
+/**
+ * Mount a real component, retaining its owner until the test ends. All tests share the fake document and this one list,
+ * so the suite does not run under `--concurrent`: the test that ends first would dispose the components of the others.
+ */
 export function mount(view: () => Child, box: HTMLElement = document.createElement("div")): FakeElement {
   mounted.push(attach(view, box));
   const root = [...box.childNodes].find((node) => node.nodeType === 1);
