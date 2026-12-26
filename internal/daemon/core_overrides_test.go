@@ -10,6 +10,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/gitrun"
 	"github.com/arafathusayn/herdsman/internal/ops"
+	"github.com/arafathusayn/herdsman/internal/repoconfig"
 	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/runtime"
 	"github.com/arafathusayn/herdsman/internal/runtime/coreconfig"
@@ -201,7 +202,11 @@ func TestLaunchTakesTheRepositorysOverridesBelowTheNamedFile(t *testing.T) {
 		if file != "" {
 			req.ConfigPath = writeLaunchConfig(t, h.dir, file)
 		}
-		return s.request(req)
+		q, err := s.request(req)
+		if err == nil {
+			q.Launch, err = configuredLaunch(q, repoconfig.Load)
+		}
+		return q, err
 	}
 	q, err := read("[launch.env]\nC = \"named\"\n")
 	if err != nil || q.Launch == nil || q.Launch.Command[0] != "own" || q.Launch.Env["A"] != "general" || q.Launch.Env["B"] != "own" || q.Launch.Env["C"] != "named" {
@@ -215,28 +220,119 @@ func TestLaunchTakesTheRepositorysOverridesBelowTheNamedFile(t *testing.T) {
 		t.Fatalf("without -c: %+v %v", q.Launch, err)
 	}
 
-	// The same command goes on with a start that is on its way, also when the
-	// settings came after it or are of no use.
-	write("")
+}
+
+// The same command goes on with a start that is on its way, also when the
+// user's settings for the repository came after it or are of no use. Only what
+// is new stops at those.
+func TestAStartOnItsWayIsNotStoppedByLaterLaunchOverrides(t *testing.T) {
+	h, _ := newCoreHarness(t)
+	repo := coreRepo(t, h)
+	write := userSettings(t, repo)
+	c := routeClient(t, h)
+	req := coreUp(repo)
+	req.OrchestratorCommand = ""
+	req.ConfigPath = writeLaunchConfig(t, h.dir, "[launch]\ncommand = [\"codex\", \"--no-daemon\"]\n")
+	if _, err := c.Route.Up(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	if start := waitHalt(t, c, repo); start.GetState() != "stopped" {
+		t.Fatalf("the start is not on its way: %+v", start)
+	}
+	first := latestStart(t, h, repo)
+	for _, own := range []string{"[[projects.\"github.com/Acme/App\".launch.prelude]]\nargv = [\"later\"]\n", "[projects.\"github.com/Acme/App\".launch]\nprelude_timeout = \"soon\"\n"} {
+		write(own)
+		if _, err := c.Route.Up(t.Context(), req); err != nil {
+			t.Fatalf("up again with %q: %v", own, err)
+		}
+		waitHalt(t, c, repo)
+		if now := latestStart(t, h, repo); now.ID != first.ID || now.Plan != first.Plan {
+			t.Fatalf("another start: %s", now.Plan)
+		}
+	}
+	fresh := coreUp(repo)
+	fresh.Route, fresh.OrchestratorCommand, fresh.ConfigPath = &corev1.RouteId{Value: "other"}, "", req.ConfigPath
+	if _, err := c.Route.Up(t.Context(), fresh); codeOf(err) != rpc.InvalidArgument || !strings.Contains(err.Error(), "prelude_timeout") {
+		t.Fatalf("a new route on a bad value: %v", err)
+	}
+	// Another command is another plan, whatever the settings are.
+	req.AdjutantCommand = "claude --verbose"
+	if _, err := c.Route.Up(t.Context(), req); err == nil || !strings.Contains(err.Error(), "herdsman up harbor --continue") {
+		t.Fatalf("another command: %v", err)
+	}
+}
+
+// A start after a failed one is new: it launches what the settings in force
+// say, or nothing. The plan prints no value of a variable, so one without the
+// overrides can read the same as the failed one.
+func TestAStartAfterAFailedOneHasTheOverridesInForce(t *testing.T) {
+	h := newHarness(t)
+	repo := coreRepo(t, h)
+	write := userSettings(t, repo)
+	c := routeClient(t, h)
+	const general = "[launch.env]\nTARGET = \"general\"\n[projects.\"github.com/Acme/App\".launch.env]\nTARGET = \"project\"\n"
 	req := upRequest(repo)
 	req.DryRun, req.OrchestratorCommand, req.Caller = false, "", &daemonv1.UpCaller{Pid: int64(os.Getpid())}
 	req.ConfigPath = writeLaunchConfig(t, h.dir, "[launch]\ncommand = [\"codex\"]\n")
-	client := routeClient(t, h)
-	if _, err := client.Route.Up(context.Background(), req); err != nil {
+	blocked := filepath.Join(repo, ".herdsman")
+	mustWrite(t, blocked, "")
+	launched := func() (steps string) {
+		for _, st := range latestStart(t, h, repo).Steps {
+			steps += st.Spec
+		}
+		return steps
+	}
+	write(general)
+	if _, err := c.Route.Up(t.Context(), req); err != nil {
 		t.Fatal(err)
 	}
-	waitHalt(t, client, repo)
-	for _, env := range []string{"[projects.\"github.com/Acme/App\".launch.env]\nLATER = \"yes\"\n", "[projects.\"github.com/Acme/App\".launch]\nprelude_timeout = \"soon\"\n"} {
-		write(env)
-		if _, err := client.Route.Up(context.Background(), req); err != nil {
-			t.Fatalf("up again with %q: %v", env, err)
-		}
-		waitHalt(t, client, repo)
+	if start := waitHalt(t, c, repo); start.GetState() != "failed" || !strings.Contains(launched(), `"TARGET":"project"`) {
+		t.Fatalf("the first start: %+v", start)
 	}
-	fresh := upRequest(repo)
-	fresh.Route, fresh.OrchestratorCommand, fresh.ConfigPath = &corev1.RouteId{Value: "other"}, "", req.ConfigPath
-	if _, err := client.Route.Up(context.Background(), fresh); codeOf(err) != rpc.InvalidArgument || !strings.Contains(err.Error(), "prelude_timeout") {
-		t.Fatalf("a new route on a bad value: %v", err)
+	failed := latestStart(t, h, repo).ID
+	write("[launch.env]\nTARGET = \"general\"\n[projects.\"github.com/Acme/App\".launch]\nprelude_timeout = \"soon\"\n")
+	if _, err := c.Route.Up(t.Context(), req); codeOf(err) != rpc.InvalidArgument || latestStart(t, h, repo).ID != failed {
+		t.Fatalf("a new start without the overrides: %v", err)
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	write(general + "EXTRA = \"required\"\n")
+	if _, err := c.Route.Up(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	waitHalt(t, c, repo)
+	if steps := launched(); latestStart(t, h, repo).ID == failed || !strings.Contains(steps, `"TARGET":"project"`) || !strings.Contains(steps, `"EXTRA":"required"`) || strings.Contains(steps, `"TARGET":"general"`) {
+		t.Fatalf("the next start launches: %s", steps)
+	}
+}
+
+// A start on herdr-core after a failed one is still the same route, so it shows
+// its agents in the app of the first.
+func TestACoreStartAfterAFailedOneKeepsTheApp(t *testing.T) {
+	h, w := newCoreHarness(t)
+	repo := coreRepo(t, h)
+	write := userSettings(t, repo)
+	c := routeClient(t, h)
+	app := func(name string) {
+		write("[projects.\"github.com/Acme/App\".runtime.app]\nbinary = \"" + name + "\"\n")
+	}
+	app("first-app")
+	w.Core.Fail("machine.exec", "internal")
+	if _, err := c.Route.Up(t.Context(), coreUp(repo)); err != nil {
+		t.Fatal(err)
+	}
+	if start := waitHalt(t, c, repo); start.GetState() != "failed" {
+		t.Fatalf("the start did not fail: %+v", start)
+	}
+	failed := latestStart(t, h, repo).ID
+	app("second-app")
+	if _, err := c.Route.Up(t.Context(), coreUp(repo)); err != nil {
+		t.Fatal(err)
+	}
+	waitHalt(t, c, repo)
+	if now := latestStart(t, h, repo); now.ID == failed || route.CoreAppOf(now).Binary != "first-app" {
+		t.Fatalf("the next start's app: %+v", route.CoreAppOf(now))
 	}
 }
 

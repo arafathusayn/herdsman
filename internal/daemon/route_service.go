@@ -221,25 +221,19 @@ func (s *routeService) upOnce(ctx context.Context, req *daemonv1.UpRequest) (*da
 		if err != nil {
 			return nil, rpc.Errorf(rpc.Internal, "the journaled start: %v", err)
 		}
+	} else if latest != nil && !startedOver(latest) {
+		if plan, err = planAgain(q, latest); err != nil {
+			return nil, err
+		}
 	} else {
+		// A new start has the settings in force, or there is none.
+		if !req.GetContinue() {
+			if q.Launch, err = configuredLaunch(q, repoconfig.Load); err != nil {
+				return nil, rpc.Errorf(rpc.InvalidArgument, "%s", err.Error())
+			}
+		}
 		if plan, err = route.PlanUp(q); err != nil {
 			return nil, rpc.Errorf(rpc.InvalidArgument, "%s", err.Error())
-		}
-		// The steps that run are the journaled ones here too.
-		if latest != nil && latest.State != ops.OpDone && !startedOver(latest) && sel.Backend == runtime.BackendCore {
-			if err := route.AdmitJournaled(q.Policy, latest); err != nil {
-				return nil, rpc.Errorf(rpc.FailedPrecondition, "%s", err.Error())
-			}
-		}
-	}
-	if latest != nil && q.Launch != nil && !route.SamePlan(plan.Spec, latest) {
-		// The start may be from before the user's settings for this
-		// repository alone were there: the same command goes on with it.
-		without := q
-		if without.Launch, err = configuredLaunch(q.Repo, q.ConfigPath, config.Load); err == nil {
-			if before, err := route.PlanUp(without); err == nil && route.SamePlan(before.Spec, latest) {
-				plan = before
-			}
 		}
 	}
 	if state == route.ControlDeleted {
@@ -471,7 +465,7 @@ func (s *routeService) begin(ctx context.Context, plan *route.UpPlan, latest *op
 	}
 	name := route.Describe(latest).Route
 	if !route.SamePlan(plan.Spec, latest) {
-		return nil, rpc.Errorf(rpc.FailedPrecondition, "the route's start in progress has a different plan; finish it with the same commands, go on with it as it was started, once what it waits for is done, with: herdsman up %s --continue, or delete the route first", name)
+		return nil, rpc.Errorf(rpc.FailedPrecondition, "the route's start in progress has a different plan; finish it with the same commands, %s, or delete the route first", goOnWith(name))
 	}
 	if !resume && route.WaitsForStartLine(latest) {
 		return nil, rpc.Errorf(rpc.FailedPrecondition, "the route's start waits for a person, who says that it is done with: herdsman up %s --continue; it stopped with: %s", name, latest.Reason)
@@ -569,20 +563,9 @@ func (s *routeService) request(req *daemonv1.UpRequest) (route.UpRequest, error)
 			return route.UpRequest{}, rpc.Errorf(code, "the configuration: %v", err)
 		}
 	}
-	var configured *launch.Spec
-	if path != "" && !req.GetContinue() {
-		if configured, err = configuredLaunch(req.GetRepo(), path, repoconfig.Load); err != nil && s.hasStarted(req.GetRepo(), name) {
-			// The user's settings for this repository alone stop only what
-			// is new.
-			configured, err = configuredLaunch(req.GetRepo(), path, config.Load)
-		}
-		if err != nil {
-			return route.UpRequest{}, rpc.Errorf(rpc.InvalidArgument, "the configuration: %v", err)
-		}
-	}
 	return route.UpRequest{
 		Policy: governing, Protected: protected, SecretRefs: req.GetSecretRefs(),
-		Launch: configured, Route: name, Repo: req.GetRepo(), Prompt: req.GetPrompt(),
+		Route: name, Repo: req.GetRepo(), Prompt: req.GetPrompt(),
 		AdjutantCommand: req.GetAdjutantCommand(), OrchestratorCommand: req.GetOrchestratorCommand(),
 		AdjutantKind: req.GetAdjutantKind(), OrchestratorKind: req.GetOrchestratorKind(),
 		NoAdjutant: req.GetNoAdjutant(), PairManual: req.GetPairManual(), ConfigPath: req.GetConfigPath(),
@@ -592,23 +575,64 @@ func (s *routeService) request(req *daemonv1.UpRequest) (route.UpRequest, error)
 }
 
 // configuredLaunch is the [launch] section of the file a person named, over the
-// user's own settings.
-func configuredLaunch(repo, path string, load func(config.Options) (*config.Result, error)) (*launch.Spec, error) {
-	result, err := load(config.Options{ConfigPath: path, RepoRoot: repo})
-	if err != nil {
-		return nil, err
+// user's own settings; nil when no file was named.
+func configuredLaunch(q route.UpRequest, load func(config.Options) (*config.Result, error)) (*launch.Spec, error) {
+	path := q.ConfigPath
+	if path == "" {
+		return nil, nil
 	}
-	return route.ConfigLaunch(result.Config.GetLaunch(), repo)
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(q.Repo, path)
+	}
+	result, err := load(config.Options{ConfigPath: path, RepoRoot: q.Repo})
+	if err != nil {
+		return nil, fmt.Errorf("the configuration: %w", err)
+	}
+	spec, err := route.ConfigLaunch(result.Config.GetLaunch(), q.Repo)
+	if err != nil {
+		return nil, fmt.Errorf("the configuration: %w", err)
+	}
+	return spec, nil
 }
 
-// hasStarted reports whether the route has a start that was not deleted.
-func (s *routeService) hasStarted(repo, name string) bool {
-	starts, err := s.starts(route.UpKey(repo, name))
-	if err != nil || len(starts) == 0 {
-		return false
+// planAgain is the plan of up for a route whose latest start is done or on its
+// way. Up starts nothing new then, so the user's settings for this repository
+// alone, which can be younger than the start or of no use, do not get in its
+// way: the same command without them goes on too. What goes on is the journaled
+// plan, because one that reads the same need not launch the same.
+func planAgain(q route.UpRequest, latest *ops.Operation) (*route.UpPlan, error) {
+	planWith := func(load func(config.Options) (*config.Result, error)) (*route.UpPlan, error) {
+		var err error
+		if q.Launch, err = configuredLaunch(q, load); err != nil {
+			return nil, err
+		}
+		return route.PlanUp(q)
 	}
-	state, err := s.controlState(repo, name, starts[len(starts)-1].ID)
-	return err == nil && state != route.ControlDeleted
+	plan, err := planWith(repoconfig.Load)
+	if q.ConfigPath != "" && (err != nil || latest.State != ops.OpDone && !route.SamePlan(plan.Spec, latest)) {
+		if without, werr := planWith(config.Load); werr == nil && (latest.State == ops.OpDone || route.SamePlan(without.Spec, latest)) {
+			plan, err = without, nil
+		}
+	}
+	switch {
+	case err != nil && latest.State == ops.OpDone:
+		return nil, rpc.Errorf(rpc.InvalidArgument, "%s", err.Error())
+	case err != nil:
+		return nil, rpc.Errorf(rpc.InvalidArgument, "%s; the route has a start in progress: %s", err.Error(), goOnWith(q.Route))
+	case latest.State == ops.OpDone || !route.SamePlan(plan.Spec, latest):
+		return plan, nil // Nothing runs by it; a dry run shows it.
+	}
+	if err := route.AdmitJournaled(q.Policy, latest); err != nil {
+		return nil, rpc.Errorf(rpc.FailedPrecondition, "%s", err.Error())
+	}
+	if plan, err = route.PlanOf(latest); err != nil {
+		return nil, rpc.Errorf(rpc.Internal, "the journaled start: %v", err)
+	}
+	return plan, nil
+}
+
+func goOnWith(name string) string {
+	return "go on with it as it was started, once what it waits for is done, with: herdsman up " + name + " --continue"
 }
 
 func orToday(date string, now time.Time) string {
