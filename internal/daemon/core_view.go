@@ -21,7 +21,7 @@ func (c *coreRuntime) executionEndpoint(e runtime.Execution) coreconfig.Endpoint
 	}
 	// A record without its core is from before settings for one repository
 	// counted here, so they do not say where it runs.
-	if rc, err := c.d.runtimeConfigFrom(e.Repo, "", loadWithoutView); err == nil {
+	if rc, err := c.d.runtimeConfigFrom(e.Repo, "", true, loadWithoutView); err == nil {
 		return rc.Settings.Endpoint()
 	}
 	return coreconfig.Endpoint{Socket: c.cfg.Socket}
@@ -36,7 +36,7 @@ type viewSettingsError struct{ error }
 // repository's name is remembered between, and only a person, who asked to be
 // shown the agent, waits for it: the loop gets errNamePending.
 func (c *coreRuntime) ensureView(ctx context.Context, e runtime.Execution, show bool) error {
-	rc, err := c.d.runtimeConfigFrom(e.Repo, "", func(opts config.Options) (*config.Result, error) {
+	rc, err := c.d.runtimeConfigFrom(e.Repo, "", true, func(opts config.Options) (*config.Result, error) {
 		settings := &configRPC{inspect: c.d.cfg.Inspect}
 		return settings.loadNamed(settings.identified(opts), func(root string) (string, error) { return c.names.key(ctx, root, show) })
 	})

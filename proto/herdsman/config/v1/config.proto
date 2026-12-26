@@ -71,10 +71,12 @@ message RuntimeCore {
   // file.
   optional string binary = 1;
   // An absolute socket path. Unset resolves the session under hc's path
-  // rules (XDG_RUNTIME_DIR, else the state directory).
+  // rules (XDG_RUNTIME_DIR, else the state directory). As for binary, a file
+  // inside a repository cannot set it.
   optional string socket = 2;
   // The core session, one path segment. The default is "default". A socket
   // and a session that name different endpoints stop the run with both named.
+  // As for binary, a file inside a repository cannot set it.
   optional string session = 3;
   // How long a connection to core may take to answer, such as "5s". The
   // default is 5 seconds.
@@ -95,7 +97,8 @@ message RuntimeApp {
   // The app program; a bare name is looked up on PATH. The default is
   // "herdr-app". As for core, a file inside a repository cannot set it.
   optional string binary = 1;
-  // An absolute app home; unset means the user's main app.
+  // An absolute app home; unset means the user's main app. As for core, a file
+  // inside a repository cannot set it.
   optional string home = 2;
   // How long to wait for an agent to appear in the app, such as "15s". The
   // default is 15 seconds.
@@ -364,7 +367,9 @@ message Project {
   optional string name = 3;
 }
 
-// Setup prepares a new worktree.
+// Setup prepares a new worktree. What env and share list in a file inside a
+// repository counts only after a person approved it with
+// `herdsman hook setup --approve`, unless HERDSMAN_CONFIG names that file.
 message Setup {
   // Ignored files copied into the worktree; none unless listed.
   repeated string env = 1;
@@ -403,7 +408,9 @@ enum VolumePolicy {
 
 // Worktree controls where task worktrees live.
 message Worktree {
-  // A template for the worktree's folder.
+  // A template for the worktree's folder. In a file inside a repository it
+  // counts only after a person approved it with `herdsman hook setup --approve`,
+  // unless HERDSMAN_CONFIG names that file.
   optional string path = 1;
 }
 

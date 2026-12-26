@@ -570,10 +570,12 @@ type RuntimeCore struct {
 	// file.
 	Binary *string `protobuf:"bytes,1,opt,name=binary,proto3,oneof" json:"binary,omitempty"`
 	// An absolute socket path. Unset resolves the session under hc's path
-	// rules (XDG_RUNTIME_DIR, else the state directory).
+	// rules (XDG_RUNTIME_DIR, else the state directory). As for binary, a file
+	// inside a repository cannot set it.
 	Socket *string `protobuf:"bytes,2,opt,name=socket,proto3,oneof" json:"socket,omitempty"`
 	// The core session, one path segment. The default is "default". A socket
 	// and a session that name different endpoints stop the run with both named.
+	// As for binary, a file inside a repository cannot set it.
 	Session *string `protobuf:"bytes,3,opt,name=session,proto3,oneof" json:"session,omitempty"`
 	// How long a connection to core may take to answer, such as "5s". The
 	// default is 5 seconds.
@@ -669,7 +671,8 @@ type RuntimeApp struct {
 	// The app program; a bare name is looked up on PATH. The default is
 	// "herdr-app". As for core, a file inside a repository cannot set it.
 	Binary *string `protobuf:"bytes,1,opt,name=binary,proto3,oneof" json:"binary,omitempty"`
-	// An absolute app home; unset means the user's main app.
+	// An absolute app home; unset means the user's main app. As for core, a file
+	// inside a repository cannot set it.
 	Home *string `protobuf:"bytes,2,opt,name=home,proto3,oneof" json:"home,omitempty"`
 	// How long to wait for an agent to appear in the app, such as "15s". The
 	// default is 15 seconds.
@@ -2174,7 +2177,9 @@ func (x *Project) GetName() string {
 	return ""
 }
 
-// Setup prepares a new worktree.
+// Setup prepares a new worktree. What env and share list in a file inside a
+// repository counts only after a person approved it with
+// `herdsman hook setup --approve`, unless HERDSMAN_CONFIG names that file.
 type Setup struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Ignored files copied into the worktree; none unless listed.
@@ -2361,7 +2366,9 @@ func (x *Teardown) GetVolumes() VolumePolicy {
 // Worktree controls where task worktrees live.
 type Worktree struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// A template for the worktree's folder.
+	// A template for the worktree's folder. In a file inside a repository it
+	// counts only after a person approved it with `herdsman hook setup --approve`,
+	// unless HERDSMAN_CONFIG names that file.
 	Path          *string `protobuf:"bytes,1,opt,name=path,proto3,oneof" json:"path,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

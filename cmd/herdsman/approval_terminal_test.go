@@ -160,6 +160,62 @@ func TestOnlyATypedYesAtATerminalApproves(t *testing.T) {
 	}
 }
 
+// A repository whose own file says where worktrees go and what they get works
+// after one approval, together with its install command, and what it made can be
+// stopped and cleaned without one.
+func TestARepositorysOwnSetupNeedsOneApproval(t *testing.T) {
+	if _, err := exec.LookPath("lsof"); err != nil {
+		t.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+"/usr/sbin")
+	}
+	repo := worktreeRepo(t)
+	write(t, filepath.Join(repo, ".git", "info", "exclude"), ".env\ninstalled\n")
+	write(t, filepath.Join(repo, ".env"), "SECRET=1\n")
+	write(t, filepath.Join(repo, "herdsman.config.toml"), "[worktree]\npath = \"{{ repo_path }}/../mine/{{ task }}\"\n[setup]\nenv = [\".env\"]\ninstall = \"touch installed\"\n")
+	_, errOut, code := call(t, "new", "one")
+	for _, want := range []string{"nothing was created", `worktree.path = "{{ repo_path }}/../mine/{{ task }}"`, `setup.env = [".env"]`, "`herdsman hook setup --approve`"} {
+		if code != 1 || !strings.Contains(errOut, want) {
+			t.Fatalf("%q: exit %d: %s", want, code, errOut)
+		}
+	}
+	if _, errOut, code := call(t, "hook", "setup", "--approve"); code != 2 {
+		t.Fatalf("approved without a terminal: %d %s", code, errOut)
+	}
+	shown, code := typed(t, "yes\n", nil, "hook", "setup", "--approve")
+	question, _, _ := strings.Cut(shown, "Type yes")
+	for _, want := range []string{`worktree.path = "{{ repo_path }}/../mine/{{ task }}"`, `setup.env = [".env"]`, "touch installed"} {
+		if code != 0 || !strings.Contains(question, want) {
+			t.Fatalf("%q: exit %d: %s", want, code, shown)
+		}
+	}
+	if out, _, code := call(t, "config", "approvals", "list"); code != 0 || !strings.Contains(out, repo+"\t# setup.env = [\".env\"]\n") {
+		t.Errorf("approvals list: %d %s", code, out)
+	}
+	if _, errOut, code := call(t, "new", "one"); code != 0 {
+		t.Fatalf("after the approval: %d %s", code, errOut)
+	}
+	tree := filepath.Join(filepath.Dir(repo), "mine", "one")
+	for _, name := range []string{".env", "installed"} {
+		if _, err := os.Stat(filepath.Join(tree, name)); err != nil {
+			t.Error(err)
+		}
+	}
+	if out, _, code := call(t, "config", "approvals", "clear", repo); code != 0 || !strings.Contains(out, "removed 3") {
+		t.Errorf("approvals clear: %d %s", code, out)
+	}
+	if _, _, code := call(t, "new", "two"); code != 1 {
+		t.Error("made a worktree after the approval was taken back")
+	}
+	if _, errOut, code := call(t, "clean", "one", "-y", "--force", "--archive-only"); code != 0 {
+		t.Errorf("archive: %d %s", code, errOut)
+	}
+	if _, errOut, code := call(t, "clean", "one", "-y"); code != 0 {
+		t.Errorf("clean: %d %s", code, errOut)
+	}
+	if _, err := os.Stat(tree); err == nil {
+		t.Error("the worktree is still there")
+	}
+}
+
 // The file of approvals is no configuration, so config set gives none.
 func TestConfigSetCannotApprove(t *testing.T) {
 	repo := worktreeRepo(t)

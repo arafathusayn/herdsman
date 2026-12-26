@@ -104,12 +104,14 @@ export interface RuntimeCore {
   binary?: string;
   /**
    * An absolute socket path. Unset resolves the session under hc's path
-   * rules (XDG_RUNTIME_DIR, else the state directory).
+   * rules (XDG_RUNTIME_DIR, else the state directory). As for binary, a file
+   * inside a repository cannot set it.
    */
   socket?: string;
   /**
    * The core session, one path segment. The default is "default". A socket
    * and a session that name different endpoints stop the run with both named.
+   * As for binary, a file inside a repository cannot set it.
    */
   session?: string;
   /**
@@ -142,7 +144,8 @@ export interface RuntimeApp {
    */
   binary?: string;
   /**
-   * An absolute app home; unset means the user's main app.
+   * An absolute app home; unset means the user's main app. As for core, a file
+   * inside a repository cannot set it.
    */
   home?: string;
   /**
@@ -498,7 +501,9 @@ export interface Project {
 }
 
 /**
- * Setup prepares a new worktree.
+ * Setup prepares a new worktree. What env and share list in a file inside a
+ * repository counts only after a person approved it with
+ * `herdsman hook setup --approve`, unless HERDSMAN_CONFIG names that file.
  */
 export interface Setup {
   /**
@@ -551,7 +556,9 @@ export interface Teardown {
  */
 export interface Worktree {
   /**
-   * A template for the worktree's folder.
+   * A template for the worktree's folder. In a file inside a repository it
+   * counts only after a person approved it with `herdsman hook setup --approve`,
+   * unless HERDSMAN_CONFIG names that file.
    */
   path?: string;
 }

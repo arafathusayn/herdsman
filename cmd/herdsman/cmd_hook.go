@@ -18,6 +18,11 @@ templates that are not approved yet and accepts exactly these after a typed yes.
 Only a person at a terminal approves: standard input and output must both be
 one.
 
+The type setup is the configured install command. Its --approve also accepts
+worktree.path, setup.env and setup.share of a configuration file inside the
+repository, which count for new worktrees only after that. With show, --approve
+accepts all of this at once.
+
 exit codes:
   0  done
   1  the hook failed or is not approved, or the answer was not yes
@@ -45,6 +50,12 @@ type hookResult struct {
 		Rendered string `json:"rendered"`
 		Approved bool   `json:"approved"`
 	} `json:"commands"`
+	Settings []struct {
+		Key      string `json:"key"`
+		Value    string `json:"value"`
+		Template string `json:"template"`
+		Approved bool   `json:"approved"`
+	} `json:"settings"`
 	Approved []string `json:"approved"`
 	Project  string   `json:"project"`
 }
@@ -101,12 +112,17 @@ func runHook(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, string(data))
 		return 0
 	}
-	for _, command := range result.Commands {
-		state := "needs approval"
-		if command.Approved {
-			state = "approved"
+	state := func(approved bool) string {
+		if approved {
+			return "approved"
 		}
-		fmt.Fprintf(stdout, "%s %s (%s): %s\n", command.Hook, command.Name, state, command.Rendered)
+		return "needs approval"
+	}
+	for _, command := range result.Commands {
+		fmt.Fprintf(stdout, "%s %s (%s): %s\n", command.Hook, command.Name, state(command.Approved), command.Rendered)
+	}
+	for _, setting := range result.Settings {
+		fmt.Fprintf(stdout, "%s (%s): %s\n", setting.Key, state(setting.Approved), approvals.Shown(setting.Value))
 	}
 	for _, template := range result.Approved {
 		fmt.Fprintf(stdout, "approved: %s\n", template)
@@ -128,11 +144,17 @@ func callHook(request map[string]any) ([]byte, hookResult, error) {
 func (r hookResult) question() (string, []string) {
 	var question strings.Builder
 	var texts []string
-	fmt.Fprintf(&question, "Once approved, these run in %s without another question:\n", approvals.Shown(r.Project))
+	fmt.Fprintf(&question, "Once approved, herdsman uses these for %s without another question:\n", approvals.Shown(r.Project))
 	for _, command := range r.Commands {
 		if !command.Approved {
 			fmt.Fprintf(&question, "  %s %s: %s\n", command.Hook, approvals.Shown(command.Name), approvals.Shown(command.Template))
 			texts = append(texts, command.Template)
+		}
+	}
+	for _, setting := range r.Settings {
+		if !setting.Approved {
+			fmt.Fprintf(&question, "  %s = %s\n", setting.Key, approvals.Shown(setting.Value))
+			texts = append(texts, setting.Template)
 		}
 	}
 	return question.String(), texts

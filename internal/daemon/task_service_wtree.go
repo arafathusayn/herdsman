@@ -239,6 +239,17 @@ type WorktreeHookResponse struct {
 	Result   string                `json:"result,omitempty"`
 	// Project is the main worktree that an approval is recorded for.
 	Project string `json:"project,omitempty"`
+	// Settings are the values of the repository's own file that need an approval.
+	Settings []WorktreeHookSetting `json:"settings,omitempty"`
+}
+
+// WorktreeHookSetting is one such value, as JSON text, and the template that an
+// approval records.
+type WorktreeHookSetting struct {
+	Key      string `json:"key"`
+	Value    string `json:"value"`
+	Template string `json:"template"`
+	Approved bool   `json:"approved"`
 }
 
 // WorktreeCall keeps local git-only verbs in this process. Agent launches
@@ -326,6 +337,8 @@ type repository struct {
 	shareSet, installSet bool
 	ports                int
 	project              string
+	// chosen are the values of the repository's own file that need an approval.
+	chosen []chosenSetting
 }
 
 func (r *repository) close() { r.state.Close() }
@@ -712,6 +725,9 @@ func (s *WorktreeService) New(ctx context.Context, req WorktreeNewRequest) (Work
 		return resp, err
 	}
 	defer r.close()
+	if err := s.admitSettings(r, !req.NoSetup); err != nil {
+		return resp, err
+	}
 	shape, err := s.shapeOf(r)
 	if err != nil {
 		return resp, err
@@ -1444,6 +1460,9 @@ func (s *WorktreeService) goRequest(ctx context.Context, r *repository, text str
 	if row, found, err := r.existingRequest(ctx, pr, task); found || err != nil {
 		return row, err
 	}
+	if err := s.admitSettings(r, false); err != nil {
+		return wtree.Row{}, err
+	}
 	branch, start, err := r.fetchRequest(ctx, pr)
 	if err != nil {
 		return wtree.Row{}, err
@@ -1557,8 +1576,8 @@ func hookTypes(requested string) ([]string, error) {
 	if requested == "" {
 		return hooks.Types, nil
 	}
-	if !slices.Contains(hooks.Types, requested) {
-		return nil, fmt.Errorf("unknown hook %q; one of %s", requested, strings.Join(hooks.Types, ", "))
+	if requested != setupHook && !slices.Contains(hooks.Types, requested) {
+		return nil, fmt.Errorf("unknown hook %q; one of %s, %s", requested, strings.Join(hooks.Types, ", "), setupHook)
 	}
 	return []string{requested}, nil
 }
@@ -1632,6 +1651,20 @@ func (s *WorktreeService) describeHooks(r *repository, store *hooks.Approvals, t
 			if !slices.Contains(pending, template) {
 				pending = append(pending, template)
 			}
+		}
+	}
+	chosen := r.chosen
+	if req.Type != "" && req.Type != setupHook {
+		chosen = nil
+	}
+	for _, chosen := range chosen {
+		approved, err := store.Approved(r.project, chosen.approval())
+		if err != nil {
+			return resp, err
+		}
+		resp.Settings = append(resp.Settings, WorktreeHookSetting{Key: chosen.key, Value: chosen.value, Template: chosen.approval(), Approved: approved})
+		if !approved {
+			pending = append(pending, chosen.approval())
 		}
 	}
 	if req.Approve && len(pending) > 0 {

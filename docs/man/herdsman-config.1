@@ -31,6 +31,10 @@ enforce yet is only warned of, also with --strict, and so is a value of it that
 is not valid; the configuration reference marks these keys. Values that init
 puts into every new file are not warned of.
 
+approvals list prints what was approved for each repository: hook commands and,
+after a "#", values of a configuration file inside it. clear takes the approvals
+of one repository back, or all of them.
+
 shell adds or removes the wrapper that lets herdsman go change the shell's
 folder, with static completions. The shell defaults to $SHELL.
 
