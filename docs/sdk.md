@@ -46,7 +46,7 @@ func main() {
 }
 ```
 
-`client.Options` can name the socket and add headers, for every call or per call. Failures are typed by the `sdk/rpc` package.
+`client.Options` can name the socket and add headers, for every call or per call. Failures are typed by the `sdk/rpc` package. A `*rpc.NotRunningError` means that no daemon listens on the socket, so the call was never sent.
 
 ## TypeScript
 

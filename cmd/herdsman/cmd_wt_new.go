@@ -202,10 +202,16 @@ func runNew(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	request.Environ = os.Environ()
+	var down *rpc.NotRunningError
 	response, err := callTask(func(ctx context.Context, service daemonv1.TaskService) (*daemonv1.TaskServiceNewResponse, error) {
-		return service.New(ctx, request)
+		made, err := service.New(ctx, request)
+		_ = errors.As(err, &down)
+		return made, err
 	})
 	if err != nil {
+		if down != nil && request.GetAgent() != "" {
+			err = down // Only the daemon starts an agent, so its absence is the reason.
+		}
 		return fail(stderr, err)
 	}
 	result := newResult{

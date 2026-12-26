@@ -16,6 +16,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/tui/forms"
 	"github.com/arafathusayn/herdsman/sdk/config"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
+	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
 
 // stubForms makes every stream a terminal and records what the form would run.
@@ -483,7 +484,7 @@ func TestPlanIDCoversAnUnreadablePlan(t *testing.T) {
 }
 
 func TestTheUpFormSaysWhenThereIsNoPlan(t *testing.T) {
-	if got := withoutDaemon("herdsman: " + daemonDown); !strings.Contains(got, "There is no plan") || !strings.Contains(got, "Enter starts the daemon") {
+	if got := withoutDaemon("herdsman: " + (&rpc.NotRunningError{Socket: "/x/run/daemon.sock"}).Error()); !strings.Contains(got, "There is no plan") || !strings.Contains(got, "Enter starts the daemon") {
 		t.Errorf("got %q", got)
 	}
 	if got := withoutDaemon("start route r1"); got != "start route r1" {

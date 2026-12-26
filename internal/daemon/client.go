@@ -40,7 +40,13 @@ type Client struct {
 // DownError is a daemon that does not answer on its socket.
 type DownError struct{ Err error }
 
-func (e *DownError) Error() string { return "the herdsman daemon does not answer: " + e.Err.Error() }
+func (e *DownError) Error() string {
+	var down *rpc.NotRunningError
+	if errors.As(e.Err, &down) {
+		return down.Error()
+	}
+	return "the herdsman daemon does not answer: " + e.Err.Error()
+}
 
 // NewClient makes a client of the daemon at socket.
 func NewClient(socket, version string) *Client {
@@ -162,7 +168,8 @@ func callError(err error) error {
 		return Errf("internal", "%s", failure.Message)
 	}
 	var transport *url.Error
-	if errors.As(err, &transport) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+	var down *rpc.NotRunningError
+	if errors.As(err, &transport) || errors.As(err, &down) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return &DownError{Err: err}
 	}
 	return fmt.Errorf("unreadable answer: %w", err)
