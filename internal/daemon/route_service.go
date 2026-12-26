@@ -221,15 +221,23 @@ func (s *routeService) upOnce(ctx context.Context, req *daemonv1.UpRequest) (*da
 		if err != nil {
 			return nil, rpc.Errorf(rpc.Internal, "the journaled start: %v", err)
 		}
-	} else if plan, err = route.PlanUp(q); err != nil {
-		return nil, rpc.Errorf(rpc.InvalidArgument, "%s", err.Error())
+	} else {
+		if plan, err = route.PlanUp(q); err != nil {
+			return nil, rpc.Errorf(rpc.InvalidArgument, "%s", err.Error())
+		}
+		// The steps that run are the journaled ones here too.
+		if latest != nil && latest.State != ops.OpDone && !startedOver(latest) && sel.Backend == runtime.BackendCore {
+			if err := route.AdmitJournaled(q.Policy, latest); err != nil {
+				return nil, rpc.Errorf(rpc.FailedPrecondition, "%s", err.Error())
+			}
+		}
 	}
-	if latest != nil && q.Launch != nil && plan.Spec.Plan != latest.Plan {
+	if latest != nil && q.Launch != nil && !route.SamePlan(plan.Spec, latest) {
 		// The start may be from before the user's settings for this
 		// repository alone were there: the same command goes on with it.
 		without := q
 		if without.Launch, err = configuredLaunch(q.Repo, q.ConfigPath, config.Load); err == nil {
-			if before, err := route.PlanUp(without); err == nil && before.Spec.Plan == latest.Plan {
+			if before, err := route.PlanUp(without); err == nil && route.SamePlan(before.Spec, latest) {
 				plan = before
 			}
 		}
@@ -461,8 +469,12 @@ func (s *routeService) begin(ctx context.Context, plan *route.UpPlan, latest *op
 	case ops.OpFailed, ops.OpStale:
 		return s.submit(ctx, plan, starts, fmt.Sprintf("%s#%d", plan.Key, len(starts)+1))
 	}
-	if latest.Plan != plan.Spec.Plan {
-		return nil, rpc.Errorf(rpc.FailedPrecondition, "the route's start in progress has a different plan; finish it with the same commands, or delete the route first")
+	name := route.Describe(latest).Route
+	if !route.SamePlan(plan.Spec, latest) {
+		return nil, rpc.Errorf(rpc.FailedPrecondition, "the route's start in progress has a different plan; finish it with the same commands, go on with it as it was started, once what it waits for is done, with: herdsman up %s --continue, or delete the route first", name)
+	}
+	if !resume && route.WaitsForStartLine(latest) {
+		return nil, rpc.Errorf(rpc.FailedPrecondition, "the route's start waits for a person, who says that it is done with: herdsman up %s --continue; it stopped with: %s", name, latest.Reason)
 	}
 	if err := route.Continue(s.d.ops, s.d.callers, plan, latest, verdicts); err != nil {
 		return nil, rpc.Errorf(rpc.FailedPrecondition, "%s", err.Error())

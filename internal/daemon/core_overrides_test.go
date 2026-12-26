@@ -136,18 +136,15 @@ func TestAnExistingCoreRouteKeepsWhatItStartedWith(t *testing.T) {
 			write(text)
 			h.restart()
 			c := routeClient(t, h)
-			// Without --continue a halted start on core is always told apart
-			// from a new plan, and the settings change nothing about that.
-			if _, err := c.Route.Up(ctx, coreUp(repo)); err == nil || !strings.Contains(err.Error(), "has a different plan") {
-				t.Fatalf("up again: %v", err)
+			for _, goOn := range []bool{false, true} {
+				again := coreUp(repo)
+				again.Continue = goOn
+				res, err := c.Route.Up(ctx, again)
+				if err != nil || res.GetStart().GetBackend() != runtime.BackendCore {
+					t.Fatalf("up again, continue %v: %v %v", goOn, res, err)
+				}
+				waitHalt(t, c, repo)
 			}
-			again := coreUp(repo)
-			again.Continue = true
-			res, err := c.Route.Up(ctx, again)
-			if err != nil || res.GetStart().GetBackend() != runtime.BackendCore {
-				t.Fatalf("up --continue: %v %v", res, err)
-			}
-			waitHalt(t, c, repo)
 			op := journaledStart(t, h, repo, "harbor")
 			ep, _ := route.CoreEndpointOf(op)
 			if ep.Socket != w.Core.Socket || route.CoreAppOf(op).Binary != "first-app" || h.d.coreRT().endpointOf(repo, "harbor") != w.Core.Socket {

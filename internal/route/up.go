@@ -270,6 +270,29 @@ func PlanOf(op *ops.Operation) (*UpPlan, error) {
 	return p, nil
 }
 
+// SamePlan reports whether spec is the plan op was journaled with. On
+// herdr-core each plan reserves an execution for every agent and prints its id,
+// so two plans of the same command differ in those and in nothing else.
+func SamePlan(spec ops.Spec, op *ops.Operation) bool {
+	journaled := make([]ops.StepSpec, 0, len(op.Steps))
+	for _, st := range op.Steps {
+		journaled = append(journaled, st.StepSpec)
+	}
+	return withoutExecutions(spec.Plan, spec.Steps) == withoutExecutions(op.Plan, journaled)
+}
+
+// withoutExecutions is a plan's text with the ids of the executions its steps
+// reserve left out.
+func withoutExecutions(plan string, steps []ops.StepSpec) string {
+	for _, st := range steps {
+		var d stepData
+		if json.Unmarshal([]byte(st.Spec), &d) == nil && d.Core != nil && d.Core.Launch.Execution != "" {
+			plan = strings.ReplaceAll(plan, d.Core.Launch.Execution, "")
+		}
+	}
+	return plan
+}
+
 // Retry makes spec the start that follows failed, whose agents and services can
 // still run. The records of what failed sent, and of a failed start before it,
 // stay in force under their owner, so nothing is sent again. An agent that ended
