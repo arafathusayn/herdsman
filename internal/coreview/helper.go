@@ -14,6 +14,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/hc"
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
+	"github.com/arafathusayn/herdsman/internal/secrets"
 	hsys "github.com/arafathusayn/herdsman/internal/sys"
 )
 
@@ -139,6 +140,7 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 		restore()
 		if sig := pendingSignal(); sig != nil {
 			_ = write(path+".helper", state)
+			secrets.CloseForExit(stdout, stderr)
 			endBySignal(sig)
 			return
 		}

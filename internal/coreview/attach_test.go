@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -22,6 +23,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 	"github.com/arafathusayn/herdsman/internal/runtime"
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
+	"github.com/arafathusayn/herdsman/internal/secrets"
 	hsys "github.com/arafathusayn/herdsman/internal/sys"
 )
 
@@ -115,6 +117,7 @@ type viewEnv struct {
 	logFile       string
 	termFile      string
 	under         []string // a command that becomes the view, if any
+	stdout        io.Writer
 	hr            *herdrtest.Server
 }
 
@@ -194,7 +197,7 @@ func (e *viewEnv) start(mode string) *viewRun {
 	ready := filepath.Join(e.t.TempDir(), "ready")
 	args := append(slices.Clone(e.under), self, "launch", "--view", e.path)
 	v := &viewRun{t: e.t, env: e, cmd: exec.Command(args[0], args[1:]...), exited: make(chan struct{}), ready: ready}
-	v.cmd.Stdin = e.slave
+	v.cmd.Stdin, v.cmd.Stdout = e.slave, e.stdout
 	v.cmd.Env = append(os.Environ(), "COREVIEW_ATTACH_MODE="+mode, "COREVIEW_ATTACH_READY="+ready,
 		"COREVIEW_ATTACH_LOG="+e.logFile, "COREVIEW_ATTACH_TERM="+e.termFile)
 	e.hr.Handle("pane.process_info", func(map[string]any) (any, string) {
@@ -446,6 +449,23 @@ func TestViewLeavesAnIgnoredSignalIgnored(t *testing.T) {
 	v.signal(syscall.SIGTERM)
 	if ws := v.wait(15 * time.Second); !ws.Signaled() || ws.Signal() != syscall.SIGTERM {
 		t.Fatalf("the helper ended with %v, want signal %v", ws, syscall.SIGTERM)
+	}
+}
+
+// What a redacting stream holds back comes out before a signal ends the view.
+func TestViewKeepsItsLastWordsOnASignal(t *testing.T) {
+	t.Setenv("COREVIEW_LAST_WORDS", "last words super")
+	e := newViewEnv(t)
+	var out bytes.Buffer
+	e.stdout = &out
+	v := e.start("raw")
+	v.waitReady()
+	v.signal(syscall.SIGTERM)
+	if ws := v.wait(15 * time.Second); !ws.Signaled() || ws.Signal() != syscall.SIGTERM {
+		t.Errorf("the helper ended with %v, want signal %v", ws, syscall.SIGTERM)
+	}
+	if got := out.String(); got != "last words "+secrets.Marker {
+		t.Errorf("output %q", got)
 	}
 }
 

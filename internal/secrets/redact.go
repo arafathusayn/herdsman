@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"io"
 	"net/url"
+	"os"
 	"slices"
 	"sync"
+	"time"
 )
 
 // Marker replaces a secret.
@@ -346,8 +348,9 @@ type Writer struct {
 	to  io.Writer
 	buf []byte
 	// For JSON: how far it was read, and what each byte of buf is.
-	lex   lexer
-	marks []byte
+	lex    lexer
+	marks  []byte
+	closed bool
 }
 
 // Writer returns a stream that redacts into w.
@@ -366,6 +369,9 @@ func (w *Writer) Under() io.Writer { return w.to }
 func (w *Writer) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.closed {
+		return 0, os.ErrClosed
+	}
 	if !w.r.Active() {
 		return w.to.Write(p)
 	}
@@ -419,10 +425,12 @@ func (w *Writer) writeJSON(p []byte) (int, error) {
 }
 
 // Close releases what is held. A long enough start of a secret, cut off by
-// the end of the stream, is replaced rather than shown.
+// the end of the stream, is replaced rather than shown. Nothing can be written
+// after it: that could be the rest of the secret.
 func (w *Writer) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.closed = true
 	if len(w.buf) == 0 {
 		return nil
 	}
@@ -440,6 +448,27 @@ func (w *Writer) Close() error {
 	w.buf, w.marks = nil, nil
 	_, err := w.to.Write(out)
 	return err
+}
+
+// exitWait is how long CloseForExit waits for a reader.
+const exitWait = time.Second
+
+// CloseForExit closes the redacting streams among outputs, for a process that
+// a signal is about to end: what they hold back would be lost. A reader that
+// takes nothing holds the exit up for a second at most.
+func CloseForExit(outputs ...io.Writer) {
+	var closing sync.WaitGroup
+	for _, output := range outputs {
+		if w, ok := output.(*Writer); ok {
+			closing.Go(func() { _ = w.Close() })
+		}
+	}
+	done := make(chan struct{})
+	go func() { closing.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(exitWait):
+	}
 }
 
 func settledText(b []byte) []byte {

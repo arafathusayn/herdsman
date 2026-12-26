@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,6 +26,15 @@ func TestMain(m *testing.M) {
 	if os.Getenv("HERDSMAN_TEST_MAIN") == "1" {
 		if v := os.Getenv("HERDSMAN_TEST_VERSION"); v != "" {
 			version = v
+		}
+		if words := os.Getenv(testLastWords); words != "" {
+			message := commands["message"]
+			run := message.run
+			message.run = func(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+				fmt.Fprint(stdout, words)
+				return run(args, stdin, stdout, stderr)
+			}
+			commands["message"] = message
 		}
 		holdWrite(os.Getenv(testHoldWrite), os.Getenv(testHeldMark))
 		main()

@@ -12,6 +12,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/inbox"
 	"github.com/arafathusayn/herdsman/internal/message"
 	"github.com/arafathusayn/herdsman/internal/routedb"
+	"github.com/arafathusayn/herdsman/internal/secrets"
 	"github.com/arafathusayn/herdsman/internal/sys"
 )
 
@@ -131,6 +132,7 @@ func runMessage(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		signal.Stop(sigs)
 		close(interrupted)
 		e.Release()
+		secrets.CloseForExit(stdout, stderr)
 		os.Exit(128 + int(s.(syscall.Signal)))
 	}()
 	code := e.Main(args)

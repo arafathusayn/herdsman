@@ -14,6 +14,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 	"github.com/arafathusayn/herdsman/internal/inbox"
 	"github.com/arafathusayn/herdsman/internal/inbox/inboxtest"
+	"github.com/arafathusayn/herdsman/internal/secrets"
 )
 
 // testHoldWrite names the channel file whose write a command started by a
@@ -21,6 +22,7 @@ import (
 const (
 	testHoldWrite = "HERDSMAN_TEST_HOLD_WRITE"
 	testHeldMark  = "HERDSMAN_TEST_HELD_MARK"
+	testLastWords = "HERDSMAN_TEST_LAST_WORDS" // what a message command prints before it runs
 )
 
 func holdWrite(name, mark string) {
@@ -162,6 +164,25 @@ func TestMessageSignalReleasesLocks(t *testing.T) {
 				t.Error("the courier lock is left behind")
 			}
 		})
+	}
+}
+
+// What a redacting stream holds back comes out before a signal ends the command.
+func TestMessageKeepsItsLastWordsOnASignal(t *testing.T) {
+	tools := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tools, secrets.ToolName), []byte("#!/bin/sh\necho supersecretvalue\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	cmd, _ := startCourier(t, &out, []string{secrets.RefsVariable + "=T=s/a", testLastWords + "=last words super",
+		"PATH=" + tools + string(os.PathListSeparator) + os.Getenv("PATH")})
+	_ = cmd.Process.Signal(syscall.SIGTERM)
+	err := cmd.Wait()
+	if code := cmd.ProcessState.ExitCode(); code != 128+int(syscall.SIGTERM) {
+		t.Errorf("exit %d (%v)", code, err)
+	}
+	if got := out.String(); got != "last words "+secrets.Marker {
+		t.Errorf("output %q", got)
 	}
 }
 
