@@ -19,7 +19,7 @@ What each platform promises to `make acceptance`. The suite reads the table belo
 | `herdr-core` | provided | absent | `hc --version` answers; a gate starts its own private core and never the user's |
 | `herdr-app` | provided | absent | `herdr-app` is on the path; nothing runs it, so no window opens |
 
-Docker is declared absent on macOS because the hosted macOS runners have no container engine. They do not have `hc` either, but herdr-core is what a new installation on a Mac uses, so it stays `provided` and `.github/workflows/acceptance.yml` names it with `LACKS`. The core gate runs on a Mac that has `hc`.
+Docker is declared absent on macOS because the hosted macOS runners have no container engine. They do not have `hc` either, but herdr-core is what a new installation on a Mac with Apple silicon uses, so it stays `provided` and `.github/workflows/acceptance.yml` names it with `LACKS`. The core gate runs on a Mac that has `hc`.
 
 herdr-core and its app are claimed for macOS on Apple silicon only, so both are declared absent on Linux, and on an Intel Mac both probes fail with that reason. The core gate runs the installed `hc` in a session of its own, with every XDG directory under a temporary folder, and stops it at the end. It never opens the app: app behaviour is proved with the fake app in `internal/runtime/core` and `internal/route`.
 

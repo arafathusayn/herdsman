@@ -70,7 +70,8 @@ export interface Config {
 export interface Runtime {
   /**
    * "herdr-core" or "herdr-tui". Unset means the installation default, which
-   * `herdsman runtime default` prints: herdr-core for a new installation.
+   * `herdsman runtime default` prints: for a new installation, herdr-core on a Mac
+   * with Apple silicon and herdr-tui on any other machine.
    * An existing installation keeps its recorded default. A route that exists
    * keeps the backend its latest start recorded, and another one set here
    * counts for new routes only.
@@ -123,7 +124,7 @@ export interface RuntimeCore {
   readyTimeout?: string;
   /**
    * Compatibility key accepted from earlier experimental configurations.
-   * It has no effect: herdr-core is the default for new installations.
+   * It has no effect: herdr-core needs no opt-in.
    */
   experimental?: boolean;
 }

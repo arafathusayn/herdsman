@@ -374,7 +374,20 @@ var platformOS, platformArch = goruntime.GOOS, goruntime.GOARCH
 // supportedPlatform is where the core backend and the app are claimed: macOS
 // on Apple silicon, until core and the app are shown on Linux (spec section
 // 19, "Platforms"). An Intel Mac has no prebuilt app.
-func supportedPlatform() bool { return platformOS == "darwin" && platformArch == "arm64" }
+func supportedPlatform() bool { return config.CorePlatform(platformOS, platformArch) }
+
+// defaultVerdict is the doctor's verdict on the installation default. A store
+// of an earlier release can hold herdr-core on a machine that does not support
+// it, though nobody chose it: the warning says how to change it, and nothing
+// changes it on its own.
+func defaultVerdict(backend, source string) (state, detail string) {
+	detail = fmt.Sprintf("%s (%s)", backend, source)
+	if backend != runtime.BackendCore || source != store.DefaultFromNewStore || supportedPlatform() {
+		return "ok", detail
+	}
+	return "warn", fmt.Sprintf("%s was recorded for this installation without being chosen, and %s/%s does not support it; to change it, run: herdsman runtime default %s",
+		backend, platformOS, platformArch, runtime.BackendTUI)
+}
 
 // appSupport is the doctor's verdict on this machine for the app: claimed,
 // or why not with the line that selects the TUI. It fails only when the run
@@ -400,7 +413,8 @@ func (s *runtimeService) Doctor(ctx context.Context, req *daemonv1.RuntimeServic
 	}
 	if def, err := s.GetDefault(ctx, nil); err == nil {
 		out.Installation = def
-		check("installation-default", "ok", fmt.Sprintf("%s (%s)", def.GetBackend(), def.GetSource()))
+		state, detail := defaultVerdict(def.GetBackend(), def.GetSource())
+		check("installation-default", state, detail)
 	} else {
 		check("installation-default", "fail", err.Error())
 	}

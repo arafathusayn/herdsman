@@ -23,6 +23,7 @@ type fakeRuntime struct {
 	read            []string
 	selection       *daemonv1.RuntimeSelection // Nil means the installation default.
 	problems        []string
+	unchosen        string // The doctor's line on an installation default that nobody chose.
 }
 
 func (f *fakeRuntime) ListExecutions(_ context.Context, req *daemonv1.RuntimeServiceListExecutionsRequest) (*daemonv1.RuntimeServiceListExecutionsResponse, error) {
@@ -49,6 +50,10 @@ func (f *fakeRuntime) Doctor(_ context.Context, req *daemonv1.RuntimeServiceDoct
 	if selection == nil {
 		selection = &daemonv1.RuntimeSelection{Backend: f.backend, Source: "installation"}
 	}
+	checks := []*daemonv1.RuntimeCheck{{Name: "backend", State: state, Detail: f.backend}}
+	if f.unchosen != "" {
+		checks = append(checks, &daemonv1.RuntimeCheck{Name: "installation-default", State: "warn", Detail: f.unchosen})
+	}
 	return &daemonv1.RuntimeServiceDoctorResponse{
 		Selection:    selection,
 		Installation: &daemonv1.RuntimeServiceGetDefaultResponse{Backend: f.backend, Source: f.source},
@@ -56,7 +61,7 @@ func (f *fakeRuntime) Doctor(_ context.Context, req *daemonv1.RuntimeServiceDoct
 			{Backend: "herdr-core", Reason: `herdr-core is not available in this build; set backend = "herdr-tui"`},
 			{Backend: "herdr-tui", Available: true},
 		},
-		Checks: []*daemonv1.RuntimeCheck{{Name: "backend", State: state, Detail: f.backend}},
+		Checks: checks,
 	}, nil
 }
 

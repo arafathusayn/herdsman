@@ -110,7 +110,7 @@ Purple is planning with you, blue is agents at work, grey is the orchestrator as
 
 - **Worktree commands**. `new`, `go`, `ls`, `diff`, `commit`, `each` and `teardown` work on a task's worktree by name. `teardown` stops only what the task owns.
 - **One-command start**. `herdsman up` starts a route and picks up where it stopped when you run it again.
-- **herdr-core by default**. New installations use `backend = "herdr-core"` in `[runtime]`: each agent runs as a herdr-core terminal shown in the herdr app. Agents pull their instructions as notices and nothing is typed into their terminals; `up` names the steps that need a person first. Existing installations retain their stored backend. The Herdr TUI remains an explicit alternative backend and an optional view of core executions ([release notes](docs/releases/v1.0.0.md)).
+- **herdr-core by default on Apple silicon**. New installations on a Mac with Apple silicon use `backend = "herdr-core"` in `[runtime]`; on Linux and an Intel Mac, where herdr-core is not supported, they use `herdr-tui`. On herdr-core each agent runs as a herdr-core terminal shown in the herdr app. Agents pull their instructions as notices and nothing is typed into their terminals; `up` names the steps that need a person first. Existing installations retain their stored backend. The Herdr TUI remains an explicit alternative backend and an optional view of core executions ([release notes](docs/releases/v1.0.0.md)).
 - **Cost and traces**. `cost` reports the tokens that harnesses measured, and `trace` exports a route's spans as OpenTelemetry.
 
 **Build on it**
@@ -162,15 +162,7 @@ A skill from `main` needs a `herdsman` built from the same clone (`make build`),
 
 **3. Start the orchestrator** inside a herdr pane. Step 0 first checks `herdsman version --at-least 0.7.0-rc.2` and stops before the interview, with install or update steps, when the binary is missing or older than 0.7.0-rc.2. Outside herdr (`HERDR_ENV` is not `1`), the skill asks whether each role's agents run in herdr panes or as background subagents of the orchestrator's harness.
 
-**On Linux or an Intel Mac**, choose the Herdr TUI for the agents that `herdsman` starts itself, such as with `herdsman up`. A new installation starts them on herdr-core, which is supported, with its app, only on macOS on Apple silicon. The skill always uses the TUI and needs no setting.
-
-```sh
-herdsman config set runtime.backend herdr-tui --user
-herdsman daemon install          # runtime doctor asks the daemon
-herdsman runtime doctor          # run it inside your repository: the first line says herdr-tui
-```
-
-`herdsman up --backend herdr-tui` chooses it for one new route. A route that exists keeps the backend it started on.
+The skill always uses the Herdr TUI. `herdsman up` starts its agents on the installation's default backend: herdr-core on a Mac with Apple silicon, the Herdr TUI on Linux or an Intel Mac. `herdsman runtime default <backend>` changes it, `--backend` chooses for one new route, and `herdsman runtime doctor` says which one your repository uses and why. A route that exists keeps the backend it started on.
 
 ## Usage
 
@@ -259,7 +251,7 @@ The `herdsman` command holds the web app, the tools the skill runs and the workt
 
 | Command | What it does |
 | --- | --- |
-| `up` | Starts a route in one command: workspace, private inbox, both coordinators, the pair and the first brief. `--backend herdr-core` runs the agents on herdr-core, the default for new installations. |
+| `up` | Starts a route in one command: workspace, private inbox, both coordinators, the pair and the first brief. `--backend herdr-core` runs the agents on herdr-core, the default for new installations on a Mac with Apple silicon. |
 | `runtime` | `runtime doctor` says which backend a route uses and why, and which steps need a person; `runtime ls` lists agent executions; `runtime default` reads or sets the installation default; `runtime show` brings an agent's terminal forward in the app; `runtime submit` types one line as a person. |
 | `launch` | Run by herdr-core, not by a person: proves a reserved terminal is the agent's, runs its prelude and starts its harness. |
 | `notice` | Run by a managed agent on herdr-core: `notice wait`, `notice read` and `notice ack` pull its instructions through the daemon's worker socket; no automation types into its terminal. |

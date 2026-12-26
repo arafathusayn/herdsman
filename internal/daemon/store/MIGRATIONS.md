@@ -21,8 +21,9 @@ needs no line. Those are noted below for the reader.
   execution records of routes the operation journal starts, `executions`. It
   writes one row into `installation`, once: `herdr-tui` with source
   `existing-store` when it upgrades a store that already existed, and
-  `herdr-core` with source `new-store` when the store is created new. Existing rows are
-  untouched. An older herdsman refuses a store of version 5 with
+  `herdr-core` with source `new-store` when the store is created new. On a
+  machine that does not support herdr-core, `migrate` sets the new store's value
+  to `herdr-tui` in the same transaction. Existing rows are untouched. An older herdsman refuses a store of version 5 with
   `ErrSchemaNewer`; going back to the Herdr TUI is the config line
   `backend = "herdr-tui"` on this version, not a downgrade. Fixture:
   `testdata/schema-4`.
