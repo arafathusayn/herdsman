@@ -41,13 +41,13 @@ A new upstream is a decision. Record it in `docs/adr/`, add it to `dependencyBud
 
 ## Advisories
 
-`make vuln` is the one online step of the checks, and it asks two sources because neither is enough alone. `govulncheck` follows the code paths, but a module behind a local `replace`, such as go-sqlite3 and qr, is invisible to it. `.github/scripts/vendor-advisories.sh` asks OSV about the version every `VENDOR.md` pins, so those modules stay covered. `check-root`, and through it `release.yml`, runs `make vuln`.
+`make vuln` is the one online step of the checks, and it asks two sources because neither is enough alone. `govulncheck` follows the code paths, but a module behind a local `replace`, such as go-sqlite3 and qr, is invisible to it. `.github/scripts/vendor-advisories.sh` asks OSV about the version every `VENDOR.md` pins, so those modules stay covered. `check-root` and `release.yml` run `make vuln`.
 
 `.github/workflows/vuln.yml` runs daily. A failure says which module is affected and by which advisory; re-vendor a fixed release with the steps above.
 
 ## Releases
 
-A pushed `v*` tag runs `.github/workflows/release.yml`. `.github/scripts/release-tag.sh` builds the tag twice from empty caches and compares `checksums.txt`; a difference stops the run before anything is public. The second build's files are then attested and uploaded unchanged, and the Homebrew casks are pushed last. Nothing is built after the comparison.
+Tag a commit that is, or was, the head of `main`. A pushed `v*` tag runs `.github/workflows/release.yml`, which does not repeat the tests: `.github/scripts/tested-commit.sh` waits until `tests.yml` has passed on `main` for exactly that commit, and stops the release when it failed or never ran. `make vuln` does run again, because advisories appear without a commit. Then `.github/scripts/release-tag.sh` builds the tag twice from empty caches and compares `checksums.txt`; a difference stops the run before anything is public. The second build's files are then attested and uploaded unchanged, and the Homebrew casks are pushed last. Nothing is built after the comparison. To repeat the comparison without a release, start `.github/workflows/reproducible.yml` by hand.
 
 The tag picks the Homebrew channel. A prerelease tag such as `v1.2.3-rc.1` updates only the `herdsman@preview` cask. A final tag updates `herdsman` and `herdsman@preview`. The preview never moves to an older version, whichever run finishes last. Publishing stops when the built version is not the tag's.
 

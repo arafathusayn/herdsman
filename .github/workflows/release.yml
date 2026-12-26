@@ -1,6 +1,7 @@
 name: release
 
-# A pushed v* tag builds the release twice and stops unless the checksums
+# A pushed v* tag needs a commit whose tests passed on main; they do not run
+# again here. It builds the release twice and stops unless the checksums
 # match, then publishes the signed GitHub release, writes the Homebrew cask to
 # arafathusayn/homebrew-tap (through a deploy key) and attests the provenance.
 
@@ -15,7 +16,22 @@ permissions:
   attestations: write
 
 jobs:
+  tested:
+    # On Linux, since it may have to wait for the tests.
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tests passed on main for this commit
+        run: .github/scripts/tested-commit.sh "$GITHUB_SHA"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
   release:
+    needs: tested
     # macOS: the darwin binaries link with its clang (cgo), and zig cc
     # cross-compiles the linux ones (.goreleaser.yaml).
     runs-on: macos-latest
@@ -32,8 +48,9 @@ jobs:
           bun-version: 1.4.4
       - name: Bun types (global, outside the repo)
         run: make tools
-      - name: Check
-        run: make check
+      # New advisories come without a commit, so this check is never old.
+      - name: Known vulnerabilities
+        run: make vuln
       - uses: mlugg/setup-zig@v2.2.1
         with:
           version: 0.17.0
