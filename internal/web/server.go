@@ -438,7 +438,8 @@ var streamPing = 15 * time.Second
 
 // pane returns the last lines of a pane, with ?format=ansi in color. The
 // ETag lets a browser that polls once a second get a bodyless 304 while
-// nothing changes.
+// nothing changes; it is over the redacted answer, so it covers every field
+// and never depends on a value that is hidden.
 func (s *Server) pane(w http.ResponseWriter, r *http.Request) {
 	lines, _ := strconv.Atoi(r.URL.Query().Get("lines"))
 	if lines <= 0 || lines > 2000 {
@@ -457,15 +458,23 @@ func (s *Server) pane(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	read.Text = s.cfg.Redactor.String(read.Text)
-	sum := sha256.Sum256([]byte(read.Text))
+	b, err := json.Marshal(read)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	redacted := s.cfg.Redactor.JSON().String(string(b))
+	sum := sha256.Sum256([]byte(redacted))
 	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
 	w.Header().Set("ETag", etag)
-	w.Header().Set("Cache-Control", "no-cache")
 	if r.Header.Get("If-None-Match") == etag {
+		w.Header().Set("Cache-Control", "no-cache")
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	writeJSON(w, http.StatusOK, read)
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = io.WriteString(w, redacted)
 }
 
 // routeFile serves one Markdown file from a route folder the hub knows.
