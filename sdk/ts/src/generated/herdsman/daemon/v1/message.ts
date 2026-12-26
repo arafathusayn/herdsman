@@ -363,6 +363,11 @@ export interface GetSetupResponse {
    * The current proof as JSON; empty when there is none.
    */
   proofJson?: string;
+  /**
+   * The route's inbox and epoch, for the expected fields of PutSetupRequest.
+   */
+  inbox?: string;
+  epoch?: string;
 }
 
 /**
@@ -437,6 +442,13 @@ export interface PutSetupRequest {
    * Set only when resume_targets_json is empty.
    */
   resumeTargetsOmitted?: OmittedTarget;
+  /**
+   * The inbox and epoch the person was shown by GetSetup. Another route may
+   * have taken the name since then; one that differs refuses the setup. An
+   * empty field is not compared.
+   */
+  expectedInbox?: string;
+  expectedEpoch?: string;
 }
 
 export interface PutSetupResponse {

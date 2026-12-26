@@ -1,4 +1,4 @@
-// Package approvals remembers which project hook templates a person approved.
+// Package approvals remembers which project hook templates were approved.
 // An approval is for one exact template, so any edit asks again.
 package approvals
 

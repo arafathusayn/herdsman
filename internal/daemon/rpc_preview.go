@@ -146,7 +146,7 @@ func (s *messageService) previewPutSetup(ctx context.Context, name string, q Set
 		if _, _, _, e := rt.admitSetup(q); e != nil {
 			return e
 		}
-		_, e := rt.checkOmitted(q)
+		_, e := rt.checkSeen(q)
 		return e
 	}); e != nil {
 		return nil, rpcFailure(ctx, e)
