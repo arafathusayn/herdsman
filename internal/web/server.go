@@ -41,7 +41,7 @@ var dist embed.FS
 type Server struct {
 	hub     *Hub
 	queue   *Queue
-	client  *herdr.Client
+	client  Backend
 	cfg     Config
 	devices *devices
 	assets  fs.FS
@@ -124,7 +124,7 @@ func NewToken() string {
 	return hex.EncodeToString(b)
 }
 
-func NewServer(c *herdr.Client, hub *Hub, q *Queue, cfg Config) *Server {
+func NewServer(b Backend, hub *Hub, q *Queue, cfg Config) *Server {
 	sub, _ := fs.Sub(dist, "dist")
 	if cfg.OnPair == nil {
 		cfg.OnPair = func(PairNotice) {}
@@ -136,7 +136,7 @@ func NewServer(c *herdr.Client, hub *Hub, q *Queue, cfg Config) *Server {
 		q.redactor, q.refuseStart, q.refuseIn = cfg.Redactor, cfg.RefuseAgentStart, cfg.RefuseAgentIn
 	}
 	return &Server{
-		hub: hub, queue: q, client: c, cfg: cfg, devices: newDevices(cfg.Token), assets: sub,
+		hub: hub, queue: q, client: b, cfg: cfg, devices: newDevices(cfg.Token), assets: sub,
 		diffSlots: make(chan struct{}, 2), artifacts: newArtifacts(),
 		diffTTL: diffTTL,
 		catalog: newCatalogSource(runAgent), now: time.Now,
@@ -521,6 +521,8 @@ func (s *Server) action(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusConflict
 	case res.Code == "invalid_action":
 		status = http.StatusBadRequest
+	case res.Code == codeReadOnly:
+		status = http.StatusForbidden
 	case !res.OK:
 		status = http.StatusBadGateway
 	}

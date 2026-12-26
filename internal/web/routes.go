@@ -351,7 +351,7 @@ type routeStep struct {
 
 // steps lists every herdr call of the plan in order. Later steps read the
 // ids earlier steps found, through res.
-func (p *routePlan) steps(c *herdr.Client, res *RouteResult) []routeStep {
+func (p *routePlan) steps(c controls, res *RouteResult) []routeStep {
 	var out []routeStep
 	for _, l := range p.coordinators {
 		pane := new(string)
@@ -492,6 +492,10 @@ func orDefault(s, d string) string {
 func (s *Server) createRoute(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.RefuseAgentStart != "" {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": s.cfg.RefuseAgentStart})
+		return
+	}
+	if s.queue.client == nil {
+		writeJSON(w, http.StatusForbidden, RouteResult{Code: codeReadOnly, Error: readOnlyReason, Steps: []RouteStep{}, Tabs: []string{}})
 		return
 	}
 	var req RouteRequest
@@ -646,7 +650,7 @@ var (
 
 // promptWhenReady sends the route command to the agent in pane, retrying
 // while herdr answers agent_not_ready, up to promptReadyWait.
-func promptWhenReady(ctx context.Context, c *herdr.Client, pane, text string) error {
+func promptWhenReady(ctx context.Context, c controls, pane, text string) error {
 	deadline := time.Now().Add(promptReadyWait)
 	for {
 		err := c.Call(ctx, "agent.prompt", map[string]any{"target": pane, "text": text}, nil)

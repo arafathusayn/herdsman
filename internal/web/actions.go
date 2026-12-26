@@ -64,7 +64,8 @@ type job struct {
 // each other in the same session, and puts the user's keyboard focus back
 // after every action that can move it.
 type Queue struct {
-	client *herdr.Client
+	// client is nil when the backend is read-only.
+	client controls
 	hub    *Hub
 	jobs   chan job
 	now    func() time.Time
@@ -81,7 +82,10 @@ type Queue struct {
 	refuseIn func(folder string) string
 }
 
-func NewQueue(c *herdr.Client, h *Hub) *Queue {
+// NewQueue makes the queue of a backend's changes. On one that is read-only it
+// refuses every job.
+func NewQueue(b Backend, h *Hub) *Queue {
+	c, _ := b.(controls)
 	return &Queue{client: c, hub: h, jobs: make(chan job), now: time.Now, scrolled: map[string]bool{}}
 }
 
@@ -134,6 +138,9 @@ func (q *Queue) Do(ctx context.Context, a Action) Result {
 }
 
 func (q *Queue) submit(ctx context.Context, j job) Result {
+	if q.client == nil {
+		return Result{Code: codeReadOnly, Error: readOnlyReason}
+	}
 	select {
 	case q.jobs <- j:
 	case <-ctx.Done():

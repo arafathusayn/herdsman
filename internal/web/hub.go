@@ -100,7 +100,8 @@ type State struct {
 const refreshEvery = 3 * time.Second
 
 type Hub struct {
-	client     *herdr.Client
+	client     Backend
+	events     subscriber // client itself, or nil when it sends none
 	pong       herdr.Pong
 	routeDirs  []string // from --route; searched before pane folders
 	refreshReq chan struct{}
@@ -142,9 +143,10 @@ type message struct {
 	data  []byte
 }
 
-func NewHub(c *herdr.Client, pong herdr.Pong, routeDirs []string) *Hub {
+func NewHub(b Backend, pong herdr.Pong, routeDirs []string) *Hub {
+	ev, _ := b.(subscriber)
 	return &Hub{
-		client: c, pong: pong, routeDirs: routeDirs,
+		client: b, events: ev, pong: pong, routeDirs: routeDirs,
 		refreshReq:   make(chan struct{}, 1),
 		panesChanged: make(chan struct{}, 1),
 		every:        refreshEvery,
@@ -158,14 +160,16 @@ func NewHub(c *herdr.Client, pong herdr.Pong, routeDirs []string) *Hub {
 // Run keeps the state current until ctx ends.
 func (h *Hub) Run(ctx context.Context) {
 	h.refresh(ctx)
-	go h.subscribeLoop(ctx, func(context.Context) []map[string]any {
-		subs := make([]map[string]any, len(structural))
-		for i, t := range structural {
-			subs[i] = map[string]any{"type": t}
-		}
-		return subs
-	}, nil)
-	go h.statusLoop(ctx)
+	if h.events != nil {
+		go h.subscribeLoop(ctx, func(context.Context) []map[string]any {
+			subs := make([]map[string]any, len(structural))
+			for i, t := range structural {
+				subs[i] = map[string]any{"type": t}
+			}
+			return subs
+		}, nil)
+		go h.statusLoop(ctx)
+	}
 	tick := time.NewTicker(h.every)
 	defer tick.Stop()
 	// debounce coalesces a burst of refresh requests (a split fires created,
@@ -254,7 +258,7 @@ func (h *Hub) subscribeLoop(ctx context.Context, subs func(context.Context) []ma
 				}
 			}()
 		}
-		err := h.client.Subscribe(sctx, subs(sctx), func(ev herdr.Event) {
+		err := h.events.Subscribe(sctx, subs(sctx), func(ev herdr.Event) {
 			backoff = h.retryBase
 			h.record(ev)
 			h.Refresh()
