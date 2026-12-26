@@ -13,11 +13,17 @@ jobs:
     # A throwaway module outside the checkout requires the SDK at the commit
     # under test and builds with the repository's settings out of reach.
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The toolchain of this repository, and the oldest Go that the SDK
+        # promises to build with.
+        go: [go.mod, sdk/go.mod]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: go.mod
+          go-version-file: ${{ matrix.go }}
       - name: Build the consumer
         # On a pull request github.sha is a merge commit Go cannot fetch by id;
         # the head commit is the one that was pushed, to the fork when the pull
@@ -26,3 +32,18 @@ jobs:
           COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
           SOURCE: ${{ github.event.pull_request.head.repo.clone_url }}
         run: .github/scripts/sdk-consumer.sh "$COMMIT" "$SOURCE"
+
+  documented-steps:
+    # The commands and programs of docs/sdk.md, for Go and TypeScript, against a
+    # daemon of this commit. A local stand-in for the repository has the tag.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - name: Follow docs/sdk.md
+        run: .github/scripts/sdk-docs.sh
