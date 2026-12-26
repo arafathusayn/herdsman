@@ -100,7 +100,7 @@ type Supervisor struct {
 	Now    func() time.Time
 	Sleep  func(time.Duration)
 	// Wait bounds each lifecycle command as a whole: its manager calls
-	// and its wait for hello or for the lock (default 10 s).
+	// and its wait for hello or for the lock (default 10 s, on macOS 30 s).
 	Wait time.Duration
 
 	end time.Time // the running command's deadline
@@ -168,10 +168,15 @@ func (s *Supervisor) sleep(d time.Duration) {
 }
 
 func (s *Supervisor) wait() time.Duration {
-	if s.Wait == 0 {
-		return 10 * time.Second
+	if s.Wait != 0 {
+		return s.Wait
 	}
-	return s.Wait
+	if s.goos() == "darwin" {
+		// launchd starts a job again only ten seconds after its last start,
+		// and launchctl kickstart waits for that.
+		return 30 * time.Second
+	}
+	return 10 * time.Second
 }
 
 // UnitPath is the unit file's path.
