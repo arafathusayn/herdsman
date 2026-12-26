@@ -38,7 +38,6 @@ var usageLines = map[string]string{
 	"usage.client_id":          "[usage]\nclient_id = \"x\"\n",
 	"usage.notice_url":         "[usage]\nnotice_url = \"https://a.example\"\n",
 	"usage.required_claims.hd": "[usage.required_claims]\nhd = \"a.example\"\n",
-	"usage":                    "[usage]\n",
 }
 
 func TestUsageCountsInTheUsersOwnFile(t *testing.T) {
@@ -182,5 +181,51 @@ func TestNoUsageSectionChangesNothing(t *testing.T) {
 	}
 	if data, err := proto.Marshal(got.Config); err != nil || bytes.Contains(data, []byte("14318")) {
 		t.Errorf("%q, %v", data, err)
+	}
+}
+
+// An edit that is accepted never leaves a file that cannot be loaded.
+func TestAUsageEditIsRefusedWhereTheFileCouldNotSetIt(t *testing.T) {
+	checkout := t.TempDir()
+	if err := os.Mkdir(filepath.Join(checkout, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const before = "[branch]\nname = \"example\"\n"
+	path := writeFile(t, filepath.Join(checkout, "herdsman.config.toml"), before)
+	if err := SetFile(path, "usage.receiver_port", "14318"); err == nil || !strings.Contains(err.Error(), "usage.receiver_port cannot be set here") {
+		t.Errorf("set: %v", err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != before {
+		t.Errorf("the refused edit wrote %q", got)
+	}
+
+	// Someone who has the key there already gets a file that loads.
+	writeFile(t, path, before+"[usage]\nreceiver_port = 14318\n")
+	opts := isolated(t)
+	opts.ConfigPath = path
+	if _, err := Load(opts); err == nil {
+		t.Error("the key counted in a checkout")
+	}
+	if removed, err := UnsetFile(path, "usage.receiver_port"); err != nil || !removed {
+		t.Errorf("unset: %v %v", removed, err)
+	}
+	if _, err := Load(opts); err != nil {
+		t.Errorf("after the key is gone: %v", err)
+	}
+}
+
+func TestAUsageAddressIsOneThatCanBeReached(t *testing.T) {
+	for address, want := range map[string]string{
+		"https://collector.example:65536":            "port",
+		"https://collector.example:0":                "port",
+		"https://collector.example/otlp?region=east": "herdsman login",
+		"https://collector.example:65535/otlp":       "",
+	} {
+		opts := isolated(t)
+		writeFile(t, filepath.Join(opts.UserDir, "config.toml"), "[usage]\nendpoint = \""+address+"\"\n")
+		_, err := Load(opts)
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%s: %v", address, err)
+		}
 	}
 }

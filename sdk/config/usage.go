@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -24,8 +25,8 @@ const usageSection = "usage"
 
 var usageServices = []string{"claude", "codex", "antigravity"}
 
-// usageKeys lists the dotted keys of [usage] that a layer sets, or the section
-// itself when it is empty.
+// usageKeys lists the dotted keys of [usage] that a layer sets. An empty section
+// sets nothing: removing the last key leaves one.
 func usageKeys(layer *tree.Node) []string {
 	section, ok := layer.Get(usageSection)
 	if !ok {
@@ -36,9 +37,6 @@ func usageKeys(layer *tree.Node) []string {
 	keys := make([]string, 0, len(set))
 	for key := range set {
 		keys = append(keys, key)
-	}
-	if len(keys) == 0 {
-		return []string{usageSection}
 	}
 	slices.Sort(keys)
 	return keys
@@ -197,16 +195,26 @@ func addressProblem(text string, plainOnThisMachine bool) string {
 	switch {
 	case err != nil || address.Hostname() == "":
 		return "is not a web address"
+	case !usablePort(address.Port()):
+		return "has a port that does not exist"
 	case address.User != nil:
 		return "has a user name or a password in it, and [usage] never holds a secret; sign in with herdsman login instead"
 	case address.RawQuery != "" || address.ForceQuery || address.Fragment != "":
-		return "has a query or a fragment in it, which can hold a secret; use the address without it"
+		return "has a query or a fragment in it, which can hold a secret; use the address without it, and sign in with herdsman login"
 	case address.Scheme == "https" || plainOnThisMachine && address.Scheme == "http" && loopbackHost(address.Hostname()):
 		return ""
 	case plainOnThisMachine:
 		return "is not https; plain http is only for this machine"
 	}
 	return "is not https"
+}
+
+func usablePort(port string) bool {
+	if port == "" {
+		return true
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	return err == nil && n > 0
 }
 
 func loopbackHost(host string) bool {

@@ -765,6 +765,15 @@ func writeSet(path, format string, data []byte, root *tree.Node, written []strin
 	if err := checkEdit(format, out); err != nil {
 		return err
 	}
+	if written[0] == usageSection {
+		layer := tree.NewTable()
+		if err := setPath(layer, written, node); err != nil {
+			return err
+		}
+		if err := checkUsageSource(path, layer, true); err != nil {
+			return err
+		}
+	}
 	return writeAtomic(path, out)
 }
 
