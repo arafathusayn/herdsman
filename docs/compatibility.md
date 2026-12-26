@@ -3,7 +3,7 @@
 These are the two contract rows added for the herdr-core backend: how herdsman
 couples to herdr-core, and how it refers to runtime executions. The compatible
 core and app versions for this release are in the versions table of the
-[v0.11.0 release notes](releases/v0.11.0.md#compatible-versions).
+[v1.0.0 release notes](releases/v1.0.0.md#compatible-versions).
 
 ## herdr-core coupling
 

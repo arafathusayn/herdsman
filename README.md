@@ -110,7 +110,7 @@ Purple is planning with you, blue is agents at work, grey is the orchestrator as
 
 - **Worktree commands**. `new`, `go`, `ls`, `diff`, `commit`, `each` and `teardown` work on a task's worktree by name. `teardown` stops only what the task owns.
 - **One-command start**. `herdsman up` starts a route and picks up where it stopped when you run it again.
-- **herdr-core by default**. New installations use `backend = "herdr-core"` in `[runtime]`: each agent runs as a herdr-core terminal shown in the herdr app. Agents pull their instructions as notices and nothing is typed into their terminals; `up` names the steps that need a person first. Existing installations retain their stored backend. The Herdr TUI remains an explicit alternative backend and an optional view of core executions ([release notes](docs/releases/v0.11.0.md)).
+- **herdr-core by default**. New installations use `backend = "herdr-core"` in `[runtime]`: each agent runs as a herdr-core terminal shown in the herdr app. Agents pull their instructions as notices and nothing is typed into their terminals; `up` names the steps that need a person first. Existing installations retain their stored backend. The Herdr TUI remains an explicit alternative backend and an optional view of core executions ([release notes](docs/releases/v1.0.0.md)).
 - **Cost and traces**. `cost` reports the tokens that harnesses measured, and `trace` exports a route's spans as OpenTelemetry.
 
 **Build on it**
