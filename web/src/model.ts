@@ -102,6 +102,11 @@ export function paneSize(snap: Snapshot, paneId: string): { cols: number; rows: 
   return null;
 }
 
+/** Whether the server only shows its terminals: it takes no text, keys or layout change from the app. */
+export function readOnly(state: State | null | undefined): boolean {
+  return !!state?.actions && !state.actions.includes("prompt");
+}
+
 export interface WorkspaceGroup {
   workspace: Workspace;
   /** Agents running in the workspace. */
@@ -165,6 +170,7 @@ export const statusLabel: Record<Member["status"], string> = {
   idle: "Idle",
   blocked: "Needs input",
   done: "Done",
+  error: "Error",
   unknown: "Unknown",
   gone: "Pane gone",
 };
@@ -180,6 +186,11 @@ export const roleName: Record<Role, string> = {
   agent: "Other agent",
 };
 
+/** Why a route is not shown as live. */
+export function notLive(route: Route): "not known" | "not running" {
+  return route.live_unknown ? "not known" : "not running";
+}
+
 export type BoardBy = "role" | "status";
 
 /** One column of the Team board. */
@@ -191,7 +202,7 @@ export interface Lane {
   members: Member[];
 }
 
-const statusOrder: Member["status"][] = ["working", "blocked", "idle", "done", "unknown", "gone"];
+const statusOrder: Member["status"][] = ["working", "blocked", "error", "idle", "done", "unknown", "gone"];
 
 /** Status lanes shown even when empty, so the board keeps its shape. */
 const steadyLanes = new Set<string>(["working", "blocked", "idle", "done"]);

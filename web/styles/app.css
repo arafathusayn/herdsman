@@ -677,6 +677,7 @@ kbd {
   --pill-fg: var(--s-unknown);
   --pill-bg: var(--s-unknown-soft);
 }
+.s-error,
 .s-gone {
   --pill-fg: var(--s-gone);
   --pill-bg: var(--s-gone-soft);
@@ -1020,6 +1021,7 @@ kbd {
   background: var(--s-done);
 }
 
+.lane.s-error .lane-dot,
 .lane.s-gone .lane-dot {
   background: var(--s-gone);
 }
@@ -4787,6 +4789,10 @@ mark {
 
 .page-note code {
   overflow-wrap: anywhere;
+}
+
+.server-note {
+  margin-bottom: 18px;
 }
 
 .page-note.danger {

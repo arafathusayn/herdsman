@@ -17,7 +17,7 @@ import {
   saveHosts,
   upsert,
 } from "./hosts.ts";
-import { canonicalRoute, Index, paneSize, team } from "./model.ts";
+import { canonicalRoute, Index, paneSize, readOnly, team } from "./model.ts";
 import { pageById } from "./pages/index.tsx";
 import { isMac, openPalette, paletteOpen } from "./palette.tsx";
 import { loadWidths, navResizer, reapplyWidths } from "./resize.tsx";
@@ -42,7 +42,7 @@ import {
 import { LogView } from "./views/log-view.tsx";
 import { createMessagesState, MessagesView } from "./views/messages.tsx";
 import { showPairing } from "./views/pair.tsx";
-import { ActivityView, ChecklistView, RouteShell, SessionView, TabRow } from "./views/route.tsx";
+import { ActivityView, ChecklistView, RouteShell, ServerNote, SessionView, TabRow } from "./views/route.tsx";
 import {
   ConnectingView,
   currentRoute,
@@ -369,6 +369,7 @@ function MainContent() {
   const app = store.state;
   return (
     <Show when={!app().fatal} fallback={<FatalView reason={app().fatal} hosts={openHosts} />}>
+      <ServerNote server={app().server} />
       <Show
         when={host() && pageById(app().view.page)}
         keyed
@@ -388,20 +389,22 @@ function ConnectedContent(props: { app: App; server: State }) {
   const idx = memo(() => new Index(props.server.snapshot));
   const route = memo(() => currentRoute(props.app));
   return (
-    <Show
-      when={props.app.view.route !== SESSION && !!props.app.view.route}
-      fallback={
-        <SessionView app={props.app} snap={props.server.snapshot} idx={idx()} open={(pane) => store.go({ pane })} />
-      }
-    >
-      <Show when={route()} fallback={<NotFoundView route={props.app.view.route} />}>
-        {(current) => (
-          <Show when={current().id} keyed>
-            {() => <RouteScreen route={current()} app={props.app} idx={idx()} />}
-          </Show>
-        )}
+    <>
+      <Show
+        when={props.app.view.route !== SESSION && !!props.app.view.route}
+        fallback={
+          <SessionView app={props.app} snap={props.server.snapshot} idx={idx()} open={(pane) => store.go({ pane })} />
+        }
+      >
+        <Show when={route()} fallback={<NotFoundView route={props.app.view.route} />}>
+          {(current) => (
+            <Show when={current().id} keyed>
+              {() => <RouteScreen route={current()} app={props.app} idx={idx()} />}
+            </Show>
+          )}
+        </Show>
       </Show>
-    </Show>
+    </>
   );
 }
 
@@ -556,6 +559,7 @@ function PanePanel(props: { pane: string }) {
           member={data().member}
           size={data().size}
           hasAdjutant={data().hasAdjutant}
+          readOnly={readOnly(store.app.server)}
           kinds={() => [
             ...new Set(
               (store.app.server?.snapshot.agents ?? [])

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,6 +23,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/repoconfig"
 	"github.com/arafathusayn/herdsman/internal/secrets"
+	"github.com/arafathusayn/herdsman/internal/weblink"
 	"github.com/arafathusayn/herdsman/sdk/client"
 	"github.com/arafathusayn/herdsman/sdk/config"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
@@ -645,90 +645,159 @@ func upConfirmTTY(start *daemonv1.RouteStart) (bool, error) {
 }
 
 // upWeb starts the web app on the route, or points at the one already serving.
+// The server is the one that the start was recorded with: a later setting, or
+// the caller's environment, can name another.
 func upWeb(start *daemonv1.RouteStart, stdout io.Writer) error {
+	target := webTarget{start.GetBackend(), start.GetSocket()}
+	if target.backend == "" || target.socket == "" {
+		return errors.New("the route runs, but the daemon does not say on which server, so the web app was not opened; herdsman web opens it")
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	return upWebProcess(exe, start.GetFolder(), start.GetInbox(), 5*time.Second, stdout)
+	return upWebProcess(exe, start.GetFolder(), start.GetInbox(), target, 5*time.Second, stdout)
 }
 
-// upWebAddress is the server's own link. A hosted app's link can be plain http
-// as well, and names another server.
-var upWebAddress = regexp.MustCompile(`http://[^\s/]+/#t=[^\s]+`)
+// webTarget is the server that a route's agents run on, and its socket.
+type webTarget struct{ backend, socket string }
 
-// upWebServing returns the newest address in the log if the web app answers on
-// it, so that a repeated up does not start a process that loses the port, and
-// does not take another program on that port for the app.
-func upWebServing(log []byte) string {
-	found := upWebAddress.FindAll(log, -1)
-	if len(found) == 0 {
-		return ""
+// environ points the web app at that very server, whatever the caller's own
+// environment names.
+func (t webTarget) environ() string {
+	if t.backend == backendCore {
+		return "HC_SOCKET=" + t.socket
 	}
-	last := string(found[len(found)-1])
-	parsed, err := url.Parse(last)
-	if err != nil {
-		return ""
-	}
-	if !isWebApp(parsed.Host) {
-		return ""
-	}
-	return last
+	return "HERDR_SOCKET_PATH=" + t.socket
 }
 
-// isWebApp asks for the pairing state, which the app tells any browser and
-// which changes nothing.
-func isWebApp(host string) bool {
+// webRecord is what herdsman web writes at once when it starts, and again when
+// its link changes: its server, the server's socket, and its own link. A link of
+// a hosted or public copy has words before it.
+var webRecord = regexp.MustCompile(`(?m)^herdsman web \S+ on (\S+) .*\((.+)\)\n\n  (http://[^\s/]+/#t=\S+)$`)
+
+var webLink = regexp.MustCompile(`(?m)^  http://([^\s/]+)/#t=\S+$`)
+
+// webServing is one web app that a log tells of.
+type webServing struct {
+	target     webTarget
+	host, link string
+}
+
+// webServings lists the web apps of a log by their address, the newest last. An
+// earlier release calls the Herdr TUI herdr, and writes a new link without the
+// server: one address has one server, so the link belongs to the app there. A
+// link of an unknown address is nobody's.
+func webServings(log []byte) []webServing {
+	records := map[int]webTarget{}
+	for _, m := range webRecord.FindAllSubmatchIndex(log, -1) {
+		backend := string(log[m[2]:m[3]])
+		if backend == "herdr" {
+			backend = "herdr-tui"
+		}
+		records[m[6]] = webTarget{backend, string(log[m[4]:m[5]])}
+	}
+	var list []webServing
+	for _, m := range webLink.FindAllSubmatchIndex(log, -1) {
+		s := webServing{host: string(log[m[2]:m[3]]), link: strings.TrimSpace(string(log[m[0]:m[1]]))}
+		at := slices.IndexFunc(list, func(o webServing) bool { return o.host == s.host })
+		target, recorded := records[m[0]+2]
+		switch {
+		case recorded:
+			s.target = target
+		case at < 0:
+			continue
+		default:
+			s.target = list[at].target
+		}
+		if at >= 0 {
+			list = slices.Delete(list, at, at+1)
+		}
+		list = append(list, s)
+	}
+	return list
+}
+
+// upWebServing returns the newest link in the log that works and opens an app
+// of this server, so that a repeated up does not start a process that loses the
+// port. Without one, held says whether something else has an address of the log.
+func upWebServing(log []byte, target webTarget) (link string, held bool) {
+	for _, s := range slices.Backward(webServings(log)) {
+		current, taken := webAppAt(s.host)
+		_, token, _ := strings.Cut(s.link, "#t=")
+		if s.target == target && current == weblink.Digest(token) {
+			return s.link, false
+		}
+		held = held || taken
+	}
+	return "", held
+}
+
+// webAppAt asks an address for the pairing state, which the app tells any
+// browser and which changes nothing. It returns the digest of the app's link,
+// which an earlier release does not send, and whether anything has the address.
+func webAppAt(host string) (link string, taken bool) {
 	client := http.Client{Timeout: 500 * time.Millisecond, Transport: &http.Transport{DisableKeepAlives: true}}
 	res, err := client.Get("http://" + host + "/api/pair")
 	if err != nil {
-		return false
+		return "", !errors.Is(err, syscall.ECONNREFUSED)
 	}
 	defer res.Body.Close()
 	var state struct {
-		Status string `json:"status"`
+		Link string `json:"link"`
 	}
-	err = json.NewDecoder(io.LimitReader(res.Body, 1<<10)).Decode(&state)
-	return err == nil && res.StatusCode == http.StatusOK && state.Status == "none"
+	if json.NewDecoder(io.LimitReader(res.Body, 1<<10)).Decode(&state) != nil || res.StatusCode != http.StatusOK {
+		return "", true
+	}
+	return state.Link, true
 }
 
 // upWebProcess reads only what this run adds to the append-only log: an
 // address left by an earlier run says nothing about this process.
-func upWebProcess(exe, folder, inbox string, wait time.Duration, stdout io.Writer) error {
+func upWebProcess(exe, folder, inbox string, target webTarget, wait time.Duration, stdout io.Writer) error {
 	logPath := filepath.Join(folder, "web.log")
 	before, err := os.ReadFile(logPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if address := upWebServing(before); address != "" {
-		fmt.Fprintf(stdout, "the web app is already serving: %s\n", address)
+	args := []string{"web"}
+	link, held := upWebServing(before, target)
+	if link != "" {
+		fmt.Fprintf(stdout, "the web app is already serving: %s\n", link)
 		return nil
+	}
+	if held {
+		// Whatever has the port keeps it.
+		args = append(args, "--port", "0")
 	}
 	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}
 	defer log.Close()
-	cmd := exec.Command(exe, "web")
+	args = append(args, "--backend", target.backend, "--route", folder)
+	cmd := exec.Command(exe, args...)
 	cmd.Stdout, cmd.Stderr = log, log
-	cmd.Env = append(os.Environ(), "HERDSMAN_INBOX="+inbox)
+	cmd.Env = append(os.Environ(), "HERDSMAN_INBOX="+inbox, target.environ())
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
-	added := func() string {
+	added := func() (text, link string) {
 		b, _ := os.ReadFile(logPath)
-		return string(b[min(len(before), len(b)):])
+		b = b[min(len(before), len(b)):]
+		link, _ = upWebServing(b, target)
+		return string(b), link
 	}
 	for deadline := time.Now().Add(wait); time.Now().Before(deadline); {
 		select {
 		case err := <-exited:
 			// The process may have handed over to one that serves.
-			text := added()
-			if err == nil && upWebServing([]byte(text)) != "" {
-				fmt.Fprint(stdout, text)
+			text, link := added()
+			if err == nil && link != "" {
+				fmt.Fprintf(stdout, "the web app: %s\n", link)
 				return nil
 			}
 			if err == nil {
@@ -737,8 +806,8 @@ func upWebProcess(exe, folder, inbox string, wait time.Duration, stdout io.Write
 			return fmt.Errorf("the web app exited: %w: %s", err, strings.TrimSpace(text))
 		case <-time.After(100 * time.Millisecond):
 		}
-		if text := added(); upWebServing([]byte(text)) != "" {
-			fmt.Fprint(stdout, text)
+		if _, link := added(); link != "" {
+			fmt.Fprintf(stdout, "the web app: %s\n", link)
 			return nil
 		}
 	}

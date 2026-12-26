@@ -210,7 +210,7 @@ func TestSpecDeclaresTheWebFlags(t *testing.T) {
 		flags[f.GetName()] = [2]string{f.GetValueName(), f.GetDefaultValue()}
 	}
 	want := map[string][2]string{
-		"--port": {"n", "7878"}, "--host": {"address", "127.0.0.1"}, "--no-qr": {}, "--session": {"name"}, "--open": {},
+		"--port": {"n", "7878"}, "--host": {"address", "127.0.0.1"}, "--no-qr": {}, "--session": {"name"}, "--backend": {"name"}, "--open": {},
 		"--inbox": {"folder"}, "--client": {"url"}, "--public-url": {"url"}, "--route": {"folder"}, "--allow-host": {"host"},
 	}
 	if len(flags) != len(want) {
