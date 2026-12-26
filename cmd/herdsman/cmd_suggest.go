@@ -393,6 +393,7 @@ func listSuggestSources(asJSON bool, stdout, stderr io.Writer) int {
 			URL    string `json:"url"`
 			Commit string `json:"commit"`
 		} `json:"sources"`
+		Problems []suggestProblem `json:"problems"`
 	}
 	dir, err := workingFolder()
 	if err != nil {
@@ -406,6 +407,7 @@ func listSuggestSources(asJSON bool, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, string(data))
 		return 0
 	}
+	warnProblems(stderr, result.Problems)
 	if len(result.Sources) == 0 {
 		fmt.Fprintln(stdout, "no remote sources")
 	}

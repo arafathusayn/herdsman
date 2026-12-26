@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/herdr"
+	"github.com/arafathusayn/herdsman/internal/repoconfig"
 	"github.com/arafathusayn/herdsman/internal/runtime/coreconfig"
 	"github.com/arafathusayn/herdsman/sdk/config"
 )
@@ -86,12 +87,19 @@ func coreState(ctx context.Context) (*CoreState, error) {
 // its socket or session resolves to. HC_SOCKET and HC_SESSION are never read.
 func configuredCore() (binary, socket string, err error) {
 	dir, _ := os.Getwd()
-	result, err := config.Load(config.Options{RepoRoot: nearestRepository(dir)})
+	opts := config.Options{RepoRoot: nearestRepository(dir)}
+	result, err := repoconfig.Load(opts)
+	var unnamed *repoconfig.UnnamedError
+	if errors.As(err, &unnamed) {
+		// The check of the policy reports it; this one goes on with the
+		// general settings.
+		result, err = config.Load(opts)
+	}
 	if err != nil {
 		return "", "", err
 	}
 	s, err := coreconfig.Resolve(coreconfig.Input{Runtime: result.Config.GetRuntime(), Sources: result.Sources, ProjectPath: result.ProjectPath, UserPath: result.UserPath,
-		Named: os.Getenv("HERDSMAN_CONFIG") != ""})
+		Section: repoconfig.Section(result), Overridden: result.Overridden, Named: os.Getenv("HERDSMAN_CONFIG") != ""})
 	if err != nil {
 		return "", "", err
 	}

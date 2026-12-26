@@ -59,8 +59,32 @@ type Result struct {
 	ProjectPath string
 	// UserPath is the user file used, or empty.
 	UserPath string
+	// ProjectKey is the name of the user file's overrides that apply, as the
+	// file writes it. It is empty when none do.
+	ProjectKey string
 
-	tree *tree.Node
+	tree       *tree.Node
+	overrides  *tree.Node      // The overrides that apply, or nil.
+	overridden map[string]bool // The keys they set.
+}
+
+// Overridden reports whether a key's value in force comes from the user file's
+// overrides for this repository. Its source is SourceUser either way.
+func (r *Result) Overridden(key string) bool {
+	return r.Sources[key] == SourceUser && r.overridden[key]
+}
+
+// Overrides are the user file's settings for this repository alone, or nil when
+// it has none.
+func (r *Result) Overrides() (*configv1.Config, error) {
+	if r.overrides == nil {
+		return nil, nil
+	}
+	msg := &configv1.Config{}
+	if err := bindMessage(r.overrides, msg.ProtoReflect(), ""); err != nil {
+		return nil, err
+	}
+	return msg, nil
 }
 
 // Get returns the effective value of a dotted key as text.
@@ -116,7 +140,9 @@ func Load(opts Options) (*Result, error) {
 			return nil, err
 		}
 		result.UserPath = userPath
-		applyUserLayer(merged, layer, opts.ProjectKey, sources)
+		if result.overrides, result.overridden = applyUserLayer(merged, layer, opts.ProjectKey, sources); result.overrides != nil {
+			result.ProjectKey = opts.ProjectKey
+		}
 	}
 	if projectPath != "" {
 		layer, err := readLayer(projectPath, rep)
@@ -153,18 +179,81 @@ func Load(opts Options) (*Result, error) {
 }
 
 // applyUserLayer lays down the general settings, then the chosen repository's
-// overrides. The overrides table itself is not a setting of the result.
-func applyUserLayer(merged, layer *tree.Node, projectKey string, sources map[string]string) {
+// overrides, which it returns with the keys they set. The overrides table itself
+// is not a setting of the result.
+func applyUserLayer(merged, layer *tree.Node, projectKey string, sources map[string]string) (*tree.Node, map[string]bool) {
 	projects, _ := layer.Get("projects")
 	general := clone(layer)
 	general.Delete("projects")
 	merge(merged, general, "", SourceUser, sources)
 	if projects == nil || projectKey == "" {
-		return
+		return nil, nil
 	}
-	if override, ok := projects.Get(projectKey); ok {
-		merge(merged, override, "", SourceUser, sources)
+	override, ok := projects.Get(projectKey)
+	if !ok {
+		return nil, nil
 	}
+	merge(merged, override, "", SourceUser, sources)
+	set := map[string]string{}
+	recordSources(override, "", SourceUser, set)
+	overridden := make(map[string]bool, len(set))
+	for key := range set {
+		overridden[key] = true
+	}
+	return override, overridden
+}
+
+// ProjectKeys lists the names of the repositories a file has overrides for. It
+// does not look at the values, so a mistake in the settings for one repository
+// stays that repository's.
+func ProjectKeys(path string) ([]string, error) {
+	layer, err := readLayer(path, &report{})
+	if err != nil {
+		return nil, err
+	}
+	projects, ok := layer.Get("projects")
+	if !ok || projects.Kind != tree.Table {
+		return nil, nil
+	}
+	return slices.Clone(projects.Keys()), nil
+}
+
+// ProjectSettings lists, for each repository a file has overrides for, the
+// dotted keys they set, the tables among them and keys this build does not
+// define included. Like ProjectKeys it does not look at the values.
+func ProjectSettings(path string) (map[string][]string, error) {
+	names, err := ProjectKeys(path)
+	if err != nil {
+		return nil, err
+	}
+	rep := &report{}
+	layer, err := readLayer(path, rep)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]string, len(names))
+	for _, name := range names {
+		node, _ := layer.Lookup("projects", name)
+		out[name] = dottedKeys(node, "")
+		for _, warning := range rep.warnings {
+			if key, found := strings.CutPrefix(warning.Key, joinKey(joinKey("projects", name), "")); found {
+				out[name] = append(out[name], key)
+			}
+		}
+	}
+	return out, nil
+}
+
+func dottedKeys(node *tree.Node, prefix string) []string {
+	if node == nil || node.Kind != tree.Table {
+		return nil
+	}
+	var out []string
+	for _, key := range node.Keys() {
+		child, _ := node.Get(key)
+		out = append(append(out, prefix+key), dottedKeys(child, prefix+key+".")...)
+	}
+	return out
 }
 
 // ReadFile reads one file on its own, with no defaults and no other layer.

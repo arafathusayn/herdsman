@@ -3,6 +3,7 @@ package repoconfig
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -145,7 +146,7 @@ func AdmitFile(repo, path string, governing Limits) error {
 	if err != nil {
 		return err
 	}
-	key, err := spelling(name, file.Config.GetProjects())
+	key, err := spelling(name, slices.Collect(maps.Keys(file.Config.GetProjects())))
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}

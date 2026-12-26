@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -268,6 +269,106 @@ func PlanOf(op *ops.Operation) (*UpPlan, error) {
 	spec.Key = p.Key
 	p.Spec = spec
 	return p, nil
+}
+
+// SamePlan reports whether the steps of spec, a new plan, do what the start op
+// was journaled to do. It compares the data of the steps, because the text of a
+// plan holds neither the prompt nor the value of a variable. Every field counts,
+// also one that this version does not know, except those that plainSteps names.
+func SamePlan(spec ops.Spec, op *ops.Operation) bool {
+	journaled := make([]ops.StepSpec, 0, len(op.Steps))
+	for _, st := range op.Steps {
+		journaled = append(journaled, st.StepSpec)
+	}
+	was, retry, err := plainSteps(journaled)
+	if err != nil {
+		return false
+	}
+	planned := spec.Steps
+	if retry && !slices.ContainsFunc(journaled, isCoreRestart) {
+		planned = slices.DeleteFunc(slices.Clone(planned), isCoreRestart) // Retry left it out.
+	}
+	is, _, err := plainSteps(planned)
+	return err == nil && reflect.DeepEqual(is, was)
+}
+
+func isCoreRestart(st ops.StepSpec) bool { return st.Effect == effectCoreRestart }
+
+// plainSteps is steps as plain data without what differs between two plans of
+// one request: the ids that each plan generates, and what Retry adds to a start
+// that follows a failed one, which retry reports. An id that is missing stays
+// missing.
+func plainSteps(steps []ops.StepSpec) (out []map[string]any, retry bool, err error) {
+	for _, st := range steps {
+		data, err := plainData(st.Spec)
+		if err != nil {
+			return nil, false, fmt.Errorf("%s: %w", st.Name, err)
+		}
+		if start, _ := data["start"].(string); start != "" && start != ownStart {
+			retry = true
+			data["start"] = ownStart
+			delete(data, "enrollment")
+			if st.Effect == effectPropose {
+				delete(data, "peers")
+			}
+		}
+		if coreStep, ok := data["core"].(map[string]any); ok {
+			withoutIDs(coreStep)
+		}
+		raw, err := json.Marshal(st)
+		if err != nil {
+			return nil, false, err
+		}
+		step, err := plainData(string(raw))
+		if err != nil {
+			return nil, false, err
+		}
+		step["spec"] = data
+		out = append(out, step)
+	}
+	return out, retry, nil
+}
+
+// withoutIDs puts one word in the place of each id that planCore generates in a
+// step's core data: the execution of a launch and what is derived from it.
+func withoutIDs(coreStep map[string]any) {
+	const generated = "generated"
+	replace := func(in any, keys ...string) {
+		fields, _ := in.(map[string]any)
+		for _, key := range keys {
+			if id, _ := fields[key].(string); id != "" {
+				fields[key] = generated
+			}
+		}
+	}
+	if intents, ok := coreStep["intents"].([]any); ok {
+		for i := range intents {
+			intents[i] = generated
+		}
+	}
+	l, ok := coreStep["launch"].(map[string]any)
+	if !ok {
+		return
+	}
+	replace(l, "execution", "intent", "name")
+	replace(l["placement"], "tab")
+	replace(l["descriptor"], "execution", "intent")
+	wrapper, _ := l["wrapper"].([]any)
+	if i := slices.Index(wrapper, any("--intent")); i >= 0 && i+1 < len(wrapper) {
+		wrapper[i+1] = generated
+	}
+}
+
+// plainData reads a JSON object without losing a field or a digit.
+func plainData(text string) (map[string]any, error) {
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	var data map[string]any
+	err := dec.Decode(&data)
+	if err == nil && data == nil {
+		err = errors.New("no object")
+	}
+	return data, err
 }
 
 // Retry makes spec the start that follows failed, whose agents and services can

@@ -142,6 +142,15 @@ type AppBinding struct {
 	TabID      string     `json:"tab_id,omitempty"`
 	PaneID     string     `json:"pane_id,omitempty"`
 	Visibility Visibility `json:"visibility"`
+	// Chosen is the app a standalone task was launched to be shown in. A
+	// record without it is from before it was kept.
+	Chosen *AppChoice `json:"chosen,omitempty"`
+}
+
+// AppChoice is an app's program and home; an empty field is the daemon's own.
+type AppChoice struct {
+	Binary string `json:"binary,omitempty"`
+	Home   string `json:"home,omitempty"`
 }
 
 // TUIBinding is an optional mirror of an execution in the Herdr TUI.

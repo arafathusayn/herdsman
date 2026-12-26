@@ -83,14 +83,22 @@ func InactiveIn(path string) string {
 		names = append(names, name)
 	}
 	slices.Sort(names)
+	var common []string
 	for _, name := range names {
 		more, moreBad := inactiveKeys("projects."+name+".", projects[name])
 		keys, bad = append(keys, more...), append(bad, moreBad...)
+		if projects[name].GetRetention() != nil {
+			common = append(common, "projects."+name+".retention")
+		}
 	}
-	if len(keys) == 0 {
-		return ""
+	var lines []string
+	if len(keys) > 0 {
+		lines = append(lines, inactiveLine(path, keys, bad))
 	}
-	return inactiveLine(path, keys, bad)
+	if len(common) > 0 {
+		lines = append(lines, path+" sets "+strings.Join(common, ", ")+", which has no effect: the limits hold for all repositories together")
+	}
+	return strings.Join(lines, "; ")
 }
 
 // inactiveKeys lists the inactive keys that settings hold, and what is wrong

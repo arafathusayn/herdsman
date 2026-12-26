@@ -1162,18 +1162,39 @@ func probeControlRow(_ context.Context, _ Deps, _ *herdr.Client, d stepData) (op
 // a person says they submitted is done, and the steps that wait on the app,
 // the harness or a caller run again, as does a brief that was not issued.
 func continueCore(e *ops.Engine, op *ops.Operation) error {
+	st, waits := personWait(op)
+	switch {
+	case !waits:
+		return nil
+	case st.Effect == effectCoreAttach:
+		return e.Resolve(op.ID, st.Ordinal, ops.ResolveDone)
+	}
+	return e.Resolve(op.ID, st.Ordinal, ops.ResolveRerun)
+}
+
+// personWait is the step a halted core start waits at for a person, if any.
+func personWait(op *ops.Operation) (ops.Step, bool) {
 	for _, st := range op.Steps {
 		if st.State != ops.StepIntended && st.State != ops.StepConflict {
 			continue
 		}
 		switch st.Effect {
-		case effectCoreAttach:
-			return e.Resolve(op.ID, st.Ordinal, ops.ResolveDone)
-		case effectCoreVisible, effectCoreReady, effectCoreEnroll, effectCoreBrief:
-			return e.Resolve(op.ID, st.Ordinal, ops.ResolveRerun)
+		case effectCoreAttach, effectCoreVisible, effectCoreReady, effectCoreEnroll, effectCoreBrief:
+			return st, true
 		}
 	}
-	return nil
+	return ops.Step{}, false
+}
+
+// WaitsForStartLine reports whether op is a halted core start that goes on only
+// once a person says that they submitted an agent's start line. Nothing can
+// check it, so a call that does not say so may not go on with the start.
+func WaitsForStartLine(op *ops.Operation) bool {
+	if op.State != ops.OpStopped && op.State != ops.OpConflict {
+		return false
+	}
+	st, waits := personWait(op)
+	return waits && st.Effect == effectCoreAttach
 }
 
 // remapLaunch reserves a launch again for a resume after a stop: a new

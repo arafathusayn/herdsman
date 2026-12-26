@@ -107,6 +107,10 @@ type Input struct {
 	// Sources), and ProjectPath and UserPath name the files of the layers.
 	Sources               map[string]string
 	ProjectPath, UserPath string
+	// Section is the table of the user file with its settings for this
+	// repository alone, and Overridden says which keys come from there.
+	Section    string
+	Overridden func(key string) bool
 	// Named says that a person named the project file, with -c or in the
 	// environment. Otherwise it was found, and a repository may have brought it.
 	Named bool
@@ -152,6 +156,9 @@ func Resolve(in Input) (Settings, error) {
 				return "project file " + in.ProjectPath
 			}
 		case "user":
+			if in.UserPath != "" && in.Overridden != nil && in.Overridden(key) {
+				return "user file " + in.UserPath + " " + in.Section
+			}
 			if in.UserPath != "" {
 				return "user file " + in.UserPath
 			}
