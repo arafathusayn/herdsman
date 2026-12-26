@@ -209,6 +209,22 @@ func TestAddWritesFromABodyFile(t *testing.T) {
 	}
 }
 
+// The daemon leaves out the settings for a repository without a name, and the
+// list says so.
+func TestSourceListWarnsOfWhatWasLeftOut(t *testing.T) {
+	suggestHome(t)
+	const answer = `{"sources":[],"problems":[{"source":{"kind":"user","name":"user"},"file":"/u/config.toml","error":"git gives no name"}]}`
+	withSuggestCall(t, func(string) ([]byte, error) { return []byte(answer), nil })
+	out, errOut, code := runSuggest(t, "", "source", "list")
+	if code != 0 || out != "no remote sources\n" || !strings.HasPrefix(errOut, "herdsman: warning: ") || !strings.HasSuffix(errOut, `"/u/config.toml": "git gives no name"`+"\n") {
+		t.Fatalf("code = %d, out = %s, err = %s", code, out, errOut)
+	}
+	out, errOut, code = runSuggest(t, "", "source", "list", "--json")
+	if code != 0 || out != answer+"\n" || errOut != "" {
+		t.Fatalf("code = %d, out = %s, err = %s", code, out, errOut)
+	}
+}
+
 func TestSourceCommandsCheckTheirArguments(t *testing.T) {
 	suggestHome(t)
 	out, _, code := runSuggest(t, "", "source", "list")

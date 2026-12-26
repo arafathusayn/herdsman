@@ -21,6 +21,8 @@ type fakeRuntime struct {
 	submit          *daemonv1.RuntimeServiceSubmitRequest
 	show            *daemonv1.RuntimeServiceShowRequest
 	read            []string
+	selection       *daemonv1.RuntimeSelection // Nil means the installation default.
+	problems        []string
 }
 
 func (f *fakeRuntime) ListExecutions(_ context.Context, req *daemonv1.RuntimeServiceListExecutionsRequest) (*daemonv1.RuntimeServiceListExecutionsResponse, error) {
@@ -43,8 +45,12 @@ func (f *fakeRuntime) Doctor(_ context.Context, req *daemonv1.RuntimeServiceDoct
 	if f.backend == "herdr-core" {
 		state = "fail"
 	}
+	selection := f.selection
+	if selection == nil {
+		selection = &daemonv1.RuntimeSelection{Backend: f.backend, Source: "installation"}
+	}
 	return &daemonv1.RuntimeServiceDoctorResponse{
-		Selection:    &daemonv1.RuntimeSelection{Backend: f.backend, Source: "installation"},
+		Selection:    selection,
 		Installation: &daemonv1.RuntimeServiceGetDefaultResponse{Backend: f.backend, Source: f.source},
 		Backends: []*daemonv1.BackendReport{
 			{Backend: "herdr-core", Reason: `herdr-core is not available in this build; set backend = "herdr-tui"`},
@@ -72,7 +78,7 @@ func (f *fakeRuntime) Show(_ context.Context, req *daemonv1.RuntimeServiceShowRe
 	if req.GetExecutionId() != "11111111-1111-4111-8111-111111111111" {
 		return nil, rpc.Errorf(rpc.NotFound, "no execution %s", req.GetExecutionId())
 	}
-	return &daemonv1.RuntimeServiceShowResponse{Backend: "herdr-core"}, nil
+	return &daemonv1.RuntimeServiceShowResponse{Backend: "herdr-core", Problems: f.problems}, nil
 }
 
 // runtime show reaches the daemon's Show with the id it is given and creates
@@ -89,6 +95,31 @@ func TestRuntimeShowFocusesThroughTheDaemon(t *testing.T) {
 	}
 	if code, _, _ := runRuntimeArgs("show"); code != 2 {
 		t.Fatalf("no id: %d", code)
+	}
+}
+
+// The native app was shown, so an optional view that is not there is a warning.
+func TestRuntimeShowWarnsOfWhatWasNotShown(t *testing.T) {
+	withFakeRuntime(t, &fakeRuntime{backend: "herdr-core", problems: []string{"optional TUI view: no socket"}})
+	code, stdout, stderr := runRuntimeArgs("show", "11111111-1111-4111-8111-111111111111")
+	if code != 0 || stdout != "shown on herdr-core\n" || stderr != "warning: optional TUI view: no socket\n" {
+		t.Fatalf("%d %q %q", code, stdout, stderr)
+	}
+	if code, stdout, _ := runRuntimeArgs("show", "--json", "11111111-1111-4111-8111-111111111111"); code != 0 || !strings.Contains(stdout, `"optional TUI view: no socket"`) {
+		t.Fatalf("%d %q", code, stdout)
+	}
+}
+
+// The backend's source is the file, with its table for one repository.
+func TestRuntimeDoctorNamesTheTableOfTheBackend(t *testing.T) {
+	const table = `[projects."github.com/acme/app"]`
+	selection := &daemonv1.RuntimeSelection{Backend: "herdr-tui", Source: "config", ConfigPath: "/u/config.toml", ConfigSection: table}
+	withFakeRuntime(t, &fakeRuntime{backend: "herdr-tui", selection: selection})
+	if code, stdout, _ := runRuntimeArgs("doctor"); code != 0 || !strings.Contains(stdout, "backend: herdr-tui (from config /u/config.toml "+table+")\n") {
+		t.Fatalf("%d %q", code, stdout)
+	}
+	if _, note := backendFromDoctor(&daemonv1.RuntimeServiceDoctorResponse{Selection: selection}); note != "from config /u/config.toml "+table {
+		t.Fatalf("the form's note: %q", note)
 	}
 }
 
