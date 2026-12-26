@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -50,6 +51,17 @@ func TestNoHookRunsByItselfInAPullRequestsWorktree(t *testing.T) {
 					}
 				}
 				quiet("entered", path, "pr:7")
+
+				// A tree of an earlier version, which only its branch marks, gets
+				// its own mark when it is entered as the pull request's.
+				mark := filepath.Join(fixtureGit(t, path, "rev-parse", "--absolute-git-dir"), "herdsman-pr")
+				if err := os.Remove(mark); err != nil {
+					t.Fatal(err)
+				}
+				quiet("entered as an older one", "pr:7")
+				if _, err := os.Stat(mark); err != nil {
+					t.Error(err)
+				}
 
 				// Neither another branch nor none makes it another tree.
 				fixtureGit(t, path, "switch", "-q", "-c", "mine")

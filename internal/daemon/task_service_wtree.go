@@ -1490,7 +1490,14 @@ func (r *repository) holdsCommit(ctx context.Context, row wtree.Row, commit stri
 // existingRequest finds the worktree that already holds the pull request.
 func (r *repository) existingRequest(ctx context.Context, pr *pullRequest, task string) (wtree.Row, bool, error) {
 	for _, row := range r.rows {
-		if r.markedRequest(ctx, row.Branch) == pr.identity || (pr.sameRepo && row.Branch == pr.Head.Ref) {
+		if r.markedRequest(ctx, row.Branch) == pr.identity {
+			if row.Main {
+				return row, true, nil
+			}
+			// A tree from before trees had a mark gets it here.
+			return row, true, r.markTree(row.Path, pr.identity)
+		}
+		if pr.sameRepo && row.Branch == pr.Head.Ref {
 			return row, true, nil
 		}
 	}
