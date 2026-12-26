@@ -227,6 +227,7 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 		tick.Stop()
 		stop()
 		restore()
+		output.end()
 		output.wait(runCtx)
 		if result == nil {
 			return nil
@@ -251,11 +252,47 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 // copies are the outputs of the attach program on their way to a stream that
 // is no file. The program is waited for apart from them, so that a reader that
 // takes nothing doesn't hold up its end.
-type copies []outputCopy
+type copies []*outputCopy
 
 type outputCopy struct {
-	to   io.Writer
-	done chan struct{}
+	to    io.Writer
+	from  *os.File
+	ended chan struct{} // closed when the program has ended
+	done  chan struct{}
+	// What is still read after that. The program's own output is in the pipe by
+	// then, so this only limits a child that it left behind.
+	wait  time.Duration
+	bytes int
+}
+
+// leftBytes is more than a pipe holds.
+const leftBytes = 1 << 20
+
+// Read counts only the time that it waits for output, not the time that a slow
+// reader takes to accept it.
+func (o *outputCopy) Read(p []byte) (int, error) {
+	select {
+	case <-o.ended:
+	default:
+		return o.from.Read(p)
+	}
+	if o.bytes <= 0 {
+		return 0, io.EOF
+	}
+	start := time.Now()
+	_ = o.from.SetReadDeadline(start.Add(o.wait))
+	n, err := o.from.Read(p)
+	o.wait -= time.Since(start)
+	o.bytes -= n
+	return n, err
+}
+
+// end says that the program has ended, also to a read that waits already.
+func (c copies) end() {
+	for _, one := range c {
+		close(one.ended)
+		_ = one.from.SetReadDeadline(time.Now().Add(attachEnd))
+	}
 }
 
 // start starts cmd with these outputs.
@@ -283,24 +320,27 @@ func (c *copies) start(cmd *exec.Cmd, stdout, stderr io.Writer) error {
 		}
 		ours, theirs = append(ours, r), append(theirs, w)
 		*o.into = w
-		*c = append(*c, outputCopy{o.to, make(chan struct{})})
+		*c = append(*c, &outputCopy{
+			to: o.to, from: r, ended: make(chan struct{}), done: make(chan struct{}),
+			wait: attachEnd, bytes: leftBytes,
+		})
 	}
 	if err := cmd.Start(); err != nil {
 		closeAll(ours)
 		*c = nil
 		return err
 	}
-	for i, one := range *c {
+	for _, one := range *c {
 		go func() {
-			_, _ = io.Copy(one.to, ours[i])
-			_ = ours[i].Close()
+			_, _ = io.Copy(one.to, one)
+			_ = one.from.Close()
 			close(one.done)
 		}()
 	}
 	return nil
 }
 
-// wait waits for all of the output, or for the end of ctx.
+// wait waits for all of the output, or for the end of ctx. It comes after end.
 func (c copies) wait(ctx context.Context) {
 	for _, one := range c {
 		select {

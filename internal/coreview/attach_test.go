@@ -108,7 +108,17 @@ func fakeAttach(_ string) int {
 		fmt.Print(strings.Repeat("0123456789abcde\n", 16<<10))
 	}
 	if mode == "print-exit" {
-		fmt.Print(strings.Repeat("0123456789abcde\n", 512))
+		fmt.Print(strings.Repeat("0123456789abcde\n", 40<<6))
+		return 0
+	}
+	if script, ok := strings.CutPrefix(mode, "leave "); ok {
+		fmt.Print("bye ")
+		child := exec.Command("sh", "-c", script)
+		child.Stdout = os.Stdout
+		if err := child.Start(); err != nil {
+			fmt.Fprintln(os.Stderr, "fake attach:", err)
+			return 2
+		}
 		return 0
 	}
 	// Not an empty select: with nothing else to wait for, the runtime ends the
@@ -536,13 +546,49 @@ func TestViewLosesNoOutputToASlowReader(t *testing.T) {
 			t.Fatal("the terminal is raw while the output drains")
 		}
 	}
-	time.Sleep(300 * time.Millisecond) // longer than an attach program that goes on has
+	// Longer than the view waits for more output, of which one read doesn't get
+	// all.
+	time.Sleep(300 * time.Millisecond)
 	got, err := io.ReadAll(r)
-	if err != nil || len(got) != full+len("super")+(8<<10) {
+	if err != nil || len(got) != full+len("super")+(40<<10) {
 		t.Errorf("read %d bytes after the %d, %v", len(got)-full, full, err)
 	}
 	if ws := v.wait(5 * time.Second); ws.ExitStatus() != 0 {
 		t.Errorf("the helper ended with %v", ws)
+	}
+}
+
+// firstBytes keeps the start of a stream that may have no end.
+type firstBytes struct{ bytes.Buffer }
+
+func (f *firstBytes) Write(p []byte) (int, error) {
+	f.Buffer.Write(p[:min(len(p), max(0, 16-f.Len()))])
+	return len(p), nil
+}
+
+// A child that the attach program left behind has its output for a while, but
+// doesn't keep the view open.
+func TestViewEndsWithoutALeftBehindChild(t *testing.T) {
+	for name, script := range map[string]string{
+		"silent":  "exec sleep 20",
+		"slow":    "while sleep 0.02; do echo x || exit; done",
+		"endless": "exec yes",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("COREVIEW_LAST_WORDS", "x")
+			t.Setenv("COREVIEW_ATTACH_END", "200ms")
+			e := newViewEnv(t)
+			var out firstBytes
+			e.stdout = &out
+			v := e.start("leave " + script)
+			v.waitReady()
+			if ws := v.wait(8 * time.Second); ws.ExitStatus() != 0 {
+				t.Errorf("the helper ended with %v", ws)
+			}
+			if got := out.String(); !strings.HasPrefix(got, "xbye ") {
+				t.Errorf("output %q", got)
+			}
+		})
 	}
 }
 
