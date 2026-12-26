@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -210,6 +211,27 @@ func (s *WorktreeService) setupPlan(r *repository, vars wtree.Vars, detected wtr
 		installs = append(installs, step[0].Rendered)
 	}
 	return plan, installs, "", nil
+}
+
+// leftOut is the warning for hooks that herdsman does not run by itself, because
+// the branch was made for a pull request. It is empty when they do run, or when
+// there are none.
+func (r *repository) leftOut(ctx context.Context, branch, path string, types ...string) string {
+	var found []string
+	for _, hook := range types {
+		if len(r.hooks[hook]) > 0 {
+			found = append(found, hook)
+		}
+	}
+	if len(found) == 0 {
+		return ""
+	}
+	request := r.markedRequest(ctx, branch)
+	if request == "" {
+		return ""
+	}
+	return fmt.Sprintf("the hooks %s did not run: %s holds the pull request %s, which can change what they do; read it first, then run one there yourself, such as `herdsman hook %s`",
+		strings.Join(found, ", "), path, request, found[0])
 }
 
 // leftToRead is the warning for a pull request's new worktree. An approval is

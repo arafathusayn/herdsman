@@ -13,9 +13,10 @@ and setup. A project with a lock file has its install command run, such as npm
 ci, once a person approved that for the project: herdsman hook setup --approve.
 Until then the worktree is made without it, with a warning.
 
-With --from, nothing of the project runs in the new worktree, approved or not,
+With --from, no hook and no install runs in the new worktree, approved or not,
 and no private file is copied there: a pull request can change what a command
-does. Read it first, then run a hook there yourself with herdsman hook.
+does. Read it first, then run a hook there yourself with herdsman hook. An agent
+that you name with --agent still starts there.
 
 exit codes:
   0  the worktree is ready

@@ -820,6 +820,11 @@ func (s *WorktreeService) New(ctx context.Context, req WorktreeNewRequest) (Work
 	spec := treeSpec{Main: r.main, Task: req.Task, Branch: branch, Path: path, Start: start, OwnClone: shape.ownClone, GitOnly: onCore}
 	if request != nil {
 		spec.Identity = request.identity
+	} else if !r.branchExists(ctx, branch) && r.markedRequest(ctx, branch) != "" {
+		// Git keeps the settings of a deleted branch, and this one is new.
+		if _, err := r.git.Run(ctx, r.main, "config", "--unset-all", requestMarker(branch)); err != nil {
+			return resp, err
+		}
 	}
 	if err := s.makeTree(ctx, r, spec, &resp); err != nil {
 		return resp, err
@@ -1192,7 +1197,15 @@ func (s *WorktreeService) Go(ctx context.Context, req WorktreeGoRequest) (Worktr
 	}
 	resp.Task, resp.Branch, resp.Path = target.Task, target.Branch, target.Path
 	vars := r.vars(target.Task, target.Branch, target.Path, "feat", "", target.Head)
-	if err := s.runSwitch(ctx, r, vars, target.Path); err != nil {
+	if warning := r.leftOut(ctx, target.Branch, target.Path, "pre-switch", "post-switch"); warning != "" {
+		// A name that no hook can take is refused all the same.
+		for _, hook := range []string{"pre-switch", "post-switch"} {
+			if _, err := r.hooks.Plan(hook, vars); err != nil {
+				return resp, err
+			}
+		}
+		resp.Warnings = append(resp.Warnings, warning)
+	} else if err := s.runSwitch(ctx, r, vars, target.Path); err != nil {
 		return resp, err
 	}
 	current, err := wtree.ResolveSelector(wtree.Selector{Kind: wtree.SelectCurrent}, r.selectContext(""))

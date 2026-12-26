@@ -273,12 +273,14 @@ func (s *WorktreeService) teardownSteps(ctx context.Context, r *repository, req 
 		if err != nil {
 			return nil, err
 		}
-		vars := r.vars(row.Task, row.Branch, row.Path, "feat", "", row.Head)
-		if before, err = s.plan(r, "pre-teardown", vars); err != nil {
-			return nil, err
-		}
-		if after, err = s.plan(r, "post-teardown", vars); err != nil {
-			return nil, err
+		if r.leftOut(ctx, row.Branch, row.Path, "pre-teardown", "post-teardown") == "" {
+			vars := r.vars(row.Task, row.Branch, row.Path, "feat", "", row.Head)
+			if before, err = s.plan(r, "pre-teardown", vars); err != nil {
+				return nil, err
+			}
+			if after, err = s.plan(r, "post-teardown", vars); err != nil {
+				return nil, err
+			}
 		}
 	}
 	// A stop alone asks nothing of the tree, before it is journaled or after.
