@@ -17,7 +17,7 @@ import (
 )
 
 func init() {
-	register(command{name: "message", summary: "The adjutant message channel: message status|wait|read|release|ack|send|hold|unhold, and register|courier|card-watch|resume-goal|authority|leak-gate.", help: message.Help, ownHelp: true, subHelp: messageSubHelp(), run: runMessage})
+	register(command{name: "message", summary: "The adjutant message channel: message status|wait|read|release|ack|send|hold|unhold, and enroll|register|courier|card-watch|resume-goal|authority|leak-gate.", help: message.Help, ownHelp: true, subHelp: messageSubHelp(), run: runMessage})
 }
 
 // executable is the running binary, links resolved, for the binary setup proof.
@@ -103,7 +103,7 @@ func ownerRecordPresent(dir string) bool {
 
 // messageSubHelp is each action's `herdsman message <action> --help`.
 func messageSubHelp() map[string]string {
-	h := map[string]string{}
+	h := map[string]string{"enroll": daemon.EnrollHelp}
 	for _, a := range []string{"status", "wait", "read", "release", "ack", "send", "hold", "unhold", "register", "courier", "card-watch", "resume-goal", "authority", "leak-gate"} {
 		h[a] = message.SubHelp(a)
 	}

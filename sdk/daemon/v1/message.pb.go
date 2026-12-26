@@ -201,11 +201,13 @@ type DaemonStatusResponse struct {
 	SchemaCurrent  int32                  `protobuf:"varint,4,opt,name=schema_current,json=schemaCurrent,proto3" json:"schema_current,omitempty"`
 	SchemaExpected int32                  `protobuf:"varint,5,opt,name=schema_expected,json=schemaExpected,proto3" json:"schema_expected,omitempty"`
 	RouteCount     int32                  `protobuf:"varint,6,opt,name=route_count,json=routeCount,proto3" json:"route_count,omitempty"`
-	TaskCount      int32                  `protobuf:"varint,7,opt,name=task_count,json=taskCount,proto3" json:"task_count,omitempty"`
-	MessageCount   int32                  `protobuf:"varint,8,opt,name=message_count,json=messageCount,proto3" json:"message_count,omitempty"`
-	Digest         string                 `protobuf:"bytes,9,opt,name=digest,proto3" json:"digest,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// The task records of all projects, archived ones too. A daemon from before
+	// 1.0.0 always says 0.
+	TaskCount     int32  `protobuf:"varint,7,opt,name=task_count,json=taskCount,proto3" json:"task_count,omitempty"`
+	MessageCount  int32  `protobuf:"varint,8,opt,name=message_count,json=messageCount,proto3" json:"message_count,omitempty"`
+	Digest        string `protobuf:"bytes,9,opt,name=digest,proto3" json:"digest,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *DaemonStatusResponse) Reset() {
