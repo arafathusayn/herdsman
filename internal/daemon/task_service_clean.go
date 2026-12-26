@@ -330,6 +330,9 @@ func takeSnapshot(rec *ops.Recovery, common string) func(context.Context, wtree.
 			return "", nil, fmt.Errorf("it is kept in %s, inside the tree that it is of", records[at].Dir)
 		}
 		manifest, err := snapshot.ReadManifest(records[at].Dir)
+		if err == nil {
+			err = manifest.CheckOp(records[at].Dir, op.ID)
+		}
 		return op.ID, manifest, err
 	}
 }

@@ -65,7 +65,7 @@ func Import(ctx context.Context, src, state string) error {
 	}
 	for _, id := range m.Snapshots {
 		copied := filepath.Join(tmp, exportSnapshotDir, id)
-		err := copySnapshot(ctx, filepath.Join(src, exportSnapshotDir, id), copied)
+		err := copySnapshot(ctx, id, filepath.Join(src, exportSnapshotDir, id), copied)
 		if err == nil {
 			err = rebaseResources(copied, m.StateRoot, state)
 		}

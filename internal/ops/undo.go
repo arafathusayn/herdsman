@@ -225,6 +225,9 @@ func (r *Recovery) Undo(ctx context.Context, q UndoRequest) (*UndoResult, error)
 			ErrSnapshotMissing, rec.ID, rec.Task, rec.Dir)
 	}
 	m, err := snapshot.Verify(ctx, rec.Dir)
+	if err == nil {
+		err = m.CheckOp(rec.Dir, rec.ID)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -363,6 +366,9 @@ func (fx undoEffect) load(st Step) (*undoSpec, *SnapshotRecord, *snapshot.Manife
 		return nil, nil, nil, err
 	}
 	m, err := snapshot.ReadManifest(rec.Dir)
+	if err == nil {
+		err = m.CheckOp(rec.Dir, rec.ID)
+	}
 	if err != nil {
 		return nil, nil, nil, err
 	}

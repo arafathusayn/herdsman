@@ -192,7 +192,7 @@ func (fx exportEffect) build(ctx context.Context, op, tmp string, without []stri
 		// The folder can be a link to where somebody moved it. Its files count.
 		from, err := filepath.EvalSymlinks(s.Dir)
 		if err == nil {
-			err = copySnapshot(ctx, from, copied)
+			err = copySnapshot(ctx, s.ID, from, copied)
 		}
 		if err != nil {
 			return fmt.Errorf("export: snapshot %s: %w", s.ID, err)
@@ -212,9 +212,10 @@ func (fx exportEffect) build(ctx context.Context, op, tmp string, without []stri
 	return syncTree(tmp)
 }
 
-// copySnapshot makes a copy that stands alone. A link in it, or in its place,
-// would lead to files that are not the copy's.
-func copySnapshot(ctx context.Context, from, to string) error {
+// copySnapshot makes a copy that stands alone, of the snapshot with the id and of
+// no other. A link in it, or in its place, would lead to files that are not the
+// copy's.
+func copySnapshot(ctx context.Context, id, from, to string) error {
 	if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
 		return err
 	}
@@ -231,8 +232,11 @@ func copySnapshot(ctx context.Context, from, to string) error {
 	if err != nil {
 		return err
 	}
-	_, err = snapshot.Verify(ctx, to)
-	return err
+	m, err := snapshot.Verify(ctx, to)
+	if err != nil {
+		return err
+	}
+	return m.CheckOp(from, id)
 }
 
 // Probe reads the export's own manifest: a folder at dest from anyone else is

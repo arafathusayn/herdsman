@@ -79,6 +79,9 @@ func RecordRestoredTree(ctx context.Context, recovery *ops.Recovery, id string, 
 			return nil
 		}
 		manifest, err := snapshot.ReadManifest(record.Dir)
+		if err == nil {
+			err = manifest.CheckOp(record.Dir, record.ID)
+		}
 		if err != nil {
 			return err
 		}
