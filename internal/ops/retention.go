@@ -350,8 +350,8 @@ func capError(limit, used, need int64, oldest []SnapshotRecord) error {
 
 // admit refuses when the snapshots already held plus need exceed the cap, or
 // when the cap is already reached and a snapshot of any size could not fit. An
-// expired one that is out of reach does not count: nothing can be removed for it
-// to make room.
+// expired one that is missing and waits does not count: nothing can be removed for
+// it to make room.
 func (r *Recovery) admit(c store.Conn, limits Retention, need int64) error {
 	list, err := loadSnapshots(c)
 	if err != nil {
@@ -367,7 +367,7 @@ func (r *Recovery) admit(c store.Conn, limits Retention, need int64) error {
 	}
 	cutoff := r.cutoff(limits)
 	list = slices.DeleteFunc(list, func(s SnapshotRecord) bool {
-		if s.Created >= cutoff || r.outOfReach(&s) == nil {
+		if gone, err := s.missing(); err != nil || !gone || s.Created >= cutoff || r.outOfReach(&s) == nil {
 			return false
 		}
 		used -= s.Size
@@ -574,10 +574,11 @@ func (r *Recovery) prune(ctx context.Context, id string) error {
 
 type pruneEffect struct{ r *Recovery }
 
-// Apply removes what goes with the snapshot, then its folder and then the row, so
-// an interruption leaves a row that the retry finishes rather than a folder
-// nothing points at. A clean that needs the snapshot is a failure, and so is a
-// volume that went since the sweep looked.
+// Apply removes what goes with the snapshot, then what is in its folder, then the
+// row, and last the empty folder. So an interruption leaves a row that the retry
+// finishes, or nothing that anybody needs, and a row whose folder is missing is
+// never that of a finished removal. A clean that needs the snapshot is a failure,
+// and so is a volume that went since the sweep looked.
 func (fx pruneEffect) Apply(ctx context.Context, st Step) error {
 	rec, err := fx.r.snapshotByID(st.Spec)
 	if errors.Is(err, ErrNotFound) {
@@ -589,11 +590,8 @@ func (fx pruneEffect) Apply(ctx context.Context, st Step) error {
 	if err := fx.r.waits(rec); err != nil {
 		return err
 	}
-	err = snapshot.Remove(rec.Dir, func() error {
-		// What cannot be removed stays whole, so all are looked at first.
-		if m, err := snapshot.ReadManifest(rec.Dir); err == nil && m.Op != rec.ID {
-			return fmt.Errorf("%s is the snapshot %s, and not %s", rec.Dir, m.Op, rec.ID)
-		}
+	return snapshot.Remove(rec.Dir, rec.ID, func() error {
+		// What cannot be removed stays whole, so both are looked at first.
 		if _, _, err := rec.kept(); err != nil && !errors.Is(err, errNotItsOwn) {
 			return err
 		}
@@ -601,13 +599,11 @@ func (fx pruneEffect) Apply(ctx context.Context, st Step) error {
 			return err
 		}
 		return fx.dropKept(ctx, rec)
-	})
-	if err != nil {
-		return err
-	}
-	return fx.r.eng.tx(func(c store.Conn) error {
-		_, err := c.Exec("DELETE FROM snapshots WHERE id = ?", st.Spec)
-		return err
+	}, func() error {
+		return fx.r.eng.tx(func(c store.Conn) error {
+			_, err := c.Exec("DELETE FROM snapshots WHERE id = ?", st.Spec)
+			return err
+		})
 	})
 }
 

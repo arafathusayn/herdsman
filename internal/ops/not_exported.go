@@ -2,8 +2,6 @@ package ops
 
 import (
 	"context"
-	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -52,10 +50,8 @@ func notExported(ctx context.Context, snapshots []SnapshotRecord) []NotExported 
 // can have more.
 func (s *SnapshotRecord) setAside(ctx context.Context) (folders []string, unknown string, err error) {
 	kept, owner, err := s.kept()
-	if kept != "" {
-		if link := brokenLink(kept); link != "" {
-			err = fmt.Errorf("the link %s leads to a place that is not there", link)
-		}
+	if _, notFound := s.unchecked(); notFound != nil {
+		err = notFound
 	}
 	if err != nil || owner == nil {
 		return nil, kept, err
@@ -85,18 +81,4 @@ func (s *SnapshotRecord) setAside(ctx context.Context) (folders []string, unknow
 		}
 	}
 	return folders, "", nil
-}
-
-// brokenLink returns the link on the way to the path that leads to nothing, or
-// "". What it leads to can be on a volume that is not connected.
-func brokenLink(path string) string {
-	for ; path != filepath.Dir(path); path = filepath.Dir(path) {
-		if _, err := os.Lstat(path); err == nil {
-			if _, err := os.Stat(path); nothingThere(err) {
-				return path
-			}
-			return ""
-		}
-	}
-	return ""
 }

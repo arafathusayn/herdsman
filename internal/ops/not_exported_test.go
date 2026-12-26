@@ -71,8 +71,8 @@ func TestExportNamesTheRepositoriesThatItLeavesWhereTheyAre(t *testing.T) {
 	if len(got) != 7 || got[2].Problem == "" || got[3].Problem == "" {
 		t.Fatalf("got %+v", got)
 	}
-	if !strings.Contains(got[3].Problem, awayAt) {
-		t.Errorf("the link that leads nowhere is not named: %q", got[3].Problem)
+	if !strings.Contains(got[3].Problem, "leads through a link") {
+		t.Errorf("the problem of a link that leads nowhere: %q", got[3].Problem)
 	}
 	got[2].Problem, got[3].Problem = "", ""
 	want := []ops.NotExported{

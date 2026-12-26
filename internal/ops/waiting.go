@@ -11,14 +11,11 @@ import (
 	"syscall"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
+	"github.com/arafathusayn/herdsman/internal/snapshot"
 )
 
-// errWaiting means that a snapshot, or what is kept with it, can be on a volume
-// that is not connected. Only its record says what is to be removed there.
-var errWaiting = errors.New("it can be on a volume that is not connected")
-
-// waits returns errWaiting for a snapshot that is out of reach, unless somebody
-// said that it is gone for good.
+// waits says why an expired snapshot cannot be removed yet, or nil. Only its
+// record says what is to be removed where, so it stays until then.
 func (r *Recovery) waits(rec *SnapshotRecord) error {
 	err := r.outOfReach(rec)
 	if err == nil {
@@ -34,32 +31,101 @@ func (r *Recovery) waits(rec *SnapshotRecord) error {
 	return errors.Join(err, saidErr)
 }
 
-// outOfReach returns errWaiting when nothing is where the snapshot was and the
-// place does not show that it is gone. That shows when the repository or the
-// state directory that kept it is there, when something else is in the way, and
-// when the project was removed from a folder that is in use. It also returns
-// errWaiting when a link on the way to the snapshot, or to what is kept with it,
-// leads to nothing.
+// outOfReach returns an error unless the snapshot is there, with what is kept
+// with it, or its place shows that it is gone. What is there and is not known to
+// be the snapshot is somebody else's.
 func (r *Recovery) outOfReach(rec *SnapshotRecord) error {
-	places := []string{rec.Dir}
-	if kept, _, _ := rec.kept(); kept != "" {
-		places = append(places, kept, rec.trashedTree())
-	}
-	for _, place := range places {
-		if link := brokenLink(place); link != "" {
-			return fmt.Errorf("%w: the link %s leads to nothing; connect the volume, or remove the link if what it led to is gone for good", errWaiting, link)
+	if gone, err := rec.missing(); err != nil {
+		return nil // The step fails with it.
+	} else if gone && !r.isGone(rec.Dir) {
+		return fmt.Errorf("nothing is at %s, which can be on a volume that is not connected; connect the volume, or, if the snapshot is gone for good, say so with herdsman export <destination> --leave-out %s", rec.Dir, rec.ID)
+	} else if !gone {
+		if err := snapshot.CheckIs(rec.Dir, rec.ID); err != nil {
+			return fmt.Errorf("%w; it is left alone: remove the folder yourself if nothing in it is needed", err)
+		}
+		if snapshot.PartlyRemoved(rec.Dir) {
+			return nil // What was kept with it went first.
 		}
 	}
-	if _, err := os.Stat(rec.Dir); !errors.Is(err, fs.ErrNotExist) {
-		return nil
+	if kept, err := rec.unchecked(); err != nil {
+		return fmt.Errorf("%s: %w; connect the volume, or, if nothing was set aside there, remove %s yourself and say that it is gone for good with herdsman export <destination> --leave-out %s", kept, err, rec.Dir, rec.ID)
 	}
-	if inside, err := insideFolder(r.opt.StateDir, rec.Dir); err == nil && inside {
-		return nil
+	return nil
+}
+
+// unchecked returns the place where repositories are set aside with the snapshot,
+// and an error, when none are found there and the way to it leads elsewhere: a
+// volume that is not connected can have them.
+func (s *SnapshotRecord) unchecked() (string, error) {
+	common, _ := s.place()
+	kept, owner, _ := s.kept()
+	if kept == "" || owner != nil || !apart(common, kept) {
+		return "", nil
 	}
-	if common := keeperOf(rec.Dir); common != "" && (isRepository(common) || projectRemoved(common)) {
-		return nil
+	return kept, errors.New("whether repositories were set aside here cannot be checked, because the way there leads through a link or to another volume, and nothing of the snapshot is there")
+}
+
+// isGone says whether the place of a missing snapshot shows that it is gone. It
+// does when the repository or the state directory that kept it is there and has it
+// on its own volume, and, on a path without links, when something else is in the
+// way or the project was removed from a folder that is in use.
+func (r *Recovery) isGone(dir string) bool {
+	if rel, err := filepath.Rel(r.opt.StateDir, dir); err == nil && filepath.IsLocal(rel) {
+		return goneFrom(r.opt.StateDir, dir)
 	}
-	return fmt.Errorf("%w: nothing is at %s; connect the volume, or, if it is gone for good, say so with herdsman export <destination> --leave-out %s", errWaiting, rec.Dir, rec.ID)
+	common := keeperOf(dir)
+	if common != "" && isRepository(common) {
+		return goneFrom(common, dir)
+	}
+	way, err := foldersOnTheWay(dir)
+	if slices.ContainsFunc(way, func(at fs.FileInfo) bool { return at.Mode()&fs.ModeSymlink != 0 }) {
+		return false
+	}
+	return errors.Is(err, syscall.ENOTDIR) || common != "" && projectRemoved(common)
+}
+
+// goneFrom says whether something that is missing in the folder is gone from it.
+// It can be elsewhere when the way there leads elsewhere, or ends in a folder
+// that is not in use: that can be an empty mount point.
+func goneFrom(folder, missing string) bool {
+	if apart(folder, missing) {
+		return false
+	}
+	for at := filepath.Dir(missing); at != filepath.Clean(folder) && at != filepath.Dir(at); at = filepath.Dir(at) {
+		if exists(at) {
+			return inUse(at)
+		}
+	}
+	return true
+}
+
+// apart says whether the way from a folder to a path in it leads through a link
+// or to another volume, as far as anything is there.
+func apart(folder, path string) bool {
+	own, err := os.Stat(folder)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(folder, path)
+	if err != nil {
+		return true
+	}
+	at := folder
+	for part := range strings.SplitSeq(rel, string(filepath.Separator)) {
+		at = filepath.Join(at, part)
+		info, err := os.Lstat(at)
+		if nothingThere(err) {
+			return false
+		}
+		if err != nil || info.Mode()&fs.ModeSymlink != 0 || !sameVolume(own, info) {
+			return true
+		}
+	}
+	return false
+}
+
+func sameVolume(a, b fs.FileInfo) bool {
+	return a.Sys().(*syscall.Stat_t).Dev == b.Sys().(*syscall.Stat_t).Dev
 }
 
 // keeperOf returns the common folder of the repository that a snapshot in the
@@ -102,7 +168,7 @@ func inUse(folder string) bool {
 	}
 	return slices.ContainsFunc(entries, func(entry fs.DirEntry) bool {
 		info, err := entry.Info()
-		if err != nil || strings.HasPrefix(entry.Name(), ".") || info.Sys().(*syscall.Stat_t).Dev != own.Sys().(*syscall.Stat_t).Dev {
+		if err != nil || strings.HasPrefix(entry.Name(), ".") || !sameVolume(own, info) {
 			return false
 		}
 		if !info.IsDir() {

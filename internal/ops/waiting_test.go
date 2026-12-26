@@ -2,7 +2,6 @@ package ops_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -74,6 +73,21 @@ func TestSweepWaitsForAVolumeThatIsNotConnected(t *testing.T) {
 		"a link leads the set-aside repositories to the volume": {link("trash"), func(t *testing.T, at place) func() {
 			return away(t, at.volume)
 		}},
+		"a link leads the snapshots to an empty mount point": {link("snapshots"), func(t *testing.T, at place) func() {
+			return leave(t, at.volume)
+		}},
+		"a link leads the snapshots to another volume": {link("snapshots"), func(t *testing.T, at place) func() {
+			return leave(t, at.volume, "theirs")
+		}},
+		"a link leads the set-aside repositories to an empty mount point": {link("trash"), func(t *testing.T, at place) func() {
+			return leave(t, at.volume)
+		}},
+		"a link leads the set-aside repositories to another volume": {link("trash"), func(t *testing.T, at place) func() {
+			return leave(t, at.volume, "theirs")
+		}},
+		"the snapshots are the volume": {nil, func(t *testing.T, at place) func() {
+			return leave(t, filepath.Join(at.repo, ".git", "herdsman", "snapshots"))
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			now := time.Unix(1_000_000, 0)
@@ -119,6 +133,9 @@ func TestSweepWaitsForAVolumeThatIsNotConnected(t *testing.T) {
 			}
 
 			connect()
+			if _, err := os.Stat(filepath.Join(kept, "git/modules/dep/objects")); err != nil {
+				t.Errorf("what was set aside went before the snapshot: %v", err)
+			}
 			if gone, err := r.rec.Sweep(ctx); err != nil || !slices.Equal(gone, []string{id}) {
 				t.Fatalf("pruned %v, %v; want %s", gone, err, id)
 			}
@@ -138,7 +155,7 @@ func TestSweepWaitsForAVolumeThatIsNotConnected(t *testing.T) {
 func TestSweepForgetsASnapshotThatIsGone(t *testing.T) {
 	for name, lose := range map[string]func(t *testing.T, repo, dir string){
 		"its folder":           func(t *testing.T, _, dir string) { mustNot(t, os.RemoveAll(dir)) },
-		"all snapshots":        func(t *testing.T, _, dir string) { mustNot(t, os.RemoveAll(filepath.Dir(dir))) },
+		"all that was kept":    func(t *testing.T, _, dir string) { mustNot(t, os.RemoveAll(filepath.Dir(filepath.Dir(dir)))) },
 		"the git folder":       func(t *testing.T, repo, _ string) { mustNot(t, os.RemoveAll(filepath.Join(repo, ".git"))) },
 		"the project":          func(t *testing.T, repo, _ string) { mustNot(t, os.RemoveAll(repo)) },
 		"a file in its place":  func(t *testing.T, repo, _ string) { mustNot(t, os.RemoveAll(repo)); write(t, repo, "") },
@@ -150,6 +167,7 @@ func TestSweepForgetsASnapshotThatIsGone(t *testing.T) {
 			repo, tree := dirtyWorktree(t)
 			id := snapshotOf(t, r, "t1", tree)
 			now = now.Add(2 * time.Hour)
+			snapshotOf(t, r, "t2", tree) // An empty folder could be a mount point.
 			lose(t, repo, snapshotRecord(t, r, id).Dir)
 			if gone, err := r.rec.Sweep(context.Background()); err != nil || !slices.Equal(gone, []string{id}) {
 				t.Errorf("pruned %v, %v; want %s", gone, err, id)
@@ -204,29 +222,4 @@ func TestASnapshotThatWaitsTakesNoRoom(t *testing.T) {
 		t.Errorf("after it expired: %v", err)
 	}
 	snapshotRecord(t, r, id)
-}
-
-// Another volume can be at the place by now.
-func TestSweepLeavesAFolderThatIsNotTheSnapshot(t *testing.T) {
-	now := time.Unix(1_000_000, 0)
-	r := newRig(t, rigOptions{retention: ops.Retention{Undo: time.Hour}, now: func() time.Time { return now }})
-	_, tree := dirtyWorktree(t)
-	id := snapshotOf(t, r, "t1", tree)
-	now = now.Add(2 * time.Hour)
-	name := filepath.Join(snapshotRecord(t, r, id).Dir, snapshot.ManifestName)
-	var manifest map[string]any
-	mustNot(t, json.Unmarshal([]byte(read(t, name)), &manifest))
-	saved := read(t, name)
-	manifest["op"] = "another"
-	raw, err := json.Marshal(manifest)
-	mustNot(t, err)
-	write(t, name, string(raw))
-	if gone, err := r.rec.Sweep(context.Background()); err == nil || len(gone) != 0 || !strings.Contains(err.Error(), id) {
-		t.Errorf("pruned %v, %v", gone, err)
-	}
-	snapshotRecord(t, r, id)
-	write(t, name, saved)
-	if gone, err := r.rec.Sweep(context.Background()); err != nil || len(gone) != 1 {
-		t.Errorf("pruned %v, %v", gone, err)
-	}
 }

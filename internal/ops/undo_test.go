@@ -1483,6 +1483,7 @@ func (r *rig) seedSnapshot(t *testing.T, id string, size int64) string {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	write(t, filepath.Join(dir, snapshot.ManifestName), fmt.Sprintf(`{"schema":"1.0.0","op":%q}`, id))
 	if _, err := r.db.Exec("INSERT INTO snapshots(id, task, dir, repo, size, created) VALUES (?,?,?,?,?,?)", id, "seed", dir, "", size, 1); err != nil {
 		t.Fatal(err)
 	}

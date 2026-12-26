@@ -184,8 +184,18 @@ func writeManifest(dir string, m *Manifest) error {
 
 // ReadManifest loads a snapshot's manifest and refuses a format of another
 // major version.
-func ReadManifest(dir string) (*Manifest, error) {
-	raw, err := os.ReadFile(filepath.Join(dir, ManifestName))
+func ReadManifest(dir string) (*Manifest, error) { return readManifest(dir, ManifestName) }
+
+// CheckOp fails when the snapshot in the folder is not that of the operation.
+func (m *Manifest) CheckOp(folder, op string) error {
+	if m.Op != op {
+		return fmt.Errorf("%s holds the snapshot %q, and not %s", folder, m.Op, op)
+	}
+	return nil
+}
+
+func readManifest(dir, name string) (*Manifest, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, name))
 	if err != nil {
 		return nil, err
 	}

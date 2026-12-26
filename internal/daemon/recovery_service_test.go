@@ -482,7 +482,7 @@ func TestTheHourlySweepPrunesExpiredSnapshots(t *testing.T) {
 	sweepEvery = 10 * time.Millisecond
 	h := newHarness(t)
 	dir := filepath.Join(shortDir(t), "old")
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	if err := errors.Join(os.Mkdir(dir, 0o700), os.WriteFile(filepath.Join(dir, snapshot.ManifestName), []byte(`{"schema":"1.0.0","op":"old"}`), 0o600)); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.d.ops.Read(func(c store.Conn) error {
@@ -497,16 +497,14 @@ func TestTheHourlySweepPrunesExpiredSnapshots(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(list) == 0 {
+		_, stat := os.Stat(dir) // The folder goes right after the record.
+		if len(list) == 0 && os.IsNotExist(stat) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("still held: %+v", list)
+			t.Fatalf("still held: %+v, folder: %v", list, stat)
 		}
 		time.Sleep(10 * time.Millisecond)
-	}
-	if _, err := os.Stat(dir); !os.IsNotExist(err) {
-		t.Fatalf("folder stayed: %v", err)
 	}
 }
 
