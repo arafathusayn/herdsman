@@ -1,5 +1,3 @@
-//go:build acceptance
-
 // Package drills is the real-platform gate for moving an account to a clean
 // machine: a real export, a real import into absent state, a real snapshot
 // restore, and a real SIGKILL in the middle of the export followed by a fresh
@@ -23,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/arafathusayn/herdsman/acceptance/internal/modelcheck"
+	"github.com/arafathusayn/herdsman/internal/agenttest"
 	"github.com/arafathusayn/herdsman/internal/daemon"
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/ops"
@@ -42,7 +41,7 @@ func TestMain(m *testing.M) {
 	if spec := os.Getenv(killEnv); spec != "" {
 		os.Exit(killChild(spec))
 	}
-	os.Exit(m.Run())
+	os.Exit(agenttest.Main(m))
 }
 
 // killChild is the re-executed test binary: it journals a real export and
@@ -160,6 +159,9 @@ type manifest struct {
 	StateRoot string   `json:"state_root"`
 	Snapshots []string `json:"snapshots"`
 }
+
+// importable is the rule of ops.Import: it reads every 1.x export.
+func importable(schema string) bool { return strings.HasPrefix(schema, "1.") }
 
 // driver replays the export and import model against real production calls.
 type driver struct {
@@ -385,7 +387,7 @@ func (d *driver) exportNow(t *testing.T) {
 	if state != "written" {
 		t.Fatalf("export manifest state %q", state)
 	}
-	if m.Schema != "1.0.0" {
+	if !importable(m.Schema) {
 		t.Fatalf("export schema %q", m.Schema)
 	}
 	if m.Digest != d.barrierDigest {
@@ -435,7 +437,7 @@ func (d *driver) recoverNow(t *testing.T) {
 func (d *driver) exportChecks(t *testing.T) {
 	t.Helper()
 	m, state := d.readManifest(t)
-	if state != "written" || m.Schema != "1.0.0" {
+	if state != "written" || !importable(m.Schema) {
 		t.Fatalf("recovered manifest state %q schema %q", state, m.Schema)
 	}
 	if m.Digest != d.barrierDigest {
@@ -1288,7 +1290,7 @@ func TestRestoreFromExportOnACleanMachine(t *testing.T) {
 		t.Fatalf("after export = %s", got)
 	}
 	m, state := d.readManifest(t)
-	if state != "written" || m.Schema != "1.0.0" {
+	if state != "written" || !importable(m.Schema) {
 		t.Fatalf("manifest state %s schema %q", state, m.Schema)
 	}
 	if m.Digest != d.barrierDigest || !slices.Equal(m.Snapshots, d.barrierSnaps) {

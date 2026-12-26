@@ -1,6 +1,8 @@
 package config
 
 import (
+	"runtime"
+
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 	"google.golang.org/protobuf/proto"
 )
@@ -8,12 +10,24 @@ import (
 // SchemaVersion is the contract version this build writes and understands.
 const SchemaVersion = "1.0.0"
 
-// NewFileBackend is the execution backend a new config file names. It is
-// written into new files only and is never a default of Load: a file without a
-// [runtime] backend falls back to the installation default, so an existing
-// file keeps the backend it has. New files select core explicitly; the TUI
-// remains available through an explicit backend setting.
-const NewFileBackend = "herdr-core"
+// The machine a new file is written on; tests replace them.
+var platformOS, platformArch = runtime.GOOS, runtime.GOARCH
+
+// CorePlatform is where herdr-core and its app are supported: macOS on Apple
+// silicon.
+func CorePlatform(goos, goarch string) bool { return goos == "darwin" && goarch == "arm64" }
+
+// NewBackend is the execution backend that a new installation records and a
+// new config file names on a machine: herdr-core where it is supported, else
+// the Herdr TUI. It is never a default of Load: a file without a [runtime]
+// backend falls back to the installation default, so an existing file keeps
+// the backend it has.
+func NewBackend(goos, goarch string) string {
+	if CorePlatform(goos, goarch) {
+		return "herdr-core"
+	}
+	return "herdr-tui"
+}
 
 // Defaults returns the settings used when nothing overrides them. It is the
 // one place a default is written.
@@ -54,7 +68,7 @@ func Defaults() *configv1.Config {
 // is visible where it applies. UpdateFile never adds it.
 func NewFile() *configv1.Config {
 	c := fileDefaults()
-	c.Runtime = &configv1.Runtime{Backend: proto.String(NewFileBackend)}
+	c.Runtime = &configv1.Runtime{Backend: proto.String(NewBackend(platformOS, platformArch))}
 	return c
 }
 

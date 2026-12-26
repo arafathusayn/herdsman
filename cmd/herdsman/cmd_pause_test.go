@@ -107,6 +107,22 @@ func TestConfirmNeedsAYesOnATerminal(t *testing.T) {
 	}
 }
 
+func TestRouteStatusOfAFailedStart(t *testing.T) {
+	s := start("harbor", "/r/.herdsman/harbor-2026-11-09")
+	for _, c := range []struct{ control, state, want string }{
+		{"running", "failed", "route harbor: not running (start failed)\n"},
+		{"running", "done", "route harbor: running (start done)\n"},
+		{"stopped", "failed", "route harbor: stopped (start failed)\n"},
+	} {
+		s.Control, s.State = c.control, c.state
+		var b bytes.Buffer
+		routeStatusText(&b, s)
+		if !strings.HasPrefix(b.String(), c.want) {
+			t.Errorf("%s, start %s: %s", c.control, c.state, b.String())
+		}
+	}
+}
+
 func TestRouteStatusReportsAPendingPair(t *testing.T) {
 	s := start("harbor", "/r/.herdsman/harbor-2026-11-09")
 	s.Control, s.State = "running", "stopped"

@@ -1,7 +1,6 @@
 name: acceptance
 
-# Runs on release candidates, not on every push: the suite fails until every
-# gate it lists has been written.
+# Runs on every version tag, not on every push.
 on:
   workflow_dispatch:
   push:
@@ -15,7 +14,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+          # GitHub's Macs have no herdr-core. Its gate runs on a Mac that does.
+          - os: macos-latest
+            lacks: herdr-core
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -30,4 +33,4 @@ jobs:
           sudo apt-get install -y lsof btrfs-progs
           docker pull alpine:3
       - name: Run the suite
-        run: make acceptance
+        run: make acceptance LACKS=${{ matrix.lacks }}

@@ -4,7 +4,8 @@ What each platform promises to `make acceptance`. The suite reads the table belo
 
 - `provided`: the suite probes the capability before any gate that needs it. A failed probe fails the run.
 - `absent`: gates that need the capability are skipped and reported by name, with the capability that caused it.
-- A capability with no row is an error for any gate that needs it. No other condition may skip a gate, and a test that skips itself fails the run.
+- A capability with no row is an error for any gate that needs it. A test that skips itself fails the run.
+- `make acceptance LACKS=<capability>` names a capability that the platform provides and this one machine does not have. Its gates are skipped and reported by name. The run refuses a capability that is not `provided` on the platform, and one that works on the machine. No other condition may skip a gate.
 
 | Capability | darwin | linux | How it is checked |
 | --- | --- | --- | --- |
@@ -18,10 +19,14 @@ What each platform promises to `make acceptance`. The suite reads the table belo
 | `herdr-core` | provided | absent | `hc --version` answers; a gate starts its own private core and never the user's |
 | `herdr-app` | provided | absent | `herdr-app` is on the path; nothing runs it, so no window opens |
 
-Docker is declared absent on macOS because the hosted macOS runners have no container engine.
+Docker is declared absent on macOS because the hosted macOS runners have no container engine. They do not have `hc` either, but herdr-core is what a new installation on a Mac with Apple silicon uses, so it stays `provided` and `.github/workflows/acceptance.yml` names it with `LACKS`. The core gate runs on a Mac that has `hc`.
 
 herdr-core and its app are claimed for macOS on Apple silicon only, so both are declared absent on Linux, and on an Intel Mac both probes fail with that reason. The core gate runs the installed `hc` in a session of its own, with every XDG directory under a temporary folder, and stops it at the end. It never opens the app: app behaviour is proved with the fake app in `internal/runtime/core` and `internal/route`.
 
 Gates run with a scratch `HOME` and no login tokens. Stand-ins for `gh`, `claude` and `codex` come first on `PATH` and record any call, and a recorded call fails the gate, so a result cannot depend on what the machine has installed or logged in to.
+
+The package `acceptance/landing` is not in the suite. It tests the landing rules and the GitHub backend in `internal/landing`, and no command of herdsman lands or merges a change, so its results say nothing about what a release does. Run it with `go test -tags acceptance ./acceptance/landing`.
+
+The two budget gates run the limits of `internal/policy` directly. No command applies them, and the settings for them are marked as not enforced.
 
 The separate package `acceptance/restricted` needs `git` with `clone --reference --dissociate` and `maintenance run`. Its folder sandbox gate also needs `codex` with its `sandbox` command, and is skipped by name when `codex` is not on the path.

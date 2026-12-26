@@ -20,7 +20,9 @@ The repositories that clean keeps with a snapshot, those of submodules and of a
 task's own clone, are not in it: they stay in the project's repository. The
 export names each and where it is on standard error, in its export.json and with
 --json. Copy them yourself before you delete the project: work that was never
-pushed can be only there. An undo from the export says what to fetch.
+pushed can be only there. An undo from the export says what to fetch. A daemon
+from before 1.0.0 cannot name them: the export then warns, and --json has
+"repositories_checked": false.
 
 A snapshot whose folder is missing stops the export, which names all of them:
 connect the volume that they are on and export again. If they are gone for good,
@@ -77,13 +79,17 @@ func runExport(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stderr, "herdsman: warning: not in the export: %s, which clean set aside with snapshot %s of task %s; copy it yourself before you delete the project, because work that was never pushed can be only there\n", what, r.GetSnapshot(), r.GetTask())
 	}
+	if !result.GetRepositoriesChecked() {
+		fmt.Fprintln(stderr, "herdsman: warning: the daemon that runs is older and cannot say which Git repositories, set aside by clean with a snapshot, are not in the export; keep them yourself, or run herdsman daemon restart and export again")
+	}
 	if *asJSON {
 		data, err := json.Marshal(struct {
 			Operation     string                  `json:"operation"`
 			Destination   string                  `json:"destination"`
 			LostSnapshots []lostSnapshot          `json:"lost_snapshots"`
 			NotExported   []repositoryNotExported `json:"repositories_not_exported"`
-		}{result.GetOperationId(), dest, lost, not})
+			Checked       bool                    `json:"repositories_checked"`
+		}{result.GetOperationId(), dest, lost, not, result.GetRepositoriesChecked()})
 		if err != nil {
 			return fail(stderr, err)
 		}

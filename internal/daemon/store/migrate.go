@@ -9,9 +9,12 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"syscall"
+
+	"github.com/arafathusayn/herdsman/sdk/config"
 )
 
 // The numbered migration files are the only DDL in the program (design
@@ -28,6 +31,13 @@ var runSQL string
 // BuildVersion is the herdsman version written to meta.created_by and
 // meta.migrated_by.<n>; the daemon sets it before its first Open.
 var BuildVersion = "dev"
+
+// NewBackend is the installation default a new account store records: the
+// backend this machine supports. Tests replace it.
+var NewBackend = config.NewBackend(runtime.GOOS, runtime.GOARCH)
+
+// installationMigration is the account migration that writes the default.
+const installationMigration = "0005_runtime.sql"
 
 // Schema refusals (design section 1.1). Each error wraps one of them.
 var (
@@ -167,6 +177,13 @@ func migrate(c Conn, dbPath string, kind Kind, fsys fs.FS) error {
 		err := c.Tx(func(c Conn) error {
 			if err := execScript(c, m.sql); err != nil {
 				return err
+			}
+			// The migration is the same on every machine and writes
+			// herdr-core; the choice for this one is made beside it.
+			if kind == KindAccount && m.name == installationMigration && v == 0 {
+				if _, err := c.Exec("UPDATE installation SET v = ? WHERE source = ?", NewBackend, DefaultFromNewStore); err != nil {
+					return err
+				}
 			}
 			if m.version == 1 {
 				if _, err := c.Exec("INSERT INTO meta(k, v) VALUES ('kind', ?), ('created_by', ?)", string(kind), BuildVersion); err != nil {

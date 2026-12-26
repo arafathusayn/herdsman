@@ -1,6 +1,6 @@
 // Command acceptance runs the real-platform gates as one suite and fails unless
 // each gate either passed or was skipped by a capability that requirements.md
-// declares absent on this platform.
+// declares absent on this platform, or that -lacks names.
 package main
 
 import (
@@ -26,8 +26,9 @@ type Gate struct {
 	Needs   []string
 }
 
-// Gates is the whole suite. A gate whose test does not exist yet stays listed
-// and fails the run: an unwritten gate must never look like a passed one.
+// Gates is the whole suite. A gate whose test does not exist fails the run, and
+// TestEveryGateNamesATestThatExists. requirements.md says which tests of this
+// folder are not in the list, and why.
 var Gates = []Gate{
 	{Name: "teardown-overlapping-owners", Package: "./acceptance/teardown", Test: "TestOneTasksTeardownLeavesEverythingElse", Needs: []string{"ps", "lsof", "signals"}},
 	{Name: "teardown-verb", Package: "./acceptance/teardown", Test: "TestTheVerbStopsWhatItRecorded", Needs: []string{"ps", "lsof", "signals"}},
@@ -44,9 +45,6 @@ var Gates = []Gate{
 	{Name: "clean-failed-snapshot", Package: "./acceptance/clean", Test: "TestAFailedSnapshotRefusesDeletion"},
 	{Name: "clean-undo-verb", Package: "./acceptance/recovery", Test: "TestUndoVerbRestoresWhatCleanTook"},
 	{Name: "restore-without-source", Package: "./acceptance/recovery", Test: "TestRestoreNeedsNoSourceRepository"},
-	{Name: "merge-moved-target", Package: "./acceptance/landing", Test: "TestMovedTargetStopsExactLanding"},
-	{Name: "merge-stale-review", Package: "./acceptance/landing", Test: "TestWhitespaceEditInvalidatesReview"},
-	{Name: "merge-lost-response", Package: "./acceptance/landing", Test: "TestLostResponseLandsOnce"},
 	{Name: "restricted-maintenance", Package: "./acceptance/restricted", Test: "TestTaskSurvivesSourceCleanup"},
 	{Name: "drill-export-restore", Package: "./acceptance/drills", Test: "TestRestoreFromExportOnACleanMachine"},
 	{Name: "core-launch-registers", Package: "./acceptance/core", Test: "TestRealCoreLaunchRegistersAndStops", Needs: []string{"herdr-core", "ps", "signals"}},
@@ -263,6 +261,7 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	names := flags.String("gate", "", "comma-separated gate names to run (default: every gate)")
 	list := flags.Bool("list", false, "print the gate names and exit")
+	lacks := flags.String("lacks", "", "comma-separated capabilities that this machine does not have; their gates are skipped by name")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -282,13 +281,18 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "acceptance:", err)
 		return 2
 	}
+	known := probes()
+	if err := reqs.Lack(runtime.GOOS, *lacks, known); err != nil {
+		fmt.Fprintln(stderr, "acceptance:", err)
+		return 2
+	}
 	goEnv, err := goEnvironment()
 	if err != nil {
 		fmt.Fprintln(stderr, "acceptance:", err)
 		return 1
 	}
 	suite := &Suite{
-		Requirements: reqs, GOOS: runtime.GOOS, Probes: probes(), Gates: gates,
+		Requirements: reqs, GOOS: runtime.GOOS, Probes: known, Gates: gates,
 		Exec: func(ctx context.Context, gate Gate) Result { return execGate(ctx, gate, goEnv) },
 	}
 	results := suite.Run(context.Background())

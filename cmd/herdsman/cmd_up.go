@@ -61,8 +61,9 @@ restricted profile it is the default and auto is refused.
 Without it the config file's [runtime] backend decides, then the installation
 default (herdsman runtime default). A route that exists keeps its own backend.
 A second up on the same route picks up where the first stopped.
-herdr-core is the default of a new installation; [runtime.core] experimental
-is accepted without effect. On herdr-core, up runs no herdr command and types
+A new installation starts on herdr-core on a Mac with Apple silicon and on
+herdr-tui on any other machine; [runtime.core] experimental is accepted
+without effect. On herdr-core, up runs no herdr command and types
 into no terminal. Before it starts, it prints each agent's steps that will
 need a person, as runtime doctor reports each harness. It stops for a person,
 exits 1 and says "waiting for a person": until the herdr app has shown the
@@ -221,10 +222,20 @@ func runUp(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	backend, experiment, err := upBackend(ctx, sdk, repo, f)
+	report, err := upBackend(ctx, sdk, repo, f)
 	if err != nil {
 		fmt.Fprintln(stderr, "herdsman up:", err)
 		return 1
+	}
+	backend, experiment := report.GetSelection().GetBackend(), report.GetSelection().GetExperiment()
+	if unchosen, unavailable := upUnchosen(report); unchosen != "" {
+		fmt.Fprintln(stderr, "herdsman up:", unchosen)
+		if unavailable != "" && !f.dryRun {
+			// A route keeps the backend it started on, so one that cannot
+			// start is not recorded.
+			fmt.Fprintln(stderr, "herdsman up: nothing was started:", unavailable)
+			return 1
+		}
 	}
 	if experiment != "" {
 		// Said once per run, as every experimental surface is.
@@ -286,22 +297,40 @@ func runUp(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 const backendCore = "herdr-core"
 
 // upBackend asks the daemon which backend this start runs on: the flag, the
-// config file, the installation default, or the backend the route has; and
-// the line to say when that backend ships as an experiment.
-func upBackend(ctx context.Context, sdk *client.Client, repo string, f upFlags) (backend, experiment string, err error) {
+// config file, the installation default, or the backend the route has. The
+// report it returns names one.
+func upBackend(ctx context.Context, sdk *client.Client, repo string, f upFlags) (*daemonv1.RuntimeServiceDoctorResponse, error) {
 	report, err := sdk.Runtime.Doctor(ctx, &daemonv1.RuntimeServiceDoctorRequest{Repo: repo, ConfigPath: f.config, Backend: f.backend, Route: &corev1.RouteId{Value: f.route}})
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
 	if report.GetSelection().GetBackend() == "" {
 		for _, c := range report.GetChecks() {
 			if c.GetName() == "selection" {
-				return "", "", errors.New(c.GetDetail())
+				return nil, errors.New(c.GetDetail())
 			}
 		}
-		return "", "", errors.New("the daemon selected no backend")
+		return nil, errors.New("the daemon selected no backend")
 	}
-	return report.GetSelection().GetBackend(), report.GetSelection().GetExperiment(), nil
+	return report, nil
+}
+
+// upUnchosen is the doctor's line when this start takes its backend from an
+// installation default that nobody chose and this machine does not support,
+// and why the backend cannot run when it does not answer either.
+func upUnchosen(report *daemonv1.RuntimeServiceDoctorResponse) (line, unavailable string) {
+	if report.GetSelection().GetSource() != "installation" {
+		return "", ""
+	}
+	for _, c := range report.GetChecks() {
+		if c.GetName() == "installation-default" && c.GetState() == "warn" {
+			line = c.GetDetail()
+		}
+		if c.GetName() == "backend" && c.GetState() == "fail" {
+			unavailable = c.GetDetail()
+		}
+	}
+	return line, unavailable
 }
 
 // admitStated refuses a start in repo that would run under a looser policy
@@ -409,7 +438,7 @@ func upDoctor(ctx context.Context, repo, socket string, stdout io.Writer) error 
 	}
 	if doctor.Failed(checks) {
 		for _, c := range checks {
-			fmt.Fprintf(stdout, "%v\n", c)
+			fmt.Fprintf(stdout, "%s %s %s\n", c.Level, c.Name, c.Detail)
 		}
 		return errors.New("doctor found a failed check; fix it and run up again")
 	}

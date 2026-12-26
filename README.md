@@ -110,7 +110,7 @@ Purple is planning with you, blue is agents at work, grey is the orchestrator as
 
 - **Worktree commands**. `new`, `go`, `ls`, `diff`, `commit`, `each` and `teardown` work on a task's worktree by name. `teardown` stops only what the task owns.
 - **One-command start**. `herdsman up` starts a route and picks up where it stopped when you run it again.
-- **herdr-core by default**. New installations use `backend = "herdr-core"` in `[runtime]`: each agent runs as a herdr-core terminal shown in the herdr app. Agents pull their instructions as notices and nothing is typed into their terminals; `up` names the steps that need a person first. Existing installations retain their stored backend. The Herdr TUI remains an explicit alternative backend and an optional view of core executions ([release notes](docs/releases/v0.11.0.md)).
+- **herdr-core by default on Apple silicon**. New installations on a Mac with Apple silicon use `backend = "herdr-core"` in `[runtime]`; on Linux and an Intel Mac, where herdr-core is not supported, they use `herdr-tui`. On herdr-core each agent runs as a herdr-core terminal shown in the herdr app. Agents pull their instructions as notices and nothing is typed into their terminals; `up` names the steps that need a person first. Existing installations retain their stored backend. The Herdr TUI remains an explicit alternative backend and an optional view of core executions ([release notes](docs/releases/v1.0.0.md)).
 - **Cost and traces**. `cost` reports the tokens that harnesses measured, and `trace` exports a route's spans as OpenTelemetry.
 
 **Build on it**
@@ -126,7 +126,7 @@ Purple is planning with you, blue is agents at work, grey is the orchestrator as
 
 **1. Install herdr and your harnesses.** Get [herdr](https://github.com/herdrdev/herdr), plus the coding-agent harnesses you want for each role.
 
-**2. Install the skill** for the orchestrator's harness with the [GitHub CLI](https://cli.github.com/manual/gh_skill_install):
+**2. Install the skill** for the orchestrator's harness with the [GitHub CLI](https://cli.github.com/manual/gh_skill_install), after `gh auth login`:
 
 **Claude Code** (then run it as `/herdsman`):
 
@@ -162,15 +162,7 @@ A skill from `main` needs a `herdsman` built from the same clone (`make build`),
 
 **3. Start the orchestrator** inside a herdr pane. Step 0 first checks `herdsman version --at-least 0.7.0-rc.2` and stops before the interview, with install or update steps, when the binary is missing or older than 0.7.0-rc.2. Outside herdr (`HERDR_ENV` is not `1`), the skill asks whether each role's agents run in herdr panes or as background subagents of the orchestrator's harness.
 
-**On Linux or an Intel Mac**, choose the Herdr TUI for the agents that `herdsman` starts itself, such as with `herdsman up`. A new installation starts them on herdr-core, which is supported, with its app, only on macOS on Apple silicon. The skill always uses the TUI and needs no setting.
-
-```sh
-herdsman config set runtime.backend herdr-tui --user
-herdsman daemon install          # runtime doctor asks the daemon
-herdsman runtime doctor          # run it inside your repository: the first line says herdr-tui
-```
-
-`herdsman up --backend herdr-tui` chooses it for one new route. A route that exists keeps the backend it started on.
+The skill always uses the Herdr TUI. `herdsman up` starts its agents on the installation's default backend: herdr-core on a Mac with Apple silicon, the Herdr TUI on Linux or an Intel Mac. `herdsman runtime default <backend>` changes it, `--backend` chooses for one new route, and `herdsman runtime doctor` says which one your repository uses and why. A route that exists keeps the backend it started on.
 
 ## Usage
 
@@ -259,7 +251,7 @@ The `herdsman` command holds the web app, the tools the skill runs and the workt
 
 | Command | What it does |
 | --- | --- |
-| `up` | Starts a route in one command: workspace, private inbox, both coordinators, the pair and the first brief. `--backend herdr-core` runs the agents on herdr-core, the default for new installations. |
+| `up` | Starts a route in one command: workspace, private inbox, both coordinators, the pair and the first brief. `--backend herdr-core` runs the agents on herdr-core, the default for new installations on a Mac with Apple silicon. |
 | `runtime` | `runtime doctor` says which backend a route uses and why, and which steps need a person; `runtime ls` lists agent executions; `runtime default` reads or sets the installation default; `runtime show` brings an agent's terminal forward in the app; `runtime submit` types one line as a person. |
 | `launch` | Run by herdr-core, not by a person: proves a reserved terminal is the agent's, runs its prelude and starts its harness. |
 | `notice` | Run by a managed agent on herdr-core: `notice wait`, `notice read` and `notice ack` pull its instructions through the daemon's worker socket; no automation types into its terminal. |
@@ -377,6 +369,7 @@ herdsman web --public-url https://<machine>.<tailnet>.ts.net
 | The `herdsman` binary | On `PATH`, for macOS or Linux (the Homebrew cask or a release archive, see Install). The skill runs every command through it (`herdsman route check`, `herdsman wait`, `herdsman run-check`, `herdsman checkpointer`, `herdsman message` and the rest); no `jq` or `nc` needed. |
 | Go, Bun and a C compiler | Only to build from source: `make build` builds with cgo, because the daemon's store links the SQLite driver (clang from the Xcode command line tools on macOS; gcc or clang on Linux), and the web build reads the Reactre submodule (`git submodule update --init web/vendor/reactre`). The Homebrew cask and the release archives need none of this: the release workflow builds them with cgo, the Linux ones statically against musl. |
 | `/bin/bash` 3.2+ | Runs the route folder's one-line `run-check.sh` wrapper (`exec herdsman run-check "$@"`), which every check goes through. The macOS default shell works. |
+| `lsof` | The commands that stop or free a task (`teardown`, `clean`, `down` and `prune`) find its processes and ports with it. macOS has it; on Linux it can be a package to install. |
 | GitHub CLI (`gh`) | A version with `gh skill` (tested with 2.101.0) to install the skill; any recent version when the route opens pull requests. |
 | Memory checkpoint command | Needed in the orchestrator's harness. The checkpointer's default prompt is built into `herdsman checkpointer` (`PROMPT` overrides it). |
 

@@ -19,8 +19,14 @@ func installation(t *testing.T, c Conn) (string, string) {
 	return backend, source
 }
 
+func newBackend(t *testing.T, backend string) {
+	old := NewBackend
+	t.Cleanup(func() { NewBackend = old })
+	NewBackend = backend
+}
+
 // Gate "Upgrade": a store that already existed keeps the Herdr TUI, and a
-// store this version creates starts on core. Each stored choice survives an
+// store this version creates starts on the backend its machine supports. Each stored choice survives an
 // upgrade or restart, including an explicit choice of the optional TUI.
 func TestInstallationDefaultIsWrittenOnceByTheMigration(t *testing.T) {
 	for _, v := range []int{1, 4} {
@@ -40,7 +46,7 @@ func TestInstallationDefaultIsWrittenOnceByTheMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b, s := installation(t, c); b != "herdr-core" || s != DefaultFromNewStore {
+	if b, s := installation(t, c); b != NewBackend || s != DefaultFromNewStore {
 		t.Fatalf("a new store has %s from %s", b, s)
 	}
 	_ = c.Close()
@@ -51,11 +57,11 @@ func TestInstallationDefaultIsWrittenOnceByTheMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	if b, s := installation(t, c); b != "herdr-core" || s != DefaultFromNewStore {
+	if b, s := installation(t, c); b != NewBackend || s != DefaultFromNewStore {
 		t.Fatalf("reopened as %s from %s", b, s)
 	}
 	prev, err := SetInstallationDefault(c, "herdr-tui", 5)
-	if err != nil || prev != "herdr-core" {
+	if err != nil || prev != NewBackend {
 		t.Fatalf("set: %q %v", prev, err)
 	}
 	if b, s := installation(t, c); b != "herdr-tui" || s != DefaultSet {
@@ -63,6 +69,30 @@ func TestInstallationDefaultIsWrittenOnceByTheMigration(t *testing.T) {
 	}
 	if _, err := SetInstallationDefault(c, "herdr-gui", 6); err == nil {
 		t.Fatal("an unknown backend was stored")
+	}
+}
+
+// The stored choice of a new installation follows the machine; that of a store
+// that already existed does not. The schema and the source are the same on
+// every machine, so an older version opens the store.
+func TestANewStoreRecordsTheBackendItsMachineSupports(t *testing.T) {
+	for _, backend := range []string{"herdr-core", "herdr-tui"} {
+		newBackend(t, backend)
+		c, err := Open(filepath.Join(privateDir(t), "account.db"), Writer, KindAccount)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b, s := installation(t, c); b != backend || s != DefaultFromNewStore {
+			t.Errorf("a new store has %s from %s, want %s", b, s, backend)
+		}
+		_ = c.Close()
+		if c, err = Open(loadFixture(t, 4, KindAccount), Writer, KindAccount); err != nil {
+			t.Fatal(err)
+		}
+		if b, s := installation(t, c); b != "herdr-tui" || s != DefaultFromExistingStore {
+			t.Errorf("an upgraded store has %s from %s", b, s)
+		}
+		_ = c.Close()
 	}
 }
 

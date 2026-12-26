@@ -481,7 +481,8 @@ func (x *Config) GetRuntime() *Runtime {
 type Runtime struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// "herdr-core" or "herdr-tui". Unset means the installation default, which
-	// `herdsman runtime default` prints: herdr-core for a new installation.
+	// `herdsman runtime default` prints: for a new installation, herdr-core on a Mac
+	// with Apple silicon and herdr-tui on any other machine.
 	// An existing installation keeps its recorded default. A route that exists
 	// keeps the backend its latest start recorded, and another one set here
 	// counts for new routes only.
@@ -581,7 +582,7 @@ type RuntimeCore struct {
 	// "90s". The default is 90 seconds.
 	ReadyTimeout *string `protobuf:"bytes,5,opt,name=ready_timeout,json=readyTimeout,proto3,oneof" json:"ready_timeout,omitempty"`
 	// Compatibility key accepted from earlier experimental configurations.
-	// It has no effect: herdr-core is the default for new installations.
+	// It has no effect: herdr-core needs no opt-in.
 	Experimental  *bool `protobuf:"varint,6,opt,name=experimental,proto3,oneof" json:"experimental,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1984,7 +1985,7 @@ type Automations struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Must be true for any action to fire.
 	Experimental *bool `protobuf:"varint,1,opt,name=experimental,proto3,oneof" json:"experimental,omitempty"`
-	// Actions keyed by event kind, such as "merge.landed", or a runtime event
+	// Actions keyed by event kind, such as "route.started", or a runtime event
 	// as "runtime." and its kind, such as "runtime.needs_attention". Runtime
 	// events are delivered at most once: a restart loses those not yet fired.
 	On            map[string]*AutomationAction `protobuf:"bytes,2,rep,name=on,proto3" json:"on,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`

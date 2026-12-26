@@ -252,7 +252,11 @@ func resumeConfirmed(ctx context.Context, v controlVerb, sdk *client.Client, id 
 // routeStatusText prints a route's lifecycle and pair. A flag at the line's end
 // is the same "<-- " suffix the agent snapshot uses.
 func routeStatusText(w io.Writer, s *daemonv1.RouteStart) {
-	fmt.Fprintf(w, "route %s: %s (start %s)\nfolder: %s\n", s.GetRoute().GetValue(), s.GetControl(), s.GetState(), s.GetFolder())
+	control := s.GetControl()
+	if control == "running" && s.GetState() == "failed" {
+		control = "not running" // The contract's word is that of the last finished verb.
+	}
+	fmt.Fprintf(w, "route %s: %s (start %s)\nfolder: %s\n", s.GetRoute().GetValue(), control, s.GetState(), s.GetFolder())
 	if s.GetReason() != "" {
 		fmt.Fprintf(w, "reason: %s\n", s.GetReason())
 	}

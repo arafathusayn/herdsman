@@ -3,9 +3,13 @@ package main
 import (
 	"context"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -134,6 +138,31 @@ func TestTheGateTableIsUniqueAndComplete(t *testing.T) {
 	}
 }
 
+// The suite itself runs only on a tag, so a renamed or unwritten test would not
+// show before one. This reads the files, whatever build tag they carry.
+func TestEveryGateNamesATestThatExists(t *testing.T) {
+	for _, g := range Gates {
+		files, err := filepath.Glob(filepath.Join("..", g.Package, "*_test.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, name := range files {
+			file, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.SkipObjectResolution)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found = found || slices.ContainsFunc(file.Decls, func(d ast.Decl) bool {
+				fn, ok := d.(*ast.FuncDecl)
+				return ok && fn.Recv == nil && fn.Name.Name == g.Test
+			})
+		}
+		if !found {
+			t.Errorf("gate %s: %s has no %s", g.Name, g.Package, g.Test)
+		}
+	}
+}
+
 func TestGateEnvironmentCarriesNoHostIdentity(t *testing.T) {
 	host := []string{
 		"PATH=/usr/bin", "HOME=/somewhere/real", "GH_TOKEN=x", "GITHUB_TOKEN=x", "GH_ENTERPRISE_TOKEN=x",
@@ -255,6 +284,8 @@ func TestRealMainExitCodes(t *testing.T) {
 		{[]string{"-gate", "bad"}, 1, "FAIL bad"},
 		{nil, 1, "1 passed, 0 skipped, 1 failed"},
 		{[]string{"-gate", "nope"}, 2, ""},
+		{[]string{"-lacks", "nope"}, 2, ""},
+		{[]string{"-lacks", "signals"}, 2, ""},
 		{[]string{"-unknown-flag"}, 2, ""},
 	} {
 		var out, errOut strings.Builder

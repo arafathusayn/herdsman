@@ -199,7 +199,7 @@ Automations run an action when the daemon sees an event. The surface is experime
 
 ### [automations.on.<key>]
 
-Actions keyed by event kind, such as "merge.landed", or a runtime event as "runtime." and its kind, such as "runtime.needs_attention". Runtime events are delivered at most once: a restart loses those not yet fired.
+Actions keyed by event kind, such as "route.started", or a runtime event as "runtime." and its kind, such as "runtime.needs_attention". Runtime events are delivered at most once: a restart loses those not yet fired.
 
 | Key | Type | Description |
 | --- | --- | --- |
@@ -223,7 +223,7 @@ Runtime chooses where agents run. The section is strict: an unknown key stops th
 
 | Key | Type | Description |
 | --- | --- | --- |
-| `backend` | string | "herdr-core" or "herdr-tui". Unset means the installation default, which `herdsman runtime default` prints: herdr-core for a new installation. An existing installation keeps its recorded default. A route that exists keeps the backend its latest start recorded, and another one set here counts for new routes only. |
+| `backend` | string | "herdr-core" or "herdr-tui". Unset means the installation default, which `herdsman runtime default` prints: for a new installation, herdr-core on a Mac with Apple silicon and herdr-tui on any other machine. An existing installation keeps its recorded default. A route that exists keeps the backend its latest start recorded, and another one set here counts for new routes only. |
 
 ### [runtime.core]
 
@@ -236,7 +236,7 @@ RuntimeCore says how to reach herdr-core. A new route resolves its endpoint once
 | `session` | string | The core session, one path segment. The default is "default". A socket and a session that name different endpoints stop the run with both named. |
 | `connect_timeout` | string | How long a connection to core may take to answer, such as "5s". The default is 5 seconds. |
 | `ready_timeout` | string | How long an agent may take to become ready after it registers, such as "90s". The default is 90 seconds. |
-| `experimental` | boolean | Compatibility key accepted from earlier experimental configurations. It has no effect: herdr-core is the default for new installations. |
+| `experimental` | boolean | Compatibility key accepted from earlier experimental configurations. It has no effect: herdr-core needs no opt-in. |
 
 ### [runtime.app]
 

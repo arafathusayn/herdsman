@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -129,7 +130,7 @@ func TestInstallWritesUnit(t *testing.T) {
 					t.Fatalf("calls %v", f.calls)
 				}
 			} else {
-				if !strings.Contains(text, "Restart=always") || !strings.HasSuffix(s.UnitPath(), ".config/systemd/user/herdsman-daemon.service") {
+				if !strings.Contains(text, "Restart=always") || !strings.Contains(text, "StartLimitIntervalSec=0") || !strings.HasSuffix(s.UnitPath(), ".config/systemd/user/herdsman-daemon.service") {
 					t.Fatalf("unit:\n%s", text)
 				}
 				if f.index("systemctl --user enable --now") < 0 {
@@ -722,6 +723,71 @@ func TestStartWithoutAnInstalledService(t *testing.T) {
 			}
 			if goos == "darwin" && (f.index("enable") >= 0 || f.index("bootstrap") >= 0) {
 				t.Fatalf("changed something: %v", f.calls)
+			}
+		})
+	}
+}
+
+// TestLifecycleWithoutASystemdSession: a daemon that a person started where no
+// user manager runs, as in a container, can be stopped, and install writes no
+// unit that nothing would read. With a unit there, the daemon can be the
+// manager's of another session, so stop leaves it alone.
+func TestLifecycleWithoutASystemdSession(t *testing.T) {
+	none := errors.New("systemctl --user: exit status 1: Failed to connect to bus: No medium found")
+	h, _, s := newSup(t, "linux")
+	s.Query = func(string, ...string) (string, error) { return "", none }
+	s.Run = func(string, ...string) error { return none }
+	if err := s.Start(); err == nil || !strings.Contains(err.Error(), "herdsman daemon run") {
+		t.Fatalf("start: %v", err)
+	}
+	if err := s.Uninstall(); err != nil {
+		t.Fatalf("uninstall: %v", err)
+	}
+	if lockHeld(h.home) {
+		t.Fatal("the daemon still runs")
+	}
+	if _, err := s.Install(); err == nil || !strings.Contains(err.Error(), "herdsman daemon run") || s.Installed() {
+		t.Fatalf("install: %v, unit written: %v", err, s.Installed())
+	}
+
+	h, _, s = newSup(t, "linux")
+	s.Query = func(string, ...string) (string, error) { return "", none }
+	_ = os.MkdirAll(filepath.Dir(s.UnitPath()), 0o755)
+	_ = os.WriteFile(s.UnitPath(), []byte("unit"), 0o644)
+	if err := s.Stop(); err == nil || !strings.Contains(err.Error(), "no systemd user session") || !lockHeld(h.home) {
+		t.Fatalf("stop with a unit: %v", err)
+	}
+}
+
+// TestStatusNamesInstallForAUnitOfAnotherHerdsman: after an upgrade, a restart
+// can only help when the service file names the installed herdsman.
+func TestStatusNamesInstallForAUnitOfAnotherHerdsman(t *testing.T) {
+	for _, goos := range []string{"darwin", "linux"} {
+		t.Run(goos, func(t *testing.T) {
+			h, _, s := newSup(t, goos)
+			h.stop()
+			if _, err := s.Install(); err != nil {
+				t.Fatal(err)
+			}
+			status := func() string {
+				var out, errb bytes.Buffer
+				a := &AdminEnv{Getenv: func(k string) string {
+					if k == "HERDSMAN_PRIVATE_HOME" {
+						return h.ph
+					}
+					return ""
+				}, Stdout: &out, Stderr: &errb, Version: "1.0.1", Supervisor: s}
+				if code := RunDaemon(a, []string{"status"}); code == 0 {
+					t.Fatalf("status of an older daemon: %q", out.String())
+				}
+				return errb.String()
+			}
+			if got := status(); !strings.Contains(got, "herdsman daemon restart") {
+				t.Errorf("the unit names this herdsman: %s", got)
+			}
+			s.Binary = "/usr/local/bin/herdsman-1.0.1"
+			if got := status(); !strings.Contains(got, "herdsman daemon install") || strings.Contains(got, "daemon restart") {
+				t.Errorf("the unit names another herdsman: %s", got)
 			}
 		})
 	}

@@ -25,6 +25,11 @@ import (
 
 func newCoreHarness(t *testing.T) (*harness, *coretest.World) {
 	t.Helper()
+	// A config that a test names with -c takes the place of the one that chooses
+	// core, so the installation has it as its default on every machine.
+	oldBackend := store.NewBackend
+	t.Cleanup(func() { store.NewBackend = oldBackend })
+	store.NewBackend = runtime.BackendCore
 	w := coretest.New(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

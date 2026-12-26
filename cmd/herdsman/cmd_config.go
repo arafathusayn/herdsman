@@ -30,7 +30,7 @@ const configUsage = `usage: herdsman config get [<key>] [--source] [--json] [-c 
 `
 
 const configHelp = configUsage + `
-Keys are dotted paths such as merge.strategy; a kebab-case spelling is the same
+Keys are dotted paths such as runtime.backend; a kebab-case spelling is the same
 key. -c names a file; otherwise HERDSMAN_CONFIG, then the repository's parent
 folder, then the repository root.
 

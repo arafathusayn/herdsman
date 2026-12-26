@@ -21,6 +21,7 @@ type fakeOps struct {
 	notes  []string
 	lost   []*daemonv1.LostSnapshot
 	not    []*daemonv1.RepositoryNotExported
+	old    bool // a daemon that does not look for repositories
 	fail   error
 }
 
@@ -31,7 +32,7 @@ func (f *fakeOps) Undo(_ context.Context, q *daemonv1.UndoRequest) (*daemonv1.Un
 
 func (f *fakeOps) Export(_ context.Context, q *daemonv1.ExportRequest) (*daemonv1.ExportResponse, error) {
 	f.export = q
-	return &daemonv1.ExportResponse{OperationId: "OP2", Dest: q.GetDest(), LostSnapshots: f.lost, RepositoriesNotExported: f.not}, f.fail
+	return &daemonv1.ExportResponse{OperationId: "OP2", Dest: q.GetDest(), LostSnapshots: f.lost, RepositoriesNotExported: f.not, RepositoriesChecked: !f.old}, f.fail
 }
 
 func withFakeOps(t *testing.T, fail error) *fakeOps {
@@ -93,7 +94,7 @@ func TestExportVerbMakesTheDestinationAbsolute(t *testing.T) {
 func TestExportVerbNamesWhatItLeavesOut(t *testing.T) {
 	fake := withFakeOps(t, nil)
 	out, errOut, code := call(t, "export", "/x/backup", "--json")
-	if want := `{"operation":"OP2","destination":"/x/backup","lost_snapshots":[],"repositories_not_exported":[]}` + "\n"; code != 0 || out != want || errOut != "" {
+	if want := `{"operation":"OP2","destination":"/x/backup","lost_snapshots":[],"repositories_not_exported":[],"repositories_checked":true}` + "\n"; code != 0 || out != want || errOut != "" {
 		t.Fatalf("%d %q %q", code, out, errOut)
 	}
 	if got := fake.export.GetLeaveOut(); len(got) != 0 {
@@ -113,7 +114,7 @@ func TestExportVerbNamesWhatItLeavesOut(t *testing.T) {
 		}
 	}
 	out, errOut, code = call(t, "export", "/x/backup", "--json")
-	want := `{"operation":"OP2","destination":"/x/backup","lost_snapshots":[{"id":"S1","task":"t1","folder":"/x/gone"}],"repositories_not_exported":[]}` + "\n"
+	want := `{"operation":"OP2","destination":"/x/backup","lost_snapshots":[{"id":"S1","task":"t1","folder":"/x/gone"}],"repositories_not_exported":[],"repositories_checked":true}` + "\n"
 	if code != 0 || out != want || !strings.Contains(errOut, "S1") {
 		t.Fatalf("%d %q %q", code, out, errOut)
 	}
@@ -135,7 +136,7 @@ func TestExportVerbNamesTheRepositoriesThatAreNotInIt(t *testing.T) {
 		}
 	}
 	out, _, code = call(t, "export", "/x/backup", "--json")
-	want := `"repositories_not_exported":[{"snapshot":"S1","task":"t1","folder":"/x/dep"},{"snapshot":"S2","task":"t2","folder":"/x/away","problem":"nobody knows"}]}` + "\n"
+	want := `"repositories_not_exported":[{"snapshot":"S1","task":"t1","folder":"/x/dep"},{"snapshot":"S2","task":"t2","folder":"/x/away","problem":"nobody knows"}],"repositories_checked":true}` + "\n"
 	if code != 0 || !strings.HasSuffix(out, want) {
 		t.Fatalf("%d %q", code, out)
 	}
@@ -178,5 +179,16 @@ func TestVerbsReachTheDaemonThroughTheSDK(t *testing.T) {
 	}
 	if _, errOut, code := call(t, "export", "/x"); code != 1 || errOut == "" {
 		t.Fatalf("%d %q", code, errOut)
+	}
+}
+
+// TestExportOfAnOlderDaemonSaysWhatItCannotTell: such a daemon leaves
+// repositories out without a word, so an empty list must not read as none.
+func TestExportOfAnOlderDaemonSaysWhatItCannotTell(t *testing.T) {
+	fake := withFakeOps(t, nil)
+	fake.old = true
+	out, errOut, code := call(t, "export", "/x/backup", "--json")
+	if code != 0 || !strings.Contains(out, `"repositories_checked":false`) || !strings.Contains(errOut, "cannot say which Git repositories") {
+		t.Fatalf("exit %d: %q %q", code, out, errOut)
 	}
 }

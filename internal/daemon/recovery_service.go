@@ -149,7 +149,7 @@ func (s *opsService) Export(ctx context.Context, q *daemonv1.ExportRequest) (*da
 	if err != nil {
 		return nil, rpcFailure(ctx, recoveryError(fmt.Errorf("the account was exported, but the export cannot be read back: %w", err)))
 	}
-	resp := &daemonv1.ExportResponse{OperationId: op.ID, Dest: q.GetDest()}
+	resp := &daemonv1.ExportResponse{OperationId: op.ID, Dest: q.GetDest(), RepositoriesChecked: true}
 	for _, s := range lost {
 		resp.LostSnapshots = append(resp.LostSnapshots, &daemonv1.LostSnapshot{Id: s.ID, Task: s.Task, Folder: s.Folder})
 	}

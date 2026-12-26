@@ -369,7 +369,7 @@ func TestAMissingSnapshotIsNamedThroughTheSDK(t *testing.T) {
 		t.Fatalf("%v", lost)
 	}
 	not := res.GetRepositoriesNotExported()
-	if len(not) != 1 || not[0].GetSnapshot() != op.ID || not[0].GetTask() != "t1" || not[0].GetFolder() != kept || not[0].GetProblem() == "" {
+	if !res.GetRepositoriesChecked() || len(not) != 1 || not[0].GetSnapshot() != op.ID || not[0].GetTask() != "t1" || not[0].GetFolder() != kept || not[0].GetProblem() == "" {
 		t.Errorf("%v", not)
 	}
 	_, err = sdk.Undo(context.Background(), &daemonv1.UndoRequest{Snapshot: op.ID})
