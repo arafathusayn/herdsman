@@ -240,6 +240,60 @@ func TestRuntimeDoctorReportsEachValueAndItsSource(t *testing.T) {
 	}
 }
 
+// A repository's own file chooses no core and no app home for a new route. A
+// route that exists goes on where its start put it, and the doctor says so.
+func TestARepositorysCoreCountsForNoRoute(t *testing.T) {
+	h, w := newCoreHarness(t)
+	t.Setenv("HERDSMAN_CONFIG", "")
+	c := routeClient(t, h)
+	ctx := t.Context()
+	repo := coreRepo(t, h)
+	home := filepath.Join(h.ph, "app-home")
+	writeCoreConfig(t, h, "socket = \""+w.Core.Socket+"\"", "[runtime.app]\nhome = \""+home+"\"\n")
+	if _, err := c.Route.Up(ctx, coreUp(repo)); err != nil {
+		t.Fatal(err)
+	}
+	waitHalt(t, c, repo)
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(h.ph, "herdsman.config.toml")); err != nil {
+		t.Fatal(err)
+	}
+	inside := filepath.Join(repo, "herdsman.config.toml")
+	for key, text := range map[string]string{
+		"runtime.core.socket":  "[runtime.core]\nsocket = \"" + filepath.Join(h.ph, "elsewhere.sock") + "\"\n",
+		"runtime.core.session": "[runtime.core]\nsession = \"other\"\n",
+		"runtime.app.home":     "[runtime.app]\nhome = \"" + filepath.Join(h.ph, "other-home") + "\"\n",
+	} {
+		if err := os.WriteFile(inside, []byte("[runtime]\nbackend = \"herdr-core\"\n"+text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		again := coreUp(repo)
+		again.Continue = true
+		if _, err := c.Route.Up(ctx, again); err != nil {
+			t.Fatalf("%s: a route that exists: %v", key, err)
+		}
+		waitHalt(t, c, repo)
+		op := journaledStart(t, h, repo, "harbor")
+		if ep, _ := route.CoreEndpointOf(op); ep.Socket != w.Core.Socket || route.CoreAppOf(op).Home != home {
+			t.Errorf("%s: the route moved: %+v %+v", key, ep, route.CoreAppOf(op))
+		}
+		doc, err := (&runtimeService{d: h.d}).Doctor(ctx, &daemonv1.RuntimeServiceDoctorRequest{Repo: repo, Route: &corev1.RouteId{Value: "harbor"}})
+		if err != nil || !strings.Contains(doc.String(), key+" in "+inside) {
+			t.Errorf("%s: the doctor does not say that it is left out: %v %v", key, doc, err)
+		}
+		fresh := coreUp(repo)
+		fresh.Route, fresh.DryRun = &corev1.RouteId{Value: "other"}, true
+		if _, err := c.Route.Up(ctx, fresh); codeOf(err) != rpc.InvalidArgument || !strings.Contains(err.Error(), key+" in "+inside) || !strings.Contains(err.Error(), "[projects]") {
+			t.Errorf("%s: a new route: %v", key, err)
+		}
+		if err := h.d.taskBackend(ctx, repo); err == nil {
+			t.Errorf("%s: a new task agent was admitted", key)
+		}
+	}
+}
+
 // The daemon runs the app's program, so a start refuses one that the
 // repository names, and accepts the same file when the person names it.
 func TestAStartRefusesTheRepositorysApp(t *testing.T) {

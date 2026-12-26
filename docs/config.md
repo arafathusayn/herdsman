@@ -108,7 +108,7 @@ Policy holds safety limits. Unknown keys in this section are errors. The project
 
 | Key | Type | Description |
 | --- | --- | --- |
-| `deny` | array of string | Commands that automations may not run, and tools that `herdsman mcp` refuses. Hooks are not checked against this list: each command needs an approval, which any program that runs as you can give with `herdsman hook <type> --approve`. |
+| `deny` | array of string | Commands that automations may not run, and tools that `herdsman mcp` refuses. Hooks are not checked against this list: each command needs an approval, which a person gives at a terminal with `herdsman hook <type> --approve`. |
 | `landing` | string | What a landing promises about the tree that lands: "exact" or "delegated". Not enforced yet. |
 | `max_agents` | integer | How many agents may run at once. Not enforced yet. |
 | `profile` | string | How far agents are confined. "trusted-local", the default, adds no sandbox. "restricted" gives each agent its own clone and a sandbox, and refuses a harness it cannot confine. |
@@ -154,7 +154,7 @@ Schema says which version of this contract a file was written against.
 
 ## [setup]
 
-Setup prepares a new worktree.
+Setup prepares a new worktree. What env and share list in a file inside a repository counts only after a person approved it with `herdsman hook setup --approve`, unless HERDSMAN_CONFIG names that file.
 
 | Key | Type | Description |
 | --- | --- | --- |
@@ -187,11 +187,11 @@ Worktree controls where task worktrees live.
 
 | Key | Type | Description |
 | --- | --- | --- |
-| `path` | string | A template for the worktree's folder. |
+| `path` | string | A template for the worktree's folder. In a file inside a repository it counts only after a person approved it with `herdsman hook setup --approve`, unless HERDSMAN_CONFIG names that file. |
 
 ## [automations]
 
-Automations run an action when the daemon sees an event. The surface is experimental, so nothing fires until opted in, and each action also needs an approval of its exact checksum, which any program that runs as you can give with `herdsman daemon automations approve <event>`.
+Automations run an action when the daemon sees an event. The surface is experimental, so nothing fires until opted in, and each action also needs an approval of its exact checksum, which a person gives at a terminal with `herdsman daemon automations approve <event>`.
 
 | Key | Type | Description |
 | --- | --- | --- |
@@ -232,8 +232,8 @@ RuntimeCore says how to reach herdr-core. A new route resolves its endpoint once
 | Key | Type | Description |
 | --- | --- | --- |
 | `binary` | string | The hc program Herdsman runs, such as in `herdsman doctor`; a bare name is looked up on PATH. The default is "hc". The daemon itself reaches core over its socket. A file inside a repository cannot set it, because the repository would choose what runs, unless -c or HERDSMAN_CONFIG names that file. |
-| `socket` | string | An absolute socket path. Unset resolves the session under hc's path rules (XDG_RUNTIME_DIR, else the state directory). |
-| `session` | string | The core session, one path segment. The default is "default". A socket and a session that name different endpoints stop the run with both named. |
+| `socket` | string | An absolute socket path. Unset resolves the session under hc's path rules (XDG_RUNTIME_DIR, else the state directory). As for binary, a file inside a repository cannot set it. |
+| `session` | string | The core session, one path segment. The default is "default". A socket and a session that name different endpoints stop the run with both named. As for binary, a file inside a repository cannot set it. |
 | `connect_timeout` | string | How long a connection to core may take to answer, such as "5s". The default is 5 seconds. |
 | `ready_timeout` | string | How long an agent may take to become ready after it registers, such as "90s". The default is 90 seconds. |
 | `experimental` | boolean | Compatibility key accepted from earlier experimental configurations. It has no effect: herdr-core needs no opt-in. |
@@ -245,7 +245,7 @@ RuntimeApp says which native herdr app shows a route's agents. A route that exis
 | Key | Type | Description |
 | --- | --- | --- |
 | `binary` | string | The app program; a bare name is looked up on PATH. The default is "herdr-app". As for core, a file inside a repository cannot set it. |
-| `home` | string | An absolute app home; unset means the user's main app. |
+| `home` | string | An absolute app home; unset means the user's main app. As for core, a file inside a repository cannot set it. |
 | `visibility_timeout` | string | How long to wait for an agent to appear in the app, such as "15s". The default is 15 seconds. |
 
 ### [runtime.tui_view]

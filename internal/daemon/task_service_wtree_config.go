@@ -17,7 +17,7 @@ import (
 )
 
 // setupHook names the configured install command in a hook list, which needs
-// the same approval as a hook.
+// the same approval as a hook, and with it the chosen settings.
 const setupHook = "setup"
 
 // jsonHooks reads the hooks of a herdsman.config.json beside the repository.
@@ -136,6 +136,9 @@ func (s *WorktreeService) loadSettings(r *repository) error {
 	r.shareSet = shareSource != "" && shareSource != config.SourceDefault
 	if r.shareSet {
 		r.shared = setup.GetShare()
+	}
+	if err := r.chosenBy(loaded, r.settingsNamed); err != nil {
+		return err
 	}
 	if setup.Ports != nil {
 		r.ports = int(setup.GetPorts())

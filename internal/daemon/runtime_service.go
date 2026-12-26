@@ -436,7 +436,7 @@ func (s *runtimeService) Doctor(ctx context.Context, req *daemonv1.RuntimeServic
 		// The rest is still worth a report, on the general settings.
 		check("repository-settings", "warn", unnamed.Error()+"; this report uses the general settings, and a new start would stop")
 		sel, rc, err = s.d.selectRuntimeFrom(func(repo, configPath string) (runtimeConfig, error) {
-			return s.d.runtimeConfigFrom(repo, configPath, config.Load)
+			return s.d.runtimeConfigFrom(repo, configPath, persisted != "", config.Load)
 		}, req.GetRepo(), req.GetConfigPath(), req.GetBackend(), persisted)
 	}
 	var endpoint coreconfig.Endpoint

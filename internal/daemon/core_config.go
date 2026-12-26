@@ -49,7 +49,7 @@ type runtimeConfig struct {
 // parse, an endpoint that contradicts itself and an enabled TUI view without an
 // explicit endpoint stop here.
 func (d *Daemon) readRuntimeConfig(repo, configPath string) (runtimeConfig, error) {
-	return d.runtimeConfigFrom(repo, configPath, d.repositorySettings)
+	return d.runtimeConfigFrom(repo, configPath, false, d.repositorySettings)
 }
 
 // repositorySettings loads the config with the user's settings for one
@@ -64,15 +64,15 @@ func (d *Daemon) repositorySettings(opts config.Options) (*config.Result, error)
 // put in place of those here. The user's settings for this repository alone
 // change apart from the route and cannot stop it: when the settings in force
 // are of no use, those without them count, and stop it if they are of none
-// either.
+// either. A core or an app home that the repository's own file names is left out.
 func (d *Daemon) existingRuntimeConfig(repo, configPath string) (runtimeConfig, error) {
-	rc, unusable := d.readRuntimeConfig(repo, configPath)
+	rc, unusable := d.runtimeConfigFrom(repo, configPath, true, d.repositorySettings)
 	if unusable != nil {
 		var err error
-		rc, err = d.runtimeConfigFrom(repo, configPath, config.Load)
+		rc, err = d.runtimeConfigFrom(repo, configPath, true, config.Load)
 		if err != nil && err.Error() != unusable.Error() {
 			// The view of the general settings may need what cannot be used.
-			rc, err = d.runtimeConfigFrom(repo, configPath, loadWithoutView)
+			rc, err = d.runtimeConfigFrom(repo, configPath, true, loadWithoutView)
 		}
 		if err != nil {
 			return rc, unusable
@@ -101,13 +101,15 @@ func loadWithoutView(opts config.Options) (*config.Result, error) {
 	return result, err
 }
 
-// keptOutBy says what the user's settings for this repository alone would have
-// changed for a route that exists on endpoint, or is empty.
+// keptOutBy says what the user's settings for this repository alone, or its own
+// file, would have changed for a route that exists on endpoint, or is empty.
 func (rc runtimeConfig) keptOutBy(kept coreconfig.Endpoint) string {
 	switch {
 	case !rc.Existing:
 	case rc.Unused != nil:
 		return "the settings for this repository alone cannot be used, and would stop a new start: " + rc.Unused.Error()
+	case rc.Settings.LeftOut != nil:
+		return "the route keeps what its start recorded, and a new start would stop: " + rc.Settings.LeftOut.Error()
 	case rc.EndpointOverridden && kept.Socket != "" && filepath.Clean(kept.Socket) != filepath.Clean(rc.Settings.Socket.Value):
 		return fmt.Sprintf("the route stays on the core at %s, where it started; %s counts for new routes", kept.Socket, rc.Settings.Socket)
 	}
@@ -192,8 +194,10 @@ func (n *repositoryNames) lookup(root string) *rememberedName {
 	return name
 }
 
-func (d *Daemon) runtimeConfigFrom(repo, configPath string, load func(config.Options) (*config.Result, error)) (runtimeConfig, error) {
-	in := coreconfig.Input{Getenv: d.cfg.Core.Getenv}
+// runtimeConfigFrom is readRuntimeConfig on the config that load gives. started
+// is for the settings of what runs already.
+func (d *Daemon) runtimeConfigFrom(repo, configPath string, started bool, load func(config.Options) (*config.Result, error)) (runtimeConfig, error) {
+	in := coreconfig.Input{Getenv: d.cfg.Core.Getenv, Started: started}
 	if c := d.coreRT(); c != nil {
 		in.DefaultSocket, in.DefaultAppHome = c.cfg.Socket, c.cfg.AppHome
 	}
@@ -249,6 +253,11 @@ func keptEndpoint(rc runtimeConfig, latest *ops.Operation, persisted string) (co
 	}
 	kept, ok := route.CoreEndpointOf(latest)
 	if !ok {
+		// Without a record nobody can tell whether the route is on the core that
+		// the repository's file names.
+		if why := rc.Settings.LeftOut; why != nil {
+			return want, &runtime.Error{Code: runtime.CodeInvalidRuntimeConfig, Msg: why.Error()}
+		}
 		return want, nil
 	}
 	if rc.Settings.Explicit && !rc.EndpointOverridden && filepath.Clean(kept.Socket) != filepath.Clean(want.Socket) {
@@ -416,7 +425,7 @@ func (c *coreRuntime) appFor(e runtime.Execution) *herdrapp.App {
 			}
 			return nil
 		}
-		if rc, err := c.d.runtimeConfigFrom(e.Repo, "", loadWithoutView); err == nil && rc.Settings.App() != (coreconfig.App{}) {
+		if rc, err := c.d.runtimeConfigFrom(e.Repo, "", true, loadWithoutView); err == nil && rc.Settings.App() != (coreconfig.App{}) {
 			return c.appOf(rc.Settings.App())
 		}
 		return nil

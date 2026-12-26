@@ -163,8 +163,8 @@ func TestTUIViewRequiresAnExplicitSocket(t *testing.T) {
 }
 
 // A repository can come from anyone, so the file in it does not choose a
-// program, unless a person named that file.
-func TestARepositoryDoesNotChooseThePrograms(t *testing.T) {
+// program, a core or an app home, unless a person named that file.
+func TestARepositoryDoesNotChooseProgramsOrPlaces(t *testing.T) {
 	folder := t.TempDir()
 	repo := filepath.Join(folder, "repo")
 	for _, dir := range []string{filepath.Join(repo, ".git"), filepath.Join(repo, "sub")} {
@@ -182,6 +182,10 @@ func TestARepositoryDoesNotChooseThePrograms(t *testing.T) {
 	for key, rt := range map[string]*configv1.Runtime{
 		"runtime.core.binary": {Core: &configv1.RuntimeCore{Binary: proto.String("./tool")}},
 		"runtime.app.binary":  {App: &configv1.RuntimeApp{Binary: proto.String("./tool")}},
+
+		"runtime.core.socket":  {Core: &configv1.RuntimeCore{Socket: proto.String("/srv/core.sock")}},
+		"runtime.core.session": {Core: &configv1.RuntimeCore{Session: proto.String("work")}},
+		"runtime.app.home":     {App: &configv1.RuntimeApp{Home: proto.String("/srv/app")}},
 	} {
 		for name, c := range map[string]struct {
 			path, layer string
@@ -196,8 +200,20 @@ func TestARepositoryDoesNotChooseThePrograms(t *testing.T) {
 			"the caller's environment ": {path: inside, layer: "env", ok: true},
 		} {
 			_, err := coreconfig.Resolve(coreconfig.Input{Runtime: rt, Getenv: agentEnv, ProjectPath: c.path, Named: c.named, Sources: map[string]string{key: c.layer}})
-			if (err == nil) != c.ok || err != nil && (!strings.Contains(err.Error(), key) || !strings.Contains(err.Error(), c.path)) {
+			if (err == nil) != c.ok || err != nil && (!strings.Contains(err.Error(), key) || !strings.Contains(err.Error(), c.path) || !strings.Contains(err.Error(), "[projects]")) {
 				t.Errorf("%s, %s: %v", key, name, err)
+			}
+			// What has started goes on: a place is left out, and a program is
+			// refused still.
+			s, err := coreconfig.Resolve(coreconfig.Input{Runtime: rt, Getenv: agentEnv, ProjectPath: c.path, Named: c.named, Started: true, DefaultSocket: "/d.sock", DefaultAppHome: "/d", Sources: map[string]string{key: c.layer}})
+			if strings.HasSuffix(key, ".binary") {
+				if (err == nil) != c.ok {
+					t.Errorf("%s, %s, started: %v", key, name, err)
+				}
+				continue
+			}
+			if err != nil || (s.LeftOut == nil) != c.ok || (s.Socket.Value == "/d.sock" && s.AppHome.Value == "/d" && !s.Explicit) == c.ok {
+				t.Errorf("%s, %s, started: %+v %v", key, name, s, err)
 			}
 		}
 	}

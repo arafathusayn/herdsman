@@ -9,11 +9,18 @@ usage: herdsman hook <type> [--dry-run] [--approve] [--from <task>] [--json]
        herdsman hook show [<type>]
 
 Runs one hook point for the current worktree, or for --from's. --dry-run prints
-the expanded commands, --approve accepts exactly these templates, and show
-lists what is configured.
+the expanded commands, and show lists what is configured. --approve shows the
+templates that are not approved yet and accepts exactly these after a typed yes.
+Only a person at a terminal approves: standard input and output must both be
+one.
+
+The type setup is the configured install command. Its --approve also accepts
+worktree.path, setup.env and setup.share of a configuration file inside the
+repository, which count for new worktrees only after that. With show, --approve
+accepts all of this at once.
 
 exit codes:
   0  done
-  1  the hook failed or is not approved
-  2  bad usage
+  1  the hook failed or is not approved, or the answer was not yes
+  2  bad usage, or an approval without a terminal
 ```

@@ -40,7 +40,7 @@ func calledPath(name string) string {
 
 func runDaemon(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return daemon.RunDaemon(&daemon.AdminEnv{Getenv: os.Getenv, Stdin: stdin, Stdout: stdout, Stderr: stderr,
-		Version: daemonVersion(), Executable: executable(), Called: calledPath(os.Args[0]), Attended: isTerminal(stdout) && stdinTerminal(stdin)}, args)
+		Version: daemonVersion(), Executable: executable(), Called: calledPath(os.Args[0]), Attended: daemon.IsTerminal(stdout) && daemon.IsTerminal(stdin)}, args)
 }
 
 // staleSetups lists, for the doctor, the routes of this account's private
@@ -56,13 +56,4 @@ func staleSetups() ([]doctor.Setup, error) {
 		out = append(out, doctor.Setup{Route: s.Route, Command: s.Command, Note: s.Note, Detail: s.String()})
 	}
 	return out, err
-}
-
-func stdinTerminal(r io.Reader) bool {
-	f, ok := r.(*os.File)
-	if !ok {
-		return false
-	}
-	st, err := f.Stat()
-	return err == nil && st.Mode()&os.ModeCharDevice != 0
 }

@@ -859,7 +859,7 @@ func TestCommitHooksRunAroundTheCommit(t *testing.T) {
 	if _, errOut, code := call(t, "commit", "-m", "feat: x"); code != 1 || !strings.Contains(errOut, "not approved") {
 		t.Fatalf("%d %s", code, errOut)
 	}
-	if _, errOut, code := call(t, "hook", "pre-commit", "--approve"); code != 0 {
+	if _, errOut, code := approve(t, "hook", "pre-commit", "--approve"); code != 0 {
 		t.Fatal(errOut)
 	}
 	if _, errOut, code := call(t, "commit", "-m", "feat: x"); code != 0 {
@@ -894,7 +894,7 @@ func TestTheFirstCommitRunsAPostHookThatNamesIt(t *testing.T) {
 	t.Chdir(repo)
 	noted := filepath.Join(t.TempDir(), "noted")
 	configure(t, repo, `{"hooks":{"post-commit":"echo {{ commit }} {{ short_commit }} > `+noted+`"}}`)
-	out, errOut, code := call(t, "hook", "post-commit", "--approve")
+	out, errOut, code := approve(t, "hook", "post-commit", "--approve")
 	if code != 0 {
 		t.Fatalf("approve: %s %s", out, errOut)
 	}
@@ -920,7 +920,7 @@ func TestAHookThatNamesTheBaseCanBeApproved(t *testing.T) {
 	}
 	// A detached checkout has no branch either.
 	gitOut(t, repo, "checkout", "-q", "--detach")
-	out, errOut, code = call(t, "hook", "pre-start", "--approve")
+	out, errOut, code = approve(t, "hook", "pre-start", "--approve")
 	if code != 0 || !strings.Contains(out, "echo {{ base }} {{ branch }} repo > from-hook") {
 		t.Fatalf("%d %q %s", code, out, errOut)
 	}
@@ -932,7 +932,7 @@ func TestAHookThatNamesTheBaseCanBeApproved(t *testing.T) {
 	}
 
 	configure(t, repo, `{"hooks":{"pre-start":"echo {{ bsae }}"}}`)
-	if _, errOut, code := call(t, "hook", "pre-start", "--approve"); code != 1 || !strings.Contains(errOut, "bsae") {
+	if _, errOut, code := approve(t, "hook", "pre-start", "--approve"); code != 1 || !strings.Contains(errOut, "bsae") {
 		t.Fatalf("a misspelled name: %d %s", code, errOut)
 	}
 }
@@ -1190,7 +1190,7 @@ func TestASignalStopsTheHookThatAVerbRuns(t *testing.T) {
 			t.Chdir(repo)
 			started := filepath.Join(t.TempDir(), "started")
 			configure(t, repo, `{"hooks":{"`+c.hook+`":"echo $$ > `+started+`.tmp && mv `+started+`.tmp `+started+` && exec sleep 60"}}`)
-			if _, errOut, code := call(t, "hook", c.hook, "--approve"); code != 0 {
+			if _, errOut, code := approve(t, "hook", c.hook, "--approve"); code != 0 {
 				t.Fatal(errOut)
 			}
 			cmd := exec.Command(os.Args[0], c.args...)
