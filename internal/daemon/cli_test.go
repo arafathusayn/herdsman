@@ -36,6 +36,18 @@ func writeFile(t testing.TB, dir, name, text string) string {
 	return p
 }
 
+// A missing setting is exit 2, as on the file path; 1 would read as HEALTH.
+func TestMessageWithoutANameIsAMissingSetting(t *testing.T) {
+	for _, action := range []string{"wait", "status", "read"} {
+		var out, errOut bytes.Buffer
+		env := map[string]string{"HERDSMAN_ROUTE": "r"}
+		code := RunMessage(&MessageEnv{Getenv: func(k string) string { return env[k] }, Stdout: &out, Stderr: &errOut, Version: testVersion}, []string{action})
+		if code != 2 || out.Len() != 0 || !strings.HasPrefix(errOut.String(), "HERDSMAN_NAME: ") {
+			t.Errorf("%s: exit %d %q %q", action, code, out.String(), errOut.String())
+		}
+	}
+}
+
 func TestMessageCLIRoundTrip(t *testing.T) {
 	h := newHarness(t)
 	adj, orch, _ := h.route("r")

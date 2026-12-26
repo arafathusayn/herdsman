@@ -59,8 +59,8 @@ settings: DEADLINE (wait, default 270s) and HEALTH_GRACE (wait, default 30s) are
 exit codes:
   0   done (wait: an event or TICK; authority: RELAY)
   1   wait: HEALTH (daemon unreachable, version mismatch, resync, route removed); status: daemon down;
-      HERDSMAN_NAME is not set; an internal error
-  2   usage, an invalid setting, or a refusal (the reason on stderr)
+      an internal error
+  2   usage, an invalid or missing setting (HERDSMAN_NAME), or a refusal (the reason on stderr)
   3   authority: HUMAN; human_boundary; resume-goal: HELD
   75  retryable: busy, route_unowned, herdr_unreachable, daemon not answering
 `
@@ -215,7 +215,7 @@ func RunMessage(e *MessageEnv, args []string) int {
 		me = rest[0]
 	} else if me == "" {
 		fmt.Fprintln(e.Stderr, "HERDSMAN_NAME: set the enrolled name from session configuration")
-		return 1
+		return settings.ExitInvalid
 	}
 	c, dir, err := e.client(route, me)
 	if err != nil {

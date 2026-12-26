@@ -194,7 +194,7 @@ func TestSpecCLIListsExitCodesForEveryCommand(t *testing.T) {
 		"help": "0", "up": "0 1 2", "pause": "0 1 2", "resume": "0 1 2", "stop": "0 1 2", "delete": "0 1 2",
 		"message": "0 1 2 3 75 129 130 143", "message send": "0 1 2 75 129 130 143", "message authority": "0 1 2 3 75 129 130 143",
 		"message register": "0 1 2 129 130 143", "message leak-gate": "0 1 2 129 130 143",
-		"status": "0 1 2", "wait": "0 1 2", "launch": "0 64 70 71 72 73 74",
+		"status": "0 1 2", "web": "0 1 2", "wait": "0 1 2", "launch": "0 64 70 71 72 73 74",
 		"approval-gate": "0 1 2 3 4 5 129 130 143", "checkpointer": "0 1 2 129 130 143",
 	} {
 		if codes[name] != want {
