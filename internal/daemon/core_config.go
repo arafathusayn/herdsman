@@ -32,7 +32,7 @@ type runtimeConfig struct {
 	Experimental           bool
 	Settings               coreconfig.Settings
 	// EndpointOverridden is true when the user's settings for this repository
-	// alone name the endpoint, in the table Overrides.
+	// alone name the endpoint, in the table Overrides, or may name it.
 	EndpointOverridden bool
 	Overrides          string
 	// Existing is true for the settings of a route that exists, and Unused is
@@ -58,30 +58,45 @@ func (d *Daemon) repositorySettings(opts config.Options) (*config.Result, error)
 }
 
 // existingRuntimeConfig is readRuntimeConfig for a route that has started. Its
-// start recorded what it runs on, so the user's settings for this repository
-// alone, which change apart from it, give it only timeouts and the view, and
-// cannot stop it. The config without them is checked as for a new start.
+// start recorded its backend, endpoint and app, which keptEndpoint and keptApp
+// put in place of those here. The user's settings for this repository alone
+// change apart from the route and cannot stop it: when the settings in force
+// are of no use, those without them count, and stop it if they are of none
+// either.
 func (d *Daemon) existingRuntimeConfig(repo, configPath string) (runtimeConfig, error) {
-	rc, err := d.runtimeConfigFrom(repo, configPath, config.Load)
-	if err != nil {
-		return rc, err
+	rc, unusable := d.readRuntimeConfig(repo, configPath)
+	if unusable != nil {
+		var err error
+		rc, err = d.runtimeConfigFrom(repo, configPath, config.Load)
+		if err != nil && err.Error() != unusable.Error() {
+			// The view of the general settings may need what cannot be used.
+			rc, err = d.runtimeConfigFrom(repo, configPath, loadWithoutView)
+		}
+		if err != nil {
+			return rc, unusable
+		}
+		// They may name the endpoint: nobody can tell.
+		rc.EndpointOverridden = true
 	}
-	rc.Existing = true
-	full, err := d.readRuntimeConfig(repo, configPath)
-	if err != nil {
-		rc.Unused = err
-		return rc, nil
+	rc.Existing, rc.Unused = true, unusable
+	if rc.Section != "" {
+		if !runtime.Valid(rc.Backend) {
+			rc.Unused = fmt.Errorf("runtime.backend in %s %s is %q", rc.Path, rc.Section, rc.Backend)
+		}
+		rc.Backend, rc.Path, rc.Section = "", "", ""
 	}
-	rc.EndpointOverridden, rc.Overrides = full.EndpointOverridden, full.Overrides
-	if full.EndpointOverridden {
-		rc.Settings.Socket, rc.Settings.Session, rc.Settings.Explicit = full.Settings.Socket, full.Settings.Session, full.Settings.Explicit
-	}
-	s, from := &rc.Settings, full.Settings
-	s.ConnectTimeout, s.Connect, s.ConnectSet = from.ConnectTimeout, from.Connect, from.ConnectSet
-	s.ReadyTimeout, s.Ready, s.ReadySet = from.ReadyTimeout, from.Ready, from.ReadySet
-	s.VisibilityTimeout, s.Visibility, s.VisibilitySet = from.VisibilityTimeout, from.Visibility, from.VisibilitySet
-	s.TUIView, s.TUIViewSocket = from.TUIView, from.TUIViewSocket
 	return rc, nil
+}
+
+// loadWithoutView is config.Load without the optional TUI view, for a reader of
+// the general settings alone: their view may be complete only together with the
+// settings for one repository.
+func loadWithoutView(opts config.Options) (*config.Result, error) {
+	result, err := config.Load(opts)
+	if err == nil && result.Config.GetRuntime() != nil {
+		result.Config.Runtime.TuiView = nil
+	}
+	return result, err
 }
 
 // keptOutBy says what the user's settings for this repository alone would have
@@ -185,7 +200,7 @@ func keptEndpoint(rc runtimeConfig, latest *ops.Operation, persisted string) (co
 	if !ok {
 		return want, nil
 	}
-	if rc.Settings.Explicit && !rc.EndpointOverridden && rc.Unused == nil && filepath.Clean(kept.Socket) != filepath.Clean(want.Socket) {
+	if rc.Settings.Explicit && !rc.EndpointOverridden && filepath.Clean(kept.Socket) != filepath.Clean(want.Socket) {
 		return kept, &runtime.Error{Code: runtime.CodeBackendMigrationRequired, Msg: fmt.Sprintf(
 			"the route runs on the core at %s, persisted with its start; the config names %s (%s). Remove socket and session from [runtime.core], or stop the route and start it again under another name to run it there",
 			kept.Socket, want.Socket, rc.Settings.Socket.From)}
@@ -350,7 +365,7 @@ func (c *coreRuntime) appFor(e runtime.Execution) *herdrapp.App {
 			}
 			return nil
 		}
-		if rc, err := c.d.runtimeConfigFrom(e.Repo, "", config.Load); err == nil && rc.Settings.App() != (coreconfig.App{}) {
+		if rc, err := c.d.runtimeConfigFrom(e.Repo, "", loadWithoutView); err == nil && rc.Settings.App() != (coreconfig.App{}) {
 			return c.appOf(rc.Settings.App())
 		}
 		return nil

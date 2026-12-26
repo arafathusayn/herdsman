@@ -103,6 +103,10 @@ func TestANewStartTakesTheRepositorysOverrides(t *testing.T) {
 	if err := h.d.taskBackend(context.Background(), repo); err == nil {
 		t.Error("a task started on a bad override")
 	}
+	sel, rc, err = h.d.selectRuntime(repo, "", "", runtime.BackendCore)
+	if err != nil || sel.Backend != runtime.BackendCore || !strings.Contains(rc.keptOutBy(rc.Settings.Endpoint()), path+" [projects.\"github.com/acme/app\"] is \"nope\"") {
+		t.Errorf("a route that exists: %+v %q %v", sel, rc.keptOutBy(rc.Settings.Endpoint()), err)
+	}
 	_ = w
 }
 
@@ -159,8 +163,8 @@ func TestAnExistingCoreRouteKeepsWhatItStartedWith(t *testing.T) {
 			for _, ch := range doc.GetChecks() {
 				got[ch.GetName()] = ch
 			}
-			if name == "another backend" || name == "nothing changed" {
-				return // The route has its own, so there is nothing to say.
+			if name == "nothing changed" || name == "another backend" {
+				return // The harness's file sets the backend, above the override.
 			}
 			if ch := got["repository-settings"]; ch.GetState() != "warn" {
 				t.Errorf("doctor does not say that the settings are not used: %v", doc.GetChecks())
@@ -183,6 +187,77 @@ func TestAnExistingCoreRouteKeepsWhatItStartedWith(t *testing.T) {
 	again.Continue = true
 	if _, err := routeClient(t, h).Route.Up(ctx, again); codeOf(err) != rpc.FailedPrecondition || !strings.Contains(err.Error(), runtime.CodeBackendMigrationRequired) {
 		t.Fatalf("another core in the general settings: %v", err)
+	}
+}
+
+// General settings that are complete only with those for the repository are the
+// settings in force, for a route that exists too.
+func TestACoreRouteGoesOnWithSettingsThatNeedTheOverride(t *testing.T) {
+	h, w := newCoreHarness(t)
+	repo := coreRepo(t, h)
+	write := userSettings(t, repo)
+	c := routeClient(t, h)
+	tui := filepath.Join(h.ph, "tui.sock")
+	const general = "[runtime.tui_view]\nenabled = true\n"
+	socket := "[projects.\"github.com/Acme/App\".runtime.tui_view]\nsocket = \"" + tui + "\"\n"
+	write(general + socket)
+	up := func(goOn bool) error {
+		req := coreUp(repo)
+		req.Continue = goOn
+		_, err := c.Route.Up(t.Context(), req)
+		return err
+	}
+	if err := up(false); err != nil {
+		t.Fatal(err)
+	}
+	waitHalt(t, c, repo)
+	first := latestStart(t, h, repo).ID
+	for _, goOn := range []bool{false, true} {
+		if err := up(goOn); err != nil {
+			t.Fatalf("up again, continue %v: %v", goOn, err)
+		}
+		waitHalt(t, c, repo)
+	}
+	if latestStart(t, h, repo).ID != first {
+		t.Fatal("up made another start")
+	}
+	doc, err := (&runtimeService{d: h.d}).Doctor(t.Context(), &daemonv1.RuntimeServiceDoctorRequest{Repo: repo, Route: &corev1.RouteId{Value: "harbor"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := ""
+	for _, ch := range doc.GetChecks() {
+		if ch.GetName() == "repository-settings" || ch.GetName() == "selection" && ch.GetState() != "ok" {
+			t.Errorf("doctor: %v", ch)
+		}
+		if strings.HasPrefix(ch.GetName(), "tui-view") {
+			view += ch.GetDetail()
+		}
+	}
+	if !strings.Contains(view, tui) {
+		t.Errorf("doctor does not show the view's socket: %v", doc.GetChecks())
+	}
+	// A mistake beside the socket is the repository's settings' alone.
+	write(general + socket + overriding("ready_timeout = \"soon\""))
+	if err := up(true); err != nil {
+		t.Errorf("a bad value beside the socket: %v", err)
+	}
+	waitHalt(t, c, repo)
+	// Tasks from before their core and app were recorded have the general ones.
+	write(general + "[runtime.core]\nsocket = \"/srv/general.sock\"\n[runtime.app]\nhome = \"" + w.AppHome + "\"\n" + socket)
+	old := runtime.Execution{Repo: repo}
+	if ep, app := h.d.coreRT().executionEndpoint(old), h.d.coreRT().appFor(old); ep.Socket != "/srv/general.sock" || app == nil || app.Home != w.AppHome {
+		t.Errorf("an older task: %+v %+v", ep, app)
+	}
+	// The same value without the socket is of no use to a new route or an old one.
+	write(general)
+	if err := up(true); err == nil || !strings.Contains(err.Error(), "absolute socket") {
+		t.Errorf("incomplete general settings: %v", err)
+	}
+	// A general core of another address is compared as ever.
+	write(general + "[runtime.core]\nsocket = \"" + filepath.Join(h.ph, "elsewhere.sock") + "\"\n" + socket)
+	if err := up(true); err == nil || !strings.Contains(err.Error(), runtime.CodeBackendMigrationRequired) || !strings.Contains(err.Error(), w.Core.Socket) {
+		t.Errorf("another core in the general settings: %v", err)
 	}
 }
 

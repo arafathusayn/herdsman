@@ -20,7 +20,7 @@ func (c *coreRuntime) executionEndpoint(e runtime.Execution) coreconfig.Endpoint
 	}
 	// A record without its core is from before settings for one repository
 	// counted here, so they do not say where it runs.
-	if rc, err := c.d.runtimeConfigFrom(e.Repo, "", config.Load); err == nil {
+	if rc, err := c.d.runtimeConfigFrom(e.Repo, "", loadWithoutView); err == nil {
 		return rc.Settings.Endpoint()
 	}
 	return coreconfig.Endpoint{Socket: c.cfg.Socket}
