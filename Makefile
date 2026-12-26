@@ -152,9 +152,10 @@ build: web
 
 ## test: Go tests with the race detector
 # The daemon package has hundreds of race-enabled integration tests. On the
-# hosted macOS runner their aggregate time can exceed Go's default ten minutes.
+# hosted macOS runner they take 14 to more than 20 minutes together, and a
+# release runs them there too.
 test:
-	go test -race -count=1 -timeout=20m ./...
+	go test -race -count=1 -timeout=40m ./...
 
 ## lint-fmt: gofmt on the repository's own files; pinned copies stay as upstream
 ## wrote them, or their sums would no longer match
