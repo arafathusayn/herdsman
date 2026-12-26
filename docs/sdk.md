@@ -10,7 +10,7 @@ The binary prints what it was built with, so these always match the version you 
 
 | Command | Output |
 | --- | --- |
-| `herdsman spec cli` | Every command and flag, as JSON, with the exit codes that the command's help lists |
+| `herdsman spec cli` | Every command, flag and exit code, as JSON |
 | `herdsman spec proto` | The source of every contract |
 | `herdsman spec descriptor` | A serialized `FileDescriptorSet`, for generating code in another language |
 | `herdsman config schema --format jsonschema` | A JSON Schema for the configuration file |
