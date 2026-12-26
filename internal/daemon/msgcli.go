@@ -460,15 +460,7 @@ func (e *MessageEnv) status(ctx context.Context, c *Client, route, dir string) i
 				out.Daemon.Version = info.Version
 			}
 		}
-		rt := &inbox.Root{Dir: dir}
-		boxes := make([]string, 0, len(out.Boxes))
-		for _, b := range out.Boxes {
-			boxes = append(boxes, b.Name)
-		}
-		out.Messages, out.Alerts = []MessageHeader{}, []json.RawMessage{}
-		if dir != "" && mode == routedb.Files {
-			out.Messages, out.Alerts = statusDetail(rt, boxes, rt.AckValid)
-		}
+		out.Messages, out.Alerts = offlineDetail(rep, mode)
 		code = 1
 	}
 	if e.JSON {
@@ -500,6 +492,23 @@ func (e *MessageEnv) status(ctx context.Context, c *Client, route, dir string) i
 	return code
 }
 
+// statusDown is the status and the first flag of a report that no running
+// route gave.
+const statusDown = "daemon-down"
+
+// offlineDetail is the message list and alerts of an offlineStatus report.
+func offlineDetail(rep StatusReport, mode routedb.Mode) ([]MessageHeader, []json.RawMessage) {
+	if rep.Inbox == "" || mode != routedb.Files {
+		return []MessageHeader{}, []json.RawMessage{}
+	}
+	boxes := make([]string, 0, len(rep.Boxes))
+	for _, b := range rep.Boxes {
+		boxes = append(boxes, b.Name)
+	}
+	rt := &inbox.Root{Dir: rep.Inbox}
+	return statusDetail(rt, boxes, rt.AckValid)
+}
+
 // offlineStatus is the status while the daemon does not answer (S16), by
 // the inbox's mode: a contract 3 inbox's route database through the
 // store's reader (Store; it creates nothing and a missing database is
@@ -517,7 +526,7 @@ func offlineStatus(route, dir, privateHome string) (st StatusReport, mode routed
 	if mode == routedb.Files {
 		return FileStatus(route, dir), mode, nil
 	}
-	st = StatusReport{Route: route, Inbox: dir, Status: "daemon-down", Flags: []string{"daemon-down"}, Peers: []PeerInfo{}, Boxes: []BoxCount{}, Holds: []HoldInfo{}}
+	st = StatusReport{Route: route, Inbox: dir, Status: statusDown, Flags: []string{statusDown}, Peers: []PeerInfo{}, Boxes: []BoxCount{}, Holds: []HoldInfo{}}
 	fail := func(status string, e error) (StatusReport, routedb.Mode, error) {
 		st.Status, st.Flags = status, append(st.Flags, status)
 		return st, mode, e
@@ -560,7 +569,7 @@ func offlineStatus(route, dir, privateHome string) (st StatusReport, mode routed
 // the live reader lists them. The last sequence comes
 // from a bounded tail of the journal.
 func FileStatus(route, dir string) StatusReport {
-	st := StatusReport{Route: route, Inbox: dir, Status: "daemon-down", Flags: []string{"daemon-down"}, Peers: []PeerInfo{}, Boxes: []BoxCount{}, Holds: []HoldInfo{}}
+	st := StatusReport{Route: route, Inbox: dir, Status: statusDown, Flags: []string{statusDown}, Peers: []PeerInfo{}, Boxes: []BoxCount{}, Holds: []HoldInfo{}}
 	if dir == "" {
 		return st
 	}

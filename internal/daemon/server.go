@@ -267,7 +267,10 @@ func (d *Daemon) listRoutes(ctx context.Context) ([]RouteInfo, *APIError) {
 	sort.Strings(names)
 	for _, n := range names {
 		info := RouteInfo{Route: n, Inbox: rf.Routes[n].Inbox, Owner: "daemon", Status: "unowned"}
-		if rt, e := d.route(n); e == nil {
+		if d.cfg.Inspect {
+			st, _ := d.inspectedReport(n, rf.Routes[n])
+			info.Epoch, info.LastSeq, info.Status = st.Epoch, st.LastSeq, st.Status
+		} else if rt, e := d.route(n); e == nil {
 			_ = rt.do(ctx, func() *APIError {
 				info.Epoch, info.LastSeq, info.Status = rt.epoch, rt.visible, rt.routeStatus()
 				return nil
