@@ -210,10 +210,14 @@ type ExportResponse struct {
 	LostSnapshots []*LostSnapshot `protobuf:"bytes,3,rep,name=lost_snapshots,json=lostSnapshots,proto3" json:"lost_snapshots,omitempty"`
 	// The repositories that clean set aside with a snapshot, those of submodules
 	// and of a task's own clone. They stay where they are, and work that was never
-	// pushed can be only there.
+	// pushed can be only there. An empty list says that there are none only when
+	// repositories_checked is set.
 	RepositoriesNotExported []*RepositoryNotExported `protobuf:"bytes,4,rep,name=repositories_not_exported,json=repositoriesNotExported,proto3" json:"repositories_not_exported,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	// Whether the daemon looked for such repositories. A daemon from before 1.0.0
+	// does not look, and leaves them out without a word.
+	RepositoriesChecked bool `protobuf:"varint,5,opt,name=repositories_checked,json=repositoriesChecked,proto3" json:"repositories_checked,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *ExportResponse) Reset() {
@@ -272,6 +276,13 @@ func (x *ExportResponse) GetRepositoriesNotExported() []*RepositoryNotExported {
 		return x.RepositoriesNotExported
 	}
 	return nil
+}
+
+func (x *ExportResponse) GetRepositoriesChecked() bool {
+	if x != nil {
+		return x.RepositoriesChecked
+	}
+	return false
 }
 
 // RepositoryNotExported is a repository that an export does not have.
@@ -749,12 +760,13 @@ const file_herdsman_daemon_v1_ops_proto_rawDesc = "" +
 	"\x05notes\x18\x04 \x03(\tR\x05notes\"@\n" +
 	"\rExportRequest\x12\x12\n" +
 	"\x04dest\x18\x01 \x01(\tR\x04dest\x12\x1b\n" +
-	"\tleave_out\x18\x02 \x03(\tR\bleaveOut\"\xf7\x01\n" +
+	"\tleave_out\x18\x02 \x03(\tR\bleaveOut\"\xaa\x02\n" +
 	"\x0eExportResponse\x12!\n" +
 	"\foperation_id\x18\x01 \x01(\tR\voperationId\x12\x12\n" +
 	"\x04dest\x18\x02 \x01(\tR\x04dest\x12G\n" +
 	"\x0elost_snapshots\x18\x03 \x03(\v2 .herdsman.daemon.v1.LostSnapshotR\rlostSnapshots\x12e\n" +
-	"\x19repositories_not_exported\x18\x04 \x03(\v2).herdsman.daemon.v1.RepositoryNotExportedR\x17repositoriesNotExported\"y\n" +
+	"\x19repositories_not_exported\x18\x04 \x03(\v2).herdsman.daemon.v1.RepositoryNotExportedR\x17repositoriesNotExported\x121\n" +
+	"\x14repositories_checked\x18\x05 \x01(\bR\x13repositoriesChecked\"y\n" +
 	"\x15RepositoryNotExported\x12\x1a\n" +
 	"\bsnapshot\x18\x01 \x01(\tR\bsnapshot\x12\x12\n" +
 	"\x04task\x18\x02 \x01(\tR\x04task\x12\x16\n" +
