@@ -335,7 +335,7 @@ message PolicyBudget {
 message Automations {
   // Must be true for any action to fire.
   optional bool experimental = 1;
-  // Actions keyed by event kind, such as "merge.landed", or a runtime event
+  // Actions keyed by event kind, such as "route.started", or a runtime event
   // as "runtime." and its kind, such as "runtime.needs_attention". Runtime
   // events are delivered at most once: a restart loses those not yet fired.
   map<string, AutomationAction> on = 2;

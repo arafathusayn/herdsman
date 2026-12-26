@@ -453,7 +453,7 @@ export interface Automations {
    */
   experimental?: boolean;
   /**
-   * Actions keyed by event kind, such as "merge.landed", or a runtime event
+   * Actions keyed by event kind, such as "route.started", or a runtime event
    * as "runtime." and its kind, such as "runtime.needs_attention". Runtime
    * events are delivered at most once: a restart loses those not yet fired.
    */

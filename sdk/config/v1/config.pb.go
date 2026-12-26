@@ -1984,7 +1984,7 @@ type Automations struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Must be true for any action to fire.
 	Experimental *bool `protobuf:"varint,1,opt,name=experimental,proto3,oneof" json:"experimental,omitempty"`
-	// Actions keyed by event kind, such as "merge.landed", or a runtime event
+	// Actions keyed by event kind, such as "route.started", or a runtime event
 	// as "runtime." and its kind, such as "runtime.needs_attention". Runtime
 	// events are delivered at most once: a restart loses those not yet fired.
 	On            map[string]*AutomationAction `protobuf:"bytes,2,rep,name=on,proto3" json:"on,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`

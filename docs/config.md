@@ -199,7 +199,7 @@ Automations run an action when the daemon sees an event. The surface is experime
 
 ### [automations.on.<key>]
 
-Actions keyed by event kind, such as "merge.landed", or a runtime event as "runtime." and its kind, such as "runtime.needs_attention". Runtime events are delivered at most once: a restart loses those not yet fired.
+Actions keyed by event kind, such as "route.started", or a runtime event as "runtime." and its kind, such as "runtime.needs_attention". Runtime events are delivered at most once: a restart loses those not yet fired.
 
 | Key | Type | Description |
 | --- | --- | --- |

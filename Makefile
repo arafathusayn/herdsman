@@ -163,10 +163,12 @@ lint-fmt:
 	@bad="$$(find . -name '*.go' -not -path './vendor/*' -not -path './third_party/*' -exec gofmt -l {} +)"; \
 	test -z "$$bad" || { echo "$$bad"; echo "run gofmt -w on the files above"; exit 1; }
 
-## lint: gofmt, go vet and staticcheck
+## lint: gofmt, go vet, also of the tests that only make acceptance runs, and
+## staticcheck
 lint: lint-fmt
 	$(call need-tool,staticcheck)
 	go vet ./...
+	go vet -tags acceptance ./acceptance/...
 	$(TOOLS_BIN)/staticcheck ./...
 
 ## vuln: known vulnerabilities, the one online step of the checks: the code paths
@@ -178,9 +180,10 @@ vuln:
 	bash .github/scripts/vendor-advisories.sh .
 
 ## acceptance: the real-platform gates, one suite; a capability requirements.md
-## declares for this platform must work, and only one declared absent skips
+## declares for this platform must work, and only one declared absent, or named
+## in LACKS as missing on this machine, skips
 acceptance:
-	go run ./acceptance
+	go run ./acceptance -lacks "$(LACKS)"
 
 ## live-core: the herdr-core section 17 gates against private cores of the
 ## installed hc (darwin/arm64; never the user's core or the herdr app)
