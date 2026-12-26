@@ -1784,7 +1784,7 @@ type Policy struct {
 	Budget *PolicyBudget          `protobuf:"bytes,1,opt,name=budget,proto3" json:"budget,omitempty"`
 	// Commands that automations may not run, and tools that `herdsman mcp`
 	// refuses. Hooks are not checked against this list: each command needs an
-	// approval, which any program that runs as you can give with
+	// approval, which a person gives at a terminal with
 	// `herdsman hook <type> --approve`.
 	Deny []string `protobuf:"bytes,2,rep,name=deny,proto3" json:"deny,omitempty"`
 	// What a landing promises about the tree that lands: "exact" or "delegated".
@@ -1979,8 +1979,8 @@ func (x *PolicyBudget) GetWall() string {
 
 // Automations run an action when the daemon sees an event. The surface is
 // experimental, so nothing fires until opted in, and each action also needs an
-// approval of its exact checksum, which any program that runs as you can give
-// with `herdsman daemon automations approve <event>`.
+// approval of its exact checksum, which a person gives at a terminal with
+// `herdsman daemon automations approve <event>`.
 type Automations struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Must be true for any action to fire.

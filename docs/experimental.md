@@ -6,7 +6,7 @@ Most of herdsman follows the compatibility promise in [ADR 0003](adr/0003-public
 | --- | --- | --- |
 | Plugin protocol and its Go package | Use the contract or `sdk/plugin` in a program of your own. herdsman does not run [plugins](plugins.md), and `herdsman plugin` refuses every verb | `herdsman-plugin/<major>`, in the handshake line |
 | `herdsman eval` and its reports | `--experimental-eval` on every use | `eval/<version>`, in the `experimental` field of the JSON report |
-| `[automations]` in the configuration, `herdsman daemon automations` | `experimental = true` in the section, and an approval of each action, which any program that runs as you can give with `herdsman daemon automations approve <event>` | `automations/0.1.0`, on each line of the action log |
+| `[automations]` in the configuration, `herdsman daemon automations` | `experimental = true` in the section, and an approval of each action: `herdsman daemon automations approve <event>` shows it and takes a typed yes at a terminal. A program that runs as you can still imitate a terminal or edit the file of approvals | `automations/0.1.0`, on each line of the action log |
 
 ## What experimental means
 

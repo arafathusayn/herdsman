@@ -239,7 +239,7 @@ The `herdsman` command holds the web app, the tools the skill runs and the workt
 | `diff` | Shows a worktree's changes. |
 | `commit` | Commits a worktree with a Conventional Commits message. |
 | `each` | Runs a command in every worktree. |
-| `hook` | Shows, approves or runs a worktree hook. |
+| `hook` | Shows, approves or runs a worktree hook. An approval takes a typed yes at a terminal. |
 | `resource` | Records a resource that a task created. |
 | `teardown` | Stops what a task runs and keeps what it holds. |
 | `down` | Stops a task, then frees what it holds. |

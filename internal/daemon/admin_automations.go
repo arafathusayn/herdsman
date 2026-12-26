@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/arafathusayn/herdsman/internal/approvals"
 	"github.com/arafathusayn/herdsman/internal/automations"
 	"github.com/arafathusayn/herdsman/internal/policy"
 )
@@ -71,11 +72,17 @@ func (a *AdminEnv) automationsCmd(args []string) int {
 	default:
 		err = a.automationsDryRun(*project, event, values)
 	}
+	if errors.Is(err, errApprovalUnattended) {
+		fmt.Fprintf(a.Stderr, "herdsman daemon automations approve: nothing was approved, because only a person at a terminal approves and standard input and output are not both one; run `herdsman daemon automations approve %s` in a terminal, inside %s, and see the actions with `herdsman daemon automations list`\n", event, *project)
+		return 2
+	}
 	if err != nil {
 		return a.fail(err)
 	}
 	return 0
 }
+
+var errApprovalUnattended = errors.New("automations: an approval needs a person at a terminal")
 
 // enclosingRepository is the nearest folder above the current one that holds
 // .git, or "".
@@ -148,10 +155,27 @@ func (a *AdminEnv) automationsApprove(project, event string) error {
 		if rule.Event != event {
 			continue
 		}
-		if err := store.Approve(project, rule); err != nil {
+		held, err := store.Approved(project, rule)
+		if err != nil {
 			return err
 		}
 		checksum := automations.Checksum(rule)
+		if !held {
+			if !a.Attended {
+				return errApprovalUnattended
+			}
+			ok, err := approvals.Ask(a.Stdin, a.Stdout, fmt.Sprintf("The daemon runs this action on every %s event in %s once it is approved:\n  %s: %s\nchecksum: %s\n",
+				approvals.Shown(event), approvals.Shown(project), rule.Kind, approvals.Shown(rule.Body), checksum))
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return errors.New("automations: nothing was approved")
+			}
+			if err := store.Approve(project, rule); err != nil {
+				return err
+			}
+		}
 		a.out(automationRow{rule.Event, true, string(rule.Kind), rule.Body, checksum},
 			fmt.Sprintf("approved %s %s for %s: %s %s", event, checksum, project, rule.Kind, rule.Body))
 		return nil

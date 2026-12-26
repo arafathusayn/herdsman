@@ -108,7 +108,7 @@ Policy holds safety limits. Unknown keys in this section are errors. The project
 
 | Key | Type | Description |
 | --- | --- | --- |
-| `deny` | array of string | Commands that automations may not run, and tools that `herdsman mcp` refuses. Hooks are not checked against this list: each command needs an approval, which any program that runs as you can give with `herdsman hook <type> --approve`. |
+| `deny` | array of string | Commands that automations may not run, and tools that `herdsman mcp` refuses. Hooks are not checked against this list: each command needs an approval, which a person gives at a terminal with `herdsman hook <type> --approve`. |
 | `landing` | string | What a landing promises about the tree that lands: "exact" or "delegated". Not enforced yet. |
 | `max_agents` | integer | How many agents may run at once. Not enforced yet. |
 | `profile` | string | How far agents are confined. "trusted-local", the default, adds no sandbox. "restricted" gives each agent its own clone and a sandbox, and refuses a harness it cannot confine. |
@@ -191,7 +191,7 @@ Worktree controls where task worktrees live.
 
 ## [automations]
 
-Automations run an action when the daemon sees an event. The surface is experimental, so nothing fires until opted in, and each action also needs an approval of its exact checksum, which any program that runs as you can give with `herdsman daemon automations approve <event>`.
+Automations run an action when the daemon sees an event. The surface is experimental, so nothing fires until opted in, and each action also needs an approval of its exact checksum, which a person gives at a terminal with `herdsman daemon automations approve <event>`.
 
 | Key | Type | Description |
 | --- | --- | --- |

@@ -380,7 +380,7 @@ export interface Policy {
   /**
    * Commands that automations may not run, and tools that `herdsman mcp`
    * refuses. Hooks are not checked against this list: each command needs an
-   * approval, which any program that runs as you can give with
+   * approval, which a person gives at a terminal with
    * `herdsman hook <type> --approve`.
    */
   deny?: string[];
@@ -445,8 +445,8 @@ export interface PolicyBudget {
 /**
  * Automations run an action when the daemon sees an event. The surface is
  * experimental, so nothing fires until opted in, and each action also needs an
- * approval of its exact checksum, which any program that runs as you can give
- * with `herdsman daemon automations approve <event>`.
+ * approval of its exact checksum, which a person gives at a terminal with
+ * `herdsman daemon automations approve <event>`.
  */
 export interface Automations {
   /**

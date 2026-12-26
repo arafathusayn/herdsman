@@ -10,8 +10,15 @@ import (
 
 func automationsCall(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
+	return automationsAnswer(t, false, "", args...)
+}
+
+// automationsAnswer is automationsCall with an answer for the question, which
+// comes from a person at a terminal when attended is true.
+func automationsAnswer(t *testing.T, attended bool, answer string, args ...string) (int, string, string) {
+	t.Helper()
 	var stdout, stderr bytes.Buffer
-	a := &AdminEnv{Stdout: &stdout, Stderr: &stderr, Version: "test"}
+	a := &AdminEnv{Stdin: strings.NewReader(answer), Stdout: &stdout, Stderr: &stderr, Version: "test", Attended: attended}
 	all := append([]string{"--private-home", privateHomeFor(t)}, append([]string{"automations"}, args...)...)
 	code := RunDaemon(a, all)
 	return code, stdout.String(), stderr.String()
@@ -48,7 +55,7 @@ func TestAutomationsApproveThenDryRun(t *testing.T) {
 	if code != 1 || !strings.Contains(out, "unapproved") {
 		t.Fatalf("%d %q", code, out)
 	}
-	if code, out, _ = automationsCall(t, "approve", "route.started", "--project", repo); code != 0 || !strings.Contains(out, "sha256:") {
+	if code, out, _ = automationsAnswer(t, true, "yes\n", "approve", "route.started", "--project", repo); code != 0 || !strings.Contains(out, "sha256:") {
 		t.Fatalf("%d %q", code, out)
 	}
 	code, out, errText := automationsCall(t, "dry-run", "route.started", "--project", repo, "--value", "route=harbor")
