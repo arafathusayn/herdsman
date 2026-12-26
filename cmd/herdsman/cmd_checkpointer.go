@@ -34,6 +34,9 @@ Exit codes:
   0  --probe printed; --once sent its checkpoint (and compact when due); guard OK
   1  --once: no transcript, an input not sent, or a wait that failed
   2  usage, a bad setting, or a guard refusal
+  129 ended by SIGHUP
+  130 ended by SIGINT
+  143 ended by SIGTERM
 `
 
 const guardHelp = checkpoint.GuardUsage + `

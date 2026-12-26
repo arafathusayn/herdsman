@@ -38,4 +38,10 @@ core once (waiting_for_visibility), and for each harness's start line, which
 a person submits in the agent's pane (needs_attention). Then run up
 --continue. The restricted profile runs only Codex, the harness it can
 confine.
+
+exit codes:
+  0  the route is up, --dry-run printed the plan, or the form was canceled
+  1  the start was refused or failed, or waits for a person; also when the
+     route is up but the web app or the attach to herdr failed
+  2  bad usage
 ```

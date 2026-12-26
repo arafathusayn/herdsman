@@ -11,4 +11,10 @@ Asks each agent for its report, waits up to --grace seconds (default 120), then
 closes the agent and service panes and retires the pair. Worktrees, branches,
 the route folder and the inbox stay. A stopped route can be resumed.
 --teardown also stops the route's task processes.
+
+exit codes:
+  0  the route is stopped or was already, or --dry-run printed the plan
+  1  no such route, no confirmation, the daemon refused or is not running, or
+     the stop did not finish
+  2  bad usage
 ```

@@ -16,6 +16,12 @@ inbox is removed, the daemon forgets a channel it held for the route. Undo of
 the delete puts the folder and inbox back, registers that channel again, and
 leaves the route stopped: its agents ended with the delete, and "herdsman
 resume" starts them again as new executions.
+
+exit codes:
+  0  the route is deleted or was already, or --dry-run printed the plan
+  1  no such route, no confirmation, the daemon refused or is not running, or
+     the delete did not finish
+  2  bad usage
 .fi
 .SH SEE ALSO
 .BR herdsman (1)

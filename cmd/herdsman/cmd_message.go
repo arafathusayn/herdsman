@@ -17,7 +17,7 @@ import (
 )
 
 func init() {
-	register(command{name: "message", summary: "The adjutant message channel: message status|wait|read|release|ack|send|hold|unhold, and register|courier|card-watch|resume-goal|authority|leak-gate.", subHelp: messageSubHelp(), run: runMessage})
+	register(command{name: "message", summary: "The adjutant message channel: message status|wait|read|release|ack|send|hold|unhold, and register|courier|card-watch|resume-goal|authority|leak-gate.", help: message.Help, ownHelp: true, subHelp: messageSubHelp(), run: runMessage})
 }
 
 // executable is the running binary, links resolved, for the binary setup proof.

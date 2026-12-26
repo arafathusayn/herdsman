@@ -26,4 +26,7 @@ exit codes:
      not name this herdsman binary (an old proof that lists scripts too)
   4  a duplicate: the request already has an outcome
   5  reconcile: consumed without an outcome; inspect external state first
+  129 ended by SIGHUP
+  130 ended by SIGINT
+  143 ended by SIGTERM
 ```

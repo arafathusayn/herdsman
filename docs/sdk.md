@@ -13,6 +13,8 @@ The binary prints what it was built with, so these always match the version you 
 | `herdsman spec descriptor` | A serialized `FileDescriptorSet`, for generating code in another language |
 | `herdsman config schema --format jsonschema` | A JSON Schema for the configuration file |
 
+One exit code is in no table: every command but `help`, `version`, `doctor` and `daemon` exits 1 before it does anything when a secret it has to hide cannot be read.
+
 ## Go
 
 The module is `github.com/arafathusayn/herdsman/sdk`. `client.Dial` finds the daemon's socket the way the `herdsman` command does, and the returned client holds one field per service.
