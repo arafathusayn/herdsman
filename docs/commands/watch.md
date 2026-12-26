@@ -16,8 +16,8 @@ change of the state, the head or a check.
 
 exit codes:
   0  a change or a TICK was printed, or the watcher was stopped
-  1  no gh token, or a pull request could not be read three polls in a
-     row
+  1  no gh token, a pull request could not be read three polls in a row, or
+     the state could not be saved
   2  usage error, or a missing or invalid setting; nothing ran
 ```
 
@@ -35,8 +35,8 @@ change of the state, the head or a check.
 
 exit codes:
   0  a change or a TICK was printed, or the watcher was stopped
-  1  no gh token, or a pull request could not be read three polls in a
-     row
+  1  no gh token, a pull request could not be read three polls in a row, or
+     the state could not be saved
   2  usage error, or a missing or invalid setting; nothing ran
 ```
 
@@ -54,8 +54,8 @@ change of the state, the head or a check.
 
 exit codes:
   0  a change or a TICK was printed, or the watcher was stopped
-  1  no gh token, or a pull request could not be read three polls in a
-     row
+  1  no gh token, a pull request could not be read three polls in a row, or
+     the state could not be saved
   2  usage error, or a missing or invalid setting; nothing ran
 ```
 
@@ -73,7 +73,7 @@ change of the state, the head or a check.
 
 exit codes:
   0  a change or a TICK was printed, or the watcher was stopped
-  1  no gh token, or a pull request could not be read three polls in a
-     row
+  1  no gh token, a pull request could not be read three polls in a row, or
+     the state could not be saved
   2  usage error, or a missing or invalid setting; nothing ran
 ```

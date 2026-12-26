@@ -70,6 +70,12 @@ core once (waiting_for_visibility), and for each harness's start line, which
 a person submits in the agent's pane (needs_attention). Then run up
 --continue. The restricted profile runs only Codex, the harness it can
 confine.
+
+exit codes:
+  0  the route is up, --dry-run printed the plan, or the form was canceled
+  1  the start was refused or failed, or waits for a person; also when the
+     route is up but the web app or the attach to herdr failed
+  2  bad usage
 `
 
 // upDiskMinimum is the free space a route's folders and logs need to start.
@@ -445,8 +451,6 @@ func upHerdr(ctx context.Context, dryRun bool) (string, error) {
 	return "", errors.New("the herdr server did not come up")
 }
 
-const daemonDown = "the daemon is not running; start it with: herdsman daemon start"
-
 // upDaemon reaches the daemon, starting it when it is down.
 func upDaemon(ctx context.Context, dryRun bool) (*client.Client, error) {
 	sdk, err := client.Dial(client.Options{})
@@ -457,11 +461,12 @@ func upDaemon(ctx context.Context, dryRun bool) (*client.Client, error) {
 		_, err := sdk.Route.List(ctx, &daemonv1.RouteServiceListRequest{})
 		return err
 	}
-	if probe() == nil {
+	down := probe()
+	if down == nil {
 		return sdk, nil
 	}
 	if dryRun {
-		return nil, errors.New(daemonDown)
+		return nil, down
 	}
 	exe, err := os.Executable()
 	if err != nil {

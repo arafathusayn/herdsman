@@ -7,7 +7,12 @@ usage: herdsman cost [--project|--task|--route] [--json]
 
 Reports what harnesses measured: tokens and cost per task, or per project or
 route with the flag. Only usage a harness reported is counted, so a harness
-that reports nothing adds nothing here.
+that reports nothing adds nothing here, and an amount nobody measured shows
+as "-".
+
+Routes in different projects can share a name. A usage line that names its
+route_folder counts for that route alone. A task or route total "may mix
+routes" when its lines do not all name the same folder.
 
 No part of herdsman records usage yet, so the report is empty unless another
 program writes the usage log, usage.jsonl in ~/.herdsman or in

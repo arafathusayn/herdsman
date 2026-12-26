@@ -402,12 +402,19 @@ func (s *Supervisor) Start() error {
 	return s.start()
 }
 
+// errNotInstalled is what start says when there is no service to start. The
+// manager's own error, such as "Input/output error", says nothing about it.
+var errNotInstalled = errors.New("the daemon is not installed; install and start it with: herdsman daemon install")
+
 func (s *Supervisor) start() error {
 	if s.goos() == "darwin" {
 		// The state first: a failed query changes nothing.
 		loaded, _, err := s.managed()
 		if err != nil {
 			return err
+		}
+		if !loaded && !s.Installed() {
+			return errNotInstalled
 		}
 		if err := s.run("launchctl", "enable", s.service()); err != nil {
 			return err
@@ -420,7 +427,12 @@ func (s *Supervisor) start() error {
 	if err := s.run("systemctl", "--user", "daemon-reload"); err != nil {
 		return err
 	}
-	return s.run("systemctl", "--user", "enable", "--now", systemdUnit)
+	err := s.run("systemctl", "--user", "enable", "--now", systemdUnit)
+	// systemd also reads units from folders that Installed does not know.
+	if err != nil && !s.Installed() {
+		return fmt.Errorf("%w (%v)", errNotInstalled, err)
+	}
+	return err
 }
 
 // Stop stops the daemon so it stays stopped: the supervisor's automatic

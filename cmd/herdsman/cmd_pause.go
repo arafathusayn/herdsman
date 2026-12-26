@@ -32,6 +32,12 @@ Sends each agent the interrupt key, stops the checkpointer's prompts and holds
 the message channel. The interrupt is best effort: an agent acts on it at its
 next turn boundary. <route> is a route name, a route folder, or @ for the route
 of the current folder. --teardown also stops the route's task processes.
+
+exit codes:
+  0  the route is paused or was already, or --dry-run printed the plan
+  1  no such route, no confirmation, the daemon refused or is not running, or
+     the pause did not finish
+  2  bad usage
 `
 
 // controlFlags are the flags the lifecycle verbs share or add.

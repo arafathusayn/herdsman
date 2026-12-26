@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -698,5 +699,30 @@ func TestManagerDeadlineIncludesInheritedPipes(t *testing.T) {
 	}
 	if d := time.Since(start); d > 250*time.Millisecond {
 		t.Fatalf("a 30 ms deadline waited %v for a child's pipe", d)
+	}
+}
+
+// TestStartWithoutAnInstalledService: a daemon that was never installed cannot
+// be started, and start says what to do instead of the manager's own error.
+func TestStartWithoutAnInstalledService(t *testing.T) {
+	for _, goos := range []string{"darwin", "linux"} {
+		t.Run(goos, func(t *testing.T) {
+			h, f, s := newSup(t, goos)
+			h.stop()
+			s.Run = func(name string, args ...string) error {
+				f.calls = append(f.calls, name+" "+strings.Join(args, " "))
+				if slices.Contains(args, "bootstrap") || slices.Contains(args, "enable") && goos == "linux" {
+					return errors.New("Input/output error")
+				}
+				return nil
+			}
+			f.calls = nil
+			if err := s.Start(); err == nil || !strings.Contains(err.Error(), "not installed") || !strings.Contains(err.Error(), "herdsman daemon install") {
+				t.Fatalf("start: %v", err)
+			}
+			if goos == "darwin" && (f.index("enable") >= 0 || f.index("bootstrap") >= 0) {
+				t.Fatalf("changed something: %v", f.calls)
+			}
+		})
 	}
 }

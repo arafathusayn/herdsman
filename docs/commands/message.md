@@ -4,6 +4,38 @@
 
 The adjutant message channel: message status|wait|read|release|ack|send|hold|unhold, and register|courier|card-watch|resume-goal|authority|leak-gate.
 
+```text
+usage: herdsman message [--json] <action> [args]   (HERDSMAN_NAME: your enrolled name)
+  status                         channel metadata, read-only (--json: one object)
+  wait                           wait for a message or a health change (--json: one event object)
+  read [claim]                   claim ready messages; print manifests, never bodies
+  release <claim>                release a fully acknowledged claim
+  ack <claim> <id> <record>      acknowledge a claimed message after durable intake
+  send <to> <file> <kind> [reply]
+  hold <name> <reason> | unhold <name>
+  register propose <name> adjutant|orchestrator | approve <checksum> | retire <name> <checksum>
+  courier                        SWEEP=60 ALERT_AFTER=600 RUN_FOR=0
+  card-watch [--json]            INTERVAL=5 RUN_FOR=0 (it prints no event lines; alerts go to herdr)
+  resume-goal <name>             RESUME_TARGET_SUM (--json: {"type":"resume","status":"held|noop|sent","text"})
+  authority                      RELAY or HUMAN (--json: {"type":"authority","status":"relay|human","text"})
+  leak-gate <file> [heading...]  LEAK_ALLOW_FILE LEAK_PATTERN
+settings: SWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are
+durations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each
+command's range); LOCK_WAIT is a whole number from 1 to 60. HERDSMAN_NAME and HERDSMAN_INBOX are
+required. A bad or missing value is one line naming it, exit 2, before anything runs.
+
+exit codes:
+  0  done (wait: a message or TICK; resume-goal: NOOP or SENT; authority: RELAY; leak-gate: clean)
+  1  wait: HEALTH; leak-gate: a leak or a missing section; status: the daemon is down;
+     otherwise a write that failed, or an internal error
+  2  usage, an invalid or missing setting (HERDSMAN_NAME, HERDSMAN_INBOX), or a refusal (the reason on stderr)
+  3  authority: HUMAN; resume-goal: HELD; a human boundary
+  75 a route the daemon owns: try again (busy, or the daemon or herdr does not answer)
+  129 ended by SIGHUP
+  130 ended by SIGINT
+  143 ended by SIGTERM
+```
+
 ## herdsman message ack
 
 ```text
@@ -18,7 +50,12 @@ naming it, exit 2, before anything runs.
 
 exit codes:
   0  done
+  1  a write that failed, or an internal error
   2  usage, an invalid or missing setting, or a refusal (the reason on stderr)
+  75 a route the daemon owns: try again (busy, or the daemon or herdr does not answer)
+  129 ended by SIGHUP
+  130 ended by SIGINT
+  143 ended by SIGTERM
 ```
 
 ## herdsman message authority
@@ -35,8 +72,13 @@ naming it, exit 2, before anything runs.
 
 exit codes:
   0  done (RELAY)
+  1  a write that failed, or an internal error
   2  usage, an invalid or missing setting, or a refusal (the reason on stderr)
   3  HUMAN
+  75 a route the daemon owns: try again (busy, or the daemon or herdr does not answer)
+  129 ended by SIGHUP
+  130 ended by SIGINT
+  143 ended by SIGTERM
 ```
 
 ## herdsman message card-watch
@@ -53,7 +95,11 @@ naming it, exit 2, before anything runs.
 
 exit codes:
   0  done
+  1  a write that failed, or an internal error
   2  usage, an invalid or missing setting, or a refusal (the reason on stderr)
+  129 ended by SIGHUP
+  130 ended by SIGINT
+  143 ended by SIGTERM
 ```
 
 ## herdsman message courier
@@ -70,7 +116,11 @@ naming it, exit 2, before anything runs.
 
 exit codes:
   0  done
+  1  a write that failed, or an internal error
   2  usage, an invalid or missing setting, or a refusal (the reason on stderr)
+  129 ended by SIGHUP
+  130 ended by SIGINT
+  143 ended by SIGTERM
 ```
 
 ## herdsman message hold
@@ -86,7 +136,12 @@ naming it, exit 2, before anything runs.
 
 exit codes:
   0  done
+  1  a write that failed, or an internal error
   2  usage, an invalid or missing setting, or a refusal (the reason on stderr)
+  75 a route the daemon owns: try again (busy, or the daemon or herdr does not answer)
+  129 ended by SIGHUP
+  130 ended by SIGINT
+  143 ended by SIGTERM
 ```
 
 ## herdsman message leak-gate
@@ -101,6 +156,9 @@ exit codes:
   0  done (clean)
   1  a leak or a missing section
   2  usage, an invalid or missing setting, or a refusal (the reason on stderr)
+  129 ended by SIGHUP
+  130 ended by SIGINT
+  143 ended by SIGTERM
 ```
 
 ## herdsman message read
@@ -117,7 +175,12 @@ naming it, exit 2, before anything runs.
 
 exit codes:
   0  done
+  1  a write that failed, or an internal error
   2  usage, an invalid or missing setting, or a refusal (the reason on stderr)
+  75 a route the daemon owns: try again (busy, or the daemon or herdr does not answer)
+  129 ended by SIGHUP
+  130 ended by SIGINT
+  143 ended by SIGTERM
 ```
 
 ## herdsman message register
@@ -133,7 +196,11 @@ naming it, exit 2, before anything runs.
 
 exit codes:
   0  done
+  1  a write that failed, or an internal error
   2  usage, an invalid or missing setting, or a refusal (the reason on stderr)
+  129 ended by SIGHUP
+  130 ended by SIGINT
+  143 ended by SIGTERM
 ```
 
 ## herdsman message release
@@ -150,7 +217,12 @@ naming it, exit 2, before anything runs.
 
 exit codes:
   0  done
+  1  a write that failed, or an internal error
   2  usage, an invalid or missing setting, or a refusal (the reason on stderr)
+  75 a route the daemon owns: try again (busy, or the daemon or herdr does not answer)
+  129 ended by SIGHUP
+  130 ended by SIGINT
+  143 ended by SIGTERM
 ```
 
 ## herdsman message resume-goal
@@ -167,8 +239,13 @@ naming it, exit 2, before anything runs.
 
 exit codes:
   0  done (NOOP or SENT)
+  1  a write that failed, or an internal error
   2  usage, an invalid or missing setting, or a refusal (the reason on stderr)
   3  HELD
+  75 a route the daemon owns: try again (busy, or the daemon or herdr does not answer)
+  129 ended by SIGHUP
+  130 ended by SIGINT
+  143 ended by SIGTERM
 ```
 
 ## herdsman message send
@@ -184,7 +261,12 @@ naming it, exit 2, before anything runs.
 
 exit codes:
   0  done
+  1  a write that failed, or an internal error
   2  usage, an invalid or missing setting, or a refusal (the reason on stderr)
+  75 a route the daemon owns: try again (busy, or the daemon or herdr does not answer)
+  129 ended by SIGHUP
+  130 ended by SIGINT
+  143 ended by SIGTERM
 ```
 
 ## herdsman message status
@@ -201,7 +283,12 @@ naming it, exit 2, before anything runs.
 
 exit codes:
   0  done
+  1  the daemon is down, or an internal error
   2  usage, an invalid or missing setting, or a refusal (the reason on stderr)
+  75 a route the daemon owns: try again (busy, or the daemon or herdr does not answer)
+  129 ended by SIGHUP
+  130 ended by SIGINT
+  143 ended by SIGTERM
 ```
 
 ## herdsman message unhold
@@ -217,7 +304,12 @@ naming it, exit 2, before anything runs.
 
 exit codes:
   0  done
+  1  a write that failed, or an internal error
   2  usage, an invalid or missing setting, or a refusal (the reason on stderr)
+  75 a route the daemon owns: try again (busy, or the daemon or herdr does not answer)
+  129 ended by SIGHUP
+  130 ended by SIGINT
+  143 ended by SIGTERM
 ```
 
 ## herdsman message wait
@@ -234,6 +326,10 @@ naming it, exit 2, before anything runs.
 
 exit codes:
   0  done (a message or TICK)
-  1  HEALTH
+  1  HEALTH, a write that failed, or an internal error
   2  usage, an invalid or missing setting, or a refusal (the reason on stderr)
+  75 a route the daemon owns: try again (busy, or the daemon or herdr does not answer)
+  129 ended by SIGHUP
+  130 ended by SIGINT
+  143 ended by SIGTERM
 ```

@@ -303,8 +303,10 @@ type Config struct {
 	// Overrides for one repository, keyed by its host and path. Each value has
 	// the shape of this message. A value may not hold projects or aliases. It
 	// counts above the general settings of the user file and below the
-	// repository's own file. A route or task that exists keeps what it started
-	// with.
+	// repository's own file. A route or task that exists keeps the backend, the
+	// core endpoint and the app that its start recorded. Runtime settings here
+	// that cannot be used stop only new starts in that repository; a route that
+	// exists goes on with the general settings.
 	Projects      map[string]*Config `protobuf:"bytes,10,rep,name=projects,proto3" json:"projects,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	Schema        *Schema            `protobuf:"bytes,11,opt,name=schema,proto3" json:"schema,omitempty"`
 	Setup         *Setup             `protobuf:"bytes,12,opt,name=setup,proto3" json:"setup,omitempty"`
@@ -480,7 +482,9 @@ type Runtime struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// "herdr-core" or "herdr-tui". Unset means the installation default, which
 	// `herdsman runtime default` prints: herdr-core for a new installation.
-	// Existing installations and routes retain their recorded backend.
+	// An existing installation keeps its recorded default. A route that exists
+	// keeps the backend its latest start recorded, and another one set here
+	// counts for new routes only.
 	Backend       *string         `protobuf:"bytes,1,opt,name=backend,proto3,oneof" json:"backend,omitempty"`
 	Core          *RuntimeCore    `protobuf:"bytes,2,opt,name=core,proto3" json:"core,omitempty"`
 	App           *RuntimeApp     `protobuf:"bytes,3,opt,name=app,proto3" json:"app,omitempty"`
@@ -548,11 +552,14 @@ func (x *Runtime) GetTuiView() *RuntimeTuiView {
 }
 
 // RuntimeCore says how to reach herdr-core. A new route resolves its endpoint
-// once, from socket, else session, else hc's default session, and keeps it:
-// a config that later names another endpoint for that route is refused with
-// backend_migration_required. HC_SOCKET, HC_SESSION and HC_TERMINAL_ID in the
-// daemon's environment never choose the endpoint. A value that cannot be used
-// stops every run with invalid_runtime_config.
+// once, from socket, else session, else hc's default session, and keeps it.
+// When a socket or a session set later names another endpoint, a run of that
+// route is refused with backend_migration_required; one set under projects
+// counts for new routes only and refuses nothing. The timeouts are read again
+// for each launch. HC_SOCKET, HC_SESSION and HC_TERMINAL_ID in the daemon's
+// environment never choose the endpoint. A value that cannot be used stops
+// every run with invalid_runtime_config; one under projects stops only new
+// starts.
 type RuntimeCore struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The hc program Herdsman runs, such as in `herdsman doctor`; a bare name is
@@ -652,9 +659,10 @@ func (x *RuntimeCore) GetExperimental() bool {
 	return false
 }
 
-// RuntimeApp says which native herdr app shows a route's agents. The app's
-// binding to core is verified per app home, so a changed home is verified
-// again before a new agent is dispatched.
+// RuntimeApp says which native herdr app shows a route's agents. A route that
+// exists keeps the app its latest start recorded: another binary or home counts
+// for new routes only. The app's binding to core is verified per app home, so a
+// new home is verified before an agent is dispatched there.
 type RuntimeApp struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The app program; a bare name is looked up on PATH. The default is
@@ -786,7 +794,8 @@ func (x *RuntimeTuiView) GetSocket() string {
 type Retention struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// How long a snapshot is kept: a Go duration or a count of days, as "720h"
-	// or "30d". The default is 30 days.
+	// or "30d". The default is 30 days. An expired one that can be on a volume
+	// that is not connected waits until it is, or until an export leaves it out.
 	Undo *string `protobuf:"bytes,1,opt,name=undo,proto3,oneof" json:"undo,omitempty"`
 	// The most all snapshots may hold: bytes, or a count with KiB, MiB, GiB or
 	// TiB, as "20GiB". The default is 20 GiB. A full cap refuses a new snapshot.
@@ -2035,7 +2044,8 @@ type AutomationAction struct {
 	// A built-in action, such as "route pause". On a herdr-core route it pauses
 	// through the route's pause verb and types nothing in a pane.
 	Builtin *string `protobuf:"bytes,2,opt,name=builtin,proto3,oneof" json:"builtin,omitempty"`
-	// A plugin's action, written "<plugin> <action>".
+	// A plugin's action, written "<plugin> <action>". herdsman does not run
+	// plugins, so nothing runs and the outcome is "unavailable".
 	Plugin *string `protobuf:"bytes,3,opt,name=plugin,proto3,oneof" json:"plugin,omitempty"`
 	// How long the action may run, such as "90s".
 	Timeout       *string `protobuf:"bytes,4,opt,name=timeout,proto3,oneof" json:"timeout,omitempty"`

@@ -45,6 +45,7 @@ its own line. <route> is a route name, a route folder, or @.
 
 exit codes:
   0  the snapshot was printed
+  1  --route: no such route, or the daemon refused or is not running
   2  usage error, HERDSMAN_STATUS_SPECS is not set, or an invalid
      LIMIT_MIN
 `
@@ -71,7 +72,8 @@ a due time in Unix seconds. Durations are seconds or a number with s, m, h
 or d, at most a day.
 
 exit codes:
-  0  events or a TICK were printed
+  0  events or a TICK were printed, or the wait was stopped
+  1  the state could not be saved
   2  usage error, or an invalid setting; nothing ran
 `
 
@@ -86,8 +88,8 @@ change of the state, the head or a check.
 
 exit codes:
   0  a change or a TICK was printed, or the watcher was stopped
-  1  no gh token, or a pull request could not be read three polls in a
-     row
+  1  no gh token, a pull request could not be read three polls in a row, or
+     the state could not be saved
   2  usage error, or a missing or invalid setting; nothing ran
 `
 
@@ -112,6 +114,9 @@ exit codes:
      not name this herdsman binary (an old proof that lists scripts too)
   4  a duplicate: the request already has an outcome
   5  reconcile: consumed without an outcome; inspect external state first
+  129 ended by SIGHUP
+  130 ended by SIGINT
+  143 ended by SIGTERM
 `
 
 const auditHelp = `usage: herdsman transcript-audit [--json] claude|codex <transcript> <session-id> [allowed-write-root/ ...]

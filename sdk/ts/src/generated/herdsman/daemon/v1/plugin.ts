@@ -91,8 +91,9 @@ export interface PluginServiceVerifyResponse {
 }
 
 /**
- * PluginService manages the installed plugins. It is experimental, and it has
- * no method that approves one: approval needs a person at a terminal.
+ * PluginService manages the installed plugins. It is experimental, and the
+ * daemon does not serve it: herdsman does not run plugins. It has no method
+ * that approves one: approval needs a person at a terminal.
  */
 export const PluginService = {
   typeName: "herdsman.daemon.v1.PluginService",

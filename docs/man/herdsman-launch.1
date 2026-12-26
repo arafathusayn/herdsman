@@ -13,13 +13,14 @@ The optional TUI view uses --view to attach a helper to an existing execution.
 Closing that view never stops the execution.
 
 exit codes:
-  0   never: on success the process becomes the harness
+  0   --view: the view was closed; a launch never exits 0, since the process
+      becomes the harness
   64  usage error
   70  the daemon refused the launch
   71  a prelude step failed
   72  the launch was not registered
   73  the harness could not start
-  74  the daemon's launch socket could not be reached
+  74  the daemon's launch socket could not be reached; --view: the view failed
 .fi
 .SH SEE ALSO
 .BR herdsman (1)

@@ -45,8 +45,14 @@ Serves the web app and prints its URL, with a one-run token, and a QR code.
 
 exit codes:
   0  stopped, or printed this help
-  1  a bad argument, or the server could not start
+  1  the server could not start
+  2  a bad argument
 `
+
+// badArgument is a usage error: exit 2.
+func badArgument(format string, a ...any) error {
+	return &exitError{code: 2, msg: fmt.Sprintf(format, a...)}
+}
 
 func runWeb(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("web", flag.ContinueOnError)
@@ -76,19 +82,25 @@ func runWeb(args []string, stdout, stderr io.Writer) error {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
-		return err
+		return badArgument("%v", err)
+	}
+	if fs.NArg() > 0 {
+		return badArgument("web: unexpected argument %q", fs.Arg(0))
+	}
+	if *port < 0 || *port > 65535 {
+		return badArgument("--port %d must be from 0 to 65535", *port)
 	}
 	if ip := net.ParseIP(*host); ip != nil && ip.IsUnspecified() {
-		return fmt.Errorf("--host %s listens on every interface; name the one address to use, such as a LAN or Tailscale IP", *host)
+		return badArgument("--host %s listens on every interface; name the one address to use, such as a LAN or Tailscale IP", *host)
 	}
 	if *inbox != "" && !filepath.IsAbs(*inbox) {
-		return fmt.Errorf("--inbox %s must be an absolute path", *inbox)
+		return badArgument("--inbox %s must be an absolute path", *inbox)
 	}
 	var clientURL *neturl.URL
 	if *clientFlag != "" && *clientFlag != "none" {
 		u, err := neturl.Parse(*clientFlag)
 		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-			return fmt.Errorf("--client %s must be an http or https URL, or none", *clientFlag)
+			return badArgument("--client %s must be an http or https URL, or none", *clientFlag)
 		}
 		clientURL = u
 	}
@@ -96,7 +108,7 @@ func runWeb(args []string, stdout, stderr io.Writer) error {
 	if *publicFlag != "" {
 		u, err := neturl.Parse(*publicFlag)
 		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || strings.Trim(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "" {
-			return fmt.Errorf("--public-url %s must be an https origin, such as https://box.tailnet.ts.net", *publicFlag)
+			return badArgument("--public-url %s must be an https origin, such as https://box.tailnet.ts.net", *publicFlag)
 		}
 		publicURL = &neturl.URL{Scheme: "https", Host: u.Host}
 	}

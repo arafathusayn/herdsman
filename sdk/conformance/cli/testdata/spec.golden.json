@@ -31,7 +31,7 @@
     {
       "name": "approval-gate",
       "summary": "Bind a relayed go before its effect: approval-gate consume ... | complete <request-id> <outcome>.",
-      "help": "usage: herdsman approval-gate [--json] consume <go-file> <action> <target> <revision> <draft-file|->\n       herdsman approval-gate [--json] complete <request-id> <outcome>\n\nBinds a relayed go to one effect: consume checks the go and records the\nrequest (CONSUME, DUPLICATE, RECONCILE or REFUSED lines); complete records\nits outcome (COMPLETED). --json prints each line as an Event object.\n\nsettings: HERDSMAN_INBOX (the inbox folder) is required. HERDSMAN_PREFLIGHT\nnames the setup proof, <inbox>/setup.json, which must name this herdsman\nbinary with its checksum. HEALTH_AFTER (1 to 86400) and LOCK_WAIT (1 to 60) are\nstrict settings. Herdr is reached through HERDR_SOCKET_PATH.\n\nexit codes:\n  0  consumed or completed; act once\n  1  refused: the go does not bind this effect\n  2  usage error, HERDSMAN_INBOX is not set, an invalid setting, or the\n     inbox cannot be used\n  3  a human must repeat the setup: the proof is missing, stale, or does\n     not name this herdsman binary (an old proof that lists scripts too)\n  4  a duplicate: the request already has an outcome\n  5  reconcile: consumed without an outcome; inspect external state first\n",
+      "help": "usage: herdsman approval-gate [--json] consume <go-file> <action> <target> <revision> <draft-file|->\n       herdsman approval-gate [--json] complete <request-id> <outcome>\n\nBinds a relayed go to one effect: consume checks the go and records the\nrequest (CONSUME, DUPLICATE, RECONCILE or REFUSED lines); complete records\nits outcome (COMPLETED). --json prints each line as an Event object.\n\nsettings: HERDSMAN_INBOX (the inbox folder) is required. HERDSMAN_PREFLIGHT\nnames the setup proof, <inbox>/setup.json, which must name this herdsman\nbinary with its checksum. HEALTH_AFTER (1 to 86400) and LOCK_WAIT (1 to 60) are\nstrict settings. Herdr is reached through HERDR_SOCKET_PATH.\n\nexit codes:\n  0  consumed or completed; act once\n  1  refused: the go does not bind this effect\n  2  usage error, HERDSMAN_INBOX is not set, an invalid setting, or the\n     inbox cannot be used\n  3  a human must repeat the setup: the proof is missing, stale, or does\n     not name this herdsman binary (an old proof that lists scripts too)\n  4  a duplicate: the request already has an outcome\n  5  reconcile: consumed without an outcome; inspect external state first\n  129 ended by SIGHUP\n  130 ended by SIGINT\n  143 ended by SIGTERM\n",
       "usage": [
         "herdsman approval-gate [--json] consume <go-file> <action> <target> <revision> <draft-file|->",
         "herdsman approval-gate [--json] complete <request-id> <outcome>"
@@ -88,13 +88,25 @@
         {
           "code": "5",
           "meaning": "reconcile: consumed without an outcome; inspect external state first"
+        },
+        {
+          "code": "129",
+          "meaning": "ended by SIGHUP"
+        },
+        {
+          "code": "130",
+          "meaning": "ended by SIGINT"
+        },
+        {
+          "code": "143",
+          "meaning": "ended by SIGTERM"
         }
       ]
     },
     {
       "name": "checkpointer",
       "summary": "Checkpoint the orchestrator's memory and compact it: TARGET=<pane> checkpointer [--once|--probe] | checkpointer guard <name> <pane>.",
-      "help": "usage: TARGET=<pane> herdsman checkpointer [--once|--probe [--json]]\n       herdsman checkpointer guard <orchestrator-name> <pane>\n\nSettings (environment): TARGET (required), INTERVAL=900 (seconds, or with\nan s, m, h or d suffix), LIMIT=250000, LOG=$TMPDIR/checkpointer.log,\nCOMPACT=/compact, PROMPT, TRANSCRIPT, CODEX_HOME; adjutant mode:\nHERDSMAN_ORCHESTRATOR, HERDSMAN_INBOX, HERDSMAN_PREFLIGHT, LOCK_WAIT=6.\n\nWith --json, --probe prints one object: {\"why\",\"hint\",\"file\",\"context\"}\n(context: the tokens read, or null).\n\nExit codes:\n  0  --probe printed; --once sent its checkpoint (and compact when due); guard OK\n  1  --once: no transcript, an input not sent, or a wait that failed\n  2  usage, a bad setting, or a guard refusal\n",
+      "help": "usage: TARGET=<pane> herdsman checkpointer [--once|--probe [--json]]\n       herdsman checkpointer guard <orchestrator-name> <pane>\n\nSettings (environment): TARGET (required), INTERVAL=900 (seconds, or with\nan s, m, h or d suffix), LIMIT=250000, LOG=$TMPDIR/checkpointer.log,\nCOMPACT=/compact, PROMPT, TRANSCRIPT, CODEX_HOME; adjutant mode:\nHERDSMAN_ORCHESTRATOR, HERDSMAN_INBOX, HERDSMAN_PREFLIGHT, LOCK_WAIT=6.\n\nWith --json, --probe prints one object: {\"why\",\"hint\",\"file\",\"context\"}\n(context: the tokens read, or null).\n\nExit codes:\n  0  --probe printed; --once sent its checkpoint (and compact when due); guard OK\n  1  --once: no transcript, an input not sent, or a wait that failed\n  2  usage, a bad setting, or a guard refusal\n  129 ended by SIGHUP\n  130 ended by SIGINT\n  143 ended by SIGTERM\n",
       "usage": [
         "TARGET=<pane> herdsman checkpointer [--once|--probe [--json]]",
         "herdsman checkpointer guard <orchestrator-name> <pane>"
@@ -130,6 +142,18 @@
         {
           "code": "2",
           "meaning": "usage, a bad setting, or a guard refusal"
+        },
+        {
+          "code": "129",
+          "meaning": "ended by SIGHUP"
+        },
+        {
+          "code": "130",
+          "meaning": "ended by SIGINT"
+        },
+        {
+          "code": "143",
+          "meaning": "ended by SIGTERM"
         }
       ],
       "subcommands": [
@@ -344,7 +368,7 @@
     {
       "name": "cost",
       "summary": "Report measured tokens and cost per task, project or route.",
-      "help": "usage: herdsman cost [--project|--task|--route] [--json]\n\nReports what harnesses measured: tokens and cost per task, or per project or\nroute with the flag. Only usage a harness reported is counted, so a harness\nthat reports nothing adds nothing here.\n\nNo part of herdsman records usage yet, so the report is empty unless another\nprogram writes the usage log, usage.jsonl in ~/.herdsman or in\n$HERDSMAN_STATE_DIR.\n\nexit codes:\n  0  reported, including when nothing has been measured yet\n  1  the usage log could not be read\n  2  bad usage\n",
+      "help": "usage: herdsman cost [--project|--task|--route] [--json]\n\nReports what harnesses measured: tokens and cost per task, or per project or\nroute with the flag. Only usage a harness reported is counted, so a harness\nthat reports nothing adds nothing here, and an amount nobody measured shows\nas \"-\".\n\nRoutes in different projects can share a name. A usage line that names its\nroute_folder counts for that route alone. A task or route total \"may mix\nroutes\" when its lines do not all name the same folder.\n\nNo part of herdsman records usage yet, so the report is empty unless another\nprogram writes the usage log, usage.jsonl in ~/.herdsman or in\n$HERDSMAN_STATE_DIR.\n\nexit codes:\n  0  reported, including when nothing has been measured yet\n  1  the usage log could not be read\n  2  bad usage\n",
       "usage": [
         "herdsman cost [--project|--task|--route] [--json]"
       ],
@@ -487,7 +511,7 @@
     {
       "name": "delete",
       "summary": "Remove a route, once a verified snapshot makes that undoable.",
-      "help": "usage: herdsman delete <route> [--force] [--keep-folder] [--keep-worktrees] [--grace <seconds>] [-y] [--dry-run]\n\nRefuses while an agent of the route runs, unless --force, which stops the route\nfirst. Takes a snapshot of the route folder and private inbox through the\nrecovery pipeline, and removes nothing unless that snapshot verifies and covers\nevery path it removes. The result names the operation to give \"herdsman undo\".\n--keep-folder leaves the route folder in place. Delete frees no task: while one\nis recorded for the route it refuses, and \"herdsman down\" frees it first;\n--keep-worktrees leaves the route's tasks and their worktrees alone. Once the\ninbox is removed, the daemon forgets a channel it held for the route. Undo of\nthe delete puts the folder and inbox back, registers that channel again, and\nleaves the route stopped: its agents ended with the delete, and \"herdsman\nresume\" starts them again as new executions.\n",
+      "help": "usage: herdsman delete <route> [--force] [--keep-folder] [--keep-worktrees] [--grace <seconds>] [-y] [--dry-run]\n\nRefuses while an agent of the route runs, unless --force, which stops the route\nfirst. Takes a snapshot of the route folder and private inbox through the\nrecovery pipeline, and removes nothing unless that snapshot verifies and covers\nevery path it removes. The result names the operation to give \"herdsman undo\".\n--keep-folder leaves the route folder in place. Delete frees no task: while one\nis recorded for the route it refuses, and \"herdsman down\" frees it first;\n--keep-worktrees leaves the route's tasks and their worktrees alone. Once the\ninbox is removed, the daemon forgets a channel it held for the route. Undo of\nthe delete puts the folder and inbox back, registers that channel again, and\nleaves the route stopped: its agents ended with the delete, and \"herdsman\nresume\" starts them again as new executions.\n\nexit codes:\n  0  the route is deleted or was already, or --dry-run printed the plan\n  1  no such route, no confirmation, the daemon refused or is not running, or\n     the delete did not finish\n  2  bad usage\n",
       "usage": [
         "herdsman delete <route> [--force] [--keep-folder] [--keep-worktrees] [--grace <seconds>] [-y] [--dry-run]"
       ],
@@ -516,6 +540,20 @@
         {
           "name": "-y",
           "short": "-y"
+        }
+      ],
+      "exitCodes": [
+        {
+          "code": "0",
+          "meaning": "the route is deleted or was already, or --dry-run printed the plan"
+        },
+        {
+          "code": "1",
+          "meaning": "no such route, no confirmation, the daemon refused or is not running, or the delete did not finish"
+        },
+        {
+          "code": "2",
+          "meaning": "bad usage"
         }
       ]
     },
@@ -906,7 +944,7 @@
     {
       "name": "export",
       "summary": "Copy the whole account to a new folder.",
-      "help": "usage: herdsman export <destination> [--leave-out <snapshot-id>]... [--json]\n\nCopies the whole account to a new folder: every database, every snapshot the\nrecords name and the rest of the state directory. Other operations wait until\nit ends. The folder appears complete or not at all.\n\nThe repositories that clean keeps with a snapshot, those of submodules and of a\ntask's own clone, are not in it: they stay in the project's repository. An undo\nfrom the export says so, and what to fetch.\n\nA snapshot whose folder is missing stops the export, which names all of them:\nconnect the volume that they are on and export again. If they are gone for good,\nname each with --leave-out. The export goes on without those, and names them on\nstandard error, in its export.json and with --json.\n\nexit codes:\n  0  exported, also without the snapshots of --leave-out\n  1  refused or failed\n  2  bad usage\n",
+      "help": "usage: herdsman export <destination> [--leave-out <snapshot-id>]... [--json]\n\nCopies the whole account to a new folder: every database, every snapshot the\nrecords name and the rest of the state directory. Other operations wait until\nit ends. The folder appears complete or not at all.\n\nThe repositories that clean keeps with a snapshot, those of submodules and of a\ntask's own clone, are not in it: they stay in the project's repository. The\nexport names each and where it is on standard error, in its export.json and with\n--json. Copy them yourself before you delete the project: work that was never\npushed can be only there. An undo from the export says what to fetch.\n\nA snapshot whose folder is missing stops the export, which names all of them:\nconnect the volume that they are on and export again. If they are gone for good,\nname each with --leave-out. The export goes on without those, and names them on\nstandard error, in its export.json and with --json. This account forgets each of\nthose too, once it has expired and is still missing.\n\nexit codes:\n  0  exported, also without the snapshots of --leave-out\n  1  refused or failed\n  2  bad usage\n",
       "usage": [
         "herdsman export <destination> [--leave-out <snapshot-id>]... [--json]"
       ],
@@ -997,7 +1035,17 @@
     },
     {
       "name": "help",
-      "summary": "Print the commands."
+      "summary": "Print the commands.",
+      "help": "usage: herdsman help\n\nPrints the commands.\n\nexit codes:\n  0  printed\n",
+      "usage": [
+        "herdsman help"
+      ],
+      "exitCodes": [
+        {
+          "code": "0",
+          "meaning": "printed"
+        }
+      ]
     },
     {
       "name": "hook",
@@ -1078,7 +1126,7 @@
     {
       "name": "launch",
       "summary": "Run one agent launch in a herdr-core terminal; herdr-core runs it, not a person.",
-      "help": "usage: herdsman launch --socket <path> --intent <id>\n       herdsman launch --view <descriptor>\n\nThe program herdr-core starts in the terminal of a reserved launch. It proves\nto the daemon that it is that terminal's process, runs the prelude, registers,\nand then becomes the harness. A person never runs it; up does, through core.\nThe optional TUI view uses --view to attach a helper to an existing execution.\nClosing that view never stops the execution.\n\nexit codes:\n  0   never: on success the process becomes the harness\n  64  usage error\n  70  the daemon refused the launch\n  71  a prelude step failed\n  72  the launch was not registered\n  73  the harness could not start\n  74  the daemon's launch socket could not be reached\n",
+      "help": "usage: herdsman launch --socket <path> --intent <id>\n       herdsman launch --view <descriptor>\n\nThe program herdr-core starts in the terminal of a reserved launch. It proves\nto the daemon that it is that terminal's process, runs the prelude, registers,\nand then becomes the harness. A person never runs it; up does, through core.\nThe optional TUI view uses --view to attach a helper to an existing execution.\nClosing that view never stops the execution.\n\nexit codes:\n  0   --view: the view was closed; a launch never exits 0, since the process\n      becomes the harness\n  64  usage error\n  70  the daemon refused the launch\n  71  a prelude step failed\n  72  the launch was not registered\n  73  the harness could not start\n  74  the daemon's launch socket could not be reached; --view: the view failed\n",
       "usage": [
         "herdsman launch --socket <path> --intent <id>",
         "herdsman launch --view <descriptor>"
@@ -1100,7 +1148,7 @@
       "exitCodes": [
         {
           "code": "0",
-          "meaning": "never: on success the process becomes the harness"
+          "meaning": "--view: the view was closed; a launch never exits 0, since the process becomes the harness"
         },
         {
           "code": "64",
@@ -1124,7 +1172,7 @@
         },
         {
           "code": "74",
-          "meaning": "the daemon's launch socket could not be reached"
+          "meaning": "the daemon's launch socket could not be reached; --view: the view failed"
         }
       ]
     },
@@ -1208,10 +1256,58 @@
     {
       "name": "message",
       "summary": "The adjutant message channel: message status|wait|read|release|ack|send|hold|unhold, and register|courier|card-watch|resume-goal|authority|leak-gate.",
+      "help": "usage: herdsman message [--json] <action> [args]   (HERDSMAN_NAME: your enrolled name)\n  status                         channel metadata, read-only (--json: one object)\n  wait                           wait for a message or a health change (--json: one event object)\n  read [claim]                   claim ready messages; print manifests, never bodies\n  release <claim>                release a fully acknowledged claim\n  ack <claim> <id> <record>      acknowledge a claimed message after durable intake\n  send <to> <file> <kind> [reply]\n  hold <name> <reason> | unhold <name>\n  register propose <name> adjutant|orchestrator | approve <checksum> | retire <name> <checksum>\n  courier                        SWEEP=60 ALERT_AFTER=600 RUN_FOR=0\n  card-watch [--json]            INTERVAL=5 RUN_FOR=0 (it prints no event lines; alerts go to herdr)\n  resume-goal <name>             RESUME_TARGET_SUM (--json: {\"type\":\"resume\",\"status\":\"held|noop|sent\",\"text\"})\n  authority                      RELAY or HUMAN (--json: {\"type\":\"authority\",\"status\":\"relay|human\",\"text\"})\n  leak-gate <file> [heading...]  LEAK_ALLOW_FILE LEAK_PATTERN\nsettings: SWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. HERDSMAN_NAME and HERDSMAN_INBOX are\nrequired. A bad or missing value is one line naming it, exit 2, before anything runs.\n\nexit codes:\n  0  done (wait: a message or TICK; resume-goal: NOOP or SENT; authority: RELAY; leak-gate: clean)\n  1  wait: HEALTH; leak-gate: a leak or a missing section; status: the daemon is down;\n     otherwise a write that failed, or an internal error\n  2  usage, an invalid or missing setting (HERDSMAN_NAME, HERDSMAN_INBOX), or a refusal (the reason on stderr)\n  3  authority: HUMAN; resume-goal: HELD; a human boundary\n  75 a route the daemon owns: try again (busy, or the daemon or herdr does not answer)\n  129 ended by SIGHUP\n  130 ended by SIGINT\n  143 ended by SIGTERM\n",
+      "usage": [
+        "herdsman message [--json] <action> [args]   (HERDSMAN_NAME: your enrolled name)"
+      ],
+      "positionals": [
+        {
+          "name": "action"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--json"
+        }
+      ],
+      "exitCodes": [
+        {
+          "code": "0",
+          "meaning": "done (wait: a message or TICK; resume-goal: NOOP or SENT; authority: RELAY; leak-gate: clean)"
+        },
+        {
+          "code": "1",
+          "meaning": "wait: HEALTH; leak-gate: a leak or a missing section; status: the daemon is down; otherwise a write that failed, or an internal error"
+        },
+        {
+          "code": "2",
+          "meaning": "usage, an invalid or missing setting (HERDSMAN_NAME, HERDSMAN_INBOX), or a refusal (the reason on stderr)"
+        },
+        {
+          "code": "3",
+          "meaning": "authority: HUMAN; resume-goal: HELD; a human boundary"
+        },
+        {
+          "code": "75",
+          "meaning": "a route the daemon owns: try again (busy, or the daemon or herdr does not answer)"
+        },
+        {
+          "code": "129",
+          "meaning": "ended by SIGHUP"
+        },
+        {
+          "code": "130",
+          "meaning": "ended by SIGINT"
+        },
+        {
+          "code": "143",
+          "meaning": "ended by SIGTERM"
+        }
+      ],
       "subcommands": [
         {
           "name": "ack",
-          "help": "usage: herdsman message [--json] ack <claim> <id> <record>\n  acknowledge a claimed message after durable intake\n\nsettings: HERDSMAN_NAME and HERDSMAN_INBOX are required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n",
+          "help": "usage: herdsman message [--json] ack <claim> <id> <record>\n  acknowledge a claimed message after durable intake\n\nsettings: HERDSMAN_NAME and HERDSMAN_INBOX are required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done\n  1  a write that failed, or an internal error\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n  75 a route the daemon owns: try again (busy, or the daemon or herdr does not answer)\n  129 ended by SIGHUP\n  130 ended by SIGINT\n  143 ended by SIGTERM\n",
           "usage": [
             "herdsman message [--json] ack <claim> <id> <record>"
           ],
@@ -1237,14 +1333,34 @@
               "meaning": "done"
             },
             {
+              "code": "1",
+              "meaning": "a write that failed, or an internal error"
+            },
+            {
               "code": "2",
               "meaning": "usage, an invalid or missing setting, or a refusal (the reason on stderr)"
+            },
+            {
+              "code": "75",
+              "meaning": "a route the daemon owns: try again (busy, or the daemon or herdr does not answer)"
+            },
+            {
+              "code": "129",
+              "meaning": "ended by SIGHUP"
+            },
+            {
+              "code": "130",
+              "meaning": "ended by SIGINT"
+            },
+            {
+              "code": "143",
+              "meaning": "ended by SIGTERM"
             }
           ]
         },
         {
           "name": "authority",
-          "help": "usage: herdsman message [--json] authority\n  RELAY or HUMAN (--json: {\"type\":\"authority\",\"status\":\"relay|human\",\"text\"})\n\nsettings: HERDSMAN_INBOX is required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done (RELAY)\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n  3  HUMAN\n",
+          "help": "usage: herdsman message [--json] authority\n  RELAY or HUMAN (--json: {\"type\":\"authority\",\"status\":\"relay|human\",\"text\"})\n\nsettings: HERDSMAN_INBOX is required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done (RELAY)\n  1  a write that failed, or an internal error\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n  3  HUMAN\n  75 a route the daemon owns: try again (busy, or the daemon or herdr does not answer)\n  129 ended by SIGHUP\n  130 ended by SIGINT\n  143 ended by SIGTERM\n",
           "usage": [
             "herdsman message [--json] authority"
           ],
@@ -1259,18 +1375,38 @@
               "meaning": "done (RELAY)"
             },
             {
+              "code": "1",
+              "meaning": "a write that failed, or an internal error"
+            },
+            {
               "code": "2",
               "meaning": "usage, an invalid or missing setting, or a refusal (the reason on stderr)"
             },
             {
               "code": "3",
               "meaning": "HUMAN"
+            },
+            {
+              "code": "75",
+              "meaning": "a route the daemon owns: try again (busy, or the daemon or herdr does not answer)"
+            },
+            {
+              "code": "129",
+              "meaning": "ended by SIGHUP"
+            },
+            {
+              "code": "130",
+              "meaning": "ended by SIGINT"
+            },
+            {
+              "code": "143",
+              "meaning": "ended by SIGTERM"
             }
           ]
         },
         {
           "name": "card-watch",
-          "help": "usage: herdsman message [--json] card-watch [--json]\n  INTERVAL=5 RUN_FOR=0 (it prints no event lines; alerts go to herdr)\n\nsettings: HERDSMAN_INBOX is required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n",
+          "help": "usage: herdsman message [--json] card-watch [--json]\n  INTERVAL=5 RUN_FOR=0 (it prints no event lines; alerts go to herdr)\n\nsettings: HERDSMAN_INBOX is required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done\n  1  a write that failed, or an internal error\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n  129 ended by SIGHUP\n  130 ended by SIGINT\n  143 ended by SIGTERM\n",
           "usage": [
             "herdsman message [--json] card-watch [--json]"
           ],
@@ -1285,14 +1421,30 @@
               "meaning": "done"
             },
             {
+              "code": "1",
+              "meaning": "a write that failed, or an internal error"
+            },
+            {
               "code": "2",
               "meaning": "usage, an invalid or missing setting, or a refusal (the reason on stderr)"
+            },
+            {
+              "code": "129",
+              "meaning": "ended by SIGHUP"
+            },
+            {
+              "code": "130",
+              "meaning": "ended by SIGINT"
+            },
+            {
+              "code": "143",
+              "meaning": "ended by SIGTERM"
             }
           ]
         },
         {
           "name": "courier",
-          "help": "usage: herdsman message [--json] courier\n  SWEEP=60 ALERT_AFTER=600 RUN_FOR=0\n\nsettings: HERDSMAN_INBOX is required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n",
+          "help": "usage: herdsman message [--json] courier\n  SWEEP=60 ALERT_AFTER=600 RUN_FOR=0\n\nsettings: HERDSMAN_INBOX is required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done\n  1  a write that failed, or an internal error\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n  129 ended by SIGHUP\n  130 ended by SIGINT\n  143 ended by SIGTERM\n",
           "usage": [
             "herdsman message [--json] courier"
           ],
@@ -1307,14 +1459,30 @@
               "meaning": "done"
             },
             {
+              "code": "1",
+              "meaning": "a write that failed, or an internal error"
+            },
+            {
               "code": "2",
               "meaning": "usage, an invalid or missing setting, or a refusal (the reason on stderr)"
+            },
+            {
+              "code": "129",
+              "meaning": "ended by SIGHUP"
+            },
+            {
+              "code": "130",
+              "meaning": "ended by SIGINT"
+            },
+            {
+              "code": "143",
+              "meaning": "ended by SIGTERM"
             }
           ]
         },
         {
           "name": "hold",
-          "help": "usage: herdsman message [--json] hold <name> <reason> | unhold <name>\n\nsettings: HERDSMAN_NAME and HERDSMAN_INBOX are required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n",
+          "help": "usage: herdsman message [--json] hold <name> <reason> | unhold <name>\n\nsettings: HERDSMAN_NAME and HERDSMAN_INBOX are required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done\n  1  a write that failed, or an internal error\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n  75 a route the daemon owns: try again (busy, or the daemon or herdr does not answer)\n  129 ended by SIGHUP\n  130 ended by SIGINT\n  143 ended by SIGTERM\n",
           "usage": [
             "herdsman message [--json] hold <name> <reason> | unhold <name>"
           ],
@@ -1337,14 +1505,34 @@
               "meaning": "done"
             },
             {
+              "code": "1",
+              "meaning": "a write that failed, or an internal error"
+            },
+            {
               "code": "2",
               "meaning": "usage, an invalid or missing setting, or a refusal (the reason on stderr)"
+            },
+            {
+              "code": "75",
+              "meaning": "a route the daemon owns: try again (busy, or the daemon or herdr does not answer)"
+            },
+            {
+              "code": "129",
+              "meaning": "ended by SIGHUP"
+            },
+            {
+              "code": "130",
+              "meaning": "ended by SIGINT"
+            },
+            {
+              "code": "143",
+              "meaning": "ended by SIGTERM"
             }
           ]
         },
         {
           "name": "leak-gate",
-          "help": "usage: herdsman message [--json] leak-gate <file> [heading...]\n  LEAK_ALLOW_FILE LEAK_PATTERN\n\nsettings: LEAK_PATTERN (an added pattern) and LEAK_ALLOW_FILE (exact lines allowed) are optional; no inbox is needed.\n\nexit codes:\n  0  done (clean)\n  1  a leak or a missing section\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n",
+          "help": "usage: herdsman message [--json] leak-gate <file> [heading...]\n  LEAK_ALLOW_FILE LEAK_PATTERN\n\nsettings: LEAK_PATTERN (an added pattern) and LEAK_ALLOW_FILE (exact lines allowed) are optional; no inbox is needed.\n\nexit codes:\n  0  done (clean)\n  1  a leak or a missing section\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n  129 ended by SIGHUP\n  130 ended by SIGINT\n  143 ended by SIGTERM\n",
           "usage": [
             "herdsman message [--json] leak-gate <file> [heading...]"
           ],
@@ -1370,12 +1558,24 @@
             {
               "code": "2",
               "meaning": "usage, an invalid or missing setting, or a refusal (the reason on stderr)"
+            },
+            {
+              "code": "129",
+              "meaning": "ended by SIGHUP"
+            },
+            {
+              "code": "130",
+              "meaning": "ended by SIGINT"
+            },
+            {
+              "code": "143",
+              "meaning": "ended by SIGTERM"
             }
           ]
         },
         {
           "name": "read",
-          "help": "usage: herdsman message [--json] read [claim]\n  claim ready messages; print manifests, never bodies\n\nsettings: HERDSMAN_NAME and HERDSMAN_INBOX are required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n",
+          "help": "usage: herdsman message [--json] read [claim]\n  claim ready messages; print manifests, never bodies\n\nsettings: HERDSMAN_NAME and HERDSMAN_INBOX are required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done\n  1  a write that failed, or an internal error\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n  75 a route the daemon owns: try again (busy, or the daemon or herdr does not answer)\n  129 ended by SIGHUP\n  130 ended by SIGINT\n  143 ended by SIGTERM\n",
           "usage": [
             "herdsman message [--json] read [claim]"
           ],
@@ -1390,14 +1590,34 @@
               "meaning": "done"
             },
             {
+              "code": "1",
+              "meaning": "a write that failed, or an internal error"
+            },
+            {
               "code": "2",
               "meaning": "usage, an invalid or missing setting, or a refusal (the reason on stderr)"
+            },
+            {
+              "code": "75",
+              "meaning": "a route the daemon owns: try again (busy, or the daemon or herdr does not answer)"
+            },
+            {
+              "code": "129",
+              "meaning": "ended by SIGHUP"
+            },
+            {
+              "code": "130",
+              "meaning": "ended by SIGINT"
+            },
+            {
+              "code": "143",
+              "meaning": "ended by SIGTERM"
             }
           ]
         },
         {
           "name": "register",
-          "help": "usage: herdsman message [--json] register propose <name> adjutant|orchestrator | approve <checksum> | retire <name> <checksum>\n\nsettings: HERDSMAN_INBOX is required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n",
+          "help": "usage: herdsman message [--json] register propose <name> adjutant|orchestrator | approve <checksum> | retire <name> <checksum>\n\nsettings: HERDSMAN_INBOX is required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done\n  1  a write that failed, or an internal error\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n  129 ended by SIGHUP\n  130 ended by SIGINT\n  143 ended by SIGTERM\n",
           "usage": [
             "herdsman message [--json] register propose <name> adjutant|orchestrator | approve <checksum> | retire <name> <checksum>"
           ],
@@ -1420,14 +1640,30 @@
               "meaning": "done"
             },
             {
+              "code": "1",
+              "meaning": "a write that failed, or an internal error"
+            },
+            {
               "code": "2",
               "meaning": "usage, an invalid or missing setting, or a refusal (the reason on stderr)"
+            },
+            {
+              "code": "129",
+              "meaning": "ended by SIGHUP"
+            },
+            {
+              "code": "130",
+              "meaning": "ended by SIGINT"
+            },
+            {
+              "code": "143",
+              "meaning": "ended by SIGTERM"
             }
           ]
         },
         {
           "name": "release",
-          "help": "usage: herdsman message [--json] release <claim>\n  release a fully acknowledged claim\n\nsettings: HERDSMAN_NAME and HERDSMAN_INBOX are required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n",
+          "help": "usage: herdsman message [--json] release <claim>\n  release a fully acknowledged claim\n\nsettings: HERDSMAN_NAME and HERDSMAN_INBOX are required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done\n  1  a write that failed, or an internal error\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n  75 a route the daemon owns: try again (busy, or the daemon or herdr does not answer)\n  129 ended by SIGHUP\n  130 ended by SIGINT\n  143 ended by SIGTERM\n",
           "usage": [
             "herdsman message [--json] release <claim>"
           ],
@@ -1447,14 +1683,34 @@
               "meaning": "done"
             },
             {
+              "code": "1",
+              "meaning": "a write that failed, or an internal error"
+            },
+            {
               "code": "2",
               "meaning": "usage, an invalid or missing setting, or a refusal (the reason on stderr)"
+            },
+            {
+              "code": "75",
+              "meaning": "a route the daemon owns: try again (busy, or the daemon or herdr does not answer)"
+            },
+            {
+              "code": "129",
+              "meaning": "ended by SIGHUP"
+            },
+            {
+              "code": "130",
+              "meaning": "ended by SIGINT"
+            },
+            {
+              "code": "143",
+              "meaning": "ended by SIGTERM"
             }
           ]
         },
         {
           "name": "resume-goal",
-          "help": "usage: herdsman message [--json] resume-goal <name>\n  RESUME_TARGET_SUM (--json: {\"type\":\"resume\",\"status\":\"held|noop|sent\",\"text\"})\n\nsettings: HERDSMAN_INBOX is required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done (NOOP or SENT)\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n  3  HELD\n",
+          "help": "usage: herdsman message [--json] resume-goal <name>\n  RESUME_TARGET_SUM (--json: {\"type\":\"resume\",\"status\":\"held|noop|sent\",\"text\"})\n\nsettings: HERDSMAN_INBOX is required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done (NOOP or SENT)\n  1  a write that failed, or an internal error\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n  3  HELD\n  75 a route the daemon owns: try again (busy, or the daemon or herdr does not answer)\n  129 ended by SIGHUP\n  130 ended by SIGINT\n  143 ended by SIGTERM\n",
           "usage": [
             "herdsman message [--json] resume-goal <name>"
           ],
@@ -1474,18 +1730,38 @@
               "meaning": "done (NOOP or SENT)"
             },
             {
+              "code": "1",
+              "meaning": "a write that failed, or an internal error"
+            },
+            {
               "code": "2",
               "meaning": "usage, an invalid or missing setting, or a refusal (the reason on stderr)"
             },
             {
               "code": "3",
               "meaning": "HELD"
+            },
+            {
+              "code": "75",
+              "meaning": "a route the daemon owns: try again (busy, or the daemon or herdr does not answer)"
+            },
+            {
+              "code": "129",
+              "meaning": "ended by SIGHUP"
+            },
+            {
+              "code": "130",
+              "meaning": "ended by SIGINT"
+            },
+            {
+              "code": "143",
+              "meaning": "ended by SIGTERM"
             }
           ]
         },
         {
           "name": "send",
-          "help": "usage: herdsman message [--json] send <to> <file> <kind> [reply]\n\nsettings: HERDSMAN_NAME and HERDSMAN_INBOX are required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n",
+          "help": "usage: herdsman message [--json] send <to> <file> <kind> [reply]\n\nsettings: HERDSMAN_NAME and HERDSMAN_INBOX are required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done\n  1  a write that failed, or an internal error\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n  75 a route the daemon owns: try again (busy, or the daemon or herdr does not answer)\n  129 ended by SIGHUP\n  130 ended by SIGINT\n  143 ended by SIGTERM\n",
           "usage": [
             "herdsman message [--json] send <to> <file> <kind> [reply]"
           ],
@@ -1511,14 +1787,34 @@
               "meaning": "done"
             },
             {
+              "code": "1",
+              "meaning": "a write that failed, or an internal error"
+            },
+            {
               "code": "2",
               "meaning": "usage, an invalid or missing setting, or a refusal (the reason on stderr)"
+            },
+            {
+              "code": "75",
+              "meaning": "a route the daemon owns: try again (busy, or the daemon or herdr does not answer)"
+            },
+            {
+              "code": "129",
+              "meaning": "ended by SIGHUP"
+            },
+            {
+              "code": "130",
+              "meaning": "ended by SIGINT"
+            },
+            {
+              "code": "143",
+              "meaning": "ended by SIGTERM"
             }
           ]
         },
         {
           "name": "status",
-          "help": "usage: herdsman message [--json] status\n  channel metadata, read-only (--json: one object)\n\nsettings: HERDSMAN_NAME and HERDSMAN_INBOX are required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n",
+          "help": "usage: herdsman message [--json] status\n  channel metadata, read-only (--json: one object)\n\nsettings: HERDSMAN_NAME and HERDSMAN_INBOX are required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done\n  1  the daemon is down, or an internal error\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n  75 a route the daemon owns: try again (busy, or the daemon or herdr does not answer)\n  129 ended by SIGHUP\n  130 ended by SIGINT\n  143 ended by SIGTERM\n",
           "usage": [
             "herdsman message [--json] status"
           ],
@@ -1533,14 +1829,34 @@
               "meaning": "done"
             },
             {
+              "code": "1",
+              "meaning": "the daemon is down, or an internal error"
+            },
+            {
               "code": "2",
               "meaning": "usage, an invalid or missing setting, or a refusal (the reason on stderr)"
+            },
+            {
+              "code": "75",
+              "meaning": "a route the daemon owns: try again (busy, or the daemon or herdr does not answer)"
+            },
+            {
+              "code": "129",
+              "meaning": "ended by SIGHUP"
+            },
+            {
+              "code": "130",
+              "meaning": "ended by SIGINT"
+            },
+            {
+              "code": "143",
+              "meaning": "ended by SIGTERM"
             }
           ]
         },
         {
           "name": "unhold",
-          "help": "usage: herdsman message [--json] hold <name> <reason> | unhold <name>\n\nsettings: HERDSMAN_NAME and HERDSMAN_INBOX are required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n",
+          "help": "usage: herdsman message [--json] hold <name> <reason> | unhold <name>\n\nsettings: HERDSMAN_NAME and HERDSMAN_INBOX are required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done\n  1  a write that failed, or an internal error\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n  75 a route the daemon owns: try again (busy, or the daemon or herdr does not answer)\n  129 ended by SIGHUP\n  130 ended by SIGINT\n  143 ended by SIGTERM\n",
           "usage": [
             "herdsman message [--json] hold <name> <reason> | unhold <name>"
           ],
@@ -1563,14 +1879,34 @@
               "meaning": "done"
             },
             {
+              "code": "1",
+              "meaning": "a write that failed, or an internal error"
+            },
+            {
               "code": "2",
               "meaning": "usage, an invalid or missing setting, or a refusal (the reason on stderr)"
+            },
+            {
+              "code": "75",
+              "meaning": "a route the daemon owns: try again (busy, or the daemon or herdr does not answer)"
+            },
+            {
+              "code": "129",
+              "meaning": "ended by SIGHUP"
+            },
+            {
+              "code": "130",
+              "meaning": "ended by SIGINT"
+            },
+            {
+              "code": "143",
+              "meaning": "ended by SIGTERM"
             }
           ]
         },
         {
           "name": "wait",
-          "help": "usage: herdsman message [--json] wait\n  wait for a message or a health change (--json: one event object)\n\nsettings: HERDSMAN_NAME and HERDSMAN_INBOX are required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done (a message or TICK)\n  1  HEALTH\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n",
+          "help": "usage: herdsman message [--json] wait\n  wait for a message or a health change (--json: one event object)\n\nsettings: HERDSMAN_NAME and HERDSMAN_INBOX are required.\nSWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER and EVENT_READ_MAX are\ndurations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each\ncommand's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line\nnaming it, exit 2, before anything runs.\n\nexit codes:\n  0  done (a message or TICK)\n  1  HEALTH, a write that failed, or an internal error\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n  75 a route the daemon owns: try again (busy, or the daemon or herdr does not answer)\n  129 ended by SIGHUP\n  130 ended by SIGINT\n  143 ended by SIGTERM\n",
           "usage": [
             "herdsman message [--json] wait"
           ],
@@ -1586,11 +1922,27 @@
             },
             {
               "code": "1",
-              "meaning": "HEALTH"
+              "meaning": "HEALTH, a write that failed, or an internal error"
             },
             {
               "code": "2",
               "meaning": "usage, an invalid or missing setting, or a refusal (the reason on stderr)"
+            },
+            {
+              "code": "75",
+              "meaning": "a route the daemon owns: try again (busy, or the daemon or herdr does not answer)"
+            },
+            {
+              "code": "129",
+              "meaning": "ended by SIGHUP"
+            },
+            {
+              "code": "130",
+              "meaning": "ended by SIGINT"
+            },
+            {
+              "code": "143",
+              "meaning": "ended by SIGTERM"
             }
           ]
         }
@@ -1880,7 +2232,7 @@
     {
       "name": "pause",
       "summary": "Interrupt a route's agents and hold its channel; every pane stays open.",
-      "help": "usage: herdsman pause <route> [--teardown] [-y] [--dry-run]\n\nSends each agent the interrupt key, stops the checkpointer's prompts and holds\nthe message channel. The interrupt is best effort: an agent acts on it at its\nnext turn boundary. <route> is a route name, a route folder, or @ for the route\nof the current folder. --teardown also stops the route's task processes.\n",
+      "help": "usage: herdsman pause <route> [--teardown] [-y] [--dry-run]\n\nSends each agent the interrupt key, stops the checkpointer's prompts and holds\nthe message channel. The interrupt is best effort: an agent acts on it at its\nnext turn boundary. <route> is a route name, a route folder, or @ for the route\nof the current folder. --teardown also stops the route's task processes.\n\nexit codes:\n  0  the route is paused or was already, or --dry-run printed the plan\n  1  no such route, no confirmation, the daemon refused or is not running, or\n     the pause did not finish\n  2  bad usage\n",
       "usage": [
         "herdsman pause <route> [--teardown] [-y] [--dry-run]"
       ],
@@ -1900,12 +2252,26 @@
           "name": "-y",
           "short": "-y"
         }
+      ],
+      "exitCodes": [
+        {
+          "code": "0",
+          "meaning": "the route is paused or was already, or --dry-run printed the plan"
+        },
+        {
+          "code": "1",
+          "meaning": "no such route, no confirmation, the daemon refused or is not running, or the pause did not finish"
+        },
+        {
+          "code": "2",
+          "meaning": "bad usage"
+        }
       ]
     },
     {
       "name": "plugin",
-      "summary": "Manage plugins (experimental).",
-      "help": "usage: herdsman plugin --experimental-plugins <verb> [args] [--json]\n\n  list                   the plugins found, usable or not\n  describe <name>        a plugin's manifest\n  install <path|name>    copy an executable into the plugin folder and ask for approval\n  remove <name>          delete an installed plugin and its approval\n  verify <name>          run the conformance checks for its extension points\n  run <name>             start it in the foreground, for development\n\nPlugins are experimental, so every use needs --experimental-plugins. A plugin\nruns only after a person approves its exact checksum, at a terminal.\n\nexit codes:\n  0  done\n  1  it failed, or a plugin did not pass verify\n  2  bad usage\n",
+      "summary": "Refuses every verb: herdsman does not run plugins (experimental).",
+      "help": "usage: herdsman plugin --experimental-plugins <verb> [args] [--json]\n\nherdsman does not run plugins, so it refuses every verb with exit code 1. Only\nthe contract (herdsman spec proto) and the Go package for writing a plugin\n(sdk/plugin) exist, and both are experimental.\n\nThe verbs it knows and refuses:\n\n  list                   the plugins found, usable or not\n  describe <name>        a plugin's manifest\n  install <path|name>    copy an executable into the plugin folder and ask for approval\n  remove <name>          delete an installed plugin and its approval\n  verify <name>          run the conformance checks for its extension points\n  run <name>             start it in the foreground, for development\n\nexit codes:\n  0  this help was printed\n  1  refused: herdsman does not run plugins\n  2  bad usage, or no --experimental-plugins\n",
       "usage": [
         "herdsman plugin --experimental-plugins <verb> [args] [--json]"
       ],
@@ -1925,15 +2291,15 @@
       "exitCodes": [
         {
           "code": "0",
-          "meaning": "done"
+          "meaning": "this help was printed"
         },
         {
           "code": "1",
-          "meaning": "it failed, or a plugin did not pass verify"
+          "meaning": "refused: herdsman does not run plugins"
         },
         {
           "code": "2",
-          "meaning": "bad usage"
+          "meaning": "bad usage, or no --experimental-plugins"
         }
       ]
     },
@@ -2278,7 +2644,7 @@
     {
       "name": "resume",
       "summary": "Continue a paused route, or restart a stopped one from its record.",
-      "help": "usage: herdsman resume <route> [-p <text>] [-y] [--dry-run]\n\nOn a paused route, lifts the channel hold, starts the checkpointer again and\ntells each agent to continue. On a stopped route, also starts the agents and\nservice panes again with the commands recorded by up; the launch prelude does\nnot run again, and the pair is attested and approved again.\n-p adds a note to every continue prompt.\n",
+      "help": "usage: herdsman resume <route> [-p <text>] [-y] [--dry-run]\n\nOn a paused route, lifts the channel hold, starts the checkpointer again and\ntells each agent to continue. On a stopped route, also starts the agents and\nservice panes again with the commands recorded by up; the launch prelude does\nnot run again, and the pair is attested and approved again.\n-p adds a note to every continue prompt.\n\nexit codes:\n  0  the route is running or was already, or --dry-run printed the plan\n  1  no such route, no confirmation, the daemon refused or is not running, or\n     the resume did not finish, such as when the pair was not confirmed\n  2  bad usage\n",
       "usage": [
         "herdsman resume <route> [-p <text>] [-y] [--dry-run]"
       ],
@@ -2299,6 +2665,20 @@
         {
           "name": "-y",
           "short": "-y"
+        }
+      ],
+      "exitCodes": [
+        {
+          "code": "0",
+          "meaning": "the route is running or was already, or --dry-run printed the plan"
+        },
+        {
+          "code": "1",
+          "meaning": "no such route, no confirmation, the daemon refused or is not running, or the resume did not finish, such as when the pair was not confirmed"
+        },
+        {
+          "code": "2",
+          "meaning": "bad usage"
         }
       ]
     },
@@ -2763,7 +3143,7 @@
     {
       "name": "status",
       "summary": "Print a health snapshot of every agent in HERDSMAN_STATUS_SPECS and of the machine.",
-      "help": "usage: herdsman status [--json]\n       herdsman status --route <route> [--json]\n\nPrints a health snapshot of every agent in HERDSMAN_STATUS_SPECS\n(\"name:pane:tree ...\") and of the machine. LIMIT_MIN (30) flags a\nbackground job running that many minutes or more.\n\nWith --route, prints one route's lifecycle state and its pair, flagging\na pair left pending, then each execution as the daemon's RuntimeService\nreports it: identity, process, readiness, program status, visibility\n(with the app open or closed), why it waits on a person, unresolved\nitems, notices by state, and the controls its backend allows, each on\nits own line. <route> is a route name, a route folder, or @.\n\nexit codes:\n  0  the snapshot was printed\n  2  usage error, HERDSMAN_STATUS_SPECS is not set, or an invalid\n     LIMIT_MIN\n",
+      "help": "usage: herdsman status [--json]\n       herdsman status --route <route> [--json]\n\nPrints a health snapshot of every agent in HERDSMAN_STATUS_SPECS\n(\"name:pane:tree ...\") and of the machine. LIMIT_MIN (30) flags a\nbackground job running that many minutes or more.\n\nWith --route, prints one route's lifecycle state and its pair, flagging\na pair left pending, then each execution as the daemon's RuntimeService\nreports it: identity, process, readiness, program status, visibility\n(with the app open or closed), why it waits on a person, unresolved\nitems, notices by state, and the controls its backend allows, each on\nits own line. <route> is a route name, a route folder, or @.\n\nexit codes:\n  0  the snapshot was printed\n  1  --route: no such route, or the daemon refused or is not running\n  2  usage error, HERDSMAN_STATUS_SPECS is not set, or an invalid\n     LIMIT_MIN\n",
       "usage": [
         "herdsman status [--json]",
         "herdsman status --route <route> [--json]"
@@ -2783,6 +3163,10 @@
           "meaning": "the snapshot was printed"
         },
         {
+          "code": "1",
+          "meaning": "--route: no such route, or the daemon refused or is not running"
+        },
+        {
           "code": "2",
           "meaning": "usage error, HERDSMAN_STATUS_SPECS is not set, or an invalid LIMIT_MIN"
         }
@@ -2791,7 +3175,7 @@
     {
       "name": "stop",
       "summary": "End a route's sessions and service panes; the work stays on disk.",
-      "help": "usage: herdsman stop <route> [--grace <seconds>] [--teardown] [-y] [--dry-run]\n\nAsks each agent for its report, waits up to --grace seconds (default 120), then\ncloses the agent and service panes and retires the pair. Worktrees, branches,\nthe route folder and the inbox stay. A stopped route can be resumed.\n--teardown also stops the route's task processes.\n",
+      "help": "usage: herdsman stop <route> [--grace <seconds>] [--teardown] [-y] [--dry-run]\n\nAsks each agent for its report, waits up to --grace seconds (default 120), then\ncloses the agent and service panes and retires the pair. Worktrees, branches,\nthe route folder and the inbox stay. A stopped route can be resumed.\n--teardown also stops the route's task processes.\n\nexit codes:\n  0  the route is stopped or was already, or --dry-run printed the plan\n  1  no such route, no confirmation, the daemon refused or is not running, or\n     the stop did not finish\n  2  bad usage\n",
       "usage": [
         "herdsman stop <route> [--grace <seconds>] [--teardown] [-y] [--dry-run]"
       ],
@@ -2814,6 +3198,20 @@
         {
           "name": "-y",
           "short": "-y"
+        }
+      ],
+      "exitCodes": [
+        {
+          "code": "0",
+          "meaning": "the route is stopped or was already, or --dry-run printed the plan"
+        },
+        {
+          "code": "1",
+          "meaning": "no such route, no confirmation, the daemon refused or is not running, or the stop did not finish"
+        },
+        {
+          "code": "2",
+          "meaning": "bad usage"
         }
       ]
     },
@@ -3281,7 +3679,7 @@
     {
       "name": "up",
       "summary": "Start a route: workspace, private inbox, both coordinators, the pair and the first brief.",
-      "help": "usage: herdsman up <route> -p <prompt> -a <command> -o <command> [-c <config>]\n                   [--adjutant-kind <kind>] [--orchestrator-kind <kind>] [--no-adjutant]\n                   [--pair auto|manual] [--web] [--no-attach] [--dry-run]\n                   [--backend herdr-core|herdr-tui] [--no-tui]\n       herdsman up [<route>] --continue [--step <n>=done|rerun]...\n       herdsman up [--plain]\n\n-a and -o are the commands that launch each coordinator's harness, typed as you\nwould type them: \"claude doctor && claude --model opus\".\n-c names a config file. Its [launch] section starts the coordinator that has\nno -a or -o; a command given on the line wins. Its [policy] section does not\ngovern the route: a file that states a stricter policy than the repository's\nconfiguration is refused, and so are HERDSMAN_CONFIG and HERDSMAN_POLICY__\nvariables that do.\n--dry-run prints the whole plan and starts nothing.\n--web also starts the web app on the route.\nWith no arguments, up opens a form on a terminal; --plain asks with line\nprompts instead. --no-tui never opens it, for a script.\n--pair manual asks on the terminal before the pair is approved. Under the\nrestricted profile it is the default and auto is refused.\n--backend picks where a new route's agents run; the route keeps the choice.\nWithout it the config file's [runtime] backend decides, then the installation\ndefault (herdsman runtime default). A route that exists keeps its own backend.\nA second up on the same route picks up where the first stopped.\nherdr-core is the default of a new installation; [runtime.core] experimental\nis accepted without effect. On herdr-core, up runs no herdr command and types\ninto no terminal. Before it starts, it prints each agent's steps that will\nneed a person, as runtime doctor reports each harness. It stops for a person,\nexits 1 and says \"waiting for a person\": until the herdr app has shown the\ncore once (waiting_for_visibility), and for each harness's start line, which\na person submits in the agent's pane (needs_attention). Then run up\n--continue. The restricted profile runs only Codex, the harness it can\nconfine.\n",
+      "help": "usage: herdsman up <route> -p <prompt> -a <command> -o <command> [-c <config>]\n                   [--adjutant-kind <kind>] [--orchestrator-kind <kind>] [--no-adjutant]\n                   [--pair auto|manual] [--web] [--no-attach] [--dry-run]\n                   [--backend herdr-core|herdr-tui] [--no-tui]\n       herdsman up [<route>] --continue [--step <n>=done|rerun]...\n       herdsman up [--plain]\n\n-a and -o are the commands that launch each coordinator's harness, typed as you\nwould type them: \"claude doctor && claude --model opus\".\n-c names a config file. Its [launch] section starts the coordinator that has\nno -a or -o; a command given on the line wins. Its [policy] section does not\ngovern the route: a file that states a stricter policy than the repository's\nconfiguration is refused, and so are HERDSMAN_CONFIG and HERDSMAN_POLICY__\nvariables that do.\n--dry-run prints the whole plan and starts nothing.\n--web also starts the web app on the route.\nWith no arguments, up opens a form on a terminal; --plain asks with line\nprompts instead. --no-tui never opens it, for a script.\n--pair manual asks on the terminal before the pair is approved. Under the\nrestricted profile it is the default and auto is refused.\n--backend picks where a new route's agents run; the route keeps the choice.\nWithout it the config file's [runtime] backend decides, then the installation\ndefault (herdsman runtime default). A route that exists keeps its own backend.\nA second up on the same route picks up where the first stopped.\nherdr-core is the default of a new installation; [runtime.core] experimental\nis accepted without effect. On herdr-core, up runs no herdr command and types\ninto no terminal. Before it starts, it prints each agent's steps that will\nneed a person, as runtime doctor reports each harness. It stops for a person,\nexits 1 and says \"waiting for a person\": until the herdr app has shown the\ncore once (waiting_for_visibility), and for each harness's start line, which\na person submits in the agent's pane (needs_attention). Then run up\n--continue. The restricted profile runs only Codex, the harness it can\nconfine.\n\nexit codes:\n  0  the route is up, --dry-run printed the plan, or the form was canceled\n  1  the start was refused or failed, or waits for a person; also when the\n     route is up but the web app or the attach to herdr failed\n  2  bad usage\n",
       "usage": [
         "herdsman up <route> -p <prompt> -a <command> -o <command> [-c <config>] [--adjutant-kind <kind>] [--orchestrator-kind <kind>] [--no-adjutant] [--pair auto|manual] [--web] [--no-attach] [--dry-run] [--backend herdr-core|herdr-tui] [--no-tui]",
         "herdsman up [<route>] --continue [--step <n>=done|rerun]...",
@@ -3354,6 +3752,20 @@
           "short": "-p",
           "valueName": "prompt"
         }
+      ],
+      "exitCodes": [
+        {
+          "code": "0",
+          "meaning": "the route is up, --dry-run printed the plan, or the form was canceled"
+        },
+        {
+          "code": "1",
+          "meaning": "the start was refused or failed, or waits for a person; also when the route is up but the web app or the attach to herdr failed"
+        },
+        {
+          "code": "2",
+          "meaning": "bad usage"
+        }
       ]
     },
     {
@@ -3421,7 +3833,7 @@
     {
       "name": "wait",
       "summary": "Wait for the next event of the loop (a report, a review, a blocked or stalled agent, a health flag), or TICK.",
-      "help": "usage: herdsman wait [--json]\n\nPolls every POLL (60) and returns after the first pass with events\n(REPORT, REPORT-UPDATED, REVIEW, BLOCKED, GOAL-DONE-NO-REPORT, STALL,\nOVERDUE, HEALTH), or after DEADLINE (1500) with a TICK line.\nHERDSMAN_HEALTH_EVERY (300) paces the health check; HERDSMAN_DUE_<name> is\na due time in Unix seconds. Durations are seconds or a number with s, m, h\nor d, at most a day.\n\nexit codes:\n  0  events or a TICK were printed\n  2  usage error, or an invalid setting; nothing ran\n",
+      "help": "usage: herdsman wait [--json]\n\nPolls every POLL (60) and returns after the first pass with events\n(REPORT, REPORT-UPDATED, REVIEW, BLOCKED, GOAL-DONE-NO-REPORT, STALL,\nOVERDUE, HEALTH), or after DEADLINE (1500) with a TICK line.\nHERDSMAN_HEALTH_EVERY (300) paces the health check; HERDSMAN_DUE_<name> is\na due time in Unix seconds. Durations are seconds or a number with s, m, h\nor d, at most a day.\n\nexit codes:\n  0  events or a TICK were printed, or the wait was stopped\n  1  the state could not be saved\n  2  usage error, or an invalid setting; nothing ran\n",
       "usage": [
         "herdsman wait [--json]"
       ],
@@ -3433,7 +3845,11 @@
       "exitCodes": [
         {
           "code": "0",
-          "meaning": "events or a TICK were printed"
+          "meaning": "events or a TICK were printed, or the wait was stopped"
+        },
+        {
+          "code": "1",
+          "meaning": "the state could not be saved"
         },
         {
           "code": "2",
@@ -3444,7 +3860,7 @@
     {
       "name": "watch",
       "summary": "Watch implementers, the reviewer or pull requests: herdsman watch implementers|reviewer|prs.",
-      "help": "usage: herdsman watch implementers|reviewer|prs [--json]\n\nimplementers and reviewer print events until interrupted; prs returns on\nthe first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a\nTICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull request delta\nover 4096 lines or 4 MiB prints one PR #<n> delta truncated after ... line\nand still updates the baseline; only comments and reviews are cut, never a\nchange of the state, the head or a check.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, or a pull request could not be read three polls in a\n     row\n  2  usage error, or a missing or invalid setting; nothing ran\n",
+      "help": "usage: herdsman watch implementers|reviewer|prs [--json]\n\nimplementers and reviewer print events until interrupted; prs returns on\nthe first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a\nTICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull request delta\nover 4096 lines or 4 MiB prints one PR #<n> delta truncated after ... line\nand still updates the baseline; only comments and reviews are cut, never a\nchange of the state, the head or a check.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, a pull request could not be read three polls in a row, or\n     the state could not be saved\n  2  usage error, or a missing or invalid setting; nothing ran\n",
       "usage": [
         "herdsman watch implementers|reviewer|prs [--json]"
       ],
@@ -3460,7 +3876,7 @@
         },
         {
           "code": "1",
-          "meaning": "no gh token, or a pull request could not be read three polls in a row"
+          "meaning": "no gh token, a pull request could not be read three polls in a row, or the state could not be saved"
         },
         {
           "code": "2",
@@ -3470,7 +3886,7 @@
       "subcommands": [
         {
           "name": "implementers",
-          "help": "usage: herdsman watch implementers|reviewer|prs [--json]\n\nimplementers and reviewer print events until interrupted; prs returns on\nthe first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a\nTICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull request delta\nover 4096 lines or 4 MiB prints one PR #<n> delta truncated after ... line\nand still updates the baseline; only comments and reviews are cut, never a\nchange of the state, the head or a check.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, or a pull request could not be read three polls in a\n     row\n  2  usage error, or a missing or invalid setting; nothing ran\n",
+          "help": "usage: herdsman watch implementers|reviewer|prs [--json]\n\nimplementers and reviewer print events until interrupted; prs returns on\nthe first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a\nTICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull request delta\nover 4096 lines or 4 MiB prints one PR #<n> delta truncated after ... line\nand still updates the baseline; only comments and reviews are cut, never a\nchange of the state, the head or a check.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, a pull request could not be read three polls in a row, or\n     the state could not be saved\n  2  usage error, or a missing or invalid setting; nothing ran\n",
           "usage": [
             "herdsman watch implementers|reviewer|prs [--json]"
           ],
@@ -3486,7 +3902,7 @@
             },
             {
               "code": "1",
-              "meaning": "no gh token, or a pull request could not be read three polls in a row"
+              "meaning": "no gh token, a pull request could not be read three polls in a row, or the state could not be saved"
             },
             {
               "code": "2",
@@ -3496,7 +3912,7 @@
         },
         {
           "name": "prs",
-          "help": "usage: herdsman watch implementers|reviewer|prs [--json]\n\nimplementers and reviewer print events until interrupted; prs returns on\nthe first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a\nTICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull request delta\nover 4096 lines or 4 MiB prints one PR #<n> delta truncated after ... line\nand still updates the baseline; only comments and reviews are cut, never a\nchange of the state, the head or a check.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, or a pull request could not be read three polls in a\n     row\n  2  usage error, or a missing or invalid setting; nothing ran\n",
+          "help": "usage: herdsman watch implementers|reviewer|prs [--json]\n\nimplementers and reviewer print events until interrupted; prs returns on\nthe first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a\nTICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull request delta\nover 4096 lines or 4 MiB prints one PR #<n> delta truncated after ... line\nand still updates the baseline; only comments and reviews are cut, never a\nchange of the state, the head or a check.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, a pull request could not be read three polls in a row, or\n     the state could not be saved\n  2  usage error, or a missing or invalid setting; nothing ran\n",
           "usage": [
             "herdsman watch implementers|reviewer|prs [--json]"
           ],
@@ -3512,7 +3928,7 @@
             },
             {
               "code": "1",
-              "meaning": "no gh token, or a pull request could not be read three polls in a row"
+              "meaning": "no gh token, a pull request could not be read three polls in a row, or the state could not be saved"
             },
             {
               "code": "2",
@@ -3522,7 +3938,7 @@
         },
         {
           "name": "reviewer",
-          "help": "usage: herdsman watch implementers|reviewer|prs [--json]\n\nimplementers and reviewer print events until interrupted; prs returns on\nthe first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a\nTICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull request delta\nover 4096 lines or 4 MiB prints one PR #<n> delta truncated after ... line\nand still updates the baseline; only comments and reviews are cut, never a\nchange of the state, the head or a check.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, or a pull request could not be read three polls in a\n     row\n  2  usage error, or a missing or invalid setting; nothing ran\n",
+          "help": "usage: herdsman watch implementers|reviewer|prs [--json]\n\nimplementers and reviewer print events until interrupted; prs returns on\nthe first pull request change, or after HERDSMAN_PR_DEADLINE (1500) with a\nTICK line, polling every HERDSMAN_PR_INTERVAL (120). A pull request delta\nover 4096 lines or 4 MiB prints one PR #<n> delta truncated after ... line\nand still updates the baseline; only comments and reviews are cut, never a\nchange of the state, the head or a check.\n\nexit codes:\n  0  a change or a TICK was printed, or the watcher was stopped\n  1  no gh token, a pull request could not be read three polls in a row, or\n     the state could not be saved\n  2  usage error, or a missing or invalid setting; nothing ran\n",
           "usage": [
             "herdsman watch implementers|reviewer|prs [--json]"
           ],
@@ -3538,7 +3954,7 @@
             },
             {
               "code": "1",
-              "meaning": "no gh token, or a pull request could not be read three polls in a row"
+              "meaning": "no gh token, a pull request could not be read three polls in a row, or the state could not be saved"
             },
             {
               "code": "2",
@@ -3551,7 +3967,7 @@
     {
       "name": "web",
       "summary": "Serve the web app and print its URL, with a one-run token, and a QR code.",
-      "help": "usage: herdsman web [--host <address>] [--port <n>] [--no-qr] [--open] [--session <name>] [--inbox <folder>] [--client <url>] [--public-url <url>] [--route <folder>]... [--allow-host <host>]...\n\nServes the web app and prints its URL, with a one-run token, and a QR code.\n\n  --port <n>          port to listen on, 0 picks a free one (default 7878)\n  --host <address>    address to listen on: loopback, or one LAN or Tailscale address (default 127.0.0.1)\n  --no-qr             do not print the QR code\n  --open              open the app in the default browser\n  --session <name>    herdr session name (default: HERDR_SESSION or the default session)\n  --inbox <folder>    private message folder of the adjutant channel (default: HERDSMAN_INBOX)\n  --client <url>      URL of a hosted web app to print a link for, or none (default: HERDSMAN_CLIENT, else the hosted app)\n  --public-url <url>  HTTPS address in front of this server; the QR code then opens the hosted app\n  --route <folder>    route folder to show first (repeatable)\n  --allow-host <host> another host name to answer to, such as a proxy or tunnel's (repeatable)\n\nexit codes:\n  0  stopped, or printed this help\n  1  a bad argument, or the server could not start\n",
+      "help": "usage: herdsman web [--host <address>] [--port <n>] [--no-qr] [--open] [--session <name>] [--inbox <folder>] [--client <url>] [--public-url <url>] [--route <folder>]... [--allow-host <host>]...\n\nServes the web app and prints its URL, with a one-run token, and a QR code.\n\n  --port <n>          port to listen on, 0 picks a free one (default 7878)\n  --host <address>    address to listen on: loopback, or one LAN or Tailscale address (default 127.0.0.1)\n  --no-qr             do not print the QR code\n  --open              open the app in the default browser\n  --session <name>    herdr session name (default: HERDR_SESSION or the default session)\n  --inbox <folder>    private message folder of the adjutant channel (default: HERDSMAN_INBOX)\n  --client <url>      URL of a hosted web app to print a link for, or none (default: HERDSMAN_CLIENT, else the hosted app)\n  --public-url <url>  HTTPS address in front of this server; the QR code then opens the hosted app\n  --route <folder>    route folder to show first (repeatable)\n  --allow-host <host> another host name to answer to, such as a proxy or tunnel's (repeatable)\n\nexit codes:\n  0  stopped, or printed this help\n  1  the server could not start\n  2  a bad argument\n",
       "usage": [
         "herdsman web [--host <address>] [--port <n>] [--no-qr] [--open] [--session <name>] [--inbox <folder>] [--client <url>] [--public-url <url>] [--route <folder>]... [--allow-host <host>]..."
       ],
@@ -3604,7 +4020,11 @@
         },
         {
           "code": "1",
-          "meaning": "a bad argument, or the server could not start"
+          "meaning": "the server could not start"
+        },
+        {
+          "code": "2",
+          "meaning": "a bad argument"
         }
       ]
     }

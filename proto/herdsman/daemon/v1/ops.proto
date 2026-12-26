@@ -49,6 +49,22 @@ message ExportResponse {
   // The snapshots that were recorded and that the export leaves out on request,
   // because their folders are missing.
   repeated LostSnapshot lost_snapshots = 3;
+  // The repositories that clean set aside with a snapshot, those of submodules
+  // and of a task's own clone. They stay where they are, and work that was never
+  // pushed can be only there.
+  repeated RepositoryNotExported repositories_not_exported = 4;
+}
+
+// RepositoryNotExported is a repository that an export does not have.
+message RepositoryNotExported {
+  // The snapshot that it is kept with, and the task of that.
+  string snapshot = 1;
+  string task = 2;
+  // Where the repository is.
+  string folder = 3;
+  // Why nobody can tell which repositories are in the folder. Empty when the
+  // folder is one.
+  string problem = 4;
 }
 
 // LostSnapshot is a recorded snapshot whose folder is missing.

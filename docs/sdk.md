@@ -1,6 +1,8 @@
 # SDK
 
-Everything the `herdsman` command and the web app do goes through contracts defined in Protocol Buffers. You can use the same contracts from your own program.
+The daemon's services, the configuration file and the plugin protocol are contracts defined in Protocol Buffers. The `herdsman` command calls the daemon through them, and you can use the same contracts from your own program.
+
+Not everything goes through them. Some commands do their work without the daemon, such as `herdsman run-check`. The web app uses the SDK for some of its pages; for the rest, `herdsman web` reads the inbox, the route folders and herdr itself.
 
 ## Reading the contracts
 
@@ -12,6 +14,8 @@ The binary prints what it was built with, so these always match the version you 
 | `herdsman spec proto` | The source of every contract |
 | `herdsman spec descriptor` | A serialized `FileDescriptorSet`, for generating code in another language |
 | `herdsman config schema --format jsonschema` | A JSON Schema for the configuration file |
+
+One exit code is in no table: every command but `help`, `version`, `doctor` and `daemon` exits 1 before it does anything when a secret it has to hide cannot be read.
 
 ## Go
 
@@ -42,11 +46,24 @@ func main() {
 }
 ```
 
-`client.Options` can name the socket and add headers, for every call or per call. Failures are typed by the `sdk/rpc` package.
+`client.Options` can name the socket and add headers, for every call or per call. Failures are typed by the `sdk/rpc` package. A `*rpc.NotRunningError` means that no daemon listens on the socket, so the call was never sent.
 
 ## TypeScript
 
 The package `@herdsman/sdk` lives in `sdk/ts`. It runs on plain `fetch` and JSON: `createClient(service, options)` takes a generated service table from `sdk/ts/src/generated` and a `baseUrl`, and returns one typed function per method. A failed call throws a `HerdsmanError` carrying its error code. Under Bun, pass `init: { unix: path }` to reach a Unix socket. `openStream` opens the frame stream.
+
+## Policy checks
+
+The daemon reads the `[policy]` that governs a repository itself, from the user's file, the repository's own file and the environment the daemon was started with. No field of a request loosens it. A stricter policy that the caller states elsewhere is checked in these places:
+
+| What states a stricter policy | Checked by |
+| --- | --- |
+| The file that `RouteService.Up` names in `config_path` | The daemon. It refuses the start |
+| `HERDSMAN_CONFIG` and `HERDSMAN_POLICY__...` in the `environ` field of `TaskService.New` and `TaskService.Go` | The daemon, before it makes a worktree, and only when the request fills the field |
+| The same variables for a route's `Up` and `Resume` | Only the `herdsman` command, before it calls the daemon |
+| `policy.deny` for MCP tools | Only `herdsman mcp`. The daemon serves the same method to a direct caller |
+
+The SDK never sends your program's environment. `Up` and `Resume` have no field for it, so a stricter policy that only your environment states is ignored, without an error. Put the policy in the user's or the repository's file, or, for `Up`, name a file that states it in `config_path`. For `New` and `Go`, fill `environ` yourself.
 
 ## Compatibility
 

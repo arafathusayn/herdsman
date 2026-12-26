@@ -22,5 +22,6 @@ Serves the web app and prints its URL, with a one-run token, and a QR code.
 
 exit codes:
   0  stopped, or printed this help
-  1  a bad argument, or the server could not start
+  1  the server could not start
+  2  a bad argument
 ```

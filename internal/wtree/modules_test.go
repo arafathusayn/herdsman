@@ -441,7 +441,8 @@ func TestAnArchiveFindsTheRepositoryOfACheckout(t *testing.T) {
 // What clean keeps goes with the snapshot, so the snapshot must be there.
 func TestCleanHoldsItsSnapshot(t *testing.T) {
 	remove := func(r *cleanRig) error {
-		return snapshot.Remove(snapshot.Folder(r.common, "s1"), func() error { return nil })
+		nothing := func() error { return nil }
+		return snapshot.Remove(snapshot.Folder(r.common, "s1"), "s1", nothing, nothing)
 	}
 	r := newCleanRig(t)
 	r.land()

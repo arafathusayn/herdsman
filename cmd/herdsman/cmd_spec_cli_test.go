@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	cliv1 "github.com/arafathusayn/herdsman/sdk/cli/v1"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 func TestSpecCLIMatchesGolden(t *testing.T) {
@@ -145,10 +146,6 @@ func TestWriteSpecCLIReportsAnUnencodableCommand(t *testing.T) {
 	}
 }
 
-// Only these have nothing to declare: help takes no arguments, and message is
-// described by its subcommands.
-var specWithoutUsage = map[string]bool{"help": true, "message": true}
-
 func TestSpecCLIDescribesEveryCommandsInterface(t *testing.T) {
 	all := append([]command{}, builtinCommands...)
 	for _, c := range commands {
@@ -156,14 +153,52 @@ func TestSpecCLIDescribesEveryCommandsInterface(t *testing.T) {
 	}
 	for _, c := range all {
 		spec := commandSpec(c)
-		if specWithoutUsage[c.name] {
-			if len(spec.GetUsage()) != 0 {
-				t.Errorf("%s now has usage: take it off the list", c.name)
-			}
-			continue
-		}
 		if len(spec.GetUsage()) == 0 {
 			t.Errorf("%s has no usage in the spec", c.name)
+		}
+	}
+}
+
+// docs/sdk.md promises every exit code.
+func TestSpecCLIListsExitCodesForEveryCommand(t *testing.T) {
+	var out bytes.Buffer
+	if err := writeSpecCLI(&out); err != nil {
+		t.Fatal(err)
+	}
+	var document cliv1.CliSpec
+	if err := protojson.Unmarshal(out.Bytes(), &document); err != nil {
+		t.Fatal(err)
+	}
+	codes := map[string]string{}
+	var walk func(prefix string, all []*cliv1.CommandSpec)
+	walk = func(prefix string, all []*cliv1.CommandSpec) {
+		for _, c := range all {
+			name := strings.TrimSpace(prefix + " " + c.GetName())
+			var list []string
+			for _, row := range c.GetExitCodes() {
+				if row.GetMeaning() == "" {
+					t.Errorf("%s: exit code %s has no meaning", name, row.GetCode())
+				}
+				list = append(list, row.GetCode())
+			}
+			codes[name] = strings.Join(list, " ")
+			if len(list) == 0 {
+				t.Errorf("%s lists no exit codes", name)
+			}
+			walk(name, c.GetSubcommands())
+		}
+	}
+	walk("", document.GetCommands())
+	// Codes that a table once left out.
+	for name, want := range map[string]string{
+		"help": "0", "up": "0 1 2", "pause": "0 1 2", "resume": "0 1 2", "stop": "0 1 2", "delete": "0 1 2",
+		"message": "0 1 2 3 75 129 130 143", "message send": "0 1 2 75 129 130 143", "message authority": "0 1 2 3 75 129 130 143",
+		"message register": "0 1 2 129 130 143", "message leak-gate": "0 1 2 129 130 143",
+		"status": "0 1 2", "web": "0 1 2", "wait": "0 1 2", "launch": "0 64 70 71 72 73 74",
+		"approval-gate": "0 1 2 3 4 5 129 130 143", "checkpointer": "0 1 2 129 130 143",
+	} {
+		if codes[name] != want {
+			t.Errorf("%s lists the exit codes %q, want %q", name, codes[name], want)
 		}
 	}
 }
