@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -129,7 +130,7 @@ func TestInstallWritesUnit(t *testing.T) {
 					t.Fatalf("calls %v", f.calls)
 				}
 			} else {
-				if !strings.Contains(text, "Restart=always") || !strings.HasSuffix(s.UnitPath(), ".config/systemd/user/herdsman-daemon.service") {
+				if !strings.Contains(text, "Restart=always") || !strings.Contains(text, "StartLimitIntervalSec=0") || !strings.HasSuffix(s.UnitPath(), ".config/systemd/user/herdsman-daemon.service") {
 					t.Fatalf("unit:\n%s", text)
 				}
 				if f.index("systemctl --user enable --now") < 0 {
@@ -755,5 +756,39 @@ func TestLifecycleWithoutASystemdSession(t *testing.T) {
 	_ = os.WriteFile(s.UnitPath(), []byte("unit"), 0o644)
 	if err := s.Stop(); err == nil || !strings.Contains(err.Error(), "no systemd user session") || !lockHeld(h.home) {
 		t.Fatalf("stop with a unit: %v", err)
+	}
+}
+
+// TestStatusNamesInstallForAUnitOfAnotherHerdsman: after an upgrade, a restart
+// can only help when the service file names the installed herdsman.
+func TestStatusNamesInstallForAUnitOfAnotherHerdsman(t *testing.T) {
+	for _, goos := range []string{"darwin", "linux"} {
+		t.Run(goos, func(t *testing.T) {
+			h, _, s := newSup(t, goos)
+			h.stop()
+			if _, err := s.Install(); err != nil {
+				t.Fatal(err)
+			}
+			status := func() string {
+				var out, errb bytes.Buffer
+				a := &AdminEnv{Getenv: func(k string) string {
+					if k == "HERDSMAN_PRIVATE_HOME" {
+						return h.ph
+					}
+					return ""
+				}, Stdout: &out, Stderr: &errb, Version: "1.0.1", Supervisor: s}
+				if code := RunDaemon(a, []string{"status"}); code == 0 {
+					t.Fatalf("status of an older daemon: %q", out.String())
+				}
+				return errb.String()
+			}
+			if got := status(); !strings.Contains(got, "herdsman daemon restart") {
+				t.Errorf("the unit names this herdsman: %s", got)
+			}
+			s.Binary = "/usr/local/bin/herdsman-1.0.1"
+			if got := status(); !strings.Contains(got, "herdsman daemon install") || strings.Contains(got, "daemon restart") {
+				t.Errorf("the unit names another herdsman: %s", got)
+			}
+		})
 	}
 }

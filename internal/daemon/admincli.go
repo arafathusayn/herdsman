@@ -252,6 +252,11 @@ func RunDaemon(a *AdminEnv, args []string) int {
 					e.Message = fmt.Sprintf("The running herdsman daemon (%s) does not fit this client (%s), and herdsman daemon restart cannot replace it yet: %v", l.Version, a.Version, refusal)
 					return a.fail(e)
 				}
+				if sup.startsAnother() {
+					l, _ := ReadAccountLock(lockHome)
+					e.Message = fmt.Sprintf("The herdsman daemon (%s) is older than this client (%s), and its service file %s does not name this herdsman (%s). Write the file again, which also restarts the daemon: herdsman daemon install.", l.Version, a.Version, sup.UnitPath(), sup.Binary)
+					return a.fail(e)
+				}
 			}
 			return a.fail(err)
 		}

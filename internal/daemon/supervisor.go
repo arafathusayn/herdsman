@@ -20,7 +20,8 @@ import (
 )
 
 // The supervisor units (3.1): a user LaunchAgent with KeepAlive on macOS,
-// a user systemd unit with Restart=always on Linux.
+// a user systemd unit with Restart=always on Linux, without systemd's limit of
+// five starts in ten seconds: past that the daemon would stay down.
 const (
 	launchdLabel = "ai.herdsman.daemon"
 	systemdUnit  = "herdsman-daemon.service"
@@ -54,6 +55,7 @@ var plistTmpl = template.Must(template.New("plist").Funcs(template.FuncMap{"xml"
 
 var unitTmpl = template.Must(template.New("unit").Funcs(template.FuncMap{"arg": systemdArg}).Parse(`[Unit]
 Description=herdsman daemon: the adjutant message channel
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart={{arg .Binary}} daemon run --private-home {{arg .PrivateHome}}
@@ -679,6 +681,22 @@ func (s *Supervisor) staleUnit(err error) error {
 		return err
 	}
 	return fmt.Errorf("%w; %s was not written for this herdsman (%s): write it again with herdsman daemon install", err, s.UnitPath(), s.Binary)
+}
+
+// startsAnother says whether the service manager runs the daemon from a unit that
+// does not name this herdsman, so that a restart can start another one.
+func (s *Supervisor) startsAnother() bool {
+	s.begin()
+	found, err := s.look()
+	if err != nil || !found.loaded || found.manual() {
+		return false
+	}
+	unit, err := os.ReadFile(s.UnitPath())
+	program := "ExecStart=" + systemdArg(s.Binary) + " "
+	if s.goos() == "darwin" {
+		program = "<string>" + xmlText(s.Binary) + "</string>"
+	}
+	return err == nil && !strings.Contains(string(unit), program)
 }
 
 // Restart restarts the daemon, also when the running daemon's version
