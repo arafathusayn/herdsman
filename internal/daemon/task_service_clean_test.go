@@ -69,7 +69,23 @@ func newCleanFixture(t *testing.T, pullRequests string) *cleanFixture {
 		t.Fatal(err)
 	}
 	state := filepath.Join(root, "state")
+	afterBackgroundHooks(t, main)
 	return &cleanFixture{t: t, main: main, root: root, log: log, svc: &WorktreeService{GH: gh, Repo: "acme/repo", StateDir: state, Approvals: filepath.Join(root, "approvals")}}
+}
+
+// afterBackgroundHooks keeps the repository's folder until the hooks that go on
+// after their command have written their results: removing it meanwhile fails.
+func afterBackgroundHooks(t *testing.T, main string) {
+	t.Cleanup(func() {
+		logs := filepath.Join(main, ".git", wtree.StateFolder, "logs", "*", "post-*", "*")
+		for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			started, _ := filepath.Glob(logs)
+			done, _ := filepath.Glob(filepath.Join(logs, "result.json"))
+			if len(done) >= len(started) {
+				return
+			}
+		}
+	})
 }
 
 // addTask makes a recorded worktree. Landed trees are merged into main.
