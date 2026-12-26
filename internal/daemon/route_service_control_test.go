@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -347,6 +348,76 @@ func TestAnUnfinishedResumeNeedsAVerifiedCaller(t *testing.T) {
 	res, err := c.Route.Resume(ctx, &daemonv1.RouteServiceResumeRequest{Route: id, Repo: repo, Caller: &daemonv1.UpCaller{Pid: int64(os.Getpid())}})
 	if err != nil || res.GetResult().GetState() != string(ops.OpDone) || res.GetResult().GetControl() != route.ControlRunning {
 		t.Fatalf("%v %v", res, err)
+	}
+}
+
+// The recovery pass of a daemon that has just started can take the operation of
+// a new verb before its own call does. The call waits for it all the same.
+func TestAVerbThatRecoveryTookFirstIsWaitedFor(t *testing.T) {
+	h := newHarness(t)
+	c := routeClient(t, h)
+	repo, _ := upNoAdjutant(t, h, c)
+	var armed, held atomic.Bool
+	var recovery sync.WaitGroup
+	taken := make(chan struct{}, 1)
+	h.cfg.OpsFault = func(point string) {
+		switch {
+		case point == "submit" && armed.CompareAndSwap(true, false):
+			list, err := h.d.ops.List()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			at := slices.IndexFunc(list, func(op *ops.Operation) bool { return op.State == ops.OpRunning })
+			if at < 0 {
+				t.Error("no operation runs")
+				return
+			}
+			held.Store(true)
+			recovery.Go(func() {
+				if _, err := h.d.ops.Drive(context.Background(), list[at].ID); err != nil {
+					t.Error(err)
+				}
+			})
+			<-taken
+		case strings.HasSuffix(point, ":intended") && held.CompareAndSwap(true, false):
+			taken <- struct{}{}
+			time.Sleep(300 * time.Millisecond) // The call comes to the operation in this time.
+		}
+	}
+	c = withRecovery(t, h)
+	ctx := context.Background()
+	id := &corev1.RouteId{Value: "harbor"}
+	for _, verb := range []struct {
+		want string
+		run  func() (*daemonv1.RouteControl, error)
+	}{
+		{"paused", func() (*daemonv1.RouteControl, error) {
+			res, err := c.Route.Pause(ctx, &daemonv1.RouteServicePauseRequest{Route: id, Repo: repo})
+			return res.GetResult(), err
+		}},
+		{"running", func() (*daemonv1.RouteControl, error) {
+			res, err := c.Route.Resume(ctx, &daemonv1.RouteServiceResumeRequest{Route: id, Repo: repo, Caller: &daemonv1.UpCaller{Pid: int64(os.Getpid())}})
+			return res.GetResult(), err
+		}},
+		{"stopped", func() (*daemonv1.RouteControl, error) {
+			res, err := c.Route.Stop(ctx, &daemonv1.RouteServiceStopRequest{Route: id, Repo: repo, GraceSeconds: 1})
+			return res.GetResult(), err
+		}},
+		{"deleted", func() (*daemonv1.RouteControl, error) {
+			res, err := c.Route.Delete(ctx, &daemonv1.RouteServiceDeleteRequest{Route: id, Repo: repo, Force: true})
+			return res.GetResult(), err
+		}},
+	} {
+		armed.Store(true)
+		res, err := verb.run()
+		if err != nil || res.GetState() != string(ops.OpDone) || res.GetControl() != verb.want {
+			t.Errorf("%s: %v %v", verb.want, res, err)
+		}
+		recovery.Wait()
+		if armed.Load() {
+			t.Errorf("%s: nothing was submitted", verb.want)
+		}
 	}
 }
 

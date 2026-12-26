@@ -541,6 +541,10 @@ func (s *WorktreeService) TeardownPlan(ctx context.Context, req WorktreeTeardown
 			return resp, err
 		}
 		resp.Plans = append(resp.Plans, plan)
+		if warning := r.leftOut(ctx, row.Branch, row.Path, "pre-teardown", "post-teardown"); warning != "" {
+			resp.Warnings = append(resp.Warnings, strings.Replace(warning, "did not run", "do not run", 1))
+			continue
+		}
 		hooked, err := r.hasTeardownHooks(row)
 		if err != nil {
 			return resp, err

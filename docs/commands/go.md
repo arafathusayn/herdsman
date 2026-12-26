@@ -10,7 +10,8 @@ usage: herdsman go [<task>|<branch>|<path>|^|@|-|pr:<n>|<url>] [--no-cd] [--focu
 
 Finds a worktree, making one for a pull request, and enters it when the shell
 wrapper is installed (herdsman config shell install). With no argument it prints
-the table and, on a terminal, reads a selector.
+the table and, on a terminal, reads a selector. In a worktree made for a pull
+request no switch hook runs.
 
 exit codes:
   0  found

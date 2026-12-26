@@ -7,7 +7,14 @@ usage: herdsman new <task> [--base <ref>] [--from pr:<n>] [--type <type>] [--no-
                     [--clobber] [--agent <command>] [--integrator] [--json] [-- <prompt>]
 
 Makes the task's branch and worktree from the fetched base, then runs its hooks
-and setup.
+and setup. A project with a lock file has its install command run, such as npm
+ci, once a person approved that for the project: herdsman hook setup --approve.
+Until then the worktree is made without it, with a warning.
+
+With --from, no hook and no install runs in the new worktree, approved or not,
+and no private file is copied there: a pull request can change what a command
+does. Read it first, then run a hook there yourself with herdsman hook. An agent
+that you name with --agent still starts there.
 
 exit codes:
   0  the worktree is ready

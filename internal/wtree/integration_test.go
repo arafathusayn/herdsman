@@ -226,7 +226,7 @@ func TestNewReportsAFailedHookAndKeepsTheTree(t *testing.T) {
 	}
 }
 
-func TestNewRunsDetectedSetupUnlessToldNotTo(t *testing.T) {
+func TestNewRunsAnApprovedDetectedSetupUnlessToldNotTo(t *testing.T) {
 	w := newWorld(t)
 	seed := filepath.Join(w.root, "seed")
 	os.WriteFile(filepath.Join(seed, "uv.lock"), nil, 0o644)
@@ -241,6 +241,9 @@ func TestNewRunsDetectedSetupUnlessToldNotTo(t *testing.T) {
 	os.MkdirAll(bin, 0o755)
 	os.WriteFile(filepath.Join(bin, "uv"), []byte("#!/bin/sh\ntouch ran-setup\n"), 0o755)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	if _, err := w.service.Hook(context.Background(), daemon.WorktreeHookRequest{Dir: resp.Path, Type: "setup", Approve: true}); err != nil {
+		t.Fatal(err)
+	}
 	resp = w.create(t, "on")
 	if !slices.Equal(resp.Setup, []string{"uv sync"}) {
 		t.Fatalf("%+v", resp)

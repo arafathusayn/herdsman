@@ -472,8 +472,8 @@ func TestEmptyInstallDisablesDetectedCommand(t *testing.T) {
 	if err != nil || len(detected.Install) == 0 {
 		t.Fatalf("expected detected install: %+v, %v", detected, err)
 	}
-	plan, commands, err := (&WorktreeService{}).setupPlan(r, wtree.Vars{}, detected)
-	if err != nil || len(plan) != 0 || len(commands) != 0 {
+	plan, commands, warning, err := (&WorktreeService{}).setupPlan(r, wtree.Vars{}, detected)
+	if err != nil || len(plan) != 0 || len(commands) != 0 || warning != "" {
 		t.Fatalf("explicit empty install ran detection: %+v, %v, %v", plan, commands, err)
 	}
 }

@@ -1,12 +1,14 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/arafathusayn/herdsman/internal/hooks"
@@ -160,22 +162,105 @@ func (s *WorktreeService) loadSettings(r *repository) error {
 	return nil
 }
 
-// setupPlan is the configured install command, or what the worktree's files
-// suggest when none is configured.
-func (s *WorktreeService) setupPlan(r *repository, vars wtree.Vars, detected wtree.Plan) (hooks.Plan, []string, error) {
-	if len(r.hooks[setupHook]) > 0 {
-		plan, err := s.plan(r, setupHook, vars)
-		if err != nil {
-			return nil, nil, err
-		}
-		return plan, []string{plan[0][0].Rendered}, nil
+// offerDetected makes the install commands that a worktree's files suggest the
+// setup hook, unless the configuration has its own or turns them off. Like any
+// other command of a hook they run only once a person approved them, because an
+// install can run scripts that the project brings.
+func (r *repository) offerDetected(detected wtree.Plan) bool {
+	if len(r.hooks[setupHook]) > 0 || r.installSet || len(detected.Install) == 0 {
+		return false
 	}
-	if r.installSet {
-		return nil, nil, nil
+	if r.hooks == nil {
+		r.hooks = hooks.Config{}
 	}
-	var plan hooks.Plan
 	for _, install := range detected.Install {
-		plan = append(plan, []hooks.Planned{{Command: hooks.Command{Name: setupHook, Template: install}, Rendered: install}})
+		r.hooks[setupHook] = append(r.hooks[setupHook], hooks.Step{{Name: setupHook, Template: install}})
 	}
-	return plan, detected.Install, nil
+	return true
+}
+
+// setupPlan is the configured install command, or what the worktree's files
+// suggest when none is configured. A suggested one that no person approved is
+// left out, with a warning: nobody asked for it, so its worktree is ready.
+func (s *WorktreeService) setupPlan(r *repository, vars wtree.Vars, detected wtree.Plan) (plan hooks.Plan, installs []string, warning string, err error) {
+	if r.offerDetected(detected) {
+		plan, err := r.hooks.Plan(setupHook, vars)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		store, err := s.approvals()
+		if err != nil {
+			return nil, nil, "", err
+		}
+		missing, err := store.Unapproved(r.project, plan)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		if len(missing) > 0 {
+			return nil, nil, fmt.Sprintf("the project's packages were not installed: `%s` can run scripts of the project and was not approved; in the worktree, approve it for this project with `herdsman hook setup --approve` in a terminal, then run it with `herdsman hook setup`",
+				strings.Join(detected.Install, " && ")), nil
+		}
+	}
+	if len(r.hooks[setupHook]) == 0 {
+		return nil, nil, "", nil
+	}
+	if plan, err = s.plan(r, setupHook, vars); err != nil {
+		return nil, nil, "", err
+	}
+	for _, step := range plan {
+		installs = append(installs, step[0].Rendered)
+	}
+	return plan, installs, "", nil
+}
+
+// leftOut is the warning for hooks that herdsman does not run by itself, because
+// the worktree was made for a pull request. It is empty when they do run, or when
+// there are none.
+func (r *repository) leftOut(ctx context.Context, branch, path string, types ...string) string {
+	var found []string
+	for _, hook := range types {
+		if len(r.hooks[hook]) > 0 {
+			found = append(found, hook)
+		}
+	}
+	if len(found) == 0 {
+		return ""
+	}
+	request := r.treeRequest(ctx, branch, path)
+	if request == "" {
+		return ""
+	}
+	return fmt.Sprintf("the hooks %s did not run: %s holds the pull request %s, which can change what they do; read it first, then run one there yourself, such as `herdsman hook %s`",
+		strings.Join(found, ", "), path, request, found[0])
+}
+
+// leftToRead is the warning for a pull request's new worktree. An approval is
+// for a command's text, and in this tree the same text runs what the pull
+// request's author wrote, so herdsman runs nothing there by itself and brings
+// no private file. It is empty when there was nothing to leave out.
+func (r *repository) leftToRead(number int, detected wtree.Plan, setup bool) string {
+	var skipped []string
+	hook := ""
+	for _, name := range []string{"pre-start", "post-start"} {
+		if len(r.hooks[name]) > 0 {
+			skipped, hook = append(skipped, "the hook "+name), name
+		}
+	}
+	if setup {
+		if files := slices.Concat(r.envFiles, r.shared); len(files) > 0 {
+			skipped = append(skipped, "bringing "+strings.Join(files, ", "))
+		}
+		r.offerDetected(detected)
+		for _, step := range r.hooks[setupHook] {
+			skipped, hook = append(skipped, "the install `"+step[0].Template+"`"), setupHook
+		}
+	}
+	if len(skipped) == 0 {
+		return ""
+	}
+	text := fmt.Sprintf("left out in the worktree of pull request %d, whose code nobody has checked yet: %s", number, strings.Join(skipped, "; "))
+	if hook != "" {
+		text += fmt.Sprintf("; read the changes first, then run a hook there yourself, such as `herdsman hook %s`", hook)
+	}
+	return text
 }

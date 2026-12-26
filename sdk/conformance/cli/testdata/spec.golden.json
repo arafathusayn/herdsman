@@ -980,7 +980,7 @@
     {
       "name": "go",
       "summary": "Enter a worktree.",
-      "help": "usage: herdsman go [<task>|<branch>|<path>|^|@|-|pr:<n>|<url>] [--no-cd] [--focus] [--json]\n                   [--plain|--no-tui]\n\nFinds a worktree, making one for a pull request, and enters it when the shell\nwrapper is installed (herdsman config shell install). With no argument it prints\nthe table and, on a terminal, reads a selector.\n\nexit codes:\n  0  found\n  1  nothing matched, or the switch hook failed\n  2  bad usage\n",
+      "help": "usage: herdsman go [<task>|<branch>|<path>|^|@|-|pr:<n>|<url>] [--no-cd] [--focus] [--json]\n                   [--plain|--no-tui]\n\nFinds a worktree, making one for a pull request, and enters it when the shell\nwrapper is installed (herdsman config shell install). With no argument it prints\nthe table and, on a terminal, reads a selector. In a worktree made for a pull\nrequest no switch hook runs.\n\nexit codes:\n  0  found\n  1  nothing matched, or the switch hook failed\n  2  bad usage\n",
       "usage": [
         "herdsman go [<task>|<branch>|<path>|^|@|-|pr:<n>|<url>] [--no-cd] [--focus] [--json] [--plain|--no-tui]"
       ],
@@ -1050,7 +1050,7 @@
     {
       "name": "hook",
       "summary": "Show, approve or run a worktree hook.",
-      "help": "usage: herdsman hook <type> [--dry-run] [--approve] [--from <task>] [--json]\n       herdsman hook show [<type>]\n\nRuns one hook point for the current worktree, or for --from's. --dry-run prints\nthe expanded commands, and show lists what is configured. --approve shows the\ntemplates that are not approved yet and accepts exactly these after a typed yes.\nOnly a person at a terminal approves: standard input and output must both be\none.\n\nThe type setup is the configured install command. Its --approve also accepts\nworktree.path, setup.env and setup.share of a configuration file inside the\nrepository, which count for new worktrees only after that. With show, --approve\naccepts all of this at once.\n\nexit codes:\n  0  done\n  1  the hook failed or is not approved, or the answer was not yes\n  2  bad usage, or an approval without a terminal\n",
+      "help": "usage: herdsman hook <type> [--dry-run] [--approve] [--from <task>] [--json]\n       herdsman hook show [<type>]\n\nRuns one hook point for the current worktree, or for --from's. --dry-run prints\nthe expanded commands, and show lists what is configured. --approve shows the\ntemplates that are not approved yet and accepts exactly these after a typed yes.\nOnly a person at a terminal approves: standard input and output must both be\none.\n\nThe type setup is the configured install command, or the one that the project's\nlock file suggests, such as npm ci. Its --approve also accepts\nworktree.path, setup.env and setup.share of a configuration file inside the\nrepository, which count for new worktrees only after that. With show, --approve\naccepts all of this at once.\n\nexit codes:\n  0  done\n  1  the hook failed or is not approved, or the answer was not yes\n  2  bad usage, or an approval without a terminal\n",
       "usage": [
         "herdsman hook <type> [--dry-run] [--approve] [--from <task>] [--json]",
         "herdsman hook show [<type>]"
@@ -2118,7 +2118,7 @@
     {
       "name": "new",
       "summary": "Make a task's branch and worktree.",
-      "help": "usage: herdsman new <task> [--base <ref>] [--from pr:<n>] [--type <type>] [--no-setup]\n                    [--clobber] [--agent <command>] [--integrator] [--json] [-- <prompt>]\n\nMakes the task's branch and worktree from the fetched base, then runs its hooks\nand setup.\n\nexit codes:\n  0  the worktree is ready\n  1  it could not be made, or a hook or the setup failed (the message says which)\n  2  bad usage\n",
+      "help": "usage: herdsman new <task> [--base <ref>] [--from pr:<n>] [--type <type>] [--no-setup]\n                    [--clobber] [--agent <command>] [--integrator] [--json] [-- <prompt>]\n\nMakes the task's branch and worktree from the fetched base, then runs its hooks\nand setup. A project with a lock file has its install command run, such as npm\nci, once a person approved that for the project: herdsman hook setup --approve.\nUntil then the worktree is made without it, with a warning.\n\nWith --from, no hook and no install runs in the new worktree, approved or not,\nand no private file is copied there: a pull request can change what a command\ndoes. Read it first, then run a hook there yourself with herdsman hook. An agent\nthat you name with --agent still starts there.\n\nexit codes:\n  0  the worktree is ready\n  1  it could not be made, or a hook or the setup failed (the message says which)\n  2  bad usage\n",
       "usage": [
         "herdsman new <task> [--base <ref>] [--from pr:<n>] [--type <type>] [--no-setup] [--clobber] [--agent <command>] [--integrator] [--json] [-- <prompt>]"
       ],

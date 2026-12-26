@@ -12,7 +12,8 @@ templates that are not approved yet and accepts exactly these after a typed yes.
 Only a person at a terminal approves: standard input and output must both be
 one.
 
-The type setup is the configured install command. Its --approve also accepts
+The type setup is the configured install command, or the one that the project's
+lock file suggests, such as npm ci. Its --approve also accepts
 worktree.path, setup.env and setup.share of a configuration file inside the
 repository, which count for new worktrees only after that. With show, --approve
 accepts all of this at once.
