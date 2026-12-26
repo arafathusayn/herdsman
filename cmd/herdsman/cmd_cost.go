@@ -61,6 +61,8 @@ type costReport struct {
 	Rows    []costRow  `json:"rows"`
 	Total   costRow    `json:"total"`
 	Skipped int        `json:"skipped"`
+	// Warnings are on stderr too; they are a list even when empty.
+	Warnings []string `json:"warnings"`
 }
 
 func runCost(args []string, _ io.Reader, stdout, stderr io.Writer) int {
@@ -103,10 +105,13 @@ func runCost(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if report.Skipped > 0 {
-		fmt.Fprintf(stderr, "cost: skipped %d unreadable lines in %s; totals leave them out\n", report.Skipped, file)
+		report.Warnings = append(report.Warnings, fmt.Sprintf("skipped %d unreadable lines in %s; totals leave them out", report.Skipped, file))
 	}
 	if !measured {
-		fmt.Fprintln(stderr, "cost: herdsman does not record usage yet, so an empty report does not mean that nothing was spent")
+		report.Warnings = append(report.Warnings, "herdsman does not record usage yet, so an empty report does not mean that nothing was spent")
+	}
+	for _, warning := range report.Warnings {
+		fmt.Fprintf(stderr, "cost: %s\n", warning)
 	}
 	if *asJSON {
 		encoder := json.NewEncoder(stdout)
@@ -135,7 +140,7 @@ func usageLogPath() (string, error) {
 }
 
 func readCostReport(file, group string) (costReport, bool, error) {
-	report := costReport{Schema: costSchema{Version: "1.0.0"}, Group: group, Rows: []costRow{}, Total: costRow{Name: "total"}}
+	report := costReport{Schema: costSchema{Version: "1.1.0"}, Group: group, Rows: []costRow{}, Total: costRow{Name: "total"}, Warnings: []string{}}
 	handle, err := os.Open(file)
 	if errors.Is(err, fs.ErrNotExist) {
 		return report, false, nil

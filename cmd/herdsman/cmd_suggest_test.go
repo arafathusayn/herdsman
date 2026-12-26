@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -441,6 +442,50 @@ func TestSourceAddPrintsJSON(t *testing.T) {
 	withSuggestCall(t, func(string) ([]byte, error) { return []byte(`{"pin":{}}`), nil })
 	if out, _, code := runSuggest(t, "", "source", "add", "https://example.com/a", "--json"); code != 0 || strings.TrimSpace(out) != `{"pin":{}}` {
 		t.Fatalf("code = %d, out = %s", code, out)
+	}
+}
+
+func TestSourceUpdateJSONSaysWhetherThePinMoved(t *testing.T) {
+	for name, test := range map[string]struct {
+		to       string
+		args     []string
+		refusal  error
+		code     int
+		moved    bool
+		warnings []string
+	}{
+		"not asked for": {"b", nil, nil, 0, false, []string{"the pin did not move; it stays at a"}},
+		"moved":         {"b", []string{"--yes"}, nil, 0, true, []string{}},
+		"refused":       {"b", []string{"--yes"}, errors.New("moved meanwhile"), 1, false, []string{"moved meanwhile"}},
+		"already there": {"a", []string{"--yes"}, nil, 0, false, []string{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			suggestHome(t)
+			withSuggestCall(t, func(method string) ([]byte, error) {
+				if method == "SourcePin" {
+					return []byte(`{}`), test.refusal
+				}
+				return []byte(`{"from":{"commit":"a"},"to":{"commit":"` + test.to + `"},"changes":[{"id":"x","action":"added","diff":"<b>"}]}`), nil
+			})
+			out, errOut, code := runSuggest(t, "", append([]string{"source", "update", "https://example.com/a", "--json"}, test.args...)...)
+			var got struct {
+				To       suggestPin       `json:"to"`
+				Changes  []map[string]any `json:"changes"`
+				Moved    *bool            `json:"moved"`
+				Warnings []string         `json:"warnings"`
+			}
+			if err := json.Unmarshal([]byte(out), &got); err != nil || code != test.code || got.Moved == nil || *got.Moved != test.moved || got.Warnings == nil || !slices.Equal(got.Warnings, test.warnings) {
+				t.Fatalf("code = %d, out = %s, %v", code, out, err)
+			}
+			if got.To.Commit != test.to || len(got.Changes) != 1 || got.Changes[0]["diff"] != "<b>" {
+				t.Errorf("the preview changed: %s", out)
+			}
+			for _, warning := range test.warnings {
+				if strings.Count(errOut, "herdsman: "+warning+"\n") != 1 {
+					t.Errorf("stderr = %s", errOut)
+				}
+			}
+		})
 	}
 }
 

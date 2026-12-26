@@ -157,7 +157,7 @@ func reportToProto(report trace.Report) *tracev1.EvalReport {
 		out.Controls = append(out.Controls, &tracev1.ControlReport{Arm: control.Arm, RunsA: int32(control.RunsA), RunsB: int32(control.RunsB), PassRateDifference: intervalToProto(control.PassRateDifference), DurationMsDifference: intervalToProto(control.DurationMSDifference), CostMicrosDifference: intervalToProto(control.CostMicrosDifference)})
 	}
 	if report.Findings != nil {
-		counts := &tracev1.FindingCounts{Recorded: int32(report.Findings.Recorded), Labeled: int32(report.Findings.Labeled), Open: int32(report.Findings.Open)}
+		counts := &tracev1.FindingCounts{Recorded: int32(report.Findings.Recorded), Labeled: int32(report.Findings.Labeled), Open: int32(report.Findings.Open), Skipped: int32(report.Findings.Skipped)}
 		for _, row := range report.Findings.Reviewers {
 			counts.Reviewers = append(counts.Reviewers, &tracev1.ReviewerCounts{Reviewer: row.Reviewer, Recorded: int32(row.Recorded), Open: int32(row.Open), Accepted: int32(row.Accepted), Fixed: int32(row.Fixed), Dismissed: int32(row.Dismissed)})
 		}
@@ -184,6 +184,7 @@ func (r *traceRPC) Evaluate(ctx context.Context, req *tracev1.EvaluateRequest) (
 	}
 	res := &tracev1.EvaluateResponse{}
 	var found []trace.Finding
+	skippedFindings := 0
 	for _, route := range req.GetFindingRoutes() {
 		some, unreadable, err := trace.LoadFindings(route)
 		if err != nil {
@@ -193,8 +194,10 @@ func (r *traceRPC) Evaluate(ctx context.Context, req *tracev1.EvaluateRequest) (
 			res.Warnings = append(res.Warnings, fmt.Sprintf("skipped %d unreadable finding lines in %s", unreadable, route))
 		}
 		found = append(found, some...)
+		skippedFindings += unreadable
 	}
 	counts := trace.CountFindings(found)
+	counts.Skipped = skippedFindings
 	if len(req.GetFindingRoutes()) > 0 {
 		report.Findings = &counts
 	}

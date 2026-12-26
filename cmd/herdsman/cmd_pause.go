@@ -262,16 +262,18 @@ func routeStatusText(w io.Writer, s *daemonv1.RouteStart) {
 }
 
 func routeStatusJSON(w io.Writer, s *daemonv1.RouteStart) error {
-	return routeStatusJSONWith(w, s, nil)
+	return routeStatusJSONWith(w, s, nil, nil)
 }
 
 // routeStatusJSONWith adds the route's executions, each field of the runtime
-// contract as RuntimeService reports it; nil leaves them out.
-func routeStatusJSONWith(w io.Writer, s *daemonv1.RouteStart, execs []status.Agent) error {
+// contract as RuntimeService reports it; nil leaves them out. The warnings say
+// why, and are a list even when empty.
+func routeStatusJSONWith(w io.Writer, s *daemonv1.RouteStart, execs []status.Agent, warnings []string) error {
 	pending := s.GetPair().GetChecksum() != "" && !s.GetPair().GetApproved()
 	doc := map[string]any{
 		"route": s.GetRoute().GetValue(), "control": s.GetControl(), "state": s.GetState(), "reason": s.GetReason(), "folder": s.GetFolder(),
-		"pair": map[string]any{"checksum": s.GetPair().GetChecksum(), "approved": s.GetPair().GetApproved(), "pending": pending},
+		"pair":     map[string]any{"checksum": s.GetPair().GetChecksum(), "approved": s.GetPair().GetApproved(), "pending": pending},
+		"warnings": append([]string{}, warnings...),
 	}
 	if execs != nil {
 		doc["backend"] = s.GetBackend()
@@ -306,10 +308,12 @@ func runRouteStatus(arg string, asJSON bool, stdout, stderr io.Writer) int {
 		agents = append(agents, statusAgent(e))
 	}
 	if asJSON {
+		var warnings []string
 		if rerr != nil {
-			agents = nil
+			agents, warnings = nil, []string{"the executions could not be read: " + rerr.Error()}
+			warn(stderr, warnings)
 		}
-		if err := routeStatusJSONWith(stdout, res.GetStart(), agents); err != nil {
+		if err := routeStatusJSONWith(stdout, res.GetStart(), agents, warnings); err != nil {
 			return fail(err)
 		}
 		return 0

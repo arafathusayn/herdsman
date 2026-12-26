@@ -438,31 +438,51 @@ func updateSuggestSource(url, ref string, yes, asJSON bool, stdin io.Reader, std
 		return fail(stderr, err)
 	}
 	warnProblems(stderr, preview.Problems)
-	if asJSON {
-		fmt.Fprintln(stdout, string(data))
-	} else {
+	if !asJSON {
 		for _, change := range preview.Changes {
 			fmt.Fprintf(stdout, "%s %s\n%s\n", change.Action, change.ID, change.Diff)
 		}
 	}
-	if preview.From.Commit == preview.To.Commit {
+	code, moved, warnings := 0, false, []string{}
+	switch {
+	case preview.From.Commit == preview.To.Commit:
 		if !asJSON {
 			fmt.Fprintf(stdout, "%s is already at %s\n", url, preview.To.Commit)
 		}
-		return 0
+	case !yes && !confirmPinMove(preview.To.Commit, stdin, stdout, asJSON):
+		stays := "the pin did not move; it stays at " + preview.From.Commit
+		fmt.Fprintln(stderr, "herdsman: "+stays)
+		warnings = append(warnings, stays)
+	default:
+		if _, err := callSuggest("SourcePin", map[string]string{"url": url, "from": preview.From.Commit, "to": preview.To.Commit}, nil); err != nil {
+			code, warnings = fail(stderr, err), append(warnings, err.Error())
+			break
+		}
+		moved = true
+		if !asJSON {
+			fmt.Fprintf(stdout, "%s moved to %s\n", url, preview.To.Commit)
+		}
 	}
-	if !yes && !confirmPinMove(preview.To.Commit, stdin, stdout, asJSON) {
-		fmt.Fprintf(stderr, "herdsman: the pin did not move; it stays at %s\n", preview.From.Commit)
-		return 0
+	if !asJSON {
+		return code
 	}
-	_, err = callSuggest("SourcePin", map[string]string{"url": url, "from": preview.From.Commit, "to": preview.To.Commit}, nil)
+	return printSourceUpdate(data, moved, warnings, code, stdout, stderr)
+}
+
+// printSourceUpdate emits the preview with what became of the pin. Its warnings
+// are on stderr too; they are a list even when empty.
+func printSourceUpdate(preview []byte, moved bool, warnings []string, code int, stdout, stderr io.Writer) int {
+	var document map[string]any
+	if err := json.Unmarshal(preview, &document); err != nil {
+		return fail(stderr, err)
+	}
+	document["moved"], document["warnings"] = moved, warnings
+	data, err := json.Marshal(document)
 	if err != nil {
 		return fail(stderr, err)
 	}
-	if !asJSON {
-		fmt.Fprintf(stdout, "%s moved to %s\n", url, preview.To.Commit)
-	}
-	return 0
+	fmt.Fprintln(stdout, string(data))
+	return code
 }
 
 func confirmPinMove(commit string, stdin io.Reader, stdout io.Writer, asJSON bool) bool {

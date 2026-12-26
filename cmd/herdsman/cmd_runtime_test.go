@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -126,6 +127,25 @@ func TestRuntimeDefaultPrintsAndSets(t *testing.T) {
 	var got map[string]any
 	if code != 0 || json.Unmarshal([]byte(out), &got) != nil || got["backend"] != "herdr-core" || got["source"] != "set" {
 		t.Fatalf("%d %q", code, out)
+	}
+}
+
+func TestRuntimeDefaultJSONSaysThatTheBackendCannotRun(t *testing.T) {
+	const reason = `herdr-core is not available in this build; set backend = "herdr-tui"`
+	for backend, want := range map[string][]string{"herdr-core": {reason}, "herdr-tui": {}} {
+		withFakeRuntime(t, &fakeRuntime{backend: "herdr-tui", source: "existing-store"})
+		code, out, errOut := runRuntimeArgs("default", backend, "--json")
+		var got struct {
+			Backend  string   `json:"backend"`
+			Previous string   `json:"previous"`
+			Warnings []string `json:"warnings"`
+		}
+		if err := json.Unmarshal([]byte(out), &got); err != nil || code != 0 || got.Backend != backend || got.Previous != "herdr-tui" || got.Warnings == nil || !slices.Equal(got.Warnings, want) {
+			t.Errorf("%s: %d %q %v", backend, code, out, err)
+		}
+		if strings.Count(errOut, reason) != len(want) {
+			t.Errorf("%s: stderr %q", backend, errOut)
+		}
 	}
 }
 

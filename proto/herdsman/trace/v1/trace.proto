@@ -102,6 +102,8 @@ message FindingCounts {
   int32 labeled = 2;
   int32 open = 3;
   repeated ReviewerCounts reviewers = 4;
+  // Lines that could not be read and that no count holds.
+  int32 skipped = 5;
 }
 
 // RankDecision says why no ranking was produced.
