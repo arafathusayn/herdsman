@@ -165,7 +165,8 @@ type SchemaStatus struct {
 	Expected int `json:"expected"`
 }
 
-// StatusCounts is what the state directory holds.
+// StatusCounts is what the state directory holds. Tasks are the task records of
+// all projects, archived ones too; a worktree without a record is not one.
 type StatusCounts struct {
 	Routes   int `json:"routes"`
 	Tasks    int `json:"tasks"`
@@ -199,6 +200,9 @@ func (d *Daemon) collectStatus() (StatusDetail, error) {
 		if err := c.Query("PRAGMA user_version", nil, func(r store.Row) error { st.Schema.Current = int(r.Int64(0)); return nil }); err != nil {
 			return err
 		}
+		if err := c.Query("SELECT count(*) FROM tasks", nil, func(r store.Row) error { st.Counts.Tasks = int(r.Int64(0)); return nil }); err != nil {
+			return err
+		}
 		acct, err := store.AccountRecords(c)
 		recs = append(recs, acct...)
 		return err
@@ -215,7 +219,7 @@ func (d *Daemon) collectStatus() (StatusDetail, error) {
 		}
 		recs = append(recs, msgs...)
 	}
-	st.Counts = StatusCounts{Routes: store.Count(recs, store.RecordRoute), Messages: store.Count(recs, store.RecordMessage)}
+	st.Counts.Routes, st.Counts.Messages = store.Count(recs, store.RecordRoute), store.Count(recs, store.RecordMessage)
 	st.Digest = store.Digest(recs)
 	return st, nil
 }

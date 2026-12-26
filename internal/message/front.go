@@ -1,6 +1,7 @@
 package message
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
@@ -12,6 +13,7 @@ const Usage = "message: status|wait|read [claim]|release <claim>|ack <claim> <id
 
 // Help is `herdsman message --help`: the grammar and each command's exit codes.
 const Help = `usage: herdsman message [--json] <action> [args]   (HERDSMAN_NAME: your enrolled name)
+       herdsman message [--json] --route <route> <action> [args]   (a route that the daemon owns; HERDSMAN_ROUTE names it too)
   status                         channel metadata, read-only (--json: one object)
   wait                           wait for a message or a health change (--json: one event object)
   read [claim]                   claim ready messages; print manifests, never bodies
@@ -20,6 +22,7 @@ const Help = `usage: herdsman message [--json] <action> [args]   (HERDSMAN_NAME:
   send <to> <file> <kind> [reply]
   hold <name> <reason> | unhold <name>
   register propose <name> adjutant|orchestrator | approve <checksum> | retire <name> <checksum>
+  enroll <name> adjutant|orchestrator   enroll this pane on a route that the daemon owns
   courier                        SWEEP=60 ALERT_AFTER=600 RUN_FOR=0
   card-watch [--json]            INTERVAL=5 RUN_FOR=0 (it prints no event lines; alerts go to herdr)
   resume-goal <name>             RESUME_TARGET_SUM (--json: {"type":"resume","status":"held|noop|sent","text"})
@@ -80,6 +83,9 @@ var actionHelp = map[string]struct{ settings, one string }{
 var daemonActions = map[string]bool{"status": true, "wait": true, "read": true, "release": true, "ack": true,
 	"send": true, "hold": true, "unhold": true, "resume-goal": true, "authority": true}
 
+// daemonGrammar is what the daemon's form of an action takes, where it is more.
+var daemonGrammar = map[string]string{"wait": "wait [--after <cursor>] [--types <list>] [--deadline <duration>]"}
+
 // actionHeld is the exit 3 line of the two actions that have one.
 var actionHeld = map[string]string{
 	"resume-goal": "  3  HELD\n",
@@ -127,10 +133,17 @@ func SubHelp(action string) string {
 				continue
 			}
 			text := "usage: herdsman message [--json] "
-			if grammar, what, ok := strings.Cut(line, "  "); ok {
+			grammar, what, ok := strings.Cut(line, "  ")
+			if ok {
 				text += grammar + "\n  " + strings.TrimSpace(what) + "\n"
 			} else {
+				grammar = line
 				text += line + "\n"
+			}
+			if daemonActions[action] {
+				usage, about, _ := strings.Cut(text, "\n")
+				text = usage + "\n       herdsman message [--json] --route <route> " + cmp.Or(daemonGrammar[action], strings.TrimSpace(grammar)) + "\n" + about +
+					"\nThe second form is for a route that the daemon owns; HERDSMAN_ROUTE names it too.\nIt needs no HERDSMAN_INBOX.\n"
 			}
 			return text + "\n" + tail
 		}
