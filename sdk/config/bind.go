@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -399,6 +400,9 @@ func resolveParts(key string, parts []string, md protoreflect.MessageDescriptor,
 		name := fieldName(parts[i])
 		fd := md.Fields().ByName(protoreflect.Name(name))
 		if fd == nil {
+			if namesUsageSecret(append(slices.Clone(out.segments), name)) {
+				return nil, errors.New(noUsageSecret(key))
+			}
 			return nil, unknownKeyError(key, parts[i], md)
 		}
 		out.segments = append(out.segments, name)
