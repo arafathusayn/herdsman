@@ -693,10 +693,12 @@ func TestReleaseGateReachesTheAdvisories(t *testing.T) {
 		}
 	}
 	if !seen {
-		t.Error("check-root does not run vuln, so release.yml's make check skips it")
+		t.Error("check-root does not run vuln")
 	}
-	if !workflowRuns(readRepoFile(t, ".github/workflows/vuln.yml"), "vuln") {
-		t.Error("vuln.yml does not run make vuln")
+	for _, name := range []string{"vuln.yml", "release.yml"} {
+		if !workflowRuns(readRepoFile(t, ".github/workflows/"+name), "vuln") {
+			t.Errorf("%s does not run make vuln", name)
+		}
 	}
 }
 
@@ -1131,7 +1133,7 @@ func adrProblems(want int, files map[string]string, index string) []string {
 
 // adrRecordCount is the number of decisions recorded. A new decision raises it
 // and adds its record together.
-const adrRecordCount = 38
+const adrRecordCount = 39
 
 func TestEveryDecisionRecordIsIndexed(t *testing.T) {
 	entries, err := filepath.Glob(filepath.Join(repoRoot, "docs/adr/[0-9]*.md"))

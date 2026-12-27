@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,10 +46,27 @@ func writeResult(result *Result) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(result.File, append(data, '\n'), 0o600); err != nil {
+	if err := replaceFile(result.File, append(data, '\n')); err != nil {
 		return fmt.Errorf("hooks: write result: %w", err)
 	}
 	return nil
+}
+
+// replaceFile writes a file in one step: another process, such as herdsman trace
+// while a hook runs in the background, finds all of it or nothing.
+func replaceFile(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-*") // mode 600
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Close()); err == nil {
+		err = os.Rename(f.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+	}
+	return err
 }
 
 // safeName makes one path component out of a name a configuration chose.

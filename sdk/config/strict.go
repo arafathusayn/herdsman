@@ -10,7 +10,8 @@ import (
 // strictSections are the sections where a misspelling could quietly switch
 // off a safety setting, so an unknown key stops the command. In [runtime] a
 // misspelled backend would otherwise fall through to the installation default.
-var strictSections = map[string]bool{"policy": true, "launch": true, "runtime": true}
+// In [usage] a misspelling could report more than the person meant.
+var strictSections = map[string]bool{"policy": true, "launch": true, "runtime": true, "usage": true}
 
 // Warning is one key the configuration does not define.
 type Warning struct {
@@ -31,7 +32,12 @@ type StrictError struct {
 	Warning Warning
 }
 
-func (e *StrictError) Error() string { return e.Warning.String() }
+func (e *StrictError) Error() string {
+	if parts, err := splitKey(e.Warning.Key); err == nil && namesUsageSecret(parts) {
+		return noUsageSecret(e.Warning.Key)
+	}
+	return e.Warning.String()
+}
 
 // isSafetySection reports a field whose whole subtree is strict, wherever the
 // section sits: at the top of a file or inside one repository's overrides.

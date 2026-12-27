@@ -139,6 +139,9 @@ func Load(opts Options) (*Result, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := checkUsageSource(userPath, layer, true); err != nil {
+			return nil, err
+		}
 		result.UserPath = userPath
 		if result.overrides, result.overridden = applyUserLayer(merged, layer, opts.ProjectKey, sources); result.overrides != nil {
 			result.ProjectKey = opts.ProjectKey
@@ -147,6 +150,10 @@ func Load(opts Options) (*Result, error) {
 	if projectPath != "" {
 		layer, err := readLayer(projectPath, rep)
 		if err != nil {
+			return nil, err
+		}
+		named := opts.ConfigPath != "" || lookupEnv(environ, envConfigPath) != ""
+		if err := checkUsageSource(projectPath, layer, named); err != nil {
 			return nil, err
 		}
 		result.ProjectPath = projectPath
@@ -168,6 +175,11 @@ func Load(opts Options) (*Result, error) {
 	if node, ok := merged.Lookup("schema", "version"); ok {
 		if err := checkSchemaVersion(node); err != nil {
 			return nil, err
+		}
+	}
+	for _, key := range usageKeys(merged) {
+		if source := sources[key]; source == SourceEnv || source == SourceFlag {
+			return nil, fmt.Errorf("%s: the environment and flags cannot set it; [usage] counts only in your own configuration file", key)
 		}
 	}
 	msg := &configv1.Config{}
@@ -319,6 +331,9 @@ func checkLayer(layer *tree.Node) error {
 			return err
 		}
 	}
+	if err := checkUsage(layer); err != nil {
+		return err
+	}
 	projects, ok := layer.Get("projects")
 	if !ok {
 		return nil
@@ -329,6 +344,9 @@ func checkLayer(layer *tree.Node) error {
 			if _, found := override.Get(forbidden); found {
 				return fmt.Errorf("projects.%s: %s cannot be overridden per repository", name, forbidden)
 			}
+		}
+		if keys := usageKeys(override); len(keys) > 0 {
+			return fmt.Errorf("projects.%s: %s cannot be set for one repository; [usage] counts only in the general settings of your own file", name, strings.Join(keys, ", "))
 		}
 	}
 	return nil
@@ -746,6 +764,15 @@ func writeSet(path, format string, data []byte, root *tree.Node, written []strin
 	}
 	if err := checkEdit(format, out); err != nil {
 		return err
+	}
+	if written[0] == usageSection {
+		layer := tree.NewTable()
+		if err := setPath(layer, written, node); err != nil {
+			return err
+		}
+		if err := checkUsageSource(path, layer, true); err != nil {
+			return err
+		}
 	}
 	return writeAtomic(path, out)
 }

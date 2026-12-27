@@ -23,6 +23,10 @@ const fakeLogger = `#!/bin/bash
 echo "$(basename "$0") $*" >> "$FAKE/log"
 `
 
+// fakeGit says that an annotated tag names $TAGGED.
+const fakeGit = fakeLogger + `[ "$1" != ls-remote ] || printf 'object\trefs/tags/v\n%s\trefs/tags/v^{}\n' "${TAGGED:-built}"
+`
+
 // releaseBench is a checkout with fake goreleaser, gh and git on PATH.
 type releaseBench struct {
 	dir, fake, state string
@@ -32,7 +36,7 @@ type releaseBench struct {
 func newReleaseBench(t *testing.T, extra ...string) *releaseBench {
 	t.Helper()
 	b := &releaseBench{dir: t.TempDir(), fake: t.TempDir(), state: t.TempDir()}
-	for name, body := range map[string]string{"goreleaser": fakeGoreleaser, "gh": fakeLogger, "git": fakeLogger} {
+	for name, body := range map[string]string{"goreleaser": fakeGoreleaser, "gh": fakeLogger, "git": fakeGit} {
 		if err := os.WriteFile(filepath.Join(b.fake, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -42,6 +46,7 @@ func newReleaseBench(t *testing.T, extra ...string) *releaseBench {
 		"GORELEASER="+filepath.Join(b.fake, "goreleaser"),
 		"PATH="+b.fake+":"+os.Getenv("PATH"),
 		"HOMEBREW_TAP_SSH_KEY=tap-secret",
+		"GITHUB_SHA=built",
 	)
 	b.env = append(b.env, extra...)
 	return b
@@ -250,6 +255,17 @@ func TestReleaseScriptUsageAndSecrets(t *testing.T) {
 	}
 	if strings.Contains(out, "tap-secret") || strings.Contains(b.log(t), "tap-secret") {
 		t.Fatal("the tap key was printed")
+	}
+}
+
+func TestATagThatMovedIsNotPublished(t *testing.T) {
+	b := newReleaseBench(t, "CASK_VERSION=1.2.3", "TAGGED=other")
+	if out, err := b.run(t, "build"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	out, err := b.run(t, "publish", "v1.2.3")
+	if err == nil || !strings.Contains(out, "names other now") || strings.Contains(b.log(t), "gh release") || strings.Contains(b.log(t), "push") {
+		t.Fatalf("%v\n%s\n%s", err, out, b.log(t))
 	}
 }
 

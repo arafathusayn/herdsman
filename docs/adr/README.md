@@ -41,4 +41,5 @@ One record per decision. `TestEveryDecisionRecordIsIndexed` keeps the set comple
 | [0035](0035-optional-core-views-in-the-tui.md) | Optional core views in the Herdr TUI |
 | [0036](0036-what-a-repository-s-own-file-may-choose.md) | What a repository's own file may choose |
 | [0037](0037-the-web-app-s-http-api-is-internal.md) | The web app's HTTP API is internal |
+| [0038](0038-usage-reports-go-only-where-the-owner-says.md) | Usage reports go only where the owner says |
 | [0039](0039-the-web-app-shows-one-chosen-server.md) | The web app shows one chosen server |
