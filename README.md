@@ -304,7 +304,7 @@ herdsman daemon pair approve <route> <sha256>
 
 ## Web app
 
-`herdsman web` serves a browser app that shows and steers the team: a board of every agent by role or status, each agent's live terminal with its keys and a prompt box, the route's checklist, run state, docs and code changes, the HTML pages agents wrote, and the adjutant's messages. It is one Go binary with the app inside; nothing else runs on your machine.
+`herdsman web` serves a browser app that shows and steers the team: a board of every agent by role or status, each agent's live terminal, with its keys and a prompt box in the Herdr TUI, the route's checklist, run state, docs and code changes, the HTML pages agents wrote, and the adjutant's messages. It is one Go binary with the app inside; nothing else runs on your machine.
 
 ```sh
 brew tap arafathusayn/tap
@@ -331,6 +331,8 @@ For a source build, initialize the pinned Reactre submodule with `git submodule 
 
 It prints a URL with a one-run token. The browser that opens it must type a 6-digit pairing code that the same terminal prints, so a leaked link alone controls nothing. Each link allows 20 wrong codes in all; then it stops working, and the terminal prints a new one. A paired browser keeps a device secret for that host until the server stops.
 
+**Which server.** At a terminal, `herdsman web` asks whose terminals to show, herdr-core or the Herdr TUI, and says which of them runs. `--backend` answers the question. A script is not asked: it gets `[runtime] backend` from your config, or the installation default, which the daemon keeps. When neither says, it gets the Herdr TUI and a warning. On herdr-core each terminal is read-only: the app shows its status and text, but does not type into it or open, rename or close one. The names of herdsman's agents come from the daemon there, so keep it running. When the daemon runs and the server listens on this computer only, as it does without `--host`, **Route starts** can also send a line to an agent that herdsman started, after you confirm it.
+
 **From a phone.** The terminal also shows a QR code. A phone can use the hosted app only when it reaches this server over HTTPS, so the QR code opens the hosted app when `--public-url` names that address, and this server's own app otherwise:
 
 ```sh
@@ -347,14 +349,15 @@ herdsman web --public-url https://<machine>.<tailnet>.ts.net
 | `--client <url>` | `HERDSMAN_CLIENT`, else `https://herdsman.arafat.ai` | A hosted copy of the app; the server also prints a link that opens it with this host. `none` turns it off |
 | `--public-url <https url>` | none | The HTTPS address in front of this server, such as `tailscale serve` or a tunnel. It is also an allowed host name, and the QR code then opens the hosted app |
 | `--route <folder>` | found from the panes' folders | A route folder to show first (repeatable) |
-| `--session <name>` | `HERDR_SESSION` | The herdr session |
+| `--backend <name>` | asked at a terminal | The server whose terminals to show: `herdr-core` or `herdr-tui` |
+| `--session <name>` | `HC_SOCKET` or `HC_SESSION`; `HERDR_SOCKET_PATH` or `HERDR_SESSION` | The session of that server |
 | `--open`, `--no-qr` | off | Open the browser; skip the QR code |
 
 **Hosts.** The app can also be served from its own site and reach any number of hosts across origins: this computer, a LAN or Tailscale address, or a public domain in front of a server. Open the Hosts dialog from the server button in the top bar, or paste a host's printed link into it. Each host pairs on its own. A page served over HTTPS can reach plain-HTTP hosts only on this computer; put others behind HTTPS (for example `tailscale serve`, or a proxy with `--allow-host`).
 
 **Hosted app.** A copy of the app built from `main` is served at <https://herdsman.arafat.ai> (also `herdsman.arafat.dev`, and the short names `h.` and `herd.` on both domains). The server prints a link that opens the hosted app with this host filled in (`--client` picks another copy, `--client none` turns it off). The first time the hosted app calls this computer or a private address, the browser asks to access devices on your local network: allow it, then choose **Try again**; the link's pairing token waits until the host answers. Each address is its own browser origin, so hosts and pairings saved on one do not show on another. The hosted copy sends the same content security policy as the embedded one ([`web/public/_headers`](web/public/_headers)).
 
-**New route.** **New route** in the sidebar, or `Route: New route…` in the command palette, opens a form that starts a route for you. It first offers the recommended setup or a custom one; each role then offers your previous harness, model and effort (**Choose again** reads the harness lists afresh). Pick a folder, type the request, confirm the GitHub account that can read the repository, and press **Start route**: the app opens a herdr tab named `<project>-orchestrator`, starts the chosen harness through herdr, sends `/herdsman run "<request>"` (`$herdsman` for Codex) and splits a `checkpointer` pane beside it. Models and efforts come from each installed harness, as `herdsman models` reports them. With the Adjutant role it starts an adjutant and its orchestrator with one private inbox per route, and lists the channel steps that stay yours.
+**New route.** **New route** in the sidebar previews a route and, when the preview succeeds, shows the `herdsman up` command that starts it. The preview needs the daemon and a server that listens on this computer only. On the Herdr TUI, `Route: New route…` in the command palette opens a form that starts one for you; on herdr-core it opens the same preview. The form first offers the recommended setup or a custom one; each role then offers your previous harness, model and effort (**Choose again** reads the harness lists afresh). Pick a folder, type the request, confirm the GitHub account that can read the repository, and press **Start route**: the app opens a herdr tab named `<project>-orchestrator`, starts the chosen harness through herdr, sends `/herdsman run "<request>"` (`$herdsman` for Codex) and splits a `checkpointer` pane beside it. Models and efforts come from each installed harness, as `herdsman models` reports them. With the Adjutant role it starts an adjutant and its orchestrator with one private inbox per route, and lists the channel steps that stay yours.
 
 **Run state.** The run-state tab shows the newest lines first and loads older ones a page at a time.
 
