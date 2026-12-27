@@ -23,7 +23,9 @@ for _ in $(seq 120); do
     sleep "$pause"
     continue
   fi
+  broken=0
   read -r sha branch status conclusion url <<<"$run" || true
+  [ -z "$status" ] || missing=0
   case "$status" in
     completed)
       if [ "$sha" = "$commit" ] && [ "$branch" = main ] && [ "$conclusion" = success ]; then

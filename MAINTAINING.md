@@ -49,7 +49,7 @@ A new upstream is a decision. Record it in `docs/adr/`, add it to `dependencyBud
 
 Tag a commit that is, or was, the head of `main`. A pushed `v*` tag runs `.github/workflows/release.yml`, which does not repeat the tests: `.github/scripts/tested-commit.sh` waits until `tests.yml` has passed on `main` for exactly that commit, and stops the release when it failed or never ran. `make vuln` does run again, because advisories appear without a commit. Then `.github/scripts/release-tag.sh` builds the tag twice from empty caches and compares `checksums.txt`; a difference stops the run before anything is public. The second build's files are then attested and uploaded unchanged, and the Homebrew casks are pushed last. Nothing is built after the comparison. To repeat the comparison without a release, start `.github/workflows/reproducible.yml` by hand.
 
-The tag picks the Homebrew channel. A prerelease tag such as `v1.2.3-rc.1` updates only the `herdsman@preview` cask. A final tag updates `herdsman` and `herdsman@preview`. The preview never moves to an older version, whichever run finishes last. Publishing stops when the built version is not the tag's.
+The tag picks the Homebrew channel. A prerelease tag such as `v1.2.3-rc.1` updates only the `herdsman@preview` cask. A final tag updates `herdsman` and `herdsman@preview`. The preview never moves to an older version, whichever run finishes last. Publishing stops when the built version is not the tag's, or when the tag no longer names the commit that was built.
 
 What a release carries:
 

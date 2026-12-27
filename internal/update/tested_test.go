@@ -47,6 +47,8 @@ func TestOnlyACommitThatPassedOnMainIsReleased(t *testing.T) {
 	}{
 		"passed":                    {[]string{passed}, "passed on main", true},
 		"still running, then green": {[]string{"none", "abc main queued null u", "error", "abc main in_progress null u", passed}, "passed on main", true},
+		"GitHub often unreachable":  {[]string{"error", "abc main queued null u", "error", "error", "abc main queued null u", "error", "abc main queued null u", "error", "error", passed}, "passed on main", true},
+		"the run often not listed":  {[]string{"none", "none", "abc main queued null u", "none", "none", "abc main queued null u", "none", passed}, "passed on main", true},
 		"failed":                    {[]string{"abc main completed failure u"}, "ended with: failure", false},
 		"cancelled":                 {[]string{"abc main in_progress null u", "abc main completed cancelled u"}, "ended with: cancelled", false},
 		"another commit's run":      {[]string{"abd main completed success u"}, "ended with", false},
