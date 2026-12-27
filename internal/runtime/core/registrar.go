@@ -74,6 +74,9 @@ type Registrar struct {
 	// with its terminal, before the register step arms the launch, and a
 	// restarted daemon arms it again only once it resumes the start.
 	ArmWait time.Duration
+	// Reporting, when set, says where a launch that is registered reports its
+	// usage, or nil. End takes that back when the wrapper never hears of it.
+	Reporting func(l Launch) (to *launch.Reporting, end func())
 
 	ln   net.Listener
 	mu   sync.Mutex
@@ -326,7 +329,14 @@ func (r *Registrar) handle(ctx context.Context, c net.Conn) {
 		return
 	}
 	x.emit(Outcome{Stage: StageRegistered, Evidence: again, At: r.Now()})
-	_ = reply(c, launch.WrapReply{OK: true})
+	answer := launch.WrapReply{OK: true}
+	end := func() {}
+	if r.Reporting != nil && len(x.Launch.Descriptor.Sandbox) == 0 {
+		answer.Reporting, end = r.Reporting(x.Launch)
+	}
+	if err := reply(c, answer); err != nil {
+		end()
+	}
 }
 
 // preludeBound is how long a wrapper may run its prelude before it must say

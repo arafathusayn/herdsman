@@ -31,7 +31,7 @@ func claude(args []string, found Found, to Target, readFile func(string) ([]byte
 		env = map[string]string{}
 	}
 	for name := range env {
-		if telemetryVariable(name) {
+		if TelemetryVariable(name) {
 			return nil, ErrOwnTelemetry
 		}
 	}
@@ -52,11 +52,12 @@ func claude(args []string, found Found, to Target, readFile func(string) ([]byte
 	if !has {
 		line = found.StatusLine
 	}
-	line, err := statusLine(line, to, "{session_id, rate_limits}")
-	if err != nil {
-		return nil, err
+	var err error
+	if has || !found.KeepLine {
+		if settings["statusLine"], err = statusLine(line, to, "{session_id, rate_limits}"); err != nil {
+			return nil, err
+		}
 	}
-	settings["statusLine"] = line
 	if settings["env"], err = plainJSON(env); err != nil {
 		return nil, err
 	}

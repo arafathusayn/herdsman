@@ -5,10 +5,14 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 
 	"github.com/arafathusayn/herdsman/internal/coreview"
 	"github.com/arafathusayn/herdsman/internal/launch"
 	"github.com/arafathusayn/herdsman/internal/profile"
+	"github.com/arafathusayn/herdsman/internal/usage/attach"
+	"github.com/arafathusayn/herdsman/internal/usage/toolfiles"
 )
 
 func init() {
@@ -56,6 +60,23 @@ func runLaunch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, launchHelp)
 		return launch.ExitUsage
 	}
-	w := &launch.Wrapper{Socket: *socket, Intent: *intent, Stderr: stderr, VerifySandbox: profile.CheckCoreLaunch}
+	w := &launch.Wrapper{Socket: *socket, Intent: *intent, Stderr: stderr, VerifySandbox: profile.CheckCoreLaunch, Report: reportUsage}
 	return w.Main(context.Background())
+}
+
+// reportUsage joins what the person has in the tool's own files with where the
+// session reports to.
+func reportUsage(to launch.Reporting, cwd string, args, env []string) (newArgs, newEnv []string, err error) {
+	found, err := toolfiles.System().Find(to.Service, cwd, env)
+	if err != nil {
+		return nil, nil, err
+	}
+	read := func(name string) ([]byte, error) {
+		if !filepath.IsAbs(name) {
+			name = filepath.Join(cwd, name)
+		}
+		return os.ReadFile(name)
+	}
+	start, err := attach.Attach(to.Service, attach.Start{Args: args, Env: env}, found, attach.Target{URL: to.URL, Secret: to.Secret}, read)
+	return start.Args, start.Env, err
 }

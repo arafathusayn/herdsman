@@ -1,10 +1,14 @@
 package daemon
 
 import (
+	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
+	"github.com/arafathusayn/herdsman/internal/launch"
+	"github.com/arafathusayn/herdsman/internal/runtime/core"
 	"github.com/arafathusayn/herdsman/internal/usage"
 	"github.com/arafathusayn/herdsman/internal/usage/outbox"
 	"github.com/arafathusayn/herdsman/internal/usage/receiver"
@@ -35,6 +39,8 @@ type usageReceiver struct {
 	tracker *usage.Tracker // nil until somebody is signed in
 	server  *receiver.Server
 	port    int // that server listens on
+	// sessions has the secrets of the executions that report.
+	sessions map[string]string
 	// problem says why the port is not open although it should be.
 	problem string
 }
@@ -124,6 +130,46 @@ func (u *usageReceiver) forget() {
 	if u.tracker != nil {
 		u.tracker.Close()
 		u.tracker = nil
+	}
+	clear(u.sessions)
+}
+
+// reportUsage begins a session for an execution that is about to start its tool.
+// It returns nil when that one does not report.
+func (d *Daemon) reportUsage(l core.Launch) (*launch.Reporting, func()) {
+	u := &d.usage
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	nothing := func() {}
+	if u.server == nil || u.tracker == nil {
+		return nil, nothing
+	}
+	secret, err := u.tracker.Begin(l.Kind)
+	if err != nil {
+		if !errors.Is(err, usage.ErrOff) {
+			d.logf("usage: %s starts without reporting: %v", l.AgentName, err)
+		}
+		return nil, nothing
+	}
+	if before, again := u.sessions[l.Execution]; again {
+		u.tracker.End(before)
+	}
+	if u.sessions == nil {
+		u.sessions = map[string]string{}
+	}
+	u.sessions[l.Execution] = secret
+	return &launch.Reporting{Service: l.Kind, URL: fmt.Sprintf("http://%s:%d", receiver.Host, u.port), Secret: secret}, func() { u.end(l.Execution) }
+}
+
+// end forgets the session of an execution.
+func (u *usageReceiver) end(execution string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if secret, ok := u.sessions[execution]; ok {
+		delete(u.sessions, execution)
+		if u.tracker != nil {
+			u.tracker.End(secret)
+		}
 	}
 }
 

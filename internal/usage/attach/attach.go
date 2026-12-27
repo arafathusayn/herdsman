@@ -29,6 +29,7 @@ type Target struct {
 type Found struct {
 	Telemetry  bool
 	StatusLine []byte // the JSON of the status line, empty when there is none
+	KeepLine   bool   // a repository or an administrator set a status line
 }
 
 // Start is the arguments of a tool, without its program, and its environment.
@@ -40,7 +41,7 @@ type Start struct {
 // Attach returns the start that reports. The one that it was given stays as it
 // is. readFile reads a settings file that the arguments name.
 func Attach(service string, s Start, found Found, to Target, readFile func(string) ([]byte, error)) (Start, error) {
-	if found.Telemetry || slices.ContainsFunc(s.Env, telemetryVariable) {
+	if found.Telemetry || slices.ContainsFunc(s.Env, TelemetryVariable) {
 		return Start{}, ErrOwnTelemetry
 	}
 	var args []string
@@ -66,7 +67,8 @@ const (
 	sessionHeader   = "x-herdsman-session"
 )
 
-func telemetryVariable(assignment string) bool {
+// TelemetryVariable says whether NAME or NAME=value is about where telemetry goes.
+func TelemetryVariable(assignment string) bool {
 	name, _, _ := strings.Cut(assignment, "=")
 	return strings.HasPrefix(name, "OTEL_") || strings.HasPrefix(name, "CLAUDE_CODE_ENABLE_TELEMETRY") || strings.HasPrefix(name, "CLAUDE_CODE_OTEL_")
 }

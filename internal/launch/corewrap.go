@@ -49,6 +49,16 @@ type WrapReply struct {
 	OK         bool            `json:"ok"`
 	Error      string          `json:"error,omitempty"`
 	Descriptor *CoreDescriptor `json:"descriptor,omitempty"`
+	// Reporting comes with a registration when the harness reports its usage. It
+	// is in no record and no log, because it has a secret.
+	Reporting *Reporting `json:"reporting,omitempty"`
+}
+
+// Reporting is where one harness sends its usage.
+type Reporting struct {
+	Service string `json:"service"`
+	URL     string `json:"url"`
+	Secret  string `json:"secret"`
 }
 
 // Exit codes of the core wrapper. Every failure exits with one of them, which
@@ -82,6 +92,9 @@ type Wrapper struct {
 	// VerifySandbox is installed by the executable's server wiring. A
 	// restricted descriptor is refused when no verifier is configured.
 	VerifySandbox func(ctx context.Context, binary, cwd string, env, config, args []string) error
+	// Report changes the arguments and the environment of a harness so that it
+	// reports its usage. When it cannot, the harness starts as it was.
+	Report func(to Reporting, cwd string, args, env []string) (newArgs, newEnv []string, err error)
 }
 
 func (w *Wrapper) defaults() {
@@ -240,7 +253,16 @@ func (w *Wrapper) Main(ctx context.Context) int {
 		return w.fail(ExitNotRegistered, "the daemon did not register this launch: %s", rep.Error)
 	}
 	_ = nc.Close()
-	if err := w.Exec(d.Harness[0], d.Argv(), env); err != nil {
+	argv := d.Argv()
+	// A restricted launch runs exactly what was verified.
+	if rep.Reporting != nil && w.Report != nil && len(d.Sandbox) == 0 {
+		if args, with, err := w.Report(*rep.Reporting, d.Cwd, argv[1:], env); err == nil {
+			argv, env = append([]string{argv[0]}, args...), with
+		} else {
+			fmt.Fprintf(w.Stderr, "herdsman launch: this session does not report usage: %v\n", err)
+		}
+	}
+	if err := w.Exec(d.Harness[0], argv, env); err != nil {
 		return w.fail(ExitExec, "start %s: %v", d.Harness[0], err)
 	}
 	return 0 // only a test's Exec returns

@@ -32,14 +32,19 @@ type usageHarness struct {
 	port     int
 }
 
-func newUsageHarness(t *testing.T) *usageHarness {
+func freePort(t *testing.T) int {
 	t.Helper()
 	free, err := net.Listen("tcp4", receiver.Host+":0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	u := &usageHarness{port: free.Addr().(*net.TCPAddr).Port}
-	_ = free.Close()
+	defer free.Close()
+	return free.Addr().(*net.TCPAddr).Port
+}
+
+func newUsageHarness(t *testing.T) *usageHarness {
+	t.Helper()
+	u := &usageHarness{port: freePort(t)}
 	enabled, port := true, int32(u.port)
 	u.settings = &configv1.Usage{Enabled: &enabled, ReceiverPort: &port, Services: []string{"claude", "codex", "antigravity"}, CompanyAccounts: []string{"claude:org"}}
 	u.harness = newAccountHarnessWith(t, func(_ string, cfg *Config) {
