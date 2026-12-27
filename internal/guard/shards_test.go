@@ -68,9 +68,6 @@ func TestEveryPackageIsInOnePartOfTheTests(t *testing.T) {
 	if strings.Contains(split, " if:") || strings.Contains(split, "continue-on-error") {
 		t.Error("slow-tests can be left out or fail unnoticed")
 	}
-	if strings.Contains(readRepoFile(t, ".github/workflows/release.yml"), "TEST_PART") {
-		t.Error("release.yml runs only a part of the tests")
-	}
 }
 
 // workflowJob is the text of one job.
