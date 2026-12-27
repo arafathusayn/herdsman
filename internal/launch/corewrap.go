@@ -99,11 +99,16 @@ type Wrapper struct {
 	VerifySandbox func(ctx context.Context, binary, cwd string, env, config, args []string) error
 	// Report prepares a harness to report its usage to a place. When it cannot,
 	// the harness starts as it was.
-	Report func(to Reporting, cwd string, args, env []string) (ReportFunc, error)
+	Report func(to Reporting, cwd string, args, env []string) (Prepared, error)
 }
 
-// ReportFunc gives the arguments and the environment that report with a secret.
-type ReportFunc func(secret string) (args, env []string)
+// Prepared is a harness that is ready to report its usage.
+type Prepared struct {
+	// Start gives the arguments and the environment that report with a secret.
+	Start func(secret string) (args, env []string)
+	// Discard removes what was made for it, when it does not report after all.
+	Discard func()
+}
 
 func (w *Wrapper) defaults() {
 	if w.Environ == nil {
@@ -254,37 +259,37 @@ func (w *Wrapper) Main(ctx context.Context) int {
 	// Whoever does not report must not count as one who does, so all that can fail
 	// is done before the registration. A restricted launch runs exactly what was
 	// verified.
-	var report ReportFunc
-	unused := func() {}
+	var ready Prepared
 	if to := rep.Reporting; to != nil && w.Report != nil && len(d.Sandbox) == 0 {
-		if to.File != "" {
-			unused = func() { _ = os.Remove(to.File) }
-		}
-		if report, err = w.Report(*to, d.Cwd, d.Harness[1:], env); err != nil {
-			report = nil
-			unused()
+		if ready, err = w.Report(*to, d.Cwd, d.Harness[1:], env); err != nil {
+			ready = Prepared{}
 			fmt.Fprintf(w.Stderr, "herdsman launch: this session does not report usage: %v\n", err)
+		}
+	}
+	discard := func() {
+		if ready.Discard != nil {
+			ready.Discard()
 		}
 	}
 
 	// Moment two: the daemon checks the peer again and records it as the
 	// execution's process evidence.
-	rep, err = c.call(WrapRequest{Op: WrapRegister, Intent: w.Intent, Reports: report != nil})
+	rep, err = c.call(WrapRequest{Op: WrapRegister, Intent: w.Intent, Reports: ready.Start != nil})
 	if err != nil {
-		unused()
+		discard()
 		return w.fail(ExitConnection, "register: %v", err)
 	}
 	if !rep.OK {
-		unused()
+		discard()
 		return w.fail(ExitNotRegistered, "the daemon did not register this launch: %s", rep.Error)
 	}
 	_ = nc.Close()
 	argv := d.Argv()
-	if report != nil && rep.Secret != "" {
-		args, with := report(rep.Secret)
+	if ready.Start != nil && rep.Secret != "" {
+		args, with := ready.Start(rep.Secret)
 		argv, env = append([]string{argv[0]}, args...), with
 	} else {
-		unused()
+		discard()
 	}
 	if err := w.Exec(d.Harness[0], argv, env); err != nil {
 		return w.fail(ExitExec, "start %s: %v", d.Harness[0], err)

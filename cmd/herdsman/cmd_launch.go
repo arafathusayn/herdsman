@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 
 	"github.com/arafathusayn/herdsman/internal/coreview"
@@ -65,10 +66,10 @@ func runLaunch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 // reportUsage joins what the person has in the tool's own files with where the
 // session reports to, and writes the settings that the tool starts with.
-func reportUsage(to launch.Reporting, cwd string, args, env []string) (launch.ReportFunc, error) {
+func reportUsage(to launch.Reporting, cwd string, args, env []string) (launch.Prepared, error) {
 	found, err := toolfiles.System().Find(to.Service, cwd, env)
 	if err != nil {
-		return nil, err
+		return launch.Prepared{}, err
 	}
 	read := func(name string) ([]byte, error) {
 		if !filepath.IsAbs(name) {
@@ -78,14 +79,16 @@ func reportUsage(to launch.Reporting, cwd string, args, env []string) (launch.Re
 	}
 	s, err := attach.Attach(to.Service, attach.Start{Args: args, Env: env}, found, attach.Target{URL: to.URL, File: to.File}, read)
 	if err != nil {
-		return nil, err
+		return launch.Prepared{}, err
 	}
+	ready := launch.Prepared{Start: func(secret string) ([]string, []string) {
+		return s.Args, attach.WithSecret(to.Service, s.Env, secret)
+	}}
 	if s.Settings != nil {
 		if err := toolfiles.Write(to.File, s.Settings); err != nil {
-			return nil, err
+			return launch.Prepared{}, err
 		}
+		ready.Discard = func() { _ = os.Remove(to.File) }
 	}
-	return func(secret string) ([]string, []string) {
-		return s.Args, attach.WithSecret(to.Service, s.Env, secret)
-	}, nil
+	return ready, nil
 }

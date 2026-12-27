@@ -123,7 +123,8 @@ func (f Finder) codex(cwd string, env []string) (attach.Found, error) {
 	return attach.Found{}, nil
 }
 
-// filesIn lists the files of a folder with an ending. No folder has none.
+// filesIn lists the files of a folder with an ending, in any case, because a Mac
+// opens config.TOML as config.toml. No folder has none.
 func filesIn(dir, ending string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -131,7 +132,7 @@ func filesIn(dir, ending string) ([]string, error) {
 	}
 	var files []string
 	for _, e := range entries {
-		if strings.HasSuffix(e.Name(), ending) {
+		if strings.EqualFold(filepath.Ext(e.Name()), ending) {
 			files = append(files, filepath.Join(dir, e.Name()))
 		}
 	}
@@ -166,7 +167,10 @@ func Write(file string, raw []byte) error {
 		return err
 	}
 	_, err = f.Write(raw)
-	return errors.Join(err, f.Close())
+	if err = errors.Join(err, f.Close()); err != nil {
+		_ = os.Remove(file)
+	}
+	return err
 }
 
 // ReadIfThere returns nothing for a file that is not there.

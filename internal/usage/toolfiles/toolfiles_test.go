@@ -37,6 +37,7 @@ func TestFind(t *testing.T) {
 		"not JSON":               {service: "claude", files: map[string]string{"home/.claude/settings.json": `{`}, err: attach.ErrUnreadable},
 		"codex, a table":         {service: "codex", files: map[string]string{"home/.codex/config.toml": "model = \"x\"\n[otel]\nexporter = \"none\"\n"}, want: attach.Found{Telemetry: true}},
 		"codex, a key":           {service: "codex", files: map[string]string{"home/.codex/config.toml": "otel.exporter = \"none\"\n"}, want: attach.Found{Telemetry: true}},
+		"codex, capitals":        {service: "codex", files: map[string]string{"home/.codex/config.TOML": "[otel]\n"}, want: attach.Found{Telemetry: true}},
 		"codex, inline":          {service: "codex", files: map[string]string{"home/.codex/config.toml": "profiles = { a = { otel = {} } }\n"}, want: attach.Found{Telemetry: true}},
 		"codex, a profile":       {service: "codex", files: map[string]string{"home/.codex/work.toml": "[profiles.x.otel]\n"}, want: attach.Found{Telemetry: true}},
 		"codex, a repository":    {service: "codex", files: map[string]string{"home/repo/.codex/config.toml": "[otel]\n"}, want: attach.Found{Telemetry: true}},
@@ -124,6 +125,9 @@ func TestWriteIsPrivateAndReplacesNothing(t *testing.T) {
 	}
 	if err := toolfiles.Write(file, []byte("b")); err == nil {
 		t.Error("it replaced a file")
+	}
+	if raw, err := os.ReadFile(file); err != nil || string(raw) != "a" {
+		t.Errorf("%q, %v", raw, err)
 	}
 }
 

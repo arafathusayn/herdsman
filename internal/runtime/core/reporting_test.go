@@ -13,14 +13,14 @@ import (
 )
 
 // startReporting registers a launch whose registrar offers reporting.
-func startReporting(t *testing.T, l func(*world) core.Launch, report func(to launch.Reporting, cwd string, args, env []string) (launch.ReportFunc, error)) (argv, env []string, stderr string, asked int64) {
+func startReporting(t *testing.T, l func(*world) core.Launch, report func(to launch.Reporting, cwd string, args, env []string) (launch.Prepared, error)) (argv, env []string, stderr string, asked int64) {
 	t.Helper()
 	w := newWorld(t)
 	var count atomic.Int64
 	w.reg.Reporting = func(core.Launch) *launch.Reporting {
 		return &launch.Reporting{Service: "claude", URL: "http://127.0.0.1:1"}
 	}
-	w.reg.Report = func(core.Launch) (string, func()) {
+	w.reg.Report = func(core.Launch, launch.Reporting) (string, func()) {
 		count.Add(1)
 		return "5ec2e7", func() {}
 	}
@@ -46,17 +46,17 @@ func startReporting(t *testing.T, l func(*world) core.Launch, report func(to lau
 
 func TestReportingComesWithTheRegistration(t *testing.T) {
 	one := func(w *world) core.Launch { return w.launchOf("eps", "eps-o", "orchestrator", "claude") }
-	argv, env, _, asked := startReporting(t, one, func(to launch.Reporting, _ string, args, env []string) (launch.ReportFunc, error) {
-		return func(secret string) ([]string, []string) {
+	argv, env, _, asked := startReporting(t, one, func(to launch.Reporting, _ string, args, env []string) (launch.Prepared, error) {
+		return launch.Prepared{Start: func(secret string) ([]string, []string) {
 			return append([]string{to.URL}, args...), append(env, "SECRET="+secret)
-		}, nil
+		}}, nil
 	})
 	if asked != 1 || !slices.Equal(argv, []string{"/usr/local/bin/claude", "http://127.0.0.1:1"}) || !slices.Contains(env, "SECRET=5ec2e7") {
 		t.Errorf("%d, %q, %q", asked, argv, env)
 	}
 	// One that cannot report starts as it was and says why, and no session begins.
-	argv, env, stderr, asked := startReporting(t, one, func(launch.Reporting, string, []string, []string) (launch.ReportFunc, error) {
-		return nil, errors.New("not here")
+	argv, env, stderr, asked := startReporting(t, one, func(launch.Reporting, string, []string, []string) (launch.Prepared, error) {
+		return launch.Prepared{}, errors.New("not here")
 	})
 	if asked != 0 || !slices.Equal(argv, []string{"/usr/local/bin/claude"}) || strings.Contains(strings.Join(env, " "), "5ec2e7") || !strings.Contains(stderr, "not here") {
 		t.Errorf("%d, %q, %q, %q", asked, argv, env, stderr)

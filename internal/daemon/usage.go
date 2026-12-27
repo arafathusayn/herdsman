@@ -158,8 +158,10 @@ func (d *Daemon) usageReporting(l core.Launch) *launch.Reporting {
 		d.logf("usage: %s starts without reporting: %v", l.AgentName, err)
 		return nil
 	}
-	return &launch.Reporting{Service: l.Kind, URL: fmt.Sprintf("http://%s:%d", receiver.Host, u.port), File: file}
+	return &launch.Reporting{Service: l.Kind, URL: u.url(), File: file}
 }
+
+func (u *usageReceiver) url() string { return fmt.Sprintf("http://%s:%d", receiver.Host, u.port) }
 
 func (u *usageReceiver) mayReport(l core.Launch) bool {
 	return u.server != nil && slices.Contains(u.rules.Load().Services, l.Kind) && startsTool(l, u.containers)
@@ -190,7 +192,7 @@ func over(e runtime.Execution) bool {
 	return e.Desired == runtime.DesiredStopped || e.Observation.Process == runtime.ProcessFinished
 }
 
-var usageFileName = regexp.MustCompile(`^[0-9a-f-]{36}\.json$`)
+var usageFileName = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.json$`)
 
 // sweepUsageFiles removes the settings of executions that ended while no daemon
 // was there.
@@ -220,13 +222,14 @@ func (d *Daemon) sweepUsageFiles() {
 }
 
 // reportUsage begins a session for an execution that is about to start its tool,
-// and returns its secret.
-func (d *Daemon) reportUsage(l core.Launch) (string, func()) {
+// and returns its secret. The tool is ready to report to a place, which has to be
+// where the receiver still is.
+func (d *Daemon) reportUsage(l core.Launch, to launch.Reporting) (string, func()) {
 	u := &d.usage
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	nothing := func() {}
-	if !u.mayReport(l) {
+	if !u.mayReport(l) || to.URL != u.url() {
 		return "", nothing
 	}
 	secret, err := u.tracker.Begin(l.Kind)

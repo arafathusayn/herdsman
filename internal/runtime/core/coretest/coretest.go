@@ -185,7 +185,7 @@ type World struct {
 	// it ("idle" by default; "" leaves it unset).
 	Ready string
 	// Report is the wrapper's own, nil by default.
-	Report func(to launch.Reporting, cwd string, args, env []string) (launch.ReportFunc, error)
+	Report func(to launch.Reporting, cwd string, args, env []string) (launch.Prepared, error)
 
 	peer    atomic.Int64
 	mu      sync.Mutex

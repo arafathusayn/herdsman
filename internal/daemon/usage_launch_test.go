@@ -23,14 +23,20 @@ import (
 )
 
 // startOnCore starts a route and returns the execution that ran first.
-func startOnCore(t *testing.T, settings *configv1.Usage, signedIn bool) (*harness, *coretest.World, store.Execution) {
+func startOnCore(t *testing.T, settings *configv1.Usage, signedIn bool, meanwhile func(*Daemon)) (*harness, *coretest.World, store.Execution) {
 	t.Helper()
 	h, w := newCoreHarnessWith(t, func(cfg *Config) {
 		cfg.Usage = func() (*configv1.Usage, error) { return settings, nil }
 	})
-	w.Report = func(to launch.Reporting, _ string, args, env []string) (launch.ReportFunc, error) {
+	w.Report = func(to launch.Reporting, _ string, args, env []string) (launch.Prepared, error) {
 		s, err := attach.Attach(to.Service, attach.Start{Args: args, Env: env}, attach.Found{}, attach.Target{URL: to.URL, File: to.File}, os.ReadFile)
-		return func(secret string) ([]string, []string) { return s.Args, attach.WithSecret(to.Service, s.Env, secret) }, errors.Join(err, toolfiles.Write(to.File, s.Settings))
+		if meanwhile != nil {
+			meanwhile(h.d)
+		}
+		return launch.Prepared{
+			Start:   func(secret string) ([]string, []string) { return s.Args, attach.WithSecret(to.Service, s.Env, secret) },
+			Discard: func() { _ = os.Remove(to.File) },
+		}, errors.Join(err, toolfiles.Write(to.File, s.Settings))
 	}
 	if signedIn {
 		if err := store.SignInUsage(h.d.acctDB, store.UsagePerson{Issuer: "https://id.example", Subject: "ada", SignedIn: h.clock.Now()}); err != nil {
@@ -76,7 +82,7 @@ func usageSettings(t *testing.T) (*configv1.Usage, *usageHarness) {
 
 func TestAStartOnCoreReportsUntilItEnds(t *testing.T) {
 	settings, u := usageSettings(t)
-	h, w, row := startOnCore(t, settings, true)
+	h, w, row := startOnCore(t, settings, true, nil)
 	env := w.ExecEnv(row.LaunchIntent)
 	at := slices.IndexFunc(env, func(v string) bool { return strings.HasPrefix(v, headersVariable) })
 	if at < 0 {
@@ -108,7 +114,7 @@ func TestAStartOnCoreReportsUntilItEnds(t *testing.T) {
 	}
 	// A start of the daemon keeps what runs, and removes what does not.
 	stray := h.d.usageFile(runtime.NewExecutionID())
-	other := h.d.usageFile("another")
+	other := h.d.usageFile(strings.Repeat("a", 36))
 	if err := errors.Join(os.WriteFile(stray, nil, 0o600), os.WriteFile(other, nil, 0o600)); err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +152,7 @@ func TestAStartIsAsItWasWithoutReporting(t *testing.T) {
 		signedIn bool
 	}{"off": {off, true}, "nobody signed in": {nobody, false}, "another service": {other, true}} {
 		t.Run(name, func(t *testing.T) {
-			_, w, row := startOnCore(t, c.settings, c.signedIn)
+			_, w, row := startOnCore(t, c.settings, c.signedIn, nil)
 			if got := w.Execed(row.LaunchIntent); !slices.Equal(got, []string{"/usr/local/bin/claude"}) {
 				t.Errorf("%q", got)
 			}
@@ -187,5 +193,24 @@ func TestTheSweepStaysInItsOwnHome(t *testing.T) {
 	d.sweepUsageFiles()
 	if _, err := os.Stat(other); err != nil {
 		t.Error(err)
+	}
+}
+
+// The tool is ready for the port of before, where another program can listen now.
+func TestAStartDoesNotReportToAPortOfBefore(t *testing.T) {
+	settings, _ := usageSettings(t)
+	h, w, row := startOnCore(t, settings, true, func(d *Daemon) {
+		port := int32(freePort(t))
+		settings.ReceiverPort = &port
+		d.checkUsage()
+	})
+	if got := w.Execed(row.LaunchIntent); !slices.Equal(got, []string{"/usr/local/bin/claude"}) {
+		t.Errorf("%q", got)
+	}
+	if len(h.d.usage.sessions) != 0 {
+		t.Error("a session began")
+	}
+	if _, err := os.Stat(h.d.usageFile(row.ID)); err == nil {
+		t.Error("its settings are still there")
 	}
 }

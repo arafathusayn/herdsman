@@ -77,10 +77,11 @@ type Registrar struct {
 	// Reporting, when set, says where a launch that is not registered yet could
 	// report its usage, or nil.
 	Reporting func(l Launch) *launch.Reporting
-	// Report begins the reports of a launch that is ready for them and registered.
+	// Report begins the reports of a launch that is registered and ready for them,
+	// at the place that Reporting gave.
 	// The secret is empty when it does not report. end takes it back when the
 	// wrapper did not get it.
-	Report func(l Launch) (secret string, end func())
+	Report func(l Launch, to launch.Reporting) (secret string, end func())
 
 	ln   net.Listener
 	mu   sync.Mutex
@@ -339,8 +340,8 @@ func (r *Registrar) handle(ctx context.Context, c net.Conn) {
 	x.emit(Outcome{Stage: StageRegistered, Evidence: again, At: r.Now()})
 	answer := launch.WrapReply{OK: true}
 	end := func() {}
-	if r.Report != nil && req.Reports && len(d.Sandbox) == 0 {
-		answer.Secret, end = r.Report(x.Launch)
+	if r.Report != nil && req.Reports && hello.Reporting != nil {
+		answer.Secret, end = r.Report(x.Launch, *hello.Reporting)
 	}
 	if err := reply(c, answer); err != nil {
 		end()
