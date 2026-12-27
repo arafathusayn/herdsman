@@ -422,6 +422,9 @@ func TestALossIsOnItsOwnDay(t *testing.T) {
 	}
 	b.failing = nil
 	b.must(b.tracker.Metrics(s, lost)) // The tool sends it again.
+	if got := b.named(usage.EventTokens); len(got) != 1 || got[0].Attributes["tokens.complete"] != false {
+		t.Errorf("after the last message of the day: %+v", got)
+	}
 	b.now = b.now.Add(20 * time.Minute)
 	b.must(b.tracker.Metrics(s, b.point("x", "home", 8)))
 	got := b.named(usage.EventTokens)
