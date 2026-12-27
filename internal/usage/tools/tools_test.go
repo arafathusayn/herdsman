@@ -24,6 +24,9 @@ func TestAntigravityShowsItsLastCall(t *testing.T) {
 	if report, err := tools.All()["antigravity"].Line(usagetest.Antigravity("a", 0, 0, 0), at); err != nil || report.Call == nil || report.Call.Last != nil {
 		t.Errorf("before the first call: %+v, %v", report, err)
 	}
+	if report, err := tools.All()["antigravity"].Line([]byte(`{"session_id":"a","plan_tier":"Pro"}`), at); err != nil || report.Call != nil {
+		t.Errorf("a line that says nothing about calls: %+v, %v", report, err)
+	}
 	for name, raw := range map[string][]byte{
 		"a negative call":  usagetest.Antigravity("a", 30, -2, 30),
 		"a negative total": usagetest.Antigravity("a", -5, 0, 0),
@@ -63,14 +66,15 @@ func TestMetricsAreRead(t *testing.T) {
 func TestMetricsRefuseWhatCannotBeRight(t *testing.T) {
 	good := string(usagetest.Claude(usagetest.Point{Session: "s", Kind: "input", Count: 5, Start: at, End: at}))
 	for name, raw := range map[string]string{
-		"not JSON":       "x",
-		"negative":       strings.Replace(good, `"asDouble":5`, `"asDouble":-5`, 1),
-		"a fraction":     strings.Replace(good, `"asDouble":5`, `"asDouble":5.5`, 1),
-		"text":           strings.Replace(good, `"asDouble":5`, `"asDouble":"NaN"`, 1),
-		"too large":      strings.Replace(good, `"asDouble":5`, `"asDouble":1e30`, 1),
-		"no number":      strings.Replace(good, `"asDouble":5`, `"other":5`, 1),
-		"no temporality": strings.Replace(good, `"aggregationTemporality":1`, `"aggregationTemporality":0`, 1),
-		"no time":        strings.Replace(good, `"timeUnixNano"`, `"other"`, 1),
+		"not JSON":        "x",
+		"negative":        strings.Replace(good, `"asDouble":5`, `"asDouble":-5`, 1),
+		"a fraction":      strings.Replace(good, `"asDouble":5`, `"asDouble":5.5`, 1),
+		"text":            strings.Replace(good, `"asDouble":5`, `"asDouble":"NaN"`, 1),
+		"too large":       strings.Replace(good, `"asDouble":5`, `"asDouble":1e30`, 1),
+		"no number":       strings.Replace(good, `"asDouble":5`, `"other":5`, 1),
+		"no temporality":  strings.Replace(good, `"aggregationTemporality":1`, `"aggregationTemporality":0`, 1),
+		"no time":         strings.Replace(good, `"timeUnixNano"`, `"other"`, 1),
+		"a start of text": strings.Replace(good, `"startTimeUnixNano":"1`, `"startTimeUnixNano":"x1`, 1),
 	} {
 		if raw == good {
 			t.Fatalf("%s: nothing was replaced in %s", name, good)
@@ -90,11 +94,13 @@ func TestMetricsRefuseWhatCannotBeRight(t *testing.T) {
 }
 
 func TestAHistogramWithNothingInIt(t *testing.T) {
-	raw := strings.Replace(string(usagetest.Codex(1, usagetest.Point{Kind: "cached_input", Start: at, End: at}, usagetest.Point{Kind: "total", Count: 9, Start: at, End: at})), `"count":1,"startTimeUnixNano"`, `"count":"0","startTimeUnixNano"`, 1)
-	raw = strings.Replace(raw, `"sum":0,`, "", 1)
-	report, err := tools.All()["codex"].Metrics([]byte(raw), at)
-	if err != nil || len(report.Numbers) != 1 || report.Numbers[0].Count != 9 {
-		t.Errorf("%s: %+v, %v", raw, report, err)
+	for _, count := range []string{`"count":"0",`, ""} {
+		raw := strings.Replace(string(usagetest.Codex(1, usagetest.Point{Kind: "cached_input", Start: at, End: at}, usagetest.Point{Kind: "total", Count: 9, Start: at, End: at})), `"count":1,`, count, 1)
+		raw = strings.Replace(raw, `"sum":0,`, "", 1)
+		report, err := tools.All()["codex"].Metrics([]byte(raw), at)
+		if err != nil || len(report.Numbers) != 1 || report.Numbers[0].Count != 9 {
+			t.Errorf("%s: %+v, %v", raw, report, err)
+		}
 	}
 }
 

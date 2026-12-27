@@ -66,11 +66,14 @@ func (d *Daemon) applyUsage(u *usageReceiver) (problem string) {
 		u.close()
 		return "the settings cannot be read: " + err.Error()
 	}
-	u.rules.Store(&usage.Rules{Services: settings.GetServices(), Accounts: settings.GetCompanyAccounts()})
 	if !settings.GetEnabled() {
+		// Before the requests that are under way end, or they would be read under
+		// settings that report nothing.
+		u.rules.Store(&usage.Rules{})
 		u.forget()
 		return ""
 	}
+	u.rules.Store(&usage.Rules{Services: settings.GetServices(), Accounts: settings.GetCompanyAccounts()})
 	d.mu.Lock()
 	db := d.acctDB
 	d.mu.Unlock()

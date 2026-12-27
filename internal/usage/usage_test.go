@@ -300,6 +300,47 @@ func TestALateNumberDoesNotBringAnAccountBack(t *testing.T) {
 	}
 }
 
+// Two accounts at one moment say nothing, in either order.
+func TestTwoAccountsAtOnceLabelNothing(t *testing.T) {
+	for _, accounts := range [][2]string{{"org", "home"}, {"home", "org"}} {
+		for _, together := range []bool{true, false} {
+			b := newBench(t)
+			s := b.begin("claude")
+			point := func(account string) usagetest.Point {
+				return usagetest.Point{Session: "x", Account: account, Kind: "input", Count: 1, Start: b.now.Add(-time.Second), End: b.now}
+			}
+			if together {
+				b.must(b.tracker.Metrics(s, usagetest.Claude(point(accounts[0]), point(accounts[1]))))
+			} else {
+				b.must(b.tracker.Metrics(s, usagetest.Claude(point(accounts[0]))))
+				b.must(b.tracker.Metrics(s, usagetest.Claude(point(accounts[1]))))
+			}
+			b.now = b.now.Add(time.Second)
+			b.must(b.tracker.Line(s, b.line("x", 65)))
+			b.must(b.tracker.Metrics(s, b.point("x", "org", 1)))
+			if got := b.limits(); len(got) != 0 {
+				t.Errorf("%v, together %v: %v", accounts, together, got)
+			}
+			b.must(b.tracker.Line(s, b.line("x", 66)))
+			b.must(b.tracker.Metrics(s, b.point("x", "org", 1)))
+			if got := b.limits(); len(got) != 1 {
+				t.Errorf("%v, together %v: no reading after the account was clear: %v", accounts, together, got)
+			}
+		}
+	}
+}
+
+func TestANumberOfTheSameMomentDoesNotLabel(t *testing.T) {
+	b := newBench(t)
+	s := b.begin("claude")
+	raw := b.point("x", "org", 1)
+	b.must(b.tracker.Line(s, b.line("x", 72)))
+	b.must(b.tracker.Metrics(s, raw))
+	if got := b.limits(); len(got) != 0 {
+		t.Errorf("%v", got)
+	}
+}
+
 func TestAnAccountThatCannotBeRememberedLabelsNothing(t *testing.T) {
 	b := newBench(t)
 	s := b.begin("claude")
@@ -366,6 +407,42 @@ func TestTokensAfterAFailedWrite(t *testing.T) {
 			t.Errorf("%d, %v", total, complete)
 		}
 	})
+}
+
+// A loss belongs to its own day, also when nothing else comes on that day.
+func TestALossIsOnItsOwnDay(t *testing.T) {
+	b := newBench(t)
+	b.personal = true
+	s := b.begin("claude")
+	b.must(b.tracker.Metrics(s, b.point("x", "home", 5)))
+	lost := b.point("x", "home", 11)
+	b.failing = errors.New("the disk is full")
+	if err := b.tracker.Metrics(s, lost); err == nil {
+		t.Fatal("no error")
+	}
+	b.failing = nil
+	b.must(b.tracker.Metrics(s, lost)) // The tool sends it again.
+	b.now = b.now.Add(20 * time.Minute)
+	b.must(b.tracker.Metrics(s, b.point("x", "home", 8)))
+	got := b.named(usage.EventTokens)
+	if len(got) != 2 || got[0].Attributes["tokens.complete"] != false || got[0].Attributes["tokens.total"] != int64(5) || got[1].Attributes["tokens.complete"] != true {
+		t.Errorf("%+v", got)
+	}
+}
+
+func TestALateDeltaDoesNotReplaceItsDay(t *testing.T) {
+	b := newBench(t)
+	b.personal = true
+	s := b.begin("claude")
+	late := b.point("x", "home", 3)
+	b.must(b.tracker.Metrics(s, b.point("x", "home", 50)))
+	b.now = b.now.Add(73 * time.Hour)
+	b.must(b.tracker.Metrics(s, b.point("x", "home", 8)))
+	b.must(b.tracker.Metrics(s, late))
+	got := b.named(usage.EventTokens)
+	if len(got) != 2 || got[0].Attributes["tokens.total"] != int64(53) {
+		t.Errorf("%+v", got)
+	}
 }
 
 func TestDeltasInAnotherOrder(t *testing.T) {

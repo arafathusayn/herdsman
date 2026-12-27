@@ -42,13 +42,13 @@ type session struct {
 	horizon   time.Time            // intervals up to here are no longer all remembered
 	outputs   map[string]int64     // the output of each conversation that shows its calls
 
-	days map[string]*day
-	part int  // goes up when days are forgotten, for the ids of events
-	lost bool // some use did not reach the days
+	days   map[string]*day
+	part   int             // goes up when days are forgotten, for the ids of events
+	missed map[string]bool // the dates of which some use did not reach the days
 }
 
 type account struct {
-	id string
+	id string    // empty when numbers of one moment named two
 	at time.Time // the end of the newest number that named it
 }
 
@@ -78,38 +78,48 @@ func newSession(service, id string, tool Tool, now time.Time) *session {
 	return &session{
 		service: service, tool: tool, id: id, started: now,
 		accounts: map[string]account{}, held: map[string]map[string]held{}, ready: map[string]Event{},
-		counters: map[string]Number{}, intervals: map[string]time.Time{}, outputs: map[string]int64{}, days: map[string]*day{},
+		counters: map[string]Number{}, intervals: map[string]time.Time{}, outputs: map[string]int64{}, days: map[string]*day{}, missed: map[string]bool{},
 	}
 }
 
 // read takes a report in, and returns the use in it that is personal.
 func (s *session) read(report Report, rules Rules, now time.Time) []use {
-	fresh := s.fresh(report.Numbers)
+	fresh, lost := s.fresh(report.Numbers)
 	s.label(fresh, rules, now)
 	s.hold(report, now)
-	var out []use
-	for _, n := range fresh {
-		if s.tool.NamesAccount() && (n.Account == "" || rules.company(s.service, n.Account)) {
-			continue
+	personal := func(numbers []Number) (out []use) {
+		for _, n := range numbers {
+			if s.tool.NamesAccount() && (n.Account == "" || rules.company(s.service, n.Account)) {
+				continue
+			}
+			at := n.End
+			if at.Before(s.started.Add(-time.Minute)) || at.After(now.Add(time.Minute)) {
+				at = now // the clock of the tool cannot be right
+			}
+			out = append(out, use{kind: n.Kind, count: n.Count, plan: n.Plan, at: at})
 		}
-		at := n.End
-		if at.Before(s.started.Add(-time.Minute)) || at.After(now.Add(time.Minute)) {
-			at = now // the clock of the tool cannot be right
-		}
-		out = append(out, use{kind: n.Kind, count: n.Count, plan: n.Plan, at: at})
+		return out
 	}
-	return append(out, s.call(report, now)...)
+	s.miss(personal(lost))
+	return append(personal(fresh), s.call(report, now)...)
 }
 
-// fresh returns what the numbers add to what was seen of their counters.
-func (s *session) fresh(numbers []Number) []Number {
-	var out []Number
+// miss remembers that use did not reach the days.
+func (s *session) miss(lost []use) {
+	for _, u := range lost {
+		s.missed[u.at.Format(time.DateOnly)] = true
+	}
+}
+
+// fresh returns what the numbers add to what was seen of their counters, and the
+// numbers of which nobody can tell.
+func (s *session) fresh(numbers []Number) (out, lost []Number) {
 	for _, n := range numbers {
 		if n.Running {
 			last, known := s.counters[n.Counter]
 			switch {
 			case !known && len(s.counters) >= maxCounters:
-				s.lost = true
+				lost = append(lost, n)
 				continue
 			case known && !n.End.After(last.End):
 				continue // The later total has it.
@@ -126,7 +136,7 @@ func (s *session) fresh(numbers []Number) []Number {
 			continue
 		}
 		if !n.End.After(s.horizon) {
-			s.lost = true // Nobody can tell whether it was counted.
+			lost = append(lost, n) // It can have been counted.
 			continue
 		}
 		s.intervals[interval] = n.End
@@ -137,7 +147,7 @@ func (s *session) fresh(numbers []Number) []Number {
 		s.horizon = ends[len(ends)/2]
 		maps.DeleteFunc(s.intervals, func(_ string, end time.Time) bool { return !end.After(s.horizon) })
 	}
-	return out
+	return out, lost
 }
 
 // label learns the accounts that new numbers name. A held reading belongs to the
@@ -153,9 +163,13 @@ func (s *session) label(numbers []Number, rules Rules, now time.Time) {
 			continue
 		}
 		before, ok := newest[n.Session]
-		mixed[n.Session] = mixed[n.Session] || ok && before.id != n.Account
-		if !ok || n.End.After(before.at) {
+		other := ok && before.id != n.Account
+		mixed[n.Session] = mixed[n.Session] || other
+		switch {
+		case !ok || n.End.After(before.at):
 			newest[n.Session], plans[n.Session] = account{id: n.Account, at: n.End}, n.Plan
+		case other && n.End.Equal(before.at):
+			newest[n.Session] = account{at: n.End}
 		}
 	}
 	for id, found := range newest {
@@ -166,17 +180,20 @@ func (s *session) label(numbers []Number, rules Rules, now time.Time) {
 			}
 			continue
 		}
+		if known && found.at.Equal(before.at) && found.id != before.id {
+			found.id = ""
+		}
 		if !known && len(s.accounts) >= maxAccounts {
 			delete(s.held, id) // A change of the account would not be noticed.
 			continue
 		}
 		s.accounts[id] = found
-		if mixed[id] || known && before.id != found.id {
+		if mixed[id] || found.id == "" || known && before.id != found.id {
 			delete(s.held, id)
 			continue
 		}
 		for name, h := range s.held[id] {
-			if found.at.Before(h.at) {
+			if !found.at.After(h.at) {
 				continue
 			}
 			delete(s.held[id], name)
@@ -253,7 +270,7 @@ func (s *session) call(report Report, now time.Time) []use {
 }
 
 // add counts personal use on the day that it was, in UTC.
-func (s *session) add(used []use, now time.Time) {
+func (s *session) add(used []use) {
 	for _, u := range used {
 		date := u.at.Format(time.DateOnly)
 		d := s.days[date]
@@ -262,19 +279,20 @@ func (s *session) add(used []use, now time.Time) {
 			s.days[date] = d
 		}
 		d.counts[u.kind] += u.count
-		d.missed = d.missed || u.missed || s.lost
+		d.missed = d.missed || u.missed
 		d.waiting = true
 		if u.at.After(d.last) {
 			d.last = u.at
 		}
 		d.plan = cmp.Or(u.plan, d.plan)
 	}
-	if len(used) > 0 {
-		s.lost = false
+	// A day without any number has nothing to be incomplete.
+	for date := range s.missed {
+		if d := s.days[date]; d != nil {
+			d.missed, d.waiting = true, true
+			delete(s.missed, date)
+		}
 	}
-	// A counter sends its numbers within minutes, so earlier days are complete.
-	oldest := now.Add(-48 * time.Hour).Format(time.DateOnly)
-	maps.DeleteFunc(s.days, func(date string, d *day) bool { return date < oldest && !d.waiting })
 }
 
 // forgetDays is for a person who does not track their own use. What was used
@@ -282,16 +300,16 @@ func (s *session) add(used []use, now time.Time) {
 // does not replace what was reported before.
 func (s *session) forgetDays() {
 	clear(s.days)
+	clear(s.missed)
 	s.part++
-	s.lost = false
 }
 
 func (s *session) waiting() bool {
 	if len(s.ready) > 0 {
 		return true
 	}
-	for _, d := range s.days {
-		if d.waiting {
+	for date, d := range s.days {
+		if d.waiting || s.missed[date] {
 			return true
 		}
 	}

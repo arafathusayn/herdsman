@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -271,5 +272,40 @@ func TestUsageKeepsNothingPrivate(t *testing.T) {
 	u.d.logf("%s", marker)
 	if found := fmt.Sprint(places(marker)); !strings.Contains(found, "body") || !strings.Contains(found, "log") || !strings.Contains(found, "account.db") {
 		t.Errorf("the search misses a leak: %s", found)
+	}
+}
+
+// A request that is under way when reporting is switched off is not read under
+// the settings after it, in which no account is the organisation's.
+func TestUsageThatIsSwitchedOffMeanwhile(t *testing.T) {
+	u := newUsageHarness(t)
+	u.signIn("ada")
+	if err := store.SetUsagePersonal(u.d.acctDB, "claude", true); err != nil {
+		t.Fatal(err)
+	}
+	secret, now := u.begin("claude"), u.clock.Now()
+	raw := usagetest.Claude(usagetest.Point{Session: "x", Account: "org", Kind: "input", Count: 43, Start: now, End: now})
+	c, err := net.Dial("tcp4", net.JoinHostPort(receiver.Host, fmt.Sprint(u.port)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	fmt.Fprintf(c, "POST /u/%s/v1/metrics HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n", secret, len(raw))
+	if _, err := io.ReadFull(c, make([]byte, len("HTTP/1.1 100 Continue\r\n\r\n"))); err != nil {
+		t.Fatal(err) // The body is being read now.
+	}
+	u.mu.Lock()
+	off := false
+	u.settings = &configv1.Usage{Enabled: &off, Services: u.settings.Services, ReceiverPort: u.settings.ReceiverPort}
+	u.mu.Unlock()
+	checked := make(chan struct{})
+	go func() { u.d.checkUsage(); close(checked) }()
+	for u.open() {
+		time.Sleep(5 * time.Millisecond)
+	}
+	_, _ = c.Write(raw)
+	<-checked
+	if _, bodies := u.waiting(); strings.Contains(bodies, "tokens") {
+		t.Errorf("waiting: %s", bodies)
 	}
 }

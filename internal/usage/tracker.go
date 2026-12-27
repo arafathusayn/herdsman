@@ -128,7 +128,7 @@ func (t *Tracker) take(secret string, raw []byte, read func(Tool, []byte, time.T
 			return nil
 		}
 		if personal {
-			s.add(used, now)
+			s.add(used)
 		} else {
 			s.forgetDays()
 		}
@@ -137,8 +137,8 @@ func (t *Tracker) take(secret string, raw []byte, read func(Tool, []byte, time.T
 	switch {
 	case err != nil && !asked && len(used) > 0:
 		// Whether the person tracks their own use is not known, so these numbers
-		// do not count. The day says that something is missing.
-		s.lost = true
+		// do not count. Their days say that something is missing.
+		s.miss(used)
 		return err
 	case err != nil:
 		return err // What waits goes out with the next message.

@@ -91,7 +91,7 @@ func (antigravity) Line(raw []byte, now time.Time) (usage.Report, error) {
 		Session string `json:"session_id"`
 		Plan    string `json:"plan_tier"`
 		Context struct {
-			Output int64 `json:"total_output_tokens"`
+			Output *int64 `json:"total_output_tokens"`
 			Last   *struct {
 				Input      int64 `json:"input_tokens"`
 				Output     int64 `json:"output_tokens"`
@@ -103,8 +103,12 @@ func (antigravity) Line(raw []byte, now time.Time) (usage.Report, error) {
 	if json.Unmarshal(raw, &line) != nil {
 		return usage.Report{}, errType
 	}
-	counts := []int64{line.Context.Output}
-	call := &usage.Call{Plan: line.Plan, Output: line.Context.Output}
+	report := usage.Report{Session: line.Session, Limits: asLimits(limits)}
+	if line.Context.Output == nil {
+		return report, nil // It says nothing about its calls.
+	}
+	counts := []int64{*line.Context.Output}
+	call := &usage.Call{Plan: line.Plan, Output: *line.Context.Output}
 	if last := line.Context.Last; last != nil {
 		counts = append(counts, last.Input, last.Output, last.CacheRead, last.CacheWrite)
 		call.Last = map[usage.Kind]int64{
@@ -115,7 +119,8 @@ func (antigravity) Line(raw []byte, now time.Time) (usage.Report, error) {
 	if slices.Min(counts) < 0 || slices.Max(counts) > maxCount {
 		return usage.Report{}, errCount
 	}
-	return usage.Report{Session: line.Session, Limits: asLimits(limits), Call: call}, nil
+	report.Call = call
+	return report, nil
 }
 
 func asLimits(readings []subusage.Reading) []usage.Limit {
@@ -131,6 +136,7 @@ const maxCount = 1 << 50
 
 var (
 	errCount = errors.New("a number of tokens cannot be right")
+	errTime  = errors.New("a time in the metrics cannot be right")
 	errType  = errors.New("the status line has a value of another type")
 )
 
@@ -246,13 +252,13 @@ func parsePoint(p otlpPoint, histogram bool, kindKey string, kinds map[string]us
 			n.Plan = text
 		}
 	}
-	known := false
-	if n.Kind, known = kinds[kind]; !known {
+	counted := false
+	if n.Kind, counted = kinds[kind]; !counted {
 		return usage.Number{}, false, nil
 	}
 	count := p.Sum
 	switch {
-	case histogram && count == "" && p.Count == "0":
+	case histogram && count == "" && (p.Count == "" || p.Count == "0"):
 		return usage.Number{}, false, nil // nothing came in
 	case !histogram && p.AsInt != "":
 		count = p.AsInt
@@ -264,10 +270,13 @@ func parsePoint(p otlpPoint, histogram bool, kindKey string, kinds map[string]us
 		return usage.Number{}, false, errCount
 	}
 	n.Count = int64(value)
-	started, _ := p.Start.time() // It can be absent.
+	started, known := p.Start.time()
+	if unset := p.Start == "" || p.Start == "0"; !known && !unset {
+		return usage.Number{}, false, errTime
+	}
 	ended, ok := p.End.time()
 	if !ok || ended.Before(started) {
-		return usage.Number{}, false, errors.New("a number in the metrics has no time")
+		return usage.Number{}, false, errTime
 	}
 	n.Start, n.End, n.Counter = started, ended, counter(p.Attributes)
 	return n, true, nil
