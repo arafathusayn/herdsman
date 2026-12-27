@@ -530,7 +530,10 @@ type RouteStart struct {
 	Control string `protobuf:"bytes,11,opt,name=control,proto3" json:"control,omitempty"`
 	// The execution backend the start runs on: "herdr-core" or "herdr-tui". A
 	// start journaled before backends existed reads as "herdr-tui".
-	Backend       string `protobuf:"bytes,12,opt,name=backend,proto3" json:"backend,omitempty"`
+	Backend string `protobuf:"bytes,12,opt,name=backend,proto3" json:"backend,omitempty"`
+	// The socket of the server that the start runs on, as its journal has it.
+	// Empty in a dry run.
+	Socket        string `protobuf:"bytes,13,opt,name=socket,proto3" json:"socket,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -645,6 +648,13 @@ func (x *RouteStart) GetControl() string {
 func (x *RouteStart) GetBackend() string {
 	if x != nil {
 		return x.Backend
+	}
+	return ""
+}
+
+func (x *RouteStart) GetSocket() string {
+	if x != nil {
+		return x.Socket
 	}
 	return ""
 }
@@ -1506,7 +1516,7 @@ const file_herdsman_daemon_v1_route_proto_rawDesc = "" +
 	"PairStatus\x12\x1a\n" +
 	"\bchecksum\x18\x01 \x01(\tR\bchecksum\x12\x1a\n" +
 	"\bapproved\x18\x02 \x01(\bR\bapproved\x12\x16\n" +
-	"\x06record\x18\x03 \x01(\tR\x06record\"\x86\x03\n" +
+	"\x06record\x18\x03 \x01(\tR\x06record\"\x9e\x03\n" +
 	"\n" +
 	"RouteStart\x12\x1c\n" +
 	"\toperation\x18\x01 \x01(\tR\toperation\x12/\n" +
@@ -1521,7 +1531,8 @@ const file_herdsman_daemon_v1_route_proto_rawDesc = "" +
 	"\x04plan\x18\n" +
 	" \x01(\tR\x04plan\x12\x18\n" +
 	"\acontrol\x18\v \x01(\tR\acontrol\x12\x18\n" +
-	"\abackend\x18\f \x01(\tR\abackend\"B\n" +
+	"\abackend\x18\f \x01(\tR\abackend\x12\x16\n" +
+	"\x06socket\x18\r \x01(\tR\x06socket\"B\n" +
 	"\n" +
 	"UpResponse\x124\n" +
 	"\x05start\x18\x01 \x01(\v2\x1e.herdsman.daemon.v1.RouteStartR\x05start\"]\n" +

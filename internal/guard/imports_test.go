@@ -70,6 +70,7 @@ var wiringFiles = []string{
 	"cmd/herdsman/cmd_daemon.go",
 	"cmd/herdsman/cmd_launch.go", // internal process wrapper and TUI attachment helper, not an RPC client
 	"cmd/herdsman/cmd_web.go",
+	"cmd/herdsman/cmd_web_backend.go", // picks the web app's adapter
 }
 
 // unmovedVerbFiles have not moved onto the SDK yet. The list may only shrink:

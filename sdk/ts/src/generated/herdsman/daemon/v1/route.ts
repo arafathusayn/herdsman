@@ -132,6 +132,11 @@ export interface RouteStart {
    * start journaled before backends existed reads as "herdr-tui".
    */
   backend?: string;
+  /**
+   * The socket of the server that the start runs on, as its journal has it.
+   * Empty in a dry run.
+   */
+  socket?: string;
 }
 
 export interface UpResponse {

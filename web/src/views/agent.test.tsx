@@ -1019,3 +1019,15 @@ test.serial("the composer retains edits made while its previous message is sendi
   expect(elements(form)[0]).toBe(box);
   expect(box.value).toBe("edited while sending");
 });
+
+test("a read-only server's panel offers nothing that changes the terminal", () => {
+  const view = mountRoot("aside", () => (
+    <AgentPanel pane="t81" kinds={() => []} member={null} size={null} readOnly={true} />
+  ));
+  const parts = all(fake(view.el));
+  expect(parts.filter((e) => ["keys", "composer"].includes(e.getAttribute("class") ?? ""))).toEqual([]);
+  expect(view.el.textContent).toContain("read-only");
+  const typing = parts.find((e) => e.getAttribute("class") === "term-input");
+  expect(typing?.["disabled"] === true || typing?.getAttribute("disabled") === "").toBe(true);
+  view.dispose();
+});

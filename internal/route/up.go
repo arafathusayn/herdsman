@@ -201,7 +201,7 @@ type sandboxData struct {
 func UpKey(repo, name string) string { return "up:" + repo + ":" + name }
 
 // Facts is what the journal says about a route's start.
-type Facts struct{ Route, Folder, Inbox, Workspace string }
+type Facts struct{ Route, Folder, Inbox, Workspace, Socket string }
 
 // Describe reads a start's facts from its first step.
 func Describe(op *ops.Operation) Facts {
@@ -213,7 +213,7 @@ func Describe(op *ops.Operation) Facts {
 		return Facts{}
 	}
 	// On herdr-core the first step is made before the inbox has its name.
-	return Facts{Route: d.Route, Folder: d.Folder, Inbox: cmp.Or(d.Inbox, journaledInbox(op)), Workspace: d.Workspace}
+	return Facts{Route: d.Route, Folder: d.Folder, Inbox: cmp.Or(d.Inbox, journaledInbox(op)), Workspace: d.Workspace, Socket: d.Socket}
 }
 
 // BackendOf is the execution backend a journaled start runs on. A start

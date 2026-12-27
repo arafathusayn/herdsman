@@ -126,6 +126,9 @@ func TestDaemonStartsARouteOnCore(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := waitHalt(t, c, repo)
+	if start.GetSocket() != w.Core.Socket {
+		t.Fatalf("the start says socket %q", start.GetSocket())
+	}
 	if start.GetBackend() != runtime.BackendCore || start.GetState() != "stopped" || !strings.Contains(start.GetReason(), core.CodeWaitingVisibility) {
 		t.Fatalf("first wait: %+v", start)
 	}

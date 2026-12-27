@@ -332,7 +332,7 @@ test("sidebar: the markup of the h() version, links keep their nodes, and they c
         </a>
         <div class="nav-head nav-head-row">
           <h3>Workspaces</h3>
-          <button class="nav-new" title="New route: start an orchestrator or an adjutant in a new herdr tab">
+          <button class="nav-new" title="New route: preview it, then start it from a terminal">
             ${iconMarkup(icons.plus)}
             <span>New route</span>
           </button>
@@ -380,7 +380,7 @@ test("sidebar: the markup of the h() version, links keep their nodes, and they c
         </a>
         <div class="nav-head nav-head-row">
           <h3>Workspaces</h3>
-          <button class="nav-new" title="New route: start an orchestrator or an adjutant in a new herdr tab">
+          <button class="nav-new" title="New route: preview it, then start it from a terminal">
             ${iconMarkup(icons.plus)}
             <span>New route</span>
           </button>
@@ -753,4 +753,22 @@ test("session view: groups by tab, idle workspaces, rows open their pane", () =>
   expect(idle!.hasAttribute("open")).toBe(true);
   dispatch(elements(elements(elements(idle!)[1]!)[0]!)[1]!, "click");
   expect(opened).toEqual(["p3"]);
+});
+
+test("what the server says about its answer is on the page, not only in a tooltip", async () => {
+  const { ServerNote } = await import("./route.tsx");
+  const state = { herdr: { version: "", protocol: 0 }, snapshot: {} as never, routes: null };
+  const text = (server: Parameters<typeof ServerNote>[0]["server"]) => {
+    const view = mountRoot("div", () => (
+      <div>
+        <ServerNote server={server} />
+      </div>
+    ));
+    const said = view.el.textContent;
+    view.dispose();
+    return said;
+  };
+  expect(text(state)).toBe("");
+  expect(text({ ...state, error: "restart herdsman web" })).toBe("restart herdsman web");
+  expect(text({ ...state, notice: "names can be missing" })).toBe("names can be missing");
 });

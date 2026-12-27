@@ -13,7 +13,7 @@ import {
 } from "./appearance.ts";
 import { loadHosts } from "./hosts.ts";
 import { icons } from "./icons.ts";
-import { type Index, type Member, routeLabel, statusLabel, team } from "./model.ts";
+import { type Index, type Member, notLive, readOnly, routeLabel, statusLabel, team } from "./model.ts";
 import { pages } from "./pages/index.tsx";
 import { type Command, sidebarKeys } from "./palette.tsx";
 import { type App, type RouteTab, store } from "./store.ts";
@@ -97,6 +97,11 @@ function paneCommands(ctx: Context, m: Member): Command[] {
     run: runFn,
     ...(keys ? { keys } : {}),
   });
+  const view = [
+    cmd("copy-pane", `Pane: Copy the pane id ${p}`, icons.copy, () => copy(p, "pane id")),
+    cmd("close-panel", "View: Close the agent panel", icons.close, () => store.go({ pane: "" }), "Esc"),
+  ];
+  if (readOnly(ctx.app.server)) return view;
   return [
     { ...prompt(m), title: `Agent: Prompt ${t}…` },
     cmd("composer", `Agent: Focus the message box of ${t}`, icons.send, () => ctx.focusComposer(), "/"),
@@ -122,9 +127,8 @@ function paneCommands(ctx: Context, m: Member): Command[] {
       run({ type: "split", pane: p, direction: "down" }),
     ),
     cmd("focus", `Pane: Focus ${t} in herdr`, icons.focus, () => run({ type: "focus", pane: p })),
-    cmd("copy-pane", `Pane: Copy the pane id ${p}`, icons.copy, () => copy(p, "pane id")),
     cmd("close", `Pane: Delete ${t}…`, icons.trash, () => run({ type: "close", pane: p })),
-    cmd("close-panel", "View: Close the agent panel", icons.close, () => store.go({ pane: "" }), "Esc"),
+    ...view,
   ];
 }
 
@@ -148,14 +152,14 @@ export function buildCommands(ctx: Context): Command[] {
       run: () => store.go({ pane: m.pane_id }),
     });
   }
-  for (const m of all) if (m.pane_id !== app.view.pane) out.push(prompt(m));
+  if (!readOnly(app.server)) for (const m of all) if (m.pane_id !== app.view.pane) out.push(prompt(m));
 
   for (const r of app.server?.routes ?? []) {
     out.push({
       id: `route:${r.id}`,
       kind: "route",
       title: `Go to Route: ${routeLabel(r, app.server?.routes ?? [])}`,
-      detail: r.live ? "live" : "not running",
+      detail: r.live ? "live" : notLive(r),
       icon: icons.list,
       run: () => store.go({ route: r.id, tab: "team", file: "", pane: "" }),
     });
@@ -261,9 +265,12 @@ export function buildCommands(ctx: Context): Command[] {
     id: "new-route",
     kind: "command",
     title: "Route: New route…",
-    detail: "start an orchestrator or an adjutant in a new herdr tab",
+    detail: readOnly(app.server)
+      ? "preview it and get the herdsman up command"
+      : "start an orchestrator or an adjutant in a new herdr tab",
     icon: icons.plus,
-    run: () => openNewRoute(),
+    // The dialog drives Herdr's tabs and panes; the page needs only the daemon.
+    run: () => (readOnly(app.server) ? store.go({ page: "new-route", pane: "" }) : openNewRoute()),
   });
   out.push({
     id: "hosts",

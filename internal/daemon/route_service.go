@@ -861,7 +861,7 @@ func startOf(op *ops.Operation) *daemonv1.RouteStart {
 	facts := route.Describe(op)
 	start := &daemonv1.RouteStart{
 		Operation: op.ID, Route: &corev1.RouteId{Value: facts.Route}, State: string(op.State), Reason: op.Reason,
-		Folder: facts.Folder, Inbox: facts.Inbox, Workspace: facts.Workspace, Plan: op.Plan, Backend: route.BackendOf(op),
+		Folder: facts.Folder, Inbox: facts.Inbox, Workspace: facts.Workspace, Plan: op.Plan, Backend: route.BackendOf(op), Socket: facts.Socket,
 	}
 	for _, st := range op.Steps {
 		start.Steps = append(start.Steps, &daemonv1.RouteStep{Ordinal: int32(st.Ordinal), Name: st.Name, Key: st.Key, State: string(st.State), Detail: st.Detail})
