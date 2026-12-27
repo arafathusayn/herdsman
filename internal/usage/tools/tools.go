@@ -104,11 +104,11 @@ func (antigravity) Line(raw []byte, now time.Time) (usage.Report, error) {
 		return usage.Report{}, errType
 	}
 	report := usage.Report{Session: line.Session, Limits: asLimits(limits)}
-	if line.Context.Output == nil {
-		return report, nil // It says nothing about its calls.
+	total := line.Context.Output
+	counts, call := []int64{0}, &usage.Call{Plan: line.Plan}
+	if total != nil {
+		counts, call.Output = []int64{*total}, *total
 	}
-	counts := []int64{*line.Context.Output}
-	call := &usage.Call{Plan: line.Plan, Output: *line.Context.Output}
 	if last := line.Context.Last; last != nil {
 		counts = append(counts, last.Input, last.Output, last.CacheRead, last.CacheWrite)
 		call.Last = map[usage.Kind]int64{
@@ -119,7 +119,9 @@ func (antigravity) Line(raw []byte, now time.Time) (usage.Report, error) {
 	if slices.Min(counts) < 0 || slices.Max(counts) > maxCount {
 		return usage.Report{}, errCount
 	}
-	report.Call = call
+	if total != nil { // Without it nobody can tell whether the call is a new one.
+		report.Call = call
+	}
 	return report, nil
 }
 
@@ -176,8 +178,12 @@ type (
 )
 
 func (n *otlpNumber) UnmarshalJSON(raw []byte) error {
-	if string(raw) != "null" {
-		*n = otlpNumber(strings.Trim(string(raw), `"`))
+	switch text := string(raw); text {
+	case "null":
+	case `""`:
+		return errCount
+	default:
+		*n = otlpNumber(strings.Trim(text, `"`))
 	}
 	return nil
 }
@@ -256,6 +262,14 @@ func parsePoint(p otlpPoint, histogram bool, kindKey string, kinds map[string]us
 	if n.Kind, counted = kinds[kind]; !counted {
 		return usage.Number{}, false, nil
 	}
+	started, known := p.Start.time()
+	if unset := p.Start == "" || p.Start == "0"; !known && !unset {
+		return usage.Number{}, false, errTime
+	}
+	ended, ok := p.End.time()
+	if !ok || ended.Before(started) {
+		return usage.Number{}, false, errTime
+	}
 	count := p.Sum
 	switch {
 	case histogram && count == "" && (p.Count == "" || p.Count == "0"):
@@ -270,14 +284,6 @@ func parsePoint(p otlpPoint, histogram bool, kindKey string, kinds map[string]us
 		return usage.Number{}, false, errCount
 	}
 	n.Count = int64(value)
-	started, known := p.Start.time()
-	if unset := p.Start == "" || p.Start == "0"; !known && !unset {
-		return usage.Number{}, false, errTime
-	}
-	ended, ok := p.End.time()
-	if !ok || ended.Before(started) {
-		return usage.Number{}, false, errTime
-	}
 	n.Start, n.End, n.Counter = started, ended, counter(p.Attributes)
 	return n, true, nil
 }

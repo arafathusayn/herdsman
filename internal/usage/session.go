@@ -35,7 +35,7 @@ type session struct {
 	// The tool can open more than one session of its own, one after another.
 	accounts map[string]account         // the account of each, as last reported
 	held     map[string]map[string]held // the newest reading of each limit
-	ready    map[string]Event           // the readings whose account is known, by the id of the event
+	ready    map[string]labelled        // the readings whose account is known, by the id of the event
 
 	counters  map[string]Number    // the last number of each running total
 	intervals map[string]time.Time // the end of each interval that was counted
@@ -55,6 +55,13 @@ type account struct {
 type held struct {
 	limit Limit
 	at    time.Time
+}
+
+// labelled is a reading that is not in the outbox yet.
+type labelled struct {
+	event            Event
+	session, account string
+	by               time.Time // the end of the number that named the account
 }
 
 type day struct {
@@ -77,7 +84,7 @@ type use struct {
 func newSession(service, id string, tool Tool, now time.Time) *session {
 	return &session{
 		service: service, tool: tool, id: id, started: now,
-		accounts: map[string]account{}, held: map[string]map[string]held{}, ready: map[string]Event{},
+		accounts: map[string]account{}, held: map[string]map[string]held{}, ready: map[string]labelled{},
 		counters: map[string]Number{}, intervals: map[string]time.Time{}, outputs: map[string]int64{}, days: map[string]*day{}, missed: map[string]bool{},
 	}
 }
@@ -124,14 +131,20 @@ func (s *session) fresh(numbers []Number) (out, lost []Number) {
 			case known && !n.End.After(last.End):
 				continue // The later total has it.
 			}
+			// Without both starts, only a lower total shows that it began again.
+			unsure := n.Start.IsZero() || last.Start.IsZero()
+			same := known && (n.Start.Equal(last.Start) && !unsure || unsure && n.Count >= last.Count)
+			if same && n.Start.IsZero() {
+				n.Start = last.Start
+			}
 			s.counters[n.Counter] = n
-			if known && n.Start.Equal(last.Start) {
+			if same {
 				n.Count = max(0, n.Count-last.Count)
 			}
 			out = append(out, n)
 			continue
 		}
-		interval := fmt.Sprintf("%s/%d/%d", n.Counter, n.Start.UnixNano(), n.End.UnixNano())
+		interval := fmt.Sprintf("%s/%d", n.Counter, n.End.UnixNano())
 		if _, seen := s.intervals[interval]; seen {
 			continue
 		}
@@ -162,6 +175,10 @@ func (s *session) label(numbers []Number, rules Rules, now time.Time) {
 		if n.Session == "" || n.Account == "" {
 			continue
 		}
+		// Another account up to the moment that named this one: the name is not sure.
+		maps.DeleteFunc(s.ready, func(_ string, l labelled) bool {
+			return l.session == n.Session && l.account != n.Account && !n.End.After(l.by)
+		})
 		before, ok := newest[n.Session]
 		other := ok && before.id != n.Account
 		mixed[n.Session] = mixed[n.Session] || other
@@ -202,7 +219,7 @@ func (s *session) label(numbers []Number, rules Rules, now time.Time) {
 			}
 			e := limitEvent(s.person, s.service, found.id, plans[id], h.limit)
 			if _, there := s.ready[e.ID]; there || len(s.ready) < maxReady {
-				s.ready[e.ID] = e
+				s.ready[e.ID] = labelled{event: e, session: id, account: found.id, by: found.at}
 			}
 		}
 	}
@@ -254,6 +271,8 @@ func (s *session) call(report Report, now time.Time) []use {
 		// used. One that is resumed shows its last call, which is old.
 		if len(s.outputs) < maxConversations {
 			s.outputs[id] = c.Output
+		} else if c.Last != nil {
+			s.missed[now.Format(time.DateOnly)] = true // Its calls cannot be told apart.
 		}
 		return nil
 	}
@@ -321,7 +340,7 @@ func (s *session) waiting() bool {
 func (s *session) events() []Event {
 	var out []Event
 	for _, id := range slices.Sorted(maps.Keys(s.ready)) {
-		out = append(out, s.ready[id])
+		out = append(out, s.ready[id].event)
 	}
 	for _, date := range slices.Sorted(maps.Keys(s.days)) {
 		d := s.days[date]

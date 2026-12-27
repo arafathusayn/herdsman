@@ -28,10 +28,11 @@ func TestAntigravityShowsItsLastCall(t *testing.T) {
 		t.Errorf("a line that says nothing about calls: %+v, %v", report, err)
 	}
 	for name, raw := range map[string][]byte{
-		"a negative call":  usagetest.Antigravity("a", 30, -2, 30),
-		"a negative total": usagetest.Antigravity("a", -5, 0, 0),
-		"a huge total":     usagetest.Antigravity("a", 1<<60, 5, 5),
-		"text":             []byte(`{"session_id":"a","context_window":{"total_output_tokens":"x"}}`),
+		"a negative call without a total": []byte(`{"session_id":"a","context_window":{"current_usage":{"input_tokens":-4,"output_tokens":5}}}`),
+		"a negative call":                 usagetest.Antigravity("a", 30, -2, 30),
+		"a negative total":                usagetest.Antigravity("a", -5, 0, 0),
+		"a huge total":                    usagetest.Antigravity("a", 1<<60, 5, 5),
+		"text":                            []byte(`{"session_id":"a","context_window":{"total_output_tokens":"x"}}`),
 	} {
 		if report, err := tools.All()["antigravity"].Line(raw, at); err == nil {
 			t.Errorf("%s was read: %+v", name, report)
@@ -74,6 +75,7 @@ func TestMetricsRefuseWhatCannotBeRight(t *testing.T) {
 		"no number":       strings.Replace(good, `"asDouble":5`, `"other":5`, 1),
 		"no temporality":  strings.Replace(good, `"aggregationTemporality":1`, `"aggregationTemporality":0`, 1),
 		"no time":         strings.Replace(good, `"timeUnixNano"`, `"other"`, 1),
+		"an empty start":  strings.Replace(good, `"startTimeUnixNano":"`, `"startTimeUnixNano":"","x":"`, 1),
 		"a start of text": strings.Replace(good, `"startTimeUnixNano":"1`, `"startTimeUnixNano":"x1`, 1),
 	} {
 		if raw == good {
@@ -90,6 +92,21 @@ func TestMetricsRefuseWhatCannotBeRight(t *testing.T) {
 	report, err := tools.All()["claude"].Metrics([]byte(null), at)
 	if err != nil || report.Numbers[0].Count != 5 {
 		t.Errorf("null beside the number: %+v, %v", report, err)
+	}
+}
+
+// Nothing came in, but the rest of the point has to be right.
+func TestAnEmptyHistogramWithABadTime(t *testing.T) {
+	good := string(usagetest.Codex(1, usagetest.Point{Kind: "cached_input", Start: at, End: at}))
+	good = strings.Replace(strings.Replace(good, `"count":1,`, "", 1), `"sum":0,`, "", 1)
+	if _, err := tools.All()["codex"].Metrics([]byte(good), at); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"startTimeUnixNano", "timeUnixNano"} {
+		bad := strings.Replace(good, `"`+key+`":"`, `"`+key+`":"x`, 1)
+		if _, err := tools.All()["codex"].Metrics([]byte(bad), at); bad == good || err == nil {
+			t.Errorf("%s was taken", bad)
+		}
 	}
 }
 

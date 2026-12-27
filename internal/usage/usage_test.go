@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -327,6 +328,91 @@ func TestTwoAccountsAtOnceLabelNothing(t *testing.T) {
 				t.Errorf("%v, together %v: no reading after the account was clear: %v", accounts, together, got)
 			}
 		}
+	}
+}
+
+// A reading that is still here when its account turns out to be unsure goes.
+func TestAConflictDropsAReadingThatWaits(t *testing.T) {
+	for _, before := range []time.Duration{0, time.Millisecond} {
+		b := newBench(t)
+		s := b.begin("claude")
+		b.must(b.tracker.Line(s, b.line("x", 64)))
+		b.must(b.tracker.Line(s, b.line("y", 30)))
+		b.now = b.now.Add(time.Second)
+		b.failing = errors.New("the disk is full")
+		for _, session := range []string{"x", "y"} { // y a second after x
+			if err := b.tracker.Metrics(s, b.point(session, "org", 1)); err == nil {
+				t.Fatal("no error")
+			}
+		}
+		b.failing = nil
+		end := b.now.Add(-time.Second - before)
+		b.must(b.tracker.Metrics(s, usagetest.Claude(usagetest.Point{Session: "x", Account: "home", Kind: "input", Count: 1, Start: end, End: end})))
+		if got := b.limits(); len(got) != 1 || got[0] != 30.0 {
+			t.Errorf("%v before: %v", before, got)
+		}
+	}
+}
+
+// A total that leaves its start out goes on from the one before it.
+func TestATotalWithoutItsStart(t *testing.T) {
+	for name, c := range map[string]struct {
+		counts []int64
+		starts []int // which run it says that it is of, 0 for none
+		want   int64
+	}{
+		"left out once":           {[]int64{10, 15, 20}, []int{1, 0, 1}, 20},
+		"left out always":         {[]int64{10, 15, 20}, []int{0, 0, 0}, 20},
+		"begun again":             {[]int64{10, 4, 6}, []int{1, 0, 0}, 16},
+		"another run after a gap": {[]int64{10, 15, 17}, []int{1, 0, 2}, 32},
+	} {
+		b := newBench(t)
+		b.personal = true
+		s, start := b.begin("codex"), b.now
+		for i, count := range c.counts {
+			b.now = b.now.Add(time.Second)
+			raw := string(usagetest.Codex(2, usagetest.Point{Kind: "total", Count: count, Start: start.Add(time.Duration(c.starts[i])), End: b.now}))
+			if c.starts[i] == 0 {
+				raw = strings.Replace(raw, `"startTimeUnixNano"`, `"other"`, 1)
+			}
+			b.must(b.tracker.Metrics(s, []byte(raw)))
+		}
+		if total, complete := b.tokens(); total != c.want || !complete {
+			t.Errorf("%s: %d, %v", name, total, complete)
+		}
+	}
+}
+
+func TestADeltaAgainWithoutItsStart(t *testing.T) {
+	b := newBench(t)
+	b.personal = true
+	s := b.begin("claude")
+	raw := b.point("x", "home", 5)
+	b.must(b.tracker.Metrics(s, raw))
+	b.must(b.tracker.Metrics(s, []byte(strings.Replace(string(raw), `"startTimeUnixNano"`, `"other"`, 1))))
+	if got := b.named(usage.EventTokens); len(got) != 1 || got[0].Attributes["tokens.total"] != int64(5) {
+		t.Errorf("%+v", got)
+	}
+}
+
+// More conversations than can be remembered: the day says that something is missing.
+func TestTooManyConversations(t *testing.T) {
+	b := newBench(t)
+	b.personal = true
+	s := b.begin("antigravity")
+	line := func(id string, output int64) []byte {
+		return fmt.Appendf(nil, `{"session_id":%q,"context_window":{"total_output_tokens":%d,"current_usage":{"input_tokens":1,"output_tokens":%d}}}`, id, output, output)
+	}
+	for i := range 256 {
+		b.must(b.tracker.Line(s, line(fmt.Sprint(i), 0)))
+	}
+	b.must(b.tracker.Line(s, line("0", 5)))
+	if total, complete := b.tokens(); total != 6 || !complete {
+		t.Fatal(total, complete)
+	}
+	b.must(b.tracker.Line(s, line("one more", 5)))
+	if total, complete := b.tokens(); total != 6 || complete {
+		t.Error(total, complete)
 	}
 }
 
