@@ -29,14 +29,43 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
+      - name: Cached Go tools
+        id: tools
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # Not the folder: make check-sdk builds its own plugins into it.
+          path: |
+            .tools/bin/staticcheck
+            .tools/bin/govulncheck
+            .tools/bin/goreleaser
+            .tools/bin/buf
+          key: go-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Makefile', 'go.mod') }}
       - name: Pinned Go tools
+        if: steps.tools.outputs.cache-hit != 'true'
         run: make tools-go
       - name: Check
         run: make check-root
+        env:
+          TEST_PART: rest # The job slow-tests runs the others.
       - name: Build
         run: make build && ./bin/herdsman version
       - name: Release config
         run: make release-check
+
+  slow-tests:
+    # The packages whose tests take longest, split over several processes.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Test
+        run: make test-slow
 
   herdr-contract:
     # Downloads the pinned herdr binary, checks its sha256 and compares its
@@ -85,7 +114,19 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+      - name: Cached Go tools
+        id: tools
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # Not the folder: make check-sdk builds its own plugins into it.
+          path: |
+            .tools/bin/staticcheck
+            .tools/bin/govulncheck
+            .tools/bin/goreleaser
+            .tools/bin/buf
+          key: go-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Makefile', 'go.mod') }}
       - name: Pinned Go tools
+        if: steps.tools.outputs.cache-hit != 'true'
         run: make tools-go
       - name: Check
         run: make check-sdk
@@ -104,7 +145,19 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
+      - name: Cached Go tools
+        id: tools
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # Not the folder: make check-sdk builds its own plugins into it.
+          path: |
+            .tools/bin/staticcheck
+            .tools/bin/govulncheck
+            .tools/bin/goreleaser
+            .tools/bin/buf
+          key: go-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Makefile', 'go.mod') }}
       - name: Pinned Go tools
+        if: steps.tools.outputs.cache-hit != 'true'
         run: make tools-go
       - name: Check
         run: make check-conformance

@@ -801,11 +801,20 @@ func itoa(n int) string {
 	return string(b)
 }
 
-// TestACrashAtAnyStepOfAVerbFinishesOnRestart kills the engine after each step's
+// Each verb is a test of its own, so that they can run in different processes.
+func TestACrashAtAnyStepOfPauseFinishesOnRestart(t *testing.T) { crashAtAnyStep(t, "pause") }
+func TestACrashAtAnyStepOfResumeFromStopFinishesOnRestart(t *testing.T) {
+	crashAtAnyStep(t, "resume from stop")
+}
+func TestACrashAtAnyStepOfResumeFinishesOnRestart(t *testing.T) { crashAtAnyStep(t, "resume") }
+func TestACrashAtAnyStepOfStopFinishesOnRestart(t *testing.T)   { crashAtAnyStep(t, "stop") }
+func TestACrashAtAnyStepOfDeleteFinishesOnRestart(t *testing.T) { crashAtAnyStep(t, "delete") }
+
+// crashAtAnyStep kills the engine after each step's
 // effect and before its record, then restarts it.
-func TestACrashAtAnyStepOfAVerbFinishesOnRestart(t *testing.T) {
-	cases := []struct {
-		name        string
+func crashAtAnyStep(t *testing.T, name string) {
+	t.Helper()
+	cases := map[string]struct {
 		recoverable bool
 		attest      bool
 		setup       []route.Verb
@@ -813,98 +822,98 @@ func TestACrashAtAnyStepOfAVerbFinishesOnRestart(t *testing.T) {
 		from        string
 		check       func(*testing.T, *rig, *route.UpPlan)
 	}{
-		{name: "pause", verb: route.VerbPause, check: func(t *testing.T, r *rig, p *route.UpPlan) {
+		"pause": {verb: route.VerbPause, check: func(t *testing.T, r *rig, p *route.UpPlan) {
 			if r.world.PaneByLabel("orchestrator") == "" {
 				t.Fatal("pause closed a pane")
 			}
 		}},
-		{name: "resume from stop", setup: []route.Verb{route.VerbStop}, verb: route.VerbResume, from: route.ControlStopped, attest: true, check: func(t *testing.T, r *rig, p *route.UpPlan) {
+		"resume from stop": {setup: []route.Verb{route.VerbStop}, verb: route.VerbResume, from: route.ControlStopped, attest: true, check: func(t *testing.T, r *rig, p *route.UpPlan) {
 			if r.world.PaneByLabel("orchestrator") == "" {
 				t.Fatal("the orchestrator did not come back")
 			}
 		}},
-		{name: "resume", setup: []route.Verb{route.VerbPause}, verb: route.VerbResume, from: route.ControlPaused, check: func(t *testing.T, r *rig, p *route.UpPlan) {
+		"resume": {setup: []route.Verb{route.VerbPause}, verb: route.VerbResume, from: route.ControlPaused, check: func(t *testing.T, r *rig, p *route.UpPlan) {
 			if n := r.world.Starts(p.OrchestratorName); n != 1 {
 				t.Fatalf("started %d times", n)
 			}
 		}},
-		{name: "stop", verb: route.VerbStop, check: func(t *testing.T, r *rig, p *route.UpPlan) {
+		"stop": {verb: route.VerbStop, check: func(t *testing.T, r *rig, p *route.UpPlan) {
 			if pane := r.world.PaneByLabel("orchestrator"); pane != "" {
 				t.Fatalf("pane %s is open", pane)
 			}
 		}},
-		{name: "delete", recoverable: true, setup: []route.Verb{route.VerbStop}, verb: route.VerbDelete, check: func(t *testing.T, r *rig, p *route.UpPlan) {
+		"delete": {recoverable: true, setup: []route.Verb{route.VerbStop}, verb: route.VerbDelete, check: func(t *testing.T, r *rig, p *route.UpPlan) {
 			if _, err := os.Stat(p.Folder); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("folder: %v", err)
 			}
 		}},
 	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			mk := func() *rig {
-				if c.recoverable {
-					r, _ := recoverable(t)
-					return r
-				}
-				return newRig(t)
-			}
-			probe := mk()
-			pp, start, e, done := upped(t, probe)
+	c, ok := cases[name]
+	if !ok {
+		t.Fatalf("no case %q", name)
+	}
+	mk := func() *rig {
+		if c.recoverable {
+			r, _ := recoverable(t)
+			return r
+		}
+		return newRig(t)
+	}
+	probe := mk()
+	pp, start, e, done := upped(t, probe)
+	gen := 1
+	for _, v := range c.setup {
+		drive(t, e, control(t, start, v, gen).Spec)
+		gen++
+	}
+	if c.attest {
+		probe.attest(pp.Key)
+	}
+	steps := len(control(t, start, c.verb, gen, func(q *route.ControlRequest) { q.From = c.from }).Spec.Steps)
+	done()
+	for ordinal := range steps {
+		for _, point := range []string{"intended", "applied"} {
+			r := mk()
+			p, start, e, done := upped(t, r)
 			gen := 1
 			for _, v := range c.setup {
 				drive(t, e, control(t, start, v, gen).Spec)
 				gen++
 			}
-			if c.attest {
-				probe.attest(pp.Key)
-			}
-			steps := len(control(t, start, c.verb, gen, func(q *route.ControlRequest) { q.From = c.from }).Spec.Steps)
 			done()
-			for ordinal := range steps {
-				for _, point := range []string{"intended", "applied"} {
-					r := mk()
-					p, start, e, done := upped(t, r)
-					gen := 1
-					for _, v := range c.setup {
-						drive(t, e, control(t, start, v, gen).Spec)
-						gen++
-					}
-					done()
-					if c.attest {
-						r.attest(p.Key)
-					}
-					spec := control(t, start, c.verb, gen, func(q *route.ControlRequest) { q.From = c.from }).Spec
-					r.crashOn = "step:" + itoa(ordinal) + ":" + point
-					first, closeFirst := r.engine()
-					crashDriveIfReached(t, first, spec)
-					closeFirst()
-					if r.crashOn != "" {
-						// The step's Apply failed and its probe found the effect,
-						// so this boundary is never reached.
-						r.crashOn = ""
-						continue
-					}
-					second, closeSecond := r.engine()
-					if err := second.Recover(context.Background()); err != nil {
-						t.Fatalf("step %d %s: %v", ordinal, point, err)
-					}
-					all, err := second.List()
-					if err != nil {
-						t.Fatal(err)
-					}
-					last := all[len(all)-1]
-					closeSecond()
-					if last.State != ops.OpDone {
-						// A step that may not be repeated stops for a person; that is the rule.
-						if last.Steps[ordinal].Retry == ops.RetryNever && point == "intended" {
-							continue
-						}
-						t.Fatalf("crash at step %d %s (%s): %s: %s", ordinal, point, last.Steps[ordinal].Key, last.State, last.Reason)
-					}
-					c.check(t, r, p)
-				}
+			if c.attest {
+				r.attest(p.Key)
 			}
-		})
+			spec := control(t, start, c.verb, gen, func(q *route.ControlRequest) { q.From = c.from }).Spec
+			r.crashOn = "step:" + itoa(ordinal) + ":" + point
+			first, closeFirst := r.engine()
+			crashDriveIfReached(t, first, spec)
+			closeFirst()
+			if r.crashOn != "" {
+				// The step's Apply failed and its probe found the effect,
+				// so this boundary is never reached.
+				r.crashOn = ""
+				continue
+			}
+			second, closeSecond := r.engine()
+			if err := second.Recover(context.Background()); err != nil {
+				t.Fatalf("step %d %s: %v", ordinal, point, err)
+			}
+			all, err := second.List()
+			if err != nil {
+				t.Fatal(err)
+			}
+			last := all[len(all)-1]
+			closeSecond()
+			if last.State != ops.OpDone {
+				// A step that may not be repeated stops for a person; that is the rule.
+				if last.Steps[ordinal].Retry == ops.RetryNever && point == "intended" {
+					continue
+				}
+				t.Fatalf("crash at step %d %s (%s): %s: %s", ordinal, point, last.Steps[ordinal].Key, last.State, last.Reason)
+			}
+			c.check(t, r, p)
+		}
 	}
 }
 
