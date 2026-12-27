@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/usage"
@@ -38,8 +39,23 @@ const Host = "127.0.0.1"
 
 // Server is a receiver that listens.
 type Server struct {
-	srv  *http.Server
-	port int
+	srv     *http.Server
+	port    int
+	cancel  context.CancelFunc
+	working sync.WaitGroup // the requests that are being answered
+
+	mu     sync.Mutex
+	closed bool // no request is answered any more
+}
+
+// enter counts a request in, unless the receiver is closing.
+func (s *Server) enter() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.closed {
+		s.working.Add(1)
+	}
+	return !s.closed
 }
 
 // Listen opens the receiver on a port of this machine and serves until Close.
@@ -50,8 +66,19 @@ func Listen(port int, sink Sink, logf func(format string, args ...any)) (*Server
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{port: ln.Addr().(*net.TCPAddr).Port, srv: &http.Server{
-		Handler:           Handler(sink, logf),
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &Server{port: ln.Addr().(*net.TCPAddr).Port, cancel: cancel}
+	answer := Handler(sink, logf)
+	s.srv = &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !s.enter() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			defer s.working.Done()
+			answer.ServeHTTP(w, r)
+		}),
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       bodyTimeout,
 		WriteTimeout:      2 * bodyTimeout,
@@ -59,7 +86,7 @@ func Listen(port int, sink Sink, logf func(format string, args ...any)) (*Server
 		MaxHeaderBytes:    16 << 10,
 		// What net/http itself writes can quote a request.
 		ErrorLog: log.New(io.Discard, "", 0),
-	}}
+	}
 	go func() { _ = s.srv.Serve(ln) }()
 	return s, nil
 }
@@ -67,14 +94,21 @@ func Listen(port int, sink Sink, logf func(format string, args ...any)) (*Server
 // Port is the port that it listens on.
 func (s *Server) Port() int { return s.port }
 
-// Close stops the receiver and ends its requests.
+// Close stops the receiver and ends its requests. None is being answered when it
+// returns.
 func (s *Server) Close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := s.srv.Shutdown(ctx); err == nil {
-		return nil
+	err := s.srv.Shutdown(ctx)
+	s.cancel()
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	if err != nil {
+		err = s.srv.Close() // The requests that are left lose their connections.
 	}
-	return s.srv.Close()
+	s.working.Wait()
+	return err
 }
 
 // Handler answers /u/<secret>/line and /u/<secret>/v1/metrics.

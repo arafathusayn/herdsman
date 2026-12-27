@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/arafathusayn/herdsman/internal/usage"
 	"github.com/arafathusayn/herdsman/internal/usage/receiver"
@@ -112,4 +113,38 @@ func TestListenOnlyOnThisMachineAndOnlyOnce(t *testing.T) {
 		_ = res.Body.Close()
 		t.Error("it still answers")
 	}
+}
+
+func TestCloseLeavesNoRequestBehind(t *testing.T) {
+	blocked := &slowSink{inside: make(chan struct{}), release: make(chan struct{})}
+	s, err := receiver.Listen(0, blocked, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		if res, err := http.Post(fmt.Sprintf("http://%s:%d/u/good/line", receiver.Host, s.Port()), "application/json", strings.NewReader("{}")); err == nil {
+			_ = res.Body.Close()
+		}
+	}()
+	<-blocked.inside
+	closed := make(chan struct{})
+	go func() { _ = s.Close(); close(closed) }()
+	select {
+	case <-closed:
+		t.Error("closed while a request was being answered")
+	case <-time.After(1200 * time.Millisecond): // longer than the wait for an orderly end
+	}
+	close(blocked.release)
+	<-closed
+}
+
+type slowSink struct {
+	sink
+	inside, release chan struct{}
+}
+
+func (s *slowSink) Line(string, []byte) error {
+	close(s.inside)
+	<-s.release
+	return nil
 }

@@ -1,14 +1,14 @@
 package daemon
 
 import (
-	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
-	"github.com/arafathusayn/herdsman/internal/subusage"
 	"github.com/arafathusayn/herdsman/internal/usage"
 	"github.com/arafathusayn/herdsman/internal/usage/outbox"
 	"github.com/arafathusayn/herdsman/internal/usage/receiver"
+	"github.com/arafathusayn/herdsman/internal/usage/tools"
 	"github.com/arafathusayn/herdsman/sdk/config"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 )
@@ -27,7 +27,7 @@ func configuredUsage(userDir string, environ []string) func() (*configv1.Usage, 
 // usageReceiver is the port that the agents' tools send their numbers to. It is
 // open only while the owner reports usage and somebody is signed in.
 type usageReceiver struct {
-	rules usageRules
+	rules atomic.Pointer[usage.Rules] // of the settings that were read last
 
 	mu      sync.Mutex
 	stopped bool
@@ -37,30 +37,6 @@ type usageReceiver struct {
 	port    int // that server listens on
 	// problem says why the port is not open although it should be.
 	problem string
-}
-
-// usageRules is the usage.Rules of the settings that were read last.
-type usageRules struct {
-	mu       sync.Mutex
-	settings *configv1.Usage
-}
-
-func (r *usageRules) set(settings *configv1.Usage) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.settings = settings
-}
-
-func (r *usageRules) Reports(service string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.settings.GetEnabled() && slices.Contains(r.settings.GetServices(), service)
-}
-
-func (r *usageRules) Company(service, account string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Contains(r.settings.GetCompanyAccounts(), service+":"+account)
 }
 
 // checkUsage opens or closes the port as the settings and the sign-in say. A
@@ -90,7 +66,7 @@ func (d *Daemon) applyUsage(u *usageReceiver) (problem string) {
 		u.close()
 		return "the settings cannot be read: " + err.Error()
 	}
-	u.rules.set(settings)
+	u.rules.Store(&usage.Rules{Services: settings.GetServices(), Accounts: settings.GetCompanyAccounts()})
 	if !settings.GetEnabled() {
 		u.forget()
 		return ""
@@ -113,7 +89,7 @@ func (d *Daemon) applyUsage(u *usageReceiver) (problem string) {
 	person := usage.Person{Issuer: signedIn.Issuer, Subject: signedIn.Subject}
 	if u.tracker == nil || u.person != person {
 		u.forget()
-		u.person, u.tracker = person, usage.New(outbox.New(db), subusage.Tools, &u.rules, d.now)
+		u.person, u.tracker = person, usage.New(outbox.New(db), tools.All(), func() usage.Rules { return *u.rules.Load() }, d.now)
 	}
 	port := config.DefaultUsageReceiverPort
 	if settings.ReceiverPort != nil {
@@ -143,7 +119,7 @@ func (u *usageReceiver) close() {
 func (u *usageReceiver) forget() {
 	u.close()
 	if u.tracker != nil {
-		u.tracker.Forget()
+		u.tracker.Close()
 		u.tracker = nil
 	}
 }

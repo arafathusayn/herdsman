@@ -2,12 +2,13 @@ package usage_test
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/arafathusayn/herdsman/internal/subusage"
 	"github.com/arafathusayn/herdsman/internal/usage"
+	"github.com/arafathusayn/herdsman/internal/usage/tools"
 	"github.com/arafathusayn/herdsman/internal/usage/usagetest"
 )
 
@@ -18,26 +19,28 @@ type bench struct {
 	now      time.Time
 	person   *usage.Person
 	personal bool
-	services []string
-	failing  error
+	rules    usage.Rules
+	failing  error                  // before anything is asked
+	uncommit error                  // after it
 	events   map[string]usage.Event // the newest of each id
 	puts     int
 }
 
 func newBench(t *testing.T) *bench {
-	b := &bench{t: t, now: time.Date(2026, 12, 27, 23, 50, 0, 0, time.UTC), person: &usage.Person{Issuer: "i", Subject: "ada"}, services: []string{"claude", "codex", "antigravity"}, events: map[string]usage.Event{}}
-	b.tracker = usage.New(b, subusage.Tools, b, func() time.Time { return b.now })
+	b := &bench{t: t, now: time.Date(2026, 12, 27, 23, 50, 0, 0, time.UTC), person: &usage.Person{Issuer: "i", Subject: "ada"}, rules: usage.Rules{Services: []string{"claude", "codex", "antigravity"}, Accounts: []string{"claude:org"}}, events: map[string]usage.Event{}}
+	b.tracker = usage.New(b, tools.All(), func() usage.Rules { return b.rules }, func() time.Time { return b.now })
 	return b
 }
-
-func (b *bench) Reports(service string) bool          { return slices.Contains(b.services, service) }
-func (b *bench) Company(service, account string) bool { return service+":"+account == "claude:org" }
 
 func (b *bench) Deliver(_ string, build func(usage.Person, bool) []usage.Event) error {
 	if b.failing != nil || b.person == nil {
 		return b.failing
 	}
-	for _, e := range build(*b.person, b.personal) {
+	events := build(*b.person, b.personal)
+	if b.uncommit != nil {
+		return b.uncommit
+	}
+	for _, e := range events {
 		b.events[e.ID] = e
 		b.puts++
 	}
@@ -97,7 +100,7 @@ func TestActiveOncePerPersonAndDay(t *testing.T) {
 
 func TestNothingIsTrackedUnasked(t *testing.T) {
 	b := newBench(t)
-	b.services = []string{"codex"}
+	b.rules.Services = []string{"codex"}
 	if _, err := b.tracker.Begin("claude"); !errors.Is(err, usage.ErrOff) {
 		t.Errorf("a service that is not listed: %v", err)
 	}
@@ -107,7 +110,7 @@ func TestNothingIsTrackedUnasked(t *testing.T) {
 	}
 	b.person = &usage.Person{Subject: "ada"}
 	secret := b.begin("codex")
-	b.services = nil
+	b.rules.Services = nil
 	if err := b.tracker.Metrics(secret, nil); !errors.Is(err, usage.ErrUnknown) || b.tracker.Known(secret) {
 		t.Errorf("a service that was taken off the list: %v", err)
 	}
@@ -237,20 +240,257 @@ func TestARunningTotalCountsWhatItGrew(t *testing.T) {
 	}
 }
 
-func TestWhatCouldNotBeStoredIsNotLost(t *testing.T) {
+func (b *bench) limits() (percent []any) {
+	for _, e := range b.named(usage.EventLimit) {
+		percent = append(percent, e.Attributes["limit.used_percent"])
+	}
+	return percent
+}
+
+func (b *bench) tokens() (total int64, complete bool) {
+	complete = true
+	for _, e := range b.named(usage.EventTokens) {
+		total += e.Attributes["tokens.total"].(int64)
+		complete = complete && e.Attributes["tokens.complete"] == true
+	}
+	return total, complete
+}
+
+func TestAnOldRequestDoesNotLabelANewReading(t *testing.T) {
+	b := newBench(t)
+	s := b.begin("claude")
+	company := b.point("x", "org", 5)
+	b.must(b.tracker.Metrics(s, company))
+	b.must(b.tracker.Line(s, b.line("x", 67))) // after a change to a personal account
+	b.must(b.tracker.Metrics(s, company))
+	b.must(b.tracker.Metrics(s, b.point("x", "home", 5)))
+	b.must(b.tracker.Metrics(s, company))
+	b.must(b.tracker.Line(s, b.line("x", 85)))
+	b.must(b.tracker.Metrics(s, company))
+	if got := b.limits(); len(got) != 0 {
+		t.Errorf("a personal reading went out as the company's: %v", got)
+	}
+}
+
+// A company number that arrives late, and was not seen before, says nothing about
+// a reading from after it.
+func TestALateNumberDoesNotLabelANewReading(t *testing.T) {
+	b := newBench(t)
+	s := b.begin("claude")
+	late := b.point("x", "org", 5)
+	b.now = b.now.Add(time.Second)
+	b.must(b.tracker.Line(s, b.line("x", 85)))
+	b.must(b.tracker.Metrics(s, late))
+	if got := b.limits(); len(got) != 0 {
+		t.Errorf("%v", got)
+	}
+}
+
+// Nor does it bring the account back, which would hide the next change.
+func TestALateNumberDoesNotBringAnAccountBack(t *testing.T) {
+	b := newBench(t)
+	s := b.begin("claude")
+	late := b.point("x", "org", 5)
+	b.must(b.tracker.Metrics(s, b.point("x", "home", 5)))
+	b.must(b.tracker.Metrics(s, late))
+	b.must(b.tracker.Line(s, b.line("x", 85)))
+	b.must(b.tracker.Metrics(s, b.point("x", "org", 5)))
+	if got := b.limits(); len(got) != 0 {
+		t.Errorf("%v", got)
+	}
+}
+
+func TestAnAccountThatCannotBeRememberedLabelsNothing(t *testing.T) {
+	b := newBench(t)
+	s := b.begin("claude")
+	for i := range 256 {
+		b.must(b.tracker.Metrics(s, b.point(fmt.Sprint(i), "home", 1)))
+	}
+	b.must(b.tracker.Metrics(s, b.point("x", "home", 1)))
+	b.must(b.tracker.Line(s, b.line("x", 18)))
+	b.must(b.tracker.Metrics(s, b.point("x", "org", 1)))
+	if got := b.limits(); len(got) != 0 {
+		t.Errorf("%v", got)
+	}
+}
+
+func TestAReadingSurvivesAFailedWrite(t *testing.T) {
+	for _, asked := range []bool{false, true} {
+		b := newBench(t)
+		s := b.begin("claude")
+		b.must(b.tracker.Line(s, b.line("x", 28)))
+		company, full := b.point("x", "org", 5), errors.New("the disk is full")
+		if b.failing = full; asked {
+			b.failing, b.uncommit = nil, full
+		}
+		if err := b.tracker.Metrics(s, company); !errors.Is(err, full) {
+			t.Fatal(err)
+		}
+		b.failing, b.uncommit = nil, nil
+		b.must(b.tracker.Metrics(s, company))
+		if got := b.limits(); len(got) != 1 || got[0] != 28.0 {
+			t.Errorf("asked %v: %v", asked, got)
+		}
+	}
+}
+
+func TestTokensAfterAFailedWrite(t *testing.T) {
+	full := errors.New("the disk is full")
+	t.Run("the person tracks their own use", func(t *testing.T) {
+		b := newBench(t)
+		b.personal = true
+		s := b.begin("claude")
+		first := b.point("x", "home", 5)
+		b.uncommit = full
+		if err := b.tracker.Metrics(s, first); !errors.Is(err, full) {
+			t.Fatal(err)
+		}
+		b.uncommit = nil
+		b.must(b.tracker.Metrics(s, first)) // The tool sends it again.
+		if total, complete := b.tokens(); total != 5 || !complete {
+			t.Errorf("%d, %v", total, complete)
+		}
+	})
+	t.Run("nobody knows whether they do", func(t *testing.T) {
+		b := newBench(t)
+		s := b.begin("claude")
+		before := b.point("x", "home", 41)
+		b.failing = full
+		if err := b.tracker.Metrics(s, before); !errors.Is(err, full) {
+			t.Fatal(err)
+		}
+		b.failing, b.personal = nil, true
+		b.must(b.tracker.Metrics(s, before))
+		b.must(b.tracker.Metrics(s, b.point("x", "home", 5)))
+		if total, complete := b.tokens(); total != 5 || complete {
+			t.Errorf("%d, %v", total, complete)
+		}
+	})
+}
+
+func TestDeltasInAnotherOrder(t *testing.T) {
 	b := newBench(t)
 	b.personal = true
 	s := b.begin("claude")
-	first := b.point("x", "home", 5)
-	b.failing = errors.New("the disk is full")
-	if err := b.tracker.Metrics(s, first); !errors.Is(err, b.failing) {
-		t.Fatal(err)
+	first, second := b.point("x", "home", 5), b.point("x", "home", 7)
+	for _, raw := range [][]byte{second, first, first, second} {
+		b.must(b.tracker.Metrics(s, raw))
 	}
-	b.failing = nil
-	b.must(b.tracker.Metrics(s, first)) // the tool sends it again
-	if got := b.named(usage.EventTokens); len(got) != 1 || got[0].Attributes["tokens.total"] != int64(5) {
-		t.Errorf("%+v", got)
+	if total, complete := b.tokens(); total != 12 || !complete {
+		t.Errorf("%d, %v", total, complete)
 	}
+}
+
+// What is older than everything that is remembered can have been counted.
+func TestADeltaThatIsTooOldIsMissed(t *testing.T) {
+	b := newBench(t)
+	b.personal = true
+	b.now = b.now.Add(20 * time.Minute) // one day for all of them
+	s := b.begin("claude")
+	late := b.point("x", "home", 1000)
+	b.must(b.tracker.Metrics(s, b.point("x", "home", 1)))
+	points := make([]usagetest.Point, 5000)
+	for i := range points {
+		end := b.now.Add(time.Duration(i+1) * time.Millisecond)
+		points[i] = usagetest.Point{Session: "x", Account: "home", Kind: "input", Count: 1, Start: end.Add(-time.Millisecond), End: end}
+	}
+	b.now = b.now.Add(5 * time.Second)
+	b.must(b.tracker.Metrics(s, usagetest.Claude(points...)))
+	b.must(b.tracker.Metrics(s, late))
+	b.must(b.tracker.Metrics(s, b.point("x", "home", 1)))
+	if total, complete := b.tokens(); total != 5002 || complete {
+		t.Errorf("%d, %v", total, complete)
+	}
+}
+
+// One message is read under one set of rules, or a change meanwhile could make the
+// same use the company's and the person's.
+func TestTheRulesAreReadOncePerMessage(t *testing.T) {
+	b := newBench(t)
+	asked := 0
+	b.tracker = usage.New(b, tools.All(), func() usage.Rules { asked++; return b.rules }, func() time.Time { return b.now })
+	s := b.begin("claude")
+	asked = 0
+	b.must(b.tracker.Line(s, b.line("x", 42)))
+	b.must(b.tracker.Metrics(s, b.point("x", "org", 9)))
+	if asked != 2 {
+		t.Errorf("asked %d times for 2 messages", asked)
+	}
+}
+
+// The numbers are one recorded turn of five calls and the turn after it. The
+// tool's own report said 44495 together.
+func TestAntigravityCountsEachCallOnce(t *testing.T) {
+	b := newBench(t)
+	b.personal = true
+	s := b.begin("antigravity")
+	send := func(session string, total, in, out int64) {
+		t.Helper()
+		b.must(b.tracker.Line(s, usagetest.Antigravity(session, total, in, out)))
+	}
+	send("", 0, 0, 0)
+	send("a", 0, 0, 0)
+	output := int64(0)
+	for _, call := range [][2]int64{{17282, 144}, {2407, 61}, {2145, 61}, {2145, 61}, {2144, 36}, {17996, 13}} {
+		output += call[1]
+		send("a", output, call[0], call[1])
+		send("a", output, call[0], call[1])
+	}
+	send("a", output-13, 2144, 36) // late
+	if total, complete := b.tokens(); total != 44495 || !complete {
+		t.Fatalf("%d, %v", total, complete)
+	}
+	send("resumed", 23, 17254, 23) // an old call
+	send("resumed", 46, 100, 23)
+	if total, complete := b.tokens(); total != 44495+123 || !complete {
+		t.Fatalf("a resumed conversation: %d, %v", total, complete)
+	}
+	send("new", 0, 0, 0)
+	send("new", 50, 300, 20) // The call before it was not seen.
+	if total, complete := b.tokens(); total != 44495+123+320 || complete {
+		t.Errorf("a missed call: %d, %v", total, complete)
+	}
+}
+
+func TestCloseWaitsForWhatIsOnItsWay(t *testing.T) {
+	b := newBench(t)
+	b.personal = true
+	inside, release := make(chan struct{}), make(chan struct{})
+	slow := outboxFunc(func(service string, build func(usage.Person, bool) []usage.Event) error {
+		if len(b.events) > 0 {
+			close(inside)
+			<-release
+		}
+		return b.Deliver(service, build)
+	})
+	tracker := usage.New(slow, tools.All(), func() usage.Rules { return b.rules }, func() time.Time { return b.now })
+	s, err := tracker.Begin("claude")
+	b.must(err)
+	raw := b.point("x", "home", 43)
+	sent, closed := make(chan error, 1), make(chan struct{})
+	go func() { sent <- tracker.Metrics(s, raw) }()
+	<-inside
+	go func() { tracker.Close(); close(closed) }()
+	select {
+	case <-closed:
+		t.Fatal("closed while a write was under way")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	b.must(<-sent)
+	<-closed
+	if err := tracker.Metrics(s, raw); !errors.Is(err, usage.ErrUnknown) {
+		t.Errorf("after the close: %v", err)
+	}
+	if _, err := tracker.Begin("claude"); !errors.Is(err, usage.ErrOff) {
+		t.Errorf("a session after the close: %v", err)
+	}
+}
+
+type outboxFunc func(string, func(usage.Person, bool) []usage.Event) error
+
+func (f outboxFunc) Deliver(service string, build func(usage.Person, bool) []usage.Event) error {
+	return f(service, build)
 }
 
 func TestAnotherPersonGetsNothingOfASession(t *testing.T) {

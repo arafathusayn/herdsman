@@ -1,0 +1,151 @@
+package usage
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"sync"
+	"time"
+)
+
+// Tracker follows the sessions that herdsman started.
+type Tracker struct {
+	outbox Outbox
+	tools  map[string]Tool
+	rules  func() Rules
+	now    func() time.Time
+
+	// work is held for reading while something is on its way to the outbox, so
+	// that Close can wait for it.
+	work   sync.RWMutex
+	closed bool
+
+	mu       sync.Mutex
+	sessions map[[sha256.Size]byte]*session // by the digest of the secret
+}
+
+// New returns a tracker for these tools, by the name of their service.
+func New(outbox Outbox, tools map[string]Tool, rules func() Rules, now func() time.Time) *Tracker {
+	return &Tracker{outbox: outbox, tools: tools, rules: rules, now: now, sessions: map[[sha256.Size]byte]*session{}}
+}
+
+// Begin starts to track a session. It returns the secret that its messages come
+// with, and reports that the person was active today.
+func (t *Tracker) Begin(service string) (secret string, err error) {
+	t.work.RLock()
+	defer t.work.RUnlock()
+	tool, ok := t.tools[service]
+	if t.closed || !ok || !t.rules().reports(service) {
+		return "", ErrOff
+	}
+	random := make([]byte, 32)
+	if _, err := rand.Read(random); err != nil {
+		return "", err
+	}
+	secret = hex.EncodeToString(random)
+	now := t.now().UTC()
+	s := newSession(service, digest("session", secret), tool, now)
+	signedIn := false
+	err = t.outbox.Deliver(service, func(who Person, _ bool) []Event {
+		s.person, signedIn = who, true
+		day := now.Truncate(24 * time.Hour)
+		return []Event{newEvent(EventActive, day, nil, who, day.Format(time.DateOnly))}
+	})
+	switch {
+	case err != nil:
+		return "", err
+	case !signedIn:
+		return "", ErrOff
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.sessions[key(secret)] = s
+	return secret, nil
+}
+
+// End forgets a session and what is held for it.
+func (t *Tracker) End(secret string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.sessions, key(secret))
+}
+
+// Close ends every session, as when the person signs out. After it returns,
+// nothing more goes to the outbox.
+func (t *Tracker) Close() {
+	t.work.Lock()
+	defer t.work.Unlock()
+	t.closed = true
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	clear(t.sessions)
+}
+
+// Known says whether a secret belongs to a session.
+func (t *Tracker) Known(secret string) bool { return t.session(secret) != nil }
+
+func (t *Tracker) session(secret string) *session {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.sessions[key(secret)]
+}
+
+func key(secret string) [sha256.Size]byte { return sha256.Sum256([]byte(secret)) }
+
+// Line takes the input of a session's status line.
+func (t *Tracker) Line(secret string, raw []byte) error { return t.take(secret, raw, Tool.Line) }
+
+// Metrics takes a metrics request of a session.
+func (t *Tracker) Metrics(secret string, raw []byte) error { return t.take(secret, raw, Tool.Metrics) }
+
+func (t *Tracker) take(secret string, raw []byte, read func(Tool, []byte, time.Time) (Report, error)) error {
+	t.work.RLock()
+	defer t.work.RUnlock()
+	s := t.session(secret)
+	if s == nil {
+		return ErrUnknown
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rules := t.rules() // the same ones for all of the message
+	if !rules.reports(s.service) {
+		t.End(secret)
+		return ErrUnknown
+	}
+	now := t.now().UTC()
+	report, err := read(s.tool, raw, now)
+	if err != nil {
+		return &BadMessageError{Err: err}
+	}
+	used := s.read(report, rules, now)
+	if len(used) == 0 && !s.waiting() {
+		return nil
+	}
+	asked, mine := false, false
+	err = t.outbox.Deliver(s.service, func(who Person, personal bool) []Event {
+		asked = true
+		if mine = who == s.person; !mine {
+			return nil
+		}
+		if personal {
+			s.add(used, now)
+		} else {
+			s.forgetDays()
+		}
+		return s.events()
+	})
+	switch {
+	case err != nil && !asked && len(used) > 0:
+		// Whether the person tracks their own use is not known, so these numbers
+		// do not count. The day says that something is missing.
+		s.lost = true
+		return err
+	case err != nil:
+		return err // What waits goes out with the next message.
+	case !mine:
+		t.End(secret)
+	default:
+		s.delivered()
+	}
+	return nil
+}
