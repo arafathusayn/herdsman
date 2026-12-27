@@ -1,0 +1,39 @@
+name: bench-results
+
+on:
+  pull_request:
+    paths:
+      - internal/wtree/**
+      - internal/cow/**
+      - internal/ledger/**
+      - bench/worktrees/**
+      - .github/workflows/bench-results.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # The gate. It only reads the committed results, so a busy runner cannot
+  # fail it; the measuring happens on a quiet machine with `make bench`.
+  bench-results:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          # The pull request's own commit, with the history the check walks.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Results are current and hold no lost case
+        shell: bash
+        run: |
+          # The first results file comes from a quiet machine. Until then there
+          # is nothing to judge; once one exists the check applies in full.
+          if compgen -G "bench/worktrees/results/*.md" > /dev/null; then
+            make bench-results
+          else
+            echo "::notice title=bench-results::No results file yet in bench/worktrees/results: the check did not run."
+          fi

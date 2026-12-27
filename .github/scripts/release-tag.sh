@@ -10,6 +10,7 @@
 #     It never builds; GoReleaser's own publishing would build a third time.
 #     A prerelease tag (v1.2.3-rc.1) reaches only the herdsman@preview cask. A
 #     final one reaches herdsman too. The preview never moves to an older version.
+#     It stops when the tag no longer names GITHUB_SHA, the commit that was built.
 #
 # RELEASE_STATE (default RUNNER_TEMP) holds the caches and the first checksums.
 set -euo pipefail
@@ -86,6 +87,15 @@ publish() {
     exit 1
   fi
   write_preview_cask
+
+  # The checks and both builds are of one commit. A tag that moved since then
+  # would put their files beside other source.
+  local now
+  now=$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}" | tail -n 1 | cut -f 1)
+  if [[ $now != "${GITHUB_SHA:?GITHUB_SHA is not set}" ]]; then
+    echo "release-tag: $tag names ${now:-nothing} now, not $GITHUB_SHA, which was built" >&2
+    exit 1
+  fi
 
   local assets=() name notes=(--generate-notes) pre=()
   while read -r _ name; do

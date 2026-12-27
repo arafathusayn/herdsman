@@ -693,10 +693,12 @@ func TestReleaseGateReachesTheAdvisories(t *testing.T) {
 		}
 	}
 	if !seen {
-		t.Error("check-root does not run vuln, so release.yml's make check skips it")
+		t.Error("check-root does not run vuln")
 	}
-	if !workflowRuns(readRepoFile(t, ".github/workflows/vuln.yml"), "vuln") {
-		t.Error("vuln.yml does not run make vuln")
+	for _, name := range []string{"vuln.yml", "release.yml"} {
+		if !workflowRuns(readRepoFile(t, ".github/workflows/"+name), "vuln") {
+			t.Errorf("%s does not run make vuln", name)
+		}
 	}
 }
 
