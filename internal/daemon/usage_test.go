@@ -91,7 +91,13 @@ func (u *usageHarness) begin(service string) string {
 
 func (u *usageHarness) post(secret, path string, body []byte) int {
 	u.t.Helper()
-	res, err := http.Post(fmt.Sprintf("http://%s:%d/u/%s/%s", receiver.Host, u.port, secret, path), "application/json", bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, fmt.Sprintf("http://%s:%d/%s", receiver.Host, u.port, path), bytes.NewReader(body))
+	if err != nil {
+		u.t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(receiver.SessionHeader, secret)
+	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		u.t.Fatal(err)
 	}
@@ -290,7 +296,7 @@ func TestUsageThatIsSwitchedOffMeanwhile(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	fmt.Fprintf(c, "POST /u/%s/v1/metrics HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n", secret, len(raw))
+	fmt.Fprintf(c, "POST /v1/metrics HTTP/1.1\r\nHost: x\r\nX-Herdsman-Session: %s\r\nContent-Type: application/json\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n", secret, len(raw))
 	if _, err := io.ReadFull(c, make([]byte, len("HTTP/1.1 100 Continue\r\n\r\n"))); err != nil {
 		t.Fatal(err) // The body is being read now.
 	}

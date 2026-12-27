@@ -37,6 +37,14 @@ const (
 // Host is the only address that the receiver listens on.
 const Host = "127.0.0.1"
 
+// The paths are the same for all sessions. The header has the secret of one. It
+// is not in the address, because tools show and log addresses.
+const (
+	LinePath      = "/line"
+	MetricsPath   = "/v1/metrics"
+	SessionHeader = "X-Herdsman-Session"
+)
+
 // Server is a receiver that listens.
 type Server struct {
 	srv     *http.Server
@@ -59,7 +67,7 @@ func (s *Server) enter() bool {
 }
 
 // Listen opens the receiver on a port of this machine and serves until Close.
-// logf gets a line when a request fails inside; it never has an address of a
+// logf gets a line when a request fails inside; it never has the secret of a
 // session in it.
 func Listen(port int, sink Sink, logf func(format string, args ...any)) (*Server, error) {
 	ln, err := net.Listen("tcp4", net.JoinHostPort(Host, strconv.Itoa(port)))
@@ -111,7 +119,7 @@ func (s *Server) Close() error {
 	return err
 }
 
-// Handler answers /u/<secret>/line and /u/<secret>/v1/metrics.
+// Handler answers LinePath and MetricsPath.
 func Handler(sink Sink, logf func(format string, args ...any)) http.Handler {
 	bodies := make(chan struct{}, parallelBodies)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -139,16 +147,15 @@ func answer(sink Sink, bodies chan struct{}, logf func(format string, args ...an
 	if len(r.Header.Values("Origin")) > 0 {
 		return http.StatusForbidden
 	}
-	rest, ok := strings.CutPrefix(r.URL.Path, "/u/")
-	secret, what, _ := strings.Cut(rest, "/")
-	if !ok || !sink.Known(secret) {
+	secrets := r.Header.Values(SessionHeader)
+	if len(secrets) != 1 || !sink.Known(secrets[0]) {
 		return http.StatusNotFound
 	}
 	var take func(string, []byte) error
-	switch what {
-	case "line":
+	switch r.URL.Path {
+	case LinePath:
 		take = sink.Line
-	case "v1/metrics":
+	case MetricsPath:
 		take = sink.Metrics
 		if kind, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || kind != "application/json" {
 			return http.StatusUnsupportedMediaType
@@ -171,7 +178,7 @@ func answer(sink Sink, bodies chan struct{}, logf func(format string, args ...an
 	if status != http.StatusOK {
 		return status
 	}
-	err := take(secret, raw)
+	err := take(secrets[0], raw)
 	if _, bad := errors.AsType[*usage.BadMessageError](err); bad {
 		return http.StatusBadRequest
 	}
