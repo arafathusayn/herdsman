@@ -22,6 +22,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/routename"
+	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 )
 
 // Config is a daemon's settings. Tests inject the clock, the crash hook,
@@ -78,6 +79,8 @@ type Config struct {
 	Retention ops.Retention
 	// RetentionPolicy, when set, replaces Retention and is read at each use.
 	RetentionPolicy func() (ops.Retention, error)
+	// Usage reads the [usage] settings at each use. Nil reports nothing.
+	Usage func() (*configv1.Usage, error)
 	// Core configures the herdr-core backend (zero: the user's own).
 	Core CoreConfig
 	// Notice tunes the notice service and its worker socket (zero: the
@@ -133,6 +136,7 @@ type Daemon struct {
 	core    *coreRuntime    // herdr-core's launch socket and reconcilers
 	notices *notice.Service // the notices of herdr-core executions
 	worker  *workerServer   // the worker socket, which serves only notices
+	usage   usageReceiver   // the port that the agents' tools report their use to
 
 	hub  *eventHub     // the topics the event stream and long poll read
 	view *registryView // publishes the routes into hub
@@ -449,7 +453,11 @@ func (d *Daemon) Start() (err error) {
 	if err := d.listen(); err != nil {
 		return err
 	}
-	return d.listenWorker()
+	if err := d.listenWorker(); err != nil {
+		return err
+	}
+	d.checkUsage()
+	return nil
 }
 
 // listen opens the daemon's socket.
@@ -500,6 +508,7 @@ func (d *Daemon) unwindStart() {
 		d.worker = nil
 	}
 	d.stopCore()
+	d.usage.stop()
 	d.closeOps()
 	d.closeStateLock()
 	if d.acct != nil {
@@ -566,6 +575,7 @@ func (d *Daemon) Stop(reason string) {
 		}
 		_ = os.Remove(SocketPath(d.cfg.PrivateHome))
 		d.stopCore()
+		d.usage.stop()
 		d.closeOps()
 		d.closeStateLock()
 		if d.acct != nil {
@@ -688,6 +698,7 @@ func (d *Daemon) scheduler(ctx context.Context) {
 		case <-t.C:
 		}
 		d.touchHeartbeat()
+		d.checkUsage()
 		if s := exeStamp(d.cfg.Executable); stamp != "" && s != stamp {
 			d.logf("the executable changed; stopping for the supervisor to start the new binary")
 			go d.Stop("upgrade")
