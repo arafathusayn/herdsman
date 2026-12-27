@@ -430,6 +430,27 @@ func TestALossIsOnItsOwnDay(t *testing.T) {
 	}
 }
 
+// What was lost before the person switched it off is no part of what comes after.
+func TestTheSwitchForgetsALoss(t *testing.T) {
+	b := newBench(t)
+	b.personal = true
+	s := b.begin("claude")
+	b.failing = errors.New("the disk is full")
+	if err := b.tracker.Metrics(s, b.point("x", "home", 11)); err == nil {
+		t.Fatal("no error")
+	}
+	b.failing = nil
+	for _, on := range []bool{false, true} {
+		b.personal = on
+		b.now = b.now.Add(time.Second)
+		b.must(b.tracker.Metrics(s, b.point("x", "home", 8)))
+	}
+	got := b.named(usage.EventTokens)
+	if len(got) != 1 || got[0].Attributes["tokens.complete"] != true || got[0].Attributes["tokens.total"] != int64(8) {
+		t.Errorf("%+v", got)
+	}
+}
+
 func TestALateDeltaDoesNotReplaceItsDay(t *testing.T) {
 	b := newBench(t)
 	b.personal = true
