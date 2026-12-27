@@ -17,6 +17,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
 	"github.com/arafathusayn/herdsman/internal/runtime/core/coretest"
 	"github.com/arafathusayn/herdsman/internal/usage/attach"
+	"github.com/arafathusayn/herdsman/internal/usage/toolfiles"
 	"github.com/arafathusayn/herdsman/internal/usage/usagetest"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 )
@@ -27,11 +28,9 @@ func startOnCore(t *testing.T, settings *configv1.Usage, signedIn bool) (*harnes
 	h, w := newCoreHarnessWith(t, func(cfg *Config) {
 		cfg.Usage = func() (*configv1.Usage, error) { return settings, nil }
 	})
-	w.Report = func(kind, _ string, args, env []string) (launch.ReportFunc, error) {
-		return func(to launch.Reporting) ([]string, []string, error) {
-			s, err := attach.Attach(kind, attach.Start{Args: args, Env: env}, attach.Found{}, attach.Target{URL: to.URL, Secret: to.Secret, File: to.File}, os.ReadFile)
-			return s.Args, s.Env, errors.Join(err, os.WriteFile(to.File, s.Settings, 0o600))
-		}, nil
+	w.Report = func(to launch.Reporting, _ string, args, env []string) (launch.ReportFunc, error) {
+		s, err := attach.Attach(to.Service, attach.Start{Args: args, Env: env}, attach.Found{}, attach.Target{URL: to.URL, File: to.File}, os.ReadFile)
+		return func(secret string) ([]string, []string) { return s.Args, attach.WithSecret(to.Service, s.Env, secret) }, errors.Join(err, toolfiles.Write(to.File, s.Settings))
 	}
 	if signedIn {
 		if err := store.SignInUsage(h.d.acctDB, store.UsagePerson{Issuer: "https://id.example", Subject: "ada", SignedIn: h.clock.Now()}); err != nil {
@@ -108,12 +107,16 @@ func TestAStartOnCoreReportsUntilItEnds(t *testing.T) {
 		t.Errorf("its settings are not in %s: %q", file, w.Execed(row.LaunchIntent))
 	}
 	// A start of the daemon keeps what runs, and removes what does not.
-	stray := h.d.usageFile("gone")
-	if err := os.WriteFile(stray, nil, 0o600); err != nil {
+	stray := h.d.usageFile(runtime.NewExecutionID())
+	other := h.d.usageFile("another")
+	if err := errors.Join(os.WriteFile(stray, nil, 0o600), os.WriteFile(other, nil, 0o600)); err != nil {
 		t.Fatal(err)
 	}
 	h.d.sweepUsageFiles()
 	if _, err := os.Stat(file); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(other); err != nil {
 		t.Error(err)
 	}
 	if _, err := os.Stat(stray); err == nil {
@@ -170,5 +173,19 @@ func TestAProgramAroundTheToolDoesNotReport(t *testing.T) {
 		if got := startsTool(l, c.containers); got != c.want {
 			t.Errorf("%+v: %v", c, got)
 		}
+	}
+}
+
+// The name of the private home is not a pattern: the sweep stays in its own.
+func TestTheSweepStaysInItsOwnHome(t *testing.T) {
+	root := t.TempDir()
+	d := &Daemon{cfg: Config{PrivateHome: filepath.Join(root, "acct[1]")}}
+	other := (&Daemon{cfg: Config{PrivateHome: filepath.Join(root, "acct1")}}).usageFile(runtime.NewExecutionID())
+	if err := errors.Join(os.MkdirAll(filepath.Dir(other), 0o700), os.WriteFile(other, nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	d.sweepUsageFiles()
+	if _, err := os.Stat(other); err != nil {
+		t.Error(err)
 	}
 }

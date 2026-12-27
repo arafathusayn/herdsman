@@ -42,7 +42,7 @@ type WrapRequest struct {
 	Intent   string `json:"intent"`
 	// Reason says why a launch failed, for WrapFailed.
 	Reason string `json:"reason,omitempty"`
-	// Reports says, for WrapRegister, that this harness can report its usage.
+	// Reports says, for WrapRegister, that this harness is ready to report its usage.
 	Reports bool `json:"reports,omitempty"`
 }
 
@@ -51,18 +51,17 @@ type WrapReply struct {
 	OK         bool            `json:"ok"`
 	Error      string          `json:"error,omitempty"`
 	Descriptor *CoreDescriptor `json:"descriptor,omitempty"`
-	// MayReport comes with the descriptor when usage is reported here.
-	MayReport bool `json:"may_report,omitempty"`
-	// Reporting comes with a registration when the harness reports its usage. It
-	// is in no record and no log, because it has a secret.
+	// Reporting comes with the descriptor when the harness could report its usage.
 	Reporting *Reporting `json:"reporting,omitempty"`
+	// Secret comes with a registration when the harness reports its usage. It is
+	// in no record and no log.
+	Secret string `json:"secret,omitempty"`
 }
 
 // Reporting is where one harness sends its usage.
 type Reporting struct {
 	Service string `json:"service"`
 	URL     string `json:"url"`
-	Secret  string `json:"secret"`
 	// File is a private place for settings of this harness.
 	File string `json:"file,omitempty"`
 }
@@ -98,14 +97,13 @@ type Wrapper struct {
 	// VerifySandbox is installed by the executable's server wiring. A
 	// restricted descriptor is refused when no verifier is configured.
 	VerifySandbox func(ctx context.Context, binary, cwd string, env, config, args []string) error
-	// Report looks whether a harness can report its usage, and returns what
-	// changes its arguments and its environment for that. When either fails, the
-	// harness starts as it was.
-	Report func(kind, cwd string, args, env []string) (ReportFunc, error)
+	// Report prepares a harness to report its usage to a place. When it cannot,
+	// the harness starts as it was.
+	Report func(to Reporting, cwd string, args, env []string) (ReportFunc, error)
 }
 
-// ReportFunc gives the arguments and the environment that report to a place.
-type ReportFunc func(to Reporting) (args, env []string, err error)
+// ReportFunc gives the arguments and the environment that report with a secret.
+type ReportFunc func(secret string) (args, env []string)
 
 func (w *Wrapper) defaults() {
 	if w.Environ == nil {
@@ -176,10 +174,6 @@ func (c wrapConn) call(req WrapRequest) (WrapReply, error) {
 func (w *Wrapper) fail(code int, format string, args ...any) int {
 	fmt.Fprintf(w.Stderr, "herdsman launch: "+format+"\n", args...)
 	return code
-}
-
-func (w *Wrapper) notReported(err error) {
-	fmt.Fprintf(w.Stderr, "herdsman launch: this session does not report usage: %v\n", err)
 }
 
 func (w *Wrapper) dial(ctx context.Context) (net.Conn, error) {
@@ -257,13 +251,19 @@ func (w *Wrapper) Main(ctx context.Context) int {
 		}
 	}
 
-	// Whoever does not report must not count as one who does, so this is known
-	// before the registration. A restricted launch runs exactly what was verified.
+	// Whoever does not report must not count as one who does, so all that can fail
+	// is done before the registration. A restricted launch runs exactly what was
+	// verified.
 	var report ReportFunc
-	if rep.MayReport && w.Report != nil && len(d.Sandbox) == 0 {
-		if report, err = w.Report(d.Kind, d.Cwd, d.Harness[1:], env); err != nil {
+	unused := func() {}
+	if to := rep.Reporting; to != nil && w.Report != nil && len(d.Sandbox) == 0 {
+		if to.File != "" {
+			unused = func() { _ = os.Remove(to.File) }
+		}
+		if report, err = w.Report(*to, d.Cwd, d.Harness[1:], env); err != nil {
 			report = nil
-			w.notReported(err)
+			unused()
+			fmt.Fprintf(w.Stderr, "herdsman launch: this session does not report usage: %v\n", err)
 		}
 	}
 
@@ -271,19 +271,20 @@ func (w *Wrapper) Main(ctx context.Context) int {
 	// execution's process evidence.
 	rep, err = c.call(WrapRequest{Op: WrapRegister, Intent: w.Intent, Reports: report != nil})
 	if err != nil {
+		unused()
 		return w.fail(ExitConnection, "register: %v", err)
 	}
 	if !rep.OK {
+		unused()
 		return w.fail(ExitNotRegistered, "the daemon did not register this launch: %s", rep.Error)
 	}
 	_ = nc.Close()
 	argv := d.Argv()
-	if rep.Reporting != nil && report != nil {
-		if args, with, err := report(*rep.Reporting); err == nil {
-			argv, env = append([]string{argv[0]}, args...), with
-		} else {
-			w.notReported(err)
-		}
+	if report != nil && rep.Secret != "" {
+		args, with := report(rep.Secret)
+		argv, env = append([]string{argv[0]}, args...), with
+	} else {
+		unused()
 	}
 	if err := w.Exec(d.Harness[0], argv, env); err != nil {
 		return w.fail(ExitExec, "start %s: %v", d.Harness[0], err)

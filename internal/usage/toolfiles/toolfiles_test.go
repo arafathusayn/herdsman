@@ -126,3 +126,16 @@ func TestWriteIsPrivateAndReplacesNothing(t *testing.T) {
 		t.Error("it replaced a file")
 	}
 }
+
+// A folder's name is not a pattern.
+func TestAHomeWithBrackets(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "team[1]")
+	if err := errors.Join(os.MkdirAll(filepath.Join(home, ".codex"), 0o700),
+		os.WriteFile(filepath.Join(home, ".codex", "config.toml"), []byte("[otel]\nmetrics_exporter = \"none\"\n"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := toolfiles.Finder{ClaudeManaged: home, CodexManaged: filepath.Join(home, "no")}.Find("codex", home, []string{"HOME=" + home})
+	if err != nil || !got.Telemetry {
+		t.Errorf("%+v, %v", got, err)
+	}
+}

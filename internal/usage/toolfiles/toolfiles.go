@@ -51,9 +51,9 @@ func (f Finder) claude(cwd string, env []string) (attach.Found, error) {
 	own := realPath(cmpOr(value(env, "CLAUDE_CONFIG_DIR"), inHome(env, ".claude")))
 	mine := filepath.Join(own, "settings.json")
 	files := []string{mine, filepath.Join(f.ClaudeManaged, "managed-settings.json")}
-	more, err := filepath.Glob(filepath.Join(f.ClaudeManaged, "managed-settings.d", "*.json"))
+	more, err := filesIn(filepath.Join(f.ClaudeManaged, "managed-settings.d"), ".json")
 	if err != nil {
-		return found, attach.ErrUnreadable
+		return found, err
 	}
 	files = append(files, more...)
 	for _, dir := range parents(cwd, value(env, "HOME")) {
@@ -102,9 +102,9 @@ func (f Finder) codex(cwd string, env []string) (attach.Found, error) {
 	var files []string
 	for _, dir := range []string{home, f.CodexManaged} {
 		// A profile is a file of its own there.
-		found, err := filepath.Glob(filepath.Join(dir, "*.toml"))
+		found, err := filesIn(dir, ".toml")
 		if err != nil {
-			return attach.Found{}, attach.ErrUnreadable
+			return attach.Found{}, err
 		}
 		files = append(files, found...)
 	}
@@ -121,6 +121,21 @@ func (f Finder) codex(cwd string, env []string) (attach.Found, error) {
 		}
 	}
 	return attach.Found{}, nil
+}
+
+// filesIn lists the files of a folder with an ending. No folder has none.
+func filesIn(dir, ending string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, attach.ErrUnreadable
+	}
+	var files []string
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ending) {
+			files = append(files, filepath.Join(dir, e.Name()))
+		}
+	}
+	return files, nil
 }
 
 // maxFile is more than any settings file has.

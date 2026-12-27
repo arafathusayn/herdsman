@@ -41,11 +41,11 @@ func attached(t *testing.T, url, theirs string) (command, variable string) {
 		}
 		found.StatusLine = raw
 	}
-	s, err := attach.Attach("claude", attach.Start{}, found, attach.Target{URL: url, Secret: secret, File: target.File}, noFile)
+	s, err := attach.Attach("claude", attach.Start{}, found, attach.Target{URL: url, File: target.File}, noFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return settingsOf(t, s).StatusLine.Command, s.Env[1]
+	return settingsOf(t, s).StatusLine.Command, attach.WithSecret("claude", nil, secret)[1]
 }
 
 // The person sees what their own command writes, to the byte.

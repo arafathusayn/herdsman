@@ -73,7 +73,6 @@ var terminalKeys = []string{"TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_V
 var agentMarkers = []string{
 	"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED",
 	"CODEX_THREAD_ID", "CODEX_SESSION_ID", "HERDSMAN_CALLER", "HERDSMAN_ROUTE", "HERDSMAN_SCOPE",
-	"HERDSMAN_USAGE_SESSION",
 }
 
 // AgentMarker reports a variable that identifies another agent, a herdr pane

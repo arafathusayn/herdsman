@@ -23,9 +23,8 @@ var (
 
 // Target is what the tool reports to.
 type Target struct {
-	URL    string // without a slash at the end
-	Secret string // of this session
-	File   string // where the settings of Claude Code go
+	URL  string // without a slash at the end
+	File string // where the settings of Claude Code go
 }
 
 // Found is what the person has set in the tool's own files.
@@ -44,7 +43,8 @@ type Start struct {
 	Settings []byte
 }
 
-// Attach returns the start that reports. The one that it was given stays as it
+// Attach returns the start that reports, once WithSecret has added the secret of
+// the session to its environment. The one that it was given stays as it
 // is. readFile reads a settings file that the arguments name.
 func Attach(service string, s Start, found Found, to Target, readFile func(string) ([]byte, error)) (Start, error) {
 	if found.Telemetry || slices.ContainsFunc(s.Env, TelemetryVariable) {
@@ -64,13 +64,18 @@ func Attach(service string, s Start, found Found, to Target, readFile func(strin
 	if err != nil {
 		return Start{}, err
 	}
+	return Start{Args: args, Env: slices.Clone(s.Env), Settings: settings}, nil
+}
+
+// WithSecret returns the environment of a start with the secret of the session.
+func WithSecret(service string, env []string, secret string) []string {
 	// Of a variable that is there twice, a program can see the first.
-	env := slices.DeleteFunc(slices.Clone(s.Env), func(v string) bool { return strings.HasPrefix(v, sessionVariable+"=") })
-	env = append(env, headersVariable+"="+sessionHeader+"="+to.Secret)
+	env = slices.DeleteFunc(slices.Clone(env), func(v string) bool { return strings.HasPrefix(v, sessionVariable+"=") })
+	env = append(env, headersVariable+"="+sessionHeader+"="+secret)
 	if service == "claude" {
-		env = append(env, sessionVariable+"="+to.Secret)
+		env = append(env, sessionVariable+"="+secret)
 	}
-	return Start{Args: args, Env: env, Settings: settings}, nil
+	return env
 }
 
 const (

@@ -74,11 +74,13 @@ type Registrar struct {
 	// with its terminal, before the register step arms the launch, and a
 	// restarted daemon arms it again only once it resumes the start.
 	ArmWait time.Duration
-	// MayReport says whether a launch could report its usage.
-	MayReport func(l Launch) bool
-	// Reporting, when set, says where a launch that is registered reports its
-	// usage, or nil. End takes that back when the wrapper never hears of it.
-	Reporting func(l Launch) (to *launch.Reporting, end func())
+	// Reporting, when set, says where a launch that is not registered yet could
+	// report its usage, or nil.
+	Reporting func(l Launch) *launch.Reporting
+	// Report begins the reports of a launch that is ready for them and registered.
+	// The secret is empty when it does not report. end takes it back when the
+	// wrapper did not get it.
+	Report func(l Launch) (secret string, end func())
 
 	ln   net.Listener
 	mu   sync.Mutex
@@ -297,7 +299,11 @@ func (r *Registrar) handle(ctx context.Context, c net.Conn) {
 	// and nothing else: no enrollment, no readiness, no standing as a caller.
 	d := x.Launch.Descriptor
 	x.emit(Outcome{Stage: StageAuthenticated, Evidence: first, At: r.Now()})
-	if err := reply(c, launch.WrapReply{OK: true, Descriptor: &d, MayReport: r.MayReport != nil && r.MayReport(x.Launch)}); err != nil {
+	hello := launch.WrapReply{OK: true, Descriptor: &d}
+	if r.Reporting != nil && len(d.Sandbox) == 0 {
+		hello.Reporting = r.Reporting(x.Launch)
+	}
+	if err := reply(c, hello); err != nil {
 		x.emit(Outcome{Stage: StageFailed, Reason: "the wrapper went away after authentication", At: r.Now()})
 		return
 	}
@@ -333,8 +339,8 @@ func (r *Registrar) handle(ctx context.Context, c net.Conn) {
 	x.emit(Outcome{Stage: StageRegistered, Evidence: again, At: r.Now()})
 	answer := launch.WrapReply{OK: true}
 	end := func() {}
-	if r.Reporting != nil && req.Reports && len(x.Launch.Descriptor.Sandbox) == 0 {
-		answer.Reporting, end = r.Reporting(x.Launch)
+	if r.Report != nil && req.Reports && len(d.Sandbox) == 0 {
+		answer.Secret, end = r.Report(x.Launch)
 	}
 	if err := reply(c, answer); err != nil {
 		end()

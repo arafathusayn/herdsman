@@ -13,7 +13,7 @@ import (
 
 const secret = "5ec2e7"
 
-var target = attach.Target{URL: "http://127.0.0.1:4777", Secret: secret, File: "/private/s.json"}
+var target = attach.Target{URL: "http://127.0.0.1:4777", File: "/private/s.json"}
 
 func noFile(string) ([]byte, error) { return nil, os.ErrNotExist }
 
@@ -45,15 +45,12 @@ func TestTheSecretIsOnlyInTheEnvironment(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(strings.Join(got.Args, " ")+string(got.Settings), secret) {
-			t.Errorf("%s: %q", service, got.Args)
-		}
 		want := []string{"A=b", "OTEL_EXPORTER_OTLP_METRICS_HEADERS=x-herdsman-session=" + secret}
 		if service == "claude" {
 			want = append(want, "HERDSMAN_USAGE_SESSION="+secret)
 		}
-		if !slices.Equal(got.Env, want) {
-			t.Errorf("%s: %q", service, got.Env)
+		if env := attach.WithSecret(service, got.Env, secret); !slices.Equal(env, want) || !slices.Equal(got.Env, given.Env) {
+			t.Errorf("%s: %q, %q", service, env, got.Env)
 		}
 		if n := len(got.Args); n <= 5 || !slices.Equal(got.Args[n-5:], given.Args) {
 			t.Errorf("%s: what was given changed: %q", service, got.Args)
@@ -134,8 +131,8 @@ func TestAStartThatStaysAsItIs(t *testing.T) {
 
 // A program can see the first of two variables with one name.
 func TestAnOldSessionIsNotKept(t *testing.T) {
-	got, err := attach.Attach("claude", attach.Start{Env: []string{"HERDSMAN_USAGE_SESSION=old", "A=b"}}, attach.Found{}, target, noFile)
-	if err != nil || slices.Contains(got.Env, "HERDSMAN_USAGE_SESSION=old") || !slices.Contains(got.Env, "HERDSMAN_USAGE_SESSION="+secret) {
-		t.Errorf("%q, %v", got.Env, err)
+	got := attach.WithSecret("claude", []string{"HERDSMAN_USAGE_SESSION=old", "A=b"}, secret)
+	if slices.Contains(got, "HERDSMAN_USAGE_SESSION=old") || !slices.Contains(got, "HERDSMAN_USAGE_SESSION="+secret) {
+		t.Errorf("%q", got)
 	}
 }

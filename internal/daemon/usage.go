@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -142,15 +143,34 @@ func (u *usageReceiver) forget() {
 	clear(u.sessions)
 }
 
-// mayReportUsage says whether a launch could report, before it is registered.
-func (d *Daemon) mayReportUsage(l core.Launch) bool {
-	d.usage.mu.Lock()
-	defer d.usage.mu.Unlock()
-	return d.usage.mayReport(l)
+// usageReporting says where a launch could report, before it is registered.
+func (d *Daemon) usageReporting(l core.Launch) *launch.Reporting {
+	u := &d.usage
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if !u.mayReport(l) {
+		return nil
+	}
+	// The tool of this execution does not run yet, so a file of an attempt before
+	// is of no use.
+	file := d.usageFile(l.Execution)
+	if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o700), removeFile(file)); err != nil {
+		d.logf("usage: %s starts without reporting: %v", l.AgentName, err)
+		return nil
+	}
+	return &launch.Reporting{Service: l.Kind, URL: fmt.Sprintf("http://%s:%d", receiver.Host, u.port), File: file}
 }
 
 func (u *usageReceiver) mayReport(l core.Launch) bool {
 	return u.server != nil && slices.Contains(u.rules.Load().Services, l.Kind) && startsTool(l, u.containers)
+}
+
+// removeFile is content when there is none.
+func removeFile(file string) error {
+	if err := os.Remove(file); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // usageFile is where an execution's settings for its tool are. The tool can read
@@ -170,11 +190,17 @@ func over(e runtime.Execution) bool {
 	return e.Desired == runtime.DesiredStopped || e.Observation.Process == runtime.ProcessFinished
 }
 
+var usageFileName = regexp.MustCompile(`^[0-9a-f-]{36}\.json$`)
+
 // sweepUsageFiles removes the settings of executions that ended while no daemon
 // was there.
 func (d *Daemon) sweepUsageFiles() {
-	files, err := filepath.Glob(d.usageFile("*"))
-	if err != nil || len(files) == 0 {
+	dir := filepath.Dir(d.usageFile(""))
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		return
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
 		return
 	}
 	all, err := storeRecords{d}.List(context.Background(), "", "")
@@ -186,33 +212,29 @@ func (d *Daemon) sweepUsageFiles() {
 		keep[d.usageFile(e.ID)] = !over(e)
 	}
 	for _, file := range files {
-		if !keep[file] {
-			_ = os.Remove(file)
+		path := filepath.Join(dir, file.Name())
+		if file.Type().IsRegular() && usageFileName.MatchString(file.Name()) && !keep[path] {
+			_ = os.Remove(path)
 		}
 	}
 }
 
-// reportUsage begins a session for an execution that is about to start its tool.
-// It returns nil when that one does not report.
-func (d *Daemon) reportUsage(l core.Launch) (*launch.Reporting, func()) {
+// reportUsage begins a session for an execution that is about to start its tool,
+// and returns its secret.
+func (d *Daemon) reportUsage(l core.Launch) (string, func()) {
 	u := &d.usage
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	nothing := func() {}
 	if !u.mayReport(l) {
-		return nil, nothing
-	}
-	file := d.usageFile(l.Execution)
-	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
-		d.logf("usage: %s starts without reporting: %v", l.AgentName, err)
-		return nil, nothing
+		return "", nothing
 	}
 	secret, err := u.tracker.Begin(l.Kind)
 	if err != nil {
 		if !errors.Is(err, usage.ErrOff) {
 			d.logf("usage: %s starts without reporting: %v", l.AgentName, err)
 		}
-		return nil, nothing
+		return "", nothing
 	}
 	if before, again := u.sessions[l.Execution]; again {
 		u.tracker.End(before)
@@ -221,7 +243,7 @@ func (d *Daemon) reportUsage(l core.Launch) (*launch.Reporting, func()) {
 		u.sessions = map[string]string{}
 	}
 	u.sessions[l.Execution] = secret
-	return &launch.Reporting{Service: l.Kind, URL: fmt.Sprintf("http://%s:%d", receiver.Host, u.port), Secret: secret, File: file}, func() { u.end(l.Execution) }
+	return secret, func() { u.end(l.Execution) }
 }
 
 // startsTool says whether a launch runs the tool itself. A program that runs it

@@ -211,7 +211,7 @@ func (c *coreRuntime) launchRegistrar() (*core.Registrar, error) {
 	if c.cfg.Peer != nil {
 		reg.Peer = c.cfg.Peer
 	}
-	reg.MayReport, reg.Reporting = c.d.mayReportUsage, c.d.reportUsage
+	reg.Reporting, reg.Report = c.d.usageReporting, c.d.reportUsage
 	c.registrar = reg
 	c.d.bg.Add(1)
 	go func() {
