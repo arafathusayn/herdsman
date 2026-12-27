@@ -47,7 +47,7 @@ define need-tool
 	@test -x $(TOOLS_BIN)/$(1) || { echo "$(1) is not installed: run make tools-go"; exit 1; }
 endef
 
-.PHONY: tools-wt herdr-pin bench bench-up bench-results docs acceptance live-core live-app proto proto-check proto-baseline proto-plugin tools-bun tools-go all tools web pages web-check web-e2e web-fmt build check check-root check-sdk check-conformance check-sdk-ts check-web guard-report test lint lint-fmt vuln vendor deps-verify release-check clean
+.PHONY: tools-wt herdr-pin bench bench-up bench-results docs acceptance live-core live-app proto proto-check proto-baseline proto-plugin tools-bun tools-go all tools web pages web-check web-e2e web-fmt build check check-root check-sdk check-conformance check-sdk-ts check-web guard-report test test-slow test-rest lint lint-fmt vuln vendor deps-verify release-check clean
 
 all: check build
 
@@ -150,12 +150,23 @@ web-fmt:
 build: web
 	CGO_ENABLED=1 go build -trimpath -o bin/herdsman ./cmd/herdsman
 
-## test: Go tests with the race detector
-# The daemon package has hundreds of race-enabled integration tests. On the
-# hosted macOS runner they take 14 to more than 20 minutes together, and a
-# release runs them there too.
-test:
-	go test -race -count=1 -timeout=40m ./...
+# The packages whose tests take many minutes in one process. test-slow splits
+# them; test-rest runs all others. CI gives each part a machine of its own.
+SLOW_TESTS := internal/route internal/daemon internal/message
+
+## test: Go tests with the race detector, in two parts
+test: $(if $(filter rest,$(TEST_PART)),,test-slow) test-rest
+
+## test-slow: the slow packages, split over several processes
+test-slow:
+	bash .github/scripts/test-shards.sh $(SLOW_TESTS)
+
+## test-rest: every package that test-slow does not run
+test-rest:
+	@module=$$(sed -n 's/^module //p' go.mod); all=$$(go list -race ./...) && \
+	rest=$$(echo "$$all" | grep -vxF $(foreach p,$(SLOW_TESTS),-e "$$module/$(p)")) && \
+	echo "go test -race -count=1 -timeout=40m, every package but $(SLOW_TESTS)" && \
+	go test -race -count=1 -timeout=40m $$rest
 
 ## lint-fmt: gofmt on the repository's own files; pinned copies stay as upstream
 ## wrote them, or their sums would no longer match
