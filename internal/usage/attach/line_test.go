@@ -45,7 +45,7 @@ func attached(t *testing.T, url, theirs string) (command, variable string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return settingsOf(t, s).StatusLine.Command, s.Env[0]
+	return settingsOf(t, s).StatusLine.Command, s.Env[1]
 }
 
 // The person sees what their own command writes, to the byte.

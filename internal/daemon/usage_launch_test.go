@@ -126,3 +126,22 @@ func TestAStartIsAsItWasWithoutReporting(t *testing.T) {
 		})
 	}
 }
+
+func TestAProgramAroundTheToolDoesNotReport(t *testing.T) {
+	for _, c := range []struct {
+		program    string
+		containers []string
+		want       bool
+	}{
+		{"/usr/local/bin/claude", nil, true},
+		{"/usr/local/bin/claude", []string{"claude-box"}, true},
+		{"/usr/local/bin/claude-box", nil, false},
+		{"/usr/local/bin/claude", []string{"claude"}, false},
+		{"/usr/local/bin/claude", []string{"/usr/local/bin/claude"}, false},
+	} {
+		l := core.Launch{Kind: "claude", Descriptor: launch.CoreDescriptor{Harness: []string{c.program}}}
+		if got := startsTool(l, c.containers); got != c.want {
+			t.Errorf("%+v: %v", c, got)
+		}
+	}
+}

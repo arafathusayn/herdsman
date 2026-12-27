@@ -9,7 +9,7 @@ package attach
 // descriptor, because other people can see the arguments of curl.
 const lineScript = `input=$(cat; printf x)
 input=${input%x}
-session=${OTEL_EXPORTER_OTLP_METRICS_HEADERS#x-herdsman-session=}
+session=$HERDSMAN_USAGE_SESSION
 if [ -n "$session" ] && command -v jq >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
   (
     printf %s "$input" | jq -c "$3" | curl -q -s -m 2 --noproxy "*" -H @/dev/fd/3 --data-binary @- "$1" 3<<END

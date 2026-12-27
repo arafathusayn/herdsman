@@ -265,7 +265,7 @@ Usage reports to an organisation who uses herdsman and how much of a subscriptio
 | --- | --- | --- |
 | `enabled` | boolean | Whether usage is reported. Unset means off. |
 | `endpoint` | string | The OTLP over HTTP base address that receives the reports: https, or http on this machine. |
-| `services` | array of string | The services whose use is reported: "claude", "codex" and "antigravity". None unless listed. |
+| `services` | array of string | The services whose use is reported: "claude", "codex" and "antigravity". None unless listed. A session of theirs that herdsman starts on herdr-core sends its numbers to the receiver on this machine. Codex has one place for its metrics, so OpenAI gets none from such a session. One that already has telemetry settings of its own keeps them and does not report. |
 | `company_accounts` | array of string | The accounts that belong to the organisation, as "claude:<organisation id>". Any other account counts as personal. |
 | `sandbox_programs` | array of string | Launch programs that run the agent in a container. |
 | `receiver_port` | integer | The port on this machine that receives the numbers of the agents' tools, 1024 to 65535. The default is 14318. |

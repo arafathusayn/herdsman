@@ -57,7 +57,11 @@ func Attach(service string, s Start, found Found, to Target, readFile func(strin
 	if err != nil {
 		return Start{}, err
 	}
-	return Start{Args: args, Env: append(slices.Clone(s.Env), headersVariable+"="+sessionHeader+"="+to.Secret)}, nil
+	env := append(slices.Clone(s.Env), headersVariable+"="+sessionHeader+"="+to.Secret)
+	if service == "claude" {
+		env = append(env, sessionVariable+"="+to.Secret)
+	}
+	return Start{Args: args, Env: env}, nil
 }
 
 const (
@@ -65,6 +69,9 @@ const (
 	// Code and Codex both read it from their environment.
 	headersVariable = "OTEL_EXPORTER_OTLP_METRICS_HEADERS"
 	sessionHeader   = "x-herdsman-session"
+	// sessionVariable is for the status line. Claude Code keeps the OTEL variables
+	// from the programs that it starts.
+	sessionVariable = "HERDSMAN_USAGE_SESSION"
 )
 
 // TelemetryVariable says whether NAME or NAME=value is about where telemetry goes.

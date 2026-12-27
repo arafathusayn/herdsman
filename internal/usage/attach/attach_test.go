@@ -48,7 +48,11 @@ func TestTheSecretIsOnlyInTheEnvironment(t *testing.T) {
 		if strings.Contains(strings.Join(got.Args, " "), secret) {
 			t.Errorf("%s: %q", service, got.Args)
 		}
-		if want := []string{"A=b", "OTEL_EXPORTER_OTLP_METRICS_HEADERS=x-herdsman-session=" + secret}; !slices.Equal(got.Env, want) {
+		want := []string{"A=b", "OTEL_EXPORTER_OTLP_METRICS_HEADERS=x-herdsman-session=" + secret}
+		if service == "claude" {
+			want = append(want, "HERDSMAN_USAGE_SESSION="+secret)
+		}
+		if !slices.Equal(got.Env, want) {
 			t.Errorf("%s: %q", service, got.Env)
 		}
 		if n := len(got.Args); n <= 5 || !slices.Equal(got.Args[n-5:], given.Args) {

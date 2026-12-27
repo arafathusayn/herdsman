@@ -3,6 +3,8 @@ package daemon
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -41,6 +43,8 @@ type usageReceiver struct {
 	port    int // that server listens on
 	// sessions has the secrets of the executions that report.
 	sessions map[string]string
+	// containers are the launch programs that run a tool in a container.
+	containers []string
 	// problem says why the port is not open although it should be.
 	problem string
 }
@@ -79,6 +83,7 @@ func (d *Daemon) applyUsage(u *usageReceiver) (problem string) {
 		u.forget()
 		return ""
 	}
+	u.containers = settings.GetSandboxPrograms()
 	u.rules.Store(&usage.Rules{Services: settings.GetServices(), Accounts: settings.GetCompanyAccounts()})
 	d.mu.Lock()
 	db := d.acctDB
@@ -141,7 +146,7 @@ func (d *Daemon) reportUsage(l core.Launch) (*launch.Reporting, func()) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	nothing := func() {}
-	if u.server == nil || u.tracker == nil {
+	if u.server == nil || u.tracker == nil || !startsTool(l, u.containers) {
 		return nil, nothing
 	}
 	secret, err := u.tracker.Begin(l.Kind)
@@ -159,6 +164,15 @@ func (d *Daemon) reportUsage(l core.Launch) (*launch.Reporting, func()) {
 	}
 	u.sessions[l.Execution] = secret
 	return &launch.Reporting{Service: l.Kind, URL: fmt.Sprintf("http://%s:%d", receiver.Host, u.port), Secret: secret}, func() { u.end(l.Execution) }
+}
+
+// startsTool says whether a launch runs the tool itself. A program that runs it
+// in a container would take the tool's options for its own, and 127.0.0.1 is
+// another machine in there.
+func startsTool(l core.Launch, containers []string) bool {
+	program := l.Descriptor.Harness[0]
+	name := filepath.Base(program)
+	return name == l.Kind && !slices.Contains(containers, name) && !slices.Contains(containers, program)
 }
 
 // end forgets the session of an execution.
