@@ -2,10 +2,9 @@ name: reproducible
 
 # Runs the real release build of a tag twice, each with an empty build cache,
 # and fails when any release binary differs. macOS, as release.yml: darwin needs
-# its clang, and linux cross-compiles with zig.
+# its clang, and linux cross-compiles with zig. Started by hand: release.yml
+# itself builds each tag twice and compares.
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
