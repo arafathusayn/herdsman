@@ -115,6 +115,9 @@ message RouteStart {
   // The execution backend the start runs on: "herdr-core" or "herdr-tui". A
   // start journaled before backends existed reads as "herdr-tui".
   string backend = 12;
+  // The socket of the server that the start runs on, as its journal has it.
+  // Empty in a dry run.
+  string socket = 13;
 }
 
 message UpResponse {

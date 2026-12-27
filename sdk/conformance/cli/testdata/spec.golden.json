@@ -4077,14 +4077,18 @@
     {
       "name": "web",
       "summary": "Serve the web app and print its URL, with a one-run token, and a QR code.",
-      "help": "usage: herdsman web [--host <address>] [--port <n>] [--no-qr] [--open] [--session <name>] [--inbox <folder>] [--client <url>] [--public-url <url>] [--route <folder>]... [--allow-host <host>]...\n\nServes the web app and prints its URL, with a one-run token, and a QR code.\n\n  --port <n>          port to listen on, 0 picks a free one (default 7878)\n  --host <address>    address to listen on: loopback, or one LAN or Tailscale address (default 127.0.0.1)\n  --no-qr             do not print the QR code\n  --open              open the app in the default browser\n  --session <name>    herdr session name (default: HERDR_SESSION or the default session)\n  --inbox <folder>    private message folder of the adjutant channel (default: HERDSMAN_INBOX)\n  --client <url>      URL of a hosted web app to print a link for, or none (default: HERDSMAN_CLIENT, else the hosted app)\n  --public-url <url>  HTTPS address in front of this server; the QR code then opens the hosted app\n  --route <folder>    route folder to show first (repeatable)\n  --allow-host <host> another host name to answer to, such as a proxy or tunnel's (repeatable)\n\nexit codes:\n  0  stopped, or printed this help\n  1  the server could not start\n  2  a bad argument\n",
+      "help": "usage: herdsman web [--backend <name>] [--host <address>] [--port <n>] [--no-qr] [--open] [--session <name>] [--inbox <folder>] [--client <url>] [--public-url <url>] [--route <folder>]... [--allow-host <host>]...\n\nServes the web app and prints its URL, with a one-run token, and a QR code.\n\n  --port <n>          port to listen on, 0 picks a free one (default 7878)\n  --host <address>    address to listen on: loopback, or one LAN or Tailscale address (default 127.0.0.1)\n  --no-qr             do not print the QR code\n  --open              open the app in the default browser\n  --backend <name>    server whose terminals to show: herdr-core or herdr-tui (default: asked at a terminal, else [runtime] backend, the installation default, or herdr-tui when the daemon cannot say)\n  --session <name>    session name of that server (default: HC_SOCKET or HC_SESSION, or for herdr-tui HERDR_SOCKET_PATH or HERDR_SESSION, else the default session)\n  --inbox <folder>    private message folder of the adjutant channel (default: HERDSMAN_INBOX)\n  --client <url>      URL of a hosted web app to print a link for, or none (default: HERDSMAN_CLIENT, else the hosted app)\n  --public-url <url>  HTTPS address in front of this server; the QR code then opens the hosted app\n  --route <folder>    route folder to show first (repeatable)\n  --allow-host <host> another host name to answer to, such as a proxy or tunnel's (repeatable)\n\nexit codes:\n  0  stopped, or printed this help\n  1  the server could not start\n  2  a bad argument\n",
       "usage": [
-        "herdsman web [--host <address>] [--port <n>] [--no-qr] [--open] [--session <name>] [--inbox <folder>] [--client <url>] [--public-url <url>] [--route <folder>]... [--allow-host <host>]..."
+        "herdsman web [--backend <name>] [--host <address>] [--port <n>] [--no-qr] [--open] [--session <name>] [--inbox <folder>] [--client <url>] [--public-url <url>] [--route <folder>]... [--allow-host <host>]..."
       ],
       "flags": [
         {
           "name": "--allow-host",
           "valueName": "host"
+        },
+        {
+          "name": "--backend",
+          "valueName": "name"
         },
         {
           "name": "--client",

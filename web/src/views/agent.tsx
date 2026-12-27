@@ -200,9 +200,12 @@ class AgentController implements AgentHandle {
 
   readonly pane: string;
   readonly kinds: () => string[];
-  constructor(pane: string, kinds: () => string[]) {
+  /** Whether the server only shows this terminal. */
+  readonly readOnly: () => boolean;
+  constructor(pane: string, kinds: () => string[], readOnly: () => boolean) {
     this.pane = pane;
     this.kinds = kinds;
+    this.readOnly = readOnly;
   }
 
   mount(): void {
@@ -237,7 +240,13 @@ class AgentController implements AgentHandle {
     }
   }
   tailWheel(event: WheelEvent): void {
-    if (this.view !== "terminal" || event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+    if (
+      this.readOnly() ||
+      this.view !== "terminal" ||
+      event.shiftKey ||
+      Math.abs(event.deltaX) > Math.abs(event.deltaY)
+    )
+      return;
     event.preventDefault();
     const lines = this.wheel.add(event.deltaY, event.deltaMode, this.text.split("\n").length);
     if (lines) this.inputs.push({ lines, ...this.cellAt(event.clientX, event.clientY) });
@@ -492,12 +501,13 @@ class AgentController implements AgentHandle {
    * tapped Enter lands after the text typed before it, not ahead of it.
    */
   sendKeys(keys: string[]): void {
+    if (this.readOnly()) return;
     if (this.view === "terminal") this.inputs.push({ keys });
     else void run({ type: "keys", pane: this.pane, keys });
   }
 
   private async sendInput(i: Input): Promise<boolean> {
-    if (this.dead) return false;
+    if (this.dead || this.readOnly()) return false;
     const a: Action =
       "lines" in i ? { type: "scroll", pane: this.pane, ...i } : { type: "input", pane: this.pane, ...i };
     try {
@@ -534,7 +544,7 @@ class AgentController implements AgentHandle {
   }
 
   focusComposer(): void {
-    if (!this.dead) this.input.focus();
+    if (!this.dead && !this.readOnly()) this.input.focus();
   }
 
   /**
@@ -768,7 +778,7 @@ function PanelHead(props: { member: Member; controller: AgentController }) {
         </div>
       </div>
       <div class="panel-tools">
-        <For each={tools} key={(tool) => tool.label}>
+        <For each={controller.readOnly() ? [] : tools} key={(tool) => tool.label}>
           {(tool) => (
             <button
               class={tool.danger ? "icon-btn danger" : "icon-btn"}
@@ -792,7 +802,7 @@ function PanelView(props: { controller: AgentController }) {
   const gone = memo(() => state().member?.status === "gone");
   const zoom = memo(() => (state().zoom === 1 ? "" : ` · ${Math.round(state().zoom * 100)}%`));
   const hint = memo(() =>
-    !term()
+    !term() || controller.readOnly()
       ? ""
       : state().typing
         ? `Typing into the pane${zoom()} · click outside to stop`
@@ -870,7 +880,7 @@ function PanelView(props: { controller: AgentController }) {
         <pre
           class="tail"
           tabindex="0"
-          aria-label={term() ? "Pane screen: press Enter to type into it" : "Pane output"}
+          aria-label={term() && !controller.readOnly() ? "Pane screen: press Enter to type into it" : "Pane output"}
           style={{ fontSize: state().font === baseFont ? "" : `${state().font}px`, lineHeight: state().lineHeight }}
           ref={(element) => {
             controller.tail = element;
@@ -893,7 +903,7 @@ function PanelView(props: { controller: AgentController }) {
           autocorrect="off"
           aria-label="Type into the pane"
           spellcheck="false"
-          disabled={!term() || gone()}
+          disabled={!term() || gone() || controller.readOnly()}
           ref={(element) => {
             controller.termInput = element;
           }}
@@ -906,81 +916,92 @@ function PanelView(props: { controller: AgentController }) {
           onCompositionEnd={() => controller.takeText()}
         />
       </div>
-      <div class="keys" role="group" aria-label="Send a key">
-        <Icon paths={icons.keyboard} />
-        <For each={keySet} key={(key) => key.label}>
-          {(key) => (
-            <button class="key" title={key.hint} onClick={() => controller.sendKeys(key.keys)}>
-              {key.label}
-            </button>
-          )}
-        </For>
-        <span class="key-group" role="group" aria-label="Arrow keys">
-          <For each={arrowKeys} key={(key) => key.name}>
-            {(key) => (
-              <button
-                class="key arrow"
-                title={`${key.name} arrow`}
-                aria-label={`${key.name} arrow`}
-                onClick={() => controller.sendKeys(key.keys)}
-              >
-                {key.label}
-              </button>
-            )}
-          </For>
-        </span>
-        <button
-          class="key"
-          title="Send other key names, separated by spaces"
-          onClick={() => void sendOtherKeys((keys) => controller.sendKeys(keys))}
-        >
-          Other…
-        </button>
-      </div>
-      <form
-        class="composer"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void controller.send();
-        }}
+      <Show
+        when={!controller.readOnly()}
+        fallback={
+          <p class="page-note">
+            This terminal is read-only here. To send a line to an agent that herdsman started, open its route.
+          </p>
+        }
       >
-        <textarea
-          rows="3"
-          placeholder={placeholder()}
-          spellcheck="true"
-          aria-label="Message"
-          disabled={gone()}
-          ref={(element) => {
-            controller.input = element;
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+        <>
+          <div class="keys" role="group" aria-label="Send a key">
+            <Icon paths={icons.keyboard} />
+            <For each={keySet} key={(key) => key.label}>
+              {(key) => (
+                <button class="key" title={key.hint} onClick={() => controller.sendKeys(key.keys)}>
+                  {key.label}
+                </button>
+              )}
+            </For>
+            <span class="key-group" role="group" aria-label="Arrow keys">
+              <For each={arrowKeys} key={(key) => key.name}>
+                {(key) => (
+                  <button
+                    class="key arrow"
+                    title={`${key.name} arrow`}
+                    aria-label={`${key.name} arrow`}
+                    onClick={() => controller.sendKeys(key.keys)}
+                  >
+                    {key.label}
+                  </button>
+                )}
+              </For>
+            </span>
+            <button
+              class="key"
+              title="Send other key names, separated by spaces"
+              onClick={() => void sendOtherKeys((keys) => controller.sendKeys(keys))}
+            >
+              Other…
+            </button>
+          </div>
+          <form
+            class="composer"
+            onSubmit={(event) => {
               event.preventDefault();
               void controller.send();
-            }
-          }}
-        />
-        <div class="composer-bar">
-          <label class="select">
-            <select
-              aria-label="Send as"
-              title="Prompt goes through the agent; Type sends raw text into the pane"
+            }}
+          >
+            <textarea
+              rows="3"
+              placeholder={placeholder()}
+              spellcheck="true"
+              aria-label="Message"
+              disabled={gone()}
               ref={(element) => {
-                controller.mode = element;
+                controller.input = element;
               }}
-            >
-              <option value="prompt">Prompt</option>
-              <option value="text">Type raw</option>
-            </select>
-            <Icon paths={icons.chevronDown} />
-          </label>
-          <span class="grow" />
-          <button class="btn primary" type="submit" disabled={state().busy || gone()}>
-            <Icon paths={icons.send} />
-            Send
-          </button>
-        </div>
-      </form>
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                  event.preventDefault();
+                  void controller.send();
+                }
+              }}
+            />
+            <div class="composer-bar">
+              <label class="select">
+                <select
+                  aria-label="Send as"
+                  title="Prompt goes through the agent; Type sends raw text into the pane"
+                  ref={(element) => {
+                    controller.mode = element;
+                  }}
+                >
+                  <option value="prompt">Prompt</option>
+                  <option value="text">Type raw</option>
+                </select>
+                <Icon paths={icons.chevronDown} />
+              </label>
+              <span class="grow" />
+              <button class="btn primary" type="submit" disabled={state().busy || gone()}>
+                <Icon paths={icons.send} />
+                Send
+              </button>
+            </div>
+          </form>
+        </>
+      </Show>
       <div
         class="panel-want"
         aria-hidden="true"
@@ -1004,9 +1025,10 @@ export function AgentPanel(props: {
   member: Member | null;
   size: { cols: number } | null;
   hasAdjutant?: boolean;
+  readOnly?: boolean;
   handle?: (handle: AgentHandle | null) => void;
 }) {
-  const controller = new AgentController(props.pane, props.kinds);
+  const controller = new AgentController(props.pane, props.kinds, () => props.readOnly ?? false);
   showing = controller;
   effect(() => {
     const member = props.member,

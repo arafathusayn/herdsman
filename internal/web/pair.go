@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"sync"
 	"time"
+
+	"github.com/arafathusayn/herdsman/internal/weblink"
 )
 
 // Pairing: the token in the URL only lets a browser ask to pair. The server
@@ -77,6 +79,13 @@ func (d *devices) validToken(t string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.tokenOK(t)
+}
+
+// link is the digest of the current link token.
+func (d *devices) link() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return weblink.Digest(d.token)
 }
 
 // errOldToken is a link whose token was replaced, or one from another run.

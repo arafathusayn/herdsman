@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/route"
+	"github.com/arafathusayn/herdsman/internal/runtime"
 )
 
 // maxRoutes bounds how many route folders are read on each refresh.
@@ -41,6 +44,7 @@ type Entry struct {
 	Kind   string          `json:"kind"`
 	PaneID string          `json:"pane_id,omitempty"`
 	Status string          `json:"status,omitempty"` // the agent status a status event moved to
+	Failed bool            `json:"failed,omitempty"` // it moved to an error; see takeErrors
 	Text   string          `json:"text,omitempty"`
 	Data   json.RawMessage `json:"data,omitempty"`
 }
@@ -53,6 +57,8 @@ type RouteView struct {
 	// when another project's route of the same name comes or goes.
 	ID   string `json:"id"`
 	Live bool   `json:"live"`
+	// LiveUnknown says that Live is false only because nobody could tell.
+	LiveUnknown bool `json:"live_unknown,omitempty"`
 	// OlderRunState counts the run-state lines before RunState, which keeps
 	// the newest runStateKept only; GET /api/route/runstate pages them (A24).
 	OlderRunState int `json:"older_run_state,omitempty"`
@@ -93,6 +99,15 @@ type State struct {
 	Snapshot herdr.Snapshot `json:"snapshot"`
 	Routes   []RouteView    `json:"routes"`
 	Error    string         `json:"error,omitempty"`
+	// Notice says what a current snapshot lacks; Error is for one that is old.
+	Notice string `json:"notice,omitempty"`
+	// Backend names the server, and Actions what the app may offer for its
+	// terminals. This server refuses the rest itself.
+	Backend string   `json:"backend"`
+	Actions []string `json:"actions"`
+	// The panes and workspaces whose agent reports an error; see takeErrors.
+	FailedPanes      []string `json:"failed_panes,omitempty"`
+	FailedWorkspaces []string `json:"failed_workspaces,omitempty"`
 }
 
 // refreshEvery is how often the hub reads herdr and the route folders
@@ -100,7 +115,8 @@ type State struct {
 const refreshEvery = 3 * time.Second
 
 type Hub struct {
-	client     *herdr.Client
+	client     Backend
+	events     subscriber // client itself, or nil when it sends none
 	pong       herdr.Pong
 	routeDirs  []string // from --route; searched before pane folders
 	refreshReq chan struct{}
@@ -142,9 +158,10 @@ type message struct {
 	data  []byte
 }
 
-func NewHub(c *herdr.Client, pong herdr.Pong, routeDirs []string) *Hub {
+func NewHub(b Backend, pong herdr.Pong, routeDirs []string) *Hub {
+	ev, _ := b.(subscriber)
 	return &Hub{
-		client: c, pong: pong, routeDirs: routeDirs,
+		client: b, events: ev, pong: pong, routeDirs: routeDirs,
 		refreshReq:   make(chan struct{}, 1),
 		panesChanged: make(chan struct{}, 1),
 		every:        refreshEvery,
@@ -158,14 +175,18 @@ func NewHub(c *herdr.Client, pong herdr.Pong, routeDirs []string) *Hub {
 // Run keeps the state current until ctx ends.
 func (h *Hub) Run(ctx context.Context) {
 	h.refresh(ctx)
-	go h.subscribeLoop(ctx, func(context.Context) []map[string]any {
-		subs := make([]map[string]any, len(structural))
-		for i, t := range structural {
-			subs[i] = map[string]any{"type": t}
-		}
-		return subs
-	}, nil)
-	go h.statusLoop(ctx)
+	if h.events != nil {
+		go h.subscribeLoop(ctx, func(context.Context) []map[string]any {
+			subs := make([]map[string]any, len(structural))
+			for i, t := range structural {
+				subs[i] = map[string]any{"type": t}
+			}
+			return subs
+		}, nil)
+		go h.statusLoop(ctx)
+	} else if w, ok := h.client.(Watcher); ok {
+		go h.watchLoop(ctx, w)
+	}
 	tick := time.NewTicker(h.every)
 	defer tick.Stop()
 	// debounce coalesces a burst of refresh requests (a split fires created,
@@ -241,6 +262,33 @@ func (h *Hub) Refresh() {
 	}
 }
 
+// watchLoop follows a backend that keeps its own connection, so an error is one
+// that reconnecting did not help. The next snapshot shows it, and it is tried
+// again slowly.
+func (h *Hub) watchLoop(ctx context.Context, w Watcher) {
+	said := ""
+	for ctx.Err() == nil {
+		err := w.Watch(ctx, func(ev *herdr.Event) {
+			if ev != nil {
+				h.record(*ev)
+			}
+			h.Refresh()
+		})
+		if ctx.Err() != nil {
+			return
+		}
+		h.Refresh()
+		if now := fmt.Sprint(err); now != said {
+			said = now
+			log.Printf("event stream ended: %s; trying again every %s", now, h.retryMax)
+		}
+		select {
+		case <-h.retryWait(h.retryMax):
+		case <-ctx.Done():
+		}
+	}
+}
+
 func (h *Hub) subscribeLoop(ctx context.Context, subs func(context.Context) []map[string]any, stop <-chan struct{}) {
 	backoff := h.retryBase
 	for ctx.Err() == nil {
@@ -254,7 +302,7 @@ func (h *Hub) subscribeLoop(ctx context.Context, subs func(context.Context) []ma
 				}
 			}()
 		}
-		err := h.client.Subscribe(sctx, subs(sctx), func(ev herdr.Event) {
+		err := h.events.Subscribe(sctx, subs(sctx), func(ev herdr.Event) {
 			backoff = h.retryBase
 			h.record(ev)
 			h.Refresh()
@@ -341,6 +389,9 @@ func (h *Hub) record(ev herdr.Event) {
 	}
 	if json.Unmarshal(ev.Data, &d) == nil {
 		e.PaneID, e.Status = d.PaneID, d.AgentStatus
+		if e.Status == string(runtime.ProgramError) {
+			e.Status, e.Failed, e.Data = string(runtime.ProgramUnknown), true, nil
+		}
 		if e.PaneID == "" {
 			e.PaneID = d.Pane.PaneID
 		}
@@ -381,12 +432,19 @@ func (h *Hub) refreshLocked(ctx context.Context) {
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	snap, err := h.client.Snapshot(cctx)
-	st := State{Herdr: h.pong, Snapshot: snap}
+	name := backendName(h.client)
+	st := State{Herdr: h.pong, Backend: name, Actions: runtime.Actions(name)}
+	st.FailedPanes, st.FailedWorkspaces = takeErrors(&snap)
+	st.Snapshot = snap
 	if err != nil {
-		h.mu.Lock()
-		st.Snapshot = h.state.Snapshot
-		h.mu.Unlock()
-		st.Error = err.Error()
+		if _, ok := errors.AsType[*PartialError](err); ok {
+			st.Notice = err.Error()
+		} else {
+			h.mu.Lock()
+			st.Snapshot, st.FailedPanes, st.FailedWorkspaces = h.state.Snapshot, h.state.FailedPanes, h.state.FailedWorkspaces
+			h.mu.Unlock()
+			st.Error = err.Error()
+		}
 	}
 	st.Routes = h.loadRoutes(st.Snapshot)
 	b, _ := json.Marshal(st)
@@ -413,12 +471,13 @@ func (h *Hub) loadRoutes(snap herdr.Snapshot) []RouteView {
 			starts = append(starts, *p.Cwd)
 		}
 	}
+	owner, owned := h.client.(RouteOwner)
 	dirs := slices.Clone(h.routeDirs)
-	for _, d := range route.Find(starts) {
-		if !slices.Contains(dirs, d) {
-			dirs = append(dirs, d)
-		}
+	if owned {
+		running := owner.RouteDirs()
+		dirs, starts = addDirs(dirs, running), append(starts, running...)
 	}
+	dirs = addDirs(dirs, route.Find(starts))
 	if len(dirs) > maxRoutes {
 		dirs = dirs[:maxRoutes]
 	}
@@ -449,7 +508,15 @@ func (h *Hub) loadRoutes(snap herdr.Snapshot) []RouteView {
 		cp := *tail.Route
 		cp.Files = listRouteFiles(d)
 		r := &cp
-		out = append(out, RouteView{Route: r, ID: routeID(r.Dir, r.Name), Live: isLive(r, panes, agentAt, claimed),
+		var live, unknown bool
+		if owned {
+			team := owner.RouteTeam(r.Dir)
+			live, unknown = len(team.Members) > 0, team.Unknown
+			placeTeam(r, team.Members)
+		} else {
+			live = isLive(r, panes, agentAt, claimed)
+		}
+		out = append(out, RouteView{Route: r, ID: routeID(r.Dir, r.Name), Live: live, LiveUnknown: unknown,
 			OlderRunState: tail.Total - len(r.RunState), RunStateFrom: tail.From(), History: tail.History(), tail: tail})
 	}
 	for d := range h.routes {
@@ -458,6 +525,30 @@ func (h *Hub) loadRoutes(snap herdr.Snapshot) []RouteView {
 		}
 	}
 	return out
+}
+
+// addDirs appends the folders that are not in the list yet, by any path.
+func addDirs(dirs, more []string) []string {
+	if len(dirs) == 0 {
+		return more
+	}
+	real := func(d string) string {
+		if p, err := filepath.EvalSymlinks(d); err == nil {
+			return p
+		}
+		return filepath.Clean(d)
+	}
+	seen := map[string]bool{}
+	for _, d := range dirs {
+		seen[real(d)] = true
+	}
+	for _, d := range more {
+		if p := real(d); !seen[p] {
+			seen[p] = true
+			dirs = append(dirs, d)
+		}
+	}
+	return dirs
 }
 
 // listRouteFiles lists a route folder's files for a view; tests count the

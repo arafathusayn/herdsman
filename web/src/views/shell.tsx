@@ -4,7 +4,7 @@ import { map } from "@reactre/core/features/lists";
 import { Icon, Logo } from "../components/icons.tsx";
 import { ThemeSwitch } from "../components/theme-switch.tsx";
 import { icons } from "../icons.ts";
-import { checklistCounts, routeFor, routeLabel, statusLabel, workspaceGroups } from "../model.ts";
+import { checklistCounts, notLive, routeFor, routeLabel, statusLabel, workspaceGroups } from "../model.ts";
 import { pages } from "../pages/index.tsx";
 import { isMac, paletteKeys, sidebarKeys } from "../palette.tsx";
 import type { App } from "../store.ts";
@@ -101,7 +101,7 @@ export function Topbar(props: TopbarProps) {
       </Show>
       <Show when={props.app.server?.error}>
         <span class="conn" title={props.app.server?.error}>
-          herdr unreachable
+          {`${props.app.server?.backend ?? "herdr"} unreachable`}
         </span>
       </Show>
       <Show when={!props.app.connected && !!props.app.server}>
@@ -136,7 +136,7 @@ function RouteLink(props: {
   const tip = memo(() =>
     [
       props.route.title || props.route.name,
-      props.route.live ? "running" : "not running",
+      props.route.live ? "running" : notLive(props.route),
       progress(props.route) && `${progress(props.route)} checklist lines done`,
     ]
       .filter(Boolean)
@@ -263,7 +263,7 @@ function SidebarRoutes(props: { app: App; server: State; actions: SidebarActions
         <h3>Workspaces</h3>
         <button
           class="nav-new"
-          title="New route: start an orchestrator or an adjutant in a new herdr tab"
+          title="New route: preview it, then start it from a terminal"
           onClick={() => props.actions.newRoute()}
         >
           <Icon paths={icons.plus} />
