@@ -139,6 +139,7 @@ const maxCount = 1 << 50
 var (
 	errCount = errors.New("a number of tokens cannot be right")
 	errTime  = errors.New("a time in the metrics cannot be right")
+	errStart = errors.New("a running total does not say when it began, so nobody can tell what is new in it")
 	errType  = errors.New("the status line has a value of another type")
 )
 
@@ -232,6 +233,9 @@ func parseNumbers(raw []byte, metric, kindKey string, kinds map[string]usage.Kin
 						return nil, err
 					}
 					if ok {
+						if running && n.Start.IsZero() {
+							return nil, errStart
+						}
 						n.Running = running
 						out = append(out, n)
 					}

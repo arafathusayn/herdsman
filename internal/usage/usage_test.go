@@ -354,32 +354,26 @@ func TestAConflictDropsAReadingThatWaits(t *testing.T) {
 	}
 }
 
-// A total that leaves its start out goes on from the one before it.
+// Nobody can tell whether such a total goes on or began again. It is refused, and
+// the next one that says when it began has it all.
 func TestATotalWithoutItsStart(t *testing.T) {
-	for name, c := range map[string]struct {
-		counts []int64
-		starts []int // which run it says that it is of, 0 for none
-		want   int64
-	}{
-		"left out once":           {[]int64{10, 15, 20}, []int{1, 0, 1}, 20},
-		"left out always":         {[]int64{10, 15, 20}, []int{0, 0, 0}, 20},
-		"begun again":             {[]int64{10, 4, 6}, []int{1, 0, 0}, 16},
-		"another run after a gap": {[]int64{10, 15, 17}, []int{1, 0, 2}, 32},
-	} {
-		b := newBench(t)
-		b.personal = true
-		s, start := b.begin("codex"), b.now
-		for i, count := range c.counts {
-			b.now = b.now.Add(time.Second)
-			raw := string(usagetest.Codex(2, usagetest.Point{Kind: "total", Count: count, Start: start.Add(time.Duration(c.starts[i])), End: b.now}))
-			if c.starts[i] == 0 {
-				raw = strings.Replace(raw, `"startTimeUnixNano"`, `"other"`, 1)
+	b := newBench(t)
+	b.personal = true
+	s, start := b.begin("codex"), b.now
+	for _, count := range []int64{10, 15, 20} {
+		b.now = b.now.Add(time.Second)
+		raw := string(usagetest.Codex(2, usagetest.Point{Kind: "total", Count: count, Start: start, End: b.now}))
+		if count == 15 {
+			var bad *usage.BadMessageError
+			if err := b.tracker.Metrics(s, []byte(strings.Replace(raw, `"startTimeUnixNano"`, `"other"`, 1))); !errors.As(err, &bad) {
+				t.Errorf("it was taken: %v", err)
 			}
-			b.must(b.tracker.Metrics(s, []byte(raw)))
+			continue
 		}
-		if total, complete := b.tokens(); total != c.want || !complete {
-			t.Errorf("%s: %d, %v", name, total, complete)
-		}
+		b.must(b.tracker.Metrics(s, []byte(raw)))
+	}
+	if total, complete := b.tokens(); total != 20 || !complete {
+		t.Errorf("%d, %v", total, complete)
 	}
 }
 

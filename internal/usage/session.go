@@ -131,14 +131,8 @@ func (s *session) fresh(numbers []Number) (out, lost []Number) {
 			case known && !n.End.After(last.End):
 				continue // The later total has it.
 			}
-			// Without both starts, only a lower total shows that it began again.
-			unsure := n.Start.IsZero() || last.Start.IsZero()
-			same := known && (n.Start.Equal(last.Start) && !unsure || unsure && n.Count >= last.Count)
-			if same && n.Start.IsZero() {
-				n.Start = last.Start
-			}
 			s.counters[n.Counter] = n
-			if same {
+			if known && n.Start.Equal(last.Start) {
 				n.Count = max(0, n.Count-last.Count)
 			}
 			out = append(out, n)
