@@ -1,5 +1,6 @@
 // Package attach works out how a tool starts so that it reports to the receiver
-// on this machine. It only computes: it reads no file and starts nothing.
+// on this machine. It only computes: it reads and writes no file, and starts
+// nothing.
 //
 // The secret of the session is in the environment of the tool alone. It is in no
 // argument, no address and no settings, which other programs can show or log.
@@ -17,12 +18,14 @@ var (
 	ErrOwnTelemetry = errors.New("the tool already has telemetry settings of its own")
 	ErrUnreadable   = errors.New("the settings that the tool is started with cannot be read")
 	ErrTool         = errors.New("this tool cannot report from here")
+	ErrMode         = errors.New("the tool is started in a mode that leaves settings out")
 )
 
 // Target is what the tool reports to.
 type Target struct {
 	URL    string // without a slash at the end
 	Secret string // of this session
+	File   string // where the settings of Claude Code go
 }
 
 // Found is what the person has set in the tool's own files.
@@ -36,6 +39,9 @@ type Found struct {
 type Start struct {
 	Args []string
 	Env  []string
+	// Settings is what has to be in Target.File before the tool starts. It can
+	// have private values of the person, so it is not an argument.
+	Settings []byte
 }
 
 // Attach returns the start that reports. The one that it was given stays as it
@@ -45,10 +51,11 @@ func Attach(service string, s Start, found Found, to Target, readFile func(strin
 		return Start{}, ErrOwnTelemetry
 	}
 	var args []string
+	var settings []byte
 	var err error
 	switch service {
 	case "claude":
-		args, err = claude(s.Args, found, to, readFile)
+		args, settings, err = claude(s.Args, found, to, readFile)
 	case "codex":
 		args, err = codex(s.Args, to)
 	default:
@@ -57,11 +64,13 @@ func Attach(service string, s Start, found Found, to Target, readFile func(strin
 	if err != nil {
 		return Start{}, err
 	}
-	env := append(slices.Clone(s.Env), headersVariable+"="+sessionHeader+"="+to.Secret)
+	// Of a variable that is there twice, a program can see the first.
+	env := slices.DeleteFunc(slices.Clone(s.Env), func(v string) bool { return strings.HasPrefix(v, sessionVariable+"=") })
+	env = append(env, headersVariable+"="+sessionHeader+"="+to.Secret)
 	if service == "claude" {
 		env = append(env, sessionVariable+"="+to.Secret)
 	}
-	return Start{Args: args, Env: env}, nil
+	return Start{Args: args, Env: env, Settings: settings}, nil
 }
 
 const (
@@ -80,11 +89,20 @@ func TelemetryVariable(assignment string) bool {
 	return strings.HasPrefix(name, "OTEL_") || strings.HasPrefix(name, "CLAUDE_CODE_ENABLE_TELEMETRY") || strings.HasPrefix(name, "CLAUDE_CODE_OTEL_")
 }
 
+// end is where the options end.
+func end(args []string) int {
+	if at := slices.Index(args, "--"); at >= 0 {
+		return at
+	}
+	return len(args)
+}
+
 // option finds the last use of an option before "--": where it is, how many
 // arguments it takes up, and its value.
 func option(args []string, names ...string) (at, width int, value string) {
 	at = -1
-	for i := 0; i < len(args) && args[i] != "--"; i++ {
+	args = args[:end(args)]
+	for i := 0; i < len(args); i++ {
 		name, joined, isJoined := strings.Cut(args[i], "=")
 		switch {
 		case !slices.Contains(names, name):

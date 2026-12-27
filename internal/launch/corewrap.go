@@ -42,6 +42,8 @@ type WrapRequest struct {
 	Intent   string `json:"intent"`
 	// Reason says why a launch failed, for WrapFailed.
 	Reason string `json:"reason,omitempty"`
+	// Reports says, for WrapRegister, that this harness can report its usage.
+	Reports bool `json:"reports,omitempty"`
 }
 
 // WrapReply is the daemon's answer to one request.
@@ -49,6 +51,8 @@ type WrapReply struct {
 	OK         bool            `json:"ok"`
 	Error      string          `json:"error,omitempty"`
 	Descriptor *CoreDescriptor `json:"descriptor,omitempty"`
+	// MayReport comes with the descriptor when usage is reported here.
+	MayReport bool `json:"may_report,omitempty"`
 	// Reporting comes with a registration when the harness reports its usage. It
 	// is in no record and no log, because it has a secret.
 	Reporting *Reporting `json:"reporting,omitempty"`
@@ -59,6 +63,8 @@ type Reporting struct {
 	Service string `json:"service"`
 	URL     string `json:"url"`
 	Secret  string `json:"secret"`
+	// File is a private place for settings of this harness.
+	File string `json:"file,omitempty"`
 }
 
 // Exit codes of the core wrapper. Every failure exits with one of them, which
@@ -92,10 +98,14 @@ type Wrapper struct {
 	// VerifySandbox is installed by the executable's server wiring. A
 	// restricted descriptor is refused when no verifier is configured.
 	VerifySandbox func(ctx context.Context, binary, cwd string, env, config, args []string) error
-	// Report changes the arguments and the environment of a harness so that it
-	// reports its usage. When it cannot, the harness starts as it was.
-	Report func(to Reporting, cwd string, args, env []string) (newArgs, newEnv []string, err error)
+	// Report looks whether a harness can report its usage, and returns what
+	// changes its arguments and its environment for that. When either fails, the
+	// harness starts as it was.
+	Report func(kind, cwd string, args, env []string) (ReportFunc, error)
 }
+
+// ReportFunc gives the arguments and the environment that report to a place.
+type ReportFunc func(to Reporting) (args, env []string, err error)
 
 func (w *Wrapper) defaults() {
 	if w.Environ == nil {
@@ -166,6 +176,10 @@ func (c wrapConn) call(req WrapRequest) (WrapReply, error) {
 func (w *Wrapper) fail(code int, format string, args ...any) int {
 	fmt.Fprintf(w.Stderr, "herdsman launch: "+format+"\n", args...)
 	return code
+}
+
+func (w *Wrapper) notReported(err error) {
+	fmt.Fprintf(w.Stderr, "herdsman launch: this session does not report usage: %v\n", err)
 }
 
 func (w *Wrapper) dial(ctx context.Context) (net.Conn, error) {
@@ -243,9 +257,19 @@ func (w *Wrapper) Main(ctx context.Context) int {
 		}
 	}
 
+	// Whoever does not report must not count as one who does, so this is known
+	// before the registration. A restricted launch runs exactly what was verified.
+	var report ReportFunc
+	if rep.MayReport && w.Report != nil && len(d.Sandbox) == 0 {
+		if report, err = w.Report(d.Kind, d.Cwd, d.Harness[1:], env); err != nil {
+			report = nil
+			w.notReported(err)
+		}
+	}
+
 	// Moment two: the daemon checks the peer again and records it as the
 	// execution's process evidence.
-	rep, err = c.call(WrapRequest{Op: WrapRegister, Intent: w.Intent})
+	rep, err = c.call(WrapRequest{Op: WrapRegister, Intent: w.Intent, Reports: report != nil})
 	if err != nil {
 		return w.fail(ExitConnection, "register: %v", err)
 	}
@@ -254,12 +278,11 @@ func (w *Wrapper) Main(ctx context.Context) int {
 	}
 	_ = nc.Close()
 	argv := d.Argv()
-	// A restricted launch runs exactly what was verified.
-	if rep.Reporting != nil && w.Report != nil && len(d.Sandbox) == 0 {
-		if args, with, err := w.Report(*rep.Reporting, d.Cwd, argv[1:], env); err == nil {
+	if rep.Reporting != nil && report != nil {
+		if args, with, err := report(*rep.Reporting); err == nil {
 			argv, env = append([]string{argv[0]}, args...), with
 		} else {
-			fmt.Fprintf(w.Stderr, "herdsman launch: this session does not report usage: %v\n", err)
+			w.notReported(err)
 		}
 	}
 	if err := w.Exec(d.Harness[0], argv, env); err != nil {

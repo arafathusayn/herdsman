@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 
 	"github.com/arafathusayn/herdsman/internal/coreview"
@@ -66,17 +65,28 @@ func runLaunch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 // reportUsage joins what the person has in the tool's own files with where the
 // session reports to.
-func reportUsage(to launch.Reporting, cwd string, args, env []string) (newArgs, newEnv []string, err error) {
-	found, err := toolfiles.System().Find(to.Service, cwd, env)
+func reportUsage(kind, cwd string, args, env []string) (launch.ReportFunc, error) {
+	found, err := toolfiles.System().Find(kind, cwd, env)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	read := func(name string) ([]byte, error) {
 		if !filepath.IsAbs(name) {
 			name = filepath.Join(cwd, name)
 		}
-		return os.ReadFile(name)
+		return toolfiles.Read(name)
 	}
-	start, err := attach.Attach(to.Service, attach.Start{Args: args, Env: env}, found, attach.Target{URL: to.URL, Secret: to.Secret}, read)
-	return start.Args, start.Env, err
+	start := func(to attach.Target) (attach.Start, error) {
+		return attach.Attach(kind, attach.Start{Args: args, Env: env}, found, to, read)
+	}
+	if _, err := start(attach.Target{}); err != nil {
+		return nil, err
+	}
+	return func(to launch.Reporting) ([]string, []string, error) {
+		s, err := start(attach.Target{URL: to.URL, Secret: to.Secret, File: to.File})
+		if err == nil && s.Settings != nil {
+			err = toolfiles.Write(to.File, s.Settings)
+		}
+		return s.Args, s.Env, err
+	}, nil
 }

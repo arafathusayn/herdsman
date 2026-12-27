@@ -211,7 +211,7 @@ func (c *coreRuntime) launchRegistrar() (*core.Registrar, error) {
 	if c.cfg.Peer != nil {
 		reg.Peer = c.cfg.Peer
 	}
-	reg.Reporting = c.d.reportUsage
+	reg.MayReport, reg.Reporting = c.d.mayReportUsage, c.d.reportUsage
 	c.registrar = reg
 	c.d.bg.Add(1)
 	go func() {
@@ -304,9 +304,6 @@ func (c *coreRuntime) restricted(repo, _ string) bool {
 // RuntimeEvent contract. A lost or finished execution returns its notices,
 // and every finding is a gate change the notice waits look at again.
 func (c *coreRuntime) emit(ev core.Event) {
-	if ev.Kind == core.EventExecutionFinished || ev.Kind == core.EventExecutionLost {
-		c.d.usage.end(ev.Execution)
-	}
 	c.d.publishRuntime(&daemonv1.RuntimeEvent{Kind: ev.Kind, Repo: ev.Repo, Route: ev.Route, ExecutionId: ev.Execution, Detail: ev.Detail, Time: ev.At.UnixMilli()})
 	svc := c.d.noticeSvc()
 	if svc == nil {
@@ -443,7 +440,15 @@ func (s storeRecords) Put(_ context.Context, e runtime.Execution) (runtime.Execu
 	if err != nil {
 		return runtime.Execution{}, err
 	}
-	return executionOf(got), nil
+	// Every end is written here, a stop by herdsman too.
+	e = executionOf(got)
+	if ended(e) {
+		s.d.usage.end(e.ID)
+	}
+	if over(e) {
+		_ = os.Remove(s.d.usageFile(e.ID))
+	}
+	return e, nil
 }
 
 // ByIntent implements core.Records.

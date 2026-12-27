@@ -5,7 +5,9 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/arafathusayn/herdsman/internal/usage/attach"
 	"github.com/arafathusayn/herdsman/internal/usage/toolfiles"
@@ -27,6 +29,7 @@ func TestFind(t *testing.T) {
 		"another config folder":  {service: "claude", files: map[string]string{"home/.claude/settings.json": `{"env":{"OTEL_X":"1"}}`, "other/settings.json": `{}`}, env: map[string]string{"CLAUDE_CONFIG_DIR": "other"}},
 		"their telemetry":        {service: "claude", files: map[string]string{"home/.claude/settings.json": `{"env":{"CLAUDE_CODE_ENABLE_TELEMETRY":"1"}}`}, want: attach.Found{Telemetry: true}},
 		"their headers":          {service: "claude", files: map[string]string{"home/.claude/settings.json": `{"otelHeadersHelper":"x"}`}, want: attach.Found{Telemetry: true}},
+		"no headers":             {service: "claude", files: map[string]string{"home/.claude/settings.json": `{"otelHeadersHelper":null}`}},
 		"the administrator's":    {service: "claude", files: map[string]string{"etc/claude/managed-settings.d/a.json": `{"env":{"OTEL_X":"1"}}`}, want: attach.Found{Telemetry: true}},
 		"a repository's line":    {service: "claude", files: map[string]string{"home/repo/.claude/settings.json": line}, want: attach.Found{KeepLine: true}},
 		"an administrator's too": {service: "claude", files: map[string]string{"etc/claude/managed-settings.json": line}, want: attach.Found{KeepLine: true}},
@@ -69,5 +72,57 @@ func TestFind(t *testing.T) {
 				t.Errorf("%+v, %v", got, err)
 			}
 		})
+	}
+}
+
+// The folder of the session is without links, and the home folder has one.
+func TestTheLineIsThePersonsThroughALink(t *testing.T) {
+	root := t.TempDir()
+	home, link := filepath.Join(root, "home"), filepath.Join(root, "link")
+	repo := filepath.Join(home, "repo")
+	for _, dir := range []string{repo, filepath.Join(home, ".claude")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(os.Symlink(home, link), os.WriteFile(filepath.Join(home, ".claude", "settings.json"), []byte(line), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := toolfiles.Finder{ClaudeManaged: root, CodexManaged: root}.Find("claude", repo, []string{"HOME=" + link})
+	if err != nil || got.KeepLine || got.StatusLine == nil {
+		t.Errorf("%+v, %v", got, err)
+	}
+}
+
+func TestAPipeIsNotWaitedFor(t *testing.T) {
+	home := t.TempDir()
+	if err := errors.Join(os.Mkdir(filepath.Join(home, ".codex"), 0o700), syscall.Mkfifo(filepath.Join(home, ".codex", "unused.toml"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := toolfiles.Finder{ClaudeManaged: home, CodexManaged: home}.Find("codex", home, []string{"HOME=" + home})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, attach.ErrUnreadable) {
+			t.Error(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("it waits")
+	}
+}
+
+func TestWriteIsPrivateAndReplacesNothing(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "s.json")
+	if err := toolfiles.Write(file, []byte("a")); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(file); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("%v, %v", info, err)
+	}
+	if err := toolfiles.Write(file, []byte("b")); err == nil {
+		t.Error("it replaced a file")
 	}
 }

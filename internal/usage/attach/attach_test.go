@@ -13,7 +13,7 @@ import (
 
 const secret = "5ec2e7"
 
-var target = attach.Target{URL: "http://127.0.0.1:4777", Secret: secret}
+var target = attach.Target{URL: "http://127.0.0.1:4777", Secret: secret, File: "/private/s.json"}
 
 func noFile(string) ([]byte, error) { return nil, os.ErrNotExist }
 
@@ -28,11 +28,11 @@ type claudeSettings struct {
 	}
 }
 
-// settingsOf reads the --settings of a start.
+// settingsOf reads the settings of a start, which are in its file.
 func settingsOf(t *testing.T, s attach.Start) (c claudeSettings) {
 	t.Helper()
 	at := slices.Index(s.Args, "--settings")
-	if at < 0 || json.Unmarshal([]byte(s.Args[at+1]), &c) != nil {
+	if at < 0 || s.Args[at+1] != target.File || json.Unmarshal(s.Settings, &c) != nil {
 		t.Fatalf("%q", s.Args)
 	}
 	return c
@@ -45,7 +45,7 @@ func TestTheSecretIsOnlyInTheEnvironment(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(strings.Join(got.Args, " "), secret) {
+		if strings.Contains(strings.Join(got.Args, " ")+string(got.Settings), secret) {
 			t.Errorf("%s: %q", service, got.Args)
 		}
 		want := []string{"A=b", "OTEL_EXPORTER_OTLP_METRICS_HEADERS=x-herdsman-session=" + secret}
@@ -76,6 +76,9 @@ func TestClaudeCombinesTheSettings(t *testing.T) {
 			t.Fatal(err)
 		}
 		c := settingsOf(t, got)
+		if strings.Contains(strings.Join(got.Args, " "), "opus") {
+			t.Errorf("their settings are arguments: %q", got.Args)
+		}
 		if len(got.Args) != 4 || got.Args[0] != "-p" || got.Args[3] != "hi" {
 			t.Errorf("%q", got.Args)
 		}
@@ -111,13 +114,28 @@ func TestAStartThatStaysAsItIs(t *testing.T) {
 		"codex, in the word":     {"codex", start(`-cotel.exporter="none"`), attach.Found{}, attach.ErrOwnTelemetry},
 		"codex, quoted":          {"codex", start("-c", `"otel" . 'exporter'="none"`), attach.Found{}, attach.ErrOwnTelemetry},
 		"codex, the whole table": {"codex", start("-c", `otel={environment="x"}`), attach.Found{}, attach.ErrUnreadable},
+		"codex, a profile's":     {"codex", start("-c", `profiles.work.otel.exporter="none"`), attach.Found{}, attach.ErrOwnTelemetry},
+		"codex, its table":       {"codex", start("-c", `profiles.work.otel={}`), attach.Found{}, attach.ErrUnreadable},
+		"claude, restricted":     {"claude", start("--restricted"), attach.Found{}, attach.ErrMode},
+		"claude, some sources":   {"claude", start("--setting-sources", "project"), attach.Found{}, attach.ErrMode},
+		"claude, joined sources": {"claude", start("--setting-sources=project"), attach.Found{}, attach.ErrMode},
+		"claude, bare":           {"claude", start("--bare"), attach.Found{}, attach.ErrMode},
+		"claude, safe":           {"claude", start("--safe-mode"), attach.Found{}, attach.ErrMode},
 		"another tool":           {"gemini", start(), attach.Found{}, attach.ErrTool},
 	} {
-		if got, err := attach.Attach(c.service, c.start, c.found, target, noFile); !errors.Is(err, c.want) || got.Args != nil || got.Env != nil {
+		if got, err := attach.Attach(c.service, c.start, c.found, target, noFile); !errors.Is(err, c.want) || got.Args != nil || got.Env != nil || got.Settings != nil {
 			t.Errorf("%s: %+v, %v", name, got, err)
 		}
 	}
 	if _, err := attach.Attach("codex", start("-c", `otel.environment="x"`, "-c", "model=x"), attach.Found{}, target, noFile); err != nil {
 		t.Errorf("an option that does not say where telemetry goes: %v", err)
+	}
+}
+
+// A program can see the first of two variables with one name.
+func TestAnOldSessionIsNotKept(t *testing.T) {
+	got, err := attach.Attach("claude", attach.Start{Env: []string{"HERDSMAN_USAGE_SESSION=old", "A=b"}}, attach.Found{}, target, noFile)
+	if err != nil || slices.Contains(got.Env, "HERDSMAN_USAGE_SESSION=old") || !slices.Contains(got.Env, "HERDSMAN_USAGE_SESSION="+secret) {
+		t.Errorf("%q, %v", got.Env, err)
 	}
 }

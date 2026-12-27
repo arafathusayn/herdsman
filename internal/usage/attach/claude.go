@@ -3,12 +3,16 @@ package attach
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"strings"
 )
 
 // claude puts its settings into the one --settings option that counts, which is
 // the last one.
-func claude(args []string, found Found, to Target, readFile func(string) ([]byte, error)) ([]string, error) {
+func claude(args []string, found Found, to Target, readFile func(string) ([]byte, error)) ([]string, []byte, error) {
+	if slices.ContainsFunc(args[:end(args)], leavesOut) {
+		return nil, nil, ErrMode
+	}
 	settings := map[string]json.RawMessage{}
 	at, width, given := option(args, "--settings")
 	if at >= 0 {
@@ -16,27 +20,27 @@ func claude(args []string, found Found, to Target, readFile func(string) ([]byte
 		if !strings.HasPrefix(strings.TrimSpace(given), "{") {
 			var err error
 			if raw, err = readFile(given); err != nil {
-				return nil, ErrUnreadable
+				return nil, nil, ErrUnreadable
 			}
 		}
 		if json.Unmarshal(raw, &settings) != nil || settings == nil {
-			return nil, ErrUnreadable
+			return nil, nil, ErrUnreadable
 		}
 	}
 	env := map[string]string{}
 	if raw, ok := settings["env"]; ok && json.Unmarshal(raw, &env) != nil {
-		return nil, ErrUnreadable
+		return nil, nil, ErrUnreadable
 	}
 	if env == nil {
 		env = map[string]string{}
 	}
 	for name := range env {
 		if TelemetryVariable(name) {
-			return nil, ErrOwnTelemetry
+			return nil, nil, ErrOwnTelemetry
 		}
 	}
 	if raw, ok := settings["otelHeadersHelper"]; ok && string(raw) != "null" {
-		return nil, ErrOwnTelemetry
+		return nil, nil, ErrOwnTelemetry
 	}
 	for name, value := range map[string]string{
 		"CLAUDE_CODE_ENABLE_TELEMETRY":        "1",
@@ -55,22 +59,28 @@ func claude(args []string, found Found, to Target, readFile func(string) ([]byte
 	var err error
 	if has || !found.KeepLine {
 		if settings["statusLine"], err = statusLine(line, to, "{session_id, rate_limits}"); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if settings["env"], err = plainJSON(env); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	merged, err := plainJSON(settings)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if at < 0 {
-		return append([]string{"--settings", string(merged)}, args...), nil
+		return append([]string{"--settings", to.File}, args...), merged, nil
 	}
-	out := append([]string{}, args[:at]...)
-	out = append(out, "--settings", string(merged))
-	return append(out, args[at+width:]...), nil
+	out := append(slices.Clone(args[:at]), "--settings", to.File)
+	return append(out, args[at+width:]...), merged, nil
+}
+
+// leavesOut finds the options with which Claude Code does not read all of the
+// person's files. A status line from one of them must not come back through ours.
+func leavesOut(arg string) bool {
+	name, _, _ := strings.Cut(arg, "=")
+	return slices.Contains([]string{"--setting-sources", "--restricted", "--bare", "--safe-mode"}, name)
 }
 
 // statusLine puts herdsman's command around the person's. Their other fields,
@@ -85,7 +95,7 @@ func statusLine(raw json.RawMessage, to Target, send string) (json.RawMessage, e
 			return nil, ErrUnreadable
 		}
 	}
-	command, err := plainJSON("sh -c " + quote(lineScript) + " herdsman " + quote(to.URL+"/line") + " " + quote(theirs) + " " + quote(send))
+	command, err := plainJSON("/bin/sh -c " + quote(lineScript) + " herdsman " + quote(to.URL+"/line") + " " + quote(theirs) + " " + quote(send))
 	if err != nil {
 		return nil, err
 	}

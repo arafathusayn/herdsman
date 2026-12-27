@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"errors"
 	"io/fs"
 	"net/http"
 	"os"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/launch"
+	"github.com/arafathusayn/herdsman/internal/runtime"
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
 	"github.com/arafathusayn/herdsman/internal/runtime/core/coretest"
 	"github.com/arafathusayn/herdsman/internal/usage/attach"
@@ -25,9 +27,11 @@ func startOnCore(t *testing.T, settings *configv1.Usage, signedIn bool) (*harnes
 	h, w := newCoreHarnessWith(t, func(cfg *Config) {
 		cfg.Usage = func() (*configv1.Usage, error) { return settings, nil }
 	})
-	w.Report = func(to launch.Reporting, _ string, args, env []string) ([]string, []string, error) {
-		s, err := attach.Attach(to.Service, attach.Start{Args: args, Env: env}, attach.Found{}, attach.Target{URL: to.URL, Secret: to.Secret}, os.ReadFile)
-		return s.Args, s.Env, err
+	w.Report = func(kind, _ string, args, env []string) (launch.ReportFunc, error) {
+		return func(to launch.Reporting) ([]string, []string, error) {
+			s, err := attach.Attach(kind, attach.Start{Args: args, Env: env}, attach.Found{}, attach.Target{URL: to.URL, Secret: to.Secret, File: to.File}, os.ReadFile)
+			return s.Args, s.Env, errors.Join(err, os.WriteFile(to.File, s.Settings, 0o600))
+		}, nil
 	}
 	if signedIn {
 		if err := store.SignInUsage(h.d.acctDB, store.UsagePerson{Issuer: "https://id.example", Subject: "ada", SignedIn: h.clock.Now()}); err != nil {
@@ -99,9 +103,32 @@ func TestAStartOnCoreReportsUntilItEnds(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	h.d.coreRT().emit(core.Event{Kind: core.EventExecutionFinished, Execution: row.ID, At: h.clock.Now()})
+	file := h.d.usageFile(row.ID)
+	if !slices.Contains(w.Execed(row.LaunchIntent), file) {
+		t.Errorf("its settings are not in %s: %q", file, w.Execed(row.LaunchIntent))
+	}
+	// A start of the daemon keeps what runs, and removes what does not.
+	stray := h.d.usageFile("gone")
+	if err := os.WriteFile(stray, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.d.sweepUsageFiles()
+	if _, err := os.Stat(file); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(stray); err == nil {
+		t.Error("a file that nobody uses is still there")
+	}
+	// A stop by herdsman ends it.
+	p := h.d.coreRT().provider(w.Core.Socket)
+	if _, err := p.Stop(t.Context(), runtime.Target{ExecutionID: row.ID}); err != nil {
+		t.Fatal(err)
+	}
 	if got := u.post(secret, "line", line); got != http.StatusNotFound {
 		t.Errorf("after its end: %d", got)
+	}
+	if _, err := os.Stat(file); err == nil {
+		t.Error("its settings are still there")
 	}
 }
 

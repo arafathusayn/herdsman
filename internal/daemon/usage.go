@@ -1,8 +1,10 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/launch"
+	"github.com/arafathusayn/herdsman/internal/runtime"
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
 	"github.com/arafathusayn/herdsman/internal/usage"
 	"github.com/arafathusayn/herdsman/internal/usage/outbox"
@@ -139,6 +142,56 @@ func (u *usageReceiver) forget() {
 	clear(u.sessions)
 }
 
+// mayReportUsage says whether a launch could report, before it is registered.
+func (d *Daemon) mayReportUsage(l core.Launch) bool {
+	d.usage.mu.Lock()
+	defer d.usage.mu.Unlock()
+	return d.usage.mayReport(l)
+}
+
+func (u *usageReceiver) mayReport(l core.Launch) bool {
+	return u.server != nil && slices.Contains(u.rules.Load().Services, l.Kind) && startsTool(l, u.containers)
+}
+
+// usageFile is where an execution's settings for its tool are. The tool can read
+// them again at any time, so they stay as long as it runs.
+func (d *Daemon) usageFile(execution string) string {
+	return filepath.Join(d.daemonDir(), "usage-settings", execution+".json")
+}
+
+// ended says whether the tool of an execution runs no more, as far as is known.
+func ended(e runtime.Execution) bool {
+	return e.Desired == runtime.DesiredStopped || slices.Contains([]runtime.Process{runtime.ProcessFinished, runtime.ProcessLost, runtime.ProcessReplaced}, e.Observation.Process)
+}
+
+// over says whether the tool of an execution is certainly gone. One that is lost
+// can still run, and read its settings.
+func over(e runtime.Execution) bool {
+	return e.Desired == runtime.DesiredStopped || e.Observation.Process == runtime.ProcessFinished
+}
+
+// sweepUsageFiles removes the settings of executions that ended while no daemon
+// was there.
+func (d *Daemon) sweepUsageFiles() {
+	files, err := filepath.Glob(d.usageFile("*"))
+	if err != nil || len(files) == 0 {
+		return
+	}
+	all, err := storeRecords{d}.List(context.Background(), "", "")
+	if err != nil {
+		return // The next start does it.
+	}
+	keep := map[string]bool{}
+	for _, e := range all {
+		keep[d.usageFile(e.ID)] = !over(e)
+	}
+	for _, file := range files {
+		if !keep[file] {
+			_ = os.Remove(file)
+		}
+	}
+}
+
 // reportUsage begins a session for an execution that is about to start its tool.
 // It returns nil when that one does not report.
 func (d *Daemon) reportUsage(l core.Launch) (*launch.Reporting, func()) {
@@ -146,7 +199,12 @@ func (d *Daemon) reportUsage(l core.Launch) (*launch.Reporting, func()) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	nothing := func() {}
-	if u.server == nil || u.tracker == nil || !startsTool(l, u.containers) {
+	if !u.mayReport(l) {
+		return nil, nothing
+	}
+	file := d.usageFile(l.Execution)
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		d.logf("usage: %s starts without reporting: %v", l.AgentName, err)
 		return nil, nothing
 	}
 	secret, err := u.tracker.Begin(l.Kind)
@@ -163,7 +221,7 @@ func (d *Daemon) reportUsage(l core.Launch) (*launch.Reporting, func()) {
 		u.sessions = map[string]string{}
 	}
 	u.sessions[l.Execution] = secret
-	return &launch.Reporting{Service: l.Kind, URL: fmt.Sprintf("http://%s:%d", receiver.Host, u.port), Secret: secret}, func() { u.end(l.Execution) }
+	return &launch.Reporting{Service: l.Kind, URL: fmt.Sprintf("http://%s:%d", receiver.Host, u.port), Secret: secret, File: file}, func() { u.end(l.Execution) }
 }
 
 // startsTool says whether a launch runs the tool itself. A program that runs it

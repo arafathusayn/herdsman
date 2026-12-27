@@ -20,10 +20,7 @@ func codex(args []string, to Target) ([]string, error) {
 		}
 		rest = append(slices.Clone(rest[:at]), rest[at+width:]...)
 	}
-	for _, arg := range rest {
-		if arg == "--" {
-			break
-		}
+	for _, arg := range rest[:end(rest)] {
 		// -c with its value in the same word.
 		if value, ok := strings.CutPrefix(arg, "-c"); ok {
 			if err := codexKey(value); err != nil {
@@ -44,10 +41,14 @@ func codex(args []string, to Target) ([]string, error) {
 func codexKey(setting string) error {
 	key, _, _ := strings.Cut(setting, "=")
 	key = strings.NewReplacer(" ", "", "\t", "", `"`, "", "'", "").Replace(key)
+	path := strings.Split(key, ".")
+	at := slices.Index(path, "otel") // a profile can have one too
 	switch {
-	case key == "otel":
+	case at < 0:
+		return nil
+	case at == len(path)-1:
 		return ErrUnreadable // a whole table, with anything in it
-	case strings.HasPrefix(key, "otel.") && (strings.Contains(key, "exporter") || key == "otel.log_user_prompt"):
+	case strings.Contains(path[at+1], "exporter") || path[at+1] == "log_user_prompt":
 		return ErrOwnTelemetry
 	}
 	return nil

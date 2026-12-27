@@ -1,11 +1,12 @@
 // Package toolfiles reads what a person has set in the files of Claude Code and
 // Codex: whether telemetry already goes somewhere, and the status line. It never
-// writes one.
+// writes one of those.
 package toolfiles
 
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/arafathusayn/herdsman/internal/usage/attach"
 )
@@ -45,7 +47,8 @@ func (f Finder) Find(service, cwd string, env []string) (attach.Found, error) {
 
 func (f Finder) claude(cwd string, env []string) (attach.Found, error) {
 	var found attach.Found
-	own := cmpOr(value(env, "CLAUDE_CONFIG_DIR"), inHome(env, ".claude"))
+	cwd = realPath(cwd)
+	own := realPath(cmpOr(value(env, "CLAUDE_CONFIG_DIR"), inHome(env, ".claude")))
 	mine := filepath.Join(own, "settings.json")
 	files := []string{mine, filepath.Join(f.ClaudeManaged, "managed-settings.json")}
 	more, err := filepath.Glob(filepath.Join(f.ClaudeManaged, "managed-settings.d", "*.json"))
@@ -58,7 +61,7 @@ func (f Finder) claude(cwd string, env []string) (attach.Found, error) {
 	}
 	slices.Sort(files)
 	for _, file := range slices.Compact(files) {
-		raw, err := read(file)
+		raw, err := ReadIfThere(file)
 		if err != nil {
 			return attach.Found{}, err
 		}
@@ -73,7 +76,7 @@ func (f Finder) claude(cwd string, env []string) (attach.Found, error) {
 		if json.Unmarshal(raw, &s) != nil {
 			return attach.Found{}, attach.ErrUnreadable
 		}
-		found.Telemetry = found.Telemetry || len(s.Helper) > 0
+		found.Telemetry = found.Telemetry || len(s.Helper) > 0 && string(s.Helper) != "null"
 		for name := range s.Env {
 			found.Telemetry = found.Telemetry || attach.TelemetryVariable(name)
 		}
@@ -109,7 +112,7 @@ func (f Finder) codex(cwd string, env []string) (attach.Found, error) {
 		files = append(files, filepath.Join(dir, ".codex", "config.toml"))
 	}
 	for _, file := range files {
-		raw, err := read(file)
+		raw, err := ReadIfThere(file)
 		if err != nil {
 			return attach.Found{}, err
 		}
@@ -120,29 +123,63 @@ func (f Finder) codex(cwd string, env []string) (attach.Found, error) {
 	return attach.Found{}, nil
 }
 
-// read returns nothing for a file that is not there.
-func read(file string) ([]byte, error) {
-	raw, err := os.ReadFile(file)
-	if errors.Is(err, fs.ErrNotExist) || err != nil && isNotFolder(file) {
-		return nil, nil
-	}
+// maxFile is more than any settings file has.
+const maxFile = 8 << 20
+
+// Read reads a settings file. It never waits, as for a pipe that nobody writes to.
+func Read(file string) ([]byte, error) {
+	f, err := os.OpenFile(file, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return nil, attach.ErrUnreadable
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxFile+1))
+	if err != nil || len(raw) > maxFile {
 		return nil, attach.ErrUnreadable
 	}
 	return raw, nil
 }
 
-// isNotFolder says whether a file cannot be there, because its folder is a file.
-func isNotFolder(file string) bool {
-	info, err := os.Stat(filepath.Dir(file))
-	return err == nil && !info.IsDir()
+// Write makes a file of herdsman's own that only this person can read. It takes
+// the place of nothing.
+func Write(file string, raw []byte) error {
+	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(raw)
+	return errors.Join(err, f.Close())
+}
+
+// ReadIfThere returns nothing for a file that is not there.
+func ReadIfThere(file string) ([]byte, error) {
+	raw, err := Read(file)
+	switch {
+	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
+		return nil, nil
+	case err != nil:
+		return nil, attach.ErrUnreadable
+	}
+	return raw, nil
+}
+
+// realPath is a path without links, so that two names of one folder are the same.
+func realPath(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return filepath.Clean(path)
 }
 
 // parents are the folders from dir upwards that can have a repository's settings.
 // The ones in the home folder are the person's own.
 func parents(dir, home string) (out []string) {
-	for dir = filepath.Clean(dir); ; dir = filepath.Dir(dir) {
-		if dir != filepath.Clean(home) {
+	home = realPath(home)
+	for dir = realPath(dir); ; dir = filepath.Dir(dir) {
+		if dir != home {
 			out = append(out, dir)
 		}
 		if filepath.Dir(dir) == dir {

@@ -41,7 +41,7 @@ func attached(t *testing.T, url, theirs string) (command, variable string) {
 		}
 		found.StatusLine = raw
 	}
-	s, err := attach.Attach("claude", attach.Start{}, found, attach.Target{URL: url, Secret: secret}, noFile)
+	s, err := attach.Attach("claude", attach.Start{}, found, attach.Target{URL: url, Secret: secret, File: target.File}, noFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,12 +57,13 @@ func TestTheStatusLineOfThePersonIsTheSame(t *testing.T) {
 		"colours, a tab, no last newline": `printf '\033[31mred\033[0m\tit%ss 100%%' "'"; exit 13`,
 		"newlines at the end":             `printf 'a\n\n\n'`,
 		"the input itself":                `cat`,
+		"only the shell":                  `read -r x; printf '%s\n' "$x"; exit 13`,
 		"it reads nothing":                `echo hi; echo no >&2; exit 3`,
 		"none":                            ``,
 	} {
 		command, variable := attached(t, nothing.URL, theirs)
 		for _, input := range []string{"{\"session_id\":\"a\\\\n\"}\n\n", `{"x":"100% $HOME \n"}`, "", strings.Repeat("y", 300_000)} {
-			for _, env := range [][]string{{path, variable}, {"PATH=/bin", variable}, {path}} {
+			for _, env := range [][]string{{path, variable}, {"PATH=/bin", variable}, {"PATH=/nowhere", variable}, {path}} {
 				o1, e1, c1 := line(t, theirs, input, env...)
 				o2, e2, c2 := line(t, command, input, env...)
 				if o1 != o2 || e1 != e2 || c1 != c2 {
