@@ -45,6 +45,7 @@ var serverPackages = []string{
 	"internal/context",
 	"internal/automations",
 	"internal/web",
+	"internal/web/webcore",
 	"internal/suggest",
 	"internal/trace",
 	"internal/hooks",
@@ -61,7 +62,7 @@ var serverPackages = []string{
 // serverPackagesPin holds the number of entries in serverPackages, not their
 // names: raise it when the list grows, never lower it. A same-size swap shows
 // only in the diff of the list.
-const serverPackagesPin = 29
+const serverPackagesPin = 30
 
 // wiringFiles run the daemon in-process, so they stay allowed.
 var wiringFiles = []string{
