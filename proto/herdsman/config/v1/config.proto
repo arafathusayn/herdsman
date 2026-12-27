@@ -37,6 +37,7 @@ message Config {
   // Paths of the lists written as empty, in the binary form only.
   reserved 900;
   Runtime runtime = 18;
+  Usage usage = 19;
 }
 
 // Runtime chooses where agents run. The section is strict: an unknown key stops
@@ -404,6 +405,41 @@ enum VolumePolicy {
   VOLUME_POLICY_NEVER = 1;
   VOLUME_POLICY_ON_CLEAN = 2;
   VOLUME_POLICY_ON_TEARDOWN = 3;
+}
+
+// Usage reports to an organisation who uses herdsman and how much of a
+// subscription's limits is used. It is off unless set, and no command uses it
+// yet. The section is strict: an unknown key stops the command. It counts only in
+// the user's own file, or in a file outside every checkout that -c or
+// HERDSMAN_CONFIG names; a repository's file, an entry of [projects] and a
+// variable cannot set it. It holds no secret.
+message Usage {
+  // Whether usage is reported. Unset means off.
+  optional bool enabled = 1;
+  // The OTLP over HTTP base address that receives the reports: https, or http on
+  // this machine.
+  optional string endpoint = 2;
+  // The services whose use is reported: "claude", "codex" and "antigravity".
+  // None unless listed.
+  repeated string services = 3;
+  // The accounts that belong to the organisation, as "claude:<organisation id>".
+  // Any other account counts as personal.
+  repeated string company_accounts = 4;
+  // Launch programs that run the agent in a container.
+  repeated string sandbox_programs = 5;
+  // The port on this machine that receives the numbers of the agents' tools, 1024
+  // to 65535. The default is 14318.
+  optional int32 receiver_port = 6;
+  // The address of the OpenID Connect provider that people sign in with: https,
+  // or http on this machine.
+  optional string issuer = 7;
+  // The id of herdsman's client at that provider. It is not a secret.
+  optional string client_id = 8;
+  // The https address of the notice to staff.
+  optional string notice_url = 9;
+  // Claims that an identity must have with exactly these values, such as hd for
+  // the domain of a Google Workspace.
+  map<string, string> required_claims = 10;
 }
 
 // Worktree controls where task worktrees live.

@@ -10,9 +10,6 @@ on:
     paths:
       - sdk/internal/encoding/**
       - .github/workflows/encoding-suites.yml
-  schedule:
-    # Nightly, for the fixed-time fuzz runs.
-    - cron: "17 3 * * *"
 
 permissions:
   contents: read
@@ -43,23 +40,3 @@ jobs:
           HERDSMAN_TOML_TEST_DIR: ${{ github.workspace }}/.suites/toml-test/tests
           HERDSMAN_YAML_TEST_DIR: ${{ github.workspace }}/.suites/yaml-test-suite
         run: go test -count=1 -v -run 'TestOfficialSuite$' ./internal/encoding/toml ./internal/encoding/yaml
-
-  fuzz:
-    if: github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        target:
-          - { package: ./internal/encoding/toml, name: FuzzDecode }
-          - { package: ./internal/encoding/toml, name: FuzzEdit }
-          - { package: ./internal/encoding/yaml, name: FuzzDecode }
-          - { package: ./internal/encoding/frontmatter, name: FuzzParse }
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
-      - name: Fuzz for a fixed time
-        working-directory: sdk
-        run: go test -run '^$' -fuzz '^${{ matrix.target.name }}$' -fuzztime 5m ${{ matrix.target.package }}

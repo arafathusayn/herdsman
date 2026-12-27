@@ -61,6 +61,7 @@ export interface Config {
   automations?: Automations;
   retention?: Retention;
   runtime?: Runtime;
+  usage?: Usage;
 }
 
 /**
@@ -549,6 +550,63 @@ export interface Teardown {
    * When a task's container volumes are removed. Not enforced yet.
    */
   volumes?: VolumePolicy;
+}
+
+/**
+ * Usage reports to an organisation who uses herdsman and how much of a
+ * subscription's limits is used. It is off unless set, and no command uses it
+ * yet. The section is strict: an unknown key stops the command. It counts only in
+ * the user's own file, or in a file outside every checkout that -c or
+ * HERDSMAN_CONFIG names; a repository's file, an entry of [projects] and a
+ * variable cannot set it. It holds no secret.
+ */
+export interface Usage {
+  /**
+   * Whether usage is reported. Unset means off.
+   */
+  enabled?: boolean;
+  /**
+   * The OTLP over HTTP base address that receives the reports: https, or http on
+   * this machine.
+   */
+  endpoint?: string;
+  /**
+   * The services whose use is reported: "claude", "codex" and "antigravity".
+   * None unless listed.
+   */
+  services?: string[];
+  /**
+   * The accounts that belong to the organisation, as "claude:<organisation id>".
+   * Any other account counts as personal.
+   */
+  companyAccounts?: string[];
+  /**
+   * Launch programs that run the agent in a container.
+   */
+  sandboxPrograms?: string[];
+  /**
+   * The port on this machine that receives the numbers of the agents' tools, 1024
+   * to 65535. The default is 14318.
+   */
+  receiverPort?: number;
+  /**
+   * The address of the OpenID Connect provider that people sign in with: https,
+   * or http on this machine.
+   */
+  issuer?: string;
+  /**
+   * The id of herdsman's client at that provider. It is not a secret.
+   */
+  clientId?: string;
+  /**
+   * The https address of the notice to staff.
+   */
+  noticeUrl?: string;
+  /**
+   * Claims that an identity must have with exactly these values, such as hd for
+   * the domain of a Google Workspace.
+   */
+  requiredClaims?: Record<string, string>;
 }
 
 /**

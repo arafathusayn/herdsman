@@ -28,7 +28,7 @@ import (
 
 const (
 	// published is the latest published release, which the gate upgrades from.
-	published = "0.7.0-rc.8"
+	published = "0.8.0"
 	// checkout is the version of the binary built from this checkout. It is
 	// above every release, as a build without a version counts as older.
 	checkout = "999.0.0"

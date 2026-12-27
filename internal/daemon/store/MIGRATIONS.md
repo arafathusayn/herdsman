@@ -36,6 +36,10 @@ needs no line. Those are noted below for the reader.
   only. Existing rows get one value: `runtime.core/0.1.0` on a `herdr-core`
   record, which only the experiment has written, and empty on a `herdr-tui`
   record. No other column changes. Fixture: `testdata/schema-6`.
+- Version 8 adds usage reporting: the person who is signed in,
+  `usage_person`, the switches for personal accounts, `usage_personal`, and
+  the events that wait to be sent, `usage_outbox`. Every table starts empty
+  and existing rows are untouched. Fixture: `testdata/schema-7`.
 
 ## Route
 
