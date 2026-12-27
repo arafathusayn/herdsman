@@ -124,25 +124,28 @@ func UsagePersonal(c Conn) ([]string, error) {
 // is over its limit then loses its oldest events: those that were answered
 // first, and ones that wait only when nothing else is left.
 func PutUsageEvent(c Conn, id string, body []byte) error {
+	return c.Tx(func(tx Conn) error { return PutUsageEventIn(tx, id, body) })
+}
+
+// PutUsageEventIn is PutUsageEvent inside a transaction that is open.
+func PutUsageEventIn(tx Conn, id string, body []byte) error {
 	if body == nil {
 		body = []byte{} // nil would be NULL
 	}
-	return c.Tx(func(tx Conn) error {
-		n, err := tx.Exec(`INSERT INTO usage_outbox(event_id, body, state) VALUES (?, ?, 'queued')
-			ON CONFLICT(event_id) DO UPDATE SET body = excluded.body, state = 'queued' WHERE body <> excluded.body`, id, body)
-		if err != nil || n == 0 {
-			return err
-		}
-		var rows int64
-		if err := tx.Query("SELECT count(*) FROM usage_outbox", nil, func(r Row) error { rows = r.Int64(0); return nil }); err != nil {
-			return err
-		}
-		if rows <= UsageOutboxRows {
-			return nil
-		}
-		_, err = tx.Exec("DELETE FROM usage_outbox WHERE seq IN (SELECT seq FROM usage_outbox ORDER BY state = 'queued', seq LIMIT ?)", rows-UsageOutboxRows)
+	n, err := tx.Exec(`INSERT INTO usage_outbox(event_id, body, state) VALUES (?, ?, 'queued')
+		ON CONFLICT(event_id) DO UPDATE SET body = excluded.body, state = 'queued' WHERE body <> excluded.body`, id, body)
+	if err != nil || n == 0 {
 		return err
-	})
+	}
+	var rows int64
+	if err := tx.Query("SELECT count(*) FROM usage_outbox", nil, func(r Row) error { rows = r.Int64(0); return nil }); err != nil {
+		return err
+	}
+	if rows <= UsageOutboxRows {
+		return nil
+	}
+	_, err = tx.Exec("DELETE FROM usage_outbox WHERE seq IN (SELECT seq FROM usage_outbox ORDER BY state = 'queued', seq LIMIT ?)", rows-UsageOutboxRows)
+	return err
 }
 
 // NextUsageEvents returns the oldest events that wait, at most limit of them.

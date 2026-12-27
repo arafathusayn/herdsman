@@ -554,7 +554,7 @@ export interface Teardown {
 
 /**
  * Usage reports to an organisation who uses herdsman and how much of a
- * subscription's limits is used. It is off unless set, and no command uses it
+ * subscription's limits is used. It is off unless set, and nothing is sent
  * yet. The section is strict: an unknown key stops the command. It counts only in
  * the user's own file, or in a file outside every checkout that -c or
  * HERDSMAN_CONFIG names; a repository's file, an entry of [projects] and a
