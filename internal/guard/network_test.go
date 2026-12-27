@@ -597,10 +597,12 @@ func loggedCalls(t *testing.T, log string) []string {
 
 // Every check runs in the repository mode, whatever the caller's environment.
 func TestMakeChecksRunInRepositoryMode(t *testing.T) {
-	for _, target := range []string{"test", "lint", "guard-report", "check-sdk", "check-conformance"} {
+	for _, target := range []string{"test", "test-slow", "test-rest", "lint", "guard-report", "check-sdk", "check-conformance"} {
 		t.Run(target, func(t *testing.T) {
 			log := makeFakes(t)
-			out, err := runMakeTarget(t, target, map[string]string{"sdk/x": "", "sdk/conformance/x": ""})
+			out, err := runMakeTarget(t, target, map[string]string{
+				"sdk/x": "", "sdk/conformance/x": "", "go.mod": "module m\n", shardScript: "go shards\n",
+			})
 			if err != nil {
 				t.Fatalf("%v\n%s", err, out)
 			}
