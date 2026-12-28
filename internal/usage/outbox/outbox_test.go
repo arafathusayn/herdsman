@@ -207,3 +207,33 @@ func TestReadingsAreThoseOfThePersonSignedIn(t *testing.T) {
 		}
 	}
 }
+
+// A report is about an hour or a day, and can be made at the end of it.
+func TestNothingSeemsToWaitLongerThanItDoes(t *testing.T) {
+	o := open(t)
+	since := func() time.Time {
+		t.Helper()
+		at, err := o.box.WaitingSince(first)
+		o.must(err)
+		return at
+	}
+	if at, want := since(), time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC); !at.Equal(want) { // The active day.
+		t.Errorf("a day: %v", at)
+	}
+	o.must(store.SignOutUsage(o.db, "acme"))
+	if at := since(); !at.IsZero() {
+		t.Errorf("nothing waits since %v", at)
+	}
+	o.signIn("ada")
+	for at, want := range map[time.Time]time.Time{
+		time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC): time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC),
+		time.Date(2026, 12, 28, 9, 5, 0, 0, time.UTC): time.Date(2026, 12, 28, 9, 5, 0, 0, time.UTC),
+	} {
+		o.must(o.box.Deliver(o.rules, "claude", func(usage.Person, string) []usage.Event {
+			return []usage.Event{{ID: "x", Name: usage.EventLimit, Time: at}}
+		}))
+		if got := since(); !got.Equal(want) {
+			t.Errorf("%v: %v, want %v", at, got, want)
+		}
+	}
+}

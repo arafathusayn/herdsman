@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"sync"
+	"syscall"
 
 	"google.golang.org/protobuf/proto"
 
@@ -83,8 +84,10 @@ type usageReceiver struct {
 	sessions map[string]string
 	// containers are the launch programs that run a tool in a container.
 	containers []string
-	// problem says why the port is not open although it should be.
+	// problem says why the port is not open although it should be, and taken whether
+	// another program has it.
 	problem string
+	taken   bool
 }
 
 // rulesOf turns the settings into the rules of each organisation. The accounts of
@@ -142,7 +145,7 @@ func (d *Daemon) followUsage(read usageRead) {
 }
 
 func (d *Daemon) applyUsage(u *usageReceiver, settings *configv1.Usage, err error) (problem string) {
-	u.applied, u.sending = nil, nil
+	u.applied, u.sending, u.taken = nil, nil, false
 	var db store.Conn
 	defer func() {
 		if d.cfg.HoldUsage {
@@ -248,6 +251,7 @@ func (d *Daemon) applyUsage(u *usageReceiver, settings *configv1.Usage, err erro
 	u.close()
 	server, err := receiver.Listen(port, &u.group, d.logf)
 	if err != nil {
+		u.taken = errors.Is(err, syscall.EADDRINUSE)
 		return "the receiver cannot open its port, so nothing is reported: " + err.Error()
 	}
 	u.server, u.port = server, port

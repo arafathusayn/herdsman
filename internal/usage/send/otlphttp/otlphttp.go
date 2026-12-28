@@ -79,16 +79,20 @@ func New(endpoint string, now func() time.Time) (*Exporter, error) {
 }
 
 // Export implements send.Exporter. The token goes to the address of New alone,
-// because no redirect is followed.
+// because no redirect is followed. Without events the request is empty.
 func (e *Exporter) Export(ctx context.Context, token string, events []usage.Event) (send.Answer, error) {
 	records := make([]logRecord, len(events))
 	for i, event := range events {
 		records[i] = record(event)
 	}
-	body, err := json.Marshal(request{ResourceLogs: []resourceLogs{{
-		Resource:  otlp.Resource{Attributes: []otlp.Attribute{otlp.Text("service.name", "herdsman")}},
-		ScopeLogs: []scopeLogs{{Scope: otlp.Scope{Name: "herdsman"}, LogRecords: records}},
-	}}})
+	message := request{ResourceLogs: []resourceLogs{}}
+	if len(records) > 0 {
+		message.ResourceLogs = append(message.ResourceLogs, resourceLogs{
+			Resource:  otlp.Resource{Attributes: []otlp.Attribute{otlp.Text("service.name", "herdsman")}},
+			ScopeLogs: []scopeLogs{{Scope: otlp.Scope{Name: "herdsman"}, LogRecords: records}},
+		})
+	}
+	body, err := json.Marshal(message)
 	if err != nil {
 		return send.Answer{}, errors.New("the reports cannot be written as JSON")
 	}
@@ -122,7 +126,7 @@ func noAnswer(err error) error {
 		return errors.New("the address cannot be reached: its name is not known")
 	}
 	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
-		return errors.New("the address cannot be trusted: its certificate is not good")
+		return send.ErrCertificate
 	}
 	return errors.New("the connection to the address failed")
 }

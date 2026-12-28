@@ -17,7 +17,12 @@ type usageDaemon struct {
 	status *daemonv1.UsageServiceStatusResponse
 	pages  []*daemonv1.UsageServiceShowResponse
 	set    []*daemonv1.UsageServiceSetPersonalRequest
+	check  *daemonv1.UsageServiceCheckResponse
 	err    error
+}
+
+func (d *usageDaemon) Check(context.Context, *daemonv1.UsageServiceCheckRequest) (*daemonv1.UsageServiceCheckResponse, error) {
+	return d.check, d.err
 }
 
 func (d *usageDaemon) Status(_ context.Context, r *daemonv1.UsageServiceStatusRequest) (*daemonv1.UsageServiceStatusResponse, error) {

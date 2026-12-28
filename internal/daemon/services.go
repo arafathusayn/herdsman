@@ -133,5 +133,6 @@ func (d *Daemon) rpcProcedures() []rpc.Procedure {
 		rpc.Unary(daemonv1.UsageServiceName, "Status", reports.Status),
 		rpc.Unary(daemonv1.UsageServiceName, "Show", reports.Show),
 		rpc.Unary(daemonv1.UsageServiceName, "SetPersonal", reports.SetPersonal),
+		rpc.Unary(daemonv1.UsageServiceName, "Check", reports.Check),
 	}...)
 }

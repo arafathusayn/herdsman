@@ -27,6 +27,9 @@ type UsageService interface {
 	Show(context.Context, *UsageServiceShowRequest) (*UsageServiceShowResponse, error)
 	// SetPersonal switches the reports about the person's own account on or off.
 	SetPersonal(context.Context, *UsageServiceSetPersonalRequest) (*UsageServiceSetPersonalResponse, error)
+	// Check says what only the daemon knows about whether the reports work. It sends
+	// no report.
+	Check(context.Context, *UsageServiceCheckRequest) (*UsageServiceCheckResponse, error)
 }
 
 // NewUsageServiceHandler serves impl over HTTP with the full binding. Mount it
@@ -36,6 +39,7 @@ func NewUsageServiceHandler(impl UsageService) http.Handler {
 		rpc.Unary(UsageServiceName, "Status", impl.Status),
 		rpc.Unary(UsageServiceName, "Show", impl.Show),
 		rpc.Unary(UsageServiceName, "SetPersonal", impl.SetPersonal),
+		rpc.Unary(UsageServiceName, "Check", impl.Check),
 	)
 }
 
@@ -68,6 +72,14 @@ func (c *usageServiceClient) Show(ctx context.Context, req *UsageServiceShowRequ
 func (c *usageServiceClient) SetPersonal(ctx context.Context, req *UsageServiceSetPersonalRequest) (*UsageServiceSetPersonalResponse, error) {
 	res := new(UsageServiceSetPersonalResponse)
 	if err := callUsageService(ctx, c.http, c.base+"/rpc/herdsman.daemon.v1.UsageService/SetPersonal", req, res); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+func (c *usageServiceClient) Check(ctx context.Context, req *UsageServiceCheckRequest) (*UsageServiceCheckResponse, error) {
+	res := new(UsageServiceCheckResponse)
+	if err := callUsageService(ctx, c.http, c.base+"/rpc/herdsman.daemon.v1.UsageService/Check", req, res); err != nil {
 		return nil, err
 	}
 	return res, nil
