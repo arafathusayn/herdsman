@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
@@ -94,8 +96,11 @@ func (l ledgerRPC) Resources(ctx context.Context, req *daemonv1.ResourcesRequest
 	}
 	if fromBrowser(ctx) {
 		// Opening the state creates it, and a browser can name any folder.
-		if _, err := os.Stat(wtree.StatePath(request.CommonDir)); err != nil {
-			return nil, rpc.Errorf(rpc.NotFound, "herdsman has no worktrees in %q", request.CommonDir)
+		switch _, err := os.Stat(wtree.StatePath(request.CommonDir)); {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil, rpc.Errorf(rpc.NotFound, "herdsman keeps no worktree records in %q", request.CommonDir)
+		case err != nil:
+			return nil, rpc.Errorf(rpc.Internal, "the worktree records cannot be looked at: %v", err)
 		}
 	}
 	resources, err := ledgerService.Resources(ctx, request)

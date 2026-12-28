@@ -10,7 +10,7 @@ Asking for a yes at the terminal is the rule for such decisions, and a browser i
 
 ## Decision
 
-The daemon has a list of the methods that a paired browser can call, and refuses every other one. The list has what the web app uses: the lists of projects, tasks, routes, executions, resources and suggestions, the record of a project, a task or a suggestion, and the submit of a line to an agent, which has its own check of the person. `RouteService.Up` answers a browser only for a dry run. Where the app needs only a part of a method, a browser can set only the fields that the app sets: it cannot name a configuration file or a server for a preview, or a folder for a new project.
+The daemon has a list of the methods that a paired browser can call, and refuses every other one. The list has what the web app uses: the lists of projects, tasks, routes, executions, resources and suggestions, the record of a project, a task or a suggestion, and the submit of a line to an agent, which has its own check of the person. `RouteService.Up` answers a browser only for a dry run. In `RouteService.Up` and `ProjectService.Create` a browser can set only the fields that the app sets: it cannot name a configuration file or a server for a preview, or a folder for a new project.
 
 The list is in the daemon and not in the web server, beside the methods themselves. A new method is closed to browsers until somebody adds it.
 
