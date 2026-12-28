@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SessionService } from "./generated/herdsman/cloud/v1beta1/session";
 import { MessageService } from "./generated/herdsman/daemon/v1/message";
 import { createClient, ErrorCodes, HerdsmanError, type FetchLike } from "./client";
 
@@ -245,4 +246,31 @@ test("a preview is rejected by an older daemon before any mutation", async () =>
   expect((await failure(client.send({ dryRun: true }))).code).toBe("unimplemented");
   expect(mutations).toBe(0);
   expect(new Headers(older.calls[0]?.init.headers).get("Content-Type")).toBe("application/vnd.herdsman.preview+json");
+});
+
+// Real servers and the usual fetch. A redirect with 307 or 308 repeats the body, and at a
+// sign-in the body holds the tokens.
+test("takes no redirect from a Cloud, whatever the client's init says", async () => {
+  for (const status of [301, 302, 303, 307, 308]) {
+    const here: string[] = [];
+    const there: string[] = [];
+    using other = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (request) => (there.push(await request.text()), json({})) });
+    using first = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: async (request) => (here.push(await request.text()), Response.redirect(other.url.href, status)),
+    });
+    const client = createClient(SessionService, { baseUrl: first.url.href, init: { redirect: "follow" } });
+    await failure(client.renew({ renewalToken: "hush" }));
+    expect(here).toEqual(['{"renewalToken":"hush"}']);
+    expect(there).toEqual([]);
+  }
+});
+
+test("leaves redirects to the caller for every other service", async () => {
+  const { fetch, calls } = fake(() => json({}));
+  for (const init of [undefined, { redirect: "manual" as const }]) {
+    await createClient(MessageService, { baseUrl: "http://daemon", fetch, ...(init && { init }) }).health({});
+  }
+  expect(calls.map((call) => call.init.redirect)).toEqual([undefined, "manual"]);
 });

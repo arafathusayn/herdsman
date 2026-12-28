@@ -7,15 +7,58 @@ import type { HerdsmanError } from "./client";
 export function reasonOf(error: HerdsmanError): string {
   const detail = error.details.find(({ type }) => type === "herdsman.core.v1.Error");
   if (detail === undefined) return "";
-  let bytes: Uint8Array;
   try {
-    bytes = Uint8Array.from(atob(detail.value), (character) => character.charCodeAt(0));
+    return textAt(1, Uint8Array.from(atob(detail.value), (character) => character.charCodeAt(0)));
   } catch {
     return "";
   }
-  // The code is field 1, a text, and a server writes the fields in order. It is short, so
-  // its length is one byte.
-  const [tag, length] = bytes;
-  if (tag !== 0x0a || length === undefined || length > 0x7f || bytes.length < 2 + length) return "";
-  return new TextDecoder().decode(bytes.subarray(2, 2 + length));
+}
+
+/**
+ * The text of one field of an encoded message, wherever it stands among the others. The
+ * last one counts, and it is empty when there is none. Throws when the message is broken.
+ */
+function textAt(wanted: number, bytes: Uint8Array): string {
+  let at = 0;
+  let text = "";
+  const varint = (): number => {
+    // Longer numbers lose digits here. Only tags and lengths are used, and those fit.
+    let value = 0;
+    for (let place = 1; ; place *= 128) {
+      const byte = bytes[at++];
+      if (byte === undefined) throw new Error("broken");
+      value += (byte & 0x7f) * place;
+      if (byte < 0x80) return value;
+    }
+  };
+  while (at < bytes.length) {
+    const tag = varint();
+    const start = at;
+    switch (tag % 8) {
+      case 0:
+        varint();
+        break;
+      case 1:
+        at += 8;
+        break;
+      case 2: {
+        const length = varint(); // This moves the place, so it stands alone.
+        at += length;
+        break;
+      }
+      case 5:
+        at += 4;
+        break;
+      default:
+        throw new Error("broken");
+    }
+    if (at > bytes.length) throw new Error("broken");
+    if (Math.floor(tag / 8) !== wanted || tag % 8 !== 2) continue;
+    const end = at;
+    at = start;
+    varint();
+    text = new TextDecoder().decode(bytes.subarray(at, end));
+    at = end;
+  }
+  return text;
 }
