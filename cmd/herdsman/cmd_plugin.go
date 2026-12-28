@@ -15,9 +15,10 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// main.go sets these four. pluginApprove and pluginExec are separate from the
-// service because no service method may accept or run a plugin for a caller;
-// pluginIsTerminal must ask the kernel.
+// Only tests set these four: herdsman does not run plugins, and runPlugin
+// refuses every verb without a service. pluginApprove and pluginExec are
+// separate from the service because no service method may accept or run a plugin
+// for a caller; pluginIsTerminal must ask the kernel.
 var (
 	pluginService    daemonv1.PluginService
 	pluginApprove    func(ctx context.Context, name string, in io.Reader, out io.Writer, isTerminal bool) error
@@ -25,7 +26,16 @@ var (
 	pluginExec       func(ctx context.Context, name string, in io.Reader, out, errOut io.Writer) error
 )
 
+// errNoPlugins is the answer to every verb.
+var errNoPlugins = errors.New("plugins are not supported: herdsman does not run them; only the contract and the Go package for writing one exist")
+
 const pluginHelp = `usage: herdsman plugin --experimental-plugins <verb> [args] [--json]
+
+herdsman does not run plugins, so it refuses every verb with exit code 1. Only
+the contract (herdsman spec proto) and the Go package for writing a plugin
+(sdk/plugin) exist, and both are experimental.
+
+The verbs it knows and refuses:
 
   list                   the plugins found, usable or not
   describe <name>        a plugin's manifest
@@ -34,17 +44,14 @@ const pluginHelp = `usage: herdsman plugin --experimental-plugins <verb> [args] 
   verify <name>          run the conformance checks for its extension points
   run <name>             start it in the foreground, for development
 
-Plugins are experimental, so every use needs --experimental-plugins. A plugin
-runs only after a person approves its exact checksum, at a terminal.
-
 exit codes:
-  0  done
-  1  it failed, or a plugin did not pass verify
-  2  bad usage
+  0  this help was printed
+  1  refused: herdsman does not run plugins
+  2  bad usage, or no --experimental-plugins
 `
 
 func init() {
-	register(command{name: "plugin", summary: "Manage plugins (experimental).", help: pluginHelp, run: runPlugin})
+	register(command{name: "plugin", summary: "Refuses every verb: herdsman does not run plugins (experimental).", help: pluginHelp, run: runPlugin})
 }
 
 func runPlugin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -64,7 +71,7 @@ func runPlugin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return usageError(stderr, "usage: herdsman plugin --experimental-plugins list|describe|install|remove|verify|run")
 	}
 	if pluginService == nil {
-		return fail(stderr, errors.New("this build has no plugin host"))
+		return fail(stderr, errNoPlugins)
 	}
 	fmt.Fprintf(stderr, "herdsman plugin: experimental, protocol %s\n", plugin.Protocol())
 	verb := rest[0]

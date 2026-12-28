@@ -9,12 +9,11 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/signal"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 
+	"github.com/arafathusayn/herdsman/internal/sys"
 	"github.com/arafathusayn/herdsman/sdk/client"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
@@ -29,7 +28,14 @@ const newHelp = `usage: herdsman new <task> [--base <ref>] [--from pr:<n>] [--ty
                     [--clobber] [--agent <command>] [--integrator] [--json] [-- <prompt>]
 
 Makes the task's branch and worktree from the fetched base, then runs its hooks
-and setup.
+and setup. A project with a lock file has its install command run, such as npm
+ci, once a person approved that for the project: herdsman hook setup --approve.
+Until then the worktree is made without it, with a warning.
+
+With --from, no hook and no install runs in the new worktree, approved or not,
+and no private file is copied there: a pull request can change what a command
+does. Read it first, then run a hook there yourself with herdsman hook. An agent
+that you name with --agent still starts there.
 
 exit codes:
   0  the worktree is ready
@@ -135,12 +141,7 @@ func callWorktreeWith(ctx context.Context, method string, request any) ([]byte, 
 // supervisor stops a command with, so that a verb can put back what it changed
 // before it exits. A signal the caller had ignored stays ignored.
 func interruptible() (context.Context, context.CancelFunc) {
-	signals := []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP}
-	signals = slices.DeleteFunc(signals, signal.Ignored)
-	if len(signals) == 0 {
-		return context.WithCancel(context.Background()) // Notify with no signal means all of them.
-	}
-	return signal.NotifyContext(context.Background(), signals...)
+	return sys.NotifyContext(os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 }
 
 // parseVerb reads flags on either side of the positional arguments, since
@@ -208,10 +209,16 @@ func runNew(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	request.Environ = os.Environ()
+	var down *rpc.NotRunningError
 	response, err := callTask(func(ctx context.Context, service daemonv1.TaskService) (*daemonv1.TaskServiceNewResponse, error) {
-		return service.New(ctx, request)
+		made, err := service.New(ctx, request)
+		_ = errors.As(err, &down)
+		return made, err
 	})
 	if err != nil {
+		if down != nil && request.GetAgent() != "" {
+			err = down // Only the daemon starts an agent, so its absence is the reason.
+		}
 		return fail(stderr, err)
 	}
 	result := newResult{

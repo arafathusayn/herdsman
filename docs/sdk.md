@@ -1,6 +1,8 @@
 # SDK
 
-Everything the `herdsman` command and the web app do goes through contracts defined in Protocol Buffers. You can use the same contracts from your own program.
+The daemon's services, the configuration file and the plugin protocol are contracts defined in Protocol Buffers. The `herdsman` command calls the daemon through them, and you can use the same contracts from your own program.
+
+Not everything goes through them. Some commands do their work without the daemon, such as `herdsman run-check`. The web app uses the SDK for some of its pages; for the rest, `herdsman web` reads the inbox, the route folders and herdr itself, and serves them over an [internal HTTP API](experimental.md#internal-is-different-from-experimental) that is not meant for other programs.
 
 ## Reading the contracts
 
@@ -13,9 +15,17 @@ The binary prints what it was built with, so these always match the version you 
 | `herdsman spec descriptor` | A serialized `FileDescriptorSet`, for generating code in another language |
 | `herdsman config schema --format jsonschema` | A JSON Schema for the configuration file |
 
+One exit code is in no table: every command but `help`, `version`, `doctor` and `daemon` exits 1 before it does anything when a secret it has to hide cannot be read.
+
 ## Go
 
-The module is `github.com/arafathusayn/herdsman/sdk`. `client.Dial` finds the daemon's socket the way the `herdsman` command does, and the returned client holds one field per service.
+The module is `github.com/arafathusayn/herdsman/sdk`. It has a version of its own, so its tag in the repository is `sdk/v1.0.0`:
+
+```sh
+go get github.com/arafathusayn/herdsman/sdk@v1.0.0
+```
+
+`client.Dial` finds the daemon's socket the way the `herdsman` command does, and the returned client holds one field per service.
 
 ```go
 package main
@@ -42,15 +52,52 @@ func main() {
 }
 ```
 
-`client.Options` can name the socket and add headers, for every call or per call. Failures are typed by the `sdk/rpc` package.
+`client.Options` can name the socket and add headers, for every call or per call. Failures are typed by the `sdk/rpc` package. A `*rpc.NotRunningError` means that no daemon listens on the socket, so the call was never sent.
 
 ## TypeScript
 
-The package `@herdsman/sdk` lives in `sdk/ts`. It runs on plain `fetch` and JSON: `createClient(service, options)` takes a generated service table from `sdk/ts/src/generated` and a `baseUrl`, and returns one typed function per method. A failed call throws a `HerdsmanError` carrying its error code. Under Bun, pass `init: { unix: path }` to reach a Unix socket. `openStream` opens the frame stream.
+The package `@herdsman/sdk` is not published to npm or another registry. Use it from a clone of the repository. Build it with [Bun](https://bun.sh), then add its folder to your project:
+
+```sh
+git clone https://github.com/arafathusayn/herdsman
+(cd herdsman/sdk/ts && bun run build.ts)
+cd your-project
+bun add ../herdsman/sdk/ts
+```
+
+Your project then refers to that folder, so keep the clone, and build again after you update it. The types are the TypeScript sources; the code is what the build writes to `dist`.
+
+A type check needs `"moduleResolution": "bundler"` in your `tsconfig.json`, which `bun init` sets. It fails with `node16` and `nodenext`, because the sources import each other without file extensions.
+
+```ts
+import { createClient } from "@herdsman/sdk";
+import { MessageService } from "@herdsman/sdk/herdsman/daemon/v1/message";
+
+const daemon = createClient(MessageService, {
+  baseUrl: "http://herdsman",
+  init: { unix: process.argv[2] } as RequestInit, // ~/.herdsman-private/run/daemon.sock, unless you moved it
+});
+console.log(await daemon.daemonStatus({}));
+```
+
+It runs on plain `fetch` and JSON: `createClient(service, options)` takes a generated service table from `sdk/ts/src/generated` and a `baseUrl`, and returns one typed function per method. A failed call throws a `HerdsmanError` carrying its error code. `init: { unix: path }`, which reaches the daemon's Unix socket, works under Bun only. Elsewhere, pass a `fetch` that can reach it. `openStream` opens the frame stream.
+
+## Policy checks
+
+The daemon reads the `[policy]` that governs a repository itself, from the user's file, the repository's own file and the environment the daemon was started with. No field of a request loosens it. A stricter policy that the caller states elsewhere is checked in these places:
+
+| What states a stricter policy | Checked by |
+| --- | --- |
+| The file that `RouteService.Up` names in `config_path` | The daemon. It refuses the start |
+| `HERDSMAN_CONFIG` and `HERDSMAN_POLICY__...` in the `environ` field of `TaskService.New` and `TaskService.Go` | The daemon, before it makes a worktree, and only when the request fills the field |
+| The same variables for a route's `Up` and `Resume` | Only the `herdsman` command, before it calls the daemon |
+| `policy.deny` for MCP tools | Only `herdsman mcp`. The daemon serves the same method to a direct caller |
+
+The SDK never sends your program's environment. `Up` and `Resume` have no field for it, so a stricter policy that only your environment states is ignored, without an error. Put the policy in the user's or the repository's file, or, for `Up`, name a file that states it in `config_path`. For `New` and `Go`, fill `environ` yourself.
 
 ## Compatibility
 
-A released contract only grows; see [ADR 0003](adr/0003-public-interfaces-only-ever-grow.md). `sdk/version` holds the contract version, which `spec cli` also reports. The exceptions are listed under [experimental surfaces](experimental.md).
+A released contract only grows; see [ADR 0003](adr/0003-public-interfaces-only-ever-grow.md). `sdk/version` holds the contract version. The daemon reports it as `version.contract` in its answers, and `spec cli` as `contract`; the Go module and the TypeScript package carry the same one. It is information: neither side refuses another version. The previews before 1.0.0 report `0.0.0-dev`. The exceptions are listed under [experimental surfaces](experimental.md), and so is what is internal.
 
 ## Mutation previews
 

@@ -115,6 +115,7 @@ type (
 		Labeled   int32          `json:"labeled"`
 		Open      int32          `json:"open"`
 		Reviewers []reviewerView `json:"reviewers"`
+		Skipped   int32          `json:"skipped"`
 	}
 	rankView struct {
 		Refused    bool   `json:"refused"`
@@ -164,7 +165,7 @@ func evalFromProto(in *tracev1.EvalReport, suite string) evalView {
 		out.Controls = append(out.Controls, controlView{Arm: control.GetArm(), RunsA: control.GetRunsA(), RunsB: control.GetRunsB(), PassRateDifference: intervalFromProto(control.GetPassRateDifference()), DurationMSDifference: intervalFromProto(control.GetDurationMsDifference()), CostMicrosDifference: intervalFromProto(control.GetCostMicrosDifference())})
 	}
 	if found := in.GetFindings(); found != nil {
-		view := &findingsView{Recorded: found.GetRecorded(), Labeled: found.GetLabeled(), Open: found.GetOpen(), Reviewers: []reviewerView{}}
+		view := &findingsView{Recorded: found.GetRecorded(), Labeled: found.GetLabeled(), Open: found.GetOpen(), Reviewers: []reviewerView{}, Skipped: found.GetSkipped()}
 		for _, row := range found.GetReviewers() {
 			view.Reviewers = append(view.Reviewers, reviewerView{Reviewer: row.GetReviewer(), Recorded: row.GetRecorded(), Open: row.GetOpen(), Accepted: row.GetAccepted(), Fixed: row.GetFixed(), Dismissed: row.GetDismissed()})
 		}

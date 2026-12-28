@@ -23,6 +23,9 @@ Exit codes:
   1  --once: no transcript, an input not sent, or a wait that failed
   2  usage, a bad setting, or a guard refusal
   76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach (loop mode)
+  129 ended by SIGHUP
+  130 ended by SIGINT
+  143 ended by SIGTERM
 ```
 
 ## herdsman checkpointer guard

@@ -31,8 +31,8 @@ func runRunCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 && args[0] == "--publish" {
 		hours := ""
-		if len(args) > 1 {
-			hours = args[1]
+		if len(args) == 2 {
+			hours = args[1] // anything else is a usage error
 		}
 		longRunning()
 		publishCtx, cancel := context.WithCancel(context.Background())

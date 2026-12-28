@@ -1,38 +1,23 @@
 # Plugins
 
-A plugin is a separate executable that adds to herdsman without being compiled into it. Plugins are not in a release yet and are [experimental](experimental.md): the protocol can change between minor releases.
+**herdsman does not run plugins.** What exists is the contract for them and the Go package for writing one, both [experimental](experimental.md): they can change between minor releases.
 
-## What a plugin can add
+- `herdsman plugin` refuses every verb and exits with code 1.
+- An [automation](config.md) with a `plugin` action does not run it, and its outcome is `unavailable`.
+- The daemon does not serve `PluginService`.
 
-| Extension point | What it does |
+## The contract
+
+A plugin is a separate executable that serves the `herdsman.plugin.v1` package, printed by `herdsman spec proto`, on a Unix socket. It prints one handshake line that names the socket and the checksum of its manifest. The manifest declares its extension points. Every plugin serves `ManifestService`, plus the service of each point it declares:
+
+| Extension point | What its service is for |
 | --- | --- |
-| Config codec | Reads and writes another configuration language |
-| Resource detector | Finds resources a task created |
-| Landing backend | Lands work on a forge other than the built-in ones |
-| Message generator | Writes commit messages |
-| List column | Adds a column to worktree listings |
+| Config codec | Reading and writing another configuration language |
+| Resource detector | Finding resources a task created |
+| Landing backend | Landing work on another forge |
+| Message generator | Writing commit messages |
+| List column | Adding a column to worktree listings |
 
-A plugin declares its extension points in a manifest. Every plugin serves `ManifestService`, plus the service of each point it declares.
+## The Go package
 
-## How one runs
-
-herdsman starts the executable and reads a handshake line that names its socket and the checksum of its manifest. It then calls the plugin over that socket. A plugin that fails the handshake is skipped by name and the command carries on.
-
-A plugin runs only after a person approves its exact checksum at a terminal, so a changed binary needs a new approval.
-
-## Commands
-
-Every use needs `--experimental-plugins`:
-
-| Command | What it does |
-| --- | --- |
-| `herdsman plugin --experimental-plugins list` | Lists the plugins found, usable or not |
-| `... describe <name>` | Prints a plugin's manifest |
-| `... install <path\|name>` | Copies an executable into the plugin folder and asks for approval |
-| `... remove <name>` | Deletes an installed plugin and its approval |
-| `... verify <name>` | Runs the conformance checks for its extension points |
-| `... run <name>` | Starts it in the foreground, for development |
-
-## Writing one
-
-The contract is the `herdsman.plugin.v1` package, printed by `herdsman spec proto`. In Go, `sdk/plugin` provides `Serve` and the checks behind `verify`. `examples/plugins/` holds one working plugin per extension point; start from the one closest to what you need, and run `plugin verify` before you share it.
+`sdk/plugin` provides `Serve` for the plugin's side, `Host` to start one from a program of your own, and `Verify` for the conformance checks of its extension points. `examples/plugins/` holds one example per extension point.

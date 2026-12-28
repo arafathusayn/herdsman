@@ -15,6 +15,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 	"github.com/arafathusayn/herdsman/internal/herdrapp"
 	"github.com/arafathusayn/herdsman/internal/inbox"
+	"github.com/arafathusayn/herdsman/sdk/config"
 )
 
 const testVersion = "1.0.0"
@@ -139,6 +140,15 @@ type refusingApp struct{ t testing.TB }
 
 func (refusingApp) Run(context.Context, herdrapp.Invocation) (herdrapp.Output, error) {
 	return herdrapp.Output{Exit: 1}, errors.New("the herdr app is not run in these tests")
+}
+
+// onPlatform makes the daemon and its new account stores see this machine as
+// another platform.
+func onPlatform(t testing.TB, goos, goarch string) {
+	t.Helper()
+	oldOS, oldArch, oldBackend := platformOS, platformArch, store.NewBackend
+	t.Cleanup(func() { platformOS, platformArch, store.NewBackend = oldOS, oldArch, oldBackend })
+	platformOS, platformArch, store.NewBackend = goos, goarch, config.NewBackend(goos, goarch)
 }
 
 // setDefaultBackend changes the account's installation default.

@@ -15,11 +15,16 @@ import (
 )
 
 type procStat struct {
+	State   byte
 	PPID    int
 	UTicks  int64
 	STicks  int64
 	CuTicks int64
 	CsTicks int64
+}
+
+func (s procStat) dead() bool {
+	return s.State == 'Z' || s.State == 'X'
 }
 
 type procStatus struct {
@@ -36,6 +41,9 @@ func treeFromProc(root string, pid int, hz int64) (Sample, error) {
 	rootStat, err := readProcStat(root, pid)
 	if err != nil {
 		return Sample{}, err
+	}
+	if rootStat.dead() {
+		return Sample{}, ErrNoProcess
 	}
 	stats := map[int]procStat{pid: rootStat}
 	entries, err := os.ReadDir(root)
@@ -84,7 +92,14 @@ func treeFromProc(root string, pid int, hz int64) (Sample, error) {
 		}
 	}
 	out := Sample{At: time.Now(), CPU: ticksToDuration(totalTicks, hz)}
+	liveChildren := 0
 	for _, p := range pids {
+		if p != pid {
+			if stats[p].dead() {
+				continue
+			}
+			liveChildren++
+		}
 		usage, err := readProcStatus(root, p)
 		if err != nil {
 			if p == pid {
@@ -104,7 +119,7 @@ func treeFromProc(root string, pid int, hz int64) (Sample, error) {
 		}
 		out.FDs += fds
 	}
-	out.Children = len(pids) - 1
+	out.Children = liveChildren
 	return out, nil
 }
 
@@ -158,6 +173,9 @@ func parseProcStat(stat []byte) (procStat, error) {
 		return procStat{}, err
 	}
 	var st procStat
+	if len(fields[0]) > 0 {
+		st.State = fields[0][0]
+	}
 	st.PPID = int(ppid)
 	if st.UTicks, err = parse(11); err != nil {
 		return procStat{}, err
@@ -227,7 +245,7 @@ func countFDs(root string, pid int) (int, error) {
 func countFDEntries(f *os.File, skipFD int) (int, error) {
 	names, err := f.Readdirnames(-1)
 	if err != nil {
-		return 0, err
+		return 0, mapGone(err, os.ErrNotExist, unix.ESRCH)
 	}
 	n := 0
 	for _, name := range names {

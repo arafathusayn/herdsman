@@ -41,7 +41,7 @@ func calledPath(name string) string {
 
 func runDaemon(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return daemon.RunDaemon(&daemon.AdminEnv{Getenv: os.Getenv, Stdin: stdin, Stdout: stdout, Stderr: stderr,
-		Version: daemonVersion(), Executable: executable(), Called: calledPath(os.Args[0]), Attended: isTerminal(stdout) && stdinTerminal(stdin),
+		Version: daemonVersion(), Executable: executable(), Called: calledPath(os.Args[0]), Attended: daemon.IsTerminal(stdout) && daemon.IsTerminal(stdin),
 		WatchdogControl: func(ctx context.Context, stateDir string, errOut io.Writer, stop func()) func() {
 			// The daemon serves clients that hold connections and streams open: no descriptor check.
 			// admincli.go validated HERDSMAN_WATCHDOG before this hook; the ignored code is unreachable.
@@ -66,13 +66,4 @@ func staleSetups() ([]doctor.Setup, error) {
 		out = append(out, doctor.Setup{Route: s.Route, Command: s.Command, Note: s.Note, Detail: s.String()})
 	}
 	return out, err
-}
-
-func stdinTerminal(r io.Reader) bool {
-	f, ok := r.(*os.File)
-	if !ok {
-		return false
-	}
-	st, err := f.Stat()
-	return err == nil && st.Mode()&os.ModeCharDevice != 0
 }

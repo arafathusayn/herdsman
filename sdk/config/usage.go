@@ -1,0 +1,223 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"github.com/arafathusayn/herdsman/sdk/internal/encoding/tree"
+)
+
+// DefaultUsageReceiverPort is the port of the local receiver when
+// usage.receiver_port is unset. A sandbox's network rule names it, so it is one
+// fixed number, below the ports that systems hand out by themselves.
+const DefaultUsageReceiverPort = 14318
+
+const usageSection = "usage"
+
+var usageServices = []string{"claude", "codex", "antigravity"}
+
+// usageKeys lists the dotted keys of [usage] that a layer sets. An empty section
+// sets nothing: removing the last key leaves one.
+func usageKeys(layer *tree.Node) []string {
+	section, ok := layer.Get(usageSection)
+	if !ok {
+		return nil
+	}
+	set := map[string]string{}
+	recordSources(section, usageSection, "", set)
+	keys := make([]string, 0, len(set))
+	for key := range set {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// checkUsageSource refuses [usage] in a file that may not choose where reports
+// go. ownChoice is for the user's file and for one that a person named.
+func checkUsageSource(path string, layer *tree.Node, ownChoice bool) error {
+	keys := usageKeys(layer)
+	if len(keys) == 0 {
+		return nil
+	}
+	what := ""
+	switch {
+	case inCheckout(path):
+		what = "that file is inside a Git checkout"
+	case !ownChoice:
+		what = "that file was only found beside a repository"
+	default:
+		return nil
+	}
+	return fmt.Errorf("%s: %s cannot be set here, because %s; [usage] counts only in your own configuration file outside every checkout", path, strings.Join(keys, ", "), what)
+}
+
+// inCheckout reports whether a file, or what a link there leads to, lies in a
+// Git checkout. A folder that cannot be looked at counts as one.
+func inCheckout(path string) bool {
+	paths := []string{filepath.Clean(path)}
+	if target, err := filepath.EvalSymlinks(path); err == nil && target != paths[0] {
+		paths = append(paths, target)
+	}
+	for _, at := range paths {
+		for dir := filepath.Dir(at); ; dir = filepath.Dir(dir) {
+			if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil || !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+				return true
+			}
+			if dir == filepath.Dir(dir) {
+				break
+			}
+		}
+	}
+	return false
+}
+
+// namesUsageSecret reports whether a key inside [usage] is named like a secret,
+// which that section never holds.
+func namesUsageSecret(parts []string) bool {
+	at := slices.Index(parts, usageSection)
+	if at < 0 {
+		return false
+	}
+	return slices.ContainsFunc(parts[at+1:], func(part string) bool {
+		part = strings.ToLower(part)
+		return slices.ContainsFunc([]string{"secret", "password", "token", "key"}, func(word string) bool { return strings.Contains(part, word) })
+	})
+}
+
+func noUsageSecret(key string) string {
+	return key + ": [usage] never holds a secret; take it out of the file, and sign in with herdsman login instead"
+}
+
+// checkUsage checks the values of [usage]. A message names the key and not the
+// value, which could be a secret in the wrong place.
+func checkUsage(layer *tree.Node) error {
+	section, ok := layer.Get(usageSection)
+	if !ok || section.Kind != tree.Table {
+		return nil // Binding reports the wrong type.
+	}
+	for _, name := range section.Keys() {
+		value, _ := section.Get(name)
+		key := joinKey(usageSection, name)
+		if problem := usageProblem(name, value); problem != "" {
+			return fmt.Errorf("%s: %s", key, problem)
+		}
+		if name != "required_claims" || value.Kind != tree.Table {
+			continue
+		}
+		for _, claim := range value.Keys() {
+			entry := joinKey(key, claim)
+			if namesUsageSecret([]string{usageSection, claim}) {
+				return errors.New(noUsageSecret(entry))
+			}
+			if want, _ := value.Get(claim); want.Kind == tree.String && (want.Str == "" || claim == "") {
+				return fmt.Errorf("%s: a claim needs a name and a value", entry)
+			}
+		}
+	}
+	return nil
+}
+
+// usageProblem says why a value cannot be used, or nothing. A value of the wrong
+// type is left to binding, which reports it.
+func usageProblem(name string, value *tree.Node) string {
+	switch name {
+	case "endpoint", "issuer":
+		if value.Kind == tree.String {
+			return addressProblem(value.Str, true)
+		}
+	case "notice_url":
+		if value.Kind == tree.String {
+			return addressProblem(value.Str, false)
+		}
+	case "client_id":
+		if value.Kind == tree.String && !oneWord(value.Str) {
+			return "is empty or has a space in it"
+		}
+	case "receiver_port":
+		if value.Kind == tree.Integer && (value.Int < 1024 || value.Int > 65535) {
+			return "is not a port from 1024 to 65535"
+		}
+	case "services":
+		return eachText(value, func(service string) string {
+			if slices.Contains(usageServices, service) {
+				return ""
+			}
+			return "is not one of " + strings.Join(usageServices, ", ")
+		})
+	case "company_accounts":
+		return eachText(value, func(account string) string {
+			service, id, _ := strings.Cut(account, ":")
+			switch {
+			case service != "claude":
+				return "is not claude:<organisation id>; no other service names the account of a session yet"
+			case !oneWord(id):
+				return "has no organisation id after claude:"
+			}
+			return ""
+		})
+	case "sandbox_programs":
+		return eachText(value, func(program string) string {
+			if strings.TrimSpace(program) == "" {
+				return "is empty"
+			}
+			return ""
+		})
+	}
+	return ""
+}
+
+func oneWord(text string) bool { return text != "" && !strings.ContainsAny(text, " \t\r\n") }
+
+func eachText(list *tree.Node, problem func(string) string) string {
+	for i, item := range list.Items {
+		if item.Kind != tree.String {
+			continue
+		}
+		if found := problem(item.Str); found != "" {
+			return fmt.Sprintf("entry %d %s", i+1, found)
+		}
+	}
+	return ""
+}
+
+func addressProblem(text string, plainOnThisMachine bool) string {
+	address, err := url.Parse(text)
+	switch {
+	case err != nil || address.Hostname() == "":
+		return "is not a web address"
+	case !usablePort(address.Port()):
+		return "has a port that does not exist"
+	case address.User != nil:
+		return "has a user name or a password in it, and [usage] never holds a secret; sign in with herdsman login instead"
+	case address.RawQuery != "" || address.ForceQuery || address.Fragment != "":
+		return "has a query or a fragment in it, which can hold a secret; use the address without it, and sign in with herdsman login"
+	case address.Scheme == "https" || plainOnThisMachine && address.Scheme == "http" && loopbackHost(address.Hostname()):
+		return ""
+	case plainOnThisMachine:
+		return "is not https; plain http is only for this machine"
+	}
+	return "is not https"
+}
+
+func usablePort(port string) bool {
+	if port == "" {
+		return true
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	return err == nil && n > 0
+}
+
+func loopbackHost(host string) bool {
+	ip := net.ParseIP(host)
+	return host == "localhost" || ip != nil && ip.IsLoopback()
+}

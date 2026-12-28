@@ -106,6 +106,9 @@ func applyRecord(ctx context.Context, r *repository, spec treeSpec, op string) e
 		if _, err := r.git.Run(ctx, r.main, "config", requestMarker(spec.Branch), spec.Identity); err != nil {
 			return err
 		}
+		if err := r.markTree(spec.Path, spec.Identity); err != nil {
+			return err
+		}
 	}
 	return r.state.PutWorktree(ctx, wtree.Worktree{Task: spec.Task, Branch: spec.Branch, Path: spec.Path, Tree: madeBy(r, spec.Path, taskMarkerName, op)})
 }

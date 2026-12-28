@@ -108,6 +108,14 @@ func TestRunFailureLeavesOutputAndNoTemp(t *testing.T) {
 	if rc := run([]string{"-badflag"}, &stderr); rc != 2 {
 		t.Errorf("bad flag rc = %d; want 2", rc)
 	}
+	stderr.Reset()
+	outExtra := filepath.Join(dir, "extra-out.json")
+	if rc := run([]string{"-in", makeToolArtifacts(t), "-out", outExtra, "extra.json"}, &stderr); rc != 2 {
+		t.Errorf("extra positional arg rc = %d; want 2", rc)
+	}
+	if !strings.Contains(stderr.String(), "unexpected arguments") {
+		t.Errorf("extra positional arg stderr = %q; want unexpected arguments", stderr.String())
+	}
 }
 
 func TestRunMarshalAndCreateErrors(t *testing.T) {
@@ -139,8 +147,21 @@ func TestRunMarshalAndCreateErrors(t *testing.T) {
 	if rc := run([]string{"-in", root, "-out", filepath.Join(dir, "out.json")}, &stderr); rc != 1 {
 		t.Errorf("infinite budget rc = %d; want 1", rc)
 	}
-	if !strings.Contains(stderr.String(), "unsupported value") {
-		t.Errorf("stderr = %q; want marshal error", stderr.String())
+	if !strings.Contains(stderr.String(), "overflows") {
+		t.Errorf("stderr = %q; want overflow error", stderr.String())
+	}
+	origMarshal := marshalIndent
+	marshalIndent = func(any, string, string) ([]byte, error) {
+		return nil, errors.New("injected marshal error")
+	}
+	stderr.Reset()
+	rc := run([]string{"-in", makeToolArtifacts(t), "-out", filepath.Join(dir, "out.json")}, &stderr)
+	marshalIndent = origMarshal
+	if rc != 1 {
+		t.Errorf("marshal failure rc = %d; want 1", rc)
+	}
+	if !strings.Contains(stderr.String(), "injected marshal error") {
+		t.Errorf("stderr = %q; want injected marshal error", stderr.String())
 	}
 	stderr.Reset()
 	if rc := run([]string{"-in", makeToolArtifacts(t), "-out", filepath.Join(dir, "no", "out.json")}, &stderr); rc != 1 {

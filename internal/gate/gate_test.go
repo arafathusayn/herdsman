@@ -32,6 +32,7 @@ type rig struct {
 	draft       string
 	mu          sync.Mutex
 	now         time.Time
+	inventory   inbox.Inventory // passed to each gate the rig runs
 }
 
 func newRig(t *testing.T) *rig {
@@ -96,7 +97,7 @@ func (r *rig) gate(args ...string) (string, int) {
 	o := r.c.Options(false)
 	o.Now = r.clock
 	o.Sleep = func(time.Duration) {}
-	g := &Gate{Options: o, Client: r.hc, Stdout: &out, Stderr: &out, beforeWrite: r.beforeWrite}
+	g := &Gate{Options: o, Client: r.hc, Inventory: r.inventory, Stdout: &out, Stderr: &out, beforeWrite: r.beforeWrite}
 	code := g.Run(context.Background(), args)
 	return strings.ReplaceAll(out.String(), "\n", " ") + fmt.Sprintf("rc=%d", code), code
 }

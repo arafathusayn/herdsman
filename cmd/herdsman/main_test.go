@@ -123,7 +123,7 @@ func TestWebNeedsHerdr(t *testing.T) {
 	t.Setenv("HERDR_SOCKET_PATH", t.TempDir()+"/missing.sock")
 	var out, errOut bytes.Buffer
 	err := run([]string{"web", "--port", "0"}, &out, &errOut)
-	if err == nil || !strings.Contains(err.Error(), "not reachable") {
+	if err == nil || !strings.Contains(err.Error(), "not running") {
 		t.Fatalf("err = %v", err)
 	}
 }

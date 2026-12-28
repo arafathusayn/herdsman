@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -82,6 +83,23 @@ func TestWorkflowRunsMatchesTheWholeTarget(t *testing.T) {
 	}
 	if !workflowRuns(workflow, "check-sdk-ts") {
 		t.Error("check-sdk-ts did not match its own job")
+	}
+}
+
+// The Go module and the TypeScript package are one SDK: both carry the version
+// that the daemon and `spec cli` report.
+func TestSDKPackagesCarryOneReleasedVersion(t *testing.T) {
+	var pkg struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal([]byte(readRepoFile(t, "sdk/ts/package.json")), &pkg); err != nil {
+		t.Fatal(err)
+	}
+	if pkg.Version != version.Version {
+		t.Errorf("sdk/ts/package.json has %s, sdk/version has %s", pkg.Version, version.Version)
+	}
+	if !regexp.MustCompile(`^[1-9][0-9]*\.[0-9]+\.[0-9]+$`).MatchString(version.Version) {
+		t.Errorf("sdk/version is %q, not a released version", version.Version)
 	}
 }
 

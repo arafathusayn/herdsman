@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,8 +15,11 @@ import (
 	"github.com/arafathusayn/herdsman/internal/gate"
 	"github.com/arafathusayn/herdsman/internal/inbox"
 	"github.com/arafathusayn/herdsman/internal/settings"
+	"github.com/arafathusayn/herdsman/internal/sys"
 	"github.com/arafathusayn/herdsman/sdk/client"
+	corev1 "github.com/arafathusayn/herdsman/sdk/core/v1"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
+	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
 
 // gateInventory is the boundary check's agent list for a herdr-core route:
@@ -48,6 +52,11 @@ func gateInventory(dir string, getenv func(string) string) inbox.Inventory {
 		}
 		setup, err := sdk.Message.GetSetup(ctx, &daemonv1.GetSetupRequest{Route: route.GetRoute()})
 		if err != nil {
+			var failure *rpc.Error
+			var detail corev1.Error
+			if errors.As(err, &failure) && failure.Detail(&detail) && detail.GetCode() == "busy" {
+				return nil, fmt.Errorf("%w: %w", inbox.ErrRouteBusy, err)
+			}
 			return nil, err
 		}
 		out := make([]inbox.Unknown, 0, len(setup.GetInventory()))
@@ -116,7 +125,7 @@ func runGate(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	// stops it at its next write and ends its context; Run then frees the
 	// locks on its own goroutine, so no write follows a freed lock.
 	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	sys.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer close(sigs)
 	defer signal.Stop(sigs)
 	go func() {

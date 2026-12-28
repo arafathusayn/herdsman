@@ -1333,8 +1333,10 @@ func (x *SourcesRequest) GetDir() string {
 }
 
 type SourcesResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Sources       []*Pin                 `protobuf:"bytes,1,rep,name=sources,proto3" json:"sources,omitempty"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Sources []*Pin                 `protobuf:"bytes,1,rep,name=sources,proto3" json:"sources,omitempty"`
+	// Settings that were left out of the list, and why.
+	Problems      []*Problem `protobuf:"bytes,2,rep,name=problems,proto3" json:"problems,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1372,6 +1374,13 @@ func (*SourcesResponse) Descriptor() ([]byte, []int) {
 func (x *SourcesResponse) GetSources() []*Pin {
 	if x != nil {
 		return x.Sources
+	}
+	return nil
+}
+
+func (x *SourcesResponse) GetProblems() []*Problem {
+	if x != nil {
+		return x.Problems
 	}
 	return nil
 }
@@ -1888,9 +1897,10 @@ const file_herdsman_suggest_v1_suggest_proto_rawDesc = "" +
 	"\x06recipe\x18\x01 \x01(\v2\x1b.herdsman.suggest.v1.RecipeR\x06recipe\x12\x1a\n" +
 	"\bapproved\x18\x02 \x01(\bR\bapproved\"\"\n" +
 	"\x0eSourcesRequest\x12\x10\n" +
-	"\x03dir\x18\x01 \x01(\tR\x03dir\"E\n" +
+	"\x03dir\x18\x01 \x01(\tR\x03dir\"\x7f\n" +
 	"\x0fSourcesResponse\x122\n" +
-	"\asources\x18\x01 \x03(\v2\x18.herdsman.suggest.v1.PinR\asources\"6\n" +
+	"\asources\x18\x01 \x03(\v2\x18.herdsman.suggest.v1.PinR\asources\x128\n" +
+	"\bproblems\x18\x02 \x03(\v2\x1c.herdsman.suggest.v1.ProblemR\bproblems\"6\n" +
 	"\x10SourceAddRequest\x12\x10\n" +
 	"\x03url\x18\x01 \x01(\tR\x03url\x12\x10\n" +
 	"\x03ref\x18\x02 \x01(\tR\x03ref\"?\n" +
@@ -1984,35 +1994,36 @@ var file_herdsman_suggest_v1_suggest_proto_depIdxs = []int32{
 	0,  // 11: herdsman.suggest.v1.GetResponse.entry:type_name -> herdsman.suggest.v1.Suggestion
 	9,  // 12: herdsman.suggest.v1.PlanResponse.recipe:type_name -> herdsman.suggest.v1.Recipe
 	4,  // 13: herdsman.suggest.v1.SourcesResponse.sources:type_name -> herdsman.suggest.v1.Pin
-	4,  // 14: herdsman.suggest.v1.SourceAddResponse.pin:type_name -> herdsman.suggest.v1.Pin
-	4,  // 15: herdsman.suggest.v1.SourcePreviewResponse.from:type_name -> herdsman.suggest.v1.Pin
-	4,  // 16: herdsman.suggest.v1.SourcePreviewResponse.to:type_name -> herdsman.suggest.v1.Pin
-	10, // 17: herdsman.suggest.v1.SourcePreviewResponse.changes:type_name -> herdsman.suggest.v1.Change
-	8,  // 18: herdsman.suggest.v1.SourcePreviewResponse.problems:type_name -> herdsman.suggest.v1.Problem
-	4,  // 19: herdsman.suggest.v1.SourcePinResponse.pin:type_name -> herdsman.suggest.v1.Pin
-	11, // 20: herdsman.suggest.v1.SuggestService.Search:input_type -> herdsman.suggest.v1.SearchRequest
-	13, // 21: herdsman.suggest.v1.SuggestService.Get:input_type -> herdsman.suggest.v1.GetRequest
-	15, // 22: herdsman.suggest.v1.SuggestService.Add:input_type -> herdsman.suggest.v1.AddRequest
-	17, // 23: herdsman.suggest.v1.SuggestService.Plan:input_type -> herdsman.suggest.v1.PlanRequest
-	19, // 24: herdsman.suggest.v1.SuggestService.Sources:input_type -> herdsman.suggest.v1.SourcesRequest
-	21, // 25: herdsman.suggest.v1.SuggestService.SourceAdd:input_type -> herdsman.suggest.v1.SourceAddRequest
-	23, // 26: herdsman.suggest.v1.SuggestService.SourceRemove:input_type -> herdsman.suggest.v1.SourceRemoveRequest
-	25, // 27: herdsman.suggest.v1.SuggestService.SourcePreview:input_type -> herdsman.suggest.v1.SourcePreviewRequest
-	27, // 28: herdsman.suggest.v1.SuggestService.SourcePin:input_type -> herdsman.suggest.v1.SourcePinRequest
-	12, // 29: herdsman.suggest.v1.SuggestService.Search:output_type -> herdsman.suggest.v1.SearchResponse
-	14, // 30: herdsman.suggest.v1.SuggestService.Get:output_type -> herdsman.suggest.v1.GetResponse
-	16, // 31: herdsman.suggest.v1.SuggestService.Add:output_type -> herdsman.suggest.v1.AddResponse
-	18, // 32: herdsman.suggest.v1.SuggestService.Plan:output_type -> herdsman.suggest.v1.PlanResponse
-	20, // 33: herdsman.suggest.v1.SuggestService.Sources:output_type -> herdsman.suggest.v1.SourcesResponse
-	22, // 34: herdsman.suggest.v1.SuggestService.SourceAdd:output_type -> herdsman.suggest.v1.SourceAddResponse
-	24, // 35: herdsman.suggest.v1.SuggestService.SourceRemove:output_type -> herdsman.suggest.v1.SourceRemoveResponse
-	26, // 36: herdsman.suggest.v1.SuggestService.SourcePreview:output_type -> herdsman.suggest.v1.SourcePreviewResponse
-	28, // 37: herdsman.suggest.v1.SuggestService.SourcePin:output_type -> herdsman.suggest.v1.SourcePinResponse
-	29, // [29:38] is the sub-list for method output_type
-	20, // [20:29] is the sub-list for method input_type
-	20, // [20:20] is the sub-list for extension type_name
-	20, // [20:20] is the sub-list for extension extendee
-	0,  // [0:20] is the sub-list for field type_name
+	8,  // 14: herdsman.suggest.v1.SourcesResponse.problems:type_name -> herdsman.suggest.v1.Problem
+	4,  // 15: herdsman.suggest.v1.SourceAddResponse.pin:type_name -> herdsman.suggest.v1.Pin
+	4,  // 16: herdsman.suggest.v1.SourcePreviewResponse.from:type_name -> herdsman.suggest.v1.Pin
+	4,  // 17: herdsman.suggest.v1.SourcePreviewResponse.to:type_name -> herdsman.suggest.v1.Pin
+	10, // 18: herdsman.suggest.v1.SourcePreviewResponse.changes:type_name -> herdsman.suggest.v1.Change
+	8,  // 19: herdsman.suggest.v1.SourcePreviewResponse.problems:type_name -> herdsman.suggest.v1.Problem
+	4,  // 20: herdsman.suggest.v1.SourcePinResponse.pin:type_name -> herdsman.suggest.v1.Pin
+	11, // 21: herdsman.suggest.v1.SuggestService.Search:input_type -> herdsman.suggest.v1.SearchRequest
+	13, // 22: herdsman.suggest.v1.SuggestService.Get:input_type -> herdsman.suggest.v1.GetRequest
+	15, // 23: herdsman.suggest.v1.SuggestService.Add:input_type -> herdsman.suggest.v1.AddRequest
+	17, // 24: herdsman.suggest.v1.SuggestService.Plan:input_type -> herdsman.suggest.v1.PlanRequest
+	19, // 25: herdsman.suggest.v1.SuggestService.Sources:input_type -> herdsman.suggest.v1.SourcesRequest
+	21, // 26: herdsman.suggest.v1.SuggestService.SourceAdd:input_type -> herdsman.suggest.v1.SourceAddRequest
+	23, // 27: herdsman.suggest.v1.SuggestService.SourceRemove:input_type -> herdsman.suggest.v1.SourceRemoveRequest
+	25, // 28: herdsman.suggest.v1.SuggestService.SourcePreview:input_type -> herdsman.suggest.v1.SourcePreviewRequest
+	27, // 29: herdsman.suggest.v1.SuggestService.SourcePin:input_type -> herdsman.suggest.v1.SourcePinRequest
+	12, // 30: herdsman.suggest.v1.SuggestService.Search:output_type -> herdsman.suggest.v1.SearchResponse
+	14, // 31: herdsman.suggest.v1.SuggestService.Get:output_type -> herdsman.suggest.v1.GetResponse
+	16, // 32: herdsman.suggest.v1.SuggestService.Add:output_type -> herdsman.suggest.v1.AddResponse
+	18, // 33: herdsman.suggest.v1.SuggestService.Plan:output_type -> herdsman.suggest.v1.PlanResponse
+	20, // 34: herdsman.suggest.v1.SuggestService.Sources:output_type -> herdsman.suggest.v1.SourcesResponse
+	22, // 35: herdsman.suggest.v1.SuggestService.SourceAdd:output_type -> herdsman.suggest.v1.SourceAddResponse
+	24, // 36: herdsman.suggest.v1.SuggestService.SourceRemove:output_type -> herdsman.suggest.v1.SourceRemoveResponse
+	26, // 37: herdsman.suggest.v1.SuggestService.SourcePreview:output_type -> herdsman.suggest.v1.SourcePreviewResponse
+	28, // 38: herdsman.suggest.v1.SuggestService.SourcePin:output_type -> herdsman.suggest.v1.SourcePinResponse
+	30, // [30:39] is the sub-list for method output_type
+	21, // [21:30] is the sub-list for method input_type
+	21, // [21:21] is the sub-list for extension type_name
+	21, // [21:21] is the sub-list for extension extendee
+	0,  // [0:21] is the sub-list for field type_name
 }
 
 func init() { file_herdsman_suggest_v1_suggest_proto_init() }

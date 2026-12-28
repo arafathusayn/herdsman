@@ -29,6 +29,7 @@ const (
 type otlpValue struct {
 	StringValue *string `json:"stringValue,omitempty"`
 	IntValue    *string `json:"intValue,omitempty"`
+	BoolValue   *bool   `json:"boolValue,omitempty"`
 }
 
 type otlpAttribute struct {
@@ -108,6 +109,9 @@ func toOTLP(span Span) otlpSpan {
 	if span.CostMicros != nil {
 		attributes = append(attributes, intAttribute("herdsman.cost_micros", *span.CostMicros))
 	}
+	if span.StartApproximate {
+		attributes = append(attributes, otlpAttribute{Key: "herdsman.start_approximate", Value: otlpValue{BoolValue: &span.StartApproximate}})
+	}
 	var status otlpStatus
 	if span.Exit != nil {
 		attributes = append(attributes, intAttribute("herdsman.exit", int64(*span.Exit)))
@@ -184,7 +188,7 @@ func ExportOTLP(ctx context.Context, endpoint string, trace Trace) error {
 }
 
 func postOTLP(ctx context.Context, client *http.Client, target string, payload otlpRequest) error {
-	// The payload holds only strings and integers, which always encode.
+	// The payload holds only strings, integers and booleans, which always encode.
 	body, _ := json.Marshal(payload)
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {

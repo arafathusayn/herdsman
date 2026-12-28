@@ -3,6 +3,7 @@ package limits
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -575,5 +576,73 @@ func TestNegativeGrowthMedianRoundTrips(t *testing.T) {
 	data = append(data, '\n')
 	if _, err := parseFile(data); err != nil {
 		t.Errorf("parseFile rejected a negative baseline growth median: %v", err)
+	}
+}
+
+func TestComputeEntryValidationEdges(t *testing.T) {
+	validMeta := EntryMeta{OS: "linux", Arch: "amd64", Command: "wait", Scenario: "idle", WindowMS: 20000}
+	validJobs := func() []Baseline {
+		return []Baseline{
+			{CPUMSMedian: 10, PeakRSSBytesMedian: 10 << 20, FDsMedian: 5},
+			{CPUMSMedian: 10, PeakRSSBytesMedian: 10 << 20, FDsMedian: 5},
+			{CPUMSMedian: 10, PeakRSSBytesMedian: 10 << 20, FDsMedian: 5},
+			{CPUMSMedian: 10, PeakRSSBytesMedian: 10 << 20, FDsMedian: 5},
+			{CPUMSMedian: 10, PeakRSSBytesMedian: 10 << 20, FDsMedian: 5},
+		}
+	}
+
+	noArch := validMeta
+	noArch.Arch = ""
+	if _, err := ComputeEntry(noArch, validJobs()); err == nil {
+		t.Error("ComputeEntry accepted empty Arch")
+	}
+
+	nanJobs := validJobs()
+	nanJobs[0].CPUMSMedian = math.NaN()
+	if _, err := ComputeEntry(validMeta, nanJobs); err == nil {
+		t.Error("ComputeEntry accepted NaN CPU median")
+	}
+
+	infJobs := validJobs()
+	infJobs[0].CPUMSMedian = math.Inf(1)
+	if _, err := ComputeEntry(validMeta, infJobs); err == nil {
+		t.Error("ComputeEntry accepted +Inf CPU median")
+	}
+
+	hugeCPU := validJobs()
+	for i := range hugeCPU {
+		hugeCPU[i].CPUMSMedian = 1e308
+	}
+	if _, err := ComputeEntry(validMeta, hugeCPU); err == nil {
+		t.Error("ComputeEntry accepted CPU median overflowing budget to +Inf")
+	}
+
+	hugeRSS := validJobs()
+	for i := range hugeRSS {
+		hugeRSS[i].PeakRSSBytesMedian = math.MaxInt64
+	}
+	if _, err := ComputeEntry(validMeta, hugeRSS); err == nil {
+		t.Error("ComputeEntry accepted PeakRSSBytesMedian overflowing int64")
+	}
+}
+
+func TestBuildFromArtifactsFingerprintMismatchDetails(t *testing.T) {
+	root := t.TempDir()
+	for i := 0; i < 5; i++ {
+		img := "ubuntu/24.04"
+		if i == 3 {
+			img = "ubuntu/26.04"
+		}
+		sum := makeSummary("fp-"+strconv.Itoa(i), 10, 100<<20, img, "go1.27.5")
+		writeSummary(t, filepath.Join(root, "job-"+strconv.Itoa(i)), sum)
+	}
+	_, err := BuildFromArtifacts(root)
+	if err == nil {
+		t.Fatal("expected runner fingerprint mismatch error")
+	}
+	for _, want := range []string{"runner fingerprint mismatch", "runner_image", "ubuntu/24.04", "ubuntu/26.04", "fp-0", "fp-3"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q; want %q", err.Error(), want)
+		}
 	}
 }

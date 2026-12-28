@@ -174,6 +174,10 @@ export interface SourcesRequest {
 
 export interface SourcesResponse {
   sources?: Pin[];
+  /**
+   * Settings that were left out of the list, and why.
+   */
+  problems?: Problem[];
 }
 
 export interface SourceAddRequest {

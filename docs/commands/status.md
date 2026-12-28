@@ -27,6 +27,7 @@ HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR.
 
 exit codes:
   0  the snapshot was printed
+  1  --route: no such route, or the daemon refused or is not running
   2  usage error, HERDSMAN_STATUS_SPECS is not set, or an invalid
      LIMIT_MIN
 ```

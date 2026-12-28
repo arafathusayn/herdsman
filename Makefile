@@ -53,7 +53,7 @@ define need-tool
 	@test -x $(TOOLS_BIN)/$(1) || { echo "$(1) is not installed: run make tools-go"; exit 1; }
 endef
 
-.PHONY: tools-wt herdr-pin bench bench-up bench-results docs acceptance live-core live-app proto proto-check proto-plugin tools-bun tools-go all tools web pages web-check web-e2e web-fmt build check check-root check-sdk check-conformance check-sdk-ts check-web guard-report test lint lint-fmt vuln vendor deps-verify release-check clean limits-check limits-baseline limits-soak limits-budgets
+.PHONY: tools-wt herdr-pin bench bench-up bench-results docs acceptance live-core live-app proto proto-check proto-baseline proto-plugin tools-bun tools-go all tools web pages web-check web-e2e web-fmt build check check-root check-sdk check-conformance check-sdk-ts check-web guard-report test test-slow test-rest lint lint-fmt vuln vendor deps-verify release-check clean limits-check limits-baseline limits-soak limits-budgets
 
 all: check build
 
@@ -156,27 +156,39 @@ web-fmt:
 build: web
 	CGO_ENABLED=1 go build -trimpath -o bin/herdsman ./cmd/herdsman
 
-## test: Go tests with the race detector
-# The daemon package has hundreds of race-enabled integration tests. On the
-# hosted macOS runner their aggregate time can exceed Go's default ten minutes.
-test:
-	go test -race -count=1 -timeout=20m ./...
+# The packages whose tests take many minutes in one process. test-slow splits
+# them; test-rest runs all others. CI gives each part a machine of its own.
+SLOW_TESTS := internal/route internal/daemon internal/message
+
+## test: Go tests with the race detector, in two parts
+test: $(if $(filter rest,$(TEST_PART)),,test-slow) test-rest
+
+## test-slow: the slow packages, split over several processes
+test-slow:
+	bash .github/scripts/test-shards.sh $(SLOW_TESTS)
+
+## test-rest: every package that test-slow does not run
+test-rest:
+	@module=$$(sed -n 's/^module //p' go.mod); all=$$(go list -race ./...) && \
+	rest=$$(echo "$$all" | grep -vxF $(foreach p,$(SLOW_TESTS),-e "$$module/$(p)")) && \
+	echo "go test -race -count=1 -timeout=40m, every package but $(SLOW_TESTS)" && \
+	go test -race -count=1 -timeout=40m $$rest
 
 ## limits-check: run the 20-scenario limits harness against fakes (scenario failures fail; budget breaches warn by default)
 limits-check: web
-	LIMITS_ENFORCE=$(LIMITS_ENFORCE) LIMITS_OUT=$(LIMITS_OUT) LIMITS_PARALLEL=$(LIMITS_PARALLEL) LIMITS_RUN_ID=$(LIMITS_RUN_ID) LIMITS_RUNS=$(or $(LIMITS_RUNS),3) LIMITS_WINDOW=$(or $(LIMITS_WINDOW),20s) go test -tags limits -p 1 -count=1 -timeout=10m ./internal/limits
+	CGO_ENABLED=1 LIMITS_ENFORCE="$(LIMITS_ENFORCE)" LIMITS_OUT="$(LIMITS_OUT)" LIMITS_PARALLEL="$(LIMITS_PARALLEL)" LIMITS_RUN_ID="$(LIMITS_RUN_ID)" LIMITS_SCENARIOS="$(LIMITS_SCENARIOS)" LIMITS_RUNS="$(or $(LIMITS_RUNS),3)" LIMITS_WINDOW="$(or $(LIMITS_WINDOW),20s)" go test -tags limits -p 1 -count=1 -timeout=10m ./internal/limits
 
 ## limits-baseline: one baseline job's artifact set (3 repeats per scenario)
 limits-baseline: web
-	LIMITS_ENFORCE=warn LIMITS_OUT=$(LIMITS_OUT) LIMITS_PARALLEL=$(LIMITS_PARALLEL) LIMITS_RUN_ID=$(LIMITS_RUN_ID) LIMITS_RUNS=$(or $(LIMITS_RUNS),3) LIMITS_WINDOW=$(or $(LIMITS_WINDOW),20s) go test -tags limits -p 1 -count=1 -timeout=25m ./internal/limits
+	CGO_ENABLED=1 LIMITS_ENFORCE=warn LIMITS_OUT="$(LIMITS_OUT)" LIMITS_PARALLEL="$(LIMITS_PARALLEL)" LIMITS_RUN_ID="$(LIMITS_RUN_ID)" LIMITS_SCENARIOS="$(LIMITS_SCENARIOS)" LIMITS_RUNS="$(or $(LIMITS_RUNS),3)" LIMITS_WINDOW="$(or $(LIMITS_WINDOW),20s)" go test -tags limits -p 1 -count=1 -timeout=25m ./internal/limits
 
 ## limits-soak: manual 300 s window, one repeat, warn only
 limits-soak: web
-	LIMITS_ENFORCE=warn LIMITS_OUT=$(LIMITS_OUT) LIMITS_PARALLEL=$(LIMITS_PARALLEL) LIMITS_RUN_ID=$(LIMITS_RUN_ID) LIMITS_RUNS=$(or $(LIMITS_RUNS),1) LIMITS_WINDOW=$(or $(LIMITS_WINDOW),300s) go test -tags limits -p 1 -count=1 -timeout=60m ./internal/limits
+	CGO_ENABLED=1 LIMITS_ENFORCE=warn LIMITS_OUT="$(LIMITS_OUT)" LIMITS_PARALLEL="$(LIMITS_PARALLEL)" LIMITS_RUN_ID="$(LIMITS_RUN_ID)" LIMITS_SCENARIOS="$(LIMITS_SCENARIOS)" LIMITS_RUNS="$(or $(LIMITS_RUNS),1)" LIMITS_WINDOW="$(or $(LIMITS_WINDOW),300s)" go test -tags limits -p 1 -count=1 -timeout=60m ./internal/limits
 
 ## limits-budgets: build budgets.json from downloaded baseline job summaries
 limits-budgets:
-	go run ./internal/limits/budgettool -in $(LIMITS_BASELINES) -out internal/limits/budgets.json
+	go run ./internal/limits/budgettool -in "$(LIMITS_BASELINES)" -out internal/limits/budgets.json
 
 ## lint-fmt: gofmt on the repository's own files; pinned copies stay as upstream
 ## wrote them, or their sums would no longer match
@@ -184,10 +196,13 @@ lint-fmt:
 	@bad="$$(find . -name '*.go' -not -path './vendor/*' -not -path './third_party/*' -exec gofmt -l {} +)"; \
 	test -z "$$bad" || { echo "$$bad"; echo "run gofmt -w on the files above"; exit 1; }
 
-## lint: gofmt, go vet and staticcheck
+## lint: gofmt, go vet, also of the tests that only make acceptance or limits runs, and
+## staticcheck
 lint: lint-fmt
 	$(call need-tool,staticcheck)
 	go vet ./...
+	go vet -tags acceptance ./acceptance/...
+	go vet -tags limits ./internal/limits
 	$(TOOLS_BIN)/staticcheck ./...
 
 ## vuln: known vulnerabilities, the one online step of the checks: the code paths
@@ -199,9 +214,10 @@ vuln:
 	bash .github/scripts/vendor-advisories.sh .
 
 ## acceptance: the real-platform gates, one suite; a capability requirements.md
-## declares for this platform must work, and only one declared absent skips
+## declares for this platform must work, and only one declared absent, or named
+## in LACKS as missing on this machine, skips
 acceptance:
-	go run ./acceptance
+	go run ./acceptance -lacks "$(LACKS)"
 
 ## live-core: the herdr-core section 17 gates against private cores of the
 ## installed hc (darwin/arm64; never the user's core or the herdr app)
@@ -314,6 +330,16 @@ proto-check: proto-plugin
 	while read -r file; do \
 		cmp "$$dir/sdk/$$file" "sdk/$$file" || { echo "$$file is stale: run make proto"; exit 1; }; \
 	done < "$$dir/fresh"
+
+## proto-baseline: write the contracts that proto-check compares with, as they
+## are now. Run it when a contract is added and before a release: whatever came
+## after the last run is not protected. It refuses a breaking change, so the
+## baseline only grows
+proto-baseline:
+	$(call need-tool,buf)
+	$(TOOLS_BIN)/buf breaking --against proto/baseline.binpb
+	$(TOOLS_BIN)/buf build --as-file-descriptor-set --exclude-source-info -o proto/baseline.new.binpb
+	mv proto/baseline.new.binpb proto/baseline.binpb
 
 ## release-check: validate the goreleaser config
 release-check:

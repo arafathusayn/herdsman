@@ -1,12 +1,12 @@
 # Experimental surfaces
 
-Most of herdsman follows the compatibility promise in [ADR 0003](adr/0003-public-interfaces-only-ever-grow.md): a released interface can gain things but cannot lose or change them. The surfaces on this page are the exceptions. They are here so they can be tried and reshaped before anyone has to depend on them.
+Most of herdsman follows the compatibility promise in [ADR 0003](adr/0003-public-interfaces-only-ever-grow.md): a released interface can gain things but cannot lose or change them. The surfaces on this page are the exceptions. They are here so they can be tried and reshaped before anyone has to depend on them. What is [internal](#internal-is-different-from-experimental) is not covered either.
 
 | Surface | How to turn it on | Version label |
 | --- | --- | --- |
-| Plugin protocol | Not released yet | To be set when it ships |
+| Plugin protocol and its Go package | Use the contract or `sdk/plugin` in a program of your own. herdsman does not run [plugins](plugins.md), and `herdsman plugin` refuses every verb | `herdsman-plugin/<major>`, in the handshake line |
 | `herdsman eval` and its reports | `--experimental-eval` on every use | `eval/<version>`, in the `experimental` field of the JSON report |
-| `[automations]` in the configuration, `herdsman daemon automations` | `experimental = true` in the section, and a person approves each action | `automations/0.1.0`, on each line of the action log |
+| `[automations]` in the configuration, `herdsman daemon automations` | `experimental = true` in the section, and an approval of each action: `herdsman daemon automations approve <event>` shows it and takes a typed yes at a terminal. A program that runs as you can still imitate a terminal or edit the file of approvals | `automations/0.1.0`, on each line of the action log |
 
 ## What experimental means
 
@@ -16,7 +16,7 @@ Most of herdsman follows the compatibility promise in [ADR 0003](adr/0003-public
 - **It can change incompatibly between minor releases.** No old name is kept as an alias. The release notes describe each change, and stored data gets a migration or written manual steps.
 - **Nothing stable relies on it.** You can ignore this page and lose nothing.
 
-The herdr-core backend has graduated: new installations select it by default. The former `[runtime.core] experimental` marker is accepted without effect. Existing installations and routes retain their recorded backend. See [ADR 0032](adr/0032-herdr-core-runs-the-agents-of-new-installations.md).
+The herdr-core backend has graduated: new installations on a Mac with Apple silicon, the platform it is supported on, select it by default. The former `[runtime.core] experimental` marker is accepted without effect. Existing installations and routes retain their recorded backend. See [ADR 0032](adr/0032-herdr-core-runs-the-agents-of-new-installations.md).
 
 ## When a surface becomes stable
 
@@ -25,3 +25,15 @@ It stops needing the flag, and the normal promise applies from that release on. 
 ## Deprecated is different
 
 An experimental surface can change without notice. A stable one that is replaced is deprecated instead: the old name keeps working, and `herdsman doctor` names it with its replacement and the fix. `herdsman doctor --json` gives the same in each check's `deprecation` field.
+
+## Internal is different from experimental
+
+An experimental surface is there for you to try. An internal one is not for you to use at all: it connects two parts of herdsman, it can change or go in any release, and the release notes need not say so.
+
+The web app's HTTP API is internal: every path under `/api/` and `/artifact/` that `herdsman web` serves. It needs no flag, because `herdsman web` itself relies on it. See [ADR 0037](adr/0037-the-web-app-s-http-api-is-internal.md).
+
+These are stable, and the normal promise covers them:
+
+- the `herdsman web` command and its options;
+- the links it prints;
+- the RPCs under `/rpc/`, which are the same [contracts](sdk.md) that the daemon serves on its socket. `herdsman web` serves them only to a paired browser on the same machine.

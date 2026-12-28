@@ -23,7 +23,7 @@ import (
 
 const getTermios = syscall.TCGETS
 
-func ioctl(t *testing.T, f *os.File, request uintptr, arg unsafe.Pointer) {
+func watchdogIoctl(t *testing.T, f *os.File, request uintptr, arg unsafe.Pointer) {
 	t.Helper()
 	raw, err := f.SyscallConn()
 	if err != nil {
@@ -40,15 +40,15 @@ func ioctl(t *testing.T, f *os.File, request uintptr, arg unsafe.Pointer) {
 	}
 }
 
-func openPTY(t *testing.T) (master, slave *os.File) {
+func watchdogOpenPTY(t *testing.T) (master, slave *os.File) {
 	t.Helper()
 	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var unlock, number int32
-	ioctl(t, master, syscall.TIOCSPTLCK, unsafe.Pointer(&unlock))
-	ioctl(t, master, syscall.TIOCGPTN, unsafe.Pointer(&number))
+	watchdogIoctl(t, master, syscall.TIOCSPTLCK, unsafe.Pointer(&unlock))
+	watchdogIoctl(t, master, syscall.TIOCGPTN, unsafe.Pointer(&number))
 	slave, err = os.OpenFile(fmt.Sprintf("/dev/pts/%d", number), os.O_RDWR|syscall.O_NOCTTY, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -63,7 +63,7 @@ func openPTY(t *testing.T) (master, slave *os.File) {
 func termiosOf(t *testing.T, f *os.File) syscall.Termios {
 	t.Helper()
 	var state syscall.Termios
-	ioctl(t, f, getTermios, unsafe.Pointer(&state))
+	watchdogIoctl(t, f, getTermios, unsafe.Pointer(&state))
 	return state
 }
 
@@ -177,7 +177,7 @@ func TestWatchdogExitLaunchViewRestoresTerminal(t *testing.T) {
 	_ = os.Chmod(wdDir, 0o700)
 	exitGate := filepath.Join(wdDir, "exitgate")
 	gate := filepath.Join(wdDir, "gate")
-	master, slave := openPTY(t)
+	master, slave := watchdogOpenPTY(t)
 	_ = master
 	before := termiosOf(t, slave)
 	cmd, stderr := startLaunchView(t, fx, slave, "HERDSMAN_TEST_MAIN=1", "HERDSMAN_TEST_WATCHDOG_FAST=1",
@@ -228,7 +228,7 @@ func TestLaunchViewSignalExitRemovesWatchdogFlag(t *testing.T) {
 	wdDir := t.TempDir()
 	_ = os.Chmod(wdDir, 0o700)
 	gate := filepath.Join(wdDir, "gate")
-	_, slave := openPTY(t)
+	_, slave := watchdogOpenPTY(t)
 	cmd, stderr := startLaunchView(t, fx, slave, "HERDSMAN_TEST_MAIN=1", "HERDSMAN_TEST_WATCHDOG_FAST=1",
 		testWatchdogGateEnv+"="+gate, "HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=100",
 		"HERDSMAN_TEST_FAKE_HC=1", "HERDSMAN_TEST_FAKE_HC_DIR="+markerDir,
@@ -265,7 +265,7 @@ func TestLaunchViewWatchdogExitDuringSignalEnds76(t *testing.T) {
 	wdDir := t.TempDir()
 	_ = os.Chmod(wdDir, 0o700)
 	gate := filepath.Join(wdDir, "gate")
-	_, slave := openPTY(t)
+	_, slave := watchdogOpenPTY(t)
 	cmd, stderr := startLaunchView(t, fx, slave, "HERDSMAN_TEST_MAIN=1", "HERDSMAN_TEST_WATCHDOG_FAST=1",
 		testWatchdogGateEnv+"="+gate, "HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=10",
 		"HERDSMAN_WATCHDOG=exit", "HERDSMAN_WATCHDOG_DIR="+wdDir)

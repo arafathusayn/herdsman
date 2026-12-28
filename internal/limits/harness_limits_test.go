@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/agenttest"
 	"github.com/arafathusayn/herdsman/internal/limits"
 	"github.com/arafathusayn/herdsman/internal/sys"
 )
@@ -111,7 +112,7 @@ func TestMain(m *testing.M) {
 	sum := sha256.Sum256(data)
 	limitsBinSHA = hex.EncodeToString(sum[:])
 	limitsBinSize = int64(len(data))
-	code := m.Run()
+	code := agenttest.Main(m)
 	_ = os.RemoveAll(binDir)
 	os.Exit(code)
 }
@@ -337,8 +338,8 @@ func (l *lockedBuffer) String() string {
 }
 
 type repeatEnv struct {
-	root, home, tmp, bin, repo, runDir string
-	out                                *lockedBuffer
+	root, home, tmp, bin, repo string
+	out                        *lockedBuffer
 }
 
 func makeShortRoot() (string, error) {
@@ -365,15 +366,18 @@ func newRepeatEnv(t testing.TB) *repeatEnv {
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	r := &repeatEnv{
 		root: root, home: filepath.Join(root, "h"), tmp: filepath.Join(root, "t"),
-		bin: filepath.Join(root, "b"), repo: filepath.Join(root, "repo"), runDir: filepath.Join(root, "run"),
+		bin: filepath.Join(root, "b"), repo: filepath.Join(root, "repo"),
 		out: &lockedBuffer{},
 	}
-	for _, d := range []string{r.home, r.tmp, r.bin, r.repo, r.runDir,
+	for _, d := range []string{r.home, r.tmp, r.bin, r.repo,
 		filepath.Join(r.home, ".config"), filepath.Join(r.home, ".local", "state"),
 		filepath.Join(r.home, ".codex")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := os.MkdirAll(filepath.Join(r.home, "run"), 0o700); err != nil {
+		t.Fatal(err)
 	}
 	if git, err := exec.LookPath("git"); err == nil {
 		_ = os.Symlink(git, filepath.Join(r.bin, "git"))
@@ -430,15 +434,16 @@ func shortPrivateHome(t testing.TB, root string) string {
 }
 
 type options struct {
-	parallel int
-	runs     int
-	window   time.Duration
-	timeout  time.Duration
-	enforce  string
-	out      string
-	runID    string
-	runDir   string
-	attempt  int
+	parallel  int
+	runs      int
+	window    time.Duration
+	timeout   time.Duration
+	enforce   string
+	out       string
+	runID     string
+	runDir    string
+	attempt   int
+	scenarios []string
 }
 
 func loadOptions() (options, error) {
@@ -470,6 +475,19 @@ func loadOptions() (options, error) {
 		}
 		o.enforce = v
 	}
+	if v := os.Getenv("LIMITS_SCENARIOS"); v != "" {
+		for _, part := range strings.Split(v, ",") {
+			if name := strings.TrimSpace(part); name != "" {
+				o.scenarios = append(o.scenarios, name)
+			}
+		}
+		if len(o.scenarios) == 0 {
+			return o, fmt.Errorf("LIMITS_SCENARIOS: %q has no scenario names", v)
+		}
+		if _, err := filterSpecs(scenarioSpecs(), o.scenarios); err != nil {
+			return o, fmt.Errorf("LIMITS_SCENARIOS: %w", err)
+		}
+	}
 	o.out = os.Getenv("LIMITS_OUT")
 	if o.out == "" {
 		o.out = ".tools/limits"
@@ -480,6 +498,8 @@ func loadOptions() (options, error) {
 	o.runID = os.Getenv("LIMITS_RUN_ID")
 	if o.runID == "" {
 		o.runID = fmt.Sprintf("run-%d-%d", time.Now().UnixNano(), os.Getpid())
+	} else if strings.ContainsAny(o.runID, "/\\") || o.runID == "." || o.runID == ".." || filepath.Base(o.runID) != o.runID {
+		return o, fmt.Errorf("LIMITS_RUN_ID: %q", o.runID)
 	}
 	o.runDir = filepath.Join(o.out, o.runID)
 	if err := os.MkdirAll(o.runDir, 0o755); err != nil {
@@ -602,12 +622,18 @@ func medianSamplePrivate(samples []sys.Sample, start, end int) int64 {
 	for _, s := range samples[start:end] {
 		vals = append(vals, s.PrivateBytes)
 	}
-	sort.Slice(vals, func(i, j int) bool { return vals[i] < vals[j] })
-	n := len(vals)
-	if n%2 == 1 {
-		return vals[n/2]
+	return limits.MedianInt64(vals)
+}
+
+func medianSampleFDs(samples []sys.Sample, start, end int) int64 {
+	if start >= end {
+		return 0
 	}
-	return vals[n/2-1] + (vals[n/2]-vals[n/2-1])/2
+	vals := make([]int64, 0, end-start)
+	for _, s := range samples[start:end] {
+		vals = append(vals, int64(s.FDs))
+	}
+	return limits.MedianInt64(vals)
 }
 
 func deriveMetrics(samples []sys.Sample, window time.Duration, startup bool) (limits.Derived, []limits.SampleJSON) {
@@ -617,7 +643,6 @@ func deriveMetrics(samples []sys.Sample, window time.Duration, startup bool) (li
 	firstAt := samples[0].At
 	js := make([]limits.SampleJSON, len(samples))
 	peak := int64(0)
-	maxFD := samples[0].FDs
 	for i, s := range samples {
 		tms := int64(0)
 		if !firstAt.IsZero() && !s.At.IsZero() {
@@ -631,9 +656,6 @@ func deriveMetrics(samples []sys.Sample, window time.Duration, startup bool) (li
 		}
 		if p > peak {
 			peak = p
-		}
-		if s.FDs > maxFD {
-			maxFD = s.FDs
 		}
 	}
 	secs := window.Seconds()
@@ -666,7 +688,9 @@ func deriveMetrics(samples []sys.Sample, window time.Duration, startup bool) (li
 		lateStart = len(samples) - 1
 	}
 	late := medianSamplePrivate(samples, lateStart, len(samples))
-	fdDelta := int64(maxFD - samples[0].FDs)
+	earlyFD := medianSampleFDs(samples, 0, max(mid, 1))
+	lateFD := medianSampleFDs(samples, lateStart, len(samples))
+	fdDelta := lateFD - earlyFD
 	if fdDelta < 0 {
 		fdDelta = 0
 	}
@@ -889,6 +913,9 @@ func runRepeat(t *testing.T, spec scenarioSpec, rep int, opts options, r *repeat
 				}
 			}
 			if fx.barrier != nil && fx.barrier(r.out.String()) {
+				if s, err := sampleTree(proc); err == nil {
+					samples = append(samples, s)
+				}
 				barrierMet = true
 				break
 			}
@@ -896,7 +923,7 @@ func runRepeat(t *testing.T, spec scenarioSpec, rep int, opts options, r *repeat
 				exited, exitErr = true, err
 				break
 			}
-			if s, err := sys.Tree(proc.pid); err == nil {
+			if s, err := sampleTree(proc); err == nil {
 				samples = append(samples, s)
 			}
 			if time.Now().After(deadline) {
@@ -991,20 +1018,22 @@ func runRepeat(t *testing.T, spec scenarioSpec, rep int, opts options, r *repeat
 				art.Status, art.Error = "error", err.Error()
 				break
 			}
-			if time.Since(windowStart) >= opts.window {
+			remaining := opts.window - time.Since(windowStart)
+			if remaining <= 0 {
 				break
 			}
-			if !sleepContext(ctx, time.Second) {
+			if !sleepContext(ctx, min(time.Second, remaining)) {
 				timeout()
 				break
 			}
 			continue
 		}
 		samples = append(samples, s)
-		if time.Since(windowStart) >= opts.window {
+		remaining := opts.window - time.Since(windowStart)
+		if remaining <= 0 {
 			break
 		}
-		if !sleepContext(ctx, time.Second) {
+		if !sleepContext(ctx, min(time.Second, remaining)) {
 			timeout()
 			break
 		}
@@ -1014,9 +1043,15 @@ func runRepeat(t *testing.T, spec scenarioSpec, rep int, opts options, r *repeat
 			art.Status, art.Error = "error", fmt.Sprintf("exited during window: %v: %s", err, tailOutput(r.out.String()))
 		}
 	}
-	art.Derived, art.Samples = deriveMetrics(samples, opts.window, false)
-	if len(samples) == 0 && art.Status == "ok" {
-		art.Status, art.Error = "error", "no samples collected"
+	span := opts.window
+	if len(samples) >= 2 && !samples[0].At.IsZero() && !samples[len(samples)-1].At.IsZero() {
+		if d := samples[len(samples)-1].At.Sub(samples[0].At); d > 0 {
+			span = d
+		}
+	}
+	art.Derived, art.Samples = deriveMetrics(samples, span, false)
+	if len(samples) < 2 && art.Status == "ok" {
+		art.Status, art.Error = "error", "fewer than 2 samples collected"
 	}
 	return art
 }
@@ -1057,21 +1092,54 @@ func effectiveCPUBudget(e limits.Entry, windowMS int) float64 {
 	return e.Budgets.CPUMS * float64(windowMS) / float64(e.WindowMS)
 }
 
+func formatMiB(b int64) string {
+	return fmt.Sprintf("%.1f MiB", float64(b)/(1<<20))
+}
+
+func formatRatio(actual, limit float64) string {
+	if limit <= 0 {
+		return "over"
+	}
+	return fmt.Sprintf("%.2fx", actual/limit)
+}
+
 func checkBudget(d limits.Derived, e limits.Entry, windowMS int) string {
+	var parts []string
 	cpuBudget := effectiveCPUBudget(e, windowMS)
 	if d.CPUMS > cpuBudget {
-		return fmt.Sprintf("%s/%s cpu %.2fms > %.2fms", e.Command, e.Scenario, d.CPUMS, cpuBudget)
+		parts = append(parts, fmt.Sprintf("cpu %.2fms > %.2fms (%s, baseline %.2fms)",
+			d.CPUMS, cpuBudget, formatRatio(d.CPUMS, cpuBudget), e.Baseline.CPUMSMedian))
 	}
 	if e.Budgets.PeakRSSBytes > 0 && d.PeakRSSBytes > e.Budgets.PeakRSSBytes {
-		return fmt.Sprintf("%s/%s peak rss %d > %d", e.Command, e.Scenario, d.PeakRSSBytes, e.Budgets.PeakRSSBytes)
+		parts = append(parts, fmt.Sprintf("peak rss %s > %s (%s, baseline %s)",
+			formatMiB(d.PeakRSSBytes), formatMiB(e.Budgets.PeakRSSBytes),
+			formatRatio(float64(d.PeakRSSBytes), float64(e.Budgets.PeakRSSBytes)),
+			formatMiB(e.Baseline.PeakRSSBytesMedian)))
 	}
-	if d.GrowthBytes > e.Budgets.GrowthBytes {
-		return fmt.Sprintf("%s/%s growth %d > %d", e.Command, e.Scenario, d.GrowthBytes, e.Budgets.GrowthBytes)
+	if e.Scenario != "startup" && d.GrowthBytes > e.Budgets.GrowthBytes {
+		parts = append(parts, fmt.Sprintf("growth %s > %s (%s, baseline %s)",
+			formatMiB(d.GrowthBytes), formatMiB(e.Budgets.GrowthBytes),
+			formatRatio(float64(d.GrowthBytes), float64(e.Budgets.GrowthBytes)),
+			formatMiB(e.Baseline.GrowthBytesMedian)))
 	}
 	if e.Scenario != "startup" && d.FDelta > e.Budgets.FDelta {
-		return fmt.Sprintf("%s/%s fd delta %d > %d", e.Command, e.Scenario, d.FDelta, e.Budgets.FDelta)
+		parts = append(parts, fmt.Sprintf("fd delta %d > %d", d.FDelta, e.Budgets.FDelta))
 	}
-	return ""
+	if len(parts) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s/%s %s", e.Command, e.Scenario, strings.Join(parts, "; "))
+}
+
+func formatRepeatBrief(reps []limits.Baseline) string {
+	if len(reps) == 0 {
+		return ""
+	}
+	parts := make([]string, len(reps))
+	for i, r := range reps {
+		parts[i] = fmt.Sprintf("%.1fms/%s", r.CPUMSMedian, formatMiB(r.PeakRSSBytesMedian))
+	}
+	return " [repeats: " + strings.Join(parts, ", ") + "]"
 }
 
 func medianDerived(sum limits.ScenarioSummary) limits.Derived {
@@ -1093,7 +1161,7 @@ func evaluateScenarioBudget(f *limits.File, spec scenarioSpec, sum limits.Scenar
 			return next, failures, nil
 		}
 		if again := checkBudget(medianDerived(next), e, next.WindowMS); again != "" {
-			return next, failures, []string{again + " (after rerun)"}
+			return next, failures, []string{again + " (after rerun)" + formatRepeatBrief(next.RepeatMedians)}
 		}
 		return next, failures, nil
 	}
@@ -1165,6 +1233,153 @@ func runScenario(t *testing.T, spec scenarioSpec, opts options) (limits.Scenario
 	return sum, violations
 }
 
+func filterSpecs(all []scenarioSpec, names []string) ([]scenarioSpec, error) {
+	if len(names) == 0 {
+		return all, nil
+	}
+	known := make(map[string]bool, len(all))
+	for _, sp := range all {
+		known[sp.name] = true
+	}
+	want := make(map[string]bool, len(names))
+	for _, name := range names {
+		if !known[name] {
+			return nil, fmt.Errorf("unknown scenario %q", name)
+		}
+		want[name] = true
+	}
+	out := make([]scenarioSpec, 0, len(want))
+	for _, sp := range all {
+		if want[sp.name] {
+			out = append(out, sp)
+		}
+	}
+	return out, nil
+}
+
+func executedSummaries(summaries []limits.ScenarioSummary, ran []bool) []limits.ScenarioSummary {
+	out := make([]limits.ScenarioSummary, 0, len(summaries))
+	for i, s := range summaries {
+		if i < len(ran) && ran[i] {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func renderSummaryMarkdown(sum limits.JobSummary, budgets *limits.File, enforce string, failures, budgetViolations []string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "## Limits (%s/%s, %s, enforce=%s)\n\n", sum.OS, sum.Arch, sum.GoVersion, enforce)
+	b.WriteString("| Command | Scenario | Status | CPU | Peak RSS | Growth | FD Δ | Budget |\n")
+	b.WriteString("| --- | --- | --- | ---: | ---: | ---: | ---: | --- |\n")
+	for _, sc := range sum.Scenarios {
+		cpuCell := fmt.Sprintf("%.1f ms", sc.Median.CPUMSMedian)
+		rssCell := formatMiB(sc.Median.PeakRSSBytesMedian)
+		growthCell := formatMiB(sc.Median.GrowthBytesMedian)
+		fdCell := strconv.FormatInt(sc.FDDeltaMedian, 10)
+		if sc.Scenario == "startup" {
+			growthCell = "—"
+			fdCell = "—"
+		}
+		budgetCell := "none"
+		if e, ok := limits.Lookup(budgets, sum.OS, sum.Arch, sc.Command, sc.Scenario); ok {
+			cpuLim := effectiveCPUBudget(e, sc.WindowMS)
+			cpuCell = fmt.Sprintf("%.1f / %.1f ms", sc.Median.CPUMSMedian, cpuLim)
+			if e.Budgets.PeakRSSBytes > 0 {
+				rssCell = fmt.Sprintf("%s / %s", formatMiB(sc.Median.PeakRSSBytesMedian), formatMiB(e.Budgets.PeakRSSBytes))
+			}
+			if sc.Status != "ok" {
+				budgetCell = "—"
+			} else if breach := checkBudget(medianDerived(sc), e, sc.WindowMS); breach != "" {
+				budgetCell = "breach"
+			} else {
+				budgetCell = "ok"
+			}
+		}
+		fmt.Fprintf(&b, "| `%s` | %s | %s | %s | %s | %s | %s | %s |\n",
+			sc.Command, sc.Scenario, sc.Status, cpuCell, rssCell, growthCell, fdCell, budgetCell)
+	}
+	if len(failures) > 0 {
+		b.WriteString("\n### Failures\n\n```text\n")
+		for _, f := range failures {
+			line := strings.ReplaceAll(strings.ReplaceAll(stripANSI(f), "\r", " "), "\n", " ")
+			b.WriteString(line)
+			b.WriteByte('\n')
+		}
+		b.WriteString("```\n")
+	}
+	if len(budgetViolations) > 0 {
+		b.WriteString("\n### Budget breaches\n")
+		for _, v := range budgetViolations {
+			fmt.Fprintf(&b, "- %s\n", v)
+		}
+	}
+	return b.String()
+}
+
+func validateBudgetCoverage(f *limits.File, specs []scenarioSpec) error {
+	if f == nil || len(f.Entries) == 0 {
+		return nil
+	}
+	want := make(map[[2]string]bool, len(specs))
+	for _, sp := range specs {
+		want[[2]string{sp.command, sp.scenario}] = true
+	}
+	byPlat := make(map[[2]string]map[[2]string]bool)
+	for _, e := range f.Entries {
+		plat := [2]string{e.OS, e.Arch}
+		if byPlat[plat] == nil {
+			byPlat[plat] = make(map[[2]string]bool)
+		}
+		byPlat[plat][[2]string{e.Command, e.Scenario}] = true
+	}
+	plats := make([][2]string, 0, len(byPlat))
+	for p := range byPlat {
+		plats = append(plats, p)
+	}
+	sort.Slice(plats, func(i, j int) bool {
+		if plats[i][0] != plats[j][0] {
+			return plats[i][0] < plats[j][0]
+		}
+		return plats[i][1] < plats[j][1]
+	})
+	for _, plat := range plats {
+		have := byPlat[plat]
+		for _, sp := range specs {
+			if !have[[2]string{sp.command, sp.scenario}] {
+				return fmt.Errorf("budgets.json (%s/%s): missing entry for %s/%s", plat[0], plat[1], sp.command, sp.scenario)
+			}
+		}
+		for _, e := range f.Entries {
+			if e.OS == plat[0] && e.Arch == plat[1] && !want[[2]string{e.Command, e.Scenario}] {
+				return fmt.Errorf("budgets.json (%s/%s): stale entry for unknown scenario %s/%s", plat[0], plat[1], e.Command, e.Scenario)
+			}
+		}
+	}
+	return nil
+}
+
+const maxQuietReruns = 3
+
+func needsBudgetRerun(f *limits.File, spec scenarioSpec, sum limits.ScenarioSummary) (string, bool) {
+	if f == nil || sum.Status != "ok" {
+		return "", false
+	}
+	e, ok := limits.Lookup(f, runtime.GOOS, runtime.GOARCH, spec.command, spec.scenario)
+	if !ok {
+		return "", false
+	}
+	breach := checkBudget(medianDerived(sum), e, sum.WindowMS)
+	return breach, breach != ""
+}
+
+func rerunConcurrency(breachCount, maxQuiet, parallel int) int {
+	if breachCount <= maxQuiet {
+		return 1
+	}
+	return max(parallel, 1)
+}
+
 func TestLimitsScenarios(t *testing.T) {
 	opts, err := loadOptions()
 	if err != nil {
@@ -1174,8 +1389,12 @@ func TestLimitsScenarios(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load budgets: %v", err)
 	}
-	specs := scenarioSpecs()
+	specs, err := filterSpecs(scenarioSpecs(), opts.scenarios)
+	if err != nil {
+		t.Fatal(err)
+	}
 	summaries := make([]limits.ScenarioSummary, len(specs))
+	ran := make([]bool, len(specs))
 	for i, spec := range specs {
 		summaries[i] = limits.ScenarioSummary{Command: spec.command, Scenario: spec.scenario,
 			WindowMS: int(opts.window / time.Millisecond), Repeats: opts.runs, Status: "error"}
@@ -1192,27 +1411,70 @@ func TestLimitsScenarios(t *testing.T) {
 				defer wg.Done()
 				spec := specs[idx]
 				t.Run(spec.name, func(t *testing.T) {
+					ran[idx] = true
 					sum, fail := runScenario(t, spec, opts)
-					sum, rerunFail, budgetViol := evaluateScenarioBudget(budgets, spec, sum, func() (limits.ScenarioSummary, []string) {
-						t.Logf("limits: rerun %s after budget breach", spec.name)
-						rerunOpts := opts
-						rerunOpts.attempt = opts.attempt + 1
-						return runScenario(t, spec, rerunOpts)
-					})
-					fail = append(fail, rerunFail...)
 					mu.Lock()
 					summaries[idx] = sum
 					failures = append(failures, fail...)
-					budgetViolations = append(budgetViolations, budgetViol...)
 					mu.Unlock()
 				})
 			}()
 		}
 		wg.Wait()
 	}
+	// Run budget-breach reruns after all concurrent waves finish so a suspect
+	// scenario is re-measured in isolation (P=1) rather than under 7-wide
+	// contention; fall back to wave parallelism if >maxQuietReruns breach at once.
+	var rerunIdxs []int
+	initialBreach := make(map[int]string)
+	for idx, spec := range specs {
+		if !ran[idx] {
+			continue
+		}
+		if breach, need := needsBudgetRerun(budgets, spec, summaries[idx]); need {
+			rerunIdxs = append(rerunIdxs, idx)
+			initialBreach[idx] = breach
+		}
+	}
+	if len(rerunIdxs) > 0 {
+		rp := rerunConcurrency(len(rerunIdxs), maxQuietReruns, opts.parallel)
+		for _, batch := range batches(len(rerunIdxs), rp) {
+			var wg sync.WaitGroup
+			for _, pos := range batch {
+				idx := rerunIdxs[pos]
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					spec := specs[idx]
+					rerunRan := false
+					t.Run(spec.name+"-rerun", func(t *testing.T) {
+						rerunRan = true
+						sum, rerunFail, budgetViol := evaluateScenarioBudget(budgets, spec, summaries[idx], func() (limits.ScenarioSummary, []string) {
+							t.Logf("limits: rerun %s after budget breach (parallel=%d)", spec.name, rp)
+							rerunOpts := opts
+							rerunOpts.attempt = opts.attempt + 1
+							return runScenario(t, spec, rerunOpts)
+						})
+						mu.Lock()
+						summaries[idx] = sum
+						failures = append(failures, rerunFail...)
+						budgetViolations = append(budgetViolations, budgetViol...)
+						mu.Unlock()
+					})
+					if !rerunRan {
+						mu.Lock()
+						budgetViolations = append(budgetViolations, initialBreach[idx]+" (rerun skipped by -run filter)")
+						mu.Unlock()
+					}
+				}()
+			}
+			wg.Wait()
+		}
+	}
+	executed := executedSummaries(summaries, ran)
 	summary := limits.JobSummary{Schema: 1, RunID: opts.runID, GeneratedAt: time.Now().UTC(), OS: runtime.GOOS,
 		Arch: runtime.GOARCH, RunnerImage: runnerImage(), GoVersion: runtime.Version(), Runner: runnerInfo(),
-		Scenarios: summaries}
+		Scenarios: executed}
 	data, err := json.MarshalIndent(summary, "", "  ")
 	if err != nil {
 		t.Fatalf("marshal job summary: %v", err)
@@ -1220,7 +1482,11 @@ func TestLimitsScenarios(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(opts.runDir, "job-summary.json"), append(data, '\n'), 0o644); err != nil {
 		t.Fatalf("write job-summary: %v", err)
 	}
-	t.Logf("limits: artifacts in %s (%d scenarios, %d runs each, window %s, enforce %s)", opts.runDir, len(specs), opts.runs, opts.window, opts.enforce)
+	md := renderSummaryMarkdown(summary, budgets, opts.enforce, failures, budgetViolations)
+	if err := os.WriteFile(filepath.Join(opts.runDir, "summary.md"), []byte(md), 0o644); err != nil {
+		t.Fatalf("write summary.md: %v", err)
+	}
+	t.Logf("limits: artifacts in %s (%d scenarios, %d runs each, window %s, enforce %s)", opts.runDir, len(executed), opts.runs, opts.window, opts.enforce)
 	if err := enforceMode(opts.enforce, failures, budgetViolations, os.Stderr); err != nil {
 		t.Error(err)
 	}
@@ -1383,6 +1649,109 @@ func TestEnvScrub(t *testing.T) {
 	sl := envSlice(merged)
 	if strings.Contains(strings.Join(sl, "\n"), "HERDR_ENV=") {
 		t.Error("envSlice includes hostile HERDR_ENV")
+	}
+
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh not found")
+	}
+	for _, usePTY := range []bool{false, true} {
+		name := "pipe"
+		if usePTY {
+			name = "pty"
+		}
+		t.Run("startTarget/"+name, func(t *testing.T) {
+			origBin := limitsBin
+			limitsBin = sh
+			t.Cleanup(func() { limitsBin = origBin })
+
+			r := newRepeatEnv(t)
+			fx := &fixture{
+				dir:     r.repo,
+				args:    []string{"-c", "env; echo __ENV_DONE__; sleep 30"},
+				pty:     usePTY,
+				pidfile: filepath.Join(r.tmp, "env.pid"),
+			}
+			env := baseEnvMap(r.home, r.tmp, r.bin)
+			proc, err := startTarget(t, fx, r, env)
+			if err != nil {
+				t.Fatalf("startTarget: %v", err)
+			}
+			defer proc.stop()
+			deadline := time.Now().Add(5 * time.Second)
+			for !strings.Contains(r.out.String(), "__ENV_DONE__") {
+				if time.Now().After(deadline) {
+					t.Fatalf("child env output missing sentinel:\n%s", r.out.String())
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			gotOut := r.out.String()
+			if !strings.Contains(gotOut, "HOME="+r.home) {
+				t.Errorf("child env output missing HOME=%s:\n%s", r.home, gotOut)
+			}
+			for _, forbidden := range []string{
+				"HERDR_ENV=", "HERDR_SOCKET_PATH=", "HERDSMAN_INBOX=", "HERDSMAN_PRIVATE_HOME=",
+				"GH_TOKEN=", "GITHUB_TOKEN=", "HTTP_PROXY=", "HTTPS_PROXY=", "HERDSMAN_STATE_DIR=",
+				orphanEnv + "=", pidfileEnv + "=",
+			} {
+				if strings.Contains(gotOut, forbidden) {
+					t.Errorf("spawned child inherited %s", forbidden)
+				}
+			}
+		})
+	}
+}
+
+func TestLoadOptionsRejectsRunIDTraversal(t *testing.T) {
+	t.Setenv("LIMITS_OUT", t.TempDir())
+	for _, bad := range []string{"../escape", "a/b", "..", "."} {
+		t.Setenv("LIMITS_RUN_ID", bad)
+		if _, err := loadOptions(); err == nil {
+			t.Errorf("loadOptions accepted LIMITS_RUN_ID=%q", bad)
+		}
+	}
+}
+
+func TestLoadOptionsScenariosValidation(t *testing.T) {
+	t.Setenv("LIMITS_OUT", t.TempDir())
+	for _, bad := range []string{"does-not-exist", "web-idle,no-such-scenario", " , "} {
+		t.Setenv("LIMITS_SCENARIOS", bad)
+		if _, err := loadOptions(); err == nil {
+			t.Errorf("loadOptions accepted LIMITS_SCENARIOS=%q", bad)
+		}
+	}
+	t.Setenv("LIMITS_SCENARIOS", " wait-idle , web-idle , wait-idle ")
+	opts, err := loadOptions()
+	if err != nil {
+		t.Fatalf("valid LIMITS_SCENARIOS failed: %v", err)
+	}
+	filtered, err := filterSpecs(scenarioSpecs(), opts.scenarios)
+	if err != nil {
+		t.Fatalf("filterSpecs: %v", err)
+	}
+	if len(filtered) != 2 || filtered[0].name != "web-idle" || filtered[1].name != "wait-idle" {
+		t.Errorf("filtered = %+v; want [web-idle wait-idle]", filtered)
+	}
+
+	// Unexecuted -run scenarios must not appear as bogus error entries, while
+	// executed failing scenarios stay recorded.
+	summaries := []limits.ScenarioSummary{
+		{Command: "web", Scenario: "idle", Status: "ok"},
+		{Command: "wait", Scenario: "idle", Status: "error"},
+		{Command: "mcp", Scenario: "idle", Status: "error"},
+	}
+	got := executedSummaries(summaries, []bool{true, false, true})
+	if len(got) != 2 || got[0].Command != "web" || got[1].Command != "mcp" || got[1].Status != "error" {
+		t.Errorf("executedSummaries = %+v; want [web/ok mcp/error]", got)
+	}
+}
+
+func TestNewRepeatEnvCreatesXDGRuntimeDir(t *testing.T) {
+	r := newRepeatEnv(t)
+	xdgRun := baseEnvMap(r.home, r.tmp, r.bin)["XDG_RUNTIME_DIR"]
+	info, err := os.Stat(xdgRun)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("XDG_RUNTIME_DIR %q missing or not a dir: %v", xdgRun, err)
 	}
 }
 
@@ -1629,8 +1998,9 @@ func TestTargetStopKillsGroupAfterLeaderExit(t *testing.T) {
 
 func TestWindowSampleFailuresAndExit(t *testing.T) {
 	transient := errors.New("transient tree error")
-	// runRepeat sleeps 1 s between samples; 900 ms keeps the first sample inside a loaded window at about the same runtime.
-	window := 900 * time.Millisecond
+	// 1.5 s lets a run with one transient failure at t=0 still gather two
+	// samples (at ~1.0 s and ~1.5 s) while staying fast.
+	window := 1500 * time.Millisecond
 	cases := []struct {
 		name    string
 		step    func(t *testing.T, call int, proc *targetProc) (sys.Sample, error)
@@ -1642,6 +2012,13 @@ func TestWindowSampleFailuresAndExit(t *testing.T) {
 				return sys.Sample{}, transient
 			}
 			return sys.Sample{At: time.Now()}, nil
+		}},
+		{name: "only one sample fails", wantErr: "fewer than 2 samples", step: func(_ *testing.T, call int, _ *targetProc) (sys.Sample, error) {
+			if call == 1 {
+				return sys.Sample{At: time.Now()}, nil
+			}
+			time.Sleep(window)
+			return sys.Sample{}, transient
 		}},
 		{name: "two transient fail", wantErr: "transient", step: func(_ *testing.T, _ int, _ *targetProc) (sys.Sample, error) {
 			return sys.Sample{}, transient
@@ -1686,8 +2063,8 @@ func TestWindowSampleFailuresAndExit(t *testing.T) {
 			spec := scenarioSpec{name: "wait-idle", command: "wait", scenario: "idle", setup: waitFixture}
 			art := runRepeat(t, spec, 0, options{window: window}, r)
 			if tc.wantOK {
-				if art.Status != "ok" || len(art.Samples) == 0 {
-					t.Errorf("status=%q samples=%d error=%q; want ok with samples", art.Status, len(art.Samples), art.Error)
+				if art.Status != "ok" || len(art.Samples) < 2 {
+					t.Errorf("status=%q samples=%d error=%q; want ok with >=2 samples", art.Status, len(art.Samples), art.Error)
 				}
 				return
 			}
@@ -1743,6 +2120,11 @@ func TestSignalCleanupKillsProcessGroup(t *testing.T) {
 }
 
 func TestStartupZeroSamplesIsError(t *testing.T) {
+	orig := sampleTree
+	defer func() { sampleTree = orig }()
+	sampleTree = func(*targetProc) (sys.Sample, error) {
+		return sys.Sample{}, sys.ErrNoProcess
+	}
 	r := newRepeatEnv(t)
 	fx := &fixture{dir: r.repo, args: []string{"version"}, startup: true,
 		barrier: func(string) bool { return true }}

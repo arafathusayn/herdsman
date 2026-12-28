@@ -46,6 +46,38 @@ export interface ExportResponse {
    * because their folders are missing.
    */
   lostSnapshots?: LostSnapshot[];
+  /**
+   * The repositories that clean set aside with a snapshot, those of submodules
+   * and of a task's own clone. They stay where they are, and work that was never
+   * pushed can be only there. An empty list says that there are none only when
+   * repositories_checked is set.
+   */
+  repositoriesNotExported?: RepositoryNotExported[];
+  /**
+   * Whether the daemon looked for such repositories. A daemon from before 1.0.0
+   * does not look, and leaves them out without a word.
+   */
+  repositoriesChecked?: boolean;
+}
+
+/**
+ * RepositoryNotExported is a repository that an export does not have.
+ */
+export interface RepositoryNotExported {
+  /**
+   * The snapshot that it is kept with, and the task of that.
+   */
+  snapshot?: string;
+  task?: string;
+  /**
+   * Where the repository is.
+   */
+  folder?: string;
+  /**
+   * Why nobody can tell which repositories are in the folder. Empty when the
+   * folder is one.
+   */
+  problem?: string;
 }
 
 /**

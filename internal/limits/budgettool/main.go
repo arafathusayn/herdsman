@@ -25,6 +25,10 @@ func run(args []string, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	if fs.NArg() != 0 {
+		fmt.Fprintf(stderr, "limits-budgets: unexpected arguments: %v\n", fs.Args())
+		return 2
+	}
 	f, err := limits.BuildFromArtifacts(*in)
 	if err != nil {
 		fmt.Fprintf(stderr, "limits-budgets: %v\n", err)

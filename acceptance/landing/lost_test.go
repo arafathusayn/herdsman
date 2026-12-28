@@ -1,8 +1,8 @@
 //go:build acceptance
 
 // Package landing proves how a merge behaves when its answer never arrives. No
-// verb lands a change yet, so the gate drives the GitHub backend directly,
-// against a fake service reached through a fake gh.
+// verb lands a change, so the tests drive the GitHub backend directly, against
+// a fake service reached through a fake gh, and the suite does not list them.
 package landing
 
 import (

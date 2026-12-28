@@ -16,6 +16,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/hcpath"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 // The defaults of the keys, as the configuration reference names them.
@@ -79,6 +80,9 @@ type Settings struct {
 	// TimeoutsSet say which timeouts a config set, so a daemon's own
 	// test values stand where the config is silent.
 	ConnectSet, ReadySet, VisibilitySet bool
+	// LeftOut is why a socket, a session or an app home of the project file
+	// does not count, for what has started; a new start is refused with it.
+	LeftOut error
 }
 
 // Endpoint is the endpoint the settings resolve to.
@@ -107,9 +111,17 @@ type Input struct {
 	// Sources), and ProjectPath and UserPath name the files of the layers.
 	Sources               map[string]string
 	ProjectPath, UserPath string
+	// Section is the table of the user file with its settings for this
+	// repository alone, and Overridden says which keys come from there.
+	Section    string
+	Overridden func(key string) bool
 	// Named says that a person named the project file, with -c or in the
 	// environment. Otherwise it was found, and a repository may have brought it.
 	Named bool
+	// Started says that the settings are for what has started and recorded its
+	// core and app. A place that a repository's own file names is then left out,
+	// because it cannot move the route and must not stop it.
+	Started bool
 	// Getenv reads the variables of hc's path rules (XDG_RUNTIME_DIR,
 	// XDG_STATE_HOME, HOME) when a session is named; nil is the process
 	// environment. HC_SOCKET and HC_SESSION are never read.
@@ -127,18 +139,15 @@ var ErrTUIView = errors.New("[runtime.tui_view] enabled = true requires an expli
 // Resolve reads the keys, checks them and fills each default. A duration that
 // does not parse or is not positive, a socket or an app home that is not
 // absolute, a session that is not one path segment, a socket and a session
-// that name different endpoints, and a mirror without an explicit socket each fail with the
-// key named.
+// that name different endpoints, a mirror without an explicit socket, and a
+// program or a place that a repository's own file names each fail with the key
+// named.
 func Resolve(in Input) (Settings, error) {
 	rt := in.Runtime
 	// A missing section reads as an empty one: every key unset.
-	c, a, v := rt.GetCore(), rt.GetApp(), rt.GetTuiView()
-	if c == nil {
-		c = &configv1.RuntimeCore{}
-	}
-	if a == nil {
-		a = &configv1.RuntimeApp{}
-	}
+	c, a, v := &configv1.RuntimeCore{}, &configv1.RuntimeApp{}, rt.GetTuiView()
+	proto.Merge(c, rt.GetCore()) // Copies, because a value can be left out.
+	proto.Merge(a, rt.GetApp())
 	if v == nil {
 		v = &configv1.RuntimeTuiView{}
 	}
@@ -152,6 +161,9 @@ func Resolve(in Input) (Settings, error) {
 				return "project file " + in.ProjectPath
 			}
 		case "user":
+			if in.UserPath != "" && in.Overridden != nil && in.Overridden(key) {
+				return "user file " + in.UserPath + " " + in.Section
+			}
 			if in.UserPath != "" {
 				return "user file " + in.UserPath
 			}
@@ -164,15 +176,38 @@ func Resolve(in Input) (Settings, error) {
 		}
 		return Setting{Value: def, From: FromDefault}
 	}
-	// A repository can come from anyone, and these programs run without a
-	// question, so a file that was only found in one does not choose them.
-	program := func(key string) error {
+	// A repository can come from anyone, and herdsman runs these programs and
+	// hands its agents to these places without a question, so a file that was
+	// only found in one does not choose them.
+	found := func(key, names string) error {
 		if in.Sources[key] != "project" || in.Named || !inRepository(in.ProjectPath) {
 			return nil
 		}
-		return fmt.Errorf("%s in %s names a program to run, and that file is part of a repository; set it in your own config file, or name this file with -c or HERDSMAN_CONFIG", key, in.ProjectPath)
+		return fmt.Errorf("%s in %s names %s, and that file is part of a repository; take it out there and set it in your own config file, generally or for this repository under [projects], or name this file with -c or HERDSMAN_CONFIG", key, in.ProjectPath, names)
 	}
+	program := func(key string) error { return found(key, "a program to run") }
 	var s Settings
+	for _, place := range []struct {
+		key, names string
+		value      **string
+	}{
+		{"runtime.core.socket", "the core that agents run on", &c.Socket},
+		{"runtime.core.session", "the core that agents run on", &c.Session},
+		{"runtime.app.home", "the app that shows the agents", &a.Home},
+	} {
+		if *place.value == nil {
+			continue
+		}
+		if err := found(place.key, place.names); err != nil {
+			if !in.Started {
+				return s, err
+			}
+			*place.value = nil
+			if s.LeftOut == nil {
+				s.LeftOut = err
+			}
+		}
+	}
 	if c.Binary != nil && c.GetBinary() == "" {
 		return s, errors.New("[runtime.core] binary is empty; unset it for hc, or name the program")
 	}

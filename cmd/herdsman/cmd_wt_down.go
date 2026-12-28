@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
@@ -44,6 +45,7 @@ func teardownPlansFor(dir string, trees []cleanPlan) (teardownPlans, error) {
 		}
 		all.Plans = append(all.Plans, planned.Plans...)
 		all.Hooks = all.Hooks || planned.Hooks
+		all.Warnings = append(all.Warnings, planned.Warnings...)
 	}
 	return all, nil
 }
@@ -74,11 +76,12 @@ func sameJSON(a, b json.RawMessage) bool {
 
 // stopHalf runs the teardown half and says whether the clean half may start.
 // Its outcomes are printed only in text mode; JSON carries them in the report.
-func stopHalf(dir string, plans []json.RawMessage, grace int, include, asJSON bool, stdout, stderr io.Writer) ([]teardownReport, bool) {
+// The error is that of the request itself, printed here too.
+func stopHalf(dir string, plans []json.RawMessage, grace int, include, asJSON bool, stdout, stderr io.Writer) ([]teardownReport, bool, error) {
 	reports, err := runTeardownPlans(dir, plans, grace, include)
 	if err != nil {
 		fail(stderr, err)
-		return nil, false
+		return nil, false, err
 	}
 	ok := true
 	for _, report := range reports {
@@ -95,21 +98,26 @@ func stopHalf(dir string, plans []json.RawMessage, grace int, include, asJSON bo
 			ok = false
 		}
 	}
-	return reports, ok
+	return reports, ok, nil
 }
 
-// writeDownJSON emits one document holding both halves.
-func writeDownJSON(stdout, stderr io.Writer, stopPlans []json.RawMessage, stopped []teardownReport, plans, rawReports []json.RawMessage, code int) int {
+// writeDownJSON emits one document holding both halves. Its warnings are those of
+// both, on stderr too, and a list even when empty. A failure is why a half
+// that was asked for has no reports; the document has an error only then.
+func writeDownJSON(stdout, stderr io.Writer, stopPlans []json.RawMessage, stopped []teardownReport, plans []json.RawMessage, warnings []string, rawReports []json.RawMessage, failure error, code int) int {
 	if stopped == nil {
 		stopped = []teardownReport{}
 	}
+	document := map[string]any{
+		"teardown": map[string]any{"plans": orEmpty(stopPlans), "reports": stopped},
+		"plans":    orEmpty(plans), "reports": orEmpty(rawReports), "warnings": append([]string{}, warnings...),
+	}
+	if failure != nil {
+		document["error"] = failure.Error()
+	}
 	encoder := json.NewEncoder(stdout)
 	encoder.SetIndent("", "  ")
-	err := encoder.Encode(map[string]any{
-		"teardown": map[string]any{"plans": orEmpty(stopPlans), "reports": stopped},
-		"plans":    orEmpty(plans), "reports": orEmpty(rawReports),
-	})
-	if err != nil {
+	if err := encoder.Encode(document); err != nil {
 		return fail(stderr, err)
 	}
 	return code
@@ -138,7 +146,7 @@ func runDown(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	plans, rawPlans, err := callCleanPlan(cleanPlanRequest(dir, selector, options), stderr)
+	plans, rawPlans, warnings, err := callCleanPlan(cleanPlanRequest(dir, selector, options), stderr)
 	if err != nil {
 		return fail(stderr, err)
 	}
@@ -149,7 +157,7 @@ func runDown(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if len(chosen) == 0 {
 		if *options.asJSON {
-			return writeDownJSON(stdout, stderr, nil, nil, rawPlans, nil, 0)
+			return writeDownJSON(stdout, stderr, nil, nil, rawPlans, warnings, nil, nil, 0)
 		}
 		fmt.Fprintln(stdout, "nothing to take down")
 		return 0
@@ -157,6 +165,13 @@ func runDown(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	planned, err := teardownPlansFor(dir, chosen)
 	if err != nil {
 		return fail(stderr, err)
+	}
+	for _, warning := range planned.Warnings {
+		if slices.Contains(warnings, warning) {
+			continue // The clean plan of the same tree said it already.
+		}
+		fmt.Fprintf(stderr, "herdsman: warning: %s\n", warning)
+		warnings = append(warnings, warning)
 	}
 	stopping := planned.Plans
 	if !*options.asJSON {
@@ -170,16 +185,22 @@ func runDown(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var stopped []teardownReport
 	if planned.Hooks || hasStops(stopping, includeAssociated) {
 		var ok bool
-		if stopped, ok = stopHalf(dir, stopping, *grace, includeAssociated, *options.asJSON, stdout, stderr); !ok {
+		var failure error
+		if stopped, ok, failure = stopHalf(dir, stopping, *grace, includeAssociated, *options.asJSON, stdout, stderr); !ok {
 			if *options.asJSON {
-				return writeDownJSON(stdout, stderr, stopping, stopped, rawPlans, nil, 1)
+				return writeDownJSON(stdout, stderr, stopping, stopped, rawPlans, warnings, nil, failure, 1)
 			}
 			return 1
 		}
 	}
 	reports, rawReports, err := callClean(dir, chosen, options)
 	if err != nil {
-		return fail(stderr, err)
+		code := fail(stderr, err)
+		if *options.asJSON {
+			// What was stopped stays stopped, so the document still says it.
+			return writeDownJSON(stdout, stderr, stopping, stopped, rawPlans, warnings, nil, err, code)
+		}
+		return code
 	}
 	if *options.asJSON {
 		code := 0
@@ -188,7 +209,7 @@ func runDown(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 				code = 1
 			}
 		}
-		return writeDownJSON(stdout, stderr, stopping, stopped, rawPlans, rawReports, code)
+		return writeDownJSON(stdout, stderr, stopping, stopped, rawPlans, warnings, rawReports, nil, code)
 	}
 	return printCleanReports(stdout, stderr, reports)
 }

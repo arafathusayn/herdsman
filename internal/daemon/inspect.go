@@ -19,6 +19,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/routedb"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
+	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
 
@@ -90,24 +91,38 @@ func (d *Daemon) startInspect(rf RoutesFile) error {
 // could change something, and a new one is refused until it is listed here.
 var inspectReads = map[string]bool{
 	"Hello": true, "Health": true, "DaemonStatus": true, "ListOperations": true, "GetOperation": true,
-	"ListRoutes": true, "Status": true, "GetSetup": true, "Authority": true, "Wait": true, "Stream": true,
+	"ListRoutes": true, "Status": true, "Stream": true,
 	"Get": true, "List": true, "Search": true, "Plan": true, "Sources": true, "Records": true, "Evaluate": true,
 	"ContextCheck": true, "Log": true, "ListExecutions": true, "GetExecution": true, "Doctor": true, "GetDefault": true,
 }
 
-// inspectProcedures are reads whose short name another service uses for a
-// change: OpsService/Export writes the channel secrets, this one only returns
-// text.
+// inspectProcedures are reads whose short name another service uses for a call
+// that is refused: OpsService/Export writes the channel secrets, this one only
+// returns text, and the daemon's own events need no route.
 var inspectProcedures = map[string]bool{
 	rpc.Path(configv1.ConfigServiceName, "Export"):   true,
 	rpc.Path(configv1.ConfigServiceName, "Show"):     true,
 	rpc.Path(configv1.ConfigServiceName, "Validate"): true,
+	rpc.Path(daemonv1.EventServiceName, "Wait"):      true,
 }
 
-// refuseInInspect answers every call that could change something.
+// inspectNeedsRoute are the reads that only a running route can answer: they
+// list its live agents, record what they see, or wait for its events.
+var inspectNeedsRoute = map[string]bool{
+	rpc.Path(daemonv1.MessageServiceName, "GetSetup"):  true,
+	rpc.Path(daemonv1.MessageServiceName, "Authority"): true,
+	rpc.Path(daemonv1.MessageServiceName, "Wait"):      true,
+}
+
+// refuseInInspect answers every call that could change something or that needs
+// a running route. No retry can help, so the answer is not a retryable one.
 func (d *Daemon) refuseInInspect(r *http.Request) *APIError {
 	if !d.cfg.Inspect || inspectReads[path.Base(r.URL.Path)] || inspectProcedures[r.URL.Path] {
 		return nil
+	}
+	if inspectNeedsRoute[r.URL.Path] {
+		return Errf("failed_precondition", "not available in inspect mode: %s needs a running route, and this daemon runs none. "+
+			"Ask a daemon started without --inspect; what the route's files hold is in `herdsman message status`", r.URL.Path)
 	}
 	return Errf("failed_precondition", "this daemon runs in inspect mode and changes nothing; %s %s was refused", r.Method, r.URL.Path)
 }
@@ -150,7 +165,8 @@ type SchemaStatus struct {
 	Expected int `json:"expected"`
 }
 
-// StatusCounts is what the state directory holds.
+// StatusCounts is what the state directory holds. Tasks are the task records of
+// all projects, archived ones too; a worktree without a record is not one.
 type StatusCounts struct {
 	Routes   int `json:"routes"`
 	Tasks    int `json:"tasks"`
@@ -184,6 +200,9 @@ func (d *Daemon) collectStatus() (StatusDetail, error) {
 		if err := c.Query("PRAGMA user_version", nil, func(r store.Row) error { st.Schema.Current = int(r.Int64(0)); return nil }); err != nil {
 			return err
 		}
+		if err := c.Query("SELECT count(*) FROM tasks", nil, func(r store.Row) error { st.Counts.Tasks = int(r.Int64(0)); return nil }); err != nil {
+			return err
+		}
 		acct, err := store.AccountRecords(c)
 		recs = append(recs, acct...)
 		return err
@@ -200,7 +219,7 @@ func (d *Daemon) collectStatus() (StatusDetail, error) {
 		}
 		recs = append(recs, msgs...)
 	}
-	st.Counts = StatusCounts{Routes: store.Count(recs, store.RecordRoute), Messages: store.Count(recs, store.RecordMessage)}
+	st.Counts.Routes, st.Counts.Messages = store.Count(recs, store.RecordRoute), store.Count(recs, store.RecordMessage)
 	st.Digest = store.Digest(recs)
 	return st, nil
 }
@@ -218,6 +237,42 @@ func (d *Daemon) ownInbox(dir string) string {
 		return dir
 	}
 	return copied
+}
+
+// inspectedReport is a route's status as its files or its database give it. Its
+// status and first flag say that an inspecting daemon read it, unless the
+// source could not be read.
+func (d *Daemon) inspectedReport(name string, e RouteEntry) (StatusReport, routedb.Mode) {
+	st, mode, err := offlineStatus(name, d.ownInbox(e.Inbox), d.cfg.PrivateHome)
+	if err != nil {
+		d.logf("inspect: status of route %s: %v", name, err)
+	}
+	if st.Status == statusDown {
+		st.Status = heldInspect
+	}
+	for i, flag := range st.Flags {
+		if flag == statusDown {
+			st.Flags[i] = heldInspect
+		}
+	}
+	return st, mode
+}
+
+// inspectedStatus is the route status an inspecting daemon serves. It has no
+// party to check: it asks no Herdr, and a caller without a pane reads the same.
+func (d *Daemon) inspectedStatus(name string) (RouteStatus, *APIError) {
+	rf, err := ReadRoutes(d.cfg.PrivateHome)
+	if err != nil {
+		return RouteStatus{}, Errf("internal", "%v", err)
+	}
+	e, ok := rf.Routes[name]
+	if !ok {
+		return RouteStatus{}, Errf("unknown_route", "route %s is not registered", name)
+	}
+	rep, mode := d.inspectedReport(name, e)
+	st := RouteStatus{Daemon: DaemonState{State: "up", Version: d.cfg.Version}, StatusReport: rep}
+	st.Messages, st.Alerts = offlineDetail(rep, mode)
+	return st, nil
 }
 
 // routeMessages reads a route's messages from its mailbox folders while those

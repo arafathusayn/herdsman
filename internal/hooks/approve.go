@@ -7,9 +7,11 @@ import (
 	"github.com/arafathusayn/herdsman/internal/approvals"
 )
 
-// Approvals records, per project, the exact hook templates a person accepted,
+// Approvals records, per project, the exact hook templates that were accepted,
 // in the store that config approvals lists and clears. Approving the template
-// rather than its expansion keeps an approval valid for every task.
+// rather than its expansion keeps an approval valid for every task. The caller
+// asks the person; a program running as the user can still write the file, so an
+// entry does not prove that a person did.
 type Approvals struct {
 	Path string
 }

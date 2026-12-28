@@ -17,12 +17,13 @@ Closing that view never stops the execution.
 Watchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.
 
 exit codes:
-  0   never: on success the process becomes the harness
+  0   --view: the view was closed; a launch never exits 0, since the process
+      becomes the harness
   64  usage error
   70  the daemon refused the launch
   71  a prelude step failed
   72  the launch was not registered
   73  the harness could not start
-  74  the daemon's launch socket could not be reached
+  74  the daemon's launch socket could not be reached; --view: the view failed
   76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach (--view)
 ```

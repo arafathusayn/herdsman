@@ -16,6 +16,7 @@ import (
 	"github.com/arafathusayn/herdsman/sdk/client"
 	corev1 "github.com/arafathusayn/herdsman/sdk/core/v1"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
+	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
 
 // newCoreHarness is a new account whose config file opts into herdr-core, the
@@ -24,6 +25,11 @@ import (
 
 func newCoreHarness(t *testing.T) (*harness, *coretest.World) {
 	t.Helper()
+	// A config that a test names with -c takes the place of the one that chooses
+	// core, so the installation has it as its default on every machine.
+	oldBackend := store.NewBackend
+	t.Cleanup(func() { store.NewBackend = oldBackend })
+	store.NewBackend = runtime.BackendCore
 	w := coretest.New(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -58,6 +64,53 @@ func waitHalt(t *testing.T, c *client.Client, repo string) *daemonv1.RouteStart 
 	return waitStart(t, c, &corev1.RouteId{Value: "harbor"}, repo)
 }
 
+// The same command goes on with a start on herdr-core that is on its way,
+// although each plan reserves new executions. It says nothing about a start line
+// that a person has to submit, so there it is refused and names the way on.
+func TestUpAgainGoesOnWithACoreStart(t *testing.T) {
+	h, w := newCoreHarness(t)
+	c := routeClient(t, h)
+	repo := coreRepo(t, h)
+	up := func(edit func(*daemonv1.UpRequest)) error {
+		req := coreUp(repo)
+		if edit != nil {
+			edit(req)
+		}
+		_, err := c.Route.Up(t.Context(), req)
+		return err
+	}
+	if err := up(nil); err != nil {
+		t.Fatal(err)
+	}
+	if start := waitHalt(t, c, repo); !strings.Contains(start.GetReason(), core.CodeWaitingVisibility) {
+		t.Fatalf("the first wait: %+v", start)
+	}
+	first := latestStart(t, h, repo)
+	other := up(func(r *daemonv1.UpRequest) { r.AdjutantCommand = "claude --verbose" })
+	if codeOf(other) != rpc.FailedPrecondition || !strings.Contains(other.Error(), "different plan") || !strings.Contains(other.Error(), "herdsman up harbor --continue") {
+		t.Fatalf("another command: %v", other)
+	}
+	w.OpenApp()
+	if err := up(nil); err != nil {
+		t.Fatalf("the same command: %v", err)
+	}
+	if start := waitHalt(t, c, repo); !strings.Contains(start.GetReason(), core.ClaudeStartLine) {
+		t.Fatalf("the second wait: %+v", start)
+	}
+	if err := up(nil); codeOf(err) != rpc.FailedPrecondition || strings.Contains(err.Error(), "different plan") || !strings.Contains(err.Error(), "herdsman up harbor --continue") {
+		t.Fatalf("the same command at a start line: %v", err)
+	}
+	if now := latestStart(t, h, repo); now.ID != first.ID || !strings.Contains(now.Reason, core.ClaudeStartLine) || w.Core.Calls("terminal.run") != 1 {
+		t.Fatalf("the start is another or went on: %s, %d agents launched", now.Reason, w.Core.Calls("terminal.run"))
+	}
+	if err := up(func(r *daemonv1.UpRequest) { r.Continue = true }); err != nil {
+		t.Fatal(err)
+	}
+	if start := waitHalt(t, c, repo); !strings.Contains(start.GetReason(), core.CodexStartLine) {
+		t.Fatalf("after --continue: %+v", start)
+	}
+}
+
 // Core path, through the daemon: a new account starts on herdr-core with no
 // herdr anywhere, records its executions in the account store, stops at each
 // wait for a person, and settles them with --continue.
@@ -73,6 +126,9 @@ func TestDaemonStartsARouteOnCore(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := waitHalt(t, c, repo)
+	if start.GetSocket() != w.Core.Socket {
+		t.Fatalf("the start says socket %q", start.GetSocket())
+	}
 	if start.GetBackend() != runtime.BackendCore || start.GetState() != "stopped" || !strings.Contains(start.GetReason(), core.CodeWaitingVisibility) {
 		t.Fatalf("first wait: %+v", start)
 	}

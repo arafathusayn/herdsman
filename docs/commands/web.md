@@ -5,7 +5,7 @@
 Serve the web app and print its URL, with a one-run token, and a QR code.
 
 ```text
-usage: herdsman web [--host <address>] [--port <n>] [--no-qr] [--open] [--session <name>] [--inbox <folder>] [--client <url>] [--public-url <url>] [--route <folder>]... [--allow-host <host>]...
+usage: herdsman web [--backend <name>] [--host <address>] [--port <n>] [--no-qr] [--open] [--session <name>] [--inbox <folder>] [--client <url>] [--public-url <url>] [--route <folder>]... [--allow-host <host>]...
 
 Serves the web app and prints its URL, with a one-run token, and a QR code.
 
@@ -13,7 +13,8 @@ Serves the web app and prints its URL, with a one-run token, and a QR code.
   --host <address>    address to listen on: loopback, or one LAN or Tailscale address (default 127.0.0.1)
   --no-qr             do not print the QR code
   --open              open the app in the default browser
-  --session <name>    herdr session name (default: HERDR_SESSION or the default session)
+  --backend <name>    server whose terminals to show: herdr-core or herdr-tui (default: asked at a terminal, else [runtime] backend, the installation default, or herdr-tui when the daemon cannot say)
+  --session <name>    session name of that server (default: HC_SOCKET or HC_SESSION, or for herdr-tui HERDR_SOCKET_PATH or HERDR_SESSION, else the default session)
   --inbox <folder>    private message folder of the adjutant channel (default: HERDSMAN_INBOX)
   --client <url>      URL of a hosted web app to print a link for, or none (default: HERDSMAN_CLIENT, else the hosted app)
   --public-url <url>  HTTPS address in front of this server; the QR code then opens the hosted app
@@ -24,6 +25,7 @@ Watchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained brea
 
 exit codes:
   0  stopped, or printed this help
-  1  a bad argument, or the server could not start
+  1  the server could not start
+  2  a bad argument
   76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 ```

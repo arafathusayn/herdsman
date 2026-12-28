@@ -3,6 +3,7 @@ package sys
 import (
 	"errors"
 	"fmt"
+	"math"
 	"syscall"
 	"time"
 )
@@ -29,7 +30,7 @@ type Sample struct {
 // the scan can keep counted CPU while losing memory and descriptors, and a pid
 // reused during the scan is not distinguished from the process first seen.
 func Tree(pid int) (Sample, error) {
-	if pid <= 0 {
+	if pid <= 0 || pid > math.MaxInt32 {
 		return Sample{}, fmt.Errorf("pid %d: %w", pid, ErrNoProcess)
 	}
 	return tree(pid)
@@ -58,4 +59,11 @@ func pidInfoError(retval int, errno error) error {
 		return errors.New("proc_pidinfo failed")
 	}
 	return nil
+}
+
+func childPIDsError(pid int, errno error) error {
+	if errno != nil {
+		return fmt.Errorf("proc_listchildpids(%d) failed: %w", pid, mapGone(errno, syscall.ESRCH))
+	}
+	return fmt.Errorf("proc_listchildpids(%d) failed", pid)
 }

@@ -1,6 +1,7 @@
 // Package automations runs an action when the daemon sees an event. The action
 // comes from configuration, which a repository can supply, so nothing runs
-// until a person has approved that action's exact checksum.
+// until that action's exact checksum is approved, which any program that runs
+// as the user can do.
 package automations
 
 import (

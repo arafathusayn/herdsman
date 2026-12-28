@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/trace"
@@ -157,7 +159,7 @@ func reportToProto(report trace.Report) *tracev1.EvalReport {
 		out.Controls = append(out.Controls, &tracev1.ControlReport{Arm: control.Arm, RunsA: int32(control.RunsA), RunsB: int32(control.RunsB), PassRateDifference: intervalToProto(control.PassRateDifference), DurationMsDifference: intervalToProto(control.DurationMSDifference), CostMicrosDifference: intervalToProto(control.CostMicrosDifference)})
 	}
 	if report.Findings != nil {
-		counts := &tracev1.FindingCounts{Recorded: int32(report.Findings.Recorded), Labeled: int32(report.Findings.Labeled), Open: int32(report.Findings.Open)}
+		counts := &tracev1.FindingCounts{Recorded: int32(report.Findings.Recorded), Labeled: int32(report.Findings.Labeled), Open: int32(report.Findings.Open), Skipped: int32(report.Findings.Skipped)}
 		for _, row := range report.Findings.Reviewers {
 			counts.Reviewers = append(counts.Reviewers, &tracev1.ReviewerCounts{Reviewer: row.Reviewer, Recorded: int32(row.Recorded), Open: int32(row.Open), Accepted: int32(row.Accepted), Fixed: int32(row.Fixed), Dismissed: int32(row.Dismissed)})
 		}
@@ -167,6 +169,25 @@ func reportToProto(report trace.Report) *tracev1.EvalReport {
 		out.Rank = &tracev1.RankDecision{Refused: report.Rank.Refused, LabeledSet: report.Rank.LabeledSet, Reason: report.Rank.Reason}
 	}
 	return out
+}
+
+// distinctFolders keeps the first name of each folder, however else it is
+// spelled or linked to. A name that leads nowhere is kept, for its reader to
+// judge.
+func distinctFolders(names []string) []string {
+	var kept []string
+	var seen []fs.FileInfo
+	for _, name := range names {
+		info, err := os.Stat(name)
+		if err == nil && slices.ContainsFunc(seen, func(other fs.FileInfo) bool { return os.SameFile(info, other) }) {
+			continue
+		}
+		if err == nil {
+			seen = append(seen, info)
+		}
+		kept = append(kept, name)
+	}
+	return kept
 }
 
 // Evaluate reports a suite's recorded runs and any findings asked for.
@@ -184,7 +205,8 @@ func (r *traceRPC) Evaluate(ctx context.Context, req *tracev1.EvaluateRequest) (
 	}
 	res := &tracev1.EvaluateResponse{}
 	var found []trace.Finding
-	for _, route := range req.GetFindingRoutes() {
+	skippedFindings := 0
+	for _, route := range distinctFolders(req.GetFindingRoutes()) {
 		some, unreadable, err := trace.LoadFindings(route)
 		if err != nil {
 			return nil, traceFailure(ctx, err)
@@ -193,8 +215,10 @@ func (r *traceRPC) Evaluate(ctx context.Context, req *tracev1.EvaluateRequest) (
 			res.Warnings = append(res.Warnings, fmt.Sprintf("skipped %d unreadable finding lines in %s", unreadable, route))
 		}
 		found = append(found, some...)
+		skippedFindings += unreadable
 	}
 	counts := trace.CountFindings(found)
+	counts.Skipped = skippedFindings
 	if len(req.GetFindingRoutes()) > 0 {
 		report.Findings = &counts
 	}

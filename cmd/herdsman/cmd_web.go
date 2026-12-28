@@ -13,22 +13,25 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/afk"
 	"github.com/arafathusayn/herdsman/internal/doctor"
-	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/inbox"
+	"github.com/arafathusayn/herdsman/internal/repoconfig"
+	"github.com/arafathusayn/herdsman/internal/runtime"
 	"github.com/arafathusayn/herdsman/internal/secrets"
 	"github.com/arafathusayn/herdsman/internal/termqr"
+	"github.com/arafathusayn/herdsman/internal/watchdog"
 	"github.com/arafathusayn/herdsman/internal/web"
 	"github.com/arafathusayn/herdsman/sdk/client"
+	"github.com/arafathusayn/herdsman/sdk/config"
 )
 
-const webHelp = `usage: herdsman web [--host <address>] [--port <n>] [--no-qr] [--open] [--session <name>] [--inbox <folder>] [--client <url>] [--public-url <url>] [--route <folder>]... [--allow-host <host>]...
+const webHelp = `usage: herdsman web [--backend <name>] [--host <address>] [--port <n>] [--no-qr] [--open] [--session <name>] [--inbox <folder>] [--client <url>] [--public-url <url>] [--route <folder>]... [--allow-host <host>]...
 
 Serves the web app and prints its URL, with a one-run token, and a QR code.
 
@@ -36,7 +39,8 @@ Serves the web app and prints its URL, with a one-run token, and a QR code.
   --host <address>    address to listen on: loopback, or one LAN or Tailscale address (default 127.0.0.1)
   --no-qr             do not print the QR code
   --open              open the app in the default browser
-  --session <name>    herdr session name (default: HERDR_SESSION or the default session)
+  --backend <name>    server whose terminals to show: herdr-core or herdr-tui (default: asked at a terminal, else [runtime] backend, the installation default, or herdr-tui when the daemon cannot say)
+  --session <name>    session name of that server (default: HC_SOCKET or HC_SESSION, or for herdr-tui HERDR_SOCKET_PATH or HERDR_SESSION, else the default session)
   --inbox <folder>    private message folder of the adjutant channel (default: HERDSMAN_INBOX)
   --client <url>      URL of a hosted web app to print a link for, or none (default: HERDSMAN_CLIENT, else the hosted app)
   --public-url <url>  HTTPS address in front of this server; the QR code then opens the hosted app
@@ -45,9 +49,15 @@ Serves the web app and prints its URL, with a one-run token, and a QR code.
 
 ` + watchdogHelpText + `exit codes:
   0  stopped, or printed this help
-  1  a bad argument, or the server could not start
+  1  the server could not start
+  2  a bad argument
   76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 `
+
+// badArgument is a usage error: exit 2.
+func badArgument(format string, a ...any) error {
+	return &exitError{code: 2, msg: fmt.Sprintf(format, a...)}
+}
 
 func runWeb(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("web", flag.ContinueOnError)
@@ -56,7 +66,8 @@ func runWeb(args []string, stdout, stderr io.Writer) error {
 	port := fs.Int("port", 7878, "port to listen on (0 picks a free one)")
 	host := fs.String("host", "127.0.0.1", "address to listen on: loopback, or one LAN or Tailscale address")
 	noQR := fs.Bool("no-qr", false, "do not print the QR code")
-	session := fs.String("session", "", "herdr session name (default: HERDR_SESSION or the default session)")
+	session := fs.String("session", "", "session name of the server (default: HC_SESSION or HERDR_SESSION, else the default session)")
+	backend := fs.String("backend", "", "server whose terminals to show: herdr-core or herdr-tui")
 	open := fs.Bool("open", false, "open the app in the default browser")
 	inbox := fs.String("inbox", os.Getenv("HERDSMAN_INBOX"), "private herdsman message folder of the adjutant channel (default: HERDSMAN_INBOX)")
 	clientDefault := defaultClient
@@ -77,19 +88,25 @@ func runWeb(args []string, stdout, stderr io.Writer) error {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
-		return err
+		return badArgument("%v", err)
+	}
+	if fs.NArg() > 0 {
+		return badArgument("web: unexpected argument %q", fs.Arg(0))
+	}
+	if *port < 0 || *port > 65535 {
+		return badArgument("--port %d must be from 0 to 65535", *port)
 	}
 	if ip := net.ParseIP(*host); ip != nil && ip.IsUnspecified() {
-		return fmt.Errorf("--host %s listens on every interface; name the one address to use, such as a LAN or Tailscale IP", *host)
+		return badArgument("--host %s listens on every interface; name the one address to use, such as a LAN or Tailscale IP", *host)
 	}
 	if *inbox != "" && !filepath.IsAbs(*inbox) {
-		return fmt.Errorf("--inbox %s must be an absolute path", *inbox)
+		return badArgument("--inbox %s must be an absolute path", *inbox)
 	}
 	var clientURL *neturl.URL
 	if *clientFlag != "" && *clientFlag != "none" {
 		u, err := neturl.Parse(*clientFlag)
 		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-			return fmt.Errorf("--client %s must be an http or https URL, or none", *clientFlag)
+			return badArgument("--client %s must be an http or https URL, or none", *clientFlag)
 		}
 		clientURL = u
 	}
@@ -97,7 +114,7 @@ func runWeb(args []string, stdout, stderr io.Writer) error {
 	if *publicFlag != "" {
 		u, err := neturl.Parse(*publicFlag)
 		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || strings.Trim(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "" {
-			return fmt.Errorf("--public-url %s must be an https origin, such as https://box.tailnet.ts.net", *publicFlag)
+			return badArgument("--public-url %s must be an https origin, such as https://box.tailnet.ts.net", *publicFlag)
 		}
 		publicURL = &neturl.URL{Scheme: "https", Host: u.Host}
 	}
@@ -120,6 +137,26 @@ func runWeb(args []string, stdout, stderr io.Writer) error {
 		routes[i] = abs
 	}
 
+	given := false
+	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "backend" })
+	if given && !runtime.Valid(*backend) {
+		return badArgument("--backend %q must be one of %s", *backend, strings.Join(runtime.Backends, ", "))
+	}
+	if err := watchdog.ValidateEnv(os.Getenv); err != nil {
+		fmt.Fprintf(stderr, "herdsman watchdog: %v\n", err)
+		return &exitError{code: 2}
+	}
+	servers := newWebServers(config.CorePlatform(goruntime.GOOS, goruntime.GOARCH), webDaemon{})
+	if !given {
+		if asked, err := servers.ask(*session, args, stdout); asked {
+			return err
+		}
+		file, err := repoconfig.Load(config.Options{RepoRoot: repoRoot()})
+		if err != nil {
+			return err
+		}
+		*backend = defaultWebBackend(file.Config.GetRuntime().GetBackend(), stderr)
+	}
 	sigCtx, stop := webContext()
 	defer stop()
 	ctx, cancel := context.WithCancel(sigCtx)
@@ -130,15 +167,7 @@ func runWeb(args []string, stdout, stderr io.Writer) error {
 		return &exitError{code: code}
 	}
 	defer wd.Finish()
-
-	sock, err := herdr.SocketPath(*session)
-	if err != nil {
-		return err
-	}
-	client := herdr.New(sock)
-	cctx, checkCancel := context.WithTimeout(ctx, 5*time.Second)
-	pong, err := client.Check(cctx)
-	checkCancel()
+	terminals, pong, sock, err := servers.connect(ctx, *backend, *session)
 	if err != nil {
 		return err
 	}
@@ -152,8 +181,8 @@ func runWeb(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	hub := web.NewHub(client, pong, routes)
-	queue := web.NewQueue(client, hub)
+	hub := web.NewHub(terminals, pong, routes)
+	queue := web.NewQueue(terminals, hub)
 	token := web.NewToken()
 	redactor, errorLog, err := webSecrets(os.Getenv, secrets.System(), stderr)
 	if err != nil {
@@ -165,8 +194,9 @@ func runWeb(args []string, stdout, stderr io.Writer) error {
 	}
 	hostport := net.JoinHostPort(*host, strconv.Itoa(actual))
 	qr := !*noQR && isTerminal(stdout)
+	serving := fmt.Sprintf("herdsman web %s on %s %s (%s)", version, *backend, pong.Version, sock)
 	srv := &http.Server{
-		Handler: web.NewServer(client, hub, queue, web.Config{
+		Handler: web.NewServer(terminals, hub, queue, web.Config{
 			Token: token, Redactor: redactor, RefuseAgentStart: webAgentRefusal(profile), RefuseAgentIn: webFolderRefusal, Port: actual, Hosts: hosts, Inbox: *inbox, Executable: runningBinary(),
 			DaemonSocket: gateway,
 			Origins:      gatewayOrigins(clientURL),
@@ -176,7 +206,7 @@ func runWeb(args []string, stdout, stderr io.Writer) error {
 			OnPair:       func(n web.PairNotice) { printPair(stdout, n) },
 			OnRotate: func(t string) {
 				fmt.Fprintln(stdout, "\n  Too many wrong pairing codes: the links above no longer work. Paired browsers keep working. New links:")
-				printLinks(stdout, stderr, makeLinks(hostport, t, publicURL, clientURL), qr)
+				printLinks(stdout, stderr, serving, makeLinks(hostport, t, publicURL, clientURL), qr)
 			},
 		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -189,8 +219,7 @@ func runWeb(args []string, stdout, stderr io.Writer) error {
 	// code this terminal prints for it.
 	l := makeLinks(hostport, token, publicURL, clientURL)
 	url := l.direct
-	fmt.Fprintf(stdout, "herdsman web %s on herdr %s (%s)\n", version, pong.Version, sock)
-	printLinks(stdout, stderr, l, qr)
+	printLinks(stdout, stderr, serving, l, qr)
 	if w := plainHTTPWarning(*host); w != "" {
 		fmt.Fprintf(stdout, "Warning: %s\n\n", w)
 	}
@@ -292,8 +321,10 @@ func makeLinks(hostport, token string, public, client *neturl.URL) links {
 }
 
 // printLinks prints the links that let a browser ask to pair, and the QR code.
-func printLinks(stdout, stderr io.Writer, l links, qr bool) {
-	fmt.Fprintf(stdout, "\n  %s\n\n", l.direct)
+// The first line says what this server shows. It goes out with the direct link
+// in one write, because herdsman up reads the two in a log that others write to.
+func printLinks(stdout, stderr io.Writer, serving string, l links, qr bool) {
+	fmt.Fprintf(stdout, "%s\n\n  %s\n\n", serving, l.direct)
 	if l.public != "" {
 		fmt.Fprintf(stdout, "  Public: %s\n\n", l.public)
 	}
@@ -361,7 +392,7 @@ func isTerminal(w io.Writer) bool {
 
 func openBrowser(url string) {
 	var cmd *exec.Cmd
-	switch runtime.GOOS {
+	switch goruntime.GOOS {
 	case "darwin":
 		cmd = exec.Command("open", url)
 	default:

@@ -11,6 +11,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/checkpoint"
 	"github.com/arafathusayn/herdsman/internal/settings"
+	"github.com/arafathusayn/herdsman/internal/sys"
 )
 
 func init() {
@@ -34,6 +35,9 @@ With --json, --probe prints one object: {"why","hint","file","context"}
   1  --once: no transcript, an input not sent, or a wait that failed
   2  usage, a bad setting, or a guard refusal
   76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach (loop mode)
+  129 ended by SIGHUP
+  130 ended by SIGINT
+  143 ended by SIGTERM
 `
 
 const guardHelp = checkpoint.GuardUsage + `
@@ -107,7 +111,7 @@ func runCheckpointer(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	sys.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(sigs)
 	got := make(chan int, 1)
 	go func() {

@@ -3,10 +3,12 @@ package client
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
@@ -82,8 +84,22 @@ func SocketPath(getenv func(string) string) (string, error) {
 	return filepath.Join(home, "run", "daemon.sock"), nil
 }
 
-// Dial prepares a client. It opens no connection, so a daemon that is down
-// shows up as the first call's error.
+// Dialer connects to the daemon's socket whatever address it is asked for, for
+// an http.Transport. A socket that is missing or refuses the connection is a
+// *rpc.NotRunningError; any other failure is the dial's own error.
+func Dialer(socket string) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var dialer net.Dialer
+		conn, err := dialer.DialContext(ctx, "unix", socket)
+		if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) {
+			return nil, &rpc.NotRunningError{Socket: socket, Err: err}
+		}
+		return conn, err
+	}
+}
+
+// Dial prepares a client. It opens no connection, so a daemon that is not
+// running shows up as the first call's error, a *rpc.NotRunningError.
 func Dial(options Options) (*Client, error) {
 	socket := options.Socket
 	if socket == "" {
@@ -98,10 +114,7 @@ func Dial(options Options) (*Client, error) {
 		socket = found
 	}
 	transport := &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var dialer net.Dialer
-			return dialer.DialContext(ctx, "unix", socket)
-		},
+		DialContext:        Dialer(socket),
 		MaxIdleConns:       2,
 		IdleConnTimeout:    30 * time.Second,
 		DisableCompression: true,

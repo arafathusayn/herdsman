@@ -5,9 +5,9 @@ import type { Child } from "@reactre/core/jsx-runtime";
 import { Icon } from "../components/icons.tsx";
 import { Pill } from "../components/status.tsx";
 import { icons } from "../icons.ts";
-import { ago, checklistCounts, type Index, type Member } from "../model.ts";
+import { ago, checklistCounts, type Index, type Member, notLive } from "../model.ts";
 import type { App, RouteTab } from "../store.ts";
-import type { CheckItem, Entry, Pane, Route, Snapshot, Workspace } from "../types.ts";
+import type { CheckItem, Entry, Pane, Route, Snapshot, State, Workspace } from "../types.ts";
 import { toast } from "../ui.ts";
 import { workspaceName } from "./shell.tsx";
 import { MemberCard } from "./team.tsx";
@@ -52,6 +52,29 @@ function progressTip(counts: ReturnType<typeof checklistCounts>): string {
     .join(", ");
 }
 
+/** What the server says about its answer: that it is old, or lacks something. */
+export function ServerNote(props: { server: State | null }) {
+  return (
+    <>
+      <Show when={props.server?.error}>
+        <p class="page-note danger server-note" role="alert">
+          {props.server?.error}
+        </p>
+      </Show>
+      <Show when={props.server?.notice}>
+        <p class="page-note server-note" role="status">
+          {props.server?.notice}
+        </p>
+      </Show>
+    </>
+  );
+}
+
+function liveLabel(route: Route): string {
+  if (route.live) return "Live";
+  return notLive(route) === "not known" ? "Not known" : "Not running";
+}
+
 export function RouteShell(props: { route: Route; tabs: Child; children?: Child }) {
   const counts = memo(() => checklistCounts(props.route.checklist ?? []));
   const done = memo(() => counts().done + counts().skipped);
@@ -66,7 +89,7 @@ export function RouteShell(props: { route: Route; tabs: Child; children?: Child 
         <div>
           <h1>{props.route.title || props.route.name}</h1>
           <p class="sub">
-            <span class={props.route.live ? "badge live" : "badge"}>{props.route.live ? "Live" : "Not running"}</span>
+            <span class={props.route.live ? "badge live" : "badge"}>{liveLabel(props.route)}</span>
             <LocationChip dir={props.route.dir} />
             <span class="meta-item" title={new Date(props.route.modified).toLocaleString()}>
               <Icon paths={icons.clock} />
@@ -365,7 +388,7 @@ export function SessionView(props: { app: App; snap: Snapshot; idx: Index; open:
     });
     return {
       title: only ? workspaceName(only) : "All agents",
-      sub: `${agents.length} agents in ${tabCount} tabs · ${only ? only.workspace_id : `herdr ${snap.version}`}`,
+      sub: `${agents.length} agents in ${tabCount} tabs · ${only ? only.workspace_id : `${props.app.server?.backend ?? "herdr"} ${snap.version}`}`,
       groups,
       idle,
     };

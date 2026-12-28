@@ -19,8 +19,8 @@ Watchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained brea
 
 exit codes:
   0  a change or a TICK was printed, or the watcher was stopped
-  1  no gh token, or a pull request could not be read three polls in a
-     row
+  1  no gh token, a pull request could not be read three polls in a row, or
+     the state could not be saved
   2  usage error, or a missing or invalid setting; nothing ran
   76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 ```
@@ -42,8 +42,8 @@ Watchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained brea
 
 exit codes:
   0  a change or a TICK was printed, or the watcher was stopped
-  1  no gh token, or a pull request could not be read three polls in a
-     row
+  1  no gh token, a pull request could not be read three polls in a row, or
+     the state could not be saved
   2  usage error, or a missing or invalid setting; nothing ran
   76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 ```
@@ -65,8 +65,8 @@ Watchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained brea
 
 exit codes:
   0  a change or a TICK was printed, or the watcher was stopped
-  1  no gh token, or a pull request could not be read three polls in a
-     row
+  1  no gh token, a pull request could not be read three polls in a row, or
+     the state could not be saved
   2  usage error, or a missing or invalid setting; nothing ran
   76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 ```
@@ -88,8 +88,8 @@ Watchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained brea
 
 exit codes:
   0  a change or a TICK was printed, or the watcher was stopped
-  1  no gh token, or a pull request could not be read three polls in a
-     row
+  1  no gh token, a pull request could not be read three polls in a row, or
+     the state could not be saved
   2  usage error, or a missing or invalid setting; nothing ran
   76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 ```

@@ -54,7 +54,7 @@ func init() {
 const usage = `herdsman: run a team of coding agents inside herdr.
 
 Usage:
-  herdsman web [--port 7878] [--host <ip>] [--allow-host <name>]... [--inbox <folder>]
+  herdsman web [--backend <name>] [--port 7878] [--host <ip>] [--allow-host <name>]... [--inbox <folder>]
                [--client <url>|none] [--public-url <https url>] [--session <name>]
                [--route <folder>]... [--open] [--no-qr]
   herdsman <command> [args]   (the commands below)
@@ -76,6 +76,14 @@ const usageTail = `  version  Print the version.
   help     Print this help.
 `
 
+const helpHelp = `usage: herdsman help
+
+Prints the commands.
+
+exit codes:
+  0  printed
+`
+
 // command is one subcommand of the binary. Each lives in its own
 // cmd_<name>.go file and registers itself in init.
 type command struct {
@@ -87,6 +95,9 @@ type command struct {
 	// subHelp is `herdsman <name> <sub> --help` for each subcommand that
 	// has its own help.
 	subHelp map[string]string
+	// ownHelp leaves "herdsman <name> --help" to run, for a command whose help
+	// depends on where it runs. help is then what the spec and the docs show.
+	ownHelp bool
 	// run returns the exit code; the command prints its own output.
 	run func(args []string, stdin io.Reader, stdout, stderr io.Writer) int
 }
@@ -144,6 +155,10 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 	switch args[0] {
 	case "help", "-h", "--help":
+		if args[0] == "help" && len(args) == 2 && (args[1] == "-h" || args[1] == "--help") {
+			fmt.Fprint(stdout, helpHelp)
+			return nil
+		}
 		printUsage(stdout)
 		return nil
 	case "version":
@@ -162,6 +177,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 		if n := len(args); n == 2 || n == 3 {
 			if last := args[n-1]; last == "--help" || last == "-h" {
 				h := c.help
+				if c.ownHelp {
+					h = ""
+				}
 				if n == 3 {
 					h = c.subHelp[args[1]]
 				}

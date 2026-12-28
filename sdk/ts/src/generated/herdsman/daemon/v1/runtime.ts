@@ -267,6 +267,10 @@ export interface RuntimeServiceShowResponse {
    * The backend that showed it.
    */
   backend?: string;
+  /**
+   * Settings that could not be used although the agent was shown.
+   */
+  problems?: string[];
 }
 
 export interface RuntimeServiceListExecutionsRequest {
@@ -330,6 +334,11 @@ export interface RuntimeSelection {
    * experiment; empty for a stable backend.
    */
   experiment?: string;
+  /**
+   * The table of that file that set it, such as [projects."host/path"], when
+   * it is one of the user's settings for this repository alone.
+   */
+  configSection?: string;
 }
 
 /**

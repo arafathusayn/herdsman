@@ -117,6 +117,7 @@ var fixtureSchemas = map[int]struct {
 	1: {1, 1, seedAccount, seedRoute},
 	4: {4, 1, seedAccount4, seedRoute},
 	6: {6, 2, seedAccount6, seedRoute2},
+	7: {7, 3, seedAccount6, seedRoute2},
 }
 
 func TestWriteFixtures(t *testing.T) {

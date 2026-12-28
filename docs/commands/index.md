@@ -26,12 +26,12 @@ Generated from `herdsman spec cli`.
 - [`launch`](launch.md): Run one agent launch in a herdr-core terminal; herdr-core runs it, not a person.
 - [`ls`](ls.md): List the repository's worktrees.
 - [`mcp`](mcp.md): Serve the daemon's services as MCP tools over stdio.
-- [`message`](message.md): The adjutant message channel: message status|wait|read|release|ack|send|hold|unhold, and register|courier|card-watch|resume-goal|authority|leak-gate.
+- [`message`](message.md): The adjutant message channel: message status|wait|read|release|ack|send|hold|unhold, and enroll|register|courier|card-watch|resume-goal|authority|leak-gate.
 - [`models`](models.md): Probe each installed harness: its version, models, efforts and default effort as it reports them.
 - [`new`](new.md): Make a task's branch and worktree.
 - [`notice`](notice.md): A managed agent's instructions on herdr-core: notice wait, notice read, notice ack.
 - [`pause`](pause.md): Interrupt a route's agents and hold its channel; every pane stays open.
-- [`plugin`](plugin.md): Manage plugins (experimental).
+- [`plugin`](plugin.md): Refuses every verb: herdsman does not run plugins (experimental).
 - [`project`](project.md): Keep projects, their folders and repositories, and work on their context repo.
 - [`prune`](prune.md): Free integrated worktrees past a minimum age.
 - [`recommend`](recommend.md): The same as suggest.

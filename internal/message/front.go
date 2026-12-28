@@ -1,6 +1,7 @@
 package message
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
@@ -15,6 +16,7 @@ const messageWatchdogHelp = watchdog.HelpText
 
 // Help is `herdsman message --help`: the grammar and each command's exit codes.
 const Help = `usage: herdsman message [--json] <action> [args]   (HERDSMAN_NAME: your enrolled name)
+       herdsman message [--json] --route <route> <action> [args]   (a route that the daemon owns; HERDSMAN_ROUTE names it too)
   status                         channel metadata, read-only (--json: one object)
   wait                           wait for a message or a health change (--json: one event object)
   read [claim]                   claim ready messages; print manifests, never bodies
@@ -23,6 +25,7 @@ const Help = `usage: herdsman message [--json] <action> [args]   (HERDSMAN_NAME:
   send <to> <file> <kind> [reply]
   hold <name> <reason> | unhold <name>
   register propose <name> adjutant|orchestrator | approve <checksum> | retire <name> <checksum>
+  enroll <name> adjutant|orchestrator   enroll this pane on a route that the daemon owns
   courier                        SWEEP=60 ALERT_AFTER=600 RUN_FOR=0
   card-watch [--json]            INTERVAL=5 RUN_FOR=0 (it prints no event lines; alerts go to herdr)
   resume-goal <name>             RESUME_TARGET_SUM (--json: {"type":"resume","status":"held|noop|sent","text"})
@@ -36,10 +39,18 @@ wait, courier and card-watch run the watchdog (see their --help).
 
 ` + messageWatchdogHelp + `exit codes:
   0  done (wait: a message or TICK; resume-goal: NOOP or SENT; authority: RELAY; leak-gate: clean)
-  1  wait: HEALTH; leak-gate: a leak or a missing section
+  1  wait: HEALTH; leak-gate: a leak or a missing section; status: the daemon is down;
+     otherwise a write that failed, or an internal error
   2  usage, an invalid or missing setting (HERDSMAN_NAME, HERDSMAN_INBOX), or a refusal (the reason on stderr)
-  3  authority: HUMAN; resume-goal: HELD
+  3  authority: HUMAN; resume-goal: HELD; a human boundary
+  75 a route the daemon owns: try again (busy, or the daemon or herdr does not answer)
   76 wait, courier, card-watch: HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
+` + signalCodes
+
+// signalCodes are the rows of an action that a signal ended.
+const signalCodes = `  129 ended by SIGHUP
+  130 ended by SIGINT
+  143 ended by SIGTERM
 `
 
 // The settings lines of an action's help: what every channel action
@@ -53,10 +64,11 @@ command's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing val
 naming it, exit 2, before anything runs.`
 )
 
-// actionHelp is each action's settings and its exit codes after 0.
-var actionHelp = map[string]struct{ settings, codes string }{
-	"status":      {needBoth, ""},
-	"wait":        {needBoth, "  1  HEALTH\n"},
+// actionHelp is each action's settings and the meaning of exit 1 where it is
+// more than a write that failed.
+var actionHelp = map[string]struct{ settings, one string }{
+	"status":      {needBoth, "the daemon is down, or an internal error"},
+	"wait":        {needBoth, "HEALTH, a write that failed, or an internal error"},
 	"read":        {needBoth, ""},
 	"release":     {needBoth, ""},
 	"ack":         {needBoth, ""},
@@ -69,8 +81,15 @@ var actionHelp = map[string]struct{ settings, codes string }{
 	"resume-goal": {needInbox, ""},
 	"authority":   {needInbox, ""},
 	"leak-gate": {"LEAK_PATTERN (an added pattern) and LEAK_ALLOW_FILE (exact lines allowed) are optional; no inbox is needed.",
-		"  1  a leak or a missing section\n"},
+		"a leak or a missing section"},
 }
+
+// daemonActions are the actions that the daemon serves on a route it owns.
+var daemonActions = map[string]bool{"status": true, "wait": true, "read": true, "release": true, "ack": true,
+	"send": true, "hold": true, "unhold": true, "resume-goal": true, "authority": true}
+
+// daemonGrammar is what the daemon's form of an action takes, where it is more.
+var daemonGrammar = map[string]string{"wait": "wait [--after <cursor>] [--types <list>] [--deadline <duration>]"}
 
 // actionHeld is the exit 3 line of the two actions that have one.
 var actionHeld = map[string]string{
@@ -107,11 +126,19 @@ func SubHelp(action string) string {
 	if d, ok := actionDone[action]; ok {
 		done += " (" + d + ")"
 	}
-	tail += "\nexit codes:\n  0  " + done + "\n" + spec.codes +
-		"  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n" + actionHeld[action]
-	if monitored {
-		tail += "  76 HERDSMAN_WATCHDOG=exit: a sustained watchdog breach\n"
+	one, again := "a write that failed, or an internal error", ""
+	if spec.one != "" {
+		one = spec.one
 	}
+	if daemonActions[action] {
+		again = "  75 a route the daemon owns: try again (busy, or the daemon or herdr does not answer)\n"
+	}
+	wdExit := ""
+	if monitored {
+		wdExit = "  76 HERDSMAN_WATCHDOG=exit: a sustained watchdog breach\n"
+	}
+	tail += "\nexit codes:\n  0  " + done + "\n  1  " + one +
+		"\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n" + actionHeld[action] + again + wdExit + signalCodes
 	for _, line := range strings.Split(actions, "\n") {
 		line = strings.TrimSpace(line)
 		for _, part := range strings.Split(line, " | ") {
@@ -119,10 +146,17 @@ func SubHelp(action string) string {
 				continue
 			}
 			text := "usage: herdsman message [--json] "
-			if grammar, what, ok := strings.Cut(line, "  "); ok {
+			grammar, what, ok := strings.Cut(line, "  ")
+			if ok {
 				text += grammar + "\n  " + strings.TrimSpace(what) + "\n"
 			} else {
+				grammar = line
 				text += line + "\n"
+			}
+			if daemonActions[action] {
+				usage, about, _ := strings.Cut(text, "\n")
+				text = usage + "\n       herdsman message [--json] --route <route> " + cmp.Or(daemonGrammar[action], strings.TrimSpace(grammar)) + "\n" + about +
+					"\nThe second form is for a route that the daemon owns; HERDSMAN_ROUTE names it too.\nIt needs no HERDSMAN_INBOX.\n"
 			}
 			return text + "\n" + tail
 		}

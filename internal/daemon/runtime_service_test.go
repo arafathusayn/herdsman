@@ -74,9 +74,84 @@ func legacyStart(t *testing.T, h *harness, repo string) *ops.Operation {
 	return op
 }
 
-// A fresh account plans core without a backend override or experiment marker.
+// Where core is not supported, a fresh account plans the TUI and the doctor
+// finds nothing wrong with that. An explicit core stays allowed, with the
+// doctor's verdict.
+func TestNewInstallationSelectsTheTUIWhereCoreIsNotSupported(t *testing.T) {
+	for _, m := range [][2]string{{"linux", "amd64"}, {"linux", "arm64"}, {"darwin", "amd64"}} {
+		t.Run(m[0]+"/"+m[1], func(t *testing.T) {
+			onPlatform(t, m[0], m[1])
+			h := newAccountHarness(t)
+			c := routeClient(t, h)
+			ctx := context.Background()
+			def, err := c.Runtime.GetDefault(ctx, &daemonv1.RuntimeServiceGetDefaultRequest{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if def.GetBackend() != runtime.BackendTUI || def.GetSource() != "new-store" {
+				t.Fatalf("%+v", def)
+			}
+			repo := filepath.Join(h.ph, "proj")
+			planned, err := c.Route.Up(ctx, upRequest(repo))
+			if err != nil || planned.GetStart().GetBackend() != runtime.BackendTUI {
+				t.Fatalf("%v %v", planned, err)
+			}
+			doc, err := c.Runtime.Doctor(ctx, &daemonv1.RuntimeServiceDoctorRequest{Repo: repo})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !hasCheck(doc, "installation-default", "ok", "herdr-tui (new-store)") || !hasCheck(doc, "app-support", "warn", "") {
+				t.Fatalf("%+v", doc.GetChecks())
+			}
+			req := upRequest(repo)
+			req.Backend, req.OrchestratorCommand = runtime.BackendCore, "codex --no-daemon"
+			if planned, err = c.Route.Up(ctx, req); err != nil || planned.GetStart().GetBackend() != runtime.BackendCore {
+				t.Fatalf("an explicit core was not kept: %v %v", planned, err)
+			}
+			if doc, err = c.Runtime.Doctor(ctx, &daemonv1.RuntimeServiceDoctorRequest{Repo: repo, Backend: runtime.BackendCore}); err != nil || !hasCheck(doc, "app-support", "fail", "") {
+				t.Fatalf("%+v %v", doc.GetChecks(), err)
+			}
+		})
+	}
+}
+
+// A store of an earlier release holds herdr-core on a machine that does not
+// support it. The doctor says how to change it, changes nothing itself, and
+// is silent about a core that somebody chose.
+func TestDoctorSaysHowToChangeACoreNobodyChose(t *testing.T) {
+	onPlatform(t, "darwin", "arm64")
+	h := newAccountHarness(t)
+	c := routeClient(t, h)
+	ctx := context.Background()
+	doctor := func() *daemonv1.RuntimeServiceDoctorResponse {
+		t.Helper()
+		doc, err := c.Runtime.Doctor(ctx, &daemonv1.RuntimeServiceDoctorRequest{Repo: filepath.Join(h.ph, "proj")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	if doc := doctor(); !hasCheck(doc, "installation-default", "ok", "herdr-core (new-store)") {
+		t.Fatalf("%+v", doc.GetChecks())
+	}
+	platformOS, platformArch = "linux", "amd64"
+	doc := doctor()
+	if !hasCheck(doc, "installation-default", "warn", "linux/amd64") || !hasCheck(doc, "installation-default", "warn", "run: herdsman runtime default herdr-tui") {
+		t.Fatalf("%+v", doc.GetChecks())
+	}
+	if doc.GetInstallation().GetBackend() != runtime.BackendCore || doc.GetSelection().GetBackend() != runtime.BackendCore {
+		t.Fatalf("the default changed on its own: %+v", doc)
+	}
+	h.setDefaultBackend(runtime.BackendCore)
+	if doc := doctor(); !hasCheck(doc, "installation-default", "ok", "herdr-core (set)") {
+		t.Fatalf("a chosen core: %+v", doc.GetChecks())
+	}
+}
+
+// On Apple silicon a fresh account plans core without a backend override or experiment marker.
 // Explicit TUI selection remains available, and a misspelling never falls back.
 func TestNewInstallationSelectsCoreByDefault(t *testing.T) {
+	onPlatform(t, "darwin", "arm64")
 	h := newAccountHarness(t)
 	c := routeClient(t, h)
 	ctx := context.Background()

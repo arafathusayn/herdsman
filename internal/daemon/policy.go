@@ -52,18 +52,21 @@ func (g *PolicyGate) Admit(op policy.Operation) *APIError {
 }
 
 // usageSchemaVersion versions the lines of the usage log.
-const usageSchemaVersion = "1.0.0"
+const usageSchemaVersion = "1.1.0"
 
 // UsageRecord is one measurement a harness reported after a turn.
 type UsageRecord struct {
-	Schema     string    `json:"schema"`
-	At         time.Time `json:"at"`
-	Project    string    `json:"project,omitempty"`
-	Task       string    `json:"task,omitempty"`
-	Route      string    `json:"route,omitempty"`
-	Harness    string    `json:"harness,omitempty"`
-	Tokens     int64     `json:"tokens"`
-	CostMicros int64     `json:"cost_micros"`
+	Schema  string    `json:"schema"`
+	At      time.Time `json:"at"`
+	Project string    `json:"project,omitempty"`
+	Task    string    `json:"task,omitempty"`
+	Route   string    `json:"route,omitempty"`
+	// RouteFolder is the route's folder as an absolute path. Without it, routes
+	// of two repositories that share a name cannot be told apart.
+	RouteFolder string `json:"route_folder,omitempty"`
+	Harness     string `json:"harness,omitempty"`
+	Tokens      int64  `json:"tokens"`
+	CostMicros  int64  `json:"cost_micros"`
 }
 
 // AppendUsage adds one record to the usage log as a single write, so readers

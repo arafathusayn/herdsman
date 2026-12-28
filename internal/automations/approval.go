@@ -30,8 +30,8 @@ func Checksum(rule Rule) string {
 	return "sha256:" + hex.EncodeToString(hash.Sum(nil))
 }
 
-// Approvals records the rule checksums a person accepted, by project. It lives
-// in the user's own folder, where a repository's configuration cannot write.
+// Approvals records the approved rule checksums, by project. It lives in the
+// user's own folder, where a repository's configuration cannot write.
 type Approvals struct {
 	store *approvals.Store
 }

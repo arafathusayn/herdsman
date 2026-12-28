@@ -10,6 +10,7 @@ import {
   lanes,
   type Member,
   nextView,
+  readOnly,
   roleOf,
   routeFor,
   routeLabel,
@@ -17,7 +18,7 @@ import {
   workspaceGroups,
 } from "./model.ts";
 import type { View } from "./store.ts";
-import type { Agent, Pane, Route, State, Workspace } from "./types.ts";
+import type { Agent, Pane, Route, Snapshot, State, Workspace } from "./types.ts";
 
 const herdrPin = JSON.parse(readFileSync(join(import.meta.dir, "../../internal/herdr/herdrpin/pin.json"), "utf8")) as {
   version: string;
@@ -279,4 +280,13 @@ test("opening a route leaves a page, and other navigation keeps it", () => {
   expect(nextView(view, { pane: "p1" }).page).toBe("tasks");
   expect(nextView(view, { route: "auth" }).page).toBe("");
   expect(nextView(view, { route: "auth", page: "cost" }).page).toBe("cost");
+});
+
+test("a server that takes no prompt only shows its terminals", () => {
+  const state = { herdr: { version: "", protocol: 0 }, snapshot: {} as Snapshot, routes: null };
+  expect(readOnly({ ...state, backend: "herdr-core", actions: ["show", "submit"] })).toBe(true);
+  expect(readOnly({ ...state, backend: "herdr-tui", actions: ["prompt", "keys"] })).toBe(false);
+  // Hosts from before the choice of a server send neither, and take everything.
+  expect(readOnly(state)).toBe(false);
+  expect(readOnly(null)).toBe(false);
 });

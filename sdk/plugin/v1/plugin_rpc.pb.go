@@ -65,7 +65,7 @@ func callManifestService(ctx context.Context, hc *http.Client, url string, req, 
 	httpReq.Header.Set("Content-Type", rpc.RequestContentType(req))
 	httpRes, err := hc.Do(httpReq)
 	if err != nil {
-		return err
+		return rpc.CallError(err)
 	}
 	defer httpRes.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(httpRes.Body, manifestServiceMaxBody+1))
@@ -161,7 +161,7 @@ func callConfigCodecService(ctx context.Context, hc *http.Client, url string, re
 	httpReq.Header.Set("Content-Type", rpc.RequestContentType(req))
 	httpRes, err := hc.Do(httpReq)
 	if err != nil {
-		return err
+		return rpc.CallError(err)
 	}
 	defer httpRes.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(httpRes.Body, configCodecServiceMaxBody+1))
@@ -234,7 +234,7 @@ func callResourceDetectorService(ctx context.Context, hc *http.Client, url strin
 	httpReq.Header.Set("Content-Type", rpc.RequestContentType(req))
 	httpRes, err := hc.Do(httpReq)
 	if err != nil {
-		return err
+		return rpc.CallError(err)
 	}
 	defer httpRes.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(httpRes.Body, resourceDetectorServiceMaxBody+1))
@@ -330,7 +330,7 @@ func callLandingBackendService(ctx context.Context, hc *http.Client, url string,
 	httpReq.Header.Set("Content-Type", rpc.RequestContentType(req))
 	httpRes, err := hc.Do(httpReq)
 	if err != nil {
-		return err
+		return rpc.CallError(err)
 	}
 	defer httpRes.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(httpRes.Body, landingBackendServiceMaxBody+1))
@@ -403,7 +403,7 @@ func callMessageGeneratorService(ctx context.Context, hc *http.Client, url strin
 	httpReq.Header.Set("Content-Type", rpc.RequestContentType(req))
 	httpRes, err := hc.Do(httpReq)
 	if err != nil {
-		return err
+		return rpc.CallError(err)
 	}
 	defer httpRes.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(httpRes.Body, messageGeneratorServiceMaxBody+1))
@@ -476,7 +476,7 @@ func callListColumnService(ctx context.Context, hc *http.Client, url string, req
 	httpReq.Header.Set("Content-Type", rpc.RequestContentType(req))
 	httpRes, err := hc.Do(httpReq)
 	if err != nil {
-		return err
+		return rpc.CallError(err)
 	}
 	defer httpRes.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(httpRes.Body, listColumnServiceMaxBody+1))

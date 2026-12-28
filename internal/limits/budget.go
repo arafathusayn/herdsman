@@ -310,7 +310,7 @@ func ComputeEntry(meta EntryMeta, jobs []Baseline) (Entry, error) {
 	if meta.WindowMS <= 0 {
 		meta.WindowMS = defaultWindowMS
 	}
-	if meta.OS == "" || meta.Command == "" || meta.Scenario == "" {
+	if meta.OS == "" || meta.Arch == "" || meta.Command == "" || meta.Scenario == "" {
 		return Entry{}, errors.New("budget entry metadata is incomplete")
 	}
 	cpuVals := make([]float64, len(jobs))
@@ -318,6 +318,9 @@ func ComputeEntry(meta EntryMeta, jobs []Baseline) (Entry, error) {
 	growthVals := make([]int64, len(jobs))
 	fdVals := make([]int64, len(jobs))
 	for i, b := range jobs {
+		if math.IsNaN(b.CPUMSMedian) || math.IsInf(b.CPUMSMedian, 0) {
+			return Entry{}, errors.New("non-finite baseline cpu metric")
+		}
 		if b.CPUMSMedian < 0 || b.PeakRSSBytesMedian < 0 || b.FDsMedian < 0 {
 			return Entry{}, errors.New("negative baseline metric")
 		}
@@ -333,12 +336,29 @@ func ComputeEntry(meta EntryMeta, jobs []Baseline) (Entry, error) {
 		FDsMedian:          medianInt64(fdVals),
 	}
 	cpuBudget := math.Max(3*base.CPUMSMedian, MinCPUMS)
-	peakExtra := int64(math.Ceil(math.Max(float64(RSSMinExtraBytes), 0.25*float64(base.PeakRSSBytesMedian))))
-	peakBudget := base.PeakRSSBytesMedian + peakExtra
-	watchdogPeakExtra := int64(math.Ceil(math.Max(float64(WatchdogPeakMinExtraBytes), 0.20*float64(peakBudget))))
 	// A normally busy command (mcp ~360ms/30s) must not trip the watchdog;
 	// the floor leaves it to find a spinning command (~30000ms/30s).
 	watchdogCPU := math.Max(cpuBudget*WatchdogCPUMultiplier*float64(WatchdogWindowMS)/float64(meta.WindowMS), WatchdogMinCPUPer30SMS)
+	if math.IsNaN(cpuBudget) || math.IsInf(cpuBudget, 0) || math.IsNaN(watchdogCPU) || math.IsInf(watchdogCPU, 0) {
+		return Entry{}, errors.New("cpu budget overflows float64")
+	}
+	peakExtraFloat := math.Ceil(math.Max(float64(RSSMinExtraBytes), 0.25*float64(base.PeakRSSBytesMedian)))
+	if math.IsNaN(peakExtraFloat) || math.IsInf(peakExtraFloat, 0) || peakExtraFloat >= float64(math.MaxInt64) {
+		return Entry{}, errors.New("peak rss budget overflows int64")
+	}
+	peakExtra := int64(peakExtraFloat)
+	if peakExtra > math.MaxInt64-base.PeakRSSBytesMedian {
+		return Entry{}, errors.New("peak rss budget overflows int64")
+	}
+	peakBudget := base.PeakRSSBytesMedian + peakExtra
+	watchdogPeakExtraFloat := math.Ceil(math.Max(float64(WatchdogPeakMinExtraBytes), 0.20*float64(peakBudget)))
+	if math.IsNaN(watchdogPeakExtraFloat) || math.IsInf(watchdogPeakExtraFloat, 0) || watchdogPeakExtraFloat >= float64(math.MaxInt64) {
+		return Entry{}, errors.New("watchdog peak rss budget overflows int64")
+	}
+	watchdogPeakExtra := int64(watchdogPeakExtraFloat)
+	if watchdogPeakExtra > math.MaxInt64-peakBudget {
+		return Entry{}, errors.New("watchdog peak rss budget overflows int64")
+	}
 	return Entry{
 		OS: meta.OS, Arch: meta.Arch, RunnerImage: meta.RunnerImage, GoVersion: meta.GoVersion,
 		Command: meta.Command, Scenario: meta.Scenario, WindowMS: meta.WindowMS, Runs: len(jobs),
@@ -499,8 +519,17 @@ func BuildFromArtifacts(root string) (*File, error) {
 				return nil, fmt.Errorf("%s/%s/%s: duplicate job %q", key.os, key.command, key.scenario, j.jobID)
 			}
 			seenJobs[j.jobID] = true
-			if j.windowMS != first.windowMS || j.runnerImage != first.runnerImage || j.goVersion != first.goVersion {
-				return nil, fmt.Errorf("%s/%s/%s: runner fingerprint mismatch", key.os, key.command, key.scenario)
+			if j.windowMS != first.windowMS {
+				return nil, fmt.Errorf("%s/%s/%s: runner fingerprint mismatch (window_ms %d in %q vs %d in %q)",
+					key.os, key.command, key.scenario, first.windowMS, first.jobID, j.windowMS, j.jobID)
+			}
+			if j.runnerImage != first.runnerImage {
+				return nil, fmt.Errorf("%s/%s/%s: runner fingerprint mismatch (runner_image %q in %q vs %q in %q)",
+					key.os, key.command, key.scenario, first.runnerImage, first.jobID, j.runnerImage, j.jobID)
+			}
+			if j.goVersion != first.goVersion {
+				return nil, fmt.Errorf("%s/%s/%s: runner fingerprint mismatch (go_version %q in %q vs %q in %q)",
+					key.os, key.command, key.scenario, first.goVersion, first.jobID, j.goVersion, j.jobID)
 			}
 			baselines[i] = j.baseline
 		}

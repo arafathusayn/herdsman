@@ -121,6 +121,9 @@ type Selection struct {
 	Source  Source
 	// ConfigPath is the file that set it, when Source is SourceConfig.
 	ConfigPath string
+	// ConfigSection is the table of that file with the user's settings for
+	// this repository alone, when the value stands there.
+	ConfigSection string
 	// Experimental is true when the selection runs herdr-core as the
 	// experiment; the run says so once (ExperimentNotice).
 	Experimental bool
@@ -133,8 +136,8 @@ type Inputs struct {
 	// Flag is --backend, or the request field that carries it.
 	Flag string
 	// Config is runtime.backend of the config file in use, and ConfigPath
-	// that file.
-	Config, ConfigPath string
+	// that file. ConfigSection is as in Selection.
+	Config, ConfigPath, ConfigSection string
 	// Installation is the account's installation default.
 	Installation string
 	// Persisted is the backend an existing route started on: LegacyBackend
@@ -152,8 +155,12 @@ type Inputs struct {
 // misspelling never falls through to the next source. Nothing here falls back
 // from core to the TUI.
 func Resolve(in Inputs) (Selection, error) {
+	key := "runtime.backend"
+	if in.ConfigSection != "" {
+		key += " in " + in.ConfigPath + " " + in.ConfigSection
+	}
 	for _, v := range []struct{ name, value string }{
-		{"--backend", in.Flag}, {"runtime.backend", in.Config}, {"the installation default", in.Installation}, {"the route's backend", in.Persisted},
+		{"--backend", in.Flag}, {key, in.Config}, {"the installation default", in.Installation}, {"the route's backend", in.Persisted},
 	} {
 		if v.value != "" && !Valid(v.value) {
 			return Selection{}, &Error{Code: CodeUnknownBackend, Msg: fmt.Sprintf("%s is %q; it must be one of %s", v.name, v.value, strings.Join(Backends, ", "))}
@@ -174,7 +181,7 @@ func Resolve(in Inputs) (Selection, error) {
 	case in.Flag != "":
 		sel = Selection{Backend: in.Flag, Source: SourceFlag}
 	case in.Config != "":
-		sel = Selection{Backend: in.Config, Source: SourceConfig, ConfigPath: in.ConfigPath}
+		sel = Selection{Backend: in.Config, Source: SourceConfig, ConfigPath: in.ConfigPath, ConfigSection: in.ConfigSection}
 	case in.Installation != "":
 		sel = Selection{Backend: in.Installation, Source: SourceInstallation}
 	default:

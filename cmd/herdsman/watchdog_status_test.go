@@ -204,7 +204,7 @@ func TestStatusRouteUnchanged(t *testing.T) {
 		t.Fatalf("route status text = %q", text.String())
 	}
 	var js bytes.Buffer
-	if err := routeStatusJSONWith(&js, s, nil); err != nil {
+	if err := routeStatusJSONWith(&js, s, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(js.String(), "watchdog") {

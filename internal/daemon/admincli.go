@@ -23,6 +23,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/inbox"
 	"github.com/arafathusayn/herdsman/internal/settings"
 	"github.com/arafathusayn/herdsman/internal/statedir"
+	"github.com/arafathusayn/herdsman/internal/sys"
 	"github.com/arafathusayn/herdsman/internal/watchdog"
 )
 
@@ -39,7 +40,8 @@ type AdminEnv struct {
 	Called string
 	JSON   bool
 	// Attended reports whether stdin and stdout are a terminal (the
-	// attended-terminal check of setup and pair approve; 7.3, 7.5).
+	// attended-terminal check of setup, pair approve and automations approve;
+	// 7.3, 7.5).
 	Attended bool
 	// Supervisor overrides the system's service manager (tests).
 	Supervisor *Supervisor
@@ -69,13 +71,13 @@ const DaemonHelp = `usage: herdsman daemon [--json] [--private-home <folder>] <c
   pair approve <route> <sha256> [--interaction <ask reference> [--asked-by <adjutant>]] [--credential <name>=identity|file|keychain]...
   pair retire <route> <name> <sha256>
   credential revoke <route> <name>
-  automations list | approve <event> | dry-run <event> [--project <path>] [--value <name=value>]...   experimental: an action runs only once a person approves its checksum
+  automations list | approve <event> | dry-run <event> [--project <path>] [--value <name=value>]...   experimental: an action runs only once its checksum is approved; approve shows the action and asks for a typed yes at a terminal
 install, start and restart name each route whose setup proof is stale, as it is after a change of version, with the setup command a person runs.
 The private home is --private-home, else HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private.
 
 ` + daemonWatchdogHelp + `exit codes:
   0   done
-  1   status: the daemon is down or degraded; start, stop, restart, uninstall: no hello or the lock still held after 10 s
+  1   status: the daemon is down or degraded; start, stop, restart, uninstall: no hello or the lock still held after 10 s (macOS: 30 s)
   2   usage, a refusal, another daemon of this account running (daemon_running), no attended terminal
   3   human_boundary
   75  retryable: busy, route_unowned, herdr_unreachable, daemon not answering
@@ -260,6 +262,11 @@ func RunDaemon(a *AdminEnv, args []string) int {
 					e.Message = fmt.Sprintf("The running herdsman daemon (%s) does not fit this client (%s), and herdsman daemon restart cannot replace it yet: %v", l.Version, a.Version, refusal)
 					return a.fail(e)
 				}
+				if sup.startsAnother() {
+					l, _ := ReadAccountLock(lockHome)
+					e.Message = fmt.Sprintf("The herdsman daemon (%s) is older than this client (%s), and its service file %s does not name this herdsman (%s). Write the file again, which also restarts the daemon: herdsman daemon install.", l.Version, a.Version, sup.UnitPath(), sup.Binary)
+					return a.fail(e)
+				}
 			}
 			return a.fail(err)
 		}
@@ -293,7 +300,7 @@ func RunDaemon(a *AdminEnv, args []string) int {
 	case "route":
 		return a.route(ctx, c, rest)
 	case "setup":
-		return a.setup(ctx, c, ph, rest)
+		return a.setup(ctx, c, rest)
 	case "pair":
 		return a.pair(ctx, c, rest)
 	case "credential":
@@ -330,7 +337,8 @@ func (a *AdminEnv) run(ph, home string) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cfg := Config{PrivateHome: ph, Home: home, Version: a.Version, Executable: a.Executable, HerdrSocket: herdrDefaultSocket(), Log: logf, Inspect: a.Inspect, Sink: a.automationSink(ph, logf),
-		RetentionPolicy: configuredRetention("", append(os.Environ(), "HOME="+home))}
+		RetentionPolicy: configuredRetention("", append(os.Environ(), "HOME="+home)),
+		Usage:           configuredUsage("", append(os.Environ(), "HOME="+home))}
 	if a.WatchdogControl != nil {
 		start := a.WatchdogControl
 		stateDir := filepath.Join(ph, "watchdog")
@@ -354,7 +362,7 @@ func (a *AdminEnv) run(ph, home string) int {
 	sigs := a.Signals
 	if sigs == nil {
 		ch := make(chan os.Signal, 1)
-		signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
+		sys.Notify(ch, os.Interrupt, syscall.SIGTERM)
 		defer signal.Stop(ch)
 		sigs = ch
 	}
@@ -458,7 +466,7 @@ var boundaryFields = []string{"private_home", "inventory_current", "human_checke
 // asks the human to confirm each boundary field, and writes the version
 // 2 proof. It removes a target file whose option was left out only when the
 // human says so. It refuses without an attended terminal.
-func (a *AdminEnv) setup(ctx context.Context, c *Client, privateHome string, args []string) int {
+func (a *AdminEnv) setup(ctx context.Context, c *Client, args []string) int {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		return a.usage("setup <route> --rule <file>...")
 	}
@@ -512,6 +520,12 @@ func (a *AdminEnv) setup(ctx context.Context, c *Client, privateHome string, arg
 	if err != nil {
 		return a.fail(err)
 	}
+	// The daemon compares no empty field, so without both the answers could
+	// go to another route.
+	if inv.Inbox == "" || inv.Epoch == "" {
+		fmt.Fprintf(a.Stderr, "herdsman daemon setup: nothing recorded; the daemon did not say which route %s is now (its inbox and epoch): run setup again\n", route)
+		return 2
+	}
 	fmt.Fprintln(a.Stdout, "Live agents on the route's Herdr server:")
 	for _, x := range inv.Inventory {
 		fmt.Fprintf(a.Stdout, "  %s %s %s\n", x.Pane, x.Agent, x.Session)
@@ -542,21 +556,15 @@ func (a *AdminEnv) setup(ctx context.Context, c *Client, privateHome string, arg
 		return a.noAnswer(timeout)
 	}
 	q.PolicyVerified = verified
-	rf, err := ReadRoutes(privateHome)
-	if err != nil {
-		return a.fail(err)
-	}
-	entry, ok := rf.Routes[route]
-	if !ok {
-		return a.fail(fmt.Errorf("no route %s in %s", route, privateHome))
-	}
-	// The daemon compares what is seen here with the files before it changes
-	// one: another setup may have saved them while the questions were open.
+	// The daemon compares what is seen here with the route and its files before
+	// it changes one: while the questions are open another setup may save them,
+	// and another route may take the name.
+	q.ExpectedInbox, q.ExpectedEpoch = inv.Inbox, inv.Epoch
 	for i, x := range []struct {
 		targets json.RawMessage
 		saw     **OmittedTarget
 	}{{q.WatchTargets, &q.WatchOmitted}, {q.ResumeTargets, &q.ResumeOmitted}} {
-		p := filepath.Join(entry.Inbox, targetFiles[i])
+		p := filepath.Join(inv.Inbox, targetFiles[i])
 		if len(x.targets) > 0 {
 			continue
 		}

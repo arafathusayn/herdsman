@@ -65,22 +65,8 @@ func (e *Env) read(args []string) error {
 		if token != "" || action != "" {
 			return die("no such active claim")
 		}
-		stage, err := os.MkdirTemp(filepath.Join(box, "tmp"), ".claim.")
-		if err != nil {
-			return die("claim publication failed")
-		}
-		token = filepath.Base(stage)
-		if err := r.WriteText(filepath.Join(stage, "token"), token); err != nil {
-			return writeFailed(err)
-		}
-		if err := r.WriteText(filepath.Join(stage, "owner"), e.pane()+":"+strconv.Itoa(os.Getpid())); err != nil {
-			return writeFailed(err)
-		}
-		if !inbox.Exists(claim) {
-			_ = os.Rename(stage, claim)
-		}
-		if inbox.Exists(stage) || !inbox.Regular(r.Dir, filepath.Join(claim, "token")) {
-			return die("claim publication failed")
+		if token, err = e.newClaim(box); err != nil {
+			return err
 		}
 	}
 	if action == "--release" {
@@ -148,22 +134,74 @@ func (e *Env) read(args []string) error {
 	return nil
 }
 
-// dropClaim ends a mailbox's reader claim.
-func (e *Env) dropClaim(box string) error {
-	claim := filepath.Join(box, "claim")
-	released, err := os.MkdirTemp(filepath.Join(box, "tmp"), ".released.")
-	if err != nil {
-		return die("claim release failed")
+// newClaim stages a mailbox's reader claim and publishes it whole; its token
+// is the stage's name. A signal between two steps removes the stage, and none
+// comes between the publication and the end of the stage.
+func (e *Env) newClaim(box string) (string, error) {
+	claim, stage := filepath.Join(box, "claim"), ""
+	for _, step := range []func(*owner) error{
+		func(o *owner) error {
+			dir, err := os.MkdirTemp(filepath.Join(box, "tmp"), ".claim.")
+			if err != nil {
+				return die("claim publication failed")
+			}
+			stage, o.stage = dir, dir
+			return nil
+		},
+		func(*owner) error {
+			return e.writeClaim(stage, "token", filepath.Base(stage))
+		},
+		func(*owner) error {
+			return e.writeClaim(stage, "owner", e.pane()+":"+strconv.Itoa(os.Getpid()))
+		},
+		func(o *owner) error {
+			if !inbox.Exists(claim) {
+				_ = os.Rename(stage, claim)
+			}
+			if inbox.Exists(stage) || !inbox.Regular(e.ch.Dir, filepath.Join(claim, "token")) {
+				return die("claim publication failed")
+			}
+			o.stage = ""
+			return nil
+		},
+	} {
+		if err := e.step(step); err != nil {
+			return "", err
+		}
 	}
-	_ = os.Remove(released)
-	_ = os.Rename(claim, released)
-	if inbox.Exists(claim) {
-		return die("claim release failed")
+	return filepath.Base(stage), nil
+}
+
+func (e *Env) writeClaim(stage, name, text string) error {
+	if err := e.ch.WriteText(filepath.Join(stage, name), text); err != nil {
+		return writeFailed(err)
 	}
-	_ = os.Remove(filepath.Join(released, "token"))
-	_ = os.Remove(filepath.Join(released, "owner"))
-	_ = os.Remove(released)
 	return nil
+}
+
+// dropClaim ends a mailbox's reader claim, in one step for a signal.
+func (e *Env) dropClaim(box string) error {
+	return e.step(func(*owner) error {
+		claim := filepath.Join(box, "claim")
+		released, err := os.MkdirTemp(filepath.Join(box, "tmp"), ".released.")
+		if err != nil {
+			return die("claim release failed")
+		}
+		_ = os.Remove(released)
+		_ = os.Rename(claim, released)
+		if inbox.Exists(claim) {
+			return die("claim release failed")
+		}
+		dropClaimFolder(released)
+		return nil
+	})
+}
+
+// dropClaimFolder removes a claim folder that is not in use, with its files.
+func dropClaimFolder(dir string) {
+	_ = os.Remove(filepath.Join(dir, "token"))
+	_ = os.Remove(filepath.Join(dir, "owner"))
+	_ = os.Remove(dir)
 }
 
 func identityObjMap(id inbox.Identity) map[string]any {

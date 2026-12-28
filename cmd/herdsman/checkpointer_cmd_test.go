@@ -4,7 +4,10 @@ import (
 	"context"
 	"io"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -320,5 +323,36 @@ func TestCheckpointerSignalDuringBusyLock(t *testing.T) {
 	}
 	if strings.Contains(stdout.String(), "sending") {
 		t.Errorf("sent input without the lock: %q", stdout.String())
+	}
+}
+
+func TestCheckpointerIgnoresAnIgnoredHangup(t *testing.T) {
+	if err := os.Mkdir(adjutantRun(t, "60"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(ignoringHUP[0], append(slices.Clone(ignoringHUP[1:]), os.Args[0], "checkpointer", "--once")...)
+	cmd.Env = append(os.Environ(), "HERDSMAN_TEST_MAIN=1")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1500 * time.Millisecond) // inside the lock wait
+	endsOnTERMOnly(t, cmd)
+}
+
+// A script starts a command in the background with the interrupt ignored: wait,
+// watch and web leave it so.
+func TestSignalContextLeavesAnIgnoredInterrupt(t *testing.T) {
+	if os.Getenv("HERDSMAN_TEST_IGNORED_INT") == "1" {
+		_, stop := signalContext()
+		defer stop()
+		if !signal.Ignored(os.Interrupt) {
+			t.Error("the ignored interrupt was switched on")
+		}
+		return
+	}
+	cmd := exec.Command("/bin/sh", "-c", `trap "" INT; exec "$@"`, "sh", os.Args[0], "-test.run=^"+t.Name()+"$")
+	cmd.Env = append(os.Environ(), "HERDSMAN_TEST_IGNORED_INT=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Errorf("%v\n%s", err, out)
 	}
 }

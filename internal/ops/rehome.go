@@ -149,6 +149,11 @@ func (fx rehomeEffect) Apply(ctx context.Context, st Step) error {
 	if err != nil {
 		return err
 	}
+	if m, err := snapshot.ReadManifest(from); err == nil { // Else the copy is refused below.
+		if err := m.CheckOp(rec.Dir, rec.ID); err != nil {
+			return err
+		}
+	}
 	beside, partial := filepath.Dir(home), rec.ID+".partial-"
 	entries, _ := os.ReadDir(beside) // Only for the log.
 	for _, entry := range entries {
@@ -180,7 +185,9 @@ func (fx rehomeEffect) Apply(ctx context.Context, st Step) error {
 	} else if !same {
 		return fmt.Errorf("%s is not a copy of it", home)
 	}
-	if _, err := snapshot.Verify(ctx, home); err != nil {
+	if m, err := snapshot.Verify(ctx, home); err != nil {
+		return err
+	} else if err := m.CheckOp(home, rec.ID); err != nil {
 		return err
 	}
 	fx.r.eng.fault("rehome:kept")

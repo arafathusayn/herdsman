@@ -158,7 +158,7 @@ func TestInitDetectedAddsOnlyWhatItFoundToANewFile(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.Config.GetRuntime().GetBackend() != NewFileBackend || !proto.Equal(got.Config, NewFile()) {
+		if got.Config.GetRuntime().GetBackend() != NewBackend(platformOS, platformArch) || !proto.Equal(got.Config, NewFile()) {
 			t.Errorf("%s: %v", format, got.Config)
 		}
 	}

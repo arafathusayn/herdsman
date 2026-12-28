@@ -6,8 +6,9 @@ import "herdsman/plugin/v1/plugin.proto";
 
 option go_package = "github.com/arafathusayn/herdsman/sdk/daemon/v1;daemonv1";
 
-// PluginService manages the installed plugins. It is experimental, and it has
-// no method that approves one: approval needs a person at a terminal.
+// PluginService manages the installed plugins. It is experimental, and the
+// daemon does not serve it: herdsman does not run plugins. It has no method
+// that approves one: approval needs a person at a terminal.
 service PluginService {
   // List reports every plugin found, including those that cannot be used.
   rpc List(PluginServiceListRequest) returns (PluginServiceListResponse);

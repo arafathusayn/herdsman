@@ -751,6 +751,46 @@ func TestPaneUsesETag(t *testing.T) {
 	}
 }
 
+// The tag covers the whole answer, and what is hidden in it only as the
+// marker: a value that the browser never gets does not change the tag.
+func TestPaneETagCoversTheRedactedAnswer(t *testing.T) {
+	f := newFixture(t)
+	const otherSecret = "sk-other-Secret-value-97"
+	f.setRedactor(t, secrets.NewRedactor(testSecret, otherSecret))
+	read := map[string]any{"pane_id": "w1:p2", "text": "key " + testSecret, "revision": 1, "truncated": false}
+	f.herdr.Handle("pane.read", func(map[string]any) (any, string) { return map[string]any{"read": read}, "" })
+	get := func(tag string) (*http.Response, herdr.PaneRead) {
+		t.Helper()
+		res := f.request(t, http.MethodGet, "/api/pane/w1:p2", "", map[string]string{"Authorization": f.authed["Authorization"], "If-None-Match": tag})
+		var got herdr.PaneRead
+		if res.StatusCode == http.StatusOK {
+			if err := json.NewDecoder(res.Body).Decode(&got); err != nil || got.Text != "key "+secrets.Marker {
+				t.Fatalf("read = %+v, %v", got, err)
+			}
+		}
+		return res, got
+	}
+	res, _ := get("")
+	tag := res.Header.Get("ETag")
+	if res.StatusCode != http.StatusOK || tag == "" {
+		t.Fatalf("status %d etag %q", res.StatusCode, tag)
+	}
+	read["text"] = "key " + otherSecret
+	if res, _ = get(tag); res.StatusCode != http.StatusNotModified {
+		t.Fatalf("only a hidden value changed: %d, want 304", res.StatusCode)
+	}
+	read["truncated"] = true
+	res, got := get(tag)
+	if res.StatusCode != http.StatusOK || !got.Truncated {
+		t.Fatalf("truncated changed: %d %+v", res.StatusCode, got)
+	}
+	tag = res.Header.Get("ETag")
+	read["revision"] = 2
+	if res, got = get(tag); res.StatusCode != http.StatusOK || got.Revision != 2 {
+		t.Fatalf("revision changed: %d %+v", res.StatusCode, got)
+	}
+}
+
 func TestPaneReadsColorOnRequest(t *testing.T) {
 	f := newFixture(t)
 	for q, want := range map[string]string{

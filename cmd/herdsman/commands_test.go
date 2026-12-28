@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
+	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 )
 
 // call runs one command line as main does and returns its output and exit code.
@@ -426,6 +428,51 @@ func TestStatusLimitIsStrict(t *testing.T) {
 		out, errs, code = call(t, "wait")
 		if code != 2 || out != "" || !strings.HasPrefix(errs, "herdsman wait: LIMIT_MIN: ") {
 			t.Errorf("wait LIMIT_MIN=%q: %d %q %q", v, code, out, errs)
+		}
+	}
+}
+
+// A bad argument is a usage error in every command, also one that would
+// otherwise be ignored: nothing runs.
+func TestABadArgumentIsAUsageError(t *testing.T) {
+	t.Setenv("HERDR_SOCKET_PATH", filepath.Join(t.TempDir(), "none.sock"))
+	t.Setenv("HERDSMAN_INBOX", "")
+	t.Setenv("HERDSMAN_READING", filepath.Join(t.TempDir(), "load"))
+	t.Setenv("HERDSMAN_PUBLISH_SECONDS", "0")
+	dial := dialLedger
+	t.Cleanup(func() { dialLedger = dial })
+	dialLedger = func() (daemonv1.LedgerService, func(), error) {
+		t.Error("the ledger was asked")
+		return nil, nil, errors.New("no ledger")
+	}
+	for _, c := range []struct {
+		args string
+		want int
+	}{
+		{"web --no-such-flag", 2},
+		{"web extra", 2},
+		{"web --port x", 2},
+		{"web --port 65536", 2},
+		{"web --port -1", 2},
+		{"web --host 0.0.0.0", 2},
+		{"web --inbox relative", 2},
+		{"web --client nowhere", 2},
+		{"web --public-url http://plain", 2},
+		{"web --client none", 1}, // no herdr server: not the arguments
+		{"resource add --kind k --id i extra", 2},
+		{"run-check --publish 1 extra", 64},
+	} {
+		var out, errOut bytes.Buffer
+		err := run(strings.Fields(c.args), &out, &errOut)
+		code := 0
+		if err != nil {
+			code = 1 // as main does
+		}
+		if e, ok := errors.AsType[*exitError](err); ok {
+			code = e.code
+		}
+		if code != c.want || out.Len() != 0 {
+			t.Errorf("%s: exit %d, want %d: %v %q %q", c.args, code, c.want, err, out.String(), errOut.String())
 		}
 	}
 }

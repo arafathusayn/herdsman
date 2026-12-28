@@ -1,9 +1,7 @@
 package client
 
 import (
-	"context"
 	"errors"
-	"net"
 	"net/http"
 	"time"
 
@@ -32,10 +30,7 @@ func DialNotice(socket string, getenv func(string) string, header http.Header) (
 		return nil, nil, ErrNotManaged
 	}
 	transport := &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var dialer net.Dialer
-			return dialer.DialContext(ctx, "unix", socket)
-		},
+		DialContext:        Dialer(socket),
 		MaxIdleConns:       1,
 		IdleConnTimeout:    30 * time.Second,
 		DisableCompression: true,

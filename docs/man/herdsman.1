@@ -6,7 +6,7 @@ herdsman \- run a team of coding agents inside herdr
 herdsman: run a team of coding agents inside herdr.
 
 Usage:
-  herdsman web [--port 7878] [--host <ip>] [--allow-host <name>]... [--inbox <folder>]
+  herdsman web [--backend <name>] [--port 7878] [--host <ip>] [--allow-host <name>]... [--inbox <folder>]
                [--client <url>|none] [--public-url <https url>] [--session <name>]
                [--route <folder>]... [--open] [--no-qr]
   herdsman <command> [args]   (the commands below)
@@ -43,12 +43,12 @@ Commands:
   launch   Run one agent launch in a herdr-core terminal; herdr-core runs it, not a person.
   ls       List the repository's worktrees.
   mcp      Serve the daemon's services as MCP tools over stdio.
-  message  The adjutant message channel: message status|wait|read|release|ack|send|hold|unhold, and register|courier|card-watch|resume-goal|authority|leak-gate.
+  message  The adjutant message channel: message status|wait|read|release|ack|send|hold|unhold, and enroll|register|courier|card-watch|resume-goal|authority|leak-gate.
   models   Probe each installed harness: its version, models, efforts and default effort as it reports them.
   new      Make a task's branch and worktree.
   notice   A managed agent's instructions on herdr-core: notice wait, notice read, notice ack.
   pause    Interrupt a route's agents and hold its channel; every pane stays open.
-  plugin   Manage plugins (experimental).
+  plugin   Refuses every verb: herdsman does not run plugins (experimental).
   project  Keep projects, their folders and repositories, and work on their context repo.
   prune    Free integrated worktrees past a minimum age.
   recommend The same as suggest.

@@ -184,3 +184,78 @@ func TestWebStreamRequestEndsWithContext(t *testing.T) {
 		t.Errorf("webStreamRequest error = %v; want DeadlineExceeded", err)
 	}
 }
+
+func TestRenderSummaryMarkdown(t *testing.T) {
+	sum := limits.JobSummary{
+		Schema: 1, RunID: "run-1", OS: "linux", Arch: "amd64", GoVersion: "go1.27.5",
+		Scenarios: []limits.ScenarioSummary{
+			{Command: "wait", Scenario: "idle", WindowMS: 20000, Repeats: 3, Status: "ok",
+				FDDeltaMedian: 1, Median: limits.Baseline{CPUMSMedian: 60, PeakRSSBytesMedian: 30 << 20, GrowthBytesMedian: 1 << 20}},
+			{Command: "up", Scenario: "startup", WindowMS: 20000, Repeats: 3, Status: "ok",
+				FDDeltaMedian: 5, Median: limits.Baseline{CPUMSMedian: 250, PeakRSSBytesMedian: 40 << 20, GrowthBytesMedian: 8 << 20}},
+			{Command: "mcp", Scenario: "idle", WindowMS: 20000, Repeats: 3, Status: "error",
+				Median: limits.Baseline{CPUMSMedian: 0, PeakRSSBytesMedian: 0}},
+		},
+	}
+	budgets := &limits.File{
+		Schema: 1,
+		Entries: []limits.Entry{
+			{OS: "linux", Arch: "amd64", Command: "wait", Scenario: "idle", WindowMS: 20000,
+				Budgets: limits.Budgets{CPUMS: 50, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2}},
+			{OS: "linux", Arch: "amd64", Command: "mcp", Scenario: "idle", WindowMS: 20000,
+				Budgets: limits.Budgets{CPUMS: 50, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2}},
+		},
+	}
+	md := renderSummaryMarkdown(sum, budgets, "warn",
+		[]string{"mcp repeat 0: <nil>\nline2\rline3"},
+		[]string{"wait/idle cpu 60.00ms > 50.00ms"})
+	for _, want := range []string{
+		"## Limits (linux/amd64, go1.27.5, enforce=warn)",
+		"| `wait` | idle | ok | 60.0 / 50.0 ms | 30.0 MiB / 100.0 MiB | 1.0 MiB | 1 | breach |",
+		"| `up` | startup | ok | 250.0 ms | 40.0 MiB | — | — | none |",
+		"| `mcp` | idle | error | 0.0 / 50.0 ms | 0.0 MiB / 100.0 MiB | 0.0 MiB | 0 | — |",
+		"### Failures\n\n```text\nmcp repeat 0: <nil> line2 line3\n```",
+		"### Budget breaches",
+		"wait/idle cpu 60.00ms > 50.00ms",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("summary markdown missing %q:\n%s", want, md)
+		}
+	}
+}
+
+func TestCommittedBudgetsCoverAllScenarios(t *testing.T) {
+	f, err := limits.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	specs := scenarioSpecs()
+	if err := validateBudgetCoverage(f, specs); err != nil {
+		t.Fatalf("committed budgets coverage: %v", err)
+	}
+
+	// Complete synthetic table passes.
+	complete := &limits.File{Schema: 1}
+	for _, sp := range specs {
+		complete.Entries = append(complete.Entries, limits.Entry{
+			OS: "linux", Arch: "amd64", Command: sp.command, Scenario: sp.scenario, WindowMS: 20000,
+		})
+	}
+	if err := validateBudgetCoverage(complete, specs); err != nil {
+		t.Fatalf("complete table rejected: %v", err)
+	}
+
+	// Missing scenario must fail.
+	missing := &limits.File{Schema: 1, Entries: complete.Entries[1:]}
+	if err := validateBudgetCoverage(missing, specs); err == nil || !strings.Contains(err.Error(), "missing entry") {
+		t.Errorf("missing scenario err = %v; want missing entry", err)
+	}
+
+	// Stale/unknown scenario must fail.
+	stale := &limits.File{Schema: 1, Entries: append(append([]limits.Entry(nil), complete.Entries...), limits.Entry{
+		OS: "linux", Arch: "amd64", Command: "old-cmd", Scenario: "idle", WindowMS: 20000,
+	})}
+	if err := validateBudgetCoverage(stale, specs); err == nil || !strings.Contains(err.Error(), "stale entry") {
+		t.Errorf("stale scenario err = %v; want stale entry", err)
+	}
+}

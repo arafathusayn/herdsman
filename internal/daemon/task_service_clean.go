@@ -15,6 +15,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/gitrefs"
+	"github.com/arafathusayn/herdsman/internal/hooks"
 	"github.com/arafathusayn/herdsman/internal/ledger"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/snapshot"
@@ -330,6 +331,9 @@ func takeSnapshot(rec *ops.Recovery, common string) func(context.Context, wtree.
 			return "", nil, fmt.Errorf("it is kept in %s, inside the tree that it is of", records[at].Dir)
 		}
 		manifest, err := snapshot.ReadManifest(records[at].Dir)
+		if err == nil {
+			err = manifest.CheckOp(records[at].Dir, op.ID)
+		}
 		return op.ID, manifest, err
 	}
 }
@@ -378,9 +382,12 @@ func (s *WorktreeService) cleanOne(ctx context.Context, r *repository, rec *ops.
 		return nil, err
 	}
 	vars := r.vars(row.Task, row.Branch, row.Path, "feat", "", row.Head)
-	before, err := s.plan(r, "pre-clean", vars)
-	if err != nil {
-		return nil, err
+	var before hooks.Plan
+	skipped := r.leftOut(ctx, row.Branch, row.Path, "pre-clean")
+	if skipped == "" {
+		if before, err = s.plan(r, "pre-clean", vars); err != nil {
+			return nil, err
+		}
 	}
 	after, err := s.plan(r, "post-clean", vars)
 	if err != nil {
@@ -405,13 +412,17 @@ func (s *WorktreeService) cleanOne(ctx context.Context, r *repository, rec *ops.
 		Drain:  func(trashed string) error { return startDrain(r.common, trashed) },
 		Rehome: func(ctx context.Context) error { return rec.Rehome(ctx, r.common, row.Path, tree.Identity.GitDir) },
 	}
-	return wtree.Clean(ctx, deps, wtree.CleanRequest{
+	report, err := wtree.Clean(ctx, deps, wtree.CleanRequest{
 		Common: r.common, Main: r.main, Task: row.Task, Branch: row.Branch, Path: row.Path, Head: row.Head, Default: r.dflt,
 		PullRequestHead: heads[row.Branch], Force: req.Force, KeepBranch: req.KeepBranch, Named: req.Named,
 		DeleteBranch: req.DeleteBranch, ArchiveOnly: req.ArchiveOnly,
 		Rebuildable: settings.Rebuildable, FileCap: cmp.Or(s.FileCap, settings.FileCap),
 		Tree: *tree.Identity, // mayFree refuses a plan without one.
 	})
+	if report != nil && skipped != "" {
+		report.Warnings = append(report.Warnings, skipped)
+	}
+	return report, err
 }
 
 // Clean frees each planned tree in turn. One refusal does not stop the next,

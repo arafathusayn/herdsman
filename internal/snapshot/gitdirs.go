@@ -239,25 +239,76 @@ func Hold(folder string) (release func(), err error) {
 	return release, nil
 }
 
-// Remove deletes the folder of a snapshot, and fails while somebody holds it. It
-// calls before once nobody can hold it any more.
-func Remove(folder string, before func() error) error {
+// removedName is what the manifest is called while the snapshot is removed. Nobody
+// can use the snapshot then, and it still says whose the rest of the folder is.
+const removedName = ManifestName + ".removed"
+
+// CheckIs fails unless the folder is the snapshot of the operation, whole or
+// partly removed.
+func CheckIs(folder, op string) error {
+	m, err := ReadManifest(folder)
+	if errors.Is(err, fs.ErrNotExist) {
+		if left, leftErr := readManifest(folder, removedName); leftErr == nil {
+			m, err = left, nil
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("nothing says that %s is the snapshot %s: %w", folder, op, err)
+	}
+	return m.CheckOp(folder, op)
+}
+
+// PartlyRemoved says whether Remove has started to delete the folder, after all
+// that goes before it.
+func PartlyRemoved(folder string) bool {
+	_, err := os.Lstat(filepath.Join(folder, removedName))
+	return err == nil && !exists(filepath.Join(folder, ManifestName))
+}
+
+// Remove deletes the folder of the snapshot of an operation, and nothing when it
+// is not that. It fails while somebody holds it. It calls before once nobody can
+// hold it any more, and after when all but the manifest is gone: an interrupted
+// call can be repeated until after has returned.
+func Remove(folder, op string, before, after func() error) error {
 	release, err := lockFolder(folder)
 	switch {
 	case gone(err):
-		return before()
+		if err := before(); err != nil {
+			return err
+		}
+		return after()
 	case err == nil:
 		defer release()
 	case !errors.Is(err, sys.ErrNoLock): // Without a lock nobody can hold it.
 		return err
 	}
-	if err := before(); err != nil {
+	if err := CheckIs(folder, op); err != nil {
 		return err
 	}
-	if err := os.Remove(filepath.Join(folder, ManifestName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	manifest, removed := filepath.Join(folder, ManifestName), filepath.Join(folder, removedName)
+	if !PartlyRemoved(folder) {
+		if err := before(); err != nil {
+			return err
+		}
+		if err := os.Rename(manifest, removed); err != nil {
+			return err
+		}
+	}
+	entries, err := os.ReadDir(folder)
+	if err != nil {
 		return err
 	}
-	return os.RemoveAll(folder)
+	for _, entry := range entries {
+		if entry.Name() != removedName {
+			if err := os.RemoveAll(filepath.Join(folder, entry.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	if err := after(); err != nil {
+		return err
+	}
+	return errors.Join(os.Remove(removed), os.Remove(folder))
 }
 
 // GitDir is a git directory that goes with a tree, and its place in KeptGitDirs.

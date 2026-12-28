@@ -63,6 +63,9 @@ EOF
 # Naming the packages records the sums of what they import.
 go get "$module/version@$commit" "$module/client@$commit"
 go build -o consumer .
+# The rest of the module, for a consumer that uses another package of it.
+go get "$module/...@$commit"
+go build "$module/..."
 
 resolved=$(go list -m -f '{{.Version}}' "$module")
 if ! go mod download -json "$module@$resolved" | grep -q "\"Hash\": \"$commit\""; then

@@ -17,6 +17,7 @@ const (
 	idB = "01KB1B00000000000000000002"
 	idC = "01KB1C00000000000000000003"
 	idD = "01KB1D00000000000000000004"
+	idE = "01KB1E00000000000000000005"
 )
 
 func newRepo(t *testing.T) string {
@@ -282,6 +283,13 @@ func TestCheckRefuses(t *testing.T) {
 			idC + ".md": event(idC, "c", at, idA+", "+idD),
 			idD + ".md": event(idD, "d", at, ""),
 		}, []string{CodeCycle + " " + idA + ".md", CodeCycle + " " + idB + ".md"}},
+		{"between two cycles", map[string]string{
+			idA + ".md": event(idA, "a", at, idB),
+			idB + ".md": event(idB, "b", at, idA),
+			idC + ".md": event(idC, "c", at, idB),
+			idD + ".md": event(idD, "d", at, idC+", "+idE),
+			idE + ".md": event(idE, "e", at, idD),
+		}, []string{CodeCycle + " " + idA + ".md", CodeCycle + " " + idB + ".md", CodeCycle + " " + idD + ".md", CodeCycle + " " + idE + ".md"}},
 		{"self parent", map[string]string{idA + ".md": event(idA, "a", at, idA)}, []string{CodeCycle + " " + idA + ".md"}},
 		{"missing parent", map[string]string{idA + ".md": event(idA, "a", at, idB)}, []string{CodeMissingParent + " " + idA + ".md"}},
 		{"name differs", map[string]string{idB + ".md": event(idA, "a", at, "")}, []string{CodeMalformed + " " + idB + ".md"}},

@@ -361,6 +361,14 @@ func Clean(ctx context.Context, deps CleanDeps, req CleanRequest) (*CleanReport,
 		return nil, fmt.Errorf("after pre-clean: %w; nothing was removed", err)
 	}
 	defer release()
+	// The hook ran before the hold, and the place can have another one since.
+	held, err := snapshot.ReadManifest(owner.Folder)
+	if err == nil {
+		err = held.CheckOp(owner.Folder, owner.Snapshot)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("after pre-clean: %w; nothing was removed", err)
+	}
 	inventory, err := accountFor(ctx, deps, req, manifest)
 	if err != nil {
 		return nil, fmt.Errorf("after pre-clean: %w", err)

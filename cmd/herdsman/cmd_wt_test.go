@@ -179,7 +179,7 @@ func TestHookVerb(t *testing.T) {
 	if _, errOut, code := call(t, "hook", "pre-commit"); code != 1 || !strings.Contains(errOut, "not approved") {
 		t.Fatalf("%d %s", code, errOut)
 	}
-	if out, _, code := call(t, "hook", "pre-commit", "--approve"); code != 0 || !strings.Contains(out, "approved") {
+	if out, _, code := approve(t, "hook", "pre-commit", "--approve"); code != 0 || !strings.Contains(out, "approved") {
 		t.Fatalf("%d %s", code, out)
 	}
 	if _, errOut, code := call(t, "hook", "pre-commit"); code != 0 {

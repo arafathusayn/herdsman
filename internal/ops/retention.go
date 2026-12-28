@@ -12,8 +12,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
@@ -213,8 +215,10 @@ func (r *Recovery) log(format string, args ...any) {
 
 // Recovery is undo, retention, export and import over one engine.
 type Recovery struct {
-	opt RecoveryOptions
-	eng *Engine
+	// told has the snapshots that the log was told to be waiting.
+	told sync.Map
+	opt  RecoveryOptions
+	eng  *Engine
 }
 
 // NewRecovery makes a Recovery; Attach gives it its engine.
@@ -345,8 +349,10 @@ func capError(limit, used, need int64, oldest []SnapshotRecord) error {
 }
 
 // admit refuses when the snapshots already held plus need exceed the cap, or
-// when the cap is already reached and a snapshot of any size could not fit.
-func admit(c store.Conn, limit, need int64) error {
+// when the cap is already reached and a snapshot of any size could not fit. An
+// expired one that is missing and waits does not count: nothing can be removed for
+// it to make room.
+func (r *Recovery) admit(c store.Conn, limits Retention, need int64) error {
 	list, err := loadSnapshots(c)
 	if err != nil {
 		return err
@@ -355,10 +361,27 @@ func admit(c store.Conn, limit, need int64) error {
 	for _, s := range list {
 		used += s.Size
 	}
-	if used+need > limit || used >= limit {
-		return capError(limit, used, need, list)
+	full := func() bool { return used+need > limits.Cap || used >= limits.Cap }
+	if !full() {
+		return nil
+	}
+	cutoff := r.cutoff(limits)
+	list = slices.DeleteFunc(list, func(s SnapshotRecord) bool {
+		if gone, err := s.missing(); err != nil || !gone || s.Created >= cutoff || r.outOfReach(&s) == nil {
+			return false
+		}
+		used -= s.Size
+		return true
+	})
+	if full() {
+		return capError(limits.Cap, used, need, list)
 	}
 	return nil
+}
+
+// cutoff is when the oldest snapshot was taken that has not expired.
+func (r *Recovery) cutoff(limits Retention) int64 {
+	return r.eng.opt.Now().Add(-limits.Undo).Unix()
 }
 
 type snapshotEffect struct{ r *Recovery }
@@ -388,7 +411,7 @@ func (fx snapshotEffect) Apply(ctx context.Context, st Step) error {
 	if err != nil {
 		return err
 	}
-	if err := r.eng.tx(func(c store.Conn) error { return admit(c, limits.Cap, 0) }); err != nil {
+	if err := r.eng.tx(func(c store.Conn) error { return r.admit(c, limits, 0) }); err != nil {
 		return err
 	}
 	common, err := runGit(ctx, q.Worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")
@@ -411,7 +434,7 @@ func (fx snapshotEffect) Apply(ctx context.Context, st Step) error {
 	if err := os.RemoveAll(dest); err != nil {
 		return err
 	}
-	m, err := snapshot.Take(ctx, snapshot.Options{Worktree: q.Worktree, Dest: dest, Task: q.Task, Op: st.OpID, Rebuildable: q.Rebuildable, FileCap: q.FileCap})
+	m, err := snapshot.Take(ctx, snapshot.Options{Worktree: q.Worktree, Dest: dest, Task: q.Task, Op: st.OpID, Rebuildable: q.Rebuildable, FileCap: q.FileCap, Store: q.Store})
 	if err != nil {
 		return err
 	}
@@ -420,7 +443,7 @@ func (fx snapshotEffect) Apply(ctx context.Context, st Step) error {
 		return err
 	}
 	err = r.eng.tx(func(c store.Conn) error {
-		if err := admit(c, limits.Cap, size); err != nil {
+		if err := r.admit(c, limits, size); err != nil {
 			return err
 		}
 		_, err := c.Exec("INSERT INTO snapshots(id, task, dir, repo, size, created) VALUES (?,?,?,?,?,?)", st.OpID, q.Task, dest, repo, size, r.eng.now())
@@ -453,7 +476,7 @@ func (r *Recovery) Register(rec SnapshotRecord, content string) error {
 		return err
 	}
 	return r.eng.tx(func(c store.Conn) error {
-		if err := admit(c, limits.Cap, size); err != nil {
+		if err := r.admit(c, limits, size); err != nil {
 			return err
 		}
 		_, err := c.Exec("INSERT INTO snapshots(id, task, dir, repo, size, created) VALUES (?,?,?,?,?,?)", rec.ID, rec.Task, rec.Dir, rec.Repo, size, r.eng.now())
@@ -495,7 +518,9 @@ func treeSize(root string) (int64, error) {
 // Sweep prunes every snapshot older than the retention period. The cap plays
 // no part: only age removes a snapshot without someone asking. Each is an
 // operation of its own, so that one that fails, or that another operation has,
-// stays for the next sweep alone. It returns those that are gone.
+// stays for the next sweep alone. One that can be on a volume that is not
+// connected waits for that, and is neither a failure nor an operation. It returns
+// those that are gone.
 func (r *Recovery) Sweep(ctx context.Context) ([]string, error) {
 	limits, err := r.limits()
 	if err != nil {
@@ -505,13 +530,20 @@ func (r *Recovery) Sweep(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	cutoff := r.eng.opt.Now().Add(-limits.Undo).Unix()
+	cutoff := r.cutoff(limits)
 	var ids []string
 	var failed error
 	for _, s := range list {
 		if s.Created >= cutoff {
 			continue
 		}
+		if err := r.waits(&s); err != nil {
+			if _, before := r.told.LoadOrStore(s.ID, true); !before {
+				r.log("the expired snapshot %s of task %s waits to be removed: %v", s.ID, s.Task, err)
+			}
+			continue
+		}
+		r.told.Delete(s.ID)
 		err := r.prune(ctx, s.ID)
 		if ctx.Err() != nil {
 			return ids, errors.Join(failed, ctx.Err())
@@ -542,9 +574,11 @@ func (r *Recovery) prune(ctx context.Context, id string) error {
 
 type pruneEffect struct{ r *Recovery }
 
-// Apply removes what goes with the snapshot, then its folder and then the row, so
-// an interruption leaves a row that the retry finishes rather than a folder
-// nothing points at. A clean that needs the snapshot is a failure.
+// Apply removes what goes with the snapshot, then what is in its folder, then the
+// row, and last the empty folder. So an interruption leaves a row that the retry
+// finishes, or nothing that anybody needs, and a row whose folder is missing is
+// never that of a finished removal. A clean that needs the snapshot is a failure,
+// and so is a volume that went since the sweep looked.
 func (fx pruneEffect) Apply(ctx context.Context, st Step) error {
 	rec, err := fx.r.snapshotByID(st.Spec)
 	if errors.Is(err, ErrNotFound) {
@@ -553,7 +587,10 @@ func (fx pruneEffect) Apply(ctx context.Context, st Step) error {
 	if err != nil {
 		return err
 	}
-	err = snapshot.Remove(rec.Dir, func() error {
+	if err := fx.r.waits(rec); err != nil {
+		return err
+	}
+	return snapshot.Remove(rec.Dir, rec.ID, func() error {
 		// What cannot be removed stays whole, so both are looked at first.
 		if _, _, err := rec.kept(); err != nil && !errors.Is(err, errNotItsOwn) {
 			return err
@@ -562,13 +599,11 @@ func (fx pruneEffect) Apply(ctx context.Context, st Step) error {
 			return err
 		}
 		return fx.dropKept(ctx, rec)
-	})
-	if err != nil {
-		return err
-	}
-	return fx.r.eng.tx(func(c store.Conn) error {
-		_, err := c.Exec("DELETE FROM snapshots WHERE id = ?", st.Spec)
-		return err
+	}, func() error {
+		return fx.r.eng.tx(func(c store.Conn) error {
+			_, err := c.Exec("DELETE FROM snapshots WHERE id = ?", st.Spec)
+			return err
+		})
 	})
 }
 

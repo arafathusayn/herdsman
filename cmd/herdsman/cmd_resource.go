@@ -34,8 +34,12 @@ func runResource(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	id := fs.String("id", "", "its id")
 	task := fs.String("task", "", "the task; default: the current worktree's")
 	execution := fs.String("execution", os.Getenv("HERDSMAN_EXEC"), "the execution; default: the pane's, else the task's newest")
-	if _, _, err := parseVerb(fs, args[1:]); err != nil {
+	positional, rest, err := parseVerb(fs, args[1:])
+	if err != nil {
 		return 2
+	}
+	if len(positional)+len(rest) != 0 {
+		return usageError(stderr, "resource add takes only flags")
 	}
 	if *kind == "" || *id == "" {
 		return usageError(stderr, "--kind and --id are required")

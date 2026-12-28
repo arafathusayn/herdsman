@@ -32,6 +32,12 @@ Sends each agent the interrupt key, stops the checkpointer's prompts and holds
 the message channel. The interrupt is best effort: an agent acts on it at its
 next turn boundary. <route> is a route name, a route folder, or @ for the route
 of the current folder. --teardown also stops the route's task processes.
+
+exit codes:
+  0  the route is paused or was already, or --dry-run printed the plan
+  1  no such route, no confirmation, the daemon refused or is not running, or
+     the pause did not finish
+  2  bad usage
 `
 
 // controlFlags are the flags the lifecycle verbs share or add.
@@ -246,7 +252,11 @@ func resumeConfirmed(ctx context.Context, v controlVerb, sdk *client.Client, id 
 // routeStatusText prints a route's lifecycle and pair. A flag at the line's end
 // is the same "<-- " suffix the agent snapshot uses.
 func routeStatusText(w io.Writer, s *daemonv1.RouteStart) {
-	fmt.Fprintf(w, "route %s: %s (start %s)\nfolder: %s\n", s.GetRoute().GetValue(), s.GetControl(), s.GetState(), s.GetFolder())
+	control := s.GetControl()
+	if control == "running" && s.GetState() == "failed" {
+		control = "not running" // The contract's word is that of the last finished verb.
+	}
+	fmt.Fprintf(w, "route %s: %s (start %s)\nfolder: %s\n", s.GetRoute().GetValue(), control, s.GetState(), s.GetFolder())
 	if s.GetReason() != "" {
 		fmt.Fprintf(w, "reason: %s\n", s.GetReason())
 	}
@@ -262,16 +272,18 @@ func routeStatusText(w io.Writer, s *daemonv1.RouteStart) {
 }
 
 func routeStatusJSON(w io.Writer, s *daemonv1.RouteStart) error {
-	return routeStatusJSONWith(w, s, nil)
+	return routeStatusJSONWith(w, s, nil, nil)
 }
 
 // routeStatusJSONWith adds the route's executions, each field of the runtime
-// contract as RuntimeService reports it; nil leaves them out.
-func routeStatusJSONWith(w io.Writer, s *daemonv1.RouteStart, execs []status.Agent) error {
+// contract as RuntimeService reports it; nil leaves them out. The warnings say
+// why, and are a list even when empty.
+func routeStatusJSONWith(w io.Writer, s *daemonv1.RouteStart, execs []status.Agent, warnings []string) error {
 	pending := s.GetPair().GetChecksum() != "" && !s.GetPair().GetApproved()
 	doc := map[string]any{
 		"route": s.GetRoute().GetValue(), "control": s.GetControl(), "state": s.GetState(), "reason": s.GetReason(), "folder": s.GetFolder(),
-		"pair": map[string]any{"checksum": s.GetPair().GetChecksum(), "approved": s.GetPair().GetApproved(), "pending": pending},
+		"pair":     map[string]any{"checksum": s.GetPair().GetChecksum(), "approved": s.GetPair().GetApproved(), "pending": pending},
+		"warnings": append([]string{}, warnings...),
 	}
 	if execs != nil {
 		doc["backend"] = s.GetBackend()
@@ -306,10 +318,12 @@ func runRouteStatus(arg string, asJSON bool, stdout, stderr io.Writer) int {
 		agents = append(agents, statusAgent(e))
 	}
 	if asJSON {
+		var warnings []string
 		if rerr != nil {
-			agents = nil
+			agents, warnings = nil, []string{"the executions could not be read: " + rerr.Error()}
+			warn(stderr, warnings)
 		}
-		if err := routeStatusJSONWith(stdout, res.GetStart(), agents); err != nil {
+		if err := routeStatusJSONWith(stdout, res.GetStart(), agents, warnings); err != nil {
 			return fail(err)
 		}
 		return 0

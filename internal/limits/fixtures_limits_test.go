@@ -222,8 +222,7 @@ func serveUnixHTTP(t *testing.T, socket string, handler http.Handler) *http.Serv
 }
 
 func webFixture(t *testing.T, r *repeatEnv, light bool) *fixture {
-	srv, fx := startHerdr(t, true)
-	herdrtest.ServeWorld(fx)
+	srv, _ := startHerdr(t, true)
 	env := map[string]string{"HERDR_SOCKET_PATH": srv.Socket}
 	client := newHTTPClient()
 	urlRE := regexp.MustCompile(`(http://127\.0\.0\.1:\d+)/#t=([0-9A-Za-z_-]+)`)
@@ -330,7 +329,7 @@ func webFixture(t *testing.T, r *repeatEnv, light bool) *fixture {
 		}
 		return true, nil
 	}
-	return &fixture{dir: r.repo, args: []string{"web", "--port", "0", "--no-qr", "--client", "none", "--host", "127.0.0.1"},
+	return &fixture{dir: r.repo, args: []string{"web", "--port", "0", "--no-qr", "--client", "none", "--host", "127.0.0.1", "--backend", "herdr-tui"},
 		env: env, ready: ready}
 }
 
@@ -608,7 +607,6 @@ func daemonRunIdleFixture(t *testing.T, r *repeatEnv) *fixture {
 
 func daemonRunLightFixture(t *testing.T, r *repeatEnv) *fixture {
 	srv, fx := startHerdr(t, true)
-	herdrtest.ServeWorld(fx)
 	fx.SetAgent("w9:pA", herdrtest.Agent("w9:pA", "sess-adj"))
 	fx.SetAgent("w9:pO", herdrtest.Agent("w9:pO", "sess-orch"))
 	env, ph := daemonEnv(t, r, srv)

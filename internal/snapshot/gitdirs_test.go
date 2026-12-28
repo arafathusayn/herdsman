@@ -16,13 +16,38 @@ import (
 func TestNothingIsHeldWithoutALock(t *testing.T) {
 	swap(t, &lockFolder, func(string) (func(), error) { return nil, sys.ErrNoLock })
 	folder := filepath.Join(t.TempDir(), "s1")
-	writeT(t, folder, ManifestName, "{}", 0o600)
+	writeT(t, folder, ManifestName, `{"schema":"1.0.0","op":"s1"}`, 0o600)
 	if _, err := Hold(folder); !errors.Is(err, sys.ErrNoLock) || !strings.Contains(err.Error(), "--archive-only") {
 		t.Errorf("held a snapshot without a lock: %v", err)
 	}
 	asked := false
-	if err := Remove(folder, func() error { asked = true; return nil }); err != nil || !asked || exists(folder) {
+	if err := Remove(folder, "s1", func() error { asked = true; return nil }, func() error { return nil }); err != nil || !asked || exists(folder) {
 		t.Errorf("%v, asked %t", err, asked)
+	}
+}
+
+// A removal that was cut off is finished by the next one. Until then nobody can
+// hold the snapshot, and its folder still says whose it is.
+func TestAnInterruptedRemovalIsFinished(t *testing.T) {
+	folder := filepath.Join(t.TempDir(), "s1")
+	writeT(t, folder, ManifestName, `{"schema":"1.0.0","op":"s1"}`, 0o600)
+	writeT(t, folder, BundleName, "x", 0o600)
+	before, fail := 0, errors.New("cut off")
+	count := func() error { before++; return nil }
+	if err := Remove(folder, "s1", func() error { return fail }, nil); !errors.Is(err, fail) || PartlyRemoved(folder) {
+		t.Fatalf("a refusal did not leave it whole: %v", err)
+	}
+	if err := Remove(folder, "s1", count, func() error { return fail }); !errors.Is(err, fail) || !PartlyRemoved(folder) {
+		t.Fatalf("%v", err)
+	}
+	if _, err := Hold(folder); err == nil {
+		t.Error("held what is partly removed")
+	}
+	if err := Remove(folder, "s2", nil, nil); err == nil || CheckIs(folder, "s1") != nil {
+		t.Errorf("another one was accepted: %v", err)
+	}
+	if err := Remove(folder, "s1", count, func() error { return nil }); err != nil || before != 1 || exists(folder) {
+		t.Errorf("%v, asked %d times", err, before)
 	}
 }
 

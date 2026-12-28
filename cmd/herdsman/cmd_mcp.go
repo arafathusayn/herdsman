@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"slices"
@@ -49,10 +48,7 @@ func init() {
 // binding.
 func mcpCaller(socket string) mcp.Caller {
 	transport := &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var dialer net.Dialer
-			return dialer.DialContext(ctx, "unix", socket)
-		},
+		DialContext:        client.Dialer(socket),
 		DisableCompression: true,
 	}
 	hc := &http.Client{Transport: &rpc.Transport{Base: transport}}
@@ -71,7 +67,7 @@ func mcpCaller(socket string) mcp.Caller {
 		}
 		res, err := hc.Do(req)
 		if err != nil {
-			return nil, err
+			return nil, rpc.CallError(err)
 		}
 		defer res.Body.Close()
 		reply, err := io.ReadAll(io.LimitReader(res.Body, rpc.MaxBody+1))
