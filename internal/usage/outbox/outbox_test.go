@@ -1,6 +1,7 @@
 package outbox
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"os"
@@ -60,7 +61,7 @@ func (o *office) must(err error) {
 
 func (o *office) signIn(subject string) {
 	o.t.Helper()
-	o.must(store.SignInUsage(o.db, "acme", store.UsagePerson{Issuer: "https://id.example.org", Subject: subject, SignedIn: o.now}))
+	o.must(store.SignInUsage(o.db, "acme", store.UsagePerson{Issuer: "https://id.example.org", Subject: subject, SignIn: rand.Text(), SignedIn: o.now}))
 }
 
 func (o *office) revision() string {

@@ -663,9 +663,23 @@ func TestStatusKeepsTheLastSuccessOfThePerson(t *testing.T) {
 	if last() == 0 {
 		t.Error("it is forgotten when reporting is off for a moment")
 	}
-	if _, err := s.Logout(t.Context(), nil); err != nil {
-		t.Fatal(err)
+	// A sign-out that the database refuses is none.
+	database := func(query string) {
+		if err := s.d.ops.Read(func(c store.Conn) error { _, err := c.Exec(query); return err }); err != nil {
+			t.Fatal(err)
+		}
 	}
+	database("CREATE TRIGGER refuse BEFORE DELETE ON usage_outbox BEGIN SELECT RAISE(ABORT, 'no'); END")
+	if _, err := s.Logout(t.Context(), nil); err == nil || last() == 0 {
+		t.Errorf("%v, last success %d", err, last())
+	}
+	database("DROP TRIGGER refuse")
+	// One that only the keychain cannot finish is one.
+	s.keychain.Fail(errors.New("locked"))
+	if _, err := s.Logout(t.Context(), nil); err == nil {
+		t.Error("the keychain did it")
+	}
+	s.keychain.Fail(nil)
 	s.mustLogIn(p, "acme")
 	if last() != 0 {
 		t.Error("it outlived the sign-out")

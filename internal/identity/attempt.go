@@ -206,7 +206,6 @@ func (a *Account) commit(ctx context.Context, t *Attempt) (Person, error) {
 	if got.Grant.Refresh == "" {
 		return Person{}, errors.New("the provider gave no refresh token, so this sign-in would end within the hour")
 	}
-	client := t.Client()
 	_, found, err := a.People.Read()
 	if err != nil {
 		return Person{}, err
@@ -223,14 +222,15 @@ func (a *Account) commit(ctx context.Context, t *Attempt) (Person, error) {
 			return Person{}, err
 		}
 	}
-	err = a.save(ctx, got.Person, client, got.Grant)
+	next := Record{ID: rand.Text(), Person: got.Person, Client: t.Client()}
+	err = a.save(ctx, next, got.Grant)
 	// This is the last moment to go back: the next step deletes what waits for the
 	// person of before.
 	if err == nil && !t.wanted() {
 		err = ErrOvertaken
 	}
 	if err == nil {
-		err = a.People.SignIn(ctx, got.Person, client)
+		err = a.People.SignIn(ctx, next)
 	}
 	if err != nil {
 		ctx, cancel := tidy(ctx)

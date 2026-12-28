@@ -390,7 +390,7 @@ func TestASignInThatWaitsForTheDatabase(t *testing.T) {
 	done := make(chan error, 1)
 	if err := s.d.acctDB.Tx(func(store.Conn) error {
 		go func() {
-			done <- (peopleStore{s.d, "acme"}).SignIn(ctx, identity.Person{Issuer: "i", Subject: "bob"}, "c")
+			done <- (peopleStore{s.d, "acme"}).SignIn(ctx, identity.Record{ID: "2", Person: identity.Person{Issuer: "i", Subject: "bob"}, Client: "c"})
 		}()
 		time.Sleep(20 * time.Millisecond) // It waits now, or it comes later and sees the end too.
 		cancel()

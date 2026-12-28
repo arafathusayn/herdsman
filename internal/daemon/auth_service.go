@@ -61,18 +61,22 @@ func (p peopleStore) Read() (r identity.Record, found bool, err error) {
 }
 
 func recordOf(held store.UsagePerson) identity.Record {
-	return identity.Record{Person: identity.Person{Issuer: held.Issuer, Subject: held.Subject, Email: held.Email}, Client: held.Client, Ended: held.Ended}
+	return identity.Record{ID: held.SignIn, Person: identity.Person{Issuer: held.Issuer, Subject: held.Subject, Email: held.Email}, Client: held.Client, Ended: held.Ended}
 }
 
-// change is the one way to another sign-in. A request that is under way holds what
-// was read before it, so it ends here, before anybody waits for the keychain.
-func (p peopleStore) change(write func(c store.Conn) error) error {
-	defer p.d.usage.senders.Interrupt(p.org)
-	return p.d.ops.Read(write)
+// change is the one way to another sign-in. When it is written, and before anybody
+// waits for the keychain, tell says so to the senders: a request that is under way
+// holds what was read before.
+func (p peopleStore) change(write func(c store.Conn) error, tell func(org string)) error {
+	err := p.d.ops.Read(write)
+	if err == nil {
+		tell(p.org)
+	}
+	return err
 }
 
-func (p peopleStore) SignIn(ctx context.Context, who identity.Person, client string) error {
-	held := store.UsagePerson{Issuer: who.Issuer, Subject: who.Subject, Email: who.Email, Client: client, SignedIn: p.d.now()}
+func (p peopleStore) SignIn(ctx context.Context, r identity.Record) error {
+	held := store.UsagePerson{Issuer: r.Person.Issuer, Subject: r.Person.Subject, Email: r.Person.Email, Client: r.Client, SignIn: r.ID, SignedIn: p.d.now()}
 	return p.change(func(c store.Conn) error {
 		return c.Tx(func(tx store.Conn) error {
 			if err := ctx.Err(); err != nil { // The turn to write can have taken a while.
@@ -80,16 +84,15 @@ func (p peopleStore) SignIn(ctx context.Context, who identity.Person, client str
 			}
 			return store.SignInUsageIn(tx, p.org, held)
 		})
-	})
+	}, p.d.usage.senders.Resume)
 }
 
 func (p peopleStore) End() error {
-	return p.change(func(c store.Conn) error { return store.EndUsage(c, p.org) })
+	return p.change(func(c store.Conn) error { return store.EndUsage(c, p.org) }, p.d.usage.senders.Interrupt)
 }
 
 func (p peopleStore) SignOut() error {
-	defer p.d.usage.senders.Forget(p.org)
-	return p.change(func(c store.Conn) error { return store.SignOutUsage(c, p.org) })
+	return p.change(func(c store.Conn) error { return store.SignOutUsage(c, p.org) }, p.d.usage.senders.Forget)
 }
 
 func (p peopleStore) Cleaned() error {
@@ -378,7 +381,6 @@ func (s authRPC) FinishLogin(ctx context.Context, req *daemonv1.AuthServiceFinis
 	}
 	if !wantsSecret {
 		s.d.signInIsChecked(org)
-		s.d.usage.senders.Resume(org)
 		s.d.checkUsage()
 	}
 	return &daemonv1.AuthServiceFinishLoginResponse{Email: who.Email, NeedsClientSecret: wantsSecret}, nil

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,7 +59,7 @@ func signInFor(t testing.TB, d *Daemon, name string, org *configv1.UsageOrg, sub
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SignInUsage(d.acctDB, name, store.UsagePerson{Issuer: p.Issuer, Subject: subject, Email: "signed-in@example.com", Client: p.Client(), SignedIn: d.now()}); err != nil {
+	if err := store.SignInUsage(d.acctDB, name, store.UsagePerson{Issuer: p.Issuer, Subject: subject, Email: "signed-in@example.com", Client: p.Client(), SignIn: rand.Text(), SignedIn: d.now()}); err != nil {
 		t.Fatal(err)
 	}
 	d.checkUsage()

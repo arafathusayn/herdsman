@@ -1,7 +1,6 @@
 package store
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -23,7 +22,7 @@ type UsagePerson struct {
 	Issuer, Subject, Email string
 	// Client names the provider's client that the sign-in is of.
 	Client string
-	// SignIn names this sign-in. SignInUsage gives each one a new name.
+	// SignIn is the ID of this sign-in. The next one has another.
 	SignIn   string
 	Ended    bool // of no use until the next sign-in
 	SignedIn time.Time
@@ -111,11 +110,7 @@ func SignInUsageIn(tx Conn, org string, p UsagePerson) error {
 	if err != nil {
 		return err
 	}
-	name := make([]byte, 16)
-	if _, err := rand.Read(name); err != nil {
-		return err
-	}
-	_, err = tx.Exec("INSERT OR REPLACE INTO usage_person(org, issuer, subject, email, client, ended, signed_in, signed_out, sign_in) VALUES (?, ?, ?, ?, ?, 0, ?, 0, ?)", org, p.Issuer, p.Subject, p.Email, p.Client, p.SignedIn.Unix(), hex.EncodeToString(name))
+	_, err = tx.Exec("INSERT OR REPLACE INTO usage_person(org, issuer, subject, email, client, ended, signed_in, signed_out, sign_in) VALUES (?, ?, ?, ?, ?, 0, ?, 0, ?)", org, p.Issuer, p.Subject, p.Email, p.Client, p.SignedIn.Unix(), p.SignIn)
 	return err
 }
 

@@ -15,7 +15,7 @@ import (
 
 var usageAt = UsageQueue{Org: "acme", Endpoint: "https://a.example"}
 
-var usageAda = UsagePerson{Issuer: "https://id.example", Subject: "1", Email: "ada@example.com", SignedIn: time.Unix(1000, 0).UTC()}
+var usageAda = UsagePerson{Issuer: "https://id.example", Subject: "1", Email: "ada@example.com", SignIn: "s1", SignedIn: time.Unix(1000, 0).UTC()}
 
 func usageStore(t *testing.T, path string) Conn {
 	t.Helper()
@@ -110,18 +110,13 @@ func TestUsageAnswerNeverMeetsAnotherEvent(t *testing.T) {
 
 func TestUsageSignInAndOut(t *testing.T) {
 	c := usageStore(t, filepath.Join(dir(t), "a.db"))
-	names := map[string]bool{}
 	signIn := func(p UsagePerson, personal string, rows ...string) {
 		t.Helper()
 		if err := SignInUsage(c, usageAt.Org, p); err != nil {
 			t.Fatal(err)
 		}
 		got, found, err := ReadUsagePerson(c, usageAt.Org)
-		if names[got.SignIn] || got.SignIn == "" {
-			t.Fatalf("the name of the sign-in is not a new one: %q", got.SignIn)
-		}
-		names[got.SignIn] = true
-		if got.SignIn = ""; err != nil || !found || got != p {
+		if err != nil || !found || got != p {
 			t.Fatalf("person %v %v %v, want %v", got, found, err, p)
 		}
 		wantConsents(t, c, usageAt.Org, personal)

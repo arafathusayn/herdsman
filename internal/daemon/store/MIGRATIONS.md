@@ -47,12 +47,13 @@ needs no line. Those are noted below for the reader.
 - Version 10 makes the switches for personal accounts say what the person said
   yes to: the sign-in, in `usage_personal.sign_in`, and the addresses, in
   `usage_personal_address`. `usage_personal.series` names the totals that began
-  with it. `usage_person.sign_in` names each sign-in; one of version 9 gets a
-  name too. `usage_outbox` gets the service of each event and whether it needs a
-  yes, both read from its body. No release has version 9. Its switches do not
-  say what they were a yes to, so they are off again, and what waited under them
-  is deleted. Limit readings that were sent or refused are deleted too, because
-  version 9 does not say whose they were. Those that wait stay.
+  with it. `usage_person.sign_in` is the ID of each sign-in; one of version 9
+  gets one that its keychain item lacks, so that person signs in again.
+  `usage_outbox` gets the service of each event and whether it needs a yes,
+  both read from its body. No release has version 9. Its switches do not say
+  what they were a yes to, so they are off again, and what waited under them
+  is deleted. Limit readings that were sent or refused are deleted too,
+  because version 9 does not say whose they were. Those that wait stay.
 
 ## Route
 

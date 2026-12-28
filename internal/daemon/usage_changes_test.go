@@ -2,14 +2,18 @@ package daemon
 
 import (
 	"context"
+	"crypto/rand"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
+	"github.com/arafathusayn/herdsman/internal/identity"
 	"github.com/arafathusayn/herdsman/internal/identity/oidctest"
 	"github.com/arafathusayn/herdsman/internal/usage"
 )
@@ -85,7 +89,7 @@ func TestTheStatusIsOfOneSignIn(t *testing.T) {
 			}
 			who := []string{"ada@example.org", "bob@example.org"}[i%2]
 			if err := s.d.ops.Read(func(c store.Conn) error {
-				if err := store.SignInUsage(c, "acme", store.UsagePerson{Issuer: p.URL, Subject: who, Email: who, Client: client, SignedIn: time.Unix(1, 0)}); err != nil {
+				if err := store.SignInUsage(c, "acme", store.UsagePerson{Issuer: p.URL, Subject: who, Email: who, Client: client, SignIn: rand.Text(), SignedIn: time.Unix(1, 0)}); err != nil {
 					return err
 				}
 				return note(c)
@@ -168,5 +172,96 @@ func TestARequestEndsWithItsSignIn(t *testing.T) {
 				t.Errorf("%d wait", n)
 			}
 		})
+	}
+}
+
+// crashed is a keychain that takes one more item, and then the daemon is gone.
+type crashed struct {
+	*oidctest.Keychain
+	gone bool
+}
+
+func (k *crashed) Save(ctx context.Context, name string, secret []byte) error {
+	if k.gone {
+		return errors.New("the daemon is gone")
+	}
+	k.gone = true
+	return k.Keychain.Save(ctx, name, secret)
+}
+
+// noDatabase is one that a sign-in does not reach any more.
+type noDatabase struct{ peopleStore }
+
+func (noDatabase) SignIn(context.Context, identity.Record) error {
+	return errors.New("the daemon is gone")
+}
+
+// What a person said yes to in one sign-in does not go out under the next one, and
+// not after a crash in the middle of it either.
+func TestACrashDuringASignInSendsNothingOfBefore(t *testing.T) {
+	for name, c := range map[string]struct {
+		crash  func(a *identity.Account, k *oidctest.Keychain)
+		state  string
+		logsIn bool
+	}{
+		"after the keychain": {func(a *identity.Account, k *oidctest.Keychain) {
+			a.Secrets, a.People = &crashed{Keychain: k}, noDatabase{a.People.(peopleStore)}
+		}, "acme ended ada@example.org", false},
+		"after the database": {func(*identity.Account, *oidctest.Keychain) {}, "acme signed_in ada@example.org", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, p := newAuthHarness(t)
+			sink := startReportSink(t, nil)
+			s.reportsTo(sink.URL)
+			s.d.cfg.HoldUsage = true // Only this daemon; the one after the crash sends.
+			s.mustLogIn(p, "acme")
+			agreeFor(t, s.d, "acme", "claude", sink.URL)
+			s.report("acme", usage.Event{ID: "own", Name: usage.EventTokens, Service: "claude", Personal: true})
+			c.crash(s.d.account("acme"), s.keychain)
+			if _, err := s.logIn(p, "acme", ""); (err == nil) != c.logsIn {
+				t.Fatal(err)
+			}
+			s.restart()
+			if got := s.state(); got != c.state || s.open() != c.logsIn {
+				t.Errorf("%s, open: %v", got, s.open())
+			}
+			if c.logsIn {
+				s.waits.next(t) // The sender has looked.
+			} else {
+				s.mustLogIn(p, "acme")
+				s.waits.next(t)
+			}
+			sink.mu.Lock()
+			defer sink.mu.Unlock()
+			if len(sink.reports) != 0 || s.waiting("acme") != 0 {
+				t.Errorf("sent %q, %d wait", sink.reports, s.waiting("acme"))
+			}
+			if org := s.usage("acme").GetOrgs()[0]; len(org.GetPersonal()) != 0 {
+				t.Errorf("a yes of before counts: %v", org.GetPersonal())
+			}
+		})
+	}
+}
+
+func TestASignInWakesASenderThatStopped(t *testing.T) {
+	s, p := newAuthHarness(t)
+	var open atomic.Bool
+	sink := startReportSink(t, func(w http.ResponseWriter) bool {
+		if !open.Load() {
+			w.WriteHeader(http.StatusForbidden)
+		}
+		return open.Load()
+	})
+	s.reportsTo(sink.URL)
+	s.mustLogIn(p, "acme")
+	first := s.waits.next(t)
+	s.report("acme", usage.Event{ID: "1"})
+	first.over <- time.Time{}
+	s.waits.next(t) // It has stopped.
+	open.Store(true)
+	s.mustLogIn(p, "acme")
+	s.waits.next(t)
+	if n := s.waiting("acme"); n != 0 {
+		t.Errorf("%d wait", n)
 	}
 }
