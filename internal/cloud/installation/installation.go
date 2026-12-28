@@ -70,10 +70,8 @@ func (f Folder) prepare() (place, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, e := range entries {
-		if err := p.accept(e); err != nil {
-			return "", err
-		}
+	if err := p.accept(entries); err != nil {
+		return "", err
 	}
 	if err := os.Mkdir(p.data(), 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return "", err
@@ -82,19 +80,35 @@ func (f Folder) prepare() (place, error) {
 }
 
 // accept takes what Make itself leaves, and the lost+found of a new volume on Linux, which
-// belongs to root.
-func (p place) accept(e os.DirEntry) error {
-	path := filepath.Join(string(p), e.Name())
-	switch {
-	case path == p.settings():
-		return fmt.Errorf("%w: %s", ErrMade, p)
-	case path == p.data(), e.Name() == "lost+found" && e.IsDir():
-		return nil // prepare looks at the data folder last, also when it is new.
+// belongs to root. It looks at the names first, and into the data folder only when that is
+// a private one.
+func (p place) accept(entries []os.DirEntry) error {
+	strange := func(e os.DirEntry) error { return fmt.Errorf("%w: %s holds %s", ErrNotOurs, p, e.Name()) }
+	var parts []os.DirEntry
+	for _, e := range entries {
+		switch path := filepath.Join(string(p), e.Name()); {
+		case path == p.settings():
+			return fmt.Errorf("%w: %s", ErrMade, p)
+		case path == p.data(), e.Name() == "lost+found" && e.IsDir():
+		case isPart(e.Name()) && e.Type().IsRegular():
+			parts = append(parts, e)
+		default:
+			return strange(e)
+		}
 	}
-	if id, err := sqlite.InstallationIn(p.data()); err == nil && path == p.part(id) && e.Type().IsRegular() {
-		return nil
+	if len(parts) == 0 {
+		return nil // prepare looks at the data folder, also when it is new.
 	}
-	return fmt.Errorf("%w: %s holds %s", ErrNotOurs, p, e.Name())
+	if err := checkFolder(p.data()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	id, err := sqlite.InstallationIn(p.data())
+	for _, e := range parts {
+		if err != nil || filepath.Join(string(p), e.Name()) != p.part(id) {
+			return strange(e)
+		}
+	}
+	return nil
 }
 
 // makeData makes the data and opens it. Data without settings is from a Make that was

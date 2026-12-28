@@ -27,8 +27,9 @@ again. It starts nothing and installs no service.
 
   --folder <folder>
       folder of the installation. One that is there already has to belong to
-      you and be closed to others (chmod 700). On a volume, name a new folder
-      in it
+      you and be closed to everybody else. If others use it, and on a volume,
+      name a new folder in it. Only people you trust may be able to replace a
+      folder above it, or what a link in its path points to
   --receipt-key-file <path>
       private file (chmod 600) with the receipt key. It has to lie outside the
       folder of the installation. openssl rand -base64 32 makes a key

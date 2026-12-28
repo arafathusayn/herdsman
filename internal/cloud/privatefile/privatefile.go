@@ -99,6 +99,25 @@ func private(info os.FileInfo) bool {
 		(stat.Uid == 0 || int(stat.Uid) == os.Geteuid())
 }
 
+// Resolve gives the absolute path without links of what the system opens under this name.
+// The whole name is read from left to right. filepath.Abs and filepath.Join would take
+// "link/.." away first, but the system reads it as the folder above the target of the link.
+// That holds for the working directory too, which a shell can name through a link. Its
+// errors do name the path.
+func Resolve(path string) (string, error) {
+	if path == "" {
+		return "", os.ErrNotExist
+	}
+	if !filepath.IsAbs(path) {
+		dir, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		path = dir + "/" + path
+	}
+	return filepath.EvalSymlinks(path)
+}
+
 // Within says whether a file lies in a folder. It compares folders by identity, so that a
 // link or another spelling does not hide that one is in the other.
 func Within(path, folder string) (bool, error) {
@@ -106,13 +125,9 @@ func Within(path, folder string) (bool, error) {
 	if err != nil {
 		return false, ErrUnread
 	}
-	// filepath.Dir would take "link/.." away, which the system reads as the folder above
-	// the target of the link.
-	dir, err := filepath.EvalSymlinks(path[:strings.LastIndexByte(path, '/')+1] + ".")
+	// filepath.Dir would take "link/.." away. See Resolve.
+	dir, err := Resolve(path[:strings.LastIndexByte(path, '/')+1] + ".")
 	if err != nil {
-		return false, ErrUnread
-	}
-	if dir, err = filepath.Abs(dir); err != nil {
 		return false, ErrUnread
 	}
 	for {

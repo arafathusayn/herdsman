@@ -260,7 +260,7 @@ func checkRefused(t *testing.T, err error, path string) {
 		t.Errorf("%s: %v", path, err)
 		return
 	}
-	_, command, _ := strings.Cut(err.Error(), "Run: ")
+	_, command, _ := strings.Cut(err.Error(), "run: ")
 	before, errStat := os.Stat(path)
 	if out, err := exec.Command("sh", "-c", command).CombinedOutput(); err != nil || errStat != nil {
 		t.Errorf("%q: %v %s", command, err, out)
@@ -273,17 +273,27 @@ func checkRefused(t *testing.T, err error, path string) {
 	}
 }
 
+// Others can depend on a folder of somebody else, so nobody is told to take it over.
 func TestAFolderOfSomebodyElse(t *testing.T) {
-	err := checkAccess("/it's here", 0o700, false)
-	want := fmt.Sprintf(`Run as root: chown %d '/it'\''s here' && chmod 700 '/it'\''s here'`, os.Geteuid())
-	if !errors.Is(err, ErrOpenFolder) || !strings.HasSuffix(err.Error(), want) {
-		t.Error(err)
-	}
+	refused := map[string]error{"not own": checkAccess("/it's here", 0o700, false)}
 	if os.Geteuid() != 0 {
-		// The folder of root is a real one of somebody else.
-		if err := checkFolder("/"); !errors.Is(err, ErrOpenFolder) || !strings.Contains(err.Error(), "chown") {
-			t.Error(err)
+		refused["root's"] = checkFolder("/") // It is a real one of somebody else.
+	}
+	for name, err := range refused {
+		if !errors.Is(err, ErrOpenFolder) || !strings.Contains(err.Error(), "name a new folder of your own") {
+			t.Errorf("%s: %v", name, err)
+			continue
 		}
+		for _, not := range []string{"chown", "chmod", "sudo", "root"} {
+			if strings.Contains(err.Error(), not) {
+				t.Errorf("%s: %q in %v", name, not, err)
+			}
+		}
+	}
+	// One's own can be shared as well.
+	err := checkAccess("/it's here", 0o755, true)
+	if before, command, _ := strings.Cut(err.Error(), "Only if nobody else does, run: "); command != `chmod 700 '/it'\''s here'` || !strings.Contains(before, "name a new folder") || strings.Contains(before, "chmod") {
+		t.Error(err)
 	}
 }
 
@@ -336,6 +346,74 @@ func TestAllIsInTheFolderThatTheSystemMeans(t *testing.T) {
 	}
 	if _, _, err := f.Open(t.Context(), Key{File: a + "/link/../key"}, options); !errors.Is(err, ErrKeyInside) {
 		t.Error("a key inside looks as if it were outside:", err)
+	}
+}
+
+// A shell that went through a link names its folder by the link, and tells it in PWD.
+func TestARelativeNameIsReadAsTheSystemReadsIt(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "A"), filepath.Join(dir, "B")
+	if err := errors.Join(os.MkdirAll(a, 0o700), os.MkdirAll(filepath.Join(b, "release"), 0o700), os.Symlink(filepath.Join(b, "release"), filepath.Join(a, "current"))); err != nil {
+		t.Fatal(err)
+	}
+	key := Key{File: write(t, filepath.Join(dir, "key"), keyText(1), 0o600)}
+	t.Chdir(filepath.Join(a, "current"))
+	for i, pwd := range []string{filepath.Join(a, "current"), a + "/current/../release", filepath.Join(b, "release"), a, filepath.Join(dir, "none"), "current", ""} {
+		t.Setenv("PWD", pwd)
+		if i == 6 {
+			if err := os.Unsetenv("PWD"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		site := fmt.Sprint("site", i)
+		// The folder that a cleaned name would mean is there and looks good.
+		if err := os.Mkdir(filepath.Join(a, site), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		f := Folder("../" + site)
+		make1(t, f, key)
+		opens(t, f, key)
+		opens(t, Folder(filepath.Join(b, site)), key)
+		if entries, err := os.ReadDir(filepath.Join(a, site)); err != nil || len(entries) > 0 {
+			t.Errorf("PWD=%q: it wrote to another folder: %v %v", pwd, entries, err)
+		}
+		write(t, filepath.Join(b, site, "data", "key"), keyText(1), 0o600)
+		if _, _, err := f.Open(t.Context(), Key{File: "../" + site + "/data/key"}, options); !errors.Is(err, ErrKeyInside) {
+			t.Errorf("PWD=%q: the key is inside: %v", pwd, err)
+		}
+	}
+	if _, err := Folder("").find(); err == nil {
+		t.Error("no name is the working directory")
+	}
+}
+
+// Nothing is read through a link, or in a folder that has something of somebody else. The
+// marker is a pipe here, and whoever reads it waits.
+func TestTheMarkerIsReadLast(t *testing.T) {
+	for name, c := range map[string]struct {
+		beside string
+		want   error
+	}{"a strange file": {"photo.jpg", ErrNotOurs}, "a part, and data that is a link": {"settings-cloud_x.part", ErrOpenFolder}} {
+		f, key := fresh(t)
+		elsewhere := t.TempDir()
+		if err := errors.Join(os.Chmod(elsewhere, 0o700), syscall.Mkfifo(filepath.Join(elsewhere, "installation"), 0o600), os.Mkdir(string(f), 0o700),
+			os.Symlink(elsewhere, place(f).data())); err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(string(f), c.beside), "x", 0o600)
+		if _, err := sqlite.InstallationIn(t.TempDir()); err == nil {
+			t.Fatal("the marker is not looked for")
+		}
+		done := make(chan error, 1)
+		go func() { _, err := f.Make(context.Background(), good, key, options); done <- err }()
+		select {
+		case err := <-done:
+			if !errors.Is(err, c.want) {
+				t.Errorf("%s: %v", name, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s: the marker is read", name)
+		}
 	}
 }
 
