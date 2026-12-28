@@ -55,7 +55,9 @@ type Person struct {
 	ID string
 	Identity
 	Email string
-	State State
+	// EmailFrom is when the provider said so. An older proof does not change the email.
+	EmailFrom time.Time
+	State     State
 	// Ended is when an admin last ended the access. Older proof does not count.
 	Ended time.Time
 	// Generation rises with each end, so that a request from before notices it.
@@ -69,7 +71,8 @@ type Family struct {
 	Nonce      string
 	Issued     time.Time // When the provider issued the newest proof.
 	Mark       time.Time
-	Epoch      int64
+	Saved      time.Time // When it last got tokens.
+	Epoch      string
 }
 
 // Kind says what a token is good for.
@@ -95,9 +98,10 @@ type Credential struct {
 
 // Installation is the one row about the Cloud itself.
 type Installation struct {
-	// Epoch rises when a backup is restored.
-	Epoch int64
-	// Since is when that happened. It is zero for a Cloud that was never restored.
+	// Epoch is a random text that the store makes anew at its start and at each restore.
+	// It is never empty, and what names another one does not count.
+	Epoch string
+	// Since is when the epoch began.
 	Since time.Time
 	// FirstAdmin is the person who became it. It is set once.
 	FirstAdmin string
@@ -117,6 +121,7 @@ const (
 	PersonRemoved Reason = "the person was removed"
 	AccessEnded   Reason = "the access was ended"
 	OlderEpoch    Reason = "it is from before a restore"
+	LaterClock    Reason = "it was made at a later time than it is now"
 	BadProof      Reason = "the provider's token is not right"
 	OtherDomain   Reason = "the account is not one of this organisation"
 	OldProof      Reason = "the provider's token is too old"
@@ -158,7 +163,7 @@ type Subject struct {
 	person     string
 	family     string // Empty for somebody who may only add usage.
 	generation int64
-	epoch      int64
+	epoch      string
 	until      time.Time
 }
 

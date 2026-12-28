@@ -2,7 +2,10 @@ package peopletest
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -12,7 +15,7 @@ import (
 
 // Open makes an empty store. The function that it gives opens the same store once more,
 // as after a restart.
-type Open func(testing.TB) func() people.Store
+type Open func(testing.TB) func() Fixture
 
 var errStop = errors.New("stop")
 
@@ -32,10 +35,10 @@ func Contract(t *testing.T, open Open) {
 			t.Fatal(err)
 		}
 	}
-	ann := people.Person{ID: "p1", Identity: people.Identity{Issuer: "i", Subject: "ann"}, Email: "a@x", State: people.Active}
+	ann := people.Person{ID: "p1", Identity: people.Identity{Issuer: "i", Subject: "ann"}, Email: "a@x", EmailFrom: at.Add(-time.Minute), State: people.Active}
 	bob := people.Person{ID: "p2", Identity: people.Identity{Issuer: "i", Subject: "bob"}, Email: "b@x", State: people.Removed, Ended: at, Generation: 7}
 	family := func(id, person string, mark time.Time) people.Family {
-		return people.Family{ID: id, Person: person, Client: "c", Nonce: "n", Issued: at.Add(-time.Hour), Mark: mark, Epoch: 3}
+		return people.Family{ID: id, Person: person, Client: "c", Nonce: "n", Issued: at.Add(-time.Hour), Mark: mark, Saved: at.Add(-time.Second), Epoch: "e"}
 	}
 	token := func(n byte, of string, kind people.Kind, expires time.Time) people.Credential {
 		return people.Credential{Digest: people.Digest{n, 0, 255}, Family: of, Kind: kind, Expires: expires}
@@ -69,44 +72,56 @@ func Contract(t *testing.T, open Open) {
 	}
 
 	t.Run("an empty store has nothing", func(t *testing.T) {
-		read(t, open(t)(), func(v people.View) {
+		read(t, open(t)().Store, func(v people.View) {
 			i, err := v.Installation()
 			_, p, err1 := v.Person("p1")
 			_, by, err2 := v.PersonBy(ann.Identity)
 			_, f, err3 := v.Family("f1")
 			_, c, err4 := v.Credential(people.Digest{})
-			if i != (people.Installation{}) || p || by || f || c || errors.Join(err, err1, err2, err3, err4) != nil {
+			if i.Epoch == "" || i.FirstAdmin != "" || p || by || f || c || errors.Join(err, err1, err2, err3, err4) != nil {
 				t.Error(i, p, by, f, c, err, err1, err2, err3, err4)
 			}
 		})
 	})
 	t.Run("rows come back as they were, also after a restart", func(t *testing.T) {
 		reopen := open(t)
-		inst := people.Installation{Epoch: 3, Since: at, FirstAdmin: "p1"}
-		write(t, reopen(), func(tx people.Tx) error { return errors.Join(tx.SetInstallation(inst), fill(tx)) })
+		reopen().Restore(at)
+		var inst people.Installation
+		read(t, reopen().Store, func(v people.View) { inst, _ = v.Installation() })
+		if !inst.Since.Equal(at) {
+			t.Errorf("the epoch began at %v", inst.Since)
+		}
+		inst.Since, inst.FirstAdmin = at, "p1"
+		write(t, reopen().Store, func(tx people.Tx) error { return errors.Join(tx.SetFirstAdmin("p1"), fill(tx)) })
 		used := token(2, "f1", people.Renewal, at.Add(time.Hour))
 		used.Used = true
 		changed := ann
-		changed.Email, changed.Generation = "new@x", 1
-		write(t, reopen(), func(tx people.Tx) error { return errors.Join(tx.SaveCredential(used), tx.SavePerson(changed)) })
-		read(t, reopen(), func(v people.View) {
+		changed.Email, changed.EmailFrom, changed.Generation = "new@x", at, 1
+		later := family("f1", "p1", at.Add(2*time.Hour))
+		later.Issued, later.Saved = at, at
+		write(t, reopen().Store, func(tx people.Tx) error {
+			return errors.Join(tx.SaveCredential(used), tx.SavePerson(changed), tx.SaveFamily(later))
+		})
+		read(t, reopen().Store, func(v people.View) {
 			i, _ := v.Installation()
 			a, _, _ := v.Person("p1")
 			b, _, _ := v.PersonBy(bob.Identity)
 			f, _, _ := v.Family("f1")
 			c, _, _ := v.Credential(used.Digest)
-			for _, p := range []*time.Time{&i.Since, &b.Ended, &f.Issued, &f.Mark, &c.Expires} {
+			for _, p := range []*time.Time{&i.Since, &a.EmailFrom, &b.Ended, &f.Issued, &f.Mark, &f.Saved, &c.Expires} {
 				*p = p.UTC()
 			}
-			if i != inst || a != changed || !a.Ended.IsZero() || b != bob || f != family("f1", "p1", at.Add(time.Hour)) || c != used {
+			if i != inst || a != changed || !a.Ended.IsZero() || !b.EmailFrom.IsZero() || b != bob || f != later || c != used {
 				t.Errorf("%+v\n%+v\n%+v\n%+v\n%+v", i, a, b, f, c)
 			}
 		})
 	})
 	t.Run("a transaction sees its own changes, and an error keeps none", func(t *testing.T) {
-		s := open(t)()
-		err := s.Write(ctx, func(_ context.Context, tx people.Tx) error {
-			if err := fill(tx); err != nil {
+		on := open(t)()
+		s := on.Store
+		err := s.Write(ctx, func(ctx context.Context, tx people.Tx) error {
+			if err := errors.Join(fill(tx), on.Note(ctx, "a")); err != nil {
+				t.Error(err)
 				return err
 			}
 			if fresh, err := tx.Spend(people.Digest{9}, at); !fresh || err != nil {
@@ -115,7 +130,7 @@ func Contract(t *testing.T, open Open) {
 			if _, ok, _ := tx.PersonBy(ann.Identity); !ok {
 				t.Error("the change is not seen inside")
 			}
-			return errors.Join(errStop, tx.SetInstallation(people.Installation{Epoch: 9}))
+			return errors.Join(errStop, tx.SetFirstAdmin("p1"))
 		})
 		if !errors.Is(err, errStop) {
 			t.Fatalf("the error is lost: %v", err)
@@ -127,14 +142,49 @@ func Contract(t *testing.T, open Open) {
 			i, _ := tx.Installation()
 			_, ok, _ := tx.Person("p1")
 			fresh, err := tx.Spend(people.Digest{9}, at)
-			if i.Epoch != 0 || ok || !fresh {
+			if i.FirstAdmin != "" || ok || !fresh {
 				t.Error("kept", i, ok, fresh)
 			}
 			return err
 		})
 	})
+	t.Run("the context of a write is its transaction, for others too", func(t *testing.T) {
+		reopen := open(t)
+		on := reopen()
+		if on.Note(ctx, "outside") == nil {
+			t.Error("a line without a transaction is taken")
+		}
+		note := func(line string, end error) {
+			t.Helper()
+			err := on.Store.Write(ctx, func(ctx context.Context, _ people.Tx) error { return errors.Join(on.Note(ctx, line), end) })
+			if !errors.Is(err, end) || end == nil && err != nil {
+				t.Error(err)
+			}
+		}
+		note("a", errStop)
+		note("b", nil)
+		note("c", errStop)
+		note("d", nil)
+		if got := reopen().Notes(); !slices.Equal(got, []string{"b", "d"}) {
+			t.Errorf("kept %q", got)
+		}
+	})
+	t.Run("each restore starts an epoch that never was, and keeps the rest", func(t *testing.T) {
+		reopen := open(t)
+		write(t, reopen().Store, func(tx people.Tx) error { return errors.Join(tx.SetFirstAdmin("p1"), fill(tx)) })
+		seen := map[string]bool{}
+		for n := 1; n <= 4; n++ {
+			read(t, reopen().Store, func(v people.View) {
+				i, err := v.Installation()
+				if seen[i.Epoch] = true; err != nil || i.Epoch == "" || len(seen) != n || i.FirstAdmin != "p1" {
+					t.Error(i, err, seen)
+				}
+			})
+			reopen().Restore(at) // Each at the same time.
+		}
+	})
 	t.Run("one person for an identity", func(t *testing.T) {
-		s := open(t)()
+		s := open(t)().Store
 		write(t, s, fill)
 		twin := ann
 		twin.ID = "p9"
@@ -153,12 +203,11 @@ func Contract(t *testing.T, open Open) {
 	}{
 		"end one family":       {func(tx people.Tx) error { return tx.EndFamily("f1") }, "f2 f3 3 4 "},
 		"end a person's":       {func(tx people.Tx) error { return tx.EndFamilies("p1") }, "f3 4 "},
-		"end everybody's":      {func(tx people.Tx) error { return tx.EndEverybody() }, ""},
 		"end what is not here": {func(tx people.Tx) error { return errors.Join(tx.EndFamily("x"), tx.EndFamilies("x")) }, "f1 f2 f3 1 2 3 4 "},
 		"forget":               {func(tx people.Tx) error { return tx.Forget(at) }, "f1 f3 2 4 "},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := open(t)()
+			s := open(t)().Store
 			write(t, s, fill)
 			write(t, s, c.do)
 			if got := left(t, s); got != c.want {
@@ -170,7 +219,7 @@ func Contract(t *testing.T, open Open) {
 		reopen := open(t)
 		spend := func(want bool) {
 			t.Helper()
-			write(t, reopen(), func(tx people.Tx) error {
+			write(t, reopen().Store, func(tx people.Tx) error {
 				if fresh, err := tx.Spend(people.Digest{9}, at.Add(time.Second)); fresh != want || err != nil {
 					t.Error(fresh, err)
 				}
@@ -179,30 +228,76 @@ func Contract(t *testing.T, open Open) {
 		}
 		spend(true)
 		spend(false)
-		write(t, reopen(), func(tx people.Tx) error { return tx.Forget(at) })
+		write(t, reopen().Store, func(tx people.Tx) error { return tx.Forget(at.Add(time.Second - time.Millisecond)) })
 		spend(false)
-		write(t, reopen(), func(tx people.Tx) error { return tx.Forget(at.Add(time.Second)) })
+		write(t, reopen().Store, func(tx people.Tx) error { return tx.Forget(at.Add(time.Second)) })
 		spend(true)
 	})
 	t.Run("writes follow each other", func(t *testing.T) {
-		s := open(t)()
+		s := open(t)().Store
+		write(t, s, fill)
 		together(20, func(int) {
 			if err := s.Write(ctx, func(_ context.Context, tx people.Tx) error {
-				i, err := tx.Installation()
-				i.Epoch++
-				return errors.Join(err, tx.SetInstallation(i))
+				p, _, err := tx.Person("p1")
+				p.Generation++
+				return errors.Join(err, tx.SavePerson(p))
 			}); err != nil {
 				t.Error(err)
 			}
 		})
 		read(t, s, func(v people.View) {
-			if i, _ := v.Installation(); i.Epoch != 20 {
-				t.Errorf("%d of 20 writes are kept", i.Epoch)
+			if p, _, _ := v.Person("p1"); p.Generation != 20 {
+				t.Errorf("%d of 20 writes are kept", p.Generation)
 			}
 		})
 	})
+	t.Run("days on one sign-in, with a restart after each step", func(t *testing.T) { days(t, open) })
 	t.Run("races", func(t *testing.T) { races(t, open) })
 	t.Run("a fault at any step keeps nothing", func(t *testing.T) { faults(t, open) })
+}
+
+func days(t *testing.T, open Open) {
+	ctx := context.Background()
+	reopen := open(t)
+	w := NewWorld(t, reopen())
+	got := w.SignIn("ann")
+	who := w.Who(got).Person()
+	issued := w.Clock.Now().Truncate(time.Second)
+	check := func() {
+		t.Helper()
+		w.Restart(reopen())
+		w.OK(w.Fixture.Store.Read(ctx, func(_ context.Context, v people.View) error {
+			c, ok, err := v.Credential(sha256.Sum256([]byte(got.Renewal)))
+			if err != nil || !ok {
+				t.Fatal("the renewal token is not there", err)
+			}
+			f, _, err := v.Family(c.Family)
+			if mark := issued.Add(24 * time.Hour); !f.Issued.Equal(issued) || !f.Mark.Equal(mark) || !got.Mark.Equal(mark) || !c.Expires.Equal(mark) ||
+				!f.Saved.Equal(w.Clock.Now().Truncate(time.Millisecond)) {
+				t.Errorf("issued %v, want %v\n%+v\n%+v", got.Mark, issued, f, c)
+			}
+			return err
+		}))
+		if w.Who(got).Person() != who {
+			t.Error("it is somebody else")
+		}
+	}
+	check()
+	for range 6 {
+		var err error
+		w.Clock.Add(6 * time.Hour)
+		got, err = w.Renew(ctx, got.Renewal)
+		w.OK(err)
+		check()
+		w.Clock.Add(6 * time.Hour)
+		issued = w.Clock.Now().Truncate(time.Second)
+		got, err = w.Extend(ctx, got.Renewal, w.Google.Token(w.Proof("ann", "")))
+		w.OK(err)
+		check()
+	}
+	w.Clock.Add(got.Mark.Sub(w.Clock.Now()))
+	_, err := w.Renew(ctx, got.Renewal)
+	w.Refused(err, people.PastMark)
 }
 
 func together(n int, fn func(int)) {
@@ -255,8 +350,8 @@ func races(t *testing.T, open Open) {
 			proof.Email = FirstEmail
 			_, errs[i] = w.Exchange(ctx, challenge, w.Google.Token(proof))
 		})
-		if n := succeeded(w, errs, ""); n != len(errs) || len(w.Around.Admin) != 1 {
-			t.Errorf("%d came in, admins: %v", n, w.Around.Admin)
+		if n := succeeded(w, errs, ""); n != len(errs) || len(w.Around.Admins()) != 1 {
+			t.Errorf("%d came in, admins: %v", n, w.Around.Admins())
 		}
 	})
 	t.Run("the first request of somebody new, many times at once", func(t *testing.T) {
@@ -314,47 +409,58 @@ func succeeded(w *World, errs []error, reason people.Reason) (n int) {
 }
 
 // faults stops every use case at each of its steps, and at the end of its transaction.
-// The same request has to work afterwards as if nothing had been.
+// The same request has to work afterwards as if nothing had been. What others wrote in the
+// transaction has to go and to come with it.
 func faults(t *testing.T, open Open) {
 	ctx := context.Background()
-	for name, prepare := range map[string]func(*World) (do func() error, after func()){
-		"exchange": func(w *World) (func() error, func()) {
+	for name, c := range map[string]struct {
+		steps   int      // At least this many.
+		notes   []string // What the request leaves once, before the name of the person.
+		prepare func(*World) (do func() error, after func())
+	}{
+		"exchange": {8, []string{adminNote}, func(w *World) (func() error, func()) {
 			challenge := w.Challenge()
 			proof := w.Proof("ann", w.Home.Nonce(challenge))
 			proof.Email = FirstEmail
 			token := w.Google.Token(proof)
 			return func() error { return noTokens(w.Exchange(ctx, challenge, token)) }, func() {}
-		},
-		"renew": func(w *World) (func() error, func()) {
+		}},
+		"renew": {8, nil, func(w *World) (func() error, func()) {
 			start := w.SignIn("ann")
 			return func() error { return noTokens(w.Renew(ctx, start.Renewal)) }, func() { w.Who(start) }
-		},
-		"extend": func(w *World) (func() error, func()) {
+		}},
+		"extend": {8, nil, func(w *World) (func() error, func()) {
 			start := w.SignIn("ann")
 			w.Clock.Add(time.Hour)
 			token := w.Google.Token(w.Proof("ann", ""))
 			return func() error { return noTokens(w.Extend(ctx, start.Renewal, token)) }, func() {}
-		},
-		"usage of somebody new": func(w *World) (func() error, func()) {
+		}},
+		"authenticate": {4, nil, func(w *World) (func() error, func()) {
+			start := w.SignIn("ann")
+			return func() error { return noSubject(w.Authenticate(ctx, start.Access)) }, func() {}
+		}},
+		"usage of somebody known": {3, nil, func(w *World) (func() error, func()) {
 			token := w.Google.Token(w.Proof("ann", ""))
-			return func() error {
-				who, err := w.AuthenticateUsage(ctx, token)
-				if err != nil && who != (people.Subject{}) {
-					t.Error("a subject came with the error")
-				}
-				return err
-			}, func() {}
-		},
-		"end access": ending((*people.Service).EndAccess),
-		"remove":     ending((*people.Service).Remove),
-		"epoch":      ending(func(s *people.Service, ctx context.Context, _ string) error { return s.StartEpoch(ctx) }),
+			w.OK(noSubject(w.AuthenticateUsage(ctx, token)))
+			return func() error { return noSubject(w.AuthenticateUsage(ctx, token)) }, func() {}
+		}},
+		"usage of somebody new": {7, nil, func(w *World) (func() error, func()) {
+			token := w.Google.Token(w.Proof("ann", ""))
+			return func() error { return noSubject(w.AuthenticateUsage(ctx, token)) }, func() {}
+		}},
+		"end access": {4, []string{stopNote}, ending((*people.Service).EndAccess)},
+		"remove":     {4, []string{stopNote}, ending((*people.Service).Remove)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			steps := 0
 			for step := 1; ; step++ {
-				broken := &faulty{Store: open(t)()}
-				w := NewWorld(t, broken)
-				do, after := prepare(w)
+				reopen := open(t)
+				on := reopen()
+				broken := &faulty{Store: on.Store}
+				on.Store = broken
+				w := NewWorld(t, on)
+				do, after := c.prepare(w)
+				before := on.Notes()
 				broken.at, broken.seen = step, 0
 				err := do()
 				broken.at = 0
@@ -365,12 +471,24 @@ func faults(t *testing.T, open Open) {
 				if !errors.Is(err, errStop) {
 					t.Fatalf("step %d: %v", step, err)
 				}
+				if got := reopen().Notes(); !slices.Equal(got, before) {
+					t.Fatalf("step %d: notes %q are kept, before it was %q", step, got, before)
+				}
 				after()
 				if err := do(); err != nil {
 					t.Fatalf("step %d left something: %v (%s)", step, err, people.ReasonOf(err))
 				}
+				added := reopen().Notes()[len(before):]
+				if len(added) != len(c.notes) {
+					t.Fatalf("step %d: %q is noted", step, added)
+				}
+				for i, line := range added {
+					if !strings.HasPrefix(line, c.notes[i]) || line == c.notes[i] {
+						t.Errorf("step %d: %q is noted", step, line)
+					}
+				}
 			}
-			if steps < 3 {
+			if steps < c.steps {
 				t.Errorf("only %d steps were stopped", steps)
 			}
 		})
@@ -394,6 +512,13 @@ func ending(end func(*people.Service, context.Context, string) error) func(*Worl
 	}
 }
 
+func noSubject(got people.Subject, err error) error {
+	if err != nil && got != (people.Subject{}) {
+		return errors.New("a subject came with an error")
+	}
+	return err
+}
+
 func noTokens(got people.Tokens, err error) error {
 	if err != nil && got != (people.Tokens{}) {
 		return errors.New("tokens came with an error")
@@ -401,7 +526,7 @@ func noTokens(got people.Tokens, err error) error {
 	return err
 }
 
-// faulty stops the write at a step. The last step is the end of the transaction.
+// faulty stops a transaction at a step. The last step is its end.
 type faulty struct {
 	people.Store
 	at, seen int
@@ -421,6 +546,29 @@ func (f *faulty) Write(ctx context.Context, fn func(context.Context, people.Tx) 
 		}
 		return f.step()
 	})
+}
+
+func (f *faulty) Read(ctx context.Context, fn func(context.Context, people.View) error) error {
+	if err := f.Store.Read(ctx, func(ctx context.Context, v people.View) error { return fn(ctx, faultyTx{reader{View: v}, f}) }); err != nil {
+		return err
+	}
+	return f.step()
+}
+
+// reader is a Tx that only reads.
+type reader struct {
+	people.View
+	people.Tx
+}
+
+func (r reader) Installation() (people.Installation, error)    { return r.View.Installation() }
+func (r reader) Person(id string) (people.Person, bool, error) { return r.View.Person(id) }
+func (r reader) Family(id string) (people.Family, bool, error) { return r.View.Family(id) }
+func (r reader) PersonBy(who people.Identity) (people.Person, bool, error) {
+	return r.View.PersonBy(who)
+}
+func (r reader) Credential(d people.Digest) (people.Credential, bool, error) {
+	return r.View.Credential(d)
 }
 
 type faultyTx struct {
@@ -473,13 +621,10 @@ func (x faultyTx) Spend(d people.Digest, until time.Time) (bool, error) {
 // after does the change and then fails, so that the change has to be taken back.
 func (x faultyTx) after(err error) error { return errors.Join(err, x.f.step()) }
 
-func (x faultyTx) SetInstallation(i people.Installation) error {
-	return x.after(x.Tx.SetInstallation(i))
-}
+func (x faultyTx) SetFirstAdmin(person string) error        { return x.after(x.Tx.SetFirstAdmin(person)) }
 func (x faultyTx) SavePerson(p people.Person) error         { return x.after(x.Tx.SavePerson(p)) }
 func (x faultyTx) SaveFamily(f people.Family) error         { return x.after(x.Tx.SaveFamily(f)) }
 func (x faultyTx) SaveCredential(c people.Credential) error { return x.after(x.Tx.SaveCredential(c)) }
 func (x faultyTx) EndFamily(id string) error                { return x.after(x.Tx.EndFamily(id)) }
 func (x faultyTx) EndFamilies(person string) error          { return x.after(x.Tx.EndFamilies(person)) }
-func (x faultyTx) EndEverybody() error                      { return x.after(x.Tx.EndEverybody()) }
 func (x faultyTx) Forget(now time.Time) error               { return x.after(x.Tx.Forget(now)) }

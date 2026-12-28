@@ -5,26 +5,89 @@ package peopletest
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/origin"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
+	"github.com/arafathusayn/herdsman/internal/cloud/people/memory"
 )
 
-// Clock is a clock that moves only when it is told to.
-type Clock struct {
-	mu  sync.Mutex
-	now time.Time
+// Fixture is a store and what a test has to do around it.
+type Fixture struct {
+	Store people.Store
+	// Note writes a line into the transaction that the context carries, as another
+	// package does with its own rows. Without a transaction it gives an error.
+	Note func(ctx context.Context, line string) error
+	// Notes are the lines that are kept, in order.
+	Notes func() []string
+	// Restore does what a restore of a backup does to the installation: a new epoch
+	// that began at this time.
+	Restore func(since time.Time)
 }
 
-// Now is the time.
+// OnMemory is the fixture for a store in memory.
+func OnMemory(s *memory.Store) Fixture {
+	return Fixture{Store: s, Note: s.Note, Notes: s.Notes, Restore: s.Restore}
+}
+
+// Clock implements people.Clock. It moves only when it is told to, and calls what is due
+// before Add returns.
+type Clock struct {
+	mu     sync.Mutex
+	now    time.Time
+	passed time.Duration // What Correct does not change.
+	timers []timer
+}
+
+type timer struct {
+	due time.Duration
+	fn  func()
+}
+
+// Now implements people.Clock.
 func (c *Clock) Now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.now }
 
-// Add moves the clock, also back.
-func (c *Clock) Add(d time.Duration) { c.mu.Lock(); c.now = c.now.Add(d); c.mu.Unlock() }
+// AfterFunc implements people.Clock.
+func (c *Clock) AfterFunc(d time.Duration, fn func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.timers = append(c.timers, timer{due: c.passed + d, fn: fn})
+}
+
+// Add lets time pass.
+func (c *Clock) Add(d time.Duration) {
+	c.mu.Lock()
+	end := c.passed + d
+	for {
+		next := -1
+		for i, t := range c.timers {
+			if t.due <= end && (next < 0 || t.due < c.timers[next].due) {
+				next = i
+			}
+		}
+		if next < 0 {
+			break
+		}
+		t := c.timers[next]
+		c.timers = slices.Delete(c.timers, next, next+1)
+		if t.due > c.passed {
+			c.now, c.passed = c.now.Add(t.due-c.passed), t.due
+		}
+		c.mu.Unlock()
+		t.fn()
+		c.mu.Lock()
+	}
+	c.now, c.passed = c.now.Add(end-c.passed), end
+	c.mu.Unlock()
+}
+
+// Correct sets the clock forward or back. No time passes.
+func (c *Clock) Correct(d time.Duration) { c.mu.Lock(); c.now = c.now.Add(d); c.mu.Unlock() }
 
 // Provider implements people.Verifier for tokens that it made itself.
 type Provider struct {
@@ -71,32 +134,29 @@ func (p *Provider) Verify(_ context.Context, token string) (people.Proof, error)
 	return proof, nil
 }
 
-// Around stands for the rights and for the waiting work.
+// Around stands for the rights and for the waiting work. What it writes is in the
+// transaction of the store.
 type Around struct {
-	mu      sync.Mutex
-	Admin   []string // Who was made the first admin, in order.
-	Last    string   // The last admin, who may not go.
-	Stopped []string // Whose work was stopped.
-	Fail    error    // What every call gives from now on.
+	Last string // The last admin, who may not go.
+	Fail error  // What every call gives from now on.
+	on   Fixture
 }
 
 // ErrLastAdmin is what Around says about the last admin.
 var ErrLastAdmin = errors.New("the last admin has to stay")
 
+const adminNote, stopNote = "admin ", "stop "
+
 // MakeFirst implements people.Admins.
-func (a *Around) MakeFirst(_ context.Context, person string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.Fail == nil {
-		a.Admin = append(a.Admin, person)
+func (a *Around) MakeFirst(ctx context.Context, person string) error {
+	if a.Fail != nil {
+		return a.Fail
 	}
-	return a.Fail
+	return a.on.Note(ctx, adminNote+person)
 }
 
 // MayGo implements people.Admins.
 func (a *Around) MayGo(_ context.Context, person string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
 	if a.Fail == nil && person == a.Last {
 		return ErrLastAdmin
 	}
@@ -104,22 +164,27 @@ func (a *Around) MayGo(_ context.Context, person string) error {
 }
 
 // Stop implements people.Waiting.
-func (a *Around) Stop(_ context.Context, person string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.Fail == nil {
-		a.Stopped = append(a.Stopped, person)
+func (a *Around) Stop(ctx context.Context, person string) error {
+	if a.Fail != nil {
+		return a.Fail
 	}
-	return a.Fail
+	return a.on.Note(ctx, stopNote+person)
+}
+
+// Admins is who was made the first admin, in order.
+func (a *Around) Admins() (people []string) {
+	for _, note := range a.on.Notes() {
+		if person, ok := strings.CutPrefix(note, adminNote); ok {
+			people = append(people, person)
+		}
+	}
+	return people
 }
 
 // StoppedFor says how often the work of a person was stopped.
-func (a *Around) StoppedFor(person string) int {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	n := 0
-	for _, stopped := range a.Stopped {
-		if stopped == person {
+func (a *Around) StoppedFor(person string) (n int) {
+	for _, note := range a.on.Notes() {
+		if note == stopNote+person {
 			n++
 		}
 	}
@@ -140,31 +205,54 @@ type World struct {
 	Clock  *Clock
 	Google *Provider
 	Around *Around
-	Store  people.Store
-	Home   origin.Address
+	// Verifier checks the provider's tokens. It is Google unless a test changes it
+	// before a Restart.
+	Verifier people.Verifier
+	Fixture  Fixture
+	Home     origin.Address
 }
 
-// NewWorld makes a world on a store.
-func NewWorld(t testing.TB, store people.Store) *World {
+// NewWorld makes a world on a store. It is the year 2030 there.
+func NewWorld(t testing.TB, on Fixture) *World {
 	t.Helper()
 	home, err := origin.Parse("https://cloud.example.org")
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &World{T: t, Clock: &Clock{now: time.Date(2030, 1, 2, 3, 4, 5, 678_900_000, time.UTC)}, Google: &Provider{}, Around: &Around{}, Store: store, Home: home}
-	w.Restart(store)
+	w := &World{T: t, Clock: &Clock{now: time.Date(2030, 1, 2, 3, 4, 5, 678_900_000, time.UTC)}, Google: &Provider{}, Around: &Around{}, Home: home}
+	w.Verifier = w.Google
+	w.Restart(on)
 	return w
 }
 
 // Restart makes a new Service on a store, as a new process does.
-func (w *World) Restart(store people.Store) {
+func (w *World) Restart(on Fixture) {
 	w.T.Helper()
-	s, err := people.New(people.Options{Address: w.Home, SignIn: w.Google, Usage: w.Google, Store: store, Admins: w.Around, Waiting: w.Around,
-		Now: w.Clock.Now, FirstAdminEmail: FirstEmail})
+	w.Fixture, w.Around.on = on, on
+	s, err := people.New(w.Options())
 	if err != nil {
 		w.T.Fatal(err)
 	}
-	w.Store, w.Service = store, s
+	w.Service = s
+}
+
+// Options are those of the Service.
+func (w *World) Options() people.Options {
+	return people.Options{Address: w.Home, SignIn: w.Verifier, Usage: w.Verifier, Store: w.Fixture.Store, Admins: w.Around, Waiting: w.Around,
+		Clock: w.Clock, FirstAdminEmail: FirstEmail}
+}
+
+// Challenge begins a sign-in.
+func (w *World) Challenge() string {
+	w.T.Helper()
+	challenge, err := w.Service.Challenge()
+	w.OK(err)
+	return challenge
+}
+
+// Confirm asks as a use case does before it writes.
+func (w *World) Confirm(who people.Subject) error {
+	return w.Fixture.Store.Read(context.Background(), func(_ context.Context, v people.View) error { return w.Service.Confirm(v, who) })
 }
 
 // Proof is what the provider says now about somebody. Its times are whole seconds.

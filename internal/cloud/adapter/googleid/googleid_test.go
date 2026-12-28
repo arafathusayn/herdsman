@@ -307,13 +307,17 @@ func TestV9KeysAreFetchedSeldom(t *testing.T) {
 		refused(t, good(v), "")
 		time.Sleep(gapAfterAnswer)
 		token := unknown(1)
+		_, err := v.Verify(ctx, token)
+		refused(t, err, people.BadProof)
 		for range 1000 {
-			_, err := v.Verify(ctx, token)
-			refused(t, err, people.BadProof)
+			// Google was not asked about these, so nobody knows.
+			if _, err := v.Verify(ctx, token); !errors.Is(err, people.ErrUnavailable) {
+				t.Fatal(err)
+			}
 		}
 		fetched(t, g, 2)
 		time.Sleep(gapAfterAnswer)
-		_, err := v.Verify(ctx, unknown(2))
+		_, err = v.Verify(ctx, unknown(2))
 		refused(t, err, people.BadProof)
 		fetched(t, g, 3)
 	})
@@ -361,6 +365,7 @@ func TestV9KeysAreFetchedSeldom(t *testing.T) {
 		time.Sleep(g.fresh)
 		refused(t, good(v), "") // The first one after the end asks, and does not wait.
 		synctest.Wait()
+		time.Sleep(gapAfterAnswer)
 		refused(t, good(v), people.BadProof)
 	})
 	run("a slow fetch holds nobody whose key is known", func(t *testing.T, g *google, v *Verifier) {
@@ -514,65 +519,103 @@ func TestNew(t *testing.T) {
 
 // The rules and the check of the tokens together.
 func TestWithTheRules(t *testing.T) {
-	start := func(t *testing.T) (*peopletest.World, *people.Service, *google) {
+	start := func(t *testing.T) (*peopletest.World, *google) {
 		t.Helper()
-		w, g := peopletest.NewWorld(t, &memory.Store{}), newGoogle()
-		s, err := people.New(people.Options{Address: w.Home, SignIn: verifier(t, g, desktop, w.Clock.Now), Usage: verifier(t, g, desktop, w.Clock.Now),
-			Store: w.Store, Admins: w.Around, Waiting: w.Around, Now: w.Clock.Now})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return w, s, g
+		w, g := peopletest.NewWorld(t, peopletest.OnMemory(memory.New())), newGoogle()
+		w.Verifier = verifier(t, g, desktop, w.Clock.Now)
+		w.Restart(w.Fixture)
+		return w, g
 	}
 	t.Run("T1 a hostile server passes a token on", func(t *testing.T) {
-		w, s, _ := start(t)
+		w, _ := start(t)
 		evil, err := origin.Parse("https://evil.test")
 		if err != nil {
 			t.Fatal(err)
 		}
 		// It gives the computer a real challenge of ours. The computer answers for the
 		// address that it was told to use.
-		challenge := s.Challenge()
+		challenge := w.Challenge()
 		token := sign(key, nil, claims(w.Clock.Now(), object{"nonce": evil.Nonce(challenge)}))
-		_, err = s.Exchange(ctx, challenge, token)
+		_, err = w.Exchange(ctx, challenge, token)
 		w.Refused(err, people.BadNonce)
 		token = sign(key, nil, claims(w.Clock.Now(), object{"nonce": w.Home.Nonce(challenge)}))
-		_, err = s.Exchange(ctx, challenge, token)
+		_, err = w.Exchange(ctx, challenge, token)
 		w.OK(err)
 	})
 	t.Run("R2 V3 a removed person under both spellings of the issuer", func(t *testing.T) {
 		for _, pair := range [][2]string{{Issuer, otherIssuer}, {otherIssuer, Issuer}} {
-			w, s, _ := start(t)
-			who, err := s.AuthenticateUsage(ctx, sign(key, nil, claims(w.Clock.Now(), object{"iss": pair[0]})))
+			w, _ := start(t)
+			who, err := w.AuthenticateUsage(ctx, sign(key, nil, claims(w.Clock.Now(), object{"iss": pair[0]})))
 			w.OK(err)
-			w.OK(s.Remove(ctx, who.Person()))
+			w.OK(w.Remove(ctx, who.Person()))
 			w.Clock.Add(10 * time.Minute)
 			for _, issuer := range pair {
-				_, err = s.AuthenticateUsage(ctx, sign(key, nil, claims(w.Clock.Now(), object{"iss": issuer, "email": "new@example.org"})))
+				_, err = w.AuthenticateUsage(ctx, sign(key, nil, claims(w.Clock.Now(), object{"iss": issuer, "email": "new@example.org"})))
 				w.Refused(err, people.PersonRemoved)
-				challenge := s.Challenge()
-				_, err = s.Exchange(ctx, challenge, sign(key, nil, claims(w.Clock.Now(), object{"iss": issuer, "nonce": w.Home.Nonce(challenge)})))
+				challenge := w.Challenge()
+				_, err = w.Exchange(ctx, challenge, sign(key, nil, claims(w.Clock.Now(), object{"iss": issuer, "nonce": w.Home.Nonce(challenge)})))
 				w.Refused(err, people.PersonRemoved)
 			}
 		}
 	})
+	t.Run("new keys cannot be had: a fresh proof under a known key moves the mark, and nothing else does", func(t *testing.T) {
+		w, g := start(t)
+		g.fresh = 12 * time.Hour
+		challenge := w.Challenge()
+		have, err := w.Exchange(ctx, challenge, sign(key, nil, claims(w.Clock.Now(), object{"nonce": w.Home.Nonce(challenge)})))
+		w.OK(err)
+		g.down = true
+		at := func(d time.Duration) string { // The computer still gets tokens from Google.
+			w.Clock.Add(d)
+			return sign(key, nil, claims(w.Clock.Now(), nil))
+		}
+		first := have.Mark
+		token := at(12*time.Hour + time.Minute)
+		stale := sign(key, nil, claims(w.Clock.Now().Add(-5*time.Minute-time.Second), nil))
+		have, err = w.Renew(ctx, have.Renewal)
+		w.OK(err)
+		_, err = w.Extend(ctx, have.Renewal, stale)
+		w.Refused(err, people.OldProof)
+		if !have.Mark.Equal(first) {
+			t.Errorf("the mark moved without a fresh proof: %v", have.Mark)
+		}
+		have, err = w.Extend(ctx, have.Renewal, token)
+		w.OK(err)
+		second := w.Clock.Now().Truncate(time.Second).Add(24 * time.Hour)
+		if !have.Mark.Equal(second) {
+			t.Errorf("mark %v, want %v", have.Mark, second)
+		}
+		// Now the known key is too old as well.
+		_, err = w.Extend(ctx, have.Renewal, at(6*time.Hour))
+		if !errors.Is(err, people.ErrUnavailable) || people.ReasonOf(err) != "" {
+			t.Error(err)
+		}
+		have, err = w.Renew(ctx, have.Renewal)
+		w.OK(err)
+		if !have.Mark.Equal(second) {
+			t.Errorf("the mark moved: %v", have.Mark)
+		}
+		w.Clock.Add(second.Sub(w.Clock.Now()))
+		_, err = w.Renew(ctx, have.Renewal)
+		w.Refused(err, people.PastMark)
+	})
 	t.Run("V11 a token of the web client", func(t *testing.T) {
-		w, s, _ := start(t)
-		challenge := s.Challenge()
+		w, _ := start(t)
+		challenge := w.Challenge()
 		token := sign(key, nil, claims(w.Clock.Now(), object{"aud": web, "azp": web, "nonce": w.Home.Nonce(challenge)}))
-		_, err := s.Exchange(ctx, challenge, token)
+		_, err := w.Exchange(ctx, challenge, token)
 		w.Refused(err, people.BadProof)
-		_, err = s.AuthenticateUsage(ctx, token)
+		_, err = w.AuthenticateUsage(ctx, token)
 		w.Refused(err, people.BadProof)
 	})
 	t.Run("V6 the same token again after its end, with the keys at hand", func(t *testing.T) {
-		w, s, g := start(t)
+		w, g := start(t)
 		g.fresh = 24 * time.Hour
 		token := sign(key, nil, claims(w.Clock.Now(), nil))
-		_, err := s.AuthenticateUsage(ctx, token)
+		_, err := w.AuthenticateUsage(ctx, token)
 		w.OK(err)
 		w.Clock.Add(time.Hour + people.Tolerance)
-		_, err = s.AuthenticateUsage(ctx, token)
+		_, err = w.AuthenticateUsage(ctx, token)
 		w.Refused(err, people.Expired)
 	})
 }

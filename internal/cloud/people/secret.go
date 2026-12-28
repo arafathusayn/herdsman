@@ -62,12 +62,13 @@ func (c challenges) code(body []byte) []byte {
 	return h.Sum(nil)
 }
 
-// open gives the time at which a challenge was made, if it is one of ours. Its age is for
-// the caller.
-func (c challenges) open(text string) (time.Time, bool) {
+// open gives the time at which a challenge was made, if it is one of ours and not from the
+// future. Its age is for the caller.
+func (c challenges) open(text string, now time.Time) (time.Time, bool) {
 	raw, err := base64.RawURLEncoding.Strict().DecodeString(text)
 	if err != nil || len(raw) != challengeSize || !hmac.Equal(raw[challengeBody:], c.code(raw[:challengeBody])) {
 		return time.Time{}, false
 	}
-	return time.UnixMilli(int64(binary.BigEndian.Uint64(raw[16:challengeBody]))), true
+	made := time.UnixMilli(int64(binary.BigEndian.Uint64(raw[16:challengeBody])))
+	return made, !made.After(now)
 }

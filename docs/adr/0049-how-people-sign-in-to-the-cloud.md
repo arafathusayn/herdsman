@@ -18,9 +18,15 @@ A Cloud belongs to one organisation, and its people have Google Workspace accoun
 
 **The ID token of a usage report only adds usage.** It makes no session and no admin.
 
-**An admin can end somebody's access, remove them, or purge them.** Each request reads the stored state, so an end counts from the next request on. A request that began before asks once more in the transaction that writes its result. Open answers are cut. A removed person stays as a row, and that row refuses them. A restore of a backup ends the access of everybody.
+**An admin can end somebody's access, remove them, or purge them.** Each request reads the stored state, so an end counts from the next request on. A request that began before asks once more in the transaction that writes its result. Open answers are cut. A removed person stays as a row, and that row refuses them. What others write for an end or for the first admin is in the same transaction.
 
-An end is compared with the time of the challenge at a sign-in, which is our own clock. A usage report has only Google's time, so its token counts when it is at least a minute younger than the end.
+An end is compared with the time of the challenge at a sign-in, which is our own clock. A usage report has only Google's time, so its token counts when it is more than a minute younger than the end.
+
+**A usage token counts for less than 61 minutes** after Google issued it, or for less than a minute after its own end if that is earlier. The minute is the tolerance between two clocks. A request that came in before may finish until that same moment, and not later.
+
+**A restore starts another epoch.** The store makes a random text for it, because the same copy can be restored twice. Sign-ins of another epoch do not count, and neither does what Google issued before the epoch began. The rules here only read the epoch.
+
+**The clock never goes back here.** After a correction of up to a minute the time stands still. After a larger one every question gets "unavailable" until the clock has caught up or the process has started again. After a start, a sign-in that last got tokens more than a minute later than now does not count. An open answer is checked again each minute.
 
 `internal/cloud/people` has these rules and names what it needs: the check of a token, the store, the rights and the waiting work. `peopletest.Contract` is what every store has to pass. `internal/cloud/adapter/googleid` checks Google's tokens. The check of the signature is in `internal/idtoken`, which the daemon's sign-in uses too. What a token has to say stays apart: the daemon takes any provider, one spelling, and `email_verified` only as a boolean.
 
@@ -35,8 +41,14 @@ An end is compared with the time of the challenge at a sign-in, which is our own
 
 A computer that slept past the mark needs a sign-in in the browser. So does one with a sign-in that a restart of the Cloud interrupted.
 
-When Google cannot be reached, known keys count for 6 more hours, and nobody's mark moves. An unknown key leads to one fetch a minute at most, so a new key of Google can be refused for up to a minute.
+Google's keys are fresh for as long as Google says, but at least 5 minutes and at most 24 hours. When the Cloud cannot get new ones, the known keys count for 6 more hours. The computer may still reach Google then. A fresh ID token that a known key signed is real proof, and it moves the mark. Without a fresh proof nothing moves, and access ends at the mark.
 
-Two processes on one store would not accept each other's challenges, and one would not cut the open answers of the other. The Cloud runs as one process.
+A key that nobody knows leads to a fetch at most once a minute after an answer of Google, and once in 10 seconds after a failure. A fetch takes 10 seconds at most. A token gets a refusal only if Google was asked about its key. Otherwise the answer is "unavailable", and the sender can try again.
 
-A usage report that comes within a minute after a sign-out everywhere is refused until the computer has a newer token.
+Two processes on one store would not accept each other's challenges, and an end in one would cut the open answers of the other only after up to a minute. The Cloud runs as one process.
+
+A usage report with a token from before a sign-out everywhere, or from the minute after it, is refused until the computer has a newer one.
+
+The mark is a promise in the time of the server. If the clock is set back while the Cloud is off, a sign-in that got no tokens for a while can gain up to that much. If the clock was ahead when an admin ended somebody's access, that person cannot sign in before that time comes.
+
+The shown email is the one of Google's newest token, not of the last one that arrived.

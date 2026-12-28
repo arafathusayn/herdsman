@@ -4,18 +4,50 @@ package memory
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"maps"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
 )
 
-// Store implements people.Store. The zero value is empty and ready.
+// Store implements people.Store. New makes one.
 type Store struct {
 	mu  sync.RWMutex
 	now state
+}
+
+// New makes an empty store with an epoch of its own.
+func New() *Store {
+	return &Store{now: state{installation: people.Installation{Epoch: rand.Text()}}}
+}
+
+// Restore does what a restore does to the rows here: it starts another epoch.
+func (s *Store) Restore(now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.now.installation.Epoch, s.now.installation.Since = rand.Text(), now
+}
+
+// Note keeps a line in the transaction that the context carries. It stands for what
+// another package writes there.
+func (s *Store) Note(ctx context.Context, line string) error {
+	tx, ok := ctx.Value(s).(*state)
+	if !ok {
+		return errors.New("there is no transaction in the context")
+	}
+	tx.notes = append(tx.notes, line)
+	return nil
+}
+
+// Notes are the lines of the transactions that went well.
+func (s *Store) Notes() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return slices.Clone(s.now.notes)
 }
 
 type state struct {
@@ -24,6 +56,7 @@ type state struct {
 	families     map[string]people.Family
 	credentials  map[people.Digest]people.Credential
 	spent        map[people.Digest]time.Time
+	notes        []string
 }
 
 // Read implements people.Store.
@@ -38,8 +71,8 @@ func (s *Store) Write(ctx context.Context, fn func(context.Context, people.Tx) e
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := state{installation: s.now.installation, people: clone(s.now.people), families: clone(s.now.families),
-		credentials: clone(s.now.credentials), spent: clone(s.now.spent)}
-	if err := fn(ctx, &next); err != nil {
+		credentials: clone(s.now.credentials), spent: clone(s.now.spent), notes: slices.Clone(s.now.notes)}
+	if err := fn(context.WithValue(ctx, s, &next), &next); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -89,7 +122,7 @@ func (s *state) Credential(d people.Digest) (people.Credential, bool, error) {
 	return c, ok, nil
 }
 
-func (s *state) SetInstallation(i people.Installation) error { s.installation = i; return nil }
+func (s *state) SetFirstAdmin(person string) error { s.installation.FirstAdmin = person; return nil }
 
 func (s *state) SavePerson(p people.Person) error {
 	if other, ok, _ := s.PersonBy(p.Identity); ok && other.ID != p.ID {
@@ -118,11 +151,6 @@ func (s *state) EndFamily(id string) error {
 
 func (s *state) EndFamilies(person string) error {
 	s.endWhere(func(f people.Family) bool { return f.Person == person })
-	return nil
-}
-
-func (s *state) EndEverybody() error {
-	s.endWhere(func(people.Family) bool { return true })
 	return nil
 }
 

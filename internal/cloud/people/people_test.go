@@ -18,8 +18,8 @@ import (
 var ctx = context.Background()
 
 func world(t *testing.T) (*peopletest.World, *memory.Store) {
-	store := &memory.Store{}
-	return peopletest.NewWorld(t, store), store
+	store := memory.New()
+	return peopletest.NewWorld(t, peopletest.OnMemory(store)), store
 }
 
 func TestSignInAndItsTimes(t *testing.T) {
@@ -68,14 +68,11 @@ func TestExchangeRefuses(t *testing.T) {
 		}, people.BadChallenge},
 		{"an empty challenge", func(w *peopletest.World, _ string, p *people.Proof) string { p.Nonce = w.Home.Nonce(""); return "" }, people.BadChallenge},
 		{"a changed challenge", func(w *peopletest.World, c string, p *people.Proof) string {
-			c = "A" + c[1:]
-			if c[1:] == c {
-				c = "B" + c[1:]
-			}
+			c = changed(c)
 			p.Nonce = w.Home.Nonce(c)
 			return c
 		}, people.BadChallenge},
-		{"a challenge from before a restart", func(w *peopletest.World, c string, _ *people.Proof) string { w.Restart(w.Store); return c }, people.BadChallenge},
+		{"a challenge from before a restart", func(w *peopletest.World, c string, _ *people.Proof) string { w.Restart(w.Fixture); return c }, people.BadChallenge},
 		{"a check that takes longer than the challenge lives", func(w *peopletest.World, c string, _ *people.Proof) string {
 			w.Google.During(func() { w.Clock.Add(5 * time.Minute) })
 			return c
@@ -102,10 +99,9 @@ func TestExchangeRefuses(t *testing.T) {
 		challenge, token := w.Begin("ann")
 		first, err := w.Exchange(ctx, challenge, token)
 		w.OK(err)
-		// Not even a clock that is set back brings it to life.
-		for _, step := range []time.Duration{0, 5*time.Minute - time.Millisecond, 30 * time.Second, -time.Minute} {
+		for _, step := range []time.Duration{0, 5*time.Minute - time.Millisecond, time.Millisecond, 10 * time.Minute} {
 			w.Clock.Add(step)
-			w.SignIn("bob")
+			w.SignIn("bob") // This takes the rows away that are of no use any more.
 			_, err = w.Exchange(ctx, challenge, token)
 			w.Refused(err, people.BadChallenge)
 		}
@@ -115,7 +111,7 @@ func TestExchangeRefuses(t *testing.T) {
 	t.Run("a last moment is still in time", func(t *testing.T) {
 		w, _ := world(t)
 		challenge, token := w.Begin("ann")
-		w.Clock.Add(5*time.Minute - 2*time.Millisecond)
+		w.Clock.Add(5*time.Minute - time.Millisecond)
 		_, err := w.Exchange(ctx, challenge, token)
 		w.OK(err)
 	})
@@ -175,7 +171,7 @@ func TestRenewal(t *testing.T) {
 		if stream.Err() == nil {
 			t.Error("the open answer goes on")
 		}
-		w.Refused(confirm(w, who), people.NoToken)
+		w.Refused(w.Confirm(who), people.NoToken)
 		w.Who(elsewhere)
 	})
 	t.Run("V11 no token does the work of another", func(t *testing.T) {
@@ -220,7 +216,7 @@ func TestRenewal(t *testing.T) {
 		w.Refused(err, people.PastMark)
 		_, err = w.Extend(ctx, got.Renewal, w.Google.Token(w.Proof("ann", "")))
 		w.Refused(err, people.PastMark)
-		w.Refused(confirm(w, who), people.Expired)
+		w.Refused(w.Confirm(who), people.Expired)
 	})
 }
 
@@ -315,8 +311,8 @@ func TestUsageToken(t *testing.T) {
 		if !who.OnlyAddsUsage() || who.Person() == "" {
 			t.Errorf("%+v", who)
 		}
-		w.OK(confirm(w, who))
-		if families, credentials, _ := store.Size(); families+credentials != 0 || len(w.Around.Admin) != 0 {
+		w.OK(w.Confirm(who))
+		if families, credentials, _ := store.Size(); families+credentials != 0 || len(w.Around.Admins()) != 0 {
 			t.Error("a session or an admin was made")
 		}
 		// The same person is still the first admin at an interactive sign-in.
@@ -324,8 +320,8 @@ func TestUsageToken(t *testing.T) {
 		proof.Nonce = w.Home.Nonce(challenge)
 		_, err = w.Exchange(ctx, challenge, w.Google.Token(proof))
 		w.OK(err)
-		if len(w.Around.Admin) != 1 || w.Around.Admin[0] != who.Person() {
-			t.Error(w.Around.Admin, who.Person())
+		if len(w.Around.Admins()) != 1 || w.Around.Admins()[0] != who.Person() {
+			t.Error(w.Around.Admins(), who.Person())
 		}
 	})
 	t.Run("V7 no older than an hour", func(t *testing.T) {
@@ -333,20 +329,25 @@ func TestUsageToken(t *testing.T) {
 		proof := w.Proof("ann", "")
 		proof.Expires = proof.Issued.Add(100 * time.Hour)
 		token := w.Google.Token(proof)
-		w.Clock.Add(time.Hour + people.Tolerance - time.Second)
+		w.Clock.Add(proof.Issued.Add(time.Hour + people.Tolerance - time.Millisecond).Sub(w.Clock.Now()))
 		who, err := w.AuthenticateUsage(ctx, token)
 		w.OK(err)
-		w.Clock.Add(2 * time.Second)
+		w.OK(w.Confirm(who))
+		w.Clock.Add(time.Millisecond)
 		_, err = w.AuthenticateUsage(ctx, token)
 		w.Refused(err, people.OldProof)
-		w.OK(confirm(w, who))
+		w.Refused(w.Confirm(who), people.Expired) // The request that came in time ends then too.
 	})
 	t.Run("a request ends with its token", func(t *testing.T) {
 		w, _ := world(t)
-		who, err := w.AuthenticateUsage(ctx, w.Google.Token(w.Proof("ann", "")))
+		proof := w.Proof("ann", "")
+		proof.Expires = proof.Issued.Add(10 * time.Minute)
+		who, err := w.AuthenticateUsage(ctx, w.Google.Token(proof))
 		w.OK(err)
-		w.Clock.Add(time.Hour + people.Tolerance)
-		w.Refused(confirm(w, who), people.Expired)
+		w.Clock.Add(proof.Expires.Add(people.Tolerance - time.Millisecond).Sub(w.Clock.Now()))
+		w.OK(w.Confirm(who))
+		w.Clock.Add(time.Millisecond)
+		w.Refused(w.Confirm(who), people.Expired)
 	})
 }
 
@@ -383,7 +384,7 @@ func TestFirstAdmin(t *testing.T) {
 	w, _ := world(t)
 	w.OK(signIn(w, "ann", "ann@example.org"))
 	w.OK(signIn(w, "ann2", "fir\u017ft@example.org")) // A long s folds into an s.
-	if len(w.Around.Admin) != 0 {
+	if len(w.Around.Admins()) != 0 {
 		t.Fatal("somebody else is the first admin")
 	}
 	w.Around.Fail = errors.New("no")
@@ -394,15 +395,11 @@ func TestFirstAdmin(t *testing.T) {
 	w.OK(signIn(w, "bob", strings.ToUpper(peopletest.FirstEmail)))
 	w.OK(signIn(w, "bob", peopletest.FirstEmail))
 	w.OK(signIn(w, "eve", peopletest.FirstEmail)) // The address was given to somebody else.
-	w.Restart(w.Store)
+	w.Restart(w.Fixture)
 	w.OK(signIn(w, "eve", peopletest.FirstEmail))
-	if len(w.Around.Admin) != 1 {
-		t.Errorf("%d first admins", len(w.Around.Admin))
+	if len(w.Around.Admins()) != 1 {
+		t.Errorf("%d first admins", len(w.Around.Admins()))
 	}
-}
-
-func confirm(w *peopletest.World, who people.Subject) error {
-	return w.Store.Read(ctx, func(_ context.Context, v people.View) error { return w.Confirm(v, who) })
 }
 
 // Each end is tried against everything that a person can hold.
@@ -448,8 +445,8 @@ func TestR1TheThreeEnds(t *testing.T) {
 			w.Refused(err, c.inflight)
 			_, err = w.AuthenticateUsage(ctx, usage)
 			w.Refused(err, c.inflight)
-			w.Refused(confirm(w, who), c.inflight) // R4: a request that began before.
-			w.Refused(confirm(w, sender), c.inflight)
+			w.Refused(w.Confirm(who), c.inflight) // R4: a request that began before.
+			w.Refused(w.Confirm(sender), c.inflight)
 			if stream.Err() == nil { // R3
 				t.Error("an open answer goes on")
 			}
@@ -457,7 +454,7 @@ func TestR1TheThreeEnds(t *testing.T) {
 				t.Error(err)
 			}
 			if w.Around.StoppedFor(who.Person()) == 0 || w.Around.StoppedFor(w.Who(bystander).Person()) != 0 {
-				t.Error("the waiting work", w.Around.Stopped)
+				t.Error("the waiting work", w.Fixture.Notes())
 			}
 			if theirs.Err() != nil {
 				t.Error("somebody else's answer was cut")
@@ -488,7 +485,7 @@ func TestR1TheThreeEnds(t *testing.T) {
 			w.Refused(err, people.AccessEnded)
 			_, err = w.Authenticate(ctx, first.Access)
 			w.Refused(err, people.NoToken)
-			w.Refused(confirm(w, who), people.AccessEnded)
+			w.Refused(w.Confirm(who), people.AccessEnded)
 			w.Clock.Add(time.Second)
 			if w.Who(w.SignIn("ann")).Person() != who.Person() {
 				t.Error("they came back as somebody else")
@@ -503,14 +500,14 @@ func TestUsageTokensAroundAnEnd(t *testing.T) {
 	w, _ := world(t)
 	id := w.Who(w.SignIn("ann")).Person()
 	w.OK(w.EndAccess(ctx, id))
-	end := w.Clock.Now()
+	end := w.Clock.Now().Truncate(time.Millisecond)
 	w.Clock.Add(10 * time.Minute)
 	for _, c := range []struct {
 		after time.Duration
 		want  people.Reason
-	}{{-time.Hour + 11*time.Minute, people.AccessEnded}, {0, people.AccessEnded}, {people.Tolerance - time.Second, people.AccessEnded}, {people.Tolerance + time.Second, ""}} {
+	}{{-time.Hour + 11*time.Minute, people.AccessEnded}, {0, people.AccessEnded}, {people.Tolerance, people.AccessEnded}, {people.Tolerance + time.Millisecond, ""}} {
 		proof := w.Proof("ann", "")
-		proof.Issued = end.Add(c.after).Truncate(time.Second)
+		proof.Issued = end.Add(c.after)
 		proof.Expires = proof.Issued.Add(time.Hour)
 		_, err := w.AuthenticateUsage(ctx, w.Google.Token(proof))
 		w.Refused(err, c.want)
@@ -525,7 +522,7 @@ func TestAnEndDuringTheCheckOfAToken(t *testing.T) {
 	for name, end := range map[string]func(*peopletest.World, string) error{
 		"end access": func(w *peopletest.World, id string) error { return w.EndAccess(ctx, id) },
 		"remove":     func(w *peopletest.World, id string) error { return w.Remove(ctx, id) },
-		"epoch":      func(w *peopletest.World, _ string) error { return w.StartEpoch(ctx) },
+		"restore":    func(w *peopletest.World, _ string) error { w.Fixture.Restore(w.Clock.Now()); return nil },
 	} {
 		t.Run(name, func(t *testing.T) {
 			for what, do := range map[string]func(w *peopletest.World, have people.Tokens) error{
@@ -595,7 +592,8 @@ func TestTheRulesOfAnEnd(t *testing.T) {
 	}
 	// A clock that is set back does not move an end back.
 	ended := person().Ended
-	w.Clock.Add(-time.Hour)
+	w.Clock.Correct(-time.Hour)
+	w.Restart(w.Fixture)
 	w.OK(w.TakeBack(ctx, id))
 	if !person().Ended.Equal(ended) {
 		t.Error("the end moved back")
@@ -603,25 +601,24 @@ func TestTheRulesOfAnEnd(t *testing.T) {
 }
 
 func TestEpoch(t *testing.T) {
-	w, store := world(t)
+	w, _ := world(t)
 	have := w.SignIn("ann")
 	who := w.Who(have)
 	stream, done, err := w.Follow(ctx, who)
 	w.OK(err)
 	defer done()
 	known, unknown := w.Google.Token(w.Proof("ann", "")), w.Google.Token(w.Proof("bob", ""))
+	sender, err := w.AuthenticateUsage(ctx, known)
+	w.OK(err)
 	challenge, token := w.Begin("ann")
 	newChallenge, newToken := w.Begin("eve")
-	w.Clock.Add(time.Second)
-	w.OK(w.StartEpoch(ctx))
-	if stream.Err() == nil {
-		t.Error("an open answer goes on")
-	}
+	w.Fixture.Restore(w.Clock.Now())
 	_, err = w.Authenticate(ctx, have.Access)
-	w.Refused(err, people.NoToken)
-	_, err = w.Renew(ctx, have.Renewal)
-	w.Refused(err, people.NoToken)
-	w.Refused(confirm(w, who), people.OlderEpoch)
+	w.Refused(err, people.OlderEpoch)
+	_, err = w.Extend(ctx, have.Renewal, w.Google.Token(w.Proof("ann", "")))
+	w.Refused(err, people.OlderEpoch)
+	w.Refused(w.Confirm(who), people.OlderEpoch)
+	w.Refused(w.Confirm(sender), people.OlderEpoch)
 	for _, usage := range []string{known, unknown} {
 		_, err = w.AuthenticateUsage(ctx, usage)
 		w.Refused(err, people.OlderEpoch)
@@ -630,56 +627,339 @@ func TestEpoch(t *testing.T) {
 	w.Refused(err, people.OlderEpoch)
 	_, err = w.Exchange(ctx, newChallenge, newToken)
 	w.Refused(err, people.OlderEpoch)
-	// A row that came back out of a backup counts for nothing.
-	w.OK(store.Write(ctx, func(_ context.Context, tx people.Tx) error {
-		return tx.SaveFamily(people.Family{ID: "old", Person: who.Person(), Client: peopletest.Client, Mark: have.Mark})
-	}))
 	w.Clock.Add(time.Second)
 	fresh := w.SignIn("ann")
-	w.OK(store.Write(ctx, func(_ context.Context, tx people.Tx) error {
-		inst, err := tx.Installation()
-		inst.Epoch++
-		return errors.Join(err, tx.SetInstallation(inst))
-	}))
-	_, err = w.Authenticate(ctx, fresh.Access)
-	w.Refused(err, people.OlderEpoch)
-	w.Clock.Add(2 * people.Tolerance)
+	later, doneToo, err := w.Follow(ctx, w.Who(fresh))
+	w.OK(err)
+	defer doneToo()
+	w.Clock.Add(time.Minute)
+	if stream.Err() == nil || later.Err() != nil {
+		t.Error("the answer from before goes on, or the one from after does not", stream.Err(), later.Err())
+	}
+	w.Clock.Add(time.Minute)
 	_, err = w.AuthenticateUsage(ctx, w.Google.Token(w.Proof("ann", "")))
 	w.OK(err)
-	w.SignIn("ann")
+	// The same copy once more, at the same time as the first.
+	w.Fixture.Restore(w.Clock.Now().Add(-2 * time.Minute))
+	_, err = w.Renew(ctx, fresh.Renewal)
+	w.Refused(err, people.OlderEpoch)
+}
+
+type noEpoch struct{ people.Store }
+
+type noEpochView struct{ people.View }
+
+func (noEpochView) Installation() (people.Installation, error) { return people.Installation{}, nil }
+
+func (s noEpoch) Read(ctx context.Context, fn func(context.Context, people.View) error) error {
+	return s.Store.Read(ctx, func(ctx context.Context, v people.View) error { return fn(ctx, noEpochView{v}) })
+}
+
+func TestAStoreWithoutAnEpochLetsNobodyIn(t *testing.T) {
+	w, _ := world(t)
+	have := w.SignIn("ann")
+	who := w.Who(have)
+	w.Fixture.Store = noEpoch{w.Fixture.Store}
+	w.Restart(w.Fixture)
+	if _, err := w.Authenticate(ctx, have.Access); err == nil || people.ReasonOf(err) != "" {
+		t.Error(err)
+	}
+	if err := w.Confirm(who); err == nil || people.ReasonOf(err) != "" {
+		t.Error(err)
+	}
 }
 
 func TestR4NobodyIsNobody(t *testing.T) {
 	w, _ := world(t)
-	w.Refused(confirm(w, people.Subject{}), people.NotPresent)
+	w.Refused(w.Confirm(people.Subject{}), people.NotPresent)
 	if _, _, err := w.Follow(ctx, people.Subject{}); people.ReasonOf(err) != people.NotPresent {
 		t.Error(err)
 	}
 }
 
 func TestR6AnotherProcessKnowsOfAnEnd(t *testing.T) {
-	w, store := world(t)
+	w, _ := world(t)
 	have := w.SignIn("ann")
 	who := w.Who(have)
 	before := w.Service
-	w.Restart(store)
+	w.Restart(w.Fixture)
 	w.OK(w.Remove(ctx, who.Person()))
 	_, err := before.Authenticate(ctx, have.Access)
 	w.Refused(err, people.NoToken)
 }
 
-func TestAnOpenAnswerEndsAtTheMark(t *testing.T) {
-	w, _ := world(t)
-	have := w.SignIn("ann")
-	who := w.Who(have)
-	w.Clock.Add(have.Mark.Sub(w.Clock.Now()) - 5*time.Millisecond)
-	stream, done, err := w.Follow(ctx, who)
+func TestOpenAnswers(t *testing.T) {
+	follow := func(w *peopletest.World, who people.Subject) context.Context {
+		stream, done, err := w.Follow(ctx, who)
+		w.OK(err)
+		t.Cleanup(done)
+		return stream
+	}
+	t.Run("one ends at the mark and not before", func(t *testing.T) {
+		w, _ := world(t)
+		have := w.SignIn("ann")
+		stream := follow(w, w.Who(have))
+		w.Clock.Add(have.Mark.Sub(w.Clock.Now()) - time.Millisecond)
+		if stream.Err() != nil {
+			t.Error("it ended before the mark")
+		}
+		w.Clock.Add(time.Millisecond)
+		if stream.Err() == nil {
+			t.Error("it goes on at the mark")
+		}
+	})
+	t.Run("one of a usage request ends with its token", func(t *testing.T) {
+		w, _ := world(t)
+		proof := w.Proof("ann", "")
+		who, err := w.AuthenticateUsage(ctx, w.Google.Token(proof))
+		w.OK(err)
+		stream := follow(w, who)
+		w.Clock.Add(proof.Expires.Add(people.Tolerance - time.Millisecond).Sub(w.Clock.Now()))
+		if stream.Err() != nil {
+			t.Error("it ended too early")
+		}
+		w.Clock.Add(time.Millisecond)
+		if stream.Err() == nil {
+			t.Error("it goes on")
+		}
+	})
+	t.Run("a late end does not cut the answer of somebody who came back", func(t *testing.T) {
+		for name, end := range map[string]func(*peopletest.World, string) error{
+			"end access": func(w *peopletest.World, id string) error { return w.EndAccess(ctx, id) },
+			"take back":  func(w *peopletest.World, id string) error { return errors.Join(w.Remove(ctx, id), w.TakeBack(ctx, id)) },
+		} {
+			w, _ := world(t)
+			id := w.Who(w.SignIn("ann")).Person()
+			paused := &afterCommit{Store: w.Fixture.Store}
+			var later context.Context
+			paused.do = func() {
+				if name == "take back" && paused.writes < 2 {
+					return
+				}
+				paused.do = nil
+				w.Clock.Add(time.Second)
+				later = follow(w, w.Who(w.SignIn("ann")))
+			}
+			on := w.Fixture
+			on.Store = paused
+			w.Restart(on)
+			do := paused.do
+			paused.do = nil
+			old := follow(w, w.Who(w.SignIn("ann")))
+			paused.do, paused.writes = do, 0
+			w.OK(end(w, id))
+			if later == nil || later.Err() != nil {
+				t.Errorf("%s: the answer of the later sign-in was cut", name)
+			}
+			if old.Err() == nil {
+				t.Errorf("%s: the answer from before goes on", name)
+			}
+		}
+	})
+	t.Run("an end by another process cuts one within a minute", func(t *testing.T) {
+		w, _ := world(t)
+		who := w.Who(w.SignIn("ann"))
+		stream := follow(w, who)
+		w.Restart(w.Fixture)
+		w.OK(w.EndAccess(ctx, who.Person()))
+		w.Clock.Add(time.Minute)
+		if stream.Err() == nil {
+			t.Error("it goes on")
+		}
+	})
+}
+
+// afterCommit calls do when a write is kept and before anybody hears of it.
+type afterCommit struct {
+	people.Store
+	do     func()
+	writes int
+}
+
+func (a *afterCommit) Write(ctx context.Context, fn func(context.Context, people.Tx) error) error {
+	err := a.Store.Write(ctx, fn)
+	if a.writes++; err == nil && a.do != nil {
+		a.do()
+	}
+	return err
+}
+
+func TestAClockThatIsSetBack(t *testing.T) {
+	t.Run("a little: the time stands still", func(t *testing.T) {
+		w, _ := world(t)
+		challenge, token := w.Begin("ann")
+		have, err := w.Exchange(ctx, challenge, token)
+		w.OK(err)
+		w.Clock.Add(5 * time.Minute)
+		_, err = w.Authenticate(ctx, have.Access)
+		w.Refused(err, people.Expired)
+		w.Clock.Correct(-people.Tolerance)
+		_, err = w.Authenticate(ctx, have.Access)
+		w.Refused(err, people.Expired)
+		_, err = w.Exchange(ctx, challenge, token)
+		w.Refused(err, people.BadChallenge)
+	})
+	t.Run("a little: an end is still later than a challenge from before", func(t *testing.T) {
+		w, _ := world(t)
+		id := w.Who(w.SignIn("ann")).Person()
+		w.Clock.Add(time.Minute)
+		challenge, token := w.Begin("ann")
+		w.Clock.Correct(-people.Tolerance)
+		w.OK(w.EndAccess(ctx, id))
+		_, err := w.Exchange(ctx, challenge, token)
+		w.Refused(err, people.AccessEnded)
+	})
+	t.Run("by more than the tolerance: nothing counts until it has caught up", func(t *testing.T) {
+		w, _ := world(t)
+		have := w.SignIn("ann")
+		who := w.Who(have)
+		challenge, token := w.Begin("ann")
+		usage := w.Google.Token(w.Proof("ann", ""))
+		stream, done, err := w.Follow(ctx, who)
+		w.OK(err)
+		defer done()
+		w.Clock.Correct(-people.Tolerance - time.Millisecond)
+		_, atChallenge := w.Service.Challenge()
+		_, atExchange := w.Exchange(ctx, challenge, token)
+		_, atRenew := w.Renew(ctx, have.Renewal)
+		_, atExtend := w.Extend(ctx, have.Renewal, token)
+		_, atRequest := w.Authenticate(ctx, have.Access)
+		_, atUsage := w.AuthenticateUsage(ctx, usage)
+		_, _, atFollow := w.Follow(ctx, who)
+		for i, err := range []error{atChallenge, atExchange, atRenew, atExtend, atRequest, atUsage, atFollow, w.Confirm(who), w.EndAccess(ctx, who.Person())} {
+			if !errors.Is(err, people.ErrClock) || !errors.Is(err, people.ErrUnavailable) || people.ReasonOf(err) != "" {
+				t.Errorf("%d: %v", i, err)
+			}
+		}
+		w.Clock.Add(time.Millisecond)
+		w.Who(have) // It is back inside the tolerance.
+		w.Clock.Correct(-time.Hour)
+		if stream.Err() != nil {
+			t.Error("nobody has looked yet")
+		}
+		w.Clock.Add(time.Minute)
+		if stream.Err() == nil {
+			t.Error("the open answer goes on with a wrong clock")
+		}
+	})
+	t.Run("while the Cloud was off: tokens from a later time do not count", func(t *testing.T) {
+		w, _ := world(t)
+		have := w.SignIn("ann")
+		w.Clock.Correct(-people.Tolerance)
+		w.Restart(w.Fixture)
+		w.Who(have)
+		w.Clock.Correct(-time.Millisecond)
+		w.Restart(w.Fixture)
+		_, err := w.Authenticate(ctx, have.Access)
+		w.Refused(err, people.LaterClock)
+		_, err = w.Renew(ctx, have.Renewal)
+		w.Refused(err, people.LaterClock)
+		w.SignIn("ann")
+	})
+}
+
+func TestTheShownEmailIsOfTheNewestProof(t *testing.T) {
+	w, store := world(t)
+	shown := func(want string) {
+		t.Helper()
+		w.OK(store.Read(ctx, func(_ context.Context, v people.View) error {
+			p, _, err := v.PersonBy(people.Identity{Issuer: peopletest.Issuer, Subject: "ann"})
+			if p.Email != want {
+				t.Errorf("the email is %q, want %q", p.Email, want)
+			}
+			return err
+		}))
+	}
+	usage := func(email string) string {
+		proof := w.Proof("ann", "")
+		proof.Email = email
+		return w.Google.Token(proof)
+	}
+	send := func(token string) {
+		t.Helper()
+		_, err := w.AuthenticateUsage(ctx, token)
+		w.OK(err)
+	}
+	old := usage("old@example.org")
+	w.Clock.Add(time.Minute)
+	challenge := w.Challenge()
+	proof := w.Proof("ann", w.Home.Nonce(challenge))
+	proof.Email = "new@example.org"
+	between := usage("between@example.org") // The same second.
+	_, err := w.Exchange(ctx, challenge, w.Google.Token(proof))
 	w.OK(err)
-	defer done()
-	select {
-	case <-stream.Done():
-	case <-time.After(10 * time.Second):
-		t.Error("the answer goes on past the mark")
+	for _, token := range []string{old, between} {
+		send(token)
+		shown("new@example.org")
+	}
+	w.Clock.Add(time.Minute)
+	late := usage("late@example.org")
+	w.Clock.Add(time.Minute)
+	send(usage("new@example.org")) // The same email, and a newer word for it.
+	send(late)
+	shown("new@example.org")
+	w.Clock.Add(time.Minute)
+	send(usage("newest@example.org"))
+	shown("newest@example.org")
+}
+
+type countWrites struct {
+	people.Store
+	n int
+}
+
+func (c *countWrites) Write(ctx context.Context, fn func(context.Context, people.Tx) error) error {
+	c.n++
+	return c.Store.Write(ctx, fn)
+}
+
+func TestSomebodyWhoIsRefusedWritesNothing(t *testing.T) {
+	w, _ := world(t)
+	who, err := w.AuthenticateUsage(ctx, w.Google.Token(w.Proof("ann", "")))
+	w.OK(err)
+	w.OK(errors.Join(w.Remove(ctx, who.Person()), w.Purge(ctx, who.Person())))
+	w.Clock.Add(5 * time.Minute)
+	count := &countWrites{Store: w.Fixture.Store}
+	w.Fixture.Store = count
+	w.Restart(w.Fixture)
+	_, err = w.AuthenticateUsage(ctx, w.Google.Token(w.Proof("ann", "")))
+	w.Refused(err, people.PersonRemoved)
+	if count.n != 0 {
+		t.Errorf("%d writes", count.n)
+	}
+}
+
+func TestChangedChangesEveryChallenge(t *testing.T) {
+	for _, c := range []string{"Axyz", "Bxyz", "Cxyz"} {
+		if got := changed(c); got == c || len(got) != len(c) || got[1:] != c[1:] {
+			t.Errorf("%s became %s", c, got)
+		}
+	}
+}
+
+// changed gives another first letter.
+func changed(challenge string) string {
+	if challenge[0] == 'A' {
+		return "B" + challenge[1:]
+	}
+	return "A" + challenge[1:]
+}
+
+func TestAUsedChallengeIsKeptAsLongAsItsProof(t *testing.T) {
+	w, store := world(t)
+	have := w.SignIn("ann")
+	ends := w.Clock.Now().Truncate(time.Second).Add(time.Hour + people.Tolerance)
+	for _, c := range []struct {
+		at   time.Time
+		want int
+	}{{ends.Add(-time.Millisecond), 1}, {ends, 0}} {
+		w.Clock.Add(c.at.Sub(w.Clock.Now()))
+		var err error
+		have, err = w.Renew(ctx, have.Renewal)
+		w.OK(err)
+		if _, _, spent := store.Size(); spent != c.want {
+			t.Errorf("%d challenges at %v, want %d", spent, c.at, c.want)
+		}
 	}
 }
 
@@ -710,25 +990,30 @@ func TestTheStoreStaysSmall(t *testing.T) {
 
 func TestNoTokenIsStoredOrPrinted(t *testing.T) {
 	w, store := world(t)
+	var seen strings.Builder
+	look := func() {
+		w.OK(store.Read(ctx, func(_ context.Context, v people.View) error {
+			fmt.Fprintf(&seen, "%+v", v)
+			return nil
+		}))
+	}
 	have := w.SignIn("ann")
+	look()
 	next, err := w.Renew(ctx, have.Renewal)
 	w.OK(err)
+	look() // Both pairs are of a family that lives.
 	_, again := w.Renew(ctx, have.Renewal)
 	_, bad := w.Exchange(ctx, "a-challenge", "a-token")
 	all := fmt.Sprintf("%+v %#v %v %s %+v %v %v", have, have, []people.Tokens{next}, &next, w.Google, again, bad)
-	var seen strings.Builder
-	w.OK(store.Read(ctx, func(_ context.Context, v people.View) error {
-		fmt.Fprintf(&seen, "%+v", v)
-		return nil
-	}))
 	live := w.SignIn("bob")
 	w.OK(store.Read(ctx, func(_ context.Context, v people.View) error {
+		fmt.Fprintf(&seen, "%+v", v)
 		if _, ok, _ := v.Credential(sha256.Sum256([]byte(live.Renewal))); !ok {
 			t.Error("the store does not have the SHA-256 of the token")
 		}
 		return nil
 	}))
-	for _, secret := range []string{have.Access, have.Renewal, next.Access, next.Renewal} {
+	for _, secret := range []string{have.Access, have.Renewal, next.Access, next.Renewal, live.Access, live.Renewal} {
 		if strings.Contains(all+seen.String(), secret) {
 			t.Error("a token can be read")
 		}
@@ -741,7 +1026,7 @@ func TestNoTokenIsStoredOrPrinted(t *testing.T) {
 func TestNewWantsEverything(t *testing.T) {
 	w, _ := world(t)
 	for i := range 7 {
-		o := w.Options
+		o := w.Options()
 		switch i {
 		case 0:
 			o.Address = origin.Address{}
@@ -756,7 +1041,7 @@ func TestNewWantsEverything(t *testing.T) {
 		case 5:
 			o.Waiting = nil
 		case 6:
-			o.Now = nil
+			o.Clock = nil
 		}
 		if _, err := people.New(o); err == nil {
 			t.Errorf("option %d is missing and nobody says so", i)

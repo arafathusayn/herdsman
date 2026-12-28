@@ -116,7 +116,7 @@ func (k *Keys) with(ctx context.Context, id string) (idtoken.KeySet, error) {
 	switch now := k.now(); {
 	case k.set.Has(id) && now.Before(k.freshUntil.Add(keptOver)):
 		return k.set, nil
-	case k.failed:
+	case k.failed, running == nil: // Nobody asked Google about this one.
 		return idtoken.KeySet{}, people.ErrUnavailable
 	}
 	return idtoken.KeySet{}, people.Refusal{Reason: people.BadProof}

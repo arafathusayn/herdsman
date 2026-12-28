@@ -21,8 +21,7 @@ type Store interface {
 	Write(ctx context.Context, fn func(context.Context, Tx) error) error
 }
 
-// View reads. A row that is not there gives false and no error, and an Installation that
-// was never set is the zero value.
+// View reads. A row that is not there gives false and no error.
 type View interface {
 	Installation() (Installation, error)
 	Person(id string) (Person, bool, error)
@@ -34,18 +33,17 @@ type View interface {
 // Tx reads and changes.
 type Tx interface {
 	View
-	SetInstallation(Installation) error
+	// SetFirstAdmin fills the FirstAdmin of the installation.
+	SetFirstAdmin(person string) error
 	// SavePerson adds a person or changes the one with this id. An identity belongs to
 	// one person at most.
 	SavePerson(Person) error
 	SaveFamily(Family) error
 	// SaveCredential adds a token or changes the one with this digest.
 	SaveCredential(Credential) error
-	// EndFamily takes a family and its tokens away, EndFamilies all of a person, and
-	// EndEverybody all there are.
+	// EndFamily takes a family and its tokens away, and EndFamilies all of a person.
 	EndFamily(id string) error
 	EndFamilies(person string) error
-	EndEverybody() error
 	// Spend notes that a challenge was used, and says false when it was used before.
 	Spend(challenge Digest, until time.Time) (bool, error)
 	// Forget takes away what has no use after this time: families past their mark,
@@ -55,7 +53,8 @@ type Tx interface {
 }
 
 // Admins is the part of the rights that a sign-in touches. Both are called inside the
-// transaction of the change.
+// transaction of the change and with its context. What they write has to be part of it:
+// it goes when the transaction fails.
 type Admins interface {
 	// MakeFirst makes the person a Platform Admin.
 	MakeFirst(ctx context.Context, person string) error
@@ -65,6 +64,6 @@ type Admins interface {
 
 // Waiting is the work that was stored for a person and has not been done.
 type Waiting interface {
-	// Stop ends it, inside the transaction of the end of the access.
+	// Stop ends it. As with Admins, that is a part of the transaction of the context.
 	Stop(ctx context.Context, person string) error
 }
