@@ -206,9 +206,7 @@ func TestAStartDoesNotReportToAPortOfBefore(t *testing.T) {
 	if got := w.Execed(row.LaunchIntent); !slices.Equal(got, []string{"/usr/local/bin/claude"}) {
 		t.Errorf("%q", got)
 	}
-	if len(h.d.usage.sessions) != 0 {
-		t.Error("a session began")
-	}
+	nothingLeft(t, h.d, "")
 	if _, err := os.Stat(h.d.usageFile(row.ID)); err == nil {
 		t.Error("its settings are still there")
 	}

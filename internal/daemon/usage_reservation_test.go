@@ -26,12 +26,14 @@ import (
 )
 
 // nothingLeft checks that a start that does not count left nothing. secret is that of
-// its session, when it had one.
+// its session, when it had one. A session ends when the daemon is done with the start,
+// which can be a moment after the tool runs.
 func nothingLeft(t *testing.T, d *Daemon, secret string) {
 	t.Helper()
-	d.usage.mu.Lock()
-	sessions := len(d.usage.sessions)
-	d.usage.mu.Unlock()
+	sessions := len(secretsOf(d))
+	for end := time.Now().Add(10 * time.Second); sessions != 0 && time.Now().Before(end); sessions = len(secretsOf(d)) {
+		time.Sleep(time.Millisecond)
+	}
 	if sessions != 0 || secret != "" && d.usage.group.Known(secret) {
 		t.Errorf("%d sessions are left, or the secret is good", sessions)
 	}
@@ -244,10 +246,10 @@ func TestTheDayOfAStartAtMidnight(t *testing.T) {
 
 // The same for a start in the app. Its line has sent numbers already.
 func TestEveryWayOutOfAStartInTheApp(t *testing.T) {
-	early := func(a *appHarness) {
+	early := func(a *appHarness, over bool) {
 		for _, secret := range secretsOf(a.d) {
 			a.post(secret, "line", usagetest.Antigravity("x", 0, 0, 0))
-			if got := a.post(secret, "line", usagetest.Antigravity("x", 8, 100, 8)); got != http.StatusOK {
+			if got := a.post(secret, "line", usagetest.Antigravity("x", 8, 100, 8)); got != http.StatusOK && !(over && got == http.StatusNotFound) {
 				a.t.Errorf("its line: %d", got)
 			}
 		}
@@ -299,7 +301,7 @@ func TestEveryWayOutOfAStartInTheApp(t *testing.T) {
 		"its process is not known":       {prepare: func(a *appHarness) { a.runs = func([]string) {} }},
 		"its process is gone":            {before: func(a *appHarness) { a.procs.Kill(a.pid) }},
 		"the app says no": {fails: true, prepare: func(a *appHarness) {
-			a.srv.Handle("agent.start", func(map[string]any) (any, string) { early(a); return nil, "timeout" })
+			a.srv.Handle("agent.start", func(map[string]any) (any, string) { early(a, false); return nil, "timeout" })
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -312,7 +314,7 @@ func TestEveryWayOutOfAStartInTheApp(t *testing.T) {
 			var secrets []string
 			a.before = func() {
 				secrets = secretsOf(a.d)
-				early(a)
+				early(a, c.either) // The pane can close before its line comes.
 				if c.before != nil {
 					c.before(a)
 				}
