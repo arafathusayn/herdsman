@@ -106,15 +106,20 @@ const (
 	FixAddress Fix = "correct the address"
 )
 
-// State is how the reports to one address go. LastSuccess, Refused and LastRefusal
-// are since this daemon started and since the person signed in, whichever is later.
+// State is how the reports to one address go.
 type State struct {
 	Name
+	History
+	Problem string // what is in the way now; empty when nothing is
+	Fix     Fix
+	Stopped bool // it tries only once an hour until Resume
+	Waiting int
+}
+
+// History is what an address did with the reports of one person, since this daemon
+// started and since they signed in, whichever is later.
+type History struct {
 	LastSuccess time.Time // zero when there was none
-	Problem     string    // what is in the way now; empty when nothing is
-	Fix         Fix
-	Stopped     bool   // it tries only once an hour until Resume
-	Refused     int    // how many events the address turned down
-	LastRefusal string // why, the last time
-	Waiting     int
+	Refused     int       // how many events the address turned down
+	LastRefusal string    // why, the last time
 }

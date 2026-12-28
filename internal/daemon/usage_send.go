@@ -58,6 +58,9 @@ func (d *Daemon) followChanges() usageRead {
 	u, read := &d.usage, d.readUsage()
 	u.mu.Lock()
 	same := read.err == nil && u.applied != nil && proto.Equal(read.settings, u.applied)
+	if same {
+		u.read = max(u.read, read.number) // An older read must not count after it.
+	}
 	u.mu.Unlock()
 	if !same {
 		d.followUsage(read)

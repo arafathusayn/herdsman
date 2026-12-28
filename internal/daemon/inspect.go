@@ -61,6 +61,7 @@ func (d *Daemon) closeOps() {
 	if cancel != nil {
 		cancel()
 	}
+	d.retentionSettings.close() // Whoever still reads them is cancelled anyway.
 	d.bg.Wait()
 	if c != nil {
 		_ = c.Close()

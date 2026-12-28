@@ -976,3 +976,49 @@ func TestTheHistoryIsOfThePersonAndOutlivesTheSender(t *testing.T) {
 		t.Errorf("after a sign-out: %+v", s)
 	}
 }
+
+// slowMark is a queue whose answers are noted when a test says so.
+type slowMark struct {
+	send.Queue
+	marking, goOn chan struct{}
+}
+
+func (q slowMark) Mark(items []send.Item, refused bool) error {
+	q.marking <- struct{}{}
+	<-q.goOn
+	return q.Queue.Mark(items, refused)
+}
+
+// The sender of before notes its last answer while the one after it is looked at.
+func TestTwoSendersShareTheHistorySafely(t *testing.T) {
+	w, c := newWorld(t), startCollector(t, status(http.StatusGone))
+	at := send.Name{Org: "acme", Endpoint: c.URL}
+	w.signIn("acme", "ada")
+	w.put(at, "a")
+	marking, goOn := make(chan struct{}, 9), make(chan struct{})
+	open := func(name send.Name) (send.Ports, error) {
+		ports, err := w.open(name)
+		ports.Queue = slowMark{ports.Queue, marking, goOn}
+		return ports, err
+	}
+	from := map[send.Name]usage.Person{at: person("ada")}
+	w.senders.Keep(from, open)
+	<-marking
+	w.senders.Keep(nil, open)
+	w.senders.Keep(from, open)
+	seen := make(chan struct{})
+	go func() {
+		defer close(seen)
+		for deadline := time.Now().Add(patience); time.Now().Before(deadline); {
+			if w.state(at).Refused == 1 {
+				return
+			}
+		}
+		t.Error("the refusal is not in the history")
+	}()
+	for range 50 { // Let it look before, during and after.
+		w.state(at)
+	}
+	close(goOn)
+	<-seen
+}

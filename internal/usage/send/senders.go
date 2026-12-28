@@ -93,6 +93,17 @@ func (g *Senders) Interrupt(org string) {
 	}
 }
 
+// History is what an address did with the reports of a person, also while nothing is
+// sent to it.
+func (g *Senders) History(name Name, who usage.Person) History {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if past := g.past[name]; past != nil && past.person == who {
+		return past.now()
+	}
+	return History{}
+}
+
 // Forget drops what is remembered of an organisation's reports, as after a sign-out.
 func (g *Senders) Forget(org string) {
 	g.mu.Lock()

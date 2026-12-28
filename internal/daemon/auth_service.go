@@ -64,9 +64,16 @@ func recordOf(held store.UsagePerson) identity.Record {
 	return identity.Record{Person: identity.Person{Issuer: held.Issuer, Subject: held.Subject, Email: held.Email}, Client: held.Client, Ended: held.Ended}
 }
 
+// change is the one way to another sign-in. A request that is under way holds what
+// was read before it, so it ends here, before anybody waits for the keychain.
+func (p peopleStore) change(write func(c store.Conn) error) error {
+	defer p.d.usage.senders.Interrupt(p.org)
+	return p.d.ops.Read(write)
+}
+
 func (p peopleStore) SignIn(ctx context.Context, who identity.Person, client string) error {
 	held := store.UsagePerson{Issuer: who.Issuer, Subject: who.Subject, Email: who.Email, Client: client, SignedIn: p.d.now()}
-	return p.d.ops.Read(func(c store.Conn) error {
+	return p.change(func(c store.Conn) error {
 		return c.Tx(func(tx store.Conn) error {
 			if err := ctx.Err(); err != nil { // The turn to write can have taken a while.
 				return err
@@ -77,11 +84,12 @@ func (p peopleStore) SignIn(ctx context.Context, who identity.Person, client str
 }
 
 func (p peopleStore) End() error {
-	return p.d.ops.Read(func(c store.Conn) error { return store.EndUsage(c, p.org) })
+	return p.change(func(c store.Conn) error { return store.EndUsage(c, p.org) })
 }
 
 func (p peopleStore) SignOut() error {
-	return p.d.ops.Read(func(c store.Conn) error { return store.SignOutUsage(c, p.org) })
+	defer p.d.usage.senders.Forget(p.org)
+	return p.change(func(c store.Conn) error { return store.SignOutUsage(c, p.org) })
 }
 
 func (p peopleStore) Cleaned() error {
@@ -139,6 +147,12 @@ func (d *Daemon) knownOrgs() (names []string, set map[string]*configv1.UsageOrg,
 	if set, err = d.usageOrgs(); err != nil {
 		return nil, nil, err
 	}
+	names, err = d.orgsWith(set)
+	return names, set, err
+}
+
+// orgsWith is knownOrgs for settings that were read.
+func (d *Daemon) orgsWith(set map[string]*configv1.UsageOrg) (names []string, err error) {
 	err = d.ops.Read(func(c store.Conn) error { names, err = store.UsageOrgs(c); return err })
 	for name := range set {
 		if !slices.Contains(names, name) {
@@ -146,7 +160,7 @@ func (d *Daemon) knownOrgs() (names []string, set map[string]*configv1.UsageOrg,
 		}
 	}
 	slices.Sort(names)
-	return names, set, err
+	return names, err
 }
 
 // chooseOrg takes the name of an organisation, or no name when there is one only.
@@ -176,19 +190,20 @@ func (d *Daemon) tidySignIns() {
 		return
 	}
 	read := d.readUsage()
+	var held, orgs []string
+	err := d.ops.Read(func(c store.Conn) (err error) {
+		if held, err = store.UsageOrgs(c); err == nil {
+			orgs, err = store.UsageCleanups(c)
+		}
+		return err
+	})
 	s := &d.auth
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopped || s.cancel != nil {
 		return
 	}
-	var held, orgs []string
-	if err := d.ops.Read(func(c store.Conn) (err error) {
-		if held, err = store.UsageOrgs(c); err == nil {
-			orgs, err = store.UsageCleanups(c)
-		}
-		return err
-	}); err != nil {
+	if err != nil {
 		d.logf("usage: the sign-ins cannot be read: %v", err)
 		return
 	}
@@ -382,36 +397,38 @@ func (s authRPC) CancelLogin(ctx context.Context, req *daemonv1.AuthServiceCance
 
 // Status implements AuthService.
 func (s authRPC) Status(context.Context, *daemonv1.AuthServiceStatusRequest) (*daemonv1.AuthServiceStatusResponse, error) {
-	list, _, err := s.d.listSignIns()
+	d := s.d
+	names, set, err := d.knownOrgs()
 	if err != nil {
 		return nil, authFailure(err)
 	}
-	return &daemonv1.AuthServiceStatusResponse{SignIns: list}, nil
+	res := &daemonv1.AuthServiceStatusResponse{}
+	for _, name := range names {
+		if err := d.ops.Read(func(c store.Conn) error {
+			held, found, err := store.ReadUsagePerson(c, name)
+			res.SignIns = append(res.SignIns, d.signInOf(name, set[name], held, found))
+			return err
+		}); err != nil {
+			return nil, authFailure(err)
+		}
+	}
+	return res, nil
 }
 
-// listSignIns has the sign-in of each organisation that is known, and the settings
-// of those that have some.
-func (d *Daemon) listSignIns() (list []*daemonv1.AuthSignIn, set map[string]*configv1.UsageOrg, err error) {
-	names, set, err := d.knownOrgs()
-	if err != nil {
-		return nil, nil, err
+// signInOf says how the sign-in of an organisation is under its settings, which are
+// nil for one that they do not have.
+func (d *Daemon) signInOf(name string, org *configv1.UsageOrg, held store.UsagePerson, found bool) *daemonv1.AuthSignIn {
+	one := &daemonv1.AuthSignIn{Org: name, State: "signed_in", Email: held.Email, Issuer: held.Issuer}
+	p, err := d.providerOf(org)
+	switch {
+	case org == nil:
+		one.State = "not_set_up"
+	case !found:
+		one.State, one.Email, one.Issuer = "signed_out", "", org.GetIssuer()
+	case err != nil || !recordOf(held).Holds(p.Client()):
+		one.State = "ended"
 	}
-	for _, name := range names {
-		person, err := d.account(name).Status()
-		one := &daemonv1.AuthSignIn{Org: name, State: "signed_in", Email: person.Email, Issuer: person.Issuer}
-		switch {
-		case set[name] == nil:
-			one.State = "not_set_up"
-		case errors.Is(err, identity.ErrSignedOut):
-			one.State, one.Issuer = "signed_out", set[name].GetIssuer()
-		case errors.Is(err, identity.ErrEnded), errors.Is(err, errNoProvider):
-			one.State = "ended"
-		case err != nil:
-			return nil, nil, err
-		}
-		list = append(list, one)
-	}
-	return list, set, nil
+	return one
 }
 
 // Logout implements AuthService.
@@ -429,7 +446,6 @@ func (s authRPC) Logout(ctx context.Context, req *daemonv1.AuthServiceLogoutRequ
 	}
 	told, err := s.d.account(org).SignOut(ctx)
 	s.d.checkUsage()
-	s.d.usage.senders.Forget(org)
 	if err != nil {
 		return nil, authFailure(err)
 	}

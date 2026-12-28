@@ -442,6 +442,12 @@ func TestTheOwnSwitch(t *testing.T) {
 	s.reportsTo("https://a.example", "https://b.example")
 	want(t, "on with another address", s.usage("acme").GetOrgs()[0].GetPersonal(), "claude")
 	want(t, "to ask again for it", s.usage("acme").GetOrgs()[0].GetPersonalUnconfirmed(), "claude")
+	services := func(names ...string) {
+		s.set(func(orgs map[string]*configv1.UsageOrg) { orgs["acme"].Services = names })
+	}
+	services("codex")
+	want(t, "a service that left the settings", append(s.usage("acme").GetOrgs()[0].GetPersonal(), s.usage("acme").GetOrgs()[0].GetPersonalUnconfirmed()...))
+	services("claude")
 	s.reportsTo("https://a.example")
 	refused("nothing was changed", &daemonv1.UsageServiceSetPersonalRequest{Service: "cluade"})
 
@@ -650,6 +656,9 @@ func TestStatusKeepsTheLastSuccessOfThePerson(t *testing.T) {
 	on, off := s.settings.Load(), false
 	s.settings.Store(&configv1.Usage{Enabled: &off, Orgs: on.Orgs, ReceiverPort: on.ReceiverPort})
 	s.d.checkUsage()
+	if last() == 0 {
+		t.Error("it is not shown while reporting is off")
+	}
 	s.settings.Store(on)
 	if last() == 0 {
 		t.Error("it is forgotten when reporting is off for a moment")

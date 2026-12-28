@@ -23,7 +23,7 @@ What the address answers decides what comes next:
 
 A sender that stopped keeps its queue and tries one request an hour, as nobody tells the daemon that the other side was repaired. A new sign-in lets it try at once.
 
-The settings and the person are looked at again after the token was fetched, right before a request. When they change while a request is under way, the daemon ends that request as soon as it sees the change. A sign-in that has ended gives no reports out, and they wait for the next sign-in of the same person. A service that leaves the settings takes its waiting reports with it. When the person signs out or somebody else signs in, all reports of the one before are deleted, sent ones too.
+The settings and the person are looked at again after the token was fetched, right before a request. When they change while a request is under way, the daemon ends that request as soon as it sees the change. A new sign-in, also of the same person, a sign-out and the end of a sign-in end it at once, before the keychain is cleaned. A sign-in that has ended gives no reports out, and they wait for the next sign-in of the same person. A service that leaves the settings takes its waiting reports with it. When the person signs out or somebody else signs in, all reports of the one before are deleted, sent ones too.
 
 The settings file is read beside those who need it, and nobody waits for it for more than two seconds. While it does not answer, nothing is reported.
 
@@ -45,6 +45,6 @@ Each address of an organisation has to accept the same sign-in, and has to check
 
 That includes the domain of the organisation. herdsman checks the required claims, such as `hd` of Google, only on the computer of the person who uses it. Whoever gets a token for the same client in another way can send made-up reports with any program. So the receiving side reads the claim from the checked token, refuses or drops what is not of the organisation, and believes nothing about the sender that is in the report. [The example](../../examples/usage-collector/collector.yaml) does this. A Google client for real use has the audience Internal, so that only accounts of the organisation can sign in. External with test users is only for a trial.
 
-The time of the last success and the number of refused reports are kept in memory for the person who is signed in. They begin anew with the daemon and after a sign-out.
+The time of the last success and the number of refused reports are kept in memory for the person who is signed in. They begin anew with the daemon and after a sign-out, and are shown while reporting is off too.
 
 A tool reports its use some time after it. So the first number after a yes can hold what was used shortly before it.

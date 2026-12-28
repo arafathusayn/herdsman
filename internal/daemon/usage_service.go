@@ -22,20 +22,19 @@ import (
 
 type usageRPC struct{ d *Daemon }
 
-// chosen are the sign-ins of one organisation, or of all without a name.
-func (s usageRPC) chosen(org string) ([]*daemonv1.AuthSignIn, map[string]*configv1.UsageOrg, error) {
-	list, set, err := s.d.listSignIns()
-	if err != nil {
-		return nil, nil, authFailure(err)
+// chosen is one of these organisations and those that somebody is signed in for, or
+// all of them without a name.
+func (s usageRPC) chosen(org string, set map[string]*configv1.UsageOrg) ([]string, error) {
+	names, err := s.d.orgsWith(set)
+	switch {
+	case err != nil:
+		return nil, authFailure(err)
+	case org == "":
+		return names, nil
+	case !slices.Contains(names, org):
+		return nil, rpc.Errorf(rpc.NotFound, "no organisation of that name is set up; look with herdsman usage status")
 	}
-	if org == "" {
-		return list, set, nil
-	}
-	list = slices.DeleteFunc(list, func(one *daemonv1.AuthSignIn) bool { return one.GetOrg() != org })
-	if len(list) == 0 {
-		return nil, nil, rpc.Errorf(rpc.NotFound, "no organisation of that name is set up; look with herdsman usage status")
-	}
-	return list, set, nil
+	return []string{org}, nil
 }
 
 func unixOrZero(t time.Time) int64 {
@@ -61,7 +60,8 @@ func (s usageRPC) Status(_ context.Context, req *daemonv1.UsageServiceStatusRequ
 		return nil, authFailure(fmt.Errorf("the settings cannot be read: %w", read.err))
 	}
 	res.Enabled = read.settings.GetEnabled()
-	list, set, err := s.chosen(req.GetOrg())
+	set := read.settings.GetOrgs()
+	names, err := s.chosen(req.GetOrg(), set)
 	if err != nil {
 		return nil, err
 	}
@@ -78,10 +78,20 @@ func (s usageRPC) Status(_ context.Context, req *daemonv1.UsageServiceStatusRequ
 		res.Problem = d.usage.problem
 	}
 	d.usage.mu.Unlock()
-	for _, one := range list {
-		name := one.GetOrg()
-		org := &daemonv1.UsageOrgStatus{Org: name, SignIn: one.GetState(), Email: one.GetEmail(), Services: set[name].GetServices()}
-		if err := d.ops.Read(func(c store.Conn) error {
+	for _, name := range names {
+		org := &daemonv1.UsageOrgStatus{Org: name, Services: set[name].GetServices()}
+		checked := d.cfg.Inspect || !res.Enabled || d.signInChecked(name)
+		// One read: a person says yes to what is shown, so all of it has to be of the
+		// same sign-in as the revision.
+		var who usage.Person // nobody, unless there is one
+		look := func(c store.Conn) error {
+			held, found, err := store.ReadUsagePerson(c, name)
+			if err != nil {
+				return err
+			}
+			one := d.signInOf(name, set[name], held, found)
+			org.SignIn, org.Email = one.GetState(), one.GetEmail()
+			who = usage.Person{Issuer: held.Issuer, Subject: held.Subject}
 			box := outbox.New(c, name)
 			readings, err := box.Readings(d.now())
 			if err != nil {
@@ -97,31 +107,38 @@ func (s usageRPC) Status(_ context.Context, req *daemonv1.UsageServiceStatusRequ
 			}
 			endpoints := set[name].GetEndpoints()
 			for _, yes := range agreed {
+				if !slices.Contains(org.Services, yes.Service) {
+					continue // Nothing about it goes out.
+				}
 				reached := len(yes.Reaches(signIn, endpoints))
 				if reached > 0 {
 					org.Personal = append(org.Personal, yes.Service)
 				}
-				if reached < len(endpoints) && slices.Contains(org.Services, yes.Service) {
+				if reached < len(endpoints) {
 					org.PersonalUnconfirmed = append(org.PersonalUnconfirmed, yes.Service)
 				}
 			}
 			if signIn != "" {
 				org.Revision = usage.Revision(signIn, endpoints)
 			}
-			for _, endpoint := range set[name].GetEndpoints() {
+			for _, endpoint := range endpoints {
 				at := send.Name{Org: name, Endpoint: endpoint}
 				waiting, err := store.CountUsageEvents(c, store.UsageQueue(at))
 				if err != nil {
 					return err
 				}
-				unchecked := !d.cfg.Inspect && res.Enabled && one.GetState() == "signed_in" && !d.signInChecked(name)
-				address := addressStatus(at, going, unchecked)
+				address := addressStatus(at, going, !checked && org.SignIn == "signed_in")
 				address.Waiting = int64(waiting)
 				org.Addresses = append(org.Addresses, address)
 			}
 			return nil
-		}); err != nil {
+		}
+		if err := d.ops.Read(func(c store.Conn) error { return c.Tx(look) }); err != nil {
 			return nil, authFailure(err)
+		}
+		for _, address := range org.Addresses {
+			past := d.usage.senders.History(send.Name{Org: name, Endpoint: address.Address}, who)
+			address.LastSuccess, address.Refused, address.LastRefusal = unixOrZero(past.LastSuccess), int64(past.Refused), past.LastRefusal
 		}
 		res.Orgs = append(res.Orgs, org)
 	}
@@ -132,8 +149,7 @@ func (s usageRPC) Status(_ context.Context, req *daemonv1.UsageServiceStatusRequ
 // for the keychain.
 func addressStatus(at send.Name, going map[send.Name]send.State, unchecked bool) *daemonv1.UsageAddressStatus {
 	state, sent := going[at]
-	out := &daemonv1.UsageAddressStatus{Address: at.Endpoint, LastSuccess: unixOrZero(state.LastSuccess), Problem: state.Problem, Stopped: state.Stopped,
-		Refused: int64(state.Refused), LastRefusal: state.LastRefusal}
+	out := &daemonv1.UsageAddressStatus{Address: at.Endpoint, Problem: state.Problem, Stopped: state.Stopped}
 	switch {
 	case !sent && unchecked:
 		out.Problem = "the sign-in was not compared with the keychain yet"
@@ -161,7 +177,11 @@ func (s usageRPC) Show(_ context.Context, req *daemonv1.UsageServiceShowRequest)
 	if s.d.cfg.Usage == nil {
 		return res, nil
 	}
-	list, _, err := s.chosen(req.GetOrg())
+	set, err := s.d.usageOrgs()
+	if err != nil {
+		return nil, authFailure(err)
+	}
+	names, err := s.chosen(req.GetOrg(), set)
 	if err != nil {
 		return nil, err
 	}
@@ -172,8 +192,8 @@ func (s usageRPC) Show(_ context.Context, req *daemonv1.UsageServiceShowRequest)
 	if page := req.GetPage(); page != "" && json.Unmarshal([]byte(page), &from) != nil {
 		return nil, rpc.Errorf(rpc.InvalidArgument, "the page is not one that this service gave")
 	}
-	for _, one := range list { // They are in the order of their names.
-		org, after := one.GetOrg(), int64(0)
+	for _, org := range names { // In their order.
+		after := int64(0)
 		if org < from.Org {
 			continue
 		}
@@ -251,13 +271,13 @@ func (d *Daemon) ownSwitch(ctx context.Context, on bool) error {
 
 // reported says whether a service is in the settings of these organisations, or
 // still switched on from settings of before.
-func (s usageRPC) reported(list []*daemonv1.AuthSignIn, set map[string]*configv1.UsageOrg, service string) (known bool, err error) {
-	for _, one := range list {
-		if slices.Contains(set[one.GetOrg()].GetServices(), service) {
+func (s usageRPC) reported(names []string, set map[string]*configv1.UsageOrg, service string) (known bool, err error) {
+	for _, org := range names {
+		if slices.Contains(set[org].GetServices(), service) {
 			return true, nil
 		}
 		if err := s.d.ops.Read(func(c store.Conn) error {
-			agreed, _, err := outbox.New(c, one.GetOrg()).Consents()
+			agreed, _, err := outbox.New(c, org).Consents()
 			known = known || slices.ContainsFunc(agreed, func(yes usage.Consent) bool { return yes.Service == service })
 			return err
 		}); err != nil {
@@ -279,13 +299,13 @@ func (s usageRPC) SetPersonal(ctx context.Context, req *daemonv1.UsageServiceSet
 	if err := d.ownSwitch(ctx, req.GetOn()); err != nil {
 		return nil, err
 	}
-	list, set, err := s.chosen(req.GetOrg())
+	set, err := d.usageOrgs()
+	if err != nil {
+		return nil, authFailure(err)
+	}
+	orgs, err := s.chosen(req.GetOrg(), set)
 	if err != nil {
 		return nil, err
-	}
-	var orgs []string
-	for _, one := range list {
-		orgs = append(orgs, one.GetOrg())
 	}
 	if req.GetOn() {
 		org, err := chooseOrg(req.GetOrg(), slices.Sorted(maps.Keys(set)))
@@ -299,7 +319,7 @@ func (s usageRPC) SetPersonal(ctx context.Context, req *daemonv1.UsageServiceSet
 			return nil, authFailure(fmt.Errorf("the settings of %s have no address, so nothing would be sent", org))
 		}
 		orgs = []string{org}
-	} else if known, err := s.reported(list, set, req.GetService()); err != nil {
+	} else if known, err := s.reported(orgs, set, req.GetService()); err != nil {
 		return nil, authFailure(err)
 	} else if !known { // A name with a mistake in it must not look like a success.
 		return nil, rpc.Errorf(rpc.InvalidArgument, "no organisation has a service of that name in its settings, so nothing was changed; look with herdsman usage status")

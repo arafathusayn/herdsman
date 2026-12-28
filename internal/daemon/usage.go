@@ -59,6 +59,10 @@ func configuredUsage(userDir string, environ []string) func() (*configv1.Usage, 
 type usageReceiver struct {
 	group usage.Group
 
+	// The locks of reporting are taken in this order: an account's own, or mu here;
+	// then auth.mu; then those of the senders. An account never asks for mu. Whoever
+	// has the operation engine or the database takes none of them, and auth.mu is
+	// not held while either is asked for.
 	mu      sync.Mutex
 	stopped bool
 	orgs    map[string]usage.Person // those that get reports now, and from whom
@@ -113,15 +117,23 @@ func (d *Daemon) checkUsage() {
 
 // followUsage is checkUsage with settings that were read. The read is not done under
 // usage.mu, so that a file that hangs holds up no launch. One that is older than the
-// last changes nothing: whoever read later has looked at the sign-ins later too.
+// last does not count. The settings that are applied are looked at again then,
+// because the caller can know of a change of the sign-ins.
 func (d *Daemon) followUsage(read usageRead) {
 	u := &d.usage
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if u.stopped || read.number < u.read || read.number == u.read && read.err != nil && u.applied != nil {
+	if u.stopped {
 		return
 	}
-	u.read = read.number
+	switch older := read.number < u.read; {
+	case u.applied != nil && (older || read.number == u.read && read.err != nil):
+		read.settings, read.err = u.applied, nil
+	case older:
+		return
+	default:
+		u.read = read.number
+	}
 	problem := d.applyUsage(u, read.settings, read.err)
 	if problem != "" && problem != u.problem {
 		d.logf("usage: %s", problem)

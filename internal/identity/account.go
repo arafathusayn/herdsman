@@ -83,26 +83,6 @@ func (a *Account) grant(ctx context.Context, r Record) (Grant, error) {
 	return it.Grant, nil
 }
 
-// Status returns who is signed in. The error is ErrSignedOut for nobody, and
-// ErrEnded for a person who has to sign in again; what waits for them is kept.
-func (a *Account) Status() (Person, error) {
-	r, found, err := a.People.Read()
-	if err != nil {
-		return Person{}, err
-	}
-	if !found {
-		return Person{}, ErrSignedOut
-	}
-	p, err := a.Provider()
-	if err != nil {
-		return r.Person, err
-	}
-	if !r.Holds(p.Client()) {
-		return r.Person, ErrEnded
-	}
-	return r.Person, nil
-}
-
 // Token returns the person who is signed in and an ID token of theirs, a new one
 // when the last is about to end. refused is a token that somebody did not take, or
 // empty: when it is still the last one, there is a new one too. Callers at the same

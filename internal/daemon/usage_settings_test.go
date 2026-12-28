@@ -2,12 +2,15 @@ package daemon
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
 	"github.com/arafathusayn/herdsman/internal/usage"
@@ -169,6 +172,16 @@ func TestAnOlderReadChangesNothing(t *testing.T) {
 	if s.open() {
 		t.Error("the settings of before are back")
 	}
+	// The same when the newer read found what is applied already.
+	off2 := s.settings.Load()
+	s.settings.Store(on)
+	old = s.d.readUsage()
+	s.settings.Store(off2)
+	s.d.followChanges()
+	s.d.followUsage(old)
+	if s.open() {
+		t.Error("the settings of before are back after a read that changed nothing")
+	}
 	s.d.followUsage(usageRead{number: s.d.usage.read, err: errors.New("it came too late")})
 	if s.d.usage.problem != "" {
 		t.Error(s.d.usage.problem)
@@ -192,5 +205,50 @@ func TestTheEndDoesNotWaitForASweepThatReadsTheSettings(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("no sweep")
 	}
+	at := time.Now()
 	within(t, "the end", h.stop)
+	if took := time.Since(at); took > settingsWait/2 {
+		t.Errorf("the end took %v", took)
+	}
+}
+
+// The same for a start that fails after something asked for them.
+func TestAFailedStartLetsGoOfTheSettings(t *testing.T) {
+	h := newHarness(t)
+	h.stop()
+	socket := SocketPath(h.ph)
+	_ = os.Remove(socket)
+	if err := os.MkdirAll(filepath.Join(socket, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	end := make(chan struct{})
+	defer close(end)
+	h.cfg.RetentionPolicy = func() (ops.Retention, error) { <-end; return ops.Retention{}, nil }
+	d := New(h.cfg)
+	if err := d.Start(); err == nil {
+		t.Fatal("it started")
+	}
+	at := time.Now()
+	if _, err := d.readRetention(); err == nil || time.Since(at) > settingsWait/2 {
+		t.Errorf("%v after %v", err, time.Since(at))
+	}
+}
+
+// A read that is older than the last can still come with news of the sign-ins.
+func TestAnOlderReadStillLooksAtTheSignIns(t *testing.T) {
+	s, p := newAuthHarness(t)
+	s.d.checkUsage()
+	s.mustLogIn(p, "acme")
+	if err := s.d.ops.Read(func(c store.Conn) error { return store.EndUsage(c, "acme") }); err != nil {
+		t.Fatal(err)
+	}
+	if !s.open() {
+		t.Fatal("the port is not open")
+	}
+	old := s.d.readUsage()
+	s.d.followChanges() // Somebody else finds the same settings meanwhile.
+	s.d.followUsage(old)
+	if s.open() {
+		t.Error("the port is still open for a sign-in that ended")
+	}
 }

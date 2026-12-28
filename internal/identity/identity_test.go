@@ -225,8 +225,8 @@ func TestATokenIsRenewedBeforeItEnds(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 	// The end is known after a restart, and the person is not forgotten.
-	if p, err := account(f, at).Status(); p != ada || !errors.Is(err, identity.ErrEnded) {
-		t.Errorf("%+v, %v", p, err)
+	if _, _, err := account(f, at).Token(t.Context(), ""); !errors.Is(err, identity.ErrEnded) || !f.is(ada) {
+		t.Errorf("%v", err)
 	}
 }
 
@@ -550,9 +550,6 @@ func TestOtherSettingsAndBack(t *testing.T) {
 	f, a, _ := signedIn(t)
 	f.set("other")
 	if _, _, err := a.Token(t.Context(), ""); !errors.Is(err, identity.ErrEnded) {
-		t.Error(err)
-	}
-	if _, err := a.Status(); !errors.Is(err, identity.ErrEnded) {
 		t.Error(err)
 	}
 	f.set("c")

@@ -228,7 +228,7 @@ func (s *sender) settle(batch Batch, answer Answer) error {
 		return &stopError{fmt.Sprintf("the address does not answer as a collector does: its answer (status %d) cannot be read", answer.Status), FixAddress}
 	}
 	if success && answer.Rejected < int64(n) {
-		s.remember(batch.Person, func(h *history) { h.lastSuccess = s.clock.Now() })
+		s.remember(batch.Person, func(h *History) { h.LastSuccess = s.clock.Now() })
 	}
 	switch {
 	case success && answer.Rejected <= 0:
@@ -269,28 +269,38 @@ func (s *sender) mark(batch Batch, refusal string) error {
 	}
 	s.size = min(2*s.size, maxBatch)
 	if refusal != "" {
-		s.remember(batch.Person, func(h *history) { h.refused, h.lastRefusal = h.refused+len(batch.Items), refusal })
+		s.remember(batch.Person, func(h *History) { h.Refused, h.LastRefusal = h.Refused+len(batch.Items), refusal })
 	}
 	return nil
 }
 
-// history is what an address did with the reports of one person. It outlives the
-// sender, which goes whenever reporting is switched off.
+// history is the History of one person. It outlives the sender, which goes whenever
+// reporting is switched off. The one before and the one after can use it together.
 type history struct {
-	person      usage.Person
-	lastSuccess time.Time
-	refused     int
-	lastRefusal string
+	person usage.Person
+
+	mu   sync.Mutex
+	seen History
+}
+
+func (h *history) now() History {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.seen
 }
 
 // remember notes something about the reports of a person. An answer that comes after
 // another one signed in is of no concern to them.
-func (s *sender) remember(who usage.Person, change func(*history)) {
+func (s *sender) remember(who usage.Person, change func(*History)) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.past.person == who {
-		change(s.past)
+	past := s.past
+	s.mu.Unlock()
+	if past.person != who {
+		return
 	}
+	past.mu.Lock()
+	defer past.mu.Unlock()
+	change(&past.seen)
 }
 
 // goOn is the history from now on.
@@ -322,6 +332,6 @@ func (s *sender) now() State {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	state := s.state
-	state.LastSuccess, state.Refused, state.LastRefusal = s.past.lastSuccess, s.past.refused, s.past.lastRefusal
+	state.History = s.past.now()
 	return state
 }
