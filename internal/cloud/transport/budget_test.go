@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"math/rand/v2"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -68,24 +71,18 @@ func (l *limited) want(when string, connection int, operation string, wait time.
 	}
 }
 
-func TestEachConnectionHasItsOwnBudget(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		l := startLimited(t, Limit{Most: 2, Per: time.Minute}, Limit{Most: 12, Per: time.Hour, Points: true})
-		l.want("first", 1, "task.update", 0)
-		time.Sleep(20 * time.Second)
-		l.want("second", 1, "task.update", 0)
-		l.want("no requests left", 1, "task.read", 40*time.Second)
-		l.want("another connection", 2, "task.read", 0)
-		if n := l.sent.Load(); n != 3 {
-			t.Errorf("%d were sent, want 3", n)
+// begin sends a request and does not wait for its answer.
+func (l *limited) begin() {
+	l.t.Helper()
+	turn, err := l.Reserve(l.t.Context(), place(), "1", "task.read")
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	go func() {
+		if _, err := turn.Send(l.t.Context(), id); err != nil && !errors.Is(err, ErrLimited) {
+			l.t.Error(err)
 		}
-		time.Sleep(40 * time.Second)
-		l.want("no points left for this one", 1, "task.update", 59*time.Minute)
-		l.want("points for a smaller one", 1, "task.read", 0)
-		l.want("the refused one cost nothing", 1, "task.read", 0)
-		time.Sleep(59 * time.Minute)
-		l.want("the next hour", 1, "task.update", 0)
-	})
+	}()
 }
 
 func TestWhatWasNotSentIsGivenBack(t *testing.T) {
@@ -108,69 +105,13 @@ func TestWhatWasNotSentIsGivenBack(t *testing.T) {
 	})
 }
 
-func TestTheToolSaysWhatIsLeft(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		names := Limit{Most: 2, Per: time.Hour, Total: "X-Total", Left: "X-Left", Reset: "X-Reset"}
-		milli := names
-		milli.Milliseconds = true
-		for name, c := range map[string]struct {
-			limit Limit
-			unit  func(time.Time) int64
-		}{"seconds": {names, time.Time.Unix}, "milliseconds": {milli, time.Time.UnixMilli}} {
-			l := startLimited(t, c.limit)
-			// The tool's clock is two hours ahead.
-			tool := func() time.Time { return time.Now().Add(2 * time.Hour) }
-			l.header = map[string]string{"X-Total": "50", "X-Left": "3", "X-Reset": fmt.Sprint(c.unit(tool().Add(10 * time.Minute))), "Date": tool().UTC().Format(http.TimeFormat)}
-			l.want(name+", first", 1, "task.read", 0)
-			l.header = nil
-			for range 3 {
-				l.want(name+", more than we thought", 1, "task.read", 0)
-			}
-			l.want(name+", none left", 1, "task.read", 10*time.Minute)
-			time.Sleep(10 * time.Minute)
-			for range 50 {
-				l.want(name+", the new total", 1, "task.read", 0)
-			}
-			l.want(name+", the end of the new total", 1, "task.read", time.Hour)
-			// Somebody else used the rest.
-			time.Sleep(time.Hour)
-			l.header = map[string]string{"X-Left": "0"}
-			l.want(name+", used by others", 1, "task.read", 0)
-			l.want(name+", used by others", 1, "task.read", time.Hour)
-		}
-	})
-}
-
-func TestWrongNumbersOfAToolDoNoHarm(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		for _, h := range []map[string]string{
-			{"X-Total": "-5", "X-Left": "-1", "X-Reset": "-7"}, {"X-Total": "0"}, {"X-Total": "many", "X-Left": "1e9", "X-Reset": "soon"}, {"X-Left": "99999999"}, {"X-Reset": "99999999999999"},
-			{"Retry-After": "-5"}, {"Retry-After": "soon"},
-		} {
-			l := startLimited(t, Limit{Most: 3, Per: time.Hour, Total: "X-Total", Left: "X-Left", Reset: "X-Reset"})
-			l.header = h
-			l.want(fmt.Sprint(h), 1, "task.read", 0)
-			l.header = nil
-			for l.try(1, "task.read") == 0 {
-				if l.sent.Load() > 4 {
-					t.Fatalf("%v: no end", h)
-				}
-			}
-			if _, said := h["X-Left"]; !said && l.sent.Load() != 3 {
-				t.Errorf("%v: %d were sent, want 3", h, l.sent.Load())
-			}
-			if wait := l.try(1, "task.read"); wait > time.Hour {
-				t.Errorf("%v: wait %v", h, wait)
-			}
-			time.Sleep(time.Hour)
-			l.want(fmt.Sprint(h, " an hour later"), 1, "task.read", 0)
-		}
-	})
-}
-
 func TestTooManyRequests(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		date := func(d time.Duration) string { return time.Now().Add(d).UTC().Format(http.TimeFormat) }
+		// fast is how far the tool's clock is ahead.
+		reset := func(left string, in, fast time.Duration) map[string]string {
+			return map[string]string{"X-Left": left, "X-Reset": fmt.Sprint(time.Now().Add(fast + in).Unix()), "Date": date(fast)}
+		}
 		// A date is made when it is needed. The clock of the test has no fraction.
 		for name, c := range map[string]struct {
 			status int
@@ -183,13 +124,22 @@ func TestTooManyRequests(t *testing.T) {
 				return map[string]string{"Retry-After": date(time.Hour), "Date": date(time.Hour - time.Minute)}
 			}, time.Minute},
 			"nothing":                  {429, func() map[string]string { return nil }, shortPause},
-			"nothing, but none left":   {429, func() map[string]string { return map[string]string{"X-Left": "0"} }, 10 * time.Minute},
+			"none left":                {429, func() map[string]string { return reset("0", 5*time.Minute, 0) }, 5 * time.Minute},
+			"none left, a fast clock":  {429, func() map[string]string { return reset("0", 5*time.Minute, 2*time.Hour) }, 5 * time.Minute},
+			"none left, far away":      {429, func() map[string]string { return reset("0", 100*time.Hour, 0) }, 10 * time.Minute},
+			"none left, behind us":     {429, func() map[string]string { return reset("0", -time.Hour, 0) }, shortPause},
+			"some left":                {429, func() map[string]string { return reset("1", 5*time.Minute, 0) }, shortPause},
+			"a wrong number":           {429, func() map[string]string { return reset("-1", 5*time.Minute, 0) }, shortPause},
+			"no end":                   {429, func() map[string]string { return map[string]string{"X-Left": "0", "X-Reset": "soon"} }, shortPause},
+			"a wrong time":             {429, func() map[string]string { return map[string]string{"Retry-After": "-5"} }, shortPause},
+			"two times":                {429, func() map[string]string { h := reset("0", 5*time.Minute, 0); h["Retry-After"] = "17"; return h }, 5 * time.Minute},
+			"trouble and none left":    {503, func() map[string]string { return reset("0", 5*time.Minute, 0) }, 5 * time.Minute},
 			"a year":                   {429, func() map[string]string { return map[string]string{"Retry-After": "31536000"} }, longestPause},
 			"more than any number":     {429, func() map[string]string { return map[string]string{"Retry-After": "9223372036854775807"} }, longestPause},
 			"trouble with a time":      {503, func() map[string]string { return map[string]string{"Retry-After": "17"} }, 17 * time.Second},
 			"trouble without any time": {503, func() map[string]string { return nil }, 0},
 		} {
-			l := startLimited(t, Limit{Most: 5, Per: 10 * time.Minute, Left: "X-Left"})
+			l := startLimited(t, Limit{Most: 5, Per: 10 * time.Minute, Left: "X-Left", Reset: "X-Reset"})
 			l.status, l.header = c.status, c.header()
 			turn, err := l.Reserve(t.Context(), place(), "1", "task.update")
 			if err != nil {
@@ -255,30 +205,6 @@ func TestOpenRequestsAreLimited(t *testing.T) {
 	})
 }
 
-// What was taken and has no answer yet is not in the number that the tool gives with
-// another answer.
-func TestOpenRequestsCountAgainstWhatIsLeft(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		l := startLimited(t, Limit{Most: 10, Per: time.Hour, Left: "X-Left"})
-		var open []*Turn
-		for range 2 {
-			turn, err := l.Reserve(t.Context(), place(), "1", "task.read")
-			if err != nil {
-				t.Fatal(err)
-			}
-			open = append(open, turn)
-		}
-		l.header = map[string]string{"X-Left": "3"}
-		l.want("one answer", 1, "task.read", 0)
-		l.header = nil
-		l.want("the last free one", 1, "task.read", 0)
-		l.want("the others are taken", 1, "task.read", time.Hour)
-		for _, turn := range open {
-			turn.Drop()
-		}
-	})
-}
-
 func TestOldBudgetsAreDropped(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := startLimited(t, Limit{Most: 1, Per: time.Minute})
@@ -297,4 +223,319 @@ func TestOldBudgetsAreDropped(t *testing.T) {
 		}
 		held.Drop()
 	})
+}
+
+func TestWeCountWhatWeSend(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := startLimited(t, Limit{Most: 2, Per: time.Minute}, Limit{Most: 12, Per: time.Hour, Points: true})
+		l.want("first", 1, "task.update", 0)
+		time.Sleep(20 * time.Second)
+		l.want("second", 1, "task.update", 0)
+		l.want("no requests left", 1, "task.read", 40*time.Second)
+		l.want("another payer", 2, "task.read", 0)
+		time.Sleep(40 * time.Second)
+		l.want("too few points for this one", 1, "task.update", 59*time.Minute)
+		l.want("enough for a smaller one", 1, "task.read", 0)
+		l.want("the second still counts", 1, "task.read", 20*time.Second)
+		time.Sleep(20 * time.Second)
+		l.want("the refused ones cost nothing", 1, "task.read", 0)
+		if n := l.sent.Load(); n != 5 {
+			t.Errorf("%d were sent, want 5", n)
+		}
+	})
+}
+
+func TestTheWaitIsLongEnough(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := startLimited(t, Limit{Most: 6, Per: time.Minute, Points: true})
+		for range 3 {
+			l.want("a small one", 1, "task.read", 0)
+			time.Sleep(10 * time.Second)
+		}
+		// Five of six: two of the three have to be over.
+		l.want("a dear one", 1, "task.update", 40*time.Second)
+		time.Sleep(40 * time.Second)
+		l.want("a dear one later", 1, "task.update", 0)
+	})
+}
+
+func TestAResetInMilliseconds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := startLimited(t, Limit{Most: 6, Per: time.Hour, Left: "X-Left", Reset: "X-Reset", Milliseconds: true})
+		l.header = map[string]string{"X-Left": "0", "X-Reset": fmt.Sprint(time.Now().Add(90 * time.Second).UnixMilli())}
+		l.want("first", 1, "task.read", 0)
+		l.want("second", 1, "task.read", 90*time.Second)
+	})
+}
+
+// Whatever a tool says is left, it is our own count that holds.
+func TestNoAnswerChangesTheLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, h := range []map[string]string{
+			nil, {"X-Left": "1"}, {"X-Left": "50"}, {"X-Left": "99999999999999999999"}, {"X-Left": "0"}, {"X-Left": "-1", "X-Reset": "-7"},
+			{"X-Left": "9", "X-Reset": "99999999999999"}, {"X-Left": "0", "X-Reset": "1"}, {"Retry-After": "-5"}, {"Retry-After": "0"},
+		} {
+			l := startLimited(t, Limit{Most: 3, Per: time.Hour, Left: "X-Left", Reset: "X-Reset"})
+			l.header = h
+			for range 2 {
+				for range 3 {
+					l.want(fmt.Sprint(h), 1, "task.read", 0)
+				}
+				l.want(fmt.Sprint(h, ", one more"), 1, "task.read", time.Hour)
+				time.Sleep(time.Hour)
+			}
+			// What is over is also forgotten.
+			if n := len(l.budgets.each[account{"tool", "1"}].meters[0].spent); n != 3 {
+				t.Errorf("%v: %d are remembered, want 3", h, n)
+			}
+		}
+	})
+}
+
+// The tool counts a request when it gets it, which we do not see. So it counts for us until
+// an hour after its end.
+func TestARequestCountsFromItsEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := startLimited(t, Limit{Most: 1, Per: time.Hour})
+		answer := l.ask
+		l.ask = roundTrip(func(r *http.Request) (*http.Response, error) {
+			time.Sleep(20 * time.Second)
+			return answer.RoundTrip(r)
+		})
+		l.begin()
+		synctest.Wait()
+		l.want("while it is on its way", 1, "task.read", time.Hour)
+		time.Sleep(20 * time.Second)
+		synctest.Wait()
+		time.Sleep(time.Hour - time.Second)
+		l.want("almost an hour later", 1, "task.read", time.Second)
+		time.Sleep(time.Second)
+		l.want("an hour later", 1, "task.read", 0)
+	})
+}
+
+// The tool handles A and then B. The answer of B is lost, and the one of A comes last and
+// says that one is left.
+func TestALateAnswerGivesNothingBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := startLimited(t, Limit{Most: 2, Per: time.Hour, Left: "X-Left", Reset: "X-Reset"})
+		a := make(chan http.Header)
+		l.ask = roundTrip(func(r *http.Request) (*http.Response, error) {
+			sentNow(r)
+			return &http.Response{StatusCode: 200, Header: <-a, Body: http.NoBody}, nil
+		})
+		l.change = roundTrip(func(r *http.Request) (*http.Response, error) {
+			sentNow(r)
+			return nil, errors.New("lost")
+		})
+		l.begin()
+		synctest.Wait()
+		turn, err := l.Reserve(t.Context(), place(), "1", "task.update")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := turn.Send(t.Context(), id); !errors.Is(err, ErrUnclear) {
+			t.Fatal(err)
+		}
+		a <- http.Header{"X-Left": {"1"}, "X-Reset": {fmt.Sprint(time.Now().Add(time.Hour).Unix())}}
+		synctest.Wait()
+		l.want("a third", 1, "task.read", time.Hour)
+	})
+}
+
+// A reserved turn waits while its caller checks the rights. The pause that the tool wants
+// meanwhile counts for it as well.
+func TestAPauseStopsATurnThatWasReserved(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for name, c := range map[string]struct {
+			status int
+			header map[string]string
+		}{
+			"too many":             {429, map[string]string{"Retry-After": "60"}},
+			"an answer, none left": {200, map[string]string{"X-Left": "0"}},
+		} {
+			l := startLimited(t, Limit{Most: 3, Per: time.Hour, Left: "X-Left", Reset: "X-Reset"})
+			if c.status == 200 {
+				c.header["X-Reset"] = fmt.Sprint(time.Now().Add(time.Minute).Unix())
+			}
+			var turns []*Turn
+			for range 2 {
+				turn, err := l.Reserve(t.Context(), place(), "1", "task.update")
+				if err != nil {
+					t.Fatal(err)
+				}
+				turns = append(turns, turn)
+			}
+			l.status, l.header = c.status, c.header
+			if _, err := turns[0].Send(t.Context(), id); errors.Is(err, ErrLimited) != (c.status == 429) {
+				t.Fatal(name, err)
+			}
+			l.status, l.header = 200, nil
+			time.Sleep(10 * time.Second)
+			_, err := l.Reserve(t.Context(), place(), "1", "task.read")
+			if e, _ := errors.AsType[*Error](err); !errors.Is(err, ErrLimited) || time.Until(e.Until) != 50*time.Second {
+				t.Errorf("%s, a new turn: %v", name, err)
+			}
+			_, err = turns[1].Send(t.Context(), id)
+			e, _ := errors.AsType[*Error](err)
+			if !errors.Is(err, ErrLimited) || !errors.Is(err, ErrNothing) || time.Until(e.Until) != 50*time.Second || e.Status != 0 || l.sent.Load() != 1 {
+				t.Errorf("%s, the second turn: %v, %d were sent", name, err, l.sent.Load())
+			}
+			time.Sleep(50 * time.Second)
+			// One of three was used.
+			l.want(name+", after the pause", 1, "task.read", 0)
+			l.want(name+", after the pause", 1, "task.read", 0)
+			l.want(name+", after the pause", 1, "task.read", time.Hour-time.Minute)
+		}
+	})
+}
+
+// The body of the answer takes its time. The pause is in its head.
+func TestAPauseBeginsWithTheHeadOfAnAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := startLimited(t, Limit{Most: 3, Per: time.Hour, Left: "X-Left"})
+		body, end := io.Pipe()
+		l.ask = roundTrip(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: http.Header{"Retry-After": {"60"}}, Body: body}, nil
+		})
+		l.begin()
+		synctest.Wait()
+		l.want("another", 1, "task.read", time.Minute)
+		end.Close()
+		synctest.Wait()
+	})
+}
+
+func TestAPauseIsNeverShortened(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		long := map[string]string{"Retry-After": "1800"}
+		for _, late := range []map[string]string{{"Retry-After": "5"}, {"Retry-After": "0"}, {"X-Left": "0", "X-Reset": fmt.Sprint(time.Now().Add(time.Minute).Unix())}, {"X-Left": "9"}, nil} {
+			for _, status := range []int{200, 429} {
+				answers := make(chan map[string]string)
+				l := startLimited(t, Limit{Most: 10, Per: time.Hour, Left: "X-Left", Reset: "X-Reset"})
+				l.ask = roundTrip(func(*http.Request) (*http.Response, error) {
+					h := http.Header{}
+					for name, value := range <-answers {
+						h.Set(name, value)
+					}
+					return &http.Response{StatusCode: status, Header: h, Body: http.NoBody}, nil
+				})
+				for range 2 {
+					l.begin()
+				}
+				synctest.Wait()
+				answers <- long
+				synctest.Wait()
+				answers <- late
+				synctest.Wait()
+				l.want(fmt.Sprint(status, late), 1, "task.read", 30*time.Minute)
+			}
+		}
+	})
+}
+
+// The judge knows only when the tool got a request and what it costs. Whatever happens to
+// the requests, no stretch may hold more than the limit.
+func TestNoStretchHoldsMoreThanTheLimit(t *testing.T) {
+	const most, points = 6, 14
+	type arrival struct {
+		at   time.Time
+		cost int
+	}
+	full := map[string]bool{}
+	for seed := range uint64(60) {
+		synctest.Test(t, func(t *testing.T) {
+			chance := rand.New(rand.NewPCG(seed, 1))
+			var mu sync.Mutex
+			random := func(n int) int {
+				mu.Lock()
+				defer mu.Unlock()
+				return chance.IntN(n)
+			}
+			nap := func(ctx context.Context, most time.Duration) error {
+				select {
+				case <-time.After(time.Duration(random(int(most)))):
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			l := startLimited(t, Limit{Most: most, Per: time.Minute, Left: "X-Left", Reset: "X-Reset"}, Limit{Most: points, Per: 2 * time.Minute, Points: true})
+			var got []arrival
+			tool := func(cost int) roundTrip {
+				return func(r *http.Request) (*http.Response, error) {
+					if random(6) == 0 {
+						return nil, errors.New("no connection")
+					}
+					sentNow(r)
+					if err := nap(r.Context(), 40*time.Second); err != nil {
+						return nil, err
+					}
+					mu.Lock()
+					got = append(got, arrival{time.Now(), cost})
+					mu.Unlock()
+					if err := nap(r.Context(), 10*time.Second); err != nil {
+						return nil, err
+					}
+					h := http.Header{}
+					switch random(6) {
+					case 0:
+						return nil, errors.New("lost")
+					case 1:
+						h = says(random(3), time.Now().Add(time.Duration(random(90)-30)*time.Second))
+					case 2:
+						h = says(1000, time.Now().Add(time.Second))
+					case 3:
+						h.Set("Retry-After", fmt.Sprint(random(20)))
+					}
+					return &http.Response{StatusCode: []int{200, 200, 200, 429, 500}[random(5)], Header: h, Body: http.NoBody}, nil
+				}
+			}
+			l.ask, l.change = tool(1), tool(5)
+			var all sync.WaitGroup
+			for range 8 {
+				all.Go(func() {
+					for range 60 {
+						turn, err := l.Reserve(t.Context(), place(), "1", []string{"task.read", "task.read", "task.update"}[random(3)])
+						if err != nil {
+							_ = nap(t.Context(), 5*time.Second)
+							continue
+						}
+						_ = nap(t.Context(), 3*time.Second)
+						if random(5) == 0 {
+							turn.Drop()
+							continue
+						}
+						ctx, stop := context.WithTimeout(t.Context(), time.Duration(1+random(60))*time.Second)
+						_, _ = turn.Send(ctx, id)
+						stop()
+					}
+				})
+			}
+			all.Wait()
+			for i, first := range got {
+				requests, sum := 0, 0
+				for _, a := range got[i:] {
+					if a.at.Sub(first.at) < time.Minute {
+						requests++
+					}
+					if a.at.Sub(first.at) < 2*time.Minute {
+						sum += a.cost
+					}
+				}
+				if requests > most || sum > points {
+					t.Fatalf("seed %d: %d requests in a minute and %d points in two", seed, requests, sum)
+				}
+				full["requests"] = full["requests"] || requests == most
+				full["points"] = full["points"] || sum == points
+			}
+		})
+	}
+	if !full["requests"] || !full["points"] {
+		t.Error("no stretch was ever full, so this shows nothing:", full)
+	}
+}
+
+func says(left int, reset time.Time) http.Header {
+	return http.Header{"X-Left": {fmt.Sprint(left)}, "X-Reset": {fmt.Sprint(reset.Unix())}, "Date": {time.Now().UTC().Format(http.TimeFormat)}}
 }

@@ -598,3 +598,29 @@ func TestATraceOfTheCallerSeesNoKey(t *testing.T) {
 		t.Errorf("%v, the trace saw %q", err, seen.String())
 	}
 }
+
+// The library would send the second question again on a new connection, and nobody would
+// have counted that.
+func TestAQuestionIsSentOnce(t *testing.T) {
+	var arrived atomic.Int32
+	w := start(t, example(), func(rw http.ResponseWriter, r *http.Request) {
+		if len(r.TransferEncoding) != 0 || r.ContentLength != 0 || r.Header.Get("Content-Length") != "" {
+			t.Error("a question has a body:", r.TransferEncoding, r.ContentLength)
+		}
+		if arrived.Add(1) == 2 {
+			panic(http.ErrAbortHandler) // It got the request and closes the connection.
+		}
+	})
+	if _, err := w.send("task.read", id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.send("task.read", id); !errors.Is(err, ErrNothing) || !strings.Contains(err.Error(), "connection to the tool failed") {
+		t.Error("the second:", err)
+	}
+	if n := arrived.Load(); n != 2 || len(w.dialed) != 1 {
+		t.Errorf("%d arrived over %d connections, want 2 over 1", n, len(w.dialed))
+	}
+	if _, err := w.send("task.read", id); err != nil {
+		t.Error("the next one:", err)
+	}
+}

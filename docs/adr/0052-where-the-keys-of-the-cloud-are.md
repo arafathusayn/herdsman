@@ -22,7 +22,13 @@ The Cloud calls a task tool with the personal key of the person who asks. Such a
 - to an address that it has checked itself. An address that is not public is refused;
 - within limits for time, size and open requests, and within what the tool allows. The caller says whose allowance it is: that of a connection, or that of a person in a tool that counts all keys of one person together.
 
-**A change is sent once.** The transport never repeats a request. For a question, Go's library may do it by itself when a kept connection breaks, and the tool can then count two.
+**A request is sent once.** The transport repeats nothing. Go's library would send a question again by itself when a kept connection breaks, so that is switched off. Such a question fails, and the caller can ask again.
+
+**We count only what we send ourselves.** The limit is the one in the manifest, for each payer. A request counts from its reservation until one whole period after its end, because the tool can have counted it at any moment in between. Only a request that was not sent is given back. No answer changes the count or the limit.
+
+**An answer can only ask for a pause.** That is a "too many", a time to wait, or "nothing left" with the time of the next beginning. A pause is bounded, holds also for what was reserved before it, and never gets shorter.
+
+Other programs of the same person use the same allowance, and we do not see them. Then the tool answers "too many", nothing was changed, and we pause. This is on purpose. For the same reason, somebody with a smaller plan than the manifest assumes sees pauses, and not a limit that we have learned.
 
 **A change whose answer is missing is unclear, not failed.** That is an answer of its own, because a second try could do it twice. A change always gets a new connection. A kept one can be closed by the tool at the wrong moment, which would be unclear each time.
 
@@ -49,6 +55,7 @@ exec "$@"
 - **The master key in the environment.** It is what most hosts offer, but child processes and tools for watching a server can read it.
 - **A second key for each row, encrypted by the master key.** It would make the change of the master key shorter. There are some hundred rows, so it is short already.
 - **The key given to the adapter.** Then each adapter would have to be trusted with it.
+- **The count that the tool gives with each answer.** Answers overtake each other, get lost and belong to different periods. To rebuild the tool's count from them needs many rules, and each mistake sends too much.
 - **HTTP/2.** The library may send a request again there, and can write headers to a log.
 
 ## Consequences
@@ -58,6 +65,8 @@ Who has the server's memory, or both the data and the master key, has the keys.
 Without the master key, everybody has to connect again.
 
 After a change of the master key, the old encrypted keys can stay in free parts of the database file and in its log until the file is rebuilt. Copies of the file keep them as well. They open with the old master key. So the store has to overwrite what it deletes and to empty its log, and whoever changes a master key because somebody else has seen it also has to have the keys of the tools made anew.
+
+The count is in the memory of one server. After a restart it begins at nothing, and until one period has passed, the tool may have to say "too many".
 
 A server that reaches the internet through a proxy, or only through NAT64, cannot reach a task tool.
 

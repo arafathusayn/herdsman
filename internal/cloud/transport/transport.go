@@ -108,7 +108,6 @@ type Turn struct {
 	name   string
 	what   Operation
 	budget *budget
-	taken  turn
 	used   atomic.Bool
 }
 
@@ -136,8 +135,7 @@ func (t *Transport) Reserve(ctx context.Context, p vault.Place, payer, operation
 	if u.budget, err = t.budgets.enter(ctx, t.now(), account{p.Tool, payer}, tool.Limits); err != nil {
 		return nil, u.fail("no place became free, or the caller went away", ErrNothing, err)
 	}
-	var until time.Time
-	if u.taken, until, ok = t.budgets.take(u.budget, t.now(), tool.Limits, o); !ok {
+	if until, ok := t.budgets.take(u.budget, t.now(), o); !ok {
 		t.budgets.leave(u.budget)
 		return nil, u.limited(0, until)
 	}
@@ -147,14 +145,13 @@ func (t *Transport) Reserve(ctx context.Context, p vault.Place, payer, operation
 // Drop gives the turn back. After Send it does nothing.
 func (u *Turn) Drop() {
 	if u.used.CompareAndSwap(false, true) {
-		u.end(nil, false)
+		u.end(false)
 	}
 }
 
-// end gives the turn back and says when the payer may ask again.
-func (u *Turn) end(answer *http.Response, sent bool) time.Time {
-	defer u.t.budgets.leave(u.budget)
-	return u.t.budgets.finish(u.budget, u.t.now(), u.tool.Limits, u.what, u.taken, answer, sent)
+func (u *Turn) end(sent bool) {
+	u.t.budgets.finish(u.budget, u.t.now(), u.what, sent)
+	u.t.budgets.leave(u.budget)
 }
 
 func (u *Turn) fail(what string, causes ...error) *Error {
@@ -173,14 +170,8 @@ func (u *Turn) Send(ctx context.Context, vars map[string]string) (Answer, error)
 	if !u.used.CompareAndSwap(false, true) {
 		return Answer{}, u.fail("this turn is over", ErrNothing)
 	}
-	var response *http.Response
 	var sent atomic.Bool
-	over := false
-	defer func() {
-		if !over {
-			u.end(response, response != nil || sent.Load())
-		}
-	}()
+	defer func() { u.end(sent.Load()) }()
 
 	ctx, cancel := context.WithTimeout(ctx, timeLimit)
 	defer cancel()
@@ -210,19 +201,25 @@ func (u *Turn) Send(ctx context.Context, vars map[string]string) (Answer, error)
 	if u.what.Changes {
 		client = u.t.change
 	}
+	if body == nil {
+		// The library sends a question again by itself when a kept connection breaks, and we
+		// would count one. It does not when it cannot know that this body is empty.
+		request.Body, request.GetBody = io.NopCloser(bytes.NewReader(nil)), nil
+	}
 	// The tool may have asked for a pause since Reserve.
 	if until, paused := u.t.budgets.paused(u.budget, u.t.now()); paused {
 		return Answer{}, u.limited(0, until)
 	}
 	// RoundTrip follows no redirect and keeps no cookie, unlike http.Client.
-	if response, err = client.RoundTrip(request); err != nil {
-		response = nil
+	response, err := client.RoundTrip(request)
+	if err != nil {
 		return Answer{}, u.lost(ctx, sent.Load(), err)
 	}
+	sent.Store(true)
 	defer response.Body.Close()
+	until := u.t.budgets.heed(u.budget, u.t.now(), response.StatusCode, response.Header)
 	if response.StatusCode == http.StatusTooManyRequests {
-		over = true
-		return Answer{}, u.limited(response.StatusCode, u.end(response, true))
+		return Answer{}, u.limited(response.StatusCode, until)
 	}
 	answer, err := io.ReadAll(io.LimitReader(response.Body, sizeLimit+1))
 	if err != nil {

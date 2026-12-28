@@ -29,8 +29,7 @@ func publicNetwork() network {
 }
 
 // client makes connections of its own. A kept one is good for questions only: a tool can
-// close it while a request is on its way, and then nobody knows whether that arrived. The
-// library then sends a question again by itself, which the tool can count twice.
+// close it while a request is on its way, and then nobody knows whether that arrived.
 func (n network) client(keep bool) *http.Transport {
 	protocols := new(http.Protocols)
 	// With HTTP/2, the library may send a request again, and can log its headers.

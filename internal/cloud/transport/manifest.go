@@ -74,16 +74,16 @@ const (
 
 // Limit is how much a tool takes from one payer.
 type Limit struct {
-	// Most is allowed in each stretch of the length Per, until the tool says another
-	// number.
+	// Most is what we send in any stretch of the length Per, whatever the tool says.
 	Most int
 	Per  time.Duration
 	// Points says that it counts the points of an operation and not the requests.
 	Points bool
-	// The headers in which the tool says what is allowed, what is left, and when it
-	// begins again: in seconds of Unix time, or in milliseconds. Each can be "".
-	Total, Left, Reset string
-	Milliseconds       bool
+	// The headers in which the tool says what is left, and when it begins again: in
+	// seconds of Unix time, or in milliseconds. Each can be "". When nothing is left, we
+	// pause until then.
+	Left, Reset  string
+	Milliseconds bool
 }
 
 func (l Limit) cost(o Operation) int64 {

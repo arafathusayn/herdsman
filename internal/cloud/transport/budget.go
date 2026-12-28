@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -20,24 +21,37 @@ const (
 	manyBudgets = 256
 )
 
-// meter is the state of one Limit.
+// meter counts for one Limit what we sent ourselves. Nothing that a tool says changes it.
 type meter struct {
-	most int64
-	// rest is what is left in the present stretch, without regard to open turns.
-	rest int64
-	// open is what turns without an answer have reserved. That much of rest is not free.
-	open int64
-	// until is when the stretch ends by our clock.
+	Limit
+	// open is reserved or on its way.
+	open  int64
+	spent []spent
+}
+
+// spent is the cost of a request that was sent. It counts until one whole Per after its
+// end, because nobody knows when between its start and its end the tool counted it.
+type spent struct {
+	cost  int64
 	until time.Time
-	// stretch counts the stretches, so that an answer is known to be from an earlier one.
-	stretch int
-	// told says that rest comes from the tool. From then on it only falls in a stretch,
-	// because answers can overtake each other.
-	told bool
-	// reset is the end of the last stretch that the tool named, by its own clock, zero
-	// before the first. passed says that this end is behind us.
-	reset  time.Time
-	passed bool
+}
+
+// wait says when there is room for a cost, and the zero time for now.
+func (m *meter) wait(now time.Time, cost int64) time.Time {
+	m.spent = slices.DeleteFunc(m.spent, func(s spent) bool { return !now.Before(s.until) })
+	over := m.open + cost - int64(m.Most)
+	for _, s := range m.spent {
+		over += s.cost
+	}
+	if over <= 0 {
+		return time.Time{}
+	}
+	for _, s := range m.spent {
+		if over -= s.cost; over <= 0 {
+			return s.until
+		}
+	}
+	return now.Add(m.Per) // Some that are open have to end first.
 }
 
 // budget is what one payer may still ask of a tool.
@@ -74,7 +88,7 @@ func (b *budgets) enter(ctx context.Context, now time.Time, a account, limits []
 		b.sweep(now)
 		c = &budget{slots: make(chan struct{}, openPerPayer)}
 		for _, l := range limits {
-			c.meters = append(c.meters, meter{most: int64(l.Most)})
+			c.meters = append(c.meters, meter{Limit: l})
 		}
 		b.each[a] = c
 	}
@@ -112,7 +126,7 @@ func (b *budgets) sweep(now time.Time) {
 	for name, c := range b.each {
 		busy := c.users > 0 || now.Before(c.pause)
 		for _, m := range c.meters {
-			busy = busy || now.Before(m.until)
+			busy = busy || slices.ContainsFunc(m.spent, func(s spent) bool { return now.Before(s.until) })
 		}
 		if !busy {
 			delete(b.each, name)
@@ -120,34 +134,35 @@ func (b *budgets) sweep(now time.Time) {
 	}
 }
 
-// turn is what take reserved, with the stretch of each meter.
-type turn struct{ stretches []int }
-
-// take reserves the cost of an operation in each meter, or in none and says when there will
-// be enough.
-func (b *budgets) take(c *budget, now time.Time, limits []Limit, o Operation) (turn, time.Time, bool) {
+// take reserves the cost of an operation in each meter, or in none and says when to ask
+// again.
+func (b *budgets) take(c *budget, now time.Time, o Operation) (time.Time, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if now.Before(c.pause) {
-		return turn{}, c.pause, false
+	until := c.pause
+	for i := range c.meters {
+		until = later(until, c.meters[i].wait(now, c.meters[i].cost(o)))
 	}
+	if now.Before(until) {
+		return until, false
+	}
+	for i := range c.meters {
+		c.meters[i].open += c.meters[i].cost(o)
+	}
+	return time.Time{}, true
+}
+
+// finish ends what take began. What was not sent is given back, and nothing else ever is.
+func (b *budgets) finish(c *budget, now time.Time, o Operation, sent bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	for i := range c.meters {
 		m := &c.meters[i]
-		if !now.Before(m.until) {
-			m.rest, m.until, m.told, m.passed = m.most, now.Add(limits[i].Per), false, true
-			m.stretch++
-		}
-		// The tool can have named a total that is less than one operation costs.
-		if m.rest-m.open < min(limits[i].cost(o), m.most) {
-			return turn{}, m.until, false
+		m.open -= m.cost(o)
+		if sent {
+			m.spent = append(m.spent, spent{m.cost(o), now.Add(m.Per)})
 		}
 	}
-	var t turn
-	for i := range c.meters {
-		c.meters[i].open += limits[i].cost(o)
-		t.stretches = append(t.stretches, c.meters[i].stretch)
-	}
-	return t, time.Time{}, true
 }
 
 // paused says until when nothing may leave, also with a turn from before.
@@ -157,75 +172,28 @@ func (b *budgets) paused(c *budget, now time.Time) (time.Time, bool) {
 	return c.pause, now.Before(c.pause)
 }
 
-// finish ends what take began, and gives the time from which the tool wants to be asked
-// again. What was not sent has cost nothing.
-func (b *budgets) finish(c *budget, now time.Time, limits []Limit, o Operation, t turn, answer *http.Response, sent bool) time.Time {
+// heed makes the pause that an answer asks for, and gives the end of the pause. A pause
+// only gets longer, so it does not matter in which order answers come.
+func (b *budgets) heed(c *budget, now time.Time, status int, h http.Header) time.Time {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for i := range c.meters {
-		m, l := &c.meters[i], limits[i]
-		m.open -= l.cost(o)
-		if sent && (answer == nil || !m.learn(now, l, t.stretches[i], answer.Header)) {
-			m.rest -= l.cost(o)
-		}
-	}
-	if answer == nil {
-		return c.pause
-	}
-	if wait, ok := retryAfter(now, answer.Header); ok {
+	if wait, ok := retryAfter(now, h); ok {
 		c.pause = later(c.pause, now.Add(wait))
-	} else if answer.StatusCode == http.StatusTooManyRequests {
-		c.pause = later(c.pause, c.next(now))
+	} else if status == http.StatusTooManyRequests {
+		c.pause = later(c.pause, now.Add(shortPause))
+	}
+	for _, m := range c.meters {
+		if left, ok := number(h, m.Left); !ok || left > 0 {
+			continue
+		}
+		if reset, ok := m.reset(h); ok {
+			c.pause = later(c.pause, now.Add(min(reset.Sub(toolTime(now, h)), m.Per)))
+		}
 	}
 	return c.pause
 }
 
-// next is when a payer may go on that was refused without a time.
-func (c *budget) next(now time.Time) time.Time {
-	next := now.Add(shortPause)
-	for _, m := range c.meters {
-		if m.rest <= m.open && now.Before(m.until) {
-			next = later(next, m.until)
-		}
-	}
-	return next
-}
-
-// learn takes over what the tool says itself, which also counts requests of others. It says
-// whether that includes the request of this answer, which was reserved in stretch.
-func (m *meter) learn(now time.Time, l Limit, stretch int, h http.Header) bool {
-	if total, ok := number(h, l.Total); ok && total > 0 {
-		m.most = total
-		m.rest = min(m.rest, m.most)
-	}
-	left, ok := number(h, l.Left)
-	left = min(left, m.most)
-	reset, named := l.reset(h)
-	// The time is one of the tool's clock.
-	wait := reset.Sub(toolTime(now, h))
-	switch {
-	case !named || wait <= 0:
-		// Without an end, only our own count tells the stretches apart.
-		ok = ok && stretch == m.stretch
-	case reset.After(m.reset):
-		m.reset, m.passed, m.told = reset, false, false
-		m.until = now.Add(min(wait, l.Per))
-	case reset.Before(m.reset):
-		return true // It was counted in an earlier stretch.
-	default:
-		ok = ok && !m.passed
-	}
-	if !ok {
-		return false
-	}
-	if m.told {
-		left = min(left, m.rest)
-	}
-	m.rest, m.told = left, true
-	return true
-}
-
-// reset gives the end of a stretch that an answer names.
+// reset gives the time, by the tool's clock, at which it says that it begins again.
 func (l Limit) reset(h http.Header) (time.Time, bool) {
 	n, ok := number(h, l.Reset)
 	if l.Milliseconds {
