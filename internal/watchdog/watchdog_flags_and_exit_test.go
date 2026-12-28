@@ -109,17 +109,19 @@ func TestFlagSecurityHardeningAndPIDAliveEPERM(t *testing.T) {
 	if err := os.Symlink(realDir, linkDir); err != nil {
 		t.Fatal(err)
 	}
-	if err := flagDirOK(linkDir); err == nil {
-		t.Error("flagDirOK accepted symlinked folder")
-	}
-	if got := ReadFlags(linkDir); got != nil {
-		t.Errorf("ReadFlags followed symlinked folder: %v", got)
-	}
-	if err := writeFlagFile(linkDir, filepath.Join(linkDir, "web-2.flag"), map[string]string{"RSS": "watchdog web RSS 2B>1B"}); err == nil {
-		t.Error("writeFlagFile wrote through symlinked folder")
-	}
-	if err := writeFlagFile(linkDir, filepath.Join(linkDir, "victim-1.flag"), nil); err == nil {
-		t.Error("writeFlagFile clear succeeded on symlinked folder")
+	for _, candidate := range []string{linkDir, linkDir + "/", linkDir + "/."} {
+		if err := flagDirOK(candidate); err == nil {
+			t.Errorf("flagDirOK(%q) accepted symlinked folder", candidate)
+		}
+		if got := ReadFlags(candidate); got != nil {
+			t.Errorf("ReadFlags(%q) followed symlinked folder: %v", candidate, got)
+		}
+		if err := writeFlagFile(candidate, filepath.Join(candidate, "web-2.flag"), map[string]string{"RSS": "watchdog web RSS 2B>1B"}); err == nil {
+			t.Errorf("writeFlagFile(%q) wrote through symlinked folder", candidate)
+		}
+		if err := writeFlagFile(candidate, filepath.Join(candidate, "victim-1.flag"), nil); err == nil {
+			t.Errorf("writeFlagFile(%q) clear succeeded on symlinked folder", candidate)
+		}
 	}
 	if _, err := os.Stat(victim); err != nil {
 		t.Errorf("victim deleted through symlinked folder clear: %v", err)
@@ -128,6 +130,24 @@ func TestFlagSecurityHardeningAndPIDAliveEPERM(t *testing.T) {
 	h.Stop()
 	if _, err := os.Stat(victim); err != nil {
 		t.Errorf("victim deleted through symlinked folder Handle.Stop: %v", err)
+	}
+	// Lexical Clean in ReadFlags must match the cleaned path checked by flagDirOK,
+	// so safeDir/link/.. reads safeDir (empty) rather than following link/.. into realDir's parent.
+	outsideParent := t.TempDir()
+	outsideSub := filepath.Join(outsideParent, "sub")
+	if err := os.Mkdir(outsideSub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outsideFlag := filepath.Join(outsideParent, fmt.Sprintf("web-%d.flag", os.Getpid()))
+	if err := os.WriteFile(outsideFlag, []byte("watchdog web RSS 9B>1B\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	safeDir := t.TempDir()
+	if err := os.Symlink(outsideSub, filepath.Join(safeDir, "jump")); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReadFlags(safeDir + "/jump/.."); len(got) != 0 {
+		t.Errorf("ReadFlags followed symlink/.. outside cleaned dir: %v", got)
 	}
 
 	// Group/world-writable flag file in a valid 0755 folder must be ignored by ReadFlags.

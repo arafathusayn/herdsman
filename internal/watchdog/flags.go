@@ -22,7 +22,7 @@ func ResolveDir(getenv func(string) string) string {
 		if !filepath.IsAbs(v) {
 			return ""
 		}
-		return v
+		return filepath.Clean(v)
 	}
 	base := getenv("HERDSMAN_STATE_DIR")
 	if base == "" {
@@ -43,13 +43,13 @@ func resolveOptionsDir(opts Options, getenv func(string) string) string {
 		if !filepath.IsAbs(v) {
 			return ""
 		}
-		return v
+		return filepath.Clean(v)
 	}
 	if opts.StateDir != "" {
 		if !filepath.IsAbs(opts.StateDir) {
 			return ""
 		}
-		return opts.StateDir
+		return filepath.Clean(opts.StateDir)
 	}
 	return ResolveDir(getenv)
 }
@@ -77,6 +77,7 @@ func flagDirOK(dir string) error {
 	if dir == "" || !filepath.IsAbs(dir) {
 		return fmt.Errorf("flag folder %q is not an absolute path", dir)
 	}
+	dir = filepath.Clean(dir)
 	fi, err := os.Lstat(dir)
 	if err != nil {
 		return err
@@ -113,6 +114,7 @@ func writeFlagFile(dir, path string, flags map[string]string) error {
 	if dir == "" || !filepath.IsAbs(dir) || path == "" {
 		return fmt.Errorf("flag folder %q is not an absolute path", dir)
 	}
+	dir = filepath.Clean(dir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -156,6 +158,7 @@ func ReadFlags(dir string) []string {
 	if flagDirOK(dir) != nil {
 		return nil
 	}
+	dir = filepath.Clean(dir)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
@@ -251,6 +254,7 @@ func trimStale(dir string, now time.Time) {
 	if flagDirOK(dir) != nil {
 		return
 	}
+	dir = filepath.Clean(dir)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
