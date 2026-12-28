@@ -2,7 +2,7 @@
 
 // A build with -tags cgoprobe proves that cgo and the SQLite driver link for every
 // release target. cmd/herdsman also links the driver through
-// internal/daemon/store, but the probe stays: it opens a database in the
+// internal/sqlitefile, but the probe stays: it opens a database in the
 // built binary and prints a line.
 
 package main

@@ -1,4 +1,4 @@
-package store
+package sqlitefile
 
 import (
 	"fmt"
@@ -111,7 +111,7 @@ func TestOpenKeepsSQLiteLocks(t *testing.T) {
 	r := open(t, p, Reader)
 	held(r, "reader opened through Open beside the writer", nil)
 	held(w, "writer while a reader is opened and closed", func() {
-		r2, err := Open(p, Reader, KindRoute)
+		r2, err := Open(p, Reader, notes)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -123,14 +123,14 @@ func TestOpenKeepsSQLiteLocks(t *testing.T) {
 // while a connection on their inode is open, also after a failed open.
 func TestOpenReleasesKeptDescriptors(t *testing.T) {
 	p := filepath.Join(dir(t), "r.db")
-	w, err := Open(p, Writer, KindRoute)
+	w, err := Open(p, Writer, notes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(p, Reader, KindAccount); err == nil {
-		t.Fatal("a route file opened as an account database")
+	if _, err := Open(p, Reader, links); err == nil {
+		t.Fatal("a file of notes opened as one of links")
 	}
-	r, err := Open(p, Reader, KindRoute)
+	r, err := Open(p, Reader, notes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func TestRefusedOpenKeepsSQLiteLocks(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := filepath.Join(dir(t), "r.db")
-			w, err := Open(p, Writer, KindRoute)
+			w, err := Open(p, Writer, notes)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -226,7 +226,7 @@ func TestRefusedOpenKeepsSQLiteLocks(t *testing.T) {
 func openRefused(p string, m Mode, before func(string)) error {
 	beforeDriverOpen = before
 	defer func() { beforeDriverOpen = nil }()
-	c, err := Open(p, m, KindRoute)
+	c, err := Open(p, m, notes)
 	if err == nil {
 		_ = c.Close()
 		return fmt.Errorf("%v open of a mode 644 database accepted", m)

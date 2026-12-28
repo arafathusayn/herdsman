@@ -66,12 +66,13 @@ var serverPackages = []string{
 	"internal/usage/send/storequeue",
 	"internal/usage/toolfiles",
 	"internal/usage/tools",
+	"internal/sqlitefile",
 }
 
 // serverPackagesPin holds the number of entries in serverPackages, not their
 // names: raise it when the list grows, never lower it. A same-size swap shows
 // only in the diff of the list.
-const serverPackagesPin = 39
+const serverPackagesPin = 40
 
 // wiringFiles run the daemon in-process, so they stay allowed.
 var wiringFiles = []string{
@@ -519,9 +520,14 @@ func TestImportGuard(t *testing.T) {
 	}
 }
 
-// xSysViolations lists the Go files under root that import xSysModule from a
-// package outside the allowed directories.
+// xSysViolations is importedOutside for xSysModule.
 func xSysViolations(root string, allowed []string) ([]string, error) {
+	return importedOutside(root, xSysModule, allowed)
+}
+
+// importedOutside lists the Go files under root that import module from a
+// package outside the allowed directories.
+func importedOutside(root, module string, allowed []string) ([]string, error) {
 	var bad []string
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -551,7 +557,7 @@ func xSysViolations(root string, allowed []string) ([]string, error) {
 			return err
 		}
 		for _, imported := range imports {
-			if (imported == xSysModule || strings.HasPrefix(imported, xSysModule+"/")) && !slices.Contains(allowed, path.Dir(file)) {
+			if (imported == module || strings.HasPrefix(imported, module+"/")) && !slices.Contains(allowed, path.Dir(file)) {
 				bad = append(bad, file)
 				break
 			}

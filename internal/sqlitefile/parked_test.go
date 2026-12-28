@@ -1,6 +1,6 @@
 //go:build darwin || linux
 
-package store
+package sqlitefile
 
 import (
 	"os"
@@ -18,7 +18,7 @@ import (
 // again while SQLite opened it).
 func TestCheckHeldSkipsParked(t *testing.T) {
 	p := filepath.Join(dir(t), "h.db")
-	w, err := Open(p, Writer, KindRoute)
+	w, err := Open(p, Writer, notes)
 	if err != nil {
 		t.Fatal(err)
 	}
