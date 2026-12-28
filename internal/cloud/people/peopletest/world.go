@@ -40,7 +40,8 @@ func OnMemory(s *memory.Store) Fixture {
 type Clock struct {
 	mu     sync.Mutex
 	now    time.Time
-	passed time.Duration // What Correct does not change.
+	slept  time.Duration
+	passed time.Duration // What the timers go by: neither Correct nor Sleep changes it.
 	timers []timer
 }
 
@@ -54,7 +55,11 @@ type timer struct {
 func (c *Clock) Now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.now }
 
 // Elapsed implements people.Clock.
-func (c *Clock) Elapsed() time.Duration { c.mu.Lock(); defer c.mu.Unlock(); return c.passed }
+func (c *Clock) Elapsed() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.passed + c.slept
+}
 
 // AfterFunc implements people.Clock.
 func (c *Clock) AfterFunc(d time.Duration, fn func()) func() {
@@ -101,6 +106,13 @@ func (c *Clock) add(d time.Duration, call func(func())) {
 		c.mu.Lock()
 	}
 	c.now, c.passed = c.now.Add(end-c.passed), end
+	c.mu.Unlock()
+}
+
+// Sleep lets time pass while the machine sleeps, so that all timers stand still.
+func (c *Clock) Sleep(d time.Duration) {
+	c.mu.Lock()
+	c.now, c.slept = c.now.Add(d), c.slept+d
 	c.mu.Unlock()
 }
 
@@ -273,6 +285,15 @@ func (w *World) Challenge() string {
 // Exchange finishes a sign-in on the computer of the world.
 func (w *World) Exchange(ctx context.Context, challenge, token string) (people.Tokens, error) {
 	return w.Service.Exchange(ctx, challenge, token, w.Computer)
+}
+
+// Follow opens an answer, for tests that look only at its end.
+func (w *World) Follow(ctx context.Context, who people.Subject) (context.Context, func(), error) {
+	a, err := w.Service.Follow(ctx, who)
+	if err != nil {
+		return nil, nil, err
+	}
+	return a.Context, a.Close, nil
 }
 
 // Confirm asks as a use case does before it writes.

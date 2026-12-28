@@ -70,8 +70,8 @@ type Person struct {
 // Family is one sign-in on one computer, with all tokens that came out of it.
 type Family struct {
 	ID, Person string
-	// Computer is a random id that the computer made for itself. It is for the person's
-	// own work and shown to nobody else.
+	// Computer is a label that the computer chose for itself, at random if it does as it
+	// should. It is for the person's own work and shown to nobody else.
 	Computer string
 	Client   string
 	Nonce    string

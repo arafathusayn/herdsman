@@ -121,6 +121,14 @@ func Contract(t *testing.T, open Open) {
 				t.Errorf("%+v\n%+v\n%+v\n%+v\n%+v", i, a, b, f, c)
 			}
 		})
+		dated := bob
+		dated.Undated = false
+		write(t, reopen().Store, func(tx people.Tx) error { return tx.SavePerson(dated) })
+		read(t, reopen().Store, func(v people.View) {
+			if b, ok, err := v.Person("p2"); b.Undated || !ok || err != nil {
+				t.Errorf("the end stays without a date: %+v, %v, %v", b, ok, err)
+			}
+		})
 	})
 	t.Run("a transaction sees its own changes, and an error keeps none", func(t *testing.T) {
 		on := open(t)()

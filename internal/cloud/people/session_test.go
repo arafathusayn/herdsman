@@ -1,6 +1,8 @@
 package people_test
 
 import (
+	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strings"
@@ -74,6 +76,43 @@ func TestSignOut(t *testing.T) {
 		}
 		w.Who(have)
 	})
+}
+
+// leftovers is a store that gives the row of before with its "not found".
+type leftovers struct {
+	people.Store
+	row people.Credential
+}
+
+type leftoversView struct {
+	people.View
+	row people.Credential
+}
+
+func (v leftoversView) Credential(d people.Digest) (people.Credential, bool, error) {
+	c, ok, err := v.View.Credential(d)
+	if !ok {
+		c = v.row
+	}
+	return c, ok, err
+}
+
+func (s leftovers) Read(ctx context.Context, fn func(context.Context, people.View) error) error {
+	return s.Store.Read(ctx, func(ctx context.Context, v people.View) error { return fn(ctx, leftoversView{v, s.row}) })
+}
+
+func TestASignOutWithAnUnknownTokenEndsNobody(t *testing.T) {
+	w, store := world(t)
+	have := w.SignIn("ann")
+	var row people.Credential
+	w.OK(store.Read(ctx, func(_ context.Context, v people.View) (err error) {
+		row, _, err = v.Credential(sha256.Sum256([]byte(have.Access)))
+		return err
+	}))
+	w.Fixture.Store = leftovers{w.Fixture.Store, row}
+	w.Restart(w.Fixture)
+	w.OK(w.SignOut(ctx, "unknown"))
+	w.Who(have)
 }
 
 func TestTheComputer(t *testing.T) {

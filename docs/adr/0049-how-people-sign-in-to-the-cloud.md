@@ -16,7 +16,7 @@ A Cloud belongs to one organisation, and its people have Google Workspace accoun
 
 **Everything ends at the mark**, 24 hours after Google last vouched for the person. A new ID token of the same person and client moves it, together with a live renewal token. It has to be newer than the last one and at most 5 minutes old.
 
-**A sign-in belongs to one computer.** The computer makes a random id for itself and sends it with the exchange. The id stays until the end of the sign-in, and no renewal can change it. The person's own repeats and usage need it, and nobody else sees it.
+**A sign-in belongs to one computer.** The computer makes a random id for itself and sends it with the exchange. The id stays until the end of the sign-in, and no renewal can change it. The Cloud checks only its form, not that it is random. It is a label that counts for this person alone and proves nothing. The person's own repeats and usage need it, and nobody else sees it.
 
 **A sign-out ends one sign-in.** Any of its tokens that the store still knows does it. The answer is the same when there was nothing to end.
 
@@ -32,9 +32,9 @@ An end is compared with the time of the challenge at a sign-in, which is our own
 
 **A restore starts another epoch.** The store makes a random text for it, because the same copy can be restored twice. Sign-ins of another epoch do not count, and neither does what Google issued before the epoch began. The rules here only read the epoch.
 
-**The time here is the time of day at the start of the process, and what has elapsed since.** Nobody can set what has elapsed. The time of day must agree with it to within a minute, however many small differences it took. Otherwise nobody knows the time, and everything that lets somebody in answers "unavailable". An open answer has a timer of its own for the mark, and is checked again each minute.
+**The time here is the time of day at the start of the process, and what has elapsed since.** Nobody can set what has elapsed, and it counts the time that the machine slept. The time of day must agree with it to within a minute in both directions, however many small differences it took. Until both agree, everything that lets somebody in answers "unavailable". An open answer has a timer of its own for the mark, and the store is asked again each minute. Timers stand still while the machine sleeps, so the time is also checked before each part of the answer goes out, without a question to the store.
 
-**An end works with any clock.** If nobody knows the time, the end counts at once, but it gets no date, because a wrong one would stay. It gets its date from the first proof that comes when the time is known again. That proof is refused, and a newer one counts.
+**An end works with any clock.** If nobody knows the time, the end counts at once, but it gets no date, because a wrong one would stay. It gets its date from the first proof that comes when the time is known again. That proof is refused. After that a sign-in counts if its challenge is newer than this date, and a usage token if Google issued it more than a minute after it.
 
 `internal/cloud/people` has these rules and names what it needs: the check of a token, the store, the rights and the waiting work. `peopletest.Contract` is what every store has to pass. `internal/cloud/adapter/googleid` checks Google's tokens. The check of the signature is in `internal/idtoken`, which the daemon's sign-in uses too. What a token has to say stays apart: the daemon takes any provider, one spelling, and `email_verified` only as a boolean.
 
@@ -57,7 +57,7 @@ Two processes on one store would not accept each other's challenges, and an end 
 
 A usage report with a token from before a sign-out everywhere, or from the minute after it, is refused until the computer has a newer one.
 
-When the clock was set or the machine slept for more than a minute, the Cloud answers "unavailable" until the clock agrees again or the process starts anew. Whoever runs it corrects the clock first and then restarts it.
+When somebody sets the clock by more than a minute, the Cloud answers "unavailable" until the clock is right again. If it was wrong when the process started and is corrected later, the process has to start anew. A machine that slept needs neither.
 
 If the clock is set back while the Cloud is off, a sign-in can last longer than 24 hours by as much. A sign-in that last got tokens more than a minute later than the new time does not count.
 

@@ -15,8 +15,10 @@ func (s *Service) SignOut(ctx context.Context, token string) error {
 	var family string
 	// It looks first, so that a stranger causes no write.
 	err := s.o.Store.Read(ctx, func(_ context.Context, v View) error {
-		c, _, err := v.Credential(digest(token))
-		family = c.Family
+		c, ok, err := v.Credential(digest(token))
+		if ok {
+			family = c.Family
+		}
 		return err
 	})
 	if err != nil || family == "" {
@@ -112,37 +114,68 @@ func (s *Service) end(ctx context.Context, id string, change func(context.Contex
 // end in this process cuts it at once; this is for everything else.
 const askAgain = time.Minute
 
-// Follow is for an answer that stays open. Its context ends when the access of the
-// subject ends, whatever the reason. The caller calls the function when it is done.
-func (s *Service) Follow(ctx context.Context, who Subject) (context.Context, context.CancelFunc, error) {
-	ctx, cancel := context.WithCancel(ctx)
+// Answer is an answer that stays open.
+type Answer struct {
+	// Context ends when the access ends, whatever the reason.
+	Context context.Context
+	close   func()
+	may     func() error
+}
+
+// Close is for when the answer is over. It can be called more than once.
+func (a *Answer) Close() { a.close() }
+
+// May has to be asked before each part of the answer goes out. A timer can be late, above
+// all when the machine slept. This looks at the time itself and does not wait for the
+// store. An error also ends the Context.
+func (a *Answer) May() error { return a.may() }
+
+// Follow is for an answer that stays open. The caller closes it.
+func (s *Service) Follow(ctx context.Context, who Subject) (*Answer, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
 	f := &following{who: who, cancel: cancel}
 	s.open.add(f)
 	// The mark has a timer of its own, because a question can wait for a busy store.
-	mark := s.clock.at(who.until, cancel)
-	done := func() {
-		cancel()
-		s.open.drop(f)
-		mark()
-		f.askLater(ctx, nil)
+	mark := s.clock.at(who.until, func() { cancel(refuse(Expired)) })
+	a := &Answer{
+		Context: ctx,
+		close: func() {
+			cancel(nil)
+			s.open.drop(f)
+			mark()
+			f.askLater(ctx, nil)
+		},
+		may: func() error {
+			if _, err := s.inTime(who); err != nil {
+				cancel(err)
+			}
+			return context.Cause(ctx)
+		},
 	}
 	// It is on the list first. An end after this question finds it there.
 	if err := s.watch(ctx, f); err != nil {
-		done()
-		return nil, nil, err
+		a.Close()
+		return nil, err
 	}
-	return ctx, done, nil
+	return a, nil
 }
 
 // watch asks whether the subject still counts, and again until the context ends.
 func (s *Service) watch(ctx context.Context, f *following) error {
+	// Before the store, which can keep this waiting past the end.
+	if _, err := s.inTime(f.who); err != nil {
+		return err
+	}
 	if err := s.o.Store.Read(ctx, func(_ context.Context, v View) error { return s.Confirm(v, f.who) }); err != nil {
 		return err
 	}
 	f.askLater(ctx, func() (stop func()) {
 		return s.o.Clock.AfterFunc(askAgain, func() {
-			if ctx.Err() == nil && s.watch(ctx, f) != nil {
-				f.cancel()
+			if ctx.Err() != nil {
+				return
+			}
+			if err := s.watch(ctx, f); err != nil {
+				f.cancel(err)
 			}
 		})
 	})
@@ -151,7 +184,7 @@ func (s *Service) watch(ctx context.Context, f *following) error {
 
 type following struct {
 	who    Subject
-	cancel context.CancelFunc
+	cancel context.CancelCauseFunc
 	mu     sync.Mutex
 	stop   func() // Takes back the next question.
 }
@@ -183,7 +216,7 @@ func (o *open) cut(which func(Subject) bool) {
 	defer o.mu.Unlock()
 	for f := range o.all {
 		if which(f.who) {
-			f.cancel()
+			f.cancel(refuse(AccessEnded))
 		}
 	}
 }

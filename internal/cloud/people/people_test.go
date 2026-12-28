@@ -3,8 +3,10 @@ package people_test
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -1043,6 +1045,137 @@ func TestAMarkDoesNotWaitForTheStore(t *testing.T) {
 	}
 }
 
+// While a machine sleeps its timers stand still.
+func TestAMachineThatSlept(t *testing.T) {
+	t.Run("no part of an answer goes out after the mark", func(t *testing.T) {
+		w, _ := world(t)
+		have := w.SignIn("ann")
+		who := w.Who(have)
+		w.Clock.Add(have.Mark.Sub(w.Clock.Now()) - 30*time.Second)
+		answer, err := w.Service.Follow(ctx, who)
+		w.OK(err)
+		defer answer.Close()
+		w.OK(answer.May())
+		w.Clock.Sleep(30*time.Second - time.Millisecond)
+		w.OK(answer.May())
+		w.Clock.Sleep(time.Millisecond)
+		if answer.Context.Err() != nil {
+			t.Fatal("a timer rang, so this tests nothing")
+		}
+		// Somebody writes, so whoever asks the store would wait here.
+		writing, free, over := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(over)
+			w.OK(w.Fixture.Store.Write(ctx, func(context.Context, people.Tx) error { close(writing); <-free; return nil }))
+		}()
+		<-writing
+		said := make(chan error, 1)
+		go func() { said <- answer.May() }()
+		select {
+		case err := <-said:
+			w.Refused(err, people.Expired)
+		case <-time.After(10 * time.Second):
+			t.Error("it waits for the store")
+		}
+		if answer.Context.Err() == nil {
+			t.Error("the answer stays open")
+		}
+		close(free)
+		<-over
+	})
+	t.Run("the next question sees the time before the store", func(t *testing.T) {
+		w, _ := world(t)
+		have := w.SignIn("ann")
+		who := w.Who(have)
+		w.Clock.Add(have.Mark.Sub(w.Clock.Now()) - 90*time.Second)
+		answer, err := w.Service.Follow(ctx, who)
+		w.OK(err)
+		defer answer.Close()
+		w.Clock.Sleep(90 * time.Second)
+		writing, free, over := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(over)
+			w.OK(w.Fixture.Store.Write(ctx, func(context.Context, people.Tx) error { close(writing); <-free; return nil }))
+		}()
+		<-writing
+		// The timer of the mark is 90 seconds late, and this one comes first.
+		go w.Clock.Add(time.Minute)
+		select {
+		case <-answer.Context.Done():
+		case <-time.After(10 * time.Second):
+			t.Error("the answer stays open while the store is busy")
+		}
+		close(free)
+		<-over
+	})
+	t.Run("it needs no restart, and what is in time goes on", func(t *testing.T) {
+		w, _ := world(t)
+		have := w.SignIn("ann")
+		answer, err := w.Service.Follow(ctx, w.Who(have))
+		w.OK(err)
+		defer answer.Close()
+		w.Clock.Sleep(3 * time.Hour)
+		w.OK(answer.May())
+		_, err = w.Authenticate(ctx, have.Access)
+		w.Refused(err, people.Expired)
+		have, err = w.Renew(ctx, have.Renewal)
+		w.OK(err)
+		w.OK(w.EndAccess(ctx, w.Who(have).Person()))
+		w.Refused(answer.May(), people.AccessEnded)
+		w.Clock.Add(time.Second)
+		w.SignIn("ann")
+	})
+	t.Run("a clock that was set as well is noticed", func(t *testing.T) {
+		w, _ := world(t)
+		have := w.SignIn("ann")
+		answer, err := w.Service.Follow(ctx, w.Who(have))
+		w.OK(err)
+		defer answer.Close()
+		w.Clock.Sleep(3 * time.Hour)
+		w.Clock.Correct(-2 * time.Minute)
+		if err := answer.May(); !errors.Is(err, people.ErrClock) || answer.Context.Err() == nil {
+			t.Error(err)
+		}
+		_, err = w.Renew(ctx, have.Renewal)
+		if !errors.Is(err, people.ErrClock) {
+			t.Error(err)
+		}
+		w.Clock.Correct(2 * time.Minute)
+		_, err = w.Renew(ctx, have.Renewal)
+		w.OK(err)
+	})
+}
+
+func TestWhatAnAnswerSaysAtItsEnd(t *testing.T) {
+	w, _ := world(t)
+	who := w.Who(w.SignIn("ann"))
+	open := func(ctx context.Context) *people.Answer {
+		answer, err := w.Service.Follow(ctx, who)
+		w.OK(err)
+		return answer
+	}
+	closed := open(ctx)
+	closed.Close()
+	if err := closed.May(); !errors.Is(err, context.Canceled) {
+		t.Error("a part goes out after the close:", err)
+	}
+	theirs, leave := context.WithCancel(ctx)
+	left := open(theirs)
+	defer left.Close()
+	leave()
+	if err := left.May(); !errors.Is(err, context.Canceled) {
+		t.Error("a part goes to somebody who left:", err)
+	}
+	// The end comes from another process, and the next question to the store finds it.
+	asked := open(ctx)
+	defer asked.Close()
+	w.Restart(w.Fixture)
+	w.OK(w.Remove(ctx, who.Person()))
+	w.OK(asked.May())
+	w.Clock.Add(time.Minute)
+	w.Refused(asked.May(), people.PersonRemoved)
+}
+
 func TestADoneAnswerLeavesNoTimer(t *testing.T) {
 	w, _ := world(t)
 	who := w.Who(w.SignIn("ann"))
@@ -1084,9 +1217,9 @@ func TestATimerWaitsAtLeastAMillisecond(t *testing.T) {
 	proof.Expires = w.Clock.Now().Add(-people.Tolerance + 10*time.Microsecond)
 	who, err := s.AuthenticateUsage(ctx, w.Google.Token(proof))
 	w.OK(err)
-	_, done, err := s.Follow(ctx, who)
+	answer, err := s.Follow(ctx, who)
 	w.OK(err)
-	done()
+	answer.Close()
 	if clock.least != time.Millisecond {
 		t.Errorf("a timer of %v", clock.least)
 	}
@@ -1259,6 +1392,12 @@ func TestNoTokenIsStoredOrPrinted(t *testing.T) {
 	_, again := w.Renew(ctx, have.Renewal)
 	_, bad := w.Exchange(ctx, "a-challenge", "a-token")
 	all := fmt.Sprintf("%+v %#v %v %s %+v %v %v", have, have, []people.Tokens{next}, &next, w.Google, again, bad)
+	inJSON, err := json.Marshal(map[string]any{"one": have, "more": []*people.Tokens{&next}})
+	w.OK(err)
+	var log strings.Builder
+	slog.New(slog.NewJSONHandler(&log, nil)).Info("x", "one", have, "more", &next)
+	slog.New(slog.NewTextHandler(&log, nil)).Info("x", "one", have, "more", &next)
+	all += string(inJSON) + log.String()
 	live := w.SignIn("bob")
 	w.OK(store.Read(ctx, func(_ context.Context, v people.View) error {
 		fmt.Fprintf(&seen, "%+v", v)

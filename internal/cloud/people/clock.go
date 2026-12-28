@@ -6,31 +6,16 @@ import "time"
 type Clock interface {
 	// Now is the time of day, which somebody can set.
 	Now() time.Time
-	// Elapsed grows evenly from a moment that does not matter. Nobody can set it.
+	// Elapsed grows evenly from a moment that does not matter, also while the machine
+	// sleeps. Nobody can set it.
 	Elapsed() time.Duration
-	// AfterFunc calls fn once, when this much has elapsed, unless stop comes first.
+	// AfterFunc calls fn once, when this much has passed, unless stop comes first. A
+	// timer may stand still while the machine sleeps, and then it is late.
 	AfterFunc(d time.Duration, fn func()) (stop func())
 }
 
-// SystemClock is the clock of the machine.
-type SystemClock struct{}
-
-var begin = time.Now()
-
-// Now implements Clock.
-func (SystemClock) Now() time.Time { return time.Now() }
-
-// Elapsed implements Clock.
-func (SystemClock) Elapsed() time.Duration { return time.Since(begin) }
-
-// AfterFunc implements Clock.
-func (SystemClock) AfterFunc(d time.Duration, fn func()) func() {
-	timer := time.AfterFunc(d, fn)
-	return func() { timer.Stop() }
-}
-
-// ErrClock says that the clock of the machine was set, or that the machine slept, so that
-// nobody knows the time. It is an ErrUnavailable.
+// ErrClock says that somebody set the clock of the machine, so that nobody knows the time.
+// It lasts until the clock is right again. It is an ErrUnavailable.
 var ErrClock error = clockError{}
 
 type clockError struct{}
@@ -61,7 +46,8 @@ func (s steady) now() (time.Time, error) {
 	return now.Truncate(time.Millisecond), nil
 }
 
-// at calls fn at this time, whatever becomes of the time of day.
+// at calls fn at this time, whatever becomes of the time of day, or later if the machine
+// sleeps.
 func (s steady) at(t time.Time, fn func()) (stop func()) {
 	return s.clock.AfterFunc(max(t.Sub(s.start.Add(s.clock.Elapsed())), time.Millisecond), fn)
 }

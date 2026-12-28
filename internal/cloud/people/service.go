@@ -54,6 +54,10 @@ func (Tokens) String() string { return "tokens" }
 // GoString does the same for %#v.
 func (Tokens) GoString() string { return "tokens" }
 
+// MarshalText does the same for JSON, and so for a log in JSON. An answer that has to
+// carry the tokens names them one by one.
+func (Tokens) MarshalText() ([]byte, error) { return []byte("tokens"), nil }
+
 // Challenge begins a sign-in. It is stored nowhere, so asking for many costs nothing.
 func (s *Service) Challenge() (string, error) {
 	now, err := s.clock.now()
@@ -474,18 +478,27 @@ func (s *Service) authenticateUsage(ctx context.Context, token string) (Subject,
 	return out, nil
 }
 
-// Confirm says whether a subject still counts. A use case calls it in the transaction
-// that writes its result, because the request can have begun before an end.
-func (s *Service) Confirm(v View, who Subject) error {
+// inTime gives the time, if this is somebody and their time is not over.
+func (s *Service) inTime(who Subject) (time.Time, error) {
 	if who.person == "" {
-		return refuse(NotPresent)
+		return time.Time{}, refuse(NotPresent)
 	}
 	now, err := s.clock.now()
 	if err != nil {
-		return err
+		return now, err
 	}
 	if !now.Before(who.until) {
-		return refuse(Expired)
+		return now, refuse(Expired)
+	}
+	return now, nil
+}
+
+// Confirm says whether a subject still counts. A use case calls it in the transaction
+// that writes its result, because the request can have begun before an end.
+func (s *Service) Confirm(v View, who Subject) error {
+	now, err := s.inTime(who)
+	if err != nil {
+		return err
 	}
 	inst, err := installation(v)
 	if err != nil {
