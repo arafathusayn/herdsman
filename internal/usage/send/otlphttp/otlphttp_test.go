@@ -84,8 +84,9 @@ func TestNoErrorNamesTheAddressOrTheToken(t *testing.T) {
 	untrusted := httptest.NewTLSServer(http.NotFoundHandler())
 	defer untrusted.Close()
 	cutOff := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Length", "100")
-		_, _ = w.Write([]byte("short"))
+		if c, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			_ = c.Close()
+		}
 	}))
 	defer cutOff.Close()
 	for want, endpoint := range map[string]string{
@@ -169,5 +170,47 @@ func TestASuccessThatCannotBeReadIsUnclear(t *testing.T) {
 			t.Errorf("%s: %+v, %v", name, got, err)
 		}
 		server.Close()
+	}
+}
+
+// afterHeaders calls do when the answer has begun.
+type afterHeaders struct {
+	http.RoundTripper
+	do func()
+}
+
+func (a afterHeaders) RoundTrip(r *http.Request) (*http.Response, error) {
+	defer a.do()
+	return a.RoundTripper.RoundTrip(r)
+}
+
+// The rest of the answer could have said that events were left out.
+func TestASuccessThatIsCutOffIsUnclear(t *testing.T) {
+	goOn := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		_, _ = w.Write([]byte("short"))
+		if r.URL.Path == "/slow/v1/logs" {
+			_ = http.NewResponseController(w).Flush()
+			<-goOn
+		}
+	}))
+	defer server.Close()
+	defer close(goOn)
+	e, err := New(server.URL, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.Export(t.Context(), token, nil); err != nil || got.Status != 200 || !got.Unclear {
+		t.Errorf("%+v, %v", got, err)
+	}
+	// Whoever ends the request themselves learns nothing about the address.
+	if e, err = New(server.URL+"/slow", time.Now); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	e.client.Transport = afterHeaders{e.client.Transport, cancel}
+	if got, err := e.Export(ctx, token, nil); !errors.Is(err, context.Canceled) || got.Unclear {
+		t.Errorf("%+v, %v", got, err)
 	}
 }

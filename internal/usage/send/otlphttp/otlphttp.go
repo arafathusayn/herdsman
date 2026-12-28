@@ -93,14 +93,16 @@ func (e *Exporter) Export(ctx context.Context, token string, events []usage.Even
 		return send.Answer{}, errors.New("the reports cannot be written as JSON")
 	}
 	got, err := otlp.Post(ctx, e.client, e.target, http.Header{"Authorization": {"Bearer " + token}}, body)
-	// A refusal counts without the rest of it. A success can have left events out.
-	if err != nil && (got.Status == 0 || got.OK()) {
+	switch {
+	case err != nil && got.Status == 0:
 		return send.Answer{}, noAnswer(err)
+	case err != nil && got.OK() && ctx.Err() != nil:
+		return send.Answer{}, noAnswer(ctx.Err()) // It is not the address that cut it off.
 	}
 	answer := send.Answer{Status: got.Status, RetryAfter: e.retryAfter(got.Header.Get("Retry-After"))}
-	if got.OK() {
-		n, err := rejected(got.Body)
-		answer.Rejected, answer.Unclear = n, err != nil || got.Cut
+	if got.OK() { // A refusal counts without the rest of it. A success can have left events out.
+		n, unread := rejected(got.Body)
+		answer.Rejected, answer.Unclear = n, err != nil || unread != nil || got.Cut
 	}
 	return answer, nil
 }
