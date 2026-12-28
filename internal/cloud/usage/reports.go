@@ -19,7 +19,7 @@ type Report struct {
 	Fact Fact
 }
 
-// Fact is what a report says: Active, Limit or Tokens.
+// Fact is what a report says: Active, Limit or Tokens, and not a pointer to one.
 type Fact interface {
 	good(at time.Time) bool
 	// join adds another copy of the fact, and says whether it can be one.
@@ -34,9 +34,11 @@ type Active struct{}
 type Limit struct {
 	Service string
 	Account Account
-	Name    string        // empty when not given
-	Window  time.Duration // 0 when not given
-	Used    *float64      // percentage; nil when not given
+	// Name is empty when not given. It can be of any length, because rc.1 takes it from
+	// the AI tool as it is, and would lose a reading that is refused.
+	Name   string
+	Window time.Duration // 0 when not given
+	Used   *float64      // percentage; nil when not given
 	// ResetsAt is when the limit begins anew, and zero when not given.
 	ResetsAt time.Time
 	// Applies is false when the service says that the account does not have this limit.
@@ -54,7 +56,7 @@ type Tokens struct {
 func (Active) good(time.Time) bool { return true }
 
 func (l Limit) good(at time.Time) bool {
-	return name(l.Service) && l.Account.good() && optional(l.Name) && l.Window >= 0 &&
+	return name(l.Service) && l.Account.good() && printable(l.Name) && l.Window >= 0 &&
 		(l.Used == nil || *l.Used >= 0 && *l.Used <= maxPercent) &&
 		(l.ResetsAt.IsZero() || l.ResetsAt.After(at) && l.ResetsAt.UTC().Year() <= 9999)
 }
@@ -91,10 +93,24 @@ var ErrFact = errors.New("usage: this cannot be right")
 
 // Check says whether the report can be right.
 func (r Report) Check() error {
-	if !name(r.ID) || !r.Time.After(time.Unix(0, 0)) || r.Time.UTC().Year() > 9999 || r.Fact == nil || !r.Fact.good(r.Time) {
+	switch r.Fact.(type) {
+	case Active, Limit, Tokens:
+	default:
+		return ErrFact
+	}
+	if !name(r.ID) || !r.Time.After(time.Unix(0, 0)) || r.Time.UTC().Year() > 9999 || !r.Fact.good(r.Time) {
 		return ErrFact
 	}
 	return nil
+}
+
+func (r Report) cut() Report {
+	r.Time = cut(r.Time)
+	if l, is := r.Fact.(Limit); is && !l.ResetsAt.IsZero() {
+		l.ResetsAt = cut(l.ResetsAt)
+		r.Fact = l
+	}
+	return r
 }
 
 // Kept is what is known of one report of one person, however often and in whatever
@@ -112,7 +128,7 @@ type Kept struct {
 
 // add returns the report with one more copy, and whether that changed anything.
 func (k Kept) add(r Report) (Kept, bool) {
-	seen, changed := see(k.Seen, r.Time.UTC())
+	seen, changed := see(k.Seen, r.Time)
 	k.Seen = seen
 	if k.SetAside {
 		return k, changed
@@ -144,7 +160,8 @@ func see(seen []time.Time, at time.Time) ([]time.Time, bool) {
 	return seen, false
 }
 
-// ReportStore keeps the reports.
+// ReportStore keeps the reports. All times in them are whole milliseconds in UTC, and
+// a Window is a whole length of time in nanoseconds.
 type ReportStore interface {
 	// WriteReports runs one change: all of it is kept, or nothing. When it returns nil,
 	// a stop of the machine loses nothing. Every error means that the same can be tried
@@ -179,7 +196,7 @@ func (r *Reports) Keep(ctx context.Context, person string, reports []Report) (re
 	good := make([]Report, 0, len(reports))
 	for _, report := range reports {
 		if report.Check() == nil {
-			good = append(good, report)
+			good = append(good, report.cut())
 		}
 	}
 	if len(good) > 0 {
@@ -204,7 +221,7 @@ func keep(tx ReportTx, person string, report Report) error {
 	if found {
 		kept, changed = kept.add(report)
 	} else {
-		kept = Kept{Person: person, ID: report.ID, Fact: report.Fact, Seen: []time.Time{report.Time.UTC()}}
+		kept = Kept{Person: person, ID: report.ID, Fact: report.Fact, Seen: []time.Time{report.Time}}
 	}
 	if !changed {
 		return nil

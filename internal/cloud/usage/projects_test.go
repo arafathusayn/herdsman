@@ -1,9 +1,11 @@
 package usage_test
 
 import (
+	"context"
 	"fmt"
 	"math/rand/v2"
 	"slices"
+	"sort"
 	"testing"
 	"time"
 
@@ -29,15 +31,26 @@ func newCloud() *cloud {
 	return c
 }
 
-// exact is the clock of a computer that is right.
-var exact = usage.Clock{Sent: monday, Received: monday, Server: monday}
-
+// work is dated by an answer of the Cloud at midnight that took no time, so its times are
+// those of the day.
 func work(first, last time.Duration, total int64) usage.Record {
 	return usage.Record{
-		Series:  usage.Series{Session: "s", Service: "claude", Model: "m", Day: monday, Project: "p", Membership: 1, Repository: "r", Link: 1},
+		Series:  usage.Series{Session: "s", Service: "claude", Model: "m", Day: monday, Project: "p", Membership: 1, Repository: "r", Link: 1, Run: "1"},
 		Account: usage.Company, Tally: usage.Tally{Counts: usage.Counts{usage.Total: total}, Complete: true},
-		First: monday.Add(first), Last: monday.Add(last), Clock: exact,
+		Sample: usage.Sample{Server: monday}, First: first, Last: last,
 	}
+}
+
+// A clock can be wrong by one part in 2,000. startsAt is the first time that surely is
+// not before another, and endsBefore the last one that surely is.
+func startsAt(at time.Duration) time.Duration {
+	return time.Duration(sort.Search(int(2*at), func(e int) bool { return e-e/2000 >= int(at) }))
+}
+
+func endsBefore(at time.Duration) time.Duration {
+	return time.Duration(sort.Search(int(at), func(e int) bool {
+		return monday.Add(time.Duration(e+e/2000)+2*time.Millisecond-1).Truncate(time.Millisecond).Sub(monday) >= at
+	}) - 1)
 }
 
 func with(r usage.Record, change func(*usage.Record)) usage.Record { change(&r); return r }
@@ -90,6 +103,10 @@ func TestTheOrderOfRecordsDoesNotMatter(t *testing.T) {
 		{"two computers are 250", []sent{{mac, work(9*hour, 10*hour, 100)}, {pc, work(9*hour, 11*hour, 150)}, {mac, work(9*hour, 10*hour, 100)}, {pc, work(9*hour, 9*hour, 1)}}, "[{p [{ann [{claude company map[total:250] true}] 0}] [{claude company map[total:250] true}]}]"},
 		{"two accounts are set aside", []sent{{mac, work(9*hour, 10*hour, 100)}, {mac, personal}, {mac, work(9*hour, 11*hour, 150)}}, "[{p [{ann [] 1}] []}]"},
 		{"refused ones leave no trace", []sent{{mac, work(9*hour, 10*hour, 100)}, {mac, work(5*hour, 11*hour, 150)}, {mac, work(9*hour, 21*hour, 900)}}, "[{p [{ann [{claude company map[total:100] true}] 0}] [{claude company map[total:100] true}]}]"},
+		{"two samples in one run are set aside", []sent{{mac, work(9*hour, 10*hour, 100)}, {mac, with(work(9*hour, 10*hour, 100), func(r *usage.Record) { r.Sample.Took = time.Millisecond })}, {mac, work(9*hour, 11*hour, 150)}}, "[{p [{ann [] 1}] []}]"},
+		{"two runs are 250", []sent{{mac, work(9*hour, 10*hour, 100)}, {mac, with(work(1*hour, 2*hour, 150), func(r *usage.Record) {
+			r.Run, r.Sample.Server = "2", monday.Add(9*hour)
+		})}, {mac, work(9*hour, 10*hour, 100)}}, "[{p [{ann [{claude company map[total:250] true}] 0}] [{claude company map[total:250] true}]}]"},
 	} {
 		for _, order := range permutations(c.all) {
 			cloud := newCloud()
@@ -110,7 +127,7 @@ func TestTheEarliestStartDecidesWhoSeesASeries(t *testing.T) {
 	for _, order := range permutations([]usage.Record{work(9*hour, 10*hour, 100), work(8*hour, 10*hour, 100), work(9*hour, 11*hour, 150)}) {
 		c := newCloud()
 		c.send(t, mac, order...)
-		for since, want := range map[time.Duration]int{8 * hour: 1, 8*hour + 1: 0} {
+		for since, want := range map[time.Duration]int{8*hour - 8*hour/2000: 1, 8*hour - 8*hour/2000 + time.Millisecond: 0} {
 			got, err := c.Ask(ctx, "p", usage.Question{May: usage.Filter{Projects: map[string]time.Time{"p": monday.Add(since)}}, In: week})
 			if err != nil || len(got) != want {
 				t.Errorf("an admin since %v: %v, %v", since, got, err)
@@ -131,13 +148,16 @@ func TestAMoveAtNoon(t *testing.T) {
 		}
 		c.SetMembership("q", "ann", 1, usage.Interval{From: monday.Add(12 * hour)})
 		c.SetLink("q", "r", 1, usage.Interval{From: monday.Add(12 * hour)})
-		c.want(t, usage.Accepted, work(9*hour, 12*hour-1, 100))
-		c.want(t, usage.Outside, work(9*hour, 12*hour, 101))
+		c.want(t, usage.Accepted, work(9*hour, endsBefore(12*hour), 100))
+		c.want(t, usage.Outside, work(9*hour, endsBefore(12*hour)+1, 101))
+		// The same numbers over a longer time are not what was accepted.
+		c.want(t, usage.Outside, work(9*hour, 15*hour, 100))
+		c.want(t, usage.Outside, work(5*hour, 10*hour, 100))
 		c.want(t, usage.Outside, work(9*hour, 15*hour, 150))
 		c.want(t, usage.Outside, work(13*hour, 15*hour, 150))
 		in := func(r *usage.Record) { r.Project = "q" }
-		c.want(t, usage.Outside, with(work(12*hour-1, 15*hour, 50), in))
-		c.want(t, usage.Accepted, with(work(12*hour, 15*hour, 50), in))
+		c.want(t, usage.Outside, with(work(startsAt(12*hour)-1, 15*hour, 50), in))
+		c.want(t, usage.Accepted, with(work(startsAt(12*hour), 15*hour, 50), in))
 		if p, q := c.total(t, "p"), c.total(t, "q"); p != 100 || q != 50 {
 			t.Errorf("%s moved: p has %d and q has %d", moved, p, q)
 		}
@@ -167,12 +187,14 @@ func TestEachGenerationIsAnother(t *testing.T) {
 
 func TestSevenDaysLateAndNoMore(t *testing.T) {
 	c := newCloud()
-	c.now = monday.Add(10*hour + 7*24*hour)
+	c.now = monday.Add(10*hour + 10*hour/2000 + time.Millisecond + 7*24*hour)
 	c.want(t, usage.Accepted, work(9*hour, 10*hour, 100))
-	c.want(t, usage.Late, work(9*hour, 10*hour-1, 150))
+	c.want(t, usage.Late, work(9*hour, 10*hour-time.Millisecond, 150))
 	c.now = c.now.AddDate(0, 1, 0)
 	c.want(t, usage.Late, work(9*hour, 11*hour, 150))
-	// The first answer got lost. The numbers are counted already, and stay.
+	c.want(t, usage.Late, work(9*hour, 11*hour, 100))
+	c.want(t, usage.Late, work(8*hour, 10*hour, 100))
+	// The first answer got lost. All of this is counted already, and stays.
 	c.want(t, usage.Accepted, work(9*hour, 10*hour, 100))
 	c.want(t, usage.Accepted, work(9*hour, 9*hour, 60))
 	c.SetLink("p", "r", 1, usage.Interval{From: monday, To: monday})
@@ -184,86 +206,257 @@ func TestSevenDaysLateAndNoMore(t *testing.T) {
 
 func TestWorkAfterNowIsRefused(t *testing.T) {
 	c := newCloud()
-	c.want(t, usage.Accepted, work(9*hour, 20*hour, 100))
-	c.want(t, usage.Ahead, work(9*hour, 20*hour+1, 150))
+	last := startsAt(20*hour + time.Millisecond)
+	c.want(t, usage.Accepted, work(9*hour, last-1, 100))
+	c.want(t, usage.Ahead, work(9*hour, last, 150))
 }
 
-// Whatever the clock of a computer says and however slow the answer was: the work after
-// joining counts, and work from before it never does.
-func TestAClockThatIsWrongNeedsNoTolerance(t *testing.T) {
+// At ten the calendar of the computer is five minutes fast, and later it is set right.
+// Nothing of that is in a record: two hours and a minute after the answer is after noon.
+func TestSettingTheCalendarMovesNoWork(t *testing.T) {
+	c := newCloud()
+	c.SetLink("p", "r", 1, usage.Interval{From: monday.Add(6 * hour), To: monday.Add(12 * hour)})
+	since := func(first, last time.Duration) usage.Record {
+		return with(work(first, last, 5), func(r *usage.Record) { r.Sample.Server = monday.Add(10 * hour) })
+	}
+	c.want(t, usage.Outside, since(2*hour+time.Minute, 2*hour+2*time.Minute))
+	c.want(t, usage.Accepted, since(hour, hour+time.Minute))
+}
+
+// computer keeps to the rules for a Sample. Its clock runs up to one part in 2,000 too
+// fast or too slow, and stands still while it sleeps.
+type computer struct {
+	now      time.Time // the true time, which it does not know
+	mono     time.Duration
+	pace     float64
+	run      int
+	sampled  bool
+	sample   usage.Sample
+	answered time.Duration
+}
+
+func (c *computer) pass(d time.Duration) {
+	c.now, c.mono = c.now.Add(d), c.mono+time.Duration(float64(d)*c.pace)
+}
+
+// broken is sleep, a restart, or a calendar that was set.
+func (c *computer) broken(d time.Duration) { c.now, c.sampled = c.now.Add(d), false }
+
+func (c *computer) ask(there, back time.Duration) {
+	asked := c.mono
+	c.pass(there)
+	c.sample.Server = c.now.Truncate(time.Millisecond)
+	c.pass(back)
+	c.sample.Took, c.answered = (c.mono - asked + time.Millisecond - 1).Truncate(time.Millisecond), c.mono
+	c.run, c.sampled = c.run+1, true
+}
+
+// The work after joining counts at once, however slow the answer was. What is accepted
+// was really inside the membership, whatever happens to the computer.
+func TestADateIsNeverWrongOnAComputerThatKeepsToTheRules(t *testing.T) {
 	rng := rand.New(rand.NewPCG(3, 4))
 	span := func(most time.Duration) time.Duration { return time.Duration(rng.Int64N(int64(most) + 1)) }
-	accepted, refused := 0, 0
-	for range 20000 {
+	accepted, refused, undated := 0, 0, 0
+	for range 5000 {
 		c := newCloud()
-		joined := monday.Add(8*hour + span(hour))
-		c.SetMembership("p", "ann", 1, usage.Interval{From: joined})
-		// The computer hears of it. All these are true times, and wrong moves them.
-		wrong := span(2*hour) - hour
-		server := joined.Add(span(time.Second))
-		sent, received := server.Add(-span(10*time.Second)), server.Add(span(10*time.Second))
-		clock := usage.Clock{Sent: sent.Add(wrong), Received: received.Add(wrong), Server: server}
-		send := func(first, last time.Time) usage.Verdict {
-			r := work(0, 0, 100)
-			r.First, r.Last, r.Clock = first.Add(wrong), last.Add(wrong), clock
-			c.now = last.Add(span(time.Minute))
-			return c.send(t, mac, r)[0]
-		}
-		first := received.Add(span(time.Minute))
-		if got := send(first, first.Add(span(hour))); got != usage.Accepted {
-			t.Fatalf("work after joining is %s; wrong by %v", got, wrong)
-		}
-		// Near the moment of joining the answer can be no, and never a wrong yes.
-		first = joined.Add(span(30*time.Second) - 15*time.Second)
-		c = newCloud()
-		c.SetMembership("p", "ann", 1, usage.Interval{From: joined})
-		switch got := send(first, first.Add(hour)); {
-		case got == usage.Accepted && first.Before(joined):
-			t.Fatalf("work from %v before joining is accepted; wrong by %v", joined.Sub(first), wrong)
-		case got == usage.Accepted:
-			accepted++
-		default:
-			refused++
+		joined := monday.Add(8*hour + span(hour)).Truncate(time.Millisecond)
+		left := joined.Add(hour + span(4*hour)).Truncate(time.Millisecond)
+		c.SetMembership("p", "ann", 1, usage.Interval{From: joined, To: left})
+		pc := &computer{now: joined.Add(span(time.Second)), pace: 1 + (rng.Float64()*2-1)/2000}
+		pc.ask(0, span(30*time.Second))
+		for i := range 12 {
+			pc.pass(span(time.Minute))
+			first, from := pc.now, pc.mono
+			pc.pass(span(20 * time.Minute))
+			switch {
+			case !pc.sampled:
+				undated++
+			default:
+				r := with(work(from-pc.answered, pc.mono-pc.answered, 1), func(r *usage.Record) {
+					r.Session, r.Run, r.Sample = fmt.Sprint(i), fmt.Sprint(pc.run), pc.sample
+				})
+				c.now = pc.now.Add(span(time.Minute))
+				inside := !first.Before(joined) && pc.now.Before(left)
+				switch got := c.send(t, mac, r)[0]; {
+				case i == 0 && got != usage.Accepted:
+					t.Fatalf("the first work after joining is %s", got)
+				case got == usage.Accepted && !inside:
+					t.Fatalf("work from %v to %v is accepted in %v to %v", first, pc.now, joined, left)
+				case got == usage.Accepted:
+					accepted++
+				case got == usage.Outside:
+					refused++
+				default:
+					t.Fatalf("work is %s", got)
+				}
+			}
+			switch rng.IntN(4) {
+			case 0:
+				pc.broken(span(2 * hour))
+			case 1:
+				pc.ask(span(15*time.Second), span(15*time.Second))
+			}
 		}
 	}
-	if accepted == 0 || refused == 0 {
-		t.Errorf("%d accepted and %d refused near the moment", accepted, refused)
+	if accepted == 0 || refused == 0 || undated == 0 {
+		t.Errorf("%d accepted, %d refused, %d without a date", accepted, refused, undated)
 	}
 }
 
-// The same for the end: a yes is never wrong, however slow the answer was.
-func TestTheEndOfAnIntervalNeedsNoToleranceEither(t *testing.T) {
+// This is the limit of the rules: a computer that sleeps and goes on with its old sample
+// dates its work too early, and nothing in the record shows it.
+func TestTheCloudCannotSeeABrokenRun(t *testing.T) {
 	c := newCloud()
 	c.SetMembership("p", "ann", 1, usage.Interval{From: monday.Add(6 * hour), To: monday.Add(12 * hour)})
-	slow := func(r *usage.Record) {
-		r.Clock = usage.Clock{Sent: monday.Add(7 * hour), Received: monday.Add(7*hour + time.Minute), Server: monday.Add(7*hour + time.Minute)}
-	}
-	c.want(t, usage.Outside, with(work(9*hour, 12*hour-time.Minute, 100), slow))
-	c.want(t, usage.Accepted, with(work(9*hour, 12*hour-time.Minute-1, 100), slow))
-	// About now the slow answer is no reason to refuse.
+	pc := &computer{now: monday.Add(10 * hour), pace: 1}
+	pc.ask(0, 0)
+	pc.broken(3 * hour)
+	c.want(t, usage.Accepted, with(work(0, 0, 5), func(r *usage.Record) { r.Sample = pc.sample }))
+}
+
+// A slow answer makes the Cloud careful about the end of an interval, and is no reason to
+// refuse work as after now.
+func TestASlowAnswer(t *testing.T) {
+	c := newCloud()
+	c.SetMembership("p", "ann", 1, usage.Interval{From: monday.Add(6 * hour), To: monday.Add(12 * hour)})
+	slow := func(r *usage.Record) { r.Sample.Took = time.Minute }
+	c.want(t, usage.Outside, with(work(9*hour, endsBefore(12*hour-time.Minute)+1, 100), slow))
+	c.want(t, usage.Accepted, with(work(9*hour, endsBefore(12*hour-time.Minute), 100), slow))
 	c = newCloud()
 	c.want(t, usage.Accepted, with(work(9*hour, 20*hour, 100), slow))
+	// Work can have ended up to a minute later than it says, and late is what surely is.
+	late := monday.Add(10*hour + 10*hour/2000 + time.Minute + time.Millisecond + 7*24*hour)
+	c.now = late
+	c.want(t, usage.Accepted, with(work(9*hour, 10*hour, 100), func(r *usage.Record) { r.Session, r.Sample.Took = "t", time.Minute }))
+	c.now = late.Add(1)
+	c.want(t, usage.Late, with(work(9*hour, 10*hour, 100), func(r *usage.Record) { r.Session, r.Sample.Took = "u", time.Minute }))
+}
+
+// The answer came at half past eleven in the evening. Work is found under the day that it
+// has by the Cloud's clock, and a record with the day of a wrong calendar is refused.
+func TestTheDayIsTheCloudsDay(t *testing.T) {
+	c := newCloud()
+	c.now = monday.Add(26 * hour)
+	since := func(first, last time.Duration, at time.Time, session string) usage.Record {
+		return with(work(first, last, 100), func(r *usage.Record) {
+			r.Session, r.Sample.Server, r.Day = session, monday.Add(23*hour+30*time.Minute), at
+		})
+	}
+	tuesday, half := monday.AddDate(0, 0, 1), 30*time.Minute
+	c.want(t, usage.Accepted, since(0, half-1, monday, "a"))
+	c.want(t, usage.Accepted, since(half, hour, tuesday, "b"))
+	c.want(t, usage.Unreadable, since(half-1, hour, monday, "c"))
+	c.want(t, usage.Unreadable, since(half-1, hour, tuesday, "c"))
+	for name, day := range map[string]time.Time{"an hour behind": monday, "two days behind": tuesday.AddDate(0, 0, -2), "years behind": tuesday.AddDate(-6, 0, 0), "years ahead": tuesday.AddDate(9, 0, 0)} {
+		if got := c.send(t, mac, since(half, hour, day, "d")); got[0] != usage.Unreadable {
+			t.Errorf("%s: %s", name, got[0])
+		}
+	}
+	for from, want := range []int64{100, 100, 0} {
+		in := usage.Period{From: monday.AddDate(0, 0, from), To: monday.AddDate(0, 0, from+1)}
+		got, err := c.Ask(ctx, "p", usage.Question{May: all, In: in})
+		sum := int64(0)
+		if len(got) > 0 {
+			sum = got[0].Tokens[0].Counts[usage.Total]
+		}
+		if err != nil || sum != want {
+			t.Errorf("day %d has %d, %v", from, sum, err)
+		}
+	}
+}
+
+// exactStore refuses every time that a store of whole milliseconds would change.
+type exactStore struct {
+	*memory.Store
+	t *testing.T
+}
+
+type exactReports struct {
+	usage.ReportTx
+	t *testing.T
+}
+
+type exactProjects struct {
+	usage.ProjectTx
+	t *testing.T
+}
+
+func exact(t *testing.T, times ...time.Time) {
+	t.Helper()
+	for _, at := range times {
+		if at.Location() != time.UTC || !at.Equal(at.Truncate(time.Millisecond)) {
+			t.Errorf("a store gets %v", at)
+		}
+	}
+}
+
+func (x exactStore) WriteReports(ctx context.Context, do func(usage.ReportTx) error) error {
+	return x.Store.WriteReports(ctx, func(tx usage.ReportTx) error { return do(exactReports{tx, x.t}) })
+}
+
+func (x exactStore) WriteProjects(ctx context.Context, do func(usage.ProjectTx) error) error {
+	return x.Store.WriteProjects(ctx, func(tx usage.ProjectTx) error { return do(exactProjects{tx, x.t}) })
+}
+
+func (x exactReports) PutReport(k usage.Kept) error {
+	exact(x.t, k.Seen...)
+	if l, is := k.Fact.(usage.Limit); is {
+		exact(x.t, l.ResetsAt)
+	}
+	return x.ReportTx.PutReport(k)
+}
+
+func (x exactProjects) PutEntry(e usage.Entry) error {
+	exact(x.t, e.Day, e.First, e.Last, e.Sample.Server)
+	return x.ProjectTx.PutEntry(e)
+}
+
+func TestAStoreGetsWholeMilliseconds(t *testing.T) {
+	east := time.FixedZone("east", 6*3600)
+	c := newCloud()
+	store := exactStore{c.Store, t}
+	r := usage.NewReports(store)
+	limit := reading("l", hour+1234567, 5, 90*hour+7654321)
+	limit.Time = limit.Time.In(east)
+	again := reading("l", 30*hour+999999, 5, 90*hour+7654321)
+	keep(t, r, "ann", limit, again, limit)
+	if got := ask(t, r, usage.Question{May: all}).People[0]; got.SetAside != 0 || got.Days != 2 {
+		t.Errorf("%+v", got)
+	}
+	p := usage.NewProjects(store, func() time.Time { return c.now })
+	verdicts, err := p.Accept(ctx, mac, []usage.Record{work(9*hour+1, 10*hour+1, 5), work(9*hour+1, 11*hour+7, 6), with(work(9*hour, 10*hour, 5), func(r *usage.Record) { r.Session, r.Sample.Server = "t", r.Sample.Server.In(east) })})
+	if err != nil || !slices.Equal(verdicts, []usage.Verdict{usage.Accepted, usage.Accepted, usage.Accepted}) {
+		t.Error(verdicts, err)
+	}
 }
 
 func TestARecordThatCannotBeRightIsRefusedAlone(t *testing.T) {
 	good := work(9*hour, 10*hour, 100)
 	for name, change := range map[string]func(*usage.Record){
-		"no session":              func(r *usage.Record) { r.Session = "" },
-		"no service":              func(r *usage.Record) { r.Service = "" },
-		"a model for a terminal":  func(r *usage.Record) { r.Model = "\x07" },
-		"no project":              func(r *usage.Record) { r.Project = "" },
-		"no repository":           func(r *usage.Record) { r.Repository = "" },
-		"no account":              func(r *usage.Record) { r.Account = "" },
-		"fewer than none":         func(r *usage.Record) { r.Counts = usage.Counts{usage.Total: -1} },
-		"tops from outside":       func(r *usage.Record) { r.Tops = usage.Counts{usage.Total: 1} },
-		"an end before the start": func(r *usage.Record) { r.First, r.Last = r.Last, r.First },
-		"a day with a time":       func(r *usage.Record) { r.Day = r.Day.Add(1) },
-		"the day before":          func(r *usage.Record) { r.Day = r.Day.AddDate(0, 0, -1) },
-		"the day after":           func(r *usage.Record) { r.Day = r.Day.AddDate(0, 0, 1) },
-		"over midnight":           func(r *usage.Record) { r.Last = r.Day.Add(24 * hour) },
-		"no clock":                func(r *usage.Record) { r.Clock = usage.Clock{} },
-		"an answer first":         func(r *usage.Record) { r.Clock.Received = r.Clock.Sent.Add(-1) },
-		"a time without sense":    func(r *usage.Record) { r.Clock.Server = time.Date(9000, 1, 1, 0, 0, 0, 0, time.UTC) },
+		"no session":                   func(r *usage.Record) { r.Session = "" },
+		"no service":                   func(r *usage.Record) { r.Service = "" },
+		"a model for a terminal":       func(r *usage.Record) { r.Model = "\x07" },
+		"no project":                   func(r *usage.Record) { r.Project = "" },
+		"no repository":                func(r *usage.Record) { r.Repository = "" },
+		"no account":                   func(r *usage.Record) { r.Account = "" },
+		"fewer than none":              func(r *usage.Record) { r.Counts = usage.Counts{usage.Total: -1} },
+		"tops from outside":            func(r *usage.Record) { r.Tops = usage.Counts{usage.Total: 1} },
+		"no run":                       func(r *usage.Record) { r.Run = "" },
+		"an end before the start":      func(r *usage.Record) { r.First, r.Last = r.Last, r.First },
+		"work before the answer":       func(r *usage.Record) { r.Sample.Server, r.First, r.Last = monday.Add(9*hour), -1, hour },
+		"a day with a time":            func(r *usage.Record) { r.Day = r.Day.Add(1) },
+		"the day before":               func(r *usage.Record) { r.Day = r.Day.AddDate(0, 0, -1) },
+		"the day after":                func(r *usage.Record) { r.Day = r.Day.AddDate(0, 0, 1) },
+		"over midnight":                func(r *usage.Record) { r.Last = 24 * hour },
+		"no sample":                    func(r *usage.Record) { r.Sample = usage.Sample{} },
+		"an answer in microseconds":    func(r *usage.Record) { r.Sample.Server = monday.Add(time.Microsecond) },
+		"a length in microseconds":     func(r *usage.Record) { r.Sample.Took = time.Microsecond },
+		"an answer before asking":      func(r *usage.Record) { r.Sample.Took = -1 },
+		"an answer that took too long": func(r *usage.Record) { r.Sample.Took = time.Minute + time.Millisecond },
+		"a time without sense":         func(r *usage.Record) { r.Sample.Server = time.Date(9000, 1, 1, 0, 0, 0, 0, time.UTC) },
+		"a run that is too long": func(r *usage.Record) {
+			r.Sample.Server, r.First, r.Last = monday.AddDate(0, 0, -31), 31*24*hour, 31*24*hour+1
+		},
 	} {
 		c := newCloud()
 		if got := c.send(t, mac, good, with(good, change), with(good, func(r *usage.Record) { r.Session = "t" })); !slices.Equal(got, []usage.Verdict{usage.Accepted, usage.Unreadable, usage.Accepted}) {
@@ -286,7 +479,7 @@ func TestTheZoneOfATimeDoesNotMatter(t *testing.T) {
 	east := time.FixedZone("east", 6*3600)
 	c.want(t, usage.Accepted, work(9*hour, 10*hour, 100))
 	c.want(t, usage.Accepted, with(work(9*hour, 11*hour, 150), func(r *usage.Record) {
-		r.Day, r.First, r.Last = r.Day.In(east), r.First.In(east), r.Last.In(east)
+		r.Day, r.Sample.Server = r.Day.In(east), r.Sample.Server.In(east)
 	}))
 	if got := c.total(t, "p"); got != 150 {
 		t.Errorf("the sum is %d", got)
@@ -319,8 +512,10 @@ func TestWhoSeesWhatOfAProject(t *testing.T) {
 		{"a member asks about another", "p", "bob", usage.Filter{Owner: "ann"}, "[]"},
 		{"a member asks about another project", "q", "", usage.Filter{Owner: "ann"}, "[]"},
 		{"a project that is none", "x", "", usage.Filter{Owner: "ann"}, "[]"},
-		{"an admin from the start", "", "", since(9 * hour), "[{p [" + person("ann", 100) + " " + person("bob", 150) + "] " + use(250) + "}]"},
-		{"an admin since later", "", "", since(9*hour + 1), "[{p [" + person("bob", 150) + "] " + use(150) + "}]"},
+		{"an admin from the start", "", "", since(9*hour - 9*hour/2000), "[{p [" + person("ann", 100) + " " + person("bob", 150) + "] " + use(250) + "}]"},
+		{"an admin since later", "", "", since(9*hour - 9*hour/2000 + time.Millisecond), "[{p [" + person("bob", 150) + "] " + use(150) + "}]"},
+		{"an admin with own work from before", "p", "", usage.Filter{Owner: "ann", Projects: since(12 * hour).Projects}, "[{p [" + person("ann", 100) + " " + person("bob", 150) + "] " + use(150) + "}]"},
+		{"an admin with nothing in the term", "p", "", usage.Filter{Owner: "ann", Projects: since(20 * hour).Projects}, "[{p [" + person("ann", 100) + "] []}]"},
 		{"nobody", "", "", usage.Filter{}, "[]"},
 	} {
 		for name, store := range map[string]usage.ProjectStore{"": c.Store, " by a store that forgets the filter": brokenStore{c.Store}} {

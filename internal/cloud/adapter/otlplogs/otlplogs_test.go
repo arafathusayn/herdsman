@@ -162,7 +162,7 @@ func TestTheRecordingNamesNobody(t *testing.T) {
 
 // The sender takes the names of the plan and of a limit from the AI tool as they are.
 // Everything else that it sends has a known length, so this is its largest request for
-// a plan of 13,000 bytes.
+// a limit and a plan whose names have 13,000 bytes together.
 func TestTheLargestRequestFits(t *testing.T) {
 	number := int64(1) << 50
 	var events []local.Event
@@ -170,8 +170,8 @@ func TestTheLargestRequestFits(t *testing.T) {
 		used := 1.2345678901234567e-300
 		id := fmt.Sprintf("%064d", i)
 		events = append(events, local.Event{ID: id, Name: local.EventLimit, Time: week.From, Attributes: map[string]any{
-			"event.id": id, "service": "antigravity", "account.kind": "personal", "plan": strings.Repeat("<", 13000),
-			"limit.name": strings.Repeat("<", 320), "limit.state": "not_applicable", "limit.used_percent": used, "limit.window_seconds": int64(9223372036),
+			"event.id": id, "service": "antigravity", "account.kind": "personal", "plan": strings.Repeat("<", 6500),
+			"limit.name": strings.Repeat("<", 6500), "limit.state": "not_applicable", "limit.used_percent": used, "limit.window_seconds": int64(9223372036),
 			"limit.resets_at": "2026-12-31T19:25:45.123456789+06:00", "day": "2026-12-28", "tokens.complete": false,
 			"tokens.total": number, "tokens.input": number, "tokens.output": number, "tokens.cache_read": number, "tokens.cache_write": number,
 		}})
@@ -390,6 +390,56 @@ func TestWhatTheSenderDoesAfterEachAnswer(t *testing.T) {
 	}
 }
 
+// rc.1 makes a request smaller only after a 413, and it has to see that answer: after a
+// connection that is cut it would send the same request for ever.
+func TestTheSenderSplitsWhatIsTooLarge(t *testing.T) {
+	for name, limit := range map[string]func(http.ResponseWriter, *http.Request) io.Reader{
+		"the limit of this package": func(_ http.ResponseWriter, r *http.Request) io.Reader { return r.Body },
+		"the limit of a server": func(w http.ResponseWriter, r *http.Request) io.Reader {
+			return http.MaxBytesReader(w, r.Body, otlplogs.MaxBody)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reports := usage.NewReports(&memory.Store{})
+			var mu sync.Mutex
+			var answers []int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				got := otlplogs.Take(r.Context(), limit(w, r), keepFor(reports))
+				mu.Lock()
+				answers = append(answers, got.Status)
+				mu.Unlock()
+				got.Write(w)
+			}))
+			defer server.Close()
+			q := &queue{events: map[string]local.Event{}}
+			for id, size := range map[string]int{"a": 5 << 20, "b": 5 << 20, "c": 5 << 20, "huge": otlplogs.MaxBody} {
+				q.events[id] = local.Event{ID: id, Name: local.EventTokens, Time: week.From, Attributes: map[string]any{
+					"service": "claude", "account.kind": "personal", "tokens.total": 1, "tokens.complete": true, "plan": strings.Repeat("x", size),
+				}}
+			}
+			q.waiting = []string{"a", "b", "huge", "c"}
+			rests := make(clock)
+			senders := send.New(ctx, rests, func(string, ...any) {})
+			defer senders.Close()
+			senders.Keep(map[send.Name]local.Person{{Org: "org", Endpoint: server.URL}: ann}, func(send.Name) (send.Ports, error) {
+				exporter, err := otlphttp.New(server.URL, time.Now)
+				return send.Ports{Queue: q, Tokens: signIn{}, Exporter: exporter}, err
+			})
+			// It rests a minute only when nothing waits, and less after a failure.
+			rest := rests.next(t)
+			mu.Lock()
+			defer mu.Unlock()
+			if got := q.look(); got != "waiting [], refused [huge]" || rest.long != time.Minute || slices.ContainsFunc(answers, func(n int) bool { return n != 200 && n != 413 }) {
+				t.Errorf("%s, rest %v, answers %v", got, rest.long, answers)
+			}
+			got, err := reports.Ask(ctx, usage.Question{May: usage.Filter{All: true}, In: week})
+			if err != nil || len(got.Tokens) != 1 || got.Tokens[0].Counts[usage.Total] != 3 {
+				t.Errorf("%+v, %v", got, err)
+			}
+		})
+	}
+}
+
 func TestTheAnswerToEachRequest(t *testing.T) {
 	good := string(recorded(t, "active"))
 	many := func(n int) string {
@@ -406,7 +456,11 @@ func TestTheAnswerToEachRequest(t *testing.T) {
 	for _, c := range []struct{ name, body, want string }{
 		{"the doctor's question", `{"resourceLogs":[]}`, ok},
 		{"nothing at all", `{}`, ok},
-		{"null", `{"resourceLogs":null}`, ok},
+		{"null for the resources", `{"resourceLogs":null}`, ok},
+		{"null", ` null `, `400 0 `},
+		{"a list", `[]`, `400 0 `},
+		{"a value of two types", record("tokens", who+`,{"key":"tokens.total","value":{"stringValue":"x","intValue":"5"}}`), one},
+		{"another value of two types", record("tokens", who+`,{"key":"tokens.complete","value":{"doubleValue":1,"boolValue":true}}`), one},
 		{"a report", good, ok},
 		{"spaces to the limit", good + strings.Repeat(" ", otlplogs.MaxBody-len(good)), ok},
 		{"one byte more", good + strings.Repeat(" ", otlplogs.MaxBody+1-len(good)), `413 0 `},
@@ -417,6 +471,8 @@ func TestTheAnswerToEachRequest(t *testing.T) {
 		{"no JSON", good[:len(good)-1], `400 0 `},
 		{"no text", "", `400 0 `},
 		{"another shape", `{"resourceLogs":{}}`, `400 0 `},
+		{"another shape of scopes", `{"resourceLogs":[{"scopeLogs":{}}]}`, `400 0 `},
+		{"another shape of records", `{"resourceLogs":[{"scopeLogs":[{"logRecords":5}]}]}`, `400 0 `},
 		{"another event", strings.Replace(good, "usage.active", "usage.other", 1), one},
 		{"no name", strings.Replace(good, "eventName", "name", 1), one},
 		{"no time", strings.Replace(good, "timeUnixNano", "time", 1), one},
@@ -429,6 +485,9 @@ func TestTheAnswerToEachRequest(t *testing.T) {
 		{"tokens without a service", record("tokens", ""), one},
 		{"a count that is a text", record("tokens", who+`,{"key":"tokens.total","value":{"stringValue":"5"}}`), one},
 		{"a count that is too long", record("tokens", who+`,{"key":"tokens.total","value":{"intValue":"99999999999999999999"}}`), one},
+		{"a count as a number", record("tokens", who+`,{"key":"tokens.total","value":{"intValue":5}}`), ok},
+		{"a count with a fraction", record("tokens", who+`,{"key":"tokens.total","value":{"intValue":5.5}}`), one},
+		{"a count that is too long, as a number", record("tokens", who+`,{"key":"tokens.total","value":{"intValue":99999999999999999999}}`), one},
 		{"a count with zeros before it", record("tokens", who+`,{"key":"tokens.total","value":{"intValue":"007"}}`), one},
 		{"complete as a text", record("tokens", who+`,{"key":"tokens.complete","value":{"stringValue":"true"}}`), one},
 		{"a window that is too long", record("limit", who+`,{"key":"limit.window_seconds","value":{"intValue":"9223372037"}}`), one},
@@ -447,6 +506,70 @@ func TestTheAnswerToEachRequest(t *testing.T) {
 	otlplogs.Later(errors.New("x")).Write(later)
 	if later.Code != 503 || later.Header().Get("Retry-After") != "30" || later.Body.Len() != 0 {
 		t.Errorf("later: %d %v %s", later.Code, later.Header(), later.Body)
+	}
+}
+
+// 2^53+1 is the first whole number that a number with a fraction cannot hold.
+func TestAWholeNumberStaysExact(t *testing.T) {
+	for _, written := range []string{`"9007199254740993"`, `9007199254740993`} {
+		raw := bytes.Replace(recorded(t, "tokens"), []byte(`"11595"`), []byte(written), 1)
+		reports, unreadable, err := otlplogs.Decode(raw)
+		if err != nil || unreadable != 0 || len(reports) != 1 {
+			t.Fatalf("%s: %d reports, %d unreadable, %v", written, len(reports), unreadable, err)
+		}
+		if got := reports[0].Fact.(usage.Tokens).Counts[usage.Total]; got != 1<<53+1 {
+			t.Errorf("%s is read as %d", written, got)
+		}
+	}
+}
+
+// The limit counts the records of all scopes, and stops the reading and not only the
+// request: this one has two and a half million.
+func TestTheLimitOfRecordsBoundsTheWork(t *testing.T) {
+	scope := `{"logRecords":[{}` + strings.Repeat(",{}", 999) + `]}`
+	resource := `{"scopeLogs":[` + scope + strings.Repeat(","+scope, 24) + `]}`
+	raw := []byte(`{"resourceLogs":[` + resource + strings.Repeat(","+resource, 99) + `]}`)
+	if len(raw) > otlplogs.MaxBody {
+		t.Fatalf("the request has %d bytes", len(raw))
+	}
+	if n := testing.AllocsPerRun(1, func() {
+		if _, _, err := otlplogs.Decode(raw); !errors.Is(err, otlplogs.ErrTooLarge) {
+			t.Error(err)
+		}
+	}); n > 50_000 {
+		t.Errorf("the request makes %v allocations", n)
+	}
+}
+
+func TestTheLogGetsNothingOfTheRequest(t *testing.T) {
+	const id = "83330033f99cfe6f9c218027e0849eb9df4fa8da35c6e1ac8fee1c78940d8d64"
+	body := recorded(t, "active")
+	if !bytes.Contains(body, []byte(id)) {
+		t.Fatal("the recording has another id")
+	}
+	for name, keep := range map[string]otlplogs.Keep{
+		"an error": func(_ context.Context, r []usage.Report) (int, error) {
+			return 0, errors.New("cannot write " + r[0].ID)
+		},
+		"a panic": func(_ context.Context, r []usage.Report) (int, error) { panic("cannot write " + r[0].ID) },
+		"a no":    func(_ context.Context, r []usage.Report) (int, error) { return 1, nil },
+	} {
+		if got := otlplogs.Take(ctx, bytes.NewReader(body), keep); got.Err == nil || strings.Contains(got.Err.Error()+string(got.Body), id) {
+			t.Errorf("%s: %v %s", name, got.Err, got.Body)
+		}
+	}
+	for name, raw := range map[string][]byte{"a shape": []byte(`{"resourceLogs":"` + id + `"}`), "a break": body[:len(body)-1]} {
+		if got := otlplogs.Take(ctx, bytes.NewReader(raw), nil); got.Status != 400 || strings.Contains(got.Err.Error(), id) {
+			t.Errorf("%s: %d %v", name, got.Status, got.Err)
+		}
+	}
+}
+
+func TestALongNameIsReadWhole(t *testing.T) {
+	name := strings.Repeat("x", 1000) + "1"
+	reports, unreadable, err := otlplogs.Decode(bytes.Replace(recorded(t, "limits"), []byte("five_hour"), []byte(name), 1))
+	if err != nil || unreadable != 0 || reports[0].Fact.(usage.Limit).Name != name || reports[0].Check() != nil {
+		t.Errorf("%d unreadable, %v, %.400v", unreadable, err, reports)
 	}
 }
 
@@ -472,7 +595,8 @@ func uniques(n int) string {
 }
 
 // Whatever comes, the decoder returns, stays within its limits, and takes nothing that
-// the reader of the local report would not take as the same fact.
+// the reader of the local report would not take as the same fact. That one refuses long
+// names and very large numbers, which count here.
 func FuzzDecode(f *testing.F) {
 	for _, name := range kinds {
 		f.Add(recorded(f, name))
@@ -490,6 +614,9 @@ func FuzzDecode(f *testing.F) {
 		if len(reports)+unreadable > 1000 {
 			t.Fatalf("%d records", len(reports)+unreadable)
 		}
+		if repeats(json.NewDecoder(bytes.NewReader(raw))) {
+			return // The two readers take another one of two members with one name.
+		}
 		var kept []report.Event
 		line := bytes.Map(func(r rune) rune { // the file has one request on each line
 			if r == '\n' || r == '\r' {
@@ -501,7 +628,7 @@ func FuzzDecode(f *testing.F) {
 			t.Fatal(err)
 		}
 		for _, r := range reports {
-			if r.Check() != nil {
+			if r.Check() != nil || beyond(r.Fact) {
 				continue
 			}
 			i := slices.IndexFunc(kept, func(e report.Event) bool { return e.ID == r.ID && e.Time.Equal(r.Time) && same(e.Fact, r.Fact) })
@@ -511,6 +638,48 @@ func FuzzDecode(f *testing.F) {
 			kept = kept[i+1:] // They come in the same order.
 		}
 	})
+}
+
+// repeats says whether an object in the next value has two members with one name, which
+// JSON gives no meaning. The names are compared as encoding/json does.
+func repeats(in *json.Decoder) bool {
+	open, err := in.Token()
+	if err != nil || open != json.Delim('{') && open != json.Delim('[') {
+		return false
+	}
+	var names []string
+	for in.More() {
+		if open == json.Delim('{') {
+			name, err := in.Token()
+			if err != nil {
+				return false
+			}
+			text := name.(string)
+			if slices.ContainsFunc(names, func(other string) bool { return strings.EqualFold(text, other) }) {
+				return true
+			}
+			names = append(names, text)
+		}
+		if repeats(in) {
+			return true
+		}
+	}
+	_, _ = in.Token()
+	return false
+}
+
+func beyond(f usage.Fact) bool {
+	switch f := f.(type) {
+	case usage.Limit:
+		return len(f.Name) > 320
+	case usage.Tokens:
+		for _, n := range f.Counts {
+			if n > 1<<50 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func same(a report.Fact, b usage.Fact) bool {

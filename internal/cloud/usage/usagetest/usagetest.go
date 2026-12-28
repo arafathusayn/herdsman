@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -14,7 +15,8 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/usage"
 )
 
-// Monday is the day that the tests are about.
+// Monday is the day that the tests are about. All times are whole milliseconds, as the
+// rules give them to a store.
 var Monday = time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
 
 func days(from, to int) usage.Period {
@@ -23,19 +25,27 @@ func days(from, to int) usage.Period {
 
 var errStop = errors.New("stop")
 
-// Reports checks a usage.ReportStore. fresh gives an empty one each time.
-func Reports(t *testing.T, fresh func(t *testing.T) usage.ReportStore) {
+// Fresh gives an empty store, and a way to close it and open again what it kept. A store
+// in memory has nothing to open, and gives itself.
+type Fresh[S any] func(t *testing.T) (store S, reopen func() S)
+
+func (f Fresh[S]) one(t *testing.T) S { s, _ := f(t); return s }
+
+// Reports checks a usage.ReportStore.
+func Reports(t *testing.T, fresh Fresh[usage.ReportStore]) {
 	ctx := context.Background()
-	half := 42.5
+	half, none := 42.5, 0.0
 	samples := []usage.Kept{
 		{Person: "ann", ID: "active", Fact: usage.Active{}, Seen: []time.Time{Monday}},
 		{Person: "ann", ID: "limit", Seen: []time.Time{Monday.Add(5 * time.Hour), Monday.Add(30 * time.Hour)}, Fact: usage.Limit{
-			Service: "claude", Account: usage.Company, Name: "seven_day", Window: 7 * 24 * time.Hour, Used: &half, ResetsAt: Monday.Add(72*time.Hour + time.Nanosecond), Applies: true,
+			Service: "claude", Account: usage.Company, Name: "seven_day", Window: 7 * 24 * time.Hour, Used: &half, ResetsAt: Monday.Add(72*time.Hour + time.Millisecond), Applies: true,
 		}},
 		{Person: "ann", ID: "bare limit", Seen: []time.Time{Monday}, Fact: usage.Limit{Service: "claude", Account: usage.Company}},
-		{Person: "ann", ID: "tokens", Seen: []time.Time{Monday.Add(9*time.Hour + 123456789)}, SetAside: true, Fact: usage.Tokens{
+		{Person: "ann", ID: "unused limit", Seen: []time.Time{Monday}, Fact: usage.Limit{Service: "claude", Account: usage.Company, Used: &none}},
+		{Person: "ann", ID: "tokens", Seen: []time.Time{Monday.Add(9*time.Hour + 123*time.Millisecond)}, SetAside: true, Fact: usage.Tokens{
 			Service: "claude", Account: usage.Personal, Tally: usage.Tally{Counts: usage.Counts{usage.Total: 1 << 50, usage.Input: 0}, Tops: usage.Counts{usage.Total: 1 << 50, usage.Input: 3}, Complete: true},
 		}},
+		{Person: "ann", ID: "long", Seen: []time.Time{Monday}, Fact: usage.Limit{Service: "claude", Account: usage.Company, Name: strings.Repeat("x", 100_000) + "1", Applies: true}},
 		{Person: "bob", ID: "active", Fact: usage.Active{}, Seen: []time.Time{Monday.AddDate(0, 0, 1)}},
 	}
 	put := func(t *testing.T, s usage.ReportStore, all ...usage.Kept) {
@@ -63,21 +73,24 @@ func Reports(t *testing.T, fresh func(t *testing.T) usage.ReportStore) {
 	}
 
 	t.Run("what is written comes back whole", func(t *testing.T) {
-		s := fresh(t)
+		s, reopen := fresh(t)
 		put(t, s, samples...)
-		for _, want := range samples {
-			if got, found := get(t, s, want.Person, want.ID); !found || show(got) != show(want) {
-				t.Errorf("%s of %s: %v\n%s\n%s", want.ID, want.Person, found, show(got), show(want))
+		for _, when := range []string{"at once", "after reopening"} {
+			for _, want := range samples {
+				if got, found := get(t, s, want.Person, want.ID); !found || show(got) != show(want) {
+					t.Errorf("%s of %s %s: %v\n%s\n%s", want.ID, want.Person, when, found, show(got), show(want))
+				}
 			}
+			s = reopen()
 		}
 		if got, found := get(t, s, "bob", "tokens"); found {
 			t.Errorf("a report of ann is found under bob: %s", show(got))
 		}
 	})
 	t.Run("a second write replaces the first", func(t *testing.T) {
-		s := fresh(t)
-		put(t, s, samples[3])
-		next := samples[3]
+		s := fresh.one(t)
+		put(t, s, samples[4])
+		next := samples[4]
 		next.Fact = usage.Tokens{Service: "claude", Account: usage.Personal, Tally: usage.Tally{Counts: usage.Counts{usage.Output: 7}, Tops: usage.Counts{usage.Output: 7}}}
 		next.SetAside = false
 		put(t, s, next)
@@ -86,7 +99,7 @@ func Reports(t *testing.T, fresh func(t *testing.T) usage.ReportStore) {
 		}
 	})
 	t.Run("a change is whole or nothing, and sees itself", func(t *testing.T) {
-		s := fresh(t)
+		s := fresh.one(t)
 		err := s.WriteReports(ctx, func(tx usage.ReportTx) error {
 			if err := tx.PutReport(samples[0]); err != nil {
 				return err
@@ -103,8 +116,45 @@ func Reports(t *testing.T, fresh func(t *testing.T) usage.ReportStore) {
 			t.Error("a change that failed is kept")
 		}
 	})
+	t.Run("what somebody does with a report changes no store", func(t *testing.T) {
+		s := fresh.one(t)
+		put(t, s, samples...)
+		wants := map[string]string{} // as texts, because a store can hold what the samples point to
+		for _, k := range samples {
+			wants[k.Person+" "+k.ID] = show(k)
+		}
+		spoil := func(k usage.Kept) {
+			k.Seen[0] = time.Time{}
+			switch f := k.Fact.(type) {
+			case usage.Limit:
+				if f.Used != nil {
+					*f.Used = 1
+				}
+			case usage.Tokens:
+				f.Counts[usage.Total], f.Tops[usage.Total] = 1, 1
+			}
+		}
+		_ = s.WriteReports(ctx, func(tx usage.ReportTx) error {
+			for _, k := range samples {
+				read, _, err := tx.Report(k.Person, k.ID)
+				if err != nil {
+					t.Error(err)
+				}
+				spoil(read)
+			}
+			return errStop
+		})
+		if err := s.EachReport(ctx, usage.Question{May: usage.Filter{All: true}, In: days(0, 9)}, spoil); err != nil {
+			t.Error(err)
+		}
+		for _, k := range samples {
+			if got, _ := get(t, s, k.Person, k.ID); show(got) != wants[k.Person+" "+k.ID] {
+				t.Errorf("%.300s\n%.300s", show(got), wants[k.Person+" "+k.ID])
+			}
+		}
+	})
 	t.Run("an ended request changes nothing", func(t *testing.T) {
-		s := fresh(t)
+		s := fresh.one(t)
 		ended, cancel := context.WithCancel(ctx)
 		cancel()
 		if err := s.WriteReports(ended, func(tx usage.ReportTx) error { return tx.PutReport(samples[0]) }); err == nil {
@@ -115,11 +165,11 @@ func Reports(t *testing.T, fresh func(t *testing.T) usage.ReportStore) {
 		}
 	})
 	t.Run("changes at the same time lose nothing", func(t *testing.T) {
-		s := fresh(t)
+		s := fresh.one(t)
 		reports := usage.NewReports(s)
 		together(20, func(i int) {
 			_, err := reports.Keep(ctx, "ann", []usage.Report{{ID: "one", Time: Monday, Fact: usage.Tokens{
-				Service: "claude", Account: usage.Personal, Tally: usage.Tally{Counts: usage.Counts{usage.Total: 5, usage.Kinds[1+i%4]: int64(i)}},
+				Service: "claude", Account: usage.Personal, Tally: usage.Tally{Counts: usage.Counts{usage.Total: 5, usage.Kinds()[1+i%4]: int64(i)}},
 			}}})
 			if err != nil {
 				t.Error(err)
@@ -131,7 +181,7 @@ func Reports(t *testing.T, fresh func(t *testing.T) usage.ReportStore) {
 		}
 	})
 	t.Run("a question gets its reports and no others", func(t *testing.T) {
-		s := fresh(t)
+		s := fresh.one(t)
 		put(t, s, samples...)
 		for _, may := range []usage.Filter{{}, {All: true}, {Owner: "ann"}, {Owner: "bob"}, {Projects: map[string]time.Time{"p": {}}}} {
 			for _, in := range []usage.Period{days(0, 1), days(1, 2), days(0, 9), days(-3, 0), days(2, 3)} {
@@ -162,14 +212,14 @@ type Place interface {
 	SetLink(project, repository string, generation int64, i usage.Interval)
 }
 
-// Projects checks a usage.ProjectStore. fresh gives an empty one each time.
-func Projects(t *testing.T, fresh func(t *testing.T) Place) {
+// Projects checks a usage.ProjectStore.
+func Projects(t *testing.T, fresh Fresh[Place]) {
 	ctx := context.Background()
 	base := usage.Entry{
 		Source: usage.Source{Person: "ann", Installation: "mac"},
-		Series: usage.Series{Session: "s", Service: "claude", Model: "m", Day: Monday, Project: "p", Membership: 1, Repository: "r", Link: 1},
-		First:  Monday.Add(9*time.Hour + 1), Last: Monday.Add(10 * time.Hour), Account: usage.Company,
-		Tally: usage.Tally{Counts: usage.Counts{usage.Total: 0, usage.Input: 9}, Tops: usage.Counts{usage.Total: 0, usage.Input: 9}, Complete: true},
+		Series: usage.Series{Session: "s", Service: "claude", Model: "m", Day: Monday, Project: "p", Membership: 1, Repository: "r", Link: 1, Run: "1"},
+		Sample: usage.Sample{Server: Monday.Add(7*time.Hour + time.Millisecond), Took: 3 * time.Millisecond}, First: Monday.Add(9*time.Hour + time.Millisecond), Last: Monday.Add(10 * time.Hour), Account: usage.Company,
+		Tally: usage.Tally{Counts: usage.Counts{usage.Total: 0, usage.Input: 9}, Tops: usage.Counts{usage.Total: 0, usage.Input: 12, usage.Output: 1}, Complete: true},
 	}
 	with := func(change func(*usage.Entry)) usage.Entry { e := base; change(&e); return e }
 	// Each differs from the first in one part of what names a series.
@@ -187,6 +237,7 @@ func Projects(t *testing.T, fresh func(t *testing.T) Place) {
 		with(func(e *usage.Entry) { e.Membership = 2 }),
 		with(func(e *usage.Entry) { e.Repository = "other" }),
 		with(func(e *usage.Entry) { e.Link = 2 }),
+		with(func(e *usage.Entry) { e.Run = "2" }),
 	}
 	put := func(t *testing.T, s usage.ProjectStore, all ...usage.Entry) {
 		t.Helper()
@@ -214,7 +265,7 @@ func Projects(t *testing.T, fresh func(t *testing.T) Place) {
 
 	t.Run("every part of a series tells it apart", func(t *testing.T) {
 		for i, want := range samples {
-			s := fresh(t)
+			s := fresh.one(t)
 			put(t, s, slices.Delete(slices.Clone(samples), i, i+1)...)
 			if got, found := get(t, s, want); found {
 				t.Errorf("%s is found as %s", show(want), show(got))
@@ -228,7 +279,7 @@ func Projects(t *testing.T, fresh func(t *testing.T) Place) {
 		}
 	})
 	t.Run("a change is whole or nothing, and sees itself", func(t *testing.T) {
-		s := fresh(t)
+		s := fresh.one(t)
 		if err := s.WriteProjects(ctx, func(tx usage.ProjectTx) error {
 			if err := tx.PutEntry(base); err != nil {
 				return err
@@ -244,9 +295,90 @@ func Projects(t *testing.T, fresh func(t *testing.T) Place) {
 			t.Error("a change that failed is kept")
 		}
 	})
+	t.Run("what somebody does with an entry changes no store", func(t *testing.T) {
+		s := fresh.one(t)
+		put(t, s, base)
+		want := show(base)
+		spoil := func(e usage.Entry) { e.Counts[usage.Total], e.Tops[usage.Total] = 1, 1 }
+		_ = s.WriteProjects(ctx, func(tx usage.ProjectTx) error {
+			read, _, err := tx.Entry(base.Source, base.Series)
+			if err != nil {
+				t.Error(err)
+			}
+			spoil(read)
+			return errStop
+		})
+		if err := s.EachEntry(ctx, "", usage.Question{May: usage.Filter{All: true}, In: days(0, 9)}, spoil); err != nil {
+			t.Error(err)
+		}
+		if got, _ := get(t, s, base); show(got) != want {
+			t.Errorf("%s\n%s", show(got), want)
+		}
+	})
+	t.Run("a series goes on after reopening as before", func(t *testing.T) {
+		s, reopen := fresh(t)
+		s.SetMembership("p", "ann", 1, usage.Interval{From: Monday})
+		s.SetLink("p", "r", 1, usage.Interval{From: Monday})
+		record := func(input, output int64) []usage.Record {
+			return []usage.Record{{
+				Series: base.Series, Account: usage.Personal, Sample: base.Sample, First: time.Hour, Last: 2 * time.Hour,
+				Tally: usage.Tally{Counts: usage.Counts{usage.Total: 100, usage.Input: input, usage.Output: output}, Complete: true},
+			}}
+		}
+		// Two divisions of one total: the first wins, and the highest output is of the other.
+		for _, r := range [][]usage.Record{record(80, 20), record(70, 30), record(80, 20)} {
+			verdicts, err := usage.NewProjects(s, func() time.Time { return Monday.Add(23 * time.Hour) }).Accept(ctx, base.Source, r)
+			if err != nil || verdicts[0] != usage.Accepted {
+				t.Fatal(verdicts, err)
+			}
+			s = reopen()
+		}
+		got, err := usage.NewProjects(s, nil).Ask(ctx, "p", usage.Question{May: usage.Filter{All: true}, In: days(0, 1)})
+		want := "[{p [{ann [{claude personal map[input:80 output:20 total:100] false}] 0}] [{claude personal map[input:80 output:20 total:100] false}]}]"
+		if err != nil || fmt.Sprint(got) != want {
+			t.Errorf("%v, %v, want %s", got, err, want)
+		}
+		if e, found := get(t, s, base); !found || !e.Sample.Server.Equal(base.Sample.Server) || e.Sample.Took != 3*time.Millisecond || e.Tops[usage.Output] != 30 {
+			t.Errorf("%v %s", found, show(e))
+		}
+	})
+	t.Run("a second write replaces every part of the first", func(t *testing.T) {
+		s, reopen := fresh(t)
+		put(t, s, base)
+		for name, change := range map[string]func(*usage.Entry){
+			"first":     func(e *usage.Entry) { e.First = e.First.Add(-time.Hour) },
+			"last":      func(e *usage.Entry) { e.Last = e.Last.Add(time.Hour) },
+			"counts":    func(e *usage.Entry) { e.Counts = usage.Counts{usage.Total: 7, usage.CacheRead: 1} },
+			"no counts": func(e *usage.Entry) { e.Counts, e.Tops = usage.Counts{}, usage.Counts{} },
+			"tops":      func(e *usage.Entry) { e.Tops = usage.Counts{usage.Total: 0, usage.CacheWrite: 5} },
+			"complete":  func(e *usage.Entry) { e.Complete = false },
+			"account":   func(e *usage.Entry) { e.Account = usage.Personal },
+			"sample":    func(e *usage.Entry) { e.Sample = usage.Sample{Server: Monday, Took: time.Second} },
+			"set aside": func(e *usage.Entry) { e.SetAside = true },
+			"nothing":   func(*usage.Entry) {},
+		} {
+			want := with(change)
+			put(t, s, want)
+			s = reopen()
+			if got, _ := get(t, s, base); show(got) != show(want) {
+				t.Errorf("%s:\n%s\n%s", name, show(got), show(want))
+			}
+		}
+	})
+	t.Run("an ended request changes nothing", func(t *testing.T) {
+		s := fresh.one(t)
+		ended, cancel := context.WithCancel(ctx)
+		cancel()
+		if err := s.WriteProjects(ended, func(tx usage.ProjectTx) error { return tx.PutEntry(base) }); err == nil {
+			t.Error("no error")
+		}
+		if _, found := get(t, s, base); found {
+			t.Error("it is kept")
+		}
+	})
 	t.Run("the past has each interval of its own", func(t *testing.T) {
-		s := fresh(t)
-		ended, open := usage.Interval{From: Monday, To: Monday.Add(time.Hour + 1)}, usage.Interval{From: Monday.Add(2 * time.Hour)}
+		s := fresh.one(t)
+		ended, open := usage.Interval{From: Monday, To: Monday.Add(time.Hour + time.Millisecond)}, usage.Interval{From: Monday.Add(2 * time.Hour)}
 		s.SetMembership("p", "ann", 1, ended)
 		s.SetMembership("p", "ann", 2, open)
 		s.SetLink("p", "r", 1, open)
@@ -280,30 +412,30 @@ func Projects(t *testing.T, fresh func(t *testing.T) Place) {
 		}
 	})
 	t.Run("changes at the same time lose nothing", func(t *testing.T) {
-		s := fresh(t)
+		s := fresh.one(t)
 		s.SetMembership("p", "ann", 1, usage.Interval{From: Monday})
 		s.SetLink("p", "r", 1, usage.Interval{From: Monday})
 		projects := usage.NewProjects(s, func() time.Time { return Monday.Add(23 * time.Hour) })
 		together(20, func(i int) {
 			verdicts, err := projects.Accept(ctx, base.Source, []usage.Record{{
 				Series: base.Series, Account: base.Account, Tally: usage.Tally{Counts: usage.Counts{usage.Total: int64(i)}},
-				First: base.First, Last: base.First.Add(time.Duration(i)), Clock: usage.Clock{Sent: Monday, Received: Monday, Server: Monday},
+				Sample: usage.Sample{Server: Monday}, Last: time.Duration(i) * time.Millisecond,
 			}})
 			if err != nil || verdicts[0] != usage.Accepted {
 				t.Error(verdicts, err)
 			}
 		})
-		if got, _ := get(t, s, base); got.Counts[usage.Total] != 19 || !got.Last.Equal(base.First.Add(19)) {
+		if got, _ := get(t, s, base); got.Counts[usage.Total] != 19 || got.Last.Before(Monday.Add(19*time.Millisecond)) || got.Last.After(Monday.Add(21*time.Millisecond)) {
 			t.Errorf("the entry is %s", show(got))
 		}
 	})
 	t.Run("a question gets its entries and no others", func(t *testing.T) {
-		s := fresh(t)
+		s := fresh.one(t)
 		put(t, s, samples...)
 		admin := func(since time.Time) usage.Filter {
 			return usage.Filter{Owner: "bob", Projects: map[string]time.Time{"p": since}}
 		}
-		for _, may := range []usage.Filter{{}, {All: true}, {Owner: "ann"}, admin(time.Time{}), admin(base.First), admin(base.First.Add(1)), {Projects: map[string]time.Time{"q": Monday}}} {
+		for _, may := range []usage.Filter{{}, {All: true}, {Owner: "ann"}, admin(time.Time{}), admin(base.First), admin(base.First.Add(time.Millisecond)), {Projects: map[string]time.Time{"q": Monday}}} {
 			for _, in := range []usage.Period{days(0, 1), days(1, 2), days(0, 9), days(-3, 0)} {
 				for _, person := range []string{"", "ann", "bob", "' OR 1=1 --"} {
 					for _, project := range []string{"", "p", "q", "none"} {

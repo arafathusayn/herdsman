@@ -10,6 +10,16 @@ import (
 // maxLate is how old the newest work of a record can be when it arrives.
 const maxLate = 7 * day
 
+const (
+	// maxRun is the most time between a sample and the work that is dated by it.
+	maxRun = 31 * day
+	// maxTook is the most time that the request of a sample can have taken.
+	maxTook = time.Minute
+	// driftPart is how much a clock can be wrong about a length of time: one part in
+	// 2,000, which is as fast as a system turns its clock towards the right time.
+	driftPart = 2000
+)
+
 // Source is who sent a record, both from the credential that it was sent with.
 type Source struct{ Person, Installation string }
 
@@ -18,8 +28,13 @@ type Source struct{ Person, Installation string }
 type Series struct {
 	Session, Service string
 	Model            string // empty when not given
-	// Day is the day of the work, by the computer's own clock in UTC, as in a Report.
+	// Day is the day of the work in UTC by the Cloud's clock: that of the sample's time
+	// plus First, and also plus Last. Periods are asked by it. The day of the computer's
+	// own calendar is nowhere in a record. Only a Report goes by that one.
 	Day time.Time
+	// Run is the computer's name for one unbroken run of its clock. See Sample. The
+	// numbers of each run begin at zero, because those of all runs are added up.
+	Run string
 	// A person who leaves a project and comes back has another membership, and a
 	// repository that is linked again has another link. The Cloud numbers both.
 	Project    string
@@ -28,41 +43,59 @@ type Series struct {
 	Link       int64
 }
 
-// Record is a snapshot of one series, as a computer sent it. The account never changes.
+// Record is a snapshot of one series, as a computer sent it. The account and the sample
+// never change.
 type Record struct {
 	Series
 	Account Account
 	Tally
-	// First and Last are the first and the last work in it, by the computer's clock.
-	First, Last time.Time
-	// Clock is how the computer's clock stood to the Cloud's.
-	Clock Clock
+	Sample Sample
+	// First and Last are the first and the last work in it, as the time since the answer
+	// of the sample arrived.
+	First, Last time.Duration
 }
 
-// Clock compares the computer's clock with the Cloud's at one answer of the Cloud: the
-// one that told of the memberships and links, or a later one. Server is the Cloud's
-// time in that answer. Sent and Received are the computer's time before and after it.
+// Sample ties the work of one run to the Cloud's clock, by one answer of the Cloud. No
+// time of the computer's own calendar is in a record, so setting that has no effect.
 //
-// It needs no tolerance. The answer was made after Sent and before Received, so what
-// happened after Received happened after Server, whatever both clocks say. For that,
-// Server has to be as exact as the dates of the intervals: a time that was cut to the
-// second would lie before a membership that began in that second.
-type Clock struct{ Sent, Received, Server time.Time }
-
-func (c Clock) good() bool {
-	return sane(c.Sent) && sane(c.Received) && sane(c.Server) && !c.Received.Before(c.Sent)
+// The computer measures Took and the times of a record with one monotonic clock. A run
+// ends when that clock may have stopped or begun anew: with the program, when the
+// computer slept, and when its calendar and its monotonic clock moved apart. Then the
+// next answer of the Cloud begins another run with other series, and work in between
+// has no record. The Cloud cannot see whether a computer keeps to this.
+type Sample struct {
+	// Server is the Cloud's time in that answer, cut to the millisecond as the dates of
+	// the intervals are. Cut to the second, it would lie before a membership that began
+	// in that second.
+	Server time.Time
+	// Took is the time from before the request to after the answer, in whole
+	// milliseconds, rounded up.
+	Took time.Duration
 }
 
-// earliest and latest are the bounds of a moment, by the Cloud's clock.
-func (c Clock) earliest(at time.Time) time.Time { return at.Add(c.Server.Sub(c.Received)).UTC() }
-func (c Clock) latest(at time.Time) time.Time   { return at.Add(c.Server.Sub(c.Sent)).UTC() }
+func (s Sample) good() bool {
+	return sane(s.Server) && s.Server.Equal(cut(s.Server)) && s.Took >= 0 && s.Took <= maxTook && s.Took%time.Millisecond == 0
+}
+
+func (s Sample) same(o Sample) bool { return s.Server.Equal(o.Server) && s.Took == o.Took }
+
+// at is the time of the Cloud's clock when nothing was slow. earliest and latest are
+// its bounds: the answer was made while the request ran, and the clock can drift.
+func (s Sample) at(since time.Duration) time.Time { return s.Server.Add(since).UTC() }
+func (s Sample) earliest(since time.Duration) time.Time {
+	return cut(s.at(since - since/driftPart))
+}
+func (s Sample) latest(since time.Duration) time.Time {
+	// One millisecond because Server was cut, and up to one to round up.
+	return cut(s.at(since + since/driftPart + s.Took + 2*time.Millisecond - 1))
+}
 
 // Check says whether the record can be right.
 func (r Record) Check() error {
-	if !name(r.Session) || !name(r.Service) || !optional(r.Model) || !name(r.Project) || !name(r.Repository) ||
-		!r.Account.good() || !r.Counts.good() || r.Tops != nil || !r.Clock.good() ||
-		!sane(r.First) || !sane(r.Last) || r.Last.Before(r.First) ||
-		!midnight(r.Day) || r.First.Before(r.Day) || !r.Last.Before(r.Day.Add(day)) {
+	if !name(r.Session) || !name(r.Run) || !name(r.Service) || !optional(r.Model) || !name(r.Project) || !name(r.Repository) ||
+		!r.Account.good() || !r.Counts.good() || r.Tops != nil || !r.Sample.good() ||
+		r.First < 0 || r.Last < r.First || r.Last > maxRun ||
+		!r.Day.Equal(r.Sample.at(r.First).Truncate(day)) || !r.Day.Equal(r.Sample.at(r.Last).Truncate(day)) {
 		return ErrFact
 	}
 	return nil
@@ -74,15 +107,17 @@ type Entry struct {
 	Series
 	Account Account
 	Tally
+	Sample Sample
 	// First and Last bound the work of every snapshot in it, by the Cloud's clock.
 	First, Last time.Time
-	// SetAside says that it also came with the other kind of account. Neither counts.
+	// SetAside says that it also came with the other kind of account, or with another
+	// sample for the same run. Neither counts.
 	SetAside bool
 }
 
 func entry(from Source, r Record) Entry {
-	r.Day = r.Day.UTC()
-	return Entry{Source: from, Series: r.Series, Account: r.Account, Tally: r.Tally, First: r.Clock.earliest(r.First), Last: r.Clock.latest(r.Last)}
+	r.Day, r.Sample.Server = r.Day.UTC(), r.Sample.Server.UTC()
+	return Entry{Source: from, Series: r.Series, Account: r.Account, Tally: r.Tally, Sample: r.Sample, First: r.Sample.earliest(r.First), Last: r.Sample.latest(r.Last)}
 }
 
 func (e Entry) join(o Entry) Entry {
@@ -92,7 +127,7 @@ func (e Entry) join(o Entry) Entry {
 	if o.Last.After(e.Last) {
 		e.Last = o.Last
 	}
-	if e.SetAside = e.SetAside || e.Account != o.Account; !e.SetAside {
+	if e.SetAside = e.SetAside || e.Account != o.Account || !e.Sample.same(o.Sample); !e.SetAside {
 		e.Tally = e.Tally.join(o.Tally)
 	}
 	return e
@@ -102,9 +137,11 @@ func (e Entry) same(o Entry) bool {
 	return e.SetAside == o.SetAside && e.Tally.same(o.Tally) && e.First.Equal(o.First) && e.Last.Equal(o.Last)
 }
 
-// counts says whether the entry already has all the numbers of another snapshot.
-func (e Entry) counts(o Entry) bool {
-	return !e.SetAside && e.Account == o.Account && e.Tally.same(e.Tally.join(o.Tally))
+// has says whether the entry already has all of another snapshot: its numbers and all
+// of its time.
+func (e Entry) has(o Entry) bool {
+	joined := e.join(o)
+	return !e.SetAside && !joined.SetAside && joined.same(e)
 }
 
 // Verdict is what became of a record. All but Accepted are for good.
@@ -119,7 +156,7 @@ const (
 	Outside Verdict = "outside"
 	// Late is work that ended more than 7 days ago.
 	Late Verdict = "late"
-	// Ahead is work after now, so the computer's clock was set in between.
+	// Ahead is work after now, so the times are not from one unbroken run.
 	Ahead Verdict = "ahead"
 )
 
@@ -136,7 +173,8 @@ type Past interface {
 	Link(project, repository string, generation int64) (Interval, bool, error)
 }
 
-// ProjectStore keeps the records.
+// ProjectStore keeps the records. All times in them and in the intervals are whole
+// milliseconds in UTC.
 type ProjectStore interface {
 	// WriteProjects is as ReportStore.WriteReports. The intervals and the entries are
 	// read in the same state that is written.
@@ -165,6 +203,9 @@ func NewProjects(store ProjectStore, now func() time.Time) *Projects { return &P
 // Accept decides about each record that a computer sent, and keeps the accepted ones,
 // in one step. What was accepted stays, whatever moves later. After an error nothing is
 // kept, and the same records can come again.
+//
+// A record that comes again gets a new verdict, which can be another one. When all of it
+// is in what is kept already, it is accepted again.
 func (p *Projects) Accept(ctx context.Context, from Source, records []Record) ([]Verdict, error) {
 	if from.Person == "" || from.Installation == "" {
 		return nil, errNobody
@@ -178,7 +219,7 @@ func (p *Projects) Accept(ctx context.Context, from Source, records []Record) ([
 				continue
 			}
 			var err error
-			if verdicts[i], err = accept(tx, now, entry(from, record), record.Clock); err != nil {
+			if verdicts[i], err = accept(tx, now, entry(from, record), record.Sample.earliest(record.Last)); err != nil {
 				return err
 			}
 		}
@@ -190,16 +231,16 @@ func (p *Projects) Accept(ctx context.Context, from Source, records []Record) ([
 	return verdicts, nil
 }
 
-func accept(tx ProjectTx, now time.Time, e Entry, clock Clock) (Verdict, error) {
+func accept(tx ProjectTx, now time.Time, e Entry, earliest time.Time) (Verdict, error) {
 	kept, found, err := tx.Entry(e.Source, e.Series)
 	if err != nil {
 		return "", err
 	}
-	verdict, err := decide(tx, now, e, clock)
+	verdict, err := decide(tx, now, e, earliest)
 	switch {
 	case err != nil:
 		return "", err
-	case verdict != Accepted && found && kept.counts(e):
+	case verdict != Accepted && found && kept.has(e):
 		return Accepted, nil // It was accepted before, and only the answer got lost.
 	case verdict != Accepted:
 		return verdict, nil
@@ -212,14 +253,15 @@ func accept(tx ProjectTx, now time.Time, e Entry, clock Clock) (Verdict, error) 
 	return Accepted, nil
 }
 
-func decide(past Past, now time.Time, e Entry, clock Clock) (Verdict, error) {
-	// The earliest that the last work can have been. Both rules about now need the
-	// bound that does not blame a slow answer on the computer.
-	last := e.Last.Add(clock.Sent.Sub(clock.Received))
+// decide compares the time of the last work with now by the bound that is better for the
+// computer, so that a slow answer is no reason to refuse: the earliest one for work after
+// now, and the latest one, which is e.Last, for work that is late. The intervals are what
+// keeps the past closed, and there both bounds have to be inside.
+func decide(past Past, now time.Time, e Entry, earliest time.Time) (Verdict, error) {
 	switch {
-	case last.After(now):
+	case earliest.After(now):
 		return Ahead, nil
-	case now.Sub(last) > maxLate:
+	case now.Sub(e.Last) > maxLate:
 		return Late, nil
 	}
 	for _, look := range []func() (Interval, bool, error){
@@ -239,8 +281,9 @@ func decide(past Past, now time.Time, e Entry, clock Clock) (Verdict, error) {
 type ProjectUse struct {
 	Project string
 	People  []MemberUse
-	// Tokens is the sum of the project, as far as somebody may see it. It is there only
-	// for those who may see more of the project than their own work.
+	// Tokens is the sum of everybody's work that somebody may see for their role in the
+	// project. For its admin that is all of their present term. Their own work from before
+	// it is in People and not here. Members have no sum.
 	Tokens []Use
 }
 
@@ -283,14 +326,15 @@ func (p *Projects) Ask(ctx context.Context, project string, q Question) ([]Proje
 					member.SetAside++
 					continue
 				}
-				tokens = append(tokens, used{e.Service, e.Account, e.Tally})
+				u := used{e.Service, e.Account, e.Tally}
+				if tokens = append(tokens, u); q.May.whole(id, e.First) {
+					all = append(all, u)
+				}
 			}
 			member.Tokens = sum(tokens)
-			one.People, all = append(one.People, member), append(all, tokens...)
+			one.People = append(one.People, member)
 		}
-		if _, admin := q.May.Projects[id]; admin || q.May.All {
-			one.Tokens = sum(all)
-		}
+		one.Tokens = sum(all)
 		out = append(out, one)
 	}
 	return out, nil

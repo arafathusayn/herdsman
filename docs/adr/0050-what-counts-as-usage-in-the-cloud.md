@@ -26,34 +26,50 @@ Its reports name a person and no project. Work in a project needs records of its
 | Over 8 MiB or 1,000 records | 413 | sends halves until they fit |
 | Anything else | never sent | 500 would drop all reports of the request |
 
-rc.1 puts at most 100 reports into a request. All parts have a known length, except the names of a limit and of a plan, which it takes from the AI tool. With plan names of up to 13,000 bytes, every request fits. A larger one is split. Only a single report over 8 MiB would be lost.
+rc.1 puts at most 100 reports into a request. All parts have a known length, except the names of a limit and of a plan, which it takes from the AI tool. While the two names have up to 13,000 bytes together, every request fits. A larger one is split. No length of a name is refused by itself, so only a single report over 8 MiB would be lost.
 
-**What counts once.** A report is the person of the credential and the id in the report. A project record is one series: person, installation, session, service, model, day, project, membership and repository link. Two computers are two series.
+**What counts once.** A report is the person of the credential and the id in the report. A project record is one series: person, installation, session, service, model, day, project, membership, repository link and run of the clock. Two computers are two series.
 
 | Fact | Never changes | Grows |
 | --- | --- | --- |
 | Activity | day | nothing |
 | Limit | everything but the time of reading | the days on which it was read |
 | Tokens | service, account, day | the numbers |
-| Project record | the series, account | the numbers, the time covered |
+| Project record | the series, account, sample | the numbers, the time covered |
 
 Of growing numbers the largest whole snapshot counts, and two are never mixed. A copy that changes what never changes sets the fact aside: it is in no sum, and is counted as set aside. The result is the same in every order. Reports and project records are about the same work, so no answer adds them together.
 
-**When a project record is accepted.** All its work lies inside that membership and inside that link, by the Cloud's dates, and ended at most 7 days ago. What was accepted stays.
+**When a project record is accepted.** All its work lies inside that membership and inside that link, by the Cloud's dates, and ended at most 7 days ago. What was accepted stays. It is accepted again only with numbers and a time that are inside what is kept. Records need no operation id: a repeat is safe by its series, and gets a new verdict.
 
-The record says how the computer's clock stood to the Cloud's at one answer: the computer's time before and after, and the Cloud's time in it. That gives an earliest and a latest time for each moment. The earliest start and the latest end have to be inside. So a wrong clock costs nothing, and a slow answer can only make the Cloud more careful.
+The computer dates its work by one answer of the Cloud, the sample: the Cloud's time in it, and how long the request took. The times of a record are lengths of time since that answer, by a monotonic clock, so setting the calendar changes nothing. This gives an earliest and a latest time for each moment. They allow for a slow answer and for a clock that is wrong by one part in 2,000, which is 43 seconds in a day. The earliest start and the latest end have to be inside.
 
-**Who sees what.** Each question has the filter of the rights. The store puts it into its query, and the rules apply it again before they add up. A sum is there only for somebody who may see more than their own work.
+A run is the time in which one sample holds. The daemon has to end it when the program starts again, when the computer slept, and when its calendar and its monotonic clock moved apart. The numbers of each run begin at zero, because the runs are added up. Work until the next answer of the Cloud has no project record. Reports go on as before.
+
+| The Cloud checks | The Cloud cannot check |
+| --- | --- |
+| Work is not after now | That the clock ran without a break |
+| One run has one sample, or the series is set aside | That the sample is really an answer that it gave |
+| The day is the one that the sample gives | That the work was done at all, and in that repository |
+| The request took a minute at most, and the run 31 days | |
+
+So a daemon that goes on with an old sample after a sleep would date its work too early, and nothing would show it.
+
+Work after now and late work are judged by the bound that is better for the computer, so a slow answer is no reason to refuse. The Cloud finds work under its own day. The day of the computer's calendar is in no record. All times that a store gets are whole milliseconds, rounded to the careful side.
+
+**Who sees what.** Each question has the filter of the rights. The store puts it into its query, and the rules apply it again before they add up. The sum of a project has the work that somebody sees for their role: for a Platform Admin all, for a Project Admin that of everybody in their present term. Their own earlier work is listed and not in the sum. Members get no sum.
 
 **The options that lost:**
 
-- To use `internal/usage/report` itself. It reads everything for each question, and it is for one week and one file. It is the measure instead: a test compares the two on random facts.
+- To use `internal/usage/report` itself. It reads everything for each question, and it is for one week and one file. It is the measure instead: a test compares the two on random facts. Only names over 320 bytes and numbers over 2^50 count here and not there.
 - To let the first copy win when two contradict each other. The result would depend on the order.
+- To send times of the calendar and how it differs from the Cloud's. When somebody sets the calendar in between, work moves to another project.
 - To allow some minutes around each interval. That would let work from before a membership in.
 
 ## Consequences
 
 A report that is refused is lost on the computer as well. So the rules refuse only what can never be right.
+
+A limit whose reset is not after the hour of its reading is refused, as the local report does, because the sums have to be equal. A computer whose clock is some seconds fast can lose such a reading when the hour changes.
 
 A person can send other numbers than they used. Nothing here notices that.
 

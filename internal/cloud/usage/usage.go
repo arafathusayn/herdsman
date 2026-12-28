@@ -25,10 +25,8 @@ import (
 
 const (
 	day = 24 * time.Hour
-	// maxText is the most bytes of a name or an id.
+	// maxText is the most bytes of an id, and of a name that is not the name of a limit.
 	maxText = 320
-	// maxTokens is more than anyone uses, and small enough that sums stay exact.
-	maxTokens = 1 << 50
 )
 
 // Kind is what a number of tokens counts. The kinds are the service's own and can
@@ -43,15 +41,16 @@ const (
 	CacheWrite Kind = "cache_write"
 )
 
-// Kinds has every kind. Two snapshots are compared in this order.
-var Kinds = []Kind{Total, Input, Output, CacheRead, CacheWrite}
+// Kinds gives every kind. Two snapshots are compared in this order.
+func Kinds() [5]Kind { return [...]Kind{Total, Input, Output, CacheRead, CacheWrite} }
 
 // Counts has a number for each kind that is given.
 type Counts map[Kind]int64
 
 func (c Counts) good() bool {
+	kinds := Kinds()
 	for kind, n := range c {
-		if !slices.Contains(Kinds, kind) || n < 0 || n > maxTokens {
+		if !slices.Contains(kinds[:], kind) || n < 0 {
 			return false
 		}
 	}
@@ -106,6 +105,7 @@ func (t Tally) tops() Counts {
 }
 
 func (t Tally) join(o Tally) Tally {
+	kinds := Kinds()
 	out := Tally{Counts: t.Counts, Tops: maps.Clone(t.tops()), Complete: t.Complete && o.Complete}
 	switch higher := compare(t.Counts, o.Counts, Total); {
 	case higher < 0:
@@ -118,7 +118,7 @@ func (t Tally) join(o Tally) Tally {
 			out.Tops[kind] = max(out.Tops[kind], n)
 		}
 	}
-	if compare(t.Counts, o.Counts, Kinds...) < 0 {
+	if compare(t.Counts, o.Counts, kinds[:]...) < 0 {
 		out.Counts = o.Counts
 	}
 	return out
@@ -193,7 +193,7 @@ type Filter struct {
 	All   bool
 	Owner string // whose own facts pass, when it is not empty
 	// Projects lets the records of a project through whose work began at this time or
-	// later: the start of the present term of its admin.
+	// later: the start of the present term of its admin, to the millisecond.
 	Projects map[string]time.Time
 }
 
@@ -204,8 +204,13 @@ func (f Filter) Person(person string) bool {
 
 // Project says whether a person's work in a project, begun at a time, passes.
 func (f Filter) Project(project, person string, began time.Time) bool {
+	return f.Person(person) || f.whole(project, began)
+}
+
+// whole says whether work in a project passes whoever did it. Only such work is in a sum.
+func (f Filter) whole(project string, began time.Time) bool {
 	since, admin := f.Projects[project]
-	return f.Person(person) || admin && !began.Before(since)
+	return f.All || admin && !began.Before(since)
 }
 
 // Period is some whole days in UTC, from the start of From to the start of To.
@@ -239,6 +244,10 @@ func (q Question) LetsEntry(project string, e Entry) bool {
 	return q.May.Project(e.Project, e.Person, e.First) && q.about(e.Person) && q.In.Has(e.Day) && (project == "" || project == e.Project)
 }
 
+// cut is a time as the stores keep it: whole milliseconds in UTC. The rules give no
+// other time to a store, so that nothing is different when it comes back.
+func cut(at time.Time) time.Time { return at.UTC().Truncate(time.Millisecond) }
+
 func midnight(at time.Time) bool { return at.Equal(at.UTC().Truncate(day)) }
 
 // sane says whether a computer can have meant this time. Within these years no
@@ -249,8 +258,10 @@ func sane(at time.Time) bool { y := at.UTC().Year(); return y >= 2000 && y < 220
 // none.
 func name(text string) bool { return text != "" && optional(text) }
 
-func optional(text string) bool {
-	if len(text) > maxText || !utf8.ValidString(text) {
+func optional(text string) bool { return len(text) <= maxText && printable(text) }
+
+func printable(text string) bool {
+	if !utf8.ValidString(text) {
 		return false
 	}
 	for _, r := range text {

@@ -21,14 +21,13 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/usage"
-	"github.com/arafathusayn/herdsman/internal/otlp"
 )
 
 const (
 	// MaxBody is the most bytes of a request. The sender puts at most 100 reports into
 	// one, so each can have more than 80,000 bytes. Its longest report has less than
-	// 1,500 besides the names of the limit and the plan, which it takes from the AI tool
-	// as they are.
+	// 1,500 besides the names of the limit and the plan. It takes those from the AI tool
+	// as they are, and nothing but this bounds them here.
 	MaxBody = 8 << 20
 	// maxRecords is ten times what the sender puts into one request.
 	maxRecords = 1000
@@ -43,8 +42,8 @@ type Answer struct {
 	Status     int
 	RetryAfter time.Duration // 0 for none
 	Body       []byte
-	// Err is why, for the Cloud's own log, and nil when all is well. It never has
-	// anything that came with the request.
+	// Err is why, for the Cloud's own log, and nil when all is well. From Take it never
+	// has anything that came with the request.
 	Err error
 }
 
@@ -60,7 +59,8 @@ func (a Answer) Write(w http.ResponseWriter) {
 	_, _ = w.Write(a.Body)
 }
 
-// Later is the answer to every trouble that can pass. The sender keeps its reports.
+// Later is the answer to every trouble that can pass. The sender keeps its reports. why
+// goes to the log as it is.
 func Later(why error) Answer {
 	return Answer{Status: http.StatusServiceUnavailable, RetryAfter: retryAfter, Err: why}
 }
@@ -70,6 +70,9 @@ var (
 	ErrTooLarge = errors.New("otlp logs: the request is too large")
 	// ErrFormat is a body that is no OTLP logs request.
 	ErrFormat = errors.New("otlp logs: the body is not a logs request in JSON")
+	// ErrStore is a store that did not keep the reports. Its own words can have parts of
+	// them, so they are not repeated: whoever makes the store tells what is wrong with it.
+	ErrStore = errors.New("otlp logs: the reports could not be stored")
 )
 
 // Keep stores the reports of the person of the request, all or none, and counts those
@@ -87,6 +90,9 @@ func Take(ctx context.Context, body io.Reader, keep Keep) (answer Answer) {
 		}
 	}()
 	raw, err := io.ReadAll(io.LimitReader(body, MaxBody+1))
+	if _, large := errors.AsType[*http.MaxBytesError](err); large {
+		return Answer{Status: http.StatusRequestEntityTooLarge, Err: ErrTooLarge}
+	}
 	if err != nil {
 		return Later(errors.New("otlp logs: the body did not arrive whole"))
 	}
@@ -100,7 +106,7 @@ func Take(ctx context.Context, body io.Reader, keep Keep) (answer Answer) {
 	if len(reports) > 0 {
 		more, err := keep(ctx, reports)
 		if err != nil {
-			return Later(err)
+			return Later(ErrStore)
 		}
 		refused += more
 	}
@@ -116,57 +122,49 @@ func Take(ctx context.Context, body io.Reader, keep Keep) (answer Answer) {
 	}
 }
 
-// list is a JSON array with a limit, so that a small body cannot ask for much memory.
-type list[T any, L limit] []T
-
-type limit interface{ most() int }
-
-type (
-	parts   struct{}
-	records struct{}
-)
-
-func (parts) most() int   { return maxParts }
-func (records) most() int { return maxRecords }
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (l *list[T, L]) UnmarshalJSON(raw []byte) error {
-	*l = nil
-	if string(raw) == "null" {
-		return nil
+// array reads a JSON array of at most so many items. It stops at the first one more, so
+// that a small body cannot ask for much memory.
+func array[T any](raw []byte, most int) ([]T, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
 	}
 	in := json.NewDecoder(bytes.NewReader(raw))
 	if open, err := in.Token(); err != nil || open != json.Delim('[') {
-		return ErrFormat
+		return nil, ErrFormat
 	}
-	var which L
+	var out []T
 	for in.More() {
-		if len(*l) == which.most() {
-			return ErrTooLarge
+		if len(out) == most {
+			return nil, ErrTooLarge
 		}
 		var item T
-		if err := in.Decode(&item); err != nil {
-			return err
+		if in.Decode(&item) != nil {
+			return nil, ErrFormat // The error itself can have parts of the request.
 		}
-		*l = append(*l, item)
+		out = append(out, item)
 	}
-	return nil
+	return out, nil
 }
 
-// request is the part of an OTLP logs request that is read. Each record is read by
-// itself, so that a bad one spoils no other.
+// request, resource and scope are the parts of an OTLP logs request that are read. The
+// arrays in them stay as they came until it is known how many items may be read.
 type request struct {
-	ResourceLogs list[struct {
-		ScopeLogs list[struct {
-			LogRecords list[json.RawMessage, records] `json:"logRecords"`
-		}, parts] `json:"scopeLogs"`
-	}, parts] `json:"resourceLogs"`
+	ResourceLogs json.RawMessage `json:"resourceLogs"`
 }
 
+type resource struct {
+	ScopeLogs json.RawMessage `json:"scopeLogs"`
+}
+
+type scope struct {
+	LogRecords json.RawMessage `json:"logRecords"`
+}
+
+// record is read by itself, so that a bad one spoils no other.
 type record struct {
-	Time       json.Number            `json:"timeUnixNano"`
-	EventName  string                 `json:"eventName"`
-	Attributes list[attribute, parts] `json:"attributes"`
+	Time       json.Number     `json:"timeUnixNano"`
+	EventName  string          `json:"eventName"`
+	Attributes json.RawMessage `json:"attributes"`
 }
 
 type attribute struct {
@@ -174,14 +172,32 @@ type attribute struct {
 	Value value  `json:"value"`
 }
 
-// value is the last one when an attribute has two. Without this, JSON would give a
-// mixture of them.
-type value struct{ otlp.Value }
+// value has at most one of its fields set, or it cannot be read. OTLP allows a whole number as a text and as a number,
+// and json.Number takes both as they are written.
+type value struct {
+	String *string     `json:"stringValue"`
+	Int    json.Number `json:"intValue"`
+	Double *float64    `json:"doubleValue"`
+	Bool   *bool       `json:"boolValue"`
+}
 
-// UnmarshalJSON implements json.Unmarshaler.
+// UnmarshalJSON implements json.Unmarshaler. When an attribute has two values, the last
+// one counts. Without this, JSON would give a mixture of them.
 func (v *value) UnmarshalJSON(raw []byte) error {
-	v.Value = otlp.Value{}
-	return json.Unmarshal(raw, &v.Value)
+	type plain value
+	var p plain
+	err := json.Unmarshal(raw, &p)
+	*v = value(p)
+	set := 0
+	for _, is := range []bool{p.String != nil, p.Int != "", p.Double != nil, p.Bool != nil} {
+		if is {
+			set++
+		}
+	}
+	if set > 1 {
+		return ErrFormat
+	}
+	return err
 }
 
 // Decode reads a request. It counts the records that cannot be read. Whether the facts
@@ -191,18 +207,26 @@ func Decode(raw []byte) (reports []usage.Report, unreadable int, err error) {
 		return nil, 0, ErrTooLarge
 	}
 	var r request
-	if err := json.Unmarshal(raw, &r); errors.Is(err, ErrTooLarge) {
-		return nil, 0, ErrTooLarge
-	} else if err != nil {
-		return nil, 0, ErrFormat // The error itself can have parts of the request.
+	if !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) || json.Unmarshal(raw, &r) != nil {
+		return nil, 0, ErrFormat
 	}
-	seen := 0
-	for _, resource := range r.ResourceLogs {
-		for _, scope := range resource.ScopeLogs {
-			if seen += len(scope.LogRecords); seen > maxRecords {
-				return nil, 0, ErrTooLarge
+	resources, err := array[resource](r.ResourceLogs, maxParts)
+	if err != nil {
+		return nil, 0, err
+	}
+	left := maxRecords // for all scopes together
+	for _, r := range resources {
+		scopes, err := array[scope](r.ScopeLogs, maxParts)
+		if err != nil {
+			return nil, 0, err
+		}
+		for _, s := range scopes {
+			records, err := array[json.RawMessage](s.LogRecords, left)
+			if err != nil {
+				return nil, 0, err
 			}
-			for _, raw := range scope.LogRecords {
+			left -= len(records)
+			for _, raw := range records {
 				if report, ok := read(raw); ok {
 					reports = append(reports, report)
 				} else {
@@ -223,12 +247,16 @@ func read(raw json.RawMessage) (usage.Report, bool) {
 	if err != nil {
 		return usage.Report{}, false
 	}
-	a := attributes{values: map[string]otlp.Value{}}
-	for _, each := range r.Attributes {
+	list, err := array[attribute](r.Attributes, maxParts)
+	if err != nil {
+		return usage.Report{}, false
+	}
+	a := attributes{values: map[string]value{}}
+	for _, each := range list {
 		if _, twice := a.values[each.Key]; twice {
 			return usage.Report{}, false // Nobody can say which one counts.
 		}
-		a.values[each.Key] = each.Value.Value
+		a.values[each.Key] = each.Value
 	}
 	report := usage.Report{ID: a.text("event.id"), Time: time.Unix(0, nanos).UTC()}
 	switch r.EventName {
@@ -247,7 +275,7 @@ func read(raw json.RawMessage) (usage.Report, bool) {
 // attributes reads the values of a record by their names. Those that nobody asks for,
 // such as the plan, are left out. bad is set when one is of another type.
 type attributes struct {
-	values map[string]otlp.Value
+	values map[string]value
 	bad    bool
 }
 
@@ -263,9 +291,9 @@ func (a *attributes) limit() usage.Limit {
 	if v, ok := a.values["limit.used_percent"]; ok {
 		used := 0.0
 		switch {
-		case v.DoubleValue != nil:
-			used = *v.DoubleValue
-		case v.IntValue != nil:
+		case v.Double != nil:
+			used = *v.Double
+		case v.Int != "":
 			n, _ := a.whole("limit.used_percent")
 			used = float64(n)
 		default:
@@ -286,13 +314,13 @@ func (a *attributes) limit() usage.Limit {
 
 func (a *attributes) tokens() usage.Tokens {
 	t := usage.Tokens{Service: a.text("service"), Account: usage.Account(a.text("account.kind")), Tally: usage.Tally{Counts: usage.Counts{}}}
-	for _, kind := range usage.Kinds {
+	for _, kind := range usage.Kinds() {
 		if n, ok := a.whole("tokens." + string(kind)); ok {
 			t.Counts[kind] = n
 		}
 	}
-	if v, ok := a.values["tokens.complete"]; ok && a.check(v.BoolValue != nil) {
-		t.Complete = *v.BoolValue
+	if v, ok := a.values["tokens.complete"]; ok && a.check(v.Bool != nil) {
+		t.Complete = *v.Bool
 	}
 	return t
 }
@@ -304,18 +332,18 @@ func (a *attributes) check(good bool) bool {
 
 func (a *attributes) text(key string) string {
 	v, ok := a.values[key]
-	if !ok || !a.check(v.StringValue != nil) {
+	if !ok || !a.check(v.String != nil) {
 		return ""
 	}
-	return *v.StringValue
+	return *v.String
 }
 
-// whole reads a count, which OTLP writes as text.
+// whole reads a whole number, and never by way of one that has a fraction.
 func (a *attributes) whole(key string) (int64, bool) {
 	v, ok := a.values[key]
-	if !ok || !a.check(v.IntValue != nil) {
+	if !ok || !a.check(v.Int != "") {
 		return 0, false
 	}
-	n, err := strconv.ParseInt(*v.IntValue, 10, 64)
-	return n, a.check(err == nil && strconv.FormatInt(n, 10) == *v.IntValue) // not 007 or +7
+	n, err := v.Int.Int64()
+	return n, a.check(err == nil)
 }

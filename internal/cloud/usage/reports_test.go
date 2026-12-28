@@ -26,8 +26,14 @@ var (
 )
 
 func TestTheMemoryIsAStore(t *testing.T) {
-	usagetest.Reports(t, func(*testing.T) usage.ReportStore { return &memory.Store{} })
-	usagetest.Projects(t, func(*testing.T) usagetest.Place { return &memory.Store{} })
+	usagetest.Reports(t, func(*testing.T) (usage.ReportStore, func() usage.ReportStore) {
+		s := &memory.Store{}
+		return s, func() usage.ReportStore { return s }
+	})
+	usagetest.Projects(t, func(*testing.T) (usagetest.Place, func() usagetest.Place) {
+		s := &memory.Store{}
+		return s, func() usagetest.Place { return s }
+	})
 }
 
 func tokens(id string, at time.Duration, total, input int64, complete bool) usage.Report {
@@ -223,7 +229,7 @@ func TestTheCloudAddsUpAsTheLocalReportDoes(t *testing.T) {
 				r.Fact = l
 			default:
 				counts := usage.Counts{}
-				for _, kind := range usage.Kinds {
+				for _, kind := range usage.Kinds() {
 					if pick(4) > 0 {
 						counts[kind] = int64(pick(3))
 					}
@@ -311,18 +317,21 @@ func TestWhatCannotBeRightIsRefusedAlone(t *testing.T) {
 		return r
 	}
 	number := func(n float64) *float64 { return &n }
+	counts := tokens("x", time.Hour, 5, 5, true).Fact.(usage.Tokens)
 	for name, bad := range map[string]usage.Report{
 		"no id":                 {Time: monday, Fact: usage.Active{}},
 		"a long id":             {ID: strings.Repeat("x", 321), Time: monday, Fact: usage.Active{}},
 		"an id for a terminal":  {ID: "\x1b[2J", Time: monday, Fact: usage.Active{}},
 		"no fact":               {ID: "x", Time: monday},
+		"a pointer to a fact":   {ID: "x", Time: monday, Fact: &counts},
+		"a pointer to nothing":  {ID: "x", Time: monday, Fact: (*usage.Tokens)(nil)},
+		"a pointer to a limit":  {ID: "x", Time: monday, Fact: &usage.Limit{Service: "claude", Account: usage.Company}},
 		"no time":               {ID: "x", Fact: usage.Active{}},
 		"a time before 1970":    {ID: "x", Time: time.Unix(0, 0), Fact: usage.Active{}},
 		"no service":            use(func(f *usage.Tokens) { f.Service = "" }),
 		"no account":            use(func(f *usage.Tokens) { f.Account = "" }),
 		"another account":       use(func(f *usage.Tokens) { f.Account = "shared" }),
 		"fewer than none":       use(func(f *usage.Tokens) { f.Counts = usage.Counts{usage.Input: -1} }),
-		"too many":              use(func(f *usage.Tokens) { f.Counts = usage.Counts{usage.Input: 1<<50 + 1} }),
 		"an unknown kind":       use(func(f *usage.Tokens) { f.Counts = usage.Counts{"x": 1} }),
 		"tops from outside":     use(func(f *usage.Tokens) { f.Tops = usage.Counts{} }),
 		"a limit of nothing":    limit(func(l *usage.Limit) { l.Service = "" }),
@@ -346,6 +355,33 @@ func TestWhatCannotBeRightIsRefusedAlone(t *testing.T) {
 	}
 	if _, err := usage.NewReports(&memory.Store{}).Keep(ctx, "", []usage.Report{tokens("x", 0, 1, 1, true)}); err == nil {
 		t.Error("a report of nobody is kept")
+	}
+}
+
+// rc.1 bounds each number that a tool sends, and not their sum over a day. It loses what
+// is refused, so every number that can be written counts.
+func TestALargeNumberIsNotRefused(t *testing.T) {
+	r := usage.NewReports(&memory.Store{})
+	keep(t, r, "ann", tokens("a", time.Hour, 1<<50+1, 1<<50, true), tokens("b", time.Hour, math.MaxInt64-(1<<50+1), 0, true))
+	if got := ask(t, r, usage.Question{May: all}); got.Tokens[0].Counts[usage.Total] != math.MaxInt64 || !got.Tokens[0].Complete {
+		t.Error(text(got))
+	}
+}
+
+// The names of two limits can differ after any number of bytes.
+func TestALongNameOfALimitCountsWhole(t *testing.T) {
+	long := func(id, end string, used float64) usage.Report {
+		r := reading(id, time.Hour, used, 90*time.Hour)
+		l := r.Fact.(usage.Limit)
+		l.Name = strings.Repeat("x", 1<<20) + end
+		r.Fact = l
+		return r
+	}
+	r := usage.NewReports(&memory.Store{})
+	keep(t, r, "ann", long("a", "1", 42), long("b", "2", 43))
+	got := ask(t, r, usage.Question{May: all}).People[0].Limits
+	if len(got) != 2 || *got[0].Used != 42 || *got[1].Used != 43 {
+		t.Errorf("%d limits", len(got))
 	}
 }
 

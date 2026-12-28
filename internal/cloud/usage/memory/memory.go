@@ -5,6 +5,7 @@ package memory
 import (
 	"context"
 	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -90,15 +91,43 @@ func (s *Store) WriteProjects(ctx context.Context, do func(usage.ProjectTx) erro
 func (c *change) Report(person, id string) (usage.Kept, bool, error) {
 	key := reportKey{person, id}
 	if k, found := c.reports[key]; found {
-		return k, true, nil
+		return ownKept(k), true, nil
 	}
 	k, found := c.store.reports[key]
-	return k, found, nil
+	return ownKept(k), found, nil
 }
 
 func (c *change) PutReport(k usage.Kept) error {
-	c.reports[reportKey{k.Person, k.ID}] = k
+	c.reports[reportKey{k.Person, k.ID}] = ownKept(k)
 	return nil
+}
+
+// ownKept and ownEntry copy everything that a row points to. Without them, somebody who
+// changes what they read would change the store without a write.
+func ownKept(k usage.Kept) usage.Kept {
+	k.Seen = slices.Clone(k.Seen)
+	switch f := k.Fact.(type) {
+	case usage.Limit:
+		if f.Used != nil {
+			used := *f.Used
+			f.Used = &used
+		}
+		k.Fact = f
+	case usage.Tokens:
+		f.Tally = ownTally(f.Tally)
+		k.Fact = f
+	}
+	return k
+}
+
+func ownEntry(e usage.Entry) usage.Entry {
+	e.Tally = ownTally(e.Tally)
+	return e
+}
+
+func ownTally(t usage.Tally) usage.Tally {
+	t.Counts, t.Tops = maps.Clone(t.Counts), maps.Clone(t.Tops)
+	return t
 }
 
 // plain makes equal days equal keys.
@@ -110,14 +139,14 @@ func plain(from usage.Source, series usage.Series) entryKey {
 func (c *change) Entry(from usage.Source, series usage.Series) (usage.Entry, bool, error) {
 	key := plain(from, series)
 	if e, found := c.entries[key]; found {
-		return e, true, nil
+		return ownEntry(e), true, nil
 	}
 	e, found := c.store.entries[key]
-	return e, found, nil
+	return ownEntry(e), found, nil
 }
 
 func (c *change) PutEntry(e usage.Entry) error {
-	c.entries[plain(e.Source, e.Series)] = e
+	c.entries[plain(e.Source, e.Series)] = ownEntry(e)
 	return nil
 }
 
@@ -137,7 +166,7 @@ func (s *Store) EachReport(ctx context.Context, q usage.Question, take func(usag
 	defer s.mu.RUnlock()
 	for _, k := range s.reports {
 		if q.LetsReport(k) {
-			take(k)
+			take(ownKept(k))
 		}
 	}
 	return ctx.Err()
@@ -149,7 +178,7 @@ func (s *Store) EachEntry(ctx context.Context, project string, q usage.Question,
 	defer s.mu.RUnlock()
 	for _, e := range s.entries {
 		if q.LetsEntry(project, e) {
-			take(e)
+			take(ownEntry(e))
 		}
 	}
 	return ctx.Err()
