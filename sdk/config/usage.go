@@ -38,13 +38,6 @@ var usageOrgName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
 
 var usageServices = []string{"claude", "codex", "antigravity"}
 
-// IsUsageKey reports whether a dotted key is [usage] or in it, however it is
-// spelled. A key that cannot be read is none, and no edit takes it.
-func IsUsageKey(key string) bool {
-	parts, err := splitKey(key)
-	return err == nil && canonicalKey(parts[0]) == usageSection
-}
-
 // usageKeys lists the dotted keys of [usage] that a layer sets. An empty section
 // sets nothing: removing the last key leaves one.
 func usageKeys(layer *tree.Node) []string {

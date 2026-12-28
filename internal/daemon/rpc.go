@@ -35,6 +35,10 @@ func callHeader(ctx context.Context) http.Header {
 func (d *Daemon) rpcHandler() http.Handler {
 	mux := rpc.NewMux(d.rpcProcedures()...)
 	return http.MaxBytesHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := refuseBrowser(r); err != nil {
+			rpc.WriteError(w, err)
+			return
+		}
 		if path.Base(r.URL.Path) != "Hello" {
 			e := CheckVersion(r.Header, d.cfg.Version)
 			if e == nil {

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -488,13 +489,28 @@ func TestSessionSecretOfARequest(t *testing.T) {
 // The stock client suite, pointed at the gateway through a socket that adds
 // what a paired browser on this machine would send. Outside the RPC path the
 // server is the web app rather than the daemon, so those paths answer as a
-// daemon's would: not found.
+// daemon's would: not found. The daemon refuses a browser most of the suite's calls,
+// which is seen first; for the rest it must not know that a browser asks.
 func TestGatewayPassesDaemonConformance(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the daemon")
 	}
-	socket := startRealDaemon(t)
-	g := startGateway(t, socket, nil)
+	real := startRealDaemon(t)
+	paired := startGateway(t, real, nil)
+	for path, want := range map[string]int{
+		"/rpc/herdsman.daemon.v1.ProjectService/List": http.StatusOK,
+		"/rpc/herdsman.config.v1.ConfigService/Set":   http.StatusForbidden,
+		"/rpc/herdsman.daemon.v1.RouteService/Up":     http.StatusForbidden,
+		statusPath: http.StatusForbidden,
+	} {
+		got, _, body := send(t, http.DefaultClient, paired.url, gatewayCall{path: path, contentType: rpc.ContentTypeJSON, body: []byte(`{}`),
+			header: map[string]string{"Authorization": "Bearer " + paired.device}})
+		if got != want {
+			t.Errorf("%s from a browser: %d, want %d: %s", path, got, want, body)
+		}
+	}
+
+	g := startGateway(t, unmarked(t, real), nil)
 	front := tempSocket(t)
 	ln, err := net.Listen("unix", front)
 	if err != nil {
@@ -524,6 +540,30 @@ func TestGatewayPassesDaemonConformance(t *testing.T) {
 		t.Fatalf("conformance through the gateway: %v\n%s", err, out)
 	}
 	t.Logf("%s", out)
+}
+
+// unmarked is a socket in front of the daemon's that takes away the gateway's word
+// that a browser asks.
+func unmarked(t *testing.T, daemon string) string {
+	t.Helper()
+	socket := tempSocket(t)
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: &httputil.ReverseProxy{
+		Rewrite: func(p *httputil.ProxyRequest) {
+			p.Out.URL.Scheme, p.Out.URL.Host = "http", daemonHost
+			p.Out.Header.Del(HeaderSession)
+		},
+		Transport: &http.Transport{DisableCompression: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", daemon)
+		}},
+		FlushInterval: -1,
+	}}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return socket
 }
 
 // startRealDaemon runs this workspace's daemon under a private home.

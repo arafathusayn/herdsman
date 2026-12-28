@@ -36,4 +36,4 @@ These are stable, and the normal promise covers them:
 
 - the `herdsman web` command and its options;
 - the links it prints;
-- the RPCs under `/rpc/`, which are the same [contracts](sdk.md) that the daemon serves on its socket. `herdsman web` serves them only to a paired browser on the same machine.
+- the RPCs under `/rpc/`, which are the same [contracts](sdk.md) that the daemon serves on its socket. `herdsman web` serves them only to a paired browser on the same machine, and only the ones that the web app needs; see [ADR 0043](adr/0043-what-a-browser-can-ask-of-the-daemon.md).

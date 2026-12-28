@@ -78,6 +78,9 @@ func policyNow(repo string) (policy.Policy, error) {
 // Up plans a route's start and journals it, or picks up the start already
 // journaled for the route. The start runs in the background; Get reports it.
 func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemonv1.UpResponse, error) {
+	if fromBrowser(ctx) && !req.GetDryRun() {
+		return nil, rpc.Errorf(rpc.PermissionDenied, "a browser cannot start a route, only preview it; use herdsman up at a terminal of this machine")
+	}
 	return afterExport(ctx, s.d, func() (*daemonv1.UpResponse, error) { return s.up(ctx, req) })
 }
 
