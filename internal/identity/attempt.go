@@ -135,6 +135,11 @@ func (t *Attempt) Address(ctx context.Context) (string, error) {
 	case address := <-t.address:
 		return address, nil
 	case <-t.done:
+		select {
+		case address := <-t.address: // Both came at once.
+			return address, nil
+		default:
+		}
 		defer t.Cancel()
 		return "", t.failure()
 	case <-ctx.Done():

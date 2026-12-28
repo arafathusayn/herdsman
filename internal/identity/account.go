@@ -24,6 +24,8 @@ func tidy(ctx context.Context) (context.Context, context.CancelFunc) {
 
 // Account is one sign-in of this installation: one person at one provider. It
 // alone changes the person and the keychain's item, whatever the settings become.
+// It calls its ports with its lock held, so none of them may wait for a call of the
+// account.
 type Account struct {
 	// Item is its name in the keychain. Two accounts never share one.
 	Item string
@@ -101,50 +103,53 @@ func (a *Account) Status() (Person, error) {
 	return r.Person, nil
 }
 
-// Token returns an ID token of the person who is signed in, a new one when the
-// last is about to end.
-func (a *Account) Token(ctx context.Context) (string, error) {
+// Token returns the person who is signed in and an ID token of theirs, a new one
+// when the last is about to end. refused is a token that somebody did not take, or
+// empty: when it is still the last one, there is a new one too. Callers at the same
+// time share it. The error is ErrSignedOut for nobody and ErrEnded for a person who
+// has to sign in again; after any other one it can work later.
+func (a *Account) Token(ctx context.Context, refused string) (Person, string, error) {
 	a.renewing.Lock()
 	defer a.renewing.Unlock()
-	with, cached, err := a.toRenew(ctx)
+	with, cached, err := a.toRenew(ctx, refused)
 	if err != nil {
-		return "", err
+		return Person{}, "", err
 	}
 	if cached != "" {
-		return cached, nil
+		return with.record.Person, cached, nil
 	}
 	got, err := with.provider.Refresh(ctx, with.grant) // Without the lock: a sign-out does not wait for it.
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	switch {
 	case a.change != with.change:
-		return "", ErrOvertaken
+		return Person{}, "", ErrOvertaken
 	case errors.Is(err, ErrEnded):
-		return "", errors.Join(err, a.end(ctx))
+		return Person{}, "", errors.Join(err, a.end(ctx))
 	case err != nil:
-		return "", err
+		return Person{}, "", err
 	case !got.Person.same(with.record.Person):
-		return "", errors.New("the provider answered for somebody else")
+		return Person{}, "", errors.New("the provider answered for somebody else")
 	}
 	if got.Grant != with.grant {
 		// The provider may have ended the old one, so this is done in any case.
 		ctx, cancel := tidy(ctx)
 		defer cancel()
 		if err := a.save(ctx, with.record.Person, with.record.Client, got.Grant); err != nil {
-			return "", err
+			return Person{}, "", err
 		}
 	}
 	a.tokens = got
 	p, err := a.Provider()
 	switch {
 	case err != nil:
-		return "", err
+		return Person{}, "", err
 	case p.Client() != with.record.Client:
-		return "", ErrOvertaken
+		return Person{}, "", ErrOvertaken
 	case got.ID == "" || !a.Now().Before(got.Expires):
-		return "", errors.New("the provider gave a token that has ended; look at the clock of this machine")
+		return Person{}, "", errors.New("the provider gave a token that has ended; look at the clock of this machine")
 	}
-	return got.ID, nil
+	return with.record.Person, got.ID, nil
 }
 
 // renewal is what a token is renewed with.
@@ -155,8 +160,8 @@ type renewal struct {
 	change   int
 }
 
-// toRenew returns the token of before while it is good, or what a renewal needs.
-func (a *Account) toRenew(ctx context.Context) (with renewal, cached string, err error) {
+// toRenew returns the token of before while it is of use, or what a renewal needs.
+func (a *Account) toRenew(ctx context.Context, refused string) (with renewal, cached string, err error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	r, found, err := a.People.Read()
@@ -173,14 +178,15 @@ func (a *Account) toRenew(ctx context.Context) (with renewal, cached string, err
 	if !r.Holds(p.Client()) {
 		return with, "", ErrEnded // Nothing is noted: other settings can come back.
 	}
-	if a.tokens.ID != "" && a.Now().Add(early).Before(a.tokens.Expires) {
+	with = renewal{provider: p, record: r, change: a.change}
+	if a.tokens.ID != "" && a.tokens.ID != refused && a.Now().Add(early).Before(a.tokens.Expires) {
 		return with, a.tokens.ID, nil
 	}
-	g, err := a.grant(ctx, r)
+	with.grant, err = a.grant(ctx, r)
 	if errors.Is(err, ErrEnded) {
 		err = errors.Join(err, a.end(ctx))
 	}
-	return renewal{provider: p, record: r, grant: g, change: a.change}, "", err
+	return with, "", err
 }
 
 // end notes that the sign-in is of no use any more. The caller has the lock.

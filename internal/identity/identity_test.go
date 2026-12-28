@@ -187,16 +187,16 @@ func signedIn(t *testing.T) (*fake, *identity.Account, *time.Time) {
 
 func TestATokenIsRenewedBeforeItEnds(t *testing.T) {
 	_, nobody, _ := setup()
-	if _, err := nobody.Token(t.Context()); !errors.Is(err, identity.ErrSignedOut) {
+	if _, _, err := nobody.Token(t.Context(), ""); !errors.Is(err, identity.ErrSignedOut) {
 		t.Fatal(err)
 	}
 	f, a, at := signedIn(t)
-	if got, err := a.Token(t.Context()); err != nil || got != "id1" || f.calls != 0 {
+	if _, got, err := a.Token(t.Context(), ""); err != nil || got != "id1" || f.calls != 0 {
 		t.Errorf("%q, %v, %d", got, err, f.calls)
 	}
 	*at = now.Add(59 * time.Minute)
 	f.tokens = tokens(ada, "id2", "r1", 2)
-	if got, err := a.Token(t.Context()); err != nil || got != "id2" || !f.has("r1") {
+	if _, got, err := a.Token(t.Context(), ""); err != nil || got != "id2" || !f.has("r1") {
 		t.Errorf("%q, %v", got, err)
 	}
 	// The caller goes away while the provider changes the grant.
@@ -204,21 +204,21 @@ func TestATokenIsRenewedBeforeItEnds(t *testing.T) {
 	f.tokens = tokens(ada, "id3", "r2", 3)
 	ctx, cancel := context.WithCancel(t.Context())
 	f.during = cancel
-	if got, err := a.Token(ctx); err != nil || got != "id3" || !f.has("r2") {
+	if _, got, err := a.Token(ctx, ""); err != nil || got != "id3" || !f.has("r2") {
 		t.Errorf("%q, %v", got, err)
 	}
 	// Somebody else with the same email is somebody else.
 	*at = now.Add(3 * time.Hour)
 	f.tokens = tokens(bob, "id4", "r3", 4)
-	if got, err := a.Token(t.Context()); err == nil || got != "" || !f.has("r2") {
+	if _, got, err := a.Token(t.Context(), ""); err == nil || got != "" || !f.has("r2") {
 		t.Errorf("%q, %v", got, err)
 	}
 	f.tokens = tokens(ada, "id5", "r5", 3) // It has ended already, and the grant is good.
-	if got, err := a.Token(t.Context()); err == nil || got != "" || !f.has("r5") {
+	if _, got, err := a.Token(t.Context(), ""); err == nil || got != "" || !f.has("r5") {
 		t.Errorf("%q, %v", got, err)
 	}
 	f.err = identity.ErrEnded
-	if _, err := a.Token(t.Context()); !errors.Is(err, identity.ErrEnded) || !f.is(ada) || len(f.secrets) != 0 {
+	if _, _, err := a.Token(t.Context(), ""); !errors.Is(err, identity.ErrEnded) || !f.is(ada) || len(f.secrets) != 0 {
 		t.Errorf("%v", err)
 	}
 	// The end is known after a restart, and the person is not forgotten.
@@ -244,7 +244,7 @@ func TestASignOutDuringARenewal(t *testing.T) {
 			}
 			f.err = answer
 		}
-		if got, err := a.Token(t.Context()); err == nil || got != "" || !f.is(ada) || f.person.Ended || !f.has("r2") {
+		if _, got, err := a.Token(t.Context(), ""); err == nil || got != "" || !f.is(ada) || f.person.Ended || !f.has("r2") {
 			t.Errorf("%q, %v, %+v", got, err, f.person)
 		}
 		f.err, *at = nil, now.Add(3*time.Hour)
@@ -294,7 +294,7 @@ func TestSignOutWorksWithoutTheProvider(t *testing.T) {
 	if told, err := a.SignOut(t.Context()); told != nil || err != nil || f.revoked != "r1" {
 		t.Errorf("%v, %v", told, err)
 	}
-	if _, err := a.Token(t.Context()); !errors.Is(err, identity.ErrSignedOut) {
+	if _, _, err := a.Token(t.Context(), ""); !errors.Is(err, identity.ErrSignedOut) {
 		t.Error(err)
 	}
 }
@@ -396,7 +396,7 @@ func TestAGrantOfSomebodyElseIsNotUsed(t *testing.T) {
 	f, a, at := signedIn(t)
 	f.person.Person = bob
 	*at = now.Add(time.Hour)
-	if _, err := a.Token(t.Context()); !errors.Is(err, identity.ErrEnded) || f.calls != 0 || !f.person.Ended {
+	if _, _, err := a.Token(t.Context(), ""); !errors.Is(err, identity.ErrEnded) || f.calls != 0 || !f.person.Ended {
 		t.Errorf("%v, %d calls", err, f.calls)
 	}
 	f, a, _ = signedIn(t)
@@ -529,15 +529,15 @@ func TestOtherSettingsDuringARenewal(t *testing.T) {
 	*at = now.Add(time.Hour)
 	f.tokens = tokens(ada, "id2", "r2", 3)
 	f.during = func() { f.set("other") }
-	if got, err := a.Token(t.Context()); !errors.Is(err, identity.ErrOvertaken) || got != "" || !f.has("r2") {
+	if _, got, err := a.Token(t.Context(), ""); !errors.Is(err, identity.ErrOvertaken) || got != "" || !f.has("r2") {
 		t.Errorf("%q, %v", got, err)
 	}
 	f.set("c")
-	if got, err := a.Token(t.Context()); err != nil || got != "id2" || f.calls != 1 {
+	if _, got, err := a.Token(t.Context(), ""); err != nil || got != "id2" || f.calls != 1 {
 		t.Errorf("%q, %v, %d calls", got, err, f.calls)
 	}
 	f.set("") // Never a token with an error, although there is one.
-	if got, err := a.Token(t.Context()); err == nil || got != "" {
+	if _, got, err := a.Token(t.Context(), ""); err == nil || got != "" {
 		t.Errorf("%q, %v", got, err)
 	}
 }
@@ -546,14 +546,66 @@ func TestOtherSettingsDuringARenewal(t *testing.T) {
 func TestOtherSettingsAndBack(t *testing.T) {
 	f, a, _ := signedIn(t)
 	f.set("other")
-	if _, err := a.Token(t.Context()); !errors.Is(err, identity.ErrEnded) {
+	if _, _, err := a.Token(t.Context(), ""); !errors.Is(err, identity.ErrEnded) {
 		t.Error(err)
 	}
 	if _, err := a.Status(); !errors.Is(err, identity.ErrEnded) {
 		t.Error(err)
 	}
 	f.set("c")
-	if got, err := a.Token(t.Context()); err != nil || got != "id1" {
+	if _, got, err := a.Token(t.Context(), ""); err != nil || got != "id1" {
 		t.Errorf("%q, %v", got, err)
 	}
+}
+
+// Two addresses of one organisation refuse a token at once: it is renewed once.
+func TestCallersShareTheRenewalOfARefusedToken(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, a, _ := signedIn(t)
+		f.tokens = tokens(ada, "id2", "r2", 1)
+		second := make(chan struct{})
+		ask := func() {
+			if who, got, err := a.Token(t.Context(), "id1"); err != nil || got != "id2" || who != ada {
+				t.Errorf("%v, %q, %v", who, got, err)
+			}
+		}
+		// The second comes while the first renews. A synctest.Wait would not see it
+		// wait for a mutex, so the first goes on as soon as the second runs.
+		f.during = func() {
+			go func() { close(second); ask() }()
+			<-second
+		}
+		ask()
+		synctest.Wait()
+		if f.calls != 1 {
+			t.Errorf("%d renewals", f.calls)
+		}
+		// One that was refused long ago changes nothing.
+		if _, got, err := a.Token(t.Context(), "id1"); err != nil || got != "id2" || f.calls != 1 {
+			t.Errorf("%q, %v, %d renewals", got, err, f.calls)
+		}
+		// A failure for a while is no end, and has no person and no token.
+		f.err = errors.New("no")
+		if who, got, err := a.Token(t.Context(), "id2"); err == nil || errors.Is(err, identity.ErrEnded) || errors.Is(err, identity.ErrSignedOut) || got != "" || who != (identity.Person{}) {
+			t.Errorf("%v, %q, %v", who, got, err)
+		}
+	})
+}
+
+// A provider that is done at once has shown its address.
+func TestTheAddressOfASignInThatIsDone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, a, _ := setup()
+		defer a.Close()
+		for range 20 {
+			at, err := a.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			if address, err := at.Address(t.Context()); err != nil || address == "" {
+				t.Fatalf("%q, %v", address, err)
+			}
+		}
+	})
 }
