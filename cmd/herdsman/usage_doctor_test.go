@@ -127,8 +127,15 @@ func TestUsageDoctorReadsTheSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	if s, path, err := read(whole, func(o *config.Options) { o.Environ = append(o.Environ, "HERDSMAN_CONFIG="+named) }); err != nil || s.Path != path || !s.Named ||
-		s.Files["usage.receiver_port"] != named || s.Files["usage.sandbox_programs"] != path || s.Files["usage.orgs.acme.endpoints"] != path {
+		s.Files["usage.receiver_port"] != named || s.Files["usage.sandbox_programs"] != path || s.Files["usage.orgs.acme.endpoints"] != path || len(s.Joined) != 0 {
 		t.Errorf("two files: %+v, %v", s, err)
+	}
+	if err := os.WriteFile(named, []byte("[usage]\nsandbox_programs = [\"other\"]\n[usage.orgs.acme]\nendpoints = [\"https://b.example\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s, _, err := read(whole, func(o *config.Options) { o.Environ = append(o.Environ, "HERDSMAN_CONFIG="+named) }); err != nil || len(s.Orgs[0].Endpoints) != 2 ||
+		!s.Joined["usage.sandbox_programs"] || !s.Joined["usage.orgs.acme.endpoints"] || s.Joined["usage.orgs.acme.services"] {
+		t.Errorf("lists of two files: %+v, %v", s, err)
 	}
 }
 

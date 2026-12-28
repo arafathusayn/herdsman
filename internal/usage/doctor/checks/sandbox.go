@@ -33,11 +33,12 @@ func (c SandboxCheck) Look(ctx context.Context) []doctor.Finding {
 	}
 	var out []doctor.Finding
 	for i, program := range s.Containers {
+		where, next := s.entry("usage.sandbox_programs", i+1)
 		if _, err := c.LookPath(program); err != nil {
-			out = append(out, failed(s.edit("usage.sandbox_programs"), "entry %d of usage.sandbox_programs is a program that does not exist", i+1))
+			out = append(out, failed(next, "there is no program of the name in %s", where))
 			continue
 		}
-		out = append(out, ok("the program of entry %d of usage.sandbox_programs is there", i+1))
+		out = append(out, ok("there is a program of the name in %s", where))
 	}
 	if _, err := c.LookPath("sbx"); err != nil {
 		return append(out, skipped("", "sbx is not installed, so it has no rule to look at"))

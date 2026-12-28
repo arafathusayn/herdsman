@@ -15,11 +15,6 @@ type address struct {
 	place             int // in the list, from 1
 }
 
-// key says where in the settings it is.
-func (a address) key() string {
-	return fmt.Sprintf("entry %d of usage.orgs.%s.endpoints", a.place, a.org)
-}
-
 // origin is an address without its path, its query and its user.
 func origin(address string) string {
 	u, err := url.Parse(address)

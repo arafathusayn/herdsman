@@ -43,7 +43,8 @@ func (c CollectorCheck) Look(ctx context.Context) []doctor.Finding {
 			case "access", "sign_in":
 				f = failed(logIn(a.org), "it answers, but the last reports were not accepted with this sign-in; when a new one does not help, ask whoever runs the address")
 			case "address":
-				f = failed(s.edit(Org{Name: a.org}.key("endpoints")), "it answers, but not as one that takes reports, so they are stopped; correct %s", a.key())
+				where, next := s.entry(Org{Name: a.org}.key("endpoints"), a.place)
+				f = failed(next, "it answers, but not as one that takes reports, so they are stopped; correct %s", where)
 			}
 		}
 		return f
@@ -62,7 +63,8 @@ func (c CollectorCheck) ask(ctx context.Context, s Settings, a address) doctor.F
 	case status >= 500, status == http.StatusTooManyRequests, status == http.StatusRequestTimeout:
 		return failed(doctor.Again, "it cannot take reports now (status %d); look again in a few minutes", status)
 	}
-	return failed(s.edit(Org{Name: a.org}.key("endpoints")), "it is not one that takes reports (status %d); correct %s", status, a.key())
+	where, next := s.entry(Org{Name: a.org}.key("endpoints"), a.place)
+	return failed(next, "it is not one that takes reports (status %d); correct %s", status, where)
 }
 
 // certificate is the command that shows the certificate of an address.

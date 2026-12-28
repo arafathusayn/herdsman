@@ -161,6 +161,19 @@ func usageSettings(opts config.Options) (checks.Settings, error) {
 			out.Files[key] = read.UserPath
 		}
 	}
+	if out.Named { // The sources name only the last file of a list that two of them set.
+		environ := slices.DeleteFunc(slices.Clone(opts.Environ), func(pair string) bool { return strings.HasPrefix(pair, "HERDSMAN_CONFIG=") })
+		own, err := config.Load(config.Options{UserDir: opts.UserDir, Environ: environ})
+		if err != nil {
+			return checks.Settings{}, whyNoSettings(opts, path, err)
+		}
+		out.Joined = map[string]bool{}
+		for key, source := range own.Sources {
+			if source == config.SourceUser && read.Sources[key] == config.SourceProject {
+				out.Joined[key] = true
+			}
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(usage.GetOrgs())) {
 		o := usage.GetOrgs()[name]
 		out.Orgs = append(out.Orgs, checks.Org{Name: name, Issuer: o.GetIssuer(), ClientID: o.GetClientId(), Claims: o.GetRequiredClaims(),

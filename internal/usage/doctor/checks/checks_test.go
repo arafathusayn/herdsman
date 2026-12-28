@@ -319,6 +319,31 @@ func TestNoValueOfTheSettingsIsShown(t *testing.T) {
 	}
 }
 
+// A list that two files make together has no one file to correct, and its places are of
+// the whole list.
+func TestAListOfTwoFilesNamesNoWrongPlace(t *testing.T) {
+	m := good()
+	m.settings.Containers = []string{"curl", "missing"}
+	m.settings.Joined = map[string]bool{"usage.sandbox_programs": true, "usage.orgs.acme.endpoints": true}
+	m.answers = map[string]int{collector: 404}
+	seen := 0
+	for range 2 {
+		for _, f := range m.look(t) {
+			if f.State != doctor.Failed {
+				continue
+			}
+			seen++
+			if f.Next != "" || !strings.Contains(f.Detail, "of the list that your settings and the file in HERDSMAN_CONFIG make together") {
+				t.Errorf("%+v", f)
+			}
+		}
+		m.answers, m.address().Fix = nil, "address"
+	}
+	if seen != 4 {
+		t.Errorf("%d failures", seen)
+	}
+}
+
 // Each change goes to the file that has the key, and a new key beside its neighbours.
 func TestARepairGoesToTheRightFile(t *testing.T) {
 	const named = "/home/ada/named.toml"

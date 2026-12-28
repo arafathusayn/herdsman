@@ -21,6 +21,7 @@ import (
 type Settings struct {
 	Path       string            // the person's own file, where a new key goes
 	Files      map[string]string // the file that sets each key
+	Joined     map[string]bool   // the keys that two files set, so that a list of them is in both
 	Named      bool              // HERDSMAN_CONFIG names one of them
 	Digest     string            // names the settings as they count
 	Enabled    bool
@@ -154,6 +155,16 @@ func (s Settings) file(key string) string {
 
 // edit opens the file that sets a key.
 func (s Settings) edit(key string) string { return edit(s.file(key)) }
+
+// entry says where an item of a list is, and the command that opens it. A list that two
+// files make together has no such command: the place does not say which file it is in.
+func (s Settings) entry(key string, place int) (where, next string) {
+	where = fmt.Sprintf("entry %d of %s", place, key)
+	if s.Joined[key] {
+		return where + ", of the list that your settings and the file in HERDSMAN_CONFIG make together", ""
+	}
+	return where, s.edit(key)
+}
 
 // set is the command that changes one key in the file that sets it.
 func (s Settings) set(key, value string) string {

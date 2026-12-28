@@ -11,8 +11,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,8 +26,7 @@ import (
 const security = "/usr/bin/security"
 
 // Run starts a tool and returns what it wrote and its exit code. The error is for
-// a tool that did not run, or exec.ErrWaitDelay for one that did well while its output
-// can be cut off.
+// a tool that did not run, or errCut.
 type Run func(ctx context.Context, stdin string, name string, args ...string) (stdout, stderr string, code int, err error)
 
 // longest is a little less than the 4096 bytes that security reads as one line. It
@@ -43,31 +44,78 @@ type Store struct {
 // System is the keychain of this machine, for the installation with this home.
 func System(home string) Store {
 	sum := sha256.Sum256([]byte(home))
-	return Store{OS: runtime.GOOS, Run: run, Service: "herdsman/usage/" + hex.EncodeToString(sum[:6])}
+	return Store{OS: runtime.GOOS, Run: runWithin(time.Second), Service: "herdsman/usage/" + hex.EncodeToString(sum[:6])}
 }
 
-func run(ctx context.Context, stdin, name string, args ...string) (string, string, int, error) {
-	cmd := exec.CommandContext(ctx, name, args...)
-	var out, errs bytes.Buffer
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(stdin), &out, &errs
-	cmd.WaitDelay = time.Second // A child of the tool can hold its output open.
-	err := cmd.Run()
-	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.Exited() {
-		return out.String(), errs.String(), exit.ExitCode(), nil
+// runWithin is a Run that waits so long for the rest of the output when the tool has
+// ended. A child of the tool can hold it open, and can still write to it. The output
+// goes through pipes of its own, because exec.Cmd does not say that it was cut off
+// when the tool ended with another code than 0.
+func runWithin(drain time.Duration) Run {
+	return func(ctx context.Context, stdin, name string, args ...string) (stdout, stderr string, code int, err error) {
+		cmd := exec.CommandContext(ctx, name, args...)
+		cmd.Stdin, cmd.WaitDelay = strings.NewReader(stdin), drain
+		var texts [2]bytes.Buffer
+		var readers, writers [2]*os.File
+		defer func() {
+			for _, f := range slices.Concat(readers[:], writers[:]) {
+				_ = f.Close() // Again for some, and for none that was not opened.
+			}
+		}()
+		for i := range readers {
+			if readers[i], writers[i], err = os.Pipe(); err != nil {
+				return "", "", 0, err
+			}
+		}
+		cmd.Stdout, cmd.Stderr = writers[0], writers[1]
+		if err := cmd.Start(); err != nil {
+			return "", "", 0, err
+		}
+		read := make(chan error, len(readers))
+		for i := range readers {
+			_ = writers[i].Close() // Or the end of the output would never come.
+			go func() {
+				_, err := texts[i].ReadFrom(readers[i])
+				read <- err
+			}()
+		}
+		err = cmd.Wait()
+		until := func(end time.Time) {
+			for _, r := range readers {
+				if r.SetReadDeadline(end) != nil {
+					_ = r.Close()
+				}
+			}
+		}
+		until(time.Now().Add(drain))
+		stop := context.AfterFunc(ctx, func() { until(time.Now()) })
+		defer stop()
+		cut := errors.Join(<-read, <-read) != nil
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.Exited() {
+			code, err = exit.ExitCode(), nil
+		}
+		if err == nil && cut {
+			err = errCut
+		}
+		return texts[0].String(), texts[1].String(), code, err
 	}
-	return out.String(), errs.String(), 0, err
 }
 
-// errCut is a read that may have only a part of the item. It can work later.
+// errCut says that the output of a tool can miss a part, beside its real exit code. It
+// can work later.
 var errCut = errors.New("the keychain's tool did not end its answer in time")
 
-// do runs a tool whose output does not count, so it can be cut off.
-func (s Store) do(ctx context.Context, stdin, tool string, args ...string) (errs string, code int, err error) {
-	_, errs, code, err = s.Run(ctx, stdin, tool, args...)
-	if errors.Is(err, exec.ErrWaitDelay) {
+// write runs a tool that changes an item. Its output does not count, so it can be cut
+// off.
+func (s Store) write(ctx context.Context, stdin, tool string, args ...string) error {
+	_, _, code, err := s.Run(ctx, stdin, tool, args...)
+	if errors.Is(err, errCut) {
 		err = nil
 	}
-	return errs, code, err
+	if err != nil || code != 0 {
+		return s.failed(ctx, err)
+	}
+	return nil
 }
 
 // The error does not have the tool's own words, which could have the secret.
@@ -91,7 +139,7 @@ func (s Store) Load(ctx context.Context, name string) ([]byte, error) {
 	}
 	out, errs, code, err := s.Run(ctx, "", tool, args...)
 	switch {
-	case errors.Is(err, exec.ErrWaitDelay):
+	case errors.Is(err, errCut) && ctx.Err() == nil:
 		return nil, errCut
 	case err != nil:
 		return nil, s.failed(ctx, err)
@@ -122,10 +170,14 @@ func (s Store) Save(ctx context.Context, name string, secret []byte) error {
 	if s.OS == "darwin" && len(stdin) > longest {
 		return errors.New("the provider's refresh token is too long for the macOS keychain's tool")
 	}
-	if _, code, err := s.do(ctx, stdin, tool, args...); err != nil || code != 0 {
-		return s.failed(ctx, err)
+	if err := s.write(ctx, stdin, tool, args...); err != nil {
+		return err
 	}
-	if got, err := s.Load(ctx, name); !errors.Is(err, errCut) && (err != nil || !bytes.Equal(got, secret)) {
+	got, err := s.Load(ctx, name)
+	if errors.Is(err, errCut) {
+		got, err = s.Load(ctx, name)
+	}
+	if err != nil || !bytes.Equal(got, secret) {
 		return errors.New("the keychain did not keep the sign-in")
 	}
 	return nil
@@ -140,8 +192,5 @@ func (s Store) Delete(ctx context.Context, name string) error {
 	if s.OS == "darwin" {
 		tool, args = security, []string{"delete-generic-password", "-s", s.Service, "-a", name}
 	}
-	if _, code, err := s.do(ctx, "", tool, args...); err != nil || code != 0 {
-		return s.failed(ctx, err)
-	}
-	return nil
+	return s.write(ctx, "", tool, args...)
 }
