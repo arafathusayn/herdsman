@@ -31,7 +31,9 @@ type Store struct {
 	entries     map[entryKey]usage.Entry
 	memberships map[linkKey]usage.Interval
 	links       map[linkKey]usage.Interval
-	clocks      map[string]usage.Interval
+	clocks      map[string]time.Time // the end of each run of the Cloud's clock
+	run         string               // the one that goes on
+	latest      time.Time            // the latest date that the Cloud has written
 }
 
 // SetMembership notes when a person was in a project.
@@ -44,14 +46,36 @@ func (s *Store) SetLink(project, repository string, generation int64, i usage.In
 	set(s, &s.links, linkKey{project, repository, generation}, i)
 }
 
-// SetClock notes when the dates of a run of the Cloud's clock are certain.
-func (s *Store) SetClock(run string, i usage.Interval) { set(s, &s.clocks, run, i) }
+// Date gives the date of what happens when the Cloud's clock shows now: the start or the
+// end of a membership, a link or a term. It is always after the latest date so far.
+func (s *Store) Date(now time.Time) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if now = now.UTC().Truncate(time.Millisecond); !now.After(s.latest) {
+		now = s.latest.Add(time.Millisecond)
+	}
+	s.latest = now
+	return now
+}
 
-func set[K comparable](s *Store, in *map[K]usage.Interval, key K, i usage.Interval) {
+// Jump notes that the Cloud's clock jumped, and the name of the run that begins.
+func (s *Store) Jump(run string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.clocks == nil {
+		s.clocks = map[string]time.Time{}
+	}
+	if s.run != "" {
+		s.clocks[s.run] = s.latest
+	}
+	s.run, s.clocks[run] = run, time.Time{}
+}
+
+func set(s *Store, in *map[linkKey]usage.Interval, key linkKey, i usage.Interval) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if *in == nil {
-		*in = map[K]usage.Interval{}
+		*in = map[linkKey]usage.Interval{}
 	}
 	(*in)[key] = i
 }
@@ -62,12 +86,13 @@ type change struct {
 	store   *Store
 	reports map[reportKey]usage.Kept
 	entries map[entryKey]usage.Entry
+	latest  time.Time
 }
 
 func (s *Store) write(ctx context.Context, do func(*change) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	c := &change{s, map[reportKey]usage.Kept{}, map[entryKey]usage.Entry{}}
+	c := &change{s, map[reportKey]usage.Kept{}, map[entryKey]usage.Entry{}, s.latest}
 	if err := do(c); err != nil {
 		return err
 	}
@@ -79,6 +104,7 @@ func (s *Store) write(ctx context.Context, do func(*change) error) error {
 	}
 	maps.Copy(s.reports, c.reports)
 	maps.Copy(s.entries, c.entries)
+	s.latest = c.latest
 	return nil
 }
 
@@ -164,9 +190,18 @@ func (c *change) Link(project, repository string, generation int64) (usage.Inter
 	return i, found, nil
 }
 
-func (c *change) Clock(run string) (usage.Interval, bool, error) {
-	i, found := c.store.clocks[run]
-	return i, found, nil
+func (c *change) Clock(run string) (time.Time, bool, error) {
+	end, found := c.store.clocks[run]
+	return end, found, nil
+}
+
+func (c *change) Latest() (time.Time, string, error) { return c.latest, c.store.run, nil }
+
+func (c *change) SetLatest(at time.Time) error {
+	if at.After(c.latest) {
+		c.latest = at
+	}
+	return nil
 }
 
 // EachReport implements usage.ReportStore.

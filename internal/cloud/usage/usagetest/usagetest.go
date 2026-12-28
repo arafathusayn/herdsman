@@ -209,12 +209,19 @@ func Reports(t *testing.T, fresh Fresh[usage.ReportStore]) {
 	})
 }
 
-// Place is a usage.ProjectStore whose intervals a test can set.
+// Place is a usage.ProjectStore whose past a test can set. The intervals are written as
+// they are.
 type Place interface {
 	usage.ProjectStore
 	SetMembership(project, person string, generation int64, i usage.Interval)
 	SetLink(project, repository string, generation int64, i usage.Interval)
-	SetClock(run string, i usage.Interval)
+	// Date is what the store writes as the date of a membership, a link or a term that
+	// begins or ends when the Cloud's clock shows now: that time in whole milliseconds,
+	// or one more than the latest date so far when the clock is not after that. The date
+	// is the latest one then.
+	Date(now time.Time) time.Time
+	// Jump notes that the Cloud's clock jumped, and the name of the run that begins.
+	Jump(run string)
 }
 
 func late() (time.Time, error) { return Monday.Add(23 * time.Hour), nil }
@@ -326,7 +333,7 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 		s, reopen := fresh(t)
 		s.SetMembership("p", "ann", 1, usage.Interval{From: Monday})
 		s.SetLink("p", "r", 1, usage.Interval{From: Monday})
-		s.SetClock("c", usage.Interval{From: Monday})
+		s.Jump("c")
 		record := func(input, output int64) []usage.Record {
 			return []usage.Record{{
 				Series: base.Series, Account: usage.Personal, Sample: base.Sample, First: time.Hour, Last: 2 * time.Hour,
@@ -395,10 +402,7 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 		s.SetMembership("p", "ann", 2, open)
 		s.SetLink("p", "r", 1, open)
 		s.SetLink("p", "r", 2, ended)
-		s.SetClock("c", ended)
-		s.SetClock("d", open)
 		if err := s.WriteProjects(ctx, func(tx usage.ProjectTx) error {
-			clock := func(_, run string, _ int64) (usage.Interval, bool, error) { return tx.Clock(run) }
 			for _, c := range []struct {
 				look       func(project, other string, generation int64) (usage.Interval, bool, error)
 				p, other   string
@@ -415,9 +419,6 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 				{tx.Link, "p", "r", 2, ended, true},
 				{tx.Link, "p", "ann", 1, usage.Interval{}, false},
 				{tx.Link, "q", "r", 1, usage.Interval{}, false},
-				{clock, "", "c", 0, ended, true},
-				{clock, "", "d", 0, open, true},
-				{clock, "", "r", 0, usage.Interval{}, false},
 			} {
 				got, found, err := c.look(c.p, c.other, c.generation)
 				if err != nil || found != c.found || !got.From.Equal(c.want.From) || !got.To.Equal(c.want.To) || got.To.IsZero() != c.want.To.IsZero() {
@@ -429,11 +430,102 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 			t.Fatal(err)
 		}
 	})
+	t.Run("the dates of the Cloud never go backwards", func(t *testing.T) {
+		s, reopen := fresh(t)
+		at := func(hours int) time.Time { return Monday.Add(time.Duration(hours)*time.Hour + time.Millisecond) }
+		type clock struct {
+			latest, end       time.Time
+			run               string
+			known, neverKnown bool
+		}
+		look := func() (c clock) {
+			t.Helper()
+			if err := s.WriteProjects(ctx, func(tx usage.ProjectTx) (err error) {
+				if c.latest, c.run, err = tx.Latest(); err != nil {
+					return err
+				}
+				if c.end, c.known, err = tx.Clock("c"); err != nil {
+					return err
+				}
+				_, c.neverKnown, err = tx.Clock("never")
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return c
+		}
+		move := func(to time.Time, end error) {
+			t.Helper()
+			if err := s.WriteProjects(ctx, func(tx usage.ProjectTx) error {
+				if err := tx.SetLatest(to); err != nil {
+					return err
+				}
+				if got, _, err := tx.Latest(); err != nil || got.Before(to) {
+					t.Errorf("a change does not see its own date: %v, %v", got, err)
+				}
+				return end
+			}); !errors.Is(err, end) {
+				t.Fatal(err)
+			}
+		}
+		check := func(latest time.Time, run string, end time.Time) {
+			t.Helper()
+			for range 2 {
+				if c := look(); !c.latest.Equal(latest) || c.run != run || !c.end.Equal(end) || c.end.IsZero() != end.IsZero() || !c.known || c.neverKnown {
+					t.Errorf("%+v, want %v in %s, and c until %v", c, latest, run, end)
+				}
+				s = reopen()
+			}
+		}
+		s.Jump("c")
+		move(at(9), nil)
+		check(at(9), "c", time.Time{})
+		move(at(12), errStop)
+		check(at(9), "c", time.Time{})
+		if got := s.Date(at(10).Add(time.Microsecond)); !got.Equal(at(10)) {
+			t.Errorf("the date is %v", got)
+		}
+		check(at(10), "c", time.Time{})
+		s.Jump("d")
+		check(at(10), "d", at(10))
+		// The clock stands still, and then it was set back.
+		for i, now := range []time.Time{at(10), at(8), at(10)} {
+			want := at(10).Add(time.Duration(i+1) * time.Millisecond)
+			if got := s.Date(now); !got.Equal(want) {
+				t.Errorf("the date is %v, want %v", got, want)
+			}
+			check(want, "d", at(10))
+		}
+		behind := at(10).Add(3 * time.Millisecond)
+		projects := usage.NewProjects(s, func() (time.Time, error) { return at(8), nil })
+		if _, err := projects.Sample(ctx); !errors.Is(err, usage.ErrClock) {
+			t.Errorf("a sample: %v", err)
+		}
+		if _, err := projects.Accept(ctx, base.Source, nil); !errors.Is(err, usage.ErrClock) {
+			t.Errorf("work: %v", err)
+		}
+		projects = usage.NewProjects(s, func() (time.Time, error) { return at(11), nil })
+		if got, err := projects.Sample(ctx); err != nil || got.Clock != "d" || !got.Server.Equal(at(11)) || got.Took != 0 {
+			t.Errorf("a sample: %+v, %v", got, err)
+		}
+		check(behind, "d", at(10)) // A sample is not written.
+		s.SetMembership("p", "ann", 1, usage.Interval{From: Monday})
+		s.SetLink("p", "r", 1, usage.Interval{From: Monday})
+		record := usage.Record{Series: base.Series, Account: usage.Company, Sample: usage.Sample{Clock: "d", Server: at(9)}, First: time.Hour, Last: time.Hour}
+		if verdicts, err := projects.Accept(ctx, base.Source, []usage.Record{record}); err != nil || verdicts[0] != usage.Accepted {
+			t.Errorf("work: %v, %v", verdicts, err)
+		}
+		check(at(11), "d", at(10))
+		if err := s.WriteProjects(ctx, func(tx usage.ProjectTx) error { return tx.SetLatest(at(7)) }); err != nil {
+			t.Error(err)
+		}
+		check(at(11), "d", at(10))
+	})
 	t.Run("changes at the same time lose nothing", func(t *testing.T) {
 		s := fresh.one(t)
 		s.SetMembership("p", "ann", 1, usage.Interval{From: Monday})
 		s.SetLink("p", "r", 1, usage.Interval{From: Monday})
-		s.SetClock("c", usage.Interval{From: Monday})
+		s.Jump("c")
 		projects := usage.NewProjects(s, late)
 		together(20, func(i int) {
 			verdicts, err := projects.Accept(ctx, base.Source, []usage.Record{{
@@ -454,7 +546,7 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 		admin := func(since time.Time) usage.Filter {
 			return usage.Filter{Owner: "bob", Projects: map[string]time.Time{"p": since}}
 		}
-		for _, may := range []usage.Filter{{}, {All: true}, {Owner: "ann"}, admin(time.Time{}), admin(base.First), admin(base.First.Add(time.Millisecond)), {Projects: map[string]time.Time{"q": Monday}}} {
+		for _, may := range []usage.Filter{{}, {All: true}, {Owner: "ann"}, admin(time.Time{}), admin(base.First.Add(-time.Millisecond)), admin(base.First), admin(base.First.Add(time.Millisecond)), {Projects: map[string]time.Time{"q": Monday}}} {
 			for _, in := range []usage.Period{days(0, 1), days(1, 2), days(0, 9), days(-3, 0)} {
 				for _, person := range []string{"", "ann", "bob", "' OR 1=1 --"} {
 					for _, project := range []string{"", "p", "q", "none"} {

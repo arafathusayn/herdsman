@@ -2,6 +2,7 @@ package usage
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"time"
@@ -100,10 +101,11 @@ func (s Sample) earliest(since time.Duration) time.Time {
 func (s Sample) latest(since time.Duration) time.Time {
 	// A clock that is slow by one part in 2,000 misses one part in 1,999 of what it shows,
 	// also while the request ran. Server and since were both rounded down by up to a
-	// millisecond, and the result is rounded up.
-	span := since + s.Took
+	// millisecond, and the clock can have missed a part of what since lost. The result is
+	// rounded up.
+	span := since + s.Took + time.Millisecond
 	missed := (span + driftPart - 2) / (driftPart - 1)
-	return cut(s.at(span + missed + 3*time.Millisecond - 1))
+	return cut(s.at(span + missed + 2*time.Millisecond - 1))
 }
 
 // Check says whether the record can be right.
@@ -174,8 +176,14 @@ const (
 	Late Verdict = "late"
 	// Ahead is work after now, so the times are not from one unbroken run.
 	Ahead Verdict = "ahead"
-	// Stale is work that the Cloud cannot date for certain, because its own clock jumped
-	// since the sample, or shortly before it. The computer needs a fresh sample.
+	// Stale is work that the Cloud cannot date for certain: its own clock jumped between
+	// the sample and the end of the work, or it does not know the run of that clock. This
+	// is said before any other reason but Unreadable. Older work of the same run can still
+	// count.
+	//
+	// The computer takes a fresh sample and begins another run with it. It never gives
+	// refused work another date. While the Cloud does not know the time, it gives no
+	// sample, so a fresh one is not stale until the next jump.
 	Stale Verdict = "stale"
 )
 
@@ -187,18 +195,28 @@ func (i Interval) covers(first, last time.Time) bool {
 }
 
 // Past gives the intervals as the Cloud's own dates have them, also those that ended.
+//
+// The dates that the Cloud writes never go backwards, and this holds for all of it: the
+// start and the end of a membership, of a link and of a term as admin, and the time by
+// which work was accepted. A change that is made while the Cloud's clock is not after the
+// latest date gets a date one millisecond after that. So each change is dated after all
+// changes and all accepted work before it, whatever the clock shows. While the clock is
+// behind the latest date, nobody knows the time. Then there is no sample, and no work is
+// accepted.
+//
+// The time in a sample is only given and not written. That is why a sample has the run of
+// the clock.
 type Past interface {
 	Membership(project, person string, generation int64) (Interval, bool, error)
 	Link(project, repository string, generation int64) (Interval, bool, error)
-	// Clock gives the time in which the dates of one run of the Cloud's clock are certain.
-	// A run ends when somebody notices that the clock jumped, by more than a minute. It
-	// goes on over a restart when the time went on plausibly.
+	// Clock gives the end of a run of the Cloud's clock: the latest date that the Cloud
+	// had written when somebody noticed that the clock jumped. It is zero for the run that
+	// goes on. A run goes on over a restart when the time went on plausibly.
 	//
-	// From is not before the first date of the run, nor before any date of an earlier run.
-	// To is not after the last date of the run that was known to be right, nor after any
-	// date of a later run. So between the two, all the Cloud's dates are in the order in
-	// which things happened, also when the clock was set back.
-	Clock(run string) (Interval, bool, error)
+	// It is not found only when there never was such a run. A store that cannot tell gives
+	// an error, and the computer sends the same records again. A run is kept for 38 days
+	// after its end, which is as long as its work can come.
+	Clock(run string) (end time.Time, found bool, err error)
 }
 
 // ProjectStore keeps the records. All times in them and in the intervals are whole
@@ -217,6 +235,33 @@ type ProjectTx interface {
 	Past
 	Entry(Source, Series) (Entry, bool, error)
 	PutEntry(Entry) error
+	// Latest gives the latest date that the Cloud has written for anything, and the run of
+	// its clock that goes on. SetLatest notes a later one, and an earlier one has no
+	// effect. It is one date for the whole Cloud, and everything that writes a date reads
+	// and moves it in the same change.
+	Latest() (at time.Time, run string, err error)
+	SetLatest(at time.Time) error
+}
+
+// ErrClock says that the Cloud's clock is behind a date that the Cloud has written, so
+// nobody knows the time. Nothing is wrong with what was sent: it can come again later.
+// After several changes in one millisecond, that is some milliseconds later.
+var ErrClock = errors.New("usage: the clock of the Cloud is behind its own dates")
+
+// time gives the Cloud's time and the run of its clock, if the time is known.
+func (p *Projects) time(tx ProjectTx) (time.Time, string, error) {
+	now, err := p.now()
+	if err != nil {
+		return time.Time{}, "", err
+	}
+	latest, run, err := tx.Latest()
+	if err != nil {
+		return time.Time{}, "", err
+	}
+	if cut(now).Before(latest) {
+		return time.Time{}, "", ErrClock
+	}
+	return now, run, nil
 }
 
 // Projects has the rules for work in projects.
@@ -231,6 +276,21 @@ func NewProjects(store ProjectStore, now func() (time.Time, error)) *Projects {
 	return &Projects{store, now}
 }
 
+// Sample is what an answer of the Cloud says about its time. The computer adds how long
+// the request took. While nobody knows the time, it is an ErrClock.
+func (p *Projects) Sample(ctx context.Context) (Sample, error) {
+	var out Sample
+	err := p.store.WriteProjects(ctx, func(tx ProjectTx) error {
+		now, run, err := p.time(tx)
+		out = Sample{Clock: run, Server: cut(now)}
+		return err
+	})
+	if err != nil {
+		return Sample{}, err
+	}
+	return out, nil
+}
+
 // Accept decides about each record that a computer sent, and keeps the accepted ones,
 // in one step. What was accepted stays, whatever moves later. After an error nothing is
 // kept, and the same records can come again.
@@ -243,8 +303,12 @@ func (p *Projects) Accept(ctx context.Context, from Source, records []Record) ([
 	}
 	verdicts := make([]Verdict, len(records))
 	err := p.store.WriteProjects(ctx, func(tx ProjectTx) error {
-		now, err := p.now()
+		now, run, err := p.time(tx)
 		if err != nil {
+			return err
+		}
+		// No accepted work begins after this, so every later change has a later date.
+		if err := tx.SetLatest(cut(now)); err != nil {
 			return err
 		}
 		for i, record := range records {
@@ -252,7 +316,7 @@ func (p *Projects) Accept(ctx context.Context, from Source, records []Record) ([
 			if record.Check() != nil {
 				continue
 			}
-			if verdicts[i], err = accept(tx, now, entry(from, record), record.Sample.earliest(record.Last)); err != nil {
+			if verdicts[i], err = accept(tx, now, run, entry(from, record), record.Sample.earliest(record.Last)); err != nil {
 				return err
 			}
 		}
@@ -264,12 +328,12 @@ func (p *Projects) Accept(ctx context.Context, from Source, records []Record) ([
 	return verdicts, nil
 }
 
-func accept(tx ProjectTx, now time.Time, e Entry, earliest time.Time) (Verdict, error) {
+func accept(tx ProjectTx, now time.Time, run string, e Entry, earliest time.Time) (Verdict, error) {
 	kept, found, err := tx.Entry(e.Source, e.Series)
 	if err != nil {
 		return "", err
 	}
-	verdict, err := decide(tx, now, e, earliest)
+	verdict, err := decide(tx, now, run, e, earliest)
 	switch {
 	case err != nil:
 		return "", err
@@ -293,11 +357,11 @@ func accept(tx ProjectTx, now time.Time, e Entry, earliest time.Time) (Verdict, 
 //
 // Whether the Cloud can date the work comes before all else, because the other questions
 // need the date.
-func decide(past Past, now time.Time, e Entry, earliest time.Time) (Verdict, error) {
-	switch certain, found, err := past.Clock(e.Sample.Clock); {
+func decide(past Past, now time.Time, run string, e Entry, earliest time.Time) (Verdict, error) {
+	switch end, found, err := past.Clock(e.Sample.Clock); {
 	case err != nil:
 		return "", err
-	case !found || !certain.covers(e.First, e.Last):
+	case !found || e.Sample.Clock != run && !e.Last.Before(end):
 		return Stale, nil
 	}
 	switch {

@@ -192,8 +192,9 @@ func sum(all []used) []Use {
 type Filter struct {
 	All   bool
 	Owner string // whose own facts pass, when it is not empty
-	// Projects lets the records of a project through whose work began at this time or
-	// later: the start of the present term of its admin, to the millisecond.
+	// Projects lets the records of a project through whose work began after this time:
+	// the start of the present term of its admin, to the millisecond. Work of the same
+	// millisecond can be from before the term.
 	Projects map[string]time.Time
 }
 
@@ -210,7 +211,7 @@ func (f Filter) Project(project, person string, began time.Time) bool {
 // whole says whether work in a project passes whoever did it. Only such work is in a sum.
 func (f Filter) whole(project string, began time.Time) bool {
 	since, admin := f.Projects[project]
-	return f.All || admin && !began.Before(since)
+	return f.All || admin && began.After(since)
 }
 
 // Period is some whole days in UTC, from the start of From to the start of To.

@@ -45,7 +45,11 @@ The computer dates its work by one answer of the Cloud, the sample: the Cloud's 
 
 A run is the time in which one sample holds. The daemon has to end it when the program starts again, when the computer slept, when its calendar and its monotonic clock moved apart, after a new membership or link, and when the Cloud asks for a fresh sample. After a new membership or link, work dated by an older sample would seem to begin before it. The numbers of each run begin at zero, because the runs are added up. Work until the next answer of the Cloud has no project record. Reports go on as before.
 
-**When the Cloud's own clock jumps.** Dates from before and after a jump cannot be compared, and an honest computer would get its work into the wrong project. So each run of the Cloud's clock has a name, which stays over a restart when the time went on plausibly. A jump of more than a minute begins another run. For each run the store notes the time in which its dates are certain: after every date of earlier runs, and before every date of later ones. Work outside it is `stale`, and the computer needs a fresh sample. Work inside it still counts, and so does a repeat. A correction of a minute or less is not noticed. Work within that minute of a move can then get to the wrong side.
+**When the Cloud's own clock jumps.** The dates that the Cloud writes never go backwards. This is one rule for all of it: the time by which work was accepted, and the start and the end of a term as admin, a membership and a link. A change that is made while the clock is not after the latest date gets a date one millisecond after that. So the dates give the true order of all changes, and nobody keeps a right because of a wrong clock. While the clock is behind the latest date, nobody knows the time. Then the Cloud gives no sample and accepts no project record, and the computer keeps its records and sends them again.
+
+The time in a sample is not written, and work that a computer dates by an answer from before a jump can still be wrong. So each run of the Cloud's clock has a name, which stays over a restart when the time went on plausibly. A jump of more than a minute, forward or back, ends the run at the latest date so far. Work that may have ended after that is `stale`, and the computer needs a fresh sample. Earlier work still counts, and so does a repeat. A correction of a minute or less is not noticed. Work within that minute of a move can then get to the wrong side.
+
+A clock that was once far in the future leaves a latest date there. After it is set right, the time is unknown until an operator acts, and until then no project record is accepted. Nothing repairs this by itself, because the wrong dates may already decide who sees what. The operator needs a command for this, which does not exist yet.
 
 | The Cloud checks | The Cloud cannot check |
 | --- | --- |
@@ -60,13 +64,14 @@ So a daemon that goes on with an old sample after a sleep would date its work to
 
 Work after now and late work are judged by the bound that is better for the computer, so a slow answer is no reason to refuse. The Cloud finds work under its own day. That day is an estimate, because nobody knows how long the answer was on its way: work soon after midnight can have the day before. No right goes by it. A personal report has the day of the computer, which can be another one. The day of the computer's calendar is in no record. The computer rounds the times of a record down to whole milliseconds, so the last work of a day stays in that day, and the latest time allows for it.
 
-**Who sees what.** Each question has the filter of the rights. The store puts it into its query, and the rules apply it again before they add up. The sum of a project has the work that somebody sees for their role: for a Platform Admin all, for a Project Admin that of everybody in their present term. Their own earlier work is listed and not in the sum. Members get no sum.
+**Who sees what.** Each question has the filter of the rights. The store puts it into its query, and the rules apply it again before they add up. The sum of a project has the work that somebody sees for their role: for a Platform Admin all, for a Project Admin that of everybody that began after the start of their present term. Work of the same millisecond is left out, because it can be from before. Their own earlier work is listed and not in the sum. Members get no sum.
 
 **The options that lost:**
 
 - To use `internal/usage/report` itself. It reads everything for each question, and it is for one week and one file. It is the measure instead: a test compares the two on random facts. Only names over 320 bytes and numbers over 2^50 count here and not there.
 - To let the first copy win when two contradict each other. The result would depend on the order.
 - To send times of the calendar and how it differs from the Cloud's. When somebody sets the calendar in between, work moves to another project.
+- To compare the runs of the Cloud's clock wherever two dates are compared. Every question about rights would need it, and one that forgets it shows too much.
 - To allow some minutes around each interval. That would let work from before a membership in.
 
 ## Consequences

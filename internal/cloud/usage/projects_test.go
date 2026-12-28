@@ -28,7 +28,7 @@ type cloud struct {
 func newCloud() *cloud {
 	c := &cloud{Store: &memory.Store{}, now: monday.Add(20 * hour)}
 	c.Projects = usage.NewProjects(c.Store, func() (time.Time, error) { return c.now, c.err })
-	c.SetClock("c", usage.Interval{From: monday.AddDate(0, -2, 0)})
+	c.Jump("c")
 	c.SetMembership("p", "ann", 1, usage.Interval{From: monday.Add(6 * hour)})
 	c.SetLink("p", "r", 1, usage.Interval{From: monday.Add(6 * hour)})
 	return c
@@ -56,12 +56,12 @@ func endsBefore(at, took time.Duration) time.Duration {
 }
 
 func latest(since, took time.Duration) time.Duration {
-	shown := int64(since + took)
+	shown := int64(since + took + time.Millisecond) // since was rounded down
 	most := shown / 1999 * 2000
 	if rest := shown % 1999; rest > 0 {
 		most += rest + 1
 	}
-	return up(time.Duration(most) + 2*time.Millisecond)
+	return up(time.Duration(most) + time.Millisecond)
 }
 
 func milli(n int) time.Duration          { return time.Duration(n) * time.Millisecond }
@@ -142,7 +142,7 @@ func TestTheEarliestStartDecidesWhoSeesASeries(t *testing.T) {
 	for _, order := range permutations([]usage.Record{work(9*hour, 10*hour, 100), work(8*hour, 10*hour, 100), work(9*hour, 11*hour, 150)}) {
 		c := newCloud()
 		c.send(t, mac, order...)
-		for since, want := range map[time.Duration]int{8*hour - 8*hour/2000: 1, 8*hour - 8*hour/2000 + time.Millisecond: 0} {
+		for since, want := range map[time.Duration]int{8*hour - 8*hour/2000 - time.Millisecond: 1, 8*hour - 8*hour/2000: 0} {
 			got, err := c.Ask(ctx, "p", usage.Question{May: usage.Filter{Projects: map[string]time.Time{"p": monday.Add(since)}}, In: week})
 			if err != nil || len(got) != want {
 				t.Errorf("an admin since %v: %v, %v", since, got, err)
@@ -290,7 +290,7 @@ func TestADateIsNeverWrongOnAComputerThatKeepsToTheRules(t *testing.T) {
 				r := with(work(down(from-pc.answered), down(pc.mono-pc.answered), 1), func(r *usage.Record) {
 					r.Session, r.Run, r.Sample = fmt.Sprint(i), fmt.Sprint(pc.run), pc.sample
 				})
-				c.now = pc.now.Add(span(time.Minute))
+				c.now = pc.now
 				inside := !first.Before(joined) && pc.now.Before(left)
 				switch got := c.send(t, mac, r)[0]; {
 				case i == 0 && got != usage.Accepted:
@@ -355,6 +355,7 @@ func TestTheSlowestClock(t *testing.T) {
 	for _, x := range []struct{ request, elapsed time.Duration }{
 		{2 * time.Millisecond, 10 * hour}, {60030 * time.Millisecond, 30 * 24 * hour},
 		{2 * time.Millisecond, 10*hour + 998*time.Microsecond}, {60030 * time.Millisecond, 30*24*hour + 998*time.Microsecond}, {0, 0},
+		{1000500, 1999999998},
 	} {
 		// The answer was made in the last part of the millisecond that it names.
 		server := monday.Add(6*hour - x.elapsed.Truncate(24*hour))
@@ -389,135 +390,213 @@ func TestTheLastMomentOfADay(t *testing.T) {
 // ten somebody sets it right. The repository moves at noon.
 func TestTheCloudsClockIsSetForward(t *testing.T) {
 	c := newCloud()
-	c.SetClock("slow", usage.Interval{From: monday, To: monday.Add(10*hour + 30*time.Minute)})
-	c.SetClock("right", usage.Interval{From: monday.Add(10*hour + 35*time.Minute)})
-	c.SetLink("p", "r", 1, usage.Interval{From: monday.Add(6 * hour), To: monday.Add(12 * hour)})
 	since := func(clock string, server, first, last time.Duration) usage.Record {
 		return with(work(first, last, 5), func(r *usage.Record) { r.Run, r.Sample.Clock, r.Sample.Server = clock, clock, monday.Add(server) })
 	}
-	before := since("slow", 10*hour, 0, 10*time.Minute)
-	c.want(t, usage.Accepted, before)
+	slow := func(r *usage.Record) { r.Session, r.Sample.Took = "t", time.Minute }
+	kept := with(since("c", 10*hour, 0, 30*time.Minute), slow)
+	c.now = monday.Add(10*hour + 30*time.Minute)
+	c.want(t, usage.Accepted, kept)
+	c.Jump("right")
+	c.SetLink("p", "r", 1, usage.Interval{From: monday.Add(6 * hour), To: monday.Add(12 * hour)})
+	c.now = monday.Add(14 * hour)
 	// Truly it is a minute after noon, and by the old sample four minutes before.
-	c.want(t, usage.Stale, since("slow", 10*hour, hour+56*time.Minute, hour+56*time.Minute))
-	c.want(t, usage.Stale, since("slow", 10*hour, 0, endsBefore(30*time.Minute, 0)+time.Millisecond))
-	c.want(t, usage.Accepted, since("slow", 10*hour, 0, endsBefore(30*time.Minute, 0)))
+	c.want(t, usage.Stale, since("c", 10*hour, hour+56*time.Minute, hour+56*time.Minute))
+	c.want(t, usage.Stale, since("c", 10*hour, 0, endsBefore(30*time.Minute, 0)+time.Millisecond))
+	c.want(t, usage.Accepted, since("c", 10*hour, 0, endsBefore(30*time.Minute, 0)))
 	c.want(t, usage.Accepted, since("right", 11*hour, 0, 10*time.Minute))
 	c.want(t, usage.Outside, since("right", 11*hour, 0, hour))
 	c.want(t, usage.Stale, since("unknown", 11*hour, 0, 10*time.Minute))
-	// What is kept is a repeat, whatever becomes of the clock.
-	c.SetClock("slow", usage.Interval{From: monday, To: monday})
-	c.want(t, usage.Accepted, before)
-	c.want(t, usage.Stale, since("slow", 10*hour, 0, endsBefore(30*time.Minute, 0)+time.Millisecond))
+	// What is kept is a repeat, and the same as new work is not.
+	c.want(t, usage.Accepted, kept)
+	kept.Repository = "other"
+	c.want(t, usage.Stale, kept)
 }
 
-// clocks is the Cloud's clock as somebody sets it, and what a store notes of its runs.
-type clocks struct {
-	wrong time.Duration
-	runs  []usage.Interval // the first and the last date of each
-}
+// Work of ten past twelve is accepted, and then somebody sets the clock back by an hour.
+// What happens after that has no date before the work.
+func TestTheCloudsClockIsSetBack(t *testing.T) {
+	c := newCloud()
+	noon := monday.Add(12 * hour)
+	c.now = noon.Add(12 * time.Minute)
+	at := 12*hour + 10*time.Minute
+	c.want(t, usage.Accepted, work(at, at, 100))
+	offline := with(work(at, at, 7), func(r *usage.Record) { r.Session = "offline" })
+	after := with(work(at+10*time.Minute, at+10*time.Minute, 9), func(r *usage.Record) { r.Session = "after" })
+	c.Jump("d")
 
-func (c *clocks) date(at time.Time) time.Time {
-	at = at.Add(c.wrong).Truncate(time.Millisecond)
-	c.runs[len(c.runs)-1].To = at
-	return at
-}
-
-func (c *clocks) set(at time.Time, wrong time.Duration) {
-	if len(c.runs) > 0 {
-		c.date(at)
+	// At half past eleven by the clock, bob becomes admin and the repository moves.
+	c.now = noon.Add(-30 * time.Minute)
+	term, link, member := c.Date(c.now), c.Date(c.now), c.Date(c.now)
+	c.SetLink("p", "r", 1, usage.Interval{From: monday.Add(6 * hour), To: link})
+	c.SetLink("q", "r", 1, usage.Interval{From: link})
+	c.SetMembership("p", "ann", 1, usage.Interval{From: monday.Add(6 * hour), To: member})
+	c.SetMembership("q", "ann", 1, usage.Interval{From: member})
+	if _, err := c.Accept(ctx, mac, []usage.Record{offline}); !errors.Is(err, usage.ErrClock) {
+		t.Errorf("work without a time: %v", err)
 	}
-	c.wrong = wrong
-	c.runs = append(c.runs, usage.Interval{From: at.Add(wrong).Truncate(time.Millisecond)})
-}
+	if got, err := c.Sample(ctx); !errors.Is(err, usage.ErrClock) || got != (usage.Sample{}) {
+		t.Errorf("a sample without a time: %v, %v", got, err)
+	}
 
-func (c *clocks) note(in *cloud) {
-	for i, run := range c.runs {
-		for _, earlier := range c.runs[:i] {
-			if earlier.To.After(run.From) {
-				run.From = earlier.To
-			}
-		}
-		for _, later := range c.runs[i+1:] {
-			if later.From.Before(run.To) {
-				run.To = later.From
-			}
-		}
-		if i == len(c.runs)-1 {
-			run.To = time.Time{}
-		}
-		in.SetClock(fmt.Sprint(i), run)
+	c.now = noon.Add(hour)
+	inQ := func(r *usage.Record) { r.Project = "q" }
+	c.want(t, usage.Outside, with(offline, inQ))
+	c.want(t, usage.Accepted, offline)
+	c.want(t, usage.Stale, after)
+	c.want(t, usage.Stale, with(after, inQ))
+	fresh, err := c.Sample(ctx)
+	if err != nil || fresh != (usage.Sample{Clock: "d", Server: c.now}) {
+		t.Fatalf("a fresh sample: %v, %v", fresh, err)
+	}
+	c.now = noon.Add(2 * hour)
+	c.want(t, usage.Accepted, with(work(milli(1), hour/2, 50), func(r *usage.Record) { r.Project, r.Run, r.Sample = "q", "2", fresh }))
+
+	bob := usage.Filter{Owner: "bob", Projects: map[string]time.Time{"p": term, "q": term}}
+	got, err := c.Ask(ctx, "", usage.Question{May: bob, In: week})
+	if err != nil || fmt.Sprint(got) != "[{q [{ann [{claude company map[total:50] true}] 0}] [{claude company map[total:50] true}]}]" {
+		t.Errorf("bob sees %v, %v", got, err)
+	}
+	if got := c.total(t, "p"); got != 107 {
+		t.Errorf("a Platform Admin sees %d", got)
 	}
 }
 
-// Somebody sets the Cloud's clock again and again, also back, and the repository moves in
-// between. True time is the judge: no work gets into the wrong project.
-func TestNoJumpOfTheCloudsClockMovesWork(t *testing.T) {
+// A clock can jump before the Cloud has written any date. Nothing dated by it is certain.
+func TestARunWithoutAnyDateIsOver(t *testing.T) {
+	c := newCloud()
+	c.Jump("d")
+	c.want(t, usage.Stale, work(9*hour, 10*hour, 5))
+}
+
+// Work of the millisecond in which a term began can be from before it.
+func TestWorkOfTheMomentOfATermIsNotShown(t *testing.T) {
+	c := newCloud()
+	c.now = monday.Add(12 * hour)
+	may := usage.Filter{Projects: map[string]time.Time{"p": c.Date(c.now)}}
+	c.want(t, usage.Accepted, with(work(0, 0, 100), func(r *usage.Record) { r.Sample.Server = c.now }))
+	if got, err := c.Ask(ctx, "", usage.Question{May: may, In: week}); err != nil || len(got) != 0 {
+		t.Errorf("%v, %v", got, err)
+	}
+}
+
+// Somebody sets the Cloud's clock again and again, also back. In between the repository
+// moves and bob becomes admin, computers work and send, and the Cloud answers. The true
+// order is the judge.
+func TestNoJumpOfTheCloudsClockGivesWorkAway(t *testing.T) {
 	rng := rand.New(rand.NewPCG(5, 6))
-	span := func(most time.Duration) time.Duration { return time.Duration(rng.Int64N(int64(most) + 1)) }
-	got := map[string]int{}
+	span := func(most time.Duration) time.Duration { return milli(1) + time.Duration(rng.Int64N(int64(most))) }
+	seen := map[string]int{}
 	for range 3000 {
-		c, theirs, now := newCloud(), &clocks{}, monday.Add(6*hour)
-		theirs.set(now, 0)
-		type done struct {
-			usage.Record
-			after bool // the move
-		}
-		var all []done
-		moved := false
-		early := usage.Interval{From: monday.AddDate(0, 0, -1)}
-		c.SetMembership("p", "ann", 1, early)
+		c, now, wrong := newCloud(), monday.Add(7*hour), time.Duration(0)
+		early := usage.Interval{From: monday.Add(6 * hour)}
 		c.SetMembership("q", "ann", 1, early)
-		for i := range 8 {
-			now = now.Add(span(20 * time.Minute))
-			sample := usage.Sample{Clock: fmt.Sprint(len(theirs.runs) - 1), Server: theirs.date(now)}
-			answered := now
-			for j := range 4 {
-				now = now.Add(span(20 * time.Minute))
-				switch rng.IntN(6) {
-				case 0:
-					theirs.set(now, span(hour)-30*time.Minute)
-				case 1:
-					if !moved {
-						at := theirs.date(now)
-						c.SetLink("p", "r", 1, usage.Interval{From: early.From, To: at})
-						c.SetLink("q", "r", 1, usage.Interval{From: at})
-						moved = true
-					}
+		type done struct{ moved, appointed bool }
+		var (
+			truth            = map[string]done{}
+			moved, appointed bool
+			term             time.Time
+			sample           usage.Sample
+			answered         time.Time
+			waiting          []usage.Record
+			clock            = func() time.Time { c.now = now.Add(wrong); return c.now }
+			send             = func() {
+				clock()
+				verdicts, err := c.Accept(ctx, mac, waiting)
+				if errors.Is(err, usage.ErrClock) {
+					seen["no time"]++
+					return
 				}
-				now = now.Add(span(time.Minute))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i, r := range waiting {
+					if verdicts[i] == usage.Accepted && truth[r.Session].moved != (r.Project == "q") {
+						t.Fatalf("work after the move is %v, and %s has it: %+v", truth[r.Session].moved, r.Project, r)
+					}
+					seen[r.Project+" "+string(verdicts[i])]++
+				}
+				waiting = nil
+			}
+		)
+		for i := range 60 {
+			now = now.Add(span(8 * time.Minute))
+			switch rng.IntN(12) {
+			case 0:
+				wrong = span(hour) - 30*time.Minute
+				c.Jump(fmt.Sprint(i))
+			case 1:
+				if !moved {
+					at := c.Date(clock())
+					c.SetLink("p", "r", 1, usage.Interval{From: early.From, To: at})
+					c.SetLink("q", "r", 1, usage.Interval{From: at})
+					moved = true
+				}
+			case 2:
+				if !appointed {
+					term, appointed = c.Date(clock()), true
+				}
+			case 3, 4, 5:
+				clock()
+				if fresh, err := c.Sample(ctx); err == nil {
+					sample, answered = fresh, now
+				} else if !errors.Is(err, usage.ErrClock) {
+					t.Fatal(err)
+				}
+			case 6, 7:
+				send()
+			default:
+				if answered.IsZero() {
+					continue
+				}
 				since := down(now.Sub(answered))
-				all = append(all, done{with(work(since, since, 1), func(r *usage.Record) {
-					r.Session, r.Run, r.Sample = fmt.Sprint(j), fmt.Sprint(i), sample
-				}), moved})
+				truth[fmt.Sprint(i)] = done{moved, appointed}
+				for _, project := range []string{"p", "q"} {
+					waiting = append(waiting, with(work(since, since, 1), func(r *usage.Record) {
+						r.Session, r.Run, r.Sample, r.Project = fmt.Sprint(i), answered.String(), sample, project
+					}))
+				}
 			}
 		}
-		if !moved {
+		now = now.Add(2 * hour)
+		if send(); len(waiting) > 0 {
+			t.Fatal("the clock is still behind")
+		}
+		if !appointed {
 			continue
 		}
-		c.now = theirs.date(now.Add(hour))
-		theirs.note(c)
-		for _, d := range all {
-			for _, project := range []string{"p", "q"} {
-				d.Project = project
-				verdict := c.send(t, mac, d.Record)[0]
-				if verdict == usage.Accepted && d.after != (project == "q") {
-					t.Fatalf("work after the move is %v, and %s has it: %+v", d.after, project, d.Record)
-				}
-				got[project+" "+string(verdict)]++
+		q := usage.Question{May: usage.Filter{Projects: map[string]time.Time{"p": term, "q": term}}, In: week}
+		rows, sum := int64(0), int64(0)
+		if err := c.EachEntry(ctx, "", q, func(e usage.Entry) {
+			if rows++; !truth[e.Session].appointed {
+				t.Fatalf("bob sees work from before the term: %+v", e)
 			}
+		}); err != nil {
+			t.Fatal(err)
 		}
+		got, err := c.Ask(ctx, "", q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, project := range got {
+			sum += project.Tokens[0].Counts[usage.Total]
+		}
+		if sum != rows {
+			t.Fatalf("the sum is %d of %d", sum, rows)
+		}
+		seen["bob"] += int(rows)
 	}
-	for _, want := range []string{"p accepted", "q accepted", "p outside", "q outside", "p stale", "q stale"} {
-		if got[want] == 0 {
-			t.Errorf("no work is %s: %v", want, got)
+	for _, want := range []string{"p accepted", "q accepted", "p outside", "q outside", "p stale", "q stale", "no time", "bob"} {
+		if seen[want] == 0 {
+			t.Errorf("no work is %s: %v", want, seen)
 		}
 	}
 }
 
 func TestTwoClocksOfTheCloudInOneSeriesAreSetAside(t *testing.T) {
 	c := newCloud()
-	c.SetClock("d", usage.Interval{From: monday})
 	c.want(t, usage.Accepted, work(9*hour, 10*hour, 5))
+	c.Jump("d")
 	c.want(t, usage.Accepted, with(work(9*hour, 10*hour, 5), func(r *usage.Record) { r.Sample.Clock = "d" }))
 	got, err := c.Ask(ctx, "p", usage.Question{May: all, In: week})
 	if err != nil || fmt.Sprint(got) != "[{p [{ann [] 1}] []}]" {
@@ -719,8 +798,8 @@ func TestWhoSeesWhatOfAProject(t *testing.T) {
 		{"a member asks about another", "p", "bob", usage.Filter{Owner: "ann"}, "[]"},
 		{"a member asks about another project", "q", "", usage.Filter{Owner: "ann"}, "[]"},
 		{"a project that is none", "x", "", usage.Filter{Owner: "ann"}, "[]"},
-		{"an admin from the start", "", "", since(9*hour - 9*hour/2000), "[{p [" + person("ann", 100) + " " + person("bob", 150) + "] " + use(250) + "}]"},
-		{"an admin since later", "", "", since(9*hour - 9*hour/2000 + time.Millisecond), "[{p [" + person("bob", 150) + "] " + use(150) + "}]"},
+		{"an admin from the start", "", "", since(9*hour - 9*hour/2000 - time.Millisecond), "[{p [" + person("ann", 100) + " " + person("bob", 150) + "] " + use(250) + "}]"},
+		{"an admin since later", "", "", since(9*hour - 9*hour/2000), "[{p [" + person("bob", 150) + "] " + use(150) + "}]"},
 		{"an admin with own work from before", "p", "", usage.Filter{Owner: "ann", Projects: since(12 * hour).Projects}, "[{p [" + person("ann", 100) + " " + person("bob", 150) + "] " + use(150) + "}]"},
 		{"an admin with nothing in the term", "p", "", usage.Filter{Owner: "ann", Projects: since(20 * hour).Projects}, "[{p [" + person("ann", 100) + "] []}]"},
 		{"nobody", "", "", usage.Filter{}, "[]"},
