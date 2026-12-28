@@ -10,8 +10,5 @@
 # The pinned Go tools, installed by make tools-go.
 /.tools/
 
-# The first of the two builds of a release, beside dist.
-/first/
-
-# What zig compiled for a local release build.
+# setup-zig restores this cache before GoReleaser checks for a clean tree.
 /.zig-cache/

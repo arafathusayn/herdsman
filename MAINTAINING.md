@@ -55,15 +55,33 @@ Not in it: `make acceptance`, with the gates for containers and for the real ser
 
 ## Advisories
 
-`make vuln` asks two sources because neither is enough alone. `govulncheck` follows the code paths, but a module behind a local `replace`, such as go-sqlite3 and qr, is invisible to it. `.github/scripts/vendor-advisories.sh` asks OSV about the version every `VENDOR.md` pins, so those modules stay covered. `check-root` and `release.yml` run `make vuln`.
+`make vuln` asks two sources because neither is enough alone. `govulncheck` follows the code paths, but a module behind a local `replace`, such as go-sqlite3 and qr, is invisible to it. `.github/scripts/vendor-advisories.sh` asks OSV about the version every `VENDOR.md` pins, so those modules stay covered. `check-root` and `make release` run `make vuln`.
 
 Run `make vuln` often: nothing runs it on a schedule. A failure says which module is affected and by which advisory; re-vendor a fixed release with the steps above.
 
 ## Releases
 
-The actions in `release.yml` are named by their commit, because the run holds the signing keys. Dependabot proposes new ones; read what changed before you take it.
+The actions in `release.yml` are named by their commit, because the run holds the signing key. Dependabot proposes new ones; read what changed before you take it.
 
-Tag a commit that is, or was, the head of `main`, and push the tag from a clone with `make hooks`: GitHub runs no tests, so the hook's `make check-push` is the only gate, and nothing on GitHub looks for it. It covers the system that it runs on. Before a final release run it on macOS and on Linux, and `make acceptance` on both, with `LACKS=disposable-account`, and `LACKS=disposable-account,docker` on Linux without Docker. The gate `daemon-service-upgrade` needs an account that is thrown away, and nothing runs it now: try the upgrade of the real service on a spare machine. A pushed `v*` tag runs `.github/workflows/release.yml`, the only workflow. Every job of it refuses a commit that is not on `main`. One runs `make vuln`, because advisories appear without a commit. Two machines each build the tag from empty caches, without any key, with the GoReleaser and zig that `.github/scripts/release-tools.sh` pins by digest. On both, `.github/scripts/release-binaries.sh` looks at each binary: its target, that the Linux ones are static, and that the macOS ones name macOS 13 or older as the oldest system. It runs only the one for its own Mac. The last job is the only one with the keys. It compares `checksums.txt` and the cask of both builds, and a difference stops the run before anything is signed, released or sent to Homebrew. Until then the unsigned files are only artifacts of the run, for one day. Then `.github/scripts/release-tag.sh` signs the checksums, the files of the second build are attested and uploaded unchanged, and the Homebrew casks are pushed last. No file of the release is built after the comparison. To repeat the comparison without a release, run `make tools` and then `GORELEASER=.tools/bin/goreleaser .github/scripts/reproducible-build.sh` on a Mac with zig. Do that when the packaging changed, and start the binary for your own system from `dist/`.
+Release a commit that is, or was, the head of `main`, on a Mac, from a clone that has it checked out without other changes:
+
+```sh
+make release TAG=v1.2.3
+```
+
+It needs `make tools`, Bun, `gh` with a sign-in, and the versions of Go and zig that `go.mod` and `.goreleaser.yaml` name. `.github/scripts/release-stage.sh` then does this:
+
+1. It runs the push hook for the commit, which runs `make check-push` unless the same files have passed, and it always runs `make vuln`, because advisories appear without a commit. GitHub runs no tests, so this is the only gate.
+2. It builds the tag twice at the same time, each time in a new clone, from empty caches and without a variable of your shell. `.github/scripts/release-binaries.sh` looks at each binary: its target, that the Linux ones are static, and that the macOS ones name macOS 13 or older as the oldest system. A difference in `checksums.txt` or in the cask stops the release.
+3. It uploads the files as a draft, which only maintainers see, and pushes an annotated tag. The message of the tag holds the SHA-256 of `checksums.txt` and of the cask. A `v*` tag cannot be moved or deleted, so this step cannot be taken back.
+
+The tag runs `.github/workflows/release.yml`, the only workflow, which should take less than two minutes. It refuses a commit that is not on `main`. `.github/scripts/release-tag.sh` downloads the draft and stops unless it has exactly the expected files with the digests of the tag, and each binary says that it was built from this commit, without changes, with the Go of `go.mod`. Only then it signs the checksums, makes the draft public and pushes the Homebrew casks. When it stops in the middle, start the run again.
+
+`.github/scripts/release-stage.sh --dry-run v1.2.3` only builds and compares. Do that when the packaging changed.
+
+The check covers the system that it runs on. Before a final release run it on macOS and on Linux, and `make acceptance` on both, with `LACKS=disposable-account`, and `LACKS=disposable-account,docker` on Linux without Docker. The gate `daemon-service-upgrade` needs an account that is thrown away, and nothing runs it now: try the upgrade of the real service on a spare machine.
+
+**What this trusts.** The files of a release come from one Mac. A program that controls that Mac could put something into them that is not in the source, and neither the two equal builds nor GitHub would notice, because what a binary says about itself can be forged. The signature shows that the files passed through this repository's release, not that GitHub built them. So there is no provenance attestation; releases up to `v1.0.0-rc.1` have one. Anybody with a Mac and the same versions of Go, zig, Bun and Xcode can build a tag and compare the checksums.
 
 The tag picks the Homebrew channel. A prerelease tag such as `v1.2.3-rc.1` updates only the `herdsman@preview` cask. A final tag updates `herdsman` and `herdsman@preview`. The preview never moves to an older version, whichever run finishes last. Publishing stops when the built version is not the tag's, or when the tag no longer names the commit that was built.
 
@@ -72,7 +90,6 @@ What a release carries:
 - `checksums.txt`, for every archive and the SBOM.
 - `checksums.txt.sig`, one line: the scheme, the id of the key, the signature. `herdsman update` checks it against the keys in `internal/update/release_keys.txt`, then the archive against the checksums, and only then replaces the binary.
 - `herdsman_<version>.spdx.json`, written by `internal/update/releasetool`: every `VENDOR.md` under `vendor/` and `third_party/`, the SQLite inside the driver, each submodule, the Go standard library, and the musl and compiler runtime that zig links into the linux binaries. A folder named `conformance` holds test-only code and is left out.
-- A provenance attestation; check it with `gh attestation verify <file> --repo arafathusayn/herdsman`.
 
 ### The signing key
 

@@ -47,7 +47,7 @@ define need-tool
 	@test -x $(TOOLS_BIN)/$(1) || { echo "$(1) is not installed: run make tools-go"; exit 1; }
 endef
 
-.PHONY: tools-wt herdr-pin bench bench-up bench-results docs acceptance live-core live-app proto proto-check proto-baseline proto-plugin tools-bun tools-go all tools web pages web-check web-e2e web-fmt build check check-root check-sdk check-conformance check-sdk-ts check-web guard-report test test-slow test-rest check-push hooks lint lint-fmt vuln vendor deps-verify release-check clean tools-vuln
+.PHONY: tools-wt herdr-pin bench bench-up bench-results docs acceptance live-core live-app proto proto-check proto-baseline proto-plugin tools-bun tools-go all tools web pages web-check web-e2e web-fmt build check check-root check-sdk check-conformance check-sdk-ts check-web guard-report test test-slow test-rest check-push hooks lint lint-fmt vuln vendor deps-verify release release-check clean
 
 all: check build
 
@@ -60,13 +60,8 @@ tools-bun:
 
 ## tools-go: install the pinned Go tools into .tools/bin (maintenance mode; uses
 ## the network)
-tools-go: GO_TOOLS := $(STATICCHECK) $(GOVULNCHECK) $(GORELEASER) $(BUF)
-
-## tools-vuln: only the tool of vuln, for the release
-tools-vuln: GO_TOOLS := $(GOVULNCHECK)
-
-tools-go tools-vuln:
-	@for tool in $(GO_TOOLS); do \
+tools-go:
+	@for tool in $(STATICCHECK) $(GOVULNCHECK) $(GORELEASER) $(BUF); do \
 		env -u GOFLAGS GOWORK=off GOPROXY=$(DEPS_GOPROXY) GOBIN=$(TOOLS_BIN) go install $$tool || exit 1; \
 	done
 
@@ -330,6 +325,11 @@ proto-baseline:
 	$(TOOLS_BIN)/buf breaking --against proto/baseline.binpb
 	$(TOOLS_BIN)/buf build --as-file-descriptor-set --exclude-source-info -o proto/baseline.new.binpb
 	mv proto/baseline.new.binpb proto/baseline.binpb
+
+## release: make the release TAG=v1.2.3 of this commit: build it twice here, upload
+## a draft and push the tag; GitHub signs and publishes it
+release:
+	GORELEASER=$(TOOLS_BIN)/goreleaser TOOLS_BIN=$(TOOLS_BIN) .github/scripts/release-stage.sh $(TAG)
 
 ## release-check: validate the goreleaser config
 release-check:

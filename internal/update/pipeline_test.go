@@ -45,17 +45,6 @@ func TestGoreleaserArchivesAreReproducible(t *testing.T) {
 	}
 }
 
-func TestReleaseWorkflowComparesTwoBuildsBeforePublishing(t *testing.T) {
-	const f = ".github/workflows/release.yml"
-	text := repoFile(t, f)
-	wantAll(t, f, text,
-		"id-token: write", "attestations: write",
-		"HERDSMAN_RELEASE_SIGNING_KEY: ${{ secrets.HERDSMAN_RELEASE_SIGNING_KEY }}",
-		"actions/attest-build-provenance@", "$(GOTOOLCHAIN=local go env GOVERSION)",
-		"subject-checksums: dist/checksums.txt",
-	)
-}
-
 var pinnedAction = regexp.MustCompile(`^[\w.-]+/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$`)
 
 // The release holds the signing keys, and the owner of an action can move its tag to

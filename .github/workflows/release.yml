@@ -1,10 +1,11 @@
 name: release
 
-# The only workflow. It runs no tests: .githooks/pre-push runs them before a push.
-# For a pushed v* tag, two machines build the release, each on its own and without
-# a key. The last job stops unless the checksums match. Then it signs, attests and
-# publishes the files of the second build, and writes the Homebrew cask to
-# arafathusayn/homebrew-tap (through a deploy key).
+# The only workflow. It runs no tests and builds nothing that is published, so that a
+# release takes less than two minutes here: .githooks/pre-push runs the tests, and
+# .github/scripts/release-stage.sh (make release) builds on the maintainer's Mac and
+# uploads a draft. For the pushed v* tag, this job checks that the draft has the files
+# that the tag names, signs them, makes the release public, and writes the Homebrew
+# cask to arafathusayn/homebrew-tap (through a deploy key).
 
 on:
   push:
@@ -14,129 +15,32 @@ permissions:
   contents: read
 
 jobs:
-  # New advisories come without a commit, so this check is never old.
-  advisories:
-    runs-on: macos-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          submodules: true
-      - name: The commit is on main
-        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
-      # No cache: the builds start from empty ones, and nothing fills one for a tag.
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false
-      # Two equal builds can both come from the wrong Go. Without "local", Go would
-      # fetch the right one by itself and hide what was installed.
-      - name: Go is the one of the toolchain line
-        run: test "$(GOTOOLCHAIN=local go env GOVERSION)" = "$(awk '$1 == "toolchain" { print $2 }' go.mod)"
-      - name: govulncheck
-        run: make tools-vuln
-      - name: Known vulnerabilities
-        run: make vuln
-
-  build:
-    # macOS: the darwin binaries link with its clang (cgo), and zig cc
-    # cross-compiles the linux ones (.goreleaser.yaml).
-    runs-on: macos-latest
-    timeout-minutes: 30
-    strategy:
-      matrix:
-        build: [first, second]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          submodules: true
-      - name: The commit is on main
-        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
-      # No cache: the builds start from empty ones, and nothing fills one for a tag.
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false
-      # Two equal builds can both come from the wrong Go. Without "local", Go would
-      # fetch the right one by itself and hide what was installed.
-      - name: Go is the one of the toolchain line
-        run: test "$(GOTOOLCHAIN=local go env GOVERSION)" = "$(awk '$1 == "toolchain" { print $2 }' go.mod)"
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.4
-          no-cache: true
-      - name: GoReleaser and zig
-        run: .github/scripts/release-tools.sh
-      - name: Build the tag
-        run: PATH="$PWD/.tools/zig:$PATH" .github/scripts/release-tag.sh build
-        env:
-          GORELEASER: .tools/bin/goreleaser
-          # A final release is often tagged on its candidate's commit.
-          GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
-      - name: Check the targets, then run the binary for this Mac
-        run: .github/scripts/release-binaries.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ matrix.build }}
-          path: |
-            dist/*.tar.gz
-            dist/*.spdx.json
-            dist/checksums.txt
-            dist/CHANGELOG.md
-            dist/homebrew/Casks/herdsman.rb
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
-
-  # The only job with a key or a right to write. It compiles the tool that signs, and
-  # nothing that is published.
   publish:
-    needs: [advisories, build]
-    runs-on: macos-latest
-    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
-      # Provenance: the keyless identity of this run, and the attestation store.
-      id-token: write
-      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          submodules: true
+          persist-credentials: false
       - name: The commit is on main
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
-      # No cache: the builds start from empty ones, and nothing fills one for a tag.
+      # Only for the tool that signs. A cache takes longer than it saves.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
-      # Two equal builds can both come from the wrong Go. Without "local", Go would
-      # fetch the right one by itself and hide what was installed.
-      - name: Go is the one of the toolchain line
-        run: test "$(GOTOOLCHAIN=local go env GOVERSION)" = "$(awk '$1 == "toolchain" { print $2 }' go.mod)"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: first
-          path: first
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: second
-          path: dist
-      # Both builds have to agree before anything is signed or released, and the
-      # files that were compared are the ones signed, attested and uploaded.
-      - name: Compare the two builds
-        run: .github/scripts/release-tag.sh compare first
+      - name: Fetch the files that the tag names
+        run: .github/scripts/release-tag.sh fetch "$GITHUB_REF_NAME"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Sign the checksums
         run: .github/scripts/release-tag.sh sign
         env:
           HERDSMAN_RELEASE_SIGNING_KEY: ${{ secrets.HERDSMAN_RELEASE_SIGNING_KEY }}
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-checksums: dist/checksums.txt
-      - name: Publish the compared files
+      - name: Publish the files
         run: .github/scripts/release-tag.sh publish "$GITHUB_REF_NAME"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
