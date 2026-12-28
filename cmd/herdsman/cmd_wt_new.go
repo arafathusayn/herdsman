@@ -37,6 +37,9 @@ and no private file is copied there: a pull request can change what a command
 does. Read it first, then run a hook there yourself with herdsman hook. An agent
 that you name with --agent still starts there.
 
+With --agent, a warning names each organisation whose usage is not recorded
+because nobody is signed in for it, and the sign-in command. The agent starts.
+
 exit codes:
   0  the worktree is ready
   1  it could not be made, or a hook or the setup failed (the message says which)
@@ -209,6 +212,9 @@ func runNew(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	request.Environ = os.Environ()
+	if request.GetAgent() != "" {
+		warn(stderr, missingSignIns())
+	}
 	var down *rpc.NotRunningError
 	response, err := callTask(func(ctx context.Context, service daemonv1.TaskService) (*daemonv1.TaskServiceNewResponse, error) {
 		made, err := service.New(ctx, request)

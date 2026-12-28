@@ -123,12 +123,19 @@ func (p *Provider) Agree(address string) error {
 type Keychain struct {
 	mu    sync.Mutex
 	items map[string][]byte
+	fault error
 }
+
+// Fail makes every call fail from now on, or none with nil.
+func (k *Keychain) Fail(err error) { k.mu.Lock(); k.fault = err; k.mu.Unlock() }
 
 // Load implements identity.Secrets.
 func (k *Keychain) Load(_ context.Context, name string) ([]byte, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.fault != nil {
+		return nil, k.fault
+	}
 	if raw, ok := k.items[name]; ok {
 		return raw, nil
 	}
@@ -139,6 +146,9 @@ func (k *Keychain) Load(_ context.Context, name string) ([]byte, error) {
 func (k *Keychain) Save(_ context.Context, name string, secret []byte) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.fault != nil {
+		return k.fault
+	}
 	if k.items == nil {
 		k.items = map[string][]byte{}
 	}
@@ -150,8 +160,10 @@ func (k *Keychain) Save(_ context.Context, name string, secret []byte) error {
 func (k *Keychain) Delete(_ context.Context, name string) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	delete(k.items, name)
-	return nil
+	if k.fault == nil {
+		delete(k.items, name)
+	}
+	return k.fault
 }
 
 // Len is the number of items.

@@ -461,8 +461,8 @@ func (d *Daemon) Start() (err error) {
 		return err
 	}
 	d.sweepUsageFiles()
+	d.tidySignIns()
 	d.checkUsage()
-	d.auth.tidying.Go(d.tidySignIns)
 	return nil
 }
 
@@ -706,6 +706,7 @@ func (d *Daemon) scheduler(ctx context.Context) {
 		case <-t.C:
 		}
 		d.touchHeartbeat()
+		d.tidySignIns()
 		d.checkUsage()
 		if s := exeStamp(d.cfg.Executable); stamp != "" && s != stamp {
 			d.logf("the executable changed; stopping for the supervisor to start the new binary")

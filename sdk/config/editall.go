@@ -7,22 +7,40 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 )
 
 // KeyValue is one setting in the text form of SetFile.
 type KeyValue struct{ Key, Value string }
 
 // EditAll removes some keys of a file and sets others, all or nothing. A file
-// that is not there is made. Comments stay, as for SetFile. When somebody else
-// writes the file meanwhile, the edit is done again on what they wrote.
-func EditAll(path string, unset []string, set []KeyValue) error {
+// that is not there is made. Comments stay, as for SetFile. allow can refuse the
+// edit after a look at the settings that are there; nobody changes them between
+// its look and the edit.
+func EditAll(path string, allow func(now *configv1.Config) error, unset []string, set []KeyValue) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
+	return locked(path, func() error { return editAll(path, allow, unset, set) })
+}
+
+// editAll also does the edit again when the file changes meanwhile, because a
+// text editor knows nothing of the lock.
+func editAll(path string, allow func(now *configv1.Config) error, unset []string, set []KeyValue) error {
 	for range 5 {
 		before, err := readOrNothing(path)
 		if err != nil {
 			return err
+		}
+		if allow != nil && before != nil {
+			now, err := ReadFile(path)
+			if err != nil {
+				return err
+			}
+			if err := allow(now.Config); err != nil {
+				return err
+			}
 		}
 		out, err := edited(path, before, unset, set)
 		if err != nil {
@@ -65,12 +83,12 @@ func edited(path string, data []byte, unset []string, set []KeyValue) ([]byte, e
 		return errors.New(strings.ReplaceAll(err.Error(), draft.Name(), path))
 	}
 	for _, key := range unset {
-		if _, err := UnsetFile(draft.Name(), key); err != nil {
+		if _, err := unsetFile(draft.Name(), key); err != nil {
 			return nil, named(err)
 		}
 	}
 	for _, s := range set {
-		if err := SetFile(draft.Name(), s.Key, s.Value); err != nil {
+		if _, err := editFile(draft.Name(), s.Key, s.Value, false); err != nil {
 			return nil, named(err)
 		}
 	}

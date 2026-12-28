@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/sys"
-	"github.com/arafathusayn/herdsman/sdk/client"
 	"github.com/arafathusayn/herdsman/sdk/config"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 )
@@ -96,14 +95,7 @@ type authCLI struct {
 
 func systemAuth() authCLI {
 	return authCLI{
-		dial: func() (daemonv1.AuthService, func(), error) {
-			sdk, err := client.Dial(client.Options{})
-			if err != nil {
-				return nil, nil, err
-			}
-			return sdk.Auth, sdk.Close, nil
-		},
-		tty: openTTY, browse: openBrowser, secret: askHidden, claude: claudeHere,
+		dial: dialAuth, tty: openTTY, browse: openBrowser, secret: askHidden, claude: claudeHere,
 		file: func() (string, error) {
 			path, _, err := config.UserFile(config.Options{})
 			return path, err
@@ -213,17 +205,25 @@ func (a authCLI) setup(args []string, stdout, stderr io.Writer) (s authSetup, co
 		fmt.Fprintf(stderr, "herdsman auth setup: %v\n", err)
 		return s, 2
 	}
+	unchanged := func(err error) (authSetup, int) {
+		fmt.Fprintf(stderr, "herdsman auth setup: %v\nThe settings were not changed, and nobody was signed in.\n", err)
+		return s, 1
+	}
 	path, err := a.file()
-	if err == nil {
-		set := []config.KeyValue{{Key: "usage.enabled", Value: "true"}}
-		for _, v := range s.settings() {
-			set = append(set, config.KeyValue{Key: v.key, Value: v.value})
-		}
-		err = config.EditAll(path, []string{s.key("required_claims"), s.key("company_accounts")}, set)
+	if err != nil {
+		return unchanged(err)
+	}
+	set := []config.KeyValue{{Key: "usage.enabled", Value: "true"}}
+	for _, v := range s.settings() {
+		set = append(set, config.KeyValue{Key: v.key, Value: v.value})
+	}
+	err = config.EditAll(path, s.freeName, []string{s.key("required_claims"), s.key("company_accounts")}, set)
+	if _, ok := errors.AsType[nameError](err); ok {
+		fmt.Fprintf(stderr, "herdsman auth setup: %v\n", err)
+		return s, 2
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "herdsman auth setup: %v\n", err)
-		return s, 1
+		return unchanged(err)
 	}
 	fmt.Fprintf(stdout, "Reports for %s go to %s. The settings are in %s.\n", s.org, strings.Join(commaList(s.endpoints), " and "), path)
 	if asked {

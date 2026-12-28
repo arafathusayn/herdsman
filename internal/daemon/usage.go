@@ -4,12 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sync"
-	"sync/atomic"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/launch"
@@ -42,9 +43,11 @@ type usageReceiver struct {
 
 	mu      sync.Mutex
 	stopped bool
-	orgs    map[string]*orgReport // those that get reports now
-	server  *receiver.Server
-	port    int // that server listens on
+	orgs    map[string]usage.Person // those that get reports now, and from whom
+	// rules are what the queues of each organisation were last made to fit.
+	rules  map[string]usage.Rules
+	server *receiver.Server
+	port   int // that server listens on
 	// sessions has the secrets of the executions that report.
 	sessions map[string]string
 	// containers are the launch programs that run a tool in a container.
@@ -53,29 +56,20 @@ type usageReceiver struct {
 	problem string
 }
 
-// orgReport is what one organisation gets: from whom, what and where to.
-type orgReport struct {
-	person usage.Person
-	now    atomic.Pointer[orgSettings] // the settings that were read last
-}
-
-type orgSettings struct {
-	rules     usage.Rules
-	endpoints []string
-}
-
-// settingsOf turns the settings of each organisation into its rules. The accounts
-// of one are of no concern to the others.
-func settingsOf(orgs map[string]*configv1.UsageOrg) map[string]*orgSettings {
-	out := map[string]*orgSettings{}
-	for name, org := range orgs {
-		s := &orgSettings{rules: usage.Rules{Services: org.GetServices(), Accounts: org.GetCompanyAccounts()}, endpoints: org.GetEndpoints()}
-		for other, o := range orgs {
+// rulesOf turns the settings into the rules of each organisation. The accounts of
+// one are of no concern to the others.
+func rulesOf(orgs map[string]*configv1.UsageOrg) map[string]usage.Rules {
+	out := map[string]usage.Rules{}
+	names := slices.Sorted(maps.Keys(orgs)) // The same settings give equal rules.
+	for _, name := range names {
+		org := orgs[name]
+		rules := usage.Rules{Endpoints: org.GetEndpoints(), Services: org.GetServices(), Accounts: org.GetCompanyAccounts()}
+		for _, other := range names {
 			if other != name {
-				s.rules.Others = append(s.rules.Others, o.GetCompanyAccounts()...)
+				rules.Others = append(rules.Others, orgs[other].GetCompanyAccounts()...)
 			}
 		}
-		out[name] = s
+		out[name] = rules
 	}
 	return out
 }
@@ -111,13 +105,11 @@ func (d *Daemon) applyUsage(u *usageReceiver) (problem string) {
 	if settings.GetEnabled() {
 		orgs = settings.GetOrgs()
 	}
-	now := settingsOf(orgs)
-	for name, o := range u.orgs {
+	now := rulesOf(orgs)
+	for name := range u.orgs {
 		// Before the requests that are under way end, or they would be read under
 		// settings of before.
-		if s := now[name]; s != nil {
-			o.now.Store(s)
-		} else {
+		if _, there := now[name]; !there {
 			u.drop(name)
 		}
 	}
@@ -128,30 +120,51 @@ func (d *Daemon) applyUsage(u *usageReceiver) (problem string) {
 	if db == nil {
 		return ""
 	}
-	for name, s := range now {
+	people := map[string]usage.Person{}
+	for name, rules := range now {
+		if !d.signInChecked(name) {
+			continue // checkUsage runs again after the comparison.
+		}
 		held, found, err := store.ReadUsagePerson(db, name)
 		if err != nil {
 			u.close()
 			return "the sign-in cannot be read: " + err.Error()
 		}
-		p, err := d.providerOf(orgs[name])
 		// A sign-in that ended, or one for other settings, reports nothing new.
-		if !found || err != nil || !recordOf(held).Holds(p.Client()) || len(s.endpoints) == 0 {
+		if p, err := d.providerOf(orgs[name]); found && err == nil && recordOf(held).Holds(p.Client()) && len(rules.Endpoints) > 0 {
+			people[name] = usage.Person{Issuer: held.Issuer, Subject: held.Subject}
+		}
+	}
+	for name, before := range u.orgs {
+		if who, there := people[name]; !there || who != before {
 			u.drop(name)
+		}
+	}
+	// Only those whose sign-in holds for the new rules are left to get them.
+	u.group.Use(now)
+	for name, rules := range now {
+		if before, there := u.rules[name]; there && reflect.DeepEqual(before, rules) {
 			continue
 		}
-		person := usage.Person{Issuer: held.Issuer, Subject: held.Subject}
-		if before := u.orgs[name]; before != nil && before.person == person {
+		// Nothing is queued under the rules of before any more.
+		if err := outbox.New(db, name).Follow(rules); err != nil {
+			u.close()
+			return "the reports that wait cannot be checked: " + err.Error()
+		}
+		if u.rules == nil {
+			u.rules = map[string]usage.Rules{}
+		}
+		u.rules[name] = rules
+	}
+	for name, who := range people {
+		if _, there := u.orgs[name]; there {
 			continue
 		}
-		o := &orgReport{person: person}
-		o.now.Store(s)
 		if u.orgs == nil {
-			u.orgs = map[string]*orgReport{}
+			u.orgs = map[string]usage.Person{}
 		}
-		u.orgs[name] = o
-		events := outbox.New(db, name, func() []string { return o.now.Load().endpoints })
-		u.group.Put(name, usage.New(events, tools.All(), func() usage.Rules { return o.now.Load().rules }, d.now))
+		u.orgs[name] = who
+		u.group.Put(name, usage.New(outbox.New(db, name), tools.All(), now[name], d.now))
 	}
 	if len(u.orgs) == 0 {
 		u.forget()
@@ -192,11 +205,8 @@ func (u *usageReceiver) forget() {
 
 // drop ends the reports to one organisation. The others go on.
 func (u *usageReceiver) drop(name string) {
-	if o := u.orgs[name]; o != nil {
-		o.now.Store(&orgSettings{})
-		delete(u.orgs, name)
-		u.group.Remove(name)
-	}
+	delete(u.orgs, name)
+	u.group.Remove(name)
 }
 
 // usageReporting says where a launch could report, before it is registered.

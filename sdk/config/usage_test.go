@@ -242,3 +242,39 @@ func TestAUsageAddressIsOneThatCanBeReached(t *testing.T) {
 		}
 	}
 }
+
+// An account in two organisations would send each one the numbers of the other.
+func TestACompanyAccountBelongsToOneOrganisation(t *testing.T) {
+	const both = "[usage.orgs.a]\ncompany_accounts = [\"claude:planted\", \"claude:planted\"]\n[usage.orgs.b]\ncompany_accounts = [\"claude:own\"%s]\n"
+	path := writeFile(t, filepath.Join(t.TempDir(), "config.toml"), strings.Replace(both, "%s", "", 1))
+	refused := func(when string, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "usage.orgs.a.company_accounts") || !strings.Contains(err.Error(), "usage.orgs.b.company_accounts") || strings.Contains(err.Error(), "planted") {
+			t.Errorf("%s: %v", when, err)
+		}
+	}
+	opts := isolated(t)
+	opts.ConfigPath = path
+	if _, err := Load(opts); err != nil {
+		t.Fatalf("each has its own: %v", err)
+	}
+	before, _ := os.ReadFile(path)
+	refused("an edit", EditAll(path, nil, nil, []KeyValue{{"usage.orgs.b.company_accounts", "claude:own,claude:planted"}}))
+	if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
+		t.Errorf("the refused edit wrote %q", after)
+	}
+	writeFile(t, path, strings.Replace(both, "%s", ", \"claude:planted\"", 1))
+	_, err := Load(opts)
+	refused("a file", err)
+}
+
+// Each file is fine by itself, and together they give one account two owners.
+func TestTwoFilesCannotShareACompanyAccount(t *testing.T) {
+	opts := isolated(t)
+	writeFile(t, filepath.Join(opts.UserDir, "config.toml"), "[usage.orgs.a]\ncompany_accounts = [\"claude:hunter2\"]\n")
+	opts.ConfigPath = filepath.Join(t.TempDir(), "mine.toml")
+	writeFile(t, opts.ConfigPath, "[usage.orgs.b]\ncompany_accounts = [\"claude:hunter2\"]\n")
+	if _, err := Load(opts); err == nil || !strings.Contains(err.Error(), "one organisation") || strings.Contains(err.Error(), "hunter2") {
+		t.Error(err)
+	}
+}

@@ -1,13 +1,18 @@
 package main
 
 import (
+	"errors"
+
 	"github.com/arafathusayn/herdsman/internal/daemon"
+	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 	suggestv1 "github.com/arafathusayn/herdsman/sdk/suggest/v1"
 	tracev1 "github.com/arafathusayn/herdsman/sdk/trace/v1"
 )
 
 // The verbs' tests call the real services in this process.
 func init() {
+	// No test asks the person's own daemon who is signed in.
+	dialAuth = func() (daemonv1.AuthService, func(), error) { return nil, nil, errors.New("no daemon in a test") }
 	dialSuggest = func() (suggestv1.SuggestService, func(), error) {
 		return daemon.NewSuggestService(), func() {}, nil
 	}

@@ -344,3 +344,57 @@ func TestUsageQueuesAreApart(t *testing.T) {
 		t.Errorf("the sign-out reached the other organisation: %v %v %v", held, personal, err)
 	}
 }
+
+// Settings that change leave no event for an address that is gone, or about an
+// account that went to somebody else.
+func TestUsageQueuesFollowTheSettings(t *testing.T) {
+	c := usageStore(t, filepath.Join(dir(t), "a.db"))
+	stays, gone := usageAt, UsageQueue{Org: usageAt.Org, Endpoint: "https://gone.example"}
+	other := UsageQueue{Org: "other", Endpoint: gone.Endpoint}
+	for _, q := range []UsageQueue{stays, gone, other} {
+		for _, about := range []string{"", "x", "y"} {
+			if err := c.Tx(func(tx Conn) error { return PutUsageEventIn(tx, q, q.Org+about, about, []byte("1")) }); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	events, err := NextUsageEvents(c, gone, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markUsage(t, c, events[0], UsageSent, true)
+	if err := KeepUsageEvents(c, usageAt.Org, []string{stays.Endpoint, "https://new.example"}, func(about string) bool { return about != "x" }); err != nil {
+		t.Fatal(err)
+	}
+	wantUsageRows(t, c, "acme=1:queued", "acmey=1:queued", "other=1:queued", "otherx=1:queued", "othery=1:queued")
+}
+
+// The keychain is cleaned after a sign-out, also when that takes several starts.
+func TestUsageCleanups(t *testing.T) {
+	c := usageStore(t, filepath.Join(dir(t), "a.db"))
+	want := func(held, left string) {
+		t.Helper()
+		orgs, err := UsageOrgs(c)
+		cleanups, err2 := UsageCleanups(c)
+		if err := errors.Join(err, err2); err != nil || strings.Join(orgs, ",") != held || strings.Join(cleanups, ",") != left {
+			t.Fatalf("held %v, left %v, %v; want %s and %s", orgs, cleanups, err, held, left)
+		}
+	}
+	if err := errors.Join(SignInUsage(c, "acme", usageAda), SignInUsage(c, "other", usageAda), SignOutUsage(c, "acme"), SignOutUsage(c, "third")); err != nil {
+		t.Fatal(err)
+	}
+	want("other", "acme,third")
+	// Nothing of the person is left.
+	if err := c.Query("SELECT count(*) FROM usage_person WHERE org = 'acme' AND issuer || subject || email || client = ''", nil, func(r Row) error {
+		if r.Int64(0) != 1 {
+			t.Error("the row still names somebody")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(SignInUsage(c, "acme", usageAda), UsageCleaned(c, "acme"), UsageCleaned(c, "third")); err != nil {
+		t.Fatal(err)
+	}
+	want("acme,other", "")
+}

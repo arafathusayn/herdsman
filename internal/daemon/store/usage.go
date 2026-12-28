@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -53,8 +54,25 @@ type UsageEvent struct {
 
 // UsageOrgs lists the organisations that somebody is signed in for, in order.
 func UsageOrgs(c Conn) ([]string, error) {
+	return usageOrgs(c, false)
+}
+
+// UsageCleanups lists the organisations that somebody signed out of, and whose item
+// can still be in the keychain. UsageCleaned takes one off.
+func UsageCleanups(c Conn) ([]string, error) {
+	return usageOrgs(c, true)
+}
+
+// UsageCleaned notes that the keychain has nothing more of an organisation that
+// nobody is signed in for.
+func UsageCleaned(c Conn, org string) error {
+	_, err := c.Exec("DELETE FROM usage_person WHERE org = ? AND signed_out = 1", org)
+	return err
+}
+
+func usageOrgs(c Conn, signedOut bool) ([]string, error) {
 	var out []string
-	err := c.Query("SELECT org FROM usage_person ORDER BY org", nil, func(r Row) error {
+	err := c.Query("SELECT org FROM usage_person WHERE signed_out = ? ORDER BY org", []any{signedOut}, func(r Row) error {
 		out = append(out, r.Text(0))
 		return nil
 	})
@@ -65,7 +83,7 @@ func UsageOrgs(c Conn) ([]string, error) {
 func ReadUsagePerson(c Conn, org string) (UsagePerson, bool, error) {
 	var p UsagePerson
 	found := false
-	err := c.Query("SELECT issuer, subject, email, client, ended, signed_in FROM usage_person WHERE org = ?", []any{org}, func(r Row) error {
+	err := c.Query("SELECT issuer, subject, email, client, ended, signed_in FROM usage_person WHERE org = ? AND signed_out = 0", []any{org}, func(r Row) error {
 		p, found = UsagePerson{Issuer: r.Text(0), Subject: r.Text(1), Email: r.Text(2), Client: r.Text(3), Ended: r.Int64(4) != 0, SignedIn: time.Unix(r.Int64(5), 0).UTC()}, true
 		return nil
 	})
@@ -86,8 +104,7 @@ func SignInUsage(c Conn, org string, p UsagePerson) error {
 				return err
 			}
 		}
-		_, err = tx.Exec(`INSERT INTO usage_person(org, issuer, subject, email, client, ended, signed_in) VALUES (?, ?, ?, ?, ?, 0, ?)
-			ON CONFLICT(org) DO UPDATE SET email = excluded.email, client = excluded.client, ended = 0, signed_in = excluded.signed_in`, org, p.Issuer, p.Subject, p.Email, p.Client, p.SignedIn.Unix())
+		_, err = tx.Exec("INSERT OR REPLACE INTO usage_person(org, issuer, subject, email, client, ended, signed_in, signed_out) VALUES (?, ?, ?, ?, ?, 0, ?, 0)", org, p.Issuer, p.Subject, p.Email, p.Client, p.SignedIn.Unix())
 		return err
 	})
 }
@@ -100,14 +117,14 @@ func EndUsage(c Conn, org string) error {
 }
 
 // SignOutUsage deletes the person of an organisation, the personal switches for it
-// and every event that waits for it, together.
+// and every event that waits for it, together. UsageCleanups lists it from then on.
 func SignOutUsage(c Conn, org string) error {
 	return c.Tx(func(tx Conn) error { return signOutUsage(tx, org) })
 }
 
 func signOutUsage(tx Conn, org string) error {
 	for _, q := range []string{
-		"DELETE FROM usage_person WHERE org = ?",
+		"INSERT OR REPLACE INTO usage_person(org, issuer, subject, email, client, ended, signed_in, signed_out) VALUES (?, '', '', '', '', 0, 0, 1)",
 		"DELETE FROM usage_personal WHERE org = ?",
 		"DELETE FROM usage_outbox WHERE org = ? AND state = 'queued'",
 	} {
@@ -152,16 +169,17 @@ func UsagePersonal(c Conn, org string) ([]string, error) {
 // is over its limit then loses its oldest events: those that were answered
 // first, and ones that wait only when nothing else is left.
 func PutUsageEvent(c Conn, q UsageQueue, id string, body []byte) error {
-	return c.Tx(func(tx Conn) error { return PutUsageEventIn(tx, q, id, body) })
+	return c.Tx(func(tx Conn) error { return PutUsageEventIn(tx, q, id, "", body) })
 }
 
-// PutUsageEventIn is PutUsageEvent inside a transaction that is open.
-func PutUsageEventIn(tx Conn, q UsageQueue, id string, body []byte) error {
+// PutUsageEventIn is PutUsageEvent inside a transaction that is open. about names
+// the accounts of the event for KeepUsageEvents.
+func PutUsageEventIn(tx Conn, q UsageQueue, id, about string, body []byte) error {
 	if body == nil {
 		body = []byte{} // nil would be NULL
 	}
-	n, err := tx.Exec(`INSERT INTO usage_outbox(org, endpoint, event_id, body, state) VALUES (?, ?, ?, ?, 'queued')
-		ON CONFLICT(org, endpoint, event_id) DO UPDATE SET body = excluded.body, state = 'queued' WHERE body <> excluded.body`, q.Org, q.Endpoint, id, body)
+	n, err := tx.Exec(`INSERT INTO usage_outbox(org, endpoint, event_id, about, body, state) VALUES (?, ?, ?, ?, ?, 'queued')
+		ON CONFLICT(org, endpoint, event_id) DO UPDATE SET about = excluded.about, body = excluded.body, state = 'queued' WHERE body <> excluded.body`, q.Org, q.Endpoint, id, about, body)
 	if err != nil || n == 0 {
 		return err
 	}
@@ -174,6 +192,37 @@ func PutUsageEventIn(tx Conn, q UsageQueue, id string, body []byte) error {
 	}
 	_, err = tx.Exec("DELETE FROM usage_outbox WHERE seq IN (SELECT seq FROM usage_outbox WHERE org = ? AND endpoint = ? ORDER BY state = 'queued', seq LIMIT ?)", q.Org, q.Endpoint, rows-UsageOutboxRows)
 	return err
+}
+
+// KeepUsageEvents deletes the queues of an organisation's addresses that are not
+// in endpoints, and the events that wait in the others when keep refuses what they
+// are about.
+func KeepUsageEvents(c Conn, org string, endpoints []string, keep func(about string) bool) error {
+	return c.Tx(func(tx Conn) error {
+		for _, step := range []struct {
+			list, remove string
+			keep         func(string) bool
+		}{
+			{"SELECT DISTINCT endpoint FROM usage_outbox WHERE org = ?", "DELETE FROM usage_outbox WHERE org = ? AND endpoint = ?", func(endpoint string) bool { return slices.Contains(endpoints, endpoint) }},
+			{"SELECT DISTINCT about FROM usage_outbox WHERE org = ? AND state = 'queued'", "DELETE FROM usage_outbox WHERE org = ? AND about = ? AND state = 'queued'", keep},
+		} {
+			var gone []string
+			if err := tx.Query(step.list, []any{org}, func(r Row) error {
+				if value := r.Text(0); !step.keep(value) {
+					gone = append(gone, value)
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+			for _, value := range gone {
+				if _, err := tx.Exec(step.remove, org, value); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
 }
 
 // NextUsageEvents returns the oldest events that wait in a queue, at most limit of
