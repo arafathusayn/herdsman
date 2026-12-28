@@ -8,8 +8,7 @@ import (
 )
 
 // recovery is what can be done when the disk with the data is lost.
-const recovery = "There is no backup. When this disk is lost, everything on it is lost, and the installation has to be set up again by hand. " +
-	"Write out its definitions from time to time and keep them elsewhere."
+const recovery = "There is no backup. When this disk is lost, everything on it is lost, and the installation has to be set up again by hand."
 
 // Status describes the installation.
 type Status struct {
