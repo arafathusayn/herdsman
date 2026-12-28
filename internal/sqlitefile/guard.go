@@ -1,4 +1,4 @@
-package store
+package sqlitefile
 
 import (
 	"encoding/binary"
@@ -157,9 +157,9 @@ type keptConn struct {
 	release func()
 }
 
-func (c *keptConn) inTransaction() bool {
-	t, ok := c.Conn.(interface{ inTransaction() bool })
-	return ok && t.inTransaction()
+func (c *keptConn) InTransaction() bool {
+	t, ok := c.Conn.(interface{ InTransaction() bool })
+	return ok && t.InTransaction()
 }
 
 func (c *keptConn) Close() error {

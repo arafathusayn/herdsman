@@ -1,7 +1,7 @@
-package store
+package sqlitefile
 
 import (
-	"embed"
+	_ "embed" // runSQL
 	"errors"
 	"fmt"
 	"io/fs"
@@ -9,35 +9,36 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strconv"
 	"syscall"
-
-	"github.com/arafathusayn/herdsman/sdk/config"
 )
 
-// The numbered migration files are the only DDL in the program (design
-// section 1.1); each file's number is the schema version it produces.
-//
-//go:embed schema/account/*.sql schema/route/*.sql
-var schemaFS embed.FS
+// Schema is what a caller's database holds: its kind, the numbered files that
+// build it, and what the program says about itself.
+type Schema struct {
+	// Kind is written to meta.kind; a file of another kind is refused.
+	Kind string
+	// Files holds the only DDL, as schema/<Kind>/<number>_<name>.sql. The
+	// numbers run from 1, each one is the version that its file produces, and
+	// the first file creates meta(k, v).
+	Files fs.FS
+	// Program is the version of the program that writes the file. It is
+	// written to meta.created_by and meta.migrated_by.<n>, and a program that
+	// is too old for the file names it.
+	Program string
+	// Remedy says how a reader's user gets the file written, such as
+	// "start the daemon".
+	Remedy string
+	// After runs after each file, in the file's transaction, for a value that
+	// differs per machine. fresh says that this run creates the database.
+	After func(tx Conn, file string, fresh bool) error
+}
 
 // runSQL makes temp.migration_run, which migrate fills for the files it runs.
 //
-//go:embed schema/migration_run.sql
+//go:embed migration_run.sql
 var runSQL string
-
-// BuildVersion is the herdsman version written to meta.created_by and
-// meta.migrated_by.<n>; the daemon sets it before its first Open.
-var BuildVersion = "dev"
-
-// NewBackend is the installation default a new account store records: the
-// backend this machine supports. Tests replace it.
-var NewBackend = config.NewBackend(runtime.GOOS, runtime.GOARCH)
-
-// installationMigration is the account migration that writes the default.
-const installationMigration = "0005_runtime.sql"
 
 // Schema refusals (design section 1.1). Each error wraps one of them.
 var (
@@ -56,11 +57,12 @@ type migration struct {
 	sql     string
 }
 
-// migrations reads kind's files from fsys; their numbers must run 1, 2, …
-// without a gap or a stray file.
-func migrations(fsys fs.FS, kind Kind) ([]migration, error) {
-	dir := path.Join("schema", string(kind))
-	ents, err := fs.ReadDir(fsys, dir)
+// migrations reads s's files; their numbers must run 1, 2, … without a gap or
+// a stray file.
+func (s Schema) migrations() ([]migration, error) {
+	kind := s.Kind
+	dir := path.Join("schema", kind)
+	ents, err := fs.ReadDir(s.Files, dir)
 	if err != nil {
 		return nil, fmt.Errorf("store: schema %s: %w", kind, err)
 	}
@@ -70,7 +72,7 @@ func migrations(fsys fs.FS, kind Kind) ([]migration, error) {
 		if m == nil || e.IsDir() {
 			return nil, fmt.Errorf("store: schema %s: stray file %s", kind, e.Name())
 		}
-		b, err := fs.ReadFile(fsys, path.Join(dir, e.Name()))
+		b, err := fs.ReadFile(s.Files, path.Join(dir, e.Name()))
 		if err != nil {
 			return nil, fmt.Errorf("store: schema %s: %w", kind, err)
 		}
@@ -89,18 +91,15 @@ func migrations(fsys fs.FS, kind Kind) ([]migration, error) {
 	return ms, nil
 }
 
-// Newest is the schema version this binary writes for kind.
-func Newest(kind Kind) int {
-	ms, err := migrations(schemaFS, kind)
-	if err != nil {
-		panic(err) // the embedded files are checked by TestEmbeddedSchemas
-	}
-	return len(ms)
+// Newest is the version that s's files produce.
+func (s Schema) Newest() (int, error) {
+	ms, err := s.migrations()
+	return len(ms), err
 }
 
 // readSchema reads user_version and meta.kind (and the newest writer's
 // version) in one read; a fresh file is version 0.
-func readSchema(c Conn, kind Kind) (version int, writtenBy string, err error) {
+func readSchema(c Conn, kind string) (version int, writtenBy string, err error) {
 	read := func(c Conn) error {
 		if err := c.Query("PRAGMA user_version", nil, func(r Row) error { version = int(r.Int64(0)); return nil }); err != nil {
 			return err
@@ -113,7 +112,7 @@ func readSchema(c Conn, kind Kind) (version int, writtenBy string, err error) {
 		if err := c.Query(q, []any{version}, func(r Row) error { got[r.Text(0)] = r.Text(1); return nil }); err != nil {
 			return fmt.Errorf("%w: %v", ErrSchemaCorrupt, err)
 		}
-		if got["kind"] != string(kind) {
+		if got["kind"] != kind {
 			return fmt.Errorf("%w: user_version %d with meta.kind %q, want %q", ErrSchemaCorrupt, version, got["kind"], kind)
 		}
 		writtenBy = got["migrated_by."+strconv.Itoa(version)]
@@ -133,8 +132,8 @@ func readSchema(c Conn, kind Kind) (version int, writtenBy string, err error) {
 
 // checkSchema refuses a schema this connection may not use: newer for
 // everyone, older for a reader (design section 1.1).
-func checkSchema(c Conn, m Mode, kind Kind, newest int) (int, error) {
-	v, by, err := readSchema(c, kind)
+func checkSchema(c Conn, m Mode, s Schema, newest int) (int, error) {
+	v, by, err := readSchema(c, s.Kind)
 	switch {
 	case err != nil:
 		return v, err
@@ -143,21 +142,21 @@ func checkSchema(c Conn, m Mode, kind Kind, newest int) (int, error) {
 	case v > newest:
 		return v, fmt.Errorf("store: %w: schema %d is newer than this herdsman (%d); install herdsman %s or newer", ErrSchemaNewer, v, newest, by)
 	case v < newest && m == Reader:
-		return v, fmt.Errorf("store: %w: schema %d is older than this herdsman (%d); start the daemon to migrate it", ErrSchemaOlder, v, newest)
+		return v, fmt.Errorf("store: %w: schema %d is older than this herdsman (%d); %s to migrate it", ErrSchemaOlder, v, newest, s.Remedy)
 	}
 	return v, nil
 }
 
 // migrate brings the writer's database at dbPath to the newest version of
-// fsys: a backup of a non-empty file first (VACUUM INTO, mode 600, synced
+// s: a backup of a non-empty file first (VACUUM INTO, mode 600, synced
 // with its folder), then each file with its user_version and meta rows in
 // one transaction. A failed file rolls back and keeps the backup.
-func migrate(c Conn, dbPath string, kind Kind, fsys fs.FS) error {
-	ms, err := migrations(fsys, kind)
+func migrate(c Conn, dbPath string, s Schema) error {
+	ms, err := s.migrations()
 	if err != nil {
 		return err
 	}
-	v, err := checkSchema(c, Writer, kind, len(ms))
+	v, err := checkSchema(c, Writer, s, len(ms))
 	if err != nil || v == len(ms) {
 		return err
 	}
@@ -170,7 +169,7 @@ func migrate(c Conn, dbPath string, kind Kind, fsys fs.FS) error {
 	// the store (fresh = 1) or upgrades one that existed. The table lives in
 	// the connection's temporary schema and is gone after the run.
 	if err := migrationRun(c, v == 0); err != nil {
-		return fmt.Errorf("store: %w: %s: %v", ErrMigration, kind, err)
+		return fmt.Errorf("store: %w: %s: %v", ErrMigration, s.Kind, err)
 	}
 	defer func() { _, _ = c.Exec("DELETE FROM temp.migration_run") }()
 	for _, m := range ms[v:] {
@@ -178,25 +177,23 @@ func migrate(c Conn, dbPath string, kind Kind, fsys fs.FS) error {
 			if err := execScript(c, m.sql); err != nil {
 				return err
 			}
-			// The migration is the same on every machine and writes
-			// herdr-core; the choice for this one is made beside it.
-			if kind == KindAccount && m.name == installationMigration && v == 0 {
-				if _, err := c.Exec("UPDATE installation SET v = ? WHERE source = ?", NewBackend, DefaultFromNewStore); err != nil {
+			if s.After != nil {
+				if err := s.After(c, m.name, v == 0); err != nil {
 					return err
 				}
 			}
 			if m.version == 1 {
-				if _, err := c.Exec("INSERT INTO meta(k, v) VALUES ('kind', ?), ('created_by', ?)", string(kind), BuildVersion); err != nil {
+				if _, err := c.Exec("INSERT INTO meta(k, v) VALUES ('kind', ?), ('created_by', ?)", s.Kind, s.Program); err != nil {
 					return err
 				}
-			} else if _, err := c.Exec("INSERT OR REPLACE INTO meta(k, v) VALUES ('migrated_by.' || ?, ?)", m.version, BuildVersion); err != nil {
+			} else if _, err := c.Exec("INSERT OR REPLACE INTO meta(k, v) VALUES ('migrated_by.' || ?, ?)", m.version, s.Program); err != nil {
 				return err
 			}
 			_, err := c.Exec("PRAGMA user_version = " + strconv.Itoa(m.version))
 			return err
 		})
 		if err != nil {
-			return fmt.Errorf("store: %w: %s %s: %v", ErrMigration, kind, m.name, err)
+			return fmt.Errorf("store: %w: %s %s: %v", ErrMigration, s.Kind, m.name, err)
 		}
 	}
 	return nil
@@ -309,8 +306,12 @@ func syncDir(dir string) error {
 
 // DropBackups removes the pre-migration backups of dbPath once a start of
 // the current version succeeded (design section 1.2).
-func DropBackups(dbPath string, kind Kind) error {
-	for v := 1; v < Newest(kind); v++ {
+func DropBackups(dbPath string, s Schema) error {
+	newest, err := s.Newest()
+	if err != nil {
+		return err
+	}
+	for v := 1; v < newest; v++ {
 		if err := os.Remove(backupPath(dbPath, v)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("store: %w", err)
 		}

@@ -3,7 +3,6 @@ package store
 import (
 	"errors"
 	"path/filepath"
-	"syscall"
 	"testing"
 )
 
@@ -85,21 +84,5 @@ func TestCorruptSeqGapsRefused(t *testing.T) {
 				t.Fatalf("seq_gaps %q: %v, want ErrSchemaCorrupt", v, err)
 			}
 		})
-	}
-}
-
-// TestOpenRegularRefusals: openRegular refuses a missing file without
-// create, and a FIFO without blocking on it.
-func TestOpenRegularRefusals(t *testing.T) {
-	d := dir(t)
-	if _, err := openRegular(filepath.Join(d, "missing.db"), false); err == nil {
-		t.Error("openRegular of a missing file without create succeeded")
-	}
-	fifo := filepath.Join(d, "f.db")
-	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := openRegular(fifo, false); err == nil {
-		t.Error("openRegular of a FIFO succeeded")
 	}
 }

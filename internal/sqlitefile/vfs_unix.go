@@ -1,15 +1,15 @@
 //go:build darwin || linux
 
-package store
+package sqlitefile
 
 // SQLite's unix VFS opens every file it uses (the database, -wal, -shm,
 // the folder it syncs, /dev/urandom) through its system-call table. The
-// store replaces that table's "open" with checkedOpen, so the checks of
+// package replaces that table's "open" with checkedOpen, so the checks of
 // Open hold for the descriptor SQLite really uses, not only for the name
 // Open looked at before (S1-1 F1): it never blocks on a FIFO
 // (O_NONBLOCK), never follows a link (O_NOFOLLOW), and refuses anything
 // but a regular file of mode 600 or a folder of mode 700 owned by this
-// user. The table is process-wide; the store is the only SQLite user.
+// user. The table is process-wide; the package is the only SQLite user.
 //
 // A refused descriptor is closed only when no other descriptor of the
 // process holds its inode: closing any descriptor of an inode drops every

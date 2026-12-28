@@ -1,4 +1,4 @@
-package store
+package sqlitefile
 
 import (
 	"errors"
@@ -16,7 +16,7 @@ import (
 func replaced(t *testing.T, m Mode, before, after func(p string), want string) {
 	t.Helper()
 	p := filepath.Join(dir(t), "r.db")
-	w, err := Open(p, Writer, KindRoute)
+	w, err := Open(p, Writer, notes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +25,7 @@ func replaced(t *testing.T, m Mode, before, after func(p string), want string) {
 	t.Cleanup(func() { beforeDriverOpen, afterDriverOpen = nil, nil })
 	done := make(chan error, 1)
 	go func() {
-		c, err := Open(p, m, KindRoute)
+		c, err := Open(p, m, notes)
 		if err == nil {
 			_ = c.Close()
 		}
@@ -134,7 +134,7 @@ func TestNewerSchemaFileUnchanged(t *testing.T) {
 	d := dir(t)
 	p := filepath.Join(d, "r.db")
 	c := writerAt(t, p)
-	if err := migrate(c, p, KindRoute, schemaFS); err != nil {
+	if err := migrate(c, p, notes); err != nil {
 		t.Fatal(err)
 	}
 	for _, s := range []string{"PRAGMA journal_mode = DELETE", "PRAGMA user_version = 99"} {
@@ -150,7 +150,7 @@ func TestNewerSchemaFileUnchanged(t *testing.T) {
 	if err != nil || before[18] != 1 {
 		t.Fatalf("fixture not in rollback mode: %v", err)
 	}
-	if _, err := Open(p, Writer, KindRoute); !errors.Is(err, ErrSchemaNewer) {
+	if _, err := Open(p, Writer, notes); !errors.Is(err, ErrSchemaNewer) {
 		t.Fatalf("writer of a newer file: %v", err)
 	}
 	after, _ := os.ReadFile(p)
@@ -172,7 +172,7 @@ func TestNegativeSchemaVersionCorrupt(t *testing.T) {
 	}
 	_ = c.Close()
 	for _, m := range []Mode{Writer, Reader} {
-		if _, err := Open(p, m, KindRoute); !errors.Is(err, ErrSchemaCorrupt) {
+		if _, err := Open(p, m, notes); !errors.Is(err, ErrSchemaCorrupt) {
 			t.Errorf("%v: %v", m, err)
 		}
 	}
@@ -184,7 +184,7 @@ func TestNegativeSchemaVersionCorrupt(t *testing.T) {
 		}
 	}
 	before := listing(t, filepath.Dir(p))
-	if _, err := Open(p, Writer, KindRoute); !errors.Is(err, ErrSchemaCorrupt) {
+	if _, err := Open(p, Writer, notes); !errors.Is(err, ErrSchemaCorrupt) {
 		t.Fatalf("writer without side files: %v", err)
 	}
 	if after := listing(t, filepath.Dir(p)); len(after) != len(before) {
@@ -194,7 +194,7 @@ func TestNegativeSchemaVersionCorrupt(t *testing.T) {
 	if _, err := w.Exec("PRAGMA user_version = -1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := migrate(w, "", KindRoute, schemaFS); !errors.Is(err, ErrSchemaCorrupt) {
+	if err := migrate(w, "", notes); !errors.Is(err, ErrSchemaCorrupt) {
 		t.Fatalf("migrate: %v", err)
 	}
 }

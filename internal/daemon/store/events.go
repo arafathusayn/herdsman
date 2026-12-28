@@ -77,7 +77,7 @@ func InitEvents(c Conn, epoch string) error {
 // next_seq; it runs inside the operation's transaction, and refuses to
 // run outside one (its two statements must commit together).
 func AppendEvent(tx Conn, e Event) (Event, error) {
-	if t, ok := tx.(interface{ inTransaction() bool }); !ok || !t.inTransaction() {
+	if t, ok := tx.(interface{ InTransaction() bool }); !ok || !t.InTransaction() {
 		return e, errors.New("store: AppendEvent runs only inside the operation's transaction")
 	}
 	seq, err := metaInt(tx, "next_seq")

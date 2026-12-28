@@ -1,4 +1,4 @@
-package store
+package sqlitefile
 
 // The driver adapter: github.com/mattn/go-sqlite3 (cgo), the driver the
 // sqlite-bench result picked (design section 9). Swapping the driver
@@ -14,7 +14,7 @@ import (
 
 	// The checked open (vfs_unix.go) replaces open in SQLite's unix VFS
 	// for the whole process, and Open's kept descriptors assume no other
-	// SQLite connection: the store must stay the only SQLite user in the
+	// SQLite connection: this package must stay the only SQLite user in the
 	// binary.
 	sqlite3 "github.com/mattn/go-sqlite3"
 )
@@ -152,8 +152,8 @@ func (s *sqlConn) script(q string) error {
 	return err
 }
 
-// inTransaction reports a Tx in progress on this connection.
-func (s *sqlConn) inTransaction() bool { return s.inTx }
+// InTransaction reports a Tx in progress on this connection.
+func (s *sqlConn) InTransaction() bool { return s.inTx }
 
 func (s *sqlConn) Tx(fn func(Conn) error) error {
 	if s.broken != nil {
