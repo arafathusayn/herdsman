@@ -1,0 +1,40 @@
+Use of herdsman in week 2026-W52, from Monday 2026-12-21 to Sunday 2026-12-27, in UTC
+People can change their own numbers, so this is no proof about a person.
+
+Seen: 4 people
+  PERSON           DAYS
+  ada@example.org  6
+  bo@example.org   2
+  eve@example.org  1     not on the staff list
+  fay@example.org  1
+
+Not seen: 2 of the 5 people on the staff list
+This can mean that they did not use herdsman, were signed out, had reporting
+switched off, or have a computer with a wrong clock.
+  cy@example.org
+  dee@example.org
+
+Close to a limit: company accounts that reached 80% or more
+  PERSON           SERVICE  LIMIT            WINDOW        USED  RESET
+  ada@example.org  claude   five_hour        5 hours       85%   2026-12-22 15:00
+  fay@example.org  claude   seven_day_fable  not reported  91%   not reported
+
+Barely used: company accounts that stayed under 10% of a weekly limit
+  PERSON           SERVICE  LIMIT      USED  RESET
+  ada@example.org  claude   seven_day  4.5%  2026-12-27 09:00
+
+Not enough data: under 10% or no number, and none from the last 24 hours before the reset
+  PERSON           SERVICE  LIMIT         USED          RESET
+  bo@example.org   claude   seven_day     3%            2026-12-25 05:00
+  fay@example.org  claude   not reported  not reported  not reported
+
+Personal accounts: tokens in sessions that herdsman started
+Each service counts in its own way, and one kind can be a part of another.
+  PERSON           SERVICE      TOTAL  INPUT  OUTPUT  CACHE READ    CACHE WRITE
+  ada@example.org  codex        3000   2600   400     1500          not reported  some use is missing
+  eve@example.org  antigravity  70     50     20      not reported  not reported
+
+Not counted:
+  1 report whose sender the Collector did not verify
+  1 line that cannot be read
+  1 log record of another program

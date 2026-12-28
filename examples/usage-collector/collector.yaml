@@ -77,6 +77,7 @@ processors:
 exporters:
   # An event can arrive more than once. Count each event.id of a verified.subject once.
   # The last one counts, because the total of a day replaces the one before it.
+  # herdsman usage report does that, and makes a weekly report from this file.
   file:
     path: /var/lib/otelcol/herdsman-usage.jsonl
     append: true
