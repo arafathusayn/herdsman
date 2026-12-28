@@ -77,13 +77,13 @@ It needs `make tools`, Bun, the versions of Go and zig that `go.mod` and `.gorel
 
 The tag runs `.github/workflows/release.yml`, the only workflow, which should take less than two minutes. It refuses a commit that is not on `main`. `.github/scripts/release-tag.sh` downloads the draft and stops unless the tag is an annotated one, the draft has exactly the expected files with the digests of the tag, and each binary says that it was built from this commit, without changes, with the Go of `go.mod`. Only then it signs the checksums. Just before it makes the draft public, it asks GitHub again for the tag and for the digest of each file. Then it pushes the Homebrew casks. When it stops in the middle, start the run again. If the release is public by then, the run checks its files and its signature, changes neither, and only finishes Homebrew.
 
-`GORELEASER=.tools/bin/goreleaser .github/scripts/release-stage.sh --dry-run v1.2.3` only builds and compares: it uploads and pushes nothing, but it fetches the tags and the submodule from GitHub. Do that when the packaging changed.
+`.github/scripts/release-stage.sh --dry-run v1.2.3` only builds and compares: it uploads and pushes nothing, but it fetches the tags and the submodule from GitHub. Do that when the packaging changed.
 
 The check covers the system that it runs on. Before a final release run it on macOS and on Linux, and `make acceptance` on both, with `LACKS=disposable-account`, and `LACKS=disposable-account,docker` on Linux without Docker. The gate `daemon-service-upgrade` needs an account that is thrown away, and nothing runs it now: try the upgrade of the real service on a spare machine.
 
 **What this trusts.** The files of a release come from one Mac. A program that controls that Mac could put something into them that is not in the source, and neither the two equal builds nor GitHub would notice, because what a binary says about itself can be forged. The signature shows that the files passed through this repository's release, not that GitHub built them. So there is no provenance attestation; releases up to `v1.0.0-rc.1` have one. Anybody with a Mac and the same versions of Go, zig, Bun and Xcode can build a tag and compare the checksums.
 
-The tag picks the Homebrew channel. A prerelease tag such as `v1.2.3-rc.1` updates only the `herdsman@preview` cask. A final tag updates `herdsman` and `herdsman@preview`. The preview never moves to an older version, whichever run finishes last. Publishing stops when the built version is not the tag's, or when the tag no longer names the commit that was built.
+The tag picks the Homebrew channel. A prerelease tag such as `v1.2.3-rc.1` updates only the `herdsman@preview` cask. A final tag updates `herdsman` and `herdsman@preview`. Neither moves to an older version, whichever run finishes last. Publishing stops when the built version is not the tag's, or when the tag no longer names the commit that was built.
 
 What a release carries:
 

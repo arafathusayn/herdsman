@@ -15,7 +15,7 @@
 #     can be started again: a public release keeps its files and its signature, and only
 #     Homebrew is finished.
 #     A prerelease tag (v1.2.3-rc.1) reaches only the herdsman@preview cask. A
-#     final one reaches herdsman too. The preview never moves to an older version.
+#     final one reaches herdsman too. Neither moves to an older version.
 #     It stops when the tag or the files on GitHub are not the fetched ones any more.
 #
 # RELEASE_STATE (default RUNNER_TEMP) holds what passed: the tag, the
@@ -66,7 +66,7 @@ sorted() {
 
 fetch() {
   local tag=$1 version=${1#v} object found names files os arch
-  rm -f "$passed" "$state/complete"
+  rm -f "$passed" "$state/complete" "$state/unsent"
   # A checkout can leave a tag without its message.
   git fetch -q --force origin "refs/tags/$tag:refs/tags/$tag"
   object=$(git rev-parse "refs/tags/$tag")
@@ -81,15 +81,16 @@ fetch() {
   echo "$found" >"$state/release"
 
   mkdir dist
-  gh release download "$tag" --dir dist
+  gh release download "$tag" --repo "$repo" --dir dist
   names=("herdsman_$version.spdx.json" "herdsman_${version}_"{darwin,linux}_{amd64,arm64}.tar.gz)
   files=("${names[@]}" checksums.txt)
   if is_draft; then
-    # A run that stopped after it signed left this one.
-    rm -f dist/checksums.txt.sig
     files+=(herdsman.rb)
+    # A run that stopped after it signed leaves a signature.
+    [[ ! -f dist/checksums.txt.sig ]] || files+=(checksums.txt.sig)
   else
-    # An earlier run made it public. Its cask goes last, so without one all is done.
+    # An earlier run made it public. Its cask goes last, so without one all should be
+    # done, and publish only looks whether Homebrew has it.
     files+=(checksums.txt.sig)
     if [[ -f dist/herdsman.rb ]]; then files+=(herdsman.rb); else touch "$state/complete"; fi
   fi
@@ -106,14 +107,11 @@ fetch() {
       is_built_from "dist/herdsman_${version}_${os}_$arch.tar.gz" "$os" "$arch"
     done
   done
-  if ! is_draft; then
+  if [[ -f dist/checksums.txt.sig ]]; then
     releasetool verify --in dist/checksums.txt --sig dist/checksums.txt.sig --keys internal/update/release_keys.txt ||
-      stop "the public signature of $tag is wrong"
+      stop "the signature on the release of $tag is wrong"
   fi
-  if is_complete; then
-    echo "release-tag: $tag is public and complete"
-    return
-  fi
+  if is_complete; then return; fi
 
   has_digest dist/herdsman.rb "$(said cask-sha256 "$object")"
   mkdir -p "$(dirname "$cask")"
@@ -171,12 +169,13 @@ is_passed() {
 sign() {
   if is_complete; then return; fi
   is_passed
-  if ! is_draft; then
-    echo "release-tag: the release is public, and its signature stays"
+  has_fetched_tag "$1"
+  if [[ -f dist/checksums.txt.sig ]]; then
+    echo "release-tag: the release has a right signature, which stays"
     return
   fi
-  has_fetched_tag "$1"
   releasetool sign --in dist/checksums.txt --out dist/checksums.txt.sig
+  touch "$state/unsent"
 }
 
 # write_preview_cask turns the built cask into the preview channel's: the same
@@ -197,10 +196,10 @@ cask_version() {
   sed -n 's/^  version "\(.*\)"$/\1/p' "$1"
 }
 
-# preview_is_ahead <cask> <version> says whether the published preview is of a
+# is_ahead <cask> <version> says whether the published cask is of a
 # later version, as when an old line gets a fix or a candidate finishes late. A
 # final release comes after its candidates, so it sorts as if it ended in "-zz".
-preview_is_ahead() {
+is_ahead() {
   local now
   [[ -f $1 ]] || return 1
   now=$(cask_version "$1")
@@ -210,9 +209,31 @@ preview_is_ahead() {
   [[ $(printf '%s\n%s\n' "$now" "$2" | sort -V | tail -n 1) == "$now" ]]
 }
 
+clone=$state/tap
+clone_tap() {
+  key="$state/tap-key"
+  (umask 077 && printf '%s\n' "${HOMEBREW_TAP_SSH_KEY:?HOMEBREW_TAP_SSH_KEY is not set}" >"$key")
+  trap 'rm -f "$key"' EXIT
+  export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -F /dev/null"
+  git clone --depth 1 --branch main "$tap" "$clone"
+}
+
+# has_cask <name> <version> says whether the tap has this version, or a later one.
+has_cask() {
+  [[ -f $clone/Casks/$1.rb ]] || return 1
+  [[ $(cask_version "$clone/Casks/$1.rb") == "$2" ]] || is_ahead "$clone/Casks/$1.rb" "$2"
+}
+
 publish() {
   local tag=$1
-  if is_complete; then return; fi
+  if is_complete; then
+    clone_tap
+    if ! has_cask herdsman@preview "${tag#v}" || { [[ $tag != *-* ]] && ! has_cask herdsman "${tag#v}"; }; then
+      stop "Homebrew does not have $tag, and herdsman.rb is gone from the release. Attach the one of the build again, or make a new release"
+    fi
+    echo "release-tag: $tag is public and complete"
+    return
+  fi
   is_passed
   (cd dist && shasum -a 256 -c checksums.txt)
   for needed in dist/checksums.txt.sig "$cask"; do
@@ -231,7 +252,13 @@ publish() {
   if is_draft; then
     local pre=false
     [[ $tag == *-* ]] && pre=true
-    gh release upload "$tag" dist/checksums.txt.sig --clobber
+    # Never over another one: the release could be public by now, and an upload that
+    # fails would leave it without a signature. GitHub refuses a second file of a name.
+    if [[ -f $state/unsent ]]; then
+      gh api -X POST "https://uploads.github.com/repos/$repo/releases/$(cut -d ' ' -f 1 "$state/release")/assets?name=checksums.txt.sig" \
+        -H "Content-Type: text/plain" --input dist/checksums.txt.sig --silent ||
+        stop "the signature was not uploaded; perhaps the release has a signature now. Start the run again"
+    fi
     has_fetched_tag "$tag"
     has_checked_files "$tag" true
     gh api -X PATCH "repos/$repo/releases/$(cut -d ' ' -f 1 "$state/release")" --silent \
@@ -241,30 +268,29 @@ publish() {
     has_checked_files "$tag" false
   fi
 
-  key="$state/tap-key"
-  local clone="$state/tap"
-  (umask 077 && printf '%s\n' "${HOMEBREW_TAP_SSH_KEY:?HOMEBREW_TAP_SSH_KEY is not set}" >"$key")
-  trap 'rm -f "$key"' EXIT
-  export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -F /dev/null"
-  git clone --depth 1 --branch main "$tap" "$clone"
+  clone_tap
   mkdir -p "$clone/Casks"
-  if preview_is_ahead "$clone/Casks/herdsman@preview.rb" "${tag#v}"; then
+  if is_ahead "$clone/Casks/herdsman@preview.rb" "${tag#v}"; then
     echo "release-tag: herdsman@preview already carries a later version"
   else
     cp "$preview_cask" "$clone/Casks/"
   fi
   if [[ $tag != *-* ]]; then
-    cp "$cask" "$clone/Casks/"
+    if is_ahead "$clone/Casks/herdsman.rb" "${tag#v}"; then
+      echo "release-tag: herdsman already carries a later version"
+    else
+      cp "$cask" "$clone/Casks/"
+    fi
   fi
   git -C "$clone" add Casks
-  # Nothing changed when a later preview is out, or when this run was started again.
+  # Nothing changed when a later version is out, or when this run was started again.
   if ! git -C "$clone" diff --cached --quiet; then
     git -C "$clone" -c user.name=herdsman-release -c user.email=release@users.noreply.github.com \
       commit -m "herdsman $tag"
     git -C "$clone" push origin main
   fi
   # Last, because a run that is started again needs it.
-  gh release delete-asset "$tag" herdsman.rb --yes
+  gh release delete-asset "$tag" herdsman.rb --repo "$repo" --yes
 }
 
 case ${1:-}:$# in

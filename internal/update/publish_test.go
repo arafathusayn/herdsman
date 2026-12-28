@@ -34,11 +34,13 @@ release() {
   done | jq -s --arg t "$(cat "$FAKE/tag")" --argjson d "$([ -f "$FAKE/public" ] && echo false || echo true)" '{id: 5, tag_name: $t, draft: $d, html_url: "https://own", assets: .}'
 }
 api() {
-  local path= query=. method=GET
+  local path= query=. method=GET input=
   while [ $# -gt 0 ]; do
     case $1 in
     --jq) query=$2; shift ;;
     -X) method=$2; shift ;;
+    -H) shift ;;
+    --input) input=$2; shift ;;
     -f | -F) if [ "$2" = draft=false ]; then touch "$FAKE/public"; fi; shift ;;
     --*) ;;
     *) path=$1 ;;
@@ -49,11 +51,14 @@ api() {
   GET:*/releases) { if [ -f "$FAKE/tag" ]; then release; fi; cat "$FAKE/others" 2>/dev/null; } | jq -s . | jq -r "$query" ;;
   GET:*/releases/5) release | jq -r "$query" ;;
   PATCH:*/releases/5) ;;
+  "POST:https://uploads.github.com/repos/arafathusayn/herdsman/releases/5/assets?name="*)
+    # GitHub refuses a second file of one name.
+    [ ! -f "$FAKE/draft/${path#*name=}" ] && cp "$input" "$FAKE/draft/${path#*name=}" ;;
   *) exit 1 ;;
   esac
 }
 case "$1 $2" in
-"api "*) shift; api "$@" ;;
+"api "*) shift; api "$@" || exit ;;
 "release create")
   echo "$3" >"$FAKE/tag"
   for f in "$@"; do
@@ -64,7 +69,9 @@ case "$1 $2" in
   done ;;
 "release download") cp "$FAKE"/draft/* dist/ ;;
 "release upload")
-  if [ -f "$FAKE/public" ]; then echo "a public file was replaced" >&2; exit 1; fi
+  # With --clobber, the real one deletes the old file before it uploads.
+  rm -f "$FAKE/draft/$(basename "$4")"
+  [ ! -f "$FAKE/public" ] || exit 1
   cp "$4" "$FAKE/draft/" ;;
 "release delete-asset") rm "$FAKE/draft/$4" ;;
 esac
@@ -431,7 +438,7 @@ func TestReleasePublishesTheStagedFiles(t *testing.T) {
 				t.Fatalf("%v\n%s", err, out)
 			}
 			at, log := 0, b.log(t)
-			for _, step := range []string{"releasetool sign", "gh release upload " + tag + " dist/checksums.txt.sig", "gh api repos/arafathusayn/herdsman/releases/5 ", "gh api -X PATCH repos/arafathusayn/herdsman/releases/5 --silent -f tag_name=" + tag + " -F draft=false -F prerelease=" + pre, "gh release delete-asset " + tag + " herdsman.rb"} {
+			for _, step := range []string{"releasetool sign", "gh api -X POST https://uploads.github.com/repos/arafathusayn/herdsman/releases/5/assets?name=checksums.txt.sig", "gh api repos/arafathusayn/herdsman/releases/5 ", "gh api -X PATCH repos/arafathusayn/herdsman/releases/5 --silent -f tag_name=" + tag + " -F draft=false -F prerelease=" + pre, "gh release delete-asset " + tag + " herdsman.rb"} {
 				i := strings.Index(log[at:], step)
 				if i < 0 {
 					t.Fatalf("no %q, or too early:\n%s", step, log)
@@ -470,7 +477,7 @@ func TestAReleaseThatStoppedInTheMiddleCanBeStartedAgain(t *testing.T) {
 		t.Errorf("the tap has:\n%s", got)
 	}
 	log := b.log(t)
-	for _, once := range []string{"releasetool sign", "gh release upload", "-X PATCH"} {
+	for _, once := range []string{"releasetool sign", "-X POST", "-X PATCH"} {
 		if n := strings.Count(log, once); n != 1 {
 			t.Errorf("%q ran %d times, want once:\n%s", once, n, log)
 		}
@@ -503,10 +510,107 @@ func TestACompleteReleaseCanBeStartedAgain(t *testing.T) {
 	}
 }
 
+// A signature that is there already is never replaced, because the release can become
+// public at any moment, and a failed replacement would leave it without one.
+func TestASignatureIsNeverReplaced(t *testing.T) {
+	t.Parallel()
+	const file = "draft/checksums.txt.sig"
+	for name, c := range map[string]struct {
+		signed string // the signature that an earlier run left in the draft
+		step   string // before it, somebody changes the release
+		change func(t *testing.T, b *releaseBench)
+		want   string // why the run stops; empty when it does not
+		keeps  string
+	}{
+		"draft of an earlier run": {signed: "sig\n", keeps: "sig\n"},
+		"wrong one in the draft":  {signed: "evil\n", want: "the signature on the release of v1.2.3 is wrong", keeps: "evil\n"},
+		"signed draft becomes public": {signed: "sig\n", step: "publish", want: "changed after", keeps: "sig\n",
+			change: func(t *testing.T, b *releaseBench) { b.tell(t, "public", "") }},
+		"unsigned draft becomes public": {step: "publish", want: "changed after", keeps: "sig\n",
+			change: func(t *testing.T, b *releaseBench) { b.tell(t, "public", "") }},
+		"another run signs first": {step: "publish", want: "has a signature now", keeps: "other\n",
+			change: func(t *testing.T, b *releaseBench) { b.tell(t, file, "other\n") }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b := newReleaseBench(t)
+			b.mustStage(t, "v1.2.3")
+			if c.signed != "" {
+				b.tell(t, file, c.signed)
+			}
+			before := map[string]func(){}
+			if c.change != nil {
+				before[c.step] = func() { c.change(t, b) }
+			}
+			out, err := b.release(t, "v1.2.3", before)
+			if (err != nil) != (c.want != "") || !strings.Contains(out, c.want) {
+				t.Errorf("want a stop with %q, got %v\n%s", c.want, err, out)
+			}
+			got, err := os.ReadFile(filepath.Join(b.fake, file))
+			if err != nil || string(got) != c.keeps {
+				t.Errorf("the release has the signature %q, %v", got, err)
+			}
+			log := b.log(t)
+			if strings.Contains(log, "--clobber") || c.signed != "" && strings.Contains(log, "releasetool sign") {
+				t.Errorf("it signed again:\n%s", log)
+			}
+			if c.want != "" && strings.Contains(log, "-X PATCH") {
+				t.Error("it was published")
+			}
+		})
+	}
+}
+
+// v1.2.3 stops before its last step, v1.2.4 comes out, and v1.2.3 is started again.
+func TestAnOlderFinalReleaseNeverDowngradesHomebrew(t *testing.T) {
+	t.Parallel()
+	b := newReleaseBench(t)
+	b.mustStage(t, "v1.2.3")
+	b.tell(t, "lose", "release delete-asset")
+	if _, err := b.release(t, "v1.2.3"); err == nil {
+		t.Fatal("it did not stop")
+	}
+	mustDo(t, os.Remove(filepath.Join(b.fake, "lose")))
+	b.tell(t, "draft/herdsman.rb", b.git(t, b.tap, "show", "main:Casks/herdsman.rb"))
+	newer := "  version \"1.2.4\"\n"
+	b.seedTap(t, map[string]string{"herdsman.rb": newer, "herdsman@preview.rb": newer})
+	if out, err := b.release(t, "v1.2.3"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, name := range []string{"herdsman.rb", "herdsman@preview.rb"} {
+		if got := b.git(t, b.tap, "show", "main:Casks/"+name); got != newer {
+			t.Errorf("%s went back to:\n%s", name, got)
+		}
+	}
+}
+
+// Without its cask file, a release is only complete when Homebrew has it.
+func TestAMissingCaskIsNotProofOfCompletion(t *testing.T) {
+	t.Parallel()
+	for tag, casks := range map[string]map[string]string{
+		"v1.2.3":      {"herdsman.rb": "  version \"1.2.2\"\n", "herdsman@preview.rb": "  version \"1.2.3\"\n"},
+		"v1.2.3-rc.2": {"herdsman.rb": "  version \"1.2.2\"\n", "herdsman@preview.rb": "  version \"1.2.3-rc.1\"\n"},
+	} {
+		t.Run(tag, func(t *testing.T) {
+			t.Parallel()
+			b := newReleaseBench(t)
+			b.mustStage(t, tag)
+			b.tell(t, "draft/checksums.txt.sig", "sig\n")
+			b.tell(t, "public", "")
+			mustDo(t, os.Remove(filepath.Join(b.fake, "draft/herdsman.rb")))
+			b.seedTap(t, casks)
+			out, err := b.release(t, tag)
+			if err == nil || !strings.Contains(out, "Homebrew does not have") {
+				t.Errorf("%v\n%s", err, out)
+			}
+		})
+	}
+}
+
 func TestARerunDoesNotTrustThePublicFiles(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct{ file, body, want string }{
-		"signature":    {"checksums.txt.sig", "evil", "the public signature of v1.2.3 is wrong"},
+		"signature":    {"checksums.txt.sig", "evil", "the signature on the release of v1.2.3 is wrong"},
 		"no signature": {"checksums.txt.sig", "", "does not have exactly"},
 		"cask":         {"herdsman.rb", "evil", "herdsman.rb is not the file that the tag names"},
 	} {
