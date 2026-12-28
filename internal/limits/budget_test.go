@@ -3,6 +3,7 @@ package limits
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -575,5 +576,52 @@ func TestNegativeGrowthMedianRoundTrips(t *testing.T) {
 	data = append(data, '\n')
 	if _, err := parseFile(data); err != nil {
 		t.Errorf("parseFile rejected a negative baseline growth median: %v", err)
+	}
+}
+
+func TestComputeEntryValidationEdges(t *testing.T) {
+	validMeta := EntryMeta{OS: "linux", Arch: "amd64", Command: "wait", Scenario: "idle", WindowMS: 20000}
+	validJobs := func() []Baseline {
+		return []Baseline{
+			{CPUMSMedian: 10, PeakRSSBytesMedian: 10 << 20, FDsMedian: 5},
+			{CPUMSMedian: 10, PeakRSSBytesMedian: 10 << 20, FDsMedian: 5},
+			{CPUMSMedian: 10, PeakRSSBytesMedian: 10 << 20, FDsMedian: 5},
+			{CPUMSMedian: 10, PeakRSSBytesMedian: 10 << 20, FDsMedian: 5},
+			{CPUMSMedian: 10, PeakRSSBytesMedian: 10 << 20, FDsMedian: 5},
+		}
+	}
+
+	noArch := validMeta
+	noArch.Arch = ""
+	if _, err := ComputeEntry(noArch, validJobs()); err == nil {
+		t.Error("ComputeEntry accepted empty Arch")
+	}
+
+	nanJobs := validJobs()
+	nanJobs[0].CPUMSMedian = math.NaN()
+	if _, err := ComputeEntry(validMeta, nanJobs); err == nil {
+		t.Error("ComputeEntry accepted NaN CPU median")
+	}
+
+	infJobs := validJobs()
+	infJobs[0].CPUMSMedian = math.Inf(1)
+	if _, err := ComputeEntry(validMeta, infJobs); err == nil {
+		t.Error("ComputeEntry accepted +Inf CPU median")
+	}
+
+	hugeCPU := validJobs()
+	for i := range hugeCPU {
+		hugeCPU[i].CPUMSMedian = 1e308
+	}
+	if _, err := ComputeEntry(validMeta, hugeCPU); err == nil {
+		t.Error("ComputeEntry accepted CPU median overflowing budget to +Inf")
+	}
+
+	hugeRSS := validJobs()
+	for i := range hugeRSS {
+		hugeRSS[i].PeakRSSBytesMedian = math.MaxInt64
+	}
+	if _, err := ComputeEntry(validMeta, hugeRSS); err == nil {
+		t.Error("ComputeEntry accepted PeakRSSBytesMedian overflowing int64")
 	}
 }
