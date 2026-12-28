@@ -10,7 +10,7 @@ herdsman has no server of its own. An organisation that wants [usage reports](co
 - **They name the sender from the token.** The reports name nobody. The Collector clears every `verified.` name that a sender wrote, and then adds `verified.email` and `verified.subject` from the token that it checked.
 - **They keep only your organisation.** A token without the domain gets status 401. A report from another domain is dropped, but still answered with 200, so its sender sees it as sent.
 
-`herdsman usage doctor` also sends one request without a token and without a report, to see whether the address answers. Status 401 is the right answer to it.
+`herdsman usage doctor` also sends one request without a token and without a report, to see whether the address answers. Status 401 is the right answer to it, and shows only that the server is there. Whether the server takes your reports is what the daemon learned from the last ones that it sent.
 
 ## Try it on one computer
 

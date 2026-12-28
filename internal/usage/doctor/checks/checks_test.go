@@ -41,7 +41,7 @@ func good() *machine {
 		settings: checks.Settings{Path: home, Digest: "d", Enabled: true, Port: 14318, Orgs: []checks.Org{{Name: "acme", Issuer: issuer, ClientID: "c", Claims: map[string]string{"hd": "example.org"},
 			Endpoints: []string{collector}, Services: []string{"claude", "codex", "antigravity"}}}},
 		daemon: &daemonv1.UsageServiceStatusResponse{SettingsDigest: "d", Enabled: true, ReceiverPort: 14318, Orgs: []*daemonv1.UsageOrgStatus{{Org: "acme", SignIn: "signed_in",
-			Addresses: []*daemonv1.UsageAddressStatus{{Address: collector, Waiting: 3, WaitingSince: now.Add(-23 * time.Hour).Unix()}}}}},
+			Addresses: []*daemonv1.UsageAddressStatus{{Address: collector, Waiting: 3, WaitingSince: now.Add(-23 * time.Hour).Unix(), LastSuccess: now.Add(-24 * time.Hour).Unix()}}}}},
 		programs: map[string]string{"claude": "2.1.358 (Claude Code)", "codex": "codex-cli 0.180.0", "agy": "1.10.0", "jq": "", "curl": ""},
 	}
 }
@@ -169,17 +169,15 @@ func TestEachFailureHasItsOwnNextStep(t *testing.T) {
 		"it does not know": {func(m *machine) { m.gone = checks.ErrDown }, "sign-in", doctor.Skipped, "herdsman daemon start", "only the daemon"},
 		"not reachable":    {func(m *machine) { m.away = errors.New("no answer in time") }, "collector", doctor.Failed, "curl -sSv https://collector.example.org", "no answer in time"},
 		"a certificate":    {func(m *machine) { m.away = checks.ErrCertificate }, "collector", doctor.Failed, "openssl s_client -connect collector.example.org:443 -servername collector.example.org </dev/null", "shows it"},
-		"identity refused": {func(m *machine) { m.address().Fix = "access" }, "collector", doctor.Failed, "herdsman auth login --org acme", "whoever runs"},
-		"no token":         {func(m *machine) { m.address().Fix = "sign_in" }, "collector", doctor.Failed, "herdsman auth login --org acme", "not accepted"},
+		"identity refused": {func(m *machine) { m.address().Fix = "access" }, "collector", doctor.Failed, "herdsman auth login --org acme", "does not accept your sign-in any more"},
+		"no token":         {func(m *machine) { m.address().Fix = "sign_in" }, "collector", doctor.Failed, "herdsman auth login --org acme", "sign-in has ended"},
 		"reports stopped":  {func(m *machine) { m.address().Fix, m.address().Stopped = "address", true }, "collector", doctor.Failed, `"${EDITOR:-vi}" ` + home, "entry 1 of usage.orgs.acme.endpoints"},
 		"no address":       {func(m *machine) { m.settings.Orgs[0].Endpoints = nil }, "collector", doctor.Skipped, `"${EDITOR:-vi}" ` + home, "no organisation has an address"},
 		"nor a queue":      {func(m *machine) { m.settings.Orgs[0].Endpoints = nil }, "queue", doctor.Skipped, `"${EDITOR:-vi}" ` + home, "no organisation has an address"},
 		"a wrong address":  {func(m *machine) { m.answers = map[string]int{collector: 404} }, "collector", doctor.Failed, `"${EDITOR:-vi}" ` + home, "usage.orgs.acme.endpoints"},
 		"a redirect":       {func(m *machine) { m.answers = map[string]int{collector: 302} }, "collector", doctor.Failed, `"${EDITOR:-vi}" ` + home, "status 302"},
 		"busy":             {func(m *machine) { m.answers = map[string]int{collector: 503} }, "collector", doctor.Failed, "herdsman usage doctor", "few minutes"},
-		"401 is an answer": {func(m *machine) { m.answers = map[string]int{collector: 401} }, "collector", doctor.OK, "", "it answers"},
-		"403 is an answer": {func(m *machine) { m.answers = map[string]int{collector: 403} }, "collector", doctor.OK, "", "it answers"},
-		"without a daemon": {func(m *machine) { m.gone = checks.ErrDown }, "collector", doctor.OK, "", "it answers"},
+		"without a daemon": {func(m *machine) { m.gone = checks.ErrDown }, "collector", doctor.Skipped, "herdsman daemon start", "only the daemon knows whether it takes your reports"},
 		"not asked, off":   {func(m *machine) { m.settings.Enabled = false }, "collector", doctor.Skipped, "herdsman config set usage.enabled true -c " + home, "off"},
 
 		"no service":     {func(m *machine) { m.settings.Orgs[0].Services = nil }, "tools", doctor.Skipped, `"${EDITOR:-vi}" ` + home, "no service"},
@@ -239,7 +237,9 @@ func TestSeveralOrganisationsAreNamed(t *testing.T) {
 			bad = append(bad, strings.TrimSpace(f.Check+" "+f.Org+" "+f.Address))
 		}
 	}
-	if want := []string{"provider other", "sign-in other", "queue other https://b.example.net", "queue other https://a.example.net (address 3)"}; !slices.Equal(bad, want) {
+	if want := []string{"provider other", "sign-in other",
+		"collector other https://a.example.net (address 1)", "collector other https://b.example.net", "collector other https://a.example.net (address 3)",
+		"queue other https://b.example.net", "queue other https://a.example.net (address 3)"}; !slices.Equal(bad, want) {
 		t.Errorf("%q\nwant %q", bad, want)
 	}
 }
@@ -282,6 +282,45 @@ func TestNoValueOfTheSettingsIsShown(t *testing.T) {
 			for _, f := range m.look(t) {
 				if strings.Contains(f.Org+f.Address+f.Detail+f.Next, "HIDDEN") {
 					t.Errorf("%v: %+v", claims, f)
+				}
+			}
+		}
+	}
+}
+
+// An address that asks for a sign-in answers the empty request with 401, whoever is signed
+// in here. What the person needs to know is what became of their own reports.
+func TestAnAnswerIsNotYetAnAcceptance(t *testing.T) {
+	const signIn = "herdsman auth login --org acme"
+	took := now.Add(-24 * time.Hour).Local().Format("2006-01-02 15:04")
+	for name, c := range map[string]struct {
+		change func(m *machine)
+		state  doctor.State
+		next   string
+		says   string
+	}{
+		"accepted":            {func(*machine) {}, doctor.OK, "", "it answers, and took a report of yours at " + took},
+		"nobody is signed in": {func(m *machine) { m.org().SignIn = "signed_out" }, doctor.Failed, signIn, "it answers, but nobody is signed in"},
+		"the sign-in ended":   {func(m *machine) { m.org().SignIn = "ended" }, doctor.Failed, signIn, "it answers, but the sign-in has ended"},
+		"no new token":        {func(m *machine) { m.address().Fix = "sign_in" }, doctor.Failed, signIn, "it answers, but the sign-in has ended"},
+		"not compared yet":    {func(m *machine) { m.org().Unchecked = true }, doctor.Skipped, "herdsman daemon restart", "keychain"},
+		"no access any more":  {func(m *machine) { m.address().Fix = "access" }, doctor.Failed, signIn, "does not accept your sign-in any more; it last took a report at " + took},
+		"never had access":    {func(m *machine) { m.address().Fix, m.address().LastSuccess = "access", 0 }, doctor.Failed, signIn, "it answers, but it does not accept your sign-in; ask whoever runs it"},
+		"all refused": {func(m *machine) {
+			m.address().LastSuccess, m.address().Refused, m.address().LastRefusal = 0, 4, "status 422"
+		}, doctor.Failed, "herdsman usage status --org acme", "it refused all 4 of your reports since the daemon started: status 422"},
+		"the last try failed": {func(m *machine) { m.address().Problem = "the address did not answer in time" }, doctor.Failed, "herdsman usage doctor", "the last reports did not get there: the address did not answer in time"},
+		"never tried": {func(m *machine) { m.address().LastSuccess = 0 }, doctor.Skipped, "herdsman usage status --org acme",
+			"it answers, but it has taken none of your reports since the daemon started or you signed in, so it is not known whether it accepts you; 3 reports wait"},
+		"unknown to the daemon": {func(m *machine) { m.org().Addresses = nil }, doctor.Skipped, "herdsman usage status --org acme", "it is not known"},
+	} {
+		for _, status := range []int{200, 401, 403} {
+			m := good()
+			m.answers = map[string]int{collector: status}
+			c.change(m)
+			for _, f := range m.look(t) {
+				if f.Check == "collector" && (f.State != c.state || f.Next != c.next || !strings.Contains(f.Detail, c.says)) {
+					t.Errorf("%s, status %d: %+v", name, status, f)
 				}
 			}
 		}
