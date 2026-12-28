@@ -21,6 +21,8 @@ import (
 const usageHelp = `usage: herdsman usage show [--org <name>] [--json]
        herdsman usage status [--org <name>] [--json]
        herdsman usage personal on|off <service> [--org <name>]
+       herdsman usage report --events <file> --staff <file.csv> --week <yyyy-Www>
+           [--near <percent>] [--low <percent>] [--json]
 
 Shows what herdsman reports to your organisation about how you use it, and
 whether that works. Nothing is reported unless you set it up with
@@ -30,6 +32,7 @@ herdsman auth setup.
   status    says what is on, who is signed in, how each address does, and how
             much of your limits you have used
   personal  says whether the use of your own account is reported too
+  report    for the organisation: makes a weekly report from its Collector's file
 
 exit codes:
   0  done
@@ -82,7 +85,7 @@ exit codes:
 
 func init() {
 	register(command{name: "usage", summary: "Show what is reported about your usage, and switch your own account on or off.", help: usageHelp,
-		subHelp: map[string]string{"show": usageShowHelp, "status": usageStatusHelp, "personal": usagePersonalHelp},
+		subHelp: map[string]string{"show": usageShowHelp, "status": usageStatusHelp, "personal": usagePersonalHelp, "report": usageReportHelp},
 		run:     runUsage})
 }
 
@@ -99,6 +102,9 @@ func runUsage(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	verb := ""
 	if len(args) > 0 {
 		verb, args = args[0], args[1:]
+	}
+	if verb == "report" {
+		return runUsageReport(args, stdout, stderr)
 	}
 	if !slices.Contains([]string{"show", "status", "personal"}, verb) {
 		fmt.Fprint(stderr, usageHelp)

@@ -8,6 +8,8 @@ Show what is reported about your usage, and switch your own account on or off.
 usage: herdsman usage show [--org <name>] [--json]
        herdsman usage status [--org <name>] [--json]
        herdsman usage personal on|off <service> [--org <name>]
+       herdsman usage report --events <file> --staff <file.csv> --week <yyyy-Www>
+           [--near <percent>] [--low <percent>] [--json]
 
 Shows what herdsman reports to your organisation about how you use it, and
 whether that works. Nothing is reported unless you set it up with
@@ -17,6 +19,7 @@ herdsman auth setup.
   status    says what is on, who is signed in, how each address does, and how
             much of your limits you have used
   personal  says whether the use of your own account is reported too
+  report    for the organisation: makes a weekly report from its Collector's file
 
 exit codes:
   0  done
@@ -42,6 +45,50 @@ exit codes:
   0  done
   1  it did not work, or the answer was not yes
   2  bad usage, or on without a terminal
+```
+
+## herdsman usage report
+
+```text
+usage: herdsman usage report --events <file> --staff <file.csv> --week <yyyy-Www>
+           [--near <percent>] [--low <percent>] [--json]
+
+For the organisation: says who used herdsman in a week, who came close to a
+limit, and who barely used a company account. It reads the file that the file
+exporter of your OpenTelemetry Collector wrote, and a staff list. It connects to
+nothing, and needs no sign-in and no daemon.
+
+People can change their own numbers before they are sent, so the report is no
+proof about a person. Nobody can report under the name of somebody else as long
+as the Collector checks each sign-in: a person is the verified.email that the
+Collector adds. Any other name in a report is ignored. When it also adds the
+verified.subject, that tells people with the same address apart, and their rows say
+that the address is used by more than one account. In a week in which some
+reports have it, those without it are left out and counted.
+
+  --events <file>      the Collector's file, in JSON with one object on each line
+  --staff <file.csv>   the staff list, with a column named email
+  --week <yyyy-Www>    the week as ISO 8601 counts it, in UTC, such as 2026-W52
+  --near <percent>     how much of a limit is close to it (default 80)
+  --low <percent>      less than this of a weekly limit is barely used (default 10)
+  --json               prints one JSON object; a number that is not known is null
+
+What is said about limits is about company accounts only. An account counts as
+barely used when its highest number in this week is below --low and one number is
+from the last 24 hours before its weekly limit began anew. Without such a number
+there is not enough data to tell. What was used after the week is not in it.
+The reports do not name an account. Two of one person are told apart only by when
+their limits begin anew. They count as one when that is within two minutes, or
+within half the length of a limit that is shorter than four minutes.
+Personal accounts have a list of their own, with tokens and nothing else.
+
+A number that no tool gave is "not reported", which is not 0. What cannot be read
+is left out, and the report says how much that was.
+
+exit codes:
+  0  the report is printed, also when something was left out
+  1  a file cannot be read, or the staff list cannot be used
+  2  bad usage
 ```
 
 ## herdsman usage show

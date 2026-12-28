@@ -270,7 +270,7 @@ The `herdsman` command holds the web app, the tools the skill runs and the workt
 | `web` | Serves the web app and prints its URL, a one-run token and a QR code. |
 | `config` | Reads and changes the configuration, and installs the shell integration. See the [configuration reference](docs/config.md). |
 | `auth` | Sets up usage reporting to your organisation in one line and signs you in with a work account: `auth setup\|login\|status\|logout`. Off unless you set it up. When a sign-in is missing or has ended, `up`, `resume`, `new --agent` and `doctor` name the organisation and the command to sign in again. |
-| `usage` | Shows what is reported to your organisation: `usage show` prints the reports that wait, `usage status` says whether they arrive, who is signed in and how much of your limits you used, and `usage personal on\|off <service>` says whether your own account counts too. That is off until you type yes. |
+| `usage` | Shows what is reported to your organisation: `usage show` prints the reports that wait, `usage status` says whether they arrive, who is signed in and how much of your limits you used, and `usage personal on\|off <service>` says whether your own account counts too. That is off until you type yes. For the organisation, `usage report` makes a weekly report from the Collector's file and a staff list: who used herdsman, who is close to a limit and who barely uses an account. |
 | `project` | Keeps projects, their folders and repositories: `project create\|show\|list\|update\|delete\|bind\|unbind`. Works on a project's context repository: `project context init\|check\|note` and `project log`. |
 | `export` | Copies the whole account to a new folder. |
 | `import` | Rebuilds an account from an export. |
