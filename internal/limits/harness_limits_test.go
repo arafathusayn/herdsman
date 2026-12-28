@@ -433,15 +433,16 @@ func shortPrivateHome(t testing.TB, root string) string {
 }
 
 type options struct {
-	parallel int
-	runs     int
-	window   time.Duration
-	timeout  time.Duration
-	enforce  string
-	out      string
-	runID    string
-	runDir   string
-	attempt  int
+	parallel  int
+	runs      int
+	window    time.Duration
+	timeout   time.Duration
+	enforce   string
+	out       string
+	runID     string
+	runDir    string
+	attempt   int
+	scenarios []string
 }
 
 func loadOptions() (options, error) {
@@ -472,6 +473,19 @@ func loadOptions() (options, error) {
 			return o, fmt.Errorf("LIMITS_ENFORCE: %q", v)
 		}
 		o.enforce = v
+	}
+	if v := os.Getenv("LIMITS_SCENARIOS"); v != "" {
+		for _, part := range strings.Split(v, ",") {
+			if name := strings.TrimSpace(part); name != "" {
+				o.scenarios = append(o.scenarios, name)
+			}
+		}
+		if len(o.scenarios) == 0 {
+			return o, fmt.Errorf("LIMITS_SCENARIOS: %q has no scenario names", v)
+		}
+		if _, err := filterSpecs(scenarioSpecs(), o.scenarios); err != nil {
+			return o, fmt.Errorf("LIMITS_SCENARIOS: %w", err)
+		}
 	}
 	o.out = os.Getenv("LIMITS_OUT")
 	if o.out == "" {
@@ -1218,6 +1232,40 @@ func runScenario(t *testing.T, spec scenarioSpec, opts options) (ScenarioSummary
 	return sum, violations
 }
 
+func filterSpecs(all []scenarioSpec, names []string) ([]scenarioSpec, error) {
+	if len(names) == 0 {
+		return all, nil
+	}
+	known := make(map[string]bool, len(all))
+	for _, sp := range all {
+		known[sp.name] = true
+	}
+	want := make(map[string]bool, len(names))
+	for _, name := range names {
+		if !known[name] {
+			return nil, fmt.Errorf("unknown scenario %q", name)
+		}
+		want[name] = true
+	}
+	out := make([]scenarioSpec, 0, len(want))
+	for _, sp := range all {
+		if want[sp.name] {
+			out = append(out, sp)
+		}
+	}
+	return out, nil
+}
+
+func executedSummaries(summaries []ScenarioSummary, ran []bool) []ScenarioSummary {
+	out := make([]ScenarioSummary, 0, len(summaries))
+	for i, s := range summaries {
+		if i < len(ran) && ran[i] {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func TestLimitsScenarios(t *testing.T) {
 	opts, err := loadOptions()
 	if err != nil {
@@ -1227,8 +1275,12 @@ func TestLimitsScenarios(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load budgets: %v", err)
 	}
-	specs := scenarioSpecs()
+	specs, err := filterSpecs(scenarioSpecs(), opts.scenarios)
+	if err != nil {
+		t.Fatal(err)
+	}
 	summaries := make([]ScenarioSummary, len(specs))
+	ran := make([]bool, len(specs))
 	for i, spec := range specs {
 		summaries[i] = ScenarioSummary{Command: spec.command, Scenario: spec.scenario,
 			WindowMS: int(opts.window / time.Millisecond), Repeats: opts.runs, Status: "error"}
@@ -1245,6 +1297,7 @@ func TestLimitsScenarios(t *testing.T) {
 				defer wg.Done()
 				spec := specs[idx]
 				t.Run(spec.name, func(t *testing.T) {
+					ran[idx] = true
 					sum, fail := runScenario(t, spec, opts)
 					sum, rerunFail, budgetViol := evaluateScenarioBudget(budgets, spec, sum, func() (ScenarioSummary, []string) {
 						t.Logf("limits: rerun %s after budget breach", spec.name)
@@ -1263,9 +1316,10 @@ func TestLimitsScenarios(t *testing.T) {
 		}
 		wg.Wait()
 	}
+	executed := executedSummaries(summaries, ran)
 	summary := JobSummary{Schema: 1, RunID: opts.runID, GeneratedAt: time.Now().UTC(), OS: runtime.GOOS,
 		Arch: runtime.GOARCH, RunnerImage: runnerImage(), GoVersion: runtime.Version(), Runner: runnerInfo(),
-		Scenarios: summaries}
+		Scenarios: executed}
 	data, err := json.MarshalIndent(summary, "", "  ")
 	if err != nil {
 		t.Fatalf("marshal job summary: %v", err)
@@ -1273,7 +1327,7 @@ func TestLimitsScenarios(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(opts.runDir, "job-summary.json"), append(data, '\n'), 0o644); err != nil {
 		t.Fatalf("write job-summary: %v", err)
 	}
-	t.Logf("limits: artifacts in %s (%d scenarios, %d runs each, window %s, enforce %s)", opts.runDir, len(specs), opts.runs, opts.window, opts.enforce)
+	t.Logf("limits: artifacts in %s (%d scenarios, %d runs each, window %s, enforce %s)", opts.runDir, len(executed), opts.runs, opts.window, opts.enforce)
 	if err := enforceMode(opts.enforce, failures, budgetViolations, os.Stderr); err != nil {
 		t.Error(err)
 	}
@@ -1496,6 +1550,40 @@ func TestLoadOptionsRejectsRunIDTraversal(t *testing.T) {
 		if _, err := loadOptions(); err == nil {
 			t.Errorf("loadOptions accepted LIMITS_RUN_ID=%q", bad)
 		}
+	}
+}
+
+func TestLoadOptionsScenariosValidation(t *testing.T) {
+	t.Setenv("LIMITS_OUT", t.TempDir())
+	for _, bad := range []string{"does-not-exist", "web-idle,no-such-scenario", " , "} {
+		t.Setenv("LIMITS_SCENARIOS", bad)
+		if _, err := loadOptions(); err == nil {
+			t.Errorf("loadOptions accepted LIMITS_SCENARIOS=%q", bad)
+		}
+	}
+	t.Setenv("LIMITS_SCENARIOS", " wait-idle , web-idle , wait-idle ")
+	opts, err := loadOptions()
+	if err != nil {
+		t.Fatalf("valid LIMITS_SCENARIOS failed: %v", err)
+	}
+	filtered, err := filterSpecs(scenarioSpecs(), opts.scenarios)
+	if err != nil {
+		t.Fatalf("filterSpecs: %v", err)
+	}
+	if len(filtered) != 2 || filtered[0].name != "web-idle" || filtered[1].name != "wait-idle" {
+		t.Errorf("filtered = %+v; want [web-idle wait-idle]", filtered)
+	}
+
+	// Unexecuted -run scenarios must not appear as bogus error entries, while
+	// executed failing scenarios stay recorded.
+	summaries := []ScenarioSummary{
+		{Command: "web", Scenario: "idle", Status: "ok"},
+		{Command: "wait", Scenario: "idle", Status: "error"},
+		{Command: "mcp", Scenario: "idle", Status: "error"},
+	}
+	got := executedSummaries(summaries, []bool{true, false, true})
+	if len(got) != 2 || got[0].Command != "web" || got[1].Command != "mcp" || got[1].Status != "error" {
+		t.Errorf("executedSummaries = %+v; want [web/ok mcp/error]", got)
 	}
 }
 

@@ -176,15 +176,15 @@ test-rest:
 
 ## limits-check: run the 20-scenario limits harness against fakes (scenario failures fail; budget breaches warn by default)
 limits-check: web
-	CGO_ENABLED=1 LIMITS_ENFORCE="$(LIMITS_ENFORCE)" LIMITS_OUT="$(LIMITS_OUT)" LIMITS_PARALLEL="$(LIMITS_PARALLEL)" LIMITS_RUN_ID="$(LIMITS_RUN_ID)" LIMITS_RUNS="$(or $(LIMITS_RUNS),3)" LIMITS_WINDOW="$(or $(LIMITS_WINDOW),20s)" go test -tags limits -p 1 -count=1 -timeout=10m ./internal/limits
+	CGO_ENABLED=1 LIMITS_ENFORCE="$(LIMITS_ENFORCE)" LIMITS_OUT="$(LIMITS_OUT)" LIMITS_PARALLEL="$(LIMITS_PARALLEL)" LIMITS_RUN_ID="$(LIMITS_RUN_ID)" LIMITS_SCENARIOS="$(LIMITS_SCENARIOS)" LIMITS_RUNS="$(or $(LIMITS_RUNS),3)" LIMITS_WINDOW="$(or $(LIMITS_WINDOW),20s)" go test -tags limits -p 1 -count=1 -timeout=10m ./internal/limits
 
 ## limits-baseline: one baseline job's artifact set (3 repeats per scenario)
 limits-baseline: web
-	CGO_ENABLED=1 LIMITS_ENFORCE=warn LIMITS_OUT="$(LIMITS_OUT)" LIMITS_PARALLEL="$(LIMITS_PARALLEL)" LIMITS_RUN_ID="$(LIMITS_RUN_ID)" LIMITS_RUNS="$(or $(LIMITS_RUNS),3)" LIMITS_WINDOW="$(or $(LIMITS_WINDOW),20s)" go test -tags limits -p 1 -count=1 -timeout=25m ./internal/limits
+	CGO_ENABLED=1 LIMITS_ENFORCE=warn LIMITS_OUT="$(LIMITS_OUT)" LIMITS_PARALLEL="$(LIMITS_PARALLEL)" LIMITS_RUN_ID="$(LIMITS_RUN_ID)" LIMITS_SCENARIOS="$(LIMITS_SCENARIOS)" LIMITS_RUNS="$(or $(LIMITS_RUNS),3)" LIMITS_WINDOW="$(or $(LIMITS_WINDOW),20s)" go test -tags limits -p 1 -count=1 -timeout=25m ./internal/limits
 
 ## limits-soak: manual 300 s window, one repeat, warn only
 limits-soak: web
-	CGO_ENABLED=1 LIMITS_ENFORCE=warn LIMITS_OUT="$(LIMITS_OUT)" LIMITS_PARALLEL="$(LIMITS_PARALLEL)" LIMITS_RUN_ID="$(LIMITS_RUN_ID)" LIMITS_RUNS="$(or $(LIMITS_RUNS),1)" LIMITS_WINDOW="$(or $(LIMITS_WINDOW),300s)" go test -tags limits -p 1 -count=1 -timeout=60m ./internal/limits
+	CGO_ENABLED=1 LIMITS_ENFORCE=warn LIMITS_OUT="$(LIMITS_OUT)" LIMITS_PARALLEL="$(LIMITS_PARALLEL)" LIMITS_RUN_ID="$(LIMITS_RUN_ID)" LIMITS_SCENARIOS="$(LIMITS_SCENARIOS)" LIMITS_RUNS="$(or $(LIMITS_RUNS),1)" LIMITS_WINDOW="$(or $(LIMITS_WINDOW),300s)" go test -tags limits -p 1 -count=1 -timeout=60m ./internal/limits
 
 ## limits-budgets: build budgets.json from downloaded baseline job summaries
 limits-budgets:
