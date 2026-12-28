@@ -7,7 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"reflect"
+	"maps"
 	"sync"
 	"testing"
 	"time"
@@ -62,6 +62,12 @@ type content struct {
 	Keys   map[string]vault.Sealed
 }
 
+func (c content) equal(other content) bool {
+	return c.Master == other.Master && maps.EqualFunc(c.Keys, other.Keys, same)
+}
+
+func same(a, b vault.Sealed) bool { return a.Place == b.Place && bytes.Equal(a.Box, b.Box) }
+
 func read(t *testing.T, s vault.Store) content {
 	t.Helper()
 	c := content{Keys: map[string]vault.Sealed{}}
@@ -111,17 +117,17 @@ func keepsAll(t *testing.T, open func() vault.Store) {
 		if name, err := tx.Master(); err != nil || name != "second" {
 			t.Error("a transaction does not see its own master key:", name, err)
 		}
-		if k, ok, err := tx.Read(api.Place.Connection, vault.API); err != nil || !ok || !reflect.DeepEqual(k, api) {
+		if k, ok, err := tx.Read(api.Place.Connection, vault.API); err != nil || !ok || !same(k, api) {
 			t.Error("a transaction does not see its own key:", k, ok, err)
 		}
 		return nil
 	}))
 	s = open()
-	if got, want := read(t, s), (content{"second", map[string]vault.Sealed{"connection_1 api": api, "connection_1 webhook": hook}}); !reflect.DeepEqual(got, want) {
+	if got, want := read(t, s), (content{"second", map[string]vault.Sealed{"connection_1 api": api, "connection_1 webhook": hook}}); !got.equal(want) {
 		t.Errorf("kept %v, want %v", got, want)
 	}
 	for _, want := range []vault.Sealed{api, hook} {
-		if k, ok, err := s.Read(t.Context(), want.Place.Connection, want.Place.Purpose); err != nil || !ok || !reflect.DeepEqual(k, want) {
+		if k, ok, err := s.Read(t.Context(), want.Place.Connection, want.Place.Purpose); err != nil || !ok || !same(k, want) {
 			t.Errorf("read %v %v %v, want %v", k, ok, err, want)
 		}
 	}
@@ -166,7 +172,7 @@ func keepsNothing(t *testing.T, open func() vault.Store) {
 	}()
 	// The one that was used and a new one: neither may be stuck.
 	for _, s := range []vault.Store{s, open()} {
-		if after := read(t, s); !reflect.DeepEqual(after, before) {
+		if after := read(t, s); !after.equal(before) {
 			t.Errorf("kept %v, want %v", after, before)
 		}
 	}
@@ -198,7 +204,7 @@ func forgets(t *testing.T, open func() vault.Store) {
 		for _, p := range step.gone {
 			delete(left.Keys, slot(p))
 		}
-		if got := read(t, open()); !reflect.DeepEqual(got, left) {
+		if got := read(t, open()); !got.equal(left) {
 			t.Errorf("after %q is forgotten: %v, want %v", step.id, got, left)
 		}
 	}
@@ -234,7 +240,7 @@ func noDirtyRead(t *testing.T, open func() vault.Store) {
 		t.Error(err)
 	}
 	for range 2 {
-		if a := <-answers; a.err != nil || !a.ok || !reflect.DeepEqual(a.k, old) {
+		if a := <-answers; a.err != nil || !a.ok || !same(a.k, old) {
 			t.Errorf("a reader got %v %v %v, want %v", a.k, a.ok, a.err, old)
 		}
 	}
