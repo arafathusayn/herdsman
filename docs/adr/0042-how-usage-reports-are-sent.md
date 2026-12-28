@@ -36,4 +36,6 @@ A request whose bytes have left the machine cannot be taken back. The daemon loo
 
 Each address of an organisation has to accept the same sign-in, and has to check the token itself.
 
+That includes the domain of the organisation. herdsman checks the required claims, such as `hd` of Google, only on the computer of the person who uses it. Whoever gets a token for the same client in another way can send made-up reports with any program. So the receiving side reads the claim from the checked token, refuses or drops what is not of the organisation, and believes nothing about the sender that is in the report. [The example](../../examples/usage-collector/collector.yaml) does this. A Google client for real use has the audience Internal, so that only accounts of the organisation can sign in. External with test users is only for a trial.
+
 The time of the last success and the number of refused reports are kept in memory, and begin anew with the daemon.
