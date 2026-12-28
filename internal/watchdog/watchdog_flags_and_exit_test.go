@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -64,7 +65,7 @@ func TestReadFlagsRejectsUnsafeShapes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("ok-1.flag", "watchdog web RSS 2B>1B\n", 0o600)
+	write(fmt.Sprintf("ok-%d.flag", os.Getpid()), "watchdog web RSS 2B>1B\n", 0o600)
 	write("ansi-1.flag", "watchdog web FDS 99>3 \x1b[31mRED\x07\n", 0o600)
 	write("arrow-1.flag", "watchdog foo <-- bar\n", 0o600)
 	write("oldshape-1.flag", "watchdog web RSS 2B>=1B\n", 0o600)
@@ -91,6 +92,62 @@ func TestReadFlagsRejectsUnsafeShapes(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(bad, "web-1.flag"), []byte("watchdog web RSS 2B>1B\n"), 0o600)
 	if got := ReadFlags(bad); got != nil {
 		t.Fatalf("ReadFlags on writable folder = %v", got)
+	}
+}
+
+func TestFlagSecurityHardeningAndPIDAliveEPERM(t *testing.T) {
+	// Symlinked flag folder must be rejected for read, write, clear, and Handle.Stop.
+	realDir := filepath.Join(t.TempDir(), "real")
+	if err := os.Mkdir(realDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(realDir, "victim-1.flag")
+	if err := os.WriteFile(victim, []byte("watchdog web RSS 2B>1B\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := flagDirOK(linkDir); err == nil {
+		t.Error("flagDirOK accepted symlinked folder")
+	}
+	if got := ReadFlags(linkDir); got != nil {
+		t.Errorf("ReadFlags followed symlinked folder: %v", got)
+	}
+	if err := writeFlagFile(linkDir, filepath.Join(linkDir, "web-2.flag"), map[string]string{"RSS": "watchdog web RSS 2B>1B"}); err == nil {
+		t.Error("writeFlagFile wrote through symlinked folder")
+	}
+	if err := writeFlagFile(linkDir, filepath.Join(linkDir, "victim-1.flag"), nil); err == nil {
+		t.Error("writeFlagFile clear succeeded on symlinked folder")
+	}
+	if _, err := os.Stat(victim); err != nil {
+		t.Errorf("victim deleted through symlinked folder clear: %v", err)
+	}
+	h := &Handle{flagPath: filepath.Join(linkDir, "victim-1.flag")}
+	h.Stop()
+	if _, err := os.Stat(victim); err != nil {
+		t.Errorf("victim deleted through symlinked folder Handle.Stop: %v", err)
+	}
+
+	// Group/world-writable flag file in a valid 0755 folder must be ignored by ReadFlags.
+	dir := filepath.Join(t.TempDir(), "wd")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(dir, 0o755)
+	writable := filepath.Join(dir, fmt.Sprintf("web-%d.flag", os.Getpid()))
+	if err := os.WriteFile(writable, []byte("watchdog web RSS 2B>1B\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(writable, 0o666)
+	if got := ReadFlags(dir); len(got) != 0 {
+		t.Errorf("ReadFlags accepted world-writable flag file: %v", got)
+	}
+
+	// PID owned by another user (EPERM from kill(pid, 0)) is never our process.
+	if os.Getuid() != 0 && pidAlive(1) {
+		t.Error("pidAlive(1) = true for non-root user (EPERM treated as alive)")
 	}
 }
 

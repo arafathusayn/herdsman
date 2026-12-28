@@ -122,7 +122,7 @@ func (h *Handle) Stop() {
 		}
 		if !h.exitRequested.Load() {
 			h.waitLogs()
-			if h.flagPath != "" {
+			if h.flagPath != "" && flagDirOK(filepath.Dir(h.flagPath)) == nil {
 				_ = os.Remove(h.flagPath)
 			}
 		}

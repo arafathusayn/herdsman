@@ -77,7 +77,7 @@ func flagDirOK(dir string) error {
 	if dir == "" || !filepath.IsAbs(dir) {
 		return fmt.Errorf("flag folder %q is not an absolute path", dir)
 	}
-	fi, err := os.Stat(dir)
+	fi, err := os.Lstat(dir)
 	if err != nil {
 		return err
 	}
@@ -98,6 +98,12 @@ func writeFlagFile(dir, path string, flags map[string]string) error {
 	if len(flags) == 0 {
 		if path == "" {
 			return nil
+		}
+		if err := flagDirOK(dir); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
 		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -175,6 +181,10 @@ func ReadFlags(dir string) []string {
 			_ = f.Close()
 			continue
 		}
+		if fi.Mode().Perm()&0o022 != 0 {
+			_ = f.Close()
+			continue
+		}
 		b, err := io.ReadAll(io.LimitReader(f, maxFlagBytes+1))
 		_ = f.Close()
 		if err != nil || len(b) > maxFlagBytes {
@@ -207,8 +217,9 @@ func ReadFlags(dir string) []string {
 	return out
 }
 
-// pidAlive checks the pid only. A reused pid is not detected: Signal(0)
-// reports the process that took the number as alive.
+// pidAlive checks whether pid belongs to a live process of this user. A
+// same-user reused pid is not detected; EPERM means another user owns pid, so
+// it is not our process.
 func pidAlive(pid int) bool {
 	if pid <= 0 {
 		return false
@@ -217,11 +228,7 @@ func pidAlive(pid int) bool {
 	if err != nil {
 		return false
 	}
-	err = p.Signal(syscall.Signal(0))
-	if err == nil || errors.Is(err, syscall.EPERM) {
-		return true
-	}
-	return false
+	return p.Signal(syscall.Signal(0)) == nil
 }
 
 func parseFlagPID(name string) (int, bool) {
