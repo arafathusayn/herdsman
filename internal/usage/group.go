@@ -7,6 +7,7 @@ import (
 	"errors"
 	"maps"
 	"sync"
+	"time"
 )
 
 // Group hands what a session sends to the tracker of each organisation. A tracker
@@ -19,12 +20,17 @@ type Group struct {
 
 	mu       sync.Mutex
 	trackers map[string]*Tracker
-	// sessions has, by the digest of a session's secret, the secret of each tracker.
-	sessions map[[sha256.Size]byte]map[*Tracker]string
+	sessions map[[sha256.Size]byte]*joint // by the digest of the secret
 }
 
-// Put adds the tracker of an organisation, which gets the sessions that begin
-// from now on. One that was there before is closed.
+// joint is one session of every organisation that it is reported to.
+type joint struct {
+	begun   bool
+	members map[*Tracker]string // the secret of each tracker
+}
+
+// Put adds the tracker of an organisation, which gets the sessions that are
+// reserved from now on. One that was there before is closed.
 func (g *Group) Put(org string, t *Tracker) {
 	g.Remove(org)
 	g.mu.Lock()
@@ -35,15 +41,22 @@ func (g *Group) Put(org string, t *Tracker) {
 	g.trackers[org] = t
 }
 
-// Remove closes the tracker of an organisation. The sessions go on for the others.
+// Remove closes the tracker of an organisation. The sessions go on for the others,
+// but one that is not confirmed yet is over: its sign-ins are not those of its start.
 // After it returns, nothing more goes to its outbox.
 func (g *Group) Remove(org string) {
 	g.mu.Lock()
 	t := g.trackers[org]
 	delete(g.trackers, org)
-	for id, members := range g.sessions {
-		if delete(members, t); len(members) == 0 {
+	for id, s := range g.sessions {
+		if _, there := s.members[t]; !there {
+			continue
+		}
+		if delete(s.members, t); len(s.members) == 0 || !s.begun {
 			delete(g.sessions, id)
+			for other, own := range s.members {
+				other.End(own)
+			}
 		}
 	}
 	g.mu.Unlock()
@@ -81,20 +94,24 @@ func (g *Group) Reports(service string) bool {
 	return false
 }
 
-// Begin starts to track a session for every organisation that wants to know about
-// the service, and returns the one secret that its messages come with.
-func (g *Group) Begin(service string) (secret string, err error) {
+// Reserve starts to track a session whose tool is about to start, for every
+// organisation that wants to know about the service, and returns the one secret that
+// its messages come with. Nothing is reported before Confirm.
+func (g *Group) Reserve(service string) (secret string, err error) {
 	g.work.RLock()
 	defer g.work.RUnlock()
+	if secret, err = newSecret(); err != nil {
+		return "", err
+	}
 	members := map[*Tracker]string{}
 	for _, t := range g.all() {
-		own, err := t.Begin(service)
+		own, err := t.Reserve(service)
 		if errors.Is(err, ErrOff) {
 			continue
 		}
 		if err != nil {
-			for began, own := range members {
-				began.End(own)
+			for other, own := range members {
+				other.End(own)
 			}
 			return "", err
 		}
@@ -103,18 +120,63 @@ func (g *Group) Begin(service string) (secret string, err error) {
 	if len(members) == 0 {
 		return "", ErrOff
 	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.sessions == nil {
+		g.sessions = map[[sha256.Size]byte]*joint{}
+	}
+	g.sessions[key(secret)] = &joint{members: members}
+	return secret, nil
+}
+
+// Confirm says that the tool of a session started at a moment, and begins its reports.
+// When any of its sign-ins is another one by now, it ends the session and returns
+// ErrOff. What the tool sent goes to no organisation before all of them are confirmed.
+func (g *Group) Confirm(secret string, at time.Time) error {
+	g.work.RLock()
+	defer g.work.RUnlock()
+	members := g.members(secret)
+	if len(members) == 0 {
+		return ErrOff
+	}
+	// All of them are looked at before the first one gets the activity.
+	for _, at := range []*time.Time{nil, &at} {
+		for t, own := range members {
+			if at == nil && len(members) == 1 {
+				continue
+			}
+			if err := t.confirm(own, at); err != nil {
+				g.End(secret)
+				return err
+			}
+		}
+	}
+	if !g.begun(secret) {
+		return ErrOff
+	}
+	for t, own := range members {
+		t.begin(own)
+	}
+	return nil
+}
+
+// begun marks a session as confirmed, unless it is over since then.
+func (g *Group) begun(secret string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	s := g.sessions[key(secret)]
+	if s != nil {
+		s.begun = true
+	}
+	return s != nil
+}
+
+func newSecret() (string, error) {
 	random := make([]byte, 32)
 	if _, err := rand.Read(random); err != nil {
 		return "", err
 	}
-	secret = hex.EncodeToString(random)
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.sessions == nil {
-		g.sessions = map[[sha256.Size]byte]map[*Tracker]string{}
-	}
-	g.sessions[key(secret)] = members
-	return secret, nil
+	return hex.EncodeToString(random), nil
 }
 
 // End forgets a session.
@@ -131,7 +193,10 @@ func (g *Group) End(secret string) {
 func (g *Group) members(secret string) map[*Tracker]string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return maps.Clone(g.sessions[key(secret)])
+	if s := g.sessions[key(secret)]; s != nil {
+		return maps.Clone(s.members)
+	}
+	return nil
 }
 
 // Known says whether a secret belongs to a session.
@@ -142,6 +207,14 @@ func (g *Group) Known(secret string) bool {
 		}
 	}
 	return false
+}
+
+// Silent says whether a session of a service is reported to an organisation and its
+// tool has sent nothing yet.
+func (g *Group) Silent(secret, service, org string) bool {
+	t := g.all()[org]
+	own, member := g.members(secret)[t]
+	return member && t.Reports(service) && t.Known(own) && !t.Heard(own)
 }
 
 // Line takes the input of a session's status line.

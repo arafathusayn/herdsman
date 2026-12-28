@@ -2372,16 +2372,18 @@ func (x *Teardown) GetVolumes() VolumePolicy {
 }
 
 // Usage reports to organisations who uses herdsman and how much of a
-// subscription's limits is used. It is off unless set, and nothing is sent
-// yet. The section is strict: an unknown key stops the command. It counts only in
-// the user's own file, or in a file outside every checkout that -c or
-// HERDSMAN_CONFIG names; a repository's file, an entry of [projects] and a
-// variable cannot set it. It holds no secret.
+// subscription's limits is used. It is off unless set, and nothing is sent before
+// a person signed in with herdsman auth login. The section is strict: an unknown
+// key stops the command. It counts only in the user's own file, or in a file
+// outside every checkout that -c or HERDSMAN_CONFIG names; a repository's file, an
+// entry of [projects] and a variable cannot set it. It holds no secret.
 type Usage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Whether usage is reported. Unset means off.
 	Enabled *bool `protobuf:"varint,1,opt,name=enabled,proto3,oneof" json:"enabled,omitempty"`
-	// Launch programs that run the agent in a container.
+	// Launch programs that run the agent in a container, by name or path. Their
+	// sessions start as they are and are not counted, also when the program has the
+	// name of the agent.
 	SandboxPrograms []string `protobuf:"bytes,2,rep,name=sandbox_programs,json=sandboxPrograms,proto3" json:"sandbox_programs,omitempty"`
 	// The port on this machine that receives the numbers of the agents' tools, 1024
 	// to 65535. The default is 14318.
@@ -2461,10 +2463,13 @@ type UsageOrg struct {
 	Endpoints []string `protobuf:"bytes,1,rep,name=endpoints,proto3" json:"endpoints,omitempty"`
 	// The services whose use is reported: "claude", "codex" and "antigravity".
 	// None unless listed.
-	// A session of theirs that herdsman starts on herdr-core sends its numbers to
-	// the receiver on this machine. Codex has one place for its metrics, so OpenAI
-	// gets none from such a session. One that already has telemetry settings of its
-	// own keeps them and does not report.
+	// A Claude Code or Codex session that herdsman starts on herdr-core sends its
+	// numbers to the receiver on this machine. In the herdr app only an Antigravity
+	// session does. Claude Code and Codex sessions in the app are not counted, and
+	// neither is a session that the web page starts or that you start yourself.
+	// herdsman usage status names what is not counted. Codex has one place for its
+	// metrics, so OpenAI gets none from such a session. One that already has
+	// telemetry settings of its own keeps them and does not report.
 	Services []string `protobuf:"bytes,2,rep,name=services,proto3" json:"services,omitempty"`
 	// The accounts that belong to the organisation, as "claude:<organisation id>".
 	// An account of no organisation counts as personal.

@@ -79,6 +79,13 @@ func (s usageRPC) Status(_ context.Context, req *daemonv1.UsageServiceStatusRequ
 	d.usage.mu.Lock()
 	if res.Enabled {
 		res.Problem, res.PortTaken = d.usage.problem, d.usage.taken
+		var services []string
+		for _, name := range names {
+			services = append(services, set[name].GetServices()...)
+		}
+		slices.Sort(services)
+		services = slices.Compact(services)
+		res.NotCounted, res.NoNumbersYet = d.usage.uncounted.of(services), d.usage.silent(names)
 	}
 	if d.usage.server != nil {
 		res.ReceiverPort = int32(d.usage.server.Port())

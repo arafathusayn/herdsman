@@ -211,7 +211,8 @@ func (c *coreRuntime) launchRegistrar() (*core.Registrar, error) {
 	if c.cfg.Peer != nil {
 		reg.Peer = c.cfg.Peer
 	}
-	reg.Reporting, reg.Report = c.d.usageReporting, c.d.reportUsage
+	reg.Reporting, reg.Report, reg.NotReported = c.d.usageReporting, c.d.reportUsage, c.d.notReported
+	reg.Over = func(l core.Launch) { c.d.usage.settle(l.Execution) }
 	c.registrar = reg
 	c.d.bg.Add(1)
 	go func() {
@@ -444,6 +445,7 @@ func (s storeRecords) Put(_ context.Context, e runtime.Execution) (runtime.Execu
 	e = executionOf(got)
 	if ended(e) {
 		s.d.usage.end(e.ID)
+		s.d.usage.uncounted.forget(e.ID)
 	}
 	if over(e) {
 		_ = os.Remove(s.d.usageFile(e.ID))
@@ -530,7 +532,7 @@ func executionOf(r store.Execution) runtime.Execution {
 // starts.
 func (d *Daemon) runtimeRegistry() runtime.Registry {
 	r := runtime.Registry{}
-	legacytui.Register(r)
+	legacytui.RegisterReporting(r, &d.usageApp)
 	r[runtime.BackendCore] = func(endpoint string) (runtime.Provider, error) {
 		c := d.coreRT()
 		if c == nil {

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sync"
 	"syscall"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/runtime"
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
 	"github.com/arafathusayn/herdsman/internal/usage"
+	"github.com/arafathusayn/herdsman/internal/usage/attach"
 	"github.com/arafathusayn/herdsman/internal/usage/outbox"
 	"github.com/arafathusayn/herdsman/internal/usage/receiver"
 	"github.com/arafathusayn/herdsman/internal/usage/send"
@@ -74,20 +76,27 @@ type usageReceiver struct {
 	known []string
 	// applied are the settings that all of this fits, or nil. read is the number of
 	// the read that they came from.
-	applied *configv1.Usage
-	read    int64
-	senders *send.Senders
-	sending map[send.Name]usage.Person // the addresses that get reports now, and from whom
-	server  *receiver.Server
-	port    int // that server listens on
-	// sessions has the secrets of the executions that report.
-	sessions map[string]string
+	applied  *configv1.Usage
+	read     int64
+	senders  *send.Senders
+	sending  map[send.Name]usage.Person // the addresses that get reports now, and from whom
+	server   *receiver.Server
+	port     int                // that server listens on
+	sessions map[string]counted // by the execution, or by the start in the app
 	// containers are the launch programs that run a tool in a container.
 	containers []string
 	// problem says why the port is not open although it should be, and taken whether
 	// another program has it.
 	problem string
 	taken   bool
+
+	uncounted uncounted // It has a lock of its own, which is taken last.
+}
+
+// counted is a session that reports, or that will when its tool is started.
+type counted struct {
+	secret, service, agent string
+	begun                  bool
 }
 
 // rulesOf turns the settings into the rules of each organisation. The accounts of
@@ -109,8 +118,8 @@ func rulesOf(orgs map[string]*configv1.UsageOrg) map[string]usage.Rules {
 }
 
 // checkUsage opens or closes the port as the settings and the sign-in say. A
-// port that somebody else has is tried again at the next check: a sandbox's
-// network rule names it, so another one would not do.
+// port that somebody else has is tried again at the next check: the
+// sessions that run send to it, so another one would not do.
 func (d *Daemon) checkUsage() {
 	if d.cfg.Usage == nil || d.cfg.Inspect {
 		return
@@ -316,6 +325,13 @@ func (d *Daemon) usageReporting(l core.Launch) *launch.Reporting {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if !u.mayReport(l) {
+		if u.server != nil && u.group.Reports(l.Kind) {
+			why := "another program starts it, which would take the options for its own"
+			if inContainer(l, u.containers) {
+				why = containerReason
+			}
+			u.uncounted.note(l.Execution, l.Kind, l.AgentName, why)
+		}
 		return nil
 	}
 	// The tool of this execution does not run yet, so a file of an attempt before
@@ -323,6 +339,13 @@ func (d *Daemon) usageReporting(l core.Launch) *launch.Reporting {
 	file := d.usageFile(l.Execution)
 	if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o700), removeFile(file)); err != nil {
 		d.logf("usage: %s starts without reporting: %v", l.AgentName, err)
+		u.uncounted.note(l.Execution, l.Kind, l.AgentName, "the place for its settings cannot be written")
+		return nil
+	}
+	if _, err := u.reserveIn(l.Execution, l.Kind, l.AgentName); err != nil {
+		if !errors.Is(err, usage.ErrOff) {
+			d.logf("usage: %s starts without reporting: %v", l.AgentName, err)
+		}
 		return nil
 	}
 	return &launch.Reporting{Service: l.Kind, URL: u.url(), File: file}
@@ -332,6 +355,19 @@ func (u *usageReceiver) url() string { return fmt.Sprintf("http://%s:%d", receiv
 
 func (u *usageReceiver) mayReport(l core.Launch) bool {
 	return u.server != nil && u.group.Reports(l.Kind) && startsTool(l, u.containers)
+}
+
+// notReported hears from a launch why its tool does not report.
+func (d *Daemon) notReported(l core.Launch, why string) {
+	u := &d.usage
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if why != core.Restricted {
+		why = attach.Reason(why)
+	}
+	if u.server != nil && u.group.Reports(l.Kind) {
+		u.uncounted.note(l.Execution, l.Kind, l.AgentName, why)
+	}
 }
 
 // removeFile is content when there is none.
@@ -388,50 +424,108 @@ func (d *Daemon) sweepUsageFiles() {
 	}
 }
 
-// reportUsage begins a session for an execution that is about to start its tool,
+// reportUsage begins the session of an execution that is about to start its tool,
 // and returns its secret. The tool is ready to report to a place, which has to be
 // where the receiver still is.
 func (d *Daemon) reportUsage(l core.Launch, to launch.Reporting) (string, func()) {
 	u := &d.usage
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	nothing := func() {}
-	if !u.mayReport(l) || to.URL != u.url() {
-		return "", nothing
+	err := usage.ErrOff
+	if u.mayReport(l) {
+		err = u.confirmIn(l.Execution, to.URL, d.now()) // Its tool starts now.
 	}
-	secret, err := u.group.Begin(l.Kind)
-	if err != nil {
-		if !errors.Is(err, usage.ErrOff) {
-			d.logf("usage: %s starts without reporting: %v", l.AgentName, err)
-		}
-		return "", nothing
+	if err == nil {
+		return u.sessions[l.Execution].secret, func() { u.end(l.Execution) }
 	}
-	if before, again := u.sessions[l.Execution]; again {
-		u.group.End(before)
+	why := appChanged
+	if !errors.Is(err, usage.ErrOff) {
+		d.logf("usage: %s starts without reporting: %v", l.AgentName, err)
+		why = appNoSession
 	}
-	if u.sessions == nil {
-		u.sessions = map[string]string{}
-	}
-	u.sessions[l.Execution] = secret
-	return secret, func() { u.end(l.Execution) }
+	u.uncounted.note(l.Execution, l.Kind, l.AgentName, why)
+	return "", func() {}
 }
 
-// startsTool says whether a launch runs the tool itself. A program that runs it
-// in a container would take the tool's options for its own, and 127.0.0.1 is
-// another machine in there.
-func startsTool(l core.Launch, containers []string) bool {
+// reserve makes the session of a tool that is about to start, for whoever is signed
+// in now. It ends the one that the start had. Nothing of it counts before confirm.
+// Whoever calls it also sees to it that settle is called when the start is over, in
+// whatever way.
+func (u *usageReceiver) reserve(id, service, agent string) (secret string, err error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.reserveIn(id, service, agent)
+}
+
+// reserveIn is reserve for a caller that holds u.mu.
+func (u *usageReceiver) reserveIn(id, service, agent string) (secret string, err error) {
+	u.endIn(id)
+	if secret, err = u.group.Reserve(service); err != nil {
+		return "", err
+	}
+	if u.sessions == nil {
+		u.sessions = map[string]counted{}
+	}
+	u.sessions[id] = counted{secret: secret, service: service, agent: agent}
+	return secret, nil
+}
+
+// settle ends the session of a start that is over, unless confirm let it count.
+func (u *usageReceiver) settle(id string) (counts bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if !u.sessions[id].begun {
+		u.endIn(id)
+	}
+	return u.sessions[id].begun
+}
+
+// confirm lets the session of a tool count that started at a moment and reports to
+// url.
+func (u *usageReceiver) confirm(id, url string, at time.Time) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.confirmIn(id, url, at)
+}
+
+// confirmIn is confirm for a caller that holds u.mu.
+func (u *usageReceiver) confirmIn(id, url string, at time.Time) error {
+	one, there := u.sessions[id]
+	if !there || u.server == nil || url != u.url() {
+		return usage.ErrOff
+	}
+	if err := u.group.Confirm(one.secret, at); err != nil {
+		return err
+	}
+	one.begun = true
+	u.sessions[id] = one
+	return nil
+}
+
+// inContainer says whether a launch's program runs the tool in a container. It would
+// take the tool's options for its own, and 127.0.0.1 is another machine in there.
+func inContainer(l core.Launch, containers []string) bool {
 	program := l.Descriptor.Harness[0]
-	name := filepath.Base(program)
-	return name == l.Kind && !slices.Contains(containers, name) && !slices.Contains(containers, program)
+	return slices.Contains(containers, filepath.Base(program)) || slices.Contains(containers, program)
+}
+
+// startsTool says whether a launch runs the tool itself, on this machine.
+func startsTool(l core.Launch, containers []string) bool {
+	return filepath.Base(l.Descriptor.Harness[0]) == l.Kind && !inContainer(l, containers)
 }
 
 // end forgets the session of an execution.
 func (u *usageReceiver) end(execution string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if secret, ok := u.sessions[execution]; ok {
+	u.endIn(execution)
+}
+
+// endIn is end for a caller that holds u.mu.
+func (u *usageReceiver) endIn(execution string) {
+	if one, ok := u.sessions[execution]; ok {
 		delete(u.sessions, execution)
-		u.group.End(secret)
+		u.group.End(one.secret)
 	}
 }
 

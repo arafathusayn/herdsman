@@ -14,6 +14,8 @@ switched off, or have a computer with a wrong clock.
   cy@example.org
   dee@example.org
 
+Limits are known only for Claude, so somebody who is missing from the lists about limits need not be a light user.
+
 Close to a limit: company accounts that reached 80% or more
   PERSON           SERVICE  LIMIT            WINDOW        USED  RESET
   ada@example.org  claude   five_hour        5 hours       85%   2026-12-22 15:00

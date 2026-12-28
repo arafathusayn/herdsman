@@ -21,6 +21,7 @@ type Provider struct {
 	socket string
 	c      *herdr.Client
 	now    func() time.Time
+	report runtime.StartReporter // nil: the agents report no usage
 }
 
 // New is the provider on c, whose server listens on socket.
@@ -35,6 +36,15 @@ func Open(socket string) (runtime.Provider, error) {
 
 // Register adds the TUI provider to r.
 func Register(r runtime.Registry) { r[runtime.BackendTUI] = Open }
+
+// RegisterReporting is Register with a reporter that every start goes through.
+func RegisterReporting(r runtime.Registry, report runtime.StartReporter) {
+	r[runtime.BackendTUI] = func(socket string) (runtime.Provider, error) {
+		p := New(socket, herdr.New(socket))
+		p.report = report
+		return p, nil
+	}
+}
 
 // Client is the herdr client, for the route steps that are still TUI-only:
 // workspaces, labelled panes and the prelude typed into a pane.
@@ -142,7 +152,12 @@ func (p *Provider) EnsureExecution(ctx context.Context, in runtime.Intent) (runt
 			return runtime.Ensured{Outcome: runtime.OutcomeUnknown, Detail: err.Error()}, err
 		}
 	}
+	started := func(context.Context, error) {}
+	if p.report != nil {
+		args, started = p.report.Prepare(ctx, runtime.AgentStart{Endpoint: p.socket, Pane: pane, Name: in.Name, Kind: in.Kind, Cwd: in.Cwd, Args: args})
+	}
 	a, err := p.c.AgentStart(ctx, in.Name, in.Kind, pane, args, int(in.Timeout.Milliseconds()))
+	started(ctx, err)
 	if err != nil {
 		if conflict != "" {
 			return runtime.Ensured{Outcome: runtime.OutcomeConflict, Detail: conflict}, err
@@ -229,7 +244,11 @@ func (p *Provider) Stop(ctx context.Context, t runtime.Target) (runtime.Stopped,
 		}
 		pane = r.PaneID
 	}
-	if err := p.c.Call(ctx, "pane.close", map[string]any{"pane_id": pane}, nil); err != nil {
+	err := p.c.Call(ctx, "pane.close", map[string]any{"pane_id": pane}, nil)
+	if p.report != nil && (err == nil || IsNotFound(err)) {
+		p.report.Stopped(p.socket, pane)
+	}
+	if err != nil {
 		if IsNotFound(err) {
 			return runtime.Stopped{Already: true}, nil
 		}

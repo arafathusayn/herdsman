@@ -22,6 +22,12 @@ func TestUsageSendingImportsNoneOfItsAdapters(t *testing.T) {
 	importsOnly(t, "usage/send/storequeue", "internal/usage", "internal/usage/send", "internal/usage/outbox", "internal/daemon/store")
 }
 
+// How a tool is made to report knows nothing of who starts the tool.
+func TestUsageStartsImportNoneOfTheirCallers(t *testing.T) {
+	importsOnly(t, "usage/attach")
+	importsOnly(t, "usage/toolfiles", "internal/usage/attach")
+}
+
 // A check of the doctor knows the answers that it judges, and nothing of the machine
 // that they come from.
 func TestUsageDoctorImportsNoneOfItsAdapters(t *testing.T) {

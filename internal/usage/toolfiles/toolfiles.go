@@ -1,5 +1,5 @@
-// Package toolfiles reads what a person has set in the files of Claude Code and
-// Codex: whether telemetry already goes somewhere, and the status line. It never
+// Package toolfiles reads what a person has set in the files of Claude Code, Codex
+// and Antigravity: whether telemetry already goes somewhere, and the status line. It never
 // writes one of those.
 package toolfiles
 
@@ -23,13 +23,16 @@ import (
 type Finder struct {
 	ClaudeManaged string
 	CodexManaged  string
+	// AntigravityManaged can be empty, when there is none.
+	AntigravityManaged string
 }
 
 // System has the folders of this system.
 func System() Finder {
-	f := Finder{ClaudeManaged: "/etc/claude-code", CodexManaged: "/etc/codex"}
+	f := Finder{ClaudeManaged: "/etc/claude-code", CodexManaged: "/etc/codex", AntigravityManaged: "/etc/antigravity"}
 	if runtime.GOOS == "darwin" {
 		f.ClaudeManaged = "/Library/Application Support/ClaudeCode"
+		f.AntigravityManaged = "/Library/Application Support/Antigravity"
 	}
 	return f
 }
@@ -41,6 +44,8 @@ func (f Finder) Find(service, cwd string, env []string) (attach.Found, error) {
 		return f.claude(cwd, env)
 	case "codex":
 		return f.codex(cwd, env)
+	case "antigravity":
+		return f.antigravity(cwd, env)
 	}
 	return attach.Found{}, attach.ErrTool
 }
@@ -87,6 +92,42 @@ func (f Finder) claude(cwd string, env []string) (attach.Found, error) {
 		default:
 			// A command of a repository or an administrator stays where it is:
 			// moved into an option of ours, it would have the trust of the person.
+			found.KeepLine = true
+		}
+	}
+	return found, nil
+}
+
+// antigravity looks for a status line. The tool has no telemetry of its own.
+func (f Finder) antigravity(cwd string, env []string) (attach.Found, error) {
+	var found attach.Found
+	mine := filepath.Join(inHome(env, ".gemini"), "antigravity-cli", "settings.json")
+	files := []string{mine}
+	if f.AntigravityManaged != "" {
+		files = append(files, filepath.Join(f.AntigravityManaged, "admin_settings.json"))
+	}
+	for _, dir := range parents(cwd, value(env, "HOME")) {
+		files = append(files, filepath.Join(dir, ".gemini", "settings.json"), filepath.Join(dir, ".agents", "settings.json"))
+	}
+	for _, file := range files {
+		raw, err := ReadIfThere(file)
+		if err != nil {
+			return attach.Found{}, err
+		}
+		if raw == nil {
+			continue
+		}
+		var s struct {
+			StatusLine json.RawMessage `json:"statusLine"`
+		}
+		if json.Unmarshal(raw, &s) != nil {
+			return attach.Found{}, attach.ErrUnreadable
+		}
+		switch {
+		case len(s.StatusLine) == 0 || string(s.StatusLine) == "null":
+		case file == mine:
+			found.StatusLine = s.StatusLine
+		default:
 			found.KeepLine = true
 		}
 	}

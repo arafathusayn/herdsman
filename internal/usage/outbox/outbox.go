@@ -50,7 +50,7 @@ func (o *Outbox) Deliver(rules usage.Rules, service string, build func(who usage
 		if len(agreed) > 0 {
 			series = yes.Series
 		}
-		for _, e := range build(usage.Person{Issuer: person.Issuer, Subject: person.Subject}, series) {
+		for _, e := range build(usage.Person{Issuer: person.Issuer, Subject: person.Subject, SignIn: person.SignIn}, series) {
 			body, err := json.Marshal(Body{Name: e.Name, Time: e.Time.UTC(), Attributes: e.Attributes})
 			if err != nil {
 				return err

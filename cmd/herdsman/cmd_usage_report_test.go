@@ -54,12 +54,28 @@ func usageReportFiles(t *testing.T, events, staff string) []string {
 func TestUsageReportWithNothingToSay(t *testing.T) {
 	args := usageReportFiles(t, "", "email\nada@example.org\n")
 	out, errs, code := call(t, args...)
-	if code != 0 || errs != "" || strings.Count(out, "  nobody\n") != 5 || !strings.Contains(out, "Not seen: 1 of the 1 person on the staff list") || strings.Contains(out, "Not counted") {
+	if code != 0 || errs != "" || strings.Count(out, "  nobody\n") != 5 || !strings.Contains(out, "Not seen: 1 of the 1 person on the staff list") || strings.Contains(out, "Not counted") || strings.Contains(out, "only for Claude") {
 		t.Errorf("%d, %s\n%s", code, errs, out)
 	}
 	out, _, _ = call(t, append(args, "--json")...)
 	if strings.Count(out, "[]") != 5 || strings.Contains(out, "null") {
 		t.Error(out)
+	}
+}
+
+// A day does not say which tool it was, so the lists about limits can miss anybody.
+func TestUsageReportSaysWhoseLimitsAreKnown(t *testing.T) {
+	const active = `{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"timeUnixNano":"1798070400000000000","eventName":"herdsman.usage.active","attributes":[{"key":"event.id","value":{"stringValue":"1"}},{"key":"verified.email","value":{"stringValue":"ada@example.org"}}]}]}]}]}`
+	out, errs, code := call(t, usageReportFiles(t, active, "email\nada@example.org\n")...)
+	if code != 0 || !strings.Contains(out, "Seen: 1 person\n") || strings.Count(out, "\nLimits are known only for Claude, so somebody who is missing from the lists about limits need not be a light user.\n") != 1 {
+		t.Errorf("%d, %s\n%s", code, errs, out)
+	}
+	help, _, _ := call(t, "usage", "report", "--help")
+	help = strings.Join(strings.Fields(help), " ")
+	for _, want := range []string{"Limits are known only for Claude, because no other tool says which account it uses.", "with tokens only for people who switched personal reports on", "need not be a light user"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("the help does not say %q", want)
+		}
 	}
 }
 

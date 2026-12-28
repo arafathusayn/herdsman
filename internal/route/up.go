@@ -1244,7 +1244,7 @@ func probePrelude(_ context.Context, _ Deps, _ *herdr.Client, d stepData) (ops.V
 func applyAgent(ctx context.Context, deps Deps, c *herdr.Client, d stepData) error {
 	rt := deps.provider(c)
 	got, err := rt.EnsureExecution(ctx, runtime.Intent{
-		ID: launchIntent(d), Name: d.Name, Kind: d.Kind, Role: d.Label, Timeout: deps.AgentTimeout,
+		ID: launchIntent(d), Name: d.Name, Kind: d.Kind, Role: d.Label, Cwd: d.paneFolder(), Timeout: deps.AgentTimeout,
 		Place: func(ctx context.Context) (string, []string, error) {
 			args, err := confinedArgs(d)
 			if err != nil {

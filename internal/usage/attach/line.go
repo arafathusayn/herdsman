@@ -24,3 +24,10 @@ END
 ) </dev/null >/dev/null 2>&1 &
 [ -n "$2" ] || exit 0
 printf %s "$input" 2>/dev/null | /bin/sh -c "$2"`
+
+// fileLineScript has the secret from the file that is its fourth word. Without the
+// file, which is there only while the session reports, it runs the person's command
+// and nothing else. That command does not see the secret.
+const fileLineScript = `unset HERDSMAN_USAGE_SESSION
+[ -r "$4" ] && { IFS= read -r HERDSMAN_USAGE_SESSION <"$4"; } 2>/dev/null
+` + lineScript

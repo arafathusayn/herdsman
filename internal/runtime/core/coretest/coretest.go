@@ -74,6 +74,15 @@ func (f *Procs) Kill(pid int) {
 	}
 }
 
+// Replace gives the pid of a process to another one.
+func (f *Procs) Replace(pid int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if p := f.procs[pid]; p != nil {
+		p.start = p.start.Add(time.Hour)
+	}
+}
+
 // IgnoreTerm keeps a process alive after SIGTERM.
 func (f *Procs) IgnoreTerm(pid int) {
 	f.mu.Lock()

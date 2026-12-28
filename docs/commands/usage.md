@@ -45,8 +45,8 @@ is in the way which command to run next. It changes nothing.
   sign-in    somebody is signed in for each organisation
   collector  each address answers, and took the last reports
   tools      a tool of the reported services is there, and each is new enough
-  sandbox    the programs in usage.sandbox_programs exist, and Docker's sandbox
-             lets an agent reach the receiver
+  sandbox    the programs in usage.sandbox_programs exist; the sessions that
+             they start in a container are not counted
   queue      no report waits for more than a day, and none was refused
 
 Each address gets one empty request, without your sign-in and without a report. Of
@@ -105,6 +105,11 @@ reports have it, those without it are left out and counted.
   --low <percent>      less than this of a weekly limit is barely used (default 10)
   --json               prints one JSON object; a number that is not known is null
 
+Limits are known only for Claude, because no other tool says which account it
+uses. People who use Codex or Antigravity appear with their days, and with tokens
+only for people who switched personal reports on. So somebody who is missing from
+the lists about limits need not be a light user.
+
 What is said about limits is about company accounts only. An account counts as
 barely used when its highest number in this week is below --low and one number is
 from the last 24 hours before its weekly limit began anew. Without such a number
@@ -147,7 +152,10 @@ usage: herdsman usage status [--org <name>] [--json]
 Says whether usage is reported, and for each organisation who is signed in and
 how much of your limits you had used at the last look. For each address it says
 when it last took a report, how many wait, and what to do when something is in
-the way. --org shows one organisation alone.
+the way. Then it names the sessions that are counted, but whose tool has sent no
+numbers yet, and at the end which sessions are not counted, and why. Those are
+all Claude Code and Codex sessions in the herdr app, and any other one that
+cannot report safely. --org shows one organisation alone.
 
 exit codes:
   0  the reports go out, or usage is not reported at all

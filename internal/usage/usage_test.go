@@ -64,7 +64,7 @@ func (b *bench) Deliver(rules usage.Rules, _ string, build func(usage.Person, st
 
 func (b *bench) begin(service string) string {
 	b.t.Helper()
-	secret, err := b.tracker.Begin(service)
+	secret, err := usagetest.Begin(b.tracker, service, b.now)
 	if err != nil {
 		b.t.Fatal(err)
 	}
@@ -116,11 +116,11 @@ func TestActiveOncePerPersonAndDay(t *testing.T) {
 func TestNothingIsTrackedUnasked(t *testing.T) {
 	b := newBench(t)
 	b.use(func(r *usage.Rules) { r.Services = []string{"codex"} })
-	if _, err := b.tracker.Begin("claude"); !errors.Is(err, usage.ErrOff) {
+	if _, err := usagetest.Begin(b.tracker, "claude", b.now); !errors.Is(err, usage.ErrOff) {
 		t.Errorf("a service that is not listed: %v", err)
 	}
 	b.person = nil
-	if _, err := b.tracker.Begin("codex"); !errors.Is(err, usage.ErrOff) {
+	if _, err := usagetest.Begin(b.tracker, "codex", b.now); !errors.Is(err, usage.ErrOff) {
 		t.Errorf("nobody signed in: %v", err)
 	}
 	b.person = &usage.Person{Subject: "ada"}
@@ -631,7 +631,7 @@ func TestAChangeWaitsForTheMessageThatIsUnderWay(t *testing.T) {
 			return events
 		})
 	}), map[string]usage.Tool{"claude": slow}, b.rules, func() time.Time { return b.now })
-	s, err := tracker.Begin("claude")
+	s, err := usagetest.Begin(tracker, "claude", b.now)
 	b.must(err)
 	b.must(tracker.Line(s, b.line("x", 10)))
 	raw := b.point("x", "org", 5)
@@ -755,15 +755,105 @@ func TestAntigravityCountsEachCallOnce(t *testing.T) {
 	if total, complete := b.tokens(); total != 44495 || !complete {
 		t.Fatalf("%d, %v", total, complete)
 	}
-	send("resumed", 23, 17254, 23) // an old call
-	send("resumed", 46, 100, 23)
-	if total, complete := b.tokens(); total != 44495+123 || !complete {
-		t.Fatalf("a resumed conversation: %d, %v", total, complete)
-	}
 	send("new", 0, 0, 0)
 	send("new", 50, 300, 20) // The call before it was not seen.
-	if total, complete := b.tokens(); total != 44495+123+320 || complete {
+	if total, complete := b.tokens(); total != 44495+320 || complete {
 		t.Errorf("a missed call: %d, %v", total, complete)
+	}
+}
+
+// What was missed before the start is confirmed is missing in the first report.
+func TestAMissBeforeTheConfirmationIsInTheFirstReport(t *testing.T) {
+	b := newBench(t)
+	b.personal = true
+	secret, err := b.tracker.Reserve("antigravity")
+	b.must(err)
+	b.must(b.tracker.Line(secret, usagetest.Antigravity("x", 0, 0, 0)))
+	b.must(b.tracker.Line(secret, usagetest.Antigravity("x", 8, 100, 8)))
+	b.failing = errors.New("broken")
+	if err := b.tracker.Line(secret, usagetest.Antigravity("x", 16, 100, 8)); !errors.Is(err, b.failing) {
+		t.Fatal(err)
+	}
+	b.failing = nil
+	b.must(b.tracker.Confirm(secret, b.now))
+	if total, complete := b.tokens(); total != 108 || complete {
+		t.Errorf("%d, %v", total, complete)
+	}
+}
+
+// The first message of a conversation can be about an old call, or about one that is
+// new and whose messages before it did not arrive.
+func TestAConversationThatDoesNotBeginAtNothingIsNotComplete(t *testing.T) {
+	b := newBench(t)
+	b.personal = true
+	s := b.begin("antigravity") // ten minutes before midnight
+	send := func(session string, total, in, out int64) {
+		t.Helper()
+		b.must(b.tracker.Line(s, usagetest.Antigravity(session, total, in, out)))
+	}
+	send("a", 0, 0, 0)
+	send("a", 5, 10, 5)
+	if total, complete := b.tokens(); total != 15 || !complete {
+		t.Fatalf("%d, %v", total, complete)
+	}
+	b.now = b.now.Add(time.Hour)
+	send("resumed", 23, 17254, 23)
+	if total, complete := b.tokens(); total != 15 || complete {
+		t.Errorf("an old call counts, or the day before is complete: %d, %v", total, complete)
+	}
+	send("resumed", 46, 100, 23)
+	got := b.named(usage.EventTokens)
+	if total, _ := b.tokens(); total != 15+123 || len(got) != 2 || got[0].Attributes["tokens.complete"] != false || got[1].Attributes["tokens.complete"] != false {
+		t.Errorf("%d, %+v", total, got)
+	}
+}
+
+// Between Reserve and Confirm nothing goes out, and only the sign-in of Reserve can
+// confirm.
+func TestASessionCountsOnlyWhenItIsConfirmed(t *testing.T) {
+	line := func(b *bench, secret string, total int64) {
+		b.t.Helper()
+		b.must(b.tracker.Line(secret, usagetest.Antigravity("a", total, 10, min(total, 5))))
+	}
+	for name, change := range map[string]func(*bench){
+		"another person":  func(b *bench) { b.person = &usage.Person{Issuer: "i", Subject: "bob"} },
+		"another sign-in": func(b *bench) { b.person = &usage.Person{Issuer: "i", Subject: "ada", SignIn: "2"} },
+		"nobody":          func(b *bench) { b.person = nil },
+		"another setting": func(b *bench) { b.use(func(r *usage.Rules) { r.Services = nil }) },
+		"a failure":       func(b *bench) { b.uncommit = errors.New("full") },
+	} {
+		b := newBench(t)
+		b.personal = true
+		secret, err := b.tracker.Reserve("antigravity")
+		b.must(err)
+		if b.tracker.Heard(secret) {
+			t.Error("it was heard")
+		}
+		line(b, secret, 0)
+		line(b, secret, 5)
+		if !b.tracker.Heard(secret) || b.puts != 0 {
+			t.Errorf("%s: %d events before it is confirmed", name, b.puts)
+		}
+		change(b)
+		if err := b.tracker.Confirm(secret, b.now); err == nil || b.puts != 0 || b.tracker.Known(secret) {
+			t.Errorf("%s: %v, %d", name, err, b.puts)
+		}
+	}
+	b := newBench(t)
+	b.personal = true
+	secret, err := b.tracker.Reserve("antigravity")
+	b.must(err)
+	line(b, secret, 0)
+	line(b, secret, 5)
+	b.must(b.tracker.Confirm(secret, b.now))
+	if total, complete := b.tokens(); total != 15 || !complete || len(b.named(usage.EventActive)) != 1 {
+		t.Errorf("%d, %v", total, complete)
+	}
+	// The same person signs in again while it runs: it goes on.
+	b.person = &usage.Person{Issuer: "i", Subject: "ada", SignIn: "2"}
+	line(b, secret, 10)
+	if total, _ := b.tokens(); total != 30 {
+		t.Error(total)
 	}
 }
 
@@ -779,7 +869,7 @@ func TestCloseWaitsForWhatIsOnItsWay(t *testing.T) {
 		return b.Deliver(rules, service, build)
 	})
 	tracker := usage.New(slow, tools.All(), b.rules, func() time.Time { return b.now })
-	s, err := tracker.Begin("claude")
+	s, err := usagetest.Begin(tracker, "claude", b.now)
 	b.must(err)
 	raw := b.point("x", "home", 43)
 	sent, closed := make(chan error, 1), make(chan struct{})
@@ -797,7 +887,7 @@ func TestCloseWaitsForWhatIsOnItsWay(t *testing.T) {
 	if err := tracker.Metrics(s, raw); !errors.Is(err, usage.ErrUnknown) {
 		t.Errorf("after the close: %v", err)
 	}
-	if _, err := tracker.Begin("claude"); !errors.Is(err, usage.ErrOff) {
+	if _, err := usagetest.Begin(tracker, "claude", b.now); !errors.Is(err, usage.ErrOff) {
 		t.Errorf("a session after the close: %v", err)
 	}
 }

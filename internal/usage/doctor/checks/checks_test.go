@@ -5,7 +5,6 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -34,10 +33,7 @@ type machine struct {
 	away     error          // of every address
 	provider map[string]error
 	programs map[string]string // what each says to --version
-	sbx      map[string]string // what it answers, by the end of its arguments
 	noPort   bool
-	ranMu    sync.Mutex
-	ran      []string // of sbx
 }
 
 func good() *machine {
@@ -83,21 +79,7 @@ func (m *machine) all() []doctor.Check {
 			return 200, m.away
 		}},
 		checks.ToolsCheck{Facts: facts, LookPath: m.lookPath, Packages: packages, Version: func(_ context.Context, program string) (string, error) { return m.programs[program], nil }},
-		checks.SandboxCheck{Facts: facts, LookPath: m.lookPath, Output: func(_ context.Context, program string, args ...string) (string, error) {
-			line := strings.Join(args, " ")
-			m.ranMu.Lock()
-			m.ran = append(m.ran, program+" "+line)
-			m.ranMu.Unlock()
-			for end, answer := range m.sbx {
-				if strings.HasSuffix(line, end) {
-					if strings.HasPrefix(answer, "error ") {
-						return strings.TrimPrefix(answer, "error "), errors.New("exit status 1")
-					}
-					return answer, nil
-				}
-			}
-			return "", errors.New("no answer")
-		}},
+		checks.SandboxCheck{Facts: facts, LookPath: m.lookPath},
 		checks.QueueCheck{Facts: facts, Now: func() time.Time { return now }},
 	}
 }
@@ -110,8 +92,7 @@ func (m *machine) look(t *testing.T) []doctor.Finding {
 func TestNothingIsInTheWay(t *testing.T) {
 	m := good()
 	m.settings.Containers = []string{"box"}
-	m.programs["box"], m.programs["sbx"] = "", ""
-	m.sbx = map[string]string{"localhost:14318": `{"decision":"allow"}`, "ls --quiet": "work"}
+	m.programs["box"] = ""
 	var names []string
 	for _, f := range m.look(t) {
 		names = append(names, f.Check)
@@ -128,11 +109,6 @@ func TestNothingIsInTheWay(t *testing.T) {
 func TestEachFailureHasItsOwnNextStep(t *testing.T) {
 	linux := func(change func(*machine)) func(*machine) {
 		return func(m *machine) { m.os = "linux"; m.programs["dnf"] = ""; change(m) }
-	}
-	sbx := func(says map[string]string) func(*machine) {
-		return func(m *machine) {
-			m.settings.Containers, m.programs["sbx"], m.sbx = []string{"sbx"}, "", says
-		}
 	}
 	for name, c := range map[string]struct {
 		change func(m *machine)
@@ -215,16 +191,14 @@ func TestEachFailureHasItsOwnNextStep(t *testing.T) {
 		"an old agy":     {func(m *machine) { m.programs["agy"] = "1.6.3" }, "tools", doctor.Failed, "agy update", "older"},
 		"no version":     {func(m *machine) { m.programs["codex"] = "help" }, "tools", doctor.Skipped, "codex --version", "version"},
 		"macOS, no jq":   {func(m *machine) { delete(m.programs, "jq") }, "tools", doctor.Failed, "brew install jq", "jq is missing"},
+		"agy, no jq":     {func(m *machine) { m.programs = map[string]string{"agy": "1.10.0", "curl": ""} }, "tools", doctor.Failed, "brew install jq", "jq is missing, and without it Antigravity sends no numbers"},
+		"agy, no curl":   {func(m *machine) { m.programs = map[string]string{"agy": "1.10.0", "jq": ""} }, "tools", doctor.Failed, "brew install curl", "curl is missing, and without it Antigravity"},
 		"Linux, no curl": {linux(func(m *machine) { delete(m.programs, "curl") }), "tools", doctor.Failed, "sudo dnf install curl", "curl is missing"},
 
 		"no such program": {func(m *machine) { m.settings.Containers = []string{"boxx"} }, "sandbox", doctor.Failed, `"${EDITOR:-vi}" ` + home, "entry 1 of usage.sandbox_programs"},
 		"one of two":      {func(m *machine) { m.settings.Containers = []string{"curl", "boxx"} }, "sandbox", doctor.Failed, `"${EDITOR:-vi}" ` + home, "entry 2 of usage.sandbox_programs"},
-		"no rule for one": {sbx(map[string]string{"ls --quiet": "work\nplay\n", "--sandbox work localhost:14318": `{"allowed":true}`, "--sandbox play localhost:14318": `error {"allowed":false}`}),
-			"sandbox", doctor.Failed, "sbx policy allow network --sandbox play localhost:14318", "play"},
-		"no sandbox":     {sbx(map[string]string{"ls --quiet": ""}), "sandbox", doctor.Skipped, "sbx ls", "no sandbox now"},
-		"no list":        {sbx(map[string]string{"ls --quiet": "error work"}), "sandbox", doctor.Skipped, "sbx ls", "did not list"},
-		"no names":       {sbx(map[string]string{"ls --quiet": "Error: sign in"}), "sandbox", doctor.Skipped, "sbx ls", "did not list"},
-		"sbx is unclear": {sbx(map[string]string{"ls --quiet": "work", "localhost:14318": "blocked?"}), "sandbox", doctor.Skipped, "sbx policy check network --sandbox work localhost:14318", "plainly"},
+		"they are there":  {func(m *machine) { m.settings.Containers = []string{"curl", "jq"} }, "sandbox", doctor.OK, "", "run, but they are not counted"},
+		"none is named":   {func(m *machine) {}, "sandbox", doctor.Skipped, "", "names no program"},
 
 		"it waits too long": {func(m *machine) { m.address().WaitingSince = now.Add(-25 * time.Hour).Unix() }, "queue", doctor.Failed, "herdsman usage status --org acme", "3 reports wait"},
 		"refused":           {func(m *machine) { m.address().Refused, m.address().LastRefusal = 2, "status 400" }, "queue", doctor.Failed, "herdsman usage status --org acme", "status 400"},
@@ -245,11 +219,6 @@ func TestEachFailureHasItsOwnNextStep(t *testing.T) {
 			}
 			if f.State == doctor.Failed && f.Next == "" {
 				t.Errorf("%s: no next step: %+v", name, f)
-			}
-		}
-		for _, line := range m.ran {
-			if strings.Contains(line, "allow") {
-				t.Errorf("%s: it ran %s", name, line)
 			}
 		}
 	}
@@ -289,7 +258,7 @@ func TestOneMissingPartIsOneFailure(t *testing.T) {
 // A tool that is not there is no failure while another one is.
 func TestOneToolIsEnough(t *testing.T) {
 	m := good()
-	m.programs = map[string]string{"codex": "0.180.0"} // And no jq, which only claude needs.
+	m.programs = map[string]string{"codex": "0.180.0"} // And no jq, which codex does not need.
 	if got := m.look(t); doctor.AnyFailed(got) {
 		t.Errorf("%+v", got)
 	}

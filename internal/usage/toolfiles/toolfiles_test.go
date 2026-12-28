@@ -44,6 +44,11 @@ func TestFind(t *testing.T) {
 		"codex, administrator":   {service: "codex", files: map[string]string{"etc/codex/managed_config.toml": "[otel]\n"}, want: attach.Found{Telemetry: true}},
 		"codex, another home":    {service: "codex", files: map[string]string{"home/.codex/config.toml": "[otel]\n"}, env: map[string]string{"CODEX_HOME": "other"}},
 		"codex, nothing of it":   {service: "codex", files: map[string]string{"home/.codex/config.toml": "[hotels]\nmodel = \"x\" # otel\n"}},
+		"agy, nothing":           {service: "antigravity"},
+		"agy, their line":        {service: "antigravity", files: map[string]string{"home/.gemini/antigravity-cli/settings.json": line}, want: attach.Found{StatusLine: []byte(`{"type":"command","command":"mine"}`)}},
+		"agy, administrator":     {service: "antigravity", files: map[string]string{"etc/agy/admin_settings.json": line}, want: attach.Found{KeepLine: true}},
+		"agy, a repository":      {service: "antigravity", files: map[string]string{"home/repo/.gemini/settings.json": line}, want: attach.Found{KeepLine: true}},
+		"agy, not JSON":          {service: "antigravity", files: map[string]string{"home/.gemini/antigravity-cli/settings.json": `{`}, err: attach.ErrUnreadable},
 		"another tool":           {service: "gemini", err: attach.ErrTool},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -67,7 +72,7 @@ func TestFind(t *testing.T) {
 					env = append(env, key+"="+filepath.Join(root, v))
 				}
 			}
-			f := toolfiles.Finder{ClaudeManaged: filepath.Join(root, "etc", "claude"), CodexManaged: filepath.Join(root, "etc", "codex")}
+			f := toolfiles.Finder{ClaudeManaged: filepath.Join(root, "etc", "claude"), CodexManaged: filepath.Join(root, "etc", "codex"), AntigravityManaged: filepath.Join(root, "etc", "agy")}
 			got, err := f.Find(c.service, cwd, env)
 			if !errors.Is(err, c.err) || got.Telemetry != c.want.Telemetry || got.KeepLine != c.want.KeepLine || string(got.StatusLine) != string(c.want.StatusLine) {
 				t.Errorf("%+v, %v", got, err)

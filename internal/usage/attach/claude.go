@@ -13,19 +13,9 @@ func claude(args []string, found Found, to Target, readFile func(string) ([]byte
 	if slices.ContainsFunc(args[:end(args)], leavesOut) {
 		return nil, nil, ErrMode
 	}
-	settings := map[string]json.RawMessage{}
-	at, width, given := option(args, "--settings")
-	if at >= 0 {
-		raw := []byte(given)
-		if !strings.HasPrefix(strings.TrimSpace(given), "{") {
-			var err error
-			if raw, err = readFile(given); err != nil {
-				return nil, nil, ErrUnreadable
-			}
-		}
-		if json.Unmarshal(raw, &settings) != nil || settings == nil {
-			return nil, nil, ErrUnreadable
-		}
+	settings, at, width, err := givenSettings(args, readFile, "--settings")
+	if err != nil {
+		return nil, nil, err
 	}
 	env := map[string]string{}
 	if raw, ok := settings["env"]; ok && json.Unmarshal(raw, &env) != nil {
@@ -56,9 +46,8 @@ func claude(args []string, found Found, to Target, readFile func(string) ([]byte
 	if !has {
 		line = found.StatusLine
 	}
-	var err error
 	if has || !found.KeepLine {
-		if settings["statusLine"], err = statusLine(line, to, "{session_id, rate_limits}"); err != nil {
+		if settings["statusLine"], err = statusLine(line, lineScript, to.URL, "{session_id, rate_limits}"); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -69,11 +58,36 @@ func claude(args []string, found Found, to Target, readFile func(string) ([]byte
 	if err != nil {
 		return nil, nil, err
 	}
+	return withSettings(args, at, width, to.File), merged, nil
+}
+
+// givenSettings reads the settings of the option that counts, which is the last
+// one. at is below 0 when there is none, and then the settings are empty.
+func givenSettings(args []string, readFile func(string) ([]byte, error), names ...string) (settings map[string]json.RawMessage, at, width int, err error) {
+	settings = map[string]json.RawMessage{}
+	at, width, given := option(args, names...)
 	if at < 0 {
-		return append([]string{"--settings", to.File}, args...), merged, nil
+		return settings, at, width, nil
 	}
-	out := append(slices.Clone(args[:at]), "--settings", to.File)
-	return append(out, args[at+width:]...), merged, nil
+	raw := []byte(given)
+	if !strings.HasPrefix(strings.TrimSpace(given), "{") {
+		if raw, err = readFile(given); err != nil {
+			return nil, at, width, ErrUnreadable
+		}
+	}
+	if json.Unmarshal(raw, &settings) != nil || settings == nil {
+		return nil, at, width, ErrUnreadable
+	}
+	return settings, at, width, nil
+}
+
+// withSettings puts the option in the place of the one at at, or before all others.
+func withSettings(args []string, at, width int, value string) []string {
+	if at < 0 {
+		return append([]string{"--settings", value}, args...)
+	}
+	out := append(slices.Clone(args[:at]), "--settings", value)
+	return append(out, args[at+width:]...)
 }
 
 // leavesOut finds the options with which Claude Code does not read all of the
@@ -84,8 +98,9 @@ func leavesOut(arg string) bool {
 }
 
 // statusLine puts herdsman's command around the person's. Their other fields,
-// such as the padding, stay.
-func statusLine(raw json.RawMessage, to Target, send string) (json.RawMessage, error) {
+// such as the padding, stay. The script gets the address, the person's command and
+// then more.
+func statusLine(raw json.RawMessage, script, url string, more ...string) (json.RawMessage, error) {
 	fields := map[string]json.RawMessage{}
 	theirs := ""
 	if len(raw) > 0 && string(raw) != "null" {
@@ -95,7 +110,11 @@ func statusLine(raw json.RawMessage, to Target, send string) (json.RawMessage, e
 			return nil, ErrUnreadable
 		}
 	}
-	command, err := plainJSON("/bin/sh -c " + quote(lineScript) + " herdsman " + quote(to.URL+"/line") + " " + quote(theirs) + " " + quote(send))
+	words := "/bin/sh -c " + quote(script) + " herdsman " + quote(url+"/line") + " " + quote(theirs)
+	for _, word := range more {
+		words += " " + quote(word)
+	}
+	command, err := plainJSON(words)
 	if err != nil {
 		return nil, err
 	}

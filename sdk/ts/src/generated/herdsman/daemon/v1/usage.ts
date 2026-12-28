@@ -35,6 +35,40 @@ export interface UsageServiceStatusResponse {
    * This daemon only inspects: it answers questions, and records and sends nothing.
    */
   inspecting?: boolean;
+  /**
+   * The sessions that are not counted although their service is reported. Empty
+   * while usage is not reported.
+   */
+  notCounted?: UsageUncounted[];
+  /**
+   * The sessions that are counted, but whose tool has sent no numbers yet. That is
+   * usual at the beginning. When it lasts, the tool cannot send them.
+   */
+  noNumbersYet?: UsageSilent[];
+}
+
+/**
+ * UsageSilent is a session whose tool has sent no numbers yet.
+ */
+export interface UsageSilent {
+  service?: string;
+  agent?: string;
+}
+
+/**
+ * UsageUncounted says which sessions are not counted, and why.
+ */
+export interface UsageUncounted {
+  service?: string;
+  /**
+   * The agent that runs without being counted. Empty is all sessions of the service
+   * that the reason names.
+   */
+  agent?: string;
+  /**
+   * In plain words.
+   */
+  reason?: string;
 }
 
 /**

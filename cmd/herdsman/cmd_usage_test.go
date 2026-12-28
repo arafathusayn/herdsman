@@ -24,7 +24,7 @@ func (d *usageDaemon) Status(_ context.Context, r *daemonv1.UsageServiceStatusRe
 	if d.err != nil {
 		return nil, d.err
 	}
-	got := &daemonv1.UsageServiceStatusResponse{Enabled: d.status.GetEnabled(), Problem: d.status.GetProblem()}
+	got := &daemonv1.UsageServiceStatusResponse{Enabled: d.status.GetEnabled(), Problem: d.status.GetProblem(), NotCounted: d.status.GetNotCounted(), NoNumbersYet: d.status.GetNoNumbersYet()}
 	for _, o := range d.status.GetOrgs() {
 		if r.GetOrg() == "" || r.GetOrg() == o.GetOrg() {
 			got.Orgs = append(got.Orgs, o)
@@ -186,6 +186,29 @@ func TestOnlyATypedYesReportsTheOwnAccount(t *testing.T) {
 	}
 }
 
+// A yes can cover more than the person thinks of, so the question says it.
+func TestTheQuestionSaysWhatAYesCovers(t *testing.T) {
+	at := acmeUsage(&daemonv1.UsageAddressStatus{Address: "https://a.example"})
+	at.Services = []string{"claude", "codex", "antigravity"}
+	d := &usageDaemon{status: &daemonv1.UsageServiceStatusResponse{Enabled: true, Orgs: []*daemonv1.UsageOrgStatus{at}}}
+	for service, want := range map[string]string{
+		"claude":      "It covers every Claude account that is in none of the company_accounts lists in your settings, also one of another employer or client.",
+		"codex":       "It covers every Codex session that reports, also one with a company account, because Codex does not say which account it uses.",
+		"antigravity": "It covers every Antigravity session that reports, also one with a company account, because Antigravity does not say which account it uses.",
+	} {
+		_, out, _ := usageCall(t, d, "no", "personal", "on", service)
+		question, _, _ := strings.Cut(out, "Type yes")
+		if got := strings.Join(strings.Fields(question), " "); !strings.Contains(got, want) || strings.Count(got, "It covers") != 1 {
+			t.Errorf("%s:\n%s", service, question)
+		}
+		for line := range strings.Lines(question) {
+			if len(line) > 81 && !strings.Contains(line, "herdsman usage personal off") {
+				t.Errorf("%s: a line of %d: %s", service, len(line)-1, line)
+			}
+		}
+	}
+}
+
 func TestUsageRefusesWhatItDoesNotKnow(t *testing.T) {
 	d := &usageDaemon{status: &daemonv1.UsageServiceStatusResponse{}}
 	for _, args := range [][]string{{}, {"other"}, {"show", "x"}, {"status", "--x"}, {"status", "--", "x"}, {"personal"}, {"personal", "on"}, {"personal", "maybe", "claude"}, {"personal", "off", "claude", "--json"}} {
@@ -195,5 +218,19 @@ func TestUsageRefusesWhatItDoesNotKnow(t *testing.T) {
 	}
 	if len(d.set) != 0 {
 		t.Error(d.set)
+	}
+}
+
+func TestUsageStatusSaysWhatIsNotCounted(t *testing.T) {
+	d := &usageDaemon{status: &daemonv1.UsageServiceStatusResponse{Enabled: true, Orgs: []*daemonv1.UsageOrgStatus{acmeUsage(&daemonv1.UsageAddressStatus{Address: "https://a.example"})},
+		NotCounted:   []*daemonv1.UsageUncounted{{Service: "codex", Reason: "in the herdr app"}, {Service: "claude", Agent: "harbor", Reason: "a \x1b[31mreason"}},
+		NoNumbersYet: []*daemonv1.UsageSilent{{Service: "antigravity", Agent: "quay\x1b[31m"}}}}
+	code, out, _ := usageCall(t, d, "", "status")
+	if code != 0 || !strings.Contains(out, "\nNot counted:\n  codex in the herdr app.\n  harbor (claude): ") || strings.Contains(out, "\x1b") || !strings.Contains(out, "no numbers yet") || !strings.Contains(out, "(antigravity)\n") {
+		t.Errorf("%d, %q", code, out)
+	}
+	code, out, _ = usageCall(t, d, "", "status", "--json")
+	if code != 0 || !strings.Contains(out, `"not_counted":[{"service":"codex","reason":"in the herdr app"},{"service":"claude","agent":"harbor"`) || !strings.Contains(out, `"no_numbers_yet":[{"service":"antigravity","agent":"quay`) {
+		t.Errorf("%d, %s", code, out)
 	}
 }

@@ -61,7 +61,10 @@ const usageStatusHelp = `usage: herdsman usage status [--org <name>] [--json]
 Says whether usage is reported, and for each organisation who is signed in and
 how much of your limits you had used at the last look. For each address it says
 when it last took a report, how many wait, and what to do when something is in
-the way. --org shows one organisation alone.
+the way. Then it names the sessions that are counted, but whose tool has sent no
+numbers yet, and at the end which sessions are not counted, and why. Those are
+all Claude Code and Codex sessions in the herdr app, and any other one that
+cannot report safely. --org shows one organisation alone.
 
 exit codes:
   0  the reports go out, or usage is not reported at all
@@ -235,6 +238,17 @@ type usageOrgJSON struct {
 	Limits    []usageLimitJSON   `json:"limits"`
 }
 
+type usageUncountedJSON struct {
+	Service string `json:"service"`
+	Agent   string `json:"agent,omitempty"`
+	Reason  string `json:"reason"`
+}
+
+type usageSilentJSON struct {
+	Service string `json:"service"`
+	Agent   string `json:"agent"`
+}
+
 func timeOrNil(unix int64) *time.Time {
 	if unix == 0 {
 		return nil
@@ -266,12 +280,22 @@ func showUsageStatus(got *daemonv1.UsageServiceStatusResponse, asJSON bool, stdo
 		}
 		orgs = append(orgs, org)
 	}
+	var uncounted []usageUncountedJSON
+	for _, n := range got.GetNotCounted() {
+		uncounted = append(uncounted, usageUncountedJSON{n.GetService(), n.GetAgent(), n.GetReason()})
+	}
+	var silent []usageSilentJSON
+	for _, n := range got.GetNoNumbersYet() {
+		silent = append(silent, usageSilentJSON{n.GetService(), n.GetAgent()})
+	}
 	if asJSON {
 		return code, json.NewEncoder(stdout).Encode(struct {
-			Enabled bool           `json:"enabled"`
-			Problem string         `json:"problem,omitempty"`
-			Orgs    []usageOrgJSON `json:"orgs"`
-		}{got.GetEnabled(), got.GetProblem(), orgs})
+			Enabled    bool                 `json:"enabled"`
+			Problem    string               `json:"problem,omitempty"`
+			Orgs       []usageOrgJSON       `json:"orgs"`
+			NotCounted []usageUncountedJSON `json:"not_counted,omitempty"`
+			Silent     []usageSilentJSON    `json:"no_numbers_yet,omitempty"`
+		}{got.GetEnabled(), got.GetProblem(), orgs, uncounted, silent})
 	}
 	var b strings.Builder
 	switch {
@@ -287,6 +311,22 @@ func showUsageStatus(got *daemonv1.UsageServiceStatusResponse, asJSON bool, stdo
 	}
 	for _, o := range orgs {
 		writeUsageOrg(&b, o)
+	}
+	if len(silent) > 0 {
+		b.WriteString("\nCounted, but no numbers yet (if that lasts, run: herdsman usage doctor):\n")
+	}
+	for _, n := range silent {
+		fmt.Fprintf(&b, "  %s (%s)\n", approvals.Shown(n.Agent), n.Service)
+	}
+	if len(uncounted) > 0 {
+		b.WriteString("\nNot counted:\n")
+	}
+	for _, n := range uncounted {
+		who := n.Service + " "
+		if n.Agent != "" {
+			who = approvals.Shown(n.Agent) + " (" + n.Service + "): "
+		}
+		fmt.Fprintf(&b, "  %s%s.\n", who, approvals.Shown(n.Reason))
 	}
 	_, err := io.WriteString(stdout, b.String())
 	return code, err
@@ -357,6 +397,16 @@ func writeUsageOrg(b *strings.Builder, o usageOrgJSON) {
 	}
 }
 
+// personalCovers says for each service whose use a yes reports.
+var personalCovers = map[string]string{
+	"claude": `It covers every Claude account that is in none of the company_accounts lists in
+your settings, also one of another employer or client.`,
+	"codex": `It covers every Codex session that reports, also one with a company account,
+because Codex does not say which account it uses.`,
+	"antigravity": `It covers every Antigravity session that reports, also one with a company
+account, because Antigravity does not say which account it uses.`,
+}
+
 // switchPersonal asks a person before anything about their own account is sent.
 func switchPersonal(ctx context.Context, service daemonv1.UsageService, on bool, name, org string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	req := &daemonv1.UsageServiceSetPersonalRequest{Org: org, Service: name, On: on}
@@ -375,17 +425,18 @@ func switchPersonal(ctx context.Context, service daemonv1.UsageService, on bool,
 			fmt.Fprintf(&to, "  %s\n", approvals.Shown(a.GetAddress()))
 		}
 		yes, err := approvals.Ask(stdin, out, fmt.Sprintf(`This also reports how you use your own account at %s to %s.
+%s
 
 For each session and day it sends how many tokens of each kind you used, your
-plan, the day, the time of the last use, and whether the count is complete. It sends no prompt, no answer,
-no code, and no name of a file, project or account.
+plan, the day, the time of the last use, and whether the count is complete. It
+sends no prompt, no answer, no code, and no name of a file, project or account.
 
 It goes to:
 %sWith it goes your work sign-in, %s, so they see that it is you.
-Your yes is for this sign-in and these addresses only. After a new sign-in or for
-another address you are asked again.
+Your yes is for this sign-in and these addresses only. After a new sign-in or
+for another address you are asked again.
 You can stop it at any time with: herdsman usage personal off %s --org %s
-`, approvals.Shown(name), at.GetOrg(), to.String(), at.GetEmail(), approvals.Shown(name), at.GetOrg()))
+`, approvals.Shown(name), at.GetOrg(), personalCovers[name], to.String(), at.GetEmail(), approvals.Shown(name), at.GetOrg()))
 		if err != nil {
 			return 0, err
 		}

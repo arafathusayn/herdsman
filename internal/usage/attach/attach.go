@@ -2,8 +2,9 @@
 // on this machine. It only computes: it reads and writes no file, and starts
 // nothing.
 //
-// The secret of the session is in the environment of the tool alone. It is in no
-// argument, no address and no settings, which other programs can show or log.
+// The secret of the session is in the environment of the tool alone, or for
+// Antigravity in a private file of its own. It is in no argument, no address and no
+// settings, which other programs can show or log.
 package attach
 
 import (
@@ -19,12 +20,16 @@ var (
 	ErrUnreadable   = errors.New("the settings that the tool is started with cannot be read")
 	ErrTool         = errors.New("this tool cannot report from here")
 	ErrMode         = errors.New("the tool is started in a mode that leaves settings out")
+	ErrLine         = errors.New("a repository or an administrator sets the tool's status line, and it stays as it is")
 )
 
 // Target is what the tool reports to.
 type Target struct {
 	URL  string // without a slash at the end
-	File string // where the settings of Claude Code go
+	File string // where the settings of Claude Code or Antigravity go
+	// SecretFile has the secret on one line while the session reports. The status
+	// line of Antigravity reads it, because its settings take no environment.
+	SecretFile string
 }
 
 // Found is what the person has set in the tool's own files.
@@ -32,6 +37,17 @@ type Found struct {
 	Telemetry  bool
 	StatusLine []byte // the JSON of the status line, empty when there is none
 	KeepLine   bool   // a repository or an administrator set a status line
+}
+
+// Reason is what may be shown of why a tool does not report: one of the errors of
+// this package, or a text for all others, which can have a path in them.
+func Reason(why string) string {
+	for _, err := range []error{ErrOwnTelemetry, ErrUnreadable, ErrMode, ErrLine} {
+		if why == err.Error() {
+			return why
+		}
+	}
+	return "its settings for reporting could not be made"
 }
 
 // Start is the arguments of a tool, without its program, and its environment.
@@ -58,6 +74,8 @@ func Attach(service string, s Start, found Found, to Target, readFile func(strin
 		args, settings, err = claude(s.Args, found, to, readFile)
 	case "codex":
 		args, err = codex(s.Args, to)
+	case "antigravity":
+		args, settings, err = antigravity(s.Args, found, to, readFile)
 	default:
 		err = fmt.Errorf("%w: %s", ErrTool, service)
 	}

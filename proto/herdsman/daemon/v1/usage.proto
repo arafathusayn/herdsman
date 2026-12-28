@@ -35,6 +35,28 @@ message UsageServiceStatusResponse {
   string settings_digest = 6;
   // This daemon only inspects: it answers questions, and records and sends nothing.
   bool inspecting = 7;
+  // The sessions that are not counted although their service is reported. Empty
+  // while usage is not reported.
+  repeated UsageUncounted not_counted = 8;
+  // The sessions that are counted, but whose tool has sent no numbers yet. That is
+  // usual at the beginning. When it lasts, the tool cannot send them.
+  repeated UsageSilent no_numbers_yet = 9;
+}
+
+// UsageSilent is a session whose tool has sent no numbers yet.
+message UsageSilent {
+  string service = 1;
+  string agent = 2;
+}
+
+// UsageUncounted says which sessions are not counted, and why.
+message UsageUncounted {
+  string service = 1;
+  // The agent that runs without being counted. Empty is all sessions of the service
+  // that the reason names.
+  string agent = 2;
+  // In plain words.
+  string reason = 3;
 }
 
 // UsageOrgStatus is the reporting to one organisation.
