@@ -32,7 +32,7 @@ type Store struct {
 	memberships map[linkKey]usage.Interval
 	links       map[linkKey]usage.Interval
 	clocks      map[string]time.Time // the end of each run of the Cloud's clock
-	run         string               // the one that goes on
+	run         usage.ClockRun       // the one that goes on
 	latest      time.Time            // the latest date that the Cloud has written
 }
 
@@ -58,19 +58,6 @@ func (s *Store) Date(now time.Time) time.Time {
 	return now
 }
 
-// Jump notes that the Cloud's clock jumped, and the name of the run that begins.
-func (s *Store) Jump(run string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.clocks == nil {
-		s.clocks = map[string]time.Time{}
-	}
-	if s.run != "" {
-		s.clocks[s.run] = s.latest
-	}
-	s.run, s.clocks[run] = run, time.Time{}
-}
-
 func set(s *Store, in *map[linkKey]usage.Interval, key linkKey, i usage.Interval) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -87,12 +74,14 @@ type change struct {
 	reports map[reportKey]usage.Kept
 	entries map[entryKey]usage.Entry
 	latest  time.Time
+	run     usage.ClockRun
+	ends    map[string]time.Time
 }
 
 func (s *Store) write(ctx context.Context, do func(*change) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	c := &change{s, map[reportKey]usage.Kept{}, map[entryKey]usage.Entry{}, s.latest}
+	c := &change{s, map[reportKey]usage.Kept{}, map[entryKey]usage.Entry{}, s.latest, s.run, maps.Clone(s.clocks)}
 	if err := do(c); err != nil {
 		return err
 	}
@@ -104,7 +93,7 @@ func (s *Store) write(ctx context.Context, do func(*change) error) error {
 	}
 	maps.Copy(s.reports, c.reports)
 	maps.Copy(s.entries, c.entries)
-	s.latest = c.latest
+	s.latest, s.run, s.clocks = c.latest, c.run, c.ends
 	return nil
 }
 
@@ -191,11 +180,24 @@ func (c *change) Link(project, repository string, generation int64) (usage.Inter
 }
 
 func (c *change) Clock(run string) (time.Time, bool, error) {
-	end, found := c.store.clocks[run]
+	end, found := c.ends[run]
 	return end, found, nil
 }
 
-func (c *change) Latest() (time.Time, string, error) { return c.latest, c.store.run, nil }
+func (c *change) Run() (usage.ClockRun, error) { return c.run, nil }
+
+func (c *change) BeginRun(run usage.ClockRun) error {
+	if c.ends == nil {
+		c.ends = map[string]time.Time{}
+	}
+	if c.run.Name != "" {
+		c.ends[c.run.Name] = c.latest
+	}
+	c.run, c.ends[run.Name] = run, time.Time{}
+	return nil
+}
+
+func (c *change) Latest() (time.Time, error) { return c.latest, nil }
 
 func (c *change) SetLatest(at time.Time) error {
 	if at.After(c.latest) {

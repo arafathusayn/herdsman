@@ -21,14 +21,23 @@ const hour = time.Hour
 type cloud struct {
 	*usage.Projects
 	*memory.Store
-	now time.Time
-	err error
+	now   time.Time
+	err   error
+	boots int
+}
+
+// jump begins a run of the Cloud's clock, as after a boot.
+func (c *cloud) jump(run string) {
+	c.boots++
+	if err := c.Start(ctx, usage.ClockReading{Boot: fmt.Sprint(c.boots), Wall: c.now}, run); err != nil {
+		panic(err)
+	}
 }
 
 func newCloud() *cloud {
 	c := &cloud{Store: &memory.Store{}, now: monday.Add(20 * hour)}
 	c.Projects = usage.NewProjects(c.Store, func() (time.Time, error) { return c.now, c.err })
-	c.Jump("c")
+	c.jump("c")
 	c.SetMembership("p", "ann", 1, usage.Interval{From: monday.Add(6 * hour)})
 	c.SetLink("p", "r", 1, usage.Interval{From: monday.Add(6 * hour)})
 	return c
@@ -397,7 +406,7 @@ func TestTheCloudsClockIsSetForward(t *testing.T) {
 	kept := with(since("c", 10*hour, 0, 30*time.Minute), slow)
 	c.now = monday.Add(10*hour + 30*time.Minute)
 	c.want(t, usage.Accepted, kept)
-	c.Jump("right")
+	c.jump("right")
 	c.SetLink("p", "r", 1, usage.Interval{From: monday.Add(6 * hour), To: monday.Add(12 * hour)})
 	c.now = monday.Add(14 * hour)
 	// Truly it is a minute after noon, and by the old sample four minutes before.
@@ -414,58 +423,158 @@ func TestTheCloudsClockIsSetForward(t *testing.T) {
 }
 
 // Work of ten past twelve is accepted, and then somebody sets the clock back by an hour.
-// What happens after that has no date before the work.
+// What happens after that has no date before the work. The person, the repository or both
+// change the project, and each alone keeps the work where it was.
 func TestTheCloudsClockIsSetBack(t *testing.T) {
-	c := newCloud()
 	noon := monday.Add(12 * hour)
-	c.now = noon.Add(12 * time.Minute)
-	at := 12*hour + 10*time.Minute
-	c.want(t, usage.Accepted, work(at, at, 100))
-	offline := with(work(at, at, 7), func(r *usage.Record) { r.Session = "offline" })
-	after := with(work(at+10*time.Minute, at+10*time.Minute, 9), func(r *usage.Record) { r.Session = "after" })
-	c.Jump("d")
+	since := usage.Interval{From: monday.Add(6 * hour)}
+	for _, moved := range []struct {
+		name               string
+		person, repository bool
+	}{{"the person", true, false}, {"the repository", false, true}, {"both", true, true}} {
+		t.Run(moved.name, func(t *testing.T) {
+			c := newCloud()
+			if !moved.person {
+				c.SetMembership("q", "ann", 1, since)
+			}
+			if !moved.repository {
+				c.SetLink("q", "r", 1, since)
+			}
+			c.now = noon.Add(12 * time.Minute)
+			at := 12*hour + 10*time.Minute
+			c.want(t, usage.Accepted, work(at, at, 100))
+			offline := with(work(at, at, 7), func(r *usage.Record) { r.Session = "offline" })
+			after := with(work(at+10*time.Minute, at+10*time.Minute, 9), func(r *usage.Record) { r.Session = "after" })
+			c.jump("d")
 
-	// At half past eleven by the clock, bob becomes admin and the repository moves.
-	c.now = noon.Add(-30 * time.Minute)
-	term, link, member := c.Date(c.now), c.Date(c.now), c.Date(c.now)
-	c.SetLink("p", "r", 1, usage.Interval{From: monday.Add(6 * hour), To: link})
-	c.SetLink("q", "r", 1, usage.Interval{From: link})
-	c.SetMembership("p", "ann", 1, usage.Interval{From: monday.Add(6 * hour), To: member})
-	c.SetMembership("q", "ann", 1, usage.Interval{From: member})
-	if _, err := c.Accept(ctx, mac, []usage.Record{offline}); !errors.Is(err, usage.ErrClock) {
-		t.Errorf("work without a time: %v", err)
-	}
-	if got, err := c.Sample(ctx); !errors.Is(err, usage.ErrClock) || got != (usage.Sample{}) {
-		t.Errorf("a sample without a time: %v, %v", got, err)
-	}
+			// At half past eleven by the clock, bob becomes admin and the project changes.
+			c.now = noon.Add(-30 * time.Minute)
+			term := c.Date(c.now)
+			if moved.person {
+				date := c.Date(c.now)
+				c.SetMembership("p", "ann", 1, usage.Interval{From: since.From, To: date})
+				c.SetMembership("q", "ann", 1, usage.Interval{From: date})
+			}
+			if moved.repository {
+				date := c.Date(c.now)
+				c.SetLink("p", "r", 1, usage.Interval{From: since.From, To: date})
+				c.SetLink("q", "r", 1, usage.Interval{From: date})
+			}
+			if _, err := c.Accept(ctx, mac, []usage.Record{offline}); !errors.Is(err, usage.ErrClock) {
+				t.Errorf("work without a time: %v", err)
+			}
+			if got, err := c.Sample(ctx); !errors.Is(err, usage.ErrClock) || got != (usage.Sample{}) {
+				t.Errorf("a sample without a time: %v, %v", got, err)
+			}
 
-	c.now = noon.Add(hour)
-	inQ := func(r *usage.Record) { r.Project = "q" }
-	c.want(t, usage.Outside, with(offline, inQ))
-	c.want(t, usage.Accepted, offline)
-	c.want(t, usage.Stale, after)
-	c.want(t, usage.Stale, with(after, inQ))
-	fresh, err := c.Sample(ctx)
-	if err != nil || fresh != (usage.Sample{Clock: "d", Server: c.now}) {
-		t.Fatalf("a fresh sample: %v, %v", fresh, err)
-	}
-	c.now = noon.Add(2 * hour)
-	c.want(t, usage.Accepted, with(work(milli(1), hour/2, 50), func(r *usage.Record) { r.Project, r.Run, r.Sample = "q", "2", fresh }))
+			c.now = noon.Add(hour)
+			inQ := func(r *usage.Record) { r.Project = "q" }
+			c.want(t, usage.Outside, with(offline, inQ))
+			c.want(t, usage.Accepted, offline)
+			c.want(t, usage.Stale, after)
+			c.want(t, usage.Stale, with(after, inQ))
+			fresh, err := c.Sample(ctx)
+			if err != nil || fresh != (usage.Sample{Clock: "d", Server: c.now}) {
+				t.Fatalf("a fresh sample: %v, %v", fresh, err)
+			}
+			c.now = noon.Add(2 * hour)
+			later := with(work(milli(1), hour/2, 50), func(r *usage.Record) { r.Run, r.Sample = "2", fresh })
+			c.want(t, usage.Outside, later)
+			c.want(t, usage.Accepted, with(later, inQ))
 
-	bob := usage.Filter{Owner: "bob", Projects: map[string]time.Time{"p": term, "q": term}}
-	got, err := c.Ask(ctx, "", usage.Question{May: bob, In: week})
-	if err != nil || fmt.Sprint(got) != "[{q [{ann [{claude company map[total:50] true}] 0}] [{claude company map[total:50] true}]}]" {
-		t.Errorf("bob sees %v, %v", got, err)
+			bob := usage.Filter{Owner: "bob", Projects: map[string]time.Time{"p": term, "q": term}}
+			got, err := c.Ask(ctx, "", usage.Question{May: bob, In: week})
+			if err != nil || fmt.Sprint(got) != "[{q [{ann [{claude company map[total:50] true}] 0}] [{claude company map[total:50] true}]}]" {
+				t.Errorf("bob sees %v, %v", got, err)
+			}
+			if got := c.total(t, "p"); got != 107 {
+				t.Errorf("a Platform Admin sees %d", got)
+			}
+		})
 	}
-	if got := c.total(t, "p"); got != 107 {
-		t.Errorf("a Platform Admin sees %d", got)
+}
+
+func TestWhetherARunGoesOn(t *testing.T) {
+	begun := usage.ClockReading{Boot: "1", Wall: monday, Elapsed: hour}
+	later := func(boot string, wall, elapsed time.Duration) usage.ClockReading {
+		return usage.ClockReading{Boot: boot, Wall: monday.Add(wall), Elapsed: elapsed}
+	}
+	for _, c := range []struct {
+		name string
+		now  usage.ClockReading
+		want bool
+	}{
+		{"at once", begun, true},
+		{"a day later", later("1", 24*hour, 25*hour), true},
+		{"a minute forward", later("1", 24*hour+time.Minute, 25*hour), true},
+		{"a minute back", later("1", 24*hour-time.Minute, 25*hour), true},
+		{"more than a minute forward", later("1", 24*hour+time.Minute+1, 25*hour), false},
+		{"more than a minute back", later("1", 24*hour-time.Minute-1, 25*hour), false},
+		{"a time of day that looks plausible", later("1", hour, 3*hour), false},
+		{"a boot, and all else is the same", later("2", 24*hour, 25*hour), false},
+		{"a computer without a clock of its own, after a boot", later("2", 0, hour), false},
+		{"an elapsed time that goes back", later("1", -hour/2, hour/2), false},
+		{"an unknown boot", later("", 24*hour, 25*hour), false},
+		{"the end of all times", usage.ClockReading{Boot: "1", Wall: time.Unix(1<<61, 0), Elapsed: 1<<63 - 1}, false},
+		{"the start of all times", usage.ClockReading{Boot: "1", Wall: time.Time{}, Elapsed: 1<<63 - 1}, false},
+	} {
+		if got := usage.SameRun(begun, c.now); got != c.want {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+	if none := (usage.ClockReading{Wall: monday}); usage.SameRun(none, none) {
+		t.Error("a computer that does not name its boot has the same run")
+	}
+}
+
+// Corrections of half a minute each are too small to see. Together they end the run.
+func TestSmallCorrectionsAddUp(t *testing.T) {
+	c := newCloud()
+	start := func(correction, elapsed time.Duration, fresh string) string {
+		t.Helper()
+		if err := c.Start(ctx, usage.ClockReading{Boot: "x", Wall: c.now.Add(elapsed + correction), Elapsed: elapsed}, fresh); err != nil {
+			t.Fatal(err)
+		}
+		got, err := c.Sample(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Clock
+	}
+	got := []string{start(0, 0, "0"), start(-30*time.Second, hour, "1"), start(-60*time.Second, 2*hour, "2"), start(-90*time.Second, 3*hour, "3")}
+	if fmt.Sprint(got) != "[0 0 0 3]" {
+		t.Errorf("the runs are %v", got)
+	}
+}
+
+func TestANameOfARunIsUsedOnce(t *testing.T) {
+	c := newCloud()
+	c.jump("d")
+	for _, fresh := range []string{"", "c", "d", "\x07"} {
+		if err := c.Start(ctx, usage.ClockReading{Boot: "x", Wall: monday}, fresh); err == nil {
+			t.Errorf("%q is taken", fresh)
+		}
+	}
+	if got, err := c.Sample(ctx); err != nil || got.Clock != "d" {
+		t.Errorf("the run is %v, %v", got, err)
+	}
+}
+
+// Before the first run nobody knows whether the clock went on evenly.
+func TestWithoutARunThereIsNoTime(t *testing.T) {
+	p := usage.NewProjects(&memory.Store{}, func() (time.Time, error) { return monday, nil })
+	if _, err := p.Sample(ctx); !errors.Is(err, usage.ErrClock) {
+		t.Errorf("a sample: %v", err)
+	}
+	if _, err := p.Accept(ctx, mac, nil); !errors.Is(err, usage.ErrClock) {
+		t.Errorf("work: %v", err)
 	}
 }
 
 // A clock can jump before the Cloud has written any date. Nothing dated by it is certain.
 func TestARunWithoutAnyDateIsOver(t *testing.T) {
 	c := newCloud()
-	c.Jump("d")
+	c.jump("d")
 	c.want(t, usage.Stale, work(9*hour, 10*hour, 5))
 }
 
@@ -480,7 +589,8 @@ func TestWorkOfTheMomentOfATermIsNotShown(t *testing.T) {
 	}
 }
 
-// Somebody sets the Cloud's clock again and again, also back. In between the repository
+// The Cloud starts again and again, sometimes after a boot, and sometimes somebody set its
+// clock before, also back. In between the repository
 // moves and bob becomes admin, computers work and send, and the Cloud answers. The true
 // order is the judge.
 func TestNoJumpOfTheCloudsClockGivesWorkAway(t *testing.T) {
@@ -495,6 +605,7 @@ func TestNoJumpOfTheCloudsClockGivesWorkAway(t *testing.T) {
 		var (
 			truth            = map[string]done{}
 			moved, appointed bool
+			booted, boot     = now, 100
 			term             time.Time
 			sample           usage.Sample
 			answered         time.Time
@@ -519,12 +630,28 @@ func TestNoJumpOfTheCloudsClockGivesWorkAway(t *testing.T) {
 				waiting = nil
 			}
 		)
+		clock()
+		if err := c.Start(ctx, usage.ClockReading{Boot: fmt.Sprint(boot), Wall: c.now}, "run"); err != nil {
+			t.Fatal(err)
+		}
 		for i := range 60 {
 			now = now.Add(span(8 * time.Minute))
 			switch rng.IntN(12) {
 			case 0:
-				wrong = span(hour) - 30*time.Minute
-				c.Jump(fmt.Sprint(i))
+				before := wrong
+				switch rng.IntN(3) {
+				case 0: // The least that can be seen, up to half an hour.
+					wrong = time.Duration(rng.IntN(31)-15) * (2 * time.Minute)
+				case 1:
+					booted, boot = now, boot+1
+				}
+				clock()
+				if err := c.Start(ctx, usage.ClockReading{Boot: fmt.Sprint(boot), Wall: c.now, Elapsed: now.Sub(booted)}, fmt.Sprint("run ", i)); err != nil {
+					t.Fatal(err)
+				}
+				if now != booted && wrong == before {
+					seen["an ordinary start"]++
+				}
 			case 1:
 				if !moved {
 					at := c.Date(clock())
@@ -586,7 +713,7 @@ func TestNoJumpOfTheCloudsClockGivesWorkAway(t *testing.T) {
 		}
 		seen["bob"] += int(rows)
 	}
-	for _, want := range []string{"p accepted", "q accepted", "p outside", "q outside", "p stale", "q stale", "no time", "bob"} {
+	for _, want := range []string{"p accepted", "q accepted", "p outside", "q outside", "p stale", "q stale", "no time", "bob", "an ordinary start"} {
 		if seen[want] == 0 {
 			t.Errorf("no work is %s: %v", want, seen)
 		}
@@ -596,7 +723,7 @@ func TestNoJumpOfTheCloudsClockGivesWorkAway(t *testing.T) {
 func TestTwoClocksOfTheCloudInOneSeriesAreSetAside(t *testing.T) {
 	c := newCloud()
 	c.want(t, usage.Accepted, work(9*hour, 10*hour, 5))
-	c.Jump("d")
+	c.jump("d")
 	c.want(t, usage.Accepted, with(work(9*hour, 10*hour, 5), func(r *usage.Record) { r.Sample.Clock = "d" }))
 	got, err := c.Ask(ctx, "p", usage.Question{May: all, In: week})
 	if err != nil || fmt.Sprint(got) != "[{p [{ann [] 1}] []}]" {

@@ -220,8 +220,14 @@ type Place interface {
 	// or one more than the latest date so far when the clock is not after that. The date
 	// is the latest one then.
 	Date(now time.Time) time.Time
-	// Jump notes that the Cloud's clock jumped, and the name of the run that begins.
-	Jump(run string)
+}
+
+// begin begins a run of the Cloud's clock, as after a boot.
+func begin(t *testing.T, s usage.ProjectStore, run string) {
+	t.Helper()
+	if err := usage.NewProjects(s, nil).Start(context.Background(), usage.ClockReading{Boot: run, Wall: Monday}, run); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func late() (time.Time, error) { return Monday.Add(23 * time.Hour), nil }
@@ -333,7 +339,7 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 		s, reopen := fresh(t)
 		s.SetMembership("p", "ann", 1, usage.Interval{From: Monday})
 		s.SetLink("p", "r", 1, usage.Interval{From: Monday})
-		s.Jump("c")
+		begin(t, s, "c")
 		record := func(input, output int64) []usage.Record {
 			return []usage.Record{{
 				Series: base.Series, Account: usage.Personal, Sample: base.Sample, First: time.Hour, Last: 2 * time.Hour,
@@ -441,9 +447,14 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 		look := func() (c clock) {
 			t.Helper()
 			if err := s.WriteProjects(ctx, func(tx usage.ProjectTx) (err error) {
-				if c.latest, c.run, err = tx.Latest(); err != nil {
+				if c.latest, err = tx.Latest(); err != nil {
 					return err
 				}
+				run, err := tx.Run()
+				if err != nil {
+					return err
+				}
+				c.run = run.Name
 				if c.end, c.known, err = tx.Clock("c"); err != nil {
 					return err
 				}
@@ -460,7 +471,7 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 				if err := tx.SetLatest(to); err != nil {
 					return err
 				}
-				if got, _, err := tx.Latest(); err != nil || got.Before(to) {
+				if got, err := tx.Latest(); err != nil || got.Before(to) {
 					t.Errorf("a change does not see its own date: %v, %v", got, err)
 				}
 				return end
@@ -477,7 +488,7 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 				s = reopen()
 			}
 		}
-		s.Jump("c")
+		begin(t, s, "c")
 		move(at(9), nil)
 		check(at(9), "c", time.Time{})
 		move(at(12), errStop)
@@ -486,7 +497,7 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 			t.Errorf("the date is %v", got)
 		}
 		check(at(10), "c", time.Time{})
-		s.Jump("d")
+		begin(t, s, "d")
 		check(at(10), "d", at(10))
 		// The clock stands still, and then it was set back.
 		for i, now := range []time.Time{at(10), at(8), at(10)} {
@@ -521,11 +532,167 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 		}
 		check(at(11), "d", at(10))
 	})
+	t.Run("a run of the clock is kept as it began", func(t *testing.T) {
+		s, reopen := fresh(t)
+		look := func() (now usage.ClockRun, ends string) {
+			t.Helper()
+			if err := s.WriteProjects(ctx, func(tx usage.ProjectTx) (err error) {
+				for _, name := range []string{"a", "b"} {
+					end, found, err := tx.Clock(name)
+					if err != nil {
+						return err
+					}
+					ends += fmt.Sprint(name, " ", found, " ", end.UTC().Format("15:04:05.000"), " ")
+				}
+				now, err = tx.Run()
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return now, ends
+		}
+		check := func(want usage.ClockRun, ends string) {
+			t.Helper()
+			for range 2 {
+				got, gotEnds := look()
+				if got.Name != want.Name || got.Begun.Boot != want.Begun.Boot || !got.Begun.Wall.Equal(want.Begun.Wall) || got.Begun.Elapsed != want.Begun.Elapsed || gotEnds != ends {
+					t.Errorf("%+v, %s\nwant %+v, %s", got, gotEnds, want, ends)
+				}
+				s = reopen()
+			}
+		}
+		a := usage.ClockRun{Name: "a", Begun: usage.ClockReading{Boot: "1", Wall: Monday.Add(time.Hour + time.Millisecond), Elapsed: 90*time.Minute + time.Millisecond}}
+		b := usage.ClockRun{Name: "b", Begun: usage.ClockReading{Boot: "2", Wall: Monday, Elapsed: 0}}
+		none := "false 00:00:00.000 "
+		check(usage.ClockRun{}, "a "+none+"b "+none)
+		change := func(run usage.ClockRun, date time.Time, end error) {
+			t.Helper()
+			if err := s.WriteProjects(ctx, func(tx usage.ProjectTx) error {
+				if err := tx.BeginRun(run); err != nil {
+					return err
+				}
+				if got, err := tx.Run(); err != nil || got.Name != run.Name {
+					t.Errorf("a change does not see its own run: %+v, %v", got, err)
+				}
+				if err := tx.SetLatest(date); err != nil { // This date is of the new run.
+					return err
+				}
+				return end
+			}); !errors.Is(err, end) {
+				t.Fatal(err)
+			}
+		}
+		change(a, Monday.Add(9*time.Hour+time.Millisecond), nil)
+		check(a, "a true 00:00:00.000 b "+none)
+		change(b, Monday.Add(10*time.Hour), errStop)
+		check(a, "a true 00:00:00.000 b "+none)
+		change(b, Monday.Add(10*time.Hour), nil)
+		check(b, "a true 09:00:00.001 b true 00:00:00.000 ")
+	})
+	t.Run("a restart does not move work behind a change of rights", func(t *testing.T) {
+		for _, c := range []struct {
+			name  string
+			boot  string
+			wrong time.Duration // how far the clock was set while the Cloud was stopped
+			run   string
+			work  usage.Verdict
+		}{
+			{"nothing happened", "1", 0, "a", usage.Accepted},
+			{"the clock was set back", "1", -65 * time.Minute, "b", usage.Stale},
+			{"the clock was set forward", "1", 5 * time.Minute, "b", usage.Stale},
+			{"the computer was booted", "2", 0, "b", usage.Stale},
+		} {
+			s, reopen := fresh(t)
+			s.SetMembership("p", "ann", 1, usage.Interval{From: Monday})
+			s.SetLink("p", "r", 1, usage.Interval{From: Monday})
+			at := func(minutes int) time.Time { return Monday.Add(10*time.Hour + time.Duration(minutes)*time.Minute) }
+			now := at(0)
+			start := func(boot, fresh string, elapsed time.Duration) *usage.Projects {
+				t.Helper()
+				p := usage.NewProjects(s, func() (time.Time, error) { return now, nil })
+				if err := p.Start(ctx, usage.ClockReading{Boot: boot, Wall: now, Elapsed: elapsed}, fresh); err != nil {
+					t.Fatal(err)
+				}
+				return p
+			}
+			first := start("1", "a", time.Hour)
+			sample, err := first.Sample(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			now = at(1)
+			s.Date(now)
+
+			// The Cloud is stopped. ann works at 12:10, and at 12:20 it starts again.
+			s = reopen()
+			now = at(140).Add(c.wrong)
+			again := start(c.boot, "b", time.Hour+140*time.Minute)
+			now = at(155).Add(c.wrong)
+			term := s.Date(now)
+			now = at(300)
+			record := usage.Record{Series: base.Series, Account: usage.Company, Sample: sample, First: 130 * time.Minute, Last: 130 * time.Minute}
+			if got, err := again.Accept(ctx, base.Source, []usage.Record{record}); err != nil || got[0] != c.work {
+				t.Errorf("%s: the work is %v, %v", c.name, got, err)
+			}
+			if got, err := again.Sample(ctx); err != nil || got.Clock != c.run {
+				t.Errorf("%s: the run is %s, %v", c.name, got.Clock, err)
+			}
+			may := usage.Filter{Projects: map[string]time.Time{"p": term}}
+			if got, err := again.Ask(ctx, "", usage.Question{May: may, In: days(0, 1)}); err != nil || len(got) != 0 {
+				t.Errorf("%s: work from before the term is shown: %v, %v", c.name, got, err)
+			}
+		}
+	})
+	t.Run("a request without effect moves no date", func(t *testing.T) {
+		s, reopen := fresh(t)
+		s.SetMembership("p", "ann", 1, usage.Interval{From: Monday})
+		s.SetLink("p", "r", 1, usage.Interval{From: Monday})
+		now := Monday.Add(9 * time.Hour)
+		projects := func() *usage.Projects {
+			return usage.NewProjects(s, func() (time.Time, error) { return now, nil })
+		}
+		begin(t, s, "c")
+		kept := usage.Record{Series: base.Series, Account: usage.Company, Sample: usage.Sample{Clock: "c", Server: Monday}, First: time.Hour, Last: 2 * time.Hour}
+		refused := kept
+		refused.Session, refused.Link = "t", 9
+		unreadable := kept
+		unreadable.Session = ""
+		if got, err := projects().Accept(ctx, base.Source, []usage.Record{kept}); err != nil || got[0] != usage.Accepted {
+			t.Fatal(got, err)
+		}
+		// The clock is ten years ahead for a while.
+		now = now.AddDate(10, 0, 0)
+		begin(t, s, "ahead")
+		for name, records := range map[string][]usage.Record{"nothing": nil, "refused": {refused}, "unreadable": {unreadable}, "a repeat": {kept}, "all": {kept, refused, unreadable}} {
+			if _, err := projects().Accept(ctx, base.Source, records); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			s = reopen()
+			var latest time.Time
+			if err := s.WriteProjects(ctx, func(tx usage.ProjectTx) (err error) { latest, err = tx.Latest(); return err }); err != nil || !latest.Equal(Monday.Add(9*time.Hour)) {
+				t.Errorf("%s: the latest date is %v, %v", name, latest, err)
+			}
+		}
+		now = Monday.Add(10 * time.Hour)
+		begin(t, s, "right")
+		if got, err := projects().Sample(ctx); err != nil || got.Clock != "right" {
+			t.Errorf("a sample after the clock is right again: %+v, %v", got, err)
+		}
+		// A larger snapshot of the same series is a change.
+		more := kept
+		more.Last = 150 * time.Minute
+		if got, err := projects().Accept(ctx, base.Source, []usage.Record{more}); err != nil || got[0] != usage.Accepted {
+			t.Errorf("more work: %v, %v", got, err)
+		}
+		if got := s.Date(Monday); !got.Equal(now.Add(time.Millisecond)) {
+			t.Errorf("a change of rights after it has the date %v", got)
+		}
+	})
 	t.Run("changes at the same time lose nothing", func(t *testing.T) {
 		s := fresh.one(t)
 		s.SetMembership("p", "ann", 1, usage.Interval{From: Monday})
 		s.SetLink("p", "r", 1, usage.Interval{From: Monday})
-		s.Jump("c")
+		begin(t, s, "c")
 		projects := usage.NewProjects(s, late)
 		together(20, func(i int) {
 			verdicts, err := projects.Accept(ctx, base.Source, []usage.Record{{

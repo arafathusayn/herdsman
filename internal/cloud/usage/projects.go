@@ -2,7 +2,6 @@ package usage
 
 import (
 	"context"
-	"errors"
 	"maps"
 	"slices"
 	"time"
@@ -176,14 +175,14 @@ const (
 	Late Verdict = "late"
 	// Ahead is work after now, so the times are not from one unbroken run.
 	Ahead Verdict = "ahead"
-	// Stale is work that the Cloud cannot date for certain: its own clock jumped between
-	// the sample and the end of the work, or it does not know the run of that clock. This
+	// Stale is work that the Cloud cannot date for certain: another run of its own
+	// clock began between the sample and the end of the work, or it does not know the run. This
 	// is said before any other reason but Unreadable. Older work of the same run can still
 	// count.
 	//
 	// The computer takes a fresh sample and begins another run with it. It never gives
 	// refused work another date. While the Cloud does not know the time, it gives no
-	// sample, so a fresh one is not stale until the next jump.
+	// sample, so a fresh one is not stale until the next run.
 	Stale Verdict = "stale"
 )
 
@@ -196,26 +195,32 @@ func (i Interval) covers(first, last time.Time) bool {
 
 // Past gives the intervals as the Cloud's own dates have them, also those that ended.
 //
-// The dates that the Cloud writes never go backwards, and this holds for all of it: the
-// start and the end of a membership, of a link and of a term as admin, and the time by
-// which work was accepted. A change that is made while the Cloud's clock is not after the
-// latest date gets a date one millisecond after that. So each change is dated after all
-// changes and all accepted work before it, whatever the clock shows. While the clock is
-// behind the latest date, nobody knows the time. Then there is no sample, and no work is
-// accepted.
+// The dates that the Cloud writes never go backwards, and this holds for all of it. There
+// are two kinds:
+//
+//   - A change of rights is the start or the end of a membership, of a link or of a term as
+//     admin. Each gets a date of its own, after every date before it: the time of the
+//     clock, or one millisecond after the latest date when the clock is not after that.
+//   - An acceptance only gives a lower bound for later dates. Its time is not before the
+//     latest date, and can be the same millisecond as that of another acceptance.
+//
+// So each change of rights is dated after all work that was accepted before it, whatever
+// the clock shows. While the clock is behind the latest date, nobody knows the time. Then
+// there is no sample, and no work is accepted.
 //
 // The time in a sample is only given and not written. That is why a sample has the run of
 // the clock.
 type Past interface {
 	Membership(project, person string, generation int64) (Interval, bool, error)
 	Link(project, repository string, generation int64) (Interval, bool, error)
-	// Clock gives the end of a run of the Cloud's clock: the latest date that the Cloud
-	// had written when somebody noticed that the clock jumped. It is zero for the run that
-	// goes on. A run goes on over a restart when the time went on plausibly.
+	// Clock gives the end of a run of the Cloud's clock: the latest date that the Cloud had
+	// written before the next run began. It is zero for the run that goes on, and also for
+	// one in which no date was written, so only Run says which one goes on.
 	//
-	// It is not found only when there never was such a run. A store that cannot tell gives
-	// an error, and the computer sends the same records again. A run is kept for 38 days
-	// after its end, which is as long as its work can come.
+	// Not found is an answer for good: there never was such a run, or it ended more than 38
+	// days ago and the store removed it. No work of it can count any more. A store that
+	// cannot tell at the moment gives an error, and the computer sends the same records
+	// again.
 	Clock(run string) (end time.Time, found bool, err error)
 }
 
@@ -235,33 +240,15 @@ type ProjectTx interface {
 	Past
 	Entry(Source, Series) (Entry, bool, error)
 	PutEntry(Entry) error
-	// Latest gives the latest date that the Cloud has written for anything, and the run of
-	// its clock that goes on. SetLatest notes a later one, and an earlier one has no
-	// effect. It is one date for the whole Cloud, and everything that writes a date reads
-	// and moves it in the same change.
-	Latest() (at time.Time, run string, err error)
+	// Latest gives the latest date that the Cloud has written for anything. SetLatest notes
+	// a later one, and an earlier one has no effect. It is one date for the whole Cloud,
+	// and everything that writes a date reads and moves it in the same change.
+	Latest() (time.Time, error)
 	SetLatest(at time.Time) error
-}
-
-// ErrClock says that the Cloud's clock is behind a date that the Cloud has written, so
-// nobody knows the time. Nothing is wrong with what was sent: it can come again later.
-// After several changes in one millisecond, that is some milliseconds later.
-var ErrClock = errors.New("usage: the clock of the Cloud is behind its own dates")
-
-// time gives the Cloud's time and the run of its clock, if the time is known.
-func (p *Projects) time(tx ProjectTx) (time.Time, string, error) {
-	now, err := p.now()
-	if err != nil {
-		return time.Time{}, "", err
-	}
-	latest, run, err := tx.Latest()
-	if err != nil {
-		return time.Time{}, "", err
-	}
-	if cut(now).Before(latest) {
-		return time.Time{}, "", ErrClock
-	}
-	return now, run, nil
+	// Run gives the run of the Cloud's clock that goes on. It is empty before the first.
+	// BeginRun ends it at the latest date and begins another one.
+	Run() (ClockRun, error)
+	BeginRun(ClockRun) error
 }
 
 // Projects has the rules for work in projects.
@@ -274,21 +261,6 @@ type Projects struct {
 // but an error after a jump, for as long as nobody knows the time.
 func NewProjects(store ProjectStore, now func() (time.Time, error)) *Projects {
 	return &Projects{store, now}
-}
-
-// Sample is what an answer of the Cloud says about its time. The computer adds how long
-// the request took. While nobody knows the time, it is an ErrClock.
-func (p *Projects) Sample(ctx context.Context) (Sample, error) {
-	var out Sample
-	err := p.store.WriteProjects(ctx, func(tx ProjectTx) error {
-		now, run, err := p.time(tx)
-		out = Sample{Clock: run, Server: cut(now)}
-		return err
-	})
-	if err != nil {
-		return Sample{}, err
-	}
-	return out, nil
 }
 
 // Accept decides about each record that a computer sent, and keeps the accepted ones,
@@ -305,10 +277,6 @@ func (p *Projects) Accept(ctx context.Context, from Source, records []Record) ([
 	err := p.store.WriteProjects(ctx, func(tx ProjectTx) error {
 		now, run, err := p.time(tx)
 		if err != nil {
-			return err
-		}
-		// No accepted work begins after this, so every later change has a later date.
-		if err := tx.SetLatest(cut(now)); err != nil {
 			return err
 		}
 		for i, record := range records {
@@ -342,12 +310,22 @@ func accept(tx ProjectTx, now time.Time, run string, e Entry, earliest time.Time
 	case verdict != Accepted:
 		return verdict, nil
 	case !found:
-		return Accepted, tx.PutEntry(e)
+		return Accepted, put(tx, now, e)
 	}
 	if joined := kept.join(e); !joined.same(kept) {
-		return Accepted, tx.PutEntry(joined)
+		return Accepted, put(tx, now, joined)
 	}
 	return Accepted, nil
+}
+
+// put keeps an entry. No work in it begins after now, so every later change of rights has a
+// later date. Only what is kept needs this: if a request without effect moved the date, one
+// while the clock is far ahead would stop everything after it is set right.
+func put(tx ProjectTx, now time.Time, e Entry) error {
+	if err := tx.SetLatest(cut(now)); err != nil {
+		return err
+	}
+	return tx.PutEntry(e)
 }
 
 // decide compares the time of the last work with now by the bound that is better for the
