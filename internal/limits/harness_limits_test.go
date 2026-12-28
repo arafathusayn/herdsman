@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/agenttest"
 	"github.com/arafathusayn/herdsman/internal/sys"
 )
 
@@ -110,7 +111,7 @@ func TestMain(m *testing.M) {
 	sum := sha256.Sum256(data)
 	limitsBinSHA = hex.EncodeToString(sum[:])
 	limitsBinSize = int64(len(data))
-	code := m.Run()
+	code := agenttest.Main(m)
 	_ = os.RemoveAll(binDir)
 	os.Exit(code)
 }
@@ -336,8 +337,8 @@ func (l *lockedBuffer) String() string {
 }
 
 type repeatEnv struct {
-	root, home, tmp, bin, repo, runDir string
-	out                                *lockedBuffer
+	root, home, tmp, bin, repo string
+	out                        *lockedBuffer
 }
 
 func makeShortRoot() (string, error) {
@@ -364,15 +365,18 @@ func newRepeatEnv(t testing.TB) *repeatEnv {
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	r := &repeatEnv{
 		root: root, home: filepath.Join(root, "h"), tmp: filepath.Join(root, "t"),
-		bin: filepath.Join(root, "b"), repo: filepath.Join(root, "repo"), runDir: filepath.Join(root, "run"),
+		bin: filepath.Join(root, "b"), repo: filepath.Join(root, "repo"),
 		out: &lockedBuffer{},
 	}
-	for _, d := range []string{r.home, r.tmp, r.bin, r.repo, r.runDir,
+	for _, d := range []string{r.home, r.tmp, r.bin, r.repo,
 		filepath.Join(r.home, ".config"), filepath.Join(r.home, ".local", "state"),
 		filepath.Join(r.home, ".codex")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := os.MkdirAll(filepath.Join(r.home, "run"), 0o700); err != nil {
+		t.Fatal(err)
 	}
 	if git, err := exec.LookPath("git"); err == nil {
 		_ = os.Symlink(git, filepath.Join(r.bin, "git"))
@@ -479,6 +483,8 @@ func loadOptions() (options, error) {
 	o.runID = os.Getenv("LIMITS_RUN_ID")
 	if o.runID == "" {
 		o.runID = fmt.Sprintf("run-%d-%d", time.Now().UnixNano(), os.Getpid())
+	} else if strings.ContainsAny(o.runID, "/\\") || o.runID == "." || o.runID == ".." || filepath.Base(o.runID) != o.runID {
+		return o, fmt.Errorf("LIMITS_RUN_ID: %q", o.runID)
 	}
 	o.runDir = filepath.Join(o.out, o.runID)
 	if err := os.MkdirAll(o.runDir, 0o755); err != nil {
@@ -888,6 +894,9 @@ func runRepeat(t *testing.T, spec scenarioSpec, rep int, opts options, r *repeat
 				}
 			}
 			if fx.barrier != nil && fx.barrier(r.out.String()) {
+				if s, err := sys.Tree(proc.pid); err == nil {
+					samples = append(samples, s)
+				}
 				barrierMet = true
 				break
 			}
@@ -990,20 +999,22 @@ func runRepeat(t *testing.T, spec scenarioSpec, rep int, opts options, r *repeat
 				art.Status, art.Error = "error", err.Error()
 				break
 			}
-			if time.Since(windowStart) >= opts.window {
+			remaining := opts.window - time.Since(windowStart)
+			if remaining <= 0 {
 				break
 			}
-			if !sleepContext(ctx, time.Second) {
+			if !sleepContext(ctx, min(time.Second, remaining)) {
 				timeout()
 				break
 			}
 			continue
 		}
 		samples = append(samples, s)
-		if time.Since(windowStart) >= opts.window {
+		remaining := opts.window - time.Since(windowStart)
+		if remaining <= 0 {
 			break
 		}
-		if !sleepContext(ctx, time.Second) {
+		if !sleepContext(ctx, min(time.Second, remaining)) {
 			timeout()
 			break
 		}
@@ -1013,9 +1024,15 @@ func runRepeat(t *testing.T, spec scenarioSpec, rep int, opts options, r *repeat
 			art.Status, art.Error = "error", fmt.Sprintf("exited during window: %v: %s", err, tailOutput(r.out.String()))
 		}
 	}
-	art.Derived, art.Samples = deriveMetrics(samples, opts.window, false)
-	if len(samples) == 0 && art.Status == "ok" {
-		art.Status, art.Error = "error", "no samples collected"
+	span := opts.window
+	if len(samples) >= 2 && !samples[0].At.IsZero() && !samples[len(samples)-1].At.IsZero() {
+		if d := samples[len(samples)-1].At.Sub(samples[0].At); d > 0 {
+			span = d
+		}
+	}
+	art.Derived, art.Samples = deriveMetrics(samples, span, false)
+	if len(samples) < 2 && art.Status == "ok" {
+		art.Status, art.Error = "error", "fewer than 2 samples collected"
 	}
 	return art
 }
@@ -1383,6 +1400,72 @@ func TestEnvScrub(t *testing.T) {
 	if strings.Contains(strings.Join(sl, "\n"), "HERDR_ENV=") {
 		t.Error("envSlice includes hostile HERDR_ENV")
 	}
+
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh not found")
+	}
+	for _, usePTY := range []bool{false, true} {
+		name := "pipe"
+		if usePTY {
+			name = "pty"
+		}
+		t.Run("startTarget/"+name, func(t *testing.T) {
+			origBin := limitsBin
+			limitsBin = sh
+			t.Cleanup(func() { limitsBin = origBin })
+
+			r := newRepeatEnv(t)
+			fx := &fixture{
+				dir:     r.repo,
+				args:    []string{"-c", "env; sleep 30"},
+				pty:     usePTY,
+				pidfile: filepath.Join(r.tmp, "env.pid"),
+			}
+			env := baseEnvMap(r.home, r.tmp, r.bin)
+			proc, err := startTarget(t, fx, r, env)
+			if err != nil {
+				t.Fatalf("startTarget: %v", err)
+			}
+			defer proc.stop()
+			deadline := time.Now().Add(5 * time.Second)
+			for !strings.Contains(r.out.String(), "HOME="+r.home) {
+				if time.Now().After(deadline) {
+					t.Fatalf("child env output missing HOME=%s:\n%s", r.home, r.out.String())
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			gotOut := r.out.String()
+			for _, forbidden := range []string{
+				"HERDR_ENV=", "HERDR_SOCKET_PATH=", "HERDSMAN_INBOX=", "HERDSMAN_PRIVATE_HOME=",
+				"GH_TOKEN=", "GITHUB_TOKEN=", "HTTP_PROXY=", "HTTPS_PROXY=", "HERDSMAN_STATE_DIR=",
+				orphanEnv + "=", pidfileEnv + "=",
+			} {
+				if strings.Contains(gotOut, forbidden) {
+					t.Errorf("spawned child inherited %s", forbidden)
+				}
+			}
+		})
+	}
+}
+
+func TestLoadOptionsRejectsRunIDTraversal(t *testing.T) {
+	t.Setenv("LIMITS_OUT", t.TempDir())
+	for _, bad := range []string{"../escape", "a/b", "..", "."} {
+		t.Setenv("LIMITS_RUN_ID", bad)
+		if _, err := loadOptions(); err == nil {
+			t.Errorf("loadOptions accepted LIMITS_RUN_ID=%q", bad)
+		}
+	}
+}
+
+func TestNewRepeatEnvCreatesXDGRuntimeDir(t *testing.T) {
+	r := newRepeatEnv(t)
+	xdgRun := baseEnvMap(r.home, r.tmp, r.bin)["XDG_RUNTIME_DIR"]
+	info, err := os.Stat(xdgRun)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("XDG_RUNTIME_DIR %q missing or not a dir: %v", xdgRun, err)
+	}
 }
 
 func TestShortPrivateHomeAndSockets(t *testing.T) {
@@ -1628,8 +1711,9 @@ func TestTargetStopKillsGroupAfterLeaderExit(t *testing.T) {
 
 func TestWindowSampleFailuresAndExit(t *testing.T) {
 	transient := errors.New("transient tree error")
-	// runRepeat sleeps 1 s between samples; 900 ms keeps the first sample inside a loaded window at about the same runtime.
-	window := 900 * time.Millisecond
+	// 1.5 s lets a run with one transient failure at t=0 still gather two
+	// samples (at ~1.0 s and ~1.5 s) while staying fast.
+	window := 1500 * time.Millisecond
 	cases := []struct {
 		name    string
 		step    func(t *testing.T, call int, proc *targetProc) (sys.Sample, error)
@@ -1641,6 +1725,13 @@ func TestWindowSampleFailuresAndExit(t *testing.T) {
 				return sys.Sample{}, transient
 			}
 			return sys.Sample{At: time.Now()}, nil
+		}},
+		{name: "only one sample fails", wantErr: "fewer than 2 samples", step: func(_ *testing.T, call int, _ *targetProc) (sys.Sample, error) {
+			if call == 1 {
+				return sys.Sample{At: time.Now()}, nil
+			}
+			time.Sleep(window)
+			return sys.Sample{}, transient
 		}},
 		{name: "two transient fail", wantErr: "transient", step: func(_ *testing.T, _ int, _ *targetProc) (sys.Sample, error) {
 			return sys.Sample{}, transient
@@ -1685,8 +1776,8 @@ func TestWindowSampleFailuresAndExit(t *testing.T) {
 			spec := scenarioSpec{name: "wait-idle", command: "wait", scenario: "idle", setup: waitFixture}
 			art := runRepeat(t, spec, 0, options{window: window}, r)
 			if tc.wantOK {
-				if art.Status != "ok" || len(art.Samples) == 0 {
-					t.Errorf("status=%q samples=%d error=%q; want ok with samples", art.Status, len(art.Samples), art.Error)
+				if art.Status != "ok" || len(art.Samples) < 2 {
+					t.Errorf("status=%q samples=%d error=%q; want ok with >=2 samples", art.Status, len(art.Samples), art.Error)
 				}
 				return
 			}
