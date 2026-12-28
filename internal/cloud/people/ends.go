@@ -42,11 +42,12 @@ type Order struct {
 	// Actor is who gives it: a person, or a name for whoever runs the server. The computer
 	// chose the ID, and sends the same one when it did not hear the answer.
 	Actor, Computer, ID string
-	// Rule names the rule that allows it.
+	// Rule names the rule that allows it, as Allowed said. Nobody else fills it in.
 	Rule string
-	// Allowed asks once more whether the actor may do it, in the transaction of the change
-	// and with its context. It can be called a second time, as Store.Restrict says.
-	Allowed func(context.Context) error
+	// Allowed asks whether the actor may do it, in the transaction of the change and with
+	// its context, and names the rule. It can be called a second time, as Store.Restrict
+	// says.
+	Allowed func(context.Context) (rule string, err error)
 }
 
 // Done says what became of an order that is in force.
@@ -148,7 +149,8 @@ func (s *Service) end(ctx context.Context, o Order, a Action, id string) (Done, 
 	var done Done
 	var generation int64
 	err := write(ctx, func(ctx context.Context, tx Tx) error {
-		if err := o.Allowed(ctx); err != nil {
+		var err error
+		if o.Rule, err = o.Allowed(ctx); err != nil {
 			return err
 		}
 		p, ok, err := tx.Person(id)

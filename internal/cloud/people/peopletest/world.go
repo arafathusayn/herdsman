@@ -293,8 +293,8 @@ func (w *World) Exchange(ctx context.Context, challenge, token string) (people.T
 // Order is a new one of an admin, who may do everything.
 func (w *World) Order() people.Order {
 	w.orders++
-	return people.Order{Actor: "admin", Computer: Computer, ID: "order-" + strconv.Itoa(w.orders), Rule: "test",
-		Allowed: func(context.Context) error { return nil }}
+	return people.Order{Actor: "admin", Computer: Computer, ID: "order-" + strconv.Itoa(w.orders),
+		Allowed: func(context.Context) (string, error) { return "test", nil }}
 }
 
 // EndAccess gives an order of its own.

@@ -711,14 +711,14 @@ func TestTwoAdminsWhoRemoveEachOther(t *testing.T) {
 		errs, all := make([]error, 2), sync.WaitGroup{}
 		for i := range errs {
 			order := w.Order()
-			order.Allowed = func(context.Context) error {
+			order.Allowed = func(context.Context) (string, error) {
 				if inside.Add(1) == 1 {
 					// The other one has asked too, and waits for the end of this one.
 					<-asked
 					<-asked
 					time.Sleep(5 * time.Millisecond)
 				}
-				return nil
+				return "test", nil
 			}
 			all.Go(func() {
 				asked <- struct{}{}
@@ -870,7 +870,7 @@ func TestARepeatedOrderEndsNothingNew(t *testing.T) {
 	}
 	no := errors.New("not allowed")
 	order = w.Order()
-	order.Allowed = func(context.Context) error { return no }
+	order.Allowed = func(context.Context) (string, error) { return "", no }
 	if _, err := w.Service.EndAccess(t.Context(), order, id); !errors.Is(err, no) {
 		t.Error(err)
 	}
@@ -898,7 +898,7 @@ func TestAFullDiskStillEndsAccess(t *testing.T) {
 		t.Errorf("a sign-in: %v", err)
 	}
 	order, asked := w.Order(), 0
-	order.Allowed = func(context.Context) error { asked++; return nil }
+	order.Allowed = func(context.Context) (string, error) { asked++; return "test", nil }
 	_, err = w.Service.Remove(t.Context(), order, id)
 	w.OK(err)
 	if asked != 2 || len(site.notes()) != 1 {

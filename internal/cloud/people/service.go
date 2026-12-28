@@ -45,8 +45,10 @@ func New(o Options) (*Service, error) {
 // Tokens is what a computer gets. The texts are nowhere else.
 type Tokens struct {
 	Access, Renewal string
-	AccessExpires   time.Time
-	Mark            time.Time
+	// Given is the time here when they were made.
+	Given         time.Time
+	AccessExpires time.Time
+	Mark          time.Time
 }
 
 // String keeps the tokens out of a log.
@@ -256,7 +258,7 @@ func give(tx Tx, f Family, now time.Time) (Tokens, error) {
 		return Tokens{}, refuse(PastMark)
 	}
 	f.Saved = now
-	out := Tokens{Access: newSecret(accessPrefix), Renewal: newSecret(renewalPrefix), AccessExpires: now.Add(accessLife), Mark: f.Mark}
+	out := Tokens{Access: newSecret(accessPrefix), Renewal: newSecret(renewalPrefix), Given: now, AccessExpires: now.Add(accessLife), Mark: f.Mark}
 	if out.AccessExpires.After(f.Mark) {
 		out.AccessExpires = f.Mark
 	}
@@ -533,4 +535,38 @@ func (s *Service) Confirm(v View, who Subject) error {
 		_, _, err = standing(v, who.family, now)
 	}
 	return err
+}
+
+// Session is a sign-in as it stands in one transaction.
+type Session struct {
+	Person Person
+	// SignedIn is when the provider last vouched for the person. It is later than the last
+	// end of their access, also when the provider's clock is behind.
+	SignedIn time.Time
+	Ends     time.Time
+	Now      time.Time
+}
+
+// Session confirms a subject and says what is known of their sign-in. Somebody who only
+// adds usage has none.
+func (s *Service) Session(v View, who Subject) (Session, error) {
+	if who.family == "" {
+		return Session{}, refuse(NotPresent)
+	}
+	if err := s.Confirm(v, who); err != nil {
+		return Session{}, err
+	}
+	now, err := s.inTime(who)
+	if err != nil {
+		return Session{}, err
+	}
+	f, p, err := standing(v, who.family, now)
+	if err != nil {
+		return Session{}, err
+	}
+	out := Session{Person: p, SignedIn: f.Issued, Ends: f.Mark, Now: now}
+	if !out.SignedIn.After(p.Ended) {
+		out.SignedIn = p.Ended.Add(time.Millisecond)
+	}
+	return out, nil
 }
