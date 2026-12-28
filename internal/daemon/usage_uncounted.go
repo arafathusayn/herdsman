@@ -20,7 +20,10 @@ var neverCounted = map[string]string{
 	"antigravity": "when the web page starts it",
 }
 
-const maxUncounted = 256
+const (
+	containerReason = "sessions in a container are not counted"
+	maxUncounted    = 256
+)
 
 // uncounted remembers why sessions that run now are not counted, for the status. It
 // is in memory only.
@@ -32,20 +35,37 @@ type uncounted struct {
 // note keeps the first reason of a start. why is one of a few fixed texts, never an
 // error of the system, which can have a path in it.
 func (n *uncounted) note(id, service, agent, why string) {
-	agent = strings.Map(func(r rune) rune {
-		if unicode.IsPrint(r) {
-			return r
-		}
-		return -1
-	}, strings.ToValidUTF8(agent, ""))
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.reasons == nil {
 		n.reasons = map[string]*daemonv1.UsageUncounted{}
 	}
 	if n.reasons[id] == nil && len(n.reasons) < maxUncounted {
-		n.reasons[id] = &daemonv1.UsageUncounted{Service: service, Agent: agent, Reason: why}
+		n.reasons[id] = &daemonv1.UsageUncounted{Service: service, Agent: printable(agent), Reason: why}
 	}
+}
+
+func printable(name string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsPrint(r) {
+			return r
+		}
+		return -1
+	}, strings.ToValidUTF8(name, ""))
+}
+
+// silent lists the sessions of these services that count, and whose tool has sent
+// nothing yet. The caller holds u.mu.
+func (u *usageReceiver) silent(services []string) (out []*daemonv1.UsageSilent) {
+	for _, one := range u.sessions {
+		if one.begun && slices.Contains(services, one.service) && u.group.Known(one.secret) && !u.group.Heard(one.secret) {
+			out = append(out, &daemonv1.UsageSilent{Service: one.service, Agent: printable(one.agent)})
+		}
+	}
+	slices.SortFunc(out, func(a, b *daemonv1.UsageSilent) int {
+		return cmp.Or(cmp.Compare(a.Service, b.Service), cmp.Compare(a.Agent, b.Agent))
+	})
+	return out
 }
 
 func (n *uncounted) forget(id string) {

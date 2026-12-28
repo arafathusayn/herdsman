@@ -39,15 +39,20 @@ const (
 	// appUnknownFor is how long the status names a start whose process is not known,
 	// because nobody can tell when it ends.
 	appUnknownFor = time.Hour
+	// appStop is how long the end of the daemon waits for what goes on in the
+	// background. Only a file system that hangs takes that long.
+	appStop = 2 * time.Second
+	// appPreparations is how many preparations can hang at one time. A start beyond
+	// them is as it was.
+	appPreparations = 4
 )
 
 // What the status says of a start. There is no other text, and no path in one.
 const (
 	appLate      = "its settings for reporting were not ready in time"
 	appNoProcess = "its process in the pane cannot be told for certain"
-	appNoSecret  = "its secret for reporting could not be written"
 	appNoSession = "its reports could not begin"
-	appChanged   = "the usage settings or the sign-in changed while it ran; it is counted after a new start"
+	appChanged   = "the usage settings or the sign-in changed while it started or ran; it is counted after a new start"
 	appInherited = "in the herdr app: it started before the daemon did, or its start was not confirmed; it is counted after a new start"
 )
 
@@ -60,13 +65,27 @@ const appProgram = "agy"
 // appUsage is the usage of the agents that herdsman starts in the herdr app. It
 // implements runtime.StartReporter.
 type appUsage struct {
-	d     *Daemon
-	next  atomic.Uint64 // counts the starts
-	swept time.Time     // only the scheduler has it
+	d *Daemon
+	// find reads the tool's own settings, which can be on a file system that hangs.
+	find      func(service, cwd string, env []string) (attach.Found, error)
+	preparing chan struct{} // has one of each preparation that is under way
+	next      atomic.Uint64 // counts the starts
+	swept     time.Time     // only the scheduler has it
 
-	mu     sync.Mutex
-	runs   map[string]*appRun // by their id
-	closed bool               // no secret is given out any more
+	// ctx ends with the daemon. gate guards the end of it against the begin of more
+	// work, and nobody waits while they hold it.
+	ctx    context.Context
+	cancel context.CancelFunc
+	gate   sync.Mutex
+	work   sync.WaitGroup
+
+	mu   sync.Mutex
+	runs map[string]*appRun // by their id
+}
+
+func (a *appUsage) init(d *Daemon) {
+	a.d, a.find, a.preparing = d, toolfiles.System().Find, make(chan struct{}, appPreparations)
+	a.ctx, a.cancel = context.WithCancel(context.Background())
 }
 
 // appRun is one start of a tool in the app. Its fields that change are guarded by
@@ -74,13 +93,35 @@ type appUsage struct {
 type appRun struct {
 	id, service, url string
 	start            runtime.AgentStart
-	number           uint64 // a later start has a higher one
-	why              string // why it does not report; empty while it may
+	args             []string // what the tool starts with
+	number           uint64   // a later start has a higher one
+	why              string   // why it does not report; empty while it may
 
 	begun   bool                    // the look for its process is done
 	process runtime.ProcessEvidence // of that look; without a PID it is not known
 	at      time.Time               // when that look was done
 	retired bool                    // its pane was closed or taken, so it reports no more
+}
+
+// enter lets some work begin, and says no after the end of the daemon. Whoever
+// entered calls a.work.Done.
+func (a *appUsage) enter() bool {
+	a.gate.Lock()
+	defer a.gate.Unlock()
+	if a.ctx.Err() != nil {
+		return false
+	}
+	a.work.Add(1)
+	return true
+}
+
+func (a *appUsage) background(f func()) {
+	if a.enter() {
+		go func() {
+			defer a.work.Done()
+			f()
+		}()
+	}
 }
 
 func (a *appUsage) root() string            { return filepath.Join(a.d.daemonDir(), "usage-app") }
@@ -94,81 +135,72 @@ func (a *appUsage) procs() core.ProcessTable {
 	return cmp.Or(a.d.cfg.Core.Procs, core.ProcessTable(core.SystemProcs{}))
 }
 
-// Prepare implements runtime.StartReporter.
+// Prepare implements runtime.StartReporter. Each start has a number, also one that
+// reports nothing, because it takes the pane of the one before.
 func (a *appUsage) Prepare(ctx context.Context, s runtime.AgentStart) ([]string, func(context.Context, error)) {
-	nothing := func(context.Context, error) {}
-	service := appServices[s.Kind]
-	if service == "" {
-		return s.Args, nothing
+	run, reports := &appRun{id: runtime.NewExecutionID(), service: appServices[s.Kind], start: s, args: s.Args, number: a.next.Add(1)}, false
+	if run.service != "" {
+		run, reports = a.prepare(ctx, *run)
 	}
-	run := &appRun{id: runtime.NewExecutionID(), service: service, start: s, number: a.next.Add(1)}
+	return run.args, func(_ context.Context, err error) {
+		a.background(func() { a.confirm(run, reports, err) })
+	}
+}
+
+// prepare makes a start ready to report, in the time that it has. reports is false
+// when nobody asks for reports.
+func (a *appUsage) prepare(ctx context.Context, run appRun) (ready *appRun, reports bool) {
+	// What still comes of a late one is thrown away, so this one has another id.
+	late := run
+	late.id, late.why = runtime.NewExecutionID(), appLate
+	select {
+	case a.preparing <- struct{}{}:
+	default:
+		return &late, true
+	}
 	ctx, cancel := context.WithTimeout(ctx, appPrepare)
 	defer cancel()
+	defer context.AfterFunc(a.ctx, cancel)()
 	// A lock or a file on a network folder can hang.
-	made := make(chan []string) // It has no room, so nobody can miss a late answer.
-	go func(run appRun) {
-		defer close(made)
-		reports := false
-		if run.url, reports = a.d.usage.place(service); !reports || ctx.Err() != nil {
-			return
-		}
-		a.keep(&run)
-		args := a.make(&run)
+	type answer struct {
+		run     *appRun
+		reports bool
+	}
+	made := make(chan answer) // It has no room, so nobody can miss a late answer.
+	a.background(func() {
+		defer func() { <-a.preparing }()
+		reports := a.make(ctx, &run)
 		select {
-		case made <- args:
+		case made <- answer{&run, reports}:
 		case <-ctx.Done():
-			a.drop(run.id)
-			_ = os.RemoveAll(a.folder(run.id))
+			a.discard(&run)
 		}
-	}(*run)
+	})
 	select {
-	case args, reports := <-made:
-		if reports {
-			id := run.id
-			return args, func(_ context.Context, err error) { go a.confirm(id, nil, err) }
-		}
-		if ctx.Err() == nil {
-			return s.Args, nothing
-		}
+	case got := <-made:
+		return got.run, got.reports
 	case <-ctx.Done():
+		return &late, true
 	}
-	// What still comes of the first one is thrown away.
-	run.id, run.why = runtime.NewExecutionID(), appLate
-	return s.Args, func(_ context.Context, err error) { go a.confirm(run.id, run, err) }
 }
 
-func (a *appUsage) keep(run *appRun) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.runs == nil {
-		a.runs = map[string]*appRun{}
+// make writes the settings of a start and its secret into a folder of its own, and
+// changes its arguments. Nothing that the secret comes with counts before confirm.
+func (a *appUsage) make(ctx context.Context, run *appRun) (reports bool) {
+	if run.url, run.why, reports = a.d.usage.place(run.service, appProgram); !reports || run.why != "" {
+		return reports
 	}
-	a.runs[run.id] = run
-}
-
-func (a *appUsage) drop(id string) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	delete(a.runs, id)
-}
-
-// make writes the settings of a start into a folder of its own, and returns the
-// arguments with them, or those of before.
-func (a *appUsage) make(run *appRun) []string {
-	args, err := a.prepare(run)
-	if err == nil {
-		return args
+	if err := a.write(ctx, run); err != nil {
+		run.args, run.why = run.start.Args, attach.Reason(err.Error())
+		a.discard(run)
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	run.why = attach.Reason(err.Error())
-	return run.start.Args
+	return true
 }
 
-func (a *appUsage) prepare(run *appRun) ([]string, error) {
-	found, err := toolfiles.System().Find(run.service, run.start.Cwd, []string{"HOME=" + a.d.cfg.Home})
+func (a *appUsage) write(ctx context.Context, run *appRun) error {
+	found, err := a.find(run.service, run.start.Cwd, []string{"HOME=" + a.d.cfg.Home})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	read := func(name string) ([]byte, error) {
 		if !filepath.IsAbs(name) {
@@ -178,85 +210,97 @@ func (a *appUsage) prepare(run *appRun) ([]string, error) {
 	}
 	to := attach.Target{URL: run.url, File: a.settings(run.id), SecretFile: a.secret(run.id)}
 	start, err := attach.Attach(run.service, attach.Start{Args: run.start.Args}, found, to, read)
-	if err != nil {
-		return nil, err
-	}
-	if err := errors.Join(os.MkdirAll(a.root(), 0o700), os.Mkdir(a.folder(run.id), 0o700)); err != nil {
-		return nil, err
-	}
-	if err := toolfiles.Write(to.File, start.Settings); err != nil {
-		_ = os.RemoveAll(a.folder(run.id))
-		return nil, err
-	}
-	return start.Args, nil
-}
-
-// confirm ties a start to its process, and only then gives it a secret. late is a
-// start that is not kept yet. Nobody waits for this: until the secret is there, the
-// status line sends nothing.
-func (a *appUsage) confirm(id string, late *appRun, failed error) {
-	if failed != nil {
-		// The tool can still come. Its settings stay until a sweep finds it gone.
-		a.drop(id)
-		return
-	}
-	if late != nil {
-		a.keep(late)
+	if err = cmp.Or(err, ctx.Err()); err != nil {
+		return err // A late one makes nothing.
 	}
 	a.mu.Lock()
-	run := a.runs[id]
+	a.keep(run) // A sweep leaves its folder alone.
+	a.mu.Unlock()
+	secret, err := a.d.usage.reserve(run.id, run.service, run.start.Name)
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(os.MkdirAll(a.root(), 0o700), os.Mkdir(a.folder(run.id), 0o700)); err != nil {
+		return err
+	}
+	run.args = start.Args
+	return errors.Join(toolfiles.Write(to.File, start.Settings), toolfiles.Write(to.SecretFile, []byte(secret+"\n")))
+}
+
+// keep remembers a start. The caller holds a.mu.
+func (a *appUsage) keep(run *appRun) {
+	if a.runs == nil {
+		a.runs = map[string]*appRun{}
+	}
+	a.runs[run.id] = run
+}
+
+// discard removes everything of a start whose tool does not have its settings.
+func (a *appUsage) discard(run *appRun) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.runs[run.id] != nil {
+		delete(a.runs, run.id)
+		a.d.usage.end(run.id)
+		_ = os.RemoveAll(a.folder(run.id))
+	}
+}
+
+// confirm ties a start to its process, and only then lets its session count. Nobody
+// waits for this.
+func (a *appUsage) confirm(run *appRun, reports bool, failed error) {
+	a.mu.Lock()
+	if failed != nil {
+		// The tool can still come. Its settings stay until a sweep finds it gone.
+		if a.runs[run.id] != nil {
+			a.revoke(run.id)
+			delete(a.runs, run.id)
+		}
+		a.mu.Unlock()
+		return
+	}
 	for _, other := range a.runs {
 		if other.number < run.number && other.start.Endpoint == run.start.Endpoint && other.start.Pane == run.start.Pane {
 			a.retire(other)
 		}
 	}
-	start, reports := run.start, run.why == ""
-	a.mu.Unlock()
-
-	ctx, cancel := context.WithTimeout(context.Background(), appConfirm)
-	defer cancel()
 	settings := ""
 	if reports {
-		settings = a.settings(id)
+		if a.keep(run); run.why == "" {
+			settings = a.settings(run.id)
+		}
 	}
-	process := a.processOf(ctx, start, settings)
+	a.mu.Unlock()
+	if !reports {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(a.ctx, appConfirm)
+	defer cancel()
+	process := a.processOf(ctx, run.start, settings)
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.ctx.Err() != nil {
+		return // close takes the secret back.
+	}
 	run.begun, run.process, run.at = true, process, time.Now()
-	switch {
-	case run.retired || a.closed:
-	case run.why != "":
-	case process.PID == 0 || ctx.Err() != nil:
-		run.why = appNoProcess
-	default:
-		run.why = a.publish(run)
+	if run.why == "" && !run.retired {
+		if process.PID == 0 || ctx.Err() != nil {
+			run.why = appNoProcess
+		} else if err := a.d.usage.confirm(run.id, run.url); errors.Is(err, usage.ErrOff) {
+			run.why = appChanged
+		} else if err != nil {
+			run.why = appNoSession
+		}
+		if run.why != "" {
+			a.revoke(run.id)
+		}
 	}
 	if run.why != "" && !run.retired {
-		a.d.usage.uncounted.note(id, run.service, start.Name, run.why)
+		a.d.usage.uncounted.note(run.id, run.service, run.start.Name, run.why)
 	}
 	a.look(run)
-}
-
-// publish puts the secret where the status line reads it, and then begins the
-// session, so that nothing is counted of a start that cannot report. It returns why
-// it did not work. The caller holds a.mu.
-func (a *appUsage) publish(run *appRun) (why string) {
-	secret, err := usage.NewSecret()
-	if err != nil {
-		return appNoSecret
-	}
-	// The status line can run at any moment, and must not read a half of it.
-	unfinished := a.secret(run.id) + ".new"
-	if toolfiles.Write(unfinished, []byte(secret+"\n")) != nil || os.Rename(unfinished, a.secret(run.id)) != nil {
-		a.unlink(run.id)
-		return appNoSecret
-	}
-	if a.d.usage.begin(run.id, run.service, run.url, secret) != nil {
-		a.unlink(run.id)
-		return appNoSession
-	}
-	return ""
 }
 
 // processOf finds the one process that a start became, or none. The process table
@@ -291,6 +335,10 @@ func (a *appUsage) processOf(ctx context.Context, start runtime.AgentStart, sett
 // Stopped implements runtime.StartReporter. A start of that pane that is not done
 // yet gets no secret either.
 func (a *appUsage) Stopped(endpoint, pane string) {
+	if !a.enter() {
+		return
+	}
+	defer a.work.Done()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, run := range a.runs {
@@ -309,7 +357,11 @@ func (a *appUsage) retire(run *appRun) {
 }
 
 // tick looks at every process again. The scheduler calls it.
-func (a *appUsage) tick(ctx context.Context) {
+func (a *appUsage) tick() {
+	if !a.enter() {
+		return
+	}
+	defer a.work.Done()
 	a.mu.Lock()
 	for _, run := range a.runs {
 		a.look(run)
@@ -317,7 +369,7 @@ func (a *appUsage) tick(ctx context.Context) {
 	a.mu.Unlock()
 	if now := time.Now(); now.Sub(a.swept) >= appSweepEvery {
 		a.swept = now
-		a.sweep(ctx, now)
+		a.sweep(now)
 	}
 }
 
@@ -349,13 +401,8 @@ func (a *appUsage) look(run *appRun) {
 }
 
 func (a *appUsage) revoke(id string) {
-	a.unlink(id)
-	a.d.usage.end(id)
-}
-
-func (a *appUsage) unlink(id string) {
 	_ = os.Remove(a.secret(id))
-	_ = os.Remove(a.secret(id) + ".new")
+	a.d.usage.end(id)
 }
 
 var appFolder = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
@@ -382,22 +429,22 @@ func (a *appUsage) unowned() (out []os.DirEntry) {
 // for it.
 func (a *appUsage) unlinkSecrets() {
 	for _, folder := range a.unowned() {
-		a.unlink(folder.Name())
+		_ = os.Remove(a.secret(folder.Name()))
 	}
 }
 
 // sweep follows a tool that still runs with settings that nobody knows, for the
 // status, and removes the settings that no tool reads. No lock is held while the
 // processes are listed.
-func (a *appUsage) sweep(ctx context.Context, now time.Time) {
+func (a *appUsage) sweep(now time.Time) {
 	folders := a.unowned()
 	if len(folders) == 0 {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, appList)
+	ctx, cancel := context.WithTimeout(a.ctx, appList)
 	defer cancel()
 	running, err := a.procs().List(ctx)
-	if err != nil {
+	if err != nil || ctx.Err() != nil {
 		return // The next sweep does it.
 	}
 	for _, folder := range folders {
@@ -418,43 +465,46 @@ func (a *appUsage) sweep(ctx context.Context, now time.Time) {
 			continue
 		}
 		run := &appRun{id: id, service: appServices[appProgram], why: appInherited, begun: true, process: process, at: now}
+		a.mu.Lock()
 		a.keep(run)
+		a.mu.Unlock()
 		a.d.usage.uncounted.note(id, run.service, "", run.why)
 	}
 }
 
-// close takes the secrets back at the end of the daemon.
+// close ends what goes on in the background and takes the secrets back. After it
+// nothing asks herdr or changes a file. It waits for that, but not forever for a
+// file system that hangs: whatever waits for one stops when it comes back.
 func (a *appUsage) close() {
+	a.gate.Lock()
+	a.cancel()
+	a.gate.Unlock()
+	done := make(chan struct{})
+	go func() { a.work.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(appStop):
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.closed = true
 	for id := range a.runs {
 		a.revoke(id)
 	}
 }
 
-// place is where a service reports from this machine, when it does.
-func (u *usageReceiver) place(service string) (url string, reports bool) {
+// place is where a service reports from this machine, when it does, or why the
+// program cannot.
+func (u *usageReceiver) place(service, program string) (url, why string, reports bool) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.server == nil || !u.group.Reports(service) {
-		return "", false
+		return "", "", false
 	}
-	return u.url(), true
-}
-
-// begin begins the session of a start that has its secret and reports to url.
-func (u *usageReceiver) begin(id, service, url, secret string) error {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.server == nil || url != u.url() {
-		return usage.ErrOff
+	// The shell of the pane finds the program, so one of its name can be meant.
+	if slices.ContainsFunc(u.containers, func(c string) bool { return filepath.Base(c) == program }) {
+		return "", containerReason, true
 	}
-	if err := u.group.BeginWith(service, secret); err != nil {
-		return err
-	}
-	u.keep(id, secret)
-	return nil
+	return u.url(), "", true
 }
 
 // reporting says whether a start still has its session, and whether url is still
@@ -462,5 +512,5 @@ func (u *usageReceiver) begin(id, service, url, secret string) error {
 func (u *usageReceiver) reporting(id, url string) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	return u.group.Known(u.sessions[id]) && (u.server == nil || url == u.url())
+	return u.group.Known(u.sessions[id].secret) && (u.server == nil || url == u.url())
 }

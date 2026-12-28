@@ -48,26 +48,25 @@ func (t *Tracker) Use(rules Rules) {
 	}
 }
 
-// Begin starts to track a session. It returns the secret that its messages come
-// with, and reports that the person was active today.
-func (t *Tracker) Begin(service string) (secret string, err error) {
+// Reserve starts to track a session whose tool is about to start, for the person who
+// is signed in now. It returns the secret that its messages come with. What they say
+// waits for Confirm, and is worth nothing without it.
+func (t *Tracker) Reserve(service string) (secret string, err error) {
 	t.work.RLock()
 	defer t.work.RUnlock()
 	tool, ok := t.tools[service]
 	if t.closed || !ok || !t.rules.reports(service) {
 		return "", ErrOff
 	}
-	if secret, err = NewSecret(); err != nil {
+	if secret, err = newSecret(); err != nil {
 		return "", err
 	}
-	now := t.now().UTC()
-	s := newSession(service, digest("session", secret), tool, now)
+	s := newSession(service, digest("session", secret), tool, t.now().UTC())
 	s.follow(t.rules)
 	signedIn := false
 	err = t.outbox.Deliver(t.rules, service, func(who Person, _ string) []Event {
 		s.person, signedIn = who, true
-		day := now.Truncate(24 * time.Hour)
-		return []Event{newEvent(EventActive, day, nil, who, day.Format(time.DateOnly))}
+		return nil
 	})
 	switch {
 	case err != nil:
@@ -79,6 +78,48 @@ func (t *Tracker) Begin(service string) (secret string, err error) {
 	defer t.mu.Unlock()
 	t.sessions[key(secret)] = s
 	return secret, nil
+}
+
+// Confirm says that the tool of a session did start. It reports that the person was
+// active, and what the tool said since Reserve. When the sign-in is another one by
+// now, it reports nothing, ends the session and returns ErrOff.
+func (t *Tracker) Confirm(secret string) error { return t.confirm(secret, true) }
+
+// confirm only looks at the sign-in when it is not to begin the session.
+func (t *Tracker) confirm(secret string, begin bool) error {
+	t.work.RLock()
+	defer t.work.RUnlock()
+	s := t.session(secret)
+	if s == nil {
+		return ErrOff
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	mine := false
+	var err error
+	if t.rules.reports(s.service) {
+		err = t.outbox.Deliver(t.rules, s.service, func(who Person, series string) []Event {
+			if mine = who == s.person; !mine || !begin {
+				return nil
+			}
+			s.under(series)
+			day := s.started.Truncate(24 * time.Hour)
+			return append(s.events(), newEvent(EventActive, day, nil, who, day.Format(time.DateOnly)))
+		})
+	}
+	switch {
+	case err != nil:
+		t.End(secret)
+		return err
+	case !mine:
+		t.End(secret)
+		return ErrOff
+	}
+	if begin {
+		s.begun = true
+		s.delivered()
+	}
+	return nil
 }
 
 // End forgets a session and what is held for it.
@@ -97,6 +138,12 @@ func (t *Tracker) Close() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	clear(t.sessions)
+}
+
+// Heard says whether the tool of a session sent anything yet.
+func (t *Tracker) Heard(secret string) bool {
+	s := t.session(secret)
+	return s != nil && s.heard.Load()
 }
 
 // Known says whether a secret belongs to a session.
@@ -134,6 +181,7 @@ func (t *Tracker) take(secret string, raw []byte, read func(Tool, []byte, time.T
 	if err != nil {
 		return &BadMessageError{Err: err}
 	}
+	s.heard.Store(true)
 	used := s.read(report, t.rules, now)
 	if len(used) == 0 && !s.waiting() {
 		return nil
@@ -141,12 +189,15 @@ func (t *Tracker) take(secret string, raw []byte, read func(Tool, []byte, time.T
 	asked, mine := false, false
 	err = t.outbox.Deliver(t.rules, s.service, func(who Person, series string) []Event {
 		asked = true
-		if mine = who == s.person; !mine {
+		if mine = who == s.person || s.begun && who.same(s.person); !mine {
 			return nil
 		}
 		s.under(series)
 		if series != "" {
 			s.add(used)
+		}
+		if !s.begun {
+			return nil // It is in the days, which wait.
 		}
 		return s.events()
 	})
@@ -160,7 +211,7 @@ func (t *Tracker) take(secret string, raw []byte, read func(Tool, []byte, time.T
 		return err // What waits goes out with the next message.
 	case !mine:
 		t.End(secret)
-	default:
+	case s.begun:
 		s.delivered()
 	}
 	return nil

@@ -7,6 +7,17 @@ import (
 	"time"
 )
 
+// Begin begins a session whose tool starts at once.
+func Begin(at interface {
+	Reserve(service string) (secret string, err error)
+	Confirm(secret string) error
+}, service string) (secret string, err error) {
+	if secret, err = at.Reserve(service); err != nil {
+		return "", err
+	}
+	return secret, at.Confirm(secret)
+}
+
 // Point is one number of a metrics request.
 type Point struct {
 	Session, Account, Kind string

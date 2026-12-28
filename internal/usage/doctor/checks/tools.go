@@ -16,15 +16,17 @@ type tool struct {
 	service, program, tested string
 	install                  string // empty when no one command does it
 	update                   string
+	loses                    string // without lineTools
 }
 
 var allTools = []tool{
-	{"claude", "claude", "2.1.358", "npm install -g @anthropic-ai/claude-code", "claude update"},
-	{"codex", "codex", "0.180.0", "npm install -g @openai/codex", "codex update"},
-	{"antigravity", "agy", "1.6.4", "", "agy update"},
+	{"claude", "claude", "2.1.358", "npm install -g @anthropic-ai/claude-code", "claude update", "Claude Code cannot say how much of a limit is used"},
+	{"codex", "codex", "0.180.0", "npm install -g @openai/codex", "codex update", ""},
+	{"antigravity", "agy", "1.6.4", "", "agy update", "Antigravity sends no numbers"},
 }
 
-// lineTools are what the status line of Claude Code needs to send its numbers.
+// lineTools are what the status lines of Claude Code and Antigravity need to send
+// their numbers.
 var lineTools = []string{"jq", "curl"}
 
 // ToolsCheck looks whether the programs of the reported services are there, and new
@@ -68,10 +70,16 @@ func (c ToolsCheck) Look(ctx context.Context) []doctor.Finding {
 		}
 		return c.look(ctx, t)
 	})
-	if slices.ContainsFunc(found, func(t tool) bool { return t.service == "claude" }) {
+	var without []string
+	for _, t := range found {
+		if t.loses != "" {
+			without = append(without, t.loses)
+		}
+	}
+	if len(without) > 0 {
 		for _, name := range lineTools {
 			if !there(name) {
-				out = append(out, failed(c.Packages.Install(name), "%s is missing, and without it Claude Code cannot say how much of a limit is used", name))
+				out = append(out, failed(c.Packages.Install(name), "%s is missing, and without it %s", name, strings.Join(without, ", and ")))
 				continue
 			}
 			out = append(out, ok("%s is there", name))

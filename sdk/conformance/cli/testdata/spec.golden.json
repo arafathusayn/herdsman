@@ -4310,7 +4310,7 @@
         },
         {
           "name": "status",
-          "help": "usage: herdsman usage status [--org <name>] [--json]\n\nSays whether usage is reported, and for each organisation who is signed in and\nhow much of your limits you had used at the last look. For each address it says\nwhen it last took a report, how many wait, and what to do when something is in\nthe way. At the end it says which sessions are not counted, and why. Those are\nall Claude Code and Codex sessions in the herdr app, and any other one that\ncannot report safely. --org shows one organisation alone.\n\nexit codes:\n  0  the reports go out, or usage is not reported at all\n  1  something is in the way, or the daemon is not running\n  2  bad usage\n",
+          "help": "usage: herdsman usage status [--org <name>] [--json]\n\nSays whether usage is reported, and for each organisation who is signed in and\nhow much of your limits you had used at the last look. For each address it says\nwhen it last took a report, how many wait, and what to do when something is in\nthe way. Then it names the sessions that are counted, but whose tool has sent no\nnumbers yet, and at the end which sessions are not counted, and why. Those are\nall Claude Code and Codex sessions in the herdr app, and any other one that\ncannot report safely. --org shows one organisation alone.\n\nexit codes:\n  0  the reports go out, or usage is not reported at all\n  1  something is in the way, or the daemon is not running\n  2  bad usage\n",
           "usage": [
             "herdsman usage status [--org <name>] [--json]"
           ],

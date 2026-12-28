@@ -199,7 +199,7 @@ func New(cfg Config) *Daemon {
 	d := &Daemon{hub: hub, view: newRegistryView(hub), callers: route.NewCallers(), cfg: cfg, routes: map[string]*Route{}, held: map[string]string{}, credIndex: map[string]credRef{},
 		streams: map[string]int{}, sem: make(chan struct{}, 32), done: make(chan struct{})}
 	d.usage.senders = send.New(context.Background(), cfg.UsageClock, d.logf)
-	d.usageApp.d = d
+	d.usageApp.init(d)
 	if sink, ok := cfg.Sink.(*AutomationSink); ok {
 		sink.pauseOnCore(d.routeOnCore, d.pauseRoute)
 		sink.orchestrator = d.orchestratorOf
@@ -720,7 +720,7 @@ func exeStamp(p string) string {
 // executable check and the retry of held routes, every HeartbeatEvery.
 func (d *Daemon) scheduler(ctx context.Context) {
 	stamp := exeStamp(d.cfg.Executable)
-	d.usageApp.tick(ctx) // It finds what runs from before.
+	d.usageApp.tick() // It finds what runs from before.
 	t := time.NewTimer(d.cfg.HeartbeatEvery)
 	defer t.Stop()
 	for {
@@ -734,7 +734,7 @@ func (d *Daemon) scheduler(ctx context.Context) {
 		d.touchHeartbeat()
 		d.tidySignIns()
 		d.checkUsage()
-		d.usageApp.tick(ctx)
+		d.usageApp.tick()
 		if s := exeStamp(d.cfg.Executable); stamp != "" && s != stamp {
 			d.logf("the executable changed; stopping for the supervisor to start the new binary")
 			go d.Stop("upgrade")

@@ -147,7 +147,8 @@ usage: herdsman usage status [--org <name>] [--json]
 Says whether usage is reported, and for each organisation who is signed in and
 how much of your limits you had used at the last look. For each address it says
 when it last took a report, how many wait, and what to do when something is in
-the way. At the end it says which sessions are not counted, and why. Those are
+the way. Then it names the sessions that are counted, but whose tool has sent no
+numbers yet, and at the end which sessions are not counted, and why. Those are
 all Claude Code and Codex sessions in the herdr app, and any other one that
 cannot report safely. --org shows one organisation alone.
 

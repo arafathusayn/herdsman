@@ -191,6 +191,8 @@ func TestEachFailureHasItsOwnNextStep(t *testing.T) {
 		"an old agy":     {func(m *machine) { m.programs["agy"] = "1.6.3" }, "tools", doctor.Failed, "agy update", "older"},
 		"no version":     {func(m *machine) { m.programs["codex"] = "help" }, "tools", doctor.Skipped, "codex --version", "version"},
 		"macOS, no jq":   {func(m *machine) { delete(m.programs, "jq") }, "tools", doctor.Failed, "brew install jq", "jq is missing"},
+		"agy, no jq":     {func(m *machine) { m.programs = map[string]string{"agy": "1.10.0", "curl": ""} }, "tools", doctor.Failed, "brew install jq", "jq is missing, and without it Antigravity sends no numbers"},
+		"agy, no curl":   {func(m *machine) { m.programs = map[string]string{"agy": "1.10.0", "jq": ""} }, "tools", doctor.Failed, "brew install curl", "curl is missing, and without it Antigravity"},
 		"Linux, no curl": {linux(func(m *machine) { delete(m.programs, "curl") }), "tools", doctor.Failed, "sudo dnf install curl", "curl is missing"},
 
 		"no such program": {func(m *machine) { m.settings.Containers = []string{"boxx"} }, "sandbox", doctor.Failed, `"${EDITOR:-vi}" ` + home, "entry 1 of usage.sandbox_programs"},
@@ -256,7 +258,7 @@ func TestOneMissingPartIsOneFailure(t *testing.T) {
 // A tool that is not there is no failure while another one is.
 func TestOneToolIsEnough(t *testing.T) {
 	m := good()
-	m.programs = map[string]string{"codex": "0.180.0"} // And no jq, which only claude needs.
+	m.programs = map[string]string{"codex": "0.180.0"} // And no jq, which codex does not need.
 	if got := m.look(t); doctor.AnyFailed(got) {
 		t.Errorf("%+v", got)
 	}

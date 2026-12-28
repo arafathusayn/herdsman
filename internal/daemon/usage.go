@@ -75,14 +75,13 @@ type usageReceiver struct {
 	known []string
 	// applied are the settings that all of this fits, or nil. read is the number of
 	// the read that they came from.
-	applied *configv1.Usage
-	read    int64
-	senders *send.Senders
-	sending map[send.Name]usage.Person // the addresses that get reports now, and from whom
-	server  *receiver.Server
-	port    int // that server listens on
-	// sessions has the secrets of the executions that report.
-	sessions map[string]string
+	applied  *configv1.Usage
+	read     int64
+	senders  *send.Senders
+	sending  map[send.Name]usage.Person // the addresses that get reports now, and from whom
+	server   *receiver.Server
+	port     int                // that server listens on
+	sessions map[string]counted // by the execution, or by the start in the app
 	// containers are the launch programs that run a tool in a container.
 	containers []string
 	// problem says why the port is not open although it should be, and taken whether
@@ -91,6 +90,12 @@ type usageReceiver struct {
 	taken   bool
 
 	uncounted uncounted // It has a lock of its own, which is taken last.
+}
+
+// counted is a session that reports, or that will when its tool is started.
+type counted struct {
+	secret, service, agent string
+	begun                  bool
 }
 
 // rulesOf turns the settings into the rules of each organisation. The accounts of
@@ -322,7 +327,7 @@ func (d *Daemon) usageReporting(l core.Launch) *launch.Reporting {
 		if u.server != nil && u.group.Reports(l.Kind) {
 			why := "another program starts it, which would take the options for its own"
 			if inContainer(l, u.containers) {
-				why = "sessions in a container are not counted"
+				why = containerReason
 			}
 			u.uncounted.note(l.Execution, l.Kind, l.AgentName, why)
 		}
@@ -334,6 +339,12 @@ func (d *Daemon) usageReporting(l core.Launch) *launch.Reporting {
 	if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o700), removeFile(file)); err != nil {
 		d.logf("usage: %s starts without reporting: %v", l.AgentName, err)
 		u.uncounted.note(l.Execution, l.Kind, l.AgentName, "the place for its settings cannot be written")
+		return nil
+	}
+	if _, err := u.reserveIn(l.Execution, l.Kind, l.AgentName); err != nil {
+		if !errors.Is(err, usage.ErrOff) {
+			d.logf("usage: %s starts without reporting: %v", l.AgentName, err)
+		}
 		return nil
 	}
 	return &launch.Reporting{Service: l.Kind, URL: u.url(), File: file}
@@ -353,6 +364,7 @@ func (d *Daemon) notReported(l core.Launch, why string) {
 	if why != core.Restricted {
 		why = attach.Reason(why)
 	}
+	u.endIn(l.Execution)
 	if u.server != nil && u.group.Reports(l.Kind) {
 		u.uncounted.note(l.Execution, l.Kind, l.AgentName, why)
 	}
@@ -412,38 +424,70 @@ func (d *Daemon) sweepUsageFiles() {
 	}
 }
 
-// reportUsage begins a session for an execution that is about to start its tool,
+// reportUsage begins the session of an execution that is about to start its tool,
 // and returns its secret. The tool is ready to report to a place, which has to be
 // where the receiver still is.
 func (d *Daemon) reportUsage(l core.Launch, to launch.Reporting) (string, func()) {
 	u := &d.usage
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	nothing := func() {}
-	if !u.mayReport(l) || to.URL != u.url() {
-		return "", nothing
+	err := usage.ErrOff
+	if u.mayReport(l) {
+		err = u.confirmIn(l.Execution, to.URL)
 	}
-	secret, err := u.group.Begin(l.Kind)
-	if err != nil {
-		if !errors.Is(err, usage.ErrOff) {
-			d.logf("usage: %s starts without reporting: %v", l.AgentName, err)
-		}
-		return "", nothing
+	if err == nil {
+		return u.sessions[l.Execution].secret, func() { u.end(l.Execution) }
 	}
-	u.keep(l.Execution, secret)
-	return secret, func() { u.end(l.Execution) }
+	u.endIn(l.Execution)
+	why := appChanged
+	if !errors.Is(err, usage.ErrOff) {
+		d.logf("usage: %s starts without reporting: %v", l.AgentName, err)
+		why = appNoSession
+	}
+	u.uncounted.note(l.Execution, l.Kind, l.AgentName, why)
+	return "", func() {}
 }
 
-// keep remembers the secret of an execution, and ends the session that it had. The
-// caller holds u.mu.
-func (u *usageReceiver) keep(execution, secret string) {
-	if before, again := u.sessions[execution]; again {
-		u.group.End(before)
+// reserve makes the session of a tool that is about to start, for whoever is signed
+// in now. It ends the one that the start had. Nothing of it counts before confirm.
+func (u *usageReceiver) reserve(id, service, agent string) (secret string, err error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.reserveIn(id, service, agent)
+}
+
+// reserveIn is reserve for a caller that holds u.mu.
+func (u *usageReceiver) reserveIn(id, service, agent string) (secret string, err error) {
+	u.endIn(id)
+	if secret, err = u.group.Reserve(service); err != nil {
+		return "", err
 	}
 	if u.sessions == nil {
-		u.sessions = map[string]string{}
+		u.sessions = map[string]counted{}
 	}
-	u.sessions[execution] = secret
+	u.sessions[id] = counted{secret: secret, service: service, agent: agent}
+	return secret, nil
+}
+
+// confirm lets the session of a tool count that was started and reports to url.
+func (u *usageReceiver) confirm(id, url string) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.confirmIn(id, url)
+}
+
+// confirmIn is confirm for a caller that holds u.mu.
+func (u *usageReceiver) confirmIn(id, url string) error {
+	one, there := u.sessions[id]
+	if !there || u.server == nil || url != u.url() {
+		return usage.ErrOff
+	}
+	if err := u.group.Confirm(one.secret); err != nil {
+		return err
+	}
+	one.begun = true
+	u.sessions[id] = one
+	return nil
 }
 
 // inContainer says whether a launch's program runs the tool in a container. It would
@@ -462,9 +506,14 @@ func startsTool(l core.Launch, containers []string) bool {
 func (u *usageReceiver) end(execution string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if secret, ok := u.sessions[execution]; ok {
+	u.endIn(execution)
+}
+
+// endIn is end for a caller that holds u.mu.
+func (u *usageReceiver) endIn(execution string) {
+	if one, ok := u.sessions[execution]; ok {
 		delete(u.sessions, execution)
-		u.group.End(secret)
+		u.group.End(one.secret)
 	}
 }
 

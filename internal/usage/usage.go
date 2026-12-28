@@ -12,7 +12,16 @@ import (
 )
 
 // Person is who is signed in.
-type Person struct{ Issuer, Subject string }
+type Person struct {
+	Issuer, Subject string
+	// SignIn is the ID of this sign-in, when it is known. The next one has another,
+	// also of the same person.
+	SignIn string
+}
+
+func (p Person) same(other Person) bool {
+	return p.Issuer == other.Issuer && p.Subject == other.Subject
+}
 
 // Event is one fact to report. An event with the ID of an earlier one takes its
 // place.

@@ -40,6 +40,19 @@ export interface UsageServiceStatusResponse {
    * while usage is not reported.
    */
   notCounted?: UsageUncounted[];
+  /**
+   * The sessions that are counted, but whose tool has sent no numbers yet. That is
+   * usual at the beginning. When it lasts, the tool cannot send them.
+   */
+  noNumbersYet?: UsageSilent[];
+}
+
+/**
+ * UsageSilent is a session whose tool has sent no numbers yet.
+ */
+export interface UsageSilent {
+  service?: string;
+  agent?: string;
 }
 
 /**

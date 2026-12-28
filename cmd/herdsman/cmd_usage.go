@@ -61,7 +61,8 @@ const usageStatusHelp = `usage: herdsman usage status [--org <name>] [--json]
 Says whether usage is reported, and for each organisation who is signed in and
 how much of your limits you had used at the last look. For each address it says
 when it last took a report, how many wait, and what to do when something is in
-the way. At the end it says which sessions are not counted, and why. Those are
+the way. Then it names the sessions that are counted, but whose tool has sent no
+numbers yet, and at the end which sessions are not counted, and why. Those are
 all Claude Code and Codex sessions in the herdr app, and any other one that
 cannot report safely. --org shows one organisation alone.
 
@@ -243,6 +244,11 @@ type usageUncountedJSON struct {
 	Reason  string `json:"reason"`
 }
 
+type usageSilentJSON struct {
+	Service string `json:"service"`
+	Agent   string `json:"agent"`
+}
+
 func timeOrNil(unix int64) *time.Time {
 	if unix == 0 {
 		return nil
@@ -278,13 +284,18 @@ func showUsageStatus(got *daemonv1.UsageServiceStatusResponse, asJSON bool, stdo
 	for _, n := range got.GetNotCounted() {
 		uncounted = append(uncounted, usageUncountedJSON{n.GetService(), n.GetAgent(), n.GetReason()})
 	}
+	var silent []usageSilentJSON
+	for _, n := range got.GetNoNumbersYet() {
+		silent = append(silent, usageSilentJSON{n.GetService(), n.GetAgent()})
+	}
 	if asJSON {
 		return code, json.NewEncoder(stdout).Encode(struct {
 			Enabled    bool                 `json:"enabled"`
 			Problem    string               `json:"problem,omitempty"`
 			Orgs       []usageOrgJSON       `json:"orgs"`
 			NotCounted []usageUncountedJSON `json:"not_counted,omitempty"`
-		}{got.GetEnabled(), got.GetProblem(), orgs, uncounted})
+			Silent     []usageSilentJSON    `json:"no_numbers_yet,omitempty"`
+		}{got.GetEnabled(), got.GetProblem(), orgs, uncounted, silent})
 	}
 	var b strings.Builder
 	switch {
@@ -300,6 +311,12 @@ func showUsageStatus(got *daemonv1.UsageServiceStatusResponse, asJSON bool, stdo
 	}
 	for _, o := range orgs {
 		writeUsageOrg(&b, o)
+	}
+	if len(silent) > 0 {
+		b.WriteString("\nCounted, but no numbers yet (if that lasts, run: herdsman usage doctor):\n")
+	}
+	for _, n := range silent {
+		fmt.Fprintf(&b, "  %s (%s)\n", approvals.Shown(n.Agent), n.Service)
 	}
 	if len(uncounted) > 0 {
 		b.WriteString("\nNot counted:\n")

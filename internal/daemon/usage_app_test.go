@@ -113,7 +113,7 @@ func (a *appHarness) reporting(args ...string) (id, secret string) {
 	a.start("agy", args...)
 	id = filepath.Base(filepath.Dir(a.args[1]))
 	a.eventually("its secret", func() bool { secret = a.secretOf(id); return secret != "" })
-	a.settle() // The session begins right after that.
+	a.settle() // It counts from then on.
 	return id, secret
 }
 
@@ -552,28 +552,6 @@ func TestAStartInTheAppDoesNotWait(t *testing.T) {
 	})
 }
 
-// A day is not reported as active for a start whose secret could not be written.
-func TestNothingIsCountedWithoutASecret(t *testing.T) {
-	a := newAppHarness(t)
-	a.signIn("ada")
-	agreeFor(t, a.d, "acme", "antigravity", "https://a.example", "https://b.example")
-	a.before = func() { // The folder of the start cannot be written any more.
-		folder := a.d.usageApp.folder(a.folders()[0].Name())
-		if err := errors.Join(os.Chmod(folder, 0o500)); err != nil {
-			t.Error(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(folder, 0o700) })
-	}
-	a.start("agy")
-	a.eventually("the reason", func() bool { return strings.Contains(a.uncounted(), "harbor-orchestrator: "+appNoSecret) })
-	if events, _ := a.waiting(); len(events) != 0 || a.sessions() != 0 {
-		t.Errorf("%v", events)
-	}
-	if got := a.uncounted(); strings.Contains(got, a.dir) {
-		t.Errorf("a path: %s", got)
-	}
-}
-
 func TestAStartOfTheDaemonRemovesTheSecretsOfBefore(t *testing.T) {
 	a := newAppHarness(t)
 	a.signIn("ada")
@@ -586,8 +564,8 @@ func TestAStartOfTheDaemonRemovesTheSecretsOfBefore(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// A daemon that broke off can leave a secret, or one that it had not finished.
-	for _, path := range []string{app.secret(id), app.secret(id) + ".new", app.secret(stranger)} {
+	// A daemon that broke off can leave a secret.
+	for _, path := range []string{app.secret(id), app.secret(stranger)} {
 		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -597,7 +575,7 @@ func TestAStartOfTheDaemonRemovesTheSecretsOfBefore(t *testing.T) {
 	}
 	a.harness.start()
 	app = &a.d.usageApp
-	if isThere(app.secret(id)) || isThere(app.secret(id)+".new") {
+	if isThere(app.secret(id)) {
 		t.Error("a secret of before is still there")
 	}
 	a.eventually("the reason", func() bool { return strings.Contains(a.uncounted(), "antigravity/: "+appInherited) })
@@ -624,6 +602,7 @@ func TestTheAgentOfATaskReportsUntilItEnds(t *testing.T) {
 	}
 	id, secret := filepath.Base(filepath.Dir(a.args[1])), ""
 	a.eventually("its secret", func() bool { secret = a.secretOf(id); return secret != "" })
+	a.settle()
 	a.procs.Kill(a.pid)
 	a.eventually("its end", func() bool { return len(a.folders()) == 0 && a.line(secret) == http.StatusNotFound })
 }

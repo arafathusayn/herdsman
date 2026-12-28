@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -31,7 +32,10 @@ type session struct {
 	id      string // a digest of the secret, for the ids of events
 	started time.Time
 
-	mu sync.Mutex
+	heard atomic.Bool // the tool sent something
+
+	mu    sync.Mutex
+	begun bool // it is confirmed, and its reports go out
 	// The tool can open more than one session of its own, one after another.
 	accounts map[string]account         // the account of each, as last reported
 	held     map[string]map[string]held // the newest reading of each limit
@@ -40,7 +44,7 @@ type session struct {
 	counters  map[string]Number    // the last number of each running total
 	intervals map[string]time.Time // the end of each interval that was counted
 	horizon   time.Time            // intervals up to here are no longer all remembered
-	outputs   map[string]int64     // the output of each conversation that shows its calls
+	outputs   map[string]output    // of each conversation that shows its calls
 
 	// companies has every account that was an organisation's at any time of this
 	// session, as "service:account". None of them becomes personal in it.
@@ -51,6 +55,12 @@ type session struct {
 	part   int             // goes up when days are forgotten, for the ids of events
 	again  map[string]int  // the same for one date
 	missed map[string]bool // the dates of which some use did not reach the days
+}
+
+// output is what a conversation had put out at a moment.
+type output struct {
+	tokens int64
+	at     time.Time
 }
 
 type account struct {
@@ -79,21 +89,20 @@ type day struct {
 	waiting bool // not in the outbox yet
 }
 
-// use is a number that counts, with what was missed before it.
+// use is a number that counts.
 type use struct {
-	about  string // the account; empty when the tool names none
-	kind   Kind
-	count  int64
-	plan   string
-	at     time.Time
-	missed bool
+	about string // the account; empty when the tool names none
+	kind  Kind
+	count int64
+	plan  string
+	at    time.Time
 }
 
 func newSession(service, id string, tool Tool, now time.Time) *session {
 	return &session{
 		service: service, tool: tool, id: id, started: now,
 		accounts: map[string]account{}, held: map[string]map[string]held{}, ready: map[string]labelled{},
-		counters: map[string]Number{}, intervals: map[string]time.Time{}, outputs: map[string]int64{}, days: map[string]*day{}, missed: map[string]bool{}, again: map[string]int{},
+		counters: map[string]Number{}, intervals: map[string]time.Time{}, outputs: map[string]output{}, days: map[string]*day{}, missed: map[string]bool{}, again: map[string]int{},
 		companies: map[string]bool{},
 	}
 }
@@ -297,25 +306,37 @@ func (s *session) call(report Report, now time.Time) []use {
 	}
 	before, known := s.outputs[id]
 	if !known {
-		// A new conversation shows itself before its first call, with nothing
-		// used. One that is resumed shows its last call, which is old.
+		// A new conversation shows itself before its first call, with nothing used.
+		// Any other is one that is resumed, whose last call is old, or one whose
+		// messages before this did not arrive. Nobody can tell, so the call does not
+		// count, and the days are not complete.
 		if len(s.outputs) < maxConversations {
-			s.outputs[id] = c.Output
-		} else if c.Last != nil {
-			s.missed[now.Format(time.DateOnly)] = true // Its calls cannot be told apart.
+			s.outputs[id] = output{c.Output, now}
+		}
+		if c.Output > 0 {
+			s.gap(s.started, now)
 		}
 		return nil
 	}
-	if c.Last == nil || c.Output <= before {
+	if c.Last == nil || c.Output <= before.tokens {
 		return nil // the same call again, or a message that came late
 	}
-	s.outputs[id] = c.Output
-	missed := c.Output-before != c.Last[KindOutput]
+	s.outputs[id] = output{c.Output, now}
+	if c.Output-before.tokens != c.Last[KindOutput] {
+		s.gap(before.at, now)
+	}
 	var out []use
 	for _, kind := range slices.Sorted(maps.Keys(c.Last)) {
-		out = append(out, use{kind: kind, count: c.Last[kind], plan: c.Plan, at: now, missed: missed})
+		out = append(out, use{kind: kind, count: c.Last[kind], plan: c.Plan, at: now})
 	}
 	return out
+}
+
+// gap says that use on any of these days can be missing.
+func (s *session) gap(from, to time.Time) {
+	for day := from.Truncate(24 * time.Hour); !day.After(to); day = day.Add(24 * time.Hour) {
+		s.missed[day.Format(time.DateOnly)] = true
+	}
 }
 
 // add counts personal use on the day that it was, in UTC.
@@ -335,7 +356,6 @@ func (s *session) add(used []use) {
 			d.about[u.about] = true
 		}
 		d.counts[u.kind] += u.count
-		d.missed = d.missed || u.missed
 		d.waiting = true
 		if u.at.After(d.last) {
 			d.last = u.at
