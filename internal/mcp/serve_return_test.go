@@ -245,3 +245,58 @@ func TestMCPWriteDropsAnswerQueuedWhenServeReturns(t *testing.T) {
 		t.Fatalf("late answer wrote %d times after Serve returned", got)
 	}
 }
+
+func TestMCPNoWriteDuringCancelDrain(t *testing.T) {
+	file := parseFile(t, widgetProto)
+	entered := make(chan struct{})
+	canceled := make(chan struct{})
+	release := make(chan struct{})
+	call := func(ctx context.Context, _ string, _ []byte) ([]byte, error) {
+		close(entered)
+		<-ctx.Done()
+		close(canceled)
+		<-release
+		return nil, ctx.Err()
+	}
+	s, err := NewServer([]protoreflect.FileDescriptor{file}, Options{Call: call, Deny: noDeny})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inR, inW := io.Pipe()
+	out := &lateOutput{late: make(chan string, 4)}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.Serve(ctx, inR, out) }()
+
+	_, _ = fmt.Fprint(inW, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`+"\n")
+	_, _ = fmt.Fprint(inW, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"widget_get"}}`+"\n")
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("tool call did not start")
+	}
+
+	cancel()
+	select {
+	case <-canceled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("tool call was not canceled by Serve")
+	}
+
+	// Serve is now draining in c.wg.Wait(); a synchronous ping must not write.
+	out.returned.Store(true)
+	_, _ = fmt.Fprint(inW, `{"jsonrpc":"2.0","id":9,"method":"ping"}`+"\n")
+	select {
+	case got := <-out.late:
+		close(release)
+		<-done
+		_ = inW.Close()
+		t.Fatalf("reader wrote during cancel drain: %q", got)
+	case <-time.After(150 * time.Millisecond):
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	_ = inW.Close()
+}

@@ -49,7 +49,8 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	case err = <-done:
 	case <-c.broken:
 		// Nobody can read an answer, and the reader may wait for input that
-		// never ends: leave it behind.
+		// never ends: cancel active calls and leave the reader behind.
+		c.cancelAll()
 		return c.failure()
 	case <-ctx.Done():
 		// Cancel the calls, wait for them, and leave the reader behind as
@@ -140,6 +141,7 @@ func (c *connection) fail(id json.RawMessage, code int, message string) {
 }
 
 func (c *connection) cancelAll() {
+	c.served.Store(true)
 	c.callsMu.Lock()
 	c.stopped = true
 	for _, stop := range c.calls {
