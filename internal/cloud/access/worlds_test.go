@@ -2,7 +2,6 @@ package access
 
 import (
 	"flag"
-	"fmt"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -26,11 +25,15 @@ type world struct {
 	role                   [3][2]int
 	has                    [2][2]bool // project, repository
 	list                   int        // 0 is in no project, 1 in the first, 2 in the second
-	key                    int        // of the first person: 0 none, 1 the tool answers it, 2 the tool answered an earlier one
+	key                    int        // of the first person: 0 none, 1 the tool answers it, 2 the tool answered the one before it
 }
 
-// since is when every Project Admin got the role.
-const since = 5
+const (
+	// start is when each world begins, in milliseconds.
+	start int64 = 1_800_000_000_000
+	// since is when every Project Admin got the role.
+	since = start + 5
+)
 
 var (
 	personIDs     = []string{"ann", "bob", "cat"}
@@ -47,7 +50,7 @@ func (w *world) links() []ontology.Link {
 		}
 		for j, project := range projectIDs {
 			if w.role[i][j]&isMember != 0 {
-				out = append(out, ontology.Link{Kind: ontology.ProjectMember, From: who, To: project, Since: 1})
+				out = append(out, ontology.Link{Kind: ontology.ProjectMember, From: who, To: project, Since: start + 1})
 			}
 			if w.role[i][j]&isAdmin != 0 {
 				out = append(out, ontology.Link{Kind: ontology.ProjectAdmin, From: who, To: project, Since: since})
@@ -65,7 +68,7 @@ func (w *world) links() []ontology.Link {
 		out = append(out, ontology.Link{Kind: ontology.Tracks, From: projectIDs[w.list-1], To: "l"})
 	}
 	if w.key > 0 {
-		out = append(out, ontology.Link{Kind: ontology.Holds, From: "ann", To: "account", Since: 3})
+		out = append(out, ontology.Link{Kind: ontology.Holds, From: "ann", To: "account"})
 	}
 	return append(out, ontology.Link{Kind: ontology.InList, From: "t", To: "l"})
 }
@@ -75,27 +78,99 @@ type memory struct {
 	all      []ontology.Link
 	err      map[string]error // by id
 	revision int64
+	seen     map[string]int64 // by person and project
+}
+
+var kinds = ontology.Builtin()
+
+// put stores a node as the real store does: only one that fits its kind.
+func (m *memory) put(n ontology.Node) {
+	if err := kinds.CheckNode(n); err != nil {
+		panic(err)
+	}
+	m.nodes[n.ID] = n
+}
+
+// join stores a link that fits its kind and its nodes. Its time and its generation are
+// filled in when they are not given.
+func (m *memory) join(l ontology.Link) {
+	l.Since, l.Generation = max(l.Since, start), max(l.Generation, 1)
+	if err := kinds.CheckLink(l, m.nodes[l.From], m.nodes[l.To], m.all); err != nil {
+		panic(err)
+	}
+	m.all = append(m.all, l)
+}
+
+// change changes the links of a kind that is there, without a check.
+func (m *memory) change(kind ontology.Kind, f func(*ontology.Link)) {
+	for i := range m.all {
+		if m.all[i].Kind == kind {
+			f(&m.all[i])
+		}
+	}
+}
+
+func (m *memory) drop(kind ontology.Kind) {
+	m.all = slices.DeleteFunc(m.all, func(l ontology.Link) bool { return l.Kind == kind })
+}
+
+func person(id string, more ...string) ontology.Node {
+	n := ontology.Node{ID: id, Kind: ontology.Person, Attrs: map[string]string{"issuer": "i", "subject": "s-" + id, "email": id + "@example.com"}}
+	for i := 0; i < len(more); i += 2 {
+		n.Attrs[more[i]] = more[i+1]
+	}
+	return n
+}
+
+// places are the nodes that every world has beside its people.
+var places = []ontology.Node{
+	{ID: "org", Kind: ontology.Organisation, Attrs: map[string]string{"name": "Org", "domain": "example.com"}},
+	{ID: "p", Kind: ontology.Project, Attrs: map[string]string{"name": "P"}},
+	{ID: "q", Kind: ontology.Project, Attrs: map[string]string{"name": "Q"}},
+	{ID: "r", Kind: ontology.Repository, Attrs: map[string]string{"address": "example.com/r"}},
+	{ID: "s", Kind: ontology.Repository, Attrs: map[string]string{"address": "example.com/s"}},
+	{ID: "l", Kind: ontology.TaskList, Attrs: map[string]string{"tool": "tool", "workspace": "w", "native_id": "n-l"}},
+	{ID: "t", Kind: ontology.Task, Attrs: map[string]string{"title": "T", "native_id": "n-t"}},
+	{ID: "account", Kind: ontology.Account, Attrs: map[string]string{"tool": "tool", "native_id": "n-a"}},
 }
 
 func (m *memory) Revision() (int64, error) { return m.revision, m.err["revision"] }
 
-// given is what the tool gives to ann: the task, one comment and one version, to the key
-// that they have now or to an earlier one.
+func (m *memory) Seen(person, project string) (int64, error) {
+	return m.seen[person+" in "+project], m.err["seen"]
+}
+
+// item names something in the list l while that is in a project, in the tests' own words.
+func item(project string, kind Type, id, version string) Item {
+	return Item{"tool", "w", project, "l", 1, kind, id, version}
+}
+
+// given is what the tool gives to ann: the task, one comment and one older version, to the
+// key that they have now or to the one before it.
 func (w *world) given() []Given {
-	if w.key == 0 {
+	if w.key == 0 || w.list == 0 {
 		return nil
 	}
-	return []Given{{"account", []int64{3, 2}[w.key-1], map[string]bool{"t": true, "c1": true, "v2": true}}}
+	in := projectIDs[w.list-1]
+	return []Given{{"account", []int64{1, 0}[w.key-1], map[Item]bool{
+		item(in, Task, "n-t", ""): true, item(in, Comment, "c1", ""): true, item(in, Task, "n-t", "v2"): true,
+	}}}
 }
 
 func (w *world) store() *memory {
-	m := &memory{nodes: map[string]ontology.Node{}, all: w.links()}
+	m := &memory{nodes: make(map[string]ontology.Node, 11)}
+	for _, n := range places {
+		m.put(n)
+	}
 	for i, who := range personIDs {
-		n := ontology.Node{ID: who, Kind: ontology.Person}
 		if w.removed[i] {
-			n.Attrs = map[string]string{"removed": "2026-01-01"}
+			m.put(person(who, "removed", "2026-01-01"))
+		} else {
+			m.put(person(who))
 		}
-		m.nodes[who] = n
+	}
+	for _, l := range w.links() {
+		m.join(l)
 	}
 	return m
 }
@@ -161,24 +236,31 @@ func (w *world) things(t testing.TB, g Graph) []thing {
 			if w.role[i][j] != none {
 				in = append(in, j)
 			}
-			out = append(out, thing{res: MembershipResource(projectIDs[j], who), projects: []int{j}, owner: i},
-				thing{res: AppointmentResource(projectIDs[j], who), projects: []int{j}, owner: i})
+			membership, err := MembershipResource(g, projectIDs[j], who)
+			appointment, err2 := AppointmentResource(g, projectIDs[j], who)
+			out = append(out, thing{res: must(t, membership, err), projects: []int{j}, owner: i},
+				thing{res: must(t, appointment, err2), projects: []int{j}, owner: i})
 		}
 		res, err := PersonResource(g, who)
+		rights, err2 := RightsResource(g, who)
+		connection, err3 := ConnectionResource(g, who, "account")
 		out = append(out, thing{res: must(t, res, err), projects: in, owner: i},
-			thing{res: OwnedResource(Rights, who, who), owner: i}, thing{res: OwnedResource(Connection, "c", who), owner: i})
-		for set, projects := range [][]int{nil, {0}, {1}, {0, 1}} {
-			for _, at := range []int64{since - 1, since} {
-				var ids []string
-				for _, j := range projects {
-					ids = append(ids, projectIDs[j])
-				}
-				out = append(out, thing{UsageResource(fmt.Sprint("u", set), who, ids, at), projects, i, at, false})
+			thing{res: must(t, rights, err2), owner: i}, thing{res: must(t, connection, err3), owner: i})
+		for _, at := range []int64{since, since + 1} {
+			out = append(out, thing{UsageResource("u", who, "", at), nil, i, at, false})
+			for j, project := range projectIDs {
+				out = append(out, thing{UsageResource("u"+project, who, project, at), []int{j}, i, at, false})
 			}
 		}
 	}
 	for j, project := range projectIDs {
 		out = append(out, thing{res: ProjectResource(project), projects: []int{j}, owner: -1})
+		res, err := ProjectListResource(g, project, "l")
+		out = append(out, thing{res: must(t, res, err), projects: []int{j}, owner: -1})
+		for _, repository := range repositoryIDs {
+			res, err := ProjectRepositoryResource(g, project, repository)
+			out = append(out, thing{res: must(t, res, err), projects: []int{j}, owner: -1})
+		}
 	}
 	for k, repository := range repositoryIDs {
 		var in []int
@@ -202,7 +284,7 @@ func (w *world) things(t testing.TB, g Graph) []thing {
 		thing{res: list, projects: in, owner: -1}, thing{res: task, projects: in, owner: -1},
 		thing{res: CommentResource(task, "c1", "ann"), projects: in, owner: 0}, thing{res: CommentResource(task, "c2", ""), projects: in, owner: -1, hidden: true},
 		thing{res: VersionResource(task, "v1"), projects: in, owner: -1, hidden: true}, thing{res: VersionResource(task, "v2"), projects: in, owner: -1},
-		thing{res: NewProjectResource(), owner: -1}, thing{res: Resource{Type: Audit}, owner: -1})
+		thing{res: NewProjectResource("new"), owner: -1}, thing{res: Resource{Type: Audit}, owner: -1})
 }
 
 // facts are what the oracle needs to know when this person asks for this thing.
@@ -214,7 +296,7 @@ func (w *world) facts(person int, x thing, ch Channel) asked {
 	for _, j := range x.projects {
 		q.inOne = q.inOne || w.role[person][j]&isMember != 0
 		if w.role[person][j]&isAdmin != 0 {
-			q.runsOne, q.duringRole = true, x.at >= since
+			q.runsOne, q.duringRole = true, x.at > since
 		}
 	}
 	return q
@@ -291,21 +373,6 @@ func TestEverySmallWorld(t *testing.T) {
 				questions++
 			}
 		}
-		for k, repository := range repositoryIDs {
-			// Members came at 1 and admins at 5, and work from before that stays private.
-			for _, when := range []int64{0, 1, since - 1, since} {
-				var want []string
-				for j, project := range projectIDs {
-					came := w.role[0][j]&isMember != 0 && when >= 1 || w.role[0][j]&isAdmin != 0 && when >= since
-					if w.has[j][k] && came && !w.removed[0] {
-						want = append(want, project)
-					}
-				}
-				if got, err := ProjectsOfWork(g, "ann", repository, when); err != nil || !slices.Equal(got, want) {
-					t.Fatalf("work in %s at %d in %+v: %v, want %v", repository, when, *w, got, want)
-				}
-			}
-		}
 	})
 	t.Logf("%d worlds, %d questions", count, questions)
 }
@@ -356,14 +423,15 @@ type step struct {
 
 // steps lists every step that changes rights. A person who is removed loses every role.
 func (w *world) steps(t testing.TB, g Graph) []step {
-	out := []step{{ProjectCreate, NewProjectResource(), func(*world) {}}}
+	out := []step{{ProjectCreate, NewProjectResource("new"), func(*world) {}}}
 	remove := func(i int) func(*world) {
 		return func(w *world) { w.removed[i], w.platformAdmin[i], w.role[i] = true, false, [2]int{} }
 	}
 	for i, who := range personIDs {
 		res, err := PersonResource(g, who)
 		res = must(t, res, err)
-		rights := OwnedResource(Rights, who, who)
+		rights, err := RightsResource(g, who)
+		rights = must(t, rights, err)
 		out = append(out,
 			step{PersonRemove, res, remove(i)},
 			step{PersonPurge, res, remove(i)},
@@ -371,7 +439,10 @@ func (w *world) steps(t testing.TB, g Graph) []step {
 			step{PlatformAdminGrant, rights, func(w *world) { w.platformAdmin[i] = true }},
 			step{PlatformAdminRevoke, rights, func(w *world) { w.platformAdmin[i] = false }})
 		for j, project := range projectIDs {
-			membership, appointment := MembershipResource(project, who), AppointmentResource(project, who)
+			membership, err := MembershipResource(g, project, who)
+			membership = must(t, membership, err)
+			appointment, err := AppointmentResource(g, project, who)
+			appointment = must(t, appointment, err)
 			out = append(out,
 				step{MemberAdd, membership, func(w *world) { w.role[i][j] |= isMember }},
 				step{MemberRemove, membership, func(w *world) { w.role[i][j] &^= isMember }},
@@ -380,16 +451,20 @@ func (w *world) steps(t testing.TB, g Graph) []step {
 		}
 	}
 	for j, project := range projectIDs {
-		for k := range repositoryIDs {
+		for k, repository := range repositoryIDs {
+			res, err := ProjectRepositoryResource(g, project, repository)
+			res = must(t, res, err)
 			out = append(out,
-				step{RepositoryAdd, ProjectResource(project), func(w *world) { w.has[j][k] = true }},
-				step{RepositoryRemove, ProjectResource(project), func(w *world) { w.has[j][k] = false }})
+				step{RepositoryAdd, res, func(w *world) { w.has[j][k] = true }},
+				step{RepositoryRemove, res, func(w *world) { w.has[j][k] = false }})
 		}
-		out = append(out, step{TaskListLink, ProjectResource(project), func(w *world) {
+		res, err := ProjectListResource(g, project, "l")
+		res = must(t, res, err)
+		out = append(out, step{TaskListLink, res, func(w *world) {
 			if w.list == 0 { // a list is in one project only, which the ontology checks
 				w.list = j + 1
 			}
-		}}, step{TaskListUnlink, ProjectResource(project), func(w *world) {
+		}}, step{TaskListUnlink, res, func(w *world) {
 			if w.list == j+1 {
 				w.list = 0
 			}

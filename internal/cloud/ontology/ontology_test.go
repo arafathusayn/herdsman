@@ -5,6 +5,11 @@ import (
 	"testing"
 )
 
+// made is a link as it is stored for the first time.
+func made(kind Kind, from, to string) Link {
+	return Link{Kind: kind, From: from, To: to, Since: EarliestTime, Generation: 1}
+}
+
 func TestNodesFitTheirKind(t *testing.T) {
 	r := Builtin()
 	for name, c := range map[string]struct {
@@ -16,6 +21,13 @@ func TestNodesFitTheirKind(t *testing.T) {
 		"an unknown attribute": {Node{"p", Project, map[string]string{"name": "Site", "color": "red"}}, ErrInvalid},
 		"no id":                {Node{"", Project, map[string]string{"name": "Site"}}, ErrInvalid},
 		"an unknown kind":      {Node{"p", "client", nil}, ErrUnknown},
+		"a person":             {person("name", "A", "email", "a@example.com"), nil},
+		"access was ended":     {person("email", "a@example.com", "access_ended", "1800000000000"), nil},
+		"was removed":          {person("email", "a@example.com", "removed", "1800000000000"), nil},
+		"was purged":           {person("removed", "1800000000000"), nil},
+		"was emptied":          {person("removed", "1800000000000", "email", "", "name", ""), nil},
+		"nobody":               {Node{"a", Person, map[string]string{"issuer": "i", "email": "a@example.com"}}, ErrInvalid},
+		"a list of no space":   {Node{"l", TaskList, map[string]string{"tool": "x", "native_id": "1"}}, ErrInvalid},
 		// The key of a tool must not end up in the graph, which many can read.
 		"an account with a key": {Node{"a", Account, map[string]string{"tool": "x", "native_id": "1", "key": "k"}}, ErrInvalid},
 	} {
@@ -25,26 +37,44 @@ func TestNodesFitTheirKind(t *testing.T) {
 	}
 }
 
+func person(more ...string) Node {
+	attrs := map[string]string{"issuer": "i", "subject": "s"}
+	for i := 0; i < len(more); i += 2 {
+		attrs[more[i]] = more[i+1]
+	}
+	return Node{"a", Person, attrs}
+}
+
 func TestLinksFitTheirKind(t *testing.T) {
 	r := Builtin()
 	node := func(id string, kind Kind) Node { return Node{ID: id, Kind: kind} }
 	list, project, other := node("l", TaskList), node("p", Project), node("q", Project)
-	stored := []Link{{Kind: Tracks, From: "p", To: "l"}, {Kind: ProjectMember, From: "a", To: "p"}}
+	stored := []Link{made(Tracks, "p", "l"), made(ProjectMember, "a", "p")}
 	for name, c := range map[string]struct {
 		link     Link
 		from, to Node
 		want     error
 	}{
-		"a member":                   {Link{Kind: ProjectMember, From: "b", To: "p"}, node("b", Person), project, nil},
-		"a member twice":             {Link{Kind: ProjectMember, From: "a", To: "p"}, node("a", Person), project, ErrInvalid},
-		"in a second project":        {Link{Kind: ProjectMember, From: "a", To: "q"}, node("a", Person), other, nil},
-		"a repository as a member":   {Link{Kind: ProjectMember, From: "r", To: "p"}, node("r", Repository), project, ErrInvalid},
-		"a list in two projects":     {Link{Kind: Tracks, From: "q", To: "l"}, other, list, ErrInvalid},
-		"an unknown link":            {Link{Kind: "likes", From: "a", To: "p"}, node("a", Person), project, ErrUnknown},
-		"nodes that are not its own": {Link{Kind: ProjectMember, From: "b", To: "p"}, node("a", Person), project, ErrInvalid},
+		"a member":                   {made(ProjectMember, "b", "p"), node("b", Person), project, nil},
+		"a member twice":             {made(ProjectMember, "a", "p"), node("a", Person), project, ErrInvalid},
+		"in a second project":        {made(ProjectMember, "a", "q"), node("a", Person), other, nil},
+		"a repository as a member":   {made(ProjectMember, "r", "p"), node("r", Repository), project, ErrInvalid},
+		"a list in two projects":     {made(Tracks, "q", "l"), other, list, ErrInvalid},
+		"an unknown link":            {made("likes", "a", "p"), node("a", Person), project, ErrUnknown},
+		"nodes that are not its own": {made(ProjectMember, "b", "p"), node("a", Person), project, ErrInvalid},
 	} {
 		if err := r.CheckLink(c.link, c.from, c.to, stored); !errors.Is(err, c.want) {
 			t.Errorf("%s: %v, want %v", name, err, c.want)
+		}
+	}
+	for name, change := range map[string]func(*Link){
+		"a time in seconds": func(l *Link) { l.Since = 1_800_000_000 },
+		"no generation":     func(l *Link) { l.Generation = 0 },
+	} {
+		link := made(ProjectMember, "b", "p")
+		change(&link)
+		if err := r.CheckLink(link, node("b", Person), project, nil); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }
@@ -71,7 +101,7 @@ func TestNewKindsLeaveOldRowsAlone(t *testing.T) {
 		t.Error("another registry has the new attribute too")
 	}
 	client := Node{"c", "client", map[string]string{"name": "Shop"}}
-	if err := errors.Join(r.CheckNode(client), r.CheckLink(Link{Kind: "for_client", From: "p", To: "c"}, old[0], client, nil)); err != nil {
+	if err := errors.Join(r.CheckNode(client), r.CheckLink(made("for_client", "p", "c"), old[0], client, nil)); err != nil {
 		t.Error(err)
 	}
 }
@@ -108,7 +138,7 @@ func TestHowManyLinksANodeCanHave(t *testing.T) {
 		l := r.links[kind]
 		seen++
 		second := func(from, to string, stored Kind) error {
-			return r.CheckLink(Link{Kind: kind, From: from, To: to}, Node{ID: from, Kind: l.From}, Node{ID: to, Kind: l.To}, []Link{{Kind: stored, From: "a", To: "b"}})
+			return r.CheckLink(made(kind, from, to), Node{ID: from, Kind: l.From}, Node{ID: to, Kind: l.To}, []Link{{Kind: stored, From: "a", To: "b"}})
 		}
 		if err := second("a", "c", kind); (err == nil) != want.from {
 			t.Errorf("a second %s from one node: %v", kind, err)

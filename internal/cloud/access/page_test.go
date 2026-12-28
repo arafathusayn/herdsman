@@ -34,20 +34,16 @@ func rightsPage(p *Policy) string {
 
 <!-- Written from internal/cloud/access/rights.txt by its tests. Do not edit. -->
 
-These are the rules for Herdsman Cloud. No released command serves them.
+These are the rules for Herdsman Cloud. No released command serves them. [More about how they are checked](rights-detail.md).
 
-- The answer is no unless a cell says yes. A rule that forbids wins over every yes.
-- **Platform Admin** holds everywhere. **Project Admin** and **Project Member** hold for data in their own projects only. For a foreign project the answer is no.
-- **Own** is data about the person, or made by them.
-- Somebody who has signed in and is in no project has only the column "Own". Somebody who was removed, or is not signed in, has nothing.
-- **Since the role** is a yes for records of work that began when the person was already Project Admin, in their present term.
-- **With own access** is a yes for as long as the person is in the project, and the task tool gives this very item to their own key. The tool is asked for every answer that shows something, each page of a list and each part of a feed included, and what it said is not kept for the next. A comment and an older version have to be given themselves. Admins are no exception. They see that a list is there and how it is doing.
-- Usage that names no project is seen by its owner and by Platform Admins only.
-- A total covers exactly the usage that the person could read one by one. A member gets a total of their own usage and none of a project, because two totals that differ by one person show that person. A Project Admin's total leaves out what is older than the role. The page says "since you run this project" with every such total, whether something was left out or not.
-- "MCP" is an AI tool, which only reads. "Usage token" is the sign-in token that herdsman 1.0.0-rc.1 sends with its reports: it can send usage, and nothing else.
-- Something that does not exist and something that one may not have give the same reply. The rule that refused is in the audit, which Platform Admins read.
-
-The kind "rights" marks what changes who may do or see something. **Receipt** marks what must not be undone by going back to a copy of the database.
+- The answer is no unless a cell says yes, and a rule that forbids wins.
+- **Platform Admin** holds everywhere. **Project Admin** and **Project Member** hold in their own projects only. **Own** is data about the person, or made by them.
+- **Since the role**: for work that began after the person became Project Admin, in their present term.
+- **With own access**: while the person is in the project, and the task tool has just given this very item to their own key. It counts for one answer. Admins are no exception.
+- A total covers exactly the usage that the person could read one by one. So a member gets a total of their own and none of a project.
+- What does not exist and what one may not have give the same reply.
+- "MCP" is an AI tool. "Usage token" is what herdsman 1.0.0-rc.1 sends with its reports.
+- Kind "rights" changes what somebody may do or see. **Receipt** marks what must not be undone by going back to a copy of the database.
 
 | Action | Kind | Platform Admin | Project Admin | Project Member | Own | Over | Receipt |
 | --- | --- | --- | --- | --- | --- | --- | --- |

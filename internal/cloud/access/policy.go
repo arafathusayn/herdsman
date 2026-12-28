@@ -88,15 +88,19 @@ const (
 	Comment     Type = "comment"
 	Version     Type = "version"
 	TaskList    Type = "task_list"
-	Connection  Type = "connection"
-	AccessKey   Type = "access_key"
-	Rights      Type = "rights"
-	Audit       Type = "audit"
-	Agent       Type = "agent"
+	// ProjectRepository and ProjectList are that a repository or a list is in one project.
+	ProjectRepository Type = "project_repository"
+	ProjectList       Type = "project_list"
+	Connection        Type = "connection"
+	AccessKey         Type = "access_key"
+	Rights            Type = "rights"
+	Audit             Type = "audit"
+	Agent             Type = "agent"
 )
 
 var allTypes = []Type{
-	Person, Project, Membership, Appointment, Repository, Usage, Task, Comment, Version, TaskList, Connection, AccessKey, Rights, Audit, Agent,
+	Person, Project, Membership, Appointment, Repository, Usage, Task, Comment, Version, TaskList,
+	ProjectRepository, ProjectList, Connection, AccessKey, Rights, Audit, Agent,
 }
 
 // Channel is the way that a request came in. The server sets it from the address that was
@@ -127,7 +131,7 @@ const (
 const (
 	no  = "no"
 	yes = "yes"
-	// sinceRole is a yes for what is not older than the Project Admin's role.
+	// sinceRole is a yes for what is younger than the Project Admin's role.
 	sinceRole = "since-role"
 	// withOwnAccess is a yes in one of the projects, for somebody to whose own key the task
 	// tool has given the item for this one answer.
@@ -140,12 +144,16 @@ const (
 	lastPlatformAdmin = "last-platform-admin"
 )
 
-// Attributes of a type.
+// Fact is something that has to be known about a thing of a type.
+type Fact string
+
+// The facts have the names of the fields of a Resource.
 const (
-	attrOwner    = "owner"
-	attrProjects = "projects"
-	attrTime     = "time"
-	attrItem     = "item"
+	FactOwner    Fact = "owner"
+	FactProjects Fact = "projects"
+	FactTime     Fact = "time"
+	FactLink     Fact = "link"
+	FactItem     Fact = "item"
 )
 
 type row struct {
@@ -164,7 +172,7 @@ type forbid struct {
 
 // Policy is a loaded table. It has no exported way to decide: that is what a Guard is for.
 type Policy struct {
-	needs   map[Type][]string
+	needs   map[Type][]Fact
 	rows    []row
 	forbids []forbid
 	// revision is different for every text of the table.
@@ -174,16 +182,16 @@ type Policy struct {
 //go:embed rights.txt
 var builtin string
 
-// Builtin loads the rights that ship with the program.
-func Builtin() (*Policy, error) { return Load(builtin) }
+// Builtin loads the rights that ship with the program. There are no others.
+func Builtin() (*Policy, error) { return load(builtin) }
 
 // ErrPolicy reports a table that cannot be used. A table is used whole or not at all.
 var ErrPolicy = errors.New("access: the rights cannot be used")
 
-// Load reads a table. It refuses names that it does not know, anything named twice or
+// load reads a table. It refuses names that it does not know, anything named twice or
 // left out, and rules that would break what the rest of the Cloud relies on.
-func Load(text string) (*Policy, error) {
-	p := &Policy{needs: map[Type][]string{}, revision: sha256.Sum256([]byte(text))}
+func load(text string) (*Policy, error) {
+	p := &Policy{needs: map[Type][]Fact{}, revision: sha256.Sum256([]byte(text))}
 	for i, line := range strings.Split(text, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") {
@@ -221,8 +229,12 @@ func (p *Policy) addType(f []string) error {
 	if err := known("type", []Type{name}, allTypes); err != nil {
 		return err
 	}
-	p.needs[name] = f[1:]
-	return known("attribute", f[1:], []string{attrOwner, attrProjects, attrTime, attrItem})
+	facts := []Fact{}
+	for _, word := range f[1:] {
+		facts = append(facts, Fact(word))
+	}
+	p.needs[name] = facts
+	return known("fact", facts, []Fact{FactOwner, FactProjects, FactTime, FactLink, FactItem})
 }
 
 func (p *Policy) addAction(f []string) error {
@@ -329,16 +341,16 @@ func (p *Policy) NeedsReceipt(a Action) bool {
 }
 
 func (p *Policy) checkRow(r row) error {
-	lacks := func(attr string, asks bool) bool { return asks && !slices.Contains(p.needs[r.on], attr) }
+	lacks := func(fact Fact, asks bool) bool { return asks && !slices.Contains(p.needs[r.on], fact) }
 	never, usageToken := p.forbidden(r.action, always), slices.Contains(r.channels, UsageToken)
 	switch {
-	case lacks(attrOwner, r.owner != no || p.forbidden(r.action, lastPlatformAdmin)):
+	case lacks(FactOwner, r.owner != no || p.forbidden(r.action, lastPlatformAdmin)):
 		return fmt.Errorf("asks for the owner, which a %s does not have", r.on)
-	case lacks(attrProjects, r.projectAdmin != no || r.projectMember != no || r.owner == withOwnAccess):
+	case lacks(FactProjects, r.projectAdmin != no || r.projectMember != no || r.owner == withOwnAccess):
 		return fmt.Errorf("asks for the projects, which a %s does not have", r.on)
-	case lacks(attrTime, r.projectAdmin == sinceRole):
+	case lacks(FactTime, r.projectAdmin == sinceRole):
 		return fmt.Errorf("asks for the time, which a %s does not have", r.on)
-	case lacks(attrItem, asksTool(r)):
+	case lacks(FactItem, asksTool(r)):
 		return fmt.Errorf("asks for the item, which a %s does not have", r.on)
 	case r.projectMember != no && r.projectAdmin != r.projectMember:
 		// Otherwise somebody would gain by losing the role of an admin.

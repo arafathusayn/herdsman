@@ -9,7 +9,8 @@ type asked struct {
 	signedIn, removed, platformAdmin bool
 	// Of the projects that the thing is in:
 	runsOne, inOne bool
-	// duringRole: it came into being when the person already ran one of them, or later.
+	// duringRole: it came into being after the person began to run one of them. In the same
+	// millisecond is not after.
 	duringRole bool
 	own        bool
 	// given: for this answer, the tool gave this very item to a key that the person has now.
@@ -82,8 +83,12 @@ func typeOf(a Action) Type {
 	switch a {
 	case PersonRead, PersonEndAccess, PersonRemove, PersonRestore, PersonPurge:
 		return Person
-	case ProjectCreate, ProjectRead, ProjectChange, RepositoryAdd, RepositoryRemove, TaskListLink, TaskListUnlink:
+	case ProjectCreate, ProjectRead, ProjectChange:
 		return Project
+	case RepositoryAdd, RepositoryRemove:
+		return ProjectRepository
+	case TaskListLink, TaskListUnlink:
+		return ProjectList
 	case ProjectAdminAppoint, ProjectAdminRemove:
 		return Appointment
 	case MemberRead, MemberAdd, MemberRemove:
@@ -112,42 +117,46 @@ func typeOf(a Action) Type {
 	return Agent
 }
 
-func needsOf(t Type) (owner, projects, time, item bool) {
+func needsOf(t Type) (owner, projects, time, link, item bool) {
 	switch t {
-	case Person, Membership, Appointment:
-		return true, true, false, false
+	case Person:
+		return true, true, false, false, false
+	case Membership, Appointment:
+		return true, true, false, true, false
 	case Comment:
-		return true, true, false, true
+		return true, true, false, false, true
 	case Task, Version:
-		return false, true, false, true
+		return false, true, false, false, true
 	case Usage:
-		return true, true, true, false
+		return true, true, true, false, false
 	case Project, Repository, TaskList:
-		return false, true, false, false
+		return false, true, false, false, false
+	case ProjectRepository, ProjectList:
+		return false, true, false, true, false
 	case Connection, Rights:
-		return true, false, false, false
+		return true, false, false, true, false
 	}
-	return false, false, false, false
+	return false, false, false, false, false
 }
 
 // ask turns a subject and a resource into plain facts, without the evaluator's helpers.
 func ask(s subject, a Action, res Resource, ch Channel, last bool, given []Given) asked {
-	owner, projects, time, item := needsOf(typeOf(a))
+	owner, projects, time, link, item := needsOf(typeOf(a))
 	q := asked{
 		signedIn: s.id != "" && !s.ended, removed: s.removed, platformAdmin: s.platformAdmin, ch: ch, lastAdmin: last,
 		own: owner && res.Owner.value == s.id,
 		unknown: res.Type != typeOf(a) || owner && !res.Owner.known || projects && !res.Projects.known ||
-			time && !res.Time.known || item && !res.Item.known,
+			time && !res.Time.known || link && !res.Link.known || item && !res.Item.known,
 	}
 	for _, answer := range given {
-		since, connected := s.connections[answer.Account]
-		q.given = q.given || item && connected && since == answer.Connected && answer.Items[res.Item.value]
+		generation, connected := s.connections[answer.Account]
+		q.given = q.given || item && connected && generation == answer.Generation && answer.Items[res.Item.value]
 	}
 	if projects {
 		for project, since := range s.admin {
 			if slices.Contains(res.Projects.value, project) {
 				q.runsOne = true
-				q.duringRole = q.duringRole || since <= res.Time.value
+				q.duringRole = q.duringRole || res.Time.value > since
 			}
 		}
 		for project := range s.member {

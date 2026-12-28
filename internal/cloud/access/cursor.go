@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+
+	"github.com/arafathusayn/herdsman/internal/cloud/ontology"
 )
 
 // Cursors makes and reads the marks with which somebody goes on in a list or a feed. A
@@ -30,49 +32,132 @@ func NewCursors(key [32]byte, epoch string) (*Cursors, error) {
 	return &Cursors{box, epoch}, nil
 }
 
-// scope is what a cursor belongs to: the person and their sign-in, the action, the table,
-// what they are in which project and since when, and their connections. A role that went
-// and came back is another scope. Access to a single item is not in it: when that ends, the
-// feed says so. ok is false for somebody who may see nothing.
-func (c *Cursors) scope(g *Guard, a Action) (scope []byte, ok bool) {
+// Question is what a list was asked. Method is the call, and Text is the rest of the
+// question in one fixed form, with every filter and the order, without the cursor. Two
+// questions with different answers must not have the same Text.
+type Question struct{ Method, Text string }
+
+// listed are the kinds of links that bring a thing of a type into somebody's list. Usage
+// and the audit have none: what somebody sees of them depends on their own links only.
+var listed = map[Type][]ontology.Kind{
+	Person:     {ontology.BelongsTo, ontology.ProjectAdmin, ontology.ProjectMember},
+	Project:    {ontology.PartOf},
+	Membership: {ontology.ProjectAdmin, ontology.ProjectMember},
+	Repository: {ontology.Includes},
+	TaskList:   {ontology.Tracks},
+	Task:       {ontology.Tracks},
+	Comment:    {ontology.Tracks},
+	Version:    {ontology.Tracks},
+	Connection: {ontology.Holds},
+	Rights:     {ontology.PlatformAdmin},
+}
+
+// shown gives the links that bring things of this type before this person, in a fixed
+// order. When one of them comes or goes, the list is another one. All of them are in what
+// the person may see, so a list that starts again tells nothing about the rest.
+func shown(g Graph, s subject, on Type, terms Terms) ([]ontology.Link, error) {
+	kinds, places := listed[on], slices.Sorted(maps.Keys(terms.Projects))
+	if len(kinds) == 0 {
+		return nil, nil
+	}
+	if terms.All {
+		// A Platform Admin sees all projects of the organisation, or the accounts of all its
+		// people. The organisation is at the end of one of their own links.
+		through := ontology.PartOf
+		if on == Connection {
+			through = ontology.BelongsTo
+		}
+		for _, own := range s.links {
+			parts, err := ends(g.LinksTo, own.To, through)
+			if err != nil {
+				return nil, err
+			}
+			places = append(places, own.To)
+			places = append(places, parts.value...)
+		}
+	}
+	var out []ontology.Link
+	for _, place := range places {
+		for _, read := range []func(string) ([]ontology.Link, error){g.LinksFrom, g.LinksTo} {
+			links, err := read(place)
+			if err != nil {
+				return nil, err
+			}
+			for _, l := range links {
+				if slices.Contains(kinds, l.Kind) {
+					out = append(out, l)
+				}
+			}
+		}
+	}
+	slices.SortFunc(out, compareLinks)
+	return slices.Compact(out), nil
+}
+
+// scope is what a cursor belongs to: the installation and the table, the person, their
+// sign-in, roles and connections, the question, and what the list is made of. A link that
+// went and came back is another one. Of the items it has only the number that changes when
+// one came or went, so an answer of a tool that is not clear ends no cursor. ok is false
+// for somebody who may see nothing.
+func (c *Cursors) scope(g *Guard, a Action, q Question) (scope []byte, ok bool) {
 	// A cursor is read before the tools are asked, because it says which items come next.
-	if g.terms(a).nowhere() {
+	terms := g.terms(a)
+	if c == nil || c.box == nil || q.Method == "" || terms.nowhere() {
 		return nil, false
 	}
 	s, err := subjectOf(g.graph, g.session.Person, g.session.SignedIn)
 	if err != nil {
 		return nil, false
 	}
-	scope = fmt.Appendf(nil, "%q %x %q %q %d %v %q", c.epoch, g.policy.revision, a, g.session.Person, g.session.SignedIn, s.platformAdmin, g.session.Channel)
-	for _, projects := range []map[string]int64{s.admin, s.member, s.connections} {
+	list, err := shown(g.graph, s, terms.Type, terms)
+	if err != nil {
+		return nil, false
+	}
+	scope = fmt.Appendf(nil, "%q %x %q %q %q %q %d %q", c.epoch, g.policy.revision, a, q.Method, q.Text, s.id, g.session.SignedIn, g.session.Channel)
+	for _, links := range [][]ontology.Link{s.links, list} {
 		scope = append(scope, '|')
-		for _, id := range slices.Sorted(maps.Keys(projects)) {
-			scope = fmt.Appendf(scope, " %q %d", id, projects[id])
+		for _, l := range links {
+			scope = fmt.Appendf(scope, " %q %q %q %d", l.Kind, l.From, l.To, l.Generation)
+		}
+	}
+	if terms.OnlyItems {
+		for _, project := range slices.Sorted(maps.Keys(terms.Projects)) {
+			seen, err := g.graph.Seen(s.id, project)
+			if err != nil {
+				return nil, false
+			}
+			scope = fmt.Appendf(scope, "|%d", seen)
 		}
 	}
 	return scope, true
 }
 
-// Mark gives a cursor for a place in what this person may see now.
-func (c *Cursors) Mark(g *Guard, a Action, place string) (string, error) {
-	scope, ok := c.scope(g, a)
+// Mark gives a cursor for a place in the answer to this question.
+func (c *Cursors) Mark(g *Guard, a Action, q Question, place string) (string, error) {
+	scope, ok := c.scope(g, a, q)
 	if !ok {
-		return "", ErrDenied
+		return "", g.answer(a, Resource{}, refuse("there is no list to go on in"))
 	}
 	return base64.RawURLEncoding.EncodeToString(c.box.Seal(nil, nil, []byte(place), scope)), nil
 }
 
-// Place reads a cursor. When the person, their rights or the table have changed since, it
-// is refused, and the reader starts again from the beginning.
-func (c *Cursors) Place(g *Guard, a Action, cursor string) (string, error) {
-	scope, ok := c.scope(g, a)
-	closed, err := base64.RawURLEncoding.DecodeString(cursor)
-	if !ok || err != nil {
-		return "", ErrDenied
+// Place reads a cursor. When it is of another question, or when the person, their rights,
+// the table or what the list is made of have changed since, it is refused, and the reader
+// starts again from the beginning.
+func (c *Cursors) Place(g *Guard, a Action, q Question, cursor string) (string, error) {
+	scope, ok := c.scope(g, a, q)
+	if !ok {
+		return "", g.answer(a, Resource{}, refuse("there is no list to go on in"))
+	}
+	// The decoder gives what it could read also when the rest is wrong, and it skips line
+	// ends. Only the text that Mark wrote is a cursor.
+	closed, _ := base64.RawURLEncoding.DecodeString(cursor)
+	if base64.RawURLEncoding.EncodeToString(closed) != cursor {
+		return "", g.answer(a, Resource{}, refuse("not a cursor"))
 	}
 	place, err := c.box.Open(nil, nil, closed, scope)
 	if err != nil {
-		return "", ErrDenied
+		return "", g.answer(a, Resource{}, refuse("the cursor is of another list or of older rights"))
 	}
 	return string(place), nil
 }

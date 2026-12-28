@@ -23,6 +23,7 @@ const (
 	TaskList     Kind = "task_list"
 	Task         Kind = "task"
 	// Account is a person's account at a task tool. It never holds the access key.
+	// A new key for the same account is a new link to it.
 	Account Kind = "account"
 )
 
@@ -48,11 +49,26 @@ type Node struct {
 	Attrs map[string]string
 }
 
-// Link joins two nodes. Since is when it began to hold, in seconds.
+// Link joins two nodes. Since is when it began to hold, in milliseconds since 1970.
+// Generation counts the links of this kind between these two nodes, from 1: one that ended
+// and was made again is another link. The store never dates two changes alike, but what a
+// link is does not depend on that.
 type Link struct {
-	Kind     Kind
-	From, To string
-	Since    int64
+	Kind       Kind
+	From, To   string
+	Since      int64
+	Generation int64
+}
+
+// EarliestTime is in the year 2001. A smaller number is not in milliseconds.
+const EarliestTime = 1_000_000_000_000
+
+// CheckNumbers refuses a link without a generation, or with a time in seconds.
+func (l Link) CheckNumbers() error {
+	if l.Since < EarliestTime || l.Generation < 1 {
+		return fmt.Errorf("ontology: %s of %s and %s, generation %d since %d, %w", l.Kind, l.From, l.To, l.Generation, l.Since, ErrInvalid)
+	}
+	return nil
 }
 
 // NodeType describes a kind of node by the attributes that it needs and may have.
@@ -67,6 +83,8 @@ type LinkType struct {
 	Kind     Kind
 	From, To Kind
 	// OneFrom allows a node one such link that starts at it; OneTo one that ends at it.
+	// Both are about links that hold now. The store has a unique index for each, because
+	// CheckLink sees only what its caller has read.
 	OneFrom, OneTo bool
 }
 
@@ -77,7 +95,8 @@ var (
 	ErrInvalid = errors.New("does not fit its kind")
 )
 
-// Registry holds the kinds.
+// Registry holds the kinds. Add and Extend are for the start of the program, before
+// anything else uses the registry.
 type Registry struct {
 	nodes map[Kind]NodeType
 	links map[Kind]LinkType
@@ -88,11 +107,14 @@ func Builtin() *Registry {
 	r := &Registry{nodes: map[Kind]NodeType{}, links: map[Kind]LinkType{}}
 	err := r.Add([]NodeType{
 		{Kind: Organisation, Needs: []string{"name", "domain"}},
-		{Kind: Person, Needs: []string{"issuer", "subject", "email"}, Optional: []string{"name", "removed"}},
+		// The address and the name go when a person is purged. Who they are at the provider
+		// stays, so that they cannot come back by signing in.
+		{Kind: Person, Needs: []string{"issuer", "subject"}, Optional: []string{"email", "name", "removed", "access_ended"}},
 		{Kind: Project, Needs: []string{"name"}, Optional: []string{"archived"}},
 		{Kind: Repository, Needs: []string{"address"}},
-		{Kind: TaskList, Needs: []string{"tool", "native_id"}, Optional: []string{"name"}},
-		{Kind: Task, Needs: []string{"title"}, Optional: []string{"status", "archived"}},
+		{Kind: TaskList, Needs: []string{"tool", "workspace", "native_id"}, Optional: []string{"name"}},
+		// A task has no native_id as long as the tool does not have it.
+		{Kind: Task, Needs: []string{"title"}, Optional: []string{"native_id", "status", "archived"}},
 		{Kind: Account, Needs: []string{"tool", "native_id"}},
 	}, []LinkType{
 		{Kind: BelongsTo, From: Person, To: Organisation, OneFrom: true},
@@ -101,12 +123,14 @@ func Builtin() *Registry {
 		{Kind: ProjectMember, From: Person, To: Project},
 		{Kind: PartOf, From: Project, To: Organisation, OneFrom: true},
 		{Kind: Includes, From: Project, To: Repository},
-		// Two projects with one list would show each the tasks of the other.
+		// Two projects with one list would show each the tasks of the other. In the store:
+		// CREATE UNIQUE INDEX link_one_project_of_a_list ON link(dst) WHERE kind = 'tracks' AND to_at IS NULL
 		{Kind: Tracks, From: Project, To: TaskList, OneTo: true},
 		{Kind: InList, From: Task, To: TaskList, OneFrom: true},
 		{Kind: About, From: Task, To: Repository},
 		{Kind: AssignedTo, From: Task, To: Person},
-		// A tool's account of two people would let one write as the other.
+		// A tool's account of two people would let one write as the other. In the store:
+		// CREATE UNIQUE INDEX link_one_person_of_an_account ON link(dst) WHERE kind = 'holds' AND to_at IS NULL
 		{Kind: Holds, From: Person, To: Account, OneTo: true},
 	})
 	if err != nil {
@@ -183,7 +207,7 @@ func (r *Registry) CheckNode(n Node) error {
 }
 
 // CheckLink says whether a link between these nodes can be stored beside the links that
-// both have already.
+// both have now.
 func (r *Registry) CheckLink(l Link, from, to Node, stored []Link) error {
 	kind, ok := r.links[l.Kind]
 	if !ok {
@@ -191,6 +215,9 @@ func (r *Registry) CheckLink(l Link, from, to Node, stored []Link) error {
 	}
 	if from.ID != l.From || to.ID != l.To || from.Kind != kind.From || to.Kind != kind.To {
 		return fmt.Errorf("ontology: %s from %s to %s %w", l.Kind, from.Kind, to.Kind, ErrInvalid)
+	}
+	if err := l.CheckNumbers(); err != nil {
+		return err
 	}
 	for _, other := range stored {
 		if other.Kind != l.Kind {

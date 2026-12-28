@@ -37,8 +37,8 @@ func TestTheCloudHasNoWayAroundItsGuard(t *testing.T) {
 // Everything else gets a guard or a permit from them.
 var mayAskForRights = []string{"internal/cloud/guard"}
 
-// policyLoads finds the uses of access.Builtin and access.Load in a file, under whatever
-// name it imports the package.
+// policyLoads finds the uses of access.Builtin in a file, under whatever name it imports
+// the package. There is no other way to get the rights.
 func policyLoads(t *testing.T, path string, src any) []string {
 	t.Helper()
 	fset := token.NewFileSet()
@@ -60,7 +60,7 @@ func policyLoads(t *testing.T, path string, src any) []string {
 	}
 	var found []string
 	ast.Inspect(file, func(n ast.Node) bool {
-		if s, ok := n.(*ast.SelectorExpr); ok && (s.Sel.Name == "Builtin" || s.Sel.Name == "Load") {
+		if s, ok := n.(*ast.SelectorExpr); ok && s.Sel.Name == "Builtin" {
 			if x, ok := s.X.(*ast.Ident); ok && name != "" && x.Name == name {
 				found = append(found, fset.Position(s.Pos()).String()+" uses access."+s.Sel.Name)
 			}
@@ -93,7 +93,7 @@ func TestOnlyTheGuardAsksForRights(t *testing.T) {
 	for _, c := range []struct {
 		alias, name, use string
 		want             int
-	}{{"", "access", "Builtin()", 1}, {"a ", "a", `Load("")`, 1}, {". ", "x", "y", 1}, {"", "access", "Known(1)", 0}, {"a ", "access", "Builtin()", 0}} {
+	}{{"", "access", "Builtin()", 1}, {"a ", "a", "Builtin()", 1}, {". ", "x", "y", 1}, {"", "access", "Known(1)", 0}, {"a ", "access", "Builtin()", 0}} {
 		if got := policyLoads(t, "x.go", fmt.Sprintf(head, c.alias, c.name, c.use)); len(got) != c.want {
 			t.Errorf("%+v: %v", c, got)
 		}

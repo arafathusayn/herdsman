@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/arafathusayn/herdsman/internal/cloud/ontology"
 )
 
 func mustBuiltin(tb testing.TB) *Policy {
@@ -27,14 +29,14 @@ func at(ch Channel, last bool, given []Given) moment {
 // has now, to an earlier key of theirs, or to another account; and i by one tool after
 // another tool gave j.
 func answers() [][]Given {
-	i, j := map[string]bool{"i": true}, map[string]bool{"j": true, "k": false}
+	i, j := map[Item]bool{{ID: "i"}: true}, map[Item]bool{{ID: "j"}: true, {ID: "k"}: false}
 	return [][]Given{nil, {{"acc", 7, i}}, {{"acc", 6, i}}, {{"else", 7, i}}, {{"acc", 7, j}, {"acc", 7, i}}, {{"acc", 6, i}, {"acc", 7, j}}}
 }
 
 // subjects has every person who can ask in a world of two projects: nobody; and with
 // access, removed, or with a sign-in that was ended; Platform Admin or not; in p nothing,
 // member, admin since 1 or 2, or admin and member at once; in q nothing, member or admin
-// since 2. Everybody has one account at a task tool, connected since 7.
+// since 2. Everybody has one account at a task tool, with the seventh key.
 func subjects() []subject {
 	all := []subject{{}, {platformAdmin: true, admin: map[string]int64{"p": 1}, member: map[string]int64{"q": 1}, connections: map[string]int64{"acc": 7}}}
 	for i := range 3 * 2 * 5 * 3 {
@@ -60,15 +62,23 @@ func subjects() []subject {
 }
 
 // resources has every thing of a type: of me, of somebody else, of nobody, or not known;
-// in no project, either, both or a foreign one, or not known; of time 0 to 2 or not known; the item i, another one, or not known.
+// in no project, either, both or a foreign one, or not known; of time 0 to 3 or not known;
+// the item i, another one, one without an id, or not known; and, where the type is about a
+// link, with that known or not.
 func resources(t Type) iter.Seq[Resource] {
+	links := []Attr[ontology.Link]{{}}
+	if _, _, _, link, _ := needsOf(t); link {
+		links = append(links, Known(ontology.Link{}))
+	}
 	return func(yield func(Resource) bool) {
 		for _, owner := range []Attr[string]{Known("me"), Known("else"), Known(""), {}} {
 			for _, projects := range []Attr[[]string]{Known([]string{}), Known([]string{"p"}), Known([]string{"q"}), Known([]string{"q", "p"}), Known([]string{"x"}), {}} {
-				for _, time := range []Attr[int64]{Known[int64](0), Known[int64](1), Known[int64](2), {}} {
-					for _, item := range []Attr[string]{Known("i"), Known("j"), {}} {
-						if !yield(Resource{Type: t, ID: "it", Owner: owner, Projects: projects, Time: time, Item: item}) {
-							return
+				for _, time := range []Attr[int64]{Known[int64](0), Known[int64](1), Known[int64](2), Known[int64](3), {}} {
+					for _, item := range []Attr[Item]{Known(Item{ID: "i"}), Known(Item{ID: "j"}), Known(Item{}), {}} {
+						for _, link := range links {
+							if !yield(Resource{Type: t, ID: "it", Owner: owner, Projects: projects, Time: time, Link: link, Item: item}) {
+								return
+							}
 						}
 					}
 				}
@@ -84,7 +94,7 @@ func resources(t Type) iter.Seq[Resource] {
 // type are asked over one channel.
 func differs(p *Policy, a Action) (difference string, questions, allowed int) {
 	aboutLast := a == PersonRemove || a == PersonPurge || a == PlatformAdminRevoke
-	_, _, _, aboutTool := needsOf(typeOf(a))
+	_, _, _, _, aboutTool := needsOf(typeOf(a))
 	lasts, gives := []bool{false}, answers()[:1]
 	if aboutLast {
 		lasts = []bool{false, true}
@@ -140,7 +150,29 @@ func TestTheRightsAreWhatTheOwnerDecided(t *testing.T) {
 	t.Logf("%d questions, %d allowed", total, yeses)
 }
 
-// Lists and totals must have exactly the rows that the evaluator allows one by one.
+// rows are all things of a type, those that lack a fact included, and one of each other
+// type that lacks nothing.
+func rows(on Type) iter.Seq[Resource] {
+	return func(yield func(Resource) bool) {
+		for res := range resources(on) {
+			if !yield(res) {
+				return
+			}
+		}
+		for _, other := range append([]Type{""}, allTypes...) {
+			res := Resource{
+				Type: other, ID: "it", Owner: Known("me"), Projects: Known([]string{"p"}), Time: Known[int64](3),
+				Link: Known(ontology.Link{}), Item: Known(Item{ID: "i"}),
+			}
+			if other != on && !yield(res) {
+				return
+			}
+		}
+	}
+}
+
+// Lists and totals must have exactly the rows that the evaluator allows one by one, also
+// among rows that the store has only in part.
 func TestTheTermsOfAListAreTheEvaluator(t *testing.T) {
 	p := mustBuiltin(t)
 	compared := 0
@@ -159,10 +191,7 @@ func TestTheTermsOfAListAreTheEvaluator(t *testing.T) {
 						t.Fatalf("%s does not ask for items and has %v", a, terms.Items)
 					}
 					passes := 0
-					for res := range resources(typeOf(a)) {
-						if p.lacks(p.row(a), res) != "" {
-							continue
-						}
+					for res := range rows(typeOf(a)) {
 						got, want := terms.Matches(res), p.decide(s, a, res, at(ch, false, given)).Allow
 						if got != want {
 							t.Fatalf("%s by %+v on %+v over %s with %v: the list says %v, one by one %v", a, s, res, ch, given, got, want)
@@ -219,7 +248,7 @@ func TestAForbidNeverGives(t *testing.T) {
 func TestEveryWordOfTheTableMatters(t *testing.T) {
 	refused, caught := 0, 0
 	try := func(what, text string, actions ...Action) {
-		p, err := Load(text)
+		p, err := load(text)
 		if err != nil {
 			refused++
 			return
@@ -256,7 +285,7 @@ func TestEveryWordOfTheTableMatters(t *testing.T) {
 			for j := range f[2:] {
 				choices[j+2] = []string{""}
 			}
-			for _, attr := range []string{attrOwner, attrProjects, attrTime, attrItem} {
+			for _, attr := range []string{"owner", "projects", "time", "link", "item"} {
 				// Nothing about an agent or a stored key is ever allowed, so more cannot be refused.
 				if !slices.Contains(f, attr) && f[1] != string(Agent) && f[1] != string(AccessKey) {
 					try(line+" "+attr, with(line+" "+attr), about...)
@@ -370,8 +399,8 @@ func TestTheLoaderRefuses(t *testing.T) {
 		"a type without a name":            {"type audit", "type"},
 		"type agent is there twice":        {"type audit", "type audit\ntype agent"},
 		"type audit is missing":            {"type audit\n", "\n"},
-		"unknown attribute":                {"type project projects", "type project projects color"},
-		"attribute \"projects\" is there":  {"type project projects", "type project projects projects"},
+		"unknown fact":                     {"type project projects", "type project projects color"},
+		"fact \"projects\" is there":       {"type project projects", "type project projects projects"},
 		"columns, not 10":                  {"no no no no - -", "no no no no no - -"},
 		"unknown action \"audit.see\"":     {"action audit.read", "action audit.see"},
 		"action audit.read is there twice": {"action audit.delete", "action audit.read"},
@@ -388,7 +417,7 @@ func TestTheLoaderRefuses(t *testing.T) {
 		"unknown condition":                {"never always", "never sometimes"},
 		"unknown action \"\"":              {"access_key.read,", "access_key.read,,"},
 		"action \"audit.delete\" is there": {"access_key.read,", "access_key.read,audit.delete,"},
-		"asks for the owner":               {"type rights owner", "type rights"},
+		"asks for the owner":               {"type rights owner link", "type rights link"},
 		"projects, which a rights":         {"rights.read read rights yes no", "rights.read read rights yes yes"},
 		"asks for the projects":            {"type project projects", "type project"},
 		"asks for the time":                {"owner projects time", "owner projects"},
@@ -410,7 +439,7 @@ func TestTheLoaderRefuses(t *testing.T) {
 			t.Errorf("%s: %q is not in the table", want, change[0])
 			continue
 		}
-		p, err := Load(strings.Replace(table, change[0], change[1], 1))
+		p, err := load(strings.Replace(table, change[0], change[1], 1))
 		if p != nil || !errors.Is(err, ErrPolicy) || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v", want, err)
 		}
@@ -425,7 +454,7 @@ func FuzzLoad(f *testing.F) {
 	f.Add(strings.Replace(builtin, "since-role", "yes", 1))
 	f.Add("action a b c d e f g h\nforbid x always ,\ntype")
 	f.Fuzz(func(t *testing.T, text string) {
-		p, err := Load(text)
+		p, err := load(text)
 		if err != nil {
 			if p != nil || !errors.Is(err, ErrPolicy) {
 				t.Fatalf("%v, %v", p, err)
@@ -450,7 +479,7 @@ func FuzzLoadChanged(f *testing.F) {
 				lines[i] = strings.Join(fields, " ")
 			}
 		}
-		if p, err := Load(strings.Join(lines, "\n")); err == nil {
+		if p, err := load(strings.Join(lines, "\n")); err == nil {
 			keepsItsPromises(t, p)
 		}
 	})
@@ -463,7 +492,7 @@ func keepsItsPromises(t *testing.T, p *Policy) {
 	admin.platformAdmin = true
 	for _, a := range allActions {
 		r := p.row(a)
-		res := Resource{Type: r.on, Owner: Known("me"), Projects: Known([]string{"p"}), Time: Known[int64](1), Item: Known("i")}
+		res := Resource{Type: r.on, Owner: Known("me"), Projects: Known([]string{"p"}), Time: Known[int64](1), Link: Known(ontology.Link{}), Item: Known(Item{ID: "i"})}
 		for _, ch := range allChannels {
 			allowed := func(s subject, res Resource) bool { return p.decide(s, a, res, at(ch, false, answers()[1])).Allow }
 			removed, ended := admin, admin
