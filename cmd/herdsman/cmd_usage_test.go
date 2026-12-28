@@ -186,6 +186,29 @@ func TestOnlyATypedYesReportsTheOwnAccount(t *testing.T) {
 	}
 }
 
+// A yes can cover more than the person thinks of, so the question says it.
+func TestTheQuestionSaysWhatAYesCovers(t *testing.T) {
+	at := acmeUsage(&daemonv1.UsageAddressStatus{Address: "https://a.example"})
+	at.Services = []string{"claude", "codex", "antigravity"}
+	d := &usageDaemon{status: &daemonv1.UsageServiceStatusResponse{Enabled: true, Orgs: []*daemonv1.UsageOrgStatus{at}}}
+	for service, want := range map[string]string{
+		"claude":      "It covers every Claude account that is in none of the company_accounts lists in your settings, also one of another employer or client.",
+		"codex":       "It covers every Codex session that reports, also one with a company account, because Codex does not say which account it uses.",
+		"antigravity": "It covers every Antigravity session that reports, also one with a company account, because Antigravity does not say which account it uses.",
+	} {
+		_, out, _ := usageCall(t, d, "no", "personal", "on", service)
+		question, _, _ := strings.Cut(out, "Type yes")
+		if got := strings.Join(strings.Fields(question), " "); !strings.Contains(got, want) || strings.Count(got, "It covers") != 1 {
+			t.Errorf("%s:\n%s", service, question)
+		}
+		for line := range strings.Lines(question) {
+			if len(line) > 81 && !strings.Contains(line, "herdsman usage personal off") {
+				t.Errorf("%s: a line of %d: %s", service, len(line)-1, line)
+			}
+		}
+	}
+}
+
 func TestUsageRefusesWhatItDoesNotKnow(t *testing.T) {
 	d := &usageDaemon{status: &daemonv1.UsageServiceStatusResponse{}}
 	for _, args := range [][]string{{}, {"other"}, {"show", "x"}, {"status", "--x"}, {"status", "--", "x"}, {"personal"}, {"personal", "on"}, {"personal", "maybe", "claude"}, {"personal", "off", "claude", "--json"}} {

@@ -380,6 +380,16 @@ func writeUsageOrg(b *strings.Builder, o usageOrgJSON) {
 	}
 }
 
+// personalCovers says for each service whose use a yes reports.
+var personalCovers = map[string]string{
+	"claude": `It covers every Claude account that is in none of the company_accounts lists in
+your settings, also one of another employer or client.`,
+	"codex": `It covers every Codex session that reports, also one with a company account,
+because Codex does not say which account it uses.`,
+	"antigravity": `It covers every Antigravity session that reports, also one with a company
+account, because Antigravity does not say which account it uses.`,
+}
+
 // switchPersonal asks a person before anything about their own account is sent.
 func switchPersonal(ctx context.Context, service daemonv1.UsageService, on bool, name, org string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	req := &daemonv1.UsageServiceSetPersonalRequest{Org: org, Service: name, On: on}
@@ -398,17 +408,18 @@ func switchPersonal(ctx context.Context, service daemonv1.UsageService, on bool,
 			fmt.Fprintf(&to, "  %s\n", approvals.Shown(a.GetAddress()))
 		}
 		yes, err := approvals.Ask(stdin, out, fmt.Sprintf(`This also reports how you use your own account at %s to %s.
+%s
 
 For each session and day it sends how many tokens of each kind you used, your
-plan, the day, the time of the last use, and whether the count is complete. It sends no prompt, no answer,
-no code, and no name of a file, project or account.
+plan, the day, the time of the last use, and whether the count is complete. It
+sends no prompt, no answer, no code, and no name of a file, project or account.
 
 It goes to:
 %sWith it goes your work sign-in, %s, so they see that it is you.
-Your yes is for this sign-in and these addresses only. After a new sign-in or for
-another address you are asked again.
+Your yes is for this sign-in and these addresses only. After a new sign-in or
+for another address you are asked again.
 You can stop it at any time with: herdsman usage personal off %s --org %s
-`, approvals.Shown(name), at.GetOrg(), to.String(), at.GetEmail(), approvals.Shown(name), at.GetOrg()))
+`, approvals.Shown(name), at.GetOrg(), personalCovers[name], to.String(), at.GetEmail(), approvals.Shown(name), at.GetOrg()))
 		if err != nil {
 			return 0, err
 		}
