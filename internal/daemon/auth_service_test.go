@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +19,7 @@ import (
 type authHarness struct {
 	authRPC
 	t        *testing.T
+	inner    *harness
 	keychain *oidctest.Keychain
 	settings atomic.Pointer[configv1.Usage]
 }
@@ -37,7 +40,7 @@ func newAuthHarness(t *testing.T) (*authHarness, *oidctest.Provider) {
 		cfg.Secrets = h.keychain
 		cfg.Usage = func() (*configv1.Usage, error) { return h.settings.Load(), nil }
 	})
-	h.authRPC = authRPC{inner.d}
+	h.inner, h.authRPC = inner, authRPC{inner.d}
 	p := oidctest.Start(t, "ada@example.org", inner.clock.Now)
 	h.set(func(orgs map[string]*configv1.UsageOrg) { orgs["acme"].Issuer = &p.URL })
 	return h, p
@@ -73,6 +76,14 @@ func (h *authHarness) state() string {
 		out = append(out, strings.TrimSpace(s.GetOrg()+" "+s.GetState()+" "+s.GetEmail()))
 	}
 	return strings.Join(out, ", ")
+}
+
+// restart starts the daemon again, and waits until it has looked at the keychain.
+func (h *authHarness) restart() {
+	h.t.Helper()
+	h.inner.restart()
+	h.authRPC = authRPC{h.inner.d}
+	h.d.auth.tidying.Wait()
 }
 
 func (h *authHarness) open() bool {
@@ -234,7 +245,8 @@ func TestOnlyATerminalChangesTheSignIn(t *testing.T) {
 	if err := (peopleStore{s.d, "acme"}).SignOut(); err != nil {
 		t.Fatal(err)
 	}
-	if s.d.tidySignIns(); s.keychain.Len() != 0 {
+	s.d.tidySignIns()
+	if s.d.auth.tidying.Wait(); s.keychain.Len() != 0 {
 		t.Error("the item is still there")
 	}
 }
@@ -251,5 +263,81 @@ func TestTheDaemonsEndIsTheEndOfALogin(t *testing.T) {
 	}
 	if _, err := s.FinishLogin(t.Context(), &daemonv1.AuthServiceFinishLoginRequest{Attempt: began.GetAttempt()}); err == nil {
 		t.Error("it finished after the end")
+	}
+}
+
+// Of two sign-ins at once one is under way in the end, and it can be finished.
+func TestTwoLoginsAtOnce(t *testing.T) {
+	s, p := newAuthHarness(t)
+	var began [4]*daemonv1.AuthServiceBeginLoginResponse
+	var all sync.WaitGroup
+	for i := range began {
+		all.Go(func() { began[i], _ = s.BeginLogin(t.Context(), nil) })
+	}
+	all.Wait()
+	finished := 0
+	for _, b := range began {
+		if _, attempt := s.login(b.GetAttempt()); attempt == nil {
+			continue
+		}
+		if err := p.Agree(b.GetAddress()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.FinishLogin(t.Context(), &daemonv1.AuthServiceFinishLoginRequest{Attempt: b.GetAttempt()}); err != nil {
+			t.Error(err)
+		}
+		finished++
+	}
+	if got := s.state(); finished != 1 || got != "acme signed_in ada@example.org" {
+		t.Errorf("%d finished: %s", finished, got)
+	}
+}
+
+func TestTheStartComparesTheSignInWithTheKeychain(t *testing.T) {
+	s, p := newAuthHarness(t)
+	if _, err := s.logIn(p, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	// A keychain that does not answer ends nothing, and is asked again later.
+	s.keychain.Fail(errors.New("locked"))
+	s.restart()
+	if got := s.state(); got != "acme signed_in ada@example.org" || s.d.signInChecked("acme") {
+		t.Errorf("%s, checked: %v", got, s.d.signInChecked("acme"))
+	}
+	s.keychain.Fail(nil)
+	again := func() bool { s.d.tidySignIns(); s.d.auth.tidying.Wait(); return s.d.signInChecked("acme") }
+	if again() {
+		t.Error("it was asked again at once")
+	}
+	s.inner.clock.Add(firstWait)
+	if !again() || s.state() != "acme signed_in ada@example.org" || !s.open() {
+		t.Error(s.state())
+	}
+	// The item of somebody whose sign-in a crash interrupted.
+	if err := s.keychain.Save(t.Context(), "sign-in/acme", []byte(`{"client":"x","subject":"eve","grant":{"refresh":"r"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	s.restart()
+	if got := s.state(); got != "acme ended ada@example.org" || !s.d.signInChecked("acme") || s.open() || s.keychain.Len() != 0 {
+		t.Errorf("%s, %d items, open: %v", got, s.keychain.Len(), s.open())
+	}
+}
+
+func TestAnItemThatASignOutLeftGoesLater(t *testing.T) {
+	s, p := newAuthHarness(t)
+	if _, err := s.logIn(p, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	s.set(func(orgs map[string]*configv1.UsageOrg) { delete(orgs, "acme") })
+	s.keychain.Fail(errors.New("locked"))
+	if _, err := s.Logout(t.Context(), &daemonv1.AuthServiceLogoutRequest{Org: "acme"}); err == nil || !strings.Contains(err.Error(), "tries again later") {
+		t.Errorf("%v", err)
+	}
+	if got := s.state(); got != "" || s.keychain.Len() != 1 {
+		t.Errorf("%q, %d items", got, s.keychain.Len())
+	}
+	s.keychain.Fail(nil)
+	if s.restart(); s.keychain.Len() != 0 {
+		t.Error("the item is still there")
 	}
 }

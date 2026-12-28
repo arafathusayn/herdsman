@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -34,16 +36,18 @@ type Account struct {
 	// renewing is held while a token is renewed, so that a grant is used once.
 	renewing sync.Mutex
 
-	mu      sync.Mutex
-	closed  bool
-	attempt *Attempt // the sign-in that is under way
-	change  int      // goes up with every sign-in and sign-out
-	tokens  Tokens
+	// attempt is the sign-in that is under way. Whoever takes it out ends it.
+	attempt atomic.Pointer[Attempt]
+
+	mu     sync.Mutex
+	closed bool
+	change int // goes up with every sign-in, its end and every sign-out
+	tokens Tokens
 }
 
 // item says whose grant it is. The database and the keychain cannot change in one
 // step, so after a crash between them the two can be of different people. Then
-// the grant is not used, and the person signs in again.
+// the grant is not used, and the person signs in again; see Reconcile.
 type item struct {
 	Client  string `json:"client"`
 	Issuer  string `json:"issuer"`
@@ -102,99 +106,106 @@ func (a *Account) Status() (Person, error) {
 func (a *Account) Token(ctx context.Context) (string, error) {
 	a.renewing.Lock()
 	defer a.renewing.Unlock()
-	p, r, grant, change, err := a.toRenew(ctx)
-	if errors.Is(err, ErrEnded) {
-		return "", errors.Join(err, a.end(ctx, change))
-	}
-	if err != nil || p == nil {
-		return a.current(change), err
-	}
-	got, err := p.Refresh(ctx, grant) // Without the lock: a sign-out does not wait for it.
-	if errors.Is(err, ErrEnded) {
-		return "", errors.Join(err, a.end(ctx, change))
-	}
+	with, cached, err := a.toRenew(ctx)
 	if err != nil {
 		return "", err
 	}
+	if cached != "" {
+		return cached, nil
+	}
+	got, err := with.provider.Refresh(ctx, with.grant) // Without the lock: a sign-out does not wait for it.
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	switch {
-	case a.change != change:
+	case a.change != with.change:
 		return "", ErrOvertaken
-	case !got.Person.same(r.Person):
+	case errors.Is(err, ErrEnded):
+		return "", errors.Join(err, a.end(ctx))
+	case err != nil:
+		return "", err
+	case !got.Person.same(with.record.Person):
 		return "", errors.New("the provider answered for somebody else")
-	case !a.Now().Before(got.Expires):
-		return "", errors.New("the provider gave a token that has ended; look at the clock of this machine")
 	}
-	if got.Grant != grant {
+	if got.Grant != with.grant {
 		// The provider may have ended the old one, so this is done in any case.
 		ctx, cancel := tidy(ctx)
 		defer cancel()
-		if err := a.save(ctx, r.Person, r.Client, got.Grant); err != nil {
+		if err := a.save(ctx, with.record.Person, with.record.Client, got.Grant); err != nil {
 			return "", err
 		}
 	}
 	a.tokens = got
+	p, err := a.Provider()
+	switch {
+	case err != nil:
+		return "", err
+	case p.Client() != with.record.Client:
+		return "", ErrOvertaken
+	case got.ID == "" || !a.Now().Before(got.Expires):
+		return "", errors.New("the provider gave a token that has ended; look at the clock of this machine")
+	}
 	return got.ID, nil
 }
 
-// toRenew returns what a renewal needs, and no provider when the token of before
-// is still good.
-func (a *Account) toRenew(ctx context.Context) (Provider, Record, Grant, int, error) {
+// renewal is what a token is renewed with.
+type renewal struct {
+	provider Provider
+	record   Record
+	grant    Grant
+	change   int
+}
+
+// toRenew returns the token of before while it is good, or what a renewal needs.
+func (a *Account) toRenew(ctx context.Context) (with renewal, cached string, err error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	r, found, err := a.People.Read()
 	if err != nil {
-		return nil, r, Grant{}, a.change, err
+		return with, "", err
 	}
 	if !found {
-		return nil, r, Grant{}, a.change, ErrSignedOut
+		return with, "", ErrSignedOut
 	}
 	p, err := a.Provider()
 	if err != nil {
-		return nil, r, Grant{}, a.change, err
+		return with, "", err
 	}
-	if r.Client != p.Client() {
-		// Other settings can come back, so this is no end for good.
-		return nil, r, Grant{}, -1, ErrEnded
-	}
-	if r.Ended {
-		return nil, r, Grant{}, a.change, ErrEnded
+	if !r.Holds(p.Client()) {
+		return with, "", ErrEnded // Nothing is noted: other settings can come back.
 	}
 	if a.tokens.ID != "" && a.Now().Add(early).Before(a.tokens.Expires) {
-		return nil, r, Grant{}, a.change, nil
+		return with, a.tokens.ID, nil
 	}
 	g, err := a.grant(ctx, r)
-	return p, r, g, a.change, err
+	if errors.Is(err, ErrEnded) {
+		err = errors.Join(err, a.end(ctx))
+	}
+	return renewal{provider: p, record: r, grant: g, change: a.change}, "", err
 }
 
-func (a *Account) current(change int) string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.change != change {
-		return ""
-	}
-	return a.tokens.ID
-}
-
-// end notes that the sign-in is of no use, unless it is another one by now.
-func (a *Account) end(ctx context.Context, change int) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.change != change {
-		return nil
-	}
+// end notes that the sign-in is of no use any more. The caller has the lock.
+func (a *Account) end(ctx context.Context) error {
+	a.change++
 	a.tokens = Tokens{}
 	ctx, cancel := tidy(ctx)
 	defer cancel()
 	return errors.Join(a.People.End(), a.Secrets.Delete(ctx, a.Item))
 }
 
+// clean removes the item of nobody. When it fails, People still remembers that
+// the item has to go. The caller has the lock.
+func (a *Account) clean(ctx context.Context) error {
+	if err := a.Secrets.Delete(ctx, a.Item); err != nil {
+		return err
+	}
+	return a.People.Cleaned()
+}
+
 // SignOut forgets the person on this machine first, and then tells the provider.
 // told is why the provider could not be told; the person is signed out anyway.
 func (a *Account) SignOut(ctx context.Context) (told, err error) {
 	p, grant, told, err := a.forget(ctx)
-	if p != nil && err == nil {
+	if p != nil {
 		ctx, cancel := tidy(ctx)
 		defer cancel()
 		told = p.Revoke(ctx, grant)
@@ -202,6 +213,7 @@ func (a *Account) SignOut(ctx context.Context) (told, err error) {
 	return told, err
 }
 
+// forget returns the provider only when it has to be told.
 func (a *Account) forget(ctx context.Context) (p Provider, g Grant, told, err error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -233,17 +245,32 @@ func (a *Account) forget(ctx context.Context) (p Provider, g Grant, told, err er
 	a.tokens = Tokens{}
 	ctx, cancel := tidy(ctx)
 	defer cancel()
-	return p, g, told, a.Secrets.Delete(ctx, a.Item)
+	if err := a.clean(ctx); err != nil {
+		return p, g, told, fmt.Errorf("nobody is signed in any more, but the keychain still has the sign-in; herdsman tries again later: %w", err)
+	}
+	return p, g, told, nil
 }
 
-// Tidy removes an item that a sign-out left when it was interrupted.
-func (a *Account) Tidy(ctx context.Context) error {
+// Reconcile puts right what a crash left between the database and the keychain.
+// A sign-in whose item is missing or somebody else's has ended, and an item that
+// nobody is signed in for goes. After an error nothing is known yet, as with a
+// keychain that does not answer, and it has to be called again.
+func (a *Account) Reconcile(ctx context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if _, found, err := a.People.Read(); err != nil || found {
+	r, found, err := a.People.Read()
+	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, patience)
-	defer cancel()
-	return a.Secrets.Delete(ctx, a.Item)
+	if !found {
+		ctx, cancel := context.WithTimeout(ctx, patience)
+		defer cancel()
+		return a.clean(ctx)
+	}
+	if !r.Ended {
+		if _, err := a.grant(ctx, r); !errors.Is(err, ErrEnded) {
+			return err
+		}
+	}
+	return a.end(ctx)
 }
