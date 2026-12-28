@@ -90,7 +90,8 @@ jobs:
           compression-level: 0
           retention-days: 1
 
-  # The only job with a key or a right to write. It builds nothing that is published.
+  # The only job with a key or a right to write. It compiles the tool that signs, and
+  # nothing that is published.
   publish:
     needs: [advisories, build]
     runs-on: macos-latest
@@ -124,8 +125,8 @@ jobs:
         with:
           name: second
           path: dist
-      # Nothing is public until both builds agree, and the files that were
-      # compared are the ones signed, attested and uploaded.
+      # Both builds have to agree before anything is signed or released, and the
+      # files that were compared are the ones signed, attested and uploaded.
       - name: Compare the two builds
         run: .github/scripts/release-tag.sh compare first
       - name: Sign the checksums

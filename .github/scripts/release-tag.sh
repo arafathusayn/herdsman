@@ -5,8 +5,8 @@
 #     Builds once, from empty caches, without a key. Two machines do it.
 #
 #   release-tag.sh compare <folder>
-#     Fails when the build in <folder> and the one in dist have other checksums, or
-#     when a file in dist is not the one of its checksum.
+#     Fails when the build in <folder> and the one in dist have other checksums or
+#     another cask, or when a file in dist is not the one of its checksum.
 #
 #   release-tag.sh sign
 #     Signs the compared checksums.
@@ -24,7 +24,7 @@ set -euo pipefail
 usage="usage: release-tag.sh build [goreleaser arguments] | compare <folder> | sign | publish <tag>"
 goreleaser=${GORELEASER:-goreleaser}
 state=${RELEASE_STATE:-${RUNNER_TEMP:-}}
-compared="${state:?set RELEASE_STATE or RUNNER_TEMP}/checksums-compared.txt"
+compared="${state:?set RELEASE_STATE or RUNNER_TEMP}/compared"
 cask=dist/homebrew/Casks/herdsman.rb
 preview_cask=dist/homebrew/Casks/herdsman@preview.rb
 tap=git@github.com:arafathusayn/homebrew-tap.git
@@ -37,22 +37,23 @@ build() {
 
 compare() {
   rm -f "$compared"
-  if ! cmp "$1/checksums.txt" dist/checksums.txt; then
+  # The cask is no part of the checksums, so it is compared by itself.
+  if ! cmp "$1/checksums.txt" dist/checksums.txt || ! cmp "$1/${cask#dist/}" "$cask"; then
     echo "release-tag: the two builds differ" >&2
     exit 1
   fi
   (cd dist && shasum -a 256 -c checksums.txt)
-  cp dist/checksums.txt "$compared"
+  cat dist/checksums.txt "$cask" >"$compared"
   echo "release-tag: the two builds are identical"
 }
 
-# is_compared stops unless dist still has the checksums that were compared.
+# is_compared stops unless dist still has the checksums and the cask that were compared.
 is_compared() {
   if [[ ! -f $compared ]]; then
     echo "release-tag: no compared build" >&2
     exit 1
   fi
-  cmp "$compared" dist/checksums.txt
+  cat dist/checksums.txt "$cask" | cmp "$compared" -
 }
 
 # The tool stops when the key is absent, or when the binaries do not trust it, so an

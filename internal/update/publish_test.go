@@ -14,7 +14,7 @@ mkdir -p dist/homebrew/Casks
 n=$(cat "$FAKE/count" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$FAKE/count"
 if [ "${DIFFER:-}" = 1 ]; then echo "$n" > dist/a.tar.gz; else echo same > dist/a.tar.gz; fi
 (cd dist && shasum -a 256 a.tar.gz > checksums.txt)
-printf '%s\n' "${CASK:-cask \"herdsman\" do}" "  version \"${CASK_VERSION:-1.2.3}\"" '  binary "herdsman"' 'end' > dist/homebrew/Casks/herdsman.rb
+printf '%s\n' "${CASK:-cask \"herdsman\" do}" "  version \"${CASK_VERSION:-1.2.3}\"" ${CASK_DIFFERS:+"  sha256 \"$n\""} '  binary "herdsman"' 'end' > dist/homebrew/Casks/herdsman.rb
 echo "goreleaser $GOCACHE $ZIG_GLOBAL_CACHE_DIR $ZIG_LOCAL_CACHE_DIR $*" >> "$FAKE/log"
 `
 
@@ -228,7 +228,13 @@ func TestPublishStopsOnTheWrongCask(t *testing.T) {
 }
 
 func TestDifferingBuildsNeverReachPublishing(t *testing.T) {
-	b := newReleaseBench(t, "DIFFER=1")
+	for _, what := range []string{"DIFFER=1", "CASK_DIFFERS=1"} {
+		t.Run(what, func(t *testing.T) { differingBuilds(t, what) })
+	}
+}
+
+func differingBuilds(t *testing.T, what string) {
+	b := newReleaseBench(t, what)
 	if out, err := b.build(t); err == nil {
 		t.Fatalf("two different builds passed:\n%s", out)
 	}
@@ -245,7 +251,10 @@ func TestPublishRefusesFilesChangedAfterTheComparison(t *testing.T) {
 		"archive":      func(d string) error { return os.WriteFile(filepath.Join(d, "dist/a.tar.gz"), []byte("evil"), 0o644) },
 		"list":         func(d string) error { return os.WriteFile(filepath.Join(d, "dist/checksums.txt"), []byte("x"), 0o644) },
 		"no signature": func(d string) error { return os.Remove(filepath.Join(d, "dist/checksums.txt.sig")) },
-		"no cask":      func(d string) error { return os.Remove(filepath.Join(d, "dist/homebrew/Casks/herdsman.rb")) },
+		"cask": func(d string) error {
+			return os.WriteFile(filepath.Join(d, "dist/homebrew/Casks/herdsman.rb"), []byte("cask \"herdsman\" do\n  version \"1.2.3\"\n  sha256 \"evil\"\n  binary \"herdsman\"\nend\n"), 0o644)
+		},
+		"no cask": func(d string) error { return os.Remove(filepath.Join(d, "dist/homebrew/Casks/herdsman.rb")) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newReleaseBench(t)
