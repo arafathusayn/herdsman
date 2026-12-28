@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/sdk/config"
-	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 )
 
 // identityTimeout bounds each git call that names a repository.
@@ -27,29 +26,58 @@ const identityTimeout = 10 * time.Second
 // Load is config.Load with the user's settings for the repository at
 // opts.RepoRoot applied. opts.ProjectKey, when set, is the repository's name
 // already known. Git runs only when it is not and the user's file has settings
-// for some repository. If git then cannot name this one, Load fails, because a
-// limit written for it could otherwise be missed without a word.
+// for some repository. If git then cannot name this one, Load fails with an
+// UnnamedError, because a limit written for it could otherwise be missed
+// without a word.
 func Load(opts config.Options) (*config.Result, error) {
+	return LoadNamed(opts, Key)
+}
+
+// Section is the table of the user's file with the overrides that apply, as a
+// person finds it there, or empty when none do.
+func Section(result *config.Result) string {
+	if result.ProjectKey == "" {
+		return ""
+	}
+	return fmt.Sprintf("[projects.%q]", result.ProjectKey)
+}
+
+// UnnamedError says that the user's file has settings for single repositories
+// and that it is not known which of them are this one's.
+type UnnamedError struct {
+	UserPath string
+	Err      error
+}
+
+func (e *UnnamedError) Error() string {
+	return fmt.Sprintf("%s has settings for single repositories: %v", e.UserPath, e.Err)
+}
+
+func (e *UnnamedError) Unwrap() error { return e.Err }
+
+// LoadNamed is Load with name in place of Key, for a caller that may start no
+// process or that remembers names.
+func LoadNamed(opts config.Options, name func(root string) (string, error)) (*config.Result, error) {
 	result, err := config.Load(opts)
 	if err != nil || opts.RepoRoot == "" && opts.ProjectKey == "" || result.UserPath == "" {
 		return result, err
 	}
-	user, err := config.ReadFile(result.UserPath)
+	projects, err := config.ProjectKeys(result.UserPath)
 	if err != nil {
 		return nil, err
 	}
-	if len(user.Config.GetProjects()) == 0 {
+	if len(projects) == 0 {
 		return result, nil
 	}
-	name := opts.ProjectKey
-	if name == "" {
-		if name, err = Key(opts.RepoRoot); err != nil {
-			return nil, err
+	key := opts.ProjectKey
+	if key == "" {
+		if key, err = name(opts.RepoRoot); err != nil {
+			return nil, &UnnamedError{UserPath: result.UserPath, Err: fmt.Errorf("%w; make this work, or take those settings out: git -C %s remote get-url origin", err, opts.RepoRoot)}
 		}
 	}
-	written, err := spelling(name, user.Config.GetProjects())
+	written, err := spelling(key, projects)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", result.UserPath, err)
+		return nil, &UnnamedError{UserPath: result.UserPath, Err: err}
 	}
 	if written == opts.ProjectKey {
 		return result, nil
@@ -61,12 +89,12 @@ func Load(opts config.Options) (*config.Result, error) {
 // spelling is how the user's file writes the repository's name, or empty when
 // it has no settings for it. Hosts treat a name in any letter case as the same
 // repository, so a name that differs only in case applies when none is exact.
-func spelling(name string, projects map[string]*configv1.Config) (string, error) {
-	if _, exact := projects[name]; exact {
+func spelling(name string, projects []string) (string, error) {
+	if slices.Contains(projects, name) {
 		return name, nil
 	}
 	var found []string
-	for written := range projects {
+	for _, written := range projects {
 		if strings.EqualFold(written, name) {
 			found = append(found, written)
 		}
@@ -85,11 +113,16 @@ func spelling(name string, projects map[string]*configv1.Config) (string, error)
 // remote. It is empty for a folder that is no repository and for a repository
 // with no origin; git failing for another reason is an error.
 func Key(root string) (string, error) {
+	return KeyContext(context.Background(), root)
+}
+
+// KeyContext is Key for a caller that may end before git does.
+func KeyContext(ctx context.Context, root string) (string, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return "", err
 	}
-	out, err := git(root, "remote", "get-url", "origin")
+	out, err := git(ctx, root, "remote", "get-url", "origin")
 	if err == nil {
 		return config.RepositoryKey(out), nil
 	}
@@ -100,7 +133,7 @@ func Key(root string) (string, error) {
 	}
 	// Listing the remotes works in every readable repository, so when it does,
 	// only the origin is missing.
-	if _, err := git(root, "remote"); err == nil {
+	if _, err := git(ctx, root, "remote"); err == nil {
 		return "", nil
 	}
 	if _, err := os.Lstat(filepath.Join(root, ".git")); errors.Is(err, os.ErrNotExist) {
@@ -110,10 +143,12 @@ func Key(root string) (string, error) {
 }
 
 // git runs in root, whatever repository the caller's environment names.
-func git(root string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), identityTimeout)
+func git(ctx context.Context, root string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, identityTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", root}, args...)...)
+	// What git started can hold its output open after it was ended.
+	cmd.WaitDelay = time.Second
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(pair string) bool {
 		name, _, _ := strings.Cut(pair, "=")
 		return name == "GIT_DIR" || name == "GIT_WORK_TREE" || name == "GIT_COMMON_DIR"

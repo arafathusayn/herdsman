@@ -207,13 +207,18 @@ type WorktreeGoResponse struct {
 }
 
 // WorktreeHookRequest shows, approves or runs a hook. An empty Type means every
-// configured hook, which only DryRun and Approve accept.
+// configured hook, which only DryRun and Approve accept. No service of the
+// daemon takes this request: only the command line sends it, after a person at
+// the terminal said yes to what Accepted lists.
 type WorktreeHookRequest struct {
 	Dir     string `json:"dir"`
 	Type    string `json:"type,omitempty"`
 	From    string `json:"from,omitempty"`
 	DryRun  bool   `json:"dry_run,omitempty"`
 	Approve bool   `json:"approve,omitempty"`
+	// Accepted holds the exact texts that Approve may accept. Another one that
+	// needs an approval stops it, and nothing is approved. Nil accepts all.
+	Accepted []string `json:"accepted,omitempty"`
 }
 
 // WorktreeHookCommand is one command of a hook, expanded.
@@ -232,6 +237,19 @@ type WorktreeHookResponse struct {
 	Approved []string              `json:"approved,omitempty"`
 	OK       bool                  `json:"ok"`
 	Result   string                `json:"result,omitempty"`
+	// Project is the main worktree that an approval is recorded for.
+	Project string `json:"project,omitempty"`
+	// Settings are the values of the repository's own file that need an approval.
+	Settings []WorktreeHookSetting `json:"settings,omitempty"`
+}
+
+// WorktreeHookSetting is one such value, as JSON text, and the template that an
+// approval records.
+type WorktreeHookSetting struct {
+	Key      string `json:"key"`
+	Value    string `json:"value"`
+	Template string `json:"template"`
+	Approved bool   `json:"approved"`
 }
 
 // WorktreeCall keeps local git-only verbs in this process. Agent launches
@@ -319,6 +337,8 @@ type repository struct {
 	shareSet, installSet bool
 	ports                int
 	project              string
+	// chosen are the values of the repository's own file that need an approval.
+	chosen []chosenSetting
 }
 
 func (r *repository) close() { r.state.Close() }
@@ -705,6 +725,10 @@ func (s *WorktreeService) New(ctx context.Context, req WorktreeNewRequest) (Work
 		return resp, err
 	}
 	defer r.close()
+	// A pull request's tree gets no setup, so its settings need no approval.
+	if err := s.admitSettings(r, !req.NoSetup && req.From == ""); err != nil {
+		return resp, err
+	}
 	shape, err := s.shapeOf(r)
 	if err != nil {
 		return resp, err
@@ -768,13 +792,21 @@ func (s *WorktreeService) New(ctx context.Context, req WorktreeNewRequest) (Work
 		}
 	}
 	vars := r.vars(req.Task, branch, path, kind, resp.Base, start)
-	before, err := s.plan(r, "pre-start", vars)
-	if err != nil {
-		return resp, err
-	}
-	after, err := s.plan(r, "post-start", vars)
-	if err != nil {
-		return resp, err
+	var before, after hooks.Plan
+	if request == nil {
+		if before, err = s.plan(r, "pre-start", vars); err != nil {
+			return resp, err
+		}
+		if after, err = s.plan(r, "post-start", vars); err != nil {
+			return resp, err
+		}
+	} else {
+		// They do not run there, but a name that no hook can take is refused now.
+		for _, hook := range []string{"pre-start", "post-start"} {
+			if _, err := r.hooks.Plan(hook, vars); err != nil {
+				return resp, err
+			}
+		}
 	}
 	// The record goes to the new tree, and with it what the old one runs.
 	for _, row := range r.rows {
@@ -788,6 +820,11 @@ func (s *WorktreeService) New(ctx context.Context, req WorktreeNewRequest) (Work
 	spec := treeSpec{Main: r.main, Task: req.Task, Branch: branch, Path: path, Start: start, OwnClone: shape.ownClone, GitOnly: onCore}
 	if request != nil {
 		spec.Identity = request.identity
+	} else if !r.branchExists(ctx, branch) && r.markedRequest(ctx, branch) != "" {
+		// Git keeps the settings of a deleted branch, and this one is new.
+		if _, err := r.git.Run(ctx, r.main, "config", "--unset-all", requestMarker(branch)); err != nil {
+			return resp, err
+		}
 	}
 	if err := s.makeTree(ctx, r, spec, &resp); err != nil {
 		return resp, err
@@ -817,7 +854,15 @@ func (s *WorktreeService) New(ctx context.Context, req WorktreeNewRequest) (Work
 	} else if req.Prompt != "" {
 		resp.Warnings = append(resp.Warnings, "the prompt was ignored: no agent was named")
 	}
-	if err := s.finishNew(ctx, r, req, vars, before, after, &resp); err != nil {
+	if request != nil {
+		detected, err := wtree.Detect(path)
+		if err != nil {
+			return resp, fmt.Errorf("worktree %s was created, but: %w", path, err)
+		}
+		if warning := r.leftToRead(request.Number, detected, !req.NoSetup); warning != "" {
+			resp.Warnings = append(resp.Warnings, warning)
+		}
+	} else if err := s.finishNew(ctx, r, req, vars, before, after, &resp); err != nil {
 		return resp, fmt.Errorf("worktree %s was created, but: %w", path, err)
 	}
 	if onCore {
@@ -1014,9 +1059,12 @@ func (s *WorktreeService) finishNew(ctx context.Context, r *repository, req Work
 			r.shareIgnored(ctx, folder, resp)
 		}
 		r.bringListed(ctx, listed, resp)
-		setup, installs, err := s.setupPlan(r, vars, detected)
+		setup, installs, warning, err := s.setupPlan(r, vars, detected)
 		if err != nil {
 			return err
+		}
+		if warning != "" {
+			resp.Warnings = append(resp.Warnings, warning)
 		}
 		if _, err := runner.Run(ctx, "setup", setup); err != nil {
 			return err
@@ -1149,7 +1197,15 @@ func (s *WorktreeService) Go(ctx context.Context, req WorktreeGoRequest) (Worktr
 	}
 	resp.Task, resp.Branch, resp.Path = target.Task, target.Branch, target.Path
 	vars := r.vars(target.Task, target.Branch, target.Path, "feat", "", target.Head)
-	if err := s.runSwitch(ctx, r, vars, target.Path); err != nil {
+	if warning := r.leftOut(ctx, target.Branch, target.Path, "pre-switch", "post-switch"); warning != "" {
+		// A name that no hook can take is refused all the same.
+		for _, hook := range []string{"pre-switch", "post-switch"} {
+			if _, err := r.hooks.Plan(hook, vars); err != nil {
+				return resp, err
+			}
+		}
+		resp.Warnings = append(resp.Warnings, warning)
+	} else if err := s.runSwitch(ctx, r, vars, target.Path); err != nil {
 		return resp, err
 	}
 	current, err := wtree.ResolveSelector(wtree.Selector{Kind: wtree.SelectCurrent}, r.selectContext(""))
@@ -1298,7 +1354,7 @@ func httpBody(out []byte) []byte {
 	return out
 }
 
-func requestMarker(branch string) string { return "branch." + branch + ".herdsman-pr" }
+func requestMarker(branch string) string { return gitrefs.BranchRequestKey(branch) }
 
 // markedRequest says which pull request a local branch was made for, if any.
 func (r *repository) markedRequest(ctx context.Context, branch string) string {
@@ -1310,6 +1366,30 @@ func (r *repository) markedRequest(ctx context.Context, branch string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(out.Stdout))
+}
+
+// treeRequest says which pull request the worktree at path was made for, if
+// any. The tree's own mark holds on whatever branch it is, also on none; the
+// branch's is that of a tree from before trees had one.
+func (r *repository) treeRequest(ctx context.Context, branch, path string) string {
+	if tree, err := gitrefs.IdentityAt(r.common, path); err == nil {
+		request, err := gitrefs.PullRequest(tree.GitDir)
+		if err != nil {
+			return "that " + err.Error() + " hides"
+		}
+		if request != "" {
+			return request
+		}
+	}
+	return r.markedRequest(ctx, branch)
+}
+
+func (r *repository) markTree(path, request string) error {
+	tree, err := gitrefs.IdentityAt(r.common, path)
+	if err != nil {
+		return err
+	}
+	return gitrefs.MarkPullRequest(tree.GitDir, request)
 }
 
 func (r *repository) markRequest(ctx context.Context, pr *pullRequest, branch string) error {
@@ -1410,7 +1490,14 @@ func (r *repository) holdsCommit(ctx context.Context, row wtree.Row, commit stri
 // existingRequest finds the worktree that already holds the pull request.
 func (r *repository) existingRequest(ctx context.Context, pr *pullRequest, task string) (wtree.Row, bool, error) {
 	for _, row := range r.rows {
-		if r.markedRequest(ctx, row.Branch) == pr.identity || (pr.sameRepo && row.Branch == pr.Head.Ref) {
+		if r.markedRequest(ctx, row.Branch) == pr.identity {
+			if row.Main {
+				return row, true, nil
+			}
+			// A tree from before trees had a mark gets it here.
+			return row, true, r.markTree(row.Path, pr.identity)
+		}
+		if pr.sameRepo && row.Branch == pr.Head.Ref {
 			return row, true, nil
 		}
 	}
@@ -1421,7 +1508,7 @@ func (r *repository) existingRequest(ctx context.Context, pr *pullRequest, task 
 		// A worktree made before branches carried the marker counts only when
 		// it really holds the request's commit.
 		if row.Branch == pr.Head.Ref && !row.Main && r.markedRequest(ctx, row.Branch) == "" && r.holdsCommit(ctx, row, pr.Head.SHA) {
-			return row, true, r.markRequest(ctx, pr, row.Branch)
+			return row, true, errors.Join(r.markRequest(ctx, pr, row.Branch), r.markTree(row.Path, pr.identity))
 		}
 		return wtree.Row{}, false, fmt.Errorf("task %s is other work, on branch %s; pull request %d needs that name", task, row.Branch, pr.Number)
 	}
@@ -1436,6 +1523,9 @@ func (s *WorktreeService) goRequest(ctx context.Context, r *repository, text str
 	task := "pr-" + strconv.Itoa(selector.Number)
 	if row, found, err := r.existingRequest(ctx, pr, task); found || err != nil {
 		return row, err
+	}
+	if err := s.admitSettings(r, false); err != nil {
+		return wtree.Row{}, err
 	}
 	branch, start, err := r.fetchRequest(ctx, pr)
 	if err != nil {
@@ -1550,8 +1640,8 @@ func hookTypes(requested string) ([]string, error) {
 	if requested == "" {
 		return hooks.Types, nil
 	}
-	if !slices.Contains(hooks.Types, requested) {
-		return nil, fmt.Errorf("unknown hook %q; one of %s", requested, strings.Join(hooks.Types, ", "))
+	if requested != setupHook && !slices.Contains(hooks.Types, requested) {
+		return nil, fmt.Errorf("unknown hook %q; one of %s, %s", requested, strings.Join(hooks.Types, ", "), setupHook)
 	}
 	return []string{requested}, nil
 }
@@ -1582,6 +1672,13 @@ func (s *WorktreeService) Hook(ctx context.Context, req WorktreeHookRequest) (Wo
 		return resp, err
 	}
 	vars := r.vars(target.Task, target.Branch, target.Path, "feat", "", target.Head)
+	if req.Type == "" || req.Type == setupHook {
+		detected, err := wtree.Detect(target.Path)
+		if err != nil {
+			return resp, err
+		}
+		r.offerDetected(detected)
+	}
 	store, err := s.approvals()
 	if err != nil {
 		return resp, err
@@ -1590,7 +1687,7 @@ func (s *WorktreeService) Hook(ctx context.Context, req WorktreeHookRequest) (Wo
 		if req.Type == "" && len(r.hooks[setupHook]) > 0 {
 			types = append(slices.Clone(types), setupHook)
 		}
-		return s.describeHooks(r, store, types, vars, req.Approve)
+		return s.describeHooks(r, store, types, vars, req)
 	}
 	plan, err := s.plan(r, req.Type, vars)
 	if err != nil {
@@ -1601,8 +1698,9 @@ func (s *WorktreeService) Hook(ctx context.Context, req WorktreeHookRequest) (Wo
 	return resp, err
 }
 
-func (s *WorktreeService) describeHooks(r *repository, store *hooks.Approvals, types []string, vars wtree.Vars, approve bool) (WorktreeHookResponse, error) {
-	var resp WorktreeHookResponse
+func (s *WorktreeService) describeHooks(r *repository, store *hooks.Approvals, types []string, vars wtree.Vars, req WorktreeHookRequest) (WorktreeHookResponse, error) {
+	resp := WorktreeHookResponse{Project: r.project}
+	var pending []string
 	for _, hook := range types {
 		plan, err := r.hooks.Describe(hook, vars)
 		if err != nil {
@@ -1620,12 +1718,36 @@ func (s *WorktreeService) describeHooks(r *repository, store *hooks.Approvals, t
 				})
 			}
 		}
-		if approve && len(missing) > 0 {
-			if err := store.Approve(r.project, missing); err != nil {
-				return resp, err
+		for _, template := range missing {
+			if !slices.Contains(pending, template) {
+				pending = append(pending, template)
 			}
-			resp.Approved = append(resp.Approved, missing...)
 		}
+	}
+	chosen := r.chosen
+	if req.Type != "" && req.Type != setupHook {
+		chosen = nil
+	}
+	for _, chosen := range chosen {
+		approved, err := store.Approved(r.project, chosen.approval())
+		if err != nil {
+			return resp, err
+		}
+		resp.Settings = append(resp.Settings, WorktreeHookSetting{Key: chosen.key, Value: chosen.value, Template: chosen.approval(), Approved: approved})
+		if !approved {
+			pending = append(pending, chosen.approval())
+		}
+	}
+	if req.Approve && len(pending) > 0 {
+		for _, text := range pending {
+			if req.Accepted != nil && !slices.Contains(req.Accepted, text) {
+				return resp, errors.New("the configuration changed after the question, so nothing was approved; run the command again")
+			}
+		}
+		if err := store.Approve(r.project, pending); err != nil {
+			return resp, err
+		}
+		resp.Approved = pending
 	}
 	resp.OK = true
 	return resp, nil

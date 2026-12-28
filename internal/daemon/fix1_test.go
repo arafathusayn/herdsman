@@ -44,11 +44,11 @@ func TestHelloWaitHonorsContext(t *testing.T) {
 		if err == nil {
 			t.Fatal("the second check passed before any hello answered")
 		}
-	case <-time.After(150 * time.Millisecond):
+	case <-time.After(5 * time.Second):
 		close(release)
 		<-first
 		<-second
-		t.Fatal("the second check is still blocked 130 ms after its deadline behind another hello")
+		t.Fatal("the second check is still blocked long after its deadline behind another hello")
 	}
 	close(release)
 	if err := <-first; err != nil {

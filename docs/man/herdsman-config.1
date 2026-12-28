@@ -15,7 +15,7 @@ usage: herdsman config get [<key>] [--source] [--json] [-c <path>]
        herdsman config approvals clear [<project>]
        herdsman config shell install|uninstall [bash|zsh|fish] [--json]
 
-Keys are dotted paths such as merge.strategy; a kebab-case spelling is the same
+Keys are dotted paths such as runtime.backend; a kebab-case spelling is the same
 key. -c names a file; otherwise HERDSMAN_CONFIG, then the repository's parent
 folder, then the repository root.
 
@@ -30,6 +30,10 @@ policy or launch section always stops the command. A key that herdsman does not
 enforce yet is only warned of, also with --strict, and so is a value of it that
 is not valid; the configuration reference marks these keys. Values that init
 puts into every new file are not warned of.
+
+approvals list prints what was approved for each repository: hook commands and,
+after a "#", values of a configuration file inside it. clear takes the approvals
+of one repository back, or all of them.
 
 shell adds or removes the wrapper that lets herdsman go change the shell's
 folder, with static completions. The shell defaults to $SHELL.

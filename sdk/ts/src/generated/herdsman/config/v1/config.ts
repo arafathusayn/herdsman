@@ -45,7 +45,12 @@ export interface Config {
   project?: Project;
   /**
    * Overrides for one repository, keyed by its host and path. Each value has
-   * the shape of this message. A value may not hold projects or aliases.
+   * the shape of this message. A value may not hold projects or aliases. It
+   * counts above the general settings of the user file and below the
+   * repository's own file. A route or task that exists keeps the backend, the
+   * core endpoint and the app that its start recorded. Runtime settings here
+   * that cannot be used stop only new starts in that repository; a route that
+   * exists goes on with the general settings.
    */
   projects?: Record<string, Config>;
   schema?: Schema;
@@ -56,6 +61,7 @@ export interface Config {
   automations?: Automations;
   retention?: Retention;
   runtime?: Runtime;
+  usage?: Usage;
 }
 
 /**
@@ -65,8 +71,11 @@ export interface Config {
 export interface Runtime {
   /**
    * "herdr-core" or "herdr-tui". Unset means the installation default, which
-   * `herdsman runtime default` prints: herdr-core for a new installation.
-   * Existing installations and routes retain their recorded backend.
+   * `herdsman runtime default` prints: for a new installation, herdr-core on a Mac
+   * with Apple silicon and herdr-tui on any other machine.
+   * An existing installation keeps its recorded default. A route that exists
+   * keeps the backend its latest start recorded, and another one set here
+   * counts for new routes only.
    */
   backend?: string;
   core?: RuntimeCore;
@@ -76,11 +85,14 @@ export interface Runtime {
 
 /**
  * RuntimeCore says how to reach herdr-core. A new route resolves its endpoint
- * once, from socket, else session, else hc's default session, and keeps it:
- * a config that later names another endpoint for that route is refused with
- * backend_migration_required. HC_SOCKET, HC_SESSION and HC_TERMINAL_ID in the
- * daemon's environment never choose the endpoint. A value that cannot be used
- * stops every run with invalid_runtime_config.
+ * once, from socket, else session, else hc's default session, and keeps it.
+ * When a socket or a session set later names another endpoint, a run of that
+ * route is refused with backend_migration_required; one set under projects
+ * counts for new routes only and refuses nothing. The timeouts are read again
+ * for each launch. HC_SOCKET, HC_SESSION and HC_TERMINAL_ID in the daemon's
+ * environment never choose the endpoint. A value that cannot be used stops
+ * every run with invalid_runtime_config; one under projects stops only new
+ * starts.
  */
 export interface RuntimeCore {
   /**
@@ -93,12 +105,14 @@ export interface RuntimeCore {
   binary?: string;
   /**
    * An absolute socket path. Unset resolves the session under hc's path
-   * rules (XDG_RUNTIME_DIR, else the state directory).
+   * rules (XDG_RUNTIME_DIR, else the state directory). As for binary, a file
+   * inside a repository cannot set it.
    */
   socket?: string;
   /**
    * The core session, one path segment. The default is "default". A socket
    * and a session that name different endpoints stop the run with both named.
+   * As for binary, a file inside a repository cannot set it.
    */
   session?: string;
   /**
@@ -113,15 +127,16 @@ export interface RuntimeCore {
   readyTimeout?: string;
   /**
    * Compatibility key accepted from earlier experimental configurations.
-   * It has no effect: herdr-core is the default for new installations.
+   * It has no effect: herdr-core needs no opt-in.
    */
   experimental?: boolean;
 }
 
 /**
- * RuntimeApp says which native herdr app shows a route's agents. The app's
- * binding to core is verified per app home, so a changed home is verified
- * again before a new agent is dispatched.
+ * RuntimeApp says which native herdr app shows a route's agents. A route that
+ * exists keeps the app its latest start recorded: another binary or home counts
+ * for new routes only. The app's binding to core is verified per app home, so a
+ * new home is verified before an agent is dispatched there.
  */
 export interface RuntimeApp {
   /**
@@ -130,7 +145,8 @@ export interface RuntimeApp {
    */
   binary?: string;
   /**
-   * An absolute app home; unset means the user's main app.
+   * An absolute app home; unset means the user's main app. As for core, a file
+   * inside a repository cannot set it.
    */
   home?: string;
   /**
@@ -160,12 +176,15 @@ export interface RuntimeTuiView {
 /**
  * Retention bounds the snapshots that undo can restore. The daemon reads it from
  * the user file each time it applies a limit. A value that cannot be read stops
- * the sweep and refuses new snapshots; nothing is deleted on a guess.
+ * the sweep and refuses new snapshots; nothing is deleted on a guess. The limits
+ * hold for the snapshots of all repositories together, so in the overrides for
+ * one repository this section has no effect.
  */
 export interface Retention {
   /**
    * How long a snapshot is kept: a Go duration or a count of days, as "720h"
-   * or "30d". The default is 30 days.
+   * or "30d". The default is 30 days. An expired one that can be on a volume
+   * that is not connected waits until it is, or until an export leaves it out.
    */
   undo?: string;
   /**
@@ -288,7 +307,9 @@ export interface PipelineStage {
 
 /**
  * Launch is the structured form of how an agent is started. Unknown keys in
- * this section are errors.
+ * this section are errors. It counts only when herdsman up names a file with -c;
+ * the user file, its overrides for one repository included, then fills only what
+ * that file leaves out.
  */
 export interface Launch {
   /**
@@ -362,8 +383,9 @@ export interface Policy {
   budget?: PolicyBudget;
   /**
    * Commands that automations may not run, and tools that `herdsman mcp`
-   * refuses. Hooks are not checked against this list; what guards them is a
-   * person's approval of each command.
+   * refuses. Hooks are not checked against this list: each command needs an
+   * approval, which a person gives at a terminal with
+   * `herdsman hook <type> --approve`.
    */
   deny?: string[];
   /**
@@ -426,8 +448,9 @@ export interface PolicyBudget {
 
 /**
  * Automations run an action when the daemon sees an event. The surface is
- * experimental, so nothing fires until opted in, and each action also needs a
- * person's approval of its exact checksum.
+ * experimental, so nothing fires until opted in, and each action also needs an
+ * approval of its exact checksum, which a person gives at a terminal with
+ * `herdsman daemon automations approve <event>`.
  */
 export interface Automations {
   /**
@@ -435,7 +458,7 @@ export interface Automations {
    */
   experimental?: boolean;
   /**
-   * Actions keyed by event kind, such as "merge.landed", or a runtime event
+   * Actions keyed by event kind, such as "route.started", or a runtime event
    * as "runtime." and its kind, such as "runtime.needs_attention". Runtime
    * events are delivered at most once: a restart loses those not yet fired.
    */
@@ -456,7 +479,8 @@ export interface AutomationAction {
    */
   builtin?: string;
   /**
-   * A plugin's action, written "<plugin> <action>".
+   * A plugin's action, written "<plugin> <action>". herdsman does not run
+   * plugins, so nothing runs and the outcome is "unavailable".
    */
   plugin?: string;
   /**
@@ -478,7 +502,9 @@ export interface Project {
 }
 
 /**
- * Setup prepares a new worktree.
+ * Setup prepares a new worktree. What env and share list in a file inside a
+ * repository counts only after a person approved it with
+ * `herdsman hook setup --approve`, unless HERDSMAN_CONFIG names that file.
  */
 export interface Setup {
   /**
@@ -501,7 +527,9 @@ export interface Setup {
  */
 export interface Suggest {
   /**
-   * Remote catalogs, each pinned to a commit.
+   * Remote catalogs, each pinned to a commit. When one address has several pins,
+   * the user file's override for the repository counts first, then its general
+   * list, so a repository's own file never replaces a commit the user pinned.
    */
   sources?: string[];
 }
@@ -525,11 +553,70 @@ export interface Teardown {
 }
 
 /**
+ * Usage reports to an organisation who uses herdsman and how much of a
+ * subscription's limits is used. It is off unless set, and nothing is sent
+ * yet. The section is strict: an unknown key stops the command. It counts only in
+ * the user's own file, or in a file outside every checkout that -c or
+ * HERDSMAN_CONFIG names; a repository's file, an entry of [projects] and a
+ * variable cannot set it. It holds no secret.
+ */
+export interface Usage {
+  /**
+   * Whether usage is reported. Unset means off.
+   */
+  enabled?: boolean;
+  /**
+   * The OTLP over HTTP base address that receives the reports: https, or http on
+   * this machine.
+   */
+  endpoint?: string;
+  /**
+   * The services whose use is reported: "claude", "codex" and "antigravity".
+   * None unless listed.
+   */
+  services?: string[];
+  /**
+   * The accounts that belong to the organisation, as "claude:<organisation id>".
+   * Any other account counts as personal.
+   */
+  companyAccounts?: string[];
+  /**
+   * Launch programs that run the agent in a container.
+   */
+  sandboxPrograms?: string[];
+  /**
+   * The port on this machine that receives the numbers of the agents' tools, 1024
+   * to 65535. The default is 14318.
+   */
+  receiverPort?: number;
+  /**
+   * The address of the OpenID Connect provider that people sign in with: https,
+   * or http on this machine.
+   */
+  issuer?: string;
+  /**
+   * The id of herdsman's client at that provider. It is not a secret.
+   */
+  clientId?: string;
+  /**
+   * The https address of the notice to staff.
+   */
+  noticeUrl?: string;
+  /**
+   * Claims that an identity must have with exactly these values, such as hd for
+   * the domain of a Google Workspace.
+   */
+  requiredClaims?: Record<string, string>;
+}
+
+/**
  * Worktree controls where task worktrees live.
  */
 export interface Worktree {
   /**
-   * A template for the worktree's folder.
+   * A template for the worktree's folder. In a file inside a repository it
+   * counts only after a person approved it with `herdsman hook setup --approve`,
+   * unless HERDSMAN_CONFIG names that file.
    */
   path?: string;
 }

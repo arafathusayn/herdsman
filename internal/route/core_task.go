@@ -101,6 +101,7 @@ func LaunchTask(ctx context.Context, cp *core.Provider, q TaskLaunch) (TaskStart
 	scope := "task-" + q.Task
 	l := core.Launch{
 		CoreSocket: q.Core.Socket, CoreBinary: q.Core.Endpoint.Binary,
+		Chosen: &runtime.AppChoice{Binary: q.Core.App.Binary, Home: q.Core.App.Home},
 		Intent: intent, Execution: exec, Owner: q.Core.Owner, RouteID: core.UUIDOf(q.Core.Owner, q.Repo, scope), AgentID: core.UUIDOf(q.Core.Owner, q.Repo, scope, q.Task),
 		Repo: q.Repo, AgentName: q.Task, Role: "task-agent", Kind: kind,
 		Placement: herdrapp.PlacementIDs{Space: core.OpaqueID(q.Core.Owner, q.Repo, "tasks", "space"), Tab: core.OpaqueID("tab", exec)},

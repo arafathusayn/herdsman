@@ -16,13 +16,13 @@ usage: herdsman daemon [--json] [--private-home <folder>] <command> [args]
   pair approve <route> <sha256> [--interaction <ask reference> [--asked-by <adjutant>]] [--credential <name>=identity|file|keychain]...
   pair retire <route> <name> <sha256>
   credential revoke <route> <name>
-  automations list | approve <event> | dry-run <event> [--project <path>] [--value <name=value>]...   experimental: an action runs only once a person approves its checksum
+  automations list | approve <event> | dry-run <event> [--project <path>] [--value <name=value>]...   experimental: an action runs only once its checksum is approved; approve shows the action and asks for a typed yes at a terminal
 install, start and restart name each route whose setup proof is stale, as it is after a change of version, with the setup command a person runs.
 The private home is --private-home, else HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private.
 
 exit codes:
   0   done
-  1   status: the daemon is down or degraded; start, stop, restart, uninstall: no hello or the lock still held after 10 s
+  1   status: the daemon is down or degraded; start, stop, restart, uninstall: no hello or the lock still held after 10 s (macOS: 30 s)
   2   usage, a refusal, another daemon of this account running (daemon_running), no attended terminal
   3   human_boundary
   75  retryable: busy, route_unowned, herdr_unreachable, daemon not answering

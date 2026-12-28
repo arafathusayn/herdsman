@@ -84,6 +84,19 @@ func TestInactiveNamesTheFileAndEachKey(t *testing.T) {
 	}
 }
 
+// The limits of the snapshots are one repository's in no file.
+func TestRetentionForOneRepositoryIsWarnedOf(t *testing.T) {
+	path := writeProject(t, t.TempDir(), "[retention]\nundo = \"30d\"\n")
+	if got := InactiveIn(path); got != "" {
+		t.Errorf("the general limits: %q", got)
+	}
+	path = writeProject(t, t.TempDir(), "[projects.\"github.com/a/one\".retention]\nundo = \"30d\"\n")
+	want := path + " sets projects.github.com/a/one.retention, which has no effect: the limits hold for all repositories together"
+	if got := InactiveIn(path); got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
 // The values that the policy engine would refuse are named, and no others.
 func TestInactiveNamesABadValue(t *testing.T) {
 	for key, values := range map[string]map[string]bool{

@@ -1,6 +1,6 @@
 # 0014: Bundled clients have no private access
 
-Status: accepted
+Status: accepted; amended by 0037
 
 ## Context
 
@@ -12,4 +12,4 @@ The CLI and web app reach the daemon only through the published SDK, whose proto
 
 ## Consequences
 
-Whatever the bundled tools can do, an outside client can do too.
+Whatever the bundled tools do through a contract, an outside client can do too. What the web app does without one is internal ([0037](0037-the-web-app-s-http-api-is-internal.md)).

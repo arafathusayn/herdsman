@@ -57,6 +57,10 @@ type SetupRequest struct {
 	// WatchOmitted and ResumeOmitted go with targets that are left out.
 	WatchOmitted  *OmittedTarget `json:"watch_targets_omitted,omitempty"`
 	ResumeOmitted *OmittedTarget `json:"resume_targets_omitted,omitempty"`
+	// ExpectedInbox and ExpectedEpoch are the route the person was shown;
+	// an empty one is not compared.
+	ExpectedInbox string `json:"expected_inbox,omitempty"`
+	ExpectedEpoch string `json:"expected_epoch,omitempty"`
 }
 
 // OmittedTarget is what the person saw of a target file that a setup leaves
@@ -247,18 +251,22 @@ func (r *Route) setup(q SetupRequest) (SetupResult, *APIError) {
 	if e != nil {
 		return SetupResult{}, e
 	}
-	remove, e := r.checkOmitted(q)
+	remove, e := r.checkSeen(q)
 	if e != nil {
 		return SetupResult{}, e
 	}
 	return r.recordSetup(q, doc, data, bin, remove)
 }
 
-// checkOmitted compares each target file that a setup leaves out with what the
-// person saw of it, and returns which ones to remove, by targetFiles. A file
-// that appeared, changed or went since then, or that the request says nothing
-// of, refuses the setup. It changes nothing.
-func (r *Route) checkOmitted(q SetupRequest) ([]bool, *APIError) {
+// checkSeen compares the route, and each target file that a setup leaves out,
+// with what the person saw, and returns which files to remove, by targetFiles.
+// Another route that took the name since then refuses the setup, and so does a
+// file that appeared, changed or went, or that the request says nothing of. It
+// changes nothing.
+func (r *Route) checkSeen(q SetupRequest) ([]bool, *APIError) {
+	if q.ExpectedInbox != "" && q.ExpectedInbox != r.inbox || q.ExpectedEpoch != "" && q.ExpectedEpoch != r.epoch {
+		return nil, Errf("failed_precondition", "route %s was replaced or reset while this setup was answered; nothing was changed: run setup again", r.name)
+	}
 	remove := make([]bool, len(targetFiles))
 	for i, x := range []struct {
 		targets json.RawMessage

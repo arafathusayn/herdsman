@@ -85,6 +85,10 @@ func TestNewAgentUsesDefaultCoreThroughTheCLI(t *testing.T) {
 			t.Fatalf("git: %v %s", err, out)
 		}
 	}
+	// Only a Mac with Apple silicon starts with this default.
+	if code, _, errText := runRuntimeArgs("default", "herdr-core"); code != 0 {
+		t.Fatalf("runtime default: %d %s", code, errText)
+	}
 	var out, errOut bytes.Buffer
 	if code := runNew([]string{"probe", "--base", "main", "--no-setup", "--agent", `CORE_FIXTURE=ok claude --append-system-prompt "two words"`, "--json", "--", "fix the fixture"}, nil, &out, &errOut); code != 0 {
 		t.Fatalf("new failed (%d): %s %s", code, &out, &errOut)

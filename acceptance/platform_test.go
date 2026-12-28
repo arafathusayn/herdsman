@@ -97,10 +97,57 @@ func TestDecide(t *testing.T) {
 	}
 }
 
+func TestLackSkipsOnlyWhatThisMachineDoesNotHave(t *testing.T) {
+	broken := func() error { return errors.New("not on this machine") }
+	ok := func() error { return nil }
+	parse := func(t *testing.T) Requirements {
+		t.Helper()
+		reqs, err := ParseRequirements(sampleTable)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reqs
+	}
+	t.Run("named and missing", func(t *testing.T) {
+		reqs, known := parse(t), map[string]Probe{"lsof": ok, "docker": broken}
+		if err := reqs.Lack("linux", "docker", known); err != nil {
+			t.Fatal(err)
+		}
+		got := Decide(reqs, "linux", known, Gate{Name: "g", Needs: []string{"docker", "lsof"}})
+		if got.Status != StatusSkip || !strings.Contains(got.Reason, "lacks docker") {
+			t.Fatalf("%+v", got)
+		}
+		if got := Decide(reqs, "linux", known, Gate{Name: "g", Needs: []string{"lsof"}}); got.Status != StatusRun {
+			t.Fatalf("a gate that does not need it: %+v", got)
+		}
+	})
+	t.Run("not named", func(t *testing.T) {
+		reqs, known := parse(t), map[string]Probe{"docker": broken}
+		if err := reqs.Lack("linux", "", known); err != nil {
+			t.Fatal(err)
+		}
+		if got := Decide(reqs, "linux", known, Gate{Name: "g", Needs: []string{"docker"}}); got.Status != StatusFail {
+			t.Fatalf("%+v", got)
+		}
+	})
+	for name, c := range map[string]struct{ goos, lacks string }{
+		"works here":           {"linux", "lsof"},
+		"unknown":              {"linux", "dokcer"},
+		"absent already":       {"darwin", "docker"},
+		"one good, one broken": {"linux", "docker,lsof"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := parse(t).Lack(c.goos, c.lacks, map[string]Probe{"lsof": ok, "docker": broken}); err == nil {
+				t.Fatal("accepted")
+			}
+		})
+	}
+}
+
 func TestEveryProbeFailsWithoutItsTool(t *testing.T) {
 	// A planted missing tool: nothing resolves on an empty PATH.
 	t.Setenv("PATH", t.TempDir())
-	for _, name := range []string{"ps", "lsof", "docker", "btrfs-loopback", "keychain", "herdr-core", "herdr-app"} {
+	for _, name := range []string{"ps", "lsof", "docker", "btrfs-loopback", "keychain", "herdr-core", "herdr-app", "disposable-account"} {
 		if err := probes()[name](); err == nil {
 			t.Errorf("%s probe passed with no tools on PATH", name)
 		}

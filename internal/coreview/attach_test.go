@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -22,6 +23,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 	"github.com/arafathusayn/herdsman/internal/runtime"
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
+	"github.com/arafathusayn/herdsman/internal/secrets"
 	hsys "github.com/arafathusayn/herdsman/internal/sys"
 )
 
@@ -102,6 +104,23 @@ func fakeAttach(_ string) int {
 	if mode == "crash" {
 		return 7
 	}
+	if mode == "flood" {
+		fmt.Print(strings.Repeat("0123456789abcde\n", 16<<10))
+	}
+	if mode == "print-exit" {
+		fmt.Print(strings.Repeat("0123456789abcde\n", 40<<6))
+		return 0
+	}
+	if script, ok := strings.CutPrefix(mode, "leave "); ok {
+		fmt.Print("bye ")
+		child := exec.Command("sh", "-c", script)
+		child.Stdout = os.Stdout
+		if err := child.Start(); err != nil {
+			fmt.Fprintln(os.Stderr, "fake attach:", err)
+			return 2
+		}
+		return 0
+	}
 	// Not an empty select: with nothing else to wait for, the runtime ends the
 	// program as a deadlock.
 	time.Sleep(time.Hour)
@@ -115,6 +134,7 @@ type viewEnv struct {
 	logFile       string
 	termFile      string
 	under         []string // a command that becomes the view, if any
+	stdout        io.Writer
 	hr            *herdrtest.Server
 }
 
@@ -194,7 +214,7 @@ func (e *viewEnv) start(mode string) *viewRun {
 	ready := filepath.Join(e.t.TempDir(), "ready")
 	args := append(slices.Clone(e.under), self, "launch", "--view", e.path)
 	v := &viewRun{t: e.t, env: e, cmd: exec.Command(args[0], args[1:]...), exited: make(chan struct{}), ready: ready}
-	v.cmd.Stdin = e.slave
+	v.cmd.Stdin, v.cmd.Stdout = e.slave, e.stdout
 	v.cmd.Env = append(os.Environ(), "COREVIEW_ATTACH_MODE="+mode, "COREVIEW_ATTACH_READY="+ready,
 		"COREVIEW_ATTACH_LOG="+e.logFile, "COREVIEW_ATTACH_TERM="+e.termFile)
 	e.hr.Handle("pane.process_info", func(map[string]any) (any, string) {
@@ -446,6 +466,129 @@ func TestViewLeavesAnIgnoredSignalIgnored(t *testing.T) {
 	v.signal(syscall.SIGTERM)
 	if ws := v.wait(15 * time.Second); !ws.Signaled() || ws.Signal() != syscall.SIGTERM {
 		t.Fatalf("the helper ended with %v, want signal %v", ws, syscall.SIGTERM)
+	}
+}
+
+// What a redacting stream holds back comes out before a signal ends the view.
+func TestViewKeepsItsLastWordsOnASignal(t *testing.T) {
+	t.Setenv("COREVIEW_LAST_WORDS", "last words super")
+	e := newViewEnv(t)
+	var out bytes.Buffer
+	e.stdout = &out
+	v := e.start("raw")
+	v.waitReady()
+	v.signal(syscall.SIGTERM)
+	if ws := v.wait(15 * time.Second); !ws.Signaled() || ws.Signal() != syscall.SIGTERM {
+		t.Errorf("the helper ended with %v, want signal %v", ws, syscall.SIGTERM)
+	}
+	if got := out.String(); got != "last words "+secrets.Marker {
+		t.Errorf("output %q", got)
+	}
+}
+
+// A reader that takes nothing holds up neither the terminal nor the exit.
+func TestViewEndsOnASignalWithABlockedReader(t *testing.T) {
+	t.Setenv("COREVIEW_LAST_WORDS", "x")
+	e := newViewEnv(t)
+	before, err := terminalState(e.slave)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	e.stdout = w
+	v := e.start("flood")
+	v.waitReady()
+	time.Sleep(200 * time.Millisecond) // the pipe is full
+	v.signal(syscall.SIGTERM)
+	if ws := v.wait(4 * time.Second); !ws.Signaled() || ws.Signal() != syscall.SIGTERM {
+		t.Errorf("the helper ended with %v, want signal %v", ws, syscall.SIGTERM)
+	}
+	if after, err := terminalState(e.slave); err != nil || after != before {
+		t.Errorf("the terminal was left raw: %v", err)
+	}
+}
+
+// Without a signal the view waits for a slow reader, with the terminal as it was.
+func TestViewLosesNoOutputToASlowReader(t *testing.T) {
+	t.Setenv("COREVIEW_LAST_WORDS", "super") // held back, so it doesn't block
+	t.Setenv("COREVIEW_ATTACH_END", "100ms")
+	e := newViewEnv(t)
+	before, err := terminalState(e.slave)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	full := 0 // the pipe takes nothing more
+	_ = w.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
+	for err == nil {
+		var n int
+		n, err = w.Write(make([]byte, 1024))
+		full += n
+	}
+	e.stdout = w
+	v := e.start("print-exit")
+	_ = w.Close()
+	v.waitReady()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if after, err := terminalState(e.slave); err == nil && after == before {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the terminal is raw while the output drains")
+		}
+	}
+	// Longer than the view waits for more output, of which one read doesn't get
+	// all.
+	time.Sleep(300 * time.Millisecond)
+	got, err := io.ReadAll(r)
+	if err != nil || len(got) != full+len("super")+(40<<10) {
+		t.Errorf("read %d bytes after the %d, %v", len(got)-full, full, err)
+	}
+	if ws := v.wait(5 * time.Second); ws.ExitStatus() != 0 {
+		t.Errorf("the helper ended with %v", ws)
+	}
+}
+
+// firstBytes keeps the start of a stream that may have no end.
+type firstBytes struct{ bytes.Buffer }
+
+func (f *firstBytes) Write(p []byte) (int, error) {
+	f.Buffer.Write(p[:min(len(p), max(0, 16-f.Len()))])
+	return len(p), nil
+}
+
+// A child that the attach program left behind has its output for a while, but
+// doesn't keep the view open.
+func TestViewEndsWithoutALeftBehindChild(t *testing.T) {
+	for name, script := range map[string]string{
+		"silent":  "exec sleep 20",
+		"slow":    "while sleep 0.02; do echo x || exit; done",
+		"endless": "exec yes",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("COREVIEW_LAST_WORDS", "x")
+			t.Setenv("COREVIEW_ATTACH_END", "200ms")
+			e := newViewEnv(t)
+			var out firstBytes
+			e.stdout = &out
+			v := e.start("leave " + script)
+			v.waitReady()
+			if ws := v.wait(8 * time.Second); ws.ExitStatus() != 0 {
+				t.Errorf("the helper ended with %v", ws)
+			}
+			if got := out.String(); !strings.HasPrefix(got, "xbye ") {
+				t.Errorf("output %q", got)
+			}
+		})
 	}
 }
 

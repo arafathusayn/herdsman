@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/arafathusayn/herdsman/acceptance/internal/account"
 )
 
 //go:embed requirements.md
@@ -25,6 +27,9 @@ const (
 	Undeclared Declaration = ""
 	Provided   Declaration = "provided"
 	Absent     Declaration = "absent"
+	// Lacking is never in the file: the person who started the run said that
+	// this one machine does not have a capability its platform provides.
+	Lacking Declaration = "lacking"
 )
 
 var platforms = []string{"darwin", "linux"}
@@ -116,17 +121,39 @@ func (r Requirements) addRow(cells []string, columns map[string]int) error {
 	return nil
 }
 
+// Lack marks the comma-separated capabilities that this machine does not have.
+// It refuses a name that the platform does not promise, and one that works
+// here: neither may turn a gate that can run into a skip.
+func (r Requirements) Lack(goos, names string, known map[string]Probe) error {
+	if names == "" {
+		return nil
+	}
+	for _, name := range strings.Split(names, ",") {
+		if r.Declared(goos, name) != Provided {
+			return fmt.Errorf("-lacks %q: requirements.md does not declare it provided on %s", name, goos)
+		}
+		if probe, ok := known[name]; ok && probe() == nil {
+			return fmt.Errorf("-lacks %q: this machine has it", name)
+		}
+		r[goos][name] = Lacking
+	}
+	return nil
+}
+
 // Probe reports why a capability is not usable on this machine, or nil.
 type Probe func() error
 
-// Decide settles a gate before it starts. Only a declaration of absence may
-// skip; everything else that is not a working capability fails the run.
+// Decide settles a gate before it starts. Only a declaration of absence, or a
+// capability named with -lacks, may skip; everything else that is not a working
+// capability fails the run.
 func Decide(reqs Requirements, goos string, known map[string]Probe, gate Gate) Result {
-	var absent []string
+	var absent, lacking []string
 	for _, need := range gate.Needs {
 		switch reqs.Declared(goos, need) {
 		case Absent:
 			absent = append(absent, need)
+		case Lacking:
+			lacking = append(lacking, need)
 		case Provided:
 			probe, ok := known[need]
 			if !ok {
@@ -139,8 +166,15 @@ func Decide(reqs Requirements, goos string, known map[string]Probe, gate Gate) R
 			return Result{Gate: gate.Name, Status: StatusFail, Reason: fmt.Sprintf("capability %s is not declared for %s in requirements.md", need, goos)}
 		}
 	}
+	var reasons []string
 	if len(absent) > 0 {
-		return Result{Gate: gate.Name, Status: StatusSkip, Reason: fmt.Sprintf("%s declared absent on %s", strings.Join(absent, ", "), goos)}
+		reasons = append(reasons, fmt.Sprintf("%s declared absent on %s", strings.Join(absent, ", "), goos))
+	}
+	if len(lacking) > 0 {
+		reasons = append(reasons, fmt.Sprintf("this machine lacks %s, as -lacks says", strings.Join(lacking, ", ")))
+	}
+	if len(reasons) > 0 {
+		return Result{Gate: gate.Name, Status: StatusSkip, Reason: strings.Join(reasons, "; ")}
 	}
 	return Result{Gate: gate.Name, Status: StatusRun}
 }
@@ -217,6 +251,13 @@ func probesFor(goos string) map[string]Probe {
 			}
 			_, err := exec.LookPath("secret-tool")
 			return err
+		},
+		"disposable-account": func() error {
+			a, err := account.Current(goos)
+			if err != nil {
+				return err
+			}
+			return a.Disposable()
 		},
 		"herdr-core": func() error {
 			if err := appleSilicon(goos); err != nil {

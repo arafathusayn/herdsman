@@ -30,6 +30,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/settings"
 	"github.com/arafathusayn/herdsman/internal/shnum"
+	"github.com/arafathusayn/herdsman/internal/sys"
 )
 
 // MachineReading is the probe of a run: the machine's 1-minute load and free
@@ -372,7 +373,7 @@ func (c *Config) start(args []string, lock *os.File, stdin io.Reader, stdout, st
 	sigs := make(chan os.Signal, 4)
 	// The terminal sends Ctrl+C to the check itself; a TERM or HUP sent to
 	// this process is passed on.
-	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	sys.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(sigs)
 	done := make(chan struct{})
 	go func() {

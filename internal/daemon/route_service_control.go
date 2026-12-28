@@ -30,6 +30,7 @@ type controlCall struct {
 	keepWorktrees bool
 	teardown      bool
 	caller        *daemonv1.UpCaller
+	submitted     map[string]bool // the operation that this call itself made
 }
 
 // Pause interrupts a route's agents and holds its channel.
@@ -210,6 +211,7 @@ func (s *routeService) control(ctx context.Context, call controlCall) (*daemonv1
 		defer release()
 	}
 	var op *ops.Operation
+	call.submitted = map[string]bool{}
 	res, err := afterExport(ctx, s.d, func() (res *daemonv1.RouteControl, err error) {
 		op, res, err = s.journalControl(ctx, call)
 		return res, err
@@ -301,6 +303,7 @@ func (s *routeService) journalControl(ctx context.Context, call controlCall) (*o
 		}
 		return nil, nil, rpc.Errorf(rpc.Internal, "journal the %s: %v", call.verb, err)
 	}
+	call.submitted[op.ID] = true
 	return op, nil, nil
 }
 
@@ -383,7 +386,11 @@ func (s *routeService) finishInFlight(ctx context.Context, call controlCall, op 
 // that goes away cannot leave the route half way through a step. Nor does a
 // shutdown cancel it: a step cut short can need a person to settle it.
 func (s *routeService) driveControl(ctx context.Context, call controlCall, op *ops.Operation) (*daemonv1.RouteControl, error) {
-	done, err := s.d.ops.Drive(context.WithoutCancel(ctx), op.ID)
+	drive := s.d.ops.Drive
+	if call.submitted[op.ID] {
+		drive = s.d.ops.DriveWaiting // The recovery pass of a new daemon can be first.
+	}
+	done, err := drive(context.WithoutCancel(ctx), op.ID)
 	if errors.Is(err, ops.ErrBusy) {
 		if done, err = s.d.ops.Get(op.ID); err != nil {
 			return nil, rpc.Errorf(rpc.Internal, "operation: %v", err)

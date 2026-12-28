@@ -23,7 +23,10 @@ type configRPC struct {
 // options says where a request's settings come from. An inspect daemon names
 // the repository here, because it may not start git to do so later.
 func (c *configRPC) options(target *configv1.Target) config.Options {
-	opts := config.Options{ConfigPath: target.GetConfigPath(), RepoRoot: target.GetRepoRoot()}
+	return c.identified(config.Options{ConfigPath: target.GetConfigPath(), RepoRoot: target.GetRepoRoot()})
+}
+
+func (c *configRPC) identified(opts config.Options) config.Options {
 	if c.inspect && filepath.IsAbs(opts.RepoRoot) {
 		opts.ProjectKey = config.RepositoryKey(recordedOrigin(opts.RepoRoot))
 	}
@@ -33,10 +36,15 @@ func (c *configRPC) options(target *configv1.Target) config.Options {
 // load reads the settings in force. Only a repository the caller named by its
 // whole path is asked for its identity.
 func (c *configRPC) load(opts config.Options) (*config.Result, error) {
+	return c.loadNamed(opts, repoconfig.Key)
+}
+
+// loadNamed is load with another way to find a repository's name.
+func (c *configRPC) loadNamed(opts config.Options, name func(root string) (string, error)) (*config.Result, error) {
 	if opts.ProjectKey == "" && (c.inspect || !filepath.IsAbs(opts.RepoRoot)) {
 		return config.Load(opts)
 	}
-	return repoconfig.Load(opts)
+	return repoconfig.LoadNamed(opts, name)
 }
 
 // recordedOrigin reads the origin address from a repository's own config file,

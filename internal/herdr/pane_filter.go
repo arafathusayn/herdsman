@@ -15,7 +15,9 @@ func SetPaneFilter(f func(string) string) {
 	paneFilter.Store(&f)
 }
 
-func filterPane(text string) string {
+// FilterPane passes text that was read from a pane, of any backend, through
+// the filter.
+func FilterPane(text string) string {
 	if f := paneFilter.Load(); f != nil {
 		return (*f)(text)
 	}

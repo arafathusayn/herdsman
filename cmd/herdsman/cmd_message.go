@@ -12,10 +12,12 @@ import (
 	"github.com/arafathusayn/herdsman/internal/inbox"
 	"github.com/arafathusayn/herdsman/internal/message"
 	"github.com/arafathusayn/herdsman/internal/routedb"
+	"github.com/arafathusayn/herdsman/internal/secrets"
+	"github.com/arafathusayn/herdsman/internal/sys"
 )
 
 func init() {
-	register(command{name: "message", summary: "The adjutant message channel: message status|wait|read|release|ack|send|hold|unhold, and register|courier|card-watch|resume-goal|authority|leak-gate.", subHelp: messageSubHelp(), run: runMessage})
+	register(command{name: "message", summary: "The adjutant message channel: message status|wait|read|release|ack|send|hold|unhold, and enroll|register|courier|card-watch|resume-goal|authority|leak-gate.", help: message.Help, ownHelp: true, subHelp: messageSubHelp(), run: runMessage})
 }
 
 // executable is the running binary, links resolved, for the binary setup proof.
@@ -101,7 +103,7 @@ func ownerRecordPresent(dir string) bool {
 
 // messageSubHelp is each action's `herdsman message <action> --help`.
 func messageSubHelp() map[string]string {
-	h := map[string]string{}
+	h := map[string]string{"enroll": daemon.EnrollHelp}
 	for _, a := range []string{"status", "wait", "read", "release", "ack", "send", "hold", "unhold", "register", "courier", "card-watch", "resume-goal", "authority", "leak-gate"} {
 		h[a] = message.SubHelp(a)
 	}
@@ -118,7 +120,7 @@ func runMessage(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	// what it staged and exits 130, 143 or 129. A second signal ends it at
 	// once.
 	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	sys.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer close(sigs)
 	defer signal.Stop(sigs)
 	interrupted := make(chan struct{})
@@ -130,6 +132,7 @@ func runMessage(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		signal.Stop(sigs)
 		close(interrupted)
 		e.Release()
+		secrets.CloseForExit(nil, stdout, stderr)
 		os.Exit(128 + int(s.(syscall.Signal)))
 	}()
 	code := e.Main(args)

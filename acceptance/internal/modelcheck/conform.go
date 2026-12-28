@@ -1,5 +1,3 @@
-//go:build acceptance
-
 package modelcheck
 
 import (
@@ -213,7 +211,7 @@ func replayTrace(t *testing.T, modelName string, d Driver, trace Trace) {
 		t.Fatalf("model %q conform divergence at initial state:\nfull trace:\n%s\nexpected config: %s\nobserved config: %s\nobserved effects: %v",
 			modelName, formatTrace(trace), canonicalConfigJSON(initial), canonicalConfigJSON(obs.Config), obs.Effects)
 	}
-	if obs.Effects != nil && len(obs.Effects) != 0 {
+	if len(obs.Effects) != 0 {
 		t.Fatalf("model %q conform effect log divergence at initial state:\nfull trace:\n%s\nexpected effects: []\nobserved effects: %v",
 			modelName, formatTrace(trace), obs.Effects)
 	}

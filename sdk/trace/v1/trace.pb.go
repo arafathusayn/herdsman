@@ -869,11 +869,13 @@ func (x *ReviewerCounts) GetDismissed() int32 {
 }
 
 type FindingCounts struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Recorded      int32                  `protobuf:"varint,1,opt,name=recorded,proto3" json:"recorded,omitempty"`
-	Labeled       int32                  `protobuf:"varint,2,opt,name=labeled,proto3" json:"labeled,omitempty"`
-	Open          int32                  `protobuf:"varint,3,opt,name=open,proto3" json:"open,omitempty"`
-	Reviewers     []*ReviewerCounts      `protobuf:"bytes,4,rep,name=reviewers,proto3" json:"reviewers,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Recorded  int32                  `protobuf:"varint,1,opt,name=recorded,proto3" json:"recorded,omitempty"`
+	Labeled   int32                  `protobuf:"varint,2,opt,name=labeled,proto3" json:"labeled,omitempty"`
+	Open      int32                  `protobuf:"varint,3,opt,name=open,proto3" json:"open,omitempty"`
+	Reviewers []*ReviewerCounts      `protobuf:"bytes,4,rep,name=reviewers,proto3" json:"reviewers,omitempty"`
+	// Lines that could not be read and that no count holds.
+	Skipped       int32 `protobuf:"varint,5,opt,name=skipped,proto3" json:"skipped,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -934,6 +936,13 @@ func (x *FindingCounts) GetReviewers() []*ReviewerCounts {
 		return x.Reviewers
 	}
 	return nil
+}
+
+func (x *FindingCounts) GetSkipped() int32 {
+	if x != nil {
+		return x.Skipped
+	}
+	return 0
 }
 
 // RankDecision says why no ranking was produced.
@@ -1756,12 +1765,13 @@ const file_herdsman_trace_v1_trace_proto_rawDesc = "" +
 	"\x04open\x18\x03 \x01(\x05R\x04open\x12\x1a\n" +
 	"\baccepted\x18\x04 \x01(\x05R\baccepted\x12\x14\n" +
 	"\x05fixed\x18\x05 \x01(\x05R\x05fixed\x12\x1c\n" +
-	"\tdismissed\x18\x06 \x01(\x05R\tdismissed\"\x9a\x01\n" +
+	"\tdismissed\x18\x06 \x01(\x05R\tdismissed\"\xb4\x01\n" +
 	"\rFindingCounts\x12\x1a\n" +
 	"\brecorded\x18\x01 \x01(\x05R\brecorded\x12\x18\n" +
 	"\alabeled\x18\x02 \x01(\x05R\alabeled\x12\x12\n" +
 	"\x04open\x18\x03 \x01(\x05R\x04open\x12?\n" +
-	"\treviewers\x18\x04 \x03(\v2!.herdsman.trace.v1.ReviewerCountsR\treviewers\"a\n" +
+	"\treviewers\x18\x04 \x03(\v2!.herdsman.trace.v1.ReviewerCountsR\treviewers\x12\x18\n" +
+	"\askipped\x18\x05 \x01(\x05R\askipped\"a\n" +
 	"\fRankDecision\x12\x18\n" +
 	"\arefused\x18\x01 \x01(\bR\arefused\x12\x1f\n" +
 	"\vlabeled_set\x18\x02 \x01(\bR\n" +

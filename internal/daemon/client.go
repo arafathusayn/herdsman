@@ -40,7 +40,13 @@ type Client struct {
 // DownError is a daemon that does not answer on its socket.
 type DownError struct{ Err error }
 
-func (e *DownError) Error() string { return "the herdsman daemon does not answer: " + e.Err.Error() }
+func (e *DownError) Error() string {
+	var down *rpc.NotRunningError
+	if errors.As(e.Err, &down) {
+		return down.Error()
+	}
+	return "the herdsman daemon does not answer: " + e.Err.Error()
+}
 
 // NewClient makes a client of the daemon at socket.
 func NewClient(socket, version string) *Client {
@@ -162,7 +168,8 @@ func callError(err error) error {
 		return Errf("internal", "%s", failure.Message)
 	}
 	var transport *url.Error
-	if errors.As(err, &transport) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+	var down *rpc.NotRunningError
+	if errors.As(err, &transport) || errors.As(err, &down) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return &DownError{Err: err}
 	}
 	return fmt.Errorf("unreadable answer: %w", err)
@@ -369,7 +376,7 @@ func (c *Client) GetSetup(ctx context.Context, route string) (SetupInventory, er
 	if err != nil {
 		return SetupInventory{}, err
 	}
-	out := SetupInventory{Inventory: []InventoryAgent{}}
+	out := SetupInventory{Inventory: []InventoryAgent{}, Inbox: res.GetInbox(), Epoch: res.GetEpoch()}
 	for _, a := range res.GetInventory() {
 		out.Inventory = append(out.Inventory, InventoryAgent{Pane: a.GetPane(), Session: rawJSON(a.GetSessionJson()), Agent: a.GetAgent()})
 	}
@@ -386,7 +393,8 @@ func (c *Client) GetSetup(ctx context.Context, route string) (SetupInventory, er
 // PutSetup records the human's setup proof.
 func (c *Client) PutSetup(ctx context.Context, route string, q SetupRequest) (SetupResult, error) {
 	req := &daemonv1.PutSetupRequest{Route: routeID(route), Rules: q.Rules, Binary: q.Binary, PolicyVerified: q.PolicyVerified,
-		BoundaryJson: string(q.Boundary), WatchTargetsJson: string(q.WatchTargets), ResumeTargetsJson: string(q.ResumeTargets)}
+		BoundaryJson: string(q.Boundary), WatchTargetsJson: string(q.WatchTargets), ResumeTargetsJson: string(q.ResumeTargets),
+		ExpectedInbox: q.ExpectedInbox, ExpectedEpoch: q.ExpectedEpoch}
 	if x := q.WatchOmitted; x != nil {
 		req.WatchTargetsOmitted = &daemonv1.OmittedTarget{Absent: x.Absent, RemoveSha256: x.RemoveSHA256}
 	}

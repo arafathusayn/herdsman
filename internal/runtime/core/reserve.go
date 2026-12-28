@@ -10,6 +10,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/herdrapp"
 	"github.com/arafathusayn/herdsman/internal/launch"
+	"github.com/arafathusayn/herdsman/internal/runtime"
 )
 
 // Launch is one reserved launch (spec section 8, step 2): everything the
@@ -21,6 +22,8 @@ type Launch struct {
 	Execution  string `json:"execution"`
 	CoreSocket string `json:"core_socket,omitempty"`
 	CoreBinary string `json:"core_binary,omitempty"`
+	// Chosen is the app of a standalone task; a route journals its own.
+	Chosen *runtime.AppChoice `json:"chosen,omitempty"`
 	// Owner is the installation id; RouteID and AgentID are opaque ids of
 	// the route and the logical agent, stable across executions.
 	Owner     string `json:"owner"`

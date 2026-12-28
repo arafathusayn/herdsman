@@ -18,6 +18,8 @@ type owner struct {
 	held    []heldLock
 	staged  []stagedFile
 	drained bool
+	// stage is the folder of a claim that is not published yet ("" for none).
+	stage string
 }
 
 type heldLock struct {
@@ -177,9 +179,9 @@ func (e *Env) releaseAll() {
 
 // Release is the signal path: it waits for any owner-only publication in
 // progress (AsOwner), marks the run drained so nothing is taken or
-// published as owner again, removes every staged file, and then frees every
-// lock of the process. A signal handler calls it from its own goroutine
-// while the command runs.
+// published as owner again, removes every staged file and a claim that was not
+// published yet, and then frees every lock of the process. A signal handler
+// calls it from its own goroutine while the command runs.
 func (e *Env) Release() {
 	o := e.owner()
 	o.mu.Lock()
@@ -189,10 +191,26 @@ func (e *Env) Release() {
 		_ = os.Remove(s.path)
 	}
 	o.staged = nil
+	if o.stage != "" {
+		dropClaimFolder(o.stage)
+		o.stage = ""
+	}
 	for i := len(o.held) - 1; i >= 0; i-- {
 		_ = o.held[i].l.Release()
 	}
 	o.held = nil
+}
+
+// step runs one step of a claim's start or end. The signal path waits for it,
+// and after that path no step runs: the queue lock may be another process's.
+func (e *Env) step(fn func(o *owner) error) error {
+	o := e.owner()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.drained {
+		return die("interrupted; run it again")
+	}
+	return fn(o)
 }
 
 // ownedBy is the channel's Owner: whether the run holds the input lock of

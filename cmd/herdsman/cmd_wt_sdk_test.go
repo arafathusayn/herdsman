@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -91,6 +93,30 @@ func TestVerbsWorkWithNoDaemonListening(t *testing.T) {
 	worktreeRepo(t)
 	if out, stderr, code := call(t, "new", "one", "--no-setup"); code != 0 || !strings.Contains(out, "feat/one") {
 		t.Fatalf("%d %q %q", code, out, stderr)
+	}
+}
+
+// Each way a command prints an error names the fix and the socket that was tried.
+func TestCommandsSayThatTheDaemonIsNotRunning(t *testing.T) {
+	worktreeRepo(t)
+	home, err := os.MkdirTemp("", "hn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	t.Setenv("HERDSMAN_STATE_DIR", "")
+	t.Setenv("HERDSMAN_PRIVATE_HOME", home)
+	want := (&rpc.NotRunningError{Socket: filepath.Join(home, "run", "daemon.sock")}).Error()
+	for _, args := range [][]string{
+		{"runtime", "default"}, {"runtime", "ls"}, {"task", "list"}, {"project", "list"}, {"project", "log"},
+		{"undo", "s1"}, {"pause", "r1", "--dry-run"}, {"status", "--route", "r1"},
+		{"up", "r1", "-p", "x", "-a", "claude", "-o", "claude", "--dry-run"},
+		{"new", "t1", "--no-setup", "--agent", "claude"},
+	} {
+		out, stderr, code := call(t, args...)
+		if code != 1 || !strings.Contains(stderr, want) || strings.Contains(stderr, "http://") {
+			t.Errorf("%v: %d %q %q", args, code, out, stderr)
+		}
 	}
 }
 

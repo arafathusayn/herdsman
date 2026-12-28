@@ -60,7 +60,7 @@ Hooks holds one optional hook for each point in a task's life.
 
 ## [launch]
 
-Launch is the structured form of how an agent is started. Unknown keys in this section are errors.
+Launch is the structured form of how an agent is started. Unknown keys in this section are errors. It counts only when herdsman up names a file with -c; the user file, its overrides for one repository included, then fills only what that file leaves out.
 
 | Key | Type | Description |
 | --- | --- | --- |
@@ -108,7 +108,7 @@ Policy holds safety limits. Unknown keys in this section are errors. The project
 
 | Key | Type | Description |
 | --- | --- | --- |
-| `deny` | array of string | Commands that automations may not run, and tools that `herdsman mcp` refuses. Hooks are not checked against this list; what guards them is a person's approval of each command. |
+| `deny` | array of string | Commands that automations may not run, and tools that `herdsman mcp` refuses. Hooks are not checked against this list: each command needs an approval, which a person gives at a terminal with `herdsman hook <type> --approve`. |
 | `landing` | string | What a landing promises about the tree that lands: "exact" or "delegated". Not enforced yet. |
 | `max_agents` | integer | How many agents may run at once. Not enforced yet. |
 | `profile` | string | How far agents are confined. "trusted-local", the default, adds no sandbox. "restricted" gives each agent its own clone and a sandbox, and refuses a harness it cannot confine. |
@@ -140,7 +140,7 @@ Project binds a folder to one herdsman project.
 
 ## [projects.<key>]
 
-Overrides for one repository, keyed by its host and path. Each value has the shape of this message. A value may not hold projects or aliases.
+Overrides for one repository, keyed by its host and path. Each value has the shape of this message. A value may not hold projects or aliases. It counts above the general settings of the user file and below the repository's own file. A route or task that exists keeps the backend, the core endpoint and the app that its start recorded. Runtime settings here that cannot be used stop only new starts in that repository; a route that exists goes on with the general settings.
 
 Each value has the shape of `Config`, one level deep.
 
@@ -154,7 +154,7 @@ Schema says which version of this contract a file was written against.
 
 ## [setup]
 
-Setup prepares a new worktree.
+Setup prepares a new worktree. What env and share list in a file inside a repository counts only after a person approved it with `herdsman hook setup --approve`, unless HERDSMAN_CONFIG names that file.
 
 | Key | Type | Description |
 | --- | --- | --- |
@@ -169,7 +169,7 @@ Suggest controls the suggestion catalogs.
 
 | Key | Type | Description |
 | --- | --- | --- |
-| `sources` | array of string | Remote catalogs, each pinned to a commit. |
+| `sources` | array of string | Remote catalogs, each pinned to a commit. When one address has several pins, the user file's override for the repository counts first, then its general list, so a repository's own file never replaces a commit the user pinned. |
 
 ## [teardown]
 
@@ -187,11 +187,11 @@ Worktree controls where task worktrees live.
 
 | Key | Type | Description |
 | --- | --- | --- |
-| `path` | string | A template for the worktree's folder. |
+| `path` | string | A template for the worktree's folder. In a file inside a repository it counts only after a person approved it with `herdsman hook setup --approve`, unless HERDSMAN_CONFIG names that file. |
 
 ## [automations]
 
-Automations run an action when the daemon sees an event. The surface is experimental, so nothing fires until opted in, and each action also needs a person's approval of its exact checksum.
+Automations run an action when the daemon sees an event. The surface is experimental, so nothing fires until opted in, and each action also needs an approval of its exact checksum, which a person gives at a terminal with `herdsman daemon automations approve <event>`.
 
 | Key | Type | Description |
 | --- | --- | --- |
@@ -199,22 +199,22 @@ Automations run an action when the daemon sees an event. The surface is experime
 
 ### [automations.on.<key>]
 
-Actions keyed by event kind, such as "merge.landed", or a runtime event as "runtime." and its kind, such as "runtime.needs_attention". Runtime events are delivered at most once: a restart loses those not yet fired.
+Actions keyed by event kind, such as "route.started", or a runtime event as "runtime." and its kind, such as "runtime.needs_attention". Runtime events are delivered at most once: a restart loses those not yet fired.
 
 | Key | Type | Description |
 | --- | --- | --- |
 | `run` | string | A shell template. Event values reach the shell as variables, never as text. |
 | `builtin` | string | A built-in action, such as "route pause". On a herdr-core route it pauses through the route's pause verb and types nothing in a pane. |
-| `plugin` | string | A plugin's action, written "<plugin> <action>". |
+| `plugin` | string | A plugin's action, written "<plugin> <action>". herdsman does not run plugins, so nothing runs and the outcome is "unavailable". |
 | `timeout` | string | How long the action may run, such as "90s". |
 
 ## [retention]
 
-Retention bounds the snapshots that undo can restore. The daemon reads it from the user file each time it applies a limit. A value that cannot be read stops the sweep and refuses new snapshots; nothing is deleted on a guess.
+Retention bounds the snapshots that undo can restore. The daemon reads it from the user file each time it applies a limit. A value that cannot be read stops the sweep and refuses new snapshots; nothing is deleted on a guess. The limits hold for the snapshots of all repositories together, so in the overrides for one repository this section has no effect.
 
 | Key | Type | Description |
 | --- | --- | --- |
-| `undo` | string | How long a snapshot is kept: a Go duration or a count of days, as "720h" or "30d". The default is 30 days. |
+| `undo` | string | How long a snapshot is kept: a Go duration or a count of days, as "720h" or "30d". The default is 30 days. An expired one that can be on a volume that is not connected waits until it is, or until an export leaves it out. |
 | `cap` | string | The most all snapshots may hold: bytes, or a count with KiB, MiB, GiB or TiB, as "20GiB". The default is 20 GiB. A full cap refuses a new snapshot. |
 
 ## [runtime]
@@ -223,29 +223,29 @@ Runtime chooses where agents run. The section is strict: an unknown key stops th
 
 | Key | Type | Description |
 | --- | --- | --- |
-| `backend` | string | "herdr-core" or "herdr-tui". Unset means the installation default, which `herdsman runtime default` prints: herdr-core for a new installation. Existing installations and routes retain their recorded backend. |
+| `backend` | string | "herdr-core" or "herdr-tui". Unset means the installation default, which `herdsman runtime default` prints: for a new installation, herdr-core on a Mac with Apple silicon and herdr-tui on any other machine. An existing installation keeps its recorded default. A route that exists keeps the backend its latest start recorded, and another one set here counts for new routes only. |
 
 ### [runtime.core]
 
-RuntimeCore says how to reach herdr-core. A new route resolves its endpoint once, from socket, else session, else hc's default session, and keeps it: a config that later names another endpoint for that route is refused with backend_migration_required. HC_SOCKET, HC_SESSION and HC_TERMINAL_ID in the daemon's environment never choose the endpoint. A value that cannot be used stops every run with invalid_runtime_config.
+RuntimeCore says how to reach herdr-core. A new route resolves its endpoint once, from socket, else session, else hc's default session, and keeps it. When a socket or a session set later names another endpoint, a run of that route is refused with backend_migration_required; one set under projects counts for new routes only and refuses nothing. The timeouts are read again for each launch. HC_SOCKET, HC_SESSION and HC_TERMINAL_ID in the daemon's environment never choose the endpoint. A value that cannot be used stops every run with invalid_runtime_config; one under projects stops only new starts.
 
 | Key | Type | Description |
 | --- | --- | --- |
 | `binary` | string | The hc program Herdsman runs, such as in `herdsman doctor`; a bare name is looked up on PATH. The default is "hc". The daemon itself reaches core over its socket. A file inside a repository cannot set it, because the repository would choose what runs, unless -c or HERDSMAN_CONFIG names that file. |
-| `socket` | string | An absolute socket path. Unset resolves the session under hc's path rules (XDG_RUNTIME_DIR, else the state directory). |
-| `session` | string | The core session, one path segment. The default is "default". A socket and a session that name different endpoints stop the run with both named. |
+| `socket` | string | An absolute socket path. Unset resolves the session under hc's path rules (XDG_RUNTIME_DIR, else the state directory). As for binary, a file inside a repository cannot set it. |
+| `session` | string | The core session, one path segment. The default is "default". A socket and a session that name different endpoints stop the run with both named. As for binary, a file inside a repository cannot set it. |
 | `connect_timeout` | string | How long a connection to core may take to answer, such as "5s". The default is 5 seconds. |
 | `ready_timeout` | string | How long an agent may take to become ready after it registers, such as "90s". The default is 90 seconds. |
-| `experimental` | boolean | Compatibility key accepted from earlier experimental configurations. It has no effect: herdr-core is the default for new installations. |
+| `experimental` | boolean | Compatibility key accepted from earlier experimental configurations. It has no effect: herdr-core needs no opt-in. |
 
 ### [runtime.app]
 
-RuntimeApp says which native herdr app shows a route's agents. The app's binding to core is verified per app home, so a changed home is verified again before a new agent is dispatched.
+RuntimeApp says which native herdr app shows a route's agents. A route that exists keeps the app its latest start recorded: another binary or home counts for new routes only. The app's binding to core is verified per app home, so a new home is verified before an agent is dispatched there.
 
 | Key | Type | Description |
 | --- | --- | --- |
 | `binary` | string | The app program; a bare name is looked up on PATH. The default is "herdr-app". As for core, a file inside a repository cannot set it. |
-| `home` | string | An absolute app home; unset means the user's main app. |
+| `home` | string | An absolute app home; unset means the user's main app. As for core, a file inside a repository cannot set it. |
 | `visibility_timeout` | string | How long to wait for an agent to appear in the app, such as "15s". The default is 15 seconds. |
 
 ### [runtime.tui_view]
@@ -256,3 +256,20 @@ RuntimeTuiView mirrors core agents in the Herdr TUI. It never changes the execut
 | --- | --- | --- |
 | `enabled` | boolean | Mirror core agents in dedicated TUI workspaces. Off unless set. Enabling requires an explicit absolute socket path. |
 | `socket` | string | The TUI's absolute socket path. No ambient pane or session is used. |
+
+## [usage]
+
+Usage reports to an organisation who uses herdsman and how much of a subscription's limits is used. It is off unless set, and nothing is sent yet. The section is strict: an unknown key stops the command. It counts only in the user's own file, or in a file outside every checkout that -c or HERDSMAN_CONFIG names; a repository's file, an entry of [projects] and a variable cannot set it. It holds no secret.
+
+| Key | Type | Description |
+| --- | --- | --- |
+| `enabled` | boolean | Whether usage is reported. Unset means off. |
+| `endpoint` | string | The OTLP over HTTP base address that receives the reports: https, or http on this machine. |
+| `services` | array of string | The services whose use is reported: "claude", "codex" and "antigravity". None unless listed. |
+| `company_accounts` | array of string | The accounts that belong to the organisation, as "claude:<organisation id>". Any other account counts as personal. |
+| `sandbox_programs` | array of string | Launch programs that run the agent in a container. |
+| `receiver_port` | integer | The port on this machine that receives the numbers of the agents' tools, 1024 to 65535. The default is 14318. |
+| `issuer` | string | The address of the OpenID Connect provider that people sign in with: https, or http on this machine. |
+| `client_id` | string | The id of herdsman's client at that provider. It is not a secret. |
+| `notice_url` | string | The https address of the notice to staff. |
+| `required_claims` | table of string | Claims that an identity must have with exactly these values, such as hd for the domain of a Google Workspace. |

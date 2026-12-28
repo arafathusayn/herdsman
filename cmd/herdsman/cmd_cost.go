@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -18,7 +20,12 @@ const costHelp = `usage: herdsman cost [--project|--task|--route] [--json]
 
 Reports what harnesses measured: tokens and cost per task, or per project or
 route with the flag. Only usage a harness reported is counted, so a harness
-that reports nothing adds nothing here.
+that reports nothing adds nothing here, and an amount nobody measured shows
+as "-".
+
+Routes in different projects can share a name. A usage line that names its
+route_folder counts for that route alone. A task or route total "may mix
+routes" when its lines do not all name the same folder.
 
 No part of herdsman records usage yet, so the report is empty unless another
 program writes the usage log, usage.jsonl in ~/.herdsman or in
@@ -38,17 +45,39 @@ func init() {
 }
 
 type costRecord struct {
-	Project    string `json:"project"`
-	Task       string `json:"task"`
-	Route      string `json:"route"`
-	Tokens     int64  `json:"tokens"`
-	CostMicros int64  `json:"cost_micros"`
+	Project string `json:"project"`
+	Task    string `json:"task"`
+	Route   string `json:"route"`
+	// An absolute path; a line without it is known by the route's name alone.
+	RouteFolder string `json:"route_folder"`
+	Tokens      *int64 `json:"tokens"`
+	CostMicros  *int64 `json:"cost_micros"`
 }
 
 type costRow struct {
 	Name       string `json:"name"`
 	Tokens     int64  `json:"tokens"`
 	CostMicros int64  `json:"cost_micros"`
+	// An amount that no line reported is 0 and not measured.
+	TokensMeasured bool `json:"tokens_measured"`
+	CostMeasured   bool `json:"cost_measured"`
+	// RouteFolder tells routes of the same name apart, when grouped by route.
+	RouteFolder string `json:"route_folder,omitempty"`
+	// MayMixRoutes is set on a task or route unless each of its lines names
+	// one and the same route folder.
+	MayMixRoutes bool `json:"may_mix_routes,omitempty"`
+}
+
+// add counts what the record measured.
+func (row *costRow) add(record costRecord) {
+	if record.Tokens != nil {
+		row.Tokens += *record.Tokens
+		row.TokensMeasured = true
+	}
+	if record.CostMicros != nil {
+		row.CostMicros += *record.CostMicros
+		row.CostMeasured = true
+	}
 }
 
 type costSchema struct {
@@ -61,6 +90,8 @@ type costReport struct {
 	Rows    []costRow  `json:"rows"`
 	Total   costRow    `json:"total"`
 	Skipped int        `json:"skipped"`
+	// Warnings are on stderr too; they are a list even when empty.
+	Warnings []string `json:"warnings"`
 }
 
 func runCost(args []string, _ io.Reader, stdout, stderr io.Writer) int {
@@ -103,10 +134,13 @@ func runCost(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if report.Skipped > 0 {
-		fmt.Fprintf(stderr, "cost: skipped %d unreadable lines in %s; totals leave them out\n", report.Skipped, file)
+		report.Warnings = append(report.Warnings, fmt.Sprintf("skipped %d unreadable lines in %s; totals leave them out", report.Skipped, file))
 	}
 	if !measured {
-		fmt.Fprintln(stderr, "cost: herdsman does not record usage yet, so an empty report does not mean that nothing was spent")
+		report.Warnings = append(report.Warnings, "herdsman does not record usage yet, so an empty report does not mean that nothing was spent")
+	}
+	for _, warning := range report.Warnings {
+		fmt.Fprintf(stderr, "cost: %s\n", warning)
 	}
 	if *asJSON {
 		encoder := json.NewEncoder(stdout)
@@ -135,7 +169,7 @@ func usageLogPath() (string, error) {
 }
 
 func readCostReport(file, group string) (costReport, bool, error) {
-	report := costReport{Schema: costSchema{Version: "1.0.0"}, Group: group, Rows: []costRow{}, Total: costRow{Name: "total"}}
+	report := costReport{Schema: costSchema{Version: "1.2.0"}, Group: group, Rows: []costRow{}, Total: costRow{Name: "total"}, Warnings: []string{}}
 	handle, err := os.Open(file)
 	if errors.Is(err, fs.ErrNotExist) {
 		return report, false, nil
@@ -145,7 +179,10 @@ func readCostReport(file, group string) (costReport, bool, error) {
 	}
 	defer handle.Close()
 
-	sums := map[string]*costRow{}
+	type key struct{ name, folder string }
+	sums := map[key]*costRow{}
+	routeOf := map[*costRow]string{} // the route folder of the row's first line
+	folders := map[string]string{}
 	scanner := bufio.NewScanner(handle)
 	scanner.Buffer(nil, costMaxLine)
 	measured := false
@@ -155,8 +192,11 @@ func readCostReport(file, group string) (costReport, bool, error) {
 			continue
 		}
 		var record costRecord
-		if json.Unmarshal([]byte(line), &record) != nil || record.Tokens < 0 || record.CostMicros < 0 {
+		if json.Unmarshal([]byte(line), &record) != nil || negative(record.Tokens) || negative(record.CostMicros) {
 			report.Skipped++
+			continue
+		}
+		if record.Tokens == nil && record.CostMicros == nil {
 			continue
 		}
 		measured = true
@@ -164,15 +204,25 @@ func readCostReport(file, group string) (costReport, bool, error) {
 		if name == "" {
 			name = "(none)"
 		}
-		row := sums[name]
-		if row == nil {
-			row = &costRow{Name: name}
-			sums[name] = row
+		folder, known := folders[record.RouteFolder]
+		if !known {
+			folder = realFolder(record.RouteFolder)
+			folders[record.RouteFolder] = folder
 		}
-		row.Tokens += record.Tokens
-		row.CostMicros += record.CostMicros
-		report.Total.Tokens += record.Tokens
-		report.Total.CostMicros += record.CostMicros
+		id := key{name: name}
+		if group == "route" {
+			id.folder = folder
+		}
+		row := sums[id]
+		if row == nil {
+			row = &costRow{Name: name, RouteFolder: id.folder}
+			sums[id], routeOf[row] = row, folder
+		}
+		if group != "project" && (folder == "" || folder != routeOf[row]) {
+			row.MayMixRoutes = true
+		}
+		row.add(record)
+		report.Total.add(record)
 	}
 	if err := scanner.Err(); err != nil {
 		return report, false, fmt.Errorf("read %s: %w", file, err)
@@ -180,8 +230,24 @@ func readCostReport(file, group string) (costReport, bool, error) {
 	for _, row := range sums {
 		report.Rows = append(report.Rows, *row)
 	}
-	slices.SortFunc(report.Rows, func(a, b costRow) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(report.Rows, func(a, b costRow) int {
+		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.RouteFolder, b.RouteFolder))
+	})
 	return report, measured, nil
+}
+
+func negative(amount *int64) bool { return amount != nil && *amount < 0 }
+
+// realFolder is one spelling for a route folder, which may be gone by now; ""
+// for a path that names no folder on its own.
+func realFolder(path string) string {
+	if !filepath.IsAbs(path) {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return filepath.Clean(path)
 }
 
 func printCost(out io.Writer, report costReport) {
@@ -191,7 +257,18 @@ func printCost(out io.Writer, report costReport) {
 	}
 	fmt.Fprintf(out, "%-*s  %12s  %s\n", width, report.Group, "tokens", "cost")
 	for _, row := range append(slices.Clone(report.Rows), report.Total) {
-		fmt.Fprintf(out, "%-*s  %12d  %s\n", width, row.Name, row.Tokens, costAmount(row.CostMicros))
+		tokens, cost, note := "-", "-", row.RouteFolder
+		if row.TokensMeasured {
+			tokens = strconv.FormatInt(row.Tokens, 10)
+		}
+		if row.CostMeasured {
+			cost = costAmount(row.CostMicros)
+		}
+		if row.MayMixRoutes {
+			note = "may mix routes"
+		}
+		line := fmt.Sprintf("%-*s  %12s  %s  %s", width, row.Name, tokens, cost, note)
+		fmt.Fprintln(out, strings.TrimRight(line, " "))
 	}
 }
 

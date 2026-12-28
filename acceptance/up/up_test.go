@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/acceptance/internal/pty"
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 )
 
@@ -91,8 +92,8 @@ func setup(t *testing.T) *machine {
 	fix := herdrtest.Serve(m.srv)
 	m.world = herdrtest.ServeWorld(fix)
 	m.startDaemon()
-	// A new account defaults to herdr-core, which this build cannot run, and
-	// these tests drive the fake Herdr TUI: select it the way a person would.
+	// A new account on Apple silicon defaults to herdr-core, and these tests
+	// drive the fake Herdr TUI: select it the way a person would.
 	cmd := exec.Command(m.bin, "runtime", "default", "herdr-tui")
 	cmd.Dir, cmd.Env = m.repo, m.env()
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -166,6 +167,16 @@ func TestMissingFlagsAreAUsageError(t *testing.T) {
 	if err == nil || !asExit(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(out, "usage: herdsman up") {
 		t.Fatalf("%v: %s", err, out)
 	}
+}
+
+// openPTY returns a new pseudo-terminal's controlling and terminal sides.
+func openPTY(t *testing.T) (master, slave *os.File) {
+	t.Helper()
+	master, slave, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return master, slave
 }
 
 func asExit(err error, target **exec.ExitError) bool {

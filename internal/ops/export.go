@@ -19,7 +19,7 @@ import (
 const (
 	// ExportManifestName is the file that makes a folder an export.
 	ExportManifestName = "export.json"
-	exportSchema       = "1.1.0"
+	exportSchema       = "1.2.0"
 	exportStateDir     = "state"
 	exportSnapshotDir  = "snapshots"
 	accountDatabase    = "daemon/account.db"
@@ -40,6 +40,10 @@ type exportManifest struct {
 	// their folders were missing. It is absent when there are none, and from a
 	// manifest older than 1.1.0.
 	Lost []LostSnapshot `json:"lost_snapshots,omitempty"`
+	// NotExported are the repositories that are set aside with the snapshots and
+	// stay where they are. It is absent when there are none, and from a manifest
+	// older than 1.2.0.
+	NotExported []NotExported `json:"repositories_not_exported,omitempty"`
 }
 
 // Export copies the whole account to dest under the account lock. Mutating
@@ -47,7 +51,8 @@ type exportManifest struct {
 // one rename, so an export exists whole or not at all. A snapshot whose folder
 // is missing stops it, unless its id is in without: only a person can tell one
 // that is lost from one on a volume that is not connected. Those left out are
-// named in the export (ExportLost).
+// named in the export (ExportLost), and so are the repositories that it does not
+// have (ExportNotExported).
 func (r *Recovery) Export(ctx context.Context, dest string, without ...string) (*Operation, error) {
 	if !filepath.IsAbs(dest) {
 		return nil, fmt.Errorf("export: destination %q must be absolute", dest)
@@ -173,7 +178,8 @@ func (fx exportEffect) build(ctx context.Context, op, tmp string, without []stri
 	if err != nil {
 		return err
 	}
-	snapshots, lost, err := leaveOut(snapshots, without)
+	recorded := snapshots // One that is lost can still have repositories set aside.
+	snapshots, lost, err := leaveOut(recorded, without)
 	if err != nil {
 		return fmt.Errorf("export: %w", err)
 	}
@@ -186,7 +192,7 @@ func (fx exportEffect) build(ctx context.Context, op, tmp string, without []stri
 		// The folder can be a link to where somebody moved it. Its files count.
 		from, err := filepath.EvalSymlinks(s.Dir)
 		if err == nil {
-			err = copySnapshot(ctx, from, copied)
+			err = copySnapshot(ctx, s.ID, from, copied)
 		}
 		if err != nil {
 			return fmt.Errorf("export: snapshot %s: %w", s.ID, err)
@@ -196,7 +202,7 @@ func (fx exportEffect) build(ctx context.Context, op, tmp string, without []stri
 	if err := forgetLost(filepath.Join(tmp, exportStateDir, filepath.FromSlash(accountDatabase)), lost); err != nil {
 		return fmt.Errorf("export: %w", err)
 	}
-	raw, err := json.MarshalIndent(exportManifest{Schema: exportSchema, Created: r.eng.now(), Op: op, Digest: digest, StateRoot: r.opt.StateDir, Snapshots: ids, Lost: lost}, "", "  ")
+	raw, err := json.MarshalIndent(exportManifest{Schema: exportSchema, Created: r.eng.now(), Op: op, Digest: digest, StateRoot: r.opt.StateDir, Snapshots: ids, Lost: lost, NotExported: notExported(ctx, recorded)}, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -206,9 +212,10 @@ func (fx exportEffect) build(ctx context.Context, op, tmp string, without []stri
 	return syncTree(tmp)
 }
 
-// copySnapshot makes a copy that stands alone. A link in it, or in its place,
-// would lead to files that are not the copy's.
-func copySnapshot(ctx context.Context, from, to string) error {
+// copySnapshot makes a copy that stands alone, of the snapshot with the id and of
+// no other. A link in it, or in its place, would lead to files that are not the
+// copy's.
+func copySnapshot(ctx context.Context, id, from, to string) error {
 	if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
 		return err
 	}
@@ -225,8 +232,11 @@ func copySnapshot(ctx context.Context, from, to string) error {
 	if err != nil {
 		return err
 	}
-	_, err = snapshot.Verify(ctx, to)
-	return err
+	m, err := snapshot.Verify(ctx, to)
+	if err != nil {
+		return err
+	}
+	return m.CheckOp(from, id)
 }
 
 // Probe reads the export's own manifest: a folder at dest from anyone else is

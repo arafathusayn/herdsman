@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/arafathusayn/herdsman/internal/shell"
+	"github.com/arafathusayn/herdsman/sdk/config"
 )
 
 var (
@@ -339,6 +340,26 @@ func TestReadShellRCReportsARealReadError(t *testing.T) {
 	}
 	if _, _, err := readShellRC("bash"); err == nil {
 		t.Error("want the read error for a folder")
+	}
+}
+
+func TestAKeyInTheSettingsForOneRepositoryIsFound(t *testing.T) {
+	t.Setenv("HERDSMAN_CONFIG", "")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Chdir(t.TempDir())
+	dir := config.UserDir(os.Environ())
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	text := "[projects.\"github.com/a/one\".merge]\nold_mode = \"x\"\n[projects.\"github.com/b/two\".merge]\nold_mode = [1]\n[projects.\"github.com/c/three\".merge]\nstrategy = \"squash\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cs := checkDeprecations(Probes{ConfigKeys: configKeysInUse}, []Deprecation{rowKey})
+	want := `key merge.old_mode in [projects."github.com/a/one"], [projects."github.com/b/two"]: use`
+	if len(cs) != 1 || cs[0].Level != Warn || !strings.HasPrefix(cs[0].Detail, want) {
+		t.Fatalf("%+v", cs)
 	}
 }
 

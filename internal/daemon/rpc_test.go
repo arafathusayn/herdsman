@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/arafathusayn/herdsman/internal/routedb"
@@ -146,7 +147,12 @@ func TestCallErrorSorts(t *testing.T) {
 			a, ok := AsAPIError(e)
 			return ok && a.Code == "internal" && a.Message == "odd"
 		}},
-		{"transport", wrapped(errors.New("refused")), IsDown},
+		{"transport", wrapped(errors.New("refused")), func(e error) bool {
+			return IsDown(e) && strings.Contains(e.Error(), "does not answer") && strings.Contains(e.Error(), "refused")
+		}},
+		{"not running", &rpc.NotRunningError{Socket: "/s"}, func(e error) bool {
+			return IsDown(e) && e.Error() == rpc.NotRunning+" (socket /s)"
+		}},
 		{"unreadable", errors.New("proto: bad"), func(e error) bool {
 			_, api := AsAPIError(e)
 			return !api && !IsDown(e)

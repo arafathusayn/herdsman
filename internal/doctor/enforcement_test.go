@@ -99,6 +99,35 @@ func TestEnforcementRestrictedFailsWithoutItsTools(t *testing.T) {
 	}
 }
 
+// A confined coordinator holds the values without the references, so the
+// report promises no more than the profile keeps.
+func TestEnforcementSaysWhereSecretsAreHidden(t *testing.T) {
+	refs := map[string]string{secrets.RefsVariable: "A=s/a,B=s/b"}
+	unreadable := fakes(t, refs)
+	unreadable.Profile = func() (string, error) { return "", errors.New("broken file") }
+	for name, c := range map[string]struct {
+		p           Probes
+		level, says string
+	}{
+		"default":       {withPolicy(fakes(t, refs), ""), OK, "run hide them"},
+		"trusted-local": {withPolicy(fakes(t, refs), "trusted-local"), OK, "run hide them"},
+		"restricted":    {withPolicy(fakes(t, refs), "restricted"), Warn, "run do not hide them under this profile"},
+		"no source":     {fakes(t, refs), OK, "run hide them, except under profile restricted"},
+		"unreadable":    {unreadable, OK, "run hide them, except under profile restricted"},
+		"no such one":   {withPolicy(fakes(t, refs), "other"), OK, "run hide them, except under profile restricted"},
+	} {
+		var lines []Check
+		for _, l := range find(run(t, c.p), "enforcement") {
+			if strings.Contains(l.Detail, "secrets") {
+				lines = append(lines, l)
+			}
+		}
+		if len(lines) != 1 || lines[0].Level != c.level || !strings.HasSuffix(lines[0].Detail, c.says) {
+			t.Errorf("%s: %+v, want %s %q", name, lines, c.level, c.says)
+		}
+	}
+}
+
 func TestEnforcementSecretReferences(t *testing.T) {
 	p := fakes(t, map[string]string{secrets.RefsVariable: "A=s/a,B=s/b"})
 	cs := run(t, p)

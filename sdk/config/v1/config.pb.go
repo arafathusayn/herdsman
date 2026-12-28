@@ -301,7 +301,12 @@ type Config struct {
 	Policy  *Policy           `protobuf:"bytes,8,opt,name=policy,proto3" json:"policy,omitempty"`
 	Project *Project          `protobuf:"bytes,9,opt,name=project,proto3" json:"project,omitempty"`
 	// Overrides for one repository, keyed by its host and path. Each value has
-	// the shape of this message. A value may not hold projects or aliases.
+	// the shape of this message. A value may not hold projects or aliases. It
+	// counts above the general settings of the user file and below the
+	// repository's own file. A route or task that exists keeps the backend, the
+	// core endpoint and the app that its start recorded. Runtime settings here
+	// that cannot be used stop only new starts in that repository; a route that
+	// exists goes on with the general settings.
 	Projects      map[string]*Config `protobuf:"bytes,10,rep,name=projects,proto3" json:"projects,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	Schema        *Schema            `protobuf:"bytes,11,opt,name=schema,proto3" json:"schema,omitempty"`
 	Setup         *Setup             `protobuf:"bytes,12,opt,name=setup,proto3" json:"setup,omitempty"`
@@ -311,6 +316,7 @@ type Config struct {
 	Automations   *Automations       `protobuf:"bytes,16,opt,name=automations,proto3" json:"automations,omitempty"`
 	Retention     *Retention         `protobuf:"bytes,17,opt,name=retention,proto3" json:"retention,omitempty"`
 	Runtime       *Runtime           `protobuf:"bytes,18,opt,name=runtime,proto3" json:"runtime,omitempty"`
+	Usage         *Usage             `protobuf:"bytes,19,opt,name=usage,proto3" json:"usage,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -471,13 +477,23 @@ func (x *Config) GetRuntime() *Runtime {
 	return nil
 }
 
+func (x *Config) GetUsage() *Usage {
+	if x != nil {
+		return x.Usage
+	}
+	return nil
+}
+
 // Runtime chooses where agents run. The section is strict: an unknown key stops
 // the command, so a misspelled backend never falls through to a default.
 type Runtime struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// "herdr-core" or "herdr-tui". Unset means the installation default, which
-	// `herdsman runtime default` prints: herdr-core for a new installation.
-	// Existing installations and routes retain their recorded backend.
+	// `herdsman runtime default` prints: for a new installation, herdr-core on a Mac
+	// with Apple silicon and herdr-tui on any other machine.
+	// An existing installation keeps its recorded default. A route that exists
+	// keeps the backend its latest start recorded, and another one set here
+	// counts for new routes only.
 	Backend       *string         `protobuf:"bytes,1,opt,name=backend,proto3,oneof" json:"backend,omitempty"`
 	Core          *RuntimeCore    `protobuf:"bytes,2,opt,name=core,proto3" json:"core,omitempty"`
 	App           *RuntimeApp     `protobuf:"bytes,3,opt,name=app,proto3" json:"app,omitempty"`
@@ -545,11 +561,14 @@ func (x *Runtime) GetTuiView() *RuntimeTuiView {
 }
 
 // RuntimeCore says how to reach herdr-core. A new route resolves its endpoint
-// once, from socket, else session, else hc's default session, and keeps it:
-// a config that later names another endpoint for that route is refused with
-// backend_migration_required. HC_SOCKET, HC_SESSION and HC_TERMINAL_ID in the
-// daemon's environment never choose the endpoint. A value that cannot be used
-// stops every run with invalid_runtime_config.
+// once, from socket, else session, else hc's default session, and keeps it.
+// When a socket or a session set later names another endpoint, a run of that
+// route is refused with backend_migration_required; one set under projects
+// counts for new routes only and refuses nothing. The timeouts are read again
+// for each launch. HC_SOCKET, HC_SESSION and HC_TERMINAL_ID in the daemon's
+// environment never choose the endpoint. A value that cannot be used stops
+// every run with invalid_runtime_config; one under projects stops only new
+// starts.
 type RuntimeCore struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The hc program Herdsman runs, such as in `herdsman doctor`; a bare name is
@@ -559,10 +578,12 @@ type RuntimeCore struct {
 	// file.
 	Binary *string `protobuf:"bytes,1,opt,name=binary,proto3,oneof" json:"binary,omitempty"`
 	// An absolute socket path. Unset resolves the session under hc's path
-	// rules (XDG_RUNTIME_DIR, else the state directory).
+	// rules (XDG_RUNTIME_DIR, else the state directory). As for binary, a file
+	// inside a repository cannot set it.
 	Socket *string `protobuf:"bytes,2,opt,name=socket,proto3,oneof" json:"socket,omitempty"`
 	// The core session, one path segment. The default is "default". A socket
 	// and a session that name different endpoints stop the run with both named.
+	// As for binary, a file inside a repository cannot set it.
 	Session *string `protobuf:"bytes,3,opt,name=session,proto3,oneof" json:"session,omitempty"`
 	// How long a connection to core may take to answer, such as "5s". The
 	// default is 5 seconds.
@@ -571,7 +592,7 @@ type RuntimeCore struct {
 	// "90s". The default is 90 seconds.
 	ReadyTimeout *string `protobuf:"bytes,5,opt,name=ready_timeout,json=readyTimeout,proto3,oneof" json:"ready_timeout,omitempty"`
 	// Compatibility key accepted from earlier experimental configurations.
-	// It has no effect: herdr-core is the default for new installations.
+	// It has no effect: herdr-core needs no opt-in.
 	Experimental  *bool `protobuf:"varint,6,opt,name=experimental,proto3,oneof" json:"experimental,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -649,15 +670,17 @@ func (x *RuntimeCore) GetExperimental() bool {
 	return false
 }
 
-// RuntimeApp says which native herdr app shows a route's agents. The app's
-// binding to core is verified per app home, so a changed home is verified
-// again before a new agent is dispatched.
+// RuntimeApp says which native herdr app shows a route's agents. A route that
+// exists keeps the app its latest start recorded: another binary or home counts
+// for new routes only. The app's binding to core is verified per app home, so a
+// new home is verified before an agent is dispatched there.
 type RuntimeApp struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The app program; a bare name is looked up on PATH. The default is
 	// "herdr-app". As for core, a file inside a repository cannot set it.
 	Binary *string `protobuf:"bytes,1,opt,name=binary,proto3,oneof" json:"binary,omitempty"`
-	// An absolute app home; unset means the user's main app.
+	// An absolute app home; unset means the user's main app. As for core, a file
+	// inside a repository cannot set it.
 	Home *string `protobuf:"bytes,2,opt,name=home,proto3,oneof" json:"home,omitempty"`
 	// How long to wait for an agent to appear in the app, such as "15s". The
 	// default is 15 seconds.
@@ -777,11 +800,14 @@ func (x *RuntimeTuiView) GetSocket() string {
 
 // Retention bounds the snapshots that undo can restore. The daemon reads it from
 // the user file each time it applies a limit. A value that cannot be read stops
-// the sweep and refuses new snapshots; nothing is deleted on a guess.
+// the sweep and refuses new snapshots; nothing is deleted on a guess. The limits
+// hold for the snapshots of all repositories together, so in the overrides for
+// one repository this section has no effect.
 type Retention struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// How long a snapshot is kept: a Go duration or a count of days, as "720h"
-	// or "30d". The default is 30 days.
+	// or "30d". The default is 30 days. An expired one that can be on a volume
+	// that is not connected waits until it is, or until an export leaves it out.
 	Undo *string `protobuf:"bytes,1,opt,name=undo,proto3,oneof" json:"undo,omitempty"`
 	// The most all snapshots may hold: bytes, or a count with KiB, MiB, GiB or
 	// TiB, as "20GiB". The default is 20 GiB. A full cap refuses a new snapshot.
@@ -1478,7 +1504,9 @@ func (*PipelineStage_Command) isPipelineStage_Form() {}
 func (*PipelineStage_Named) isPipelineStage_Form() {}
 
 // Launch is the structured form of how an agent is started. Unknown keys in
-// this section are errors.
+// this section are errors. It counts only when herdsman up names a file with -c;
+// the user file, its overrides for one repository included, then fills only what
+// that file leaves out.
 type Launch struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The agent executable and its arguments.
@@ -1766,8 +1794,9 @@ type Policy struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	Budget *PolicyBudget          `protobuf:"bytes,1,opt,name=budget,proto3" json:"budget,omitempty"`
 	// Commands that automations may not run, and tools that `herdsman mcp`
-	// refuses. Hooks are not checked against this list; what guards them is a
-	// person's approval of each command.
+	// refuses. Hooks are not checked against this list: each command needs an
+	// approval, which a person gives at a terminal with
+	// `herdsman hook <type> --approve`.
 	Deny []string `protobuf:"bytes,2,rep,name=deny,proto3" json:"deny,omitempty"`
 	// What a landing promises about the tree that lands: "exact" or "delegated".
 	// Not enforced yet.
@@ -1960,13 +1989,14 @@ func (x *PolicyBudget) GetWall() string {
 }
 
 // Automations run an action when the daemon sees an event. The surface is
-// experimental, so nothing fires until opted in, and each action also needs a
-// person's approval of its exact checksum.
+// experimental, so nothing fires until opted in, and each action also needs an
+// approval of its exact checksum, which a person gives at a terminal with
+// `herdsman daemon automations approve <event>`.
 type Automations struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Must be true for any action to fire.
 	Experimental *bool `protobuf:"varint,1,opt,name=experimental,proto3,oneof" json:"experimental,omitempty"`
-	// Actions keyed by event kind, such as "merge.landed", or a runtime event
+	// Actions keyed by event kind, such as "route.started", or a runtime event
 	// as "runtime." and its kind, such as "runtime.needs_attention". Runtime
 	// events are delivered at most once: a restart loses those not yet fired.
 	On            map[string]*AutomationAction `protobuf:"bytes,2,rep,name=on,proto3" json:"on,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
@@ -2026,7 +2056,8 @@ type AutomationAction struct {
 	// A built-in action, such as "route pause". On a herdr-core route it pauses
 	// through the route's pause verb and types nothing in a pane.
 	Builtin *string `protobuf:"bytes,2,opt,name=builtin,proto3,oneof" json:"builtin,omitempty"`
-	// A plugin's action, written "<plugin> <action>".
+	// A plugin's action, written "<plugin> <action>". herdsman does not run
+	// plugins, so nothing runs and the outcome is "unavailable".
 	Plugin *string `protobuf:"bytes,3,opt,name=plugin,proto3,oneof" json:"plugin,omitempty"`
 	// How long the action may run, such as "90s".
 	Timeout       *string `protobuf:"bytes,4,opt,name=timeout,proto3,oneof" json:"timeout,omitempty"`
@@ -2154,7 +2185,9 @@ func (x *Project) GetName() string {
 	return ""
 }
 
-// Setup prepares a new worktree.
+// Setup prepares a new worktree. What env and share list in a file inside a
+// repository counts only after a person approved it with
+// `herdsman hook setup --approve`, unless HERDSMAN_CONFIG names that file.
 type Setup struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Ignored files copied into the worktree; none unless listed.
@@ -2229,7 +2262,9 @@ func (x *Setup) GetShare() []string {
 // Suggest controls the suggestion catalogs.
 type Suggest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Remote catalogs, each pinned to a commit.
+	// Remote catalogs, each pinned to a commit. When one address has several pins,
+	// the user file's override for the repository counts first, then its general
+	// list, so a repository's own file never replaces a commit the user pinned.
 	Sources       []string `protobuf:"bytes,1,rep,name=sources,proto3" json:"sources,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2336,10 +2371,150 @@ func (x *Teardown) GetVolumes() VolumePolicy {
 	return VolumePolicy_VOLUME_POLICY_UNSPECIFIED
 }
 
+// Usage reports to an organisation who uses herdsman and how much of a
+// subscription's limits is used. It is off unless set, and nothing is sent
+// yet. The section is strict: an unknown key stops the command. It counts only in
+// the user's own file, or in a file outside every checkout that -c or
+// HERDSMAN_CONFIG names; a repository's file, an entry of [projects] and a
+// variable cannot set it. It holds no secret.
+type Usage struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Whether usage is reported. Unset means off.
+	Enabled *bool `protobuf:"varint,1,opt,name=enabled,proto3,oneof" json:"enabled,omitempty"`
+	// The OTLP over HTTP base address that receives the reports: https, or http on
+	// this machine.
+	Endpoint *string `protobuf:"bytes,2,opt,name=endpoint,proto3,oneof" json:"endpoint,omitempty"`
+	// The services whose use is reported: "claude", "codex" and "antigravity".
+	// None unless listed.
+	Services []string `protobuf:"bytes,3,rep,name=services,proto3" json:"services,omitempty"`
+	// The accounts that belong to the organisation, as "claude:<organisation id>".
+	// Any other account counts as personal.
+	CompanyAccounts []string `protobuf:"bytes,4,rep,name=company_accounts,json=companyAccounts,proto3" json:"company_accounts,omitempty"`
+	// Launch programs that run the agent in a container.
+	SandboxPrograms []string `protobuf:"bytes,5,rep,name=sandbox_programs,json=sandboxPrograms,proto3" json:"sandbox_programs,omitempty"`
+	// The port on this machine that receives the numbers of the agents' tools, 1024
+	// to 65535. The default is 14318.
+	ReceiverPort *int32 `protobuf:"varint,6,opt,name=receiver_port,json=receiverPort,proto3,oneof" json:"receiver_port,omitempty"`
+	// The address of the OpenID Connect provider that people sign in with: https,
+	// or http on this machine.
+	Issuer *string `protobuf:"bytes,7,opt,name=issuer,proto3,oneof" json:"issuer,omitempty"`
+	// The id of herdsman's client at that provider. It is not a secret.
+	ClientId *string `protobuf:"bytes,8,opt,name=client_id,json=clientId,proto3,oneof" json:"client_id,omitempty"`
+	// The https address of the notice to staff.
+	NoticeUrl *string `protobuf:"bytes,9,opt,name=notice_url,json=noticeUrl,proto3,oneof" json:"notice_url,omitempty"`
+	// Claims that an identity must have with exactly these values, such as hd for
+	// the domain of a Google Workspace.
+	RequiredClaims map[string]string `protobuf:"bytes,10,rep,name=required_claims,json=requiredClaims,proto3" json:"required_claims,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *Usage) Reset() {
+	*x = Usage{}
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Usage) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Usage) ProtoMessage() {}
+
+func (x *Usage) ProtoReflect() protoreflect.Message {
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Usage.ProtoReflect.Descriptor instead.
+func (*Usage) Descriptor() ([]byte, []int) {
+	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *Usage) GetEnabled() bool {
+	if x != nil && x.Enabled != nil {
+		return *x.Enabled
+	}
+	return false
+}
+
+func (x *Usage) GetEndpoint() string {
+	if x != nil && x.Endpoint != nil {
+		return *x.Endpoint
+	}
+	return ""
+}
+
+func (x *Usage) GetServices() []string {
+	if x != nil {
+		return x.Services
+	}
+	return nil
+}
+
+func (x *Usage) GetCompanyAccounts() []string {
+	if x != nil {
+		return x.CompanyAccounts
+	}
+	return nil
+}
+
+func (x *Usage) GetSandboxPrograms() []string {
+	if x != nil {
+		return x.SandboxPrograms
+	}
+	return nil
+}
+
+func (x *Usage) GetReceiverPort() int32 {
+	if x != nil && x.ReceiverPort != nil {
+		return *x.ReceiverPort
+	}
+	return 0
+}
+
+func (x *Usage) GetIssuer() string {
+	if x != nil && x.Issuer != nil {
+		return *x.Issuer
+	}
+	return ""
+}
+
+func (x *Usage) GetClientId() string {
+	if x != nil && x.ClientId != nil {
+		return *x.ClientId
+	}
+	return ""
+}
+
+func (x *Usage) GetNoticeUrl() string {
+	if x != nil && x.NoticeUrl != nil {
+		return *x.NoticeUrl
+	}
+	return ""
+}
+
+func (x *Usage) GetRequiredClaims() map[string]string {
+	if x != nil {
+		return x.RequiredClaims
+	}
+	return nil
+}
+
 // Worktree controls where task worktrees live.
 type Worktree struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// A template for the worktree's folder.
+	// A template for the worktree's folder. In a file inside a repository it
+	// counts only after a person approved it with `herdsman hook setup --approve`,
+	// unless HERDSMAN_CONFIG names that file.
 	Path          *string `protobuf:"bytes,1,opt,name=path,proto3,oneof" json:"path,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2347,7 +2522,7 @@ type Worktree struct {
 
 func (x *Worktree) Reset() {
 	*x = Worktree{}
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[27]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2359,7 +2534,7 @@ func (x *Worktree) String() string {
 func (*Worktree) ProtoMessage() {}
 
 func (x *Worktree) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[27]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2372,7 +2547,7 @@ func (x *Worktree) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Worktree.ProtoReflect.Descriptor instead.
 func (*Worktree) Descriptor() ([]byte, []int) {
-	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{27}
+	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *Worktree) GetPath() string {
@@ -2395,7 +2570,7 @@ type Target struct {
 
 func (x *Target) Reset() {
 	*x = Target{}
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[28]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2407,7 +2582,7 @@ func (x *Target) String() string {
 func (*Target) ProtoMessage() {}
 
 func (x *Target) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[28]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2420,7 +2595,7 @@ func (x *Target) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Target.ProtoReflect.Descriptor instead.
 func (*Target) Descriptor() ([]byte, []int) {
-	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{28}
+	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *Target) GetConfigPath() string {
@@ -2448,7 +2623,7 @@ type ExportRequest struct {
 
 func (x *ExportRequest) Reset() {
 	*x = ExportRequest{}
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[29]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2460,7 +2635,7 @@ func (x *ExportRequest) String() string {
 func (*ExportRequest) ProtoMessage() {}
 
 func (x *ExportRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[29]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2473,7 +2648,7 @@ func (x *ExportRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportRequest.ProtoReflect.Descriptor instead.
 func (*ExportRequest) Descriptor() ([]byte, []int) {
-	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{29}
+	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *ExportRequest) GetTarget() *Target {
@@ -2502,7 +2677,7 @@ type ExportResponse struct {
 
 func (x *ExportResponse) Reset() {
 	*x = ExportResponse{}
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[30]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2514,7 +2689,7 @@ func (x *ExportResponse) String() string {
 func (*ExportResponse) ProtoMessage() {}
 
 func (x *ExportResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[30]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2527,7 +2702,7 @@ func (x *ExportResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportResponse.ProtoReflect.Descriptor instead.
 func (*ExportResponse) Descriptor() ([]byte, []int) {
-	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{30}
+	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *ExportResponse) GetData() []byte {
@@ -2555,7 +2730,7 @@ type GetRequest struct {
 
 func (x *GetRequest) Reset() {
 	*x = GetRequest{}
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[31]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2567,7 +2742,7 @@ func (x *GetRequest) String() string {
 func (*GetRequest) ProtoMessage() {}
 
 func (x *GetRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[31]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2580,7 +2755,7 @@ func (x *GetRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRequest.ProtoReflect.Descriptor instead.
 func (*GetRequest) Descriptor() ([]byte, []int) {
-	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{31}
+	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *GetRequest) GetTarget() *Target {
@@ -2608,7 +2783,7 @@ type GetResponse struct {
 
 func (x *GetResponse) Reset() {
 	*x = GetResponse{}
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[32]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2620,7 +2795,7 @@ func (x *GetResponse) String() string {
 func (*GetResponse) ProtoMessage() {}
 
 func (x *GetResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[32]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2633,7 +2808,7 @@ func (x *GetResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetResponse.ProtoReflect.Descriptor instead.
 func (*GetResponse) Descriptor() ([]byte, []int) {
-	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{32}
+	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *GetResponse) GetValue() string {
@@ -2661,7 +2836,7 @@ type SetRequest struct {
 
 func (x *SetRequest) Reset() {
 	*x = SetRequest{}
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[33]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2673,7 +2848,7 @@ func (x *SetRequest) String() string {
 func (*SetRequest) ProtoMessage() {}
 
 func (x *SetRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[33]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2686,7 +2861,7 @@ func (x *SetRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetRequest.ProtoReflect.Descriptor instead.
 func (*SetRequest) Descriptor() ([]byte, []int) {
-	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{33}
+	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *SetRequest) GetTarget() *Target {
@@ -2720,7 +2895,7 @@ type SetResponse struct {
 
 func (x *SetResponse) Reset() {
 	*x = SetResponse{}
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[34]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2732,7 +2907,7 @@ func (x *SetResponse) String() string {
 func (*SetResponse) ProtoMessage() {}
 
 func (x *SetResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[34]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2745,7 +2920,7 @@ func (x *SetResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetResponse.ProtoReflect.Descriptor instead.
 func (*SetResponse) Descriptor() ([]byte, []int) {
-	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{34}
+	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *SetResponse) GetPath() string {
@@ -2766,7 +2941,7 @@ type ShowRequest struct {
 
 func (x *ShowRequest) Reset() {
 	*x = ShowRequest{}
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[35]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2778,7 +2953,7 @@ func (x *ShowRequest) String() string {
 func (*ShowRequest) ProtoMessage() {}
 
 func (x *ShowRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[35]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2791,7 +2966,7 @@ func (x *ShowRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShowRequest.ProtoReflect.Descriptor instead.
 func (*ShowRequest) Descriptor() ([]byte, []int) {
-	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{35}
+	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *ShowRequest) GetTarget() *Target {
@@ -2820,7 +2995,7 @@ type ShowResponse struct {
 
 func (x *ShowResponse) Reset() {
 	*x = ShowResponse{}
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[36]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2832,7 +3007,7 @@ func (x *ShowResponse) String() string {
 func (*ShowResponse) ProtoMessage() {}
 
 func (x *ShowResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[36]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2845,7 +3020,7 @@ func (x *ShowResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShowResponse.ProtoReflect.Descriptor instead.
 func (*ShowResponse) Descriptor() ([]byte, []int) {
-	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{36}
+	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *ShowResponse) GetProjectPath() string {
@@ -2882,7 +3057,7 @@ type ShownValue struct {
 
 func (x *ShownValue) Reset() {
 	*x = ShownValue{}
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[37]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2894,7 +3069,7 @@ func (x *ShownValue) String() string {
 func (*ShownValue) ProtoMessage() {}
 
 func (x *ShownValue) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[37]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2907,7 +3082,7 @@ func (x *ShownValue) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShownValue.ProtoReflect.Descriptor instead.
 func (*ShownValue) Descriptor() ([]byte, []int) {
-	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{37}
+	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *ShownValue) GetKey() string {
@@ -2941,7 +3116,7 @@ type UnsetRequest struct {
 
 func (x *UnsetRequest) Reset() {
 	*x = UnsetRequest{}
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[38]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2953,7 +3128,7 @@ func (x *UnsetRequest) String() string {
 func (*UnsetRequest) ProtoMessage() {}
 
 func (x *UnsetRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[38]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2966,7 +3141,7 @@ func (x *UnsetRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnsetRequest.ProtoReflect.Descriptor instead.
 func (*UnsetRequest) Descriptor() ([]byte, []int) {
-	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{38}
+	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *UnsetRequest) GetTarget() *Target {
@@ -2994,7 +3169,7 @@ type UnsetResponse struct {
 
 func (x *UnsetResponse) Reset() {
 	*x = UnsetResponse{}
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[39]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3006,7 +3181,7 @@ func (x *UnsetResponse) String() string {
 func (*UnsetResponse) ProtoMessage() {}
 
 func (x *UnsetResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[39]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3019,7 +3194,7 @@ func (x *UnsetResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnsetResponse.ProtoReflect.Descriptor instead.
 func (*UnsetResponse) Descriptor() ([]byte, []int) {
-	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{39}
+	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *UnsetResponse) GetPath() string {
@@ -3046,7 +3221,7 @@ type ValidateRequest struct {
 
 func (x *ValidateRequest) Reset() {
 	*x = ValidateRequest{}
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[40]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3058,7 +3233,7 @@ func (x *ValidateRequest) String() string {
 func (*ValidateRequest) ProtoMessage() {}
 
 func (x *ValidateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[40]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3071,7 +3246,7 @@ func (x *ValidateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ValidateRequest.ProtoReflect.Descriptor instead.
 func (*ValidateRequest) Descriptor() ([]byte, []int) {
-	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{40}
+	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *ValidateRequest) GetTarget() *Target {
@@ -3097,7 +3272,7 @@ type ValidateResponse struct {
 
 func (x *ValidateResponse) Reset() {
 	*x = ValidateResponse{}
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[41]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3109,7 +3284,7 @@ func (x *ValidateResponse) String() string {
 func (*ValidateResponse) ProtoMessage() {}
 
 func (x *ValidateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_config_v1_config_proto_msgTypes[41]
+	mi := &file_herdsman_config_v1_config_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3122,7 +3297,7 @@ func (x *ValidateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ValidateResponse.ProtoReflect.Descriptor instead.
 func (*ValidateResponse) Descriptor() ([]byte, []int) {
-	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{41}
+	return file_herdsman_config_v1_config_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *ValidateResponse) GetWarnings() []string {
@@ -3136,7 +3311,7 @@ var File_herdsman_config_v1_config_proto protoreflect.FileDescriptor
 
 const file_herdsman_config_v1_config_proto_rawDesc = "" +
 	"\n" +
-	"\x1fherdsman/config/v1/config.proto\x12\x12herdsman.config.v1\"\x8c\t\n" +
+	"\x1fherdsman/config/v1/config.proto\x12\x12herdsman.config.v1\"\xbd\t\n" +
 	"\x06Config\x12A\n" +
 	"\aaliases\x18\x01 \x03(\v2'.herdsman.config.v1.Config.AliasesEntryR\aaliases\x122\n" +
 	"\x06branch\x18\x02 \x01(\v2\x1a.herdsman.config.v1.BranchR\x06branch\x122\n" +
@@ -3156,7 +3331,8 @@ const file_herdsman_config_v1_config_proto_rawDesc = "" +
 	"\bworktree\x18\x0f \x01(\v2\x1c.herdsman.config.v1.WorktreeR\bworktree\x12A\n" +
 	"\vautomations\x18\x10 \x01(\v2\x1f.herdsman.config.v1.AutomationsR\vautomations\x12;\n" +
 	"\tretention\x18\x11 \x01(\v2\x1d.herdsman.config.v1.RetentionR\tretention\x125\n" +
-	"\aruntime\x18\x12 \x01(\v2\x1b.herdsman.config.v1.RuntimeR\aruntime\x1a:\n" +
+	"\aruntime\x18\x12 \x01(\v2\x1b.herdsman.config.v1.RuntimeR\aruntime\x12/\n" +
+	"\x05usage\x18\x13 \x01(\v2\x19.herdsman.config.v1.UsageR\x05usage\x1a:\n" +
 	"\fAliasesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1aW\n" +
@@ -3373,7 +3549,31 @@ const file_herdsman_config_v1_config_proto_rawDesc = "" +
 	"\x05grace\x18\x02 \x01(\x05H\x01R\x05grace\x88\x01\x01\x12:\n" +
 	"\avolumes\x18\x03 \x01(\x0e2 .herdsman.config.v1.VolumePolicyR\avolumesB\r\n" +
 	"\v_containersB\b\n" +
-	"\x06_grace\",\n" +
+	"\x06_grace\"\xb4\x04\n" +
+	"\x05Usage\x12\x1d\n" +
+	"\aenabled\x18\x01 \x01(\bH\x00R\aenabled\x88\x01\x01\x12\x1f\n" +
+	"\bendpoint\x18\x02 \x01(\tH\x01R\bendpoint\x88\x01\x01\x12\x1a\n" +
+	"\bservices\x18\x03 \x03(\tR\bservices\x12)\n" +
+	"\x10company_accounts\x18\x04 \x03(\tR\x0fcompanyAccounts\x12)\n" +
+	"\x10sandbox_programs\x18\x05 \x03(\tR\x0fsandboxPrograms\x12(\n" +
+	"\rreceiver_port\x18\x06 \x01(\x05H\x02R\freceiverPort\x88\x01\x01\x12\x1b\n" +
+	"\x06issuer\x18\a \x01(\tH\x03R\x06issuer\x88\x01\x01\x12 \n" +
+	"\tclient_id\x18\b \x01(\tH\x04R\bclientId\x88\x01\x01\x12\"\n" +
+	"\n" +
+	"notice_url\x18\t \x01(\tH\x05R\tnoticeUrl\x88\x01\x01\x12V\n" +
+	"\x0frequired_claims\x18\n" +
+	" \x03(\v2-.herdsman.config.v1.Usage.RequiredClaimsEntryR\x0erequiredClaims\x1aA\n" +
+	"\x13RequiredClaimsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\n" +
+	"\n" +
+	"\b_enabledB\v\n" +
+	"\t_endpointB\x10\n" +
+	"\x0e_receiver_portB\t\n" +
+	"\a_issuerB\f\n" +
+	"\n" +
+	"_client_idB\r\n" +
+	"\v_notice_url\",\n" +
 	"\bWorktree\x12\x17\n" +
 	"\x04path\x18\x01 \x01(\tH\x00R\x04path\x88\x01\x01B\a\n" +
 	"\x05_path\"F\n" +
@@ -3469,7 +3669,7 @@ func file_herdsman_config_v1_config_proto_rawDescGZIP() []byte {
 }
 
 var file_herdsman_config_v1_config_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_herdsman_config_v1_config_proto_msgTypes = make([]protoimpl.MessageInfo, 49)
+var file_herdsman_config_v1_config_proto_msgTypes = make([]protoimpl.MessageInfo, 51)
 var file_herdsman_config_v1_config_proto_goTypes = []any{
 	(StagePolicy)(0),         // 0: herdsman.config.v1.StagePolicy
 	(RetryPolicy)(0),         // 1: herdsman.config.v1.RetryPolicy
@@ -3503,31 +3703,33 @@ var file_herdsman_config_v1_config_proto_goTypes = []any{
 	(*Setup)(nil),            // 29: herdsman.config.v1.Setup
 	(*Suggest)(nil),          // 30: herdsman.config.v1.Suggest
 	(*Teardown)(nil),         // 31: herdsman.config.v1.Teardown
-	(*Worktree)(nil),         // 32: herdsman.config.v1.Worktree
-	(*Target)(nil),           // 33: herdsman.config.v1.Target
-	(*ExportRequest)(nil),    // 34: herdsman.config.v1.ExportRequest
-	(*ExportResponse)(nil),   // 35: herdsman.config.v1.ExportResponse
-	(*GetRequest)(nil),       // 36: herdsman.config.v1.GetRequest
-	(*GetResponse)(nil),      // 37: herdsman.config.v1.GetResponse
-	(*SetRequest)(nil),       // 38: herdsman.config.v1.SetRequest
-	(*SetResponse)(nil),      // 39: herdsman.config.v1.SetResponse
-	(*ShowRequest)(nil),      // 40: herdsman.config.v1.ShowRequest
-	(*ShowResponse)(nil),     // 41: herdsman.config.v1.ShowResponse
-	(*ShownValue)(nil),       // 42: herdsman.config.v1.ShownValue
-	(*UnsetRequest)(nil),     // 43: herdsman.config.v1.UnsetRequest
-	(*UnsetResponse)(nil),    // 44: herdsman.config.v1.UnsetResponse
-	(*ValidateRequest)(nil),  // 45: herdsman.config.v1.ValidateRequest
-	(*ValidateResponse)(nil), // 46: herdsman.config.v1.ValidateResponse
-	nil,                      // 47: herdsman.config.v1.Config.AliasesEntry
-	nil,                      // 48: herdsman.config.v1.Config.ProjectsEntry
-	nil,                      // 49: herdsman.config.v1.NamedCommands.CommandsEntry
-	nil,                      // 50: herdsman.config.v1.Launch.EnvEntry
-	nil,                      // 51: herdsman.config.v1.LaunchStep.EnvEntry
-	nil,                      // 52: herdsman.config.v1.List.ColumnsEntry
-	nil,                      // 53: herdsman.config.v1.Automations.OnEntry
+	(*Usage)(nil),            // 32: herdsman.config.v1.Usage
+	(*Worktree)(nil),         // 33: herdsman.config.v1.Worktree
+	(*Target)(nil),           // 34: herdsman.config.v1.Target
+	(*ExportRequest)(nil),    // 35: herdsman.config.v1.ExportRequest
+	(*ExportResponse)(nil),   // 36: herdsman.config.v1.ExportResponse
+	(*GetRequest)(nil),       // 37: herdsman.config.v1.GetRequest
+	(*GetResponse)(nil),      // 38: herdsman.config.v1.GetResponse
+	(*SetRequest)(nil),       // 39: herdsman.config.v1.SetRequest
+	(*SetResponse)(nil),      // 40: herdsman.config.v1.SetResponse
+	(*ShowRequest)(nil),      // 41: herdsman.config.v1.ShowRequest
+	(*ShowResponse)(nil),     // 42: herdsman.config.v1.ShowResponse
+	(*ShownValue)(nil),       // 43: herdsman.config.v1.ShownValue
+	(*UnsetRequest)(nil),     // 44: herdsman.config.v1.UnsetRequest
+	(*UnsetResponse)(nil),    // 45: herdsman.config.v1.UnsetResponse
+	(*ValidateRequest)(nil),  // 46: herdsman.config.v1.ValidateRequest
+	(*ValidateResponse)(nil), // 47: herdsman.config.v1.ValidateResponse
+	nil,                      // 48: herdsman.config.v1.Config.AliasesEntry
+	nil,                      // 49: herdsman.config.v1.Config.ProjectsEntry
+	nil,                      // 50: herdsman.config.v1.NamedCommands.CommandsEntry
+	nil,                      // 51: herdsman.config.v1.Launch.EnvEntry
+	nil,                      // 52: herdsman.config.v1.LaunchStep.EnvEntry
+	nil,                      // 53: herdsman.config.v1.List.ColumnsEntry
+	nil,                      // 54: herdsman.config.v1.Automations.OnEntry
+	nil,                      // 55: herdsman.config.v1.Usage.RequiredClaimsEntry
 }
 var file_herdsman_config_v1_config_proto_depIdxs = []int32{
-	47, // 0: herdsman.config.v1.Config.aliases:type_name -> herdsman.config.v1.Config.AliasesEntry
+	48, // 0: herdsman.config.v1.Config.aliases:type_name -> herdsman.config.v1.Config.AliasesEntry
 	12, // 1: herdsman.config.v1.Config.branch:type_name -> herdsman.config.v1.Branch
 	13, // 2: herdsman.config.v1.Config.commit:type_name -> herdsman.config.v1.Commit
 	15, // 3: herdsman.config.v1.Config.hooks:type_name -> herdsman.config.v1.Hooks
@@ -3536,73 +3738,75 @@ var file_herdsman_config_v1_config_proto_depIdxs = []int32{
 	23, // 6: herdsman.config.v1.Config.merge:type_name -> herdsman.config.v1.Merge
 	24, // 7: herdsman.config.v1.Config.policy:type_name -> herdsman.config.v1.Policy
 	28, // 8: herdsman.config.v1.Config.project:type_name -> herdsman.config.v1.Project
-	48, // 9: herdsman.config.v1.Config.projects:type_name -> herdsman.config.v1.Config.ProjectsEntry
+	49, // 9: herdsman.config.v1.Config.projects:type_name -> herdsman.config.v1.Config.ProjectsEntry
 	11, // 10: herdsman.config.v1.Config.schema:type_name -> herdsman.config.v1.Schema
 	29, // 11: herdsman.config.v1.Config.setup:type_name -> herdsman.config.v1.Setup
 	30, // 12: herdsman.config.v1.Config.suggest:type_name -> herdsman.config.v1.Suggest
 	31, // 13: herdsman.config.v1.Config.teardown:type_name -> herdsman.config.v1.Teardown
-	32, // 14: herdsman.config.v1.Config.worktree:type_name -> herdsman.config.v1.Worktree
+	33, // 14: herdsman.config.v1.Config.worktree:type_name -> herdsman.config.v1.Worktree
 	26, // 15: herdsman.config.v1.Config.automations:type_name -> herdsman.config.v1.Automations
 	10, // 16: herdsman.config.v1.Config.retention:type_name -> herdsman.config.v1.Retention
 	6,  // 17: herdsman.config.v1.Config.runtime:type_name -> herdsman.config.v1.Runtime
-	7,  // 18: herdsman.config.v1.Runtime.core:type_name -> herdsman.config.v1.RuntimeCore
-	8,  // 19: herdsman.config.v1.Runtime.app:type_name -> herdsman.config.v1.RuntimeApp
-	9,  // 20: herdsman.config.v1.Runtime.tui_view:type_name -> herdsman.config.v1.RuntimeTuiView
-	14, // 21: herdsman.config.v1.Commit.generation:type_name -> herdsman.config.v1.CommitGeneration
-	0,  // 22: herdsman.config.v1.Commit.stage:type_name -> herdsman.config.v1.StagePolicy
-	16, // 23: herdsman.config.v1.Hooks.post_clean:type_name -> herdsman.config.v1.HookSpec
-	16, // 24: herdsman.config.v1.Hooks.post_commit:type_name -> herdsman.config.v1.HookSpec
-	16, // 25: herdsman.config.v1.Hooks.post_merge:type_name -> herdsman.config.v1.HookSpec
-	16, // 26: herdsman.config.v1.Hooks.post_start:type_name -> herdsman.config.v1.HookSpec
-	16, // 27: herdsman.config.v1.Hooks.post_switch:type_name -> herdsman.config.v1.HookSpec
-	16, // 28: herdsman.config.v1.Hooks.post_teardown:type_name -> herdsman.config.v1.HookSpec
-	16, // 29: herdsman.config.v1.Hooks.pre_clean:type_name -> herdsman.config.v1.HookSpec
-	16, // 30: herdsman.config.v1.Hooks.pre_commit:type_name -> herdsman.config.v1.HookSpec
-	16, // 31: herdsman.config.v1.Hooks.pre_merge:type_name -> herdsman.config.v1.HookSpec
-	16, // 32: herdsman.config.v1.Hooks.pre_start:type_name -> herdsman.config.v1.HookSpec
-	16, // 33: herdsman.config.v1.Hooks.pre_switch:type_name -> herdsman.config.v1.HookSpec
-	16, // 34: herdsman.config.v1.Hooks.pre_teardown:type_name -> herdsman.config.v1.HookSpec
-	17, // 35: herdsman.config.v1.HookSpec.named:type_name -> herdsman.config.v1.NamedCommands
-	18, // 36: herdsman.config.v1.HookSpec.pipeline:type_name -> herdsman.config.v1.Pipeline
-	49, // 37: herdsman.config.v1.NamedCommands.commands:type_name -> herdsman.config.v1.NamedCommands.CommandsEntry
-	19, // 38: herdsman.config.v1.Pipeline.stages:type_name -> herdsman.config.v1.PipelineStage
-	17, // 39: herdsman.config.v1.PipelineStage.named:type_name -> herdsman.config.v1.NamedCommands
-	50, // 40: herdsman.config.v1.Launch.env:type_name -> herdsman.config.v1.Launch.EnvEntry
-	21, // 41: herdsman.config.v1.Launch.prelude:type_name -> herdsman.config.v1.LaunchStep
-	51, // 42: herdsman.config.v1.LaunchStep.env:type_name -> herdsman.config.v1.LaunchStep.EnvEntry
-	1,  // 43: herdsman.config.v1.LaunchStep.retry:type_name -> herdsman.config.v1.RetryPolicy
-	52, // 44: herdsman.config.v1.List.columns:type_name -> herdsman.config.v1.List.ColumnsEntry
-	3,  // 45: herdsman.config.v1.Merge.land:type_name -> herdsman.config.v1.LandMode
-	2,  // 46: herdsman.config.v1.Merge.strategy:type_name -> herdsman.config.v1.MergeStrategy
-	25, // 47: herdsman.config.v1.Policy.budget:type_name -> herdsman.config.v1.PolicyBudget
-	53, // 48: herdsman.config.v1.Automations.on:type_name -> herdsman.config.v1.Automations.OnEntry
-	4,  // 49: herdsman.config.v1.Teardown.volumes:type_name -> herdsman.config.v1.VolumePolicy
-	33, // 50: herdsman.config.v1.ExportRequest.target:type_name -> herdsman.config.v1.Target
-	33, // 51: herdsman.config.v1.GetRequest.target:type_name -> herdsman.config.v1.Target
-	33, // 52: herdsman.config.v1.SetRequest.target:type_name -> herdsman.config.v1.Target
-	33, // 53: herdsman.config.v1.ShowRequest.target:type_name -> herdsman.config.v1.Target
-	42, // 54: herdsman.config.v1.ShowResponse.values:type_name -> herdsman.config.v1.ShownValue
-	33, // 55: herdsman.config.v1.UnsetRequest.target:type_name -> herdsman.config.v1.Target
-	33, // 56: herdsman.config.v1.ValidateRequest.target:type_name -> herdsman.config.v1.Target
-	5,  // 57: herdsman.config.v1.Config.ProjectsEntry.value:type_name -> herdsman.config.v1.Config
-	27, // 58: herdsman.config.v1.Automations.OnEntry.value:type_name -> herdsman.config.v1.AutomationAction
-	34, // 59: herdsman.config.v1.ConfigService.Export:input_type -> herdsman.config.v1.ExportRequest
-	36, // 60: herdsman.config.v1.ConfigService.Get:input_type -> herdsman.config.v1.GetRequest
-	38, // 61: herdsman.config.v1.ConfigService.Set:input_type -> herdsman.config.v1.SetRequest
-	40, // 62: herdsman.config.v1.ConfigService.Show:input_type -> herdsman.config.v1.ShowRequest
-	43, // 63: herdsman.config.v1.ConfigService.Unset:input_type -> herdsman.config.v1.UnsetRequest
-	45, // 64: herdsman.config.v1.ConfigService.Validate:input_type -> herdsman.config.v1.ValidateRequest
-	35, // 65: herdsman.config.v1.ConfigService.Export:output_type -> herdsman.config.v1.ExportResponse
-	37, // 66: herdsman.config.v1.ConfigService.Get:output_type -> herdsman.config.v1.GetResponse
-	39, // 67: herdsman.config.v1.ConfigService.Set:output_type -> herdsman.config.v1.SetResponse
-	41, // 68: herdsman.config.v1.ConfigService.Show:output_type -> herdsman.config.v1.ShowResponse
-	44, // 69: herdsman.config.v1.ConfigService.Unset:output_type -> herdsman.config.v1.UnsetResponse
-	46, // 70: herdsman.config.v1.ConfigService.Validate:output_type -> herdsman.config.v1.ValidateResponse
-	65, // [65:71] is the sub-list for method output_type
-	59, // [59:65] is the sub-list for method input_type
-	59, // [59:59] is the sub-list for extension type_name
-	59, // [59:59] is the sub-list for extension extendee
-	0,  // [0:59] is the sub-list for field type_name
+	32, // 18: herdsman.config.v1.Config.usage:type_name -> herdsman.config.v1.Usage
+	7,  // 19: herdsman.config.v1.Runtime.core:type_name -> herdsman.config.v1.RuntimeCore
+	8,  // 20: herdsman.config.v1.Runtime.app:type_name -> herdsman.config.v1.RuntimeApp
+	9,  // 21: herdsman.config.v1.Runtime.tui_view:type_name -> herdsman.config.v1.RuntimeTuiView
+	14, // 22: herdsman.config.v1.Commit.generation:type_name -> herdsman.config.v1.CommitGeneration
+	0,  // 23: herdsman.config.v1.Commit.stage:type_name -> herdsman.config.v1.StagePolicy
+	16, // 24: herdsman.config.v1.Hooks.post_clean:type_name -> herdsman.config.v1.HookSpec
+	16, // 25: herdsman.config.v1.Hooks.post_commit:type_name -> herdsman.config.v1.HookSpec
+	16, // 26: herdsman.config.v1.Hooks.post_merge:type_name -> herdsman.config.v1.HookSpec
+	16, // 27: herdsman.config.v1.Hooks.post_start:type_name -> herdsman.config.v1.HookSpec
+	16, // 28: herdsman.config.v1.Hooks.post_switch:type_name -> herdsman.config.v1.HookSpec
+	16, // 29: herdsman.config.v1.Hooks.post_teardown:type_name -> herdsman.config.v1.HookSpec
+	16, // 30: herdsman.config.v1.Hooks.pre_clean:type_name -> herdsman.config.v1.HookSpec
+	16, // 31: herdsman.config.v1.Hooks.pre_commit:type_name -> herdsman.config.v1.HookSpec
+	16, // 32: herdsman.config.v1.Hooks.pre_merge:type_name -> herdsman.config.v1.HookSpec
+	16, // 33: herdsman.config.v1.Hooks.pre_start:type_name -> herdsman.config.v1.HookSpec
+	16, // 34: herdsman.config.v1.Hooks.pre_switch:type_name -> herdsman.config.v1.HookSpec
+	16, // 35: herdsman.config.v1.Hooks.pre_teardown:type_name -> herdsman.config.v1.HookSpec
+	17, // 36: herdsman.config.v1.HookSpec.named:type_name -> herdsman.config.v1.NamedCommands
+	18, // 37: herdsman.config.v1.HookSpec.pipeline:type_name -> herdsman.config.v1.Pipeline
+	50, // 38: herdsman.config.v1.NamedCommands.commands:type_name -> herdsman.config.v1.NamedCommands.CommandsEntry
+	19, // 39: herdsman.config.v1.Pipeline.stages:type_name -> herdsman.config.v1.PipelineStage
+	17, // 40: herdsman.config.v1.PipelineStage.named:type_name -> herdsman.config.v1.NamedCommands
+	51, // 41: herdsman.config.v1.Launch.env:type_name -> herdsman.config.v1.Launch.EnvEntry
+	21, // 42: herdsman.config.v1.Launch.prelude:type_name -> herdsman.config.v1.LaunchStep
+	52, // 43: herdsman.config.v1.LaunchStep.env:type_name -> herdsman.config.v1.LaunchStep.EnvEntry
+	1,  // 44: herdsman.config.v1.LaunchStep.retry:type_name -> herdsman.config.v1.RetryPolicy
+	53, // 45: herdsman.config.v1.List.columns:type_name -> herdsman.config.v1.List.ColumnsEntry
+	3,  // 46: herdsman.config.v1.Merge.land:type_name -> herdsman.config.v1.LandMode
+	2,  // 47: herdsman.config.v1.Merge.strategy:type_name -> herdsman.config.v1.MergeStrategy
+	25, // 48: herdsman.config.v1.Policy.budget:type_name -> herdsman.config.v1.PolicyBudget
+	54, // 49: herdsman.config.v1.Automations.on:type_name -> herdsman.config.v1.Automations.OnEntry
+	4,  // 50: herdsman.config.v1.Teardown.volumes:type_name -> herdsman.config.v1.VolumePolicy
+	55, // 51: herdsman.config.v1.Usage.required_claims:type_name -> herdsman.config.v1.Usage.RequiredClaimsEntry
+	34, // 52: herdsman.config.v1.ExportRequest.target:type_name -> herdsman.config.v1.Target
+	34, // 53: herdsman.config.v1.GetRequest.target:type_name -> herdsman.config.v1.Target
+	34, // 54: herdsman.config.v1.SetRequest.target:type_name -> herdsman.config.v1.Target
+	34, // 55: herdsman.config.v1.ShowRequest.target:type_name -> herdsman.config.v1.Target
+	43, // 56: herdsman.config.v1.ShowResponse.values:type_name -> herdsman.config.v1.ShownValue
+	34, // 57: herdsman.config.v1.UnsetRequest.target:type_name -> herdsman.config.v1.Target
+	34, // 58: herdsman.config.v1.ValidateRequest.target:type_name -> herdsman.config.v1.Target
+	5,  // 59: herdsman.config.v1.Config.ProjectsEntry.value:type_name -> herdsman.config.v1.Config
+	27, // 60: herdsman.config.v1.Automations.OnEntry.value:type_name -> herdsman.config.v1.AutomationAction
+	35, // 61: herdsman.config.v1.ConfigService.Export:input_type -> herdsman.config.v1.ExportRequest
+	37, // 62: herdsman.config.v1.ConfigService.Get:input_type -> herdsman.config.v1.GetRequest
+	39, // 63: herdsman.config.v1.ConfigService.Set:input_type -> herdsman.config.v1.SetRequest
+	41, // 64: herdsman.config.v1.ConfigService.Show:input_type -> herdsman.config.v1.ShowRequest
+	44, // 65: herdsman.config.v1.ConfigService.Unset:input_type -> herdsman.config.v1.UnsetRequest
+	46, // 66: herdsman.config.v1.ConfigService.Validate:input_type -> herdsman.config.v1.ValidateRequest
+	36, // 67: herdsman.config.v1.ConfigService.Export:output_type -> herdsman.config.v1.ExportResponse
+	38, // 68: herdsman.config.v1.ConfigService.Get:output_type -> herdsman.config.v1.GetResponse
+	40, // 69: herdsman.config.v1.ConfigService.Set:output_type -> herdsman.config.v1.SetResponse
+	42, // 70: herdsman.config.v1.ConfigService.Show:output_type -> herdsman.config.v1.ShowResponse
+	45, // 71: herdsman.config.v1.ConfigService.Unset:output_type -> herdsman.config.v1.UnsetResponse
+	47, // 72: herdsman.config.v1.ConfigService.Validate:output_type -> herdsman.config.v1.ValidateResponse
+	67, // [67:73] is the sub-list for method output_type
+	61, // [61:67] is the sub-list for method input_type
+	61, // [61:61] is the sub-list for extension type_name
+	61, // [61:61] is the sub-list for extension extendee
+	0,  // [0:61] is the sub-list for field type_name
 }
 
 func init() { file_herdsman_config_v1_config_proto_init() }
@@ -3639,13 +3843,14 @@ func file_herdsman_config_v1_config_proto_init() {
 	file_herdsman_config_v1_config_proto_msgTypes[24].OneofWrappers = []any{}
 	file_herdsman_config_v1_config_proto_msgTypes[26].OneofWrappers = []any{}
 	file_herdsman_config_v1_config_proto_msgTypes[27].OneofWrappers = []any{}
+	file_herdsman_config_v1_config_proto_msgTypes[28].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_herdsman_config_v1_config_proto_rawDesc), len(file_herdsman_config_v1_config_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   49,
+			NumMessages:   51,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

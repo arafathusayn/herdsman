@@ -597,10 +597,12 @@ func loggedCalls(t *testing.T, log string) []string {
 
 // Every check runs in the repository mode, whatever the caller's environment.
 func TestMakeChecksRunInRepositoryMode(t *testing.T) {
-	for _, target := range []string{"test", "lint", "guard-report", "check-sdk", "check-conformance"} {
+	for _, target := range []string{"test", "test-slow", "test-rest", "lint", "guard-report", "check-sdk", "check-conformance"} {
 		t.Run(target, func(t *testing.T) {
 			log := makeFakes(t)
-			out, err := runMakeTarget(t, target, map[string]string{"sdk/x": "", "sdk/conformance/x": ""})
+			out, err := runMakeTarget(t, target, map[string]string{
+				"sdk/x": "", "sdk/conformance/x": "", "go.mod": "module m\n", shardScript: "go shards\n",
+			})
 			if err != nil {
 				t.Fatalf("%v\n%s", err, out)
 			}
@@ -691,10 +693,12 @@ func TestReleaseGateReachesTheAdvisories(t *testing.T) {
 		}
 	}
 	if !seen {
-		t.Error("check-root does not run vuln, so release.yml's make check skips it")
+		t.Error("check-root does not run vuln")
 	}
-	if !workflowRuns(readRepoFile(t, ".github/workflows/vuln.yml"), "vuln") {
-		t.Error("vuln.yml does not run make vuln")
+	for _, name := range []string{"vuln.yml", "release.yml"} {
+		if !workflowRuns(readRepoFile(t, ".github/workflows/"+name), "vuln") {
+			t.Errorf("%s does not run make vuln", name)
+		}
 	}
 }
 
@@ -1129,7 +1133,7 @@ func adrProblems(want int, files map[string]string, index string) []string {
 
 // adrRecordCount is the number of decisions recorded. A new decision raises it
 // and adds its record together.
-const adrRecordCount = 35
+const adrRecordCount = 39
 
 func TestEveryDecisionRecordIsIndexed(t *testing.T) {
 	entries, err := filepath.Glob(filepath.Join(repoRoot, "docs/adr/[0-9]*.md"))

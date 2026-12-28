@@ -17,6 +17,7 @@ import type {
   RouteResult,
   State,
 } from "./types.ts";
+import { readEntry, readState } from "./wire.ts";
 
 export class AuthError extends Error {}
 
@@ -167,9 +168,9 @@ export function openStream(on: StreamHandlers): { close(): void } {
   let ctrl: AbortController | null = null;
   let delay = 500;
   const dispatch = (event: string, data: string): void => {
-    if (event === "state") on.state(JSON.parse(data) as State);
-    else if (event === "entries") on.entries((JSON.parse(data) as Entry[] | null) ?? []);
-    else if (event === "entry") on.entry(JSON.parse(data) as Entry);
+    if (event === "state") on.state(readState(JSON.parse(data) as State));
+    else if (event === "entries") on.entries(((JSON.parse(data) as Entry[] | null) ?? []).map(readEntry));
+    else if (event === "entry") on.entry(readEntry(JSON.parse(data) as Entry));
   };
   const run = async (): Promise<void> => {
     while (!stopped) {

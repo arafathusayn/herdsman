@@ -89,6 +89,40 @@ func TestSameRepositoryPullRequestStillFindsItsBranchWorktree(t *testing.T) {
 	}
 }
 
+// A path that the repository's own file chose holds up only a new worktree of a
+// pull request, before anything is fetched. One that exists opens.
+func TestAnUnapprovedPathStopsOnlyANewRequestWorktree(t *testing.T) {
+	w := newWorld(t)
+	w.service.Repo = "acme/repo"
+	w.service.GH = fakeGH(t, w, forkBody(15, "patch", forkCommit(t, w, 15), "fork"))
+	made, err := goTo(w, "pr:15")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(w.repo, "herdsman.config.toml"), []byte("[worktree]\npath = \"{{ repo_path }}/../mine/{{ task }}\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := goTo(w, "pr:15"); err != nil || again.Created || again.Path != made.Path {
+		t.Fatalf("the worktree that exists was held up: %+v %v", again, err)
+	}
+	sha := forkCommit(t, w, 16)
+	w.service.GH = fakeGH(t, w, forkBody(16, "other", sha, "fork"))
+	before := git(t, w.repo, "for-each-ref")
+	if got, err := goTo(w, "pr:16"); err == nil || !strings.Contains(err.Error(), "herdsman hook setup --approve") {
+		t.Fatalf("made with an unapproved path: %+v %v", got, err)
+	}
+	if after := git(t, w.repo, "for-each-ref"); after != before {
+		t.Fatalf("refs changed:\n%s\n%s", before, after)
+	}
+	if _, err := w.service.Hook(context.Background(), daemon.WorktreeHookRequest{Dir: w.repo, Type: "setup", Approve: true}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := goTo(w, "pr:16")
+	if err != nil || !got.Created || filepath.Dir(got.Path) != filepath.Join(filepath.Dir(w.repo), "mine") {
+		t.Fatalf("after the approval: %+v %v", got, err)
+	}
+}
+
 func TestATaskNamedLikeTheRequestIsNotTheRequest(t *testing.T) {
 	w := newWorld(t)
 	made := w.create(t, "pr-13")

@@ -45,11 +45,21 @@ func TestRuntimeSectionKeepsOmittedApartFromExplicit(t *testing.T) {
 	}
 }
 
-// Gate "Upgrade": a new file names its backend (the Herdr TUI while herdr-core
-// ships as an experiment), an existing file without the key has no backend
+// Gate "Upgrade": a new file names the backend its machine supports, an existing file without the key has no backend
 // after loading (so the installation default decides), and update never adds
 // one.
 func TestNewFileNamesItsBackendAndUpdateAddsNoBackend(t *testing.T) {
+	oldOS, oldArch := platformOS, platformArch
+	t.Cleanup(func() { platformOS, platformArch = oldOS, oldArch })
+	for _, m := range []struct{ os, arch, want string }{
+		{"darwin", "arm64", "herdr-core"}, {"darwin", "amd64", "herdr-tui"}, {"linux", "amd64", "herdr-tui"}, {"linux", "arm64", "herdr-tui"},
+	} {
+		platformOS, platformArch = m.os, m.arch
+		if got := NewFile().GetRuntime().GetBackend(); got != m.want {
+			t.Errorf("a new file on %s/%s names %q, want %q", m.os, m.arch, got, m.want)
+		}
+	}
+	platformOS, platformArch = oldOS, oldArch
 	for _, format := range fixtureFormats {
 		t.Run(format, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "herdsman.config."+format)
@@ -60,7 +70,7 @@ func TestNewFileNamesItsBackendAndUpdateAddsNoBackend(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.Config.GetRuntime().GetBackend() != NewFileBackend || NewFileBackend != "herdr-core" {
+			if got.Config.GetRuntime().GetBackend() != NewBackend(platformOS, platformArch) {
 				t.Fatalf("a new file names %q", got.Config.GetRuntime().GetBackend())
 			}
 		})

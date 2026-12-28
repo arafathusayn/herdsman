@@ -101,7 +101,7 @@ func callNoticeService(ctx context.Context, hc *http.Client, url string, req, re
 	httpReq.Header.Set("Content-Type", rpc.RequestContentType(req))
 	httpRes, err := hc.Do(httpReq)
 	if err != nil {
-		return err
+		return rpc.CallError(err)
 	}
 	defer httpRes.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(httpRes.Body, noticeServiceMaxBody+1))

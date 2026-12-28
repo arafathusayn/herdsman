@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/arafathusayn/herdsman/sdk/config"
 )
 
 // [runtime.core] binary is the hc program the doctor runs: a configured one
@@ -75,5 +77,39 @@ func TestTheDoctorDoesNotRunARepositorysProgram(t *testing.T) {
 	t.Setenv("HERDSMAN_CONFIG", path)
 	if binary, _, err := configuredCore(); err != nil || binary != "./tool" {
 		t.Errorf("a file the person named: %q %v", binary, err)
+	}
+}
+
+func TestConfiguredCoreReadsTheRepositorysOverrides(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HERDSMAN_CONFIG", "")
+	for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "https://github.com/acme/app.git"}} {
+		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	user := config.UserDir(os.Environ())
+	if err := os.MkdirAll(user, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	text := "[runtime.core]\nbinary = \"/general\"\n[projects.\"github.com/Acme/App\".runtime.core]\nbinary = \"/own\"\n"
+	if err := os.WriteFile(filepath.Join(user, "config.toml"), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(repo)
+	if binary, _, err := configuredCore(); err != nil || binary != "/own" {
+		t.Errorf("with an override: %q %v", binary, err)
+	}
+	// Git that cannot name the repository leaves the general settings.
+	if err := os.RemoveAll(filepath.Join(repo, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".git"), []byte("gitdir: /nonexistent\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if binary, _, err := configuredCore(); err != nil || binary != "/general" {
+		t.Errorf("without a name: %q %v", binary, err)
 	}
 }

@@ -544,7 +544,7 @@ func (p *parser) quoted(parent int) string {
 			return b.String()
 		case c == '\\' && q == '"':
 			flush()
-			p.escape(&b)
+			p.escape(&b, parent)
 		case c == '\n':
 			blanks = -1
 			writeFold(&b, p.quotedBreaks(parent))
@@ -585,18 +585,13 @@ var shortEscapes = map[byte]string{
 	'N': "\u0085", '_': " ", 'L': " ", 'P': " ",
 }
 
-func (p *parser) escape(b *strings.Builder) {
+func (p *parser) escape(b *strings.Builder, parent int) {
 	p.pos++
 	c := p.peek()
 	if c == '\n' {
-		// An escaped line break joins the lines without a space.
-		p.pos++
-		for p.peek() == '\n' || isBlank(p.peek()) {
-			if p.peek() == '\n' {
-				b.WriteByte('\n')
-			}
-			p.pos++
-		}
+		// An escaped line break joins the lines without a space; the empty
+		// lines after it are kept.
+		b.WriteString(strings.Repeat("\n", p.quotedBreaks(parent)-1))
 		return
 	}
 	if s, ok := shortEscapes[c]; ok && !p.eof() {

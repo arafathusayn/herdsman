@@ -20,7 +20,8 @@ import (
 )
 
 // The supervisor units (3.1): a user LaunchAgent with KeepAlive on macOS,
-// a user systemd unit with Restart=always on Linux.
+// a user systemd unit with Restart=always on Linux, without systemd's limit of
+// five starts in ten seconds: past that the daemon would stay down.
 const (
 	launchdLabel = "ai.herdsman.daemon"
 	systemdUnit  = "herdsman-daemon.service"
@@ -54,6 +55,7 @@ var plistTmpl = template.Must(template.New("plist").Funcs(template.FuncMap{"xml"
 
 var unitTmpl = template.Must(template.New("unit").Funcs(template.FuncMap{"arg": systemdArg}).Parse(`[Unit]
 Description=herdsman daemon: the adjutant message channel
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart={{arg .Binary}} daemon run --private-home {{arg .PrivateHome}}
@@ -98,7 +100,7 @@ type Supervisor struct {
 	Now    func() time.Time
 	Sleep  func(time.Duration)
 	// Wait bounds each lifecycle command as a whole: its manager calls
-	// and its wait for hello or for the lock (default 10 s).
+	// and its wait for hello or for the lock (default 10 s, on macOS 30 s).
 	Wait time.Duration
 
 	end time.Time // the running command's deadline
@@ -166,10 +168,15 @@ func (s *Supervisor) sleep(d time.Duration) {
 }
 
 func (s *Supervisor) wait() time.Duration {
-	if s.Wait == 0 {
-		return 10 * time.Second
+	if s.Wait != 0 {
+		return s.Wait
 	}
-	return s.Wait
+	if s.goos() == "darwin" {
+		// launchd starts a job again only ten seconds after its last start,
+		// and launchctl kickstart waits for that.
+		return 30 * time.Second
+	}
+	return 10 * time.Second
 }
 
 // UnitPath is the unit file's path.
@@ -221,6 +228,9 @@ func (s *Supervisor) managed() (loaded bool, pid int, err error) {
 	}
 	out, err := s.query("systemctl", "--user", "show", "-p", "ActiveState", "-p", "MainPID", systemdUnit)
 	if err != nil {
+		if noManager(err) {
+			return false, 0, fmt.Errorf("%w (%v)", errNoManager, err)
+		}
 		return false, 0, fmt.Errorf("reading the systemd unit's state: %v", err)
 	}
 	state := ""
@@ -236,6 +246,14 @@ func (s *Supervisor) managed() (loaded bool, pid int, err error) {
 		return true, fieldInt(out, "MainPID="), nil
 	}
 	return false, 0, fmt.Errorf("reading the systemd unit's state: unknown ActiveState %q", state)
+}
+
+// errNoManager is a session in which systemd's user manager does not answer, as
+// in a plain container.
+var errNoManager = errors.New("there is no systemd user session here; log in as this user, or run the daemon yourself with: herdsman daemon run")
+
+func noManager(err error) bool {
+	return strings.Contains(err.Error(), "Failed to connect to") || errors.Is(err, exec.ErrNotFound) || strings.Contains(err.Error(), exec.ErrNotFound.Error())
 }
 
 // fieldInt is the integer after the first line that starts with key.
@@ -257,6 +275,9 @@ type running struct {
 	lock   AccountLock // its record then; empty when it cannot be read
 	loaded bool        // the service manager's unit is loaded
 	pid    int         // and runs this process (0: none)
+	// noManager is set when no service manager answers and no unit was ever
+	// written, so that a daemon that runs was started by hand.
+	noManager error
 }
 
 // look reads the account lock and its record first, then the service
@@ -272,6 +293,9 @@ func (s *Supervisor) look() (running, error) {
 		r.lock, _ = ReadAccountLock(s.Home)
 	}
 	r.loaded, r.pid, err = s.managed()
+	if errors.Is(err, errNoManager) && !s.Installed() {
+		r.noManager, err = err, nil
+	}
 	return r, err
 }
 
@@ -357,6 +381,9 @@ func (s *Supervisor) Install() (string, error) {
 	if found.manual() {
 		return "", &ErrRunning{Holder: found.lock}
 	}
+	if found.noManager != nil {
+		return "", found.noManager
+	}
 	text, err := s.UnitText()
 	if err != nil {
 		return "", err
@@ -402,12 +429,19 @@ func (s *Supervisor) Start() error {
 	return s.start()
 }
 
+// errNotInstalled is what start says when there is no service to start. The
+// manager's own error, such as "Input/output error", says nothing about it.
+var errNotInstalled = errors.New("the daemon is not installed; install and start it with: herdsman daemon install")
+
 func (s *Supervisor) start() error {
 	if s.goos() == "darwin" {
 		// The state first: a failed query changes nothing.
 		loaded, _, err := s.managed()
 		if err != nil {
 			return err
+		}
+		if !loaded && !s.Installed() {
+			return errNotInstalled
 		}
 		if err := s.run("launchctl", "enable", s.service()); err != nil {
 			return err
@@ -418,9 +452,17 @@ func (s *Supervisor) start() error {
 		return s.run("launchctl", "bootstrap", s.domain(), s.UnitPath())
 	}
 	if err := s.run("systemctl", "--user", "daemon-reload"); err != nil {
+		if noManager(err) {
+			return fmt.Errorf("%w (%v)", errNoManager, err)
+		}
 		return err
 	}
-	return s.run("systemctl", "--user", "enable", "--now", systemdUnit)
+	err := s.run("systemctl", "--user", "enable", "--now", systemdUnit)
+	// systemd also reads units from folders that Installed does not know.
+	if err != nil && !s.Installed() {
+		return fmt.Errorf("%w (%v)", errNotInstalled, err)
+	}
+	return err
 }
 
 // Stop stops the daemon so it stays stopped: the supervisor's automatic
@@ -606,7 +648,11 @@ func (s *Supervisor) Uninstall() error {
 	if err := s.Stop(); err != nil {
 		return err
 	}
-	if err := os.Remove(s.UnitPath()); err != nil && !os.IsNotExist(err) {
+	err := os.Remove(s.UnitPath())
+	if os.IsNotExist(err) {
+		return nil // Nothing for a manager to read again.
+	}
+	if err != nil {
 		return err
 	}
 	if s.goos() != "darwin" {
@@ -640,6 +686,22 @@ func (s *Supervisor) staleUnit(err error) error {
 		return err
 	}
 	return fmt.Errorf("%w; %s was not written for this herdsman (%s): write it again with herdsman daemon install", err, s.UnitPath(), s.Binary)
+}
+
+// startsAnother says whether the service manager runs the daemon from a unit that
+// does not name this herdsman, so that a restart can start another one.
+func (s *Supervisor) startsAnother() bool {
+	s.begin()
+	found, err := s.look()
+	if err != nil || !found.loaded || found.manual() {
+		return false
+	}
+	unit, err := os.ReadFile(s.UnitPath())
+	program := "ExecStart=" + systemdArg(s.Binary) + " "
+	if s.goos() == "darwin" {
+		program = "<string>" + xmlText(s.Binary) + "</string>"
+	}
+	return err == nil && !strings.Contains(string(unit), program)
 }
 
 // Restart restarts the daemon, also when the running daemon's version

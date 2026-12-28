@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	corev1 "github.com/arafathusayn/herdsman/sdk/core/v1"
@@ -114,16 +115,64 @@ func TestFailureKeepsItsCodeAndDetails(t *testing.T) {
 	}
 }
 
-func TestDownDaemonIsTheFirstCallsError(t *testing.T) {
-	c, err := Dial(Options{Socket: filepath.Join(t.TempDir(), "none.sock")})
+// statusError is the error of one Status call over socket.
+func statusError(t *testing.T, socket string) error {
+	t.Helper()
+	c, err := Dial(Options{Socket: socket})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.Close()
 	_, err = c.Message.Status(context.Background(), &daemonv1.StatusRequest{})
-	var failure *rpc.Error
-	if err == nil || errors.As(err, &failure) {
-		t.Fatalf("error %v", err)
+	if err == nil {
+		t.Fatal("the call succeeded")
+	}
+	return err
+}
+
+func TestDownDaemonIsTheFirstCallsError(t *testing.T) {
+	dir, err := os.MkdirTemp("", "hc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	missing, refused := filepath.Join(dir, "none.sock"), filepath.Join(dir, "left.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: refused, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener.SetUnlinkOnClose(false)
+	_ = listener.Close()
+	for _, socket := range []string{missing, refused} {
+		err := statusError(t, socket)
+		var failure *rpc.Error
+		var down *rpc.NotRunningError
+		var dial *net.OpError
+		if errors.As(err, &failure) || !errors.As(err, &down) || !errors.As(err, &dial) || dial.Op != "dial" {
+			t.Errorf("%s: %#v", socket, err)
+		}
+		if want := rpc.NotRunning + " (socket " + socket + ")"; err.Error() != want {
+			t.Errorf("%q, want %q", err, want)
+		}
+	}
+}
+
+// Only a call that was never sent says that the daemon is not running.
+func TestOtherConnectionErrorsKeepTheirText(t *testing.T) {
+	var seen http.Header
+	hangsUp := serveSocket(t, func(context.Context, *daemonv1.StatusRequest) (*daemonv1.StatusResponse, error) {
+		panic(http.ErrAbortHandler)
+	}, &seen)
+	file := filepath.Join(filepath.Dir(hangsUp), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, socket := range map[string]string{"sent": hangsUp, "a file on the way": filepath.Join(file, "daemon.sock")} {
+		err := statusError(t, socket)
+		var down *rpc.NotRunningError
+		if errors.As(err, &down) || !strings.HasPrefix(err.Error(), `Post "http://herdsman/rpc/`) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 

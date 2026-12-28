@@ -66,14 +66,11 @@ func TestOfficialSuite(t *testing.T) {
 		}
 		id := filepath.ToSlash(rel)
 		seen[id] = true
-		problem := checkCase(t, caseDir)
+		problem, unsupported := checkCase(t, caseDir)
 		_, isListed := listed[id]
-		switch {
-		case isListed && problem == "":
-			t.Errorf("%s: listed as unsupported but passes; remove it from the list", id)
-		case !isListed && problem != "":
-			t.Errorf("%s: %s", id, problem)
-		case problem == "":
+		if wrong := verdict(isListed, unsupported, problem); wrong != "" {
+			t.Errorf("%s: %s", id, wrong)
+		} else if !isListed {
 			passed++
 		}
 		return nil
@@ -92,10 +89,53 @@ func TestOfficialSuite(t *testing.T) {
 	t.Logf("official suite: %d passed, %d listed as unsupported", passed, len(listed))
 }
 
+// verdict returns why a case fails the suite, or "". The list excuses only a
+// construct the reader refuses as unsupported: a wrong value, a syntax error or
+// accepted invalid input is a fault in a listed case too.
+func verdict(listed, unsupported bool, problem string) string {
+	switch {
+	case listed && problem == "":
+		return "listed as unsupported but passes; remove it from the list"
+	case listed && !unsupported:
+		return "listed as unsupported but fails otherwise: " + problem
+	case listed:
+		return ""
+	}
+	return problem
+}
+
+func TestTheListExcusesOnlyUnsupportedConstructs(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		files         map[string]string
+		listed, plain bool // whether the case passes when it is listed, and when it is not
+	}{
+		{"unsupported", map[string]string{"in.yaml": "a: &x 1\n", "in.json": `{"a": 1}`}, true, false},
+		{"right value", map[string]string{"in.yaml": "a: 1\n", "in.json": `{"a": 1}`}, false, true},
+		{"wrong value", map[string]string{"in.yaml": "a: 1\n", "in.json": `{"a": 2}`}, false, false},
+		{"syntax error", map[string]string{"in.yaml": "a: ]\n", "in.json": `{"a": 1}`}, false, false},
+		{"accepted invalid input", map[string]string{"in.yaml": "a: 1\n", "error": ""}, false, false},
+	} {
+		dir := t.TempDir()
+		for name, text := range c.files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		problem, unsupported := checkCase(t, dir)
+		if got := verdict(true, unsupported, problem); (got == "") != c.listed {
+			t.Errorf("%s, listed: %q, want a pass %v", c.name, got, c.listed)
+		}
+		if got := verdict(false, unsupported, problem); (got == "") != c.plain {
+			t.Errorf("%s, not listed: %q, want a pass %v", c.name, got, c.plain)
+		}
+	}
+}
+
 // checkCase returns what is wrong with the reader's answer to one case, or ""
-// when it is right. A construct the subset refuses counts as wrong here, so
-// that each one must be listed by name.
-func checkCase(t *testing.T, dir string) string {
+// when it is right, and whether the reader refused it as unsupported. Such a
+// refusal counts as wrong here, so that each one must be listed by name.
+func checkCase(t *testing.T, dir string) (string, bool) {
 	src, err := os.ReadFile(filepath.Join(dir, "in.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -103,19 +143,19 @@ func checkCase(t *testing.T, dir string) string {
 	got, decodeErr := Decode(src)
 	if _, err := os.Stat(filepath.Join(dir, "error")); err == nil {
 		if decodeErr == nil {
-			return "accepted invalid input"
+			return "accepted invalid input", false
 		}
-		return ""
+		return "", false
 	}
 	if decodeErr != nil {
 		if errors.Is(decodeErr, ErrUnsupported) {
-			return "unsupported: " + decodeErr.Error()
+			return "unsupported: " + decodeErr.Error(), true
 		}
-		return "rejected valid input: " + decodeErr.Error()
+		return "rejected valid input: " + decodeErr.Error(), false
 	}
 	expected, err := os.ReadFile(filepath.Join(dir, "in.json"))
 	if err != nil {
-		return "" // The suite gives no JSON form for this case; parsing is the check.
+		return "", false // The suite gives no JSON form for this case; parsing is the check.
 	}
 	dec := json.NewDecoder(bytes.NewReader(expected))
 	var want any
@@ -128,12 +168,12 @@ func checkCase(t *testing.T, dir string) string {
 	}
 	var extra any
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return "the suite expects several documents, but the reader returned one"
+		return "the suite expects several documents, but the reader returned one", false
 	}
 	if !matches(got, want) {
-		return "wrong value: got " + show(got) + ", want " + strings.TrimSpace(string(expected))
+		return "wrong value: got " + show(got) + ", want " + strings.TrimSpace(string(expected)), false
 	}
-	return ""
+	return "", false
 }
 
 func matches(n *tree.Node, want any) bool {

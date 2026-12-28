@@ -57,10 +57,36 @@ func TestProbesPassWhenTheirToolsAnswerOnEachPlatform(t *testing.T) {
 		for _, uid := range []int{0, 1000} {
 			replace(t, &geteuid, func() int { return uid })
 			for name, probe := range probesFor(goos) {
+				if name == "disposable-account" {
+					continue // No tool answers for it.
+				}
 				if err := probe(); err != nil {
 					t.Errorf("%s on %s as %d: %v", name, goos, uid, err)
 				}
 			}
+		}
+	}
+}
+
+// A machine that no GitHub-hosted runner is fails by name, and may leave the
+// gate out.
+func TestAPersonsMachineIsNoDisposableAccount(t *testing.T) {
+	t.Setenv("GITHUB_ACTIONS", "")
+	for _, goos := range platforms {
+		reqs, err := ParseRequirements(requirementsFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gate := Gate{Name: "g", Needs: []string{"disposable-account"}}
+		got := Decide(reqs, goos, probesFor(goos), gate)
+		if got.Status != StatusFail || !strings.Contains(got.Reason, "disposable-account is declared provided") || !strings.Contains(got.Reason, "LACKS=disposable-account") {
+			t.Errorf("%s: %+v", goos, got)
+		}
+		if err := reqs.Lack(goos, "disposable-account", probesFor(goos)); err != nil {
+			t.Fatal(err)
+		}
+		if got := Decide(reqs, goos, probesFor(goos), gate); got.Status != StatusSkip || !strings.Contains(got.Reason, "lacks disposable-account") {
+			t.Errorf("%s: %+v", goos, got)
 		}
 	}
 }

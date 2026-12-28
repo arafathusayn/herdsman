@@ -127,7 +127,7 @@ func generateBinding(g *protogen.GeneratedFile, service *protogen.Service) {
 	g.P(`httpReq.Header.Set("Content-Type", `, rpcPkg.Ident("RequestContentType"), `(req))`)
 	g.P("httpRes, err := hc.Do(httpReq)")
 	g.P("if err != nil {")
-	g.P("return err")
+	g.P("return ", rpcPkg.Ident("CallError"), "(err)")
 	g.P("}")
 	g.P("defer httpRes.Body.Close()")
 	g.P("data, err := ", ioPkg.Ident("ReadAll"), "(", ioPkg.Ident("LimitReader"), "(httpRes.Body, ", limit, "+1))")

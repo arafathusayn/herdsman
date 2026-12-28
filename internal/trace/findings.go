@@ -138,6 +138,8 @@ type FindingCounts struct {
 	Labeled   int              `json:"labeled"`
 	Open      int              `json:"open"`
 	Reviewers []ReviewerCounts `json:"reviewers"`
+	// Skipped counts the lines that could not be read.
+	Skipped int `json:"skipped"`
 }
 
 // CountFindings adds up findings per reviewer.

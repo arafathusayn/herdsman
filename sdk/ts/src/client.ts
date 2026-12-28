@@ -59,11 +59,14 @@ export interface ServiceTable {
   readonly methods: Readonly<Record<string, ServiceMethod>>;
 }
 
+// Not HeadersInit, which TypeScript knows only with the DOM library.
+type HeaderValues = NonNullable<RequestInit["headers"]>;
+
 export interface ClientOptions {
   /** The server's origin and any path before `/rpc`. */
   baseUrl: string;
   fetch?: FetchLike;
-  headers?: HeadersInit;
+  headers?: HeaderValues;
   /** The default deadline of each call, in milliseconds. */
   timeoutMs?: number;
   /** Passed to every fetch; under Bun, `{ unix: path }` reaches a Unix socket. */
@@ -74,7 +77,7 @@ export interface CallOptions {
   signal?: AbortSignal;
   /** This call's deadline in milliseconds, over the client's. */
   timeoutMs?: number;
-  headers?: HeadersInit;
+  headers?: HeaderValues;
 }
 
 type MethodOf<M extends ServiceMethod> = M["signature"] extends (request: infer Request) => infer Response
@@ -107,7 +110,9 @@ async function invoke(path: string, request: unknown, options: ClientOptions, ca
     throw new HerdsmanError("invalid_argument", `timeout must be positive: ${timeoutMs}`);
   }
   const deadline = timeoutMs === undefined ? undefined : AbortSignal.timeout(Math.ceil(timeoutMs));
-  const signals = [call.signal, deadline].filter((signal) => signal !== undefined);
+  // The signal in the client's init cancels every call, beside the call's own.
+  const cancels = [call.signal, options.init?.signal].filter((signal) => signal != null);
+  const signals = deadline === undefined ? cancels : [...cancels, deadline];
   const headers = headersFor(options, call, timeoutMs);
   const preview = request as { dryRun?: unknown; dry_run?: unknown } | null;
   if (preview?.dryRun === true || preview?.dry_run === true) {
@@ -128,7 +133,7 @@ async function invoke(path: string, request: unknown, options: ClientOptions, ca
   } catch (error) {
     if (error instanceof HerdsmanError) throw error;
     if (deadline?.aborted) throw new HerdsmanError("deadline_exceeded", "the call's deadline passed");
-    if (call.signal?.aborted) throw new HerdsmanError("canceled", "the call was canceled");
+    if (cancels.some((signal) => signal.aborted)) throw new HerdsmanError("canceled", "the call was canceled");
     throw new HerdsmanError("unavailable", error instanceof Error ? error.message : String(error));
   }
 }

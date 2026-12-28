@@ -13,7 +13,8 @@ a due time in Unix seconds. Durations are seconds or a number with s, m, h
 or d, at most a day.
 
 exit codes:
-  0  events or a TICK were printed
+  0  events or a TICK were printed, or the wait was stopped
+  1  the state could not be saved
   2  usage error, or an invalid setting; nothing ran
 .fi
 .SH SEE ALSO

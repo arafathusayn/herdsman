@@ -1,6 +1,6 @@
 // Mirrors the JSON of internal/herdr and internal/web.
 
-export type Status = "idle" | "working" | "blocked" | "done" | "unknown";
+export type Status = "idle" | "working" | "blocked" | "done" | "error" | "unknown";
 
 export interface Workspace {
   workspace_id: string;
@@ -138,6 +138,8 @@ export interface Route {
   files: RouteFile[] | null;
   modified: string;
   live: boolean;
+  /** live is false only because the server could not tell. */
+  live_unknown?: boolean;
 }
 
 export interface State {
@@ -145,6 +147,15 @@ export interface State {
   snapshot: Snapshot;
   routes: Route[] | null;
   error?: string;
+  /** What a current snapshot lacks; error is for one that is old. */
+  notice?: string;
+  /** The server whose terminals these are; absent from older hosts, which know only the Herdr TUI. */
+  backend?: string;
+  /** What the app may offer for a terminal; absent from older hosts, which take everything. */
+  actions?: string[];
+  /** Panes and workspaces whose agent reports an error; their own status says "unknown". */
+  failed_panes?: string[];
+  failed_workspaces?: string[];
 }
 
 export interface Entry {
@@ -154,6 +165,8 @@ export interface Entry {
   pane_id?: string;
   /** The status an agent moved to, on status events. */
   status?: Status;
+  /** The agent moved to an error; status says "unknown". */
+  failed?: boolean;
   text?: string;
 }
 

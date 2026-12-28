@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,9 +29,9 @@ const runtimeHelp = `usage: herdsman runtime doctor [--route <route>] [--backend
 Where agents run. A backend is herdr-core or herdr-tui. A new route takes
 --backend, then the config file's [runtime] backend, then the installation
 default; a route that exists keeps the backend it started on. New installations
-and new config files select herdr-core. Existing installations keep their
-recorded choice. The optional herdr-tui backend is an explicit configuration
-choice; the native app remains required for core visibility.
+and new config files select herdr-core on a Mac with Apple silicon, where it
+is supported, and herdr-tui on any other machine. Existing installations keep
+their recorded choice. The native app remains required for core visibility.
 
 exit codes:
   0  done; for doctor, the selected backend can run
@@ -148,6 +149,9 @@ func runRuntimeShow(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
+	for _, problem := range res.GetProblems() {
+		fmt.Fprintln(stderr, "warning:", problem)
+	}
 	fmt.Fprintf(stdout, "shown on %s\n", res.GetBackend())
 	return 0
 }
@@ -247,16 +251,20 @@ func runRuntime(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	return run(args[1:], stdout, stderr)
 }
 
-func printProto(stdout io.Writer, m proto.Message) error {
+func printProto(stdout io.Writer, m proto.Message) error { return printProtoWith(stdout, m, nil) }
+
+// printProtoWith prints a message with what only the command line knows added.
+func printProtoWith(stdout io.Writer, m proto.Message, added map[string]any) error {
 	data, err := protojson.MarshalOptions{UseProtoNames: true}.Marshal(m)
 	if err != nil {
 		return err
 	}
-	var v any
-	if err := json.Unmarshal(data, &v); err != nil {
+	document := map[string]any{}
+	if err := json.Unmarshal(data, &document); err != nil {
 		return err
 	}
-	out, err := json.Marshal(v)
+	maps.Copy(document, added)
+	out, err := json.Marshal(document)
 	if err != nil {
 		return err
 	}
@@ -309,6 +317,9 @@ func runRuntimeDoctor(args []string, stdout, stderr io.Writer) int {
 			from := sel.GetSource()
 			if sel.GetConfigPath() != "" {
 				from += " " + sel.GetConfigPath()
+			}
+			if sel.GetConfigSection() != "" {
+				from += " " + sel.GetConfigSection()
 			}
 			fmt.Fprintf(stdout, "backend: %s (from %s)\n", sel.GetBackend(), from)
 		}
@@ -416,20 +427,23 @@ func runRuntimeDefault(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return fail(stderr, err)
 		}
-		if *asJSON {
-			if err := printProto(stdout, set); err != nil {
-				return fail(stderr, err)
-			}
-			return 0
+		if !*asJSON {
+			fmt.Fprintf(stdout, "installation default: %s (was %s)\n", set.GetBackend(), set.GetPrevious())
 		}
-		fmt.Fprintf(stdout, "installation default: %s (was %s)\n", set.GetBackend(), set.GetPrevious())
 		// Setting a backend this build cannot run is allowed, since it is
-		// only data, but a person should hear it at once.
+		// only data, but whoever set it should hear it at once.
+		warnings := []string{}
 		if report, err := service.Doctor(ctx, &daemonv1.RuntimeServiceDoctorRequest{}); err == nil {
 			for _, b := range report.GetBackends() {
 				if b.GetBackend() == set.GetBackend() && !b.GetAvailable() {
 					fmt.Fprintln(stderr, "herdsman: note:", b.GetReason())
+					warnings = append(warnings, b.GetReason())
 				}
+			}
+		}
+		if *asJSON {
+			if err := printProtoWith(stdout, set, map[string]any{"warnings": warnings}); err != nil {
+				return fail(stderr, err)
 			}
 		}
 		return 0

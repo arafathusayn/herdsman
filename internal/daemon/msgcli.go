@@ -58,10 +58,25 @@ settings: DEADLINE (wait, default 270s) and HEALTH_GRACE (wait, default 30s) are
 
 exit codes:
   0   done (wait: an event or TICK; authority: RELAY)
-  1   wait: HEALTH (daemon unreachable, version mismatch, resync, route removed); status: daemon down
-  2   usage, an invalid setting, or a refusal (the reason on stderr)
+  1   wait: HEALTH (daemon unreachable, version mismatch, resync, route removed); status: daemon down;
+      an internal error
+  2   usage, an invalid or missing setting (HERDSMAN_NAME), or a refusal (the reason on stderr)
   3   authority: HUMAN; human_boundary; resume-goal: HELD
   75  retryable: busy, route_unowned, herdr_unreachable, daemon not answering
+`
+
+// EnrollHelp is `herdsman message enroll --help`.
+const EnrollHelp = `usage: herdsman message [--json] [--route <route>] enroll <name> adjutant|orchestrator
+  enroll this pane, started with herdr agent start, as a party of the route
+
+The daemon must own the route. HERDSMAN_ROUTE names it when --route is not given.
+
+exit codes:
+  0   enrolled
+  1   an internal error
+  2   usage, a missing route, or a refusal (the reason on stderr)
+  3   only a person can do it
+  75  try again: busy, or the daemon or herdr does not answer
 `
 
 func (e *MessageEnv) env(k string) string {
@@ -199,7 +214,11 @@ func RunMessage(e *MessageEnv, args []string) int {
 		args = []string{"status"}
 	}
 	if args[0] == "help" || slices.ContainsFunc(args, func(a string) bool { return a == "-h" || a == "--help" }) {
-		fmt.Fprint(e.Stdout, MessageHelp)
+		help := MessageHelp
+		if args[0] == "enroll" {
+			help = EnrollHelp
+		}
+		fmt.Fprint(e.Stdout, help)
 		return 0
 	}
 	action, rest := args[0], args[1:]
@@ -214,7 +233,7 @@ func RunMessage(e *MessageEnv, args []string) int {
 		me = rest[0]
 	} else if me == "" {
 		fmt.Fprintln(e.Stderr, "HERDSMAN_NAME: set the enrolled name from session configuration")
-		return 1
+		return settings.ExitInvalid
 	}
 	c, dir, err := e.client(route, me)
 	if err != nil {
@@ -460,15 +479,7 @@ func (e *MessageEnv) status(ctx context.Context, c *Client, route, dir string) i
 				out.Daemon.Version = info.Version
 			}
 		}
-		rt := &inbox.Root{Dir: dir}
-		boxes := make([]string, 0, len(out.Boxes))
-		for _, b := range out.Boxes {
-			boxes = append(boxes, b.Name)
-		}
-		out.Messages, out.Alerts = []MessageHeader{}, []json.RawMessage{}
-		if dir != "" && mode == routedb.Files {
-			out.Messages, out.Alerts = statusDetail(rt, boxes, rt.AckValid)
-		}
+		out.Messages, out.Alerts = offlineDetail(rep, mode)
 		code = 1
 	}
 	if e.JSON {
@@ -500,6 +511,23 @@ func (e *MessageEnv) status(ctx context.Context, c *Client, route, dir string) i
 	return code
 }
 
+// statusDown is the status and the first flag of a report that no running
+// route gave.
+const statusDown = "daemon-down"
+
+// offlineDetail is the message list and alerts of an offlineStatus report.
+func offlineDetail(rep StatusReport, mode routedb.Mode) ([]MessageHeader, []json.RawMessage) {
+	if rep.Inbox == "" || mode != routedb.Files {
+		return []MessageHeader{}, []json.RawMessage{}
+	}
+	boxes := make([]string, 0, len(rep.Boxes))
+	for _, b := range rep.Boxes {
+		boxes = append(boxes, b.Name)
+	}
+	rt := &inbox.Root{Dir: rep.Inbox}
+	return statusDetail(rt, boxes, rt.AckValid)
+}
+
 // offlineStatus is the status while the daemon does not answer (S16), by
 // the inbox's mode: a contract 3 inbox's route database through the
 // store's reader (Store; it creates nothing and a missing database is
@@ -517,7 +545,7 @@ func offlineStatus(route, dir, privateHome string) (st StatusReport, mode routed
 	if mode == routedb.Files {
 		return FileStatus(route, dir), mode, nil
 	}
-	st = StatusReport{Route: route, Inbox: dir, Status: "daemon-down", Flags: []string{"daemon-down"}, Peers: []PeerInfo{}, Boxes: []BoxCount{}, Holds: []HoldInfo{}}
+	st = StatusReport{Route: route, Inbox: dir, Status: statusDown, Flags: []string{statusDown}, Peers: []PeerInfo{}, Boxes: []BoxCount{}, Holds: []HoldInfo{}}
 	fail := func(status string, e error) (StatusReport, routedb.Mode, error) {
 		st.Status, st.Flags = status, append(st.Flags, status)
 		return st, mode, e
@@ -560,7 +588,7 @@ func offlineStatus(route, dir, privateHome string) (st StatusReport, mode routed
 // the live reader lists them. The last sequence comes
 // from a bounded tail of the journal.
 func FileStatus(route, dir string) StatusReport {
-	st := StatusReport{Route: route, Inbox: dir, Status: "daemon-down", Flags: []string{"daemon-down"}, Peers: []PeerInfo{}, Boxes: []BoxCount{}, Holds: []HoldInfo{}}
+	st := StatusReport{Route: route, Inbox: dir, Status: statusDown, Flags: []string{statusDown}, Peers: []PeerInfo{}, Boxes: []BoxCount{}, Holds: []HoldInfo{}}
 	if dir == "" {
 		return st
 	}

@@ -66,7 +66,26 @@ type Gate struct {
 	locks   []*inbox.Lock
 	stopped int // the exit code of a stop (128+signal), 0 while running
 
+	routeBusy bool // the boundary check's list failed because the route was busy
+
 	beforeWrite func(target string) // a test pauses here, before a write
+}
+
+// busyLine follows HumanLine when the boundary could not be checked only
+// because the route was busy: nothing is recorded yet, so a retry is safe.
+const busyLine = "The route was busy, so its agents could not be checked; it is fine to retry this command."
+
+// busyInventory notes whether its list failed because the route was busy. The
+// boundary check itself reports every failed list alike.
+type busyInventory struct {
+	inbox.Inventory
+	busy *bool
+}
+
+func (b busyInventory) Unknown(ctx context.Context, boundary map[string]any) ([]inbox.Unknown, error) {
+	unknown, err := b.Inventory.Unknown(ctx, boundary)
+	*b.busy = errors.Is(err, inbox.ErrRouteBusy)
+	return unknown, err
 }
 
 // errStopped is the write a stopped gate refuses.
@@ -159,7 +178,7 @@ func (g *Gate) run(args []string) exit {
 		return g.die("sandbox policy or protected installation proof stale; repeat human setup" + r.OldProofHint())
 	}
 	if g.Inventory != nil {
-		r.Inventory = g.Inventory
+		r.Inventory = busyInventory{g.Inventory, &g.routeBusy}
 	}
 	g.root = r
 	g.ap = r.Path("approvals")
@@ -311,7 +330,11 @@ func (g *Gate) consume(goFile, action, target, revision, draft string) exit {
 		if err := g.recordExposure(fault, unknown); err != nil {
 			return g.die("cannot record the exposure: " + err.Error())
 		}
-		fmt.Fprintln(g.Stdout, inbox.HumanLine)
+		line := inbox.HumanLine
+		if g.routeBusy {
+			line += " " + busyLine
+		}
+		fmt.Fprintln(g.Stdout, line)
 		return exit{Human}
 	}
 	// The go can expire while the gate waits for the lock or the authority check: check it again right here.

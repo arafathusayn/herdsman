@@ -18,6 +18,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/tui/forms"
 	"github.com/arafathusayn/herdsman/sdk/config"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
+	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
 
 // planTimeout bounds the run that fills a form's last screen.
@@ -173,7 +174,7 @@ func foundHarnesses() []string {
 // withoutDaemon says what Enter does when no plan could be made because the
 // daemon, which makes it, is not running.
 func withoutDaemon(plan string) string {
-	if !strings.Contains(plan, daemonDown) {
+	if !strings.Contains(plan, rpc.NotRunning) {
 		return plan
 	}
 	return "There is no plan to show, because the daemon is not running.\n" +
@@ -220,6 +221,10 @@ func formBackend(repo, configPath string) (backend, note string) {
 			}
 		}
 	}
+	var down *rpc.NotRunningError
+	if errors.As(err, &down) {
+		return "", "the daemon is not running" // The form starts it, so there is nothing to do.
+	}
 	return "", "the daemon did not answer: " + firstLine(err.Error())
 }
 
@@ -237,6 +242,9 @@ func backendFromDoctor(report *daemonv1.RuntimeServiceDoctorResponse) (backend, 
 	note = "from " + sel.GetSource()
 	if sel.GetConfigPath() != "" {
 		note += " " + sel.GetConfigPath()
+	}
+	if sel.GetConfigSection() != "" {
+		note += " " + sel.GetConfigSection()
 	}
 	for _, b := range report.GetBackends() {
 		if b.GetBackend() == sel.GetBackend() && !b.GetAvailable() {

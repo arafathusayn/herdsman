@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -29,6 +30,16 @@ func TestMain(m *testing.M) {
 		n, _ := getNice()
 		fmt.Println(n)
 		os.Exit(0)
+	case "hangup": // a check that asks for the hangup, whatever it inherits
+		sigs := make(chan os.Signal, 1)
+		signal.Notify(sigs, syscall.SIGHUP)
+		fmt.Println("ready")
+		select {
+		case <-sigs:
+			os.Exit(9)
+		case <-time.After(time.Second):
+			os.Exit(0)
+		}
 	}
 	os.Exit(m.Run())
 }
@@ -131,6 +142,30 @@ func TestExitStatusAndUsage(t *testing.T) {
 	_, _, code = runIn(c, "sh", "-c", "sleep 1; kill -TERM $PPID; exec sleep 10")
 	if code != 128+int(syscall.SIGTERM) {
 		t.Errorf("a TERM passed on: %d", code)
+	}
+}
+
+// Under nohup a hangup is not passed on, as it does not end run-check itself.
+func TestAnIgnoredHangupIsNotPassedOn(t *testing.T) {
+	f := newFixture(t)
+	f.setReading(t, "0.5 50")
+	run := helper(t, f.env, "env", "RUNCHECK_HELPER=hangup", os.Args[0])
+	cmd := exec.Command("/bin/sh", append([]string{"-c", `trap "" HUP; exec "$@"`, "sh"}, run.Args...)...)
+	cmd.Env = run.Env
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(out, make([]byte, len("ready\n"))); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond) // run-check asks for its signals after the start
+	_ = cmd.Process.Signal(syscall.SIGHUP)
+	if err := cmd.Wait(); err != nil {
+		t.Errorf("the check got the hangup: %v", err)
 	}
 }
 

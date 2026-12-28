@@ -29,8 +29,9 @@ restricted profile it is the default and auto is refused.
 Without it the config file's [runtime] backend decides, then the installation
 default (herdsman runtime default). A route that exists keeps its own backend.
 A second up on the same route picks up where the first stopped.
-herdr-core is the default of a new installation; [runtime.core] experimental
-is accepted without effect. On herdr-core, up runs no herdr command and types
+A new installation starts on herdr-core on a Mac with Apple silicon and on
+herdr-tui on any other machine; [runtime.core] experimental is accepted
+without effect. On herdr-core, up runs no herdr command and types
 into no terminal. Before it starts, it prints each agent's steps that will
 need a person, as runtime doctor reports each harness. It stops for a person,
 exits 1 and says "waiting for a person": until the herdr app has shown the
@@ -38,4 +39,10 @@ core once (waiting_for_visibility), and for each harness's start line, which
 a person submits in the agent's pane (needs_attention). Then run up
 --continue. The restricted profile runs only Codex, the harness it can
 confine.
+
+exit codes:
+  0  the route is up, --dry-run printed the plan, or the form was canceled
+  1  the start was refused or failed, or waits for a person; also when the
+     route is up but the web app or the attach to herdr failed
+  2  bad usage
 ```

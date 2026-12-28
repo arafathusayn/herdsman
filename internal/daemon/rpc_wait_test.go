@@ -53,13 +53,7 @@ func TestWaitWakesOnALiveEvent(t *testing.T) {
 		}
 		got <- res
 	}()
-	rt, _ := h.d.route("r")
-	for i := 0; subCount(rt) == 0; i++ {
-		if i == 500 {
-			t.Fatal("the call never attached")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	attached(t, h)
 	m := adj.send(t, "r", orch.name, "x")
 	select {
 	case res := <-got:
@@ -72,15 +66,39 @@ func TestWaitWakesOnALiveEvent(t *testing.T) {
 	}
 }
 
-func TestWaitCapsTheWaitAtTheMaximum(t *testing.T) {
+func TestWaitEndsWhenItsCallerLeaves(t *testing.T) {
 	h := newHarness(t)
 	_, orch, _ := h.route("r")
-	ctx, cancel := context.WithTimeout(partyContext(context.Background(), orch), 30*time.Millisecond)
+	ctx, cancel := context.WithCancel(partyContext(context.Background(), orch))
 	defer cancel()
 	cursor := mustCursor(t, h, orch)
-	_, err := (&messageService{d: h.d}).Wait(ctx, &daemonv1.WaitRequest{Route: routeID("r"), Cursor: cursor, WaitMs: 1 << 30})
-	if err != context.DeadlineExceeded {
-		t.Fatalf("error %v", err)
+	got := make(chan error, 1)
+	go func() {
+		_, err := (&messageService{d: h.d}).Wait(ctx, &daemonv1.WaitRequest{Route: routeID("r"), Cursor: cursor, WaitMs: 1 << 30})
+		got <- err
+	}()
+	attached(t, h)
+	cancel()
+	select {
+	case err := <-got:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("error %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the call outlived its caller")
+	}
+}
+
+// attached returns once a call waits for the events of route r, however slow
+// the machine is.
+func attached(t *testing.T, h *harness) {
+	t.Helper()
+	rt, _ := h.d.route("r")
+	for i := 0; subCount(rt) == 0; i++ {
+		if i == 2000 {
+			t.Fatal("the call never attached")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
@@ -479,7 +497,7 @@ func TestOnlyTheSDKBuildsTheGeneratedClient(t *testing.T) {
 // it reads every method from the service, so a new one is refused by default.
 func TestInspectServesOnlyReads(t *testing.T) {
 	reads := map[string]bool{"Hello": true, "Health": true, "DaemonStatus": true, "ListOperations": true, "GetOperation": true,
-		"ListRoutes": true, "Status": true, "GetSetup": true, "Authority": true, "Wait": true}
+		"ListRoutes": true, "Status": true}
 	methods := (&daemonv1.StatusRequest{}).ProtoReflect().Descriptor().ParentFile().Services().ByName("MessageService").Methods()
 	inspect, normal := &Daemon{cfg: Config{Inspect: true}}, &Daemon{}
 	for i := range methods.Len() {
