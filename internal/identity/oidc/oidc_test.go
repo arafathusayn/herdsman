@@ -47,6 +47,8 @@ type provider struct {
 	challenge string
 	revoked   string
 	calls     int
+	during    func() // while the tokens are asked for
+	noKeys    bool
 }
 
 var now = time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
@@ -60,6 +62,10 @@ func newProvider(t *testing.T) *provider {
 	}
 	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) { answer(w, 200, p.discovery) })
 	mux.HandleFunc("GET /keys", func(w http.ResponseWriter, _ *http.Request) {
+		if p.noKeys {
+			answer(w, 500, nil)
+			return
+		}
 		answer(w, 200, map[string]any{"keys": []any{
 			map[string]any{"kty": "EC", "kid": "k1"},
 			map[string]any{"kty": "RSA", "kid": "k1", "use": "sig", "alg": "RS256",
@@ -70,6 +76,9 @@ func newProvider(t *testing.T) *provider {
 		p.calls++
 		_ = r.ParseForm()
 		p.asked = r.PostForm
+		if p.during != nil {
+			p.during()
+		}
 		if p.secret != "" && r.PostForm.Get("client_secret") != p.secret {
 			answer(w, 400, map[string]any{"error": "invalid_request", "error_description": "client_secret is missing."})
 			return
@@ -383,5 +392,20 @@ func TestThePortIsClosedAfterTheAnswer(t *testing.T) {
 		p.browser(a)
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A provider can end the old grant with its answer, so the new one has to come back.
+func TestANewGrantIsNotLost(t *testing.T) {
+	p := newProvider(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	p.during = func() { cancel(); p.noKeys = true }
+	got, err := p.client().Refresh(ctx, identity.Grant{Refresh: "r1"})
+	if err != nil || got.Grant.Refresh != "refresh-"+planted || got.ID == "" {
+		t.Errorf("%v", err)
+	}
+	// What can fail does so before the grant is used.
+	if _, err := p.client().Refresh(t.Context(), identity.Grant{Refresh: "r1"}); err == nil || p.calls != 1 {
+		t.Errorf("%v, %d calls", err, p.calls)
 	}
 }

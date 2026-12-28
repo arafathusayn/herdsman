@@ -100,6 +100,9 @@ type People interface {
 	SignIn(p Person, client string) error
 	// End notes that the sign-in is of no use any more. What waits is kept.
 	End() error
-	// SignOut forgets the person and all that waits for them.
+	// SignOut forgets the person and all that waits for them, and remembers that
+	// the keychain's item has to go. It does so when nobody is signed in too.
 	SignOut() error
+	// Cleaned says that the item is gone after a SignOut.
+	Cleaned() error
 }

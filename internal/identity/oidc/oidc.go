@@ -181,6 +181,15 @@ func (p *Provider) ask(ctx context.Context, d discovery, with identity.Dialog, g
 		form.Set("client_secret", g.ClientSecret)
 	}
 	form.Set("client_id", p.ClientID)
+	// The keys come first. A provider can end the old grant when it gives a new
+	// one, so from that request on nothing waits for anybody.
+	keys, err := p.keys(ctx, d)
+	if err != nil {
+		return identity.Tokens{}, err
+	}
+	if refresh {
+		ctx = context.WithoutCancel(ctx) // The HTTP client has a limit of its own.
+	}
 	status, raw, err := p.post(ctx, d.Token, form)
 	if err != nil {
 		return identity.Tokens{}, err
@@ -212,7 +221,7 @@ func (p *Provider) ask(ctx context.Context, d discovery, with identity.Dialog, g
 	if json.Unmarshal(raw, &got) != nil || got.ID == "" {
 		return identity.Tokens{}, errors.New("the provider gave no ID token")
 	}
-	person, ends, err := p.check(ctx, d, got.ID, g.Nonce, refresh)
+	person, ends, err := p.check(keys, got.ID, g.Nonce, refresh)
 	if err != nil {
 		return identity.Tokens{}, err
 	}

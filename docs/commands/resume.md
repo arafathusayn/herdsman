@@ -12,6 +12,8 @@ tells each agent to continue. On a stopped route, also starts the agents and
 service panes again with the commands recorded by up; the launch prelude does
 not run again, and the pair is attested and approved again.
 -p adds a note to every continue prompt.
+When usage is reported and nobody is signed in for an organisation, a warning
+names it and the sign-in command. The resume goes on.
 
 exit codes:
   0  the route is running or was already, or --dry-run printed the plan

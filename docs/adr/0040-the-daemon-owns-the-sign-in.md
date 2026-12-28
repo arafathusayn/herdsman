@@ -12,7 +12,9 @@ The daemon runs the whole sign-in: the port for the browser's answer, the exchan
 
 `internal/identity` has the rules and owns the interfaces. The provider (`oidc`) and the keychain (`keyring`) are packages beside it, which only the daemon joins.
 
-The refresh token is one item of the system's keychain, together with the person and the client that it is for. The database has the person. The two cannot change in one step, so an item that is not for the person of the database is not used: the person signs in again, and what waits for them stays. The same happens when the provider ends the sign-in. A later sign-in or a sign-out overtakes one that is still waiting.
+The refresh token is one item of the system's keychain, together with the person and the client that it is for. The database has the person. The two cannot change in one step, so an item that is not for the person of the database is not used: the person signs in again, and what waits for them stays. The daemon compares the two when it starts, before it collects anything. A keychain that does not answer ends nothing: it is asked again later, and until then nothing is collected. A sign-in that the provider ends stops in the same way. A later sign-in or a sign-out overtakes one that is still waiting, and so do settings that name another provider or client.
+
+When the keychain cannot delete an item at a sign-out, the database remembers the name of the organisation, and nothing about the person, until the item is gone.
 
 `herdsman auth setup` does everything in one line of options. It asks only for a required option that is missing, and then prints the line for others.
 

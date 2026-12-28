@@ -83,7 +83,8 @@ required:
 
 options:
   --org <name>               a short name for the organisation in the settings (default:
-                             from the domain, such as example-org)
+                             from the domain, such as example-org). It is needed when
+                             the domain gives none, or one that another domain has
   --client-file <path>       the client's file from the provider's console, in place of
                              --client-id. Its secret goes only to the system's keychain
   --services <a,b>           the tools to report (default claude,codex,antigravity)

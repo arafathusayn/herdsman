@@ -122,6 +122,9 @@ func (d *Daemon) applyUsage(u *usageReceiver) (problem string) {
 	}
 	people := map[string]usage.Person{}
 	for name, rules := range now {
+		if !d.signInChecked(name) {
+			continue // checkUsage runs again after the comparison.
+		}
 		held, found, err := store.ReadUsagePerson(db, name)
 		if err != nil {
 			u.close()
