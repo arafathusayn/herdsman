@@ -105,6 +105,11 @@ reports have it, those without it are left out and counted.
   --low <percent>      less than this of a weekly limit is barely used (default 10)
   --json               prints one JSON object; a number that is not known is null
 
+Limits are known only for Claude, because no other tool says which account it
+uses. People who use Codex or Antigravity appear with their days, and with tokens
+only for people who switched personal reports on. So somebody who is missing from
+the lists about limits need not be a light user.
+
 What is said about limits is about company accounts only. An account counts as
 barely used when its highest number in this week is below --low and one number is
 from the last 24 hours before its weekly limit began anew. Without such a number
