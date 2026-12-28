@@ -209,12 +209,12 @@ func (g *Group) Known(secret string) bool {
 	return false
 }
 
-// Silent says whether a session is reported to an organisation and its tool has sent
-// nothing yet.
-func (g *Group) Silent(secret, org string) bool {
+// Silent says whether a session of a service is reported to an organisation and its
+// tool has sent nothing yet.
+func (g *Group) Silent(secret, service, org string) bool {
 	t := g.all()[org]
 	own, member := g.members(secret)[t]
-	return member && t.Known(own) && !t.Heard(own)
+	return member && t.Reports(service) && t.Known(own) && !t.Heard(own)
 }
 
 // Line takes the input of a session's status line.

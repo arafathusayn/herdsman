@@ -381,3 +381,29 @@ func TestTheStatusOfAnOrganisationHasOnlyItsSessions(t *testing.T) {
 		t.Error("it does not report any more")
 	}
 }
+
+func TestASessionOfAServiceThatWasTakenOutIsNotListed(t *testing.T) {
+	a := newAppHarness(t)
+	a.signIn("ada")
+	a.reporting()
+	listed := func() int {
+		got, err := usageRPC{a.d}.Status(t.Context(), &daemonv1.UsageServiceStatusRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(got.GetNoNumbersYet())
+	}
+	if listed() != 1 {
+		t.Fatal("the session is not listed while its service is reported")
+	}
+	acme := usageOrg("claude")
+	acme.Endpoints = a.settings.Orgs["acme"].Endpoints
+	a.mu.Lock()
+	a.settings = &configv1.Usage{Enabled: a.settings.Enabled, ReceiverPort: a.settings.ReceiverPort, Orgs: map[string]*configv1.UsageOrg{"acme": acme}}
+	a.mu.Unlock()
+	for end := time.Now().Add(5 * time.Second); listed() != 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the session is still listed as counted")
+		}
+	}
+}

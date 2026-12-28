@@ -58,7 +58,7 @@ func printable(name string) string {
 // has sent nothing yet. The caller holds u.mu.
 func (u *usageReceiver) silent(orgs []string) (out []*daemonv1.UsageSilent) {
 	for _, one := range u.sessions {
-		if one.begun && slices.ContainsFunc(orgs, func(org string) bool { return u.group.Silent(one.secret, org) }) {
+		if one.begun && slices.ContainsFunc(orgs, func(org string) bool { return u.group.Silent(one.secret, one.service, org) }) {
 			out = append(out, &daemonv1.UsageSilent{Service: one.service, Agent: printable(one.agent)})
 		}
 	}
