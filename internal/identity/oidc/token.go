@@ -27,7 +27,7 @@ var errToken = errors.New("the ID token is not one of this provider for herdsman
 
 // check verifies an ID token (OpenID Connect Core 3.1.3.7) and returns whose it
 // is and when it ends.
-func (p *Provider) check(ctx context.Context, d discovery, token, nonce string) (identity.Person, time.Time, error) {
+func (p *Provider) check(ctx context.Context, d discovery, token, nonce string, refresh bool) (identity.Person, time.Time, error) {
 	none := identity.Person{}
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
@@ -73,9 +73,10 @@ func (p *Provider) check(ctx context.Context, d discovery, token, nonce string) 
 	}
 	now := p.Now()
 	switch {
-	case c.Issuer != p.Issuer, c.Subject == "", !slices.Contains(c.Audience, p.ClientID),
-		len(c.Audience) > 1 && c.Party == nil, c.Party != nil && *c.Party != p.ClientID,
-		nonce != "" && subtle.ConstantTimeCompare([]byte(c.Nonce), []byte(nonce)) != 1:
+	case c.Issuer != p.Issuer, c.Subject == "", !slices.Equal(c.Audience, audience{p.ClientID}), // No other audience is trusted.
+		c.Party != nil && *c.Party != p.ClientID,
+		// A refreshed token can leave it out.
+		(c.Nonce != "" || !refresh) && (nonce == "" || subtle.ConstantTimeCompare([]byte(c.Nonce), []byte(nonce)) != 1):
 		return none, time.Time{}, errToken
 	case !(c.Expires > 0 && c.Expires < 1<<40) || !(c.Issued > 0 && c.Issued < 1<<40):
 		return none, time.Time{}, errToken

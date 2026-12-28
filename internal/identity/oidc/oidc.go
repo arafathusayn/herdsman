@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -37,8 +38,8 @@ type Provider struct {
 	ClientID string
 	// Required are claims that a person must have with exactly these values.
 	Required map[string]string
-	// Secret is the client's, for a provider that demands one. It is asked only
-	// when the provider refuses without it.
+	// Secret asks the person for the client's secret. It is called only in a
+	// sign-in, when the provider says that it misses one.
 	Secret func(ctx context.Context) (string, error)
 	Now    func() time.Time
 	HTTP   *http.Client // nil for one of its own
@@ -52,6 +53,9 @@ type discovery struct {
 	Revocation    string   `json:"revocation_endpoint"`
 	Scopes        []string `json:"scopes_supported"`
 }
+
+// Client implements identity.Provider.
+func (p *Provider) Client() string { return p.Issuer + " " + p.ClientID }
 
 // SignIn implements identity.Provider.
 func (p *Provider) SignIn(ctx context.Context, show func(string)) (identity.Tokens, error) {
@@ -68,14 +72,9 @@ func (p *Provider) SignIn(ctx context.Context, show func(string)) (identity.Toke
 	state, nonce, verifier := random(), random(), random()
 	back := answers{host: ln.Addr().String(), state: state, issuer: d.Issuer, got: make(chan answer, 1)}
 	server := &http.Server{Handler: &back, ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 32 << 10}
-	go func() { _ = server.Serve(ln) }()
-	defer func() {
-		// The browser gets its page before the listener is gone.
-		end, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-		defer cancel()
-		_ = server.Shutdown(end)
-		_ = server.Close()
-	}()
+	broken := make(chan struct{})
+	go func() { _ = server.Serve(ln); close(broken) }()
+	defer server.Close()
 	redirect := "http://" + back.host + "/callback"
 	sum := sha256.Sum256([]byte(verifier))
 	q := url.Values{
@@ -90,39 +89,49 @@ func (p *Provider) SignIn(ctx context.Context, show func(string)) (identity.Toke
 	} else {
 		q.Set("access_type", "offline")
 	}
-	show(withQuery(d.Authorization, q))
+	go show(withQuery(d.Authorization, q)) // A browser that hangs does not hold the wait.
 
 	var a answer
 	select {
 	case a = <-back.got:
+	case <-broken:
+		return identity.Tokens{}, errors.New("the port for the browser's answer was closed")
 	case <-ctx.Done():
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return identity.Tokens{}, errors.New("nobody finished the sign-in in the browser in time")
 		}
 		return identity.Tokens{}, ctx.Err()
 	}
+	// The browser gets its page, and then nobody listens any more.
+	end, stop := context.WithTimeout(ctx, time.Second)
+	_ = server.Shutdown(end)
+	stop()
 	if a.err != nil {
 		return identity.Tokens{}, a.err
 	}
-	return p.ask(ctx, d, url.Values{"grant_type": {"authorization_code"}, "code": {a.code}, "redirect_uri": {redirect}, "code_verifier": {verifier}}, nonce)
+	return p.ask(ctx, d, identity.Grant{Nonce: nonce}, url.Values{"grant_type": {"authorization_code"}, "code": {a.code}, "redirect_uri": {redirect}, "code_verifier": {verifier}})
 }
 
 // Refresh implements identity.Provider.
-func (p *Provider) Refresh(ctx context.Context, refresh string) (identity.Tokens, error) {
+func (p *Provider) Refresh(ctx context.Context, g identity.Grant) (identity.Tokens, error) {
 	d, err := p.discover(ctx)
 	if err != nil {
 		return identity.Tokens{}, err
 	}
-	return p.ask(ctx, d, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}}, "")
+	return p.ask(ctx, d, g, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {g.Refresh}})
 }
 
 // Revoke implements identity.Provider.
-func (p *Provider) Revoke(ctx context.Context, refresh string) error {
+func (p *Provider) Revoke(ctx context.Context, g identity.Grant) error {
 	d, err := p.discover(ctx)
 	if err != nil || d.Revocation == "" {
 		return err
 	}
-	status, _, err := p.post(ctx, d.Revocation, url.Values{"token": {refresh}, "token_type_hint": {"refresh_token"}, "client_id": {p.ClientID}})
+	form := url.Values{"token": {g.Refresh}, "token_type_hint": {"refresh_token"}, "client_id": {p.ClientID}}
+	if g.ClientSecret != "" {
+		form.Set("client_secret", g.ClientSecret)
+	}
+	status, _, err := p.post(ctx, d.Revocation, form)
 	if err == nil && status != http.StatusOK {
 		err = fmt.Errorf("the provider answered %d to the sign-out", status)
 	}
@@ -158,23 +167,32 @@ type refusal struct {
 	Description string `json:"error_description"`
 }
 
+// missingSecret is how a provider says that it wants a secret and got none. An
+// unknown client gets the same code, so the text decides.
+var missingSecret = regexp.MustCompile(`(?i)client[_ ]secret\b.*\b(missing|required)|\b(missing|requires?)\b.*client[_ ]secret`)
+
 func (r refusal) wantsSecret() bool {
-	return r.Code == "invalid_client" || strings.Contains(strings.ToLower(r.Description), "client_secret")
+	return (r.Code == "invalid_client" || r.Code == "invalid_request") && missingSecret.MatchString(r.Description)
 }
 
-// ask gets tokens and checks them. Without a nonce they are of a refresh.
-func (p *Provider) ask(ctx context.Context, d discovery, form url.Values, nonce string) (identity.Tokens, error) {
+// ask gets tokens for a sign-in or for a grant, and checks them.
+func (p *Provider) ask(ctx context.Context, d discovery, g identity.Grant, form url.Values) (identity.Tokens, error) {
+	refresh := g.Refresh != ""
+	if g.ClientSecret != "" {
+		form.Set("client_secret", g.ClientSecret)
+	}
 	form.Set("client_id", p.ClientID)
 	status, raw, err := p.post(ctx, d.Token, form)
 	if err != nil {
 		return identity.Tokens{}, err
 	}
 	var no refusal
-	if status != http.StatusOK && json.Unmarshal(raw, &no) == nil && no.wantsSecret() && p.Secret != nil {
+	if status != http.StatusOK && json.Unmarshal(raw, &no) == nil && no.wantsSecret() && p.Secret != nil && !refresh {
 		secret, err := p.Secret(ctx)
 		if err != nil {
 			return identity.Tokens{}, err
 		}
+		g.ClientSecret = secret
 		form.Set("client_secret", secret)
 		if status, raw, err = p.post(ctx, d.Token, form); err != nil {
 			return identity.Tokens{}, err
@@ -183,7 +201,7 @@ func (p *Provider) ask(ctx context.Context, d discovery, form url.Values, nonce 
 	if status != http.StatusOK {
 		no = refusal{}
 		_ = json.Unmarshal(raw, &no)
-		if no.Code == "invalid_grant" && form.Get("grant_type") == "refresh_token" {
+		if no.Code == "invalid_grant" && refresh {
 			return identity.Tokens{}, identity.ErrEnded
 		}
 		return identity.Tokens{}, fmt.Errorf("the provider refused with %d %s", status, codeWord(no.Code))
@@ -195,11 +213,14 @@ func (p *Provider) ask(ctx context.Context, d discovery, form url.Values, nonce 
 	if json.Unmarshal(raw, &got) != nil || got.ID == "" {
 		return identity.Tokens{}, errors.New("the provider gave no ID token")
 	}
-	person, ends, err := p.check(ctx, d, got.ID, nonce)
+	person, ends, err := p.check(ctx, d, got.ID, g.Nonce, refresh)
 	if err != nil {
 		return identity.Tokens{}, err
 	}
-	return identity.Tokens{Person: person, ID: got.ID, Expires: ends, Refresh: got.Refresh}, nil
+	if got.Refresh != "" { // Otherwise the one of before stays.
+		g.Refresh = got.Refresh
+	}
+	return identity.Tokens{Person: person, ID: got.ID, Expires: ends, Grant: g}, nil
 }
 
 // An answer of the browser.
@@ -218,9 +239,10 @@ func (a *answers) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("Content-Type", "text/plain; charset=utf-8")
 	h.Set("Cache-Control", "no-store")
+	h.Set("Connection", "close")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Content-Type-Options", "nosniff")
-	if r.URL.Path != "/callback" || r.Method != http.MethodGet || r.Host != a.host {
+	if r.URL.EscapedPath() != "/callback" || r.Method != http.MethodGet || r.Host != a.host {
 		http.Error(w, "There is nothing here.", http.StatusNotFound)
 		return
 	}
@@ -298,11 +320,7 @@ func (p *Provider) do(req *http.Request) (int, []byte, error) {
 		if req.Context().Err() != nil {
 			return 0, nil, req.Context().Err()
 		}
-		// The error of net/http has the whole address in it.
-		if inner, ok := errors.AsType[*url.Error](err); ok {
-			err = inner.Err
-		}
-		return 0, nil, fmt.Errorf("the provider cannot be reached: %w", err)
+		return 0, nil, errors.New("the provider cannot be reached: " + why(err))
 	}
 	defer res.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(res.Body, maxAnswer+1))
@@ -310,6 +328,21 @@ func (p *Provider) do(req *http.Request) (int, []byte, error) {
 		return 0, nil, errors.New("the provider's answer cannot be read")
 	}
 	return res.StatusCode, raw, nil
+}
+
+// why names the kind of a failure. The error's own text can have the address and
+// what the other side sent.
+func why(err error) string {
+	if _, ok := errors.AsType[*net.DNSError](err); ok {
+		return "its name was not found"
+	}
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+		return "its certificate is not trusted"
+	}
+	if e, ok := errors.AsType[net.Error](err); ok && e.Timeout() {
+		return "it did not answer in time"
+	}
+	return "the connection failed"
 }
 
 // safeAddress takes https, and http on this machine alone.
@@ -341,11 +374,16 @@ func withQuery(address string, q url.Values) string {
 	return u.String()
 }
 
-var errorCode = regexp.MustCompile(`^[a-z_]{1,40}$`)
+// errorCodes are those of RFC 6749 and OpenID Connect Core that a person can meet.
+var errorCodes = []string{
+	"access_denied", "invalid_client", "invalid_grant", "invalid_request", "invalid_scope", "server_error", "temporarily_unavailable",
+	"unauthorized_client", "unsupported_grant_type", "unsupported_response_type", "interaction_required", "login_required", "consent_required",
+	"account_selection_required",
+}
 
-// codeWord shows an error code of the provider, and nothing that is not one.
+// codeWord shows an error code that is known, and nothing else.
 func codeWord(s string) string {
-	if errorCode.MatchString(s) {
+	if slices.Contains(errorCodes, s) {
 		return s
 	}
 	return "an error without a name"

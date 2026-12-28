@@ -159,7 +159,7 @@ func TestSignIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (identity.Person{Issuer: p.URL, Subject: "42", Email: "ada@example.org"}); got.Person != want || got.Refresh != "refresh-"+planted || !got.Expires.Equal(now.Add(time.Hour)) {
+	if want := (identity.Person{Issuer: p.URL, Subject: "42", Email: "ada@example.org"}); got.Person != want || got.Grant.Refresh != "refresh-"+planted || got.Grant.Nonce != shown.Get("nonce") || !got.Expires.Equal(now.Add(time.Hour)) {
 		t.Errorf("%+v", got.Person)
 	}
 	if shown.Get("x") != "1" || shown.Get("code_challenge_method") != "S256" || shown.Get("scope") != "openid email" || shown.Get("access_type") != "offline" ||
@@ -191,29 +191,30 @@ func TestATokenThatIsNotRight(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, worse := range map[string]func(p *provider){
-		"another key":           func(p *provider) { p.signWith = other },
-		"no signature":          func(p *provider) { p.header["alg"] = "none" },
-		"a shared key":          func(p *provider) { p.header["alg"] = "HS256" },
-		"an unknown key":        func(p *provider) { p.header["kid"] = "k2" },
-		"a critical header":     func(p *provider) { p.header["crit"] = []string{"x"} },
-		"another issuer":        func(p *provider) { p.claims["iss"] = "https://other.example" },
-		"no subject":            func(p *provider) { delete(p.claims, "sub") },
-		"another client":        func(p *provider) { p.claims["aud"] = "other" },
-		"two clients":           func(p *provider) { p.claims["aud"] = []string{"herdsman", "other"} },
-		"another party":         func(p *provider) { p.claims["azp"] = "other" },
-		"ended":                 func(p *provider) { p.claims["exp"] = now.Add(-2 * time.Minute).Unix() },
-		"no end":                func(p *provider) { delete(p.claims, "exp") },
-		"of the future":         func(p *provider) { p.claims["iat"] = now.Add(time.Hour).Unix() },
-		"another nonce":         func(p *provider) { p.claims["nonce"] = "x" },
-		"email not verified":    func(p *provider) { p.claims["email_verified"] = false },
-		"email said verified":   func(p *provider) { p.claims["email_verified"] = "true" },
-		"no email":              func(p *provider) { delete(p.claims, "email") },
-		"a personal account":    func(p *provider) { delete(p.claims, "hd") },
-		"another organisation":  func(p *provider) { p.claims["hd"] = "example.org.evil.example" },
-		"a list as a claim":     func(p *provider) { p.claims["hd"] = []string{"example.org"} },
-		"another provider":      func(p *provider) { p.discovery["issuer"] = "https://other.example" },
-		"a token over http":     func(p *provider) { p.discovery["token_endpoint"] = "http://other.example/token" },
-		"a name in the address": func(p *provider) { p.discovery["jwks_uri"] = "https://me:pw@other.example/keys" },
+		"another key":            func(p *provider) { p.signWith = other },
+		"no signature":           func(p *provider) { p.header["alg"] = "none" },
+		"a shared key":           func(p *provider) { p.header["alg"] = "HS256" },
+		"an unknown key":         func(p *provider) { p.header["kid"] = "k2" },
+		"a critical header":      func(p *provider) { p.header["crit"] = []string{"x"} },
+		"another issuer":         func(p *provider) { p.claims["iss"] = "https://other.example" },
+		"no subject":             func(p *provider) { delete(p.claims, "sub") },
+		"another client":         func(p *provider) { p.claims["aud"] = "other" },
+		"two clients":            func(p *provider) { p.claims["aud"] = []string{"herdsman", "other"} },
+		"two clients, one asked": func(p *provider) { p.claims["aud"], p.claims["azp"] = []string{"herdsman", "other"}, "herdsman" },
+		"another party":          func(p *provider) { p.claims["azp"] = "other" },
+		"ended":                  func(p *provider) { p.claims["exp"] = now.Add(-2 * time.Minute).Unix() },
+		"no end":                 func(p *provider) { delete(p.claims, "exp") },
+		"of the future":          func(p *provider) { p.claims["iat"] = now.Add(time.Hour).Unix() },
+		"another nonce":          func(p *provider) { p.claims["nonce"] = "x" },
+		"email not verified":     func(p *provider) { p.claims["email_verified"] = false },
+		"email said verified":    func(p *provider) { p.claims["email_verified"] = "true" },
+		"no email":               func(p *provider) { delete(p.claims, "email") },
+		"a personal account":     func(p *provider) { delete(p.claims, "hd") },
+		"another organisation":   func(p *provider) { p.claims["hd"] = "example.org.evil.example" },
+		"a list as a claim":      func(p *provider) { p.claims["hd"] = []string{"example.org"} },
+		"another provider":       func(p *provider) { p.discovery["issuer"] = "https://other.example" },
+		"a token over http":      func(p *provider) { p.discovery["token_endpoint"] = "http://other.example/token" },
+		"a name in the address":  func(p *provider) { p.discovery["jwks_uri"] = "https://me:pw@other.example/keys" },
 	} {
 		p := newProvider(t)
 		worse(p)
@@ -223,8 +224,8 @@ func TestATokenThatIsNotRight(t *testing.T) {
 		}
 	}
 	for name, fine := range map[string]func(p *provider){
-		"two clients, and this one asked": func(p *provider) { p.claims["aud"], p.claims["azp"] = []string{"herdsman", "other"}, "herdsman" },
-		"clocks a little apart":           func(p *provider) { p.claims["iat"] = now.Add(30 * time.Second).Unix() },
+		"a list of one client":  func(p *provider) { p.claims["aud"], p.claims["azp"] = []string{"herdsman"}, "herdsman" },
+		"clocks a little apart": func(p *provider) { p.claims["iat"] = now.Add(30 * time.Second).Unix() },
 	} {
 		p := newProvider(t)
 		fine(p)
@@ -259,9 +260,22 @@ func TestASecretOnlyWhenItIsDemanded(t *testing.T) {
 	c := p.client()
 	asked := 0
 	c.Secret = func(context.Context) (string, error) { asked++; return "s3", nil }
-	if _, err := c.SignIn(t.Context(), p.browser); err != nil || asked != 1 {
+	got, err := c.SignIn(t.Context(), p.browser)
+	if err != nil || asked != 1 || got.Grant.ClientSecret != "s3" {
 		t.Errorf("%v, asked %d times", err, asked)
 	}
+	// Later it uses the one that it has, and never asks.
+	if _, err := c.Refresh(t.Context(), got.Grant); err != nil || asked != 1 {
+		t.Errorf("%v, asked %d times", err, asked)
+	}
+	if _, err := c.Refresh(t.Context(), identity.Grant{Refresh: "r"}); err == nil || asked != 1 {
+		t.Errorf("%v, asked %d times", err, asked)
+	}
+	p.secret, p.refuse = "", "invalid_client"
+	if _, err := c.SignIn(t.Context(), p.browser); err == nil || asked != 1 {
+		t.Errorf("an unknown client: %v, asked %d times", err, asked)
+	}
+	p.secret, p.refuse = "s3", ""
 	c.Secret = nil
 	if _, err := c.SignIn(t.Context(), p.browser); err == nil {
 		t.Error("it signed in without the secret")
@@ -270,19 +284,26 @@ func TestASecretOnlyWhenItIsDemanded(t *testing.T) {
 
 func TestRefreshAndRevoke(t *testing.T) {
 	p := newProvider(t)
-	got, err := p.client().Refresh(t.Context(), "r1")
-	if err != nil || got.Person.Subject != "42" || p.asked.Get("refresh_token") != "r1" {
+	g := identity.Grant{Refresh: "r1", Nonce: "n1"}
+	got, err := p.client().Refresh(t.Context(), g)
+	if err != nil || got.Person.Subject != "42" || got.Grant != (identity.Grant{Refresh: "refresh-" + planted, Nonce: "n1"}) || p.asked.Get("refresh_token") != "r1" {
 		t.Errorf("%+v, %v", got.Person, err)
 	}
-	if err := p.client().Revoke(t.Context(), "r1"); err != nil || p.revoked != "r1" {
+	if err := p.client().Revoke(t.Context(), g); err != nil || p.revoked != "r1" {
 		t.Errorf("%q, %v", p.revoked, err)
 	}
+	for nonce, fine := range map[string]bool{"n1": true, "n2": false} {
+		p.claims["nonce"] = nonce
+		if _, err := p.client().Refresh(t.Context(), g); (err == nil) != fine {
+			t.Errorf("nonce %s: %v", nonce, err)
+		}
+	}
 	p.refuse = "invalid_grant"
-	if _, err := p.client().Refresh(t.Context(), "r1"); !errors.Is(err, identity.ErrEnded) {
+	if _, err := p.client().Refresh(t.Context(), g); !errors.Is(err, identity.ErrEnded) {
 		t.Errorf("%v", err)
 	}
 	p.refuse = "server_error"
-	if _, err := p.client().Refresh(t.Context(), "r1"); err == nil || errors.Is(err, identity.ErrEnded) {
+	if _, err := p.client().Refresh(t.Context(), g); err == nil || errors.Is(err, identity.ErrEnded) {
 		t.Errorf("a fault of the provider ended the sign-in: %v", err)
 	}
 }
@@ -297,5 +318,47 @@ func TestARedirectIsNotFollowed(t *testing.T) {
 	p.discovery["token_endpoint"] = here.URL
 	if _, err := p.client().SignIn(t.Context(), p.browser); err == nil || reached {
 		t.Errorf("%v, reached: %v", err, reached)
+	}
+}
+
+func TestABrowserThatHangsDoesNotHoldTheWait(t *testing.T) {
+	p := newProvider(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	hang := make(chan struct{})
+	defer close(hang)
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.client().SignIn(ctx, func(string) { cancel(); <-hang })
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Error(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("it still waits")
+	}
+}
+
+// Nobody listens any more while the tokens are fetched.
+func TestThePortIsClosedAfterTheAnswer(t *testing.T) {
+	p := newProvider(t)
+	p.secret = "s3"
+	back := ""
+	c := p.client()
+	c.Secret = func(context.Context) (string, error) {
+		if res, err := http.Get(back); err == nil {
+			res.Body.Close()
+			t.Error("the port is still open")
+		}
+		return "s3", nil
+	}
+	if _, err := c.SignIn(t.Context(), func(a string) {
+		u, _ := url.Parse(a)
+		back = u.Query().Get("redirect_uri")
+		p.browser(a)
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

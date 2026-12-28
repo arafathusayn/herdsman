@@ -64,9 +64,12 @@ func TestAuthSetupRefusesBeforeItAsks(t *testing.T) {
 		"another tool":     {"--services", "gemini"},
 		"no tool":          {"--services", ","},
 		"another account":  {"--company-accounts", "codex:1"},
-		"a word alone":     {"example.org"},
+		"a word alone":     {"hunter2"},
 		"a secret":         {"--client-secret", "hunter2"},
-		"an issuer's http": {"--issuer", "http://id.example.org"},
+		"no issuer":        {"--issuer="},
+		"another provider": {"--issuer", "https://id.example.org"},
+		"a path as claim":  {"--issuer", "https://id.example.org", "--domain-claim", "a.b"},
+		"an issuer's http": {"--issuer", "http://id.example.org", "--domain-claim", "org"},
 	} {
 		_, _, err := parseAuthSetup(args, func() (io.ReadWriteCloser, error) { t.Errorf("%s: it asks", name); return nil, io.EOF }, noClaude)
 		if err == nil || strings.Contains(err.Error(), "hunter2") {

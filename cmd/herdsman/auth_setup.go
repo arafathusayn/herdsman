@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -34,6 +35,7 @@ required:
 options:
   --services <a,b>           the tools to report (default claude,codex,antigravity)
   --issuer <url>             the sign-in provider (default https://accounts.google.com)
+  --domain-claim <name>      the claim that has the domain, for another provider than Google
 
 No option takes a secret.
 
@@ -48,11 +50,16 @@ const defaultIssuer = "https://accounts.google.com"
 // domainClaim is the claim of Google for the domain of an organisation's account.
 const domainClaim = "hd"
 
+// claimName keeps a name to one step of a settings key.
+var claimName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
+
+func claimKey(name string) string { return "usage.required_claims." + name }
+
 const accountsKey = "usage.company_accounts"
 
 type authSetup struct {
-	domain, clientID, endpoint, issuer string
-	services, accounts                 []string
+	domain, clientID, endpoint, issuer, claim string
+	services, accounts                        []string
 	// noAccounts says that the person chose to list none.
 	noAccounts bool
 }
@@ -69,7 +76,7 @@ type setupQuestion struct {
 
 func (s *authSetup) required() []setupQuestion {
 	return []setupQuestion{
-		{"domain", "Work domain, such as example.org", &s.domain, "usage.required_claims." + domainClaim},
+		{"domain", "Work domain, such as example.org", &s.domain, claimKey(s.claim)},
 		{"client-id", "Client id at the sign-in provider", &s.clientID, "usage.client_id"},
 		{"endpoint", "Address that receives the reports", &s.endpoint, "usage.endpoint"},
 	}
@@ -93,14 +100,25 @@ func parseAuthSetup(args []string, open func() (io.ReadWriteCloser, error), clau
 	fs.StringVar(&services, "services", "claude,codex,antigravity", "")
 	fs.StringVar(&accounts, "company-accounts", "", "")
 	fs.StringVar(&s.issuer, "issuer", defaultIssuer, "")
+	fs.StringVar(&s.claim, "domain-claim", "", "")
 	if err := fs.Parse(args); err != nil {
 		return s, false, err
 	}
 	if fs.NArg() > 0 {
-		return s, false, fmt.Errorf("%q is not an option; each value needs its option, such as --domain", fs.Arg(0))
+		return s, false, errors.New("there is a value without its option; each one needs its own, such as --domain")
 	}
 	s.services = commaList(services)
 	s.setAccounts(accounts)
+	switch {
+	case s.issuer == "":
+		return s, false, errors.New("--issuer is empty")
+	case s.claim == "" && s.issuer == defaultIssuer:
+		s.claim = domainClaim
+	case s.claim == "":
+		return s, false, errors.New("another provider than Google needs --domain-claim: the name of the claim that has the domain")
+	case !claimName.MatchString(s.claim):
+		return s, false, errors.New("--domain-claim is not the name of a claim")
+	}
 	if len(s.services) == 0 {
 		return s, false, errors.New("--services names no tool")
 	}
@@ -199,7 +217,7 @@ type authSetting struct{ key, value string }
 // settings is what the setup writes.
 func (s authSetup) settings() []authSetting {
 	out := []authSetting{
-		{"usage.required_claims." + domainClaim, s.domain}, {"usage.client_id", s.clientID}, {"usage.endpoint", s.endpoint},
+		{claimKey(s.claim), s.domain}, {"usage.client_id", s.clientID}, {"usage.endpoint", s.endpoint},
 		{"usage.issuer", s.issuer}, {"usage.services", strings.Join(s.services, ",")},
 	}
 	if len(s.accounts) > 0 {
@@ -230,7 +248,7 @@ func (s authSetup) line() string {
 		words = append(words, "--services "+shellWord(got))
 	}
 	if s.issuer != defaultIssuer {
-		words = append(words, "--issuer "+shellWord(s.issuer))
+		words = append(words, "--issuer "+shellWord(s.issuer), "--domain-claim "+s.claim)
 	}
 	return strings.Join(words, " ")
 }
