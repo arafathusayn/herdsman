@@ -1,9 +1,11 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -24,14 +26,27 @@ import (
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 )
 
-// configuredUsage reads [usage]. A repository has no say in it.
+// configuredUsage reads [usage]. A repository has no say in it. It gives nil when
+// there is no settings file at all, which is not the same as a file without the
+// section: only that one says that an organisation was removed.
 func configuredUsage(userDir string, environ []string) func() (*configv1.Usage, error) {
 	return func() (*configv1.Usage, error) {
 		result, err := config.Load(config.Options{UserDir: userDir, Environ: environ})
 		if err != nil {
 			return nil, err
 		}
-		return result.Config.GetUsage(), nil
+		if result.UserPath == "" {
+			links, _ := filepath.Glob(filepath.Join(userDir, "config.*"))
+			for _, path := range links {
+				if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+					return nil, fmt.Errorf("%s is a link to a file that is not there", path)
+				}
+			}
+			if result.ProjectPath == "" {
+				return nil, nil
+			}
+		}
+		return cmp.Or(result.Config.GetUsage(), &configv1.Usage{}), nil
 	}
 }
 
@@ -159,9 +174,11 @@ func (d *Daemon) applyUsage(u *usageReceiver) (problem string) {
 		}
 		u.rules[name] = rules
 	}
-	if err := u.forgetOthers(db, settings.GetOrgs()); err != nil {
-		u.close()
-		return "the reports that wait cannot be checked: " + err.Error()
+	if settings != nil {
+		if err := u.forgetOthers(db, settings.GetOrgs()); err != nil {
+			u.close()
+			return "the reports that wait cannot be checked: " + err.Error()
+		}
 	}
 	for name, who := range people {
 		if _, there := u.orgs[name]; there {

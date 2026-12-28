@@ -560,9 +560,38 @@ func TestUsageQueuesFollowTheSettings(t *testing.T) {
 	u.mu.Lock()
 	u.settings = on
 	u.mu.Unlock()
+	u.mu.Lock()
+	u.settings = nil // no settings file
+	u.mu.Unlock()
+	u.d.checkUsage()
+	want("no settings", "https://a.example", 1, 0)
+	u.mu.Lock()
+	u.settings = on
+	u.mu.Unlock()
 	u.setOrgs(map[string]*configv1.UsageOrg{"other": other})
 	u.d.checkUsage()
 	u.setOrgs(map[string]*configv1.UsageOrg{"acme": moved, "other": other})
 	u.d.checkUsage()
 	want("removed and back", "https://a.example", 0, 0)
+}
+
+// Only a file that can be read says that an organisation is gone.
+func TestConfiguredUsageKnowsAMissingFile(t *testing.T) {
+	dir, target := t.TempDir(), filepath.Join(t.TempDir(), "mine.toml")
+	read := configuredUsage(dir, nil)
+	if got, err := read(); got != nil || err != nil {
+		t.Errorf("no file: %v, %v", got, err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, "config.toml")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := read(); err == nil {
+		t.Errorf("a link to nothing: %v", got)
+	}
+	if err := os.WriteFile(target, []byte("[teardown]\ngrace = 5\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := read(); got == nil || err != nil {
+		t.Errorf("a file without the section: %v, %v", got, err)
+	}
 }

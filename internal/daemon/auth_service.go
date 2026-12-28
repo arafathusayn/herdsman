@@ -64,11 +64,14 @@ func recordOf(held store.UsagePerson) identity.Record {
 }
 
 func (p peopleStore) SignIn(ctx context.Context, who identity.Person, client string) error {
+	held := store.UsagePerson{Issuer: who.Issuer, Subject: who.Subject, Email: who.Email, Client: client, SignedIn: p.d.now()}
 	return p.d.ops.Read(func(c store.Conn) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		return store.SignInUsage(c, p.org, store.UsagePerson{Issuer: who.Issuer, Subject: who.Subject, Email: who.Email, Client: client, SignedIn: p.d.now()})
+		return c.Tx(func(tx store.Conn) error {
+			if err := ctx.Err(); err != nil { // The turn to write can have taken a while.
+				return err
+			}
+			return store.SignInUsageIn(tx, p.org, held)
+		})
 	})
 }
 

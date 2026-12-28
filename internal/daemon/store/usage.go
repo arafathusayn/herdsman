@@ -90,23 +90,26 @@ func ReadUsagePerson(c Conn, org string) (UsagePerson, bool, error) {
 	return p, found, err
 }
 
-// SignInUsage records who is signed in for an organisation. Unless that is the person who already
-// was, the switches and the events that wait are deleted with it: they are
-// somebody else's, and would go out under the new name.
+// SignInUsage records who is signed in for an organisation. Unless that is the
+// person who already was, the switches and the events that wait are deleted with
+// it: they are somebody else's, and would go out under the new name.
 func SignInUsage(c Conn, org string, p UsagePerson) error {
-	return c.Tx(func(tx Conn) error {
-		held, found, err := ReadUsagePerson(tx, org)
-		if err != nil {
+	return c.Tx(func(tx Conn) error { return SignInUsageIn(tx, org, p) })
+}
+
+// SignInUsageIn is SignInUsage inside a transaction that is open.
+func SignInUsageIn(tx Conn, org string, p UsagePerson) error {
+	held, found, err := ReadUsagePerson(tx, org)
+	if err != nil {
+		return err
+	}
+	if !found || held.Issuer != p.Issuer || held.Subject != p.Subject {
+		if err := signOutUsage(tx, org); err != nil {
 			return err
 		}
-		if !found || held.Issuer != p.Issuer || held.Subject != p.Subject {
-			if err := signOutUsage(tx, org); err != nil {
-				return err
-			}
-		}
-		_, err = tx.Exec("INSERT OR REPLACE INTO usage_person(org, issuer, subject, email, client, ended, signed_in, signed_out) VALUES (?, ?, ?, ?, ?, 0, ?, 0)", org, p.Issuer, p.Subject, p.Email, p.Client, p.SignedIn.Unix())
-		return err
-	})
+	}
+	_, err = tx.Exec("INSERT OR REPLACE INTO usage_person(org, issuer, subject, email, client, ended, signed_in, signed_out) VALUES (?, ?, ?, ?, ?, 0, ?, 0)", org, p.Issuer, p.Subject, p.Email, p.Client, p.SignedIn.Unix())
+	return err
 }
 
 // EndUsage notes that a sign-in is of no use any more. The events that wait stay

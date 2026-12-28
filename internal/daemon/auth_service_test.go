@@ -11,6 +11,8 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/arafathusayn/herdsman/internal/daemon/store"
+	"github.com/arafathusayn/herdsman/internal/identity"
 	"github.com/arafathusayn/herdsman/internal/identity/oidctest"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
@@ -359,5 +361,29 @@ func TestNothingIsCollectedBeforeTheComparison(t *testing.T) {
 	s.d.auth.tidying.Wait()
 	if !s.open() || s.state() != "acme signed_in ada@example.org" {
 		t.Errorf("it does not collect after the comparison: %s", s.state())
+	}
+}
+
+// A sign-in whose caller went away while it waited for its turn to write changes
+// nothing.
+func TestASignInThatWaitsForTheDatabase(t *testing.T) {
+	s, p := newAuthHarness(t)
+	if _, err := s.logIn(p, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	if err := s.d.acctDB.Tx(func(store.Conn) error {
+		go func() {
+			done <- (peopleStore{s.d, "acme"}).SignIn(ctx, identity.Person{Issuer: "i", Subject: "bob"}, "c")
+		}()
+		time.Sleep(20 * time.Millisecond) // It waits now, or it comes later and sees the end too.
+		cancel()
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, context.Canceled) || s.state() != "acme signed_in ada@example.org" {
+		t.Errorf("%v, %s", err, s.state())
 	}
 }

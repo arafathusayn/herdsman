@@ -29,7 +29,8 @@ func missingSignIns() []string {
 	ctx, cancel := context.WithTimeout(context.Background(), signInWait)
 	defer cancel()
 	found := make(chan []string, 1)
-	go func() { found <- askSignIns(ctx) }()
+	dial := dialAuth // The question can outlive this call.
+	go func() { found <- askSignIns(ctx, dial) }()
 	select {
 	case lines := <-found:
 		return lines
@@ -38,7 +39,7 @@ func missingSignIns() []string {
 	}
 }
 
-func askSignIns(ctx context.Context) []string {
+func askSignIns(ctx context.Context, dial func() (daemonv1.AuthService, func(), error)) []string {
 	settings, err := config.Load(config.Options{})
 	if err != nil { // The commands that need the settings report it.
 		return nil
@@ -46,7 +47,7 @@ func askSignIns(ctx context.Context) []string {
 	if usage := settings.Config.GetUsage(); !usage.GetEnabled() || len(usage.GetOrgs()) == 0 {
 		return nil
 	}
-	service, closeIt, err := dialAuth()
+	service, closeIt, err := dial()
 	if err != nil {
 		return nil
 	}
