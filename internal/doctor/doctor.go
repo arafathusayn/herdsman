@@ -37,9 +37,9 @@ const (
 // Check is one line of the report, `<level> <check> <detail>`.
 //
 // JSON fields: level ("ok", "warn" or "fail"), check (herdr, herdr-core, gh,
-// gh-account, binary, inbox, setup, sandbox, load, enforcement or deprecated),
-// detail (free text), on a deprecated line that names one thing, deprecation,
-// and on a setup line that names a route, setup.
+// gh-account, binary, inbox, setup, usage, sandbox, load, enforcement, inactive
+// or deprecated), detail (free text), on a deprecated line that names one thing,
+// deprecation, and on a setup line that names a route, setup.
 type Check struct {
 	Level       string       `json:"level"`
 	Name        string       `json:"check"`
@@ -109,6 +109,9 @@ type Probes struct {
 	// StaleSetups lists the daemon's routes whose setup proof is stale or
 	// missing; nil leaves them out.
 	StaleSetups func() ([]Setup, error)
+	// SignIns lists, one line each, the organisations whose usage is not
+	// recorded because nobody is signed in; nil leaves them out.
+	SignIns func() []string
 	// ShellRC returns a shell's startup file and its text.
 	ShellRC func(name string) (path, text string, err error)
 }
@@ -221,6 +224,11 @@ func Run(ctx context.Context, p Probes) ([]Check, error) {
 		checkInbox(p, dir, add)
 	}
 	cs = append(cs, checkSetups(p)...)
+	if p.SignIns != nil {
+		for _, line := range p.SignIns() {
+			add(Warn, "usage", line)
+		}
+	}
 	checkSandbox(p, add)
 	checkLoad(p, lim, add)
 	checkEnforcement(p, add)
