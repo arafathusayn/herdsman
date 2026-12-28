@@ -173,6 +173,122 @@ func TestAFailedFileChangesNothing(t *testing.T) {
 	}
 }
 
+// Open closes the connection of a failed migration, which would also undo what the
+// migration had left open. So this looks on the connection itself.
+func TestAFailedFileLeavesNothingOnItsConnection(t *testing.T) {
+	p := filepath.Join(dir(t), "n.db")
+	_ = open(t, p, Writer, first(notes)).Close()
+	c := writerAt(t, p)
+	bad := schemaOf(map[string]*fstest.MapFile{"0001_init.sql": v1, "0002_b.sql": v2bad})
+	if err := migrate(c, p, bad); !errors.Is(err, ErrMigration) {
+		t.Fatalf("a broken file: %v", err)
+	}
+	if n := ask(t, c, "SELECT count(*) FROM pragma_table_info('note')"); n != "1" || userVersion(t, c) != 1 {
+		t.Errorf("%s columns at version %d", n, userVersion(t, c))
+	}
+	if c.(*sqlConn).InTransaction() || c.Tx(func(Conn) error { return nil }) != nil {
+		t.Error("the transaction is still open")
+	}
+}
+
+// The check before a writer opens is not the only one: migrate has its own.
+func TestMigrateRefusesANewerFile(t *testing.T) {
+	p := filepath.Join(dir(t), "n.db")
+	_ = open(t, p, Writer).Close()
+	c := writerAt(t, p)
+	if err := migrate(c, p, first(notes)); !errors.Is(err, ErrSchemaNewer) {
+		t.Errorf("migrate of a newer file: %v", err)
+	}
+	if userVersion(t, c) != 2 || len(listing(t, filepath.Dir(p))) != 3 {
+		t.Errorf("version %d, files %v", userVersion(t, c), listing(t, filepath.Dir(p)))
+	}
+}
+
+func TestAPanicInATransactionUndoesItAndGoesOn(t *testing.T) {
+	c := open(t, filepath.Join(dir(t), "n.db"), Writer)
+	func() {
+		defer func() {
+			if got := recover(); got != "stop" {
+				t.Errorf("recovered %v", got)
+			}
+		}()
+		_ = c.Tx(func(tx Conn) error {
+			if _, err := tx.Exec("INSERT INTO note(a) VALUES (1)"); err != nil {
+				t.Error(err)
+			}
+			return tx.Query("SELECT a FROM note", nil, func(Row) error { panic("stop") })
+		})
+	}()
+	if n := ask(t, c, "SELECT count(*) FROM note"); n != "0" {
+		t.Errorf("%s rows stay", n)
+	}
+	if err := c.Tx(func(tx Conn) error { _, err := tx.Exec("INSERT INTO note(a) VALUES (2)"); return err }); err != nil {
+		t.Errorf("the next transaction: %v", err)
+	}
+}
+
+// Check decides before a migration and its backup, on an open log and without one.
+func TestCheckRefusesAFileBeforeItIsChanged(t *testing.T) {
+	no := errors.New("not mine")
+	for _, sides := range []bool{true, false} {
+		p := filepath.Join(dir(t), "n.db")
+		c := open(t, p, Writer, first(notes))
+		if _, err := c.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+			t.Fatal(err)
+		}
+		_ = c.Close()
+		if !sides {
+			for _, end := range []string{"-wal", "-shm"} {
+				if err := os.Remove(p + end); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		before, _ := os.ReadFile(p)
+		s := notes
+		s.Check = func(Conn) error { return no }
+		if _, err := Open(p, Writer, s); !errors.Is(err, no) {
+			t.Fatalf("sides %v: %v", sides, err)
+		}
+		after, _ := os.ReadFile(p)
+		if _, err := os.Lstat(backupPath(p, 1)); !errors.Is(err, os.ErrNotExist) || string(before) != string(after) {
+			t.Errorf("sides %v: a refused file was changed or copied (%v)", sides, err)
+		}
+	}
+	fresh := notes
+	fresh.Check = func(Conn) error { return no }
+	_ = open(t, filepath.Join(dir(t), "new.db"), Writer, fresh)
+}
+
+func TestASchemaCanAskForALargerCache(t *testing.T) {
+	p := filepath.Join(dir(t), "n.db")
+	large := notes
+	large.CacheKiB = 2048
+	for _, m := range []Mode{Writer, Reader} {
+		if got := readPragma(t, open(t, p, m, large), "cache_size"); got != "-2048" {
+			t.Errorf("%v: cache %s", m, got)
+		}
+		if got := readPragma(t, open(t, p, m), "cache_size"); got != "-512" {
+			t.Errorf("%v without a wish: cache %s", m, got)
+		}
+	}
+	large.CacheKiB = -1
+	if _, err := Open(p, Writer, large); err == nil {
+		t.Error("a negative cache was taken")
+	}
+}
+
+func TestIsFullKnowsAFileAtItsLimit(t *testing.T) {
+	c := open(t, filepath.Join(dir(t), "n.db"), Writer)
+	if _, err := c.Exec("PRAGMA max_page_count = 1"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := c.Exec("INSERT INTO note(b) VALUES (?)", strings.Repeat("x", 1<<20))
+	if !IsFull(fmt.Errorf("wrapped: %w", err)) || IsFull(errors.New("disk is full")) || IsFull(nil) {
+		t.Errorf("%v", err)
+	}
+}
+
 // TestHelperKilledMigration kills its own process inside the second file's
 // transaction, after the script ran.
 func TestHelperKilledMigration(t *testing.T) {
@@ -280,4 +396,28 @@ func TestNoDDLInGo(t *testing.T) {
 			t.Errorf("%s: DDL in Go, or not readable (%v)", f, err)
 		}
 	}
+}
+
+func TestAnExistingFileIsNotMade(t *testing.T) {
+	s := first(notes)
+	s.Existing = true
+	d := dir(t)
+	missing, empty := filepath.Join(d, "missing.db"), filepath.Join(d, "empty.db")
+	if _, err := Open(missing, Writer, s); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a missing file: %v", err)
+	}
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(empty, Writer, s); !errors.Is(err, ErrSchemaNone) {
+		t.Errorf("an empty file: %v", err)
+	}
+	if left, _ := os.ReadDir(d); len(left) != 1 {
+		t.Errorf("files were made: %v", left)
+	}
+	p := filepath.Join(d, "n.db")
+	_ = open(t, p, Writer, first(notes)).Close()
+	next := notes
+	next.Existing = true
+	_ = open(t, p, Writer, next).Close()
 }

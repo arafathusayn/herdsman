@@ -1,0 +1,39 @@
+# 0048: How the Cloud keeps its data
+
+Status: accepted
+
+## Context
+
+Herdsman Cloud decides who may see what. A restriction has to hold when the disk is full, when the process is stopped, and it must be possible to do it again on an older copy of the data. The store has to take tables of domains that do not exist yet, without knowing them.
+
+## Decision
+
+**One file, one process.** The data is one SQLite file in `db/cloud.db` of a data folder. The process holds a lock on the folder from before the file is opened, so also through a migration, until its last transaction has ended. A folder is used only when it carries the id of the same installation as the file, which is compared before a migration and before any clean-up. Only init builds a database: a file without a version is refused as it is. The Cloud never makes a new file in place of a lost one.
+
+**Domains own their ports.** `internal/cloud/sqlite` implements them. A domain brings a numbered schema file, an entry for each table, and its queries.
+
+**Links end and are never deleted.** The schema refuses to delete a link, to change one that has ended, and to have two live ones of one kind and pair. A pair that is linked again gets a new generation.
+
+**Purging is a list.** Each table names each of its columns: whose row it is, what is emptied, what a task tool calls it, and what stays. The store does not open when the list and the schema differ. What a purge has marked is refused by triggers that are made from the list. Deleted text is overwritten in the file, and the write-ahead log is emptied behind it. When somebody still reads what was there before, that happens at the end of the reading.
+
+**Room for restrictions.** The file has a limit, 20 GB unless set otherwise. When the limit is set below what is there already, removals still get room, once: the ceiling is stored, and no start raises it. The last part of it, 64 MB, is for restrictions, removals and purges. As much is kept in a file of random bytes, which is deleted when the disk is full. New content is refused until that file is back. The answer to a repeated request changes nothing and is never refused for room.
+
+**Receipts.** Each change of rights, removal and purge is one transaction with its audit entry, its operation id and a numbered receipt. A receipt holds ids only, and a MAC over itself and the one before it. An ordinary write has no way to change links or to purge. The first receipt is made at init, so another key for the MAC is refused from then on. An action works from nothing but the content of its receipt, so that the receipt is enough to do it again.
+
+**No archive yet.** The receipts stay in the same file. They are numbered without a gap from the first one on, so that an archive outside can be added later and begin at number 1. The epoch is there for a later restore: it changes then, and what was issued before does not count any more. Nothing else is prepared.
+
+**Dates never go back.** The installation keeps the latest date that it has written, and each transaction that changes something moves it on. The transaction has one date for all that it writes. That is the time of the clock, or one millisecond after the latest stored date when the clock is not after it. A domain cannot bring another one. So dates tell the order of changes, one link ends before the next one begins, and no change is refused because of a clock. A clock that was far ahead leaves dates that are ahead until the time has caught up. Times that come from elsewhere, and whether something has expired, are the matter of their domains.
+
+**Definitions.** Any installation can write out its projects and repositories, the links between them, and what the list of tables calls their definition, as JSON. No people and no secrets are in it. Nothing here reads it: it is for a person who sets up a new installation by hand.
+
+**An interrupted init** leaves a note in the folder. The next one removes the files that init makes, by their exact names. When there is any other name, it removes nothing.
+
+## Consequences
+
+Two processes cannot share the work, and a second one waits or gives up.
+
+**There is no backup and no restore yet.** When the disk with the data is lost, all of it is lost, and the installation is set up again by hand. The status says so. Whoever keeps the definitions elsewhere has less to do.
+
+A purge writes each page that it empties. When the disk is full, a purge that needs more than the reserve is refused, and a removal still works.
+
+Operation ids and receipts are kept without an end. They are small, and the limit of the file holds for them too.
