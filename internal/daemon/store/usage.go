@@ -269,16 +269,16 @@ type StoredUsageEvent struct {
 // WaitingUsageEvents lists what waits for an organisation, in all of its queues and
 // in the order of Seq. It begins after a Seq, and gives at most limit events.
 func WaitingUsageEvents(c Conn, org string, after int64, limit int) ([]StoredUsageEvent, error) {
-	return usageRows(c, "SELECT seq, endpoint, body FROM usage_outbox WHERE org = ? AND state = 'queued' AND seq > ? ORDER BY seq LIMIT ?", org, after, limit)
+	return storedUsageEvents(c, "SELECT seq, endpoint, body FROM usage_outbox WHERE org = ? AND state = 'queued' AND seq > ? ORDER BY seq LIMIT ?", org, after, limit)
 }
 
 // LatestUsageEvents lists the newest events of an organisation first, whether they
 // wait or not, at most limit of them.
 func LatestUsageEvents(c Conn, org string, limit int) ([]StoredUsageEvent, error) {
-	return usageRows(c, "SELECT seq, endpoint, body FROM usage_outbox WHERE org = ? AND seq > ? ORDER BY seq DESC LIMIT ?", org, 0, limit)
+	return storedUsageEvents(c, "SELECT seq, endpoint, body FROM usage_outbox WHERE org = ? AND seq > ? ORDER BY seq DESC LIMIT ?", org, 0, limit)
 }
 
-func usageRows(c Conn, query, org string, after int64, limit int) ([]StoredUsageEvent, error) {
+func storedUsageEvents(c Conn, query, org string, after int64, limit int) ([]StoredUsageEvent, error) {
 	var out []StoredUsageEvent
 	err := c.Query(query, []any{org, after, max(limit, 0)}, func(r Row) error {
 		out = append(out, StoredUsageEvent{Seq: r.Int64(0), Queue: UsageQueue{Org: org, Endpoint: r.Text(1)}, Body: r.Bytes(2)})
