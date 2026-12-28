@@ -6,7 +6,31 @@ import (
 	"time"
 )
 
-// EndAccess signs a person out everywhere. They may sign in again.
+// SignOut ends the one sign-in that an access or a renewal token came from. Any token that
+// the store still knows does it, also a used one, and with a wrong clock too: nobody
+// gains by an end. Without such a token there is nothing to end, and the answer is the
+// same, so that it tells a stranger nothing. A computer gives its renewal token, which is
+// known until the mark.
+func (s *Service) SignOut(ctx context.Context, token string) error {
+	var family string
+	// It looks first, so that a stranger causes no write.
+	err := s.o.Store.Read(ctx, func(_ context.Context, v View) error {
+		c, _, err := v.Credential(digest(token))
+		family = c.Family
+		return err
+	})
+	if err != nil || family == "" {
+		return err
+	}
+	if err := s.o.Store.Write(ctx, func(_ context.Context, tx Tx) error { return tx.EndFamily(family) }); err != nil {
+		return err
+	}
+	s.open.cut(func(who Subject) bool { return who.family == family })
+	return nil
+}
+
+// EndAccess signs a person out everywhere. They may sign in again. Like every end, it works
+// whatever the clock does.
 func (s *Service) EndAccess(ctx context.Context, id string) error {
 	return s.end(ctx, id, func(context.Context, *Person) error { return nil })
 }
@@ -20,13 +44,18 @@ func (s *Service) Remove(ctx context.Context, id string) error {
 	})
 }
 
-// TakeBack lets a removed person sign in again. Tokens from before do not come back.
+// TakeBack lets a removed person sign in again. Tokens from before do not come back. It
+// needs a clock that is right, and it dates the end anew: that is how an admin helps
+// somebody whose end was dated far ahead by a clock that was wrong from the start.
 func (s *Service) TakeBack(ctx context.Context, id string) error {
 	return s.end(ctx, id, func(_ context.Context, p *Person) error {
 		if p.State != Removed {
 			return ErrNotRemoved
 		}
-		p.State = Active
+		if _, err := s.clock.now(); err != nil {
+			return err
+		}
+		p.State, p.Ended = Active, time.Time{}
 		return nil
 	})
 }
@@ -38,7 +67,7 @@ func (s *Service) Purge(ctx context.Context, id string) error {
 		if p.State != Removed {
 			return ErrNotRemoved
 		}
-		p.Email = ""
+		p.Email, p.EmailFrom = "", time.Time{}
 		return nil
 	})
 }
@@ -47,10 +76,6 @@ func (s *Service) Purge(ctx context.Context, id string) error {
 func (s *Service) end(ctx context.Context, id string, change func(context.Context, *Person) error) error {
 	var generation int64
 	err := s.o.Store.Write(ctx, func(ctx context.Context, tx Tx) error {
-		now, err := s.clock.now()
-		if err != nil {
-			return err
-		}
 		p, ok, err := tx.Person(id)
 		if err != nil {
 			return err
@@ -63,8 +88,10 @@ func (s *Service) end(ctx context.Context, id string, change func(context.Contex
 		}
 		p.Generation++
 		generation = p.Generation
-		if now.After(p.Ended) {
-			p.Ended = now
+		if now, err := s.clock.now(); err == nil {
+			p.end(now)
+		} else {
+			p.Undated = true // It counts all the same. A wrong time would be there for good.
 		}
 		if err := tx.SavePerson(p); err != nil {
 			return err
@@ -91,12 +118,16 @@ func (s *Service) Follow(ctx context.Context, who Subject) (context.Context, con
 	ctx, cancel := context.WithCancel(ctx)
 	f := &following{who: who, cancel: cancel}
 	s.open.add(f)
+	// The mark has a timer of its own, because a question can wait for a busy store.
+	mark := s.clock.at(who.until, cancel)
 	done := func() {
-		s.open.drop(f)
 		cancel()
+		s.open.drop(f)
+		mark()
+		f.askLater(ctx, nil)
 	}
 	// It is on the list first. An end after this question finds it there.
-	if err := s.watch(ctx, who, cancel); err != nil {
+	if err := s.watch(ctx, f); err != nil {
 		done()
 		return nil, nil, err
 	}
@@ -104,15 +135,16 @@ func (s *Service) Follow(ctx context.Context, who Subject) (context.Context, con
 }
 
 // watch asks whether the subject still counts, and again until the context ends.
-func (s *Service) watch(ctx context.Context, who Subject, cancel context.CancelFunc) error {
-	if err := s.o.Store.Read(ctx, func(_ context.Context, v View) error { return s.Confirm(v, who) }); err != nil {
+func (s *Service) watch(ctx context.Context, f *following) error {
+	if err := s.o.Store.Read(ctx, func(_ context.Context, v View) error { return s.Confirm(v, f.who) }); err != nil {
 		return err
 	}
-	// The time as it is, not in whole milliseconds, or the answer would end after it.
-	s.o.Clock.AfterFunc(min(who.until.Sub(s.o.Clock.Now()), askAgain), func() {
-		if ctx.Err() == nil && s.watch(ctx, who, cancel) != nil {
-			cancel()
-		}
+	f.askLater(ctx, func() (stop func()) {
+		return s.o.Clock.AfterFunc(askAgain, func() {
+			if ctx.Err() == nil && s.watch(ctx, f) != nil {
+				f.cancel()
+			}
+		})
 	})
 	return nil
 }
@@ -120,6 +152,20 @@ func (s *Service) watch(ctx context.Context, who Subject, cancel context.CancelF
 type following struct {
 	who    Subject
 	cancel context.CancelFunc
+	mu     sync.Mutex
+	stop   func() // Takes back the next question.
+}
+
+// askLater begins to wait for the next question, or stops waiting when the context ended.
+func (f *following) askLater(ctx context.Context, wait func() (stop func())) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case ctx.Err() == nil:
+		f.stop = wait()
+	case f.stop != nil:
+		f.stop()
+	}
 }
 
 // open is the answers that are open now.

@@ -60,6 +60,9 @@ type Person struct {
 	State     State
 	// Ended is when an admin last ended the access. Older proof does not count.
 	Ended time.Time
+	// Undated says that an end came while nobody knew the time. Nobody enters until it
+	// has got one: the next time that somebody tries.
+	Undated bool
 	// Generation rises with each end, so that a request from before notices it.
 	Generation int64
 }
@@ -67,12 +70,15 @@ type Person struct {
 // Family is one sign-in on one computer, with all tokens that came out of it.
 type Family struct {
 	ID, Person string
-	Client     string
-	Nonce      string
-	Issued     time.Time // When the provider issued the newest proof.
-	Mark       time.Time
-	Saved      time.Time // When it last got tokens.
-	Epoch      string
+	// Computer is a random id that the computer made for itself. It is for the person's
+	// own work and shown to nobody else.
+	Computer string
+	Client   string
+	Nonce    string
+	Issued   time.Time // When the provider issued the newest proof.
+	Mark     time.Time
+	Saved    time.Time // When it last got tokens.
+	Epoch    string
 }
 
 // Kind says what a token is good for.
@@ -120,6 +126,7 @@ const (
 	Reused        Reason = "a renewal token was used twice"
 	PersonRemoved Reason = "the person was removed"
 	AccessEnded   Reason = "the access was ended"
+	EndUndated    Reason = "the access was ended while the clock was wrong; the next proof can count"
 	OlderEpoch    Reason = "it is from before a restore"
 	LaterClock    Reason = "it was made at a later time than it is now"
 	BadProof      Reason = "the provider's token is not right"
@@ -132,10 +139,28 @@ const (
 )
 
 // Refusal is a no. Its text is the same for every reason, because it goes to somebody
-// who may be anybody.
-type Refusal struct{ Reason Reason }
+// who may be anybody. It is either an ErrProofRefused or an ErrNotSignedIn.
+type Refusal struct {
+	Reason Reason
+	proof  bool
+}
 
 func (Refusal) Error() string { return "sign in again" }
+
+// Is says which of the two it is.
+func (r Refusal) Is(target error) bool {
+	return r.proof && target == ErrProofRefused || !r.proof && target == ErrNotSignedIn
+}
+
+// ofProof marks a refusal as one of what came from the provider. The reason alone does
+// not tell: a token of the provider can expire, and so can one of ours.
+func ofProof(err error) error {
+	if no, ok := errors.AsType[Refusal](err); ok {
+		no.proof = true
+		return no
+	}
+	return err
+}
 
 func refuse(r Reason) error { return Refusal{Reason: r} }
 
@@ -151,6 +176,14 @@ var (
 	// ErrUnavailable says that nobody can tell now. It is not a refusal: the same
 	// request can work later.
 	ErrUnavailable = errors.New("the sign-in cannot be checked now")
+	// ErrProofRefused says that the provider's token or the challenge was not taken. It
+	// says nothing about tokens of the Cloud.
+	ErrProofRefused = errors.New("the proof was refused")
+	// ErrNotSignedIn says that the token of the Cloud, or the sign-in that it came from,
+	// does not count.
+	ErrNotSignedIn = errors.New("not signed in")
+	// ErrComputer says that a computer's id has the wrong form.
+	ErrComputer = errors.New("the id of a computer is 22 to 64 letters, digits, hyphens and underscores, made at random")
 	// ErrNoPerson says that there is no such person.
 	ErrNoPerson = errors.New("there is no such person")
 	// ErrNotRemoved says that a person has to be removed first.
@@ -162,6 +195,7 @@ var (
 type Subject struct {
 	person     string
 	family     string // Empty for somebody who may only add usage.
+	computer   string
 	generation int64
 	epoch      string
 	until      time.Time
@@ -169,6 +203,16 @@ type Subject struct {
 
 // Person is the id of the person, or "" for nobody.
 func (s Subject) Person() string { return s.person }
+
+// Computer is the id of the computer that the person signed in on. It is "" for somebody
+// who may only add usage: a token of the provider names no computer.
+func (s Subject) Computer() string { return s.computer }
+
+// String keeps the computer out of a log.
+func (s Subject) String() string { return s.person }
+
+// GoString does the same for %#v.
+func (s Subject) GoString() string { return s.person }
 
 // OnlyAddsUsage says that the subject may add their own usage and nothing else.
 func (s Subject) OnlyAddsUsage() bool { return s.family == "" }

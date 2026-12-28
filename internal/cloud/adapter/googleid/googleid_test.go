@@ -167,7 +167,7 @@ func TestClaims(t *testing.T) {
 		{"V6 an end that is no time", object{"exp": 1e300}, people.BadProof},
 		{"V6 an end as text", object{"exp": "4000000000"}, people.BadProof},
 		{"V7 issued inside the tolerance", object{"iat": at(people.Tolerance)}, ""},
-		{"V7 issued in the future", object{"iat": at(people.Tolerance + time.Second)}, people.BadProof},
+		{"V7 issued in the future", object{"iat": at(people.Tolerance + time.Second), "hd": "example.com"}, people.OtherDomain},
 		{"V7 no time of issue", object{"iat": nil}, people.BadProof},
 		{"V7 a negative time of issue", object{"iat": -1}, people.BadProof},
 		{"V12 no subject", object{"sub": nil}, people.BadProof},
@@ -208,6 +208,17 @@ func TestClaims(t *testing.T) {
 func respell(s string) string {
 	const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 	return s[:len(s)-1] + string(letters[strings.IndexByte(letters, s[len(s)-1])^1])
+}
+
+// Google signed a token of the future, so our clock is behind. That is no fault of the
+// person, whose computer would stop sending after a refusal.
+func TestV7AWrongClockOfOursIsNoRefusal(t *testing.T) {
+	now := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	token := sign(key, nil, claims(now.Add(people.Tolerance+time.Second), nil))
+	proof, err := verifier(t, newGoogle(), desktop, func() time.Time { return now }).Verify(ctx, token)
+	if !errors.Is(err, people.ErrClock) || !errors.Is(err, people.ErrUnavailable) || proof != (people.Proof{}) {
+		t.Errorf("%+v, %v", proof, err)
+	}
 }
 
 func TestSignatures(t *testing.T) {
@@ -576,6 +587,9 @@ func TestWithTheRules(t *testing.T) {
 		w.OK(err)
 		_, err = w.Extend(ctx, have.Renewal, stale)
 		w.Refused(err, people.OldProof)
+		if !errors.Is(err, people.ErrProofRefused) {
+			t.Error(err)
+		}
 		if !have.Mark.Equal(first) {
 			t.Errorf("the mark moved without a fresh proof: %v", have.Mark)
 		}
@@ -598,6 +612,32 @@ func TestWithTheRules(t *testing.T) {
 		w.Clock.Add(second.Sub(w.Clock.Now()))
 		_, err = w.Renew(ctx, have.Renewal)
 		w.Refused(err, people.PastMark)
+	})
+	t.Run("a wrong clock of ours is an outage at an extension and for usage", func(t *testing.T) {
+		for name, off := range map[string]time.Duration{"behind": -2 * time.Minute, "ahead": 3 * time.Hour} {
+			for _, restart := range []bool{false, true} {
+				if restart && name == "ahead" {
+					continue // The token looks as if it had ended, and nothing says otherwise.
+				}
+				w, _ := start(t)
+				challenge := w.Challenge()
+				have, err := w.Exchange(ctx, challenge, sign(key, nil, claims(w.Clock.Now(), object{"nonce": w.Home.Nonce(challenge)})))
+				w.OK(err)
+				w.Clock.Add(time.Hour)
+				token := sign(key, nil, claims(w.Clock.Now(), nil))
+				w.Clock.Correct(off)
+				if restart {
+					w.Restart(w.Fixture)
+				}
+				_, atExtend := w.Extend(ctx, have.Renewal, token)
+				_, atUsage := w.AuthenticateUsage(ctx, token)
+				for _, err := range []error{atExtend, atUsage} {
+					if !errors.Is(err, people.ErrClock) || people.ReasonOf(err) != "" {
+						t.Errorf("%s: %v (%s)", name, err, people.ReasonOf(err))
+					}
+				}
+			}
+		}
 	})
 	t.Run("V11 a token of the web client", func(t *testing.T) {
 		w, _ := start(t)

@@ -36,9 +36,9 @@ func Contract(t *testing.T, open Open) {
 		}
 	}
 	ann := people.Person{ID: "p1", Identity: people.Identity{Issuer: "i", Subject: "ann"}, Email: "a@x", EmailFrom: at.Add(-time.Minute), State: people.Active}
-	bob := people.Person{ID: "p2", Identity: people.Identity{Issuer: "i", Subject: "bob"}, Email: "b@x", State: people.Removed, Ended: at, Generation: 7}
+	bob := people.Person{ID: "p2", Identity: people.Identity{Issuer: "i", Subject: "bob"}, Email: "b@x", State: people.Removed, Ended: at, Undated: true, Generation: 7}
 	family := func(id, person string, mark time.Time) people.Family {
-		return people.Family{ID: id, Person: person, Client: "c", Nonce: "n", Issued: at.Add(-time.Hour), Mark: mark, Saved: at.Add(-time.Second), Epoch: "e"}
+		return people.Family{ID: id, Person: person, Computer: "computer of " + id, Client: "c", Nonce: "n", Issued: at.Add(-time.Hour), Mark: mark, Saved: at.Add(-time.Second), Epoch: "e"}
 	}
 	token := func(n byte, of string, kind people.Kind, expires time.Time) people.Credential {
 		return people.Credential{Digest: people.Digest{n, 0, 255}, Family: of, Kind: kind, Expires: expires}
@@ -72,13 +72,19 @@ func Contract(t *testing.T, open Open) {
 	}
 
 	t.Run("an empty store has nothing", func(t *testing.T) {
-		read(t, open(t)().Store, func(v people.View) {
+		reopen := open(t)
+		var since time.Time
+		read(t, reopen().Store, func(v people.View) {
+			i, _ := v.Installation()
+			since = i.Since
+		})
+		read(t, reopen().Store, func(v people.View) {
 			i, err := v.Installation()
 			_, p, err1 := v.Person("p1")
 			_, by, err2 := v.PersonBy(ann.Identity)
 			_, f, err3 := v.Family("f1")
 			_, c, err4 := v.Credential(people.Digest{})
-			if i.Epoch == "" || i.FirstAdmin != "" || p || by || f || c || errors.Join(err, err1, err2, err3, err4) != nil {
+			if !i.Since.Equal(since) || i.Since.IsZero() != since.IsZero() || i.Epoch == "" || i.FirstAdmin != "" || p || by || f || c || errors.Join(err, err1, err2, err3, err4) != nil {
 				t.Error(i, p, by, f, c, err, err1, err2, err3, err4)
 			}
 		})
@@ -278,8 +284,8 @@ func days(t *testing.T, open Open) {
 			}
 			return err
 		}))
-		if w.Who(got).Person() != who {
-			t.Error("it is somebody else")
+		if now := w.Who(got); now.Person() != who || now.Computer() != Computer {
+			t.Error("it is somebody else, or another computer", now.Computer())
 		}
 	}
 	check()
@@ -339,6 +345,31 @@ func races(t *testing.T, open Open) {
 		}
 		if n != 1 {
 			t.Errorf("%d renewals worked", n)
+		}
+	})
+	t.Run("a sign-out during a renewal and an extension", func(t *testing.T) {
+		for range 20 {
+			w := NewWorld(t, open(t)())
+			old := w.SignIn("ann")
+			w.Clock.Add(time.Minute)
+			token := w.Google.Token(w.Proof("ann", ""))
+			got, errs := make([]people.Tokens, 4), make([]error, 4)
+			together(4, func(i int) {
+				switch i {
+				case 0:
+					got[i], errs[i] = w.Renew(ctx, old.Renewal)
+				case 1:
+					got[i], errs[i] = w.Extend(ctx, old.Renewal, token)
+				default:
+					errs[i] = w.SignOut(ctx, old.Renewal)
+				}
+			})
+			w.OK(errors.Join(errs[2], errs[3]))
+			for _, tokens := range append(got, old) {
+				if _, err := w.Authenticate(ctx, tokens.Access); err == nil {
+					t.Fatal("a token lives on after the sign-out")
+				}
+			}
 		}
 	})
 	t.Run("two first admins", func(t *testing.T) {
@@ -447,6 +478,18 @@ func faults(t *testing.T, open Open) {
 		"usage of somebody new": {7, nil, func(w *World) (func() error, func()) {
 			token := w.Google.Token(w.Proof("ann", ""))
 			return func() error { return noSubject(w.AuthenticateUsage(ctx, token)) }, func() {}
+		}},
+		"sign out": {4, nil, func(w *World) (func() error, func()) {
+			start := w.SignIn("ann")
+			return func() error {
+				err := w.SignOut(ctx, start.Renewal)
+				if err == nil {
+					if _, err := w.Authenticate(ctx, start.Access); err == nil {
+						t.Error("the sign-in goes on")
+					}
+				}
+				return err
+			}, func() { w.Who(start) }
 		}},
 		"end access": {4, []string{stopNote}, ending((*people.Service).EndAccess)},
 		"remove":     {4, []string{stopNote}, ending((*people.Service).Remove)},

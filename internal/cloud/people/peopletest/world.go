@@ -45,22 +45,40 @@ type Clock struct {
 }
 
 type timer struct {
-	due time.Duration
-	fn  func()
+	due     time.Duration
+	fn      func()
+	stopped *bool
 }
 
 // Now implements people.Clock.
 func (c *Clock) Now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.now }
 
+// Elapsed implements people.Clock.
+func (c *Clock) Elapsed() time.Duration { c.mu.Lock(); defer c.mu.Unlock(); return c.passed }
+
 // AfterFunc implements people.Clock.
-func (c *Clock) AfterFunc(d time.Duration, fn func()) {
+func (c *Clock) AfterFunc(d time.Duration, fn func()) func() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.timers = append(c.timers, timer{due: c.passed + d, fn: fn})
+	stopped := new(bool)
+	c.timers = append(c.timers, timer{due: c.passed + d, fn: fn, stopped: stopped})
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.timers = slices.DeleteFunc(c.timers, func(t timer) bool { return t.stopped == stopped })
+	}
 }
 
+// Waiting is how many timers there are.
+func (c *Clock) Waiting() int { c.mu.Lock(); defer c.mu.Unlock(); return len(c.timers) }
+
 // Add lets time pass.
-func (c *Clock) Add(d time.Duration) {
+func (c *Clock) Add(d time.Duration) { c.add(d, func(fn func()) { fn() }) }
+
+// AddBusy lets time pass while what is due can hang. It waits for nothing.
+func (c *Clock) AddBusy(d time.Duration) { c.add(d, func(fn func()) { go fn() }) }
+
+func (c *Clock) add(d time.Duration, call func(func())) {
 	c.mu.Lock()
 	end := c.passed + d
 	for {
@@ -79,7 +97,7 @@ func (c *Clock) Add(d time.Duration) {
 			c.now, c.passed = c.now.Add(t.due-c.passed), t.due
 		}
 		c.mu.Unlock()
-		t.fn()
+		call(t.fn)
 		c.mu.Lock()
 	}
 	c.now, c.passed = c.now.Add(end-c.passed), end
@@ -196,6 +214,7 @@ const (
 	Issuer     = "https://accounts.example"
 	Client     = "client-1"
 	FirstEmail = "first@example.org"
+	Computer   = "computer-0123456789abcdef"
 )
 
 // World is a Cloud with everything around it.
@@ -210,6 +229,7 @@ type World struct {
 	Verifier people.Verifier
 	Fixture  Fixture
 	Home     origin.Address
+	Computer string // The one that Exchange is for.
 }
 
 // NewWorld makes a world on a store. It is the year 2030 there.
@@ -219,7 +239,7 @@ func NewWorld(t testing.TB, on Fixture) *World {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &World{T: t, Clock: &Clock{now: time.Date(2030, 1, 2, 3, 4, 5, 678_900_000, time.UTC)}, Google: &Provider{}, Around: &Around{}, Home: home}
+	w := &World{T: t, Clock: &Clock{now: time.Date(2030, 1, 2, 3, 4, 5, 678_900_000, time.UTC)}, Google: &Provider{}, Around: &Around{}, Home: home, Computer: Computer}
 	w.Verifier = w.Google
 	w.Restart(on)
 	return w
@@ -248,6 +268,11 @@ func (w *World) Challenge() string {
 	challenge, err := w.Service.Challenge()
 	w.OK(err)
 	return challenge
+}
+
+// Exchange finishes a sign-in on the computer of the world.
+func (w *World) Exchange(ctx context.Context, challenge, token string) (people.Tokens, error) {
+	return w.Service.Exchange(ctx, challenge, token, w.Computer)
 }
 
 // Confirm asks as a use case does before it writes.

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"strings"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/origin"
@@ -30,6 +31,14 @@ func newSecret(prefix string) string {
 
 func newID(kind string) string {
 	return kind + "_" + base64.RawURLEncoding.EncodeToString(random(16))
+}
+
+// isComputer checks the form of an id that a computer made. 22 letters hold 128 random
+// bits. Nobody can see whether they are random, but a name or an email does not pass.
+func isComputer(id string) bool {
+	return len(id) >= 22 && len(id) <= 64 && !strings.ContainsFunc(id, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '_'
+	})
 }
 
 func digest(secret string) Digest { return sha256.Sum256([]byte(secret)) }

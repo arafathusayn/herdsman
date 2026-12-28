@@ -86,7 +86,8 @@ func (v *Verifier) Verify(ctx context.Context, token string) (people.Proof, erro
 		return people.Proof{}, people.Refusal{Reason: people.Expired}
 	}
 	if issued.After(now.Add(people.Tolerance)) {
-		return people.Proof{}, bad
+		// Google signed it, so it is our clock that is behind.
+		return people.Proof{}, people.ErrClock
 	}
 	return people.Proof{Identity: people.Identity{Issuer: Issuer, Subject: c.Subject}, Email: c.Email, Client: v.client,
 		Nonce: c.Nonce, Issued: issued, Expires: expires}, nil

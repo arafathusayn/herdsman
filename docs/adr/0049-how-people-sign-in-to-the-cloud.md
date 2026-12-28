@@ -16,6 +16,12 @@ A Cloud belongs to one organisation, and its people have Google Workspace accoun
 
 **Everything ends at the mark**, 24 hours after Google last vouched for the person. A new ID token of the same person and client moves it, together with a live renewal token. It has to be newer than the last one and at most 5 minutes old.
 
+**A sign-in belongs to one computer.** The computer makes a random id for itself and sends it with the exchange. The id stays until the end of the sign-in, and no renewal can change it. The person's own repeats and usage need it, and nobody else sees it.
+
+**A sign-out ends one sign-in.** Any of its tokens that the store still knows does it. The answer is the same when there was nothing to end.
+
+**A refusal is one of two.** Either Google's token or the challenge was not taken, or the token of the Cloud does not count. In the first case a renewal token stays good. More than that stands only in the log.
+
 **The ID token of a usage report only adds usage.** It makes no session and no admin.
 
 **An admin can end somebody's access, remove them, or purge them.** Each request reads the stored state, so an end counts from the next request on. A request that began before asks once more in the transaction that writes its result. Open answers are cut. A removed person stays as a row, and that row refuses them. What others write for an end or for the first admin is in the same transaction.
@@ -26,7 +32,9 @@ An end is compared with the time of the challenge at a sign-in, which is our own
 
 **A restore starts another epoch.** The store makes a random text for it, because the same copy can be restored twice. Sign-ins of another epoch do not count, and neither does what Google issued before the epoch began. The rules here only read the epoch.
 
-**The clock never goes back here.** After a correction of up to a minute the time stands still. After a larger one every question gets "unavailable" until the clock has caught up or the process has started again. After a start, a sign-in that last got tokens more than a minute later than now does not count. An open answer is checked again each minute.
+**The time here is the time of day at the start of the process, and what has elapsed since.** Nobody can set what has elapsed. The time of day must agree with it to within a minute, however many small differences it took. Otherwise nobody knows the time, and everything that lets somebody in answers "unavailable". An open answer has a timer of its own for the mark, and is checked again each minute.
+
+**An end works with any clock.** If nobody knows the time, the end counts at once, but it gets no date, because a wrong one would stay. It gets its date from the first proof that comes when the time is known again. That proof is refused, and a newer one counts.
 
 `internal/cloud/people` has these rules and names what it needs: the check of a token, the store, the rights and the waiting work. `peopletest.Contract` is what every store has to pass. `internal/cloud/adapter/googleid` checks Google's tokens. The check of the signature is in `internal/idtoken`, which the daemon's sign-in uses too. What a token has to say stays apart: the daemon takes any provider, one spelling, and `email_verified` only as a boolean.
 
@@ -49,6 +57,12 @@ Two processes on one store would not accept each other's challenges, and an end 
 
 A usage report with a token from before a sign-out everywhere, or from the minute after it, is refused until the computer has a newer one.
 
-The mark is a promise in the time of the server. If the clock is set back while the Cloud is off, a sign-in that got no tokens for a while can gain up to that much. If the clock was ahead when an admin ended somebody's access, that person cannot sign in before that time comes.
+When the clock was set or the machine slept for more than a minute, the Cloud answers "unavailable" until the clock agrees again or the process starts anew. Whoever runs it corrects the clock first and then restarts it.
+
+If the clock is set back while the Cloud is off, a sign-in can last longer than 24 hours by as much. A sign-in that last got tokens more than a minute later than the new time does not count.
+
+If the clock was wrong when the process started, nothing shows it. An end can then get a date that is far ahead, and that person cannot sign in. An admin corrects the clock, restarts the Cloud, removes the person and takes them back. Taking back dates the end anew. Nothing else ever makes an end earlier.
+
+A token of Google from the future means that our clock is behind, so it gets "unavailable" and no refusal. With a clock that is ahead from the start, a good token looks as if it had expired.
 
 The shown email is the one of Google's newest token, not of the last one that arrived.
