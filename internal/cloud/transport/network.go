@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-var errNotPublic = errors.New("the name of the tool leads to an address that is not public")
+var errNotPublic = errors.New("the tool leads to an address or port that is not public")
 
 // network finds and reaches the hosts of the tools. Only tests of this package can set its
 // fields: no caller, setting or variable of the environment reaches them.
@@ -29,7 +29,8 @@ func publicNetwork() network {
 }
 
 // client makes connections of its own. A kept one is good for questions only: a tool can
-// close it while a request is on its way, and then nobody knows whether that arrived.
+// close it while a request is on its way, and then nobody knows whether that arrived. The
+// library then sends a question again by itself, which the tool can count twice.
 func (n network) client(keep bool) *http.Transport {
 	protocols := new(http.Protocols)
 	// With HTTP/2, the library may send a request again, and can log its headers.
@@ -41,7 +42,7 @@ func (n network) client(keep bool) *http.Transport {
 		TLSHandshakeTimeout:    10 * time.Second,
 		DisableKeepAlives:      !keep,
 		DisableCompression:     true, // A small answer could become a very large one.
-		MaxIdleConnsPerHost:    openPerConnection,
+		MaxIdleConnsPerHost:    openPerPayer,
 		IdleConnTimeout:        time.Minute,
 		MaxResponseHeaderBytes: 64 << 10,
 		Protocols:              protocols,
@@ -52,8 +53,8 @@ func (n network) client(keep bool) *http.Transport {
 // it has checked. So a name that leads elsewhere a moment later changes nothing.
 func (n network) dial(ctx context.Context, _, address string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
-	if err != nil {
-		return nil, err
+	if err != nil || port != "443" {
+		return nil, errNotPublic
 	}
 	found, err := n.lookup(ctx, "ip", host)
 	if err != nil {

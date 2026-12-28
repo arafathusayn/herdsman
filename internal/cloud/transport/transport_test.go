@@ -93,11 +93,21 @@ func example() Tool {
 	}
 }
 
+func read(r *http.Request) string {
+	body, _ := io.ReadAll(r.Body)
+	return string(body)
+}
+
+// sentNow does what the library does when it has a connection.
+func sentNow(r *http.Request) {
+	httptrace.ContextClientTrace(r.Context()).GotConn(httptrace.GotConnInfo{})
+}
+
 func place() vault.Place { return vaulttest.Place(1, vault.API) }
 
 func (w *world) send(operation string, vars map[string]string) (Answer, error) {
 	w.t.Helper()
-	turn, err := w.transport.Reserve(w.t.Context(), place(), operation)
+	turn, err := w.transport.Reserve(w.t.Context(), place(), "payer", operation)
 	if err != nil {
 		return Answer{}, err
 	}
@@ -156,7 +166,7 @@ func TestWhatAManifestDoesNotOfferIsNotSent(t *testing.T) {
 		p         vault.Place
 		operation string
 	}{"operation": {place(), "task.delete"}, "tool": {other, "task.read"}, "purpose": {hook, "task.read"}} {
-		if _, err := w.transport.Reserve(t.Context(), c.p, c.operation); !errors.Is(err, ErrNothing) || strings.Contains(err.Error(), c.operation) {
+		if _, err := w.transport.Reserve(t.Context(), c.p, "payer", c.operation); !errors.Is(err, ErrNothing) || !strings.Contains(err.Error(), "no manifest offers it") || strings.Contains(err.Error(), c.operation) {
 			t.Errorf("another %s: %v", name, err)
 		}
 	}
@@ -165,7 +175,7 @@ func TestWhatAManifestDoesNotOfferIsNotSent(t *testing.T) {
 		"a long id": {"id": strings.Repeat("a", 21)}, "an unknown variable": {"id": "T1", "host": "evil.example"}, "a page that is no number": {"id": "T1", "page": "1&x=y"}, "a page with zeros": {"id": "T1", "page": "01"},
 	} {
 		_, err := w.send("task.read", vars)
-		if !errors.Is(err, ErrNothing) || errors.Is(err, ErrUnclear) {
+		if !errors.Is(err, ErrNothing) || errors.Is(err, ErrUnclear) || !strings.Contains(err.Error(), "value for") {
 			t.Errorf("%s: %v", name, err)
 		}
 		for _, v := range vars {
@@ -178,15 +188,18 @@ func TestWhatAManifestDoesNotOfferIsNotSent(t *testing.T) {
 		"text for a list": {"add": "1"}, "null for a list": {"add": "null"}, "null in a list": {"add": "[null]"}, "texts for numbers": {"add": `["1"]`}, "two lists": {"add": "[1][2]"}, "no UTF-8": {"name": "\xff"},
 	} {
 		vars["id"] = "T1"
-		if _, err := w.send("task.update", vars); !errors.Is(err, ErrNothing) {
+		if _, err := w.send("task.update", vars); !errors.Is(err, ErrNothing) || !strings.Contains(err.Error(), "wrong value for") {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if _, err := w.send("graph.read", nil); !errors.Is(err, ErrNothing) {
+	if _, err := w.send("graph.read", nil); !errors.Is(err, ErrNothing) || !strings.Contains(err.Error(), "no value for") {
 		t.Error("a missing value:", err)
 	}
 	if n := asked.Load(); n != 0 {
 		t.Errorf("%d requests left", n)
+	}
+	if _, err := w.send("task.read", id); err != nil || asked.Load() != 1 {
+		t.Error("a right request does not arrive, so this test shows nothing:", err)
 	}
 }
 
@@ -264,6 +277,10 @@ func (t *Tool) edit(change func(*Operation)) {
 func TestAnUnclearEndIsNotAFailure(t *testing.T) {
 	hang := make(chan struct{})
 	defer close(hang)
+	what := map[string]string{
+		"no answer": "connection to the tool failed", "half an answer": "connection to the tool failed", "500": "status 500", "504": "status 504", "408": "status 408",
+		"another place, 302": "status 302", "another place, 308": "status 308", "a compressed answer": "compressed", "an endless answer": "too long", "an answer with a key": "repeats the key",
+	}
 	for name, answer := range map[string]http.HandlerFunc{
 		"no answer": func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) },
 		"half an answer": func(rw http.ResponseWriter, _ *http.Request) {
@@ -290,14 +307,17 @@ func TestAnUnclearEndIsNotAFailure(t *testing.T) {
 			var asked atomic.Int32
 			w := start(t, example(), func(rw http.ResponseWriter, r *http.Request) { asked.Add(1); answer(rw, r) })
 			_, err := w.send("task.update", id)
-			if !errors.Is(err, ErrUnclear) || errors.Is(err, ErrNothing) {
+			if !errors.Is(err, ErrUnclear) || errors.Is(err, ErrNothing) || !strings.Contains(err.Error(), what[name]) {
 				t.Errorf("a change: %v", err)
 			}
 			if n := asked.Load(); n != 1 {
 				t.Errorf("the change was sent %d times", n)
 			}
-			if _, err := w.send("task.read", id); !errors.Is(err, ErrNothing) || errors.Is(err, ErrUnclear) {
+			if _, err := w.send("task.read", id); !errors.Is(err, ErrNothing) || errors.Is(err, ErrUnclear) || !strings.Contains(err.Error(), what[name]) {
 				t.Errorf("a question: %v", err)
+			}
+			if asked.Load() < 2 {
+				t.Error("the question did not arrive")
 			}
 			if strings.Contains(fmt.Sprint(err), "evil") {
 				t.Error("the error repeats what the tool said:", err)
@@ -339,6 +359,10 @@ func TestAChangeNeverUsesAnOldConnection(t *testing.T) {
 func TestWhatNeverLeftChangedNothing(t *testing.T) {
 	var asked atomic.Int32
 	w := start(t, example(), func(http.ResponseWriter, *http.Request) { asked.Add(1) })
+	// Without this, a dead connection would pass as well.
+	if _, err := w.send("task.update", id); err != nil || asked.Swap(0) != 1 {
+		t.Fatal(err)
+	}
 	w.keyErr = vault.ErrNone
 	if _, err := w.send("task.update", id); !errors.Is(err, ErrNothing) || !errors.Is(err, vault.ErrNone) {
 		t.Error("without a key:", err)
@@ -353,13 +377,13 @@ func TestWhatNeverLeftChangedNothing(t *testing.T) {
 	if _, err := w.send("task.update", id); !errors.Is(err, ErrNothing) {
 		t.Error("with a certificate that nobody trusts:", err)
 	}
-	if asked.Load() != 0 {
-		t.Error("something was sent")
+	if asked.Load() != 0 || len(w.dialed) != 2 {
+		t.Error("something was sent, or not even tried:", w.dialed)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	for range 20 { // A free slot must not win by chance.
-		if _, err := w.transport.Reserve(ctx, place(), "task.update"); !errors.Is(err, ErrNothing) || !errors.Is(err, context.Canceled) {
+		if _, err := w.transport.Reserve(ctx, place(), "payer", "task.update"); !errors.Is(err, ErrNothing) || !errors.Is(err, context.Canceled) {
 			t.Fatal("a caller who is gone got a turn:", err)
 		}
 	}
@@ -368,7 +392,7 @@ func TestWhatNeverLeftChangedNothing(t *testing.T) {
 func TestATurnIsForOneRequest(t *testing.T) {
 	var asked atomic.Int32
 	w := start(t, example(), func(http.ResponseWriter, *http.Request) { asked.Add(1) })
-	turn, err := w.transport.Reserve(t.Context(), place(), "task.update")
+	turn, err := w.transport.Reserve(t.Context(), place(), "payer", "task.update")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,7 +410,7 @@ func TestACallerCanStop(t *testing.T) {
 	w := start(t, example(), func(http.ResponseWriter, *http.Request) { arrived <- struct{}{}; <-end })
 	defer close(end)
 	for operation, want := range map[string]error{"task.update": ErrUnclear, "task.read": ErrNothing} {
-		turn, err := w.transport.Reserve(t.Context(), place(), operation)
+		turn, err := w.transport.Reserve(t.Context(), place(), "payer", operation)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -409,14 +433,14 @@ func TestASilentToolEnds(t *testing.T) {
 					t.Fatal(err)
 				}
 				transport.change = roundTrip(func(r *http.Request) (*http.Response, error) {
-					httptrace.ContextClientTrace(r.Context()).GotConn(httptrace.GotConnInfo{})
+					sentNow(r)
 					if !drops {
 						<-r.Context().Done()
 						return nil, r.Context().Err()
 					}
 					return &http.Response{StatusCode: 200, Body: io.NopCloser(dripping{r.Context()})}, nil
 				})
-				turn, err := transport.Reserve(t.Context(), place(), "task.update")
+				turn, err := transport.Reserve(t.Context(), place(), "payer", "task.update")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -494,7 +518,7 @@ func TestANameThatChangesBetweenCheckAndConnection(t *testing.T) {
 	if n := w.lookups.Load(); n != 1 || len(w.dialed) != 1 || w.dialed[0] != "8.8.8.8:443" {
 		t.Errorf("asked %d times, connected to %v", n, w.dialed)
 	}
-	if _, err := w.send("task.update", id); !errors.Is(err, ErrNothing) || len(w.dialed) != 1 {
+	if _, err := w.send("task.update", id); !errors.Is(err, ErrNothing) || !strings.Contains(err.Error(), "not public") || len(w.dialed) != 1 {
 		t.Errorf("the second one: %v, connected to %v", err, w.dialed)
 	}
 }
@@ -555,7 +579,7 @@ func TestATraceOfTheCallerSeesNoKey(t *testing.T) {
 		WroteHeaderField: func(key string, values []string) { fmt.Fprintln(&seen, key, values) },
 		Got1xxResponse:   func(int, textproto.MIMEHeader) error { return nil },
 	})
-	turn, err := w.transport.Reserve(ctx, place(), "task.read")
+	turn, err := w.transport.Reserve(ctx, place(), "payer", "task.read")
 	if err != nil {
 		t.Fatal(err)
 	}

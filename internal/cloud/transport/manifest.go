@@ -72,7 +72,7 @@ const (
 	Wholes
 )
 
-// Limit is how much a tool takes from one connection.
+// Limit is how much a tool takes from one payer.
 type Limit struct {
 	// Most is allowed in each stretch of the length Per, until the tool says another
 	// number.
@@ -86,9 +86,9 @@ type Limit struct {
 	Milliseconds       bool
 }
 
-func (l Limit) cost(o Operation) int {
+func (l Limit) cost(o Operation) int64 {
 	if l.Points {
-		return o.Points
+		return int64(o.Points)
 	}
 	return 1
 }
@@ -99,6 +99,35 @@ var (
 	pathPart   = regexp.MustCompile(`^([A-Za-z0-9_.-]+|\{[a-z_]+\})$`)
 	idValue    = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 )
+
+// clone copies a manifest, so that whoever built it cannot change what was checked.
+func (t Tool) clone() Tool {
+	t.Limits = slices.Clone(t.Limits)
+	t.Operations = maps.Clone(t.Operations)
+	for name, o := range t.Operations {
+		o.Query, o.Vars, o.Body = maps.Clone(o.Query), maps.Clone(o.Vars), copyBody(o.Body)
+		t.Operations[name] = o
+	}
+	return t
+}
+
+func copyBody(v any) any {
+	switch v := v.(type) {
+	case []any:
+		items := make([]any, len(v))
+		for i, e := range v {
+			items[i] = copyBody(e)
+		}
+		return items
+	case map[string]any:
+		fields := make(map[string]any, len(v))
+		for key, e := range v {
+			fields[key] = copyBody(e)
+		}
+		return fields
+	}
+	return v // A plain value, or something that check refuses.
+}
 
 // check finds mistakes in a manifest at the start instead of at the first request.
 func (t Tool) check() error {
@@ -133,7 +162,7 @@ func (o Operation) check(limits []Limit) error {
 		return errors.New("it has no known method")
 	}
 	for _, l := range limits {
-		if c := l.cost(o); c <= 0 || c > l.Most {
+		if c := l.cost(o); c <= 0 || c > int64(l.Most) {
 			return errors.New("it costs nothing, or more than a limit ever allows")
 		}
 	}

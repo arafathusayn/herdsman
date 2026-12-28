@@ -80,7 +80,7 @@ type Transport struct {
 	ask, change http.RoundTripper
 }
 
-// New checks the manifests and makes a Transport for them.
+// New copies and checks the manifests, and makes a Transport for them.
 func New(keys Keys, tools ...Tool) (*Transport, error) {
 	return newTransport(publicNetwork(), keys, tools...)
 }
@@ -88,6 +88,7 @@ func New(keys Keys, tools ...Tool) (*Transport, error) {
 func newTransport(n network, keys Keys, tools ...Tool) (*Transport, error) {
 	t := &Transport{keys: keys, tools: map[string]Tool{}, budgets: newBudgets(), now: time.Now, ask: n.client(true), change: n.client(false)}
 	for _, tool := range tools {
+		tool = tool.clone()
 		if err := tool.check(); err != nil {
 			return nil, err
 		}
@@ -107,13 +108,18 @@ type Turn struct {
 	name   string
 	what   Operation
 	budget *budget
+	taken  turn
 	used   atomic.Bool
 }
 
-// Reserve takes one request out of what the connection may ask of its tool. It waits while
-// too many are open, and fails at once with ErrLimited when the tool takes no more for now.
-// So a caller waits first, then checks the person's rights, and then sends.
-func (t *Transport) Reserve(ctx context.Context, p vault.Place, operation string) (*Turn, error) {
+// Reserve takes one request out of what a payer may ask of a tool. It waits while too many
+// are open, for as long as a request may take. It fails at once with ErrLimited when the
+// tool takes no more for now. So a caller waits first, then checks the person's rights, and
+// then sends.
+//
+// payer names whose allowance it is, for the tool of p: the connection, or the person in a
+// tool that counts all keys of one person together.
+func (t *Transport) Reserve(ctx context.Context, p vault.Place, payer, operation string) (*Turn, error) {
 	tool, ok := t.tools[p.Tool]
 	o, offered := tool.Operations[operation]
 	if !ok || !offered || p.Purpose != vault.API {
@@ -121,11 +127,17 @@ func (t *Transport) Reserve(ctx context.Context, p vault.Place, operation string
 		return nil, &Error{Operation: "an unknown operation", what: "no manifest offers it", causes: []error{ErrNothing}}
 	}
 	u := &Turn{t: t, place: p, tool: tool, name: operation, what: o}
-	var err error
-	if u.budget, err = t.budgets.enter(ctx, t.now(), p.Tool+" "+p.Connection, tool.Limits); err != nil {
-		return nil, u.fail("the caller went away", ErrNothing, err)
+	if payer == "" {
+		return nil, u.fail("nobody was named whose allowance it is", ErrNothing)
 	}
-	if until, ok := t.budgets.take(u.budget, t.now(), tool.Limits, o); !ok {
+	ctx, cancel := context.WithTimeout(ctx, timeLimit)
+	defer cancel()
+	var err error
+	if u.budget, err = t.budgets.enter(ctx, t.now(), account{p.Tool, payer}, tool.Limits); err != nil {
+		return nil, u.fail("no place became free, or the caller went away", ErrNothing, err)
+	}
+	var until time.Time
+	if u.taken, until, ok = t.budgets.take(u.budget, t.now(), tool.Limits, o); !ok {
 		t.budgets.leave(u.budget)
 		return nil, u.limited(0, until)
 	}
@@ -139,10 +151,10 @@ func (u *Turn) Drop() {
 	}
 }
 
-// end gives the turn back and says when the connection may ask again.
+// end gives the turn back and says when the payer may ask again.
 func (u *Turn) end(answer *http.Response, sent bool) time.Time {
 	defer u.t.budgets.leave(u.budget)
-	return u.t.budgets.finish(u.budget, u.t.now(), u.tool.Limits, u.what, answer, sent)
+	return u.t.budgets.finish(u.budget, u.t.now(), u.tool.Limits, u.what, u.taken, answer, sent)
 }
 
 func (u *Turn) fail(what string, causes ...error) *Error {
@@ -170,6 +182,8 @@ func (u *Turn) Send(ctx context.Context, vars map[string]string) (Answer, error)
 		}
 	}()
 
+	ctx, cancel := context.WithTimeout(ctx, timeLimit)
+	defer cancel()
 	to, body, err := u.what.render(u.tool.Host, vars)
 	if err != nil {
 		return Answer{}, u.fail(err.Error(), ErrNothing)
@@ -178,8 +192,8 @@ func (u *Turn) Send(ctx context.Context, vars map[string]string) (Answer, error)
 	if err != nil {
 		return Answer{}, u.fail("the key of the connection cannot be used", ErrNothing, err)
 	}
-	ctx, cancel := context.WithTimeout(quiet{ctx}, timeLimit)
-	defer cancel()
+	// The store of the keys can need the values of ctx. The library must not get them.
+	ctx = quiet{ctx}
 	trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { sent.Store(true) }}
 	request, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), u.what.Method, to.String(), bytes.NewReader(body))
 	if err != nil {
@@ -195,6 +209,10 @@ func (u *Turn) Send(ctx context.Context, vars map[string]string) (Answer, error)
 	client := u.t.ask
 	if u.what.Changes {
 		client = u.t.change
+	}
+	// The tool may have asked for a pause since Reserve.
+	if until, paused := u.t.budgets.paused(u.budget, u.t.now()); paused {
+		return Answer{}, u.limited(0, until)
 	}
 	// RoundTrip follows no redirect and keeps no cookie, unlike http.Client.
 	if response, err = client.RoundTrip(request); err != nil {

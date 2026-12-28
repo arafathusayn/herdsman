@@ -2,7 +2,10 @@ package vault_test
 
 import (
 	"bytes"
+	"crypto/hkdf"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"testing"
@@ -159,6 +162,16 @@ func TestAWrongMasterKeyIsNoticedAtTheStart(t *testing.T) {
 	}
 	if _, err := vault.New(t.Context(), s, "installation", vault.MasterKey{}, one); !errors.Is(err, vault.ErrInvalid) {
 		t.Error("no master key:", err)
+	}
+	// Data that belongs to no master key at all, by the name that an empty one would have.
+	empty := new(memory.Store)
+	derived, err := hkdf.Key(sha256.New, nil, []byte("installation"), "herdsman cloud vault: name of the master key", 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = empty.Write(t.Context(), func(tx vault.Tx) error { return tx.SetMaster(hex.EncodeToString(derived[:16])) })
+	if _, err := vault.New(t.Context(), empty, "installation", one, vault.MasterKey{}); !errors.Is(err, vault.ErrWrongMaster) {
+		t.Error("an empty master key before:", err)
 	}
 	if _, err := vault.New(t.Context(), s, "", one); !errors.Is(err, vault.ErrInvalid) {
 		t.Error("no installation:", err)

@@ -65,9 +65,12 @@ func ReadDescriptor(fd int) (vault.MasterKey, error) {
 }
 
 func parse(r io.Reader) (vault.MasterKey, error) {
-	text, err := io.ReadAll(io.LimitReader(r, maxText))
+	text, err := io.ReadAll(io.LimitReader(r, maxText+1))
 	if err != nil {
 		return vault.MasterKey{}, ErrUnread
+	}
+	if len(text) > maxText {
+		return vault.MasterKey{}, vault.ErrMasterKey
 	}
 	return vault.ParseMasterKey(text)
 }

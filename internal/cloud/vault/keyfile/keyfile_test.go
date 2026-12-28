@@ -87,6 +87,23 @@ func TestReadTakesAPrivateFileOnly(t *testing.T) {
 	}
 }
 
+func TestAFileWithMoreThanTheKey(t *testing.T) {
+	dir := t.TempDir()
+	data := filepath.Join(dir, "data")
+	if err := os.Mkdir(data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "key")
+	for name, content := range map[string]string{"another key far behind": text + strings.Repeat("\n", 256-len(text)) + text, "line ends without end": text + strings.Repeat("\n", 300)} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := keyfile.Read(path, data); !errors.Is(err, vault.ErrMasterKey) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestReadRelativeToTheData(t *testing.T) {
 	data := t.TempDir()
 	write(t, filepath.Join(data, "db", "key"), 0o600)

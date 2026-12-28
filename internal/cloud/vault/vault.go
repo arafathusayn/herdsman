@@ -47,6 +47,11 @@ type Sealed struct {
 }
 
 // Store keeps at most one key for each connection and purpose.
+//
+// What it replaces or deletes has to leave the disk as well: Put, SetMaster and Forget must
+// not leave the old bytes in free parts of a file or in its log. For SQLite that is
+// secure_delete, and emptying the write-ahead log after a change of the master key and after
+// Forget. Until then, whoever has the file and the old master key can open the old values.
 type Store interface {
 	// Write runs do in one transaction, which keeps nothing when do fails. It joins the
 	// transaction that ctx carries, if the store knows of one, so that a connection and
@@ -120,7 +125,7 @@ func (v *Vault) start(tx Tx, before []MasterKey) error {
 		return tx.SetMaster(v.master.name(v.installation))
 	}
 	for _, old := range before {
-		if old.name(v.installation) == name {
+		if old.valid() && old.name(v.installation) == name {
 			return v.change(tx, old, all)
 		}
 	}

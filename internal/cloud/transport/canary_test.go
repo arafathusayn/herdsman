@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/vault"
@@ -115,7 +116,9 @@ func useEverything(t *testing.T, dir string) {
 	}
 
 	status := 200
+	var arrived atomic.Int32
 	w := start(t, example(), func(rw http.ResponseWriter, r *http.Request) {
+		arrived.Add(1)
 		if !strings.Contains(r.Header.Get("Authorization"), canary) {
 			t.Error("the tool got no key, so this test shows nothing")
 		}
@@ -132,16 +135,24 @@ func useEverything(t *testing.T, dir string) {
 			if err := v.Put(t.Context(), p, []byte(canary)); err != nil {
 				t.Fatal(err)
 			}
-			turn, err := w.transport.Reserve(t.Context(), p, operation)
+			turn, err := w.transport.Reserve(t.Context(), p, p.Connection, operation)
 			if err != nil {
 				t.Fatal(err)
 			}
 			answer, err := turn.Send(t.Context(), id)
 			show(turn, answer, string(answer.Body), err)
+			// A connection that failed would show no key either, and prove nothing.
+			want := map[int]string{200: "<nil>", 201: "repeats the key", 302: "sent us elsewhere", 401: "<nil>", 429: "too many", 500: "has trouble"}[status]
+			if !strings.Contains(fmt.Sprint(err), want) || err == nil && answer.Status != status {
+				t.Errorf("status %d, %s: %+v %v", status, operation, answer, err)
+			}
 		}
 	}
+	if n := arrived.Load(); n != 12 {
+		t.Errorf("%d requests reached the tool, want 12", n)
+	}
 	w.server.Close()
-	turn, err := w.transport.Reserve(t.Context(), api, "task.read")
+	turn, err := w.transport.Reserve(t.Context(), api, "payer", "task.read")
 	show(err)
 	_, err = turn.Send(t.Context(), id)
 	// Not the clients: their own work goes on while this prints.

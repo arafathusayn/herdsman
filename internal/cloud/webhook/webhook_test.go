@@ -69,7 +69,7 @@ func TestOnlyASignedReportIsTaken(t *testing.T) {
 		t.Fatal(r, err)
 	}
 	for name, signatures := range map[string][]string{
-		"none": nil, "empty": {""}, "no hexadecimal": {"zz"}, "short": {good[:62]}, "longer": {good + "00"}, "with a word before it": {"sha256=" + good},
+		"none": nil, "empty": {""}, "no hexadecimal": {"zz"}, "short": {good[:62]}, "longer": {good + "00"}, "with a letter after it": {good + "z"}, "with half a byte after it": {good + "0"}, "with a word before it": {"sha256=" + good},
 		"two": {good, good}, "of another connection": {sign("secret-1", body)}, "of the key for calls": {sign("api-0", body)}, "without a key": {sign("", body)},
 		"of another body": {sign("secret-0", `{"a":1}`)}, "one bit": {string(good[0]^1) + good[1:]},
 	} {
@@ -104,6 +104,28 @@ func TestAnOldReportIsRefused(t *testing.T) {
 		if _, err := c.check(0, timed, body, sign("secret-0", body)); !errors.Is(err, ErrRefused) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+func TestARuleWithATimeNeedsAWindow(t *testing.T) {
+	c, body := start(t), at(0)
+	for _, window := range []time.Duration{0, -time.Minute} {
+		if _, err := c.check(0, Rule{Header: "X-Signature", Time: "sentAt", Window: window}, body, sign("secret-0", body)); !errors.Is(err, ErrRefused) {
+			t.Errorf("a window of %v: %v", window, err)
+		}
+	}
+}
+
+func TestTheNameOfAConnectionEndsSomewhere(t *testing.T) {
+	c := start(t)
+	one, two := vaulttest.Place(0, vault.Webhook), vaulttest.Place(0, vault.Webhook)
+	one.Connection, two.Connection = "a", "a\nb"
+	if c.again(one, []byte("b\nc")) || c.again(two, []byte("c")) {
+		t.Error("two connections have the same report")
+	}
+	two.Connection = "ab"
+	if c.again(one, []byte("bcd")) || c.again(two, []byte("cd")) {
+		t.Error("two connections have the same report")
 	}
 }
 

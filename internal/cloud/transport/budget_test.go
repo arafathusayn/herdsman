@@ -47,7 +47,7 @@ func startLimited(t *testing.T, limits ...Limit) *limited {
 // try sends one request of a connection and gives how long it has to wait, 0 for not.
 func (l *limited) try(connection int, operation string) time.Duration {
 	l.t.Helper()
-	turn, err := l.Reserve(l.t.Context(), vaulttest.Place(connection, vault.API), operation)
+	turn, err := l.Reserve(l.t.Context(), vaulttest.Place(connection, vault.API), fmt.Sprint(connection), operation)
 	if err == nil {
 		_, err = turn.Send(l.t.Context(), id)
 	}
@@ -92,13 +92,13 @@ func TestWhatWasNotSentIsGivenBack(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := startLimited(t, Limit{Most: 1, Per: time.Minute})
 		for range 3 {
-			turn, err := l.Reserve(t.Context(), place(), "task.read")
+			turn, err := l.Reserve(t.Context(), place(), "1", "task.read")
 			if err != nil {
 				t.Fatal(err)
 			}
 			turn.Drop()
 			turn.Drop()
-			if turn, err = l.Reserve(t.Context(), place(), "task.read"); err != nil {
+			if turn, err = l.Reserve(t.Context(), place(), "1", "task.read"); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := turn.Send(t.Context(), nil); !errors.Is(err, ErrNothing) {
@@ -182,7 +182,7 @@ func TestTooManyRequests(t *testing.T) {
 			"a date of a fast clock": {429, func() map[string]string {
 				return map[string]string{"Retry-After": date(time.Hour), "Date": date(time.Hour - time.Minute)}
 			}, time.Minute},
-			"nothing":                  {429, func() map[string]string { return nil }, pause},
+			"nothing":                  {429, func() map[string]string { return nil }, shortPause},
 			"nothing, but none left":   {429, func() map[string]string { return map[string]string{"X-Left": "0"} }, 10 * time.Minute},
 			"a year":                   {429, func() map[string]string { return map[string]string{"Retry-After": "31536000"} }, longestPause},
 			"more than any number":     {429, func() map[string]string { return map[string]string{"Retry-After": "9223372036854775807"} }, longestPause},
@@ -191,7 +191,7 @@ func TestTooManyRequests(t *testing.T) {
 		} {
 			l := startLimited(t, Limit{Most: 5, Per: 10 * time.Minute, Left: "X-Left"})
 			l.status, l.header = c.status, c.header()
-			turn, err := l.Reserve(t.Context(), place(), "task.update")
+			turn, err := l.Reserve(t.Context(), place(), "1", "task.update")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -219,7 +219,7 @@ func TestOpenRequestsAreLimited(t *testing.T) {
 		reserve := func(connection int) *Turn {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
-			turn, err := l.Reserve(ctx, vaulttest.Place(connection, vault.API), "task.read")
+			turn, err := l.Reserve(ctx, vaulttest.Place(connection, vault.API), fmt.Sprint(connection), "task.read")
 			if err != nil {
 				if !errors.Is(err, ErrNothing) || !errors.Is(err, context.DeadlineExceeded) {
 					t.Error(err)
@@ -230,7 +230,7 @@ func TestOpenRequestsAreLimited(t *testing.T) {
 			return turn
 		}
 		for n := range openAtOnce {
-			if reserve(n/openPerConnection) == nil {
+			if reserve(n/openPerPayer) == nil {
 				t.Fatalf("number %d was refused", n)
 			}
 		}
@@ -262,7 +262,7 @@ func TestOpenRequestsCountAgainstWhatIsLeft(t *testing.T) {
 		l := startLimited(t, Limit{Most: 10, Per: time.Hour, Left: "X-Left"})
 		var open []*Turn
 		for range 2 {
-			turn, err := l.Reserve(t.Context(), place(), "task.read")
+			turn, err := l.Reserve(t.Context(), place(), "1", "task.read")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -282,7 +282,7 @@ func TestOpenRequestsCountAgainstWhatIsLeft(t *testing.T) {
 func TestOldBudgetsAreDropped(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := startLimited(t, Limit{Most: 1, Per: time.Minute})
-		held, err := l.Reserve(t.Context(), vaulttest.Place(0, vault.API), "task.read")
+		held, err := l.Reserve(t.Context(), vaulttest.Place(0, vault.API), "0", "task.read")
 		if err != nil {
 			t.Fatal(err)
 		}

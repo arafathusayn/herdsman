@@ -75,7 +75,13 @@ func (s *state) Put(k vault.Sealed) error {
 	return nil
 }
 
-func (s *state) All() ([]vault.Sealed, error) { return slices.Collect(maps.Values(s.keys)), nil }
+func (s *state) All() ([]vault.Sealed, error) {
+	all := slices.Collect(maps.Values(s.keys))
+	for i := range all {
+		all[i].Box = bytes.Clone(all[i].Box)
+	}
+	return all, nil
+}
 
 func (s *state) Forget(id string) error {
 	maps.DeleteFunc(s.keys, func(_ slot, k vault.Sealed) bool {

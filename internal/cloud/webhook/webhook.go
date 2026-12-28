@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"sync"
@@ -32,6 +33,7 @@ type Rule struct {
 	// of Unix time. A report that is further from our time than Window is refused. With
 	// "", the tool signs no time, and an old report can come again after a restart or
 	// after many others.
+	// With a Time, Window has to be more than nothing.
 	Time   string
 	Window time.Duration
 }
@@ -98,15 +100,22 @@ func (c *Checker) Check(ctx context.Context, p vault.Place, r Rule, h http.Heade
 	// connections there are.
 	code := hmac.New(sha256.New, secret.Reveal(key))
 	code.Write(raw)
-	given := h.Values(r.Header)
-	var signature []byte
-	if len(given) == 1 {
-		signature, _ = hex.DecodeString(given[0])
-	}
-	if right := hmac.Equal(signature, code.Sum(nil)); !right || unknown || !c.fresh(r, raw) {
+	if right := hmac.Equal(signature(h.Values(r.Header)), code.Sum(nil)); !right || unknown || !c.fresh(r, raw) {
 		return Report{}, ErrRefused
 	}
 	return Report{Body: raw, Again: c.again(p, raw)}, nil
+}
+
+// signature gives the bytes of a single signature that is well written, or nil.
+func signature(given []string) []byte {
+	if len(given) != 1 || len(given[0]) != hex.EncodedLen(sha256.Size) {
+		return nil
+	}
+	s, err := hex.DecodeString(given[0])
+	if err != nil {
+		return nil
+	}
+	return s
 }
 
 func (c *Checker) fresh(r Rule, raw []byte) bool {
@@ -118,13 +127,17 @@ func (c *Checker) fresh(r Rule, raw []byte) bool {
 	if json.Unmarshal(raw, &fields) != nil || json.Unmarshal(fields[r.Time], &at) != nil {
 		return false
 	}
-	return c.now().Sub(time.UnixMilli(at)).Abs() <= r.Window
+	return r.Window > 0 && c.now().Sub(time.UnixMilli(at)).Abs() <= r.Window
 }
 
 // again remembers a report by its own bytes. A number in a header is not signed, so the
 // same report could come with another one.
 func (c *Checker) again(p vault.Place, raw []byte) bool {
-	m := mark(sha256.Sum256(append([]byte(p.Connection+"\n"), raw...)))
+	// The length shows where the name ends.
+	h := sha256.New()
+	fmt.Fprintf(h, "%d %s", len(p.Connection), p.Connection)
+	h.Write(raw)
+	m := mark(h.Sum(nil))
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.known[m] {
