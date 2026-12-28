@@ -169,9 +169,11 @@ func (s *Store) emptyLog() {
 	})
 }
 
-// Changes is the way to change links and to remove and purge people. Only change.Actions
-// uses it, so that each change has its receipt.
-func (s *Store) Changes() change.Store { return changeStore{s} }
+// Changes is the way to change links and to remove and purge people, with the actions that
+// the store was opened with. Each change has its receipt.
+func (s *Store) Changes() change.Changes {
+	return change.Changes{Store: changeStore{s}, Actions: s.actions}
+}
 
 type changeStore struct{ s *Store }
 

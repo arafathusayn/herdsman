@@ -93,14 +93,16 @@ func TestAnOrdinaryWriteMovesTheDateToo(t *testing.T) {
 
 // An action works with a change of its own, and all that it can spoil there is the date.
 func TestAnActionCannotChangeTheDate(t *testing.T) {
-	s := team(t)
-	s.setClock(8 * day)
-	actions, seen := change.Builtin(), int64(0)
-	must(t, actions.Add(change.Action{Name: "domain.end", Object: "to", Restricts: true, Apply: func(t change.Things, c *receipt.Change) error {
+	s, seen := team(t), int64(0)
+	path, o := string(s.folder), options(t)
+	must(t, s.Close())
+	o.Actions = append(o.Actions, change.Action{Name: "domain.end", Object: "to", Restricts: true, Apply: func(t change.Things, c *receipt.Change) error {
 		seen, c.At = c.At, 99*day
 		return errors.Join(t.EndLinks("ada"), t.Block("i", "s"), t.Mark([]receipt.Mark{{Tool: "linear", ID: "x"}}))
-	}}))
-	_, err := actions.Do(t.Context(), s.Changes(), opOf(t, "op", "x"), changeOf("domain.end", 77, "to", "orchard"))
+	}})
+	s = openAt(t, path, o)
+	s.setClock(8 * day)
+	_, err := s.Changes().Do(t.Context(), opOf(t, "op", "x"), changeOf("domain.end", 77, "to", "orchard"))
 	must(t, err)
 	dated(t, s, 8*day)
 	if seen != 8*day {
@@ -127,7 +129,7 @@ func TestNobodyBringsTheDateOfAChange(t *testing.T) {
 	s := team(t)
 	s.setClock(8 * day)
 	c := changeOf("link.end", 99, "kind", "member_of", "from", "ada", "to", "orchard")
-	_, err := change.Builtin().Do(t.Context(), s.Changes(), opOf(t, "op", "x"), c)
+	_, err := s.Changes().Do(t.Context(), opOf(t, "op", "x"), c)
 	must(t, err)
 	dated(t, s, 8*day)
 	if got := who(t, s, at(8).Add(-time.Millisecond)); got != "ada1 bob1" {
