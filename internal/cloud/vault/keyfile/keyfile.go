@@ -4,6 +4,7 @@
 package keyfile
 
 import (
+	"context"
 	"errors"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/privatefile"
@@ -39,8 +40,9 @@ func Read(path, data string) (vault.MasterKey, error) {
 }
 
 // ReadDescriptor reads the master key from an open descriptor to its end, and closes it.
-func ReadDescriptor(fd int) (vault.MasterKey, error) {
-	return parse(privatefile.ReadDescriptor(fd, maxText))
+// It gives up when ctx is done, or when the end does not come.
+func ReadDescriptor(ctx context.Context, fd int) (vault.MasterKey, error) {
+	return parse(privatefile.ReadDescriptor(ctx, fd, maxText))
 }
 
 func parse(text []byte, err error) (vault.MasterKey, error) {

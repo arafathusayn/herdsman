@@ -127,7 +127,7 @@ func TestReadDescriptor(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	key, err := keyfile.ReadDescriptor(fd)
+	key, err := keyfile.ReadDescriptor(t.Context(), fd)
 	if err != nil || !same(t, key) {
 		t.Error(err)
 	}
@@ -135,7 +135,7 @@ func TestReadDescriptor(t *testing.T) {
 		t.Error("the descriptor is still open")
 	}
 	for _, fd := range []int{-1, 1, 2, 1 << 20} {
-		if _, err := keyfile.ReadDescriptor(fd); !errors.Is(err, keyfile.ErrUnread) {
+		if _, err := keyfile.ReadDescriptor(t.Context(), fd); !errors.Is(err, keyfile.ErrUnread) {
 			t.Errorf("descriptor %d: %v", fd, err)
 		}
 		if err := syscall.Fstat(fd, new(syscall.Stat_t)); (fd == 1 || fd == 2) && err != nil {

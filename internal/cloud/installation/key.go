@@ -2,6 +2,7 @@ package installation
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -22,6 +23,9 @@ var (
 	ErrNoKey = errors.New("say where the receipt key is: in a private file, or behind an open descriptor")
 )
 
+// FirstDescriptor is the first one that is not an ordinary stream of a process.
+const FirstDescriptor = 3
+
 // Key says where the key for receipts is. It is never the key itself. Exactly one of the
 // two is used; a Descriptor of 0 is none.
 type Key struct {
@@ -29,14 +33,14 @@ type Key struct {
 	Descriptor int
 }
 
-func (k Key) read(folder string) ([]byte, error) {
-	if (k.File == "") == (k.Descriptor == 0) {
+func (k Key) read(ctx context.Context, folder string) ([]byte, error) {
+	if (k.File == "") == (k.Descriptor == 0) || k.File == "" && k.Descriptor < FirstDescriptor {
 		return nil, ErrNoKey
 	}
 	var text []byte
 	var err error
 	if k.File == "" {
-		text, err = privatefile.ReadDescriptor(k.Descriptor, maxKeyText)
+		text, err = privatefile.ReadDescriptor(ctx, k.Descriptor, maxKeyText)
 	} else {
 		text, err = readOutside(k.File, folder)
 	}

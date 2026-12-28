@@ -157,6 +157,10 @@ func (f folder) mustBeEmpty() error {
 	return nil
 }
 
+// InstallationIn returns the id of the finished installation in a data folder, which it
+// does not open. Without one, it reports ErrNoInstallation.
+func InstallationIn(path string) (string, error) { return folder(path).readMarker() }
+
 // readMarker returns the installation's id.
 func (f folder) readMarker() (string, error) {
 	b, err := os.ReadFile(f.marker())

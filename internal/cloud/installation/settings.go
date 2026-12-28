@@ -32,6 +32,8 @@ var (
 	ErrDomain = errors.New("the domain is the primary one of the Google Workspace, like example.com")
 	// ErrFirstAdmin says what an email looks like.
 	ErrFirstAdmin = errors.New("the first admin is one email address, like ada@example.com")
+	// ErrLong reports settings that no start would read.
+	ErrLong = errors.New("the settings are too long")
 	// ErrSettings reports a file that this version did not write.
 	ErrSettings = errors.New("the settings of the installation are damaged, or from another version of herdsman")
 )
@@ -52,6 +54,9 @@ func (s Settings) Checked() (Settings, error) {
 	}
 	if name, domain, ok := strings.Cut(s.FirstAdmin, "@"); !ok || !isMailbox(name) || !isDomain(strings.ToLower(domain)) {
 		return Settings{}, ErrFirstAdmin
+	}
+	if text, err := s.encode(); err != nil || len(text) > maxSettings {
+		return Settings{}, errors.Join(ErrLong, err)
 	}
 	return s, nil
 }

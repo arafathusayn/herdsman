@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/privatefile"
 	"github.com/arafathusayn/herdsman/internal/cloud/sqlite"
@@ -29,12 +28,8 @@ var (
 
 const maxSettings = 16 << 10
 
-// Folder is the place of an installation.
+// Folder is the place of an installation, as its owner calls it.
 type Folder string
-
-func (f Folder) data() string     { return filepath.Join(string(f), "data") }
-func (f Folder) settings() string { return filepath.Join(string(f), "settings.json") }
-func (f Folder) part() string     { return f.settings() + ".part" }
 
 // Make makes an installation in a folder that is empty or not there. When it was stopped,
 // it can be called again, also with other settings. It takes the receipt key out of key.
@@ -42,13 +37,14 @@ func (f Folder) Make(ctx context.Context, s Settings, key Key, o sqlite.Options)
 	if s, err = s.Checked(); err != nil {
 		return st, err
 	}
-	if err := f.prepare(); err != nil {
+	p, err := f.prepare()
+	if err != nil {
 		return st, err
 	}
-	if o.ReceiptKey, err = key.read(string(f)); err != nil {
+	if o.ReceiptKey, err = key.read(ctx, string(p)); err != nil {
 		return st, err
 	}
-	store, err := f.makeData(ctx, o)
+	store, err := p.makeData(ctx, o)
 	if err != nil {
 		return st, err
 	}
@@ -57,60 +53,77 @@ func (f Folder) Make(ctx context.Context, s Settings, key Key, o sqlite.Options)
 	if st, err = store.Status(ctx); err != nil {
 		return st, err
 	}
-	return st, f.writeSettings(s)
+	return st, p.writeSettings(st.Installation, s)
 }
 
-// prepare makes the folder, or sees that it holds nothing but what a stopped Make has left.
-func (f Folder) prepare() error {
+// prepare makes the folder, or sees that it is private and holds nothing but what a stopped
+// Make has left. Only then it makes the data folder.
+func (f Folder) prepare() (place, error) {
 	if err := os.Mkdir(string(f), 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		return err
+		return "", err
 	}
-	entries, err := os.ReadDir(string(f))
+	p, err := f.find()
 	if err != nil {
-		return err
+		return "", err
 	}
-	// A new volume on Linux comes with lost+found.
-	fine := []string{filepath.Base(f.data()), filepath.Base(f.part()), "lost+found"}
+	entries, err := os.ReadDir(string(p))
+	if err != nil {
+		return "", err
+	}
 	for _, e := range entries {
-		if e.Name() == filepath.Base(f.settings()) {
-			return fmt.Errorf("%w: %s", ErrMade, f)
-		}
-		if !slices.Contains(fine, e.Name()) {
-			return fmt.Errorf("%w: %s holds %s", ErrNotOurs, f, e.Name())
+		if err := p.accept(e); err != nil {
+			return "", err
 		}
 	}
-	if err := os.Mkdir(f.data(), 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		return err
+	if err := os.Mkdir(p.data(), 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", err
 	}
-	return nil
+	return p, checkFolder(p.data())
+}
+
+// accept takes what Make itself leaves, and the lost+found of a new volume on Linux, which
+// belongs to root.
+func (p place) accept(e os.DirEntry) error {
+	path := filepath.Join(string(p), e.Name())
+	switch {
+	case path == p.settings():
+		return fmt.Errorf("%w: %s", ErrMade, p)
+	case path == p.data(), e.Name() == "lost+found" && e.IsDir():
+		return nil // prepare looks at the data folder last, also when it is new.
+	}
+	if id, err := sqlite.InstallationIn(p.data()); err == nil && path == p.part(id) && e.Type().IsRegular() {
+		return nil
+	}
+	return fmt.Errorf("%w: %s holds %s", ErrNotOurs, p, e.Name())
 }
 
 // makeData makes the data and opens it. Data without settings is from a Make that was
 // stopped between the two, and is used when it opens with this key.
-func (f Folder) makeData(ctx context.Context, o sqlite.Options) (*sqlite.Store, error) {
-	_, made := sqlite.Init(ctx, f.data(), o)
+func (p place) makeData(ctx context.Context, o sqlite.Options) (*sqlite.Store, error) {
+	_, made := sqlite.Init(ctx, p.data(), o)
 	if made != nil && !errors.Is(made, sqlite.ErrNotEmpty) {
 		return nil, made
 	}
-	store, err := sqlite.Open(ctx, f.data(), o)
+	store, err := sqlite.Open(ctx, p.data(), o)
 	if errors.Is(err, sqlite.ErrNoInstallation) && made != nil {
 		return nil, made
 	}
 	return store, err
 }
 
-func (f Folder) writeSettings(s Settings) error {
-	if _, err := os.Lstat(f.settings()); !errors.Is(err, os.ErrNotExist) {
-		return errors.Join(fmt.Errorf("%w: %s", ErrMade, f), err)
+func (p place) writeSettings(installation string, s Settings) error {
+	if _, err := os.Lstat(p.settings()); !errors.Is(err, os.ErrNotExist) {
+		return errors.Join(fmt.Errorf("%w: %s", ErrMade, p), err)
 	}
 	text, err := s.encode()
 	if err != nil {
 		return err
 	}
-	if err := os.Remove(f.part()); err != nil && !errors.Is(err, os.ErrNotExist) {
+	part := p.part(installation)
+	if err := os.Remove(part); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	file, err := os.OpenFile(f.part(), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	file, err := os.OpenFile(part, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
@@ -118,22 +131,33 @@ func (f Folder) writeSettings(s Settings) error {
 	if err := errors.Join(err, file.Sync(), file.Close()); err != nil {
 		return err
 	}
-	if err := os.Rename(f.part(), f.settings()); err != nil {
+	if err := os.Rename(part, p.settings()); err != nil {
 		return err
 	}
-	dir, err := os.Open(string(f))
+	dir, err := os.Open(string(p))
 	if err != nil {
 		return err
 	}
 	return errors.Join(dir.Sync(), dir.Close())
 }
 
-// Open checks the settings and the key and opens the store of a finished installation.
+// Open checks the folder, the settings and the key and opens the store of a finished
+// installation.
 func (f Folder) Open(ctx context.Context, key Key, o sqlite.Options) (Settings, *sqlite.Store, error) {
-	if _, err := os.Lstat(f.settings()); errors.Is(err, os.ErrNotExist) {
+	p, err := f.find()
+	if errors.Is(err, os.ErrNotExist) {
 		return Settings{}, nil, fmt.Errorf("%w: %s", ErrNotMade, f)
 	}
-	text, err := privatefile.Read(f.settings(), maxSettings)
+	if err != nil {
+		return Settings{}, nil, err
+	}
+	if _, err := os.Lstat(p.settings()); errors.Is(err, os.ErrNotExist) {
+		return Settings{}, nil, fmt.Errorf("%w: %s", ErrNotMade, f)
+	}
+	if err := checkFolder(p.data()); err != nil {
+		return Settings{}, nil, err
+	}
+	text, err := privatefile.Read(p.settings(), maxSettings)
 	if err != nil {
 		return Settings{}, nil, fmt.Errorf("the settings of the installation: %w", err)
 	}
@@ -141,9 +165,9 @@ func (f Folder) Open(ctx context.Context, key Key, o sqlite.Options) (Settings, 
 	if err != nil {
 		return Settings{}, nil, err
 	}
-	if o.ReceiptKey, err = key.read(string(f)); err != nil {
+	if o.ReceiptKey, err = key.read(ctx, string(p)); err != nil {
 		return Settings{}, nil, err
 	}
-	store, err := sqlite.Open(ctx, f.data(), o)
+	store, err := sqlite.Open(ctx, p.data(), o)
 	return s, store, err
 }

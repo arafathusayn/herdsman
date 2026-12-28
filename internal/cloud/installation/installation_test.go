@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -43,7 +45,7 @@ func write(t *testing.T, path, text string, mode os.FileMode) string {
 	return path
 }
 
-func place(t *testing.T) (Folder, Key) {
+func fresh(t *testing.T) (Folder, Key) {
 	t.Helper()
 	dir := t.TempDir()
 	return Folder(filepath.Join(dir, "cloud")), Key{File: write(t, filepath.Join(dir, "key"), keyText(1), 0o600)}
@@ -73,7 +75,7 @@ func opens(t *testing.T, f Folder, key Key) Settings {
 }
 
 func TestAnInstallationOpensAgainWithItsSettings(t *testing.T) {
-	f, key := place(t)
+	f, key := fresh(t)
 	make1(t, f, key)
 	for range 2 {
 		if s := opens(t, f, key); s != good {
@@ -87,7 +89,7 @@ func TestAnInstallationOpensAgainWithItsSettings(t *testing.T) {
 
 // The key and what it is made of are in no file, and nobody else can read a file.
 func TestTheFolderIsPrivateAndHasNoKey(t *testing.T) {
-	f, key := place(t)
+	f, key := fresh(t)
 	make1(t, f, key)
 	files := 0
 	err := filepath.WalkDir(string(f), func(path string, d fs.DirEntry, err error) error {
@@ -120,20 +122,20 @@ func TestTheFolderIsPrivateAndHasNoKey(t *testing.T) {
 func TestMakeAgainAfterAStop(t *testing.T) {
 	for name, stopped := range map[string]func(Folder, Key) error{
 		"an empty folder":      func(f Folder, _ Key) error { return os.Mkdir(string(f), 0o700) },
-		"an empty data folder": func(f Folder, _ Key) error { return os.MkdirAll(f.data(), 0o700) },
+		"an empty data folder": func(f Folder, _ Key) error { return os.MkdirAll(place(f).data(), 0o700) },
 		"inside the store's init": func(f Folder, _ Key) error {
-			return errors.Join(os.MkdirAll(filepath.Join(f.data(), "db"), 0o700), os.WriteFile(filepath.Join(f.data(), "unfinished"), nil, 0o600), os.WriteFile(filepath.Join(f.data(), "db", "cloud.db"), []byte("half"), 0o600))
+			return errors.Join(os.MkdirAll(filepath.Join(place(f).data(), "db"), 0o700), os.WriteFile(filepath.Join(place(f).data(), "unfinished"), nil, 0o600), os.WriteFile(filepath.Join(place(f).data(), "db", "cloud.db"), []byte("half"), 0o600))
 		},
 		"before the settings": func(f Folder, key Key) error {
 			_, err := f.Make(t.Context(), good, key, options)
-			return errors.Join(err, os.Remove(f.settings()))
+			return errors.Join(err, os.Remove(place(f).settings()))
 		},
 		"in the settings": func(f Folder, key Key) error {
-			_, err := f.Make(t.Context(), good, key, options)
-			return errors.Join(err, os.Remove(f.settings()), os.WriteFile(f.part(), []byte(`{"sch`), 0o600))
+			st, err := f.Make(t.Context(), good, key, options)
+			return errors.Join(err, os.Remove(place(f).settings()), os.WriteFile(place(f).part(st.Installation), []byte(`{"sch`), 0o600))
 		},
 	} {
-		f, key := place(t)
+		f, key := fresh(t)
 		if err := stopped(f, key); err != nil {
 			t.Fatal(name, err)
 		}
@@ -153,23 +155,23 @@ func TestMakeAgainAfterAStop(t *testing.T) {
 }
 
 func TestDataWithoutSettingsNeedsItsKey(t *testing.T) {
-	f, key := place(t)
+	f, key := fresh(t)
 	make1(t, f, key)
-	if err := os.Remove(f.settings()); err != nil {
+	if err := os.Remove(place(f).settings()); err != nil {
 		t.Fatal(err)
 	}
 	other := Key{File: write(t, key.File+"2", keyText(2), 0o600)}
 	if _, err := f.Make(t.Context(), good, other, options); err == nil {
 		t.Error("another key was taken")
 	}
-	if _, err := os.Lstat(f.settings()); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(place(f).settings()); !errors.Is(err, os.ErrNotExist) {
 		t.Error("the settings were written with another key")
 	}
 }
 
 func TestAStrangeFolderStaysAsItIs(t *testing.T) {
-	for _, strange := range []string{"photo.jpg", "data/photo.jpg"} {
-		f, key := place(t)
+	for _, strange := range []string{"photo.jpg", "data/photo.jpg", "settings.json.part", "settings-cloud_other.part", "lost+found"} {
+		f, key := fresh(t)
 		path := filepath.Join(string(f), strange)
 		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte("x"), 0o600)); err != nil {
 			t.Fatal(err)
@@ -180,11 +182,165 @@ func TestAStrangeFolderStaysAsItIs(t *testing.T) {
 		if b, err := os.ReadFile(path); err != nil || string(b) != "x" {
 			t.Errorf("%s: %q %v", strange, b, err)
 		}
+		if entries, err := os.ReadDir(string(f)); err != nil || len(entries) != 1 {
+			t.Errorf("%s: something was made beside it: %v %v", strange, entries, err)
+		}
+	}
+}
+
+// A stopped Make has left data here, and still a part with another name is not ours.
+func TestAPartOfAnotherInstallationStays(t *testing.T) {
+	f, key := fresh(t)
+	st, err := f.Make(t.Context(), good, key, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(string(f), "settings-cloud_other.part")
+	if err := os.Rename(place(f).settings(), other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Make(t.Context(), good, key, options); !errors.Is(err, ErrNotOurs) {
+		t.Error("another name:", err)
+	}
+	if err := errors.Join(os.Rename(other, filepath.Join(filepath.Dir(key.File), "moved")), os.Mkdir(place(f).part(st.Installation), 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Make(t.Context(), good, key, options); !errors.Is(err, ErrNotOurs) {
+		t.Error("a folder of our name:", err)
+	}
+}
+
+// The folder of a new volume on Linux has lost+found, which nobody but root can read.
+func TestANewVolume(t *testing.T) {
+	f, key := fresh(t)
+	lost := filepath.Join(string(f), "lost+found")
+	if err := errors.Join(os.MkdirAll(lost, 0o700), os.Chmod(lost, 0)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(lost, 0o700) })
+	make1(t, f, key)
+	opens(t, f, key)
+}
+
+func TestTheFoldersAreClosedToOthers(t *testing.T) {
+	for _, name := range []string{"", "data"} {
+		for _, mode := range []os.FileMode{0o755, 0o710, 0o701, 0o777 | os.ModeSticky} {
+			f, key := fresh(t)
+			path := filepath.Join(string(f), name)
+			if err := errors.Join(os.MkdirAll(path, 0o700), os.Chmod(path, mode)); err != nil {
+				t.Fatal(err)
+			}
+			_, err := f.Make(t.Context(), good, key, options)
+			checkRefused(t, err, path)
+			if info, err := os.Stat(path); err != nil || info.Mode()&(os.ModePerm|os.ModeSticky) != mode {
+				t.Errorf("%q %v: the rights are %v now (%v)", name, mode, info.Mode(), err)
+			}
+			if entries, err := os.ReadDir(path); err != nil || len(entries) > 0 {
+				t.Errorf("%q %v: something was made: %v %v", name, mode, entries, err)
+			}
+
+			f, key = fresh(t)
+			make1(t, f, key)
+			path = filepath.Join(string(f), name)
+			if err := os.Chmod(path, mode); err != nil {
+				t.Fatal(err)
+			}
+			_, store, err := f.Open(t.Context(), key, options)
+			if checkRefused(t, err, path); store != nil {
+				t.Error("the store is open")
+			}
+		}
+	}
+}
+
+// checkRefused also runs the command that the error gives, and sees that it repairs.
+func checkRefused(t *testing.T, err error, path string) {
+	t.Helper()
+	if !errors.Is(err, ErrOpenFolder) {
+		t.Errorf("%s: %v", path, err)
+		return
+	}
+	_, command, _ := strings.Cut(err.Error(), "Run: ")
+	before, errStat := os.Stat(path)
+	if out, err := exec.Command("sh", "-c", command).CombinedOutput(); err != nil || errStat != nil {
+		t.Errorf("%q: %v %s", command, err, out)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("%q does not repair %s: %v", command, path, err)
+	}
+	if err := os.Chmod(path, before.Mode()&(os.ModePerm|os.ModeSticky)); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestAFolderOfSomebodyElse(t *testing.T) {
+	err := checkAccess("/it's here", 0o700, false)
+	want := fmt.Sprintf(`Run as root: chown %d '/it'\''s here' && chmod 700 '/it'\''s here'`, os.Geteuid())
+	if !errors.Is(err, ErrOpenFolder) || !strings.HasSuffix(err.Error(), want) {
+		t.Error(err)
+	}
+	if os.Geteuid() != 0 {
+		// The folder of root is a real one of somebody else.
+		if err := checkFolder("/"); !errors.Is(err, ErrOpenFolder) || !strings.Contains(err.Error(), "chown") {
+			t.Error(err)
+		}
+	}
+}
+
+func TestDataIsNoLink(t *testing.T) {
+	elsewhere := t.TempDir()
+	f, key := fresh(t)
+	if err := errors.Join(os.Chmod(elsewhere, 0o700), os.Mkdir(string(f), 0o700), os.Symlink(elsewhere, place(f).data())); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Make(t.Context(), good, key, options); !errors.Is(err, ErrOpenFolder) {
+		t.Error("init:", err)
+	}
+	if entries, err := os.ReadDir(elsewhere); err != nil || len(entries) > 0 {
+		t.Error("init wrote through the link:", entries, err)
+	}
+	f, key = fresh(t)
+	make1(t, f, key)
+	moved := filepath.Join(filepath.Dir(string(f)), "moved")
+	if err := errors.Join(os.Rename(place(f).data(), moved), os.Symlink(moved, place(f).data())); err != nil {
+		t.Fatal(err)
+	}
+	if _, store, err := f.Open(t.Context(), key, options); !errors.Is(err, ErrOpenFolder) || store != nil {
+		t.Error("serve:", err)
+	}
+}
+
+// The system reads A/current/../site as B/site when A/current is a link to B/release.
+func TestAllIsInTheFolderThatTheSystemMeans(t *testing.T) {
+	dir := t.TempDir()
+	key := Key{File: write(t, filepath.Join(dir, "key"), keyText(1), 0o600)}
+	a, b := filepath.Join(dir, "A"), filepath.Join(dir, "B")
+	if err := errors.Join(os.MkdirAll(filepath.Join(a, "site"), 0o700), os.MkdirAll(filepath.Join(b, "release"), 0o700), os.Symlink(filepath.Join(b, "release"), filepath.Join(a, "current"))); err != nil {
+		t.Fatal(err)
+	}
+	f := Folder(a + "/current/../site")
+	make1(t, f, key)
+	opens(t, f, key)
+	opens(t, Folder(filepath.Join(b, "site")), key)
+	if entries, err := os.ReadDir(filepath.Join(a, "site")); err != nil || len(entries) > 0 {
+		t.Error("it wrote to another folder:", entries, err)
+	}
+	// The same spelling must not hide that the key is inside.
+	inside := write(t, filepath.Join(b, "site", "data", "key"), keyText(1), 0o600)
+	if _, _, err := f.Open(t.Context(), Key{File: a + "/current/../site/data/key"}, options); !errors.Is(err, ErrKeyInside) {
+		t.Error(inside, err)
+	}
+	// Here the folder above the name is a harmless one, and the one that the system opens is not.
+	if err := os.Symlink(filepath.Join(b, "site", "data", "db"), filepath.Join(a, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.Open(t.Context(), Key{File: a + "/link/../key"}, options); !errors.Is(err, ErrKeyInside) {
+		t.Error("a key inside looks as if it were outside:", err)
 	}
 }
 
 func TestOnlyOneOfTwoMakesIt(t *testing.T) {
-	f, key := place(t)
+	f, key := fresh(t)
 	var wg sync.WaitGroup
 	made := make([]error, 4)
 	for i := range made {
@@ -204,11 +360,11 @@ func TestOnlyOneOfTwoMakesIt(t *testing.T) {
 }
 
 func TestSettingsAreNeverWrittenOver(t *testing.T) {
-	f, key := place(t)
+	f, key := fresh(t)
 	make1(t, f, key)
 	other := good
 	other.Domain = "example.net"
-	if err := f.writeSettings(other); !errors.Is(err, ErrMade) {
+	if err := place(f).writeSettings("x", other); !errors.Is(err, ErrMade) {
 		t.Error(err)
 	}
 	if s := opens(t, f, key); s != good {
@@ -217,7 +373,7 @@ func TestSettingsAreNeverWrittenOver(t *testing.T) {
 }
 
 func TestWhereTheKeyMayBe(t *testing.T) {
-	f, key := place(t)
+	f, key := fresh(t)
 	make1(t, f, key)
 	dir := filepath.Dir(key.File)
 	for name, c := range map[string]struct {
@@ -233,7 +389,7 @@ func TestWhereTheKeyMayBe(t *testing.T) {
 		"no base64":       {Key{File: write(t, filepath.Join(dir, "plain"), "my password", 0o600)}, ErrKey},
 		"two lines":       {Key{File: write(t, filepath.Join(dir, "lines"), keyText(1)[:20]+"\n"+keyText(1)[20:], 0o600)}, ErrKey},
 		"too long":        {Key{File: write(t, filepath.Join(dir, "long"), keyText(1)+strings.Repeat("\n", 300), 0o600)}, ErrKey},
-		"standard output": {Key{Descriptor: 1}, privatefile.ErrUnread},
+		"standard output": {Key{Descriptor: 1}, ErrNoKey},
 	} {
 		_, store, err := f.Open(t.Context(), c.key, options)
 		if !errors.Is(err, c.want) || store != nil {
@@ -274,6 +430,7 @@ func TestSettings(t *testing.T) {
 		"two domains":                {change(func(s *Settings) { s.Domain = "example.org,example.net" }), ErrDomain},
 		"an empty label":             {change(func(s *Settings) { s.Domain = "example..org" }), ErrDomain},
 		"no email":                   {change(func(s *Settings) { s.FirstAdmin = "ada" }), ErrFirstAdmin},
+		"too long":                   {change(func(s *Settings) { s.ClientID = strings.Repeat("a", maxSettings) + clientSuffix }), ErrLong},
 		"two emails":                 {change(func(s *Settings) { s.FirstAdmin = "a@example.org,b@example.org" }), ErrFirstAdmin},
 		"a line end behind an email": {change(func(s *Settings) { s.FirstAdmin += "\n" }), ErrFirstAdmin},
 	} {
@@ -290,9 +447,9 @@ func TestSettings(t *testing.T) {
 }
 
 func TestDamagedSettingsStopTheStart(t *testing.T) {
-	f, key := place(t)
+	f, key := fresh(t)
 	make1(t, f, key)
-	text, err := os.ReadFile(f.settings())
+	text, err := os.ReadFile(place(f).settings())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,12 +462,12 @@ func TestDamagedSettingsStopTheStart(t *testing.T) {
 		"two":             string(text) + string(text),
 		"no domain":       strings.Replace(string(text), `"example.org"`, `""`, 1),
 	} {
-		write(t, f.settings(), damaged, 0o600)
+		write(t, place(f).settings(), damaged, 0o600)
 		if _, store, err := f.Open(t.Context(), key, options); !errors.Is(err, ErrSettings) || store != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	write(t, f.settings(), string(text), 0o644)
+	write(t, place(f).settings(), string(text), 0o644)
 	if _, _, err := f.Open(t.Context(), key, options); !errors.Is(err, privatefile.ErrNotPrivate) {
 		t.Error("others can read the settings:", err)
 	}

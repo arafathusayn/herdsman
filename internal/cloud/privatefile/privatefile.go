@@ -3,11 +3,14 @@
 package privatefile
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
+	"time"
 )
 
 var (
@@ -17,6 +20,8 @@ var (
 	ErrUnread = errors.New("the file cannot be read")
 	// ErrTooLong reports more content than such a file can have.
 	ErrTooLong = errors.New("the file is too long")
+	// ErrNoEnd reports a descriptor whose writer did not close it.
+	ErrNoEnd = errors.New("the descriptor did not come to its end; what writes to it has to close it")
 )
 
 // Read reads a private file of at most limit bytes.
@@ -41,14 +46,40 @@ func Read(path string, limit int) ([]byte, error) {
 	return read(file, limit)
 }
 
+// descriptorTime is how long a writer has to come to its end.
+const descriptorTime = 30 * time.Second
+
 // ReadDescriptor reads at most limit bytes from an open descriptor to its end, and closes it.
-func ReadDescriptor(fd, limit int) ([]byte, error) {
+// It gives up when ctx is done, or when the end does not come.
+func ReadDescriptor(ctx context.Context, fd, limit int) ([]byte, error) {
+	return readDescriptor(ctx, fd, limit, descriptorTime)
+}
+
+func readDescriptor(ctx context.Context, fd, limit int, wait time.Duration) ([]byte, error) {
 	if fd < 0 || fd == syscall.Stdout || fd == syscall.Stderr {
 		return nil, ErrUnread
 	}
-	file := os.NewFile(uintptr(fd), "private descriptor")
-	defer file.Close()
-	return read(file, limit)
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	type result struct {
+		text []byte
+		err  error
+	}
+	done := make(chan result, 1)
+	// Nothing wakes a read of every kind of descriptor. Who gives up here ends the process,
+	// and the read with it.
+	go func() {
+		file := os.NewFile(uintptr(fd), "private descriptor")
+		text, err := read(file, limit)
+		_ = file.Close()
+		done <- result{text, err}
+	}()
+	select {
+	case r := <-done:
+		return r.text, r.err
+	case <-ctx.Done():
+		return nil, ErrNoEnd
+	}
 }
 
 func read(r io.Reader, limit int) ([]byte, error) {
@@ -75,7 +106,9 @@ func Within(path, folder string) (bool, error) {
 	if err != nil {
 		return false, ErrUnread
 	}
-	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+	// filepath.Dir would take "link/.." away, which the system reads as the folder above
+	// the target of the link.
+	dir, err := filepath.EvalSymlinks(path[:strings.LastIndexByte(path, '/')+1] + ".")
 	if err != nil {
 		return false, ErrUnread
 	}
