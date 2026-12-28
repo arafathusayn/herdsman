@@ -11,18 +11,19 @@ extensions:
   # Checks the signature, the issuer, the audience and the end of each token. A
   # request without a good one gets 401, and nothing of it is kept.
   oidc:
-    # The same two values as issuer and client_id in [usage.orgs.<name>].
-    issuer_url: https://id.example.org
-    audience: herdsman-client-id
-    # With Google, make the client's audience Internal for real use: then only accounts
-    # of your organisation can sign in to it. External with test users is only for a
-    # trial. External and published lets every Google account get a good token for
-    # this client, and send made-up reports with any program. herdsman checks the
-    # domain too, but only on the computer of somebody who uses herdsman.
-    #
-    # A token without this claim gets 401. A private Google account has none. The
-    # claim's value is checked below, in filter/organisation.
-    username_claim: hd
+    providers:
+      # The same two values as issuer and client_id in [usage.orgs.<name>].
+      - issuer_url: https://id.example.org
+        audience: herdsman-client-id
+        # With Google, make the client's audience Internal for real use: then only
+        # accounts of your organisation can sign in to it. External with test users is
+        # only for a trial. External and published lets every Google account get a good
+        # token for this client, and send made-up reports with any program. herdsman
+        # checks the domain too, but only on the computer of somebody who uses herdsman.
+        #
+        # A token without this claim gets 401. A private Google account has none. The
+        # claim's value is checked below, in filter/organisation.
+        username_claim: hd
 
 receivers:
   otlp:
