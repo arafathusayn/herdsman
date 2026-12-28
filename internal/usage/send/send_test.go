@@ -85,6 +85,12 @@ func (c *conn) Query(q string, args []any, fn func(store.Row) error) error {
 	return c.Conn.Query(q, args, fn)
 }
 
+func (c *conn) Exec(q string, args ...any) (int64, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.Conn.Exec(q, args...)
+}
+
 func (c *conn) Tx(fn func(store.Conn) error) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -97,6 +103,7 @@ type signIn struct {
 	subject string
 	number  int
 	ended   bool
+	during  func()   // what happens while a token is fetched
 	asked   []string // the refused tokens that came with the calls
 }
 
@@ -104,6 +111,9 @@ func (s *signIn) Token(_ context.Context, refused string) (send.Token, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.asked = append(s.asked, refused)
+	if s.during != nil {
+		s.during()
+	}
 	if s.ended {
 		return send.Token{}, fmt.Errorf("the provider: %w", send.ErrNoSignIn)
 	}
@@ -226,8 +236,7 @@ func (w *world) signIn(org, subject string) {
 
 func (w *world) put(name send.Name, ids ...string) {
 	w.t.Helper()
-	box := outbox.New(w.db, name.Org, func() []string { return []string{name.Endpoint} })
-	if err := box.Deliver("claude", func(usage.Person, bool) (events []usage.Event) {
+	if err := outbox.New(w.db, name.Org).Deliver(usage.Rules{Endpoints: []string{name.Endpoint}}, "claude", func(usage.Person, bool) (events []usage.Event) {
 		for _, id := range ids {
 			events = append(events, usage.Event{ID: id, Name: usage.EventActive, Time: w.clock.Now(), Attributes: map[string]any{"event.id": id}})
 		}
@@ -717,6 +726,40 @@ func TestNoEventGoesOutWithTheTokenOfSomebodyElse(t *testing.T) {
 	w.clock.pass(next)
 	w.clock.next(t)
 	wantRequests(t, c, "ada-0 a")
+}
+
+// What waits is read after the token, and a request that is under way ends when
+// what it holds may not go out any more.
+func TestNothingGoesOutThatIsGoneMeanwhile(t *testing.T) {
+	w := newWorld(t)
+	asked, end := make(chan struct{}, 9), make(chan struct{})
+	c := startCollector(t, func(http.ResponseWriter, got) {
+		asked <- struct{}{}
+		<-end
+	})
+	at := send.Name{Org: "acme", Endpoint: c.URL}
+	w.signIn("acme", "ada")
+	forget := func(id string) {
+		if _, err := w.db.Exec("DELETE FROM usage_outbox WHERE event_id = ?", id); err != nil {
+			t.Error(err)
+		}
+	}
+	w.signIns["acme"].during = func() { forget("a") }
+	w.put(at, "a", "b", "c")
+	w.keep(at)
+	<-asked
+	wantRequests(t, c, "ada-0 b,c")
+	forget("b")
+	w.senders.Interrupt("other")
+	w.senders.Interrupt("acme")
+	<-asked
+	close(end)
+	w.clock.next(t)
+	wantRequests(t, c, "ada-0 b,c", "ada-0 c")
+	w.wantRows(at, "c:sent")
+	if s := w.state(at); s.Problem != "" {
+		t.Errorf("state %+v", s)
+	}
 }
 
 func TestASenderStopsPromptly(t *testing.T) {

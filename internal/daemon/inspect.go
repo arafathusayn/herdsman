@@ -104,6 +104,7 @@ var inspectProcedures = map[string]bool{
 	rpc.Path(configv1.ConfigServiceName, "Show"):     true,
 	rpc.Path(configv1.ConfigServiceName, "Validate"): true,
 	rpc.Path(daemonv1.EventServiceName, "Wait"):      true,
+	rpc.Path(daemonv1.UsageServiceName, "Show"):      true,
 }
 
 // inspectNeedsRoute are the reads that only a running route can answer: they

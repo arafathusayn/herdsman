@@ -31,6 +31,7 @@ type signIns struct {
 	// were not compared yet. It is nil until the start has listed them.
 	unchecked map[string]bool
 	tidying   sync.WaitGroup
+	renewals  sync.WaitGroup     // the tokens that are being fetched for reports
 	cancel    context.CancelFunc // of the round that runs now, or nil
 	wait      time.Duration      // after a round that failed
 	next      time.Time          // no round before it
@@ -254,7 +255,9 @@ func (d *Daemon) signInIsChecked(org string) {
 	delete(d.auth.unchecked, org)
 }
 
-// stopAuth ends the sign-ins that are under way, before the database closes.
+// stopAuth ends the sign-ins that are under way, before the database closes. A
+// keychain that hangs holds the end up for stopWait at most. A step that comes back
+// after that finds the database closed, and changes nothing there.
 func (d *Daemon) stopAuth() {
 	d.auth.mu.Lock()
 	d.auth.stopped = true
@@ -263,10 +266,20 @@ func (d *Daemon) stopAuth() {
 		d.auth.cancel()
 	}
 	d.auth.mu.Unlock()
-	for _, a := range accounts {
-		a.Close()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		for _, a := range accounts {
+			a.Close()
+		}
+		d.auth.tidying.Wait()
+		d.auth.renewals.Wait()
+	}()
+	select {
+	case <-ended:
+	case <-time.After(stopWait):
+		d.logf("usage: the keychain does not answer, so the daemon ends without it")
 	}
-	d.auth.tidying.Wait()
 }
 
 type authRPC struct{ d *Daemon }
@@ -355,6 +368,7 @@ func (s authRPC) FinishLogin(ctx context.Context, req *daemonv1.AuthServiceFinis
 	if !wantsSecret {
 		s.d.signInIsChecked(org)
 		s.d.checkUsage()
+		s.d.usage.senders.Resume(org)
 	}
 	return &daemonv1.AuthServiceFinishLoginResponse{Email: who.Email, NeedsClientSecret: wantsSecret}, nil
 }
@@ -372,13 +386,22 @@ func (s authRPC) CancelLogin(ctx context.Context, req *daemonv1.AuthServiceCance
 
 // Status implements AuthService.
 func (s authRPC) Status(context.Context, *daemonv1.AuthServiceStatusRequest) (*daemonv1.AuthServiceStatusResponse, error) {
-	names, set, err := s.d.knownOrgs()
+	list, _, err := s.d.listSignIns()
 	if err != nil {
 		return nil, authFailure(err)
 	}
-	res := &daemonv1.AuthServiceStatusResponse{}
+	return &daemonv1.AuthServiceStatusResponse{SignIns: list}, nil
+}
+
+// listSignIns has the sign-in of each organisation that is known, and the settings
+// of those that have some.
+func (d *Daemon) listSignIns() (list []*daemonv1.AuthSignIn, set map[string]*configv1.UsageOrg, err error) {
+	names, set, err := d.knownOrgs()
+	if err != nil {
+		return nil, nil, err
+	}
 	for _, name := range names {
-		person, err := s.d.account(name).Status()
+		person, err := d.account(name).Status()
 		one := &daemonv1.AuthSignIn{Org: name, State: "signed_in", Email: person.Email, Issuer: person.Issuer}
 		switch {
 		case set[name] == nil:
@@ -388,11 +411,11 @@ func (s authRPC) Status(context.Context, *daemonv1.AuthServiceStatusRequest) (*d
 		case errors.Is(err, identity.ErrEnded), errors.Is(err, errNoProvider):
 			one.State = "ended"
 		case err != nil:
-			return nil, authFailure(err)
+			return nil, nil, err
 		}
-		res.SignIns = append(res.SignIns, one)
+		list = append(list, one)
 	}
-	return res, nil
+	return list, set, nil
 }
 
 // Logout implements AuthService.

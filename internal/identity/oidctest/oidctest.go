@@ -99,6 +99,9 @@ func (p *Provider) Be(email, domain string) {
 	p.mu.Unlock()
 }
 
+// End makes the provider refuse every renewal.
+func (p *Provider) End() { p.mu.Lock(); p.ended = true; p.mu.Unlock() }
+
 // Revoked says whether a sign-out reached the provider.
 func (p *Provider) Revoked() bool { p.mu.Lock(); defer p.mu.Unlock(); return p.revoked }
 

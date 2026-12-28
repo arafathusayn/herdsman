@@ -96,14 +96,24 @@ func (SystemClock) Now() time.Time { return time.Now() }
 // After implements Clock.
 func (SystemClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
 
+// Fix is what a person can do about a problem. Without one it goes away by itself.
+type Fix string
+
+const (
+	FixSignIn  Fix = "sign in"
+	FixAccess  Fix = "let the address accept the person"
+	FixAddress Fix = "correct the address"
+)
+
 // State is how the reports to one address go. All but Waiting is since this
 // daemon started.
 type State struct {
 	Name
 	LastSuccess time.Time // zero when there was none
 	Problem     string    // what is in the way now; empty when nothing is
-	Stopped     bool      // it tries only once an hour until Resume
-	Refused     int       // how many events the address turned down
-	LastRefusal string    // why, the last time
+	Fix         Fix
+	Stopped     bool   // it tries only once an hour until Resume
+	Refused     int    // how many events the address turned down
+	LastRefusal string // why, the last time
 	Waiting     int
 }

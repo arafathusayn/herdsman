@@ -12,6 +12,8 @@ import (
 	"slices"
 	"sync"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/launch"
 	"github.com/arafathusayn/herdsman/internal/runtime"
@@ -19,6 +21,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/usage"
 	"github.com/arafathusayn/herdsman/internal/usage/outbox"
 	"github.com/arafathusayn/herdsman/internal/usage/receiver"
+	"github.com/arafathusayn/herdsman/internal/usage/send"
 	"github.com/arafathusayn/herdsman/internal/usage/tools"
 	"github.com/arafathusayn/herdsman/sdk/config"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
@@ -35,9 +38,9 @@ func configuredUsage(userDir string, environ []string) func() (*configv1.Usage, 
 	}
 }
 
-// usageReceiver is the port that the agents' tools send their numbers to. It is
-// open only while the owner reports usage and somebody is signed in for an
-// organisation.
+// usageReceiver is the port that the agents' tools send their numbers to, and the
+// senders that bring the reports out. Both are there only while the owner reports
+// usage and somebody is signed in for an organisation.
 type usageReceiver struct {
 	group usage.Group
 
@@ -45,9 +48,13 @@ type usageReceiver struct {
 	stopped bool
 	orgs    map[string]usage.Person // those that get reports now, and from whom
 	// rules are what the queues of each organisation were last made to fit.
-	rules  map[string]usage.Rules
-	server *receiver.Server
-	port   int // that server listens on
+	rules map[string]usage.Rules
+	// applied are the settings that all of this fits, or nil.
+	applied *configv1.Usage
+	senders *send.Senders
+	sending []send.Name // the addresses that get reports now
+	server  *receiver.Server
+	port    int // that server listens on
 	// sessions has the secrets of the executions that report.
 	sessions map[string]string
 	// containers are the launch programs that run a tool in a container.
@@ -95,6 +102,14 @@ func (d *Daemon) checkUsage() {
 }
 
 func (d *Daemon) applyUsage(u *usageReceiver) (problem string) {
+	u.applied, u.sending = nil, nil
+	var db store.Conn
+	defer func() {
+		if d.cfg.HoldUsage {
+			u.sending = nil
+		}
+		u.senders.Keep(u.sending, d.reportPorts(db))
+	}()
 	settings, err := d.cfg.Usage()
 	if err != nil {
 		// The sessions stay for when the settings can be read again.
@@ -115,7 +130,7 @@ func (d *Daemon) applyUsage(u *usageReceiver) (problem string) {
 	}
 	u.containers = settings.GetSandboxPrograms()
 	d.mu.Lock()
-	db := d.acctDB
+	db = d.acctDB
 	d.mu.Unlock()
 	if db == nil {
 		return ""
@@ -138,6 +153,7 @@ func (d *Daemon) applyUsage(u *usageReceiver) (problem string) {
 	for name, before := range u.orgs {
 		if who, there := people[name]; !there || who != before {
 			u.drop(name)
+			u.senders.Interrupt(name)
 		}
 	}
 	// Only those whose sign-in holds for the new rules are left to get them.
@@ -151,6 +167,7 @@ func (d *Daemon) applyUsage(u *usageReceiver) (problem string) {
 			u.close()
 			return "the reports that wait cannot be checked: " + err.Error()
 		}
+		u.senders.Interrupt(name) // What it sends was read before that.
 		if u.rules == nil {
 			u.rules = map[string]usage.Rules{}
 		}
@@ -165,6 +182,12 @@ func (d *Daemon) applyUsage(u *usageReceiver) (problem string) {
 		}
 		u.orgs[name] = who
 		u.group.Put(name, usage.New(outbox.New(db, name), tools.All(), now[name], d.now))
+	}
+	u.applied = proto.CloneOf(settings)
+	for name := range people {
+		for _, endpoint := range now[name].Endpoints {
+			u.sending = append(u.sending, send.Name{Org: name, Endpoint: endpoint})
+		}
 	}
 	if len(u.orgs) == 0 {
 		u.forget()

@@ -69,6 +69,7 @@ func newUsageHarness(t *testing.T) *usageHarness {
 	enabled, port := true, int32(u.port)
 	u.settings = &configv1.Usage{Enabled: &enabled, ReceiverPort: &port, Orgs: map[string]*configv1.UsageOrg{"acme": usageOrg("claude", "codex", "antigravity")}}
 	u.harness = newAccountHarnessWith(t, func(_ string, cfg *Config) {
+		cfg.HoldUsage = true
 		cfg.Log = func(line string) {
 			u.mu.Lock()
 			defer u.mu.Unlock()

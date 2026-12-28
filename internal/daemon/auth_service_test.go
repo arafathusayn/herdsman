@@ -22,6 +22,7 @@ type authHarness struct {
 	inner    *harness
 	keychain *oidctest.Keychain
 	settings atomic.Pointer[configv1.Usage]
+	waits    *reportWaits
 }
 
 // set gives the daemon other settings, as a changed file does.
@@ -34,10 +35,10 @@ func (h *authHarness) set(change func(orgs map[string]*configv1.UsageOrg)) {
 func newAuthHarness(t *testing.T) (*authHarness, *oidctest.Provider) {
 	t.Helper()
 	enabled, port := true, int32(freePort(t))
-	h := &authHarness{t: t, keychain: &oidctest.Keychain{}}
+	h := &authHarness{t: t, keychain: &oidctest.Keychain{}, waits: &reportWaits{begun: make(chan reportWait, 1000)}}
 	h.settings.Store(&configv1.Usage{Enabled: &enabled, ReceiverPort: &port, Orgs: map[string]*configv1.UsageOrg{"acme": usageOrg("claude")}})
 	inner := newAccountHarnessWith(t, func(_ string, cfg *Config) {
-		cfg.Secrets = h.keychain
+		cfg.Secrets, cfg.UsageClock = h.keychain, h.waits
 		cfg.Usage = func() (*configv1.Usage, error) { return h.settings.Load(), nil }
 	})
 	h.inner, h.authRPC = inner, authRPC{inner.d}

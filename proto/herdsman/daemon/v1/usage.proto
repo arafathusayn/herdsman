@@ -1,0 +1,119 @@
+syntax = "proto3";
+
+package herdsman.daemon.v1;
+
+option go_package = "github.com/arafathusayn/herdsman/sdk/daemon/v1;daemonv1";
+
+// UsageService shows what the usage reports of [usage] hold and how they go, and
+// has the person's own switch. No answer has a token.
+service UsageService {
+  // Status says whether usage is reported, and how the reports go.
+  rpc Status(UsageServiceStatusRequest) returns (UsageServiceStatusResponse);
+  // Show lists the reports that wait, as they will be sent.
+  rpc Show(UsageServiceShowRequest) returns (UsageServiceShowResponse);
+  // SetPersonal switches the reports about the person's own account on or off.
+  rpc SetPersonal(UsageServiceSetPersonalRequest) returns (UsageServiceSetPersonalResponse);
+}
+
+message UsageServiceStatusRequest {
+  // The organisation's name in [usage.orgs]. Empty is all of them.
+  string org = 1;
+}
+
+message UsageServiceStatusResponse {
+  // Whether usage is reported at all.
+  bool enabled = 1;
+  // Why nothing is recorded although it should be. Empty when nothing is wrong.
+  string problem = 2;
+  repeated UsageOrgStatus orgs = 3;
+}
+
+// UsageOrgStatus is the reporting to one organisation.
+message UsageOrgStatus {
+  string org = 1;
+  // As in AuthSignIn.
+  string sign_in = 2;
+  string email = 3;
+  repeated UsageAddressStatus addresses = 4;
+  // The services whose use is reported.
+  repeated string services = 5;
+  // The services whose use with the person's own account is reported too.
+  repeated string personal = 6;
+  // The last percentage of each limit in the reports.
+  repeated UsageLimitReading limits = 7;
+}
+
+// UsageAddressStatus is how the reports to one address go.
+message UsageAddressStatus {
+  string address = 1;
+  // How many reports wait.
+  int64 waiting = 2;
+  // When the address last took a report, in seconds since 1970. 0 is never since
+  // the daemon started.
+  int64 last_success = 3;
+  // What is in the way, in plain words. Empty when nothing is.
+  string problem = 4;
+  // What to do about it.
+  string advice = 5;
+  // Only one report an hour is tried until the problem is solved.
+  bool stopped = 6;
+  // How many reports the address turned down since the daemon started.
+  int64 refused = 7;
+  // Why, the last time.
+  string last_refusal = 8;
+}
+
+// UsageLimitReading is how much of a limit was used.
+message UsageLimitReading {
+  string service = 1;
+  string plan = 2;
+  // The limit's name. It can be empty.
+  string limit = 3;
+  // How long the limit's window is. 0 is not known.
+  int64 window_seconds = 4;
+  double used_percent = 5;
+  // When it begins anew, in seconds since 1970. 0 is not known.
+  int64 resets_at = 6;
+  // The hour of the reading, in seconds since 1970.
+  int64 observed_at = 7;
+}
+
+message UsageServiceShowRequest {
+  // The organisation's name. Empty is all of them.
+  string org = 1;
+  // The next_page of the answer before, or empty.
+  string page = 2;
+}
+
+message UsageServiceShowResponse {
+  repeated UsageReport reports = 1;
+  // When set, more reports wait.
+  string next_page = 2;
+}
+
+// UsageReport is one report that waits for one address.
+message UsageReport {
+  string org = 1;
+  string address = 2;
+  string name = 3;
+  // RFC 3339.
+  string time = 4;
+  // The report's facts, as a JSON object.
+  string attributes_json = 5;
+}
+
+message UsageServiceSetPersonalRequest {
+  // The organisation's name. It can be empty when there is one, and to switch it
+  // off for all.
+  string org = 1;
+  string service = 2;
+  bool on = 3;
+  // To switch it on: the addresses that the person said yes to. When the settings
+  // name others by now, the call is refused.
+  repeated string addresses = 4;
+}
+
+message UsageServiceSetPersonalResponse {
+  // The organisations that it was changed for.
+  repeated string orgs = 1;
+}

@@ -138,19 +138,22 @@ func signOutUsage(tx Conn, org string) error {
 // SetUsagePersonal switches the tracking of the person's own account at a
 // service on or off, for one organisation.
 func SetUsagePersonal(c Conn, org, service string, on bool) error {
-	return c.Tx(func(tx Conn) error {
-		if !on {
-			_, err := tx.Exec("DELETE FROM usage_personal WHERE org = ? AND service = ?", org, service)
-			return err
-		}
-		if _, found, err := ReadUsagePerson(tx, org); err != nil {
-			return err
-		} else if !found {
-			return ErrNoUsagePerson
-		}
-		_, err := tx.Exec("INSERT INTO usage_personal(org, service) VALUES (?, ?) ON CONFLICT DO NOTHING", org, service)
+	return c.Tx(func(tx Conn) error { return SetUsagePersonalIn(tx, org, service, on) })
+}
+
+// SetUsagePersonalIn is SetUsagePersonal inside a transaction that is open.
+func SetUsagePersonalIn(tx Conn, org, service string, on bool) error {
+	if !on {
+		_, err := tx.Exec("DELETE FROM usage_personal WHERE org = ? AND service = ?", org, service)
 		return err
-	})
+	}
+	if _, found, err := ReadUsagePerson(tx, org); err != nil {
+		return err
+	} else if !found {
+		return ErrNoUsagePerson
+	}
+	_, err := tx.Exec("INSERT INTO usage_personal(org, service) VALUES (?, ?) ON CONFLICT DO NOTHING", org, service)
+	return err
 }
 
 // UsagePersonal lists the services that are switched on for an organisation, in
@@ -239,6 +242,60 @@ func NextUsageEvents(c Conn, q UsageQueue, limit int) ([]UsageEvent, error) {
 		return nil
 	})
 	return out, err
+}
+
+// CountUsageEvents counts the events that wait in a queue.
+func CountUsageEvents(c Conn, q UsageQueue) (n int, err error) {
+	err = c.Query("SELECT count(*) FROM usage_outbox WHERE org = ? AND endpoint = ? AND state = 'queued'", []any{q.Org, q.Endpoint}, func(r Row) error { n = int(r.Int64(0)); return nil })
+	return n, err
+}
+
+// StoredUsageEvent is an event with the queue that it is in.
+type StoredUsageEvent struct {
+	Queue UsageQueue
+	Seq   int64
+	Body  []byte
+}
+
+// WaitingUsageEvents lists what waits for an organisation, in all of its queues and
+// in the order of Seq. It begins after a Seq, and gives at most limit events.
+func WaitingUsageEvents(c Conn, org string, after int64, limit int) ([]StoredUsageEvent, error) {
+	return usageRows(c, "SELECT seq, endpoint, body FROM usage_outbox WHERE org = ? AND state = 'queued' AND seq > ? ORDER BY seq LIMIT ?", org, after, limit)
+}
+
+// LatestUsageEvents lists the newest events of an organisation first, whether they
+// wait or not, at most limit of them.
+func LatestUsageEvents(c Conn, org string, limit int) ([]StoredUsageEvent, error) {
+	return usageRows(c, "SELECT seq, endpoint, body FROM usage_outbox WHERE org = ? AND seq > ? ORDER BY seq DESC LIMIT ?", org, 0, limit)
+}
+
+func usageRows(c Conn, query, org string, after int64, limit int) ([]StoredUsageEvent, error) {
+	var out []StoredUsageEvent
+	err := c.Query(query, []any{org, after, max(limit, 0)}, func(r Row) error {
+		out = append(out, StoredUsageEvent{Seq: r.Int64(0), Queue: UsageQueue{Org: org, Endpoint: r.Text(1)}, Body: r.Bytes(2)})
+		return nil
+	})
+	return out, err
+}
+
+// DropUsageEventsIn deletes the events that wait for an organisation when drop says
+// so of their body. It needs a transaction that is open.
+func DropUsageEventsIn(tx Conn, org string, drop func(body []byte) bool) error {
+	var gone []int64
+	if err := tx.Query("SELECT seq, body FROM usage_outbox WHERE org = ? AND state = 'queued'", []any{org}, func(r Row) error {
+		if drop(r.Bytes(1)) {
+			gone = append(gone, r.Int64(0))
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, seq := range gone {
+		if _, err := tx.Exec("DELETE FROM usage_outbox WHERE seq = ?", seq); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // MarkUsageEvent records the answer to an event that was sent. It reports false

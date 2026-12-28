@@ -110,6 +110,5 @@ func (q *Queue) Mark(items []send.Item, refused bool) error {
 
 // Waiting implements send.Queue.
 func (q *Queue) Waiting() (int, error) {
-	waiting, err := store.NextUsageEvents(q.db, q.at, store.UsageOutboxRows)
-	return len(waiting), err
+	return store.CountUsageEvents(q.db, q.at)
 }

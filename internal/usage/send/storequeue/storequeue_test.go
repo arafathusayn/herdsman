@@ -37,8 +37,7 @@ func TestAnEventComesBackAsItWasDelivered(t *testing.T) {
 	want := usage.Event{ID: "a", Name: usage.EventLimit, Time: time.Unix(5, 0).UTC(), Attributes: map[string]any{
 		"event.id": "a", "limit.used_percent": 42.0, "limit.window_seconds": int64(18000), "tokens.total": int64(1<<53 + 1), "tokens.complete": true,
 	}}
-	box := outbox.New(db, at.Org, func() []string { return []string{at.Endpoint} })
-	if err := box.Deliver("claude", func(usage.Person, bool) []usage.Event { return []usage.Event{want} }); err != nil {
+	if err := outbox.New(db, at.Org).Deliver(usage.Rules{Endpoints: []string{at.Endpoint}}, "claude", func(usage.Person, bool) []usage.Event { return []usage.Event{want} }); err != nil {
 		t.Fatal(err)
 	}
 	batch, err := New(db, at).Next(10)

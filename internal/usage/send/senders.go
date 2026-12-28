@@ -71,6 +71,18 @@ func (g *Senders) Keep(names []Name, open func(Name) (Ports, error)) {
 	}
 }
 
+// Interrupt ends the requests that are under way for an organisation, because what
+// they hold may not go out any more. The queues are then read again.
+func (g *Senders) Interrupt(org string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for name, s := range g.senders {
+		if name.Org == org {
+			s.interrupt()
+		}
+	}
+}
+
 // Resume lets the senders of an organisation that stopped try again at once, as
 // after a sign-in.
 func (g *Senders) Resume(org string) {
@@ -96,7 +108,7 @@ func (g *Senders) States() ([]State, error) {
 	}
 	var out []State
 	for name, problem := range g.broken {
-		out = append(out, State{Name: name, Problem: problem, Stopped: true})
+		out = append(out, State{Name: name, Problem: problem, Fix: FixAddress, Stopped: true})
 	}
 	g.mu.Unlock()
 	var failed error

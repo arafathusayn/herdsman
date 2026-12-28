@@ -31,7 +31,10 @@ const (
 
 // stopError is a problem that somebody has to solve. The sender stops, and looks
 // once an hour whether it is solved.
-type stopError struct{ reason string }
+type stopError struct {
+	reason string
+	fix    Fix
+}
 
 func (e *stopError) Error() string { return e.reason }
 
@@ -58,16 +61,20 @@ type sender struct {
 	size   int           // how many events the next request may have
 
 	mu    sync.Mutex
-	state State // without Waiting
+	abort context.CancelFunc // of the last step
+	state State              // without Waiting
 }
 
 func (s *sender) run(ctx context.Context) {
 	failures := 0
 	probe := false // the next step is the one request of a sender that stopped
 	for ctx.Err() == nil {
-		more, err := s.step(ctx, probe)
+		more, interrupted, err := s.try(ctx, probe)
 		if ctx.Err() != nil {
 			return // What went wrong is only that it had to stop.
+		}
+		if interrupted {
+			continue
 		}
 		_, stopped := errors.AsType[*stopError](err)
 		stopped = stopped || probe && err != nil
@@ -101,6 +108,26 @@ func (s *sender) run(ctx context.Context) {
 	}
 }
 
+// try is a step that interrupt can end.
+func (s *sender) try(ctx context.Context, probe bool) (more, interrupted bool, err error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	s.mu.Lock()
+	s.abort = cancel
+	s.mu.Unlock()
+	more, err = s.step(ctx, probe)
+	return more, err != nil && ctx.Err() != nil, err
+}
+
+// interrupt ends the step that is under way. The next one reads the queue again.
+func (s *sender) interrupt() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.abort != nil {
+		s.abort()
+	}
+}
+
 // pause is the wait after a failure that others came before. Half of it is by
 // chance, so that machines which failed together do not come back together.
 func pause(before int, err error) time.Duration {
@@ -117,57 +144,63 @@ func atLeast(wait time.Duration, err error) time.Duration {
 }
 
 // step sends one request with the events that wait first, and says whether to go
-// on at once. It reads them again each time, so that nothing goes out after a
-// sign-out or for somebody else. A probe is one request, without a second one when
-// the token is not accepted.
+// on at once. When the token is not accepted there is one more request with a new
+// one, but not for a probe.
 func (s *sender) step(ctx context.Context, probe bool) (more bool, err error) {
-	batch, err := s.ports.Queue.Next(s.size)
-	if err != nil {
-		return false, fmt.Errorf("the events that wait cannot be read: %w", err)
+	first, err := s.next(1)
+	if err != nil || len(first.Items) == 0 {
+		return false, err // Without an event nobody is asked for a token.
 	}
-	if len(batch.Items) == 0 {
-		return false, nil
-	}
-	token, err := s.token(ctx, batch.Person, "")
-	if err != nil {
-		return false, err
-	}
-	answer, err := s.export(ctx, token, batch)
-	if err == nil && answer.Status == http.StatusUnauthorized && !probe {
-		if token, err = s.token(ctx, batch.Person, token); err != nil {
+	refused := ""
+	for {
+		// A token can take long. So the events are read after it, right before they go
+		// out: some can be gone by then, or be somebody else's.
+		token, err := s.token(ctx, refused)
+		if err != nil {
 			return false, err
 		}
-		answer, err = s.export(ctx, token, batch)
+		batch, err := s.next(s.size)
+		if err != nil || len(batch.Items) == 0 {
+			return false, err
+		}
+		if batch.Person != token.Person {
+			return false, errors.New("the reports that wait are of another person than the sign-in")
+		}
+		events := make([]usage.Event, len(batch.Items))
+		for i, item := range batch.Items {
+			events[i] = item.Event
+		}
+		answer, err := s.ports.Exporter.Export(ctx, token.Value, events)
+		if err != nil {
+			return false, err
+		}
+		if answer.Status == http.StatusUnauthorized && refused == "" && !probe {
+			refused = token.Value
+			continue
+		}
+		return true, s.settle(batch.Items, answer)
 	}
-	if err != nil {
-		return false, err
-	}
-	return true, s.settle(batch.Items, answer)
 }
 
-// token returns a token of the person whose events are to go out, and never one of
-// anybody else: a sign-in can have come since the events were read.
-func (s *sender) token(ctx context.Context, who usage.Person, refused string) (string, error) {
+func (s *sender) next(limit int) (Batch, error) {
+	batch, err := s.ports.Queue.Next(limit)
+	if err != nil {
+		return Batch{}, fmt.Errorf("the reports that wait cannot be read: %w", err)
+	}
+	return batch, nil
+}
+
+func (s *sender) token(ctx context.Context, refused string) (Token, error) {
 	token, err := s.ports.Tokens.Token(ctx, refused)
 	switch {
 	case errors.Is(err, ErrNoSignIn):
-		return "", &stopError{ErrNoSignIn.Error()}
+		return Token{}, &stopError{ErrNoSignIn.Error(), FixSignIn}
 	case err != nil:
-		return "", fmt.Errorf("there is no token for the reports: %w", err)
+		return Token{}, fmt.Errorf("there is no token for the reports: %w", err)
 	case token.Value == "":
-		return "", errors.New("there is no token for the reports")
-	case token.Person != who:
-		return "", errors.New("the events that wait are of another person than the sign-in")
+		return Token{}, errors.New("there is no token for the reports")
 	}
-	return token.Value, nil
-}
-
-func (s *sender) export(ctx context.Context, token string, batch Batch) (Answer, error) {
-	events := make([]usage.Event, len(batch.Items))
-	for i, item := range batch.Items {
-		events[i] = item.Event
-	}
-	return s.ports.Exporter.Export(ctx, token, events)
+	return token, nil
 }
 
 // settle does what an answer asks for.
@@ -199,12 +232,12 @@ func (s *sender) settle(items []Item, answer Answer) error {
 	case http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 		return &laterError{status: answer.Status, after: answer.RetryAfter}
 	case http.StatusUnauthorized:
-		return &stopError{"the address does not accept the sign-in (status 401)"}
+		return &stopError{"the address does not accept the sign-in (status 401)", FixAccess}
 	case http.StatusForbidden:
-		return &stopError{"the address does not allow this person to report (status 403)"}
+		return &stopError{"the address does not allow this person to report (status 403)", FixAccess}
 	case http.StatusNotFound, http.StatusMethodNotAllowed:
 		// The address is wrong, and not the events.
-		return &stopError{fmt.Sprintf("the address is not one that takes reports (status %d)", answer.Status)}
+		return &stopError{fmt.Sprintf("the address is not one that takes reports (status %d)", answer.Status), FixAddress}
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
 		if n > 1 {
 			s.size = n / 2
@@ -213,7 +246,7 @@ func (s *sender) settle(items []Item, answer Answer) error {
 	}
 	if answer.Status < 400 {
 		// A redirect says nothing about the events. No collector has seen them.
-		return &stopError{fmt.Sprintf("the address does not answer as a collector does (status %d); a redirect is not followed", answer.Status)}
+		return &stopError{fmt.Sprintf("the address does not answer as a collector does (status %d); a redirect is not followed", answer.Status), FixAddress}
 	}
 	return s.mark(items, fmt.Sprintf("status %d", answer.Status))
 }
@@ -241,13 +274,16 @@ func (s *sender) succeeded() {
 
 // note keeps the problem for the state, and logs one that is new.
 func (s *sender) note(err error, stopped bool) {
-	problem := ""
+	problem, fix := "", Fix("")
 	if err != nil {
 		problem = err.Error()
 	}
+	if stop, ok := errors.AsType[*stopError](err); ok {
+		fix = stop.fix
+	}
 	s.mu.Lock()
 	before := s.state.Problem
-	s.state.Problem, s.state.Stopped = problem, stopped
+	s.state.Problem, s.state.Fix, s.state.Stopped = problem, fix, stopped
 	s.mu.Unlock()
 	if problem != "" && problem != before {
 		s.logf("usage: the reports to an address of %s wait: %s", s.name.Org, problem)

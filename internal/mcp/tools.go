@@ -121,11 +121,14 @@ var peopleOnlyMethods = map[protoreflect.FullName]bool{
 	// person, never an agent through MCP.
 	"herdsman.daemon.v1.RuntimeService.Read": true,
 	// Who a person is at work, and whether they report, is theirs to say.
-	"herdsman.daemon.v1.AuthService.BeginLogin":  true,
-	"herdsman.daemon.v1.AuthService.FinishLogin": true,
-	"herdsman.daemon.v1.AuthService.CancelLogin": true,
-	"herdsman.daemon.v1.AuthService.Status":      true,
-	"herdsman.daemon.v1.AuthService.Logout":      true,
+	"herdsman.daemon.v1.AuthService.BeginLogin":   true,
+	"herdsman.daemon.v1.AuthService.FinishLogin":  true,
+	"herdsman.daemon.v1.AuthService.CancelLogin":  true,
+	"herdsman.daemon.v1.AuthService.Status":       true,
+	"herdsman.daemon.v1.AuthService.Logout":       true,
+	"herdsman.daemon.v1.UsageService.Status":      true,
+	"herdsman.daemon.v1.UsageService.Show":        true,
+	"herdsman.daemon.v1.UsageService.SetPersonal": true,
 }
 
 // Files are the contracts served as tools: only those the daemon serves.
@@ -139,6 +142,7 @@ func Files() []protoreflect.FileDescriptor {
 		daemonv1.File_herdsman_daemon_v1_ops_proto,
 		daemonv1.File_herdsman_daemon_v1_runtime_proto,
 		daemonv1.File_herdsman_daemon_v1_auth_proto,
+		daemonv1.File_herdsman_daemon_v1_usage_proto,
 		suggestv1.File_herdsman_suggest_v1_suggest_proto,
 		configv1.File_herdsman_config_v1_config_proto,
 	}

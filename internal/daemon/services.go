@@ -16,6 +16,7 @@ func (d *Daemon) rpcProcedures() []rpc.Procedure {
 	routes := &routeService{d: d}
 	runtimes := &runtimeService{d: d}
 	auth := authRPC{d}
+	reports := usageRPC{d}
 	projectContext := &projectContextService{}
 	suggestions := &suggestRPC{s: productionSuggest(func() store.Conn { return d.acctDB }), inspect: d.cfg.Inspect}
 	suggestions.s.Inspect = d.cfg.Inspect
@@ -129,5 +130,8 @@ func (d *Daemon) rpcProcedures() []rpc.Procedure {
 		rpc.Unary(daemonv1.AuthServiceName, "CancelLogin", auth.CancelLogin),
 		rpc.Unary(daemonv1.AuthServiceName, "Status", auth.Status),
 		rpc.Unary(daemonv1.AuthServiceName, "Logout", auth.Logout),
+		rpc.Unary(daemonv1.UsageServiceName, "Status", reports.Status),
+		rpc.Unary(daemonv1.UsageServiceName, "Show", reports.Show),
+		rpc.Unary(daemonv1.UsageServiceName, "SetPersonal", reports.SetPersonal),
 	}...)
 }
