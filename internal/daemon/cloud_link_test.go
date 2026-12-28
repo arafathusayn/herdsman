@@ -1,0 +1,299 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/arafathusayn/herdsman/internal/cloudlink"
+	"github.com/arafathusayn/herdsman/internal/cloudlink/cloudlinktest"
+	"github.com/arafathusayn/herdsman/internal/identity/oidctest"
+	"github.com/arafathusayn/herdsman/sdk/client"
+	daemonv1beta1 "github.com/arafathusayn/herdsman/sdk/daemon/v1beta1"
+	"github.com/arafathusayn/herdsman/sdk/rpc"
+)
+
+// heardKeychain is a keychain in memory that notes what it is asked for.
+type heardKeychain struct {
+	oidctest.Keychain
+	mu    sync.Mutex
+	asked []string
+}
+
+func (k *heardKeychain) hear(name string) {
+	k.mu.Lock()
+	k.asked = append(k.asked, name)
+	k.mu.Unlock()
+}
+
+func (k *heardKeychain) heard() []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return slices.Clone(k.asked)
+}
+
+func (k *heardKeychain) Load(ctx context.Context, name string) ([]byte, error) {
+	k.hear(name)
+	return k.Keychain.Load(ctx, name)
+}
+
+func (k *heardKeychain) Save(ctx context.Context, name string, secret []byte) error {
+	k.hear(name)
+	return k.Keychain.Save(ctx, name, secret)
+}
+
+func (k *heardKeychain) Delete(ctx context.Context, name string) error {
+	k.hear(name)
+	return k.Keychain.Delete(ctx, name)
+}
+
+// cloudHarness is a daemon in a folder of the test, with a provider and a Cloud that
+// listen on this machine and a keychain in memory.
+type cloudHarness struct {
+	*harness
+	link     daemonv1beta1.CloudLinkService
+	google   *oidctest.Provider
+	cloud    *cloudlinktest.Cloud
+	keychain *heardKeychain
+	ahead    atomic.Int64 // of this machine's clock
+	logMu    sync.Mutex
+	log      strings.Builder
+}
+
+func (h *cloudHarness) now() time.Time { return time.Now().Add(time.Duration(h.ahead.Load())) }
+
+func newCloudHarness(t *testing.T) *cloudHarness {
+	t.Helper()
+	h := &cloudHarness{keychain: &heardKeychain{}}
+	h.google = oidctest.Start(t, "ann@example.org", h.now)
+	h.cloud = &cloudlinktest.Cloud{Now: h.now, SignInSettings: cloudlinktest.SignInSettings{Issuer: h.google.URL, ClientID: "herdsman", Domain: "example.org"}}
+	server := httptest.NewServer(h.cloud)
+	t.Cleanup(server.Close)
+	h.cloud.Address = server.URL
+	h.harness = newAccountHarnessWith(t, func(_ string, cfg *Config) {
+		cfg.Secrets, cfg.CloudIssuer, cfg.Now, cfg.HeartbeatEvery = h.keychain, h.google.URL, h.now, 5*time.Millisecond
+		cfg.Log = func(line string) { h.logMu.Lock(); h.log.WriteString(line + "\n"); h.logMu.Unlock() }
+	})
+	link, done, err := client.DialCloudLink(client.Options{Socket: SocketPath(h.ph)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(done)
+	h.link = link
+	return h
+}
+
+// private looks for a secret in an answer, the log and the daemon's files.
+func (h *cloudHarness) private(answers ...proto.Message) {
+	h.t.Helper()
+	var all strings.Builder
+	for _, m := range answers {
+		all.WriteString(protojson.Format(m))
+	}
+	h.logMu.Lock()
+	all.WriteString(h.log.String())
+	h.logMu.Unlock()
+	if err := filepath.WalkDir(h.ph, func(path string, e os.DirEntry, err error) error {
+		if err == nil && e.Type().IsRegular() {
+			raw, _ := os.ReadFile(path)
+			all.Write(raw)
+		}
+		return nil
+	}); err != nil {
+		h.t.Fatal(err)
+	}
+	for _, secret := range append(h.cloud.Secrets(), "refresh-1", "s3cret") {
+		if strings.Contains(all.String(), secret) {
+			h.t.Errorf("%s is somewhere outside the keychain", secret)
+		}
+	}
+}
+
+func (h *cloudHarness) login(replace bool) (*daemonv1beta1.FinishLoginResponse, error) {
+	h.t.Helper()
+	began, err := h.link.BeginLogin(h.t.Context(), &daemonv1beta1.BeginLoginRequest{Address: h.cloud.Address + "/"})
+	if err != nil {
+		return nil, err
+	}
+	if err := h.google.Agree(began.GetSignInAddress()); err != nil {
+		h.t.Fatal(err)
+	}
+	req := &daemonv1beta1.FinishLoginRequest{Attempt: began.GetAttempt(), Replace: replace}
+	got, err := h.link.FinishLogin(h.t.Context(), req)
+	if err == nil && got.GetNeedsClientSecret() {
+		req.ClientSecret = "s3cret"
+		got, err = h.link.FinishLogin(h.t.Context(), req)
+	}
+	h.private(began, got)
+	return got, err
+}
+
+func (h *cloudHarness) who(state daemonv1beta1.CloudLinkState, email string) *daemonv1beta1.CloudLink {
+	h.t.Helper()
+	got, err := h.link.WhoAmI(h.t.Context(), &daemonv1beta1.WhoAmIRequest{})
+	if err != nil || got.GetLink().GetState() != state || got.GetLink().GetEmail() != email {
+		h.t.Fatalf("who am I: %v, %v; want %v %q", got, err, state, email)
+	}
+	h.private(got)
+	return got.GetLink()
+}
+
+const (
+	cloudIn  = daemonv1beta1.CloudLinkState_CLOUD_LINK_STATE_SIGNED_IN
+	cloudOut = daemonv1beta1.CloudLinkState_CLOUD_LINK_STATE_SIGNED_OUT
+)
+
+// The Cloud is a beta that nobody has to use, so a daemon without a sign-in has nothing to
+// do with one.
+func TestADaemonWithoutASignInLeavesTheCloudAlone(t *testing.T) {
+	h := newCloudHarness(t)
+	h.who(cloudOut, "")
+	h.restart()
+	h.ahead.Add(int64(100 * time.Hour))
+	time.Sleep(100 * time.Millisecond) // Some twenty heartbeats.
+	h.who(cloudOut, "")
+	if res, err := h.link.Logout(t.Context(), &daemonv1beta1.LogoutRequest{}); err != nil || res.GetAddress() != "" {
+		t.Error(res, err)
+	}
+	if calls, asked := h.cloud.Calls(), h.keychain.heard(); len(calls)+len(asked) != 0 {
+		t.Errorf("the Cloud was asked %q, the keychain %q", calls, asked)
+	}
+	if _, err := os.Lstat(filepath.Join(h.ph, "daemon", "cloud.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a note of the Cloud: %v", err)
+	}
+}
+
+func TestTheDaemonKeepsAPersonSignedInToACloud(t *testing.T) {
+	h := newCloudHarness(t)
+	h.google.Demand("s3cret")
+	got, err := h.login(false)
+	if err != nil || got.GetLink().GetState() != cloudIn || got.GetLink().GetEmail() != "ann@example.org" || got.GetLink().GetAddress() != h.cloud.Address {
+		t.Fatalf("%v, %v", got, err)
+	}
+	if asked := h.keychain.heard(); slices.ContainsFunc(asked, func(name string) bool { return name != "cloud/"+h.cloud.Address }) {
+		t.Errorf("the keychain was asked for %q", asked)
+	}
+	first := h.who(cloudIn, "ann@example.org").GetSessionEndsAtMs()
+	if left := time.Until(time.UnixMilli(first)); left < 23*time.Hour || left > 24*time.Hour {
+		t.Errorf("%v left", left)
+	}
+	h.restart()
+	h.who(cloudIn, "ann@example.org")
+
+	// The heartbeat gets another day with Google's grant, which is in the keychain.
+	h.ahead.Store(int64(13 * time.Hour))
+	for end := time.Now().Add(20 * time.Second); !slices.Contains(h.cloud.Calls(), "Extend"); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("nobody asked for another day: %q\n%s", h.cloud.Calls(), h.log.String())
+		}
+	}
+	h.who(cloudIn, "ann@example.org")
+
+	h.google.Be("bob@example.org", "example.org")
+	if got, err := h.login(false); err != nil || got.GetReplaces() != "ann@example.org" || got.GetLink() != nil {
+		t.Fatalf("%v, %v", got, err)
+	}
+	h.who(cloudIn, "ann@example.org")
+	if got, err := h.login(true); err != nil || got.GetLink().GetEmail() != "bob@example.org" {
+		t.Fatalf("%v, %v", got, err)
+	}
+	// Somebody of another organisation does not get as far as the Cloud.
+	h.google.Be("eve@other.example", "other.example")
+	if _, err := h.login(true); err == nil {
+		t.Error("eve is signed in")
+	}
+	h.who(cloudIn, "bob@example.org")
+
+	if res, err := h.link.Logout(t.Context(), &daemonv1beta1.LogoutRequest{}); err != nil || res.GetAddress() != h.cloud.Address || res.GetUnfinished() != "" {
+		t.Errorf("%v, %v", res, err)
+	}
+	h.who(cloudOut, "")
+	if open := h.cloud.Open(); len(open) != 0 || h.keychain.Len() != 0 || h.google.Revoked() {
+		t.Errorf("open %q, %d items, revoked at the provider: %v", open, h.keychain.Len(), h.google.Revoked())
+	}
+}
+
+// Google is the only place that a person is sent to, whatever a Cloud says.
+func TestOnlyGoogleSignsPeopleInToACloud(t *testing.T) {
+	h := newCloudHarness(t)
+	h.stop()
+	h.cfg.CloudIssuer = ""
+	h.start()
+	if _, err := h.login(false); err == nil || !strings.Contains(err.Error(), googleIssuer) {
+		t.Error(err)
+	}
+}
+
+func TestTheCloudLinkIsForATerminalAlone(t *testing.T) {
+	h := newCloudHarness(t)
+	calls := func(ctx context.Context, s daemonv1beta1.CloudLinkService) map[string]error {
+		out := map[string]error{}
+		_, out["BeginLogin"] = s.BeginLogin(ctx, &daemonv1beta1.BeginLoginRequest{Address: h.cloud.Address})
+		_, out["FinishLogin"] = s.FinishLogin(ctx, &daemonv1beta1.FinishLoginRequest{Attempt: "x"})
+		_, out["CancelLogin"] = s.CancelLogin(ctx, &daemonv1beta1.CancelLoginRequest{Attempt: "x"})
+		_, out["WhoAmI"] = s.WhoAmI(ctx, &daemonv1beta1.WhoAmIRequest{})
+		_, out["Logout"] = s.Logout(ctx, &daemonv1beta1.LogoutRequest{})
+		return out
+	}
+	check := func(what string, s daemonv1beta1.CloudLinkService, want rpc.Code) {
+		t.Helper()
+		for name, err := range calls(t.Context(), s) {
+			if codeOf(err) != want {
+				t.Errorf("%s: %s: %v", what, name, err)
+			}
+		}
+	}
+	web, done, err := client.DialCloudLink(client.Options{Socket: SocketPath(h.ph), Header: http.Header{webSessionHeader: {"s-1"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(done)
+	check("a browser", web, rpc.PermissionDenied)
+	// The service refuses by itself too, should the list for browsers ever change.
+	for name, err := range calls(context.WithValue(t.Context(), browserKey{}, true), cloudLinkRPC{h.d}) {
+		if codeOf(err) != rpc.PermissionDenied {
+			t.Errorf("the service: %s: %v", name, err)
+		}
+	}
+	h.stop()
+	h.cfg.Inspect = true
+	h.start()
+	check("inspect mode", h.link, rpc.FailedPrecondition)
+	if n := len(h.cloud.Calls()); n != 0 {
+		t.Errorf("%d calls to the Cloud", n)
+	}
+}
+
+func TestTheCloudNoteIsPrivateAndStrict(t *testing.T) {
+	notes := cloudNotes{filepath.Join(t.TempDir(), "cloud.json")}
+	want := cloudlink.Note{Computer: "c", Address: "https://cloud.example", Leaving: true}
+	if err := notes.Write(want); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := notes.Read(); got != want || err != nil {
+		t.Errorf("%+v, %v", got, err)
+	}
+	if info, err := os.Stat(notes.path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("%v, %v", info.Mode(), err)
+	}
+	for _, text := range []string{`{}`, `{"version":"cloud-link/9.0.0","computer":"c","address":"","leaving":false}`, `x`} {
+		if err := os.WriteFile(notes.path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := notes.Read(); err == nil {
+			t.Errorf("%s was read as %+v", text, got)
+		}
+	}
+}

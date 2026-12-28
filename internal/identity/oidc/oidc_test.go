@@ -203,6 +203,26 @@ func TestSignIn(t *testing.T) {
 	}
 }
 
+// A Cloud chooses the nonce, so that the token counts for it alone.
+func TestANonceThatIsGiven(t *testing.T) {
+	p := newProvider(t)
+	client := p.client()
+	client.Nonce = "given"
+	got, err := client.SignIn(t.Context(), func(a string) {
+		if u, _ := url.Parse(a); u.Query().Get("nonce") != "given" {
+			t.Error(u.Query())
+		}
+		p.browser(a)
+	})
+	if err != nil || got.Grant.Nonce != "given" {
+		t.Fatal(got.Grant.Nonce, err)
+	}
+	p.claims["nonce"] = "another"
+	if _, err := client.SignIn(t.Context(), p.browser); err == nil {
+		t.Error("a token with another nonce was taken")
+	}
+}
+
 func TestTheScopeForARefreshToken(t *testing.T) {
 	p := newProvider(t)
 	p.discovery["scopes_supported"] = []string{"openid", "offline_access"}

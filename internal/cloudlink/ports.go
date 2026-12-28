@@ -1,0 +1,110 @@
+// Package cloudlink keeps the person of this computer signed in to one Herdsman Cloud. It
+// is the only owner of that session. It holds the rules and the ports: the provider's
+// protocol, the keychain and the file with the note are adapters around it.
+//
+// Until somebody signs in it opens no connection and asks the keychain nothing.
+package cloudlink
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+)
+
+var (
+	// ErrOvertaken says that a sign-in is not under way any more.
+	ErrOvertaken = errors.New("this sign-in is over: it took more than five minutes, or another sign-in or a sign-out came in between")
+	// ErrProofEnded says that the provider gives no more proofs for a grant.
+	ErrProofEnded = errors.New("the provider wants the person to sign in again")
+)
+
+// Provider is the identity provider of a Cloud, with the client and the domain of an
+// organisation.
+type Provider struct {
+	Issuer   string
+	ClientID string
+	Domain   string
+}
+
+// Grant is what gets new proofs without the person.
+type Grant struct {
+	Renewal string
+	// Nonce is of the sign-in. A later proof that has one has to have this.
+	Nonce string
+	// ClientSecret is there when the provider demanded one.
+	ClientSecret string
+}
+
+// Format keeps the secrets out of everything that fmt writes.
+func (g Grant) Format(w fmt.State, _ rune) { _, _ = io.WriteString(w, "a grant") }
+
+// Proof is what a provider says about a person, after its checks.
+type Proof struct {
+	Subject string // who it is at the provider, because an email can move to somebody else
+	Email   string
+	IDToken string
+	Grant   Grant
+}
+
+// Format keeps the token out of everything that fmt writes.
+func (p Proof) Format(w fmt.State, _ rune) { _, _ = io.WriteString(w, "a proof") }
+
+// Dialog is the person at the other end of a sign-in.
+type Dialog interface {
+	// Show gives them the address to open in their browser.
+	Show(address string)
+	// Secret asks for the client's secret, when the provider says that it misses one.
+	Secret(ctx context.Context) (string, error)
+}
+
+// Prover gets proofs from the provider.
+type Prover interface {
+	// Prove waits until the person has been at the provider. The proof is for this nonce.
+	Prove(ctx context.Context, at Provider, nonce string, with Dialog) (Proof, error)
+	// Renew gets a new proof and asks the person nothing. It returns ErrProofEnded when
+	// that does not work any more.
+	Renew(ctx context.Context, at Provider, grant Grant) (Proof, error)
+}
+
+// Vault is the system's keychain.
+type Vault interface {
+	// Load returns nil when there is nothing of that name.
+	Load(ctx context.Context, name string) ([]byte, error)
+	// Save keeps what was there when it fails.
+	Save(ctx context.Context, name string, secret []byte) error
+	// Delete is content with a name that is not there.
+	Delete(ctx context.Context, name string) error
+}
+
+// Note says without the keychain whether there is anything to look for in it. It has no
+// secret and names no person.
+type Note struct {
+	// Computer is the random id of this computer. It stays after a sign-out.
+	Computer string
+	// Address is the Cloud that somebody signed in to, or empty.
+	Address string
+	// Leaving says that a sign-out is not finished.
+	Leaving bool
+}
+
+// Notes keeps the note. Read returns the zero Note when there is none.
+type Notes interface {
+	Read() (Note, error)
+	Write(Note) error
+}
+
+// Ports is what a Link needs.
+type Ports struct {
+	Prover Prover
+	Vault  Vault
+	Notes  Notes
+	// Issuer is the only provider that a person is sent to, whatever a Cloud names.
+	Issuer string
+	Now    func() time.Time
+	Log    func(format string, args ...any)
+	// Base carries the requests to the Cloud. Nil is the SDK's own.
+	Base http.RoundTripper
+}

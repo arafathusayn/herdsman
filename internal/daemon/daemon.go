@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/automations"
+	"github.com/arafathusayn/herdsman/internal/cloudlink"
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/identity"
@@ -56,6 +57,9 @@ type Config struct {
 	Keychain Keychain
 	// Secrets keeps the sign-in of usage reporting (nil: the system's keychain).
 	Secrets identity.Secrets
+	// CloudIssuer is the only provider that a sign-in at a Herdsman Cloud goes to
+	// (empty: Google).
+	CloudIssuer string
 	// Procs lists the user's processes for the adoption drain (nil: the
 	// system's).
 	Procs func() ([]Proc, error)
@@ -148,6 +152,9 @@ type Daemon struct {
 	// usageApp is the part of it for the agents in the herdr app.
 	usageApp appUsage
 	auth     signIns
+	// cloud is the sign-in at a Herdsman Cloud, a beta. It does nothing until a person
+	// signs in.
+	cloud *cloudlink.Link
 	// usageSettings reads [usage] for both.
 	usageSettings     settingsReader[*configv1.Usage]
 	retentionSettings settingsReader[ops.Retention]
@@ -200,6 +207,7 @@ func New(cfg Config) *Daemon {
 		streams: map[string]int{}, sem: make(chan struct{}, 32), done: make(chan struct{})}
 	d.usage.senders = send.New(context.Background(), cfg.UsageClock, d.logf)
 	d.usageApp.init(d)
+	d.cloud = newCloudLink(d)
 	if sink, ok := cfg.Sink.(*AutomationSink); ok {
 		sink.pauseOnCore(d.routeOnCore, d.pauseRoute)
 		sink.orchestrator = d.orchestratorOf
@@ -482,6 +490,7 @@ func (d *Daemon) Start() (err error) {
 	d.usageApp.unlinkSecrets()
 	d.tidySignIns()
 	d.checkUsage()
+	d.cloud.Tick()
 	return nil
 }
 
@@ -536,6 +545,7 @@ func (d *Daemon) unwindStart() {
 	d.stopCore()
 	d.stopReports()
 	d.stopAuth()
+	d.stopCloud()
 	d.usage.stop()
 	d.usageApp.close()
 	d.closeOps()
@@ -607,6 +617,7 @@ func (d *Daemon) Stop(reason string) {
 		d.stopCore()
 		d.stopReports()
 		d.stopAuth()
+		d.stopCloud()
 		d.usage.stop()
 		d.usageApp.close()
 		d.closeOps()
@@ -735,6 +746,7 @@ func (d *Daemon) scheduler(ctx context.Context) {
 		d.tidySignIns()
 		d.checkUsage()
 		d.usageApp.tick()
+		d.cloud.Tick()
 		if s := exeStamp(d.cfg.Executable); stamp != "" && s != stamp {
 			d.logf("the executable changed; stopping for the supervisor to start the new binary")
 			go d.Stop("upgrade")
