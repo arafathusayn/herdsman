@@ -1,11 +1,15 @@
 package cloud
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -20,7 +24,9 @@ import (
 	"time"
 
 	cloudv1beta1 "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1"
+	corev1 "github.com/arafathusayn/herdsman/sdk/core/v1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
+	"google.golang.org/protobuf/proto"
 )
 
 const address = "https://cloud.example"
@@ -31,16 +37,21 @@ const skew = 7 * time.Hour
 // server is a Cloud in this process, reached without a network. It has one person, and
 // its renewal tokens work once. A method that a test does not need is not there.
 type server struct {
+	cloudv1beta1.DiscoveryService
 	cloudv1beta1.SessionService
 	cloudv1beta1.ProjectService
+	calledBy   []string // the access token of each call that has one
+	calls      []string
+	advertised string
 	mu         sync.Mutex
 	made       int
 	access     string
 	accessEnds time.Time
 	renewal    string
 	mark       time.Time
-	calls      []string
 	operations map[string]int
+	// instead has answers in the place of the usual ones, and then nothing is done.
+	instead map[string]proto.Message
 	// before can fail a request before it arrives, and after when its work is done.
 	before, after func(call string) error
 }
@@ -68,11 +79,21 @@ func (s *server) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	w := httptest.NewRecorder()
 	token := req.Header.Get("Authorization")
-	switch open := slices.Contains([]string{"BeginSignIn", "Exchange", "Renew", "Extend", "SignOut"}, call); {
+	if token != "" {
+		s.calledBy = append(s.calledBy, token)
+	}
+	if answer, given := s.instead[call]; given {
+		data, _ := proto.Marshal(answer)
+		_, _ = w.Write(data)
+		return w.Result(), nil
+	}
+	switch open := slices.Contains([]string{"Describe", "BeginSignIn", "Exchange", "Renew", "Extend", "SignOut"}, call); {
 	case open && token != "":
 		rpc.WriteError(w, errors.New("this call got an access token"))
 	case !open && (token != "Bearer "+s.access || !time.Now().Before(s.accessEnds)):
 		rpc.WriteError(w, Failure(NotSignedIn, "", nil))
+	case call == "Describe":
+		cloudv1beta1.NewDiscoveryServiceHandler(s).ServeHTTP(w, req)
 	case strings.Contains(req.URL.Path, "Session"):
 		cloudv1beta1.NewSessionServiceHandler(s).ServeHTTP(w, req)
 	default:
@@ -98,6 +119,10 @@ func (s *server) tokens() *cloudv1beta1.Tokens {
 	}
 	ms := func(at time.Time) int64 { return at.Add(skew).UnixMilli() }
 	return &cloudv1beta1.Tokens{AccessToken: s.access, AccessEndsAtMs: ms(s.accessEnds), RenewalToken: s.renewal, SessionEndsAtMs: ms(s.mark), ServerTimeMs: ms(time.Now())}
+}
+
+func (s *server) Describe(context.Context, *cloudv1beta1.DescribeRequest) (*cloudv1beta1.DescribeResponse, error) {
+	return &cloudv1beta1.DescribeResponse{Address: s.advertised, SignIn: &cloudv1beta1.SignInSettings{Issuer: "issuer", ClientId: "client"}}, nil
 }
 
 func (s *server) BeginSignIn(context.Context, *cloudv1beta1.BeginSignInRequest) (*cloudv1beta1.BeginSignInResponse, error) {
@@ -160,11 +185,11 @@ func (s *server) CreateProject(_ context.Context, req *cloudv1beta1.CreateProjec
 
 // chain is a keychain.
 type chain struct {
-	kept Session
-	fail error
+	kept             Session
+	fail, unreadable error
 }
 
-func (c *chain) Load(context.Context) (Session, error) { return c.kept, nil }
+func (c *chain) Load(context.Context) (Session, error) { return c.kept, c.unreadable }
 
 func (c *chain) Save(_ context.Context, s Session) error {
 	if c.fail == nil {
@@ -172,6 +197,11 @@ func (c *chain) Save(_ context.Context, s Session) error {
 	}
 	return c.fail
 }
+
+// tripper answers in the place of a Cloud.
+type tripper func(*http.Request) (*http.Response, error)
+
+func (f tripper) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 type world struct {
 	*testing.T
@@ -187,6 +217,16 @@ func (w *world) who(want Code) {
 	}
 }
 
+// restart gives the client that a program has when it starts again.
+func (w *world) restart(address string, base http.RoundTripper) *Client {
+	w.Helper()
+	client, err := New(Options{Address: address, Credentials: w.chain, Base: base})
+	if err != nil {
+		w.Fatal(err)
+	}
+	return client
+}
+
 func (w *world) count(call string) (n int) {
 	for _, c := range w.calls {
 		if c == call {
@@ -199,24 +239,20 @@ func (w *world) count(call string) (n int) {
 // in runs a test with a clock of its own and a person who is signed in.
 func in(t *testing.T, test func(*world)) {
 	synctest.Test(t, func(t *testing.T) {
-		w := &world{T: t, server: &server{}, chain: &chain{}}
-		client, err := New(Options{Address: address, Credentials: w.chain, Base: w.server})
-		if err != nil {
-			t.Fatal(err)
-		}
-		w.client = client
+		w := &world{T: t, server: &server{advertised: address}, chain: &chain{}}
+		w.client = w.restart(address, w.server)
 		w.who(NotSignedIn)
-		challenge, err := client.BeginSignIn(t.Context())
-		if err != nil {
-			t.Fatal(err)
+		settings, challenge, err := w.client.BeginSignIn(t.Context())
+		if err != nil || settings.GetIssuer() != "issuer" {
+			t.Fatal(settings, err)
 		}
-		if person, err := client.SignIn(t.Context(), challenge, "proof", "computer"); err != nil || person.GetId() != "ann" {
+		if person, err := w.client.SignIn(t.Context(), challenge, "proof", "computer"); err != nil || person.GetId() != "ann" {
 			t.Fatal(person, err)
 		}
-		if w.kept.PersonID != "ann" || !w.kept.Ends.Equal(time.Now().Add(24*time.Hour)) || !w.kept.AccessEnds.Equal(time.Now().Add(5*time.Minute)) {
+		if w.kept.Address != address || w.kept.PersonID != "ann" || !w.kept.Ends.Equal(time.Now().Add(24*time.Hour)) || !w.kept.AccessEnds.Equal(time.Now().Add(5*time.Minute)) {
 			t.Fatalf("kept is %#v, which ends in %v", w.kept, time.Until(w.kept.Ends))
 		}
-		w.calls = nil
+		w.calls, w.calledBy = nil, nil
 		test(w)
 	})
 }
@@ -234,11 +270,22 @@ func TestADayOfCalls(t *testing.T) {
 		if n := w.count("Renew"); n < 280 || n > 360 {
 			w.Errorf("%d renewals", n)
 		}
-		time.Sleep(10 * time.Minute)
+		time.Sleep(9 * time.Minute)
 		w.calls = nil
-		w.who(NotSignedIn)
-		if len(w.calls) != 0 {
-			w.Errorf("after the end it still asked %q", w.calls)
+		for range 10 { // Now every new token ends with the session.
+			time.Sleep(5 * time.Second)
+			w.who("")
+		}
+		if n := w.count("Renew"); n > 1 {
+			w.Errorf("%d renewals in the last minute", n)
+		}
+		time.Sleep(time.Minute)
+		w.calls = nil
+		for range 3 {
+			w.who(NotSignedIn)
+		}
+		if got := fmt.Sprint(w.calls); got != "[Renew]" || w.kept != (Session{}) {
+			w.Errorf("after the end it asked %s, and kept is %v", got, w.kept)
 		}
 	})
 }
@@ -328,6 +375,13 @@ func TestAnEndedSessionIsForgotten(t *testing.T) {
 	})
 }
 
+// unknownCode is a failure of a newer Cloud that says nothing about whether it was done.
+func unknownCode() error {
+	failure := rpc.Errorf(rpc.Unavailable, "x")
+	_ = failure.AddDetail(&corev1.Error{Code: "half_done"})
+	return failure
+}
+
 func TestTroubleWhileRenewing(t *testing.T) {
 	for name, c := range map[string]struct {
 		trouble error
@@ -335,7 +389,10 @@ func TestTroubleWhileRenewing(t *testing.T) {
 	}{
 		"nobody there": {errDial, 4},
 		"the Cloud":    {Failure(Unavailable, "", nil), 4},
+		"full":         {Failure(Full, "", nil), 4},
+		"too many":     {Failure(TooMany, "", nil), 4},
 		"a proxy":      {rpc.Errorf(rpc.Unavailable, "HTTP 502"), 1}, // The token can be used up.
+		"a new code":   {unknownCode(), 1},                           // So it can be here.
 	} {
 		t.Run(name, func(t *testing.T) {
 			in(t, func(w *world) {
@@ -347,6 +404,7 @@ func TestTroubleWhileRenewing(t *testing.T) {
 					return nil
 				}
 				w.who("") // The token of now is still good.
+				w.who("") // And it does not try again with each call.
 				if n := w.count("Renew"); n != c.tries {
 					w.Errorf("%d tries", n)
 				}
@@ -403,9 +461,9 @@ func TestARenewalOutlivesItsCaller(t *testing.T) {
 func TestAKeychainThatIsLocked(t *testing.T) {
 	in(t, func(w *world) {
 		time.Sleep(10 * time.Minute)
-		w.fail = errors.New("locked")
+		w.fail = errors.New("cannot write " + w.renewal)
 		for range 3 {
-			if _, err := w.client.WhoAmI(w.Context()); !errors.Is(err, w.fail) {
+			if _, err := w.client.WhoAmI(w.Context()); !errors.Is(err, w.fail) || strings.Contains(err.Error(), "renewal") {
 				w.Fatal(err)
 			}
 		}
@@ -418,14 +476,21 @@ func TestAKeychainThatIsLocked(t *testing.T) {
 }
 
 func TestSignOut(t *testing.T) {
-	for name, trouble := range map[string]error{"": nil, " without a connection": errDial} {
+	for name, c := range map[string]struct {
+		trouble error
+		tries   int
+	}{
+		"":                             {nil, 1},
+		" without a connection":        {errDial, 4},
+		" with a connection that ends": {errRead, 4},
+	} {
 		t.Run("sign out"+name, func(t *testing.T) {
 			in(t, func(w *world) {
-				w.before = func(string) error { return trouble }
-				if err := w.client.SignOut(w.Context()); !errors.Is(err, trouble) {
-					w.Error(err)
+				w.before = func(string) error { return c.trouble }
+				if err := w.client.SignOut(w.Context()); !errors.Is(err, c.trouble) || w.count("SignOut") != c.tries {
+					w.Error(err, w.calls)
 				}
-				if w.kept != (Session{}) || trouble == nil && w.access != "" {
+				if w.kept != (Session{}) || c.trouble == nil && w.access != "" {
 					w.Error("somebody is still signed in")
 				}
 				w.before, w.calls = nil, nil
@@ -435,6 +500,230 @@ func TestSignOut(t *testing.T) {
 			})
 		})
 	}
+}
+
+// Both a session that is kept and one that the keychain has not taken yet.
+func TestSignOutWithALockedKeychain(t *testing.T) {
+	for _, renewed := range []bool{false, true} {
+		t.Run(fmt.Sprint(renewed), func(t *testing.T) {
+			in(t, func(w *world) {
+				w.who("")
+				w.fail = errors.New("locked")
+				if renewed {
+					time.Sleep(10 * time.Minute)
+					if _, err := w.client.WhoAmI(w.Context()); !errors.Is(err, w.fail) {
+						w.Fatal(err)
+					}
+				}
+				if err := w.client.SignOut(w.Context()); !errors.Is(err, w.fail) || w.count("SignOut") != 1 || w.access != "" {
+					w.Errorf("%v, and the Cloud heard %q", err, w.calls)
+				}
+				w.calls = nil
+				w.who(NotSignedIn)
+				if err := w.client.SignOut(w.Context()); !errors.Is(err, w.fail) {
+					w.Errorf("the keychain still has it, and the answer is %v", err)
+				}
+				w.fail = nil
+				w.who(NotSignedIn)
+				if w.kept != (Session{}) || len(w.calls) != 0 {
+					w.Errorf("%v is kept, and the Cloud heard %q", w.kept, w.calls)
+				}
+			})
+		})
+	}
+}
+
+// The program has just started, so nobody knows the token. The sign-out is done as soon as
+// it can be read.
+func TestSignOutWithAKeychainThatCannotBeRead(t *testing.T) {
+	in(t, func(w *world) {
+		w.client = w.restart(address, w.server)
+		w.unreadable = errors.New("cannot read " + w.renewal)
+		if err := w.client.SignOut(w.Context()); !errors.Is(err, w.unreadable) || strings.Contains(err.Error(), "renewal") {
+			w.Error(err)
+		}
+		if _, err := w.client.WhoAmI(w.Context()); !errors.Is(err, w.unreadable) {
+			w.Error(err)
+		}
+		w.unreadable = nil
+		w.who(NotSignedIn)
+		if got := fmt.Sprint(w.calls); got != "[SignOut]" || w.kept != (Session{}) {
+			w.Errorf("the Cloud heard %s, and kept is %v", got, w.kept)
+		}
+		// Somebody signs in while an earlier sign-out still waits.
+		w.client = w.restart(address, w.server)
+		w.unreadable = errors.New("locked")
+		_ = w.client.SignOut(w.Context())
+		if _, err := w.client.SignIn(w.Context(), "challenge", "proof", "computer"); err != nil {
+			w.Fatal(err)
+		}
+		w.who("")
+	})
+}
+
+// The settings name another Cloud now, and the keychain still has the session of this one.
+func TestASessionBelongsToItsAddress(t *testing.T) {
+	in(t, func(w *world) {
+		sent, kept := 0, w.kept
+		other := w.restart("https://other.example", tripper(func(*http.Request) (*http.Response, error) {
+			sent++
+			return nil, errDial
+		}))
+		for name, call := range map[string]func() error{
+			"who am I": func() error { _, err := other.WhoAmI(w.Context()); return err },
+			"extend":   func() error { return other.Extend(w.Context(), "proof") },
+		} {
+			if err := call(); CodeOf(err) != NotSignedIn {
+				w.Errorf("%s: %v", name, err)
+			}
+		}
+		if err := other.SignOut(w.Context()); err != nil {
+			w.Error(err)
+		}
+		if sent != 0 || w.kept != kept {
+			w.Errorf("%d requests went to the other Cloud, and kept is %v", sent, w.kept)
+		}
+		w.client = w.restart("HTTPS://Cloud.example:443/", w.server)
+		w.who("")
+		w.advertised = "https://other.example"
+		if _, challenge, err := w.client.BeginSignIn(w.Context()); !errors.Is(err, ErrOtherAddress) || challenge != "" || w.count("BeginSignIn") != 0 {
+			w.Errorf("a sign-in at a Cloud with another address: %v", err)
+		}
+	})
+}
+
+// Ann's token is refused while she signs out and Bob signs in. Her call must not go on as
+// Bob, whether it has gone out already or still waits.
+func TestACallBelongsToItsSignIn(t *testing.T) {
+	in(t, func(w *world) {
+		change := func() {
+			if err := w.client.SignOut(w.Context()); err != nil {
+				w.Error(err)
+			}
+			if _, err := w.client.SignIn(w.Context(), "challenge", "proof", "computer"); err != nil {
+				w.Error(err)
+			}
+		}
+		first := true
+		w.client = w.restart(address, tripper(func(req *http.Request) (*http.Response, error) {
+			if first && strings.HasSuffix(req.URL.Path, "CreateProject") {
+				first = false
+				change()
+			}
+			return w.server.RoundTrip(req)
+		}))
+		_, err := w.client.Projects.CreateProject(w.Context(), &cloudv1beta1.CreateProjectRequest{OperationId: "x"})
+		if CodeOf(err) != NotSignedIn || len(w.operations) != 0 || fmt.Sprint(w.calledBy) != "[Bearer access1]" {
+			w.Errorf("%v, as %q", err, w.calledBy)
+		}
+		w.who("") // Bob's own calls go out.
+
+		w.calledBy = nil
+		_ = w.client.keeper.lock(w.Context())
+		began := make(chan error)
+		go func() {
+			_, err := w.client.WhoAmI(w.Context())
+			began <- err
+		}()
+		extended := make(chan error)
+		go func() { extended <- w.client.Extend(w.Context(), "proof") }()
+		synctest.Wait()
+		w.client.keeper.signIns.Add(1) // as SignIn does while it has the lock
+		w.client.keeper.unlock()
+		if a, b := <-began, <-extended; CodeOf(a) != NotSignedIn || CodeOf(b) != NotSignedIn || len(w.calledBy) != 0 {
+			w.Errorf("%v and %v, as %q", a, b, w.calledBy)
+		}
+	})
+}
+
+// After such an answer everything is as it was, and the call fails.
+func TestAnAnswerThatIsNotWhole(t *testing.T) {
+	const day = 24 * 60 * 60 * 1000
+	good := func() *cloudv1beta1.Tokens {
+		return &cloudv1beta1.Tokens{AccessToken: "a", AccessEndsAtMs: 2000, RenewalToken: "r", SessionEndsAtMs: 3000, ServerTimeMs: 1000}
+	}
+	if !whole(good()) {
+		t.Fatal("a good answer is refused")
+	}
+	answers := map[string]*cloudv1beta1.Tokens{"nothing": nil, "an empty one": {}}
+	for name, change := range map[string]func(*cloudv1beta1.Tokens){
+		"no access token":                func(t *cloudv1beta1.Tokens) { t.AccessToken = "" },
+		"no renewal token":               func(t *cloudv1beta1.Tokens) { t.RenewalToken = "" },
+		"no time":                        func(t *cloudv1beta1.Tokens) { t.ServerTimeMs = 0 },
+		"a time before all":              func(t *cloudv1beta1.Tokens) { t.ServerTimeMs = -1 << 63 },
+		"a token that has ended":         func(t *cloudv1beta1.Tokens) { t.AccessEndsAtMs = 1000 },
+		"a token that outlives all":      func(t *cloudv1beta1.Tokens) { t.AccessEndsAtMs = 3001 },
+		"a session without an end":       func(t *cloudv1beta1.Tokens) { t.SessionEndsAtMs = 1<<63 - 1 },
+		"a session of more than a month": func(t *cloudv1beta1.Tokens) { t.SessionEndsAtMs = 1001 + 31*day },
+		"a second header":                func(t *cloudv1beta1.Tokens) { t.AccessToken = "a\r\nX-B: c" },
+		"a very long token":              func(t *cloudv1beta1.Tokens) { t.RenewalToken = strings.Repeat("r", longestToken+1) },
+	} {
+		answers[name] = good()
+		change(answers[name])
+	}
+	ann := &cloudv1beta1.Person{Id: "ann"}
+	for name, tokens := range answers {
+		t.Run(name, func(t *testing.T) {
+			in(t, func(w *world) {
+				w.instead = map[string]proto.Message{
+					"Exchange": &cloudv1beta1.ExchangeResponse{Tokens: tokens, Person: ann},
+					"Renew":    &cloudv1beta1.RenewResponse{Tokens: tokens},
+					"Extend":   &cloudv1beta1.ExtendResponse{Tokens: tokens},
+				}
+				kept := w.kept
+				if person, err := w.client.SignIn(w.Context(), "challenge", "proof", "computer"); err == nil || person != nil {
+					w.Error("a sign-in", person)
+				}
+				if err := w.client.Extend(w.Context(), "proof"); err == nil {
+					w.Error("an extension")
+				}
+				time.Sleep(4*time.Minute + 30*time.Second)
+				w.who("") // with the token that is still good
+				time.Sleep(time.Minute)
+				if _, err := w.client.WhoAmI(w.Context()); err == nil || CodeOf(err) != "" {
+					w.Error("a renewal", err)
+				}
+				if w.kept != kept {
+					w.Error("it took the place of the session")
+				}
+				w.instead = nil
+				w.who("")
+			})
+		})
+	}
+	in(t, func(w *world) {
+		w.instead = map[string]proto.Message{
+			"Exchange":    &cloudv1beta1.ExchangeResponse{Tokens: good()},
+			"BeginSignIn": &cloudv1beta1.BeginSignInResponse{},
+			"WhoAmI":      &cloudv1beta1.WhoAmIResponse{},
+		}
+		if _, err := w.client.SignIn(w.Context(), "challenge", "proof", "computer"); err == nil {
+			w.Error("a sign-in of nobody")
+		}
+		if _, _, err := w.client.BeginSignIn(w.Context()); err == nil {
+			w.Error("no challenge")
+		}
+		if _, err := w.client.WhoAmI(w.Context()); err == nil {
+			w.Error("nobody")
+		}
+		w.instead = map[string]proto.Message{"Describe": &cloudv1beta1.DescribeResponse{Address: address}}
+		if _, _, err := w.client.BeginSignIn(w.Context()); err == nil {
+			w.Error("no provider")
+		}
+	})
+}
+
+// The clock of this computer was set forward, so all that is kept seems to have ended.
+func TestAClockThatWasSet(t *testing.T) {
+	in(t, func(w *world) {
+		w.kept.AccessEnds, w.kept.Ends = time.Now().Add(-time.Hour), time.Now().Add(-time.Minute)
+		w.client = w.restart(address, w.server)
+		w.who("")
+		w.who("")
+		if n := w.count("Renew"); n != 1 {
+			w.Errorf("%d renewals", n)
+		}
+	})
 }
 
 func TestAnOperationKeepsItsIdWhenItIsRepeated(t *testing.T) {
@@ -510,20 +799,37 @@ func TestNoTryWithoutTimeForIt(t *testing.T) {
 	})
 }
 
-// A real server that points somewhere else. The token must not go there.
+// Real servers. The first gets the token and points to the second, which must not get it.
 func TestARedirectIsNotFollowed(t *testing.T) {
-	reached := false
-	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
-	defer other.Close()
-	first := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusTemporaryRedirect))
-	defer first.Close()
-	keep := &chain{kept: Session{AccessToken: "a", RenewalToken: "r", AccessEnds: time.Now().Add(time.Hour), Ends: time.Now().Add(time.Hour)}}
-	client, err := New(Options{Address: first.URL, Credentials: keep})
-	if err != nil {
-		t.Fatal(err)
+	var here, there []string
+	note := func(at *[]string, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		*at = append(*at, r.Header.Get("Authorization")+string(body))
 	}
-	if _, err := client.WhoAmI(t.Context()); err == nil || reached {
-		t.Errorf("%v, and the other server was reached: %v", err, reached)
+	for _, status := range []int{301, 302, 303, 307, 308} {
+		here, there = nil, nil
+		other := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { note(&there, r) }))
+		first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			note(&here, r)
+			http.Redirect(w, r, other.URL, status)
+		}))
+		keep := &chain{kept: Session{Address: first.URL, AccessToken: "hush", RenewalToken: "r", AccessEnds: time.Now().Add(time.Hour), Ends: time.Now().Add(2 * time.Hour)}}
+		client, err := New(Options{Address: first.URL, Credentials: keep})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, signed := client.WhoAmI(t.Context())
+		_, open := client.SignIn(t.Context(), "challenge", "proof", "computer")
+		for _, err := range []error{signed, open} {
+			if failure := (*rpc.Error)(nil); !errors.As(err, &failure) {
+				t.Errorf("%d: %v", status, err)
+			}
+		}
+		if len(here) != 2 || here[0] != "Bearer hush" || !strings.Contains(here[1], "proof") || len(there) != 0 {
+			t.Errorf("%d: the first server got %q, the other %q", status, here, there)
+		}
+		first.Close()
+		other.Close()
 	}
 }
 
@@ -537,8 +843,68 @@ func TestACertificateThatIsNotGoodIsNotTriedAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	began := time.Now()
-	if _, err := client.BeginSignIn(t.Context()); err == nil || time.Since(began) > firstWait/2 {
+	var certificate *tls.CertificateVerificationError
+	if _, err := client.Discovery.Describe(t.Context(), &cloudv1beta1.DescribeRequest{}); !errors.As(err, &certificate) || time.Since(began) > firstWait/2 {
 		t.Errorf("%v after %v", err, time.Since(began))
+	}
+}
+
+func TestAClientNeedsCredentials(t *testing.T) {
+	if _, err := New(Options{Address: address}); !errors.Is(err, ErrCredentials) {
+		t.Error(err)
+	}
+}
+
+// The Cloud computes the same. Computers with an older version have to get the same too.
+func TestNonce(t *testing.T) {
+	if got := Nonce("https://cloud.example.org", "challenge"); got != "swAmBA0glN-80ZPFe8B-MwHEyl1us40qUT3NeXqL1AQ" {
+		t.Error(got)
+	}
+	if Nonce("https://a.example", "c") == Nonce("https://b.example", "c") || Nonce("https://a.example", "c") == Nonce("https://a.example", "d") {
+		t.Error("it does not depend on both")
+	}
+}
+
+func TestCanonicalRepository(t *testing.T) {
+	for remote, want := range map[string]string{
+		"https://github.com/Example/API.git":               "github.com/example/api",
+		"https://github.com/example/api/":                  "github.com/example/api",
+		"https://ann:hush@GitHub.com/example/api":          "github.com/example/api",
+		"git@github.com:example/api.git":                   "github.com/example/api",
+		"github.com:/example/api":                          "github.com/example/api",
+		"ssh://git@git.example.org:2222/team/sub/api.git/": "git.example.org/team/sub/api",
+		"https://git.example.org:8443/team/sub/api":        "git.example.org/team/sub/api",
+		"https://dev.example.org/a%20B/_git/c":             "dev.example.org/a%20b/_git/c",
+		"ssh://git.example.org/~ann/api":                   "git.example.org/~ann/api",
+		"git@git.example.org:a@b/api":                      "git.example.org/a@b/api",
+		"https://git.example.org/api.git.git":              "git.example.org/api",
+		"":                                                 "",
+		"/home/ann/api":                                    "",
+		"../api":                                           "",
+		"file:///home/ann/api":                             "",
+		"C:/work/api":                                      "",
+		"github.com/example/api":                           "",
+		"https://github.com":                               "",
+		"https://github.com/.git":                          "",
+		"https://github.com/a//b":                          "",
+		"https://github.com/a/../b":                        "",
+		"https://github.com/a/b?token=hush":                "",
+		"https://github.com/a/b#c":                         "",
+		"https://github.com/\u00e9/b":                      "github.com/%c3%a9/b",
+		"git@github.com:a b/c":                             "",
+		"git@b\u00fccher.example:a/b":                      "",
+		"ext::sh -c x% y":                                  "",
+		"ssh://-oProxyCommand=x/example/api":               "",
+	} {
+		got, err := CanonicalRepository(remote)
+		if got != want || (err == nil) != (want != "") {
+			t.Errorf("%q is %q, %v; want %q", remote, got, err, want)
+		}
+		if err == nil {
+			if again, _ := CanonicalRepository("https://" + got); again != got {
+				t.Errorf("%q becomes %q", got, again)
+			}
+		}
 	}
 }
 
@@ -581,7 +947,7 @@ func TestCanonicalAddress(t *testing.T) {
 			if again, _ := CanonicalAddress(got); again != got {
 				t.Errorf("%q becomes %q", got, again)
 			}
-		} else if _, err := New(Options{Address: raw}); !errors.Is(err, ErrAddress) {
+		} else if _, err := New(Options{Address: raw, Credentials: &chain{}}); !errors.Is(err, ErrAddress) {
 			t.Errorf("a client for %q: %v", raw, err)
 		}
 	}
@@ -592,7 +958,7 @@ func TestEveryCodeSurvivesTheWire(t *testing.T) {
 		w := httptest.NewRecorder()
 		rpc.WriteError(w, Failure(code, "words", &cloudv1beta1.Hint{RetryAfterMs: 1500, Field: "name"}))
 		err := fmt.Errorf("call: %w", rpc.ParseError(w.Code, w.Body.Bytes()))
-		if CodeOf(err) != code || RetryAfter(err) != 1500*time.Millisecond || w.Code != on.HTTPStatus() || w.Code == http.StatusInternalServerError {
+		if CodeOf(err) != code || (RetryAfter(err) != 1500*time.Millisecond) != (code == Denied) || w.Code != on.HTTPStatus() || w.Code == http.StatusInternalServerError {
 			t.Errorf("%s: %v with status %d", code, err, w.Code)
 		}
 	}
@@ -620,11 +986,42 @@ func TestTheReadmeHasEveryCode(t *testing.T) {
 	}
 }
 
+// Nobody learns from the answer which of the two it is.
+func TestADenialSaysTheSameEachTime(t *testing.T) {
+	seen := map[string]bool{}
+	for _, failure := range []*rpc.Error{Failure(Denied, "", nil), Failure(Denied, "project p is not yours", &cloudv1beta1.Hint{Field: "project_id"})} {
+		w := httptest.NewRecorder()
+		rpc.WriteError(w, failure)
+		seen[w.Body.String()] = true
+	}
+	if len(seen) != 1 {
+		t.Errorf("the answers are %q", slices.Collect(maps.Keys(seen)))
+	}
+}
+
+func TestACallThatIsGivenUpWhileItWaits(t *testing.T) {
+	in(t, func(w *world) {
+		w.before = func(string) error { return errRead }
+		ctx, cancel := context.WithCancel(w.Context())
+		time.AfterFunc(100*time.Millisecond, cancel)
+		if _, err := w.client.WhoAmI(ctx); !errors.Is(err, context.Canceled) || len(w.calls) != 1 {
+			w.Error(err, w.calls)
+		}
+	})
+}
+
 func TestASessionIsNotPrinted(t *testing.T) {
 	s := Session{PersonID: "ann", AccessToken: "hush1", RenewalToken: "hush2"}
 	for _, text := range []string{fmt.Sprint(s), fmt.Sprintf("%v %+v %#v %q", s, &s, s, s), fmt.Sprintf("%+v", struct{ S Session }{s}), s.LogValue().String()} {
 		if strings.Contains(text, "hush") || !strings.Contains(text, "ann") {
 			t.Error(text)
 		}
+	}
+	var out bytes.Buffer
+	for _, handler := range []slog.Handler{slog.NewJSONHandler(&out, nil), slog.NewTextHandler(&out, nil)} {
+		slog.New(handler).Info("x", "in", struct{ S Session }{s}, "many", []*Session{&s}, "one", s)
+	}
+	if data, err := json.Marshal(s); err == nil || strings.Contains(out.String()+string(data), "hush") {
+		t.Errorf("%s, %s", data, out.String())
 	}
 }

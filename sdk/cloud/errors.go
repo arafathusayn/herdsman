@@ -74,8 +74,12 @@ func Codes() map[Code]rpc.Code {
 	return all
 }
 
-// Failure is how a server says no. hint can be nil.
+// Failure is how a server says no. hint can be nil. Denied goes out with the same words and
+// without a hint each time, so that nobody can tell what is behind it.
 func Failure(code Code, message string, hint *cloudv1beta1.Hint) *rpc.Error {
+	if code == Denied {
+		message, hint = "it does not exist, or it is not yours", nil
+	}
 	on, known := binding[code]
 	if !known {
 		on = rpc.Unknown

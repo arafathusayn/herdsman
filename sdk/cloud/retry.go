@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/arafathusayn/herdsman/sdk/rpc"
@@ -46,7 +47,7 @@ func (r *retrier) RoundTrip(req *http.Request) (*http.Response, error) {
 		if end, ok := req.Context().Deadline(); wait > longestWait || ok && time.Until(end) <= wait {
 			return nil, err
 		}
-		if pause(req.Context(), wait) != nil {
+		if err := pause(req.Context(), wait); err != nil {
 			return nil, err
 		}
 	}
@@ -63,19 +64,17 @@ func pause(ctx context.Context, wait time.Duration) error {
 	}
 }
 
+// nothingDone has the codes with which a Cloud says that it did nothing and that this can
+// pass. A new code is not one of them until somebody puts it here.
+var nothingDone = []Code{TooMany, Full, Closed, Unavailable}
+
 // canPass says whether the same request can do better later. A request with a token that
 // works once goes out again only when it is certain that it was not used: nobody was
 // reached, or the Cloud itself said that nothing was done.
 func canPass(err error, once bool) bool {
 	var failure *rpc.Error
 	if errors.As(err, &failure) {
-		switch failure.Code {
-		case rpc.Unavailable:
-			return !once || CodeOf(err) != ""
-		case rpc.ResourceExhausted: // Without a code it is a request that is too large.
-			return CodeOf(err) == TooMany
-		}
-		return false
+		return slices.Contains(nothingDone, CodeOf(err)) || !once && failure.Code == rpc.Unavailable
 	}
 	var certificate *tls.CertificateVerificationError
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.As(err, &certificate) {
