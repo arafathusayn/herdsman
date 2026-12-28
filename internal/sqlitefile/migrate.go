@@ -37,7 +37,8 @@ type Schema struct {
 	// Without it, a writer builds the schema in such a file and creates a missing one.
 	Existing bool
 	// Check looks at a file that has a version, before a writer changes anything
-	// in it. The file can be of an older version. An error refuses the file.
+	// in it. The file can be of an older version. An error refuses the file. Only side
+	// files can appear next to one in WAL mode that has none: it is not read without them.
 	Check func(Conn) error
 	// After runs after each file, in the file's transaction, for a value that
 	// differs per machine. fresh says that this run creates the database.

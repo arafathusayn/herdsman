@@ -92,6 +92,4 @@ func TestAStoppedWriteChangesNothing(t *testing.T) {
 			}
 		})
 	}
-	s := team(t)
-	stopEverywhere(t, s, func() error { return s.Ledger().Safe(t.Context(), 2) })
 }

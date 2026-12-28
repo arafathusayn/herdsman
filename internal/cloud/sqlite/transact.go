@@ -94,11 +94,18 @@ func (s *Store) write(ctx context.Context, restricts bool, fn func(changeTx) err
 			if err != nil {
 				return err
 			}
-			if err := fn(changeTx{Tx{View{c: c, s: s}}}); err != nil || restricts {
+			at, err := s.nextDate(c)
+			if err != nil {
 				return err
 			}
-			// What changes nothing needs no room: the answer to a repeated request.
+			if err := fn(changeTx{Tx{View{c: c, s: s}, at}}); err != nil {
+				return err
+			}
+			// What changes nothing needs no date and no room: the answer to a repeated request.
 			if after, err := changes(c); err != nil || after == before {
+				return err
+			}
+			if _, err := c.Exec("UPDATE installation SET latest_at = ?", at); err != nil || restricts {
 				return err
 			}
 			if noReserve != nil {
@@ -118,6 +125,14 @@ func (s *Store) write(ctx context.Context, restricts bool, fn func(changeTx) err
 		s.oldLog.Store(true)
 	}
 	return refused(err)
+}
+
+// nextDate is the date of a transaction: that of the clock, or the first one behind the
+// latest date here while the clock is not further. So dates also tell the order of things,
+// and no change has to wait for a clock.
+func (s *Store) nextDate(c sqlitefile.Conn) (at int64, err error) {
+	err = c.Query("SELECT latest_at FROM installation", nil, func(r sqlitefile.Row) error { at = r.Int64(0) + 1; return nil })
+	return max(at, s.clock.Now().UnixMilli()), err
 }
 
 // changes counts the rows that the connection has changed since it was opened.

@@ -33,11 +33,11 @@ type table struct {
 
 var register = []table{
 	{name: "meta", kept: []string{"k", "v"}},
-	{name: "installation", kept: []string{"one", "id", "epoch", "epoch_at", "recovery", "ceiling"}},
+	{name: "installation", kept: []string{"one", "id", "epoch", "epoch_at", "latest_at", "ceiling"}},
 	{name: "node", kept: []string{"id", "kind", "added_at"}},
 	{name: "link", kept: []string{"id", "kind", "src", "dst", "from_at", "to_at", "generation"}},
 	{name: "audit", kept: []string{"number", "actor", "action", "object", "rule", "at"}},
-	{name: "receipt", kept: []string{"number", "body", "safe"}},
+	{name: "receipt", kept: []string{"number", "body"}},
 	{name: "operation", kept: []string{"person", "computer", "id", "digest", "results"}},
 	{name: "blocked", kept: []string{"issuer", "subject", "at"}},
 	{name: "mark", kept: []string{"tool", "id", "at"}},

@@ -2,7 +2,6 @@ package receipt
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"testing"
 )
@@ -48,43 +47,5 @@ func TestAChainShowsEveryChange(t *testing.T) {
 	}
 	if _, err := Seal(key[1:], "cloud_1", Head{}, Change{}); err == nil {
 		t.Error("a short key was taken")
-	}
-}
-
-type ledger struct{ waiting []Receipt }
-
-func (l *ledger) Waiting(context.Context) ([]Receipt, error) {
-	return l.waiting[:min(2, len(l.waiting))], nil
-}
-
-func (l *ledger) Safe(_ context.Context, number int64) error {
-	for len(l.waiting) > 0 && l.waiting[0].Number <= number {
-		l.waiting = l.waiting[1:]
-	}
-	return nil
-}
-
-type archive struct {
-	Archive
-	stored int64
-	room   int64
-}
-
-func (a *archive) Append(_ context.Context, rs []Receipt) error {
-	if last := rs[len(rs)-1].Number; last > a.room {
-		return errors.New("the disk is away")
-	}
-	a.stored = rs[len(rs)-1].Number
-	return nil
-}
-
-func TestAReceiptIsSafeOnlyInTheArchive(t *testing.T) {
-	l, a := &ledger{chain(t, 5)}, &archive{room: 3}
-	if err := Deliver(t.Context(), l, a); err == nil || len(l.waiting) != 3 || a.stored != 2 {
-		t.Errorf("%d wait, %d stored, %v", len(l.waiting), a.stored, err)
-	}
-	a.room = 9
-	if err := Deliver(t.Context(), l, a); err != nil || len(l.waiting) != 0 || a.stored != 5 {
-		t.Errorf("%d wait, %d stored, %v", len(l.waiting), a.stored, err)
 	}
 }

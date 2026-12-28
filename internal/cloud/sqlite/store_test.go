@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/fstest"
@@ -37,6 +38,19 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	os.Exit(m.Run())
+}
+
+// hand is a clock that a test sets.
+type hand struct{ atomic.Int64 }
+
+func (h *hand) Now() time.Time { return time.UnixMilli(h.Load()) }
+
+func (s *Store) setClock(at int64) { s.clock.(*hand).Store(at) }
+
+func clockAt(at int64) *hand {
+	var h hand
+	h.Store(at)
+	return &h
 }
 
 type kinds map[string]graph.Ends
@@ -100,7 +114,7 @@ func options(t *testing.T) Options {
 			"tracks":    {From: "project", To: "repository", OneTo: true},
 			"admin":     {From: "person", To: "project", OneFrom: true},
 		},
-		ReceiptKey: receiptKey, Program: "v1.0.0", Limit: 10 * smallestReserve, Reserve: smallestReserve,
+		Clock: clockAt(day), ReceiptKey: receiptKey, Program: "v1.0.0", Limit: 10 * smallestReserve, Reserve: smallestReserve,
 		tables: teamTables(), schema: withFiles(t, teamSQL),
 	}
 }
@@ -112,7 +126,7 @@ func at(d int64) time.Time { return time.UnixMilli(d * day).UTC() }
 func newFolder(t *testing.T, o Options) string {
 	t.Helper()
 	path := t.TempDir()
-	if _, err := Init(t.Context(), path, o, FromArchive, at(1)); err != nil {
+	if _, err := Init(t.Context(), path, o); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -139,14 +153,14 @@ func team(t *testing.T) *Store {
 
 func addNode(t *testing.T, s *Store, id, kind string) {
 	t.Helper()
-	must(t, s.Write(t.Context(), func(tx Tx) error { return tx.AddNode(graph.Node{ID: id, Kind: kind}, day) }))
+	must(t, s.Write(t.Context(), func(tx Tx) error { return tx.AddNode(graph.Node{ID: id, Kind: kind}) }))
 }
 
 func members(t *testing.T, s *Store) {
 	t.Helper()
 	must(t, s.Write(t.Context(), func(tx Tx) error {
 		for _, n := range []graph.Node{{ID: "ada", Kind: "person"}, {ID: "bob", Kind: "person"}, {ID: "orchard", Kind: "project"}, {ID: "api", Kind: "repository"}} {
-			if err := tx.AddNode(n, day); err != nil {
+			if err := tx.AddNode(n); err != nil {
 				return err
 			}
 		}
@@ -191,21 +205,25 @@ func opOf(t *testing.T, name, request string) operation.Operation {
 	return o
 }
 
-type changer interface{ Changes() change.Store }
-
-func try(t *testing.T, s changer, c receipt.Change) (change.Result, error) {
+func try(t *testing.T, s *Store, c receipt.Change) (change.Result, error) {
 	t.Helper()
+	s.setClock(c.At)
 	name := strings.NewReplacer("[", "", "]", "", " ", "/").Replace(fmt.Sprintf("%s/%d/%v", c.Action, c.At, c.IDs))
 	return change.Builtin().Do(t.Context(), s.Changes(), opOf(t, name, name), c)
 }
 
-func do(t *testing.T, s changer, action string, d int64, ids ...string) change.Result {
+func do(t *testing.T, s *Store, action string, d int64, ids ...string) change.Result {
 	t.Helper()
 	r, err := try(t, s, changeOf(action, d, ids...))
 	if err != nil {
 		t.Fatalf("%s: %v", action, err)
 	}
 	return r
+}
+
+func receipts(s *Store) (rs []receipt.Receipt, err error) {
+	err = s.Read(context.Background(), func(v View) error { rs, err = v.receipts("ORDER BY number"); return err })
+	return rs, err
 }
 
 func who(t *testing.T, s *Store, when time.Time) string {
@@ -263,11 +281,11 @@ func TestAFolderWithoutAnInstallationIsRefused(t *testing.T) {
 		t.Errorf("a refused folder got %v", entries)
 	}
 	must(t, os.WriteFile(filepath.Join(empty, "photo.jpg"), nil, 0o600))
-	if _, err := Init(t.Context(), empty, o, FromArchive, at(1)); !errors.Is(err, ErrNotEmpty) {
+	if _, err := Init(t.Context(), empty, o); !errors.Is(err, ErrNotEmpty) {
 		t.Errorf("a strange folder: %v", err)
 	}
 	used := newFolder(t, o)
-	if _, err := Init(t.Context(), used, o, FromArchive, at(1)); !errors.Is(err, ErrNotEmpty) {
+	if _, err := Init(t.Context(), used, o); !errors.Is(err, ErrNotEmpty) {
 		t.Errorf("a second init: %v", err)
 	}
 	other := newFolder(t, o)
@@ -294,13 +312,13 @@ func TestAFailedInitLeavesTheFolderEmpty(t *testing.T) {
 	o := options(t)
 	o.schema = withFiles(t, "CREATE TABLE broken (")
 	path := t.TempDir()
-	if _, err := Init(t.Context(), path, o, FromArchive, at(1)); !errors.Is(err, sqlitefile.ErrMigration) {
+	if _, err := Init(t.Context(), path, o); !errors.Is(err, sqlitefile.ErrMigration) {
 		t.Fatal(err)
 	}
 	if _, err := Open(t.Context(), path, o); !errors.Is(err, ErrNoInstallation) {
 		t.Errorf("half an installation: %v", err)
 	}
-	if _, err := Init(t.Context(), path, options(t), FromArchive, at(1)); err != nil {
+	if _, err := Init(t.Context(), path, options(t)); err != nil {
 		t.Errorf("a second try: %v", err)
 	}
 }
@@ -374,10 +392,9 @@ func TestLinksKeepTheirPast(t *testing.T) {
 	if _, err := try(t, s, changeOf("link.end", 5, "kind", "member_of", "from", "ada", "to", "orchard")); !errors.Is(err, graph.ErrUnknown) {
 		t.Errorf("a second end: %v", err)
 	}
-	// The clock was put back: the new time still begins where the old one ended.
-	do(t, s, "link.add", 3, "link", "l3", "kind", "member_of", "from", "ada", "to", "orchard")
+	do(t, s, "link.add", 5, "link", "l3", "kind", "member_of", "from", "ada", "to", "orchard")
 	for when, want := range map[time.Time]string{
-		at(1): "", at(2): "ada1 bob1", at(4).Add(-time.Millisecond): "ada1 bob1", at(4): "bob1 ada2", {}: "bob1 ada2",
+		at(1): "", at(3): "ada1 bob1", at(4).Add(-time.Millisecond): "ada1 bob1", at(4): "bob1", at(5): "bob1 ada2", {}: "bob1 ada2",
 	} {
 		if got := who(t, s, when); got != want {
 			t.Errorf("at %v: %q, want %q", when, got, want)
@@ -413,8 +430,9 @@ func TestAnEndHasOneLinkAtAnyTime(t *testing.T) {
 		do(t, s, "link.end", 4, "kind", c.kind, "from", c.first[0], "to", c.first[1])
 		do(t, s, "link.add", 3, "link", "b", "kind", c.kind, "from", c.two[0], "to", c.two[1])
 		must(t, s.Read(t.Context(), func(v View) error {
-			for hour := int64(48); hour < 24*6; hour++ {
-				links, err := v.Links(graph.Query{Pair: c.at, At: at(0).Add(time.Duration(hour) * time.Hour)})
+			for hour := int64(49); hour < 24*6; hour++ {
+				// The next one begins a millisecond behind the end of the first.
+				links, err := v.Links(graph.Query{Pair: c.at, At: at(0).Add(time.Duration(hour)*time.Hour + time.Millisecond)})
 				if err != nil || len(links) != 1 {
 					t.Fatalf("%s: %d links at hour %d (%v)", c.kind, len(links), hour, err)
 				}
@@ -449,7 +467,7 @@ func TestLinksJoinOnlyWhatTheirKindAllows(t *testing.T) {
 		}
 	}
 	must(t, s.Write(t.Context(), func(tx Tx) error {
-		if err := tx.AddNode(graph.Node{ID: "x", Kind: "wish"}, 1); !errors.Is(err, graph.ErrUnknown) {
+		if err := tx.AddNode(graph.Node{ID: "x", Kind: "wish"}); !errors.Is(err, graph.ErrUnknown) {
 			t.Errorf("an unknown kind of node: %v", err)
 		}
 		return nil
@@ -461,7 +479,7 @@ func TestARepeatedOperationChangesNothing(t *testing.T) {
 	actions := change.Builtin()
 	end := changeOf("link.end", 4, "kind", "member_of", "from", "ada", "to", "orchard")
 	first, err := actions.Do(t.Context(), s.Changes(), opOf(t, "op1", "end ada"), end)
-	if err != nil || first.Repeated || first.Safe || first.Number != 4 {
+	if err != nil || first.Repeated || first.Number != 4 {
 		t.Fatalf("%+v, %v", first, err)
 	}
 	before := dump(t, s.w)
@@ -471,10 +489,6 @@ func TestARepeatedOperationChangesNothing(t *testing.T) {
 	}
 	if _, err := actions.Do(t.Context(), s.Changes(), opOf(t, "op1", "end bob"), end); !errors.Is(err, operation.ErrReused) {
 		t.Errorf("another request: %v", err)
-	}
-	must(t, s.Ledger().Safe(t.Context(), first.Number))
-	if again, err = actions.Do(t.Context(), s.Changes(), opOf(t, "op1", "end ada"), end); err != nil || !again.Safe {
-		t.Errorf("a repeat after the archive has it: %+v, %v", again, err)
 	}
 	must(t, s.Write(t.Context(), func(tx Tx) error {
 		_, _, err := operation.Once(tx, opOf(t, "op2", "x"), func() ([]string, error) { return []string{"a title of a task"}, nil })
@@ -537,9 +551,6 @@ func TestAnOrdinaryWriteCannotRestrict(t *testing.T) {
 	if _, ok := any(s).(change.Store); ok {
 		t.Error("the store itself takes changes")
 	}
-	if _, ok := any(s).(receipt.Ledger); ok {
-		t.Error("the store itself calls receipts safe")
-	}
 }
 
 func TestAPanicChangesNothingAndStopsNobody(t *testing.T) {
@@ -556,7 +567,7 @@ func TestAPanicChangesNothingAndStopsNobody(t *testing.T) {
 	}
 	stop(func() {
 		_ = s.Write(t.Context(), func(tx Tx) error {
-			must(t, tx.AddNode(graph.Node{ID: "half", Kind: "project"}, day))
+			must(t, tx.AddNode(graph.Node{ID: "half", Kind: "project"}))
 			panic("stop")
 		})
 	})
@@ -712,7 +723,7 @@ func TestTheKeyForReceiptsIsBoundAtInit(t *testing.T) {
 	s := openAt(t, path, o)
 	clear(o.ReceiptKey)
 	members(t, s)
-	rs, err := s.Ledger().Waiting(t.Context())
+	rs, err := receipts(s)
 	if err != nil || len(rs) != 3 || rs[0].Action != change.Begin {
 		t.Fatalf("%+v, %v", rs, err)
 	}
@@ -791,9 +802,22 @@ func TestAuditAndReceiptsHoldNoText(t *testing.T) {
 	must(t, s.Read(t.Context(), func(v View) error {
 		entries, err := v.Audit(1)
 		if err != nil || len(entries) != 1 || entries[0].Actor != "root" || entries[0].Action != "link.add" || entries[0].Object != "orchard" ||
-			entries[0].Rule != "platform-admin" || entries[0].At != 2*day {
+			entries[0].Rule != "platform-admin" || entries[0].At != 2*day+1 {
 			t.Errorf("%+v, %v", entries, err)
 		}
 		return nil
 	}))
+}
+
+func TestTheStoreNeedsItsOptions(t *testing.T) {
+	for name, spoil := range map[string]func(*Options){
+		"no kinds": func(o *Options) { o.Kinds = nil }, "no clock": func(o *Options) { o.Clock = nil }, "no version": func(o *Options) { o.Program = "" },
+		"a short key": func(o *Options) { o.ReceiptKey = o.ReceiptKey[1:] }, "a small reserve": func(o *Options) { o.Reserve-- },
+	} {
+		o := options(t)
+		spoil(&o)
+		if _, err := Init(t.Context(), t.TempDir(), o); err == nil {
+			t.Errorf("%s: taken", name)
+		}
+	}
 }

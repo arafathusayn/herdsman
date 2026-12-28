@@ -34,18 +34,19 @@ type Things interface {
 }
 
 // Begin is the action of the first receipt of each installation. Nobody can ask for it. It
-// binds the key for receipts, and an archive, to the installation.
+// binds the key for receipts to the installation.
 const Begin = "installation.begin"
 
 // Tx is one transaction.
 type Tx interface {
 	Things
+	// At is the date of everything that this transaction writes, in milliseconds since
+	// 1970. It is later than any date before it, also while the clock is behind.
+	At() int64
 	operation.Log
 	Note(e audit.Entry) error
 	// AddReceipt gives c the next number.
 	AddReceipt(c receipt.Change) (receipt.Receipt, error)
-	// IsSafe reports whether the archive has the receipt of this number.
-	IsSafe(number int64) (bool, error)
 }
 
 // Store runs a change in one transaction. One that restricts may use the space that is
@@ -116,16 +117,15 @@ func (a Actions) Add(more Action) error {
 	return nil
 }
 
-// Result says what became of a change. It is in force in any case.
+// Result says what became of a change that is in force.
 type Result struct {
 	Number int64
-	// Safe is true once the archive has its receipt. Only then is the change done.
-	Safe bool
 	// Repeated is true when an earlier request had made the change.
 	Repeated bool
 }
 
-// Do makes the change c, which op asks for, with its audit entry and its receipt.
+// Do makes the change c, which op asks for, with its audit entry and its receipt. The
+// store gives it its date.
 func (a Actions) Do(ctx context.Context, s Store, op operation.Operation, c receipt.Change) (Result, error) {
 	action, ok := a[c.Action]
 	if !ok {
@@ -134,6 +134,7 @@ func (a Actions) Do(ctx context.Context, s Store, op operation.Operation, c rece
 	var result Result
 	err := s.Change(ctx, action.Restricts, func(tx Tx) error {
 		c := c
+		c.At = tx.At()
 		c.Marks = append([]receipt.Mark(nil), c.Marks...)
 		ids, repeated, err := operation.Once(tx, op, func() ([]string, error) {
 			if err := action.do(tx, &c); err != nil {
@@ -149,11 +150,7 @@ func (a Actions) Do(ctx context.Context, s Store, op operation.Operation, c rece
 			return fmt.Errorf("the operation has %d results, want 1", len(ids))
 		}
 		number, err := strconv.ParseInt(ids[0], 10, 64)
-		if err != nil {
-			return err
-		}
-		safe, err := tx.IsSafe(number)
-		result = Result{Number: number, Safe: safe, Repeated: repeated}
+		result = Result{Number: number, Repeated: repeated}
 		return err
 	})
 	if err != nil {

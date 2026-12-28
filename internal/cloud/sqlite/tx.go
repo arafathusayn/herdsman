@@ -23,7 +23,14 @@ type View struct {
 
 // Tx reads and writes in one transaction. It has no way to change links or to purge: that
 // goes through change.Actions, with a receipt.
-type Tx struct{ View }
+type Tx struct {
+	View
+	at int64
+}
+
+// At is the date of what this transaction writes, in milliseconds since 1970. See
+// change.Tx.
+func (t Tx) At() int64 { return t.at }
 
 // changeTx implements change.Tx.
 type changeTx struct{ Tx }
@@ -91,15 +98,6 @@ func (v View) Audit(limit int) ([]audit.Entry, error) {
 	return entries, err
 }
 
-// IsSafe reports whether the archive has the receipt of this number.
-func (v View) IsSafe(number int64) (safe bool, err error) {
-	found, err := v.one("SELECT safe FROM receipt WHERE number = ?", []any{number}, func(r sqlitefile.Row) { safe = r.Int64(0) == 1 })
-	if err == nil && !found {
-		err = fmt.Errorf("receipt %d: %w", number, graph.ErrUnknown)
-	}
-	return safe, err
-}
-
 // receipts returns the receipts that where picks, in order.
 func (v View) receipts(where string, args ...any) ([]receipt.Receipt, error) {
 	var rs []receipt.Receipt
@@ -125,16 +123,15 @@ func (v View) last() (receipt.Head, error) {
 
 // AddNode stores a thing. Its domain writes what else is known about it in the same
 // transaction.
-func (t Tx) AddNode(n graph.Node, at int64) error {
+func (t Tx) AddNode(n graph.Node) error {
 	if err := graph.CheckNode(t.s.kinds, n); err != nil {
 		return err
 	}
-	_, err := t.c.Exec("INSERT INTO node(id, kind, added_at) VALUES (?, ?, ?)", n.ID, n.Kind, at)
+	_, err := t.c.Exec("INSERT INTO node(id, kind, added_at) VALUES (?, ?, ?)", n.ID, n.Kind, t.at)
 	return err
 }
 
 // AddLink implements change.Things. A pair that was linked before gets a new generation.
-// It never begins before the last link ended that excludes it, whatever the clock says.
 func (t changeTx) AddLink(linkID string, p graph.Pair, at int64) error {
 	if err := id.Check(linkID); err != nil {
 		return err
@@ -149,12 +146,10 @@ func (t changeTx) AddLink(linkID string, p graph.Pair, at int64) error {
 	if err != nil {
 		return err
 	}
-	generation, ended, err := t.free("src = ? AND dst = ?", p.Kind, p.From, p.To)
+	generation, err := t.free("src = ? AND dst = ?", p.Kind, p.From, p.To)
 	if err != nil {
 		return err
 	}
-	at = max(at, ended)
-	// At an end that takes one link at a time, the last one of any pair counts.
 	for _, end := range []struct {
 		one         bool
 		where, node string
@@ -162,10 +157,9 @@ func (t changeTx) AddLink(linkID string, p graph.Pair, at int64) error {
 		if !end.one {
 			continue
 		}
-		if _, ended, err = t.free(end.where, p.Kind, end.node); err != nil {
+		if _, err = t.free(end.where, p.Kind, end.node); err != nil {
 			return err
 		}
-		at = max(at, ended)
 	}
 	_, err = t.c.Exec("INSERT INTO link(id, kind, src, dst, from_at, generation) VALUES (?, ?, ?, ?, ?, ?)",
 		linkID, p.Kind, p.From, p.To, at, generation+1)
@@ -173,20 +167,20 @@ func (t changeTx) AddLink(linkID string, p graph.Pair, at int64) error {
 }
 
 // free reports graph.ErrExists while one of the links that where picks holds. Else it
-// returns their highest generation and when the last one ended.
-func (t changeTx) free(where, kind string, nodes ...any) (generation, ended int64, err error) {
+// returns their highest generation.
+func (t changeTx) free(where, kind string, nodes ...any) (generation int64, err error) {
 	var live int64
-	_, err = t.one("SELECT COALESCE(MAX(generation), 0), COALESCE(MAX(to_at), 0), COUNT(*) - COUNT(to_at) FROM link WHERE kind = ? AND "+where,
-		append([]any{kind}, nodes...), func(r sqlitefile.Row) { generation, ended, live = r.Int64(0), r.Int64(1), r.Int64(2) })
+	_, err = t.one("SELECT COALESCE(MAX(generation), 0), COUNT(*) - COUNT(to_at) FROM link WHERE kind = ? AND "+where,
+		append([]any{kind}, nodes...), func(r sqlitefile.Row) { generation, live = r.Int64(0), r.Int64(1) })
 	if err == nil && live > 0 {
 		err = fmt.Errorf("a live %s: %w", kind, graph.ErrExists)
 	}
-	return generation, ended, err
+	return generation, err
 }
 
 // EndLink implements change.Things.
 func (t changeTx) EndLink(p graph.Pair, at int64) error {
-	n, err := t.c.Exec("UPDATE link SET to_at = MAX(from_at, ?) WHERE kind = ? AND src = ? AND dst = ? AND to_at IS NULL", at, p.Kind, p.From, p.To)
+	n, err := t.c.Exec("UPDATE link SET to_at = ? WHERE kind = ? AND src = ? AND dst = ? AND to_at IS NULL", at, p.Kind, p.From, p.To)
 	if err == nil && n == 0 {
 		err = fmt.Errorf("a live %s: %w", p.Kind, graph.ErrUnknown)
 	}
@@ -195,7 +189,7 @@ func (t changeTx) EndLink(p graph.Pair, at int64) error {
 
 // EndLinks implements change.Things.
 func (t changeTx) EndLinks(node string, at int64) error {
-	_, err := t.c.Exec("UPDATE link SET to_at = MAX(from_at, ?) WHERE (src = ? OR dst = ?) AND to_at IS NULL", at, node, node)
+	_, err := t.c.Exec("UPDATE link SET to_at = ? WHERE (src = ? OR dst = ?) AND to_at IS NULL", at, node, node)
 	return err
 }
 
@@ -250,15 +244,15 @@ func (t changeTx) AddReceipt(c receipt.Change) (receipt.Receipt, error) {
 	if err != nil {
 		return receipt.Receipt{}, err
 	}
-	return r, storeReceipt(t.c, r, false)
+	return r, storeReceipt(t.c, r)
 }
 
-func storeReceipt(c sqlitefile.Conn, r receipt.Receipt, safe bool) error {
+func storeReceipt(c sqlitefile.Conn, r receipt.Receipt) error {
 	body, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
-	_, err = c.Exec("INSERT INTO receipt(number, body, safe) VALUES (?, ?, ?)", r.Number, body, safe)
+	_, err = c.Exec("INSERT INTO receipt(number, body) VALUES (?, ?)", r.Number, body)
 	return err
 }
 

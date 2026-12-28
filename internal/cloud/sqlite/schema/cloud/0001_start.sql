@@ -7,9 +7,8 @@ CREATE TABLE installation (
   id TEXT NOT NULL,
   -- What names another epoch was not issued by this installation as it is now.
   epoch TEXT NOT NULL, epoch_at INTEGER NOT NULL,
-  -- archive: receipts go to an archive outside; definitions: there is none, and a lost
-  -- installation is set up again by hand.
-  recovery TEXT NOT NULL CHECK (recovery IN ('archive', 'definitions')),
+  -- The latest date that this file holds. The next one is later, whatever the clock says.
+  latest_at INTEGER NOT NULL,
   ceiling INTEGER NOT NULL  -- how large this file may ever get, in bytes
 ) STRICT;
 
@@ -40,10 +39,8 @@ CREATE TABLE audit (
 
 CREATE TABLE receipt (
   number INTEGER PRIMARY KEY CHECK (number >= 1),
-  body BLOB NOT NULL,  -- the whole receipt as JSON, ids only
-  safe INTEGER NOT NULL DEFAULT 0 CHECK (safe IN (0, 1))
+  body BLOB NOT NULL  -- the whole receipt as JSON, ids only
 ) STRICT;
-CREATE INDEX receipt_waiting ON receipt(number) WHERE safe = 0;
 
 CREATE TABLE operation (
   person TEXT NOT NULL, computer TEXT NOT NULL, id TEXT NOT NULL,

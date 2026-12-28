@@ -117,7 +117,7 @@ CREATE TABLE draft (n INTEGER PRIMARY KEY, person TEXT NOT NULL, tool TEXT, nati
 	}
 	must(t, exec("INSERT INTO draft(person, tool, native) VALUES ('ada', NULL, NULL), ('ada', '', ''), ('ada', 'linear', NULL), ('ada', 'linear', 'x1'), ('ada', 'linear', 'x1'), ('bob', NULL, NULL)"))
 	do(t, s, "person.purge", 5, "person", "ada")
-	rs, err := s.Ledger().Waiting(t.Context())
+	rs, err := receipts(s)
 	must(t, err)
 	if marks := rs[len(rs)-1].Marks; len(marks) != 2 || marks[0].ID != "c1" || marks[1].ID != "x1" {
 		t.Errorf("marks %+v", marks)
@@ -146,7 +146,7 @@ func TestAPurgeLeavesNoTextAndLetsNoneBackIn(t *testing.T) {
 			t.Errorf("missing %s in\n%s", want, left)
 		}
 	}
-	if strings.Contains(left, `|"ada"|"m"`) || who(t, s, at(2)) != "ada1 bob1" || who(t, s, at(4)) != "bob1" {
+	if strings.Contains(left, `|"ada"|"m"`) || who(t, s, at(3)) != "ada1 bob1" || who(t, s, at(4)) != "bob1" {
 		t.Errorf("facts stay, or the past is lost:\n%s", left)
 	}
 	must(t, s.Read(t.Context(), func(v View) error {
@@ -157,7 +157,7 @@ func TestAPurgeLeavesNoTextAndLetsNoneBackIn(t *testing.T) {
 		}
 		return errors.Join(err, err2)
 	}))
-	rs, err := s.Ledger().Waiting(t.Context())
+	rs, err := receipts(s)
 	if err != nil || len(rs) != 5 || len(rs[4].Marks) != 1 || rs[4].Marks[0].ID != "c1" {
 		t.Errorf("the receipt does not name the comment: %+v, %v", rs, err)
 	}

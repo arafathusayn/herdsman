@@ -193,7 +193,7 @@ func TestAFullDiskStillTakesARemoval(t *testing.T) {
 	must(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(path) })
 	o := options(t)
-	_, err = Init(t.Context(), path, o, FromArchive, at(1))
+	_, err = Init(t.Context(), path, o)
 	must(t, err)
 	s := openAt(t, path, o)
 	members(t, s)

@@ -50,7 +50,7 @@ func TestChild(t *testing.T) {
 		}
 		return nil
 	}
-	_, err := Init(t.Context(), path, o, FromArchive, at(1))
+	_, err := Init(t.Context(), path, o)
 	t.Fatal("it was not stopped", err)
 }
 
@@ -89,7 +89,7 @@ func TestAKilledInitCanBeRepeated(t *testing.T) {
 		mine := filepath.Join(path, "db", name)
 		must(t, os.WriteFile(mine, []byte("mine"), 0o600))
 		before := names()
-		if _, err := Init(t.Context(), path, options(t), FromArchive, at(1)); !errors.Is(err, ErrNotEmpty) {
+		if _, err := Init(t.Context(), path, options(t)); !errors.Is(err, ErrNotEmpty) {
 			t.Errorf("beside %s: %v", name, err)
 		}
 		if after := names(); !slices.Equal(after, before) {
@@ -97,7 +97,7 @@ func TestAKilledInitCanBeRepeated(t *testing.T) {
 		}
 		must(t, os.Remove(mine))
 	}
-	_, err := Init(t.Context(), path, options(t), FromArchive, at(1))
+	_, err := Init(t.Context(), path, options(t))
 	must(t, err)
 	members(t, openAt(t, path, options(t)))
 	if slices.Contains(names(), "unfinished") {
@@ -111,7 +111,7 @@ func TestAnOldNoteRemovesNoInstallation(t *testing.T) {
 	path := string(s.folder)
 	must(t, s.Close())
 	must(t, os.WriteFile(folder(path).note(), nil, 0o600))
-	if _, err := Init(t.Context(), path, options(t), FromArchive, at(3)); !errors.Is(err, ErrNotEmpty) {
+	if _, err := Init(t.Context(), path, options(t)); !errors.Is(err, ErrNotEmpty) {
 		t.Errorf("Init: %v", err)
 	}
 	s = openAt(t, path, options(t))
@@ -146,7 +146,7 @@ func TestAKilledProcessLosesNoChange(t *testing.T) {
 			t.Fatalf("%d changes, %v", seen, err)
 		}
 		s = openAt(t, path, options(t))
-		rs, err := s.Ledger().Waiting(t.Context())
+		rs, err := receipts(s)
 		must(t, err)
 		if _, err := receipt.Check(receiptKey, s.installation, receipt.Head{}, rs); err != nil || int64(len(rs)) < last {
 			t.Errorf("%d receipts, and %d were answered (%v)", len(rs), last, err)

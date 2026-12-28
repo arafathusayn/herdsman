@@ -46,12 +46,17 @@ const (
 	smallestReserve = 4 << 20
 )
 
+// Clock tells the time of day.
+type Clock interface{ Now() time.Time }
+
 // Options say how the store works.
 type Options struct {
 	// Kinds are the registered kinds of nodes and links.
 	Kinds graph.Kinds
 	// ReceiptKey is the key for the MAC of receipts.
 	ReceiptKey []byte
+	// Clock gives the time. What the store writes has dates of its own: see Tx.At.
+	Clock Clock
 	// Program is the version of this program.
 	Program string
 	// Limit is how large the file may get, in bytes. Reserve is the part of it that only
@@ -75,8 +80,8 @@ func (o Options) withDefaults() (Options, error) {
 	if o.Reserve < smallestReserve || o.Limit < 2*o.Reserve {
 		return o, fmt.Errorf("a reserve of %d bytes in %d: want at least %d, and twice the reserve as the limit", o.Reserve, o.Limit, smallestReserve)
 	}
-	if o.Kinds == nil || o.Program == "" {
-		return o, errors.New("the store needs the kinds and the version of the program")
+	if o.Kinds == nil || o.Clock == nil || o.Program == "" {
+		return o, errors.New("the store needs the kinds, a clock and the version of the program")
 	}
 	if o.tables == nil {
 		o.tables = register
@@ -100,6 +105,7 @@ type Store struct {
 	installation string
 	receiptKey   []byte
 	kinds        graph.Kinds
+	clock        Clock
 	tables       []table
 	schema       sqlitefile.Schema
 	limit, spare int64
@@ -119,21 +125,18 @@ type Store struct {
 	r       sqlitefile.Conn
 }
 
-// Init makes a new installation in an empty folder and returns its id. how says what
-// becomes of it when its disk is lost, and has no default.
-func Init(ctx context.Context, path string, o Options, how Recovery, now time.Time) (installation string, err error) {
+// Init makes a new installation in an empty folder and returns its id.
+func Init(ctx context.Context, path string, o Options) (installation string, err error) {
 	o, err = o.withDefaults()
 	if err != nil {
 		return "", err
 	}
-	if how != FromArchive && how != DefinitionsOnly {
-		return "", fmt.Errorf("say how the installation is recovered: %q or %q", FromArchive, DefinitionsOnly)
-	}
 	return newInstallation(ctx, path, func(f folder) (string, error) {
 		installation, epoch := id.New("cloud"), id.New("epoch")
-		// It binds the key from the first receipt on, and an archive to the installation.
+		at := o.Clock.Now().UnixMilli()
+		// It binds the key from the first receipt on.
 		first, err := receipt.Seal(o.ReceiptKey, installation, receipt.Head{}, receipt.Change{
-			Action: change.Begin, Actor: installation, Rule: change.Begin, IDs: map[string]string{"epoch": epoch}, At: now.UnixMilli(),
+			Action: change.Begin, Actor: installation, Rule: change.Begin, IDs: map[string]string{"epoch": epoch}, At: at,
 		})
 		if err != nil {
 			return "", err
@@ -143,11 +146,11 @@ func Init(ctx context.Context, path string, o Options, how Recovery, now time.Ti
 			return "", err
 		}
 		err = c.Tx(func(tx sqlitefile.Conn) error {
-			if _, err := tx.Exec("INSERT INTO installation(one, id, epoch, epoch_at, recovery, ceiling) VALUES (1, ?, ?, ?, ?, ?)",
-				installation, epoch, now.UnixMilli(), string(how), o.Limit); err != nil {
+			if _, err := tx.Exec("INSERT INTO installation(one, id, epoch, epoch_at, latest_at, ceiling) VALUES (1, ?, ?, ?, ?, ?)",
+				installation, epoch, at, at, o.Limit); err != nil {
 				return err
 			}
-			return storeReceipt(tx, first, false)
+			return storeReceipt(tx, first)
 		})
 		return installation, errors.Join(err, c.Close(), f.fillReserve(o.Reserve))
 	})
@@ -210,7 +213,7 @@ func Open(ctx context.Context, path string, o Options) (_ *Store, err error) {
 		return nil, err
 	}
 	s := &Store{
-		folder: f, held: held, receiptKey: bytes.Clone(o.ReceiptKey), kinds: o.Kinds, tables: o.tables, schema: *o.schema,
+		folder: f, held: held, receiptKey: bytes.Clone(o.ReceiptKey), kinds: o.Kinds, clock: o.Clock, tables: o.tables, schema: *o.schema,
 		limit: o.Limit, spare: o.Reserve,
 	}
 	defer func() {
@@ -315,7 +318,7 @@ func (s *Store) pragma(name string) (value int64, err error) {
 }
 
 // checkKey refuses another key than that of the receipts that are here. With it, no later
-// receipt would fit the archive.
+// receipt would continue their chain.
 func (s *Store) checkKey() error {
 	rs, err := View{c: s.w, s: s}.receipts("ORDER BY number DESC LIMIT 1")
 	if err != nil {

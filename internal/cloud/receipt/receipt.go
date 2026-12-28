@@ -5,7 +5,6 @@
 package receipt
 
 import (
-	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/json"
@@ -30,7 +29,7 @@ type Change struct {
 	IDs  map[string]string `json:"ids"`
 	// Marks are the things of task tools that must never be taken in again.
 	Marks []Mark `json:"marks,omitempty"`
-	// At is in milliseconds since 1970.
+	// At is in milliseconds since 1970. No receipt has an earlier one than those before it.
 	At int64 `json:"at"`
 }
 
@@ -52,20 +51,12 @@ type Receipt struct {
 
 // Head is the end of a chain. The zero value is that of an empty one.
 type Head struct {
-	Number int64  `json:"number"`
-	MAC    []byte `json:"mac"`
+	Number int64
+	MAC    []byte
 }
-
-// Equal reports the same end.
-func (h Head) Equal(o Head) bool { return h.Number == o.Number && hmac.Equal(h.MAC, o.MAC) }
 
 // Head is the end of a chain whose last receipt is r.
 func (r Receipt) Head() Head { return Head{Number: r.Number, MAC: r.MAC} }
-
-// Follows reports whether r comes directly after h. It does not check r's MAC.
-func (r Receipt) Follows(h Head) bool {
-	return r.Number == h.Number+1 && hmac.Equal(r.Before, h.MAC)
-}
 
 // Seal puts c behind last.
 func Seal(key []byte, installation string, last Head, c Change) (Receipt, error) {
@@ -107,7 +98,7 @@ func Check(key []byte, installation string, from Head, rs []Receipt) (Head, erro
 		if err != nil {
 			return from, err
 		}
-		if r.Installation != installation || !r.Follows(from) || !hmac.Equal(mac, r.MAC) {
+		if r.Installation != installation || r.Number != from.Number+1 || !hmac.Equal(r.Before, from.MAC) || !hmac.Equal(mac, r.MAC) {
 			return from, fmt.Errorf("%w: after number %d", ErrBroken, from.Number)
 		}
 		from = r.Head()
@@ -126,41 +117,4 @@ func sum(key []byte, r Receipt) ([]byte, error) {
 	h := hmac.New(sha256.New, key)
 	h.Write(body)
 	return h.Sum(nil), nil
-}
-
-// Archive keeps the receipts outside the server's volume.
-type Archive interface {
-	// Head is the last receipt that the archive has now. An archive that cannot show that
-	// it is up to date reports an error; to look whole is not enough.
-	Head(ctx context.Context) (Head, error)
-	// After returns the receipts behind a number, in order.
-	After(ctx context.Context, number int64) ([]Receipt, error)
-	// Append stores rs, which follow each other, for good before it returns. Those that
-	// are there already are fine; another one of the same number is not.
-	Append(ctx context.Context, rs []Receipt) error
-}
-
-// Ledger is the server's own copy of the receipts.
-type Ledger interface {
-	// Waiting returns the oldest receipts that the archive is not known to have.
-	Waiting(ctx context.Context) ([]Receipt, error)
-	// Safe notes that the archive has every receipt up to this number.
-	Safe(ctx context.Context, number int64) error
-}
-
-// Deliver brings all waiting receipts to the archive. A change is in force before that,
-// and safe only after it.
-func Deliver(ctx context.Context, from Ledger, to Archive) error {
-	for {
-		waiting, err := from.Waiting(ctx)
-		if err != nil || len(waiting) == 0 {
-			return err
-		}
-		if err := to.Append(ctx, waiting); err != nil {
-			return fmt.Errorf("the changes from receipt %d on are in force, but not safe yet: %w", waiting[0].Number, err)
-		}
-		if err := from.Safe(ctx, waiting[len(waiting)-1].Number); err != nil {
-			return err
-		}
-	}
 }
