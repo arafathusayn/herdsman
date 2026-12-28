@@ -68,16 +68,19 @@ var serverPackages = []string{
 	"internal/usage/tools",
 	"internal/sqlitefile",
 	"internal/cloud/sqlite",
+	"internal/cloud/installation",
+	"internal/cloud/server",
 }
 
 // serverPackagesPin holds the number of entries in serverPackages, not their
 // names: raise it when the list grows, never lower it. A same-size swap shows
 // only in the diff of the list.
-const serverPackagesPin = 41
+const serverPackagesPin = 43
 
 // wiringFiles run the daemon in-process, so they stay allowed.
 var wiringFiles = []string{
 	"cmd/herdsman/main.go",
+	"cmd/herdsman/cmd_cloud.go", // runs the Cloud in-process
 	"cmd/herdsman/cmd_daemon.go",
 	"cmd/herdsman/cmd_launch.go", // internal process wrapper and TUI attachment helper, not an RPC client
 	"cmd/herdsman/cmd_web.go",

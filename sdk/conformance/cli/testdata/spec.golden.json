@@ -447,6 +447,130 @@
       ]
     },
     {
+      "name": "cloud",
+      "summary": "Set up and run a server of Herdsman Cloud (beta).",
+      "help": "usage: herdsman cloud init --folder <folder> [options]\n       herdsman cloud serve --folder <folder> [options]\n\nSets up and runs a server of Herdsman Cloud for one organisation. This is a\nbeta: it can change between minor releases, and it has no sign-in, pages or\nother uses yet. Nothing else in herdsman starts it or needs it.\n\n  init   makes an installation in an empty folder\n  serve  runs the server until it is stopped\n\nexit codes:\n  0  done, or stopped\n  1  it did not work; the message says why\n  2  bad usage\n",
+      "usage": [
+        "herdsman cloud init --folder <folder> [options]",
+        "herdsman cloud serve --folder <folder> [options]"
+      ],
+      "flags": [
+        {
+          "name": "--folder",
+          "valueName": "folder"
+        }
+      ],
+      "exitCodes": [
+        {
+          "code": "0",
+          "meaning": "done, or stopped"
+        },
+        {
+          "code": "1",
+          "meaning": "it did not work; the message says why"
+        },
+        {
+          "code": "2",
+          "meaning": "bad usage"
+        }
+      ],
+      "subcommands": [
+        {
+          "name": "init",
+          "help": "usage: herdsman cloud init --folder <folder> --receipt-key-file <path> [options]\n\nMakes an installation of Herdsman Cloud (beta) in a folder that is empty or not\nthere yet. At a terminal it asks for what is missing. If it was stopped, run it\nagain. It starts nothing and installs no service.\n\n  --folder <folder>\n      folder of the installation\n  --receipt-key-file <path>\n      private file (chmod 600) with the receipt key. It has to lie outside the\n      folder of the installation. openssl rand -base64 32 makes a key\n  --receipt-key-fd <number>\n      an open descriptor that the receipt key is read from, instead of a file\n  --address <url>\n      public address of the Cloud, like https://cloud.example.com\n  --client-id <id>\n      your own OAuth client at Google, of the type for desktop apps. Do not give\n      its secret: it is not needed here\n  --domain <domain>\n      primary domain of your Google Workspace. Only its accounts can sign in\n  --first-admin <email>\n      who becomes an admin at their first sign-in\n\nThere is no backup yet. When the disk with the folder is lost, everything on it\nis lost. Keep the receipt key: without it the installation cannot be opened.\n\nexit codes:\n  0  the installation is made\n  1  it did not work; the message says why\n  2  bad usage\n",
+          "usage": [
+            "herdsman cloud init --folder <folder> --receipt-key-file <path> [options]"
+          ],
+          "flags": [
+            {
+              "name": "--address",
+              "valueName": "url"
+            },
+            {
+              "name": "--client-id",
+              "valueName": "id"
+            },
+            {
+              "name": "--domain",
+              "valueName": "domain"
+            },
+            {
+              "name": "--first-admin",
+              "valueName": "email"
+            },
+            {
+              "name": "--folder",
+              "valueName": "folder"
+            },
+            {
+              "name": "--receipt-key-fd",
+              "valueName": "number"
+            },
+            {
+              "name": "--receipt-key-file",
+              "valueName": "path"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "the installation is made"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
+        {
+          "name": "serve",
+          "help": "usage: herdsman cloud serve --folder <folder> --receipt-key-file <path> [options]\n\nRuns the server of an installation (beta) until it gets SIGTERM or an\ninterrupt. It checks the installation before it listens. /healthz says whether\nthe process answers, and /readyz whether it can work. The log goes to stderr\nand holds no tokens, emails or addresses of people.\n\n  --folder <folder>\n      folder of the installation\n  --receipt-key-file <path>\n      private file (chmod 600) with the receipt key. It has to lie outside the\n      folder of the installation. openssl rand -base64 32 makes a key\n  --receipt-key-fd <number>\n      an open descriptor that the receipt key is read from, instead of a file\n  --listen <ip:port>\n      where to listen (default 127.0.0.1:7881)\n  --behind-proxy\n      allow an address that is not a loopback one. The server speaks plain\n      HTTP, so use this only when a proxy with HTTPS is in front of it and\n      nothing else can reach it\n\nexit codes:\n  0  stopped\n  1  it did not work or it ended by itself; the message says why\n  2  bad usage\n",
+          "usage": [
+            "herdsman cloud serve --folder <folder> --receipt-key-file <path> [options]"
+          ],
+          "flags": [
+            {
+              "name": "--behind-proxy"
+            },
+            {
+              "name": "--folder",
+              "valueName": "folder"
+            },
+            {
+              "name": "--listen",
+              "valueName": "ip:port"
+            },
+            {
+              "name": "--receipt-key-fd",
+              "valueName": "number"
+            },
+            {
+              "name": "--receipt-key-file",
+              "valueName": "path"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "stopped"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work or it ended by itself; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "commit",
       "summary": "Commit a worktree with a Conventional Commits message.",
       "help": "usage: herdsman commit [--squash <target>] [--dry-run] [-m <message>] [--type <type>] [--scope <scope>] [--json]\n\nStages the current worktree by its [commit] stage policy and commits. The\nmessage is written by the configured generator, from the staged diff, and must\nbe a Conventional Commits message. When no generator can answer, the command\nwrites a plain one from the branch and the file names and says so; an answer\nthat is still invalid after one retry stops the commit.\n\n--squash folds every commit since the branch left <target> into this one.\n--dry-run shows the request, which program gets it and its answer; nothing changes.\n\nexit codes:\n  0  committed, or the dry run printed\n  1  nothing to commit, an invalid message, or git refused\n  2  bad usage\n",

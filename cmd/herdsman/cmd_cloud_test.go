@@ -1,0 +1,214 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/base64"
+	"errors"
+	"io"
+	"log/slog"
+	"maps"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/arafathusayn/herdsman/internal/cloud/installation"
+	"github.com/arafathusayn/herdsman/internal/cloud/server"
+)
+
+// Every route of the Cloud and its rule. This list is written by hand: a new route has to
+// be added here, where a reviewer sees who may call it.
+func TestTheRoutesOfTheCloud(t *testing.T) {
+	log := slog.New(slog.DiscardHandler)
+	g, err := cloudGuard(server.NewHealth(nil, log), log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"GET /healthz": "open: a host asks whether the process answers",
+		"GET /readyz":  "open: a host asks whether to send requests here",
+	}
+	if got := g.Rules(); !maps.Equal(got, want) {
+		t.Errorf("the routes are %v, want %v", got, want)
+	}
+}
+
+func cloudOptions(folder, key string) []string {
+	return []string{"--folder", folder, "--receipt-key-file", key}
+}
+
+var cloudSettings = []string{"--address", "https://cloud.example.org", "--client-id", "1-a.apps.googleusercontent.com", "--domain", "example.org", "--first-admin", "ada@example.org"}
+
+func receiptKey(t *testing.T) (path, text string) {
+	t.Helper()
+	path, text = filepath.Join(t.TempDir(), "key"), base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	if err := os.WriteFile(path, []byte(text+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path, text
+}
+
+func TestCloudRefusesABadCall(t *testing.T) {
+	key, _ := receiptKey(t)
+	folder := filepath.Join(t.TempDir(), "cloud")
+	whole := cloudOptions(folder, key)
+	for name, c := range map[string]struct {
+		args []string
+		want string
+	}{
+		"no verb":          {nil, "usage: herdsman cloud init"},
+		"unknown verb":     {[]string{"fly"}, "usage: herdsman cloud init"},
+		"no folder":        {[]string{"serve", "--receipt-key-file", key}, "--folder is needed"},
+		"no key":           {[]string{"serve", "--folder", folder}, "one of --receipt-key-file and --receipt-key-fd"},
+		"two keys":         {append([]string{"serve", "--receipt-key-fd", "3"}, whole...), "one of --receipt-key-file and --receipt-key-fd"},
+		"the key itself":   {[]string{"serve", "--folder", folder, "--receipt-key", "hunter2"}, "unknown or incomplete options"},
+		"a word too much":  {append(append([]string{"serve"}, whole...), "hunter2"), "unknown or incomplete options"},
+		"missing settings": {append([]string{"init", "--domain", "example.org"}, whole...), "missing: --address, --client-id, --first-admin"},
+		"a secret client":  {append(append(append([]string{"init"}, whole...), cloudSettings...), "--client-id", "hunter2"), "the client id is the one from Google"},
+	} {
+		out, errOut, code := call(t, append([]string{"cloud"}, c.args...)...)
+		if code != 2 || out != "" || !strings.Contains(errOut, c.want) || strings.Contains(errOut, "hunter2") {
+			t.Errorf("%s: %d %q %q", name, code, out, errOut)
+		}
+	}
+	if _, err := os.Lstat(folder); !errors.Is(err, os.ErrNotExist) {
+		t.Error("a bad call made the folder")
+	}
+}
+
+func TestCloudAsksForWhatIsMissing(t *testing.T) {
+	s, out := installation.Settings{Domain: "example.org"}, new(bytes.Buffer)
+	in := strings.NewReader("https://cloud.example.org\n 1-a.apps.googleusercontent.com \nada@example.org\n")
+	if err := completeCloud(&s, in, out, true); err != nil {
+		t.Fatal(err)
+	}
+	want := installation.Settings{Address: "https://cloud.example.org", ClientID: "1-a.apps.googleusercontent.com", Domain: "example.org", FirstAdmin: "ada@example.org"}
+	if s != want || strings.Contains(out.String(), "Domain") {
+		t.Errorf("%+v %q", s, out)
+	}
+	if err := completeCloud(&installation.Settings{}, strings.NewReader("x\n"), out, true); err == nil {
+		t.Error("the end of the input was taken as an answer")
+	}
+}
+
+// cloudProgram is the real program, built from this source.
+func cloudProgram(t *testing.T) string {
+	t.Helper()
+	program := filepath.Join(t.TempDir(), "herdsman")
+	if out, err := exec.Command("go", "build", "-o", program, ".").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	return program
+}
+
+type cloudRun struct {
+	*exec.Cmd
+	url string
+	log *bytes.Buffer
+}
+
+func startCloud(t *testing.T, program string, args ...string) cloudRun {
+	t.Helper()
+	r := cloudRun{Cmd: exec.Command(program, append([]string{"cloud", "serve", "--listen", "127.0.0.1:0"}, args...)...), log: new(bytes.Buffer)}
+	r.Stderr = r.log
+	out, err := r.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Process.Kill() })
+	line, _ := bufio.NewReader(out).ReadString('\n')
+	_, url, ok := strings.Cut(strings.TrimSpace(line), "listens on ")
+	if !ok || !strings.Contains(line, "beta") {
+		_ = r.Wait()
+		t.Fatalf("it says %q\n%s", line, r.log)
+	}
+	r.url = url
+	return r
+}
+
+func (r cloudRun) get(t *testing.T, path string) (int, string) {
+	t.Helper()
+	q, err := http.NewRequest("GET", r.url+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.Header.Set("Authorization", "Bearer find-me")
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(body)
+}
+
+func TestTheRealProgramServesAnInstallation(t *testing.T) {
+	program := cloudProgram(t)
+	key, secret := receiptKey(t)
+	folder := filepath.Join(t.TempDir(), "cloud")
+	where := cloudOptions(folder, key)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	if out, err := exec.Command(program, append([]string{"cloud", "serve"}, where...)...).CombinedOutput(); err == nil || !strings.Contains(string(out), "no finished installation") {
+		t.Fatalf("it serves nothing: %v\n%s", err, out)
+	}
+	if out, err := exec.Command(program, "cloud", "serve", "--folder", folder, "--receipt-key-fd", "hunter2").CombinedOutput(); err == nil || strings.Contains(string(out), "hunter2") {
+		t.Errorf("it repeats what was given: %v\n%s", err, out)
+	}
+	initArgs := append(append([]string{"cloud", "init"}, where...), cloudSettings...)
+	out, err := exec.Command(program, initArgs...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, want := range []string{"beta", "There is no backup", "Nothing runs yet"} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("init does not say %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(string(out), secret) || strings.Contains(string(out), "ada@") {
+		t.Errorf("init says too much:\n%s", out)
+	}
+	if out, err := exec.Command(program, initArgs...).CombinedOutput(); err == nil || !strings.Contains(string(out), "already") {
+		t.Errorf("a second init: %v\n%s", err, out)
+	}
+
+	for _, signal := range []os.Signal{syscall.SIGTERM, os.Interrupt} {
+		r := startCloud(t, program, where...)
+		for path, want := range map[string]string{"/healthz": "ok\n", "/readyz": "ok\n"} {
+			if code, body := r.get(t, path); code != 200 || body != want {
+				t.Errorf("%s: %d %q", path, code, body)
+			}
+		}
+		for _, path := range []string{"/", "/find-me", "/rpc/herdsman.daemon.v1.WorktreeService/List"} {
+			if code, _ := r.get(t, path); code != 404 {
+				t.Errorf("%s: %d", path, code)
+			}
+		}
+		if err := r.Process.Signal(signal); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Wait(); err != nil {
+			t.Errorf("%v: %v\n%s", signal, err, r.log)
+		}
+		for _, not := range []string{"find-me", secret, "ada@", "127.0.0.1"} {
+			if strings.Contains(r.log.String(), not) {
+				t.Errorf("the log has %q:\n%s", not, r.log)
+			}
+		}
+		if !strings.Contains(r.log.String(), `"route":"GET /healthz"`) {
+			t.Errorf("the log has no request:\n%s", r.log)
+		}
+	}
+	if left, err := os.ReadDir(home); err != nil || len(left) > 0 {
+		t.Errorf("something was written to the home folder: %v %v", left, err)
+	}
+}

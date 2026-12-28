@@ -5,11 +5,8 @@ package keyfile
 
 import (
 	"errors"
-	"io"
-	"os"
-	"path/filepath"
-	"syscall"
 
+	"github.com/arafathusayn/herdsman/internal/cloud/privatefile"
 	"github.com/arafathusayn/herdsman/internal/cloud/vault"
 )
 
@@ -27,85 +24,33 @@ var (
 
 // Read reads the master key from a file outside the folder of the data.
 func Read(path, data string) (vault.MasterKey, error) {
-	// Without O_NONBLOCK, a named pipe would hold up the start.
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
-	if errors.Is(err, syscall.ELOOP) {
-		return vault.MasterKey{}, ErrNotPrivate
-	}
+	text, err := privatefile.Read(path, maxText)
 	if err != nil {
-		return vault.MasterKey{}, ErrUnread
+		return parse(nil, err)
 	}
-	file := os.NewFile(uintptr(fd), "master key")
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return vault.MasterKey{}, ErrUnread
-	}
-	if !private(info) {
-		return vault.MasterKey{}, ErrNotPrivate
-	}
-	beside, err := within(path, data)
+	beside, err := privatefile.Within(path, data)
 	if err != nil {
 		return vault.MasterKey{}, ErrUnread
 	}
 	if beside {
 		return vault.MasterKey{}, ErrBesideData
 	}
-	return parse(file)
+	return parse(text, nil)
 }
 
 // ReadDescriptor reads the master key from an open descriptor to its end, and closes it.
 func ReadDescriptor(fd int) (vault.MasterKey, error) {
-	if fd < 0 || fd == syscall.Stdout || fd == syscall.Stderr {
-		return vault.MasterKey{}, ErrUnread
-	}
-	file := os.NewFile(uintptr(fd), "master key")
-	defer file.Close()
-	return parse(file)
+	return parse(privatefile.ReadDescriptor(fd, maxText))
 }
 
-func parse(r io.Reader) (vault.MasterKey, error) {
-	text, err := io.ReadAll(io.LimitReader(r, maxText+1))
-	if err != nil {
-		return vault.MasterKey{}, ErrUnread
-	}
-	if len(text) > maxText {
+func parse(text []byte, err error) (vault.MasterKey, error) {
+	switch {
+	case errors.Is(err, privatefile.ErrNotPrivate):
+		return vault.MasterKey{}, ErrNotPrivate
+	case errors.Is(err, privatefile.ErrTooLong):
 		return vault.MasterKey{}, vault.ErrMasterKey
+	case err != nil:
+		return vault.MasterKey{}, ErrUnread
 	}
 	return vault.ParseMasterKey(text)
-}
-
-func private(info os.FileInfo) bool {
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	return ok && info.Mode().IsRegular() && info.Mode().Perm()&0o077 == 0 &&
-		(stat.Uid == 0 || int(stat.Uid) == os.Geteuid())
-}
-
-// within compares folders by identity, so that a link or another spelling does not hide
-// that one is in the other.
-func within(path, data string) (bool, error) {
-	top, err := os.Stat(data)
-	if err != nil {
-		return false, err
-	}
-	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
-	if err != nil {
-		return false, err
-	}
-	if dir, err = filepath.Abs(dir); err != nil {
-		return false, err
-	}
-	for {
-		info, err := os.Stat(dir)
-		if err != nil {
-			return false, err
-		}
-		if os.SameFile(info, top) {
-			return true, nil
-		}
-		if dir == filepath.Dir(dir) {
-			return false, nil
-		}
-		dir = filepath.Dir(dir)
-	}
 }

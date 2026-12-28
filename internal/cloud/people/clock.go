@@ -51,3 +51,10 @@ func (s steady) now() (time.Time, error) {
 func (s steady) at(t time.Time, fn func()) (stop func()) {
 	return s.clock.AfterFunc(max(t.Sub(s.start.Add(s.clock.Elapsed())), time.Millisecond), fn)
 }
+
+// WatchClock gives a question about the clock of the machine. It answers ErrClock while the
+// time of day does not agree with what has elapsed since WatchClock was called.
+func WatchClock(c Clock) func() error {
+	s := newSteady(c)
+	return func() error { _, err := s.now(); return err }
+}
