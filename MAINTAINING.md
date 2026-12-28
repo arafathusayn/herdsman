@@ -12,7 +12,7 @@ Every Go command runs in one of three modes, never a mix.
 
 The `Makefile` exports the repository mode for every target; the maintenance targets leave it explicitly.
 
-`staticcheck`, `govulncheck` and `goreleaser` are build tools. `make tools-go` installs them at the versions the `Makefile` pins, into `.tools/bin`, in the maintenance mode. They ship in no binary. Run it once per checkout, and again when a pin changes.
+`staticcheck`, `govulncheck` and `goreleaser` are build tools. `make tools-go` installs them at the versions the `Makefile` pins, into `.tools/bin`, in the maintenance mode. They ship in no binary. Run it once per checkout, and again when a pin or the `toolchain` line changes.
 
 ## Re-vendor an upstream
 
@@ -51,7 +51,7 @@ For the pull request of somebody else, or of a bot:
 
 It tests the tip of each branch or tag that you push, and only in the folder that has it checked out.
 
-Not in it: `make acceptance`, with the gates for containers and for the real service of the daemon, `make bench`, the release build of a change to the packaging, `.github/scripts/sdk-consumer.sh`, which needs a commit that is pushed already (run it with the Go of `go.mod` and the older one of `sdk/go.mod`), the official TOML and YAML suites (`HERDSMAN_TOML_TEST_DIR`, `HERDSMAN_YAML_TEST_DIR`) and the WebSocket suite of `sdk/internal/ws/autobahn`, which needs Docker.
+Not in it: `make acceptance`, with the gates for containers and for the real service of the daemon, `make bench`, the release build of a change to the packaging, `.github/scripts/sdk-consumer.sh`, which needs a commit that is pushed already (run it with the Go of the `toolchain` line in `go.mod`, and with the oldest one that `sdk/go.mod` allows), the official TOML and YAML suites (`HERDSMAN_TOML_TEST_DIR`, `HERDSMAN_YAML_TEST_DIR`) and the WebSocket suite of `sdk/internal/ws/autobahn`, which needs Docker.
 
 ## Advisories
 

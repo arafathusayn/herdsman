@@ -52,7 +52,7 @@ func TestReleaseWorkflowComparesTwoBuildsBeforePublishing(t *testing.T) {
 	wantAll(t, f, text,
 		"id-token: write", "attestations: write",
 		"HERDSMAN_RELEASE_SIGNING_KEY: ${{ secrets.HERDSMAN_RELEASE_SIGNING_KEY }}",
-		"actions/attest-build-provenance@", "$(go env GOVERSION)",
+		"actions/attest-build-provenance@", "$(GOTOOLCHAIN=local go env GOVERSION)",
 		"subject-checksums: dist/checksums.txt",
 	)
 }
@@ -65,6 +65,9 @@ func TestReleaseWorkflowPinsItsActions(t *testing.T) {
 	const f = ".github/workflows/release.yml"
 	found := 0
 	for line := range strings.Lines(repoFile(t, f)) {
+		if line = strings.TrimSpace(line); strings.HasPrefix(line, "#") {
+			continue
+		}
 		if _, action, ok := strings.Cut(line, "uses:"); ok {
 			found++
 			if action = strings.TrimSpace(action); !pinnedAction.MatchString(action) {
