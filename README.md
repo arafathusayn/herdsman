@@ -16,7 +16,7 @@
   </picture>
 </p>
 
-herdsman is a skill for coding agents. You talk to one agent: the orchestrator, or an optional adjutant that relays your briefs and answers to the orchestrator through a private message channel. The orchestrator runs the rest of the team inside [herdr](https://github.com/herdrdev/herdr): implementers write the code, reviewers check it, and an integrator combines the work when it ships as one branch. Fixes and reviews go round until each task passes.
+herdsman is a skill for coding agents, with a command, a daemon and a web app that it runs on. You talk to one agent: the orchestrator, or an optional adjutant that relays your briefs and answers to the orchestrator through a private message channel. The orchestrator runs the rest of the team inside [herdr](https://github.com/herdrdev/herdr): implementers write the code, reviewers check it, and an integrator combines the work when it ships as one branch. Fixes and reviews go round until each task passes.
 
 Read the docs at <https://herdsman.arafat.ai/docs/>, or at `/docs/` on any running `herdsman web`.
 
@@ -109,9 +109,11 @@ Purple is planning with you, blue is agents at work, grey is the orchestrator as
 **Work in worktrees and measure**
 
 - **Worktree commands**. `new`, `go`, `ls`, `diff`, `commit`, `each` and `teardown` work on a task's worktree by name. `teardown` stops only what the task owns.
+- **Cleanup you can undo**. `clean`, `down` and `prune` free a worktree only after a verified snapshot, and `undo` restores it.
+- **Approvals by a person**. Hooks and a project's install command run only after a typed yes at a terminal. In the worktree of a pull request, `new`, `go`, `teardown` and `clean` run none of them.
 - **One-command start**. `herdsman up` starts a route and picks up where it stopped when you run it again.
 - **herdr-core by default on Apple silicon**. New installations on a Mac with Apple silicon use `backend = "herdr-core"` in `[runtime]`; on Linux and an Intel Mac, where herdr-core is not supported, they use `herdr-tui`. On herdr-core each agent runs as a herdr-core terminal shown in the herdr app. Agents pull their instructions as notices and nothing is typed into their terminals; `up` names the steps that need a person first. Existing installations retain their stored backend. The Herdr TUI remains an explicit alternative backend and an optional view of core executions ([release notes](docs/releases/v1.0.0.md)).
-- **Cost and traces**. `cost` reports the tokens that harnesses measured, and `trace` exports a route's spans as OpenTelemetry.
+- **Traces**. `trace` shows a route's git commands, hooks, checks and reviews with their times, and exports them as OpenTelemetry.
 
 **Build on it**
 
@@ -220,7 +222,7 @@ The `herdsman` command holds the web app, the tools the skill runs and the workt
 | `route check\|log` | `route check` prints an `ok` or `MISSING` line per item of a route folder at a stage (`plan`, `launch` or `close`); `route log` appends a dated run-state line. |
 | `checkpointer` | The checkpointer loop (`TARGET=<pane>`), one checkpoint (`--once`) or a probe of the context size (`--probe`). `checkpointer guard <name> <pane>` checks, in adjutant mode, that the approved registry still names that pane as the orchestrator. |
 | `message` | The adjutant message channel: `status`, `wait`, `read`, `release`, `ack`, `send`, `hold` and `unhold`, and its services `register`, `courier`, `card-watch`, `resume-goal`, `authority` and `leak-gate`. For a route the daemon owns (`--route`, or `HERDSMAN_ROUTE`), the same actions go through the daemon, plus `enroll`. |
-| `daemon` | The per-user message channel daemon: `run`, `install`, `uninstall`, `start`, `stop`, `restart`, `status`, `route`, `setup`, `pair` and `credential` ([below](#the-daemon)). |
+| `daemon` | The per-user message channel daemon: `run`, `install`, `uninstall`, `start`, `stop`, `restart`, `status`, `route`, `setup`, `pair`, `credential`, `ops` and the [experimental](docs/experimental.md) `automations` ([below](#the-daemon)). |
 | `approval-gate consume\|complete` | Binds a relayed go to one effect before it runs (`consume`), and records its outcome (`complete`). |
 | `transcript-audit claude\|codex` | Audits a Claude or Codex transcript for writes outside the allowed roots: `GAP`, `FLAG` and `AUDIT` lines. |
 | `run-check` | Runs one heavy check at a time on this machine, under a shared lock, behind a load gate, at a lower priority. `--publish <hours>` writes the machine's load reading for the gate. |
@@ -284,7 +286,7 @@ The `herdsman` command holds the web app, the tools the skill runs and the workt
 
 ### The daemon
 
-Without the daemon, each route with an adjutant runs its own courier and watcher as `herdsman message` services. `herdsman daemon` is one process per user that can own a route's channel instead. The skill's routes still start the file-mode services, so moving a route to the daemon is a step you run by hand.
+Without the daemon, each route with an adjutant runs its own courier and watcher as `herdsman message` services. `herdsman daemon` is one process per user that can own a route's channel instead. It also keeps routes, projects, tasks and snapshots, so `up` and the other route commands, `runtime`, `project`, `task`, `teardown`, `down`, `undo`, `export`, `suggest` and `trace` need it. The skill's routes still start the file-mode services, so moving a route to the daemon is a step you run by hand.
 
 ```sh
 herdsman daemon install          # write and start the LaunchAgent (macOS) or the systemd user unit (Linux)
@@ -295,7 +297,7 @@ herdsman daemon setup <route> --rule <policy file>...
 herdsman daemon pair approve <route> <sha256>
 ```
 
-- **Private home.** Its files live where no sandboxed agent can reach: `--private-home`, else `HERDSMAN_PRIVATE_HOME`, else `~/.herdsman-private`. The route databases are SQLite files under `daemon/routes/` there, and its socket is `run/daemon.sock`.
+- **Private home.** Its files live where no sandboxed agent can reach: `--private-home`, else `HERDSMAN_STATE_DIR`, else `HERDSMAN_PRIVATE_HOME`, else `~/.herdsman-private`. The route databases are SQLite files under `daemon/routes/` there, and its socket is `run/daemon.sock`.
 - **Routes.** `route create` makes a new route; `route adopt` moves an existing inbox to the daemon as one resumable transaction: it takes the inbox's locks, imports the inbox into a staging database, records the adoption in `state/adopting.json`, moves file mode's setup proof, approval and credential records to `state/legacy/`, drains the file-mode processes, then publishes the route. A refusal before `state/adopting.json` exists (for example a bad inbox path, a held lock, a write in flight, a pair that does not match `--confirm`, or a failed import) releases the locks and leaves the route unadopted and the inbox's records unchanged. Once that file exists, an error such as `adopt_busy` means the adoption is pending: the inbox has changed, and after `adopt_busy` the locks stay held, so do not restart the file-mode services. Resolve the reported problem and run `route adopt` again with the same route and `--confirm`; the daemon also retries a pending adoption when it starts and on its scheduler. `route remove`, `route reset-events` and `route list` do the rest. Route names are unique across the daemon and compared without case.
 - **Setup and pairing.** `setup` records a route's setup proof and `pair approve` approves a proposed pair; both need an attended terminal (`pair approve` takes `--interaction <ask reference>` instead), because only the human records them. `pair retire` and `credential revoke` take a party or a credential back.
 - **Supervisor.** `start`, `stop` and `restart` go through the LaunchAgent or unit; a stopped daemon stays stopped until `start`. `uninstall` stops it and removes the unit. A daemon started by hand gets a signal once its process is verified; one that cannot be verified, such as an older version's after an upgrade, is asked over its socket to stop. If neither ends it, the message names the manual steps. Only one daemon runs per account.
