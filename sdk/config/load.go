@@ -688,7 +688,16 @@ type Edit struct {
 
 // EditFile sets a key and reports the old and new value. With appendItem the
 // value is added, as one item, to the end of a list held in the file.
-func EditFile(path, key, value string, appendItem bool) (Edit, error) {
+func EditFile(path, key, value string, appendItem bool) (edit Edit, err error) {
+	err = locked(path, func() error {
+		edit, err = editFile(path, key, value, appendItem)
+		return err
+	})
+	return edit, err
+}
+
+// editFile is EditFile for a caller that has the lock.
+func editFile(path, key, value string, appendItem bool) (Edit, error) {
 	resolved, err := resolveKey(key, configDescriptor())
 	if err != nil {
 		return Edit{}, err
@@ -798,7 +807,16 @@ func editYAML(data []byte, edit func(*yaml.Document) error, whole func() ([]byte
 }
 
 // UnsetFile removes one key from a file and reports whether it was there.
-func UnsetFile(path, key string) (bool, error) {
+func UnsetFile(path, key string) (removed bool, err error) {
+	err = locked(path, func() error {
+		removed, err = unsetFile(path, key)
+		return err
+	})
+	return removed, err
+}
+
+// unsetFile is UnsetFile for a caller that has the lock.
+func unsetFile(path, key string) (bool, error) {
 	resolved, err := resolveKey(key, configDescriptor())
 	if err != nil {
 		return false, err
@@ -916,6 +934,10 @@ func schemaOutdated(root *tree.Node) bool {
 // that have them, and a key it does not recognize stays. Two spellings of one
 // key are refused, since keeping either would lose the other.
 func UpdateFile(path string) error {
+	return locked(path, func() error { return updateFile(path) })
+}
+
+func updateFile(path string) error {
 	format, data, root, err := readForEdit(path)
 	if err != nil {
 		return err
@@ -1014,13 +1036,20 @@ func InitFile(path, format string) error {
 	if err != nil {
 		return err
 	}
-	file, err := openNew(path)
-	if err != nil {
-		return err
-	}
-	if _, err := file.Write(data); err != nil {
-		file.Close()
-		return err
-	}
-	return file.Close()
+	return writeNew(path, data)
+}
+
+// writeNew makes a file, and never replaces one.
+func writeNew(path string, data []byte) error {
+	return locked(path, func() error {
+		file, err := openNew(path)
+		if err != nil {
+			return err
+		}
+		if _, err := file.Write(data); err != nil {
+			file.Close()
+			return err
+		}
+		return file.Close()
+	})
 }
