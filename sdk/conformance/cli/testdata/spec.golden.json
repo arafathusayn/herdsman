@@ -4115,12 +4115,13 @@
     {
       "name": "usage",
       "summary": "Show what is reported about your usage, and switch your own account on or off.",
-      "help": "usage: herdsman usage show [--org <name>] [--json]\n       herdsman usage status [--org <name>] [--json]\n       herdsman usage personal on|off <service> [--org <name>]\n       herdsman usage doctor [--json]\n\nShows what herdsman reports to your organisation about how you use it, and\nwhether that works. Nothing is reported unless you set it up with\nherdsman auth setup.\n\n  show      prints the reports that wait to be sent, as they will be sent\n  status    says what is on, who is signed in, how each address does, and how\n            much of your limits you have used\n  personal  says whether the use of your own account is reported too\n  doctor    looks for what is in the way, and says which command to run next\n\nexit codes:\n  0  done\n  1  it did not work; the message says why. For status and doctor: something is\n     in the way\n  2  bad usage\n",
+      "help": "usage: herdsman usage show [--org <name>] [--json]\n       herdsman usage status [--org <name>] [--json]\n       herdsman usage personal on|off <service> [--org <name>]\n       herdsman usage doctor [--json]\n       herdsman usage report --events <file> --staff <file.csv> --week <yyyy-Www>\n           [--near <percent>] [--low <percent>] [--json]\n\nShows what herdsman reports to your organisation about how you use it, and\nwhether that works. Nothing is reported unless you set it up with\nherdsman auth setup.\n\n  show      prints the reports that wait to be sent, as they will be sent\n  status    says what is on, who is signed in, how each address does, and how\n            much of your limits you have used\n  personal  says whether the use of your own account is reported too\n  doctor    looks for what is in the way, and says which command to run next\n  report    for the organisation: makes a weekly report from its Collector's file\n\nexit codes:\n  0  done\n  1  it did not work; the message says why. For status and doctor: something is\n     in the way\n  2  bad usage\n",
       "usage": [
         "herdsman usage show [--org <name>] [--json]",
         "herdsman usage status [--org <name>] [--json]",
         "herdsman usage personal on|off <service> [--org <name>]",
-        "herdsman usage doctor [--json]"
+        "herdsman usage doctor [--json]",
+        "herdsman usage report --events <file> --staff <file.csv> --week <yyyy-Www> [--near <percent>] [--low <percent>] [--json]"
       ],
       "positionals": [
         {
@@ -4129,11 +4130,31 @@
       ],
       "flags": [
         {
+          "name": "--events",
+          "valueName": "file"
+        },
+        {
           "name": "--json"
+        },
+        {
+          "name": "--low",
+          "valueName": "percent"
+        },
+        {
+          "name": "--near",
+          "valueName": "percent"
         },
         {
           "name": "--org",
           "valueName": "name"
+        },
+        {
+          "name": "--staff",
+          "valueName": "file.csv"
+        },
+        {
+          "name": "--week",
+          "valueName": "yyyy-Www"
         }
       ],
       "exitCodes": [
@@ -4206,6 +4227,54 @@
             {
               "code": "2",
               "meaning": "bad usage, or on without a terminal"
+            }
+          ]
+        },
+        {
+          "name": "report",
+          "help": "usage: herdsman usage report --events <file> --staff <file.csv> --week <yyyy-Www>\n           [--near <percent>] [--low <percent>] [--json]\n\nFor the organisation: says who used herdsman in a week, who came close to a\nlimit, and who barely used a company account. It reads the file that the file\nexporter of your OpenTelemetry Collector wrote, and a staff list. It connects to\nnothing, and needs no sign-in and no daemon.\n\nPeople can change their own numbers before they are sent, so the report is no\nproof about a person. Nobody can report under the name of somebody else as long\nas the Collector checks each sign-in: a person is the verified.email that the\nCollector adds. Any other name in a report is ignored. When it also adds the\nverified.subject, that tells people with the same address apart, and their rows say\nthat the address is used by more than one account. In a week in which some\nreports have it, those without it are left out and counted.\n\n  --events <file>      the Collector's file, in JSON with one object on each line\n  --staff <file.csv>   the staff list, with a column named email\n  --week <yyyy-Www>    the week as ISO 8601 counts it, in UTC, such as 2026-W52\n  --near <percent>     how much of a limit is close to it (default 80)\n  --low <percent>      less than this of a weekly limit is barely used (default 10)\n  --json               prints one JSON object; a number that is not known is null\n\nWhat is said about limits is about company accounts only. An account counts as\nbarely used when its highest number in this week is below --low and one number is\nfrom the last 24 hours before its weekly limit began anew. Without such a number\nthere is not enough data to tell. What was used after the week is not in it.\nThe reports do not name an account. Two of one person are told apart only by when\ntheir limits begin anew. They count as one when that is within two minutes, or\nwithin half the length of a limit that is shorter than four minutes.\nPersonal accounts have a list of their own, with tokens and nothing else.\n\nA number that no tool gave is \"not reported\", which is not 0. What cannot be read\nis left out, and the report says how much that was.\n\nexit codes:\n  0  the report is printed, also when something was left out\n  1  a file cannot be read, or the staff list cannot be used\n  2  bad usage\n",
+          "usage": [
+            "herdsman usage report --events <file> --staff <file.csv> --week <yyyy-Www> [--near <percent>] [--low <percent>] [--json]"
+          ],
+          "flags": [
+            {
+              "name": "--events",
+              "valueName": "file"
+            },
+            {
+              "name": "--json"
+            },
+            {
+              "name": "--low",
+              "valueName": "percent",
+              "defaultValue": "10"
+            },
+            {
+              "name": "--near",
+              "valueName": "percent",
+              "defaultValue": "80"
+            },
+            {
+              "name": "--staff",
+              "valueName": "file.csv"
+            },
+            {
+              "name": "--week",
+              "valueName": "yyyy-Www"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "the report is printed, also when something was left out"
+            },
+            {
+              "code": "1",
+              "meaning": "a file cannot be read, or the staff list cannot be used"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
             }
           ]
         },

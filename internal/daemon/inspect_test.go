@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -316,7 +317,7 @@ func TestTwoDaemonsRunSideBySide(t *testing.T) {
 		}
 	}()
 	for _, root := range roots {
-		waitFor(t, SocketPath(root))
+		waitForDaemon(t, SocketPath(root))
 		code, out := runCLI(t, map[string]string{"HERDSMAN_STATE_DIR": root}, nil, "--json", "status")
 		if code != 0 {
 			t.Fatalf("status %d: %s", code, out)
@@ -343,15 +344,19 @@ func TestTwoDaemonsRunSideBySide(t *testing.T) {
 	}
 }
 
-func waitFor(t *testing.T, p string) {
+// waitForDaemon waits until a daemon listens. The socket's file is there a moment
+// before.
+func waitForDaemon(t *testing.T, sock string) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		if _, err := os.Lstat(p); err == nil {
+		c, err := net.Dial("unix", sock)
+		if err == nil {
+			_ = c.Close()
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%s did not appear", p)
+			t.Fatalf("no daemon listens: %v", err)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

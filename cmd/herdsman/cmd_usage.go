@@ -22,6 +22,8 @@ const usageHelp = `usage: herdsman usage show [--org <name>] [--json]
        herdsman usage status [--org <name>] [--json]
        herdsman usage personal on|off <service> [--org <name>]
        herdsman usage doctor [--json]
+       herdsman usage report --events <file> --staff <file.csv> --week <yyyy-Www>
+           [--near <percent>] [--low <percent>] [--json]
 
 Shows what herdsman reports to your organisation about how you use it, and
 whether that works. Nothing is reported unless you set it up with
@@ -32,6 +34,7 @@ herdsman auth setup.
             much of your limits you have used
   personal  says whether the use of your own account is reported too
   doctor    looks for what is in the way, and says which command to run next
+  report    for the organisation: makes a weekly report from its Collector's file
 
 exit codes:
   0  done
@@ -85,7 +88,7 @@ exit codes:
 
 func init() {
 	register(command{name: "usage", summary: "Show what is reported about your usage, and switch your own account on or off.", help: usageHelp,
-		subHelp: map[string]string{"show": usageShowHelp, "status": usageStatusHelp, "personal": usagePersonalHelp, "doctor": usageDoctorHelp},
+		subHelp: map[string]string{"show": usageShowHelp, "status": usageStatusHelp, "personal": usagePersonalHelp, "doctor": usageDoctorHelp, "report": usageReportHelp},
 		run:     runUsage})
 }
 
@@ -105,6 +108,9 @@ func runUsage(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if verb == "doctor" {
 		return runUsageDoctor(args, stdout, stderr)
+	}
+	if verb == "report" {
+		return runUsageReport(args, stdout, stderr)
 	}
 	if !slices.Contains([]string{"show", "status", "personal"}, verb) {
 		fmt.Fprint(stderr, usageHelp)
