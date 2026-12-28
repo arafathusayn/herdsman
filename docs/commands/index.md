@@ -6,6 +6,7 @@ Generated from `herdsman spec cli`.
 
 - [`afk`](afk.md): Print how long the user has been away: machine idle time or the newest message, whichever is newer.
 - [`approval-gate`](approval-gate.md): Bind a relayed go before its effect: approval-gate consume ... | complete <request-id> <outcome>.
+- [`auth`](auth.md): Set up usage reporting and sign in with a work account.
 - [`checkpointer`](checkpointer.md): Checkpoint the orchestrator's memory and compact it: TARGET=<pane> checkpointer [--once|--probe] | checkpointer guard <name> <pane>.
 - [`clean`](clean.md): Free what a task holds, after a verified snapshot.
 - [`commit`](commit.md): Commit a worktree with a Conventional Commits message.

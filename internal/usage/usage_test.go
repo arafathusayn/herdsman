@@ -29,11 +29,17 @@ type bench struct {
 
 func newBench(t *testing.T) *bench {
 	b := &bench{t: t, now: time.Date(2026, 12, 27, 23, 50, 0, 0, time.UTC), person: &usage.Person{Issuer: "i", Subject: "ada"}, rules: usage.Rules{Services: []string{"claude", "codex", "antigravity"}, Accounts: []string{"claude:org"}}, events: map[string]usage.Event{}}
-	b.tracker = usage.New(b, tools.All(), func() usage.Rules { return b.rules }, func() time.Time { return b.now })
+	b.tracker = usage.New(b, tools.All(), b.rules, func() time.Time { return b.now })
 	return b
 }
 
-func (b *bench) Deliver(_ string, build func(usage.Person, bool) []usage.Event) error {
+// use changes the rules.
+func (b *bench) use(change func(*usage.Rules)) {
+	change(&b.rules)
+	b.tracker.Use(b.rules)
+}
+
+func (b *bench) Deliver(rules usage.Rules, _ string, build func(usage.Person, bool) []usage.Event) error {
 	if b.failing != nil || b.person == nil {
 		return b.failing
 	}
@@ -42,6 +48,9 @@ func (b *bench) Deliver(_ string, build func(usage.Person, bool) []usage.Event) 
 		return b.uncommit
 	}
 	for _, e := range events {
+		if !rules.Allow(e.About) {
+			b.t.Errorf("queued an event about the account of another: %+v", e)
+		}
 		b.events[e.ID] = e
 		b.puts++
 	}
@@ -101,7 +110,7 @@ func TestActiveOncePerPersonAndDay(t *testing.T) {
 
 func TestNothingIsTrackedUnasked(t *testing.T) {
 	b := newBench(t)
-	b.rules.Services = []string{"codex"}
+	b.use(func(r *usage.Rules) { r.Services = []string{"codex"} })
 	if _, err := b.tracker.Begin("claude"); !errors.Is(err, usage.ErrOff) {
 		t.Errorf("a service that is not listed: %v", err)
 	}
@@ -111,7 +120,7 @@ func TestNothingIsTrackedUnasked(t *testing.T) {
 	}
 	b.person = &usage.Person{Subject: "ada"}
 	secret := b.begin("codex")
-	b.rules.Services = nil
+	b.use(func(r *usage.Rules) { r.Services = nil })
 	if err := b.tracker.Metrics(secret, nil); !errors.Is(err, usage.ErrUnknown) || b.tracker.Known(secret) {
 		t.Errorf("a service that was taken off the list: %v", err)
 	}
@@ -584,18 +593,138 @@ func TestADeltaThatIsTooOldIsMissed(t *testing.T) {
 	}
 }
 
-// One message is read under one set of rules, or a change meanwhile could make the
-// same use the company's and the person's.
-func TestTheRulesAreReadOncePerMessage(t *testing.T) {
+// slowTool stops in the middle of a metrics request until it is released.
+type slowTool struct {
+	usage.Tool
+	inside, release chan struct{}
+}
+
+func (s slowTool) Metrics(raw []byte, now time.Time) (usage.Report, error) {
+	close(s.inside)
+	<-s.release
+	return s.Tool.Metrics(raw, now)
+}
+
+func newSlowTool() slowTool {
+	return slowTool{tools.All()["claude"], make(chan struct{}), make(chan struct{})}
+}
+
+// A message has the accounts and the addresses of one moment. A change waits for
+// it, or the numbers of an account could reach the address of its next owner.
+func TestAChangeWaitsForTheMessageThatIsUnderWay(t *testing.T) {
 	b := newBench(t)
-	asked := 0
-	b.tracker = usage.New(b, tools.All(), func() usage.Rules { asked++; return b.rules }, func() time.Time { return b.now })
+	b.rules.Endpoints = []string{"https://a.example"}
+	slow, reached := newSlowTool(), []string{}
+	tracker := usage.New(outboxFunc(func(rules usage.Rules, service string, build func(usage.Person, bool) []usage.Event) error {
+		return b.Deliver(rules, service, func(who usage.Person, personal bool) []usage.Event {
+			events := build(who, personal)
+			for _, e := range events {
+				if e.Name == usage.EventLimit {
+					reached = append(reached, rules.Endpoints...)
+				}
+			}
+			return events
+		})
+	}), map[string]usage.Tool{"claude": slow}, b.rules, func() time.Time { return b.now })
+	s, err := tracker.Begin("claude")
+	b.must(err)
+	b.must(tracker.Line(s, b.line("x", 10)))
+	raw := b.point("x", "org", 5)
+	sent, changed := make(chan error, 1), make(chan struct{})
+	go func() { sent <- tracker.Metrics(s, raw) }()
+	<-slow.inside
+	go func() {
+		tracker.Use(usage.Rules{Services: b.rules.Services, Others: []string{"claude:org"}, Endpoints: []string{"https://b.example"}})
+		close(changed)
+	}()
+	select {
+	case <-changed:
+		t.Error("changed while a message was under way")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(slow.release)
+	b.must(<-sent)
+	<-changed
+	if !slices.Equal(reached, []string{"https://a.example"}) {
+		t.Errorf("the reading went to %v", reached)
+	}
+}
+
+// Two organisations that list the same account both lose it.
+func TestAnAccountOfTwoOrganisationsIsNobodys(t *testing.T) {
+	b := newBench(t)
+	b.personal = true
+	b.use(func(r *usage.Rules) { r.Others = []string{"claude:org"} })
 	s := b.begin("claude")
-	asked = 0
-	b.must(b.tracker.Line(s, b.line("x", 42)))
-	b.must(b.tracker.Metrics(s, b.point("x", "org", 9)))
-	if asked != 2 {
-		t.Errorf("asked %d times for 2 messages", asked)
+	b.must(b.tracker.Line(s, b.line("x", 10)))
+	b.must(b.tracker.Metrics(s, b.point("x", "org", 5)))
+	if len(b.limits()) != 0 || len(b.named(usage.EventTokens)) != 0 {
+		t.Errorf("%+v", b.events)
+	}
+}
+
+// What could not be stored is tried again only for who owns the account then.
+func TestAFailedWriteIsForThePresentOwner(t *testing.T) {
+	full := errors.New("the disk is full")
+	t.Run("a limit", func(t *testing.T) {
+		b := newBench(t)
+		s := b.begin("claude")
+		b.must(b.tracker.Line(s, b.line("x", 28)))
+		b.uncommit = full
+		if err := b.tracker.Metrics(s, b.point("x", "org", 5)); !errors.Is(err, full) {
+			t.Fatal(err)
+		}
+		b.uncommit = nil
+		b.use(func(r *usage.Rules) { r.Accounts, r.Others = nil, []string{"claude:org"} })
+		b.must(b.tracker.Metrics(s, b.point("x", "org", 5)))
+		if got := b.limits(); len(got) != 0 {
+			t.Errorf("%v", got)
+		}
+	})
+	t.Run("personal use", func(t *testing.T) {
+		b := newBench(t)
+		b.personal = true
+		s := b.begin("claude")
+		b.must(b.tracker.Metrics(s, b.point("x", "home", 5)))
+		b.uncommit = full
+		if err := b.tracker.Metrics(s, b.point("y", "theirs", 100)); !errors.Is(err, full) {
+			t.Fatal(err)
+		}
+		b.uncommit = nil
+		b.use(func(r *usage.Rules) { r.Others = []string{"claude:theirs"} })
+		b.must(b.tracker.Metrics(s, b.point("y", "theirs", 100)))
+		b.must(b.tracker.Metrics(s, b.point("x", "home", 7)))
+		if total, complete := b.tokens(); total != 12 || complete {
+			t.Errorf("%d, %v", total, complete)
+		}
+	})
+}
+
+// An account that was a company's in a session is not the person's own in it,
+// whatever the settings become.
+func TestACompanysAccountDoesNotBecomePersonal(t *testing.T) {
+	for name, listed := range map[string]func(*usage.Rules){
+		"of another": func(r *usage.Rules) { r.Others = []string{"claude:x"} },
+		"its own":    func(r *usage.Rules) { r.Accounts = []string{"claude:x"} },
+	} {
+		for _, before := range []bool{true, false} {
+			b := newBench(t)
+			b.personal = true
+			if before {
+				b.use(listed)
+			}
+			s := b.begin("claude")
+			b.use(listed)
+			b.use(func(r *usage.Rules) { r.Accounts, r.Others = nil, nil })
+			b.must(b.tracker.Metrics(s, b.point("x", "x", 5)))
+			if got := b.named(usage.EventTokens); len(got) != 0 {
+				t.Errorf("%s, before the session %v: %+v", name, before, got)
+			}
+			b.must(b.tracker.Metrics(b.begin("claude"), b.point("x", "x", 5)))
+			if total, _ := b.tokens(); total != 5 {
+				t.Errorf("%s: a session after it counted %d", name, total)
+			}
+		}
 	}
 }
 
@@ -637,14 +766,14 @@ func TestCloseWaitsForWhatIsOnItsWay(t *testing.T) {
 	b := newBench(t)
 	b.personal = true
 	inside, release := make(chan struct{}), make(chan struct{})
-	slow := outboxFunc(func(service string, build func(usage.Person, bool) []usage.Event) error {
+	slow := outboxFunc(func(rules usage.Rules, service string, build func(usage.Person, bool) []usage.Event) error {
 		if len(b.events) > 0 {
 			close(inside)
 			<-release
 		}
-		return b.Deliver(service, build)
+		return b.Deliver(rules, service, build)
 	})
-	tracker := usage.New(slow, tools.All(), func() usage.Rules { return b.rules }, func() time.Time { return b.now })
+	tracker := usage.New(slow, tools.All(), b.rules, func() time.Time { return b.now })
 	s, err := tracker.Begin("claude")
 	b.must(err)
 	raw := b.point("x", "home", 43)
@@ -668,10 +797,10 @@ func TestCloseWaitsForWhatIsOnItsWay(t *testing.T) {
 	}
 }
 
-type outboxFunc func(string, func(usage.Person, bool) []usage.Event) error
+type outboxFunc func(usage.Rules, string, func(usage.Person, bool) []usage.Event) error
 
-func (f outboxFunc) Deliver(service string, build func(usage.Person, bool) []usage.Event) error {
-	return f(service, build)
+func (f outboxFunc) Deliver(rules usage.Rules, service string, build func(usage.Person, bool) []usage.Event) error {
+	return f(rules, service, build)
 }
 
 func TestAnotherPersonGetsNothingOfASession(t *testing.T) {
@@ -700,5 +829,28 @@ func TestABadMessageChangesNothing(t *testing.T) {
 	b.tracker.End(s)
 	if err := b.tracker.Line(s, b.line("x", 1)); !errors.Is(err, usage.ErrUnknown) {
 		t.Errorf("after the end: %v", err)
+	}
+}
+
+// A day that has to go takes no other day with it.
+func TestAnotherOwnerCostsOnlyTheDaysOfTheAccount(t *testing.T) {
+	b := newBench(t)
+	b.personal = true
+	b.now = time.Date(2026, 12, 28, 23, 59, 0, 0, time.UTC)
+	s := b.begin("claude")
+	b.must(b.tracker.Metrics(s, b.point("x", "theirs", 5)))
+	b.now = b.now.Add(time.Hour)
+	b.uncommit = errors.New("the disk is full")
+	seven := b.point("y", "home", 7)
+	if b.tracker.Metrics(s, seven) == nil {
+		t.Fatal("it was queued")
+	}
+	b.uncommit = nil
+	b.events = map[string]usage.Event{}
+	b.use(func(r *usage.Rules) { r.Others = []string{"claude:theirs"} })
+	b.must(b.tracker.Metrics(s, seven))
+	b.must(b.tracker.Metrics(s, b.point("y", "home", 2)))
+	if total, complete := b.tokens(); total != 9 || !complete {
+		t.Errorf("%d, %v", total, complete)
 	}
 }

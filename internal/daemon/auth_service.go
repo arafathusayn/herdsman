@@ -1,0 +1,427 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/arafathusayn/herdsman/internal/daemon/store"
+	"github.com/arafathusayn/herdsman/internal/identity"
+	"github.com/arafathusayn/herdsman/internal/identity/keyring"
+	"github.com/arafathusayn/herdsman/internal/identity/oidc"
+	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
+	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
+	"github.com/arafathusayn/herdsman/sdk/rpc"
+)
+
+// signIns are the accounts of this installation, one for each organisation. An
+// account stays the same when the settings change, so that nobody else ever
+// writes its person or its item in the keychain.
+type signIns struct {
+	mu       sync.Mutex
+	stopped  bool
+	accounts map[string]*identity.Account
+
+	// unchecked are the sign-ins of the daemon's start whose items in the keychain
+	// were not compared yet. It is nil until the start has listed them.
+	unchecked map[string]bool
+	tidying   sync.WaitGroup
+	cancel    context.CancelFunc // of the round that runs now, or nil
+	wait      time.Duration      // after a round that failed
+	next      time.Time          // no round before it
+}
+
+// A keychain that does not answer is asked again after a while, because it can
+// show the person a question each time.
+const (
+	firstWait   = time.Minute
+	longestWait = 15 * time.Minute
+)
+
+// peopleStore is the person of an organisation in the account database.
+type peopleStore struct {
+	d   *Daemon
+	org string
+}
+
+func (p peopleStore) Read() (r identity.Record, found bool, err error) {
+	err = p.d.ops.Read(func(c store.Conn) error {
+		var held store.UsagePerson
+		held, found, err = store.ReadUsagePerson(c, p.org)
+		r = recordOf(held)
+		return err
+	})
+	return r, found, err
+}
+
+func recordOf(held store.UsagePerson) identity.Record {
+	return identity.Record{Person: identity.Person{Issuer: held.Issuer, Subject: held.Subject, Email: held.Email}, Client: held.Client, Ended: held.Ended}
+}
+
+func (p peopleStore) SignIn(ctx context.Context, who identity.Person, client string) error {
+	held := store.UsagePerson{Issuer: who.Issuer, Subject: who.Subject, Email: who.Email, Client: client, SignedIn: p.d.now()}
+	return p.d.ops.Read(func(c store.Conn) error {
+		return c.Tx(func(tx store.Conn) error {
+			if err := ctx.Err(); err != nil { // The turn to write can have taken a while.
+				return err
+			}
+			return store.SignInUsageIn(tx, p.org, held)
+		})
+	})
+}
+
+func (p peopleStore) End() error {
+	return p.d.ops.Read(func(c store.Conn) error { return store.EndUsage(c, p.org) })
+}
+
+func (p peopleStore) SignOut() error {
+	return p.d.ops.Read(func(c store.Conn) error { return store.SignOutUsage(c, p.org) })
+}
+
+func (p peopleStore) Cleaned() error {
+	return p.d.ops.Read(func(c store.Conn) error { return store.UsageCleaned(c, p.org) })
+}
+
+// errNoProvider says that the settings name no provider to sign in at.
+var errNoProvider = errors.New("no sign-in is set up; run herdsman auth setup")
+
+// providerOf is the provider that the settings of an organisation name.
+func (d *Daemon) providerOf(org *configv1.UsageOrg) (*oidc.Provider, error) {
+	if org.GetIssuer() == "" || org.GetClientId() == "" || len(org.GetRequiredClaims()) == 0 {
+		return nil, errNoProvider
+	}
+	return &oidc.Provider{Issuer: org.GetIssuer(), ClientID: org.GetClientId(), Required: maps.Clone(org.GetRequiredClaims()), Now: d.now}, nil
+}
+
+func (d *Daemon) usageOrgs() (map[string]*configv1.UsageOrg, error) {
+	if d.cfg.Usage == nil {
+		return nil, nil
+	}
+	settings, err := d.cfg.Usage()
+	if err != nil {
+		return nil, fmt.Errorf("the settings cannot be read: %w", err)
+	}
+	return settings.GetOrgs(), nil
+}
+
+// account returns the account of an organisation.
+func (d *Daemon) account(org string) *identity.Account {
+	s := &d.auth
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if a := s.accounts[org]; a != nil {
+		return a
+	}
+	secrets := d.cfg.Secrets
+	if secrets == nil {
+		secrets = keyring.System(d.cfg.PrivateHome)
+	}
+	a := &identity.Account{Item: "sign-in/" + org, Secrets: secrets, People: peopleStore{d, org}, Now: d.now,
+		Provider: func() (identity.Provider, error) {
+			orgs, err := d.usageOrgs()
+			if err != nil {
+				return nil, err
+			}
+			p, err := d.providerOf(orgs[org])
+			if err != nil {
+				return nil, err
+			}
+			return p, nil
+		}}
+	if s.stopped {
+		a.Close()
+	}
+	if s.accounts == nil {
+		s.accounts = map[string]*identity.Account{}
+	}
+	s.accounts[org] = a
+	return a
+}
+
+// knownOrgs lists the organisations of the settings, and those that somebody is
+// still signed in for.
+func (d *Daemon) knownOrgs() (names []string, set map[string]*configv1.UsageOrg, err error) {
+	if set, err = d.usageOrgs(); err != nil {
+		return nil, nil, err
+	}
+	err = d.ops.Read(func(c store.Conn) error { names, err = store.UsageOrgs(c); return err })
+	for name := range set {
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names, set, err
+}
+
+// chooseOrg takes the name of an organisation, or no name when there is one only.
+func chooseOrg(name string, names []string) (string, error) {
+	switch {
+	case name == "" && len(names) == 0:
+		return "", errNoProvider
+	case name == "" && len(names) == 1:
+		return names[0], nil
+	case name == "":
+		return "", fmt.Errorf("say which organisation, with --org: %s", strings.Join(names, ", "))
+	case !slices.Contains(names, name):
+		return "", errors.New("no organisation of that name is set up; look with herdsman auth status")
+	}
+	return name, nil
+}
+
+// tidySignIns compares the sign-ins of the daemon's start with the keychain, and
+// removes the items that a sign-out left there. It never waits for the keychain:
+// that is done beside it, and checkUsage runs after it. It has to be called at the
+// start, before anything is collected, and then from time to time, because a
+// keychain that did not answer is asked again.
+//
+// It opens the keychain only for an organisation that somebody signed in for.
+func (d *Daemon) tidySignIns() {
+	if d.cfg.Usage == nil || d.cfg.Inspect {
+		return
+	}
+	s := &d.auth
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped || s.cancel != nil {
+		return
+	}
+	var held, orgs []string
+	if err := d.ops.Read(func(c store.Conn) (err error) {
+		if held, err = store.UsageOrgs(c); err == nil {
+			orgs, err = store.UsageCleanups(c)
+		}
+		return err
+	}); err != nil {
+		d.logf("usage: the sign-ins cannot be read: %v", err)
+		return
+	}
+	if s.unchecked == nil {
+		s.unchecked = map[string]bool{}
+		for _, org := range held {
+			s.unchecked[org] = true
+		}
+	}
+	if settings, err := d.cfg.Usage(); err == nil && settings.GetEnabled() {
+		for org := range settings.GetOrgs() {
+			if s.unchecked[org] {
+				orgs = append(orgs, org)
+			}
+		}
+	}
+	if len(orgs) == 0 || d.now().Before(s.next) {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.cancel = cancel
+	s.tidying.Go(func() {
+		defer cancel()
+		failed := false
+		for _, org := range orgs {
+			if err := d.account(org).Reconcile(ctx); err != nil {
+				if ctx.Err() != nil {
+					return // The daemon stops; the next start does it.
+				}
+				failed = true
+				d.logf("usage: the keychain could not be compared with the sign-in for %s: %v", org, err)
+				continue
+			}
+			d.signInIsChecked(org)
+		}
+		s.mu.Lock()
+		s.cancel = nil
+		if failed {
+			s.wait = min(max(2*s.wait, firstWait), longestWait)
+			s.next = d.now().Add(s.wait)
+		} else {
+			s.wait, s.next = 0, time.Time{}
+		}
+		s.mu.Unlock()
+		d.checkUsage()
+	})
+}
+
+// signInChecked says whether the person of an organisation is certainly the one
+// that the keychain has the item of. Nothing is collected for them before.
+func (d *Daemon) signInChecked(org string) bool {
+	d.auth.mu.Lock()
+	defer d.auth.mu.Unlock()
+	return d.auth.unchecked != nil && !d.auth.unchecked[org]
+}
+
+func (d *Daemon) signInIsChecked(org string) {
+	d.auth.mu.Lock()
+	defer d.auth.mu.Unlock()
+	delete(d.auth.unchecked, org)
+}
+
+// stopAuth ends the sign-ins that are under way, before the database closes.
+func (d *Daemon) stopAuth() {
+	d.auth.mu.Lock()
+	d.auth.stopped = true
+	accounts := slices.Collect(maps.Values(d.auth.accounts))
+	if d.auth.cancel != nil {
+		d.auth.cancel()
+	}
+	d.auth.mu.Unlock()
+	for _, a := range accounts {
+		a.Close()
+	}
+	d.auth.tidying.Wait()
+}
+
+type authRPC struct{ d *Daemon }
+
+func authFailure(err error) error {
+	code := rpc.FailedPrecondition
+	if errors.Is(err, context.Canceled) || errors.Is(err, identity.ErrOvertaken) {
+		code = rpc.Aborted
+	}
+	return rpc.Errorf(code, "%v", err)
+}
+
+// refused says why a caller may not change a sign-in.
+func (s authRPC) refused(ctx context.Context) error {
+	switch {
+	case s.d.cfg.Inspect:
+		return authFailure(errors.New("this daemon only reads"))
+	case fromBrowser(ctx):
+		return rpc.Errorf(rpc.PermissionDenied, "a sign-in starts and ends at a terminal of this machine: herdsman auth")
+	}
+	return nil
+}
+
+// BeginLogin implements AuthService.
+func (s authRPC) BeginLogin(ctx context.Context, req *daemonv1.AuthServiceBeginLoginRequest) (*daemonv1.AuthServiceBeginLoginResponse, error) {
+	if err := s.refused(ctx); err != nil {
+		return nil, err
+	}
+	d := s.d
+	set, err := d.usageOrgs()
+	if err != nil {
+		return nil, authFailure(err)
+	}
+	org, err := chooseOrg(req.GetOrg(), slices.Sorted(maps.Keys(set)))
+	if err != nil {
+		return nil, authFailure(err)
+	}
+	p, err := d.providerOf(set[org])
+	if err != nil {
+		return nil, authFailure(err)
+	}
+	if want := req.GetClientId(); want != "" && want != p.ClientID || req.GetIssuer() != "" && req.GetIssuer() != p.Issuer {
+		return nil, authFailure(errors.New("the daemon has another client or provider in its settings than this command; look at usage.orgs." + org))
+	}
+	attempt, err := d.account(org).Begin()
+	if err != nil {
+		return nil, authFailure(err)
+	}
+	if attempt.Client() != p.Client() {
+		attempt.Cancel()
+		return nil, authFailure(identity.ErrOvertaken)
+	}
+	address, err := attempt.Address(ctx)
+	if err != nil {
+		return nil, authFailure(err)
+	}
+	return &daemonv1.AuthServiceBeginLoginResponse{Attempt: attempt.ID, Address: address, Org: org}, nil
+}
+
+// login finds the sign-in between BeginLogin and FinishLogin, and nil for one that
+// is over.
+func (s authRPC) login(id string) (org string, attempt *identity.Attempt) {
+	s.d.auth.mu.Lock()
+	defer s.d.auth.mu.Unlock()
+	for org, a := range s.d.auth.accounts {
+		if attempt := a.Attempt(id); attempt != nil {
+			return org, attempt
+		}
+	}
+	return "", nil
+}
+
+// FinishLogin implements AuthService.
+func (s authRPC) FinishLogin(ctx context.Context, req *daemonv1.AuthServiceFinishLoginRequest) (*daemonv1.AuthServiceFinishLoginResponse, error) {
+	if err := s.refused(ctx); err != nil {
+		return nil, err
+	}
+	org, attempt := s.login(req.GetAttempt())
+	if attempt == nil {
+		return nil, authFailure(identity.ErrOvertaken)
+	}
+	who, wantsSecret, err := attempt.Finish(ctx, req.GetClientSecret())
+	if err != nil {
+		return nil, authFailure(err)
+	}
+	if !wantsSecret {
+		s.d.signInIsChecked(org)
+		s.d.checkUsage()
+	}
+	return &daemonv1.AuthServiceFinishLoginResponse{Email: who.Email, NeedsClientSecret: wantsSecret}, nil
+}
+
+// CancelLogin implements AuthService.
+func (s authRPC) CancelLogin(ctx context.Context, req *daemonv1.AuthServiceCancelLoginRequest) (*daemonv1.AuthServiceCancelLoginResponse, error) {
+	if err := s.refused(ctx); err != nil {
+		return nil, err
+	}
+	if _, attempt := s.login(req.GetAttempt()); attempt != nil {
+		attempt.Cancel()
+	}
+	return &daemonv1.AuthServiceCancelLoginResponse{}, nil
+}
+
+// Status implements AuthService.
+func (s authRPC) Status(context.Context, *daemonv1.AuthServiceStatusRequest) (*daemonv1.AuthServiceStatusResponse, error) {
+	names, set, err := s.d.knownOrgs()
+	if err != nil {
+		return nil, authFailure(err)
+	}
+	res := &daemonv1.AuthServiceStatusResponse{}
+	for _, name := range names {
+		person, err := s.d.account(name).Status()
+		one := &daemonv1.AuthSignIn{Org: name, State: "signed_in", Email: person.Email, Issuer: person.Issuer}
+		switch {
+		case set[name] == nil:
+			one.State = "not_set_up"
+		case errors.Is(err, identity.ErrSignedOut):
+			one.State, one.Issuer = "signed_out", set[name].GetIssuer()
+		case errors.Is(err, identity.ErrEnded), errors.Is(err, errNoProvider):
+			one.State = "ended"
+		case err != nil:
+			return nil, authFailure(err)
+		}
+		res.SignIns = append(res.SignIns, one)
+	}
+	return res, nil
+}
+
+// Logout implements AuthService.
+func (s authRPC) Logout(ctx context.Context, req *daemonv1.AuthServiceLogoutRequest) (*daemonv1.AuthServiceLogoutResponse, error) {
+	if err := s.refused(ctx); err != nil {
+		return nil, err
+	}
+	names, _, err := s.d.knownOrgs()
+	if err != nil {
+		return nil, authFailure(err)
+	}
+	org, err := chooseOrg(req.GetOrg(), names)
+	if err != nil {
+		return nil, authFailure(err)
+	}
+	told, err := s.d.account(org).SignOut(ctx)
+	s.d.checkUsage()
+	if err != nil {
+		return nil, authFailure(err)
+	}
+	res := &daemonv1.AuthServiceLogoutResponse{Org: org}
+	if told != nil {
+		res.Warning = told.Error()
+	}
+	return res, nil
+}

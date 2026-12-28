@@ -18,6 +18,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/automations"
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/herdr"
+	"github.com/arafathusayn/herdsman/internal/identity"
 	"github.com/arafathusayn/herdsman/internal/notice"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/route"
@@ -52,6 +53,8 @@ type Config struct {
 	Crash func(point string)
 	// Keychain stores keychain credentials (nil: the macOS security tool).
 	Keychain Keychain
+	// Secrets keeps the sign-in of usage reporting (nil: the system's keychain).
+	Secrets identity.Secrets
 	// Procs lists the user's processes for the adoption drain (nil: the
 	// system's).
 	Procs func() ([]Proc, error)
@@ -137,6 +140,7 @@ type Daemon struct {
 	notices *notice.Service // the notices of herdr-core executions
 	worker  *workerServer   // the worker socket, which serves only notices
 	usage   usageReceiver   // the port that the agents' tools report their use to
+	auth    signIns
 
 	hub  *eventHub     // the topics the event stream and long poll read
 	view *registryView // publishes the routes into hub
@@ -457,6 +461,7 @@ func (d *Daemon) Start() (err error) {
 		return err
 	}
 	d.sweepUsageFiles()
+	d.tidySignIns()
 	d.checkUsage()
 	return nil
 }
@@ -509,6 +514,7 @@ func (d *Daemon) unwindStart() {
 		d.worker = nil
 	}
 	d.stopCore()
+	d.stopAuth()
 	d.usage.stop()
 	d.closeOps()
 	d.closeStateLock()
@@ -576,6 +582,7 @@ func (d *Daemon) Stop(reason string) {
 		}
 		_ = os.Remove(SocketPath(d.cfg.PrivateHome))
 		d.stopCore()
+		d.stopAuth()
 		d.usage.stop()
 		d.closeOps()
 		d.closeStateLock()
@@ -699,6 +706,7 @@ func (d *Daemon) scheduler(ctx context.Context) {
 		case <-t.C:
 		}
 		d.touchHeartbeat()
+		d.tidySignIns()
 		d.checkUsage()
 		if s := exeStamp(d.cfg.Executable); stamp != "" && s != stamp {
 			d.logf("the executable changed; stopping for the supervisor to start the new binary")

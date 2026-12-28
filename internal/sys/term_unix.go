@@ -48,6 +48,23 @@ func MakeRaw(fd int) (*RawMode, error) {
 	return mode, nil
 }
 
+// HideInput stops the terminal on fd from showing what is typed, until restore.
+// Lines and signal keys work as before.
+func HideInput(fd int) (restore func() error, err error) {
+	mode, err := SaveMode(fd)
+	if err != nil {
+		return nil, err
+	}
+	hidden := mode.saved
+	hidden.Lflag &^= unix.ECHO
+	hidden.Lflag |= unix.ICANON | unix.ISIG
+	hidden.Iflag |= unix.ICRNL
+	if err := setTermios(fd, reqSetTermios, &hidden); err != nil {
+		return nil, err
+	}
+	return mode.Restore, nil
+}
+
 // Restore puts the terminal back to the mode the RawMode saved.
 func (m *RawMode) Restore() error {
 	return unix.IoctlSetTermios(m.fd, reqSetTermios, &m.saved)

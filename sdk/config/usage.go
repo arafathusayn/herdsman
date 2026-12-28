@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,7 +22,14 @@ import (
 // fixed number, below the ports that systems hand out by themselves.
 const DefaultUsageReceiverPort = 14318
 
-const usageSection = "usage"
+const (
+	usageSection    = "usage"
+	usageOrgs       = "orgs"
+	companyAccounts = "company_accounts"
+)
+
+// usageOrgName keeps a name to what needs no quoting anywhere it is shown.
+var usageOrgName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
 
 var usageServices = []string{"claude", "codex", "antigravity"}
 
@@ -88,14 +96,18 @@ func namesUsageSecret(parts []string) bool {
 	if at < 0 {
 		return false
 	}
-	return slices.ContainsFunc(parts[at+1:], func(part string) bool {
+	parts = parts[at+1:]
+	if len(parts) > 1 && canonicalKey(strings.ToLower(parts[0])) == usageOrgs {
+		parts = parts[2:] // The name of an organisation is its own.
+	}
+	return slices.ContainsFunc(parts, func(part string) bool {
 		part = strings.ToLower(part)
 		return slices.ContainsFunc([]string{"secret", "password", "token", "key"}, func(word string) bool { return strings.Contains(part, word) })
 	})
 }
 
 func noUsageSecret(key string) string {
-	return key + ": [usage] never holds a secret; take it out of the file, and sign in with herdsman login instead"
+	return key + ": [usage] never holds a secret; take it out of the file, and sign in with herdsman auth login instead"
 }
 
 // checkUsage checks the values of [usage]. A message names the key and not the
@@ -105,9 +117,48 @@ func checkUsage(layer *tree.Node) error {
 	if !ok || section.Kind != tree.Table {
 		return nil // Binding reports the wrong type.
 	}
-	for _, name := range section.Keys() {
-		value, _ := section.Get(name)
-		key := joinKey(usageSection, name)
+	if err := checkUsageTable(usageSection, section); err != nil {
+		return err
+	}
+	orgs, ok := section.Get(usageOrgs)
+	if !ok || orgs.Kind != tree.Table {
+		return nil
+	}
+	owners := map[string]string{} // the key that has an account
+	for _, name := range orgs.Keys() {
+		if !usageOrgName.MatchString(name) {
+			return fmt.Errorf("%s: an organisation's name has at most 40 small letters, digits and dashes, and begins with a letter or a digit", joinKey(usageSection, usageOrgs))
+		}
+		org, _ := orgs.Get(name)
+		if org.Kind != tree.Table {
+			continue
+		}
+		prefix := joinKey(joinKey(usageSection, usageOrgs), name)
+		if err := checkUsageTable(prefix, org); err != nil {
+			return err
+		}
+		accounts, ok := org.Get(companyAccounts)
+		if !ok {
+			continue
+		}
+		key := joinKey(prefix, companyAccounts)
+		if problem := eachText(accounts, func(account string) string {
+			if owner := owners[account]; owner != "" && owner != key {
+				return "is also in " + owner + "; an account belongs to one organisation"
+			}
+			owners[account] = key
+			return ""
+		}); problem != "" {
+			return fmt.Errorf("%s: %s", key, problem)
+		}
+	}
+	return nil
+}
+
+func checkUsageTable(prefix string, table *tree.Node) error {
+	for _, name := range table.Keys() {
+		value, _ := table.Get(name)
+		key := joinKey(prefix, name)
 		if problem := usageProblem(name, value); problem != "" {
 			return fmt.Errorf("%s: %s", key, problem)
 		}
@@ -131,7 +182,9 @@ func checkUsage(layer *tree.Node) error {
 // type is left to binding, which reports it.
 func usageProblem(name string, value *tree.Node) string {
 	switch name {
-	case "endpoint", "issuer":
+	case "endpoints":
+		return eachText(value, func(address string) string { return addressProblem(address, true) })
+	case "issuer":
 		if value.Kind == tree.String {
 			return addressProblem(value.Str, true)
 		}
@@ -154,7 +207,7 @@ func usageProblem(name string, value *tree.Node) string {
 			}
 			return "is not one of " + strings.Join(usageServices, ", ")
 		})
-	case "company_accounts":
+	case companyAccounts:
 		return eachText(value, func(account string) string {
 			service, id, _ := strings.Cut(account, ":")
 			switch {
@@ -198,9 +251,9 @@ func addressProblem(text string, plainOnThisMachine bool) string {
 	case !usablePort(address.Port()):
 		return "has a port that does not exist"
 	case address.User != nil:
-		return "has a user name or a password in it, and [usage] never holds a secret; sign in with herdsman login instead"
+		return "has a user name or a password in it, and [usage] never holds a secret; sign in with herdsman auth login instead"
 	case address.RawQuery != "" || address.ForceQuery || address.Fragment != "":
-		return "has a query or a fragment in it, which can hold a secret; use the address without it, and sign in with herdsman login"
+		return "has a query or a fragment in it, which can hold a secret; use the address without it, and sign in with herdsman auth login"
 	case address.Scheme == "https" || plainOnThisMachine && address.Scheme == "http" && loopbackHost(address.Hostname()):
 		return ""
 	case plainOnThisMachine:

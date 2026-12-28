@@ -174,13 +174,8 @@ func InitDetected(path, format, root string) (Ecosystem, error) {
 	if named != format {
 		return Ecosystem{}, fmt.Errorf("%s: a %s file cannot be read back under this name", path, format)
 	}
-	file, err := openNew(path)
-	if err != nil {
+	if err := writeNew(path, data); err != nil {
 		return Ecosystem{}, err
 	}
-	if _, err := file.Write(data); err != nil {
-		file.Close()
-		return Ecosystem{}, err
-	}
-	return found, file.Close()
+	return found, nil
 }

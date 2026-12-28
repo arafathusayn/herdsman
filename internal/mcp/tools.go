@@ -120,6 +120,12 @@ var peopleOnlyMethods = map[protoreflect.FullName]bool{
 	// content the pair channel does not carry; it serves the waiters and a
 	// person, never an agent through MCP.
 	"herdsman.daemon.v1.RuntimeService.Read": true,
+	// Who a person is at work, and whether they report, is theirs to say.
+	"herdsman.daemon.v1.AuthService.BeginLogin":  true,
+	"herdsman.daemon.v1.AuthService.FinishLogin": true,
+	"herdsman.daemon.v1.AuthService.CancelLogin": true,
+	"herdsman.daemon.v1.AuthService.Status":      true,
+	"herdsman.daemon.v1.AuthService.Logout":      true,
 }
 
 // Files are the contracts served as tools: only those the daemon serves.
@@ -132,6 +138,7 @@ func Files() []protoreflect.FileDescriptor {
 		daemonv1.File_herdsman_daemon_v1_task_proto,
 		daemonv1.File_herdsman_daemon_v1_ops_proto,
 		daemonv1.File_herdsman_daemon_v1_runtime_proto,
+		daemonv1.File_herdsman_daemon_v1_auth_proto,
 		suggestv1.File_herdsman_suggest_v1_suggest_proto,
 		configv1.File_herdsman_config_v1_config_proto,
 	}

@@ -104,6 +104,206 @@
       ]
     },
     {
+      "name": "auth",
+      "summary": "Set up usage reporting and sign in with a work account.",
+      "help": "usage: herdsman auth setup --domain <domain> --client-id <id> --endpoint <url> --company-accounts <a,b> [options]\n       herdsman auth login [--org <name>] [--client-file <path>]\n       herdsman auth status [--json]\n       herdsman auth logout [--org <name>]\n\nSigns you in with your work account, for an organisation that wants to see how\nherdsman is used. There can be more than one, each with its own sign-in.\nEverything else in herdsman works without it.\n\n  setup   sets up usage reporting in one line and signs you in\n  login   signs you in again, with the settings that are there\n  status  says who is signed in\n  logout  signs you out and deletes the reports that wait to be sent\n\nexit codes:\n  0  done\n  1  it did not work; the message says why. For status: a sign-in is missing\n  2  bad usage\n",
+      "usage": [
+        "herdsman auth setup --domain <domain> --client-id <id> --endpoint <url> --company-accounts <a,b> [options]",
+        "herdsman auth login [--org <name>] [--client-file <path>]",
+        "herdsman auth status [--json]",
+        "herdsman auth logout [--org <name>]"
+      ],
+      "flags": [
+        {
+          "name": "--client-file",
+          "valueName": "path"
+        },
+        {
+          "name": "--client-id",
+          "valueName": "id"
+        },
+        {
+          "name": "--company-accounts",
+          "valueName": "a,b"
+        },
+        {
+          "name": "--domain",
+          "valueName": "domain"
+        },
+        {
+          "name": "--endpoint",
+          "valueName": "url"
+        },
+        {
+          "name": "--json"
+        },
+        {
+          "name": "--org",
+          "valueName": "name"
+        }
+      ],
+      "exitCodes": [
+        {
+          "code": "0",
+          "meaning": "done"
+        },
+        {
+          "code": "1",
+          "meaning": "it did not work; the message says why. For status: a sign-in is missing"
+        },
+        {
+          "code": "2",
+          "meaning": "bad usage"
+        }
+      ],
+      "subcommands": [
+        {
+          "name": "login",
+          "help": "usage: herdsman auth login [--org <name>] [--client-file <path>]\n\nOpens your browser at the provider that the settings name, and waits until you\nhave signed in, for five minutes at most. --client-file names the client's file\nfrom the provider's console, for a provider that demands the client's secret.\nWithout it you are asked for the secret, and only then. --org says which\norganisation, when the settings have more than one.\n\nexit codes:\n  0  signed in\n  1  it did not work; the message says why\n  2  bad usage\n",
+          "usage": [
+            "herdsman auth login [--org <name>] [--client-file <path>]"
+          ],
+          "flags": [
+            {
+              "name": "--client-file",
+              "valueName": "path"
+            },
+            {
+              "name": "--org",
+              "valueName": "name"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "signed in"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
+        {
+          "name": "logout",
+          "help": "usage: herdsman auth logout [--org <name>]\n\nSigns you out on this machine and at the provider, and deletes the reports that\nwait to be sent to that organisation. --org says which one, when there is more\nthan one.\n\nexit codes:\n  0  signed out\n  1  it did not work; the message says why\n  2  bad usage\n",
+          "usage": [
+            "herdsman auth logout [--org <name>]"
+          ],
+          "flags": [
+            {
+              "name": "--org",
+              "valueName": "name"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "signed out"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
+        {
+          "name": "setup",
+          "help": "usage: herdsman auth setup --domain <domain> --client-id <id> --endpoint <url> [options]\n\nSets up usage reporting in one line, and signs you in with your work account:\n\n  herdsman auth setup --domain example.org --client-id 123.apps.example \\\n    --endpoint https://otel.example.org --company-accounts claude:<organisation id>\n\nA required option that is missing is asked for at the terminal. Then the whole\nline is printed, so that others can use the same one.\n\nRun it once for each organisation that you report to. Each has its own addresses,\naccounts and sign-in, and none gets anything of another one's accounts.\n\nrequired:\n  --domain <domain>          the domain of the work accounts that can sign in\n  --client-id <id>           the id of herdsman's client at the sign-in provider\n  --endpoint <a,b>           the addresses that receive the reports; each gets all of them\n  --company-accounts <a,b>   the organisation's accounts, as claude:<organisation id>,\n                             or none. Only these report how much of a limit is used.\n                             The id is orgId in: claude auth status --json\n\noptions:\n  --org <name>               a short name for the organisation in the settings (default:\n                             from the domain, such as example-org). It is needed when\n                             the domain gives none, or one that another domain has\n  --client-file <path>       the client's file from the provider's console, in place of\n                             --client-id. Its secret goes only to the system's keychain\n  --services <a,b>           the tools to report (default claude,codex,antigravity)\n  --issuer <url>             the sign-in provider (default https://accounts.google.com)\n  --domain-claim <name>      the claim that has the domain, for another provider than Google\n\nAn option with a list can also be given more than once.\n\nNo option takes a secret. When the provider demands one, it is read from\n--client-file, or you are asked for it.\n\nexit codes:\n  0  set up and signed in\n  1  it did not work; the message says why\n  2  bad usage, or a required option is missing and there is no terminal\n",
+          "usage": [
+            "herdsman auth setup --domain <domain> --client-id <id> --endpoint <url> [options]"
+          ],
+          "flags": [
+            {
+              "name": "--client-file",
+              "valueName": "path"
+            },
+            {
+              "name": "--client-id",
+              "valueName": "id"
+            },
+            {
+              "name": "--company-accounts",
+              "valueName": "a,b"
+            },
+            {
+              "name": "--domain",
+              "valueName": "domain"
+            },
+            {
+              "name": "--domain-claim",
+              "valueName": "name"
+            },
+            {
+              "name": "--endpoint",
+              "valueName": "url"
+            },
+            {
+              "name": "--issuer",
+              "valueName": "url"
+            },
+            {
+              "name": "--org",
+              "valueName": "name"
+            },
+            {
+              "name": "--services",
+              "valueName": "a,b",
+              "defaultValue": "claude,codex,antigravity"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "set up and signed in"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage, or a required option is missing and there is no terminal"
+            }
+          ]
+        },
+        {
+          "name": "status",
+          "help": "usage: herdsman auth status [--json]\n\nSays who is signed in, for each organisation.\n\nexit codes:\n  0  somebody is signed in for every organisation\n  1  a sign-in is missing or has ended, or the daemon is not running\n  2  bad usage\n",
+          "usage": [
+            "herdsman auth status [--json]"
+          ],
+          "flags": [
+            {
+              "name": "--json"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "somebody is signed in for every organisation"
+            },
+            {
+              "code": "1",
+              "meaning": "a sign-in is missing or has ended, or the daemon is not running"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "checkpointer",
       "summary": "Checkpoint the orchestrator's memory and compact it: TARGET=<pane> checkpointer [--once|--probe] | checkpointer guard <name> <pane>.",
       "help": "usage: TARGET=<pane> herdsman checkpointer [--once|--probe [--json]]\n       herdsman checkpointer guard <orchestrator-name> <pane>\n\nSettings (environment): TARGET (required), INTERVAL=900 (seconds, or with\nan s, m, h or d suffix), LIMIT=250000, LOG=$TMPDIR/checkpointer.log,\nCOMPACT=/compact, PROMPT, TRANSCRIPT, CODEX_HOME; adjutant mode:\nHERDSMAN_ORCHESTRATOR, HERDSMAN_INBOX, HERDSMAN_PREFLIGHT, LOCK_WAIT=6.\n\nWith --json, --probe prints one object: {\"why\",\"hint\",\"file\",\"context\"}\n(context: the tokens read, or null).\n\nExit codes:\n  0  --probe printed; --once sent its checkpoint (and compact when due); guard OK\n  1  --once: no transcript, an input not sent, or a wait that failed\n  2  usage, a bad setting, or a guard refusal\n  129 ended by SIGHUP\n  130 ended by SIGINT\n  143 ended by SIGTERM\n",
@@ -604,7 +804,7 @@
     {
       "name": "doctor",
       "summary": "Check that this machine can run a route: herdr, gh, the binary, the inbox, the sandbox, the load.",
-      "help": "usage: herdsman doctor [--json]\n\nPrints one line per check, \"ok|warn|fail <check> <detail>\": herdr, herdr-core\n(when it is installed), gh, binary, inbox (when HERDSMAN_INBOX is set),\nsandbox, load and enforcement (HERDSMAN_LOAD_LIMIT, default the core count;\nHERDSMAN_MIN_FREE, default 10). The herdr-core line says whether the launcher\ncheck knows the holder process of a running herdr-core; it fails when it does\nnot, because a command started through herdr-core would then pass as typed by\na person.\nA \"deprecated\" line appears for each old key or variable in use, each old flag,\nand each installed shell wrapper that differs from this binary's, with its\nreplacement and fix.\nAn \"inactive\" line names each configuration file that sets a key herdsman does\nnot enforce yet, with the keys.\nA \"setup\" line names each route whose setup proof is stale, as it is after a\nchange of version, with the command a person runs to renew it.\n--json prints one object {\"ok\": bool, \"checks\": [{\"level\",\"check\",\"detail\"}]};\na deprecated check adds \"deprecation\": {\"kind\",\"name\",\"replacement\",\"since\",\"fix\"}\nand a setup check adds \"setup\": {\"route\",\"command\",\"note\"}.\n\nExit codes:\n  0  no check failed\n  1  a check failed\n  2  usage error or an invalid setting\n",
+      "help": "usage: herdsman doctor [--json]\n\nPrints one line per check, \"ok|warn|fail <check> <detail>\": herdr, herdr-core\n(when it is installed), gh, binary, inbox (when HERDSMAN_INBOX is set),\nsandbox, load and enforcement (HERDSMAN_LOAD_LIMIT, default the core count;\nHERDSMAN_MIN_FREE, default 10). The herdr-core line says whether the launcher\ncheck knows the holder process of a running herdr-core; it fails when it does\nnot, because a command started through herdr-core would then pass as typed by\na person.\nA \"deprecated\" line appears for each old key or variable in use, each old flag,\nand each installed shell wrapper that differs from this binary's, with its\nreplacement and fix.\nAn \"inactive\" line names each configuration file that sets a key herdsman does\nnot enforce yet, with the keys.\nA \"setup\" line names each route whose setup proof is stale, as it is after a\nchange of version, with the command a person runs to renew it.\nA \"usage\" line names each organisation whose usage is not recorded because\nnobody is signed in for it, with the command to sign in. It appears only when\nusage is reported and the daemon answers.\n--json prints one object {\"ok\": bool, \"checks\": [{\"level\",\"check\",\"detail\"}]};\na deprecated check adds \"deprecation\": {\"kind\",\"name\",\"replacement\",\"since\",\"fix\"}\nand a setup check adds \"setup\": {\"route\",\"command\",\"note\"}.\n\nExit codes:\n  0  no check failed\n  1  a check failed\n  2  usage error or an invalid setting\n",
       "usage": [
         "herdsman doctor [--json]"
       ],
@@ -2118,7 +2318,7 @@
     {
       "name": "new",
       "summary": "Make a task's branch and worktree.",
-      "help": "usage: herdsman new <task> [--base <ref>] [--from pr:<n>] [--type <type>] [--no-setup]\n                    [--clobber] [--agent <command>] [--integrator] [--json] [-- <prompt>]\n\nMakes the task's branch and worktree from the fetched base, then runs its hooks\nand setup. A project with a lock file has its install command run, such as npm\nci, once a person approved that for the project: herdsman hook setup --approve.\nUntil then the worktree is made without it, with a warning.\n\nWith --from, no hook and no install runs in the new worktree, approved or not,\nand no private file is copied there: a pull request can change what a command\ndoes. Read it first, then run a hook there yourself with herdsman hook. An agent\nthat you name with --agent still starts there.\n\nexit codes:\n  0  the worktree is ready\n  1  it could not be made, or a hook or the setup failed (the message says which)\n  2  bad usage\n",
+      "help": "usage: herdsman new <task> [--base <ref>] [--from pr:<n>] [--type <type>] [--no-setup]\n                    [--clobber] [--agent <command>] [--integrator] [--json] [-- <prompt>]\n\nMakes the task's branch and worktree from the fetched base, then runs its hooks\nand setup. A project with a lock file has its install command run, such as npm\nci, once a person approved that for the project: herdsman hook setup --approve.\nUntil then the worktree is made without it, with a warning.\n\nWith --from, no hook and no install runs in the new worktree, approved or not,\nand no private file is copied there: a pull request can change what a command\ndoes. Read it first, then run a hook there yourself with herdsman hook. An agent\nthat you name with --agent still starts there.\n\nWith --agent, a warning names each organisation whose usage is not recorded\nbecause nobody is signed in for it, and the sign-in command. The agent starts.\n\nexit codes:\n  0  the worktree is ready\n  1  it could not be made, or a hook or the setup failed (the message says which)\n  2  bad usage\n",
       "usage": [
         "herdsman new <task> [--base <ref>] [--from pr:<n>] [--type <type>] [--no-setup] [--clobber] [--agent <command>] [--integrator] [--json] [-- <prompt>]"
       ],
@@ -2754,7 +2954,7 @@
     {
       "name": "resume",
       "summary": "Continue a paused route, or restart a stopped one from its record.",
-      "help": "usage: herdsman resume <route> [-p <text>] [-y] [--dry-run]\n\nOn a paused route, lifts the channel hold, starts the checkpointer again and\ntells each agent to continue. On a stopped route, also starts the agents and\nservice panes again with the commands recorded by up; the launch prelude does\nnot run again, and the pair is attested and approved again.\n-p adds a note to every continue prompt.\n\nexit codes:\n  0  the route is running or was already, or --dry-run printed the plan\n  1  no such route, no confirmation, the daemon refused or is not running, or\n     the resume did not finish, such as when the pair was not confirmed\n  2  bad usage\n",
+      "help": "usage: herdsman resume <route> [-p <text>] [-y] [--dry-run]\n\nOn a paused route, lifts the channel hold, starts the checkpointer again and\ntells each agent to continue. On a stopped route, also starts the agents and\nservice panes again with the commands recorded by up; the launch prelude does\nnot run again, and the pair is attested and approved again.\n-p adds a note to every continue prompt.\nWhen usage is reported and nobody is signed in for an organisation, a warning\nnames it and the sign-in command. The resume goes on.\n\nexit codes:\n  0  the route is running or was already, or --dry-run printed the plan\n  1  no such route, no confirmation, the daemon refused or is not running, or\n     the resume did not finish, such as when the pair was not confirmed\n  2  bad usage\n",
       "usage": [
         "herdsman resume <route> [-p <text>] [-y] [--dry-run]"
       ],
@@ -3789,7 +3989,7 @@
     {
       "name": "up",
       "summary": "Start a route: workspace, private inbox, both coordinators, the pair and the first brief.",
-      "help": "usage: herdsman up <route> -p <prompt> -a <command> -o <command> [-c <config>]\n                   [--adjutant-kind <kind>] [--orchestrator-kind <kind>] [--no-adjutant]\n                   [--pair auto|manual] [--web] [--no-attach] [--dry-run]\n                   [--backend herdr-core|herdr-tui] [--no-tui]\n       herdsman up [<route>] --continue [--step <n>=done|rerun]...\n       herdsman up [--plain]\n\n-a and -o are the commands that launch each coordinator's harness, typed as you\nwould type them: \"claude doctor && claude --model opus\".\n-c names a config file. Its [launch] section starts the coordinator that has\nno -a or -o; a command given on the line wins. Its [policy] section does not\ngovern the route: a file that states a stricter policy than the repository's\nconfiguration is refused, and so are HERDSMAN_CONFIG and HERDSMAN_POLICY__\nvariables that do.\n--dry-run prints the whole plan and starts nothing.\n--web also starts the web app on the route.\nWith no arguments, up opens a form on a terminal; --plain asks with line\nprompts instead. --no-tui never opens it, for a script.\n--pair manual asks on the terminal before the pair is approved. Under the\nrestricted profile it is the default and auto is refused.\n--backend picks where a new route's agents run; the route keeps the choice.\nWithout it the config file's [runtime] backend decides, then the installation\ndefault (herdsman runtime default). A route that exists keeps its own backend.\nA second up on the same route picks up where the first stopped.\nA new installation starts on herdr-core on a Mac with Apple silicon and on\nherdr-tui on any other machine; [runtime.core] experimental is accepted\nwithout effect. On herdr-core, up runs no herdr command and types\ninto no terminal. Before it starts, it prints each agent's steps that will\nneed a person, as runtime doctor reports each harness. It stops for a person,\nexits 1 and says \"waiting for a person\": until the herdr app has shown the\ncore once (waiting_for_visibility), and for each harness's start line, which\na person submits in the agent's pane (needs_attention). Then run up\n--continue. The restricted profile runs only Codex, the harness it can\nconfine.\n\nexit codes:\n  0  the route is up, --dry-run printed the plan, or the form was canceled\n  1  the start was refused or failed, or waits for a person; also when the\n     route is up but the web app or the attach to herdr failed\n  2  bad usage\n",
+      "help": "usage: herdsman up <route> -p <prompt> -a <command> -o <command> [-c <config>]\n                   [--adjutant-kind <kind>] [--orchestrator-kind <kind>] [--no-adjutant]\n                   [--pair auto|manual] [--web] [--no-attach] [--dry-run]\n                   [--backend herdr-core|herdr-tui] [--no-tui]\n       herdsman up [<route>] --continue [--step <n>=done|rerun]...\n       herdsman up [--plain]\n\n-a and -o are the commands that launch each coordinator's harness, typed as you\nwould type them: \"claude doctor && claude --model opus\".\n-c names a config file. Its [launch] section starts the coordinator that has\nno -a or -o; a command given on the line wins. Its [policy] section does not\ngovern the route: a file that states a stricter policy than the repository's\nconfiguration is refused, and so are HERDSMAN_CONFIG and HERDSMAN_POLICY__\nvariables that do.\n--dry-run prints the whole plan and starts nothing.\n--web also starts the web app on the route.\nWith no arguments, up opens a form on a terminal; --plain asks with line\nprompts instead. --no-tui never opens it, for a script.\n--pair manual asks on the terminal before the pair is approved. Under the\nrestricted profile it is the default and auto is refused.\n--backend picks where a new route's agents run; the route keeps the choice.\nWithout it the config file's [runtime] backend decides, then the installation\ndefault (herdsman runtime default). A route that exists keeps its own backend.\nA second up on the same route picks up where the first stopped.\nA new installation starts on herdr-core on a Mac with Apple silicon and on\nherdr-tui on any other machine; [runtime.core] experimental is accepted\nwithout effect. On herdr-core, up runs no herdr command and types\ninto no terminal. Before it starts, it prints each agent's steps that will\nneed a person, as runtime doctor reports each harness. It stops for a person,\nexits 1 and says \"waiting for a person\": until the herdr app has shown the\ncore once (waiting_for_visibility), and for each harness's start line, which\na person submits in the agent's pane (needs_attention). Then run up\n--continue. The restricted profile runs only Codex, the harness it can\nconfine.\nWhen usage is reported and nobody is signed in for an organisation, a warning\nnames it and the sign-in command. The start goes on.\n\nexit codes:\n  0  the route is up, --dry-run printed the plan, or the form was canceled\n  1  the start was refused or failed, or waits for a person; also when the\n     route is up but the web app or the attach to herdr failed\n  2  bad usage\n",
       "usage": [
         "herdsman up <route> -p <prompt> -a <command> -o <command> [-c <config>] [--adjutant-kind <kind>] [--orchestrator-kind <kind>] [--no-adjutant] [--pair auto|manual] [--web] [--no-attach] [--dry-run] [--backend herdr-core|herdr-tui] [--no-tui]",
         "herdsman up [<route>] --continue [--step <n>=done|rerun]...",

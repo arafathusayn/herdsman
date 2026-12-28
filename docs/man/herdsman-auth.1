@@ -1,0 +1,104 @@
+.TH HERDSMAN-AUTH 1 "" "herdsman" "herdsman manual"
+.SH NAME
+herdsman-auth \- Set up usage reporting and sign in with a work account.
+.SH DESCRIPTION
+.nf
+usage: herdsman auth setup --domain <domain> --client-id <id> --endpoint <url> --company-accounts <a,b> [options]
+       herdsman auth login [--org <name>] [--client-file <path>]
+       herdsman auth status [--json]
+       herdsman auth logout [--org <name>]
+
+Signs you in with your work account, for an organisation that wants to see how
+herdsman is used. There can be more than one, each with its own sign-in.
+Everything else in herdsman works without it.
+
+  setup   sets up usage reporting in one line and signs you in
+  login   signs you in again, with the settings that are there
+  status  says who is signed in
+  logout  signs you out and deletes the reports that wait to be sent
+
+exit codes:
+  0  done
+  1  it did not work; the message says why. For status: a sign-in is missing
+  2  bad usage
+
+auth login:
+usage: herdsman auth login [--org <name>] [--client-file <path>]
+
+Opens your browser at the provider that the settings name, and waits until you
+have signed in, for five minutes at most. --client-file names the client's file
+from the provider's console, for a provider that demands the client's secret.
+Without it you are asked for the secret, and only then. --org says which
+organisation, when the settings have more than one.
+
+exit codes:
+  0  signed in
+  1  it did not work; the message says why
+  2  bad usage
+
+auth logout:
+usage: herdsman auth logout [--org <name>]
+
+Signs you out on this machine and at the provider, and deletes the reports that
+wait to be sent to that organisation. --org says which one, when there is more
+than one.
+
+exit codes:
+  0  signed out
+  1  it did not work; the message says why
+  2  bad usage
+
+auth setup:
+usage: herdsman auth setup --domain <domain> --client-id <id> --endpoint <url> [options]
+
+Sets up usage reporting in one line, and signs you in with your work account:
+
+  herdsman auth setup --domain example.org --client-id 123.apps.example \e
+    --endpoint https://otel.example.org --company-accounts claude:<organisation id>
+
+A required option that is missing is asked for at the terminal. Then the whole
+line is printed, so that others can use the same one.
+
+Run it once for each organisation that you report to. Each has its own addresses,
+accounts and sign-in, and none gets anything of another one's accounts.
+
+required:
+  --domain <domain>          the domain of the work accounts that can sign in
+  --client-id <id>           the id of herdsman's client at the sign-in provider
+  --endpoint <a,b>           the addresses that receive the reports; each gets all of them
+  --company-accounts <a,b>   the organisation's accounts, as claude:<organisation id>,
+                             or none. Only these report how much of a limit is used.
+                             The id is orgId in: claude auth status --json
+
+options:
+  --org <name>               a short name for the organisation in the settings (default:
+                             from the domain, such as example-org). It is needed when
+                             the domain gives none, or one that another domain has
+  --client-file <path>       the client's file from the provider's console, in place of
+                             --client-id. Its secret goes only to the system's keychain
+  --services <a,b>           the tools to report (default claude,codex,antigravity)
+  --issuer <url>             the sign-in provider (default https://accounts.google.com)
+  --domain-claim <name>      the claim that has the domain, for another provider than Google
+
+An option with a list can also be given more than once.
+
+No option takes a secret. When the provider demands one, it is read from
+--client-file, or you are asked for it.
+
+exit codes:
+  0  set up and signed in
+  1  it did not work; the message says why
+  2  bad usage, or a required option is missing and there is no terminal
+
+auth status:
+usage: herdsman auth status [--json]
+
+Says who is signed in, for each organisation.
+
+exit codes:
+  0  somebody is signed in for every organisation
+  1  a sign-in is missing or has ended, or the daemon is not running
+  2  bad usage
+.fi
+.SH SEE ALSO
+.BR herdsman (1)

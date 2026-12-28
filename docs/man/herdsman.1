@@ -24,6 +24,7 @@ Commands:
            the QR code opens the hosted app.
   afk      Print how long the user has been away: machine idle time or the newest message, whichever is newer.
   approval-gate Bind a relayed go before its effect: approval-gate consume ... | complete <request-id> <outcome>.
+  auth     Set up usage reporting and sign in with a work account.
   checkpointer Checkpoint the orchestrator's memory and compact it: TARGET=<pane> checkpointer [--once|--probe] | checkpointer guard <name> <pane>.
   clean    Free what a task holds, after a verified snapshot.
   commit   Commit a worktree with a Conventional Commits message.
@@ -77,6 +78,7 @@ Commands:
 .SH SEE ALSO
 .BR herdsman-afk (1),
 .BR herdsman-approval-gate (1),
+.BR herdsman-auth (1),
 .BR herdsman-checkpointer (1),
 .BR herdsman-clean (1),
 .BR herdsman-commit (1),

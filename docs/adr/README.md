@@ -43,3 +43,5 @@ One record per decision. `TestEveryDecisionRecordIsIndexed` keeps the set comple
 | [0037](0037-the-web-app-s-http-api-is-internal.md) | The web app's HTTP API is internal |
 | [0038](0038-usage-reports-go-only-where-the-owner-says.md) | Usage reports go only where the owner says |
 | [0039](0039-the-web-app-shows-one-chosen-server.md) | The web app shows one chosen server |
+| [0040](0040-the-daemon-owns-the-sign-in.md) | The daemon owns the sign-in |
+| [0041](0041-usage-is-reported-to-each-organisation-by-itself.md) | Usage is reported to each organisation by itself |
