@@ -111,6 +111,9 @@ func (a *appHarness) start(kind string, args ...string) {
 func (a *appHarness) reporting(args ...string) (id, secret string) {
 	a.t.Helper()
 	a.start("agy", args...)
+	if len(a.args) < 2 {
+		a.t.Fatalf("it does not report: %s", a.uncounted())
+	}
 	id = filepath.Base(filepath.Dir(a.args[1]))
 	a.eventually("its secret", func() bool { secret = a.secretOf(id); return secret != "" })
 	a.settle() // It counts from then on.
@@ -545,7 +548,10 @@ func TestAStartInTheAppDoesNotWait(t *testing.T) {
 		defer close(release)
 		a.harness.start()
 		<-listed
-		a.signIn("ada") // This one is not in the keychain, where a start looks.
+		// The keychain has no item of a test's sign-in, so the start of the daemon ends
+		// the one of before. A new one counts only after that.
+		a.eventually("the look at the keychain", func() bool { return a.d.signInChecked("acme") })
+		a.signIn("ada")
 		if _, secret := a.reporting(); a.line(secret) != http.StatusOK {
 			t.Error("it does not report")
 		}
