@@ -92,6 +92,7 @@ jobs:
       - name: Publish limits summary
         if: always()
         run: |
+          [ -n "${GITHUB_STEP_SUMMARY:-}" ] || exit 0
           for f in .tools/limits/*/summary.md; do
             if [ -f "$f" ]; then
               cat "$f" >> "$GITHUB_STEP_SUMMARY"

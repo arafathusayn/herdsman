@@ -1287,7 +1287,9 @@ func renderSummaryMarkdown(sum JobSummary, budgets *File, enforce string, failur
 			if e.Budgets.PeakRSSBytes > 0 {
 				rssCell = fmt.Sprintf("%s / %s", formatMiB(sc.Median.PeakRSSBytesMedian), formatMiB(e.Budgets.PeakRSSBytes))
 			}
-			if breach := checkBudget(medianDerived(sc), e, sc.WindowMS); breach != "" {
+			if sc.Status != "ok" {
+				budgetCell = "—"
+			} else if breach := checkBudget(medianDerived(sc), e, sc.WindowMS); breach != "" {
 				budgetCell = "breach"
 			} else {
 				budgetCell = "ok"
@@ -1297,10 +1299,13 @@ func renderSummaryMarkdown(sum JobSummary, budgets *File, enforce string, failur
 			sc.Command, sc.Scenario, sc.Status, cpuCell, rssCell, growthCell, fdCell, budgetCell)
 	}
 	if len(failures) > 0 {
-		b.WriteString("\n### Failures\n")
+		b.WriteString("\n### Failures\n\n```text\n")
 		for _, f := range failures {
-			fmt.Fprintf(&b, "- %s\n", f)
+			line := strings.ReplaceAll(strings.ReplaceAll(stripANSI(f), "\r", " "), "\n", " ")
+			b.WriteString(line)
+			b.WriteByte('\n')
 		}
+		b.WriteString("```\n")
 	}
 	if len(budgetViolations) > 0 {
 		b.WriteString("\n### Budget breaches\n")
@@ -1344,9 +1349,9 @@ func validateBudgetCoverage(f *File, specs []scenarioSpec) error {
 				return fmt.Errorf("budgets.json (%s/%s): missing entry for %s/%s", plat[0], plat[1], sp.command, sp.scenario)
 			}
 		}
-		for k := range have {
-			if !want[k] {
-				return fmt.Errorf("budgets.json (%s/%s): stale entry for unknown scenario %s/%s", plat[0], plat[1], k[0], k[1])
+		for _, e := range f.Entries {
+			if e.OS == plat[0] && e.Arch == plat[1] && !want[[2]string{e.Command, e.Scenario}] {
+				return fmt.Errorf("budgets.json (%s/%s): stale entry for unknown scenario %s/%s", plat[0], plat[1], e.Command, e.Scenario)
 			}
 		}
 	}

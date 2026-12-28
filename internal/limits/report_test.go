@@ -191,6 +191,8 @@ func TestRenderSummaryMarkdown(t *testing.T) {
 				FDDeltaMedian: 1, Median: Baseline{CPUMSMedian: 60, PeakRSSBytesMedian: 30 << 20, GrowthBytesMedian: 1 << 20}},
 			{Command: "up", Scenario: "startup", WindowMS: 20000, Repeats: 3, Status: "ok",
 				FDDeltaMedian: 5, Median: Baseline{CPUMSMedian: 250, PeakRSSBytesMedian: 40 << 20, GrowthBytesMedian: 8 << 20}},
+			{Command: "mcp", Scenario: "idle", WindowMS: 20000, Repeats: 3, Status: "error",
+				Median: Baseline{CPUMSMedian: 0, PeakRSSBytesMedian: 0}},
 		},
 	}
 	budgets := &File{
@@ -198,13 +200,19 @@ func TestRenderSummaryMarkdown(t *testing.T) {
 		Entries: []Entry{
 			{OS: "linux", Arch: "amd64", Command: "wait", Scenario: "idle", WindowMS: 20000,
 				Budgets: Budgets{CPUMS: 50, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2}},
+			{OS: "linux", Arch: "amd64", Command: "mcp", Scenario: "idle", WindowMS: 20000,
+				Budgets: Budgets{CPUMS: 50, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2}},
 		},
 	}
-	md := renderSummaryMarkdown(sum, budgets, "warn", nil, []string{"wait/idle cpu 60.00ms > 50.00ms"})
+	md := renderSummaryMarkdown(sum, budgets, "warn",
+		[]string{"mcp repeat 0: <nil>\nline2\rline3"},
+		[]string{"wait/idle cpu 60.00ms > 50.00ms"})
 	for _, want := range []string{
 		"## Limits (linux/amd64, go1.27.5, enforce=warn)",
 		"| `wait` | idle | ok | 60.0 / 50.0 ms | 30.0 MiB / 100.0 MiB | 1.0 MiB | 1 | breach |",
 		"| `up` | startup | ok | 250.0 ms | 40.0 MiB | — | — | none |",
+		"| `mcp` | idle | error | 0.0 / 50.0 ms | 0.0 MiB / 100.0 MiB | 0.0 MiB | 0 | — |",
+		"### Failures\n\n```text\nmcp repeat 0: <nil> line2 line3\n```",
 		"### Budget breaches",
 		"wait/idle cpu 60.00ms > 50.00ms",
 	} {
