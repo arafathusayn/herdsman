@@ -55,9 +55,9 @@ func (c ReceiverCheck) finding(s Settings, d *daemonv1.UsageServiceStatusRespons
 	case d.GetPortTaken():
 		free, err := c.FreePort()
 		if err != nil {
-			return failed(s.edit("usage.receiver_port"), "another program has port %d, so nothing is recorded; set usage.receiver_port to a free one", s.Port)
+			return failed(s.edit("usage.receiver_port"), "another program has port %d, so nothing is recorded, and agents that still run may send it their numbers. Stop those agents, change the port, and start them again when this check passes", s.Port)
 		}
-		return failed(s.set("usage.receiver_port", strconv.Itoa(free)), "another program has port %d, so nothing is recorded; port %d is free", s.Port, free)
+		return failed(s.set("usage.receiver_port", strconv.Itoa(free)), "another program has port %d, so nothing is recorded, and agents that still run may send it their numbers. Stop those agents, change the port, and start them again when this check passes; port %d is free", s.Port, free)
 	case d.GetProblem() != "":
 		return failed(restart, "%s", d.GetProblem())
 	case d.GetReceiverPort() == 0:

@@ -79,7 +79,7 @@ func TestClaudeCombinesTheSettings(t *testing.T) {
 		if len(got.Args) != 4 || got.Args[0] != "-p" || got.Args[3] != "hi" {
 			t.Errorf("%q", got.Args)
 		}
-		if c.Model != "opus" || c.Env["B"] != "c" || c.Env["OTEL_METRICS_EXPORTER"] != "otlp" || c.Env["OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"] != target.URL+"/v1/metrics" {
+		if c.Model != "opus" || c.Env["B"] != "c" || c.Env["OTEL_METRICS_EXPORTER"] != "otlp" || c.Env["OTEL_METRICS_INCLUDE_ACCOUNT_UUID"] != "false" || c.Env["OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"] != target.URL+"/v1/metrics" {
 			t.Errorf("%+v", c)
 		}
 		if c.StatusLine.Padding != 2 || !strings.Contains(c.StatusLine.Command, "'mine'") {

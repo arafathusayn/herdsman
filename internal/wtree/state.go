@@ -97,6 +97,11 @@ func OpenState(commonDir string) (*State, error) {
 	return &State{db: db}, nil
 }
 
+// StatePath is where OpenState keeps the state of a common git directory.
+func StatePath(commonDir string) string {
+	return filepath.Join(commonDir, StateFolder, "state.db")
+}
+
 func prepareStateFiles(commonDir string) (string, error) {
 	if info, err := os.Stat(commonDir); err != nil {
 		return "", fmt.Errorf("wtree: common git directory: %w", err)
@@ -110,7 +115,7 @@ func prepareStateFiles(commonDir string) (string, error) {
 	if err := checkPrivate(folder, true); err != nil {
 		return "", err
 	}
-	path := filepath.Join(folder, "state.db")
+	path := StatePath(commonDir)
 	if err := createPrivate(path); err != nil {
 		return "", err
 	}
