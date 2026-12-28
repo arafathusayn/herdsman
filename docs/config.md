@@ -259,7 +259,7 @@ RuntimeTuiView mirrors core agents in the Herdr TUI. It never changes the execut
 
 ## [usage]
 
-Usage reports to organisations who uses herdsman and how much of a subscription's limits is used. It is off unless set, and nothing is sent yet. The section is strict: an unknown key stops the command. It counts only in the user's own file, or in a file outside every checkout that -c or HERDSMAN_CONFIG names; a repository's file, an entry of [projects] and a variable cannot set it. It holds no secret.
+Usage reports to organisations who uses herdsman and how much of a subscription's limits is used. It is off unless set, and nothing is sent before a person signed in with herdsman auth login. The section is strict: an unknown key stops the command. It counts only in the user's own file, or in a file outside every checkout that -c or HERDSMAN_CONFIG names; a repository's file, an entry of [projects] and a variable cannot set it. It holds no secret.
 
 | Key | Type | Description |
 | --- | --- | --- |
