@@ -47,4 +47,4 @@ That includes the domain of the organisation. herdsman checks the required claim
 
 The time of the last success and the number of refused reports are kept in memory for the person who is signed in. They begin anew with the daemon and after a sign-out.
 
-A tool reports its use up to a minute later. So the first number after a yes can hold what was used in the minute before it.
+A tool reports its use some time after it. So the first number after a yes can hold what was used shortly before it.

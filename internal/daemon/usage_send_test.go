@@ -626,6 +626,11 @@ func TestStatusBlamesTheKeychainOnlyWhenItIsTheReason(t *testing.T) {
 		t.Errorf("a daemon that only reads: %v", a)
 	}
 	s.d.cfg.Inspect = false
+	s.d.cfg.HoldUsage = true // There is no sender, for another reason.
+	s.d.checkUsage()
+	if a := s.usage("acme").GetOrgs()[0].GetAddresses()[0]; a.GetProblem() != "" {
+		t.Errorf("without a sender: %v", a)
+	}
 	s.d.auth.mu.Lock()
 	s.d.auth.unchecked = map[string]bool{"acme": true}
 	s.d.auth.mu.Unlock()

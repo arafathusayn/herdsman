@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
 	"github.com/arafathusayn/herdsman/internal/usage"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
@@ -172,4 +173,24 @@ func TestAnOlderReadChangesNothing(t *testing.T) {
 	if s.d.usage.problem != "" {
 		t.Error(s.d.usage.problem)
 	}
+}
+
+// The end waits for a sweep, and the sweep reads the same file.
+func TestTheEndDoesNotWaitForASweepThatReadsTheSettings(t *testing.T) {
+	h := newHarness(t)
+	h.stop()
+	began, end := make(chan struct{}, 9), make(chan struct{})
+	t.Cleanup(sync.OnceFunc(func() { close(end) }))
+	h.cfg.RetentionPolicy = func() (ops.Retention, error) {
+		began <- struct{}{}
+		<-end
+		return ops.Retention{}, nil
+	}
+	h.start() // It sweeps at once.
+	select {
+	case <-began:
+	case <-time.After(20 * time.Second):
+		t.Fatal("no sweep")
+	}
+	within(t, "the end", h.stop)
 }

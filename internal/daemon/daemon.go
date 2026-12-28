@@ -147,7 +147,8 @@ type Daemon struct {
 	usage   usageReceiver   // the port that the agents' tools report their use to
 	auth    signIns
 	// usageSettings reads [usage] for both.
-	usageSettings settingsReader
+	usageSettings     settingsReader[*configv1.Usage]
+	retentionSettings settingsReader[ops.Retention]
 	// readProc gives one row of the process table (default: that of the system).
 	// Tests replace it.
 	readProc func(int) (procFacts, error)

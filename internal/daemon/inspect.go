@@ -37,7 +37,11 @@ func (d *Daemon) openOps() error {
 	d.mu.Lock()
 	shared := newSerialConn(c)
 	d.acctDB = shared
-	d.recovery = ops.NewRecovery(ops.RecoveryOptions{StateDir: d.cfg.PrivateHome, Retention: d.cfg.Retention, Policy: d.cfg.RetentionPolicy, Quiesce: d.quiesce,
+	policy := d.cfg.RetentionPolicy
+	if policy != nil {
+		policy = d.readRetention
+	}
+	d.recovery = ops.NewRecovery(ops.RecoveryOptions{StateDir: d.cfg.PrivateHome, Retention: d.cfg.Retention, Policy: policy, Quiesce: d.quiesce,
 		Log: func(format string, args ...any) { d.logf("retention: "+format, args...) }})
 	effects := d.recovery.Effects()
 	maps.Copy(effects, d.operationEffects(shared))

@@ -309,7 +309,7 @@ func writeUsageOrg(b *strings.Builder, o usageOrgJSON) {
 		fmt.Fprintf(b, "  There is no address, so nothing is recorded. Set usage.orgs.%s.endpoints.\n", o.Org)
 	}
 	for _, a := range o.Addresses {
-		last := "no report was taken since the daemon started"
+		last := "no report was taken since the daemon started or you signed in"
 		if a.LastSuccess != nil {
 			last = "the last report was taken at " + local(a.LastSuccess)
 		}
