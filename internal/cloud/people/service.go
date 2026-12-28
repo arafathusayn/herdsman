@@ -1,0 +1,522 @@
+package people
+
+import (
+	"context"
+	"crypto/subtle"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/arafathusayn/herdsman/internal/cloud/origin"
+)
+
+// Options is what a Service needs. All of it is needed except FirstAdminEmail.
+type Options struct {
+	Address origin.Address
+	// SignIn and Usage check the provider's tokens for the exchange and for the intake
+	// of usage. Each knows the one client that its tokens are for.
+	SignIn, Usage Verifier
+	Store         Store
+	Admins        Admins
+	Waiting       Waiting
+	Clock         Clock
+	// FirstAdminEmail makes the person with it the first admin, once.
+	FirstAdminEmail string
+}
+
+// Service is the use cases. It is safe for use by several requests at once.
+type Service struct {
+	o          Options
+	clock      steady
+	challenges challenges
+	open       open
+}
+
+// New makes a Service. Challenges of an earlier one do not count: a restart only makes
+// people begin the sign-in again.
+func New(o Options) (*Service, error) {
+	if o.Address == (origin.Address{}) || o.SignIn == nil || o.Usage == nil || o.Store == nil || o.Admins == nil || o.Waiting == nil || o.Clock == nil {
+		return nil, errors.New("people: an option is missing")
+	}
+	return &Service{o: o, clock: newSteady(o.Clock), challenges: newChallenges(o.Address), open: open{all: map[*following]struct{}{}}}, nil
+}
+
+// Tokens is what a computer gets. The texts are nowhere else.
+type Tokens struct {
+	Access, Renewal string
+	AccessExpires   time.Time
+	Mark            time.Time
+}
+
+// String keeps the tokens out of a log.
+func (Tokens) String() string { return "tokens" }
+
+// GoString does the same for %#v.
+func (Tokens) GoString() string { return "tokens" }
+
+// MarshalText does the same for JSON, and so for a log in JSON. An answer that has to
+// carry the tokens names them one by one.
+func (Tokens) MarshalText() ([]byte, error) { return []byte("tokens"), nil }
+
+// Challenge begins a sign-in. It is stored nowhere, so asking for many costs nothing.
+func (s *Service) Challenge() (string, error) {
+	now, err := s.clock.now()
+	if err != nil {
+		return "", err
+	}
+	return s.challenges.make(now), nil
+}
+
+// Exchange turns the provider's token of an interactive sign-in into tokens of the
+// Cloud. It uses the challenge up in the same transaction. The computer is the id that the
+// computer made for itself, and stays with the sign-in until its end.
+func (s *Service) Exchange(ctx context.Context, challenge, token, computer string) (Tokens, error) {
+	if !isComputer(computer) {
+		return Tokens{}, ErrComputer
+	}
+	out, err := s.exchange(ctx, challenge, token, computer)
+	return out, ofProof(err)
+}
+
+// verify asks a verifier while the time is known. A verifier with a wrong clock would
+// refuse good tokens, so what it says then does not count.
+func (s *Service) verify(ctx context.Context, by Verifier, token string) (Proof, error) {
+	if _, err := s.clock.now(); err != nil {
+		return Proof{}, err
+	}
+	proof, err := by.Verify(ctx, token)
+	if _, wrong := s.clock.now(); wrong != nil {
+		return Proof{}, wrong
+	}
+	return proof, err
+}
+
+func (s *Service) exchange(ctx context.Context, challenge, token, computer string) (Tokens, error) {
+	begun, err := s.clock.now()
+	if err != nil {
+		return Tokens{}, err
+	}
+	made, ok := s.challenges.open(challenge, begun)
+	if !ok {
+		return Tokens{}, refuse(BadChallenge)
+	}
+	proof, err := s.verify(ctx, s.o.SignIn, token)
+	if err != nil {
+		return Tokens{}, err
+	}
+	nonce := s.o.Address.Nonce(challenge)
+	if subtle.ConstantTimeCompare([]byte(proof.Nonce), []byte(nonce)) != 1 {
+		return Tokens{}, refuse(BadNonce)
+	}
+	var out Tokens
+	err = s.o.Store.Write(ctx, func(ctx context.Context, tx Tx) error {
+		now, err := s.clock.now()
+		if err != nil {
+			return err
+		}
+		// It is asked here because the check of the token can take its time.
+		if !now.Before(made.Add(challengeLife)) {
+			return refuse(BadChallenge)
+		}
+		// It is remembered for as long as the proof could count, whatever the clock does.
+		until := made.Add(challengeLife)
+		if proof.Expires.After(until) {
+			until = proof.Expires
+		}
+		if fresh, err := tx.Spend(digest(challenge), until.Add(Tolerance)); err != nil {
+			return err
+		} else if !fresh {
+			return refuse(BadChallenge)
+		}
+		inst, err := installation(tx)
+		if err != nil {
+			return err
+		}
+		// The nonce shows that the proof is younger than the challenge, and our own
+		// clock says when that was.
+		person, err := admit(tx, inst, proof, made)
+		if err != nil {
+			return err
+		}
+		if inst.FirstAdmin == "" && sameEmail(proof.Email, s.o.FirstAdminEmail) {
+			if err := tx.SetFirstAdmin(person.ID); err != nil {
+				return err
+			}
+			if err := s.o.Admins.MakeFirst(ctx, person.ID); err != nil {
+				return err
+			}
+		}
+		f := Family{ID: newID("family"), Person: person.ID, Computer: computer, Client: proof.Client, Nonce: nonce, Epoch: inst.Epoch}
+		f.vouch(proof, now)
+		out, err = give(tx, f, now)
+		return err
+	})
+	if err != nil {
+		return Tokens{}, s.dated(ctx, proof.Identity, err)
+	}
+	return out, nil
+}
+
+// dated gives an undated end its time, after it refused somebody. The time is the present
+// one: it is known now, and it is not before the end. So the next proof can count.
+func (s *Service) dated(ctx context.Context, who Identity, err error) error {
+	if ReasonOf(err) != EndUndated {
+		return err
+	}
+	if failed := s.o.Store.Write(ctx, func(_ context.Context, tx Tx) error {
+		now, err := s.clock.now()
+		if err != nil {
+			return err
+		}
+		p, ok, err := tx.PersonBy(who)
+		if err != nil || !ok || !p.Undated {
+			return err
+		}
+		p.end(now)
+		return tx.SavePerson(p)
+	}); failed != nil {
+		return failed
+	}
+	return err
+}
+
+// sameEmail ignores the case of ASCII letters only: other letters that fold into them
+// are longer.
+func sameEmail(a, b string) bool { return a != "" && len(a) == len(b) && strings.EqualFold(a, b) }
+
+// installation reads the row, and counts on nothing without an epoch.
+func installation(v View) (Installation, error) {
+	inst, err := v.Installation()
+	if err == nil && inst.Epoch == "" {
+		err = errors.New("people: the store has no epoch")
+	}
+	return inst, err
+}
+
+// admit finds the person of a proof or adds them, unless they may not be here. Since is
+// a time before which the proof was surely not made.
+func admit(tx Tx, inst Installation, proof Proof, since time.Time) (Person, error) {
+	person, known, err := tx.PersonBy(proof.Identity)
+	if err != nil {
+		return Person{}, err
+	}
+	if !known {
+		person = Person{ID: newID("person"), Identity: proof.Identity, State: Active}
+	}
+	if err := mayEnter(inst, person, since); err != nil {
+		return Person{}, err
+	}
+	return person, person.show(tx, proof)
+}
+
+// show keeps the email of a proof that is newer than the one that it came from.
+func (p *Person) show(tx Tx, proof Proof) error {
+	if !proof.Issued.After(p.EmailFrom) {
+		return nil
+	}
+	p.Email, p.EmailFrom = proof.Email, proof.Issued
+	return tx.SavePerson(*p)
+}
+
+// end dates an end. It never comes earlier than it was.
+func (p *Person) end(now time.Time) {
+	if p.Undated = false; now.After(p.Ended) {
+		p.Ended = now
+	}
+}
+
+// mayEnter says whether a proof that is not older than since lets a person in.
+func mayEnter(inst Installation, person Person, since time.Time) error {
+	switch {
+	case person.State != Active:
+		return refuse(PersonRemoved)
+	case person.Undated:
+		return refuse(EndUndated)
+	case !since.After(person.Ended):
+		return refuse(AccessEnded)
+	case !since.After(inst.Since):
+		return refuse(OlderEpoch)
+	}
+	return nil
+}
+
+// vouch moves the mark. A provider whose clock is ahead gives nobody more time.
+func (f *Family) vouch(proof Proof, now time.Time) {
+	from := proof.Issued
+	if from.After(now) {
+		from = now
+	}
+	f.Issued, f.Mark = proof.Issued, from.Add(markAfter)
+}
+
+// give saves the family and makes a new pair of tokens for it.
+func give(tx Tx, f Family, now time.Time) (Tokens, error) {
+	if !now.Before(f.Mark) {
+		return Tokens{}, refuse(PastMark)
+	}
+	f.Saved = now
+	out := Tokens{Access: newSecret(accessPrefix), Renewal: newSecret(renewalPrefix), AccessExpires: now.Add(accessLife), Mark: f.Mark}
+	if out.AccessExpires.After(f.Mark) {
+		out.AccessExpires = f.Mark
+	}
+	return out, errors.Join(tx.Forget(now), tx.SaveFamily(f),
+		tx.SaveCredential(Credential{Digest: digest(out.Access), Family: f.ID, Kind: Access, Expires: out.AccessExpires}),
+		tx.SaveCredential(Credential{Digest: digest(out.Renewal), Family: f.ID, Kind: Renewal, Expires: f.Mark}))
+}
+
+// Renew takes a renewal token for a new pair. The mark stays.
+func (s *Service) Renew(ctx context.Context, renewal string) (Tokens, error) {
+	return s.rotate(ctx, renewal, func(Tx, *held, time.Time) error { return nil })
+}
+
+// Extend takes a renewal token and a new token of the provider for a new pair and a new
+// mark. When the provider's token is not right, the renewal token stays good.
+func (s *Service) Extend(ctx context.Context, renewal, token string) (Tokens, error) {
+	proof, err := s.verify(ctx, s.o.SignIn, token)
+	if err != nil {
+		return Tokens{}, ofProof(err)
+	}
+	return s.rotate(ctx, renewal, func(tx Tx, h *held, now time.Time) error {
+		f := &h.family
+		switch {
+		case proof.Identity != h.person.Identity, proof.Client != f.Client:
+			return ofProof(refuse(OtherPerson))
+		case !proof.Issued.After(f.Issued), now.Sub(proof.Issued) > freshProof:
+			return ofProof(refuse(OldProof))
+		case proof.Nonce != "" && subtle.ConstantTimeCompare([]byte(proof.Nonce), []byte(f.Nonce)) != 1:
+			return ofProof(refuse(BadNonce))
+		}
+		f.vouch(proof, now)
+		return h.person.show(tx, proof)
+	})
+}
+
+// rotate uses a renewal token up. The change can move the mark of its family, or refuse.
+func (s *Service) rotate(ctx context.Context, renewal string, change func(Tx, *held, time.Time) error) (Tokens, error) {
+	var out Tokens
+	var stolen string
+	err := s.o.Store.Write(ctx, func(ctx context.Context, tx Tx) error {
+		now, err := s.clock.now()
+		if err != nil {
+			return err
+		}
+		h, err := lookUp(tx, renewal, Renewal, now)
+		if err != nil {
+			return err
+		}
+		if h.credential.Used {
+			// Two hold this token, and one of them should not. The end has to be kept,
+			// so it is not an error of the transaction.
+			stolen = h.family.ID
+			return tx.EndFamily(stolen)
+		}
+		if err := change(tx, &h, now); err != nil {
+			return err
+		}
+		h.credential.Used = true
+		if err := tx.SaveCredential(h.credential); err != nil {
+			return err
+		}
+		out, err = give(tx, h.family, now)
+		return err
+	})
+	if err != nil {
+		return Tokens{}, err
+	}
+	if stolen != "" {
+		s.open.cut(func(who Subject) bool { return who.family == stolen })
+		return Tokens{}, refuse(Reused)
+	}
+	return out, nil
+}
+
+type held struct {
+	credential Credential
+	family     Family
+	person     Person
+}
+
+// lookUp finds a token that counts now. Whether a renewal token was used before is for
+// the caller.
+func lookUp(v View, token string, kind Kind, now time.Time) (held, error) {
+	c, ok, err := v.Credential(digest(token))
+	switch {
+	case err != nil:
+		return held{}, err
+	case !ok:
+		return held{}, refuse(NoToken)
+	case c.Kind != kind:
+		return held{}, refuse(WrongKind)
+	}
+	f, p, err := standing(v, c.Family, now)
+	if err != nil {
+		return held{}, err
+	}
+	if !now.Before(c.Expires) {
+		return held{}, refuse(Expired)
+	}
+	return held{credential: c, family: f, person: p}, nil
+}
+
+// standing gives a family and its person, if both count now.
+func standing(v View, id string, now time.Time) (Family, Person, error) {
+	inst, err := installation(v)
+	if err != nil {
+		return Family{}, Person{}, err
+	}
+	f, ok, err := v.Family(id)
+	if err != nil {
+		return Family{}, Person{}, err
+	}
+	if !ok {
+		return Family{}, Person{}, refuse(NoToken)
+	}
+	p, ok, err := v.Person(f.Person)
+	switch {
+	case err != nil:
+		return Family{}, Person{}, err
+	case !ok:
+		return Family{}, Person{}, refuse(NoToken)
+	case p.State != Active:
+		return Family{}, Person{}, refuse(PersonRemoved)
+	case f.Epoch != inst.Epoch:
+		return Family{}, Person{}, refuse(OlderEpoch)
+	case !now.Before(f.Mark):
+		return Family{}, Person{}, refuse(PastMark)
+	case f.Saved.After(now.Add(Tolerance)):
+		// The clock was set back while nobody was looking, so the mark is too late.
+		return Family{}, Person{}, refuse(LaterClock)
+	}
+	return f, p, nil
+}
+
+// Authenticate says who an access token belongs to. Nothing is remembered between two
+// requests.
+func (s *Service) Authenticate(ctx context.Context, access string) (Subject, error) {
+	var out Subject
+	err := s.o.Store.Read(ctx, func(_ context.Context, v View) error {
+		now, err := s.clock.now()
+		if err != nil {
+			return err
+		}
+		h, err := lookUp(v, access, Access, now)
+		if err == nil {
+			out = Subject{person: h.person.ID, family: h.family.ID, computer: h.family.Computer, generation: h.person.Generation, epoch: h.family.Epoch, until: h.family.Mark}
+		}
+		return err
+	})
+	if err != nil {
+		return Subject{}, err
+	}
+	return out, nil
+}
+
+// AuthenticateUsage says whose usage a request with a token of the provider brings. The
+// token gives nothing else: no session, no reading, and no first admin. Somebody new is
+// added without any rights.
+func (s *Service) AuthenticateUsage(ctx context.Context, token string) (Subject, error) {
+	who, err := s.authenticateUsage(ctx, token)
+	return who, ofProof(err)
+}
+
+func (s *Service) authenticateUsage(ctx context.Context, token string) (Subject, error) {
+	proof, err := s.verify(ctx, s.o.Usage, token)
+	if err != nil {
+		return Subject{}, err
+	}
+	now, err := s.clock.now()
+	if err != nil {
+		return Subject{}, err
+	}
+	// Whatever the token says about its end, it counts for an hour.
+	until := proof.Issued.Add(usageProof)
+	if proof.Expires.Before(until) {
+		until = proof.Expires
+	}
+	until = until.Add(Tolerance)
+	if !now.Before(until) {
+		return Subject{}, refuse(OldProof)
+	}
+	// This token has no challenge, so the provider's clock says when it was made. It
+	// counts only when it is surely younger than an end.
+	since := proof.Issued.Add(-Tolerance)
+	var out Subject
+	let := func(inst Installation, p Person) {
+		out = Subject{person: p.ID, generation: p.Generation, epoch: inst.Epoch, until: until}
+	}
+	found := false
+	err = s.o.Store.Read(ctx, func(_ context.Context, v View) error {
+		inst, err := installation(v)
+		if err != nil {
+			return err
+		}
+		p, ok, err := v.PersonBy(proof.Identity)
+		if err != nil || !ok {
+			return err
+		}
+		if err := mayEnter(inst, p, since); err != nil {
+			return err
+		}
+		found = !proof.Issued.After(p.EmailFrom)
+		let(inst, p)
+		return nil
+	})
+	if err == nil && !found {
+		err = s.o.Store.Write(ctx, func(_ context.Context, tx Tx) error {
+			inst, err := installation(tx)
+			if err != nil {
+				return err
+			}
+			p, err := admit(tx, inst, proof, since)
+			let(inst, p)
+			return err
+		})
+	}
+	if err != nil {
+		return Subject{}, s.dated(ctx, proof.Identity, err)
+	}
+	return out, nil
+}
+
+// inTime gives the time, if this is somebody and their time is not over.
+func (s *Service) inTime(who Subject) (time.Time, error) {
+	if who.person == "" {
+		return time.Time{}, refuse(NotPresent)
+	}
+	now, err := s.clock.now()
+	if err != nil {
+		return now, err
+	}
+	if !now.Before(who.until) {
+		return now, refuse(Expired)
+	}
+	return now, nil
+}
+
+// Confirm says whether a subject still counts. A use case calls it in the transaction
+// that writes its result, because the request can have begun before an end.
+func (s *Service) Confirm(v View, who Subject) error {
+	now, err := s.inTime(who)
+	if err != nil {
+		return err
+	}
+	inst, err := installation(v)
+	if err != nil {
+		return err
+	}
+	p, ok, err := v.Person(who.person)
+	switch {
+	case err != nil:
+		return err
+	case !ok || p.State != Active:
+		return refuse(PersonRemoved)
+	case p.Generation != who.generation:
+		return refuse(AccessEnded)
+	case inst.Epoch != who.epoch:
+		return refuse(OlderEpoch)
+	}
+	if who.family != "" {
+		_, _, err = standing(v, who.family, now)
+	}
+	return err
+}
