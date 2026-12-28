@@ -29,6 +29,14 @@ jobs:
         run: make limits-baseline LIMITS_RUN_ID=baseline-${{ matrix.os }}-${{ matrix.repeat }}
         env:
           LIMITS_OUT: .tools/limits
+      - name: Publish baseline summary
+        if: always()
+        run: |
+          for f in .tools/limits/*/summary.md; do
+            if [ -f "$f" ]; then
+              cat "$f" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
       - name: Upload baseline artifacts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

@@ -1266,6 +1266,93 @@ func executedSummaries(summaries []ScenarioSummary, ran []bool) []ScenarioSummar
 	return out
 }
 
+func renderSummaryMarkdown(sum JobSummary, budgets *File, enforce string, failures, budgetViolations []string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "## Limits (%s/%s, %s, enforce=%s)\n\n", sum.OS, sum.Arch, sum.GoVersion, enforce)
+	b.WriteString("| Command | Scenario | Status | CPU | Peak RSS | Growth | FD Δ | Budget |\n")
+	b.WriteString("| --- | --- | --- | ---: | ---: | ---: | ---: | --- |\n")
+	for _, sc := range sum.Scenarios {
+		cpuCell := fmt.Sprintf("%.1f ms", sc.Median.CPUMSMedian)
+		rssCell := formatMiB(sc.Median.PeakRSSBytesMedian)
+		growthCell := formatMiB(sc.Median.GrowthBytesMedian)
+		fdCell := strconv.FormatInt(sc.FDDeltaMedian, 10)
+		if sc.Scenario == "startup" {
+			growthCell = "—"
+			fdCell = "—"
+		}
+		budgetCell := "none"
+		if e, ok := Lookup(budgets, sum.OS, sum.Arch, sc.Command, sc.Scenario); ok {
+			cpuLim := effectiveCPUBudget(e, sc.WindowMS)
+			cpuCell = fmt.Sprintf("%.1f / %.1f ms", sc.Median.CPUMSMedian, cpuLim)
+			if e.Budgets.PeakRSSBytes > 0 {
+				rssCell = fmt.Sprintf("%s / %s", formatMiB(sc.Median.PeakRSSBytesMedian), formatMiB(e.Budgets.PeakRSSBytes))
+			}
+			if breach := checkBudget(medianDerived(sc), e, sc.WindowMS); breach != "" {
+				budgetCell = "breach"
+			} else {
+				budgetCell = "ok"
+			}
+		}
+		fmt.Fprintf(&b, "| `%s` | %s | %s | %s | %s | %s | %s | %s |\n",
+			sc.Command, sc.Scenario, sc.Status, cpuCell, rssCell, growthCell, fdCell, budgetCell)
+	}
+	if len(failures) > 0 {
+		b.WriteString("\n### Failures\n")
+		for _, f := range failures {
+			fmt.Fprintf(&b, "- %s\n", f)
+		}
+	}
+	if len(budgetViolations) > 0 {
+		b.WriteString("\n### Budget breaches\n")
+		for _, v := range budgetViolations {
+			fmt.Fprintf(&b, "- %s\n", v)
+		}
+	}
+	return b.String()
+}
+
+func validateBudgetCoverage(f *File, specs []scenarioSpec) error {
+	if f == nil || len(f.Entries) == 0 {
+		return nil
+	}
+	want := make(map[[2]string]bool, len(specs))
+	for _, sp := range specs {
+		want[[2]string{sp.command, sp.scenario}] = true
+	}
+	byPlat := make(map[[2]string]map[[2]string]bool)
+	for _, e := range f.Entries {
+		plat := [2]string{e.OS, e.Arch}
+		if byPlat[plat] == nil {
+			byPlat[plat] = make(map[[2]string]bool)
+		}
+		byPlat[plat][[2]string{e.Command, e.Scenario}] = true
+	}
+	plats := make([][2]string, 0, len(byPlat))
+	for p := range byPlat {
+		plats = append(plats, p)
+	}
+	sort.Slice(plats, func(i, j int) bool {
+		if plats[i][0] != plats[j][0] {
+			return plats[i][0] < plats[j][0]
+		}
+		return plats[i][1] < plats[j][1]
+	})
+	for _, plat := range plats {
+		have := byPlat[plat]
+		for _, sp := range specs {
+			if !have[[2]string{sp.command, sp.scenario}] {
+				return fmt.Errorf("budgets.json (%s/%s): missing entry for %s/%s", plat[0], plat[1], sp.command, sp.scenario)
+			}
+		}
+		for k := range have {
+			if !want[k] {
+				return fmt.Errorf("budgets.json (%s/%s): stale entry for unknown scenario %s/%s", plat[0], plat[1], k[0], k[1])
+			}
+		}
+	}
+	return nil
+}
+
 func TestLimitsScenarios(t *testing.T) {
 	opts, err := loadOptions()
 	if err != nil {
@@ -1326,6 +1413,10 @@ func TestLimitsScenarios(t *testing.T) {
 	}
 	if err := os.WriteFile(filepath.Join(opts.runDir, "job-summary.json"), append(data, '\n'), 0o644); err != nil {
 		t.Fatalf("write job-summary: %v", err)
+	}
+	md := renderSummaryMarkdown(summary, budgets, opts.enforce, failures, budgetViolations)
+	if err := os.WriteFile(filepath.Join(opts.runDir, "summary.md"), []byte(md), 0o644); err != nil {
+		t.Fatalf("write summary.md: %v", err)
 	}
 	t.Logf("limits: artifacts in %s (%d scenarios, %d runs each, window %s, enforce %s)", opts.runDir, len(executed), opts.runs, opts.window, opts.enforce)
 	if err := enforceMode(opts.enforce, failures, budgetViolations, os.Stderr); err != nil {
