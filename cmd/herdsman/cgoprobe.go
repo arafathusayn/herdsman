@@ -1,10 +1,9 @@
 //go:build cgoprobe
 
-// The release-build check (.github/workflows/release-build.yml) builds with
-// -tags cgoprobe to prove that cgo and the SQLite driver link for every
+// A build with -tags cgoprobe proves that cgo and the SQLite driver link for every
 // release target. cmd/herdsman also links the driver through
 // internal/daemon/store, but the probe stays: it opens a database in the
-// built binary, and the workflow checks its output line.
+// built binary and prints a line.
 
 package main
 

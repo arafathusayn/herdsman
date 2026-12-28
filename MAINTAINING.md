@@ -39,15 +39,21 @@ Then, for both:
 
 A new upstream is a decision. Record it in `docs/adr/`, add it to `dependencyBudget` in `internal/guard/budget_test.go`, and write its `VENDOR.md` from `third_party/VENDOR.template.md`.
 
+## Checks
+
+`make hooks` sets up a clone once: `.githooks/pre-push` then runs `make check-push` before each push, and remembers the files that passed. It runs on macOS and on Linux, for the system that it is on, and needs `make tools`, Bun, Chrome and the network. It needs no Docker, and no check that needs Docker belongs in it. `git push --no-verify` leaves it out, so run `make check-push` on a contributor's branch before you merge it.
+
+Not in it: `make acceptance`, `make bench`, `.github/scripts/sdk-consumer.sh`, which needs a commit that is pushed already, the official TOML and YAML suites (`HERDSMAN_TOML_TEST_DIR`, `HERDSMAN_YAML_TEST_DIR`) and the WebSocket suite of `sdk/internal/ws/autobahn`, which needs Docker.
+
 ## Advisories
 
 `make vuln` is the one online step of the checks, and it asks two sources because neither is enough alone. `govulncheck` follows the code paths, but a module behind a local `replace`, such as go-sqlite3 and qr, is invisible to it. `.github/scripts/vendor-advisories.sh` asks OSV about the version every `VENDOR.md` pins, so those modules stay covered. `check-root` and `release.yml` run `make vuln`.
 
-`.github/workflows/vuln.yml` runs daily. A failure says which module is affected and by which advisory; re-vendor a fixed release with the steps above.
+Run `make vuln` often: nothing runs it on a schedule. A failure says which module is affected and by which advisory; re-vendor a fixed release with the steps above.
 
 ## Releases
 
-Tag a commit that is, or was, the head of `main`. A pushed `v*` tag runs `.github/workflows/release.yml`, which does not repeat the tests: `.github/scripts/tested-commit.sh` waits until `tests.yml` has passed on `main` for exactly that commit, and stops the release when it failed or never ran. `make vuln` does run again, because advisories appear without a commit. Then `.github/scripts/release-tag.sh` builds the tag twice from empty caches and compares `checksums.txt`; a difference stops the run before anything is public. The second build's files are then attested and uploaded unchanged, and the Homebrew casks are pushed last. Nothing is built after the comparison. To repeat the comparison without a release, start `.github/workflows/reproducible.yml` by hand.
+Tag a commit that is, or was, the head of `main`, and push the tag from a clone with `make hooks`: GitHub runs no tests, so the hook's `make check-push` is the only gate. It covers the system that it runs on. Before a final release run it on macOS and on Linux, and `make acceptance` on both. A pushed `v*` tag runs `.github/workflows/release.yml`, the only workflow. It runs `make vuln` first, because advisories appear without a commit. Then `.github/scripts/release-tag.sh` builds the tag twice from empty caches and compares `checksums.txt`; a difference stops the run before anything is public. The second build's files are then attested and uploaded unchanged, and the Homebrew casks are pushed last. Nothing is built after the comparison. To repeat the comparison without a release, run `.github/scripts/reproducible-build.sh` on a Mac with zig.
 
 The tag picks the Homebrew channel. A prerelease tag such as `v1.2.3-rc.1` updates only the `herdsman@preview` cask. A final tag updates `herdsman` and `herdsman@preview`. The preview never moves to an older version, whichever run finishes last. Publishing stops when the built version is not the tag's, or when the tag no longer names the commit that was built.
 
@@ -77,7 +83,7 @@ If a key leaks, remove its line at once and publish a release signed by a new ke
 
 ### Fuzzing
 
-`.github/workflows/fuzz.yml` runs every native fuzz target each night, starting from the corpus under each package's `testdata/fuzz/`. A failure uploads the input that broke it: fix the bug and commit the input with the fix, so the corpus only grows. For a long session, run `.github/scripts/fuzz-nightly.sh <time per target> . sdk`.
+`.github/scripts/fuzz-nightly.sh <time per target> . sdk` runs every native fuzz target, starting from the corpus under each package's `testdata/fuzz/`. Nothing runs it on a schedule. A failure leaves the input that broke it there: fix the bug and commit the input with the fix, so the corpus only grows.
 
 ## The yearly routine
 

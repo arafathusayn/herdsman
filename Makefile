@@ -47,7 +47,7 @@ define need-tool
 	@test -x $(TOOLS_BIN)/$(1) || { echo "$(1) is not installed: run make tools-go"; exit 1; }
 endef
 
-.PHONY: tools-wt herdr-pin bench bench-up bench-results docs acceptance live-core live-app proto proto-check proto-baseline proto-plugin tools-bun tools-go all tools web pages web-check web-e2e web-fmt build check check-root check-sdk check-conformance check-sdk-ts check-web guard-report test test-slow test-rest lint lint-fmt vuln vendor deps-verify release-check clean
+.PHONY: tools-wt herdr-pin bench bench-up bench-results docs acceptance live-core live-app proto proto-check proto-baseline proto-plugin tools-bun tools-go all tools web pages web-check web-e2e web-fmt build check check-root check-sdk check-conformance check-sdk-ts check-web guard-report test test-slow test-rest check-push hooks lint lint-fmt vuln vendor deps-verify release-check clean
 
 all: check build
 
@@ -155,11 +155,19 @@ build: web
 SLOW_TESTS := internal/route internal/daemon internal/message
 
 ## test: Go tests with the race detector, in two parts
-test: $(if $(filter rest,$(TEST_PART)),,test-slow) test-rest
+test: test-slow test-rest
 
 ## test-slow: the slow packages, split over several processes
 test-slow:
 	bash .github/scripts/test-shards.sh $(SLOW_TESTS)
+
+## check-push: every check, with what GitHub used to run, some at the same time
+check-push:
+	.github/scripts/check-push.sh
+
+## hooks: run check-push before each push from this clone; GitHub runs no checks
+hooks:
+	git config --local core.hooksPath .githooks
 
 ## test-rest: every package that test-slow does not run
 test-rest:

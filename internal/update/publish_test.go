@@ -269,22 +269,23 @@ func TestATagThatMovedIsNotPublished(t *testing.T) {
 	}
 }
 
+// New advisories come without a commit, so the release looks for them itself.
 func TestReleaseWorkflowOrder(t *testing.T) {
 	const f = ".github/workflows/release.yml"
 	text := repoFile(t, f)
 	build, attest, publish := strings.Index(text, "release-tag.sh build"), strings.Index(text, "attest-build-provenance"), strings.Index(text, "release-tag.sh publish")
-	if build < 0 || attest < build || publish < attest {
-		t.Fatalf("want build, attest, publish; at %d, %d, %d", build, attest, publish)
+	if vuln := strings.Index(text, "run: make vuln"); vuln < 0 || build < vuln || attest < build || publish < attest {
+		t.Fatalf("want advisories, build, attest, publish; at %d, %d, %d, %d", vuln, build, attest, publish)
+	}
+	for _, skip := range []string{" if:", "continue-on-error"} {
+		if strings.Contains(text, skip) {
+			t.Errorf("a step of the release can be left out: %q", skip)
+		}
 	}
 	wantAll(t, f, text[:attest], "GORELEASER_CURRENT_TAG: ${{ github.ref_name }}")
 	if strings.Contains(text, "goreleaser release") {
 		t.Error("the workflow still rebuilds outside the compared build")
 	}
-}
-
-func TestPullRequestBuildComparesAllTargets(t *testing.T) {
-	const f = ".github/workflows/release-build.yml"
-	wantAll(t, f, repoFile(t, f), "release-tag.sh build --snapshot", "GORELEASER: .tools/bin/goreleaser")
 }
 
 func sbomBlock(t *testing.T) string {

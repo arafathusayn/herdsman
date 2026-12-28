@@ -44,13 +44,22 @@ func TestManifestListsEveryModule(t *testing.T) {
 	}
 
 	makefile := readRepoFile(t, "Makefile")
-	workflow := readRepoFile(t, ".github/workflows/tests.yml")
+	push := readRepoFile(t, ".github/scripts/check-push.sh")
 	for _, target := range targets {
 		if !strings.Contains(makefile, "\n"+target+":") {
 			t.Errorf("Makefile has no %s target", target)
 		}
-		if !workflowRuns(workflow, target) {
-			t.Errorf("tests.yml has no job running make %s", target)
+		// The parts of check-root run at the same time there.
+		if target != "check-root" && !strings.Contains(push, " "+target+" ") && !strings.Contains(push, " "+target+";") {
+			t.Errorf("check-push does not run make %s", target)
+		}
+	}
+	for line := range strings.Lines(makefile) {
+		parts, ok := strings.CutPrefix(line, "check-root: ")
+		for _, part := range strings.Fields(strings.Replace(parts, " test ", " test-slow test-rest ", 1)) {
+			if ok && !regexp.MustCompile(`make [a-z -]*\b`+part+`\b`).MatchString(push) {
+				t.Errorf("check-push does not run make %s", part)
+			}
 		}
 	}
 
