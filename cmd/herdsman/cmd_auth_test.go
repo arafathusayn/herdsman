@@ -127,6 +127,52 @@ func TestAuthSetupWritesAndSignsIn(t *testing.T) {
 	}
 }
 
+// A name that is made from the domain can be another organisation's already.
+func TestAuthSetupTakesNoNameOfAnother(t *testing.T) {
+	long := strings.Repeat("a", 45)
+	setup := func(file, domain string, more ...string) (int, string, *authDaemon) {
+		t.Helper()
+		d := &authDaemon{}
+		code, _, errs := runAuth(t, d, file, append([]string{"setup", "--domain", domain, "--client-id", "c1", "--endpoint", "https://reports.example.org", "--company-accounts", "none"}, more...)...)
+		return code, errs, d
+	}
+	for name, c := range map[string][2]string{"a dot and a dash": {"a.b.example", "a-b.example"}, "a cut": {long + ".example", long + ".example.org"}} {
+		file := filepath.Join(t.TempDir(), "config.toml")
+		if code, errs, _ := setup(file, c[0]); code != 0 {
+			t.Fatal(errs)
+		}
+		before, _ := os.ReadFile(file)
+		code, errs, d := setup(file, c[1])
+		now, _ := os.ReadFile(file)
+		if code != 2 || string(now) != string(before) || len(d.calls) != 0 || !strings.Contains(errs, "herdsman auth setup --domain "+c[1]+" ") || !strings.Contains(errs, "--org <name>") {
+			t.Errorf("%s: %d, %s, %v\n%s", name, code, errs, d.calls, now)
+		}
+		// The same organisation can be set up again, and a chosen name counts.
+		if code, errs, _ := setup(file, c[0], "--services", "codex"); code != 0 {
+			t.Errorf("%s: again: %s", name, errs)
+		}
+		if code, errs, _ := setup(file, c[1], "--org", "second"); code != 0 {
+			t.Errorf("%s: with a name: %s", name, errs)
+		}
+		if code, errs, _ := setup(file, c[1], "--org", orgOf(c[0])); code != 0 {
+			t.Errorf("%s: a new domain for a chosen name: %s", name, errs)
+		}
+	}
+}
+
+// What the settings refuse as a whole is found before anything is written.
+func TestAuthSetupSaysThatNothingChanged(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "config.toml")
+	broken := "# mine\n[usage.orgs.first]\nendpoints = [\"http://reports.example.org\"]\n"
+	writeConfig(t, file, broken)
+	d := &authDaemon{}
+	code, _, errs := runAuth(t, d, file, "setup", "--domain", "example.org", "--client-id", "c1", "--endpoint", "https://reports.example.org", "--company-accounts", "none")
+	now, _ := os.ReadFile(file)
+	if code != 1 || string(now) != broken || len(d.calls) != 0 || !strings.Contains(errs, "usage.orgs.first.endpoints") || !strings.Contains(errs, "The settings were not changed") {
+		t.Errorf("%d, %s, %v\n%s", code, errs, d.calls, now)
+	}
+}
+
 func TestAuthStatusLogoutAndFailures(t *testing.T) {
 	for state, want := range map[string]struct {
 		code int

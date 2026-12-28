@@ -86,6 +86,22 @@ func TestAuthSetupRefusesBeforeItAsks(t *testing.T) {
 	}
 }
 
+// A domain can have nothing that a name can be made of.
+func TestAuthSetupWantsANameThatTheDomainDoesNotGive(t *testing.T) {
+	given := []string{"--issuer", "https://id.example.org", "--domain-claim", "tenant", "--client-id", "c1", "--endpoint", "https://e.example.org", "--company-accounts", "none"}
+	tty := &setupTTY{Reader: strings.NewReader("---\n")}
+	for name, args := range map[string][]string{"given": append([]string{"--domain", "---"}, given...), "typed": given} {
+		_, _, err := parseAuthSetup(args, func() (io.ReadWriteCloser, error) { return tty, nil }, noClaude)
+		if err == nil || !strings.Contains(err.Error(), "--org <name>") || strings.Contains(err.Error(), "unnamed") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	s, _, err := parseAuthSetup(append([]string{"--domain", "---", "--org", "acme"}, given...), noTTY, noClaude)
+	if err != nil || s.org != "acme" || !strings.Contains(s.line(), "--org acme") {
+		t.Errorf("%s, %v", s.line(), err)
+	}
+}
+
 // Without an account the reports have no limits, so a person has to say so. The
 // account in use can be their own, so it is never taken without a yes.
 func TestAuthSetupAsksWhoseAccountItIs(t *testing.T) {

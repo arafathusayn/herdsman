@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/arafathusayn/herdsman/sdk/config"
+	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 )
 
 const authSetupHelp = `usage: herdsman auth setup --domain <domain> --client-id <id> --endpoint <url> [options]
@@ -39,7 +40,8 @@ required:
 
 options:
   --org <name>               a short name for the organisation in the settings (default:
-                             from the domain, such as example-org)
+                             from the domain, such as example-org). It is needed when
+                             the domain gives none, or one that another domain has
   --client-file <path>       the client's file from the provider's console, in place of
                              --client-id. Its secret goes only to the system's keychain
   --services <a,b>           the tools to report (default claude,codex,antigravity)
@@ -69,7 +71,9 @@ const allServices = "claude,codex,antigravity"
 
 type authSetup struct {
 	// org is what the organisation is called in the settings.
-	org                             string
+	org string
+	// named says that a person chose org. Otherwise it is made from the domain.
+	named                           bool
 	domain, clientID, issuer, claim string
 	endpoints                       string // as a list with commas
 	services, accounts              []string
@@ -90,14 +94,15 @@ type setupQuestion struct {
 }
 
 // key is a key of this organisation. Before the domain is known it has a name
-// that is only good for checking a value.
+// that is only good for checking a value, and is never written.
 func (s *authSetup) key(name string) string {
 	return "usage.orgs." + cmp.Or(s.org, "unnamed") + "." + name
 }
 
 func (s *authSetup) claimKey() string { return s.key("required_claims." + s.claim) }
 
-// orgOf makes a name out of a domain.
+// orgOf makes a name out of a domain. It can be empty, and it can be the name of
+// another domain too.
 func orgOf(domain string) string {
 	name := strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
@@ -191,7 +196,10 @@ func parseAuthSetup(args []string, open func() (io.ReadWriteCloser, error), clau
 	if len(s.services) == 0 {
 		return s, false, errors.New("--services names no tool")
 	}
-	s.settle()
+	s.named = s.org != ""
+	if err := s.settle(); err != nil {
+		return s, false, err
+	}
 	// What was given is checked before anything is asked.
 	for _, set := range s.settings() {
 		if set.value == "" {
@@ -230,7 +238,9 @@ func parseAuthSetup(args []string, open func() (io.ReadWriteCloser, error), clau
 			*q.value = text
 		}
 	}
-	s.settle()
+	if err := s.settle(); err != nil {
+		return s, true, err
+	}
 	// The name can come from the domain, so the keys are other ones now.
 	for _, set := range s.settings() {
 		if err := config.CheckValue(set.key, set.value); err != nil {
@@ -247,13 +257,37 @@ func parseAuthSetup(args []string, open func() (io.ReadWriteCloser, error), clau
 
 // settle brings the domain into the form that the provider uses, and gives the
 // organisation its name when nobody chose one.
-func (s *authSetup) settle() {
+func (s *authSetup) settle() error {
 	if s.claim == domainClaim {
 		s.domain = strings.ToLower(s.domain)
 	}
 	if s.org == "" {
 		s.org = orgOf(s.domain)
 	}
+	if s.org == "" && s.domain != "" {
+		return s.wantsName("the domain gives no name for the organisation")
+	}
+	return nil
+}
+
+// wantsName asks for --org, and keeps what was typed until now.
+func (s *authSetup) wantsName(why string) error {
+	return errors.New(why + "; choose a short one with --org:\n  " + s.line() + " --org <name>")
+}
+
+// freeName refuses a name from the domain that is another organisation's in the
+// settings. A name that a person chose can change its domain.
+func (s *authSetup) freeName(settings *configv1.Config) error {
+	there, taken := settings.GetUsage().GetOrgs()[s.org]
+	if s.named || !taken {
+		return nil
+	}
+	for _, value := range there.GetRequiredClaims() {
+		if strings.EqualFold(value, s.domain) {
+			return nil
+		}
+	}
+	return s.wantsName("the settings have an organisation " + s.org + " with another domain")
 }
 
 func (s *authSetup) setAccounts(text string) error {
@@ -379,7 +413,7 @@ func (s authSetup) line() string {
 	if got := strings.Join(s.services, ","); got != allServices {
 		words = append(words, "--services "+shellWord(got))
 	}
-	if s.org != orgOf(s.domain) {
+	if s.named {
 		words = append(words, "--org "+shellWord(s.org))
 	}
 	if s.issuer != defaultIssuer {
