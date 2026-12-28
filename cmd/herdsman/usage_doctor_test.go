@@ -219,7 +219,7 @@ func TestTheSkillGetsNoWholeAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"| `status` | Run `herdsman usage doctor --json`", "- Never run `herdsman usage status`, `herdsman usage show` or `herdsman auth status` yourself",
-		"with the same `org`, `address`, `detail` and `next`"} {
+		"Some sessions are not counted; `herdsman usage status` lists them", "with the same `org`, `address`, `detail` and `next`"} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("it does not say: %s", want)
 		}

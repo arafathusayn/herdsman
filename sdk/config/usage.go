@@ -23,7 +23,7 @@ import (
 )
 
 // DefaultUsageReceiverPort is the port of the local receiver when
-// usage.receiver_port is unset. A sandbox's network rule names it, so it is one
+// usage.receiver_port is unset. The sessions that run send to it, so it is one
 // fixed number, below the ports that systems hand out by themselves.
 const DefaultUsageReceiverPort = 14318
 

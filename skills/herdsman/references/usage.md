@@ -5,7 +5,7 @@ herdsman can report to the user's organisation how much they use their agents. I
 | Action | What to do |
 | --- | --- |
 | `setup` (default) | The steps below. |
-| `status` | Run `herdsman usage doctor --json` and say in plain words whether usage is reported, for which organisation, whether somebody is signed in, and the command for what is in the way. For the full view, tell the user to run `herdsman usage status` in their own terminal. |
+| `status` | Run `herdsman usage doctor --json` and say in plain words whether usage is reported, for which organisation, whether somebody is signed in, and the command for what is in the way. Some sessions are not counted; `herdsman usage status` lists them. For that and the full view, tell the user to run it in their own terminal. |
 | `doctor` | Run `herdsman usage doctor --json` and explain each check whose `state` is `failed`: its `detail`, its organisation, and its `next` command. Without a `next`, the `detail` says what to do. A `skipped` check could not be looked at yet; name it only when it has a `next`. Exit code 1 means that a check failed, not that the command broke. |
 
 `status` and `doctor` change nothing. Doctor sends each address one empty request, without the user's sign-in and without a report.
@@ -31,7 +31,7 @@ An administrator who wants the same setup for others passes that line on. `herds
 ## Rules
 
 - The user runs `herdsman auth setup`, `herdsman auth login` and `herdsman usage personal on` in their own terminal. Never run them, and never answer their questions for the user. Reason: they decide where reports about a person go.
-- Never write `[usage]`, neither in a file nor with `herdsman config set`. The user runs a `next` command that changes it. The same goes for a command that installs or updates a program, unlocks the keychain or adds a sandbox rule.
+- Never write `[usage]`, neither in a file nor with `herdsman config set`. The user runs a `next` command that changes it. The same goes for a command that installs or updates a program or unlocks the keychain.
 - Never ask for a secret, a password or a token, and never read the keychain. When the user pastes one, do not repeat it and do not store it; tell them to replace it at the provider, because it is in this conversation now.
 - Reports about the user's own account are their own choice, and off. Say once that `herdsman usage personal on <service>` exists, and do not recommend it.
 - When the user asks for more about what is reported, tell them to run `herdsman usage show` in their own terminal: it prints all that waits.

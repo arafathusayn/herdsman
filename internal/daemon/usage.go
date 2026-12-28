@@ -112,8 +112,8 @@ func rulesOf(orgs map[string]*configv1.UsageOrg) map[string]usage.Rules {
 }
 
 // checkUsage opens or closes the port as the settings and the sign-in say. A
-// port that somebody else has is tried again at the next check: a sandbox's
-// network rule names it, so another one would not do.
+// port that somebody else has is tried again at the next check: the
+// sessions that run send to it, so another one would not do.
 func (d *Daemon) checkUsage() {
 	if d.cfg.Usage == nil || d.cfg.Inspect {
 		return

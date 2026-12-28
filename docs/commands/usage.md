@@ -45,8 +45,8 @@ is in the way which command to run next. It changes nothing.
   sign-in    somebody is signed in for each organisation
   collector  each address answers, and took the last reports
   tools      a tool of the reported services is there, and each is new enough
-  sandbox    the programs in usage.sandbox_programs exist, and Docker's sandbox
-             lets an agent reach the receiver
+  sandbox    the programs in usage.sandbox_programs exist; the sessions that
+             they start in a container are not counted
   queue      no report waits for more than a day, and none was refused
 
 Each address gets one empty request, without your sign-in and without a report. Of
