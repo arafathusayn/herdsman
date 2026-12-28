@@ -3,11 +3,14 @@ package daemon
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/arafathusayn/herdsman/sdk/client"
+	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
 
@@ -32,9 +35,7 @@ func TestABrowserCanCallOnlyWhatTheWebAppNeeds(t *testing.T) {
 	}
 	slices.Sort(open)
 	want := []string{
-		"herdsman.daemon.v1.EventService/Stream", "herdsman.daemon.v1.EventService/Wait",
 		"herdsman.daemon.v1.LedgerService/Resources",
-		"herdsman.daemon.v1.MessageService/Hello",
 		"herdsman.daemon.v1.ProjectService/Create", "herdsman.daemon.v1.ProjectService/List",
 		"herdsman.daemon.v1.RouteService/List", "herdsman.daemon.v1.RouteService/Up",
 		"herdsman.daemon.v1.RuntimeService/ListExecutions", "herdsman.daemon.v1.RuntimeService/Show", "herdsman.daemon.v1.RuntimeService/Submit",
@@ -67,7 +68,45 @@ func TestABrowserCannotStartARoute(t *testing.T) {
 		t.Fatalf("a start: %v %v, then %s with %d programs started", res, err, start.GetReason(), w.Core.Calls("terminal.run"))
 	}
 	req.DryRun = true
-	if res, err := web.Route.Up(testCtxD(t), req); err != nil || res.GetStart().GetState() != "planned" {
+	if res, err := web.Route.Up(testCtxD(t), req); codeOf(err) != rpc.PermissionDenied || !strings.Contains(err.Error(), "cannot set") {
+		t.Errorf("a preview with fields that the app does not set: %v %v", res, err)
+	}
+	preview := &daemonv1.UpRequest{Route: req.Route, Repo: repo, Prompt: "x", NoAdjutant: true, OrchestratorKind: "claude", OrchestratorCommand: "claude", DryRun: true}
+	if res, err := web.Route.Up(testCtxD(t), preview); err != nil || res.GetStart().GetState() != "planned" {
 		t.Errorf("a preview: %v %v", res, err)
+	}
+	preview.ConfigPath = filepath.Join(repo, "other.toml")
+	if _, err := web.Route.Up(testCtxD(t), preview); codeOf(err) != rpc.PermissionDenied {
+		t.Errorf("a preview with a configuration file: %v", err)
+	}
+	c := h.d.coreRT()
+	c.mu.Lock()
+	watched := len(c.reconcilers)
+	c.mu.Unlock()
+	if watched != 0 {
+		t.Errorf("a preview left %d cores watched", watched)
+	}
+}
+
+// What a browser may read or record writes no file at a place of its choice.
+func TestABrowserWritesNoFileWhereItLikes(t *testing.T) {
+	h := newHarness(t)
+	web, err := client.Dial(client.Options{Socket: SocketPath(h.ph), Header: http.Header{webSessionHeader: {"s-1"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(web.Close)
+	folder := t.TempDir()
+	if _, err := web.Project.Create(testCtxD(t), &daemonv1.ProjectServiceCreateRequest{Name: "p1", Folder: folder}); codeOf(err) != rpc.PermissionDenied {
+		t.Errorf("a project with a folder: %v", err)
+	}
+	if _, err := web.Project.Create(testCtxD(t), &daemonv1.ProjectServiceCreateRequest{Name: "p1", Description: "d"}); err != nil {
+		t.Errorf("a project: %v", err)
+	}
+	if _, err := web.Ledger.Resources(testCtxD(t), &daemonv1.ResourcesRequest{CommonDir: folder, Task: "x"}); codeOf(err) != rpc.NotFound {
+		t.Errorf("the resources of a folder without worktrees: %v", err)
+	}
+	if left, err := os.ReadDir(folder); err != nil || len(left) != 0 {
+		t.Errorf("left in the folder: %v %v", left, err)
 	}
 }

@@ -105,7 +105,11 @@ type projectRPC struct{ *recordsRPC }
 
 // Create stores a project and, when asked, binds a folder to it. A bind that
 // fails removes the project again, so a refused call leaves nothing.
-func (s projectRPC) Create(_ context.Context, req *daemonv1.ProjectServiceCreateRequest) (*daemonv1.ProjectServiceCreateResponse, error) {
+func (s projectRPC) Create(ctx context.Context, req *daemonv1.ProjectServiceCreateRequest) (*daemonv1.ProjectServiceCreateResponse, error) {
+	// Binding a folder writes a configuration file into it.
+	if err := browserFields(ctx, req, "name", "description"); err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	store := s.store()

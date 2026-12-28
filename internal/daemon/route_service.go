@@ -81,6 +81,9 @@ func (s *routeService) Up(ctx context.Context, req *daemonv1.UpRequest) (*daemon
 	if fromBrowser(ctx) && !req.GetDryRun() {
 		return nil, rpc.Errorf(rpc.PermissionDenied, "a browser cannot start a route, only preview it; use herdsman up at a terminal of this machine")
 	}
+	if err := browserFields(ctx, req, "route", "repo", "prompt", "adjutant_command", "adjutant_kind", "orchestrator_command", "orchestrator_kind", "no_adjutant", "dry_run"); err != nil {
+		return nil, err
+	}
 	return afterExport(ctx, s.d, func() (*daemonv1.UpResponse, error) { return s.up(ctx, req) })
 }
 
@@ -206,7 +209,9 @@ func (s *routeService) upOnce(ctx context.Context, req *daemonv1.UpRequest) (*da
 		q.Core = c.launchFor(keptApp(rc.Settings, latest), endpoint)
 		// Harness kinds come from the core adapter registry, never herdr.
 		q.Kinds = core.Kinds()
-		c.watch(c.ctx, q.Core.Socket)
+		if !req.GetDryRun() {
+			c.watch(c.ctx, q.Core.Socket)
+		}
 		if latest != nil && latest.State != ops.OpDone {
 			if err := refuseSecondPair(ctx, c, q, tries, req.GetContinue() || !startedOver(latest)); err != nil {
 				return nil, err
