@@ -63,8 +63,11 @@ type sender struct {
 
 	mu    sync.Mutex
 	abort context.CancelFunc // of the last step
-	state State              // only Problem, Fix and Stopped
-	past  *history
+	// fetched is whether that step has a token, and stale whether an interrupt came
+	// since it began.
+	fetched, stale bool
+	state          State // only Problem, Fix and Stopped
+	past           *history
 }
 
 func (s *sender) run(ctx context.Context) {
@@ -119,23 +122,28 @@ func (s *sender) try(ctx context.Context) (more, interrupted bool, err error) {
 		s.probe = false
 	default:
 	}
-	s.abort = cancel
+	s.abort, s.fetched, s.stale = cancel, false, false
 	s.mu.Unlock()
 	more, err = s.step(ctx)
 	return more, err != nil && ctx.Err() != nil, err
 }
 
-// interrupt ends the step that is under way. The next one reads the queue again.
+// interrupt ends the step that is under way when it has a token, and so can have
+// reports to send. While it fetches one, the fetch goes on: it can be what found the
+// end of the sign-in, and its error is then an answer that needs its wait. A token
+// that it brings is not used.
 func (s *sender) interrupt() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.abort != nil {
+	s.stale = true
+	if s.fetched && s.abort != nil {
 		s.abort()
 	}
 }
 
-// wake is interrupt for a sender that can have stopped. The two are one step: a wake
-// that came later could be left over for a step that has the new sign-in already.
+// wake ends the step that is under way in any case, and starts a sender that stopped.
+// The two are one step: a wake that came later could be left over for a step that has
+// the new sign-in already.
 func (s *sender) wake() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -146,6 +154,17 @@ func (s *sender) wake() {
 	if s.abort != nil {
 		s.abort()
 	}
+}
+
+// fetch notes whether the step has a token, and says whether it may use it.
+func (s *sender) fetch(done bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fetched = done
+	if done && s.stale {
+		s.abort()
+	}
+	return !s.stale
 }
 
 // pause is the wait after a failure that others came before. Half of it is by
@@ -211,6 +230,7 @@ func (s *sender) next(limit int) (Batch, error) {
 }
 
 func (s *sender) token(ctx context.Context, refused string) (Token, error) {
+	s.fetch(false)
 	token, err := s.ports.Tokens.Token(ctx, refused)
 	switch {
 	case errors.Is(err, ErrNoSignIn):
@@ -219,6 +239,8 @@ func (s *sender) token(ctx context.Context, refused string) (Token, error) {
 		return Token{}, fmt.Errorf("there is no token for the reports: %w", err)
 	case token.Value == "":
 		return Token{}, errors.New("there is no token for the reports")
+	case !s.fetch(true):
+		return Token{}, context.Canceled
 	}
 	return token, nil
 }

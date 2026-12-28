@@ -1085,3 +1085,29 @@ func TestASignInDuringAProbeIsAFullStart(t *testing.T) {
 	w.senders.Resume("acme")
 	between(t, w.clock.next(t), time.Second, time.Minute)
 }
+
+// An interrupt while a token is fetched does not hide what the fetch says, as when the
+// fetch itself finds that the sign-in has ended. A token that it brings is not used.
+func TestAnInterruptDuringTheFetchOfAToken(t *testing.T) {
+	w, c := newWorld(t), startCollector(t, accept)
+	at := send.Name{Org: "acme", Endpoint: c.URL}
+	w.signIn("acme", "ada")
+	w.put(at, "a")
+	acme := w.signIns["acme"]
+	acme.set(func(s *signIn) { s.ended, s.during = true, func() { w.senders.Interrupt("acme") } })
+	w.keep(at)
+	between(t, w.clock.next(t), time.Hour, 2*time.Hour)
+	if n := len(acme.refused()); n != 1 {
+		t.Errorf("%d tokens were asked for", n)
+	}
+	acme.set(func(s *signIn) {
+		s.ended, s.during = false, func() {
+			if s.number++; s.number < 3 {
+				w.senders.Interrupt("acme")
+			}
+		}
+	})
+	w.senders.Resume("acme")
+	between(t, w.clock.next(t), time.Minute, time.Minute)
+	wantRequests(t, c, "ada-3 a")
+}

@@ -279,3 +279,54 @@ func TestASignInWakesASenderThatStopped(t *testing.T) {
 		t.Errorf("%d wait", n)
 	}
 }
+
+// loads counts how often the keychain is read.
+type loads struct {
+	*oidctest.Keychain
+	n atomic.Int64
+}
+
+func (k *loads) Load(ctx context.Context, name string) ([]byte, error) {
+	k.n.Add(1)
+	return k.Keychain.Load(ctx, name)
+}
+
+// A sender that finds the end of its sign-in itself waits after that, also when the
+// database does not take the end and the next look would find it again.
+func TestASenderThatCannotNoteTheEndOfItsSignInWaits(t *testing.T) {
+	s, p := newAuthHarness(t)
+	sink := startReportSink(t, nil)
+	s.reportsTo(sink.URL+"/a", sink.URL+"/b")
+	s.mustLogIn(p, "acme")
+	first, second := s.waits.next(t), s.waits.next(t)
+	keychain := &loads{Keychain: s.keychain}
+	s.d.account("acme").Secrets = keychain
+	s.report("acme", usage.Event{ID: "1"})
+	if err := s.d.ops.Read(func(c store.Conn) error {
+		_, err := c.Exec("CREATE TRIGGER refuse BEFORE UPDATE OF ended ON usage_person BEGIN SELECT RAISE(ABORT, 'refused'); END")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.inner.clock.Add(2 * time.Hour)
+	p.End()
+	first.over <- time.Time{}
+	second.over <- time.Time{}
+	for range 2 {
+		if wait := s.waits.next(t); wait.long < time.Hour {
+			t.Errorf("it waits %v only", wait.long)
+		}
+	}
+	before := keychain.n.Load()
+	select {
+	case <-s.waits.begun:
+		t.Error("a sender goes on")
+	case <-time.After(300 * time.Millisecond):
+	}
+	if n := keychain.n.Load(); n != before || n > 4 {
+		t.Errorf("the keychain was read %d times, then %d", before, n)
+	}
+	if n := s.waiting("acme"); n != 2 || s.keychain.Len() != 0 {
+		t.Errorf("%d wait, %d items", n, s.keychain.Len())
+	}
+}
