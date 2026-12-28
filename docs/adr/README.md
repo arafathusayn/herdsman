@@ -48,5 +48,6 @@ One record per decision. `TestEveryDecisionRecordIsIndexed` keeps the set comple
 | [0042](0042-how-usage-reports-are-sent.md) | How usage reports are sent |
 | [0043](0043-what-a-browser-can-ask-of-the-daemon.md) | What a browser can ask of the daemon |
 | [0044](0044-the-checks-run-before-a-push.md) | The checks run before a push |
+| [0048](0048-how-the-cloud-keeps-its-data.md) | How the Cloud keeps its data |
 | [0049](0049-how-people-sign-in-to-the-cloud.md) | How people sign in to the Cloud |
 | [0052](0052-where-the-keys-of-the-cloud-are.md) | Where the keys of the Cloud are |

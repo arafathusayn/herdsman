@@ -170,7 +170,20 @@ func (s *sqlConn) Tx(fn func(Conn) error) error {
 		return err
 	}
 	s.inTx = true
+	ended := false
+	defer func() {
+		if ended {
+			return
+		}
+		// fn did not return: a panic goes on from here, behind a rollback.
+		s.inTx = false
+		if _, err := s.c.ExecContext(context.Background(), "ROLLBACK"); err != nil {
+			s.broken = fmt.Errorf("store: connection retired after a panic: %w", err)
+			_ = s.Close()
+		}
+	}()
 	err := fn(s)
+	ended = true
 	s.inTx = false
 	if err != nil {
 		if _, rerr := s.c.ExecContext(context.Background(), "ROLLBACK"); rerr != nil {

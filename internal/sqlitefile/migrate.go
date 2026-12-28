@@ -21,7 +21,8 @@ type Schema struct {
 	Kind string
 	// Files holds the only DDL, as schema/<Kind>/<number>_<name>.sql. The
 	// numbers run from 1, each one is the version that its file produces, and
-	// the first file creates meta(k, v).
+	// the first file creates meta(k, v). That name and temp.migration_run belong
+	// to this package.
 	Files fs.FS
 	// Program is the version of the program that writes the file. It is
 	// written to meta.created_by and meta.migrated_by.<n>, and a program that
@@ -30,6 +31,14 @@ type Schema struct {
 	// Remedy says how a reader's user gets the file written, such as
 	// "start the daemon".
 	Remedy string
+	// CacheKiB is how much of the file a connection keeps in memory. 0 is 512.
+	CacheKiB int
+	// Existing refuses, before anything is changed, a file that has no version yet.
+	// Without it, a writer builds the schema in such a file and creates a missing one.
+	Existing bool
+	// Check looks at a file that has a version, before a writer changes anything
+	// in it. The file can be of an older version. An error refuses the file.
+	Check func(Conn) error
 	// After runs after each file, in the file's transaction, for a value that
 	// differs per machine. fresh says that this run creates the database.
 	After func(tx Conn, file string, fresh bool) error
@@ -45,6 +54,7 @@ var (
 	ErrSchemaOlder   = errors.New("schema older than this herdsman")
 	ErrSchemaNewer   = errors.New("schema newer than this herdsman")
 	ErrSchemaCorrupt = errors.New("schema marker corrupt")
+	ErrSchemaNone    = errors.New("the file has no schema yet")
 	ErrMigration     = errors.New("schema migration failed")
 )
 
@@ -141,6 +151,10 @@ func checkSchema(c Conn, m Mode, s Schema, newest int) (int, error) {
 		return v, fmt.Errorf("store: %w: user_version %d", ErrSchemaCorrupt, v)
 	case v > newest:
 		return v, fmt.Errorf("store: %w: schema %d is newer than this herdsman (%d); install herdsman %s or newer", ErrSchemaNewer, v, newest, by)
+	case v == 0 && s.Existing:
+		return v, fmt.Errorf("store: %w", ErrSchemaNone)
+	case v > 0 && m == Writer && s.Check != nil:
+		return v, s.Check(c)
 	case v < newest && m == Reader:
 		return v, fmt.Errorf("store: %w: schema %d is older than this herdsman (%d); %s to migrate it", ErrSchemaOlder, v, newest, s.Remedy)
 	}

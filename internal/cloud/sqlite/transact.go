@@ -1,0 +1,165 @@
+package sqlite
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+
+	"github.com/arafathusayn/herdsman/internal/cloud/change"
+	"github.com/arafathusayn/herdsman/internal/sqlitefile"
+)
+
+// enter admits a call. Close waits for its leave.
+func (s *Store) enter(ctx context.Context) error {
+	s.admit.Lock()
+	defer s.admit.Unlock()
+	if s.closing {
+		return os.ErrClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.calls.Add(1)
+	return nil
+}
+
+// Close refuses new calls, waits for those that run, and gives the folder free. A call
+// that runs gets os.ErrClosed for a call that it makes itself.
+func (s *Store) Close() error {
+	s.admit.Lock()
+	first := !s.closing
+	s.closing = true
+	s.admit.Unlock()
+	s.calls.Wait()
+	if !first {
+		return nil
+	}
+	var errs []error
+	if s.r != nil {
+		errs = append(errs, s.r.Close())
+	}
+	if s.w != nil {
+		if s.emptyLog(); s.oldLog.Load() {
+			errs = append(errs, errors.New("the write-ahead log could not be emptied; purged text can stay in it until the next start"))
+		}
+		errs = append(errs, s.w.Close())
+	}
+	return errors.Join(append(errs, s.held.Close())...)
+}
+
+// Read runs fn in a transaction that sees one state of the data.
+func (s *Store) Read(ctx context.Context, fn func(View) error) error {
+	if err := s.enter(ctx); err != nil {
+		return err
+	}
+	defer s.calls.Done()
+	defer s.readerEnded()
+	s.reading.Lock()
+	defer s.reading.Unlock()
+	return s.r.Tx(func(c sqlitefile.Conn) error { return fn(View{c: c, s: s}) })
+}
+
+// readerEnded empties the log that a reader has kept from a purge.
+func (s *Store) readerEnded() {
+	if s.oldLog.Load() {
+		s.writing.Lock()
+		defer s.writing.Unlock()
+		s.emptyLog()
+	}
+}
+
+// Write runs fn in a transaction. It does not use the reserve: when it changes something
+// and there is no room, it changes nothing and reports ErrFull.
+func (s *Store) Write(ctx context.Context, fn func(Tx) error) error {
+	return s.write(ctx, false, func(tx changeTx) error { return fn(tx.Tx) })
+}
+
+func (s *Store) write(ctx context.Context, restricts bool, fn func(changeTx) error) error {
+	if err := s.enter(ctx); err != nil {
+		return err
+	}
+	defer s.calls.Done()
+	s.writing.Lock()
+	defer s.writing.Unlock()
+	defer s.emptyLog()
+	var noReserve error
+	if !restricts {
+		// First the reserve, then new content.
+		noReserve = s.folder.fillReserve(s.spare)
+	}
+	run := func() error {
+		return s.w.Tx(func(c sqlitefile.Conn) error {
+			before, err := changes(c)
+			if err != nil {
+				return err
+			}
+			if err := fn(changeTx{Tx{View{c: c, s: s}}}); err != nil || restricts {
+				return err
+			}
+			// What changes nothing needs no room: the answer to a repeated request.
+			if after, err := changes(c); err != nil || after == before {
+				return err
+			}
+			if noReserve != nil {
+				return fmt.Errorf("%w: the reserve: %w", ErrFull, noReserve)
+			}
+			return s.leavesReserve(c)
+		})
+	}
+	err := run()
+	if restricts && sqlitefile.IsFull(err) {
+		if err := s.folder.dropReserve(); err != nil {
+			return err
+		}
+		err = run()
+	}
+	if err == nil && restricts {
+		s.oldLog.Store(true)
+	}
+	return refused(err)
+}
+
+// changes counts the rows that the connection has changed since it was opened.
+func changes(c sqlitefile.Conn) (n int64, err error) {
+	err = c.Query("SELECT total_changes()", nil, func(r sqlitefile.Row) error { n = r.Int64(0); return nil })
+	return n, err
+}
+
+// leavesReserve refuses a transaction that would use pages of the reserve. Pages that a
+// purge has left free count as room.
+func (s *Store) leavesReserve(c sqlitefile.Conn) error {
+	var pages int64
+	for pragma, sign := range map[string]int64{"page_count": 1, "freelist_count": -1} {
+		if err := c.Query("PRAGMA "+pragma, nil, func(r sqlitefile.Row) error { pages += sign * r.Int64(0); return nil }); err != nil {
+			return err
+		}
+	}
+	if pages > (s.limit-s.spare)/pageSize {
+		return ErrFull
+	}
+	return nil
+}
+
+// emptyLog brings the write-ahead log into the file and cuts it to nothing, when it may
+// hold purged text. While somebody reads or the disk is full it cannot; then the end of
+// that reader, the next write, Close and the next start try again.
+func (s *Store) emptyLog() {
+	if !s.oldLog.Load() {
+		return
+	}
+	_ = s.w.Query("PRAGMA wal_checkpoint(TRUNCATE)", nil, func(r sqlitefile.Row) error {
+		s.oldLog.Store(r.Int64(0) != 0)
+		return nil
+	})
+}
+
+// Changes is the way to change links and to remove and purge people. Only change.Actions
+// uses it, so that each change has its receipt.
+func (s *Store) Changes() change.Store { return changeStore{s} }
+
+type changeStore struct{ s *Store }
+
+func (c changeStore) Change(ctx context.Context, restricts bool, fn func(change.Tx) error) error {
+	return c.s.write(ctx, restricts, func(tx changeTx) error { return fn(tx) })
+}

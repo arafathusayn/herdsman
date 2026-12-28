@@ -96,6 +96,22 @@ func checkPragmas(c Conn, m Mode) error {
 	return nil
 }
 
+// setCache gives c the cache that s asks for, and reads it back.
+func setCache(c Conn, s Schema) error {
+	if s.CacheKiB == 0 {
+		return nil
+	}
+	want, got := int64(-s.CacheKiB), int64(0)
+	if _, err := c.Exec(fmt.Sprintf("PRAGMA cache_size = %d", want)); err != nil {
+		return fmt.Errorf("store: pragma cache_size: %w", err)
+	}
+	err := c.Query("PRAGMA cache_size", nil, func(r Row) error { got = r.Int64(0); return nil })
+	if err != nil || want >= 0 || got != want {
+		return fmt.Errorf("store: pragma cache_size reads %d, want %d (%v)", got, want, err)
+	}
+	return nil
+}
+
 // Open opens path as the writer or a reader of a database of schema s. The
 // folder must be mode 700 and the file (and its -wal and -shm, when
 // present) a regular file of mode 600, owned by this user, never a link,
@@ -106,6 +122,10 @@ func checkPragmas(c Conn, m Mode) error {
 // checks an existing file's schema through such a reader, so a file it
 // will not use is never changed; then every pragma is set and read back
 // and the writer migrates the schema, a reader checks it (section 1).
+//
+// Only one process may open a writer at a time while a migration can be due:
+// the caller holds a lock of its own around Open and DropBackups. The name of
+// the file ends in .db, or IsBackup does not know its copies.
 func Open(path string, m Mode, s Schema) (Conn, error) {
 	if !filepath.IsAbs(path) {
 		return nil, fmt.Errorf("store: %q is not absolute", path)
@@ -118,7 +138,7 @@ func Open(path string, m Mode, s Schema) (Conn, error) {
 		return nil, err
 	}
 	openMu.Lock()
-	f, release, err := keepOpen(path, m == Writer)
+	f, release, err := keepOpen(path, m == Writer && !s.Existing)
 	if err != nil {
 		openMu.Unlock()
 		return nil, err
@@ -131,7 +151,9 @@ func Open(path string, m Mode, s Schema) (Conn, error) {
 	}
 	// The schema is checked before any other statement: the writer
 	// migrates to this binary's version, a reader refuses any other.
-	if m == Writer {
+	if err = setCache(c, s); err != nil {
+		// refused below
+	} else if m == Writer {
 		err = migrate(c, path, s)
 	} else {
 		_, err = checkSchema(c, Reader, s, newest)
@@ -165,11 +187,17 @@ func openChecked(path string, m Mode, s Schema, newest int, f *os.File) (Conn, e
 			return nil, fmt.Errorf("store: %s is missing; a reader never creates it (%s)", missingSide(path), s.Remedy)
 		}
 	}
+	if s.Existing && h.empty {
+		return nil, fmt.Errorf("store: %s: %w", path, ErrSchemaNone)
+	}
 	if m == Writer && !h.empty {
 		if !readable {
 			// No side files to read through: the header decides alone.
 			if h.userVersion < 0 {
 				return nil, fmt.Errorf("store: %w: user_version %d", ErrSchemaCorrupt, h.userVersion)
+			}
+			if s.Existing && h.userVersion == 0 {
+				return nil, fmt.Errorf("store: %s: %w", path, ErrSchemaNone)
 			}
 			if int(h.userVersion) > newest {
 				return nil, fmt.Errorf("store: %w: schema %d is newer than this herdsman (%d); install a newer herdsman", ErrSchemaNewer, h.userVersion, newest)
