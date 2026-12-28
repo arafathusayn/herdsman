@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,7 +22,13 @@ import (
 // fixed number, below the ports that systems hand out by themselves.
 const DefaultUsageReceiverPort = 14318
 
-const usageSection = "usage"
+const (
+	usageSection = "usage"
+	usageOrgs    = "orgs"
+)
+
+// usageOrgName keeps a name to what needs no quoting anywhere it is shown.
+var usageOrgName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
 
 var usageServices = []string{"claude", "codex", "antigravity"}
 
@@ -88,7 +95,11 @@ func namesUsageSecret(parts []string) bool {
 	if at < 0 {
 		return false
 	}
-	return slices.ContainsFunc(parts[at+1:], func(part string) bool {
+	parts = parts[at+1:]
+	if len(parts) > 1 && canonicalKey(strings.ToLower(parts[0])) == usageOrgs {
+		parts = parts[2:] // The name of an organisation is its own.
+	}
+	return slices.ContainsFunc(parts, func(part string) bool {
 		part = strings.ToLower(part)
 		return slices.ContainsFunc([]string{"secret", "password", "token", "key"}, func(word string) bool { return strings.Contains(part, word) })
 	})
@@ -105,9 +116,30 @@ func checkUsage(layer *tree.Node) error {
 	if !ok || section.Kind != tree.Table {
 		return nil // Binding reports the wrong type.
 	}
-	for _, name := range section.Keys() {
-		value, _ := section.Get(name)
-		key := joinKey(usageSection, name)
+	if err := checkUsageTable(usageSection, section); err != nil {
+		return err
+	}
+	orgs, ok := section.Get(usageOrgs)
+	if !ok || orgs.Kind != tree.Table {
+		return nil
+	}
+	for _, name := range orgs.Keys() {
+		if !usageOrgName.MatchString(name) {
+			return fmt.Errorf("%s: an organisation's name has at most 40 small letters, digits and dashes, and begins with a letter or a digit", joinKey(usageSection, usageOrgs))
+		}
+		if org, _ := orgs.Get(name); org.Kind == tree.Table {
+			if err := checkUsageTable(joinKey(joinKey(usageSection, usageOrgs), name), org); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func checkUsageTable(prefix string, table *tree.Node) error {
+	for _, name := range table.Keys() {
+		value, _ := table.Get(name)
+		key := joinKey(prefix, name)
 		if problem := usageProblem(name, value); problem != "" {
 			return fmt.Errorf("%s: %s", key, problem)
 		}
@@ -131,7 +163,9 @@ func checkUsage(layer *tree.Node) error {
 // type is left to binding, which reports it.
 func usageProblem(name string, value *tree.Node) string {
 	switch name {
-	case "endpoint", "issuer":
+	case "endpoints":
+		return eachText(value, func(address string) string { return addressProblem(address, true) })
+	case "issuer":
 		if value.Kind == tree.String {
 			return addressProblem(value.Str, true)
 		}

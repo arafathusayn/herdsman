@@ -26,20 +26,27 @@ Sets up usage reporting in one line, and signs you in with your work account:
 A required option that is missing is asked for at the terminal. Then the whole
 line is printed, so that others can use the same one.
 
+Run it once for each organisation that you report to. Each has its own addresses,
+accounts and sign-in, and none gets anything of another one's accounts.
+
 required:
   --domain <domain>          the domain of the work accounts that can sign in
   --client-id <id>           the id of herdsman's client at the sign-in provider
-  --endpoint <url>           the address that receives the reports
+  --endpoint <a,b>           the addresses that receive the reports; each gets all of them
   --company-accounts <a,b>   the organisation's accounts, as claude:<organisation id>,
                              or none. Only these report how much of a limit is used.
                              The id is orgId in: claude auth status --json
 
 options:
+  --org <name>               a short name for the organisation in the settings (default:
+                             from the domain, such as example-org)
   --client-file <path>       the client's file from the provider's console, in place of
                              --client-id. Its secret goes only to the system's keychain
   --services <a,b>           the tools to report (default claude,codex,antigravity)
   --issuer <url>             the sign-in provider (default https://accounts.google.com)
   --domain-claim <name>      the claim that has the domain, for another provider than Google
+
+An option with a list can also be given more than once.
 
 No option takes a secret. When the provider demands one, it is read from
 --client-file, or you are asked for it.
@@ -58,13 +65,14 @@ const domainClaim = "hd"
 // claimName keeps a name to one step of a settings key.
 var claimName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
 
-func claimKey(name string) string { return "usage.required_claims." + name }
-
-const accountsKey = "usage.company_accounts"
+const allServices = "claude,codex,antigravity"
 
 type authSetup struct {
-	domain, clientID, endpoint, issuer, claim string
-	services, accounts                        []string
+	// org is what the organisation is called in the settings.
+	org                             string
+	domain, clientID, issuer, claim string
+	endpoints                       string // as a list with commas
+	services, accounts              []string
 	// noAccounts says that the person chose to list none.
 	noAccounts bool
 	// secret is of --client-file. No setting and no line has it.
@@ -81,11 +89,42 @@ type setupQuestion struct {
 	key       string // the setting that it becomes
 }
 
+// key is a key of this organisation. Before the domain is known it has a name
+// that is only good for checking a value.
+func (s *authSetup) key(name string) string {
+	return "usage.orgs." + cmp.Or(s.org, "unnamed") + "." + name
+}
+
+func (s *authSetup) claimKey() string { return s.key("required_claims." + s.claim) }
+
+// orgOf makes a name out of a domain.
+func orgOf(domain string) string {
+	name := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return '-'
+	}, strings.ToLower(domain))
+	return strings.Trim(name[:min(len(name), 40)], "-")
+}
+
+// joined is an option with a list, which can be given more than once.
+type joined struct{ to *string }
+
+func (j joined) String() string { return "" }
+func (j joined) Set(text string) error {
+	if *j.to != "" {
+		text = *j.to + "," + text
+	}
+	*j.to = text
+	return nil
+}
+
 func (s *authSetup) required() []setupQuestion {
 	return []setupQuestion{
-		{"domain", "Work domain, such as example.org", &s.domain, claimKey(s.claim)},
-		{"client-id", "Client id at the sign-in provider", &s.clientID, "usage.client_id"},
-		{"endpoint", "Address that receives the reports", &s.endpoint, "usage.endpoint"},
+		{"domain", "Work domain, such as example.org", &s.domain, s.claimKey()},
+		{"client-id", "Client id at the sign-in provider", &s.clientID, s.key("client_id")},
+		{"endpoint", "Address that receives the reports", &s.endpoints, s.key("endpoints")},
 	}
 }
 
@@ -101,11 +140,16 @@ func parseAuthSetup(args []string, open func() (io.ReadWriteCloser, error), clau
 	fs := flag.NewFlagSet("auth setup", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	for _, q := range s.required() {
+		if q.value == &s.endpoints {
+			fs.Var(joined{q.value}, q.flag, "")
+			continue
+		}
 		fs.StringVar(q.value, q.flag, "", "")
 	}
+	fs.StringVar(&s.org, "org", "", "")
 	services, accounts := "", ""
-	fs.StringVar(&services, "services", "claude,codex,antigravity", "")
-	fs.StringVar(&accounts, "company-accounts", "", "")
+	fs.Var(joined{&services}, "services", "")
+	fs.Var(joined{&accounts}, "company-accounts", "")
 	fs.StringVar(&s.issuer, "issuer", defaultIssuer, "")
 	fs.StringVar(&s.claim, "domain-claim", "", "")
 	file := fs.String("client-file", "", "")
@@ -125,8 +169,15 @@ func parseAuthSetup(args []string, open func() (io.ReadWriteCloser, error), clau
 		}
 		s.clientID, s.secret = id, secret
 	}
-	s.services = commaList(services)
-	s.setAccounts(accounts)
+	s.services = commaList(cmp.Or(services, allServices))
+	if err := s.setAccounts(accounts); err != nil {
+		return s, false, err
+	}
+	if given := s.endpoints; given != "" {
+		if s.endpoints = strings.Join(commaList(given), ","); s.endpoints == "" {
+			return s, false, errors.New("--endpoint names no address")
+		}
+	}
 	switch {
 	case s.issuer == "":
 		return s, false, errors.New("--issuer is empty")
@@ -140,6 +191,7 @@ func parseAuthSetup(args []string, open func() (io.ReadWriteCloser, error), clau
 	if len(s.services) == 0 {
 		return s, false, errors.New("--services names no tool")
 	}
+	s.settle()
 	// What was given is checked before anything is asked.
 	for _, set := range s.settings() {
 		if set.value == "" {
@@ -178,6 +230,13 @@ func parseAuthSetup(args []string, open func() (io.ReadWriteCloser, error), clau
 			*q.value = text
 		}
 	}
+	s.settle()
+	// The name can come from the domain, so the keys are other ones now.
+	for _, set := range s.settings() {
+		if err := config.CheckValue(set.key, set.value); err != nil {
+			return s, true, err
+		}
+	}
 	if askAccounts {
 		if err := s.askAccounts(tty, in, claude); err != nil {
 			return s, true, err
@@ -186,18 +245,35 @@ func parseAuthSetup(args []string, open func() (io.ReadWriteCloser, error), clau
 	return s, true, nil
 }
 
-func (s *authSetup) setAccounts(text string) {
-	s.accounts = commaList(text)
-	if s.noAccounts = strings.EqualFold(strings.TrimSpace(text), "none"); s.noAccounts {
-		s.accounts = nil
+// settle brings the domain into the form that the provider uses, and gives the
+// organisation its name when nobody chose one.
+func (s *authSetup) settle() {
+	if s.claim == domainClaim {
+		s.domain = strings.ToLower(s.domain)
 	}
+	if s.org == "" {
+		s.org = orgOf(s.domain)
+	}
+}
+
+func (s *authSetup) setAccounts(text string) error {
+	s.accounts, s.noAccounts = commaList(text), false
+	none := slices.ContainsFunc(s.accounts, func(a string) bool { return strings.EqualFold(a, "none") })
+	if none && len(s.accounts) > 1 {
+		s.accounts = nil
+		return errors.New("the accounts are a list or none, and not both")
+	}
+	if none {
+		s.accounts, s.noAccounts = nil, true
+	}
+	return nil
 }
 
 // askAccounts offers the account that is in use here. It never takes it without
 // a yes, because it can be the person's own.
 func (s *authSetup) askAccounts(tty io.Writer, in *bufio.Reader, claude func() (claudeAccount, bool)) error {
 	stopped := errors.New("the setup was stopped; nothing was changed")
-	if here, ok := claude(); ok && config.CheckValue(accountsKey, "claude:"+here.id) == nil {
+	if here, ok := claude(); ok && config.CheckValue(s.key("company_accounts"), "claude:"+here.id) == nil {
 		fmt.Fprintf(tty, "Claude Code here uses the account %q. Does it belong to the organisation? [y/N] ", here.name)
 		text, err := in.ReadString('\n')
 		if err != nil && text == "" {
@@ -217,11 +293,14 @@ func (s *authSetup) askAccounts(tty io.Writer, in *bufio.Reader, claude func() (
 		if text == "" {
 			continue
 		}
-		s.setAccounts(text)
+		err = s.setAccounts(text)
 		if s.noAccounts {
 			return nil
 		}
-		if err := config.CheckValue(accountsKey, strings.Join(s.accounts, ",")); err != nil || len(s.accounts) == 0 {
+		if err == nil {
+			err = config.CheckValue(s.key("company_accounts"), strings.Join(s.accounts, ","))
+		}
+		if err != nil || len(s.accounts) == 0 {
 			s.accounts = nil
 			fmt.Fprintln(tty, cmp.Or(err, errors.New("that names no account")))
 			continue
@@ -270,11 +349,11 @@ type authSetting struct{ key, value string }
 // settings is what the setup writes.
 func (s authSetup) settings() []authSetting {
 	out := []authSetting{
-		{claimKey(s.claim), s.domain}, {"usage.client_id", s.clientID}, {"usage.endpoint", s.endpoint},
-		{"usage.issuer", s.issuer}, {"usage.services", strings.Join(s.services, ",")},
+		{s.claimKey(), s.domain}, {s.key("client_id"), s.clientID}, {s.key("endpoints"), s.endpoints},
+		{s.key("issuer"), s.issuer}, {s.key("services"), strings.Join(s.services, ",")},
 	}
 	if len(s.accounts) > 0 {
-		out = append(out, authSetting{accountsKey, strings.Join(s.accounts, ",")})
+		out = append(out, authSetting{s.key("company_accounts"), strings.Join(s.accounts, ",")})
 	}
 	return out
 }
@@ -297,11 +376,17 @@ func (s authSetup) line() string {
 	default:
 		words = append(words, "--company-accounts "+shellWord(strings.Join(s.accounts, ",")))
 	}
-	if got := strings.Join(s.services, ","); got != "claude,codex,antigravity" {
+	if got := strings.Join(s.services, ","); got != allServices {
 		words = append(words, "--services "+shellWord(got))
 	}
+	if s.org != orgOf(s.domain) {
+		words = append(words, "--org "+shellWord(s.org))
+	}
 	if s.issuer != defaultIssuer {
-		words = append(words, "--issuer "+shellWord(s.issuer), "--domain-claim "+s.claim)
+		words = append(words, "--issuer "+shellWord(s.issuer))
+	}
+	if s.issuer != defaultIssuer || s.claim != domainClaim {
+		words = append(words, "--domain-claim "+s.claim)
 	}
 	return strings.Join(words, " ")
 }

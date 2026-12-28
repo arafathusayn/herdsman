@@ -126,6 +126,7 @@ func (d *Daemon) rpcProcedures() []rpc.Procedure {
 		rpc.Unary(daemonv1.RuntimeServiceName, "Read", runtimes.Read),
 		rpc.Unary(daemonv1.AuthServiceName, "BeginLogin", auth.BeginLogin),
 		rpc.Unary(daemonv1.AuthServiceName, "FinishLogin", auth.FinishLogin),
+		rpc.Unary(daemonv1.AuthServiceName, "CancelLogin", auth.CancelLogin),
 		rpc.Unary(daemonv1.AuthServiceName, "Status", auth.Status),
 		rpc.Unary(daemonv1.AuthServiceName, "Logout", auth.Logout),
 	}...)

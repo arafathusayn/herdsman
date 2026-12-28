@@ -29,6 +29,9 @@ func New(outbox Outbox, tools map[string]Tool, rules func() Rules, now func() ti
 	return &Tracker{outbox: outbox, tools: tools, rules: rules, now: now, sessions: map[[sha256.Size]byte]*session{}}
 }
 
+// Reports says whether the owner's settings report a service.
+func (t *Tracker) Reports(service string) bool { return t.rules().reports(service) }
+
 // Begin starts to track a session. It returns the secret that its messages come
 // with, and reports that the person was active today.
 func (t *Tracker) Begin(service string) (secret string, err error) {

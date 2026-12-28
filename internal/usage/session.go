@@ -96,7 +96,7 @@ func (s *session) read(report Report, rules Rules, now time.Time) []use {
 	s.hold(report, now)
 	personal := func(numbers []Number) (out []use) {
 		for _, n := range numbers {
-			if s.tool.NamesAccount() && (n.Account == "" || rules.company(s.service, n.Account)) {
+			if s.tool.NamesAccount() && (n.Account == "" || rules.company(s.service, n.Account) || rules.others(s.service, n.Account)) {
 				continue
 			}
 			at := n.End

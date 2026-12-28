@@ -140,7 +140,7 @@ type Daemon struct {
 	notices *notice.Service // the notices of herdr-core executions
 	worker  *workerServer   // the worker socket, which serves only notices
 	usage   usageReceiver   // the port that the agents' tools report their use to
-	auth    signIn
+	auth    signIns
 
 	hub  *eventHub     // the topics the event stream and long poll read
 	view *registryView // publishes the routes into hub
@@ -462,7 +462,7 @@ func (d *Daemon) Start() (err error) {
 	}
 	d.sweepUsageFiles()
 	d.checkUsage()
-	go d.tidySignIn()
+	d.auth.tidying.Go(d.tidySignIns)
 	return nil
 }
 
@@ -514,6 +514,7 @@ func (d *Daemon) unwindStart() {
 		d.worker = nil
 	}
 	d.stopCore()
+	d.stopAuth()
 	d.usage.stop()
 	d.closeOps()
 	d.closeStateLock()
@@ -581,6 +582,7 @@ func (d *Daemon) Stop(reason string) {
 		}
 		_ = os.Remove(SocketPath(d.cfg.PrivateHome))
 		d.stopCore()
+		d.stopAuth()
 		d.usage.stop()
 		d.closeOps()
 		d.closeStateLock()

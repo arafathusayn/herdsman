@@ -32,19 +32,21 @@ func TestAuthServiceConformance(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			switch state := status.Msg.GetState(); state {
-			case "signed_out":
-				if status.Msg.GetEmail() != "" {
-					t.Error("nobody has an email")
+			for _, s := range status.Msg.GetSignIns() {
+				switch s.GetState() {
+				case "signed_in", "ended", "not_set_up":
+				case "signed_out":
+					if s.GetEmail() != "" {
+						t.Error("nobody has an email")
+					}
+				default:
+					t.Errorf("state %q", s.GetState())
 				}
-			case "signed_in", "ended":
-				t.Skip("somebody uses this daemon")
-			default:
-				t.Errorf("state %q", state)
 			}
 			_, err = connect.NewClient[daemonv1.AuthServiceFinishLoginRequest, daemonv1.AuthServiceFinishLoginResponse](hc, at+"FinishLogin", options...).
 				CallUnary(ctx, connect.NewRequest(&daemonv1.AuthServiceFinishLoginRequest{Attempt: "unknown"}))
-			if connect.CodeOf(err) != connect.CodeAborted {
+			// Through herdsman web nobody signs in at all.
+			if code := connect.CodeOf(err); code != connect.CodeAborted && code != connect.CodePermissionDenied {
 				t.Errorf("an unknown sign-in: %v", err)
 			}
 		})

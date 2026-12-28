@@ -42,11 +42,31 @@ func freePort(t *testing.T) int {
 	return free.Addr().(*net.TCPAddr).Port
 }
 
+// usageOrg is an organisation that reports go to.
+func usageOrg(services ...string) *configv1.UsageOrg {
+	issuer, client := "https://id.example", "herdsman"
+	return &configv1.UsageOrg{Endpoints: []string{"https://a.example", "https://b.example"}, Services: services, CompanyAccounts: []string{"claude:org"},
+		Issuer: &issuer, ClientId: &client, RequiredClaims: map[string]string{"hd": "example.org"}}
+}
+
+// signInFor signs somebody in as a sign-in would.
+func signInFor(t testing.TB, d *Daemon, name string, org *configv1.UsageOrg, subject string) {
+	t.Helper()
+	p, err := d.providerOf(org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SignInUsage(d.acctDB, name, store.UsagePerson{Issuer: p.Issuer, Subject: subject, Email: "signed-in@example.com", Client: p.Client(), SignedIn: d.now()}); err != nil {
+		t.Fatal(err)
+	}
+	d.checkUsage()
+}
+
 func newUsageHarness(t *testing.T) *usageHarness {
 	t.Helper()
 	u := &usageHarness{port: freePort(t)}
 	enabled, port := true, int32(u.port)
-	u.settings = &configv1.Usage{Enabled: &enabled, ReceiverPort: &port, Services: []string{"claude", "codex", "antigravity"}, CompanyAccounts: []string{"claude:org"}}
+	u.settings = &configv1.Usage{Enabled: &enabled, ReceiverPort: &port, Orgs: map[string]*configv1.UsageOrg{"acme": usageOrg("claude", "codex", "antigravity")}}
 	u.harness = newAccountHarnessWith(t, func(_ string, cfg *Config) {
 		cfg.Log = func(line string) {
 			u.mu.Lock()
@@ -64,10 +84,7 @@ func newUsageHarness(t *testing.T) *usageHarness {
 
 func (u *usageHarness) signIn(subject string) {
 	u.t.Helper()
-	if err := store.SignInUsage(u.d.acctDB, store.UsagePerson{Issuer: "https://id.example", Subject: subject, Email: "signed-in@example.com", SignedIn: u.clock.Now()}); err != nil {
-		u.t.Fatal(err)
-	}
-	u.d.checkUsage()
+	signInFor(u.t, u.d, "acme", usageOrg(), subject)
 }
 
 func (u *usageHarness) open() bool {
@@ -87,7 +104,7 @@ func (u *usageHarness) logged() string {
 
 func (u *usageHarness) begin(service string) string {
 	u.t.Helper()
-	secret, err := u.d.usage.tracker.Begin(service)
+	secret, err := u.d.usage.group.Begin(service)
 	if err != nil {
 		u.t.Fatal(err)
 	}
@@ -112,7 +129,7 @@ func (u *usageHarness) post(secret, path string, body []byte) int {
 
 func (u *usageHarness) waiting() (out []outbox.Body, raw string) {
 	u.t.Helper()
-	events, err := store.NextUsageEvents(u.d.acctDB, 100)
+	events, err := store.NextUsageEvents(u.d.acctDB, store.UsageQueue{Org: "acme", Endpoint: "https://a.example"}, 100)
 	if err != nil {
 		u.t.Fatal(err)
 	}
@@ -152,7 +169,7 @@ func TestUsagePortIsOpenOnlyWhenItIsWanted(t *testing.T) {
 		t.Error("the session did not live on")
 	}
 
-	if err := store.SignOutUsage(u.d.acctDB); err != nil {
+	if err := store.SignOutUsage(u.d.acctDB, "acme"); err != nil {
 		t.Fatal(err)
 	}
 	u.d.checkUsage()
@@ -197,7 +214,7 @@ func TestUsageKeepsNothingPrivate(t *testing.T) {
 	u := newUsageHarness(t)
 	u.signIn("ada")
 	for _, service := range []string{"claude", "antigravity"} {
-		if err := store.SetUsagePersonal(u.d.acctDB, service, true); err != nil {
+		if err := store.SetUsagePersonal(u.d.acctDB, "acme", service, true); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -277,7 +294,7 @@ func TestUsageKeepsNothingPrivate(t *testing.T) {
 		}
 	}
 	// A leak on purpose shows that the search finds one in each place.
-	if err := store.PutUsageEvent(u.d.acctDB, "leak", []byte(`{"name":"`+marker+`"}`)); err != nil {
+	if err := store.PutUsageEvent(u.d.acctDB, store.UsageQueue{Org: "acme", Endpoint: "https://a.example"}, "leak", []byte(`{"name":"`+marker+`"}`)); err != nil {
 		t.Fatal(err)
 	}
 	u.d.logf("%s", marker)
@@ -291,7 +308,7 @@ func TestUsageKeepsNothingPrivate(t *testing.T) {
 func TestUsageThatIsSwitchedOffMeanwhile(t *testing.T) {
 	u := newUsageHarness(t)
 	u.signIn("ada")
-	if err := store.SetUsagePersonal(u.d.acctDB, "claude", true); err != nil {
+	if err := store.SetUsagePersonal(u.d.acctDB, "acme", "claude", true); err != nil {
 		t.Fatal(err)
 	}
 	secret, now := u.begin("claude"), u.clock.Now()
@@ -307,7 +324,7 @@ func TestUsageThatIsSwitchedOffMeanwhile(t *testing.T) {
 	}
 	u.mu.Lock()
 	off := false
-	u.settings = &configv1.Usage{Enabled: &off, Services: u.settings.Services, ReceiverPort: u.settings.ReceiverPort}
+	u.settings = &configv1.Usage{Enabled: &off, Orgs: u.settings.Orgs, ReceiverPort: u.settings.ReceiverPort}
 	u.mu.Unlock()
 	checked := make(chan struct{})
 	go func() { u.d.checkUsage(); close(checked) }()
@@ -319,4 +336,70 @@ func TestUsageThatIsSwitchedOffMeanwhile(t *testing.T) {
 	if _, bodies := u.waiting(); strings.Contains(bodies, "tokens") {
 		t.Errorf("waiting: %s", bodies)
 	}
+}
+
+// Each organisation gets its own accounts, at each of its addresses. A sign-in
+// that ended stops new reports and keeps what waits.
+func TestUsageForTwoOrganisations(t *testing.T) {
+	u := newUsageHarness(t)
+	other := usageOrg("claude")
+	other.Endpoints, other.CompanyAccounts = []string{"https://other.example"}, []string{"claude:theirs", "claude:theirs-too"}
+	u.mu.Lock()
+	u.settings = &configv1.Usage{Enabled: u.settings.Enabled, ReceiverPort: u.settings.ReceiverPort, Orgs: map[string]*configv1.UsageOrg{"acme": u.settings.Orgs["acme"], "other": other}}
+	u.mu.Unlock()
+	u.signIn("ada")
+	signInFor(t, u.d, "other", other, "ada-there")
+	secret, at := u.begin("claude"), u.clock.Now()
+	report := func(account string) {
+		t.Helper()
+		u.clock.Add(time.Second)
+		at = u.clock.Now()
+		if got := u.post(secret, "line", usagetest.ClaudeLine(account, 42, at.Add(time.Hour))); got != http.StatusOK {
+			t.Fatal(got)
+		}
+		if got := u.post(secret, "v1/metrics", usagetest.Claude(usagetest.Point{Session: account, Account: account, Kind: "input", Count: 1, Start: at, End: at.Add(time.Millisecond)})); got != http.StatusOK {
+			t.Fatal(got)
+		}
+	}
+	limits := func(org, endpoint string) (n int) {
+		t.Helper()
+		events, err := store.NextUsageEvents(u.d.acctDB, store.UsageQueue{Org: org, Endpoint: endpoint}, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range events {
+			n += strings.Count(string(e.Body), `"name":"herdsman.usage.limit"`)
+		}
+		return n
+	}
+	want := func(when string, a, b, there int) {
+		t.Helper()
+		if x, y, z := limits("acme", "https://a.example"), limits("acme", "https://b.example"), limits("other", "https://other.example"); x != a || y != b || z != there {
+			t.Errorf("%s: %d, %d and %d limits; want %d, %d and %d", when, x, y, z, a, b, there)
+		}
+	}
+	for _, account := range []string{"org", "theirs", "theirs-too"} {
+		report(account)
+	}
+	want("both", 1, 1, 2)
+
+	if err := store.EndUsage(u.d.acctDB, "other"); err != nil {
+		t.Fatal(err)
+	}
+	u.d.checkUsage()
+	report("theirs")
+	want("after the end of one", 1, 1, 2)
+
+	// Other settings: the person signed in for something else.
+	client := "another"
+	changed := usageOrg("claude")
+	changed.ClientId = &client
+	u.mu.Lock()
+	u.settings = &configv1.Usage{Enabled: u.settings.Enabled, ReceiverPort: u.settings.ReceiverPort, Orgs: map[string]*configv1.UsageOrg{"acme": changed}}
+	u.mu.Unlock()
+	u.d.checkUsage()
+	if u.open() {
+		t.Error("open although nobody signed in for these settings")
+	}
+	want("after a change", 1, 1, 2)
 }

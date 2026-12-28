@@ -123,6 +123,7 @@ var peopleOnlyMethods = map[protoreflect.FullName]bool{
 	// Who a person is at work, and whether they report, is theirs to say.
 	"herdsman.daemon.v1.AuthService.BeginLogin":  true,
 	"herdsman.daemon.v1.AuthService.FinishLogin": true,
+	"herdsman.daemon.v1.AuthService.CancelLogin": true,
 	"herdsman.daemon.v1.AuthService.Status":      true,
 	"herdsman.daemon.v1.AuthService.Logout":      true,
 }

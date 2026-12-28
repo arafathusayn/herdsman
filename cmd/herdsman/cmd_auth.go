@@ -21,12 +21,13 @@ import (
 )
 
 const authHelp = `usage: herdsman auth setup --domain <domain> --client-id <id> --endpoint <url> --company-accounts <a,b> [options]
-       herdsman auth login [--client-file <path>]
+       herdsman auth login [--org <name>] [--client-file <path>]
        herdsman auth status [--json]
-       herdsman auth logout
+       herdsman auth logout [--org <name>]
 
 Signs you in with your work account, for an organisation that wants to see how
-herdsman is used. Everything else in herdsman works without it.
+herdsman is used. There can be more than one, each with its own sign-in.
+Everything else in herdsman works without it.
 
   setup   sets up usage reporting in one line and signs you in
   login   signs you in again, with the settings that are there
@@ -35,16 +36,17 @@ herdsman is used. Everything else in herdsman works without it.
 
 exit codes:
   0  done
-  1  it did not work; the message says why. For status: nobody is signed in
+  1  it did not work; the message says why. For status: a sign-in is missing
   2  bad usage
 `
 
-const authLoginHelp = `usage: herdsman auth login [--client-file <path>]
+const authLoginHelp = `usage: herdsman auth login [--org <name>] [--client-file <path>]
 
 Opens your browser at the provider that the settings name, and waits until you
 have signed in, for five minutes at most. --client-file names the client's file
 from the provider's console, for a provider that demands the client's secret.
-Without it you are asked for the secret, and only then.
+Without it you are asked for the secret, and only then. --org says which
+organisation, when the settings have more than one.
 
 exit codes:
   0  signed in
@@ -54,18 +56,19 @@ exit codes:
 
 const authStatusHelp = `usage: herdsman auth status [--json]
 
-Says who is signed in.
+Says who is signed in, for each organisation.
 
 exit codes:
-  0  somebody is signed in
-  1  nobody is, or has to sign in again, or the daemon is not running
+  0  somebody is signed in for every organisation
+  1  a sign-in is missing or has ended, or the daemon is not running
   2  bad usage
 `
 
-const authLogoutHelp = `usage: herdsman auth logout
+const authLogoutHelp = `usage: herdsman auth logout [--org <name>]
 
 Signs you out on this machine and at the provider, and deletes the reports that
-wait to be sent.
+wait to be sent to that organisation. --org says which one, when there is more
+than one.
 
 exit codes:
   0  signed out
@@ -77,9 +80,7 @@ func init() {
 	register(command{name: "auth", summary: "Set up usage reporting and sign in with a work account.", help: authHelp,
 		subHelp: map[string]string{"setup": authSetupHelp, "login": authLoginHelp, "status": authStatusHelp, "logout": authLogoutHelp},
 		run: func(args []string, _ io.Reader, stdout, stderr io.Writer) int {
-			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-			defer stop()
-			return systemAuth().run(ctx, args, stdout, stderr)
+			return systemAuth().run(context.Background(), args, stdout, stderr)
 		}})
 }
 
@@ -88,7 +89,7 @@ type authCLI struct {
 	dial   func() (daemonv1.AuthService, func(), error)
 	tty    func() (io.ReadWriteCloser, error)
 	browse func(address string)
-	secret func() (string, error)
+	secret func(ctx context.Context) (string, error)
 	claude func() (claudeAccount, bool)
 	file   func() (string, error) // the person's own settings
 }
@@ -116,21 +117,23 @@ func (a authCLI) run(ctx context.Context, args []string, stdout, stderr io.Write
 		verb, args = args[0], args[1:]
 	}
 	saved := false
+	at := &daemonv1.AuthServiceBeginLoginRequest{}
 	fail := func(err error) int {
 		fmt.Fprintf(stderr, "herdsman auth %s: %v\n", verb, err)
 		if saved {
-			fmt.Fprintln(stderr, "The settings are saved, and nobody is signed in with them yet. Sign in with: herdsman auth login")
+			fmt.Fprintf(stderr, "The settings are saved, and nobody is signed in with them yet. Sign in with: herdsman auth login --org %s\n", at.Org)
 		}
 		return 1
 	}
 	asJSON := false
 	switch verb {
 	case "setup":
-		secret, code := a.setup(args, stdout, stderr)
+		s, code := a.setup(args, stdout, stderr)
 		if code != 0 {
 			return code
 		}
-		a.keep(secret)
+		a.keep(s.secret)
+		at.Org, at.ClientId, at.Issuer = s.org, s.clientID, s.issuer
 		saved = true
 		verb = "login"
 	case "login", "status", "logout":
@@ -143,21 +146,28 @@ func (a authCLI) run(ctx context.Context, args []string, stdout, stderr io.Write
 		case "login":
 			fs.StringVar(&file, "client-file", "", "")
 		}
+		if verb != "status" {
+			fs.StringVar(&at.Org, "org", "", "")
+		}
 		if fs.Parse(args) != nil || fs.NArg() > 0 {
 			fmt.Fprintf(stderr, "herdsman auth %s: it takes no such option; see herdsman auth %s --help\n", verb, verb)
 			return 2
 		}
 		if file != "" {
-			_, secret, err := readClientFile(file)
+			id, secret, err := readClientFile(file)
 			if err != nil {
 				return fail(err)
 			}
+			at.ClientId = id // The secret goes to no other client.
 			a.keep(secret)
 		}
 	default:
 		fmt.Fprint(stderr, authHelp)
 		return 2
 	}
+	// Only now: before this, an interrupt simply ends the command.
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	defer stop()
 	service, closeIt, err := a.dial()
 	if err != nil {
 		return fail(err)
@@ -171,17 +181,17 @@ func (a authCLI) run(ctx context.Context, args []string, stdout, stderr io.Write
 		}
 		return showAuthStatus(got, asJSON, stdout)
 	case "logout":
-		got, err := service.Logout(ctx, &daemonv1.AuthServiceLogoutRequest{})
+		got, err := service.Logout(ctx, &daemonv1.AuthServiceLogoutRequest{Org: at.Org})
 		if err != nil {
 			return fail(err)
 		}
-		fmt.Fprintln(stdout, "Signed out.")
+		fmt.Fprintf(stdout, "Signed out of %s.\n", got.GetOrg())
 		if got.GetWarning() != "" {
 			fmt.Fprintf(stderr, "herdsman auth logout: the provider was not told: %s\n", got.GetWarning())
 		}
 		return 0
 	}
-	email, err := a.login(ctx, service, stdout)
+	email, err := a.login(ctx, service, at, stdout)
 	if err != nil {
 		return fail(err)
 	}
@@ -192,17 +202,16 @@ func (a authCLI) run(ctx context.Context, args []string, stdout, stderr io.Write
 // keep answers a question for the client's secret with one that is known.
 func (a *authCLI) keep(secret string) {
 	if secret != "" {
-		a.secret = func() (string, error) { return secret, nil }
+		a.secret = func(context.Context) (string, error) { return secret, nil }
 	}
 }
 
-// setup writes the settings of the options. It returns the client's secret, if a
-// file had one.
-func (a authCLI) setup(args []string, stdout, stderr io.Writer) (secret string, code int) {
+// setup writes the settings of the options, for their organisation alone.
+func (a authCLI) setup(args []string, stdout, stderr io.Writer) (s authSetup, code int) {
 	s, asked, err := parseAuthSetup(args, a.tty, a.claude)
 	if err != nil {
 		fmt.Fprintf(stderr, "herdsman auth setup: %v\n", err)
-		return "", 2
+		return s, 2
 	}
 	path, err := a.file()
 	if err == nil {
@@ -210,30 +219,37 @@ func (a authCLI) setup(args []string, stdout, stderr io.Writer) (secret string, 
 		for _, v := range s.settings() {
 			set = append(set, config.KeyValue{Key: v.key, Value: v.value})
 		}
-		err = config.EditAll(path, []string{"usage.required_claims", accountsKey}, set)
+		err = config.EditAll(path, []string{s.key("required_claims"), s.key("company_accounts")}, set)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "herdsman auth setup: %v\n", err)
-		return "", 1
+		return s, 1
 	}
-	fmt.Fprintf(stdout, "Reports go to %s. The settings are in %s.\n", s.endpoint, path)
+	fmt.Fprintf(stdout, "Reports for %s go to %s. The settings are in %s.\n", s.org, strings.Join(commaList(s.endpoints), " and "), path)
 	if asked {
 		fmt.Fprintf(stdout, "The same in one line, for others too:\n  %s\n", s.line())
 	}
-	return s.secret, 0
+	return s, 0
 }
 
-func (a authCLI) login(ctx context.Context, service daemonv1.AuthService, stdout io.Writer) (string, error) {
-	began, err := service.BeginLogin(ctx, &daemonv1.AuthServiceBeginLoginRequest{})
+func (a authCLI) login(ctx context.Context, service daemonv1.AuthService, at *daemonv1.AuthServiceBeginLoginRequest, stdout io.Writer) (email string, err error) {
+	began, err := service.BeginLogin(ctx, at)
 	if err != nil {
 		return "", err
 	}
+	defer func() {
+		if err != nil { // Nobody finishes it any more, so its port closes now.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_, _ = service.CancelLogin(ctx, &daemonv1.AuthServiceCancelLoginRequest{Attempt: began.GetAttempt()})
+		}
+	}()
 	fmt.Fprintf(stdout, "Sign in in your browser. If none opens, go to:\n  %s\n", began.GetAddress())
 	a.browse(began.GetAddress())
 	req := &daemonv1.AuthServiceFinishLoginRequest{Attempt: began.GetAttempt()}
 	got, err := service.FinishLogin(ctx, req)
 	if err == nil && got.GetNeedsClientSecret() {
-		if req.ClientSecret, err = a.secret(); err != nil {
+		if req.ClientSecret, err = a.secret(ctx); err != nil {
 			return "", err
 		}
 		got, err = service.FinishLogin(ctx, req)
@@ -242,42 +258,77 @@ func (a authCLI) login(ctx context.Context, service daemonv1.AuthService, stdout
 }
 
 func showAuthStatus(got *daemonv1.AuthServiceStatusResponse, asJSON bool, stdout io.Writer) int {
-	if asJSON {
-		_ = json.NewEncoder(stdout).Encode(map[string]string{"state": got.GetState(), "email": got.GetEmail(), "issuer": got.GetIssuer()})
-	} else {
-		switch got.GetState() {
-		case "signed_in":
-			fmt.Fprintf(stdout, "Signed in as %s at %s.\n", got.GetEmail(), got.GetIssuer())
-		case "ended":
-			fmt.Fprintf(stdout, "The sign-in of %s has ended. Sign in again with herdsman auth login.\n", got.GetEmail())
-		default:
-			fmt.Fprintln(stdout, "Nobody is signed in.")
+	type signIn struct {
+		Org    string `json:"org"`
+		State  string `json:"state"`
+		Email  string `json:"email"`
+		Issuer string `json:"issuer"`
+	}
+	list, code := []signIn{}, 0
+	for _, s := range got.GetSignIns() {
+		list = append(list, signIn{s.GetOrg(), s.GetState(), s.GetEmail(), s.GetIssuer()})
+		if s.GetState() != "signed_in" {
+			code = 1
 		}
 	}
-	if got.GetState() != "signed_in" {
-		return 1
+	if len(list) == 0 {
+		code = 1
 	}
-	return 0
+	if asJSON {
+		_ = json.NewEncoder(stdout).Encode(map[string]any{"sign_ins": list})
+		return code
+	}
+	if len(list) == 0 {
+		fmt.Fprintln(stdout, "No organisation is set up. Set one up with: herdsman auth setup")
+	}
+	for _, s := range list {
+		switch s.State {
+		case "signed_in":
+			fmt.Fprintf(stdout, "%s: signed in as %s at %s.\n", s.Org, s.Email, s.Issuer)
+		case "ended":
+			fmt.Fprintf(stdout, "%s: the sign-in of %s has ended. Sign in again with: herdsman auth login --org %s\n", s.Org, s.Email, s.Org)
+		case "not_set_up":
+			fmt.Fprintf(stdout, "%s: %s is still signed in, but the settings do not have it any more. Sign out with: herdsman auth logout --org %s\n", s.Org, s.Email, s.Org)
+		default:
+			fmt.Fprintf(stdout, "%s: nobody is signed in. Sign in with: herdsman auth login --org %s\n", s.Org, s.Org)
+		}
+	}
+	return code
 }
 
 // askHidden reads the client's secret from the terminal and does not show it.
-func askHidden() (string, error) {
+func askHidden(ctx context.Context) (string, error) {
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err != nil {
 		return "", errors.New("the provider demands the client's secret, and there is no terminal to ask at")
 	}
 	defer tty.Close()
-	fmt.Fprint(tty, "The provider demands the client's secret (it is not shown): ")
 	restore, err := sys.HideInput(int(tty.Fd()))
 	if err != nil {
 		return "", errors.New("the terminal cannot hide what is typed")
 	}
 	defer func() { _ = restore(); fmt.Fprintln(tty) }()
-	text, err := bufio.NewReader(tty).ReadString('\n')
-	if text = strings.TrimSpace(text); text == "" {
-		return "", errors.Join(errors.New("no secret was given"), err)
+	fmt.Fprint(tty, "The provider demands the client's secret (it is not shown): ")
+	return readSecret(ctx, tty)
+}
+
+// readSecret reads one line, or gives up when the person interrupts. A read of a
+// terminal cannot be stopped, so it is left behind until the command ends.
+func readSecret(ctx context.Context, from io.Reader) (string, error) {
+	line := make(chan string, 1)
+	go func() {
+		text, _ := bufio.NewReader(from).ReadString('\n')
+		line <- strings.TrimSpace(text)
+	}()
+	select {
+	case text := <-line:
+		if text == "" {
+			return "", errors.New("no secret was given")
+		}
+		return text, nil
+	case <-ctx.Done():
+		return "", errors.New("the sign-in was stopped")
 	}
-	return text, nil
 }
 
 // claudeHere asks Claude Code which account it uses.

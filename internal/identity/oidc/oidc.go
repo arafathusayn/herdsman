@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -26,11 +27,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/identity"
 )
 
-const (
-	maxAnswer = 1 << 20
-	// wait is how long a person has in the browser.
-	wait = 5 * time.Minute
-)
+const maxAnswer = 1 << 20
 
 // Provider is one provider and one client of it.
 type Provider struct {
@@ -38,11 +35,8 @@ type Provider struct {
 	ClientID string
 	// Required are claims that a person must have with exactly these values.
 	Required map[string]string
-	// Secret asks the person for the client's secret. It is called only in a
-	// sign-in, when the provider says that it misses one.
-	Secret func(ctx context.Context) (string, error)
-	Now    func() time.Time
-	HTTP   *http.Client // nil for one of its own
+	Now      func() time.Time
+	HTTP     *http.Client // nil for one of its own
 }
 
 type discovery struct {
@@ -55,12 +49,16 @@ type discovery struct {
 }
 
 // Client implements identity.Provider.
-func (p *Provider) Client() string { return p.Issuer + " " + p.ClientID }
+func (p *Provider) Client() string {
+	name := fmt.Sprintf("%q %q", p.Issuer, p.ClientID)
+	for _, claim := range slices.Sorted(maps.Keys(p.Required)) {
+		name += fmt.Sprintf(" %q=%q", claim, p.Required[claim])
+	}
+	return name
+}
 
 // SignIn implements identity.Provider.
-func (p *Provider) SignIn(ctx context.Context, show func(string)) (identity.Tokens, error) {
-	ctx, cancel := context.WithTimeout(ctx, wait)
-	defer cancel()
+func (p *Provider) SignIn(ctx context.Context, with identity.Dialog) (identity.Tokens, error) {
 	d, err := p.discover(ctx)
 	if err != nil {
 		return identity.Tokens{}, err
@@ -89,7 +87,7 @@ func (p *Provider) SignIn(ctx context.Context, show func(string)) (identity.Toke
 	} else {
 		q.Set("access_type", "offline")
 	}
-	go show(withQuery(d.Authorization, q)) // A browser that hangs does not hold the wait.
+	go with.Show(withQuery(d.Authorization, q)) // A browser that hangs does not hold the wait.
 
 	var a answer
 	select {
@@ -109,7 +107,7 @@ func (p *Provider) SignIn(ctx context.Context, show func(string)) (identity.Toke
 	if a.err != nil {
 		return identity.Tokens{}, a.err
 	}
-	return p.ask(ctx, d, identity.Grant{Nonce: nonce}, url.Values{"grant_type": {"authorization_code"}, "code": {a.code}, "redirect_uri": {redirect}, "code_verifier": {verifier}})
+	return p.ask(ctx, d, with, identity.Grant{Nonce: nonce}, url.Values{"grant_type": {"authorization_code"}, "code": {a.code}, "redirect_uri": {redirect}, "code_verifier": {verifier}})
 }
 
 // Refresh implements identity.Provider.
@@ -118,7 +116,7 @@ func (p *Provider) Refresh(ctx context.Context, g identity.Grant) (identity.Toke
 	if err != nil {
 		return identity.Tokens{}, err
 	}
-	return p.ask(ctx, d, g, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {g.Refresh}})
+	return p.ask(ctx, d, nil, g, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {g.Refresh}})
 }
 
 // Revoke implements identity.Provider.
@@ -175,8 +173,9 @@ func (r refusal) wantsSecret() bool {
 	return (r.Code == "invalid_client" || r.Code == "invalid_request") && missingSecret.MatchString(r.Description)
 }
 
-// ask gets tokens for a sign-in or for a grant, and checks them.
-func (p *Provider) ask(ctx context.Context, d discovery, g identity.Grant, form url.Values) (identity.Tokens, error) {
+// ask gets tokens for a sign-in or for a grant, and checks them. Only a sign-in
+// has somebody to ask for a secret.
+func (p *Provider) ask(ctx context.Context, d discovery, with identity.Dialog, g identity.Grant, form url.Values) (identity.Tokens, error) {
 	refresh := g.Refresh != ""
 	if g.ClientSecret != "" {
 		form.Set("client_secret", g.ClientSecret)
@@ -187,8 +186,8 @@ func (p *Provider) ask(ctx context.Context, d discovery, g identity.Grant, form 
 		return identity.Tokens{}, err
 	}
 	var no refusal
-	if status != http.StatusOK && json.Unmarshal(raw, &no) == nil && no.wantsSecret() && p.Secret != nil && !refresh {
-		secret, err := p.Secret(ctx)
+	if status != http.StatusOK && json.Unmarshal(raw, &no) == nil && no.wantsSecret() && with != nil {
+		secret, err := with.Secret(ctx)
 		if err != nil {
 			return identity.Tokens{}, err
 		}

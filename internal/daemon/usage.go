@@ -35,14 +35,14 @@ func configuredUsage(userDir string, environ []string) func() (*configv1.Usage, 
 }
 
 // usageReceiver is the port that the agents' tools send their numbers to. It is
-// open only while the owner reports usage and somebody is signed in.
+// open only while the owner reports usage and somebody is signed in for an
+// organisation.
 type usageReceiver struct {
-	rules atomic.Pointer[usage.Rules] // of the settings that were read last
+	group usage.Group
 
 	mu      sync.Mutex
 	stopped bool
-	person  usage.Person
-	tracker *usage.Tracker // nil until somebody is signed in
+	orgs    map[string]*orgReport // those that get reports now
 	server  *receiver.Server
 	port    int // that server listens on
 	// sessions has the secrets of the executions that report.
@@ -51,6 +51,33 @@ type usageReceiver struct {
 	containers []string
 	// problem says why the port is not open although it should be.
 	problem string
+}
+
+// orgReport is what one organisation gets: from whom, what and where to.
+type orgReport struct {
+	person usage.Person
+	now    atomic.Pointer[orgSettings] // the settings that were read last
+}
+
+type orgSettings struct {
+	rules     usage.Rules
+	endpoints []string
+}
+
+// settingsOf turns the settings of each organisation into its rules. The accounts
+// of one are of no concern to the others.
+func settingsOf(orgs map[string]*configv1.UsageOrg) map[string]*orgSettings {
+	out := map[string]*orgSettings{}
+	for name, org := range orgs {
+		s := &orgSettings{rules: usage.Rules{Services: org.GetServices(), Accounts: org.GetCompanyAccounts()}, endpoints: org.GetEndpoints()}
+		for other, o := range orgs {
+			if other != name {
+				s.rules.Others = append(s.rules.Others, o.GetCompanyAccounts()...)
+			}
+		}
+		out[name] = s
+	}
+	return out
 }
 
 // checkUsage opens or closes the port as the settings and the sign-in say. A
@@ -80,34 +107,55 @@ func (d *Daemon) applyUsage(u *usageReceiver) (problem string) {
 		u.close()
 		return "the settings cannot be read: " + err.Error()
 	}
-	if !settings.GetEnabled() {
+	orgs := map[string]*configv1.UsageOrg{}
+	if settings.GetEnabled() {
+		orgs = settings.GetOrgs()
+	}
+	now := settingsOf(orgs)
+	for name, o := range u.orgs {
 		// Before the requests that are under way end, or they would be read under
-		// settings that report nothing.
-		u.rules.Store(&usage.Rules{})
-		u.forget()
-		return ""
+		// settings of before.
+		if s := now[name]; s != nil {
+			o.now.Store(s)
+		} else {
+			u.drop(name)
+		}
 	}
 	u.containers = settings.GetSandboxPrograms()
-	u.rules.Store(&usage.Rules{Services: settings.GetServices(), Accounts: settings.GetCompanyAccounts()})
 	d.mu.Lock()
 	db := d.acctDB
 	d.mu.Unlock()
 	if db == nil {
 		return ""
 	}
-	signedIn, found, err := store.ReadUsagePerson(db)
-	if err != nil {
-		u.close()
-		return "the sign-in cannot be read: " + err.Error()
+	for name, s := range now {
+		held, found, err := store.ReadUsagePerson(db, name)
+		if err != nil {
+			u.close()
+			return "the sign-in cannot be read: " + err.Error()
+		}
+		p, err := d.providerOf(orgs[name])
+		// A sign-in that ended, or one for other settings, reports nothing new.
+		if !found || err != nil || !recordOf(held).Holds(p.Client()) || len(s.endpoints) == 0 {
+			u.drop(name)
+			continue
+		}
+		person := usage.Person{Issuer: held.Issuer, Subject: held.Subject}
+		if before := u.orgs[name]; before != nil && before.person == person {
+			continue
+		}
+		o := &orgReport{person: person}
+		o.now.Store(s)
+		if u.orgs == nil {
+			u.orgs = map[string]*orgReport{}
+		}
+		u.orgs[name] = o
+		events := outbox.New(db, name, func() []string { return o.now.Load().endpoints })
+		u.group.Put(name, usage.New(events, tools.All(), func() usage.Rules { return o.now.Load().rules }, d.now))
 	}
-	if !found {
+	if len(u.orgs) == 0 {
 		u.forget()
 		return ""
-	}
-	person := usage.Person{Issuer: signedIn.Issuer, Subject: signedIn.Subject}
-	if u.tracker == nil || u.person != person {
-		u.forget()
-		u.person, u.tracker = person, usage.New(outbox.New(db), tools.All(), func() usage.Rules { return *u.rules.Load() }, d.now)
 	}
 	port := config.DefaultUsageReceiverPort
 	if settings.ReceiverPort != nil {
@@ -117,7 +165,7 @@ func (d *Daemon) applyUsage(u *usageReceiver) (problem string) {
 		return ""
 	}
 	u.close()
-	server, err := receiver.Listen(port, u.tracker, d.logf)
+	server, err := receiver.Listen(port, &u.group, d.logf)
 	if err != nil {
 		return "the receiver cannot open its port, so nothing is reported: " + err.Error()
 	}
@@ -136,11 +184,19 @@ func (u *usageReceiver) close() {
 // forget closes the port and ends the sessions.
 func (u *usageReceiver) forget() {
 	u.close()
-	if u.tracker != nil {
-		u.tracker.Close()
-		u.tracker = nil
+	for name := range u.orgs {
+		u.drop(name)
 	}
 	clear(u.sessions)
+}
+
+// drop ends the reports to one organisation. The others go on.
+func (u *usageReceiver) drop(name string) {
+	if o := u.orgs[name]; o != nil {
+		o.now.Store(&orgSettings{})
+		delete(u.orgs, name)
+		u.group.Remove(name)
+	}
 }
 
 // usageReporting says where a launch could report, before it is registered.
@@ -164,7 +220,7 @@ func (d *Daemon) usageReporting(l core.Launch) *launch.Reporting {
 func (u *usageReceiver) url() string { return fmt.Sprintf("http://%s:%d", receiver.Host, u.port) }
 
 func (u *usageReceiver) mayReport(l core.Launch) bool {
-	return u.server != nil && slices.Contains(u.rules.Load().Services, l.Kind) && startsTool(l, u.containers)
+	return u.server != nil && u.group.Reports(l.Kind) && startsTool(l, u.containers)
 }
 
 // removeFile is content when there is none.
@@ -232,7 +288,7 @@ func (d *Daemon) reportUsage(l core.Launch, to launch.Reporting) (string, func()
 	if !u.mayReport(l) || to.URL != u.url() {
 		return "", nothing
 	}
-	secret, err := u.tracker.Begin(l.Kind)
+	secret, err := u.group.Begin(l.Kind)
 	if err != nil {
 		if !errors.Is(err, usage.ErrOff) {
 			d.logf("usage: %s starts without reporting: %v", l.AgentName, err)
@@ -240,7 +296,7 @@ func (d *Daemon) reportUsage(l core.Launch, to launch.Reporting) (string, func()
 		return "", nothing
 	}
 	if before, again := u.sessions[l.Execution]; again {
-		u.tracker.End(before)
+		u.group.End(before)
 	}
 	if u.sessions == nil {
 		u.sessions = map[string]string{}
@@ -264,9 +320,7 @@ func (u *usageReceiver) end(execution string) {
 	defer u.mu.Unlock()
 	if secret, ok := u.sessions[execution]; ok {
 		delete(u.sessions, execution)
-		if u.tracker != nil {
-			u.tracker.End(secret)
-		}
+		u.group.End(secret)
 	}
 }
 

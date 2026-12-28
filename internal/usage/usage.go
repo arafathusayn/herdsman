@@ -43,12 +43,19 @@ type Outbox interface {
 type Rules struct {
 	Services []string // whose use is reported
 	Accounts []string // the organisation's, as "service:account"
+	// Others are the accounts of other organisations. Nothing of them is reported
+	// here, not even as personal.
+	Others []string
 }
 
 func (r Rules) reports(service string) bool { return slices.Contains(r.Services, service) }
 
 func (r Rules) company(service, account string) bool {
 	return slices.Contains(r.Accounts, service+":"+account)
+}
+
+func (r Rules) others(service, account string) bool {
+	return slices.Contains(r.Others, service+":"+account)
 }
 
 // Tool reads the messages of one service. It keeps nothing between two of them.

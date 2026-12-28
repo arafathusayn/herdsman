@@ -40,6 +40,10 @@ needs no line. Those are noted below for the reader.
   `usage_person`, the switches for personal accounts, `usage_personal`, and
   the events that wait to be sent, `usage_outbox`. Every table starts empty
   and existing rows are untouched. Fixture: `testdata/schema-7`.
+- Version 9 makes the three tables of version 8 again, with an organisation in
+  each and an address in `usage_outbox`. No release has version 8, and in it
+  nobody could sign in, so its tables hold no rows. Existing rows of other tables
+  are untouched.
 
 ## Route
 

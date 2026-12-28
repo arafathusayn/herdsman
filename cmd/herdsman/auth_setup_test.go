@@ -37,7 +37,7 @@ func TestAuthSetupInOneLine(t *testing.T) {
 func TestAuthSetupAsksOnlyForWhatIsMissing(t *testing.T) {
 	tty := &setupTTY{Reader: strings.NewReader("\nhttp://otel.example.org\nhttps://otel.example.org\n")}
 	s, asked, err := parseAuthSetup(slices.Concat(fullSetup[:4], []string{"--services", "codex", "--company-accounts", "claude:a1"}), func() (io.ReadWriteCloser, error) { return tty, nil }, noClaude)
-	if err != nil || !asked || s.endpoint != "https://otel.example.org" {
+	if err != nil || !asked || s.endpoints != "https://otel.example.org" {
 		t.Fatalf("%+v, %v, %v", s, asked, err)
 	}
 	if shown := tty.String(); strings.Contains(shown, "domain") || strings.Contains(shown, "Client id") || !strings.Contains(shown, "is not https") || strings.Count(shown, "Address that") != 3 {
@@ -63,6 +63,10 @@ func TestAuthSetupRefusesBeforeItAsks(t *testing.T) {
 		"a plain address":  {"--endpoint", "http://otel.example.org"},
 		"another tool":     {"--services", "gemini"},
 		"no tool":          {"--services", ","},
+		"no address":       {"--endpoint", ","},
+		"one plain of two": {"--endpoint", "https://a.example", "--endpoint", "http://b.example"},
+		"some and none":    {"--company-accounts", "claude:a1,none"},
+		"a name to quote":  {"--org", "Example Org"},
 		"another account":  {"--company-accounts", "codex:1"},
 		"a word alone":     {"hunter2"},
 		"a secret":         {"--client-secret", "hunter2"},
@@ -99,5 +103,20 @@ func TestAuthSetupAsksWhoseAccountItIs(t *testing.T) {
 	}
 	if s, asked, err := parseAuthSetup(append(slices.Clone(fullSetup[:6]), "--company-accounts", "none"), noTTY, here); err != nil || asked || len(s.accounts) != 0 {
 		t.Errorf("%+v, %v", s, err)
+	}
+}
+
+func TestAuthSetupTakesLists(t *testing.T) {
+	args := []string{"--domain", "Example.org", "--client-id", "c", "--endpoint", "https://a.example, https://b.example", "--endpoint", "https://c.example",
+		"--company-accounts", "claude:a1,claude:b2", "--company-accounts", "claude:c3", "--services", "claude", "--services", "codex"}
+	s, _, err := parseAuthSetup(args, noTTY, noClaude)
+	want := "herdsman auth setup --domain example.org --client-id c --endpoint https://a.example,https://b.example,https://c.example --company-accounts claude:a1,claude:b2,claude:c3 --services claude,codex"
+	if err != nil || s.org != "example-org" || s.line() != want {
+		t.Errorf("%s, %s, %v", s.org, s.line(), err)
+	}
+	// What is not the usual is in the line too.
+	s, _, err = parseAuthSetup(append(slices.Clone(fullSetup), "--org", "work", "--domain-claim", "org"), noTTY, noClaude)
+	if err != nil || !strings.HasSuffix(s.line(), "--org work --domain-claim org") {
+		t.Errorf("%s, %v", s.line(), err)
 	}
 }

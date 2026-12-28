@@ -4,30 +4,43 @@ package herdsman.daemon.v1;
 
 option go_package = "github.com/arafathusayn/herdsman/sdk/daemon/v1;daemonv1";
 
-// AuthService signs the person of this installation in with their work account,
-// at the provider that [usage] names. No call takes a person from its caller,
+// AuthService signs the person of this installation in with their work accounts,
+// one for each organisation in [usage]. No call takes a person from its caller,
 // and none returns a token.
 service AuthService {
   // BeginLogin starts a sign-in and returns the address for the person's browser.
-  // The sign-in ends by itself after five minutes, and a later one takes its
-  // place.
+  // The sign-in ends by itself after five minutes, and a later one for the same
+  // organisation takes its place.
   rpc BeginLogin(AuthServiceBeginLoginRequest) returns (AuthServiceBeginLoginResponse);
-  // FinishLogin waits until the person has signed in. When the caller goes away,
-  // the sign-in stops.
+  // FinishLogin waits until the person has signed in. Nobody is signed in before
+  // it, and when the caller goes away the sign-in stops.
   rpc FinishLogin(AuthServiceFinishLoginRequest) returns (AuthServiceFinishLoginResponse);
-  // Status says who is signed in.
+  // CancelLogin stops a sign-in that nobody finishes.
+  rpc CancelLogin(AuthServiceCancelLoginRequest) returns (AuthServiceCancelLoginResponse);
+  // Status says who is signed in, for each organisation.
   rpc Status(AuthServiceStatusRequest) returns (AuthServiceStatusResponse);
-  // Logout forgets the person and every report that waits to be sent.
+  // Logout forgets the person of an organisation and every report that waits for
+  // it.
   rpc Logout(AuthServiceLogoutRequest) returns (AuthServiceLogoutResponse);
 }
 
-message AuthServiceBeginLoginRequest {}
+message AuthServiceBeginLoginRequest {
+  // The organisation's name in [usage.orgs]. It can be empty when there is one.
+  string org = 1;
+  // When set, the sign-in is refused unless the daemon's settings name this client.
+  string client_id = 2;
+  // When set, the sign-in is refused unless the daemon's settings name this
+  // provider.
+  string issuer = 3;
+}
 
 message AuthServiceBeginLoginResponse {
   // Names this sign-in for FinishLogin.
   string attempt = 1;
   // The address to open in the browser.
   string address = 2;
+  // The organisation that the sign-in is for.
+  string org = 3;
 }
 
 message AuthServiceFinishLoginRequest {
@@ -44,18 +57,38 @@ message AuthServiceFinishLoginResponse {
   bool needs_client_secret = 2;
 }
 
+message AuthServiceCancelLoginRequest {
+  string attempt = 1;
+}
+
+message AuthServiceCancelLoginResponse {}
+
 message AuthServiceStatusRequest {}
 
 message AuthServiceStatusResponse {
-  // "signed_in", "signed_out", or "ended" when the person has to sign in again.
-  string state = 1;
-  string email = 2;
-  string issuer = 3;
+  // Each organisation of the settings, and each one that somebody is still signed
+  // in for, by name.
+  repeated AuthSignIn sign_ins = 1;
 }
 
-message AuthServiceLogoutRequest {}
+// AuthSignIn is the sign-in for one organisation.
+message AuthSignIn {
+  string org = 1;
+  // "signed_in", "signed_out", "ended" when the person has to sign in again, or
+  // "not_set_up" when the settings do not have the organisation any more.
+  string state = 2;
+  string email = 3;
+  string issuer = 4;
+}
+
+message AuthServiceLogoutRequest {
+  // The organisation's name. It can be empty when there is one.
+  string org = 1;
+}
 
 message AuthServiceLogoutResponse {
   // Why the provider could not be told. The person is signed out here anyway.
   string warning = 1;
+  // The organisation that the person is signed out of.
+  string org = 2;
 }

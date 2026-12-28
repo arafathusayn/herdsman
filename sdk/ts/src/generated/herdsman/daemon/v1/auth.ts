@@ -2,6 +2,19 @@
 // source: herdsman/daemon/v1/auth.proto
 
 export interface AuthServiceBeginLoginRequest {
+  /**
+   * The organisation's name in [usage.orgs]. It can be empty when there is one.
+   */
+  org?: string;
+  /**
+   * When set, the sign-in is refused unless the daemon's settings name this client.
+   */
+  clientId?: string;
+  /**
+   * When set, the sign-in is refused unless the daemon's settings name this
+   * provider.
+   */
+  issuer?: string;
 }
 
 export interface AuthServiceBeginLoginResponse {
@@ -13,6 +26,10 @@ export interface AuthServiceBeginLoginResponse {
    * The address to open in the browser.
    */
   address?: string;
+  /**
+   * The organisation that the sign-in is for.
+   */
+  org?: string;
 }
 
 export interface AuthServiceFinishLoginRequest {
@@ -35,12 +52,32 @@ export interface AuthServiceFinishLoginResponse {
   needsClientSecret?: boolean;
 }
 
+export interface AuthServiceCancelLoginRequest {
+  attempt?: string;
+}
+
+export interface AuthServiceCancelLoginResponse {
+}
+
 export interface AuthServiceStatusRequest {
 }
 
 export interface AuthServiceStatusResponse {
   /**
-   * "signed_in", "signed_out", or "ended" when the person has to sign in again.
+   * Each organisation of the settings, and each one that somebody is still signed
+   * in for, by name.
+   */
+  signIns?: AuthSignIn[];
+}
+
+/**
+ * AuthSignIn is the sign-in for one organisation.
+ */
+export interface AuthSignIn {
+  org?: string;
+  /**
+   * "signed_in", "signed_out", "ended" when the person has to sign in again, or
+   * "not_set_up" when the settings do not have the organisation any more.
    */
   state?: string;
   email?: string;
@@ -48,6 +85,10 @@ export interface AuthServiceStatusResponse {
 }
 
 export interface AuthServiceLogoutRequest {
+  /**
+   * The organisation's name. It can be empty when there is one.
+   */
+  org?: string;
 }
 
 export interface AuthServiceLogoutResponse {
@@ -55,11 +96,15 @@ export interface AuthServiceLogoutResponse {
    * Why the provider could not be told. The person is signed out here anyway.
    */
   warning?: string;
+  /**
+   * The organisation that the person is signed out of.
+   */
+  org?: string;
 }
 
 /**
- * AuthService signs the person of this installation in with their work account,
- * at the provider that [usage] names. No call takes a person from its caller,
+ * AuthService signs the person of this installation in with their work accounts,
+ * one for each organisation in [usage]. No call takes a person from its caller,
  * and none returns a token.
  */
 export const AuthService = {
@@ -67,30 +112,38 @@ export const AuthService = {
   methods: {
     /**
      * BeginLogin starts a sign-in and returns the address for the person's browser.
-     * The sign-in ends by itself after five minutes, and a later one takes its
-     * place.
+     * The sign-in ends by itself after five minutes, and a later one for the same
+     * organisation takes its place.
      */
     beginLogin: {
       path: "/rpc/herdsman.daemon.v1.AuthService/BeginLogin",
       signature: undefined as unknown as (request: AuthServiceBeginLoginRequest) => AuthServiceBeginLoginResponse,
     },
     /**
-     * FinishLogin waits until the person has signed in. When the caller goes away,
-     * the sign-in stops.
+     * FinishLogin waits until the person has signed in. Nobody is signed in before
+     * it, and when the caller goes away the sign-in stops.
      */
     finishLogin: {
       path: "/rpc/herdsman.daemon.v1.AuthService/FinishLogin",
       signature: undefined as unknown as (request: AuthServiceFinishLoginRequest) => AuthServiceFinishLoginResponse,
     },
     /**
-     * Status says who is signed in.
+     * CancelLogin stops a sign-in that nobody finishes.
+     */
+    cancelLogin: {
+      path: "/rpc/herdsman.daemon.v1.AuthService/CancelLogin",
+      signature: undefined as unknown as (request: AuthServiceCancelLoginRequest) => AuthServiceCancelLoginResponse,
+    },
+    /**
+     * Status says who is signed in, for each organisation.
      */
     status: {
       path: "/rpc/herdsman.daemon.v1.AuthService/Status",
       signature: undefined as unknown as (request: AuthServiceStatusRequest) => AuthServiceStatusResponse,
     },
     /**
-     * Logout forgets the person and every report that waits to be sent.
+     * Logout forgets the person of an organisation and every report that waits for
+     * it.
      */
     logout: {
       path: "/rpc/herdsman.daemon.v1.AuthService/Logout",

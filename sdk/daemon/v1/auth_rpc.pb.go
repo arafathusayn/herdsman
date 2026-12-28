@@ -18,20 +18,23 @@ import (
 // AuthServiceName is the service's full protobuf name.
 const AuthServiceName = "herdsman.daemon.v1.AuthService"
 
-// AuthService signs the person of this installation in with their work account,
-// at the provider that [usage] names. No call takes a person from its caller,
+// AuthService signs the person of this installation in with their work accounts,
+// one for each organisation in [usage]. No call takes a person from its caller,
 // and none returns a token.
 type AuthService interface {
 	// BeginLogin starts a sign-in and returns the address for the person's browser.
-	// The sign-in ends by itself after five minutes, and a later one takes its
-	// place.
+	// The sign-in ends by itself after five minutes, and a later one for the same
+	// organisation takes its place.
 	BeginLogin(context.Context, *AuthServiceBeginLoginRequest) (*AuthServiceBeginLoginResponse, error)
-	// FinishLogin waits until the person has signed in. When the caller goes away,
-	// the sign-in stops.
+	// FinishLogin waits until the person has signed in. Nobody is signed in before
+	// it, and when the caller goes away the sign-in stops.
 	FinishLogin(context.Context, *AuthServiceFinishLoginRequest) (*AuthServiceFinishLoginResponse, error)
-	// Status says who is signed in.
+	// CancelLogin stops a sign-in that nobody finishes.
+	CancelLogin(context.Context, *AuthServiceCancelLoginRequest) (*AuthServiceCancelLoginResponse, error)
+	// Status says who is signed in, for each organisation.
 	Status(context.Context, *AuthServiceStatusRequest) (*AuthServiceStatusResponse, error)
-	// Logout forgets the person and every report that waits to be sent.
+	// Logout forgets the person of an organisation and every report that waits for
+	// it.
 	Logout(context.Context, *AuthServiceLogoutRequest) (*AuthServiceLogoutResponse, error)
 }
 
@@ -41,6 +44,7 @@ func NewAuthServiceHandler(impl AuthService) http.Handler {
 	return rpc.NewMux(
 		rpc.Unary(AuthServiceName, "BeginLogin", impl.BeginLogin),
 		rpc.Unary(AuthServiceName, "FinishLogin", impl.FinishLogin),
+		rpc.Unary(AuthServiceName, "CancelLogin", impl.CancelLogin),
 		rpc.Unary(AuthServiceName, "Status", impl.Status),
 		rpc.Unary(AuthServiceName, "Logout", impl.Logout),
 	)
@@ -67,6 +71,14 @@ func (c *authServiceClient) BeginLogin(ctx context.Context, req *AuthServiceBegi
 func (c *authServiceClient) FinishLogin(ctx context.Context, req *AuthServiceFinishLoginRequest) (*AuthServiceFinishLoginResponse, error) {
 	res := new(AuthServiceFinishLoginResponse)
 	if err := callAuthService(ctx, c.http, c.base+"/rpc/herdsman.daemon.v1.AuthService/FinishLogin", req, res); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+func (c *authServiceClient) CancelLogin(ctx context.Context, req *AuthServiceCancelLoginRequest) (*AuthServiceCancelLoginResponse, error) {
+	res := new(AuthServiceCancelLoginResponse)
+	if err := callAuthService(ctx, c.http, c.base+"/rpc/herdsman.daemon.v1.AuthService/CancelLogin", req, res); err != nil {
 		return nil, err
 	}
 	return res, nil

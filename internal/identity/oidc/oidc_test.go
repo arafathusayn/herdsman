@@ -111,8 +111,31 @@ func (p *provider) token() string {
 	return text + "." + base64.RawURLEncoding.EncodeToString(s)
 }
 
-func (p *provider) client() *oidc.Provider {
-	return &oidc.Provider{Issuer: p.URL, ClientID: "herdsman", Required: map[string]string{"hd": "example.org"}, Now: func() time.Time { return now }}
+// client is the provider's client with a person beside it.
+type client struct {
+	*oidc.Provider
+	Secret func(context.Context) (string, error)
+}
+
+type person struct {
+	show   func(string)
+	secret func(context.Context) (string, error)
+}
+
+func (p person) Show(address string) { p.show(address) }
+func (p person) Secret(ctx context.Context) (string, error) {
+	if p.secret == nil {
+		return "", errors.New("nobody to ask")
+	}
+	return p.secret(ctx)
+}
+
+func (c *client) SignIn(ctx context.Context, show func(string)) (identity.Tokens, error) {
+	return c.Provider.SignIn(ctx, person{show, c.Secret})
+}
+
+func (p *provider) client() *client {
+	return &client{Provider: &oidc.Provider{Issuer: p.URL, ClientID: "herdsman", Required: map[string]string{"hd": "example.org"}, Now: func() time.Time { return now }}}
 }
 
 func get(t *testing.T, address string) (int, string) {

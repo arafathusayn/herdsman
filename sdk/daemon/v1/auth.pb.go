@@ -22,7 +22,14 @@ const (
 )
 
 type AuthServiceBeginLoginRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The organisation's name in [usage.orgs]. It can be empty when there is one.
+	Org string `protobuf:"bytes,1,opt,name=org,proto3" json:"org,omitempty"`
+	// When set, the sign-in is refused unless the daemon's settings name this client.
+	ClientId string `protobuf:"bytes,2,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
+	// When set, the sign-in is refused unless the daemon's settings name this
+	// provider.
+	Issuer        string `protobuf:"bytes,3,opt,name=issuer,proto3" json:"issuer,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -57,12 +64,35 @@ func (*AuthServiceBeginLoginRequest) Descriptor() ([]byte, []int) {
 	return file_herdsman_daemon_v1_auth_proto_rawDescGZIP(), []int{0}
 }
 
+func (x *AuthServiceBeginLoginRequest) GetOrg() string {
+	if x != nil {
+		return x.Org
+	}
+	return ""
+}
+
+func (x *AuthServiceBeginLoginRequest) GetClientId() string {
+	if x != nil {
+		return x.ClientId
+	}
+	return ""
+}
+
+func (x *AuthServiceBeginLoginRequest) GetIssuer() string {
+	if x != nil {
+		return x.Issuer
+	}
+	return ""
+}
+
 type AuthServiceBeginLoginResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Names this sign-in for FinishLogin.
 	Attempt string `protobuf:"bytes,1,opt,name=attempt,proto3" json:"attempt,omitempty"`
 	// The address to open in the browser.
-	Address       string `protobuf:"bytes,2,opt,name=address,proto3" json:"address,omitempty"`
+	Address string `protobuf:"bytes,2,opt,name=address,proto3" json:"address,omitempty"`
+	// The organisation that the sign-in is for.
+	Org           string `protobuf:"bytes,3,opt,name=org,proto3" json:"org,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -107,6 +137,13 @@ func (x *AuthServiceBeginLoginResponse) GetAttempt() string {
 func (x *AuthServiceBeginLoginResponse) GetAddress() string {
 	if x != nil {
 		return x.Address
+	}
+	return ""
+}
+
+func (x *AuthServiceBeginLoginResponse) GetOrg() string {
+	if x != nil {
+		return x.Org
 	}
 	return ""
 }
@@ -219,6 +256,86 @@ func (x *AuthServiceFinishLoginResponse) GetNeedsClientSecret() bool {
 	return false
 }
 
+type AuthServiceCancelLoginRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Attempt       string                 `protobuf:"bytes,1,opt,name=attempt,proto3" json:"attempt,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AuthServiceCancelLoginRequest) Reset() {
+	*x = AuthServiceCancelLoginRequest{}
+	mi := &file_herdsman_daemon_v1_auth_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AuthServiceCancelLoginRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AuthServiceCancelLoginRequest) ProtoMessage() {}
+
+func (x *AuthServiceCancelLoginRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_herdsman_daemon_v1_auth_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AuthServiceCancelLoginRequest.ProtoReflect.Descriptor instead.
+func (*AuthServiceCancelLoginRequest) Descriptor() ([]byte, []int) {
+	return file_herdsman_daemon_v1_auth_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *AuthServiceCancelLoginRequest) GetAttempt() string {
+	if x != nil {
+		return x.Attempt
+	}
+	return ""
+}
+
+type AuthServiceCancelLoginResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AuthServiceCancelLoginResponse) Reset() {
+	*x = AuthServiceCancelLoginResponse{}
+	mi := &file_herdsman_daemon_v1_auth_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AuthServiceCancelLoginResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AuthServiceCancelLoginResponse) ProtoMessage() {}
+
+func (x *AuthServiceCancelLoginResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_herdsman_daemon_v1_auth_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AuthServiceCancelLoginResponse.ProtoReflect.Descriptor instead.
+func (*AuthServiceCancelLoginResponse) Descriptor() ([]byte, []int) {
+	return file_herdsman_daemon_v1_auth_proto_rawDescGZIP(), []int{5}
+}
+
 type AuthServiceStatusRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -227,7 +344,7 @@ type AuthServiceStatusRequest struct {
 
 func (x *AuthServiceStatusRequest) Reset() {
 	*x = AuthServiceStatusRequest{}
-	mi := &file_herdsman_daemon_v1_auth_proto_msgTypes[4]
+	mi := &file_herdsman_daemon_v1_auth_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -239,7 +356,7 @@ func (x *AuthServiceStatusRequest) String() string {
 func (*AuthServiceStatusRequest) ProtoMessage() {}
 
 func (x *AuthServiceStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_auth_proto_msgTypes[4]
+	mi := &file_herdsman_daemon_v1_auth_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -252,22 +369,21 @@ func (x *AuthServiceStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuthServiceStatusRequest.ProtoReflect.Descriptor instead.
 func (*AuthServiceStatusRequest) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_auth_proto_rawDescGZIP(), []int{4}
+	return file_herdsman_daemon_v1_auth_proto_rawDescGZIP(), []int{6}
 }
 
 type AuthServiceStatusResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// "signed_in", "signed_out", or "ended" when the person has to sign in again.
-	State         string `protobuf:"bytes,1,opt,name=state,proto3" json:"state,omitempty"`
-	Email         string `protobuf:"bytes,2,opt,name=email,proto3" json:"email,omitempty"`
-	Issuer        string `protobuf:"bytes,3,opt,name=issuer,proto3" json:"issuer,omitempty"`
+	// Each organisation of the settings, and each one that somebody is still signed
+	// in for, by name.
+	SignIns       []*AuthSignIn `protobuf:"bytes,1,rep,name=sign_ins,json=signIns,proto3" json:"sign_ins,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AuthServiceStatusResponse) Reset() {
 	*x = AuthServiceStatusResponse{}
-	mi := &file_herdsman_daemon_v1_auth_proto_msgTypes[5]
+	mi := &file_herdsman_daemon_v1_auth_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -279,7 +395,7 @@ func (x *AuthServiceStatusResponse) String() string {
 func (*AuthServiceStatusResponse) ProtoMessage() {}
 
 func (x *AuthServiceStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_auth_proto_msgTypes[5]
+	mi := &file_herdsman_daemon_v1_auth_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -292,24 +408,81 @@ func (x *AuthServiceStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuthServiceStatusResponse.ProtoReflect.Descriptor instead.
 func (*AuthServiceStatusResponse) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_auth_proto_rawDescGZIP(), []int{5}
+	return file_herdsman_daemon_v1_auth_proto_rawDescGZIP(), []int{7}
 }
 
-func (x *AuthServiceStatusResponse) GetState() string {
+func (x *AuthServiceStatusResponse) GetSignIns() []*AuthSignIn {
+	if x != nil {
+		return x.SignIns
+	}
+	return nil
+}
+
+// AuthSignIn is the sign-in for one organisation.
+type AuthSignIn struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Org   string                 `protobuf:"bytes,1,opt,name=org,proto3" json:"org,omitempty"`
+	// "signed_in", "signed_out", "ended" when the person has to sign in again, or
+	// "not_set_up" when the settings do not have the organisation any more.
+	State         string `protobuf:"bytes,2,opt,name=state,proto3" json:"state,omitempty"`
+	Email         string `protobuf:"bytes,3,opt,name=email,proto3" json:"email,omitempty"`
+	Issuer        string `protobuf:"bytes,4,opt,name=issuer,proto3" json:"issuer,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AuthSignIn) Reset() {
+	*x = AuthSignIn{}
+	mi := &file_herdsman_daemon_v1_auth_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AuthSignIn) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AuthSignIn) ProtoMessage() {}
+
+func (x *AuthSignIn) ProtoReflect() protoreflect.Message {
+	mi := &file_herdsman_daemon_v1_auth_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AuthSignIn.ProtoReflect.Descriptor instead.
+func (*AuthSignIn) Descriptor() ([]byte, []int) {
+	return file_herdsman_daemon_v1_auth_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *AuthSignIn) GetOrg() string {
+	if x != nil {
+		return x.Org
+	}
+	return ""
+}
+
+func (x *AuthSignIn) GetState() string {
 	if x != nil {
 		return x.State
 	}
 	return ""
 }
 
-func (x *AuthServiceStatusResponse) GetEmail() string {
+func (x *AuthSignIn) GetEmail() string {
 	if x != nil {
 		return x.Email
 	}
 	return ""
 }
 
-func (x *AuthServiceStatusResponse) GetIssuer() string {
+func (x *AuthSignIn) GetIssuer() string {
 	if x != nil {
 		return x.Issuer
 	}
@@ -317,14 +490,16 @@ func (x *AuthServiceStatusResponse) GetIssuer() string {
 }
 
 type AuthServiceLogoutRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The organisation's name. It can be empty when there is one.
+	Org           string `protobuf:"bytes,1,opt,name=org,proto3" json:"org,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AuthServiceLogoutRequest) Reset() {
 	*x = AuthServiceLogoutRequest{}
-	mi := &file_herdsman_daemon_v1_auth_proto_msgTypes[6]
+	mi := &file_herdsman_daemon_v1_auth_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -336,7 +511,7 @@ func (x *AuthServiceLogoutRequest) String() string {
 func (*AuthServiceLogoutRequest) ProtoMessage() {}
 
 func (x *AuthServiceLogoutRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_auth_proto_msgTypes[6]
+	mi := &file_herdsman_daemon_v1_auth_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -349,20 +524,29 @@ func (x *AuthServiceLogoutRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuthServiceLogoutRequest.ProtoReflect.Descriptor instead.
 func (*AuthServiceLogoutRequest) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_auth_proto_rawDescGZIP(), []int{6}
+	return file_herdsman_daemon_v1_auth_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *AuthServiceLogoutRequest) GetOrg() string {
+	if x != nil {
+		return x.Org
+	}
+	return ""
 }
 
 type AuthServiceLogoutResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Why the provider could not be told. The person is signed out here anyway.
-	Warning       string `protobuf:"bytes,1,opt,name=warning,proto3" json:"warning,omitempty"`
+	Warning string `protobuf:"bytes,1,opt,name=warning,proto3" json:"warning,omitempty"`
+	// The organisation that the person is signed out of.
+	Org           string `protobuf:"bytes,2,opt,name=org,proto3" json:"org,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AuthServiceLogoutResponse) Reset() {
 	*x = AuthServiceLogoutResponse{}
-	mi := &file_herdsman_daemon_v1_auth_proto_msgTypes[7]
+	mi := &file_herdsman_daemon_v1_auth_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -374,7 +558,7 @@ func (x *AuthServiceLogoutResponse) String() string {
 func (*AuthServiceLogoutResponse) ProtoMessage() {}
 
 func (x *AuthServiceLogoutResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_auth_proto_msgTypes[7]
+	mi := &file_herdsman_daemon_v1_auth_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -387,7 +571,7 @@ func (x *AuthServiceLogoutResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuthServiceLogoutResponse.ProtoReflect.Descriptor instead.
 func (*AuthServiceLogoutResponse) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_auth_proto_rawDescGZIP(), []int{7}
+	return file_herdsman_daemon_v1_auth_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *AuthServiceLogoutResponse) GetWarning() string {
@@ -397,33 +581,54 @@ func (x *AuthServiceLogoutResponse) GetWarning() string {
 	return ""
 }
 
+func (x *AuthServiceLogoutResponse) GetOrg() string {
+	if x != nil {
+		return x.Org
+	}
+	return ""
+}
+
 var File_herdsman_daemon_v1_auth_proto protoreflect.FileDescriptor
 
 const file_herdsman_daemon_v1_auth_proto_rawDesc = "" +
 	"\n" +
-	"\x1dherdsman/daemon/v1/auth.proto\x12\x12herdsman.daemon.v1\"\x1e\n" +
-	"\x1cAuthServiceBeginLoginRequest\"S\n" +
+	"\x1dherdsman/daemon/v1/auth.proto\x12\x12herdsman.daemon.v1\"e\n" +
+	"\x1cAuthServiceBeginLoginRequest\x12\x10\n" +
+	"\x03org\x18\x01 \x01(\tR\x03org\x12\x1b\n" +
+	"\tclient_id\x18\x02 \x01(\tR\bclientId\x12\x16\n" +
+	"\x06issuer\x18\x03 \x01(\tR\x06issuer\"e\n" +
 	"\x1dAuthServiceBeginLoginResponse\x12\x18\n" +
 	"\aattempt\x18\x01 \x01(\tR\aattempt\x12\x18\n" +
-	"\aaddress\x18\x02 \x01(\tR\aaddress\"^\n" +
+	"\aaddress\x18\x02 \x01(\tR\aaddress\x12\x10\n" +
+	"\x03org\x18\x03 \x01(\tR\x03org\"^\n" +
 	"\x1dAuthServiceFinishLoginRequest\x12\x18\n" +
 	"\aattempt\x18\x01 \x01(\tR\aattempt\x12#\n" +
 	"\rclient_secret\x18\x02 \x01(\tR\fclientSecret\"f\n" +
 	"\x1eAuthServiceFinishLoginResponse\x12\x14\n" +
 	"\x05email\x18\x01 \x01(\tR\x05email\x12.\n" +
-	"\x13needs_client_secret\x18\x02 \x01(\bR\x11needsClientSecret\"\x1a\n" +
-	"\x18AuthServiceStatusRequest\"_\n" +
-	"\x19AuthServiceStatusResponse\x12\x14\n" +
-	"\x05state\x18\x01 \x01(\tR\x05state\x12\x14\n" +
-	"\x05email\x18\x02 \x01(\tR\x05email\x12\x16\n" +
-	"\x06issuer\x18\x03 \x01(\tR\x06issuer\"\x1a\n" +
-	"\x18AuthServiceLogoutRequest\"5\n" +
+	"\x13needs_client_secret\x18\x02 \x01(\bR\x11needsClientSecret\"9\n" +
+	"\x1dAuthServiceCancelLoginRequest\x12\x18\n" +
+	"\aattempt\x18\x01 \x01(\tR\aattempt\" \n" +
+	"\x1eAuthServiceCancelLoginResponse\"\x1a\n" +
+	"\x18AuthServiceStatusRequest\"V\n" +
+	"\x19AuthServiceStatusResponse\x129\n" +
+	"\bsign_ins\x18\x01 \x03(\v2\x1e.herdsman.daemon.v1.AuthSignInR\asignIns\"b\n" +
+	"\n" +
+	"AuthSignIn\x12\x10\n" +
+	"\x03org\x18\x01 \x01(\tR\x03org\x12\x14\n" +
+	"\x05state\x18\x02 \x01(\tR\x05state\x12\x14\n" +
+	"\x05email\x18\x03 \x01(\tR\x05email\x12\x16\n" +
+	"\x06issuer\x18\x04 \x01(\tR\x06issuer\",\n" +
+	"\x18AuthServiceLogoutRequest\x12\x10\n" +
+	"\x03org\x18\x01 \x01(\tR\x03org\"G\n" +
 	"\x19AuthServiceLogoutResponse\x12\x18\n" +
-	"\awarning\x18\x01 \x01(\tR\awarning2\xc4\x03\n" +
+	"\awarning\x18\x01 \x01(\tR\awarning\x12\x10\n" +
+	"\x03org\x18\x02 \x01(\tR\x03org2\xba\x04\n" +
 	"\vAuthService\x12q\n" +
 	"\n" +
 	"BeginLogin\x120.herdsman.daemon.v1.AuthServiceBeginLoginRequest\x1a1.herdsman.daemon.v1.AuthServiceBeginLoginResponse\x12t\n" +
-	"\vFinishLogin\x121.herdsman.daemon.v1.AuthServiceFinishLoginRequest\x1a2.herdsman.daemon.v1.AuthServiceFinishLoginResponse\x12e\n" +
+	"\vFinishLogin\x121.herdsman.daemon.v1.AuthServiceFinishLoginRequest\x1a2.herdsman.daemon.v1.AuthServiceFinishLoginResponse\x12t\n" +
+	"\vCancelLogin\x121.herdsman.daemon.v1.AuthServiceCancelLoginRequest\x1a2.herdsman.daemon.v1.AuthServiceCancelLoginResponse\x12e\n" +
 	"\x06Status\x12,.herdsman.daemon.v1.AuthServiceStatusRequest\x1a-.herdsman.daemon.v1.AuthServiceStatusResponse\x12e\n" +
 	"\x06Logout\x12,.herdsman.daemon.v1.AuthServiceLogoutRequest\x1a-.herdsman.daemon.v1.AuthServiceLogoutResponseB9Z7github.com/arafathusayn/herdsman/sdk/daemon/v1;daemonv1b\x06proto3"
 
@@ -439,31 +644,37 @@ func file_herdsman_daemon_v1_auth_proto_rawDescGZIP() []byte {
 	return file_herdsman_daemon_v1_auth_proto_rawDescData
 }
 
-var file_herdsman_daemon_v1_auth_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_herdsman_daemon_v1_auth_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_herdsman_daemon_v1_auth_proto_goTypes = []any{
 	(*AuthServiceBeginLoginRequest)(nil),   // 0: herdsman.daemon.v1.AuthServiceBeginLoginRequest
 	(*AuthServiceBeginLoginResponse)(nil),  // 1: herdsman.daemon.v1.AuthServiceBeginLoginResponse
 	(*AuthServiceFinishLoginRequest)(nil),  // 2: herdsman.daemon.v1.AuthServiceFinishLoginRequest
 	(*AuthServiceFinishLoginResponse)(nil), // 3: herdsman.daemon.v1.AuthServiceFinishLoginResponse
-	(*AuthServiceStatusRequest)(nil),       // 4: herdsman.daemon.v1.AuthServiceStatusRequest
-	(*AuthServiceStatusResponse)(nil),      // 5: herdsman.daemon.v1.AuthServiceStatusResponse
-	(*AuthServiceLogoutRequest)(nil),       // 6: herdsman.daemon.v1.AuthServiceLogoutRequest
-	(*AuthServiceLogoutResponse)(nil),      // 7: herdsman.daemon.v1.AuthServiceLogoutResponse
+	(*AuthServiceCancelLoginRequest)(nil),  // 4: herdsman.daemon.v1.AuthServiceCancelLoginRequest
+	(*AuthServiceCancelLoginResponse)(nil), // 5: herdsman.daemon.v1.AuthServiceCancelLoginResponse
+	(*AuthServiceStatusRequest)(nil),       // 6: herdsman.daemon.v1.AuthServiceStatusRequest
+	(*AuthServiceStatusResponse)(nil),      // 7: herdsman.daemon.v1.AuthServiceStatusResponse
+	(*AuthSignIn)(nil),                     // 8: herdsman.daemon.v1.AuthSignIn
+	(*AuthServiceLogoutRequest)(nil),       // 9: herdsman.daemon.v1.AuthServiceLogoutRequest
+	(*AuthServiceLogoutResponse)(nil),      // 10: herdsman.daemon.v1.AuthServiceLogoutResponse
 }
 var file_herdsman_daemon_v1_auth_proto_depIdxs = []int32{
-	0, // 0: herdsman.daemon.v1.AuthService.BeginLogin:input_type -> herdsman.daemon.v1.AuthServiceBeginLoginRequest
-	2, // 1: herdsman.daemon.v1.AuthService.FinishLogin:input_type -> herdsman.daemon.v1.AuthServiceFinishLoginRequest
-	4, // 2: herdsman.daemon.v1.AuthService.Status:input_type -> herdsman.daemon.v1.AuthServiceStatusRequest
-	6, // 3: herdsman.daemon.v1.AuthService.Logout:input_type -> herdsman.daemon.v1.AuthServiceLogoutRequest
-	1, // 4: herdsman.daemon.v1.AuthService.BeginLogin:output_type -> herdsman.daemon.v1.AuthServiceBeginLoginResponse
-	3, // 5: herdsman.daemon.v1.AuthService.FinishLogin:output_type -> herdsman.daemon.v1.AuthServiceFinishLoginResponse
-	5, // 6: herdsman.daemon.v1.AuthService.Status:output_type -> herdsman.daemon.v1.AuthServiceStatusResponse
-	7, // 7: herdsman.daemon.v1.AuthService.Logout:output_type -> herdsman.daemon.v1.AuthServiceLogoutResponse
-	4, // [4:8] is the sub-list for method output_type
-	0, // [0:4] is the sub-list for method input_type
-	0, // [0:0] is the sub-list for extension type_name
-	0, // [0:0] is the sub-list for extension extendee
-	0, // [0:0] is the sub-list for field type_name
+	8,  // 0: herdsman.daemon.v1.AuthServiceStatusResponse.sign_ins:type_name -> herdsman.daemon.v1.AuthSignIn
+	0,  // 1: herdsman.daemon.v1.AuthService.BeginLogin:input_type -> herdsman.daemon.v1.AuthServiceBeginLoginRequest
+	2,  // 2: herdsman.daemon.v1.AuthService.FinishLogin:input_type -> herdsman.daemon.v1.AuthServiceFinishLoginRequest
+	4,  // 3: herdsman.daemon.v1.AuthService.CancelLogin:input_type -> herdsman.daemon.v1.AuthServiceCancelLoginRequest
+	6,  // 4: herdsman.daemon.v1.AuthService.Status:input_type -> herdsman.daemon.v1.AuthServiceStatusRequest
+	9,  // 5: herdsman.daemon.v1.AuthService.Logout:input_type -> herdsman.daemon.v1.AuthServiceLogoutRequest
+	1,  // 6: herdsman.daemon.v1.AuthService.BeginLogin:output_type -> herdsman.daemon.v1.AuthServiceBeginLoginResponse
+	3,  // 7: herdsman.daemon.v1.AuthService.FinishLogin:output_type -> herdsman.daemon.v1.AuthServiceFinishLoginResponse
+	5,  // 8: herdsman.daemon.v1.AuthService.CancelLogin:output_type -> herdsman.daemon.v1.AuthServiceCancelLoginResponse
+	7,  // 9: herdsman.daemon.v1.AuthService.Status:output_type -> herdsman.daemon.v1.AuthServiceStatusResponse
+	10, // 10: herdsman.daemon.v1.AuthService.Logout:output_type -> herdsman.daemon.v1.AuthServiceLogoutResponse
+	6,  // [6:11] is the sub-list for method output_type
+	1,  // [1:6] is the sub-list for method input_type
+	1,  // [1:1] is the sub-list for extension type_name
+	1,  // [1:1] is the sub-list for extension extendee
+	0,  // [0:1] is the sub-list for field type_name
 }
 
 func init() { file_herdsman_daemon_v1_auth_proto_init() }
@@ -477,7 +688,7 @@ func file_herdsman_daemon_v1_auth_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_herdsman_daemon_v1_auth_proto_rawDesc), len(file_herdsman_daemon_v1_auth_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   8,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

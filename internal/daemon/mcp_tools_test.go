@@ -57,6 +57,13 @@ func TestMCPToolsAreExactlyWhatTheDaemonServes(t *testing.T) {
 			}
 			continue
 		}
+		// Who a person is at work is theirs to say and to see.
+		if strings.Contains(procedure, "/herdsman.daemon.v1.AuthService/") {
+			if slices.Contains(tools, procedure) {
+				t.Errorf("a sign-in must remain a person-only action: %s", procedure)
+			}
+			continue
+		}
 		if !slices.Contains(tools, procedure) && !slices.Contains(withheld, procedure[strings.LastIndex(procedure, "/")+1:]) {
 			t.Errorf("%s is served but has no tool and is not withheld", procedure)
 		}

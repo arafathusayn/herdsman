@@ -3,91 +3,154 @@ package daemon
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	"github.com/arafathusayn/herdsman/internal/identity/oidctest"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 )
 
-func newAuthHarness(t *testing.T) (authRPC, *oidctest.Provider, *oidctest.Keychain, *configv1.Usage) {
-	t.Helper()
-	keychain := &oidctest.Keychain{}
-	enabled, port, client := true, int32(freePort(t)), "herdsman"
-	settings := &configv1.Usage{Enabled: &enabled, ReceiverPort: &port, Services: []string{"claude"}, ClientId: &client, RequiredClaims: map[string]string{"hd": "example.org"}}
-	h := newAccountHarnessWith(t, func(_ string, cfg *Config) {
-		cfg.Secrets = keychain
-		cfg.Usage = func() (*configv1.Usage, error) { return settings, nil }
-	})
-	p := oidctest.Start(t, "ada@example.org", h.clock.Now)
-	settings.Issuer = &p.URL
-	return authRPC{h.d}, p, keychain, settings
+type authHarness struct {
+	authRPC
+	t        *testing.T
+	keychain *oidctest.Keychain
+	settings atomic.Pointer[configv1.Usage]
 }
 
-func logIn(t *testing.T, s authRPC, p *oidctest.Provider, secret string) (string, error) {
+// set gives the daemon other settings, as a changed file does.
+func (h *authHarness) set(change func(orgs map[string]*configv1.UsageOrg)) {
+	next := proto.CloneOf(h.settings.Load())
+	change(next.Orgs)
+	h.settings.Store(next)
+}
+
+func newAuthHarness(t *testing.T) (*authHarness, *oidctest.Provider) {
 	t.Helper()
-	began, err := s.BeginLogin(t.Context(), nil)
+	enabled, port := true, int32(freePort(t))
+	h := &authHarness{t: t, keychain: &oidctest.Keychain{}}
+	h.settings.Store(&configv1.Usage{Enabled: &enabled, ReceiverPort: &port, Orgs: map[string]*configv1.UsageOrg{"acme": usageOrg("claude")}})
+	inner := newAccountHarnessWith(t, func(_ string, cfg *Config) {
+		cfg.Secrets = h.keychain
+		cfg.Usage = func() (*configv1.Usage, error) { return h.settings.Load(), nil }
+	})
+	h.authRPC = authRPC{inner.d}
+	p := oidctest.Start(t, "ada@example.org", inner.clock.Now)
+	h.set(func(orgs map[string]*configv1.UsageOrg) { orgs["acme"].Issuer = &p.URL })
+	return h, p
+}
+
+func (h *authHarness) logIn(p *oidctest.Provider, org, secret string) (string, error) {
+	h.t.Helper()
+	began, err := h.BeginLogin(h.t.Context(), &daemonv1.AuthServiceBeginLoginRequest{Org: org})
 	if err != nil {
 		return "", err
 	}
 	if err := p.Agree(began.GetAddress()); err != nil {
-		t.Fatal(err)
+		h.t.Fatal(err)
 	}
 	req := &daemonv1.AuthServiceFinishLoginRequest{Attempt: began.GetAttempt()}
-	got, err := s.FinishLogin(t.Context(), req)
+	got, err := h.FinishLogin(h.t.Context(), req)
 	if err == nil && got.GetNeedsClientSecret() {
 		req.ClientSecret = secret
-		got, err = s.FinishLogin(t.Context(), req)
+		got, err = h.FinishLogin(h.t.Context(), req)
 	}
 	return got.GetEmail(), err
 }
 
-func authState(t *testing.T, s authRPC) string {
-	t.Helper()
-	got, err := s.Status(t.Context(), nil)
+// state is each sign-in as "org state email".
+func (h *authHarness) state() string {
+	h.t.Helper()
+	got, err := h.Status(h.t.Context(), nil)
 	if err != nil {
-		t.Fatal(err)
+		h.t.Fatal(err)
 	}
-	return strings.TrimSpace(got.GetState() + " " + got.GetEmail())
+	var out []string
+	for _, s := range got.GetSignIns() {
+		out = append(out, strings.TrimSpace(s.GetOrg()+" "+s.GetState()+" "+s.GetEmail()))
+	}
+	return strings.Join(out, ", ")
 }
 
-func receiverOpen(d *Daemon) bool {
-	d.usage.mu.Lock()
-	defer d.usage.mu.Unlock()
-	return d.usage.server != nil
+func (h *authHarness) open() bool {
+	h.d.usage.mu.Lock()
+	defer h.d.usage.mu.Unlock()
+	return h.d.usage.server != nil
 }
 
 func TestLoginOpensTheReceiverAndLogoutClosesIt(t *testing.T) {
-	s, p, keychain, _ := newAuthHarness(t)
-	if got := authState(t, s); got != "signed_out" || receiverOpen(s.d) {
+	s, p := newAuthHarness(t)
+	if got := s.state(); got != "acme signed_out" || s.open() {
 		t.Fatal(got)
 	}
 	p.Demand("s3")
-	if email, err := logIn(t, s, p, "s3"); err != nil || email != "ada@example.org" {
+	if email, err := s.logIn(p, "", "s3"); err != nil || email != "ada@example.org" {
 		t.Fatal(email, err)
 	}
-	if got := authState(t, s); got != "signed_in ada@example.org" || !receiverOpen(s.d) || keychain.Len() != 1 {
-		t.Errorf("%s, %d items", got, keychain.Len())
+	if got := s.state(); got != "acme signed_in ada@example.org" || !s.open() || s.keychain.Len() != 1 {
+		t.Errorf("%s, %d items", got, s.keychain.Len())
 	}
-	// Somebody else of another organisation changes nothing.
+	// Somebody of another organisation changes nothing.
 	p.Be("eve@other.example", "other.example")
-	if _, err := logIn(t, s, p, "s3"); err == nil || !strings.Contains(err.Error(), "example.org") {
-		t.Errorf("%v", err)
+	if _, err := s.logIn(p, "acme", "s3"); err == nil {
+		t.Error("eve is signed in")
 	}
-	if got := authState(t, s); got != "signed_in ada@example.org" {
+	if got := s.state(); got != "acme signed_in ada@example.org" {
 		t.Error(got)
 	}
-	if res, err := s.Logout(t.Context(), nil); err != nil || res.GetWarning() != "" || !p.Revoked() {
+	if res, err := s.Logout(t.Context(), nil); err != nil || res.GetWarning() != "" || res.GetOrg() != "acme" || !p.Revoked() {
 		t.Errorf("%v, %v", res, err)
 	}
-	if got := authState(t, s); got != "signed_out" || receiverOpen(s.d) || keychain.Len() != 0 {
-		t.Errorf("%s, %d items", got, keychain.Len())
+	if got := s.state(); got != "acme signed_out" || s.open() || s.keychain.Len() != 0 {
+		t.Errorf("%s, %d items", got, s.keychain.Len())
+	}
+}
+
+func TestEachOrganisationHasItsOwnSignIn(t *testing.T) {
+	s, p := newAuthHarness(t)
+	there := oidctest.Start(t, "ada@other.example", s.d.now)
+	there.Be("ada@other.example", "other.example")
+	other := usageOrg("claude")
+	other.Issuer, other.RequiredClaims = &there.URL, map[string]string{"hd": "other.example"}
+	s.set(func(orgs map[string]*configv1.UsageOrg) { orgs["other"] = other })
+	if _, err := s.logIn(p, "", ""); err == nil || !strings.Contains(err.Error(), "--org: acme, other") {
+		t.Errorf("%v", err)
+	}
+	if _, err := s.logIn(p, "nobody", ""); err == nil {
+		t.Error("an organisation that is not set up")
+	}
+	for org, provider := range map[string]*oidctest.Provider{"acme": p, "other": there} {
+		if _, err := s.logIn(provider, org, ""); err != nil {
+			t.Fatal(org, err)
+		}
+	}
+	if got := s.state(); got != "acme signed_in ada@example.org, other signed_in ada@other.example" || s.keychain.Len() != 2 {
+		t.Errorf("%s, %d items", got, s.keychain.Len())
+	}
+	if _, err := s.Logout(t.Context(), &daemonv1.AuthServiceLogoutRequest{Org: "acme"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.state(); got != "acme signed_out, other signed_in ada@other.example" || s.keychain.Len() != 1 || !s.open() {
+		t.Errorf("%s, %d items", got, s.keychain.Len())
+	}
+	// One that the settings do not have any more can still be signed out of.
+	s.set(func(orgs map[string]*configv1.UsageOrg) { delete(orgs, "other") })
+	if got := s.state(); got != "acme signed_out, other not_set_up ada@other.example" {
+		t.Error(got)
+	}
+	if res, err := s.Logout(t.Context(), &daemonv1.AuthServiceLogoutRequest{Org: "other"}); err != nil || res.GetWarning() == "" {
+		t.Errorf("%v, %v", res, err)
+	}
+	if got := s.state(); got != "acme signed_out" || s.keychain.Len() != 0 {
+		t.Error(got)
 	}
 }
 
 func TestALoginThatNobodyWaitsForStops(t *testing.T) {
-	s, p, keychain, settings := newAuthHarness(t)
+	s, p := newAuthHarness(t)
 	began, err := s.BeginLogin(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -97,55 +160,96 @@ func TestALoginThatNobodyWaitsForStops(t *testing.T) {
 	if _, err := s.FinishLogin(ctx, &daemonv1.AuthServiceFinishLoginRequest{Attempt: began.GetAttempt()}); err == nil {
 		t.Error("it finished")
 	}
-	<-s.d.auth.now.done
-	if p.Agree(began.GetAddress()) == nil || keychain.Len() != 0 {
+	closed := func(address string) bool {
+		for range 100 {
+			if p.Agree(address) != nil {
+				return true
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		return false
+	}
+	if !closed(began.GetAddress()) || s.keychain.Len() != 0 {
 		t.Error("the port is still open")
 	}
-	// A later one takes the place of one before.
-	first, err := s.BeginLogin(t.Context(), nil)
-	if err != nil {
+	// One that is cancelled, one that a sign-out ends, and one that a later one
+	// ends.
+	for name, end := range map[string]func(id string) error{
+		"a cancellation": func(id string) error {
+			_, err := s.CancelLogin(t.Context(), &daemonv1.AuthServiceCancelLoginRequest{Attempt: id})
+			return err
+		},
+		"a sign-out":    func(string) error { _, err := s.Logout(t.Context(), nil); return err },
+		"another login": func(string) error { _, err := s.logIn(p, "", ""); return err },
+	} {
+		first, err := s.BeginLogin(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := end(first.GetAttempt()); err != nil {
+			t.Fatal(name, err)
+		}
+		if _, err := s.FinishLogin(t.Context(), &daemonv1.AuthServiceFinishLoginRequest{Attempt: first.GetAttempt()}); err == nil || !closed(first.GetAddress()) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := s.logIn(p, "", ""); err != nil {
 		t.Fatal(err)
-	}
-	if email, err := logIn(t, s, p, ""); err != nil || email == "" {
-		t.Error(err)
-	}
-	if _, err := s.FinishLogin(t.Context(), &daemonv1.AuthServiceFinishLoginRequest{Attempt: first.GetAttempt()}); err == nil {
-		t.Error("the first one finished")
 	}
 	// Other settings: the person of before has to sign in again.
 	other := "other"
-	settings.ClientId = &other
-	if got := authState(t, s); got != "ended ada@example.org" {
+	s.set(func(orgs map[string]*configv1.UsageOrg) { orgs["acme"].ClientId = &other })
+	if got := s.state(); got != "acme ended ada@example.org" {
 		t.Error(got)
 	}
-	settings.RequiredClaims = nil
+	wrong := &daemonv1.AuthServiceBeginLoginRequest{ClientId: "herdsman"}
+	if _, err := s.BeginLogin(t.Context(), wrong); err == nil || !strings.Contains(err.Error(), "usage.orgs.acme") {
+		t.Errorf("a file of another client: %v", err)
+	}
+	s.set(func(orgs map[string]*configv1.UsageOrg) { orgs["acme"].RequiredClaims = nil })
 	if _, err := s.BeginLogin(t.Context(), nil); err == nil || !strings.Contains(err.Error(), "herdsman auth setup") {
 		t.Error(err)
 	}
 }
 
 func TestOnlyATerminalChangesTheSignIn(t *testing.T) {
-	s, p, keychain, _ := newAuthHarness(t)
-	if _, err := logIn(t, s, p, ""); err != nil {
+	s, p := newAuthHarness(t)
+	if _, err := s.logIn(p, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	browser := context.WithValue(t.Context(), browserKey{}, true)
 	_, begin := s.BeginLogin(browser, nil)
-	_, finish := s.FinishLogin(browser, &daemonv1.AuthServiceFinishLoginRequest{})
+	_, finish := s.FinishLogin(browser, nil)
+	_, cancel := s.CancelLogin(browser, nil)
 	_, logout := s.Logout(browser, nil)
-	for _, err := range []error{begin, finish, logout} {
+	for _, err := range []error{begin, finish, cancel, logout} {
 		if err == nil || !strings.Contains(err.Error(), "terminal") {
 			t.Errorf("%v", err)
 		}
 	}
-	if got := authState(t, s); got != "signed_in ada@example.org" {
+	if got := s.state(); got != "acme signed_in ada@example.org" {
 		t.Error(got)
 	}
 	// An item without a person goes at the next start.
-	if err := peopleStore(s).SignOut(); err != nil {
+	if err := (peopleStore{s.d, "acme"}).SignOut(); err != nil {
 		t.Fatal(err)
 	}
-	if s.d.tidySignIn(); keychain.Len() != 0 {
+	if s.d.tidySignIns(); s.keychain.Len() != 0 {
 		t.Error("the item is still there")
+	}
+}
+
+func TestTheDaemonsEndIsTheEndOfALogin(t *testing.T) {
+	s, p := newAuthHarness(t)
+	began, err := s.BeginLogin(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.d.Stop("stop")
+	if p.Agree(began.GetAddress()) == nil {
+		t.Error("the port is still open")
+	}
+	if _, err := s.FinishLogin(t.Context(), &daemonv1.AuthServiceFinishLoginRequest{Attempt: began.GetAttempt()}); err == nil {
+		t.Error("it finished after the end")
 	}
 }

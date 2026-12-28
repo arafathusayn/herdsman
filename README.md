@@ -269,6 +269,7 @@ The `herdsman` command holds the web app, the tools the skill runs and the workt
 | --- | --- |
 | `web` | Serves the web app and prints its URL, a one-run token and a QR code. |
 | `config` | Reads and changes the configuration, and installs the shell integration. See the [configuration reference](docs/config.md). |
+| `auth` | Sets up usage reporting to your organisation in one line and signs you in with a work account: `auth setup\|login\|status\|logout`. Off unless you set it up. |
 | `project` | Keeps projects, their folders and repositories: `project create\|show\|list\|update\|delete\|bind\|unbind`. Works on a project's context repository: `project context init\|check\|note` and `project log`. |
 | `export` | Copies the whole account to a new folder. |
 | `import` | Rebuilds an account from an export. |
