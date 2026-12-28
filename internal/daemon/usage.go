@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -30,15 +29,16 @@ import (
 // there is no settings file at all, which is not the same as a file without the
 // section: only that one says that an organisation was removed.
 func configuredUsage(userDir string, environ []string) func() (*configv1.Usage, error) {
+	dir := cmp.Or(userDir, config.UserDir(environ))
 	return func() (*configv1.Usage, error) {
 		result, err := config.Load(config.Options{UserDir: userDir, Environ: environ})
 		if err != nil {
 			return nil, err
 		}
 		if result.UserPath == "" {
-			links, _ := filepath.Glob(filepath.Join(userDir, "config.*"))
-			for _, path := range links {
-				if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+			for _, name := range []string{"config.toml", "config.json", "config.yaml"} {
+				path := filepath.Join(dir, name)
+				if _, err := os.Lstat(path); dir != "" && err == nil {
 					return nil, fmt.Errorf("%s is a link to a file that is not there", path)
 				}
 			}
