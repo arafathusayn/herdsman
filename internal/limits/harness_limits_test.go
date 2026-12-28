@@ -894,7 +894,7 @@ func runRepeat(t *testing.T, spec scenarioSpec, rep int, opts options, r *repeat
 				}
 			}
 			if fx.barrier != nil && fx.barrier(r.out.String()) {
-				if s, err := sys.Tree(proc.pid); err == nil {
+				if s, err := sampleTree(proc); err == nil {
 					samples = append(samples, s)
 				}
 				barrierMet = true
@@ -904,7 +904,7 @@ func runRepeat(t *testing.T, spec scenarioSpec, rep int, opts options, r *repeat
 				exited, exitErr = true, err
 				break
 			}
-			if s, err := sys.Tree(proc.pid); err == nil {
+			if s, err := sampleTree(proc); err == nil {
 				samples = append(samples, s)
 			}
 			if time.Now().After(deadline) {
@@ -1418,7 +1418,7 @@ func TestEnvScrub(t *testing.T) {
 			r := newRepeatEnv(t)
 			fx := &fixture{
 				dir:     r.repo,
-				args:    []string{"-c", "env; sleep 30"},
+				args:    []string{"-c", "env; echo __ENV_DONE__; sleep 30"},
 				pty:     usePTY,
 				pidfile: filepath.Join(r.tmp, "env.pid"),
 			}
@@ -1429,13 +1429,16 @@ func TestEnvScrub(t *testing.T) {
 			}
 			defer proc.stop()
 			deadline := time.Now().Add(5 * time.Second)
-			for !strings.Contains(r.out.String(), "HOME="+r.home) {
+			for !strings.Contains(r.out.String(), "__ENV_DONE__") {
 				if time.Now().After(deadline) {
-					t.Fatalf("child env output missing HOME=%s:\n%s", r.home, r.out.String())
+					t.Fatalf("child env output missing sentinel:\n%s", r.out.String())
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
 			gotOut := r.out.String()
+			if !strings.Contains(gotOut, "HOME="+r.home) {
+				t.Errorf("child env output missing HOME=%s:\n%s", r.home, gotOut)
+			}
 			for _, forbidden := range []string{
 				"HERDR_ENV=", "HERDR_SOCKET_PATH=", "HERDSMAN_INBOX=", "HERDSMAN_PRIVATE_HOME=",
 				"GH_TOKEN=", "GITHUB_TOKEN=", "HTTP_PROXY=", "HTTPS_PROXY=", "HERDSMAN_STATE_DIR=",
@@ -1833,6 +1836,11 @@ func TestSignalCleanupKillsProcessGroup(t *testing.T) {
 }
 
 func TestStartupZeroSamplesIsError(t *testing.T) {
+	orig := sampleTree
+	defer func() { sampleTree = orig }()
+	sampleTree = func(*targetProc) (sys.Sample, error) {
+		return sys.Sample{}, sys.ErrNoProcess
+	}
 	r := newRepeatEnv(t)
 	fx := &fixture{dir: r.repo, args: []string{"version"}, startup: true,
 		barrier: func(string) bool { return true }}
