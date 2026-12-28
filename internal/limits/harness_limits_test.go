@@ -1353,6 +1353,27 @@ func validateBudgetCoverage(f *File, specs []scenarioSpec) error {
 	return nil
 }
 
+const maxQuietReruns = 3
+
+func needsBudgetRerun(f *File, spec scenarioSpec, sum ScenarioSummary) (string, bool) {
+	if f == nil || sum.Status != "ok" {
+		return "", false
+	}
+	e, ok := Lookup(f, runtime.GOOS, runtime.GOARCH, spec.command, spec.scenario)
+	if !ok {
+		return "", false
+	}
+	breach := checkBudget(medianDerived(sum), e, sum.WindowMS)
+	return breach, breach != ""
+}
+
+func rerunConcurrency(breachCount, maxQuiet, parallel int) int {
+	if breachCount <= maxQuiet {
+		return 1
+	}
+	return max(parallel, 1)
+}
+
 func TestLimitsScenarios(t *testing.T) {
 	opts, err := loadOptions()
 	if err != nil {
@@ -1386,22 +1407,63 @@ func TestLimitsScenarios(t *testing.T) {
 				t.Run(spec.name, func(t *testing.T) {
 					ran[idx] = true
 					sum, fail := runScenario(t, spec, opts)
-					sum, rerunFail, budgetViol := evaluateScenarioBudget(budgets, spec, sum, func() (ScenarioSummary, []string) {
-						t.Logf("limits: rerun %s after budget breach", spec.name)
-						rerunOpts := opts
-						rerunOpts.attempt = opts.attempt + 1
-						return runScenario(t, spec, rerunOpts)
-					})
-					fail = append(fail, rerunFail...)
 					mu.Lock()
 					summaries[idx] = sum
 					failures = append(failures, fail...)
-					budgetViolations = append(budgetViolations, budgetViol...)
 					mu.Unlock()
 				})
 			}()
 		}
 		wg.Wait()
+	}
+	// Run budget-breach reruns after all concurrent waves finish so a suspect
+	// scenario is re-measured in isolation (P=1) rather than under 7-wide
+	// contention; fall back to wave parallelism if >maxQuietReruns breach at once.
+	var rerunIdxs []int
+	initialBreach := make(map[int]string)
+	for idx, spec := range specs {
+		if !ran[idx] {
+			continue
+		}
+		if breach, need := needsBudgetRerun(budgets, spec, summaries[idx]); need {
+			rerunIdxs = append(rerunIdxs, idx)
+			initialBreach[idx] = breach
+		}
+	}
+	if len(rerunIdxs) > 0 {
+		rp := rerunConcurrency(len(rerunIdxs), maxQuietReruns, opts.parallel)
+		for _, batch := range batches(len(rerunIdxs), rp) {
+			var wg sync.WaitGroup
+			for _, pos := range batch {
+				idx := rerunIdxs[pos]
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					spec := specs[idx]
+					rerunRan := false
+					t.Run(spec.name+"-rerun", func(t *testing.T) {
+						rerunRan = true
+						sum, rerunFail, budgetViol := evaluateScenarioBudget(budgets, spec, summaries[idx], func() (ScenarioSummary, []string) {
+							t.Logf("limits: rerun %s after budget breach (parallel=%d)", spec.name, rp)
+							rerunOpts := opts
+							rerunOpts.attempt = opts.attempt + 1
+							return runScenario(t, spec, rerunOpts)
+						})
+						mu.Lock()
+						summaries[idx] = sum
+						failures = append(failures, rerunFail...)
+						budgetViolations = append(budgetViolations, budgetViol...)
+						mu.Unlock()
+					})
+					if !rerunRan {
+						mu.Lock()
+						budgetViolations = append(budgetViolations, initialBreach[idx]+" (rerun skipped by -run filter)")
+						mu.Unlock()
+					}
+				}()
+			}
+			wg.Wait()
+		}
 	}
 	executed := executedSummaries(summaries, ran)
 	summary := JobSummary{Schema: 1, RunID: opts.runID, GeneratedAt: time.Now().UTC(), OS: runtime.GOOS,

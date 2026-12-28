@@ -103,3 +103,33 @@ func TestCheckBudgetReportsAllMetricsWithContext(t *testing.T) {
 		}
 	}
 }
+
+func TestPostWaveRerunHelpers(t *testing.T) {
+	if got := rerunConcurrency(1, maxQuietReruns, 7); got != 1 {
+		t.Errorf("rerunConcurrency(1) = %d; want 1", got)
+	}
+	if got := rerunConcurrency(maxQuietReruns, maxQuietReruns, 7); got != 1 {
+		t.Errorf("rerunConcurrency(%d) = %d; want 1", maxQuietReruns, got)
+	}
+	if got := rerunConcurrency(maxQuietReruns+1, maxQuietReruns, 7); got != 7 {
+		t.Errorf("rerunConcurrency(%d) = %d; want 7", maxQuietReruns+1, got)
+	}
+	spec := scenarioSpec{name: "wait-idle", command: "wait", scenario: "idle"}
+	entry := Entry{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: "wait", Scenario: "idle", WindowMS: 20000,
+		Budgets: Budgets{CPUMS: 50, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2}}
+	f := &File{Schema: 1, Entries: []Entry{entry}}
+	okSum := ScenarioSummary{Command: "wait", Scenario: "idle", WindowMS: 20000, Status: "ok", Median: Baseline{CPUMSMedian: 10}}
+	if _, need := needsBudgetRerun(f, spec, okSum); need {
+		t.Error("within-budget summary requested rerun")
+	}
+	badSum := okSum
+	badSum.Median.CPUMSMedian = 80
+	if breach, need := needsBudgetRerun(f, spec, badSum); !need || !strings.Contains(breach, "cpu") {
+		t.Errorf("breached summary = (%q, %v); want cpu breach, true", breach, need)
+	}
+	errSum := badSum
+	errSum.Status = "error"
+	if _, need := needsBudgetRerun(f, spec, errSum); need {
+		t.Error("error-status summary requested budget rerun")
+	}
+}

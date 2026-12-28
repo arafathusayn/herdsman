@@ -519,8 +519,17 @@ func BuildFromArtifacts(root string) (*File, error) {
 				return nil, fmt.Errorf("%s/%s/%s: duplicate job %q", key.os, key.command, key.scenario, j.jobID)
 			}
 			seenJobs[j.jobID] = true
-			if j.windowMS != first.windowMS || j.runnerImage != first.runnerImage || j.goVersion != first.goVersion {
-				return nil, fmt.Errorf("%s/%s/%s: runner fingerprint mismatch", key.os, key.command, key.scenario)
+			if j.windowMS != first.windowMS {
+				return nil, fmt.Errorf("%s/%s/%s: runner fingerprint mismatch (window_ms %d in %q vs %d in %q)",
+					key.os, key.command, key.scenario, first.windowMS, first.jobID, j.windowMS, j.jobID)
+			}
+			if j.runnerImage != first.runnerImage {
+				return nil, fmt.Errorf("%s/%s/%s: runner fingerprint mismatch (runner_image %q in %q vs %q in %q)",
+					key.os, key.command, key.scenario, first.runnerImage, first.jobID, j.runnerImage, j.jobID)
+			}
+			if j.goVersion != first.goVersion {
+				return nil, fmt.Errorf("%s/%s/%s: runner fingerprint mismatch (go_version %q in %q vs %q in %q)",
+					key.os, key.command, key.scenario, first.goVersion, first.jobID, j.goVersion, j.jobID)
 			}
 			baselines[i] = j.baseline
 		}

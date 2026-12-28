@@ -625,3 +625,24 @@ func TestComputeEntryValidationEdges(t *testing.T) {
 		t.Error("ComputeEntry accepted PeakRSSBytesMedian overflowing int64")
 	}
 }
+
+func TestBuildFromArtifactsFingerprintMismatchDetails(t *testing.T) {
+	root := t.TempDir()
+	for i := 0; i < 5; i++ {
+		img := "ubuntu/24.04"
+		if i == 3 {
+			img = "ubuntu/26.04"
+		}
+		sum := makeSummary("fp-"+strconv.Itoa(i), 10, 100<<20, img, "go1.27.5")
+		writeSummary(t, filepath.Join(root, "job-"+strconv.Itoa(i)), sum)
+	}
+	_, err := BuildFromArtifacts(root)
+	if err == nil {
+		t.Fatal("expected runner fingerprint mismatch error")
+	}
+	for _, want := range []string{"runner fingerprint mismatch", "runner_image", "ubuntu/24.04", "ubuntu/26.04", "fp-0", "fp-3"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q; want %q", err.Error(), want)
+		}
+	}
+}
