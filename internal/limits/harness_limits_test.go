@@ -1077,21 +1077,54 @@ func effectiveCPUBudget(e Entry, windowMS int) float64 {
 	return e.Budgets.CPUMS * float64(windowMS) / float64(e.WindowMS)
 }
 
+func formatMiB(b int64) string {
+	return fmt.Sprintf("%.1f MiB", float64(b)/(1<<20))
+}
+
+func formatRatio(actual, limit float64) string {
+	if limit <= 0 {
+		return "over"
+	}
+	return fmt.Sprintf("%.2fx", actual/limit)
+}
+
 func checkBudget(d Derived, e Entry, windowMS int) string {
+	var parts []string
 	cpuBudget := effectiveCPUBudget(e, windowMS)
 	if d.CPUMS > cpuBudget {
-		return fmt.Sprintf("%s/%s cpu %.2fms > %.2fms", e.Command, e.Scenario, d.CPUMS, cpuBudget)
+		parts = append(parts, fmt.Sprintf("cpu %.2fms > %.2fms (%s, baseline %.2fms)",
+			d.CPUMS, cpuBudget, formatRatio(d.CPUMS, cpuBudget), e.Baseline.CPUMSMedian))
 	}
 	if e.Budgets.PeakRSSBytes > 0 && d.PeakRSSBytes > e.Budgets.PeakRSSBytes {
-		return fmt.Sprintf("%s/%s peak rss %d > %d", e.Command, e.Scenario, d.PeakRSSBytes, e.Budgets.PeakRSSBytes)
+		parts = append(parts, fmt.Sprintf("peak rss %s > %s (%s, baseline %s)",
+			formatMiB(d.PeakRSSBytes), formatMiB(e.Budgets.PeakRSSBytes),
+			formatRatio(float64(d.PeakRSSBytes), float64(e.Budgets.PeakRSSBytes)),
+			formatMiB(e.Baseline.PeakRSSBytesMedian)))
 	}
-	if d.GrowthBytes > e.Budgets.GrowthBytes {
-		return fmt.Sprintf("%s/%s growth %d > %d", e.Command, e.Scenario, d.GrowthBytes, e.Budgets.GrowthBytes)
+	if e.Scenario != "startup" && d.GrowthBytes > e.Budgets.GrowthBytes {
+		parts = append(parts, fmt.Sprintf("growth %s > %s (%s, baseline %s)",
+			formatMiB(d.GrowthBytes), formatMiB(e.Budgets.GrowthBytes),
+			formatRatio(float64(d.GrowthBytes), float64(e.Budgets.GrowthBytes)),
+			formatMiB(e.Baseline.GrowthBytesMedian)))
 	}
 	if e.Scenario != "startup" && d.FDelta > e.Budgets.FDelta {
-		return fmt.Sprintf("%s/%s fd delta %d > %d", e.Command, e.Scenario, d.FDelta, e.Budgets.FDelta)
+		parts = append(parts, fmt.Sprintf("fd delta %d > %d", d.FDelta, e.Budgets.FDelta))
 	}
-	return ""
+	if len(parts) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s/%s %s", e.Command, e.Scenario, strings.Join(parts, "; "))
+}
+
+func formatRepeatBrief(reps []Baseline) string {
+	if len(reps) == 0 {
+		return ""
+	}
+	parts := make([]string, len(reps))
+	for i, r := range reps {
+		parts[i] = fmt.Sprintf("%.1fms/%s", r.CPUMSMedian, formatMiB(r.PeakRSSBytesMedian))
+	}
+	return " [repeats: " + strings.Join(parts, ", ") + "]"
 }
 
 func medianDerived(sum ScenarioSummary) Derived {
@@ -1113,7 +1146,7 @@ func evaluateScenarioBudget(f *File, spec scenarioSpec, sum ScenarioSummary, rer
 			return next, failures, nil
 		}
 		if again := checkBudget(medianDerived(next), e, next.WindowMS); again != "" {
-			return next, failures, []string{again + " (after rerun)"}
+			return next, failures, []string{again + " (after rerun)" + formatRepeatBrief(next.RepeatMedians)}
 		}
 		return next, failures, nil
 	}

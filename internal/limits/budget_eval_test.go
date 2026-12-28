@@ -4,6 +4,7 @@ package limits
 
 import (
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -68,5 +69,37 @@ func TestEvaluateBudgetStartupFDDelta(t *testing.T) {
 	})
 	if calls != 0 || len(viol) != 0 {
 		t.Errorf("startup fd delta: calls=%d viol=%v; want 0, none", calls, viol)
+	}
+}
+
+func TestEvaluateBudgetStartupSkipsGrowth(t *testing.T) {
+	entry := Entry{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: "up", Scenario: "startup", WindowMS: 20000,
+		Budgets: Budgets{CPUMS: 1000, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2}}
+	f := &File{Schema: 1, Entries: []Entry{entry}}
+	spec := scenarioSpec{name: "up-startup", command: "up", scenario: "startup"}
+	sum := ScenarioSummary{Command: "up", Scenario: "startup", WindowMS: 20000, Repeats: 1, Status: "ok",
+		Median: Baseline{CPUMSMedian: 100, PeakRSSBytesMedian: 40 << 20, GrowthBytesMedian: 8 << 20}}
+	calls := 0
+	_, _, viol := evaluateScenarioBudget(f, spec, sum, func() (ScenarioSummary, []string) {
+		calls++
+		return sum, nil
+	})
+	if calls != 0 || len(viol) != 0 {
+		t.Errorf("startup growth: calls=%d viol=%v; want 0, none", calls, viol)
+	}
+}
+
+func TestCheckBudgetReportsAllMetricsWithContext(t *testing.T) {
+	entry := Entry{
+		OS: runtime.GOOS, Arch: runtime.GOARCH, Command: "wait", Scenario: "idle", WindowMS: 20000,
+		Baseline: Baseline{CPUMSMedian: 12, PeakRSSBytesMedian: 80 << 20, GrowthBytesMedian: 0, FDsMedian: 5},
+		Budgets:  Budgets{CPUMS: 50, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2},
+	}
+	d := Derived{CPUMS: 100, PeakRSSBytes: 120 << 20, GrowthBytes: 5 << 20, FDelta: 4}
+	got := checkBudget(d, entry, entry.WindowMS)
+	for _, want := range []string{"cpu", "peak rss", "growth", "fd delta", "baseline", "2.00x"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("checkBudget = %q; want substring %q", got, want)
+		}
 	}
 }
