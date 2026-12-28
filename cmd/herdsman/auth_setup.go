@@ -287,10 +287,8 @@ func (s *authSetup) freeName(settings *configv1.Config) error {
 	if s.named || !taken {
 		return nil
 	}
-	for _, value := range there.GetRequiredClaims() {
-		if strings.EqualFold(value, s.domain) {
-			return nil
-		}
+	if strings.EqualFold(there.GetRequiredClaims()[s.claim], s.domain) {
+		return nil
 	}
 	return s.wantsName("the settings have an organisation " + s.org + " with another domain")
 }

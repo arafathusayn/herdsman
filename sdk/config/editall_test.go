@@ -119,3 +119,25 @@ func TestWritersAtTheSameTimeLoseNothing(t *testing.T) {
 		}
 	}
 }
+
+// Without the lock an edit of somebody else could be lost.
+func TestAFolderThatCannotBeLocked(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can open every folder")
+	}
+	folder := t.TempDir()
+	path := filepath.Join(folder, "config.toml")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(folder, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(folder, 0o700) })
+	if err := SetFile(path, "teardown.grace", "5"); err == nil || !strings.Contains(err.Error(), "nothing was written") {
+		t.Error(err)
+	}
+	if raw, _ := os.ReadFile(path); len(raw) != 0 {
+		t.Errorf("%s", raw)
+	}
+}

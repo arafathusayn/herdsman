@@ -118,7 +118,10 @@ func (p people) Read() (identity.Record, bool, error) {
 	return *p.person, true, nil
 }
 
-func (p people) SignIn(q identity.Person, client string) error {
+func (p people) SignIn(ctx context.Context, q identity.Person, client string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if p.peopleE == nil {
 		p.person, p.left = &identity.Record{Person: q, Client: client}, false
 	}
@@ -608,4 +611,28 @@ func TestTheAddressOfASignInThatIsDone(t *testing.T) {
 			}
 		}
 	})
+}
+
+// The settings are read once more after the keychain has the item, and the caller
+// can go away in that moment too.
+func TestACallerWhoGoesAwayDuringTheLastLookAtTheSettings(t *testing.T) {
+	f, a, _ := signedIn(t)
+	f.tokens = tokens(bob, "id2", "r2", 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	var saved atomic.Bool
+	f.saved = func() { saved.Store(true) }
+	provider := a.Provider
+	a.Provider = func() (identity.Provider, error) {
+		if saved.Load() {
+			cancel()
+		}
+		return provider()
+	}
+	at, err := a.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := at.Finish(ctx, ""); !errors.Is(err, context.Canceled) || !f.is(ada) || !f.has("r1") {
+		t.Errorf("%v, %+v", err, f.person)
+	}
 }

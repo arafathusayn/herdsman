@@ -1,7 +1,9 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
@@ -16,8 +18,11 @@ var lockWait = 10 * time.Second
 // edit has to use the functions without a lock.
 func locked(path string, edit func() error) error {
 	folder, err := os.Open(filepath.Dir(path))
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
 		return edit() // It says what is wrong with the place.
+	}
+	if err != nil {
+		return fmt.Errorf("%s: its folder cannot be locked, so nothing was written: %w", path, err)
 	}
 	defer folder.Close()
 	for giveUp := time.Now().Add(lockWait); ; time.Sleep(5 * time.Millisecond) {

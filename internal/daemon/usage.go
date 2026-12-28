@@ -45,7 +45,10 @@ type usageReceiver struct {
 	stopped bool
 	orgs    map[string]usage.Person // those that get reports now, and from whom
 	// rules are what the queues of each organisation were last made to fit.
-	rules  map[string]usage.Rules
+	rules map[string]usage.Rules
+	// known are the organisations of the settings when the queues of all others
+	// were deleted last; nil before the first time.
+	known  []string
 	server *receiver.Server
 	port   int // that server listens on
 	// sessions has the secrets of the executions that report.
@@ -156,6 +159,10 @@ func (d *Daemon) applyUsage(u *usageReceiver) (problem string) {
 		}
 		u.rules[name] = rules
 	}
+	if err := u.forgetOthers(db, settings.GetOrgs()); err != nil {
+		u.close()
+		return "the reports that wait cannot be checked: " + err.Error()
+	}
 	for name, who := range people {
 		if _, there := u.orgs[name]; there {
 			continue
@@ -184,6 +191,30 @@ func (d *Daemon) applyUsage(u *usageReceiver) (problem string) {
 	}
 	u.server, u.port = server, port
 	return ""
+}
+
+// forgetOthers deletes the queues of organisations that the settings do not have
+// any more. While reporting is only switched off, they stay.
+func (u *usageReceiver) forgetOthers(db store.Conn, orgs map[string]*configv1.UsageOrg) error {
+	names := slices.AppendSeq([]string{}, maps.Keys(orgs))
+	slices.Sort(names)
+	if u.known != nil && slices.Equal(u.known, names) {
+		return nil
+	}
+	queued, err := store.UsageOutboxOrgs(db)
+	if err != nil {
+		return err
+	}
+	for _, name := range queued {
+		if orgs[name] == nil {
+			if err := outbox.New(db, name).Follow(usage.Rules{}); err != nil {
+				return err
+			}
+		}
+	}
+	maps.DeleteFunc(u.rules, func(name string, _ usage.Rules) bool { return orgs[name] == nil })
+	u.known = names
+	return nil
 }
 
 // close closes the port and keeps the sessions.

@@ -96,8 +96,9 @@ func (r Record) Holds(client string) bool { return !r.Ended && r.Client == clien
 // People remembers who is signed in.
 type People interface {
 	Read() (Record, bool, error)
-	// SignIn forgets what waits for somebody else.
-	SignIn(p Person, client string) error
+	// SignIn forgets what waits for somebody else. It changes nothing when ctx is
+	// over by the time that it may write.
+	SignIn(ctx context.Context, p Person, client string) error
 	// End notes that the sign-in is of no use any more. What waits is kept.
 	End() error
 	// SignOut forgets the person and all that waits for them, and remembers that

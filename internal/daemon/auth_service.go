@@ -63,8 +63,11 @@ func recordOf(held store.UsagePerson) identity.Record {
 	return identity.Record{Person: identity.Person{Issuer: held.Issuer, Subject: held.Subject, Email: held.Email}, Client: held.Client, Ended: held.Ended}
 }
 
-func (p peopleStore) SignIn(who identity.Person, client string) error {
+func (p peopleStore) SignIn(ctx context.Context, who identity.Person, client string) error {
 	return p.d.ops.Read(func(c store.Conn) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return store.SignInUsage(c, p.org, store.UsagePerson{Issuer: who.Issuer, Subject: who.Subject, Email: who.Email, Client: client, SignedIn: p.d.now()})
 	})
 }

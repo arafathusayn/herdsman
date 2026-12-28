@@ -253,3 +253,16 @@ func TestAnInterruptEndsTheQuestionForTheSecret(t *testing.T) {
 		t.Errorf("%v, %v", err, d.calls)
 	}
 }
+
+// Another claim with the same text says nothing about the domain.
+func TestOnlyTheDomainsClaimSaysWhoseNameItIs(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "config.toml")
+	before := "[usage.orgs.a-b-example.required_claims]\nhd = \"a.b.example\"\naud = \"a-b.example\"\n"
+	if err := os.WriteFile(file, []byte(before), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errs := runAuth(t, &authDaemon{}, file, "setup", "--domain", "a-b.example", "--client-id", "c1", "--endpoint", "https://reports.example.org", "--company-accounts", "none")
+	if now, _ := os.ReadFile(file); code != 2 || string(now) != before {
+		t.Errorf("%d, %s\n%s", code, errs, now)
+	}
+}

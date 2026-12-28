@@ -402,7 +402,7 @@ func TestUsageForTwoOrganisations(t *testing.T) {
 	if u.open() {
 		t.Error("open although nobody signed in for these settings")
 	}
-	want("after a change", 1, 1, 2)
+	want("after a change", 1, 1, 0) // The other organisation is gone from the settings.
 }
 
 // setOrgs changes the organisations in the settings. The daemon has not looked yet.
@@ -548,4 +548,21 @@ func TestUsageQueuesFollowTheSettings(t *testing.T) {
 	u.d.checkUsage()
 	want("the account has moved", "https://a.example", 1, 0)
 	want("the account has moved", "https://new.example", 0, 0)
+
+	// Switched off, what waits stays. Without the organisation it goes, and does not
+	// come back with it.
+	u.mu.Lock()
+	on, off := u.settings, false
+	u.settings = &configv1.Usage{Enabled: &off, ReceiverPort: on.ReceiverPort, Orgs: on.Orgs}
+	u.mu.Unlock()
+	u.d.checkUsage()
+	want("switched off", "https://a.example", 1, 0)
+	u.mu.Lock()
+	u.settings = on
+	u.mu.Unlock()
+	u.setOrgs(map[string]*configv1.UsageOrg{"other": other})
+	u.d.checkUsage()
+	u.setOrgs(map[string]*configv1.UsageOrg{"acme": moved, "other": other})
+	u.d.checkUsage()
+	want("removed and back", "https://a.example", 0, 0)
 }
