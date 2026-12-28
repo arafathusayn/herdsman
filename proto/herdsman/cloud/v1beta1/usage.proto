@@ -1,0 +1,212 @@
+syntax = "proto3";
+
+package herdsman.cloud.v1beta1;
+
+option go_package = "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1;cloudv1beta1";
+
+// UsageService shows the use of AI services and takes the records of work in projects.
+// The reports about a person come another way, as OTLP logs, so that every receiver of
+// them gets the same. All numbers are what the people's computers said.
+//
+// An answer has only what the caller may see one by one. Nothing says that there is
+// more.
+service UsageService {
+  // ListPeopleUsage gives the usage of one person, or of everybody that the caller may
+  // see, in the order of their ids. It names no project.
+  rpc ListPeopleUsage(ListPeopleUsageRequest) returns (ListPeopleUsageResponse);
+  // ListProjectUsage gives the usage in one project, or in every project that the
+  // caller may see, in the order of their ids. It is about the same work as
+  // ListPeopleUsage, so the two are never added together.
+  rpc ListProjectUsage(ListProjectUsageRequest) returns (ListProjectUsageResponse);
+  // SendProjectRecords takes records of the caller's own work in projects, all of them
+  // or, after a failure, none. A record that comes again counts once.
+  rpc SendProjectRecords(SendProjectRecordsRequest) returns (SendProjectRecordsResponse);
+}
+
+// Period is whole days in UTC, both included, as "2026-12-29". At most 366 days.
+message Period {
+  string first_day = 1;
+  string last_day = 2;
+}
+
+message ListPeopleUsageRequest {
+  Period period = 1;
+  // Empty is everybody.
+  string person_id = 2;
+  // 0 is 100. The most is 500, and a larger number means that.
+  int32 page_size = 3;
+  // The next_page_token of the answer before, or empty.
+  string page_token = 4;
+}
+
+message ListPeopleUsageResponse {
+  repeated PersonUsage people = 1;
+  // Empty on the last page.
+  string next_page_token = 2;
+  // The sum over everybody that was asked for, not only this page. It is there only for
+  // somebody who may see all usage.
+  repeated Use total = 3;
+}
+
+// PersonUsage is what one person used.
+message PersonUsage {
+  string person_id = 1;
+  // On how many days they used something.
+  int32 days = 2;
+  repeated Use uses = 3;
+  repeated LimitReading limits = 4;
+  // How many reports contradict another one. They are in no number.
+  int32 set_aside = 5;
+}
+
+// Use is a sum of tokens of one service and one kind of account.
+message Use {
+  // As the reports name it, such as "claude".
+  string service = 1;
+  Account account = 2;
+  TokenCounts tokens = 3;
+  // False when something is known to be missing.
+  bool complete = 4;
+}
+
+// Account says whose account at the AI service was used.
+enum Account {
+  ACCOUNT_UNSPECIFIED = 0;
+  ACCOUNT_COMPANY = 1;
+  ACCOUNT_PERSONAL = 2;
+}
+
+// TokenCounts has the kinds of tokens that were given. A missing one is not known, which
+// is not the same as 0. The kinds are the service's own and can overlap, so only total
+// is the whole.
+message TokenCounts {
+  optional int64 total = 1;
+  optional int64 input = 2;
+  optional int64 output = 3;
+  optional int64 cache_read = 4;
+  optional int64 cache_write = 5;
+}
+
+// LimitReading is the highest reading of one limit before it began anew.
+message LimitReading {
+  string service = 1;
+  Account account = 2;
+  // The limit's name. It can be empty.
+  string limit = 3;
+  // 0 is not known.
+  int64 window_seconds = 4;
+  // Missing when the service gave none.
+  optional double used_percent = 5;
+  // In milliseconds since 1970. 0 is not known.
+  int64 resets_at_ms = 6;
+  // The service said that the account does not have this limit.
+  bool does_not_apply = 7;
+}
+
+message ListProjectUsageRequest {
+  Period period = 1;
+  // Empty is every project.
+  string project_id = 2;
+  // Empty is everybody.
+  string person_id = 3;
+  // 0 is 100. The most is 500, and a larger number means that.
+  int32 page_size = 4;
+  // The next_page_token of the answer before, or empty.
+  string page_token = 5;
+}
+
+message ListProjectUsageResponse {
+  // One row for each person in each project.
+  repeated ProjectUsage rows = 1;
+  // Empty on the last page.
+  string next_page_token = 2;
+  // The sum of each project of this page, over everybody that was asked for. A project
+  // is missing here when the caller is only a member of it, because two sums that differ
+  // by one person show that person.
+  repeated ProjectTotal totals = 3;
+}
+
+// ProjectUsage is what one person used in one project.
+message ProjectUsage {
+  string project_id = 1;
+  string person_id = 2;
+  repeated Use uses = 3;
+  // How many series contradict themselves. They are in no number.
+  int32 set_aside = 4;
+}
+
+// ProjectTotal is what was used in one project.
+message ProjectTotal {
+  string project_id = 1;
+  repeated Use uses = 2;
+  // When set, the caller is an admin of the project since this moment, in milliseconds
+  // since 1970, and the sum leaves out work that began before.
+  int64 since_ms = 3;
+}
+
+message SendProjectRecordsRequest {
+  string operation_id = 1;
+  // At most 1000.
+  repeated ProjectRecord records = 2;
+}
+
+message SendProjectRecordsResponse {
+  // One for each record, in the same order. All but accepted are for good, so the
+  // computer does not send that record again.
+  repeated RecordVerdict verdicts = 1;
+}
+
+// ProjectRecord is a snapshot of the tokens of one series. The fields up to
+// link_generation name the series, together with the person and the computer of the
+// session that sent it. Its numbers only grow, and the largest whole snapshot counts.
+// Nothing here names a repository that the Cloud did not name first.
+message ProjectRecord {
+  // Names the session of the AI tool. It is an id, and never a title or a path.
+  string session_id = 1;
+  string service = 2;
+  // Empty when not known.
+  string model = 3;
+  // The day of the work in UTC by the computer's clock, as "2026-12-29".
+  string day = 4;
+  string project_id = 5;
+  int64 membership_generation = 6;
+  string repository_id = 7;
+  int64 link_generation = 8;
+  // Never changes within a series.
+  Account account = 9;
+  TokenCounts tokens = 10;
+  // False when something is known to be missing.
+  bool complete = 11;
+  // The first and the last work in the snapshot, by the computer's clock, in
+  // milliseconds since 1970. The first is rounded down and the last up.
+  int64 first_work_at_ms = 12;
+  int64 last_work_at_ms = 13;
+  ComputerClock clock = 14;
+}
+
+// ComputerClock compares the computer's clock with the Cloud's at one answer: the
+// ListMyRepositories that told of the membership and the link, or a later one. All are
+// milliseconds since 1970.
+message ComputerClock {
+  // The computer's time before it asked, rounded down.
+  int64 sent_at_ms = 1;
+  // The computer's time after the answer, rounded up.
+  int64 received_at_ms = 2;
+  // The server_time_ms of the answer.
+  int64 server_time_ms = 3;
+}
+
+enum RecordVerdict {
+  RECORD_VERDICT_UNSPECIFIED = 0;
+  // It counts, or it did already.
+  RECORD_VERDICT_ACCEPTED = 1;
+  // It can never be right.
+  RECORD_VERDICT_UNREADABLE = 2;
+  // The work is not wholly inside that membership and that link. One that does not exist
+  // gives the same answer.
+  RECORD_VERDICT_OUTSIDE = 3;
+  // The work ended more than 7 days ago.
+  RECORD_VERDICT_LATE = 4;
+  // The work ended after now, so a clock was changed in between.
+  RECORD_VERDICT_AHEAD = 5;
+}

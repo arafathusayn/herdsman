@@ -8,6 +8,7 @@ Most of herdsman follows the compatibility promise in [ADR 0003](adr/0003-public
 | `herdsman eval` and its reports | `--experimental-eval` on every use | `eval/<version>`, in the `experimental` field of the JSON report |
 | `[automations]` in the configuration, `herdsman daemon automations` | `experimental = true` in the section, and an approval of each action: `herdsman daemon automations approve <event>` shows it and takes a typed yes at a terminal. A program that runs as you can still imitate a terminal or edit the file of approvals | `automations/0.1.0`, on each line of the action log |
 | `herdsman cloud`, its folder and what it serves | Run it: `herdsman cloud init`, then `herdsman cloud serve`. No flag is needed, because nothing else starts it. It has no sign-in and no uses yet | `cloud/<version>`, on stderr with each run |
+| Herdsman Cloud's [contract](../proto/herdsman/cloud/v1beta1/README.md), and `sdk/cloud` in the Go SDK | Use them in a program of your own. `herdsman cloud serve` does not answer these calls yet | `herdsman.cloud.v1beta1`, in the name of the contract |
 
 ## What experimental means
 

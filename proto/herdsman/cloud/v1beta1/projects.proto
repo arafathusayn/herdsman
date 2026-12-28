@@ -1,0 +1,215 @@
+syntax = "proto3";
+
+package herdsman.cloud.v1beta1;
+
+import "herdsman/cloud/v1beta1/common.proto";
+
+option go_package = "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1;cloudv1beta1";
+
+// ProjectService has the projects, and which people and repositories belong to them.
+service ProjectService {
+  // CreateProject makes a project without members.
+  rpc CreateProject(CreateProjectRequest) returns (CreateProjectResponse);
+  // RenameProject gives a project another name.
+  rpc RenameProject(RenameProjectRequest) returns (RenameProjectResponse);
+  // ListProjects gives the projects that the caller may see, in the order of their ids.
+  rpc ListProjects(ListProjectsRequest) returns (ListProjectsResponse);
+  // ListMembers gives the people of a project that the caller may see.
+  rpc ListMembers(ListMembersRequest) returns (ListMembersResponse);
+  // AddMember adds a person. It changes no role.
+  rpc AddMember(AddMemberRequest) returns (AddMemberResponse);
+  // RemoveMember takes a person out of the project. A Project Admin has to be dismissed
+  // first, because no call changes a role beside something else.
+  rpc RemoveMember(RemoveMemberRequest) returns (RemoveMemberResponse);
+  // AppointProjectAdmin makes a member a Project Admin.
+  rpc AppointProjectAdmin(AppointProjectAdminRequest) returns (AppointProjectAdminResponse);
+  // DismissProjectAdmin takes that role away. The person stays a member.
+  rpc DismissProjectAdmin(DismissProjectAdminRequest) returns (DismissProjectAdminResponse);
+  // ListRepositories gives the repositories of a project.
+  rpc ListRepositories(ListRepositoriesRequest) returns (ListRepositoriesResponse);
+  // AddRepository links a repository to a project.
+  rpc AddRepository(AddRepositoryRequest) returns (AddRepositoryResponse);
+  // RemoveRepository ends that link. Usage from before stays with the project.
+  rpc RemoveRepository(RemoveRepositoryRequest) returns (RemoveRepositoryResponse);
+  // ListMyRepositories gives the repositories of the projects that the caller is a
+  // member of, for a computer that sends records of project work. It compares them with
+  // its own folders itself, and never asks about another repository.
+  rpc ListMyRepositories(ListMyRepositoriesRequest) returns (ListMyRepositoriesResponse);
+}
+
+message Project {
+  string id = 1;
+  string name = 2;
+  // What the caller is in this project. A Platform Admin who is no member has none.
+  ProjectRole my_role = 3;
+}
+
+enum ProjectRole {
+  PROJECT_ROLE_UNSPECIFIED = 0;
+  PROJECT_ROLE_MEMBER = 1;
+  PROJECT_ROLE_ADMIN = 2;
+}
+
+message CreateProjectRequest {
+  string operation_id = 1;
+  string name = 2;
+}
+
+message CreateProjectResponse {
+  Project project = 1;
+  Change change = 2;
+}
+
+message RenameProjectRequest {
+  string operation_id = 1;
+  string project_id = 2;
+  string name = 3;
+}
+
+message RenameProjectResponse {
+  Project project = 1;
+}
+
+message ListProjectsRequest {
+  // 0 is 100. The most is 500, and a larger number means that.
+  int32 page_size = 1;
+  // The next_page_token of the answer before, or empty.
+  string page_token = 2;
+}
+
+message ListProjectsResponse {
+  repeated Project projects = 1;
+  // Empty on the last page.
+  string next_page_token = 2;
+}
+
+// Member is a person in a project.
+message Member {
+  string person_id = 1;
+  string email = 2;
+  ProjectRole role = 3;
+}
+
+message ListMembersRequest {
+  string project_id = 1;
+  // 0 is 100. The most is 500, and a larger number means that.
+  int32 page_size = 2;
+  // The next_page_token of the answer before, or empty.
+  string page_token = 3;
+}
+
+message ListMembersResponse {
+  repeated Member members = 1;
+  // Empty on the last page.
+  string next_page_token = 2;
+}
+
+message AddMemberRequest {
+  string operation_id = 1;
+  string project_id = 2;
+  string person_id = 3;
+}
+
+message AddMemberResponse {
+  Change change = 1;
+}
+
+message RemoveMemberRequest {
+  string operation_id = 1;
+  string project_id = 2;
+  string person_id = 3;
+}
+
+message RemoveMemberResponse {
+  Change change = 1;
+}
+
+message AppointProjectAdminRequest {
+  string operation_id = 1;
+  string project_id = 2;
+  string person_id = 3;
+}
+
+message AppointProjectAdminResponse {
+  Change change = 1;
+}
+
+message DismissProjectAdminRequest {
+  string operation_id = 1;
+  string project_id = 2;
+  string person_id = 3;
+}
+
+message DismissProjectAdminResponse {
+  Change change = 1;
+}
+
+// Repository is a repository that is linked to a project.
+message Repository {
+  string id = 1;
+  // Where it is cloned from, without a name or a password in it. The SSH and the HTTPS
+  // spelling of one repository are the same.
+  string address = 2;
+}
+
+message ListRepositoriesRequest {
+  string project_id = 1;
+  // 0 is 100. The most is 500, and a larger number means that.
+  int32 page_size = 2;
+  // The next_page_token of the answer before, or empty.
+  string page_token = 3;
+}
+
+message ListRepositoriesResponse {
+  repeated Repository repositories = 1;
+  // Empty on the last page.
+  string next_page_token = 2;
+}
+
+message AddRepositoryRequest {
+  string operation_id = 1;
+  string project_id = 2;
+  // An address with a password or a token in it is refused.
+  string address = 3;
+}
+
+message AddRepositoryResponse {
+  Repository repository = 1;
+  Change change = 2;
+}
+
+message RemoveRepositoryRequest {
+  string operation_id = 1;
+  string project_id = 2;
+  string repository_id = 3;
+}
+
+message RemoveRepositoryResponse {
+  Change change = 1;
+}
+
+message ListMyRepositoriesRequest {
+  // 0 is 100. The most is 500, and a larger number means that.
+  int32 page_size = 1;
+  // The next_page_token of the answer before, or empty.
+  string page_token = 2;
+}
+
+message ListMyRepositoriesResponse {
+  repeated ProjectRepository repositories = 1;
+  // Empty on the last page.
+  string next_page_token = 2;
+  // The server's time of this answer, in milliseconds since 1970, for ComputerClock.
+  int64 server_time_ms = 3;
+}
+
+// ProjectRepository is a repository in one of the caller's projects. The two numbers go
+// into each record of work in it: somebody who comes back to a project has another
+// membership, and a repository that is linked again has another link.
+message ProjectRepository {
+  Repository repository = 1;
+  string project_id = 2;
+  string project_name = 3;
+  int64 membership_generation = 4;
+  int64 link_generation = 5;
+}

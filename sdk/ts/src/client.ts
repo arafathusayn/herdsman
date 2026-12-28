@@ -2,6 +2,7 @@
 
 import { trimSlashes } from "./url";
 
+export * from "./reason";
 export * from "./stream";
 
 export const ErrorCodes = [
