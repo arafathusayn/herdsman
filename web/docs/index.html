@@ -1579,11 +1579,12 @@ herdsman usage doctor</code></pre>
               code or file names.
             </li>
             <li>
-              <b>Your own account.</b> Its token counts for each session and day, with the plan and the time of the last
-              use, are sent only after you say yes at a terminal with
-              <code>herdsman usage personal on &lt;service&gt;</code>. Codex does not say which account it uses, so for
-              Codex the yes covers every session that reports. <code>off</code> takes the yes back and deletes such
-              reports that wait; the days are still sent.
+              <b>Your own account.</b> Its token counts for each session and day, with the plan when available and the
+              time of the last use, are sent only after you say yes at a terminal with
+              <code>herdsman usage personal on &lt;service&gt;</code>. For Claude, this covers every identified account
+              outside the configured company lists. Codex does not say which account it uses, so for Codex the yes
+              covers every session that reports. <code>off</code> takes the yes back and deletes such reports that wait;
+              the days are still sent.
             </li>
             <li>
               <b>The sign-in.</b> <code>auth setup</code> asks for a required option that is missing. It works with
