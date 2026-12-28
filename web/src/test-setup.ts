@@ -11,3 +11,6 @@ registerReactreTests();
 // registered here, it disposes mounted roots after every test in every file.
 const { disposeMounted } = await import("./test-mount.ts");
 afterEach(disposeMounted);
+// A toast changes the page seconds later, in whichever test then runs.
+const { clearToasts } = await import("./components/toasts.tsx");
+afterEach(clearToasts);
