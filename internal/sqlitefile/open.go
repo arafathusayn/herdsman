@@ -191,7 +191,9 @@ func openChecked(path string, m Mode, s Schema, newest int, f *os.File) (Conn, e
 		return nil, fmt.Errorf("store: %s: %w", path, ErrSchemaNone)
 	}
 	if m == Writer && !h.empty {
-		if !readable {
+		// Only the -shm may be missing: the reader makes that index again, and leaves the
+		// file alone. A writer would bring the -wal into the file when it closes.
+		if !readable && missingSide(path) == path+"-wal" {
 			// No side files to read through: the header decides alone.
 			if h.userVersion < 0 {
 				return nil, fmt.Errorf("store: %w: user_version %d", ErrSchemaCorrupt, h.userVersion)

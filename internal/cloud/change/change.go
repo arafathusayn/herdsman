@@ -18,19 +18,19 @@ import (
 // ErrUnknownAction reports an action that this program does not have.
 var ErrUnknownAction = errors.New("unknown action")
 
-// Things is what an action can change.
+// Things is what an action can change. It takes no dates: all gets that of the transaction.
 type Things interface {
-	AddLink(id string, p graph.Pair, at int64) error
-	EndLink(p graph.Pair, at int64) error
+	AddLink(id string, p graph.Pair) error
+	EndLink(p graph.Pair) error
 	// EndLinks ends every live link from and to a node.
-	EndLinks(node string, at int64) error
+	EndLinks(node string) error
 	// Block keeps the person whom an identity provider knows by this name out for good.
-	Block(issuer, subject string, at int64) error
+	Block(issuer, subject string) error
 	// Purge deletes what the register of tables names for a person, and returns the ids
 	// that task tools have for it.
 	Purge(person string) ([]receipt.Mark, error)
 	// Mark refuses these things of task tools from now on.
-	Mark(marks []receipt.Mark, at int64) error
+	Mark(marks []receipt.Mark) error
 }
 
 // Begin is the action of the first receipt of each installation. Nobody can ask for it. It
@@ -44,6 +44,7 @@ type Tx interface {
 	// 1970. It is later than any date before it, also while the clock is behind.
 	At() int64
 	operation.Log
+	// Note and AddReceipt put the date of the transaction in place of the one that they get.
 	Note(e audit.Entry) error
 	// AddReceipt gives c the next number.
 	AddReceipt(c receipt.Change) (receipt.Receipt, error)
@@ -63,7 +64,7 @@ type Action struct {
 	// Restricts is true for an action that takes something away, and so must work when
 	// the disk is full.
 	Restricts bool
-	// Apply does it. It may add marks to the change.
+	// Apply does it. It may add marks to the change, whose At is the date of all.
 	Apply func(t Things, c *receipt.Change) error
 }
 
@@ -75,19 +76,19 @@ func Builtin() Actions {
 	return Actions{
 		"link.add": {
 			Name: "link.add", Object: "to",
-			Apply: func(t Things, c *receipt.Change) error { return t.AddLink(c.IDs["link"], pair(*c), c.At) },
+			Apply: func(t Things, c *receipt.Change) error { return t.AddLink(c.IDs["link"], pair(*c)) },
 		},
 		"link.end": {
 			Name: "link.end", Object: "to", Restricts: true,
-			Apply: func(t Things, c *receipt.Change) error { return t.EndLink(pair(*c), c.At) },
+			Apply: func(t Things, c *receipt.Change) error { return t.EndLink(pair(*c)) },
 		},
 		"person.remove": {
 			Name: "person.remove", Object: "person", Restricts: true,
 			Apply: func(t Things, c *receipt.Change) error {
-				if err := t.EndLinks(c.IDs["person"], c.At); err != nil {
+				if err := t.EndLinks(c.IDs["person"]); err != nil {
 					return err
 				}
-				return t.Block(c.IDs["issuer"], c.IDs["subject"], c.At)
+				return t.Block(c.IDs["issuer"], c.IDs["subject"])
 			},
 		},
 		"person.purge": {
@@ -98,7 +99,7 @@ func Builtin() Actions {
 					return err
 				}
 				c.Marks = append(c.Marks, found...)
-				return t.Mark(c.Marks, c.At)
+				return t.Mark(c.Marks)
 			},
 		},
 	}
@@ -163,5 +164,5 @@ func (a Action) do(tx Tx, c *receipt.Change) error {
 	if err := a.Apply(tx, c); err != nil {
 		return err
 	}
-	return tx.Note(audit.Entry{Actor: c.Actor, Action: c.Action, Object: c.IDs[a.Object], Rule: c.Rule, At: c.At})
+	return tx.Note(audit.Entry{Actor: c.Actor, Action: c.Action, Object: c.IDs[a.Object], Rule: c.Rule})
 }

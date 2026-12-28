@@ -1,11 +1,14 @@
 package sqlite
 
 import (
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/cloud/audit"
 	"github.com/arafathusayn/herdsman/internal/cloud/change"
 	"github.com/arafathusayn/herdsman/internal/cloud/graph"
+	"github.com/arafathusayn/herdsman/internal/cloud/receipt"
 	"github.com/arafathusayn/herdsman/internal/sqlitefile"
 )
 
@@ -86,6 +89,38 @@ func TestAnOrdinaryWriteMovesTheDateToo(t *testing.T) {
 	}
 	do(t, s, "link.end", 21, "kind", "member_of", "from", "ada", "to", "field")
 	dated(t, s, 21*day)
+}
+
+// An action works with a change of its own, and all that it can spoil there is the date.
+func TestAnActionCannotChangeTheDate(t *testing.T) {
+	s := team(t)
+	s.setClock(8 * day)
+	actions, seen := change.Builtin(), int64(0)
+	must(t, actions.Add(change.Action{Name: "domain.end", Object: "to", Restricts: true, Apply: func(t change.Things, c *receipt.Change) error {
+		seen, c.At = c.At, 99*day
+		return errors.Join(t.EndLinks("ada"), t.Block("i", "s"), t.Mark([]receipt.Mark{{Tool: "linear", ID: "x"}}))
+	}}))
+	_, err := actions.Do(t.Context(), s.Changes(), opOf(t, "op", "x"), changeOf("domain.end", 77, "to", "orchard"))
+	must(t, err)
+	dated(t, s, 8*day)
+	if seen != 8*day {
+		t.Errorf("the action saw %d", seen)
+	}
+	var blocked, marked int64
+	must(t, s.w.Query("SELECT (SELECT at FROM blocked), (SELECT at FROM mark)", nil, func(r sqlitefile.Row) error {
+		blocked, marked = r.Int64(0), r.Int64(1)
+		return nil
+	}))
+	if blocked != 8*day || marked != 8*day {
+		t.Errorf("blocked %d, marked %d", blocked, marked)
+	}
+	must(t, s.write(t.Context(), true, func(tx changeTx) error {
+		must(t, tx.Note(audit.Entry{Actor: "root", Action: "a", Object: "b", Rule: "r", At: 99 * day}))
+		_, err := tx.AddReceipt(receipt.Change{Action: "a", Actor: "root", Rule: "r", At: 99 * day})
+		must(t, err)
+		return tx.AddLink("l9", graph.Pair{Kind: "member_of", From: "ada", To: "orchard"})
+	}))
+	dated(t, s, 8*day+1)
 }
 
 func TestNobodyBringsTheDateOfAChange(t *testing.T) {

@@ -127,9 +127,9 @@ func (s *Store) write(ctx context.Context, restricts bool, fn func(changeTx) err
 	return refused(err)
 }
 
-// nextDate is the date of a transaction: that of the clock, or the first one behind the
-// latest date here while the clock is not further. So dates also tell the order of things,
-// and no change has to wait for a clock.
+// nextDate is the date of a transaction: that of the clock, or one millisecond after the
+// latest stored date when the clock is not after it. So dates also tell the order of
+// things, and no change has to wait for a clock.
 func (s *Store) nextDate(c sqlitefile.Conn) (at int64, err error) {
 	err = c.Query("SELECT latest_at FROM installation", nil, func(r sqlitefile.Row) error { at = r.Int64(0) + 1; return nil })
 	return max(at, s.clock.Now().UnixMilli()), err

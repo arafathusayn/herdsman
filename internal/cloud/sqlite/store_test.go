@@ -665,6 +665,31 @@ func TestAnotherInstallationIsLeftAsItIs(t *testing.T) {
 	must(t, openAt(t, b, old).Close())
 }
 
+// The file was copied from a running process, and without its -shm. Its last changes are in
+// the log only, and stay there.
+func TestALogOfAnotherInstallationIsLeftAsItIs(t *testing.T) {
+	a, s := newFolder(t, options(t)), team(t)
+	mine, its := folder(a).db(), s.folder.db()
+	for _, end := range []string{"-wal", "-shm"} {
+		must(t, gone(os.Remove(mine+end)))
+	}
+	for _, end := range []string{"", "-wal"} {
+		body, err := os.ReadFile(its + end)
+		must(t, err)
+		must(t, os.WriteFile(mine+end, body, 0o600))
+	}
+	if st, err := os.Stat(mine + "-wal"); err != nil || st.Size() == 0 {
+		t.Fatal("the log is empty, so this shows nothing", err)
+	}
+	before := content(t, filepath.Dir(mine))
+	if _, err := Open(t.Context(), a, options(t)); !errors.Is(err, ErrNoInstallation) {
+		t.Errorf("%v", err)
+	}
+	if content(t, filepath.Dir(mine)) != before {
+		t.Error("it was changed")
+	}
+}
+
 // A database that is no Cloud has version 0, as a new one has. Only Init builds in one.
 func TestADatabaseThatIsNoCloudIsLeftAsItIs(t *testing.T) {
 	foreign := sqlitefile.Schema{Kind: "notes", Program: "v1.0.0", Remedy: "do so", Files: fstest.MapFS{"schema/notes/0001_a.sql": &fstest.MapFile{

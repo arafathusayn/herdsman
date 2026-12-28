@@ -34,6 +34,9 @@ func TestChild(t *testing.T) {
 	switch what {
 	case "":
 		t.Skip("only other tests run it")
+	case "add one":
+		do(t, openAt(t, path, o), "link.add", 3, "link", "k", "kind", "includes", "from", "orchard", "to", "api")
+		stopHard()
 	case "write":
 		s := openAt(t, path, o)
 		for n := 0; ; n++ {
@@ -160,5 +163,28 @@ func TestAKilledProcessLosesNoChange(t *testing.T) {
 		if n := int64(len(rs)); notes != n-1 || links != 2+(n-3+1)/2 {
 			t.Errorf("%d receipts, %d links, %d audit entries", n, links, notes)
 		}
+	}
+}
+
+// The last change is in the log only. The index beside it, -shm, can be made again.
+func TestAKilledProcessLosesNoLog(t *testing.T) {
+	for _, index := range []bool{true, false} {
+		s := team(t)
+		path, db := string(s.folder), s.folder.db()
+		must(t, s.Close())
+		if out, err := child(t, "add one", path).CombinedOutput(); !killed(err) {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		if st, err := os.Stat(db + "-wal"); err != nil || st.Size() == 0 {
+			t.Fatalf("no log is left, so this shows nothing: %v", err)
+		}
+		if !index {
+			must(t, os.Remove(db+"-shm"))
+		}
+		s = openAt(t, path, options(t))
+		if rs, err := receipts(s); err != nil || len(rs) != 4 {
+			t.Errorf("index %v: %d receipts, %v", index, len(rs), err)
+		}
+		_ = dump(t, s.w)
 	}
 }

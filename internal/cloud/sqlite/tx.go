@@ -132,7 +132,7 @@ func (t Tx) AddNode(n graph.Node) error {
 }
 
 // AddLink implements change.Things. A pair that was linked before gets a new generation.
-func (t changeTx) AddLink(linkID string, p graph.Pair, at int64) error {
+func (t changeTx) AddLink(linkID string, p graph.Pair) error {
 	if err := id.Check(linkID); err != nil {
 		return err
 	}
@@ -162,7 +162,7 @@ func (t changeTx) AddLink(linkID string, p graph.Pair, at int64) error {
 		}
 	}
 	_, err = t.c.Exec("INSERT INTO link(id, kind, src, dst, from_at, generation) VALUES (?, ?, ?, ?, ?, ?)",
-		linkID, p.Kind, p.From, p.To, at, generation+1)
+		linkID, p.Kind, p.From, p.To, t.at, generation+1)
 	return err
 }
 
@@ -179,8 +179,8 @@ func (t changeTx) free(where, kind string, nodes ...any) (generation int64, err 
 }
 
 // EndLink implements change.Things.
-func (t changeTx) EndLink(p graph.Pair, at int64) error {
-	n, err := t.c.Exec("UPDATE link SET to_at = ? WHERE kind = ? AND src = ? AND dst = ? AND to_at IS NULL", at, p.Kind, p.From, p.To)
+func (t changeTx) EndLink(p graph.Pair) error {
+	n, err := t.c.Exec("UPDATE link SET to_at = ? WHERE kind = ? AND src = ? AND dst = ? AND to_at IS NULL", t.at, p.Kind, p.From, p.To)
 	if err == nil && n == 0 {
 		err = fmt.Errorf("a live %s: %w", p.Kind, graph.ErrUnknown)
 	}
@@ -188,17 +188,17 @@ func (t changeTx) EndLink(p graph.Pair, at int64) error {
 }
 
 // EndLinks implements change.Things.
-func (t changeTx) EndLinks(node string, at int64) error {
-	_, err := t.c.Exec("UPDATE link SET to_at = ? WHERE (src = ? OR dst = ?) AND to_at IS NULL", at, node, node)
+func (t changeTx) EndLinks(node string) error {
+	_, err := t.c.Exec("UPDATE link SET to_at = ? WHERE (src = ? OR dst = ?) AND to_at IS NULL", t.at, node, node)
 	return err
 }
 
 // Block implements change.Things.
-func (t changeTx) Block(issuer, subject string, at int64) error {
+func (t changeTx) Block(issuer, subject string) error {
 	if err := id.Check(issuer, subject); err != nil {
 		return err
 	}
-	_, err := t.c.Exec("INSERT OR IGNORE INTO blocked(issuer, subject, at) VALUES (?, ?, ?)", issuer, subject, at)
+	_, err := t.c.Exec("INSERT OR IGNORE INTO blocked(issuer, subject, at) VALUES (?, ?, ?)", issuer, subject, t.at)
 	return err
 }
 
@@ -216,9 +216,9 @@ func (t changeTx) Purge(person string) ([]receipt.Mark, error) {
 }
 
 // Mark implements change.Things.
-func (t changeTx) Mark(marks []receipt.Mark, at int64) error {
+func (t changeTx) Mark(marks []receipt.Mark) error {
 	for _, m := range marks {
-		if _, err := t.c.Exec("INSERT OR IGNORE INTO mark(tool, id, at) VALUES (?, ?, ?)", m.Tool, m.ID, at); err != nil {
+		if _, err := t.c.Exec("INSERT OR IGNORE INTO mark(tool, id, at) VALUES (?, ?, ?)", m.Tool, m.ID, t.at); err != nil {
 			return err
 		}
 	}
@@ -230,12 +230,13 @@ func (t changeTx) Note(e audit.Entry) error {
 	if err := e.Check(); err != nil {
 		return err
 	}
-	_, err := t.c.Exec("INSERT INTO audit(actor, action, object, rule, at) VALUES (?, ?, ?, ?, ?)", e.Actor, e.Action, e.Object, e.Rule, e.At)
+	_, err := t.c.Exec("INSERT INTO audit(actor, action, object, rule, at) VALUES (?, ?, ?, ?, ?)", e.Actor, e.Action, e.Object, e.Rule, t.at)
 	return err
 }
 
 // AddReceipt implements change.Tx.
 func (t changeTx) AddReceipt(c receipt.Change) (receipt.Receipt, error) {
+	c.At = t.at
 	last, err := t.last()
 	if err != nil {
 		return receipt.Receipt{}, err
