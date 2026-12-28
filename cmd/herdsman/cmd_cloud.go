@@ -47,7 +47,8 @@ const cloudKeyHelp = `  --receipt-key-file <path>
       private file (chmod 600) with the receipt key. It has to lie outside the
       folder of the installation. openssl rand -base64 32 makes a key
   --receipt-key-fd <number>
-      an open descriptor that the receipt key is read from, instead of a file
+      an open descriptor, from 3 on, that the receipt key is read from to its
+      end, instead of a file
 `
 
 const cloudInitHelp = `usage: herdsman cloud init --folder <folder> --receipt-key-file <path> [options]
@@ -57,7 +58,9 @@ there yet. At a terminal it asks for what is missing. If it was stopped, run it
 again. It starts nothing and installs no service.
 
   --folder <folder>
-      folder of the installation
+      folder of the installation. One that is there already has to belong to
+      you and be closed to others (chmod 700). On a volume, name a new folder
+      in it
 ` + cloudKeyHelp + `  --address <url>
       public address of the Cloud, like https://cloud.example.com
   --client-id <id>
@@ -138,6 +141,11 @@ func parseCloud(fs *flag.FlagSet, args []string, folder *string, key *installati
 	}
 	if *folder == "" {
 		return badArgument("--folder is needed")
+	}
+	given := false
+	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "receipt-key-fd" })
+	if given && key.Descriptor < installation.FirstDescriptor {
+		return badArgument("--receipt-key-fd is a number from %d on", installation.FirstDescriptor)
 	}
 	if (key.File == "") == (key.Descriptor == 0) {
 		return badArgument("one of --receipt-key-file and --receipt-key-fd is needed")

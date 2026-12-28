@@ -65,6 +65,9 @@ func TestCloudRefusesABadCall(t *testing.T) {
 		"unknown verb":     {[]string{"fly"}, "usage: herdsman cloud init"},
 		"no folder":        {[]string{"serve", "--receipt-key-file", key}, "--folder is needed"},
 		"no key":           {[]string{"serve", "--folder", folder}, "one of --receipt-key-file and --receipt-key-fd"},
+		"standard input":   {[]string{"serve", "--folder", folder, "--receipt-key-fd", "0"}, "a number from 3 on"},
+		"standard error":   {[]string{"init", "--folder", folder, "--receipt-key-fd", "2"}, "a number from 3 on"},
+		"below zero":       {[]string{"serve", "--folder", folder, "--receipt-key-fd", "-1"}, "a number from 3 on"},
 		"two keys":         {append([]string{"serve", "--receipt-key-fd", "3"}, whole...), "one of --receipt-key-file and --receipt-key-fd"},
 		"the key itself":   {[]string{"serve", "--folder", folder, "--receipt-key", "hunter2"}, "unknown or incomplete options"},
 		"a word too much":  {append(append([]string{"serve"}, whole...), "hunter2"), "unknown or incomplete options"},
@@ -150,6 +153,40 @@ func (r cloudRun) get(t *testing.T, path string) (int, string) {
 	return resp.StatusCode, string(body)
 }
 
+// A provider of the key that does not close its end must not hold the program.
+func holdsNoStop(t *testing.T, program string, args ...string) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	_, text := receiptKey(t)
+	if _, err := w.WriteString(text + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	for _, signal := range []os.Signal{syscall.SIGTERM, os.Interrupt} {
+		c := exec.Command(program, append(args, "--receipt-key-fd", "3")...)
+		log, err := c.StderrPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.ExtraFiles = []*os.File{r}
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = bufio.NewReader(log).ReadString('\n') // It says that it is a beta, and goes on to the key.
+		time.Sleep(300 * time.Millisecond)
+		if err := c.Process.Signal(signal); err != nil {
+			t.Error(args[1], "ended before the signal:", err)
+		}
+		late := time.AfterFunc(10*time.Second, func() { t.Errorf("%s: %v does not end it", args[1], signal); _ = c.Process.Kill() })
+		_ = c.Wait()
+		late.Stop()
+	}
+	r.Close()
+}
+
 func TestTheRealProgramServesAnInstallation(t *testing.T) {
 	program := cloudProgram(t)
 	key, secret := receiptKey(t)
@@ -208,6 +245,8 @@ func TestTheRealProgramServesAnInstallation(t *testing.T) {
 			t.Errorf("the log has no request:\n%s", r.log)
 		}
 	}
+	holdsNoStop(t, program, "cloud", "serve", "--folder", folder, "--listen", "127.0.0.1:0")
+	holdsNoStop(t, program, append([]string{"cloud", "init", "--folder", filepath.Join(t.TempDir(), "held")}, cloudSettings...)...)
 	if left, err := os.ReadDir(home); err != nil || len(left) > 0 {
 		t.Errorf("something was written to the home folder: %v %v", left, err)
 	}

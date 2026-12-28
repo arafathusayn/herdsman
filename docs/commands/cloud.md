@@ -31,12 +31,15 @@ there yet. At a terminal it asks for what is missing. If it was stopped, run it
 again. It starts nothing and installs no service.
 
   --folder <folder>
-      folder of the installation
+      folder of the installation. One that is there already has to belong to
+      you and be closed to others (chmod 700). On a volume, name a new folder
+      in it
   --receipt-key-file <path>
       private file (chmod 600) with the receipt key. It has to lie outside the
       folder of the installation. openssl rand -base64 32 makes a key
   --receipt-key-fd <number>
-      an open descriptor that the receipt key is read from, instead of a file
+      an open descriptor, from 3 on, that the receipt key is read from to its
+      end, instead of a file
   --address <url>
       public address of the Cloud, like https://cloud.example.com
   --client-id <id>
@@ -72,7 +75,8 @@ and holds no tokens, emails or addresses of people.
       private file (chmod 600) with the receipt key. It has to lie outside the
       folder of the installation. openssl rand -base64 32 makes a key
   --receipt-key-fd <number>
-      an open descriptor that the receipt key is read from, instead of a file
+      an open descriptor, from 3 on, that the receipt key is read from to its
+      end, instead of a file
   --listen <ip:port>
       where to listen (default 127.0.0.1:7881)
   --behind-proxy

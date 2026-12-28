@@ -219,8 +219,9 @@ var verbKeychain = secrets.System()
 
 // rawOutputVerbs keep their real streams and load no secrets. doctor must work
 // when a secret cannot be read, since it reports that. daemon needs its real
-// stderr to bound its log, and reads no pane text.
-var rawOutputVerbs = map[string]bool{"doctor": true, "daemon": true}
+// stderr to bound its log, and reads no pane text. cloud runs on a server without a
+// keychain, and prints no text of others.
+var rawOutputVerbs = map[string]bool{"doctor": true, "daemon": true, "cloud": true}
 
 // runCommand is the one place every verb starts, so that none can show a known
 // secret by forgetting to load the list.
