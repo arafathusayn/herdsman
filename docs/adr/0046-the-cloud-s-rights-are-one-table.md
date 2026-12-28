@@ -12,9 +12,11 @@ Three sources shaped this: the paper on [Cedar](https://arxiv.org/abs/2403.04651
 
 All rights are in `internal/cloud/access/rights.txt`: each action, the kind of data that it is about, one answer for each role, and the channels. Go code reads it, and [a page](../cloud/rights.md) is written from it. The answer is no unless a cell says yes, and a rule that forbids wins. The loader refuses the whole table for a name that it does not know, or an action that is missing.
 
-Nothing decides outside a `Guard`. It belongs to one person and one transaction, and it reads the person's rights again for each question. A store returns data only `Sealed`, and `Open` needs an action and a decision for exactly that thing. A method that writes takes a `Permit`, which exists only after a yes. It is for one person, action and thing, works once, and names the revision of the rights and the person's connections. The transaction that writes checks all of that and decides again. The person who is refused gets one reply for everything.
+Nothing decides outside a `Guard`. It belongs to one person and one transaction, and it reads the person's rights again for each question. A store returns data only `Sealed`, and `Open` needs an action and a decision for exactly that thing. A method that writes takes a `Permit`, which exists only after a yes. It is for one person, one action and one exact link, pair or item, works once, and names the revision of the rights and the person's connections. The transaction that writes reads the thing again, compares all of that and decides again. An action that changes something never opens data. The person who is refused gets one reply for everything, and each refusal is recorded. Without an audit nothing is allowed.
 
-What a task says is shown only to somebody in the project, when the task tool has just given that very item to their own key. This counts for one answer. Admins are no exception. A place in a list or a feed is encrypted together with the person, their rights, the table and the epoch of the installation, so it ends when one of them changes.
+Links, connections and items are told apart by a generation, so that this does not depend on a clock. A list belongs to one project at a time. Which project a record of usage belongs to is decided once, by the rules of usage, and not from today's links.
+
+What a task says is shown only to somebody in the project, when the task tool has just given that very item to their own key. This counts for one answer. Admins are no exception. A place in a list or a feed is encrypted together with the person, their rights, the question, the links that the list is made of, the table and the epoch of the installation, so it ends when one of them changes. It is not bound to the revision of all rights, which would end it with each change of other people, and show that there was one.
 
 Each action in the table says whether it leaves a receipt: a change of rights, an end of access, a removal or a deletion, none of which may come undone when somebody goes back to a copy.
 
@@ -34,4 +36,4 @@ Rules that admins write are not possible. They would need the loader to read a s
 
 Nothing here compares the table with the addresses that the server really answers. Such a test has to come with the first handler, because an address that is missing in both lists is noticed by neither.
 
-The type system does not stop a store that puts the wrong resource on its data, or that counts without the filter that it was given. Tests of the store have to show that.
+The type system does not stop a store that puts the wrong resource on its data, or that counts without the filter that it was given. Tests of the store have to show that. [How the rights are checked](../cloud/rights-detail.md) lists what the code around the package has to do.
