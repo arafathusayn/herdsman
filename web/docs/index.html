@@ -1559,9 +1559,9 @@ herdsman daemon pair approve &lt;route&gt; &lt;sha256&gt;</code></pre>
         <section id="usage-reports">
           <h2>Usage reports <span class="tag">next release</span></h2>
           <p>
-            An organisation can see who uses its agents and how close its accounts are to their limits. This is off
-            until you set it up, and herdsman works without it and without a sign-in. herdsman has no server for it: the
-            reports go only to the addresses that you name.
+            An organisation can see on which days its people start agents, and how close its Claude accounts are to
+            their limits. This is off until you set it up, and herdsman works without it and without a sign-in. There is
+            no central herdsman server: the reports go only to the addresses that you name.
           </p>
           <pre><code><span class="c"># Set it up in one line, and sign in with your work account</span>
 herdsman auth setup --domain example.org --client-id &lt;client id&gt; \
@@ -1573,12 +1573,17 @@ herdsman usage status
 herdsman usage doctor</code></pre>
           <ul class="facts">
             <li>
-              <b>What is sent.</b> The days on which you start an agent, under your work sign-in, and how much of the
-              limits of the organisation's own accounts is used. No prompts, code or file names.
+              <b>What is sent.</b> Under your work sign-in: the days, in UTC, on which you start a session of a service
+              that the organisation tracks, and how much of the limits of its listed Claude accounts is used. The day
+              counts with your own account too, but the report does not say which tool or account it was. No prompts,
+              code or file names.
             </li>
             <li>
-              <b>Your own account.</b> Its token counts are sent only after you say yes at a terminal with
-              <code>herdsman usage personal on &lt;service&gt;</code>. <code>off</code> takes that back.
+              <b>Your own account.</b> Its token counts for each session and day, with the plan and the time of the last
+              use, are sent only after you say yes at a terminal with
+              <code>herdsman usage personal on &lt;service&gt;</code>. Codex does not say which account it uses, so for
+              Codex the yes covers every session that reports. <code>off</code> takes the yes back and deletes such
+              reports that wait; the days are still sent.
             </li>
             <li>
               <b>The sign-in.</b> <code>auth setup</code> asks for a required option that is missing. It works with
@@ -1588,7 +1593,8 @@ herdsman usage doctor</code></pre>
             </li>
             <li>
               <b>Several organisations.</b> Run <code>auth setup</code> once for each. Each has its own sign-in,
-              accounts and addresses, and gets nothing about the accounts of another one.
+              accounts and addresses. Then <code>login</code>, <code>logout</code> and <code>personal on</code> need
+              <code>--org &lt;name&gt;</code>. <code>personal off</code> without it applies to all of them.
             </li>
             <li>
               <b>For the organisation.</b> The addresses are those of an OpenTelemetry Collector that you run. It has to
@@ -1596,9 +1602,10 @@ herdsman usage doctor</code></pre>
               weekly report from the Collector's file and a staff list.
             </li>
             <li>
-              <b>What is not counted.</b> Agents in a container, and Claude Code and Codex in the Herdr TUI.
-              <code>herdsman usage status</code> lists them. Codex sends its metrics to one place, so OpenAI gets none
-              from a session that reports.
+              <b>What is not counted.</b> Agents in a container, Claude Code and Codex in the Herdr TUI, agents under
+              the <code>restricted</code> profile, and sessions that the web app or you yourself start.
+              <code>herdsman usage status</code> says what is not counted. Codex sends its metrics to one place, so
+              OpenAI gets none from a session that reports.
             </li>
           </ul>
         </section>
@@ -1819,7 +1826,9 @@ herdsman daemon automations list</code></pre>
                 </tr>
                 <tr>
                   <td>No costs</td>
-                  <td><code>herdsman cost</code> stays empty. The usage reports do not fill it.</td>
+                  <td>
+                    herdsman does not measure costs itself. The usage reports do not fill <code>herdsman cost</code>.
+                  </td>
                 </tr>
                 <tr>
                   <td>No plugins</td>
