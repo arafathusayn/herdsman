@@ -104,6 +104,12 @@ func (s *session) follow(rules Rules) {
 	for _, account := range slices.Concat(rules.Accounts, rules.Others) {
 		s.companies[account] = true
 	}
+	if !rules.reports(s.service) {
+		// It can be reported again before the session's next message.
+		s.forgetDays()
+		clear(s.ready)
+		clear(s.held)
+	}
 	maps.DeleteFunc(s.ready, func(_ string, l labelled) bool { return !rules.Allow(l.event.About) })
 	for date, d := range s.days {
 		if !rules.Allow(slices.Collect(maps.Keys(d.about))) {

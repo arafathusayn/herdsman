@@ -172,6 +172,10 @@ func TestARemovedServiceLosesItsWaitingReports(t *testing.T) {
 	o.want(first, usage.EventTokens)
 	o.want(first, usage.EventLimit, 0) // the one of codex
 	o.want(first, usage.EventActive, 0)
+	// Nothing of before comes back with the service.
+	o.follow(func(r *usage.Rules) { r.Services = []string{"codex", "claude"} })
+	o.use(2)
+	o.want(first, usage.EventTokens, 2)
 }
 
 func TestReadingsAreThoseOfThePersonSignedIn(t *testing.T) {
