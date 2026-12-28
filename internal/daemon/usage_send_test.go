@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -17,10 +19,12 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/identity/oidctest"
+	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/usage"
 	"github.com/arafathusayn/herdsman/internal/usage/outbox"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
+	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
 
 // reportWaits is the clock of the senders. A wait ends when a test says so.
@@ -392,21 +396,32 @@ func TestAnEndedSignInKeepsTheReports(t *testing.T) {
 
 func TestTheOwnSwitch(t *testing.T) {
 	s, p := newAuthHarness(t)
+	s.d.cfg.HoldUsage = true
 	s.reportsTo("https://a.example")
-	r := usageRPC{s.d}
+	r := routeClient(t, s.inner).Usage // Over the socket, as the kernel says who calls.
 	req := &daemonv1.UsageServiceSetPersonalRequest{Service: "claude", On: true, Addresses: []string{"https://a.example"}}
-	refused := func(why string, ctx context.Context, req *daemonv1.UsageServiceSetPersonalRequest) {
+	refused := func(why string, req *daemonv1.UsageServiceSetPersonalRequest) {
 		t.Helper()
-		if _, err := r.SetPersonal(ctx, req); err == nil || !strings.Contains(err.Error(), why) {
+		if _, err := r.SetPersonal(t.Context(), req); err == nil || !strings.Contains(err.Error(), why) {
 			t.Errorf("%v, want %q", err, why)
 		}
 	}
-	refused("herdsman auth login --org acme", t.Context(), req)
-	s.d.cfg.HoldUsage = true
+	var caller route.Caller
+	s.d.cfg.Core.Person = func(c route.Caller) error { caller = c; return errors.New("an agent") }
+	refused("terminal", req)
+	if caller.PID != os.Getpid() {
+		t.Errorf("the caller is %+v", caller)
+	}
+	s.d.cfg.Core.Person = func(route.Caller) error { return nil }
+	refused("herdsman auth login --org acme", req)
 	s.mustLogIn(p, "acme")
-	refused("terminal", context.WithValue(t.Context(), browserKey{}, true), req)
-	refused("services", t.Context(), &daemonv1.UsageServiceSetPersonalRequest{Service: "codex", On: true})
-	refused("addresses", t.Context(), &daemonv1.UsageServiceSetPersonalRequest{Service: "claude", On: true, Addresses: []string{"https://b.example"}})
+	for name, ctx := range map[string]context.Context{"a browser": context.WithValue(t.Context(), browserKey{}, true), "no connection": t.Context()} {
+		if _, err := (usageRPC{s.d}).SetPersonal(ctx, req); codeOf(err) != rpc.PermissionDenied {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	refused("services", &daemonv1.UsageServiceSetPersonalRequest{Service: "codex", On: true})
+	refused("addresses", &daemonv1.UsageServiceSetPersonalRequest{Service: "claude", On: true, Addresses: []string{"https://b.example"}})
 	if got := s.usage("acme").GetOrgs()[0].GetPersonal(); len(got) != 0 {
 		t.Fatal(got)
 	}
@@ -414,8 +429,10 @@ func TestTheOwnSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	want(t, "on", s.usage("acme").GetOrgs()[0].GetPersonal(), "claude")
+	refused("nothing was changed", &daemonv1.UsageServiceSetPersonalRequest{Service: "cluade"})
 
-	// Off for all of them, with what waits about it.
+	// Off for all of them, with what waits about it. It needs no terminal.
+	s.d.cfg.Core.Person = func(route.Caller) error { return errors.New("a script") }
 	own := func(service string) map[string]any { return map[string]any{"service": service} }
 	s.report("acme", usage.Event{ID: "1", Name: usage.EventTokens, Attributes: own("claude")}, usage.Event{ID: "2", Name: usage.EventTokens, Attributes: own("codex")},
 		usage.Event{ID: "3", Name: usage.EventLimit, Attributes: own("claude")})

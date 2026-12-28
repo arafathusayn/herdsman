@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
+	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/usage/outbox"
 	"github.com/arafathusayn/herdsman/internal/usage/send"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
@@ -185,6 +186,52 @@ func (s usageRPC) Show(_ context.Context, req *daemonv1.UsageServiceShowRequest)
 	return res, nil
 }
 
+// ownSwitch refuses a caller that may not switch the reports about the person's own
+// account. No agent of a route may, and only a person's terminal switches them on:
+// that sends more. The kernel and the process table say who calls.
+func (d *Daemon) ownSwitch(ctx context.Context, on bool) error {
+	pid, err := peerPID(ctx)
+	if err != nil {
+		return err
+	}
+	caller, err := (&routeService{d: d}).verifiedCaller(ctx, &daemonv1.UpCaller{Pid: int64(pid)})
+	if err != nil {
+		return err
+	}
+	if caller.Execution != "" {
+		return rpc.Errorf(rpc.PermissionDenied, "only a person changes it, and this request comes from execution %s, an agent", caller.Execution)
+	}
+	if !on {
+		return nil
+	}
+	person := d.cfg.Core.Person
+	if person == nil {
+		person = route.VerifyPerson
+	}
+	if err := person(caller); err != nil {
+		return rpc.Errorf(rpc.PermissionDenied, "only a person at a terminal of this machine switches it on, outside of every agent: herdsman usage personal on")
+	}
+	return nil
+}
+
+// reported says whether a service is in the settings of these organisations, or
+// still switched on from settings of before.
+func (s usageRPC) reported(list []*daemonv1.AuthSignIn, set map[string]*configv1.UsageOrg, service string) (known bool, err error) {
+	for _, one := range list {
+		if slices.Contains(set[one.GetOrg()].GetServices(), service) {
+			return true, nil
+		}
+		if err := s.d.ops.Read(func(c store.Conn) error {
+			on, err := store.UsagePersonal(c, one.GetOrg())
+			known = known || slices.Contains(on, service)
+			return err
+		}); err != nil {
+			return false, err
+		}
+	}
+	return known, nil
+}
+
 // SetPersonal implements UsageService.
 func (s usageRPC) SetPersonal(ctx context.Context, req *daemonv1.UsageServiceSetPersonalRequest) (*daemonv1.UsageServiceSetPersonalResponse, error) {
 	d := s.d
@@ -193,6 +240,9 @@ func (s usageRPC) SetPersonal(ctx context.Context, req *daemonv1.UsageServiceSet
 		return nil, authFailure(errors.New("this daemon only reads"))
 	case fromBrowser(ctx):
 		return nil, rpc.Errorf(rpc.PermissionDenied, "only a person at a terminal of this machine changes it: herdsman usage personal")
+	}
+	if err := d.ownSwitch(ctx, req.GetOn()); err != nil {
+		return nil, err
 	}
 	list, set, err := s.chosen(req.GetOrg())
 	if err != nil {
@@ -214,6 +264,10 @@ func (s usageRPC) SetPersonal(ctx context.Context, req *daemonv1.UsageServiceSet
 			return nil, authFailure(errors.New("the addresses in the settings are others than the ones that you said yes to; run the command again"))
 		}
 		orgs = []string{org}
+	} else if known, err := s.reported(list, set, req.GetService()); err != nil {
+		return nil, authFailure(err)
+	} else if !known { // A name with a mistake in it must not look like a success.
+		return nil, rpc.Errorf(rpc.InvalidArgument, "no organisation has a service of that name in its settings, so nothing was changed; look with herdsman usage status")
 	}
 	for _, org := range orgs {
 		err := d.ops.Read(func(c store.Conn) error { return outbox.New(c, org).SetPersonal(req.GetService(), req.GetOn()) })
