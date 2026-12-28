@@ -259,11 +259,22 @@ func TestACompanyAccountBelongsToOneOrganisation(t *testing.T) {
 		t.Fatalf("each has its own: %v", err)
 	}
 	before, _ := os.ReadFile(path)
-	refused("an edit", EditAll(path, nil, []KeyValue{{"usage.orgs.b.company_accounts", "claude:own,claude:planted"}}))
+	refused("an edit", EditAll(path, nil, nil, []KeyValue{{"usage.orgs.b.company_accounts", "claude:own,claude:planted"}}))
 	if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
 		t.Errorf("the refused edit wrote %q", after)
 	}
 	writeFile(t, path, strings.Replace(both, "%s", ", \"claude:planted\"", 1))
 	_, err := Load(opts)
 	refused("a file", err)
+}
+
+// Each file is fine by itself, and together they give one account two owners.
+func TestTwoFilesCannotShareACompanyAccount(t *testing.T) {
+	opts := isolated(t)
+	writeFile(t, filepath.Join(opts.UserDir, "config.toml"), "[usage.orgs.a]\ncompany_accounts = [\"claude:hunter2\"]\n")
+	opts.ConfigPath = filepath.Join(t.TempDir(), "mine.toml")
+	writeFile(t, opts.ConfigPath, "[usage.orgs.b]\ncompany_accounts = [\"claude:hunter2\"]\n")
+	if _, err := Load(opts); err == nil || !strings.Contains(err.Error(), "one organisation") || strings.Contains(err.Error(), "hunter2") {
+		t.Error(err)
+	}
 }

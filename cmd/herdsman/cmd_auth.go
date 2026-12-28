@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -214,19 +213,16 @@ func (a authCLI) setup(args []string, stdout, stderr io.Writer) (s authSetup, co
 	if err != nil {
 		return unchanged(err)
 	}
-	if now, err := config.ReadFile(path); err == nil {
-		if err := s.freeName(now.Config); err != nil {
-			fmt.Fprintf(stderr, "herdsman auth setup: %v\n", err)
-			return s, 2
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return unchanged(err)
-	}
 	set := []config.KeyValue{{Key: "usage.enabled", Value: "true"}}
 	for _, v := range s.settings() {
 		set = append(set, config.KeyValue{Key: v.key, Value: v.value})
 	}
-	if err := config.EditAll(path, []string{s.key("required_claims"), s.key("company_accounts")}, set); err != nil {
+	err = config.EditAll(path, s.freeName, []string{s.key("required_claims"), s.key("company_accounts")}, set)
+	if _, ok := errors.AsType[nameError](err); ok {
+		fmt.Fprintf(stderr, "herdsman auth setup: %v\n", err)
+		return s, 2
+	}
+	if err != nil {
 		return unchanged(err)
 	}
 	fmt.Fprintf(stdout, "Reports for %s go to %s. The settings are in %s.\n", s.org, strings.Join(commaList(s.endpoints), " and "), path)

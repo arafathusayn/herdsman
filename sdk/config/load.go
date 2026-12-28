@@ -182,6 +182,10 @@ func Load(opts Options) (*Result, error) {
 			return nil, fmt.Errorf("%s: the environment and flags cannot set it; [usage] counts only in your own configuration file", key)
 		}
 	}
+	// Each file was checked by itself, and two of them can still disagree.
+	if err := checkUsage(merged); err != nil {
+		return nil, err
+	}
 	msg := &configv1.Config{}
 	if err := bindMessage(merged, msg.ProtoReflect(), ""); err != nil {
 		return nil, err

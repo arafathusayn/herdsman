@@ -10,7 +10,7 @@ import (
 func TestEditAllIsAllOrNothing(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sub", "config.toml")
 	good := []KeyValue{{"usage.orgs.a.client_id", "a"}, {"usage.orgs.a.required_claims.hd", "example.org"}, {"usage.orgs.a.services", "claude,codex"}}
-	if err := EditAll(path, []string{"usage.orgs.a.required_claims"}, good); err != nil {
+	if err := EditAll(path, nil, []string{"usage.orgs.a.required_claims"}, good); err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(path)
@@ -18,13 +18,13 @@ func TestEditAllIsAllOrNothing(t *testing.T) {
 	if err := os.WriteFile(path, []byte(before), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := EditAll(path, nil, []KeyValue{{"usage.orgs.a.client_id", "b"}, {"usage.orgs.a.endpoints", "http://a.example"}}); err == nil || strings.Contains(err.Error(), ".draft") {
+	if err := EditAll(path, nil, nil, []KeyValue{{"usage.orgs.a.client_id", "b"}, {"usage.orgs.a.endpoints", "http://a.example"}}); err == nil || strings.Contains(err.Error(), ".draft") {
 		t.Errorf("a plain address: %v", err)
 	}
 	if now, _ := os.ReadFile(path); string(now) != before {
 		t.Errorf("half of it was written:\n%s", now)
 	}
-	if err := EditAll(path, []string{"usage.orgs.a.required_claims", "usage.orgs.a.services", "usage.orgs.a.company_accounts"}, []KeyValue{{"usage.orgs.a.required_claims.org", "x"}, {"usage.orgs.b.client_id", "b"}}); err != nil {
+	if err := EditAll(path, nil, []string{"usage.orgs.a.required_claims", "usage.orgs.a.services", "usage.orgs.a.company_accounts"}, []KeyValue{{"usage.orgs.a.required_claims.org", "x"}, {"usage.orgs.b.client_id", "b"}}); err != nil {
 		t.Fatal(err)
 	}
 	now, _ := os.ReadFile(path)
@@ -37,7 +37,7 @@ func TestEditAllIsAllOrNothing(t *testing.T) {
 	// Each kind of file can be made.
 	for _, name := range []string{"config.json", "config.yaml"} {
 		path := filepath.Join(t.TempDir(), name)
-		if err := EditAll(path, nil, good); err != nil {
+		if err := EditAll(path, nil, nil, good); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 		if raw, _ := os.ReadFile(path); !strings.Contains(string(raw), "example.org") {
@@ -50,7 +50,7 @@ func TestEditAllIsAllOrNothing(t *testing.T) {
 // it did not write. Its edit is never taken for written and then lost.
 func TestAWriterCannotComeBetweenReadingAndReplacing(t *testing.T) {
 	for name, write := range map[string]func(path string) error{
-		"EditAll": func(path string) error { return EditAll(path, nil, []KeyValue{{"merge.land", "push"}}) },
+		"EditAll": func(path string) error { return EditAll(path, nil, nil, []KeyValue{{"merge.land", "push"}}) },
 		"SetFile": func(path string) error { return SetFile(path, "merge.land", "push") },
 		"UnsetFile": func(path string) error {
 			_, err := UnsetFile(path, "merge.land")
@@ -100,7 +100,9 @@ func TestWritersAtTheSameTimeLoseNothing(t *testing.T) {
 	failed := make(chan error, 2*writers)
 	for i := range writers {
 		name := string(rune('a' + i))
-		go func() { failed <- EditAll(path, nil, []KeyValue{{"usage.orgs." + name + ".client_id", "all-" + name}}) }()
+		go func() {
+			failed <- EditAll(path, nil, nil, []KeyValue{{"usage.orgs." + name + ".client_id", "all-" + name}})
+		}()
 		go func() { failed <- SetFile(path, "aliases."+name, "one-"+name) }()
 	}
 	for range 2 * writers {

@@ -272,8 +272,13 @@ func (s *authSetup) settle() error {
 
 // wantsName asks for --org, and keeps what was typed until now.
 func (s *authSetup) wantsName(why string) error {
-	return errors.New(why + "; choose a short one with --org:\n  " + s.line() + " --org <name>")
+	return nameError{why + "; choose a short one with --org:\n  " + s.line() + " --org <name>"}
 }
+
+// nameError says that --org is needed.
+type nameError struct{ text string }
+
+func (e nameError) Error() string { return e.text }
 
 // freeName refuses a name from the domain that is another organisation's in the
 // settings. A name that a person chose can change its domain.
