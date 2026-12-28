@@ -6,9 +6,10 @@ import (
 	"time"
 )
 
-// maxApart is how far the time of day can move away from the elapsed time within one run
-// of the Cloud's clock. It is for the whole run and not for each correction.
-const maxApart = time.Minute
+// maxApart is how far the time of day can move away from the elapsed time since a run of
+// the Cloud's clock began. So any two readings of a run agree to within a minute, also one
+// that is fast and one that is slow. It is for the whole run and not for each correction.
+const maxApart = 30 * time.Second
 
 // ClockReading is what the Cloud's computer says about the time at one moment.
 type ClockReading struct {
@@ -36,7 +37,7 @@ type ClockRun struct {
 // the boot is needed too, because a computer that forgets the time when it is switched
 // off can begin at the same time of day after each boot.
 func SameRun(begun, now ClockReading) bool {
-	if begun.Boot == "" || begun.Boot != now.Boot || now.Elapsed < begun.Elapsed {
+	if begun.Boot == "" || begun.Boot != now.Boot || begun.Elapsed < 0 || now.Elapsed < begun.Elapsed {
 		return false
 	}
 	// Round takes away Go's own reading of the elapsed time. With it, a difference of two
@@ -46,20 +47,25 @@ func SameRun(begun, now ClockReading) bool {
 	return -maxApart <= apart && apart <= maxApart
 }
 
-// Start decides whether the run of the Cloud's clock goes on. If not, it ends at the
-// latest date from before, and another one begins with the given name, all in one step.
+// StartProjects returns the rules over a store, and there is no other way to get them. It
+// decides whether the run of the Cloud's clock goes on. If not, that ends at the latest
+// date from before, and another one begins with the given name, all in one step.
 //
 // The Cloud calls this at each start, and each time that it noticed a jump, before it
-// gives any sample, writes any date and accepts any work. After an error it does none of
-// these. The clock of the whole Cloud goes on from this same reading: its time of day,
-// and what has elapsed since.
-func (p *Projects) Start(ctx context.Context, now ClockReading, fresh string) error {
+// writes a date of any kind. After another run began, the rules from before give no sample
+// and accept nothing.
+//
+// clock is the Cloud's clock. It goes on from this same reading: its time of day, and what
+// has elapsed since. It has no time but an error after a jump, for as long as nobody knows
+// the time.
+func StartProjects(ctx context.Context, store ProjectStore, clock func() (time.Time, error), now ClockReading, fresh string) (*Projects, error) {
 	if !name(fresh) {
-		return ErrFact
+		return nil, ErrFact
 	}
-	return p.store.WriteProjects(ctx, func(tx ProjectTx) error {
+	p := &Projects{store: store, now: clock}
+	err := store.WriteProjects(ctx, func(tx ProjectTx) error {
 		run, err := tx.Run()
-		if err != nil || run.Name != "" && SameRun(run.Begun, now) {
+		if p.run = run.Name; err != nil || p.run != "" && SameRun(run.Begun, now) {
 			return err
 		}
 		if _, used, err := tx.Clock(fresh); err != nil {
@@ -68,33 +74,39 @@ func (p *Projects) Start(ctx context.Context, now ClockReading, fresh string) er
 			return errors.New("usage: a run of the clock has a name that was used before")
 		}
 		now.Wall, now.Elapsed = cut(now.Wall), now.Elapsed.Truncate(time.Millisecond)
+		p.run = fresh
 		return tx.BeginRun(ClockRun{fresh, now})
 	})
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
 }
 
 // ErrClock says that the Cloud's clock is behind a date that the Cloud has written, so
 // nobody knows the time. Nothing is wrong with what was sent: it can come again later.
-// After several changes in one millisecond, that is some milliseconds later.
+// After several changes in one millisecond, that is some milliseconds later. It also comes
+// from rules that were started before another run of the clock began.
 var ErrClock = errors.New("usage: the clock of the Cloud is behind its own dates")
 
-// time gives the Cloud's time and the run of its clock, if the time is known.
-func (p *Projects) time(tx ProjectTx) (time.Time, string, error) {
+// time gives the Cloud's time, if it is known.
+func (p *Projects) time(tx ProjectTx) (time.Time, error) {
 	now, err := p.now()
 	if err != nil {
-		return time.Time{}, "", err
+		return time.Time{}, err
 	}
 	latest, err := tx.Latest()
 	if err != nil {
-		return time.Time{}, "", err
+		return time.Time{}, err
 	}
 	run, err := tx.Run()
 	if err != nil {
-		return time.Time{}, "", err
+		return time.Time{}, err
 	}
-	if cut(now).Before(latest) || run.Name == "" {
-		return time.Time{}, "", ErrClock
+	if cut(now).Before(latest) || run.Name != p.run {
+		return time.Time{}, ErrClock
 	}
-	return now, run.Name, nil
+	return now, nil
 }
 
 // Sample is what an answer of the Cloud says about its time. The computer adds how long
@@ -102,8 +114,8 @@ func (p *Projects) time(tx ProjectTx) (time.Time, string, error) {
 func (p *Projects) Sample(ctx context.Context) (Sample, error) {
 	var out Sample
 	err := p.store.WriteProjects(ctx, func(tx ProjectTx) error {
-		now, run, err := p.time(tx)
-		out = Sample{Clock: run, Server: cut(now)}
+		now, err := p.time(tx)
+		out = Sample{Clock: p.run, Server: cut(now)}
 		return err
 	})
 	if err != nil {

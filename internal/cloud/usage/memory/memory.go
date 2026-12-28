@@ -36,6 +36,23 @@ type Store struct {
 	latest      time.Time            // the latest date that the Cloud has written
 }
 
+// Again gives another store with what this one keeps, as after a restart.
+func (s *Store) Again() *Store {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	again := &Store{
+		reports: maps.Clone(s.reports), entries: maps.Clone(s.entries), memberships: maps.Clone(s.memberships),
+		links: maps.Clone(s.links), clocks: maps.Clone(s.clocks), run: s.run, latest: s.latest,
+	}
+	for key, k := range again.reports {
+		again.reports[key] = ownKept(k)
+	}
+	for key, e := range again.entries {
+		again.entries[key] = ownEntry(e)
+	}
+	return again
+}
+
 // SetMembership notes when a person was in a project.
 func (s *Store) SetMembership(project, person string, generation int64, i usage.Interval) {
 	set(s, &s.memberships, linkKey{project, person, generation}, i)

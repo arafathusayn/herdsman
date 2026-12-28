@@ -241,26 +241,26 @@ type ProjectTx interface {
 	Entry(Source, Series) (Entry, bool, error)
 	PutEntry(Entry) error
 	// Latest gives the latest date that the Cloud has written for anything. SetLatest notes
-	// a later one, and an earlier one has no effect. It is one date for the whole Cloud,
-	// and everything that writes a date reads and moves it in the same change.
+	// a later one, exactly as it is, and an earlier one has no effect. It is one date for
+	// the whole Cloud, and everything that writes a date reads and moves it in the same
+	// change.
+	//
+	// Nothing else here moves it. PutEntry and BeginRun do not, and two acceptances can
+	// share a millisecond. So a store that adds a millisecond with every write, as it has
+	// to for a change of rights, needs another way to write these.
 	Latest() (time.Time, error)
 	SetLatest(at time.Time) error
 	// Run gives the run of the Cloud's clock that goes on. It is empty before the first.
-	// BeginRun ends it at the latest date and begins another one.
+	// BeginRun ends it at the latest date, which stays as it is, and begins another one.
 	Run() (ClockRun, error)
 	BeginRun(ClockRun) error
 }
 
-// Projects has the rules for work in projects.
+// Projects has the rules for work in projects. StartProjects gives them.
 type Projects struct {
 	store ProjectStore
 	now   func() (time.Time, error)
-}
-
-// NewProjects returns the rules over a store. now is the Cloud's clock. It has no time
-// but an error after a jump, for as long as nobody knows the time.
-func NewProjects(store ProjectStore, now func() (time.Time, error)) *Projects {
-	return &Projects{store, now}
+	run   string // of the Cloud's clock
 }
 
 // Accept decides about each record that a computer sent, and keeps the accepted ones,
@@ -275,7 +275,7 @@ func (p *Projects) Accept(ctx context.Context, from Source, records []Record) ([
 	}
 	verdicts := make([]Verdict, len(records))
 	err := p.store.WriteProjects(ctx, func(tx ProjectTx) error {
-		now, run, err := p.time(tx)
+		now, err := p.time(tx)
 		if err != nil {
 			return err
 		}
@@ -284,7 +284,7 @@ func (p *Projects) Accept(ctx context.Context, from Source, records []Record) ([
 			if record.Check() != nil {
 				continue
 			}
-			if verdicts[i], err = accept(tx, now, run, entry(from, record), record.Sample.earliest(record.Last)); err != nil {
+			if verdicts[i], err = accept(tx, now, p.run, entry(from, record), record.Sample.earliest(record.Last)); err != nil {
 				return err
 			}
 		}

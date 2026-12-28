@@ -32,7 +32,7 @@ func TestTheMemoryIsAStore(t *testing.T) {
 	})
 	usagetest.Projects(t, func(*testing.T) (usagetest.Place, func() usagetest.Place) {
 		s := &memory.Store{}
-		return s, func() usagetest.Place { return s }
+		return s, func() usagetest.Place { s = s.Again(); return s }
 	})
 }
 
@@ -457,31 +457,52 @@ func TestAPeriodIsWholeDays(t *testing.T) {
 		if _, err := usage.NewReports(&memory.Store{}).Ask(ctx, usage.Question{May: all, In: in}); !errors.Is(err, usage.ErrPeriod) {
 			t.Errorf("reports in %v: %v", in, err)
 		}
-		if _, err := usage.NewProjects(&memory.Store{}, nil).Ask(ctx, "", usage.Question{May: all, In: in}); !errors.Is(err, usage.ErrPeriod) {
+		if _, err := newCloud().Ask(ctx, "", usage.Question{May: all, In: in}); !errors.Is(err, usage.ErrPeriod) {
 			t.Errorf("projects in %v: %v", in, err)
 		}
 	}
 }
 
-// fullStore cannot write, or cannot read.
-type fullStore struct{ *memory.Store }
+// fullStore cannot write, or cannot read, once it is full.
+type fullStore struct {
+	*memory.Store
+	full bool
+}
 
 var errFull = errors.New("full")
 
-func (fullStore) WriteReports(context.Context, func(usage.ReportTx) error) error     { return errFull }
-func (fullStore) WriteProjects(context.Context, func(usage.ProjectTx) error) error   { return errFull }
-func (fullStore) EachReport(context.Context, usage.Question, func(usage.Kept)) error { return errFull }
-func (fullStore) EachEntry(context.Context, string, usage.Question, func(usage.Entry)) error {
+func (*fullStore) WriteReports(context.Context, func(usage.ReportTx) error) error { return errFull }
+func (s *fullStore) WriteProjects(ctx context.Context, do func(usage.ProjectTx) error) error {
+	if s.full {
+		return errFull
+	}
+	return s.Store.WriteProjects(ctx, do)
+}
+func (*fullStore) EachReport(context.Context, usage.Question, func(usage.Kept)) error { return errFull }
+func (*fullStore) EachEntry(context.Context, string, usage.Question, func(usage.Entry)) error {
 	return errFull
 }
 
 func TestTheTroubleOfAStoreIsAnError(t *testing.T) {
-	r, p := usage.NewReports(fullStore{}), usage.NewProjects(fullStore{}, func() (time.Time, error) { return time.Now(), nil })
+	store := &fullStore{Store: &memory.Store{}}
+	start := func() (*usage.Projects, error) {
+		return usage.StartProjects(ctx, store, func() (time.Time, error) { return monday, nil }, usage.ClockReading{Boot: "1", Wall: monday}, "c")
+	}
+	p, err := start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.full = true
+	none, errStart := start()
+	if none != nil {
+		t.Error("there are rules without a start")
+	}
+	r := usage.NewReports(store)
 	_, errKeep := r.Keep(ctx, "ann", []usage.Report{tokens("a", 0, 1, 1, true)})
 	_, errAsk := r.Ask(ctx, usage.Question{May: all, In: week})
 	verdicts, errAccept := p.Accept(ctx, usage.Source{Person: "ann", Installation: "mac"}, make([]usage.Record, 1))
 	_, errProject := p.Ask(ctx, "", usage.Question{May: all, In: week})
-	for _, err := range []error{errKeep, errAsk, errAccept, errProject} {
+	for _, err := range []error{errStart, errKeep, errAsk, errAccept, errProject} {
 		if !errors.Is(err, errFull) {
 			t.Errorf("the error is %v", err)
 		}

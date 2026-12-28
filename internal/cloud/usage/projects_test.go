@@ -29,14 +29,21 @@ type cloud struct {
 // jump begins a run of the Cloud's clock, as after a boot.
 func (c *cloud) jump(run string) {
 	c.boots++
-	if err := c.Start(ctx, usage.ClockReading{Boot: fmt.Sprint(c.boots), Wall: c.now}, run); err != nil {
+	if err := c.start(usage.ClockReading{Boot: fmt.Sprint(c.boots), Wall: c.now}, run); err != nil {
 		panic(err)
 	}
 }
 
+func (c *cloud) start(now usage.ClockReading, run string) error {
+	p, err := usage.StartProjects(ctx, c.Store, func() (time.Time, error) { return c.now, c.err }, now, run)
+	if err == nil {
+		c.Projects = p
+	}
+	return err
+}
+
 func newCloud() *cloud {
 	c := &cloud{Store: &memory.Store{}, now: monday.Add(20 * hour)}
-	c.Projects = usage.NewProjects(c.Store, func() (time.Time, error) { return c.now, c.err })
 	c.jump("c")
 	c.SetMembership("p", "ann", 1, usage.Interval{From: monday.Add(6 * hour)})
 	c.SetLink("p", "r", 1, usage.Interval{From: monday.Add(6 * hour)})
@@ -506,10 +513,10 @@ func TestWhetherARunGoesOn(t *testing.T) {
 	}{
 		{"at once", begun, true},
 		{"a day later", later("1", 24*hour, 25*hour), true},
-		{"a minute forward", later("1", 24*hour+time.Minute, 25*hour), true},
-		{"a minute back", later("1", 24*hour-time.Minute, 25*hour), true},
-		{"more than a minute forward", later("1", 24*hour+time.Minute+1, 25*hour), false},
-		{"more than a minute back", later("1", 24*hour-time.Minute-1, 25*hour), false},
+		{"half a minute forward", later("1", 24*hour+time.Minute/2, 25*hour), true},
+		{"half a minute back", later("1", 24*hour-time.Minute/2, 25*hour), true},
+		{"more than half a minute forward", later("1", 24*hour+time.Minute/2+1, 25*hour), false},
+		{"more than half a minute back", later("1", 24*hour-time.Minute/2-1, 25*hour), false},
 		{"a time of day that looks plausible", later("1", hour, 3*hour), false},
 		{"a boot, and all else is the same", later("2", 24*hour, 25*hour), false},
 		{"a computer without a clock of its own, after a boot", later("2", 0, hour), false},
@@ -525,14 +532,17 @@ func TestWhetherARunGoesOn(t *testing.T) {
 	if none := (usage.ClockReading{Wall: monday}); usage.SameRun(none, none) {
 		t.Error("a computer that does not name its boot has the same run")
 	}
+	if none := (usage.ClockReading{Boot: "1", Wall: monday, Elapsed: -1}); usage.SameRun(none, none) {
+		t.Error("a computer that cannot tell the elapsed time has the same run")
+	}
 }
 
-// Corrections of half a minute each are too small to see. Together they end the run.
+// Corrections of a quarter of a minute each are too small to see. Together they end the run.
 func TestSmallCorrectionsAddUp(t *testing.T) {
 	c := newCloud()
 	start := func(correction, elapsed time.Duration, fresh string) string {
 		t.Helper()
-		if err := c.Start(ctx, usage.ClockReading{Boot: "x", Wall: c.now.Add(elapsed + correction), Elapsed: elapsed}, fresh); err != nil {
+		if err := c.start(usage.ClockReading{Boot: "x", Wall: c.now.Add(elapsed + correction), Elapsed: elapsed}, fresh); err != nil {
 			t.Fatal(err)
 		}
 		got, err := c.Sample(ctx)
@@ -541,7 +551,7 @@ func TestSmallCorrectionsAddUp(t *testing.T) {
 		}
 		return got.Clock
 	}
-	got := []string{start(0, 0, "0"), start(-30*time.Second, hour, "1"), start(-60*time.Second, 2*hour, "2"), start(-90*time.Second, 3*hour, "3")}
+	got := []string{start(0, 0, "0"), start(-15*time.Second, hour, "1"), start(-30*time.Second, 2*hour, "2"), start(-45*time.Second, 3*hour, "3")}
 	if fmt.Sprint(got) != "[0 0 0 3]" {
 		t.Errorf("the runs are %v", got)
 	}
@@ -551,23 +561,12 @@ func TestANameOfARunIsUsedOnce(t *testing.T) {
 	c := newCloud()
 	c.jump("d")
 	for _, fresh := range []string{"", "c", "d", "\x07"} {
-		if err := c.Start(ctx, usage.ClockReading{Boot: "x", Wall: monday}, fresh); err == nil {
+		if err := c.start(usage.ClockReading{Boot: "x", Wall: monday}, fresh); err == nil {
 			t.Errorf("%q is taken", fresh)
 		}
 	}
 	if got, err := c.Sample(ctx); err != nil || got.Clock != "d" {
 		t.Errorf("the run is %v, %v", got, err)
-	}
-}
-
-// Before the first run nobody knows whether the clock went on evenly.
-func TestWithoutARunThereIsNoTime(t *testing.T) {
-	p := usage.NewProjects(&memory.Store{}, func() (time.Time, error) { return monday, nil })
-	if _, err := p.Sample(ctx); !errors.Is(err, usage.ErrClock) {
-		t.Errorf("a sample: %v", err)
-	}
-	if _, err := p.Accept(ctx, mac, nil); !errors.Is(err, usage.ErrClock) {
-		t.Errorf("work: %v", err)
 	}
 }
 
@@ -631,7 +630,7 @@ func TestNoJumpOfTheCloudsClockGivesWorkAway(t *testing.T) {
 			}
 		)
 		clock()
-		if err := c.Start(ctx, usage.ClockReading{Boot: fmt.Sprint(boot), Wall: c.now}, "run"); err != nil {
+		if err := c.start(usage.ClockReading{Boot: fmt.Sprint(boot), Wall: c.now}, "run"); err != nil {
 			t.Fatal(err)
 		}
 		for i := range 60 {
@@ -646,7 +645,7 @@ func TestNoJumpOfTheCloudsClockGivesWorkAway(t *testing.T) {
 					booted, boot = now, boot+1
 				}
 				clock()
-				if err := c.Start(ctx, usage.ClockReading{Boot: fmt.Sprint(boot), Wall: c.now, Elapsed: now.Sub(booted)}, fmt.Sprint("run ", i)); err != nil {
+				if err := c.start(usage.ClockReading{Boot: fmt.Sprint(boot), Wall: c.now, Elapsed: now.Sub(booted)}, fmt.Sprint("run ", i)); err != nil {
 					t.Fatal(err)
 				}
 				if now != booted && wrong == before {
@@ -833,7 +832,10 @@ func TestAStoreGetsWholeMilliseconds(t *testing.T) {
 	if got := ask(t, r, usage.Question{May: all}).People[0]; got.SetAside != 0 || got.Days != 2 {
 		t.Errorf("%+v", got)
 	}
-	p := usage.NewProjects(store, func() (time.Time, error) { return c.now, nil })
+	p, err := usage.StartProjects(ctx, store, func() (time.Time, error) { return c.now, nil }, usage.ClockReading{Boot: "1", Wall: c.now}, "c2")
+	if err != nil {
+		t.Fatal(err)
+	}
 	verdicts, err := p.Accept(ctx, mac, []usage.Record{work(9*hour+milli(1), 10*hour+milli(1), 5), work(9*hour+milli(1), 11*hour+milli(7), 6), with(work(9*hour, 10*hour, 5), func(r *usage.Record) { r.Session, r.Sample.Server = "t", r.Sample.Server.In(east) })})
 	if err != nil || !slices.Equal(verdicts, []usage.Verdict{usage.Accepted, usage.Accepted, usage.Accepted}) {
 		t.Error(verdicts, err)
@@ -932,7 +934,11 @@ func TestWhoSeesWhatOfAProject(t *testing.T) {
 		{"nobody", "", "", usage.Filter{}, "[]"},
 	} {
 		for name, store := range map[string]usage.ProjectStore{"": c.Store, " by a store that forgets the filter": brokenStore{c.Store}} {
-			got, err := usage.NewProjects(store, nil).Ask(ctx, q.project, usage.Question{May: q.may, In: week, Person: q.person})
+			p, err := usage.StartProjects(ctx, store, nil, usage.ClockReading{Boot: "x", Wall: c.now}, "x")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := p.Ask(ctx, q.project, usage.Question{May: q.may, In: week, Person: q.person})
 			if err != nil || fmt.Sprint(got) != q.want {
 				t.Errorf("%s%s:\n got %v, %v\nwant %s", q.name, name, got, err, q.want)
 			}
