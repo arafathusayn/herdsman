@@ -76,6 +76,21 @@ func (s *Store) Write(ctx context.Context, fn func(Tx) error) error {
 }
 
 func (s *Store) write(ctx context.Context, restricts bool, fn func(changeTx) error) error {
+	var at int64
+	return s.transact(ctx, restricts, func(c sqlitefile.Conn) (err error) {
+		if at, err = s.nextDate(c); err != nil {
+			return err
+		}
+		return fn(changeTx{Tx{View{c: c, s: s}, at}})
+	}, func(c sqlitefile.Conn) error {
+		_, err := c.Exec("UPDATE installation SET latest_at = ?", at)
+		return err
+	})
+}
+
+// transact runs fn in a transaction, with a check of the room. date notes the date of what
+// fn changed. It is nil for a domain that notes its dates itself: see usage.ProjectTx.
+func (s *Store) transact(ctx context.Context, restricts bool, fn, date func(sqlitefile.Conn) error) error {
 	if err := s.enter(ctx); err != nil {
 		return err
 	}
@@ -94,19 +109,20 @@ func (s *Store) write(ctx context.Context, restricts bool, fn func(changeTx) err
 			if err != nil {
 				return err
 			}
-			at, err := s.nextDate(c)
-			if err != nil {
-				return err
-			}
-			if err := fn(changeTx{Tx{View{c: c, s: s}, at}}); err != nil {
+			if err := fn(c); err != nil {
 				return err
 			}
 			// What changes nothing needs no date and no room: the answer to a repeated request.
 			if after, err := changes(c); err != nil || after == before {
 				return err
 			}
-			if _, err := c.Exec("UPDATE installation SET latest_at = ?", at); err != nil || restricts {
-				return err
+			if date != nil {
+				if err := date(c); err != nil {
+					return err
+				}
+			}
+			if restricts {
+				return nil
 			}
 			if noReserve != nil {
 				return fmt.Errorf("%w: the reserve: %w", ErrFull, noReserve)

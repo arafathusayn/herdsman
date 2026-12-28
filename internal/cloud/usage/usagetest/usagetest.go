@@ -95,6 +95,7 @@ func Reports(t *testing.T, fresh Fresh[usage.ReportStore]) {
 		next := samples[4]
 		next.Fact = usage.Tokens{Service: "claude", Account: usage.Personal, Tally: usage.Tally{Counts: usage.Counts{usage.Output: 7}, Tops: usage.Counts{usage.Output: 7}}}
 		next.SetAside = false
+		next.Seen = []time.Time{Monday.Add(10 * time.Hour), Monday.AddDate(0, 0, 2)} // later on that day, and on another one
 		put(t, s, next)
 		if got, _ := get(t, s, "ann", "tokens"); show(got) != show(next) {
 			t.Errorf("%s\n%s", show(got), show(next))
