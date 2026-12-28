@@ -84,6 +84,26 @@ func (g *Group) Reports(service string) bool {
 // Begin starts to track a session for every organisation that wants to know about
 // the service, and returns the one secret that its messages come with.
 func (g *Group) Begin(service string) (secret string, err error) {
+	if secret, err = NewSecret(); err != nil {
+		return "", err
+	}
+	if err := g.BeginWith(service, secret); err != nil {
+		return "", err
+	}
+	return secret, nil
+}
+
+// NewSecret makes a secret for BeginWith.
+func NewSecret() (string, error) {
+	random := make([]byte, 32)
+	if _, err := rand.Read(random); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(random), nil
+}
+
+// BeginWith is Begin for a secret of NewSecret that the tool has already.
+func (g *Group) BeginWith(service, secret string) error {
 	g.work.RLock()
 	defer g.work.RUnlock()
 	members := map[*Tracker]string{}
@@ -96,25 +116,20 @@ func (g *Group) Begin(service string) (secret string, err error) {
 			for began, own := range members {
 				began.End(own)
 			}
-			return "", err
+			return err
 		}
 		members[t] = own
 	}
 	if len(members) == 0 {
-		return "", ErrOff
+		return ErrOff
 	}
-	random := make([]byte, 32)
-	if _, err := rand.Read(random); err != nil {
-		return "", err
-	}
-	secret = hex.EncodeToString(random)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.sessions == nil {
 		g.sessions = map[[sha256.Size]byte]map[*Tracker]string{}
 	}
 	g.sessions[key(secret)] = members
-	return secret, nil
+	return nil
 }
 
 // End forgets a session.

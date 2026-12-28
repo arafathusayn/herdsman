@@ -479,7 +479,7 @@ func (d *Daemon) Start() (err error) {
 		return err
 	}
 	d.sweepUsageFiles()
-	d.usageApp.tick(context.Background())
+	d.usageApp.unlinkSecrets()
 	d.tidySignIns()
 	d.checkUsage()
 	return nil
@@ -720,6 +720,7 @@ func exeStamp(p string) string {
 // executable check and the retry of held routes, every HeartbeatEvery.
 func (d *Daemon) scheduler(ctx context.Context) {
 	stamp := exeStamp(d.cfg.Executable)
+	d.usageApp.tick(ctx) // It finds what runs from before.
 	t := time.NewTimer(d.cfg.HeartbeatEvery)
 	defer t.Stop()
 	for {
@@ -733,6 +734,7 @@ func (d *Daemon) scheduler(ctx context.Context) {
 		d.touchHeartbeat()
 		d.tidySignIns()
 		d.checkUsage()
+		d.usageApp.tick(ctx)
 		if s := exeStamp(d.cfg.Executable); stamp != "" && s != stamp {
 			d.logf("the executable changed; stopping for the supervisor to start the new binary")
 			go d.Stop("upgrade")

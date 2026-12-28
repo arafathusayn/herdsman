@@ -25,12 +25,6 @@ END
 [ -n "$2" ] || exit 0
 printf %s "$input" 2>/dev/null | /bin/sh -c "$2"`
 
-// containerLineScript finds the person's own command first, in the files of the
-// container that it runs in. The tool leaves that command out for ours.
-const containerLineScript = `theirs=$(jq -r '.statusLine | select(.type == "command") | .command // empty' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" 2>/dev/null)
-set -- "$1" "$theirs" "$3"
-` + lineScript
-
 // fileLineScript has the secret from the file that is its fourth word. Without the
 // file, which is there only while the session reports, it runs the person's command
 // and nothing else. That command does not see the secret.

@@ -22,11 +22,9 @@ func TestUsageSendingImportsNoneOfItsAdapters(t *testing.T) {
 	importsOnly(t, "usage/send/storequeue", "internal/usage", "internal/usage/send", "internal/usage/outbox", "internal/daemon/store")
 }
 
-// How a tool is made to report, and the question about a sandbox, know nothing of
-// each other or of who starts the tool. Only the command and the daemon join them.
+// How a tool is made to report knows nothing of who starts the tool.
 func TestUsageStartsImportNoneOfTheirCallers(t *testing.T) {
 	importsOnly(t, "usage/attach")
-	importsOnly(t, "usage/sandboxpolicy")
 	importsOnly(t, "usage/toolfiles", "internal/usage/attach")
 }
 

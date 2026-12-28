@@ -20,7 +20,6 @@ var (
 	ErrUnreadable   = errors.New("the settings that the tool is started with cannot be read")
 	ErrTool         = errors.New("this tool cannot report from here")
 	ErrMode         = errors.New("the tool is started in a mode that leaves settings out")
-	ErrContainer    = errors.New("this tool cannot report out of a container")
 	ErrLine         = errors.New("a repository or an administrator sets the tool's status line, and it stays as it is")
 )
 
@@ -31,9 +30,6 @@ type Target struct {
 	// SecretFile has the secret on one line while the session reports. The status
 	// line of Antigravity reads it, because its settings take no environment.
 	SecretFile string
-	// Container is the name of the program that runs the tool in a container. It is
-	// empty when the tool runs on this machine.
-	Container string
 }
 
 // Found is what the person has set in the tool's own files.
@@ -41,6 +37,17 @@ type Found struct {
 	Telemetry  bool
 	StatusLine []byte // the JSON of the status line, empty when there is none
 	KeepLine   bool   // a repository or an administrator set a status line
+}
+
+// Reason is what may be shown of why a tool does not report: one of the errors of
+// this package, or a text for all others, which can have a path in them.
+func Reason(why string) string {
+	for _, err := range []error{ErrOwnTelemetry, ErrUnreadable, ErrMode, ErrLine} {
+		if why == err.Error() {
+			return why
+		}
+	}
+	return "its settings for reporting could not be made"
 }
 
 // Start is the arguments of a tool, without its program, and its environment.
@@ -62,14 +69,12 @@ func Attach(service string, s Start, found Found, to Target, readFile func(strin
 	var args []string
 	var settings []byte
 	var err error
-	switch {
-	case to.Container != "":
-		args, err = container(service, s.Args, found, to)
-	case service == "claude":
+	switch service {
+	case "claude":
 		args, settings, err = claude(s.Args, found, to, readFile)
-	case service == "codex":
+	case "codex":
 		args, err = codex(s.Args, to)
-	case service == "antigravity":
+	case "antigravity":
 		args, settings, err = antigravity(s.Args, found, to, readFile)
 	default:
 		err = fmt.Errorf("%w: %s", ErrTool, service)
@@ -89,14 +94,6 @@ func WithSecret(service string, env []string, secret string) []string {
 		env = append(env, sessionVariable+"="+secret)
 	}
 	return env
-}
-
-// WithContainerSecret is WithSecret for a program that runs the tool in a container.
-// It gets no OTEL variable, because it can have telemetry of its own, which would
-// take the secret to another place.
-func WithContainerSecret(env []string, secret string) []string {
-	env = slices.DeleteFunc(slices.Clone(env), func(v string) bool { return strings.HasPrefix(v, sessionVariable+"=") })
-	return append(env, sessionVariable+"="+secret)
 }
 
 const (

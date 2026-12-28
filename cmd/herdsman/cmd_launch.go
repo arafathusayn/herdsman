@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"path/filepath"
 
@@ -13,7 +12,6 @@ import (
 	"github.com/arafathusayn/herdsman/internal/launch"
 	"github.com/arafathusayn/herdsman/internal/profile"
 	"github.com/arafathusayn/herdsman/internal/usage/attach"
-	"github.com/arafathusayn/herdsman/internal/usage/sandboxpolicy"
 	"github.com/arafathusayn/herdsman/internal/usage/toolfiles"
 )
 
@@ -79,21 +77,9 @@ func reportUsage(to launch.Reporting, cwd string, args, env []string) (launch.Pr
 		}
 		return toolfiles.Read(name)
 	}
-	s, err := attach.Attach(to.Service, attach.Start{Args: args, Env: env}, found, attach.Target{URL: to.URL, File: to.File, Container: to.Container}, read)
+	s, err := attach.Attach(to.Service, attach.Start{Args: args, Env: env}, found, attach.Target{URL: to.URL, File: to.File}, read)
 	if err != nil {
 		return launch.Prepared{}, err
-	}
-	if to.Container != "" {
-		address, err := url.Parse(to.URL)
-		if err != nil {
-			return launch.Prepared{}, err
-		}
-		if err := sandboxpolicy.Check(context.Background(), env, address.Port(), sandboxpolicy.Wait); err != nil {
-			return launch.Prepared{}, err
-		}
-		return launch.Prepared{Start: func(secret string) ([]string, []string) {
-			return s.Args, attach.WithContainerSecret(s.Env, secret)
-		}}, nil
 	}
 	ready := launch.Prepared{Start: func(secret string) ([]string, []string) {
 		return s.Args, attach.WithSecret(to.Service, s.Env, secret)

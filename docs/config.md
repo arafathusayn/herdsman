@@ -264,7 +264,7 @@ Usage reports to organisations who uses herdsman and how much of a subscription'
 | Key | Type | Description |
 | --- | --- | --- |
 | `enabled` | boolean | Whether usage is reported. Unset means off. |
-| `sandbox_programs` | array of string | Launch programs that run the agent in a container, by name or path, such as "sbx". On herdr-core a Claude Code session of theirs reports through host.docker.internal, when Docker's sandbox policy already allows localhost with receiver_port. herdsman asks with "sbx policy check network" and never changes a rule. A program other than sbx has to pass its arguments to the agent and the variable HERDSMAN_USAGE_SESSION into the container, which needs jq and curl. herdsman cannot see telemetry settings inside the container and would replace them, so do not list a program whose agent has its own. Codex in a container does not report. |
+| `sandbox_programs` | array of string | Launch programs that run the agent in a container, by name or path. Their sessions start as they are and are not counted, also when the program has the name of the agent. |
 | `receiver_port` | integer | The port on this machine that receives the numbers of the agents' tools, 1024 to 65535. The default is 14318. |
 
 ### [usage.orgs.<key>]

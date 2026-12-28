@@ -90,7 +90,7 @@ func agreeFor(t testing.TB, d *Daemon, org, service string, addresses ...string)
 	}
 }
 
-func newUsageHarness(t *testing.T) *usageHarness {
+func newUsageHarness(t *testing.T, edit ...func(*Config)) *usageHarness {
 	t.Helper()
 	u := &usageHarness{port: freePort(t)}
 	enabled, port := true, int32(u.port)
@@ -106,6 +106,9 @@ func newUsageHarness(t *testing.T) *usageHarness {
 			u.mu.Lock()
 			defer u.mu.Unlock()
 			return u.settings, u.broken
+		}
+		for _, change := range edit {
+			change(cfg)
 		}
 	})
 	return u

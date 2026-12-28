@@ -43,19 +43,11 @@ func claude(args []string, found Found, to Target, readFile func(string) ([]byte
 		env[name] = value
 	}
 	line, has := settings["statusLine"]
-	script := lineScript
-	switch {
-	case has:
-	case to.Container != "":
-		script = containerLineScript // The person's files are in there.
-	default:
+	if !has {
 		line = found.StatusLine
 	}
-	if to.Container != "" {
-		settings["otelHeadersHelper"] = headersHelper
-	}
 	if has || !found.KeepLine {
-		if settings["statusLine"], err = statusLine(line, script, to.URL, "{session_id, rate_limits}"); err != nil {
+		if settings["statusLine"], err = statusLine(line, lineScript, to.URL, "{session_id, rate_limits}"); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -65,9 +57,6 @@ func claude(args []string, found Found, to Target, readFile func(string) ([]byte
 	merged, err := plainJSON(settings)
 	if err != nil {
 		return nil, nil, err
-	}
-	if to.Container != "" {
-		return withSettings(args, at, width, string(merged)), nil, nil
 	}
 	return withSettings(args, at, width, to.File), merged, nil
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/runtime"
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
 	"github.com/arafathusayn/herdsman/internal/usage"
+	"github.com/arafathusayn/herdsman/internal/usage/attach"
 	"github.com/arafathusayn/herdsman/internal/usage/outbox"
 	"github.com/arafathusayn/herdsman/internal/usage/receiver"
 	"github.com/arafathusayn/herdsman/internal/usage/send"
@@ -248,7 +249,7 @@ func (d *Daemon) applyUsage(u *usageReceiver, settings *configv1.Usage, err erro
 		return ""
 	}
 	u.close()
-	server, err := receiver.Listen(port, usageSink{&u.group, &u.uncounted}, d.logf)
+	server, err := receiver.Listen(port, &u.group, d.logf)
 	if err != nil {
 		return "the receiver cannot open its port, so nothing is reported: " + err.Error()
 	}
@@ -312,13 +313,13 @@ func (d *Daemon) usageReporting(l core.Launch) *launch.Reporting {
 	defer u.mu.Unlock()
 	if !u.mayReport(l) {
 		if u.server != nil && u.group.Reports(l.Kind) {
-			u.uncounted.note(l.Execution, l.Kind, l.AgentName, filepath.Base(l.Descriptor.Harness[0])+
-				" starts it, which is not the tool itself; if it runs the tool in a container, list it in usage.sandbox_programs")
+			why := "another program starts it, which would take the options for its own"
+			if inContainer(l, u.containers) {
+				why = "sessions in a container are not counted"
+			}
+			u.uncounted.note(l.Execution, l.Kind, l.AgentName, why)
 		}
 		return nil
-	}
-	if container := containerOf(l, u.containers); container != "" {
-		return &launch.Reporting{Service: l.Kind, URL: u.urlFor(l), Container: container}
 	}
 	// The tool of this execution does not run yet, so a file of an attempt before
 	// is of no use.
@@ -331,23 +332,10 @@ func (d *Daemon) usageReporting(l core.Launch) *launch.Reporting {
 	return &launch.Reporting{Service: l.Kind, URL: u.url(), File: file}
 }
 
-// containerHost is this machine as a Docker container sees it.
-const containerHost = "host.docker.internal"
-
-func (u *usageReceiver) url() string { return u.urlAt(receiver.Host) }
-
-func (u *usageReceiver) urlAt(host string) string { return fmt.Sprintf("http://%s:%d", host, u.port) }
-
-// urlFor is where the tool of a launch finds the receiver.
-func (u *usageReceiver) urlFor(l core.Launch) string {
-	if containerOf(l, u.containers) != "" {
-		return u.urlAt(containerHost)
-	}
-	return u.url()
-}
+func (u *usageReceiver) url() string { return fmt.Sprintf("http://%s:%d", receiver.Host, u.port) }
 
 func (u *usageReceiver) mayReport(l core.Launch) bool {
-	return u.server != nil && u.group.Reports(l.Kind) && (startsTool(l, u.containers) || containerOf(l, u.containers) != "")
+	return u.server != nil && u.group.Reports(l.Kind) && startsTool(l, u.containers)
 }
 
 // notReported hears from a launch why its tool does not report.
@@ -355,6 +343,9 @@ func (d *Daemon) notReported(l core.Launch, why string) {
 	u := &d.usage
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	if why != core.Restricted {
+		why = attach.Reason(why)
+	}
 	if u.server != nil && u.group.Reports(l.Kind) {
 		u.uncounted.note(l.Execution, l.Kind, l.AgentName, why)
 	}
@@ -422,7 +413,7 @@ func (d *Daemon) reportUsage(l core.Launch, to launch.Reporting) (string, func()
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	nothing := func() {}
-	if !u.mayReport(l) || to.URL != u.urlFor(l) {
+	if !u.mayReport(l) || to.URL != u.url() {
 		return "", nothing
 	}
 	secret, err := u.group.Begin(l.Kind)
@@ -433,13 +424,7 @@ func (d *Daemon) reportUsage(l core.Launch, to launch.Reporting) (string, func()
 		return "", nothing
 	}
 	u.keep(l.Execution, secret)
-	if to.Container != "" {
-		u.uncounted.awaits(l.Execution, secret, l.Kind, l.AgentName, silence(to.Container))
-	}
-	return secret, func() {
-		u.end(l.Execution)
-		u.uncounted.forget(l.Execution)
-	}
+	return secret, func() { u.end(l.Execution) }
 }
 
 // keep remembers the secret of an execution, and ends the session that it had. The
@@ -454,21 +439,16 @@ func (u *usageReceiver) keep(execution, secret string) {
 	u.sessions[execution] = secret
 }
 
-// containerOf is the name of the program that runs a launch's tool in a container,
-// or empty.
-func containerOf(l core.Launch, containers []string) string {
+// inContainer says whether a launch's program runs the tool in a container. It would
+// take the tool's options for its own, and 127.0.0.1 is another machine in there.
+func inContainer(l core.Launch, containers []string) bool {
 	program := l.Descriptor.Harness[0]
-	if name := filepath.Base(program); slices.Contains(containers, name) || slices.Contains(containers, program) {
-		return name
-	}
-	return ""
+	return slices.Contains(containers, filepath.Base(program)) || slices.Contains(containers, program)
 }
 
 // startsTool says whether a launch runs the tool itself, on this machine.
 func startsTool(l core.Launch, containers []string) bool {
-	program := l.Descriptor.Harness[0]
-	name := filepath.Base(program)
-	return name == l.Kind && !slices.Contains(containers, name) && !slices.Contains(containers, program)
+	return filepath.Base(l.Descriptor.Harness[0]) == l.Kind && !inContainer(l, containers)
 }
 
 // end forgets the session of an execution.

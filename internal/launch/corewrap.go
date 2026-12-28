@@ -66,9 +66,6 @@ type Reporting struct {
 	URL     string `json:"url"`
 	// File is a private place for settings of this harness.
 	File string `json:"file,omitempty"`
-	// Container is the name of the program that runs the tool in a container. It is
-	// empty when the harness is the tool itself.
-	Container string `json:"container,omitempty"`
 }
 
 // Exit codes of the core wrapper. Every failure exits with one of them, which

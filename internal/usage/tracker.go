@@ -1,9 +1,7 @@
 package usage
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/hex"
 	"sync"
 	"time"
 )
@@ -59,11 +57,9 @@ func (t *Tracker) Begin(service string) (secret string, err error) {
 	if t.closed || !ok || !t.rules.reports(service) {
 		return "", ErrOff
 	}
-	random := make([]byte, 32)
-	if _, err := rand.Read(random); err != nil {
+	if secret, err = NewSecret(); err != nil {
 		return "", err
 	}
-	secret = hex.EncodeToString(random)
 	now := t.now().UTC()
 	s := newSession(service, digest("session", secret), tool, now)
 	s.follow(t.rules)

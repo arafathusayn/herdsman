@@ -59,6 +59,9 @@ type armed struct {
 	busy bool
 }
 
+// Restricted is why a launch under the restricted profile does not report.
+const Restricted = "it runs under the restricted profile, which starts exactly what was checked"
+
 // Registrar serves the daemon's launch socket. It authenticates a core
 // wrapper by process: the socket peer must be the program of the terminal the
 // daemon reserved for that intent, as core reports it. The intent the wrapper
@@ -82,7 +85,8 @@ type Registrar struct {
 	// The secret is empty when it does not report. end takes it back when the
 	// wrapper did not get it.
 	Report func(l Launch, to launch.Reporting) (secret string, end func())
-	// NotReported, when set, hears why a launch that is registered does not report.
+	// NotReported, when set, hears why a launch that is registered does not report:
+	// what the wrapper said, or Restricted.
 	NotReported func(l Launch, why string)
 
 	ln   net.Listener
@@ -347,7 +351,7 @@ func (r *Registrar) handle(ctx context.Context, c net.Conn) {
 	}
 	if why := req.Unreported; r.NotReported != nil {
 		if len(d.Sandbox) > 0 {
-			why = "it runs under the restricted profile, which starts exactly what was checked"
+			why = Restricted
 		}
 		if why != "" {
 			r.NotReported(x.Launch, why)
