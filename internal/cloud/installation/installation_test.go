@@ -417,6 +417,47 @@ func TestTheMarkerIsReadLast(t *testing.T) {
 	}
 }
 
+// The data folder is real and private here, and only its marker is not a file.
+func TestAMarkerThatIsNoFileHoldsNothingUp(t *testing.T) {
+	for name, put := range map[string]func(marker string) error{
+		"a named pipe": func(marker string) error { return syscall.Mkfifo(marker, 0o600) },
+		"a link to a named pipe": func(marker string) error {
+			return errors.Join(syscall.Mkfifo(marker+".pipe", 0o600), os.Symlink(marker+".pipe", marker))
+		},
+		"a link to the marker of another installation": func(marker string) error {
+			return errors.Join(os.WriteFile(marker+".other", []byte("cloud_x"), 0o600), os.Symlink(marker+".other", marker))
+		},
+		"a named pipe that somebody holds open": func(marker string) error {
+			err := syscall.Mkfifo(marker, 0o600)
+			held, open := os.OpenFile(marker, os.O_RDWR, 0)
+			t.Cleanup(func() { _ = held.Close() })
+			return errors.Join(err, open)
+		},
+		"a folder": func(marker string) error { return os.Mkdir(marker, 0o700) },
+	} {
+		f, key := fresh(t)
+		data := place(f).data()
+		if err := errors.Join(os.Mkdir(string(f), 0o700), os.Mkdir(data, 0o700), put(filepath.Join(data, "installation"))); err != nil {
+			t.Fatal(err)
+		}
+		part := filepath.Join(string(f), "settings-cloud_x.part")
+		write(t, part, "x", 0o600)
+		done := make(chan error, 1)
+		go func() { _, err := f.Make(context.Background(), good, key, options); done <- err }()
+		select {
+		case err := <-done:
+			if !errors.Is(err, ErrNotOurs) {
+				t.Errorf("%s: %v", name, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s: it waits", name)
+		}
+		if _, err := os.Lstat(part); err != nil {
+			t.Errorf("%s: the part of somebody else: %v", name, err)
+		}
+	}
+}
+
 func TestOnlyOneOfTwoMakesIt(t *testing.T) {
 	f, key := fresh(t)
 	var wg sync.WaitGroup
