@@ -716,9 +716,10 @@ type Person struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	// For people to read. It can change, and it is empty after a purge.
-	Email         string      `protobuf:"bytes,2,opt,name=email,proto3" json:"email,omitempty"`
-	State         PersonState `protobuf:"varint,3,opt,name=state,proto3,enum=herdsman.cloud.v1beta1.PersonState" json:"state,omitempty"`
-	PlatformAdmin bool        `protobuf:"varint,4,opt,name=platform_admin,json=platformAdmin,proto3" json:"platform_admin,omitempty"`
+	Email string      `protobuf:"bytes,2,opt,name=email,proto3" json:"email,omitempty"`
+	State PersonState `protobuf:"varint,3,opt,name=state,proto3,enum=herdsman.cloud.v1beta1.PersonState" json:"state,omitempty"`
+	// Missing when the caller may not know it. Only the person and the Platform Admins may.
+	PlatformAdmin *bool `protobuf:"varint,4,opt,name=platform_admin,json=platformAdmin,proto3,oneof" json:"platform_admin,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -775,8 +776,8 @@ func (x *Person) GetState() PersonState {
 }
 
 func (x *Person) GetPlatformAdmin() bool {
-	if x != nil {
-		return x.PlatformAdmin
+	if x != nil && x.PlatformAdmin != nil {
+		return *x.PlatformAdmin
 	}
 	return false
 }
@@ -819,12 +820,13 @@ const file_herdsman_cloud_v1beta1_session_proto_rawDesc = "" +
 	"\x0eWhoAmIResponse\x126\n" +
 	"\x06person\x18\x01 \x01(\v2\x1e.herdsman.cloud.v1beta1.PersonR\x06person\x12+\n" +
 	"\x12session_ends_at_ms\x18\x02 \x01(\x03R\x0fsessionEndsAtMs\x12$\n" +
-	"\x0eserver_time_ms\x18\x03 \x01(\x03R\fserverTimeMs\"\x95\x01\n" +
+	"\x0eserver_time_ms\x18\x03 \x01(\x03R\fserverTimeMs\"\xad\x01\n" +
 	"\x06Person\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x19\n" +
 	"\x05email\x18\x02 \x01(\tB\x03\x80\x01\x01R\x05email\x129\n" +
-	"\x05state\x18\x03 \x01(\x0e2#.herdsman.cloud.v1beta1.PersonStateR\x05state\x12%\n" +
-	"\x0eplatform_admin\x18\x04 \x01(\bR\rplatformAdmin*^\n" +
+	"\x05state\x18\x03 \x01(\x0e2#.herdsman.cloud.v1beta1.PersonStateR\x05state\x12*\n" +
+	"\x0eplatform_admin\x18\x04 \x01(\bH\x00R\rplatformAdmin\x88\x01\x01B\x11\n" +
+	"\x0f_platform_admin*^\n" +
 	"\vPersonState\x12\x1c\n" +
 	"\x18PERSON_STATE_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13PERSON_STATE_ACTIVE\x10\x01\x12\x18\n" +
@@ -899,6 +901,7 @@ func file_herdsman_cloud_v1beta1_session_proto_init() {
 	if File_herdsman_cloud_v1beta1_session_proto != nil {
 		return
 	}
+	file_herdsman_cloud_v1beta1_session_proto_msgTypes[13].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

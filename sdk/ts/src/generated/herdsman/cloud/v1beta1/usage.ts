@@ -6,7 +6,7 @@
  */
 export type Account = "ACCOUNT_UNSPECIFIED" | "ACCOUNT_COMPANY" | "ACCOUNT_PERSONAL" | number;
 
-export type RecordVerdict = "RECORD_VERDICT_UNSPECIFIED" | "RECORD_VERDICT_ACCEPTED" | "RECORD_VERDICT_UNREADABLE" | "RECORD_VERDICT_OUTSIDE" | "RECORD_VERDICT_LATE" | "RECORD_VERDICT_AHEAD" | number;
+export type RecordVerdict = "RECORD_VERDICT_UNSPECIFIED" | "RECORD_VERDICT_ACCEPTED" | "RECORD_VERDICT_UNREADABLE" | "RECORD_VERDICT_OUTSIDE" | "RECORD_VERDICT_LATE" | "RECORD_VERDICT_AHEAD" | "RECORD_VERDICT_STALE" | number;
 
 /**
  * Period is whole days in UTC, both included, as "2026-12-29". At most 366 days.
@@ -148,7 +148,7 @@ export interface ListProjectUsageRequest {
 export interface ListProjectUsageResponse {
   /**
    * One row for each person in each project. A member gets their own. A Project Admin gets
-   * everybody's work of their present term, and their own from before it too. A Platform
+   * everybody's work that began after the start of their present term, and all of their own. A Platform
    * Admin gets everything.
    */
   rows?: ProjectUsage[];
@@ -182,7 +182,7 @@ export interface ProjectUsage {
 /**
  * ProjectTotal is what was used in one project, as far as the caller sees it for their
  * role. For a Platform Admin that is everything. For a Project Admin it is each series, of
- * everybody, whose work began in their present term. Their own rows can say more than the
+ * everybody, whose work began after the start of their present term. Their own rows can say more than the
  * sum, because their own work from before that is in the rows only.
  */
 export interface ProjectTotal {
@@ -193,8 +193,8 @@ export interface ProjectTotal {
   uses?: Use[];
   /**
    * The start of the caller's present term as Project Admin, in milliseconds since 1970.
-   * It is not rounded, and a series that began before it is left out as a whole. 0 when
-   * the sum has everything.
+   * It is not rounded, and a series that began at it or before is left out as a whole. 0
+   * when the sum has everything.
    */
   sinceMs?: string;
 }
@@ -233,8 +233,9 @@ export interface ProjectRecord {
   model?: string;
   /**
    * The day of the work in UTC, as "2026-12-29": the day of sample.server_time_ms plus
-   * first_work_ms, and also of sample.server_time_ms plus last_work_ms. sample.took_ms
-   * does not matter for it. Work of the next day belongs to another series.
+   * first_work_ms, and also of sample.server_time_ms plus last_work_ms. Work of the next
+   * day belongs to another series. sample.took_ms does not count here, so work soon after
+   * midnight can have the day before. No right goes by the day.
    */
   day?: string;
   projectId?: string;
@@ -266,12 +267,8 @@ export interface ProjectRecord {
   /**
    * The first and the last work in the snapshot, in whole milliseconds since the answer of
    * the sample arrived. The first is 0 or more, and the last is not before it and at most
-   * 31 days.
-   *
-   * The first is rounded down. Its day is the day of the work. The last is rounded up,
-   * unless that gives the midnight at the end of the day: then it is the millisecond
-   * before. So work at 23:59:59.9995 has 23:59:59.999 for both. The server allows for the
-   * millisecond that this leaves out.
+   * 31 days. Both are rounded down, so work at 23:59:59.9995 is at 23:59:59.999 and stays
+   * in its day. The server allows for what this leaves out.
    */
   firstWorkMs?: string;
   lastWorkMs?: string;
@@ -283,8 +280,10 @@ export interface ProjectRecord {
  *
  * The computer measures took_ms and the times of a record with one monotonic clock. A run
  * ends when that clock may have stopped or begun anew: with the program, when the
- * computer slept, and when its calendar and its monotonic clock moved apart. The next
- * answer of the Cloud begins another run, and work in between has no record.
+ * computer slept, and when its calendar and its monotonic clock moved apart. It also ends
+ * when the computer learns of a new membership or link, and with the verdict stale. The
+ * answer that told of it, or a later one, begins another run with counts from 0, and work
+ * in between has no record.
  */
 export interface ClockSample {
   /**
@@ -296,6 +295,11 @@ export interface ClockSample {
    * answer that took more than a minute is no sample.
    */
   tookMs?: string;
+  /**
+   * The clock_run_id of the answer, unchanged. It is never empty. A restart of the server
+   * keeps it, and a jump of the server's clock gives another one.
+   */
+  clockRunId?: string;
 }
 
 /**

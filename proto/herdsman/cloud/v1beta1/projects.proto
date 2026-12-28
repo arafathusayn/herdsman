@@ -208,8 +208,11 @@ message ListMyRepositoriesResponse {
   repeated ProjectRepository repositories = 1;
   // Empty on the last page.
   string next_page_token = 2;
-  // The server's time of this answer, in milliseconds since 1970, for ClockSample.
+  // The server's time of this answer, in milliseconds since 1970, and its name for the run
+  // of its clock, both for ClockSample. While the server does not know the time for
+  // certain, they are 0 and empty, and this answer is no sample.
   int64 server_time_ms = 3;
+  string clock_run_id = 4;
 }
 
 // ProjectRepository is a repository in one of the caller's projects. The two numbers go

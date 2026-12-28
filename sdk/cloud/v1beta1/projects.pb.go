@@ -1489,8 +1489,11 @@ type ListMyRepositoriesResponse struct {
 	Repositories []*ProjectRepository   `protobuf:"bytes,1,rep,name=repositories,proto3" json:"repositories,omitempty"`
 	// Empty on the last page.
 	NextPageToken string `protobuf:"bytes,2,opt,name=next_page_token,json=nextPageToken,proto3" json:"next_page_token,omitempty"`
-	// The server's time of this answer, in milliseconds since 1970, for ClockSample.
-	ServerTimeMs  int64 `protobuf:"varint,3,opt,name=server_time_ms,json=serverTimeMs,proto3" json:"server_time_ms,omitempty"`
+	// The server's time of this answer, in milliseconds since 1970, and its name for the run
+	// of its clock, both for ClockSample. While the server does not know the time for
+	// certain, they are 0 and empty, and this answer is no sample.
+	ServerTimeMs  int64  `protobuf:"varint,3,opt,name=server_time_ms,json=serverTimeMs,proto3" json:"server_time_ms,omitempty"`
+	ClockRunId    string `protobuf:"bytes,4,opt,name=clock_run_id,json=clockRunId,proto3" json:"clock_run_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1544,6 +1547,13 @@ func (x *ListMyRepositoriesResponse) GetServerTimeMs() int64 {
 		return x.ServerTimeMs
 	}
 	return 0
+}
+
+func (x *ListMyRepositoriesResponse) GetClockRunId() string {
+	if x != nil {
+		return x.ClockRunId
+	}
+	return ""
 }
 
 // ProjectRepository is a repository in one of the caller's projects. The two numbers go
@@ -1730,11 +1740,13 @@ const file_herdsman_cloud_v1beta1_projects_proto_rawDesc = "" +
 	"\x19ListMyRepositoriesRequest\x12\x1b\n" +
 	"\tpage_size\x18\x01 \x01(\x05R\bpageSize\x12\x1d\n" +
 	"\n" +
-	"page_token\x18\x02 \x01(\tR\tpageToken\"\xb9\x01\n" +
+	"page_token\x18\x02 \x01(\tR\tpageToken\"\xdb\x01\n" +
 	"\x1aListMyRepositoriesResponse\x12M\n" +
 	"\frepositories\x18\x01 \x03(\v2).herdsman.cloud.v1beta1.ProjectRepositoryR\frepositories\x12&\n" +
 	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\x12$\n" +
-	"\x0eserver_time_ms\x18\x03 \x01(\x03R\fserverTimeMs\"\xf7\x01\n" +
+	"\x0eserver_time_ms\x18\x03 \x01(\x03R\fserverTimeMs\x12 \n" +
+	"\fclock_run_id\x18\x04 \x01(\tR\n" +
+	"clockRunId\"\xf7\x01\n" +
 	"\x11ProjectRepository\x12B\n" +
 	"\n" +
 	"repository\x18\x01 \x01(\v2\".herdsman.cloud.v1beta1.RepositoryR\n" +

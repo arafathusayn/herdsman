@@ -18,7 +18,8 @@ var Actions = map[string][]string{
 	"SessionService/SignOut":     {},
 	"SessionService/WhoAmI":      {"rights.read"},
 
-	"PeopleService/ListPeople":          {"person.read"},
+	// Who is a Platform Admin is asked for each person, and left out where it is refused.
+	"PeopleService/ListPeople":          {"person.read", "rights.read"},
 	"PeopleService/GrantPlatformAdmin":  {"platform_admin.grant"},
 	"PeopleService/RevokePlatformAdmin": {"platform_admin.revoke"},
 	"PeopleService/EndAccess":           {"person.end_access"},

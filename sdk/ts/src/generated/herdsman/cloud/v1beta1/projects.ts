@@ -201,9 +201,12 @@ export interface ListMyRepositoriesResponse {
    */
   nextPageToken?: string;
   /**
-   * The server's time of this answer, in milliseconds since 1970, for ClockSample.
+   * The server's time of this answer, in milliseconds since 1970, and its name for the run
+   * of its clock, both for ClockSample. While the server does not know the time for
+   * certain, they are 0 and empty, and this answer is no sample.
    */
   serverTimeMs?: string;
+  clockRunId?: string;
 }
 
 /**

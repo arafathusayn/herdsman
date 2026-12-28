@@ -24,7 +24,7 @@ The daemon, the command line, web pages and other people's programs will all cal
 - An answer without whole tokens and times that can be right replaces nothing. Whether a session has ended is for the Cloud to say, because the clock of the computer can be set.
 - A sign-out counts at once, also with a locked keychain, and the Cloud hears of it as soon as the token can be read.
 
-**The sum of a project goes by the role.** Members get none, because two sums that differ by one person show that person. A Project Admin gets whole series of everybody that began in their present term, and a Platform Admin gets all. The rows of the caller's own work are the same for everybody. The start of a term is in milliseconds from the database to the answer: rounded to seconds, work from just before it would be in the sum.
+**The sum of a project goes by the role.** Members get none, because two sums that differ by one person show that person. A Project Admin gets whole series of everybody that began after the start of their present term, and a Platform Admin gets all. The rows of the caller's own work are the same for everybody. The start of a term is in milliseconds from the database to the answer: rounded to seconds, work from just before it would be in the sum.
 
 **Secrets and email addresses are marked in the contract** with `debug_redact`. In Go, `fmt`, `slog` and `encoding/json` leave them out, also inside other values. That is a net and no permission: a log gets `Redacted(message)` or single ids. A guard refuses a logger in every file of the Cloud's packages that has the messages of the contract.
 

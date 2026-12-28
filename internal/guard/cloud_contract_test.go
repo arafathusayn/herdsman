@@ -12,7 +12,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/arafathusayn/herdsman/internal/cloud/origin"
 	"github.com/arafathusayn/herdsman/internal/cloud/surface/rpc"
+	"github.com/arafathusayn/herdsman/sdk/cloud"
 	cloudv1beta1 "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
@@ -74,7 +76,7 @@ func TestEveryCallOfTheCloudNamesItsRight(t *testing.T) {
 var cloudAsks = map[string][3]string{
 	"SessionService/WhoAmI": {"rights.read", "rights", ""},
 
-	"PeopleService/ListPeople":          {"person.read", "person", ""},
+	"PeopleService/ListPeople":          {"person.read rights.read", "person", ""},
 	"PeopleService/GrantPlatformAdmin":  {"platform_admin.grant", "rights", "person_id"},
 	"PeopleService/RevokePlatformAdmin": {"platform_admin.revoke", "rights", "person_id"},
 	"PeopleService/EndAccess":           {"person.end_access", "person", "person_id"},
@@ -121,6 +123,38 @@ func TestEachCallOfTheCloudAsksForItsOwnRight(t *testing.T) {
 		if _, exists := calls[name]; !exists {
 			t.Errorf("%s is no call", name)
 		}
+	}
+}
+
+// The Cloud and the SDK each have the rules for an address and for what a token is bound to,
+// because the Cloud's rules import nothing. A difference would let nobody sign in.
+func TestTheCloudAndTheSDKAgreeOnAddresses(t *testing.T) {
+	good := 0
+	for _, raw := range []string{
+		"https://cloud.example.org", "HTTPS://Cloud.Example.ORG/", "https://cloud.example.org:443", "https://cloud.example.org:0443/", "https://cloud.example.org:8443",
+		"https://cloud.example.org:80", "https://[2001:DB8:0::1]:443", "https://[::ffff:10.0.0.1]", "https://10.0.0.1", "http://localhost:80", "http://LOCALHOST", "http://127.0.0.1:7777",
+		"http://127.1.2.3", "http://[::1]:7777", "http://[::ffff:127.0.0.1]", "https://xn--bcher-kva.example", "https://a-.example", "https://127.1",
+		"", "cloud.example.org", "//cloud.example.org", "https://", "https:cloud.example.org", "http://cloud.example.org", "http://10.0.0.1", "ftp://localhost",
+		"https://me@cloud.example.org", "https://@cloud.example.org", "https://cloud.example.org/path", "https://cloud.example.org//", "https://cloud.example.org/%2e", "https://cloud.example.org?",
+		"https://cloud.example.org?a=b", "https://cloud.example.org#", "https://cloud.example.org#a", "https://cloud.example.org:", "https://cloud.example.org:0", "https://cloud.example.org:65536",
+		"https://cloud.example.org:-1", "https://cloud.example.org.", "https://cloud..example.org", "https://b\u00fccher.example", "https://cloud_1.example.org", "https://[fe80::1%25en0]",
+		"https://cloud.example.org%2eevil.test", "https://cloud.example.org\\@evil.test", " https://cloud.example.org", "https://cloud.example.org ", "http://localhost.example.org",
+	} {
+		ours, err := origin.Parse(raw)
+		theirs, sdkErr := cloud.CanonicalAddress(raw)
+		if ours.String() != theirs || (err == nil) != (sdkErr == nil) {
+			t.Errorf("%q is %q for the Cloud and %q for the SDK", raw, ours, theirs)
+		}
+		if err != nil {
+			continue
+		}
+		good++
+		if a, b := ours.Nonce("challenge"), cloud.Nonce(theirs, "challenge"); a != b {
+			t.Errorf("%q gives %s for the Cloud and %s for the SDK", raw, a, b)
+		}
+	}
+	if good < 10 {
+		t.Errorf("only %d addresses are good", good)
 	}
 }
 

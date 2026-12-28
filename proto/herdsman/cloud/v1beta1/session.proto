@@ -102,7 +102,8 @@ message Person {
   // For people to read. It can change, and it is empty after a purge.
   string email = 2 [debug_redact = true];
   PersonState state = 3;
-  bool platform_admin = 4;
+  // Missing when the caller may not know it. Only the person and the Platform Admins may.
+  optional bool platform_admin = 4;
 }
 
 enum PersonState {

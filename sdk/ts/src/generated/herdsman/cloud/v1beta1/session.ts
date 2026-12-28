@@ -98,6 +98,9 @@ export interface Person {
    */
   email?: string;
   state?: PersonState;
+  /**
+   * Missing when the caller may not know it. Only the person and the Platform Admins may.
+   */
   platformAdmin?: boolean;
 }
 
