@@ -27,7 +27,7 @@ var errToken = errors.New("the ID token is not one of this provider for herdsman
 
 // check verifies an ID token (OpenID Connect Core 3.1.3.7) and returns whose it
 // is and when it ends.
-func (p *Provider) check(ctx context.Context, d discovery, token, nonce string, refresh bool) (identity.Person, time.Time, error) {
+func (p *Provider) check(keys keySet, token, nonce string, refresh bool) (identity.Person, time.Time, error) {
 	none := identity.Person{}
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
@@ -45,12 +45,8 @@ func (p *Provider) check(ctx context.Context, d discovery, token, nonce string, 
 	if err != nil {
 		return none, time.Time{}, errToken
 	}
-	keys, err := p.keys(ctx, d, head.Kid)
-	if err != nil {
-		return none, time.Time{}, err
-	}
 	sum := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-	if !slices.ContainsFunc(keys, func(k *rsa.PublicKey) bool {
+	if !slices.ContainsFunc(keys.of(head.Kid), func(k *rsa.PublicKey) bool {
 		return rsa.VerifyPKCS1v15(k, crypto.SHA256, sum[:], signature) == nil
 	}) {
 		return none, time.Time{}, errToken
@@ -113,21 +109,27 @@ func part(text string, into any) bool {
 	return err == nil && json.Unmarshal(raw, into) == nil
 }
 
-// keys returns the provider's keys for RS256 that a token can mean.
-func (p *Provider) keys(ctx context.Context, d discovery, kid string) ([]*rsa.PublicKey, error) {
-	var set struct {
-		Keys []struct {
-			Type string `json:"kty"`
-			Use  string `json:"use"`
-			Alg  string `json:"alg"`
-			ID   string `json:"kid"`
-			N    string `json:"n"`
-			E    string `json:"e"`
-		} `json:"keys"`
-	}
+// keySet is the keys of a provider.
+type keySet struct {
+	Keys []struct {
+		Type string `json:"kty"`
+		Use  string `json:"use"`
+		Alg  string `json:"alg"`
+		ID   string `json:"kid"`
+		N    string `json:"n"`
+		E    string `json:"e"`
+	} `json:"keys"`
+}
+
+func (p *Provider) keys(ctx context.Context, d discovery) (set keySet, err error) {
 	if err := p.get(ctx, d.Keys, &set); err != nil {
-		return nil, fmt.Errorf("the provider's keys: %w", err)
+		return set, fmt.Errorf("the provider's keys: %w", err)
 	}
+	return set, nil
+}
+
+// of returns the keys for RS256 that a token can mean.
+func (set keySet) of(kid string) []*rsa.PublicKey {
 	var out []*rsa.PublicKey
 	for _, k := range set.Keys {
 		if k.Type != "RSA" || k.Use != "" && k.Use != "sig" || k.Alg != "" && k.Alg != "RS256" || kid != "" && k.ID != kid {
@@ -144,5 +146,5 @@ func (p *Provider) keys(ctx context.Context, d discovery, kid string) ([]*rsa.Pu
 		}
 		out = append(out, key)
 	}
-	return out, nil
+	return out
 }
