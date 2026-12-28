@@ -6,11 +6,13 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/limits"
+	"github.com/arafathusayn/herdsman/internal/sys"
 	"github.com/arafathusayn/herdsman/internal/watchdog"
 )
 
@@ -44,11 +46,23 @@ func startWatchdog(ctx context.Context, command, scenario, stateDir string, gete
 	} else if dir == "" {
 		dir = watchdog.ResolveDir(getenv)
 	}
+	var sigsMu sync.Mutex
+	var stopSigs func()
 	stop := func() <-chan struct{} {
 		// When the exit starts, drop INT, TERM and HUP until the exit
 		// completes; before this point signal behaviour is unchanged.
 		sigs := make(chan os.Signal, 8)
-		signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+		sys.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+		var once sync.Once
+		cleanup := func() {
+			once.Do(func() {
+				signal.Stop(sigs)
+				close(sigs)
+			})
+		}
+		sigsMu.Lock()
+		stopSigs = cleanup
+		sigsMu.Unlock()
 		go func() {
 			for range sigs {
 			}
@@ -68,6 +82,12 @@ func startWatchdog(ctx context.Context, command, scenario, stateDir string, gete
 				closeOutputClosers()
 			}
 			watchdogExit(code)
+			sigsMu.Lock()
+			cleanup := stopSigs
+			sigsMu.Unlock()
+			if cleanup != nil {
+				cleanup()
+			}
 		},
 		Budgets: watchdogTestBudgets, Interval: watchdogTestInterval, StopCommand: stop, NoFDS: noFDS,
 		LogWaitTimeout: func() { watchdogLogWaitTimedOut.Store(true) },

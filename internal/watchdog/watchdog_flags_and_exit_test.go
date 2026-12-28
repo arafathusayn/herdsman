@@ -151,6 +151,91 @@ func TestFlagSecurityHardeningAndPIDAliveEPERM(t *testing.T) {
 	}
 }
 
+func TestMultiMetricExitWritesAllFlagsBeforeExit(t *testing.T) {
+	exited := make(chan []string, 1)
+	stopFlagsCh := make(chan []string, 1)
+	var dir string
+	opts := Options{
+		Command: "wait", Scenario: "idle",
+		Budgets: watchFile("linux", "wait", "idle", limits.WatchdogBudget{PeakRSSBytes: 200, FDelta: 2}),
+		getenv:  mapGetenv(map[string]string{"HERDSMAN_WATCHDOG": "exit"}),
+		StopCommand: func() <-chan struct{} {
+			stopFlagsCh <- ReadFlags(dir)
+			ch := make(chan struct{})
+			close(ch)
+			return ch
+		},
+		Exit: func(code int) {
+			exited <- ReadFlags(dir)
+		},
+	}
+	vals := []sample{
+		{Trigger: 100, Growth: 100, FDs: 5},
+		{Trigger: 100, Growth: 100, FDs: 5},
+		{Trigger: 100, Growth: 100, FDs: 5},
+		{Trigger: 500, Growth: 500, FDs: 20},
+		{Trigger: 500, Growth: 500, FDs: 20},
+		{Trigger: 500, Growth: 500, FDs: 20},
+	}
+	r := newRig(t, opts, vals)
+	dir = r.dir
+	r.stepN(t, 6)
+	select {
+	case flags := <-stopFlagsCh:
+		joined := strings.Join(flags, "\n")
+		if !strings.Contains(joined, "RSS") || !strings.Contains(joined, "FDS") {
+			t.Fatalf("flags at StopCommand time = %q; want both RSS and FDS written before requestExit", flags)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("StopCommand was not called")
+	}
+	select {
+	case flags := <-exited:
+		joined := strings.Join(flags, "\n")
+		if !strings.Contains(joined, "RSS") || !strings.Contains(joined, "FDS") {
+			t.Fatalf("flags at Exit time = %q; want both RSS and FDS written before Exit", flags)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Exit was not called")
+	}
+}
+
+func TestCPUBreachNeverFormatsEqualToLimit(t *testing.T) {
+	cases := []struct {
+		name     string
+		limit    float64
+		deltaCPU time.Duration
+		want     string
+	}{
+		{"integer_limit", 3000.0, 3000*time.Millisecond + 400*time.Microsecond, "CPU 3001ms>3000ms/30s"},
+		{"fractional_limit", 5.6, 5*time.Millisecond + 700*time.Microsecond, "CPU 7ms>6ms/30s"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var vals []sample
+			for i := 0; i < 8; i++ {
+				vals = append(vals, sample{CPU: 0, Trigger: 10, Growth: 10, FDs: 5})
+			}
+			for i := 0; i < 4; i++ {
+				vals = append(vals, sample{CPU: tc.deltaCPU, Trigger: 10, Growth: 10, FDs: 5})
+			}
+			opts := Options{
+				Command: "wait", Scenario: "idle",
+				Budgets: watchFile("linux", "wait", "idle", limits.WatchdogBudget{CPUMSPer30S: tc.limit}),
+				getenv:  mapGetenv(map[string]string{"HERDSMAN_WATCHDOG": "warn"}),
+			}
+			r := newRig(t, opts, vals)
+			r.stepN(t, 11)
+			r.waitFor(t, "herdsman watchdog: wait CPU=", 1)
+			flags := ReadFlags(r.dir)
+			joined := strings.Join(flags, "\n")
+			if !strings.Contains(joined, tc.want) {
+				t.Fatalf("flags = %q; want %q", flags, tc.want)
+			}
+		})
+	}
+}
+
 func TestReadFlagsFIFODoesNotBlock(t *testing.T) {
 	dir := t.TempDir()
 	_ = os.Chmod(dir, 0o700)

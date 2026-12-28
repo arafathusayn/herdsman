@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -300,7 +301,7 @@ func start(ctx context.Context, opts Options, smp sampler, clk clock) *Handle {
 			if scenario == "" {
 				scenario = "idle"
 			}
-			fmt.Fprintf(opts.Stderr, "herdsman watchdog: no budget entry for %s/%s/%s\n", goos, opts.Command, scenario)
+			fmt.Fprintf(opts.Stderr, "herdsman watchdog: no budget entry for %s/%s/%s/%s\n", goos, arch, opts.Command, scenario)
 		}
 		return closedHandle()
 	}
@@ -500,6 +501,7 @@ func (w *watcher) process(n int) {
 		}
 		w.h.breached.Store(len(w.activeFlags) > 0)
 	}
+	var activated []metricResult
 	for _, r := range w.evaluate(n) {
 		m := w.metrics[r.name]
 		switch {
@@ -507,7 +509,7 @@ func (w *watcher) process(n int) {
 			m.over++
 			m.under = 0
 			if m.over >= 3 {
-				w.activate(r)
+				activated = append(activated, r)
 			}
 		case !m.active:
 			m.over = 0
@@ -520,6 +522,9 @@ func (w *watcher) process(n int) {
 				w.recover(r.name)
 			}
 		}
+	}
+	if len(activated) > 0 {
+		w.activateBatch(activated)
 	}
 }
 
@@ -558,7 +563,7 @@ func (w *watcher) evaluate(n int) []metricResult {
 			limit := w.entry.Watchdog.CPUMSPer30S
 			out = append(out, metricResult{
 				name: "CPU", breach: rate > limit,
-				reading: reading{actual: formatCPU(rate), budget: formatCPU(limit) + "/30s"},
+				reading: formatCPUReading(rate, limit),
 			})
 		}
 		if _, ok := w.metrics["GROWTH"]; ok {
@@ -580,16 +585,26 @@ func median3(v []int64) int64 {
 	return cp[len(cp)/2]
 }
 
-func (w *watcher) activate(r metricResult) {
-	m := w.metrics[r.name]
-	m.active = true
-	m.under = 0
-	flag := canonicalFlag(w.opts.Command, r.name, r.reading)
-	w.activeFlags[r.name] = flag
+func formatCPUReading(rate, limit float64) reading {
+	actualMS := math.Round(rate)
+	limitMS := math.Round(limit)
+	if rate > limit && actualMS <= limitMS {
+		actualMS = limitMS + 1
+	}
+	return reading{actual: formatCPU(actualMS), budget: formatCPU(limitMS) + "/30s"}
+}
+
+func (w *watcher) activateBatch(batch []metricResult) {
+	for _, r := range batch {
+		m := w.metrics[r.name]
+		m.active = true
+		m.under = 0
+		w.activeFlags[r.name] = canonicalFlag(w.opts.Command, r.name, r.reading)
+	}
 	w.writeFlags()
 	w.h.breached.Store(len(w.activeFlags) > 0)
 	// Ask for the exit before reporting: a blocked stderr must not stop the
-	// exit; the exit waits at most one second for the warning line.
+	// exit; the exit waits at most one second for the warning lines.
 	var warnDone chan struct{}
 	if w.mode == ModeExit && !w.exitCalled {
 		w.exitCalled = true
@@ -597,7 +612,14 @@ func (w *watcher) activate(r metricResult) {
 		w.h.warnDone = warnDone
 		w.h.requestExit()
 	}
-	w.enqueue(warningLine(w.opts.Command, r.name, r.reading, time.Duration(m.over)*w.interval, w.mode)+"\n", warnDone)
+	for i, r := range batch {
+		m := w.metrics[r.name]
+		var done chan struct{}
+		if i == len(batch)-1 {
+			done = warnDone
+		}
+		w.enqueue(warningLine(w.opts.Command, r.name, r.reading, time.Duration(m.over)*w.interval, w.mode)+"\n", done)
+	}
 }
 
 func (w *watcher) recover(name string) {

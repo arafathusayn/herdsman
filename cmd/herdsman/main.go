@@ -224,30 +224,46 @@ var verbKeychain = secrets.System()
 // stderr to bound its log, and reads no pane text.
 var rawOutputVerbs = map[string]bool{"doctor": true, "daemon": true}
 
+type closerEntry struct {
+	id uint64
+	c  io.Closer
+}
+
 var outputClosers struct {
-	mu   sync.Mutex
-	list []io.Closer
+	mu     sync.Mutex
+	nextID uint64
+	list   []closerEntry
 }
 
 // trackOutputClosers registers the redacting writers so an exit 76 can
 // release their held tails before os.Exit.
 func trackOutputClosers(cs ...io.Closer) func() {
 	outputClosers.mu.Lock()
-	start := len(outputClosers.list)
-	outputClosers.list = append(outputClosers.list, cs...)
+	outputClosers.nextID++
+	id := outputClosers.nextID
+	for _, c := range cs {
+		outputClosers.list = append(outputClosers.list, closerEntry{id: id, c: c})
+	}
 	outputClosers.mu.Unlock()
 	return func() {
 		outputClosers.mu.Lock()
-		if len(outputClosers.list) >= start+len(cs) {
-			outputClosers.list = append(outputClosers.list[:start], outputClosers.list[start+len(cs):]...)
+		kept := outputClosers.list[:0]
+		for _, e := range outputClosers.list {
+			if e.id != id {
+				kept = append(kept, e)
+			}
 		}
+		outputClosers.list = kept
 		outputClosers.mu.Unlock()
 	}
 }
 
 func closeOutputClosers() {
 	outputClosers.mu.Lock()
-	list := append([]io.Closer(nil), outputClosers.list...)
+	list := make([]io.Closer, len(outputClosers.list))
+	for i, e := range outputClosers.list {
+		list[i] = e.c
+	}
 	outputClosers.mu.Unlock()
 	var wg sync.WaitGroup
 	for _, c := range list {

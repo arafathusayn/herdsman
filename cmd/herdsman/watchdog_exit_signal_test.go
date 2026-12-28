@@ -152,7 +152,7 @@ func waitFlagTime(t *testing.T, path string, timeout time.Duration) time.Time {
 	}
 }
 
-func exitWithinAfterFlag(t *testing.T, cmd *exec.Cmd, flag string, stderr, stdout string) time.Duration {
+func exitWithinAfterFlag(t *testing.T, cmd *exec.Cmd, flag string, stderr, stdout fmt.Stringer) time.Duration {
 	t.Helper()
 	return exitAfterFlagTime(t, cmd, waitFlagTime(t, flag, 10*time.Second), stderr, stdout)
 }
@@ -188,15 +188,22 @@ func waitWebRefuses(t *testing.T, hostport string) {
 	}
 }
 
-func exitAfterFlagTime(t *testing.T, cmd *exec.Cmd, at time.Time, stderr, stdout string) time.Duration {
+func stringerVal(s fmt.Stringer) string {
+	if s == nil {
+		return ""
+	}
+	return s.String()
+}
+
+func exitAfterFlagTime(t *testing.T, cmd *exec.Cmd, at time.Time, stderr, stdout fmt.Stringer) time.Duration {
 	t.Helper()
 	code, _ := waitCommand(t, cmd, 12*time.Second)
 	if code != 76 {
-		t.Fatalf("exit %d, want 76; stderr %q stdout %q", code, stderr, stdout)
+		t.Fatalf("exit %d, want 76; stderr %q stdout %q", code, stringerVal(stderr), stringerVal(stdout))
 	}
 	elapsed := time.Since(at)
 	if elapsed >= 6*time.Second {
-		t.Fatalf("exit took %v after flag file, want under 6s (fallback is 10s); stderr %q stdout %q", elapsed, stderr, stdout)
+		t.Fatalf("exit took %v after flag file, want under 6s (fallback is 10s); stderr %q stdout %q", elapsed, stringerVal(stderr), stringerVal(stdout))
 	}
 	t.Logf("watchdog exit after flag: %v", elapsed)
 	return elapsed
@@ -347,16 +354,16 @@ func TestWatchdogExitNoSignalPrompt(t *testing.T) {
 				fx := herdrtest.Serve(fake)
 				fx.SetAgent("w9:pA", herdrtest.Agent("w9:pA", "sess-a"))
 				return []string{
-					"HERDR_SOCKET_PATH=" + fake.Socket, "HOME=" + t.TempDir(),
-					"TARGET=w9:pA", "INTERVAL=1", "LOG=" + filepath.Join(t.TempDir(), "log"),
-				}, func() bool {
-					for _, r := range fake.Requests() {
-						if r.Method == "agent.get" {
-							return true
+						"HERDR_SOCKET_PATH=" + fake.Socket, "HOME=" + t.TempDir(),
+						"TARGET=w9:pA", "INTERVAL=1", "LOG=" + filepath.Join(t.TempDir(), "log"),
+					}, func() bool {
+						for _, r := range fake.Requests() {
+							if r.Method == "agent.get" {
+								return true
+							}
 						}
+						return false
 					}
-					return false
-				}
 			},
 		},
 		{
@@ -366,13 +373,13 @@ func TestWatchdogExitNoSignalPrompt(t *testing.T) {
 				dir := t.TempDir()
 				reading := filepath.Join(dir, "load")
 				return []string{
-					"HERDR_SOCKET_PATH=" + filepath.Join(dir, "none.sock"), "HOME=" + t.TempDir(),
-					"HERDSMAN_PUBLISH_EVERY=1", "HERDSMAN_PUBLISH_SECONDS=120",
-					"HERDSMAN_READING=" + reading, "HERDSMAN_LOCK=" + filepath.Join(dir, "checks.lock"),
-				}, func() bool {
-					st, err := os.Stat(reading)
-					return err == nil && st.Size() > 0
-				}
+						"HERDR_SOCKET_PATH=" + filepath.Join(dir, "none.sock"), "HOME=" + t.TempDir(),
+						"HERDSMAN_PUBLISH_EVERY=1", "HERDSMAN_PUBLISH_SECONDS=120",
+						"HERDSMAN_READING=" + reading, "HERDSMAN_LOCK=" + filepath.Join(dir, "checks.lock"),
+					}, func() bool {
+						st, err := os.Stat(reading)
+						return err == nil && st.Size() > 0
+					}
 			},
 		},
 		{
@@ -585,7 +592,7 @@ func TestWatchdogExitNoSignalPrompt(t *testing.T) {
 					t.Logf("%s: signal during exit ended with 76", tc.name)
 				} else {
 					at := waitAnyFlagTime(t, wdDir, 10*time.Second)
-					elapsed := exitAfterFlagTime(t, cmd, at, stderr.String(), stdout.String())
+					elapsed := exitAfterFlagTime(t, cmd, at, &stderr, &stdout)
 					t.Logf("%s: exit after flag %v", tc.name, elapsed)
 				}
 			})
@@ -598,7 +605,7 @@ func TestWatchdogExitNoSignalWeb(t *testing.T) {
 	home, wdDir := t.TempDir(), t.TempDir()
 	_ = os.Chmod(wdDir, 0o700)
 	gate := filepath.Join(wdDir, "gate")
-	cmd := exec.Command(os.Args[0], "web", "--port", "0", "--no-qr", "--client", "none")
+	cmd := exec.Command(os.Args[0], "web", "--backend", "herdr-tui", "--port", "0", "--no-qr", "--client", "none")
 	out := &webStdout{url: make(chan string, 1)}
 	cmd.Stdout = out
 	var stderr lockedBuffer
@@ -622,7 +629,7 @@ func TestWatchdogExitNoSignalWeb(t *testing.T) {
 		t.Fatalf("web did not print a URL: stdout %q stderr %q", out.String(), stderr.String())
 	}
 	openWatchdogGate(t, gate)
-	exitWithinAfterFlag(t, cmd, filepath.Join(wdDir, fmt.Sprintf("web-%d.flag", cmd.Process.Pid)), stderr.String(), out.String())
+	exitWithinAfterFlag(t, cmd, filepath.Join(wdDir, fmt.Sprintf("web-%d.flag", cmd.Process.Pid)), &stderr, out)
 }
 
 func TestWatchdogExitSignalDuringCleanupWeb(t *testing.T) {
@@ -631,7 +638,7 @@ func TestWatchdogExitSignalDuringCleanupWeb(t *testing.T) {
 	_ = os.Chmod(wdDir, 0o700)
 	gate := filepath.Join(wdDir, "gate")
 	exitGate := filepath.Join(wdDir, "exitgate")
-	cmd := exec.Command(os.Args[0], "web", "--port", "0", "--no-qr", "--client", "none")
+	cmd := exec.Command(os.Args[0], "web", "--backend", "herdr-tui", "--port", "0", "--no-qr", "--client", "none")
 	out := &webStdout{url: make(chan string, 1)}
 	cmd.Stdout = out
 	var stderr bytes.Buffer

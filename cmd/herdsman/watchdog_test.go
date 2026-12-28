@@ -301,3 +301,36 @@ func TestWatchdogHelpDocumentsSettings(t *testing.T) {
 		}
 	}
 }
+
+type spyCloser struct {
+	closed bool
+}
+
+func (s *spyCloser) Close() error {
+	s.closed = true
+	return nil
+}
+
+func TestTrackOutputClosersOutOfOrderUntrack(t *testing.T) {
+	c1, c2 := &spyCloser{}, &spyCloser{}
+	u1 := trackOutputClosers(c1)
+	u2 := trackOutputClosers(c2)
+	defer u2()
+	// Untrack c1 while c2 is still registered, then untrack c2? Wait: test
+	// non-LIFO: untrack c2 while c1 is still active, OR untrack c1 then c2.
+	u1()
+	closeOutputClosers()
+	if c1.closed {
+		t.Error("untracked c1 was closed")
+	}
+	if !c2.closed {
+		t.Error("still-tracked c2 was not closed after out-of-order untrack of c1")
+	}
+	// Now untrack c2; calling closeOutputClosers again must not touch a fresh c3 check.
+	c2.closed = false
+	u2()
+	closeOutputClosers()
+	if c2.closed {
+		t.Error("c2 remained tracked after u2() following out-of-order u1()")
+	}
+}

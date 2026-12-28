@@ -299,7 +299,7 @@ func TestWatchdogExitFileMessageReleasesLocks(t *testing.T) {
 	}
 	openWatchdogGate(t, gate)
 	at := waitAnyFlagTime(t, wdDir, 10*time.Second)
-	elapsed := exitAfterFlagTime(t, cmd, at, "", "")
+	elapsed := exitAfterFlagTime(t, cmd, at, nil, nil)
 	t.Logf("message courier: exit after flag %v", elapsed)
 	if inbox.Exists(lock) {
 		t.Fatal("the courier lock is left behind after watchdog exit 76")

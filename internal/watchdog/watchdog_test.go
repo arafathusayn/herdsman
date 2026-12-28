@@ -644,7 +644,7 @@ func TestUnknownBudgetNoOpDebug(t *testing.T) {
 		if h.Breached() || len(exits) != 0 {
 			t.Fatalf("no-op handle breached/exited: %v", exits)
 		}
-		if got := buf.String(); count(got, "no budget entry for linux/web/idle") != 1 {
+		if got := buf.String(); count(got, "no budget entry for linux/"+runtime.GOARCH+"/web/idle") != 1 {
 			t.Fatalf("debug = %q", got)
 		}
 		if entries, _ := os.ReadDir(opts.StateDir); len(entries) != 0 {
@@ -657,14 +657,14 @@ func TestUnknownBudgetNoOpDebug(t *testing.T) {
 			Budgets: watchFile("linux", "web", "idle", limits.WatchdogBudget{PeakRSSBytes: 1}),
 			getenv:  mapGetenv(map[string]string{"HERDSMAN_WATCHDOG_DEBUG": "1"}), Stderr: &buf}
 		<-Start(context.Background(), opts).Done()
-		if !strings.Contains(buf.String(), "no budget entry for linux/bogus/idle") {
+		if !strings.Contains(buf.String(), "no budget entry for linux/"+runtime.GOARCH+"/bogus/idle") {
 			t.Fatalf("debug = %q", buf.String())
 		}
 		buf.Reset()
 		opts.goos = "plan9"
 		opts.Command = "web"
 		<-Start(context.Background(), opts).Done()
-		if !strings.Contains(buf.String(), "no budget entry for plan9/web/idle") {
+		if !strings.Contains(buf.String(), "no budget entry for plan9/"+runtime.GOARCH+"/web/idle") {
 			t.Fatalf("debug = %q", buf.String())
 		}
 		buf.Reset()

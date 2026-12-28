@@ -159,7 +159,7 @@ func TestRealCommandsNoFDS(t *testing.T) {
 		wantWarn bool
 	}
 	cases := []tc{
-		{name: "web", args: []string{"web", "--port", "0", "--no-qr", "--client", "none", "--host", "127.0.0.1"},
+		{name: "web", args: []string{"web", "--backend", "herdr-tui", "--port", "0", "--no-qr", "--client", "none", "--host", "127.0.0.1"},
 			setup: func(t *testing.T) []string {
 				srv := herdrtest.Start(t)
 				fx := herdrtest.Serve(srv)
