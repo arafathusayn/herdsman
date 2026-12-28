@@ -102,7 +102,7 @@ type State struct {
 	Name
 	LastSuccess time.Time // zero when there was none
 	Problem     string    // what is in the way now; empty when nothing is
-	Stopped     bool      // nothing is tried again before Resume
+	Stopped     bool      // it tries only once an hour until Resume
 	Refused     int       // how many events the address turned down
 	LastRefusal string    // why, the last time
 	Waiting     int

@@ -23,9 +23,14 @@ const (
 	// maxRetryAfter bounds what an address can ask for, so that a wrong number does
 	// not end the reports for good.
 	maxRetryAfter = 24 * time.Hour
+	// stoppedWait is how long a sender that stopped leaves its address alone, with up
+	// to stoppedSpread more by chance.
+	stoppedWait   = time.Hour
+	stoppedSpread = 6 * time.Minute
 )
 
-// stopError is a problem that no waiting solves.
+// stopError is a problem that somebody has to solve. The sender stops, and looks
+// once an hour whether it is solved.
 type stopError struct{ reason string }
 
 func (e *stopError) Error() string { return e.reason }
@@ -58,19 +63,24 @@ type sender struct {
 
 func (s *sender) run(ctx context.Context) {
 	failures := 0
+	probe := false // the next step is the one request of a sender that stopped
 	for ctx.Err() == nil {
-		more, err := s.step(ctx)
+		more, err := s.step(ctx, probe)
 		if ctx.Err() != nil {
 			return // What went wrong is only that it had to stop.
 		}
 		_, stopped := errors.AsType[*stopError](err)
+		stopped = stopped || probe && err != nil
+		probe = false
 		s.note(err, stopped)
 		if stopped {
+			failures = 0
 			select {
 			case <-ctx.Done():
 			case <-s.resume:
+			case <-s.clock.After(atLeast(stoppedWait+rand.N(stoppedSpread), err)):
+				probe = true
 			}
-			failures = 0
 			continue
 		}
 		var wait time.Duration
@@ -95,7 +105,11 @@ func (s *sender) run(ctx context.Context) {
 // chance, so that machines which failed together do not come back together.
 func pause(before int, err error) time.Duration {
 	wait := min(firstWait<<min(before, 16), maxWait)
-	wait = wait/2 + rand.N(wait/2+1)
+	return atLeast(wait/2+rand.N(wait/2+1), err)
+}
+
+// atLeast makes a wait as long as the address asked for.
+func atLeast(wait time.Duration, err error) time.Duration {
 	if later, ok := errors.AsType[*laterError](err); ok {
 		wait = max(wait, min(later.after, maxRetryAfter))
 	}
@@ -104,8 +118,9 @@ func pause(before int, err error) time.Duration {
 
 // step sends one request with the events that wait first, and says whether to go
 // on at once. It reads them again each time, so that nothing goes out after a
-// sign-out or for somebody else.
-func (s *sender) step(ctx context.Context) (more bool, err error) {
+// sign-out or for somebody else. A probe is one request, without a second one when
+// the token is not accepted.
+func (s *sender) step(ctx context.Context, probe bool) (more bool, err error) {
 	batch, err := s.ports.Queue.Next(s.size)
 	if err != nil {
 		return false, fmt.Errorf("the events that wait cannot be read: %w", err)
@@ -118,7 +133,7 @@ func (s *sender) step(ctx context.Context) (more bool, err error) {
 		return false, err
 	}
 	answer, err := s.export(ctx, token, batch)
-	if err == nil && answer.Status == http.StatusUnauthorized {
+	if err == nil && answer.Status == http.StatusUnauthorized && !probe {
 		if token, err = s.token(ctx, batch.Person, token); err != nil {
 			return false, err
 		}
@@ -184,9 +199,12 @@ func (s *sender) settle(items []Item, answer Answer) error {
 	case http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 		return &laterError{status: answer.Status, after: answer.RetryAfter}
 	case http.StatusUnauthorized:
-		return &stopError{"the address does not accept the sign-in, not even with a new token (status 401)"}
+		return &stopError{"the address does not accept the sign-in (status 401)"}
 	case http.StatusForbidden:
 		return &stopError{"the address does not allow this person to report (status 403)"}
+	case http.StatusNotFound, http.StatusMethodNotAllowed:
+		// The address is wrong, and not the events.
+		return &stopError{fmt.Sprintf("the address is not one that takes reports (status %d)", answer.Status)}
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
 		if n > 1 {
 			s.size = n / 2

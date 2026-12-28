@@ -71,8 +71,8 @@ func (g *Senders) Keep(names []Name, open func(Name) (Ports, error)) {
 	}
 }
 
-// Resume lets the senders of an organisation that stopped try again, as after a
-// sign-in.
+// Resume lets the senders of an organisation that stopped try again at once, as
+// after a sign-in.
 func (g *Senders) Resume(org string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

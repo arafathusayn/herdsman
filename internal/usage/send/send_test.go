@@ -441,6 +441,7 @@ func TestARevokedSignInSendsNothingUntilTheNextOne(t *testing.T) {
 		t.Errorf("state %+v", s)
 	}
 
+	hourly(t, w.clock.next(t))
 	w.signIns["acme"].set(func(s *signIn) { s.ended = false })
 	w.senders.Resume("other")
 	w.senders.Resume("acme")
@@ -465,6 +466,84 @@ func TestARedirectIsNotFollowedAndRefusesNothing(t *testing.T) {
 	wantRequests(t, elsewhere)
 	wantRequests(t, c, "ada-0 a")
 	w.wantRows(at, "a:queued")
+}
+
+func hourly(t *testing.T, next wait) wait {
+	t.Helper()
+	between(t, next, time.Hour, time.Hour+6*time.Minute)
+	return next
+}
+
+// A wrong address is no reason to give the events up.
+func TestAWrongAddressKeepsTheQueue(t *testing.T) {
+	for _, code := range []int{http.StatusNotFound, http.StatusMethodNotAllowed} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			w := newWorld(t)
+			c := startCollector(t, status(code))
+			at := send.Name{Org: "acme", Endpoint: c.URL}
+			w.signIn("acme", "ada")
+			w.put(at, "a", "b")
+			w.keep(at)
+			hourly(t, w.clock.next(t))
+			wantRequests(t, c, "ada-0 a,b")
+			w.wantRows(at, "a:queued", "b:queued")
+			if s := w.state(at); !s.Stopped || !strings.Contains(s.Problem, fmt.Sprint(code)) || s.Refused != 0 {
+				t.Errorf("state %+v", s)
+			}
+		})
+	}
+}
+
+// Each hour one request goes out, whatever comes back, until one works.
+func TestAStoppedSenderTriesOnceAnHour(t *testing.T) {
+	w := newWorld(t)
+	codes := make(chan int, 10)
+	c := startCollector(t, func(rw http.ResponseWriter, _ got) { rw.WriteHeader(<-codes) })
+	at := send.Name{Org: "acme", Endpoint: c.URL}
+	w.signIn("acme", "ada")
+	w.put(at, "a")
+	codes <- http.StatusNotFound
+	w.keep(at)
+	for i, code := range []int{http.StatusForbidden, http.StatusUnauthorized, http.StatusServiceUnavailable} {
+		next := hourly(t, w.clock.next(t))
+		codes <- code
+		w.clock.pass(next)
+		next = hourly(t, w.clock.next(t))
+		if s := w.state(at); !s.Stopped || !strings.Contains(s.Problem, fmt.Sprint(code)) || s.Waiting != 1 {
+			t.Errorf("state %+v", s)
+		}
+		if got := len(c.seen()); got != i+2 {
+			t.Fatalf("%d requests after %d hours", got, i+1)
+		}
+		w.clock.waits <- next // for the next round
+	}
+	next := w.clock.next(t)
+	codes <- http.StatusOK
+	w.clock.pass(next)
+	between(t, w.clock.next(t), time.Minute, time.Minute)
+	w.wantRows(at, "a:sent")
+	if s := w.state(at); s.Stopped || s.Problem != "" {
+		t.Errorf("state %+v", s)
+	}
+}
+
+func TestWithoutASignInOnlyTheTokenIsAskedForEachHour(t *testing.T) {
+	w, c := newWorld(t), startCollector(t, accept)
+	at := send.Name{Org: "acme", Endpoint: c.URL}
+	w.signIn("acme", "ada")
+	w.signIns["acme"].set(func(s *signIn) { s.ended = true })
+	w.put(at, "a")
+	w.keep(at)
+	w.clock.pass(hourly(t, w.clock.next(t)))
+	next := hourly(t, w.clock.next(t))
+	wantRequests(t, c)
+	if asked := w.signIns["acme"].refused(); len(asked) != 2 {
+		t.Errorf("the token was asked for %d times, want 2", len(asked))
+	}
+	w.signIns["acme"].set(func(s *signIn) { s.ended = false })
+	w.clock.pass(next)
+	between(t, w.clock.next(t), time.Minute, time.Minute)
+	w.wantRows(at, "a:sent")
 }
 
 func TestRetryAfterIsRespected(t *testing.T) {
@@ -495,7 +574,7 @@ func TestRetryAfterIsRespected(t *testing.T) {
 }
 
 func TestOnlySomeAnswersAreTriedAgain(t *testing.T) {
-	for code, want := range map[int]string{408: "queued", 429: "queued", 502: "queued", 503: "queued", 504: "queued", 400: "refused", 404: "refused", 413: "refused", 500: "refused", 501: "refused"} {
+	for code, want := range map[int]string{408: "queued", 429: "queued", 502: "queued", 503: "queued", 504: "queued", 400: "refused", 413: "refused", 500: "refused", 501: "refused"} {
 		t.Run(fmt.Sprint(code), func(t *testing.T) {
 			w := newWorld(t)
 			c := startCollector(t, status(code))
