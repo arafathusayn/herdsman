@@ -66,8 +66,27 @@ func checkUsageSource(path string, layer *tree.Node, ownChoice bool) error {
 	default:
 		return nil
 	}
-	return fmt.Errorf("%s: %s cannot be set here, because %s; [usage] counts only in your own configuration file outside every checkout", path, strings.Join(keys, ", "), what)
+	return &UsagePlaceError{Path: path, text: fmt.Sprintf("%s: %s cannot be set here, because %s; [usage] counts only in your own configuration file outside every checkout", path, strings.Join(keys, ", "), what)}
 }
+
+// UsagePlaceError says that a file sets [usage] and may not, such as one inside a
+// repository.
+type UsagePlaceError struct {
+	Path string // the file
+	text string
+}
+
+func (e *UsagePlaceError) Error() string { return e.text }
+
+// ErrUsageSecret is what an error is about a secret, or a place for one, in [usage].
+// Its text never shows the value.
+var ErrUsageSecret = errors.New("[usage] never holds a secret")
+
+// secretError has the text of its own, and is ErrUsageSecret.
+type secretError string
+
+func (e secretError) Error() string        { return string(e) }
+func (e secretError) Is(target error) bool { return target == ErrUsageSecret }
 
 // inCheckout reports whether a file, or what a link there leads to, lies in a
 // Git checkout. A folder that cannot be looked at counts as one.
@@ -160,6 +179,9 @@ func checkUsageTable(prefix string, table *tree.Node) error {
 		value, _ := table.Get(name)
 		key := joinKey(prefix, name)
 		if problem := usageProblem(name, value); problem != "" {
+			if strings.HasSuffix(problem, hasUser) || strings.HasSuffix(problem, hasQuery) {
+				return secretError(key + ": " + problem)
+			}
 			return fmt.Errorf("%s: %s", key, problem)
 		}
 		if name != "required_claims" || value.Kind != tree.Table {
@@ -168,7 +190,7 @@ func checkUsageTable(prefix string, table *tree.Node) error {
 		for _, claim := range value.Keys() {
 			entry := joinKey(key, claim)
 			if namesUsageSecret([]string{usageSection, claim}) {
-				return errors.New(noUsageSecret(entry))
+				return secretError(noUsageSecret(entry))
 			}
 			if want, _ := value.Get(claim); want.Kind == tree.String && (want.Str == "" || claim == "") {
 				return fmt.Errorf("%s: a claim needs a name and a value", entry)
@@ -243,6 +265,12 @@ func eachText(list *tree.Node, problem func(string) string) string {
 	return ""
 }
 
+// What is wrong with an address that can hold a secret.
+const (
+	hasUser  = "has a user name or a password in it, and [usage] never holds a secret; sign in with herdsman auth login instead"
+	hasQuery = "has a query or a fragment in it, which can hold a secret; use the address without it, and sign in with herdsman auth login"
+)
+
 func addressProblem(text string, plainOnThisMachine bool) string {
 	address, err := url.Parse(text)
 	switch {
@@ -251,9 +279,9 @@ func addressProblem(text string, plainOnThisMachine bool) string {
 	case !usablePort(address.Port()):
 		return "has a port that does not exist"
 	case address.User != nil:
-		return "has a user name or a password in it, and [usage] never holds a secret; sign in with herdsman auth login instead"
+		return hasUser
 	case address.RawQuery != "" || address.ForceQuery || address.Fragment != "":
-		return "has a query or a fragment in it, which can hold a secret; use the address without it, and sign in with herdsman auth login"
+		return hasQuery
 	case address.Scheme == "https" || plainOnThisMachine && address.Scheme == "http" && loopbackHost(address.Hostname()):
 		return ""
 	case plainOnThisMachine:

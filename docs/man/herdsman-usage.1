@@ -6,6 +6,7 @@ herdsman-usage \- Show what is reported about your usage, and switch your own ac
 usage: herdsman usage show [--org <name>] [--json]
        herdsman usage status [--org <name>] [--json]
        herdsman usage personal on|off <service> [--org <name>]
+       herdsman usage doctor [--json]
 
 Shows what herdsman reports to your organisation about how you use it, and
 whether that works. Nothing is reported unless you set it up with
@@ -15,10 +16,39 @@ herdsman auth setup.
   status    says what is on, who is signed in, how each address does, and how
             much of your limits you have used
   personal  says whether the use of your own account is reported too
+  doctor    looks for what is in the way, and says which command to run next
 
 exit codes:
   0  done
-  1  it did not work; the message says why. For status: something is in the way
+  1  it did not work; the message says why. For status and doctor: something is
+     in the way
+  2  bad usage
+
+usage doctor:
+usage: herdsman usage doctor [--json]
+
+Looks whether usage reporting works on this machine, and says for each thing that
+is in the way which command to run next. It changes nothing.
+
+  settings   they are there, whole, and hold no secret
+  keychain   it is open, and can keep a sign-in
+  receiver   the daemon runs and has its port
+  provider   the sign-in provider of each organisation answers
+  sign-in    somebody is signed in for each organisation
+  collector  each address takes the reports of the person who is signed in
+  tools      the tools of the reported services are there and new enough
+  sandbox    the programs in usage.sandbox_programs exist, and Docker's sandbox
+             lets an agent reach the receiver
+  queue      no report waits for more than a day, and none was refused
+
+Each address gets an empty request with the token of your sign-in, and no report.
+An address that you did not agree to gets nothing. A line begins with ok, failed
+or skipped. --json prints one object {"ok","checks"}; a check has "check",
+"state", "detail", and "org", "address" and "next" when there is one.
+
+exit codes:
+  0  nothing is in the way
+  1  a check failed
   2  bad usage
 
 usage personal:

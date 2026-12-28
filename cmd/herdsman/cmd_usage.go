@@ -21,6 +21,7 @@ import (
 const usageHelp = `usage: herdsman usage show [--org <name>] [--json]
        herdsman usage status [--org <name>] [--json]
        herdsman usage personal on|off <service> [--org <name>]
+       herdsman usage doctor [--json]
 
 Shows what herdsman reports to your organisation about how you use it, and
 whether that works. Nothing is reported unless you set it up with
@@ -30,10 +31,12 @@ herdsman auth setup.
   status    says what is on, who is signed in, how each address does, and how
             much of your limits you have used
   personal  says whether the use of your own account is reported too
+  doctor    looks for what is in the way, and says which command to run next
 
 exit codes:
   0  done
-  1  it did not work; the message says why. For status: something is in the way
+  1  it did not work; the message says why. For status and doctor: something is
+     in the way
   2  bad usage
 `
 
@@ -82,7 +85,7 @@ exit codes:
 
 func init() {
 	register(command{name: "usage", summary: "Show what is reported about your usage, and switch your own account on or off.", help: usageHelp,
-		subHelp: map[string]string{"show": usageShowHelp, "status": usageStatusHelp, "personal": usagePersonalHelp},
+		subHelp: map[string]string{"show": usageShowHelp, "status": usageStatusHelp, "personal": usagePersonalHelp, "doctor": usageDoctorHelp},
 		run:     runUsage})
 }
 
@@ -99,6 +102,9 @@ func runUsage(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	verb := ""
 	if len(args) > 0 {
 		verb, args = args[0], args[1:]
+	}
+	if verb == "doctor" {
+		return runUsageDoctor(args, stdout, stderr)
 	}
 	if !slices.Contains([]string{"show", "status", "personal"}, verb) {
 		fmt.Fprint(stderr, usageHelp)
