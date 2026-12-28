@@ -493,10 +493,15 @@ func TestAddressesThatAreNotPublic(t *testing.T) {
 func TestNoConnectionToAnInsideAddress(t *testing.T) {
 	inside := netip.MustParseAddr("169.254.169.254")
 	for name, found := range map[string][]netip.Addr{"alone": {inside}, "after a public one": {publicAddress, inside}, "hidden in IPv6": {netip.MustParseAddr("::ffff:169.254.169.254")}} {
-		w := start(t, example(), func(http.ResponseWriter, *http.Request) { t.Error(name, "was reached") })
+		var arrived atomic.Int32
+		w := start(t, example(), func(http.ResponseWriter, *http.Request) { arrived.Add(1) })
+		// The same way out works for a public address, so the refusal is about the address.
+		if _, err := w.send("task.update", id); err != nil || arrived.Load() != 1 || len(w.dialed) != 1 {
+			t.Fatalf("%s: a public address: %v, connected to %v", name, err, w.dialed)
+		}
 		w.found = func(int32) []netip.Addr { return found }
 		_, err := w.send("task.update", id)
-		if !errors.Is(err, ErrNothing) || !strings.Contains(fmt.Sprint(err), "not public") || len(w.dialed) != 0 {
+		if !errors.Is(err, ErrNothing) || !strings.Contains(fmt.Sprint(err), "not public") || len(w.dialed) != 1 || arrived.Load() != 1 {
 			t.Errorf("%s: %v, connected to %v", name, err, w.dialed)
 		}
 	}
@@ -545,6 +550,8 @@ func TestTheNextAddressIsTriedWhenOneIsDown(t *testing.T) {
 
 func TestTheRealNetworkIsChecked(t *testing.T) {
 	n := publicNetwork()
+	errReached := errors.New("reached")
+	n.connect = func(context.Context, string, string) (net.Conn, error) { return nil, errReached }
 	n.lookup = func(context.Context, string, string) ([]netip.Addr, error) {
 		return []netip.Addr{netip.IPv6Loopback()}, nil
 	}
@@ -558,8 +565,12 @@ func TestTheRealNetworkIsChecked(t *testing.T) {
 	if c.Protocols.HTTP2() || c.Protocols.UnencryptedHTTP2() {
 		t.Error("it speaks HTTP/2")
 	}
-	if _, err := c.DialContext(t.Context(), "tcp", "example.com:443"); !errors.Is(err, errNotPublic) {
+	if _, err := c.DialContext(t.Context(), "tcp", "example.com:443"); !errors.Is(err, errNotPublic) || errors.Is(err, errReached) {
 		t.Error(err)
+	}
+	n.lookup = func(context.Context, string, string) ([]netip.Addr, error) { return []netip.Addr{publicAddress}, nil }
+	if _, err := n.client(true).DialContext(t.Context(), "tcp", "example.com:443"); !errors.Is(err, errReached) {
+		t.Error("a public address:", err)
 	}
 }
 
