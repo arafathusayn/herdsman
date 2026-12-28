@@ -8,12 +8,15 @@ DROP TABLE usage_person;
 
 CREATE TABLE usage_person (
   org TEXT PRIMARY KEY CHECK (org <> ''),       -- its name in the settings
-  issuer TEXT NOT NULL CHECK (issuer <> ''),
-  subject TEXT NOT NULL CHECK (subject <> ''),  -- with issuer, who it is
+  issuer TEXT NOT NULL,
+  subject TEXT NOT NULL,                        -- with issuer, who it is
   email TEXT NOT NULL,                          -- for display only
   client TEXT NOT NULL,                         -- the provider's client that it is of
   ended INTEGER NOT NULL CHECK (ended IN (0, 1)), -- of no use until the next sign-in
-  signed_in INTEGER NOT NULL
+  signed_in INTEGER NOT NULL,
+  -- 1 is nobody: the row only says that the keychain can still have an item
+  signed_out INTEGER NOT NULL CHECK (signed_out IN (0, 1)),
+  CHECK (CASE signed_out WHEN 1 THEN issuer || subject || email || client = '' ELSE issuer <> '' AND subject <> '' END)
 ) STRICT;
 
 -- the services whose owner switched the tracking of a personal account on

@@ -53,8 +53,25 @@ type UsageEvent struct {
 
 // UsageOrgs lists the organisations that somebody is signed in for, in order.
 func UsageOrgs(c Conn) ([]string, error) {
+	return usageOrgs(c, false)
+}
+
+// UsageCleanups lists the organisations that somebody signed out of, and whose item
+// can still be in the keychain. UsageCleaned takes one off.
+func UsageCleanups(c Conn) ([]string, error) {
+	return usageOrgs(c, true)
+}
+
+// UsageCleaned notes that the keychain has nothing more of an organisation that
+// nobody is signed in for.
+func UsageCleaned(c Conn, org string) error {
+	_, err := c.Exec("DELETE FROM usage_person WHERE org = ? AND signed_out = 1", org)
+	return err
+}
+
+func usageOrgs(c Conn, signedOut bool) ([]string, error) {
 	var out []string
-	err := c.Query("SELECT org FROM usage_person ORDER BY org", nil, func(r Row) error {
+	err := c.Query("SELECT org FROM usage_person WHERE signed_out = ? ORDER BY org", []any{signedOut}, func(r Row) error {
 		out = append(out, r.Text(0))
 		return nil
 	})
@@ -65,7 +82,7 @@ func UsageOrgs(c Conn) ([]string, error) {
 func ReadUsagePerson(c Conn, org string) (UsagePerson, bool, error) {
 	var p UsagePerson
 	found := false
-	err := c.Query("SELECT issuer, subject, email, client, ended, signed_in FROM usage_person WHERE org = ?", []any{org}, func(r Row) error {
+	err := c.Query("SELECT issuer, subject, email, client, ended, signed_in FROM usage_person WHERE org = ? AND signed_out = 0", []any{org}, func(r Row) error {
 		p, found = UsagePerson{Issuer: r.Text(0), Subject: r.Text(1), Email: r.Text(2), Client: r.Text(3), Ended: r.Int64(4) != 0, SignedIn: time.Unix(r.Int64(5), 0).UTC()}, true
 		return nil
 	})
@@ -86,8 +103,7 @@ func SignInUsage(c Conn, org string, p UsagePerson) error {
 				return err
 			}
 		}
-		_, err = tx.Exec(`INSERT INTO usage_person(org, issuer, subject, email, client, ended, signed_in) VALUES (?, ?, ?, ?, ?, 0, ?)
-			ON CONFLICT(org) DO UPDATE SET email = excluded.email, client = excluded.client, ended = 0, signed_in = excluded.signed_in`, org, p.Issuer, p.Subject, p.Email, p.Client, p.SignedIn.Unix())
+		_, err = tx.Exec("INSERT OR REPLACE INTO usage_person(org, issuer, subject, email, client, ended, signed_in, signed_out) VALUES (?, ?, ?, ?, ?, 0, ?, 0)", org, p.Issuer, p.Subject, p.Email, p.Client, p.SignedIn.Unix())
 		return err
 	})
 }
@@ -100,14 +116,14 @@ func EndUsage(c Conn, org string) error {
 }
 
 // SignOutUsage deletes the person of an organisation, the personal switches for it
-// and every event that waits for it, together.
+// and every event that waits for it, together. UsageCleanups lists it from then on.
 func SignOutUsage(c Conn, org string) error {
 	return c.Tx(func(tx Conn) error { return signOutUsage(tx, org) })
 }
 
 func signOutUsage(tx Conn, org string) error {
 	for _, q := range []string{
-		"DELETE FROM usage_person WHERE org = ?",
+		"INSERT OR REPLACE INTO usage_person(org, issuer, subject, email, client, ended, signed_in, signed_out) VALUES (?, '', '', '', '', 0, 0, 1)",
 		"DELETE FROM usage_personal WHERE org = ?",
 		"DELETE FROM usage_outbox WHERE org = ? AND state = 'queued'",
 	} {
