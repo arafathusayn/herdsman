@@ -260,9 +260,16 @@ func give(tx Tx, f Family, now time.Time) (Tokens, error) {
 	if out.AccessExpires.After(f.Mark) {
 		out.AccessExpires = f.Mark
 	}
-	return out, errors.Join(tx.Forget(now), tx.SaveFamily(f),
-		tx.SaveCredential(Credential{Digest: digest(out.Access), Family: f.ID, Kind: Access, Expires: out.AccessExpires}),
-		tx.SaveCredential(Credential{Digest: digest(out.Renewal), Family: f.ID, Kind: Renewal, Expires: f.Mark}))
+	if err := tx.Forget(now); err != nil {
+		return Tokens{}, err
+	}
+	if err := tx.SaveFamily(f); err != nil {
+		return Tokens{}, err
+	}
+	if err := tx.SaveCredential(Credential{Digest: digest(out.Access), Family: f.ID, Kind: Access, Expires: out.AccessExpires}); err != nil {
+		return Tokens{}, err
+	}
+	return out, tx.SaveCredential(Credential{Digest: digest(out.Renewal), Family: f.ID, Kind: Renewal, Expires: f.Mark})
 }
 
 // Renew takes a renewal token for a new pair. The mark stays.
@@ -308,7 +315,7 @@ func (s *Service) rotate(ctx context.Context, renewal string, change func(Tx, *h
 		if h.credential.Used {
 			// Two hold this token, and one of them should not.
 			stolen = h.family.ID
-			return nil
+			return tx.EndFamily(stolen)
 		}
 		if err := change(tx, &h, now); err != nil {
 			return err
@@ -320,14 +327,19 @@ func (s *Service) rotate(ctx context.Context, renewal string, change func(Tx, *h
 		out, err = give(tx, h.family, now)
 		return err
 	})
+	if stolen != "" {
+		if errors.Is(err, ErrUnavailable) {
+			// There may be no room for a write, but there is for an end. Whoever asked does
+			// not decide whether it happens.
+			err = s.o.Store.Restrict(context.WithoutCancel(ctx), func(_ context.Context, tx Tx) error { return tx.EndFamily(stolen) })
+		}
+		if err == nil {
+			s.cutFamily(stolen)
+			err = refuse(Reused)
+		}
+	}
 	if err != nil {
 		return Tokens{}, err
-	}
-	if stolen != "" {
-		if err := s.endFamily(ctx, stolen); err != nil {
-			return Tokens{}, err
-		}
-		return Tokens{}, refuse(Reused)
 	}
 	return out, nil
 }

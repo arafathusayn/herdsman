@@ -36,9 +36,9 @@ func (p peopleStore) Restrict(ctx context.Context, fn func(context.Context, peop
 
 func (p peopleStore) write(ctx context.Context, restricts bool, fn func(context.Context, people.Tx) error) error {
 	return unavailable(p.s.write(ctx, restricts, func(tx changeTx) error {
-		on := &running{tx: tx, restricts: restricts}
+		on := &running{tx: peopleTx{tx}, restricts: restricts}
 		defer func() { on.over = true }()
-		if err := fn(context.WithValue(ctx, p.s, on), tx.Tx); err != nil {
+		if err := fn(context.WithValue(ctx, p.s, on), on.tx); err != nil {
 			return err
 		}
 		// Whoever passes over an error of Joined would keep half of a change.
@@ -54,9 +54,13 @@ func unavailable(err error) error {
 	return err
 }
 
+// peopleTx has the writes of the sign-ins. Only People and Joined give it out: in an
+// ordinary Write somebody could be let in or ended with it, without a receipt.
+type peopleTx struct{ changeTx }
+
 // running is the transaction in a context.
 type running struct {
-	tx              changeTx
+	tx              peopleTx
 	restricts, over bool
 	failed          error
 }
@@ -112,6 +116,10 @@ const (
 	qSavePerson = `INSERT INTO person(id, issuer, subject, email, added_at, email_from, ended_at, undated, generation) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET email = excluded.email, email_from = excluded.email_from,
 			ended_at = excluded.ended_at, undated = excluded.undated, generation = excluded.generation`
+	qHasLink     = `SELECT 1 FROM link WHERE kind = ? AND src = ? AND dst = ? AND to_at IS NULL`
+	qOtherActive = `SELECT 1 FROM link l JOIN person p ON p.id = l.src WHERE l.kind = ? AND l.dst = ? AND l.to_at IS NULL AND l.src <> ?
+		AND NOT EXISTS (SELECT 1 FROM blocked b WHERE b.issuer = p.issuer AND b.subject = p.subject) LIMIT 1`
+
 	qUnblock       = `DELETE FROM blocked WHERE issuer = ? AND subject = ?`
 	qSetFirstAdmin = `INSERT INTO first_admin(one, person) VALUES (1, ?)`
 
@@ -179,6 +187,16 @@ func (v View) Credential(d people.Digest) (c people.Credential, ok bool, err err
 	return c, ok, err
 }
 
+// HasLink reports a live link.
+func (v View) HasLink(p graph.Pair) (bool, error) {
+	return v.one(qHasLink, []any{p.Kind, p.From, p.To}, func(sqlitefile.Row) {})
+}
+
+// OtherActive reports whether another person, who was not removed, has the same link.
+func (v View) OtherActive(p graph.Pair) (bool, error) {
+	return v.one(qOtherActive, []any{p.Kind, p.To, p.From}, func(sqlitefile.Row) {})
+}
+
 // run executes a statement that gives no rows.
 func (t Tx) run(query string, args ...any) error {
 	_, err := t.c.Exec(query, args...)
@@ -186,7 +204,7 @@ func (t Tx) run(query string, args ...any) error {
 }
 
 // AddMissingNode is AddNode for a thing that can be there already.
-func (t Tx) AddMissingNode(n graph.Node) error {
+func (t peopleTx) AddMissingNode(n graph.Node) error {
 	if err := graph.CheckNode(t.s.kinds, n); err != nil {
 		return err
 	}
@@ -194,11 +212,11 @@ func (t Tx) AddMissingNode(n graph.Node) error {
 }
 
 // SetFirstAdmin implements people.Tx. A second one is an error.
-func (t Tx) SetFirstAdmin(person string) error { return t.run(qSetFirstAdmin, person) }
+func (t peopleTx) SetFirstAdmin(person string) error { return t.run(qSetFirstAdmin, person) }
 
 // SavePerson implements people.Tx. A person is a node too, which their rights link to. The
 // identity of an id never changes.
-func (t Tx) SavePerson(p people.Person) error {
+func (t peopleTx) SavePerson(p people.Person) error {
 	before, known, err := t.Person(p.ID)
 	if err != nil {
 		return err
@@ -224,7 +242,7 @@ func (t Tx) SavePerson(p people.Person) error {
 	}
 	switch {
 	case p.State == people.Removed && !blocked:
-		return changeTx{t}.Block(p.Issuer, p.Subject)
+		return t.Block(p.Issuer, p.Subject)
 	case p.State == people.Active && blocked:
 		return t.run(qUnblock, p.Issuer, p.Subject)
 	}
@@ -232,12 +250,12 @@ func (t Tx) SavePerson(p people.Person) error {
 }
 
 // SaveFamily implements people.Tx. Whose it is and on which computer never changes.
-func (t Tx) SaveFamily(f people.Family) error {
+func (t peopleTx) SaveFamily(f people.Family) error {
 	return t.run(qSaveFamily, f.ID, f.Person, f.Computer, f.Client, f.Nonce, f.Issued.UnixMilli(), f.Mark.UnixMilli(), f.Saved.UnixMilli(), f.Epoch)
 }
 
 // SaveCredential implements people.Tx.
-func (t Tx) SaveCredential(c people.Credential) error {
+func (t peopleTx) SaveCredential(c people.Credential) error {
 	n, err := t.c.Exec(qSaveCredential, c.Digest[:], string(c.Kind), c.Expires.UnixMilli(), c.Used, c.Family)
 	if err == nil && n != 1 {
 		err = fmt.Errorf("the sign-in of a token: %w", graph.ErrUnknown)
@@ -246,19 +264,19 @@ func (t Tx) SaveCredential(c people.Credential) error {
 }
 
 // EndFamily implements people.Tx. The tokens go with their family.
-func (t Tx) EndFamily(id string) error { return t.run(qEndFamily, id) }
+func (t peopleTx) EndFamily(id string) error { return t.run(qEndFamily, id) }
 
 // EndFamilies implements people.Tx.
-func (t Tx) EndFamilies(person string) error { return t.run(qEndFamilies, person) }
+func (t peopleTx) EndFamilies(person string) error { return t.run(qEndFamilies, person) }
 
 // Spend implements people.Tx.
-func (t Tx) Spend(challenge people.Digest, until time.Time) (bool, error) {
+func (t peopleTx) Spend(challenge people.Digest, until time.Time) (bool, error) {
 	n, err := t.c.Exec(qSpend, challenge[:], until.UnixMilli())
 	return n == 1, err
 }
 
 // Forget implements people.Tx.
-func (t Tx) Forget(now time.Time) error {
+func (t peopleTx) Forget(now time.Time) error {
 	for _, query := range []string{qForgetFamilies, qForgetCredentials, qForgetChallenges} {
 		if err := t.run(query, now.UnixMilli()); err != nil {
 			return err

@@ -25,15 +25,16 @@ func (s *Service) SignOut(ctx context.Context, token string) error {
 	if err != nil || family == "" {
 		return err
 	}
-	return s.endFamily(ctx, family)
-}
-
-func (s *Service) endFamily(ctx context.Context, id string) error {
-	if err := s.o.Store.Restrict(ctx, func(_ context.Context, tx Tx) error { return tx.EndFamily(id) }); err != nil {
+	if err := s.o.Store.Restrict(ctx, func(_ context.Context, tx Tx) error { return tx.EndFamily(family) }); err != nil {
 		return err
 	}
-	s.open.cut(func(who Subject) bool { return who.family == id })
+	s.cutFamily(family)
 	return nil
+}
+
+// cutFamily ends the open answers of a family that is gone.
+func (s *Service) cutFamily(id string) {
+	s.open.cut(func(who Subject) bool { return who.family == id })
 }
 
 // Order is a command of an admin about somebody else.

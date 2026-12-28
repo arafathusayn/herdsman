@@ -41,8 +41,6 @@ CREATE TABLE receipt (
   number INTEGER PRIMARY KEY CHECK (number >= 1),
   body BLOB NOT NULL  -- the whole receipt as JSON, ids only
 ) STRICT;
--- Open asks which actions there are.
-CREATE INDEX receipt_action ON receipt(json_extract(CAST(body AS TEXT), '$.action'));
 
 CREATE TABLE operation (
   person TEXT NOT NULL, computer TEXT NOT NULL, id TEXT NOT NULL,

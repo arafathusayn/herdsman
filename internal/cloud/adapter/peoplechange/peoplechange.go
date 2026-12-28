@@ -6,6 +6,7 @@ package peoplechange
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -33,7 +34,8 @@ var ErrLastAdmin = errors.New("the last Platform Admin has to stay")
 type rows interface {
 	people.Tx
 	AddMissingNode(n graph.Node) error
-	Links(q graph.Query) ([]graph.Link, error)
+	HasLink(p graph.Pair) (bool, error)
+	OtherActive(p graph.Pair) (bool, error)
 }
 
 func rowsOf(t change.Things) (rows, error) {
@@ -159,6 +161,9 @@ func (p *Port) Do(ctx context.Context, o people.Order, e people.Ending) (people.
 		return people.Done{}, err
 	}
 	done, err := p.joined.Do(ctx, op, receipt.Change{Action: string(e.Action), Actor: o.Actor, Rule: o.Rule, IDs: ids})
+	if errors.Is(err, operation.ErrReused) {
+		err = fmt.Errorf("%w: %w", people.ErrOtherOrder, err)
+	}
 	return people.Done(done), err
 }
 
@@ -182,25 +187,14 @@ func (p *Port) MayGo(ctx context.Context, person string) error {
 		if err != nil {
 			return err
 		}
-		links, err := tx.Links(graph.Query{Pair: graph.Pair{Kind: platformAdmin, To: p.organisation}})
-		if err != nil {
+		is, err := tx.HasLink(graph.Pair{Kind: platformAdmin, From: person, To: p.organisation})
+		if err != nil || !is {
 			return err
 		}
-		is, others := false, false
-		for _, link := range links {
-			if link.From == person {
-				is = true
-				continue
-			}
-			other, ok, err := tx.Person(link.From)
-			if err != nil {
-				return err
-			}
-			others = others || ok && other.State == people.Active
+		others, err := tx.OtherActive(graph.Pair{Kind: platformAdmin, From: person, To: p.organisation})
+		if err == nil && !others {
+			err = ErrLastAdmin
 		}
-		if is && !others {
-			return ErrLastAdmin
-		}
-		return nil
+		return err
 	})
 }

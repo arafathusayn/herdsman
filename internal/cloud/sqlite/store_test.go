@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -19,6 +21,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/change"
 	"github.com/arafathusayn/herdsman/internal/cloud/graph"
 	"github.com/arafathusayn/herdsman/internal/cloud/operation"
+	"github.com/arafathusayn/herdsman/internal/cloud/people"
 	"github.com/arafathusayn/herdsman/internal/cloud/receipt"
 	"github.com/arafathusayn/herdsman/internal/sqlitefile"
 )
@@ -549,9 +552,28 @@ func TestAnOperationBelongsToItsPersonAndComputer(t *testing.T) {
 	}
 }
 
-// What changes links or purges is reached through change.Actions only.
+// What changes links or purges is reached through change.Actions only, and what lets
+// people in or ends them through the port of people.
 func TestAnOrdinaryWriteCannotRestrict(t *testing.T) {
 	s := team(t)
+	reads := reflect.TypeFor[View]()
+	var writes []string
+	for m := range reflect.TypeFor[Tx]().Methods() {
+		if _, ok := reads.MethodByName(m.Name); !ok {
+			writes = append(writes, m.Name)
+		}
+	}
+	if want := []string{"AddNode", "At", "KeepOperation", "Operation"}; !slices.Equal(writes, want) {
+		t.Errorf("an ordinary write has %q, want %q", writes, want)
+	}
+	for _, port := range []reflect.Type{reflect.TypeFor[people.Tx](), reflect.TypeFor[change.Things]()} {
+		for m := range port.Methods() {
+			_, reading := reads.MethodByName(m.Name)
+			if _, ok := reflect.TypeFor[Tx]().MethodByName(m.Name); ok && !reading {
+				t.Errorf("an ordinary write has %s", m.Name)
+			}
+		}
+	}
 	must(t, s.Write(t.Context(), func(tx Tx) error {
 		if _, ok := any(tx).(change.Things); ok {
 			t.Error("a write can change links without a receipt")

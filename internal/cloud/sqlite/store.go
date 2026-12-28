@@ -155,7 +155,7 @@ func Init(ctx context.Context, path string, o Options) (installation string, err
 		if err != nil {
 			return "", err
 		}
-		err = c.Tx(func(tx sqlitefile.Conn) error {
+		err = whole(c, func(tx sqlitefile.Conn) error {
 			if _, err := tx.Exec("INSERT INTO installation(one, id, epoch, epoch_at, latest_at, ceiling) VALUES (1, ?, ?, ?, ?, ?)",
 				installation, epoch, at, at, o.Limit); err != nil {
 				return err

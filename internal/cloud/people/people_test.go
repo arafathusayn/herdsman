@@ -176,6 +176,29 @@ func TestRenewal(t *testing.T) {
 		w.Refused(w.Confirm(who), people.NoToken)
 		w.Who(elsewhere)
 	})
+	t.Run("a second use ends the family, whatever becomes of the request", func(t *testing.T) {
+		for name, full := range map[string]bool{"it is cancelled behind the commit": false, "it is cancelled and there is no room": true} {
+			w, _ := world(t)
+			start := w.SignIn("ann")
+			next, err := w.Renew(ctx, start.Renewal)
+			w.OK(err)
+			asked, cancel := context.WithCancel(ctx)
+			on := w.Fixture
+			on.Store = &lastWrite{w.Fixture.Store, cancel, full}
+			w.Restart(on)
+			stream, done, err := w.Follow(ctx, w.Who(next))
+			w.OK(err)
+			defer done()
+			_, err = w.Renew(asked, start.Renewal)
+			w.Refused(err, people.Reused)
+			if stream.Err() == nil {
+				t.Errorf("%s: the open answer goes on", name)
+			}
+			w.Restart(w.Fixture)
+			_, err = w.Authenticate(ctx, next.Access)
+			w.Refused(err, people.NoToken)
+		}
+	})
 	t.Run("V11 no token does the work of another", func(t *testing.T) {
 		w, _ := world(t)
 		got := w.SignIn("ann")
@@ -776,6 +799,24 @@ func TestOpenAnswers(t *testing.T) {
 		if stream.Err() == nil {
 			t.Error("it goes on")
 		}
+	})
+}
+
+// lastWrite is a store where the request is cancelled behind its first write. That write
+// is taken back when the store is full.
+type lastWrite struct {
+	people.Store
+	cancel context.CancelFunc
+	full   bool
+}
+
+func (l *lastWrite) Write(ctx context.Context, fn func(context.Context, people.Tx) error) error {
+	defer l.cancel()
+	return l.Store.Write(ctx, func(ctx context.Context, tx people.Tx) error {
+		if err := fn(ctx, tx); err != nil || !l.full {
+			return err
+		}
+		return people.ErrUnavailable
 	})
 }
 

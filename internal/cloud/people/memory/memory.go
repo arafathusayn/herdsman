@@ -56,8 +56,15 @@ type state struct {
 	families     map[string]people.Family
 	credentials  map[people.Digest]people.Credential
 	spent        map[people.Digest]time.Time
-	orders       map[string]people.Done
+	orders       map[string]order
 	notes        []string
+}
+
+// order is what was done for an order, and for whom.
+type order struct {
+	people.Done
+	action people.Action
+	person string
 }
 
 // Read implements people.Store.
@@ -72,20 +79,22 @@ func (s *Store) Restrict(ctx context.Context, fn func(context.Context, people.Tx
 	return s.Write(ctx, fn)
 }
 
-// Do implements people.Changes. The number counts the orders, and none is safe: nothing
-// here outlives the process.
+// Do implements people.Changes. The number counts the orders.
 func (s *Store) Do(ctx context.Context, o people.Order, e people.Ending) (people.Done, error) {
 	tx, ok := ctx.Value(s).(*state)
 	if !ok {
 		return people.Done{}, errors.New("there is no transaction in the context")
 	}
 	name := o.Actor + "\n" + o.Computer + "\n" + o.ID
-	if done, ok := tx.orders[name]; ok {
-		done.Repeated = true
-		return done, nil
+	if before, ok := tx.orders[name]; ok {
+		if before.action != e.Action || before.person != e.Person {
+			return people.Done{}, people.ErrOtherOrder
+		}
+		before.Repeated = true
+		return before.Done, nil
 	}
 	done := people.Done{Number: int64(len(tx.orders)) + 1}
-	tx.orders[name] = done
+	tx.orders[name] = order{done, e.Action, e.Person}
 	return done, e.Apply(tx)
 }
 

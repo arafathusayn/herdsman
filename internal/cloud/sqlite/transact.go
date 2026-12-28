@@ -57,7 +57,7 @@ func (s *Store) Read(ctx context.Context, fn func(View) error) error {
 	defer s.readerEnded()
 	s.reading.Lock()
 	defer s.reading.Unlock()
-	return s.r.Tx(func(c sqlitefile.Conn) error { return fn(View{c: c, s: s}) })
+	return whole(s.r, func(c sqlitefile.Conn) error { return fn(View{c: c, s: s}) })
 }
 
 // readerEnded empties the log that a reader has kept from a purge.
@@ -89,7 +89,7 @@ func (s *Store) write(ctx context.Context, restricts bool, fn func(changeTx) err
 		noReserve = s.folder.fillReserve(s.spare)
 	}
 	run := func() error {
-		return s.w.Tx(func(c sqlitefile.Conn) error {
+		return whole(s.w, func(c sqlitefile.Conn) error {
 			before, err := changes(c)
 			if err != nil {
 				return err
@@ -133,6 +133,43 @@ func (s *Store) write(ctx context.Context, restricts bool, fn func(changeTx) err
 func (s *Store) nextDate(c sqlitefile.Conn) (at int64, err error) {
 	err = c.Query("SELECT latest_at FROM installation", nil, func(r sqlitefile.Row) error { at = r.Int64(0) + 1; return nil })
 	return max(at, s.clock.Now().UnixMilli()), err
+}
+
+// whole runs fn in a transaction that is over with the first error of a statement: every
+// further one gets that error, and the end is a rollback, whatever fn returns.
+func whole(on sqlitefile.Conn, fn func(sqlitefile.Conn) error) error {
+	return on.Tx(func(c sqlitefile.Conn) error {
+		f := &failing{Conn: c}
+		err := fn(f)
+		if f.err != nil && !errors.Is(err, f.err) {
+			err = errors.Join(f.err, err)
+		}
+		return err
+	})
+}
+
+// failing is a connection until its first error.
+type failing struct {
+	sqlitefile.Conn
+	err error
+}
+
+func (f *failing) Exec(query string, args ...any) (n int64, err error) {
+	if f.err == nil {
+		n, f.err = f.Conn.Exec(query, args...)
+	}
+	return n, f.err
+}
+
+func (f *failing) Query(query string, args []any, fn func(sqlitefile.Row) error) error {
+	if f.err != nil {
+		return f.err
+	}
+	// A statement in fn can fail, and fn can pass over it.
+	if err := f.Conn.Query(query, args, fn); f.err == nil {
+		f.err = err
+	}
+	return f.err
 }
 
 // changes counts the rows that the connection has changed since it was opened.

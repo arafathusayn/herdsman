@@ -43,3 +43,7 @@ CREATE TABLE challenge (
   digest BLOB PRIMARY KEY CHECK (length(digest) = 32), until_at INTEGER NOT NULL
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX challenge_until ON challenge(until_at);
+
+-- Open asks which actions the receipts have. The first open of an older file has to do
+-- without this.
+CREATE INDEX receipt_action ON receipt(json_extract(CAST(body AS TEXT), '$.action'));

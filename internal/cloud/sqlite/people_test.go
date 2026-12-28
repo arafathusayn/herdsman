@@ -1,15 +1,21 @@
 package sqlite
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -118,7 +124,7 @@ func (c *signIns) Do(ctx context.Context, o people.Order, e people.Ending) (peop
 
 func (c *signIns) note(ctx context.Context, line string) error {
 	return c.s.Joined().Change(ctx, false, func(tx change.Tx) error {
-		return tx.(changeTx).run("INSERT INTO line(text) VALUES (?)", line)
+		return tx.(peopleTx).run("INSERT INTO line(text) VALUES (?)", line)
 	})
 }
 
@@ -231,12 +237,67 @@ func TestAStoppedEndChangesNothing(t *testing.T) {
 			}
 		})
 	}
-	t.Run("sign out", func(t *testing.T) {
-		site := newSignIns(t)
-		w := site.world(t)
-		have := w.SignIn("ann")
-		stopEverywhere(t, site.s, func() error { return w.SignOut(t.Context(), have.Renewal) })
-	})
+	// The changes of a sign-in itself, which have no receipt.
+	noTokens := func(_ people.Tokens, err error) error { return err }
+	for name, prepare := range map[string]func(*testing.T, *peopletest.World) func() error{
+		"sign out": func(t *testing.T, w *peopletest.World) func() error {
+			have := w.SignIn("ann")
+			return func() error { return w.SignOut(t.Context(), have.Renewal) }
+		},
+		"sign-in of somebody new": func(t *testing.T, w *peopletest.World) func() error {
+			challenge, token := w.Begin("ann")
+			return func() error { return noTokens(w.Exchange(t.Context(), challenge, token)) }
+		},
+		"sign-in of somebody known": func(t *testing.T, w *peopletest.World) func() error {
+			w.SignIn("ann")
+			w.Clock.Add(time.Minute)
+			challenge, token := w.Begin("ann")
+			return func() error { return noTokens(w.Exchange(t.Context(), challenge, token)) }
+		},
+		// Their row is there, so that a family that is written outside would hold.
+		"first admin whose usage came before": func(t *testing.T, w *peopletest.World) func() error {
+			_, err := w.AuthenticateUsage(t.Context(), w.Google.Token(w.Proof("carol", "")))
+			w.OK(err)
+			w.Clock.Add(time.Minute)
+			challenge := w.Challenge()
+			proof := w.Proof("carol", w.Home.Nonce(challenge))
+			proof.Email = peopletest.FirstEmail
+			token := w.Google.Token(proof)
+			return func() error { return noTokens(w.Exchange(t.Context(), challenge, token)) }
+		},
+		"usage of somebody new": func(t *testing.T, w *peopletest.World) func() error {
+			token := w.Google.Token(w.Proof("ann", ""))
+			return func() error { _, err := w.AuthenticateUsage(t.Context(), token); return err }
+		},
+		"renewal": func(t *testing.T, w *peopletest.World) func() error {
+			have := w.SignIn("ann")
+			return func() error { return noTokens(w.Renew(t.Context(), have.Renewal)) }
+		},
+		"extension": func(t *testing.T, w *peopletest.World) func() error {
+			have := w.SignIn("ann")
+			w.Clock.Add(time.Minute)
+			token := w.Google.Token(w.Proof("ann", ""))
+			return func() error { return noTokens(w.Extend(t.Context(), have.Renewal, token)) }
+		},
+		"renewal with a used token": func(t *testing.T, w *peopletest.World) func() error {
+			have := w.SignIn("ann")
+			_, err := w.Renew(t.Context(), have.Renewal)
+			w.OK(err)
+			return func() error {
+				_, err := w.Renew(t.Context(), have.Renewal)
+				if people.ReasonOf(err) == people.Reused {
+					return nil
+				}
+				return err
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			site := newSignIns(t)
+			do := prepare(t, site.world(t))
+			t.Logf("stopped at %d steps", stopEverywhere(t, site.s, do))
+		})
+	}
 }
 
 // killer stops the whole process at a step.
@@ -288,12 +349,20 @@ func TestPeopleChild(t *testing.T) {
 		fmt.Println("refused:", errors.Is(err, ErrInUse))
 		return
 	}
+	stolen := os.Getenv("HERDSMAN_PEOPLE_STOLEN") != ""
 	step, err := strconv.Atoi(os.Getenv("HERDSMAN_PEOPLE_STEP"))
 	must(t, err)
 	site := &signIns{t: t, path: path, clock: &siteClock{func() time.Time { return at(1) }}}
 	w := site.world(t)
 	real := site.s.w
 	site.s.w = killer{real, &step}
+	if stolen { // person is a renewal token that was used before
+		_, err := w.Renew(t.Context(), person)
+		site.s.w = real
+		fmt.Println("reason:", people.ReasonOf(err))
+		site.close()
+		return
+	}
 	done, err := w.Service.Remove(t.Context(), w.Order(), person)
 	site.s.w = real
 	w.OK(err)
@@ -362,6 +431,43 @@ func TestAKilledRemovalIsWholeOrNothing(t *testing.T) {
 	}
 }
 
+func TestAKilledRenewalOfAStolenTokenEndsTheSignInWithItsDecision(t *testing.T) {
+	site := newSignIns(t)
+	w := site.world(t)
+	start := w.SignIn("ann")
+	_, err := w.Renew(t.Context(), start.Renewal)
+	w.OK(err)
+	state := func() string {
+		site.reopen()
+		return dump(t, site.s.w)
+	}
+	before, late := state(), 0
+	for step := 1; step < 100; step++ {
+		site.close()
+		site.s = nil
+		c := peopleChild(site.path, start.Renewal, step)
+		c.Env = append(c.Env, "HERDSMAN_PEOPLE_STOLEN=yes")
+		out, err := c.CombinedOutput()
+		if now := state(); now != before {
+			late++
+			if families := site.list("SELECT id FROM family"); len(families) != 0 {
+				t.Fatalf("step %d: something was written, and the sign-in goes on", step)
+			}
+		}
+		if err == nil {
+			// The token is gone with its sign-in, which an earlier process has ended.
+			if !strings.Contains(string(out), "reason: "+string(people.NoToken)) || late < 2 {
+				t.Errorf("%d times behind the commit\n%s", late, out)
+			}
+			return
+		}
+		if !killed(err) {
+			t.Fatalf("step %d: %v\n%s", step, err, out)
+		}
+	}
+	t.Error("it never ended")
+}
+
 // The receipts alone bring an empty installation to the same people, blocks, rights and
 // first admin. That is what a restore of an older copy needs.
 func TestTheReceiptsAreEnoughToDoItAgain(t *testing.T) {
@@ -395,7 +501,7 @@ func TestTheReceiptsAreEnoughToDoItAgain(t *testing.T) {
 		}
 		for _, r := range rs {
 			c := r.Change
-			if err := all[c.Action].Apply(tx, &c); err != nil {
+			if err := all[c.Action].Apply(peopleTx{tx}, &c); err != nil {
 				return fmt.Errorf("%s: %w", c.Action, err)
 			}
 		}
@@ -569,6 +675,16 @@ func TestTheFirstAdminAndTheLast(t *testing.T) {
 	if err := w.Remove(t.Context(), second); !errors.Is(err, peoplechange.ErrLastAdmin) {
 		t.Errorf("the last admin goes: %v", err)
 	}
+	// A right that somebody gave to the removed one by mistake makes no admin.
+	w.OK(site.s.Write(t.Context(), func(tx Tx) error {
+		return changeTx{tx}.AddLink("l3", graph.Pair{Kind: "platform_admin_of", From: first, To: home})
+	}))
+	if err := w.Remove(t.Context(), second); !errors.Is(err, peoplechange.ErrLastAdmin) {
+		t.Errorf("only a removed admin would stay: %v", err)
+	}
+	w.OK(site.s.write(t.Context(), true, func(tx changeTx) error {
+		return tx.EndLink(graph.Pair{Kind: "platform_admin_of", From: first, To: home})
+	}))
 	// The role does not come back with the person, and nobody becomes the first one again.
 	w.OK(w.Purge(t.Context(), first))
 	if got := site.list("SELECT person FROM first_admin"); !slices.Equal(got, []string{first}) {
@@ -580,6 +696,158 @@ func TestTheFirstAdminAndTheLast(t *testing.T) {
 	if got := admins(); !slices.Equal(got, []string{second}) {
 		t.Errorf("admins: %q", got)
 	}
+}
+
+func TestTwoAdminsWhoRemoveEachOther(t *testing.T) {
+	for range 10 {
+		site := newSignIns(t)
+		w := site.world(t)
+		ids := []string{w.Who(signInFirst(t, w, "first")).Person(), w.Who(w.SignIn("second")).Person()}
+		w.OK(site.s.Write(t.Context(), func(tx Tx) error {
+			return changeTx{tx}.AddLink("l2", graph.Pair{Kind: "platform_admin_of", From: ids[1], To: home})
+		}))
+		asked := make(chan struct{}, 2)
+		var inside atomic.Int32
+		errs, all := make([]error, 2), sync.WaitGroup{}
+		for i := range errs {
+			order := w.Order()
+			order.Allowed = func(context.Context) error {
+				if inside.Add(1) == 1 {
+					// The other one has asked too, and waits for the end of this one.
+					<-asked
+					<-asked
+					time.Sleep(5 * time.Millisecond)
+				}
+				return nil
+			}
+			all.Go(func() {
+				asked <- struct{}{}
+				_, errs[i] = w.Service.Remove(t.Context(), order, ids[i])
+			})
+		}
+		all.Wait()
+		if (errs[0] == nil) == (errs[1] == nil) || !errors.Is(errors.Join(errs...), peoplechange.ErrLastAdmin) {
+			t.Fatalf("both or none: %v", errs)
+		}
+		stays := ids[0]
+		if errs[0] == nil {
+			stays = ids[1]
+		}
+		if got := site.list("SELECT src FROM link WHERE kind = 'platform_admin_of' AND to_at IS NULL"); !slices.Equal(got, []string{stays}) {
+			t.Fatalf("admins %q, want %s", got, stays)
+		}
+		if got := site.list("SELECT id FROM person p WHERE NOT EXISTS (SELECT 1 FROM blocked b WHERE b.subject = p.subject)"); !slices.Equal(got, []string{stays}) {
+			t.Fatalf("active %q, want %s", got, stays)
+		}
+	}
+}
+
+func TestManyFirstAdminsAtOnce(t *testing.T) {
+	site := newSignIns(t)
+	w := site.world(t)
+	errs, all, begin := make([]error, 6), sync.WaitGroup{}, make(chan struct{})
+	for i := range errs {
+		challenge := w.Challenge()
+		proof := w.Proof(fmt.Sprint("admin", i), w.Home.Nonce(challenge))
+		proof.Email = peopletest.FirstEmail
+		token := w.Google.Token(proof)
+		all.Go(func() { <-begin; _, errs[i] = w.Exchange(t.Context(), challenge, token) })
+	}
+	close(begin)
+	all.Wait()
+	w.OK(errors.Join(errs...))
+	first := site.list("SELECT person FROM first_admin")
+	if len(first) != 1 || len(site.list("SELECT id FROM person")) != len(errs) {
+		t.Errorf("first admin %q", first)
+	}
+	for _, q := range []string{"SELECT src FROM link WHERE kind = 'platform_admin_of'", "SELECT actor FROM audit WHERE action = 'person.first_admin'"} {
+		if got := site.list(q); !slices.Equal(got, first) {
+			t.Errorf("%s: %q, want %q", q, got, first)
+		}
+	}
+}
+
+// Who else is an admin costs one question, however many there are.
+func TestARemovalDoesNotReadAllAdmins(t *testing.T) {
+	site := newSignIns(t)
+	w := site.world(t)
+	admin := w.Who(signInFirst(t, w, "first")).Person()
+	member := w.Who(w.SignIn("member")).Person()
+	steps := func(person string) (n int) {
+		real := site.s.w
+		site.s.w = flaky{Conn: real, count: &n}
+		defer func() { site.s.w = real }()
+		err := site.Write(t.Context(), func(ctx context.Context, _ people.Tx) error { return site.port.MayGo(ctx, person) })
+		if err != nil && (person == member || !errors.Is(err, peoplechange.ErrLastAdmin)) {
+			t.Error(err)
+		}
+		return n
+	}
+	add := func(n int) {
+		for range n {
+			id := w.Who(w.SignIn(fmt.Sprint("a", w.Order().ID))).Person()
+			w.OK(site.s.Write(t.Context(), func(tx Tx) error {
+				return changeTx{tx}.AddLink("l"+id, graph.Pair{Kind: "platform_admin_of", From: id, To: home})
+			}))
+		}
+	}
+	one := steps(member)
+	add(1)
+	two := steps(admin)
+	add(30)
+	if many := steps(member); many != one {
+		t.Errorf("a member: %d steps with one admin, %d with many", one, many)
+	}
+	if many := steps(admin); many != two {
+		t.Errorf("an admin: %d steps with two admins, %d with many", two, many)
+	}
+}
+
+// The file was made by the store before it had people, with a link that holds, one that
+// ended, and the receipt of a removal.
+func TestAFileFromBeforeThePeople(t *testing.T) {
+	const installation = "cloud_tcypc7tbecp4mc32hl6grgcoby"
+	packed, err := os.Open("testdata/cloud-v1.db.gz")
+	must(t, err)
+	defer packed.Close()
+	unpacked, err := gzip.NewReader(packed)
+	must(t, err)
+	old, err := io.ReadAll(unpacked)
+	must(t, err)
+	site := &signIns{t: t, path: t.TempDir(), clock: &siteClock{func() time.Time { return at(5) }}}
+	f := folder(site.path)
+	must(t, os.Mkdir(filepath.Dir(f.db()), 0o700))
+	must(t, os.WriteFile(f.db(), old, 0o600))
+	must(t, f.writeMarker(installation))
+
+	without := peopleOptions(t, site.clock)
+	without.Actions = nil
+	if _, err := Open(t.Context(), site.path, without); !errors.Is(err, change.ErrUnknownAction) {
+		t.Errorf("without the actions of people: %v", err)
+	}
+	if now, err := os.ReadFile(f.db()); err != nil || !bytes.Equal(now, old) {
+		t.Errorf("a refusal changed the file (%v)", err)
+	}
+	w := site.world(t)
+	t.Cleanup(site.close)
+	if got := site.list("SELECT src FROM link WHERE to_at IS NULL"); !slices.Equal(got, []string{"bob"}) {
+		t.Errorf("links of %q", got)
+	}
+	plan := func(s *Store) (steps string) {
+		must(t, s.w.Query("EXPLAIN QUERY PLAN "+qActions, nil, func(r sqlitefile.Row) error { steps += r.Text(3) + "\n"; return nil }))
+		return steps
+	}
+	fresh := newSignIns(t)
+	fresh.reopen()
+	if got := plan(site.s); got != plan(fresh.s) || strings.Count(got, "receipt_action") != 2 {
+		t.Errorf("the plan in an older file:\n%s", got)
+	}
+	schema := "SELECT COALESCE(sql, name) FROM sqlite_schema ORDER BY type, name"
+	if got, want := site.list(schema), fresh.list(schema); !slices.Equal(got, want) {
+		t.Errorf("the older file has another schema:\n%q\n%q", got, want)
+	}
+	signInFirst(t, w, "first")
+	w.OK(w.Remove(t.Context(), w.Who(w.SignIn("ann")).Person()))
 }
 
 func TestARepeatedOrderEndsNothingNew(t *testing.T) {
@@ -597,7 +865,7 @@ func TestARepeatedOrderEndsNothingNew(t *testing.T) {
 		t.Errorf("%+v, %+v, %q", first, again, site.notes())
 	}
 	w.Who(have)
-	if _, err := w.Service.Remove(t.Context(), order, id); err == nil {
+	if _, err := w.Service.Remove(t.Context(), order, id); !errors.Is(err, people.ErrOtherOrder) {
 		t.Error("one order did two things")
 	}
 	no := errors.New("not allowed")
@@ -651,7 +919,7 @@ func TestAJoinedChangeIsPartOfItsTransaction(t *testing.T) {
 	site := newSignIns(t)
 	site.reopen()
 	node := func(id string) func(change.Tx) error {
-		return func(tx change.Tx) error { return tx.(changeTx).AddNode(graph.Node{ID: id, Kind: "project"}) }
+		return func(tx change.Tx) error { return tx.(peopleTx).AddNode(graph.Node{ID: id, Kind: "project"}) }
 	}
 	join := site.s.Joined()
 	if err := join.Change(t.Context(), false, node("p1")); !errors.Is(err, ErrOutside) {
@@ -683,26 +951,30 @@ func TestWhatThePeopleRefuse(t *testing.T) {
 	site := newSignIns(t)
 	w := site.world(t)
 	id := w.Who(w.SignIn("ann")).Person()
-	try := func(fn func(Tx) error) error { return site.s.Write(t.Context(), fn) }
+	try := func(fn func(people.Tx) error) error {
+		return site.Write(t.Context(), func(_ context.Context, tx people.Tx) error { return fn(tx) })
+	}
 	eve := people.Person{ID: "p9", Identity: people.Identity{Issuer: "i", Subject: "eve"}, State: people.Active, Added: at(2)}
-	must(t, try(func(tx Tx) error { return changeTx{tx}.Block("i", "eve") }))
-	if err := try(func(tx Tx) error { return tx.SavePerson(eve) }); !errors.Is(err, graph.ErrNotAllowed) {
+	must(t, site.s.write(t.Context(), true, func(tx changeTx) error { return tx.Block("i", "eve") }))
+	if err := try(func(tx people.Tx) error { return tx.SavePerson(eve) }); !errors.Is(err, graph.ErrNotAllowed) {
 		t.Errorf("a blocked identity comes in as a new person: %v", err)
 	}
-	if err := try(func(tx Tx) error {
+	if err := try(func(tx people.Tx) error {
 		p, _, err := tx.Person(id)
 		p.Subject = "somebody"
 		return errors.Join(err, tx.SavePerson(p))
 	}); err == nil {
 		t.Error("a person gets another identity")
 	}
-	if err := try(func(tx Tx) error { return tx.SaveCredential(people.Credential{Family: "none", Kind: people.Access}) }); !errors.Is(err, graph.ErrUnknown) {
+	if err := try(func(tx people.Tx) error {
+		return tx.SaveCredential(people.Credential{Family: "none", Kind: people.Access})
+	}); !errors.Is(err, graph.ErrUnknown) {
 		t.Errorf("a token without a sign-in: %v", err)
 	}
-	if try(func(tx Tx) error { return errors.Join(tx.SetFirstAdmin(id), tx.SetFirstAdmin(id)) }) == nil {
+	if try(func(tx people.Tx) error { return errors.Join(tx.SetFirstAdmin(id), tx.SetFirstAdmin(id)) }) == nil {
 		t.Error("the first admin is made twice")
 	}
-	if try(func(tx Tx) error { return tx.SetFirstAdmin("nobody") }) == nil {
+	if try(func(tx people.Tx) error { return tx.SetFirstAdmin("nobody") }) == nil {
 		t.Error("nobody is the first admin")
 	}
 }
@@ -769,7 +1041,7 @@ func TestEveryQuestionHasAnIndex(t *testing.T) {
 	site := newSignIns(t)
 	site.reopen()
 	queries := map[string]string{
-		"qInstallation": qInstallation, "qPersonByID": qPersonByID, "qPersonByIdentity": qPersonByIdentity,
+		"qInstallation": qInstallation, "qPersonByID": qPersonByID, "qPersonByIdentity": qPersonByIdentity, "qHasLink": qHasLink, "qOtherActive": qOtherActive,
 		"qFamily": qFamily, "qCredential": qCredential, "qAddNode": qAddNode, "qSavePerson": qSavePerson, "qUnblock": qUnblock,
 		"qSetFirstAdmin": qSetFirstAdmin, "qSaveFamily": qSaveFamily, "qSaveCredential": qSaveCredential, "qEndFamily": qEndFamily,
 		"qEndFamilies": qEndFamilies, "qSpend": qSpend, "qForgetFamilies": qForgetFamilies, "qForgetCredentials": qForgetCredentials,

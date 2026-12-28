@@ -190,6 +190,8 @@ var (
 	ErrNoPerson = errors.New("there is no such person")
 	// ErrNotRemoved says that a person has to be removed first.
 	ErrNotRemoved = errors.New("the person has to be removed first")
+	// ErrOtherOrder says that the id of an order was used for something else.
+	ErrOtherOrder = errors.New("the id of this order was used for another one")
 )
 
 // Subject is somebody who was let in, for one request. Only this package makes one, and

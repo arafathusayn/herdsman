@@ -60,7 +60,8 @@ type Tx interface {
 // transaction of the change and with its context.
 type Changes interface {
 	// Do calls Apply of the ending in this transaction, and writes there who did it. It
-	// does nothing if the same order was done before.
+	// does nothing if the same order was done before, and gives ErrOtherOrder if its id
+	// was used for another action or another person.
 	Do(ctx context.Context, o Order, e Ending) (Done, error)
 }
 

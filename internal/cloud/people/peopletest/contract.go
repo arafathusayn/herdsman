@@ -278,6 +278,15 @@ func Contract(t *testing.T, open Open) {
 		if err != nil || !again.Repeated || again.Number != first.Number || person().Generation != 1 {
 			t.Error("the same order was done twice", again, err, person())
 		}
+		// The same id for something else is a mistake, and nobody may take it for done.
+		other, whom := remove, remove
+		other.Action = people.DoEndAccess
+		whom.Person, whom.Identity = bob.ID, bob.Identity
+		for _, e := range []people.Ending{other, whom} {
+			if done, err := do(order, e, nil); !errors.Is(err, people.ErrOtherOrder) || done != (people.Done{}) || person().Generation != 1 || left(t, reopen().Store) != "f3 4 " {
+				t.Errorf("%s of %s with a used id: %+v, %v", e.Action, e.Person, done, err)
+			}
+		}
 		order.ID = "order-2"
 		back := remove
 		back.Action = people.DoTakeBack
@@ -529,6 +538,21 @@ func faults(t *testing.T, open Open) {
 			start := w.SignIn("ann")
 			return func() error { return noTokens(w.Renew(ctx, start.Renewal)) }, func() { w.Who(start) }
 		}},
+		"a renewal token used twice": {5, nil, func(w *World) (func() error, func()) {
+			start := w.SignIn("ann")
+			next, err := w.Renew(ctx, start.Renewal)
+			w.OK(err)
+			return func() error {
+				err := noTokens(w.Renew(ctx, start.Renewal))
+				if people.ReasonOf(err) != people.Reused {
+					return errors.Join(err, wantReused(err))
+				}
+				if _, err := w.Authenticate(ctx, next.Access); err == nil {
+					t.Error("the sign-in goes on")
+				}
+				return nil
+			}, func() { w.Who(next) }
+		}},
 		"extend": {8, nil, func(w *World) (func() error, func()) {
 			start := w.SignIn("ann")
 			w.Clock.Add(time.Hour)
@@ -643,6 +667,14 @@ func noSubject(got people.Subject, err error) error {
 		return errors.New("a subject came with an error")
 	}
 	return err
+}
+
+// wantReused is an error where a second use was let through.
+func wantReused(err error) error {
+	if err == nil {
+		return errors.New("a renewal token worked twice")
+	}
+	return nil
 }
 
 func noTokens(got people.Tokens, err error) error {
