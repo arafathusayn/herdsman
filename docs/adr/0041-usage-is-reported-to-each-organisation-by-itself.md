@@ -24,4 +24,4 @@ A sign-in that ended, or that is for other settings than the present ones, stops
 
 An address that is removed from an organisation loses its queue. The other addresses keep theirs.
 
-An organisation that is removed from the settings gets nothing more, and its queues are deleted. They stay while the settings file is missing or cannot be read, because that says nothing about the organisation. Its sign-in stays on the machine until `herdsman auth logout --org <name>`.
+An organisation that is removed from the settings gets nothing more, and its queues are deleted. They stay while there is no settings file, or while it cannot be read or is a link to nothing, because that says nothing about the organisation. Its sign-in stays on the machine until `herdsman auth logout --org <name>`.

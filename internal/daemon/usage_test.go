@@ -20,6 +20,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/usage/outbox"
 	"github.com/arafathusayn/herdsman/internal/usage/receiver"
 	"github.com/arafathusayn/herdsman/internal/usage/usagetest"
+	"github.com/arafathusayn/herdsman/sdk/config"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 )
 
@@ -576,23 +577,41 @@ func TestUsageQueuesFollowTheSettings(t *testing.T) {
 	want("removed and back", "https://a.example", 0, 0)
 }
 
-// Only a file that can be read says that an organisation is gone.
+// Only a file that can be read says that an organisation is gone. The daemon names
+// no folder, so the environment does.
 func TestConfiguredUsageKnowsAMissingFile(t *testing.T) {
-	dir, target := t.TempDir(), filepath.Join(t.TempDir(), "mine.toml")
-	read := configuredUsage(dir, nil)
-	if got, err := read(); got != nil || err != nil {
-		t.Errorf("no file: %v, %v", got, err)
+	home, target := t.TempDir(), filepath.Join(t.TempDir(), "mine.toml")
+	environ := []string{"HOME=" + home}
+	dir := config.UserDir(environ)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
 	}
+	t.Chdir(t.TempDir())
+	if err := os.Symlink(target, "config.toml"); err != nil { // It is nobody's settings.
+		t.Fatal(err)
+	}
+	second := filepath.Join(t.TempDir(), "second.toml")
+	for _, path := range []string{second, target} {
+		if err := os.WriteFile(path, []byte("[teardown]\ngrace = 5\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	alone, both := configuredUsage("", environ), configuredUsage("", append(environ, "HERDSMAN_CONFIG="+second))
+	want := func(when string, read func() (*configv1.Usage, error), there, fails bool) {
+		t.Helper()
+		if got, err := read(); (got != nil) != there || (err != nil) != fails {
+			t.Errorf("%s: %v, %v", when, got, err)
+		}
+	}
+	want("no file", alone, false, false)
+	want("only the second file", both, true, false)
 	if err := os.Symlink(target, filepath.Join(dir, "config.toml")); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := read(); err == nil {
-		t.Errorf("a link to nothing: %v", got)
-	}
-	if err := os.WriteFile(target, []byte("[teardown]\ngrace = 5\n"), 0o600); err != nil {
+	want("a file without the section", alone, true, false)
+	if err := os.Remove(target); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := read(); got == nil || err != nil {
-		t.Errorf("a file without the section: %v, %v", got, err)
-	}
+	want("a link to nothing", alone, false, true)
+	want("a link to nothing and a second file", both, false, true)
 }
