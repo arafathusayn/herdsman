@@ -340,6 +340,15 @@ func (p *Policy) NeedsReceipt(a Action) bool {
 	return r != nil && r.receipt
 }
 
+// Known says whether an action is in the table.
+func (p *Policy) Known(action string) bool { return p.row(Action(action)) != nil }
+
+// ForLastAdmin says whether a decision refused an action because the Cloud would have no
+// Platform Admin after it. It is not for everybody to know.
+func (p *Policy) ForLastAdmin(d Decision) bool {
+	return !d.Allow && slices.ContainsFunc(p.forbids, func(f forbid) bool { return f.when == lastPlatformAdmin && f.name == d.Rule })
+}
+
 func (p *Policy) checkRow(r row) error {
 	lacks := func(fact Fact, asks bool) bool { return asks && !slices.Contains(p.needs[r.on], fact) }
 	never, usageToken := p.forbidden(r.action, always), slices.Contains(r.channels, UsageToken)

@@ -1,0 +1,74 @@
+package rpc
+
+import (
+	"context"
+
+	"github.com/arafathusayn/herdsman/internal/cloud/guard"
+	"github.com/arafathusayn/herdsman/internal/cloud/people"
+	cloudv1beta1 "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1"
+)
+
+// sessions has the calls of a sign-in. Extend is not served yet: after 24 hours a person
+// signs in again.
+func sessions(o Options) []guard.Route {
+	const service = cloudv1beta1.SessionServiceName
+	return []guard.Route{
+		serve(o, cloudv1beta1.DiscoveryServiceName, "Describe", func(context.Context, people.Subject, *cloudv1beta1.DescribeRequest) (*cloudv1beta1.DescribeResponse, error) {
+			a := o.About
+			return &cloudv1beta1.DescribeResponse{
+				InstallationId: a.Installation, Address: a.Address, Version: a.Version,
+				SignIn: &cloudv1beta1.SignInSettings{Issuer: a.Issuer, ClientId: a.ClientID, Domain: a.Domain},
+			}, nil
+		}),
+		serve(o, service, "BeginSignIn", func(context.Context, people.Subject, *cloudv1beta1.BeginSignInRequest) (*cloudv1beta1.BeginSignInResponse, error) {
+			challenge, err := o.SignIns.Challenge()
+			return &cloudv1beta1.BeginSignInResponse{Challenge: challenge}, err
+		}),
+		serve(o, service, "Exchange", o.exchange),
+		serve(o, service, "Renew", func(ctx context.Context, _ people.Subject, req *cloudv1beta1.RenewRequest) (*cloudv1beta1.RenewResponse, error) {
+			tokens, err := o.SignIns.Renew(ctx, req.GetRenewalToken())
+			return &cloudv1beta1.RenewResponse{Tokens: tokensOf(tokens)}, err
+		}),
+		serve(o, service, "SignOut", func(ctx context.Context, _ people.Subject, req *cloudv1beta1.SignOutRequest) (*cloudv1beta1.SignOutResponse, error) {
+			return &cloudv1beta1.SignOutResponse{}, o.SignIns.SignOut(ctx, req.GetRenewalToken())
+		}),
+		serve(o, service, "WhoAmI", func(ctx context.Context, who people.Subject, _ *cloudv1beta1.WhoAmIRequest) (*cloudv1beta1.WhoAmIResponse, error) {
+			me, err := o.People.WhoAmI(ctx, who)
+			return &cloudv1beta1.WhoAmIResponse{Person: personOf(me.Person, &me.PlatformAdmin), SessionEndsAtMs: me.Ends.UnixMilli(), ServerTimeMs: me.Now.UnixMilli()}, err
+		}),
+	}
+}
+
+// exchange also says who signed in, which is asked like any other question of that person.
+// When there is no answer to it, the session that nobody heard of ends again.
+func (o Options) exchange(ctx context.Context, _ people.Subject, req *cloudv1beta1.ExchangeRequest) (*cloudv1beta1.ExchangeResponse, error) {
+	tokens, err := o.SignIns.Exchange(ctx, req.GetChallenge(), req.GetIdToken(), req.GetComputerId())
+	if err != nil {
+		return nil, err
+	}
+	person, err := o.personWith(ctx, tokens.Access)
+	if err != nil {
+		if failed := o.SignIns.SignOut(context.WithoutCancel(ctx), tokens.Renewal); failed != nil {
+			o.Trouble(failed)
+		}
+		return nil, err
+	}
+	return &cloudv1beta1.ExchangeResponse{Tokens: tokensOf(tokens), Person: person}, nil
+}
+
+func (o Options) personWith(ctx context.Context, access string) (*cloudv1beta1.Person, error) {
+	who, err := o.SignIns.Authenticate(ctx, access)
+	if err != nil {
+		return nil, err
+	}
+	me, err := o.People.WhoAmI(ctx, who)
+	return personOf(me.Person, &me.PlatformAdmin), err
+}
+
+func tokensOf(t people.Tokens) *cloudv1beta1.Tokens {
+	return &cloudv1beta1.Tokens{
+		AccessToken: t.Access, AccessEndsAtMs: t.AccessExpires.UnixMilli(),
+		RenewalToken: t.Renewal, SessionEndsAtMs: t.Mark.UnixMilli(),
+		ServerTimeMs: t.Given.UnixMilli(),
+	}
+}

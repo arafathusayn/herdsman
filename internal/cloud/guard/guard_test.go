@@ -254,6 +254,43 @@ func (f failing) AuthenticateUsage(ctx context.Context, s string) (people.Subjec
 	return f.Authenticate(ctx, s)
 }
 
+// A surface can have a form for its refusals. The status and the headers stay ours.
+func TestARouteWritesItsRefusals(t *testing.T) {
+	in := route("/form", guard.SignedIn("project.read"), hello)
+	broken := route("/broken", guard.Open("a test"), func(http.ResponseWriter, *http.Request, people.Subject) { panic("x") })
+	in.Refuse = func(w http.ResponseWriter, status int) { w.WriteHeader(status); _, _ = io.WriteString(w, "form") }
+	broken.Refuse = in.Refuse
+	c := newCloud(t, in, broken)
+	access, _ := c.signIn(t)
+	check := func(path, token string, status int, header string) {
+		t.Helper()
+		w := c.get(path, "Bearer "+token)
+		if w.Code != status || w.Body.String() != "form" || w.Header().Get(header) == "" {
+			t.Errorf("%s: %d %q %v", path, w.Code, w.Body, w.Header())
+		}
+	}
+	check("/form", "x", 401, "WWW-Authenticate")
+	check("/broken", "", 503, "Retry-After")
+	if w := c.get("/in", "Bearer x"); w.Code != 401 || w.Body.String() != "sign in again\n" {
+		t.Errorf("without a form: %d %q", w.Code, w.Body)
+	}
+	c.Clock.Correct(2 * people.Tolerance)
+	check("/form", access, 503, "Retry-After")
+}
+
+func TestTheGuardKnowsTheActionsOfTheTable(t *testing.T) {
+	table, err := guard.Table()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for action, want := range map[string]bool{"person.read": true, "person.fly": false} {
+		_, err := guard.New(guard.Options{SignIns: failing{}, Rights: table, Log: slog.New(slog.DiscardHandler)}, route("/x", guard.SignedIn(action), hello))
+		if (err == nil) != want {
+			t.Errorf("%s: %v", action, err)
+		}
+	}
+}
+
 // When an answer has begun, only a cut shows that it is not whole.
 func TestAPanicInAnAnswerCutsIt(t *testing.T) {
 	c := newCloud(t, route("/half", guard.Open("a test"), func(w http.ResponseWriter, _ *http.Request, _ people.Subject) {

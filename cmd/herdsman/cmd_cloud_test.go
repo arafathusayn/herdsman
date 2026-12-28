@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/cloud/adapter/googleid"
+	"github.com/arafathusayn/herdsman/internal/cloud/adapter/systemclock"
 	"github.com/arafathusayn/herdsman/internal/cloud/installation"
 	"github.com/arafathusayn/herdsman/internal/cloud/server"
 )
@@ -24,14 +26,39 @@ import (
 // Every route of the Cloud and its rule. This list is written by hand: a new route has to
 // be added here, where a reviewer sees who may call it.
 func TestTheRoutesOfTheCloud(t *testing.T) {
-	log := slog.New(slog.DiscardHandler)
-	g, err := cloudGuard(server.NewHealth(nil, log), log)
+	folder, clock := installation.Folder(filepath.Join(t.TempDir(), "cloud")), systemclock.Clock{}
+	path, _ := receiptKey(t)
+	key := installation.Key{File: path}
+	settings := installation.Settings{Address: "https://cloud.example.org", ClientID: "1-a.apps.googleusercontent.com", Domain: "example.org", FirstAdmin: "ada@example.org"}
+	if _, err := folder.Make(t.Context(), settings, key, cloudStore(clock)); err != nil {
+		t.Fatal(err)
+	}
+	settings, store, err := folder.Open(t.Context(), key, cloudStore(clock))
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer store.Close()
+	log := slog.New(slog.DiscardHandler)
+	g, err := cloudGuard(t.Context(), settings, store, clock, googleid.NewKeys(nil, clock.Now), server.NewHealth(nil, log), log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const call, proof = "POST /rpc/herdsman.cloud.v1beta1.", "open: what the call takes is the proof itself"
 	want := map[string]string{
 		"GET /healthz": "open: a host asks whether the process answers",
 		"GET /readyz":  "open: a host asks whether to send requests here",
+
+		call + "DiscoveryService/Describe":    "open: a computer asks which Cloud this is before anybody signs in",
+		call + "SessionService/BeginSignIn":   proof,
+		call + "SessionService/Exchange":      proof,
+		call + "SessionService/Renew":         proof,
+		call + "SessionService/SignOut":       proof,
+		call + "SessionService/WhoAmI":        "signed in: person.read, rights.read",
+		call + "PeopleService/ListPeople":     "signed in: person.read, rights.read",
+		call + "PeopleService/EndAccess":      "signed in: person.end_access",
+		call + "PeopleService/RemovePerson":   "signed in: person.remove",
+		call + "PeopleService/TakeBackPerson": "signed in: person.restore",
+		call + "PeopleService/PurgePerson":    "signed in: person.purge",
 	}
 	if got := g.Rules(); !maps.Equal(got, want) {
 		t.Errorf("the routes are %v, want %v", got, want)
@@ -64,6 +91,7 @@ func TestCloudRefusesABadCall(t *testing.T) {
 		"no verb":          {nil, "usage: herdsman cloud init"},
 		"unknown verb":     {[]string{"fly"}, "usage: herdsman cloud init"},
 		"no folder":        {[]string{"serve", "--receipt-key-file", key}, "--folder is needed"},
+		"no file":          {append([]string{"export"}, whole...), "--out is needed"},
 		"no key":           {[]string{"serve", "--folder", folder}, "one of --receipt-key-file and --receipt-key-fd"},
 		"standard input":   {[]string{"serve", "--folder", folder, "--receipt-key-fd", "0"}, "a number from 3 on"},
 		"standard error":   {[]string{"init", "--folder", folder, "--receipt-key-fd", "2"}, "a number from 3 on"},
@@ -206,7 +234,7 @@ func TestTheRealProgramServesAnInstallation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	for _, want := range []string{"beta", "There is no backup", "Nothing runs yet"} {
+	for _, want := range []string{"beta", "There is no backup", "herdsman cloud export --folder", "while the server is stopped", "Nothing runs yet"} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("init does not say %q:\n%s", want, out)
 		}
@@ -218,8 +246,20 @@ func TestTheRealProgramServesAnInstallation(t *testing.T) {
 		t.Errorf("a second init: %v\n%s", err, out)
 	}
 
+	export := append(append([]string{"cloud", "export"}, where...), "--out", filepath.Join(t.TempDir(), "definitions.json"))
+	if out, err := exec.Command(program, export...).CombinedOutput(); err != nil || !strings.Contains(string(out), "not a backup") {
+		t.Errorf("export: %v\n%s", err, out)
+	}
+	if out, err := exec.Command(program, export...).CombinedOutput(); err == nil || !strings.Contains(string(out), "there already") {
+		t.Errorf("a second export to the same file: %v\n%s", err, out)
+	}
+
 	for _, signal := range []os.Signal{syscall.SIGTERM, os.Interrupt} {
 		r := startCloud(t, program, where...)
+		beside := append(append([]string{"cloud", "export"}, where...), "--out", filepath.Join(t.TempDir(), "beside.json"))
+		if out, err := exec.Command(program, beside...).CombinedOutput(); err == nil || !strings.Contains(string(out), "stop it first") {
+			t.Errorf("an export beside the server: %v\n%s", err, out)
+		}
 		for path, want := range map[string]string{"/healthz": "ok\n", "/readyz": "ok\n"} {
 			if code, body := r.get(t, path); code != 200 || body != want {
 				t.Errorf("%s: %d %q", path, code, body)

@@ -1,0 +1,226 @@
+package rpc_test
+
+import (
+	"bytes"
+	"context"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/arafathusayn/herdsman/internal/cloud/adapter/kinds"
+	"github.com/arafathusayn/herdsman/internal/cloud/adapter/peoplechange"
+	"github.com/arafathusayn/herdsman/internal/cloud/audit"
+	"github.com/arafathusayn/herdsman/internal/cloud/directory"
+	"github.com/arafathusayn/herdsman/internal/cloud/graph"
+	"github.com/arafathusayn/herdsman/internal/cloud/guard"
+	"github.com/arafathusayn/herdsman/internal/cloud/ontology"
+	"github.com/arafathusayn/herdsman/internal/cloud/operation"
+	"github.com/arafathusayn/herdsman/internal/cloud/people"
+	"github.com/arafathusayn/herdsman/internal/cloud/people/peopletest"
+	"github.com/arafathusayn/herdsman/internal/cloud/receipt"
+	"github.com/arafathusayn/herdsman/internal/cloud/sqlite"
+	"github.com/arafathusayn/herdsman/internal/cloud/surface/rpc"
+	"github.com/arafathusayn/herdsman/sdk/cloud"
+	cloudv1beta1 "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1"
+	binding "github.com/arafathusayn/herdsman/sdk/rpc"
+)
+
+// lateClock lets the store be opened before the world brings its clock.
+type lateClock struct{ clock *peopletest.Clock }
+
+func (c *lateClock) Now() time.Time { return c.clock.Now() }
+
+// site is a Cloud with the real store, rights, guard and HTTP. Only Google and the clock
+// are not real.
+type site struct {
+	*peopletest.World
+	t        *testing.T
+	store    *sqlite.Store
+	guard    *guard.Guard
+	server   *httptest.Server
+	troubles []error
+	ids      map[string]string // person by name
+	tokens   map[string]people.Tokens
+	orders   int
+	given    people.Tokens // by the last exchange over HTTP
+}
+
+func noError(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newSite(t *testing.T) *site {
+	t.Helper()
+	clock := &lateClock{new(peopletest.Clock)}
+	folder := t.TempDir()
+	o := sqlite.Options{Kinds: kinds.Of(ontology.Builtin()), Actions: peoplechange.Actions(), Clock: clock, ReceiptKey: bytes.Repeat([]byte{7}, 32), Program: "v1"}
+	_, err := sqlite.Init(t.Context(), folder, o)
+	noError(t, err)
+	store, err := sqlite.Open(t.Context(), folder, o)
+	noError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	noError(t, store.MakeOrganisation(t.Context()))
+	organisation, err := store.Organisation(t.Context())
+	noError(t, err)
+	port, err := peoplechange.New(store.Joined(), organisation)
+	noError(t, err)
+	s := &site{t: t, store: store, ids: map[string]string{}, tokens: map[string]people.Tokens{}}
+	s.World = peopletest.NewWorld(t, peopletest.Fixture{Store: store.People(), Changes: port,
+		Note: func(context.Context, string) error { return nil }, Notes: func() []string { return nil }})
+	clock.clock = s.Clock
+	options := s.Options()
+	options.Admins = port
+	s.Service, err = people.New(options)
+	noError(t, err)
+	s.serve(s.Service, store.Directory())
+	return s
+}
+
+// serve starts the server with these sign-ins and this store of the answers.
+func (s *site) serve(signIns *people.Service, answers directory.Store) {
+	s.t.Helper()
+	rights, err := guard.Table()
+	noError(s.t, err)
+	dir, err := directory.New(s.t.Context(), rights, answers, signIns)
+	noError(s.t, err)
+	s.guard, err = guard.New(guard.Options{SignIns: signIns, Rights: rights, Log: slog.New(slog.DiscardHandler)}, rpc.Routes(rpc.Options{
+		About:   rpc.About{Installation: "installation_1", Address: s.Home.String(), Version: "v1", Issuer: "https://google.example", ClientID: "desktop", Domain: "example.org"},
+		SignIns: noting{signIns, s}, People: dir, Full: sqlite.ErrFull, Trouble: func(err error) { s.troubles = append(s.troubles, err) },
+	})...)
+	noError(s.t, err)
+	if s.server != nil {
+		s.server.Close()
+	}
+	s.server = httptest.NewServer(s.guard)
+	s.t.Cleanup(s.server.Close)
+}
+
+// noting keeps the tokens of an exchange, also when nobody hears of them.
+type noting struct {
+	*people.Service
+	s *site
+}
+
+func (n noting) Exchange(ctx context.Context, challenge, token, computer string) (people.Tokens, error) {
+	out, err := n.Service.Exchange(ctx, challenge, token, computer)
+	n.s.given = out
+	return out, err
+}
+
+// enter signs somebody in. The first one is the first admin.
+func (s *site) enter(name string) {
+	s.t.Helper()
+	challenge := s.Challenge()
+	proof := s.Proof(name, s.Home.Nonce(challenge))
+	if name == "admin" {
+		proof.Email = peopletest.FirstEmail
+	}
+	tokens, err := s.Service.Exchange(s.t.Context(), challenge, s.Google.Token(proof), peopletest.Computer)
+	noError(s.t, err)
+	who, err := s.Authenticate(s.t.Context(), tokens.Access)
+	noError(s.t, err)
+	s.ids[name], s.tokens[name] = who.Person(), tokens
+}
+
+func (s *site) project(id string) {
+	s.t.Helper()
+	noError(s.t, s.store.Write(s.t.Context(), func(tx sqlite.Tx) error { return tx.AddNode(graph.Node{ID: id, Kind: "project"}) }))
+}
+
+func (s *site) link(kind, name, project string) {
+	s.t.Helper()
+	s.orders++
+	n := strconv.Itoa(s.orders)
+	op, err := operation.New("setup", "setup", n, []byte(n))
+	noError(s.t, err)
+	_, err = s.store.Changes().Do(s.t.Context(), op, receipt.Change{Action: "link.add", Actor: "setup", Rule: "setup",
+		IDs: map[string]string{"link": "link_" + n, "kind": kind, "from": s.ids[name], "to": project}})
+	noError(s.t, err)
+}
+
+// full is the site of the table of rights: an admin, somebody of each role in the orchard,
+// somebody whom the changes are about, and one who is in another project.
+func full(t *testing.T) *site {
+	s := newSite(t)
+	s.project("orchard")
+	s.project("meadow")
+	for _, name := range []string{"admin", "lead", "member", "target", "outsider"} {
+		s.enter(name)
+	}
+	s.link("admin_of", "lead", "orchard")
+	s.link("member_of", "member", "orchard")
+	s.link("member_of", "target", "orchard")
+	s.link("member_of", "outsider", "meadow")
+	return s
+}
+
+// bearer sends a token as it is, unlike the client of the SDK, which looks after it.
+type bearer struct{ token string }
+
+func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
+	if b.token != "" {
+		r = r.Clone(r.Context())
+		r.Header.Set("Authorization", "Bearer "+b.token)
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func (s *site) as(name string) *http.Client {
+	return &http.Client{Transport: &binding.Transport{Base: bearer{s.tokens[name].Access}}}
+}
+
+func (s *site) people(name string) cloudv1beta1.PeopleService {
+	return cloudv1beta1.NewPeopleServiceClient(s.as(name), s.server.URL)
+}
+
+func (s *site) sessions(name string) cloudv1beta1.SessionService {
+	return cloudv1beta1.NewSessionServiceClient(s.as(name), s.server.URL)
+}
+
+// change calls one of the changes of people.
+func (s *site) change(name, method, operation, person string) (cloud.Code, *cloudv1beta1.Change) {
+	s.t.Helper()
+	var err error
+	var out interface{ GetChange() *cloudv1beta1.Change }
+	switch c, ctx := s.people(name), s.t.Context(); method {
+	case "EndAccess":
+		out, err = c.EndAccess(ctx, &cloudv1beta1.EndAccessRequest{OperationId: operation, PersonId: person})
+	case "RemovePerson":
+		out, err = c.RemovePerson(ctx, &cloudv1beta1.RemovePersonRequest{OperationId: operation, PersonId: person})
+	case "TakeBackPerson":
+		out, err = c.TakeBackPerson(ctx, &cloudv1beta1.TakeBackPersonRequest{OperationId: operation, PersonId: person})
+	case "PurgePerson":
+		out, err = c.PurgePerson(ctx, &cloudv1beta1.PurgePersonRequest{OperationId: operation, PersonId: person})
+	default:
+		s.t.Fatal("no call", method)
+	}
+	if err != nil {
+		if cloud.CodeOf(err) == "" {
+			s.t.Fatalf("%s of %s: an error without a code: %v", method, name, err)
+		}
+		return cloud.CodeOf(err), nil
+	}
+	return "", out.GetChange()
+}
+
+func (s *site) audit() []entry {
+	s.t.Helper()
+	var out []entry
+	noError(s.t, s.store.Read(s.t.Context(), func(v sqlite.View) (err error) { out, err = v.Audit(1 << 20); return err }))
+	return out
+}
+
+type entry = audit.Entry
+
+func (s *site) email(name string) string {
+	if name == "admin" {
+		return peopletest.FirstEmail
+	}
+	return name + "@example.org"
+}

@@ -3,6 +3,7 @@ package guard
 import (
 	"context"
 
+	"github.com/arafathusayn/herdsman/internal/cloud/access"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
 )
 
@@ -14,7 +15,11 @@ type SignIns interface {
 	AuthenticateUsage(ctx context.Context, token string) (people.Subject, error)
 }
 
-// Rights knows the actions that a role can allow.
+// Rights knows the actions that a role can allow. *access.Policy does.
 type Rights interface {
 	Known(action string) bool
 }
+
+// Table loads the rights that ship with the program. No other package may do so: a use
+// case gets them from whoever joins the parts, together with this guard.
+func Table() (*access.Policy, error) { return access.Builtin() }

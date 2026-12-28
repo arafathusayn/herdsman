@@ -156,16 +156,20 @@ func (v View) PersonBy(who people.Identity) (people.Person, bool, error) {
 }
 
 func (v View) person(query string, args ...any) (p people.Person, ok bool, err error) {
-	ok, err = v.one(query, args, func(r sqlitefile.Row) {
-		p = people.Person{
-			ID: r.Text(0), Identity: people.Identity{Issuer: r.Text(1), Subject: r.Text(2)}, Email: r.Text(3), Added: timeOf(r, 4),
-			EmailFrom: timeOf(r, 5), Ended: timeOf(r, 6), Undated: r.Int64(7) == 1, Generation: r.Int64(8), State: people.Active,
-		}
-		if !r.Null(9) {
-			p.State = people.Removed
-		}
-	})
+	ok, err = v.one(query, args, func(r sqlitefile.Row) { p = personOf(r) })
 	return p, ok, err
+}
+
+// personOf reads a row of qPerson.
+func personOf(r sqlitefile.Row) people.Person {
+	p := people.Person{
+		ID: r.Text(0), Identity: people.Identity{Issuer: r.Text(1), Subject: r.Text(2)}, Email: r.Text(3), Added: timeOf(r, 4),
+		EmailFrom: timeOf(r, 5), Ended: timeOf(r, 6), Undated: r.Int64(7) == 1, Generation: r.Int64(8), State: people.Active,
+	}
+	if !r.Null(9) {
+		p.State = people.Removed
+	}
+	return p
 }
 
 // Family implements people.View.

@@ -30,7 +30,14 @@ type Route struct {
 	Method, Path string
 	Rule         Rule
 	Handler      Handler
+	// Refuse writes the refusals of this route, for a surface that has a form of its own.
+	// The headers of a refusal are there already. Without it, a refusal is a line of text.
+	Refuse Refuse
 }
+
+// Refuse writes one of two answers: http.StatusUnauthorized to somebody who has to sign in
+// again, or http.StatusServiceUnavailable for a trouble that can pass.
+type Refuse func(w http.ResponseWriter, status int)
 
 func (r Route) name() string { return r.Method + " " + r.Path }
 

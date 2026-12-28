@@ -7,14 +7,15 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
 )
 
-// retryAfter is how many seconds a caller should wait after a trouble that can pass.
-const retryAfter = "5"
+// RetryAfter is how long a caller should wait after a trouble that can pass.
+const RetryAfter = 5 * time.Second
 
 // errNoCredential says that a request brings none, or more than one.
 var errNoCredential = errors.New("no single bearer token")
@@ -30,7 +31,7 @@ func (g *Guard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() {
 		if p := recover(); p != nil {
-			line = append(line, g.panicked(out, p)...)
+			line = append(line, g.panicked(out, route.Refuse, p)...)
 		}
 		g.log.Info("request", append(line, "status", out.status, "ms", time.Since(begun).Milliseconds())...)
 		if out.broken {
@@ -44,7 +45,7 @@ func (g *Guard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(out, "not found, or not yours", http.StatusNotFound)
 	} else if who, err := g.identify(route.Rule, r); err != nil {
 		line = append(line, "refused", reason(err))
-		refuse(out, err)
+		refuse(out, route.Refuse, err)
 	} else {
 		route.Handler(out, withoutCredential(r), who)
 		out.finish()
@@ -63,14 +64,14 @@ func (g *Guard) find(r *http.Request) (Route, bool) {
 
 // panicked answers for a handler that failed. What it said could hold anything, so the log
 // gets its type and the place.
-func (g *Guard) panicked(out *answer, p any) []any {
+func (g *Guard) panicked(out *answer, as Refuse, p any) []any {
 	// When the answer has begun, only a cut of the connection shows that it is not whole.
 	out.broken = out.status != 0 || p == http.ErrAbortHandler
 	if p == http.ErrAbortHandler {
 		return []any{"aborted", true}
 	}
 	if !out.broken {
-		refuse(out, people.ErrUnavailable)
+		refuse(out, as, people.ErrUnavailable)
 	}
 	return []any{"panic", fmt.Sprintf("%T", p), slog.String("stack", string(debug.Stack()))}
 }
@@ -116,14 +117,22 @@ func withoutCredential(r *http.Request) *http.Request {
 
 // refuse says no. Only a certain refusal is one: every other trouble can pass, and a
 // sender that gets a 500 drops what it has.
-func refuse(w http.ResponseWriter, err error) {
+func refuse(w http.ResponseWriter, as Refuse, err error) {
+	status := http.StatusServiceUnavailable
 	if errors.Is(err, people.ErrNotSignedIn) || errors.Is(err, people.ErrProofRefused) || errors.Is(err, errNoCredential) {
+		status = http.StatusUnauthorized
 		w.Header().Set("WWW-Authenticate", "Bearer")
-		http.Error(w, "sign in again", http.StatusUnauthorized)
-		return
+	} else {
+		w.Header().Set("Retry-After", strconv.Itoa(int(RetryAfter.Seconds())))
 	}
-	w.Header().Set("Retry-After", retryAfter)
-	http.Error(w, "not available now, try again later", http.StatusServiceUnavailable)
+	switch {
+	case as != nil:
+		as(w, status)
+	case status == http.StatusUnauthorized:
+		http.Error(w, "sign in again", status)
+	default:
+		http.Error(w, "not available now, try again later", status)
+	}
 }
 
 // reason is a word for the log. The text of an unknown error could hold anything.

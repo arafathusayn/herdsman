@@ -1,0 +1,43 @@
+# 0054: How a call to the Cloud gets its answer
+
+Status: accepted
+
+## Context
+
+The guard of the server says who asks ([ADR 0053](0053-how-a-server-of-the-cloud-starts.md)), and the table of rights says what that person may do ([ADR 0046](0046-the-cloud-s-rights-are-one-table.md)). Something has to join the two with the data, so that no answer is based on rights from a moment ago, and so that the audit misses nothing.
+
+## Decision
+
+**A use case decides and reads in one transaction.** It checks the sign-in there again, starts a guard of the rights, and gets its data sealed. `internal/cloud/directory` does this for people.
+
+**An answer leaves after its audit entry is stored.** The entries are written in a second transaction, because a refusal undoes the first one. That second one checks the sign-in once more. When the entries cannot be stored, or the access has ended in the meantime, there is no answer. A caller who does not wait is recorded too.
+
+**A change is decided in the transaction that writes it.** So nothing can come between the decision and the change. Its audit entry names the rule and is in the same transaction, together with its receipt.
+
+**The audit has one entry for each action and rule of a request.** For a list, the object is `list` and not each row. A refusal begins with `refused:`, an order that was allowed and did nothing with `not-done:`, and one that came again with `done-before:`.
+
+**Ids from a caller are checked for their form first.** They go into the audit, which holds no text. What has the wrong form is `invalid`, with the name of the field and without the text, and is not in the audit.
+
+**That somebody is the last Platform Admin is a part of their rights.** Only a caller who may read those gets `last_platform_admin`. Everybody else gets `denied`.
+
+**A sign-in tells who signed in with the same question as `WhoAmI`.** When that has no answer, the new session is ended, because nobody would know of it.
+
+**Refusals have the form of the contract,** also those of the guard. An error that is not expected is `unavailable` with a time to wait. The log gets the types of the error and not its text, which could hold parts of a request.
+
+**The program has no setting for the time or for the keys of Google.** Whoever could set them could sign in as anybody. The test from the outside builds the program with another version of one file.
+
+## What lost
+
+- **The entry of a reading in the transaction that reads.** Each question would hold the one writer while it reads, and a refusal would take its own entry away.
+- **An entry for each row of a list.** A list of 500 people would write 500 entries, and say no more than who saw the list.
+- **An answer without an entry when the disk is full.** Then the time of trouble is the time in which nobody sees who read what.
+
+## Consequences
+
+Each reading writes to the disk once.
+
+On a full disk nobody can read about people. Ending an access, removing and purging still work.
+
+There is no limit yet on how often somebody may ask.
+
+A sign-in, a renewal and a sign-out have no audit entry of their own. The first admin has one.

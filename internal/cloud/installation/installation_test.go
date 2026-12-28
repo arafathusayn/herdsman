@@ -26,7 +26,7 @@ var good = Settings{Address: "https://cloud.example.org", ClientID: "123-abc.app
 
 type nothing struct{}
 
-func (nothing) Node(string) bool               { return false }
+func (nothing) Node(kind string) bool          { return kind == "organisation" }
 func (nothing) Link(string) (graph.Ends, bool) { return graph.Ends{}, false }
 func (nothing) Now() time.Time                 { return time.Now() }
 
@@ -72,6 +72,19 @@ func opens(t *testing.T, f Folder, key Key) Settings {
 		t.Fatal(err)
 	}
 	return s
+}
+
+func TestAnInstallationHasItsOrganisation(t *testing.T) {
+	f, key := fresh(t)
+	make1(t, f, key)
+	_, store, err := f.Open(t.Context(), key, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if id, err := store.Organisation(t.Context()); err != nil || id == "" {
+		t.Errorf("%q %v", id, err)
+	}
 }
 
 func TestAnInstallationOpensAgainWithItsSettings(t *testing.T) {

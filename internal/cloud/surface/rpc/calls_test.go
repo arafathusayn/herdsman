@@ -1,0 +1,345 @@
+package rpc_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/arafathusayn/herdsman/internal/cloud/directory"
+	"github.com/arafathusayn/herdsman/internal/cloud/people"
+	"github.com/arafathusayn/herdsman/internal/cloud/people/peopletest"
+	"github.com/arafathusayn/herdsman/internal/cloud/sqlite"
+	"github.com/arafathusayn/herdsman/sdk/cloud"
+	cloudv1beta1 "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1"
+	corev1 "github.com/arafathusayn/herdsman/sdk/core/v1"
+	binding "github.com/arafathusayn/herdsman/sdk/rpc"
+)
+
+func wantCode(t *testing.T, what string, err error, want cloud.Code) {
+	t.Helper()
+	if cloud.CodeOf(err) != want {
+		t.Errorf("%s: %v, want %q", what, err, want)
+	}
+}
+
+// field is the one that a failure names.
+func field(err error) string {
+	var hint cloudv1beta1.Hint
+	if e, ok := errors.AsType[*binding.Error](err); ok && e.Detail(&hint) {
+		return hint.GetField()
+	}
+	return ""
+}
+
+func (s *site) page(who string, size int32, token string) (*cloudv1beta1.ListPeopleResponse, error) {
+	return s.people(who).ListPeople(s.t.Context(), &cloudv1beta1.ListPeopleRequest{PageSize: size, PageToken: token})
+}
+
+func TestAListHasPages(t *testing.T) {
+	s := newSite(t)
+	s.enter("admin")
+	for i := range 6 {
+		s.enter("p" + strconv.Itoa(i))
+	}
+	var all []string
+	var tokens []string
+	for token := ""; ; {
+		page, err := s.page("admin", 3, token)
+		noError(t, err)
+		for _, p := range page.GetPeople() {
+			all = append(all, p.GetId())
+		}
+		if token = page.GetNextPageToken(); token == "" {
+			break
+		}
+		if len(page.GetPeople()) != 3 {
+			t.Errorf("a page has %d", len(page.GetPeople()))
+		}
+		tokens = append(tokens, token)
+	}
+	want := []string{}
+	for _, id := range s.ids {
+		want = append(want, id)
+	}
+	slices.Sort(want)
+	if !slices.Equal(all, want) || len(tokens) != 2 {
+		t.Fatalf("%v in %d pages, want %v", all, len(tokens)+1, want)
+	}
+	if page, err := s.page("admin", 7, ""); err != nil || page.GetNextPageToken() != "" {
+		t.Errorf("a page that has all says that there is more: %v", err)
+	}
+	if page, err := s.page("admin", 1<<30, ""); err != nil || len(page.GetPeople()) != 7 {
+		t.Errorf("a very large page: %v", err)
+	}
+	_, err := s.page("admin", -1, "")
+	if wantCode(t, "a page of less than nothing", err, cloud.Invalid); field(err) != "page_size" {
+		t.Errorf("it names %q", field(err))
+	}
+	for what, token := range map[string]string{"text": "x", "a changed token": tokens[0][:len(tokens[0])-2] + "zz", "a long one": strings.Repeat("a", 5000)} {
+		_, err := s.page("admin", 3, token)
+		wantCode(t, what, err, cloud.ListChanged)
+	}
+	_, err = s.page("p0", 3, tokens[0])
+	wantCode(t, "the token of somebody else", err, cloud.ListChanged)
+	s.serve(s.Service, s.store.Directory())
+	_, err = s.page("admin", 3, tokens[0])
+	wantCode(t, "a token from before a restart", err, cloud.ListChanged)
+
+	page, err := s.page("admin", 3, "")
+	noError(t, err)
+	if code, _ := s.change("admin", "RemovePerson", cloud.NewOperation(), s.ids["p3"]); code != "" {
+		t.Fatal(code)
+	}
+	if _, err = s.page("admin", 3, page.GetNextPageToken()); err != nil {
+		t.Errorf("the removal of somebody else ends the list: %v", err)
+	}
+	s.project("orchard")
+	s.link("member_of", "admin", "orchard")
+	_, err = s.page("admin", 3, page.GetNextPageToken())
+	wantCode(t, "a token from before a change of the reader's rights", err, cloud.ListChanged)
+	page, err = s.page("admin", 0, "")
+	noError(t, err)
+	if len(page.GetPeople()) != 7 {
+		t.Errorf("%d people, and a removed one stays in the list", len(page.GetPeople()))
+	}
+	for _, p := range page.GetPeople() {
+		if removed := p.GetState() == cloudv1beta1.PersonState_PERSON_STATE_REMOVED; removed != (p.GetId() == s.ids["p3"]) {
+			t.Errorf("%v", p.GetState())
+		}
+	}
+}
+
+// What a caller sends as an id is never written down when it is none.
+func TestAnIdThatIsNone(t *testing.T) {
+	s := full(t)
+	before := len(s.audit())
+	good := s.ids["target"]
+	for _, c := range []struct{ operation, person, field string }{
+		{"", good, "operation_id"}, {"my secret", good, "operation_id"}, {strings.Repeat("a", 65), good, "operation_id"},
+		{"op_1", "", "person_id"}, {"op_1", "ann@example.org", "person_id"}, {"op_1", "project_1", "person_id"},
+		{"op_1", "person_ mine", "person_id"}, {"op_1", "person_" + strings.Repeat("a", 64), "person_id"},
+	} {
+		_, err := s.people("admin").EndAccess(t.Context(), &cloudv1beta1.EndAccessRequest{OperationId: c.operation, PersonId: c.person})
+		if wantCode(t, c.operation+" "+c.person, err, cloud.Invalid); field(err) != c.field {
+			t.Errorf("it names %q, want %q", field(err), c.field)
+		}
+		if c.person != "" && strings.Contains(err.Error(), c.person) {
+			t.Errorf("it repeats what was sent: %v", err)
+		}
+	}
+	if len(s.audit()) != before {
+		t.Error("it is in the audit")
+	}
+}
+
+func TestNobodyIsAnAdminAlone(t *testing.T) {
+	s := full(t)
+	code, _ := s.change("admin", "EndAccess", cloud.NewOperation(), s.ids["admin"])
+	if code != "" {
+		t.Fatal("an admin cannot end their own access:", code)
+	}
+	s.Clock.Add(time.Minute) // A sign-in has to be younger than the end.
+	s.enter("admin")
+	if code, _ := s.change("admin", "RemovePerson", cloud.NewOperation(), s.ids["admin"]); code != cloud.LastPlatformAdmin {
+		t.Error("the last admin was removed:", code)
+	}
+	organisation, err := s.store.Organisation(t.Context())
+	noError(t, err)
+	s.link("platform_admin_of", "lead", organisation)
+	if code, _ := s.change("admin", "RemovePerson", cloud.NewOperation(), s.ids["admin"]); code != "" {
+		t.Error("an admin who is not the last cannot go:", code)
+	}
+	if code, _ := s.change("lead", "RemovePerson", cloud.NewOperation(), s.ids["lead"]); code != cloud.LastPlatformAdmin {
+		t.Error("an admin who was removed counts:", code)
+	}
+}
+
+// trouble is a store that fails where a test says so.
+type trouble struct {
+	directory.Store
+	before func()
+	err    error
+}
+
+func (s trouble) Record(ctx context.Context, all []entry, look func(directory.View)) error {
+	if s.before != nil {
+		s.before()
+	}
+	if s.err != nil {
+		return s.err
+	}
+	return s.Store.Record(ctx, all, look)
+}
+
+// Nobody gets an answer that is not in the audit, or that was made for a sign-in which has
+// ended in the meantime.
+func TestNoAnswerWithoutItsEntry(t *testing.T) {
+	s := full(t)
+	ask := func() []error {
+		people, one := s.people("admin").ListPeople(t.Context(), &cloudv1beta1.ListPeopleRequest{})
+		me, two := s.sessions("admin").WhoAmI(t.Context(), &cloudv1beta1.WhoAmIRequest{})
+		if people != nil || me != nil {
+			t.Errorf("there is an answer: %v %v", people, me)
+		}
+		return []error{one, two}
+	}
+	broken := errors.New("words of the disk about ann@example.org")
+	s.serve(s.Service, trouble{Store: s.store.Directory(), err: broken})
+	for _, err := range ask() {
+		wantCode(t, "no audit", err, cloud.Unavailable)
+		if cloud.RetryAfter(err) <= 0 || strings.Contains(err.Error(), "disk") {
+			t.Errorf("%v, again after %v", err, cloud.RetryAfter(err))
+		}
+	}
+	if len(s.troubles) == 0 || !errors.Is(s.troubles[0], broken) {
+		t.Errorf("the operator hears %v", s.troubles)
+	}
+	_, err := s.people("member").EndAccess(t.Context(), &cloudv1beta1.EndAccessRequest{OperationId: "op_1", PersonId: s.ids["target"]})
+	wantCode(t, "a refusal that is not in the audit", err, cloud.Unavailable)
+
+	s.serve(s.Service, trouble{Store: s.store.Directory(), err: sqlite.ErrFull})
+	for _, err := range ask() {
+		wantCode(t, "a full disk", err, cloud.Full)
+	}
+	s.serve(s.Service, trouble{Store: s.store.Directory(), before: func() { noError(t, s.EndAccess(t.Context(), s.ids["admin"])) }})
+	for _, err := range ask() {
+		wantCode(t, "an end while the answer was made", err, cloud.NotSignedIn)
+	}
+}
+
+func TestAnEntryForEachRuleAndNotForEachRow(t *testing.T) {
+	s := full(t)
+	before := len(s.audit())
+	_, err := s.page("admin", 0, "")
+	noError(t, err)
+	_, err = s.sessions("member").WhoAmI(t.Context(), &cloudv1beta1.WhoAmIRequest{})
+	noError(t, err)
+	lines := s.audit()
+	lines = lines[:len(lines)-before]
+	seen := map[string]bool{}
+	for _, e := range lines {
+		if e.Rule == "" || seen[e.Actor+e.Action+e.Rule] {
+			t.Errorf("%+v is there twice or has no rule", e)
+		}
+		seen[e.Actor+e.Action+e.Rule] = true
+	}
+	for _, want := range []entry{{Actor: s.ids["admin"], Action: "person.read", Object: "list"}, {Actor: s.ids["admin"], Action: "rights.read", Object: "list"},
+		{Actor: s.ids["member"], Action: "person.read", Object: s.ids["member"]}, {Actor: s.ids["member"], Action: "rights.read", Object: s.ids["member"]}} {
+		if !slices.ContainsFunc(lines, func(e entry) bool {
+			return e.Actor == want.Actor && e.Action == want.Action && e.Object == want.Object
+		}) {
+			t.Errorf("%+v is missing in %+v", want, lines)
+		}
+	}
+	// One of a list and one of what each question found, for two actions and two callers.
+	if len(lines) > 6 {
+		t.Errorf("%d entries: %+v", len(lines), lines)
+	}
+}
+
+func TestASignInOverHTTP(t *testing.T) {
+	s := newSite(t)
+	open := s.sessions("nobody")
+	begin := func(name string) *cloudv1beta1.ExchangeRequest {
+		t.Helper()
+		res, err := open.BeginSignIn(t.Context(), &cloudv1beta1.BeginSignInRequest{})
+		noError(t, err)
+		proof := s.Proof(name, s.Home.Nonce(res.GetChallenge()))
+		if name == "admin" {
+			proof.Email = peopletest.FirstEmail
+		}
+		return &cloudv1beta1.ExchangeRequest{Challenge: res.GetChallenge(), IdToken: s.Google.Token(proof), ComputerId: peopletest.Computer}
+	}
+	first := begin("admin")
+	in, err := open.Exchange(t.Context(), first)
+	noError(t, err)
+	if p := in.GetPerson(); p.GetId() == "" || p.GetEmail() != peopletest.FirstEmail || !p.GetPlatformAdmin() || p.GetState() != cloudv1beta1.PersonState_PERSON_STATE_ACTIVE {
+		t.Errorf("the first admin is %v", p)
+	}
+	now := s.Clock.Now().UnixMilli()
+	if k := in.GetTokens(); k.GetServerTimeMs() != now || k.GetAccessEndsAtMs() <= now || k.GetSessionEndsAtMs() <= k.GetAccessEndsAtMs() || k.GetSessionEndsAtMs() > now+(24*time.Hour).Milliseconds() {
+		t.Error("the times of the tokens are wrong")
+	}
+	_, err = open.Exchange(t.Context(), first)
+	wantCode(t, "a challenge that was used", err, cloud.ProofRefused)
+	wrong := begin("bob")
+	wrong.Challenge = begin("bob").GetChallenge()
+	_, err = open.Exchange(t.Context(), wrong)
+	wantCode(t, "a token for another challenge", err, cloud.ProofRefused)
+	nameless := begin("bob")
+	nameless.ComputerId = "x"
+	_, err = open.Exchange(t.Context(), nameless)
+	if wantCode(t, "a computer without a name", err, cloud.Invalid); field(err) != "computer_id" {
+		t.Errorf("it names %q", field(err))
+	}
+	s.Google.Down(true)
+	_, err = open.Exchange(t.Context(), begin("bob"))
+	wantCode(t, "Google is away", err, cloud.Unavailable)
+	s.Google.Down(false)
+
+	next, err := open.Renew(t.Context(), &cloudv1beta1.RenewRequest{RenewalToken: in.GetTokens().GetRenewalToken()})
+	noError(t, err)
+	s.tokens["admin"] = people.Tokens{Access: next.GetTokens().GetAccessToken()}
+	me, err := s.sessions("admin").WhoAmI(t.Context(), &cloudv1beta1.WhoAmIRequest{})
+	if err != nil || me.GetPerson().GetId() != in.GetPerson().GetId() || me.GetSessionEndsAtMs() != in.GetTokens().GetSessionEndsAtMs() || me.GetServerTimeMs() != now {
+		t.Errorf("%v %v", me, err)
+	}
+	_, err = open.SignOut(t.Context(), &cloudv1beta1.SignOutRequest{RenewalToken: next.GetTokens().GetRenewalToken()})
+	noError(t, err)
+	_, err = s.sessions("admin").WhoAmI(t.Context(), &cloudv1beta1.WhoAmIRequest{})
+	wantCode(t, "after the sign-out", err, cloud.NotSignedIn)
+	_, err = open.Renew(t.Context(), &cloudv1beta1.RenewRequest{RenewalToken: next.GetTokens().GetRenewalToken()})
+	wantCode(t, "a renewal after the sign-out", err, cloud.NotSignedIn)
+	if len(s.troubles) != 1 { // Google was away.
+		t.Errorf("the operator hears %v", s.troubles)
+	}
+}
+
+// Without an answer to who they are, nobody keeps a session that they do not know of.
+func TestASignInWithoutAnAnswerEnds(t *testing.T) {
+	s := newSite(t)
+	s.serve(s.Service, trouble{Store: s.store.Directory(), err: errors.New("no")})
+	challenge := s.Challenge()
+	token := s.Google.Token(s.Proof("bob", s.Home.Nonce(challenge)))
+	_, err := s.sessions("nobody").Exchange(t.Context(), &cloudv1beta1.ExchangeRequest{Challenge: challenge, IdToken: token, ComputerId: peopletest.Computer})
+	wantCode(t, "a sign-in without an audit", err, cloud.Unavailable)
+	if s.given.Renewal == "" {
+		t.Fatal("there was no session")
+	}
+	if _, err := s.Renew(t.Context(), s.given.Renewal); !errors.Is(err, people.ErrNotSignedIn) {
+		t.Errorf("the session goes on: %v", err)
+	}
+}
+
+func TestWhatIsNoCall(t *testing.T) {
+	s := full(t)
+	path := binding.Path(cloudv1beta1.SessionServiceName, "BeginSignIn")
+	for what, c := range map[string]struct {
+		body   string
+		status int
+	}{
+		"too large": {`{"x":"` + strings.Repeat("a", 1<<20) + `"}`, http.StatusTooManyRequests},
+		"no JSON":   {`{`, http.StatusBadRequest},
+	} {
+		res, err := http.Post(s.server.URL+path, "application/json", strings.NewReader(c.body))
+		noError(t, err)
+		noError(t, res.Body.Close())
+		if res.StatusCode != c.status {
+			t.Errorf("%s: %d", what, res.StatusCode)
+		}
+	}
+	res, err := http.Get(s.server.URL + path)
+	noError(t, err)
+	noError(t, res.Body.Close())
+	if res.StatusCode != http.StatusMethodNotAllowed && res.StatusCode != http.StatusNotFound {
+		t.Errorf("GET: %d", res.StatusCode)
+	}
+	if e := new(corev1.Error); !binding.FromError(cloud.Failure(cloud.Denied, "", nil)).Detail(e) || e.GetCode() != string(cloud.Denied) {
+		t.Error("a failure has no code of the contract")
+	}
+}
