@@ -831,3 +831,26 @@ func TestABadMessageChangesNothing(t *testing.T) {
 		t.Errorf("after the end: %v", err)
 	}
 }
+
+// A day that has to go takes no other day with it.
+func TestAnotherOwnerCostsOnlyTheDaysOfTheAccount(t *testing.T) {
+	b := newBench(t)
+	b.personal = true
+	b.now = time.Date(2026, 12, 28, 23, 59, 0, 0, time.UTC)
+	s := b.begin("claude")
+	b.must(b.tracker.Metrics(s, b.point("x", "theirs", 5)))
+	b.now = b.now.Add(time.Hour)
+	b.uncommit = errors.New("the disk is full")
+	seven := b.point("y", "home", 7)
+	if b.tracker.Metrics(s, seven) == nil {
+		t.Fatal("it was queued")
+	}
+	b.uncommit = nil
+	b.events = map[string]usage.Event{}
+	b.use(func(r *usage.Rules) { r.Others = []string{"claude:theirs"} })
+	b.must(b.tracker.Metrics(s, seven))
+	b.must(b.tracker.Metrics(s, b.point("y", "home", 2)))
+	if total, complete := b.tokens(); total != 9 || !complete {
+		t.Errorf("%d, %v", total, complete)
+	}
+}

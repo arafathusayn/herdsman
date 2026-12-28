@@ -49,6 +49,9 @@ type usageReceiver struct {
 	orgs    map[string]usage.Person // those that get reports now, and from whom
 	// rules are what the queues of each organisation were last made to fit.
 	rules map[string]usage.Rules
+	// known are the organisations of the settings when the queues of all others
+	// were deleted last; nil before the first time.
+	known []string
 	// applied are the settings that all of this fits, or nil.
 	applied *configv1.Usage
 	senders *send.Senders
@@ -153,7 +156,6 @@ func (d *Daemon) applyUsage(u *usageReceiver) (problem string) {
 	for name, before := range u.orgs {
 		if who, there := people[name]; !there || who != before {
 			u.drop(name)
-			u.senders.Interrupt(name)
 		}
 	}
 	// Only those whose sign-in holds for the new rules are left to get them.
@@ -172,6 +174,10 @@ func (d *Daemon) applyUsage(u *usageReceiver) (problem string) {
 			u.rules = map[string]usage.Rules{}
 		}
 		u.rules[name] = rules
+	}
+	if err := u.forgetOthers(db, settings.GetOrgs()); err != nil {
+		u.close()
+		return "the reports that wait cannot be checked: " + err.Error()
 	}
 	for name, who := range people {
 		if _, there := u.orgs[name]; there {
@@ -209,6 +215,30 @@ func (d *Daemon) applyUsage(u *usageReceiver) (problem string) {
 	return ""
 }
 
+// forgetOthers deletes the queues of organisations that the settings do not have
+// any more. While reporting is only switched off, they stay.
+func (u *usageReceiver) forgetOthers(db store.Conn, orgs map[string]*configv1.UsageOrg) error {
+	names := slices.AppendSeq([]string{}, maps.Keys(orgs))
+	slices.Sort(names)
+	if u.known != nil && slices.Equal(u.known, names) {
+		return nil
+	}
+	queued, err := store.UsageOutboxOrgs(db)
+	if err != nil {
+		return err
+	}
+	for _, name := range queued {
+		if orgs[name] == nil {
+			if err := outbox.New(db, name).Follow(usage.Rules{}); err != nil {
+				return err
+			}
+		}
+	}
+	maps.DeleteFunc(u.rules, func(name string, _ usage.Rules) bool { return orgs[name] == nil })
+	u.known = names
+	return nil
+}
+
 // close closes the port and keeps the sessions.
 func (u *usageReceiver) close() {
 	if u.server != nil {
@@ -226,10 +256,12 @@ func (u *usageReceiver) forget() {
 	clear(u.sessions)
 }
 
-// drop ends the reports to one organisation. The others go on.
+// drop ends the reports to one organisation, and the requests that are under way.
+// The others go on.
 func (u *usageReceiver) drop(name string) {
 	delete(u.orgs, name)
 	u.group.Remove(name)
+	u.senders.Interrupt(name)
 }
 
 // usageReporting says where a launch could report, before it is registered.

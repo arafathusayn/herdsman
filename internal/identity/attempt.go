@@ -226,14 +226,11 @@ func (a *Account) commit(ctx context.Context, t *Attempt) (Person, error) {
 	err = a.save(ctx, got.Person, client, got.Grant)
 	// This is the last moment to go back: the next step deletes what waits for the
 	// person of before.
-	if err == nil {
-		err = ctx.Err()
-	}
 	if err == nil && !t.wanted() {
 		err = ErrOvertaken
 	}
 	if err == nil {
-		err = a.People.SignIn(got.Person, client)
+		err = a.People.SignIn(ctx, got.Person, client)
 	}
 	if err != nil {
 		ctx, cancel := tidy(ctx)

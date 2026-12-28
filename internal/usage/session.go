@@ -48,6 +48,7 @@ type session struct {
 
 	days   map[string]*day
 	part   int             // goes up when days are forgotten, for the ids of events
+	again  map[string]int  // the same for one date
 	missed map[string]bool // the dates of which some use did not reach the days
 }
 
@@ -91,7 +92,7 @@ func newSession(service, id string, tool Tool, now time.Time) *session {
 	return &session{
 		service: service, tool: tool, id: id, started: now,
 		accounts: map[string]account{}, held: map[string]map[string]held{}, ready: map[string]labelled{},
-		counters: map[string]Number{}, intervals: map[string]time.Time{}, outputs: map[string]int64{}, days: map[string]*day{}, missed: map[string]bool{},
+		counters: map[string]Number{}, intervals: map[string]time.Time{}, outputs: map[string]int64{}, days: map[string]*day{}, missed: map[string]bool{}, again: map[string]int{},
 		companies: map[string]bool{},
 	}
 }
@@ -103,17 +104,12 @@ func (s *session) follow(rules Rules) {
 		s.companies[account] = true
 	}
 	maps.DeleteFunc(s.ready, func(_ string, l labelled) bool { return !rules.Allow(l.event.About) })
-	mixed, missed := false, maps.Clone(s.missed)
 	for date, d := range s.days {
-		allowed := rules.Allow(slices.Collect(maps.Keys(d.about)))
-		mixed = mixed || !allowed
-		if !allowed || d.waiting {
-			missed[date] = true
+		if !rules.Allow(slices.Collect(maps.Keys(d.about))) {
+			delete(s.days, date) // The accounts of a total cannot be told apart.
+			s.missed[date] = true
+			s.again[date]++
 		}
-	}
-	if mixed {
-		s.forgetDays() // The accounts of a total cannot be told apart.
-		s.missed = missed
 	}
 }
 
@@ -388,7 +384,7 @@ func (s *session) events() []Event {
 		for kind, count := range d.counts {
 			attributes["tokens."+string(kind)] = count
 		}
-		e := newEvent(EventTokens, d.last, attributes, s.person, s.service, s.id, date, fmt.Sprint(s.part))
+		e := newEvent(EventTokens, d.last, attributes, s.person, s.service, s.id, date, fmt.Sprintf("%d.%d", s.part, s.again[date]))
 		e.About = slices.Sorted(maps.Keys(d.about))
 		out = append(out, e)
 	}

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -205,5 +206,28 @@ func TestDoctorNamesAMissingSignIn(t *testing.T) {
 	}
 	if out, _, _ := call(t, "doctor", "--json"); !strings.Contains(out, `{"level":"warn","check":"usage","detail":"`+acmeLine+`"}`) {
 		t.Errorf("%s", out)
+	}
+}
+
+// A settings file that hangs does not hold a start either.
+func TestMissingSignInsDoNotWaitForAFile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	pipe := filepath.Join(t.TempDir(), "config.toml")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Skip(err)
+	}
+	t.Setenv("HERDSMAN_CONFIG", pipe)
+	done := make(chan []string, 1)
+	go func() { done <- missingSignIns() }()
+	select {
+	case got := <-done:
+		if len(got) != 0 {
+			t.Error(got)
+		}
+	case <-time.After(20 * signInWait):
+		t.Error("it waits for the file")
+	}
+	if w, err := os.OpenFile(pipe, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+		_ = w.Close() // The reader that was left behind ends.
 	}
 }

@@ -197,6 +197,15 @@ func PutUsageEventIn(tx Conn, q UsageQueue, id, about string, body []byte) error
 	return err
 }
 
+// UsageOutboxOrgs lists the organisations that have events, in order.
+func UsageOutboxOrgs(c Conn) (orgs []string, err error) {
+	err = c.Query("SELECT DISTINCT org FROM usage_outbox ORDER BY org", nil, func(r Row) error {
+		orgs = append(orgs, r.Text(0))
+		return nil
+	})
+	return orgs, err
+}
+
 // KeepUsageEvents deletes the queues of an organisation's addresses that are not
 // in endpoints, and the events that wait in the others when keep refuses what they
 // are about.
