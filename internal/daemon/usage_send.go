@@ -46,16 +46,23 @@ func (q reportQueue) Next(limit int) (send.Batch, error) {
 // address. It applies them first when they have changed.
 func (d *Daemon) reportsGoTo(name send.Name) bool {
 	u := &d.usage
-	settings, err := d.cfg.Usage()
-	u.mu.Lock()
-	same := err == nil && u.applied != nil && proto.Equal(settings, u.applied)
-	u.mu.Unlock()
-	if !same {
-		d.checkUsage()
-	}
+	d.followChanges()
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return slices.Contains(u.sending, name)
+}
+
+// followChanges applies the settings when they are others than before, and says
+// what was read.
+func (d *Daemon) followChanges() usageRead {
+	u, read := &d.usage, d.readUsage()
+	u.mu.Lock()
+	same := read.err == nil && u.applied != nil && proto.Equal(read.settings, u.applied)
+	u.mu.Unlock()
+	if !same {
+		d.followUsage(read)
+	}
+	return read
 }
 
 // reportTokens are the tokens of an organisation's sign-in.

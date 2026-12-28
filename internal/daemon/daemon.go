@@ -146,6 +146,11 @@ type Daemon struct {
 	worker  *workerServer   // the worker socket, which serves only notices
 	usage   usageReceiver   // the port that the agents' tools report their use to
 	auth    signIns
+	// usageSettings reads [usage] for both.
+	usageSettings settingsReader
+	// readProc gives one row of the process table (default: that of the system).
+	// Tests replace it.
+	readProc func(int) (procFacts, error)
 
 	hub  *eventHub     // the topics the event stream and long poll read
 	view *registryView // publishes the routes into hub
@@ -522,6 +527,7 @@ func (d *Daemon) unwindStart() {
 		_ = d.worker.ln.Close()
 		d.worker = nil
 	}
+	d.usageSettings.close()
 	d.stopCore()
 	d.stopReports()
 	d.stopAuth()
@@ -591,6 +597,7 @@ func (d *Daemon) Stop(reason string) {
 			cancel()
 		}
 		_ = os.Remove(SocketPath(d.cfg.PrivateHome))
+		d.usageSettings.close()
 		d.stopCore()
 		d.stopReports()
 		d.stopAuth()

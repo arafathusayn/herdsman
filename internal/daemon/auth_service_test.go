@@ -24,6 +24,7 @@ type authHarness struct {
 	inner    *harness
 	keychain *oidctest.Keychain
 	settings atomic.Pointer[configv1.Usage]
+	reading  atomic.Pointer[func()] // what happens during a read of them, if anything
 	waits    *reportWaits
 }
 
@@ -41,7 +42,12 @@ func newAuthHarness(t *testing.T) (*authHarness, *oidctest.Provider) {
 	h.settings.Store(&configv1.Usage{Enabled: &enabled, ReceiverPort: &port, Orgs: map[string]*configv1.UsageOrg{"acme": usageOrg("claude")}})
 	inner := newAccountHarnessWith(t, func(_ string, cfg *Config) {
 		cfg.Secrets, cfg.UsageClock = h.keychain, h.waits
-		cfg.Usage = func() (*configv1.Usage, error) { return h.settings.Load(), nil }
+		cfg.Usage = func() (*configv1.Usage, error) {
+			if reading := h.reading.Load(); reading != nil {
+				(*reading)()
+			}
+			return h.settings.Load(), nil
+		}
 	})
 	h.inner, h.authRPC = inner, authRPC{inner.d}
 	p := oidctest.Start(t, "ada@example.org", inner.clock.Now)

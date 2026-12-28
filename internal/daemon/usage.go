@@ -67,8 +67,10 @@ type usageReceiver struct {
 	// known are the organisations of the settings when the queues of all others
 	// were deleted last; nil before the first time.
 	known []string
-	// applied are the settings that all of this fits, or nil.
+	// applied are the settings that all of this fits, or nil. read is the number of
+	// the read that they came from.
 	applied *configv1.Usage
+	read    int64
 	senders *send.Senders
 	sending []send.Name // the addresses that get reports now
 	server  *receiver.Server
@@ -106,20 +108,28 @@ func (d *Daemon) checkUsage() {
 	if d.cfg.Usage == nil || d.cfg.Inspect {
 		return
 	}
+	d.followUsage(d.readUsage())
+}
+
+// followUsage is checkUsage with settings that were read. The read is not done under
+// usage.mu, so that a file that hangs holds up no launch. One that is older than the
+// last changes nothing: whoever read later has looked at the sign-ins later too.
+func (d *Daemon) followUsage(read usageRead) {
 	u := &d.usage
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if u.stopped {
+	if u.stopped || read.number < u.read || read.number == u.read && read.err != nil && u.applied != nil {
 		return
 	}
-	problem := d.applyUsage(u)
+	u.read = read.number
+	problem := d.applyUsage(u, read.settings, read.err)
 	if problem != "" && problem != u.problem {
 		d.logf("usage: %s", problem)
 	}
 	u.problem = problem
 }
 
-func (d *Daemon) applyUsage(u *usageReceiver) (problem string) {
+func (d *Daemon) applyUsage(u *usageReceiver, settings *configv1.Usage, err error) (problem string) {
 	u.applied, u.sending = nil, nil
 	var db store.Conn
 	defer func() {
@@ -128,7 +138,6 @@ func (d *Daemon) applyUsage(u *usageReceiver) (problem string) {
 		}
 		u.senders.Keep(u.sending, d.reportPorts(db))
 	}()
-	settings, err := d.cfg.Usage()
 	if err != nil {
 		// The sessions stay for when the settings can be read again.
 		u.close()

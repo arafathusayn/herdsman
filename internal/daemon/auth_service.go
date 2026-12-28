@@ -99,17 +99,6 @@ func (d *Daemon) providerOf(org *configv1.UsageOrg) (*oidc.Provider, error) {
 	return &oidc.Provider{Issuer: org.GetIssuer(), ClientID: org.GetClientId(), Required: maps.Clone(org.GetRequiredClaims()), Now: d.now}, nil
 }
 
-func (d *Daemon) usageOrgs() (map[string]*configv1.UsageOrg, error) {
-	if d.cfg.Usage == nil {
-		return nil, nil
-	}
-	settings, err := d.cfg.Usage()
-	if err != nil {
-		return nil, fmt.Errorf("the settings cannot be read: %w", err)
-	}
-	return settings.GetOrgs(), nil
-}
-
 // account returns the account of an organisation.
 func (d *Daemon) account(org string) *identity.Account {
 	s := &d.auth
@@ -186,6 +175,7 @@ func (d *Daemon) tidySignIns() {
 	if d.cfg.Usage == nil || d.cfg.Inspect {
 		return
 	}
+	read := d.readUsage()
 	s := &d.auth
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -208,8 +198,8 @@ func (d *Daemon) tidySignIns() {
 			s.unchecked[org] = true
 		}
 	}
-	if settings, err := d.cfg.Usage(); err == nil && settings.GetEnabled() {
-		for org := range settings.GetOrgs() {
+	if read.err == nil && read.settings.GetEnabled() {
+		for org := range read.settings.GetOrgs() {
 			if s.unchecked[org] {
 				orgs = append(orgs, org)
 			}
