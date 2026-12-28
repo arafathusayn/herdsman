@@ -1,0 +1,1 @@
+{"resourceLogs":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"herdsman"}}]},"scopeLogs":[{"scope":{"name":"herdsman"},"logRecords":[{"timeUnixNano":"1798416000000000000","eventName":"herdsman.usage.active","attributes":[{"key":"event.id","value":{"stringValue":"83330033f99cfe6f9c218027e0849eb9df4fa8da35c6e1ac8fee1c78940d8d64"}}]}]}]}]}
