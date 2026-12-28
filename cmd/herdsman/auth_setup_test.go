@@ -17,13 +17,15 @@ func (f *setupTTY) Close() error { return nil }
 
 func noTTY() (io.ReadWriteCloser, error) { return nil, errors.New("no terminal") }
 
-var fullSetup = []string{"--domain", "example.org", "--client-id", "123.apps.example", "--endpoint", "https://otel.example.org"}
+var fullSetup = []string{"--domain", "example.org", "--client-id", "123.apps.example", "--endpoint", "https://otel.example.org", "--company-accounts", "claude:a1"}
+
+func noClaude() (claudeAccount, bool) { return claudeAccount{}, false }
 
 func TestAuthSetupInOneLine(t *testing.T) {
 	s, asked, err := parseAuthSetup(fullSetup, func() (io.ReadWriteCloser, error) {
 		t.Error("it opened the terminal")
 		return nil, io.EOF
-	})
+	}, noClaude)
 	if err != nil || asked || s.issuer != defaultIssuer || len(s.services) != 3 {
 		t.Fatalf("%+v, %v, %v", s, asked, err)
 	}
@@ -34,7 +36,7 @@ func TestAuthSetupInOneLine(t *testing.T) {
 
 func TestAuthSetupAsksOnlyForWhatIsMissing(t *testing.T) {
 	tty := &setupTTY{Reader: strings.NewReader("\nhttp://otel.example.org\nhttps://otel.example.org\n")}
-	s, asked, err := parseAuthSetup(slices.Concat(fullSetup[:4], []string{"--services", "codex", "--company-accounts", "claude:a1"}), func() (io.ReadWriteCloser, error) { return tty, nil })
+	s, asked, err := parseAuthSetup(slices.Concat(fullSetup[:4], []string{"--services", "codex", "--company-accounts", "claude:a1"}), func() (io.ReadWriteCloser, error) { return tty, nil }, noClaude)
 	if err != nil || !asked || s.endpoint != "https://otel.example.org" {
 		t.Fatalf("%+v, %v, %v", s, asked, err)
 	}
@@ -43,15 +45,15 @@ func TestAuthSetupAsksOnlyForWhatIsMissing(t *testing.T) {
 	}
 	// The line that it prints does the same.
 	words := strings.Fields(strings.TrimPrefix(s.line(), "herdsman auth setup"))
-	again, asked, err := parseAuthSetup(words, noTTY)
+	again, asked, err := parseAuthSetup(words, noTTY, noClaude)
 	if err != nil || asked || again.line() != s.line() {
 		t.Errorf("%q, %v", again.line(), err)
 	}
 }
 
 func TestAuthSetupWithoutATerminal(t *testing.T) {
-	_, _, err := parseAuthSetup(fullSetup[:2], noTTY)
-	if _, ok := errors.AsType[missingOptions](err); !ok || !strings.Contains(err.Error(), "herdsman auth setup --domain example.org --client-id <client-id> --endpoint <endpoint>") {
+	_, _, err := parseAuthSetup(fullSetup[:2], noTTY, noClaude)
+	if _, ok := errors.AsType[missingOptions](err); !ok || !strings.Contains(err.Error(), "herdsman auth setup --domain example.org --client-id <client-id> --endpoint <endpoint> --company-accounts <claude:organisation-id or none>") {
 		t.Errorf("%v", err)
 	}
 }
@@ -66,13 +68,33 @@ func TestAuthSetupRefusesBeforeItAsks(t *testing.T) {
 		"a secret":         {"--client-secret", "hunter2"},
 		"an issuer's http": {"--issuer", "http://id.example.org"},
 	} {
-		_, _, err := parseAuthSetup(args, func() (io.ReadWriteCloser, error) { t.Errorf("%s: it asks", name); return nil, io.EOF })
+		_, _, err := parseAuthSetup(args, func() (io.ReadWriteCloser, error) { t.Errorf("%s: it asks", name); return nil, io.EOF }, noClaude)
 		if err == nil || strings.Contains(err.Error(), "hunter2") {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 	tty := &setupTTY{Reader: strings.NewReader("")}
-	if _, _, err := parseAuthSetup(nil, func() (io.ReadWriteCloser, error) { return tty, nil }); err == nil || !strings.Contains(err.Error(), "nothing was changed") {
+	if _, _, err := parseAuthSetup(nil, func() (io.ReadWriteCloser, error) { return tty, nil }, noClaude); err == nil || !strings.Contains(err.Error(), "nothing was changed") {
 		t.Errorf("%v", err)
+	}
+}
+
+// Without an account the reports have no limits, so a person has to say so. The
+// account in use can be their own, so it is never taken without a yes.
+func TestAuthSetupAsksWhoseAccountItIs(t *testing.T) {
+	here := func() (claudeAccount, bool) { return claudeAccount{id: "a1", name: "Example"}, true }
+	for typed, want := range map[string]string{
+		"y\n":                        "--company-accounts claude:a1",
+		"\nnone\n":                   "--company-accounts none",
+		"n\ncodex:1\n,\nclaude:b2\n": "--company-accounts claude:b2",
+	} {
+		tty := &setupTTY{Reader: strings.NewReader(typed)}
+		s, asked, err := parseAuthSetup(fullSetup[:6], func() (io.ReadWriteCloser, error) { return tty, nil }, here)
+		if err != nil || !asked || !strings.HasSuffix(s.line(), want) {
+			t.Errorf("%q: %s, %v", typed, s.line(), err)
+		}
+	}
+	if s, asked, err := parseAuthSetup(append(slices.Clone(fullSetup[:6]), "--company-accounts", "none"), noTTY, here); err != nil || asked || len(s.accounts) != 0 {
+		t.Errorf("%+v, %v", s, err)
 	}
 }

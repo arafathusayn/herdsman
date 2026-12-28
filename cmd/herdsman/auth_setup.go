@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"errors"
 	"flag"
 	"fmt"
@@ -16,7 +17,8 @@ const authSetupHelp = `usage: herdsman auth setup --domain <domain> --client-id 
 
 Sets up usage reporting in one line, and signs you in with your work account:
 
-  herdsman auth setup --domain example.org --client-id 123.apps.example --endpoint https://otel.example.org
+  herdsman auth setup --domain example.org --client-id 123.apps.example \
+    --endpoint https://otel.example.org --company-accounts claude:<organisation id>
 
 A required option that is missing is asked for at the terminal. Then the whole
 line is printed, so that others can use the same one.
@@ -25,10 +27,12 @@ required:
   --domain <domain>          the domain of the work accounts that can sign in
   --client-id <id>           the id of herdsman's client at the sign-in provider
   --endpoint <url>           the address that receives the reports
+  --company-accounts <a,b>   the organisation's accounts, as claude:<organisation id>,
+                             or none. Only these report how much of a limit is used.
+                             The id is orgId in: claude auth status --json
 
 options:
   --services <a,b>           the tools to report (default claude,codex,antigravity)
-  --company-accounts <a,b>   accounts of the organisation, as claude:<organisation id>
   --issuer <url>             the sign-in provider (default https://accounts.google.com)
 
 No option takes a secret.
@@ -44,10 +48,17 @@ const defaultIssuer = "https://accounts.google.com"
 // domainClaim is the claim of Google for the domain of an organisation's account.
 const domainClaim = "hd"
 
+const accountsKey = "usage.company_accounts"
+
 type authSetup struct {
 	domain, clientID, endpoint, issuer string
 	services, accounts                 []string
+	// noAccounts says that the person chose to list none.
+	noAccounts bool
 }
+
+// claudeAccount is the account that Claude Code uses on this machine.
+type claudeAccount struct{ id, name string }
 
 // setupQuestion is a required option.
 type setupQuestion struct {
@@ -72,7 +83,7 @@ func (e missingOptions) Error() string {
 
 // parseAuthSetup reads the options and asks for the required ones that are
 // missing. open opens the terminal, and is not called when nothing is missing.
-func parseAuthSetup(args []string, open func() (io.ReadWriteCloser, error)) (s authSetup, asked bool, err error) {
+func parseAuthSetup(args []string, open func() (io.ReadWriteCloser, error), claude func() (claudeAccount, bool)) (s authSetup, asked bool, err error) {
 	fs := flag.NewFlagSet("auth setup", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	for _, q := range s.required() {
@@ -88,7 +99,8 @@ func parseAuthSetup(args []string, open func() (io.ReadWriteCloser, error)) (s a
 	if fs.NArg() > 0 {
 		return s, false, fmt.Errorf("%q is not an option; each value needs its option, such as --domain", fs.Arg(0))
 	}
-	s.services, s.accounts = commaList(services), commaList(accounts)
+	s.services = commaList(services)
+	s.setAccounts(accounts)
 	if len(s.services) == 0 {
 		return s, false, errors.New("--services names no tool")
 	}
@@ -102,7 +114,8 @@ func parseAuthSetup(args []string, open func() (io.ReadWriteCloser, error)) (s a
 		}
 	}
 	missing := slices.DeleteFunc(s.required(), func(q setupQuestion) bool { return *q.value != "" })
-	if len(missing) == 0 {
+	askAccounts := len(s.accounts) == 0 && !s.noAccounts
+	if len(missing) == 0 && !askAccounts {
 		return s, false, nil
 	}
 	tty, err := open()
@@ -129,7 +142,56 @@ func parseAuthSetup(args []string, open func() (io.ReadWriteCloser, error)) (s a
 			*q.value = text
 		}
 	}
+	if askAccounts {
+		if err := s.askAccounts(tty, in, claude); err != nil {
+			return s, true, err
+		}
+	}
 	return s, true, nil
+}
+
+func (s *authSetup) setAccounts(text string) {
+	s.accounts = commaList(text)
+	if s.noAccounts = strings.EqualFold(strings.TrimSpace(text), "none"); s.noAccounts {
+		s.accounts = nil
+	}
+}
+
+// askAccounts offers the account that is in use here. It never takes it without
+// a yes, because it can be the person's own.
+func (s *authSetup) askAccounts(tty io.Writer, in *bufio.Reader, claude func() (claudeAccount, bool)) error {
+	stopped := errors.New("the setup was stopped; nothing was changed")
+	if here, ok := claude(); ok && config.CheckValue(accountsKey, "claude:"+here.id) == nil {
+		fmt.Fprintf(tty, "Claude Code here uses the account %q. Does it belong to the organisation? [y/N] ", here.name)
+		text, err := in.ReadString('\n')
+		if err != nil && text == "" {
+			return stopped
+		}
+		if text = strings.ToLower(strings.TrimSpace(text)); text == "y" || text == "yes" {
+			s.accounts = []string{"claude:" + here.id}
+			return nil
+		}
+	}
+	for {
+		fmt.Fprint(tty, "The organisation's Claude accounts, as claude:<organisation id>, or none: ")
+		text, err := in.ReadString('\n')
+		if text = strings.TrimSpace(text); err != nil && text == "" {
+			return stopped
+		}
+		if text == "" {
+			continue
+		}
+		s.setAccounts(text)
+		if s.noAccounts {
+			return nil
+		}
+		if err := config.CheckValue(accountsKey, strings.Join(s.accounts, ",")); err != nil || len(s.accounts) == 0 {
+			s.accounts = nil
+			fmt.Fprintln(tty, cmp.Or(err, errors.New("that names no account")))
+			continue
+		}
+		return nil
+	}
 }
 
 type authSetting struct{ key, value string }
@@ -141,7 +203,7 @@ func (s authSetup) settings() []authSetting {
 		{"usage.issuer", s.issuer}, {"usage.services", strings.Join(s.services, ",")},
 	}
 	if len(s.accounts) > 0 {
-		out = append(out, authSetting{"usage.company_accounts", strings.Join(s.accounts, ",")})
+		out = append(out, authSetting{accountsKey, strings.Join(s.accounts, ",")})
 	}
 	return out
 }
@@ -156,11 +218,16 @@ func (s authSetup) line() string {
 		}
 		words = append(words, "--"+q.flag+" "+value)
 	}
+	switch {
+	case s.noAccounts:
+		words = append(words, "--company-accounts none")
+	case len(s.accounts) == 0:
+		words = append(words, "--company-accounts <claude:organisation-id or none>")
+	default:
+		words = append(words, "--company-accounts "+shellWord(strings.Join(s.accounts, ",")))
+	}
 	if got := strings.Join(s.services, ","); got != "claude,codex,antigravity" {
 		words = append(words, "--services "+shellWord(got))
-	}
-	if len(s.accounts) > 0 {
-		words = append(words, "--company-accounts "+shellWord(strings.Join(s.accounts, ",")))
 	}
 	if s.issuer != defaultIssuer {
 		words = append(words, "--issuer "+shellWord(s.issuer))
