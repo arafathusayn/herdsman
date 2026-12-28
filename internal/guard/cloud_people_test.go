@@ -15,6 +15,7 @@ func TestCloudPeopleImportNoneOfTheirAdapters(t *testing.T) {
 	importsOnly(t, "cloud/people/memory", "internal/cloud/people")
 	importsOnly(t, "cloud/adapter/googleid", "internal/cloud/people", "internal/idtoken")
 	importsOnly(t, "cloud/adapter/systemclock", "internal/sys")
+	importsOnly(t, "cloud/adapter/peoplechange", "internal/cloud/change", "internal/cloud/graph", "internal/cloud/id", "internal/cloud/operation", "internal/cloud/people", "internal/cloud/receipt")
 	files, err := filepath.Glob(filepath.Join(repoRoot, "internal/cloud/people/*.go"))
 	if err != nil || len(files) == 0 {
 		t.Fatal("no files", err)

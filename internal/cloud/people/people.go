@@ -55,6 +55,8 @@ type Person struct {
 	ID string
 	Identity
 	Email string
+	// Added is when they first came.
+	Added time.Time
 	// EmailFrom is when the provider said so. An older proof does not change the email.
 	EmailFrom time.Time
 	State     State

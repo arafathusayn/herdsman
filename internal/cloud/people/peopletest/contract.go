@@ -35,8 +35,8 @@ func Contract(t *testing.T, open Open) {
 			t.Fatal(err)
 		}
 	}
-	ann := people.Person{ID: "p1", Identity: people.Identity{Issuer: "i", Subject: "ann"}, Email: "a@x", EmailFrom: at.Add(-time.Minute), State: people.Active}
-	bob := people.Person{ID: "p2", Identity: people.Identity{Issuer: "i", Subject: "bob"}, Email: "b@x", State: people.Removed, Ended: at, Undated: true, Generation: 7}
+	ann := people.Person{ID: "p1", Identity: people.Identity{Issuer: "i", Subject: "ann"}, Email: "a@x", Added: at.Add(-time.Hour), EmailFrom: at.Add(-time.Minute), State: people.Active}
+	bob := people.Person{ID: "p2", Identity: people.Identity{Issuer: "i", Subject: "bob"}, Email: "b@x", Added: at, State: people.Removed, Ended: at, Undated: true, Generation: 7}
 	family := func(id, person string, mark time.Time) people.Family {
 		return people.Family{ID: id, Person: person, Computer: "computer of " + id, Client: "c", Nonce: "n", Issued: at.Add(-time.Hour), Mark: mark, Saved: at.Add(-time.Second), Epoch: "e"}
 	}
@@ -114,7 +114,7 @@ func Contract(t *testing.T, open Open) {
 			b, _, _ := v.PersonBy(bob.Identity)
 			f, _, _ := v.Family("f1")
 			c, _, _ := v.Credential(used.Digest)
-			for _, p := range []*time.Time{&i.Since, &a.EmailFrom, &b.Ended, &f.Issued, &f.Mark, &f.Saved, &c.Expires} {
+			for _, p := range []*time.Time{&i.Since, &a.Added, &a.EmailFrom, &b.Added, &b.Ended, &f.Issued, &f.Mark, &f.Saved, &c.Expires} {
 				*p = p.UTC()
 			}
 			if i != inst || a != changed || !a.Ended.IsZero() || !b.EmailFrom.IsZero() || b != bob || f != later || c != used {
@@ -246,6 +246,67 @@ func Contract(t *testing.T, open Open) {
 		spend(false)
 		write(t, reopen().Store, func(tx people.Tx) error { return tx.Forget(at.Add(time.Second)) })
 		spend(true)
+	})
+	t.Run("an order is done once, whole, and only in a transaction", func(t *testing.T) {
+		reopen := open(t)
+		write(t, reopen().Store, fill)
+		order := people.Order{Actor: "admin", Computer: Computer, ID: "order-1", Rule: "test"}
+		remove := people.Ending{Action: people.DoRemove, Person: "p1", Identity: ann.Identity, At: at}
+		if _, err := reopen().Changes.Do(ctx, order, remove); err == nil {
+			t.Error("it is done without a transaction")
+		}
+		do := func(o people.Order, e people.Ending, end error) (done people.Done, err error) {
+			on := reopen()
+			err = on.Store.Restrict(ctx, func(ctx context.Context, _ people.Tx) (err error) {
+				done, err = on.Changes.Do(ctx, o, e)
+				return errors.Join(err, end)
+			})
+			return done, err
+		}
+		person := func() (p people.Person) {
+			read(t, reopen().Store, func(v people.View) { p, _, _ = v.Person("p1") })
+			return p
+		}
+		if _, err := do(order, remove, errStop); !errors.Is(err, errStop) || person().State != people.Active || left(t, reopen().Store) != "f1 f2 f3 1 2 3 4 " {
+			t.Error("a part of it is kept", err)
+		}
+		first, err := do(order, remove, nil)
+		if err != nil || first.Repeated || first.Number < 1 || person().State != people.Removed || person().Generation != 1 || left(t, reopen().Store) != "f3 4 " {
+			t.Error(first, err, person())
+		}
+		again, err := do(order, remove, nil)
+		if err != nil || !again.Repeated || again.Number != first.Number || person().Generation != 1 {
+			t.Error("the same order was done twice", again, err, person())
+		}
+		order.ID = "order-2"
+		back := remove
+		back.Action = people.DoTakeBack
+		purge := remove
+		purge.Action = people.DoPurge
+		if _, err := do(order, purge, nil); err != nil || person().Email != "" || !person().EmailFrom.IsZero() || person().State != people.Removed {
+			t.Error("purged", err, person())
+		}
+		order.ID = "order-2b"
+		if next, err := do(order, back, nil); err != nil || next.Repeated || next.Number <= first.Number || person().State != people.Active {
+			t.Error(next, err, person())
+		}
+		for _, e := range []people.Ending{back, purge} {
+			order.ID = "order-" + string(e.Action)
+			if _, err := do(order, e, nil); !errors.Is(err, people.ErrNotRemoved) || person().State != people.Active {
+				t.Errorf("%s of somebody who was not removed: %v", e.Action, err)
+			}
+		}
+		// Somebody who is newer than a restored copy: their removal has to hold there.
+		order.ID = "order-3"
+		eve := people.Ending{Action: people.DoRemove, Person: "p5", Identity: people.Identity{Issuer: "i", Subject: "eve"}, At: at}
+		if _, err := do(order, eve, nil); err != nil {
+			t.Error(err)
+		}
+		read(t, reopen().Store, func(v people.View) {
+			if p, ok, err := v.PersonBy(eve.Identity); !ok || err != nil || p.ID != "p5" || p.State != people.Removed {
+				t.Error("the identity is not refused", p, ok, err)
+			}
+		})
 	})
 	t.Run("writes follow each other", func(t *testing.T) {
 		s := open(t)().Store
@@ -499,8 +560,10 @@ func faults(t *testing.T, open Open) {
 				return err
 			}, func() { w.Who(start) }
 		}},
-		"end access": {4, []string{stopNote}, ending((*people.Service).EndAccess)},
-		"remove":     {4, []string{stopNote}, ending((*people.Service).Remove)},
+		"end access": {4, []string{stopNote}, ending((*World).EndAccess)},
+		"remove":     {4, []string{stopNote}, ending((*World).Remove)},
+		"take back":  {4, []string{stopNote}, endingRemoved((*World).TakeBack)},
+		"purge":      {4, []string{stopNote}, endingRemoved((*World).Purge)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			steps := 0
@@ -508,7 +571,7 @@ func faults(t *testing.T, open Open) {
 				reopen := open(t)
 				on := reopen()
 				broken := &faulty{Store: on.Store}
-				on.Store = broken
+				on.Store, on.Changes = broken, faultyChanges{on.Changes, broken}
 				w := NewWorld(t, on)
 				do, after := c.prepare(w)
 				before := on.Notes()
@@ -546,13 +609,25 @@ func faults(t *testing.T, open Open) {
 	}
 }
 
-func ending(end func(*people.Service, context.Context, string) error) func(*World) (func() error, func()) {
+// endingRemoved ends what only somebody who was removed can get.
+func endingRemoved(end func(*World, context.Context, string) error) func(*World) (func() error, func()) {
+	return func(w *World) (func() error, func()) {
+		id := w.Who(w.SignIn("ann")).Person()
+		w.OK(w.Remove(context.Background(), id))
+		return func() error { return end(w, context.Background(), id) }, func() {
+			_, err := w.AuthenticateUsage(context.Background(), w.Google.Token(w.Proof("ann", "")))
+			w.Refused(err, people.PersonRemoved)
+		}
+	}
+}
+
+func ending(end func(*World, context.Context, string) error) func(*World) (func() error, func()) {
 	return func(w *World) (func() error, func()) {
 		start := w.SignIn("ann")
 		id := w.Who(start).Person()
 		done := false
 		return func() error {
-			err := end(w.Service, context.Background(), id)
+			err := end(w, context.Background(), id)
 			if done = err == nil; done {
 				if _, err := w.Authenticate(context.Background(), start.Access); err == nil {
 					w.T.Error("the access goes on after the end")
@@ -583,6 +658,17 @@ type faulty struct {
 	at, seen int
 }
 
+// faultyChanges stops after an order was done, so that it has to be taken back.
+type faultyChanges struct {
+	people.Changes
+	f *faulty
+}
+
+func (c faultyChanges) Do(ctx context.Context, o people.Order, e people.Ending) (people.Done, error) {
+	done, err := c.Changes.Do(ctx, o, e)
+	return done, errors.Join(err, c.f.step())
+}
+
 func (f *faulty) step() error {
 	if f.seen++; f.seen == f.at {
 		return errStop
@@ -591,7 +677,17 @@ func (f *faulty) step() error {
 }
 
 func (f *faulty) Write(ctx context.Context, fn func(context.Context, people.Tx) error) error {
-	return f.Store.Write(ctx, func(ctx context.Context, tx people.Tx) error {
+	return f.write(ctx, f.Store.Write, fn)
+}
+
+func (f *faulty) Restrict(ctx context.Context, fn func(context.Context, people.Tx) error) error {
+	return f.write(ctx, f.Store.Restrict, fn)
+}
+
+type write func(context.Context, func(context.Context, people.Tx) error) error
+
+func (f *faulty) write(ctx context.Context, by write, fn func(context.Context, people.Tx) error) error {
+	return by(ctx, func(ctx context.Context, tx people.Tx) error {
 		if err := fn(ctx, faultyTx{tx, f}); err != nil {
 			return err
 		}

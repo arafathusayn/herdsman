@@ -787,7 +787,14 @@ type afterCommit struct {
 }
 
 func (a *afterCommit) Write(ctx context.Context, fn func(context.Context, people.Tx) error) error {
-	err := a.Store.Write(ctx, fn)
+	return a.after(a.Store.Write(ctx, fn))
+}
+
+func (a *afterCommit) Restrict(ctx context.Context, fn func(context.Context, people.Tx) error) error {
+	return a.after(a.Store.Restrict(ctx, fn))
+}
+
+func (a *afterCommit) after(err error) error {
 	if a.writes++; err == nil && a.do != nil {
 		a.do()
 	}

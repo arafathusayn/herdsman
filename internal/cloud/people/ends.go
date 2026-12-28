@@ -2,6 +2,7 @@ package people
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 )
@@ -24,60 +25,131 @@ func (s *Service) SignOut(ctx context.Context, token string) error {
 	if err != nil || family == "" {
 		return err
 	}
-	if err := s.o.Store.Write(ctx, func(_ context.Context, tx Tx) error { return tx.EndFamily(family) }); err != nil {
+	return s.endFamily(ctx, family)
+}
+
+func (s *Service) endFamily(ctx context.Context, id string) error {
+	if err := s.o.Store.Restrict(ctx, func(_ context.Context, tx Tx) error { return tx.EndFamily(id) }); err != nil {
 		return err
 	}
-	s.open.cut(func(who Subject) bool { return who.family == family })
+	s.open.cut(func(who Subject) bool { return who.family == id })
 	return nil
+}
+
+// Order is a command of an admin about somebody else.
+type Order struct {
+	// Actor is who gives it: a person, or a name for whoever runs the server. The computer
+	// chose the ID, and sends the same one when it did not hear the answer.
+	Actor, Computer, ID string
+	// Rule names the rule that allows it.
+	Rule string
+	// Allowed asks once more whether the actor may do it, in the transaction of the change
+	// and with its context. It can be called a second time, as Store.Restrict says.
+	Allowed func(context.Context) error
+}
+
+// Done says what became of an order that is in force.
+type Done struct {
+	// Number is that of its receipt.
+	Number int64
+	// Repeated says that the order was done before, and nothing was done now.
+	Repeated bool
+}
+
+// Action names an ending where it is written down. A name never changes.
+type Action string
+
+// The actions.
+const (
+	DoEndAccess Action = "person.end_access"
+	DoRemove    Action = "person.remove"
+	DoTakeBack  Action = "person.restore"
+	DoPurge     Action = "person.purge"
+)
+
+// Ending is one end of somebody's access, with everything that is needed to do it again on
+// an older copy of the state. To take somebody back is one too: they sign in anew.
+type Ending struct {
+	Action Action
+	Person string
+	Identity
+	At time.Time
+	// Undated says that nobody knew the time. At is a guess then.
+	Undated bool
+}
+
+// Apply does it, for the first time and after a restore.
+func (e Ending) Apply(tx Tx) error {
+	p, known, err := tx.Person(e.Person)
+	if err != nil {
+		return err
+	}
+	if !known {
+		// The copy is from before this person came.
+		p = Person{ID: e.Person, Identity: e.Identity, State: Active, Added: e.At}
+	}
+	switch {
+	case (e.Action == DoTakeBack || e.Action == DoPurge) && p.State != Removed:
+		return ErrNotRemoved
+	case e.Action == DoRemove:
+		p.State = Removed
+	case e.Action == DoTakeBack:
+		p.State, p.Ended = Active, time.Time{}
+	case e.Action == DoPurge:
+		p.Email, p.EmailFrom = "", time.Time{}
+	}
+	p.Generation++
+	if e.Undated {
+		p.Undated = true // It counts all the same. A wrong time would be there for good.
+	} else {
+		p.end(e.At)
+	}
+	if err := tx.SavePerson(p); err != nil {
+		return err
+	}
+	return tx.EndFamilies(e.Person)
 }
 
 // EndAccess signs a person out everywhere. They may sign in again. Like every end, it works
 // whatever the clock does.
-func (s *Service) EndAccess(ctx context.Context, id string) error {
-	return s.end(ctx, id, func(context.Context, *Person) error { return nil })
+func (s *Service) EndAccess(ctx context.Context, o Order, id string) (Done, error) {
+	return s.end(ctx, o, DoEndAccess, id)
 }
 
 // Remove ends the access and refuses the person until somebody takes them back. The name
 // and the records stay.
-func (s *Service) Remove(ctx context.Context, id string) error {
-	return s.end(ctx, id, func(ctx context.Context, p *Person) error {
-		p.State = Removed
-		return s.o.Admins.MayGo(ctx, p.ID)
-	})
+func (s *Service) Remove(ctx context.Context, o Order, id string) (Done, error) {
+	return s.end(ctx, o, DoRemove, id)
 }
 
 // TakeBack lets a removed person sign in again. Tokens from before do not come back. It
 // needs a clock that is right, and it dates the end anew: that is how an admin helps
 // somebody whose end was dated far ahead by a clock that was wrong from the start.
-func (s *Service) TakeBack(ctx context.Context, id string) error {
-	return s.end(ctx, id, func(_ context.Context, p *Person) error {
-		if p.State != Removed {
-			return ErrNotRemoved
-		}
-		if _, err := s.clock.now(); err != nil {
-			return err
-		}
-		p.State, p.Ended = Active, time.Time{}
-		return nil
-	})
+func (s *Service) TakeBack(ctx context.Context, o Order, id string) (Done, error) {
+	return s.end(ctx, o, DoTakeBack, id)
 }
 
-// Purge takes away what this package knows of a removed person. The identity stays,
-// because it is what refuses them.
-func (s *Service) Purge(ctx context.Context, id string) error {
-	return s.end(ctx, id, func(_ context.Context, p *Person) error {
-		if p.State != Removed {
-			return ErrNotRemoved
-		}
-		p.Email, p.EmailFrom = "", time.Time{}
-		return nil
-	})
+// Purge takes away what is known of a removed person. The identity stays, because it is
+// what refuses them.
+func (s *Service) Purge(ctx context.Context, o Order, id string) (Done, error) {
+	return s.end(ctx, o, DoPurge, id)
 }
 
 // end stops everything of a person in one transaction, and then the open answers.
-func (s *Service) end(ctx context.Context, id string, change func(context.Context, *Person) error) error {
+func (s *Service) end(ctx context.Context, o Order, a Action, id string) (Done, error) {
+	if o.Allowed == nil {
+		return Done{}, errors.New("people: nobody says that this order is allowed")
+	}
+	write := s.o.Store.Restrict
+	if a == DoTakeBack {
+		write = s.o.Store.Write
+	}
+	var done Done
 	var generation int64
-	err := s.o.Store.Write(ctx, func(ctx context.Context, tx Tx) error {
+	err := write(ctx, func(ctx context.Context, tx Tx) error {
+		if err := o.Allowed(ctx); err != nil {
+			return err
+		}
 		p, ok, err := tx.Person(id)
 		if err != nil {
 			return err
@@ -85,29 +157,36 @@ func (s *Service) end(ctx context.Context, id string, change func(context.Contex
 		if !ok {
 			return ErrNoPerson
 		}
-		if err := change(ctx, &p); err != nil {
+		now, wrong := s.clock.now()
+		switch {
+		case wrong != nil && a == DoTakeBack:
+			return wrong
+		case wrong != nil:
+			now = s.clock.about()
+		}
+		if a == DoRemove {
+			if err := s.o.Admins.MayGo(ctx, id); err != nil {
+				return err
+			}
+		}
+		if done, err = s.o.Changes.Do(ctx, o, Ending{Action: a, Person: id, Identity: p.Identity, At: now, Undated: wrong != nil}); err != nil {
 			return err
 		}
-		p.Generation++
+		if !done.Repeated {
+			if err := s.o.Waiting.Stop(ctx, id); err != nil {
+				return err
+			}
+		}
+		p, _, err = tx.Person(id)
 		generation = p.Generation
-		if now, err := s.clock.now(); err == nil {
-			p.end(now)
-		} else {
-			p.Undated = true // It counts all the same. A wrong time would be there for good.
-		}
-		if err := tx.SavePerson(p); err != nil {
-			return err
-		}
-		if err := tx.EndFamilies(id); err != nil {
-			return err
-		}
-		return s.o.Waiting.Stop(ctx, id)
+		return err
 	})
-	if err == nil {
-		// Somebody who came back since then has the new generation and keeps the answer.
-		s.open.cut(func(who Subject) bool { return who.person == id && who.generation < generation })
+	if err != nil {
+		return Done{}, err
 	}
-	return err
+	// Somebody who came back since then has the new generation and keeps the answer.
+	s.open.cut(func(who Subject) bool { return who.person == id && who.generation < generation })
+	return done, nil
 }
 
 // askAgain is how often an open answer is checked against the store and the clock. An

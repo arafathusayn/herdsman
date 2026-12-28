@@ -24,7 +24,13 @@ A Cloud belongs to one organisation, and its people have Google Workspace accoun
 
 **The ID token of a usage report only adds usage.** It makes no session and no admin.
 
-**An admin can end somebody's access, remove them, or purge them.** Each request reads the stored state, so an end counts from the next request on. A request that began before asks once more in the transaction that writes its result. Open answers are cut. A removed person stays as a row, and that row refuses them. What others write for an end or for the first admin is in the same transaction.
+**An admin can end somebody's access, remove them, or purge them.** Each request reads the stored state, so an end counts from the next request on. A request that began before asks once more in the transaction that writes its result. Open answers are cut. A removed person stays, and their identity is refused. What others write for an end or for the first admin is in the same transaction: the receipt, the entry in the audit, the links that end, and the waiting work that stops.
+
+**An end is an order.** It names who gives it, the rule that allows it, and an id of its own. The same order a second time does nothing. Whether it is allowed is asked once more inside the transaction. The function that ends the access the first time also does it again from the receipt, on a copy that may not know the person yet. To take somebody back is an order too, with a receipt, or a restore would remove them again. The receipt has the time of the end by the clock of the sign-ins beside the date of the change. The store can date a change later than it was, and an end with such a date would lock the person out.
+
+**The store is opened with the changes of people.** They are the only ones that end or remove somebody, so no program can remove a person and leave their sign-ins alive. The store does not open when it holds the receipt of a change that the program does not have.
+
+**The store has one place for each thing.** The email is in one column. Whether somebody was removed stands in the list of blocked identities, and the row of the person reads it there. An end and a sign-out may use the room that is kept free for restrictions.
 
 An end is compared with the time of the challenge at a sign-in, which is our own clock. A usage report has only Google's time, so its token counts when it is more than a minute younger than the end.
 
@@ -58,6 +64,8 @@ Two processes on one store would not accept each other's challenges, and an end 
 A usage report with a token from before a sign-out everywhere, or from the minute after it, is refused until the computer has a newer one.
 
 When somebody sets the clock by more than a minute, the Cloud answers "unavailable" until the clock is right again. If it was wrong when the process started and is corrected later, the process has to start anew. A machine that slept needs neither.
+
+After a virtual machine was paused, or restored from a snapshot, what elapsed can lack that time. Whoever runs it sets its clock first and then restarts the Cloud.
 
 If the clock is set back while the Cloud is off, a sign-in can last longer than 24 hours by as much. A sign-in that last got tokens more than a minute later than the new time does not count.
 

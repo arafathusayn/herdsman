@@ -56,6 +56,7 @@ type state struct {
 	families     map[string]people.Family
 	credentials  map[people.Digest]people.Credential
 	spent        map[people.Digest]time.Time
+	orders       map[string]people.Done
 	notes        []string
 }
 
@@ -66,12 +67,34 @@ func (s *Store) Read(ctx context.Context, fn func(context.Context, people.View) 
 	return fn(ctx, &s.now)
 }
 
+// Restrict implements people.Store. There is always room here.
+func (s *Store) Restrict(ctx context.Context, fn func(context.Context, people.Tx) error) error {
+	return s.Write(ctx, fn)
+}
+
+// Do implements people.Changes. The number counts the orders, and none is safe: nothing
+// here outlives the process.
+func (s *Store) Do(ctx context.Context, o people.Order, e people.Ending) (people.Done, error) {
+	tx, ok := ctx.Value(s).(*state)
+	if !ok {
+		return people.Done{}, errors.New("there is no transaction in the context")
+	}
+	name := o.Actor + "\n" + o.Computer + "\n" + o.ID
+	if done, ok := tx.orders[name]; ok {
+		done.Repeated = true
+		return done, nil
+	}
+	done := people.Done{Number: int64(len(tx.orders)) + 1}
+	tx.orders[name] = done
+	return done, e.Apply(tx)
+}
+
 // Write implements people.Store. It works on a copy, which is kept if all went well.
 func (s *Store) Write(ctx context.Context, fn func(context.Context, people.Tx) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := state{installation: s.now.installation, people: clone(s.now.people), families: clone(s.now.families),
-		credentials: clone(s.now.credentials), spent: clone(s.now.spent), notes: slices.Clone(s.now.notes)}
+		credentials: clone(s.now.credentials), spent: clone(s.now.spent), orders: clone(s.now.orders), notes: slices.Clone(s.now.notes)}
 	if err := fn(context.WithValue(ctx, s, &next), &next); err != nil {
 		return err
 	}

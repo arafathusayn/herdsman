@@ -28,11 +28,13 @@ type Fixture struct {
 	// Restore does what a restore of a backup does to the installation: a new epoch
 	// that began at this time.
 	Restore func(since time.Time)
+	// Changes writes down who ended what.
+	Changes people.Changes
 }
 
 // OnMemory is the fixture for a store in memory.
 func OnMemory(s *memory.Store) Fixture {
-	return Fixture{Store: s, Note: s.Note, Notes: s.Notes, Restore: s.Restore}
+	return Fixture{Store: s, Note: s.Note, Notes: s.Notes, Restore: s.Restore, Changes: s}
 }
 
 // Clock implements people.Clock. It moves only when it is told to, and calls what is due
@@ -178,11 +180,11 @@ var ErrLastAdmin = errors.New("the last admin has to stay")
 const adminNote, stopNote = "admin ", "stop "
 
 // MakeFirst implements people.Admins.
-func (a *Around) MakeFirst(ctx context.Context, person string) error {
+func (a *Around) MakeFirst(ctx context.Context, p people.Person, _ time.Time) error {
 	if a.Fail != nil {
 		return a.Fail
 	}
-	return a.on.Note(ctx, adminNote+person)
+	return a.on.Note(ctx, adminNote+p.ID)
 }
 
 // MayGo implements people.Admins.
@@ -242,6 +244,7 @@ type World struct {
 	Fixture  Fixture
 	Home     origin.Address
 	Computer string // The one that Exchange is for.
+	orders   int
 }
 
 // NewWorld makes a world on a store. It is the year 2030 there.
@@ -270,7 +273,7 @@ func (w *World) Restart(on Fixture) {
 
 // Options are those of the Service.
 func (w *World) Options() people.Options {
-	return people.Options{Address: w.Home, SignIn: w.Verifier, Usage: w.Verifier, Store: w.Fixture.Store, Admins: w.Around, Waiting: w.Around,
+	return people.Options{Address: w.Home, SignIn: w.Verifier, Usage: w.Verifier, Store: w.Fixture.Store, Changes: w.Fixture.Changes, Admins: w.Around, Waiting: w.Around,
 		Clock: w.Clock, FirstAdminEmail: FirstEmail}
 }
 
@@ -285,6 +288,37 @@ func (w *World) Challenge() string {
 // Exchange finishes a sign-in on the computer of the world.
 func (w *World) Exchange(ctx context.Context, challenge, token string) (people.Tokens, error) {
 	return w.Service.Exchange(ctx, challenge, token, w.Computer)
+}
+
+// Order is a new one of an admin, who may do everything.
+func (w *World) Order() people.Order {
+	w.orders++
+	return people.Order{Actor: "admin", Computer: Computer, ID: "order-" + strconv.Itoa(w.orders), Rule: "test",
+		Allowed: func(context.Context) error { return nil }}
+}
+
+// EndAccess gives an order of its own.
+func (w *World) EndAccess(ctx context.Context, id string) error {
+	_, err := w.Service.EndAccess(ctx, w.Order(), id)
+	return err
+}
+
+// Remove gives an order of its own.
+func (w *World) Remove(ctx context.Context, id string) error {
+	_, err := w.Service.Remove(ctx, w.Order(), id)
+	return err
+}
+
+// TakeBack gives an order of its own.
+func (w *World) TakeBack(ctx context.Context, id string) error {
+	_, err := w.Service.TakeBack(ctx, w.Order(), id)
+	return err
+}
+
+// Purge gives an order of its own.
+func (w *World) Purge(ctx context.Context, id string) error {
+	_, err := w.Service.Purge(ctx, w.Order(), id)
+	return err
 }
 
 // Follow opens an answer, for tests that look only at its end.
