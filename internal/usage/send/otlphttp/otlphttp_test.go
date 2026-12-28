@@ -1,0 +1,151 @@
+package otlphttp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/arafathusayn/herdsman/internal/usage"
+)
+
+const token = "s3cret-token"
+
+func export(t *testing.T, endpoint string) (int, error) {
+	t.Helper()
+	e, err := New(endpoint, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := e.Export(t.Context(), token, []usage.Event{{ID: "a", Name: usage.EventActive}})
+	return answer.Status, err
+}
+
+func TestARequestHasTheFactsAndNoBody(t *testing.T) {
+	var body map[string]any
+	var header http.Header
+	var path string
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		header, path = r.Header, r.URL.Path
+	}))
+	defer server.Close()
+	e, err := New(server.URL+"/", time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Export(t.Context(), token, []usage.Event{{ID: "a1", Name: usage.EventLimit, Time: time.Unix(5, 0), Attributes: map[string]any{
+		"event.id": "another", "service": "claude", "limit.used_percent": 42.0, "limit.window_seconds": int64(18000), "tokens.complete": true,
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	var want map[string]any
+	if err := json.Unmarshal([]byte(`{"resourceLogs":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"herdsman"}}]},
+		"scopeLogs":[{"scope":{"name":"herdsman"},"logRecords":[{"timeUnixNano":"5000000000","eventName":"herdsman.usage.limit","attributes":[
+			{"key":"event.id","value":{"stringValue":"a1"}},
+			{"key":"limit.used_percent","value":{"doubleValue":42}},
+			{"key":"limit.window_seconds","value":{"intValue":"18000"}},
+			{"key":"service","value":{"stringValue":"claude"}},
+			{"key":"tokens.complete","value":{"boolValue":true}}]}]}]}]}`), &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(body, want) {
+		t.Errorf("body %v\nwant %v", body, want)
+	}
+	if path != "/v1/logs" || header.Get("Authorization") != "Bearer "+token || header.Get("Content-Type") != "application/json" {
+		t.Errorf("path %s, header %v", path, header)
+	}
+}
+
+func TestOnlyASafeAddressIsTaken(t *testing.T) {
+	for _, bad := range []string{"", "http://collector.example.org", "ftp://127.0.0.1", "https://user:pass@collector.example.org"} {
+		if _, err := New(bad, time.Now); err == nil || strings.Contains(err.Error(), "example.org") || strings.Contains(err.Error(), "pass") {
+			t.Errorf("%q: %v", bad, err)
+		}
+	}
+	for _, good := range []string{"https://collector.example.org", "http://127.0.0.1:4318", "http://[::1]:4318"} {
+		if _, err := New(good, time.Now); err != nil {
+			t.Errorf("%q: %v", good, err)
+		}
+	}
+}
+
+func TestNoErrorNamesTheAddressOrTheToken(t *testing.T) {
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	untrusted := httptest.NewTLSServer(http.NotFoundHandler())
+	defer untrusted.Close()
+	cutOff := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		_, _ = w.Write([]byte("short"))
+	}))
+	defer cutOff.Close()
+	for want, endpoint := range map[string]string{
+		"refuses the connection": closed.URL,
+		"certificate":            untrusted.URL,
+		"connection":             cutOff.URL,
+	} {
+		_, err := export(t, endpoint)
+		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "127.0.0.1") || strings.Contains(err.Error(), token) {
+			t.Errorf("%s: %v", want, err)
+		}
+	}
+	unknown := &net.OpError{Op: "dial", Err: &net.DNSError{Name: "collector.example.org", IsNotFound: true}}
+	if err := noAnswer(unknown); !strings.Contains(err.Error(), "name is not known") || strings.Contains(err.Error(), "example.org") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestATokenIsNotShownWhenItCannotBeAHeader(t *testing.T) {
+	e, err := New("http://127.0.0.1:1", time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Export(t.Context(), token+"\n", nil); err == nil || strings.Contains(err.Error(), token) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestARefusalCountsWithoutItsBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	if status, err := export(t, server.URL); status != http.StatusUnauthorized || err != nil {
+		t.Errorf("%d, %v", status, err)
+	}
+}
+
+func TestACancelledRequestSaysSo(t *testing.T) {
+	e, err := New("http://127.0.0.1:1", time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := e.Export(ctx, token, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestRejectedReadsBothFormsOfTheNumber(t *testing.T) {
+	for body, want := range map[string]int64{
+		`{"partialSuccess":{"rejectedLogRecords":"2"}}`: 2,
+		`{"partialSuccess":{"rejectedLogRecords":2}}`:   2,
+		`{"partialSuccess":{"errorMessage":"a hint"}}`:  0,
+		`{}`: 0, ``: 0, `text`: 0,
+	} {
+		if got := rejected([]byte(body)); got != want {
+			t.Errorf("%s: %d, want %d", body, got, want)
+		}
+	}
+}

@@ -1,0 +1,740 @@
+package send_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/arafathusayn/herdsman/internal/daemon/store"
+	"github.com/arafathusayn/herdsman/internal/usage"
+	"github.com/arafathusayn/herdsman/internal/usage/outbox"
+	"github.com/arafathusayn/herdsman/internal/usage/send"
+	"github.com/arafathusayn/herdsman/internal/usage/send/otlphttp"
+	"github.com/arafathusayn/herdsman/internal/usage/send/storequeue"
+)
+
+const patience = 20 * time.Second
+
+// clock moves only when a test says so.
+type clock struct {
+	mu    sync.Mutex
+	at    time.Time
+	waits chan wait
+}
+
+type wait struct {
+	long time.Duration
+	over chan time.Time
+}
+
+func newClock() *clock {
+	return &clock{at: time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC), waits: make(chan wait, 100)}
+}
+
+func (c *clock) Now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.at }
+
+func (c *clock) After(d time.Duration) <-chan time.Time {
+	w := wait{long: d, over: make(chan time.Time, 1)}
+	c.waits <- w
+	return w.over
+}
+
+// next returns the next wait that a sender begins. What it did before is done.
+func (c *clock) next(t *testing.T) wait {
+	t.Helper()
+	select {
+	case w := <-c.waits:
+		return w
+	case <-time.After(patience):
+		t.Fatal("no sender waits")
+		return wait{}
+	}
+}
+
+// pass lets a wait end.
+func (c *clock) pass(w wait) {
+	c.mu.Lock()
+	c.at = c.at.Add(w.long)
+	at := c.at
+	c.mu.Unlock()
+	w.over <- at
+}
+
+// conn is one connection for all goroutines, as the daemon has it.
+type conn struct {
+	mu sync.Mutex
+	store.Conn
+}
+
+func (c *conn) Query(q string, args []any, fn func(store.Row) error) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.Conn.Query(q, args, fn)
+}
+
+func (c *conn) Tx(fn func(store.Conn) error) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.Conn.Tx(fn)
+}
+
+// signIn is the sign-in of one organisation. Its tokens are "<subject>-<number>".
+type signIn struct {
+	mu      sync.Mutex
+	subject string
+	number  int
+	ended   bool
+	asked   []string // the refused tokens that came with the calls
+}
+
+func (s *signIn) Token(_ context.Context, refused string) (send.Token, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.asked = append(s.asked, refused)
+	if s.ended {
+		return send.Token{}, fmt.Errorf("the provider: %w", send.ErrNoSignIn)
+	}
+	if refused == s.value() {
+		s.number++
+	}
+	return send.Token{Value: s.value(), Person: person(s.subject)}, nil
+}
+
+func (s *signIn) value() string { return fmt.Sprintf("%s-%d", s.subject, s.number) }
+
+func (s *signIn) set(change func(*signIn)) { s.mu.Lock(); defer s.mu.Unlock(); change(s) }
+
+func (s *signIn) refused() []string { s.mu.Lock(); defer s.mu.Unlock(); return slices.Clone(s.asked) }
+
+func person(subject string) usage.Person {
+	return usage.Person{Issuer: "https://id.example.org", Subject: subject}
+}
+
+// collector is an address. answer decides what a request gets.
+type collector struct {
+	*httptest.Server
+	mu       sync.Mutex
+	requests []got
+}
+
+type got struct {
+	token string
+	ids   []string
+}
+
+func startCollector(t *testing.T, answer func(w http.ResponseWriter, r got)) *collector {
+	t.Helper()
+	c := &collector{}
+	c.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body struct {
+			ResourceLogs []struct {
+				ScopeLogs []struct {
+					LogRecords []struct {
+						Attributes []struct {
+							Key   string
+							Value struct{ StringValue string }
+						}
+					}
+				}
+			}
+		}
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Errorf("a request that is no JSON: %v", err)
+		}
+		request := got{token: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")}
+		for _, record := range body.ResourceLogs[0].ScopeLogs[0].LogRecords {
+			for _, a := range record.Attributes {
+				if a.Key == "event.id" {
+					request.ids = append(request.ids, a.Value.StringValue)
+				}
+			}
+		}
+		c.mu.Lock()
+		c.requests = append(c.requests, request)
+		c.mu.Unlock()
+		answer(w, request)
+	}))
+	t.Cleanup(c.Close)
+	return c
+}
+
+func (c *collector) seen() []got { c.mu.Lock(); defer c.mu.Unlock(); return slices.Clone(c.requests) }
+
+func accept(http.ResponseWriter, got) {}
+
+func status(code int) func(http.ResponseWriter, got) {
+	return func(w http.ResponseWriter, _ got) { w.WriteHeader(code) }
+}
+
+func leaveOut(w http.ResponseWriter, n int) {
+	_, _ = fmt.Fprintf(w, `{"partialSuccess":{"rejectedLogRecords":"%d","errorMessage":"no"}}`, n)
+}
+
+// world is one installation: a database, a clock and a sign-in per organisation.
+type world struct {
+	t       *testing.T
+	db      store.Conn
+	clock   *clock
+	signIns map[string]*signIn
+	log     chan string
+	senders *send.Senders
+}
+
+func newWorld(t *testing.T) *world {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(filepath.Join(dir, "a.db"), store.Writer, store.KindAccount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &world{t: t, db: &conn{Conn: db}, clock: newClock(), signIns: map[string]*signIn{}, log: make(chan string, 100)}
+	w.start()
+	t.Cleanup(func() { w.senders.Close(); _ = db.Close() })
+	return w
+}
+
+// start begins the senders of a daemon that has just started.
+func (w *world) start() {
+	w.senders = send.New(context.Background(), w.clock, func(format string, args ...any) { w.log <- fmt.Sprintf(format, args...) })
+}
+
+func (w *world) signIn(org, subject string) {
+	w.t.Helper()
+	p := person(subject)
+	if err := store.SignInUsage(w.db, org, store.UsagePerson{Issuer: p.Issuer, Subject: p.Subject, SignedIn: w.clock.Now()}); err != nil {
+		w.t.Fatal(err)
+	}
+	w.signIns[org] = &signIn{subject: subject}
+}
+
+func (w *world) put(name send.Name, ids ...string) {
+	w.t.Helper()
+	box := outbox.New(w.db, name.Org, func() []string { return []string{name.Endpoint} })
+	if err := box.Deliver("claude", func(usage.Person, bool) (events []usage.Event) {
+		for _, id := range ids {
+			events = append(events, usage.Event{ID: id, Name: usage.EventActive, Time: w.clock.Now(), Attributes: map[string]any{"event.id": id}})
+		}
+		return events
+	}); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *world) open(name send.Name) (send.Ports, error) {
+	exporter, err := otlphttp.New(name.Endpoint, w.clock.Now)
+	if err != nil {
+		return send.Ports{}, err
+	}
+	return send.Ports{Queue: storequeue.New(w.db, name), Tokens: w.signIns[name.Org], Exporter: exporter}, nil
+}
+
+func (w *world) keep(names ...send.Name) { w.senders.Keep(names, w.open) }
+
+func (w *world) state(name send.Name) send.State {
+	w.t.Helper()
+	states, err := w.senders.States()
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	for _, s := range states {
+		if s.Name == name {
+			return s
+		}
+	}
+	w.t.Fatalf("no state of %v", name)
+	return send.State{}
+}
+
+// problem waits until a sender reports one.
+func (w *world) problem() string {
+	w.t.Helper()
+	select {
+	case line := <-w.log:
+		return line
+	case <-time.After(patience):
+		w.t.Fatal("no problem is reported")
+		return ""
+	}
+}
+
+// rows is a queue as "id:state".
+func (w *world) rows(name send.Name) []string {
+	w.t.Helper()
+	var out []string
+	if err := w.db.Query("SELECT event_id, state FROM usage_outbox WHERE org = ? AND endpoint = ? ORDER BY seq", []any{name.Org, name.Endpoint}, func(r store.Row) error {
+		out = append(out, r.Text(0)+":"+r.Text(1))
+		return nil
+	}); err != nil {
+		w.t.Fatal(err)
+	}
+	return out
+}
+
+func (w *world) wantRows(name send.Name, want ...string) {
+	w.t.Helper()
+	if got := w.rows(name); !slices.Equal(got, want) {
+		w.t.Errorf("queue %v, want %v", got, want)
+	}
+}
+
+func wantRequests(t *testing.T, c *collector, want ...string) {
+	t.Helper()
+	var requests []string
+	for _, r := range c.seen() {
+		requests = append(requests, r.token+" "+strings.Join(r.ids, ","))
+	}
+	if !slices.Equal(requests, want) {
+		t.Errorf("requests %q, want %q", requests, want)
+	}
+}
+
+func between(t *testing.T, w wait, low, high time.Duration) {
+	t.Helper()
+	if w.long < low || w.long > high {
+		t.Errorf("a wait of %v, want %v to %v", w.long, low, high)
+	}
+}
+
+func TestWhatWaitsIsSentAndMarked(t *testing.T) {
+	w, c := newWorld(t), startCollector(t, accept)
+	at := send.Name{Org: "acme", Endpoint: c.URL}
+	w.signIn("acme", "ada")
+	w.put(at, "a", "b")
+	w.keep(at)
+	first := w.clock.next(t)
+	between(t, first, time.Minute, time.Minute)
+	wantRequests(t, c, "ada-0 a,b")
+	w.wantRows(at, "a:sent", "b:sent")
+	if s := w.state(at); !s.LastSuccess.Equal(w.clock.Now()) || s.Problem != "" || s.Waiting != 0 {
+		t.Errorf("state %+v", s)
+	}
+
+	w.put(at, "c")
+	if s := w.state(at); s.Waiting != 1 {
+		t.Errorf("state %+v", s)
+	}
+	w.clock.pass(first)
+	w.clock.next(t)
+	wantRequests(t, c, "ada-0 a,b", "ada-0 c")
+}
+
+func TestAKillBeforeTheMarkSendsTheSameEventAgain(t *testing.T) {
+	w := newWorld(t)
+	answered, kill := make(chan struct{}, 1), make(chan struct{})
+	c := startCollector(t, func(http.ResponseWriter, got) {
+		select {
+		case <-kill:
+		default:
+			answered <- struct{}{}
+			<-kill
+		}
+	})
+	at := send.Name{Org: "acme", Endpoint: c.URL}
+	w.signIn("acme", "ada")
+	w.put(at, "a")
+	w.keep(at)
+	<-answered // The address has the event, and nobody notes it.
+	w.senders.Close()
+	close(kill)
+	w.wantRows(at, "a:queued")
+
+	w.start()
+	w.keep(at)
+	w.clock.next(t)
+	wantRequests(t, c, "ada-0 a", "ada-0 a")
+	w.wantRows(at, "a:sent")
+}
+
+func TestANetworkFailureKeepsTheQueueAndTheWaitsGrow(t *testing.T) {
+	w := newWorld(t)
+	c := startCollector(t, func(rw http.ResponseWriter, _ got) {
+		hijacked, _, err := rw.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = hijacked.Close()
+		}
+	})
+	at := send.Name{Org: "acme", Endpoint: c.URL}
+	w.signIn("acme", "ada")
+	w.put(at, "a")
+	w.keep(at)
+	for _, longest := range []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, 80 * time.Second, 160 * time.Second, 320 * time.Second, 640 * time.Second, 15 * time.Minute, 15 * time.Minute} {
+		next := w.clock.next(t)
+		between(t, next, longest/2, longest)
+		w.wantRows(at, "a:queued")
+		w.clock.pass(next)
+	}
+	w.clock.next(t)
+	if s := w.state(at); s.Problem != "the connection to the address failed" || s.Stopped || s.Waiting != 1 || !s.LastSuccess.IsZero() {
+		t.Errorf("state %+v", s)
+	}
+	if line := w.problem(); strings.Contains(line, strings.TrimPrefix(c.URL, "http://")) || strings.Contains(line, "ada-0") {
+		t.Errorf("the log says too much: %s", line)
+	}
+}
+
+func TestAnExpiredTokenIsReplacedOnce(t *testing.T) {
+	w := newWorld(t)
+	c := startCollector(t, func(rw http.ResponseWriter, r got) {
+		if r.token == "ada-0" {
+			rw.WriteHeader(http.StatusUnauthorized)
+		}
+	})
+	at := send.Name{Org: "acme", Endpoint: c.URL}
+	w.signIn("acme", "ada")
+	w.put(at, "a")
+	w.keep(at)
+	between(t, w.clock.next(t), time.Minute, time.Minute)
+	wantRequests(t, c, "ada-0 a", "ada-1 a")
+	w.wantRows(at, "a:sent")
+}
+
+func TestATokenThatIsNeverAcceptedStopsTheSender(t *testing.T) {
+	for code, want := range map[int][]string{
+		http.StatusUnauthorized: {"ada-0 a", "ada-1 a"},
+		http.StatusForbidden:    {"ada-0 a"},
+	} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			w := newWorld(t)
+			c := startCollector(t, status(code))
+			at := send.Name{Org: "acme", Endpoint: c.URL}
+			w.signIn("acme", "ada")
+			w.put(at, "a")
+			w.keep(at)
+			w.problem()
+			wantRequests(t, c, want...)
+			w.wantRows(at, "a:queued")
+			if s := w.state(at); !s.Stopped || !strings.Contains(s.Problem, fmt.Sprint(code)) || s.Waiting != 1 {
+				t.Errorf("state %+v", s)
+			}
+		})
+	}
+}
+
+func TestARevokedSignInSendsNothingUntilTheNextOne(t *testing.T) {
+	w, c := newWorld(t), startCollector(t, accept)
+	at := send.Name{Org: "acme", Endpoint: c.URL}
+	w.signIn("acme", "ada")
+	w.signIns["acme"].set(func(s *signIn) { s.ended = true })
+	w.put(at, "a")
+	w.keep(at)
+	w.problem()
+	wantRequests(t, c)
+	w.wantRows(at, "a:queued")
+	if s := w.state(at); !s.Stopped || s.Problem != send.ErrNoSignIn.Error() {
+		t.Errorf("state %+v", s)
+	}
+
+	w.signIns["acme"].set(func(s *signIn) { s.ended = false })
+	w.senders.Resume("other")
+	w.senders.Resume("acme")
+	w.clock.next(t)
+	wantRequests(t, c, "ada-0 a")
+	if s := w.state(at); s.Stopped || s.Problem != "" {
+		t.Errorf("state %+v", s)
+	}
+}
+
+func TestARedirectIsNotFollowedAndRefusesNothing(t *testing.T) {
+	w, elsewhere := newWorld(t), startCollector(t, accept)
+	c := startCollector(t, func(rw http.ResponseWriter, _ got) {
+		rw.Header().Set("Location", elsewhere.URL+"/v1/logs")
+		rw.WriteHeader(http.StatusTemporaryRedirect)
+	})
+	at := send.Name{Org: "acme", Endpoint: c.URL}
+	w.signIn("acme", "ada")
+	w.put(at, "a")
+	w.keep(at)
+	w.problem()
+	wantRequests(t, elsewhere)
+	wantRequests(t, c, "ada-0 a")
+	w.wantRows(at, "a:queued")
+}
+
+func TestRetryAfterIsRespected(t *testing.T) {
+	w := newWorld(t)
+	answers := make(chan string, 4)
+	c := startCollector(t, func(rw http.ResponseWriter, _ got) {
+		if after := <-answers; after != "" {
+			rw.Header().Set("Retry-After", after)
+			rw.WriteHeader(http.StatusTooManyRequests)
+		}
+	})
+	at := send.Name{Org: "acme", Endpoint: c.URL}
+	w.signIn("acme", "ada")
+	w.put(at, "a")
+	answers <- "120"
+	answers <- w.clock.Now().Add(2*time.Minute + time.Hour).Format(http.TimeFormat)
+	answers <- "99999999999999999999"
+	answers <- ""
+	w.keep(at)
+	for _, want := range []time.Duration{2 * time.Minute, time.Hour, 24 * time.Hour} {
+		next := w.clock.next(t)
+		between(t, next, want, want)
+		w.wantRows(at, "a:queued")
+		w.clock.pass(next)
+	}
+	w.clock.next(t)
+	w.wantRows(at, "a:sent")
+}
+
+func TestOnlySomeAnswersAreTriedAgain(t *testing.T) {
+	for code, want := range map[int]string{408: "queued", 429: "queued", 502: "queued", 503: "queued", 504: "queued", 400: "refused", 404: "refused", 413: "refused", 500: "refused", 501: "refused"} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			w := newWorld(t)
+			c := startCollector(t, status(code))
+			at := send.Name{Org: "acme", Endpoint: c.URL}
+			w.signIn("acme", "ada")
+			w.put(at, "a")
+			w.keep(at)
+			w.clock.next(t)
+			w.wantRows(at, "a:"+want)
+			if s := w.state(at); (s.Refused == 1) != (want == "refused") || (s.Problem == "") != (want == "refused") {
+				t.Errorf("state %+v", s)
+			}
+		})
+	}
+}
+
+// Two of nine events are bad, whatever the way in which the address says so.
+func TestOnlyTheBadEventsOfARequestAreRefused(t *testing.T) {
+	bad := []string{"3", "8"}
+	for name, answer := range map[string]func(http.ResponseWriter, int){
+		"left out of a success": leaveOut,
+		"whole request refused": func(w http.ResponseWriter, n int) {
+			if n > 0 {
+				w.WriteHeader(http.StatusBadRequest)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			c := startCollector(t, func(rw http.ResponseWriter, r got) {
+				n := 0
+				for _, id := range r.ids {
+					if slices.Contains(bad, id) {
+						n++
+					}
+				}
+				answer(rw, n)
+			})
+			at := send.Name{Org: "acme", Endpoint: c.URL}
+			w.signIn("acme", "ada")
+			w.put(at, "1", "2", "3", "4", "5", "6", "7", "8", "9")
+			w.keep(at)
+			between(t, w.clock.next(t), time.Minute, time.Minute)
+			w.wantRows(at, "1:sent", "2:sent", "3:refused", "4:sent", "5:sent", "6:sent", "7:sent", "8:refused", "9:sent")
+			if s := w.state(at); s.Refused != 2 || s.LastRefusal == "" || s.LastSuccess.IsZero() {
+				t.Errorf("state %+v", s)
+			}
+		})
+	}
+}
+
+// An address that always leaves one out, and one whose number cannot be true, still
+// come to an end.
+func TestAnAddressThatAlwaysLeavesEventsOutComesToAnEnd(t *testing.T) {
+	for _, n := range []int{1, 1000} {
+		w := newWorld(t)
+		c := startCollector(t, func(rw http.ResponseWriter, _ got) { leaveOut(rw, n) })
+		at := send.Name{Org: "acme", Endpoint: c.URL}
+		w.signIn("acme", "ada")
+		w.put(at, "1", "2", "3", "4", "5")
+		w.keep(at)
+		w.clock.next(t)
+		w.wantRows(at, "1:refused", "2:refused", "3:refused", "4:refused", "5:refused")
+		if got := len(c.seen()); got > 15 {
+			t.Errorf("%d requests for 5 events", got)
+		}
+	}
+}
+
+func TestAnAddressThatIsDownHoldsUpNoOther(t *testing.T) {
+	w, up := newWorld(t), startCollector(t, accept)
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+	good, bad := send.Name{Org: "acme", Endpoint: up.URL}, send.Name{Org: "acme", Endpoint: down.URL}
+	w.signIn("acme", "ada")
+	w.put(good, "a")
+	w.put(bad, "a")
+	w.keep(good, bad)
+	w.clock.next(t)
+	w.clock.next(t)
+	w.wantRows(good, "a:sent")
+	w.wantRows(bad, "a:queued")
+	if s := w.state(bad); !strings.Contains(s.Problem, "refuses the connection") {
+		t.Errorf("state %+v", s)
+	}
+	if s := w.state(good); s.Problem != "" {
+		t.Errorf("state %+v", s)
+	}
+}
+
+func TestTheTokensOfTwoOrganisationsNeverMix(t *testing.T) {
+	w := newWorld(t)
+	// Both report to the same address, which is the hardest case, and one of its own.
+	refuseFirst := func(rw http.ResponseWriter, r got) {
+		if strings.HasSuffix(r.token, "-0") {
+			rw.WriteHeader(http.StatusUnauthorized)
+		}
+	}
+	shared, own := startCollector(t, refuseFirst), startCollector(t, refuseFirst)
+	w.signIn("acme", "ada")
+	w.signIn("globex", "bob")
+	names := []send.Name{{Org: "acme", Endpoint: shared.URL}, {Org: "globex", Endpoint: shared.URL}, {Org: "globex", Endpoint: own.URL}}
+	for _, name := range names {
+		w.put(name, name.Org+"-event")
+	}
+	w.keep(names...)
+	for range names {
+		w.clock.next(t)
+	}
+	for _, r := range append(shared.seen(), own.seen()...) {
+		if want := map[string]string{"acme-event": "ada", "globex-event": "bob"}[r.ids[0]]; !strings.HasPrefix(r.token, want+"-") || len(r.ids) != 1 {
+			t.Errorf("events %v went out with token %s", r.ids, r.token)
+		}
+	}
+	for _, name := range names {
+		w.wantRows(name, name.Org+"-event:sent")
+	}
+	for org, s := range w.signIns {
+		for _, refused := range s.refused() {
+			if refused != "" && !strings.HasPrefix(refused, s.subject+"-") {
+				t.Errorf("%s was asked to replace %s", org, refused)
+			}
+		}
+	}
+}
+
+// Between the reading of the events and the token somebody else signs in.
+func TestNoEventGoesOutWithTheTokenOfSomebodyElse(t *testing.T) {
+	w, c := newWorld(t), startCollector(t, accept)
+	at := send.Name{Org: "acme", Endpoint: c.URL}
+	w.signIn("acme", "ada")
+	w.signIns["acme"].set(func(s *signIn) { s.subject = "bob" })
+	w.put(at, "a")
+	w.keep(at)
+	next := w.clock.next(t)
+	wantRequests(t, c)
+	w.wantRows(at, "a:queued")
+
+	w.signIns["acme"].set(func(s *signIn) { s.subject = "ada" })
+	w.clock.pass(next)
+	w.clock.next(t)
+	wantRequests(t, c, "ada-0 a")
+}
+
+func TestASenderStopsPromptly(t *testing.T) {
+	w := newWorld(t)
+	asked, end := make(chan struct{}, 1), make(chan struct{})
+	c := startCollector(t, func(http.ResponseWriter, got) { asked <- struct{}{}; <-end })
+	defer close(end)
+	at := send.Name{Org: "acme", Endpoint: c.URL}
+	w.signIn("acme", "ada")
+	w.put(at, "a")
+	w.keep(at)
+	<-asked // The address never answers.
+	w.keep()
+	if states, err := w.senders.States(); err != nil || len(states) != 0 {
+		t.Errorf("states %v, %v", states, err)
+	}
+	closed := make(chan struct{})
+	go func() { w.senders.Close(); close(closed) }()
+	select {
+	case <-closed:
+	case <-time.After(patience):
+		t.Fatal("a sender did not stop")
+	}
+	w.keep(at)
+	if states, _ := w.senders.States(); len(states) != 0 {
+		t.Errorf("something started after Close: %v", states)
+	}
+}
+
+// The new sender of an address waits for the one before it.
+func TestTwoSendersNeverShareAQueue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		senders := send.New(t.Context(), send.SystemClock{}, t.Logf)
+		defer senders.Close()
+		at := send.Name{Org: "acme", Endpoint: "https://collector.example.org"}
+		var reading atomic.Int32
+		goOn := make(chan struct{})
+		open := func(send.Name) (send.Ports, error) {
+			return send.Ports{Queue: &slowQueue{reading: &reading, goOn: goOn}}, nil
+		}
+		senders.Keep([]send.Name{at}, open)
+		synctest.Wait()
+		senders.Keep(nil, open)
+		senders.Keep([]send.Name{at}, open)
+		synctest.Wait()
+		if n := reading.Load(); n != 1 {
+			t.Errorf("%d senders read the queue, want the first alone", n)
+		}
+		close(goOn)
+		synctest.Wait()
+		if n := reading.Load(); n != 2 {
+			t.Errorf("%d senders have read the queue, want the second too", n)
+		}
+	})
+}
+
+type slowQueue struct {
+	reading *atomic.Int32
+	goOn    chan struct{}
+}
+
+func (q *slowQueue) Next(int) (send.Batch, error) {
+	q.reading.Add(1)
+	<-q.goOn
+	return send.Batch{}, nil
+}
+func (q *slowQueue) Mark([]send.Item, bool) error { return nil }
+func (q *slowQueue) Waiting() (int, error)        { return 0, nil }
+
+// A database that cannot note an answer makes the sender wait, not send for ever.
+func TestAnAnswerThatCannotBeNotedIsAProblem(t *testing.T) {
+	w, c := newWorld(t), startCollector(t, accept)
+	at := send.Name{Org: "acme", Endpoint: c.URL}
+	w.signIn("acme", "ada")
+	w.put(at, "a")
+	w.senders.Keep([]send.Name{at}, func(name send.Name) (send.Ports, error) {
+		ports, err := w.open(name)
+		ports.Queue = noMarks{ports.Queue}
+		return ports, err
+	})
+	between(t, w.clock.next(t), 2*time.Second, 5*time.Second)
+	if s := w.state(at); !strings.Contains(s.Problem, "cannot be noted") {
+		t.Errorf("state %+v", s)
+	}
+	wantRequests(t, c, "ada-0 a")
+}
+
+type noMarks struct{ send.Queue }
+
+func (noMarks) Mark([]send.Item, bool) error { return errors.New("disk full") }
+
+func TestAnAddressThatCannotBeUsedIsReportedWithoutIt(t *testing.T) {
+	w := newWorld(t)
+	at := send.Name{Org: "acme", Endpoint: "http://collector.example.org"}
+	w.signIn("acme", "ada")
+	w.keep(at)
+	if s := w.state(at); !s.Stopped || s.Problem == "" || strings.Contains(s.Problem, "example.org") {
+		t.Errorf("state %+v", s)
+	}
+}
