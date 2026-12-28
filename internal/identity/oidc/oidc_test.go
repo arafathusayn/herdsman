@@ -409,3 +409,19 @@ func TestANewGrantIsNotLost(t *testing.T) {
 		t.Errorf("%v, %d calls", err, p.calls)
 	}
 }
+
+func TestReachableSignsNobodyIn(t *testing.T) {
+	p := newProvider(t)
+	at := &oidc.Provider{Issuer: p.URL, ClientID: "herdsman"}
+	if err := at.Reachable(t.Context()); err != nil || p.asked != nil {
+		t.Errorf("%v, asked %v", err, p.asked)
+	}
+	p.discovery["issuer"] = "https://other.example"
+	if err := at.Reachable(t.Context()); !errors.Is(err, oidc.ErrOtherIssuer) {
+		t.Errorf("another issuer: %v", err)
+	}
+	p.Close()
+	if err := at.Reachable(t.Context()); err == nil || errors.Is(err, oidc.ErrOtherIssuer) {
+		t.Errorf("nobody is there: %v", err)
+	}
+}

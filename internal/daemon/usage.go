@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"sync"
+	"syscall"
 
 	"google.golang.org/protobuf/proto"
 
@@ -83,8 +84,10 @@ type usageReceiver struct {
 	sessions map[string]string
 	// containers are the launch programs that run a tool in a container.
 	containers []string
-	// problem says why the port is not open although it should be.
+	// problem says why the port is not open although it should be, and taken whether
+	// another program has it.
 	problem string
+	taken   bool
 }
 
 // rulesOf turns the settings into the rules of each organisation. The accounts of
@@ -118,19 +121,21 @@ func (d *Daemon) checkUsage() {
 // followUsage is checkUsage with settings that were read. The read is not done under
 // usage.mu, so that a file that hangs holds up no launch. One that is older than the
 // last does not count. The settings that are applied are looked at again then,
-// because the caller can know of a change of the sign-ins.
-func (d *Daemon) followUsage(read usageRead) {
+// because the caller can know of a change of the sign-ins. It returns the settings
+// that are in effect then.
+func (d *Daemon) followUsage(read usageRead) usageRead {
 	u := &d.usage
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.stopped {
-		return
+		return read
 	}
 	switch older := read.number < u.read; {
 	case u.applied != nil && (older || read.number == u.read && read.err != nil):
 		read.settings, read.err = u.applied, nil
 	case older:
-		return
+		read.err = errors.New("they changed meanwhile; try again")
+		return read
 	default:
 		u.read = read.number
 	}
@@ -139,10 +144,11 @@ func (d *Daemon) followUsage(read usageRead) {
 		d.logf("usage: %s", problem)
 	}
 	u.problem = problem
+	return read
 }
 
 func (d *Daemon) applyUsage(u *usageReceiver, settings *configv1.Usage, err error) (problem string) {
-	u.applied, u.sending = nil, nil
+	u.applied, u.sending, u.taken = nil, nil, false
 	var db store.Conn
 	defer func() {
 		if d.cfg.HoldUsage {
@@ -248,6 +254,7 @@ func (d *Daemon) applyUsage(u *usageReceiver, settings *configv1.Usage, err erro
 	u.close()
 	server, err := receiver.Listen(port, &u.group, d.logf)
 	if err != nil {
+		u.taken = errors.Is(err, syscall.EADDRINUSE)
 		return "the receiver cannot open its port, so nothing is reported: " + err.Error()
 	}
 	u.server, u.port = server, port

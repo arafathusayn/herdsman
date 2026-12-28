@@ -4115,11 +4115,12 @@
     {
       "name": "usage",
       "summary": "Show what is reported about your usage, and switch your own account on or off.",
-      "help": "usage: herdsman usage show [--org <name>] [--json]\n       herdsman usage status [--org <name>] [--json]\n       herdsman usage personal on|off <service> [--org <name>]\n       herdsman usage report --events <file> --staff <file.csv> --week <yyyy-Www>\n           [--near <percent>] [--low <percent>] [--json]\n\nShows what herdsman reports to your organisation about how you use it, and\nwhether that works. Nothing is reported unless you set it up with\nherdsman auth setup.\n\n  show      prints the reports that wait to be sent, as they will be sent\n  status    says what is on, who is signed in, how each address does, and how\n            much of your limits you have used\n  personal  says whether the use of your own account is reported too\n  report    for the organisation: makes a weekly report from its Collector's file\n\nexit codes:\n  0  done\n  1  it did not work; the message says why. For status: something is in the way\n  2  bad usage\n",
+      "help": "usage: herdsman usage show [--org <name>] [--json]\n       herdsman usage status [--org <name>] [--json]\n       herdsman usage personal on|off <service> [--org <name>]\n       herdsman usage doctor [--json]\n       herdsman usage report --events <file> --staff <file.csv> --week <yyyy-Www>\n           [--near <percent>] [--low <percent>] [--json]\n\nShows what herdsman reports to your organisation about how you use it, and\nwhether that works. Nothing is reported unless you set it up with\nherdsman auth setup.\n\n  show      prints the reports that wait to be sent, as they will be sent\n  status    says what is on, who is signed in, how each address does, and how\n            much of your limits you have used\n  personal  says whether the use of your own account is reported too\n  doctor    looks for what is in the way, and says which command to run next\n  report    for the organisation: makes a weekly report from its Collector's file\n\nexit codes:\n  0  done\n  1  it did not work; the message says why. For status and doctor: something is\n     in the way\n  2  bad usage\n",
       "usage": [
         "herdsman usage show [--org <name>] [--json]",
         "herdsman usage status [--org <name>] [--json]",
         "herdsman usage personal on|off <service> [--org <name>]",
+        "herdsman usage doctor [--json]",
         "herdsman usage report --events <file> --staff <file.csv> --week <yyyy-Www> [--near <percent>] [--low <percent>] [--json]"
       ],
       "positionals": [
@@ -4163,7 +4164,7 @@
         },
         {
           "code": "1",
-          "meaning": "it did not work; the message says why. For status: something is in the way"
+          "meaning": "it did not work; the message says why. For status and doctor: something is in the way"
         },
         {
           "code": "2",
@@ -4171,6 +4172,32 @@
         }
       ],
       "subcommands": [
+        {
+          "name": "doctor",
+          "help": "usage: herdsman usage doctor [--json]\n\nLooks whether usage reporting works on this machine, and says for each thing that\nis in the way which command to run next. It changes nothing.\n\n  settings   they are there, whole, and hold no secret\n  keychain   it is open, and can keep a sign-in\n  receiver   the daemon runs and has its port\n  provider   the sign-in provider of each organisation answers\n  sign-in    somebody is signed in for each organisation\n  collector  each address answers, and took the last reports\n  tools      a tool of the reported services is there, and each is new enough\n  sandbox    the programs in usage.sandbox_programs exist, and Docker's sandbox\n             lets an agent reach the receiver\n  queue      no report waits for more than a day, and none was refused\n\nEach address gets one empty request, without your sign-in and without a report. Of\nan address only the first part is shown. A line begins with ok, failed or skipped. --json prints one object {\"ok\",\"checks\"}; a check has \"check\",\n\"state\", \"detail\", and \"org\", \"address\" and \"next\" when there is one.\n\nexit codes:\n  0  nothing is in the way\n  1  a check failed\n  2  bad usage\n",
+          "usage": [
+            "herdsman usage doctor [--json]"
+          ],
+          "flags": [
+            {
+              "name": "--json"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "nothing is in the way"
+            },
+            {
+              "code": "1",
+              "meaning": "a check failed"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
         {
           "name": "personal",
           "help": "usage: herdsman usage personal on|off <service> [--org <name>]\n\nYour organisation gets nothing about how much you use your own account, unless\nyou switch it on here. The service is claude, codex or another one from the\nsettings. It shows what will be sent and where, and asks you to type yes, at a\nterminal. The yes is for that sign-in and those addresses. After a new sign-in, or\nfor an address that is added later, nothing is sent until you say yes again;\nherdsman usage status tells you so. Off needs no question, and also deletes the reports about it that still\nwait. --org says which organisation, when there is more than one. Off without it\ncounts for all of them.\n\nexit codes:\n  0  done\n  1  it did not work, or the answer was not yes\n  2  bad usage, or on without a terminal\n",

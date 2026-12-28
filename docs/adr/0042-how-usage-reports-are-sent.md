@@ -33,7 +33,9 @@ The end of the daemon does not wait for an address or for the settings file, and
 
 A yes is a stored fact: for one organisation, one service, one sign-in of one person and the addresses that were shown. An address that is added later, another person and another sign-in of the same person get nothing under it, and `herdsman usage status` says that a new yes is needed. A token that is renewed belongs to the same sign-in and needs none. The question carries a revision of the sign-in and the addresses, and the yes is refused when they are others by then. Each new yes starts new totals with new event ids, so nobody gets a total from before they were named.
 
-To switch it off needs no question and no terminal, so a script of the person can do it, but no agent can. It deletes what still waits about it.
+`herdsman usage doctor` asks each address with an empty request that has no token and no report. It only shows that somebody answers there. Whether an address accepts the person, and what waits since when, comes from the real reports: `UsageService.Status` says what the sender knows already, and asks nobody for a token.
+
+To switch the reports about the own account off needs no question and no terminal, so a script of the person can do it, but no agent can. It deletes what still waits about it.
 
 ## Consequences
 

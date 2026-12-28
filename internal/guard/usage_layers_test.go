@@ -22,6 +22,13 @@ func TestUsageSendingImportsNoneOfItsAdapters(t *testing.T) {
 	importsOnly(t, "usage/send/storequeue", "internal/usage", "internal/usage/send", "internal/usage/outbox", "internal/daemon/store")
 }
 
+// A check of the doctor knows the answers that it judges, and nothing of the machine
+// that they come from.
+func TestUsageDoctorImportsNoneOfItsAdapters(t *testing.T) {
+	importsOnly(t, "usage/doctor")
+	importsOnly(t, "usage/doctor/checks", "internal/usage/doctor", "sdk/daemon/v1")
+}
+
 // The rules of the weekly report know neither a file nor a format nor the command,
 // and nothing of what sends the reports: the Collector's file is all they share. Its
 // adapters do not know each other.
@@ -68,7 +75,7 @@ func importsOnly(t *testing.T, core string, allowed ...string) {
 		}
 		for _, imported := range imports {
 			if own, ours := strings.CutPrefix(imported, rootModule+"/"); ours && !slices.Contains(allowed, own) {
-				t.Errorf("%s imports %s; the packages around internal/%s import it, and only internal/daemon joins them", file, imported, core)
+				t.Errorf("%s imports %s; the packages around internal/%s import it, and only internal/daemon and cmd/herdsman join them", file, imported, core)
 			}
 		}
 	}

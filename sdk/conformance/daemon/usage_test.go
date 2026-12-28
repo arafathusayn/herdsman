@@ -32,6 +32,9 @@ func TestUsageServiceConformance(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if status.Msg.GetSettingsDigest() == "" {
+				t.Error("the status does not name its settings")
+			}
 			for _, o := range status.Msg.GetOrgs() {
 				for _, a := range o.GetAddresses() {
 					if a.GetProblem() != "" && a.GetAdvice() == "" {

@@ -15,6 +15,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/usage"
 	"github.com/arafathusayn/herdsman/internal/usage/outbox"
 	"github.com/arafathusayn/herdsman/internal/usage/send"
+	"github.com/arafathusayn/herdsman/sdk/config"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
@@ -50,6 +51,7 @@ func (s usageRPC) Status(_ context.Context, req *daemonv1.UsageServiceStatusRequ
 	if d.cfg.Usage == nil {
 		return res, nil
 	}
+	res.Inspecting = d.cfg.Inspect
 	read := usageRead{}
 	if d.cfg.Inspect {
 		read = d.readUsage()
@@ -60,6 +62,7 @@ func (s usageRPC) Status(_ context.Context, req *daemonv1.UsageServiceStatusRequ
 		return nil, authFailure(fmt.Errorf("the settings cannot be read: %w", read.err))
 	}
 	res.Enabled = read.settings.GetEnabled()
+	res.SettingsDigest = config.UsageDigest(read.settings)
 	set := read.settings.GetOrgs()
 	names, err := s.chosen(req.GetOrg(), set)
 	if err != nil {
@@ -75,7 +78,10 @@ func (s usageRPC) Status(_ context.Context, req *daemonv1.UsageServiceStatusRequ
 	}
 	d.usage.mu.Lock()
 	if res.Enabled {
-		res.Problem = d.usage.problem
+		res.Problem, res.PortTaken = d.usage.problem, d.usage.taken
+	}
+	if d.usage.server != nil {
+		res.ReceiverPort = int32(d.usage.server.Port())
 	}
 	d.usage.mu.Unlock()
 	for _, name := range names {
@@ -91,6 +97,8 @@ func (s usageRPC) Status(_ context.Context, req *daemonv1.UsageServiceStatusRequ
 			}
 			one := d.signInOf(name, set[name], held, found)
 			org.SignIn, org.Email = one.GetState(), one.GetEmail()
+			org.OtherSettings = one.GetState() == "ended" && !held.Ended
+			org.Unchecked = !checked && one.GetState() == "signed_in"
 			who = usage.Person{Issuer: held.Issuer, Subject: held.Subject}
 			box := outbox.New(c, name)
 			readings, err := box.Readings(d.now())
@@ -127,8 +135,12 @@ func (s usageRPC) Status(_ context.Context, req *daemonv1.UsageServiceStatusRequ
 				if err != nil {
 					return err
 				}
-				address := addressStatus(at, going, !checked && org.SignIn == "signed_in")
-				address.Waiting = int64(waiting)
+				address := addressStatus(at, going, org.Unchecked)
+				since, err := store.UsageWaitingSince(c, store.UsageQueue(at))
+				if err != nil {
+					return err
+				}
+				address.Waiting, address.WaitingSince = int64(waiting), unixOrZero(since)
 				org.Addresses = append(org.Addresses, address)
 			}
 			return nil
@@ -150,6 +162,14 @@ func (s usageRPC) Status(_ context.Context, req *daemonv1.UsageServiceStatusRequ
 func addressStatus(at send.Name, going map[send.Name]send.State, unchecked bool) *daemonv1.UsageAddressStatus {
 	state, sent := going[at]
 	out := &daemonv1.UsageAddressStatus{Address: at.Endpoint, Problem: state.Problem, Stopped: state.Stopped}
+	switch state.Fix {
+	case send.FixSignIn:
+		out.Fix = "sign_in"
+	case send.FixAccess:
+		out.Fix = "access"
+	case send.FixAddress:
+		out.Fix = "address"
+	}
 	switch {
 	case !sent && unchecked:
 		out.Problem = "the sign-in was not compared with the keychain yet"

@@ -180,6 +180,7 @@ In the orchestrator session, inside herdr:
 | `message [status\|wait\|read\|release\|ack\|send\|hold\|unhold]` | Herdsman messages between the adjutant and the orchestrator ([`references/messages.md`](skills/herdsman/references/messages.md)). The default action is `status`. |
 | `checkpoint [start\|now\|probe\|status\|stop]` | Manages the checkpointer. The default action is `start`. |
 | `status` | Shows the health of every agent in the current route. Changes nothing. |
+| `usage [setup\|status\|doctor]` | Helps you to set up usage reports to your organisation, and says what is in the way ([`references/usage.md`](skills/herdsman/references/usage.md)). The default action is `setup`. |
 | `help` | Shows the subcommands, options and examples. |
 
 ### Examples
@@ -270,7 +271,7 @@ The `herdsman` command holds the web app, the tools the skill runs and the workt
 | `web` | Serves the web app and prints its URL, a one-run token and a QR code. |
 | `config` | Reads and changes the configuration, and installs the shell integration. See the [configuration reference](docs/config.md). |
 | `auth` | Sets up usage reporting to your organisation in one line and signs you in with a work account: `auth setup\|login\|status\|logout`. Off unless you set it up. When a sign-in is missing or has ended, `up`, `resume`, `new --agent` and `doctor` name the organisation and the command to sign in again. |
-| `usage` | Shows what is reported to your organisation: `usage show` prints the reports that wait, `usage status` says whether they arrive, who is signed in and how much of your limits you used, and `usage personal on\|off <service>` says whether your own account counts too. That is off until you type yes. For the organisation, `usage report` makes a weekly report from the Collector's file and a staff list: who used herdsman, who is close to a limit and who barely uses an account. |
+| `usage` | Shows what is reported to your organisation: `usage show` prints the reports that wait, `usage status` says whether they arrive, who is signed in and how much of your limits you used, and `usage personal on\|off <service>` says whether your own account counts too. That is off until you type yes. `usage doctor` looks for what is in the way, and names the command to run next. For the organisation, `usage report` makes a weekly report from the Collector's file and a staff list: who used herdsman, who is close to a limit and who barely uses an account. |
 | `project` | Keeps projects, their folders and repositories: `project create\|show\|list\|update\|delete\|bind\|unbind`. Works on a project's context repository: `project context init\|check\|note` and `project log`. |
 | `export` | Copies the whole account to a new folder. |
 | `import` | Rebuilds an account from an export. |
