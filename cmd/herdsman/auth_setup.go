@@ -3,10 +3,12 @@ package main
 import (
 	"bufio"
 	"cmp"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -33,11 +35,14 @@ required:
                              The id is orgId in: claude auth status --json
 
 options:
+  --client-file <path>       the client's file from the provider's console, in place of
+                             --client-id. Its secret goes only to the system's keychain
   --services <a,b>           the tools to report (default claude,codex,antigravity)
   --issuer <url>             the sign-in provider (default https://accounts.google.com)
   --domain-claim <name>      the claim that has the domain, for another provider than Google
 
-No option takes a secret.
+No option takes a secret. When the provider demands one, it is read from
+--client-file, or you are asked for it.
 
 exit codes:
   0  set up and signed in
@@ -62,6 +67,8 @@ type authSetup struct {
 	services, accounts                        []string
 	// noAccounts says that the person chose to list none.
 	noAccounts bool
+	// secret is of --client-file. No setting and no line has it.
+	secret string
 }
 
 // claudeAccount is the account that Claude Code uses on this machine.
@@ -101,11 +108,22 @@ func parseAuthSetup(args []string, open func() (io.ReadWriteCloser, error), clau
 	fs.StringVar(&accounts, "company-accounts", "", "")
 	fs.StringVar(&s.issuer, "issuer", defaultIssuer, "")
 	fs.StringVar(&s.claim, "domain-claim", "", "")
+	file := fs.String("client-file", "", "")
 	if err := fs.Parse(args); err != nil {
 		return s, false, err
 	}
 	if fs.NArg() > 0 {
 		return s, false, errors.New("there is a value without its option; each one needs its own, such as --domain")
+	}
+	if *file != "" {
+		id, secret, err := readClientFile(*file)
+		if err != nil {
+			return s, false, err
+		}
+		if s.clientID != "" && s.clientID != id {
+			return s, false, errors.New("--client-id is not the client of --client-file")
+		}
+		s.clientID, s.secret = id, secret
 	}
 	s.services = commaList(services)
 	s.setAccounts(accounts)
@@ -210,6 +228,41 @@ func (s *authSetup) askAccounts(tty io.Writer, in *bufio.Reader, claude func() (
 		}
 		return nil
 	}
+}
+
+// readClientFile reads the file that a provider's console gives for a client. No
+// error has anything of what is in it.
+func readClientFile(path string) (id, secret string, err error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", "", err
+	}
+	if !info.Mode().IsRegular() || info.Size() > 64<<10 {
+		return "", "", fmt.Errorf("%s is not a client file", path)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", "", err
+	}
+	type client struct {
+		ID     string `json:"client_id"`
+		Secret string `json:"client_secret"`
+	}
+	var got struct {
+		client
+		Installed client `json:"installed"` // Google's for a desktop app
+	}
+	if json.Unmarshal(raw, &got) != nil {
+		return "", "", fmt.Errorf("%s is not a client file", path)
+	}
+	c := got.client
+	if c.ID == "" {
+		c = got.Installed
+	}
+	if c.ID == "" {
+		return "", "", fmt.Errorf("%s has no client of a desktop app", path)
+	}
+	return c.ID, c.Secret, nil
 }
 
 type authSetting struct{ key, value string }

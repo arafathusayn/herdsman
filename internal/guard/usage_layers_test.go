@@ -6,9 +6,16 @@ import (
 	"testing"
 )
 
-// The usage package owns the interfaces, and the packages around it meet them.
+// These packages own their interfaces, and the packages around them meet them.
 func TestUsageCoreImportsNoneOfItsAdapters(t *testing.T) {
-	files, err := filepath.Glob(filepath.Join(repoRoot, "internal", "usage", "*.go"))
+	for _, core := range []string{"usage", "identity"} {
+		importsNothingOfHerdsman(t, core)
+	}
+}
+
+func importsNothingOfHerdsman(t *testing.T, core string) {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(repoRoot, "internal", core, "*.go"))
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no files: %v", err)
 	}
@@ -26,7 +33,7 @@ func TestUsageCoreImportsNoneOfItsAdapters(t *testing.T) {
 		}
 		for _, imported := range imports {
 			if strings.HasPrefix(imported, rootModule+"/") {
-				t.Errorf("%s imports %s; the packages around internal/usage import it, and only internal/daemon joins them", file, imported)
+				t.Errorf("%s imports %s; the packages around internal/%s import it, and only internal/daemon joins them", file, imported, core)
 			}
 		}
 	}

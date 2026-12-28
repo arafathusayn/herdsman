@@ -104,6 +104,188 @@
       ]
     },
     {
+      "name": "auth",
+      "summary": "Set up usage reporting and sign in with a work account.",
+      "help": "usage: herdsman auth setup --domain <domain> --client-id <id> --endpoint <url> --company-accounts <a,b> [options]\n       herdsman auth login [--client-file <path>]\n       herdsman auth status [--json]\n       herdsman auth logout\n\nSigns you in with your work account, for an organisation that wants to see how\nherdsman is used. Everything else in herdsman works without it.\n\n  setup   sets up usage reporting in one line and signs you in\n  login   signs you in again, with the settings that are there\n  status  says who is signed in\n  logout  signs you out and deletes the reports that wait to be sent\n\nexit codes:\n  0  done\n  1  it did not work; the message says why. For status: nobody is signed in\n  2  bad usage\n",
+      "usage": [
+        "herdsman auth setup --domain <domain> --client-id <id> --endpoint <url> --company-accounts <a,b> [options]",
+        "herdsman auth login [--client-file <path>]",
+        "herdsman auth status [--json]",
+        "herdsman auth logout"
+      ],
+      "flags": [
+        {
+          "name": "--client-file",
+          "valueName": "path"
+        },
+        {
+          "name": "--client-id",
+          "valueName": "id"
+        },
+        {
+          "name": "--company-accounts",
+          "valueName": "a,b"
+        },
+        {
+          "name": "--domain",
+          "valueName": "domain"
+        },
+        {
+          "name": "--endpoint",
+          "valueName": "url"
+        },
+        {
+          "name": "--json"
+        }
+      ],
+      "exitCodes": [
+        {
+          "code": "0",
+          "meaning": "done"
+        },
+        {
+          "code": "1",
+          "meaning": "it did not work; the message says why. For status: nobody is signed in"
+        },
+        {
+          "code": "2",
+          "meaning": "bad usage"
+        }
+      ],
+      "subcommands": [
+        {
+          "name": "login",
+          "help": "usage: herdsman auth login [--client-file <path>]\n\nOpens your browser at the provider that the settings name, and waits until you\nhave signed in, for five minutes at most. --client-file names the client's file\nfrom the provider's console, for a provider that demands the client's secret.\nWithout it you are asked for the secret, and only then.\n\nexit codes:\n  0  signed in\n  1  it did not work; the message says why\n  2  bad usage\n",
+          "usage": [
+            "herdsman auth login [--client-file <path>]"
+          ],
+          "flags": [
+            {
+              "name": "--client-file",
+              "valueName": "path"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "signed in"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
+        {
+          "name": "logout",
+          "help": "usage: herdsman auth logout\n\nSigns you out on this machine and at the provider, and deletes the reports that\nwait to be sent.\n\nexit codes:\n  0  signed out\n  1  it did not work; the message says why\n  2  bad usage\n",
+          "usage": [
+            "herdsman auth logout"
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "signed out"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
+        {
+          "name": "setup",
+          "help": "usage: herdsman auth setup --domain <domain> --client-id <id> --endpoint <url> [options]\n\nSets up usage reporting in one line, and signs you in with your work account:\n\n  herdsman auth setup --domain example.org --client-id 123.apps.example \\\n    --endpoint https://otel.example.org --company-accounts claude:<organisation id>\n\nA required option that is missing is asked for at the terminal. Then the whole\nline is printed, so that others can use the same one.\n\nrequired:\n  --domain <domain>          the domain of the work accounts that can sign in\n  --client-id <id>           the id of herdsman's client at the sign-in provider\n  --endpoint <url>           the address that receives the reports\n  --company-accounts <a,b>   the organisation's accounts, as claude:<organisation id>,\n                             or none. Only these report how much of a limit is used.\n                             The id is orgId in: claude auth status --json\n\noptions:\n  --client-file <path>       the client's file from the provider's console, in place of\n                             --client-id. Its secret goes only to the system's keychain\n  --services <a,b>           the tools to report (default claude,codex,antigravity)\n  --issuer <url>             the sign-in provider (default https://accounts.google.com)\n  --domain-claim <name>      the claim that has the domain, for another provider than Google\n\nNo option takes a secret. When the provider demands one, it is read from\n--client-file, or you are asked for it.\n\nexit codes:\n  0  set up and signed in\n  1  it did not work; the message says why\n  2  bad usage, or a required option is missing and there is no terminal\n",
+          "usage": [
+            "herdsman auth setup --domain <domain> --client-id <id> --endpoint <url> [options]"
+          ],
+          "flags": [
+            {
+              "name": "--client-file",
+              "valueName": "path"
+            },
+            {
+              "name": "--client-id",
+              "valueName": "id"
+            },
+            {
+              "name": "--company-accounts",
+              "valueName": "a,b"
+            },
+            {
+              "name": "--domain",
+              "valueName": "domain"
+            },
+            {
+              "name": "--domain-claim",
+              "valueName": "name"
+            },
+            {
+              "name": "--endpoint",
+              "valueName": "url"
+            },
+            {
+              "name": "--issuer",
+              "valueName": "url"
+            },
+            {
+              "name": "--services",
+              "valueName": "a,b",
+              "defaultValue": "claude,codex,antigravity"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "set up and signed in"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage, or a required option is missing and there is no terminal"
+            }
+          ]
+        },
+        {
+          "name": "status",
+          "help": "usage: herdsman auth status [--json]\n\nSays who is signed in.\n\nexit codes:\n  0  somebody is signed in\n  1  nobody is, or has to sign in again, or the daemon is not running\n  2  bad usage\n",
+          "usage": [
+            "herdsman auth status [--json]"
+          ],
+          "flags": [
+            {
+              "name": "--json"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "somebody is signed in"
+            },
+            {
+              "code": "1",
+              "meaning": "nobody is, or has to sign in again, or the daemon is not running"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "checkpointer",
       "summary": "Checkpoint the orchestrator's memory and compact it: TARGET=<pane> checkpointer [--once|--probe] | checkpointer guard <name> <pane>.",
       "help": "usage: TARGET=<pane> herdsman checkpointer [--once|--probe [--json]]\n       herdsman checkpointer guard <orchestrator-name> <pane>\n\nSettings (environment): TARGET (required), INTERVAL=900 (seconds, or with\nan s, m, h or d suffix), LIMIT=250000, LOG=$TMPDIR/checkpointer.log,\nCOMPACT=/compact, PROMPT, TRANSCRIPT, CODEX_HOME; adjutant mode:\nHERDSMAN_ORCHESTRATOR, HERDSMAN_INBOX, HERDSMAN_PREFLIGHT, LOCK_WAIT=6.\n\nWith --json, --probe prints one object: {\"why\",\"hint\",\"file\",\"context\"}\n(context: the tokens read, or null).\n\nExit codes:\n  0  --probe printed; --once sent its checkpoint (and compact when due); guard OK\n  1  --once: no transcript, an input not sent, or a wait that failed\n  2  usage, a bad setting, or a guard refusal\n  129 ended by SIGHUP\n  130 ended by SIGINT\n  143 ended by SIGTERM\n",

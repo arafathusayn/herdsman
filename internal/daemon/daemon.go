@@ -18,6 +18,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/automations"
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/herdr"
+	"github.com/arafathusayn/herdsman/internal/identity"
 	"github.com/arafathusayn/herdsman/internal/notice"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/route"
@@ -52,6 +53,8 @@ type Config struct {
 	Crash func(point string)
 	// Keychain stores keychain credentials (nil: the macOS security tool).
 	Keychain Keychain
+	// Secrets keeps the sign-in of usage reporting (nil: the system's keychain).
+	Secrets identity.Secrets
 	// Procs lists the user's processes for the adoption drain (nil: the
 	// system's).
 	Procs func() ([]Proc, error)
@@ -137,6 +140,7 @@ type Daemon struct {
 	notices *notice.Service // the notices of herdr-core executions
 	worker  *workerServer   // the worker socket, which serves only notices
 	usage   usageReceiver   // the port that the agents' tools report their use to
+	auth    signIn
 
 	hub  *eventHub     // the topics the event stream and long poll read
 	view *registryView // publishes the routes into hub
@@ -458,6 +462,7 @@ func (d *Daemon) Start() (err error) {
 	}
 	d.sweepUsageFiles()
 	d.checkUsage()
+	go d.tidySignIn()
 	return nil
 }
 

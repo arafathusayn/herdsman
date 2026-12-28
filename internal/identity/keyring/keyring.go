@@ -6,7 +6,9 @@ package keyring
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -16,21 +18,31 @@ import (
 	"github.com/arafathusayn/herdsman/internal/identity"
 )
 
-// service is the name of all items of herdsman's sign-in.
-const service = "herdsman/usage"
+// security is named in full, so that no other program of this name in PATH gets the
+// secret. secret-tool has no fixed place on Linux.
+const security = "/usr/bin/security"
 
 // Run starts a tool and returns what it wrote and its exit code. The error is for
 // a tool that did not run.
 type Run func(ctx context.Context, stdin string, name string, args ...string) (stdout, stderr string, code int, err error)
 
+// longest is a little less than the 4096 bytes that security reads as one line. It
+// would take the rest of a longer line as a command of its own.
+const longest = 4000
+
 // Store is the keychain of one system.
 type Store struct {
 	OS  string // as GOOS
 	Run Run
+	// Service keeps the items of two installations apart.
+	Service string
 }
 
-// System is the keychain of this machine.
-func System() Store { return Store{OS: runtime.GOOS, Run: run} }
+// System is the keychain of this machine, for the installation with this home.
+func System(home string) Store {
+	sum := sha256.Sum256([]byte(home))
+	return Store{OS: runtime.GOOS, Run: run, Service: "herdsman/usage/" + hex.EncodeToString(sum[:6])}
+}
 
 func run(ctx context.Context, stdin, name string, args ...string) (string, string, int, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
@@ -58,9 +70,9 @@ func (s Store) failed(ctx context.Context, err error) error {
 
 // Load implements identity.Secrets.
 func (s Store) Load(ctx context.Context, name string) ([]byte, error) {
-	tool, args, missing := "secret-tool", []string{"lookup", "service", service, "account", name}, 1
+	tool, args, missing := "secret-tool", []string{"lookup", "service", s.Service, "account", name}, 1
 	if s.OS == "darwin" {
-		tool, args, missing = "security", []string{"find-generic-password", "-s", service, "-a", name, "-w"}, 44
+		tool, args, missing = security, []string{"find-generic-password", "-s", s.Service, "-a", name, "-w"}, 44
 	}
 	out, errs, code, err := s.Run(ctx, "", tool, args...)
 	switch {
@@ -85,10 +97,13 @@ func (s Store) Load(ctx context.Context, name string) ([]byte, error) {
 func (s Store) Save(ctx context.Context, name string, secret []byte) error {
 	// This text has no character that a tool reads as something else.
 	text := base64.RawURLEncoding.EncodeToString(secret)
-	tool, args, stdin := "secret-tool", []string{"store", "--label=herdsman sign-in", "service", service, "account", name}, text
+	tool, args, stdin := "secret-tool", []string{"store", "--label=herdsman sign-in", "service", s.Service, "account", name}, text
 	if s.OS == "darwin" {
-		tool, args = "security", []string{"-i"}
-		stdin = fmt.Sprintf("add-generic-password -U -s %q -a %q -w %q\n", service, name, text)
+		tool, args = security, []string{"-i"}
+		stdin = fmt.Sprintf("add-generic-password -U -s %q -a %q -w %q\n", s.Service, name, text)
+	}
+	if s.OS == "darwin" && len(stdin) > longest {
+		return errors.New("the provider's refresh token is too long for the macOS keychain's tool")
 	}
 	if _, _, code, err := s.Run(ctx, stdin, tool, args...); err != nil || code != 0 {
 		return s.failed(ctx, err)
@@ -104,9 +119,9 @@ func (s Store) Delete(ctx context.Context, name string) error {
 	if _, err := s.Load(ctx, name); errors.Is(err, identity.ErrNoSecret) {
 		return nil
 	}
-	tool, args := "secret-tool", []string{"clear", "service", service, "account", name}
+	tool, args := "secret-tool", []string{"clear", "service", s.Service, "account", name}
 	if s.OS == "darwin" {
-		tool, args = "security", []string{"delete-generic-password", "-s", service, "-a", name}
+		tool, args = security, []string{"delete-generic-password", "-s", s.Service, "-a", name}
 	}
 	if _, _, code, err := s.Run(ctx, "", tool, args...); err != nil || code != 0 {
 		return s.failed(ctx, err)

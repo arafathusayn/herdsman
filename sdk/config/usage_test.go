@@ -117,13 +117,13 @@ func TestUsageRefusesWhatCannotWork(t *testing.T) {
 	const planted = "hunter2"
 	for text, want := range map[string]string{
 		"endpont = \"https://a.example\"":                  "did you mean",
-		"client_secret = \"hunter2\"":                      "herdsman login",
-		"API-Key = \"hunter2\"":                            "herdsman login",
-		"password = \"hunter2\"":                           "herdsman login",
-		"required_claims = { access_token = \"hunter2\" }": "herdsman login",
+		"client_secret = \"hunter2\"":                      "herdsman auth login",
+		"API-Key = \"hunter2\"":                            "herdsman auth login",
+		"password = \"hunter2\"":                           "herdsman auth login",
+		"required_claims = { access_token = \"hunter2\" }": "herdsman auth login",
 		"required_claims = { hd = \"\" }":                  "usage.required_claims.hd",
-		"endpoint = \"https://me:hunter2@a.example\"":      "herdsman login",
-		"endpoint = \"https://hunter2@a.example\"":         "herdsman login",
+		"endpoint = \"https://me:hunter2@a.example\"":      "herdsman auth login",
+		"endpoint = \"https://hunter2@a.example\"":         "herdsman auth login",
 		"endpoint = \"https://a.example/?k=hunter2\"":      "usage.endpoint",
 		"endpoint = \"https://a.example/#hunter2\"":        "usage.endpoint",
 		"endpoint = \"http://a.example/hunter2\"":          "usage.endpoint",
@@ -151,7 +151,7 @@ func TestUsageRefusesWhatCannotWork(t *testing.T) {
 	}
 	// The way a person would try it on the command line.
 	path := filepath.Join(t.TempDir(), "config.toml")
-	if err := SetFile(path, "usage.client_secret", planted); err == nil || !strings.Contains(err.Error(), "herdsman login") || strings.Contains(err.Error(), planted) {
+	if err := SetFile(path, "usage.client_secret", planted); err == nil || !strings.Contains(err.Error(), "herdsman auth login") || strings.Contains(err.Error(), planted) {
 		t.Errorf("config set: %v", err)
 	}
 	var strict *StrictError
@@ -218,7 +218,7 @@ func TestAUsageAddressIsOneThatCanBeReached(t *testing.T) {
 	for address, want := range map[string]string{
 		"https://collector.example:65536":            "port",
 		"https://collector.example:0":                "port",
-		"https://collector.example/otlp?region=east": "herdsman login",
+		"https://collector.example/otlp?region=east": "herdsman auth login",
 		"https://collector.example:65535/otlp":       "",
 	} {
 		opts := isolated(t)

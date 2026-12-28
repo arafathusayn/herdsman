@@ -95,7 +95,7 @@ func namesUsageSecret(parts []string) bool {
 }
 
 func noUsageSecret(key string) string {
-	return key + ": [usage] never holds a secret; take it out of the file, and sign in with herdsman login instead"
+	return key + ": [usage] never holds a secret; take it out of the file, and sign in with herdsman auth login instead"
 }
 
 // checkUsage checks the values of [usage]. A message names the key and not the
@@ -198,9 +198,9 @@ func addressProblem(text string, plainOnThisMachine bool) string {
 	case !usablePort(address.Port()):
 		return "has a port that does not exist"
 	case address.User != nil:
-		return "has a user name or a password in it, and [usage] never holds a secret; sign in with herdsman login instead"
+		return "has a user name or a password in it, and [usage] never holds a secret; sign in with herdsman auth login instead"
 	case address.RawQuery != "" || address.ForceQuery || address.Fragment != "":
-		return "has a query or a fragment in it, which can hold a secret; use the address without it, and sign in with herdsman login"
+		return "has a query or a fragment in it, which can hold a secret; use the address without it, and sign in with herdsman auth login"
 	case address.Scheme == "https" || plainOnThisMachine && address.Scheme == "http" && loopbackHost(address.Hostname()):
 		return ""
 	case plainOnThisMachine:

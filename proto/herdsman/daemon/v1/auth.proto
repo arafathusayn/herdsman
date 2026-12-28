@@ -1,0 +1,61 @@
+syntax = "proto3";
+
+package herdsman.daemon.v1;
+
+option go_package = "github.com/arafathusayn/herdsman/sdk/daemon/v1;daemonv1";
+
+// AuthService signs the person of this installation in with their work account,
+// at the provider that [usage] names. No call takes a person from its caller,
+// and none returns a token.
+service AuthService {
+  // BeginLogin starts a sign-in and returns the address for the person's browser.
+  // The sign-in ends by itself after five minutes, and a later one takes its
+  // place.
+  rpc BeginLogin(AuthServiceBeginLoginRequest) returns (AuthServiceBeginLoginResponse);
+  // FinishLogin waits until the person has signed in. When the caller goes away,
+  // the sign-in stops.
+  rpc FinishLogin(AuthServiceFinishLoginRequest) returns (AuthServiceFinishLoginResponse);
+  // Status says who is signed in.
+  rpc Status(AuthServiceStatusRequest) returns (AuthServiceStatusResponse);
+  // Logout forgets the person and every report that waits to be sent.
+  rpc Logout(AuthServiceLogoutRequest) returns (AuthServiceLogoutResponse);
+}
+
+message AuthServiceBeginLoginRequest {}
+
+message AuthServiceBeginLoginResponse {
+  // Names this sign-in for FinishLogin.
+  string attempt = 1;
+  // The address to open in the browser.
+  string address = 2;
+}
+
+message AuthServiceFinishLoginRequest {
+  string attempt = 1;
+  // The client's secret, after an answer with needs_client_secret. It goes to the
+  // system's keychain and nowhere else.
+  string client_secret = 2;
+}
+
+message AuthServiceFinishLoginResponse {
+  // The email of the person who is signed in now.
+  string email = 1;
+  // The provider demands the client's secret. Call again with it.
+  bool needs_client_secret = 2;
+}
+
+message AuthServiceStatusRequest {}
+
+message AuthServiceStatusResponse {
+  // "signed_in", "signed_out", or "ended" when the person has to sign in again.
+  string state = 1;
+  string email = 2;
+  string issuer = 3;
+}
+
+message AuthServiceLogoutRequest {}
+
+message AuthServiceLogoutResponse {
+  // Why the provider could not be told. The person is signed out here anyway.
+  string warning = 1;
+}
