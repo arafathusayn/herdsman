@@ -36,11 +36,29 @@ func TestDerivedMetrics(t *testing.T) {
 	if d.MedianEarlyPrivate != 10 || d.MedianLatePrivate != 40 || d.GrowthBytes != 30 {
 		t.Errorf("private early/late/growth = %d/%d/%d; want 10/40/30", d.MedianEarlyPrivate, d.MedianLatePrivate, d.GrowthBytes)
 	}
-	if d.FDelta != 4 {
-		t.Errorf("fd_delta = %d; want 4", d.FDelta)
+	if d.FDelta != 1 {
+		t.Errorf("fd_delta = %d; want 1 (late median 6 - early median 5, ignoring spike to 8)", d.FDelta)
 	}
 	if len(js) != len(samples) || js[5].TMS != 20000 || js[0].CPUS != 1 {
 		t.Errorf("samples json = %+v", js)
+	}
+
+	// Transient child FD spike (e.g. watch-prs spawning gh) must not report a leak.
+	spike := []sys.Sample{
+		{At: start, FDs: 5}, {At: start.Add(time.Second), FDs: 5}, {At: start.Add(2 * time.Second), FDs: 5},
+		{At: start.Add(3 * time.Second), FDs: 5}, {At: start.Add(4 * time.Second), FDs: 11}, {At: start.Add(5 * time.Second), FDs: 5},
+	}
+	if sd, _ := deriveMetrics(spike, 5*time.Second, false); sd.FDelta != 0 {
+		t.Errorf("transient spike fd_delta = %d; want 0", sd.FDelta)
+	}
+
+	// A noisy first sample (transient child at t=0) must not mask a real sustained FD leak.
+	noisyStartLeak := []sys.Sample{
+		{At: start, FDs: 11}, {At: start.Add(time.Second), FDs: 5}, {At: start.Add(2 * time.Second), FDs: 5},
+		{At: start.Add(3 * time.Second), FDs: 9}, {At: start.Add(4 * time.Second), FDs: 9}, {At: start.Add(5 * time.Second), FDs: 9},
+	}
+	if ld, _ := deriveMetrics(noisyStartLeak, 5*time.Second, false); ld.FDelta != 4 {
+		t.Errorf("noisy-start leak fd_delta = %d; want 4", ld.FDelta)
 	}
 
 	startupSamples := []sys.Sample{

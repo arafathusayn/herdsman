@@ -607,12 +607,18 @@ func medianSamplePrivate(samples []sys.Sample, start, end int) int64 {
 	for _, s := range samples[start:end] {
 		vals = append(vals, s.PrivateBytes)
 	}
-	sort.Slice(vals, func(i, j int) bool { return vals[i] < vals[j] })
-	n := len(vals)
-	if n%2 == 1 {
-		return vals[n/2]
+	return medianInt64(vals)
+}
+
+func medianSampleFDs(samples []sys.Sample, start, end int) int64 {
+	if start >= end {
+		return 0
 	}
-	return vals[n/2-1] + (vals[n/2]-vals[n/2-1])/2
+	vals := make([]int64, 0, end-start)
+	for _, s := range samples[start:end] {
+		vals = append(vals, int64(s.FDs))
+	}
+	return medianInt64(vals)
 }
 
 func deriveMetrics(samples []sys.Sample, window time.Duration, startup bool) (Derived, []SampleJSON) {
@@ -622,7 +628,6 @@ func deriveMetrics(samples []sys.Sample, window time.Duration, startup bool) (De
 	firstAt := samples[0].At
 	js := make([]SampleJSON, len(samples))
 	peak := int64(0)
-	maxFD := samples[0].FDs
 	for i, s := range samples {
 		tms := int64(0)
 		if !firstAt.IsZero() && !s.At.IsZero() {
@@ -636,9 +641,6 @@ func deriveMetrics(samples []sys.Sample, window time.Duration, startup bool) (De
 		}
 		if p > peak {
 			peak = p
-		}
-		if s.FDs > maxFD {
-			maxFD = s.FDs
 		}
 	}
 	secs := window.Seconds()
@@ -671,7 +673,9 @@ func deriveMetrics(samples []sys.Sample, window time.Duration, startup bool) (De
 		lateStart = len(samples) - 1
 	}
 	late := medianSamplePrivate(samples, lateStart, len(samples))
-	fdDelta := int64(maxFD - samples[0].FDs)
+	earlyFD := medianSampleFDs(samples, 0, max(mid, 1))
+	lateFD := medianSampleFDs(samples, lateStart, len(samples))
+	fdDelta := lateFD - earlyFD
 	if fdDelta < 0 {
 		fdDelta = 0
 	}
