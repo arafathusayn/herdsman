@@ -9,6 +9,7 @@ Generated from `herdsman spec cli`.
 - [`auth`](auth.md): Set up usage reporting and sign in with a work account.
 - [`checkpointer`](checkpointer.md): Checkpoint the orchestrator's memory and compact it: TARGET=<pane> checkpointer [--once|--probe] | checkpointer guard <name> <pane>.
 - [`clean`](clean.md): Free what a task holds, after a verified snapshot.
+- [`cloud`](cloud.md): Set up and run a server of Herdsman Cloud (beta).
 - [`commit`](commit.md): Commit a worktree with a Conventional Commits message.
 - [`config`](config.md): Read and change the configuration; install the shell integration.
 - [`cost`](cost.md): Report measured tokens and cost per task, project or route.

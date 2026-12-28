@@ -1,0 +1,323 @@
+package guard_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/arafathusayn/herdsman/internal/cloud/guard"
+	"github.com/arafathusayn/herdsman/internal/cloud/people"
+	"github.com/arafathusayn/herdsman/internal/cloud/people/memory"
+	"github.com/arafathusayn/herdsman/internal/cloud/people/peopletest"
+)
+
+type rights []string
+
+func (r rights) Known(action string) bool { return slices.Contains(r, action) }
+
+func hello(w http.ResponseWriter, r *http.Request, who people.Subject) {
+	_, _ = io.WriteString(w, "hello "+who.Person()+r.Header.Get("Authorization"))
+}
+
+func route(path string, rule guard.Rule, h guard.Handler) guard.Route {
+	return guard.Route{Method: "GET", Path: path, Rule: rule, Handler: h}
+}
+
+type cloud struct {
+	*peopletest.World
+	*guard.Guard
+	log *bytes.Buffer
+}
+
+// newCloud serves /open, /in and /usage, and what else is given.
+func newCloud(t *testing.T, more ...guard.Route) cloud {
+	t.Helper()
+	w, log := peopletest.NewWorld(t, peopletest.OnMemory(memory.New())), new(bytes.Buffer)
+	routes := append(more, route("/open", guard.Open("a test"), hello), route("/in", guard.SignedIn("project.read"), hello), route("/usage", guard.Usage("usage.add"), hello))
+	g, err := guard.New(guard.Options{SignIns: w.Service, Rights: rights{"project.read", "usage.add"}, Log: slog.New(slog.NewJSONHandler(log, nil))}, routes...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cloud{w, g, log}
+}
+
+func (c cloud) get(path string, authorization ...string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest("GET", path, nil)
+	r.Header["Authorization"] = authorization
+	w := httptest.NewRecorder()
+	c.ServeHTTP(w, r)
+	return w
+}
+
+func (c cloud) signIn(t *testing.T) (access, person string) {
+	t.Helper()
+	challenge, err := c.Service.Challenge()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := c.Service.Exchange(t.Context(), challenge, c.Google.Token(c.proof(c.Home.Nonce(challenge))), c.Computer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	who, err := c.Service.Authenticate(t.Context(), out.Access)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out.Access, who.Person()
+}
+
+func (c cloud) proof(nonce string) people.Proof {
+	now := c.Clock.Now()
+	return people.Proof{Identity: people.Identity{Issuer: peopletest.Issuer, Subject: "ada"}, Email: "ada@example.org", Client: peopletest.Client, Nonce: nonce, Issued: now, Expires: now.Add(people.Tolerance * 60)}
+}
+
+func TestARouteWithoutARuleIsNotServed(t *testing.T) {
+	c := newCloud(t)
+	whole := guard.Options{SignIns: c.Service, Rights: rights{"project.read"}, Log: slog.New(slog.DiscardHandler)}
+	for name, x := range map[string]struct {
+		o      guard.Options
+		routes []guard.Route
+		want   string
+	}{
+		"no rule":             {whole, []guard.Route{route("/x", guard.Rule{}, hello)}, "names no rule"},
+		"open without reason": {whole, []guard.Route{route("/x", guard.Open(""), hello)}, "does not say why"},
+		"no action":           {whole, []guard.Route{route("/x", guard.SignedIn(), hello)}, "names no action"},
+		"unknown action":      {whole, []guard.Route{route("/x", guard.SignedIn("project.read", "project.eat"), hello)}, "do not know"},
+		"unknown for usage":   {whole, []guard.Route{route("/x", guard.Usage("eat"), hello)}, "do not know"},
+		"no sign-ins":         {guard.Options{Rights: whole.Rights, Log: whole.Log}, []guard.Route{route("/x", guard.SignedIn("project.read"), hello)}, "nobody here"},
+		"no rights":           {guard.Options{SignIns: c.Service, Log: whole.Log}, []guard.Route{route("/x", guard.SignedIn("project.read"), hello)}, "nobody here"},
+		"no handler":          {whole, []guard.Route{route("/x", guard.Open("x"), nil)}, "no handler"},
+		"no method":           {whole, []guard.Route{{Path: "/x", Rule: guard.Open("x"), Handler: hello}}, "method"},
+		"no path":             {whole, []guard.Route{route("", guard.Open("x"), hello)}, "path"},
+		"an odd path":         {whole, []guard.Route{route("/a b", guard.Open("x"), hello)}, "plain"},
+		"twice":               {whole, []guard.Route{route("/x", guard.Open("x"), hello), route("/x", guard.SignedIn("project.read"), hello)}, "twice"},
+		"no log":              {guard.Options{}, nil, "log"},
+	} {
+		if g, err := guard.New(x.o, x.routes...); err == nil || g != nil || !strings.Contains(err.Error(), x.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestOnlyTheRightTokenGetsThrough(t *testing.T) {
+	c := newCloud(t)
+	access, person := c.signIn(t)
+	google := c.Google.Token(c.proof(""))
+	for name, x := range map[string]struct {
+		path   string
+		header []string
+		status int
+		body   string
+	}{
+		"open":                    {"/open", nil, 200, "hello "},
+		"open ignores a token":    {"/open", []string{"Bearer " + access}, 200, "hello "},
+		"signed in":               {"/in", []string{"Bearer " + access}, 200, "hello " + person},
+		"any case of the scheme":  {"/in", []string{"bearer " + access}, 200, "hello " + person},
+		"usage":                   {"/usage", []string{"Bearer " + google}, 200, "hello " + person},
+		"nothing":                 {"/in", nil, 401, "sign in again\n"},
+		"nothing for usage":       {"/usage", nil, 401, "sign in again\n"},
+		"empty":                   {"/in", []string{"Bearer "}, 401, "sign in again\n"},
+		"another scheme":          {"/in", []string{"Basic " + access}, 401, "sign in again\n"},
+		"two headers":             {"/in", []string{"Bearer " + access, "Bearer " + access}, 401, "sign in again\n"},
+		"two tokens":              {"/in", []string{"Bearer " + access + ", Bearer x"}, 401, "sign in again\n"},
+		"a made-up token":         {"/in", []string{"Bearer x"}, 401, "sign in again\n"},
+		"in the address":          {"/in?access_token=" + access, nil, 401, "sign in again\n"},
+		"usage token for reading": {"/in", []string{"Bearer " + google}, 401, "sign in again\n"},
+		"access token for usage":  {"/usage", []string{"Bearer " + access}, 401, "sign in again\n"},
+		"unknown path":            {"/nothing", []string{"Bearer " + access}, 404, "not found, or not yours\n"},
+		"below a path":            {"/in/x", []string{"Bearer " + access}, 404, "not found, or not yours\n"},
+		"a trailing slash":        {"/open/", nil, 404, "not found, or not yours\n"},
+		"an encoded letter":       {"/%6fpen", nil, 404, "not found, or not yours\n"},
+		"an encoded slash":        {"/in%2Fx", []string{"Bearer " + access}, 404, "not found, or not yours\n"},
+		"dots":                    {"/x/../open", nil, 404, "not found, or not yours\n"},
+		"another spelling":        {"//in", []string{"Bearer " + access}, 404, "not found, or not yours\n"},
+	} {
+		w := c.get(x.path, x.header...)
+		if w.Code != x.status || w.Body.String() != x.body {
+			t.Errorf("%s: %d %q", name, w.Code, w.Body)
+		}
+		if w.Header().Get("Cache-Control") != "no-store" || (w.Code == 401) != (w.Header().Get("WWW-Authenticate") != "") {
+			t.Errorf("%s: %v", name, w.Header())
+		}
+	}
+	for _, method := range []string{"POST", "HEAD", "OPTIONS", "CONNECT", "get"} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "/open", nil)
+		r.Method = method
+		if c.ServeHTTP(w, r); w.Code != 404 {
+			t.Errorf("%s: %d", method, w.Code)
+		}
+	}
+}
+
+// everybody takes any token, so only the form of the header can refuse.
+type everybody struct{}
+
+func (everybody) Authenticate(context.Context, string) (people.Subject, error) {
+	return people.Subject{}, nil
+}
+
+func (e everybody) AuthenticateUsage(ctx context.Context, s string) (people.Subject, error) {
+	return e.Authenticate(ctx, s)
+}
+
+func TestTheFormOfTheHeader(t *testing.T) {
+	g, err := guard.New(guard.Options{SignIns: everybody{}, Rights: rights{"x"}, Log: slog.New(slog.DiscardHandler)}, route("/in", guard.SignedIn("x"), hello))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := cloud{Guard: g}
+	for header, want := range map[string]int{"Bearer a": 200, "Bearer a b": 401, "Bearer a,b": 401, "Bearer  a": 401, "Bearer a\tb": 401, "Bearer": 401, "Basic a": 401, "a": 401} {
+		if w := c.get("/in", header); w.Code != want {
+			t.Errorf("%q: %d", header, w.Code)
+		}
+	}
+}
+
+// Each route but an open one refuses somebody who was removed, whose access was ended, or
+// whose 24 hours are over.
+func TestAnEndCountsAtEveryRoute(t *testing.T) {
+	for name, end := range map[string]func(cloud, context.Context, string) error{
+		"removed": func(c cloud, ctx context.Context, who string) error { return c.Service.Remove(ctx, who) },
+		"ended":   func(c cloud, ctx context.Context, who string) error { return c.Service.EndAccess(ctx, who) },
+		"a day":   func(c cloud, _ context.Context, _ string) error { c.Clock.Add(24 * 60 * people.Tolerance); return nil },
+	} {
+		c := newCloud(t)
+		access, person := c.signIn(t)
+		google := c.Google.Token(c.proof(""))
+		if err := end(c, t.Context(), person); err != nil {
+			t.Fatal(name, err)
+		}
+		for path, rule := range c.Rules() {
+			token := access
+			if strings.HasPrefix(rule, "usage") {
+				token = google
+			}
+			want := 401
+			if strings.HasPrefix(rule, "open") {
+				want = 200
+			}
+			if w := c.get(strings.TrimPrefix(path, "GET "), "Bearer "+token); w.Code != want {
+				t.Errorf("%s: %s answers %d", name, path, w.Code)
+			}
+		}
+	}
+}
+
+// A sender drops what it has at a 500, so each trouble that can pass is a 503.
+func TestATroubleIsNoRefusal(t *testing.T) {
+	c := newCloud(t, route("/panic", guard.Open("a test"), func(http.ResponseWriter, *http.Request, people.Subject) { panic("ada@example.org") }))
+	access, _ := c.signIn(t)
+	google := c.Google.Token(c.proof(""))
+	c.Google.Down(true)
+	check := func(path, token string) {
+		t.Helper()
+		if w := c.get(path, "Bearer "+token); w.Code != 503 || w.Header().Get("Retry-After") == "" {
+			t.Errorf("%s: %d %v", path, w.Code, w.Header())
+		}
+	}
+	check("/panic", "")
+	check("/usage", google)
+	c.Clock.Correct(2 * people.Tolerance)
+	check("/in", access)
+
+	broken, err := guard.New(guard.Options{SignIns: failing{}, Rights: rights{"x"}, Log: slog.New(slog.NewJSONHandler(c.log, nil))}, route("/in", guard.SignedIn("x"), hello))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Guard = broken
+	check("/in", access)
+	for _, not := range []string{"ada@", "secret text", access, google} {
+		if strings.Contains(c.log.String(), not) {
+			t.Errorf("the log has %q:\n%s", not, c.log)
+		}
+	}
+	if !strings.Contains(c.log.String(), `"refused":"clock"`) || !strings.Contains(c.log.String(), `"panic":"string"`) {
+		t.Errorf("the log does not say why:\n%s", c.log)
+	}
+}
+
+type failing struct{}
+
+func (failing) Authenticate(context.Context, string) (people.Subject, error) {
+	return people.Subject{}, errors.New("secret text")
+}
+
+func (f failing) AuthenticateUsage(ctx context.Context, s string) (people.Subject, error) {
+	return f.Authenticate(ctx, s)
+}
+
+// When an answer has begun, only a cut shows that it is not whole.
+func TestAPanicInAnAnswerCutsIt(t *testing.T) {
+	c := newCloud(t, route("/half", guard.Open("a test"), func(w http.ResponseWriter, _ *http.Request, _ people.Subject) {
+		_, _ = io.WriteString(w, strings.Repeat("x", 10_000))
+		panic("later")
+	}))
+	s := httptest.NewServer(c)
+	defer s.Close()
+	resp, err := http.Get(s.URL + "/half")
+	if err == nil {
+		_, err = io.ReadAll(resp.Body)
+		resp.Body.Close()
+	}
+	if err == nil {
+		t.Error("half an answer looks whole")
+	}
+}
+
+func TestTheLogHasOnlyOurNames(t *testing.T) {
+	c := newCloud(t)
+	access, person := c.signIn(t)
+	c.get("/in?q=find-me", "Bearer "+access)
+	c.get("/find-me", "Bearer "+access)
+	log := c.log.String()
+	for _, not := range []string{access, person, "find-me", "192.0.2.1", "ada"} {
+		if strings.Contains(log, not) {
+			t.Errorf("the log has %q:\n%s", not, log)
+		}
+	}
+	for _, want := range []string{`"route":"GET /in"`, `"rule":"signed in: project.read"`, `"status":200`, `"status":404`, `"request":"`} {
+		if !strings.Contains(log, want) {
+			t.Errorf("the log has no %s:\n%s", want, log)
+		}
+	}
+}
+
+// The rest of a body that is too long is not read: the connection ends.
+func TestATooLongBodyEndsTheConnection(t *testing.T) {
+	c := newCloud(t, guard.Route{Method: "POST", Path: "/body", Rule: guard.Open("a test"), Handler: func(_ http.ResponseWriter, r *http.Request, _ people.Subject) {
+		_, _ = io.Copy(io.Discard, r.Body)
+	}})
+	s := httptest.NewServer(c)
+	defer s.Close()
+	for size, ended := range map[int]bool{1 << 20: false, 1<<20 + 100: true} {
+		resp, err := http.Post(s.URL+"/body", "text/plain", strings.NewReader(strings.Repeat("x", size)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.Close != ended {
+			t.Errorf("%d bytes: the connection ends: %v", size, resp.Close)
+		}
+	}
+}
+
+func TestABodyHasALimit(t *testing.T) {
+	var got error
+	c := newCloud(t, guard.Route{Method: "POST", Path: "/body", Rule: guard.Open("a test"), Handler: func(_ http.ResponseWriter, r *http.Request, _ people.Subject) {
+		_, got = io.Copy(io.Discard, r.Body)
+	}})
+	for size, wrong := range map[int]bool{1 << 20: false, 1<<20 + 1: true} {
+		c.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/body", strings.NewReader(strings.Repeat("x", size))))
+		if (got != nil) != wrong {
+			t.Errorf("%d bytes: %v", size, got)
+		}
+	}
+}

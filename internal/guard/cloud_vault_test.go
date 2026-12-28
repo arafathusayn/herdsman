@@ -13,7 +13,7 @@ func TestTheCloudsKeysHaveTheirOwnLayers(t *testing.T) {
 	importsOnly(t, "cloud/secret")
 	importsOnly(t, "cloud/vault", secret)
 	importsOnly(t, "cloud/vault/memory", vault)
-	importsOnly(t, "cloud/vault/keyfile", vault)
+	importsOnly(t, "cloud/vault/keyfile", "internal/cloud/privatefile", vault)
 	importsOnly(t, "cloud/vault/vaulttest", secret, vault)
 	importsOnly(t, "cloud/transport", secret, vault)
 	importsOnly(t, "cloud/webhook", secret, vault)

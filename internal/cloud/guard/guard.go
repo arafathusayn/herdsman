@@ -1,0 +1,160 @@
+// Package guard stands in front of every route of Herdsman Cloud. A route is served only
+// when it names its rule, and what no rule allows gets the same answer as what does not
+// exist.
+//
+// The guard says who asks. Whether that person may do it to this one thing is decided in
+// the transaction of the use case, by the actions that the rule names.
+package guard
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+
+	"github.com/arafathusayn/herdsman/internal/cloud/people"
+)
+
+// maxBody is the most that a request may bring.
+const maxBody = 1 << 20
+
+// Handler answers a request that the rule let through. The subject is nobody on an open
+// route. The credential is not in the request any more.
+type Handler func(w http.ResponseWriter, r *http.Request, who people.Subject)
+
+// Route is one method and one exact path.
+type Route struct {
+	Method, Path string
+	Rule         Rule
+	Handler      Handler
+}
+
+func (r Route) name() string { return r.Method + " " + r.Path }
+
+// Guard is an http.Handler. Its routes are fixed when it is made.
+type Guard struct {
+	routes map[string]Route
+	who    SignIns
+	log    *slog.Logger
+}
+
+// Options is what a Guard needs. SignIns and Rights may be missing while every route is
+// open.
+type Options struct {
+	SignIns SignIns
+	Rights  Rights
+	Log     *slog.Logger
+}
+
+// New makes a Guard for these routes, or says which one cannot be served.
+func New(o Options, routes ...Route) (*Guard, error) {
+	if o.Log == nil {
+		return nil, errors.New("guard: a log is needed")
+	}
+	g := &Guard{routes: map[string]Route{}, who: o.SignIns, log: o.Log}
+	for _, r := range routes {
+		if err := errors.Join(r.check(), r.Rule.check(o)); err != nil {
+			return nil, fmt.Errorf("guard: route %q: %w", r.name(), err)
+		}
+		if _, twice := g.routes[r.name()]; twice {
+			return nil, fmt.Errorf("guard: route %q is there twice", r.name())
+		}
+		g.routes[r.name()] = r
+	}
+	return g, nil
+}
+
+func (r Route) check() error {
+	if r.Method == "" || strings.ToUpper(r.Method) != r.Method || !strings.HasPrefix(r.Path, "/") {
+		return errors.New("it needs a method and a path")
+	}
+	if (&url.URL{Path: r.Path}).EscapedPath() != r.Path {
+		return errors.New("its path has no plain spelling")
+	}
+	if r.Handler == nil {
+		return errors.New("it has no handler")
+	}
+	return nil
+}
+
+// Rules gives each route that is served with its rule, for the test that compares them
+// with a list of its own.
+func (g *Guard) Rules() map[string]string {
+	all := make(map[string]string, len(g.routes))
+	for name, r := range g.routes {
+		all[name] = r.Rule.String()
+	}
+	return all
+}
+
+// Rule says who may call a route. The zero Rule lets nobody through and is refused by New.
+type Rule struct {
+	kind    kind
+	actions []string
+	why     string
+}
+
+type kind int
+
+const (
+	none kind = iota
+	open
+	signedIn
+	usage
+)
+
+// Open lets everybody through, and says why that is right.
+func Open(why string) Rule { return Rule{kind: open, why: why} }
+
+// SignedIn lets a person with an access token of the Cloud through. The actions are those
+// that the use case asks the rights for.
+func SignedIn(actions ...string) Rule { return Rule{kind: signedIn, actions: slices.Clone(actions)} }
+
+// Usage lets a token of the identity provider through, which only adds that person's own
+// usage.
+func Usage(action string) Rule { return Rule{kind: usage, actions: []string{action}} }
+
+func (r Rule) String() string {
+	switch r.kind {
+	case open:
+		return "open: " + r.why
+	case signedIn:
+		return "signed in: " + strings.Join(r.actions, ", ")
+	case usage:
+		return "usage: " + strings.Join(r.actions, ", ")
+	default:
+		return "none"
+	}
+}
+
+func (r Rule) check(o Options) error {
+	switch r.kind {
+	case open:
+		if r.why == "" {
+			return errors.New("it is open and does not say why")
+		}
+		return nil
+	case signedIn, usage:
+		return r.checkActions(o)
+	default:
+		return errors.New("it names no rule")
+	}
+}
+
+func (r Rule) checkActions(o Options) error {
+	if o.SignIns == nil || o.Rights == nil {
+		return errors.New("nobody here can tell who asks or what they may do")
+	}
+	if len(r.actions) == 0 {
+		return errors.New("it names no action")
+	}
+	for _, action := range r.actions {
+		if !o.Rights.Known(action) {
+			return fmt.Errorf("the rights do not know the action %q", action)
+		}
+	}
+	return nil
+}

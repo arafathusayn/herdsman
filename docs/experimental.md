@@ -7,10 +7,11 @@ Most of herdsman follows the compatibility promise in [ADR 0003](adr/0003-public
 | Plugin protocol and its Go package | Use the contract or `sdk/plugin` in a program of your own. herdsman does not run [plugins](plugins.md), and `herdsman plugin` refuses every verb | `herdsman-plugin/<major>`, in the handshake line |
 | `herdsman eval` and its reports | `--experimental-eval` on every use | `eval/<version>`, in the `experimental` field of the JSON report |
 | `[automations]` in the configuration, `herdsman daemon automations` | `experimental = true` in the section, and an approval of each action: `herdsman daemon automations approve <event>` shows it and takes a typed yes at a terminal. A program that runs as you can still imitate a terminal or edit the file of approvals | `automations/0.1.0`, on each line of the action log |
+| `herdsman cloud`, its folder and what it serves | Run it: `herdsman cloud init`, then `herdsman cloud serve`. No flag is needed, because nothing else starts it. It has no sign-in and no uses yet | `cloud/<version>`, on stderr with each run |
 
 ## What experimental means
 
-- **You opt in each time.** Without the flag, the command stops with a usage error that names it.
+- **You opt in each time.** Where the table names a flag, the command stops without it, with a usage error that names it.
 - **You are told.** One line on stderr per run says the surface is experimental and gives its version.
 - **Anything it writes says which version wrote it,** so a later release can tell old output from new.
 - **It can change incompatibly between minor releases.** No old name is kept as an alias. The release notes describe each change, and stored data gets a migration or written manual steps.

@@ -157,12 +157,33 @@ func (f folder) mustBeEmpty() error {
 	return nil
 }
 
+// InstallationIn returns the id of the finished installation in a data folder, which it
+// does not open. Without one, it reports ErrNoInstallation.
+func InstallationIn(path string) (string, error) { return folder(path).readMarker() }
+
 // readMarker returns the installation's id.
 func (f folder) readMarker() (string, error) {
-	b, err := os.ReadFile(f.marker())
+	// Without O_NONBLOCK, a named pipe in the place of the marker would hold up the start.
+	file, err := os.OpenFile(f.marker(), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("%w: %s", ErrNoInstallation, f)
 	}
+	if errors.Is(err, syscall.ELOOP) {
+		return "", fmt.Errorf("%w: %s is a link", ErrNoInstallation, f.marker())
+	}
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	// On Linux, Go would wait for what a pipe brings that somebody holds open. On macOS it
+	// gives an error by itself.
+	if info, err := file.Stat(); err != nil {
+		return "", err
+	} else if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%w: %s is no file", ErrNoInstallation, f.marker())
+	}
+	// More than an id can have, so a longer one is refused by its check and not cut.
+	b, err := io.ReadAll(io.LimitReader(file, 1024))
 	if err != nil {
 		return "", err
 	}
