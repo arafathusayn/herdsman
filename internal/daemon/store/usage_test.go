@@ -110,31 +110,40 @@ func TestUsageAnswerNeverMeetsAnotherEvent(t *testing.T) {
 
 func TestUsageSignInAndOut(t *testing.T) {
 	c := usageStore(t, filepath.Join(dir(t), "a.db"))
-	if err := SetUsagePersonal(c, usageAt.Org, "codex", true); !errors.Is(err, ErrNoUsagePerson) {
-		t.Fatalf("a switch without a person: %v", err)
-	}
+	names := map[string]bool{}
 	signIn := func(p UsagePerson, personal string, rows ...string) {
 		t.Helper()
 		if err := SignInUsage(c, usageAt.Org, p); err != nil {
 			t.Fatal(err)
 		}
-		if got, found, err := ReadUsagePerson(c, usageAt.Org); err != nil || !found || got != p {
+		got, found, err := ReadUsagePerson(c, usageAt.Org)
+		if names[got.SignIn] || got.SignIn == "" {
+			t.Fatalf("the name of the sign-in is not a new one: %q", got.SignIn)
+		}
+		names[got.SignIn] = true
+		if got.SignIn = ""; err != nil || !found || got != p {
 			t.Fatalf("person %v %v %v, want %v", got, found, err, p)
 		}
-		if got, err := UsagePersonal(c, usageAt.Org); err != nil || strings.Join(got, ",") != personal {
-			t.Fatalf("personal %v %v, want %s", got, err, personal)
-		}
+		wantConsents(t, c, usageAt.Org, personal)
 		wantUsageRows(t, c, rows...)
 	}
 	signIn(usageAda, "")
 	for _, service := range []string{"codex", "claude", "codex"} {
-		if err := SetUsagePersonal(c, usageAt.Org, service, true); err != nil {
-			t.Fatal(err)
-		}
+		agreeUsage(t, c, usageAt.Org, service)
 	}
+	wantConsents(t, c, usageAt.Org, "claude,codex")
 	putUsage(t, c, "sent", "1")
 	markUsage(t, c, nextUsage(t, c, 1)[0], UsageSent, true)
 	putUsage(t, c, "waits", "1")
+	own := func(service string) {
+		t.Helper()
+		if err := c.Tx(func(tx Conn) error {
+			return PutUsageEventIn(tx, usageAt, NewUsageEvent{ID: "own-" + service, Service: service, Personal: true, Body: []byte("1")})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	own("claude") // Another sign-in needs another yes, so this goes with it.
 
 	again := usageAda
 	again.Email, again.SignedIn = "ada.l@example.com", time.Unix(2000, 0).UTC()
@@ -147,33 +156,93 @@ func TestUsageSignInAndOut(t *testing.T) {
 	}
 	again.Client = "another"
 	signIn(again, "claude,codex", "sent=1:sent", "waits=1:queued")
-	if err := SetUsagePersonal(c, usageAt.Org, "claude", false); err != nil {
+	own("claude")
+	own("codex")
+	if err := DropUsageConsent(c, usageAt.Org, "claude"); err != nil {
 		t.Fatal(err)
 	}
+	wantUsageRows(t, c, "sent=1:sent", "waits=1:queued", "own-codex=1:queued")
 	signIn(again, "codex", "sent=1:sent", "waits=1:queued")
 
 	// The same subject at another provider is somebody else.
 	bob := UsagePerson{Issuer: "https://other.example", Subject: "1", Email: "bob@example.com", SignedIn: time.Unix(1, 0).UTC()}
-	signIn(bob, "", "sent=1:sent")
+	signIn(bob, "")
 
 	putUsage(t, c, "bobs", "1")
-	if err := SetUsagePersonal(c, usageAt.Org, "claude", true); err != nil {
-		t.Fatal(err)
-	}
+	agreeUsage(t, c, usageAt.Org, "claude")
 	if err := SignOutUsage(c, usageAt.Org); err != nil {
 		t.Fatal(err)
 	}
 	if _, found, err := ReadUsagePerson(c, usageAt.Org); err != nil || found {
 		t.Fatalf("still signed in: %v %v", found, err)
 	}
-	if got, err := UsagePersonal(c, usageAt.Org); err != nil || len(got) != 0 {
-		t.Fatalf("personal %v %v", got, err)
-	}
-	wantUsageRows(t, c, "sent=1:sent")
+	wantConsents(t, c, usageAt.Org, "")
+	wantUsageRows(t, c)
 
 	// What was recorded while nobody was signed in is nobody's.
 	putUsage(t, c, "stray", "1")
-	signIn(usageAda, "", "sent=1:sent")
+	signIn(usageAda, "")
+}
+
+func agreeUsage(t *testing.T, c Conn, org, service string) {
+	t.Helper()
+	if err := c.Tx(func(tx Conn) error {
+		return PutUsageConsentIn(tx, org, UsageConsent{Service: service, SignIn: "s", Series: "1", Endpoints: []string{usageAt.Endpoint}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func wantConsents(t *testing.T, c Conn, org, want string) {
+	t.Helper()
+	held, err := UsageConsents(c, org)
+	var got []string
+	for _, y := range held {
+		if y.SignIn != "s" || y.Series != "1" || !slices.Equal(y.Endpoints, []string{usageAt.Endpoint}) {
+			t.Errorf("consent %+v", y)
+		}
+		got = append(got, y.Service)
+	}
+	if err != nil || strings.Join(got, ",") != want {
+		t.Fatalf("consents %v %v, want %s", got, err, want)
+	}
+}
+
+// The switches of version 9 do not say what they were a yes to.
+func TestUsageMigrationKeepsNoOldYes(t *testing.T) {
+	path := filepath.Join(dir(t), "a.db")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := openDriver(path, Writer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migrate(c, path, KindAccount, schemaUpTo(t, KindAccount, 9)); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, c, "INSERT INTO usage_person(org, issuer, subject, email, client, ended, signed_in, signed_out) VALUES ('acme', 'i', '1', 'e', 'c', 0, 1, 0), ('gone', '', '', '', '', 0, 0, 1)")
+	mustExec(t, c, "INSERT INTO usage_personal(org, service) VALUES ('acme', 'claude')")
+	mustExec(t, c, `INSERT INTO usage_outbox(org, endpoint, event_id, body, state) VALUES
+		('acme', 'https://a.example', 'limit', CAST('{"name":"herdsman.usage.limit","attributes":{"service":"claude"}}' AS BLOB), 'queued'),
+		('acme', 'https://a.example', 'own', CAST('{"name":"herdsman.usage.tokens","attributes":{"service":"claude"}}' AS BLOB), 'queued'),
+		('acme', 'https://a.example', 'bad', X'31', 'queued'), ('acme', 'https://a.example', 'worse', X'7B', 'queued')`)
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c = usageStore(t, path)
+	wantConsents(t, c, "acme", "")
+	if p, found, err := ReadUsagePerson(c, "acme"); err != nil || !found || p.SignIn == "" {
+		t.Errorf("%+v, %v, %v", p, found, err)
+	}
+	if err := KeepUsageEvents(c, "acme", []string{usageAt.Endpoint}, func(string) bool { return true }, func(string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	wantUsageRows(t, c, `limit={"name":"herdsman.usage.limit","attributes":{"service":"claude"}}:queued`, "bad=1:queued", "worse={:queued")
+	if err := KeepUsageEvents(c, "acme", []string{usageAt.Endpoint}, func(string) bool { return true }, func(service string) bool { return service != "claude" }); err != nil {
+		t.Fatal(err)
+	}
+	wantUsageRows(t, c, "bad=1:queued", "worse={:queued")
 }
 
 func TestUsageOutboxKeepsTheNewestAndWhatWaits(t *testing.T) {
@@ -307,9 +376,10 @@ func TestUsageQueuesAreApart(t *testing.T) {
 	bob := usageAda
 	bob.Subject = "2"
 	for org, p := range map[string]UsagePerson{usageAt.Org: usageAda, other.Org: bob} {
-		if err := errors.Join(SignInUsage(c, org, p), SetUsagePersonal(c, org, "codex", true)); err != nil {
+		if err := SignInUsage(c, org, p); err != nil {
 			t.Fatal(err)
 		}
+		agreeUsage(t, c, org, "codex")
 	}
 	next := func(q UsageQueue) []UsageEvent {
 		t.Helper()
@@ -339,7 +409,7 @@ func TestUsageQueuesAreApart(t *testing.T) {
 		t.Fatal(err)
 	}
 	held, found, err := ReadUsagePerson(c, other.Org)
-	personal, _ := UsagePersonal(c, other.Org)
+	personal, _ := UsageConsents(c, other.Org)
 	if err != nil || !found || held.Subject != "2" || len(personal) != 1 || len(next(second)) != 0 || len(next(other)) != 1 {
 		t.Errorf("the sign-out reached the other organisation: %v %v %v", held, personal, err)
 	}
@@ -353,7 +423,9 @@ func TestUsageQueuesFollowTheSettings(t *testing.T) {
 	other := UsageQueue{Org: "other", Endpoint: gone.Endpoint}
 	for _, q := range []UsageQueue{stays, gone, other} {
 		for _, about := range []string{"", "x", "y"} {
-			if err := c.Tx(func(tx Conn) error { return PutUsageEventIn(tx, q, q.Org+about, about, []byte("1")) }); err != nil {
+			if err := c.Tx(func(tx Conn) error {
+				return PutUsageEventIn(tx, q, NewUsageEvent{ID: q.Org + about, About: about, Service: about, Body: []byte("1")})
+			}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -363,10 +435,10 @@ func TestUsageQueuesFollowTheSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	markUsage(t, c, events[0], UsageSent, true)
-	if err := KeepUsageEvents(c, usageAt.Org, []string{stays.Endpoint, "https://new.example"}, func(about string) bool { return about != "x" }); err != nil {
+	if err := KeepUsageEvents(c, usageAt.Org, []string{stays.Endpoint, "https://new.example"}, func(about string) bool { return about != "x" }, func(service string) bool { return service != "y" }); err != nil {
 		t.Fatal(err)
 	}
-	wantUsageRows(t, c, "acme=1:queued", "acmey=1:queued", "other=1:queued", "otherx=1:queued", "othery=1:queued")
+	wantUsageRows(t, c, "acme=1:queued", "other=1:queued", "otherx=1:queued", "othery=1:queued")
 }
 
 // The keychain is cleaned after a sign-out, also when that takes several starts.

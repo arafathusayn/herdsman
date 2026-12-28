@@ -12,6 +12,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/route"
+	"github.com/arafathusayn/herdsman/internal/usage"
 	"github.com/arafathusayn/herdsman/internal/usage/outbox"
 	"github.com/arafathusayn/herdsman/internal/usage/send"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
@@ -50,11 +51,16 @@ func (s usageRPC) Status(_ context.Context, req *daemonv1.UsageServiceStatusRequ
 	if d.cfg.Usage == nil {
 		return res, nil
 	}
-	settings, err := d.cfg.Usage()
-	if err != nil {
-		return nil, authFailure(fmt.Errorf("the settings cannot be read: %w", err))
+	read := usageRead{}
+	if d.cfg.Inspect {
+		read = d.readUsage()
+	} else {
+		read = d.followChanges() // Or the addresses would be others than the senders have.
 	}
-	res.Enabled = settings.GetEnabled()
+	if read.err != nil {
+		return nil, authFailure(fmt.Errorf("the settings cannot be read: %w", read.err))
+	}
+	res.Enabled = read.settings.GetEnabled()
 	list, set, err := s.chosen(req.GetOrg())
 	if err != nil {
 		return nil, err
@@ -76,7 +82,8 @@ func (s usageRPC) Status(_ context.Context, req *daemonv1.UsageServiceStatusRequ
 		name := one.GetOrg()
 		org := &daemonv1.UsageOrgStatus{Org: name, SignIn: one.GetState(), Email: one.GetEmail(), Services: set[name].GetServices()}
 		if err := d.ops.Read(func(c store.Conn) error {
-			readings, err := outbox.New(c, name).Readings(d.now())
+			box := outbox.New(c, name)
+			readings, err := box.Readings(d.now())
 			if err != nil {
 				return err
 			}
@@ -84,8 +91,22 @@ func (s usageRPC) Status(_ context.Context, req *daemonv1.UsageServiceStatusRequ
 				org.Limits = append(org.Limits, &daemonv1.UsageLimitReading{Service: r.Service, Plan: r.Plan, Limit: r.Limit, WindowSeconds: int64(r.Window / time.Second),
 					UsedPercent: r.Percent, ResetsAt: unixOrZero(r.ResetsAt), ObservedAt: unixOrZero(r.Hour)})
 			}
-			if org.Personal, err = store.UsagePersonal(c, name); err != nil {
+			agreed, signIn, err := box.Consents()
+			if err != nil {
 				return err
+			}
+			endpoints := set[name].GetEndpoints()
+			for _, yes := range agreed {
+				reached := len(yes.Reaches(signIn, endpoints))
+				if reached > 0 {
+					org.Personal = append(org.Personal, yes.Service)
+				}
+				if reached < len(endpoints) && slices.Contains(org.Services, yes.Service) {
+					org.PersonalUnconfirmed = append(org.PersonalUnconfirmed, yes.Service)
+				}
+			}
+			if signIn != "" {
+				org.Revision = usage.Revision(signIn, endpoints)
 			}
 			for _, endpoint := range set[name].GetEndpoints() {
 				at := send.Name{Org: name, Endpoint: endpoint}
@@ -93,7 +114,8 @@ func (s usageRPC) Status(_ context.Context, req *daemonv1.UsageServiceStatusRequ
 				if err != nil {
 					return err
 				}
-				address := addressStatus(at, going, res.Enabled && one.GetState() == "signed_in")
+				unchecked := !d.cfg.Inspect && res.Enabled && one.GetState() == "signed_in" && !d.signInChecked(name)
+				address := addressStatus(at, going, unchecked)
 				address.Waiting = int64(waiting)
 				org.Addresses = append(org.Addresses, address)
 			}
@@ -106,14 +128,14 @@ func (s usageRPC) Status(_ context.Context, req *daemonv1.UsageServiceStatusRequ
 	return res, nil
 }
 
-// addressStatus says how the reports to an address go. wanted is whether they
-// should.
-func addressStatus(at send.Name, going map[send.Name]send.State, wanted bool) *daemonv1.UsageAddressStatus {
+// addressStatus says how the reports to an address go. unchecked is whether they wait
+// for the keychain.
+func addressStatus(at send.Name, going map[send.Name]send.State, unchecked bool) *daemonv1.UsageAddressStatus {
 	state, sent := going[at]
 	out := &daemonv1.UsageAddressStatus{Address: at.Endpoint, LastSuccess: unixOrZero(state.LastSuccess), Problem: state.Problem, Stopped: state.Stopped,
 		Refused: int64(state.Refused), LastRefusal: state.LastRefusal}
 	switch {
-	case !sent && wanted:
+	case !sent && unchecked:
 		out.Problem = "the sign-in was not compared with the keychain yet"
 		out.Advice = "unlock the keychain if it is locked; herdsman tries again by itself"
 	case state.Problem == "":
@@ -187,8 +209,9 @@ func (s usageRPC) Show(_ context.Context, req *daemonv1.UsageServiceShowRequest)
 }
 
 // ownSwitch refuses a caller that may not switch the reports about the person's own
-// account. No agent of a route may, and only a person's terminal switches them on:
-// that sends more. The kernel and the process table say who calls.
+// account. No agent may, and nobody of whom that is not known. Only a person's
+// terminal switches them on, because that sends more; a script of theirs without one
+// can switch them off. The kernel and the process table say who calls.
 func (d *Daemon) ownSwitch(ctx context.Context, on bool) error {
 	pid, err := peerPID(ctx)
 	if err != nil {
@@ -198,8 +221,20 @@ func (d *Daemon) ownSwitch(ctx context.Context, on bool) error {
 	if err != nil {
 		return err
 	}
-	if caller.Execution != "" {
-		return rpc.Errorf(rpc.PermissionDenied, "only a person changes it, and this request comes from execution %s, an agent", caller.Execution)
+	from := ""
+	switch {
+	case caller.Execution != "":
+		from = "execution " + caller.Execution + ", an agent"
+	case caller.HarnessAncestor != "":
+		from = caller.HarnessAncestor + ", an agent"
+	case caller.CoreCommand != "":
+		from = "a herdr-core terminal that was started with the command " + caller.CoreCommand
+	case caller.Unread != 0:
+		from = "below process " + strconv.Itoa(caller.Unread) + ", which cannot be read, so an agent there would go unseen"
+	}
+	// On asks for all of it and more, where a test can stand in for the person.
+	if from != "" && (!on || caller.Execution != "") {
+		return rpc.Errorf(rpc.PermissionDenied, "only a person changes it, and this request comes from %s", from)
 	}
 	if !on {
 		return nil
@@ -222,8 +257,8 @@ func (s usageRPC) reported(list []*daemonv1.AuthSignIn, set map[string]*configv1
 			return true, nil
 		}
 		if err := s.d.ops.Read(func(c store.Conn) error {
-			on, err := store.UsagePersonal(c, one.GetOrg())
-			known = known || slices.Contains(on, service)
+			agreed, _, err := outbox.New(c, one.GetOrg()).Consents()
+			known = known || slices.ContainsFunc(agreed, func(yes usage.Consent) bool { return yes.Service == service })
 			return err
 		}); err != nil {
 			return false, err
@@ -260,8 +295,8 @@ func (s usageRPC) SetPersonal(ctx context.Context, req *daemonv1.UsageServiceSet
 		if !slices.Contains(set[org].GetServices(), req.GetService()) {
 			return nil, authFailure(fmt.Errorf("the settings of %s do not have %q in usage.orgs.%s.services, so nothing about it is reported", org, req.GetService(), org))
 		}
-		if !slices.Equal(req.GetAddresses(), set[org].GetEndpoints()) {
-			return nil, authFailure(errors.New("the addresses in the settings are others than the ones that you said yes to; run the command again"))
+		if len(set[org].GetEndpoints()) == 0 {
+			return nil, authFailure(fmt.Errorf("the settings of %s have no address, so nothing would be sent", org))
 		}
 		orgs = []string{org}
 	} else if known, err := s.reported(list, set, req.GetService()); err != nil {
@@ -270,9 +305,17 @@ func (s usageRPC) SetPersonal(ctx context.Context, req *daemonv1.UsageServiceSet
 		return nil, rpc.Errorf(rpc.InvalidArgument, "no organisation has a service of that name in its settings, so nothing was changed; look with herdsman usage status")
 	}
 	for _, org := range orgs {
-		err := d.ops.Read(func(c store.Conn) error { return outbox.New(c, org).SetPersonal(req.GetService(), req.GetOn()) })
-		if errors.Is(err, store.ErrNoUsagePerson) {
+		err := d.ops.Read(func(c store.Conn) error {
+			if !req.GetOn() {
+				return outbox.New(c, org).Withdraw(req.GetService())
+			}
+			return outbox.New(c, org).Agree(req.GetService(), set[org].GetEndpoints(), req.GetRevision())
+		})
+		switch {
+		case errors.Is(err, usage.ErrNoSignIn):
 			err = fmt.Errorf("nobody is signed in for %s; sign in first with: herdsman auth login --org %s", org, org)
+		case errors.Is(err, usage.ErrOtherQuestion):
+			err = errors.New("the sign-in or the addresses are others than the ones that you said yes to; run the command again")
 		}
 		if err != nil {
 			return nil, authFailure(err)

@@ -36,13 +36,25 @@ export interface UsageOrgStatus {
    */
   services?: string[];
   /**
-   * The services whose use with the person's own account is reported too.
+   * The services whose use with the person's own account is reported too, to at
+   * least one of the addresses.
    */
   personal?: string[];
   /**
    * The last percentage of each limit in the reports.
    */
   limits?: UsageLimitReading[];
+  /**
+   * The services that the person once said yes to, where the yes does not count for
+   * the sign-in or for some of the addresses of now. Those get nothing about the
+   * person's own account without a new one.
+   */
+  personalUnconfirmed?: string[];
+  /**
+   * Names the sign-in and the addresses, for UsageServiceSetPersonalRequest. It is
+   * empty when nobody is signed in.
+   */
+  revision?: string;
 }
 
 /**
@@ -151,10 +163,10 @@ export interface UsageServiceSetPersonalRequest {
   service?: string;
   on?: boolean;
   /**
-   * To switch it on: the addresses that the person said yes to. When the settings
-   * name others by now, the call is refused.
+   * To switch it on: the revision of the UsageOrgStatus that the person said yes to.
+   * When the sign-in or the addresses are others by now, the call is refused.
    */
-  addresses?: string[];
+  revision?: string;
 }
 
 export interface UsageServiceSetPersonalResponse {

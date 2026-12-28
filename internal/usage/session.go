@@ -46,6 +46,7 @@ type session struct {
 	// session, as "service:account". None of them becomes personal in it.
 	companies map[string]bool
 
+	series string // of the consent that the days are under; empty for none
 	days   map[string]*day
 	part   int             // goes up when days are forgotten, for the ids of events
 	again  map[string]int  // the same for one date
@@ -344,6 +345,19 @@ func (s *session) add(used []use) {
 	}
 }
 
+// under goes on with the consent of now. Totals of another one are not in it, even
+// when nothing came in while there was none.
+func (s *session) under(series string) {
+	switch {
+	case series == "":
+		s.forgetDays()
+	case s.series != "" && s.series != series:
+		clear(s.days)
+		s.part++
+	}
+	s.series = series
+}
+
 // forgetDays is for a person who does not track their own use. What was used
 // before they switch it on is not reported after it, and what comes after it
 // does not replace what was reported before.
@@ -385,7 +399,7 @@ func (s *session) events() []Event {
 			attributes["tokens."+string(kind)] = count
 		}
 		e := newEvent(EventTokens, d.last, attributes, s.person, s.service, s.id, date, fmt.Sprintf("%d.%d", s.part, s.again[date]))
-		e.About = slices.Sorted(maps.Keys(d.about))
+		e.About, e.Service, e.Personal = slices.Sorted(maps.Keys(d.about)), s.service, true
 		out = append(out, e)
 	}
 	return out
@@ -421,7 +435,7 @@ func limitEvent(who Person, service, account, plan string, l Limit) Event {
 	// The hour, and not the moment, or a reading that does not change would be
 	// another event each time.
 	e := newEvent(EventLimit, l.Observed.UTC().Truncate(time.Hour), attributes, who, service, digest("account", account), l.Name, l.Window.String(), reset, used, l.State)
-	e.About = []string{about(aboutCompany, service+":"+account)}
+	e.About, e.Service = []string{about(aboutCompany, service+":"+account)}, service
 	return e
 }
 

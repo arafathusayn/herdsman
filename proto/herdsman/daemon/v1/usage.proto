@@ -37,10 +37,18 @@ message UsageOrgStatus {
   repeated UsageAddressStatus addresses = 4;
   // The services whose use is reported.
   repeated string services = 5;
-  // The services whose use with the person's own account is reported too.
+  // The services whose use with the person's own account is reported too, to at
+  // least one of the addresses.
   repeated string personal = 6;
   // The last percentage of each limit in the reports.
   repeated UsageLimitReading limits = 7;
+  // The services that the person once said yes to, where the yes does not count for
+  // the sign-in or for some of the addresses of now. Those get nothing about the
+  // person's own account without a new one.
+  repeated string personal_unconfirmed = 8;
+  // Names the sign-in and the addresses, for UsageServiceSetPersonalRequest. It is
+  // empty when nobody is signed in.
+  string revision = 9;
 }
 
 // UsageAddressStatus is how the reports to one address go.
@@ -108,9 +116,9 @@ message UsageServiceSetPersonalRequest {
   string org = 1;
   string service = 2;
   bool on = 3;
-  // To switch it on: the addresses that the person said yes to. When the settings
-  // name others by now, the call is refused.
-  repeated string addresses = 4;
+  // To switch it on: the revision of the UsageOrgStatus that the person said yes to.
+  // When the sign-in or the addresses are others by now, the call is refused.
+  string revision = 4;
 }
 
 message UsageServiceSetPersonalResponse {

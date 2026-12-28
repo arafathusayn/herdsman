@@ -37,7 +37,7 @@ func TestAnEventComesBackAsItWasDelivered(t *testing.T) {
 	want := usage.Event{ID: "a", Name: usage.EventLimit, Time: time.Unix(5, 0).UTC(), Attributes: map[string]any{
 		"event.id": "a", "limit.used_percent": 42.0, "limit.window_seconds": int64(18000), "tokens.total": int64(1<<53 + 1), "tokens.complete": true,
 	}}
-	if err := outbox.New(db, at.Org).Deliver(usage.Rules{Endpoints: []string{at.Endpoint}}, "claude", func(usage.Person, bool) []usage.Event { return []usage.Event{want} }); err != nil {
+	if err := outbox.New(db, at.Org).Deliver(usage.Rules{Endpoints: []string{at.Endpoint}}, "claude", func(usage.Person, string) []usage.Event { return []usage.Event{want} }); err != nil {
 		t.Fatal(err)
 	}
 	batch, err := New(db, at).Next(10)
@@ -96,5 +96,29 @@ func TestNobodySignedInHasNothingToSend(t *testing.T) {
 	}
 	if batch, err := New(db, send.Name{Org: "other", Endpoint: at.Endpoint}).Next(1); err != nil || len(batch.Items) != 0 {
 		t.Errorf("%+v, %v", batch, err)
+	}
+}
+
+// Another address can have its token already when the sign-in ends.
+func TestAnEndedSignInGivesNoBatchAndKeepsItsRows(t *testing.T) {
+	db := signedIn(t)
+	if err := store.PutUsageEvent(db, store.UsageQueue(at), "a", []byte(`{"name":"n"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EndUsage(db, at.Org); err != nil {
+		t.Fatal(err)
+	}
+	queue := New(db, at)
+	if batch, err := queue.Next(10); err != nil || len(batch.Items) != 0 {
+		t.Errorf("%+v, %v", batch, err)
+	}
+	if n, err := queue.Waiting(); n != 1 || err != nil {
+		t.Errorf("%d wait, %v", n, err)
+	}
+	if err := store.SignInUsage(db, at.Org, store.UsagePerson{Issuer: "https://id.example.org", Subject: "ada"}); err != nil {
+		t.Fatal(err)
+	}
+	if batch, err := queue.Next(10); err != nil || len(batch.Items) != 1 {
+		t.Errorf("after the next sign-in: %+v, %v", batch, err)
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
+	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/identity/oidctest"
 	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/usage"
@@ -126,7 +127,7 @@ func (h *authHarness) report(org string, events ...usage.Event) {
 		}
 		events[i].Time = h.d.now()
 	}
-	if err := outbox.New(h.d.acctDB, org).Deliver(rules, "claude", func(usage.Person, bool) []usage.Event { return events }); err != nil {
+	if err := outbox.New(h.d.acctDB, org).Deliver(rules, "claude", func(usage.Person, string) []usage.Event { return events }); err != nil {
 		h.t.Fatal(err)
 	}
 }
@@ -398,8 +399,9 @@ func TestTheOwnSwitch(t *testing.T) {
 	s, p := newAuthHarness(t)
 	s.d.cfg.HoldUsage = true
 	s.reportsTo("https://a.example")
+	s.d.readProc = processes("zsh", "zsh")
 	r := routeClient(t, s.inner).Usage // Over the socket, as the kernel says who calls.
-	req := &daemonv1.UsageServiceSetPersonalRequest{Service: "claude", On: true, Addresses: []string{"https://a.example"}}
+	req := &daemonv1.UsageServiceSetPersonalRequest{Service: "claude", On: true}
 	refused := func(why string, req *daemonv1.UsageServiceSetPersonalRequest) {
 		t.Helper()
 		if _, err := r.SetPersonal(t.Context(), req); err == nil || !strings.Contains(err.Error(), why) {
@@ -415,13 +417,20 @@ func TestTheOwnSwitch(t *testing.T) {
 	s.d.cfg.Core.Person = func(route.Caller) error { return nil }
 	refused("herdsman auth login --org acme", req)
 	s.mustLogIn(p, "acme")
+	req.Revision = s.usage("acme").GetOrgs()[0].GetRevision()
 	for name, ctx := range map[string]context.Context{"a browser": context.WithValue(t.Context(), browserKey{}, true), "no connection": t.Context()} {
 		if _, err := (usageRPC{s.d}).SetPersonal(ctx, req); codeOf(err) != rpc.PermissionDenied {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 	refused("services", &daemonv1.UsageServiceSetPersonalRequest{Service: "codex", On: true})
-	refused("addresses", &daemonv1.UsageServiceSetPersonalRequest{Service: "claude", On: true, Addresses: []string{"https://b.example"}})
+	refused("run the command again", &daemonv1.UsageServiceSetPersonalRequest{Service: "claude", On: true})
+	s.reportsTo("https://a.example", "https://b.example") // while the question is open
+	refused("run the command again", req)
+	s.reportsTo("https://a.example")
+	s.mustLogIn(p, "acme")
+	refused("run the command again", req)
+	req.Revision = s.usage("acme").GetOrgs()[0].GetRevision()
 	if got := s.usage("acme").GetOrgs()[0].GetPersonal(); len(got) != 0 {
 		t.Fatal(got)
 	}
@@ -429,13 +438,17 @@ func TestTheOwnSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	want(t, "on", s.usage("acme").GetOrgs()[0].GetPersonal(), "claude")
+	want(t, "to ask again", s.usage("acme").GetOrgs()[0].GetPersonalUnconfirmed())
+	s.reportsTo("https://a.example", "https://b.example")
+	want(t, "on with another address", s.usage("acme").GetOrgs()[0].GetPersonal(), "claude")
+	want(t, "to ask again for it", s.usage("acme").GetOrgs()[0].GetPersonalUnconfirmed(), "claude")
+	s.reportsTo("https://a.example")
 	refused("nothing was changed", &daemonv1.UsageServiceSetPersonalRequest{Service: "cluade"})
 
 	// Off for all of them, with what waits about it. It needs no terminal.
 	s.d.cfg.Core.Person = func(route.Caller) error { return errors.New("a script") }
-	own := func(service string) map[string]any { return map[string]any{"service": service} }
-	s.report("acme", usage.Event{ID: "1", Name: usage.EventTokens, Attributes: own("claude")}, usage.Event{ID: "2", Name: usage.EventTokens, Attributes: own("codex")},
-		usage.Event{ID: "3", Name: usage.EventLimit, Attributes: own("claude")})
+	s.report("acme", usage.Event{ID: "1", Name: usage.EventTokens, Service: "claude", Personal: true}, usage.Event{ID: "2", Name: usage.EventActive},
+		usage.Event{ID: "3", Name: usage.EventLimit, Service: "claude"})
 	if res, err := r.SetPersonal(t.Context(), &daemonv1.UsageServiceSetPersonalRequest{Service: "claude"}); err != nil || !slices.Equal(res.GetOrgs(), []string{"acme"}) {
 		t.Fatal(res, err)
 	}
@@ -450,9 +463,14 @@ func TestAnAgentHasNoOwnSwitch(t *testing.T) {
 	settings := &configv1.Usage{Enabled: &enabled, ReceiverPort: &port, Orgs: map[string]*configv1.UsageOrg{"acme": usageOrg("claude")}}
 	h, w, e := startOnCore(t, settings, true, nil)
 	h.d.cfg.Core.Person = func(route.Caller) error { return nil }
+	h.d.readProc = processes("zsh", "zsh")
 	r := routeClient(t, h).Usage
+	now, err := usageRPC{h.d}.Status(t.Context(), &daemonv1.UsageServiceStatusRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	off := &daemonv1.UsageServiceSetPersonalRequest{Service: "claude"}
-	on := &daemonv1.UsageServiceSetPersonalRequest{Service: "claude", On: true, Addresses: settings.Orgs["acme"].Endpoints}
+	on := &daemonv1.UsageServiceSetPersonalRequest{Service: "claude", On: true, Revision: now.GetOrgs()[0].GetRevision()}
 	as(w, int(e.PID))
 	for _, req := range []*daemonv1.UsageServiceSetPersonalRequest{on, off} {
 		if _, err := r.SetPersonal(t.Context(), req); codeOf(err) != rpc.PermissionDenied || !strings.Contains(err.Error(), "an agent") {
@@ -465,6 +483,47 @@ func TestAnAgentHasNoOwnSwitch(t *testing.T) {
 			t.Errorf("a person, on %v: %v", req.GetOn(), err)
 		}
 	}
+}
+
+// processes is a process table in which the caller and those above it run these
+// programs. An empty name cannot be read.
+func processes(names ...string) func(int) (procFacts, error) {
+	return func(pid int) (procFacts, error) {
+		i := 0
+		if pid != os.Getpid() {
+			i = pid - 1_000_000
+		}
+		if i >= len(names) {
+			return procFacts{ppid: 0, tty: "??", Process: herdr.Process{Name: "login", Command: "login"}}, nil
+		}
+		if names[i] == "" {
+			return procFacts{}, errors.New("it cannot be read")
+		}
+		return procFacts{ppid: 1_000_000 + i + 1, tty: "??", Process: herdr.Process{Name: names[i], Command: names[i]}}, nil
+	}
+}
+
+// Off needs no terminal, but an agent has no say in it, wherever it runs.
+func TestAnAgentOutsideOfARouteCannotSwitchItOff(t *testing.T) {
+	s, p := newAuthHarness(t)
+	s.d.cfg.HoldUsage = true
+	s.reportsTo("https://a.example")
+	s.mustLogIn(p, "acme")
+	agreeFor(t, s.d, "acme", "claude", "https://a.example")
+	r := routeClient(t, s.inner).Usage
+	off := &daemonv1.UsageServiceSetPersonalRequest{Service: "claude"}
+	for name, above := range map[string][]string{"an agent": {"zsh", "claude", "zsh"}, "unknown": {"zsh", ""}} {
+		s.d.readProc = processes(above...)
+		if _, err := r.SetPersonal(t.Context(), off); codeOf(err) != rpc.PermissionDenied {
+			t.Errorf("%s: %v", name, err)
+		}
+		want(t, name, s.usage("acme").GetOrgs()[0].GetPersonal(), "claude")
+	}
+	s.d.readProc = processes("bash", "cron")
+	if _, err := r.SetPersonal(t.Context(), off); err != nil {
+		t.Errorf("a script of the person: %v", err)
+	}
+	want(t, "a script", s.usage("acme").GetOrgs()[0].GetPersonal())
 }
 
 // Switching it off ends a request that carries it.
@@ -481,7 +540,9 @@ func TestOffEndsTheRequest(t *testing.T) {
 	s.reportsTo(sink.URL)
 	s.mustLogIn(p, "acme")
 	first := s.waits.next(t)
-	s.report("acme", usage.Event{ID: "1", Name: usage.EventTokens, Attributes: map[string]any{"service": "claude"}})
+	agreeFor(t, s.d, "acme", "claude", sink.URL)
+	s.d.readProc = processes("zsh", "zsh")
+	s.report("acme", usage.Event{ID: "1", Name: usage.EventTokens, Service: "claude", Personal: true})
 	first.over <- time.Time{}
 	<-asked
 	if _, err := routeClient(t, s.inner).Usage.SetPersonal(t.Context(), &daemonv1.UsageServiceSetPersonalRequest{Service: "claude"}); err != nil {

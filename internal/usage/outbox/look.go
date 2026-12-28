@@ -8,21 +8,6 @@ import (
 	"github.com/arafathusayn/herdsman/internal/usage"
 )
 
-// SetPersonal switches the reports about the person's own account at a service on
-// or off. Off also deletes the ones that wait, because nobody wants them sent any
-// more.
-func (o *Outbox) SetPersonal(service string, on bool) error {
-	return o.db.Tx(func(tx store.Conn) error {
-		if err := store.SetUsagePersonalIn(tx, o.org, service, on); err != nil || on {
-			return err
-		}
-		return store.DropUsageEventsIn(tx, o.org, func(raw []byte) bool {
-			var b Body
-			return json.Unmarshal(raw, &b) == nil && b.Name == usage.EventTokens && b.Attributes["service"] == service
-		})
-	})
-}
-
 // Reading is how much of one limit the person had used.
 type Reading struct {
 	Service  string
@@ -37,9 +22,13 @@ type Reading struct {
 // recent is how many events Readings looks at.
 const recent = 2000
 
-// Readings returns the last percentage of each limit in the reports, sent or not.
+// Readings returns the last percentage of each limit in the reports of the person
+// who is signed in, sent or not. All events are of that person, and nobody has any.
 // A limit that has begun anew since then is left out.
 func (o *Outbox) Readings(now time.Time) ([]Reading, error) {
+	if _, found, err := store.ReadUsagePerson(o.db, o.org); err != nil || !found {
+		return nil, err
+	}
 	events, err := store.LatestUsageEvents(o.db, o.org, recent)
 	if err != nil {
 		return nil, err

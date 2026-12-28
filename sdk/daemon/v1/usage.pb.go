@@ -138,10 +138,18 @@ type UsageOrgStatus struct {
 	Addresses []*UsageAddressStatus `protobuf:"bytes,4,rep,name=addresses,proto3" json:"addresses,omitempty"`
 	// The services whose use is reported.
 	Services []string `protobuf:"bytes,5,rep,name=services,proto3" json:"services,omitempty"`
-	// The services whose use with the person's own account is reported too.
+	// The services whose use with the person's own account is reported too, to at
+	// least one of the addresses.
 	Personal []string `protobuf:"bytes,6,rep,name=personal,proto3" json:"personal,omitempty"`
 	// The last percentage of each limit in the reports.
-	Limits        []*UsageLimitReading `protobuf:"bytes,7,rep,name=limits,proto3" json:"limits,omitempty"`
+	Limits []*UsageLimitReading `protobuf:"bytes,7,rep,name=limits,proto3" json:"limits,omitempty"`
+	// The services that the person once said yes to, where the yes does not count for
+	// the sign-in or for some of the addresses of now. Those get nothing about the
+	// person's own account without a new one.
+	PersonalUnconfirmed []string `protobuf:"bytes,8,rep,name=personal_unconfirmed,json=personalUnconfirmed,proto3" json:"personal_unconfirmed,omitempty"`
+	// Names the sign-in and the addresses, for UsageServiceSetPersonalRequest. It is
+	// empty when nobody is signed in.
+	Revision      string `protobuf:"bytes,9,opt,name=revision,proto3" json:"revision,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -223,6 +231,20 @@ func (x *UsageOrgStatus) GetLimits() []*UsageLimitReading {
 		return x.Limits
 	}
 	return nil
+}
+
+func (x *UsageOrgStatus) GetPersonalUnconfirmed() []string {
+	if x != nil {
+		return x.PersonalUnconfirmed
+	}
+	return nil
+}
+
+func (x *UsageOrgStatus) GetRevision() string {
+	if x != nil {
+		return x.Revision
+	}
+	return ""
 }
 
 // UsageAddressStatus is how the reports to one address go.
@@ -624,9 +646,9 @@ type UsageServiceSetPersonalRequest struct {
 	Org     string `protobuf:"bytes,1,opt,name=org,proto3" json:"org,omitempty"`
 	Service string `protobuf:"bytes,2,opt,name=service,proto3" json:"service,omitempty"`
 	On      bool   `protobuf:"varint,3,opt,name=on,proto3" json:"on,omitempty"`
-	// To switch it on: the addresses that the person said yes to. When the settings
-	// name others by now, the call is refused.
-	Addresses     []string `protobuf:"bytes,4,rep,name=addresses,proto3" json:"addresses,omitempty"`
+	// To switch it on: the revision of the UsageOrgStatus that the person said yes to.
+	// When the sign-in or the addresses are others by now, the call is refused.
+	Revision      string `protobuf:"bytes,4,opt,name=revision,proto3" json:"revision,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -682,11 +704,11 @@ func (x *UsageServiceSetPersonalRequest) GetOn() bool {
 	return false
 }
 
-func (x *UsageServiceSetPersonalRequest) GetAddresses() []string {
+func (x *UsageServiceSetPersonalRequest) GetRevision() string {
 	if x != nil {
-		return x.Addresses
+		return x.Revision
 	}
-	return nil
+	return ""
 }
 
 type UsageServiceSetPersonalResponse struct {
@@ -744,7 +766,7 @@ const file_herdsman_daemon_v1_usage_proto_rawDesc = "" +
 	"\x1aUsageServiceStatusResponse\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x18\n" +
 	"\aproblem\x18\x02 \x01(\tR\aproblem\x126\n" +
-	"\x04orgs\x18\x03 \x03(\v2\".herdsman.daemon.v1.UsageOrgStatusR\x04orgs\"\x8e\x02\n" +
+	"\x04orgs\x18\x03 \x03(\v2\".herdsman.daemon.v1.UsageOrgStatusR\x04orgs\"\xdd\x02\n" +
 	"\x0eUsageOrgStatus\x12\x10\n" +
 	"\x03org\x18\x01 \x01(\tR\x03org\x12\x17\n" +
 	"\asign_in\x18\x02 \x01(\tR\x06signIn\x12\x14\n" +
@@ -752,7 +774,9 @@ const file_herdsman_daemon_v1_usage_proto_rawDesc = "" +
 	"\taddresses\x18\x04 \x03(\v2&.herdsman.daemon.v1.UsageAddressStatusR\taddresses\x12\x1a\n" +
 	"\bservices\x18\x05 \x03(\tR\bservices\x12\x1a\n" +
 	"\bpersonal\x18\x06 \x03(\tR\bpersonal\x12=\n" +
-	"\x06limits\x18\a \x03(\v2%.herdsman.daemon.v1.UsageLimitReadingR\x06limits\"\xf4\x01\n" +
+	"\x06limits\x18\a \x03(\v2%.herdsman.daemon.v1.UsageLimitReadingR\x06limits\x121\n" +
+	"\x14personal_unconfirmed\x18\b \x03(\tR\x13personalUnconfirmed\x12\x1a\n" +
+	"\brevision\x18\t \x01(\tR\brevision\"\xf4\x01\n" +
 	"\x12UsageAddressStatus\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\tR\aaddress\x12\x18\n" +
 	"\awaiting\x18\x02 \x01(\x03R\awaiting\x12!\n" +
@@ -782,12 +806,12 @@ const file_herdsman_daemon_v1_usage_proto_rawDesc = "" +
 	"\aaddress\x18\x02 \x01(\tR\aaddress\x12\x12\n" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x12\x12\n" +
 	"\x04time\x18\x04 \x01(\tR\x04time\x12'\n" +
-	"\x0fattributes_json\x18\x05 \x01(\tR\x0eattributesJson\"z\n" +
+	"\x0fattributes_json\x18\x05 \x01(\tR\x0eattributesJson\"x\n" +
 	"\x1eUsageServiceSetPersonalRequest\x12\x10\n" +
 	"\x03org\x18\x01 \x01(\tR\x03org\x12\x18\n" +
 	"\aservice\x18\x02 \x01(\tR\aservice\x12\x0e\n" +
-	"\x02on\x18\x03 \x01(\bR\x02on\x12\x1c\n" +
-	"\taddresses\x18\x04 \x03(\tR\taddresses\"5\n" +
+	"\x02on\x18\x03 \x01(\bR\x02on\x12\x1a\n" +
+	"\brevision\x18\x04 \x01(\tR\brevision\"5\n" +
 	"\x1fUsageServiceSetPersonalResponse\x12\x12\n" +
 	"\x04orgs\x18\x01 \x03(\tR\x04orgs2\xd2\x02\n" +
 	"\fUsageService\x12g\n" +

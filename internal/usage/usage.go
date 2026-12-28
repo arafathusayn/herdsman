@@ -23,6 +23,11 @@ type Event struct {
 	// About names the accounts that the event is about, for Rules.Allow. It is
 	// for this machine only, and has no id of an account in it.
 	About []string
+	// Service is the one whose use the event is about, and empty for the person's
+	// activity. Personal says that it needs the person's Consent. Both are for this
+	// machine only.
+	Service  string
+	Personal bool
 }
 
 const (
@@ -36,12 +41,13 @@ const (
 
 // Outbox is where events wait to be sent.
 type Outbox interface {
-	// Deliver calls build with who is signed in and whether that person switched
-	// the tracking of their own account at the service on, and queues the events
-	// that build returns for the addresses of the rules that build goes by. All of
-	// it is one step: nobody signs out in between. It calls build once, or not at
-	// all when nobody is signed in or the sign-in has ended.
-	Deliver(rules Rules, service string, build func(who Person, personal bool) []Event) error
+	// Deliver calls build with who is signed in and with the Series of their Consent
+	// for the service, which is empty without one for this sign-in. It queues the
+	// events that build returns for the addresses of the rules that build goes by,
+	// and the personal ones only for those that the consent reaches. All of it is one
+	// step: nobody signs out in between. It calls build once, or not at all when
+	// nobody is signed in or the sign-in has ended.
+	Deliver(rules Rules, service string, build func(who Person, series string) []Event) error
 }
 
 // Rules are the owner's settings for one organisation at one moment: what it
@@ -63,6 +69,9 @@ func (r Rules) company(service, account string) bool {
 	name := service + ":" + account
 	return slices.Contains(r.Accounts, name) && !slices.Contains(r.Others, name)
 }
+
+// Keeps says whether an event about a service may still go out. One about none may.
+func (r Rules) Keeps(service string) bool { return service == "" || r.reports(service) }
 
 const (
 	aboutCompany  = "company:"

@@ -28,7 +28,7 @@ func New(db store.Conn, name send.Name) *Queue {
 }
 
 // Next implements send.Queue in one transaction. Without a person there is nothing
-// to send. An event that cannot be read is refused, or it would hold up the others
+// to send, and what waits for one whose sign-in has ended stays. An event that cannot be read is refused, or it would hold up the others
 // for good.
 func (q *Queue) Next(limit int) (send.Batch, error) {
 	for {
@@ -48,7 +48,7 @@ func (q *Queue) Next(limit int) (send.Batch, error) {
 func (q *Queue) read(limit int) (batch send.Batch, bad []send.Item, err error) {
 	err = q.db.Tx(func(tx store.Conn) error {
 		person, found, err := store.ReadUsagePerson(tx, q.at.Org)
-		if err != nil || !found {
+		if err != nil || !found || person.Ended {
 			return err
 		}
 		batch.Person = usage.Person{Issuer: person.Issuer, Subject: person.Subject}

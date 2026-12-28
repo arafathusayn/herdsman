@@ -68,7 +68,9 @@ const usagePersonalHelp = `usage: herdsman usage personal on|off <service> [--or
 Your organisation gets nothing about how much you use your own account, unless
 you switch it on here. The service is claude, codex or another one from the
 settings. It shows what will be sent and where, and asks you to type yes, at a
-terminal. Off needs no question, and also deletes the reports about it that still
+terminal. The yes is for that sign-in and those addresses. After a new sign-in, or
+for an address that is added later, nothing is sent until you say yes again;
+herdsman usage status tells you so. Off needs no question, and also deletes the reports about it that still
 wait. --org says which organisation, when there is more than one. Off without it
 counts for all of them.
 
@@ -216,6 +218,7 @@ type usageOrgJSON struct {
 	Email     string             `json:"email,omitempty"`
 	Services  []string           `json:"services"`
 	Personal  []string           `json:"personal"`
+	Unasked   []string           `json:"personal_unconfirmed,omitempty"`
 	Addresses []usageAddressJSON `json:"addresses"`
 	Limits    []usageLimitJSON   `json:"limits"`
 }
@@ -235,7 +238,7 @@ func showUsageStatus(got *daemonv1.UsageServiceStatusResponse, asJSON bool, stdo
 	}
 	orgs := []usageOrgJSON{}
 	for _, o := range got.GetOrgs() {
-		org := usageOrgJSON{Org: o.GetOrg(), SignIn: o.GetSignIn(), Email: o.GetEmail(), Services: append([]string{}, o.GetServices()...), Personal: append([]string{}, o.GetPersonal()...),
+		org := usageOrgJSON{Org: o.GetOrg(), SignIn: o.GetSignIn(), Email: o.GetEmail(), Services: append([]string{}, o.GetServices()...), Personal: append([]string{}, o.GetPersonal()...), Unasked: o.GetPersonalUnconfirmed(),
 			Addresses: []usageAddressJSON{}, Limits: []usageLimitJSON{}}
 		if got.GetEnabled() && o.GetSignIn() != "not_set_up" && (o.GetSignIn() != "signed_in" || len(o.GetAddresses()) == 0) {
 			code = 1
@@ -297,6 +300,11 @@ func writeUsageOrg(b *strings.Builder, o usageOrgJSON) {
 		}
 		fmt.Fprintf(b, "  Company accounts: %s. Your own account: %s.\n", strings.Join(o.Services, ", "), own)
 	}
+	if o.SignIn == "signed_in" {
+		for _, service := range o.Unasked {
+			fmt.Fprintf(b, "  You said yes to reports about your own %s account in another sign-in or for other addresses. What is new since then gets nothing about it. To say yes again: herdsman usage personal on %s --org %s\n", approvals.Shown(service), approvals.Shown(service), o.Org)
+		}
+	}
 	if len(o.Addresses) == 0 && o.SignIn != "not_set_up" {
 		fmt.Fprintf(b, "  There is no address, so nothing is recorded. Set usage.orgs.%s.endpoints.\n", o.Org)
 	}
@@ -349,10 +357,9 @@ func switchPersonal(ctx context.Context, service daemonv1.UsageService, on bool,
 		if err != nil {
 			return 0, err
 		}
-		req.Org, req.Addresses = at.GetOrg(), nil
+		req.Org, req.Revision = at.GetOrg(), at.GetRevision()
 		var to strings.Builder
 		for _, a := range at.GetAddresses() {
-			req.Addresses = append(req.Addresses, a.GetAddress())
 			fmt.Fprintf(&to, "  %s\n", approvals.Shown(a.GetAddress()))
 		}
 		yes, err := approvals.Ask(stdin, out, fmt.Sprintf(`This also reports how you use your own account at %s to %s.
@@ -363,6 +370,8 @@ no code, and no name of a file, project or account.
 
 It goes to:
 %sWith it goes your work sign-in, %s, so they see that it is you.
+Your yes is for this sign-in and these addresses only. After a new sign-in or for
+another address you are asked again.
 You can stop it at any time with: herdsman usage personal off %s --org %s
 `, approvals.Shown(name), at.GetOrg(), to.String(), at.GetEmail(), approvals.Shown(name), at.GetOrg()))
 		if err != nil {

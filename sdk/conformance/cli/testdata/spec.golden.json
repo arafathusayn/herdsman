@@ -4152,7 +4152,7 @@
       "subcommands": [
         {
           "name": "personal",
-          "help": "usage: herdsman usage personal on|off <service> [--org <name>]\n\nYour organisation gets nothing about how much you use your own account, unless\nyou switch it on here. The service is claude, codex or another one from the\nsettings. It shows what will be sent and where, and asks you to type yes, at a\nterminal. Off needs no question, and also deletes the reports about it that still\nwait. --org says which organisation, when there is more than one. Off without it\ncounts for all of them.\n\nexit codes:\n  0  done\n  1  it did not work, or the answer was not yes\n  2  bad usage, or on without a terminal\n",
+          "help": "usage: herdsman usage personal on|off <service> [--org <name>]\n\nYour organisation gets nothing about how much you use your own account, unless\nyou switch it on here. The service is claude, codex or another one from the\nsettings. It shows what will be sent and where, and asks you to type yes, at a\nterminal. The yes is for that sign-in and those addresses. After a new sign-in, or\nfor an address that is added later, nothing is sent until you say yes again;\nherdsman usage status tells you so. Off needs no question, and also deletes the reports about it that still\nwait. --org says which organisation, when there is more than one. Off without it\ncounts for all of them.\n\nexit codes:\n  0  done\n  1  it did not work, or the answer was not yes\n  2  bad usage, or on without a terminal\n",
           "usage": [
             "herdsman usage personal on|off <service> [--org <name>]"
           ],

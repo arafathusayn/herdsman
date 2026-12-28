@@ -30,7 +30,7 @@ func TestSchemaV1Tables(t *testing.T) {
 		KindRoute: {"acks", "alerts", "approvals", "cards", "claim_keys", "claims", "credentials", "events", "executions",
 			"holds", "import_log", "launches", "messages", "meta", "notices", "parties", "questions",
 			"resume_intents", "route_runtime", "send_keys", "setup_proof", "targets", "terminals"},
-		KindAccount: {"activity", "adoptions", "executions", "installation", "meta", "notice_approvals", "notice_routes", "notice_waits", "notices", "operation_locks", "operation_steps", "operations", "outbox", "project_commits", "project_folders", "project_repos", "projects", "routes", "snapshots", "task_labels", "task_links", "task_repos", "tasks", "typed_submits", "usage_outbox", "usage_person", "usage_personal"},
+		KindAccount: {"activity", "adoptions", "executions", "installation", "meta", "notice_approvals", "notice_routes", "notice_waits", "notices", "operation_locks", "operation_steps", "operations", "outbox", "project_commits", "project_folders", "project_repos", "projects", "routes", "snapshots", "task_labels", "task_links", "task_repos", "tasks", "typed_submits", "usage_outbox", "usage_person", "usage_personal", "usage_personal_address"},
 	}
 	for kind, names := range want {
 		c := openKind(t, kind)

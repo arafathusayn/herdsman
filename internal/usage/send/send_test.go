@@ -236,7 +236,7 @@ func (w *world) signIn(org, subject string) {
 
 func (w *world) put(name send.Name, ids ...string) {
 	w.t.Helper()
-	if err := outbox.New(w.db, name.Org).Deliver(usage.Rules{Endpoints: []string{name.Endpoint}}, "claude", func(usage.Person, bool) (events []usage.Event) {
+	if err := outbox.New(w.db, name.Org).Deliver(usage.Rules{Endpoints: []string{name.Endpoint}}, "claude", func(usage.Person, string) (events []usage.Event) {
 		for _, id := range ids {
 			events = append(events, usage.Event{ID: id, Name: usage.EventActive, Time: w.clock.Now(), Attributes: map[string]any{"event.id": id}})
 		}

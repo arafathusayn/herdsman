@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"slices"
 	"strings"
 	"testing"
 
@@ -59,7 +58,7 @@ func usageCall(t *testing.T, d *usageDaemon, answer string, args ...string) (cod
 }
 
 func acmeUsage(address *daemonv1.UsageAddressStatus) *daemonv1.UsageOrgStatus {
-	return &daemonv1.UsageOrgStatus{Org: "acme", SignIn: "signed_in", Email: "ada@example.org", Services: []string{"claude", "codex"}, Addresses: []*daemonv1.UsageAddressStatus{address},
+	return &daemonv1.UsageOrgStatus{Revision: "r1", Org: "acme", SignIn: "signed_in", Email: "ada@example.org", Services: []string{"claude", "codex"}, Addresses: []*daemonv1.UsageAddressStatus{address},
 		Limits: []*daemonv1.UsageLimitReading{{Service: "claude", Plan: "team", Limit: "five_hour", UsedPercent: 41.5, ResetsAt: 1_800_000_000, ObservedAt: 1_799_990_000}}}
 }
 
@@ -105,6 +104,22 @@ func TestUsageStatusSaysWhatIsInTheWay(t *testing.T) {
 	}
 }
 
+func TestUsageStatusAsksForANewYes(t *testing.T) {
+	acme := acmeUsage(&daemonv1.UsageAddressStatus{Address: "https://a.example"})
+	acme.Personal, acme.PersonalUnconfirmed = []string{"claude"}, []string{"claude"}
+	d := &usageDaemon{status: &daemonv1.UsageServiceStatusResponse{Enabled: true, Orgs: []*daemonv1.UsageOrgStatus{acme}}}
+	if code, out, _ := usageCall(t, d, "", "status"); code != 0 || !strings.Contains(out, "herdsman usage personal on claude --org acme") {
+		t.Errorf("%d, %s", code, out)
+	}
+	if _, out, _ := usageCall(t, d, "", "status", "--json"); !strings.Contains(out, `"personal_unconfirmed":["claude"]`) {
+		t.Error(out)
+	}
+	acme.SignIn = "signed_out" // The next sign-in comes first.
+	if _, out, _ := usageCall(t, d, "", "status"); strings.Contains(out, "personal on") {
+		t.Error(out)
+	}
+}
+
 func TestUsageShowPrintsEveryPage(t *testing.T) {
 	report := func(facts string) *daemonv1.UsageReport {
 		return &daemonv1.UsageReport{Org: "acme", Address: "https://a.example", Name: "herdsman.usage.limit", Time: "2026-01-02T03:00:00Z", AttributesJson: facts}
@@ -147,12 +162,12 @@ func TestOnlyATypedYesReportsTheOwnAccount(t *testing.T) {
 	}
 	code, out, errs := usageCall(t, d, "yes", "personal", "on", "claude")
 	question, _, _ := strings.Cut(out, "Type yes")
-	for _, want := range []string{"tokens", "plan", "no prompt", "https://a.example", "ada@example.org", "acme", "personal off claude"} {
+	for _, want := range []string{"tokens", "plan", "no prompt", "https://a.example", "ada@example.org", "acme", "personal off claude", "this sign-in and these addresses only"} {
 		if !strings.Contains(question, want) {
 			t.Errorf("the question does not say %q:\n%s", want, question)
 		}
 	}
-	if code != 0 || len(d.set) != 1 || !d.set[0].GetOn() || d.set[0].GetOrg() != "acme" || !slices.Equal(d.set[0].GetAddresses(), []string{"https://a.example"}) {
+	if code != 0 || len(d.set) != 1 || !d.set[0].GetOn() || d.set[0].GetOrg() != "acme" || d.set[0].GetRevision() != "r1" {
 		t.Errorf("%d, %s, %v", code, errs, d.set)
 	}
 	// Off needs nobody, and counts for all organisations.

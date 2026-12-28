@@ -20,6 +20,7 @@ type bench struct {
 	now      time.Time
 	person   *usage.Person
 	personal bool
+	series   string // of the yes, when personal
 	rules    usage.Rules
 	failing  error                  // before anything is asked
 	uncommit error                  // after it
@@ -39,11 +40,15 @@ func (b *bench) use(change func(*usage.Rules)) {
 	b.tracker.Use(b.rules)
 }
 
-func (b *bench) Deliver(rules usage.Rules, _ string, build func(usage.Person, bool) []usage.Event) error {
+func (b *bench) Deliver(rules usage.Rules, _ string, build func(usage.Person, string) []usage.Event) error {
 	if b.failing != nil || b.person == nil {
 		return b.failing
 	}
-	events := build(*b.person, b.personal)
+	series := ""
+	if b.personal {
+		series = "yes" + b.series
+	}
+	events := build(*b.person, series)
 	if b.uncommit != nil {
 		return b.uncommit
 	}
@@ -615,8 +620,8 @@ func TestAChangeWaitsForTheMessageThatIsUnderWay(t *testing.T) {
 	b := newBench(t)
 	b.rules.Endpoints = []string{"https://a.example"}
 	slow, reached := newSlowTool(), []string{}
-	tracker := usage.New(outboxFunc(func(rules usage.Rules, service string, build func(usage.Person, bool) []usage.Event) error {
-		return b.Deliver(rules, service, func(who usage.Person, personal bool) []usage.Event {
+	tracker := usage.New(outboxFunc(func(rules usage.Rules, service string, build func(usage.Person, string) []usage.Event) error {
+		return b.Deliver(rules, service, func(who usage.Person, personal string) []usage.Event {
 			events := build(who, personal)
 			for _, e := range events {
 				if e.Name == usage.EventLimit {
@@ -766,7 +771,7 @@ func TestCloseWaitsForWhatIsOnItsWay(t *testing.T) {
 	b := newBench(t)
 	b.personal = true
 	inside, release := make(chan struct{}), make(chan struct{})
-	slow := outboxFunc(func(rules usage.Rules, service string, build func(usage.Person, bool) []usage.Event) error {
+	slow := outboxFunc(func(rules usage.Rules, service string, build func(usage.Person, string) []usage.Event) error {
 		if len(b.events) > 0 {
 			close(inside)
 			<-release
@@ -797,9 +802,9 @@ func TestCloseWaitsForWhatIsOnItsWay(t *testing.T) {
 	}
 }
 
-type outboxFunc func(usage.Rules, string, func(usage.Person, bool) []usage.Event) error
+type outboxFunc func(usage.Rules, string, func(usage.Person, string) []usage.Event) error
 
-func (f outboxFunc) Deliver(rules usage.Rules, service string, build func(usage.Person, bool) []usage.Event) error {
+func (f outboxFunc) Deliver(rules usage.Rules, service string, build func(usage.Person, string) []usage.Event) error {
 	return f(rules, service, build)
 }
 
@@ -852,5 +857,35 @@ func TestAnotherOwnerCostsOnlyTheDaysOfTheAccount(t *testing.T) {
 	b.must(b.tracker.Metrics(s, b.point("y", "home", 2)))
 	if total, complete := b.tokens(); total != 9 || !complete {
 		t.Errorf("%d, %v", total, complete)
+	}
+}
+
+// Off and on again starts at zero and with another id, also when no message came
+// in between.
+func TestANewYesStartsNewTotals(t *testing.T) {
+	b := newBench(t)
+	s := b.begin("claude")
+	b.personal = true
+	b.must(b.tracker.Metrics(s, b.point("x", "home", 7)))
+	b.series = "again"
+	b.must(b.tracker.Metrics(s, b.point("x", "home", 2)))
+	got := b.named(usage.EventTokens)
+	if len(got) != 2 || got[0].Attributes["tokens.total"] != int64(7) || got[1].Attributes["tokens.total"] != int64(2) {
+		t.Errorf("%+v", got)
+	}
+}
+
+// The outbox decides by these where an event may go.
+func TestEventsSayWhoseUseTheyAreAbout(t *testing.T) {
+	b := newBench(t)
+	b.personal = true
+	s := b.begin("claude")
+	b.must(b.tracker.Metrics(s, b.point("x", "home", 7)))
+	b.must(b.tracker.Line(s, b.line("y", 40)))
+	b.must(b.tracker.Metrics(s, b.point("y", "org", 1)))
+	for name, want := range map[string]usage.Event{usage.EventActive: {}, usage.EventLimit: {Service: "claude"}, usage.EventTokens: {Service: "claude", Personal: true}} {
+		if got := b.named(name); len(got) != 1 || got[0].Service != want.Service || got[0].Personal != want.Personal {
+			t.Errorf("%s: %+v", name, got)
+		}
 	}
 }
