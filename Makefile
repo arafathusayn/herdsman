@@ -47,7 +47,7 @@ define need-tool
 	@test -x $(TOOLS_BIN)/$(1) || { echo "$(1) is not installed: run make tools-go"; exit 1; }
 endef
 
-.PHONY: tools-wt herdr-pin bench bench-up bench-results docs acceptance live-core live-app proto proto-check proto-baseline proto-plugin tools-bun tools-go all tools web pages web-check web-e2e web-fmt build check check-root check-sdk check-conformance check-sdk-ts check-web guard-report test test-slow test-rest check-push hooks lint lint-fmt vuln vendor deps-verify release-check clean
+.PHONY: tools-wt herdr-pin bench bench-up bench-results docs acceptance live-core live-app proto proto-check proto-baseline proto-plugin tools-bun tools-go all tools web pages web-check web-e2e web-fmt build check check-root check-sdk check-conformance check-sdk-ts check-web guard-report test test-slow test-rest check-push hooks lint lint-fmt vuln vendor deps-verify release release-check clean
 
 all: check build
 
@@ -325,6 +325,11 @@ proto-baseline:
 	$(TOOLS_BIN)/buf breaking --against proto/baseline.binpb
 	$(TOOLS_BIN)/buf build --as-file-descriptor-set --exclude-source-info -o proto/baseline.new.binpb
 	mv proto/baseline.new.binpb proto/baseline.binpb
+
+## release: make the release TAG=v1.2.3 of this commit: build it twice here, upload
+## a draft and push the tag; GitHub signs and publishes it
+release:
+	GORELEASER=$(TOOLS_BIN)/goreleaser TOOLS_BIN=$(TOOLS_BIN) .github/scripts/release-stage.sh $(TAG)
 
 ## release-check: validate the goreleaser config
 release-check:

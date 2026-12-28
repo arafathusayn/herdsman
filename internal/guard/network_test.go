@@ -695,8 +695,8 @@ func TestReleaseGateReachesTheAdvisories(t *testing.T) {
 	if !seen {
 		t.Error("check-root does not run vuln")
 	}
-	if !workflowRuns(readRepoFile(t, ".github/workflows/release.yml"), "vuln") {
-		t.Error("release.yml does not run make vuln")
+	if !strings.Contains(readRepoFile(t, ".github/scripts/release-stage.sh"), "\n  make vuln\n") {
+		t.Error("release-stage.sh does not run make vuln")
 	}
 }
 

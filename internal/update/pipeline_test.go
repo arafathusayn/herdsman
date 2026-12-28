@@ -28,11 +28,10 @@ func wantAll(t *testing.T, file, text string, wants ...string) {
 	}
 }
 
-func TestGoreleaserSignsChecksumsAndWritesTheSBOM(t *testing.T) {
+func TestGoreleaserWritesTheSBOM(t *testing.T) {
 	const f = ".goreleaser.yaml"
 	wantAll(t, f, repoFile(t, f),
-		"signs:", "artifacts: checksum", `signature: "${artifact}.sig"`, "releasetool",
-		"sboms:", "artifacts: any", "spdx.json",
+		"releasetool", "sboms:", "artifacts: any", "spdx.json",
 	)
 }
 
@@ -44,17 +43,6 @@ func TestGoreleaserArchivesAreReproducible(t *testing.T) {
 	if n, m := strings.Count(text, "- src:"), strings.Count(text, "mtime:"); n == 0 || m != n+1 {
 		t.Errorf("%d archive files and %d mtime lines: each file and the binary need one", n, m)
 	}
-}
-
-func TestReleaseWorkflowComparesTwoBuildsBeforePublishing(t *testing.T) {
-	const f = ".github/workflows/release.yml"
-	text := repoFile(t, f)
-	wantAll(t, f, text,
-		"id-token: write", "attestations: write",
-		"HERDSMAN_RELEASE_SIGNING_KEY: ${{ secrets.HERDSMAN_RELEASE_SIGNING_KEY }}",
-		"actions/attest-build-provenance@", "$(GOTOOLCHAIN=local go env GOVERSION)",
-		"subject-checksums: dist/checksums.txt",
-	)
 }
 
 var pinnedAction = regexp.MustCompile(`^[\w.-]+/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$`)

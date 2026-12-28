@@ -1,6 +1,6 @@
 # 0044: The checks run before a push
 
-Status: accepted
+Status: accepted; the part about releases amended on 2026-12-29
 
 ## Context
 
@@ -11,6 +11,8 @@ GitHub ran the tests on macOS and Linux for each pull request, and again on `mai
 GitHub runs no tests for a push or a pull request. The hook `.githooks/pre-push` runs all of them on the developer's machine before a push, and stops the push when one fails. `make hooks` switches it on in a clone. It runs on macOS and on Linux, for the system that it is on, and nothing in it needs Docker. Files that passed are not tested again.
 
 `release.yml` is the only workflow. It builds, signs and publishes a release, for which it holds the keys, and it looks for known vulnerabilities first. GitHub's own code scanning is on in the settings of the repository; no merge waits for it.
+
+**Amended on 2026-12-29:** `release.yml` does not build a release any more, and it does not look for vulnerabilities. A build on GitHub took many minutes, and a release may take less than two there. `make release` looks for vulnerabilities and builds twice on the maintainer's Mac. `release.yml` checks those files against the digests in the tag, signs them and publishes them. The price is that nothing on GitHub shows that the files come from the source; `docs/threat-model.md` says what that leaves open.
 
 ## Consequences
 
