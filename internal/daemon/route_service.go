@@ -689,7 +689,11 @@ func (s *routeService) verifiedCaller(ctx context.Context, claimed *daemonv1.UpC
 	if err != nil {
 		return route.Caller{}, rpc.Errorf(rpc.PermissionDenied, "identify the caller: %v", err)
 	}
-	facts := inspectCaller(peer.PID, systemProcFacts)
+	read := s.d.readProc
+	if read == nil {
+		read = systemProcFacts
+	}
+	facts := inspectCaller(peer.PID, read)
 	caller := route.Caller{
 		Pane: claimed.GetPane(), PID: peer.PID, Started: identity.Start, TTY: facts.tty,
 		HarnessAncestor: facts.harness, CoreCommand: facts.coreCommand, Unread: facts.unread, Confirmed: claimed.GetConfirmedChecksum(),

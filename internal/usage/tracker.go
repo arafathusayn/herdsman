@@ -68,7 +68,7 @@ func (t *Tracker) Begin(service string) (secret string, err error) {
 	s := newSession(service, digest("session", secret), tool, now)
 	s.follow(t.rules)
 	signedIn := false
-	err = t.outbox.Deliver(t.rules, service, func(who Person, _ bool) []Event {
+	err = t.outbox.Deliver(t.rules, service, func(who Person, _ string) []Event {
 		s.person, signedIn = who, true
 		day := now.Truncate(24 * time.Hour)
 		return []Event{newEvent(EventActive, day, nil, who, day.Format(time.DateOnly))}
@@ -143,15 +143,14 @@ func (t *Tracker) take(secret string, raw []byte, read func(Tool, []byte, time.T
 		return nil
 	}
 	asked, mine := false, false
-	err = t.outbox.Deliver(t.rules, s.service, func(who Person, personal bool) []Event {
+	err = t.outbox.Deliver(t.rules, s.service, func(who Person, series string) []Event {
 		asked = true
 		if mine = who == s.person; !mine {
 			return nil
 		}
-		if personal {
+		s.under(series)
+		if series != "" {
 			s.add(used)
-		} else {
-			s.forgetDays()
 		}
 		return s.events()
 	})

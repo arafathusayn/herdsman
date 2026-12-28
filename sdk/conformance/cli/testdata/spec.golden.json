@@ -217,7 +217,7 @@
         },
         {
           "name": "setup",
-          "help": "usage: herdsman auth setup --domain <domain> --client-id <id> --endpoint <url> [options]\n\nSets up usage reporting in one line, and signs you in with your work account:\n\n  herdsman auth setup --domain example.org --client-id 123.apps.example \\\n    --endpoint https://otel.example.org --company-accounts claude:<organisation id>\n\nA required option that is missing is asked for at the terminal. Then the whole\nline is printed, so that others can use the same one.\n\nRun it once for each organisation that you report to. Each has its own addresses,\naccounts and sign-in, and none gets anything of another one's accounts.\n\nrequired:\n  --domain <domain>          the domain of the work accounts that can sign in\n  --client-id <id>           the id of herdsman's client at the sign-in provider\n  --endpoint <a,b>           the addresses that receive the reports; each gets all of them\n  --company-accounts <a,b>   the organisation's accounts, as claude:<organisation id>,\n                             or none. Only these report how much of a limit is used.\n                             The id is orgId in: claude auth status --json\n\noptions:\n  --org <name>               a short name for the organisation in the settings (default:\n                             from the domain, such as example-org). It is needed when\n                             the domain gives none, or one that another domain has\n  --client-file <path>       the client's file from the provider's console, in place of\n                             --client-id. Its secret goes only to the system's keychain\n  --services <a,b>           the tools to report (default claude,codex,antigravity)\n  --issuer <url>             the sign-in provider (default https://accounts.google.com)\n  --domain-claim <name>      the claim that has the domain, for another provider than Google\n\nAn option with a list can also be given more than once.\n\nNo option takes a secret. When the provider demands one, it is read from\n--client-file, or you are asked for it.\n\nexit codes:\n  0  set up and signed in\n  1  it did not work; the message says why\n  2  bad usage, or a required option is missing and there is no terminal\n",
+          "help": "usage: herdsman auth setup --domain <domain> --client-id <id> --endpoint <url> [options]\n\nSets up usage reporting in one line, and signs you in with your work account:\n\n  herdsman auth setup --domain example.org --client-id 123.apps.example \\\n    --endpoint https://otel.example.org --company-accounts claude:<organisation id>\n\nA required option that is missing is asked for at the terminal. Then the whole\nline is printed, so that others can use the same one.\n\nRun it once for each organisation that you report to. Each has its own addresses,\naccounts and sign-in, and none gets anything of another one's accounts.\n\nrequired:\n  --domain <domain>          the domain of the work accounts that can sign in\n  --client-id <id>           the id of herdsman's client at the sign-in provider. With\n                             Google, give the client the audience Internal: External\n                             lets others sign in too, and is only for a trial\n  --endpoint <a,b>           the addresses that receive the reports; each gets all of them\n  --company-accounts <a,b>   the organisation's accounts, as claude:<organisation id>,\n                             or none. Only these report how much of a limit is used.\n                             The id is orgId in: claude auth status --json\n\noptions:\n  --org <name>               a short name for the organisation in the settings (default:\n                             from the domain, such as example-org). It is needed when\n                             the domain gives none, or one that another domain has\n  --client-file <path>       the client's file from the provider's console, in place of\n                             --client-id. Its secret goes only to the system's keychain\n  --services <a,b>           the tools to report (default claude,codex,antigravity)\n  --issuer <url>             the sign-in provider (default https://accounts.google.com)\n  --domain-claim <name>      the claim that has the domain, for another provider than Google\n\nAn option with a list can also be given more than once.\n\nNo option takes a secret. When the provider demands one, it is read from\n--client-file, or you are asked for it.\n\nexit codes:\n  0  set up and signed in\n  1  it did not work; the message says why\n  2  bad usage, or a required option is missing and there is no terminal\n",
           "usage": [
             "herdsman auth setup --domain <domain> --client-id <id> --endpoint <url> [options]"
           ],
@@ -4109,6 +4109,138 @@
         {
           "code": "2",
           "meaning": "usage error"
+        }
+      ]
+    },
+    {
+      "name": "usage",
+      "summary": "Show what is reported about your usage, and switch your own account on or off.",
+      "help": "usage: herdsman usage show [--org <name>] [--json]\n       herdsman usage status [--org <name>] [--json]\n       herdsman usage personal on|off <service> [--org <name>]\n\nShows what herdsman reports to your organisation about how you use it, and\nwhether that works. Nothing is reported unless you set it up with\nherdsman auth setup.\n\n  show      prints the reports that wait to be sent, as they will be sent\n  status    says what is on, who is signed in, how each address does, and how\n            much of your limits you have used\n  personal  says whether the use of your own account is reported too\n\nexit codes:\n  0  done\n  1  it did not work; the message says why. For status: something is in the way\n  2  bad usage\n",
+      "usage": [
+        "herdsman usage show [--org <name>] [--json]",
+        "herdsman usage status [--org <name>] [--json]",
+        "herdsman usage personal on|off <service> [--org <name>]"
+      ],
+      "positionals": [
+        {
+          "name": "service"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--json"
+        },
+        {
+          "name": "--org",
+          "valueName": "name"
+        }
+      ],
+      "exitCodes": [
+        {
+          "code": "0",
+          "meaning": "done"
+        },
+        {
+          "code": "1",
+          "meaning": "it did not work; the message says why. For status: something is in the way"
+        },
+        {
+          "code": "2",
+          "meaning": "bad usage"
+        }
+      ],
+      "subcommands": [
+        {
+          "name": "personal",
+          "help": "usage: herdsman usage personal on|off <service> [--org <name>]\n\nYour organisation gets nothing about how much you use your own account, unless\nyou switch it on here. The service is claude, codex or another one from the\nsettings. It shows what will be sent and where, and asks you to type yes, at a\nterminal. The yes is for that sign-in and those addresses. After a new sign-in, or\nfor an address that is added later, nothing is sent until you say yes again;\nherdsman usage status tells you so. Off needs no question, and also deletes the reports about it that still\nwait. --org says which organisation, when there is more than one. Off without it\ncounts for all of them.\n\nexit codes:\n  0  done\n  1  it did not work, or the answer was not yes\n  2  bad usage, or on without a terminal\n",
+          "usage": [
+            "herdsman usage personal on|off <service> [--org <name>]"
+          ],
+          "positionals": [
+            {
+              "name": "service"
+            }
+          ],
+          "flags": [
+            {
+              "name": "--org",
+              "valueName": "name"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "done"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work, or the answer was not yes"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage, or on without a terminal"
+            }
+          ]
+        },
+        {
+          "name": "show",
+          "help": "usage: herdsman usage show [--org <name>] [--json]\n\nPrints every report that waits to be sent: for which organisation, to which\naddress, and all that is in it. With each request goes the token of your sign-in,\nwhich says who you are. --org shows one organisation alone, and --json prints one\nJSON object for each report, on a line of its own.\n\nexit codes:\n  0  done, also when nothing waits\n  1  it did not work; the message says why\n  2  bad usage\n",
+          "usage": [
+            "herdsman usage show [--org <name>] [--json]"
+          ],
+          "flags": [
+            {
+              "name": "--json"
+            },
+            {
+              "name": "--org",
+              "valueName": "name"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "done, also when nothing waits"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
+        {
+          "name": "status",
+          "help": "usage: herdsman usage status [--org <name>] [--json]\n\nSays whether usage is reported, and for each organisation who is signed in and\nhow much of your limits you had used at the last look. For each address it says\nwhen it last took a report, how many wait, and what to do when something is in\nthe way. --org shows one organisation alone.\n\nexit codes:\n  0  the reports go out, or usage is not reported at all\n  1  something is in the way, or the daemon is not running\n  2  bad usage\n",
+          "usage": [
+            "herdsman usage status [--org <name>] [--json]"
+          ],
+          "flags": [
+            {
+              "name": "--json"
+            },
+            {
+              "name": "--org",
+              "valueName": "name"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "the reports go out, or usage is not reported at all"
+            },
+            {
+              "code": "1",
+              "meaning": "something is in the way, or the daemon is not running"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
         }
       ]
     },

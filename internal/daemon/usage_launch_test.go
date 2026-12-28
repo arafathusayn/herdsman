@@ -27,6 +27,7 @@ func startOnCore(t *testing.T, settings *configv1.Usage, signedIn bool, meanwhil
 	t.Helper()
 	h, w := newCoreHarnessWith(t, func(cfg *Config) {
 		cfg.Usage = func() (*configv1.Usage, error) { return settings, nil }
+		cfg.HoldUsage = true
 	})
 	w.Report = func(to launch.Reporting, _ string, args, env []string) (launch.Prepared, error) {
 		s, err := attach.Attach(to.Service, attach.Start{Args: args, Env: env}, attach.Found{}, attach.Target{URL: to.URL, File: to.File}, os.ReadFile)

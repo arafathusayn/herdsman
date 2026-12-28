@@ -118,12 +118,12 @@ func (p people) Read() (identity.Record, bool, error) {
 	return *p.person, true, nil
 }
 
-func (p people) SignIn(ctx context.Context, q identity.Person, client string) error {
+func (p people) SignIn(ctx context.Context, r identity.Record) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if p.peopleE == nil {
-		p.person, p.left = &identity.Record{Person: q, Client: client}, false
+		p.person, p.left = &r, false
 	}
 	return p.peopleE
 }
@@ -225,8 +225,8 @@ func TestATokenIsRenewedBeforeItEnds(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 	// The end is known after a restart, and the person is not forgotten.
-	if p, err := account(f, at).Status(); p != ada || !errors.Is(err, identity.ErrEnded) {
-		t.Errorf("%+v, %v", p, err)
+	if _, _, err := account(f, at).Token(t.Context(), ""); !errors.Is(err, identity.ErrEnded) || !f.is(ada) {
+		t.Errorf("%v", err)
 	}
 }
 
@@ -411,7 +411,13 @@ func TestAGrantOfSomebodyElseIsNotUsed(t *testing.T) {
 
 // The daemon's start asks before anything is collected.
 func TestReconcile(t *testing.T) {
-	no := errors.New("no")
+	no, later := errors.New("no"), now.Add(time.Hour)
+	again := func(f *fake) { // The same person, with another grant.
+		f.tokens = tokens(ada, "id2", "r2", 2)
+		if _, err := signIn(t.Context(), account(f, &later)); err != nil || !f.has("r2") {
+			t.Errorf("%v", err)
+		}
+	}
 	for name, c := range map[string]struct {
 		crash func(f *fake)
 		err   error
@@ -426,6 +432,22 @@ func TestReconcile(t *testing.T) {
 		"an end that left its item":       {func(f *fake) { f.person.Ended = true }, nil, true, 0},
 		"a keychain that does not answer": {func(f *fake) { f.loads = no }, no, false, 1},
 		"other settings":                  {func(f *fake) { f.set("other") }, nil, false, 1},
+		"a crash before the database had the next sign-in": {func(f *fake) {
+			before := *f.person
+			again(f)
+			f.person = &before
+		}, nil, true, 0},
+		"a crash after the next sign-in": {again, nil, false, 1},
+		"a record without an ID": {func(f *fake) {
+			f.person.ID = ""
+			f.secrets[item] = strings.Replace(f.secrets[item], `"id":"`, `"was":"`, 1)
+		}, nil, true, 0},
+		"a renewal": {func(f *fake) {
+			f.tokens = tokens(ada, "id2", "r2", 2)
+			if _, got, err := account(f, &later).Token(t.Context(), ""); err != nil || got != "id2" || !f.has("r2") {
+				t.Errorf("%q, %v", got, err)
+			}
+		}, nil, false, 1},
 	} {
 		f, _, at := signedIn(t)
 		c.crash(f)
@@ -550,9 +572,6 @@ func TestOtherSettingsAndBack(t *testing.T) {
 	f, a, _ := signedIn(t)
 	f.set("other")
 	if _, _, err := a.Token(t.Context(), ""); !errors.Is(err, identity.ErrEnded) {
-		t.Error(err)
-	}
-	if _, err := a.Status(); !errors.Is(err, identity.ErrEnded) {
 		t.Error(err)
 	}
 	f.set("c")

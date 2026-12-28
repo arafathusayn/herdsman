@@ -124,7 +124,7 @@ func TestAnAccountMovesInOneStep(t *testing.T) {
 		rules usage.Rules
 	}{"a": {a, listed}, "b": {b, others}} {
 		begun := false
-		slow := outboxFunc(func(rules usage.Rules, service string, build func(usage.Person, bool) []usage.Event) error {
+		slow := outboxFunc(func(rules usage.Rules, service string, build func(usage.Person, string) []usage.Event) error {
 			if begun {
 				inside <- org
 				<-release

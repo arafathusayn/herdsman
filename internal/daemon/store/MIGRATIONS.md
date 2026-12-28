@@ -44,6 +44,16 @@ needs no line. Those are noted below for the reader.
   each and an address in `usage_outbox`. No release has version 8, and in it
   nobody could sign in, so its tables hold no rows. Existing rows of other tables
   are untouched.
+- Version 10 makes the switches for personal accounts say what the person said
+  yes to: the sign-in, in `usage_personal.sign_in`, and the addresses, in
+  `usage_personal_address`. `usage_personal.series` names the totals that began
+  with it. `usage_person.sign_in` is the ID of each sign-in; one of version 9
+  gets one that its keychain item lacks, so that person signs in again.
+  `usage_outbox` gets the service of each event and whether it needs a yes,
+  both read from its body. No release has version 9. Its switches do not say
+  what they were a yes to, so they are off again, and what waited under them
+  is deleted. Limit readings that were sent or refused are deleted too,
+  because version 9 does not say whose they were. Those that wait stay.
 
 ## Route
 
@@ -57,4 +67,9 @@ needs no line. Those are noted below for the reader.
 
 - account 5: added installation.*
 - account 7: added executions.experiment
+- account 10: added usage_person.sign_in
+- account 10: removed usage_personal.*
+- account 10: added usage_outbox.service
+- account 10: added usage_outbox.personal
+- account 10: removed usage_outbox.*
 - route 3: added executions.experiment

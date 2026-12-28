@@ -13,6 +13,8 @@ import (
 	"slices"
 	"sync"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/launch"
 	"github.com/arafathusayn/herdsman/internal/runtime"
@@ -20,6 +22,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/usage"
 	"github.com/arafathusayn/herdsman/internal/usage/outbox"
 	"github.com/arafathusayn/herdsman/internal/usage/receiver"
+	"github.com/arafathusayn/herdsman/internal/usage/send"
 	"github.com/arafathusayn/herdsman/internal/usage/tools"
 	"github.com/arafathusayn/herdsman/sdk/config"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
@@ -50,12 +53,16 @@ func configuredUsage(userDir string, environ []string) func() (*configv1.Usage, 
 	}
 }
 
-// usageReceiver is the port that the agents' tools send their numbers to. It is
-// open only while the owner reports usage and somebody is signed in for an
-// organisation.
+// usageReceiver is the port that the agents' tools send their numbers to, and the
+// senders that bring the reports out. Both are there only while the owner reports
+// usage and somebody is signed in for an organisation.
 type usageReceiver struct {
 	group usage.Group
 
+	// The locks of reporting are taken in this order: an account's own, or mu here;
+	// then auth.mu; then those of the senders. An account never asks for mu. Whoever
+	// has the operation engine or the database takes none of them, and auth.mu is
+	// not held while either is asked for.
 	mu      sync.Mutex
 	stopped bool
 	orgs    map[string]usage.Person // those that get reports now, and from whom
@@ -63,9 +70,15 @@ type usageReceiver struct {
 	rules map[string]usage.Rules
 	// known are the organisations of the settings when the queues of all others
 	// were deleted last; nil before the first time.
-	known  []string
-	server *receiver.Server
-	port   int // that server listens on
+	known []string
+	// applied are the settings that all of this fits, or nil. read is the number of
+	// the read that they came from.
+	applied *configv1.Usage
+	read    int64
+	senders *send.Senders
+	sending map[send.Name]usage.Person // the addresses that get reports now, and from whom
+	server  *receiver.Server
+	port    int // that server listens on
 	// sessions has the secrets of the executions that report.
 	sessions map[string]string
 	// containers are the launch programs that run a tool in a container.
@@ -99,21 +112,44 @@ func (d *Daemon) checkUsage() {
 	if d.cfg.Usage == nil || d.cfg.Inspect {
 		return
 	}
+	d.followUsage(d.readUsage())
+}
+
+// followUsage is checkUsage with settings that were read. The read is not done under
+// usage.mu, so that a file that hangs holds up no launch. One that is older than the
+// last does not count. The settings that are applied are looked at again then,
+// because the caller can know of a change of the sign-ins.
+func (d *Daemon) followUsage(read usageRead) {
 	u := &d.usage
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.stopped {
 		return
 	}
-	problem := d.applyUsage(u)
+	switch older := read.number < u.read; {
+	case u.applied != nil && (older || read.number == u.read && read.err != nil):
+		read.settings, read.err = u.applied, nil
+	case older:
+		return
+	default:
+		u.read = read.number
+	}
+	problem := d.applyUsage(u, read.settings, read.err)
 	if problem != "" && problem != u.problem {
 		d.logf("usage: %s", problem)
 	}
 	u.problem = problem
 }
 
-func (d *Daemon) applyUsage(u *usageReceiver) (problem string) {
-	settings, err := d.cfg.Usage()
+func (d *Daemon) applyUsage(u *usageReceiver, settings *configv1.Usage, err error) (problem string) {
+	u.applied, u.sending = nil, nil
+	var db store.Conn
+	defer func() {
+		if d.cfg.HoldUsage {
+			u.sending = nil
+		}
+		u.senders.Keep(u.sending, d.reportPorts(db))
+	}()
 	if err != nil {
 		// The sessions stay for when the settings can be read again.
 		u.close()
@@ -133,7 +169,7 @@ func (d *Daemon) applyUsage(u *usageReceiver) (problem string) {
 	}
 	u.containers = settings.GetSandboxPrograms()
 	d.mu.Lock()
-	db := d.acctDB
+	db = d.acctDB
 	d.mu.Unlock()
 	if db == nil {
 		return ""
@@ -169,6 +205,7 @@ func (d *Daemon) applyUsage(u *usageReceiver) (problem string) {
 			u.close()
 			return "the reports that wait cannot be checked: " + err.Error()
 		}
+		u.senders.Interrupt(name) // What it sends was read before that.
 		if u.rules == nil {
 			u.rules = map[string]usage.Rules{}
 		}
@@ -189,6 +226,13 @@ func (d *Daemon) applyUsage(u *usageReceiver) (problem string) {
 		}
 		u.orgs[name] = who
 		u.group.Put(name, usage.New(outbox.New(db, name), tools.All(), now[name], d.now))
+	}
+	u.applied = proto.CloneOf(settings)
+	u.sending = map[send.Name]usage.Person{}
+	for name, who := range people {
+		for _, endpoint := range now[name].Endpoints {
+			u.sending[send.Name{Org: name, Endpoint: endpoint}] = who
+		}
 	}
 	if len(u.orgs) == 0 {
 		u.forget()
@@ -251,10 +295,12 @@ func (u *usageReceiver) forget() {
 	clear(u.sessions)
 }
 
-// drop ends the reports to one organisation. The others go on.
+// drop ends the reports to one organisation, and the requests that are under way.
+// The others go on.
 func (u *usageReceiver) drop(name string) {
 	delete(u.orgs, name)
 	u.group.Remove(name)
+	u.senders.Interrupt(name)
 }
 
 // usageReporting says where a launch could report, before it is registered.

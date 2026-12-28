@@ -2,18 +2,28 @@ package guard
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
 // These packages own their interfaces, and the packages around them meet them.
 func TestUsageCoreImportsNoneOfItsAdapters(t *testing.T) {
-	for _, core := range []string{"usage", "identity"} {
-		importsNothingOfHerdsman(t, core)
+	for _, core := range []string{"usage", "identity", "otlp"} {
+		importsOnly(t, core)
 	}
 }
 
-func importsNothingOfHerdsman(t *testing.T, core string) {
+// The rules for sending know the events and nothing of how they are kept or sent.
+// Its adapters do not know each other, and only the queue knows the database.
+func TestUsageSendingImportsNoneOfItsAdapters(t *testing.T) {
+	importsOnly(t, "usage/send", "internal/usage")
+	importsOnly(t, "usage/send/otlphttp", "internal/usage", "internal/usage/send", "internal/otlp")
+	importsOnly(t, "usage/send/storequeue", "internal/usage", "internal/usage/send", "internal/usage/outbox", "internal/daemon/store")
+}
+
+// importsOnly checks that a package imports no other package of herdsman than these.
+func importsOnly(t *testing.T, core string, allowed ...string) {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join(repoRoot, "internal", core, "*.go"))
 	if err != nil || len(files) == 0 {
@@ -32,7 +42,7 @@ func importsNothingOfHerdsman(t *testing.T, core string) {
 			t.Fatal(err)
 		}
 		for _, imported := range imports {
-			if strings.HasPrefix(imported, rootModule+"/") {
+			if own, ours := strings.CutPrefix(imported, rootModule+"/"); ours && !slices.Contains(allowed, own) {
 				t.Errorf("%s imports %s; the packages around internal/%s import it, and only internal/daemon joins them", file, imported, core)
 			}
 		}

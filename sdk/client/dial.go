@@ -63,6 +63,7 @@ type Client struct {
 	Task    daemonv1.TaskService
 	Runtime daemonv1.RuntimeService
 	Auth    daemonv1.AuthService
+	Usage   daemonv1.UsageService
 	Config  configv1.ConfigService
 
 	http *http.Client
@@ -136,6 +137,7 @@ func Dial(options Options) (*Client, error) {
 		Task:    daemonv1.NewTaskServiceClient(hc, base),
 		Runtime: daemonv1.NewRuntimeServiceClient(hc, base),
 		Auth:    daemonv1.NewAuthServiceClient(hc, base),
+		Usage:   daemonv1.NewUsageServiceClient(hc, base),
 		Config:  configv1.NewConfigServiceClient(hc, base),
 		http:    &http.Client{Transport: transport},
 	}, nil

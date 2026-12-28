@@ -24,6 +24,9 @@ type authHarness struct {
 	inner    *harness
 	keychain *oidctest.Keychain
 	settings atomic.Pointer[configv1.Usage]
+	reading  atomic.Pointer[func()] // what happens during a read of them, if anything
+	telling  atomic.Pointer[func()] // the same for the daemon's clock
+	waits    *reportWaits
 }
 
 // set gives the daemon other settings, as a changed file does.
@@ -36,11 +39,23 @@ func (h *authHarness) set(change func(orgs map[string]*configv1.UsageOrg)) {
 func newAuthHarness(t *testing.T) (*authHarness, *oidctest.Provider) {
 	t.Helper()
 	enabled, port := true, int32(freePort(t))
-	h := &authHarness{t: t, keychain: &oidctest.Keychain{}}
+	h := &authHarness{t: t, keychain: &oidctest.Keychain{}, waits: &reportWaits{begun: make(chan reportWait, 1000)}}
 	h.settings.Store(&configv1.Usage{Enabled: &enabled, ReceiverPort: &port, Orgs: map[string]*configv1.UsageOrg{"acme": usageOrg("claude")}})
 	inner := newAccountHarnessWith(t, func(_ string, cfg *Config) {
-		cfg.Secrets = h.keychain
-		cfg.Usage = func() (*configv1.Usage, error) { return h.settings.Load(), nil }
+		cfg.Secrets, cfg.UsageClock = h.keychain, h.waits
+		now := cfg.Now
+		cfg.Now = func() time.Time {
+			if telling := h.telling.Load(); telling != nil {
+				(*telling)()
+			}
+			return now()
+		}
+		cfg.Usage = func() (*configv1.Usage, error) {
+			if reading := h.reading.Load(); reading != nil {
+				(*reading)()
+			}
+			return h.settings.Load(), nil
+		}
 	})
 	h.inner, h.authRPC = inner, authRPC{inner.d}
 	p := oidctest.Start(t, "ada@example.org", inner.clock.Now)
@@ -375,7 +390,7 @@ func TestASignInThatWaitsForTheDatabase(t *testing.T) {
 	done := make(chan error, 1)
 	if err := s.d.acctDB.Tx(func(store.Conn) error {
 		go func() {
-			done <- (peopleStore{s.d, "acme"}).SignIn(ctx, identity.Person{Issuer: "i", Subject: "bob"}, "c")
+			done <- (peopleStore{s.d, "acme"}).SignIn(ctx, identity.Record{ID: "2", Person: identity.Person{Issuer: "i", Subject: "bob"}, Client: "c"})
 		}()
 		time.Sleep(20 * time.Millisecond) // It waits now, or it comes later and sees the end too.
 		cancel()

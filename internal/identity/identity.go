@@ -85,20 +85,23 @@ type Secrets interface {
 
 // Record is what is remembered of a sign-in, besides the grant.
 type Record struct {
+	// ID names this one sign-in. Each has another, also of the same person, and it is
+	// in the keychain's item too. A renewal keeps it. It is no secret.
+	ID     string
 	Person Person
 	Client string // as Provider names it
 	Ended  bool   // the provider ended it
 }
 
 // Holds says whether the sign-in is of use for a client.
-func (r Record) Holds(client string) bool { return !r.Ended && r.Client == client }
+func (r Record) Holds(client string) bool { return r.ID != "" && !r.Ended && r.Client == client }
 
 // People remembers who is signed in.
 type People interface {
 	Read() (Record, bool, error)
-	// SignIn forgets what waits for somebody else. It changes nothing when ctx is
-	// over by the time that it may write.
-	SignIn(ctx context.Context, p Person, client string) error
+	// SignIn forgets what waits for somebody else, and what was for one sign-in only.
+	// It changes nothing when ctx is over by the time that it may write.
+	SignIn(ctx context.Context, r Record) error
 	// End notes that the sign-in is of no use any more. What waits is kept.
 	End() error
 	// SignOut forgets the person and all that waits for them, and remembers that

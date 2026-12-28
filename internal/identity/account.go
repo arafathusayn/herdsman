@@ -48,17 +48,18 @@ type Account struct {
 }
 
 // item says whose grant it is. The database and the keychain cannot change in one
-// step, so after a crash between them the two can be of different people. Then
+// step, so after a crash between them the two can be of different sign-ins. Then
 // the grant is not used, and the person signs in again; see Reconcile.
 type item struct {
+	ID      string `json:"id"` // of the Record
 	Client  string `json:"client"`
 	Issuer  string `json:"issuer"`
 	Subject string `json:"subject"`
 	Grant   Grant  `json:"grant"`
 }
 
-func (a *Account) save(ctx context.Context, p Person, client string, g Grant) error {
-	raw, err := json.Marshal(item{Client: client, Issuer: p.Issuer, Subject: p.Subject, Grant: g})
+func (a *Account) save(ctx context.Context, r Record, g Grant) error {
+	raw, err := json.Marshal(item{ID: r.ID, Client: r.Client, Issuer: r.Person.Issuer, Subject: r.Person.Subject, Grant: g})
 	if err != nil {
 		return err
 	}
@@ -77,30 +78,10 @@ func (a *Account) grant(ctx context.Context, r Record) (Grant, error) {
 		return Grant{}, err
 	}
 	var it item
-	if json.Unmarshal(raw, &it) != nil || it.Client != r.Client || !r.Person.same(Person{Issuer: it.Issuer, Subject: it.Subject}) || it.Grant.Refresh == "" {
+	if json.Unmarshal(raw, &it) != nil || r.ID == "" || it.ID != r.ID || it.Client != r.Client || !r.Person.same(Person{Issuer: it.Issuer, Subject: it.Subject}) || it.Grant.Refresh == "" {
 		return Grant{}, ErrEnded
 	}
 	return it.Grant, nil
-}
-
-// Status returns who is signed in. The error is ErrSignedOut for nobody, and
-// ErrEnded for a person who has to sign in again; what waits for them is kept.
-func (a *Account) Status() (Person, error) {
-	r, found, err := a.People.Read()
-	if err != nil {
-		return Person{}, err
-	}
-	if !found {
-		return Person{}, ErrSignedOut
-	}
-	p, err := a.Provider()
-	if err != nil {
-		return r.Person, err
-	}
-	if !r.Holds(p.Client()) {
-		return r.Person, ErrEnded
-	}
-	return r.Person, nil
 }
 
 // Token returns the person who is signed in and an ID token of theirs, a new one
@@ -135,7 +116,7 @@ func (a *Account) Token(ctx context.Context, refused string) (Person, string, er
 		// The provider may have ended the old one, so this is done in any case.
 		ctx, cancel := tidy(ctx)
 		defer cancel()
-		if err := a.save(ctx, with.record.Person, with.record.Client, got.Grant); err != nil {
+		if err := a.save(ctx, with.record, got.Grant); err != nil {
 			return Person{}, "", err
 		}
 	}
@@ -258,7 +239,7 @@ func (a *Account) forget(ctx context.Context) (p Provider, g Grant, told, err er
 }
 
 // Reconcile puts right what a crash left between the database and the keychain.
-// A sign-in whose item is missing or somebody else's has ended, and an item that
+// A sign-in whose item is missing or of another one has ended, and an item that
 // nobody is signed in for goes. After an error nothing is known yet, as with a
 // keychain that does not answer, and it has to be called again.
 func (a *Account) Reconcile(ctx context.Context) error {

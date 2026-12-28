@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,10 +59,23 @@ func signInFor(t testing.TB, d *Daemon, name string, org *configv1.UsageOrg, sub
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SignInUsage(d.acctDB, name, store.UsagePerson{Issuer: p.Issuer, Subject: subject, Email: "signed-in@example.com", Client: p.Client(), SignedIn: d.now()}); err != nil {
+	if err := store.SignInUsage(d.acctDB, name, store.UsagePerson{Issuer: p.Issuer, Subject: subject, Email: "signed-in@example.com", Client: p.Client(), SignIn: rand.Text(), SignedIn: d.now()}); err != nil {
 		t.Fatal(err)
 	}
 	d.checkUsage()
+}
+
+// agreeFor says yes to the reports about a personal account, as the person would.
+func agreeFor(t testing.TB, d *Daemon, org, service string, addresses ...string) {
+	t.Helper()
+	box := outbox.New(d.acctDB, org)
+	_, signIn, err := box.Consents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := box.Agree(service, addresses, usage.Revision(signIn, addresses)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func newUsageHarness(t *testing.T) *usageHarness {
@@ -70,6 +84,7 @@ func newUsageHarness(t *testing.T) *usageHarness {
 	enabled, port := true, int32(u.port)
 	u.settings = &configv1.Usage{Enabled: &enabled, ReceiverPort: &port, Orgs: map[string]*configv1.UsageOrg{"acme": usageOrg("claude", "codex", "antigravity")}}
 	u.harness = newAccountHarnessWith(t, func(_ string, cfg *Config) {
+		cfg.HoldUsage = true
 		cfg.Log = func(line string) {
 			u.mu.Lock()
 			defer u.mu.Unlock()
@@ -216,9 +231,7 @@ func TestUsageKeepsNothingPrivate(t *testing.T) {
 	u := newUsageHarness(t)
 	u.signIn("ada")
 	for _, service := range []string{"claude", "antigravity"} {
-		if err := store.SetUsagePersonal(u.d.acctDB, "acme", service, true); err != nil {
-			t.Fatal(err)
-		}
+		agreeFor(t, u.d, "acme", service, "https://a.example", "https://b.example")
 	}
 	// plant puts the marker beside every field of an object.
 	plant := func(raw []byte) []byte {
@@ -310,9 +323,7 @@ func TestUsageKeepsNothingPrivate(t *testing.T) {
 func TestUsageThatIsSwitchedOffMeanwhile(t *testing.T) {
 	u := newUsageHarness(t)
 	u.signIn("ada")
-	if err := store.SetUsagePersonal(u.d.acctDB, "acme", "claude", true); err != nil {
-		t.Fatal(err)
-	}
+	agreeFor(t, u.d, "acme", "claude", "https://a.example", "https://b.example")
 	secret, now := u.begin("claude"), u.clock.Now()
 	raw := usagetest.Claude(usagetest.Point{Session: "x", Account: "org", Kind: "input", Count: 43, Start: now, End: now})
 	c, err := net.Dial("tcp4", net.JoinHostPort(receiver.Host, fmt.Sprint(u.port)))

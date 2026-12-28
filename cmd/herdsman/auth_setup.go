@@ -32,7 +32,9 @@ accounts and sign-in, and none gets anything of another one's accounts.
 
 required:
   --domain <domain>          the domain of the work accounts that can sign in
-  --client-id <id>           the id of herdsman's client at the sign-in provider
+  --client-id <id>           the id of herdsman's client at the sign-in provider. With
+                             Google, give the client the audience Internal: External
+                             lets others sign in too, and is only for a trial
   --endpoint <a,b>           the addresses that receive the reports; each gets all of them
   --company-accounts <a,b>   the organisation's accounts, as claude:<organisation id>,
                              or none. Only these report how much of a limit is used.
