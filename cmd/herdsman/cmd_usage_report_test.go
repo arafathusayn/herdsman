@@ -183,3 +183,23 @@ func TestUsageReportCountsAContradiction(t *testing.T) {
 		t.Error(out)
 	}
 }
+
+func TestUsageReportMarksAnAddressOfTwoPeople(t *testing.T) {
+	lines, err := os.ReadFile(usageReportData + "/events.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events string
+	for _, line := range strings.SplitAfter(string(lines), "\n")[:11] { // ada's
+		events += line + strings.ReplaceAll(line, "sub-ada", "sub-two")
+	}
+	args := usageReportFiles(t, events, "email\nada@example.org\n")
+	out, _, code := call(t, args...)
+	// Two rows each in the lists of who is seen, close, barely and personal.
+	if code != 0 || strings.Count(out, "address used by more than one account") != 8 || strings.Contains(out, "sub-") || !strings.Contains(out, "may be incomplete; address used") {
+		t.Errorf("%d\n%s", code, out)
+	}
+	if out, _, _ := call(t, append(args, "--json")...); strings.Count(out, `"shared_address": true`) != 8 || strings.Contains(out, "sub-") {
+		t.Error(out)
+	}
+}

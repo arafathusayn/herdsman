@@ -113,7 +113,7 @@ func TestWhoIsSeen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []Person{{"ada@example.org", 2, true}, {"eve@example.org", 1, false}}; !slices.Equal(r.Seen, want) {
+	if want := []Person{{"ada@example.org", 2, true, false}, {"eve@example.org", 1, false, false}}; !slices.Equal(r.Seen, want) {
 		t.Errorf("seen %v", r.Seen)
 	}
 	if !slices.Equal(r.NotSeen, []string{"bo@example.org"}) || r.Staff != 2 || r.Unverified != 2 || r.Skipped.Lines != 1 {
@@ -187,12 +187,12 @@ func TestTokensOfPersonalAccounts(t *testing.T) {
 		use("6", "large", true, true, map[Kind]int64{Total: 1 << 62, Input: 1}), use("7", "large", true, true, map[Kind]int64{Total: 1<<62 - 1, Input: 1}),
 		use("8", "huge", true, true, map[Kind]int64{Total: 1 << 62, Input: 1}), use("9", "huge", true, true, map[Kind]int64{Total: 1 << 62, Input: 1}), use("10", "huge", true, true, map[Kind]int64{Total: 1, Input: 1}))
 	want := []Use{
-		{"ada@example.org", "antigravity", map[Kind]int64{Input: 1}, false}, // the total is not known
-		{"ada@example.org", "claude", map[Kind]int64{Total: 1}, false},
-		{"ada@example.org", "codex", map[Kind]int64{Total: 10, Input: 8, Output: 2}, true},
-		{"ada@example.org", "huge", map[Kind]int64{Input: 3}, false}, // no int64 holds the total
-		{"ada@example.org", "large", map[Kind]int64{Total: 1<<63 - 1, Input: 2}, true},
-		{"bo@example.org", "codex", map[Kind]int64{Total: 7}, true},
+		{"ada@example.org", "antigravity", map[Kind]int64{Input: 1}, false, false}, // the total is not known
+		{"ada@example.org", "claude", map[Kind]int64{Total: 1}, false, false},
+		{"ada@example.org", "codex", map[Kind]int64{Total: 10, Input: 8, Output: 2}, true, false},
+		{"ada@example.org", "huge", map[Kind]int64{Input: 3}, false, false}, // no int64 holds the total
+		{"ada@example.org", "large", map[Kind]int64{Total: 1<<63 - 1, Input: 2}, true, false},
+		{"bo@example.org", "codex", map[Kind]int64{Total: 7}, true, false},
 	}
 	if !reflect.DeepEqual(r.Personal, want) {
 		t.Errorf("%v", r.Personal)
@@ -341,7 +341,7 @@ func TestAPersonWithANewEmailIsCountedOnce(t *testing.T) {
 		renamed(limit("", "2026-12-24 01:00", "2026-12-25 00:00", 90), "s1", "new@example.org", "2026-12-24 02:00"),
 	}
 	eachOrder(t, events, func(r Report) {
-		if !slices.Equal(r.Seen, []Person{{"new@example.org", 2, false}}) || len(r.Personal) != 1 || r.Personal[0].Email != "new@example.org" || r.Personal[0].Counts[Total] != 2500 || len(r.Close) != 1 || r.Close[0].Email != "new@example.org" {
+		if !slices.Equal(r.Seen, []Person{{"new@example.org", 2, false, false}}) || len(r.Personal) != 1 || r.Personal[0].Email != "new@example.org" || r.Personal[0].Counts[Total] != 2500 || len(r.Close) != 1 || r.Close[0].Email != "new@example.org" {
 			t.Fatalf("%+v", r)
 		}
 	})
@@ -355,7 +355,7 @@ func TestAPersonWithANewEmailIsCountedOnce(t *testing.T) {
 	// Whoever copies the id of another person's event hides nothing.
 	copied := []Event{renamed(total(5), "s1", "ada@example.org", "2026-12-23 09:00"), renamed(total(9), "s2", "mallory@example.org", "2026-12-23 10:00"), renamed(total(7), "", "ada@example.org", "2026-12-23 10:00"), renamed(total(8), "", "s1", "2026-12-23 10:00")}
 	eachOrder(t, copied, func(r Report) {
-		if len(r.Personal) != 3 || r.Personal[0].Counts[Total] != 12 || r.Personal[1].Counts[Total] != 9 || r.Personal[2].Counts[Total] != 8 {
+		if len(r.Personal) != 3 || r.Personal[0].Counts[Total] != 5 || r.Personal[1].Counts[Total] != 9 || r.Personal[2].Counts[Total] != 8 || r.Contradictory != 1 {
 			t.Fatalf("%+v", r.Personal)
 		}
 	})
@@ -378,6 +378,136 @@ func TestAnEventThatContradictsItselfIsLeftOut(t *testing.T) {
 		eachOrder(t, events, func(r Report) {
 			if r.Contradictory != 1 || len(r.Seen)+len(r.Personal)+len(r.Close)+len(r.Barely)+len(r.Unclear) != 0 {
 				t.Fatalf("%s: %+v", name, r)
+			}
+		})
+	}
+}
+
+func tokensOf(id, subject, email, seen string, complete bool, counts map[Kind]int64) Event {
+	return Event{ID: id, Subject: subject, Email: email, Time: at(seen), Fact: Tokens{Service: "claude", Personal: true, Complete: complete, Counts: counts}}
+}
+
+func TestAnAddressOfTwoPeopleIsNotOnePerson(t *testing.T) {
+	const ada = "ada@example.org"
+	events := []Event{
+		renamed(resetting("2026-12-26 09:00", "2026-12-27 09:00:00", 4.5), "s1", ada, "2026-12-26 09:00"), renamed(resetting("2026-12-26 12:00", "2026-12-27 09:00:01", 87), "s2", ada, "2026-12-26 12:00"),
+		tokensOf("a", "s1", ada, "2026-12-23 09:00", true, map[Kind]int64{Total: 1000}), tokensOf("b", "s2", ada, "2026-12-23 09:00", true, map[Kind]int64{Total: 2500}),
+	}
+	eachOrder(t, events, func(r Report) {
+		person := Person{Email: ada, Days: 2, OnStaff: true, Shared: true}
+		if !slices.Equal(r.Seen, []Person{person, person}) || len(r.NotSeen) != 0 {
+			t.Fatalf("%+v", r.Seen)
+		}
+		if shown(r.Close) != "ada seven_day 87" || shown(r.Barely) != "ada seven_day 4.5" || !r.Close[0].Shared || !r.Barely[0].Shared {
+			t.Fatalf("%+v %+v", r.Close, r.Barely)
+		}
+		if len(r.Personal) != 2 || r.Personal[0].Counts[Total] != 1000 || r.Personal[1].Counts[Total] != 2500 || !r.Personal[0].Shared || !r.Personal[1].Shared {
+			t.Fatalf("%+v", r.Personal)
+		}
+	})
+	if shared := fmt.Sprintf("%+v", reported(t, events...)); strings.Contains(shared, "s1") || strings.Contains(shared, "s2") {
+		t.Error("the report has a subject: " + shared)
+	}
+	// One of them has another address by now, so nothing is shared any more.
+	moved := append(slices.Clone(events[:2]), tokensOf("c", "s1", "new@example.org", "2026-12-26 13:00", true, map[Kind]int64{Total: 1}))
+	eachOrder(t, moved, func(r Report) {
+		if len(r.Seen) != 2 || r.Seen[0].Shared || r.Seen[1].Email != "new@example.org" || r.Barely[0].Email != "new@example.org" || r.Close[0].Email != ada {
+			t.Fatalf("%+v", r)
+		}
+	})
+}
+
+func TestACopyWithoutASubjectChangesNothing(t *testing.T) {
+	const ada = "ada@example.org"
+	verified := tokensOf("1", "s1", ada, "2026-12-23 11:00", true, map[Kind]int64{Total: 2500})
+	for name, bare := range map[string]Event{
+		"lower":           tokensOf("1", "", ada, "2026-12-23 09:00", true, map[Kind]int64{Total: 1000}),
+		"higher":          tokensOf("1", "", "ADA@example.org", "2026-12-23 12:00", false, map[Kind]int64{Total: 9000}),
+		"on another day":  tokensOf("1", "", ada, "2026-12-25 12:00", true, map[Kind]int64{Total: 1}),
+		"as another fact": {ID: "1", Email: ada, Time: at("2026-12-23 09:00"), Fact: Active{}},
+	} {
+		eachOrder(t, []Event{verified, bare}, func(r Report) {
+			if len(r.Personal) != 1 || r.Personal[0].Counts[Total] != 2500 || !r.Personal[0].Complete || r.Contradictory != 1 || !slices.Equal(r.Seen, []Person{{ada, 1, true, false}}) {
+				t.Fatalf("%s: %+v", name, r)
+			}
+		})
+	}
+	// Another event without a subject is the same person's, as long as only one has the
+	// address. With two of them nobody can say whose it is.
+	other := tokensOf("2", "", ada, "2026-12-23 09:00", true, map[Kind]int64{Total: 7})
+	eachOrder(t, []Event{verified, other}, func(r Report) {
+		if len(r.Seen) != 1 || r.Seen[0].Shared || len(r.Personal) != 1 || r.Personal[0].Counts[Total] != 2507 || r.Contradictory != 0 {
+			t.Fatalf("%+v", r)
+		}
+	})
+	eachOrder(t, []Event{verified, other, tokensOf("3", "s2", ada, "2026-12-23 09:00", true, map[Kind]int64{Total: 1})}, func(r Report) {
+		if len(r.Seen) != 3 || !r.Seen[0].Shared || len(r.Personal) != 3 {
+			t.Fatalf("%+v", r)
+		}
+	})
+}
+
+func TestAReadingIsLateForItsOwnReset(t *testing.T) {
+	good := resetting("2026-12-26 09:00", "2026-12-27 09:00:00", 4.5)
+	missing := resetting("2026-12-26 08:00", "2026-12-27 09:00:01", 0)
+	l := missing.Fact.(Limit)
+	l.Used = nil
+	missing.Fact = l
+	for _, before := range []Event{missing, resetting("2026-12-26 08:00", "2026-12-27 09:00:01", 3)} {
+		eachOrder(t, []Event{good, before}, func(r Report) {
+			if shown(r.Barely) != "ada seven_day 4.5" || len(r.Unclear) != 0 {
+				t.Fatalf("%+v", r)
+			}
+		})
+	}
+}
+
+func TestAnEventOfADayHasOneDay(t *testing.T) {
+	active := func(seen string) Event {
+		return Event{ID: "1", Email: "ada@example.org", Time: at(seen), Fact: Active{}}
+	}
+	total := func(seen string) Event {
+		return tokensOf("1", "", "ada@example.org", seen, true, map[Kind]int64{Total: 1})
+	}
+	for _, events := range [][]Event{{active("2026-12-23 00:00"), active("2026-12-24 00:00")}, {total("2026-12-23 23:59"), total("2026-12-24 00:00"), total("2026-12-23 10:00")}} {
+		eachOrder(t, events, func(r Report) {
+			if r.Contradictory != 1 || len(r.Seen)+len(r.Personal) != 0 {
+				t.Fatalf("%+v", r)
+			}
+		})
+	}
+	again := limit("ada@example.org", "2026-12-23 10:00", "2026-12-25 00:00", 90)
+	if r := reported(t, again, renamed(again, "", again.Email, "2026-12-24 10:00")); r.Contradictory != 0 || r.Seen[0].Days != 2 {
+		t.Errorf("a reading that did not change: %+v", r)
+	}
+}
+
+func TestSnapshotsAreNotMixed(t *testing.T) {
+	counts := func(total, input, output int64) map[Kind]int64 {
+		c := map[Kind]int64{Input: input, Output: output}
+		if total > 0 {
+			c[Total] = total
+		}
+		return c
+	}
+	for name, c := range map[string]struct {
+		snapshots []map[Kind]int64
+		want      map[Kind]int64
+		complete  bool
+	}{
+		"the highest total":          {[]map[Kind]int64{counts(1500, 900, 600), counts(4000, 80, 3920), counts(100, 50, 50)}, counts(4000, 80, 3920), true},
+		"a kind comes late":          {[]map[Kind]int64{counts(10, 5, 1), counts(10, 5, 5)}, counts(10, 5, 5), true},
+		"one total, two breakdowns":  {[]map[Kind]int64{counts(10, 9, 1), counts(10, 1, 9)}, counts(10, 9, 1), false},
+		"the same, and one with all": {[]map[Kind]int64{counts(10, 9, 1), counts(10, 1, 9), counts(10, 9, 9)}, counts(10, 9, 9), true},
+		"no total":                   {[]map[Kind]int64{counts(0, 9, 1), counts(0, 1, 9)}, counts(0, 9, 1), false},
+	} {
+		var events []Event
+		for _, s := range c.snapshots {
+			events = append(events, tokensOf("1", "s1", "ada@example.org", "2026-12-23 10:00", true, s))
+		}
+		eachOrder(t, events, func(r Report) {
+			if len(r.Personal) != 1 || !reflect.DeepEqual(r.Personal[0].Counts, c.want) || r.Personal[0].Complete != c.complete || r.Contradictory != 0 {
+				t.Fatalf("%s: %+v", name, r.Personal)
 			}
 		})
 	}

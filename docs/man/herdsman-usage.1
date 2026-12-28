@@ -53,7 +53,9 @@ nothing, and needs no sign-in and no daemon.
 People can change their own numbers before they are sent, so the report is no
 proof about a person. Nobody can report under the name of somebody else as long
 as the Collector checks each sign-in: a person is the verified.email that the
-Collector adds. Any other name in a report is ignored.
+Collector adds. Any other name in a report is ignored. When it also adds the
+verified.subject, that tells people with the same address apart, and their rows say
+that the address is used by more than one account.
 
   --events <file>      the Collector's file, in JSON with one object on each line
   --staff <file.csv>   the staff list, with a column named email
@@ -67,7 +69,8 @@ barely used when its highest number in this week is below --low and one number i
 from the last 24 hours before its weekly limit began anew. Without such a number
 there is not enough data to tell. What was used after the week is not in it.
 The reports do not name an account. Two of one person are told apart only by when
-their limits begin anew, and count as one when that is within two minutes.
+their limits begin anew. They count as one when that is within two minutes, or
+within half the length of a limit that is shorter than four minutes.
 Personal accounts have a list of their own, with tokens and nothing else.
 
 A number that no tool gave is "not reported", which is not 0. What cannot be read

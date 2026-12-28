@@ -31,7 +31,9 @@ nothing, and needs no sign-in and no daemon.
 People can change their own numbers before they are sent, so the report is no
 proof about a person. Nobody can report under the name of somebody else as long
 as the Collector checks each sign-in: a person is the verified.email that the
-Collector adds. Any other name in a report is ignored.
+Collector adds. Any other name in a report is ignored. When it also adds the
+verified.subject, that tells people with the same address apart, and their rows say
+that the address is used by more than one account.
 
   --events <file>      the Collector's file, in JSON with one object on each line
   --staff <file.csv>   the staff list, with a column named email
@@ -45,7 +47,8 @@ barely used when its highest number in this week is below --low and one number i
 from the last 24 hours before its weekly limit began anew. Without such a number
 there is not enough data to tell. What was used after the week is not in it.
 The reports do not name an account. Two of one person are told apart only by when
-their limits begin anew, and count as one when that is within two minutes.
+their limits begin anew. They count as one when that is within two minutes, or
+within half the length of a limit that is shorter than four minutes.
 Personal accounts have a list of their own, with tokens and nothing else.
 
 A number that no tool gave is "not reported", which is not 0. What cannot be read
@@ -153,11 +156,11 @@ func writeUsageReport(stdout io.Writer, r report.Report) error {
 	fmt.Fprintf(&b, "\nSeen: %s\n", counted(len(r.Seen), "person", "people"))
 	var rows [][]string
 	for _, p := range r.Seen {
-		row := []string{p.Email, strconv.Itoa(p.Days)}
+		var onStaff string
 		if !p.OnStaff {
-			row = append(row, "not on the staff list")
+			onStaff = "not on the staff list"
 		}
-		rows = append(rows, row)
+		rows = append(rows, noted([]string{p.Email, strconv.Itoa(p.Days)}, onStaff, p.Shared))
 	}
 	writeTable(&b, "PERSON DAYS", rows)
 
@@ -173,7 +176,7 @@ func writeUsageReport(stdout io.Writer, r report.Report) error {
 	fmt.Fprintf(&b, "\nClose to a limit: company accounts that reached %s or more\n", near)
 	rows = nil
 	for _, l := range r.Close {
-		rows = append(rows, []string{l.Email, l.Service, given(l.Name), window(l.Window), percent(l.Used, r.Bounds.Near), reset(l.ResetsAt)})
+		rows = append(rows, noted([]string{l.Email, l.Service, given(l.Name), window(l.Window), percent(l.Used, r.Bounds.Near), reset(l.ResetsAt)}, "", l.Shared))
 	}
 	writeTable(&b, "PERSON SERVICE LIMIT WINDOW USED RESET", rows)
 
@@ -199,10 +202,11 @@ func writeUsageReport(stdout io.Writer, r report.Report) error {
 			}
 			row = append(row, text)
 		}
+		var missing string
 		if !u.Complete {
-			row = append(row, "may be incomplete")
+			missing = "may be incomplete"
 		}
-		rows = append(rows, row)
+		rows = append(rows, noted(row, missing, u.Shared))
 	}
 	writeTable(&b, "PERSON SERVICE TOTAL INPUT OUTPUT CACHE_READ CACHE_WRITE", rows)
 
@@ -231,9 +235,21 @@ func writeUsageReport(stdout io.Writer, r report.Report) error {
 func writeWeekly(b *strings.Builder, list []report.Reading, low float64) {
 	var rows [][]string
 	for _, l := range list {
-		rows = append(rows, []string{l.Email, l.Service, given(l.Name), percent(l.Used, low), reset(l.ResetsAt)})
+		rows = append(rows, noted([]string{l.Email, l.Service, given(l.Name), percent(l.Used, low), reset(l.ResetsAt)}, "", l.Shared))
 	}
 	writeTable(b, "PERSON SERVICE LIMIT USED RESET", rows)
+}
+
+// noted adds what is to say about a row at its end. Of two people with one address
+// nobody can say which one the staff list means.
+func noted(row []string, note string, shared bool) []string {
+	if shared {
+		note = strings.TrimPrefix(note+"; address used by more than one account", "; ")
+	}
+	if note == "" {
+		return row
+	}
+	return append(row, note)
 }
 
 // writeTable writes the rows below their heads, or that there is nobody. The heads
@@ -345,12 +361,14 @@ type (
 	}
 	usagePersonJSON struct {
 		Email   string `json:"email"`
+		Shared  bool   `json:"shared_address"` // used by more than one account
 		Days    int    `json:"days"`
 		OnStaff bool   `json:"on_staff_list"`
 	}
 	// usageReadingJSON has null for what is not reported.
 	usageReadingJSON struct {
 		Email         string     `json:"email"`
+		Shared        bool       `json:"shared_address"`
 		Service       string     `json:"service"`
 		Limit         *string    `json:"limit"`
 		WindowSeconds *int64     `json:"window_seconds"`
@@ -359,6 +377,7 @@ type (
 	}
 	usageTokensJSON struct {
 		Email      string `json:"email"`
+		Shared     bool   `json:"shared_address"`
 		Service    string `json:"service"`
 		Total      *int64 `json:"total"`
 		Input      *int64 `json:"input"`
@@ -384,7 +403,7 @@ func writeUsageReportJSON(stdout io.Writer, r report.Report) error {
 		NotCounted: usageReportSkippedJSON{r.Unverified, r.Skipped.Lines, r.Skipped.Reports, r.Contradictory, r.Skipped.Others},
 	}
 	for _, p := range r.Seen {
-		out.Seen = append(out.Seen, usagePersonJSON(p))
+		out.Seen = append(out.Seen, usagePersonJSON{p.Email, p.Shared, p.Days, p.OnStaff})
 	}
 	for _, u := range r.Personal {
 		n := func(kind report.Kind) *int64 {
@@ -393,7 +412,7 @@ func writeUsageReportJSON(stdout io.Writer, r report.Report) error {
 			}
 			return nil
 		}
-		out.Personal = append(out.Personal, usageTokensJSON{u.Email, u.Service, n(report.Total), n(report.Input), n(report.Output), n(report.CacheRead), n(report.CacheWrite), u.Complete})
+		out.Personal = append(out.Personal, usageTokensJSON{u.Email, u.Shared, u.Service, n(report.Total), n(report.Input), n(report.Output), n(report.CacheRead), n(report.CacheWrite), u.Complete})
 	}
 	text, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
@@ -406,7 +425,7 @@ func writeUsageReportJSON(stdout io.Writer, r report.Report) error {
 func readingsJSON(list []report.Reading) []usageReadingJSON {
 	out := []usageReadingJSON{}
 	for _, l := range list {
-		r := usageReadingJSON{Email: l.Email, Service: l.Service, UsedPercent: l.Used}
+		r := usageReadingJSON{Email: l.Email, Shared: l.Shared, Service: l.Service, UsedPercent: l.Used}
 		if l.Name != "" {
 			r.Limit = &l.Name
 		}

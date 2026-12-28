@@ -7,26 +7,26 @@
   "low_percent": 10,
   "staff": 5,
   "seen": [
-    {"email": "ada@example.org", "days": 6, "on_staff_list": true},
-    {"email": "bo@example.org", "days": 2, "on_staff_list": true},
-    {"email": "eve@example.org", "days": 1, "on_staff_list": false},
-    {"email": "fay@example.org", "days": 1, "on_staff_list": true}
+    {"email": "ada@example.org", "shared_address": false, "days": 6, "on_staff_list": true},
+    {"email": "bo@example.org", "shared_address": false, "days": 2, "on_staff_list": true},
+    {"email": "eve@example.org", "shared_address": false, "days": 1, "on_staff_list": false},
+    {"email": "fay@example.org", "shared_address": false, "days": 1, "on_staff_list": true}
   ],
   "not_seen": ["cy@example.org", "dee@example.org"],
   "close_to_limit": [
-    {"email": "ada@example.org", "service": "claude", "limit": "five_hour", "window_seconds": 18000, "used_percent": 85, "resets_at": "2026-12-22T15:00:00Z"},
-    {"email": "fay@example.org", "service": "claude", "limit": "seven_day_fable", "window_seconds": null, "used_percent": 91, "resets_at": null}
+    {"email": "ada@example.org", "shared_address": false, "service": "claude", "limit": "five_hour", "window_seconds": 18000, "used_percent": 85, "resets_at": "2026-12-22T15:00:00Z"},
+    {"email": "fay@example.org", "shared_address": false, "service": "claude", "limit": "seven_day_fable", "window_seconds": null, "used_percent": 91, "resets_at": null}
   ],
   "barely_used": [
-    {"email": "ada@example.org", "service": "claude", "limit": "seven_day", "window_seconds": 604800, "used_percent": 4.5, "resets_at": "2026-12-27T09:00:00Z"}
+    {"email": "ada@example.org", "shared_address": false, "service": "claude", "limit": "seven_day", "window_seconds": 604800, "used_percent": 4.5, "resets_at": "2026-12-27T09:00:00Z"}
   ],
   "not_enough_data": [
-    {"email": "bo@example.org", "service": "claude", "limit": "seven_day", "window_seconds": 604800, "used_percent": 3, "resets_at": "2026-12-25T05:00:00Z"},
-    {"email": "fay@example.org", "service": "claude", "limit": null, "window_seconds": null, "used_percent": null, "resets_at": null}
+    {"email": "bo@example.org", "shared_address": false, "service": "claude", "limit": "seven_day", "window_seconds": 604800, "used_percent": 3, "resets_at": "2026-12-25T05:00:00Z"},
+    {"email": "fay@example.org", "shared_address": false, "service": "claude", "limit": null, "window_seconds": null, "used_percent": null, "resets_at": null}
   ],
   "personal_tokens": [
-    {"email": "ada@example.org", "service": "codex", "total": 3000, "input": 2600, "output": 400, "cache_read": 1500, "cache_write": null, "complete": false},
-    {"email": "eve@example.org", "service": "antigravity", "total": 70, "input": 50, "output": 20, "cache_read": null, "cache_write": null, "complete": true}
+    {"email": "ada@example.org", "shared_address": false, "service": "codex", "total": 3000, "input": 2600, "output": 400, "cache_read": 1500, "cache_write": null, "complete": false},
+    {"email": "eve@example.org", "shared_address": false, "service": "antigravity", "total": 70, "input": 50, "output": 20, "cache_read": null, "cache_write": null, "complete": true}
   ],
   "not_counted": {"unverified": 1, "unreadable_lines": 1, "unreadable_reports": 0, "contradictory_reports": 0, "other_records": 1}
 }

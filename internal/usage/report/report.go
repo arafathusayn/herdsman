@@ -106,16 +106,19 @@ type Report struct {
 	Unclear    []Reading // too little is known to say whether they are in Barely
 	Personal   []Use
 	Unverified int // reports of the week without a sender that the Collector checked
-	// Contradictory counts the events that came again as another fact. They are left out.
+	// Contradictory counts the events that came again as another fact, or without the
+	// subject that the same one has. They are left out.
 	Contradictory int
 	Skipped       Skipped
 }
 
-// Person is somebody who used herdsman in the week.
+// Person is somebody who used herdsman in the week: one subject, or one email when the
+// Collector gave no subject.
 type Person struct {
 	Email   string
 	Days    int // on how many days of the week, in UTC
 	OnStaff bool
+	Shared  bool // another person has the same address
 }
 
 // Reading is the highest reading in the week of one limit before one reset.
@@ -125,6 +128,7 @@ type Reading struct {
 	Window         time.Duration // 0 when not given
 	Used           *float64      // nil when not given
 	ResetsAt       time.Time     // zero when not given
+	Shared         bool          // another person has the same address
 }
 
 // Use is what somebody used of their own account with one service.
@@ -132,6 +136,7 @@ type Use struct {
 	Email, Service string
 	Counts         map[Kind]int64 // without the kinds that nobody gave
 	Complete       bool           // no sender says that something is missing, and every number is known
+	Shared         bool           // another person has the same address
 }
 
 const (
@@ -168,117 +173,224 @@ func Make(events Events, staff Staff, week Week, bounds Bounds) (Report, error) 
 	if err != nil {
 		return Report{}, err
 	}
-	var facts []*observed
-	for _, o := range t {
-		if o.contradictory {
-			r.Contradictory++
-		} else {
-			facts = append(facts, o)
+	people, facts, left := t.people()
+	r.Contradictory = left
+	days := map[int]map[time.Time]bool{}
+	for _, f := range facts {
+		if days[f.who] == nil {
+			days[f.who] = map[time.Time]bool{}
 		}
+		maps.Copy(days[f.who], f.days)
 	}
-	days := daysSeen(facts)
-	for _, email := range slices.Sorted(maps.Keys(days)) {
-		r.Seen = append(r.Seen, Person{Email: email, Days: len(days[email]), OnStaff: list[email]})
+	seen := map[string]bool{}
+	for who, p := range people {
+		p.Days, p.OnStaff = len(days[who]), list[p.Email]
+		r.Seen, seen[p.Email] = append(r.Seen, p), true
 	}
 	for _, email := range slices.Sorted(maps.Keys(list)) {
-		if days[email] == nil {
+		if !seen[email] {
 			r.NotSeen = append(r.NotSeen, email)
 		}
 	}
-	r.Close, r.Barely, r.Unclear = limits(facts, bounds)
-	r.Personal = personal(facts)
+	r.Close, r.Barely, r.Unclear = limits(people, facts, bounds)
+	r.Personal = personal(people, facts)
 	return r, nil
 }
 
 // person is one spelling for an email address.
 func person(email string) string { return strings.ToLower(strings.TrimSpace(email)) }
 
+// sender is who sent an event, as the Collector checked it: a subject, or an email when
+// there is none.
+type sender struct{ subject, email string }
+
 // identity is an event of one sender. Whoever copies the id of somebody else's event
 // makes another one.
-type identity struct{ subject, email, id string }
+type identity struct {
+	sender
+	id string
+}
 
 // observed is what is known of one event, however often and in whatever order it came.
 type observed struct {
-	email         string // of the latest time that it came
+	who           int                  // the place in the list of people
+	emails        map[string]time.Time // when it last came with each
 	last          time.Time
 	days          map[time.Time]bool
 	fact          Fact
-	contradictory bool // it also came as another fact, and nobody can say which is right
+	tops          map[Kind]int64 // the highest numbers of the copies with the same total
+	contradictory bool           // it also came as another fact, and nobody can say which is right
 }
 
 type tally map[identity]*observed
 
 func (t tally) add(e Event) {
-	id := identity{subject: e.Subject, id: e.ID}
+	email := person(e.Email)
+	id := identity{sender{subject: e.Subject}, e.ID}
 	if e.Subject == "" {
-		id.email = person(e.Email)
+		id.email = email
 	}
 	o := t[id]
 	if o == nil {
-		o = &observed{days: map[time.Time]bool{}, fact: e.Fact}
+		o = &observed{emails: map[string]time.Time{}, days: map[time.Time]bool{}, fact: e.Fact}
+		if use, ok := e.Fact.(Tokens); ok {
+			o.tops = maps.Clone(use.Counts)
+		}
 		t[id] = o
 	}
-	// Of two emails at one moment any will do, as long as the order does not decide.
-	if later := e.Time.Compare(o.last); later > 0 || later == 0 && person(e.Email) > o.email {
-		o.email, o.last = person(e.Email), e.Time
+	if e.Time.After(o.emails[email]) {
+		o.emails[email] = e.Time
+	}
+	if e.Time.After(o.last) {
+		o.last = e.Time
 	}
 	o.days[e.Time.UTC().Truncate(day)] = true
-	fact, same := joined(o.fact, e.Fact)
-	o.fact, o.contradictory = fact, o.contradictory || !same
+	if !o.join(e.Fact) {
+		o.contradictory = true
+	}
+	// Only a limit can be read again on another day under the same id.
+	if _, limit := e.Fact.(Limit); !limit && len(o.days) > 1 {
+		o.contradictory = true
+	}
 }
 
-// joined is what two copies of one event say together. An event with the same id has
-// the same facts, except that its numbers of tokens grow, so the highest one counts.
-func joined(a, b Fact) (fact Fact, same bool) {
-	switch a := a.(type) {
+// join adds another copy of the event, and says whether it can be one. A copy has the
+// same facts, except that its numbers of tokens grow, so the highest total counts.
+func (o *observed) join(fact Fact) bool {
+	switch a := o.fact.(type) {
 	case Limit:
-		b, ok := b.(Limit)
+		b, ok := fact.(Limit)
 		if !ok || (a.Used == nil) != (b.Used == nil) || a.Used != nil && *a.Used != *b.Used || !a.ResetsAt.Equal(b.ResetsAt) {
-			return a, false
+			return false
 		}
 		b.Used, b.ResetsAt = a.Used, a.ResetsAt
-		return a, a == b
+		return a == b
 	case Tokens:
-		b, ok := b.(Tokens)
+		b, ok := fact.(Tokens)
 		if !ok || a.Service != b.Service || a.Personal != b.Personal {
-			return a, false
+			return false
 		}
-		counts := map[Kind]int64{}
-		maps.Copy(counts, a.Counts)
-		for kind, n := range b.Counts {
-			counts[kind] = max(counts[kind], n)
+		switch higher := compare(a.Counts, b.Counts, Total); {
+		case higher < 0:
+			o.tops = maps.Clone(b.Counts)
+		case higher == 0:
+			for kind, n := range b.Counts {
+				o.tops[kind] = max(o.tops[kind], n)
+			}
 		}
-		a.Counts, a.Complete = counts, a.Complete && b.Complete
-		return a, true
+		// The numbers of two copies are never mixed. The other kinds decide only
+		// between copies with the same total.
+		if compare(a.Counts, b.Counts, Kinds...) < 0 {
+			a.Counts = b.Counts
+		}
+		a.Complete = a.Complete && b.Complete
+		o.fact = a
+		return true
 	}
-	return a, a == b
+	return o.fact == fact
 }
 
-func daysSeen(facts []*observed) map[string]map[time.Time]bool {
-	days := map[string]map[time.Time]bool{}
-	for _, o := range facts {
-		if days[o.email] == nil {
-			days[o.email] = map[time.Time]bool{}
+// compare goes by the first of the kinds that is not the same. A number that is not
+// given is lower than any other.
+func compare(a, b map[Kind]int64, kinds ...Kind) int {
+	for _, kind := range kinds {
+		x, inA := a[kind]
+		y, inB := b[kind]
+		switch {
+		case inA && !inB:
+			return 1
+		case inB && !inA:
+			return -1
+		case x != y:
+			return cmp.Compare(x, y)
 		}
-		maps.Copy(days[o.email], o.days)
 	}
-	return days
+	return 0
 }
 
-type account struct{ email, service string }
+// people gives everybody in the order to show them, what they sent, and how many
+// events are left out because their copies contradict each other. Nobody's subject
+// is in the result.
+func (t tally) people() (people []Person, facts []*observed, left int) {
+	subjects := map[string]map[string]bool{} // of each email
+	checked := map[identity]bool{}           // the events with a subject, by their emails
+	for id, o := range t {
+		if id.subject == "" {
+			continue
+		}
+		for email := range o.emails {
+			if subjects[email] == nil {
+				subjects[email] = map[string]bool{}
+			}
+			subjects[email][id.subject] = true
+			checked[identity{sender{email: email}, id.id}] = true
+		}
+	}
+	sent, latest := map[sender][]*observed{}, map[sender]map[string]time.Time{}
+	for id, o := range t {
+		// A copy without the subject says less than the one with it, and cannot change it.
+		if o.contradictory || checked[id] {
+			left++
+			continue
+		}
+		who := id.sender
+		if who.subject == "" && len(subjects[who.email]) == 1 {
+			for subject := range subjects[who.email] { // Nobody else has the address.
+				who = sender{subject: subject}
+			}
+		}
+		if latest[who] == nil {
+			latest[who] = map[string]time.Time{}
+		}
+		for email, at := range o.emails {
+			if at.After(latest[who][email]) {
+				latest[who][email] = at
+			}
+		}
+		sent[who] = append(sent[who], o)
+	}
+	emails, using := map[sender]string{}, map[string]int{}
+	for who, times := range latest {
+		// Of two emails at one moment any will do, as long as it is the same each time.
+		emails[who] = slices.MaxFunc(slices.Collect(maps.Keys(times)), func(a, b string) int {
+			return cmp.Or(times[a].Compare(times[b]), cmp.Compare(a, b))
+		})
+		using[emails[who]]++
+	}
+	order := slices.SortedFunc(maps.Keys(sent), func(a, b sender) int {
+		return cmp.Or(cmp.Compare(emails[a], emails[b]), cmp.Compare(a.subject, b.subject))
+	})
+	for i, who := range order {
+		people = append(people, Person{Email: emails[who], Shared: using[emails[who]] > 1})
+		for _, o := range sent[who] {
+			o.who = i
+		}
+		facts = append(facts, sent[who]...)
+	}
+	return people, facts, left
+}
 
-// named is one limit of a person, over all its periods.
+// account is what a person has with one service.
+type account struct {
+	who     int
+	service string
+}
+
+func byAccount(a, b account) int {
+	return cmp.Or(cmp.Compare(a.who, b.who), cmp.Compare(a.service, b.service))
+}
+
+// named is one limit of an account, over all its periods.
 type named struct {
-	account
 	name   string
 	window time.Duration
 }
 
 // period is what is known of a limit up to one reset.
 type period struct {
-	used  *float64  // the highest; nil when there is no number
-	last  time.Time // when a number came last
+	used  *float64 // the highest; nil when there is no number
 	reset time.Time
+	late  bool // a number came shortly before the reset that it came with
 	off   bool // the service says that the account does not have the limit
 }
 
@@ -286,13 +398,10 @@ func (p *period) take(q period) {
 	if q.used != nil && (p.used == nil || *q.used > *p.used) {
 		p.used = q.used
 	}
-	if q.last.After(p.last) {
-		p.last = q.last
-	}
 	if q.reset.After(p.reset) {
 		p.reset = q.reset
 	}
-	p.off = p.off || q.off
+	p.late, p.off = p.late || q.late, p.off || q.off
 }
 
 // periods joins the readings of one limit whose resets are nearly the same. The
@@ -316,89 +425,82 @@ func periods(window time.Duration, readings []period) []period {
 	return out
 }
 
-func limits(facts []*observed, bounds Bounds) (near, barely, unclear []Reading) {
-	readings := map[named][]period{}
-	hasWeekly := map[account]bool{} // every company account, and whether a weekly limit of it is known
+func limits(people []Person, facts []*observed, bounds Bounds) (near, barely, unclear []Reading) {
+	accounts := map[account]map[named][]period{}
 	for _, o := range facts {
 		l, ok := o.fact.(Limit)
 		if !ok || !l.Company {
 			continue
 		}
-		whose := account{o.email, l.Service}
-		hasWeekly[whose] = hasWeekly[whose] || l.Window == weekly
-		p := period{used: l.Used, reset: l.ResetsAt, off: !l.Applies}
-		if l.Used != nil {
-			p.last = o.last
+		whose, id := account{o.who, l.Service}, named{l.Name, l.Window}
+		if accounts[whose] == nil {
+			accounts[whose] = map[named][]period{}
 		}
-		id := named{whose, l.Name, l.Window}
-		readings[id] = append(readings[id], p)
-	}
-	for id, list := range readings {
-		for _, p := range periods(id.window, list) {
-			r := Reading{Email: id.email, Service: id.service, Name: id.name, Window: id.window, Used: p.used, ResetsAt: p.reset}
-			if p.used != nil && *p.used >= bounds.Near {
-				near = append(near, r)
-			}
-			switch {
-			case id.window != weekly:
-			case p.used == nil && p.off:
-			case p.used == nil:
-				unclear = append(unclear, r)
-			case *p.used >= bounds.Low:
-			case !p.reset.IsZero() && p.reset.Sub(p.last) <= late:
-				barely = append(barely, r)
-			default:
-				unclear = append(unclear, r)
-			}
-		}
-	}
-	for whose, known := range hasWeekly {
-		if !known {
-			unclear = append(unclear, Reading{Email: whose.email, Service: whose.service})
-		}
-	}
-	for _, list := range [][]Reading{near, barely, unclear} {
-		slices.SortFunc(list, func(a, b Reading) int {
-			return cmp.Or(cmp.Compare(a.Email, b.Email), cmp.Compare(a.Service, b.Service), cmp.Compare(a.Name, b.Name), cmp.Compare(a.Window, b.Window), a.ResetsAt.Compare(b.ResetsAt))
+		accounts[whose][id] = append(accounts[whose][id], period{
+			used: l.Used, reset: l.ResetsAt, off: !l.Applies,
+			late: l.Used != nil && !l.ResetsAt.IsZero() && l.ResetsAt.Sub(o.last) <= late,
 		})
+	}
+	for _, whose := range slices.SortedFunc(maps.Keys(accounts), byAccount) {
+		p := people[whose.who]
+		blank := Reading{Email: p.Email, Shared: p.Shared, Service: whose.service}
+		readings := accounts[whose]
+		names := slices.SortedFunc(maps.Keys(readings), func(a, b named) int {
+			return cmp.Or(cmp.Compare(a.name, b.name), cmp.Compare(a.window, b.window))
+		})
+		if !slices.ContainsFunc(names, func(n named) bool { return n.window == weekly }) {
+			unclear = append(unclear, blank)
+		}
+		for _, id := range names {
+			for _, p := range periods(id.window, readings[id]) {
+				r := blank
+				r.Name, r.Window, r.Used, r.ResetsAt = id.name, id.window, p.used, p.reset
+				if p.used != nil && *p.used >= bounds.Near {
+					near = append(near, r)
+				}
+				switch {
+				case id.window != weekly || p.used == nil && p.off || p.used != nil && *p.used >= bounds.Low:
+				case p.late:
+					barely = append(barely, r)
+				default:
+					unclear = append(unclear, r)
+				}
+			}
+		}
 	}
 	return near, barely, unclear
 }
 
 // personal adds up the tokens of personal accounts.
-func personal(facts []*observed) []Use {
-	sums, tooLarge := map[account]*Use{}, map[account]map[Kind]bool{}
+func personal(people []Person, facts []*observed) (out []Use) {
+	accounts := map[account][]*observed{}
 	for _, o := range facts {
-		tokens, ok := o.fact.(Tokens)
-		if !ok || !tokens.Personal {
-			continue
-		}
-		whose := account{o.email, tokens.Service}
-		sum := sums[whose]
-		if sum == nil {
-			sum = &Use{Email: o.email, Service: tokens.Service, Counts: map[Kind]int64{}, Complete: true}
-			sums[whose], tooLarge[whose] = sum, map[Kind]bool{}
-		}
-		_, whole := tokens.Counts[Total]
-		sum.Complete = sum.Complete && tokens.Complete && whole
-		for kind, n := range tokens.Counts {
-			if tooLarge[whose][kind] = tooLarge[whose][kind] || n > math.MaxInt64-sum.Counts[kind]; !tooLarge[whose][kind] {
-				sum.Counts[kind] += n
-			}
+		if use, ok := o.fact.(Tokens); ok && use.Personal {
+			whose := account{o.who, use.Service}
+			accounts[whose] = append(accounts[whose], o)
 		}
 	}
-	var out []Use
-	for whose, sum := range sums {
-		for kind, is := range tooLarge[whose] {
+	for _, whose := range slices.SortedFunc(maps.Keys(accounts), byAccount) {
+		p := people[whose.who]
+		sum := Use{Email: p.Email, Shared: p.Shared, Service: whose.service, Counts: map[Kind]int64{}, Complete: true}
+		tooLarge := map[Kind]bool{}
+		for _, o := range accounts[whose] {
+			use := o.fact.(Tokens)
+			_, whole := use.Counts[Total]
+			sum.Complete = sum.Complete && use.Complete && whole && maps.Equal(use.Counts, o.tops)
+			for kind, n := range use.Counts {
+				if tooLarge[kind] = tooLarge[kind] || n > math.MaxInt64-sum.Counts[kind]; !tooLarge[kind] {
+					sum.Counts[kind] += n
+				}
+			}
+		}
+		for kind, is := range tooLarge {
 			if is { // The sum is not known, and no other number stands for it.
 				delete(sum.Counts, kind)
 				sum.Complete = false
 			}
 		}
-		out = append(out, *sum)
+		out = append(out, sum)
 	}
-	slices.SortFunc(out, func(a, b Use) int {
-		return cmp.Or(cmp.Compare(a.Email, b.Email), cmp.Compare(a.Service, b.Service))
-	})
 	return out
 }
