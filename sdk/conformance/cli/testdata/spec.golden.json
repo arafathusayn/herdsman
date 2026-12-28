@@ -4113,6 +4113,138 @@
       ]
     },
     {
+      "name": "usage",
+      "summary": "Show what is reported about your usage, and switch your own account on or off.",
+      "help": "usage: herdsman usage show [--org <name>] [--json]\n       herdsman usage status [--org <name>] [--json]\n       herdsman usage personal on|off <service> [--org <name>]\n\nShows what herdsman reports to your organisation about how you use it, and\nwhether that works. Nothing is reported unless you set it up with\nherdsman auth setup.\n\n  show      prints the reports that wait to be sent, as they will be sent\n  status    says what is on, who is signed in, how each address does, and how\n            much of your limits you have used\n  personal  says whether the use of your own account is reported too\n\nexit codes:\n  0  done\n  1  it did not work; the message says why. For status: something is in the way\n  2  bad usage\n",
+      "usage": [
+        "herdsman usage show [--org <name>] [--json]",
+        "herdsman usage status [--org <name>] [--json]",
+        "herdsman usage personal on|off <service> [--org <name>]"
+      ],
+      "positionals": [
+        {
+          "name": "service"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--json"
+        },
+        {
+          "name": "--org",
+          "valueName": "name"
+        }
+      ],
+      "exitCodes": [
+        {
+          "code": "0",
+          "meaning": "done"
+        },
+        {
+          "code": "1",
+          "meaning": "it did not work; the message says why. For status: something is in the way"
+        },
+        {
+          "code": "2",
+          "meaning": "bad usage"
+        }
+      ],
+      "subcommands": [
+        {
+          "name": "personal",
+          "help": "usage: herdsman usage personal on|off <service> [--org <name>]\n\nYour organisation gets nothing about how much you use your own account, unless\nyou switch it on here. The service is claude, codex or another one from the\nsettings. It shows what will be sent and where, and asks you to type yes, at a\nterminal. Off needs no question, and also deletes the reports about it that still\nwait. --org says which organisation, when there is more than one. Off without it\ncounts for all of them.\n\nexit codes:\n  0  done\n  1  it did not work, or the answer was not yes\n  2  bad usage, or on without a terminal\n",
+          "usage": [
+            "herdsman usage personal on|off <service> [--org <name>]"
+          ],
+          "positionals": [
+            {
+              "name": "service"
+            }
+          ],
+          "flags": [
+            {
+              "name": "--org",
+              "valueName": "name"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "done"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work, or the answer was not yes"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage, or on without a terminal"
+            }
+          ]
+        },
+        {
+          "name": "show",
+          "help": "usage: herdsman usage show [--org <name>] [--json]\n\nPrints every report that waits to be sent: for which organisation, to which\naddress, and all that is in it. With each request goes the token of your sign-in,\nwhich says who you are. --org shows one organisation alone, and --json prints one\nJSON object for each report, on a line of its own.\n\nexit codes:\n  0  done, also when nothing waits\n  1  it did not work; the message says why\n  2  bad usage\n",
+          "usage": [
+            "herdsman usage show [--org <name>] [--json]"
+          ],
+          "flags": [
+            {
+              "name": "--json"
+            },
+            {
+              "name": "--org",
+              "valueName": "name"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "done, also when nothing waits"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
+        {
+          "name": "status",
+          "help": "usage: herdsman usage status [--org <name>] [--json]\n\nSays whether usage is reported, and for each organisation who is signed in and\nhow much of your limits you had used at the last look. For each address it says\nwhen it last took a report, how many wait, and what to do when something is in\nthe way. --org shows one organisation alone.\n\nexit codes:\n  0  the reports go out, or usage is not reported at all\n  1  something is in the way, or the daemon is not running\n  2  bad usage\n",
+          "usage": [
+            "herdsman usage status [--org <name>] [--json]"
+          ],
+          "flags": [
+            {
+              "name": "--json"
+            },
+            {
+              "name": "--org",
+              "valueName": "name"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "the reports go out, or usage is not reported at all"
+            },
+            {
+              "code": "1",
+              "meaning": "something is in the way, or the daemon is not running"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "version",
       "summary": "Print the version, commit and platform.",
       "help": "usage: herdsman version [--at-least <version>]\n\nPrints the version, commit and platform on one line. With --at-least,\ncompares this build against <version> using semver 2.0.0 order: a leading\nv is accepted and build metadata is ignored. A dev build is taken as\ncurrent.\n\nexit codes:\n  0  the version was printed, or this build is at least <version>\n  1  this build is older than <version>\n  2  usage error: a malformed <version>, a missing value or an extra\n     argument\n",

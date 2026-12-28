@@ -45,3 +45,4 @@ One record per decision. `TestEveryDecisionRecordIsIndexed` keeps the set comple
 | [0039](0039-the-web-app-shows-one-chosen-server.md) | The web app shows one chosen server |
 | [0040](0040-the-daemon-owns-the-sign-in.md) | The daemon owns the sign-in |
 | [0041](0041-usage-is-reported-to-each-organisation-by-itself.md) | Usage is reported to each organisation by itself |
+| [0042](0042-how-usage-reports-are-sent.md) | How usage reports are sent |
