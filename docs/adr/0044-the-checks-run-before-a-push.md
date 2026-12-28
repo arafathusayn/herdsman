@@ -8,13 +8,13 @@ GitHub ran the tests on macOS and Linux for each pull request, and again on `mai
 
 ## Decision
 
-GitHub runs no checks. The hook `.githooks/pre-push` runs all of them on the developer's machine before a push, and stops the push when one fails. `make hooks` switches it on in a clone. It runs on macOS and on Linux, for the system that it is on, and nothing in it needs Docker. Files that passed are not tested again.
+GitHub runs no tests for a push or a pull request. The hook `.githooks/pre-push` runs all of them on the developer's machine before a push, and stops the push when one fails. `make hooks` switches it on in a clone. It runs on macOS and on Linux, for the system that it is on, and nothing in it needs Docker. Files that passed are not tested again.
 
-`release.yml` is the only workflow. It builds, signs and publishes a release, for which it holds the keys, and it looks for known vulnerabilities first.
+`release.yml` is the only workflow. It builds, signs and publishes a release, for which it holds the keys, and it looks for known vulnerabilities first. GitHub's own code scanning is on in the settings of the repository; no merge waits for it.
 
 ## Consequences
 
-A merge or a release waits for nothing on GitHub.
+A merge waits for nothing on GitHub, and a release for no separate test job.
 
 A push from a Mac tests nothing on Linux, and the other way round. `git push --no-verify` and a clone without `make hooks` leave the checks out, and nothing notices. So the maintainer runs `make check-push` on a contributor's branch before a merge, and on both systems before a final release.
 

@@ -23,8 +23,17 @@ third=$((($(getconf _NPROCESSORS_ONLN) + 2) / 3))
 export LOGS=$PWD/.tools/check-push
 mkdir -p "$LOGS" || exit 1
 
-# The parts in the background do not get a Ctrl-C by themselves.
-trap 'trap - INT TERM; kill 0' INT TERM
+# The parts in the background have process groups of their own, so a stop ends them and
+# what they started, and nothing else.
+running=()
+stop() {
+  trap - INT TERM
+  for pid in ${running[@]+"${running[@]}"}; do kill -TERM -- "-$pid" 2>/dev/null; done
+  wait
+  echo "check-push: stopped" >&2
+  exit 130
+}
+trap stop INT TERM
 
 fail() {
   echo "check-push: failed; the whole output is in $LOGS" >&2
@@ -62,7 +71,7 @@ part web-app 'make web' || fail
 
 export GOMAXPROCS=$third
 failed=0
-running=()
+set -m
 TEST_JOBS=$third GOMAXPROCS=2 part test-slow 'make test-slow' &
 running+=($!)
 part test-rest 'make test-rest' &
@@ -71,8 +80,10 @@ part lint 'make lint guard-report vuln release-check' &
 running+=($!)
 modules &
 running+=($!)
+set +m
 # Each one is asked for, so that one which was killed counts as failed.
 for pid in "${running[@]}"; do wait "$pid" || failed=1; done
+running=()
 
 # These write into docs/ and build the web app again.
 part docs 'make docs; changed=$(git status --porcelain --untracked-files=all -- docs)

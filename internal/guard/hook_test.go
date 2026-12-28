@@ -4,8 +4,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 const pushHook = ".githooks/pre-push"
@@ -96,7 +99,7 @@ func TestThePushHookRunsTheChecksOnce(t *testing.T) {
 func TestCheckPushFailsWithEachPart(t *testing.T) {
 	const script = ".github/scripts/check-push.sh"
 	body := readRepoFile(t, script)
-	run := func(fail, how string) (string, error) {
+	command := func(fail, how string) (*exec.Cmd, string) {
 		t.Helper()
 		dir := t.TempDir()
 		writeFile(t, filepath.Join(dir, filepath.FromSlash(script)), body)
@@ -120,6 +123,11 @@ func TestCheckPushFailsWithEachPart(t *testing.T) {
 		}
 		cmd := exec.Command("bash", filepath.Join(dir, filepath.FromSlash(script)))
 		cmd.Env = append(os.Environ(), "FAIL="+fail, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		return cmd, dir
+	}
+	run := func(fail, how string) (string, error) {
+		t.Helper()
+		cmd, _ := command(fail, how)
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
@@ -137,5 +145,47 @@ func TestCheckPushFailsWithEachPart(t *testing.T) {
 	// The shell that runs the part goes too.
 	if out, err := run("make test-rest", "kill -9 $PPID"); err == nil || strings.Contains(out, "everything passed") {
 		t.Errorf("a killed part: %v\n%s", err, out)
+	}
+
+	// A stop ends what the parts started, and nothing else of the process group.
+	cmd, dir := command("make test-slow", `sleep 60 & echo $! >"$PWD/worker.new"; mv "$PWD/worker.new" "$PWD/worker"; wait`)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	other := exec.Command("sleep", "60")
+	other.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: cmd.Process.Pid}
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Process.Kill(); _ = other.Wait() }()
+	worker := 0
+	for deadline := time.Now().Add(20 * time.Second); worker == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if text, err := os.ReadFile(filepath.Join(dir, "worker")); err == nil {
+			worker, _ = strconv.Atoi(strings.TrimSpace(string(text)))
+		}
+	}
+	if worker == 0 {
+		t.Fatal("the part did not start")
+	}
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err == nil || cmd.ProcessState.ExitCode() != 130 {
+		t.Errorf("a stop: %v", err)
+	}
+	gone := false
+	for deadline := time.Now().Add(10 * time.Second); !gone && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		gone = syscall.Kill(worker, 0) != nil
+	}
+	if !gone {
+		_ = syscall.Kill(worker, syscall.SIGKILL)
+		t.Error("what a part started goes on after the stop")
+	}
+	if err := syscall.Kill(other.Process.Pid, 0); err != nil {
+		t.Errorf("the stop ended another program: %v", err)
+	}
+	if state, _ := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(other.Process.Pid)).Output(); strings.HasPrefix(string(state), "Z") {
+		t.Error("the stop ended another program")
 	}
 }
