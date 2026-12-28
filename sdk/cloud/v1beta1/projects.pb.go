@@ -1044,9 +1044,13 @@ type Repository struct {
 	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	// Where it is cloned from, in one spelling for SSH and HTTPS: the host, "/" and the path,
 	// such as "git.example.org/team/api". It has no scheme, no name or password and no port,
-	// no "/" at either end of the path and no ".git" at its end. ASCII letters are lower
-	// case, and everything else stays as it is in the URL. Two repositories whose addresses
-	// are the same in this spelling are one repository for the Cloud.
+	// no "/" at either end of the path and no ".git" at its end, and at most 1024 bytes. The
+	// path is escaped anew: ASCII letters are lower case, and they, digits and
+	// -_.~$&+,/:;=@ stand for themselves. Every other byte of its UTF-8 is "%" with two
+	// lower-case digits. The path of git@host:path is not escaped before, so "%" in it
+	// becomes "%25". No name in the path has a "/", a "\" or a control character in it, also
+	// not escaped. Two repositories whose addresses are the same in this spelling are one
+	// repository for the Cloud.
 	Address       string `protobuf:"bytes,2,opt,name=address,proto3" json:"address,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

@@ -16,7 +16,8 @@ var Actions = map[string][]string{
 	"SessionService/Renew":       {},
 	"SessionService/Extend":      {},
 	"SessionService/SignOut":     {},
-	"SessionService/WhoAmI":      {"rights.read"},
+	// Who they are, and whether they are a Platform Admin, as in ListPeople.
+	"SessionService/WhoAmI": {"person.read", "rights.read"},
 
 	// Who is a Platform Admin is asked for each person, and left out where it is refused.
 	"PeopleService/ListPeople":          {"person.read", "rights.read"},
@@ -42,6 +43,8 @@ var Actions = map[string][]string{
 	// Admin see more than that.
 	"ProjectService/ListMyRepositories": {"repository.read"},
 
+	// The rights give the first millisecond that a Project Admin may see. The filter of the
+	// usage rules and ProjectTotal.since_ms want the one before it: the start of the term.
 	"UsageService/ListPeopleUsage":    {"usage.read", "usage.total"},
 	"UsageService/ListProjectUsage":   {"usage.read", "usage.total"},
 	"UsageService/SendProjectRecords": {"usage.send"},

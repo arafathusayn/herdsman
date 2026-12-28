@@ -74,7 +74,7 @@ func TestEveryCallOfTheCloudNamesItsRight(t *testing.T) {
 // about, and the field of the request that says which one. A list without such a field
 // is filtered.
 var cloudAsks = map[string][3]string{
-	"SessionService/WhoAmI": {"rights.read", "rights", ""},
+	"SessionService/WhoAmI": {"person.read rights.read", "person", ""},
 
 	"PeopleService/ListPeople":          {"person.read rights.read", "person", ""},
 	"PeopleService/GrantPlatformAdmin":  {"platform_admin.grant", "rights", "person_id"},

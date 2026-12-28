@@ -12,10 +12,11 @@ import (
 )
 
 // These messages have a secret or an email address in them, marked with debug_redact. What
-// fmt, slog and encoding/json write of them has it left out, also when they are inside
-// something else. Two ways stay open: their String method and the encoders of protobuf
-// write everything, and fmt cannot see what is in a field that is not exported. So a log
-// gets Redacted(m) or single ids.
+// fmt, slog and encoding/json write of a pointer to one has it left out, also when that is
+// inside something else. Three ways stay open: a message that is copied and is no pointer
+// has none of these methods, their String method and the encoders of protobuf write
+// everything, and fmt cannot see what is in a field that is not exported. So only
+// Redacted(m) and single ids are for a log.
 
 func (m *BeginSignInResponse) Format(w fmt.State, _ rune) { format(w, m) }
 func (m *ExchangeRequest) Format(w fmt.State, _ rune)     { format(w, m) }

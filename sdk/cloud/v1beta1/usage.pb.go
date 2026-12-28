@@ -886,6 +886,10 @@ type ProjectTotal struct {
 	// The start of the caller's present term as Project Admin, in milliseconds since 1970.
 	// It is not rounded, and a series that began at it or before is left out as a whole. 0
 	// when the sum has everything.
+	//
+	// For a server: this is the date of the appointment itself, and the same date goes into
+	// the filter, which lets through what began after it. A start that is moved by a
+	// millisecond already would leave out work of that millisecond.
 	SinceMs       int64 `protobuf:"varint,3,opt,name=since_ms,json=sinceMs,proto3" json:"since_ms,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -944,7 +948,9 @@ func (x *ProjectTotal) GetSinceMs() int64 {
 
 type SendProjectRecordsRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// At most 1000.
+	// At most 1000, and at most 1 MiB for the whole request as it is sent. A server refuses
+	// more than either, and a computer sends more in several requests. The Go client does so
+	// by itself.
 	Records       []*ProjectRecord `protobuf:"bytes,1,rep,name=records,proto3" json:"records,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

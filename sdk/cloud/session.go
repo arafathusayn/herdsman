@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -56,7 +57,8 @@ type Credentials interface {
 	// Load gives the zero Session when there is none. A Client calls it until it works
 	// once.
 	Load(context.Context) (Session, error)
-	// Save takes the place of what was kept. The zero Session means to forget it.
+	// Save takes the place of what was kept. The zero Session means to forget it. When it
+	// fails, what was kept stays.
 	Save(context.Context, Session) error
 }
 
@@ -95,11 +97,25 @@ type keeper struct {
 	// repeat of it goes out as somebody else.
 	signIns atomic.Int64
 
+	// failures counts the renewals that failed.
+	failures atomic.Int64
+
 	turn     chan struct{} // holds one value while somebody uses the rest
 	session  *Session      // nil until it was loaded
 	unsaved  bool          // Save did not take the session yet
 	leaving  bool          // somebody wants to sign out, and the session could not be read
-	notAgain time.Time     // no early renewal before this
+	owed     string        // a renewal token that the Cloud has to end for a sign-out
+	failure  error         // of the last renewal that failed
+	notAgain time.Time     // nothing that can wait is tried before this
+}
+
+// began is the key of a context for the sign-in that a call belongs to.
+type began struct{}
+
+// enter notes the sign-in of now. Each method that needs a person calls it first, before
+// anything is encoded or waits.
+func (k *keeper) enter(ctx context.Context) context.Context {
+	return context.WithValue(ctx, began{}, k.signIns.Load())
 }
 
 func (k *keeper) lock(ctx context.Context) error {
@@ -131,26 +147,27 @@ func (k *keeper) read(ctx context.Context) (Session, error) {
 	return *k.session, nil
 }
 
-// load gives the session for a call that began after so many sign-ins. What could not be
-// kept or ended before is done first.
-func (k *keeper) load(ctx context.Context, began int64) (Session, error) {
-	if k.leaving {
-		if err := k.leave(ctx); k.leaving {
-			return Session{}, err
+// load gives the session for a call whose context comes from enter. What could not be kept
+// or ended before is done first.
+func (k *keeper) load(ctx context.Context) (Session, error) {
+	if k.owes() && !time.Now().Before(k.notAgain) {
+		if err := k.finish(ctx); err != nil {
+			k.notAgain = time.Now().Add(rest)
+			return Session{}, errors.Join(nobody(), err)
 		}
 	}
-	if began != k.signIns.Load() {
+	if signIn, given := ctx.Value(began{}).(int64); k.leaving || !given || signIn != k.signIns.Load() {
 		return Session{}, nobody()
 	}
 	s, err := k.read(ctx)
 	if err != nil {
 		return Session{}, err
 	}
-	if k.unsaved {
+	if k.unsaved && s != (Session{}) {
 		err = k.save(ctx, s)
 	}
 	if s.RenewalToken == "" {
-		return Session{}, nobody() // Also while the old one cannot be deleted.
+		return Session{}, nobody()
 	}
 	return s, err
 }
@@ -166,33 +183,47 @@ func (k *keeper) save(ctx context.Context, s Session) error {
 	return nil
 }
 
-// leave forgets the session and tells the Cloud, the one also when the other fails.
-func (k *keeper) leave(ctx context.Context) error {
-	k.leaving = true
-	s, err := k.read(ctx)
-	if err != nil {
-		return err
+// owes says whether a sign-out, or the end of a session, is not finished.
+func (k *keeper) owes() bool {
+	return k.leaving || k.owed != "" || k.unsaved && *k.session == (Session{})
+}
+
+// finish deletes the session of somebody who has signed out and tells the Cloud, the one
+// also when the other fails. What failed is still owed.
+func (k *keeper) finish(ctx context.Context) error {
+	if k.leaving {
+		s, err := k.read(ctx)
+		if err != nil {
+			return err
+		}
+		k.leaving = false
+		if s != (Session{}) {
+			k.session, k.unsaved, k.owed = &Session{}, true, s.RenewalToken
+		}
 	}
-	k.leaving = false
-	if s == (Session{}) && !k.unsaved {
-		return nil
+	var deleted, told error
+	if k.unsaved && *k.session == (Session{}) {
+		deleted = k.save(ctx, Session{})
 	}
-	err = k.save(ctx, Session{})
-	if s.RenewalToken != "" {
-		_, told := k.service.SignOut(ctx, &cloudv1beta1.SignOutRequest{RenewalToken: s.RenewalToken})
-		err = errors.Join(err, told)
+	if k.owed != "" {
+		_, told = k.service.SignOut(ctx, &cloudv1beta1.SignOutRequest{RenewalToken: k.owed})
+		// After a no for good, asking again is of no use.
+		if code := CodeOf(told); told == nil || code != "" && !slices.Contains(nothingDone, code) {
+			k.owed = ""
+		}
 	}
-	return err
+	return errors.Join(deleted, told)
 }
 
 // access gives a token that is good for the next call. refused is one that the Cloud did
 // not take, or empty.
-func (k *keeper) access(ctx context.Context, began int64, refused string) (string, error) {
+func (k *keeper) access(ctx context.Context, refused string) (string, error) {
+	failures := k.failures.Load()
 	if err := k.lock(ctx); err != nil {
 		return "", err
 	}
 	defer k.unlock()
-	s, err := k.load(ctx, began)
+	s, err := k.load(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -202,12 +233,21 @@ func (k *keeper) access(ctx context.Context, began int64, refused string) (strin
 	if usable && (left > early || !s.AccessEnds.Before(s.Ends) || time.Now().Before(k.notAgain)) {
 		return s.AccessToken, nil
 	}
+	// A renewal that failed while this call waited has failed for it too. Each would
+	// otherwise begin its own tries, one after the other.
+	if !usable && failures != k.failures.Load() {
+		return "", k.failure
+	}
 	// Whether the session has ended is for the Cloud to say, because the clock here can
 	// have been set. It says so once, and then nothing is kept any more.
-	renewed, err := k.replace(ctx, s, func(ctx context.Context) (*cloudv1beta1.Tokens, string, error) {
+	renewed, err := k.rotate(ctx, func(ctx context.Context) (*cloudv1beta1.Tokens, string, error) {
 		res, err := k.service.Renew(ctx, &cloudv1beta1.RenewRequest{RenewalToken: s.RenewalToken})
 		return res.GetTokens(), s.PersonID, err
 	})
+	if err != nil {
+		k.failure = err
+		k.failures.Add(1)
+	}
 	switch {
 	case err == nil:
 		return renewed.AccessToken, nil
@@ -218,20 +258,27 @@ func (k *keeper) access(ctx context.Context, began int64, refused string) (strin
 	return "", err
 }
 
-// replace gets new tokens and keeps them. It goes on when the caller gives up, because
-// the old renewal token can be used up already and the answer has the only new one. After
-// an answer that is not whole, everything stays as it was.
-func (k *keeper) replace(ctx context.Context, old Session, get func(context.Context) (tokens *cloudv1beta1.Tokens, person string, err error)) (Session, error) {
+// rotate gets new tokens for the session and keeps them. It goes on when the caller gives
+// up, because the old renewal token can be used up already and the answer has the only new
+// one. After an answer that is not whole, everything stays as it was.
+func (k *keeper) rotate(ctx context.Context, get func(context.Context) (tokens *cloudv1beta1.Tokens, person string, err error)) (Session, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), renewalLimit)
 	defer cancel()
+	s, err := k.fresh(ctx, get)
+	if CodeOf(err) == NotSignedIn {
+		return Session{}, errors.Join(err, k.save(ctx, Session{}))
+	}
+	if err != nil {
+		return Session{}, err
+	}
+	return s, k.save(ctx, s)
+}
+
+// fresh makes a session of new tokens, and keeps it nowhere.
+func (k *keeper) fresh(ctx context.Context, get func(context.Context) (tokens *cloudv1beta1.Tokens, person string, err error)) (Session, error) {
 	asked := time.Now()
 	tokens, person, err := get(ctx)
 	if err != nil {
-		if CodeOf(err) == NotSignedIn && old != (Session{}) {
-			if err := k.save(ctx, Session{}); err != nil {
-				return Session{}, err
-			}
-		}
 		return Session{}, err
 	}
 	if person == "" || !whole(tokens) {
@@ -242,15 +289,14 @@ func (k *keeper) replace(ctx context.Context, old Session, get func(context.Cont
 	local := func(ms int64) time.Time {
 		return asked.Add(time.Duration(ms-tokens.GetServerTimeMs()) * time.Millisecond)
 	}
-	s := Session{
+	return Session{
 		Address:      k.address,
 		PersonID:     person,
 		AccessToken:  tokens.GetAccessToken(),
 		AccessEnds:   local(tokens.GetAccessEndsAtMs()),
 		RenewalToken: tokens.GetRenewalToken(),
 		Ends:         local(tokens.GetSessionEndsAtMs()),
-	}
-	return s, k.save(ctx, s)
+	}, nil
 }
 
 // whole says whether the tokens can be used and their times can be right.
@@ -265,7 +311,8 @@ func isToken(text string) bool {
 	return text != "" && len(text) <= longestToken && !strings.ContainsFunc(text, func(r rune) bool { return r <= ' ' || r > '~' })
 }
 
-// signer puts the access token on every call that needs one.
+// signer puts the access token on every call that needs one. The context of the request has
+// to come from keeper.enter. Without that nobody is signed in.
 type signer struct {
 	keeper *keeper
 	next   http.RoundTripper
@@ -275,9 +322,9 @@ func (t *signer) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Body != nil {
 		defer req.Body.Close()
 	}
-	began, refused := t.keeper.signIns.Load(), ""
+	refused := ""
 	for {
-		token, err := t.keeper.access(req.Context(), began, refused)
+		token, err := t.keeper.access(req.Context(), refused)
 		if err != nil {
 			return nil, err
 		}

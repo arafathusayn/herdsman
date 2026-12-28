@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -27,6 +28,8 @@ import (
 	corev1 "github.com/arafathusayn/herdsman/sdk/core/v1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
 )
 
 const address = "https://cloud.example"
@@ -40,9 +43,12 @@ type server struct {
 	cloudv1beta1.DiscoveryService
 	cloudv1beta1.SessionService
 	cloudv1beta1.ProjectService
+	cloudv1beta1.UsageService
 	calledBy   []string // the access token of each call that has one
 	calls      []string
 	advertised string
+	sizes      [][2]int // the records and the bytes of each request with records
+	ended      []string // the renewal token of each sign-out
 	mu         sync.Mutex
 	made       int
 	access     string
@@ -96,6 +102,8 @@ func (s *server) RoundTrip(req *http.Request) (*http.Response, error) {
 		cloudv1beta1.NewDiscoveryServiceHandler(s).ServeHTTP(w, req)
 	case strings.Contains(req.URL.Path, "Session"):
 		cloudv1beta1.NewSessionServiceHandler(s).ServeHTTP(w, req)
+	case strings.Contains(req.URL.Path, "Usage"):
+		cloudv1beta1.NewUsageServiceHandler(s).ServeHTTP(w, req)
 	default:
 		cloudv1beta1.NewProjectServiceHandler(s).ServeHTTP(w, req)
 	}
@@ -165,6 +173,7 @@ func (s *server) Extend(_ context.Context, req *cloudv1beta1.ExtendRequest) (*cl
 }
 
 func (s *server) SignOut(_ context.Context, req *cloudv1beta1.SignOutRequest) (*cloudv1beta1.SignOutResponse, error) {
+	s.ended = append(s.ended, req.GetRenewalToken())
 	if req.GetRenewalToken() == s.renewal {
 		s.access, s.renewal = "", "none"
 	}
@@ -172,7 +181,7 @@ func (s *server) SignOut(_ context.Context, req *cloudv1beta1.SignOutRequest) (*
 }
 
 func (s *server) WhoAmI(context.Context, *cloudv1beta1.WhoAmIRequest) (*cloudv1beta1.WhoAmIResponse, error) {
-	return &cloudv1beta1.WhoAmIResponse{Person: &cloudv1beta1.Person{Id: "ann"}}, nil
+	return &cloudv1beta1.WhoAmIResponse{Person: &cloudv1beta1.Person{Id: "ann"}, ServerTimeMs: time.Now().Add(skew).UnixMilli(), SessionEndsAtMs: s.mark.Add(skew).UnixMilli()}, nil
 }
 
 func (s *server) CreateProject(_ context.Context, req *cloudv1beta1.CreateProjectRequest) (*cloudv1beta1.CreateProjectResponse, error) {
@@ -494,8 +503,14 @@ func TestSignOut(t *testing.T) {
 					w.Error("somebody is still signed in")
 				}
 				w.before, w.calls = nil, nil
-				if err := w.client.SignOut(w.Context()); err != nil || len(w.calls) != 0 {
-					w.Error(err, w.calls)
+				again := "[]"
+				if c.trouble != nil { // The Cloud has not heard of it yet.
+					again = "[SignOut]"
+				}
+				for range 2 {
+					if err := w.client.SignOut(w.Context()); err != nil || fmt.Sprint(w.calls) != again || w.access != "" {
+						w.Error(err, w.calls)
+					}
 				}
 			})
 		})
@@ -524,6 +539,7 @@ func TestSignOutWithALockedKeychain(t *testing.T) {
 					w.Errorf("the keychain still has it, and the answer is %v", err)
 				}
 				w.fail = nil
+				time.Sleep(rest)
 				w.who(NotSignedIn)
 				if w.kept != (Session{}) || len(w.calls) != 0 {
 					w.Errorf("%v is kept, and the Cloud heard %q", w.kept, w.calls)
@@ -546,18 +562,99 @@ func TestSignOutWithAKeychainThatCannotBeRead(t *testing.T) {
 			w.Error(err)
 		}
 		w.unreadable = nil
+		time.Sleep(rest)
 		w.who(NotSignedIn)
 		if got := fmt.Sprint(w.calls); got != "[SignOut]" || w.kept != (Session{}) {
 			w.Errorf("the Cloud heard %s, and kept is %v", got, w.kept)
 		}
-		// Somebody signs in while an earlier sign-out still waits.
-		w.client = w.restart(address, w.server)
-		w.unreadable = errors.New("locked")
-		_ = w.client.SignOut(w.Context())
-		if _, err := w.client.SignIn(w.Context(), "challenge", "proof", "computer"); err != nil {
-			w.Fatal(err)
+	})
+}
+
+// Ann's sign-out could not read the keychain, or the Cloud was away. Bob does not get in
+// before her session has ended.
+func TestASignInFinishesTheSignOutBefore(t *testing.T) {
+	trouble := errors.New("locked")
+	for name, c := range map[string]struct {
+		set   func(*world, error)
+		calls string
+	}{
+		"a keychain that cannot be read":    {func(w *world, err error) { w.unreadable = err }, "[SignOut Exchange]"},
+		"a keychain that cannot be written": {func(w *world, err error) { w.fail = err }, "[Exchange]"},
+		"a Cloud that is away": {func(w *world, err error) {
+			w.before = func(call string) error {
+				if call == "SignOut" {
+					return err
+				}
+				return nil
+			}
+		}, "[SignOut Exchange]"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in(t, func(w *world) {
+				w.client = w.restart(address, w.server)
+				old := w.renewal
+				c.set(w, trouble)
+				if err := w.client.SignOut(w.Context()); !errors.Is(err, trouble) {
+					w.Error(err)
+				}
+				for range 2 {
+					if _, err := w.client.SignIn(w.Context(), "challenge", "proof", "computer"); !errors.Is(err, trouble) || w.count("Exchange") != 0 {
+						w.Errorf("a sign-in before the sign-out is done: %v, %q", err, w.calls)
+					}
+				}
+				w.who(NotSignedIn)
+				c.set(w, nil)
+				w.calls = nil
+				if _, err := w.client.SignIn(w.Context(), "challenge", "proof", "computer"); err != nil {
+					w.Fatal(err)
+				}
+				if got := fmt.Sprint(w.calls); got != c.calls || !slices.Contains(w.ended, old) || w.kept.RenewalToken != w.renewal {
+					w.Errorf("the Cloud heard %s and ended %q", got, w.ended)
+				}
+				w.who("")
+			})
+		})
+	}
+}
+
+// What the Cloud refuses for good is not asked for ever, or nobody could sign in again.
+func TestASignOutThatTheCloudRefuses(t *testing.T) {
+	in(t, func(w *world) {
+		w.before = func(call string) error {
+			if call == "SignOut" {
+				return Failure(Invalid, "", nil)
+			}
+			return nil
 		}
+		if err := w.client.SignOut(w.Context()); CodeOf(err) != Invalid {
+			w.Error(err)
+		}
+		if _, err := w.client.SignIn(w.Context(), "challenge", "proof", "computer"); err != nil {
+			w.Error(err)
+		}
+	})
+}
+
+// Bob's session cannot be kept. Ann stays signed in, also when the keychain opens later, and
+// Bob's session does not live on at the Cloud.
+func TestASignInThatCannotBeKeptChangesNothing(t *testing.T) {
+	in(t, func(w *world) {
 		w.who("")
+		kept, renewal, access, ends := w.kept, w.renewal, w.access, w.accessEnds
+		w.fail = errors.New("cannot write hush")
+		person, err := w.client.SignIn(w.Context(), "challenge", "proof", "computer")
+		if !errors.Is(err, w.fail) || strings.Contains(err.Error(), "hush") || person != nil {
+			w.Error(person, err)
+		}
+		if got := fmt.Sprint(w.ended); got != "[renewal2]" {
+			w.Errorf("the Cloud ended %s", got)
+		}
+		w.renewal, w.access, w.accessEnds = renewal, access, ends // This fake has one session only.
+		w.fail, w.calledBy = nil, nil
+		w.who("")
+		if got := fmt.Sprint(w.calledBy); got != "[Bearer access1]" || w.kept != kept {
+			w.Errorf("the next call goes out as %s", got)
+		}
 	})
 }
 
@@ -617,23 +714,161 @@ func TestACallBelongsToItsSignIn(t *testing.T) {
 			w.Errorf("%v, as %q", err, w.calledBy)
 		}
 		w.who("") // Bob's own calls go out.
+	})
+}
 
-		w.calledBy = nil
+// Bob signs in after a method was called and before its request is on the way, which is
+// while the request is encoded. This goes over all methods that the contract has.
+func TestEveryMethodNotesItsSignInFirst(t *testing.T) {
+	open := []string{"BeginSignIn", "Exchange", "Renew", "Extend", "SignOut"} // They take the proof itself.
+	seen := 0
+	for _, file := range []protoreflect.FileDescriptor{
+		cloudv1beta1.File_herdsman_cloud_v1beta1_session_proto, cloudv1beta1.File_herdsman_cloud_v1beta1_people_proto,
+		cloudv1beta1.File_herdsman_cloud_v1beta1_projects_proto, cloudv1beta1.File_herdsman_cloud_v1beta1_usage_proto,
+	} {
+		service := file.Services().Get(0)
+		for i := range service.Methods().Len() {
+			name := string(service.Methods().Get(i).Name())
+			if service.Name() == "SessionService" && slices.Contains(open, name) {
+				continue
+			}
+			seen++
+			t.Run(name, func(t *testing.T) {
+				in(t, func(w *world) {
+					signer := w.client.signed.Transport
+					w.client.signed.Transport = tripper(func(req *http.Request) (*http.Response, error) {
+						if _, err := w.client.SignIn(w.Context(), "challenge", "proof", "computer"); err != nil {
+							w.Fatal(err)
+						}
+						return signer.RoundTrip(req)
+					})
+					on := reflect.ValueOf(w.client)
+					if service.Name() != "SessionService" {
+						on = reflect.Value{}
+						for field, value := range reflect.ValueOf(w.client).Elem().Fields() {
+							if field.Type.Name() == string(service.Name()) {
+								on = value
+							}
+						}
+						if !on.IsValid() {
+							w.Fatalf("a Client has no %s", service.Name())
+						}
+					}
+					method := on.MethodByName(name)
+					in := []reflect.Value{reflect.ValueOf(w.Context())}
+					if method.Type().NumIn() == 2 {
+						in = append(in, reflect.New(method.Type().In(1).Elem()))
+					}
+					out := method.Call(in)
+					err, _ := out[1].Interface().(error)
+					if CodeOf(err) != NotSignedIn || len(w.calledBy) != 0 || w.count("Exchange") != 1 {
+						w.Errorf("%v, and it went out as %q", err, w.calledBy)
+					}
+				})
+			})
+		}
+	}
+	// A new file of the contract has to be in the list above.
+	services := 0
+	protoregistry.GlobalFiles.RangeFilesByPackage("herdsman.cloud.v1beta1", func(file protoreflect.FileDescriptor) bool {
+		services += file.Services().Len()
+		return true
+	})
+	if services != 5 || seen < 20 {
+		t.Errorf("%d methods of %d services", seen, services)
+	}
+	in(t, func(w *world) {
+		service := cloudv1beta1.NewProjectServiceClient(w.client.signed, address)
+		if _, err := service.ListProjects(w.Context(), &cloudv1beta1.ListProjectsRequest{}); CodeOf(err) != NotSignedIn || len(w.calls) != 0 {
+			w.Errorf("a call that did not note its sign-in: %v", err)
+		}
+	})
+}
+
+func TestExtendBelongsToItsSignIn(t *testing.T) {
+	in(t, func(w *world) {
 		_ = w.client.keeper.lock(w.Context())
-		began := make(chan error)
-		go func() {
-			_, err := w.client.WhoAmI(w.Context())
-			began <- err
-		}()
 		extended := make(chan error)
 		go func() { extended <- w.client.Extend(w.Context(), "proof") }()
 		synctest.Wait()
 		w.client.keeper.signIns.Add(1) // as SignIn does while it has the lock
 		w.client.keeper.unlock()
-		if a, b := <-began, <-extended; CodeOf(a) != NotSignedIn || CodeOf(b) != NotSignedIn || len(w.calledBy) != 0 {
-			w.Errorf("%v and %v, as %q", a, b, w.calledBy)
+		if err := <-extended; CodeOf(err) != NotSignedIn || len(w.calls) != 0 {
+			w.Errorf("%v, and the Cloud heard %q", err, w.calls)
 		}
 	})
+}
+
+// The access token has ended and the Cloud is away. The calls that wait share one try.
+func TestManyCallsShareAFailure(t *testing.T) {
+	in(t, func(w *world) {
+		time.Sleep(10 * time.Minute)
+		w.before = func(string) error { return errDial }
+		began := time.Now()
+		var all sync.WaitGroup
+		for range 50 {
+			all.Go(func() {
+				if _, err := w.client.WhoAmI(w.Context()); !errors.Is(err, errDial) {
+					w.Error(err)
+				}
+			})
+		}
+		all.Wait()
+		if n := w.count("Renew"); n != 4 || time.Since(began) > 4*time.Second {
+			w.Errorf("%d tries in %v", n, time.Since(began))
+		}
+		w.before = nil
+		w.who("") // A new call begins its own.
+	})
+}
+
+func (s *server) SendProjectRecords(_ context.Context, req *cloudv1beta1.SendProjectRecordsRequest) (*cloudv1beta1.SendProjectRecordsResponse, error) {
+	s.sizes = append(s.sizes, [2]int{len(req.GetRecords()), proto.Size(req)})
+	res := &cloudv1beta1.SendProjectRecordsResponse{}
+	for _, record := range req.GetRecords() {
+		res.Verdicts = append(res.Verdicts, cloudv1beta1.RecordVerdict(record.GetFirstWorkMs()))
+	}
+	return res, nil
+}
+
+// The limits are in the contract, and the answer is as if there were none.
+func TestManyRecordsGoInSeveralRequests(t *testing.T) {
+	for name, c := range map[string]struct{ records, size, requests int }{
+		"none":           {0, 10, 1},
+		"as many as go":  {1000, 10, 1},
+		"one more":       {1001, 10, 2},
+		"large ones":     {1000, 1200, 2},
+		"a larger one":   {1, 2 << 20, 1}, // for the Cloud to refuse
+		"many large":     {3000, 1200, 4},
+		"two very large": {2, 2 << 20, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in(t, func(w *world) {
+				req := &cloudv1beta1.SendProjectRecordsRequest{}
+				for i := range c.records {
+					req.Records = append(req.Records, &cloudv1beta1.ProjectRecord{SessionId: strings.Repeat("s", c.size), FirstWorkMs: int64(i%6 + 1)})
+				}
+				res, err := w.client.Usage.SendProjectRecords(w.Context(), req)
+				if err != nil || len(res.GetVerdicts()) != c.records || len(w.sizes) != c.requests {
+					w.Fatalf("%d verdicts, %v, requests %v", len(res.GetVerdicts()), err, w.sizes)
+				}
+				for i, verdict := range res.GetVerdicts() {
+					if int(verdict) != i%6+1 {
+						w.Fatalf("verdict %d is %v", i, verdict)
+					}
+				}
+				for _, size := range w.sizes {
+					if size[0] > 1000 || size[1] > 1<<20 && size[0] > 1 {
+						w.Errorf("a request with %d records and %d bytes", size[0], size[1])
+					}
+				}
+				w.instead = map[string]proto.Message{"SendProjectRecords": &cloudv1beta1.SendProjectRecordsResponse{Verdicts: make([]cloudv1beta1.RecordVerdict, 7)}}
+				if _, err := w.client.Usage.SendProjectRecords(w.Context(), req); err == nil {
+					w.Error("verdicts for other records")
+				}
+			})
+		})
+	}
 }
 
 // After such an answer everything is as it was, and the call fails.
@@ -695,7 +930,6 @@ func TestAnAnswerThatIsNotWhole(t *testing.T) {
 		w.instead = map[string]proto.Message{
 			"Exchange":    &cloudv1beta1.ExchangeResponse{Tokens: good()},
 			"BeginSignIn": &cloudv1beta1.BeginSignInResponse{},
-			"WhoAmI":      &cloudv1beta1.WhoAmIResponse{},
 		}
 		if _, err := w.client.SignIn(w.Context(), "challenge", "proof", "computer"); err == nil {
 			w.Error("a sign-in of nobody")
@@ -703,8 +937,19 @@ func TestAnAnswerThatIsNotWhole(t *testing.T) {
 		if _, _, err := w.client.BeginSignIn(w.Context()); err == nil {
 			w.Error("no challenge")
 		}
-		if _, err := w.client.WhoAmI(w.Context()); err == nil {
-			w.Error("nobody")
+		for name, change := range map[string]func(*cloudv1beta1.WhoAmIResponse){
+			"nobody":      func(r *cloudv1beta1.WhoAmIResponse) { r.Person = nil },
+			"no time":     func(r *cloudv1beta1.WhoAmIResponse) { r.ServerTimeMs = 0 },
+			"no end":      func(r *cloudv1beta1.WhoAmIResponse) { r.SessionEndsAtMs = 0 },
+			"an end past": func(r *cloudv1beta1.WhoAmIResponse) { r.SessionEndsAtMs = 1000 },
+		} {
+			answer := &cloudv1beta1.WhoAmIResponse{Person: ann, ServerTimeMs: 1000, SessionEndsAtMs: 1001}
+			w.instead["WhoAmI"] = answer
+			w.who("")
+			change(answer)
+			if _, err := w.client.WhoAmI(w.Context()); err == nil {
+				w.Error(name)
+			}
 		}
 		w.instead = map[string]proto.Message{"Describe": &cloudv1beta1.DescribeResponse{Address: address}}
 		if _, _, err := w.client.BeginSignIn(w.Context()); err == nil {
@@ -878,6 +1123,19 @@ func TestCanonicalRepository(t *testing.T) {
 		"ssh://git.example.org/~ann/api":                   "git.example.org/~ann/api",
 		"git@git.example.org:a@b/api":                      "git.example.org/a@b/api",
 		"https://git.example.org/api.git.git":              "git.example.org/api",
+		"git@git.example.org:team/100%done.git":            "git.example.org/team/100%25done",
+		"https://git.example.org/team/100%25done.git":      "git.example.org/team/100%25done",
+		"git@git.example.org:it's(1)!/\u00c9":              "git.example.org/it%27s%281%29%21/%c3%89",
+		"https://git.example.org/it's(1)!/%C3%89":          "git.example.org/it%27s%281%29%21/%c3%89",
+		"https://git.example.org/%41-_.~$&+,:;=@/b":        "git.example.org/a-_.~$&+,:;=@/b",
+		"https://git.example.org/*":                        "git.example.org/%2a",
+		"git@git.example.org:a?b#c":                        "git.example.org/a%3fb%23c",
+		"https://git.example.org/a%2Fb":                    "",
+		"https://git.example.org/a%5Cb":                    "",
+		"https://git.example.org/a%00b":                    "",
+		"https://git.example.org/a%FFb":                    "",
+		"https://git.example.org/a%2e%2E/b/%2E%2e":         "",
+		"https://git.example.org/a%zz":                     "",
 		"":                                                 "",
 		"/home/ann/api":                                    "",
 		"../api":                                           "",
@@ -891,7 +1149,7 @@ func TestCanonicalRepository(t *testing.T) {
 		"https://github.com/a/b?token=hush":                "",
 		"https://github.com/a/b#c":                         "",
 		"https://github.com/\u00e9/b":                      "github.com/%c3%a9/b",
-		"git@github.com:a b/c":                             "",
+		"git@github.com:a b/c":                             "github.com/a%20b/c",
 		"git@b\u00fccher.example:a/b":                      "",
 		"ext::sh -c x% y":                                  "",
 		"ssh://-oProxyCommand=x/example/api":               "",
@@ -984,6 +1242,24 @@ func TestTheReadmeHasEveryCode(t *testing.T) {
 	if !maps.Equal(listed, Codes()) {
 		t.Errorf("the README has %v, the SDK %v", listed, Codes())
 	}
+}
+
+func FuzzCanonicalRepository(f *testing.F) {
+	for _, remote := range []string{"https://ann:hush@github.com/Example/API.git", "git@git.example.org:team/100%done.git", "ssh://git@h.example:22/~a/b", "a.b:c%2fd", "a:b", "https://a/%25%32%35"} {
+		f.Add(remote)
+	}
+	f.Fuzz(func(t *testing.T, remote string) {
+		address, err := CanonicalRepository(remote)
+		if err != nil {
+			return
+		}
+		if again, err := CanonicalRepository("https://" + address); again != address {
+			t.Errorf("%q is %q, and that is %q, %v", remote, address, again, err)
+		}
+		if len(address) > longestRepository || strings.ContainsFunc(address, func(r rune) bool { return r <= ' ' || r > '~' || 'A' <= r && r <= 'Z' }) {
+			t.Errorf("%q is %q", remote, address)
+		}
+	})
 }
 
 // Nobody learns from the answer which of the two it is.
