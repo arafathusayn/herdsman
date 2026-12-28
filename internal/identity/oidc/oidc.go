@@ -1,0 +1,358 @@
+// Package oidc signs a person in with OpenID Connect: the authorization code flow
+// with PKCE and a listener on this machine (RFC 8252, RFC 7636, OpenID Connect
+// Core 3.1). It knows no provider by name.
+package oidc
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/arafathusayn/herdsman/internal/identity"
+)
+
+const (
+	maxAnswer = 1 << 20
+	// wait is how long a person has in the browser.
+	wait = 5 * time.Minute
+)
+
+// Provider is one provider and one client of it.
+type Provider struct {
+	Issuer   string
+	ClientID string
+	// Required are claims that a person must have with exactly these values.
+	Required map[string]string
+	// Secret is the client's, for a provider that demands one. It is asked only
+	// when the provider refuses without it.
+	Secret func(ctx context.Context) (string, error)
+	Now    func() time.Time
+	HTTP   *http.Client // nil for one of its own
+}
+
+type discovery struct {
+	Issuer        string   `json:"issuer"`
+	Authorization string   `json:"authorization_endpoint"`
+	Token         string   `json:"token_endpoint"`
+	Keys          string   `json:"jwks_uri"`
+	Revocation    string   `json:"revocation_endpoint"`
+	Scopes        []string `json:"scopes_supported"`
+}
+
+// SignIn implements identity.Provider.
+func (p *Provider) SignIn(ctx context.Context, show func(string)) (identity.Tokens, error) {
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	d, err := p.discover(ctx)
+	if err != nil {
+		return identity.Tokens{}, err
+	}
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return identity.Tokens{}, errors.New("no port could be opened on this machine for the browser's answer")
+	}
+	state, nonce, verifier := random(), random(), random()
+	back := answers{host: ln.Addr().String(), state: state, issuer: d.Issuer, got: make(chan answer, 1)}
+	server := &http.Server{Handler: &back, ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 32 << 10}
+	go func() { _ = server.Serve(ln) }()
+	defer func() {
+		// The browser gets its page before the listener is gone.
+		end, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		_ = server.Shutdown(end)
+		_ = server.Close()
+	}()
+	redirect := "http://" + back.host + "/callback"
+	sum := sha256.Sum256([]byte(verifier))
+	q := url.Values{
+		"response_type": {"code"}, "client_id": {p.ClientID}, "redirect_uri": {redirect}, "scope": {"openid email"},
+		"state": {state}, "nonce": {nonce}, "code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"},
+		"prompt": {"consent"},
+	}
+	// The standard has a scope for a refresh token. Some have a parameter instead,
+	// and do not list that scope.
+	if slices.Contains(d.Scopes, "offline_access") {
+		q.Set("scope", "openid email offline_access")
+	} else {
+		q.Set("access_type", "offline")
+	}
+	show(withQuery(d.Authorization, q))
+
+	var a answer
+	select {
+	case a = <-back.got:
+	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return identity.Tokens{}, errors.New("nobody finished the sign-in in the browser in time")
+		}
+		return identity.Tokens{}, ctx.Err()
+	}
+	if a.err != nil {
+		return identity.Tokens{}, a.err
+	}
+	return p.ask(ctx, d, url.Values{"grant_type": {"authorization_code"}, "code": {a.code}, "redirect_uri": {redirect}, "code_verifier": {verifier}}, nonce)
+}
+
+// Refresh implements identity.Provider.
+func (p *Provider) Refresh(ctx context.Context, refresh string) (identity.Tokens, error) {
+	d, err := p.discover(ctx)
+	if err != nil {
+		return identity.Tokens{}, err
+	}
+	return p.ask(ctx, d, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}}, "")
+}
+
+// Revoke implements identity.Provider.
+func (p *Provider) Revoke(ctx context.Context, refresh string) error {
+	d, err := p.discover(ctx)
+	if err != nil || d.Revocation == "" {
+		return err
+	}
+	status, _, err := p.post(ctx, d.Revocation, url.Values{"token": {refresh}, "token_type_hint": {"refresh_token"}, "client_id": {p.ClientID}})
+	if err == nil && status != http.StatusOK {
+		err = fmt.Errorf("the provider answered %d to the sign-out", status)
+	}
+	return err
+}
+
+func (p *Provider) discover(ctx context.Context) (discovery, error) {
+	var d discovery
+	if err := safeAddress(p.Issuer); err != nil {
+		return d, fmt.Errorf("the provider's address: %w", err)
+	}
+	if err := p.get(ctx, strings.TrimSuffix(p.Issuer, "/")+"/.well-known/openid-configuration", &d); err != nil {
+		return d, fmt.Errorf("the provider's description: %w", err)
+	}
+	if d.Issuer != p.Issuer {
+		return d, errors.New("the provider calls itself by another address than the settings do")
+	}
+	addresses := []string{d.Authorization, d.Token, d.Keys}
+	if d.Revocation != "" {
+		addresses = append(addresses, d.Revocation)
+	}
+	for _, a := range addresses {
+		if err := safeAddress(a); err != nil {
+			return d, fmt.Errorf("an address in the provider's description: %w", err)
+		}
+	}
+	return d, nil
+}
+
+// refusal is an error answer of the token endpoint.
+type refusal struct {
+	Code        string `json:"error"`
+	Description string `json:"error_description"`
+}
+
+func (r refusal) wantsSecret() bool {
+	return r.Code == "invalid_client" || strings.Contains(strings.ToLower(r.Description), "client_secret")
+}
+
+// ask gets tokens and checks them. Without a nonce they are of a refresh.
+func (p *Provider) ask(ctx context.Context, d discovery, form url.Values, nonce string) (identity.Tokens, error) {
+	form.Set("client_id", p.ClientID)
+	status, raw, err := p.post(ctx, d.Token, form)
+	if err != nil {
+		return identity.Tokens{}, err
+	}
+	var no refusal
+	if status != http.StatusOK && json.Unmarshal(raw, &no) == nil && no.wantsSecret() && p.Secret != nil {
+		secret, err := p.Secret(ctx)
+		if err != nil {
+			return identity.Tokens{}, err
+		}
+		form.Set("client_secret", secret)
+		if status, raw, err = p.post(ctx, d.Token, form); err != nil {
+			return identity.Tokens{}, err
+		}
+	}
+	if status != http.StatusOK {
+		no = refusal{}
+		_ = json.Unmarshal(raw, &no)
+		if no.Code == "invalid_grant" && form.Get("grant_type") == "refresh_token" {
+			return identity.Tokens{}, identity.ErrEnded
+		}
+		return identity.Tokens{}, fmt.Errorf("the provider refused with %d %s", status, codeWord(no.Code))
+	}
+	var got struct {
+		ID      string `json:"id_token"`
+		Refresh string `json:"refresh_token"`
+	}
+	if json.Unmarshal(raw, &got) != nil || got.ID == "" {
+		return identity.Tokens{}, errors.New("the provider gave no ID token")
+	}
+	person, ends, err := p.check(ctx, d, got.ID, nonce)
+	if err != nil {
+		return identity.Tokens{}, err
+	}
+	return identity.Tokens{Person: person, ID: got.ID, Expires: ends, Refresh: got.Refresh}, nil
+}
+
+// An answer of the browser.
+type answer struct {
+	code string
+	err  error
+}
+
+// answers is the page that the browser comes back to.
+type answers struct {
+	host, state, issuer string
+	got                 chan answer
+}
+
+func (a *answers) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("X-Content-Type-Options", "nosniff")
+	if r.URL.Path != "/callback" || r.Method != http.MethodGet || r.Host != a.host {
+		http.Error(w, "There is nothing here.", http.StatusNotFound)
+		return
+	}
+	q := r.URL.Query()
+	// Another program or page can call this address too. Only an answer to our own
+	// question ends the wait.
+	if len(q["state"]) != 1 || subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(a.state)) != 1 {
+		http.Error(w, "This is not the answer to a sign-in of herdsman.", http.StatusBadRequest)
+		return
+	}
+	var got answer
+	switch iss, has := q["iss"]; {
+	case has && (len(iss) != 1 || iss[0] != a.issuer):
+		got.err = errors.New("another provider answered the browser")
+	case q.Has("error"):
+		got.err = fmt.Errorf("the provider did not sign you in: %s", codeWord(q.Get("error")))
+	case len(q["code"]) != 1 || q.Get("code") == "":
+		got.err = errors.New("the browser's answer has no code")
+	default:
+		got.code = q.Get("code")
+	}
+	if got.err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, "The sign-in did not work. The terminal says why.\n")
+	} else {
+		_, _ = io.WriteString(w, "Go back to the terminal. You can close this page.\n")
+	}
+	select {
+	case a.got <- got:
+	default: // The first answer counts.
+	}
+}
+
+func (p *Provider) client() *http.Client {
+	c := http.Client{Timeout: 30 * time.Second}
+	if p.HTTP != nil {
+		c = *p.HTTP
+	}
+	// A redirect would take a code or a token to an address that nobody checked.
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &c
+}
+
+func (p *Provider) get(ctx context.Context, address string, into any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return errors.New("it is not an address")
+	}
+	status, raw, err := p.do(req)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("the provider answered %d", status)
+	}
+	if json.Unmarshal(raw, into) != nil {
+		return errors.New("the provider's answer cannot be read")
+	}
+	return nil
+}
+
+func (p *Provider) post(ctx context.Context, address string, form url.Values) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, address, strings.NewReader(form.Encode()))
+	if err != nil {
+		return 0, nil, errors.New("it is not an address")
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	return p.do(req)
+}
+
+func (p *Provider) do(req *http.Request) (int, []byte, error) {
+	req.Header.Set("Accept", "application/json")
+	res, err := p.client().Do(req)
+	if err != nil {
+		if req.Context().Err() != nil {
+			return 0, nil, req.Context().Err()
+		}
+		// The error of net/http has the whole address in it.
+		if inner, ok := errors.AsType[*url.Error](err); ok {
+			err = inner.Err
+		}
+		return 0, nil, fmt.Errorf("the provider cannot be reached: %w", err)
+	}
+	defer res.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(res.Body, maxAnswer+1))
+	if err != nil || len(raw) > maxAnswer {
+		return 0, nil, errors.New("the provider's answer cannot be read")
+	}
+	return res.StatusCode, raw, nil
+}
+
+// safeAddress takes https, and http on this machine alone.
+func safeAddress(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" {
+		return errors.New("it is not a plain address")
+	}
+	if u.Scheme == "https" {
+		return nil
+	}
+	ip, err := netip.ParseAddr(u.Hostname())
+	if u.Scheme == "http" && (u.Hostname() == "localhost" || err == nil && ip.IsLoopback()) {
+		return nil
+	}
+	return errors.New("it has to begin with https")
+}
+
+func withQuery(address string, q url.Values) string {
+	u, err := url.Parse(address)
+	if err != nil {
+		return address
+	}
+	all := u.Query()
+	for k, v := range q {
+		all[k] = v
+	}
+	u.RawQuery = all.Encode()
+	return u.String()
+}
+
+var errorCode = regexp.MustCompile(`^[a-z_]{1,40}$`)
+
+// codeWord shows an error code of the provider, and nothing that is not one.
+func codeWord(s string) string {
+	if errorCode.MatchString(s) {
+		return s
+	}
+	return "an error without a name"
+}
+
+func random() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b) // It does not fail.
+	return base64.RawURLEncoding.EncodeToString(b)
+}

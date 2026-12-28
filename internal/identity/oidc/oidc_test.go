@@ -1,0 +1,301 @@
+package oidc_test
+
+import (
+	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/arafathusayn/herdsman/internal/identity"
+	"github.com/arafathusayn/herdsman/internal/identity/oidc"
+)
+
+const planted = "PLANTED"
+
+var key = sync.OnceValue(func() *rsa.PrivateKey {
+	k, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		panic(err)
+	}
+	return k
+})
+
+// provider is a provider on this machine that each test can make worse.
+type provider struct {
+	*httptest.Server
+	t         *testing.T
+	discovery map[string]any
+	header    map[string]any
+	claims    map[string]any
+	signWith  *rsa.PrivateKey
+	secret    string // demanded when it is set
+	refuse    string // an error code for the token endpoint
+	asked     url.Values
+	challenge string
+	revoked   string
+	calls     int
+}
+
+var now = time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+
+func newProvider(t *testing.T) *provider {
+	p := &provider{t: t, signWith: key(), header: map[string]any{"alg": "RS256", "kid": "k1"}}
+	mux := http.NewServeMux()
+	answer := func(w http.ResponseWriter, status int, v any) {
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(v)
+	}
+	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) { answer(w, 200, p.discovery) })
+	mux.HandleFunc("GET /keys", func(w http.ResponseWriter, _ *http.Request) {
+		answer(w, 200, map[string]any{"keys": []any{
+			map[string]any{"kty": "EC", "kid": "k1"},
+			map[string]any{"kty": "RSA", "kid": "k1", "use": "sig", "alg": "RS256",
+				"n": base64.RawURLEncoding.EncodeToString(key().N.Bytes()), "e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key().E)).Bytes())},
+		}})
+	})
+	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
+		p.calls++
+		_ = r.ParseForm()
+		p.asked = r.PostForm
+		if p.secret != "" && r.PostForm.Get("client_secret") != p.secret {
+			answer(w, 400, map[string]any{"error": "invalid_request", "error_description": "client_secret is missing."})
+			return
+		}
+		if p.refuse != "" {
+			answer(w, 400, map[string]any{"error": p.refuse, "error_description": planted})
+			return
+		}
+		if r.PostForm.Get("grant_type") == "authorization_code" {
+			sum := sha256.Sum256([]byte(r.PostForm.Get("code_verifier")))
+			if base64.RawURLEncoding.EncodeToString(sum[:]) != p.challenge {
+				answer(w, 400, map[string]any{"error": "invalid_grant"})
+				return
+			}
+		}
+		answer(w, 200, map[string]any{"id_token": p.token(), "refresh_token": "refresh-" + planted, "access_token": planted})
+	})
+	mux.HandleFunc("POST /revoke", func(_ http.ResponseWriter, r *http.Request) { p.revoked = r.PostFormValue("token") })
+	p.Server = httptest.NewServer(mux)
+	t.Cleanup(p.Close)
+	p.discovery = map[string]any{"issuer": p.URL, "authorization_endpoint": p.URL + "/authorize?x=1", "token_endpoint": p.URL + "/token",
+		"jwks_uri": p.URL + "/keys", "revocation_endpoint": p.URL + "/revoke"}
+	p.claims = map[string]any{"iss": p.URL, "sub": "42", "aud": "herdsman", "exp": now.Add(time.Hour).Unix(), "iat": now.Unix(),
+		"email": "ada@example.org", "email_verified": true, "hd": "example.org"}
+	return p
+}
+
+func (p *provider) token() string {
+	encode := func(v any) string {
+		raw, _ := json.Marshal(v)
+		return base64.RawURLEncoding.EncodeToString(raw)
+	}
+	text := encode(p.header) + "." + encode(p.claims)
+	sum := sha256.Sum256([]byte(text))
+	s, err := rsa.SignPKCS1v15(rand.Reader, p.signWith, crypto.SHA256, sum[:])
+	if err != nil {
+		p.t.Error(err)
+	}
+	return text + "." + base64.RawURLEncoding.EncodeToString(s)
+}
+
+func (p *provider) client() *oidc.Provider {
+	return &oidc.Provider{Issuer: p.URL, ClientID: "herdsman", Required: map[string]string{"hd": "example.org"}, Now: func() time.Time { return now }}
+}
+
+func get(t *testing.T, address string) (int, string) {
+	t.Helper()
+	res, err := http.Get(address)
+	if err != nil {
+		t.Error(err)
+		return 0, ""
+	}
+	defer res.Body.Close()
+	raw, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(raw)
+}
+
+// browser agrees at the provider and comes back.
+func (p *provider) browser(address string) {
+	u, _ := url.Parse(address)
+	q := u.Query()
+	p.challenge = q.Get("code_challenge")
+	if _, fixed := p.claims["nonce"]; !fixed {
+		p.claims["nonce"] = q.Get("nonce")
+	}
+	status, page := get(p.t, q.Get("redirect_uri")+"?"+url.Values{"code": {"code-" + planted}, "state": q["state"]}.Encode())
+	if status != 200 || strings.Contains(page, planted) {
+		p.t.Errorf("the page: %d %q", status, page)
+	}
+}
+
+func TestSignIn(t *testing.T) {
+	p := newProvider(t)
+	var shown url.Values
+	got, err := p.client().SignIn(t.Context(), func(address string) {
+		u, _ := url.Parse(address)
+		shown = u.Query()
+		back := shown.Get("redirect_uri")
+		// Others who know the port cannot end the wait.
+		for _, other := range []string{back, back + "?code=x&state=wrong", back + "?error=access_denied", back + "?code=x&state=a&state=" + shown.Get("state")} {
+			if status, _ := get(t, other); status != 400 {
+				t.Errorf("%s: %d", other, status)
+			}
+		}
+		p.browser(address)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (identity.Person{Issuer: p.URL, Subject: "42", Email: "ada@example.org"}); got.Person != want || got.Refresh != "refresh-"+planted || !got.Expires.Equal(now.Add(time.Hour)) {
+		t.Errorf("%+v", got.Person)
+	}
+	if shown.Get("x") != "1" || shown.Get("code_challenge_method") != "S256" || shown.Get("scope") != "openid email" || shown.Get("access_type") != "offline" ||
+		!strings.HasPrefix(shown.Get("redirect_uri"), "http://127.0.0.1:") {
+		t.Errorf("%v", shown)
+	}
+	if p.asked.Has("client_secret") {
+		t.Error("it sent a secret that nobody asked for")
+	}
+}
+
+func TestTheScopeForARefreshToken(t *testing.T) {
+	p := newProvider(t)
+	p.discovery["scopes_supported"] = []string{"openid", "offline_access"}
+	if _, err := p.client().SignIn(t.Context(), func(a string) {
+		u, _ := url.Parse(a)
+		if u.Query().Get("scope") != "openid email offline_access" || u.Query().Has("access_type") {
+			t.Error(u.Query())
+		}
+		p.browser(a)
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestATokenThatIsNotRight(t *testing.T) {
+	other, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, worse := range map[string]func(p *provider){
+		"another key":           func(p *provider) { p.signWith = other },
+		"no signature":          func(p *provider) { p.header["alg"] = "none" },
+		"a shared key":          func(p *provider) { p.header["alg"] = "HS256" },
+		"an unknown key":        func(p *provider) { p.header["kid"] = "k2" },
+		"a critical header":     func(p *provider) { p.header["crit"] = []string{"x"} },
+		"another issuer":        func(p *provider) { p.claims["iss"] = "https://other.example" },
+		"no subject":            func(p *provider) { delete(p.claims, "sub") },
+		"another client":        func(p *provider) { p.claims["aud"] = "other" },
+		"two clients":           func(p *provider) { p.claims["aud"] = []string{"herdsman", "other"} },
+		"another party":         func(p *provider) { p.claims["azp"] = "other" },
+		"ended":                 func(p *provider) { p.claims["exp"] = now.Add(-2 * time.Minute).Unix() },
+		"no end":                func(p *provider) { delete(p.claims, "exp") },
+		"of the future":         func(p *provider) { p.claims["iat"] = now.Add(time.Hour).Unix() },
+		"another nonce":         func(p *provider) { p.claims["nonce"] = "x" },
+		"email not verified":    func(p *provider) { p.claims["email_verified"] = false },
+		"email said verified":   func(p *provider) { p.claims["email_verified"] = "true" },
+		"no email":              func(p *provider) { delete(p.claims, "email") },
+		"a personal account":    func(p *provider) { delete(p.claims, "hd") },
+		"another organisation":  func(p *provider) { p.claims["hd"] = "example.org.evil.example" },
+		"a list as a claim":     func(p *provider) { p.claims["hd"] = []string{"example.org"} },
+		"another provider":      func(p *provider) { p.discovery["issuer"] = "https://other.example" },
+		"a token over http":     func(p *provider) { p.discovery["token_endpoint"] = "http://other.example/token" },
+		"a name in the address": func(p *provider) { p.discovery["jwks_uri"] = "https://me:pw@other.example/keys" },
+	} {
+		p := newProvider(t)
+		worse(p)
+		got, err := p.client().SignIn(t.Context(), p.browser)
+		if err == nil || got != (identity.Tokens{}) || strings.Contains(err.Error(), planted) || strings.Contains(err.Error(), "ey") && strings.Contains(err.Error(), ".ey") {
+			t.Errorf("%s: %+v, %v", name, got, err)
+		}
+	}
+	for name, fine := range map[string]func(p *provider){
+		"two clients, and this one asked": func(p *provider) { p.claims["aud"], p.claims["azp"] = []string{"herdsman", "other"}, "herdsman" },
+		"clocks a little apart":           func(p *provider) { p.claims["iat"] = now.Add(30 * time.Second).Unix() },
+	} {
+		p := newProvider(t)
+		fine(p)
+		if _, err := p.client().SignIn(t.Context(), p.browser); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestTheProviderSaysNo(t *testing.T) {
+	p := newProvider(t)
+	_, err := p.client().SignIn(t.Context(), func(a string) {
+		u, _ := url.Parse(a)
+		get(t, u.Query().Get("redirect_uri")+"?"+url.Values{"error": {"access_denied"}, "state": u.Query()["state"]}.Encode())
+	})
+	if err == nil || !strings.Contains(err.Error(), "access_denied") || p.calls != 0 {
+		t.Errorf("%v", err)
+	}
+	p.refuse = "server_error"
+	if _, err := p.client().SignIn(t.Context(), p.browser); err == nil || strings.Contains(err.Error(), planted) {
+		t.Errorf("%v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	if _, err := p.client().SignIn(ctx, func(string) { cancel() }); !errors.Is(err, context.Canceled) {
+		t.Errorf("%v", err)
+	}
+}
+
+func TestASecretOnlyWhenItIsDemanded(t *testing.T) {
+	p := newProvider(t)
+	p.secret = "s3"
+	c := p.client()
+	asked := 0
+	c.Secret = func(context.Context) (string, error) { asked++; return "s3", nil }
+	if _, err := c.SignIn(t.Context(), p.browser); err != nil || asked != 1 {
+		t.Errorf("%v, asked %d times", err, asked)
+	}
+	c.Secret = nil
+	if _, err := c.SignIn(t.Context(), p.browser); err == nil {
+		t.Error("it signed in without the secret")
+	}
+}
+
+func TestRefreshAndRevoke(t *testing.T) {
+	p := newProvider(t)
+	got, err := p.client().Refresh(t.Context(), "r1")
+	if err != nil || got.Person.Subject != "42" || p.asked.Get("refresh_token") != "r1" {
+		t.Errorf("%+v, %v", got.Person, err)
+	}
+	if err := p.client().Revoke(t.Context(), "r1"); err != nil || p.revoked != "r1" {
+		t.Errorf("%q, %v", p.revoked, err)
+	}
+	p.refuse = "invalid_grant"
+	if _, err := p.client().Refresh(t.Context(), "r1"); !errors.Is(err, identity.ErrEnded) {
+		t.Errorf("%v", err)
+	}
+	p.refuse = "server_error"
+	if _, err := p.client().Refresh(t.Context(), "r1"); err == nil || errors.Is(err, identity.ErrEnded) {
+		t.Errorf("a fault of the provider ended the sign-in: %v", err)
+	}
+}
+
+func TestARedirectIsNotFollowed(t *testing.T) {
+	p := newProvider(t)
+	reached := false
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
+	defer other.Close()
+	here := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusTemporaryRedirect))
+	defer here.Close()
+	p.discovery["token_endpoint"] = here.URL
+	if _, err := p.client().SignIn(t.Context(), p.browser); err == nil || reached {
+		t.Errorf("%v, reached: %v", err, reached)
+	}
+}
