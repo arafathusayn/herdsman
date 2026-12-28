@@ -1022,3 +1022,66 @@ func TestTwoSendersShareTheHistorySafely(t *testing.T) {
 	close(goOn)
 	<-seen
 }
+
+// The step that a sign-in finds under way can use it already. One that fails after
+// that is not tried again at once.
+func TestASignInGivesOneRoundOfRequests(t *testing.T) {
+	w := newWorld(t)
+	asked, token, goOn := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var held atomic.Bool
+	c := startCollector(t, func(rw http.ResponseWriter, _ got) {
+		if held.CompareAndSwap(false, true) {
+			close(asked)
+			<-goOn
+		}
+		rw.WriteHeader(http.StatusUnauthorized)
+	})
+	at := send.Name{Org: "acme", Endpoint: c.URL}
+	w.signIn("acme", "ada")
+	w.put(at, "a")
+	w.keep(at)
+	<-asked
+	during := sync.OnceFunc(func() { close(token); <-goOn })
+	w.signIns["acme"].set(func(s *signIn) { s.during = during })
+	w.senders.Interrupt("acme")
+	<-token
+	w.senders.Resume("acme")
+	close(goOn)
+	between(t, w.clock.next(t), time.Hour, 2*time.Hour)
+	select {
+	case again := <-w.clock.waits:
+		t.Errorf("it tried again and waits %v", again.long)
+	case <-time.After(200 * time.Millisecond):
+	}
+	wantRequests(t, c, "ada-0 a", "ada-0 a", "ada-1 a")
+}
+
+// A sign-in during the one request of a sender that stopped gives it a full start: an
+// address that is only busy then is asked again soon.
+func TestASignInDuringAProbeIsAFullStart(t *testing.T) {
+	w := newWorld(t)
+	asked, goOn := make(chan struct{}), make(chan struct{})
+	var requests atomic.Int64
+	c := startCollector(t, func(rw http.ResponseWriter, _ got) {
+		switch requests.Add(1) {
+		case 1:
+			rw.WriteHeader(http.StatusForbidden)
+		case 2:
+			close(asked)
+			<-goOn
+		default:
+			rw.WriteHeader(http.StatusServiceUnavailable)
+		}
+	})
+	defer close(goOn)
+	at := send.Name{Org: "acme", Endpoint: c.URL}
+	w.signIn("acme", "ada")
+	w.put(at, "a")
+	w.keep(at)
+	stopped := w.clock.next(t)
+	between(t, stopped, time.Hour, 2*time.Hour)
+	w.clock.pass(stopped)
+	<-asked
+	w.senders.Resume("acme")
+	between(t, w.clock.next(t), time.Second, time.Minute)
+}

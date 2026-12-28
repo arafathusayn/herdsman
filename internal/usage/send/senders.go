@@ -86,9 +86,14 @@ func (g *Senders) Keep(names map[Name]usage.Person, open func(Name) (Ports, erro
 func (g *Senders) Interrupt(org string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.each(org, (*sender).interrupt)
+}
+
+// each calls do for every sender of an organisation. The caller has the lock.
+func (g *Senders) each(org string, do func(*sender)) {
 	for name, s := range g.senders {
 		if name.Org == org {
-			s.interrupt()
+			do(s)
 		}
 	}
 }
@@ -104,28 +109,22 @@ func (g *Senders) History(name Name, who usage.Person) History {
 	return History{}
 }
 
-// Forget drops what is remembered of an organisation's reports, as after a sign-out.
+// Forget is Interrupt after a sign-out: what is remembered of the organisation's
+// reports goes too.
 func (g *Senders) Forget(org string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.each(org, (*sender).interrupt)
 	maps.DeleteFunc(g.past, func(name Name, _ *history) bool { return name.Org == org })
 }
 
-// Resume lets the senders of an organisation that stopped try again at once, as
-// after a sign-in. It comes before the Keep that follows the sign-in: a sender that
-// begins then needs no other start.
+// Resume is Interrupt after a sign-in: the senders of the organisation that stopped
+// try again at once. It comes before the Keep that follows the sign-in: a sender
+// that begins then needs no other start.
 func (g *Senders) Resume(org string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for name, s := range g.senders {
-		if name.Org != org {
-			continue
-		}
-		select {
-		case s.resume <- struct{}{}:
-		default:
-		}
-	}
+	g.each(org, (*sender).wake)
 }
 
 // States returns how each address does, by organisation and address.

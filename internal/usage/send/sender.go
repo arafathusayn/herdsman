@@ -48,7 +48,7 @@ func (e *laterError) Error() string {
 	return fmt.Sprintf("the address cannot take reports now (status %d)", e.status)
 }
 
-// sender empties one queue. Only its own goroutine uses size.
+// sender empties one queue. Only its own goroutine uses size and probe.
 type sender struct {
 	name  Name
 	ports Ports
@@ -59,6 +59,7 @@ type sender struct {
 	done   chan struct{}
 	resume chan struct{} // holds one Resume, so that none is lost
 	size   int           // how many events the next request may have
+	probe  bool          // the next step is the one request of a sender that stopped
 
 	mu    sync.Mutex
 	abort context.CancelFunc // of the last step
@@ -68,13 +69,8 @@ type sender struct {
 
 func (s *sender) run(ctx context.Context) {
 	failures := 0
-	probe := false // the next step is the one request of a sender that stopped
 	for ctx.Err() == nil {
-		select {
-		case <-s.resume: // It was for what the sender did before, and this step comes anyway.
-		default:
-		}
-		more, interrupted, err := s.try(ctx, probe)
+		more, interrupted, err := s.try(ctx)
 		if ctx.Err() != nil {
 			return // What went wrong is only that it had to stop.
 		}
@@ -82,8 +78,8 @@ func (s *sender) run(ctx context.Context) {
 			continue
 		}
 		_, stopped := errors.AsType[*stopError](err)
-		stopped = stopped || probe && err != nil
-		probe = false
+		stopped = stopped || s.probe && err != nil
+		s.probe = false
 		s.note(err, stopped)
 		if stopped {
 			failures = 0
@@ -91,7 +87,7 @@ func (s *sender) run(ctx context.Context) {
 			case <-ctx.Done():
 			case <-s.resume:
 			case <-s.clock.After(atLeast(stoppedWait+rand.N(stoppedSpread), err)):
-				probe = true
+				s.probe = true
 			}
 			continue
 		}
@@ -114,13 +110,18 @@ func (s *sender) run(ctx context.Context) {
 }
 
 // try is a step that interrupt can end.
-func (s *sender) try(ctx context.Context, probe bool) (more, interrupted bool, err error) {
+func (s *sender) try(ctx context.Context) (more, interrupted bool, err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	s.mu.Lock()
+	select {
+	case <-s.resume: // It was for what the sender did before, and this step comes anyway.
+		s.probe = false
+	default:
+	}
 	s.abort = cancel
 	s.mu.Unlock()
-	more, err = s.step(ctx, probe)
+	more, err = s.step(ctx)
 	return more, err != nil && ctx.Err() != nil, err
 }
 
@@ -128,6 +129,20 @@ func (s *sender) try(ctx context.Context, probe bool) (more, interrupted bool, e
 func (s *sender) interrupt() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.abort != nil {
+		s.abort()
+	}
+}
+
+// wake is interrupt for a sender that can have stopped. The two are one step: a wake
+// that came later could be left over for a step that has the new sign-in already.
+func (s *sender) wake() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	select {
+	case s.resume <- struct{}{}:
+	default:
+	}
 	if s.abort != nil {
 		s.abort()
 	}
@@ -151,7 +166,7 @@ func atLeast(wait time.Duration, err error) time.Duration {
 // step sends one request with the events that wait first, and says whether to go
 // on at once. When the token is not accepted there is one more request with a new
 // one, but not for a probe.
-func (s *sender) step(ctx context.Context, probe bool) (more bool, err error) {
+func (s *sender) step(ctx context.Context) (more bool, err error) {
 	first, err := s.next(1)
 	if err != nil || len(first.Items) == 0 {
 		return false, err // Without an event nobody is asked for a token.
@@ -179,7 +194,7 @@ func (s *sender) step(ctx context.Context, probe bool) (more bool, err error) {
 		if err != nil {
 			return false, err
 		}
-		if answer.Status == http.StatusUnauthorized && refused == "" && !probe {
+		if answer.Status == http.StatusUnauthorized && refused == "" && !s.probe {
 			refused = token.Value
 			continue
 		}
