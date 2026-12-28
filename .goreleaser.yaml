@@ -23,7 +23,7 @@ builds:
   # on macOS 13 and later, as the pure-Go build did: without
   # MACOSX_DEPLOYMENT_TARGET the link takes the build host's macOS version
   # as the minimum. HERDSMAN_BUILD_TAGS is
-  # empty for a release; release-build.yml sets it to cgoprobe.
+  # empty for a release; set it to cgoprobe to check the link.
   - id: herdsman
     main: ./cmd/herdsman
     binary: herdsman

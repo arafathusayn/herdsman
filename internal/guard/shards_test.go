@@ -4,7 +4,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 )
@@ -43,7 +42,6 @@ func TestEveryPackageIsInOnePartOfTheTests(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("TEST_PART", "")
 	files := map[string]string{"go.mod": "module " + module + "\n\ngo 1.27\n", shardScript: "echo slow \"$@\" >>'" + calls + "'\n"}
 	if out, err := runMakeTarget(t, "test", files); err != nil {
 		t.Fatalf("%v\n%s", err, out)
@@ -55,41 +53,6 @@ func TestEveryPackageIsInOnePartOfTheTests(t *testing.T) {
 	if want := "slow " + strings.Join(slow, " ") + "\ntest -race -count=1 -timeout=40m " + strings.Join(want, " ") + "\n"; string(got) != want {
 		t.Errorf("make test ran\n%swant\n%s", got, want)
 	}
-
-	// CI leaves the slow part out of one job only because another runs it.
-	workflow := readRepoFile(t, ".github/workflows/tests.yml")
-	root, split := workflowJob(t, workflow, "root"), workflowJob(t, workflow, "slow-tests")
-	if !strings.Contains(root, "TEST_PART: rest") || !workflowRuns(split, "test-slow") {
-		t.Error("tests.yml does not run the slow tests in slow-tests and the others in root")
-	}
-	if a, b := matrixLine(root), matrixLine(split); a == "" || a != b {
-		t.Errorf("root runs on %q and slow-tests on %q", a, b)
-	}
-	if strings.Contains(split, " if:") || strings.Contains(split, "continue-on-error") {
-		t.Error("slow-tests can be left out or fail unnoticed")
-	}
-}
-
-// workflowJob is the text of one job.
-func workflowJob(t *testing.T, workflow, name string) string {
-	t.Helper()
-	_, job, ok := strings.Cut(workflow, "\n  "+name+":\n")
-	if !ok {
-		t.Fatalf("no job %s", name)
-	}
-	if end := regexp.MustCompile(`(?m)^  [a-z]`).FindStringIndex(job); end != nil {
-		job = job[:end[0]]
-	}
-	return job
-}
-
-func matrixLine(job string) string {
-	for line := range strings.Lines(job) {
-		if line = strings.TrimSpace(line); strings.HasPrefix(line, "os: ") {
-			return line
-		}
-	}
-	return ""
 }
 
 // A split run fails when a test fails and when a test did not run.

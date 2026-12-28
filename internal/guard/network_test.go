@@ -695,18 +695,8 @@ func TestReleaseGateReachesTheAdvisories(t *testing.T) {
 	if !seen {
 		t.Error("check-root does not run vuln")
 	}
-	for _, name := range []string{"vuln.yml", "release.yml"} {
-		if !workflowRuns(readRepoFile(t, ".github/workflows/"+name), "vuln") {
-			t.Errorf("%s does not run make vuln", name)
-		}
-	}
-}
-
-func TestWorkflowsInstallToolsBeforeChecks(t *testing.T) {
-	for _, name := range []string{"tests.yml", "vuln.yml"} {
-		if !workflowRuns(readRepoFile(t, ".github/workflows/"+name), "tools-go") {
-			t.Errorf("%s does not install the pinned Go tools", name)
-		}
+	if !workflowRuns(readRepoFile(t, ".github/workflows/release.yml"), "vuln") {
+		t.Error("release.yml does not run make vuln")
 	}
 }
 
@@ -821,9 +811,9 @@ func TestDepsVerifyFailsOnAnSDKImportOfARootOnlyDependency(t *testing.T) {
 	}
 }
 
-func TestCIRunsDepsVerify(t *testing.T) {
-	if !workflowRuns(readRepoFile(t, ".github/workflows/tests.yml"), "deps-verify") {
-		t.Error("tests.yml has no step that runs make deps-verify")
+func TestAPushRunsDepsVerify(t *testing.T) {
+	if !strings.Contains(readRepoFile(t, ".github/scripts/check-push.sh"), "'make deps-verify'") {
+		t.Error("check-push does not run make deps-verify")
 	}
 }
 
@@ -1013,20 +1003,6 @@ func TestReproducibleBuildFailsOnADifference(t *testing.T) {
 	}
 }
 
-// The job must rebuild every release target, so it needs the release's runner
-// and compilers, and must not fall back to a plain go build.
-func TestReproducibleJobUsesTheReleaseBuild(t *testing.T) {
-	workflow := readRepoFile(t, ".github/workflows/reproducible.yml")
-	for _, want := range []string{"macos-latest", "setup-zig@", "GORELEASER:", ".github/scripts/reproducible-build.sh"} {
-		if !strings.Contains(workflow, want) {
-			t.Errorf("reproducible.yml lacks %q", want)
-		}
-	}
-	if strings.Contains(workflow, "--single-target") || strings.Contains(workflow, "./cmd/herdsman") {
-		t.Error("reproducible.yml does not rebuild every release target")
-	}
-}
-
 // watchProblems returns the pins neither bot would see.
 func watchProblems(dependabot, renovate string, moduleDirs []string) []string {
 	var problems []string
@@ -1133,7 +1109,7 @@ func adrProblems(want int, files map[string]string, index string) []string {
 
 // adrRecordCount is the number of decisions recorded. A new decision raises it
 // and adds its record together.
-const adrRecordCount = 43
+const adrRecordCount = 44
 
 func TestEveryDecisionRecordIsIndexed(t *testing.T) {
 	entries, err := filepath.Glob(filepath.Join(repoRoot, "docs/adr/[0-9]*.md"))

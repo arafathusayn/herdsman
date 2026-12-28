@@ -5,7 +5,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/arafathusayn/herdsman/actions/workflows/tests.yml"><img alt="Tests" src="https://github.com/arafathusayn/herdsman/actions/workflows/tests.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="License: GPL v3" src="https://img.shields.io/badge/license-GPLv3-blue.svg"></a>
 </p>
 
@@ -393,7 +392,7 @@ make tools
 make check
 ```
 
-`make check` runs the checks of every module listed in [`MODULES.md`](MODULES.md), one after another, and fails when any fails. `make build` writes `bin/herdsman` with the app embedded and `CGO_ENABLED=1`; `make web-e2e` runs the built app and its forms in headless Chrome. The Go tests cover every `herdsman` command the skill runs (the waiter, the watchers, status, route check and log, run-check, the checkpointer, the message channel, the approval gate, and the daemon with its SQLite store), with a fake Herdr socket server and a fake `gh`. CI runs them on macOS and Linux. A pushed `v*` tag builds the release binaries on a macOS runner: the darwin ones with its clang, the Linux ones with `zig cc` against musl.
+`make check` runs the checks of every module listed in [`MODULES.md`](MODULES.md), one after another, and fails when any fails. `make build` writes `bin/herdsman` with the app embedded and `CGO_ENABLED=1`; `make web-e2e` runs the built app and its forms in headless Chrome. The Go tests cover every `herdsman` command the skill runs (the waiter, the watchers, status, route check and log, run-check, the checkpointer, the message channel, the approval gate, and the daemon with its SQLite store), with a fake Herdr socket server and a fake `gh`. GitHub runs no tests. `make hooks` makes this clone run the checks before a push, once for the same files, and `make check-push` runs them by hand. A pushed `v*` tag builds the release binaries on a macOS runner: the darwin ones with its clang, the Linux ones with `zig cc` against musl.
 
 <details>
 <summary>Try the checkpointer against a live orchestrator pane</summary>
@@ -416,7 +415,7 @@ The command reads `INTERVAL` (seconds, default 900), `LIMIT` (tokens, default 25
 
 </details>
 
-The pages in `docs/commands/`, `docs/config.md` and `docs/man/` are generated. After changing a command's help or a contract, run `make docs` and commit the result; CI fails when they differ.
+The pages in `docs/commands/`, `docs/config.md` and `docs/man/` are generated. After changing a command's help or a contract, run `make docs` and commit the result; `make check-push` fails when they differ.
 
 ## Design notes
 

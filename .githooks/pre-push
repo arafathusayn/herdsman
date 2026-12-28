@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Runs every check (make check-push) before a push, because GitHub runs none.
+# `make hooks` switches this on in a clone. The files that passed are remembered in
+# the Git folder, so the same files are not tested again, also in another commit.
+set -euo pipefail
+
+# Git gives a hook its own GIT_DIR and more. A test that runs git must not get them.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
+cd "$(git rev-parse --show-toplevel)"
+passed=$(git rev-parse --path-format=absolute --git-common-dir)/checks-passed
+
+# here says whether this folder has exactly the files of the commit. Settings that
+# hide a file do not count, because a build would still read it.
+here() {
+  local head changes
+  head=$(git rev-parse HEAD) || return 1
+  changes=$(git status --porcelain --untracked-files=all --ignore-submodules=none) || return 1
+  [[ $1 == "$head" && -z $changes ]]
+}
+
+while read -r _ commit _ _; do
+  [[ $commit =~ ^0+$ ]] && continue # It deletes a branch or a tag.
+  commit=$(git rev-parse --verify "$commit^{commit}")
+  tree=$(git rev-parse "$commit^{tree}")
+  [[ -e $passed/$tree ]] && continue
+  if ! here "$commit"; then
+    echo "pre-push: the checks have not passed on ${commit:0:12}, and it is not what this folder has. Check it out without other changes and push again." >&2
+    exit 1
+  fi
+  echo "pre-push: running every check on ${commit:0:12}; this takes some minutes" >&2
+  make check-push </dev/null >&2
+  if ! here "$commit"; then
+    echo "pre-push: this folder changed during the checks, so they do not count. Push again." >&2
+    exit 1
+  fi
+  mkdir -p "$passed"
+  : >"$passed/$tree"
+  echo "pre-push: they passed. If the server closed the connection meanwhile, push again: they do not run twice." >&2
+done

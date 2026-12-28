@@ -57,14 +57,9 @@ func TestReleaseWorkflowComparesTwoBuildsBeforePublishing(t *testing.T) {
 	)
 }
 
-func TestFuzzWorkflowIsNightly(t *testing.T) {
-	const f = ".github/workflows/fuzz.yml"
-	wantAll(t, f, repoFile(t, f), "schedule:", "cron:", "fuzz-nightly.sh", "testdata/fuzz")
-}
-
 var fuzzFunc = regexp.MustCompile(`(?m)^func (Fuzz\w+)\(`)
 
-// Parsers of hostile input carry a committed corpus, so each nightly run
+// Parsers of hostile input carry a committed corpus, so each run
 // starts from what the earlier ones found.
 func TestHostileParsersHaveCommittedCorpora(t *testing.T) {
 	for _, dir := range []string{
