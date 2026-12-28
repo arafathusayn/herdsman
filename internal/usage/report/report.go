@@ -106,10 +106,12 @@ type Report struct {
 	Unclear    []Reading // too little is known to say whether they are in Barely
 	Personal   []Use
 	Unverified int // reports of the week without a sender that the Collector checked
-	// Contradictory counts the events that came again as another fact, or without the
-	// subject that the same one has. They are left out.
+	// Contradictory counts the events that came again as another fact. They are left out.
 	Contradictory int
-	Skipped       Skipped
+	// Unidentified counts the events without a subject in a week that has events with
+	// one. They are left out, because nobody can say whether they are of the same people.
+	Unidentified int
+	Skipped      Skipped
 }
 
 // Person is somebody who used herdsman in the week: one subject, or one email when the
@@ -173,8 +175,9 @@ func Make(events Events, staff Staff, week Week, bounds Bounds) (Report, error) 
 	if err != nil {
 		return Report{}, err
 	}
-	people, facts, left := t.people()
-	r.Contradictory = left
+	var people []Person
+	var facts []*observed
+	people, facts, r.Contradictory, r.Unidentified = t.people()
 	days := map[int]map[time.Time]bool{}
 	for _, f := range facts {
 		if days[f.who] == nil {
@@ -213,8 +216,8 @@ type identity struct {
 
 // observed is what is known of one event, however often and in whatever order it came.
 type observed struct {
-	who           int                  // the place in the list of people
-	emails        map[string]time.Time // when it last came with each
+	who           int    // the place in the list of people
+	email         string // of the latest time that it came
 	last          time.Time
 	days          map[time.Time]bool
 	fact          Fact
@@ -232,17 +235,14 @@ func (t tally) add(e Event) {
 	}
 	o := t[id]
 	if o == nil {
-		o = &observed{emails: map[string]time.Time{}, days: map[time.Time]bool{}, fact: e.Fact}
+		o = &observed{days: map[time.Time]bool{}, fact: e.Fact}
 		if use, ok := e.Fact.(Tokens); ok {
 			o.tops = maps.Clone(use.Counts)
 		}
 		t[id] = o
 	}
-	if e.Time.After(o.emails[email]) {
-		o.emails[email] = e.Time
-	}
-	if e.Time.After(o.last) {
-		o.last = e.Time
+	if later(e.Time, email, o.last, o.email) {
+		o.email, o.last = email, e.Time
 	}
 	o.days[e.Time.UTC().Truncate(day)] = true
 	if !o.join(e.Fact) {
@@ -308,66 +308,50 @@ func compare(a, b map[Kind]int64, kinds ...Kind) int {
 	return 0
 }
 
-// people gives everybody in the order to show them, what they sent, and how many
-// events are left out because their copies contradict each other. Nobody's subject
-// is in the result.
-func (t tally) people() (people []Person, facts []*observed, left int) {
-	subjects := map[string]map[string]bool{} // of each email
-	checked := map[identity]bool{}           // the events with a subject, by their emails
+// later says whether the first email is the one to go by. Of two at one moment any will
+// do, as long as it is the same one in every order.
+func later(at time.Time, email string, before time.Time, other string) bool {
+	return cmp.Or(at.Compare(before), cmp.Compare(email, other)) > 0
+}
+
+// people gives everybody in the order to show them, what they sent, and how many events
+// are left out: those whose copies contradict each other, and those without a subject
+// when others have one. Nobody's subject is in the result.
+func (t tally) people() (people []Person, facts []*observed, contradictory, unidentified int) {
+	subjects := false
 	for id, o := range t {
-		if id.subject == "" {
-			continue
-		}
-		for email := range o.emails {
-			if subjects[email] == nil {
-				subjects[email] = map[string]bool{}
-			}
-			subjects[email][id.subject] = true
-			checked[identity{sender{email: email}, id.id}] = true
-		}
+		subjects = subjects || id.subject != "" && !o.contradictory
 	}
-	sent, latest := map[sender][]*observed{}, map[sender]map[string]time.Time{}
+	sent, latest := map[sender][]*observed{}, map[sender]*observed{}
 	for id, o := range t {
-		// A copy without the subject says less than the one with it, and cannot change it.
-		if o.contradictory || checked[id] {
-			left++
-			continue
-		}
 		who := id.sender
-		if who.subject == "" && len(subjects[who.email]) == 1 {
-			for subject := range subjects[who.email] { // Nobody else has the address.
-				who = sender{subject: subject}
+		switch {
+		case o.contradictory:
+			contradictory++
+		case subjects && who.subject == "":
+			unidentified++
+		default:
+			sent[who] = append(sent[who], o)
+			if l := latest[who]; l == nil || later(o.last, o.email, l.last, l.email) {
+				latest[who] = o
 			}
 		}
-		if latest[who] == nil {
-			latest[who] = map[string]time.Time{}
-		}
-		for email, at := range o.emails {
-			if at.After(latest[who][email]) {
-				latest[who][email] = at
-			}
-		}
-		sent[who] = append(sent[who], o)
 	}
-	emails, using := map[sender]string{}, map[string]int{}
-	for who, times := range latest {
-		// Of two emails at one moment any will do, as long as it is the same each time.
-		emails[who] = slices.MaxFunc(slices.Collect(maps.Keys(times)), func(a, b string) int {
-			return cmp.Or(times[a].Compare(times[b]), cmp.Compare(a, b))
-		})
-		using[emails[who]]++
+	using := map[string]int{}
+	for _, o := range latest {
+		using[o.email]++
 	}
 	order := slices.SortedFunc(maps.Keys(sent), func(a, b sender) int {
-		return cmp.Or(cmp.Compare(emails[a], emails[b]), cmp.Compare(a.subject, b.subject))
+		return cmp.Or(cmp.Compare(latest[a].email, latest[b].email), cmp.Compare(a.subject, b.subject))
 	})
 	for i, who := range order {
-		people = append(people, Person{Email: emails[who], Shared: using[emails[who]] > 1})
+		people = append(people, Person{Email: latest[who].email, Shared: using[latest[who].email] > 1})
 		for _, o := range sent[who] {
 			o.who = i
 		}
 		facts = append(facts, sent[who]...)
 	}
-	return people, facts, left
+	return people, facts, contradictory, unidentified
 }
 
 // account is what a person has with one service.

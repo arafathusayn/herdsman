@@ -28,5 +28,5 @@
     {"email": "ada@example.org", "shared_address": false, "service": "codex", "total": 3000, "input": 2600, "output": 400, "cache_read": 1500, "cache_write": null, "complete": false},
     {"email": "eve@example.org", "shared_address": false, "service": "antigravity", "total": 70, "input": 50, "output": 20, "cache_read": null, "cache_write": null, "complete": true}
   ],
-  "not_counted": {"unverified": 1, "unreadable_lines": 1, "unreadable_reports": 0, "contradictory_reports": 0, "other_records": 1}
+  "not_counted": {"unverified": 1, "unreadable_lines": 1, "unreadable_reports": 0, "contradictory_reports": 0, "reports_without_subject": 0, "other_records": 1}
 }

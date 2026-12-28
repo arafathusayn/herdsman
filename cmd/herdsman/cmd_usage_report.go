@@ -33,7 +33,8 @@ proof about a person. Nobody can report under the name of somebody else as long
 as the Collector checks each sign-in: a person is the verified.email that the
 Collector adds. Any other name in a report is ignored. When it also adds the
 verified.subject, that tells people with the same address apart, and their rows say
-that the address is used by more than one account.
+that the address is used by more than one account. In a week in which some
+reports have it, those without it are left out and counted.
 
   --events <file>      the Collector's file, in JSON with one object on each line
   --staff <file.csv>   the staff list, with a column named email
@@ -219,6 +220,7 @@ func writeUsageReport(stdout io.Writer, r report.Report) error {
 		{r.Skipped.Lines, "line that cannot be read", "lines that cannot be read"},
 		{r.Skipped.Reports, "report that cannot be read", "reports that cannot be read"},
 		{r.Contradictory, "report that came again with other facts", "reports that came again with other facts"},
+		{r.Unidentified, "report without the account's identifier that others of this week have", "reports without the account's identifier that others of this week have"},
 		{r.Skipped.Others, "log record of another program", "log records of other programs"},
 	} {
 		if l.n > 0 {
@@ -391,6 +393,7 @@ type (
 		Lines      int `json:"unreadable_lines"`
 		Reports    int `json:"unreadable_reports"`
 		Contradict int `json:"contradictory_reports"`
+		NoSubject  int `json:"reports_without_subject"`
 		Others     int `json:"other_records"`
 	}
 )
@@ -400,7 +403,7 @@ func writeUsageReportJSON(stdout io.Writer, r report.Report) error {
 		Schema: costSchema{Version: "1.0.0"}, Week: r.Week.String(), From: r.Week.Start(), To: r.Week.End(),
 		Near: r.Bounds.Near, Low: r.Bounds.Low, Staff: r.Staff, Seen: []usagePersonJSON{}, NotSeen: append([]string{}, r.NotSeen...),
 		Close: readingsJSON(r.Close), Barely: readingsJSON(r.Barely), Unclear: readingsJSON(r.Unclear), Personal: []usageTokensJSON{},
-		NotCounted: usageReportSkippedJSON{r.Unverified, r.Skipped.Lines, r.Skipped.Reports, r.Contradictory, r.Skipped.Others},
+		NotCounted: usageReportSkippedJSON{r.Unverified, r.Skipped.Lines, r.Skipped.Reports, r.Contradictory, r.Unidentified, r.Skipped.Others},
 	}
 	for _, p := range r.Seen {
 		out.Seen = append(out.Seen, usagePersonJSON{p.Email, p.Shared, p.Days, p.OnStaff})

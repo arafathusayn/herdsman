@@ -203,3 +203,19 @@ func TestUsageReportMarksAnAddressOfTwoPeople(t *testing.T) {
 		t.Error(out)
 	}
 }
+
+func TestUsageReportCountsWhatHasNoSubject(t *testing.T) {
+	lines, err := os.ReadFile(usageReportData + "/events.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := strings.SplitAfter(string(lines), "\n")
+	bare := strings.ReplaceAll(list[2], `{"key":"verified.subject","value":{"stringValue":"sub-ada"}}`, `{"key":"x","value":{"stringValue":"y"}}`)
+	args := usageReportFiles(t, bare+list[7], "email\nada@example.org\n")
+	if out, _, code := call(t, args...); code != 0 || !strings.Contains(out, "  1 report without the account's identifier that others of this week have\n") || strings.Contains(out, "85%") {
+		t.Errorf("%d\n%s", code, out)
+	}
+	if out, _, _ := call(t, append(args, "--json")...); !strings.Contains(out, `"reports_without_subject": 1`) {
+		t.Error(out)
+	}
+}

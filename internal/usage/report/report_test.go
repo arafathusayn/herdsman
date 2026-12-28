@@ -353,9 +353,9 @@ func TestAPersonWithANewEmailIsCountedOnce(t *testing.T) {
 		}
 	})
 	// Whoever copies the id of another person's event hides nothing.
-	copied := []Event{renamed(total(5), "s1", "ada@example.org", "2026-12-23 09:00"), renamed(total(9), "s2", "mallory@example.org", "2026-12-23 10:00"), renamed(total(7), "", "ada@example.org", "2026-12-23 10:00"), renamed(total(8), "", "s1", "2026-12-23 10:00")}
+	copied := []Event{renamed(total(5), "s1", "ada@example.org", "2026-12-23 09:00"), renamed(total(9), "s2", "mallory@example.org", "2026-12-23 10:00")}
 	eachOrder(t, copied, func(r Report) {
-		if len(r.Personal) != 3 || r.Personal[0].Counts[Total] != 5 || r.Personal[1].Counts[Total] != 9 || r.Personal[2].Counts[Total] != 8 || r.Contradictory != 1 {
+		if len(r.Personal) != 2 || r.Personal[0].Counts[Total] != 5 || r.Personal[1].Counts[Total] != 9 {
 			t.Fatalf("%+v", r.Personal)
 		}
 	})
@@ -417,31 +417,32 @@ func TestAnAddressOfTwoPeopleIsNotOnePerson(t *testing.T) {
 	})
 }
 
-func TestACopyWithoutASubjectChangesNothing(t *testing.T) {
-	const ada = "ada@example.org"
-	verified := tokensOf("1", "s1", ada, "2026-12-23 11:00", true, map[Kind]int64{Total: 2500})
-	for name, bare := range map[string]Event{
-		"lower":           tokensOf("1", "", ada, "2026-12-23 09:00", true, map[Kind]int64{Total: 1000}),
-		"higher":          tokensOf("1", "", "ADA@example.org", "2026-12-23 12:00", false, map[Kind]int64{Total: 9000}),
-		"on another day":  tokensOf("1", "", ada, "2026-12-25 12:00", true, map[Kind]int64{Total: 1}),
-		"as another fact": {ID: "1", Email: ada, Time: at("2026-12-23 09:00"), Fact: Active{}},
+// Without a subject nobody can say whose an address was, so such events do not count
+// as soon as the Collector gives subjects in the same week.
+func TestEventsWithoutASubjectDoNotMixWithOthers(t *testing.T) {
+	const ada, moved = "ada@example.org", "new@example.org"
+	near := renamed(resetting("2026-12-22 13:00", "2026-12-22 15:00:00", 85), "s1", ada, "2026-12-22 13:00")
+	for name, events := range map[string][]Event{
+		"the same event under a former address": {near, tokensOf("1", "", ada, "2026-12-23 09:00", true, map[Kind]int64{Total: 1000}), tokensOf("1", "s1", moved, "2026-12-23 11:00", true, map[Kind]int64{Total: 2500})},
+		"a later one from a former address":     {near, tokensOf("1", "s1", moved, "2026-12-23 09:00", true, map[Kind]int64{Total: 2500}), tokensOf("2", "", ada, "2026-12-23 11:00", true, map[Kind]int64{Total: 1000})},
 	} {
-		eachOrder(t, []Event{verified, bare}, func(r Report) {
-			if len(r.Personal) != 1 || r.Personal[0].Counts[Total] != 2500 || !r.Personal[0].Complete || r.Contradictory != 1 || !slices.Equal(r.Seen, []Person{{ada, 1, true, false}}) {
+		eachOrder(t, events, func(r Report) {
+			if !slices.Equal(r.Seen, []Person{{moved, 2, false, false}}) || !slices.Equal(r.NotSeen, []string{ada}) || len(r.Close) != 1 || r.Close[0].Email != moved {
+				t.Fatalf("%s: %+v", name, r)
+			}
+			if len(r.Personal) != 1 || r.Personal[0].Counts[Total] != 2500 || !r.Personal[0].Complete || r.Unidentified != 1 || r.Contradictory != 0 {
 				t.Fatalf("%s: %+v", name, r)
 			}
 		})
 	}
-	// Another event without a subject is the same person's, as long as only one has the
-	// address. With two of them nobody can say whose it is.
-	other := tokensOf("2", "", ada, "2026-12-23 09:00", true, map[Kind]int64{Total: 7})
-	eachOrder(t, []Event{verified, other}, func(r Report) {
-		if len(r.Seen) != 1 || r.Seen[0].Shared || len(r.Personal) != 1 || r.Personal[0].Counts[Total] != 2507 || r.Contradictory != 0 {
-			t.Fatalf("%+v", r)
-		}
-	})
-	eachOrder(t, []Event{verified, other, tokensOf("3", "s2", ada, "2026-12-23 09:00", true, map[Kind]int64{Total: 1})}, func(r Report) {
-		if len(r.Seen) != 3 || !r.Seen[0].Shared || len(r.Personal) != 3 {
+	// What does not count itself gives no subject: a contradiction, another week and a
+	// sender without an email.
+	bare := tokensOf("1", "", ada, "2026-12-23 09:00", true, map[Kind]int64{Total: 7})
+	eachOrder(t, []Event{
+		bare, renamed(limit(ada, "2026-12-24 01:00", "2026-12-25 00:00", 90), "s1", ada, "2026-12-24 01:00"), renamed(limit(ada, "2026-12-24 01:00", "2026-12-25 00:00", 9), "s1", ada, "2026-12-24 01:00"),
+		tokensOf("2", "s1", ada, "2026-12-01 09:00", true, nil), tokensOf("3", "s1", "", "2026-12-23 09:00", true, nil),
+	}, func(r Report) {
+		if len(r.Personal) != 1 || r.Personal[0].Counts[Total] != 7 || r.Unidentified != 0 || r.Contradictory != 1 || r.Unverified != 1 {
 			t.Fatalf("%+v", r)
 		}
 	})
