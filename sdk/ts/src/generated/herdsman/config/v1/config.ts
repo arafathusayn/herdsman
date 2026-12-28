@@ -573,6 +573,10 @@ export interface Usage {
   /**
    * The services whose use is reported: "claude", "codex" and "antigravity".
    * None unless listed.
+   * A session of theirs that herdsman starts on herdr-core sends its numbers to
+   * the receiver on this machine. Codex has one place for its metrics, so OpenAI
+   * gets none from such a session. One that already has telemetry settings of its
+   * own keeps them and does not report.
    */
   services?: string[];
   /**

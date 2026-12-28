@@ -2386,6 +2386,10 @@ type Usage struct {
 	Endpoint *string `protobuf:"bytes,2,opt,name=endpoint,proto3,oneof" json:"endpoint,omitempty"`
 	// The services whose use is reported: "claude", "codex" and "antigravity".
 	// None unless listed.
+	// A session of theirs that herdsman starts on herdr-core sends its numbers to
+	// the receiver on this machine. Codex has one place for its metrics, so OpenAI
+	// gets none from such a session. One that already has telemetry settings of its
+	// own keeps them and does not report.
 	Services []string `protobuf:"bytes,3,rep,name=services,proto3" json:"services,omitempty"`
 	// The accounts that belong to the organisation, as "claude:<organisation id>".
 	// Any other account counts as personal.

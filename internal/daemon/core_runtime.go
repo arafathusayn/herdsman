@@ -211,6 +211,7 @@ func (c *coreRuntime) launchRegistrar() (*core.Registrar, error) {
 	if c.cfg.Peer != nil {
 		reg.Peer = c.cfg.Peer
 	}
+	reg.Reporting, reg.Report = c.d.usageReporting, c.d.reportUsage
 	c.registrar = reg
 	c.d.bg.Add(1)
 	go func() {
@@ -439,7 +440,15 @@ func (s storeRecords) Put(_ context.Context, e runtime.Execution) (runtime.Execu
 	if err != nil {
 		return runtime.Execution{}, err
 	}
-	return executionOf(got), nil
+	// Every end is written here, a stop by herdsman too.
+	e = executionOf(got)
+	if ended(e) {
+		s.d.usage.end(e.ID)
+	}
+	if over(e) {
+		_ = os.Remove(s.d.usageFile(e.ID))
+	}
+	return e, nil
 }
 
 // ByIntent implements core.Records.

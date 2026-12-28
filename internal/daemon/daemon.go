@@ -456,6 +456,7 @@ func (d *Daemon) Start() (err error) {
 	if err := d.listenWorker(); err != nil {
 		return err
 	}
+	d.sweepUsageFiles()
 	d.checkUsage()
 	return nil
 }
