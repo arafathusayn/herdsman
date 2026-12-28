@@ -1484,7 +1484,7 @@ type ListMyRepositoriesResponse struct {
 	Repositories []*ProjectRepository   `protobuf:"bytes,1,rep,name=repositories,proto3" json:"repositories,omitempty"`
 	// Empty on the last page.
 	NextPageToken string `protobuf:"bytes,2,opt,name=next_page_token,json=nextPageToken,proto3" json:"next_page_token,omitempty"`
-	// The server's time of this answer, in milliseconds since 1970, for ComputerClock.
+	// The server's time of this answer, in milliseconds since 1970, for ClockSample.
 	ServerTimeMs  int64 `protobuf:"varint,3,opt,name=server_time_ms,json=serverTimeMs,proto3" json:"server_time_ms,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

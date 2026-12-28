@@ -156,44 +156,50 @@ message SendProjectRecordsResponse {
   repeated RecordVerdict verdicts = 1;
 }
 
-// ProjectRecord is a snapshot of the tokens of one series. The fields up to
-// link_generation name the series, together with the person and the computer of the
-// session that sent it. Its numbers only grow, and the largest whole snapshot counts.
-// Nothing here names a repository that the Cloud did not name first.
+// ProjectRecord is a snapshot of the tokens of one series. The fields up to run_id name
+// the series, together with the person and the computer of the session that sent it. Its
+// numbers only grow, and the largest whole snapshot counts. Nothing here names a
+// repository that the Cloud did not name first.
 message ProjectRecord {
   // Names the session of the AI tool. It is an id, and never a title or a path.
   string session_id = 1;
   string service = 2;
   // Empty when not known.
   string model = 3;
-  // The day of the work in UTC by the computer's clock, as "2026-12-29".
+  // The day of the work in UTC, as "2026-12-29": that of the sample's time plus
+  // first_work_ms, and also plus last_work_ms.
   string day = 4;
   string project_id = 5;
   int64 membership_generation = 6;
   string repository_id = 7;
   int64 link_generation = 8;
+  // The computer's random name for one unbroken run of its clock. See ClockSample.
+  string run_id = 9;
   // Never changes within a series.
-  Account account = 9;
-  TokenCounts tokens = 10;
+  Account account = 10;
+  // Never changes within a run.
+  ClockSample sample = 11;
+  TokenCounts tokens = 12;
   // False when something is known to be missing.
-  bool complete = 11;
-  // The first and the last work in the snapshot, by the computer's clock, in
-  // milliseconds since 1970. The first is rounded down and the last up.
-  int64 first_work_at_ms = 12;
-  int64 last_work_at_ms = 13;
-  ComputerClock clock = 14;
+  bool complete = 13;
+  // The first and the last work in the snapshot, in milliseconds since the answer of the
+  // sample arrived. The first is rounded down and the last up.
+  int64 first_work_ms = 14;
+  int64 last_work_ms = 15;
 }
 
-// ComputerClock compares the computer's clock with the Cloud's at one answer: the
-// ListMyRepositories that told of the membership and the link, or a later one. All are
-// milliseconds since 1970.
-message ComputerClock {
-  // The computer's time before it asked, rounded down.
-  int64 sent_at_ms = 1;
-  // The computer's time after the answer, rounded up.
-  int64 received_at_ms = 2;
+// ClockSample ties the work of one run to the Cloud's clock, by one answer of the Cloud:
+// the ListMyRepositories that told of the membership and the link, or a later one.
+//
+// The computer measures took_ms and the times of a record with one monotonic clock. A run
+// ends when that clock may have stopped or begun anew: with the program, when the
+// computer slept, and when its calendar and its monotonic clock moved apart. The next
+// answer of the Cloud begins another run, and work in between has no record.
+message ClockSample {
   // The server_time_ms of the answer.
-  int64 server_time_ms = 3;
+  int64 server_time_ms = 1;
+  // From before the request to after the answer, rounded up. At most a minute.
+  int64 took_ms = 2;
 }
 
 enum RecordVerdict {
@@ -207,6 +213,6 @@ enum RecordVerdict {
   RECORD_VERDICT_OUTSIDE = 3;
   // The work ended more than 7 days ago.
   RECORD_VERDICT_LATE = 4;
-  // The work ended after now, so a clock was changed in between.
+  // The work ended after now, so the sample is not right.
   RECORD_VERDICT_AHEAD = 5;
 }

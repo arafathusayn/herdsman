@@ -196,7 +196,7 @@ export interface ListMyRepositoriesResponse {
    */
   nextPageToken?: string;
   /**
-   * The server's time of this answer, in milliseconds since 1970, for ComputerClock.
+   * The server's time of this answer, in milliseconds since 1970, for ClockSample.
    */
   serverTimeMs?: string;
 }

@@ -215,14 +215,14 @@ ProjectTotal
   {"projectId":"s1","uses":[{"service":"s1","account":"ACCOUNT_COMPANY","tokens":{"total":"1","input":"2","output":"3","cacheRead":"4","cacheWrite":"5"},"complete":true}],"sinceMs":"3"}
   0a02733112140a02733110011a0a0801100218032004280520011803
 SendProjectRecordsRequest
-  {"operationId":"s1","records":[{"sessionId":"s1","service":"s2","model":"s3","day":"s4","projectId":"s5","membershipGeneration":"6","repositoryId":"s7","linkGeneration":"8","account":"ACCOUNT_COMPANY","tokens":{"total":"1","input":"2","output":"3","cacheRead":"4","cacheWrite":"5"},"complete":true,"firstWorkAtMs":"12","lastWorkAtMs":"13","clock":{"sentAtMs":"1","receivedAtMs":"2","serverTimeMs":"3"}}]}
-  0a02733112380a027331120273321a027333220273342a02733530063a02733740084801520a080110021803200428055801600c680d7206080110021803
+  {"operationId":"s1","records":[{"sessionId":"s1","service":"s2","model":"s3","day":"s4","projectId":"s5","membershipGeneration":"6","repositoryId":"s7","linkGeneration":"8","runId":"s9","account":"ACCOUNT_COMPANY","sample":{"serverTimeMs":"1","tookMs":"2"},"tokens":{"total":"1","input":"2","output":"3","cacheRead":"4","cacheWrite":"5"},"complete":true,"firstWorkMs":"14","lastWorkMs":"15"}]}
+  0a027331123a0a027331120273321a027333220273342a02733530063a02733740084a02733950015a0408011002620a080110021803200428056801700e780f
 SendProjectRecordsResponse
   {"verdicts":["RECORD_VERDICT_ACCEPTED"]}
   0a0101
 ProjectRecord
-  {"sessionId":"s1","service":"s2","model":"s3","day":"s4","projectId":"s5","membershipGeneration":"6","repositoryId":"s7","linkGeneration":"8","account":"ACCOUNT_COMPANY","tokens":{"total":"1","input":"2","output":"3","cacheRead":"4","cacheWrite":"5"},"complete":true,"firstWorkAtMs":"12","lastWorkAtMs":"13","clock":{"sentAtMs":"1","receivedAtMs":"2","serverTimeMs":"3"}}
-  0a027331120273321a027333220273342a02733530063a02733740084801520a080110021803200428055801600c680d7206080110021803
-ComputerClock
-  {"sentAtMs":"1","receivedAtMs":"2","serverTimeMs":"3"}
-  080110021803
+  {"sessionId":"s1","service":"s2","model":"s3","day":"s4","projectId":"s5","membershipGeneration":"6","repositoryId":"s7","linkGeneration":"8","runId":"s9","account":"ACCOUNT_COMPANY","sample":{"serverTimeMs":"1","tookMs":"2"},"tokens":{"total":"1","input":"2","output":"3","cacheRead":"4","cacheWrite":"5"},"complete":true,"firstWorkMs":"14","lastWorkMs":"15"}
+  0a027331120273321a027333220273342a02733530063a02733740084a02733950015a0408011002620a080110021803200428056801700e780f
+ClockSample
+  {"serverTimeMs":"1","tookMs":"2"}
+  08011002

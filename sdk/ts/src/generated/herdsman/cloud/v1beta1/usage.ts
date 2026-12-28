@@ -199,10 +199,10 @@ export interface SendProjectRecordsResponse {
 }
 
 /**
- * ProjectRecord is a snapshot of the tokens of one series. The fields up to
- * link_generation name the series, together with the person and the computer of the
- * session that sent it. Its numbers only grow, and the largest whole snapshot counts.
- * Nothing here names a repository that the Cloud did not name first.
+ * ProjectRecord is a snapshot of the tokens of one series. The fields up to run_id name
+ * the series, together with the person and the computer of the session that sent it. Its
+ * numbers only grow, and the largest whole snapshot counts. Nothing here names a
+ * repository that the Cloud did not name first.
  */
 export interface ProjectRecord {
   /**
@@ -215,7 +215,8 @@ export interface ProjectRecord {
    */
   model?: string;
   /**
-   * The day of the work in UTC by the computer's clock, as "2026-12-29".
+   * The day of the work in UTC, as "2026-12-29": that of the sample's time plus
+   * first_work_ms, and also plus last_work_ms.
    */
   day?: string;
   projectId?: string;
@@ -223,41 +224,48 @@ export interface ProjectRecord {
   repositoryId?: string;
   linkGeneration?: string;
   /**
+   * The computer's random name for one unbroken run of its clock. See ClockSample.
+   */
+  runId?: string;
+  /**
    * Never changes within a series.
    */
   account?: Account;
+  /**
+   * Never changes within a run.
+   */
+  sample?: ClockSample;
   tokens?: TokenCounts;
   /**
    * False when something is known to be missing.
    */
   complete?: boolean;
   /**
-   * The first and the last work in the snapshot, by the computer's clock, in
-   * milliseconds since 1970. The first is rounded down and the last up.
+   * The first and the last work in the snapshot, in milliseconds since the answer of the
+   * sample arrived. The first is rounded down and the last up.
    */
-  firstWorkAtMs?: string;
-  lastWorkAtMs?: string;
-  clock?: ComputerClock;
+  firstWorkMs?: string;
+  lastWorkMs?: string;
 }
 
 /**
- * ComputerClock compares the computer's clock with the Cloud's at one answer: the
- * ListMyRepositories that told of the membership and the link, or a later one. All are
- * milliseconds since 1970.
+ * ClockSample ties the work of one run to the Cloud's clock, by one answer of the Cloud:
+ * the ListMyRepositories that told of the membership and the link, or a later one.
+ *
+ * The computer measures took_ms and the times of a record with one monotonic clock. A run
+ * ends when that clock may have stopped or begun anew: with the program, when the
+ * computer slept, and when its calendar and its monotonic clock moved apart. The next
+ * answer of the Cloud begins another run, and work in between has no record.
  */
-export interface ComputerClock {
-  /**
-   * The computer's time before it asked, rounded down.
-   */
-  sentAtMs?: string;
-  /**
-   * The computer's time after the answer, rounded up.
-   */
-  receivedAtMs?: string;
+export interface ClockSample {
   /**
    * The server_time_ms of the answer.
    */
   serverTimeMs?: string;
+  /**
+   * From before the request to after the answer, rounded up. At most a minute.
+   */
+  tookMs?: string;
 }
 
 /**

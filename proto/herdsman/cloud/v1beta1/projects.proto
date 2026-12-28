@@ -199,7 +199,7 @@ message ListMyRepositoriesResponse {
   repeated ProjectRepository repositories = 1;
   // Empty on the last page.
   string next_page_token = 2;
-  // The server's time of this answer, in milliseconds since 1970, for ComputerClock.
+  // The server's time of this answer, in milliseconds since 1970, for ClockSample.
   int64 server_time_ms = 3;
 }
 

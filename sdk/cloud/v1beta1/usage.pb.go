@@ -84,7 +84,7 @@ const (
 	RecordVerdict_RECORD_VERDICT_OUTSIDE RecordVerdict = 3
 	// The work ended more than 7 days ago.
 	RecordVerdict_RECORD_VERDICT_LATE RecordVerdict = 4
-	// The work ended after now, so a clock was changed in between.
+	// The work ended after now, so the sample is not right.
 	RecordVerdict_RECORD_VERDICT_AHEAD RecordVerdict = 5
 )
 
@@ -1026,10 +1026,10 @@ func (x *SendProjectRecordsResponse) GetVerdicts() []RecordVerdict {
 	return nil
 }
 
-// ProjectRecord is a snapshot of the tokens of one series. The fields up to
-// link_generation name the series, together with the person and the computer of the
-// session that sent it. Its numbers only grow, and the largest whole snapshot counts.
-// Nothing here names a repository that the Cloud did not name first.
+// ProjectRecord is a snapshot of the tokens of one series. The fields up to run_id name
+// the series, together with the person and the computer of the session that sent it. Its
+// numbers only grow, and the largest whole snapshot counts. Nothing here names a
+// repository that the Cloud did not name first.
 type ProjectRecord struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Names the session of the AI tool. It is an id, and never a title or a path.
@@ -1037,22 +1037,26 @@ type ProjectRecord struct {
 	Service   string `protobuf:"bytes,2,opt,name=service,proto3" json:"service,omitempty"`
 	// Empty when not known.
 	Model string `protobuf:"bytes,3,opt,name=model,proto3" json:"model,omitempty"`
-	// The day of the work in UTC by the computer's clock, as "2026-12-29".
+	// The day of the work in UTC, as "2026-12-29": that of the sample's time plus
+	// first_work_ms, and also plus last_work_ms.
 	Day                  string `protobuf:"bytes,4,opt,name=day,proto3" json:"day,omitempty"`
 	ProjectId            string `protobuf:"bytes,5,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
 	MembershipGeneration int64  `protobuf:"varint,6,opt,name=membership_generation,json=membershipGeneration,proto3" json:"membership_generation,omitempty"`
 	RepositoryId         string `protobuf:"bytes,7,opt,name=repository_id,json=repositoryId,proto3" json:"repository_id,omitempty"`
 	LinkGeneration       int64  `protobuf:"varint,8,opt,name=link_generation,json=linkGeneration,proto3" json:"link_generation,omitempty"`
+	// The computer's random name for one unbroken run of its clock. See ClockSample.
+	RunId string `protobuf:"bytes,9,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
 	// Never changes within a series.
-	Account Account      `protobuf:"varint,9,opt,name=account,proto3,enum=herdsman.cloud.v1beta1.Account" json:"account,omitempty"`
-	Tokens  *TokenCounts `protobuf:"bytes,10,opt,name=tokens,proto3" json:"tokens,omitempty"`
+	Account Account `protobuf:"varint,10,opt,name=account,proto3,enum=herdsman.cloud.v1beta1.Account" json:"account,omitempty"`
+	// Never changes within a run.
+	Sample *ClockSample `protobuf:"bytes,11,opt,name=sample,proto3" json:"sample,omitempty"`
+	Tokens *TokenCounts `protobuf:"bytes,12,opt,name=tokens,proto3" json:"tokens,omitempty"`
 	// False when something is known to be missing.
-	Complete bool `protobuf:"varint,11,opt,name=complete,proto3" json:"complete,omitempty"`
-	// The first and the last work in the snapshot, by the computer's clock, in
-	// milliseconds since 1970. The first is rounded down and the last up.
-	FirstWorkAtMs int64          `protobuf:"varint,12,opt,name=first_work_at_ms,json=firstWorkAtMs,proto3" json:"first_work_at_ms,omitempty"`
-	LastWorkAtMs  int64          `protobuf:"varint,13,opt,name=last_work_at_ms,json=lastWorkAtMs,proto3" json:"last_work_at_ms,omitempty"`
-	Clock         *ComputerClock `protobuf:"bytes,14,opt,name=clock,proto3" json:"clock,omitempty"`
+	Complete bool `protobuf:"varint,13,opt,name=complete,proto3" json:"complete,omitempty"`
+	// The first and the last work in the snapshot, in milliseconds since the answer of the
+	// sample arrived. The first is rounded down and the last up.
+	FirstWorkMs   int64 `protobuf:"varint,14,opt,name=first_work_ms,json=firstWorkMs,proto3" json:"first_work_ms,omitempty"`
+	LastWorkMs    int64 `protobuf:"varint,15,opt,name=last_work_ms,json=lastWorkMs,proto3" json:"last_work_ms,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1143,11 +1147,25 @@ func (x *ProjectRecord) GetLinkGeneration() int64 {
 	return 0
 }
 
+func (x *ProjectRecord) GetRunId() string {
+	if x != nil {
+		return x.RunId
+	}
+	return ""
+}
+
 func (x *ProjectRecord) GetAccount() Account {
 	if x != nil {
 		return x.Account
 	}
 	return Account_ACCOUNT_UNSPECIFIED
+}
+
+func (x *ProjectRecord) GetSample() *ClockSample {
+	if x != nil {
+		return x.Sample
+	}
+	return nil
 }
 
 func (x *ProjectRecord) GetTokens() *TokenCounts {
@@ -1164,56 +1182,51 @@ func (x *ProjectRecord) GetComplete() bool {
 	return false
 }
 
-func (x *ProjectRecord) GetFirstWorkAtMs() int64 {
+func (x *ProjectRecord) GetFirstWorkMs() int64 {
 	if x != nil {
-		return x.FirstWorkAtMs
+		return x.FirstWorkMs
 	}
 	return 0
 }
 
-func (x *ProjectRecord) GetLastWorkAtMs() int64 {
+func (x *ProjectRecord) GetLastWorkMs() int64 {
 	if x != nil {
-		return x.LastWorkAtMs
+		return x.LastWorkMs
 	}
 	return 0
 }
 
-func (x *ProjectRecord) GetClock() *ComputerClock {
-	if x != nil {
-		return x.Clock
-	}
-	return nil
-}
-
-// ComputerClock compares the computer's clock with the Cloud's at one answer: the
-// ListMyRepositories that told of the membership and the link, or a later one. All are
-// milliseconds since 1970.
-type ComputerClock struct {
+// ClockSample ties the work of one run to the Cloud's clock, by one answer of the Cloud:
+// the ListMyRepositories that told of the membership and the link, or a later one.
+//
+// The computer measures took_ms and the times of a record with one monotonic clock. A run
+// ends when that clock may have stopped or begun anew: with the program, when the
+// computer slept, and when its calendar and its monotonic clock moved apart. The next
+// answer of the Cloud begins another run, and work in between has no record.
+type ClockSample struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The computer's time before it asked, rounded down.
-	SentAtMs int64 `protobuf:"varint,1,opt,name=sent_at_ms,json=sentAtMs,proto3" json:"sent_at_ms,omitempty"`
-	// The computer's time after the answer, rounded up.
-	ReceivedAtMs int64 `protobuf:"varint,2,opt,name=received_at_ms,json=receivedAtMs,proto3" json:"received_at_ms,omitempty"`
 	// The server_time_ms of the answer.
-	ServerTimeMs  int64 `protobuf:"varint,3,opt,name=server_time_ms,json=serverTimeMs,proto3" json:"server_time_ms,omitempty"`
+	ServerTimeMs int64 `protobuf:"varint,1,opt,name=server_time_ms,json=serverTimeMs,proto3" json:"server_time_ms,omitempty"`
+	// From before the request to after the answer, rounded up. At most a minute.
+	TookMs        int64 `protobuf:"varint,2,opt,name=took_ms,json=tookMs,proto3" json:"took_ms,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *ComputerClock) Reset() {
-	*x = ComputerClock{}
+func (x *ClockSample) Reset() {
+	*x = ClockSample{}
 	mi := &file_herdsman_cloud_v1beta1_usage_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *ComputerClock) String() string {
+func (x *ClockSample) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*ComputerClock) ProtoMessage() {}
+func (*ClockSample) ProtoMessage() {}
 
-func (x *ComputerClock) ProtoReflect() protoreflect.Message {
+func (x *ClockSample) ProtoReflect() protoreflect.Message {
 	mi := &file_herdsman_cloud_v1beta1_usage_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -1225,28 +1238,21 @@ func (x *ComputerClock) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use ComputerClock.ProtoReflect.Descriptor instead.
-func (*ComputerClock) Descriptor() ([]byte, []int) {
+// Deprecated: Use ClockSample.ProtoReflect.Descriptor instead.
+func (*ClockSample) Descriptor() ([]byte, []int) {
 	return file_herdsman_cloud_v1beta1_usage_proto_rawDescGZIP(), []int{14}
 }
 
-func (x *ComputerClock) GetSentAtMs() int64 {
-	if x != nil {
-		return x.SentAtMs
-	}
-	return 0
-}
-
-func (x *ComputerClock) GetReceivedAtMs() int64 {
-	if x != nil {
-		return x.ReceivedAtMs
-	}
-	return 0
-}
-
-func (x *ComputerClock) GetServerTimeMs() int64 {
+func (x *ClockSample) GetServerTimeMs() int64 {
 	if x != nil {
 		return x.ServerTimeMs
+	}
+	return 0
+}
+
+func (x *ClockSample) GetTookMs() int64 {
+	if x != nil {
+		return x.TookMs
 	}
 	return 0
 }
@@ -1330,7 +1336,7 @@ const file_herdsman_cloud_v1beta1_usage_proto_rawDesc = "" +
 	"\foperation_id\x18\x01 \x01(\tR\voperationId\x12?\n" +
 	"\arecords\x18\x02 \x03(\v2%.herdsman.cloud.v1beta1.ProjectRecordR\arecords\"_\n" +
 	"\x1aSendProjectRecordsResponse\x12A\n" +
-	"\bverdicts\x18\x01 \x03(\x0e2%.herdsman.cloud.v1beta1.RecordVerdictR\bverdicts\"\xb3\x04\n" +
+	"\bverdicts\x18\x01 \x03(\x0e2%.herdsman.cloud.v1beta1.RecordVerdictR\bverdicts\"\xc0\x04\n" +
 	"\rProjectRecord\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x18\n" +
@@ -1341,19 +1347,19 @@ const file_herdsman_cloud_v1beta1_usage_proto_rawDesc = "" +
 	"project_id\x18\x05 \x01(\tR\tprojectId\x123\n" +
 	"\x15membership_generation\x18\x06 \x01(\x03R\x14membershipGeneration\x12#\n" +
 	"\rrepository_id\x18\a \x01(\tR\frepositoryId\x12'\n" +
-	"\x0flink_generation\x18\b \x01(\x03R\x0elinkGeneration\x129\n" +
-	"\aaccount\x18\t \x01(\x0e2\x1f.herdsman.cloud.v1beta1.AccountR\aaccount\x12;\n" +
-	"\x06tokens\x18\n" +
-	" \x01(\v2#.herdsman.cloud.v1beta1.TokenCountsR\x06tokens\x12\x1a\n" +
-	"\bcomplete\x18\v \x01(\bR\bcomplete\x12'\n" +
-	"\x10first_work_at_ms\x18\f \x01(\x03R\rfirstWorkAtMs\x12%\n" +
-	"\x0flast_work_at_ms\x18\r \x01(\x03R\flastWorkAtMs\x12;\n" +
-	"\x05clock\x18\x0e \x01(\v2%.herdsman.cloud.v1beta1.ComputerClockR\x05clock\"y\n" +
-	"\rComputerClock\x12\x1c\n" +
-	"\n" +
-	"sent_at_ms\x18\x01 \x01(\x03R\bsentAtMs\x12$\n" +
-	"\x0ereceived_at_ms\x18\x02 \x01(\x03R\freceivedAtMs\x12$\n" +
-	"\x0eserver_time_ms\x18\x03 \x01(\x03R\fserverTimeMs*M\n" +
+	"\x0flink_generation\x18\b \x01(\x03R\x0elinkGeneration\x12\x15\n" +
+	"\x06run_id\x18\t \x01(\tR\x05runId\x129\n" +
+	"\aaccount\x18\n" +
+	" \x01(\x0e2\x1f.herdsman.cloud.v1beta1.AccountR\aaccount\x12;\n" +
+	"\x06sample\x18\v \x01(\v2#.herdsman.cloud.v1beta1.ClockSampleR\x06sample\x12;\n" +
+	"\x06tokens\x18\f \x01(\v2#.herdsman.cloud.v1beta1.TokenCountsR\x06tokens\x12\x1a\n" +
+	"\bcomplete\x18\r \x01(\bR\bcomplete\x12\"\n" +
+	"\rfirst_work_ms\x18\x0e \x01(\x03R\vfirstWorkMs\x12 \n" +
+	"\flast_work_ms\x18\x0f \x01(\x03R\n" +
+	"lastWorkMs\"L\n" +
+	"\vClockSample\x12$\n" +
+	"\x0eserver_time_ms\x18\x01 \x01(\x03R\fserverTimeMs\x12\x17\n" +
+	"\atook_ms\x18\x02 \x01(\x03R\x06tookMs*M\n" +
 	"\aAccount\x12\x17\n" +
 	"\x13ACCOUNT_UNSPECIFIED\x10\x00\x12\x13\n" +
 	"\x0fACCOUNT_COMPANY\x10\x01\x12\x14\n" +
@@ -1401,7 +1407,7 @@ var file_herdsman_cloud_v1beta1_usage_proto_goTypes = []any{
 	(*SendProjectRecordsRequest)(nil),  // 13: herdsman.cloud.v1beta1.SendProjectRecordsRequest
 	(*SendProjectRecordsResponse)(nil), // 14: herdsman.cloud.v1beta1.SendProjectRecordsResponse
 	(*ProjectRecord)(nil),              // 15: herdsman.cloud.v1beta1.ProjectRecord
-	(*ComputerClock)(nil),              // 16: herdsman.cloud.v1beta1.ComputerClock
+	(*ClockSample)(nil),                // 16: herdsman.cloud.v1beta1.ClockSample
 }
 var file_herdsman_cloud_v1beta1_usage_proto_depIdxs = []int32{
 	2,  // 0: herdsman.cloud.v1beta1.ListPeopleUsageRequest.period:type_name -> herdsman.cloud.v1beta1.Period
@@ -1420,8 +1426,8 @@ var file_herdsman_cloud_v1beta1_usage_proto_depIdxs = []int32{
 	15, // 13: herdsman.cloud.v1beta1.SendProjectRecordsRequest.records:type_name -> herdsman.cloud.v1beta1.ProjectRecord
 	1,  // 14: herdsman.cloud.v1beta1.SendProjectRecordsResponse.verdicts:type_name -> herdsman.cloud.v1beta1.RecordVerdict
 	0,  // 15: herdsman.cloud.v1beta1.ProjectRecord.account:type_name -> herdsman.cloud.v1beta1.Account
-	7,  // 16: herdsman.cloud.v1beta1.ProjectRecord.tokens:type_name -> herdsman.cloud.v1beta1.TokenCounts
-	16, // 17: herdsman.cloud.v1beta1.ProjectRecord.clock:type_name -> herdsman.cloud.v1beta1.ComputerClock
+	16, // 16: herdsman.cloud.v1beta1.ProjectRecord.sample:type_name -> herdsman.cloud.v1beta1.ClockSample
+	7,  // 17: herdsman.cloud.v1beta1.ProjectRecord.tokens:type_name -> herdsman.cloud.v1beta1.TokenCounts
 	3,  // 18: herdsman.cloud.v1beta1.UsageService.ListPeopleUsage:input_type -> herdsman.cloud.v1beta1.ListPeopleUsageRequest
 	9,  // 19: herdsman.cloud.v1beta1.UsageService.ListProjectUsage:input_type -> herdsman.cloud.v1beta1.ListProjectUsageRequest
 	13, // 20: herdsman.cloud.v1beta1.UsageService.SendProjectRecords:input_type -> herdsman.cloud.v1beta1.SendProjectRecordsRequest
