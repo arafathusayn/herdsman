@@ -19,6 +19,23 @@ export interface UsageServiceStatusResponse {
   problem?: string;
   orgs?: UsageOrgStatus[];
   /**
+   * The port that receives the numbers of the agents' tools. 0 is closed.
+   */
+  receiverPort?: number;
+  /**
+   * Another program has that port.
+   */
+  portTaken?: boolean;
+  /**
+   * Names the settings that the daemon has, so that a client can see whether it reads
+   * the same ones.
+   */
+  settingsDigest?: string;
+  /**
+   * This daemon only inspects: it answers questions, and records and sends nothing.
+   */
+  inspecting?: boolean;
+  /**
    * The sessions that are not counted although their service is reported. Empty
    * while usage is not reported.
    */
@@ -76,6 +93,14 @@ export interface UsageOrgStatus {
    * empty when nobody is signed in.
    */
   revision?: string;
+  /**
+   * The sign-in is for another provider, client or claim than the settings name now.
+   */
+  otherSettings?: boolean;
+  /**
+   * The sign-in was not compared with the keychain yet, so nothing is recorded.
+   */
+  unchecked?: boolean;
 }
 
 /**
@@ -112,6 +137,15 @@ export interface UsageAddressStatus {
    * Why, the last time.
    */
   lastRefusal?: string;
+  /**
+   * Since when the report that waits longest does, in seconds since 1970. 0 is none.
+   */
+  waitingSince?: string;
+  /**
+   * What the problem is about: "sign_in", "access" or "address". Empty for no
+   * problem, and for one that needs nothing from the person.
+   */
+  fix?: string;
 }
 
 /**

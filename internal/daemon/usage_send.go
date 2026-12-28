@@ -52,8 +52,8 @@ func (d *Daemon) reportsGoTo(name send.Name) bool {
 	return there
 }
 
-// followChanges applies the settings when they are others than before, and says
-// what was read.
+// followChanges applies the settings when they are others than before, and returns
+// those that are in effect.
 func (d *Daemon) followChanges() usageRead {
 	u, read := &d.usage, d.readUsage()
 	u.mu.Lock()
@@ -63,7 +63,7 @@ func (d *Daemon) followChanges() usageRead {
 	}
 	u.mu.Unlock()
 	if !same {
-		d.followUsage(read)
+		return d.followUsage(read)
 	}
 	return read
 }

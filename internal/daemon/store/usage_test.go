@@ -230,6 +230,9 @@ func TestUsageMigrationKeepsNoOldYes(t *testing.T) {
 	}
 	c = usageStore(t, path)
 	wantConsents(t, c, "acme", "")
+	if at, err := UsageWaitingSince(c, usageAt); err != nil || time.Since(at) > time.Hour {
+		t.Errorf("the events wait since %v, %v", at, err)
+	}
 	if p, found, err := ReadUsagePerson(c, "acme"); err != nil || !found || p.SignIn == "" {
 		t.Errorf("%+v, %v, %v", p, found, err)
 	}
@@ -467,4 +470,49 @@ func TestUsageCleanups(t *testing.T) {
 		t.Fatal(err)
 	}
 	want("acme,other", "")
+}
+
+func TestTheEventThatWaitsLongestCounts(t *testing.T) {
+	c := usageStore(t, filepath.Join(dir(t), "a.db"))
+	since := func() int64 {
+		t.Helper()
+		at, err := UsageWaitingSince(c, usageAt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if at.IsZero() {
+			return 0
+		}
+		return at.Unix()
+	}
+	put := func(id, body string) {
+		t.Helper()
+		if err := PutUsageEvent(c, usageAt, id, []byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := since(); got != 0 {
+		t.Errorf("nothing waits, since %d", got)
+	}
+	before := time.Now().Unix()
+	put("a", "1")
+	put("b", "1")
+	if got := since(); got < before || got > time.Now().Unix() {
+		t.Errorf("a new event waits since %d", got)
+	}
+	mustExec(t, c, "UPDATE usage_outbox SET queued_at = 200 WHERE event_id = 'a'")
+	mustExec(t, c, "UPDATE usage_outbox SET queued_at = 100 WHERE event_id = 'b'")
+	put("b", "2")
+	if got := since(); got != 100 {
+		t.Errorf("a later one that waits longer, with a new body: %d", got)
+	}
+	mustExec(t, c, "UPDATE usage_outbox SET state = 'sent' WHERE event_id = 'b'")
+	if got := since(); got != 200 {
+		t.Errorf("one was sent: %d", got)
+	}
+	mustExec(t, c, "DELETE FROM usage_outbox WHERE event_id = 'a'")
+	put("b", "3")
+	if got := since(); got < before {
+		t.Errorf("it waits again, since %d", got)
+	}
 }

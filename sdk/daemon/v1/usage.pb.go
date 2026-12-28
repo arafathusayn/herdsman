@@ -73,9 +73,18 @@ type UsageServiceStatusResponse struct {
 	// Why nothing is recorded although it should be. Empty when nothing is wrong.
 	Problem string            `protobuf:"bytes,2,opt,name=problem,proto3" json:"problem,omitempty"`
 	Orgs    []*UsageOrgStatus `protobuf:"bytes,3,rep,name=orgs,proto3" json:"orgs,omitempty"`
+	// The port that receives the numbers of the agents' tools. 0 is closed.
+	ReceiverPort int32 `protobuf:"varint,4,opt,name=receiver_port,json=receiverPort,proto3" json:"receiver_port,omitempty"`
+	// Another program has that port.
+	PortTaken bool `protobuf:"varint,5,opt,name=port_taken,json=portTaken,proto3" json:"port_taken,omitempty"`
+	// Names the settings that the daemon has, so that a client can see whether it reads
+	// the same ones.
+	SettingsDigest string `protobuf:"bytes,6,opt,name=settings_digest,json=settingsDigest,proto3" json:"settings_digest,omitempty"`
+	// This daemon only inspects: it answers questions, and records and sends nothing.
+	Inspecting bool `protobuf:"varint,7,opt,name=inspecting,proto3" json:"inspecting,omitempty"`
 	// The sessions that are not counted although their service is reported. Empty
 	// while usage is not reported.
-	NotCounted    []*UsageUncounted `protobuf:"bytes,4,rep,name=not_counted,json=notCounted,proto3" json:"not_counted,omitempty"`
+	NotCounted    []*UsageUncounted `protobuf:"bytes,8,rep,name=not_counted,json=notCounted,proto3" json:"not_counted,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -129,6 +138,34 @@ func (x *UsageServiceStatusResponse) GetOrgs() []*UsageOrgStatus {
 		return x.Orgs
 	}
 	return nil
+}
+
+func (x *UsageServiceStatusResponse) GetReceiverPort() int32 {
+	if x != nil {
+		return x.ReceiverPort
+	}
+	return 0
+}
+
+func (x *UsageServiceStatusResponse) GetPortTaken() bool {
+	if x != nil {
+		return x.PortTaken
+	}
+	return false
+}
+
+func (x *UsageServiceStatusResponse) GetSettingsDigest() string {
+	if x != nil {
+		return x.SettingsDigest
+	}
+	return ""
+}
+
+func (x *UsageServiceStatusResponse) GetInspecting() bool {
+	if x != nil {
+		return x.Inspecting
+	}
+	return false
 }
 
 func (x *UsageServiceStatusResponse) GetNotCounted() []*UsageUncounted {
@@ -223,7 +260,11 @@ type UsageOrgStatus struct {
 	PersonalUnconfirmed []string `protobuf:"bytes,8,rep,name=personal_unconfirmed,json=personalUnconfirmed,proto3" json:"personal_unconfirmed,omitempty"`
 	// Names the sign-in and the addresses, for UsageServiceSetPersonalRequest. It is
 	// empty when nobody is signed in.
-	Revision      string `protobuf:"bytes,9,opt,name=revision,proto3" json:"revision,omitempty"`
+	Revision string `protobuf:"bytes,9,opt,name=revision,proto3" json:"revision,omitempty"`
+	// The sign-in is for another provider, client or claim than the settings name now.
+	OtherSettings bool `protobuf:"varint,10,opt,name=other_settings,json=otherSettings,proto3" json:"other_settings,omitempty"`
+	// The sign-in was not compared with the keychain yet, so nothing is recorded.
+	Unchecked     bool `protobuf:"varint,11,opt,name=unchecked,proto3" json:"unchecked,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -321,6 +362,20 @@ func (x *UsageOrgStatus) GetRevision() string {
 	return ""
 }
 
+func (x *UsageOrgStatus) GetOtherSettings() bool {
+	if x != nil {
+		return x.OtherSettings
+	}
+	return false
+}
+
+func (x *UsageOrgStatus) GetUnchecked() bool {
+	if x != nil {
+		return x.Unchecked
+	}
+	return false
+}
+
 // UsageAddressStatus is how the reports to one address go.
 type UsageAddressStatus struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
@@ -339,7 +394,12 @@ type UsageAddressStatus struct {
 	// How many of the person's reports the address turned down since then.
 	Refused int64 `protobuf:"varint,7,opt,name=refused,proto3" json:"refused,omitempty"`
 	// Why, the last time.
-	LastRefusal   string `protobuf:"bytes,8,opt,name=last_refusal,json=lastRefusal,proto3" json:"last_refusal,omitempty"`
+	LastRefusal string `protobuf:"bytes,8,opt,name=last_refusal,json=lastRefusal,proto3" json:"last_refusal,omitempty"`
+	// Since when the report that waits longest does, in seconds since 1970. 0 is none.
+	WaitingSince int64 `protobuf:"varint,9,opt,name=waiting_since,json=waitingSince,proto3" json:"waiting_since,omitempty"`
+	// What the problem is about: "sign_in", "access" or "address". Empty for no
+	// problem, and for one that needs nothing from the person.
+	Fix           string `protobuf:"bytes,10,opt,name=fix,proto3" json:"fix,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -426,6 +486,20 @@ func (x *UsageAddressStatus) GetRefused() int64 {
 func (x *UsageAddressStatus) GetLastRefusal() string {
 	if x != nil {
 		return x.LastRefusal
+	}
+	return ""
+}
+
+func (x *UsageAddressStatus) GetWaitingSince() int64 {
+	if x != nil {
+		return x.WaitingSince
+	}
+	return 0
+}
+
+func (x *UsageAddressStatus) GetFix() string {
+	if x != nil {
+		return x.Fix
 	}
 	return ""
 }
@@ -836,17 +910,24 @@ const file_herdsman_daemon_v1_usage_proto_rawDesc = "" +
 	"\n" +
 	"\x1eherdsman/daemon/v1/usage.proto\x12\x12herdsman.daemon.v1\"-\n" +
 	"\x19UsageServiceStatusRequest\x12\x10\n" +
-	"\x03org\x18\x01 \x01(\tR\x03org\"\xcd\x01\n" +
+	"\x03org\x18\x01 \x01(\tR\x03org\"\xda\x02\n" +
 	"\x1aUsageServiceStatusResponse\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x18\n" +
 	"\aproblem\x18\x02 \x01(\tR\aproblem\x126\n" +
-	"\x04orgs\x18\x03 \x03(\v2\".herdsman.daemon.v1.UsageOrgStatusR\x04orgs\x12C\n" +
-	"\vnot_counted\x18\x04 \x03(\v2\".herdsman.daemon.v1.UsageUncountedR\n" +
+	"\x04orgs\x18\x03 \x03(\v2\".herdsman.daemon.v1.UsageOrgStatusR\x04orgs\x12#\n" +
+	"\rreceiver_port\x18\x04 \x01(\x05R\freceiverPort\x12\x1d\n" +
+	"\n" +
+	"port_taken\x18\x05 \x01(\bR\tportTaken\x12'\n" +
+	"\x0fsettings_digest\x18\x06 \x01(\tR\x0esettingsDigest\x12\x1e\n" +
+	"\n" +
+	"inspecting\x18\a \x01(\bR\n" +
+	"inspecting\x12C\n" +
+	"\vnot_counted\x18\b \x03(\v2\".herdsman.daemon.v1.UsageUncountedR\n" +
 	"notCounted\"X\n" +
 	"\x0eUsageUncounted\x12\x18\n" +
 	"\aservice\x18\x01 \x01(\tR\aservice\x12\x14\n" +
 	"\x05agent\x18\x02 \x01(\tR\x05agent\x12\x16\n" +
-	"\x06reason\x18\x03 \x01(\tR\x06reason\"\xdd\x02\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\"\xa2\x03\n" +
 	"\x0eUsageOrgStatus\x12\x10\n" +
 	"\x03org\x18\x01 \x01(\tR\x03org\x12\x17\n" +
 	"\asign_in\x18\x02 \x01(\tR\x06signIn\x12\x14\n" +
@@ -856,7 +937,10 @@ const file_herdsman_daemon_v1_usage_proto_rawDesc = "" +
 	"\bpersonal\x18\x06 \x03(\tR\bpersonal\x12=\n" +
 	"\x06limits\x18\a \x03(\v2%.herdsman.daemon.v1.UsageLimitReadingR\x06limits\x121\n" +
 	"\x14personal_unconfirmed\x18\b \x03(\tR\x13personalUnconfirmed\x12\x1a\n" +
-	"\brevision\x18\t \x01(\tR\brevision\"\xf4\x01\n" +
+	"\brevision\x18\t \x01(\tR\brevision\x12%\n" +
+	"\x0eother_settings\x18\n" +
+	" \x01(\bR\rotherSettings\x12\x1c\n" +
+	"\tunchecked\x18\v \x01(\bR\tunchecked\"\xab\x02\n" +
 	"\x12UsageAddressStatus\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\tR\aaddress\x12\x18\n" +
 	"\awaiting\x18\x02 \x01(\x03R\awaiting\x12!\n" +
@@ -865,7 +949,10 @@ const file_herdsman_daemon_v1_usage_proto_rawDesc = "" +
 	"\x06advice\x18\x05 \x01(\tR\x06advice\x12\x18\n" +
 	"\astopped\x18\x06 \x01(\bR\astopped\x12\x18\n" +
 	"\arefused\x18\a \x01(\x03R\arefused\x12!\n" +
-	"\flast_refusal\x18\b \x01(\tR\vlastRefusal\"\xdf\x01\n" +
+	"\flast_refusal\x18\b \x01(\tR\vlastRefusal\x12#\n" +
+	"\rwaiting_since\x18\t \x01(\x03R\fwaitingSince\x12\x10\n" +
+	"\x03fix\x18\n" +
+	" \x01(\tR\x03fix\"\xdf\x01\n" +
 	"\x11UsageLimitReading\x12\x18\n" +
 	"\aservice\x18\x01 \x01(\tR\aservice\x12\x12\n" +
 	"\x04plan\x18\x02 \x01(\tR\x04plan\x12\x14\n" +

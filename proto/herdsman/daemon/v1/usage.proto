@@ -26,9 +26,18 @@ message UsageServiceStatusResponse {
   // Why nothing is recorded although it should be. Empty when nothing is wrong.
   string problem = 2;
   repeated UsageOrgStatus orgs = 3;
+  // The port that receives the numbers of the agents' tools. 0 is closed.
+  int32 receiver_port = 4;
+  // Another program has that port.
+  bool port_taken = 5;
+  // Names the settings that the daemon has, so that a client can see whether it reads
+  // the same ones.
+  string settings_digest = 6;
+  // This daemon only inspects: it answers questions, and records and sends nothing.
+  bool inspecting = 7;
   // The sessions that are not counted although their service is reported. Empty
   // while usage is not reported.
-  repeated UsageUncounted not_counted = 4;
+  repeated UsageUncounted not_counted = 8;
 }
 
 // UsageUncounted says which sessions are not counted, and why.
@@ -62,6 +71,10 @@ message UsageOrgStatus {
   // Names the sign-in and the addresses, for UsageServiceSetPersonalRequest. It is
   // empty when nobody is signed in.
   string revision = 9;
+  // The sign-in is for another provider, client or claim than the settings name now.
+  bool other_settings = 10;
+  // The sign-in was not compared with the keychain yet, so nothing is recorded.
+  bool unchecked = 11;
 }
 
 // UsageAddressStatus is how the reports to one address go.
@@ -82,6 +95,11 @@ message UsageAddressStatus {
   int64 refused = 7;
   // Why, the last time.
   string last_refusal = 8;
+  // Since when the report that waits longest does, in seconds since 1970. 0 is none.
+  int64 waiting_since = 9;
+  // What the problem is about: "sign_in", "access" or "address". Empty for no
+  // problem, and for one that needs nothing from the person.
+  string fix = 10;
 }
 
 // UsageLimitReading is how much of a limit was used.

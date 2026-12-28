@@ -54,6 +54,9 @@ needs no line. Those are noted below for the reader.
   what they were a yes to, so they are off again, and what waited under them
   is deleted. Limit readings that were sent or refused are deleted too,
   because version 9 does not say whose they were. Those that wait stay.
+- Version 11 adds `usage_outbox.queued_at`, since when an event waits. Events that
+  wait already get the time of the migration, and the others 0. No release has
+  version 10.
 
 ## Route
 
@@ -72,4 +75,5 @@ needs no line. Those are noted below for the reader.
 - account 10: added usage_outbox.service
 - account 10: added usage_outbox.personal
 - account 10: removed usage_outbox.*
+- account 11: added usage_outbox.queued_at
 - route 3: added executions.experiment

@@ -136,6 +136,16 @@ func (p *Provider) Revoke(ctx context.Context, g identity.Grant) error {
 	return err
 }
 
+// ErrOtherIssuer says that a provider has another name than the settings give it.
+var ErrOtherIssuer = errors.New("the provider calls itself by another address than the settings do")
+
+// Reachable says whether the provider answers as the settings name it. It signs
+// nobody in and sends nothing about anybody.
+func (p *Provider) Reachable(ctx context.Context) error {
+	_, err := p.discover(ctx)
+	return err
+}
+
 func (p *Provider) discover(ctx context.Context) (discovery, error) {
 	var d discovery
 	if err := safeAddress(p.Issuer); err != nil {
@@ -145,7 +155,7 @@ func (p *Provider) discover(ctx context.Context) (discovery, error) {
 		return d, fmt.Errorf("the provider's description: %w", err)
 	}
 	if d.Issuer != p.Issuer {
-		return d, errors.New("the provider calls itself by another address than the settings do")
+		return d, ErrOtherIssuer
 	}
 	addresses := []string{d.Authorization, d.Token, d.Keys}
 	if d.Revocation != "" {
