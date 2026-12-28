@@ -173,3 +173,20 @@ func (s *slowSink) Line(string, []byte) error {
 	<-s.release
 	return nil
 }
+
+// The port is free when Close returns, also when the server had no time to begin.
+func TestAPortIsFreeAfterClose(t *testing.T) {
+	first, err := receiver.Listen(0, nil, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := first.Port()
+	_ = first.Close()
+	for range 200 {
+		s, err := receiver.Listen(port, nil, t.Logf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = s.Close()
+	}
+}
