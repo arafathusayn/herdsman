@@ -80,8 +80,10 @@ type UsageServiceStatusResponse struct {
 	// Names the settings that the daemon has, so that a client can see whether it reads
 	// the same ones.
 	SettingsDigest string `protobuf:"bytes,6,opt,name=settings_digest,json=settingsDigest,proto3" json:"settings_digest,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// This daemon only inspects: it answers questions, and records and sends nothing.
+	Inspecting    bool `protobuf:"varint,7,opt,name=inspecting,proto3" json:"inspecting,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *UsageServiceStatusResponse) Reset() {
@@ -154,6 +156,13 @@ func (x *UsageServiceStatusResponse) GetSettingsDigest() string {
 		return x.SettingsDigest
 	}
 	return ""
+}
+
+func (x *UsageServiceStatusResponse) GetInspecting() bool {
+	if x != nil {
+		return x.Inspecting
+	}
+	return false
 }
 
 // UsageOrgStatus is the reporting to one organisation.
@@ -827,7 +836,7 @@ const file_herdsman_daemon_v1_usage_proto_rawDesc = "" +
 	"\n" +
 	"\x1eherdsman/daemon/v1/usage.proto\x12\x12herdsman.daemon.v1\"-\n" +
 	"\x19UsageServiceStatusRequest\x12\x10\n" +
-	"\x03org\x18\x01 \x01(\tR\x03org\"\xf5\x01\n" +
+	"\x03org\x18\x01 \x01(\tR\x03org\"\x95\x02\n" +
 	"\x1aUsageServiceStatusResponse\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x18\n" +
 	"\aproblem\x18\x02 \x01(\tR\aproblem\x126\n" +
@@ -835,7 +844,10 @@ const file_herdsman_daemon_v1_usage_proto_rawDesc = "" +
 	"\rreceiver_port\x18\x04 \x01(\x05R\freceiverPort\x12\x1d\n" +
 	"\n" +
 	"port_taken\x18\x05 \x01(\bR\tportTaken\x12'\n" +
-	"\x0fsettings_digest\x18\x06 \x01(\tR\x0esettingsDigest\"\xa2\x03\n" +
+	"\x0fsettings_digest\x18\x06 \x01(\tR\x0esettingsDigest\x12\x1e\n" +
+	"\n" +
+	"inspecting\x18\a \x01(\bR\n" +
+	"inspecting\"\xa2\x03\n" +
 	"\x0eUsageOrgStatus\x12\x10\n" +
 	"\x03org\x18\x01 \x01(\tR\x03org\x12\x17\n" +
 	"\asign_in\x18\x02 \x01(\tR\x06signIn\x12\x14\n" +

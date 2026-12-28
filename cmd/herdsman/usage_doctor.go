@@ -42,7 +42,7 @@ is in the way which command to run next. It changes nothing.
   receiver   the daemon runs and has its port
   provider   the sign-in provider of each organisation answers
   sign-in    somebody is signed in for each organisation
-  collector  each address answers, and took the sign-in with the last reports
+  collector  each address answers, and took the last reports
   tools      a tool of the reported services is there, and each is new enough
   sandbox    the programs in usage.sandbox_programs exist, and Docker's sandbox
              lets an agent reach the receiver
@@ -151,10 +151,14 @@ func usageSettings(opts config.Options) (checks.Settings, error) {
 		return checks.Settings{}, whyNoSettings(opts, path, err)
 	}
 	usage := read.Config.GetUsage()
-	out := checks.Settings{Path: path, Digest: config.UsageDigest(usage), Enabled: usage.GetEnabled(), Port: int(cmp.Or(usage.GetReceiverPort(), config.DefaultUsageReceiverPort)), Containers: usage.GetSandboxPrograms()}
+	out := checks.Settings{Path: path, Files: map[string]string{}, Digest: config.UsageDigest(usage), Enabled: usage.GetEnabled(), Port: int(cmp.Or(usage.GetReceiverPort(), config.DefaultUsageReceiverPort)), Containers: usage.GetSandboxPrograms()}
 	for key, source := range read.Sources {
-		if strings.HasPrefix(key, "usage.") && source == config.SourceProject {
-			out.Path, out.Named = read.ProjectPath, true
+		switch {
+		case !strings.HasPrefix(key, "usage."):
+		case source == config.SourceProject:
+			out.Files[key], out.Named = read.ProjectPath, true
+		case source == config.SourceUser:
+			out.Files[key] = read.UserPath
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(usage.GetOrgs())) {

@@ -14,8 +14,8 @@ import (
 // ErrCertificate is an address that is not who it says.
 var ErrCertificate = errors.New("its certificate is not good")
 
-// CollectorCheck looks whether each address answers, and whether it took the sign-in
-// with the last reports. The question has no token and no report.
+// CollectorCheck looks whether each address answers, and whether it took the last
+// reports. The question has no token and no report.
 type CollectorCheck struct {
 	Facts
 	// Ask returns the status of the answer to an empty request. Its error does not name
@@ -36,15 +36,17 @@ func (c CollectorCheck) Look(ctx context.Context) []doctor.Finding {
 		return []doctor.Finding{skipped(s.set("usage.enabled", "true"), "usage reporting is switched off")}
 	}
 	d, unknown := c.daemon(ctx, s) // Without it, the address can still be asked.
-	return beside(s.addresses(), func(a address) doctor.Finding {
+	return s.eachAddress(func(a address) doctor.Finding {
 		f := c.ask(ctx, s, a)
 		if f.State == doctor.OK && unknown == nil {
 			switch a.status(d).GetFix() {
 			case "access", "sign_in":
 				f = failed(logIn(a.org), "it answers, but the last reports were not accepted with this sign-in; when a new one does not help, ask whoever runs the address")
+			case "address":
+				f = failed(s.edit(Org{Name: a.org}.key("endpoints")), "it answers, but not as one that takes reports, so they are stopped; correct %s", a.key())
 			}
 		}
-		return of(f, a.org, a.label)
+		return f
 	})
 }
 
@@ -60,7 +62,7 @@ func (c CollectorCheck) ask(ctx context.Context, s Settings, a address) doctor.F
 	case status >= 500, status == http.StatusTooManyRequests, status == http.StatusRequestTimeout:
 		return failed(doctor.Again, "it cannot take reports now (status %d); look again in a few minutes", status)
 	}
-	return failed(edit(s.Path), "it is not one that takes reports (status %d); correct it in usage.orgs.%s.endpoints", status, a.org)
+	return failed(s.edit(Org{Name: a.org}.key("endpoints")), "it is not one that takes reports (status %d); correct %s", status, a.key())
 }
 
 // certificate is the command that shows the certificate of an address.

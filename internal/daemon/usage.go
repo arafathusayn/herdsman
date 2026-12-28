@@ -121,19 +121,21 @@ func (d *Daemon) checkUsage() {
 // followUsage is checkUsage with settings that were read. The read is not done under
 // usage.mu, so that a file that hangs holds up no launch. One that is older than the
 // last does not count. The settings that are applied are looked at again then,
-// because the caller can know of a change of the sign-ins.
-func (d *Daemon) followUsage(read usageRead) {
+// because the caller can know of a change of the sign-ins. It returns the settings
+// that are in effect then.
+func (d *Daemon) followUsage(read usageRead) usageRead {
 	u := &d.usage
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.stopped {
-		return
+		return read
 	}
 	switch older := read.number < u.read; {
 	case u.applied != nil && (older || read.number == u.read && read.err != nil):
 		read.settings, read.err = u.applied, nil
 	case older:
-		return
+		read.err = errors.New("they changed meanwhile; try again")
+		return read
 	default:
 		u.read = read.number
 	}
@@ -142,6 +144,7 @@ func (d *Daemon) followUsage(read usageRead) {
 		d.logf("usage: %s", problem)
 	}
 	u.problem = problem
+	return read
 }
 
 func (d *Daemon) applyUsage(u *usageReceiver, settings *configv1.Usage, err error) (problem string) {

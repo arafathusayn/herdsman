@@ -30,7 +30,7 @@ func (c QueueCheck) Look(ctx context.Context) []doctor.Finding {
 	if skip != nil {
 		return skip
 	}
-	return beside(s.addresses(), func(a address) doctor.Finding { return of(c.queue(a.org, a.status(d)), a.org, a.label) })
+	return s.eachAddress(func(a address) doctor.Finding { return c.queue(a.org, a.status(d)) })
 }
 
 func (c QueueCheck) queue(org string, a *daemonv1.UsageAddressStatus) doctor.Finding {

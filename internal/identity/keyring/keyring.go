@@ -24,7 +24,8 @@ import (
 const security = "/usr/bin/security"
 
 // Run starts a tool and returns what it wrote and its exit code. The error is for
-// a tool that did not run.
+// a tool that did not run, or exec.ErrWaitDelay for one that did well while its output
+// can be cut off.
 type Run func(ctx context.Context, stdin string, name string, args ...string) (stdout, stderr string, code int, err error)
 
 // longest is a little less than the 4096 bytes that security reads as one line. It
@@ -51,13 +52,22 @@ func run(ctx context.Context, stdin, name string, args ...string) (string, strin
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(stdin), &out, &errs
 	cmd.WaitDelay = time.Second // A child of the tool can hold its output open.
 	err := cmd.Run()
-	if errors.Is(err, exec.ErrWaitDelay) {
-		err = nil // The tool itself did well.
-	}
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.Exited() {
 		return out.String(), errs.String(), exit.ExitCode(), nil
 	}
 	return out.String(), errs.String(), 0, err
+}
+
+// errCut is a read that may have only a part of the item. It can work later.
+var errCut = errors.New("the keychain's tool did not end its answer in time")
+
+// do runs a tool whose output does not count, so it can be cut off.
+func (s Store) do(ctx context.Context, stdin, tool string, args ...string) (errs string, code int, err error) {
+	_, errs, code, err = s.Run(ctx, stdin, tool, args...)
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil
+	}
+	return errs, code, err
 }
 
 // The error does not have the tool's own words, which could have the secret.
@@ -81,6 +91,8 @@ func (s Store) Load(ctx context.Context, name string) ([]byte, error) {
 	}
 	out, errs, code, err := s.Run(ctx, "", tool, args...)
 	switch {
+	case errors.Is(err, exec.ErrWaitDelay):
+		return nil, errCut
 	case err != nil:
 		return nil, s.failed(ctx, err)
 	// secret-tool has one exit code for no item and for no keyring. It says
@@ -110,10 +122,10 @@ func (s Store) Save(ctx context.Context, name string, secret []byte) error {
 	if s.OS == "darwin" && len(stdin) > longest {
 		return errors.New("the provider's refresh token is too long for the macOS keychain's tool")
 	}
-	if _, _, code, err := s.Run(ctx, stdin, tool, args...); err != nil || code != 0 {
+	if _, code, err := s.do(ctx, stdin, tool, args...); err != nil || code != 0 {
 		return s.failed(ctx, err)
 	}
-	if got, err := s.Load(ctx, name); err != nil || !bytes.Equal(got, secret) {
+	if got, err := s.Load(ctx, name); !errors.Is(err, errCut) && (err != nil || !bytes.Equal(got, secret)) {
 		return errors.New("the keychain did not keep the sign-in")
 	}
 	return nil
@@ -128,7 +140,7 @@ func (s Store) Delete(ctx context.Context, name string) error {
 	if s.OS == "darwin" {
 		tool, args = security, []string{"delete-generic-password", "-s", s.Service, "-a", name}
 	}
-	if _, _, code, err := s.Run(ctx, "", tool, args...); err != nil || code != 0 {
+	if _, code, err := s.do(ctx, "", tool, args...); err != nil || code != 0 {
 		return s.failed(ctx, err)
 	}
 	return nil

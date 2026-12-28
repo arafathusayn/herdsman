@@ -326,4 +326,15 @@ func TestADigestNamesTheSettingsAsTheyCount(t *testing.T) {
 	if one == digest("[usage]\nenabled = true\n[usage.orgs.a.required_claims]\nhd = \"b.example\"\nx = \"y\"\n") || one == digest("") {
 		t.Error("other settings have the same digest")
 	}
+	const org = "[usage.orgs.a]\nendpoints = [\"https://a.example\", \"https://b.example\"]\n"
+	plain := digest("[usage]\nsandbox_programs = [\"x\", \"y\"]\n" + org + "services = [\"claude\", \"codex\"]\ncompany_accounts = [\"claude:1\", \"claude:2\"]\n")
+	if plain != digest("[usage]\nenabled = false\nreceiver_port = 14318\nsandbox_programs = [\"y\", \"x\"]\n"+org+"services = [\"codex\", \"claude\", \"codex\"]\ncompany_accounts = [\"claude:2\", \"claude:1\"]\n") {
+		t.Error("a default that is written out, or the order of a set, counts")
+	}
+	if digest(org) == digest("[usage.orgs.a]\nendpoints = [\"https://b.example\", \"https://a.example\"]\n") {
+		t.Error("the order of the endpoints does not count")
+	}
+	if digest(org) == digest("[usage]\nreceiver_port = 14319\n"+org) {
+		t.Error("another port has the same digest")
+	}
 }

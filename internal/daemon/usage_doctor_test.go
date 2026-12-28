@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/usage"
 	"github.com/arafathusayn/herdsman/sdk/config"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
+	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 )
 
 // What herdsman usage doctor reads of the status.
@@ -54,6 +56,48 @@ func TestTheStatusNamesAPortThatIsTaken(t *testing.T) {
 	s.d.checkUsage()
 	if got := s.usage(""); got.GetPortTaken() || got.GetReceiverPort() == 0 {
 		t.Errorf("the port is free again: %v", got)
+	}
+}
+
+// Settings that come while a status reads the file: it names the ones that the port and
+// the senders have.
+func TestAStatusIsAboutTheSettingsInEffect(t *testing.T) {
+	s, _ := newAuthHarness(t)
+	s.d.checkUsage()
+	began := make(chan struct{}, 99)
+	s.set(func(orgs map[string]*configv1.UsageOrg) { orgs["acme"].Services = []string{"codex"} })
+	u := &s.d.usage
+	u.mu.Lock()
+	s.reading.Store(new(func() { began <- struct{}{} }))
+	got := make(chan string, 1)
+	go func() {
+		res, _ := usageRPC{s.d}.Status(context.Background(), &daemonv1.UsageServiceStatusRequest{})
+		got <- res.GetSettingsDigest()
+	}()
+	<-began
+	s.d.readUsage() // The one of the status is done after it.
+	s.set(func(orgs map[string]*configv1.UsageOrg) { orgs["acme"].Services = []string{"antigravity"} })
+	newer := s.d.readUsage()
+	u.read = newer.number
+	s.d.applyUsage(u, newer.settings, nil)
+	u.mu.Unlock()
+	if digest := <-got; digest != config.UsageDigest(newer.settings) {
+		t.Errorf("digest %q is of settings that are not in effect", digest)
+	}
+}
+
+func TestTheStatusSaysThatTheDaemonOnlyInspects(t *testing.T) {
+	enabled := true
+	h := newHarness(t)
+	h.cfg.Usage = func() (*configv1.Usage, error) { return &configv1.Usage{Enabled: &enabled}, nil }
+	for _, inspect := range []bool{false, true} {
+		h.stop()
+		h.cfg.Inspect = inspect
+		h.start()
+		got, err := usageRPC{h.d}.Status(t.Context(), &daemonv1.UsageServiceStatusRequest{})
+		if err != nil || got.GetInspecting() != inspect {
+			t.Errorf("inspect %v: %v, %v", inspect, got, err)
+		}
 	}
 }
 

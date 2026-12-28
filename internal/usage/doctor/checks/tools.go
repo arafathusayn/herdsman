@@ -54,11 +54,11 @@ func (c ToolsCheck) Look(ctx context.Context) []doctor.Finding {
 	found := slices.DeleteFunc(slices.Clone(used), func(t tool) bool { return !there(t.program) })
 	switch {
 	case len(used) == 0:
-		return []doctor.Finding{skipped(setUp, "no service is reported")}
+		return []doctor.Finding{skipped(s.edit(s.Orgs[0].key("services")), "no service is reported")}
 	case len(found) == 0:
 		next := used[0].install
 		if next == "" {
-			next = edit(s.Path)
+			next = s.edit(s.Orgs[0].key("services"))
 		}
 		return []doctor.Finding{failed(next, "none of the tools in usage.orgs.<name>.services is installed, so nothing can be reported")}
 	}

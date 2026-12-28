@@ -4,12 +4,21 @@ import (
 	"fmt"
 	"net/url"
 
+	"github.com/arafathusayn/herdsman/internal/usage/doctor"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 )
 
 // address is one place that an organisation's reports go to. Only label is shown: a
 // path can hold a key.
-type address struct{ org, whole, label string }
+type address struct {
+	org, whole, label string
+	place             int // in the list, from 1
+}
+
+// key says where in the settings it is.
+func (a address) key() string {
+	return fmt.Sprintf("entry %d of usage.orgs.%s.endpoints", a.place, a.org)
+}
 
 // origin is an address without its path, its query and its user.
 func origin(address string) string {
@@ -33,10 +42,19 @@ func (s Settings) addresses() (all []address) {
 			if same[label] > 1 {
 				label = fmt.Sprintf("%s (address %d)", label, i+1)
 			}
-			all = append(all, address{o.Name, endpoint, label})
+			all = append(all, address{o.Name, endpoint, label, i + 1})
 		}
 	}
 	return all
+}
+
+// eachAddress looks at every address, and says so when there is none.
+func (s Settings) eachAddress(look func(address) doctor.Finding) []doctor.Finding {
+	all := s.addresses()
+	if len(all) == 0 {
+		return []doctor.Finding{skipped(s.edit(s.Orgs[0].key("endpoints")), "no organisation has an address")}
+	}
+	return beside(all, func(a address) doctor.Finding { return of(look(a), a.org, a.label) })
 }
 
 // status is what the daemon knows about an address.

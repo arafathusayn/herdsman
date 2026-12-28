@@ -33,6 +33,8 @@ message UsageServiceStatusResponse {
   // Names the settings that the daemon has, so that a client can see whether it reads
   // the same ones.
   string settings_digest = 6;
+  // This daemon only inspects: it answers questions, and records and sends nothing.
+  bool inspecting = 7;
 }
 
 // UsageOrgStatus is the reporting to one organisation.

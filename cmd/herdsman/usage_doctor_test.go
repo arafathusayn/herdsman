@@ -120,8 +120,15 @@ func TestUsageDoctorReadsTheSettings(t *testing.T) {
 	if err := os.WriteFile(named, []byte(whole), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if s, _, err := read("", func(o *config.Options) { o.Environ = append(o.Environ, "HERDSMAN_CONFIG="+named) }); err != nil || s.Path != named || !s.Named {
+	if s, _, err := read("", func(o *config.Options) { o.Environ = append(o.Environ, "HERDSMAN_CONFIG="+named) }); err != nil || s.Files["usage.enabled"] != named || !s.Named {
 		t.Errorf("a file that is named: %+v, %v", s, err)
+	}
+	if err := os.WriteFile(named, []byte("[usage]\nreceiver_port = 14400\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s, path, err := read(whole, func(o *config.Options) { o.Environ = append(o.Environ, "HERDSMAN_CONFIG="+named) }); err != nil || s.Path != path || !s.Named ||
+		s.Files["usage.receiver_port"] != named || s.Files["usage.sandbox_programs"] != path || s.Files["usage.orgs.acme.endpoints"] != path {
+		t.Errorf("two files: %+v, %v", s, err)
 	}
 }
 
@@ -194,5 +201,20 @@ func TestUsageDoctorAsksTheMachine(t *testing.T) {
 	defer cancel()
 	if _, err := programOutput(ctx, "sleep", "60"); err == nil {
 		t.Error("a program that hangs did well")
+	}
+}
+
+// The answers of usage status and usage show have an email and whole addresses, so the
+// skill leaves them to the person.
+func TestTheSkillGetsNoWholeAddress(t *testing.T) {
+	data, err := os.ReadFile("../../skills/herdsman/references/usage.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"| `status` | Run `herdsman usage doctor --json`", "- Never run `herdsman usage status`, `herdsman usage show` or `herdsman auth status` yourself",
+		"with the same `org`, `address`, `detail` and `next`"} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("it does not say: %s", want)
+		}
 	}
 }

@@ -271,9 +271,22 @@ func eachText(list *tree.Node, problem func(string) string) string {
 }
 
 // UsageDigest names [usage] as it counts, without a value of it. Two programs that
-// read the same settings get the same one.
+// read the same settings get the same one, also when only one of them has a default
+// written out or a list in another order. The order of the endpoints counts: it is
+// how herdsman names them.
 func UsageDigest(usage *configv1.Usage) string {
-	data, err := proto.MarshalOptions{Deterministic: true}.Marshal(usage)
+	plain := &configv1.Usage{}
+	proto.Merge(plain, usage)
+	enabled, port := plain.GetEnabled(), plain.GetReceiverPort()
+	if port == 0 {
+		port = DefaultUsageReceiverPort
+	}
+	set := func(list []string) []string { return slices.Compact(slices.Sorted(slices.Values(list))) }
+	plain.Enabled, plain.ReceiverPort, plain.SandboxPrograms = &enabled, &port, set(plain.SandboxPrograms)
+	for _, org := range plain.Orgs {
+		org.Services, org.CompanyAccounts = set(org.Services), set(org.CompanyAccounts)
+	}
+	data, err := proto.MarshalOptions{Deterministic: true}.Marshal(plain)
 	if err != nil {
 		return "" // It holds a text that is no UTF-8.
 	}

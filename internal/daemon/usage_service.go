@@ -51,6 +51,7 @@ func (s usageRPC) Status(_ context.Context, req *daemonv1.UsageServiceStatusRequ
 	if d.cfg.Usage == nil {
 		return res, nil
 	}
+	res.Inspecting = d.cfg.Inspect
 	read := usageRead{}
 	if d.cfg.Inspect {
 		read = d.readUsage()

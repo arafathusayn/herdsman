@@ -31,6 +31,10 @@ export interface UsageServiceStatusResponse {
    * the same ones.
    */
   settingsDigest?: string;
+  /**
+   * This daemon only inspects: it answers questions, and records and sends nothing.
+   */
+  inspecting?: boolean;
 }
 
 /**

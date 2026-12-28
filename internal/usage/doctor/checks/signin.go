@@ -2,9 +2,7 @@ package checks
 
 import (
 	"context"
-	"maps"
-	"slices"
-	"strings"
+	"regexp"
 
 	"github.com/arafathusayn/herdsman/internal/usage/doctor"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
@@ -53,11 +51,16 @@ func signIn(o *daemonv1.UsageOrgStatus, account string) doctor.Finding {
 	return ok("somebody is signed in with an account of %s", account)
 }
 
-// demands is what an account needs, such as example.org. An email in it is not shown.
+// domainClaim is Google's claim for the domain of an account.
+const domainClaim = "hd"
+
+var domain = regexp.MustCompile(`^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$`)
+
+// demands is the domain that an account needs, such as example.org. Another claim can
+// be about one person, so it is not shown.
 func (o Org) demands() string {
-	values := slices.DeleteFunc(slices.Sorted(maps.Values(o.Claims)), func(value string) bool { return strings.Contains(value, "@") })
-	if len(values) == 0 {
-		return o.Name
+	if value := o.Claims[domainClaim]; domain.MatchString(value) {
+		return value
 	}
-	return strings.Join(values, ", ")
+	return o.Name
 }

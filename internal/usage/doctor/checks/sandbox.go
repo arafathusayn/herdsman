@@ -32,12 +32,12 @@ func (c SandboxCheck) Look(ctx context.Context) []doctor.Finding {
 		return []doctor.Finding{skipped("", "usage.sandbox_programs names no program, so no agent runs in a container")}
 	}
 	var out []doctor.Finding
-	for _, program := range s.Containers {
+	for i, program := range s.Containers {
 		if _, err := c.LookPath(program); err != nil {
-			out = append(out, failed(s.without("usage.sandbox_programs", s.Containers, program), "usage.sandbox_programs names %s, which does not exist", program))
+			out = append(out, failed(s.edit("usage.sandbox_programs"), "entry %d of usage.sandbox_programs is a program that does not exist", i+1))
 			continue
 		}
-		out = append(out, ok("%s is there", program))
+		out = append(out, ok("the program of entry %d of usage.sandbox_programs is there", i+1))
 	}
 	if _, err := c.LookPath("sbx"); err != nil {
 		return append(out, skipped("", "sbx is not installed, so it has no rule to look at"))

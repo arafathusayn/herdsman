@@ -31,13 +31,13 @@ func (c ProviderCheck) Look(ctx context.Context) []doctor.Finding {
 
 func (c ProviderCheck) reach(ctx context.Context, s Settings, o Org) doctor.Finding {
 	if o.Issuer == "" {
-		return skipped(complete(o.Name), "the settings name no provider")
+		return skipped(s.edit(o.key("issuer")), "the settings name no provider")
 	}
 	switch err := c.Reach(ctx, o.Issuer); {
 	case err == nil:
 		return ok("%s answers", origin(o.Issuer))
 	case errors.Is(err, ErrOtherIssuer):
-		return failed(edit(s.Path), "%v; correct usage.orgs.%s.issuer", err, o.Name)
+		return failed(s.edit(o.key("issuer")), "%v; correct %s", err, o.key("issuer"))
 	default:
 		return failed(doctor.Command("curl", "-sSv", origin(o.Issuer)), "%v; the command shows where it ends", err)
 	}

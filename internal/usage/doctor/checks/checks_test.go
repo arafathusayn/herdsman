@@ -143,7 +143,7 @@ func TestEachFailureHasItsOwnNextStep(t *testing.T) {
 	}{
 		"nothing is set up": {func(m *machine) { m.settings.Orgs = nil }, "settings", doctor.Failed, "herdsman auth setup", "not set up"},
 		"it is off":         {func(m *machine) { m.settings.Enabled = false }, "settings", doctor.Failed, "herdsman config set usage.enabled true -c " + home, "switched off"},
-		"a key is missing":  {func(m *machine) { m.settings.Orgs[0].ClientID = "" }, "settings", doctor.Failed, "herdsman auth setup --org acme", "client_id"},
+		"a key is missing":  {func(m *machine) { m.settings.Orgs[0].ClientID = "" }, "settings", doctor.Failed, `"${EDITOR:-vi}" ` + home, "usage.orgs.acme has no client_id"},
 		"not valid":         {func(m *machine) { m.broken = &checks.SettingsError{Path: home, Err: errors.New("unknown key")} }, "settings", doctor.Failed, `"${EDITOR:-vi}" ` + home, "unknown key"},
 		"a secret": {func(m *machine) {
 			m.broken = &checks.SettingsError{Path: home, Secret: true, Err: errors.New("no secret here")}
@@ -174,15 +174,17 @@ func TestEachFailureHasItsOwnNextStep(t *testing.T) {
 		"the port is taken":      {func(m *machine) { m.daemon.PortTaken, m.daemon.ReceiverPort = true, 0 }, "receiver", doctor.Failed, "herdsman config set usage.receiver_port 14319 -c " + home, "port 14318"},
 		"and none is free":       {func(m *machine) { m.noPort, m.daemon.PortTaken = true, true }, "receiver", doctor.Failed, `"${EDITOR:-vi}" ` + home, "port 14318"},
 		"another problem":        {func(m *machine) { m.daemon.Problem = "it cannot listen" }, "receiver", doctor.Failed, "herdsman daemon restart", "it cannot listen"},
-		"other settings":         {func(m *machine) { m.daemon.SettingsDigest = "e" }, "receiver", doctor.Failed, "herdsman daemon restart", home},
-		"a file of its own":      {func(m *machine) { m.daemon.SettingsDigest, m.settings.Named = "e", true }, "receiver", doctor.Failed, "unset HERDSMAN_CONFIG", home},
+		"other settings":         {func(m *machine) { m.daemon.SettingsDigest = "e" }, "receiver", doctor.Failed, "herdsman daemon restart", "other usage settings"},
+		"a file of its own":      {func(m *machine) { m.daemon.SettingsDigest, m.settings.Named = "e", true }, "receiver", doctor.Failed, "unset HERDSMAN_CONFIG", "other usage settings"},
+		"it only inspects":       {func(m *machine) { m.daemon.Inspecting, m.daemon.ReceiverPort = true, 0 }, "receiver", doctor.Failed, "herdsman daemon restart", "only inspects"},
+		"it moved just now":      {func(m *machine) { m.daemon.ReceiverPort = 14320 }, "receiver", doctor.Failed, "herdsman usage doctor", "port 14320"},
 		"so no sign-in":          {func(m *machine) { m.daemon.SettingsDigest = "e" }, "sign-in", doctor.Skipped, "herdsman daemon restart", "other usage settings"},
 		"and no queue":           {func(m *machine) { m.daemon.SettingsDigest = "e" }, "queue", doctor.Skipped, "herdsman daemon restart", "other usage settings"},
 		"closed, nobody there":   {func(m *machine) { m.daemon.ReceiverPort = 0 }, "receiver", doctor.Skipped, "herdsman auth login --org acme", "signed in"},
 
 		"no provider":      {func(m *machine) { m.provider = map[string]error{issuer: errors.New("it does not answer")} }, "provider", doctor.Failed, "curl -sSv https://id.example.org", "does not answer"},
 		"another issuer":   {func(m *machine) { m.provider = map[string]error{issuer: checks.ErrOtherIssuer} }, "provider", doctor.Failed, `"${EDITOR:-vi}" ` + home, "usage.orgs.acme.issuer"},
-		"no issuer at all": {func(m *machine) { m.settings.Orgs[0].Issuer = "" }, "provider", doctor.Skipped, "herdsman auth setup --org acme", "no provider"},
+		"no issuer at all": {func(m *machine) { m.settings.Orgs[0].Issuer = "" }, "provider", doctor.Skipped, `"${EDITOR:-vi}" ` + home, "no provider"},
 		"nobody signed in": {func(m *machine) { m.org().SignIn = "signed_out" }, "sign-in", doctor.Failed, "herdsman auth login --org acme", "nobody"},
 		"it ended":         {func(m *machine) { m.org().SignIn = "ended" }, "sign-in", doctor.Failed, "herdsman auth login --org acme", "ended"},
 		"the wrong domain": {func(m *machine) { m.org().SignIn, m.org().OtherSettings = "ended", true }, "sign-in", doctor.Failed, "herdsman auth login --org acme", "an account of example.org"},
@@ -193,6 +195,9 @@ func TestEachFailureHasItsOwnNextStep(t *testing.T) {
 		"a certificate":    {func(m *machine) { m.away = checks.ErrCertificate }, "collector", doctor.Failed, "openssl s_client -connect collector.example.org:443 -servername collector.example.org </dev/null", "shows it"},
 		"identity refused": {func(m *machine) { m.address().Fix = "access" }, "collector", doctor.Failed, "herdsman auth login --org acme", "whoever runs"},
 		"no token":         {func(m *machine) { m.address().Fix = "sign_in" }, "collector", doctor.Failed, "herdsman auth login --org acme", "not accepted"},
+		"reports stopped":  {func(m *machine) { m.address().Fix, m.address().Stopped = "address", true }, "collector", doctor.Failed, `"${EDITOR:-vi}" ` + home, "entry 1 of usage.orgs.acme.endpoints"},
+		"no address":       {func(m *machine) { m.settings.Orgs[0].Endpoints = nil }, "collector", doctor.Skipped, `"${EDITOR:-vi}" ` + home, "no organisation has an address"},
+		"nor a queue":      {func(m *machine) { m.settings.Orgs[0].Endpoints = nil }, "queue", doctor.Skipped, `"${EDITOR:-vi}" ` + home, "no organisation has an address"},
 		"a wrong address":  {func(m *machine) { m.answers = map[string]int{collector: 404} }, "collector", doctor.Failed, `"${EDITOR:-vi}" ` + home, "usage.orgs.acme.endpoints"},
 		"a redirect":       {func(m *machine) { m.answers = map[string]int{collector: 302} }, "collector", doctor.Failed, `"${EDITOR:-vi}" ` + home, "status 302"},
 		"busy":             {func(m *machine) { m.answers = map[string]int{collector: 503} }, "collector", doctor.Failed, "herdsman usage doctor", "few minutes"},
@@ -201,6 +206,7 @@ func TestEachFailureHasItsOwnNextStep(t *testing.T) {
 		"without a daemon": {func(m *machine) { m.gone = checks.ErrDown }, "collector", doctor.OK, "", "it answers"},
 		"not asked, off":   {func(m *machine) { m.settings.Enabled = false }, "collector", doctor.Skipped, "herdsman config set usage.enabled true -c " + home, "off"},
 
+		"no service":     {func(m *machine) { m.settings.Orgs[0].Services = nil }, "tools", doctor.Skipped, `"${EDITOR:-vi}" ` + home, "no service"},
 		"no claude":      {func(m *machine) { delete(m.programs, "claude") }, "tools", doctor.Skipped, "", "claude is not installed"},
 		"none at all":    {func(m *machine) { m.programs = nil }, "tools", doctor.Failed, "npm install -g @anthropic-ai/claude-code", "none of the tools"},
 		"only agy, away": {func(m *machine) { m.programs, m.settings.Orgs[0].Services = nil, []string{"antigravity"} }, "tools", doctor.Failed, `"${EDITOR:-vi}" ` + home, "none of the tools"},
@@ -211,8 +217,8 @@ func TestEachFailureHasItsOwnNextStep(t *testing.T) {
 		"macOS, no jq":   {func(m *machine) { delete(m.programs, "jq") }, "tools", doctor.Failed, "brew install jq", "jq is missing"},
 		"Linux, no curl": {linux(func(m *machine) { delete(m.programs, "curl") }), "tools", doctor.Failed, "sudo dnf install curl", "curl is missing"},
 
-		"no such program": {func(m *machine) { m.settings.Containers = []string{"boxx"} }, "sandbox", doctor.Failed, "herdsman config unset usage.sandbox_programs -c " + home, "boxx"},
-		"one of two":      {func(m *machine) { m.settings.Containers = []string{"boxx", "curl"} }, "sandbox", doctor.Failed, "herdsman config set usage.sandbox_programs curl -c " + home, "boxx"},
+		"no such program": {func(m *machine) { m.settings.Containers = []string{"boxx"} }, "sandbox", doctor.Failed, `"${EDITOR:-vi}" ` + home, "entry 1 of usage.sandbox_programs"},
+		"one of two":      {func(m *machine) { m.settings.Containers = []string{"curl", "boxx"} }, "sandbox", doctor.Failed, `"${EDITOR:-vi}" ` + home, "entry 2 of usage.sandbox_programs"},
 		"no rule for one": {sbx(map[string]string{"ls --quiet": "work\nplay\n", "--sandbox work localhost:14318": `{"allowed":true}`, "--sandbox play localhost:14318": `error {"allowed":false}`}),
 			"sandbox", doctor.Failed, "sbx policy allow network --sandbox play localhost:14318", "play"},
 		"no sandbox":     {sbx(map[string]string{"ls --quiet": ""}), "sandbox", doctor.Skipped, "sbx ls", "no sandbox now"},
@@ -289,13 +295,50 @@ func TestOneToolIsEnough(t *testing.T) {
 	}
 }
 
-func TestNoEmailOfTheSettingsIsShown(t *testing.T) {
-	m := good()
-	m.settings.Orgs[0].Claims = map[string]string{"email": "ada@example.org"}
-	for _, f := range m.look(t) {
-		if strings.Contains(f.Detail+f.Next, "ada@") {
-			t.Errorf("%+v", f)
+// Of the claims only the domain is shown, and of a list only the place.
+func TestNoValueOfTheSettingsIsShown(t *testing.T) {
+	for _, claims := range []map[string]string{
+		{"email": "HIDDEN@example.org", "aud": "https://a.example/HIDDEN", "pin": "HIDDEN"},
+		{"hd": "HIDDEN"}, {"hd": "HIDDEN@example.org"}, {"hd": "https://a.example/HIDDEN"},
+	} {
+		for _, inOrder := range []bool{true, false} {
+			m := good()
+			m.settings.Orgs[0].Claims = claims
+			m.settings.Containers = []string{"HIDDEN", "HIDDEN@example.org"}
+			if inOrder {
+				m.programs["HIDDEN"], m.programs["HIDDEN@example.org"] = "", ""
+			} else {
+				m.org().OtherSettings, m.org().SignIn = true, "ended"
+			}
+			for _, f := range m.look(t) {
+				if strings.Contains(f.Org+f.Address+f.Detail+f.Next, "HIDDEN") {
+					t.Errorf("%v: %+v", claims, f)
+				}
+			}
 		}
+	}
+}
+
+// Each change goes to the file that has the key, and a new key beside its neighbours.
+func TestARepairGoesToTheRightFile(t *testing.T) {
+	const named = "/home/ada/named.toml"
+	m := good()
+	m.settings.Files = map[string]string{"usage.receiver_port": named, "usage.sandbox_programs": home, "usage.orgs.acme.issuer": home, "usage.orgs.other.issuer": named}
+	other := m.settings.Orgs[0]
+	other.Name, other.ClientID = "other", ""
+	m.settings.Orgs[0].Services = nil
+	m.settings.Orgs = append(m.settings.Orgs, other)
+	m.settings.Containers = []string{"missing"}
+	m.daemon.PortTaken = true
+	var got []string
+	for _, f := range m.look(t) {
+		if f.State == doctor.Failed {
+			got = append(got, f.Check+" "+f.Next)
+		}
+	}
+	want := []string{`settings "${EDITOR:-vi}" ` + home, `settings "${EDITOR:-vi}" ` + named, "receiver herdsman config set usage.receiver_port 14319 -c " + named, `sandbox "${EDITOR:-vi}" ` + home}
+	if !slices.Equal(got, want) {
+		t.Errorf("%q\nwant %q", got, want)
 	}
 }
 

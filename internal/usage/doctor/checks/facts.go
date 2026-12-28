@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -18,9 +19,10 @@ import (
 
 // Settings are the person's settings, as far as a check needs them.
 type Settings struct {
-	Path       string // the file that has them, where a change goes
-	Named      bool   // HERDSMAN_CONFIG names that file
-	Digest     string // names the settings as they count
+	Path       string            // the person's own file, where a new key goes
+	Files      map[string]string // the file that sets each key
+	Named      bool              // HERDSMAN_CONFIG names one of them
+	Digest     string            // names the settings as they count
 	Enabled    bool
 	Port       int      // of the receiver
 	Containers []string // the programs that run an agent in a container
@@ -32,6 +34,11 @@ type Org struct {
 	Name, Issuer, ClientID string
 	Claims                 map[string]string
 	Endpoints, Services    []string
+}
+
+// key is a key of this organisation, or all of them without a name.
+func (o Org) key(name string) string {
+	return strings.TrimSuffix("usage.orgs."+o.Name+"."+name, ".")
 }
 
 // SettingsError says why the settings cannot be used.
@@ -126,25 +133,31 @@ func logIn(org string) string { return doctor.Command("herdsman", "auth", "login
 
 func logOut(org string) string { return doctor.Command("herdsman", "auth", "logout", "--org", org) }
 
-func complete(org string) string { return doctor.Command("herdsman", "auth", "setup", "--org", org) }
-
 func status(org string) string { return doctor.Command("herdsman", "usage", "status", "--org", org) }
 
 // edit opens a file in the person's own editor.
 func edit(path string) string { return `"${EDITOR:-vi}" ` + doctor.Command(path) }
 
-// set is the command that changes one key in the file that the settings are in.
-func (s Settings) set(key, value string) string {
-	return doctor.Command("herdsman", "config", "set", key, value, "-c", s.Path)
+// file is the file that sets a key. One that is nowhere yet belongs beside the nearest
+// that is.
+func (s Settings) file(key string) string {
+	keys := slices.Sorted(maps.Keys(s.Files))
+	for at := key; at != ""; at = at[:max(0, strings.LastIndexByte(at, '.'))] {
+		for _, one := range keys {
+			if one == at || strings.HasPrefix(one, at+".") {
+				return s.Files[one]
+			}
+		}
+	}
+	return s.Path
 }
 
-// without is the command that takes one item from a list of the settings.
-func (s Settings) without(key string, items []string, item string) string {
-	left := slices.DeleteFunc(slices.Clone(items), func(one string) bool { return one == item })
-	if len(left) == 0 {
-		return doctor.Command("herdsman", "config", "unset", key, "-c", s.Path)
-	}
-	return s.set(key, strings.Join(left, ","))
+// edit opens the file that sets a key.
+func (s Settings) edit(key string) string { return edit(s.file(key)) }
+
+// set is the command that changes one key in the file that sets it.
+func (s Settings) set(key, value string) string {
+	return doctor.Command("herdsman", "config", "set", key, value, "-c", s.file(key))
 }
 
 // org returns one organisation. It is empty for one that left the settings.

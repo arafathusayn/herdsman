@@ -46,20 +46,24 @@ func (c ReceiverCheck) finding(s Settings, d *daemonv1.UsageServiceStatusRespons
 		return failed(wake(err), "%v", err)
 	case err != nil: // Its text can be from anywhere.
 		return failed("herdsman usage status", "the daemon cannot say how the reports do; the command shows why")
+	case d.GetInspecting():
+		return failed(restart, "this daemon only inspects, so it records and sends nothing; the command starts a normal one")
 	case d.GetSettingsDigest() != s.Digest:
-		return failed(s.align(), "the daemon has other usage settings than this command, which reads %s", s.Path)
+		return failed(s.align(), "the daemon has other usage settings than this command")
 	case !s.Enabled:
 		return skipped(s.set("usage.enabled", "true"), "its port is closed while usage reporting is off")
 	case d.GetPortTaken():
 		free, err := c.FreePort()
 		if err != nil {
-			return failed(edit(s.Path), "another program has port %d, so nothing is recorded; set usage.receiver_port to a free one", s.Port)
+			return failed(s.edit("usage.receiver_port"), "another program has port %d, so nothing is recorded; set usage.receiver_port to a free one", s.Port)
 		}
 		return failed(s.set("usage.receiver_port", strconv.Itoa(free)), "another program has port %d, so nothing is recorded; port %d is free", s.Port, free)
 	case d.GetProblem() != "":
 		return failed(restart, "%s", d.GetProblem())
 	case d.GetReceiverPort() == 0:
 		return skipped(logIn(s.Orgs[0].Name), "its port opens when somebody is signed in")
+	case int(d.GetReceiverPort()) != s.Port:
+		return failed(doctor.Again, "the daemon listens on port %d, and the settings have port %d; they may have changed just now", d.GetReceiverPort(), s.Port)
 	}
 	return ok("the daemon listens on 127.0.0.1:%d", s.Port)
 }
