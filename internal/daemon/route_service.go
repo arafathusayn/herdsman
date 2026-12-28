@@ -44,7 +44,7 @@ type routeService struct {
 // operationEffects adds the effects of a route's start and of the project
 // records to the configured ones.
 func (d *Daemon) operationEffects(db store.Conn) map[string]ops.Effect {
-	d.worktrees = &WorktreeService{HerdrSocket: d.cfg.HerdrSocket}
+	d.worktrees = &WorktreeService{HerdrSocket: d.cfg.HerdrSocket, Report: &d.usageApp}
 	d.teardowns = newTeardownJournal(d.worktrees)
 	teardown := d.cfg.RouteTeardown
 	if teardown == nil {

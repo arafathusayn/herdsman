@@ -18,6 +18,27 @@ export interface UsageServiceStatusResponse {
    */
   problem?: string;
   orgs?: UsageOrgStatus[];
+  /**
+   * The sessions that are not counted although their service is reported. Empty
+   * while usage is not reported.
+   */
+  notCounted?: UsageUncounted[];
+}
+
+/**
+ * UsageUncounted says which sessions are not counted, and why.
+ */
+export interface UsageUncounted {
+  service?: string;
+  /**
+   * The agent that runs without being counted. Empty is all sessions of the service
+   * that the reason names.
+   */
+  agent?: string;
+  /**
+   * In plain words.
+   */
+  reason?: string;
 }
 
 /**

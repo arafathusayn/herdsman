@@ -76,6 +76,12 @@ func (s usageRPC) Status(_ context.Context, req *daemonv1.UsageServiceStatusRequ
 	d.usage.mu.Lock()
 	if res.Enabled {
 		res.Problem = d.usage.problem
+		var services []string
+		for _, name := range names {
+			services = append(services, set[name].GetServices()...)
+		}
+		slices.Sort(services)
+		res.NotCounted = d.usage.uncounted.of(slices.Compact(services))
 	}
 	d.usage.mu.Unlock()
 	for _, name := range names {

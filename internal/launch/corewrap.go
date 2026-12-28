@@ -44,6 +44,8 @@ type WrapRequest struct {
 	Reason string `json:"reason,omitempty"`
 	// Reports says, for WrapRegister, that this harness is ready to report its usage.
 	Reports bool `json:"reports,omitempty"`
+	// Unreported says, for WrapRegister, why it does not, although it was offered.
+	Unreported string `json:"unreported,omitempty"`
 }
 
 // WrapReply is the daemon's answer to one request.
@@ -64,6 +66,9 @@ type Reporting struct {
 	URL     string `json:"url"`
 	// File is a private place for settings of this harness.
 	File string `json:"file,omitempty"`
+	// Container is the name of the program that runs the tool in a container. It is
+	// empty when the harness is the tool itself.
+	Container string `json:"container,omitempty"`
 }
 
 // Exit codes of the core wrapper. Every failure exits with one of them, which
@@ -260,9 +265,10 @@ func (w *Wrapper) Main(ctx context.Context) int {
 	// is done before the registration. A restricted launch runs exactly what was
 	// verified.
 	var ready Prepared
+	unreported := ""
 	if to := rep.Reporting; to != nil && w.Report != nil && len(d.Sandbox) == 0 {
 		if ready, err = w.Report(*to, d.Cwd, d.Harness[1:], env); err != nil {
-			ready = Prepared{}
+			ready, unreported = Prepared{}, err.Error()
 			fmt.Fprintf(w.Stderr, "herdsman launch: this session does not report usage: %v\n", err)
 		}
 	}
@@ -274,7 +280,7 @@ func (w *Wrapper) Main(ctx context.Context) int {
 
 	// Moment two: the daemon checks the peer again and records it as the
 	// execution's process evidence.
-	rep, err = c.call(WrapRequest{Op: WrapRegister, Intent: w.Intent, Reports: ready.Start != nil})
+	rep, err = c.call(WrapRequest{Op: WrapRegister, Intent: w.Intent, Reports: ready.Start != nil, Unreported: unreported})
 	if err != nil {
 		discard()
 		return w.fail(ExitConnection, "register: %v", err)

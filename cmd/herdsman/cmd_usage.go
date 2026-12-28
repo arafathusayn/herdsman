@@ -55,7 +55,9 @@ const usageStatusHelp = `usage: herdsman usage status [--org <name>] [--json]
 Says whether usage is reported, and for each organisation who is signed in and
 how much of your limits you had used at the last look. For each address it says
 when it last took a report, how many wait, and what to do when something is in
-the way. --org shows one organisation alone.
+the way. At the end it says which sessions are not counted, and why. Those are
+all Claude Code and Codex sessions in the herdr app, and any other one that
+cannot report safely. --org shows one organisation alone.
 
 exit codes:
   0  the reports go out, or usage is not reported at all
@@ -223,6 +225,12 @@ type usageOrgJSON struct {
 	Limits    []usageLimitJSON   `json:"limits"`
 }
 
+type usageUncountedJSON struct {
+	Service string `json:"service"`
+	Agent   string `json:"agent,omitempty"`
+	Reason  string `json:"reason"`
+}
+
 func timeOrNil(unix int64) *time.Time {
 	if unix == 0 {
 		return nil
@@ -254,12 +262,17 @@ func showUsageStatus(got *daemonv1.UsageServiceStatusResponse, asJSON bool, stdo
 		}
 		orgs = append(orgs, org)
 	}
+	var uncounted []usageUncountedJSON
+	for _, n := range got.GetNotCounted() {
+		uncounted = append(uncounted, usageUncountedJSON{n.GetService(), n.GetAgent(), n.GetReason()})
+	}
 	if asJSON {
 		return code, json.NewEncoder(stdout).Encode(struct {
-			Enabled bool           `json:"enabled"`
-			Problem string         `json:"problem,omitempty"`
-			Orgs    []usageOrgJSON `json:"orgs"`
-		}{got.GetEnabled(), got.GetProblem(), orgs})
+			Enabled    bool                 `json:"enabled"`
+			Problem    string               `json:"problem,omitempty"`
+			Orgs       []usageOrgJSON       `json:"orgs"`
+			NotCounted []usageUncountedJSON `json:"not_counted,omitempty"`
+		}{got.GetEnabled(), got.GetProblem(), orgs, uncounted})
 	}
 	var b strings.Builder
 	switch {
@@ -275,6 +288,16 @@ func showUsageStatus(got *daemonv1.UsageServiceStatusResponse, asJSON bool, stdo
 	}
 	for _, o := range orgs {
 		writeUsageOrg(&b, o)
+	}
+	if len(uncounted) > 0 {
+		b.WriteString("\nNot counted:\n")
+	}
+	for _, n := range uncounted {
+		who := n.Service + " "
+		if n.Agent != "" {
+			who = approvals.Shown(n.Agent) + " (" + n.Service + "): "
+		}
+		fmt.Fprintf(&b, "  %s%s.\n", who, approvals.Shown(n.Reason))
 	}
 	_, err := io.WriteString(stdout, b.String())
 	return code, err

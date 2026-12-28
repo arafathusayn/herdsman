@@ -24,7 +24,7 @@ func (d *usageDaemon) Status(_ context.Context, r *daemonv1.UsageServiceStatusRe
 	if d.err != nil {
 		return nil, d.err
 	}
-	got := &daemonv1.UsageServiceStatusResponse{Enabled: d.status.GetEnabled(), Problem: d.status.GetProblem()}
+	got := &daemonv1.UsageServiceStatusResponse{Enabled: d.status.GetEnabled(), Problem: d.status.GetProblem(), NotCounted: d.status.GetNotCounted()}
 	for _, o := range d.status.GetOrgs() {
 		if r.GetOrg() == "" || r.GetOrg() == o.GetOrg() {
 			got.Orgs = append(got.Orgs, o)
@@ -195,5 +195,18 @@ func TestUsageRefusesWhatItDoesNotKnow(t *testing.T) {
 	}
 	if len(d.set) != 0 {
 		t.Error(d.set)
+	}
+}
+
+func TestUsageStatusSaysWhatIsNotCounted(t *testing.T) {
+	d := &usageDaemon{status: &daemonv1.UsageServiceStatusResponse{Enabled: true, Orgs: []*daemonv1.UsageOrgStatus{acmeUsage(&daemonv1.UsageAddressStatus{Address: "https://a.example"})},
+		NotCounted: []*daemonv1.UsageUncounted{{Service: "codex", Reason: "in the herdr app"}, {Service: "claude", Agent: "harbor", Reason: "a \x1b[31mreason"}}}}
+	code, out, _ := usageCall(t, d, "", "status")
+	if code != 0 || !strings.Contains(out, "\nNot counted:\n  codex in the herdr app.\n  harbor (claude): ") || strings.Contains(out, "\x1b") {
+		t.Errorf("%d, %q", code, out)
+	}
+	code, out, _ = usageCall(t, d, "", "status", "--json")
+	if code != 0 || !strings.Contains(out, `"not_counted":[{"service":"codex","reason":"in the herdr app"},{"service":"claude","agent":"harbor"`) {
+		t.Errorf("%d, %s", code, out)
 	}
 }

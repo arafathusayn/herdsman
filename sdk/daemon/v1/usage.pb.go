@@ -71,8 +71,11 @@ type UsageServiceStatusResponse struct {
 	// Whether usage is reported at all.
 	Enabled bool `protobuf:"varint,1,opt,name=enabled,proto3" json:"enabled,omitempty"`
 	// Why nothing is recorded although it should be. Empty when nothing is wrong.
-	Problem       string            `protobuf:"bytes,2,opt,name=problem,proto3" json:"problem,omitempty"`
-	Orgs          []*UsageOrgStatus `protobuf:"bytes,3,rep,name=orgs,proto3" json:"orgs,omitempty"`
+	Problem string            `protobuf:"bytes,2,opt,name=problem,proto3" json:"problem,omitempty"`
+	Orgs    []*UsageOrgStatus `protobuf:"bytes,3,rep,name=orgs,proto3" json:"orgs,omitempty"`
+	// The sessions that are not counted although their service is reported. Empty
+	// while usage is not reported.
+	NotCounted    []*UsageUncounted `protobuf:"bytes,4,rep,name=not_counted,json=notCounted,proto3" json:"not_counted,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -128,6 +131,77 @@ func (x *UsageServiceStatusResponse) GetOrgs() []*UsageOrgStatus {
 	return nil
 }
 
+func (x *UsageServiceStatusResponse) GetNotCounted() []*UsageUncounted {
+	if x != nil {
+		return x.NotCounted
+	}
+	return nil
+}
+
+// UsageUncounted says which sessions are not counted, and why.
+type UsageUncounted struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Service string                 `protobuf:"bytes,1,opt,name=service,proto3" json:"service,omitempty"`
+	// The agent that runs without being counted. Empty is all sessions of the service
+	// that the reason names.
+	Agent string `protobuf:"bytes,2,opt,name=agent,proto3" json:"agent,omitempty"`
+	// In plain words.
+	Reason        string `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UsageUncounted) Reset() {
+	*x = UsageUncounted{}
+	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UsageUncounted) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UsageUncounted) ProtoMessage() {}
+
+func (x *UsageUncounted) ProtoReflect() protoreflect.Message {
+	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UsageUncounted.ProtoReflect.Descriptor instead.
+func (*UsageUncounted) Descriptor() ([]byte, []int) {
+	return file_herdsman_daemon_v1_usage_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *UsageUncounted) GetService() string {
+	if x != nil {
+		return x.Service
+	}
+	return ""
+}
+
+func (x *UsageUncounted) GetAgent() string {
+	if x != nil {
+		return x.Agent
+	}
+	return ""
+}
+
+func (x *UsageUncounted) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
 // UsageOrgStatus is the reporting to one organisation.
 type UsageOrgStatus struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -156,7 +230,7 @@ type UsageOrgStatus struct {
 
 func (x *UsageOrgStatus) Reset() {
 	*x = UsageOrgStatus{}
-	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[2]
+	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -168,7 +242,7 @@ func (x *UsageOrgStatus) String() string {
 func (*UsageOrgStatus) ProtoMessage() {}
 
 func (x *UsageOrgStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[2]
+	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -181,7 +255,7 @@ func (x *UsageOrgStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UsageOrgStatus.ProtoReflect.Descriptor instead.
 func (*UsageOrgStatus) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_usage_proto_rawDescGZIP(), []int{2}
+	return file_herdsman_daemon_v1_usage_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *UsageOrgStatus) GetOrg() string {
@@ -272,7 +346,7 @@ type UsageAddressStatus struct {
 
 func (x *UsageAddressStatus) Reset() {
 	*x = UsageAddressStatus{}
-	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[3]
+	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -284,7 +358,7 @@ func (x *UsageAddressStatus) String() string {
 func (*UsageAddressStatus) ProtoMessage() {}
 
 func (x *UsageAddressStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[3]
+	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -297,7 +371,7 @@ func (x *UsageAddressStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UsageAddressStatus.ProtoReflect.Descriptor instead.
 func (*UsageAddressStatus) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_usage_proto_rawDescGZIP(), []int{3}
+	return file_herdsman_daemon_v1_usage_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *UsageAddressStatus) GetAddress() string {
@@ -376,7 +450,7 @@ type UsageLimitReading struct {
 
 func (x *UsageLimitReading) Reset() {
 	*x = UsageLimitReading{}
-	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[4]
+	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -388,7 +462,7 @@ func (x *UsageLimitReading) String() string {
 func (*UsageLimitReading) ProtoMessage() {}
 
 func (x *UsageLimitReading) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[4]
+	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -401,7 +475,7 @@ func (x *UsageLimitReading) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UsageLimitReading.ProtoReflect.Descriptor instead.
 func (*UsageLimitReading) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_usage_proto_rawDescGZIP(), []int{4}
+	return file_herdsman_daemon_v1_usage_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *UsageLimitReading) GetService() string {
@@ -465,7 +539,7 @@ type UsageServiceShowRequest struct {
 
 func (x *UsageServiceShowRequest) Reset() {
 	*x = UsageServiceShowRequest{}
-	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[5]
+	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -477,7 +551,7 @@ func (x *UsageServiceShowRequest) String() string {
 func (*UsageServiceShowRequest) ProtoMessage() {}
 
 func (x *UsageServiceShowRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[5]
+	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -490,7 +564,7 @@ func (x *UsageServiceShowRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UsageServiceShowRequest.ProtoReflect.Descriptor instead.
 func (*UsageServiceShowRequest) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_usage_proto_rawDescGZIP(), []int{5}
+	return file_herdsman_daemon_v1_usage_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *UsageServiceShowRequest) GetOrg() string {
@@ -518,7 +592,7 @@ type UsageServiceShowResponse struct {
 
 func (x *UsageServiceShowResponse) Reset() {
 	*x = UsageServiceShowResponse{}
-	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[6]
+	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -530,7 +604,7 @@ func (x *UsageServiceShowResponse) String() string {
 func (*UsageServiceShowResponse) ProtoMessage() {}
 
 func (x *UsageServiceShowResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[6]
+	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -543,7 +617,7 @@ func (x *UsageServiceShowResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UsageServiceShowResponse.ProtoReflect.Descriptor instead.
 func (*UsageServiceShowResponse) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_usage_proto_rawDescGZIP(), []int{6}
+	return file_herdsman_daemon_v1_usage_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *UsageServiceShowResponse) GetReports() []*UsageReport {
@@ -576,7 +650,7 @@ type UsageReport struct {
 
 func (x *UsageReport) Reset() {
 	*x = UsageReport{}
-	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[7]
+	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -588,7 +662,7 @@ func (x *UsageReport) String() string {
 func (*UsageReport) ProtoMessage() {}
 
 func (x *UsageReport) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[7]
+	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -601,7 +675,7 @@ func (x *UsageReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UsageReport.ProtoReflect.Descriptor instead.
 func (*UsageReport) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_usage_proto_rawDescGZIP(), []int{7}
+	return file_herdsman_daemon_v1_usage_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *UsageReport) GetOrg() string {
@@ -655,7 +729,7 @@ type UsageServiceSetPersonalRequest struct {
 
 func (x *UsageServiceSetPersonalRequest) Reset() {
 	*x = UsageServiceSetPersonalRequest{}
-	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[8]
+	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -667,7 +741,7 @@ func (x *UsageServiceSetPersonalRequest) String() string {
 func (*UsageServiceSetPersonalRequest) ProtoMessage() {}
 
 func (x *UsageServiceSetPersonalRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[8]
+	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -680,7 +754,7 @@ func (x *UsageServiceSetPersonalRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UsageServiceSetPersonalRequest.ProtoReflect.Descriptor instead.
 func (*UsageServiceSetPersonalRequest) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_usage_proto_rawDescGZIP(), []int{8}
+	return file_herdsman_daemon_v1_usage_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *UsageServiceSetPersonalRequest) GetOrg() string {
@@ -721,7 +795,7 @@ type UsageServiceSetPersonalResponse struct {
 
 func (x *UsageServiceSetPersonalResponse) Reset() {
 	*x = UsageServiceSetPersonalResponse{}
-	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[9]
+	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -733,7 +807,7 @@ func (x *UsageServiceSetPersonalResponse) String() string {
 func (*UsageServiceSetPersonalResponse) ProtoMessage() {}
 
 func (x *UsageServiceSetPersonalResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[9]
+	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -746,7 +820,7 @@ func (x *UsageServiceSetPersonalResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UsageServiceSetPersonalResponse.ProtoReflect.Descriptor instead.
 func (*UsageServiceSetPersonalResponse) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_usage_proto_rawDescGZIP(), []int{9}
+	return file_herdsman_daemon_v1_usage_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *UsageServiceSetPersonalResponse) GetOrgs() []string {
@@ -762,11 +836,17 @@ const file_herdsman_daemon_v1_usage_proto_rawDesc = "" +
 	"\n" +
 	"\x1eherdsman/daemon/v1/usage.proto\x12\x12herdsman.daemon.v1\"-\n" +
 	"\x19UsageServiceStatusRequest\x12\x10\n" +
-	"\x03org\x18\x01 \x01(\tR\x03org\"\x88\x01\n" +
+	"\x03org\x18\x01 \x01(\tR\x03org\"\xcd\x01\n" +
 	"\x1aUsageServiceStatusResponse\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x18\n" +
 	"\aproblem\x18\x02 \x01(\tR\aproblem\x126\n" +
-	"\x04orgs\x18\x03 \x03(\v2\".herdsman.daemon.v1.UsageOrgStatusR\x04orgs\"\xdd\x02\n" +
+	"\x04orgs\x18\x03 \x03(\v2\".herdsman.daemon.v1.UsageOrgStatusR\x04orgs\x12C\n" +
+	"\vnot_counted\x18\x04 \x03(\v2\".herdsman.daemon.v1.UsageUncountedR\n" +
+	"notCounted\"X\n" +
+	"\x0eUsageUncounted\x12\x18\n" +
+	"\aservice\x18\x01 \x01(\tR\aservice\x12\x14\n" +
+	"\x05agent\x18\x02 \x01(\tR\x05agent\x12\x16\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\"\xdd\x02\n" +
 	"\x0eUsageOrgStatus\x12\x10\n" +
 	"\x03org\x18\x01 \x01(\tR\x03org\x12\x17\n" +
 	"\asign_in\x18\x02 \x01(\tR\x06signIn\x12\x14\n" +
@@ -831,35 +911,37 @@ func file_herdsman_daemon_v1_usage_proto_rawDescGZIP() []byte {
 	return file_herdsman_daemon_v1_usage_proto_rawDescData
 }
 
-var file_herdsman_daemon_v1_usage_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_herdsman_daemon_v1_usage_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_herdsman_daemon_v1_usage_proto_goTypes = []any{
 	(*UsageServiceStatusRequest)(nil),       // 0: herdsman.daemon.v1.UsageServiceStatusRequest
 	(*UsageServiceStatusResponse)(nil),      // 1: herdsman.daemon.v1.UsageServiceStatusResponse
-	(*UsageOrgStatus)(nil),                  // 2: herdsman.daemon.v1.UsageOrgStatus
-	(*UsageAddressStatus)(nil),              // 3: herdsman.daemon.v1.UsageAddressStatus
-	(*UsageLimitReading)(nil),               // 4: herdsman.daemon.v1.UsageLimitReading
-	(*UsageServiceShowRequest)(nil),         // 5: herdsman.daemon.v1.UsageServiceShowRequest
-	(*UsageServiceShowResponse)(nil),        // 6: herdsman.daemon.v1.UsageServiceShowResponse
-	(*UsageReport)(nil),                     // 7: herdsman.daemon.v1.UsageReport
-	(*UsageServiceSetPersonalRequest)(nil),  // 8: herdsman.daemon.v1.UsageServiceSetPersonalRequest
-	(*UsageServiceSetPersonalResponse)(nil), // 9: herdsman.daemon.v1.UsageServiceSetPersonalResponse
+	(*UsageUncounted)(nil),                  // 2: herdsman.daemon.v1.UsageUncounted
+	(*UsageOrgStatus)(nil),                  // 3: herdsman.daemon.v1.UsageOrgStatus
+	(*UsageAddressStatus)(nil),              // 4: herdsman.daemon.v1.UsageAddressStatus
+	(*UsageLimitReading)(nil),               // 5: herdsman.daemon.v1.UsageLimitReading
+	(*UsageServiceShowRequest)(nil),         // 6: herdsman.daemon.v1.UsageServiceShowRequest
+	(*UsageServiceShowResponse)(nil),        // 7: herdsman.daemon.v1.UsageServiceShowResponse
+	(*UsageReport)(nil),                     // 8: herdsman.daemon.v1.UsageReport
+	(*UsageServiceSetPersonalRequest)(nil),  // 9: herdsman.daemon.v1.UsageServiceSetPersonalRequest
+	(*UsageServiceSetPersonalResponse)(nil), // 10: herdsman.daemon.v1.UsageServiceSetPersonalResponse
 }
 var file_herdsman_daemon_v1_usage_proto_depIdxs = []int32{
-	2, // 0: herdsman.daemon.v1.UsageServiceStatusResponse.orgs:type_name -> herdsman.daemon.v1.UsageOrgStatus
-	3, // 1: herdsman.daemon.v1.UsageOrgStatus.addresses:type_name -> herdsman.daemon.v1.UsageAddressStatus
-	4, // 2: herdsman.daemon.v1.UsageOrgStatus.limits:type_name -> herdsman.daemon.v1.UsageLimitReading
-	7, // 3: herdsman.daemon.v1.UsageServiceShowResponse.reports:type_name -> herdsman.daemon.v1.UsageReport
-	0, // 4: herdsman.daemon.v1.UsageService.Status:input_type -> herdsman.daemon.v1.UsageServiceStatusRequest
-	5, // 5: herdsman.daemon.v1.UsageService.Show:input_type -> herdsman.daemon.v1.UsageServiceShowRequest
-	8, // 6: herdsman.daemon.v1.UsageService.SetPersonal:input_type -> herdsman.daemon.v1.UsageServiceSetPersonalRequest
-	1, // 7: herdsman.daemon.v1.UsageService.Status:output_type -> herdsman.daemon.v1.UsageServiceStatusResponse
-	6, // 8: herdsman.daemon.v1.UsageService.Show:output_type -> herdsman.daemon.v1.UsageServiceShowResponse
-	9, // 9: herdsman.daemon.v1.UsageService.SetPersonal:output_type -> herdsman.daemon.v1.UsageServiceSetPersonalResponse
-	7, // [7:10] is the sub-list for method output_type
-	4, // [4:7] is the sub-list for method input_type
-	4, // [4:4] is the sub-list for extension type_name
-	4, // [4:4] is the sub-list for extension extendee
-	0, // [0:4] is the sub-list for field type_name
+	3,  // 0: herdsman.daemon.v1.UsageServiceStatusResponse.orgs:type_name -> herdsman.daemon.v1.UsageOrgStatus
+	2,  // 1: herdsman.daemon.v1.UsageServiceStatusResponse.not_counted:type_name -> herdsman.daemon.v1.UsageUncounted
+	4,  // 2: herdsman.daemon.v1.UsageOrgStatus.addresses:type_name -> herdsman.daemon.v1.UsageAddressStatus
+	5,  // 3: herdsman.daemon.v1.UsageOrgStatus.limits:type_name -> herdsman.daemon.v1.UsageLimitReading
+	8,  // 4: herdsman.daemon.v1.UsageServiceShowResponse.reports:type_name -> herdsman.daemon.v1.UsageReport
+	0,  // 5: herdsman.daemon.v1.UsageService.Status:input_type -> herdsman.daemon.v1.UsageServiceStatusRequest
+	6,  // 6: herdsman.daemon.v1.UsageService.Show:input_type -> herdsman.daemon.v1.UsageServiceShowRequest
+	9,  // 7: herdsman.daemon.v1.UsageService.SetPersonal:input_type -> herdsman.daemon.v1.UsageServiceSetPersonalRequest
+	1,  // 8: herdsman.daemon.v1.UsageService.Status:output_type -> herdsman.daemon.v1.UsageServiceStatusResponse
+	7,  // 9: herdsman.daemon.v1.UsageService.Show:output_type -> herdsman.daemon.v1.UsageServiceShowResponse
+	10, // 10: herdsman.daemon.v1.UsageService.SetPersonal:output_type -> herdsman.daemon.v1.UsageServiceSetPersonalResponse
+	8,  // [8:11] is the sub-list for method output_type
+	5,  // [5:8] is the sub-list for method input_type
+	5,  // [5:5] is the sub-list for extension type_name
+	5,  // [5:5] is the sub-list for extension extendee
+	0,  // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_herdsman_daemon_v1_usage_proto_init() }
@@ -873,7 +955,7 @@ func file_herdsman_daemon_v1_usage_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_herdsman_daemon_v1_usage_proto_rawDesc), len(file_herdsman_daemon_v1_usage_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   10,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

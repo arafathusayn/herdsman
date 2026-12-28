@@ -145,7 +145,9 @@ type Daemon struct {
 	notices *notice.Service // the notices of herdr-core executions
 	worker  *workerServer   // the worker socket, which serves only notices
 	usage   usageReceiver   // the port that the agents' tools report their use to
-	auth    signIns
+	// usageApp is the part of it for the agents in the herdr app.
+	usageApp appUsage
+	auth     signIns
 	// usageSettings reads [usage] for both.
 	usageSettings     settingsReader[*configv1.Usage]
 	retentionSettings settingsReader[ops.Retention]
@@ -197,6 +199,7 @@ func New(cfg Config) *Daemon {
 	d := &Daemon{hub: hub, view: newRegistryView(hub), callers: route.NewCallers(), cfg: cfg, routes: map[string]*Route{}, held: map[string]string{}, credIndex: map[string]credRef{},
 		streams: map[string]int{}, sem: make(chan struct{}, 32), done: make(chan struct{})}
 	d.usage.senders = send.New(context.Background(), cfg.UsageClock, d.logf)
+	d.usageApp.d = d
 	if sink, ok := cfg.Sink.(*AutomationSink); ok {
 		sink.pauseOnCore(d.routeOnCore, d.pauseRoute)
 		sink.orchestrator = d.orchestratorOf
@@ -476,6 +479,7 @@ func (d *Daemon) Start() (err error) {
 		return err
 	}
 	d.sweepUsageFiles()
+	d.usageApp.tick(context.Background())
 	d.tidySignIns()
 	d.checkUsage()
 	return nil
@@ -533,6 +537,7 @@ func (d *Daemon) unwindStart() {
 	d.stopReports()
 	d.stopAuth()
 	d.usage.stop()
+	d.usageApp.close()
 	d.closeOps()
 	d.closeStateLock()
 	if d.acct != nil {
@@ -603,6 +608,7 @@ func (d *Daemon) Stop(reason string) {
 		d.stopReports()
 		d.stopAuth()
 		d.usage.stop()
+		d.usageApp.close()
 		d.closeOps()
 		d.closeStateLock()
 		if d.acct != nil {

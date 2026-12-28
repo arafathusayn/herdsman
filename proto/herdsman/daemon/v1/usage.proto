@@ -26,6 +26,19 @@ message UsageServiceStatusResponse {
   // Why nothing is recorded although it should be. Empty when nothing is wrong.
   string problem = 2;
   repeated UsageOrgStatus orgs = 3;
+  // The sessions that are not counted although their service is reported. Empty
+  // while usage is not reported.
+  repeated UsageUncounted not_counted = 4;
+}
+
+// UsageUncounted says which sessions are not counted, and why.
+message UsageUncounted {
+  string service = 1;
+  // The agent that runs without being counted. Empty is all sessions of the service
+  // that the reason names.
+  string agent = 2;
+  // In plain words.
+  string reason = 3;
 }
 
 // UsageOrgStatus is the reporting to one organisation.

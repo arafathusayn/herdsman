@@ -56,6 +56,24 @@ func (c *Client) AgentGet(ctx context.Context, target string) (AgentRecord, erro
 	return a, err
 }
 
+// PaneProcess is one process in the foreground of a pane.
+type PaneProcess struct {
+	PID int `json:"pid"`
+	// Argv is nil when herdr cannot read it.
+	Argv []string `json:"argv"`
+}
+
+// PaneProcesses reads what runs in the foreground of a pane ("pane.process_info").
+func (c *Client) PaneProcesses(ctx context.Context, pane string) ([]PaneProcess, error) {
+	var r struct {
+		Info struct {
+			Foreground []PaneProcess `json:"foreground_processes"`
+		} `json:"process_info"`
+	}
+	err := c.Call(ctx, "pane.process_info", map[string]any{"pane_id": pane}, &r)
+	return r.Info.Foreground, err
+}
+
 // AgentList reads every agent of the server ("agent.list"). An empty or
 // missing list is an empty slice; a list that is not an array is an error.
 func (c *Client) AgentList(ctx context.Context) ([]AgentRecord, error) {

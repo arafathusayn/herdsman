@@ -82,6 +82,8 @@ type Registrar struct {
 	// The secret is empty when it does not report. end takes it back when the
 	// wrapper did not get it.
 	Report func(l Launch, to launch.Reporting) (secret string, end func())
+	// NotReported, when set, hears why a launch that is registered does not report.
+	NotReported func(l Launch, why string)
 
 	ln   net.Listener
 	mu   sync.Mutex
@@ -342,6 +344,14 @@ func (r *Registrar) handle(ctx context.Context, c net.Conn) {
 	end := func() {}
 	if r.Report != nil && req.Reports && hello.Reporting != nil {
 		answer.Secret, end = r.Report(x.Launch, *hello.Reporting)
+	}
+	if why := req.Unreported; r.NotReported != nil {
+		if len(d.Sandbox) > 0 {
+			why = "it runs under the restricted profile, which starts exactly what was checked"
+		}
+		if why != "" {
+			r.NotReported(x.Launch, why)
+		}
 	}
 	if err := reply(c, answer); err != nil {
 		end()
