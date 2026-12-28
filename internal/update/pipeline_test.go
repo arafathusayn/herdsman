@@ -52,9 +52,38 @@ func TestReleaseWorkflowComparesTwoBuildsBeforePublishing(t *testing.T) {
 	wantAll(t, f, text,
 		"id-token: write", "attestations: write",
 		"HERDSMAN_RELEASE_SIGNING_KEY: ${{ secrets.HERDSMAN_RELEASE_SIGNING_KEY }}",
-		"actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8",
+		"actions/attest-build-provenance@", "$(go env GOVERSION)",
 		"subject-checksums: dist/checksums.txt",
 	)
+}
+
+var pinnedAction = regexp.MustCompile(`^[\w.-]+/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$`)
+
+// The release holds the signing keys, and the owner of an action can move its tag to
+// other code. So each action is named by its commit, with the version for a reader.
+func TestReleaseWorkflowPinsItsActions(t *testing.T) {
+	const f = ".github/workflows/release.yml"
+	found := 0
+	for line := range strings.Lines(repoFile(t, f)) {
+		if _, action, ok := strings.Cut(line, "uses:"); ok {
+			found++
+			if action = strings.TrimSpace(action); !pinnedAction.MatchString(action) {
+				t.Errorf("%s: %q does not name a commit and its version", f, action)
+			}
+		}
+	}
+	if found == 0 {
+		t.Errorf("%s: no action found", f)
+	}
+}
+
+// The release reads the Go version from go.mod, and a build in the workspace from go.work.
+func TestBothToolchainLinesAgree(t *testing.T) {
+	line := regexp.MustCompile(`(?m)^toolchain go\S+$`)
+	mod, work := line.FindString(repoFile(t, "go.mod")), line.FindString(repoFile(t, "go.work"))
+	if mod == "" || mod != work {
+		t.Errorf("go.mod has %q, go.work has %q", mod, work)
+	}
 }
 
 var fuzzFunc = regexp.MustCompile(`(?m)^func (Fuzz\w+)\(`)

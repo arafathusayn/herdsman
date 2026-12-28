@@ -25,6 +25,8 @@ The module is `github.com/arafathusayn/herdsman/sdk`. It has a version of its ow
 go get github.com/arafathusayn/herdsman/sdk@v1.0.0
 ```
 
+It needs Go 1.26 or later. The SDK supports the two Go releases that the Go project supports. A minor release of the SDK can raise the oldest one, and its notes say so.
+
 `client.Dial` finds the daemon's socket the way the `herdsman` command does, and the returned client holds one field per service.
 
 ```go
