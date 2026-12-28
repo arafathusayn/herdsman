@@ -71,11 +71,12 @@ Collector adds. Any other name in a report is ignored.
   --json               prints one JSON object; a number that is not known is null
 
 What is said about limits is about company accounts only. An account counts as
-barely used when there is a number from the last 24 hours before its weekly limit
-began anew; without one there is not enough data to tell. The reports do not name
-an account. Two of one person are told apart only when their limits begin anew at
-different times. Personal accounts have a list of their own, with tokens and
-nothing else.
+barely used when its highest number in this week is below --low and one number is
+from the last 24 hours before its weekly limit began anew. Without such a number
+there is not enough data to tell. What was used after the week is not in it.
+The reports do not name an account. Two of one person are told apart only by when
+their limits begin anew, and count as one when that is within two minutes.
+Personal accounts have a list of their own, with tokens and nothing else.
 
 A number that no tool gave is "not reported", which is not 0. What cannot be read
 is left out, and the report says how much that was.

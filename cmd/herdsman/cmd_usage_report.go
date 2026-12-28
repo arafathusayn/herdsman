@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -42,11 +41,12 @@ Collector adds. Any other name in a report is ignored.
   --json               prints one JSON object; a number that is not known is null
 
 What is said about limits is about company accounts only. An account counts as
-barely used when there is a number from the last 24 hours before its weekly limit
-began anew; without one there is not enough data to tell. The reports do not name
-an account. Two of one person are told apart only when their limits begin anew at
-different times. Personal accounts have a list of their own, with tokens and
-nothing else.
+barely used when its highest number in this week is below --low and one number is
+from the last 24 hours before its weekly limit began anew. Without such a number
+there is not enough data to tell. What was used after the week is not in it.
+The reports do not name an account. Two of one person are told apart only by when
+their limits begin anew, and count as one when that is within two minutes.
+Personal accounts have a list of their own, with tokens and nothing else.
 
 A number that no tool gave is "not reported", which is not 0. What cannot be read
 is left out, and the report says how much that was.
@@ -169,18 +169,21 @@ func writeUsageReport(stdout io.Writer, r report.Report) error {
 		fmt.Fprintf(&b, "  %s\n", printable(email))
 	}
 
-	near, low := percent(&r.Bounds.Near), percent(&r.Bounds.Low)
+	near, low := exact(r.Bounds.Near)+"%", exact(r.Bounds.Low)+"%"
 	fmt.Fprintf(&b, "\nClose to a limit: company accounts that reached %s or more\n", near)
 	rows = nil
 	for _, l := range r.Close {
-		rows = append(rows, []string{l.Email, l.Service, given(l.Name), window(l.Window), percent(l.Used), reset(l.ResetsAt)})
+		rows = append(rows, []string{l.Email, l.Service, given(l.Name), window(l.Window), percent(l.Used, r.Bounds.Near), reset(l.ResetsAt)})
 	}
 	writeTable(&b, "PERSON SERVICE LIMIT WINDOW USED RESET", rows)
 
-	fmt.Fprintf(&b, "\nBarely used: company accounts that stayed under %s of a weekly limit\n", low)
-	writeWeekly(&b, r.Barely)
+	fmt.Fprintf(&b, "\nBarely used: company accounts with under %s of a weekly limit\n", low)
+	if len(r.Barely) > 0 {
+		b.WriteString("That is the highest number in this week, with one from the last 24 hours before the reset.\n")
+	}
+	writeWeekly(&b, r.Barely, r.Bounds.Low)
 	fmt.Fprintf(&b, "\nNot enough data: under %s or no number, and none from the last 24 hours before the reset\n", low)
-	writeWeekly(&b, r.Unclear)
+	writeWeekly(&b, r.Unclear, r.Bounds.Low)
 
 	b.WriteString("\nPersonal accounts: tokens in sessions that herdsman started\n")
 	if len(r.Personal) > 0 {
@@ -197,7 +200,7 @@ func writeUsageReport(stdout io.Writer, r report.Report) error {
 			row = append(row, text)
 		}
 		if !u.Complete {
-			row = append(row, "some use is missing")
+			row = append(row, "may be incomplete")
 		}
 		rows = append(rows, row)
 	}
@@ -211,6 +214,7 @@ func writeUsageReport(stdout io.Writer, r report.Report) error {
 		{r.Unverified, "report whose sender the Collector did not verify", "reports whose sender the Collector did not verify"},
 		{r.Skipped.Lines, "line that cannot be read", "lines that cannot be read"},
 		{r.Skipped.Reports, "report that cannot be read", "reports that cannot be read"},
+		{r.Contradictory, "report that came again with other facts", "reports that came again with other facts"},
 		{r.Skipped.Others, "log record of another program", "log records of other programs"},
 	} {
 		if l.n > 0 {
@@ -224,10 +228,10 @@ func writeUsageReport(stdout io.Writer, r report.Report) error {
 	return err
 }
 
-func writeWeekly(b *strings.Builder, list []report.Reading) {
+func writeWeekly(b *strings.Builder, list []report.Reading, low float64) {
 	var rows [][]string
 	for _, l := range list {
-		rows = append(rows, []string{l.Email, l.Service, given(l.Name), percent(l.Used), reset(l.ResetsAt)})
+		rows = append(rows, []string{l.Email, l.Service, given(l.Name), percent(l.Used, low), reset(l.ResetsAt)})
 	}
 	writeTable(b, "PERSON SERVICE LIMIT USED RESET", rows)
 }
@@ -280,14 +284,23 @@ func given(text string) string {
 	return text
 }
 
-// percent has at most two digits after the point. It is cut and not rounded, so that
-// no number looks as if it had reached a bound.
-func percent(n *float64) string {
+// exact is a percentage with all its digits.
+func exact(n float64) string { return strconv.FormatFloat(n, 'f', -1, 64) }
+
+// percent is cut to two digits after the point and not rounded. It keeps all digits
+// when the shorter number would be on the other side of the bound.
+func percent(n *float64, bound float64) string {
 	if n == nil {
 		return notReported
 	}
-	const inexact = 1e-6 // 0.29 times 100 is a bit less than 29
-	return strconv.FormatFloat(math.Floor(*n*100+inexact)/100, 'f', -1, 64) + "%"
+	text := exact(*n)
+	if point := strings.IndexByte(text, '.'); point >= 0 && len(text) > point+3 {
+		cut := strings.TrimRight(strings.TrimRight(text[:point+3], "0"), ".")
+		if shown, err := strconv.ParseFloat(cut, 64); err == nil && (shown >= bound) == (*n >= bound) {
+			text = cut
+		}
+	}
+	return text + "%"
 }
 
 func window(d time.Duration) string {
@@ -307,7 +320,10 @@ func reset(at time.Time) string {
 	if at.IsZero() {
 		return notReported
 	}
-	return at.Format("2006-01-02 15:04")
+	if at.Truncate(time.Minute).Equal(at) {
+		return at.Format("2006-01-02 15:04")
+	}
+	return at.Format("2006-01-02 15:04:05.999999999") // Another reset can be in the same minute.
 }
 
 type (
@@ -355,6 +371,7 @@ type (
 		Unverified int `json:"unverified"`
 		Lines      int `json:"unreadable_lines"`
 		Reports    int `json:"unreadable_reports"`
+		Contradict int `json:"contradictory_reports"`
 		Others     int `json:"other_records"`
 	}
 )
@@ -364,7 +381,7 @@ func writeUsageReportJSON(stdout io.Writer, r report.Report) error {
 		Schema: costSchema{Version: "1.0.0"}, Week: r.Week.String(), From: r.Week.Start(), To: r.Week.End(),
 		Near: r.Bounds.Near, Low: r.Bounds.Low, Staff: r.Staff, Seen: []usagePersonJSON{}, NotSeen: append([]string{}, r.NotSeen...),
 		Close: readingsJSON(r.Close), Barely: readingsJSON(r.Barely), Unclear: readingsJSON(r.Unclear), Personal: []usageTokensJSON{},
-		NotCounted: usageReportSkippedJSON{r.Unverified, r.Skipped.Lines, r.Skipped.Reports, r.Skipped.Others},
+		NotCounted: usageReportSkippedJSON{r.Unverified, r.Skipped.Lines, r.Skipped.Reports, r.Contradictory, r.Skipped.Others},
 	}
 	for _, p := range r.Seen {
 		out.Seen = append(out.Seen, usagePersonJSON(p))

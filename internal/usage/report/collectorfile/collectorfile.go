@@ -26,8 +26,9 @@ const (
 	eventActive = "herdsman.usage.active"
 	eventLimit  = "herdsman.usage.limit"
 	eventTokens = "herdsman.usage.tokens"
-	// verifiedEmail is added by the Collector, from the token that it checked.
-	verifiedEmail = "verified.email"
+	// These are added by the Collector, from the token that it checked.
+	verifiedEmail   = "verified.email"
+	verifiedSubject = "verified.subject"
 )
 
 // Log is a report.Events.
@@ -154,7 +155,7 @@ func parse(raw json.RawMessage) (event report.Event, ours, ok bool) {
 		return report.Event{}, true, false
 	}
 	// A sender without one good email is nobody, and no broken report.
-	event.Email = facts.text(verifiedEmail)
+	event.Email, event.Subject = facts.text(verifiedEmail), facts.text(verifiedSubject)
 	return event, true, true
 }
 
@@ -183,8 +184,9 @@ func (a *attributes) limit(observed time.Time) report.Limit {
 	}
 	if text := a.text("limit.resets_at"); text != "" {
 		at, err := time.Parse(time.RFC3339Nano, text)
-		a.check(err == nil && at.After(observed))
 		l.ResetsAt = at.UTC()
+		// In UTC it can be in the year 10000, which nothing can write.
+		a.check(err == nil && at.After(observed) && l.ResetsAt.Year() <= 9999)
 	}
 	return l
 }

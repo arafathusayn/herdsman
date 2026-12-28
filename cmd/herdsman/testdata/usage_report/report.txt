@@ -19,7 +19,8 @@ Close to a limit: company accounts that reached 80% or more
   ada@example.org  claude   five_hour        5 hours       85%   2026-12-22 15:00
   fay@example.org  claude   seven_day_fable  not reported  91%   not reported
 
-Barely used: company accounts that stayed under 10% of a weekly limit
+Barely used: company accounts with under 10% of a weekly limit
+That is the highest number in this week, with one from the last 24 hours before the reset.
   PERSON           SERVICE  LIMIT      USED  RESET
   ada@example.org  claude   seven_day  4.5%  2026-12-27 09:00
 
@@ -31,7 +32,7 @@ Not enough data: under 10% or no number, and none from the last 24 hours before 
 Personal accounts: tokens in sessions that herdsman started
 Each service counts in its own way, and one kind can be a part of another.
   PERSON           SERVICE      TOTAL  INPUT  OUTPUT  CACHE READ    CACHE WRITE
-  ada@example.org  codex        3000   2600   400     1500          not reported  some use is missing
+  ada@example.org  codex        3000   2600   400     1500          not reported  may be incomplete
   eve@example.org  antigravity  70     50     20      not reported  not reported
 
 Not counted:

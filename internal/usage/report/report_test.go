@@ -59,7 +59,7 @@ func limit(email string, seen, reset string, used float64) Event {
 	if reset != "" {
 		l.ResetsAt = at(reset)
 	}
-	return Event{ID: email + seen, Email: email, Time: at(seen), Fact: l}
+	return Event{ID: email + seen + reset, Email: email, Time: at(seen), Fact: l}
 }
 
 func shown(list []Reading) string {
@@ -147,6 +147,7 @@ func TestBarelyUsed(t *testing.T) {
 	l := none.Fact.(Limit)
 	l.Used = nil
 	none.Fact = l
+	none.ID = "none"
 	off := none
 	l.Applies = false
 	off.Fact = l
@@ -160,7 +161,7 @@ func TestBarelyUsed(t *testing.T) {
 		"enough, though early":         {[]Event{limit("ada@example.org", "2026-12-22 11:00", reset, 50)}, "", ""},
 		"the highest and not the last": {[]Event{limit("ada@example.org", "2026-12-23 11:00", reset, 50), limit("ada@example.org", "2026-12-24 11:00", reset, 1)}, "", ""},
 		"no reset":                     {[]Event{limit("ada@example.org", "2026-12-24 11:00", "", 1)}, "", "ada seven_day 1"},
-		"no number":                    {[]Event{none}, "", "ada  -"},
+		"no number":                    {[]Event{none}, "", "ada seven_day -"},
 		"no number once":               {[]Event{none, limit("ada@example.org", "2026-12-24 11:00", reset, 1)}, "ada seven_day 1", ""},
 		"no such limit":                {[]Event{off}, "", ""},
 		"two accounts":                 {[]Event{limit("ada@example.org", "2026-12-24 11:00", reset, 1), limit("ada@example.org", "2026-12-24 11:00", "2026-12-25 07:00", 60)}, "ada seven_day 1", ""},
@@ -183,12 +184,14 @@ func TestTokensOfPersonalAccounts(t *testing.T) {
 		use("1", "codex", true, true, map[Kind]int64{Total: 5, Input: 4}), use("2", "codex", true, true, map[Kind]int64{Total: 1, Input: 1}),
 		use("3", "claude", false, true, map[Kind]int64{Total: 1}), use("4", "antigravity", true, true, map[Kind]int64{Input: 1}),
 		use("5", "company", true, false, map[Kind]int64{Total: 1}), other,
-		use("6", "huge", true, true, map[Kind]int64{Total: 1 << 62}), use("7", "huge", true, true, map[Kind]int64{Total: 1 << 62}), use("8", "huge", true, true, map[Kind]int64{Total: 1 << 62}))
+		use("6", "large", true, true, map[Kind]int64{Total: 1 << 62, Input: 1}), use("7", "large", true, true, map[Kind]int64{Total: 1<<62 - 1, Input: 1}),
+		use("8", "huge", true, true, map[Kind]int64{Total: 1 << 62, Input: 1}), use("9", "huge", true, true, map[Kind]int64{Total: 1 << 62, Input: 1}), use("10", "huge", true, true, map[Kind]int64{Total: 1, Input: 1}))
 	want := []Use{
 		{"ada@example.org", "antigravity", map[Kind]int64{Input: 1}, false}, // the total is not known
 		{"ada@example.org", "claude", map[Kind]int64{Total: 1}, false},
 		{"ada@example.org", "codex", map[Kind]int64{Total: 10, Input: 8, Output: 2}, true},
-		{"ada@example.org", "huge", map[Kind]int64{Total: maxSum}, true},
+		{"ada@example.org", "huge", map[Kind]int64{Input: 3}, false}, // no int64 holds the total
+		{"ada@example.org", "large", map[Kind]int64{Total: 1<<63 - 1, Input: 2}, true},
 		{"bo@example.org", "codex", map[Kind]int64{Total: 7}, true},
 	}
 	if !reflect.DeepEqual(r.Personal, want) {
@@ -227,5 +230,155 @@ func TestASourceThatFailsGivesNoReport(t *testing.T) {
 	}
 	if _, err := Make(kept{}, staff(nil), week52, usual); err == nil {
 		t.Error("no staff list, and still a report")
+	}
+}
+
+// eachOrder checks the report of the events in every order.
+func eachOrder(t *testing.T, events []Event, check func(Report)) {
+	t.Helper()
+	var mix func(int)
+	mix = func(k int) {
+		if k == len(events) {
+			check(reported(t, events...))
+			return
+		}
+		for i := k; i < len(events); i++ {
+			events[k], events[i] = events[i], events[k]
+			mix(k + 1)
+			events[k], events[i] = events[i], events[k]
+		}
+	}
+	mix(0)
+}
+
+// resetting is a reading of ada's weekly limit, with a reset to the second.
+func resetting(seen, reset string, used float64) Event {
+	e := limit("ada@example.org", seen, "", used)
+	l := e.Fact.(Limit)
+	l.ResetsAt = at(reset[:16]).Add(time.Duration(int(reset[17]-'0')*10+int(reset[18]-'0')) * time.Second)
+	e.Fact, e.ID = l, seen+reset
+	return e
+}
+
+func TestResetsThatMoveALittleAreOne(t *testing.T) {
+	drifting := []Event{
+		resetting("2026-12-26 08:00", "2026-12-27 08:59:59", 3), resetting("2026-12-26 09:00", "2026-12-27 09:00:01", 87), resetting("2026-12-26 10:00", "2026-12-27 09:01:59", 5),
+	}
+	eachOrder(t, drifting, func(r Report) {
+		if shown(r.Close) != "ada seven_day 87" || len(r.Barely)+len(r.Unclear) != 0 || !r.Close[0].ResetsAt.Equal(at("2026-12-27 09:01").Add(59*time.Second)) {
+			t.Fatalf("%+v", r)
+		}
+	})
+	// The earliest reset decides, so that many small steps do not join two weeks.
+	steps := []Event{
+		resetting("2026-12-26 10:00", "2026-12-27 09:00:00", 1), resetting("2026-12-26 11:00", "2026-12-27 09:02:00", 2), resetting("2026-12-26 12:00", "2026-12-27 09:02:01", 3),
+	}
+	eachOrder(t, steps, func(r Report) {
+		if shown(r.Barely) != "ada seven_day 2, ada seven_day 3" {
+			t.Fatal(shown(r.Barely))
+		}
+	})
+	// A late reading counts for the group, also when another reset came with it.
+	late := []Event{resetting("2026-12-25 10:00", "2026-12-27 09:00:00", 6), resetting("2026-12-26 12:00", "2026-12-27 09:00:01", 5)}
+	eachOrder(t, late, func(r Report) {
+		if shown(r.Barely) != "ada seven_day 6" || len(r.Unclear) != 0 {
+			t.Fatalf("%+v", r)
+		}
+	})
+}
+
+func TestShortWindowsAreNotJoined(t *testing.T) {
+	short := func(reset string) Event {
+		e := resetting("2026-12-26 10:00", reset, 90)
+		l := e.Fact.(Limit)
+		l.Window = time.Minute
+		e.Fact = l
+		return e
+	}
+	if r := reported(t, short("2026-12-26 10:01:00"), short("2026-12-26 10:01:30"), short("2026-12-26 10:01:31")); len(r.Close) != 2 {
+		t.Error(shown(r.Close))
+	}
+}
+
+func TestAMissingWeeklyNumberIsNotHidden(t *testing.T) {
+	missing := func(name, reset string, applies bool) Event {
+		e := limit("ada@example.org", "2026-12-26 10:00", reset, 0)
+		l := e.Fact.(Limit)
+		l.Used, l.Name, l.Applies = nil, name, applies
+		e.Fact, e.ID = l, name+reset+fmt.Sprint(applies)
+		return e
+	}
+	number := limit("ada@example.org", "2026-12-25 10:00", "2026-12-26 05:00", 40)
+	eachOrder(t, []Event{number, missing("seven_day", "2026-12-27 09:00", true)}, func(r Report) {
+		if shown(r.Unclear) != "ada seven_day -" || !r.Unclear[0].ResetsAt.Equal(at("2026-12-27 09:00")) || r.Unclear[0].Window != weekly {
+			t.Fatalf("%+v", r.Unclear)
+		}
+	})
+	eachOrder(t, []Event{missing("gemini-weekly", "", false), missing("claude-weekly", "", true)}, func(r Report) {
+		if shown(r.Unclear) != "ada claude-weekly -" {
+			t.Fatal(shown(r.Unclear))
+		}
+	})
+	eachOrder(t, []Event{missing("seven_day", "2026-12-27 09:00", false), missing("seven_day", "2026-12-27 09:00", true)}, func(r Report) {
+		if len(r.Unclear) != 0 {
+			t.Fatal(shown(r.Unclear))
+		}
+	})
+}
+
+func renamed(e Event, subject, email string, seen string) Event {
+	e.Subject, e.Email, e.Time = subject, email, at(seen)
+	return e
+}
+
+func TestAPersonWithANewEmailIsCountedOnce(t *testing.T) {
+	total := func(n int64) Event {
+		return Event{ID: "1", Fact: Tokens{Service: "codex", Personal: true, Complete: true, Counts: map[Kind]int64{Total: n}}}
+	}
+	events := []Event{
+		renamed(total(1000), "s1", "ada@example.org", "2026-12-23 09:00"), renamed(total(2500), "s1", "new@example.org", "2026-12-23 11:00"),
+		renamed(limit("", "2026-12-24 01:00", "2026-12-25 00:00", 90), "s1", "ada@example.org", "2026-12-24 01:00"),
+		renamed(limit("", "2026-12-24 01:00", "2026-12-25 00:00", 90), "s1", "new@example.org", "2026-12-24 02:00"),
+	}
+	eachOrder(t, events, func(r Report) {
+		if !slices.Equal(r.Seen, []Person{{"new@example.org", 2, false}}) || len(r.Personal) != 1 || r.Personal[0].Email != "new@example.org" || r.Personal[0].Counts[Total] != 2500 || len(r.Close) != 1 || r.Close[0].Email != "new@example.org" {
+			t.Fatalf("%+v", r)
+		}
+	})
+	// At the same moment either email is right, but it has to be the same one each time.
+	same := []Event{renamed(total(1), "s1", "ada@example.org", "2026-12-23 09:00"), renamed(total(1), "s1", "new@example.org", "2026-12-23 09:00")}
+	eachOrder(t, same, func(r Report) {
+		if len(r.Seen) != 1 || r.Seen[0].Email != "new@example.org" {
+			t.Fatalf("%+v", r.Seen)
+		}
+	})
+	// Whoever copies the id of another person's event hides nothing.
+	copied := []Event{renamed(total(5), "s1", "ada@example.org", "2026-12-23 09:00"), renamed(total(9), "s2", "mallory@example.org", "2026-12-23 10:00"), renamed(total(7), "", "ada@example.org", "2026-12-23 10:00"), renamed(total(8), "", "s1", "2026-12-23 10:00")}
+	eachOrder(t, copied, func(r Report) {
+		if len(r.Personal) != 3 || r.Personal[0].Counts[Total] != 12 || r.Personal[1].Counts[Total] != 9 || r.Personal[2].Counts[Total] != 8 {
+			t.Fatalf("%+v", r.Personal)
+		}
+	})
+	if r := reported(t, renamed(total(5), "s1", "", "2026-12-23 09:00")); r.Unverified != 1 || len(r.Seen) != 0 {
+		t.Errorf("a subject alone is somebody: %+v", r)
+	}
+}
+
+func TestAnEventThatContradictsItselfIsLeftOut(t *testing.T) {
+	use := func(service string, n int64) Event {
+		return Event{ID: "1", Email: "ada@example.org", Time: at("2026-12-23 09:00"), Fact: Tokens{Service: service, Personal: true, Complete: true, Counts: map[Kind]int64{Total: n}}}
+	}
+	other := limit("ada@example.org", "2026-12-24 01:00", "2026-12-25 00:00", 90)
+	lower := limit("ada@example.org", "2026-12-24 01:00", "2026-12-25 00:00", 9)
+	kind := use("codex", 1)
+	kind.Fact = Active{}
+	for name, events := range map[string][]Event{
+		"service": {use("codex", 1), use("claude", 2), use("codex", 3)}, "kind": {use("codex", 1), kind}, "number": {other, lower, other},
+	} {
+		eachOrder(t, events, func(r Report) {
+			if r.Contradictory != 1 || len(r.Seen)+len(r.Personal)+len(r.Close)+len(r.Barely)+len(r.Unclear) != 0 {
+				t.Fatalf("%s: %+v", name, r)
+			}
+		})
 	}
 }

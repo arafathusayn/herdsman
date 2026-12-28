@@ -134,10 +134,52 @@ func TestUsageReportNamesNobodyInAnError(t *testing.T) {
 	}
 }
 
+// A number that is shown is on the same side of its bound as the number itself.
 func TestAPercentageIsCutAndNotRounded(t *testing.T) {
-	for n, want := range map[float64]string{0: "0%", 9.999: "9.99%", 79.996: "79.99%", 0.29: "0.29%", 2.0627: "2.06%", 100: "100%", 150: "150%", 84.9: "84.9%"} {
-		if got := percent(&n); got != want {
-			t.Errorf("%v is %s", n, got)
+	for _, c := range []struct {
+		n, bound float64
+		want     string
+	}{
+		{0, 10, "0%"}, {0.29, 10, "0.29%"}, {2.0627000000000004, 10, "2.06%"}, {9.999, 10, "9.99%"}, {9.999999999, 10, "9.99%"}, {10.001, 10.005, "10%"},
+		{79.996, 80, "79.99%"}, {80.009, 80.005, "80.009%"}, {80.009, 80, "80%"}, {84.9, 80, "84.9%"}, {100, 80, "100%"}, {150, 80, "150%"}, {1e6, 80, "1000000%"},
+	} {
+		if got := percent(&c.n, c.bound); got != c.want {
+			t.Errorf("%v at %v is %s, not %s", c.n, c.bound, got, c.want)
 		}
+	}
+}
+
+func TestUsageReportShowsBoundsAsTheyAre(t *testing.T) {
+	events := `{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"timeUnixNano":"1798070400000000000","eventName":"herdsman.usage.limit","attributes":[
+		{"key":"event.id","value":{"stringValue":"1"}},{"key":"verified.email","value":{"stringValue":"ada@example.org"}},{"key":"verified.subject","value":{"stringValue":"sub-1"}},{"key":"service","value":{"stringValue":"claude"}},
+		{"key":"account.kind","value":{"stringValue":"company"}},{"key":"limit.window_seconds","value":{"intValue":"604800"}},{"key":"limit.used_percent","value":{"doubleValue":9.999999999}},{"key":"limit.resets_at","value":{"stringValue":"RESET"}}]}]}]}]}`
+	events = strings.ReplaceAll(events, "\n", "") + "\n"
+	soon, never := strings.ReplaceAll(events, "RESET", "2026-12-24T03:00:01Z"), strings.ReplaceAll(events, "RESET", "9999-12-31T23:59:59-01:00")
+	args := usageReportFiles(t, soon+never, "email\nada@example.org\n")
+	out, _, code := call(t, args...)
+	if code != 0 || !strings.Contains(out, "9.99%  2026-12-24 03:00:01\n") || strings.Count(out, "10%") != 2 || !strings.Contains(out, "1 report that cannot be read") || strings.Contains(out, "sub-1") {
+		t.Errorf("%d\n%s", code, out)
+	}
+	if out, errs, code := call(t, append(args, "--json")...); code != 0 || !json.Valid([]byte(out)) || strings.Contains(out, "sub-1") {
+		t.Errorf("%d, %s\n%s", code, errs, out)
+	}
+	if out, _, _ := call(t, append(args, "--low", "10.005", "--near", "9.9999")...); strings.Count(out, "10.005%") != 2 || !strings.Contains(out, "reached 9.9999% or more") || !strings.Contains(out, "9.999999999%") {
+		t.Error(out)
+	}
+}
+
+func TestUsageReportCountsAContradiction(t *testing.T) {
+	lines, err := os.ReadFile(usageReportData + "/events.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := strings.Split(string(lines), "\n")
+	other := strings.Replace(list[7], `"codex"`, `"claude"`, 1)
+	args := usageReportFiles(t, list[7]+"\n"+other+"\n", "email\nada@example.org\n")
+	if out, _, code := call(t, args...); code != 0 || !strings.Contains(out, "1 report that came again with other facts") || !strings.Contains(out, "Seen: 0 people") {
+		t.Errorf("%d\n%s", code, out)
+	}
+	if out, _, _ := call(t, append(args, "--json")...); !strings.Contains(out, `"contradictory_reports": 1`) {
+		t.Error(out)
 	}
 }

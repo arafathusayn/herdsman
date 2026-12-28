@@ -55,6 +55,8 @@ func TestWhatIsThereIsRead(t *testing.T) {
 		want   report.Event
 	}{
 		"active":             {recordOf(eventActive, text("event.id", "1"), ada), event(report.Active{})},
+		"a subject":          {recordOf(eventActive, text("event.id", "1"), ada, text(verifiedSubject, "s1")), report.Event{ID: "1", Email: "ada@example.org", Subject: "s1", Time: moment, Fact: report.Active{}}},
+		"two subjects":       {recordOf(eventActive, text("event.id", "1"), ada, text(verifiedSubject, "s1"), text(verifiedSubject, "s2")), event(report.Active{})},
 		"a time as a number": {strings.Replace(recordOf(eventActive, text("event.id", "1"), ada), `"1798070400000000000"`, "1798070400000000000", 1), event(report.Active{})},
 		"a limit": {recordOf(eventLimit, with(aLimit, text("limit.name", "five_hour"), text("limit.state", "reported"), attribute("limit.window_seconds", `{"intValue":"18000"}`),
 			attribute("limit.used_percent", `{"doubleValue":42}`), text("limit.resets_at", "2026-12-24T02:00:00.5+01:00"))...),
@@ -111,6 +113,7 @@ func TestABadReportIsLeftOut(t *testing.T) {
 		"limit.used_percent": `{"doubleValue":-1}`, "limit.used_percent ": `{"doubleValue":"NaN"}`, "limit.used_percent  ": `{"stringValue":"42"}`, "limit.used_percent   ": `{"doubleValue":1e300}`,
 		"limit.window_seconds": `{"intValue":"-1"}`, "limit.window_seconds ": `{"intValue":"9223372036854775807"}`, "limit.window_seconds  ": `{"intValue":"1.5"}`,
 		"limit.resets_at": `{"stringValue":"tomorrow"}`, "limit.resets_at ": `{"stringValue":"2026-12-24T00:00:00Z"}`, "limit.name": `{"boolValue":true}`,
+		"limit.resets_at  ": `{"stringValue":"9999-12-31T23:59:59-01:00"}`,
 	} {
 		bad[name+value] = recordOf(eventLimit, with(aLimit, attribute(strings.TrimSpace(name), value))...)
 	}

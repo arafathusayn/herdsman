@@ -2,7 +2,9 @@ package staffcsv
 
 import (
 	"errors"
+	"fmt"
 	"io"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -48,23 +50,45 @@ func TestABadListIsRefusedWithoutItsText(t *testing.T) {
 	}
 }
 
-// endless is a quoted field that never ends.
-type endless struct{ read int64 }
+// commas is a row that csv.Reader would make a field of for each byte.
+type commas struct{ read int64 }
 
-func (e *endless) Read(p []byte) (int, error) {
+func (c *commas) Read(p []byte) (int, error) {
 	for i := range p {
-		p[i] = 'x'
+		p[i] = ','
 	}
-	e.read += int64(len(p))
+	c.read += int64(len(p))
 	return len(p), nil
 }
 
-func TestAnEndlessFieldEnds(t *testing.T) {
-	rest := &endless{}
-	if _, err := New(io.MultiReader(strings.NewReader("email\n\""), rest)).Emails(); err == nil || !strings.Contains(err.Error(), "too large") {
+func TestALargeRowIsRefusedBeforeItIsRead(t *testing.T) {
+	for name, start := range map[string]string{"fields": "email\n", "a quote without an end": "email\nada@example.org\n\"", "a quote with lines": "email\n\"\n\"\"\n\"\"\"\"", "the first row": ""} {
+		rest := &commas{}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, err := New(io.MultiReader(strings.NewReader(start), rest)).Emails()
+		runtime.ReadMemStats(&after)
+		if want := fmt.Sprintf("line %d is too large", 1+strings.Count(strings.TrimRight(start, "\""), "\n")); name != "a quote with lines" && (err == nil || !strings.Contains(err.Error(), want)) || err == nil || !strings.Contains(err.Error(), "too large") {
+			t.Errorf("%s: %v", name, err)
+		}
+		if grew := after.TotalAlloc - before.TotalAlloc; rest.read > 2*maxRow || grew > 16<<20 {
+			t.Errorf("%s: %d bytes were read and %d allocated", name, rest.read, grew)
+		}
+	}
+	// Each row has the whole size for itself, with its quoted lines.
+	row := "ada@example.org,\"" + strings.Repeat("a\"\"\n", (maxRow-100)/4) + "\"\n"
+	if got, err := New(strings.NewReader("email,note\n" + strings.Repeat(row, 5))).Emails(); err != nil || len(got) != 5 {
+		t.Errorf("%d, %v", len(got), err)
+	}
+}
+
+func TestALargeFileIsRefused(t *testing.T) {
+	const row = "ada@example.org\n"
+	fits := "email\n" + strings.Repeat(row, (maxSize-6)/len(row))
+	if _, err := New(strings.NewReader(fits)).Emails(); err != nil {
 		t.Error(err)
 	}
-	if rest.read > 2*maxSize {
-		t.Errorf("%d bytes were read", rest.read)
+	if _, err := New(strings.NewReader(fits + row)).Emails(); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Error(err)
 	}
 }
