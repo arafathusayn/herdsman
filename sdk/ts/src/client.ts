@@ -1,5 +1,7 @@
 // A typed client for herdsman's unary RPCs on plain fetch and JSON.
 
+import { trimSlashes } from "./url";
+
 export * from "./stream";
 
 export const ErrorCodes = [
@@ -128,7 +130,7 @@ async function invoke(path: string, request: unknown, options: ClientOptions, ca
 
   const send = options.fetch ?? ((input, sendInit) => fetch(input, sendInit));
   try {
-    const response = await send(options.baseUrl.replace(/\/+$/, "") + path, init);
+    const response = await send(trimSlashes(options.baseUrl) + path, init);
     return await decode(response);
   } catch (error) {
     if (error instanceof HerdsmanError) throw error;
