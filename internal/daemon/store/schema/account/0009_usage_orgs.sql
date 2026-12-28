@@ -28,6 +28,7 @@ CREATE TABLE usage_outbox (
   org TEXT NOT NULL CHECK (org <> ''),
   endpoint TEXT NOT NULL CHECK (endpoint <> ''),
   event_id TEXT NOT NULL CHECK (event_id <> ''),
+  about TEXT NOT NULL DEFAULT '',  -- names its accounts without their ids; it is not sent
   body BLOB NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('queued','sent','refused')),
   UNIQUE (org, endpoint, event_id)

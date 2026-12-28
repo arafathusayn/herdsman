@@ -7,6 +7,7 @@ package usage
 import (
 	"errors"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -19,6 +20,9 @@ type Event struct {
 	ID, Name   string
 	Time       time.Time
 	Attributes map[string]any
+	// About names the accounts that the event is about, for Rules.Allow. It is
+	// for this machine only, and has no id of an account in it.
+	About []string
 }
 
 const (
@@ -34,15 +38,18 @@ const (
 type Outbox interface {
 	// Deliver calls build with who is signed in and whether that person switched
 	// the tracking of their own account at the service on, and queues the events
-	// that build returns. All of it is one step: nobody signs out in between. It
-	// calls build once, or not at all when nobody is signed in.
-	Deliver(service string, build func(who Person, personal bool) []Event) error
+	// that build returns for the addresses of the rules that build goes by. All of
+	// it is one step: nobody signs out in between. It calls build once, or not at
+	// all when nobody is signed in or the sign-in has ended.
+	Deliver(rules Rules, service string, build func(who Person, personal bool) []Event) error
 }
 
-// Rules are the owner's settings at one moment.
+// Rules are the owner's settings for one organisation at one moment: what it
+// gets, and where. Nobody changes them. Other settings are other Rules.
 type Rules struct {
-	Services []string // whose use is reported
-	Accounts []string // the organisation's, as "service:account"
+	Endpoints []string // each one gets every event
+	Services  []string // whose use is reported
+	Accounts  []string // the organisation's, as "service:account"
 	// Others are the accounts of other organisations. Nothing of them is reported
 	// here, not even as personal.
 	Others []string
@@ -50,12 +57,33 @@ type Rules struct {
 
 func (r Rules) reports(service string) bool { return slices.Contains(r.Services, service) }
 
+// company says whether an account is the organisation's. One that another
+// organisation lists too is nobody's.
 func (r Rules) company(service, account string) bool {
-	return slices.Contains(r.Accounts, service+":"+account)
+	name := service + ":" + account
+	return slices.Contains(r.Accounts, name) && !slices.Contains(r.Others, name)
 }
 
-func (r Rules) others(service, account string) bool {
-	return slices.Contains(r.Others, service+":"+account)
+const (
+	aboutCompany  = "company:"
+	aboutPersonal = "personal:"
+)
+
+// about names an account of an event, without its id.
+func about(kind, account string) string { return kind + digest("account", account) }
+
+// Allow says whether the organisation may still get an event about these
+// accounts, which can have another owner since the event was made.
+func (r Rules) Allow(accounts []string) bool {
+	return !slices.ContainsFunc(accounts, func(name string) bool {
+		is := func(kind string) func(string) bool {
+			return func(account string) bool { return about(kind, account) == name }
+		}
+		if strings.HasPrefix(name, aboutCompany) {
+			return !slices.ContainsFunc(r.Accounts, is(aboutCompany)) || slices.ContainsFunc(r.Others, is(aboutCompany))
+		}
+		return slices.ContainsFunc(r.Accounts, is(aboutPersonal)) || slices.ContainsFunc(r.Others, is(aboutPersonal))
+	})
 }
 
 // Tool reads the messages of one service. It keeps nothing between two of them.

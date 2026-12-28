@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
+	"github.com/arafathusayn/herdsman/internal/usage"
 	"github.com/arafathusayn/herdsman/internal/usage/outbox"
 	"github.com/arafathusayn/herdsman/internal/usage/receiver"
 	"github.com/arafathusayn/herdsman/internal/usage/usagetest"
@@ -402,4 +403,149 @@ func TestUsageForTwoOrganisations(t *testing.T) {
 		t.Error("open although nobody signed in for these settings")
 	}
 	want("after a change", 1, 1, 2)
+}
+
+// setOrgs changes the organisations in the settings. The daemon has not looked yet.
+func (u *usageHarness) setOrgs(orgs map[string]*configv1.UsageOrg) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.settings = &configv1.Usage{Enabled: u.settings.Enabled, ReceiverPort: u.settings.ReceiverPort, Orgs: orgs}
+}
+
+// limit sends a reading of an account, past the port, which can be closed.
+func (u *usageHarness) limit(secret, account string) error {
+	u.t.Helper()
+	u.clock.Add(time.Second)
+	at := u.clock.Now()
+	return errors.Join(
+		u.d.usage.group.Line(secret, usagetest.ClaudeLine(account, 42, at.Add(time.Hour))),
+		u.d.usage.group.Metrics(secret, usagetest.Claude(usagetest.Point{Session: account, Account: account, Kind: "input", Count: 1, Start: at, End: at.Add(time.Millisecond)})))
+}
+
+// queued counts what waits for an address, and the limits in it.
+func (u *usageHarness) queued(org, endpoint string) (events, limits int) {
+	u.t.Helper()
+	waiting, err := store.NextUsageEvents(u.d.acctDB, store.UsageQueue{Org: org, Endpoint: endpoint}, 100)
+	if err != nil {
+		u.t.Fatal(err)
+	}
+	for _, e := range waiting {
+		limits += strings.Count(string(e.Body), `"name":"herdsman.usage.limit"`)
+	}
+	return len(waiting), limits
+}
+
+// The end of a sign-in counts at once, before the daemon looks at it again.
+func TestUsageStopsWithTheSignIn(t *testing.T) {
+	u := newUsageHarness(t)
+	u.signIn("ada")
+	secret, idle := u.begin("claude"), u.begin("claude")
+	if err := u.limit(secret, "org"); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := u.queued("acme", "https://a.example")
+	if err := store.EndUsage(u.d.acctDB, "acme"); err != nil {
+		t.Fatal(err)
+	}
+	u.clock.Add(48 * time.Hour) // another day, on which a session would be news
+	for _, s := range []string{secret, idle} {
+		if err := u.limit(s, "org"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := u.d.usage.group.Begin("claude"); !errors.Is(err, usage.ErrOff) {
+		t.Errorf("a session began: %v", err)
+	}
+	if after, limits := u.queued("acme", "https://a.example"); before != 2 || after != before || limits != 1 {
+		t.Errorf("%d events before and %d after, with %d limits", before, after, limits)
+	}
+}
+
+// Other settings count only once the sign-in is known to hold for them.
+func TestUsageRulesWaitForTheSignIn(t *testing.T) {
+	u := newUsageHarness(t)
+	u.signIn("ada")
+	secret := u.begin("claude")
+	client := "another"
+	changed := usageOrg("claude")
+	changed.ClientId, changed.Endpoints = &client, []string{"https://new.example"}
+	u.setOrgs(map[string]*configv1.UsageOrg{"acme": changed})
+	rename := func(from, to string) {
+		t.Helper()
+		if _, err := u.d.acctDB.Exec("ALTER TABLE " + from + " RENAME TO " + to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rename("usage_person", "away")
+	u.d.checkUsage()
+	if !strings.Contains(u.d.usage.problem, "the sign-in cannot be read") || u.open() {
+		t.Fatalf("problem %q", u.d.usage.problem)
+	}
+	rename("away", "usage_person")
+	if err := u.limit(secret, "org"); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := u.queued("acme", "https://new.example"); n != 0 {
+		t.Errorf("%d events for settings that nobody signed in for", n)
+	}
+}
+
+// Both list one account, which the settings refuse, but only file by file.
+func TestUsageOfAnAccountThatTwoOrganisationsList(t *testing.T) {
+	u := newUsageHarness(t)
+	other := usageOrg("claude")
+	other.Endpoints = []string{"https://other.example"}
+	u.setOrgs(map[string]*configv1.UsageOrg{"acme": usageOrg("claude"), "other": other})
+	u.signIn("ada")
+	signInFor(t, u.d, "other", other, "ada-there")
+	if err := u.limit(u.begin("claude"), "org"); err != nil {
+		t.Fatal(err)
+	}
+	_, a := u.queued("acme", "https://a.example")
+	_, b := u.queued("other", "https://other.example")
+	if a != 0 || b != 0 {
+		t.Errorf("%d and %d limits", a, b)
+	}
+}
+
+// An address that stays keeps its queue, and one that is gone loses it. What waits
+// about an account goes when the account goes to another organisation.
+func TestUsageQueuesFollowTheSettings(t *testing.T) {
+	u := newUsageHarness(t)
+	u.signIn("ada")
+	secret := u.begin("claude")
+	if err := u.limit(secret, "org"); err != nil {
+		t.Fatal(err)
+	}
+	want := func(when, endpoint string, events, limits int) {
+		t.Helper()
+		if n, l := u.queued("acme", endpoint); n != events || l != limits {
+			t.Errorf("%s, %s: %d events with %d limits, want %d and %d", when, endpoint, n, l, events, limits)
+		}
+	}
+	changed := usageOrg("claude")
+	changed.Endpoints = []string{"https://new.example", "https://a.example"}
+	u.setOrgs(map[string]*configv1.UsageOrg{"acme": changed})
+	u.d.checkUsage()
+	want("other addresses", "https://a.example", 2, 1)
+	want("other addresses", "https://b.example", 0, 0)
+	want("other addresses", "https://new.example", 0, 0)
+	u.clock.Add(time.Hour)
+	if err := u.limit(secret, "org"); err != nil {
+		t.Fatal(err)
+	}
+	want("a new reading", "https://a.example", 3, 2)
+	want("a new reading", "https://new.example", 1, 1)
+
+	moved, other := usageOrg("claude"), usageOrg("claude")
+	moved.Endpoints, moved.CompanyAccounts = changed.Endpoints, nil
+	other.Endpoints = []string{"https://other.example"}
+	u.setOrgs(map[string]*configv1.UsageOrg{"acme": moved, "other": other})
+	// The sign-in has ended, and its queue is still to be sent after the next one.
+	if err := store.EndUsage(u.d.acctDB, "acme"); err != nil {
+		t.Fatal(err)
+	}
+	u.d.checkUsage()
+	want("the account has moved", "https://a.example", 1, 0)
+	want("the account has moved", "https://new.example", 0, 0)
 }

@@ -23,8 +23,9 @@ import (
 const DefaultUsageReceiverPort = 14318
 
 const (
-	usageSection = "usage"
-	usageOrgs    = "orgs"
+	usageSection    = "usage"
+	usageOrgs       = "orgs"
+	companyAccounts = "company_accounts"
 )
 
 // usageOrgName keeps a name to what needs no quoting anywhere it is shown.
@@ -123,14 +124,32 @@ func checkUsage(layer *tree.Node) error {
 	if !ok || orgs.Kind != tree.Table {
 		return nil
 	}
+	owners := map[string]string{} // the key that has an account
 	for _, name := range orgs.Keys() {
 		if !usageOrgName.MatchString(name) {
 			return fmt.Errorf("%s: an organisation's name has at most 40 small letters, digits and dashes, and begins with a letter or a digit", joinKey(usageSection, usageOrgs))
 		}
-		if org, _ := orgs.Get(name); org.Kind == tree.Table {
-			if err := checkUsageTable(joinKey(joinKey(usageSection, usageOrgs), name), org); err != nil {
-				return err
+		org, _ := orgs.Get(name)
+		if org.Kind != tree.Table {
+			continue
+		}
+		prefix := joinKey(joinKey(usageSection, usageOrgs), name)
+		if err := checkUsageTable(prefix, org); err != nil {
+			return err
+		}
+		accounts, ok := org.Get(companyAccounts)
+		if !ok {
+			continue
+		}
+		key := joinKey(prefix, companyAccounts)
+		if problem := eachText(accounts, func(account string) string {
+			if owner := owners[account]; owner != "" && owner != key {
+				return "is also in " + owner + "; an account belongs to one organisation"
 			}
+			owners[account] = key
+			return ""
+		}); problem != "" {
+			return fmt.Errorf("%s: %s", key, problem)
 		}
 	}
 	return nil
@@ -188,7 +207,7 @@ func usageProblem(name string, value *tree.Node) string {
 			}
 			return "is not one of " + strings.Join(usageServices, ", ")
 		})
-	case "company_accounts":
+	case companyAccounts:
 		return eachText(value, func(account string) string {
 			service, id, _ := strings.Cut(account, ":")
 			switch {

@@ -3,8 +3,11 @@ package usage_test
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/arafathusayn/herdsman/internal/usage"
+	"github.com/arafathusayn/herdsman/internal/usage/tools"
+	"github.com/arafathusayn/herdsman/internal/usage/usagetest"
 )
 
 // newPair is two organisations, each with an account of its own and a person of
@@ -13,6 +16,8 @@ func newPair(t *testing.T) (*usage.Group, *bench, *bench) {
 	a, b := newBench(t), newBench(t)
 	a.rules.Accounts, a.rules.Others = []string{"claude:org-a", "claude:org-a2"}, []string{"claude:org-b"}
 	b.rules.Accounts, b.rules.Others = []string{"claude:org-b"}, []string{"claude:org-a", "claude:org-a2"}
+	a.tracker.Use(a.rules)
+	b.tracker.Use(b.rules)
 	b.person = &usage.Person{Issuer: "other", Subject: "ada"}
 	a.personal, b.personal = true, true
 	g := &usage.Group{}
@@ -86,7 +91,7 @@ func TestAFailureOfOneOrganisationIsItsOwn(t *testing.T) {
 		t.Errorf("counted %d", total)
 	}
 	// One that is not reported to by both begins for one.
-	a.rules.Services = nil
+	a.use(func(r *usage.Rules) { r.Services = nil })
 	if !g.Reports("codex") {
 		t.Error("codex is reported to b")
 	}
@@ -96,11 +101,66 @@ func TestAFailureOfOneOrganisationIsItsOwn(t *testing.T) {
 	if g.End(secret); g.Known(secret) {
 		t.Error("it lives on")
 	}
-	a.rules.Services, b.failing = []string{"codex"}, errors.New("broken")
+	a.use(func(r *usage.Rules) { r.Services = []string{"codex"} })
+	b.failing = errors.New("broken")
 	if _, err := g.Begin("codex"); !errors.Is(err, b.failing) {
 		t.Errorf("%v", err)
 	}
 	if err := g.Line("unknown", nil); !errors.Is(err, usage.ErrUnknown) {
 		t.Error(err)
+	}
+}
+
+// An account that goes from one organisation to another is never of both, also not
+// for a message that is under way.
+func TestAnAccountMovesInOneStep(t *testing.T) {
+	a, b := newBench(t), newBench(t)
+	listed, others := a.rules, a.rules
+	others.Accounts, others.Others = nil, listed.Accounts
+	inside, release := make(chan string, 2), make(chan struct{})
+	g := &usage.Group{}
+	for org, side := range map[string]struct {
+		*bench
+		rules usage.Rules
+	}{"a": {a, listed}, "b": {b, others}} {
+		begun := false
+		slow := outboxFunc(func(rules usage.Rules, service string, build func(usage.Person, bool) []usage.Event) error {
+			if begun {
+				inside <- org
+				<-release
+			}
+			begun = true
+			return side.Deliver(rules, service, build)
+		})
+		side.personal = true
+		g.Put(org, usage.New(slow, tools.All(), side.rules, func() time.Time { return a.now }))
+	}
+	secret, err := g.Begin("claude")
+	a.must(err)
+	a.must(g.Line(secret, a.line("x", 40)))
+	a.now = a.now.Add(time.Second)
+	at := func(session, account string) usagetest.Point {
+		return usagetest.Point{Session: session, Account: account, Kind: "input", Count: 1, Start: a.now, End: a.now}
+	}
+	message := usagetest.Claude(at("x", "org"), at("mine", "my-own")) // Both have something to store.
+	sent, changed := make(chan error, 1), make(chan struct{})
+	go func() { sent <- g.Metrics(secret, message) }()
+	// One of them is storing, and the other one, which is changed, has not begun.
+	next := map[string]usage.Rules{"a": others, "b": listed}
+	delete(next, <-inside)
+	go func() {
+		g.Use(next)
+		close(changed)
+	}()
+	select {
+	case <-changed:
+		t.Error("changed while a message was under way")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	a.must(<-sent)
+	<-changed
+	if len(a.limits()) != 1 || len(b.limits()) != 0 {
+		t.Errorf("limits: %v and %v", a.limits(), b.limits())
 	}
 }

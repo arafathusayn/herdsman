@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -152,16 +153,17 @@ func UsagePersonal(c Conn, org string) ([]string, error) {
 // is over its limit then loses its oldest events: those that were answered
 // first, and ones that wait only when nothing else is left.
 func PutUsageEvent(c Conn, q UsageQueue, id string, body []byte) error {
-	return c.Tx(func(tx Conn) error { return PutUsageEventIn(tx, q, id, body) })
+	return c.Tx(func(tx Conn) error { return PutUsageEventIn(tx, q, id, "", body) })
 }
 
-// PutUsageEventIn is PutUsageEvent inside a transaction that is open.
-func PutUsageEventIn(tx Conn, q UsageQueue, id string, body []byte) error {
+// PutUsageEventIn is PutUsageEvent inside a transaction that is open. about names
+// the accounts of the event for KeepUsageEvents.
+func PutUsageEventIn(tx Conn, q UsageQueue, id, about string, body []byte) error {
 	if body == nil {
 		body = []byte{} // nil would be NULL
 	}
-	n, err := tx.Exec(`INSERT INTO usage_outbox(org, endpoint, event_id, body, state) VALUES (?, ?, ?, ?, 'queued')
-		ON CONFLICT(org, endpoint, event_id) DO UPDATE SET body = excluded.body, state = 'queued' WHERE body <> excluded.body`, q.Org, q.Endpoint, id, body)
+	n, err := tx.Exec(`INSERT INTO usage_outbox(org, endpoint, event_id, about, body, state) VALUES (?, ?, ?, ?, ?, 'queued')
+		ON CONFLICT(org, endpoint, event_id) DO UPDATE SET about = excluded.about, body = excluded.body, state = 'queued' WHERE body <> excluded.body`, q.Org, q.Endpoint, id, about, body)
 	if err != nil || n == 0 {
 		return err
 	}
@@ -174,6 +176,37 @@ func PutUsageEventIn(tx Conn, q UsageQueue, id string, body []byte) error {
 	}
 	_, err = tx.Exec("DELETE FROM usage_outbox WHERE seq IN (SELECT seq FROM usage_outbox WHERE org = ? AND endpoint = ? ORDER BY state = 'queued', seq LIMIT ?)", q.Org, q.Endpoint, rows-UsageOutboxRows)
 	return err
+}
+
+// KeepUsageEvents deletes the queues of an organisation's addresses that are not
+// in endpoints, and the events that wait in the others when keep refuses what they
+// are about.
+func KeepUsageEvents(c Conn, org string, endpoints []string, keep func(about string) bool) error {
+	return c.Tx(func(tx Conn) error {
+		for _, step := range []struct {
+			list, remove string
+			keep         func(string) bool
+		}{
+			{"SELECT DISTINCT endpoint FROM usage_outbox WHERE org = ?", "DELETE FROM usage_outbox WHERE org = ? AND endpoint = ?", func(endpoint string) bool { return slices.Contains(endpoints, endpoint) }},
+			{"SELECT DISTINCT about FROM usage_outbox WHERE org = ? AND state = 'queued'", "DELETE FROM usage_outbox WHERE org = ? AND about = ? AND state = 'queued'", keep},
+		} {
+			var gone []string
+			if err := tx.Query(step.list, []any{org}, func(r Row) error {
+				if value := r.Text(0); !step.keep(value) {
+					gone = append(gone, value)
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+			for _, value := range gone {
+				if _, err := tx.Exec(step.remove, org, value); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
 }
 
 // NextUsageEvents returns the oldest events that wait in a queue, at most limit of
