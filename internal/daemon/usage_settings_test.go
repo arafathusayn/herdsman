@@ -182,7 +182,12 @@ func TestAnOlderReadChangesNothing(t *testing.T) {
 	if s.open() {
 		t.Error("the settings of before are back after a read that changed nothing")
 	}
-	s.d.followUsage(usageRead{number: s.d.usage.read, err: errors.New("it came too late")})
+	s.d.usage.mu.Lock()
+	number := s.d.usage.read
+	s.d.usage.mu.Unlock()
+	s.d.followUsage(usageRead{number: number, err: errors.New("it came too late")})
+	s.d.usage.mu.Lock()
+	defer s.d.usage.mu.Unlock()
 	if s.d.usage.problem != "" {
 		t.Error(s.d.usage.problem)
 	}

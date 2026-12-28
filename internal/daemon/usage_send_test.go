@@ -626,13 +626,17 @@ func TestStatusBlamesTheKeychainOnlyWhenItIsTheReason(t *testing.T) {
 	if a := s.usage("acme").GetOrgs()[0].GetAddresses()[0]; a.GetAddress() != "https://b.example" || a.GetProblem() != "" {
 		t.Errorf("%v", a)
 	}
+
+	// The settings of a daemon change only while it has no sender that reads them.
+	s, p = newAuthHarness(t)
+	s.d.cfg.HoldUsage = true // There is no sender, for another reason.
+	s.mustLogIn(p, "acme")
 	s.d.cfg.Inspect = true
 	s.reportsTo("https://c.example")
 	if a := s.usage("acme").GetOrgs()[0].GetAddresses()[0]; a.GetAddress() != "https://c.example" || a.GetProblem() != "" {
 		t.Errorf("a daemon that only reads: %v", a)
 	}
 	s.d.cfg.Inspect = false
-	s.d.cfg.HoldUsage = true // There is no sender, for another reason.
 	s.d.checkUsage()
 	if a := s.usage("acme").GetOrgs()[0].GetAddresses()[0]; a.GetProblem() != "" {
 		t.Errorf("without a sender: %v", a)

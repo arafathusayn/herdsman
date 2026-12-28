@@ -41,12 +41,13 @@ var portsTaken atomic.Uint32
 
 // freePort gives a port that no other test gets. It stays below the ports that
 // a system hands out for port 0 (from 32768 on Linux, from 49152 on macOS), or a
-// server of a parallel test could take it before the daemon opens it.
+// server of a parallel test could take it before the daemon opens it. Test processes
+// that run side by side have neighbouring numbers, and begin a thousand ports apart.
 func freePort(t *testing.T) int {
 	t.Helper()
 	const first, count = 20000, 12000
 	for range 100 {
-		port := first + int((uint32(os.Getpid())*131+portsTaken.Add(1))%count)
+		port := first + int((uint32(os.Getpid())*1009+portsTaken.Add(1))%count)
 		free, err := net.Listen("tcp4", fmt.Sprintf("%s:%d", receiver.Host, port))
 		if err == nil {
 			free.Close()
