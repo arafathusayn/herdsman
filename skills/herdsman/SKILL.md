@@ -1,7 +1,7 @@
 ---
 name: herdsman
 description: "Run an orchestrator, implementer, integrator, reviewer loop inside Herdr: the current agent session orchestrates (or, invoked as `adjutant`, takes the user's side of a file message channel to the orchestrator), implementer agents (any harness Herdr can start) implement one task each (optionally in their own git worktree and branch), an integrator agent combines the accepted branches into one branch and publishes it when the tasks land together, reviewer agents on a stronger model review every pull request, branch, combined head or tree snapshot with named review skills and report only P0 and P1 findings, and the loop of fixes and re-reviews runs until each task passes. A checkpointer pane keeps the orchestrator's memory current and its context compacted. Use when the user says herdsman, asks to orchestrate coding tasks with implementer agents and a reviewer agent through Herdr, or asks for parallel implementation agents with a review loop. Runs inside Herdr; outside it, asks whether the agents run in Herdr panes or as background subagents."
-argument-hint: "[run <route request> | adjutant [--name <name>] [--orchestrator <pane>] [--inbox <root>] [--launch] | orchestrator [--adjutant <name> --name <own-name> --inbox <root>] [request] | message [status|wait|read|release|ack|send|hold|unhold] | checkpoint [start|now|probe|status|stop] [--every <min>] [--limit <tokens>] | status | help]"
+argument-hint: "[run <route request> | adjutant [--name <name>] [--orchestrator <pane>] [--inbox <root>] [--launch] | orchestrator [--adjutant <name> --name <own-name> --inbox <root>] [request] | message [status|wait|read|release|ack|send|hold|unhold] | checkpoint [start|now|probe|status|stop] [--every <min>] [--limit <tokens>] | status | usage [setup|status|doctor] | help]"
 license: GPL-3.0-only
 ---
 
@@ -61,6 +61,7 @@ Invocation: `/herdsman [subcommand] [options]`. Received: `$ARGUMENTS`
 | `message [action]` | Herdsman messages through `herdsman message`: `status` (default), `wait`, `read [claim]`, `release <claim>`, `ack <claim> <id> <record>`, `send <to> <file> <kind> [reply]`, `hold <name> <reason>`, `unhold <name>` ([`references/messages.md`](references/messages.md)). Unknown options fail before anything runs. |
 | `checkpoint [action] [options]` | Manage the orchestrator checkpointer (below). |
 | `status` | Run `herdsman status` (`HERDSMAN_STATUS_SPECS`) for the agents in the current route's task table (`00-route.md`) and report. Changes nothing. `message status` is read-only too: no lock, no Herdr call, no bodies, no claim tokens. |
+| `usage [setup\|status\|doctor]` | Help the user to set up usage reports to their organisation (default), or say whether they work and what is in the way ([`references/usage.md`](references/usage.md)). Needs no route. The user runs every command that sets something up or signs in, in their own terminal. |
 | `help` | Print this table, the checkpoint actions and options, and the examples. Do nothing else. |
 
 ### checkpoint
@@ -95,6 +96,7 @@ Examples:
 /herdsman checkpoint now --limit 150k
 /herdsman checkpoint status
 /herdsman status
+/herdsman usage doctor
 /herdsman adjutant --name <name> --orchestrator <pane> --inbox <root>
 /herdsman orchestrator --adjutant <name> --name <own-name> --inbox <root> "tasks: ..."
 /herdsman message

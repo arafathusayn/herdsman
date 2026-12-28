@@ -214,3 +214,36 @@ func TestASuccessThatIsCutOffIsUnclear(t *testing.T) {
 		t.Errorf("%+v, %v", got, err)
 	}
 }
+
+// The question of the doctor says nothing about anybody, and goes to nobody else.
+func TestAProbeHasNoTokenAndNoReport(t *testing.T) {
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("a redirect was followed") }))
+	defer elsewhere.Close()
+	at := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if _, has := r.Header["Authorization"]; has || string(body) != `{"resourceLogs":[]}` || r.URL.Path != "/v1/logs" {
+			t.Errorf("%s %v %s", r.URL, r.Header, body)
+		}
+		http.Redirect(w, r, elsewhere.URL, http.StatusTemporaryRedirect)
+	}))
+	defer at.Close()
+	probe := func(address string) (int, error) {
+		e, err := New(address, time.Now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e.Probe(t.Context())
+	}
+	if status, err := probe(at.URL); status != http.StatusTemporaryRedirect || err != nil {
+		t.Errorf("%d, %v", status, err)
+	}
+	secure := httptest.NewTLSServer(http.NotFoundHandler())
+	defer secure.Close()
+	if _, err := probe(secure.URL); !errors.Is(err, ErrCertificate) {
+		t.Errorf("a certificate that nobody knows: %v", err)
+	}
+	at.Close()
+	if status, err := probe(at.URL); status != 0 || err == nil {
+		t.Errorf("nobody is there: %d, %v", status, err)
+	}
+}

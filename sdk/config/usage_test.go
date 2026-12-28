@@ -278,3 +278,63 @@ func TestTwoFilesCannotShareACompanyAccount(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// Whoever helps a person to repair the settings has to know the kind of an error.
+func TestAUsageErrorSaysItsKind(t *testing.T) {
+	for text, secret := range map[string]bool{
+		"[usage]\nclient_secret = \"hunter2\"\n":                            true,
+		"[usage.orgs.a]\napi_key = \"hunter2\"\n":                           true,
+		"[usage.orgs.a.required_claims]\ntoken = \"hunter2\"\n":             true,
+		"[usage.orgs.a]\nendpoints = [\"https://ada:hunter2@a.example\"]\n": true,
+		"[usage.orgs.a]\nissuer = \"https://a.example/?k=hunter2\"\n":       true,
+		"[usage]\nenabeld = true\n":                                         false,
+		"[usage.orgs.a]\nendpoints = [\"http://hunter2.example\"]\n":        false,
+		"[usage]\nclient_secret hunter2\n":                                  false,
+		"[usage]\nclient_secret = hunter2\n":                                false,
+		"[usage]\nclient_secret = \"hunter2\n":                              false,
+		"[usage.orgs.a]\nendpoints = [\"https://a.example\" \"hunter2\"]\n": false,
+	} {
+		opts := isolated(t)
+		writeFile(t, filepath.Join(opts.UserDir, "config.toml"), text)
+		if _, err := Load(opts); err == nil || errors.Is(err, ErrUsageSecret) != secret || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%s: %v", text, err)
+		}
+	}
+	opts := isolated(t)
+	opts.RepoRoot = t.TempDir()
+	path := writeFile(t, filepath.Join(opts.RepoRoot, "herdsman.config.toml"), "[usage]\nenabled = true\n")
+	var place *UsagePlaceError
+	if _, err := Load(opts); !errors.As(err, &place) || filepath.Base(place.Path) != filepath.Base(path) {
+		t.Errorf("%v", err)
+	}
+}
+
+func TestADigestNamesTheSettingsAsTheyCount(t *testing.T) {
+	digest := func(text string) string {
+		opts := isolated(t)
+		writeFile(t, filepath.Join(opts.UserDir, "config.toml"), text)
+		got, err := Load(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return UsageDigest(got.Config.GetUsage())
+	}
+	one := digest("[usage]\nenabled = true\n[usage.orgs.a.required_claims]\nhd = \"a.example\"\nx = \"y\"\n")
+	if one != digest("[usage.orgs.a.required_claims]\nx = \"y\"\nhd = \"a.example\"\n[usage]\nenabled = true\n") {
+		t.Error("the order in the file counts")
+	}
+	if one == digest("[usage]\nenabled = true\n[usage.orgs.a.required_claims]\nhd = \"b.example\"\nx = \"y\"\n") || one == digest("") {
+		t.Error("other settings have the same digest")
+	}
+	const org = "[usage.orgs.a]\nendpoints = [\"https://a.example\", \"https://b.example\"]\n"
+	plain := digest("[usage]\nsandbox_programs = [\"x\", \"y\"]\n" + org + "services = [\"claude\", \"codex\"]\ncompany_accounts = [\"claude:1\", \"claude:2\"]\n")
+	if plain != digest("[usage]\nenabled = false\nreceiver_port = 14318\nsandbox_programs = [\"y\", \"x\"]\n"+org+"services = [\"codex\", \"claude\", \"codex\"]\ncompany_accounts = [\"claude:2\", \"claude:1\"]\n") {
+		t.Error("a default that is written out, or the order of a set, counts")
+	}
+	if digest(org) == digest("[usage.orgs.a]\nendpoints = [\"https://b.example\", \"https://a.example\"]\n") {
+		t.Error("the order of the endpoints does not count")
+	}
+	if digest(org) == digest("[usage]\nreceiver_port = 14319\n"+org) {
+		t.Error("another port has the same digest")
+	}
+}
