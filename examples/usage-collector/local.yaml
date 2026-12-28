@@ -1,0 +1,25 @@
+# Changes collector.yaml for a trial on your own computer: no certificate, and the
+# client and the domain come from the environment. Give both files to the Collector,
+# this one last. docs/usage-collector.md has the command.
+extensions:
+  oidc:
+    providers:
+      - issuer_url: https://accounts.google.com
+        audience: ${env:CLIENT_ID}
+        username_claim: hd
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        tls: null
+
+processors:
+  filter/organisation:
+    logs:
+      log_record:
+        - 'otelcol.client.auth.attributes["claims.hd"] != "${env:DOMAIN}"'
+
+exporters:
+  file:
+    path: /data/usage.jsonl
