@@ -21,12 +21,41 @@ var fakeReleaseTools = map[string]string{
 	"go": `case "$1" in
 env) echo go9.9.9 ;;
 version) cat "$3" ;;
-*) echo "go $*" >>"$FAKE/log"; echo sig >dist/checksums.txt.sig ;;
+*)
+  echo "go $*" >>"$FAKE/log"
+  if [ "$3" = sign ]; then echo sig >dist/checksums.txt.sig; else grep -qx sig dist/checksums.txt.sig; fi ;;
 esac`,
+	// It keeps one release: its files in draft/, and whether it is public. The file
+	// others holds more releases, and lose names a command whose answer gets lost.
 	"gh": `echo "gh $*" >>"$FAKE/log"
+release() {
+  for f in "$FAKE"/draft/*; do
+    jq -n --arg n "$(basename "$f")" --arg d "sha256:$(shasum -a 256 "$f" | cut -d ' ' -f 1)" '{name: $n, state: "uploaded", digest: $d}'
+  done | jq -s --arg t "$(cat "$FAKE/tag")" --argjson d "$([ -f "$FAKE/public" ] && echo false || echo true)" '{id: 5, tag_name: $t, draft: $d, html_url: "https://own", assets: .}'
+}
+api() {
+  local path= query=. method=GET
+  while [ $# -gt 0 ]; do
+    case $1 in
+    --jq) query=$2; shift ;;
+    -X) method=$2; shift ;;
+    -f | -F) if [ "$2" = draft=false ]; then touch "$FAKE/public"; fi; shift ;;
+    --*) ;;
+    *) path=$1 ;;
+    esac
+    shift
+  done
+  case $method:$path in
+  GET:*/releases) { if [ -f "$FAKE/tag" ]; then release; fi; cat "$FAKE/others" 2>/dev/null; } | jq -s . | jq -r "$query" ;;
+  GET:*/releases/5) release | jq -r "$query" ;;
+  PATCH:*/releases/5) ;;
+  *) exit 1 ;;
+  esac
+}
 case "$1 $2" in
-"api "*) if [ -f "$FAKE/releases" ]; then cat "$FAKE/releases"; fi ;;
+"api "*) shift; api "$@" ;;
 "release create")
+  echo "$3" >"$FAKE/tag"
   for f in "$@"; do
     case $f in
     */CHANGELOG.md) ;;
@@ -34,9 +63,12 @@ case "$1 $2" in
     esac
   done ;;
 "release download") cp "$FAKE"/draft/* dist/ ;;
-"release upload") cp "$4" "$FAKE/draft/" ;;
+"release upload")
+  if [ -f "$FAKE/public" ]; then echo "a public file was replaced" >&2; exit 1; fi
+  cp "$4" "$FAKE/draft/" ;;
 "release delete-asset") rm "$FAKE/draft/$4" ;;
-esac`,
+esac
+[ "$1 $2" != "$(cat "$FAKE/lose" 2>/dev/null)" ]`,
 	"goreleaser": `if [ "$1" = --version ]; then echo "GitVersion:    v6.6.6"; exit; fi
 fake='FOLDER'
 echo "goreleaser secret=[$HOMEBREW_TAP_SSH_KEY$HERDSMAN_BUILD_TAGS] $GOCACHE $ZIG_GLOBAL_CACHE_DIR $ZIG_LOCAL_CACHE_DIR $*" >>"$fake/log"
@@ -50,7 +82,10 @@ echo changes >CHANGELOG.md
 echo sbom >"herdsman_$v.spdx.json"
 for os in darwin linux; do
   for arch in amd64 arm64; do
-    printf '%s\n' "herdsman: go9.9.9" "build vcs.revision=$(git rev-parse HEAD)" "build vcs.modified=false" "build GOOS=$os" "build GOARCH=$arch" "$archive" >herdsman
+    # As go version -m prints it.
+    printf '%b\n' "herdsman: go9.9.9" '\tpath\tm/cmd/herdsman' '\tmod\tm\tv1.2.3' '\tdep\tother\tv1.0.0\th1:x=' \
+      "\tbuild\t-ldflags=\"-s -w -extldflags '-static -s'\"" "\tbuild\tGOARCH=$arch" "\tbuild\tGOOS=$os" \
+      "\tbuild\tvcs.revision=$(git rev-parse HEAD)" '\tbuild\tvcs.modified=false' "$archive" >herdsman
     touch -t 202601010000 herdsman
     tar -cf - herdsman | gzip -n >"herdsman_${v}_${os}_$arch.tar.gz"
   done
@@ -99,9 +134,9 @@ func newReleaseBench(t *testing.T) *releaseBench {
 	for name, body := range map[string]string{
 		"go.mod":                              "module m\n\ntoolchain go9.9.9\n",
 		".goreleaser.yaml":                    "      - --zig-version\n      # why\n      - 8.8.8\n      - --root\n",
-		"Makefile":                            "GORELEASER := github.com/goreleaser/goreleaser/v2@v6.6.6\nvuln:\n\t@echo vuln >>\"$$FAKE/log\"\n",
+		"Makefile":                            "GORELEASER := github.com/goreleaser/goreleaser/v2@v6.6.6\nvuln:\n\t@echo vuln >>\"$$FAKE/log\"\n\t@if [ -f \"$$FAKE/vulnerable\" ]; then echo an advisory; exit 1; fi\n",
 		".gitignore":                          "dist/\n",
-		".githooks/pre-push":                  "#!/bin/bash\necho \"hook $(cat)\" >>\"$FAKE/log\"\n[ ! -f \"$FAKE/untested\" ]\n",
+		".githooks/pre-push":                  "#!/bin/bash\necho \"hook $(cat)\" >>\"$FAKE/log\"\nif [ -f \"$FAKE/untested\" ]; then echo a check failed; exit 1; fi\n",
 		".github/scripts/release-binaries.sh": "#!/bin/bash\nls dist/checksums.txt\n",
 	} {
 		file := filepath.Join(b.machine, name)
@@ -183,8 +218,9 @@ func (b *releaseBench) mustStage(t *testing.T, tag string) {
 }
 
 // release does the steps of release.yml on a new runner, and stops at the first that
-// fails. As the checkout action does, it leaves the tag without its message.
-func (b *releaseBench) release(t *testing.T, tag string) (string, error) {
+// fails. As the checkout action does, it leaves the tag without its message. What
+// before holds for a step happens just before it.
+func (b *releaseBench) release(t *testing.T, tag string, before ...map[string]func()) (string, error) {
 	t.Helper()
 	for _, old := range []string{b.runner, b.state} {
 		mustDo(t, os.RemoveAll(old))
@@ -193,8 +229,13 @@ func (b *releaseBench) release(t *testing.T, tag string) (string, error) {
 	b.git(t, filepath.Dir(b.runner), "clone", "-q", b.remote, b.runner)
 	b.git(t, b.runner, "tag", "-f", tag, b.commit)
 	all := ""
-	for _, step := range [][]string{{"fetch", tag}, {"sign"}, {"publish", tag}} {
-		out, err := b.run(t, b.runner, "release-tag.sh", step...)
+	for _, step := range []string{"fetch", "sign", "publish"} {
+		for _, m := range before {
+			if change := m[step]; change != nil {
+				change()
+			}
+		}
+		out, err := b.run(t, b.runner, "release-tag.sh", step, tag)
 		all += out
 		if err != nil {
 			return all, err
@@ -217,6 +258,11 @@ func (b *releaseBench) hasTag(t *testing.T, tag string) bool {
 	return b.git(t, b.machine, "ls-remote", b.remote, "refs/tags/"+tag) != ""
 }
 
+func (b *releaseBench) isPublic() bool {
+	_, err := os.Stat(filepath.Join(b.fake, "public"))
+	return err == nil
+}
+
 // refused fails the test unless the run stopped for the given reason before anything
 // was signed, made public or sent to Homebrew.
 func (b *releaseBench) refused(t *testing.T, out string, err error, want string) {
@@ -225,7 +271,7 @@ func (b *releaseBench) refused(t *testing.T, out string, err error, want string)
 	if err == nil || !strings.Contains(out, want) {
 		t.Errorf("want a stop with %q, got %v\n%s", want, err, out)
 	}
-	if strings.Contains(log, "--draft=false") || strings.Contains(log, "releasetool sign") {
+	if b.isPublic() || strings.Contains(log, "releasetool sign") {
 		t.Errorf("it was signed or published:\n%s", log)
 	}
 	if n := strings.TrimSpace(b.git(t, b.tap, "rev-list", "--count", "main")); n != "1" {
@@ -273,6 +319,8 @@ func TestStageDryRunLeavesTheMachineAlone(t *testing.T) {
 	}
 }
 
+const left = `{"id": 7, "tag_name": "v1.2.3", "draft": true, "html_url": "https://left", "assets": []}`
+
 func TestStageStopsBeforeAnythingLeavesTheMachine(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
@@ -282,10 +330,12 @@ func TestStageStopsBeforeAnythingLeavesTheMachine(t *testing.T) {
 		"archives differ": {want: "the two builds differ", change: func(t *testing.T, b *releaseBench) { b.tell(t, "differ", "archive\n") }},
 		"casks differ":    {want: "the two builds differ", change: func(t *testing.T, b *releaseBench) { b.tell(t, "differ", "cask\n") }},
 		"a build fails":   {want: "the build broke", change: func(t *testing.T, b *releaseBench) { b.tell(t, "broken", "") }},
-		"checks fail":     {change: func(t *testing.T, b *releaseBench) { b.tell(t, "untested", "") }},
-		"a draft is left": {want: "https://left", change: func(t *testing.T, b *releaseBench) { b.tell(t, "releases", "https://left\n") }},
+		"vuln fails":      {want: "an advisory", change: func(t *testing.T, b *releaseBench) { b.tell(t, "vulnerable", "") }},
+		"checks fail":     {want: "a check failed", change: func(t *testing.T, b *releaseBench) { b.tell(t, "untested", "") }},
+		"a draft is left": {want: "https://left", change: func(t *testing.T, b *releaseBench) { b.tell(t, "others", left) }},
 		"not a version":   {tag: "1.2", want: "usage:"},
 		"uncommitted file": {want: "not in a commit", change: func(t *testing.T, b *releaseBench) {
+			b.git(t, b.machine, "config", "status.showUntrackedFiles", "no")
 			mustDo(t, os.WriteFile(filepath.Join(b.machine, "new"), nil, 0o644))
 		}},
 		"not on main": {want: "is not on main", change: func(t *testing.T, b *releaseBench) {
@@ -339,6 +389,36 @@ func TestStageTakesBackATagThatWasNotPushed(t *testing.T) {
 	}
 }
 
+// The tag can arrive although the push fails, as when the connection ends too early.
+func TestStageLooksWhetherAFailedPushArrived(t *testing.T) {
+	t.Parallel()
+	const git = `#!/bin/bash
+real=$(PATH=${PATH#*:} command -v git)
+"$real" "$@" || exit
+case "$*" in
+push*refs/tags/*) touch "$FAKE/pushed"; exit 1 ;;
+ls-remote*) [ ! -f "$FAKE/pushed" ] || [ ! -f "$FAKE/offline" ] ;;
+esac
+`
+	for _, offline := range []bool{false, true} {
+		b := newReleaseBench(t)
+		mustDo(t, os.WriteFile(filepath.Join(b.fake, "bin", "git"), []byte(git), 0o755))
+		if offline {
+			b.tell(t, "offline", "")
+		}
+		out, err := b.stage(t, "v1.2.3")
+		if (err != nil) != offline || strings.Contains(out, "nothing is released") {
+			t.Errorf("offline %v: %v\n%s", offline, err, out)
+		}
+		if offline && !strings.Contains(out, "nobody knows") {
+			t.Errorf("no word about the doubt:\n%s", out)
+		}
+		if strings.TrimSpace(b.git(t, b.machine, "tag")) != "v1.2.3" {
+			t.Errorf("offline %v: the local tag is gone", offline)
+		}
+	}
+}
+
 func TestReleasePublishesTheStagedFiles(t *testing.T) {
 	t.Parallel()
 	for tag, pre := range map[string]string{"v1.2.3-rc.1": "true", "v1.2.3": "false"} {
@@ -351,7 +431,7 @@ func TestReleasePublishesTheStagedFiles(t *testing.T) {
 				t.Fatalf("%v\n%s", err, out)
 			}
 			at, log := 0, b.log(t)
-			for _, step := range []string{"releasetool sign", "gh release upload " + tag + " dist/checksums.txt.sig", "gh release edit " + tag + " --draft=false --prerelease=" + pre + " --verify-tag", "gh release delete-asset " + tag + " herdsman.rb"} {
+			for _, step := range []string{"releasetool sign", "gh release upload " + tag + " dist/checksums.txt.sig", "gh api repos/arafathusayn/herdsman/releases/5 ", "gh api -X PATCH repos/arafathusayn/herdsman/releases/5 --silent -f tag_name=" + tag + " -F draft=false -F prerelease=" + pre, "gh release delete-asset " + tag + " herdsman.rb"} {
 				i := strings.Index(log[at:], step)
 				if i < 0 {
 					t.Fatalf("no %q, or too early:\n%s", step, log)
@@ -371,14 +451,15 @@ func TestReleasePublishesTheStagedFiles(t *testing.T) {
 	}
 }
 
-// A run can stop after the release is public and before Homebrew has the cask.
+// A run can stop after the release is public and before Homebrew has the cask. The next
+// one leaves the public files and their signature alone.
 func TestAReleaseThatStoppedInTheMiddleCanBeStartedAgain(t *testing.T) {
 	t.Parallel()
 	b := newReleaseBench(t)
 	b.mustStage(t, "v1.2.3")
 	away := b.tap + ".away"
 	mustDo(t, os.Rename(b.tap, away))
-	if out, err := b.release(t, "v1.2.3"); err == nil || !strings.Contains(b.log(t), "--draft=false") {
+	if out, err := b.release(t, "v1.2.3"); err == nil || !b.isPublic() {
 		t.Fatalf("it did not stop at the tap: %v\n%s", err, out)
 	}
 	mustDo(t, os.Rename(away, b.tap))
@@ -387,6 +468,105 @@ func TestAReleaseThatStoppedInTheMiddleCanBeStartedAgain(t *testing.T) {
 	}
 	if got := b.git(t, b.tap, "show", "main:Casks/herdsman.rb"); !strings.Contains(got, `version "1.2.3"`) {
 		t.Errorf("the tap has:\n%s", got)
+	}
+	log := b.log(t)
+	for _, once := range []string{"releasetool sign", "gh release upload", "-X PATCH"} {
+		if n := strings.Count(log, once); n != 1 {
+			t.Errorf("%q ran %d times, want once:\n%s", once, n, log)
+		}
+	}
+	if !strings.Contains(log, "releasetool verify") {
+		t.Error("the public signature was not checked")
+	}
+	if _, err := os.Stat(filepath.Join(b.fake, "draft/herdsman.rb")); !os.IsNotExist(err) {
+		t.Error("the cask is still a file of the release")
+	}
+}
+
+// The last step can work and still report a failure. Then nothing is left to do.
+func TestACompleteReleaseCanBeStartedAgain(t *testing.T) {
+	t.Parallel()
+	b := newReleaseBench(t)
+	b.mustStage(t, "v1.2.3")
+	b.tell(t, "lose", "release delete-asset")
+	if out, err := b.release(t, "v1.2.3"); err == nil {
+		t.Fatalf("the lost answer was not noticed:\n%s", out)
+	}
+	mustDo(t, os.Remove(filepath.Join(b.fake, "lose")))
+	before := b.git(t, b.tap, "rev-parse", "main")
+	out, err := b.release(t, "v1.2.3")
+	if err != nil || !strings.Contains(out, "public and complete") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if b.git(t, b.tap, "rev-parse", "main") != before || strings.Count(b.log(t), "releasetool sign") != 1 {
+		t.Error("it did something again")
+	}
+}
+
+func TestARerunDoesNotTrustThePublicFiles(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ file, body, want string }{
+		"signature":    {"checksums.txt.sig", "evil", "the public signature of v1.2.3 is wrong"},
+		"no signature": {"checksums.txt.sig", "", "does not have exactly"},
+		"cask":         {"herdsman.rb", "evil", "herdsman.rb is not the file that the tag names"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b := newReleaseBench(t)
+			b.mustStage(t, "v1.2.3")
+			away := b.tap + ".away"
+			mustDo(t, os.Rename(b.tap, away))
+			if _, err := b.release(t, "v1.2.3"); err == nil {
+				t.Fatal("it did not stop at the tap")
+			}
+			mustDo(t, os.Rename(away, b.tap))
+			if c.body == "" {
+				mustDo(t, os.Remove(filepath.Join(b.fake, "draft", c.file)))
+			} else {
+				b.tell(t, "draft/"+c.file, c.body)
+			}
+			out, err := b.release(t, "v1.2.3")
+			if err == nil || !strings.Contains(out, c.want) {
+				t.Errorf("%v\n%s", err, out)
+			}
+			if n := strings.TrimSpace(b.git(t, b.tap, "rev-list", "--count", "main")); n != "1" {
+				t.Error("the tap changed")
+			}
+		})
+	}
+}
+
+// What changes on GitHub after the files were checked does not become public.
+func TestPublishLooksAgainAtTheTagAndTheFiles(t *testing.T) {
+	t.Parallel()
+	const archive = "draft/herdsman_1.2.3_linux_arm64.tar.gz"
+	for name, c := range map[string]struct {
+		step, want string
+		change     func(t *testing.T, b *releaseBench)
+	}{
+		"archive replaced": {"publish", "changed after", func(t *testing.T, b *releaseBench) { b.tell(t, archive, "evil") }},
+		"file added":       {"publish", "changed after", func(t *testing.T, b *releaseBench) { b.tell(t, "draft/extra", "") }},
+		"file removed": {"publish", "changed after", func(t *testing.T, b *releaseBench) {
+			mustDo(t, os.Remove(filepath.Join(b.fake, "draft/herdsman_1.2.3.spdx.json")))
+		}},
+		"other message before signing":    {"sign", "is not the tag that was read", func(t *testing.T, b *releaseBench) { b.retag(t, "", "") }},
+		"other message before publishing": {"publish", "is not the tag that was read", func(t *testing.T, b *releaseBench) { b.retag(t, "", "") }},
+		"tag gone": {"publish", "is gone now", func(t *testing.T, b *releaseBench) {
+			b.git(t, b.machine, "push", "-q", b.remote, ":refs/tags/v1.2.3")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b := newReleaseBench(t)
+			b.mustStage(t, "v1.2.3")
+			out, err := b.release(t, "v1.2.3", map[string]func(){c.step: func() { c.change(t, b) }})
+			if err == nil || !strings.Contains(out, c.want) || b.isPublic() {
+				t.Errorf("public %v, %v\n%s", b.isPublic(), err, out)
+			}
+			if signed := strings.Contains(b.log(t), "releasetool sign"); signed != (c.step == "publish") {
+				t.Errorf("signed: %v", signed)
+			}
+		})
 	}
 }
 
@@ -456,7 +636,7 @@ func TestPublishStopsOnTheWrongCask(t *testing.T) {
 			b.tell(t, c.file, c.value)
 			b.mustStage(t, c.tag)
 			out, err := b.release(t, c.tag)
-			if err == nil || !strings.Contains(out, c.want) || strings.Contains(b.log(t), "--draft=false") {
+			if err == nil || !strings.Contains(out, c.want) || b.isPublic() {
 				t.Fatalf("%v\n%s", err, out)
 			}
 		})
@@ -484,7 +664,7 @@ shasum -a 256 *.tar.gz *.json >checksums.txt`
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("%v\n%s", err, out)
 			}
-			b.retag(t, true)
+			b.retag(t, "m\n", "")
 		}
 	}
 	for name, c := range map[string]struct {
@@ -493,9 +673,9 @@ shasum -a 256 *.tar.gz *.json >checksums.txt`
 	}{
 		"archive":      {archive + ": FAILED", write(archive, "evil")},
 		"cask":         {"herdsman.rb is not the file that the tag names", write("herdsman.rb", "evil")},
-		"extra file":   {"the draft does not have exactly", write("extra", "")},
+		"extra file":   {"the release does not have exactly", write("extra", "")},
 		"empty list":   {"checksums.txt does not list exactly", write("checksums.txt", "")},
-		"missing file": {"the draft does not have exactly", func(t *testing.T, b *releaseBench) { mustDo(t, os.Remove(filepath.Join(b.fake, "draft", archive))) }},
+		"missing file": {"the release does not have exactly", func(t *testing.T, b *releaseBench) { mustDo(t, os.Remove(filepath.Join(b.fake, "draft", archive))) }},
 		"archive and its checksum": {"checksums.txt is not the file that the tag names", func(t *testing.T, b *releaseBench) {
 			list, err := os.ReadFile(filepath.Join(b.fake, "draft/checksums.txt"))
 			mustDo(t, err)
@@ -503,10 +683,26 @@ shasum -a 256 *.tar.gz *.json >checksums.txt`
 			line := regexp.MustCompile(`[0-9a-f]{64}(  ` + regexp.QuoteMeta(archive) + `)`)
 			b.tell(t, "draft/checksums.txt", line.ReplaceAllString(string(list), fmt.Sprintf("%x$1", sha256.Sum256([]byte("evil")))))
 		}},
-		"tag without digests": {"the tag does not give the digest", func(t *testing.T, b *releaseBench) { b.retag(t, false) }},
+		"two drafts": {"there has to be one release or draft", func(t *testing.T, b *releaseBench) { b.tell(t, "others", left) }},
+		"no draft":   {"not: none", func(t *testing.T, b *releaseBench) { mustDo(t, os.Remove(filepath.Join(b.fake, "tag"))) }},
+		// The commit of a plain tag can have a message with the right digests.
+		"plain tag": {"is not an annotated tag", func(t *testing.T, b *releaseBench) {
+			b.git(t, b.machine, "commit", "-q", "--allow-empty", "-m", b.git(t, b.machine, "tag", "-l", "--format=%(contents)", "v1.2.3"))
+			b.commit = strings.TrimSpace(b.git(t, b.machine, "rev-parse", "HEAD"))
+			b.git(t, b.machine, "push", "-q", b.remote, "HEAD:main")
+			b.git(t, b.machine, "push", "-q", "-f", b.remote, "HEAD:refs/tags/v1.2.3")
+		}},
+		"tag without digests": {"exactly one digest", func(t *testing.T, b *releaseBench) {
+			b.git(t, b.machine, "tag", "-f", "-a", "v1.2.3", b.commit, "-m", "m")
+			b.git(t, b.machine, "push", "-q", "-f", b.remote, "refs/tags/v1.2.3")
+		}},
+		"tag with two digests": {"exactly one digest", func(t *testing.T, b *releaseBench) {
+			b.retag(t, "", "checksums-sha256: "+strings.Repeat("0", 64)+"\n")
+		}},
 		"tag of another commit": {"does not name", func(t *testing.T, b *releaseBench) {
 			b.git(t, b.machine, "commit", "-q", "--allow-empty", "-m", "other")
-			b.git(t, b.machine, "push", "-q", "-f", b.remote, "HEAD:refs/tags/v1.2.3")
+			b.git(t, b.machine, "tag", "-f", "-a", "v1.2.3", "-m", "m")
+			b.git(t, b.machine, "push", "-q", "-f", b.remote, "refs/tags/v1.2.3")
 		}},
 		"built from another commit": {"lacks vcs.revision=", repack("revision=.*", "revision=0123")},
 		"built with changed files":  {"lacks vcs.modified=false", repack("modified=false", "modified=true")},
@@ -524,15 +720,11 @@ shasum -a 256 *.tar.gz *.json >checksums.txt`
 	}
 }
 
-// retag replaces the tag v1.2.3 on the remote: with the digests of the draft as it is
-// now, or with none.
-func (b *releaseBench) retag(t *testing.T, digests bool) {
+// retag replaces the tag v1.2.3 on the remote by another annotated one of the same
+// commit, with the digests of the draft as it is now.
+func (b *releaseBench) retag(t *testing.T, first, more string) {
 	t.Helper()
-	if !digests {
-		b.git(t, b.machine, "push", "-q", "-f", b.remote, b.commit+":refs/tags/v1.2.3")
-		return
-	}
-	message := "m\n\n"
+	message := first + "another message\n\n" + more
 	for name, file := range map[string]string{"checksums-sha256": "checksums.txt", "cask-sha256": "herdsman.rb"} {
 		data, err := os.ReadFile(filepath.Join(b.fake, "draft", file))
 		mustDo(t, err)
@@ -547,7 +739,7 @@ func TestSignAndPublishNeedFetchedFiles(t *testing.T) {
 	b := newReleaseBench(t)
 	b.mustStage(t, "v1.2.3")
 	b.git(t, filepath.Dir(b.runner), "clone", "-q", b.remote, b.runner)
-	for _, step := range [][]string{{"sign"}, {"publish", "v1.2.3"}} {
+	for _, step := range [][]string{{"sign", "v1.2.3"}, {"publish", "v1.2.3"}} {
 		out, err := b.run(t, b.runner, "release-tag.sh", step...)
 		b.refused(t, out, err, "no files have passed")
 	}
@@ -555,30 +747,12 @@ func TestSignAndPublishNeedFetchedFiles(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	mustDo(t, os.WriteFile(filepath.Join(b.runner, "dist/checksums.txt"), []byte("x"), 0o644))
-	out, err := b.run(t, b.runner, "release-tag.sh", "sign")
+	out, err := b.run(t, b.runner, "release-tag.sh", "sign", "v1.2.3")
 	b.refused(t, out, err, "differ")
-	for _, args := range [][]string{nil, {"publish"}, {"sign", "x"}, {"build"}} {
+	for _, args := range [][]string{nil, {"publish"}, {"sign"}, {"build", "v1.2.3"}} {
 		if out, err := b.run(t, b.runner, "release-tag.sh", args...); err == nil || !strings.Contains(out, "usage:") {
 			t.Errorf("%v was accepted: %s", args, out)
 		}
-	}
-}
-
-func TestATagThatMovedIsNotPublished(t *testing.T) {
-	t.Parallel()
-	b := newReleaseBench(t)
-	b.mustStage(t, "v1.2.3")
-	b.git(t, filepath.Dir(b.runner), "clone", "-q", b.remote, b.runner)
-	for _, step := range [][]string{{"fetch", "v1.2.3"}, {"sign"}} {
-		if out, err := b.run(t, b.runner, "release-tag.sh", step...); err != nil {
-			t.Fatalf("%v\n%s", err, out)
-		}
-	}
-	b.git(t, b.machine, "commit", "-q", "--allow-empty", "-m", "other")
-	b.git(t, b.machine, "push", "-q", "-f", b.remote, "HEAD:refs/tags/v1.2.3")
-	out, err := b.run(t, b.runner, "release-tag.sh", "publish", "v1.2.3")
-	if err == nil || !strings.Contains(out, "names ") || strings.Contains(b.log(t), "--draft=false") {
-		t.Fatalf("%v\n%s", err, out)
 	}
 }
 

@@ -37,7 +37,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Sign the checksums
-        run: .github/scripts/release-tag.sh sign
+        run: .github/scripts/release-tag.sh sign "$GITHUB_REF_NAME"
         env:
           HERDSMAN_RELEASE_SIGNING_KEY: ${{ secrets.HERDSMAN_RELEASE_SIGNING_KEY }}
       - name: Publish the files

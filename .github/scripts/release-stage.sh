@@ -7,7 +7,8 @@
 # keys: it takes only files with those digests, signs them and publishes them.
 #
 # Usage: release-stage.sh [--dry-run] <tag>
-#   --dry-run  only build and compare; nothing leaves this Mac
+#   --dry-run  only build and compare: no upload, no tag and no push. It still fetches
+#              the tags and the submodule from GitHub.
 set -euo pipefail
 
 stop() {
@@ -42,7 +43,7 @@ have=$("$goreleaser" --version) || stop "$goreleaser does not run; run make tool
 grep -qE "^GitVersion: +v?${want//./\\.}\$" <<<"$have" || stop "$goreleaser is not version $want; run make tools"
 bun=$(bun --version)
 
-[[ -z $(git status --porcelain --ignore-submodules=none) ]] || stop "this folder has changes that are not in a commit"
+[[ -z $(git status --porcelain --untracked-files=all --ignore-submodules=none) ]] || stop "this folder has changes that are not in a commit"
 
 if [[ -z $dry ]]; then
   # A tag cannot be moved or removed, and it shows who made it.
@@ -63,8 +64,9 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# build <name> builds the commit in a new clone. It gets no variable of this shell,
-# because one, such as a build tag or a key, could change the files or end up in them.
+# build <name> builds the commit in a new clone. GoReleaser gets only the
+# variables below, because another one of this shell, such as a build tag or a key, could
+# change the files or end up in them.
 build() {
   local dir=$work/$1/src
   git clone -q --no-checkout . "$dir"
@@ -124,7 +126,14 @@ gh release create "$tag" "${assets[@]}" --repo "$repo" --draft --target "$commit
 
 git tag -a "$tag" "$commit" -m "$message"
 if ! git push "$remote" "refs/tags/$tag"; then
-  git tag -d "$tag"
-  stop "the tag was not pushed, so nothing is released; the draft of $tag is left"
+  # The server can have taken the tag although its answer was lost.
+  now=$(git ls-remote "$remote" "refs/tags/$tag") ||
+    stop "nobody knows whether $tag was pushed. Look at $remote; the local tag and the draft are left"
+  if [[ -z $now ]]; then
+    git tag -d "$tag"
+    stop "the tag was not pushed, so nothing is released; the draft of $tag is left"
+  fi
+  [[ ${now%%[[:space:]]*} == "$(git rev-parse "refs/tags/$tag")" ]] ||
+    stop "$remote has another $tag; the local tag and the draft are left"
 fi
 echo "release-stage: GitHub checks, signs and publishes $tag now: https://github.com/$repo/actions/workflows/release.yml"

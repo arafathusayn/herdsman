@@ -7,20 +7,23 @@
 #     Downloads the files into dist. It stops unless they are exactly the expected
 #     ones, with the digests of the tag, and built from the commit of the tag.
 #
-#   release-tag.sh sign
-#     Signs the fetched checksums.
+#   release-tag.sh sign <tag>
+#     Signs the fetched checksums, unless the release is public already.
 #
 #   release-tag.sh publish <tag>
 #     Makes the draft public, then pushes the casks. A run that stopped in the middle
-#     can be started again.
+#     can be started again: a public release keeps its files and its signature, and only
+#     Homebrew is finished.
 #     A prerelease tag (v1.2.3-rc.1) reaches only the herdsman@preview cask. A
 #     final one reaches herdsman too. The preview never moves to an older version.
-#     It stops when the tag no longer names GITHUB_SHA.
+#     It stops when the tag or the files on GitHub are not the fetched ones any more.
 #
-# RELEASE_STATE (default RUNNER_TEMP) holds the checksums and the cask that passed.
+# RELEASE_STATE (default RUNNER_TEMP) holds what passed: the tag, the
+# release, the checksums and the cask.
 set -euo pipefail
 
-usage="usage: release-tag.sh fetch <tag> | sign | publish <tag>"
+usage="usage: release-tag.sh fetch <tag> | sign <tag> | publish <tag>"
+repo=arafathusayn/herdsman
 state=${RELEASE_STATE:-${RUNNER_TEMP:-}}
 passed="${state:?set RELEASE_STATE or RUNNER_TEMP}/passed"
 cask=dist/homebrew/Casks/herdsman.rb
@@ -32,14 +35,17 @@ stop() {
   exit 1
 }
 
-# said <name> <tag> is the digest that the message of the tag gives.
+# said <name> <tag object> is the digest that the message of the tag gives, if it
+# gives exactly one.
 said() {
-  git tag -l --format='%(contents)' "$2" | sed -nE "s/^$1: ([0-9a-f]{64})\$/\\1/p"
+  git cat-file tag "$2" | awk -v name="$1:" '
+    $1 == name { found++; digest = $2; words = NF }
+    END { if (found == 1 && words == 2 && length(digest) == 64 && digest !~ /[^0-9a-f]/) print digest }'
 }
 
 # has_digest <file> <digest>
 has_digest() {
-  [[ -n $2 ]] || stop "the tag does not give the digest of $1; make release writes it"
+  [[ -n $2 ]] || stop "the tag does not give exactly one digest of $1; make release writes it"
   echo "$2  $1" | shasum -a 256 -c - || stop "$1 is not the file that the tag names"
 }
 
@@ -59,38 +65,99 @@ sorted() {
 }
 
 fetch() {
-  local tag=$1 version=${1#v} names os arch
-  rm -f "$passed"
+  local tag=$1 version=${1#v} object found names files os arch
+  rm -f "$passed" "$state/complete"
   # A checkout can leave a tag without its message.
   git fetch -q --force origin "refs/tags/$tag:refs/tags/$tag"
-  if [[ $(git rev-parse "$tag^{commit}") != "${GITHUB_SHA:?GITHUB_SHA is not set}" ]]; then
+  object=$(git rev-parse "refs/tags/$tag")
+  [[ $(git cat-file -t "$object") == tag ]] || stop "$tag is not an annotated tag; make release makes one"
+  if [[ $(git rev-parse "$object^{commit}") != "${GITHUB_SHA:?GITHUB_SHA is not set}" ]]; then
     stop "$tag does not name $GITHUB_SHA"
   fi
+  echo "$object" >"$state/tag"
+
+  found=$(gh api --paginate "repos/$repo/releases" --jq ".[] | select(.tag_name == \"$tag\") | \"\(.id) \(.draft)\"")
+  [[ $found =~ ^[0-9]+\ (true|false)$ ]] || stop "there has to be one release or draft of $tag, not: ${found:-none}"
+  echo "$found" >"$state/release"
 
   mkdir dist
   gh release download "$tag" --dir dist
-  # A run that stopped after it signed left this one.
-  rm -f dist/checksums.txt.sig
   names=("herdsman_$version.spdx.json" "herdsman_${version}_"{darwin,linux}_{amd64,arm64}.tar.gz)
+  files=("${names[@]}" checksums.txt)
+  if is_draft; then
+    # A run that stopped after it signed left this one.
+    rm -f dist/checksums.txt.sig
+    files+=(herdsman.rb)
+  else
+    # An earlier run made it public. Its cask goes last, so without one all is done.
+    files+=(checksums.txt.sig)
+    if [[ -f dist/herdsman.rb ]]; then files+=(herdsman.rb); else touch "$state/complete"; fi
+  fi
   if [[ $(awk '{ print $2 }' dist/checksums.txt | LC_ALL=C sort) != "$(sorted "${names[@]}")" ]]; then
     stop "checksums.txt does not list exactly the files of $version"
   fi
-  if [[ $(find dist -mindepth 1 | sed 's|^dist/||' | LC_ALL=C sort) != "$(sorted "${names[@]}" checksums.txt herdsman.rb)" ]]; then
-    stop "the draft does not have exactly the files of $version"
+  if [[ $(find dist -mindepth 1 | sed 's|^dist/||' | LC_ALL=C sort) != "$(sorted "${files[@]}")" ]]; then
+    stop "the release does not have exactly the files of $version"
   fi
-  has_digest dist/checksums.txt "$(said checksums-sha256 "$tag")"
-  has_digest dist/herdsman.rb "$(said cask-sha256 "$tag")"
+  has_digest dist/checksums.txt "$(said checksums-sha256 "$object")"
   (cd dist && shasum -a 256 -c checksums.txt)
   for os in darwin linux; do
     for arch in amd64 arm64; do
       is_built_from "dist/herdsman_${version}_${os}_$arch.tar.gz" "$os" "$arch"
     done
   done
+  if ! is_draft; then
+    releasetool verify --in dist/checksums.txt --sig dist/checksums.txt.sig --keys internal/update/release_keys.txt ||
+      stop "the public signature of $tag is wrong"
+  fi
+  if is_complete; then
+    echo "release-tag: $tag is public and complete"
+    return
+  fi
 
+  has_digest dist/herdsman.rb "$(said cask-sha256 "$object")"
   mkdir -p "$(dirname "$cask")"
   mv dist/herdsman.rb "$cask"
   cat dist/checksums.txt "$cask" >"$passed"
   echo "release-tag: the files are the ones that the tag names"
+}
+
+is_draft() {
+  [[ $(cut -d ' ' -f 2 "$state/release") == true ]]
+}
+
+is_complete() {
+  [[ -f $state/complete ]]
+}
+
+releasetool() {
+  GOFLAGS=-mod=vendor GOPROXY=off go run ./internal/update/releasetool "$@"
+}
+
+# has_fetched_tag stops when the remote has another tag than the one that was read, even
+# if both name the same commit.
+has_fetched_tag() {
+  local now
+  now=$(git ls-remote origin "refs/tags/$1" | awk -v ref="refs/tags/$1" '$2 == ref { print $1 }')
+  [[ $now == "$(<"$state/tag")" ]] || stop "$1 is not the tag that was read; it is ${now:-gone} now"
+}
+
+# has_checked_files <tag> <draft> stops unless the release on GitHub, by its number, has
+# exactly the files of dist, as GitHub's own digests say.
+has_checked_files() {
+  local id have want name file
+  id=$(cut -d ' ' -f 1 "$state/release")
+  have=$(gh api "repos/$repo/releases/$id" --jq '"\(.tag_name) draft=\(.draft)", (.assets[] | "\(.name) \(.state) \(.digest)")')
+  want="$1 draft=$2"
+  for name in $(awk '{ print $2 }' dist/checksums.txt) checksums.txt checksums.txt.sig herdsman.rb; do
+    file=dist/$name
+    [[ $name != herdsman.rb ]] || file=$cask
+    want+=$'\n'"$name uploaded sha256:$(shasum -a 256 "$file" | cut -d ' ' -f 1)"
+  done
+  if [[ $(sorted "$have") != "$(sorted "$want")" ]]; then
+    diff <(sorted "$want") <(sorted "$have") >&2 || true
+    stop "the release on GitHub changed after its files were checked"
+  fi
 }
 
 # is_passed stops unless dist still has the checksums and the cask that passed.
@@ -102,9 +169,14 @@ is_passed() {
 # The tool stops when the key is absent, or when the binaries do not trust it, so an
 # unsigned release cannot be published.
 sign() {
+  if is_complete; then return; fi
   is_passed
-  GOFLAGS=-mod=vendor GOPROXY=off go run ./internal/update/releasetool sign \
-    --in dist/checksums.txt --out dist/checksums.txt.sig
+  if ! is_draft; then
+    echo "release-tag: the release is public, and its signature stays"
+    return
+  fi
+  has_fetched_tag "$1"
+  releasetool sign --in dist/checksums.txt --out dist/checksums.txt.sig
 }
 
 # write_preview_cask turns the built cask into the preview channel's: the same
@@ -140,6 +212,7 @@ preview_is_ahead() {
 
 publish() {
   local tag=$1
+  if is_complete; then return; fi
   is_passed
   (cd dist && shasum -a 256 -c checksums.txt)
   for needed in dist/checksums.txt.sig "$cask"; do
@@ -155,18 +228,18 @@ publish() {
   fi
   write_preview_cask
 
-  # A tag that moved since the build would put its files beside other source.
-  local now
-  now=$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}" | tail -n 1 | cut -f 1)
-  if [[ $now != "${GITHUB_SHA:?GITHUB_SHA is not set}" ]]; then
-    echo "release-tag: $tag names ${now:-nothing} now, not $GITHUB_SHA, which was built" >&2
-    exit 1
+  if is_draft; then
+    local pre=false
+    [[ $tag == *-* ]] && pre=true
+    gh release upload "$tag" dist/checksums.txt.sig --clobber
+    has_fetched_tag "$tag"
+    has_checked_files "$tag" true
+    gh api -X PATCH "repos/$repo/releases/$(cut -d ' ' -f 1 "$state/release")" --silent \
+      -f tag_name="$tag" -F draft=false -F prerelease="$pre"
+  else
+    has_fetched_tag "$tag"
+    has_checked_files "$tag" false
   fi
-
-  local pre=false
-  [[ $tag == *-* ]] && pre=true
-  gh release upload "$tag" dist/checksums.txt.sig --clobber
-  gh release edit "$tag" --draft=false --prerelease="$pre" --verify-tag
 
   key="$state/tap-key"
   local clone="$state/tap"
@@ -196,7 +269,7 @@ publish() {
 
 case ${1:-}:$# in
 fetch:2) fetch "$2" ;;
-sign:1) sign ;;
+sign:2) sign "$2" ;;
 publish:2) publish "$2" ;;
 *)
   echo "$usage" >&2
