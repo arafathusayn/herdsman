@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -69,6 +70,9 @@ func New(o Options, routes ...Route) (*Guard, error) {
 func (r Route) check() error {
 	if r.Method == "" || strings.ToUpper(r.Method) != r.Method || !strings.HasPrefix(r.Path, "/") {
 		return errors.New("it needs a method and a path")
+	}
+	if (&url.URL{Path: r.Path}).EscapedPath() != r.Path {
+		return errors.New("its path has no plain spelling")
 	}
 	if r.Handler == nil {
 		return errors.New("it has no handler")

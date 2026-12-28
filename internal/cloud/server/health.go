@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -20,7 +21,7 @@ var ErrClockStays = errors.New("the clock of this machine jumped and has not com
 const (
 	checkEvery = 10 * time.Second
 	checkTime  = 5 * time.Second
-	// clockPatience is how many checks in a row may find a wrong clock: five minutes.
+	// clockPatience is how many checks in a row may find a wrong clock: about five minutes.
 	clockPatience = 30
 )
 
@@ -39,7 +40,7 @@ func NewHealth(check func(context.Context) error, log *slog.Logger) *Health {
 	return &Health{check: check, log: log, every: checkEvery}
 }
 
-// Check asks once.
+// Check asks once. Run does it from then on, and nobody else may.
 func (h *Health) Check(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, checkTime)
 	defer cancel()
@@ -73,7 +74,7 @@ func (h *Health) watch(ctx context.Context) error {
 			return nil
 		}
 		if err != nil {
-			h.log.Warn("not ready", "clock", errors.Is(err, people.ErrClock), "store", !errors.Is(err, people.ErrClock))
+			h.log.Warn("not ready", "clock", errors.Is(err, people.ErrClock))
 		}
 		if h.badClock >= clockPatience {
 			return ErrClockStays
@@ -102,6 +103,7 @@ func say(yes func() bool) guard.Handler {
 			_, _ = io.WriteString(w, "ok\n")
 			return
 		}
+		w.Header().Set("Retry-After", strconv.Itoa(int(checkEvery.Seconds())))
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = io.WriteString(w, "no\n")
 	}

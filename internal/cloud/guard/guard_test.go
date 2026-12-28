@@ -96,6 +96,7 @@ func TestARouteWithoutARuleIsNotServed(t *testing.T) {
 		"no handler":          {whole, []guard.Route{route("/x", guard.Open("x"), nil)}, "no handler"},
 		"no method":           {whole, []guard.Route{{Path: "/x", Rule: guard.Open("x"), Handler: hello}}, "method"},
 		"no path":             {whole, []guard.Route{route("", guard.Open("x"), hello)}, "path"},
+		"an odd path":         {whole, []guard.Route{route("/a b", guard.Open("x"), hello)}, "plain"},
 		"twice":               {whole, []guard.Route{route("/x", guard.Open("x"), hello), route("/x", guard.SignedIn("project.read"), hello)}, "twice"},
 		"no log":              {guard.Options{}, nil, "log"},
 	} {
@@ -132,6 +133,10 @@ func TestOnlyTheRightTokenGetsThrough(t *testing.T) {
 		"access token for usage":  {"/usage", []string{"Bearer " + access}, 401, "sign in again\n"},
 		"unknown path":            {"/nothing", []string{"Bearer " + access}, 404, "not found, or not yours\n"},
 		"below a path":            {"/in/x", []string{"Bearer " + access}, 404, "not found, or not yours\n"},
+		"a trailing slash":        {"/open/", nil, 404, "not found, or not yours\n"},
+		"an encoded letter":       {"/%6fpen", nil, 404, "not found, or not yours\n"},
+		"an encoded slash":        {"/in%2Fx", []string{"Bearer " + access}, 404, "not found, or not yours\n"},
+		"dots":                    {"/x/../open", nil, 404, "not found, or not yours\n"},
 		"another spelling":        {"//in", []string{"Bearer " + access}, 404, "not found, or not yours\n"},
 	} {
 		w := c.get(x.path, x.header...)
@@ -142,10 +147,13 @@ func TestOnlyTheRightTokenGetsThrough(t *testing.T) {
 			t.Errorf("%s: %v", name, w.Header())
 		}
 	}
-	w := httptest.NewRecorder()
-	c.ServeHTTP(w, httptest.NewRequest("POST", "/open", nil))
-	if w.Code != 404 {
-		t.Error("another method:", w.Code)
+	for _, method := range []string{"POST", "HEAD", "OPTIONS", "CONNECT", "get"} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "/open", nil)
+		r.Method = method
+		if c.ServeHTTP(w, r); w.Code != 404 {
+			t.Errorf("%s: %d", method, w.Code)
+		}
 	}
 }
 
@@ -278,6 +286,25 @@ func TestTheLogHasOnlyOurNames(t *testing.T) {
 	for _, want := range []string{`"route":"GET /in"`, `"rule":"signed in: project.read"`, `"status":200`, `"status":404`, `"request":"`} {
 		if !strings.Contains(log, want) {
 			t.Errorf("the log has no %s:\n%s", want, log)
+		}
+	}
+}
+
+// The rest of a body that is too long is not read: the connection ends.
+func TestATooLongBodyEndsTheConnection(t *testing.T) {
+	c := newCloud(t, guard.Route{Method: "POST", Path: "/body", Rule: guard.Open("a test"), Handler: func(_ http.ResponseWriter, r *http.Request, _ people.Subject) {
+		_, _ = io.Copy(io.Discard, r.Body)
+	}})
+	s := httptest.NewServer(c)
+	defer s.Close()
+	for size, ended := range map[int]bool{1 << 20: false, 1<<20 + 100: true} {
+		resp, err := http.Post(s.URL+"/body", "text/plain", strings.NewReader(strings.Repeat("x", size)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.Close != ended {
+			t.Errorf("%d bytes: the connection ends: %v", size, resp.Close)
 		}
 	}
 }

@@ -23,7 +23,7 @@ var errNoCredential = errors.New("no single bearer token")
 // that are ours: the path, the address and the token of the caller are not in it.
 func (g *Guard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	begun, out := time.Now(), &answer{ResponseWriter: w}
-	route, found := g.routes[r.Method+" "+r.URL.Path]
+	route, found := g.find(r)
 	line := []any{"request", rand.Text(), "route", "none", "rule", "none"}
 	if found {
 		line = []any{"request", line[1], "route", route.name(), "rule", route.Rule.String()}
@@ -39,7 +39,7 @@ func (g *Guard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 	out.Header().Set("Cache-Control", "no-store")
 	out.Header().Set("X-Content-Type-Options", "nosniff")
-	r.Body = http.MaxBytesReader(out, r.Body, maxBody)
+	r.Body = http.MaxBytesReader(w, r.Body, maxBody) // Only through w it closes the connection.
 	if !found {
 		http.Error(out, "not found, or not yours", http.StatusNotFound)
 	} else if who, err := g.identify(route.Rule, r); err != nil {
@@ -49,6 +49,16 @@ func (g *Guard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		route.Handler(out, withoutCredential(r), who)
 		out.finish()
 	}
+}
+
+// find takes a path only in its plain spelling. A proxy in front could read another one as
+// another path, and let through what it should not.
+func (g *Guard) find(r *http.Request) (Route, bool) {
+	if r.URL.EscapedPath() != r.URL.Path {
+		return Route{}, false
+	}
+	route, found := g.routes[r.Method+" "+r.URL.Path]
+	return route, found
 }
 
 // panicked answers for a handler that failed. What it said could hold anything, so the log

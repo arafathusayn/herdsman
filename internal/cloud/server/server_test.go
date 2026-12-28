@@ -132,6 +132,11 @@ func TestReadyFollowsTheCheckAndSaysNoMore(t *testing.T) {
 	expect(200, "ok\n")
 	bad.Store(true)
 	expect(503, "no\n")
+	if resp, err := http.Get(r.url + "/readyz"); err != nil || resp.Header.Get("Retry-After") != "10" {
+		t.Error("no time to wait", err)
+	} else {
+		resp.Body.Close()
+	}
 	if code, body := get(t, r.url+"/healthz"); code != 200 || body != "ok\n" {
 		t.Errorf("healthz: %d %q", code, body)
 	}
@@ -229,6 +234,106 @@ func TestTheEndLetsARequestFinish(t *testing.T) {
 	}
 	if err := r.end(t); err != nil {
 		t.Error(err)
+	}
+}
+
+// A request that does not end by itself is cut, and the server ends.
+func TestTheEndCutsARequestThatStays(t *testing.T) {
+	for name, stay := range map[string]guard.Handler{
+		"waits for its context": func(_ http.ResponseWriter, r *http.Request, _ people.Subject) { <-r.Context().Done() },
+		// Nobody reads the answer, so only the end of the connection ends the writing.
+		"writes": func(w http.ResponseWriter, _ *http.Request, _ people.Subject) {
+			for _, err := w.Write(nil); err == nil; {
+				_, err = w.Write(make([]byte, 64<<10))
+			}
+		},
+	} {
+		cutAfterGrace(t, name, stay)
+	}
+}
+
+func cutAfterGrace(t *testing.T, name string, stay guard.Handler) {
+	t.Helper()
+	log := new(syncBuffer)
+	l := slog.New(slog.NewTextHandler(log, nil))
+	inside, left, ended := make(chan struct{}), make(chan error, 1), make(chan error, 1)
+	g, err := guard.New(guard.Options{Log: l}, guard.Route{Method: "GET", Path: "/stays", Rule: guard.Open("a test"),
+		Handler: func(w http.ResponseWriter, r *http.Request, who people.Subject) {
+			close(inside)
+			stay(w, r, who)
+			left <- nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := Listen("127.0.0.1:0", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	go func() {
+		ended <- serve(ctx, ln, g, NewHealth(func(context.Context) error { return nil }, l), l, 20*time.Millisecond)
+	}()
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_, _ = io.WriteString(c, "GET /stays HTTP/1.1\r\nHost: x\r\n\r\n")
+	<-inside
+	stop()
+	for what, end := range map[string]chan error{"the server": ended, "the handler": left} {
+		select {
+		case err := <-end:
+			if err != nil {
+				t.Error(name, what, err)
+			}
+		case <-time.After(soon):
+			t.Fatal(name, "-", what, "does not end")
+		}
+	}
+	if !strings.Contains(log.String(), "requests were cut") {
+		t.Error(name, "- the log does not say it:", log)
+	}
+}
+
+// Also when it was stopped before it began, the address is free when it returns.
+func TestTheListenerIsClosedAtTheEnd(t *testing.T) {
+	l := slog.New(slog.DiscardHandler)
+	h := NewHealth(func(context.Context) error { return nil }, l)
+	g, err := guard.New(guard.Options{Log: l}, h.Routes()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	for range 200 {
+		ln, err := Listen("127.0.0.1:0", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := Run(stopped, ln, g, h, l); err != nil {
+			t.Fatal(err)
+		}
+		if err := ln.Close(); !errors.Is(err, net.ErrClosed) {
+			t.Fatal("the listener was still open:", err)
+		}
+	}
+}
+
+// net/http has an answer of its own for this one request.
+func TestTheGuardAlsoGetsOptionsForAll(t *testing.T) {
+	r := run(t, func(context.Context) error { return nil }, time.Hour)
+	c, err := net.Dial("tcp", strings.TrimPrefix(r.url, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_, _ = io.WriteString(c, "OPTIONS * HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+	_ = c.SetReadDeadline(time.Now().Add(soon))
+	if line, err := bufio.NewReader(c).ReadString('\n'); err != nil || !strings.Contains(line, "404") {
+		t.Errorf("%q %v", line, err)
 	}
 }
 
