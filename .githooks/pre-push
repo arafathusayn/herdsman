@@ -10,8 +10,14 @@ unset $(git rev-parse --local-env-vars)
 cd "$(git rev-parse --show-toplevel)"
 passed=$(git rev-parse --path-format=absolute --git-common-dir)/checks-passed
 
-# here says whether this folder has exactly the files of the commit.
-here() { [[ $1 == "$(git rev-parse HEAD)" && -z $(git status --porcelain) ]]; }
+# here says whether this folder has exactly the files of the commit. Settings that
+# hide a file do not count, because a build would still read it.
+here() {
+  local head changes
+  head=$(git rev-parse HEAD) || return 1
+  changes=$(git status --porcelain --untracked-files=all --ignore-submodules=none) || return 1
+  [[ $1 == "$head" && -z $changes ]]
+}
 
 while read -r _ commit _ _; do
   [[ $commit =~ ^0+$ ]] && continue # It deletes a branch or a tag.

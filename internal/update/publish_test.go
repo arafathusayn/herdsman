@@ -282,6 +282,8 @@ func TestReleaseWorkflowOrder(t *testing.T) {
 			t.Errorf("a step of the release can be left out: %q", skip)
 		}
 	}
+	wantAll(t, f, text[:build], `git merge-base --is-ancestor "$GITHUB_SHA" origin/main`)
+	wantAll(t, f, text[build:attest], "run: .github/scripts/release-binaries.sh")
 	wantAll(t, f, text[:attest], "GORELEASER_CURRENT_TAG: ${{ github.ref_name }}")
 	if strings.Contains(text, "goreleaser release") {
 		t.Error("the workflow still rebuilds outside the compared build")

@@ -80,7 +80,62 @@ func TestThePushHookRunsTheChecksOnce(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "a.go"), "4")
 	push("a changed folder", false, 0, "origin", "b")
 	git("checkout", "-q", "a.go")
+	writeFile(t, filepath.Join(dir, "new.go"), "1")
+	git("config", "status.showUntrackedFiles", "no")
+	push("a file that a setting hides", false, 0, "origin", "b")
+	git("config", "--unset", "status.showUntrackedFiles")
+	if err := os.Remove(filepath.Join(dir, "new.go")); err != nil {
+		t.Fatal(err)
+	}
 	git("checkout", "-q", "main")
 	push("another branch", false, 0, "origin", "b")
 	push("a deletion", true, 0, "origin", ":c")
+}
+
+// The checks fail when one part fails, or is killed, whichever it is.
+func TestCheckPushFailsWithEachPart(t *testing.T) {
+	const script = ".github/scripts/check-push.sh"
+	body := readRepoFile(t, script)
+	run := func(fail, how string) (string, error) {
+		t.Helper()
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, filepath.FromSlash(script)), body)
+		writeFile(t, filepath.Join(dir, "web/vendor/reactre/packages/core/src/index.ts"), "")
+		writeFile(t, filepath.Join(dir, "internal/herdr/testdata/herdr-schema.golden.json"), "schema\n")
+		bin := filepath.Join(dir, "fakes")
+		// Each fake says its name and arguments, and fails as it is told to.
+		fake := "#!/bin/bash\nall=\"${0##*/} $*\"\nif [ -n \"$FAIL\" ] && [[ \"$all\" == \"$FAIL\"* ]]; then echo broken here; " + how + "; fi\n" +
+			"if [ \"$1\" = run ]; then printf '#!/bin/bash\\necho schema\\n' >\"$5\"; chmod +x \"$5\"; fi\n"
+		for _, name := range []string{"make", "go", "bun", "jq", "curl", "git"} {
+			writeFile(t, filepath.Join(bin, name), fake)
+			if err := os.Chmod(filepath.Join(bin, name), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, name := range []string{"bin/herdsman", ".github/scripts/sdk-docs.sh"} {
+			writeFile(t, filepath.Join(dir, name), fake)
+			if err := os.Chmod(filepath.Join(dir, name), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.Command("bash", filepath.Join(dir, filepath.FromSlash(script)))
+		cmd.Env = append(os.Environ(), "FAIL="+fail, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	if out, err := run("", ":"); err != nil || !strings.Contains(out, "everything passed") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, part := range []string{
+		"make deps-verify", "make web", "make test-slow", "make test-rest", "make lint", "make check-sdk", "make check-conformance",
+		"make check-sdk-ts", "make check-web", "go run", "make docs", "git status", "make build", "herdsman version", "make web-e2e", "sdk-docs.sh",
+	} {
+		if out, err := run(part, "exit 1"); err == nil || strings.Contains(out, "everything passed") || !strings.Contains(out, "FAIL  ") {
+			t.Errorf("%s failed: %v\n%s", part, err, out)
+		}
+	}
+	// The shell that runs the part goes too.
+	if out, err := run("make test-rest", "kill -9 $PPID"); err == nil || strings.Contains(out, "everything passed") {
+		t.Errorf("a killed part: %v\n%s", err, out)
+	}
 }

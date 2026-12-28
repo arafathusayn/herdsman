@@ -16,7 +16,7 @@ Review this file in the yearly routine (`MAINTAINING.md`), and whenever a new in
 | Another execution's screen text on herdr-core | The runtime's read | Read by the daemon's card watch and shown to a person; never served as an MCP tool, since it can hold task content the pair channel does not carry | `internal/daemon`, `internal/mcp` |
 | Harness session files | Claude Code's projects folder and Codex's sessions folder, writable by any process of the user | Read only under those two folders, never through a link out of them, within size bounds; a session counts only when its recorded folder is the execution's, it was written since registration and no other execution holds it; when two qualify, only a notice id of the execution settles it, otherwise nothing is recorded. The id is evidence for transcripts, never identity | `internal/runtime` |
 | Output of `git`, `gh` and other programs | Subprocesses | Parsed as text | Callers of each program |
-| Dependencies at build time | Upstream releases | Pinned copies, offline release build, daily advisories | `third_party/`, `vendor/`, `MAINTAINING.md` |
+| Dependencies at build time | Upstream releases | Pinned copies, offline release build, advisories before each push and each release | `third_party/`, `vendor/`, `MAINTAINING.md` |
 | CI actions | GitHub Actions | New or changed actions are pinned to a commit | `.github/workflows/` |
 | Terminal status on herdr-core (OSC 7501) | Any program in a core terminal | Can block a send; never permits one alone and never proves identity | `internal/runtime` |
 | The herdr-core API | Any process of the same user | Not a boundary: labels, names and addresses prove nothing; registration and process evidence do | `internal/hc`, `internal/runtime` |
