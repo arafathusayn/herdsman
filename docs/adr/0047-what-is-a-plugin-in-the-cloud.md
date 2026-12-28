@@ -8,9 +8,11 @@ Everything in Herdsman Cloud should be a plugin, so that a new task tool or anot
 
 ## Decision
 
-A plugin registers itself in one registry, with a manifest: its name, its version, what it can do, and the operations that it offers. The core owns the interfaces, acts on what the manifest says, and never on a plugin's name. Each kind has one set of checks that every plugin of that kind passes.
+This is the contract for what gets built. So far there is the manifest of a task tool with the way out that uses it, and the check of Google's tokens. The common registry and the other kinds do not exist yet.
 
-| Kind of plugin | What it does | What it gets |
+A plugin must register itself in one registry, with a manifest: its name, its version, what it can do, and the operations that it offers. The core must own the interfaces, act on what the manifest says, and never on a plugin's name. Each kind must have one set of checks that every plugin of that kind passes.
+
+| Kind of plugin | What it is to do | What it is to get |
 | --- | --- | --- |
 | Surface: commands, web, MCP | Turns a request into a call, and an answer into bytes | The guard for one request, and nothing else |
 | Identity provider | Says where to sign in and which claims count | Public settings, and the token to read |

@@ -12,6 +12,11 @@ import (
 // does not exist and for one that the person may not have.
 var ErrDenied = errors.New("not found, or not yours")
 
+// ErrUnavailable says that a page could not be made as a whole, because the
+// person's rights could not be read or a decision could not be recorded. It says nothing
+// about any row.
+var ErrUnavailable = errors.New("cannot be answered now")
+
 // Entry is one decision for the audit, which only Platform Admins read.
 type Entry struct {
 	Person  string
@@ -36,6 +41,10 @@ type Guard struct {
 	audit   Recorder
 	given   []Given
 	ended   bool
+	// failed says that the person's rights could not be read, or a decision could not be
+	// recorded. From then on the guard refuses everything, so that nothing goes on behind
+	// a gap.
+	failed bool
 }
 
 // Within starts a guard in a transaction. The caller has checked the sign-in, and calls
@@ -60,7 +69,7 @@ func (p *Policy) Within(tx Graph, session Session, audit Recorder, given ...Give
 func (g *Guard) End() { g.ended = true }
 
 func (g *Guard) works() bool {
-	return g != nil && !g.ended && g.policy != nil && g.graph != nil && g.audit != nil
+	return g != nil && !g.ended && !g.failed && g.policy != nil && g.graph != nil && g.audit != nil
 }
 
 func (g *Guard) momentOf(session Session, given []Given) moment {
@@ -72,10 +81,11 @@ func (g *Guard) momentOf(session Session, given []Given) moment {
 
 func (g *Guard) decideFor(session Session, a Action, res Resource, given []Given) Decision {
 	if !g.works() {
-		return refuse("there is no transaction")
+		return refuse("there is no transaction, or it has failed")
 	}
 	s, err := subjectOf(g.graph, session.Person, session.SignedIn)
 	if err != nil {
+		g.failed = true
 		return refuse("the person could not be read")
 	}
 	return g.policy.decide(s, a, res, g.momentOf(session, given))
@@ -100,6 +110,9 @@ func (g *Guard) answer(a Action, res Resource, d Decision) error {
 		return ErrDenied
 	}
 	err := g.audit(Entry{Person: g.session.Person, Action: a, Type: res.Type, ID: res.ID, Channel: g.session.Channel, Decision: d})
+	if err != nil {
+		g.failed = true
+	}
 	if err != nil || !d.Allow {
 		return ErrDenied
 	}
@@ -227,15 +240,20 @@ func Open[T any](g *Guard, a Action, s Sealed[T]) (T, error) {
 }
 
 // OpenAll gives the rows of a list that the person may have. The store has filtered them
-// already; this decides on each of them again.
-func OpenAll[T any](g *Guard, a Action, rows []Sealed[T]) []T {
+// already; this decides on each of them again. A row that is refused is left out. When
+// rights could not be read or a decision could not be recorded, also before, there is no
+// page but ErrUnavailable, and the guard gives no cursor any more.
+func OpenAll[T any](g *Guard, a Action, rows []Sealed[T]) ([]T, error) {
 	open := []T{}
 	for _, row := range rows {
 		if v, err := Open(g, a, row); err == nil {
 			open = append(open, v)
 		}
 	}
-	return open
+	if !g.works() {
+		return nil, ErrUnavailable
+	}
+	return open, nil
 }
 
 // Filter is the leave to count or list with these terms. Only a Guard makes a useful one.
@@ -260,6 +278,7 @@ func (g *Guard) terms(a Action) Terms {
 	}
 	s, err := subjectOf(g.graph, g.session.Person, g.session.SignedIn)
 	if err != nil {
+		g.failed = true
 		return Terms{}
 	}
 	return g.policy.terms(s, a, g.momentOf(g.session, g.given))

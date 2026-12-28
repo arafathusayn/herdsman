@@ -144,7 +144,8 @@ func isLastPlatformAdmin(g Graph, person string) (bool, error) {
 }
 
 // PersonResource is a person's name and address. It does not say which projects they are
-// in: each of those is a MembershipResource, and is asked for by itself.
+// in: each of those is a MembershipResource, and is asked for by itself. Whether they are a
+// Platform Admin is a RightsResource: an answer that others get must leave it out.
 func PersonResource(g Graph, id string) (Resource, error) {
 	projects, err := ends(g.LinksFrom, id, ontology.ProjectAdmin, ontology.ProjectMember)
 	return Resource{Type: Person, ID: id, Owner: Known(id), Projects: projects}, err

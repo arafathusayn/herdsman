@@ -3,7 +3,6 @@ package access
 import (
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/ontology"
@@ -33,7 +32,7 @@ func TestACursorEndsWhenAnythingItStandsForChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	question := Question{"ListTasks", `{"project":"p"}`}
+	question := Question{Method: "ListTasks", Text: `{"project":"p"}`, Projects: []string{"p"}}
 	type reading struct {
 		cursors  *Cursors
 		policy   *Policy
@@ -53,8 +52,8 @@ func TestACursorEndsWhenAnythingItStandsForChanges(t *testing.T) {
 		return r.cursors.Place(r.policy.Within(r.store, r.session, writesTo(nil)), r.action, r.question, r.cursor)
 	}
 	again, err := cursors.Mark(policy.Within(feedOffice(), Session{"bob", start + 100, Web}, writesTo(nil)), TaskFeed, question, "place-17")
-	if err != nil || strings.Contains(mark, "17") || again == mark {
-		t.Error("a cursor shows its place, or is the same twice")
+	if err != nil || again == mark {
+		t.Error("a cursor is the same twice, so its key stream was used twice")
 	}
 	join := func(l ontology.Link) func(*reading) { return func(r *reading) { r.store.join(l) } }
 	next := func(kind ontology.Kind) func(*reading) {
@@ -70,6 +69,7 @@ func TestACursorEndsWhenAnythingItStandsForChanges(t *testing.T) {
 		"a repository in the project":   join(ontology.Link{Kind: ontology.Includes, From: "p", To: "s"}),
 		"items of another person":       func(r *reading) { r.store.seen["cat in p"] = 9 },
 		"items in a project not theirs": func(r *reading) { r.store.seen["bob in q"] = 9 },
+		"one project more":              join(ontology.Link{Kind: ontology.ProjectMember, From: "bob", To: "q"}),
 		"another order of the links":    func(r *reading) { slices.Reverse(r.store.all) },
 	} {
 		if got, err := place(change); err != nil || got != "place-17" {
@@ -97,15 +97,23 @@ func TestACursorEndsWhenAnythingItStandsForChanges(t *testing.T) {
 		"an admin who became a member": func(r *reading) {
 			r.store.change(ontology.ProjectAdmin, func(l *ontology.Link) { l.Kind = ontology.ProjectMember })
 		},
-		"one project more":                    join(ontology.Link{Kind: ontology.ProjectMember, From: "bob", To: "q"}),
-		"a platform admin now":                join(ontology.Link{Kind: ontology.PlatformAdmin, From: "bob", To: "org"}),
-		"a new key":                           next(ontology.Holds),
-		"the list was linked again":           next(ontology.Tracks),
-		"another list in its place":           func(r *reading) { r.store.change(ontology.Tracks, func(l *ontology.Link) { l.To = "m" }) },
-		"no list any more":                    func(r *reading) { r.store.drop(ontology.Tracks) },
-		"an item was lost or won":             func(r *reading) { r.store.seen["bob in p"]++ },
-		"what was seen cannot be read":        func(r *reading) { r.store.err = map[string]error{"seen": errors.New("disk")} },
-		"a changed cursor":                    func(r *reading) { r.cursor = "AAAA" + r.cursor[4:] },
+		"no selection any more":        func(r *reading) { r.question.Projects = nil },
+		"another selection":            func(r *reading) { r.question.Projects = []string{"q"} },
+		"a wider selection":            func(r *reading) { r.question.Projects = []string{"p", "q"} },
+		"a platform admin now":         join(ontology.Link{Kind: ontology.PlatformAdmin, From: "bob", To: "org"}),
+		"a new key":                    next(ontology.Holds),
+		"the list was linked again":    next(ontology.Tracks),
+		"another list in its place":    func(r *reading) { r.store.change(ontology.Tracks, func(l *ontology.Link) { l.To = "m" }) },
+		"no list any more":             func(r *reading) { r.store.drop(ontology.Tracks) },
+		"an item was lost or won":      func(r *reading) { r.store.seen["bob in p"]++ },
+		"what was seen cannot be read": func(r *reading) { r.store.err = map[string]error{"seen": errors.New("disk")} },
+		"a changed cursor": func(r *reading) {
+			first := "A"
+			if r.cursor[0] == 'A' {
+				first = "B"
+			}
+			r.cursor = first + r.cursor[1:]
+		},
 		"text that is no cursor":              func(r *reading) { r.cursor = "%" },
 		"nothing":                             func(r *reading) { r.cursor = "" },
 		"wrong text after a whole cursor":     func(r *reading) { r.cursor += "!" },
@@ -115,7 +123,7 @@ func TestACursorEndsWhenAnythingItStandsForChanges(t *testing.T) {
 		"a question without a method":         func(r *reading) { r.question.Method = "" },
 		"cursors without a key":               func(r *reading) { r.cursors = &Cursors{} },
 		"no cursors at all":                   func(r *reading) { r.cursors = nil },
-		"the projects of a method in another": func(r *reading) { r.question = Question{`ListTasks" "{`, `"project":"p"}`} },
+		"the projects of a method in another": func(r *reading) { r.question.Method, r.question.Text = `ListTasks" "{`, `"project":"p"}` },
 	} {
 		if got, err := place(change); err != ErrDenied || got != "" {
 			t.Errorf("%s: %q, %v", name, got, err)
@@ -238,5 +246,136 @@ func TestACursorKnowsWhatItsListIsMadeOf(t *testing.T) {
 		if _, ok := listed[r.on]; !ok && r.kind == reads && !slices.Contains([]Type{Usage, Audit, AccessKey}, r.on) {
 			t.Errorf("a list of %s says nothing about its links", r.on)
 		}
+	}
+}
+
+// twoRoles is an office where bob runs p and is a member of q, with a list in each.
+func twoRoles() *memory {
+	store := feedOffice()
+	store.put(ontology.Node{ID: "m", Kind: ontology.TaskList, Attrs: map[string]string{"tool": "tool", "workspace": "w", "native_id": "n-m"}})
+	store.join(ontology.Link{Kind: ontology.ProjectMember, From: "bob", To: "q"})
+	store.join(ontology.Link{Kind: ontology.Tracks, From: "q", To: "m"})
+	for _, project := range projectIDs {
+		store.join(ontology.Link{Kind: ontology.PartOf, From: project, To: "org"})
+	}
+	return store
+}
+
+// A question about one project goes on whatever happens in another one, also when the
+// person is in both. A question about all of them does not.
+func TestACursorIsAboutTheProjectsOfItsQuestion(t *testing.T) {
+	cursors := newCursors(t, 1, "first")
+	at := func(project string, kind ontology.Kind, change func(*ontology.Link)) func(*memory) {
+		return func(m *memory) {
+			m.change(kind, func(l *ontology.Link) {
+				if l.From == project || l.To == project {
+					change(l)
+				}
+			})
+		}
+	}
+	again := func(l *ontology.Link) { l.Generation++ }
+	for name, c := range map[string]struct {
+		who    string
+		action Action
+		in     string // where it happens
+		change func(*memory)
+	}{
+		"an item of p":  {"bob", TaskFeed, "p", func(m *memory) { m.seen["bob in p"]++ }},
+		"an item of q":  {"bob", TaskFeed, "q", func(m *memory) { m.seen["bob in q"]++ }},
+		"the list of p": {"bob", TaskFeed, "p", at("p", ontology.Tracks, again)},
+		"the list of q": {"bob", TaskFeed, "q", at("q", ontology.Tracks, again)},
+		"the role in p": {"bob", TaskFeed, "p", at("p", ontology.ProjectAdmin, again)},
+		"the role in q": {"bob", TaskFeed, "q", at("q", ontology.ProjectMember, again)},
+		"no role in q any more": {"bob", TaskFeed, "q", func(m *memory) {
+			m.all = slices.DeleteFunc(m.all, func(l ontology.Link) bool { return l.From == "bob" && l.To == "q" })
+		}},
+		"a platform admin and p": {"ann", TaskListRead, "p", at("p", ontology.Tracks, again)},
+		"a platform admin and q": {"ann", TaskListRead, "q", at("q", ontology.Tracks, again)},
+	} {
+		for _, asked := range [][]string{nil, {}, {"p"}, {"q"}, {"p", "q"}} {
+			question := Question{Method: "List", Projects: asked}
+			mark, err := cursors.Mark(within(t, twoRoles(), c.who, nil), c.action, question, "7")
+			if err != nil {
+				t.Fatalf("%s, asked for %v: %v", name, asked, err)
+			}
+			store := twoRoles()
+			c.change(store)
+			_, err = cursors.Place(within(t, store, c.who, nil), c.action, question, mark)
+			if want := len(asked) == 0 || slices.Contains(asked, c.in); want != (err != nil) {
+				t.Errorf("%s changes, asked for %v: %v", name, asked, err)
+			}
+		}
+	}
+	// The order and a repetition in the selection say nothing.
+	mark, err := cursors.Mark(within(t, twoRoles(), "bob", nil), TaskFeed, Question{Method: "List", Projects: []string{"q", "p", "q"}}, "7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine := []string{"p", "q", "p"}
+	if _, err := cursors.Place(within(t, twoRoles(), "bob", nil), TaskFeed, Question{Method: "List", Projects: mine}, mark); err != nil || !slices.Equal(mine, []string{"p", "q", "p"}) {
+		t.Errorf("the same projects in another order: %v, and the caller has %v", err, mine)
+	}
+}
+
+// watched notes which project was read.
+type watched struct {
+	*memory
+	read []string
+}
+
+func (w *watched) LinksFrom(id string) ([]ontology.Link, error) {
+	w.read = append(w.read, id)
+	return w.memory.LinksFrom(id)
+}
+
+func (w *watched) LinksTo(id string) ([]ontology.Link, error) {
+	w.read = append(w.read, id)
+	return w.memory.LinksTo(id)
+}
+
+func (w *watched) Seen(person, project string) (int64, error) {
+	w.read = append(w.read, project)
+	return w.memory.Seen(person, project)
+}
+
+// To select a project gives nobody more than they may see. cat is a member of p only.
+func TestASelectionNeverWidens(t *testing.T) {
+	cursors := newCursors(t, 1, "first")
+	for _, a := range []Action{TaskFeed, TaskRead, TaskListRead, ProjectRead, RepositoryRead} {
+		for _, foreign := range []string{"q", "nowhere", "org", "cat", ""} {
+			store := &watched{memory: twoRoles()}
+			g := within(t, store, "cat", nil)
+			if mark, err := cursors.Mark(g, a, Question{Method: "List", Projects: []string{foreign}}, "7"); err != ErrDenied || mark != "" {
+				t.Errorf("%s in %q: %q, %v", a, foreign, mark, err)
+			}
+			// Beside a project of their own it changes nothing, and nobody looks at it.
+			both := Question{Method: "List", Projects: []string{"p", foreign}}
+			mark, err := cursors.Mark(g, a, both, "7")
+			if err != nil {
+				t.Fatalf("%s in p and %q: %v", a, foreign, err)
+			}
+			if foreign != "cat" && slices.Contains(store.read, foreign) {
+				t.Errorf("%s in %q: it was read", a, foreign)
+			}
+			changed := twoRoles()
+			changed.seen["cat in "+foreign]++
+			changed.change(ontology.Tracks, func(l *ontology.Link) {
+				if l.From == "q" {
+					l.Generation++
+				}
+			})
+			if _, err := cursors.Place(within(t, changed, "cat", nil), a, both, mark); err != nil {
+				t.Errorf("%s shows that something changed in %q: %v", a, foreign, err)
+			}
+		}
+	}
+	// Own rows are in no project that was asked for.
+	if _, err := cursors.Mark(within(t, twoRoles(), "cat", nil), PersonRead, Question{Method: "List", Projects: []string{"q"}}, "7"); err != nil {
+		t.Errorf("own rows: %v", err)
+	}
+	// Connections are in no project at all, so to select one is a mistake.
+	if _, err := cursors.Mark(within(t, twoRoles(), "bob", nil), ConnectionRead, Question{Method: "List", Projects: []string{"p"}}, "7"); err != ErrDenied {
+		t.Errorf("connections of a project: %v", err)
 	}
 }

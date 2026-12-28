@@ -83,8 +83,8 @@ type LinkType struct {
 	Kind     Kind
 	From, To Kind
 	// OneFrom allows a node one such link that starts at it; OneTo one that ends at it.
-	// Both are about links that hold now. The store has a unique index for each, because
-	// CheckLink sees only what its caller has read.
+	// Both are about links that hold now. The store must provide a unique index for each,
+	// because CheckLink sees only what its caller has read.
 	OneFrom, OneTo bool
 }
 
@@ -123,13 +123,13 @@ func Builtin() *Registry {
 		{Kind: ProjectMember, From: Person, To: Project},
 		{Kind: PartOf, From: Project, To: Organisation, OneFrom: true},
 		{Kind: Includes, From: Project, To: Repository},
-		// Two projects with one list would show each the tasks of the other. In the store:
+		// Two projects with one list would show each the tasks of the other. The store must provide:
 		// CREATE UNIQUE INDEX link_one_project_of_a_list ON link(dst) WHERE kind = 'tracks' AND to_at IS NULL
 		{Kind: Tracks, From: Project, To: TaskList, OneTo: true},
 		{Kind: InList, From: Task, To: TaskList, OneFrom: true},
 		{Kind: About, From: Task, To: Repository},
 		{Kind: AssignedTo, From: Task, To: Person},
-		// A tool's account of two people would let one write as the other. In the store:
+		// A tool's account of two people would let one write as the other. The store must provide:
 		// CREATE UNIQUE INDEX link_one_person_of_an_account ON link(dst) WHERE kind = 'holds' AND to_at IS NULL
 		{Kind: Holds, From: Person, To: Account, OneTo: true},
 	})

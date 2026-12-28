@@ -18,17 +18,19 @@ This page is for whoever writes a store, a use case or a handler. [The table](ri
 | `Open` | Reading one thing, or the rows of a page. Refuses every action that changes something | With the guard |
 | `Filter` | The conditions of a query, before it counts, sorts or cuts into pages | With the guard |
 | `Permit` | One change of one link, pair or item. The writing transaction reads the thing again and compares all of it | After one use, or when the revision of the rights or a connection changes |
-| Cursor | Going on in a list | When the person, sign-in, roles, connections, question, table, installation, or the links that the list is made of change, or an item in it came or went. Not when a tool gave no clear answer |
+| Cursor | Going on in a list | When the person, sign-in, connections, question, table or installation is another one, or when in one of the projects that were asked for a role, a link that the list is made of, or an item changed. Not when a tool gave no clear answer |
 
 ## What the code around it has to do
 
-Nothing in the package can notice when one of these is not done. Each needs a test where it is built.
+These are demands on code that is not written yet, or not joined to the rights yet. Nothing in the package can notice when one of them is not met. Each needs a test where it is built.
 
 - **Sign-in:** check token, family and the 24 hours before the guard is made, and again when a job is sent out, when its result is stored and when an answer leaves.
 - **Answer:** a new guard, and a new question to the tools, for each page and each part of a feed.
+- **Page:** `OpenAll` gives an error when something could not be read or recorded. Send no page and no cursor then. After such an error the guard refuses everything.
+- **Question:** give a cursor the projects of the query itself, from the same value that the query is built with. Too many only end it early. When one is missing, a change in that project goes unnoticed.
 - **Answer about a person:** who is a Platform Admin is asked for with `rights.read`. Leave it out for everybody who may only read the name.
 - **Store, facts:** take owner, projects, time, link and item from the row itself, never from the request. Give all links that hold now, or an error. Check them with the ontology before they are written.
-- **Store, one at a time:** the indexes `link_one_project_of_a_list` and `link_one_person_of_an_account`, one writer, a date for each change that is later than that of every change before it, and a new revision in the same transaction as each change that rights depend on.
+- **Store, one at a time:** it must provide the indexes `link_one_project_of_a_list` and `link_one_person_of_an_account`, one writer, a date for each change that is later than that of every change before it, and a new revision in the same transaction as each change that rights depend on.
 - **Store, change:** end or make exactly the link that the permit names. Somebody who comes back gets no old role. A change of a membership leaves the appointment alone.
 - **Store, items:** another number from `Seen` when an item clearly came or went for a person, and only then.
 - **Audit:** keep a refusal although its transaction is undone. When the audit cannot be written, the answer is no.

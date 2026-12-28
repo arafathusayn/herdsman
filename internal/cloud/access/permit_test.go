@@ -75,6 +75,7 @@ func TestAPermitIsForOneThingAndDecidesAgain(t *testing.T) {
 		if _, err := g.Permit(MemberRemove, cat); err != ErrDenied {
 			t.Errorf("a permit when %s cannot be read: %v", at, err)
 		}
+		g = within(t, store, "bob", &log) // the one before refuses everything from now on
 	}
 	// The role goes, and the store has forgotten to change the revision.
 	old = permit()

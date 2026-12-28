@@ -63,8 +63,8 @@ func TestAListHasOnlyWhatOneMayRead(t *testing.T) {
 		"":    {},
 		"dan": {},
 	} {
-		if got := OpenAll(within(t, office(), person, nil), UsageRead, rows); !slices.Equal(got, want) {
-			t.Errorf("%q: %v, want %v", person, got, want)
+		if got, err := OpenAll(within(t, office(), person, nil), UsageRead, rows); err != nil || got == nil || !slices.Equal(got, want) {
+			t.Errorf("%q: %v, %v, want %v", person, got, err, want)
 		}
 	}
 }
@@ -341,7 +341,7 @@ func TestOnlyReadingOpensData(t *testing.T) {
 					if _, err := g.Permit(a, row.res); err == nil && policy.row(a).kind == reads {
 						t.Errorf("a permit to %s", a)
 					}
-					if len(OpenAll(g, a, []Sealed[string]{row})) > 0 && policy.row(a).kind != reads {
+					if open, err := OpenAll(g, a, []Sealed[string]{row}); err != nil || len(open) > 0 && policy.row(a).kind != reads {
 						t.Errorf("%s opens a list of %s", a, on)
 					}
 				}
@@ -485,5 +485,67 @@ func TestNobodyChangesADecisionAfterwards(t *testing.T) {
 	projects[0] = "q"
 	if err := permit.Check(store, TaskChange, must2(t)(TaskResource(store, "t"))); err != nil {
 		t.Errorf("the resource of a permit was changed: %v", err)
+	}
+}
+
+// A page is whole or an error. A row that is refused is left out, but a row about which
+// nothing could be read or recorded ends the page, and the cursor does not go past it.
+func TestAPageIsWholeOrAnError(t *testing.T) {
+	cursors, question := newCursors(t, 1, "first"), Question{Method: "ListUsage"}
+	rows := []Sealed[string]{usage("cat", 9), usage("ann", 9), usage("cat", 9)}
+	broken := errors.New("disk")
+	page := func(g *Guard) ([]string, string, error) {
+		open, err := OpenAll(g, UsageRead, rows)
+		next, errNext := cursors.Mark(g, UsageRead, question, "3")
+		if (err == nil) != (errNext == nil) || (err == nil) != (next != "") {
+			t.Errorf("the page says %v, and its cursor %q, %v", err, next, errNext)
+		}
+		return open, next, err
+	}
+	if open, _, err := page(within(t, office(), "cat", nil)); err != nil || len(open) != 2 {
+		t.Errorf("a page with a foreign row: %v, %v", open, err)
+	}
+	for at := range rows {
+		seen := 0
+		g := mustBuiltin(t).Within(office(), Session{"cat", start + 100, Web}, func(Entry) error {
+			if seen++; seen == at+1 {
+				return broken
+			}
+			return nil
+		})
+		if open, _, err := page(g); err != ErrUnavailable || open != nil {
+			t.Errorf("row %d is not recorded: %v, %v", at, open, err)
+		}
+	}
+	for left := 1; left <= 2*len(rows); left++ {
+		if open, _, err := page(within(t, &failsAt{office(), left}, "cat", nil)); err != ErrUnavailable || open != nil {
+			t.Errorf("read %d fails: %v, %v", left, open, err)
+		}
+	}
+	// A filter that could not be made lets no row through. The empty page is an error too.
+	g := within(t, &failsAt{office(), 1}, "cat", nil)
+	if !g.Filter(UsageRead).Terms().nothing() {
+		t.Error("the filter lets rows through")
+	}
+	if open, err := OpenAll(g, UsageRead, []Sealed[string]{}); err != ErrUnavailable || open != nil {
+		t.Errorf("a page after a filter that failed: %v, %v", open, err)
+	}
+	ended := within(t, office(), "cat", nil)
+	ended.End()
+	for name, g := range map[string]*Guard{"no guard": nil, "an ended one": ended, "one without an audit": mustBuiltin(t).Within(office(), Session{"cat", start + 100, Web}, nil)} {
+		if open, err := OpenAll(g, UsageRead, rows); err != ErrUnavailable || open != nil {
+			t.Errorf("%s: %v, %v", name, open, err)
+		}
+	}
+}
+
+// The audit has a refusal for a filter exactly when no row can be read with it.
+func TestAFilterIsRecordedOnlyWhenItRefuses(t *testing.T) {
+	for person, want := range map[string]int{"cat": 0, "ann": 0, "nobody": 1} {
+		var log []Entry
+		within(t, office(), person, &log).Filter(UsageRead)
+		if len(log) != want || want == 1 && log[0].Allow {
+			t.Errorf("%q: %+v", person, log)
+		}
 	}
 }

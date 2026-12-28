@@ -2,7 +2,7 @@
 
 The [threat model](threat-model.md) has the picture with the numbers of the borders, what matters most, and what nothing prevents.
 
-Each line names the threat by its letter in STRIDE: **S**poofing, **T**ampering, **R**epudiation, **I**nformation disclosure, **D**enial of service, **E**levation of privilege. Tests without a package are in `internal/cloud/access`; those with "people", "origin" or "googleid" are in the package of that name. No server uses any of them yet, and only a store in memory was tested. "Open" marks a control without a test, because the code that needs it is not there.
+Each line names the threat by its letter in STRIDE: **S**poofing, **T**ampering, **R**epudiation, **I**nformation disclosure, **D**enial of service, **E**levation of privilege. Tests without a package are in `internal/cloud/access`; those with another name before them are in the package of that name. No server puts the packages together yet. The rights, the sign-in and the vault were tested with a store in memory. The store in SQLite was tested by itself, with its own kinds of links. "Open" marks a control without a test, because the code that needs it is not there.
 
 ## 1. herdsman to the Cloud
 
@@ -22,7 +22,7 @@ Each line names the threat by its letter in STRIDE: **S**poofing, **T**ampering,
 | | Threat | Control | Test |
 | --- | --- | --- | --- |
 | S, T | Another site sends requests with the person's session | A cookie with `__Host-` and `SameSite`, and a check of `Origin` | Open |
-| R | An admin denies a change of rights | Each decision goes to the audit, and one that cannot be recorded is a no. No action deletes from it. A change of rights leaves a receipt | `TestEveryRefusalIsRecorded`, `TestAGuardNeedsAllItsParts`, `TestTheRightsAreWhatTheOwnerDecided`; the audit itself, also after a transaction is undone: open |
+| R | An admin denies a change of rights | Each decision goes to the audit, and one that cannot be recorded is a no. No action deletes from it. A change of rights leaves a receipt | `TestEveryRefusalIsRecorded`, `TestAGuardNeedsAllItsParts`, `TestTheRightsAreWhatTheOwnerDecided`; sqlite, for the changes: `TestAStoppedWriteChangesNothing`; the audit of what was read or refused, also after a transaction is undone: open |
 | I | A list, a total, an error or a page number tells about hidden rows | One reply for every refusal. Rows are filtered before they are counted, sorted or cut into pages. The place in a list is encrypted, and bound to its question. Members get no totals but their own | `TestTheTermsOfAListAreTheEvaluator`, `TestATotalNeedsItsOwnFilter`, `TestACursorEndsWhenAnythingItStandsForChanges`, `TestACursorKnowsWhatItsListIsMadeOf`; count, order and pages of the query with hidden rows in between: open |
 | D | Many sign-ins that are never finished | They expire, and their number is limited | Open |
 | E | Somebody raises their own rights, alone or with others, for example with a role inside a change of members | Only admins change rights, and a Project Admin only inside the own project. To appoint an admin is an action of its own, on a type of its own | `TestNobodyRaisesTheirOwnRights`, `TestAPermitNamesTheExactLink`; that the store changes only what the permit names: open |
@@ -55,23 +55,23 @@ Each line names the threat by its letter in STRIDE: **S**poofing, **T**ampering,
 | | Threat | Control | Test |
 | --- | --- | --- | --- |
 | S, E | A role is taken away between the question and the write | The permit works once, is refused when the rights have another revision, and decides again in the transaction of the write | `TestAPermitIsForOneThingAndDecidesAgain`; two writers at once, and a guard that is used after its transaction: open |
-| T | A node or link that fits no kind, or a list in two projects | The ontology refuses it, and so does a decision that meets one | `TestLinksFitTheirKind`, `TestAGraphThatContradictsItselfAllowsNothing`; the index of the store: open |
-| E | **A copy of the database is put back**, and undoes a removal, a purge, a lost role or an end of access | The server starts closed, with a new epoch. It opens after an archive of receipts outside the server was asked for its last number, and has repeated each later change | A cursor of another epoch: `TestACursorEndsWhenAnythingItStandsForChanges`; the rest: open |
+| T | A node or link that fits no kind, or a list in two projects | The ontology refuses it, and so does a decision that meets one | ontology: `TestLinksFitTheirKind`; `TestAGraphThatContradictsItselfAllowsNothing`; sqlite: `TestLinksJoinOnlyWhatTheirKindAllows`; the ontology in the store, and its two indexes: open |
+| E | **A copy of the database is put back**, and undoes a removal, a purge, a lost role or an end of access | The server starts closed, with a new epoch. It opens after an archive of receipts outside the server was asked for its last number, and has repeated each later change | A cursor of another epoch: `TestACursorEndsWhenAnythingItStandsForChanges`; a sign-in: people: `TestEpoch`; receipt: `TestAChainShowsEveryChange`; backup, archive and restore: open |
 | R | Records or audit lines are changed on the disk | None. The operator is trusted | – |
-| I | **A copy of the database shows access keys** | They are encrypted, and the key for that is outside the database and its backup | Open |
+| I | **A copy of the database shows access keys** | They are encrypted for one place each, and the key for that is outside the database | vault: `TestTheStoreHasNoPlainKeyAndNoEqualOnes`, `TestAKeyOpensOnlyInItsPlace`; a backup without keys: open |
 | I | **Purged data stays** in an older backup | Backups expire, after 30 days unless it is changed, and the purge says so. Until then the data is in them | Open |
-| D | **The disk is full**, and a removal or an end of access cannot be stored | Space is kept free that only such changes may use | Open |
+| D | **The disk is full**, and a removal or an end of access cannot be stored | Space is kept free that only such changes may use | sqlite: `TestTheReserveIsForRestrictionsOnly`, `TestAFileAtItsLimitStillTakesARemoval`, and on a small disk that is really full, when one is named: `TestAFullDiskStillTakesARemoval` |
 | D | The last Platform Admin goes, and nobody can manage | The last one with access cannot be removed or lose the role | `TestNobodyRaisesTheirOwnRights`; two at once: open |
 
 ## 6. Task tool
 
 | | Threat | Control | Test |
 | --- | --- | --- | --- |
-| S | **A person's access key is stolen.** The thief acts at the tool in that person's name, and the changes come back into the Cloud | The Cloud shows no key again, to anybody, and sends it only to the tool's own host. A key changes tasks and never rights here. A Platform Admin ends the connection; the person ends the key at the tool | `TestTheRightsAreWhatTheOwnerDecided`; the host: open |
-| I | **The Cloud is sent elsewhere with a key**, by a redirect or an address in an answer | The core has the host. It follows no redirect with a key | Open |
+| S | **A person's access key is stolen.** The thief acts at the tool in that person's name, and the changes come back into the Cloud | The Cloud shows no key again, to anybody, and sends it only to the tool's own host. A key changes tasks and never rights here. A Platform Admin ends the connection; the person ends the key at the tool | `TestTheRightsAreWhatTheOwnerDecided`; transport: `TestARequestIsWhatTheManifestSays`, `TestNoKeyIsInAnyOutputLogOrFile` |
+| I | **The Cloud is sent elsewhere with a key**, by a redirect or an address in an answer | The core has the host. It follows no redirect, and connects to no address that is not public | transport: `TestAnUnclearEndIsNotAFailure`, `TestNoConnectionToAnInsideAddress` |
 | T | **An answer about another list**, to bring foreign tasks in | Items count only for the list that they were asked for, and the name of an item has its list | `TestATaskNeedsOnesOwnAccessToIt`; the import: open |
-| S | **A forged webhook** | Its signature is checked. It is never data: it only causes an earlier read. Webhooks are off by default | Open |
-| I | **Purged data comes back** with the next read of the tool | A mark for each purged item is kept, and refuses it | Open |
+| S | **A forged webhook** | Its signature is checked, and its time where it has one. A repeated one is known. It is never data: it only causes an earlier read. Webhooks are off by default | webhook: `TestOnlyASignedReportIsTaken`, `TestAnOldReportIsRefused`, `TestTheSameReportIsKnown`; what it causes: open |
+| I | **Purged data comes back** with the next read of the tool | A mark for each purged item is kept, and refuses it | sqlite: `TestAPurgeLeavesNoTextAndLetsNoneBackIn`; the import: open |
 | T | Wrong or old changes from the tool | The newest wins for each field, and the older text stays in the history | Open; it comes with the sync |
 | R | Who changed it, a person or the sync? | The history has the source of each change | Open |
 | I | **A comment tells an agent to give away secrets or to run something** | See below | `TestTheRightsAreWhatTheOwnerDecided`; the marking: open |

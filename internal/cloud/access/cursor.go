@@ -35,7 +35,19 @@ func NewCursors(key [32]byte, epoch string) (*Cursors, error) {
 // Question is what a list was asked. Method is the call, and Text is the rest of the
 // question in one fixed form, with every filter and the order, without the cursor. Two
 // questions with different answers must not have the same Text.
-type Question struct{ Method, Text string }
+//
+// Projects are those that the query was limited to, from the same value that the query was
+// built with. Without any, it was about all that the person may see. A change in another
+// project does not end the cursor, so one that is missing here would go unnoticed. To
+// name a project gives no right to it.
+type Question struct {
+	Method, Text string
+	Projects     []string
+}
+
+func (q Question) asks(project string) bool {
+	return len(q.Projects) == 0 || slices.Contains(q.Projects, project)
+}
 
 // listed are the kinds of links that bring a thing of a type into somebody's list. Usage
 // and the audit have none: what somebody sees of them depends on their own links only.
@@ -52,11 +64,12 @@ var listed = map[Type][]ontology.Kind{
 	Rights:     {ontology.PlatformAdmin},
 }
 
-// shown gives the links that bring things of this type before this person, in a fixed
-// order. When one of them comes or goes, the list is another one. All of them are in what
-// the person may see, so a list that starts again tells nothing about the rest.
-func shown(g Graph, s subject, on Type, terms Terms) ([]ontology.Link, error) {
-	kinds, places := listed[on], slices.Sorted(maps.Keys(terms.Projects))
+// shown gives the links that bring things of this type before this person, in the projects
+// that were asked for and in a fixed order. When one of them comes or goes, the list is
+// another one. All of them are in what the person may see, so a list that starts again
+// tells nothing about the rest.
+func shown(g Graph, s subject, q Question, terms Terms) ([]ontology.Link, error) {
+	kinds, places := listed[terms.Type], slices.Sorted(maps.Keys(terms.Projects))
 	if len(kinds) == 0 {
 		return nil, nil
 	}
@@ -64,7 +77,7 @@ func shown(g Graph, s subject, on Type, terms Terms) ([]ontology.Link, error) {
 		// A Platform Admin sees all projects of the organisation, or the accounts of all its
 		// people. The organisation is at the end of one of their own links.
 		through := ontology.PartOf
-		if on == Connection {
+		if terms.Type == Connection {
 			through = ontology.BelongsTo
 		}
 		for _, own := range s.links {
@@ -76,6 +89,7 @@ func shown(g Graph, s subject, on Type, terms Terms) ([]ontology.Link, error) {
 			places = append(places, parts.value...)
 		}
 	}
+	places = slices.DeleteFunc(places, func(place string) bool { return !q.asks(place) })
 	var out []ontology.Link
 	for _, place := range places {
 		for _, read := range []func(string) ([]ontology.Link, error){g.LinksFrom, g.LinksTo} {
@@ -95,26 +109,39 @@ func shown(g Graph, s subject, on Type, terms Terms) ([]ontology.Link, error) {
 }
 
 // scope is what a cursor belongs to: the installation and the table, the person, their
-// sign-in, roles and connections, the question, and what the list is made of. A link that
-// went and came back is another one. Of the items it has only the number that changes when
-// one came or went, so an answer of a tool that is not clear ends no cursor. ok is false
-// for somebody who may see nothing.
+// sign-in and connections, the question, and, in the projects that were asked for, their
+// roles and what the list is made of. A link that went and came back is another one. Of
+// the items it has only the number that changes when one came or went, so an answer of a
+// tool that is not clear ends no cursor. ok is false for somebody who may see nothing of
+// what was asked for.
 func (c *Cursors) scope(g *Guard, a Action, q Question) (scope []byte, ok bool) {
 	// A cursor is read before the tools are asked, because it says which items come next.
 	terms := g.terms(a)
-	if c == nil || c.box == nil || q.Method == "" || terms.nowhere() {
+	if c == nil || c.box == nil || q.Method == "" {
+		return nil, false
+	}
+	if len(q.Projects) > 0 && !slices.Contains(terms.Needs, FactProjects) {
+		return nil, false // such things are in no project
+	}
+	// The question can only take away from what is allowed.
+	maps.DeleteFunc(terms.Projects, func(project string, _ int64) bool { return !q.asks(project) })
+	if terms.nowhere() {
 		return nil, false
 	}
 	s, err := subjectOf(g.graph, g.session.Person, g.session.SignedIn)
 	if err != nil {
 		return nil, false
 	}
-	list, err := shown(g.graph, s, terms.Type, terms)
+	list, err := shown(g.graph, s, q, terms)
 	if err != nil {
 		return nil, false
 	}
-	scope = fmt.Appendf(nil, "%q %x %q %q %q %q %d %q", c.epoch, g.policy.revision, a, q.Method, q.Text, s.id, g.session.SignedIn, g.session.Channel)
-	for _, links := range [][]ontology.Link{s.links, list} {
+	own := slices.DeleteFunc(s.links, func(l ontology.Link) bool {
+		return (l.Kind == ontology.ProjectAdmin || l.Kind == ontology.ProjectMember) && !q.asks(l.To)
+	})
+	asked := slices.Compact(slices.Sorted(slices.Values(q.Projects)))
+	scope = fmt.Appendf(nil, "%q %x %q %q %q %q %q %d %q", c.epoch, g.policy.revision, a, q.Method, q.Text, asked, s.id, g.session.SignedIn, g.session.Channel)
+	for _, links := range [][]ontology.Link{own, list} {
 		scope = append(scope, '|')
 		for _, l := range links {
 			scope = fmt.Appendf(scope, " %q %q %q %d", l.Kind, l.From, l.To, l.Generation)
