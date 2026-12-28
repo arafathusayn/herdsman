@@ -5,8 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
+
+	"github.com/arafathusayn/herdsman/internal/usage"
 )
 
 // Senders has one sender for each address. They do not wait for each other.
@@ -20,6 +23,7 @@ type Senders struct {
 	senders map[Name]*sender
 	broken  map[Name]string        // why there is no sender for it
 	last    map[Name]chan struct{} // closed when the last sender of it has ended
+	past    map[Name]*history
 	working sync.WaitGroup
 }
 
@@ -28,27 +32,33 @@ type Senders struct {
 func New(ctx context.Context, clock Clock, logf func(format string, args ...any)) *Senders {
 	ctx, cancel := context.WithCancel(ctx)
 	return &Senders{ctx: ctx, cancel: cancel, clock: clock, logf: logf,
-		senders: map[Name]*sender{}, broken: map[Name]string{}, last: map[Name]chan struct{}{}}
+		senders: map[Name]*sender{}, broken: map[Name]string{}, last: map[Name]chan struct{}{}, past: map[Name]*history{}}
 }
 
-// Keep makes these the addresses that get reports. A sender that is there goes on,
+// Keep makes these the addresses that get reports, each from a person. A sender that is there goes on,
 // and one that is not named any more is stopped. open is called for each new one,
 // and again at the next Keep when it failed. Keep waits for no sender.
-func (g *Senders) Keep(names []Name, open func(Name) (Ports, error)) {
+func (g *Senders) Keep(names map[Name]usage.Person, open func(Name) (Ports, error)) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.ctx.Err() != nil {
 		return
 	}
 	for name, s := range g.senders {
-		if !slices.Contains(names, name) {
+		if _, there := names[name]; !there {
 			s.cancel()
 			delete(g.senders, name)
 		}
 	}
 	clear(g.broken)
-	for _, name := range names {
-		if g.senders[name] != nil {
+	for name, who := range names {
+		past := g.past[name]
+		if past == nil || past.person != who {
+			past = &history{person: who}
+			g.past[name] = past
+		}
+		if s := g.senders[name]; s != nil {
+			s.goOn(past)
 			continue
 		}
 		ports, err := open(name)
@@ -58,7 +68,7 @@ func (g *Senders) Keep(names []Name, open func(Name) (Ports, error)) {
 		}
 		ctx, cancel := context.WithCancel(g.ctx)
 		s := &sender{name: name, ports: ports, clock: g.clock, logf: g.logf, cancel: cancel,
-			done: make(chan struct{}), resume: make(chan struct{}, 1), size: maxBatch, state: State{Name: name}}
+			done: make(chan struct{}), resume: make(chan struct{}, 1), size: maxBatch, state: State{Name: name}, past: past}
 		before := g.last[name]
 		g.senders[name], g.last[name] = s, s.done
 		g.working.Go(func() {
@@ -83,8 +93,16 @@ func (g *Senders) Interrupt(org string) {
 	}
 }
 
+// Forget drops what is remembered of an organisation's reports, as after a sign-out.
+func (g *Senders) Forget(org string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	maps.DeleteFunc(g.past, func(name Name, _ *history) bool { return name.Org == org })
+}
+
 // Resume lets the senders of an organisation that stopped try again at once, as
-// after a sign-in.
+// after a sign-in. It comes before the Keep that follows the sign-in: a sender that
+// begins then needs no other start.
 func (g *Senders) Resume(org string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

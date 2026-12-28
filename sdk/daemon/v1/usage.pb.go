@@ -253,8 +253,8 @@ type UsageAddressStatus struct {
 	Address string                 `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`
 	// How many reports wait.
 	Waiting int64 `protobuf:"varint,2,opt,name=waiting,proto3" json:"waiting,omitempty"`
-	// When the address last took a report, in seconds since 1970. 0 is never since
-	// the daemon started.
+	// When the address last took a report of this person, in seconds since 1970. 0 is
+	// never since the daemon started or the person signed in.
 	LastSuccess int64 `protobuf:"varint,3,opt,name=last_success,json=lastSuccess,proto3" json:"last_success,omitempty"`
 	// What is in the way, in plain words. Empty when nothing is.
 	Problem string `protobuf:"bytes,4,opt,name=problem,proto3" json:"problem,omitempty"`
@@ -262,7 +262,7 @@ type UsageAddressStatus struct {
 	Advice string `protobuf:"bytes,5,opt,name=advice,proto3" json:"advice,omitempty"`
 	// Only one report an hour is tried until the problem is solved.
 	Stopped bool `protobuf:"varint,6,opt,name=stopped,proto3" json:"stopped,omitempty"`
-	// How many reports the address turned down since the daemon started.
+	// How many of the person's reports the address turned down since then.
 	Refused int64 `protobuf:"varint,7,opt,name=refused,proto3" json:"refused,omitempty"`
 	// Why, the last time.
 	LastRefusal   string `protobuf:"bytes,8,opt,name=last_refusal,json=lastRefusal,proto3" json:"last_refusal,omitempty"`

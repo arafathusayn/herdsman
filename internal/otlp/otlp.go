@@ -85,8 +85,12 @@ func URL(endpoint, path string) (string, error) {
 	if parsed.Scheme == "http" && !loopback(parsed.Hostname()) {
 		return "", errors.New("otlp endpoint: plain http is only for this machine; use https")
 	}
-	if !strings.HasSuffix(parsed.Path, path) {
-		parsed.Path = strings.TrimRight(parsed.Path, "/") + path
+	// An escaped slash is a part of a name, and another address than one with a slash.
+	if escaped := parsed.EscapedPath(); !strings.HasSuffix(escaped, path) {
+		parsed.RawPath = strings.TrimRight(escaped, "/") + path
+		if parsed.Path, err = url.PathUnescape(parsed.RawPath); err != nil {
+			return "", errors.New("otlp endpoint is not a valid address")
+		}
 	}
 	return parsed.String(), nil
 }
@@ -112,6 +116,7 @@ type Reply struct {
 	Status int
 	Header http.Header
 	Body   []byte
+	Cut    bool // the answer was longer than Body
 }
 
 // OK says whether the collector took the message, at least in part.
@@ -138,6 +143,9 @@ func Post(ctx context.Context, client *http.Client, target string, header http.H
 	}
 	defer response.Body.Close()
 	reply := Reply{Status: response.StatusCode, Header: response.Header}
-	reply.Body, err = io.ReadAll(io.LimitReader(response.Body, maxReply))
+	reply.Body, err = io.ReadAll(io.LimitReader(response.Body, maxReply+1))
+	if len(reply.Body) > maxReply {
+		reply.Body, reply.Cut = reply.Body[:maxReply], true
+	}
 	return reply, err
 }

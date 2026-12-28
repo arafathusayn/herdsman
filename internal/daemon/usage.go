@@ -72,7 +72,7 @@ type usageReceiver struct {
 	applied *configv1.Usage
 	read    int64
 	senders *send.Senders
-	sending []send.Name // the addresses that get reports now
+	sending map[send.Name]usage.Person // the addresses that get reports now, and from whom
 	server  *receiver.Server
 	port    int // that server listens on
 	// sessions has the secrets of the executions that report.
@@ -216,9 +216,10 @@ func (d *Daemon) applyUsage(u *usageReceiver, settings *configv1.Usage, err erro
 		u.group.Put(name, usage.New(outbox.New(db, name), tools.All(), now[name], d.now))
 	}
 	u.applied = proto.CloneOf(settings)
-	for name := range people {
+	u.sending = map[send.Name]usage.Person{}
+	for name, who := range people {
 		for _, endpoint := range now[name].Endpoints {
-			u.sending = append(u.sending, send.Name{Org: name, Endpoint: endpoint})
+			u.sending[send.Name{Org: name, Endpoint: endpoint}] = who
 		}
 	}
 	if len(u.orgs) == 0 {

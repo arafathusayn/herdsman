@@ -142,10 +142,32 @@ func TestRejectedReadsBothFormsOfTheNumber(t *testing.T) {
 		`{"partialSuccess":{"rejectedLogRecords":"2"}}`: 2,
 		`{"partialSuccess":{"rejectedLogRecords":2}}`:   2,
 		`{"partialSuccess":{"errorMessage":"a hint"}}`:  0,
-		`{}`: 0, ``: 0, `text`: 0,
+		`{}`: 0, ``: 0, " \n": 0,
 	} {
-		if got := rejected([]byte(body)); got != want {
-			t.Errorf("%s: %d, want %d", body, got, want)
+		if got, err := rejected([]byte(body)); got != want || err != nil {
+			t.Errorf("%s: %d, %v, want %d", body, got, err, want)
 		}
+	}
+}
+
+// Nobody knows then how many events were left out.
+func TestASuccessThatCannotBeReadIsUnclear(t *testing.T) {
+	long := `{"partialSuccess":{"rejectedLogRecords":"1","errorMessage":"` + strings.Repeat("x", 1<<20) + `"}}`
+	for name, c := range map[string]struct {
+		body    string
+		unclear bool
+	}{
+		"nothing": {"", false}, "a full success": {"{}", false}, "a page": {"<html>", true}, "half": {long[:100], true}, "too long": {long, true},
+		"too long, and good up to there": {`{}` + strings.Repeat(" ", 1<<20), true}, "no number": {`{"partialSuccess":{"rejectedLogRecords":1.5}}`, true},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, c.body) }))
+		e, err := New(server.URL, time.Now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := e.Export(t.Context(), token, make([]usage.Event, 2)); err != nil || got.Status != 200 || got.Unclear != c.unclear {
+			t.Errorf("%s: %+v, %v", name, got, err)
+		}
+		server.Close()
 	}
 }

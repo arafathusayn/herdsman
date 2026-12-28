@@ -56,8 +56,8 @@ message UsageAddressStatus {
   string address = 1;
   // How many reports wait.
   int64 waiting = 2;
-  // When the address last took a report, in seconds since 1970. 0 is never since
-  // the daemon started.
+  // When the address last took a report of this person, in seconds since 1970. 0 is
+  // never since the daemon started or the person signed in.
   int64 last_success = 3;
   // What is in the way, in plain words. Empty when nothing is.
   string problem = 4;
@@ -65,7 +65,7 @@ message UsageAddressStatus {
   string advice = 5;
   // Only one report an hour is tried until the problem is solved.
   bool stopped = 6;
-  // How many reports the address turned down since the daemon started.
+  // How many of the person's reports the address turned down since then.
   int64 refused = 7;
   // Why, the last time.
   string last_refusal = 8;

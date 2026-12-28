@@ -67,8 +67,8 @@ export interface UsageAddressStatus {
    */
   waiting?: string;
   /**
-   * When the address last took a report, in seconds since 1970. 0 is never since
-   * the daemon started.
+   * When the address last took a report of this person, in seconds since 1970. 0 is
+   * never since the daemon started or the person signed in.
    */
   lastSuccess?: string;
   /**
@@ -84,7 +84,7 @@ export interface UsageAddressStatus {
    */
   stopped?: boolean;
   /**
-   * How many reports the address turned down since the daemon started.
+   * How many of the person's reports the address turned down since then.
    */
   refused?: string;
   /**

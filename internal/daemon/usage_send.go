@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"errors"
-	"slices"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -49,7 +48,8 @@ func (d *Daemon) reportsGoTo(name send.Name) bool {
 	d.followChanges()
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	return slices.Contains(u.sending, name)
+	_, there := u.sending[name]
+	return there
 }
 
 // followChanges applies the settings when they are others than before, and says

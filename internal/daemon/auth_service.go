@@ -363,8 +363,8 @@ func (s authRPC) FinishLogin(ctx context.Context, req *daemonv1.AuthServiceFinis
 	}
 	if !wantsSecret {
 		s.d.signInIsChecked(org)
-		s.d.checkUsage()
 		s.d.usage.senders.Resume(org)
+		s.d.checkUsage()
 	}
 	return &daemonv1.AuthServiceFinishLoginResponse{Email: who.Email, NeedsClientSecret: wantsSecret}, nil
 }
@@ -429,6 +429,7 @@ func (s authRPC) Logout(ctx context.Context, req *daemonv1.AuthServiceLogoutRequ
 	}
 	told, err := s.d.account(org).SignOut(ctx)
 	s.d.checkUsage()
+	s.d.usage.senders.Forget(org)
 	if err != nil {
 		return nil, authFailure(err)
 	}

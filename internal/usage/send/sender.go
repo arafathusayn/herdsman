@@ -62,13 +62,18 @@ type sender struct {
 
 	mu    sync.Mutex
 	abort context.CancelFunc // of the last step
-	state State              // without Waiting
+	state State              // only Problem, Fix and Stopped
+	past  *history
 }
 
 func (s *sender) run(ctx context.Context) {
 	failures := 0
 	probe := false // the next step is the one request of a sender that stopped
 	for ctx.Err() == nil {
+		select {
+		case <-s.resume: // It was for what the sender did before, and this step comes anyway.
+		default:
+		}
 		more, interrupted, err := s.try(ctx, probe)
 		if ctx.Err() != nil {
 			return // What went wrong is only that it had to stop.
@@ -178,7 +183,7 @@ func (s *sender) step(ctx context.Context, probe bool) (more bool, err error) {
 			refused = token.Value
 			continue
 		}
-		return true, s.settle(batch.Items, answer)
+		return true, s.settle(batch, answer)
 	}
 }
 
@@ -213,17 +218,23 @@ func (s *sender) token(ctx context.Context, refused string) (Token, error) {
 // an event or halves the next one, and this comes to an end whatever the address
 // answers. The same goes for a refusal of what a request holds, where one bad event
 // can spoil it for the others.
-func (s *sender) settle(items []Item, answer Answer) error {
-	n := len(items)
+//
+// A success that cannot be read could have left events out. The same request would
+// get the same answer, so the sender stops, and the events stay.
+func (s *sender) settle(batch Batch, answer Answer) error {
+	n := len(batch.Items)
 	success := answer.Status >= 200 && answer.Status <= 299
+	if success && answer.Unclear {
+		return &stopError{fmt.Sprintf("the address does not answer as a collector does: its answer (status %d) cannot be read", answer.Status), FixAddress}
+	}
 	if success && answer.Rejected < int64(n) {
-		s.succeeded()
+		s.remember(batch.Person, func(h *history) { h.lastSuccess = s.clock.Now() })
 	}
 	switch {
 	case success && answer.Rejected <= 0:
-		return s.mark(items, "")
+		return s.mark(batch, "")
 	case success && (n == 1 || answer.Rejected == int64(n)):
-		return s.mark(items, "the address left it out of a success")
+		return s.mark(batch, "the address left it out of a success")
 	case success:
 		s.size = n / 2
 		return nil
@@ -248,28 +259,45 @@ func (s *sender) settle(items []Item, answer Answer) error {
 		// A redirect says nothing about the events. No collector has seen them.
 		return &stopError{fmt.Sprintf("the address does not answer as a collector does (status %d); a redirect is not followed", answer.Status), FixAddress}
 	}
-	return s.mark(items, fmt.Sprintf("status %d", answer.Status))
+	return s.mark(batch, fmt.Sprintf("status %d", answer.Status))
 }
 
 // mark notes that events were sent, or why they were refused.
-func (s *sender) mark(items []Item, refusal string) error {
-	if err := s.ports.Queue.Mark(items, refusal != ""); err != nil {
+func (s *sender) mark(batch Batch, refusal string) error {
+	if err := s.ports.Queue.Mark(batch.Items, refusal != ""); err != nil {
 		return fmt.Errorf("the answer to a report cannot be noted: %w", err)
 	}
 	s.size = min(2*s.size, maxBatch)
 	if refusal != "" {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		s.state.Refused += len(items)
-		s.state.LastRefusal = refusal
+		s.remember(batch.Person, func(h *history) { h.refused, h.lastRefusal = h.refused+len(batch.Items), refusal })
 	}
 	return nil
 }
 
-func (s *sender) succeeded() {
+// history is what an address did with the reports of one person. It outlives the
+// sender, which goes whenever reporting is switched off.
+type history struct {
+	person      usage.Person
+	lastSuccess time.Time
+	refused     int
+	lastRefusal string
+}
+
+// remember notes something about the reports of a person. An answer that comes after
+// another one signed in is of no concern to them.
+func (s *sender) remember(who usage.Person, change func(*history)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.state.LastSuccess = s.clock.Now()
+	if s.past.person == who {
+		change(s.past)
+	}
+}
+
+// goOn is the history from now on.
+func (s *sender) goOn(past *history) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.past = past
 }
 
 // note keeps the problem for the state, and logs one that is new.
@@ -293,5 +321,7 @@ func (s *sender) note(err error, stopped bool) {
 func (s *sender) now() State {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.state
+	state := s.state
+	state.LastSuccess, state.Refused, state.LastRefusal = s.past.lastSuccess, s.past.refused, s.past.lastRefusal
+	return state
 }

@@ -609,3 +609,51 @@ func TestStatusHasTheLastPercentages(t *testing.T) {
 		t.Errorf("%v", got)
 	}
 }
+
+// A changed address is applied before the status says how it does, and only a sign-in
+// that waits for the keychain blames it.
+func TestStatusBlamesTheKeychainOnlyWhenItIsTheReason(t *testing.T) {
+	s, p := newAuthHarness(t)
+	s.reportsTo("https://a.example")
+	s.mustLogIn(p, "acme")
+	s.reportsTo("https://b.example")
+	if a := s.usage("acme").GetOrgs()[0].GetAddresses()[0]; a.GetAddress() != "https://b.example" || a.GetProblem() != "" {
+		t.Errorf("%v", a)
+	}
+	s.d.cfg.Inspect = true
+	s.reportsTo("https://c.example")
+	if a := s.usage("acme").GetOrgs()[0].GetAddresses()[0]; a.GetAddress() != "https://c.example" || a.GetProblem() != "" {
+		t.Errorf("a daemon that only reads: %v", a)
+	}
+	s.d.cfg.Inspect = false
+	s.d.auth.mu.Lock()
+	s.d.auth.unchecked = map[string]bool{"acme": true}
+	s.d.auth.mu.Unlock()
+	if a := s.usage("acme").GetOrgs()[0].GetAddresses()[0]; !strings.Contains(a.GetProblem(), "keychain") || a.GetAdvice() == "" {
+		t.Errorf("%v", a)
+	}
+}
+
+func TestStatusKeepsTheLastSuccessOfThePerson(t *testing.T) {
+	s, p := newAuthHarness(t)
+	sink := startReportSink(t, nil)
+	s.reportsTo(sink.URL)
+	s.mustLogIn(p, "acme")
+	s.report("acme", usage.Event{ID: "1"})
+	s.look(1)
+	last := func() int64 { return s.usage("acme").GetOrgs()[0].GetAddresses()[0].GetLastSuccess() }
+	on, off := s.settings.Load(), false
+	s.settings.Store(&configv1.Usage{Enabled: &off, Orgs: on.Orgs, ReceiverPort: on.ReceiverPort})
+	s.d.checkUsage()
+	s.settings.Store(on)
+	if last() == 0 {
+		t.Error("it is forgotten when reporting is off for a moment")
+	}
+	if _, err := s.Logout(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	s.mustLogIn(p, "acme")
+	if last() != 0 {
+		t.Error("it outlived the sign-out")
+	}
+}

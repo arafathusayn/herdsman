@@ -65,6 +65,7 @@ type Tokens interface {
 type Answer struct {
 	Status     int
 	Rejected   int64         // how many events a success left out
+	Unclear    bool          // a success that cannot be read, so that Rejected is not known
 	RetryAfter time.Duration // 0 when not given
 }
 
@@ -105,8 +106,8 @@ const (
 	FixAddress Fix = "correct the address"
 )
 
-// State is how the reports to one address go. All but Waiting is since this
-// daemon started.
+// State is how the reports to one address go. LastSuccess, Refused and LastRefusal
+// are since this daemon started and since the person signed in, whichever is later.
 type State struct {
 	Name
 	LastSuccess time.Time // zero when there was none

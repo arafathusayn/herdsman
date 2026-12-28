@@ -254,7 +254,13 @@ func (w *world) open(name send.Name) (send.Ports, error) {
 	return send.Ports{Queue: storequeue.New(w.db, name), Tokens: w.signIns[name.Org], Exporter: exporter}, nil
 }
 
-func (w *world) keep(names ...send.Name) { w.senders.Keep(names, w.open) }
+func (w *world) keep(names ...send.Name) {
+	from := map[send.Name]usage.Person{}
+	for _, name := range names {
+		from[name] = person(w.signIns[name.Org].subject)
+	}
+	w.senders.Keep(from, w.open)
+}
 
 func (w *world) state(name send.Name) send.State {
 	w.t.Helper()
@@ -800,10 +806,10 @@ func TestTwoSendersNeverShareAQueue(t *testing.T) {
 		open := func(send.Name) (send.Ports, error) {
 			return send.Ports{Queue: &slowQueue{reading: &reading, goOn: goOn}}, nil
 		}
-		senders.Keep([]send.Name{at}, open)
+		senders.Keep(map[send.Name]usage.Person{at: {}}, open)
 		synctest.Wait()
 		senders.Keep(nil, open)
-		senders.Keep([]send.Name{at}, open)
+		senders.Keep(map[send.Name]usage.Person{at: {}}, open)
 		synctest.Wait()
 		if n := reading.Load(); n != 1 {
 			t.Errorf("%d senders read the queue, want the first alone", n)
@@ -835,7 +841,7 @@ func TestAnAnswerThatCannotBeNotedIsAProblem(t *testing.T) {
 	at := send.Name{Org: "acme", Endpoint: c.URL}
 	w.signIn("acme", "ada")
 	w.put(at, "a")
-	w.senders.Keep([]send.Name{at}, func(name send.Name) (send.Ports, error) {
+	w.senders.Keep(map[send.Name]usage.Person{at: {}}, func(name send.Name) (send.Ports, error) {
 		ports, err := w.open(name)
 		ports.Queue = noMarks{ports.Queue}
 		return ports, err
@@ -858,5 +864,115 @@ func TestAnAddressThatCannotBeUsedIsReportedWithoutIt(t *testing.T) {
 	w.keep(at)
 	if s := w.state(at); !s.Stopped || s.Problem == "" || strings.Contains(s.Problem, "example.org") {
 		t.Errorf("state %+v", s)
+	}
+}
+
+// An answer that says success and cannot be read marks nothing, and is not asked for
+// again and again.
+func TestASuccessThatCannotBeReadKeepsTheBatch(t *testing.T) {
+	w := newWorld(t)
+	c := startCollector(t, func(rw http.ResponseWriter, _ got) {
+		_, _ = fmt.Fprintf(rw, `{"partialSuccess":{"rejectedLogRecords":"1","errorMessage":%q}}`, strings.Repeat("x", 1<<20))
+	})
+	at := send.Name{Org: "acme", Endpoint: c.URL}
+	w.signIn("acme", "ada")
+	w.put(at, "a", "b")
+	w.keep(at)
+	between(t, w.clock.next(t), time.Hour, 2*time.Hour)
+	wantRequests(t, c, "ada-0 a,b")
+	w.wantRows(at, "a:queued", "b:queued")
+	if s := w.state(at); !s.Stopped || s.Fix != send.FixAddress || !strings.Contains(s.Problem, "cannot be read") || !s.LastSuccess.IsZero() {
+		t.Errorf("state %+v", s)
+	}
+}
+
+// A Resume from before a step is no reason to try again after it.
+func TestAnOldResumeIsNotUsedLater(t *testing.T) {
+	w, c := newWorld(t), startCollector(t, status(http.StatusUnauthorized))
+	at := send.Name{Org: "acme", Endpoint: c.URL}
+	w.signIn("acme", "ada")
+	w.keep(at)
+	idle := w.clock.next(t)
+	w.senders.Resume("acme")
+	w.put(at, "a")
+	w.clock.pass(idle)
+	between(t, w.clock.next(t), time.Hour, 2*time.Hour)
+	wantRequests(t, c, "ada-0 a", "ada-1 a")
+	// The stopped one has to be waiting still.
+	select {
+	case again := <-w.clock.waits:
+		t.Errorf("it tried again and waits %v", again.long)
+	case <-time.After(200 * time.Millisecond):
+	}
+	wantRequests(t, c, "ada-0 a", "ada-1 a")
+}
+
+// A sign-in while a request is under way wakes the sender that this request stops.
+func TestAResumeDuringAStepIsKept(t *testing.T) {
+	w := newWorld(t)
+	asked, answer := make(chan struct{}), make(chan struct{})
+	var good atomic.Bool
+	c := startCollector(t, func(rw http.ResponseWriter, _ got) {
+		if !good.Load() {
+			asked <- struct{}{}
+			<-answer
+			rw.WriteHeader(http.StatusForbidden)
+		}
+	})
+	at := send.Name{Org: "acme", Endpoint: c.URL}
+	w.signIn("acme", "ada")
+	w.put(at, "a")
+	w.keep(at)
+	<-asked
+	good.Store(true)
+	w.senders.Resume("acme")
+	close(answer)
+	for w.clock.next(t).long > 2*time.Minute { // The stopped wait can begin before the wake.
+	}
+	w.wantRows(at, "a:sent")
+}
+
+func TestTheHistoryIsOfThePersonAndOutlivesTheSender(t *testing.T) {
+	w := newWorld(t)
+	c := startCollector(t, func(rw http.ResponseWriter, r got) {
+		if r.ids[0] == "bad" {
+			rw.WriteHeader(http.StatusGone)
+		}
+	})
+	at := send.Name{Org: "acme", Endpoint: c.URL}
+	w.signIn("acme", "ada")
+	w.put(at, "a")
+	w.keep(at)
+	first := w.clock.next(t)
+	w.put(at, "bad")
+	w.clock.pass(first)
+	w.clock.next(t)
+	known := func(want bool) {
+		t.Helper()
+		if s := w.state(at); s.LastSuccess.IsZero() == want || (s.Refused == 1) != want || (s.LastRefusal != "") != want {
+			t.Errorf("state %+v, want a history: %v", s, want)
+		}
+	}
+	known(true)
+	w.keep() // Reporting is switched off and on.
+	w.keep(at)
+	known(true)
+	w.signIn("acme", "bob")
+	w.keep(at)
+	known(false)
+	w.signIn("acme", "ada")
+	w.keep(at)
+	known(false)
+	w.clock.next(t)
+	w.put(at, "b")
+	w.keep()
+	w.keep(at)
+	for w.state(at).LastSuccess.IsZero() {
+		w.clock.next(t)
+	}
+	w.senders.Forget("acme")
+	w.keep(at)
+	if s := w.state(at); !s.LastSuccess.IsZero() {
+		t.Errorf("after a sign-out: %+v", s)
 	}
 }

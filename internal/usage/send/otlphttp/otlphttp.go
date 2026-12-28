@@ -3,6 +3,7 @@
 package otlphttp
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -98,7 +99,8 @@ func (e *Exporter) Export(ctx context.Context, token string, events []usage.Even
 	}
 	answer := send.Answer{Status: got.Status, RetryAfter: e.retryAfter(got.Header.Get("Retry-After"))}
 	if got.OK() {
-		answer.Rejected = rejected(got.Body)
+		n, err := rejected(got.Body)
+		answer.Rejected, answer.Unclear = n, err != nil || got.Cut
 	}
 	return answer, nil
 }
@@ -123,15 +125,16 @@ func noAnswer(err error) error {
 	return errors.New("the connection to the address failed")
 }
 
-// rejected is how many records a success left out. It need not carry a body, or a
-// JSON one.
-func rejected(body []byte) int64 {
+// rejected is how many records a success left out. It need not carry a body.
+func rejected(body []byte) (int64, error) {
 	var r reply
-	if json.Unmarshal(body, &r) != nil {
-		return 0
+	if len(bytes.TrimSpace(body)) == 0 {
+		return 0, nil
 	}
-	n, _ := r.PartialSuccess.RejectedLogRecords.Int64()
-	return n
+	if err := json.Unmarshal(body, &r); err != nil || r.PartialSuccess.RejectedLogRecords == "" {
+		return 0, err
+	}
+	return r.PartialSuccess.RejectedLogRecords.Int64()
 }
 
 // retryAfter reads seconds or a date, and returns 0 for anything else. A number that
