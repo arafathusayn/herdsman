@@ -120,7 +120,7 @@ sboms:
       - ../internal/update/releasetool
       - sbom
       - --zig-version
-      # The zig of release.yml: the linux binaries link its musl statically.
+      # The zig of release-tools.sh: the linux binaries link its musl statically.
       - 0.17.0
       - --root
       - ..
@@ -131,33 +131,14 @@ sboms:
       - --out
       - "$document"
 
-# herdsman update trusts this signature. The private key comes from the
-# environment, and the tool stops when the key is absent or when the binaries
-# do not trust it, so an unsigned release cannot be published.
-signs:
-  - id: checksums
-    artifacts: checksum
-    signature: "${artifact}.sig"
-    cmd: go
-    args:
-      - run
-      - ./internal/update/releasetool
-      - sign
-      - --in
-      - "${artifact}"
-      - --out
-      - "${signature}"
-
+# release-tag.sh signs the checksums and pushes the cask, in a job that builds nothing.
+# So the build needs no key.
 homebrew_casks:
   - name: herdsman
     repository:
       owner: arafathusayn
       name: homebrew-tap
       branch: main
-      # A deploy key with write access to the tap repository only.
-      git:
-        url: git@github.com:arafathusayn/homebrew-tap.git
-        private_key: "{{ .Env.HOMEBREW_TAP_SSH_KEY }}"
     homepage: https://github.com/arafathusayn/herdsman
     description: Run a whole team of coding agents from one conversation, and from the browser.
     license: GPL-3.0-only

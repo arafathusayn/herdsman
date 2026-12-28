@@ -28,11 +28,10 @@ func wantAll(t *testing.T, file, text string, wants ...string) {
 	}
 }
 
-func TestGoreleaserSignsChecksumsAndWritesTheSBOM(t *testing.T) {
+func TestGoreleaserWritesTheSBOM(t *testing.T) {
 	const f = ".goreleaser.yaml"
 	wantAll(t, f, repoFile(t, f),
-		"signs:", "artifacts: checksum", `signature: "${artifact}.sig"`, "releasetool",
-		"sboms:", "artifacts: any", "spdx.json",
+		"releasetool", "sboms:", "artifacts: any", "spdx.json",
 	)
 }
 

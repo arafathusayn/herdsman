@@ -1,39 +1,66 @@
 #!/usr/bin/env bash
-# The release, in two steps, so that what is published is what was compared.
+# The release, in four steps, so that what is published is what was compared.
 #
 #   release-tag.sh build [goreleaser arguments]
-#     Builds twice, each from an empty cache, without publishing. The second
-#     build signs and writes the Homebrew cask. Fails when the checksums differ.
+#     Builds once, from empty caches, without a key. Two machines do it.
+#
+#   release-tag.sh compare <folder>
+#     Fails when the build in <folder> and the one in dist have other checksums, or
+#     when a file in dist is not the one of its checksum.
+#
+#   release-tag.sh sign
+#     Signs the compared checksums.
 #
 #   release-tag.sh publish <tag>
-#     Uploads the files of that second build, unchanged, then pushes the casks.
+#     Uploads the files in dist, unchanged, then pushes the casks.
 #     It never builds; GoReleaser's own publishing would build a third time.
 #     A prerelease tag (v1.2.3-rc.1) reaches only the herdsman@preview cask. A
 #     final one reaches herdsman too. The preview never moves to an older version.
 #     It stops when the tag no longer names GITHUB_SHA, the commit that was built.
 #
-# RELEASE_STATE (default RUNNER_TEMP) holds the caches and the first checksums.
+# RELEASE_STATE (default RUNNER_TEMP) holds the caches and the compared checksums.
 set -euo pipefail
 
-usage="usage: release-tag.sh build [goreleaser arguments] | publish <tag>"
+usage="usage: release-tag.sh build [goreleaser arguments] | compare <folder> | sign | publish <tag>"
 goreleaser=${GORELEASER:-goreleaser}
 state=${RELEASE_STATE:-${RUNNER_TEMP:-}}
-first_sums="${state:?set RELEASE_STATE or RUNNER_TEMP}/checksums-first.txt"
+compared="${state:?set RELEASE_STATE or RUNNER_TEMP}/checksums-compared.txt"
 cask=dist/homebrew/Casks/herdsman.rb
 preview_cask=dist/homebrew/Casks/herdsman@preview.rb
 tap=git@github.com:arafathusayn/homebrew-tap.git
 
 build() {
-  rm -f "$first_sums"
-  GOCACHE="$state/cache-first" "$goreleaser" release --clean --skip=publish,sign,homebrew "$@"
-  cp dist/checksums.txt "$state/checksums-candidate.txt"
-  GOCACHE="$state/cache-second" "$goreleaser" release --clean --skip=publish "$@"
-  if ! cmp "$state/checksums-candidate.txt" dist/checksums.txt; then
+  # zig keeps what it compiled, such as its C library, in caches of its own.
+  GOCACHE="$state/cache-go" ZIG_GLOBAL_CACHE_DIR="$state/cache-zig" ZIG_LOCAL_CACHE_DIR="$state/cache-zig" \
+    "$goreleaser" release --clean --skip=publish "$@"
+}
+
+compare() {
+  rm -f "$compared"
+  if ! cmp "$1/checksums.txt" dist/checksums.txt; then
     echo "release-tag: the two builds differ" >&2
     exit 1
   fi
-  mv "$state/checksums-candidate.txt" "$first_sums"
+  (cd dist && shasum -a 256 -c checksums.txt)
+  cp dist/checksums.txt "$compared"
   echo "release-tag: the two builds are identical"
+}
+
+# is_compared stops unless dist still has the checksums that were compared.
+is_compared() {
+  if [[ ! -f $compared ]]; then
+    echo "release-tag: no compared build" >&2
+    exit 1
+  fi
+  cmp "$compared" dist/checksums.txt
+}
+
+# The tool stops when the key is absent, or when the binaries do not trust it, so an
+# unsigned release cannot be published.
+sign() {
+  is_compared
+  GOFLAGS=-mod=vendor GOPROXY=off go run ./internal/update/releasetool sign \
+    --in dist/checksums.txt --out dist/checksums.txt.sig
 }
 
 # write_preview_cask turns the built cask into the preview channel's: the same
@@ -69,11 +96,7 @@ preview_is_ahead() {
 
 publish() {
   local tag=$1
-  if [[ ! -f $first_sums ]]; then
-    echo "release-tag: no compared build to publish" >&2
-    exit 1
-  fi
-  cmp "$first_sums" dist/checksums.txt
+  is_compared
   (cd dist && shasum -a 256 -c checksums.txt)
   for needed in dist/checksums.txt.sig "$cask"; do
     if [[ ! -f $needed ]]; then
@@ -135,6 +158,14 @@ case ${1:-} in
 build)
   shift
   build "$@"
+  ;;
+compare)
+  [[ $# -eq 2 ]] || { echo "$usage" >&2; exit 2; }
+  compare "$2"
+  ;;
+sign)
+  [[ $# -eq 1 ]] || { echo "$usage" >&2; exit 2; }
+  sign
   ;;
 publish)
   [[ $# -eq 2 ]] || { echo "$usage" >&2; exit 2; }

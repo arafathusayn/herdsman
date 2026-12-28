@@ -47,7 +47,7 @@ define need-tool
 	@test -x $(TOOLS_BIN)/$(1) || { echo "$(1) is not installed: run make tools-go"; exit 1; }
 endef
 
-.PHONY: tools-wt herdr-pin bench bench-up bench-results docs acceptance live-core live-app proto proto-check proto-baseline proto-plugin tools-bun tools-go all tools web pages web-check web-e2e web-fmt build check check-root check-sdk check-conformance check-sdk-ts check-web guard-report test test-slow test-rest check-push hooks lint lint-fmt vuln vendor deps-verify release-check clean
+.PHONY: tools-wt herdr-pin bench bench-up bench-results docs acceptance live-core live-app proto proto-check proto-baseline proto-plugin tools-bun tools-go all tools web pages web-check web-e2e web-fmt build check check-root check-sdk check-conformance check-sdk-ts check-web guard-report test test-slow test-rest check-push hooks lint lint-fmt vuln vendor deps-verify release-check clean tools-vuln
 
 all: check build
 
@@ -60,8 +60,13 @@ tools-bun:
 
 ## tools-go: install the pinned Go tools into .tools/bin (maintenance mode; uses
 ## the network)
-tools-go:
-	@for tool in $(STATICCHECK) $(GOVULNCHECK) $(GORELEASER) $(BUF); do \
+tools-go: GO_TOOLS := $(STATICCHECK) $(GOVULNCHECK) $(GORELEASER) $(BUF)
+
+## tools-vuln: only the tool of vuln, for the release
+tools-vuln: GO_TOOLS := $(GOVULNCHECK)
+
+tools-go tools-vuln:
+	@for tool in $(GO_TOOLS); do \
 		env -u GOFLAGS GOWORK=off GOPROXY=$(DEPS_GOPROXY) GOBIN=$(TOOLS_BIN) go install $$tool || exit 1; \
 	done
 
