@@ -40,6 +40,7 @@ type site struct {
 	t        *testing.T
 	store    *sqlite.Store
 	guard    *guard.Guard
+	answers  *directory.Directory
 	server   *httptest.Server
 	troubles []error
 	ids      map[string]string // person by name
@@ -89,6 +90,7 @@ func (s *site) serve(signIns *people.Service, answers directory.Store) {
 	noError(s.t, err)
 	dir, err := directory.New(s.t.Context(), rights, answers, signIns)
 	noError(s.t, err)
+	s.answers = dir
 	s.guard, err = guard.New(guard.Options{SignIns: signIns, Rights: rights, Log: slog.New(slog.DiscardHandler)}, rpc.Routes(rpc.Options{
 		About:   rpc.About{Installation: "installation_1", Address: s.Home.String(), Version: "v1", Issuer: "https://google.example", ClientID: "desktop", Domain: "example.org"},
 		SignIns: noting{signIns, s}, People: dir, Full: sqlite.ErrFull, Trouble: func(err error) { s.troubles = append(s.troubles, err) },

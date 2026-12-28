@@ -212,6 +212,33 @@ func TestNoAnswerWithoutItsEntry(t *testing.T) {
 	}
 }
 
+// The guard lets somebody through, and then their access ends before the use case begins.
+func TestTheUseCaseAsksForTheSignInAgain(t *testing.T) {
+	s := full(t)
+	who, err := s.Authenticate(t.Context(), s.tokens["admin"].Access)
+	noError(t, err)
+	noError(t, s.EndAccess(t.Context(), s.ids["admin"]))
+	before, id := len(s.audit()), s.ids["target"]
+	change := func(fn func(context.Context, people.Subject, string, string) error) func() error {
+		return func() error { return fn(t.Context(), who, cloud.NewOperation(), id) }
+	}
+	for name, call := range map[string]func() error{
+		"who am I": func() error { _, err := s.answers.WhoAmI(t.Context(), who); return err },
+		"list":     func() error { _, err := s.answers.List(t.Context(), who, 0, ""); return err },
+		"end":      change(s.answers.EndAccess), "remove": change(s.answers.Remove), "take back": change(s.answers.TakeBack), "purge": change(s.answers.Purge),
+	} {
+		if err := call(); !errors.Is(err, people.ErrNotSignedIn) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if after := len(s.audit()); after != before {
+		t.Errorf("%d entries for nobody", after-before)
+	}
+	if _, err := s.sessions("target").WhoAmI(t.Context(), &cloudv1beta1.WhoAmIRequest{}); err != nil {
+		t.Error("somebody was changed:", err)
+	}
+}
+
 func TestAnEntryForEachRuleAndNotForEachRow(t *testing.T) {
 	s := full(t)
 	before := len(s.audit())
