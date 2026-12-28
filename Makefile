@@ -176,19 +176,19 @@ test-rest:
 
 ## limits-check: run the 20-scenario limits harness against fakes (scenario failures fail; budget breaches warn by default)
 limits-check: web
-	LIMITS_ENFORCE=$(LIMITS_ENFORCE) LIMITS_OUT=$(LIMITS_OUT) LIMITS_PARALLEL=$(LIMITS_PARALLEL) LIMITS_RUN_ID=$(LIMITS_RUN_ID) LIMITS_RUNS=$(or $(LIMITS_RUNS),3) LIMITS_WINDOW=$(or $(LIMITS_WINDOW),20s) go test -tags limits -p 1 -count=1 -timeout=10m ./internal/limits
+	CGO_ENABLED=1 LIMITS_ENFORCE="$(LIMITS_ENFORCE)" LIMITS_OUT="$(LIMITS_OUT)" LIMITS_PARALLEL="$(LIMITS_PARALLEL)" LIMITS_RUN_ID="$(LIMITS_RUN_ID)" LIMITS_RUNS="$(or $(LIMITS_RUNS),3)" LIMITS_WINDOW="$(or $(LIMITS_WINDOW),20s)" go test -tags limits -p 1 -count=1 -timeout=10m ./internal/limits
 
 ## limits-baseline: one baseline job's artifact set (3 repeats per scenario)
 limits-baseline: web
-	LIMITS_ENFORCE=warn LIMITS_OUT=$(LIMITS_OUT) LIMITS_PARALLEL=$(LIMITS_PARALLEL) LIMITS_RUN_ID=$(LIMITS_RUN_ID) LIMITS_RUNS=$(or $(LIMITS_RUNS),3) LIMITS_WINDOW=$(or $(LIMITS_WINDOW),20s) go test -tags limits -p 1 -count=1 -timeout=25m ./internal/limits
+	CGO_ENABLED=1 LIMITS_ENFORCE=warn LIMITS_OUT="$(LIMITS_OUT)" LIMITS_PARALLEL="$(LIMITS_PARALLEL)" LIMITS_RUN_ID="$(LIMITS_RUN_ID)" LIMITS_RUNS="$(or $(LIMITS_RUNS),3)" LIMITS_WINDOW="$(or $(LIMITS_WINDOW),20s)" go test -tags limits -p 1 -count=1 -timeout=25m ./internal/limits
 
 ## limits-soak: manual 300 s window, one repeat, warn only
 limits-soak: web
-	LIMITS_ENFORCE=warn LIMITS_OUT=$(LIMITS_OUT) LIMITS_PARALLEL=$(LIMITS_PARALLEL) LIMITS_RUN_ID=$(LIMITS_RUN_ID) LIMITS_RUNS=$(or $(LIMITS_RUNS),1) LIMITS_WINDOW=$(or $(LIMITS_WINDOW),300s) go test -tags limits -p 1 -count=1 -timeout=60m ./internal/limits
+	CGO_ENABLED=1 LIMITS_ENFORCE=warn LIMITS_OUT="$(LIMITS_OUT)" LIMITS_PARALLEL="$(LIMITS_PARALLEL)" LIMITS_RUN_ID="$(LIMITS_RUN_ID)" LIMITS_RUNS="$(or $(LIMITS_RUNS),1)" LIMITS_WINDOW="$(or $(LIMITS_WINDOW),300s)" go test -tags limits -p 1 -count=1 -timeout=60m ./internal/limits
 
 ## limits-budgets: build budgets.json from downloaded baseline job summaries
 limits-budgets:
-	go run ./internal/limits/budgettool -in $(LIMITS_BASELINES) -out internal/limits/budgets.json
+	go run ./internal/limits/budgettool -in "$(LIMITS_BASELINES)" -out internal/limits/budgets.json
 
 ## lint-fmt: gofmt on the repository's own files; pinned copies stay as upstream
 ## wrote them, or their sums would no longer match
@@ -196,12 +196,13 @@ lint-fmt:
 	@bad="$$(find . -name '*.go' -not -path './vendor/*' -not -path './third_party/*' -exec gofmt -l {} +)"; \
 	test -z "$$bad" || { echo "$$bad"; echo "run gofmt -w on the files above"; exit 1; }
 
-## lint: gofmt, go vet, also of the tests that only make acceptance runs, and
+## lint: gofmt, go vet, also of the tests that only make acceptance or limits runs, and
 ## staticcheck
 lint: lint-fmt
 	$(call need-tool,staticcheck)
 	go vet ./...
 	go vet -tags acceptance ./acceptance/...
+	go vet -tags limits ./internal/limits
 	$(TOOLS_BIN)/staticcheck ./...
 
 ## vuln: known vulnerabilities, the one online step of the checks: the code paths
