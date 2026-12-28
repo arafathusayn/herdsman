@@ -1217,6 +1217,10 @@ pre.has-copy {
   transform: rotate(-45deg);
 }
 
+.facts + p {
+  margin-top: 16px;
+}
+
 .facts b {
   color: var(--text);
 }
