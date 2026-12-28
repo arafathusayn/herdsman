@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -146,6 +147,19 @@ func TestARequestEndsWithItsSignIn(t *testing.T) {
 			p.End()
 			_, _, _ = s.d.account("acme").Token(context.Background(), "")
 		},
+		"the sign-in ended and the database refuses it": func(s *authHarness, p *oidctest.Provider) {
+			if err := s.d.ops.Read(func(c store.Conn) error {
+				_, err := c.Exec("CREATE TRIGGER refuse BEFORE UPDATE OF ended ON usage_person BEGIN SELECT RAISE(ABORT, 'refused'); END")
+				return err
+			}); err != nil {
+				t.Error(err)
+			}
+			s.inner.clock.Add(2 * time.Hour)
+			p.End()
+			if _, _, err := s.d.account("acme").Token(context.Background(), ""); err == nil || !strings.Contains(err.Error(), "refused") {
+				t.Errorf("the error of the database is lost: %v", err)
+			}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, p := newAuthHarness(t)
@@ -168,7 +182,7 @@ func TestARequestEndsWithItsSignIn(t *testing.T) {
 			}
 			close(end)
 			<-changed
-			if n := s.waiting("acme"); n != 0 && name != "the sign-in ended" {
+			if n := s.waiting("acme"); n != 0 && !strings.HasPrefix(name, "the sign-in ended") {
 				t.Errorf("%d wait", n)
 			}
 		})

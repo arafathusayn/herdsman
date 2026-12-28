@@ -64,7 +64,7 @@ func recordOf(held store.UsagePerson) identity.Record {
 	return identity.Record{ID: held.SignIn, Person: identity.Person{Issuer: held.Issuer, Subject: held.Subject, Email: held.Email}, Client: held.Client, Ended: held.Ended}
 }
 
-// change is the one way to another sign-in. When it is written, and before anybody
+// change writes a sign-in or a sign-out. When it is written, and before anybody
 // waits for the keychain, tell says so to the senders: a request that is under way
 // holds what was read before.
 func (p peopleStore) change(write func(c store.Conn) error, tell func(org string)) error {
@@ -87,8 +87,11 @@ func (p peopleStore) SignIn(ctx context.Context, r identity.Record) error {
 	}, p.d.usage.senders.Resume)
 }
 
+// End interrupts also when the end cannot be written, because the provider has ended
+// the sign-in already.
 func (p peopleStore) End() error {
-	return p.change(func(c store.Conn) error { return store.EndUsage(c, p.org) }, p.d.usage.senders.Interrupt)
+	defer p.d.usage.senders.Interrupt(p.org)
+	return p.d.ops.Read(func(c store.Conn) error { return store.EndUsage(c, p.org) })
 }
 
 func (p peopleStore) SignOut() error {
