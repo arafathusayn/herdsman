@@ -226,6 +226,9 @@ func TestUsageMigrationKeepsNoOldYes(t *testing.T) {
 	mustExec(t, c, `INSERT INTO usage_outbox(org, endpoint, event_id, body, state) VALUES
 		('acme', 'https://a.example', 'limit', CAST('{"name":"herdsman.usage.limit","attributes":{"service":"claude"}}' AS BLOB), 'queued'),
 		('acme', 'https://a.example', 'own', CAST('{"name":"herdsman.usage.tokens","attributes":{"service":"claude"}}' AS BLOB), 'queued'),
+		('acme', 'https://a.example', 'whose', CAST('{"name":"herdsman.usage.limit","attributes":{"service":"claude"}}' AS BLOB), 'sent'),
+		('acme', 'https://a.example', 'whose2', CAST('{"name":"herdsman.usage.limit","attributes":{"service":"claude"}}' AS BLOB), 'refused'),
+		('acme', 'https://a.example', 'today', CAST('{"name":"herdsman.usage.active"}' AS BLOB), 'sent'),
 		('acme', 'https://a.example', 'bad', X'31', 'queued'), ('acme', 'https://a.example', 'worse', X'7B', 'queued')`)
 	if err := c.Close(); err != nil {
 		t.Fatal(err)
@@ -238,11 +241,11 @@ func TestUsageMigrationKeepsNoOldYes(t *testing.T) {
 	if err := KeepUsageEvents(c, "acme", []string{usageAt.Endpoint}, func(string) bool { return true }, func(string) bool { return true }); err != nil {
 		t.Fatal(err)
 	}
-	wantUsageRows(t, c, `limit={"name":"herdsman.usage.limit","attributes":{"service":"claude"}}:queued`, "bad=1:queued", "worse={:queued")
+	wantUsageRows(t, c, `limit={"name":"herdsman.usage.limit","attributes":{"service":"claude"}}:queued`, `today={"name":"herdsman.usage.active"}:sent`, "bad=1:queued", "worse={:queued")
 	if err := KeepUsageEvents(c, "acme", []string{usageAt.Endpoint}, func(string) bool { return true }, func(service string) bool { return service != "claude" }); err != nil {
 		t.Fatal(err)
 	}
-	wantUsageRows(t, c, "bad=1:queued", "worse={:queued")
+	wantUsageRows(t, c, `today={"name":"herdsman.usage.active"}:sent`, "bad=1:queued", "worse={:queued")
 }
 
 func TestUsageOutboxKeepsTheNewestAndWhatWaits(t *testing.T) {

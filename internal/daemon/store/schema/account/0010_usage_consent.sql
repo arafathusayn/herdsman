@@ -26,3 +26,7 @@ UPDATE usage_outbox SET
   service = CASE WHEN json_valid(CAST(body AS TEXT)) THEN CAST(coalesce(json_extract(CAST(body AS TEXT), '$.attributes.service'), '') AS TEXT) ELSE '' END,
   personal = CASE WHEN json_valid(CAST(body AS TEXT)) THEN coalesce(json_extract(CAST(body AS TEXT), '$.name') = 'herdsman.usage.tokens', 0) ELSE 0 END;
 DELETE FROM usage_outbox WHERE personal = 1 AND state = 'queued';
+-- A reading that was settled is only shown to its person, and version 9 does not say
+-- who that was: a refusal can have come after somebody else signed in.
+DELETE FROM usage_outbox WHERE state <> 'queued'
+  AND CASE WHEN json_valid(CAST(body AS TEXT)) THEN coalesce(json_extract(CAST(body AS TEXT), '$.name') = 'herdsman.usage.limit', 0) ELSE 0 END;

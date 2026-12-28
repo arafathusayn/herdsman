@@ -51,7 +51,8 @@ needs no line. Those are noted below for the reader.
   name too. `usage_outbox` gets the service of each event and whether it needs a
   yes, both read from its body. No release has version 9. Its switches do not
   say what they were a yes to, so they are off again, and what waited under them
-  is deleted.
+  is deleted. Limit readings that were sent or refused are deleted too, because
+  version 9 does not say whose they were. Those that wait stay.
 
 ## Route
 
