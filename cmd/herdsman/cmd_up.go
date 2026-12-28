@@ -100,7 +100,7 @@ func (s stepFlag) String() string { return "" }
 
 func (s stepFlag) Set(v string) error {
 	n, verdict, ok := strings.Cut(v, "=")
-	step, err := strconv.Atoi(n)
+	step, err := strconv.ParseInt(n, 10, 32) // a step is an int32 in the request
 	if !ok || err != nil || (verdict != "done" && verdict != "rerun") {
 		return errors.New("want <n>=done or <n>=rerun")
 	}

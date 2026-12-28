@@ -12,7 +12,7 @@ Every Go command runs in one of three modes, never a mix.
 
 The `Makefile` exports the repository mode for every target; the maintenance targets leave it explicitly.
 
-`staticcheck`, `govulncheck` and `goreleaser` are build tools. `make tools-go` installs them at the versions the `Makefile` pins, into `.tools/bin`, in the maintenance mode. They ship in no binary. Run it once per checkout, and again when a pin changes.
+`staticcheck`, `govulncheck` and `goreleaser` are build tools. `make tools-go` installs them at the versions the `Makefile` pins, into `.tools/bin`, in the maintenance mode. They ship in no binary. Run it once per checkout, and again when a pin or the `toolchain` line changes.
 
 ## Re-vendor an upstream
 
@@ -41,11 +41,17 @@ A new upstream is a decision. Record it in `docs/adr/`, add it to `dependencyBud
 
 ## Checks
 
-`make hooks` sets up a clone once: `.githooks/pre-push` then runs `make check-push` before each push, and remembers the files that passed. It runs on macOS and on Linux, for the system that it is on, and needs `make tools`, the submodule `web/vendor/reactre`, Bun, Chrome, `jq`, `curl` and the network. It needs no Docker, and no check that needs Docker belongs in it. `git push --no-verify` leaves it out, so run `make check-push` on a contributor's branch before you merge it.
+`make hooks` sets up a clone once: `.githooks/pre-push` then runs `make check-push` before each push, and remembers the files that passed. It runs on macOS and on Linux, for the system that it is on, and needs `make tools`, the submodule `web/vendor/reactre`, Bun, Chrome, `jq`, `curl` and the network. It needs no Docker, and no check that needs Docker belongs in it. `git push --no-verify` leaves it out, so nothing on GitHub shows whether a pull request was tested.
+
+For the pull request of somebody else, or of a bot:
+
+1. Read the change first, above all scripts, the `Makefile`, tests and new modules. The checks run its code on your computer, with your files and sign-ins.
+2. Merge the current `main` into it in a clone, and run `make check-push`.
+3. Merge it only when that passes.
 
 It tests the tip of each branch or tag that you push, and only in the folder that has it checked out.
 
-Not in it: `make acceptance`, with the gates for containers and for the real service of the daemon, `make bench`, the release build of a change to the packaging, `.github/scripts/sdk-consumer.sh`, which needs a commit that is pushed already (run it with the Go of `go.mod` and the older one of `sdk/go.mod`), the official TOML and YAML suites (`HERDSMAN_TOML_TEST_DIR`, `HERDSMAN_YAML_TEST_DIR`) and the WebSocket suite of `sdk/internal/ws/autobahn`, which needs Docker.
+Not in it: `make acceptance`, with the gates for containers and for the real service of the daemon, `make bench`, the release build of a change to the packaging, `.github/scripts/sdk-consumer.sh`, which needs a commit that is pushed already (run it with the Go of the `toolchain` line in `go.mod`, and with the oldest one that `sdk/go.mod` allows), the official TOML and YAML suites (`HERDSMAN_TOML_TEST_DIR`, `HERDSMAN_YAML_TEST_DIR`) and the WebSocket suite of `sdk/internal/ws/autobahn`, which needs Docker.
 
 ## Advisories
 
@@ -54,6 +60,8 @@ Not in it: `make acceptance`, with the gates for containers and for the real ser
 Run `make vuln` often: nothing runs it on a schedule. A failure says which module is affected and by which advisory; re-vendor a fixed release with the steps above.
 
 ## Releases
+
+The actions in `release.yml` are named by their commit, because the run holds the signing keys. Dependabot proposes new ones; read what changed before you take it.
 
 Tag a commit that is, or was, the head of `main`, and push the tag from a clone with `make hooks`: GitHub runs no tests, so the hook's `make check-push` is the only gate, and nothing on GitHub looks for it. It covers the system that it runs on. Before a final release run it on macOS and on Linux, and `make acceptance` on both, with `LACKS=disposable-account`, and `LACKS=disposable-account,docker` on Linux without Docker. The gate `daemon-service-upgrade` needs an account that is thrown away, and nothing runs it now: try the upgrade of the real service on a spare machine. A pushed `v*` tag runs `.github/workflows/release.yml`, the only workflow. It refuses a commit that is not on `main`, and runs `make vuln`, because advisories appear without a commit. Then `.github/scripts/release-tag.sh` builds the tag twice from empty caches and compares `checksums.txt`; a difference stops the run before anything is public. `.github/scripts/release-binaries.sh` then looks at each binary: its target, that the Linux ones are static, and that the macOS ones name macOS 13 or older as the oldest system. It runs only the one for its own Mac. The second build's files are then attested and uploaded unchanged, and the Homebrew casks are pushed last. Nothing is built after the comparison. To repeat the comparison without a release, run `make tools` and then `GORELEASER=.tools/bin/goreleaser .github/scripts/reproducible-build.sh` on a Mac with zig. Do that when the packaging changed, and start the binary for your own system from `dist/`.
 
