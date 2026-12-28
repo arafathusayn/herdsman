@@ -89,7 +89,7 @@ func TestTheAntigravityLineOfThePersonIsTheSame(t *testing.T) {
 		"colours, no last newline":    `printf '\033[31mred\033[0m\tit%ss 100%%' "'"; exit 13`,
 		"the input itself":            `cat`,
 		"it reads nothing":            `echo hi; echo no >&2; exit 3`,
-		"it looks for the secret":     `echo "[$HERDSMAN_USAGE_SESSION]"; env | grep HERDSMAN; exit 5`,
+		"it looks for the secret":     `echo "[$HERDSMAN_USAGE_SESSION]"; /usr/bin/env | /usr/bin/grep HERDSMAN; exit 5`,
 		"newlines at the end, a kill": `printf 'a\n\n\n'; kill -9 $$`,
 	} {
 		raw, _ := json.Marshal(map[string]string{"type": "command", "command": theirs})
