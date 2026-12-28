@@ -27,6 +27,7 @@ func startOnCore(t *testing.T, settings *configv1.Usage, signedIn bool, meanwhil
 	t.Helper()
 	h, w := newCoreHarnessWith(t, func(cfg *Config) {
 		cfg.Usage = func() (*configv1.Usage, error) { return settings, nil }
+		cfg.HoldUsage = true
 	})
 	w.Report = func(to launch.Reporting, _ string, args, env []string) (launch.Prepared, error) {
 		s, err := attach.Attach(to.Service, attach.Start{Args: args, Env: env}, attach.Found{}, attach.Target{URL: to.URL, File: to.File}, os.ReadFile)
@@ -39,9 +40,7 @@ func startOnCore(t *testing.T, settings *configv1.Usage, signedIn bool, meanwhil
 		}, errors.Join(err, toolfiles.Write(to.File, s.Settings))
 	}
 	if signedIn {
-		if err := store.SignInUsage(h.d.acctDB, store.UsagePerson{Issuer: "https://id.example", Subject: "ada", SignedIn: h.clock.Now()}); err != nil {
-			t.Fatal(err)
-		}
+		signInFor(t, h.d, "acme", usageOrg(), "ada")
 	}
 	h.d.checkUsage()
 	repo := filepath.Join(h.ph, "proj")
@@ -77,7 +76,7 @@ func usageSettings(t *testing.T) (*configv1.Usage, *usageHarness) {
 	t.Helper()
 	u := &usageHarness{harness: &harness{t: t}, port: freePort(t)}
 	enabled, port := true, int32(u.port)
-	return &configv1.Usage{Enabled: &enabled, ReceiverPort: &port, Services: []string{"claude"}}, u
+	return &configv1.Usage{Enabled: &enabled, ReceiverPort: &port, Orgs: map[string]*configv1.UsageOrg{"acme": usageOrg("claude")}}, u
 }
 
 func TestAStartOnCoreReportsUntilItEnds(t *testing.T) {
@@ -146,7 +145,7 @@ func TestAStartIsAsItWasWithoutReporting(t *testing.T) {
 	off.Enabled = nil
 	nobody, _ := usageSettings(t)
 	other, _ := usageSettings(t)
-	other.Services = []string{"codex"}
+	other.Orgs = map[string]*configv1.UsageOrg{"acme": usageOrg("codex")}
 	for name, c := range map[string]struct {
 		settings *configv1.Usage
 		signedIn bool

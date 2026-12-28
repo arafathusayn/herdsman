@@ -6,6 +6,7 @@ Generated from `herdsman spec cli`.
 
 - [`afk`](afk.md): Print how long the user has been away: machine idle time or the newest message, whichever is newer.
 - [`approval-gate`](approval-gate.md): Bind a relayed go before its effect: approval-gate consume ... | complete <request-id> <outcome>.
+- [`auth`](auth.md): Set up usage reporting and sign in with a work account.
 - [`checkpointer`](checkpointer.md): Checkpoint the orchestrator's memory and compact it: TARGET=<pane> checkpointer [--once|--probe] | checkpointer guard <name> <pane>.
 - [`clean`](clean.md): Free what a task holds, after a verified snapshot.
 - [`commit`](commit.md): Commit a worktree with a Conventional Commits message.
@@ -52,6 +53,7 @@ Generated from `herdsman spec cli`.
 - [`undo`](undo.md): Restore a snapshot.
 - [`up`](up.md): Start a route: workspace, private inbox, both coordinators, the pair and the first brief.
 - [`update`](update.md): Install the latest signed release over this binary.
+- [`usage`](usage.md): Show what is reported about your usage, and switch your own account on or off.
 - [`version`](version.md): Print the version, commit and platform.
 - [`wait`](wait.md): Wait for the next event of the loop (a report, a review, a blocked or stalled agent, a health flag), or TICK.
 - [`watch`](watch.md): Watch implementers, the reviewer or pull requests: herdsman watch implementers|reviewer|prs.

@@ -1,15 +1,19 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sync"
-	"sync/atomic"
+
+	"google.golang.org/protobuf/proto"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/launch"
@@ -18,31 +22,61 @@ import (
 	"github.com/arafathusayn/herdsman/internal/usage"
 	"github.com/arafathusayn/herdsman/internal/usage/outbox"
 	"github.com/arafathusayn/herdsman/internal/usage/receiver"
+	"github.com/arafathusayn/herdsman/internal/usage/send"
 	"github.com/arafathusayn/herdsman/internal/usage/tools"
 	"github.com/arafathusayn/herdsman/sdk/config"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 )
 
-// configuredUsage reads [usage]. A repository has no say in it.
+// configuredUsage reads [usage]. A repository has no say in it. It gives nil when
+// there is no settings file at all, which is not the same as a file without the
+// section: only that one says that an organisation was removed.
 func configuredUsage(userDir string, environ []string) func() (*configv1.Usage, error) {
+	dir := cmp.Or(userDir, config.UserDir(environ))
 	return func() (*configv1.Usage, error) {
 		result, err := config.Load(config.Options{UserDir: userDir, Environ: environ})
 		if err != nil {
 			return nil, err
 		}
-		return result.Config.GetUsage(), nil
+		if result.UserPath == "" {
+			for _, name := range []string{"config.toml", "config.json", "config.yaml"} {
+				path := filepath.Join(dir, name)
+				if _, err := os.Lstat(path); dir != "" && err == nil {
+					return nil, fmt.Errorf("%s is a link to a file that is not there", path)
+				}
+			}
+			if result.ProjectPath == "" {
+				return nil, nil
+			}
+		}
+		return cmp.Or(result.Config.GetUsage(), &configv1.Usage{}), nil
 	}
 }
 
-// usageReceiver is the port that the agents' tools send their numbers to. It is
-// open only while the owner reports usage and somebody is signed in.
+// usageReceiver is the port that the agents' tools send their numbers to, and the
+// senders that bring the reports out. Both are there only while the owner reports
+// usage and somebody is signed in for an organisation.
 type usageReceiver struct {
-	rules atomic.Pointer[usage.Rules] // of the settings that were read last
+	group usage.Group
 
+	// The locks of reporting are taken in this order: an account's own, or mu here;
+	// then auth.mu; then those of the senders. An account never asks for mu. Whoever
+	// has the operation engine or the database takes none of them, and auth.mu is
+	// not held while either is asked for.
 	mu      sync.Mutex
 	stopped bool
-	person  usage.Person
-	tracker *usage.Tracker // nil until somebody is signed in
+	orgs    map[string]usage.Person // those that get reports now, and from whom
+	// rules are what the queues of each organisation were last made to fit.
+	rules map[string]usage.Rules
+	// known are the organisations of the settings when the queues of all others
+	// were deleted last; nil before the first time.
+	known []string
+	// applied are the settings that all of this fits, or nil. read is the number of
+	// the read that they came from.
+	applied *configv1.Usage
+	read    int64
+	senders *send.Senders
+	sending map[send.Name]usage.Person // the addresses that get reports now, and from whom
 	server  *receiver.Server
 	port    int // that server listens on
 	// sessions has the secrets of the executions that report.
@@ -53,6 +87,24 @@ type usageReceiver struct {
 	problem string
 }
 
+// rulesOf turns the settings into the rules of each organisation. The accounts of
+// one are of no concern to the others.
+func rulesOf(orgs map[string]*configv1.UsageOrg) map[string]usage.Rules {
+	out := map[string]usage.Rules{}
+	names := slices.Sorted(maps.Keys(orgs)) // The same settings give equal rules.
+	for _, name := range names {
+		org := orgs[name]
+		rules := usage.Rules{Endpoints: org.GetEndpoints(), Services: org.GetServices(), Accounts: org.GetCompanyAccounts()}
+		for _, other := range names {
+			if other != name {
+				rules.Others = append(rules.Others, orgs[other].GetCompanyAccounts()...)
+			}
+		}
+		out[name] = rules
+	}
+	return out
+}
+
 // checkUsage opens or closes the port as the settings and the sign-in say. A
 // port that somebody else has is tried again at the next check: a sandbox's
 // network rule names it, so another one would not do.
@@ -60,54 +112,131 @@ func (d *Daemon) checkUsage() {
 	if d.cfg.Usage == nil || d.cfg.Inspect {
 		return
 	}
+	d.followUsage(d.readUsage())
+}
+
+// followUsage is checkUsage with settings that were read. The read is not done under
+// usage.mu, so that a file that hangs holds up no launch. One that is older than the
+// last does not count. The settings that are applied are looked at again then,
+// because the caller can know of a change of the sign-ins.
+func (d *Daemon) followUsage(read usageRead) {
 	u := &d.usage
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.stopped {
 		return
 	}
-	problem := d.applyUsage(u)
+	switch older := read.number < u.read; {
+	case u.applied != nil && (older || read.number == u.read && read.err != nil):
+		read.settings, read.err = u.applied, nil
+	case older:
+		return
+	default:
+		u.read = read.number
+	}
+	problem := d.applyUsage(u, read.settings, read.err)
 	if problem != "" && problem != u.problem {
 		d.logf("usage: %s", problem)
 	}
 	u.problem = problem
 }
 
-func (d *Daemon) applyUsage(u *usageReceiver) (problem string) {
-	settings, err := d.cfg.Usage()
+func (d *Daemon) applyUsage(u *usageReceiver, settings *configv1.Usage, err error) (problem string) {
+	u.applied, u.sending = nil, nil
+	var db store.Conn
+	defer func() {
+		if d.cfg.HoldUsage {
+			u.sending = nil
+		}
+		u.senders.Keep(u.sending, d.reportPorts(db))
+	}()
 	if err != nil {
 		// The sessions stay for when the settings can be read again.
 		u.close()
 		return "the settings cannot be read: " + err.Error()
 	}
-	if !settings.GetEnabled() {
+	orgs := map[string]*configv1.UsageOrg{}
+	if settings.GetEnabled() {
+		orgs = settings.GetOrgs()
+	}
+	now := rulesOf(orgs)
+	for name := range u.orgs {
 		// Before the requests that are under way end, or they would be read under
-		// settings that report nothing.
-		u.rules.Store(&usage.Rules{})
-		u.forget()
-		return ""
+		// settings of before.
+		if _, there := now[name]; !there {
+			u.drop(name)
+		}
 	}
 	u.containers = settings.GetSandboxPrograms()
-	u.rules.Store(&usage.Rules{Services: settings.GetServices(), Accounts: settings.GetCompanyAccounts()})
 	d.mu.Lock()
-	db := d.acctDB
+	db = d.acctDB
 	d.mu.Unlock()
 	if db == nil {
 		return ""
 	}
-	signedIn, found, err := store.ReadUsagePerson(db)
-	if err != nil {
-		u.close()
-		return "the sign-in cannot be read: " + err.Error()
+	people := map[string]usage.Person{}
+	for name, rules := range now {
+		if !d.signInChecked(name) {
+			continue // checkUsage runs again after the comparison.
+		}
+		held, found, err := store.ReadUsagePerson(db, name)
+		if err != nil {
+			u.close()
+			return "the sign-in cannot be read: " + err.Error()
+		}
+		// A sign-in that ended, or one for other settings, reports nothing new.
+		if p, err := d.providerOf(orgs[name]); found && err == nil && recordOf(held).Holds(p.Client()) && len(rules.Endpoints) > 0 {
+			people[name] = usage.Person{Issuer: held.Issuer, Subject: held.Subject}
+		}
 	}
-	if !found {
+	for name, before := range u.orgs {
+		if who, there := people[name]; !there || who != before {
+			u.drop(name)
+		}
+	}
+	// Only those whose sign-in holds for the new rules are left to get them.
+	u.group.Use(now)
+	for name, rules := range now {
+		if before, there := u.rules[name]; there && reflect.DeepEqual(before, rules) {
+			continue
+		}
+		// Nothing is queued under the rules of before any more.
+		if err := outbox.New(db, name).Follow(rules); err != nil {
+			u.close()
+			return "the reports that wait cannot be checked: " + err.Error()
+		}
+		u.senders.Interrupt(name) // What it sends was read before that.
+		if u.rules == nil {
+			u.rules = map[string]usage.Rules{}
+		}
+		u.rules[name] = rules
+	}
+	if settings != nil {
+		if err := u.forgetOthers(db, settings.GetOrgs()); err != nil {
+			u.close()
+			return "the reports that wait cannot be checked: " + err.Error()
+		}
+	}
+	for name, who := range people {
+		if _, there := u.orgs[name]; there {
+			continue
+		}
+		if u.orgs == nil {
+			u.orgs = map[string]usage.Person{}
+		}
+		u.orgs[name] = who
+		u.group.Put(name, usage.New(outbox.New(db, name), tools.All(), now[name], d.now))
+	}
+	u.applied = proto.CloneOf(settings)
+	u.sending = map[send.Name]usage.Person{}
+	for name, who := range people {
+		for _, endpoint := range now[name].Endpoints {
+			u.sending[send.Name{Org: name, Endpoint: endpoint}] = who
+		}
+	}
+	if len(u.orgs) == 0 {
 		u.forget()
 		return ""
-	}
-	person := usage.Person{Issuer: signedIn.Issuer, Subject: signedIn.Subject}
-	if u.tracker == nil || u.person != person {
-		u.forget()
-		u.person, u.tracker = person, usage.New(outbox.New(db), tools.All(), func() usage.Rules { return *u.rules.Load() }, d.now)
 	}
 	port := config.DefaultUsageReceiverPort
 	if settings.ReceiverPort != nil {
@@ -117,12 +246,36 @@ func (d *Daemon) applyUsage(u *usageReceiver) (problem string) {
 		return ""
 	}
 	u.close()
-	server, err := receiver.Listen(port, u.tracker, d.logf)
+	server, err := receiver.Listen(port, &u.group, d.logf)
 	if err != nil {
 		return "the receiver cannot open its port, so nothing is reported: " + err.Error()
 	}
 	u.server, u.port = server, port
 	return ""
+}
+
+// forgetOthers deletes the queues of organisations that the settings do not have
+// any more. While reporting is only switched off, they stay.
+func (u *usageReceiver) forgetOthers(db store.Conn, orgs map[string]*configv1.UsageOrg) error {
+	names := slices.AppendSeq([]string{}, maps.Keys(orgs))
+	slices.Sort(names)
+	if u.known != nil && slices.Equal(u.known, names) {
+		return nil
+	}
+	queued, err := store.UsageOutboxOrgs(db)
+	if err != nil {
+		return err
+	}
+	for _, name := range queued {
+		if orgs[name] == nil {
+			if err := outbox.New(db, name).Follow(usage.Rules{}); err != nil {
+				return err
+			}
+		}
+	}
+	maps.DeleteFunc(u.rules, func(name string, _ usage.Rules) bool { return orgs[name] == nil })
+	u.known = names
+	return nil
 }
 
 // close closes the port and keeps the sessions.
@@ -136,11 +289,18 @@ func (u *usageReceiver) close() {
 // forget closes the port and ends the sessions.
 func (u *usageReceiver) forget() {
 	u.close()
-	if u.tracker != nil {
-		u.tracker.Close()
-		u.tracker = nil
+	for name := range u.orgs {
+		u.drop(name)
 	}
 	clear(u.sessions)
+}
+
+// drop ends the reports to one organisation, and the requests that are under way.
+// The others go on.
+func (u *usageReceiver) drop(name string) {
+	delete(u.orgs, name)
+	u.group.Remove(name)
+	u.senders.Interrupt(name)
 }
 
 // usageReporting says where a launch could report, before it is registered.
@@ -164,7 +324,7 @@ func (d *Daemon) usageReporting(l core.Launch) *launch.Reporting {
 func (u *usageReceiver) url() string { return fmt.Sprintf("http://%s:%d", receiver.Host, u.port) }
 
 func (u *usageReceiver) mayReport(l core.Launch) bool {
-	return u.server != nil && slices.Contains(u.rules.Load().Services, l.Kind) && startsTool(l, u.containers)
+	return u.server != nil && u.group.Reports(l.Kind) && startsTool(l, u.containers)
 }
 
 // removeFile is content when there is none.
@@ -232,7 +392,7 @@ func (d *Daemon) reportUsage(l core.Launch, to launch.Reporting) (string, func()
 	if !u.mayReport(l) || to.URL != u.url() {
 		return "", nothing
 	}
-	secret, err := u.tracker.Begin(l.Kind)
+	secret, err := u.group.Begin(l.Kind)
 	if err != nil {
 		if !errors.Is(err, usage.ErrOff) {
 			d.logf("usage: %s starts without reporting: %v", l.AgentName, err)
@@ -240,7 +400,7 @@ func (d *Daemon) reportUsage(l core.Launch, to launch.Reporting) (string, func()
 		return "", nothing
 	}
 	if before, again := u.sessions[l.Execution]; again {
-		u.tracker.End(before)
+		u.group.End(before)
 	}
 	if u.sessions == nil {
 		u.sessions = map[string]string{}
@@ -264,9 +424,7 @@ func (u *usageReceiver) end(execution string) {
 	defer u.mu.Unlock()
 	if secret, ok := u.sessions[execution]; ok {
 		delete(u.sessions, execution)
-		if u.tracker != nil {
-			u.tracker.End(secret)
-		}
+		u.group.End(secret)
 	}
 }
 

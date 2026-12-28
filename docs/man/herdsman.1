@@ -24,6 +24,7 @@ Commands:
            the QR code opens the hosted app.
   afk      Print how long the user has been away: machine idle time or the newest message, whichever is newer.
   approval-gate Bind a relayed go before its effect: approval-gate consume ... | complete <request-id> <outcome>.
+  auth     Set up usage reporting and sign in with a work account.
   checkpointer Checkpoint the orchestrator's memory and compact it: TARGET=<pane> checkpointer [--once|--probe] | checkpointer guard <name> <pane>.
   clean    Free what a task holds, after a verified snapshot.
   commit   Commit a worktree with a Conventional Commits message.
@@ -69,6 +70,7 @@ Commands:
   undo     Restore a snapshot.
   up       Start a route: workspace, private inbox, both coordinators, the pair and the first brief.
   update   Install the latest signed release over this binary.
+  usage    Show what is reported about your usage, and switch your own account on or off.
   wait     Wait for the next event of the loop (a report, a review, a blocked or stalled agent, a health flag), or TICK.
   watch    Watch implementers, the reviewer or pull requests: herdsman watch implementers|reviewer|prs.
   version  Print the version.
@@ -77,6 +79,7 @@ Commands:
 .SH SEE ALSO
 .BR herdsman-afk (1),
 .BR herdsman-approval-gate (1),
+.BR herdsman-auth (1),
 .BR herdsman-checkpointer (1),
 .BR herdsman-clean (1),
 .BR herdsman-commit (1),
@@ -123,6 +126,7 @@ Commands:
 .BR herdsman-undo (1),
 .BR herdsman-up (1),
 .BR herdsman-update (1),
+.BR herdsman-usage (1),
 .BR herdsman-version (1),
 .BR herdsman-wait (1),
 .BR herdsman-watch (1),

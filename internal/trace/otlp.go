@@ -1,74 +1,47 @@
 package trace
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"strconv"
-	"strings"
-	"time"
+
+	"github.com/arafathusayn/herdsman/internal/otlp"
 )
 
 const (
-	otlpPath     = "/v1/traces"
-	otlpBatch    = 512
-	otlpTimeout  = 30 * time.Second
-	otlpMaxReply = 1 << 20
+	otlpPath  = "/v1/traces"
+	otlpBatch = 512
 
 	statusOK     = 1
 	statusError  = 2
 	spanInternal = 1
 )
 
-type otlpValue struct {
-	StringValue *string `json:"stringValue,omitempty"`
-	IntValue    *string `json:"intValue,omitempty"`
-	BoolValue   *bool   `json:"boolValue,omitempty"`
-}
-
-type otlpAttribute struct {
-	Key   string    `json:"key"`
-	Value otlpValue `json:"value"`
-}
-
 type otlpStatus struct {
 	Code int `json:"code,omitempty"`
 }
 
 type otlpSpan struct {
-	TraceID      string          `json:"traceId"`
-	SpanID       string          `json:"spanId"`
-	ParentSpanID string          `json:"parentSpanId,omitempty"`
-	Name         string          `json:"name"`
-	Kind         int             `json:"kind"`
-	Start        string          `json:"startTimeUnixNano"`
-	End          string          `json:"endTimeUnixNano"`
-	Attributes   []otlpAttribute `json:"attributes"`
-	Status       otlpStatus      `json:"status"`
-}
-
-type otlpScope struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
+	TraceID      string           `json:"traceId"`
+	SpanID       string           `json:"spanId"`
+	ParentSpanID string           `json:"parentSpanId,omitempty"`
+	Name         string           `json:"name"`
+	Kind         int              `json:"kind"`
+	Start        string           `json:"startTimeUnixNano"`
+	End          string           `json:"endTimeUnixNano"`
+	Attributes   []otlp.Attribute `json:"attributes"`
+	Status       otlpStatus       `json:"status"`
 }
 
 type otlpScopeSpans struct {
-	Scope otlpScope  `json:"scope"`
+	Scope otlp.Scope `json:"scope"`
 	Spans []otlpSpan `json:"spans"`
 }
 
-type otlpResource struct {
-	Attributes []otlpAttribute `json:"attributes"`
-}
-
 type otlpResourceSpans struct {
-	Resource   otlpResource     `json:"resource"`
+	Resource   otlp.Resource    `json:"resource"`
 	ScopeSpans []otlpScopeSpans `json:"scopeSpans"`
 }
 
@@ -86,35 +59,26 @@ type otlpReply struct {
 	} `json:"partialSuccess"`
 }
 
-func textAttribute(key, value string) otlpAttribute {
-	return otlpAttribute{Key: key, Value: otlpValue{StringValue: &value}}
-}
-
-func intAttribute(key string, value int64) otlpAttribute {
-	text := strconv.FormatInt(value, 10)
-	return otlpAttribute{Key: key, Value: otlpValue{IntValue: &text}}
-}
-
 func toOTLP(span Span) otlpSpan {
-	attributes := []otlpAttribute{textAttribute("herdsman.kind", span.Kind)}
+	attributes := []otlp.Attribute{otlp.Text("herdsman.kind", span.Kind)}
 	if span.Task != "" {
-		attributes = append(attributes, textAttribute("herdsman.task", span.Task))
+		attributes = append(attributes, otlp.Text("herdsman.task", span.Task))
 	}
 	if span.Args != "" {
-		attributes = append(attributes, textAttribute("herdsman.args", span.Args))
+		attributes = append(attributes, otlp.Text("herdsman.args", span.Args))
 	}
 	if span.Tokens != nil {
-		attributes = append(attributes, intAttribute("herdsman.tokens", *span.Tokens))
+		attributes = append(attributes, otlp.Int("herdsman.tokens", *span.Tokens))
 	}
 	if span.CostMicros != nil {
-		attributes = append(attributes, intAttribute("herdsman.cost_micros", *span.CostMicros))
+		attributes = append(attributes, otlp.Int("herdsman.cost_micros", *span.CostMicros))
 	}
 	if span.StartApproximate {
-		attributes = append(attributes, otlpAttribute{Key: "herdsman.start_approximate", Value: otlpValue{BoolValue: &span.StartApproximate}})
+		attributes = append(attributes, otlp.Bool("herdsman.start_approximate", span.StartApproximate))
 	}
 	var status otlpStatus
 	if span.Exit != nil {
-		attributes = append(attributes, intAttribute("herdsman.exit", int64(*span.Exit)))
+		attributes = append(attributes, otlp.Int("herdsman.exit", int64(*span.Exit)))
 		status.Code = statusOK
 		if *span.Exit != 0 {
 			status.Code = statusError
@@ -128,36 +92,14 @@ func toOTLP(span Span) otlpSpan {
 	}
 }
 
-// otlpURL makes the address to post to: the base address of a collector, or
-// the full traces path. Plain HTTP is for this machine only, since spans name
-// commands and tasks, and credentials in the address are refused so that they
-// never reach a log. For the same reason no error repeats the address.
+// otlpURL makes the address to post to. Spans name commands and tasks, so plain
+// HTTP is for this machine only.
 func otlpURL(endpoint string) (string, error) {
-	parsed, err := url.Parse(endpoint)
+	target, err := otlp.URL(endpoint, otlpPath)
 	if err != nil {
-		return "", errors.New("trace: otlp endpoint is not a valid address")
+		return "", fmt.Errorf("trace: %w", err)
 	}
-	if parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-		return "", errors.New("trace: otlp endpoint must be an http or https address")
-	}
-	if parsed.User != nil {
-		return "", errors.New("trace: otlp endpoint must not hold credentials")
-	}
-	if parsed.Scheme == "http" && !loopback(parsed.Hostname()) {
-		return "", errors.New("trace: otlp endpoint: plain http is only for this machine; use https")
-	}
-	if !strings.HasSuffix(parsed.Path, otlpPath) {
-		parsed.Path = strings.TrimRight(parsed.Path, "/") + otlpPath
-	}
-	return parsed.String(), nil
-}
-
-func loopback(host string) bool {
-	if host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	return target, nil
 }
 
 // ExportOTLP posts the trace as OTLP over HTTP with JSON bodies, in batches. A
@@ -167,10 +109,8 @@ func ExportOTLP(ctx context.Context, endpoint string, trace Trace) error {
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: otlpTimeout, CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}}
-	resource := otlpResource{Attributes: []otlpAttribute{textAttribute("service.name", "herdsman"), textAttribute("herdsman.route", trace.Route)}}
+	client := otlp.NewClient(nil)
+	resource := otlp.Resource{Attributes: []otlp.Attribute{otlp.Text("service.name", "herdsman"), otlp.Text("herdsman.route", trace.Route)}}
 	for start := 0; start < len(trace.Spans); start += otlpBatch {
 		batch := make([]otlpSpan, 0, otlpBatch)
 		for _, span := range trace.Spans[start:min(start+otlpBatch, len(trace.Spans))] {
@@ -178,7 +118,7 @@ func ExportOTLP(ctx context.Context, endpoint string, trace Trace) error {
 		}
 		request := otlpRequest{ResourceSpans: []otlpResourceSpans{{
 			Resource:   resource,
-			ScopeSpans: []otlpScopeSpans{{Scope: otlpScope{Name: "herdsman", Version: SchemaVersion}, Spans: batch}},
+			ScopeSpans: []otlpScopeSpans{{Scope: otlp.Scope{Name: "herdsman", Version: SchemaVersion}, Spans: batch}},
 		}}}
 		if err := postOTLP(ctx, client, target, request); err != nil {
 			return fmt.Errorf("trace: otlp: after %d of %d spans: %w", start, len(trace.Spans), err)
@@ -190,29 +130,15 @@ func ExportOTLP(ctx context.Context, endpoint string, trace Trace) error {
 func postOTLP(ctx context.Context, client *http.Client, target string, payload otlpRequest) error {
 	// The payload holds only strings, integers and booleans, which always encode.
 	body, _ := json.Marshal(payload)
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
+	reply, err := otlp.Post(ctx, client, target, nil, body)
 	if err != nil {
 		return err
 	}
-	request.Header.Set("Content-Type", "application/json")
-	response, err := client.Do(request)
-	if err != nil {
-		// The client's error repeats the address, whose query may hold a token.
-		if failed, ok := errors.AsType[*url.Error](err); ok {
-			return failed.Err
-		}
-		return err
-	}
-	defer response.Body.Close()
-	reply, err := io.ReadAll(io.LimitReader(response.Body, otlpMaxReply))
-	if err != nil {
-		return err
-	}
-	if response.StatusCode < 200 || response.StatusCode > 299 {
-		return fmt.Errorf("collector answered %d", response.StatusCode)
+	if !reply.OK() {
+		return fmt.Errorf("collector answered %d", reply.Status)
 	}
 	var parsed otlpReply
-	if json.Unmarshal(reply, &parsed) != nil {
+	if json.Unmarshal(reply.Body, &parsed) != nil {
 		return nil // A success need not carry a body, or a JSON one.
 	}
 	if rejected := parsed.PartialSuccess.RejectedSpans.String(); rejected != "" && rejected != "0" {

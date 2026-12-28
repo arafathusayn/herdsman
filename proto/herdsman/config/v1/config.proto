@@ -407,7 +407,7 @@ enum VolumePolicy {
   VOLUME_POLICY_ON_TEARDOWN = 3;
 }
 
-// Usage reports to an organisation who uses herdsman and how much of a
+// Usage reports to organisations who uses herdsman and how much of a
 // subscription's limits is used. It is off unless set, and nothing is sent
 // yet. The section is strict: an unknown key stops the command. It counts only in
 // the user's own file, or in a file outside every checkout that -c or
@@ -416,34 +416,43 @@ enum VolumePolicy {
 message Usage {
   // Whether usage is reported. Unset means off.
   optional bool enabled = 1;
-  // The OTLP over HTTP base address that receives the reports: https, or http on
-  // this machine.
-  optional string endpoint = 2;
+  // Launch programs that run the agent in a container.
+  repeated string sandbox_programs = 2;
+  // The port on this machine that receives the numbers of the agents' tools, 1024
+  // to 65535. The default is 14318.
+  optional int32 receiver_port = 3;
+  // The organisations that get reports, each under a name of small letters,
+  // digits and dashes. Each has a sign-in of its own, and gets nothing of the
+  // accounts of another one.
+  map<string, UsageOrg> orgs = 4;
+}
+
+// UsageOrg is one organisation that gets reports.
+message UsageOrg {
+  // The OTLP over HTTP base addresses that receive the reports: https, or http on
+  // this machine. Each one gets every report, and the sign-in token that comes
+  // with it.
+  repeated string endpoints = 1;
   // The services whose use is reported: "claude", "codex" and "antigravity".
   // None unless listed.
   // A session of theirs that herdsman starts on herdr-core sends its numbers to
   // the receiver on this machine. Codex has one place for its metrics, so OpenAI
   // gets none from such a session. One that already has telemetry settings of its
   // own keeps them and does not report.
-  repeated string services = 3;
+  repeated string services = 2;
   // The accounts that belong to the organisation, as "claude:<organisation id>".
-  // Any other account counts as personal.
-  repeated string company_accounts = 4;
-  // Launch programs that run the agent in a container.
-  repeated string sandbox_programs = 5;
-  // The port on this machine that receives the numbers of the agents' tools, 1024
-  // to 65535. The default is 14318.
-  optional int32 receiver_port = 6;
+  // An account of no organisation counts as personal.
+  repeated string company_accounts = 3;
   // The address of the OpenID Connect provider that people sign in with: https,
   // or http on this machine.
-  optional string issuer = 7;
+  optional string issuer = 4;
   // The id of herdsman's client at that provider. It is not a secret.
-  optional string client_id = 8;
+  optional string client_id = 5;
   // The https address of the notice to staff.
-  optional string notice_url = 9;
+  optional string notice_url = 6;
   // Claims that an identity must have with exactly these values, such as hd for
   // the domain of a Google Workspace.
-  map<string, string> required_claims = 10;
+  map<string, string> required_claims = 7;
 }
 
 // Worktree controls where task worktrees live.

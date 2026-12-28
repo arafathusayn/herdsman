@@ -18,10 +18,12 @@ import (
 	"github.com/arafathusayn/herdsman/internal/automations"
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/herdr"
+	"github.com/arafathusayn/herdsman/internal/identity"
 	"github.com/arafathusayn/herdsman/internal/notice"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/routename"
+	"github.com/arafathusayn/herdsman/internal/usage/send"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 )
 
@@ -52,6 +54,8 @@ type Config struct {
 	Crash func(point string)
 	// Keychain stores keychain credentials (nil: the macOS security tool).
 	Keychain Keychain
+	// Secrets keeps the sign-in of usage reporting (nil: the system's keychain).
+	Secrets identity.Secrets
 	// Procs lists the user's processes for the adoption drain (nil: the
 	// system's).
 	Procs func() ([]Proc, error)
@@ -81,6 +85,10 @@ type Config struct {
 	RetentionPolicy func() (ops.Retention, error)
 	// Usage reads the [usage] settings at each use. Nil reports nothing.
 	Usage func() (*configv1.Usage, error)
+	// UsageClock is what the senders of the reports wait by (nil: the system's).
+	UsageClock send.Clock
+	// HoldUsage leaves the reports where they wait, for tests that look at them.
+	HoldUsage bool
 	// Core configures the herdr-core backend (zero: the user's own).
 	Core CoreConfig
 	// Notice tunes the notice service and its worker socket (zero: the
@@ -137,6 +145,13 @@ type Daemon struct {
 	notices *notice.Service // the notices of herdr-core executions
 	worker  *workerServer   // the worker socket, which serves only notices
 	usage   usageReceiver   // the port that the agents' tools report their use to
+	auth    signIns
+	// usageSettings reads [usage] for both.
+	usageSettings     settingsReader[*configv1.Usage]
+	retentionSettings settingsReader[ops.Retention]
+	// readProc gives one row of the process table (default: that of the system).
+	// Tests replace it.
+	readProc func(int) (procFacts, error)
 
 	hub  *eventHub     // the topics the event stream and long poll read
 	view *registryView // publishes the routes into hub
@@ -175,9 +190,13 @@ func New(cfg Config) *Daemon {
 	if cfg.DrainWait == 0 {
 		cfg.DrainWait = 60 * time.Second
 	}
+	if cfg.UsageClock == nil {
+		cfg.UsageClock = send.SystemClock{}
+	}
 	hub := newEventHub()
 	d := &Daemon{hub: hub, view: newRegistryView(hub), callers: route.NewCallers(), cfg: cfg, routes: map[string]*Route{}, held: map[string]string{}, credIndex: map[string]credRef{},
 		streams: map[string]int{}, sem: make(chan struct{}, 32), done: make(chan struct{})}
+	d.usage.senders = send.New(context.Background(), cfg.UsageClock, d.logf)
 	if sink, ok := cfg.Sink.(*AutomationSink); ok {
 		sink.pauseOnCore(d.routeOnCore, d.pauseRoute)
 		sink.orchestrator = d.orchestratorOf
@@ -457,6 +476,7 @@ func (d *Daemon) Start() (err error) {
 		return err
 	}
 	d.sweepUsageFiles()
+	d.tidySignIns()
 	d.checkUsage()
 	return nil
 }
@@ -508,7 +528,10 @@ func (d *Daemon) unwindStart() {
 		_ = d.worker.ln.Close()
 		d.worker = nil
 	}
+	d.usageSettings.close()
 	d.stopCore()
+	d.stopReports()
+	d.stopAuth()
 	d.usage.stop()
 	d.closeOps()
 	d.closeStateLock()
@@ -575,7 +598,10 @@ func (d *Daemon) Stop(reason string) {
 			cancel()
 		}
 		_ = os.Remove(SocketPath(d.cfg.PrivateHome))
+		d.usageSettings.close()
 		d.stopCore()
+		d.stopReports()
+		d.stopAuth()
 		d.usage.stop()
 		d.closeOps()
 		d.closeStateLock()
@@ -699,6 +725,7 @@ func (d *Daemon) scheduler(ctx context.Context) {
 		case <-t.C:
 		}
 		d.touchHeartbeat()
+		d.tidySignIns()
 		d.checkUsage()
 		if s := exeStamp(d.cfg.Executable); stamp != "" && s != stamp {
 			d.logf("the executable changed; stopping for the supervisor to start the new binary")

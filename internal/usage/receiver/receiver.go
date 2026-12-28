@@ -47,6 +47,7 @@ const (
 
 // Server is a receiver that listens.
 type Server struct {
+	ln      net.Listener
 	srv     *http.Server
 	port    int
 	cancel  context.CancelFunc
@@ -75,7 +76,7 @@ func Listen(port int, sink Sink, logf func(format string, args ...any)) (*Server
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Server{port: ln.Addr().(*net.TCPAddr).Port, cancel: cancel}
+	s := &Server{ln: ln, port: ln.Addr().(*net.TCPAddr).Port, cancel: cancel}
 	answer := Handler(sink, logf)
 	s.srv = &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -108,6 +109,7 @@ func (s *Server) Close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	err := s.srv.Shutdown(ctx)
+	_ = s.ln.Close() // Shutdown leaves it open when Serve has not begun yet.
 	s.cancel()
 	s.mu.Lock()
 	s.closed = true

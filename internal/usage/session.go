@@ -42,8 +42,14 @@ type session struct {
 	horizon   time.Time            // intervals up to here are no longer all remembered
 	outputs   map[string]int64     // the output of each conversation that shows its calls
 
+	// companies has every account that was an organisation's at any time of this
+	// session, as "service:account". None of them becomes personal in it.
+	companies map[string]bool
+
+	series string // of the consent that the days are under; empty for none
 	days   map[string]*day
 	part   int             // goes up when days are forgotten, for the ids of events
+	again  map[string]int  // the same for one date
 	missed map[string]bool // the dates of which some use did not reach the days
 }
 
@@ -66,6 +72,7 @@ type labelled struct {
 
 type day struct {
 	counts  map[Kind]int64
+	about   map[string]bool // the accounts in the counts
 	plan    string
 	last    time.Time
 	missed  bool
@@ -74,6 +81,7 @@ type day struct {
 
 // use is a number that counts, with what was missed before it.
 type use struct {
+	about  string // the account; empty when the tool names none
 	kind   Kind
 	count  int64
 	plan   string
@@ -85,7 +93,30 @@ func newSession(service, id string, tool Tool, now time.Time) *session {
 	return &session{
 		service: service, tool: tool, id: id, started: now,
 		accounts: map[string]account{}, held: map[string]map[string]held{}, ready: map[string]labelled{},
-		counters: map[string]Number{}, intervals: map[string]time.Time{}, outputs: map[string]int64{}, days: map[string]*day{}, missed: map[string]bool{},
+		counters: map[string]Number{}, intervals: map[string]time.Time{}, outputs: map[string]int64{}, days: map[string]*day{}, missed: map[string]bool{}, again: map[string]int{},
+		companies: map[string]bool{},
+	}
+}
+
+// follow makes what the session holds fit the rules. What waits for the outbox
+// can be about an account that has another owner now.
+func (s *session) follow(rules Rules) {
+	for _, account := range slices.Concat(rules.Accounts, rules.Others) {
+		s.companies[account] = true
+	}
+	if !rules.reports(s.service) {
+		// It can be reported again before the session's next message.
+		s.forgetDays()
+		clear(s.ready)
+		clear(s.held)
+	}
+	maps.DeleteFunc(s.ready, func(_ string, l labelled) bool { return !rules.Allow(l.event.About) })
+	for date, d := range s.days {
+		if !rules.Allow(slices.Collect(maps.Keys(d.about))) {
+			delete(s.days, date) // The accounts of a total cannot be told apart.
+			s.missed[date] = true
+			s.again[date]++
+		}
 	}
 }
 
@@ -96,14 +127,19 @@ func (s *session) read(report Report, rules Rules, now time.Time) []use {
 	s.hold(report, now)
 	personal := func(numbers []Number) (out []use) {
 		for _, n := range numbers {
-			if s.tool.NamesAccount() && (n.Account == "" || rules.company(s.service, n.Account)) {
-				continue
+			whose := ""
+			if s.tool.NamesAccount() {
+				account := s.service + ":" + n.Account
+				if n.Account == "" || s.companies[account] {
+					continue
+				}
+				whose = about(aboutPersonal, account)
 			}
 			at := n.End
 			if at.Before(s.started.Add(-time.Minute)) || at.After(now.Add(time.Minute)) {
 				at = now // the clock of the tool cannot be right
 			}
-			out = append(out, use{kind: n.Kind, count: n.Count, plan: n.Plan, at: at})
+			out = append(out, use{about: whose, kind: n.Kind, count: n.Count, plan: n.Plan, at: at})
 		}
 		return out
 	}
@@ -288,8 +324,15 @@ func (s *session) add(used []use) {
 		date := u.at.Format(time.DateOnly)
 		d := s.days[date]
 		if d == nil {
-			d = &day{counts: map[Kind]int64{}}
+			d = &day{counts: map[Kind]int64{}, about: map[string]bool{}}
 			s.days[date] = d
+		}
+		if u.about != "" && !d.about[u.about] {
+			if len(d.about) >= maxAccounts {
+				d.missed, d.waiting = true, true
+				continue // Nobody could tell later that it is in the total.
+			}
+			d.about[u.about] = true
 		}
 		d.counts[u.kind] += u.count
 		d.missed = d.missed || u.missed
@@ -306,6 +349,19 @@ func (s *session) add(used []use) {
 			delete(s.missed, date)
 		}
 	}
+}
+
+// under goes on with the consent of now. Totals of another one are not in it, even
+// when nothing came in while there was none.
+func (s *session) under(series string) {
+	switch {
+	case series == "":
+		s.forgetDays()
+	case s.series != "" && s.series != series:
+		clear(s.days)
+		s.part++
+	}
+	s.series = series
 }
 
 // forgetDays is for a person who does not track their own use. What was used
@@ -348,7 +404,9 @@ func (s *session) events() []Event {
 		for kind, count := range d.counts {
 			attributes["tokens."+string(kind)] = count
 		}
-		out = append(out, newEvent(EventTokens, d.last, attributes, s.person, s.service, s.id, date, fmt.Sprint(s.part)))
+		e := newEvent(EventTokens, d.last, attributes, s.person, s.service, s.id, date, fmt.Sprintf("%d.%d", s.part, s.again[date]))
+		e.About, e.Service, e.Personal = slices.Sorted(maps.Keys(d.about)), s.service, true
+		out = append(out, e)
 	}
 	return out
 }
@@ -382,7 +440,9 @@ func limitEvent(who Person, service, account, plan string, l Limit) Event {
 	}
 	// The hour, and not the moment, or a reading that does not change would be
 	// another event each time.
-	return newEvent(EventLimit, l.Observed.UTC().Truncate(time.Hour), attributes, who, service, digest("account", account), l.Name, l.Window.String(), reset, used, l.State)
+	e := newEvent(EventLimit, l.Observed.UTC().Truncate(time.Hour), attributes, who, service, digest("account", account), l.Name, l.Window.String(), reset, used, l.State)
+	e.About, e.Service = []string{about(aboutCompany, service+":"+account)}, service
+	return e
 }
 
 // newEvent names an event by the facts that make it one of its own.

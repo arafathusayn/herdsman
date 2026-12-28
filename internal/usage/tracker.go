@@ -12,12 +12,12 @@ import (
 type Tracker struct {
 	outbox Outbox
 	tools  map[string]Tool
-	rules  func() Rules
 	now    func() time.Time
 
 	// work is held for reading while something is on its way to the outbox, so
-	// that Close can wait for it.
+	// that Use and Close can wait for it.
 	work   sync.RWMutex
+	rules  Rules
 	closed bool
 
 	mu       sync.Mutex
@@ -25,8 +25,29 @@ type Tracker struct {
 }
 
 // New returns a tracker for these tools, by the name of their service.
-func New(outbox Outbox, tools map[string]Tool, rules func() Rules, now func() time.Time) *Tracker {
+func New(outbox Outbox, tools map[string]Tool, rules Rules, now func() time.Time) *Tracker {
 	return &Tracker{outbox: outbox, tools: tools, rules: rules, now: now, sessions: map[[sha256.Size]byte]*session{}}
+}
+
+// Reports says whether the owner's settings report a service.
+func (t *Tracker) Reports(service string) bool {
+	t.work.RLock()
+	defer t.work.RUnlock()
+	return t.rules.reports(service)
+}
+
+// Use changes the rules. A message that is under way goes to the outbox under
+// the rules of before, and after Use returns nothing does. What the sessions
+// still hold has to fit the new rules.
+func (t *Tracker) Use(rules Rules) {
+	t.work.Lock()
+	defer t.work.Unlock()
+	t.rules = rules
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, s := range t.sessions {
+		s.follow(rules)
+	}
 }
 
 // Begin starts to track a session. It returns the secret that its messages come
@@ -35,7 +56,7 @@ func (t *Tracker) Begin(service string) (secret string, err error) {
 	t.work.RLock()
 	defer t.work.RUnlock()
 	tool, ok := t.tools[service]
-	if t.closed || !ok || !t.rules().reports(service) {
+	if t.closed || !ok || !t.rules.reports(service) {
 		return "", ErrOff
 	}
 	random := make([]byte, 32)
@@ -45,8 +66,9 @@ func (t *Tracker) Begin(service string) (secret string, err error) {
 	secret = hex.EncodeToString(random)
 	now := t.now().UTC()
 	s := newSession(service, digest("session", secret), tool, now)
+	s.follow(t.rules)
 	signedIn := false
-	err = t.outbox.Deliver(service, func(who Person, _ bool) []Event {
+	err = t.outbox.Deliver(t.rules, service, func(who Person, _ string) []Event {
 		s.person, signedIn = who, true
 		day := now.Truncate(24 * time.Hour)
 		return []Event{newEvent(EventActive, day, nil, who, day.Format(time.DateOnly))}
@@ -107,8 +129,7 @@ func (t *Tracker) take(secret string, raw []byte, read func(Tool, []byte, time.T
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rules := t.rules() // the same ones for all of the message
-	if !rules.reports(s.service) {
+	if !t.rules.reports(s.service) {
 		t.End(secret)
 		return ErrUnknown
 	}
@@ -117,20 +138,19 @@ func (t *Tracker) take(secret string, raw []byte, read func(Tool, []byte, time.T
 	if err != nil {
 		return &BadMessageError{Err: err}
 	}
-	used := s.read(report, rules, now)
+	used := s.read(report, t.rules, now)
 	if len(used) == 0 && !s.waiting() {
 		return nil
 	}
 	asked, mine := false, false
-	err = t.outbox.Deliver(s.service, func(who Person, personal bool) []Event {
+	err = t.outbox.Deliver(t.rules, s.service, func(who Person, series string) []Event {
 		asked = true
 		if mine = who == s.person; !mine {
 			return nil
 		}
-		if personal {
+		s.under(series)
+		if series != "" {
 			s.add(used)
-		} else {
-			s.forgetDays()
 		}
 		return s.events()
 	})
