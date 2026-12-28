@@ -50,6 +50,7 @@ const (
 // What the status says of a start. There is no other text, and no path in one.
 const (
 	appLate      = "its settings for reporting were not ready in time"
+	appTaken     = "its pane was closed or taken while its settings were made"
 	appNoProcess = "its process in the pane cannot be told for certain"
 	appNoSession = "its reports could not begin"
 	appChanged   = "the usage settings or the sign-in changed while it started or ran; it is counted after a new start"
@@ -81,6 +82,7 @@ type appUsage struct {
 
 	mu   sync.Mutex
 	runs map[string]*appRun // by their id
+	over bool               // the daemon stopped, and all files are left alone
 }
 
 func (a *appUsage) init(d *Daemon) {
@@ -93,9 +95,10 @@ func (a *appUsage) init(d *Daemon) {
 type appRun struct {
 	id, service, url string
 	start            runtime.AgentStart
-	args             []string // what the tool starts with
-	number           uint64   // a later start has a higher one
-	why              string   // why it does not report; empty while it may
+	args             []string  // what the tool starts with
+	number           uint64    // a later start has a higher one
+	asked            time.Time // when the app was asked for it
+	why              string    // why it does not report; empty while it may
 
 	begun   bool                    // the look for its process is done
 	process runtime.ProcessEvidence // of that look; without a PID it is not known
@@ -142,6 +145,7 @@ func (a *appUsage) Prepare(ctx context.Context, s runtime.AgentStart) ([]string,
 	if run.service != "" {
 		run, reports = a.prepare(ctx, *run)
 	}
+	run.asked = a.d.now()
 	return run.args, func(_ context.Context, err error) {
 		a.background(func() { a.confirm(run, reports, err) })
 	}
@@ -170,6 +174,7 @@ func (a *appUsage) prepare(ctx context.Context, run appRun) (ready *appRun, repo
 	a.background(func() {
 		defer func() { <-a.preparing }()
 		reports := a.make(ctx, &run)
+		// Either the start has the run now, or it ends here.
 		select {
 		case made <- answer{&run, reports}:
 		case <-ctx.Done():
@@ -190,17 +195,30 @@ func (a *appUsage) make(ctx context.Context, run *appRun) (reports bool) {
 	if run.url, run.why, reports = a.d.usage.place(run.service, appProgram); !reports || run.why != "" {
 		return reports
 	}
-	if err := a.write(ctx, run); err != nil {
-		run.args, run.why = run.start.Args, attach.Reason(err.Error())
-		a.discard(run)
+	a.mu.Lock()
+	a.keep(run) // From here on whatever closes or takes the pane retires it.
+	a.mu.Unlock()
+	args, err := a.write(ctx, run)
+	if err == nil {
+		run.args = args
+		return true
+	}
+	a.discard(run)
+	switch run.retired = false; {
+	case errors.Is(err, errTaken):
+		run.why = appTaken
+	case errors.Is(err, usage.ErrOff):
+		run.why = appChanged
+	default:
+		run.why = attach.Reason(err.Error())
 	}
 	return true
 }
 
-func (a *appUsage) write(ctx context.Context, run *appRun) error {
+func (a *appUsage) write(ctx context.Context, run *appRun) ([]string, error) {
 	found, err := a.find(run.service, run.start.Cwd, []string{"HOME=" + a.d.cfg.Home})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	read := func(name string) ([]byte, error) {
 		if !filepath.IsAbs(name) {
@@ -211,20 +229,35 @@ func (a *appUsage) write(ctx context.Context, run *appRun) error {
 	to := attach.Target{URL: run.url, File: a.settings(run.id), SecretFile: a.secret(run.id)}
 	start, err := attach.Attach(run.service, attach.Start{Args: run.start.Args}, found, to, read)
 	if err = cmp.Or(err, ctx.Err()); err != nil {
-		return err // A late one makes nothing.
+		return nil, err // A late one makes nothing.
 	}
+	if err := errors.Join(os.MkdirAll(a.root(), 0o700), os.Mkdir(a.folder(run.id), 0o700)); err != nil {
+		return nil, err
+	}
+	if err := toolfiles.Write(to.File, start.Settings); err != nil {
+		return nil, err
+	}
+	return start.Args, a.publish(ctx, run)
+}
+
+var errTaken = errors.New("the pane was closed or taken")
+
+// publish makes the session of a start and its secret file in one step: whoever ends
+// a run comes before it, and nothing is made, or after it, and ends both.
+func (a *appUsage) publish(ctx context.Context, run *appRun) error {
 	a.mu.Lock()
-	a.keep(run) // A sweep leaves its folder alone.
-	a.mu.Unlock()
+	defer a.mu.Unlock()
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case run.retired:
+		return errTaken
+	}
 	secret, err := a.d.usage.reserve(run.id, run.service, run.start.Name)
 	if err != nil {
 		return err
 	}
-	if err := errors.Join(os.MkdirAll(a.root(), 0o700), os.Mkdir(a.folder(run.id), 0o700)); err != nil {
-		return err
-	}
-	run.args = start.Args
-	return errors.Join(toolfiles.Write(to.File, start.Settings), toolfiles.Write(to.SecretFile, []byte(secret+"\n")))
+	return toolfiles.Write(a.secret(run.id), []byte(secret+"\n"))
 }
 
 // keep remembers a start. The caller holds a.mu.
@@ -235,27 +268,51 @@ func (a *appUsage) keep(run *appRun) {
 	a.runs[run.id] = run
 }
 
+// drop ends a run and forgets it. No run is forgotten in another way. The caller
+// holds a.mu.
+func (a *appUsage) drop(run *appRun) {
+	a.revoke(run.id)
+	a.d.usage.uncounted.forget(run.id)
+	delete(a.runs, run.id)
+}
+
 // discard removes everything of a start whose tool does not have its settings.
 func (a *appUsage) discard(run *appRun) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.runs[run.id] != nil {
-		delete(a.runs, run.id)
-		a.d.usage.end(run.id)
+	if a.runs[run.id] != nil && !a.over {
+		a.drop(run)
 		_ = os.RemoveAll(a.folder(run.id))
 	}
 }
 
-// confirm ties a start to its process, and only then lets its session count. Nobody
-// waits for this.
+// settle ends the session of a start that is over, with its secret, unless it counts.
+// Then the status can say why.
+func (a *appUsage) settle(run *appRun) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.d.usage.settle(run.id) && !a.over {
+		_ = os.Remove(a.secret(run.id))
+	}
+	if a.runs[run.id] == run && run.why != "" && !run.retired {
+		a.d.usage.uncounted.note(run.id, run.service, run.start.Name, run.why)
+	}
+}
+
+// confirm follows up a start that the app has answered. Nobody waits for this.
 func (a *appUsage) confirm(run *appRun, reports bool, failed error) {
+	a.tie(run, reports, failed)
+	if reports {
+		a.settle(run) // whatever came
+	}
+}
+
+// tie looks for the process of a start, and only then lets its session count.
+func (a *appUsage) tie(run *appRun, reports bool, failed error) {
 	a.mu.Lock()
 	if failed != nil {
 		// The tool can still come. Its settings stay until a sweep finds it gone.
-		if a.runs[run.id] != nil {
-			a.revoke(run.id)
-			delete(a.runs, run.id)
-		}
+		a.drop(run)
 		a.mu.Unlock()
 		return
 	}
@@ -282,23 +339,17 @@ func (a *appUsage) confirm(run *appRun, reports bool, failed error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.ctx.Err() != nil {
-		return // close takes the secret back.
+		return
 	}
 	run.begun, run.process, run.at = true, process, time.Now()
 	if run.why == "" && !run.retired {
 		if process.PID == 0 || ctx.Err() != nil {
 			run.why = appNoProcess
-		} else if err := a.d.usage.confirm(run.id, run.url); errors.Is(err, usage.ErrOff) {
+		} else if err := a.d.usage.confirm(run.id, run.url, run.asked); errors.Is(err, usage.ErrOff) {
 			run.why = appChanged
 		} else if err != nil {
 			run.why = appNoSession
 		}
-		if run.why != "" {
-			a.revoke(run.id)
-		}
-	}
-	if run.why != "" && !run.retired {
-		a.d.usage.uncounted.note(run.id, run.service, run.start.Name, run.why)
 	}
 	a.look(run)
 }
@@ -381,8 +432,7 @@ func (a *appUsage) look(run *appRun) {
 	}
 	if run.process.PID == 0 {
 		if run.retired || time.Since(run.at) > appUnknownFor {
-			a.d.usage.uncounted.forget(run.id)
-			delete(a.runs, run.id) // A sweep removes the folder when nothing reads it.
+			a.drop(run) // A sweep removes the folder when nothing reads it.
 		}
 		return
 	}
@@ -394,10 +444,8 @@ func (a *appUsage) look(run *appRun) {
 	if alive, err := core.Alive(a.procs(), run.process); alive || err != nil {
 		return
 	}
-	a.revoke(run.id)
-	a.d.usage.uncounted.forget(run.id)
+	a.drop(run)
 	_ = os.RemoveAll(a.folder(run.id))
-	delete(a.runs, run.id)
 }
 
 func (a *appUsage) revoke(id string) {
@@ -490,6 +538,7 @@ func (a *appUsage) close() {
 	for id := range a.runs {
 		a.revoke(id)
 	}
+	a.over = true
 }
 
 // place is where a service reports from this machine, when it does, or why the

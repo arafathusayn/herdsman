@@ -7,6 +7,7 @@ import (
 	"errors"
 	"maps"
 	"sync"
+	"time"
 )
 
 // Group hands what a session sends to the tracker of each organisation. A tracker
@@ -128,34 +129,46 @@ func (g *Group) Reserve(service string) (secret string, err error) {
 	return secret, nil
 }
 
-// Confirm says that the tool of a session did start, and begins its reports. When any
-// of its sign-ins is another one by now, no organisation gets anything: it ends the
-// session and returns ErrOff.
-func (g *Group) Confirm(secret string) error {
+// Confirm says that the tool of a session started at a moment, and begins its reports.
+// When any of its sign-ins is another one by now, it ends the session and returns
+// ErrOff. What the tool sent goes to no organisation before all of them are confirmed.
+func (g *Group) Confirm(secret string, at time.Time) error {
 	g.work.RLock()
 	defer g.work.RUnlock()
 	members := g.members(secret)
 	if len(members) == 0 {
 		return ErrOff
 	}
-	// All of them are looked at before the first one gets anything.
-	for _, begin := range []bool{false, true} {
+	// All of them are looked at before the first one gets the activity.
+	for _, at := range []*time.Time{nil, &at} {
 		for t, own := range members {
-			if !begin && len(members) == 1 {
+			if at == nil && len(members) == 1 {
 				continue
 			}
-			if err := t.confirm(own, begin); err != nil {
+			if err := t.confirm(own, at); err != nil {
 				g.End(secret)
 				return err
 			}
 		}
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if s := g.sessions[key(secret)]; s != nil {
-		s.begun = true
+	if !g.begun(secret) {
+		return ErrOff
+	}
+	for t, own := range members {
+		t.begin(own)
 	}
 	return nil
+}
+
+// begun marks a session as confirmed, unless it is over since then.
+func (g *Group) begun(secret string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	s := g.sessions[key(secret)]
+	if s != nil {
+		s.begun = true
+	}
+	return s != nil
 }
 
 func newSecret() (string, error) {
@@ -196,14 +209,12 @@ func (g *Group) Known(secret string) bool {
 	return false
 }
 
-// Heard says whether the tool of a session sent anything yet.
-func (g *Group) Heard(secret string) bool {
-	for t, own := range g.members(secret) {
-		if t.Heard(own) {
-			return true
-		}
-	}
-	return false
+// Silent says whether a session is reported to an organisation and its tool has sent
+// nothing yet.
+func (g *Group) Silent(secret, org string) bool {
+	t := g.all()[org]
+	own, member := g.members(secret)[t]
+	return member && t.Known(own) && !t.Heard(own)
 }
 
 // Line takes the input of a session's status line.

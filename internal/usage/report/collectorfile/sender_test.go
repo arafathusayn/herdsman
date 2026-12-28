@@ -62,12 +62,12 @@ func TestTheReportReadsWhatIsSent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	company, err := usagetest.Begin(tracker, "claude")
+	company, err := usagetest.Begin(tracker, "claude", now)
 	must(err)
 	must(tracker.Line(company, []byte(fmt.Sprintf(`{"session_id":"s","rate_limits":{"seven_day":{"used_percentage":6.5,"resets_at":%d}}}`, reset.Unix()))))
 	now = now.Add(time.Second)
 	must(tracker.Metrics(company, usagetest.Claude(usagetest.Point{Session: "s", Account: "org", Kind: "input", Count: 5, Start: now.Add(-time.Second), End: now})))
-	own, err := usagetest.Begin(tracker, "codex")
+	own, err := usagetest.Begin(tracker, "codex", now)
 	must(err)
 	for _, kind := range []string{"input", "total"} {
 		for n := int64(1); n <= 2; n++ {

@@ -64,7 +64,7 @@ func (b *bench) Deliver(rules usage.Rules, _ string, build func(usage.Person, st
 
 func (b *bench) begin(service string) string {
 	b.t.Helper()
-	secret, err := usagetest.Begin(b.tracker, service)
+	secret, err := usagetest.Begin(b.tracker, service, b.now)
 	if err != nil {
 		b.t.Fatal(err)
 	}
@@ -116,11 +116,11 @@ func TestActiveOncePerPersonAndDay(t *testing.T) {
 func TestNothingIsTrackedUnasked(t *testing.T) {
 	b := newBench(t)
 	b.use(func(r *usage.Rules) { r.Services = []string{"codex"} })
-	if _, err := usagetest.Begin(b.tracker, "claude"); !errors.Is(err, usage.ErrOff) {
+	if _, err := usagetest.Begin(b.tracker, "claude", b.now); !errors.Is(err, usage.ErrOff) {
 		t.Errorf("a service that is not listed: %v", err)
 	}
 	b.person = nil
-	if _, err := usagetest.Begin(b.tracker, "codex"); !errors.Is(err, usage.ErrOff) {
+	if _, err := usagetest.Begin(b.tracker, "codex", b.now); !errors.Is(err, usage.ErrOff) {
 		t.Errorf("nobody signed in: %v", err)
 	}
 	b.person = &usage.Person{Subject: "ada"}
@@ -631,7 +631,7 @@ func TestAChangeWaitsForTheMessageThatIsUnderWay(t *testing.T) {
 			return events
 		})
 	}), map[string]usage.Tool{"claude": slow}, b.rules, func() time.Time { return b.now })
-	s, err := usagetest.Begin(tracker, "claude")
+	s, err := usagetest.Begin(tracker, "claude", b.now)
 	b.must(err)
 	b.must(tracker.Line(s, b.line("x", 10)))
 	raw := b.point("x", "org", 5)
@@ -762,6 +762,25 @@ func TestAntigravityCountsEachCallOnce(t *testing.T) {
 	}
 }
 
+// What was missed before the start is confirmed is missing in the first report.
+func TestAMissBeforeTheConfirmationIsInTheFirstReport(t *testing.T) {
+	b := newBench(t)
+	b.personal = true
+	secret, err := b.tracker.Reserve("antigravity")
+	b.must(err)
+	b.must(b.tracker.Line(secret, usagetest.Antigravity("x", 0, 0, 0)))
+	b.must(b.tracker.Line(secret, usagetest.Antigravity("x", 8, 100, 8)))
+	b.failing = errors.New("broken")
+	if err := b.tracker.Line(secret, usagetest.Antigravity("x", 16, 100, 8)); !errors.Is(err, b.failing) {
+		t.Fatal(err)
+	}
+	b.failing = nil
+	b.must(b.tracker.Confirm(secret, b.now))
+	if total, complete := b.tokens(); total != 108 || complete {
+		t.Errorf("%d, %v", total, complete)
+	}
+}
+
 // The first message of a conversation can be about an old call, or about one that is
 // new and whose messages before it did not arrive.
 func TestAConversationThatDoesNotBeginAtNothingIsNotComplete(t *testing.T) {
@@ -816,7 +835,7 @@ func TestASessionCountsOnlyWhenItIsConfirmed(t *testing.T) {
 			t.Errorf("%s: %d events before it is confirmed", name, b.puts)
 		}
 		change(b)
-		if err := b.tracker.Confirm(secret); err == nil || b.puts != 0 || b.tracker.Known(secret) {
+		if err := b.tracker.Confirm(secret, b.now); err == nil || b.puts != 0 || b.tracker.Known(secret) {
 			t.Errorf("%s: %v, %d", name, err, b.puts)
 		}
 	}
@@ -826,7 +845,7 @@ func TestASessionCountsOnlyWhenItIsConfirmed(t *testing.T) {
 	b.must(err)
 	line(b, secret, 0)
 	line(b, secret, 5)
-	b.must(b.tracker.Confirm(secret))
+	b.must(b.tracker.Confirm(secret, b.now))
 	if total, complete := b.tokens(); total != 15 || !complete || len(b.named(usage.EventActive)) != 1 {
 		t.Errorf("%d, %v", total, complete)
 	}
@@ -850,7 +869,7 @@ func TestCloseWaitsForWhatIsOnItsWay(t *testing.T) {
 		return b.Deliver(rules, service, build)
 	})
 	tracker := usage.New(slow, tools.All(), b.rules, func() time.Time { return b.now })
-	s, err := usagetest.Begin(tracker, "claude")
+	s, err := usagetest.Begin(tracker, "claude", b.now)
 	b.must(err)
 	raw := b.point("x", "home", 43)
 	sent, closed := make(chan error, 1), make(chan struct{})
@@ -868,7 +887,7 @@ func TestCloseWaitsForWhatIsOnItsWay(t *testing.T) {
 	if err := tracker.Metrics(s, raw); !errors.Is(err, usage.ErrUnknown) {
 		t.Errorf("after the close: %v", err)
 	}
-	if _, err := usagetest.Begin(tracker, "claude"); !errors.Is(err, usage.ErrOff) {
+	if _, err := usagetest.Begin(tracker, "claude", b.now); !errors.Is(err, usage.ErrOff) {
 		t.Errorf("a session after the close: %v", err)
 	}
 }

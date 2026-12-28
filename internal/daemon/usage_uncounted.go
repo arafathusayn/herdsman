@@ -54,11 +54,11 @@ func printable(name string) string {
 	}, strings.ToValidUTF8(name, ""))
 }
 
-// silent lists the sessions of these services that count, and whose tool has sent
-// nothing yet. The caller holds u.mu.
-func (u *usageReceiver) silent(services []string) (out []*daemonv1.UsageSilent) {
+// silent lists the sessions that count for any of these organisations, and whose tool
+// has sent nothing yet. The caller holds u.mu.
+func (u *usageReceiver) silent(orgs []string) (out []*daemonv1.UsageSilent) {
 	for _, one := range u.sessions {
-		if one.begun && slices.Contains(services, one.service) && u.group.Known(one.secret) && !u.group.Heard(one.secret) {
+		if one.begun && slices.ContainsFunc(orgs, func(org string) bool { return u.group.Silent(one.secret, org) }) {
 			out = append(out, &daemonv1.UsageSilent{Service: one.service, Agent: printable(one.agent)})
 		}
 	}

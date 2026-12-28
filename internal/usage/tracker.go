@@ -80,13 +80,20 @@ func (t *Tracker) Reserve(service string) (secret string, err error) {
 	return secret, nil
 }
 
-// Confirm says that the tool of a session did start. It reports that the person was
-// active, and what the tool said since Reserve. When the sign-in is another one by
-// now, it reports nothing, ends the session and returns ErrOff.
-func (t *Tracker) Confirm(secret string) error { return t.confirm(secret, true) }
+// Confirm says that the tool of a session started at a moment. It reports that the
+// person was active then, and what the tool said since Reserve. When the sign-in is
+// another one by now, it reports nothing, ends the session and returns ErrOff.
+func (t *Tracker) Confirm(secret string, at time.Time) error {
+	if err := t.confirm(secret, &at); err != nil {
+		return err
+	}
+	t.begin(secret)
+	return nil
+}
 
-// confirm only looks at the sign-in when it is not to begin the session.
-func (t *Tracker) confirm(secret string, begin bool) error {
+// confirm reports the activity, and ends the session when the sign-in is another one.
+// Without a moment it only looks. What the tool said still waits after it.
+func (t *Tracker) confirm(secret string, at *time.Time) error {
 	t.work.RLock()
 	defer t.work.RUnlock()
 	s := t.session(secret)
@@ -98,28 +105,36 @@ func (t *Tracker) confirm(secret string, begin bool) error {
 	mine := false
 	var err error
 	if t.rules.reports(s.service) {
-		err = t.outbox.Deliver(t.rules, s.service, func(who Person, series string) []Event {
-			if mine = who == s.person; !mine || !begin {
+		err = t.outbox.Deliver(t.rules, s.service, func(who Person, _ string) []Event {
+			if mine = who == s.person; !mine || at == nil {
 				return nil
 			}
-			s.under(series)
-			day := s.started.Truncate(24 * time.Hour)
-			return append(s.events(), newEvent(EventActive, day, nil, who, day.Format(time.DateOnly)))
+			day := at.UTC().Truncate(24 * time.Hour)
+			return []Event{newEvent(EventActive, day, nil, who, day.Format(time.DateOnly))}
 		})
 	}
-	switch {
-	case err != nil:
-		t.End(secret)
-		return err
-	case !mine:
-		t.End(secret)
-		return ErrOff
+	if err == nil && !mine {
+		err = ErrOff
 	}
-	if begin {
-		s.begun = true
-		s.delivered()
+	if err != nil {
+		t.End(secret)
 	}
-	return nil
+	return err
+}
+
+// begin lets the reports of a confirmed session go out, first what waits.
+func (t *Tracker) begin(secret string) {
+	t.work.RLock()
+	defer t.work.RUnlock()
+	s := t.session(secret)
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.begun = true; s.waiting() {
+		_ = t.send(s, secret, nil) // After a failure it goes out with the next message.
+	}
 }
 
 // End forgets a session and what is held for it.
@@ -186,8 +201,14 @@ func (t *Tracker) take(secret string, raw []byte, read func(Tool, []byte, time.T
 	if len(used) == 0 && !s.waiting() {
 		return nil
 	}
+	return t.send(s, secret, used)
+}
+
+// send adds what was used, and gives the outbox what waits. The caller holds t.work
+// and s.mu.
+func (t *Tracker) send(s *session, secret string, used []use) error {
 	asked, mine := false, false
-	err = t.outbox.Deliver(t.rules, s.service, func(who Person, series string) []Event {
+	err := t.outbox.Deliver(t.rules, s.service, func(who Person, series string) []Event {
 		asked = true
 		if mine = who == s.person || s.begun && who.same(s.person); !mine {
 			return nil
@@ -197,7 +218,7 @@ func (t *Tracker) take(secret string, raw []byte, read func(Tool, []byte, time.T
 			s.add(used)
 		}
 		if !s.begun {
-			return nil // It is in the days, which wait.
+			return nil // It waits for begin.
 		}
 		return s.events()
 	})

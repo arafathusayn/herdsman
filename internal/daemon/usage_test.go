@@ -136,7 +136,7 @@ func (u *usageHarness) logged() string {
 
 func (u *usageHarness) begin(service string) string {
 	u.t.Helper()
-	secret, err := usagetest.Begin(&u.d.usage.group, service)
+	secret, err := usagetest.Begin(&u.d.usage.group, service, u.clock.Now())
 	if err != nil {
 		u.t.Fatal(err)
 	}
@@ -480,7 +480,7 @@ func TestUsageStopsWithTheSignIn(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := usagetest.Begin(&u.d.usage.group, "claude"); !errors.Is(err, usage.ErrOff) {
+	if _, err := usagetest.Begin(&u.d.usage.group, "claude", u.clock.Now()); !errors.Is(err, usage.ErrOff) {
 		t.Errorf("a session began: %v", err)
 	}
 	if after, limits := u.queued("acme", "https://a.example"); before != 2 || after != before || limits != 1 {

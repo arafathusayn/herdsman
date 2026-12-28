@@ -85,6 +85,9 @@ type Registrar struct {
 	// The secret is empty when it does not report. end takes it back when the
 	// wrapper did not get it.
 	Report func(l Launch, to launch.Reporting) (secret string, end func())
+	// Over, when set, hears that the registration of a launch that Reporting gave a
+	// place is over, however it went, and after Report if that was called.
+	Over func(l Launch)
 	// NotReported, when set, hears why a launch that is registered does not report:
 	// what the wrapper said, or Restricted.
 	NotReported func(l Launch, why string)
@@ -308,6 +311,9 @@ func (r *Registrar) handle(ctx context.Context, c net.Conn) {
 	x.emit(Outcome{Stage: StageAuthenticated, Evidence: first, At: r.Now()})
 	hello := launch.WrapReply{OK: true, Descriptor: &d}
 	if r.Reporting != nil && len(d.Sandbox) == 0 {
+		if r.Over != nil {
+			defer r.Over(x.Launch)
+		}
 		hello.Reporting = r.Reporting(x.Launch)
 	}
 	if err := reply(c, hello); err != nil {

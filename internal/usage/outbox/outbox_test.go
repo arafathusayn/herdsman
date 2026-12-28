@@ -46,7 +46,7 @@ func open(t *testing.T) *office {
 	o := &office{t: t, db: db, box: New(db, "acme"), now: time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC), rules: usage.Rules{Endpoints: []string{first}, Services: []string{"claude"}, Accounts: []string{"claude:org"}}}
 	o.signIn("ada")
 	o.tracker = usage.New(o.box, tools.All(), o.rules, func() time.Time { return o.now })
-	if o.session, err = usagetest.Begin(o.tracker, "claude"); err != nil {
+	if o.session, err = usagetest.Begin(o.tracker, "claude", o.now); err != nil {
 		t.Fatal(err)
 	}
 	return o

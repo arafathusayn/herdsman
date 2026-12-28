@@ -85,7 +85,7 @@ func (s usageRPC) Status(_ context.Context, req *daemonv1.UsageServiceStatusRequ
 		}
 		slices.Sort(services)
 		services = slices.Compact(services)
-		res.NotCounted, res.NoNumbersYet = d.usage.uncounted.of(services), d.usage.silent(services)
+		res.NotCounted, res.NoNumbersYet = d.usage.uncounted.of(services), d.usage.silent(names)
 	}
 	if d.usage.server != nil {
 		res.ReceiverPort = int32(d.usage.server.Port())

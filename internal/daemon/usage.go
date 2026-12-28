@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sync"
 	"syscall"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -364,7 +365,6 @@ func (d *Daemon) notReported(l core.Launch, why string) {
 	if why != core.Restricted {
 		why = attach.Reason(why)
 	}
-	u.endIn(l.Execution)
 	if u.server != nil && u.group.Reports(l.Kind) {
 		u.uncounted.note(l.Execution, l.Kind, l.AgentName, why)
 	}
@@ -433,12 +433,11 @@ func (d *Daemon) reportUsage(l core.Launch, to launch.Reporting) (string, func()
 	defer u.mu.Unlock()
 	err := usage.ErrOff
 	if u.mayReport(l) {
-		err = u.confirmIn(l.Execution, to.URL)
+		err = u.confirmIn(l.Execution, to.URL, d.now()) // Its tool starts now.
 	}
 	if err == nil {
 		return u.sessions[l.Execution].secret, func() { u.end(l.Execution) }
 	}
-	u.endIn(l.Execution)
 	why := appChanged
 	if !errors.Is(err, usage.ErrOff) {
 		d.logf("usage: %s starts without reporting: %v", l.AgentName, err)
@@ -450,6 +449,8 @@ func (d *Daemon) reportUsage(l core.Launch, to launch.Reporting) (string, func()
 
 // reserve makes the session of a tool that is about to start, for whoever is signed
 // in now. It ends the one that the start had. Nothing of it counts before confirm.
+// Whoever calls it also sees to it that settle is called when the start is over, in
+// whatever way.
 func (u *usageReceiver) reserve(id, service, agent string) (secret string, err error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -469,20 +470,31 @@ func (u *usageReceiver) reserveIn(id, service, agent string) (secret string, err
 	return secret, nil
 }
 
-// confirm lets the session of a tool count that was started and reports to url.
-func (u *usageReceiver) confirm(id, url string) error {
+// settle ends the session of a start that is over, unless confirm let it count.
+func (u *usageReceiver) settle(id string) (counts bool) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	return u.confirmIn(id, url)
+	if !u.sessions[id].begun {
+		u.endIn(id)
+	}
+	return u.sessions[id].begun
+}
+
+// confirm lets the session of a tool count that started at a moment and reports to
+// url.
+func (u *usageReceiver) confirm(id, url string, at time.Time) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.confirmIn(id, url, at)
 }
 
 // confirmIn is confirm for a caller that holds u.mu.
-func (u *usageReceiver) confirmIn(id, url string) error {
+func (u *usageReceiver) confirmIn(id, url string, at time.Time) error {
 	one, there := u.sessions[id]
 	if !there || u.server == nil || url != u.url() {
 		return usage.ErrOff
 	}
-	if err := u.group.Confirm(one.secret); err != nil {
+	if err := u.group.Confirm(one.secret, at); err != nil {
 		return err
 	}
 	one.begun = true

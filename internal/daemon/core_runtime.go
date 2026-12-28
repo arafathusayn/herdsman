@@ -212,6 +212,7 @@ func (c *coreRuntime) launchRegistrar() (*core.Registrar, error) {
 		reg.Peer = c.cfg.Peer
 	}
 	reg.Reporting, reg.Report, reg.NotReported = c.d.usageReporting, c.d.reportUsage, c.d.notReported
+	reg.Over = func(l core.Launch) { c.d.usage.settle(l.Execution) }
 	c.registrar = reg
 	c.d.bg.Add(1)
 	go func() {
