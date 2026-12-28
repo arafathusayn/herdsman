@@ -195,8 +195,8 @@ func (r *Reports) Keep(ctx context.Context, person string, reports []Report) (re
 	}
 	good := make([]Report, 0, len(reports))
 	for _, report := range reports {
-		if report.Check() == nil {
-			good = append(good, report.cut())
+		if report = report.cut(); report.Check() == nil {
+			good = append(good, report)
 		}
 	}
 	if len(good) > 0 {

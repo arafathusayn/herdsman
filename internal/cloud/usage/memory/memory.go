@@ -31,6 +31,7 @@ type Store struct {
 	entries     map[entryKey]usage.Entry
 	memberships map[linkKey]usage.Interval
 	links       map[linkKey]usage.Interval
+	clocks      map[string]usage.Interval
 }
 
 // SetMembership notes when a person was in a project.
@@ -43,11 +44,14 @@ func (s *Store) SetLink(project, repository string, generation int64, i usage.In
 	set(s, &s.links, linkKey{project, repository, generation}, i)
 }
 
-func set(s *Store, in *map[linkKey]usage.Interval, key linkKey, i usage.Interval) {
+// SetClock notes when the dates of a run of the Cloud's clock are certain.
+func (s *Store) SetClock(run string, i usage.Interval) { set(s, &s.clocks, run, i) }
+
+func set[K comparable](s *Store, in *map[K]usage.Interval, key K, i usage.Interval) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if *in == nil {
-		*in = map[linkKey]usage.Interval{}
+		*in = map[K]usage.Interval{}
 	}
 	(*in)[key] = i
 }
@@ -63,12 +67,12 @@ type change struct {
 func (s *Store) write(ctx context.Context, do func(*change) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	c := &change{s, map[reportKey]usage.Kept{}, map[entryKey]usage.Entry{}}
 	if err := do(c); err != nil {
 		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err // It ended before the change or while it ran.
 	}
 	if s.reports == nil {
 		s.reports, s.entries = map[reportKey]usage.Kept{}, map[entryKey]usage.Entry{}
@@ -157,6 +161,11 @@ func (c *change) Membership(project, person string, generation int64) (usage.Int
 
 func (c *change) Link(project, repository string, generation int64) (usage.Interval, bool, error) {
 	i, found := c.store.links[linkKey{project, repository, generation}]
+	return i, found, nil
+}
+
+func (c *change) Clock(run string) (usage.Interval, bool, error) {
+	i, found := c.store.clocks[run]
 	return i, found, nil
 }
 

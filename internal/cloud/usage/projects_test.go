@@ -2,6 +2,7 @@ package usage_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -21,11 +22,13 @@ type cloud struct {
 	*usage.Projects
 	*memory.Store
 	now time.Time
+	err error
 }
 
 func newCloud() *cloud {
 	c := &cloud{Store: &memory.Store{}, now: monday.Add(20 * hour)}
-	c.Projects = usage.NewProjects(c.Store, func() time.Time { return c.now })
+	c.Projects = usage.NewProjects(c.Store, func() (time.Time, error) { return c.now, c.err })
+	c.SetClock("c", usage.Interval{From: monday.AddDate(0, -2, 0)})
 	c.SetMembership("p", "ann", 1, usage.Interval{From: monday.Add(6 * hour)})
 	c.SetLink("p", "r", 1, usage.Interval{From: monday.Add(6 * hour)})
 	return c
@@ -37,21 +40,33 @@ func work(first, last time.Duration, total int64) usage.Record {
 	return usage.Record{
 		Series:  usage.Series{Session: "s", Service: "claude", Model: "m", Day: monday, Project: "p", Membership: 1, Repository: "r", Link: 1, Run: "1"},
 		Account: usage.Company, Tally: usage.Tally{Counts: usage.Counts{usage.Total: total}, Complete: true},
-		Sample: usage.Sample{Server: monday}, First: first, Last: last,
+		Sample: usage.Sample{Clock: "c", Server: monday}, First: first, Last: last,
 	}
 }
 
 // A clock can be wrong by one part in 2,000. startsAt is the first time that surely is
-// not before another, and endsBefore the last one that surely is.
+// not before another, and endsBefore the last one that surely is, when the request of the
+// sample took so long. latest is the latest that the end of some work can have been.
 func startsAt(at time.Duration) time.Duration {
-	return time.Duration(sort.Search(int(2*at), func(e int) bool { return e-e/2000 >= int(at) }))
+	return milli(sort.Search(int(2*at/time.Millisecond), func(e int) bool { return milli(e)-milli(e)/2000 >= at }))
 }
 
-func endsBefore(at time.Duration) time.Duration {
-	return time.Duration(sort.Search(int(at), func(e int) bool {
-		return monday.Add(time.Duration(e+e/2000)+2*time.Millisecond-1).Truncate(time.Millisecond).Sub(monday) >= at
-	}) - 1)
+func endsBefore(at, took time.Duration) time.Duration {
+	return milli(sort.Search(int(at/time.Millisecond), func(e int) bool { return latest(milli(e), took) >= at }) - 1)
 }
+
+func latest(since, took time.Duration) time.Duration {
+	shown := int64(since + took)
+	most := shown / 1999 * 2000
+	if rest := shown % 1999; rest > 0 {
+		most += rest + 1
+	}
+	return up(time.Duration(most) + 2*time.Millisecond)
+}
+
+func milli(n int) time.Duration          { return time.Duration(n) * time.Millisecond }
+func up(d time.Duration) time.Duration   { return down(d + time.Millisecond - 1) }
+func down(d time.Duration) time.Duration { return d.Truncate(time.Millisecond) }
 
 func with(r usage.Record, change func(*usage.Record)) usage.Record { change(&r); return r }
 
@@ -148,15 +163,15 @@ func TestAMoveAtNoon(t *testing.T) {
 		}
 		c.SetMembership("q", "ann", 1, usage.Interval{From: monday.Add(12 * hour)})
 		c.SetLink("q", "r", 1, usage.Interval{From: monday.Add(12 * hour)})
-		c.want(t, usage.Accepted, work(9*hour, endsBefore(12*hour), 100))
-		c.want(t, usage.Outside, work(9*hour, endsBefore(12*hour)+1, 101))
+		c.want(t, usage.Accepted, work(9*hour, endsBefore(12*hour, 0), 100))
+		c.want(t, usage.Outside, work(9*hour, endsBefore(12*hour, 0)+time.Millisecond, 101))
 		// The same numbers over a longer time are not what was accepted.
 		c.want(t, usage.Outside, work(9*hour, 15*hour, 100))
 		c.want(t, usage.Outside, work(5*hour, 10*hour, 100))
 		c.want(t, usage.Outside, work(9*hour, 15*hour, 150))
 		c.want(t, usage.Outside, work(13*hour, 15*hour, 150))
 		in := func(r *usage.Record) { r.Project = "q" }
-		c.want(t, usage.Outside, with(work(startsAt(12*hour)-1, 15*hour, 50), in))
+		c.want(t, usage.Outside, with(work(startsAt(12*hour)-time.Millisecond, 15*hour, 50), in))
 		c.want(t, usage.Accepted, with(work(startsAt(12*hour), 15*hour, 50), in))
 		if p, q := c.total(t, "p"), c.total(t, "q"); p != 100 || q != 50 {
 			t.Errorf("%s moved: p has %d and q has %d", moved, p, q)
@@ -187,7 +202,7 @@ func TestEachGenerationIsAnother(t *testing.T) {
 
 func TestSevenDaysLateAndNoMore(t *testing.T) {
 	c := newCloud()
-	c.now = monday.Add(10*hour + 10*hour/2000 + time.Millisecond + 7*24*hour)
+	c.now = monday.Add(latest(10*hour, 0) + 7*24*hour)
 	c.want(t, usage.Accepted, work(9*hour, 10*hour, 100))
 	c.want(t, usage.Late, work(9*hour, 10*hour-time.Millisecond, 150))
 	c.now = c.now.AddDate(0, 1, 0)
@@ -207,7 +222,7 @@ func TestSevenDaysLateAndNoMore(t *testing.T) {
 func TestWorkAfterNowIsRefused(t *testing.T) {
 	c := newCloud()
 	last := startsAt(20*hour + time.Millisecond)
-	c.want(t, usage.Accepted, work(9*hour, last-1, 100))
+	c.want(t, usage.Accepted, work(9*hour, last-time.Millisecond, 100))
 	c.want(t, usage.Ahead, work(9*hour, last, 150))
 }
 
@@ -245,9 +260,9 @@ func (c *computer) broken(d time.Duration) { c.now, c.sampled = c.now.Add(d), fa
 func (c *computer) ask(there, back time.Duration) {
 	asked := c.mono
 	c.pass(there)
-	c.sample.Server = c.now.Truncate(time.Millisecond)
+	c.sample.Clock, c.sample.Server = "c", c.now.Truncate(time.Millisecond)
 	c.pass(back)
-	c.sample.Took, c.answered = (c.mono - asked + time.Millisecond - 1).Truncate(time.Millisecond), c.mono
+	c.sample.Took, c.answered = up(c.mono-asked), c.mono
 	c.run, c.sampled = c.run+1, true
 }
 
@@ -272,7 +287,7 @@ func TestADateIsNeverWrongOnAComputerThatKeepsToTheRules(t *testing.T) {
 			case !pc.sampled:
 				undated++
 			default:
-				r := with(work(from-pc.answered, pc.mono-pc.answered, 1), func(r *usage.Record) {
+				r := with(work(down(from-pc.answered), down(pc.mono-pc.answered), 1), func(r *usage.Record) {
 					r.Session, r.Run, r.Sample = fmt.Sprint(i), fmt.Sprint(pc.run), pc.sample
 				})
 				c.now = pc.now.Add(span(time.Minute))
@@ -320,16 +335,205 @@ func TestASlowAnswer(t *testing.T) {
 	c := newCloud()
 	c.SetMembership("p", "ann", 1, usage.Interval{From: monday.Add(6 * hour), To: monday.Add(12 * hour)})
 	slow := func(r *usage.Record) { r.Sample.Took = time.Minute }
-	c.want(t, usage.Outside, with(work(9*hour, endsBefore(12*hour-time.Minute)+1, 100), slow))
-	c.want(t, usage.Accepted, with(work(9*hour, endsBefore(12*hour-time.Minute), 100), slow))
+	c.want(t, usage.Outside, with(work(9*hour, endsBefore(12*hour, time.Minute)+time.Millisecond, 100), slow))
+	c.want(t, usage.Accepted, with(work(9*hour, endsBefore(12*hour, time.Minute), 100), slow))
 	c = newCloud()
 	c.want(t, usage.Accepted, with(work(9*hour, 20*hour, 100), slow))
 	// Work can have ended up to a minute later than it says, and late is what surely is.
-	late := monday.Add(10*hour + 10*hour/2000 + time.Minute + time.Millisecond + 7*24*hour)
+	late := monday.Add(latest(10*hour, time.Minute) + 7*24*hour)
 	c.now = late
 	c.want(t, usage.Accepted, with(work(9*hour, 10*hour, 100), func(r *usage.Record) { r.Session, r.Sample.Took = "t", time.Minute }))
 	c.now = late.Add(1)
 	c.want(t, usage.Late, with(work(9*hour, 10*hour, 100), func(r *usage.Record) { r.Session, r.Sample.Took = "u", time.Minute }))
+}
+
+// The computer's clock is as slow as it can be, and the whole request was the answer on
+// its way back. The true time is the judge: work at the moment of a move is after it, and
+// work of exactly seven days ago is not late.
+func TestTheSlowestClock(t *testing.T) {
+	shows := func(d time.Duration) time.Duration { return d / 2000 * 1999 }
+	for _, x := range []struct{ request, elapsed time.Duration }{
+		{2 * time.Millisecond, 10 * hour}, {60030 * time.Millisecond, 30 * 24 * hour},
+		{2 * time.Millisecond, 10*hour + 998*time.Microsecond}, {60030 * time.Millisecond, 30*24*hour + 998*time.Microsecond}, {0, 0},
+	} {
+		// The answer was made in the last part of the millisecond that it names.
+		server := monday.Add(6*hour - x.elapsed.Truncate(24*hour))
+		at := server.Add(time.Millisecond - 1 + x.request + x.elapsed)
+		r := with(work(down(shows(x.elapsed)), down(shows(x.elapsed)), 5), func(r *usage.Record) {
+			r.Sample.Server, r.Sample.Took = server, up(shows(x.request))
+		})
+		c := newCloud()
+		c.SetMembership("p", "ann", 1, usage.Interval{From: monday.AddDate(0, -2, 0)})
+		c.now = at.Add(7 * 24 * hour)
+		c.SetLink("p", "r", 1, usage.Interval{From: monday.AddDate(0, -2, 0), To: at.Truncate(time.Millisecond)})
+		c.want(t, usage.Outside, r)
+		c.SetLink("p", "r", 1, usage.Interval{From: monday.AddDate(0, -2, 0)})
+		c.want(t, usage.Accepted, r)
+	}
+}
+
+// The computer rounds both times down, so the last work of a day has that day.
+func TestTheLastMomentOfADay(t *testing.T) {
+	c := newCloud()
+	c.now = monday.Add(30 * hour)
+	at := 24*hour - time.Millisecond/2
+	c.want(t, usage.Accepted, work(down(at), down(at), 5))
+	c.want(t, usage.Unreadable, work(down(at), up(at), 5))
+	c.want(t, usage.Unreadable, work(at, at, 5))
+	if got := c.total(t, "p"); got != 5 {
+		t.Errorf("the sum is %d", got)
+	}
+}
+
+// The Cloud's clock is five minutes slow. At ten by that clock it answers, and at half past
+// ten somebody sets it right. The repository moves at noon.
+func TestTheCloudsClockIsSetForward(t *testing.T) {
+	c := newCloud()
+	c.SetClock("slow", usage.Interval{From: monday, To: monday.Add(10*hour + 30*time.Minute)})
+	c.SetClock("right", usage.Interval{From: monday.Add(10*hour + 35*time.Minute)})
+	c.SetLink("p", "r", 1, usage.Interval{From: monday.Add(6 * hour), To: monday.Add(12 * hour)})
+	since := func(clock string, server, first, last time.Duration) usage.Record {
+		return with(work(first, last, 5), func(r *usage.Record) { r.Run, r.Sample.Clock, r.Sample.Server = clock, clock, monday.Add(server) })
+	}
+	before := since("slow", 10*hour, 0, 10*time.Minute)
+	c.want(t, usage.Accepted, before)
+	// Truly it is a minute after noon, and by the old sample four minutes before.
+	c.want(t, usage.Stale, since("slow", 10*hour, hour+56*time.Minute, hour+56*time.Minute))
+	c.want(t, usage.Stale, since("slow", 10*hour, 0, endsBefore(30*time.Minute, 0)+time.Millisecond))
+	c.want(t, usage.Accepted, since("slow", 10*hour, 0, endsBefore(30*time.Minute, 0)))
+	c.want(t, usage.Accepted, since("right", 11*hour, 0, 10*time.Minute))
+	c.want(t, usage.Outside, since("right", 11*hour, 0, hour))
+	c.want(t, usage.Stale, since("unknown", 11*hour, 0, 10*time.Minute))
+	// What is kept is a repeat, whatever becomes of the clock.
+	c.SetClock("slow", usage.Interval{From: monday, To: monday})
+	c.want(t, usage.Accepted, before)
+	c.want(t, usage.Stale, since("slow", 10*hour, 0, endsBefore(30*time.Minute, 0)+time.Millisecond))
+}
+
+// clocks is the Cloud's clock as somebody sets it, and what a store notes of its runs.
+type clocks struct {
+	wrong time.Duration
+	runs  []usage.Interval // the first and the last date of each
+}
+
+func (c *clocks) date(at time.Time) time.Time {
+	at = at.Add(c.wrong).Truncate(time.Millisecond)
+	c.runs[len(c.runs)-1].To = at
+	return at
+}
+
+func (c *clocks) set(at time.Time, wrong time.Duration) {
+	if len(c.runs) > 0 {
+		c.date(at)
+	}
+	c.wrong = wrong
+	c.runs = append(c.runs, usage.Interval{From: at.Add(wrong).Truncate(time.Millisecond)})
+}
+
+func (c *clocks) note(in *cloud) {
+	for i, run := range c.runs {
+		for _, earlier := range c.runs[:i] {
+			if earlier.To.After(run.From) {
+				run.From = earlier.To
+			}
+		}
+		for _, later := range c.runs[i+1:] {
+			if later.From.Before(run.To) {
+				run.To = later.From
+			}
+		}
+		if i == len(c.runs)-1 {
+			run.To = time.Time{}
+		}
+		in.SetClock(fmt.Sprint(i), run)
+	}
+}
+
+// Somebody sets the Cloud's clock again and again, also back, and the repository moves in
+// between. True time is the judge: no work gets into the wrong project.
+func TestNoJumpOfTheCloudsClockMovesWork(t *testing.T) {
+	rng := rand.New(rand.NewPCG(5, 6))
+	span := func(most time.Duration) time.Duration { return time.Duration(rng.Int64N(int64(most) + 1)) }
+	got := map[string]int{}
+	for range 3000 {
+		c, theirs, now := newCloud(), &clocks{}, monday.Add(6*hour)
+		theirs.set(now, 0)
+		type done struct {
+			usage.Record
+			after bool // the move
+		}
+		var all []done
+		moved := false
+		early := usage.Interval{From: monday.AddDate(0, 0, -1)}
+		c.SetMembership("p", "ann", 1, early)
+		c.SetMembership("q", "ann", 1, early)
+		for i := range 8 {
+			now = now.Add(span(20 * time.Minute))
+			sample := usage.Sample{Clock: fmt.Sprint(len(theirs.runs) - 1), Server: theirs.date(now)}
+			answered := now
+			for j := range 4 {
+				now = now.Add(span(20 * time.Minute))
+				switch rng.IntN(6) {
+				case 0:
+					theirs.set(now, span(hour)-30*time.Minute)
+				case 1:
+					if !moved {
+						at := theirs.date(now)
+						c.SetLink("p", "r", 1, usage.Interval{From: early.From, To: at})
+						c.SetLink("q", "r", 1, usage.Interval{From: at})
+						moved = true
+					}
+				}
+				now = now.Add(span(time.Minute))
+				since := down(now.Sub(answered))
+				all = append(all, done{with(work(since, since, 1), func(r *usage.Record) {
+					r.Session, r.Run, r.Sample = fmt.Sprint(j), fmt.Sprint(i), sample
+				}), moved})
+			}
+		}
+		if !moved {
+			continue
+		}
+		c.now = theirs.date(now.Add(hour))
+		theirs.note(c)
+		for _, d := range all {
+			for _, project := range []string{"p", "q"} {
+				d.Project = project
+				verdict := c.send(t, mac, d.Record)[0]
+				if verdict == usage.Accepted && d.after != (project == "q") {
+					t.Fatalf("work after the move is %v, and %s has it: %+v", d.after, project, d.Record)
+				}
+				got[project+" "+string(verdict)]++
+			}
+		}
+	}
+	for _, want := range []string{"p accepted", "q accepted", "p outside", "q outside", "p stale", "q stale"} {
+		if got[want] == 0 {
+			t.Errorf("no work is %s: %v", want, got)
+		}
+	}
+}
+
+func TestTwoClocksOfTheCloudInOneSeriesAreSetAside(t *testing.T) {
+	c := newCloud()
+	c.SetClock("d", usage.Interval{From: monday})
+	c.want(t, usage.Accepted, work(9*hour, 10*hour, 5))
+	c.want(t, usage.Accepted, with(work(9*hour, 10*hour, 5), func(r *usage.Record) { r.Sample.Clock = "d" }))
+	got, err := c.Ask(ctx, "p", usage.Question{May: all, In: week})
+	if err != nil || fmt.Sprint(got) != "[{p [{ann [] 1}] []}]" {
+		t.Errorf("%v, %v", got, err)
+	}
+}
+
+func TestWithoutATimeNothingIsKept(t *testing.T) {
+	c := newCloud()
+	c.err = errors.New("the clock jumped")
+	if _, err := c.Accept(ctx, mac, []usage.Record{work(9*hour, 10*hour, 5)}); !errors.Is(err, c.err) {
+		t.Errorf("the error is %v", err)
+	}
+	if got := c.total(t, "p"); got != 0 {
+		t.Errorf("the sum is %d", got)
+	}
 }
 
 // The answer came at half past eleven in the evening. Work is found under the day that it
@@ -343,10 +547,10 @@ func TestTheDayIsTheCloudsDay(t *testing.T) {
 		})
 	}
 	tuesday, half := monday.AddDate(0, 0, 1), 30*time.Minute
-	c.want(t, usage.Accepted, since(0, half-1, monday, "a"))
+	c.want(t, usage.Accepted, since(0, half-time.Millisecond, monday, "a"))
 	c.want(t, usage.Accepted, since(half, hour, tuesday, "b"))
-	c.want(t, usage.Unreadable, since(half-1, hour, monday, "c"))
-	c.want(t, usage.Unreadable, since(half-1, hour, tuesday, "c"))
+	c.want(t, usage.Unreadable, since(half-time.Millisecond, hour, monday, "c"))
+	c.want(t, usage.Unreadable, since(half-time.Millisecond, hour, tuesday, "c"))
 	for name, day := range map[string]time.Time{"an hour behind": monday, "two days behind": tuesday.AddDate(0, 0, -2), "years behind": tuesday.AddDate(-6, 0, 0), "years ahead": tuesday.AddDate(9, 0, 0)} {
 		if got := c.send(t, mac, since(half, hour, day, "d")); got[0] != usage.Unreadable {
 			t.Errorf("%s: %s", name, got[0])
@@ -423,8 +627,8 @@ func TestAStoreGetsWholeMilliseconds(t *testing.T) {
 	if got := ask(t, r, usage.Question{May: all}).People[0]; got.SetAside != 0 || got.Days != 2 {
 		t.Errorf("%+v", got)
 	}
-	p := usage.NewProjects(store, func() time.Time { return c.now })
-	verdicts, err := p.Accept(ctx, mac, []usage.Record{work(9*hour+1, 10*hour+1, 5), work(9*hour+1, 11*hour+7, 6), with(work(9*hour, 10*hour, 5), func(r *usage.Record) { r.Session, r.Sample.Server = "t", r.Sample.Server.In(east) })})
+	p := usage.NewProjects(store, func() (time.Time, error) { return c.now, nil })
+	verdicts, err := p.Accept(ctx, mac, []usage.Record{work(9*hour+milli(1), 10*hour+milli(1), 5), work(9*hour+milli(1), 11*hour+milli(7), 6), with(work(9*hour, 10*hour, 5), func(r *usage.Record) { r.Session, r.Sample.Server = "t", r.Sample.Server.In(east) })})
 	if err != nil || !slices.Equal(verdicts, []usage.Verdict{usage.Accepted, usage.Accepted, usage.Accepted}) {
 		t.Error(verdicts, err)
 	}
@@ -443,11 +647,14 @@ func TestARecordThatCannotBeRightIsRefusedAlone(t *testing.T) {
 		"tops from outside":            func(r *usage.Record) { r.Tops = usage.Counts{usage.Total: 1} },
 		"no run":                       func(r *usage.Record) { r.Run = "" },
 		"an end before the start":      func(r *usage.Record) { r.First, r.Last = r.Last, r.First },
-		"work before the answer":       func(r *usage.Record) { r.Sample.Server, r.First, r.Last = monday.Add(9*hour), -1, hour },
+		"work before the answer":       func(r *usage.Record) { r.Sample.Server, r.First, r.Last = monday.Add(9*hour), -time.Millisecond, hour },
 		"a day with a time":            func(r *usage.Record) { r.Day = r.Day.Add(1) },
 		"the day before":               func(r *usage.Record) { r.Day = r.Day.AddDate(0, 0, -1) },
 		"the day after":                func(r *usage.Record) { r.Day = r.Day.AddDate(0, 0, 1) },
 		"over midnight":                func(r *usage.Record) { r.Last = 24 * hour },
+		"no clock of the Cloud":        func(r *usage.Record) { r.Sample.Clock = "" },
+		"a start in microseconds":      func(r *usage.Record) { r.First += time.Microsecond },
+		"an end in microseconds":       func(r *usage.Record) { r.Last += time.Microsecond },
 		"no sample":                    func(r *usage.Record) { r.Sample = usage.Sample{} },
 		"an answer in microseconds":    func(r *usage.Record) { r.Sample.Server = monday.Add(time.Microsecond) },
 		"a length in microseconds":     func(r *usage.Record) { r.Sample.Took = time.Microsecond },
@@ -455,7 +662,7 @@ func TestARecordThatCannotBeRightIsRefusedAlone(t *testing.T) {
 		"an answer that took too long": func(r *usage.Record) { r.Sample.Took = time.Minute + time.Millisecond },
 		"a time without sense":         func(r *usage.Record) { r.Sample.Server = time.Date(9000, 1, 1, 0, 0, 0, 0, time.UTC) },
 		"a run that is too long": func(r *usage.Record) {
-			r.Sample.Server, r.First, r.Last = monday.AddDate(0, 0, -31), 31*24*hour, 31*24*hour+1
+			r.Sample.Server, r.First, r.Last = monday.AddDate(0, 0, -31), 31*24*hour, 31*24*hour+time.Millisecond
 		},
 	} {
 		c := newCloud()

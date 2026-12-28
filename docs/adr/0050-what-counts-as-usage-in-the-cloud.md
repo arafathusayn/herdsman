@@ -41,20 +41,24 @@ Of growing numbers the largest whole snapshot counts, and two are never mixed. A
 
 **When a project record is accepted.** All its work lies inside that membership and inside that link, by the Cloud's dates, and ended at most 7 days ago. What was accepted stays. It is accepted again only with numbers and a time that are inside what is kept. Records need no operation id: a repeat is safe by its series, and gets a new verdict.
 
-The computer dates its work by one answer of the Cloud, the sample: the Cloud's time in it, and how long the request took. The times of a record are lengths of time since that answer, by a monotonic clock, so setting the calendar changes nothing. This gives an earliest and a latest time for each moment. They allow for a slow answer and for a clock that is wrong by one part in 2,000, which is 43 seconds in a day. The earliest start and the latest end have to be inside.
+The computer dates its work by one answer of the Cloud, the sample: the Cloud's time in it, the name of the run of the Cloud's clock, and how long the request took. The times of a record are lengths of time since that answer, by a monotonic clock, so setting the calendar changes nothing. This gives an earliest and a latest time for each moment. They allow for a slow answer and for a clock that is wrong by one part in 2,000, which is 43 seconds in a day, for both clocks together. The earliest start and the latest end have to be inside.
 
-A run is the time in which one sample holds. The daemon has to end it when the program starts again, when the computer slept, and when its calendar and its monotonic clock moved apart. The numbers of each run begin at zero, because the runs are added up. Work until the next answer of the Cloud has no project record. Reports go on as before.
+A run is the time in which one sample holds. The daemon has to end it when the program starts again, when the computer slept, when its calendar and its monotonic clock moved apart, after a new membership or link, and when the Cloud asks for a fresh sample. After a new membership or link, work dated by an older sample would seem to begin before it. The numbers of each run begin at zero, because the runs are added up. Work until the next answer of the Cloud has no project record. Reports go on as before.
+
+**When the Cloud's own clock jumps.** Dates from before and after a jump cannot be compared, and an honest computer would get its work into the wrong project. So each run of the Cloud's clock has a name, which stays over a restart when the time went on plausibly. A jump of more than a minute begins another run. For each run the store notes the time in which its dates are certain: after every date of earlier runs, and before every date of later ones. Work outside it is `stale`, and the computer needs a fresh sample. Work inside it still counts, and so does a repeat. A correction of a minute or less is not noticed. Work within that minute of a move can then get to the wrong side.
 
 | The Cloud checks | The Cloud cannot check |
 | --- | --- |
-| Work is not after now | That the clock ran without a break |
-| One run has one sample, or the series is set aside | That the sample is really an answer that it gave |
-| The day is the one that the sample gives | That the work was done at all, and in that repository |
-| The request took a minute at most, and the run 31 days | |
+| Work is not after now | That the computer's clock ran without a break, and how exact it is |
+| One series has one sample, or it is set aside | That the sample is really an answer that it gave, that its length is true, and that all series of a run have the same |
+| The day is the one that the sample gives | That the work was done at all, in that repository and with that account |
+| The request took a minute at most, and the run 31 days | That the numbers began at zero in each run, and that the same work does not come again under another run or another computer |
+
+This is enough while all numbers are what a person says about their own work.
 
 So a daemon that goes on with an old sample after a sleep would date its work too early, and nothing would show it.
 
-Work after now and late work are judged by the bound that is better for the computer, so a slow answer is no reason to refuse. The Cloud finds work under its own day. The day of the computer's calendar is in no record. All times that a store gets are whole milliseconds, rounded to the careful side.
+Work after now and late work are judged by the bound that is better for the computer, so a slow answer is no reason to refuse. The Cloud finds work under its own day. That day is an estimate, because nobody knows how long the answer was on its way: work soon after midnight can have the day before. No right goes by it. A personal report has the day of the computer, which can be another one. The day of the computer's calendar is in no record. The computer rounds the times of a record down to whole milliseconds, so the last work of a day stays in that day, and the latest time allows for it.
 
 **Who sees what.** Each question has the filter of the rights. The store puts it into its query, and the rules apply it again before they add up. The sum of a project has the work that somebody sees for their role: for a Platform Admin all, for a Project Admin that of everybody in their present term. Their own earlier work is listed and not in the sum. Members get no sum.
 
@@ -73,6 +77,6 @@ A limit whose reset is not after the hour of its reading is refused, as the loca
 
 A person can send other numbers than they used. Nothing here notices that.
 
-A series that began before somebody became admin of the project stays hidden from them, also its later part.
+Another person's series that began before somebody became admin of the project stays hidden from them, also its later part.
 
 A store has to pass `internal/cloud/usage/usagetest`. Handlers for the two rows with 401 and 403, and for project records, are not part of this.

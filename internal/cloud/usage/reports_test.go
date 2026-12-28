@@ -457,7 +457,7 @@ func TestAPeriodIsWholeDays(t *testing.T) {
 		if _, err := usage.NewReports(&memory.Store{}).Ask(ctx, usage.Question{May: all, In: in}); !errors.Is(err, usage.ErrPeriod) {
 			t.Errorf("reports in %v: %v", in, err)
 		}
-		if _, err := usage.NewProjects(&memory.Store{}, time.Now).Ask(ctx, "", usage.Question{May: all, In: in}); !errors.Is(err, usage.ErrPeriod) {
+		if _, err := usage.NewProjects(&memory.Store{}, nil).Ask(ctx, "", usage.Question{May: all, In: in}); !errors.Is(err, usage.ErrPeriod) {
 			t.Errorf("projects in %v: %v", in, err)
 		}
 	}
@@ -476,7 +476,7 @@ func (fullStore) EachEntry(context.Context, string, usage.Question, func(usage.E
 }
 
 func TestTheTroubleOfAStoreIsAnError(t *testing.T) {
-	r, p := usage.NewReports(fullStore{}), usage.NewProjects(fullStore{}, time.Now)
+	r, p := usage.NewReports(fullStore{}), usage.NewProjects(fullStore{}, func() (time.Time, error) { return time.Now(), nil })
 	_, errKeep := r.Keep(ctx, "ann", []usage.Report{tokens("a", 0, 1, 1, true)})
 	_, errAsk := r.Ask(ctx, usage.Question{May: all, In: week})
 	verdicts, errAccept := p.Accept(ctx, usage.Source{Person: "ann", Installation: "mac"}, make([]usage.Record, 1))
@@ -488,5 +488,17 @@ func TestTheTroubleOfAStoreIsAnError(t *testing.T) {
 	}
 	if verdicts != nil {
 		t.Errorf("verdicts without a write: %v", verdicts)
+	}
+}
+
+// What is kept passes the same check as what came.
+func TestAReportIsCheckedAsItIsKept(t *testing.T) {
+	early := reading("l", hour, 5, 90*hour)
+	early.Time = time.Unix(0, int64(time.Millisecond)/2)
+	reset := reading("l", hour, 5, hour+time.Millisecond/2)
+	for _, r := range []usage.Report{early, reset} {
+		if refused, err := usage.NewReports(&memory.Store{}).Keep(ctx, "ann", []usage.Report{r}); refused != 1 || err != nil {
+			t.Errorf("%v: %d refused, %v", r, refused, err)
+		}
 	}
 }

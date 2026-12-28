@@ -15,8 +15,9 @@ const (
 	maxRun = 31 * day
 	// maxTook is the most time that the request of a sample can have taken.
 	maxTook = time.Minute
-	// driftPart is how much a clock can be wrong about a length of time: one part in
-	// 2,000, which is as fast as a system turns its clock towards the right time.
+	// driftPart is how much the computer's clock can be wrong about a length of time that
+	// the Cloud's clock measures: one part in 2,000, which is as fast as a system turns
+	// its clock towards the right time. It is for both clocks together.
 	driftPart = 2000
 )
 
@@ -29,8 +30,10 @@ type Series struct {
 	Session, Service string
 	Model            string // empty when not given
 	// Day is the day of the work in UTC by the Cloud's clock: that of the sample's time
-	// plus First, and also plus Last. Periods are asked by it. The day of the computer's
-	// own calendar is nowhere in a record. Only a Report goes by that one.
+	// plus First, and also plus Last. Nobody knows how long the answer was on its way, so
+	// it is an estimate: work soon after midnight can have the day before. No right goes
+	// by it, only the period of a question. The day of the computer's own calendar is
+	// nowhere in a record. Only a Report goes by that one.
 	Day time.Time
 	// Run is the computer's name for one unbroken run of its clock. See Sample. The
 	// numbers of each run begin at zero, because those of all runs are added up.
@@ -51,7 +54,8 @@ type Record struct {
 	Tally
 	Sample Sample
 	// First and Last are the first and the last work in it, as the time since the answer
-	// of the sample arrived.
+	// of the sample arrived. Both are rounded down to whole milliseconds, so that work in
+	// the last one of a day stays in that day.
 	First, Last time.Duration
 }
 
@@ -60,10 +64,16 @@ type Record struct {
 //
 // The computer measures Took and the times of a record with one monotonic clock. A run
 // ends when that clock may have stopped or begun anew: with the program, when the
-// computer slept, and when its calendar and its monotonic clock moved apart. Then the
-// next answer of the Cloud begins another run with other series, and work in between
-// has no record. The Cloud cannot see whether a computer keeps to this.
+// computer slept, and when its calendar and its monotonic clock moved apart. It also ends
+// with a Stale verdict, and when the computer learns of a new membership or link: work
+// is dated with some seconds of doubt, and by an older sample it would seem to begin
+// before them. Then the answer that told of it, or a later one, begins another run with
+// other series, and work in between has no record. The Cloud cannot see whether a
+// computer keeps to this.
 type Sample struct {
+	// Clock is the Cloud's name for the run of its own clock that Server is from, as that
+	// answer had it. See Past.
+	Clock string
 	// Server is the Cloud's time in that answer, cut to the millisecond as the dates of
 	// the intervals are. Cut to the second, it would lie before a membership that began
 	// in that second.
@@ -74,10 +84,12 @@ type Sample struct {
 }
 
 func (s Sample) good() bool {
-	return sane(s.Server) && s.Server.Equal(cut(s.Server)) && s.Took >= 0 && s.Took <= maxTook && s.Took%time.Millisecond == 0
+	return name(s.Clock) && sane(s.Server) && s.Server.Equal(cut(s.Server)) && s.Took >= 0 && s.Took <= maxTook && s.Took%time.Millisecond == 0
 }
 
-func (s Sample) same(o Sample) bool { return s.Server.Equal(o.Server) && s.Took == o.Took }
+func (s Sample) same(o Sample) bool {
+	return s.Clock == o.Clock && s.Server.Equal(o.Server) && s.Took == o.Took
+}
 
 // at is the time of the Cloud's clock when nothing was slow. earliest and latest are
 // its bounds: the answer was made while the request ran, and the clock can drift.
@@ -86,15 +98,19 @@ func (s Sample) earliest(since time.Duration) time.Time {
 	return cut(s.at(since - since/driftPart))
 }
 func (s Sample) latest(since time.Duration) time.Time {
-	// One millisecond because Server was cut, and up to one to round up.
-	return cut(s.at(since + since/driftPart + s.Took + 2*time.Millisecond - 1))
+	// A clock that is slow by one part in 2,000 misses one part in 1,999 of what it shows,
+	// also while the request ran. Server and since were both rounded down by up to a
+	// millisecond, and the result is rounded up.
+	span := since + s.Took
+	missed := (span + driftPart - 2) / (driftPart - 1)
+	return cut(s.at(span + missed + 3*time.Millisecond - 1))
 }
 
 // Check says whether the record can be right.
 func (r Record) Check() error {
 	if !name(r.Session) || !name(r.Run) || !name(r.Service) || !optional(r.Model) || !name(r.Project) || !name(r.Repository) ||
 		!r.Account.good() || !r.Counts.good() || r.Tops != nil || !r.Sample.good() ||
-		r.First < 0 || r.Last < r.First || r.Last > maxRun ||
+		r.First < 0 || r.Last < r.First || r.Last > maxRun || r.First%time.Millisecond != 0 || r.Last%time.Millisecond != 0 ||
 		!r.Day.Equal(r.Sample.at(r.First).Truncate(day)) || !r.Day.Equal(r.Sample.at(r.Last).Truncate(day)) {
 		return ErrFact
 	}
@@ -158,6 +174,9 @@ const (
 	Late Verdict = "late"
 	// Ahead is work after now, so the times are not from one unbroken run.
 	Ahead Verdict = "ahead"
+	// Stale is work that the Cloud cannot date for certain, because its own clock jumped
+	// since the sample, or shortly before it. The computer needs a fresh sample.
+	Stale Verdict = "stale"
 )
 
 // Interval is a time in the past or up to now. To is zero while it lasts.
@@ -171,6 +190,15 @@ func (i Interval) covers(first, last time.Time) bool {
 type Past interface {
 	Membership(project, person string, generation int64) (Interval, bool, error)
 	Link(project, repository string, generation int64) (Interval, bool, error)
+	// Clock gives the time in which the dates of one run of the Cloud's clock are certain.
+	// A run ends when somebody notices that the clock jumped, by more than a minute. It
+	// goes on over a restart when the time went on plausibly.
+	//
+	// From is not before the first date of the run, nor before any date of an earlier run.
+	// To is not after the last date of the run that was known to be right, nor after any
+	// date of a later run. So between the two, all the Cloud's dates are in the order in
+	// which things happened, also when the clock was set back.
+	Clock(run string) (Interval, bool, error)
 }
 
 // ProjectStore keeps the records. All times in them and in the intervals are whole
@@ -194,11 +222,14 @@ type ProjectTx interface {
 // Projects has the rules for work in projects.
 type Projects struct {
 	store ProjectStore
-	now   func() time.Time
+	now   func() (time.Time, error)
 }
 
-// NewProjects returns the rules over a store. now is the Cloud's clock.
-func NewProjects(store ProjectStore, now func() time.Time) *Projects { return &Projects{store, now} }
+// NewProjects returns the rules over a store. now is the Cloud's clock. It has no time
+// but an error after a jump, for as long as nobody knows the time.
+func NewProjects(store ProjectStore, now func() (time.Time, error)) *Projects {
+	return &Projects{store, now}
+}
 
 // Accept decides about each record that a computer sent, and keeps the accepted ones,
 // in one step. What was accepted stays, whatever moves later. After an error nothing is
@@ -212,13 +243,15 @@ func (p *Projects) Accept(ctx context.Context, from Source, records []Record) ([
 	}
 	verdicts := make([]Verdict, len(records))
 	err := p.store.WriteProjects(ctx, func(tx ProjectTx) error {
-		now := p.now()
+		now, err := p.now()
+		if err != nil {
+			return err
+		}
 		for i, record := range records {
 			verdicts[i] = Unreadable
 			if record.Check() != nil {
 				continue
 			}
-			var err error
 			if verdicts[i], err = accept(tx, now, entry(from, record), record.Sample.earliest(record.Last)); err != nil {
 				return err
 			}
@@ -257,7 +290,16 @@ func accept(tx ProjectTx, now time.Time, e Entry, earliest time.Time) (Verdict, 
 // computer, so that a slow answer is no reason to refuse: the earliest one for work after
 // now, and the latest one, which is e.Last, for work that is late. The intervals are what
 // keeps the past closed, and there both bounds have to be inside.
+//
+// Whether the Cloud can date the work comes before all else, because the other questions
+// need the date.
 func decide(past Past, now time.Time, e Entry, earliest time.Time) (Verdict, error) {
+	switch certain, found, err := past.Clock(e.Sample.Clock); {
+	case err != nil:
+		return "", err
+	case !found || !certain.covers(e.First, e.Last):
+		return Stale, nil
+	}
 	switch {
 	case earliest.After(now):
 		return Ahead, nil

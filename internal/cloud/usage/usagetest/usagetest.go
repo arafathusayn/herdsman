@@ -160,6 +160,10 @@ func Reports(t *testing.T, fresh Fresh[usage.ReportStore]) {
 		if err := s.WriteReports(ended, func(tx usage.ReportTx) error { return tx.PutReport(samples[0]) }); err == nil {
 			t.Error("no error")
 		}
+		ending, end := context.WithCancel(ctx)
+		if err := s.WriteReports(ending, func(tx usage.ReportTx) error { end(); return tx.PutReport(samples[0]) }); err == nil {
+			t.Error("no error when it ends during the change")
+		}
 		if _, found := get(t, s, "ann", "active"); found {
 			t.Error("it is kept")
 		}
@@ -210,7 +214,10 @@ type Place interface {
 	usage.ProjectStore
 	SetMembership(project, person string, generation int64, i usage.Interval)
 	SetLink(project, repository string, generation int64, i usage.Interval)
+	SetClock(run string, i usage.Interval)
 }
+
+func late() (time.Time, error) { return Monday.Add(23 * time.Hour), nil }
 
 // Projects checks a usage.ProjectStore.
 func Projects(t *testing.T, fresh Fresh[Place]) {
@@ -218,7 +225,7 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 	base := usage.Entry{
 		Source: usage.Source{Person: "ann", Installation: "mac"},
 		Series: usage.Series{Session: "s", Service: "claude", Model: "m", Day: Monday, Project: "p", Membership: 1, Repository: "r", Link: 1, Run: "1"},
-		Sample: usage.Sample{Server: Monday.Add(7*time.Hour + time.Millisecond), Took: 3 * time.Millisecond}, First: Monday.Add(9*time.Hour + time.Millisecond), Last: Monday.Add(10 * time.Hour), Account: usage.Company,
+		Sample: usage.Sample{Clock: "c", Server: Monday.Add(7*time.Hour + time.Millisecond), Took: 3 * time.Millisecond}, First: Monday.Add(9*time.Hour + time.Millisecond), Last: Monday.Add(10 * time.Hour), Account: usage.Company,
 		Tally: usage.Tally{Counts: usage.Counts{usage.Total: 0, usage.Input: 9}, Tops: usage.Counts{usage.Total: 0, usage.Input: 12, usage.Output: 1}, Complete: true},
 	}
 	with := func(change func(*usage.Entry)) usage.Entry { e := base; change(&e); return e }
@@ -319,6 +326,7 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 		s, reopen := fresh(t)
 		s.SetMembership("p", "ann", 1, usage.Interval{From: Monday})
 		s.SetLink("p", "r", 1, usage.Interval{From: Monday})
+		s.SetClock("c", usage.Interval{From: Monday})
 		record := func(input, output int64) []usage.Record {
 			return []usage.Record{{
 				Series: base.Series, Account: usage.Personal, Sample: base.Sample, First: time.Hour, Last: 2 * time.Hour,
@@ -327,7 +335,7 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 		}
 		// Two divisions of one total: the first wins, and the highest output is of the other.
 		for _, r := range [][]usage.Record{record(80, 20), record(70, 30), record(80, 20)} {
-			verdicts, err := usage.NewProjects(s, func() time.Time { return Monday.Add(23 * time.Hour) }).Accept(ctx, base.Source, r)
+			verdicts, err := usage.NewProjects(s, late).Accept(ctx, base.Source, r)
 			if err != nil || verdicts[0] != usage.Accepted {
 				t.Fatal(verdicts, err)
 			}
@@ -338,7 +346,7 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 		if err != nil || fmt.Sprint(got) != want {
 			t.Errorf("%v, %v, want %s", got, err, want)
 		}
-		if e, found := get(t, s, base); !found || !e.Sample.Server.Equal(base.Sample.Server) || e.Sample.Took != 3*time.Millisecond || e.Tops[usage.Output] != 30 {
+		if e, found := get(t, s, base); !found || e.Sample.Clock != "c" || !e.Sample.Server.Equal(base.Sample.Server) || e.Sample.Took != 3*time.Millisecond || e.Tops[usage.Output] != 30 {
 			t.Errorf("%v %s", found, show(e))
 		}
 	})
@@ -353,7 +361,7 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 			"tops":      func(e *usage.Entry) { e.Tops = usage.Counts{usage.Total: 0, usage.CacheWrite: 5} },
 			"complete":  func(e *usage.Entry) { e.Complete = false },
 			"account":   func(e *usage.Entry) { e.Account = usage.Personal },
-			"sample":    func(e *usage.Entry) { e.Sample = usage.Sample{Server: Monday, Took: time.Second} },
+			"sample":    func(e *usage.Entry) { e.Sample = usage.Sample{Clock: "d", Server: Monday, Took: time.Second} },
 			"set aside": func(e *usage.Entry) { e.SetAside = true },
 			"nothing":   func(*usage.Entry) {},
 		} {
@@ -372,6 +380,10 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 		if err := s.WriteProjects(ended, func(tx usage.ProjectTx) error { return tx.PutEntry(base) }); err == nil {
 			t.Error("no error")
 		}
+		ending, end := context.WithCancel(ctx)
+		if err := s.WriteProjects(ending, func(tx usage.ProjectTx) error { end(); return tx.PutEntry(base) }); err == nil {
+			t.Error("no error when it ends during the change")
+		}
 		if _, found := get(t, s, base); found {
 			t.Error("it is kept")
 		}
@@ -383,7 +395,10 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 		s.SetMembership("p", "ann", 2, open)
 		s.SetLink("p", "r", 1, open)
 		s.SetLink("p", "r", 2, ended)
+		s.SetClock("c", ended)
+		s.SetClock("d", open)
 		if err := s.WriteProjects(ctx, func(tx usage.ProjectTx) error {
+			clock := func(_, run string, _ int64) (usage.Interval, bool, error) { return tx.Clock(run) }
 			for _, c := range []struct {
 				look       func(project, other string, generation int64) (usage.Interval, bool, error)
 				p, other   string
@@ -400,6 +415,9 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 				{tx.Link, "p", "r", 2, ended, true},
 				{tx.Link, "p", "ann", 1, usage.Interval{}, false},
 				{tx.Link, "q", "r", 1, usage.Interval{}, false},
+				{clock, "", "c", 0, ended, true},
+				{clock, "", "d", 0, open, true},
+				{clock, "", "r", 0, usage.Interval{}, false},
 			} {
 				got, found, err := c.look(c.p, c.other, c.generation)
 				if err != nil || found != c.found || !got.From.Equal(c.want.From) || !got.To.Equal(c.want.To) || got.To.IsZero() != c.want.To.IsZero() {
@@ -415,17 +433,18 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 		s := fresh.one(t)
 		s.SetMembership("p", "ann", 1, usage.Interval{From: Monday})
 		s.SetLink("p", "r", 1, usage.Interval{From: Monday})
-		projects := usage.NewProjects(s, func() time.Time { return Monday.Add(23 * time.Hour) })
+		s.SetClock("c", usage.Interval{From: Monday})
+		projects := usage.NewProjects(s, late)
 		together(20, func(i int) {
 			verdicts, err := projects.Accept(ctx, base.Source, []usage.Record{{
 				Series: base.Series, Account: base.Account, Tally: usage.Tally{Counts: usage.Counts{usage.Total: int64(i)}},
-				Sample: usage.Sample{Server: Monday}, Last: time.Duration(i) * time.Millisecond,
+				Sample: usage.Sample{Clock: "c", Server: Monday}, Last: time.Duration(i) * time.Millisecond,
 			}})
 			if err != nil || verdicts[0] != usage.Accepted {
 				t.Error(verdicts, err)
 			}
 		})
-		if got, _ := get(t, s, base); got.Counts[usage.Total] != 19 || got.Last.Before(Monday.Add(19*time.Millisecond)) || got.Last.After(Monday.Add(21*time.Millisecond)) {
+		if got, _ := get(t, s, base); got.Counts[usage.Total] != 19 || got.Last.Before(Monday.Add(19*time.Millisecond)) || got.Last.After(Monday.Add(22*time.Millisecond)) {
 			t.Errorf("the entry is %s", show(got))
 		}
 	})

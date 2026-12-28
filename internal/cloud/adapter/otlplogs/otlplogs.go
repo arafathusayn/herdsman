@@ -172,13 +172,17 @@ type attribute struct {
 	Value value  `json:"value"`
 }
 
-// value has at most one of its fields set, or it cannot be read. OTLP allows a whole number as a text and as a number,
-// and json.Number takes both as they are written.
+// value has at most one of its fields set, or it cannot be read. OTLP allows a whole
+// number as a text and as a number, and json.Number takes both as they are written. No
+// report has a value of the last three types.
 type value struct {
 	String *string     `json:"stringValue"`
 	Int    json.Number `json:"intValue"`
 	Double *float64    `json:"doubleValue"`
 	Bool   *bool       `json:"boolValue"`
+	Bytes  any         `json:"bytesValue"`
+	Array  any         `json:"arrayValue"`
+	List   any         `json:"kvlistValue"`
 }
 
 // UnmarshalJSON implements json.Unmarshaler. When an attribute has two values, the last
@@ -189,7 +193,7 @@ func (v *value) UnmarshalJSON(raw []byte) error {
 	err := json.Unmarshal(raw, &p)
 	*v = value(p)
 	set := 0
-	for _, is := range []bool{p.String != nil, p.Int != "", p.Double != nil, p.Bool != nil} {
+	for _, is := range []bool{p.String != nil, p.Int != "", p.Double != nil, p.Bool != nil, p.Bytes != nil, p.Array != nil, p.List != nil} {
 		if is {
 			set++
 		}
