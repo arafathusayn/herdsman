@@ -26,14 +26,18 @@ const UsageServiceName = "herdsman.cloud.v1beta1.UsageService"
 // more.
 type UsageService interface {
 	// ListPeopleUsage gives the usage of one person, or of everybody that the caller may
-	// see, in the order of their ids. It names no project.
+	// see, by their id. It names no project. A person that the caller may not see gives an
+	// empty answer, as one that does not exist.
 	ListPeopleUsage(context.Context, *ListPeopleUsageRequest) (*ListPeopleUsageResponse, error)
 	// ListProjectUsage gives the usage in one project, or in every project that the
-	// caller may see, in the order of their ids. It is about the same work as
-	// ListPeopleUsage, so the two are never added together.
+	// caller may see, by the id of the project and then of the person. A project or person
+	// that the caller may not see gives an empty answer, as one that does not exist. It is
+	// about the same work as ListPeopleUsage, so the two are never added together.
 	ListProjectUsage(context.Context, *ListProjectUsageRequest) (*ListProjectUsageResponse, error)
 	// SendProjectRecords takes records of the caller's own work in projects, all of them
-	// or, after a failure, none. A record that comes again counts once.
+	// or, after a failure, none. It has no operation_id, because a record that comes again
+	// counts once by its series. After a lost answer the computer sends the same records
+	// again. They get new verdicts, and what was accepted stays accepted.
 	SendProjectRecords(context.Context, *SendProjectRecordsRequest) (*SendProjectRecordsResponse, error)
 }
 

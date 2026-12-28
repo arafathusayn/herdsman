@@ -84,7 +84,7 @@ export const PeopleService = {
   typeName: "herdsman.cloud.v1beta1.PeopleService",
   methods: {
     /**
-     * ListPeople gives the people that the caller may see, in the order of their ids.
+     * ListPeople gives the people that the caller may see, by their id.
      */
     listPeople: {
       path: "/rpc/herdsman.cloud.v1beta1.PeopleService/ListPeople",

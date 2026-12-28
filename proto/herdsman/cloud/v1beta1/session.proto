@@ -37,8 +37,9 @@ message BeginSignInResponse {
 message ExchangeRequest {
   string challenge = 1 [debug_redact = true];
   string id_token = 2 [debug_redact = true];
-  // Names the computer. It is a random id that the computer made for itself and keeps.
-  // Usage from two computers adds up, and an operation_id belongs to one computer.
+  // Names the computer. It is a random id that the computer made for itself and keeps, of
+  // 22 to 64 letters, digits, hyphens and underscores. Usage from two computers adds up,
+  // and an operation_id belongs to one computer.
   string computer_id = 3;
 }
 
@@ -64,8 +65,9 @@ message ExtendResponse {
   Tokens tokens = 1;
 }
 
-// Tokens is what a computer keeps of a session. The times are the server's, in
-// milliseconds since 1970.
+// Tokens is what a computer keeps of a session, together with the address that it is for.
+// The times are the server's, in milliseconds since 1970. An answer without one of the
+// five, or with times out of order, is no answer: the computer keeps what it had.
 message Tokens {
   // Goes with every call that needs a person, as "Authorization: Bearer".
   string access_token = 1 [debug_redact = true];
@@ -90,13 +92,15 @@ message WhoAmIRequest {}
 message WhoAmIResponse {
   Person person = 1;
   int64 session_ends_at_ms = 2;
+  // The server's time of this answer. The computer's clock can be another.
+  int64 server_time_ms = 3;
 }
 
 // Person is somebody who has signed in, or sent usage, at least once.
 message Person {
   string id = 1;
   // For people to read. It can change, and it is empty after a purge.
-  string email = 2;
+  string email = 2 [debug_redact = true];
   PersonState state = 3;
   bool platform_admin = 4;
 }

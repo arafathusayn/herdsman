@@ -10,8 +10,9 @@ export interface DescribeResponse {
    */
   installationId?: string;
   /**
-   * The Cloud's address in its own settings, in its one spelling. A computer that asked
-   * another address does not sign in.
+   * The Cloud's address in its own settings, in its one spelling: https://host in lower
+   * case, with :port when that is not the usual one. A computer that asked another address
+   * does not sign in.
    */
   address?: string;
   /**

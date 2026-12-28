@@ -52,7 +52,7 @@ func secret(field protoreflect.FieldDescriptor) bool {
 	return field.Options().(*descriptorpb.FieldOptions).GetDebugRedact()
 }
 
-func TestOnlyTheSignInHasSecretsAndTheyAreMarked(t *testing.T) {
+func TestSecretsAndEmailsAreMarked(t *testing.T) {
 	var marked []string
 	for _, m := range messages() {
 		for _, field := range fields(m) {
@@ -61,18 +61,19 @@ func TestOnlyTheSignInHasSecretsAndTheyAreMarked(t *testing.T) {
 				marked = append(marked, string(m.Name())+"."+name)
 			}
 			looks := strings.Contains(name, "token") && !strings.HasSuffix(name, "page_token") && name != "tokens"
-			for _, word := range []string{"challenge", "secret", "password", "key", "credential", "nonce"} {
+			for _, word := range []string{"challenge", "secret", "password", "key", "credential", "nonce", "email"} {
 				looks = looks || strings.Contains(name, word)
 			}
 			if looks && !secret(field) {
-				t.Errorf("%s looks like a secret and is not marked", field.FullName())
+				t.Errorf("%s looks like a secret or an email address and is not marked", field.FullName())
 			}
 		}
 	}
 	want := []string{
+		"Member.email",
 		"BeginSignInResponse.challenge", "ExchangeRequest.challenge", "ExchangeRequest.id_token",
 		"RenewRequest.renewal_token", "ExtendRequest.renewal_token", "ExtendRequest.id_token",
-		"Tokens.access_token", "Tokens.renewal_token", "SignOutRequest.renewal_token",
+		"Tokens.access_token", "Tokens.renewal_token", "SignOutRequest.renewal_token", "Person.email",
 	}
 	if !slices.Equal(marked, want) {
 		t.Errorf("marked are %q, want %q", marked, want)
@@ -92,6 +93,9 @@ func TestTheRulesOfTheContract(t *testing.T) {
 			if (strings.Contains(name, "time") || strings.HasSuffix(name, "_at") || strings.Contains(name, "since")) && (field.Kind() != protoreflect.Int64Kind || !strings.HasSuffix(name, "_ms")) {
 				t.Errorf("%s is a time in another form than milliseconds", field.FullName())
 			}
+			if field.IsMap() {
+				t.Errorf("%s is a map, which has no order and which Redacted does not look into", field.FullName())
+			}
 			if name == "operation_id" && (field.Number() != 1 || field.Kind() != protoreflect.StringKind) {
 				t.Errorf("%s is not a string at number 1", field.FullName())
 			}
@@ -107,7 +111,8 @@ func TestTheRulesOfTheContract(t *testing.T) {
 				if paged := in.ByName("page_size") != nil && in.ByName("page_token") != nil && out.ByName("next_page_token") != nil; paged != reads {
 					t.Errorf("%s has pages: %v", method.FullName(), paged)
 				}
-				free := reads || service.Name() == "DiscoveryService" || service.Name() == "SessionService"
+				// A project record counts once by its series.
+				free := reads || service.Name() == "DiscoveryService" || service.Name() == "SessionService" || method.Name() == "SendProjectRecords"
 				if (in.ByName("operation_id") != nil) == free {
 					t.Errorf("%s: operation_id", method.FullName())
 				}
@@ -231,6 +236,14 @@ func TestNothingPrintsASecret(t *testing.T) {
 		slog.New(slog.NewTextHandler(&log, nil)).InfoContext(context.Background(), "x", "m", message)
 		slog.New(slog.NewJSONHandler(&log, nil)).InfoContext(context.Background(), "x", "m", message)
 		wrapped := struct{ M proto.Message }{message}
+		for _, handler := range []slog.Handler{slog.NewTextHandler(&log, nil), slog.NewJSONHandler(&log, nil)} {
+			slog.New(handler).InfoContext(context.Background(), "x", "in", wrapped, "many", []proto.Message{message}, "named", map[string]any{"m": message})
+		}
+		if data, err := json.Marshal(wrapped); err != nil {
+			t.Error(err)
+		} else {
+			log.Write(data)
+		}
 		for _, text := range []string{
 			fmt.Sprint(message), fmt.Sprintf("%v %+v %s %#v %q", message, message, message, message, message),
 			fmt.Sprintf("%v %+v", wrapped, []proto.Message{message}), fmt.Errorf("call %v", message).Error(), log.String(),
@@ -240,8 +253,11 @@ func TestNothingPrintsASecret(t *testing.T) {
 			}
 		}
 	}
-	if found != 9 {
-		t.Errorf("%d messages have a secret", found)
+	if found != 14 {
+		t.Errorf("%d messages have something marked", found)
+	}
+	if got := Redacted(nil); got != "<nil>" {
+		t.Errorf("no message is %q", got)
 	}
 	if got := fmt.Sprint((*Tokens)(nil)); got != "<nil>" {
 		t.Errorf("nothing is %q", got)
@@ -257,7 +273,11 @@ func TestNothingPrintsASecret(t *testing.T) {
 func clear(m protoreflect.Message, word string) {
 	m.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
 		switch {
-		case field.Message() != nil && !field.IsList():
+		case field.Message() != nil && field.IsList():
+			for i := range value.List().Len() {
+				clear(value.List().Get(i).Message(), word)
+			}
+		case field.Message() != nil:
 			clear(value.Message(), word)
 		case field.Kind() == protoreflect.StringKind && !field.IsList() && !secret(field):
 			m.Set(field, protoreflect.ValueOfString("plain"))

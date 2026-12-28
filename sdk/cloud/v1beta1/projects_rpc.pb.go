@@ -24,9 +24,10 @@ type ProjectService interface {
 	CreateProject(context.Context, *CreateProjectRequest) (*CreateProjectResponse, error)
 	// RenameProject gives a project another name.
 	RenameProject(context.Context, *RenameProjectRequest) (*RenameProjectResponse, error)
-	// ListProjects gives the projects that the caller may see, in the order of their ids.
+	// ListProjects gives the projects that the caller may see, by their id.
 	ListProjects(context.Context, *ListProjectsRequest) (*ListProjectsResponse, error)
-	// ListMembers gives the people of a project that the caller may see.
+	// ListMembers gives the people of a project that the caller may see, by their id. A
+	// project that the caller may not see is denied, as one that does not exist.
 	ListMembers(context.Context, *ListMembersRequest) (*ListMembersResponse, error)
 	// AddMember adds a person. It changes no role.
 	AddMember(context.Context, *AddMemberRequest) (*AddMemberResponse, error)
@@ -37,15 +38,18 @@ type ProjectService interface {
 	AppointProjectAdmin(context.Context, *AppointProjectAdminRequest) (*AppointProjectAdminResponse, error)
 	// DismissProjectAdmin takes that role away. The person stays a member.
 	DismissProjectAdmin(context.Context, *DismissProjectAdminRequest) (*DismissProjectAdminResponse, error)
-	// ListRepositories gives the repositories of a project.
+	// ListRepositories gives the repositories of a project, by their id. A project that the
+	// caller may not see is denied, as one that does not exist.
 	ListRepositories(context.Context, *ListRepositoriesRequest) (*ListRepositoriesResponse, error)
 	// AddRepository links a repository to a project.
 	AddRepository(context.Context, *AddRepositoryRequest) (*AddRepositoryResponse, error)
 	// RemoveRepository ends that link. Usage from before stays with the project.
 	RemoveRepository(context.Context, *RemoveRepositoryRequest) (*RemoveRepositoryResponse, error)
 	// ListMyRepositories gives the repositories of the projects that the caller is a
-	// member of, for a computer that sends records of project work. It compares them with
-	// its own folders itself, and never asks about another repository.
+	// member of, by the id of the project and then of the repository, for a computer that
+	// sends records of project work. Whoever sees a project without being a member does not
+	// get it here. The computer compares them with its own folders itself, and never asks
+	// about another repository.
 	ListMyRepositories(context.Context, *ListMyRepositoriesRequest) (*ListMyRepositoriesResponse, error)
 }
 

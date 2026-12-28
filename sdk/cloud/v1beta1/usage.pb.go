@@ -327,8 +327,10 @@ type PersonUsage struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	PersonId string                 `protobuf:"bytes,1,opt,name=person_id,json=personId,proto3" json:"person_id,omitempty"`
 	// On how many days they used something.
-	Days   int32           `protobuf:"varint,2,opt,name=days,proto3" json:"days,omitempty"`
-	Uses   []*Use          `protobuf:"bytes,3,rep,name=uses,proto3" json:"uses,omitempty"`
+	Days int32 `protobuf:"varint,2,opt,name=days,proto3" json:"days,omitempty"`
+	// By service and account.
+	Uses []*Use `protobuf:"bytes,3,rep,name=uses,proto3" json:"uses,omitempty"`
+	// By service, account, limit, length of the window and time of its reset.
 	Limits []*LimitReading `protobuf:"bytes,4,rep,name=limits,proto3" json:"limits,omitempty"`
 	// How many reports contradict another one. They are in no number.
 	SetAside      int32 `protobuf:"varint,5,opt,name=set_aside,json=setAside,proto3" json:"set_aside,omitempty"`
@@ -560,7 +562,7 @@ type LimitReading struct {
 	Limit string `protobuf:"bytes,3,opt,name=limit,proto3" json:"limit,omitempty"`
 	// 0 is not known.
 	WindowSeconds int64 `protobuf:"varint,4,opt,name=window_seconds,json=windowSeconds,proto3" json:"window_seconds,omitempty"`
-	// Missing when the service gave none.
+	// A finite number, 0 or more. It can be over 100. Missing when the service gave none.
 	UsedPercent *float64 `protobuf:"fixed64,5,opt,name=used_percent,json=usedPercent,proto3,oneof" json:"used_percent,omitempty"`
 	// In milliseconds since 1970. 0 is not known.
 	ResetsAtMs int64 `protobuf:"varint,6,opt,name=resets_at_ms,json=resetsAtMs,proto3" json:"resets_at_ms,omitempty"`
@@ -731,13 +733,14 @@ func (x *ListProjectUsageRequest) GetPageToken() string {
 
 type ListProjectUsageResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// One row for each person in each project.
+	// One row for each person in each project. A member gets their own. A Project Admin gets
+	// everybody's work of their present term, and their own from before it too. A Platform
+	// Admin gets everything.
 	Rows []*ProjectUsage `protobuf:"bytes,1,rep,name=rows,proto3" json:"rows,omitempty"`
 	// Empty on the last page.
 	NextPageToken string `protobuf:"bytes,2,opt,name=next_page_token,json=nextPageToken,proto3" json:"next_page_token,omitempty"`
-	// The sum of each project of this page, over everybody that was asked for. A project
-	// is missing here when the caller is only a member of it, because two sums that differ
-	// by one person show that person.
+	// A sum for each project with a row on this page, over everybody that was asked for and
+	// not only this page. A project is missing here when the caller is only a member of it.
 	Totals        []*ProjectTotal `protobuf:"bytes,3,rep,name=totals,proto3" json:"totals,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -799,7 +802,8 @@ type ProjectUsage struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	ProjectId string                 `protobuf:"bytes,1,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
 	PersonId  string                 `protobuf:"bytes,2,opt,name=person_id,json=personId,proto3" json:"person_id,omitempty"`
-	Uses      []*Use                 `protobuf:"bytes,3,rep,name=uses,proto3" json:"uses,omitempty"`
+	// By service and account.
+	Uses []*Use `protobuf:"bytes,3,rep,name=uses,proto3" json:"uses,omitempty"`
 	// How many series contradict themselves. They are in no number.
 	SetAside      int32 `protobuf:"varint,4,opt,name=set_aside,json=setAside,proto3" json:"set_aside,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -864,13 +868,18 @@ func (x *ProjectUsage) GetSetAside() int32 {
 	return 0
 }
 
-// ProjectTotal is what was used in one project.
+// ProjectTotal is what was used in one project, as far as the caller sees it for their
+// role. For a Platform Admin that is everything. For a Project Admin it is each series, of
+// everybody, whose work began in their present term. Their own rows can say more than the
+// sum, because their own work from before that is in the rows only.
 type ProjectTotal struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	ProjectId string                 `protobuf:"bytes,1,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
-	Uses      []*Use                 `protobuf:"bytes,2,rep,name=uses,proto3" json:"uses,omitempty"`
-	// When set, the caller is an admin of the project since this moment, in milliseconds
-	// since 1970, and the sum leaves out work that began before.
+	// By service and account.
+	Uses []*Use `protobuf:"bytes,2,rep,name=uses,proto3" json:"uses,omitempty"`
+	// The start of the caller's present term as Project Admin, in milliseconds since 1970.
+	// It is not rounded, and a series that began before it is left out as a whole. 0 when
+	// the sum has everything.
 	SinceMs       int64 `protobuf:"varint,3,opt,name=since_ms,json=sinceMs,proto3" json:"since_ms,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -928,10 +937,9 @@ func (x *ProjectTotal) GetSinceMs() int64 {
 }
 
 type SendProjectRecordsRequest struct {
-	state       protoimpl.MessageState `protogen:"open.v1"`
-	OperationId string                 `protobuf:"bytes,1,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
 	// At most 1000.
-	Records       []*ProjectRecord `protobuf:"bytes,2,rep,name=records,proto3" json:"records,omitempty"`
+	Records       []*ProjectRecord `protobuf:"bytes,1,rep,name=records,proto3" json:"records,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -966,13 +974,6 @@ func (*SendProjectRecordsRequest) Descriptor() ([]byte, []int) {
 	return file_herdsman_cloud_v1beta1_usage_proto_rawDescGZIP(), []int{11}
 }
 
-func (x *SendProjectRecordsRequest) GetOperationId() string {
-	if x != nil {
-		return x.OperationId
-	}
-	return ""
-}
-
 func (x *SendProjectRecordsRequest) GetRecords() []*ProjectRecord {
 	if x != nil {
 		return x.Records
@@ -982,8 +983,8 @@ func (x *SendProjectRecordsRequest) GetRecords() []*ProjectRecord {
 
 type SendProjectRecordsResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// One for each record, in the same order. All but accepted are for good, so the
-	// computer does not send that record again.
+	// One for each record, in the same order. Each is for good, so the computer does not
+	// send that record again.
 	Verdicts      []RecordVerdict `protobuf:"varint,1,rep,packed,name=verdicts,proto3,enum=herdsman.cloud.v1beta1.RecordVerdict" json:"verdicts,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1028,8 +1029,9 @@ func (x *SendProjectRecordsResponse) GetVerdicts() []RecordVerdict {
 
 // ProjectRecord is a snapshot of the tokens of one series. The fields up to run_id name
 // the series, together with the person and the computer of the session that sent it. Its
-// numbers only grow, and the largest whole snapshot counts. Nothing here names a
-// repository that the Cloud did not name first.
+// numbers only grow, and the largest whole snapshot counts. The series are added up.
+// Nothing here names a repository that the Cloud did not name first. Every id and name has
+// at most 320 bytes, and nothing that cannot be printed.
 type ProjectRecord struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Names the session of the AI tool. It is an id, and never a title or a path.
@@ -1037,24 +1039,34 @@ type ProjectRecord struct {
 	Service   string `protobuf:"bytes,2,opt,name=service,proto3" json:"service,omitempty"`
 	// Empty when not known.
 	Model string `protobuf:"bytes,3,opt,name=model,proto3" json:"model,omitempty"`
-	// The day of the work in UTC, as "2026-12-29": that of the sample's time plus
-	// first_work_ms, and also plus last_work_ms.
+	// The day of the work in UTC, as "2026-12-29": the day of sample.server_time_ms plus
+	// first_work_ms, and also of sample.server_time_ms plus last_work_ms. sample.took_ms
+	// does not matter for it. Work of the next day belongs to another series.
 	Day                  string `protobuf:"bytes,4,opt,name=day,proto3" json:"day,omitempty"`
 	ProjectId            string `protobuf:"bytes,5,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
 	MembershipGeneration int64  `protobuf:"varint,6,opt,name=membership_generation,json=membershipGeneration,proto3" json:"membership_generation,omitempty"`
 	RepositoryId         string `protobuf:"bytes,7,opt,name=repository_id,json=repositoryId,proto3" json:"repository_id,omitempty"`
 	LinkGeneration       int64  `protobuf:"varint,8,opt,name=link_generation,json=linkGeneration,proto3" json:"link_generation,omitempty"`
-	// The computer's random name for one unbroken run of its clock. See ClockSample.
+	// The computer's random name for one unbroken run of its clock. See ClockSample. A
+	// session that goes on in another run has another series there.
 	RunId string `protobuf:"bytes,9,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
 	// Never changes within a series.
 	Account Account `protobuf:"varint,10,opt,name=account,proto3,enum=herdsman.cloud.v1beta1.Account" json:"account,omitempty"`
-	// Never changes within a run.
+	// Never changes within a series. All series of a run have the same.
 	Sample *ClockSample `protobuf:"bytes,11,opt,name=sample,proto3" json:"sample,omitempty"`
+	// Of the work in this series alone, so they begin at 0 with each run and each day. They
+	// are never what the session has used in all.
 	Tokens *TokenCounts `protobuf:"bytes,12,opt,name=tokens,proto3" json:"tokens,omitempty"`
 	// False when something is known to be missing.
 	Complete bool `protobuf:"varint,13,opt,name=complete,proto3" json:"complete,omitempty"`
-	// The first and the last work in the snapshot, in milliseconds since the answer of the
-	// sample arrived. The first is rounded down and the last up.
+	// The first and the last work in the snapshot, in whole milliseconds since the answer of
+	// the sample arrived. The first is 0 or more, and the last is not before it and at most
+	// 31 days.
+	//
+	// The first is rounded down. Its day is the day of the work. The last is rounded up,
+	// unless that gives the midnight at the end of the day: then it is the millisecond
+	// before. So work at 23:59:59.9995 has 23:59:59.999 for both. The server allows for the
+	// millisecond that this leaves out.
 	FirstWorkMs   int64 `protobuf:"varint,14,opt,name=first_work_ms,json=firstWorkMs,proto3" json:"first_work_ms,omitempty"`
 	LastWorkMs    int64 `protobuf:"varint,15,opt,name=last_work_ms,json=lastWorkMs,proto3" json:"last_work_ms,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -1207,7 +1219,8 @@ type ClockSample struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The server_time_ms of the answer.
 	ServerTimeMs int64 `protobuf:"varint,1,opt,name=server_time_ms,json=serverTimeMs,proto3" json:"server_time_ms,omitempty"`
-	// From before the request to after the answer, rounded up. At most a minute.
+	// From before the request to after the answer, in whole milliseconds, rounded up. An
+	// answer that took more than a minute is no sample.
 	TookMs        int64 `protobuf:"varint,2,opt,name=took_ms,json=tookMs,proto3" json:"took_ms,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1331,10 +1344,9 @@ const file_herdsman_cloud_v1beta1_usage_proto_rawDesc = "" +
 	"\n" +
 	"project_id\x18\x01 \x01(\tR\tprojectId\x12/\n" +
 	"\x04uses\x18\x02 \x03(\v2\x1b.herdsman.cloud.v1beta1.UseR\x04uses\x12\x19\n" +
-	"\bsince_ms\x18\x03 \x01(\x03R\asinceMs\"\x7f\n" +
-	"\x19SendProjectRecordsRequest\x12!\n" +
-	"\foperation_id\x18\x01 \x01(\tR\voperationId\x12?\n" +
-	"\arecords\x18\x02 \x03(\v2%.herdsman.cloud.v1beta1.ProjectRecordR\arecords\"_\n" +
+	"\bsince_ms\x18\x03 \x01(\x03R\asinceMs\"\\\n" +
+	"\x19SendProjectRecordsRequest\x12?\n" +
+	"\arecords\x18\x01 \x03(\v2%.herdsman.cloud.v1beta1.ProjectRecordR\arecords\"_\n" +
 	"\x1aSendProjectRecordsResponse\x12A\n" +
 	"\bverdicts\x18\x01 \x03(\x0e2%.herdsman.cloud.v1beta1.RecordVerdictR\bverdicts\"\xc0\x04\n" +
 	"\rProjectRecord\x12\x1d\n" +

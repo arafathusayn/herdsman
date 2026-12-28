@@ -1,9 +1,9 @@
 package cloudv1beta1
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 
 	"google.golang.org/protobuf/encoding/prototext"
 	"google.golang.org/protobuf/proto"
@@ -11,9 +11,11 @@ import (
 	"google.golang.org/protobuf/types/descriptorpb"
 )
 
-// These messages have a secret in them, marked with debug_redact. What fmt and slog write
-// of them has the secrets left out. Their String method is the generated one and does
-// not; nothing should call it.
+// These messages have a secret or an email address in them, marked with debug_redact. What
+// fmt, slog and encoding/json write of them has it left out, also when they are inside
+// something else. Two ways stay open: their String method and the encoders of protobuf
+// write everything, and fmt cannot see what is in a field that is not exported. So a log
+// gets Redacted(m) or single ids.
 
 func (m *BeginSignInResponse) Format(w fmt.State, _ rune) { format(w, m) }
 func (m *ExchangeRequest) Format(w fmt.State, _ rune)     { format(w, m) }
@@ -24,24 +26,37 @@ func (m *ExtendRequest) Format(w fmt.State, _ rune)       { format(w, m) }
 func (m *ExtendResponse) Format(w fmt.State, _ rune)      { format(w, m) }
 func (m *Tokens) Format(w fmt.State, _ rune)              { format(w, m) }
 func (m *SignOutRequest) Format(w fmt.State, _ rune)      { format(w, m) }
+func (m *WhoAmIResponse) Format(w fmt.State, _ rune)      { format(w, m) }
+func (m *Person) Format(w fmt.State, _ rune)              { format(w, m) }
+func (m *ListPeopleResponse) Format(w fmt.State, _ rune)  { format(w, m) }
+func (m *Member) Format(w fmt.State, _ rune)              { format(w, m) }
+func (m *ListMembersResponse) Format(w fmt.State, _ rune) { format(w, m) }
 
-func (m *BeginSignInResponse) LogValue() slog.Value { return logged(m) }
-func (m *ExchangeRequest) LogValue() slog.Value     { return logged(m) }
-func (m *ExchangeResponse) LogValue() slog.Value    { return logged(m) }
-func (m *RenewRequest) LogValue() slog.Value        { return logged(m) }
-func (m *RenewResponse) LogValue() slog.Value       { return logged(m) }
-func (m *ExtendRequest) LogValue() slog.Value       { return logged(m) }
-func (m *ExtendResponse) LogValue() slog.Value      { return logged(m) }
-func (m *Tokens) LogValue() slog.Value              { return logged(m) }
-func (m *SignOutRequest) LogValue() slog.Value      { return logged(m) }
+func (m *BeginSignInResponse) MarshalJSON() ([]byte, error) { return encoded(m) }
+func (m *ExchangeRequest) MarshalJSON() ([]byte, error)     { return encoded(m) }
+func (m *ExchangeResponse) MarshalJSON() ([]byte, error)    { return encoded(m) }
+func (m *RenewRequest) MarshalJSON() ([]byte, error)        { return encoded(m) }
+func (m *RenewResponse) MarshalJSON() ([]byte, error)       { return encoded(m) }
+func (m *ExtendRequest) MarshalJSON() ([]byte, error)       { return encoded(m) }
+func (m *ExtendResponse) MarshalJSON() ([]byte, error)      { return encoded(m) }
+func (m *Tokens) MarshalJSON() ([]byte, error)              { return encoded(m) }
+func (m *SignOutRequest) MarshalJSON() ([]byte, error)      { return encoded(m) }
+func (m *WhoAmIResponse) MarshalJSON() ([]byte, error)      { return encoded(m) }
+func (m *Person) MarshalJSON() ([]byte, error)              { return encoded(m) }
+func (m *ListPeopleResponse) MarshalJSON() ([]byte, error)  { return encoded(m) }
+func (m *Member) MarshalJSON() ([]byte, error)              { return encoded(m) }
+func (m *ListMembersResponse) MarshalJSON() ([]byte, error) { return encoded(m) }
 
 func format(w fmt.State, m proto.Message) { _, _ = io.WriteString(w, Redacted(m)) }
 
-func logged(m proto.Message) slog.Value { return slog.StringValue(Redacted(m)) }
+// encoded is for a log that writes JSON. On the wire a message goes with protojson, which
+// does not call this.
+func encoded(m proto.Message) ([]byte, error) { return json.Marshal(Redacted(m)) }
 
-// Redacted is the text of a message of this contract without what is marked as secret.
+// Redacted is the text of a message of this contract for a log: without what is marked
+// with debug_redact, and without fields that this program does not know.
 func Redacted(m proto.Message) string {
-	if !m.ProtoReflect().IsValid() {
+	if m == nil || !m.ProtoReflect().IsValid() {
 		return "<nil>"
 	}
 	clean := proto.Clone(m)

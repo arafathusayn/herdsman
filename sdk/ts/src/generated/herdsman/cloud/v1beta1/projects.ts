@@ -9,7 +9,7 @@ export interface Project {
   id?: string;
   name?: string;
   /**
-   * What the caller is in this project. A Platform Admin who is no member has none.
+   * What the caller is in this project. Missing for a Platform Admin who is no member.
    */
   myRole?: ProjectRole;
 }
@@ -128,8 +128,11 @@ export interface DismissProjectAdminResponse {
 export interface Repository {
   id?: string;
   /**
-   * Where it is cloned from, without a name or a password in it. The SSH and the HTTPS
-   * spelling of one repository are the same.
+   * Where it is cloned from, in one spelling for SSH and HTTPS: the host, "/" and the path,
+   * such as "git.example.org/team/api". It has no scheme, no name or password and no port,
+   * no "/" at either end of the path and no ".git" at its end. ASCII letters are lower
+   * case, and everything else stays as it is in the URL. Two repositories whose addresses
+   * are the same in this spelling are one repository for the Cloud.
    */
   address?: string;
 }
@@ -158,7 +161,9 @@ export interface AddRepositoryRequest {
   operationId?: string;
   projectId?: string;
   /**
-   * An address with a password or a token in it is refused.
+   * In the spelling of Repository.address. Any other is refused, so that no password in a
+   * URL gets here: the computer changes the spelling itself. The failure is "exists" only
+   * when this project has the repository already.
    */
   address?: string;
 }
@@ -235,14 +240,15 @@ export const ProjectService = {
       signature: undefined as unknown as (request: RenameProjectRequest) => RenameProjectResponse,
     },
     /**
-     * ListProjects gives the projects that the caller may see, in the order of their ids.
+     * ListProjects gives the projects that the caller may see, by their id.
      */
     listProjects: {
       path: "/rpc/herdsman.cloud.v1beta1.ProjectService/ListProjects",
       signature: undefined as unknown as (request: ListProjectsRequest) => ListProjectsResponse,
     },
     /**
-     * ListMembers gives the people of a project that the caller may see.
+     * ListMembers gives the people of a project that the caller may see, by their id. A
+     * project that the caller may not see is denied, as one that does not exist.
      */
     listMembers: {
       path: "/rpc/herdsman.cloud.v1beta1.ProjectService/ListMembers",
@@ -278,7 +284,8 @@ export const ProjectService = {
       signature: undefined as unknown as (request: DismissProjectAdminRequest) => DismissProjectAdminResponse,
     },
     /**
-     * ListRepositories gives the repositories of a project.
+     * ListRepositories gives the repositories of a project, by their id. A project that the
+     * caller may not see is denied, as one that does not exist.
      */
     listRepositories: {
       path: "/rpc/herdsman.cloud.v1beta1.ProjectService/ListRepositories",
@@ -300,8 +307,10 @@ export const ProjectService = {
     },
     /**
      * ListMyRepositories gives the repositories of the projects that the caller is a
-     * member of, for a computer that sends records of project work. It compares them with
-     * its own folders itself, and never asks about another repository.
+     * member of, by the id of the project and then of the repository, for a computer that
+     * sends records of project work. Whoever sees a project without being a member does not
+     * get it here. The computer compares them with its own folders itself, and never asks
+     * about another repository.
      */
     listMyRepositories: {
       path: "/rpc/herdsman.cloud.v1beta1.ProjectService/ListMyRepositories",

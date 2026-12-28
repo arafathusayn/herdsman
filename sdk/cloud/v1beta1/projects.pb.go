@@ -74,8 +74,8 @@ type Project struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	Name  string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	// What the caller is in this project. A Platform Admin who is no member has none.
-	MyRole        ProjectRole `protobuf:"varint,3,opt,name=my_role,json=myRole,proto3,enum=herdsman.cloud.v1beta1.ProjectRole" json:"my_role,omitempty"`
+	// What the caller is in this project. Missing for a Platform Admin who is no member.
+	MyRole        *ProjectRole `protobuf:"varint,3,opt,name=my_role,json=myRole,proto3,enum=herdsman.cloud.v1beta1.ProjectRole,oneof" json:"my_role,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -125,8 +125,8 @@ func (x *Project) GetName() string {
 }
 
 func (x *Project) GetMyRole() ProjectRole {
-	if x != nil {
-		return x.MyRole
+	if x != nil && x.MyRole != nil {
+		return *x.MyRole
 	}
 	return ProjectRole_PROJECT_ROLE_UNSPECIFIED
 }
@@ -1042,8 +1042,11 @@ func (x *DismissProjectAdminResponse) GetChange() *Change {
 type Repository struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	// Where it is cloned from, without a name or a password in it. The SSH and the HTTPS
-	// spelling of one repository are the same.
+	// Where it is cloned from, in one spelling for SSH and HTTPS: the host, "/" and the path,
+	// such as "git.example.org/team/api". It has no scheme, no name or password and no port,
+	// no "/" at either end of the path and no ".git" at its end. ASCII letters are lower
+	// case, and everything else stays as it is in the URL. Two repositories whose addresses
+	// are the same in this spelling are one repository for the Cloud.
 	Address       string `protobuf:"bytes,2,opt,name=address,proto3" json:"address,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1212,7 +1215,9 @@ type AddRepositoryRequest struct {
 	state       protoimpl.MessageState `protogen:"open.v1"`
 	OperationId string                 `protobuf:"bytes,1,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
 	ProjectId   string                 `protobuf:"bytes,2,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
-	// An address with a password or a token in it is refused.
+	// In the spelling of Repository.address. Any other is refused, so that no password in a
+	// URL gets here: the computer changes the spelling itself. The failure is "exists" only
+	// when this project has the repository already.
 	Address       string `protobuf:"bytes,3,opt,name=address,proto3" json:"address,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1624,11 +1629,13 @@ var File_herdsman_cloud_v1beta1_projects_proto protoreflect.FileDescriptor
 
 const file_herdsman_cloud_v1beta1_projects_proto_rawDesc = "" +
 	"\n" +
-	"%herdsman/cloud/v1beta1/projects.proto\x12\x16herdsman.cloud.v1beta1\x1a#herdsman/cloud/v1beta1/common.proto\"k\n" +
+	"%herdsman/cloud/v1beta1/projects.proto\x12\x16herdsman.cloud.v1beta1\x1a#herdsman/cloud/v1beta1/common.proto\"|\n" +
 	"\aProject\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\x12<\n" +
-	"\amy_role\x18\x03 \x01(\x0e2#.herdsman.cloud.v1beta1.ProjectRoleR\x06myRole\"M\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12A\n" +
+	"\amy_role\x18\x03 \x01(\x0e2#.herdsman.cloud.v1beta1.ProjectRoleH\x00R\x06myRole\x88\x01\x01B\n" +
+	"\n" +
+	"\b_my_role\"M\n" +
 	"\x14CreateProjectRequest\x12!\n" +
 	"\foperation_id\x18\x01 \x01(\tR\voperationId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\"\x8a\x01\n" +
@@ -1648,10 +1655,10 @@ const file_herdsman_cloud_v1beta1_projects_proto_rawDesc = "" +
 	"page_token\x18\x02 \x01(\tR\tpageToken\"{\n" +
 	"\x14ListProjectsResponse\x12;\n" +
 	"\bprojects\x18\x01 \x03(\v2\x1f.herdsman.cloud.v1beta1.ProjectR\bprojects\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"t\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"y\n" +
 	"\x06Member\x12\x1b\n" +
-	"\tperson_id\x18\x01 \x01(\tR\bpersonId\x12\x14\n" +
-	"\x05email\x18\x02 \x01(\tR\x05email\x127\n" +
+	"\tperson_id\x18\x01 \x01(\tR\bpersonId\x12\x19\n" +
+	"\x05email\x18\x02 \x01(\tB\x03\x80\x01\x01R\x05email\x127\n" +
 	"\x04role\x18\x03 \x01(\x0e2#.herdsman.cloud.v1beta1.ProjectRoleR\x04role\"o\n" +
 	"\x12ListMembersRequest\x12\x1d\n" +
 	"\n" +
@@ -1857,6 +1864,7 @@ func file_herdsman_cloud_v1beta1_projects_proto_init() {
 		return
 	}
 	file_herdsman_cloud_v1beta1_common_proto_init()
+	file_herdsman_cloud_v1beta1_projects_proto_msgTypes[0].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

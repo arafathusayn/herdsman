@@ -54,7 +54,13 @@ export interface PersonUsage {
    * On how many days they used something.
    */
   days?: number;
+  /**
+   * By service and account.
+   */
   uses?: Use[];
+  /**
+   * By service, account, limit, length of the window and time of its reset.
+   */
   limits?: LimitReading[];
   /**
    * How many reports contradict another one. They are in no number.
@@ -106,7 +112,7 @@ export interface LimitReading {
    */
   windowSeconds?: string;
   /**
-   * Missing when the service gave none.
+   * A finite number, 0 or more. It can be over 100. Missing when the service gave none.
    */
   usedPercent?: number | "NaN" | "Infinity" | "-Infinity";
   /**
@@ -141,7 +147,9 @@ export interface ListProjectUsageRequest {
 
 export interface ListProjectUsageResponse {
   /**
-   * One row for each person in each project.
+   * One row for each person in each project. A member gets their own. A Project Admin gets
+   * everybody's work of their present term, and their own from before it too. A Platform
+   * Admin gets everything.
    */
   rows?: ProjectUsage[];
   /**
@@ -149,9 +157,8 @@ export interface ListProjectUsageResponse {
    */
   nextPageToken?: string;
   /**
-   * The sum of each project of this page, over everybody that was asked for. A project
-   * is missing here when the caller is only a member of it, because two sums that differ
-   * by one person show that person.
+   * A sum for each project with a row on this page, over everybody that was asked for and
+   * not only this page. A project is missing here when the caller is only a member of it.
    */
   totals?: ProjectTotal[];
 }
@@ -162,6 +169,9 @@ export interface ListProjectUsageResponse {
 export interface ProjectUsage {
   projectId?: string;
   personId?: string;
+  /**
+   * By service and account.
+   */
   uses?: Use[];
   /**
    * How many series contradict themselves. They are in no number.
@@ -170,20 +180,26 @@ export interface ProjectUsage {
 }
 
 /**
- * ProjectTotal is what was used in one project.
+ * ProjectTotal is what was used in one project, as far as the caller sees it for their
+ * role. For a Platform Admin that is everything. For a Project Admin it is each series, of
+ * everybody, whose work began in their present term. Their own rows can say more than the
+ * sum, because their own work from before that is in the rows only.
  */
 export interface ProjectTotal {
   projectId?: string;
+  /**
+   * By service and account.
+   */
   uses?: Use[];
   /**
-   * When set, the caller is an admin of the project since this moment, in milliseconds
-   * since 1970, and the sum leaves out work that began before.
+   * The start of the caller's present term as Project Admin, in milliseconds since 1970.
+   * It is not rounded, and a series that began before it is left out as a whole. 0 when
+   * the sum has everything.
    */
   sinceMs?: string;
 }
 
 export interface SendProjectRecordsRequest {
-  operationId?: string;
   /**
    * At most 1000.
    */
@@ -192,8 +208,8 @@ export interface SendProjectRecordsRequest {
 
 export interface SendProjectRecordsResponse {
   /**
-   * One for each record, in the same order. All but accepted are for good, so the
-   * computer does not send that record again.
+   * One for each record, in the same order. Each is for good, so the computer does not
+   * send that record again.
    */
   verdicts?: RecordVerdict[];
 }
@@ -201,8 +217,9 @@ export interface SendProjectRecordsResponse {
 /**
  * ProjectRecord is a snapshot of the tokens of one series. The fields up to run_id name
  * the series, together with the person and the computer of the session that sent it. Its
- * numbers only grow, and the largest whole snapshot counts. Nothing here names a
- * repository that the Cloud did not name first.
+ * numbers only grow, and the largest whole snapshot counts. The series are added up.
+ * Nothing here names a repository that the Cloud did not name first. Every id and name has
+ * at most 320 bytes, and nothing that cannot be printed.
  */
 export interface ProjectRecord {
   /**
@@ -215,8 +232,9 @@ export interface ProjectRecord {
    */
   model?: string;
   /**
-   * The day of the work in UTC, as "2026-12-29": that of the sample's time plus
-   * first_work_ms, and also plus last_work_ms.
+   * The day of the work in UTC, as "2026-12-29": the day of sample.server_time_ms plus
+   * first_work_ms, and also of sample.server_time_ms plus last_work_ms. sample.took_ms
+   * does not matter for it. Work of the next day belongs to another series.
    */
   day?: string;
   projectId?: string;
@@ -224,7 +242,8 @@ export interface ProjectRecord {
   repositoryId?: string;
   linkGeneration?: string;
   /**
-   * The computer's random name for one unbroken run of its clock. See ClockSample.
+   * The computer's random name for one unbroken run of its clock. See ClockSample. A
+   * session that goes on in another run has another series there.
    */
   runId?: string;
   /**
@@ -232,17 +251,27 @@ export interface ProjectRecord {
    */
   account?: Account;
   /**
-   * Never changes within a run.
+   * Never changes within a series. All series of a run have the same.
    */
   sample?: ClockSample;
+  /**
+   * Of the work in this series alone, so they begin at 0 with each run and each day. They
+   * are never what the session has used in all.
+   */
   tokens?: TokenCounts;
   /**
    * False when something is known to be missing.
    */
   complete?: boolean;
   /**
-   * The first and the last work in the snapshot, in milliseconds since the answer of the
-   * sample arrived. The first is rounded down and the last up.
+   * The first and the last work in the snapshot, in whole milliseconds since the answer of
+   * the sample arrived. The first is 0 or more, and the last is not before it and at most
+   * 31 days.
+   *
+   * The first is rounded down. Its day is the day of the work. The last is rounded up,
+   * unless that gives the midnight at the end of the day: then it is the millisecond
+   * before. So work at 23:59:59.9995 has 23:59:59.999 for both. The server allows for the
+   * millisecond that this leaves out.
    */
   firstWorkMs?: string;
   lastWorkMs?: string;
@@ -263,7 +292,8 @@ export interface ClockSample {
    */
   serverTimeMs?: string;
   /**
-   * From before the request to after the answer, rounded up. At most a minute.
+   * From before the request to after the answer, in whole milliseconds, rounded up. An
+   * answer that took more than a minute is no sample.
    */
   tookMs?: string;
 }
@@ -281,7 +311,8 @@ export const UsageService = {
   methods: {
     /**
      * ListPeopleUsage gives the usage of one person, or of everybody that the caller may
-     * see, in the order of their ids. It names no project.
+     * see, by their id. It names no project. A person that the caller may not see gives an
+     * empty answer, as one that does not exist.
      */
     listPeopleUsage: {
       path: "/rpc/herdsman.cloud.v1beta1.UsageService/ListPeopleUsage",
@@ -289,8 +320,9 @@ export const UsageService = {
     },
     /**
      * ListProjectUsage gives the usage in one project, or in every project that the
-     * caller may see, in the order of their ids. It is about the same work as
-     * ListPeopleUsage, so the two are never added together.
+     * caller may see, by the id of the project and then of the person. A project or person
+     * that the caller may not see gives an empty answer, as one that does not exist. It is
+     * about the same work as ListPeopleUsage, so the two are never added together.
      */
     listProjectUsage: {
       path: "/rpc/herdsman.cloud.v1beta1.UsageService/ListProjectUsage",
@@ -298,7 +330,9 @@ export const UsageService = {
     },
     /**
      * SendProjectRecords takes records of the caller's own work in projects, all of them
-     * or, after a failure, none. A record that comes again counts once.
+     * or, after a failure, none. It has no operation_id, because a record that comes again
+     * counts once by its series. After a lost answer the computer sends the same records
+     * again. They get new verdicts, and what was accepted stays accepted.
      */
     sendProjectRecords: {
       path: "/rpc/herdsman.cloud.v1beta1.UsageService/SendProjectRecords",

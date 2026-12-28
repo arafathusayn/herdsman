@@ -4,14 +4,15 @@ What Herdsman Cloud and its callers say to each other. It is a beta: a minor rel
 
 These rules hold for every call. Tests in `sdk/cloud/v1beta1` and `internal/guard` check the shape of the messages; the rest is what a server has to do.
 
-- **Address.** `POST https://<address>/rpc/herdsman.cloud.v1beta1.<Service>/<Method>`, as JSON or binary protobuf. Plain HTTP works on the same machine only.
-- **Person.** `Authorization: Bearer <access token>`. The calls before a sign-in take none: `Describe`, and all of `SessionService` but `WhoAmI`.
-- **Changes** have an `operation_id`, which the caller makes at random. The same id with the same request does nothing twice and gets its answer again, with the rights of that moment. With another request it is refused as `operation_reused`. An id belongs to one person on one computer. The calls of `SessionService` have none, because what they take works once.
+- **Address.** `POST https://<address>/rpc/herdsman.cloud.v1beta1.<Service>/<Method>`, as JSON or binary protobuf. Plain HTTP works on the same machine only. A Cloud never answers with a redirect, and a caller never follows one, because the body can hold a token too.
+- **Person.** `Authorization: Bearer <access token>`. The calls before a sign-in take none: `Describe`, and all of `SessionService` but `WhoAmI`. A session belongs to the address that gave it. Its tokens go nowhere else, also when the Cloud moves. One process on a computer has the session of an address, because a renewal token works once. With Herdsman that is the daemon.
+- **Changes** have an `operation_id`, which the caller makes at random. The same id with the same request does nothing twice and gets its answer again, with the rights of that moment. With another request it is refused as `operation_reused`. An id belongs to one person on one computer. The calls of `SessionService` have none, because what they take works once. `SendProjectRecords` has none, because each record counts once by itself.
 - **A change of rights** answers with `Change`. It is in force at once, and `safe` says whether the archive outside the server has it too.
-- **Secrets** are only in the messages of the sign-in, and marked with `debug_redact`. The Go SDK leaves them out of what `fmt` and `slog` write. No other message has one.
-- **Pages.** `page_size` 0 is 100, and the most is 500. A `page_token` counts for the person, the question and the rights that it was made with. When one of these changed, the call fails with `list_changed`, and the list starts again.
+- **Secrets** are only in the messages of the sign-in. They and email addresses are marked with `debug_redact`. A log gets `Redacted(message)` of the Go SDK or single ids, and never a whole message, because the encoders of protobuf do not look at the mark.
+- **Lists** are in the order that the call names, and ids and names compare byte by byte.
+- **Pages.** `page_size` 0 is 100, and the most is 500. A page can have fewer rows, because an answer has at most 4 MiB as it is sent, and the server ends a page before that. Only an empty `next_page_token` is the end. When a single row does not fit, the call fails with `invalid` and the field that has to ask for less, such as `period`. A `page_token` counts for the call, the person, their rights and the whole question, which is every field but `page_size` and `page_token`. When one of these changed, the call fails with `list_changed`, and the list starts again.
 - **Times** are whole milliseconds since 1970 in UTC, with `_ms` in the name. Days are `2026-12-29`. The only floating point is the percentage of a limit, as the AI tool gives it.
-- **What is new to you.** Ignore a field, a part and a failure code that you do not know. A server refuses the value 0 of an enum and a value that it does not know. A caller shows such a value as unknown.
+- **What is new to you.** Ignore a field, a part and a failure code that you do not know. A server refuses the value 0 of an enum and a value that it does not know. A caller shows such a value as unknown. A field that can be missing says so.
 
 ## Failures
 
@@ -19,7 +20,7 @@ Each failure has the code of the binding and a `herdsman.core.v1.Error` whose `c
 
 | `code` | Binding | Meaning | The same call again |
 | --- | --- | --- | --- |
-| `denied` | `permission_denied` | It does not exist, or it is not yours. Nobody is told which | no |
+| `denied` | `permission_denied` | It does not exist, or it is not yours. Nobody is told which: message and size are the same each time | no |
 | `not_signed_in` | `unauthenticated` | The access token does not count. At `Renew` and `Extend`: the session has ended | after one renewal |
 | `proof_refused` | `unauthenticated` | The provider's token or the challenge was not taken. A renewal token stays good | no |
 | `invalid` | `invalid_argument` | `Hint.field` can never be right | no |
@@ -34,7 +35,7 @@ Each failure has the code of the binding and a `herdsman.core.v1.Error` whose `c
 | `closed` | `unavailable` | Restored from a copy, and not open yet | after `Hint.retry_after_ms` |
 | `unavailable` | `unavailable` | It can pass. Nothing was done | after `Hint.retry_after_ms` |
 
-A failure without such a code is from something between the two, such as a proxy. Then nobody knows whether the call was done.
+A failure without such a code is from something between the two, such as a proxy. Then nobody knows whether the call was done. The same holds for a code that you do not know, and for an answer that breaks off or lacks what it has to have. A call with an `operation_id` can go out again. One with a token that works once goes out again only after `too_many`, `full`, `closed` or `unavailable`, or when nobody was reached.
 
 ## Adding to it
 

@@ -155,8 +155,9 @@ type ExchangeRequest struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	Challenge string                 `protobuf:"bytes,1,opt,name=challenge,proto3" json:"challenge,omitempty"`
 	IdToken   string                 `protobuf:"bytes,2,opt,name=id_token,json=idToken,proto3" json:"id_token,omitempty"`
-	// Names the computer. It is a random id that the computer made for itself and keeps.
-	// Usage from two computers adds up, and an operation_id belongs to one computer.
+	// Names the computer. It is a random id that the computer made for itself and keeps, of
+	// 22 to 64 letters, digits, hyphens and underscores. Usage from two computers adds up,
+	// and an operation_id belongs to one computer.
 	ComputerId    string `protobuf:"bytes,3,opt,name=computer_id,json=computerId,proto3" json:"computer_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -449,8 +450,9 @@ func (x *ExtendResponse) GetTokens() *Tokens {
 	return nil
 }
 
-// Tokens is what a computer keeps of a session. The times are the server's, in
-// milliseconds since 1970.
+// Tokens is what a computer keeps of a session, together with the address that it is for.
+// The times are the server's, in milliseconds since 1970. An answer without one of the
+// five, or with times out of order, is no answer: the computer keeps what it had.
 type Tokens struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Goes with every call that needs a person, as "Authorization: Bearer".
@@ -652,8 +654,10 @@ type WhoAmIResponse struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	Person          *Person                `protobuf:"bytes,1,opt,name=person,proto3" json:"person,omitempty"`
 	SessionEndsAtMs int64                  `protobuf:"varint,2,opt,name=session_ends_at_ms,json=sessionEndsAtMs,proto3" json:"session_ends_at_ms,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// The server's time of this answer. The computer's clock can be another.
+	ServerTimeMs  int64 `protobuf:"varint,3,opt,name=server_time_ms,json=serverTimeMs,proto3" json:"server_time_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *WhoAmIResponse) Reset() {
@@ -696,6 +700,13 @@ func (x *WhoAmIResponse) GetPerson() *Person {
 func (x *WhoAmIResponse) GetSessionEndsAtMs() int64 {
 	if x != nil {
 		return x.SessionEndsAtMs
+	}
+	return 0
+}
+
+func (x *WhoAmIResponse) GetServerTimeMs() int64 {
+	if x != nil {
+		return x.ServerTimeMs
 	}
 	return 0
 }
@@ -804,13 +815,14 @@ const file_herdsman_cloud_v1beta1_session_proto_rawDesc = "" +
 	"\x0eSignOutRequest\x12(\n" +
 	"\rrenewal_token\x18\x01 \x01(\tB\x03\x80\x01\x01R\frenewalToken\"\x11\n" +
 	"\x0fSignOutResponse\"\x0f\n" +
-	"\rWhoAmIRequest\"u\n" +
+	"\rWhoAmIRequest\"\x9b\x01\n" +
 	"\x0eWhoAmIResponse\x126\n" +
 	"\x06person\x18\x01 \x01(\v2\x1e.herdsman.cloud.v1beta1.PersonR\x06person\x12+\n" +
-	"\x12session_ends_at_ms\x18\x02 \x01(\x03R\x0fsessionEndsAtMs\"\x90\x01\n" +
+	"\x12session_ends_at_ms\x18\x02 \x01(\x03R\x0fsessionEndsAtMs\x12$\n" +
+	"\x0eserver_time_ms\x18\x03 \x01(\x03R\fserverTimeMs\"\x95\x01\n" +
 	"\x06Person\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
-	"\x05email\x18\x02 \x01(\tR\x05email\x129\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x19\n" +
+	"\x05email\x18\x02 \x01(\tB\x03\x80\x01\x01R\x05email\x129\n" +
 	"\x05state\x18\x03 \x01(\x0e2#.herdsman.cloud.v1beta1.PersonStateR\x05state\x12%\n" +
 	"\x0eplatform_admin\x18\x04 \x01(\bR\rplatformAdmin*^\n" +
 	"\vPersonState\x12\x1c\n" +

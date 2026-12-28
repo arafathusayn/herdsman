@@ -20,7 +20,7 @@ const PeopleServiceName = "herdsman.cloud.v1beta1.PeopleService"
 
 // PeopleService has the people of the Cloud and what an admin does about them.
 type PeopleService interface {
-	// ListPeople gives the people that the caller may see, in the order of their ids.
+	// ListPeople gives the people that the caller may see, by their id.
 	ListPeople(context.Context, *ListPeopleRequest) (*ListPeopleResponse, error)
 	// GrantPlatformAdmin makes a person a Platform Admin.
 	GrantPlatformAdmin(context.Context, *GrantPlatformAdminRequest) (*GrantPlatformAdminResponse, error)

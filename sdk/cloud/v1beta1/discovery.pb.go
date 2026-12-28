@@ -61,8 +61,9 @@ type DescribeResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Names the installation. It stays when the server moves to another address.
 	InstallationId string `protobuf:"bytes,1,opt,name=installation_id,json=installationId,proto3" json:"installation_id,omitempty"`
-	// The Cloud's address in its own settings, in its one spelling. A computer that asked
-	// another address does not sign in.
+	// The Cloud's address in its own settings, in its one spelling: https://host in lower
+	// case, with :port when that is not the usual one. A computer that asked another address
+	// does not sign in.
 	Address string `protobuf:"bytes,2,opt,name=address,proto3" json:"address,omitempty"`
 	// The build of the server.
 	Version string          `protobuf:"bytes,3,opt,name=version,proto3" json:"version,omitempty"`

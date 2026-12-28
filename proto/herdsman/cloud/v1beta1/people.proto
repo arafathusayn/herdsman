@@ -9,7 +9,7 @@ option go_package = "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1;cloudv1b
 
 // PeopleService has the people of the Cloud and what an admin does about them.
 service PeopleService {
-  // ListPeople gives the people that the caller may see, in the order of their ids.
+  // ListPeople gives the people that the caller may see, by their id.
   rpc ListPeople(ListPeopleRequest) returns (ListPeopleResponse);
   // GrantPlatformAdmin makes a person a Platform Admin.
   rpc GrantPlatformAdmin(GrantPlatformAdminRequest) returns (GrantPlatformAdminResponse);

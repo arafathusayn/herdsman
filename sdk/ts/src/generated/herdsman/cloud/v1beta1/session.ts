@@ -14,8 +14,9 @@ export interface ExchangeRequest {
   challenge?: string;
   idToken?: string;
   /**
-   * Names the computer. It is a random id that the computer made for itself and keeps.
-   * Usage from two computers adds up, and an operation_id belongs to one computer.
+   * Names the computer. It is a random id that the computer made for itself and keeps, of
+   * 22 to 64 letters, digits, hyphens and underscores. Usage from two computers adds up,
+   * and an operation_id belongs to one computer.
    */
   computerId?: string;
 }
@@ -43,8 +44,9 @@ export interface ExtendResponse {
 }
 
 /**
- * Tokens is what a computer keeps of a session. The times are the server's, in
- * milliseconds since 1970.
+ * Tokens is what a computer keeps of a session, together with the address that it is for.
+ * The times are the server's, in milliseconds since 1970. An answer without one of the
+ * five, or with times out of order, is no answer: the computer keeps what it had.
  */
 export interface Tokens {
   /**
@@ -80,6 +82,10 @@ export interface WhoAmIRequest {
 export interface WhoAmIResponse {
   person?: Person;
   sessionEndsAtMs?: string;
+  /**
+   * The server's time of this answer. The computer's clock can be another.
+   */
+  serverTimeMs?: string;
 }
 
 /**

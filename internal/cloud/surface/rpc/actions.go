@@ -37,7 +37,9 @@ var Actions = map[string][]string{
 	"ProjectService/ListRepositories":    {"repository.read"},
 	"ProjectService/AddRepository":       {"repository.add"},
 	"ProjectService/RemoveRepository":    {"repository.remove"},
-	"ProjectService/ListMyRepositories":  {"repository.read"},
+	// Only of projects that the caller is a member of. The right alone lets a Platform
+	// Admin see more than that.
+	"ProjectService/ListMyRepositories": {"repository.read"},
 
 	"UsageService/ListPeopleUsage":    {"usage.read", "usage.total"},
 	"UsageService/ListProjectUsage":   {"usage.read", "usage.total"},
