@@ -444,6 +444,60 @@ func TestTheOwnSwitch(t *testing.T) {
 	}
 }
 
+// No agent of a route changes the switch, in either direction.
+func TestAnAgentHasNoOwnSwitch(t *testing.T) {
+	enabled, port := true, int32(freePort(t))
+	settings := &configv1.Usage{Enabled: &enabled, ReceiverPort: &port, Orgs: map[string]*configv1.UsageOrg{"acme": usageOrg("claude")}}
+	h, w, e := startOnCore(t, settings, true, nil)
+	h.d.cfg.Core.Person = func(route.Caller) error { return nil }
+	r := routeClient(t, h).Usage
+	off := &daemonv1.UsageServiceSetPersonalRequest{Service: "claude"}
+	on := &daemonv1.UsageServiceSetPersonalRequest{Service: "claude", On: true, Addresses: settings.Orgs["acme"].Endpoints}
+	as(w, int(e.PID))
+	for _, req := range []*daemonv1.UsageServiceSetPersonalRequest{on, off} {
+		if _, err := r.SetPersonal(t.Context(), req); codeOf(err) != rpc.PermissionDenied || !strings.Contains(err.Error(), "an agent") {
+			t.Errorf("on %v: %v", req.GetOn(), err)
+		}
+	}
+	as(w, 1)
+	for _, req := range []*daemonv1.UsageServiceSetPersonalRequest{on, off} {
+		if _, err := r.SetPersonal(t.Context(), req); err != nil {
+			t.Errorf("a person, on %v: %v", req.GetOn(), err)
+		}
+	}
+}
+
+// Switching it off ends a request that carries it.
+func TestOffEndsTheRequest(t *testing.T) {
+	s, p := newAuthHarness(t)
+	asked, ended := make(chan struct{}, 9), make(chan struct{}, 9)
+	sink := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		asked <- struct{}{}
+		<-r.Context().Done()
+		ended <- struct{}{}
+	}))
+	defer sink.Close()
+	s.reportsTo(sink.URL)
+	s.mustLogIn(p, "acme")
+	first := s.waits.next(t)
+	s.report("acme", usage.Event{ID: "1", Name: usage.EventTokens, Attributes: map[string]any{"service": "claude"}})
+	first.over <- time.Time{}
+	<-asked
+	if _, err := routeClient(t, s.inner).Usage.SetPersonal(t.Context(), &daemonv1.UsageServiceSetPersonalRequest{Service: "claude"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ended:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the request goes on")
+	}
+	s.waits.next(t) // It looked again, and nothing is left.
+	if n := s.waiting("acme"); n != 0 || len(asked) != 0 {
+		t.Errorf("%d wait, %d more requests", n, len(asked))
+	}
+}
+
 func TestShowHasEverythingThatWaits(t *testing.T) {
 	s, p := newAuthHarness(t)
 	s.d.cfg.HoldUsage = true
