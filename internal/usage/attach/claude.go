@@ -39,6 +39,8 @@ func claude(args []string, found Found, to Target, readFile func(string) ([]byte
 		"OTEL_TRACES_EXPORTER":                "none",
 		"OTEL_EXPORTER_OTLP_METRICS_PROTOCOL": "http/json",
 		"OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": to.URL + "/v1/metrics",
+		// Nothing here reads the person's account, so it is not sent at all.
+		"OTEL_METRICS_INCLUDE_ACCOUNT_UUID": "false",
 	} {
 		env[name] = value
 	}

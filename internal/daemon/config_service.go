@@ -142,7 +142,19 @@ func (c *configRPC) Get(_ context.Context, r *configv1.GetRequest) (*configv1.Ge
 	return &configv1.GetResponse{Value: value, Source: source}, nil
 }
 
-func (c *configRPC) Set(_ context.Context, r *configv1.SetRequest) (*configv1.SetResponse, error) {
+// notByBrowser keeps [usage] from a paired browser: it says where the reports of a
+// person go, and their ID token with them. That is chosen on this machine.
+func notByBrowser(ctx context.Context, key string) error {
+	if fromBrowser(ctx) && config.IsUsageKey(key) {
+		return rpc.Errorf(rpc.PermissionDenied, "a browser cannot change [usage]; use herdsman config at a terminal of this machine")
+	}
+	return nil
+}
+
+func (c *configRPC) Set(ctx context.Context, r *configv1.SetRequest) (*configv1.SetResponse, error) {
+	if err := notByBrowser(ctx, r.GetKey()); err != nil {
+		return nil, err
+	}
 	path, err := projectFile(c.options(r.GetTarget()))
 	if err != nil {
 		return nil, err
@@ -167,7 +179,10 @@ func (c *configRPC) Show(_ context.Context, r *configv1.ShowRequest) (*configv1.
 	return out, nil
 }
 
-func (c *configRPC) Unset(_ context.Context, r *configv1.UnsetRequest) (*configv1.UnsetResponse, error) {
+func (c *configRPC) Unset(ctx context.Context, r *configv1.UnsetRequest) (*configv1.UnsetResponse, error) {
+	if err := notByBrowser(ctx, r.GetKey()); err != nil {
+		return nil, err
+	}
 	path, err := projectFile(c.options(r.GetTarget()))
 	if err != nil {
 		return nil, err

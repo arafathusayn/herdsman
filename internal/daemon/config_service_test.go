@@ -565,3 +565,29 @@ func TestARepositorysFileCannotLoosenTheUsersPolicy(t *testing.T) {
 		}
 	}
 }
+
+// [usage] says where the reports of a person go, with their ID token.
+func TestABrowserCannotChangeWhereUsageGoes(t *testing.T) {
+	const text = "[usage]\nenabled = false\n\n[teardown]\ngrace = 2\n"
+	terminal := &configRPC{}
+	ctx := t.Context()
+	browser := context.WithValue(ctx, browserKey{}, true)
+	for _, key := range []string{"usage", "usage.enabled", `"usage".enabled`, `us"age".enabled`, "usage.orgs.acme.endpoints", "usage.orgs.acme.client_secret"} {
+		target := configTarget(t, text)
+		_, set := terminal.Set(browser, &configv1.SetRequest{Target: target, Key: key, Value: "true"})
+		_, unset := terminal.Unset(browser, &configv1.UnsetRequest{Target: target, Key: key})
+		if codeOf(set) != rpc.PermissionDenied || codeOf(unset) != rpc.PermissionDenied {
+			t.Errorf("%s: set %v, unset %v", key, set, unset)
+		}
+		if got, err := os.ReadFile(target.GetConfigPath()); err != nil || string(got) != text {
+			t.Errorf("%s: the file is now %q (%v)", key, got, err)
+		}
+	}
+	target := configTarget(t, text)
+	if _, err := terminal.Set(browser, &configv1.SetRequest{Target: target, Key: "teardown.grace", Value: "3"}); err != nil {
+		t.Errorf("another key: %v", err)
+	}
+	if _, err := terminal.Set(ctx, &configv1.SetRequest{Target: target, Key: "usage.enabled", Value: "true"}); err != nil {
+		t.Errorf("not a browser: %v", err)
+	}
+}
