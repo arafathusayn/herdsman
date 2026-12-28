@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,14 +36,25 @@ type usageHarness struct {
 	port     int
 }
 
+// portsTaken counts the ports that this test process has given out.
+var portsTaken atomic.Uint32
+
+// freePort gives a port that no other test gets. It stays below the ports that
+// a system hands out for port 0 (from 32768 on Linux, from 49152 on macOS), or a
+// server of a parallel test could take it before the daemon opens it.
 func freePort(t *testing.T) int {
 	t.Helper()
-	free, err := net.Listen("tcp4", receiver.Host+":0")
-	if err != nil {
-		t.Fatal(err)
+	const first, count = 20000, 12000
+	for range 100 {
+		port := first + int((uint32(os.Getpid())*131+portsTaken.Add(1))%count)
+		free, err := net.Listen("tcp4", fmt.Sprintf("%s:%d", receiver.Host, port))
+		if err == nil {
+			free.Close()
+			return port
+		}
 	}
-	defer free.Close()
-	return free.Addr().(*net.TCPAddr).Port
+	t.Fatal("no free port")
+	return 0
 }
 
 // usageOrg is an organisation that reports go to.
