@@ -22,26 +22,18 @@ func (QueueCheck) Name() string { return "queue" }
 
 // Look implements doctor.Check.
 func (c QueueCheck) Look(ctx context.Context) []doctor.Finding {
-	if _, skip := c.settings(ctx); skip != nil {
-		return skip
-	}
-	d, skip := c.answer(ctx, c.Daemon)
+	s, skip := c.settings(ctx)
 	if skip != nil {
 		return skip
 	}
-	var out []doctor.Finding
-	for _, o := range d.GetOrgs() {
-		for _, a := range o.GetAddresses() {
-			out = append(out, of(c.queue(o.GetOrg(), a), o.GetOrg(), a.GetAddress()))
-		}
+	d, skip := c.daemon(ctx, s)
+	if skip != nil {
+		return skip
 	}
-	if len(out) == 0 {
-		out = append(out, skipped(setUp, "no organisation has an address"))
-	}
-	return out
+	return beside(s.addresses(), func(a address) doctor.Finding { return of(c.queue(a.org, a.status(d)), a.org, a.label) })
 }
 
-func (c QueueCheck) queue(org string, a *daemonv1.UsageAddressCheck) doctor.Finding {
+func (c QueueCheck) queue(org string, a *daemonv1.UsageAddressStatus) doctor.Finding {
 	since := time.Unix(a.GetWaitingSince(), 0)
 	switch {
 	case a.GetWaitingSince() != 0 && c.Now().Sub(since) > longest:

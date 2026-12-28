@@ -79,20 +79,16 @@ func New(endpoint string, now func() time.Time) (*Exporter, error) {
 }
 
 // Export implements send.Exporter. The token goes to the address of New alone,
-// because no redirect is followed. Without events the request is empty.
+// because no redirect is followed.
 func (e *Exporter) Export(ctx context.Context, token string, events []usage.Event) (send.Answer, error) {
 	records := make([]logRecord, len(events))
 	for i, event := range events {
 		records[i] = record(event)
 	}
-	message := request{ResourceLogs: []resourceLogs{}}
-	if len(records) > 0 {
-		message.ResourceLogs = append(message.ResourceLogs, resourceLogs{
-			Resource:  otlp.Resource{Attributes: []otlp.Attribute{otlp.Text("service.name", "herdsman")}},
-			ScopeLogs: []scopeLogs{{Scope: otlp.Scope{Name: "herdsman"}, LogRecords: records}},
-		})
-	}
-	body, err := json.Marshal(message)
+	body, err := json.Marshal(request{ResourceLogs: []resourceLogs{{
+		Resource:  otlp.Resource{Attributes: []otlp.Attribute{otlp.Text("service.name", "herdsman")}},
+		ScopeLogs: []scopeLogs{{Scope: otlp.Scope{Name: "herdsman"}, LogRecords: records}},
+	}}})
 	if err != nil {
 		return send.Answer{}, errors.New("the reports cannot be written as JSON")
 	}
@@ -111,6 +107,19 @@ func (e *Exporter) Export(ctx context.Context, token string, events []usage.Even
 	return answer, nil
 }
 
+// Probe says how the address answers a request without a report. It carries no token
+// and nothing about anybody.
+func (e *Exporter) Probe(ctx context.Context) (status int, err error) {
+	got, err := otlp.Post(ctx, e.client, e.target, nil, []byte(`{"resourceLogs":[]}`))
+	if got.Status == 0 {
+		return 0, noAnswer(err)
+	}
+	return got.Status, nil
+}
+
+// ErrCertificate is the error for an address that is not who it says.
+var ErrCertificate = errors.New("the address cannot be trusted: its certificate is not good")
+
 // noAnswer says what went wrong without the error itself, which can name the host.
 func noAnswer(err error) error {
 	var timeout net.Error
@@ -126,7 +135,7 @@ func noAnswer(err error) error {
 		return errors.New("the address cannot be reached: its name is not known")
 	}
 	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
-		return send.ErrCertificate
+		return ErrCertificate
 	}
 	return errors.New("the connection to the address failed")
 }

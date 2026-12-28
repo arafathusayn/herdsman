@@ -3,16 +3,25 @@ package checks
 import (
 	"cmp"
 	"context"
+	"errors"
 	"net"
+	"net/http"
 	"net/url"
 
 	"github.com/arafathusayn/herdsman/internal/usage/doctor"
-	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 )
 
-// CollectorCheck looks whether each address takes the reports of the person who is
-// signed in. The daemon asks, because only it has the token.
-type CollectorCheck struct{ Facts }
+// ErrCertificate is an address that is not who it says.
+var ErrCertificate = errors.New("its certificate is not good")
+
+// CollectorCheck looks whether each address answers, and whether it took the sign-in
+// with the last reports. The question has no token and no report.
+type CollectorCheck struct {
+	Facts
+	// Ask returns the status of the answer to an empty request. Its error does not name
+	// the address.
+	Ask func(ctx context.Context, address string) (status int, err error)
+}
 
 // Name implements doctor.Check.
 func (CollectorCheck) Name() string { return "collector" }
@@ -20,65 +29,45 @@ func (CollectorCheck) Name() string { return "collector" }
 // Look implements doctor.Check.
 func (c CollectorCheck) Look(ctx context.Context) []doctor.Finding {
 	s, skip := c.settings(ctx)
-	if skip != nil {
+	switch {
+	case skip != nil:
 		return skip
+	case !s.Enabled:
+		return []doctor.Finding{skipped(s.set("usage.enabled", "true"), "usage reporting is switched off")}
 	}
-	d, skip := c.answer(ctx, c.Tested)
-	if skip != nil {
-		return skip
-	}
-	var out []doctor.Finding
-	for _, o := range d.GetOrgs() {
-		for _, a := range o.GetAddresses() {
-			out = append(out, of(tested(s, o, a), o.GetOrg(), a.GetAddress()))
+	d, unknown := c.daemon(ctx, s) // Without it, the address can still be asked.
+	return beside(s.addresses(), func(a address) doctor.Finding {
+		f := c.ask(ctx, s, a)
+		if f.State == doctor.OK && unknown == nil {
+			switch a.status(d).GetFix() {
+			case "access", "sign_in":
+				f = failed(logIn(a.org), "it answers, but the last reports were not accepted with this sign-in; when a new one does not help, ask whoever runs the address")
+			}
 		}
-	}
-	if len(out) == 0 {
-		out = append(out, skipped(setUp, "no organisation has an address"))
-	}
-	return out
+		return of(f, a.org, a.label)
+	})
 }
 
-func tested(s Settings, o *daemonv1.UsageOrgCheck, a *daemonv1.UsageAddressCheck) doctor.Finding {
-	org := o.GetOrg()
-	switch a.GetResult() {
-	case "ok":
-		return ok("it takes the reports")
-	case "not_agreed":
-		return skipped(doctor.Command("herdsman", "usage", "personal", "on", a.GetService(), "--org", org),
-			"%s; the command asks for a yes that names it, or take it out of usage.orgs.%s.endpoints", a.GetDetail(), org)
-	case "sign_in":
-		return failed(logIn(org), "%s", a.GetDetail())
-	case "access":
-		return failed(logIn(org), "%s; when a new sign-in does not help, ask whoever runs the address", a.GetDetail())
-	case "address":
-		return failed(edit(s.Path), "%s; correct it in usage.orgs.%s.endpoints", a.GetDetail(), org)
-	case "certificate":
-		return failed(certificate(a.GetAddress()), "%s; the command shows it, for whoever runs the address", a.GetDetail())
-	case "connection":
-		return failed(doctor.Command("curl", "-sSv", a.GetAddress()), "%s; the command shows where it ends", a.GetDetail())
-	case "later":
-		return failed(doctor.Again, "%s; look again in a few minutes", a.GetDetail())
-	}
-	next := doctor.Again
+func (c CollectorCheck) ask(ctx context.Context, s Settings, a address) doctor.Finding {
+	status, err := c.Ask(ctx, a.whole)
 	switch {
-	case !s.Enabled:
-		next = s.set("usage.enabled", "true")
-	case o.GetSignIn() == "not_set_up":
-		next = logOut(org)
-	case o.GetSignIn() != "signed_in":
-		next = logIn(org)
-	case o.GetUnchecked():
-		next = restart
+	case errors.Is(err, ErrCertificate):
+		return failed(certificate(a.whole), "it cannot be trusted, because its certificate is not good; the command shows it")
+	case err != nil:
+		return failed(doctor.Command("curl", "-sSv", origin(a.whole)), "%v; the command shows where it ends", err)
+	case status >= 200 && status <= 299, status == http.StatusUnauthorized, status == http.StatusForbidden:
+		return ok("it answers")
+	case status >= 500, status == http.StatusTooManyRequests, status == http.StatusRequestTimeout:
+		return failed(doctor.Again, "it cannot take reports now (status %d); look again in a few minutes", status)
 	}
-	return skipped(next, "it is not tested, because no reports go there now")
+	return failed(edit(s.Path), "it is not one that takes reports (status %d); correct it in usage.orgs.%s.endpoints", status, a.org)
 }
 
 // certificate is the command that shows the certificate of an address.
 func certificate(address string) string {
 	u, err := url.Parse(address)
 	if err != nil {
-		return doctor.Command("curl", "-sSv", address)
+		return doctor.Again
 	}
 	return doctor.Command("openssl", "s_client", "-connect", net.JoinHostPort(u.Hostname(), cmp.Or(u.Port(), "443")), "-servername", u.Hostname()) + " </dev/null"
 }

@@ -18,6 +18,19 @@ export interface UsageServiceStatusResponse {
    */
   problem?: string;
   orgs?: UsageOrgStatus[];
+  /**
+   * The port that receives the numbers of the agents' tools. 0 is closed.
+   */
+  receiverPort?: number;
+  /**
+   * Another program has that port.
+   */
+  portTaken?: boolean;
+  /**
+   * Names the settings that the daemon has, so that a client can see whether it reads
+   * the same ones.
+   */
+  settingsDigest?: string;
 }
 
 /**
@@ -55,6 +68,14 @@ export interface UsageOrgStatus {
    * empty when nobody is signed in.
    */
   revision?: string;
+  /**
+   * The sign-in is for another provider, client or claim than the settings name now.
+   */
+  otherSettings?: boolean;
+  /**
+   * The sign-in was not compared with the keychain yet, so nothing is recorded.
+   */
+  unchecked?: boolean;
 }
 
 /**
@@ -91,6 +112,15 @@ export interface UsageAddressStatus {
    * Why, the last time.
    */
   lastRefusal?: string;
+  /**
+   * Since when the report that waits longest does, in seconds since 1970. 0 is none.
+   */
+  waitingSince?: string;
+  /**
+   * What the problem is about: "sign_in", "access" or "address". Empty for no
+   * problem, and for one that needs nothing from the person.
+   */
+  fix?: string;
 }
 
 /**
@@ -176,87 +206,6 @@ export interface UsageServiceSetPersonalResponse {
   orgs?: string[];
 }
 
-export interface UsageServiceCheckRequest {
-  /**
-   * Also ask each address that gets reports now whether it takes them. The request
-   * to it has the token of the sign-in and no report.
-   */
-  testAddresses?: boolean;
-}
-
-export interface UsageServiceCheckResponse {
-  /**
-   * Whether the daemon's settings say that usage is reported.
-   */
-  enabled?: boolean;
-  /**
-   * The port that receives the numbers of the agents' tools. 0 is closed.
-   */
-  receiverPort?: number;
-  /**
-   * Another program has that port.
-   */
-  portTaken?: boolean;
-  /**
-   * Why nothing is recorded although it should be. Empty when nothing is wrong.
-   */
-  problem?: string;
-  orgs?: UsageOrgCheck[];
-}
-
-/**
- * UsageOrgCheck is what the daemon knows about one organisation.
- */
-export interface UsageOrgCheck {
-  org?: string;
-  /**
-   * As in AuthSignIn.
-   */
-  signIn?: string;
-  /**
-   * The sign-in is for another provider, client or claim than the settings name now.
-   */
-  otherSettings?: boolean;
-  /**
-   * The sign-in was not compared with the keychain yet, so nothing is recorded.
-   */
-  unchecked?: boolean;
-  addresses?: UsageAddressCheck[];
-}
-
-/**
- * UsageAddressCheck is what the daemon knows about one address.
- */
-export interface UsageAddressCheck {
-  address?: string;
-  waiting?: string;
-  /**
-   * The oldest report that waits was there by then, in seconds since 1970. 0 is
-   * none.
-   */
-  waitingSince?: string;
-  /**
-   * As in UsageAddressStatus.
-   */
-  refused?: string;
-  lastRefusal?: string;
-  /**
-   * How the test went: "ok", "sign_in", "access", "address", "certificate",
-   * "connection" or "later" for what is in the way, "off" when no reports go there
-   * now, and "not_agreed" when the person said yes to other addresses than this
-   * one. The last two were not asked. Empty without a test.
-   */
-  result?: string;
-  /**
-   * What the test found, in plain words.
-   */
-  detail?: string;
-  /**
-   * With "not_agreed": the service that the yes was about.
-   */
-  service?: string;
-}
-
 /**
  * UsageService shows what the usage reports of [usage] hold and how they go, and
  * has the person's own switch. No answer has a token.
@@ -284,14 +233,6 @@ export const UsageService = {
     setPersonal: {
       path: "/rpc/herdsman.daemon.v1.UsageService/SetPersonal",
       signature: undefined as unknown as (request: UsageServiceSetPersonalRequest) => UsageServiceSetPersonalResponse,
-    },
-    /**
-     * Check says what only the daemon knows about whether the reports work. It sends
-     * no report.
-     */
-    check: {
-      path: "/rpc/herdsman.daemon.v1.UsageService/Check",
-      signature: undefined as unknown as (request: UsageServiceCheckRequest) => UsageServiceCheckResponse,
     },
   },
 } as const;

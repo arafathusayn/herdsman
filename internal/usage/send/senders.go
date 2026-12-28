@@ -47,7 +47,6 @@ func (g *Senders) Keep(names map[Name]usage.Person, open func(Name) (Ports, erro
 	for name, s := range g.senders {
 		if _, there := names[name]; !there {
 			s.cancel()
-			s.interrupt() // The tests too.
 			delete(g.senders, name)
 		}
 	}

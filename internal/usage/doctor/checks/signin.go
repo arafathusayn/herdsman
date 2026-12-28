@@ -22,7 +22,7 @@ func (c SignInCheck) Look(ctx context.Context) []doctor.Finding {
 	if skip != nil {
 		return skip
 	}
-	d, skip := c.answer(ctx, c.Daemon)
+	d, skip := c.daemon(ctx, s)
 	if skip != nil {
 		return skip
 	}
@@ -36,7 +36,7 @@ func (c SignInCheck) Look(ctx context.Context) []doctor.Finding {
 	return out
 }
 
-func signIn(o *daemonv1.UsageOrgCheck, account string) doctor.Finding {
+func signIn(o *daemonv1.UsageOrgStatus, account string) doctor.Finding {
 	again := logIn(o.GetOrg())
 	switch {
 	case o.GetSignIn() == "not_set_up":

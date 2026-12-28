@@ -59,15 +59,3 @@ func TestAYesIsForOneSignInAndItsAddresses(t *testing.T) {
 		t.Errorf("nobody said yes: %v", err)
 	}
 }
-
-func TestAnAddressThatNoYesNames(t *testing.T) {
-	agreed := []usage.Consent{{Service: "claude", Addresses: []string{"a"}}, {Service: "codex", Addresses: []string{"a", "b"}}}
-	for address, want := range map[string]string{"a": "", "b": "", "c": "claude"} {
-		if service, not := usage.NotAgreed(agreed, address); service != want || not != (want != "") {
-			t.Errorf("%s: %q, %v", address, service, not)
-		}
-	}
-	if _, not := usage.NotAgreed(nil, "a"); not {
-		t.Error("nobody was asked, and it counts as a no")
-	}
-}

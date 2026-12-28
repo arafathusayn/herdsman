@@ -129,7 +129,6 @@ var peopleOnlyMethods = map[protoreflect.FullName]bool{
 	"herdsman.daemon.v1.UsageService.Status":      true,
 	"herdsman.daemon.v1.UsageService.Show":        true,
 	"herdsman.daemon.v1.UsageService.SetPersonal": true,
-	"herdsman.daemon.v1.UsageService.Check":       true,
 }
 
 // Files are the contracts served as tools: only those the daemon serves.

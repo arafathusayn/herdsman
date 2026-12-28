@@ -229,8 +229,9 @@ func PutUsageEventIn(tx Conn, q UsageQueue, e NewUsageEvent) error {
 	if body == nil {
 		body = []byte{} // nil would be NULL
 	}
-	n, err := tx.Exec(`INSERT INTO usage_outbox(org, endpoint, event_id, about, service, personal, body, state) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued')
-		ON CONFLICT(org, endpoint, event_id) DO UPDATE SET about = excluded.about, service = excluded.service, personal = excluded.personal, body = excluded.body, state = 'queued' WHERE body <> excluded.body`, q.Org, q.Endpoint, e.ID, e.About, e.Service, e.Personal, body)
+	n, err := tx.Exec(`INSERT INTO usage_outbox(org, endpoint, event_id, about, service, personal, body, state, queued_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', unixepoch())
+		ON CONFLICT(org, endpoint, event_id) DO UPDATE SET about = excluded.about, service = excluded.service, personal = excluded.personal, body = excluded.body, state = 'queued',
+			queued_at = CASE state WHEN 'queued' THEN queued_at ELSE excluded.queued_at END WHERE body <> excluded.body`, q.Org, q.Endpoint, e.ID, e.About, e.Service, e.Personal, body)
 	if err != nil || n == 0 {
 		return err
 	}
@@ -306,6 +307,16 @@ func NextUsageEvents(c Conn, q UsageQueue, limit int) ([]UsageEvent, error) {
 func CountUsageEvents(c Conn, q UsageQueue) (n int, err error) {
 	err = c.Query("SELECT count(*) FROM usage_outbox WHERE org = ? AND endpoint = ? AND state = 'queued'", []any{q.Org, q.Endpoint}, func(r Row) error { n = int(r.Int64(0)); return nil })
 	return n, err
+}
+
+// UsageWaitingSince returns when the event that waits longest in a queue came to wait,
+// and the zero time when none waits.
+func UsageWaitingSince(c Conn, q UsageQueue) (at time.Time, err error) {
+	err = c.Query("SELECT queued_at FROM usage_outbox WHERE org = ? AND endpoint = ? AND state = 'queued' ORDER BY queued_at LIMIT 1", []any{q.Org, q.Endpoint}, func(r Row) error {
+		at = time.Unix(r.Int64(0), 0).UTC()
+		return nil
+	})
+	return at, err
 }
 
 // StoredUsageEvent is an event with the queue that it is in.

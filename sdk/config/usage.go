@@ -1,6 +1,8 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -14,6 +16,9 @@ import (
 	"strings"
 	"syscall"
 
+	"google.golang.org/protobuf/proto"
+
+	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 	"github.com/arafathusayn/herdsman/sdk/internal/encoding/tree"
 )
 
@@ -263,6 +268,17 @@ func eachText(list *tree.Node, problem func(string) string) string {
 		}
 	}
 	return ""
+}
+
+// UsageDigest names [usage] as it counts, without a value of it. Two programs that
+// read the same settings get the same one.
+func UsageDigest(usage *configv1.Usage) string {
+	data, err := proto.MarshalOptions{Deterministic: true}.Marshal(usage)
+	if err != nil {
+		return "" // It holds a text that is no UTF-8.
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 // What is wrong with an address that can hold a secret.

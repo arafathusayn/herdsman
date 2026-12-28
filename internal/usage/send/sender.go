@@ -68,7 +68,6 @@ type sender struct {
 	fetched, stale bool
 	state          State // only Problem, Fix and Stopped
 	past           *history
-	trials         map[*trial]bool // the tests that are under way
 }
 
 func (s *sender) run(ctx context.Context) {
@@ -137,7 +136,6 @@ func (s *sender) interrupt() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.stale = true
-	s.endTests()
 	if s.fetched && s.abort != nil {
 		s.abort()
 	}
@@ -153,7 +151,6 @@ func (s *sender) wake() {
 	case s.resume <- struct{}{}:
 	default:
 	}
-	s.endTests()
 	if s.abort != nil {
 		s.abort()
 	}
@@ -265,7 +262,7 @@ func (s *sender) settle(batch Batch, answer Answer) error {
 	n := len(batch.Items)
 	success := answer.Status >= 200 && answer.Status <= 299
 	if success && answer.Unclear {
-		return inTheWay(answer)
+		return &stopError{fmt.Sprintf("the address does not answer as a collector does: its answer (status %d) cannot be read", answer.Status), FixAddress}
 	}
 	if success && answer.Rejected < int64(n) {
 		s.remember(batch.Person, func(h *History) { h.LastSuccess = s.clock.Now() })
@@ -279,22 +276,6 @@ func (s *sender) settle(batch Batch, answer Answer) error {
 		s.size = n / 2
 		return nil
 	}
-	if problem := inTheWay(answer); problem != nil {
-		return problem
-	}
-	switch answer.Status {
-	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
-		if n > 1 {
-			s.size = n / 2
-			return nil
-		}
-	}
-	return s.mark(batch, fmt.Sprintf("status %d", answer.Status))
-}
-
-// inTheWay says what an answer shows about the address or the person, whatever events
-// it is about. It is nil for a clear success and for a refusal of the events.
-func inTheWay(answer Answer) error {
 	switch answer.Status {
 	case http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 		return &laterError{status: answer.Status, after: answer.RetryAfter}
@@ -305,17 +286,17 @@ func inTheWay(answer Answer) error {
 	case http.StatusNotFound, http.StatusMethodNotAllowed:
 		// The address is wrong, and not the events.
 		return &stopError{fmt.Sprintf("the address is not one that takes reports (status %d)", answer.Status), FixAddress}
-	}
-	switch {
-	case answer.Status >= 200 && answer.Status <= 299:
-		if answer.Unclear {
-			return &stopError{fmt.Sprintf("the address does not answer as a collector does: its answer (status %d) cannot be read", answer.Status), FixAddress}
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+		if n > 1 {
+			s.size = n / 2
+			return nil
 		}
-	case answer.Status < 400:
+	}
+	if answer.Status < 400 {
 		// A redirect says nothing about the events. No collector has seen them.
 		return &stopError{fmt.Sprintf("the address does not answer as a collector does (status %d); a redirect is not followed", answer.Status), FixAddress}
 	}
-	return nil
+	return s.mark(batch, fmt.Sprintf("status %d", answer.Status))
 }
 
 // mark notes that events were sent, or why they were refused.

@@ -19,6 +19,8 @@ import (
 // Settings are the person's settings, as far as a check needs them.
 type Settings struct {
 	Path       string // the file that has them, where a change goes
+	Named      bool   // HERDSMAN_CONFIG names that file
+	Digest     string // names the settings as they count
 	Enabled    bool
 	Port       int      // of the receiver
 	Containers []string // the programs that run an agent in a container
@@ -44,8 +46,10 @@ func (e *SettingsError) Error() string { return e.Err.Error() }
 func (e *SettingsError) Unwrap() error { return e.Err }
 
 var (
-	// ErrDown says that the daemon does not run.
-	ErrDown = errors.New("the daemon is not running")
+	// ErrDown says that the daemon does not run, and ErrNotInstalled that no service of
+	// the system would start it either.
+	ErrDown         = errors.New("the daemon is not running")
+	ErrNotInstalled = errors.New("the daemon is not installed")
 	// ErrOtherVersion says that the daemon does not know this question.
 	ErrOtherVersion = errors.New("the daemon that runs is of another version than this command")
 	// ErrStuck says that something did not answer in time.
@@ -55,11 +59,8 @@ var (
 // Facts are what more than one check needs.
 type Facts struct {
 	Settings func(ctx context.Context) (Settings, error)
-	// Daemon is what the daemon knows, and Tested is the same with a test of each
-	// address.
-	Daemon, Tested func(ctx context.Context) (*daemonv1.UsageServiceCheckResponse, error)
-	// Start is the command that brings back a daemon that does not run.
-	Start string
+	// Daemon is what the daemon knows. It tries nothing out for that.
+	Daemon func(ctx context.Context) (*daemonv1.UsageServiceStatusResponse, error)
 }
 
 // Once asks one time, for everybody who wants to know. After limit the answer is
@@ -168,19 +169,34 @@ func (f Facts) settings(ctx context.Context) (Settings, []doctor.Finding) {
 	return s, nil
 }
 
-// answer returns what the daemon says, or why a check that needs it is skipped.
-func (f Facts) answer(ctx context.Context, ask func(context.Context) (*daemonv1.UsageServiceCheckResponse, error)) (*daemonv1.UsageServiceCheckResponse, []doctor.Finding) {
-	d, err := ask(ctx)
-	if err != nil {
-		return nil, []doctor.Finding{skipped(f.wake(err), "only the daemon knows this, and it gave no answer")}
+// daemon returns what the daemon says, or why a check that needs it is skipped. With
+// other settings than these its answer would be about something else.
+func (f Facts) daemon(ctx context.Context, s Settings) (*daemonv1.UsageServiceStatusResponse, []doctor.Finding) {
+	d, err := f.Daemon(ctx)
+	switch {
+	case err != nil:
+		return nil, []doctor.Finding{skipped(wake(err), "only the daemon knows this, and it gave no answer")}
+	case d.GetSettingsDigest() != s.Digest:
+		return nil, []doctor.Finding{skipped(s.align(), "the daemon has other usage settings than this command")}
 	}
 	return d, nil
 }
 
+// align is the next step when the daemon has other settings than these.
+func (s Settings) align() string {
+	if s.Named {
+		return "unset HERDSMAN_CONFIG"
+	}
+	return restart
+}
+
 // wake is the next step when the daemon gives no answer.
-func (f Facts) wake(err error) string {
-	if errors.Is(err, ErrDown) {
-		return f.Start
+func wake(err error) string {
+	switch {
+	case errors.Is(err, ErrDown):
+		return "herdsman daemon start"
+	case errors.Is(err, ErrNotInstalled):
+		return "herdsman daemon install"
 	}
 	return restart
 }

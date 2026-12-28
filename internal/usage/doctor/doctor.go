@@ -8,8 +8,11 @@ package doctor
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // State is how a check went.
@@ -77,10 +80,28 @@ func Run(ctx context.Context, limit time.Duration, checks ...Check) []Finding {
 		}
 		for _, f := range found {
 			f.Check = c.Name()
-			out = append(out, f)
+			out = append(out, shown(f))
 		}
 	}
 	return out
+}
+
+// shown makes each part of a finding one line that a terminal shows as it is. A command
+// cannot be quoted for that without being another one, so it is left out.
+func shown(f Finding) Finding {
+	f.Org, f.Address, f.Detail = oneLine(f.Org), oneLine(f.Address), oneLine(f.Detail)
+	if oneLine(f.Next) != f.Next {
+		f.Next = ""
+		f.Detail += "; do it by hand: a name in the settings has a character that cannot be shown, so there is no command to copy"
+	}
+	return f
+}
+
+func oneLine(text string) string {
+	if !utf8.ValidString(text) || strings.ContainsFunc(text, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		return strconv.Quote(text)
+	}
+	return text
 }
 
 // AnyFailed says whether something is in the way.

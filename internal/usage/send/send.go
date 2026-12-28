@@ -18,9 +18,6 @@ import (
 // ErrNoSignIn says that no token can be had until the person signs in again.
 var ErrNoSignIn = errors.New("nobody is signed in, or the sign-in has ended")
 
-// ErrCertificate is an Exporter's error for an address that is not who it says.
-var ErrCertificate = errors.New("the address cannot be trusted: its certificate is not good")
-
 // Name is one address of an organisation. Each has a queue and a sender of its own.
 type Name struct{ Org, Endpoint string }
 
@@ -107,10 +104,6 @@ const (
 	FixSignIn  Fix = "sign in"
 	FixAccess  Fix = "let the address accept the person"
 	FixAddress Fix = "correct the address"
-	// Those that follow are only for Test.
-	FixCertificate Fix = "give the address a good certificate"
-	FixConnection  Fix = "make the address reachable"
-	FixLater       Fix = "try again later"
 )
 
 // State is how the reports to one address go.

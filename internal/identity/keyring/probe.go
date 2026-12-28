@@ -12,6 +12,7 @@ var (
 	ErrLocked    = errors.New("the keychain is locked")
 	ErrNoTool    = errors.New("secret-tool is missing")
 	ErrNoSession = errors.New("there is no session bus, as in a login without a desktop")
+	ErrUnknown   = errors.New("nobody can tell whether the keychain is locked")
 	ErrNoKeyring = errors.New("no keyring answers on the session bus")
 )
 
@@ -46,11 +47,14 @@ func (s Store) Probe(ctx context.Context) error {
 	case code != 0 && strings.TrimSpace(errs) != "":
 		return ErrNoSession
 	}
-	// secret-tool does not say that a keyring is locked, only the bus does. Without
-	// busctl nobody can tell, and then the keyring counts as open.
+	// secret-tool does not say that a keyring is locked, only the bus does.
 	out, _, code, err := s.Run(ctx, "", "busctl", "--user", "get-property", secretsName, "/org/freedesktop/secrets/aliases/default", "org.freedesktop.Secret.Collection", "Locked")
-	if err == nil && code == 0 && strings.TrimSpace(out) == "b true" {
+	switch answer := strings.TrimSpace(out); {
+	case err != nil || code != 0:
+	case answer == "b true":
 		return ErrLocked
+	case answer == "b false":
+		return nil
 	}
-	return nil
+	return ErrUnknown
 }

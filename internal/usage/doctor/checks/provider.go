@@ -3,7 +3,6 @@ package checks
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"github.com/arafathusayn/herdsman/internal/usage/doctor"
 )
@@ -27,20 +26,19 @@ func (c ProviderCheck) Look(ctx context.Context) []doctor.Finding {
 	if skip != nil {
 		return skip
 	}
-	return beside(s.Orgs, func(o Org) doctor.Finding { return of(c.reach(ctx, o), o.Name) })
+	return beside(s.Orgs, func(o Org) doctor.Finding { return of(c.reach(ctx, s, o), o.Name) })
 }
 
-func (c ProviderCheck) reach(ctx context.Context, o Org) doctor.Finding {
+func (c ProviderCheck) reach(ctx context.Context, s Settings, o Org) doctor.Finding {
 	if o.Issuer == "" {
 		return skipped(complete(o.Name), "the settings name no provider")
 	}
-	show := doctor.Command("curl", "-sS", strings.TrimSuffix(o.Issuer, "/")+"/.well-known/openid-configuration")
 	switch err := c.Reach(ctx, o.Issuer); {
 	case err == nil:
-		return ok("%s answers", o.Issuer)
+		return ok("%s answers", origin(o.Issuer))
 	case errors.Is(err, ErrOtherIssuer):
-		return failed(show, "%v; the command shows its own as issuer, which has to be in usage.orgs.%s.issuer", err, o.Name)
+		return failed(edit(s.Path), "%v; correct usage.orgs.%s.issuer", err, o.Name)
 	default:
-		return failed(show, "%v", err)
+		return failed(doctor.Command("curl", "-sSv", origin(o.Issuer)), "%v; the command shows where it ends", err)
 	}
 }

@@ -20,13 +20,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/arafathusayn/herdsman/internal/approvals"
 	"github.com/arafathusayn/herdsman/internal/daemon"
 	"github.com/arafathusayn/herdsman/internal/identity/keyring"
 	"github.com/arafathusayn/herdsman/internal/identity/oidc"
 	"github.com/arafathusayn/herdsman/internal/routedb"
 	"github.com/arafathusayn/herdsman/internal/usage/doctor"
 	"github.com/arafathusayn/herdsman/internal/usage/doctor/checks"
+	"github.com/arafathusayn/herdsman/internal/usage/send/otlphttp"
 	"github.com/arafathusayn/herdsman/sdk/config"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
@@ -42,15 +42,14 @@ is in the way which command to run next. It changes nothing.
   receiver   the daemon runs and has its port
   provider   the sign-in provider of each organisation answers
   sign-in    somebody is signed in for each organisation
-  collector  each address takes the reports of the person who is signed in
-  tools      the tools of the reported services are there and new enough
+  collector  each address answers, and took the sign-in with the last reports
+  tools      a tool of the reported services is there, and each is new enough
   sandbox    the programs in usage.sandbox_programs exist, and Docker's sandbox
              lets an agent reach the receiver
   queue      no report waits for more than a day, and none was refused
 
-Each address gets an empty request with the token of your sign-in, and no report.
-An address that you did not agree to gets nothing. A line begins with ok, failed
-or skipped. --json prints one object {"ok","checks"}; a check has "check",
+Each address gets one empty request, without your sign-in and without a report. Of
+an address only the first part is shown. A line begins with ok, failed or skipped. --json prints one object {"ok","checks"}; a check has "check",
 "state", "detail", and "org", "address" and "next" when there is one.
 
 exit codes:
@@ -64,7 +63,6 @@ exit codes:
 const (
 	doctorLimit  = 25 * time.Second
 	factsLimit   = 5 * time.Second
-	testLimit    = 20 * time.Second // the daemon gives an address 15 seconds
 	programLimit = 10 * time.Second
 )
 
@@ -108,9 +106,9 @@ func usageDoctorText(found []doctor.Finding) string {
 	var out strings.Builder
 	for _, f := range found {
 		about := strings.Join(slices.DeleteFunc([]string{f.Check, f.Org, f.Address}, func(word string) bool { return word == "" }), " ")
-		fmt.Fprintf(&out, "%-7s  %s: %s\n", f.State, approvals.Shown(about), approvals.Shown(f.Detail))
+		fmt.Fprintf(&out, "%-7s  %s: %s\n", f.State, about, f.Detail)
 		if f.Next != "" {
-			fmt.Fprintf(&out, "         next: %s\n", approvals.Shown(f.Next))
+			fmt.Fprintf(&out, "         next: %s\n", f.Next)
 		}
 	}
 	return out.String()
@@ -118,28 +116,22 @@ func usageDoctorText(found []doctor.Finding) string {
 
 // systemUsageChecks joins the checks with this machine, in the order of the help.
 func systemUsageChecks() []doctor.Check {
-	home, _ := os.UserHomeDir()
-	private, _ := routedb.PrivateHome("", os.Getenv)
-	start := "herdsman daemon install"
-	if (&daemon.Supervisor{Home: home, PrivateHome: private}).Installed() {
-		start = "herdsman daemon start"
-	}
 	facts := checks.Facts{
 		Settings: checks.Once(factsLimit, func(context.Context) (checks.Settings, error) {
 			return usageSettings(config.Options{RepoRoot: repoRoot(), Environ: os.Environ()})
 		}),
-		Daemon: checks.Once(factsLimit, askUsageCheck(dialUsage, false)),
-		Tested: checks.Once(testLimit, askUsageCheck(dialUsage, true)),
-		Start:  start,
+		Daemon: checks.Once(factsLimit, func(ctx context.Context) (*daemonv1.UsageServiceStatusResponse, error) {
+			return askUsageStatus(ctx, dialUsage, daemonInstalled)
+		}),
 	}
 	packages := checks.Packages{OS: runtime.GOOS, LookPath: exec.LookPath}
 	return []doctor.Check{
 		checks.SettingsCheck{Facts: facts},
-		checks.KeychainCheck{OS: runtime.GOOS, Probe: probeKeychain(keyring.System(private)), Packages: packages},
+		checks.KeychainCheck{OS: runtime.GOOS, Probe: probeKeychain(systemKeychain), Packages: packages},
 		checks.ReceiverCheck{Facts: facts, OS: runtime.GOOS, FreePort: freeReceiverPort},
 		checks.ProviderCheck{Facts: facts, Reach: reachProvider},
 		checks.SignInCheck{Facts: facts},
-		checks.CollectorCheck{Facts: facts},
+		checks.CollectorCheck{Facts: facts, Ask: askCollector},
 		checks.ToolsCheck{Facts: facts, LookPath: exec.LookPath, Packages: packages, Version: func(ctx context.Context, program string) (string, error) {
 			return programOutput(ctx, program, "--version")
 		}},
@@ -159,10 +151,10 @@ func usageSettings(opts config.Options) (checks.Settings, error) {
 		return checks.Settings{}, whyNoSettings(opts, path, err)
 	}
 	usage := read.Config.GetUsage()
-	out := checks.Settings{Path: path, Enabled: usage.GetEnabled(), Port: int(cmp.Or(usage.GetReceiverPort(), config.DefaultUsageReceiverPort)), Containers: usage.GetSandboxPrograms()}
+	out := checks.Settings{Path: path, Digest: config.UsageDigest(usage), Enabled: usage.GetEnabled(), Port: int(cmp.Or(usage.GetReceiverPort(), config.DefaultUsageReceiverPort)), Containers: usage.GetSandboxPrograms()}
 	for key, source := range read.Sources {
 		if strings.HasPrefix(key, "usage.") && source == config.SourceProject {
-			out.Path = read.ProjectPath // One that the person named.
+			out.Path, out.Named = read.ProjectPath, true
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(usage.GetOrgs())) {
@@ -195,45 +187,69 @@ func whyNoSettings(opts config.Options, path string, err error) error {
 	return out
 }
 
-// askUsageCheck asks the daemon what it knows.
-func askUsageCheck(dial func() (daemonv1.UsageService, func(), error), test bool) func(context.Context) (*daemonv1.UsageServiceCheckResponse, error) {
-	return func(ctx context.Context) (*daemonv1.UsageServiceCheckResponse, error) {
-		service, closeIt, err := dial()
-		if err != nil {
-			return nil, daemonTrouble(ctx, err)
-		}
+// askUsageStatus asks the daemon what it knows. Whether it is installed is only looked
+// up when it does not run.
+func askUsageStatus(ctx context.Context, dial func() (daemonv1.UsageService, func(), error), installed func() bool) (*daemonv1.UsageServiceStatusResponse, error) {
+	service, closeIt, err := dial()
+	var got *daemonv1.UsageServiceStatusResponse
+	if err == nil {
 		defer closeIt()
-		got, err := service.Check(ctx, &daemonv1.UsageServiceCheckRequest{TestAddresses: test})
-		if err != nil {
-			return nil, daemonTrouble(ctx, err)
-		}
-		return got, nil
+		got, err = service.Status(ctx, &daemonv1.UsageServiceStatusRequest{})
 	}
+	_, down := errors.AsType[*rpc.NotRunningError](err)
+	answer, _ := errors.AsType[*rpc.Error](err)
+	switch {
+	case down && installed():
+		return nil, checks.ErrDown
+	case down:
+		return nil, checks.ErrNotInstalled
+	case answer != nil && answer.Code == rpc.Unimplemented, err == nil && got.GetSettingsDigest() == "":
+		return nil, checks.ErrOtherVersion
+	case ctx.Err() != nil:
+		return nil, checks.ErrStuck
+	}
+	return got, err
 }
 
-func daemonTrouble(ctx context.Context, err error) error {
-	if _, down := errors.AsType[*rpc.NotRunningError](err); down {
-		return checks.ErrDown
-	}
-	if answer, ok := errors.AsType[*rpc.Error](err); ok && answer.Code == rpc.Unimplemented {
-		return checks.ErrOtherVersion
-	}
-	if ctx.Err() != nil {
-		return checks.ErrStuck
-	}
-	return err
+func daemonInstalled() bool {
+	home, err := os.UserHomeDir()
+	return err == nil && (&daemon.Supervisor{Home: home}).Installed()
 }
 
-func probeKeychain(store keyring.Store) func(context.Context) error {
+// askCollector asks an address without a token. An address that cannot be one has no
+// answer either.
+func askCollector(ctx context.Context, address string) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, programLimit)
+	defer cancel()
+	to, err := otlphttp.New(address, time.Now)
+	if err != nil {
+		return 0, err
+	}
+	status, err := to.Probe(ctx)
+	if errors.Is(err, otlphttp.ErrCertificate) {
+		return 0, checks.ErrCertificate
+	}
+	return status, err
+}
+
+func probeKeychain(open func() (keyring.Store, error)) func(context.Context) error {
 	return func(ctx context.Context) error {
-		err := store.Probe(ctx)
-		for from, to := range map[error]error{keyring.ErrLocked: checks.ErrLocked, keyring.ErrNoTool: checks.ErrNoTool, keyring.ErrNoSession: checks.ErrNoSession, keyring.ErrNoKeyring: checks.ErrNoKeyring} {
+		store, err := open()
+		if err == nil {
+			err = store.Probe(ctx)
+		}
+		for from, to := range map[error]error{keyring.ErrLocked: checks.ErrLocked, keyring.ErrNoTool: checks.ErrNoTool, keyring.ErrNoSession: checks.ErrNoSession, keyring.ErrNoKeyring: checks.ErrNoKeyring, keyring.ErrUnknown: checks.ErrUnknown} {
 			if errors.Is(err, from) {
 				return to
 			}
 		}
 		return err
 	}
+}
+
+func systemKeychain() (keyring.Store, error) {
+	private, err := routedb.PrivateHome("", os.Getenv)
+	return keyring.System(private), err
 }
 
 func reachProvider(ctx context.Context, issuer string) error {
@@ -267,8 +283,5 @@ func programOutput(ctx context.Context, program string, args ...string) (string,
 	var out bytes.Buffer
 	cmd.Stdout, cmd.WaitDelay = &out, time.Second
 	err := cmd.Run()
-	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.Exited() {
-		err = nil
-	}
 	return out.String(), err
 }

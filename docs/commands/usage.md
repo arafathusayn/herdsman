@@ -40,15 +40,14 @@ is in the way which command to run next. It changes nothing.
   receiver   the daemon runs and has its port
   provider   the sign-in provider of each organisation answers
   sign-in    somebody is signed in for each organisation
-  collector  each address takes the reports of the person who is signed in
-  tools      the tools of the reported services are there and new enough
+  collector  each address answers, and took the sign-in with the last reports
+  tools      a tool of the reported services is there, and each is new enough
   sandbox    the programs in usage.sandbox_programs exist, and Docker's sandbox
              lets an agent reach the receiver
   queue      no report waits for more than a day, and none was refused
 
-Each address gets an empty request with the token of your sign-in, and no report.
-An address that you did not agree to gets nothing. A line begins with ok, failed
-or skipped. --json prints one object {"ok","checks"}; a check has "check",
+Each address gets one empty request, without your sign-in and without a report. Of
+an address only the first part is shown. A line begins with ok, failed or skipped. --json prints one object {"ok","checks"}; a check has "check",
 "state", "detail", and "org", "address" and "next" when there is one.
 
 exit codes:

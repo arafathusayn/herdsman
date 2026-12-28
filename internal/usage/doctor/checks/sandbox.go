@@ -15,7 +15,7 @@ import (
 type SandboxCheck struct {
 	Facts
 	LookPath func(name string) (string, error)
-	// Output runs a program and returns what it wrote, also when its exit code is not 0.
+	// Output runs a program and returns what it wrote, also with an error.
 	Output func(ctx context.Context, program string, args ...string) (string, error)
 }
 
@@ -45,37 +45,28 @@ func (c SandboxCheck) Look(ctx context.Context) []doctor.Finding {
 	return append(out, c.rules(ctx, fmt.Sprintf("localhost:%d", s.Port))...)
 }
 
-// rules looks at the rule for all sandboxes first. Without it, a sandbox can have one
-// of its own.
+// rules asks for each sandbox by its name, because one can have a rule that differs
+// from the general one.
 func (c SandboxCheck) rules(ctx context.Context, at string) []doctor.Finding {
-	switch c.allows(ctx, at) {
-	case yes:
-		return []doctor.Finding{ok("sbx lets a sandbox reach %s", at)}
-	case unclear:
-		return []doctor.Finding{unread(at)}
-	}
+	const list = "sbx ls"
 	names, err := c.Output(ctx, "sbx", "ls", "--quiet")
 	sandboxes := strings.Fields(names)
-	if err != nil || len(sandboxes) == 0 || slices.ContainsFunc(sandboxes, notAName) {
-		return []doctor.Finding{failed(doctor.Command("sbx", "policy", "allow", "network", at), "sbx has no rule that lets a sandbox reach %s", at)}
+	switch {
+	case err != nil || slices.ContainsFunc(sandboxes, notAName):
+		return []doctor.Finding{skipped(list, "sbx did not list its sandboxes, so nobody knows whether one can reach %s", at)}
+	case len(sandboxes) == 0:
+		return []doctor.Finding{skipped(list, "sbx has no sandbox now; look again when one is there, because it needs a rule for %s", at)}
 	}
 	return beside(sandboxes, func(name string) doctor.Finding {
-		switch c.allows(ctx, at, "--sandbox", name) {
+		switch c.allows(ctx, at, name) {
 		case yes:
 			return ok("sbx lets the sandbox %s reach %s", name, at)
-		case unclear:
-			return unread(at, "--sandbox", name)
+		case no:
+			return failed(doctor.Command("sbx", "policy", "allow", "network", "--sandbox", name, at),
+				"sbx does not let the sandbox %s reach %s; when it has a rule against that, take that one out too", name, at)
 		}
-		return failed(doctor.Command("sbx", "policy", "allow", "network", "--sandbox", name, at), "sbx has no rule that lets the sandbox %s reach %s", name, at)
+		return skipped(doctor.Command("sbx", "policy", "check", "network", "--sandbox", name, at), "sbx did not say plainly whether the sandbox %s can reach %s", name, at)
 	})
-}
-
-func unread(at string, more ...string) doctor.Finding {
-	return skipped(checkRule(at, more...), "sbx did not say plainly whether a sandbox can reach %s; the command shows its answer", at)
-}
-
-func checkRule(at string, more ...string) string {
-	return doctor.Command(append(append([]string{"sbx", "policy", "check", "network"}, more...), at)...)
 }
 
 // notAName finds a word that is an option or a sentence, and no sandbox.
@@ -94,14 +85,14 @@ const (
 )
 
 // allows asks sbx, which only looks. How it answers is not documented, so only an
-// answer that is plain counts.
-func (c SandboxCheck) allows(ctx context.Context, at string, more ...string) allowed {
-	out, err := c.Output(ctx, "sbx", append(append([]string{"policy", "check", "network", "--json"}, more...), at)...)
+// answer that is plain counts. A no can come with an exit code.
+func (c SandboxCheck) allows(ctx context.Context, at, sandbox string) allowed {
+	out, _ := c.Output(ctx, "sbx", "policy", "check", "network", "--json", "--sandbox", sandbox, at)
 	var got struct {
 		Allowed  *bool  `json:"allowed"`
 		Decision string `json:"decision"`
 	}
-	if err != nil || json.Unmarshal([]byte(out), &got) != nil {
+	if json.Unmarshal([]byte(out), &got) != nil {
 		return unclear
 	}
 	word := strings.ToLower(got.Decision)

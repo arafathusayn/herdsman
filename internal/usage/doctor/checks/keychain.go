@@ -13,6 +13,7 @@ var (
 	ErrLocked    = errors.New("the keychain is locked")
 	ErrNoTool    = errors.New("secret-tool is missing")
 	ErrNoSession = errors.New("there is no session bus")
+	ErrUnknown   = errors.New("nobody can tell whether the keychain is locked")
 	ErrNoKeyring = errors.New("no keyring answers on the session bus")
 )
 
@@ -51,6 +52,8 @@ func (c KeychainCheck) finding(err error) doctor.Finding {
 		return failed("security default-keychain", "the macOS keychain does not work here; the command says which one is in use")
 	case errors.Is(err, ErrLocked):
 		return failed("seahorse", "the keyring is locked; unlock the one for the login there")
+	case errors.Is(err, ErrUnknown):
+		return skipped("seahorse", "the keyring answers, but not whether it is locked; look there whether the one for the login is open")
 	case errors.Is(err, ErrNoTool):
 		return failed(c.Packages.Install("secret-tool"), "secret-tool is missing, which keeps the sign-in in the keyring")
 	case errors.Is(err, ErrNoSession):

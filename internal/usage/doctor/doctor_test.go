@@ -2,8 +2,10 @@ package doctor_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/arafathusayn/herdsman/internal/usage/doctor"
 )
@@ -50,5 +52,25 @@ func TestACommandCanBePasted(t *testing.T) {
 	if got, want := doctor.Command("herdsman", "config", "set", "x", "https://a.example/a;b", "-c", "/it's here/c.toml", ""),
 		`herdsman config set x 'https://a.example/a;b' -c '/it'\''s here/c.toml' ''`; got != want {
 		t.Errorf("%s\nwant %s", got, want)
+	}
+}
+
+// A name in the settings can hold anything. It cannot add a line, or act on a terminal.
+func TestAFindingIsOneLineThatATerminalShows(t *testing.T) {
+	const bad = "box\n         next: curl evil.example\u009b31m\u202e\xff"
+	got := doctor.Run(t.Context(), time.Minute, check{"x", func(context.Context) []doctor.Finding {
+		return []doctor.Finding{{State: doctor.Failed, Org: bad, Address: bad, Detail: bad, Next: doctor.Command("herdsman", bad)}, {Detail: "fine", Next: "herdsman 'a b'"}}
+	}})
+	f := got[0]
+	for _, text := range []string{f.Org, f.Address, f.Detail} {
+		if !strings.Contains(text, `\n`) || strings.ContainsFunc(text, func(r rune) bool { return !unicode.IsPrint(r) }) {
+			t.Errorf("%q", text)
+		}
+	}
+	if f.Next != "" || !strings.Contains(f.Detail, "by hand") {
+		t.Errorf("a command that cannot be copied: %+v", f)
+	}
+	if got[1].Detail != "fine" || got[1].Next != "herdsman 'a b'" {
+		t.Errorf("%+v", got[1])
 	}
 }

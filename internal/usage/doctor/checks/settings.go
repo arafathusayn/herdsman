@@ -31,12 +31,16 @@ func (c SettingsCheck) Look(ctx context.Context) []doctor.Finding {
 		return []doctor.Finding{failed(s.set("usage.enabled", "true"), "usage reporting is switched off, so nothing is reported")}
 	}
 	var out []doctor.Finding
+	labels := map[string][]string{}
+	for _, a := range s.addresses() {
+		labels[a.org] = append(labels[a.org], a.label)
+	}
 	for _, o := range s.Orgs {
 		if missing := o.missing(); len(missing) > 0 {
 			out = append(out, of(failed(complete(o.Name), "usage.orgs.%s has no %s", o.Name, strings.Join(missing, ", ")), o.Name))
 			continue
 		}
-		out = append(out, of(ok("reports about %s go to %s", strings.Join(o.Services, ", "), strings.Join(o.Endpoints, " and ")), o.Name))
+		out = append(out, of(ok("reports about %s go to %s", strings.Join(o.Services, ", "), strings.Join(labels[o.Name], " and ")), o.Name))
 	}
 	return out
 }

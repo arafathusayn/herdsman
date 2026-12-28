@@ -40,17 +40,17 @@ func doctorCall(t *testing.T, found []doctor.Finding, args ...string) (code int,
 func TestUsageDoctorSaysWhatToRunNext(t *testing.T) {
 	good := doctor.Finding{Org: "acme", Address: "https://a.example", State: doctor.OK, Detail: "it takes the reports"}
 	skip := doctor.Finding{State: doctor.Skipped, Detail: "nothing to look at"}
-	bad := doctor.Finding{Org: "other", State: doctor.Failed, Detail: "nobody\x1b[2J is signed in", Next: "herdsman auth login --org other"}
+	bad := doctor.Finding{Org: "other", State: doctor.Failed, Detail: "nobody\x1b[2J\n is\u009b signed in", Next: "herdsman auth login --org other"}
 	if code, out, _ := doctorCall(t, []doctor.Finding{good, skip}); code != 0 || out != "ok       collector acme https://a.example: it takes the reports\nskipped  collector: nothing to look at\n" {
 		t.Errorf("%d\n%s", code, out)
 	}
 	code, out, _ := doctorCall(t, []doctor.Finding{good, bad})
-	if code != 1 || !strings.HasSuffix(out, "\n         next: herdsman auth login --org other\n") || strings.Contains(out, "\x1b") {
+	if code != 1 || !strings.HasSuffix(out, "\n         next: herdsman auth login --org other\n") || strings.ContainsAny(out, "\x1b\u009b") || strings.Count(out, "\n") != 3 {
 		t.Errorf("%d\n%s", code, out)
 	}
 	code, out, _ = doctorCall(t, []doctor.Finding{good, bad}, "--json")
 	var got usageDoctorReport
-	if err := json.Unmarshal([]byte(out), &got); err != nil || code != 1 || got.OK || len(got.Checks) != 2 || got.Checks[1].Next != bad.Next || got.Checks[1].Check != "collector" {
+	if err := json.Unmarshal([]byte(out), &got); err != nil || code != 1 || got.OK || len(got.Checks) != 2 || got.Checks[1].Next != bad.Next || got.Checks[1].Check != "collector" || strings.ContainsAny(out, "\x1b\u009b") {
 		t.Errorf("%d, %v\n%s", code, err, out)
 	}
 	for _, args := range [][]string{{"now"}, {"--org", "acme"}} {
@@ -79,7 +79,7 @@ func TestUsageDoctorReadsTheSettings(t *testing.T) {
 		return s, path, err
 	}
 	s, path, err := read(whole, nil)
-	if err != nil || s.Path != path || !s.Enabled || s.Port != 14318 || len(s.Orgs) != 1 || s.Orgs[0].Name != "acme" || s.Orgs[0].Claims["hd"] != "example.org" || !slices.Equal(s.Containers, []string{"box"}) {
+	if err != nil || s.Path != path || s.Digest == "" || s.Named || !s.Enabled || s.Port != 14318 || len(s.Orgs) != 1 || s.Orgs[0].Name != "acme" || s.Orgs[0].Claims["hd"] != "example.org" || !slices.Equal(s.Containers, []string{"box"}) {
 		t.Fatalf("%+v, %v", s, err)
 	}
 	if s, path, err = read("", nil); err != nil || s.Path != path || len(s.Orgs) != 0 {
@@ -120,26 +120,36 @@ func TestUsageDoctorReadsTheSettings(t *testing.T) {
 	if err := os.WriteFile(named, []byte(whole), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if s, _, err := read("", func(o *config.Options) { o.Environ = append(o.Environ, "HERDSMAN_CONFIG="+named) }); err != nil || s.Path != named {
+	if s, _, err := read("", func(o *config.Options) { o.Environ = append(o.Environ, "HERDSMAN_CONFIG="+named) }); err != nil || s.Path != named || !s.Named {
 		t.Errorf("a file that is named: %+v, %v", s, err)
 	}
 }
 
 func TestUsageDoctorKnowsWhyTheDaemonDoesNotAnswer(t *testing.T) {
-	ask := func(err error) error {
-		_, got := askUsageCheck(func() (daemonv1.UsageService, func(), error) { return &usageDaemon{err: err}, func() {}, nil }, true)(t.Context())
-		return got
+	ask := func(d *usageDaemon, installed bool) error {
+		_, err := askUsageStatus(t.Context(), func() (daemonv1.UsageService, func(), error) { return d, func() {}, nil }, func() bool {
+			if _, down := errors.AsType[*rpc.NotRunningError](d.err); !down {
+				t.Error("the installation is looked up although the daemon answers")
+			}
+			return installed
+		})
+		return err
 	}
-	for name, c := range map[string]struct{ err, want error }{
-		"down":  {&rpc.NotRunningError{Err: os.ErrNotExist}, checks.ErrDown},
-		"older": {rpc.Errorf(rpc.Unimplemented, "no such method"), checks.ErrOtherVersion},
-	} {
-		if got := ask(c.err); !errors.Is(got, c.want) {
-			t.Errorf("%s: %v", name, got)
-		}
+	down := &usageDaemon{err: &rpc.NotRunningError{Err: os.ErrNotExist}}
+	if err := ask(down, true); !errors.Is(err, checks.ErrDown) {
+		t.Errorf("down: %v", err)
 	}
-	if got := ask(errors.New("x")); got == nil || errors.Is(got, checks.ErrDown) {
-		t.Errorf("%v", got)
+	if err := ask(down, false); !errors.Is(err, checks.ErrNotInstalled) {
+		t.Errorf("not installed: %v", err)
+	}
+	if err := ask(&usageDaemon{err: rpc.Errorf(rpc.Unimplemented, "no such method")}, true); !errors.Is(err, checks.ErrOtherVersion) {
+		t.Errorf("no service: %v", err)
+	}
+	if err := ask(&usageDaemon{status: &daemonv1.UsageServiceStatusResponse{Enabled: true}}, true); !errors.Is(err, checks.ErrOtherVersion) {
+		t.Errorf("one that does not name its settings: %v", err)
+	}
+	if err := ask(&usageDaemon{err: errors.New("x")}, true); err == nil || errors.Is(err, checks.ErrDown) {
+		t.Errorf("%v", err)
 	}
 }
 
@@ -155,14 +165,29 @@ func TestUsageDoctorAsksTheMachine(t *testing.T) {
 	if err := reachProvider(t.Context(), other.URL); err == nil || errors.Is(err, checks.ErrOtherIssuer) {
 		t.Errorf("nobody is there: %v", err)
 	}
+	at := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, has := r.Header["Authorization"]; has {
+			t.Error("a token")
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer at.Close()
+	if status, err := askCollector(t.Context(), at.URL); status != http.StatusUnauthorized || err != nil {
+		t.Errorf("a collector: %d, %v", status, err)
+	}
+	secure := httptest.NewTLSServer(http.NotFoundHandler())
+	defer secure.Close()
+	if _, err := askCollector(t.Context(), secure.URL); !errors.Is(err, checks.ErrCertificate) {
+		t.Errorf("a certificate that nobody knows: %v", err)
+	}
 	locked := keyring.Store{OS: "darwin", Run: func(context.Context, string, string, ...string) (string, string, int, error) { return "", "", 36, nil }}
-	if err := probeKeychain(locked)(t.Context()); !errors.Is(err, checks.ErrLocked) {
+	if err := probeKeychain(func() (keyring.Store, error) { return locked, nil })(t.Context()); !errors.Is(err, checks.ErrLocked) {
 		t.Errorf("a locked keychain: %v", err)
 	}
 	if port, err := freeReceiverPort(); err != nil || port <= int(config.DefaultUsageReceiverPort) {
 		t.Errorf("port %d, %v", port, err)
 	}
-	if out, err := programOutput(t.Context(), "sh", "-c", "echo no; exit 3"); err != nil || out != "no\n" {
+	if out, err := programOutput(t.Context(), "sh", "-c", "echo no; exit 3"); err == nil || out != "no\n" {
 		t.Errorf("an exit code: %q, %v", out, err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)

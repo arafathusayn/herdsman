@@ -308,3 +308,22 @@ func TestAUsageErrorSaysItsKind(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+func TestADigestNamesTheSettingsAsTheyCount(t *testing.T) {
+	digest := func(text string) string {
+		opts := isolated(t)
+		writeFile(t, filepath.Join(opts.UserDir, "config.toml"), text)
+		got, err := Load(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return UsageDigest(got.Config.GetUsage())
+	}
+	one := digest("[usage]\nenabled = true\n[usage.orgs.a.required_claims]\nhd = \"a.example\"\nx = \"y\"\n")
+	if one != digest("[usage.orgs.a.required_claims]\nx = \"y\"\nhd = \"a.example\"\n[usage]\nenabled = true\n") {
+		t.Error("the order in the file counts")
+	}
+	if one == digest("[usage]\nenabled = true\n[usage.orgs.a.required_claims]\nhd = \"b.example\"\nx = \"y\"\n") || one == digest("") {
+		t.Error("other settings have the same digest")
+	}
+}

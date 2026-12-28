@@ -32,6 +32,9 @@ func TestUsageServiceConformance(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if status.Msg.GetSettingsDigest() == "" {
+				t.Error("the status does not name its settings")
+			}
 			for _, o := range status.Msg.GetOrgs() {
 				for _, a := range o.GetAddresses() {
 					if a.GetProblem() != "" && a.GetAdvice() == "" {
@@ -48,15 +51,6 @@ func TestUsageServiceConformance(t *testing.T) {
 				if !json.Valid([]byte(r.GetAttributesJson())) {
 					t.Errorf("attributes: %s", r.GetAttributesJson())
 				}
-			}
-			// Without a test of the addresses, which would ask somebody else's collector.
-			check, err := connect.NewClient[daemonv1.UsageServiceCheckRequest, daemonv1.UsageServiceCheckResponse](hc, at+"Check", options...).
-				CallUnary(ctx, connect.NewRequest(&daemonv1.UsageServiceCheckRequest{}))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(check.Msg.GetOrgs()) != len(status.Msg.GetOrgs()) || check.Msg.GetEnabled() != status.Msg.GetEnabled() {
-				t.Errorf("the check says %v, and the status %v", check.Msg, status.Msg)
 			}
 			_, err = connect.NewClient[daemonv1.UsageServiceSetPersonalRequest, daemonv1.UsageServiceSetPersonalResponse](hc, at+"SetPersonal", options...).
 				CallUnary(ctx, connect.NewRequest(&daemonv1.UsageServiceSetPersonalRequest{}))

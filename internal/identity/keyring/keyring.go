@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/arafathusayn/herdsman/internal/identity"
 )
@@ -48,7 +49,11 @@ func run(ctx context.Context, stdin, name string, args ...string) (string, strin
 	cmd := exec.CommandContext(ctx, name, args...)
 	var out, errs bytes.Buffer
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(stdin), &out, &errs
+	cmd.WaitDelay = time.Second // A child of the tool can hold its output open.
 	err := cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil // The tool itself did well.
+	}
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.Exited() {
 		return out.String(), errs.String(), exit.ExitCode(), nil
 	}

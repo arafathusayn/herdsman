@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/arafathusayn/herdsman/internal/usage/doctor"
+	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 )
 
 // ReceiverCheck looks whether the daemon runs and has the port that the agents' tools
@@ -23,42 +24,42 @@ func (ReceiverCheck) Name() string { return "receiver" }
 // Look implements doctor.Check.
 func (c ReceiverCheck) Look(ctx context.Context) []doctor.Finding {
 	d, err := c.Daemon(ctx)
-	if err != nil { // Also without settings: nobody can sign in without the daemon.
-		return []doctor.Finding{c.gone(err)}
+	if errors.Is(err, ErrDown) || errors.Is(err, ErrNotInstalled) { // Also without settings: nobody can sign in without the daemon.
+		service := "systemd user unit"
+		if c.OS == "darwin" {
+			service = "LaunchAgent"
+		}
+		return []doctor.Finding{failed(wake(err), "%v; its %s starts it", err, service)}
 	}
-	s, skip := c.settings(ctx)
+	s, skip := c.settings(ctx) // The daemon gives an error for those that are broken.
 	if skip != nil {
 		return skip
 	}
+	return []doctor.Finding{c.finding(s, d, err)}
+}
+
+func (c ReceiverCheck) finding(s Settings, d *daemonv1.UsageServiceStatusResponse, err error) doctor.Finding {
 	switch {
+	case errors.Is(err, ErrStuck):
+		return failed(wake(err), "the daemon does not answer")
+	case errors.Is(err, ErrOtherVersion):
+		return failed(wake(err), "%v", err)
+	case err != nil: // Its text can be from anywhere.
+		return failed("herdsman usage status", "the daemon cannot say how the reports do; the command shows why")
+	case d.GetSettingsDigest() != s.Digest:
+		return failed(s.align(), "the daemon has other usage settings than this command, which reads %s", s.Path)
 	case !s.Enabled:
-		return []doctor.Finding{skipped(s.set("usage.enabled", "true"), "its port is closed while usage reporting is off")}
-	case !d.GetEnabled(), d.GetReceiverPort() != 0 && int(d.GetReceiverPort()) != s.Port:
-		return []doctor.Finding{failed(restart, "the daemon has other settings than this command")}
+		return skipped(s.set("usage.enabled", "true"), "its port is closed while usage reporting is off")
 	case d.GetPortTaken():
 		free, err := c.FreePort()
 		if err != nil {
-			return []doctor.Finding{failed(edit(s.Path), "another program has port %d, so nothing is recorded; set usage.receiver_port to a free one", s.Port)}
+			return failed(edit(s.Path), "another program has port %d, so nothing is recorded; set usage.receiver_port to a free one", s.Port)
 		}
-		return []doctor.Finding{failed(s.set("usage.receiver_port", strconv.Itoa(free)), "another program has port %d, so nothing is recorded; port %d is free", s.Port, free)}
+		return failed(s.set("usage.receiver_port", strconv.Itoa(free)), "another program has port %d, so nothing is recorded; port %d is free", s.Port, free)
 	case d.GetProblem() != "":
-		return []doctor.Finding{failed(restart, "%s", d.GetProblem())}
+		return failed(restart, "%s", d.GetProblem())
 	case d.GetReceiverPort() == 0:
-		return []doctor.Finding{skipped(logIn(s.Orgs[0].Name), "its port opens when somebody is signed in")}
+		return skipped(logIn(s.Orgs[0].Name), "its port opens when somebody is signed in")
 	}
-	return []doctor.Finding{ok("the daemon listens on 127.0.0.1:%d", s.Port)}
-}
-
-func (c ReceiverCheck) gone(err error) doctor.Finding {
-	service := "systemd user unit"
-	if c.OS == "darwin" {
-		service = "LaunchAgent"
-	}
-	switch {
-	case errors.Is(err, ErrDown):
-		return failed(c.Start, "the daemon is not running; its %s starts it", service)
-	case errors.Is(err, ErrStuck):
-		return failed(restart, "the daemon does not answer")
-	}
-	return failed(restart, "%v", err)
+	return ok("the daemon listens on 127.0.0.1:%d", s.Port)
 }

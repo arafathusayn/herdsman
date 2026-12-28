@@ -83,13 +83,3 @@ func Agree(in Consents, service string, addresses []string, revision string) err
 	}
 	return in.Put(Consent{Service: service, SignIn: signIn, Addresses: addresses, Series: hex.EncodeToString(random)})
 }
-
-// NotAgreed says whether an address came after what a person said yes to: there is a
-// yes, and none names it. It returns the service of one. A person who was never asked
-// agreed to the addresses of their own settings, by signing in with them.
-func NotAgreed(agreed []Consent, address string) (service string, yes bool) {
-	if len(agreed) == 0 || slices.ContainsFunc(agreed, func(c Consent) bool { return slices.Contains(c.Addresses, address) }) {
-		return "", false
-	}
-	return agreed[0].Service, true
-}

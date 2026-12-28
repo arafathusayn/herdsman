@@ -71,10 +71,17 @@ type UsageServiceStatusResponse struct {
 	// Whether usage is reported at all.
 	Enabled bool `protobuf:"varint,1,opt,name=enabled,proto3" json:"enabled,omitempty"`
 	// Why nothing is recorded although it should be. Empty when nothing is wrong.
-	Problem       string            `protobuf:"bytes,2,opt,name=problem,proto3" json:"problem,omitempty"`
-	Orgs          []*UsageOrgStatus `protobuf:"bytes,3,rep,name=orgs,proto3" json:"orgs,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Problem string            `protobuf:"bytes,2,opt,name=problem,proto3" json:"problem,omitempty"`
+	Orgs    []*UsageOrgStatus `protobuf:"bytes,3,rep,name=orgs,proto3" json:"orgs,omitempty"`
+	// The port that receives the numbers of the agents' tools. 0 is closed.
+	ReceiverPort int32 `protobuf:"varint,4,opt,name=receiver_port,json=receiverPort,proto3" json:"receiver_port,omitempty"`
+	// Another program has that port.
+	PortTaken bool `protobuf:"varint,5,opt,name=port_taken,json=portTaken,proto3" json:"port_taken,omitempty"`
+	// Names the settings that the daemon has, so that a client can see whether it reads
+	// the same ones.
+	SettingsDigest string `protobuf:"bytes,6,opt,name=settings_digest,json=settingsDigest,proto3" json:"settings_digest,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *UsageServiceStatusResponse) Reset() {
@@ -128,6 +135,27 @@ func (x *UsageServiceStatusResponse) GetOrgs() []*UsageOrgStatus {
 	return nil
 }
 
+func (x *UsageServiceStatusResponse) GetReceiverPort() int32 {
+	if x != nil {
+		return x.ReceiverPort
+	}
+	return 0
+}
+
+func (x *UsageServiceStatusResponse) GetPortTaken() bool {
+	if x != nil {
+		return x.PortTaken
+	}
+	return false
+}
+
+func (x *UsageServiceStatusResponse) GetSettingsDigest() string {
+	if x != nil {
+		return x.SettingsDigest
+	}
+	return ""
+}
+
 // UsageOrgStatus is the reporting to one organisation.
 type UsageOrgStatus struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -149,7 +177,11 @@ type UsageOrgStatus struct {
 	PersonalUnconfirmed []string `protobuf:"bytes,8,rep,name=personal_unconfirmed,json=personalUnconfirmed,proto3" json:"personal_unconfirmed,omitempty"`
 	// Names the sign-in and the addresses, for UsageServiceSetPersonalRequest. It is
 	// empty when nobody is signed in.
-	Revision      string `protobuf:"bytes,9,opt,name=revision,proto3" json:"revision,omitempty"`
+	Revision string `protobuf:"bytes,9,opt,name=revision,proto3" json:"revision,omitempty"`
+	// The sign-in is for another provider, client or claim than the settings name now.
+	OtherSettings bool `protobuf:"varint,10,opt,name=other_settings,json=otherSettings,proto3" json:"other_settings,omitempty"`
+	// The sign-in was not compared with the keychain yet, so nothing is recorded.
+	Unchecked     bool `protobuf:"varint,11,opt,name=unchecked,proto3" json:"unchecked,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -247,6 +279,20 @@ func (x *UsageOrgStatus) GetRevision() string {
 	return ""
 }
 
+func (x *UsageOrgStatus) GetOtherSettings() bool {
+	if x != nil {
+		return x.OtherSettings
+	}
+	return false
+}
+
+func (x *UsageOrgStatus) GetUnchecked() bool {
+	if x != nil {
+		return x.Unchecked
+	}
+	return false
+}
+
 // UsageAddressStatus is how the reports to one address go.
 type UsageAddressStatus struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
@@ -265,7 +311,12 @@ type UsageAddressStatus struct {
 	// How many of the person's reports the address turned down since then.
 	Refused int64 `protobuf:"varint,7,opt,name=refused,proto3" json:"refused,omitempty"`
 	// Why, the last time.
-	LastRefusal   string `protobuf:"bytes,8,opt,name=last_refusal,json=lastRefusal,proto3" json:"last_refusal,omitempty"`
+	LastRefusal string `protobuf:"bytes,8,opt,name=last_refusal,json=lastRefusal,proto3" json:"last_refusal,omitempty"`
+	// Since when the report that waits longest does, in seconds since 1970. 0 is none.
+	WaitingSince int64 `protobuf:"varint,9,opt,name=waiting_since,json=waitingSince,proto3" json:"waiting_since,omitempty"`
+	// What the problem is about: "sign_in", "access" or "address". Empty for no
+	// problem, and for one that needs nothing from the person.
+	Fix           string `protobuf:"bytes,10,opt,name=fix,proto3" json:"fix,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -352,6 +403,20 @@ func (x *UsageAddressStatus) GetRefused() int64 {
 func (x *UsageAddressStatus) GetLastRefusal() string {
 	if x != nil {
 		return x.LastRefusal
+	}
+	return ""
+}
+
+func (x *UsageAddressStatus) GetWaitingSince() int64 {
+	if x != nil {
+		return x.WaitingSince
+	}
+	return 0
+}
+
+func (x *UsageAddressStatus) GetFix() string {
+	if x != nil {
+		return x.Fix
 	}
 	return ""
 }
@@ -756,333 +821,21 @@ func (x *UsageServiceSetPersonalResponse) GetOrgs() []string {
 	return nil
 }
 
-type UsageServiceCheckRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// Also ask each address that gets reports now whether it takes them. The request
-	// to it has the token of the sign-in and no report.
-	TestAddresses bool `protobuf:"varint,1,opt,name=test_addresses,json=testAddresses,proto3" json:"test_addresses,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *UsageServiceCheckRequest) Reset() {
-	*x = UsageServiceCheckRequest{}
-	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[10]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *UsageServiceCheckRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*UsageServiceCheckRequest) ProtoMessage() {}
-
-func (x *UsageServiceCheckRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[10]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use UsageServiceCheckRequest.ProtoReflect.Descriptor instead.
-func (*UsageServiceCheckRequest) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_usage_proto_rawDescGZIP(), []int{10}
-}
-
-func (x *UsageServiceCheckRequest) GetTestAddresses() bool {
-	if x != nil {
-		return x.TestAddresses
-	}
-	return false
-}
-
-type UsageServiceCheckResponse struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// Whether the daemon's settings say that usage is reported.
-	Enabled bool `protobuf:"varint,1,opt,name=enabled,proto3" json:"enabled,omitempty"`
-	// The port that receives the numbers of the agents' tools. 0 is closed.
-	ReceiverPort int32 `protobuf:"varint,2,opt,name=receiver_port,json=receiverPort,proto3" json:"receiver_port,omitempty"`
-	// Another program has that port.
-	PortTaken bool `protobuf:"varint,3,opt,name=port_taken,json=portTaken,proto3" json:"port_taken,omitempty"`
-	// Why nothing is recorded although it should be. Empty when nothing is wrong.
-	Problem       string           `protobuf:"bytes,4,opt,name=problem,proto3" json:"problem,omitempty"`
-	Orgs          []*UsageOrgCheck `protobuf:"bytes,5,rep,name=orgs,proto3" json:"orgs,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *UsageServiceCheckResponse) Reset() {
-	*x = UsageServiceCheckResponse{}
-	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[11]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *UsageServiceCheckResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*UsageServiceCheckResponse) ProtoMessage() {}
-
-func (x *UsageServiceCheckResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[11]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use UsageServiceCheckResponse.ProtoReflect.Descriptor instead.
-func (*UsageServiceCheckResponse) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_usage_proto_rawDescGZIP(), []int{11}
-}
-
-func (x *UsageServiceCheckResponse) GetEnabled() bool {
-	if x != nil {
-		return x.Enabled
-	}
-	return false
-}
-
-func (x *UsageServiceCheckResponse) GetReceiverPort() int32 {
-	if x != nil {
-		return x.ReceiverPort
-	}
-	return 0
-}
-
-func (x *UsageServiceCheckResponse) GetPortTaken() bool {
-	if x != nil {
-		return x.PortTaken
-	}
-	return false
-}
-
-func (x *UsageServiceCheckResponse) GetProblem() string {
-	if x != nil {
-		return x.Problem
-	}
-	return ""
-}
-
-func (x *UsageServiceCheckResponse) GetOrgs() []*UsageOrgCheck {
-	if x != nil {
-		return x.Orgs
-	}
-	return nil
-}
-
-// UsageOrgCheck is what the daemon knows about one organisation.
-type UsageOrgCheck struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	Org   string                 `protobuf:"bytes,1,opt,name=org,proto3" json:"org,omitempty"`
-	// As in AuthSignIn.
-	SignIn string `protobuf:"bytes,2,opt,name=sign_in,json=signIn,proto3" json:"sign_in,omitempty"`
-	// The sign-in is for another provider, client or claim than the settings name now.
-	OtherSettings bool `protobuf:"varint,3,opt,name=other_settings,json=otherSettings,proto3" json:"other_settings,omitempty"`
-	// The sign-in was not compared with the keychain yet, so nothing is recorded.
-	Unchecked     bool                 `protobuf:"varint,4,opt,name=unchecked,proto3" json:"unchecked,omitempty"`
-	Addresses     []*UsageAddressCheck `protobuf:"bytes,5,rep,name=addresses,proto3" json:"addresses,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *UsageOrgCheck) Reset() {
-	*x = UsageOrgCheck{}
-	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[12]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *UsageOrgCheck) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*UsageOrgCheck) ProtoMessage() {}
-
-func (x *UsageOrgCheck) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[12]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use UsageOrgCheck.ProtoReflect.Descriptor instead.
-func (*UsageOrgCheck) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_usage_proto_rawDescGZIP(), []int{12}
-}
-
-func (x *UsageOrgCheck) GetOrg() string {
-	if x != nil {
-		return x.Org
-	}
-	return ""
-}
-
-func (x *UsageOrgCheck) GetSignIn() string {
-	if x != nil {
-		return x.SignIn
-	}
-	return ""
-}
-
-func (x *UsageOrgCheck) GetOtherSettings() bool {
-	if x != nil {
-		return x.OtherSettings
-	}
-	return false
-}
-
-func (x *UsageOrgCheck) GetUnchecked() bool {
-	if x != nil {
-		return x.Unchecked
-	}
-	return false
-}
-
-func (x *UsageOrgCheck) GetAddresses() []*UsageAddressCheck {
-	if x != nil {
-		return x.Addresses
-	}
-	return nil
-}
-
-// UsageAddressCheck is what the daemon knows about one address.
-type UsageAddressCheck struct {
-	state   protoimpl.MessageState `protogen:"open.v1"`
-	Address string                 `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`
-	Waiting int64                  `protobuf:"varint,2,opt,name=waiting,proto3" json:"waiting,omitempty"`
-	// The oldest report that waits was there by then, in seconds since 1970. 0 is
-	// none.
-	WaitingSince int64 `protobuf:"varint,3,opt,name=waiting_since,json=waitingSince,proto3" json:"waiting_since,omitempty"`
-	// As in UsageAddressStatus.
-	Refused     int64  `protobuf:"varint,4,opt,name=refused,proto3" json:"refused,omitempty"`
-	LastRefusal string `protobuf:"bytes,5,opt,name=last_refusal,json=lastRefusal,proto3" json:"last_refusal,omitempty"`
-	// How the test went: "ok", "sign_in", "access", "address", "certificate",
-	// "connection" or "later" for what is in the way, "off" when no reports go there
-	// now, and "not_agreed" when the person said yes to other addresses than this
-	// one. The last two were not asked. Empty without a test.
-	Result string `protobuf:"bytes,6,opt,name=result,proto3" json:"result,omitempty"`
-	// What the test found, in plain words.
-	Detail string `protobuf:"bytes,7,opt,name=detail,proto3" json:"detail,omitempty"`
-	// With "not_agreed": the service that the yes was about.
-	Service       string `protobuf:"bytes,8,opt,name=service,proto3" json:"service,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *UsageAddressCheck) Reset() {
-	*x = UsageAddressCheck{}
-	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[13]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *UsageAddressCheck) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*UsageAddressCheck) ProtoMessage() {}
-
-func (x *UsageAddressCheck) ProtoReflect() protoreflect.Message {
-	mi := &file_herdsman_daemon_v1_usage_proto_msgTypes[13]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use UsageAddressCheck.ProtoReflect.Descriptor instead.
-func (*UsageAddressCheck) Descriptor() ([]byte, []int) {
-	return file_herdsman_daemon_v1_usage_proto_rawDescGZIP(), []int{13}
-}
-
-func (x *UsageAddressCheck) GetAddress() string {
-	if x != nil {
-		return x.Address
-	}
-	return ""
-}
-
-func (x *UsageAddressCheck) GetWaiting() int64 {
-	if x != nil {
-		return x.Waiting
-	}
-	return 0
-}
-
-func (x *UsageAddressCheck) GetWaitingSince() int64 {
-	if x != nil {
-		return x.WaitingSince
-	}
-	return 0
-}
-
-func (x *UsageAddressCheck) GetRefused() int64 {
-	if x != nil {
-		return x.Refused
-	}
-	return 0
-}
-
-func (x *UsageAddressCheck) GetLastRefusal() string {
-	if x != nil {
-		return x.LastRefusal
-	}
-	return ""
-}
-
-func (x *UsageAddressCheck) GetResult() string {
-	if x != nil {
-		return x.Result
-	}
-	return ""
-}
-
-func (x *UsageAddressCheck) GetDetail() string {
-	if x != nil {
-		return x.Detail
-	}
-	return ""
-}
-
-func (x *UsageAddressCheck) GetService() string {
-	if x != nil {
-		return x.Service
-	}
-	return ""
-}
-
 var File_herdsman_daemon_v1_usage_proto protoreflect.FileDescriptor
 
 const file_herdsman_daemon_v1_usage_proto_rawDesc = "" +
 	"\n" +
 	"\x1eherdsman/daemon/v1/usage.proto\x12\x12herdsman.daemon.v1\"-\n" +
 	"\x19UsageServiceStatusRequest\x12\x10\n" +
-	"\x03org\x18\x01 \x01(\tR\x03org\"\x88\x01\n" +
+	"\x03org\x18\x01 \x01(\tR\x03org\"\xf5\x01\n" +
 	"\x1aUsageServiceStatusResponse\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x18\n" +
 	"\aproblem\x18\x02 \x01(\tR\aproblem\x126\n" +
-	"\x04orgs\x18\x03 \x03(\v2\".herdsman.daemon.v1.UsageOrgStatusR\x04orgs\"\xdd\x02\n" +
+	"\x04orgs\x18\x03 \x03(\v2\".herdsman.daemon.v1.UsageOrgStatusR\x04orgs\x12#\n" +
+	"\rreceiver_port\x18\x04 \x01(\x05R\freceiverPort\x12\x1d\n" +
+	"\n" +
+	"port_taken\x18\x05 \x01(\bR\tportTaken\x12'\n" +
+	"\x0fsettings_digest\x18\x06 \x01(\tR\x0esettingsDigest\"\xa2\x03\n" +
 	"\x0eUsageOrgStatus\x12\x10\n" +
 	"\x03org\x18\x01 \x01(\tR\x03org\x12\x17\n" +
 	"\asign_in\x18\x02 \x01(\tR\x06signIn\x12\x14\n" +
@@ -1092,7 +845,10 @@ const file_herdsman_daemon_v1_usage_proto_rawDesc = "" +
 	"\bpersonal\x18\x06 \x03(\tR\bpersonal\x12=\n" +
 	"\x06limits\x18\a \x03(\v2%.herdsman.daemon.v1.UsageLimitReadingR\x06limits\x121\n" +
 	"\x14personal_unconfirmed\x18\b \x03(\tR\x13personalUnconfirmed\x12\x1a\n" +
-	"\brevision\x18\t \x01(\tR\brevision\"\xf4\x01\n" +
+	"\brevision\x18\t \x01(\tR\brevision\x12%\n" +
+	"\x0eother_settings\x18\n" +
+	" \x01(\bR\rotherSettings\x12\x1c\n" +
+	"\tunchecked\x18\v \x01(\bR\tunchecked\"\xab\x02\n" +
 	"\x12UsageAddressStatus\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\tR\aaddress\x12\x18\n" +
 	"\awaiting\x18\x02 \x01(\x03R\awaiting\x12!\n" +
@@ -1101,7 +857,10 @@ const file_herdsman_daemon_v1_usage_proto_rawDesc = "" +
 	"\x06advice\x18\x05 \x01(\tR\x06advice\x12\x18\n" +
 	"\astopped\x18\x06 \x01(\bR\astopped\x12\x18\n" +
 	"\arefused\x18\a \x01(\x03R\arefused\x12!\n" +
-	"\flast_refusal\x18\b \x01(\tR\vlastRefusal\"\xdf\x01\n" +
+	"\flast_refusal\x18\b \x01(\tR\vlastRefusal\x12#\n" +
+	"\rwaiting_since\x18\t \x01(\x03R\fwaitingSince\x12\x10\n" +
+	"\x03fix\x18\n" +
+	" \x01(\tR\x03fix\"\xdf\x01\n" +
 	"\x11UsageLimitReading\x12\x18\n" +
 	"\aservice\x18\x01 \x01(\tR\aservice\x12\x12\n" +
 	"\x04plan\x18\x02 \x01(\tR\x04plan\x12\x14\n" +
@@ -1129,36 +888,11 @@ const file_herdsman_daemon_v1_usage_proto_rawDesc = "" +
 	"\x02on\x18\x03 \x01(\bR\x02on\x12\x1a\n" +
 	"\brevision\x18\x04 \x01(\tR\brevision\"5\n" +
 	"\x1fUsageServiceSetPersonalResponse\x12\x12\n" +
-	"\x04orgs\x18\x01 \x03(\tR\x04orgs\"A\n" +
-	"\x18UsageServiceCheckRequest\x12%\n" +
-	"\x0etest_addresses\x18\x01 \x01(\bR\rtestAddresses\"\xca\x01\n" +
-	"\x19UsageServiceCheckResponse\x12\x18\n" +
-	"\aenabled\x18\x01 \x01(\bR\aenabled\x12#\n" +
-	"\rreceiver_port\x18\x02 \x01(\x05R\freceiverPort\x12\x1d\n" +
-	"\n" +
-	"port_taken\x18\x03 \x01(\bR\tportTaken\x12\x18\n" +
-	"\aproblem\x18\x04 \x01(\tR\aproblem\x125\n" +
-	"\x04orgs\x18\x05 \x03(\v2!.herdsman.daemon.v1.UsageOrgCheckR\x04orgs\"\xc4\x01\n" +
-	"\rUsageOrgCheck\x12\x10\n" +
-	"\x03org\x18\x01 \x01(\tR\x03org\x12\x17\n" +
-	"\asign_in\x18\x02 \x01(\tR\x06signIn\x12%\n" +
-	"\x0eother_settings\x18\x03 \x01(\bR\rotherSettings\x12\x1c\n" +
-	"\tunchecked\x18\x04 \x01(\bR\tunchecked\x12C\n" +
-	"\taddresses\x18\x05 \x03(\v2%.herdsman.daemon.v1.UsageAddressCheckR\taddresses\"\xf3\x01\n" +
-	"\x11UsageAddressCheck\x12\x18\n" +
-	"\aaddress\x18\x01 \x01(\tR\aaddress\x12\x18\n" +
-	"\awaiting\x18\x02 \x01(\x03R\awaiting\x12#\n" +
-	"\rwaiting_since\x18\x03 \x01(\x03R\fwaitingSince\x12\x18\n" +
-	"\arefused\x18\x04 \x01(\x03R\arefused\x12!\n" +
-	"\flast_refusal\x18\x05 \x01(\tR\vlastRefusal\x12\x16\n" +
-	"\x06result\x18\x06 \x01(\tR\x06result\x12\x16\n" +
-	"\x06detail\x18\a \x01(\tR\x06detail\x12\x18\n" +
-	"\aservice\x18\b \x01(\tR\aservice2\xb8\x03\n" +
+	"\x04orgs\x18\x01 \x03(\tR\x04orgs2\xd2\x02\n" +
 	"\fUsageService\x12g\n" +
 	"\x06Status\x12-.herdsman.daemon.v1.UsageServiceStatusRequest\x1a..herdsman.daemon.v1.UsageServiceStatusResponse\x12a\n" +
 	"\x04Show\x12+.herdsman.daemon.v1.UsageServiceShowRequest\x1a,.herdsman.daemon.v1.UsageServiceShowResponse\x12v\n" +
-	"\vSetPersonal\x122.herdsman.daemon.v1.UsageServiceSetPersonalRequest\x1a3.herdsman.daemon.v1.UsageServiceSetPersonalResponse\x12d\n" +
-	"\x05Check\x12,.herdsman.daemon.v1.UsageServiceCheckRequest\x1a-.herdsman.daemon.v1.UsageServiceCheckResponseB9Z7github.com/arafathusayn/herdsman/sdk/daemon/v1;daemonv1b\x06proto3"
+	"\vSetPersonal\x122.herdsman.daemon.v1.UsageServiceSetPersonalRequest\x1a3.herdsman.daemon.v1.UsageServiceSetPersonalResponseB9Z7github.com/arafathusayn/herdsman/sdk/daemon/v1;daemonv1b\x06proto3"
 
 var (
 	file_herdsman_daemon_v1_usage_proto_rawDescOnce sync.Once
@@ -1172,7 +906,7 @@ func file_herdsman_daemon_v1_usage_proto_rawDescGZIP() []byte {
 	return file_herdsman_daemon_v1_usage_proto_rawDescData
 }
 
-var file_herdsman_daemon_v1_usage_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_herdsman_daemon_v1_usage_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
 var file_herdsman_daemon_v1_usage_proto_goTypes = []any{
 	(*UsageServiceStatusRequest)(nil),       // 0: herdsman.daemon.v1.UsageServiceStatusRequest
 	(*UsageServiceStatusResponse)(nil),      // 1: herdsman.daemon.v1.UsageServiceStatusResponse
@@ -1184,31 +918,23 @@ var file_herdsman_daemon_v1_usage_proto_goTypes = []any{
 	(*UsageReport)(nil),                     // 7: herdsman.daemon.v1.UsageReport
 	(*UsageServiceSetPersonalRequest)(nil),  // 8: herdsman.daemon.v1.UsageServiceSetPersonalRequest
 	(*UsageServiceSetPersonalResponse)(nil), // 9: herdsman.daemon.v1.UsageServiceSetPersonalResponse
-	(*UsageServiceCheckRequest)(nil),        // 10: herdsman.daemon.v1.UsageServiceCheckRequest
-	(*UsageServiceCheckResponse)(nil),       // 11: herdsman.daemon.v1.UsageServiceCheckResponse
-	(*UsageOrgCheck)(nil),                   // 12: herdsman.daemon.v1.UsageOrgCheck
-	(*UsageAddressCheck)(nil),               // 13: herdsman.daemon.v1.UsageAddressCheck
 }
 var file_herdsman_daemon_v1_usage_proto_depIdxs = []int32{
-	2,  // 0: herdsman.daemon.v1.UsageServiceStatusResponse.orgs:type_name -> herdsman.daemon.v1.UsageOrgStatus
-	3,  // 1: herdsman.daemon.v1.UsageOrgStatus.addresses:type_name -> herdsman.daemon.v1.UsageAddressStatus
-	4,  // 2: herdsman.daemon.v1.UsageOrgStatus.limits:type_name -> herdsman.daemon.v1.UsageLimitReading
-	7,  // 3: herdsman.daemon.v1.UsageServiceShowResponse.reports:type_name -> herdsman.daemon.v1.UsageReport
-	12, // 4: herdsman.daemon.v1.UsageServiceCheckResponse.orgs:type_name -> herdsman.daemon.v1.UsageOrgCheck
-	13, // 5: herdsman.daemon.v1.UsageOrgCheck.addresses:type_name -> herdsman.daemon.v1.UsageAddressCheck
-	0,  // 6: herdsman.daemon.v1.UsageService.Status:input_type -> herdsman.daemon.v1.UsageServiceStatusRequest
-	5,  // 7: herdsman.daemon.v1.UsageService.Show:input_type -> herdsman.daemon.v1.UsageServiceShowRequest
-	8,  // 8: herdsman.daemon.v1.UsageService.SetPersonal:input_type -> herdsman.daemon.v1.UsageServiceSetPersonalRequest
-	10, // 9: herdsman.daemon.v1.UsageService.Check:input_type -> herdsman.daemon.v1.UsageServiceCheckRequest
-	1,  // 10: herdsman.daemon.v1.UsageService.Status:output_type -> herdsman.daemon.v1.UsageServiceStatusResponse
-	6,  // 11: herdsman.daemon.v1.UsageService.Show:output_type -> herdsman.daemon.v1.UsageServiceShowResponse
-	9,  // 12: herdsman.daemon.v1.UsageService.SetPersonal:output_type -> herdsman.daemon.v1.UsageServiceSetPersonalResponse
-	11, // 13: herdsman.daemon.v1.UsageService.Check:output_type -> herdsman.daemon.v1.UsageServiceCheckResponse
-	10, // [10:14] is the sub-list for method output_type
-	6,  // [6:10] is the sub-list for method input_type
-	6,  // [6:6] is the sub-list for extension type_name
-	6,  // [6:6] is the sub-list for extension extendee
-	0,  // [0:6] is the sub-list for field type_name
+	2, // 0: herdsman.daemon.v1.UsageServiceStatusResponse.orgs:type_name -> herdsman.daemon.v1.UsageOrgStatus
+	3, // 1: herdsman.daemon.v1.UsageOrgStatus.addresses:type_name -> herdsman.daemon.v1.UsageAddressStatus
+	4, // 2: herdsman.daemon.v1.UsageOrgStatus.limits:type_name -> herdsman.daemon.v1.UsageLimitReading
+	7, // 3: herdsman.daemon.v1.UsageServiceShowResponse.reports:type_name -> herdsman.daemon.v1.UsageReport
+	0, // 4: herdsman.daemon.v1.UsageService.Status:input_type -> herdsman.daemon.v1.UsageServiceStatusRequest
+	5, // 5: herdsman.daemon.v1.UsageService.Show:input_type -> herdsman.daemon.v1.UsageServiceShowRequest
+	8, // 6: herdsman.daemon.v1.UsageService.SetPersonal:input_type -> herdsman.daemon.v1.UsageServiceSetPersonalRequest
+	1, // 7: herdsman.daemon.v1.UsageService.Status:output_type -> herdsman.daemon.v1.UsageServiceStatusResponse
+	6, // 8: herdsman.daemon.v1.UsageService.Show:output_type -> herdsman.daemon.v1.UsageServiceShowResponse
+	9, // 9: herdsman.daemon.v1.UsageService.SetPersonal:output_type -> herdsman.daemon.v1.UsageServiceSetPersonalResponse
+	7, // [7:10] is the sub-list for method output_type
+	4, // [4:7] is the sub-list for method input_type
+	4, // [4:4] is the sub-list for extension type_name
+	4, // [4:4] is the sub-list for extension extendee
+	0, // [0:4] is the sub-list for field type_name
 }
 
 func init() { file_herdsman_daemon_v1_usage_proto_init() }
@@ -1222,7 +948,7 @@ func file_herdsman_daemon_v1_usage_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_herdsman_daemon_v1_usage_proto_rawDesc), len(file_herdsman_daemon_v1_usage_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   14,
+			NumMessages:   10,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

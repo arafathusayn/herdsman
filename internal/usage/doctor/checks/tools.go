@@ -46,33 +46,41 @@ func (c ToolsCheck) Look(ctx context.Context) []doctor.Finding {
 	if skip != nil {
 		return skip
 	}
-	reported := func(service string) bool {
-		return slices.ContainsFunc(s.Orgs, func(o Org) bool { return slices.Contains(o.Services, service) })
+	reported := func(t tool) bool {
+		return slices.ContainsFunc(s.Orgs, func(o Org) bool { return slices.Contains(o.Services, t.service) })
 	}
-	used := slices.DeleteFunc(slices.Clone(allTools), func(t tool) bool { return !reported(t.service) })
-	out := beside(used, func(t tool) doctor.Finding { return c.look(ctx, s, t) })
-	if reported("claude") {
+	there := func(program string) bool { _, err := c.LookPath(program); return err == nil }
+	used := slices.DeleteFunc(slices.Clone(allTools), func(t tool) bool { return !reported(t) })
+	found := slices.DeleteFunc(slices.Clone(used), func(t tool) bool { return !there(t.program) })
+	switch {
+	case len(used) == 0:
+		return []doctor.Finding{skipped(setUp, "no service is reported")}
+	case len(found) == 0:
+		next := used[0].install
+		if next == "" {
+			next = edit(s.Path)
+		}
+		return []doctor.Finding{failed(next, "none of the tools in usage.orgs.<name>.services is installed, so nothing can be reported")}
+	}
+	out := beside(used, func(t tool) doctor.Finding {
+		if !there(t.program) {
+			return skipped("", "%s is not installed, so nothing is reported about it", t.program)
+		}
+		return c.look(ctx, t)
+	})
+	if slices.ContainsFunc(found, func(t tool) bool { return t.service == "claude" }) {
 		for _, name := range lineTools {
-			if _, err := c.LookPath(name); err != nil {
+			if !there(name) {
 				out = append(out, failed(c.Packages.Install(name), "%s is missing, and without it Claude Code cannot say how much of a limit is used", name))
 				continue
 			}
 			out = append(out, ok("%s is there", name))
 		}
 	}
-	if len(out) == 0 {
-		out = append(out, skipped(setUp, "no service is reported"))
-	}
 	return out
 }
 
-func (c ToolsCheck) look(ctx context.Context, s Settings, t tool) doctor.Finding {
-	if _, err := c.LookPath(t.program); err != nil {
-		if t.install == "" {
-			return failed(s.withoutService(t.service), "%s is missing; install it, or stop reports about it with the command", t.program)
-		}
-		return failed(t.install, "%s is missing; when you do not use it, take %s out of services in the settings instead", t.program, t.service)
-	}
+func (c ToolsCheck) look(ctx context.Context, t tool) doctor.Finding {
 	text, err := c.Version(ctx, t.program)
 	have := version.FindString(text)
 	switch {
@@ -82,17 +90,6 @@ func (c ToolsCheck) look(ctx context.Context, s Settings, t tool) doctor.Finding
 		return failed(t.update, "%s %s is older than %s, the version that was tested", t.program, have, t.tested)
 	}
 	return ok("%s %s", t.program, have)
-}
-
-// withoutService is the command that takes a service from the first organisation that
-// has it. The next look finds the next one.
-func (s Settings) withoutService(service string) string {
-	for _, o := range s.Orgs {
-		if slices.Contains(o.Services, service) && len(o.Services) > 1 {
-			return s.without("usage.orgs."+o.Name+".services", o.Services, service)
-		}
-	}
-	return edit(s.Path)
 }
 
 var version = regexp.MustCompile(`\d+\.\d+\.\d+`)
