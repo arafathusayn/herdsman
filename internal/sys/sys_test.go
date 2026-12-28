@@ -670,6 +670,18 @@ func TestDarwinPIDInfoErrorMapping(t *testing.T) {
 	}
 }
 
+func TestDarwinChildPIDsErrorMapping(t *testing.T) {
+	if err := childPIDsError(42, syscall.ESRCH); !errors.Is(err, ErrNoProcess) {
+		t.Errorf("childPIDsError(ESRCH) = %v; want ErrNoProcess", err)
+	}
+	if err := childPIDsError(42, syscall.EPERM); err == nil || errors.Is(err, ErrNoProcess) {
+		t.Errorf("childPIDsError(EPERM) = %v; want generic error", err)
+	}
+	if err := childPIDsError(42, nil); err == nil || errors.Is(err, ErrNoProcess) {
+		t.Errorf("childPIDsError(nil) = %v; want generic error", err)
+	}
+}
+
 func TestTreeFDContribution(t *testing.T) {
 	if fds, err := treeFDContribution(7, nil, false); fds != 7 || err != nil {
 		t.Errorf("ok child = %d, %v; want 7, nil", fds, err)

@@ -378,8 +378,47 @@ func TestClockTicksAuxvEdges(t *testing.T) {
 	}
 }
 
+func TestTreeZombieRootAndChild(t *testing.T) {
+	root := t.TempDir()
+	// Zombie root must return ErrNoProcess rather than a status parse error.
+	writeFake(t, root, 10, "stat", fakeStat(10, 1, map[int]string{0: "Z"}))
+	writeFake(t, root, 10, "status", []byte("Name:\tzombie\nState:\tZ (zombie)\n"))
+	if _, err := treeFromProc(root, 10, 100); !errors.Is(err, ErrNoProcess) {
+		t.Fatalf("zombie root err = %v; want ErrNoProcess", err)
+	}
+
+	// Live root with one live child and one zombie child:
+	// zombie child keeps its CPU ticks but is not counted in live Children.
+	root2 := t.TempDir()
+	writeFake(t, root2, 10, "stat", fakeStat(10, 1, map[int]string{11: "10"}))
+	writeFake(t, root2, 10, "status", fakeStatus(100, 100, 40))
+	fakeFDs(t, root2, 10, 2)
+	writeFake(t, root2, 20, "stat", fakeStat(20, 10, map[int]string{11: "20"}))
+	writeFake(t, root2, 20, "status", fakeStatus(50, 50, 20))
+	fakeFDs(t, root2, 20, 1)
+	writeFake(t, root2, 30, "stat", fakeStat(30, 10, map[int]string{0: "Z", 11: "30"}))
+	writeFake(t, root2, 30, "status", []byte("Name:\tdead\nState:\tZ (zombie)\n"))
+	got, err := treeFromProc(root2, 10, 100)
+	if err != nil {
+		t.Fatalf("treeFromProc with zombie child: %v", err)
+	}
+	if got.Children != 1 {
+		t.Errorf("Children = %d; want 1 (exclude zombie child)", got.Children)
+	}
+	if got.CPU != 600*time.Millisecond {
+		t.Errorf("CPU = %v; want 600ms (root + live child + zombie child)", got.CPU)
+	}
+	if got.RSSBytes != 150*1024 || got.FDs != 3 {
+		t.Errorf("RSS=%d FDs=%d; want 153600, 3", got.RSSBytes, got.FDs)
+	}
+}
+
 func TestTreeRejectsNonPositivePID(t *testing.T) {
-	for _, pid := range []int{0, -1} {
+	pids := []int{0, -1}
+	if strconv.IntSize == 64 {
+		pids = append(pids, 1<<32+os.Getpid())
+	}
+	for _, pid := range pids {
 		err := func() error { _, err := Tree(pid); return err }()
 		if !errors.Is(err, ErrNoProcess) {
 			t.Errorf("Tree(%d) error = %v; want ErrNoProcess", pid, err)

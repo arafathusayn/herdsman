@@ -5,6 +5,7 @@ package sys
 /*
 #include <errno.h>
 #include <libproc.h>
+#include <mach/kern_return.h>
 #include <mach/mach_time.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,10 +18,14 @@ static int hs_rusage_v4(int pid, struct rusage_info_v4 *out) {
 }
 
 static void hs_timebase(uint64_t *numer, uint64_t *denom) {
-	struct mach_timebase_info tb;
-	mach_timebase_info(&tb);
-	*numer = tb.numer;
-	*denom = tb.denom;
+	struct mach_timebase_info tb = {0, 0};
+	if (mach_timebase_info(&tb) == KERN_SUCCESS && tb.denom != 0) {
+		*numer = tb.numer;
+		*denom = tb.denom;
+		return;
+	}
+	*numer = 1;
+	*denom = 1;
 }
 
 static int hs_fd_size(void) {
@@ -33,6 +38,7 @@ static int hs_list_fds(int pid, void *buf, int bufsize) {
 }
 
 static int hs_children(int pid, void *buf, int maxpids) {
+	errno = 0;
 	return proc_listchildpids(pid, buf, maxpids * (int)sizeof(int));
 }
 */
@@ -227,14 +233,15 @@ func procChildPIDs(pid int, buf []int32) (int, error) {
 	if len(buf) == 0 {
 		return 0, nil
 	}
-	n := int(C.hs_children(C.int(pid), unsafe.Pointer(&buf[0]), C.int(len(buf))))
-	if n < 0 {
-		return 0, fmt.Errorf("proc_listchildpids(%d) failed", pid)
+	n, errno := C.hs_children(C.int(pid), unsafe.Pointer(&buf[0]), C.int(len(buf)))
+	if int(n) < 0 {
+		return 0, childPIDsError(pid, errno)
 	}
-	if n > len(buf) {
-		n = len(buf)
+	got := int(n)
+	if got > len(buf) {
+		got = len(buf)
 	}
-	return n, nil
+	return got, nil
 }
 
 func readChildPIDs(pid int, call func(int, []int32) (int, error)) ([]int32, error) {
