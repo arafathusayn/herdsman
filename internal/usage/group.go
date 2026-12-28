@@ -13,6 +13,10 @@ import (
 // knows of no other one, and a new organisation is one more tracker. The zero
 // value is ready to use.
 type Group struct {
+	// work is held for reading while a message is on its way, so that every
+	// tracker reads it under the rules of the same moment.
+	work sync.RWMutex
+
 	mu       sync.Mutex
 	trackers map[string]*Tracker
 	// sessions has, by the digest of a session's secret, the secret of each tracker.
@@ -48,6 +52,19 @@ func (g *Group) Remove(org string) {
 	}
 }
 
+// Use changes the rules of the organisations, all in one step: an account that
+// goes from one to another is never of both. After it returns, nothing goes out
+// under the rules of before.
+func (g *Group) Use(rules map[string]Rules) {
+	g.work.Lock()
+	defer g.work.Unlock()
+	for org, t := range g.all() {
+		if r, ok := rules[org]; ok {
+			t.Use(r)
+		}
+	}
+}
+
 func (g *Group) all() map[string]*Tracker {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -67,6 +84,8 @@ func (g *Group) Reports(service string) bool {
 // Begin starts to track a session for every organisation that wants to know about
 // the service, and returns the one secret that its messages come with.
 func (g *Group) Begin(service string) (secret string, err error) {
+	g.work.RLock()
+	defer g.work.RUnlock()
 	members := map[*Tracker]string{}
 	for _, t := range g.all() {
 		own, err := t.Begin(service)
@@ -139,6 +158,8 @@ func (g *Group) Metrics(secret string, raw []byte) error {
 // it from no other. A tool that sends the message again is counted once: each
 // tracker knows what it had.
 func (g *Group) each(secret string, take func(t *Tracker, own string) error) error {
+	g.work.RLock()
+	defer g.work.RUnlock()
 	known := false
 	var failed []error
 	for t, own := range g.members(secret) {
