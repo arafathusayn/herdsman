@@ -562,6 +562,10 @@ func TestSignOutWithAKeychainThatCannotBeRead(t *testing.T) {
 			w.Error(err)
 		}
 		w.unreadable = nil
+		w.who(NotSignedIn)
+		if len(w.calls) != 0 {
+			w.Errorf("somebody who has signed out asked %q", w.calls)
+		}
 		time.Sleep(rest)
 		w.who(NotSignedIn)
 		if got := fmt.Sprint(w.calls); got != "[SignOut]" || w.kept != (Session{}) {
@@ -735,13 +739,6 @@ func TestEveryMethodNotesItsSignInFirst(t *testing.T) {
 			seen++
 			t.Run(name, func(t *testing.T) {
 				in(t, func(w *world) {
-					signer := w.client.signed.Transport
-					w.client.signed.Transport = tripper(func(req *http.Request) (*http.Response, error) {
-						if _, err := w.client.SignIn(w.Context(), "challenge", "proof", "computer"); err != nil {
-							w.Fatal(err)
-						}
-						return signer.RoundTrip(req)
-					})
 					on := reflect.ValueOf(w.client)
 					if service.Name() != "SessionService" {
 						on = reflect.Value{}
@@ -759,6 +756,19 @@ func TestEveryMethodNotesItsSignInFirst(t *testing.T) {
 					if method.Type().NumIn() == 2 {
 						in = append(in, reflect.New(method.Type().In(1).Elem()))
 					}
+					w.instead = map[string]proto.Message{name: &cloudv1beta1.Change{}}
+					method.Call(in)
+					if got := fmt.Sprint(w.calledBy); got != "[Bearer access1]" {
+						w.Errorf("without another sign-in it goes out as %s", got)
+					}
+					w.calledBy = nil
+					signer := w.client.signed.Transport
+					w.client.signed.Transport = tripper(func(req *http.Request) (*http.Response, error) {
+						if _, err := w.client.SignIn(w.Context(), "challenge", "proof", "computer"); err != nil {
+							w.Fatal(err)
+						}
+						return signer.RoundTrip(req)
+					})
 					out := method.Call(in)
 					err, _ := out[1].Interface().(error)
 					if CodeOf(err) != NotSignedIn || len(w.calledBy) != 0 || w.count("Exchange") != 1 {
@@ -1241,6 +1251,18 @@ func TestTheReadmeHasEveryCode(t *testing.T) {
 	}
 	if !maps.Equal(listed, Codes()) {
 		t.Errorf("the README has %v, the SDK %v", listed, Codes())
+	}
+}
+
+func TestALongAddressOfARepository(t *testing.T) {
+	const host = "h.example/"
+	for size, good := range map[int]bool{longestRepository: true, longestRepository + 1: false} {
+		if _, err := CanonicalRepository("https://" + host + strings.Repeat("a", size-len(host))); (err == nil) != good {
+			t.Errorf("%d bytes: %v", size, err)
+		}
+	}
+	if _, err := CanonicalRepository("git@h.example:" + strings.Repeat("%", 400)); err == nil {
+		t.Error("the escaped address counts")
 	}
 }
 
