@@ -81,6 +81,8 @@ A report that is refused is lost on the computer as well. So the rules refuse on
 
 A limit whose reset is not after the hour of its reading is refused, as the local report does, because the sums have to be equal. A computer whose clock is some seconds fast can lose such a reading when the hour changes.
 
+The work of an admin who is not a member of the project does not count for it. To appoint an admin adds no membership, because no change of a role is part of another one. An admin who works in the project adds themselves as a member.
+
 A person can send other numbers than they used. Nothing here notices that.
 
 Another person's series that began before somebody became admin of the project stays hidden from them, also its later part.

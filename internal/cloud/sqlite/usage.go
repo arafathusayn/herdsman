@@ -64,7 +64,7 @@ const (
 	seriesColumns = `person, installation, session, run, service, model, day, project, membership, repository, link`
 
 	qEntry = `SELECT ` + seriesColumns + `, account, clock, server_at, took_ms, first_at, last_at, set_aside, complete, ` + tallyColumns + ` FROM usage_entry `
-	// A question goes by one of three indexes. The other conditions are the same: ?1 to ?2
+	// A question goes by one of four indexes. The other conditions are the same: ?1 to ?2
 	// is the period, ?3 a person and ?4 a project unless they are empty, ?5 the time after
 	// which the work began, and ?6 a person whose work is not wanted.
 	entryRest = ` AND (?3 = '' OR person = ?3) AND (?4 = '' OR project = ?4) AND first_at > ?5 AND person <> ?6`
@@ -72,6 +72,7 @@ const (
 	qEntryOf          = qEntry + `WHERE person = ? AND installation = ? AND session = ? AND run = ? AND service = ? AND model = ? AND day = ? AND project = ? AND membership = ? AND repository = ? AND link = ?`
 	qEntriesByDay     = qEntry + `INDEXED BY usage_entry_day WHERE day >= ?1 AND day < ?2` + entryRest
 	qEntriesByPerson  = qEntry + `INDEXED BY usage_entry_person WHERE person = ?3 AND day >= ?1 AND day < ?2` + entryRest
+	qEntriesByBoth    = qEntry + `INDEXED BY usage_entry_series WHERE person = ?3 AND project = ?4 AND day >= ?1 AND day < ?2` + entryRest
 	qEntriesByProject = qEntry + `INDEXED BY usage_entry_project WHERE project = ?4 AND day >= ?1 AND day < ?2` + entryRest
 
 	qSaveEntry = `INSERT INTO usage_entry(` + seriesColumns + `, account, clock, server_at, took_ms, first_at, last_at, set_aside, complete, ` + tallyColumns + `)
@@ -92,28 +93,39 @@ const (
 
 // WriteReports implements usage.ReportStore.
 func (u usageStore) WriteReports(ctx context.Context, change func(usage.ReportTx) error) error {
-	return u.write(ctx, func(tx usageTx) error { return change(tx) })
+	return u.write(ctx, func(tx *usageTx) error { return change(tx) })
 }
 
 // WriteProjects implements usage.ProjectStore.
 func (u usageStore) WriteProjects(ctx context.Context, change func(usage.ProjectTx) error) error {
-	return u.write(ctx, func(tx usageTx) error { return change(tx) })
+	return u.write(ctx, func(tx *usageTx) error { return change(tx) })
 }
 
-// write gives the change no date. See usage.ProjectTx.Latest.
-func (u usageStore) write(ctx context.Context, change func(usageTx) error) error {
-	return u.s.transact(ctx, false, func(c sqlitefile.Conn) error {
-		if err := change(usageTx{View{c: c, s: u.s}}); err != nil {
-			return err
-		}
-		return ctx.Err()
-	}, nil)
+// write gives the change no date: see usage.ProjectTx.Latest. One that only begins a run
+// of the clock may use the reserve. The Cloud begins one at each boot before all else, and
+// without it nobody could remove anything to make room.
+func (u usageStore) write(ctx context.Context, change func(*usageTx) error) error {
+	tx := &usageTx{}
+	return u.s.transact(ctx, job{
+		reserve: func() bool { return tx.begins && !tx.keeps },
+		do: func(c sqlitefile.Conn) error {
+			tx = &usageTx{View: View{c: c, s: u.s}}
+			if err := change(tx); err != nil {
+				return err
+			}
+			return ctx.Err()
+		},
+	})
 }
 
 // usageTx implements usage.ReportTx and usage.ProjectTx.
-type usageTx struct{ View }
+type usageTx struct {
+	View
+	begins bool // a run of the clock
+	keeps  bool // work or a report
+}
 
-func (t usageTx) run(query string, args ...any) error {
+func (t *usageTx) run(query string, args ...any) error {
 	_, err := t.c.Exec(query, args...)
 	return err
 }
@@ -192,7 +204,7 @@ func reportOf(r sqlitefile.Row) (usage.Kept, error) {
 }
 
 // Report implements usage.ReportTx.
-func (t usageTx) Report(person, id string) (k usage.Kept, found bool, err error) {
+func (t *usageTx) Report(person, id string) (k usage.Kept, found bool, err error) {
 	err = t.c.Query(qReportByID, []any{person, id}, func(r sqlitefile.Row) (err error) {
 		found = true
 		k, err = reportOf(r)
@@ -202,7 +214,8 @@ func (t usageTx) Report(person, id string) (k usage.Kept, found bool, err error)
 }
 
 // PutReport implements usage.ReportTx.
-func (t usageTx) PutReport(k usage.Kept) error {
+func (t *usageTx) PutReport(k usage.Kept) error {
+	t.keeps = true
 	args := []any{k.Person, k.ID, "active", k.SetAside, nil, nil, nil, nil, nil, nil, nil}
 	var tally [11]any // NULL for what is not about tokens
 	switch f := k.Fact.(type) {
@@ -238,7 +251,10 @@ func (t usageTx) PutReport(k usage.Kept) error {
 	if _, err := t.one(qNumberOfReport, []any{k.Person, k.ID}, func(r sqlitefile.Row) { number = r.Int64(0) }); err != nil {
 		return err
 	}
-	return errors.Join(t.run(qForgetSeen, number, string(list)), t.run(qSaveSeen, number, k.Person, string(list)))
+	if err := t.run(qForgetSeen, number, string(list)); err != nil {
+		return err
+	}
+	return t.run(qSaveSeen, number, k.Person, string(list))
 }
 
 // EachReport implements usage.ReportStore.
@@ -284,13 +300,14 @@ func entryOf(r sqlitefile.Row) usage.Entry {
 }
 
 // Entry implements usage.ProjectTx.
-func (t usageTx) Entry(from usage.Source, series usage.Series) (e usage.Entry, found bool, err error) {
+func (t *usageTx) Entry(from usage.Source, series usage.Series) (e usage.Entry, found bool, err error) {
 	found, err = t.one(qEntryOf, seriesArgs(from, series), func(r sqlitefile.Row) { e = entryOf(r) })
 	return e, found, err
 }
 
 // PutEntry implements usage.ProjectTx.
-func (t usageTx) PutEntry(e usage.Entry) error {
+func (t *usageTx) PutEntry(e usage.Entry) error {
+	t.keeps = true
 	tally, err := tallyArgs(e.Tally)
 	if err != nil {
 		return err
@@ -311,6 +328,8 @@ func parts(project string, q usage.Question) (all []part) {
 	add := func(person, project string, since int64, except string) {
 		query := qEntriesByDay
 		switch {
+		case person != "" && project != "":
+			query = qEntriesByBoth
 		case person != "":
 			query = qEntriesByPerson
 		case project != "":
@@ -354,16 +373,16 @@ func (u usageStore) EachEntry(ctx context.Context, project string, q usage.Quest
 }
 
 // Membership implements usage.Past.
-func (t usageTx) Membership(project, person string, generation int64) (usage.Interval, bool, error) {
+func (t *usageTx) Membership(project, person string, generation int64) (usage.Interval, bool, error) {
 	return t.interval(memberOf, person, project, generation)
 }
 
 // Link implements usage.Past.
-func (t usageTx) Link(project, repository string, generation int64) (usage.Interval, bool, error) {
+func (t *usageTx) Link(project, repository string, generation int64) (usage.Interval, bool, error) {
 	return t.interval(includes, project, repository, generation)
 }
 
-func (t usageTx) interval(kind, from, to string, generation int64) (i usage.Interval, found bool, err error) {
+func (t *usageTx) interval(kind, from, to string, generation int64) (i usage.Interval, found bool, err error) {
 	found, err = t.one(qInterval, []any{kind, from, to, generation}, func(r sqlitefile.Row) {
 		i = usage.Interval{From: timeOf(r, 0), To: timeOf(r, 1)}
 	})
@@ -371,22 +390,22 @@ func (t usageTx) interval(kind, from, to string, generation int64) (i usage.Inte
 }
 
 // Latest implements usage.ProjectTx.
-func (t usageTx) Latest() (at time.Time, err error) {
+func (t *usageTx) Latest() (at time.Time, err error) {
 	_, err = t.one(qLatest, nil, func(r sqlitefile.Row) { at = timeOf(r, 0) })
 	return at, err
 }
 
 // SetLatest implements usage.ProjectTx.
-func (t usageTx) SetLatest(at time.Time) error { return t.run(qSetLatest, at.UnixMilli()) }
+func (t *usageTx) SetLatest(at time.Time) error { return t.run(qSetLatest, at.UnixMilli()) }
 
 // Clock implements usage.Past.
-func (t usageTx) Clock(run string) (end time.Time, found bool, err error) {
+func (t *usageTx) Clock(run string) (end time.Time, found bool, err error) {
 	found, err = t.one(qClock, []any{run}, func(r sqlitefile.Row) { end = timeOf(r, 0) })
 	return end, found, err
 }
 
 // Run implements usage.ProjectTx.
-func (t usageTx) Run() (run usage.ClockRun, err error) {
+func (t *usageTx) Run() (run usage.ClockRun, err error) {
 	_, err = t.one(qRun, nil, func(r sqlitefile.Row) {
 		run = usage.ClockRun{Name: r.Text(0), Begun: usage.ClockReading{Boot: r.Text(1), Wall: timeOf(r, 2), Elapsed: time.Duration(r.Int64(3)) * time.Millisecond}}
 	})
@@ -394,7 +413,8 @@ func (t usageTx) Run() (run usage.ClockRun, err error) {
 }
 
 // BeginRun implements usage.ProjectTx. It also removes the runs that no work can need.
-func (t usageTx) BeginRun(run usage.ClockRun) error {
+func (t *usageTx) BeginRun(run usage.ClockRun) error {
+	t.begins = true
 	if err := t.run(qEndRun); err != nil {
 		return err
 	}

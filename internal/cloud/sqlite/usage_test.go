@@ -54,7 +54,7 @@ func (u *usageSite) reopen() {
 // link writes an interval as it is, also one that no change could have made.
 func (u *usageSite) link(kind, from, fromKind, to, toKind string, generation int64, i usage.Interval) {
 	u.t.Helper()
-	must(u.t, u.s.transact(context.Background(), false, func(c sqlitefile.Conn) error {
+	must(u.t, u.s.transact(context.Background(), job{reserve: func() bool { return false }, do: func(c sqlitefile.Conn) error {
 		for id, kind := range map[string]string{from: fromKind, to: toKind} {
 			if _, err := c.Exec("INSERT OR IGNORE INTO node(id, kind, added_at) VALUES (?, ?, 0)", id, kind); err != nil {
 				return err
@@ -63,7 +63,7 @@ func (u *usageSite) link(kind, from, fromKind, to, toKind string, generation int
 		_, err := c.Exec("INSERT INTO link(id, kind, src, dst, from_at, to_at, generation) VALUES (?, ?, ?, ?, ?, ?, ?)",
 			fmt.Sprint(kind, "/", from, "/", to, "/", generation), kind, from, to, i.From.UnixMilli(), when(i.To), generation)
 		return err
-	}, nil))
+	}}))
 }
 
 func (u *usageSite) SetMembership(project, person string, generation int64, i usage.Interval) {
@@ -348,7 +348,7 @@ func TestOldRunsOfTheClockGo(t *testing.T) {
 		t.Errorf("later than that there are %q", got)
 	}
 	if err := u.s.Usage().WriteProjects(t.Context(), func(tx usage.ProjectTx) error {
-		return tx.(usageTx).run(qBeginRun, "another", "9", 0, 0)
+		return tx.(*usageTx).run(qBeginRun, "another", "9", 0, 0)
 	}); err == nil {
 		t.Error("two runs go on")
 	}
@@ -375,6 +375,140 @@ func TestAFullStoreTakesNoUsage(t *testing.T) {
 	}
 	u.s.limit = limit
 	must(t, accept(u.s, hours(13), workOf("b", 0, 1)))
+}
+
+// The store is full, and the computer was booted. The Cloud has to start, or nobody could
+// make room.
+func TestAFullStoreStillStartsAfterABoot(t *testing.T) {
+	full := realFull(t)
+	for name, noRoom := range map[string]func(*Store){
+		"at the limit": func(s *Store) { s.limit = s.spare },
+		"on a full disk": func(s *Store) {
+			s.spare = 1 << 60 // It cannot be filled again.
+			s.w = fullUntilReserveIsGone{Conn: s.w, reserve: s.folder.reserve(), err: full, writesOnly: true}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			u := ready(t)
+			members(t, u.s)
+			must(t, accept(u.s, hours(12), workOf("a", 0, 1)))
+			spare := u.s.spare
+			noRoom(u.s)
+			p, err := startAt(u.s, "2", hours(13))
+			if err != nil {
+				t.Fatalf("another boot: %v", err)
+			}
+			if got, err := p.Sample(t.Context()); err != nil || got.Clock != "run 2" {
+				t.Errorf("%+v, %v", got, err)
+			}
+			new := workOf("b", 0, 1)
+			new.Sample = usage.Sample{Clock: "run 2", Server: hours(13)}
+			new.First, new.Last = 0, 0
+			later, err := startAt(u.s, "2", hours(14))
+			must(t, err)
+			refuses := func(when string) {
+				t.Helper()
+				if _, err := later.Accept(t.Context(), laptop, []usage.Record{new}); !errors.Is(err, ErrFull) {
+					t.Errorf("work %s: %v", when, err)
+				}
+				if _, err := usage.NewReports(u.s.Usage()).Keep(t.Context(), "ann", []usage.Report{reportOfTokens(hours(9), 5)}); !errors.Is(err, ErrFull) {
+					t.Errorf("a report %s: %v", when, err)
+				}
+				// Work and a run in one change are work.
+				if err := u.WriteProjects(t.Context(), func(tx usage.ProjectTx) error {
+					return errors.Join(tx.BeginRun(usage.ClockRun{Name: "3"}), tx.PutEntry(usage.Entry{Source: laptop}))
+				}); !errors.Is(err, ErrFull) {
+					t.Errorf("work beside a run %s: %v", when, err)
+				}
+			}
+			refuses("before the removal")
+			do(t, u.s, "person.remove", usagetest.Monday.UnixMilli()/day+1, "person", "ada", "issuer", "i", "subject", "s")
+			if got := who(t, u.s, time.Time{}); got != "bob1" {
+				t.Errorf("after the removal there are: %s", got)
+			}
+			later, err = startAt(u.s, "2", hours(25)) // The removal has a later date.
+			must(t, err)
+			refuses("after the removal")
+			u.s.spare = spare
+		})
+	}
+}
+
+// The disk is full while a run begins, so the reserve is given up and the change is made
+// again. It must not bring work into that room.
+func TestAGivenUpReserveIsNotForWork(t *testing.T) {
+	u, full, tries := ready(t), realFull(t), 0
+	before := dump(t, u.s.w)
+	if err := u.WriteProjects(t.Context(), func(tx usage.ProjectTx) error {
+		if err := tx.BeginRun(usage.ClockRun{Name: "3"}); err != nil {
+			return err
+		}
+		if tries++; tries == 1 {
+			return full
+		}
+		return tx.PutEntry(usage.Entry{Source: laptop})
+	}); !errors.Is(err, ErrFull) || tries != 2 {
+		t.Errorf("%v after %d tries", err, tries)
+	}
+	if after := dump(t, u.s.w); after != before {
+		t.Errorf("something is kept:\n%s\nbefore:\n%s", after, before)
+	}
+}
+
+// SQLite can roll a transaction back by itself, as after an error of the disk. A statement
+// behind that would be kept for itself. The triggers do that at each statement that writes.
+func TestNothingIsKeptBehindARollbackOfSQLite(t *testing.T) {
+	u := ready(t)
+	reports := usage.NewReports(u.s.Usage())
+	keep := func(r ...usage.Report) error { _, err := reports.Keep(context.Background(), "ann", r); return err }
+	must(t, keep(reportOfTokens(hours(9), 5)))
+	must(t, accept(u.s, hours(12), workOf("a", time.Hour, 5)))
+	u.Date(hours(12 + 39*24)) // The first run is old when the third one begins.
+	_, err := startAt(u.s, "2", hours(12+39*24))
+	must(t, err)
+	u.Date(hours(12 + 78*24))
+	before := dump(t, u.s.w)
+	begin := func() error { _, err := startAt(u.s, "3", hours(13+78*24)); return err }
+	put := func(e usage.Entry) func() error {
+		return func() error {
+			return u.WriteProjects(context.Background(), func(tx usage.ProjectTx) error {
+				if err := tx.SetLatest(hours(14 + 78*24)); err != nil {
+					return err
+				}
+				return tx.PutEntry(e)
+			})
+		}
+	}
+	var kept usage.Entry
+	must(t, u.EachEntry(t.Context(), "", usage.Question{May: usage.Filter{All: true}, In: usage.Period{From: usagetest.Monday, To: hours(24)}}, func(e usage.Entry) { kept = e }))
+	grown, other := kept, kept
+	grown.Last, other.Session = grown.Last.Add(time.Hour), "other"
+	for on, op := range map[string]func() error{
+		"DELETE ON usage_seen":   func() error { return keep(reportOfTokens(hours(10), 9)) },
+		"INSERT ON usage_seen":   func() error { return keep(reportOfTokens(hours(10), 9)) },
+		"UPDATE ON usage_report": func() error { return keep(reportOfTokens(hours(10), 9)) },
+		"INSERT ON usage_report": func() error { return keep(reportOfLimit(hours(10))) },
+		"INSERT ON usage_entry":  put(other),
+		"UPDATE ON usage_entry":  put(grown),
+		"UPDATE ON installation": put(other),
+		"UPDATE ON clock_run":    begin,
+		"DELETE ON clock_run":    begin,
+		"INSERT ON clock_run":    begin,
+	} {
+		_, err := u.s.w.Exec("CREATE TEMP TRIGGER stop BEFORE " + strings.Replace(on, "ON ", "ON main.", 1) + " BEGIN SELECT RAISE(ROLLBACK, 'the disk'); END")
+		must(t, err)
+		if err := op(); err == nil || !strings.Contains(err.Error(), "the disk") {
+			t.Errorf("%s: %v", on, err)
+		}
+		_, err = u.s.w.Exec("DROP TRIGGER stop")
+		must(t, err)
+		if after := dump(t, u.s.w); after != before {
+			t.Fatalf("%s: something is kept:\n%s\nbefore:\n%s", on, after, before)
+		}
+	}
+	must(t, keep(reportOfTokens(hours(10), 9), reportOfLimit(hours(10))))
+	must(t, put(grown)())
+	must(t, begin())
 }
 
 func TestAPurgeTakesTheUsageOfOnePerson(t *testing.T) {
@@ -414,6 +548,59 @@ func TestAPurgeTakesTheUsageOfOnePerson(t *testing.T) {
 		must(t, err)
 		if strings.Contains(string(b), private) {
 			t.Errorf("%s still has it", filepath.Base(name))
+		}
+	}
+}
+
+// Whoever asks about one person in many projects does not read all their work for each.
+func TestOnePersonInOneProjectHasItsOwnLookup(t *testing.T) {
+	q := usage.Question{Person: "ann", May: usage.Filter{Projects: map[string]time.Time{"p": {}, "q": {}}}}
+	all := parts("", q)
+	if len(all) != 2 || slices.ContainsFunc(all, func(p part) bool { return p.query != qEntriesByBoth }) {
+		t.Errorf("%+v", all)
+	}
+}
+
+// An admin of 100 projects asks for a year of one person who works in five of them.
+func BenchmarkAYearOfOnePersonInManyProjects(b *testing.B) {
+	const projects, people, daily = 100, 10, 12
+	o := Options{Kinds: kinds{}, Clock: clockAt(usagetest.Monday.UnixMilli() - 9*day), ReceiptKey: receiptKey, Program: "v1.0.0"}
+	path := b.TempDir()
+	if _, err := Init(b.Context(), path, o); err != nil {
+		b.Fatal(err)
+	}
+	s, err := Open(b.Context(), path, o)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer s.Close()
+	want := 0
+	if err := s.Usage().WriteProjects(b.Context(), func(tx usage.ProjectTx) error {
+		for d := range 365 {
+			for n := range people * daily {
+				e := usage.Entry{Source: usage.Source{Person: fmt.Sprint("person ", n%people), Installation: "laptop"}, Account: usage.Company, First: hours(24*d + 9), Last: hours(24*d + 10)}
+				e.Series = usage.Series{Session: fmt.Sprint(d, " ", n), Service: "claude", Model: "m", Day: hours(24 * d), Run: "1", Project: fmt.Sprint("project ", n/people%5), Repository: "r"}
+				e.Sample = usage.Sample{Clock: "c", Server: hours(24 * d)}
+				if e.Person == "person 0" {
+					want++
+				}
+				if err := tx.PutEntry(e); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		b.Fatal(err)
+	}
+	q := usage.Question{Person: "person 0", In: usage.Period{From: usagetest.Monday, To: hours(24 * 365)}, May: usage.Filter{Projects: map[string]time.Time{}}}
+	for i := range projects {
+		q.May.Projects[fmt.Sprint("project ", i)] = usagetest.Monday
+	}
+	for b.Loop() {
+		got := 0
+		if err := s.Usage().EachEntry(b.Context(), "", q, func(usage.Entry) { got++ }); err != nil || got != want {
+			b.Fatal(got, want, err)
 		}
 	}
 }
@@ -472,7 +659,7 @@ func TestEveryQuestionAboutUsageHasAnIndex(t *testing.T) {
 	queries := map[string]string{
 		"qReportByID": qReportByID, "qReportsByDay": qReportsByDay, "qReportsOf": qReportsOf, "qNumberOfReport": qNumberOfReport,
 		"qSaveReport": qSaveReport, "qForgetSeen": qForgetSeen, "qSaveSeen": qSaveSeen, "qEntryOf": qEntryOf,
-		"qEntriesByDay": qEntriesByDay, "qEntriesByPerson": qEntriesByPerson, "qEntriesByProject": qEntriesByProject, "qSaveEntry": qSaveEntry,
+		"qEntriesByDay": qEntriesByDay, "qEntriesByPerson": qEntriesByPerson, "qEntriesByProject": qEntriesByProject, "qEntriesByBoth": qEntriesByBoth, "qSaveEntry": qSaveEntry,
 		"qInterval": qInterval, "qLatest": qLatest, "qSetLatest": qSetLatest, "qClock": qClock, "qRun": qRun, "qEndRun": qEndRun,
 		"qForgetRuns": qForgetRuns, "qBeginRun": qBeginRun,
 	}
@@ -493,7 +680,7 @@ func TestEveryQuestionAboutUsageHasAnIndex(t *testing.T) {
 	wants := map[string]string{
 		"qReportsByDay": "usage_seen_at (at>? AND at<?)", "qReportsOf": "usage_seen_person (person=? AND at>? AND at<?)",
 		"qEntriesByDay": "usage_entry_day (day>? AND day<?)", "qEntriesByPerson": "usage_entry_person (person=? AND day>? AND day<?)",
-		"qEntriesByProject": "usage_entry_project (project=? AND day>? AND day<?)", "qForgetRuns": "clock_run_end (end_at",
+		"qEntriesByProject": "usage_entry_project (project=? AND day>? AND day<?)", "qEntriesByBoth": "usage_entry_series (person=? AND project=? AND day>? AND day<?)", "qForgetRuns": "clock_run_end (end_at",
 	}
 	number := regexp.MustCompile(`\?(\d+)`)
 	for name, q := range queries {

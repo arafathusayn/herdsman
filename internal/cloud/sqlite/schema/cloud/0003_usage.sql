@@ -43,9 +43,10 @@ CREATE TABLE usage_entry (
   first_at INTEGER NOT NULL, last_at INTEGER NOT NULL,
   set_aside INTEGER NOT NULL CHECK (set_aside IN (0, 1)), complete INTEGER NOT NULL CHECK (complete IN (0, 1)),
   total INTEGER, input INTEGER, output INTEGER, cache_read INTEGER, cache_write INTEGER,
-  top_total INTEGER, top_input INTEGER, top_output INTEGER, top_cache_read INTEGER, top_cache_write INTEGER,
-  UNIQUE (person, installation, session, run, service, model, day, project, membership, repository, link)
+  top_total INTEGER, top_input INTEGER, top_output INTEGER, top_cache_read INTEGER, top_cache_write INTEGER
 ) STRICT;
+-- What names a series. Its first three also find the work of one person in one project.
+CREATE UNIQUE INDEX usage_entry_series ON usage_entry(person, project, day, installation, session, run, service, model, membership, repository, link);
 CREATE INDEX usage_entry_person ON usage_entry(person, day);
 CREATE INDEX usage_entry_project ON usage_entry(project, day);
 CREATE INDEX usage_entry_day ON usage_entry(day);
