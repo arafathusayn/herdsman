@@ -307,6 +307,20 @@ func (c *Core) Add(labels map[string]string) string {
 	return addr
 }
 
+// AddPID creates a live terminal like Add with a chosen pid; a zero pid keeps
+// the next fake pid.
+func (c *Core) AddPID(labels map[string]string, pid uint32) string {
+	c.mu.Lock()
+	t := c.newTerminal([]string{"sh"}, labels, false, "")
+	if pid != 0 {
+		t["pid"] = pid
+	}
+	out := maps.Clone(t)
+	c.mu.Unlock()
+	c.emit(out["address"].(string), "created", out)
+	return out["address"].(string)
+}
+
 // AddRemote creates a live terminal on another machine of this core, as hc
 // 0.1.20 shows one: its address is "<machine>/t<n>", the record has no
 // machine field, and terminal.list names the machine. pid is the record's

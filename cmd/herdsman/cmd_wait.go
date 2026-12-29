@@ -165,7 +165,13 @@ func runWatch(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 
 // longRunning sets a soft memory limit for the long-running commands (A24:
 // under 30 MB of resident memory): the collector runs earlier as the heap
-// nears it, instead of letting it grow to twice the live data.
-func longRunning() { debug.SetMemoryLimit(longRunningMemory) }
+// nears it, instead of letting it grow to twice the live data. A user-set
+// GOMEMLIMIT wins.
+func longRunning() {
+	if os.Getenv("GOMEMLIMIT") != "" {
+		return
+	}
+	debug.SetMemoryLimit(longRunningMemory)
+}
 
 const longRunningMemory = 14 << 20

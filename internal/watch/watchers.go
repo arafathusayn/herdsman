@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/arafathusayn/herdsman/internal/settings"
 )
 
 var (
@@ -29,6 +31,12 @@ const (
 // prints its lines, then stops with exit 1.
 func Implementers(ctx context.Context, env Env, d Deps) int {
 	d.defaults(ctx)
+	durs, err := readSettings(env, []durSpec{{"HERDSMAN_IMPLEMENTERS_POLL", ImplementersPoll, true}})
+	if err != nil {
+		fmt.Fprintf(d.Stderr, "herdsman watch implementers: %v\n", err)
+		return settings.ExitInvalid
+	}
+	poll := durs[0]
 	reports := env.or("HERDSMAN_REPORTS", "/ABSOLUTE/PATH/TO/writable-root/reports")
 	st, err := openState(env.or("HERDSMAN_STATE", "/ABSOLUTE/PATH/TO/scratchpad/watch-state"))
 	if err != nil {
@@ -88,7 +96,7 @@ func Implementers(ctx context.Context, env Env, d Deps) int {
 		}
 		// The watcher never ends on its own: an event's BLOCKED lines are
 		// printed and the sleep goes on to the next scheduled sample.
-		if code, stop := d.sleepPass(d.Now().Add(ImplementersPoll), st, "watch implementers", func() []string {
+		if code, stop := d.sleepPass(d.Now().Add(poll), st, "watch implementers", func() []string {
 			return statusRecheck(ctx, d, st, targets, implBlockRE, implWorkRE, nil)
 		}); stop {
 			return code
@@ -100,6 +108,12 @@ func Implementers(ctx context.Context, env Env, d Deps) int {
 // lines, every ReviewerPoll. State it cannot save stops it with exit 1.
 func Reviewer(ctx context.Context, env Env, d Deps) int {
 	d.defaults(ctx)
+	durs, err := readSettings(env, []durSpec{{"HERDSMAN_REVIEWER_POLL", ReviewerPoll, true}})
+	if err != nil {
+		fmt.Fprintf(d.Stderr, "herdsman watch reviewer: %v\n", err)
+		return settings.ExitInvalid
+	}
+	poll := durs[0]
 	reports := env.or("HERDSMAN_REPORTS", "/ABSOLUTE/PATH/TO/writable-root/reports")
 	pane := env.or("HERDSMAN_REVIEWER_PANE", "w2:pR")
 	name := env.or("HERDSMAN_REVIEWER_NAME", "rv-1")
@@ -137,7 +151,7 @@ func Reviewer(ctx context.Context, env Env, d Deps) int {
 		if !printSaved(d, st, "watch reviewer", out) {
 			return 1
 		}
-		if code, stop := d.sleepPass(d.Now().Add(ReviewerPoll), st, "watch reviewer", func() []string {
+		if code, stop := d.sleepPass(d.Now().Add(poll), st, "watch reviewer", func() []string {
 			return statusRecheck(ctx, d, st, []target{{name, pane}}, revBlockRE, revWorkRE, nil)
 		}); stop {
 			return code

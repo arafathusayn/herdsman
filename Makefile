@@ -36,6 +36,13 @@ export GOPROXY := off
 # The pinned Go tools, installed by tools-go.
 TOOLS_BIN ?= $(CURDIR)/.tools/bin
 
+# The limits harness: concurrency and output. The baseline runs have a folder of their
+# own, because limits-budgets reads every run in it.
+LIMITS_ENFORCE   ?= warn
+LIMITS_OUT       ?= $(CURDIR)/.tools/limits
+LIMITS_PARALLEL  ?= 7
+LIMITS_BASELINES ?= $(CURDIR)/.tools/limits-baseline
+
 # Where make docs keeps the spec output it renders; ignored by git.
 DOCS_INPUTS := $(CURDIR)/.tools/docs
 
@@ -47,7 +54,7 @@ define need-tool
 	@test -x $(TOOLS_BIN)/$(1) || { echo "$(1) is not installed: run make tools-go"; exit 1; }
 endef
 
-.PHONY: tools-wt herdr-pin bench bench-up bench-results docs acceptance live-core live-app proto proto-check proto-baseline proto-beta proto-plugin tools-bun tools-go all tools web pages web-check web-e2e web-fmt build check check-root check-sdk check-conformance check-sdk-ts check-web guard-report test test-slow test-rest check-push hooks lint lint-fmt vuln vendor deps-verify release release-check clean
+.PHONY: tools-wt herdr-pin bench bench-up bench-results docs acceptance live-core live-app proto proto-check proto-baseline proto-beta proto-plugin tools-bun tools-go all tools web pages web-check web-e2e web-fmt build check check-root check-sdk check-conformance check-sdk-ts check-web guard-report test test-slow test-rest check-push hooks limits-check limits-baseline limits-soak limits-budgets lint lint-fmt vuln vendor deps-verify release release-check clean
 
 all: check build
 
@@ -176,18 +183,36 @@ test-rest:
 	echo "go test -race -count=1 -timeout=40m, every package but $(SLOW_TESTS)" && \
 	go test -race -count=1 -timeout=40m $$rest
 
+## limits-check: run the 20-scenario limits harness against fakes (scenario failures fail; budget breaches warn by default)
+limits-check: web
+	CGO_ENABLED=1 LIMITS_ENFORCE="$(LIMITS_ENFORCE)" LIMITS_OUT="$(LIMITS_OUT)" LIMITS_PARALLEL="$(LIMITS_PARALLEL)" LIMITS_RUN_ID="$(LIMITS_RUN_ID)" LIMITS_SCENARIOS="$(LIMITS_SCENARIOS)" LIMITS_RUNS="$(or $(LIMITS_RUNS),3)" LIMITS_WINDOW="$(or $(LIMITS_WINDOW),20s)" go test -tags limits -p 1 -count=1 -timeout=25m ./internal/limits
+
+## limits-baseline: one of the five baseline runs that limits-budgets needs (3 repeats
+## per scenario); MAINTAINING.md says how to measure
+limits-baseline: web
+	CGO_ENABLED=1 LIMITS_ENFORCE=warn LIMITS_OUT="$(LIMITS_BASELINES)" LIMITS_PARALLEL="$(LIMITS_PARALLEL)" LIMITS_RUN_ID="$(LIMITS_RUN_ID)" LIMITS_SCENARIOS="$(LIMITS_SCENARIOS)" LIMITS_RUNS="$(or $(LIMITS_RUNS),3)" LIMITS_WINDOW="$(or $(LIMITS_WINDOW),20s)" go test -tags limits -p 1 -count=1 -timeout=25m ./internal/limits
+
+## limits-soak: manual 300 s window, one repeat, warn only
+limits-soak: web
+	CGO_ENABLED=1 LIMITS_ENFORCE=warn LIMITS_OUT="$(LIMITS_OUT)" LIMITS_PARALLEL="$(LIMITS_PARALLEL)" LIMITS_RUN_ID="$(LIMITS_RUN_ID)" LIMITS_SCENARIOS="$(LIMITS_SCENARIOS)" LIMITS_RUNS="$(or $(LIMITS_RUNS),1)" LIMITS_WINDOW="$(or $(LIMITS_WINDOW),300s)" go test -tags limits -p 1 -count=1 -timeout=60m ./internal/limits
+
+## limits-budgets: build budgets.json from the five baseline runs in LIMITS_BASELINES
+limits-budgets:
+	go run ./internal/limits/budgettool -in "$(LIMITS_BASELINES)" -out internal/limits/budgets.json
+
 ## lint-fmt: gofmt on the repository's own files; pinned copies stay as upstream
 ## wrote them, or their sums would no longer match
 lint-fmt:
 	@bad="$$(find . -name '*.go' -not -path './vendor/*' -not -path './third_party/*' -exec gofmt -l {} +)"; \
 	test -z "$$bad" || { echo "$$bad"; echo "run gofmt -w on the files above"; exit 1; }
 
-## lint: gofmt, go vet, also of the tests that only make acceptance runs, and
+## lint: gofmt, go vet, also of the tests that only make acceptance or limits runs, and
 ## staticcheck
 lint: lint-fmt
 	$(call need-tool,staticcheck)
 	go vet ./...
 	go vet -tags acceptance ./acceptance/...
+	go vet -tags limits ./internal/limits
 	$(TOOLS_BIN)/staticcheck ./...
 
 ## vuln: known vulnerabilities, the one online step of the checks: the code paths
