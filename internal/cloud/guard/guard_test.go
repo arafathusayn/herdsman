@@ -316,11 +316,13 @@ func TestHalfAnAnswerStaysHere(t *testing.T) {
 		for _, err := w.Write(nil); err == nil; {
 			_, err = w.Write(make([]byte, 64<<10))
 		}
+	}), route("/longer", guard.Open("a test"), func(w http.ResponseWriter, _ *http.Request, _ people.Subject) {
+		_, _ = io.WriteString(w, strings.Repeat("x", 4<<20+1))
 	}), route("/gone", guard.Open("a test"), func(w http.ResponseWriter, _ *http.Request, _ people.Subject) {
 		_, _ = io.WriteString(w, "x")
 		panic(http.ErrAbortHandler)
 	}))
-	for _, path := range []string{"/half", "/long"} {
+	for _, path := range []string{"/half", "/long", "/longer"} {
 		if w := c.get(path); w.Code != 503 || strings.Contains(w.Body.String(), "x") || w.Header().Get("X-Half") != "" {
 			t.Errorf("%s: %d %.40q %v", path, w.Code, w.Body, w.Header())
 		}

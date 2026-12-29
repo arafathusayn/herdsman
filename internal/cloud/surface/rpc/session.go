@@ -78,6 +78,9 @@ func (o Options) personWith(ctx context.Context, access string) (*cloudv1beta1.P
 		return nil, err
 	}
 	me, err := o.People.WhoAmI(ctx, who)
+	if err == nil {
+		err = ctx.Err() // Whoever has left does not hear of the session.
+	}
 	return personOf(me.Person, &me.PlatformAdmin), err
 }
 

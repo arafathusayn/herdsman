@@ -246,8 +246,13 @@ func TestACallerWhoLeavesAtAnyMoment(t *testing.T) {
 					h.ServeHTTP(w, r.WithContext(ctx))
 				})
 				_, err := k.do(s)
-				if err == nil && k.caller == "" {
-					t.Error("whoever left is in")
+				if k.caller == "" {
+					if err == nil {
+						t.Error("whoever left is in")
+					}
+					if _, in := s.Authenticate(t.Context(), s.given.Access); in == nil {
+						t.Error("the session that nobody knows of goes on")
+					}
 				}
 				if k.made == nil || k.caller != "admin" {
 					return
@@ -333,6 +338,10 @@ func TestAFullStoreStillTakesAccessAway(t *testing.T) {
 	if code, _ := s.change("admin", "EndAccess", first, s.ids["outsider"]); code != "" {
 		t.Fatal(code)
 	}
+	given := cloud.NewOperation()
+	if code, _ := s.change("admin", "GrantPlatformAdmin", given, s.ids["outsider"]); code != "" {
+		t.Fatal(code)
+	}
 	fill(s)
 	refused := func() cloud.Code {
 		code, _ := s.change("member", "RemovePerson", cloud.NewOperation(), s.ids["target"])
@@ -367,9 +376,18 @@ func TestAFullStoreStillTakesAccessAway(t *testing.T) {
 	if code, _ := s.change("admin", "PurgePerson", cloud.NewOperation(), s.ids["outsider"]); code != cloud.NotRemoved {
 		t.Errorf("a purge of somebody who is not removed: %q", code)
 	}
+	if code, _ := s.change("admin", "GrantPlatformAdmin", given, s.ids["outsider"]); code != cloud.Full {
+		t.Errorf("the same grant again has a part of the reserve: %q", code)
+	}
 	for method, whom := range map[string]string{"TakeBackPerson": "target", "GrantPlatformAdmin": "member"} {
 		if code, _ := s.change("admin", method, cloud.NewOperation(), s.ids[whom]); code != cloud.Full {
 			t.Errorf("%s has a part of the reserve: %q", method, code)
+		}
+	}
+	third := cloud.NewOperation()
+	for range 2 {
+		if code, _ := s.change("admin", "RevokePlatformAdmin", third, s.ids["outsider"]); code != "" {
+			t.Errorf("a revocation: %q", code)
 		}
 	}
 	if code, _ := s.change("admin", "RevokePlatformAdmin", cloud.NewOperation(), s.ids["admin"]); code != cloud.LastPlatformAdmin && code != cloud.Full {
