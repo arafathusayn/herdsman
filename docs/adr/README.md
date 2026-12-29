@@ -64,3 +64,4 @@ One record per decision. `TestEveryDecisionRecordIsIndexed` keeps the set comple
 | [0064](0064-how-a-cloud-is-backed-up.md) | How a Cloud is backed up and comes back |
 | [0065](0065-an-admin-registers-the-ai-tools.md) | An admin registers the AI tools |
 | [0066](0066-how-a-person-lets-an-ai-tool-in.md) | How a person lets an AI tool in |
+| [0067](0067-what-an-ai-tool-can-ask.md) | What an AI tool can ask, and how |

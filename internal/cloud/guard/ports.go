@@ -13,6 +13,8 @@ type SignIns interface {
 	Authenticate(ctx context.Context, access string) (people.Subject, error)
 	// AuthenticateBrowser takes the session of a browser.
 	AuthenticateBrowser(ctx context.Context, secret string) (people.Subject, error)
+	// AuthenticateMCP takes the access token of an AI tool, for this address alone.
+	AuthenticateMCP(ctx context.Context, access, resource string) (people.Subject, error)
 	// AuthenticateUsage takes a token of the identity provider.
 	AuthenticateUsage(ctx context.Context, token string) (people.Subject, error)
 	// Follow tells of the end of a sign-in for as long as its answer is not out.

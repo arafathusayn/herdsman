@@ -50,9 +50,9 @@ usage: herdsman cloud ai-tools [--json]
        herdsman cloud ai-tools remove <name|id> [--operation <order>] [--json]
 
 Lists the AI tools that are registered at the Cloud that you are signed in to,
-and registers or removes one (beta). Only an admin of the Cloud may do this. No
-AI tool can sign in to a Cloud yet: this prepares it, and nothing reads there
-because of it.
+and registers or removes one (beta). Only an admin of the Cloud may do this. A
+registered tool reads nothing by itself: each person has to let it in, in a
+browser. That works only when the Cloud runs with --mcp.
 
   (none)  lists the tools with their ids and addresses
   add     registers a tool. Its id is the client id that you give to the tool.
@@ -264,9 +264,9 @@ usage: herdsman cloud ai-tools [--json]
        herdsman cloud ai-tools remove <name|id> [--operation <order>] [--json]
 
 Lists the AI tools that are registered at the Cloud that you are signed in to,
-and registers or removes one (beta). Only an admin of the Cloud may do this. No
-AI tool can sign in to a Cloud yet: this prepares it, and nothing reads there
-because of it.
+and registers or removes one (beta). Only an admin of the Cloud may do this. A
+registered tool reads nothing by itself: each person has to let it in, in a
+browser. That works only when the Cloud runs with --mcp.
 
   (none)  lists the tools with their ids and addresses
   add     registers a tool. Its id is the client id that you give to the tool.
@@ -730,10 +730,16 @@ reports get a 503, so that the computers keep them. herdsman cloud open ends it.
       behind it. The address has to be an https:// one, or http://127.0.0.1 for
       a try on one computer. Some browsers, such as Safari, keep no cookie for
       that and cannot sign in there
+  --mcp
+      lets AI tools read for a person, at /mcp, after the person said yes in a
+      browser. They see the people and projects that the person may see, and
+      change nothing. An admin registers each tool first, with herdsman cloud
+      ai-tools add. It needs --web-client-file
   --behind-proxy
       allow an address that is not a loopback one. The server speaks plain
       HTTP, so use this only when a proxy with HTTPS is in front of it and
-      nothing else can reach it
+      nothing else can reach it. With --mcp the proxy has to add the address of
+      the caller to X-Forwarded-For, for the limits of calls
 
 exit codes:
   0  stopped

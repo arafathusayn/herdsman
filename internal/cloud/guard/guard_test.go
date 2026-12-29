@@ -276,6 +276,10 @@ func (f failing) AuthenticateUsage(ctx context.Context, s string) (people.Subjec
 	return f.Authenticate(ctx, s)
 }
 
+func (f failing) AuthenticateMCP(ctx context.Context, s, _ string) (people.Subject, error) {
+	return f.Authenticate(ctx, s)
+}
+
 // A surface can have a form for its refusals. The status and the headers stay ours.
 func TestARouteWritesItsRefusals(t *testing.T) {
 	in := route("/form", guard.SignedIn("project.read"), hello)

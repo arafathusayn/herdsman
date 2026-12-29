@@ -32,7 +32,7 @@ Each line names the threat by its letter in STRIDE: **S**poofing, **T**ampering,
 
 | | Threat | Control | Test |
 | --- | --- | --- | --- |
-| S | A token for something else is used here | Only tokens that the Cloud made for MCP are taken, and they open nothing else | people: `TestATokenOfAToolIsNothingElse`; the address for tools: open |
+| S | A token for something else is used here | Only tokens that the Cloud made for MCP are taken, and they open nothing else | people: `TestATokenOfAToolIsNothingElse`; mcp: `TestWhoMayAsk`; guard: `TestTheRuleForTools` |
 | S | **A code or a renewal token of a tool is stolen** | A code counts once, for one minute, and only with the verifier, client, address and resource of its request. A second use of either ends the tool's sign-in, and a guess ends nothing | people: `TestOnlyTheToolThatAskedCanUseACode`, `TestACodeThatComesTwiceEndsTheSignIn`, `TestAToolRenews`, `TestAStolenToolCountsForNothingUntilTheStoreCanEndIt`; oauth: `TestAStolenCodeIsWorthNothing`, `TestACodeOrARenewalThatComesTwiceEndsTheTool` |
 | S | A tool reads on after somebody left | Its sign-in ends with the person's access, and 24 hours after the last proof of the provider | people: `TestWhatEndsATool`, `TestAToolNeverPassesTheMark` |
 | S | **A code goes to an address that only looks like the tool's** | An admin registers each tool with its addresses. They are compared letter by letter, and only `http://127.0.0.1` has a free port | clients: `TestWhereABrowserMayBeSent`, `TestAnAddressThatLooksAlikeIsAnotherOne`; sqlite: `TestACodeIsForARegisteredToolAndAddress`; oauth: `TestBeforeTheToolIsRightNobodyIsSentAnywhere` |
@@ -48,7 +48,12 @@ Each line names the threat by its letter in STRIDE: **S**poofing, **T**ampering,
 | T, E | The tool is talked into changing something | MCP reads. The loader refuses a table that allows more, and the kind of the token decides which way in it is | `TestTheLoaderRefuses`, `FuzzLoad`; decision: `TestEachWayInDoesNoMoreThanTheTableSays` |
 | R | Nobody knows what the tool has read | The audit has the channel of each decision | Open |
 | I | Text from a task tells the tool to pass data on | Texts of tasks are not served over MCP. Names of people, projects and repositories are, and can hold such text too | `TestTheRightsAreWhatTheOwnerDecided` |
-| D | The tool asks without end | Limits for each person | Open |
+| S | Another site uses a tool's token, or its address, from a browser | No cookie counts at the address for tools, and a request from a page of another site is refused | mcp: `TestWhoMayAsk` |
+| T | Something in front lets a request through for its headers, and the body says something else | Headers and body have to say the same, and a name that is there twice makes the request wrong | mcp: `TestTheHeadersSayWhatTheBodySays`, `TestWhatIsNoRequest` |
+| I | A tool sees more than its person | Its lists come from the use cases of the commands, for the rights of this moment. A list that is being made when an end comes is not sent | mcp: `TestAToolSeesWhatItsPersonSees`, `TestThePagesOfAList`, `TestAnEndCountsForAnOpenAnswer` |
+| D | The tool asks without end | A limit for each person, and for the size of a request | mcp: `TestAFloodOfOnePerson`, `TestWhatIsNoRequest` |
+
+**What is not prevented.** A tool keeps what it has read, and can send it elsewhere. A name of a person or a project can hold orders for the tool, and the Cloud cannot make it ignore them; what else the tool may do on its computer decides how bad that is. When a stolen code or renewal comes twice while the store cannot write, the end of that access is known only until the server stops ([ADR 0049](../adr/0049-how-people-sign-in-to-the-cloud.md)).
 
 ## 4. Identity provider
 

@@ -18,7 +18,7 @@ import (
 const (
 	cloudAIToolsVersion = "cloud-ai-tools/0.1.0"
 	// cloudAIToolsBeta goes to stderr with every run.
-	cloudAIToolsBeta = "herdsman: the AI tools of a Herdsman Cloud are a beta (" + cloudAIToolsVersion + ") and can change between minor releases. No AI tool can sign in to a Cloud yet\n"
+	cloudAIToolsBeta = "herdsman: the AI tools of a Herdsman Cloud are a beta (" + cloudAIToolsVersion + ") and can change between minor releases\n"
 )
 
 const cloudAIToolsHelp = `usage: herdsman cloud ai-tools [--json]
@@ -26,9 +26,9 @@ const cloudAIToolsHelp = `usage: herdsman cloud ai-tools [--json]
        herdsman cloud ai-tools remove <name|id> [--operation <order>] [--json]
 
 Lists the AI tools that are registered at the Cloud that you are signed in to,
-and registers or removes one (beta). Only an admin of the Cloud may do this. No
-AI tool can sign in to a Cloud yet: this prepares it, and nothing reads there
-because of it.
+and registers or removes one (beta). Only an admin of the Cloud may do this. A
+registered tool reads nothing by itself: each person has to let it in, in a
+browser. That works only when the Cloud runs with --mcp.
 
   (none)  lists the tools with their ids and addresses
   add     registers a tool. Its id is the client id that you give to the tool.

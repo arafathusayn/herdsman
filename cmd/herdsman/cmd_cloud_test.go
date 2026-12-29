@@ -55,9 +55,9 @@ func TestTheRoutesOfTheCloud(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rules := func(browsers people.Site) map[string]string {
+	rules := func(browsers people.Site, ai cloudTools) map[string]string {
 		t.Helper()
-		g, _, err := cloudGuard(t.Context(), settings, store, people.StartTime(clock), googleid.NewKeys(nil, clock.Now), browsers, work, server.NewHealth(nil, log), log)
+		g, _, err := cloudGuard(t.Context(), settings, store, people.StartTime(clock), googleid.NewKeys(nil, clock.Now), browsers, ai, work, server.NewHealth(nil, log), log)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -106,8 +106,10 @@ func TestTheRoutesOfTheCloud(t *testing.T) {
 		call + "McpClientService/AddMcpClient":    "signed in: mcp_client.add",
 		call + "McpClientService/RemoveMcpClient": "signed in: mcp_client.remove",
 	}
-	if got := rules(nil); !maps.Equal(got, want) {
-		t.Errorf("the routes are %v, want %v", got, want)
+	for _, ai := range []cloudTools{{}, {on: true}} { // AI tools need the pages.
+		if got := rules(nil, ai); !maps.Equal(got, want) {
+			t.Errorf("the routes are %v, want %v", got, want)
+		}
 	}
 	browsers, err := cloudBrowsers(folder, settings, webClientFile(t, webClientID, settings.Address), googleid.NewKeys(nil, clock.Now), people.StartTime(clock))
 	if err != nil {
@@ -148,8 +150,26 @@ func TestTheRoutesOfTheCloud(t *testing.T) {
 		"GET /usage/people":   "browser: usage.read, usage.total, person.read, rights.read",
 		"GET /usage/projects": "browser: usage.read, usage.total, person.read, rights.read, project.read",
 	})
-	if got := rules(browsers); !maps.Equal(got, want) {
+	if got := rules(browsers, cloudTools{}); !maps.Equal(got, want) {
 		t.Errorf("with browsers the routes are %v, want %v", got, want)
+	}
+	const about, only = "open: a tool has to learn where to ask, and it holds nothing but addresses", "open: it says only that nothing is here for this method"
+	maps.Copy(want, map[string]string{
+		"POST /mcp":   "tool: person.read, project.read",
+		"GET /mcp":    only,
+		"DELETE /mcp": only,
+
+		"GET /.well-known/oauth-protected-resource/mcp": about,
+		"GET /.well-known/oauth-authorization-server":   about,
+		"POST /oauth/token":                             "open: what it takes is the proof itself",
+		"GET /oauth/authorize":                          "page: whoever comes from a tool may not be signed in yet",
+		"GET /oauth/consent":                            "browser: person.read, rights.read, project.read, with the cookie __Host-herdsman-tool",
+		"POST /oauth/consent":                           "browser: mcp_grant.make, with the cookie __Host-herdsman-tool",
+		"GET /ai-tools":                                 "browser: mcp_grant.read",
+		"POST /ai-tools/end":                            "browser: mcp_grant.end",
+	})
+	if got := rules(browsers, cloudTools{on: true}); !maps.Equal(got, want) {
+		t.Errorf("with AI tools the routes are %v, want %v", got, want)
 	}
 }
 
@@ -218,7 +238,7 @@ func TestACorrectionWhileTheCloudStarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock.Correct(75 * time.Second)
-	g, _, err := cloudGuard(t.Context(), settings, store, now, googleid.NewKeys(nil, now.Now), nil, work, server.NewHealth(nil, log), log)
+	g, _, err := cloudGuard(t.Context(), settings, store, now, googleid.NewKeys(nil, now.Now), nil, cloudTools{}, work, server.NewHealth(nil, log), log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +308,7 @@ func TestAnInstallationWithoutAnOrganisation(t *testing.T) {
 	defer store.Close()
 	settings := installation.Settings{Address: "https://cloud.example.org", ClientID: "1-a.apps.googleusercontent.com", Domain: "example.org"}
 	log := slog.New(slog.DiscardHandler)
-	_, _, err = cloudGuard(t.Context(), settings, store, people.StartTime(clock), googleid.NewKeys(nil, clock.Now), nil, nil, server.NewHealth(nil, log), log)
+	_, _, err = cloudGuard(t.Context(), settings, store, people.StartTime(clock), googleid.NewKeys(nil, clock.Now), nil, cloudTools{}, nil, server.NewHealth(nil, log), log)
 	if err == nil || !strings.Contains(err.Error(), "make a new installation in another folder with herdsman cloud init") {
 		t.Error(err)
 	}
