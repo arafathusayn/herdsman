@@ -179,6 +179,8 @@ herdsman cloud whoami
 
 Your browser opens at Google. Sign in there with your work account. A computer is signed in to one Cloud, as one person.
 
+The daemon of herdsman keeps the sign-in. When it is not running, `herdsman cloud login` starts it. When it is not installed either, the command installs it as a service of your user. It tells you so. From then on the daemon starts at each login and goes on with recorded work. It stays installed, also when the sign-in fails. `herdsman daemon stop` stops it, and `herdsman daemon uninstall` removes it.
+
 **Sign in at Google only when you started it yourself, with the address of your own Cloud.** A fake program can show you the same page of Google. If you sign in there, somebody else may get into the Cloud as you. If that happened, tell an admin at once, who can [end your access](#when-somebody-should-not-get-in).
 
 If you are asked for the client's secret, your Cloud does not give it. Ask whoever runs it for the client's file, and add `--client-file client.json`. A file wins over what the Cloud gives.
@@ -451,6 +453,10 @@ Do only step 3, with another new folder. When the command says that the installa
 | --- | --- |
 | `nobody is signed in to a Cloud, or the sign-in has ended` | Sign in with `herdsman cloud login --url` and the address of your Cloud. |
 | `the address of a Cloud is https://host, with a port if it needs one and nothing after it` | Leave out the path. `http://` works only on the same computer. |
+| `nothing was started, because the data in … is from an earlier herdsman, or empty` | A start converts the data for good. If you may want to go back, first make an export with the earlier version. Then run the command that the message names, and sign in again. |
+| `nothing was started, because the data …`, for another reason | Read the reason. When the data is from a newer herdsman, install that version. |
+| `the service file … is not the one that this herdsman … writes` | It can be your own file, or that of another version. `herdsman daemon install` replaces it. |
+| `no daemon runs for the folder …` | `HERDSMAN_STATE_DIR` or `HERDSMAN_PRIVATE_HOME` is set. Unset it, or start that daemon yourself with `herdsman daemon run`. |
 | `somebody else is signed in to … on this computer` | `herdsman cloud logout`, then sign in. |
 | `the Cloud's admin has to look at the client's file on the server` | Tell whoever runs your Cloud. You cannot repair this. With the right file from them, `--client-file` works meanwhile. |
 | `the provider did not take the client or its secret` | The secret that you gave is wrong or was replaced. Leave out `--client-file`, or ask for a new file. |

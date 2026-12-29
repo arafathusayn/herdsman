@@ -1258,8 +1258,9 @@ herdsman daemon pair approve &lt;route&gt; &lt;sha256&gt;</code></pre>
             </li>
             <li>
               <b>Supervisor.</b> <code>start</code>, <code>stop</code> and <code>restart</code> go through the
-              LaunchAgent or unit; a stopped daemon stays stopped until <code>start</code>. <code>uninstall</code> stops
-              it and removes the unit. Only one daemon runs per account. After an upgrade, <code>install</code> or
+              LaunchAgent or unit; a stopped daemon stays stopped until <code>start</code>, or until
+              <code>herdsman up</code> or <code>herdsman cloud login</code> starts it. <code>uninstall</code> stops it
+              and removes the unit. Only one daemon runs per account. After an upgrade, <code>install</code> or
               <code>restart</code> names each route whose setup proof is stale, with the command that renews it.
             </li>
             <li>
