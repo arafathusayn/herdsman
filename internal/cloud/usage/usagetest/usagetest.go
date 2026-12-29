@@ -248,6 +248,7 @@ func Reports(t *testing.T, fresh Fresh[usage.ReportStore]) {
 		}
 	})
 	t.Run("answers are those of a judge who keeps everything", func(t *testing.T) { answersAboutPeople(t, fresh) })
+	t.Run("large numbers that make no sum are no error", func(t *testing.T) { largeNumbersOfPeople(t, fresh) })
 	t.Run("an error of the caller ends the reading", func(t *testing.T) {
 		s := fresh.one(t)
 		put(t, s, samples...)
@@ -954,6 +955,7 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 		}
 	})
 	t.Run("answers are those of a judge who keeps everything", func(t *testing.T) { answersAboutWork(t, fresh) })
+	t.Run("large numbers that make no sum are no error", func(t *testing.T) { largeNumbersOfWork(t, fresh) })
 	t.Run("an error of the caller ends the reading", func(t *testing.T) {
 		s := fresh.one(t)
 		put(t, s, samples...)
