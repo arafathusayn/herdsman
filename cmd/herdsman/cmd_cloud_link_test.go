@@ -39,6 +39,7 @@ type cloudDesk struct {
 	keychain *oidctest.Keychain
 	socket   string
 	secret   string
+	server   *httptest.Server // where the Cloud listens
 }
 
 func newCloudDesk(t *testing.T) *cloudDesk {
@@ -56,7 +57,7 @@ func newCloudDesk(t *testing.T) *cloudDesk {
 	k.cloud = &cloudlinktest.Cloud{Now: time.Now, SignInSettings: cloudlinktest.SignInSettings{Issuer: k.google.URL, ClientID: "herdsman", Domain: "example.org"}}
 	server := httptest.NewServer(k.cloud)
 	t.Cleanup(server.Close)
-	k.cloud.Address = server.URL
+	k.server, k.cloud.Address = server, server.URL
 	d := daemon.New(daemon.Config{Home: home, PrivateHome: private, Version: daemonVersion(), Secrets: k.keychain, CloudIssuer: k.google.URL,
 		HerdrSocket: filepath.Join(base, "no-herdr.sock"), Procs: func() ([]daemon.Proc, error) { return nil, nil },
 		Core: daemon.CoreConfig{Socket: filepath.Join(base, "no-core.sock"), App: noApp{}, AppHome: filepath.Join(base, "app"),
@@ -240,6 +241,19 @@ func TestACloudLoginThatIsRefusedSaysOnlyWhy(t *testing.T) {
 				t.Errorf("%s: %q is in %q", address, inside, errs)
 			}
 		}
+	}
+}
+
+// What is known without the Cloud says so once, with the reason.
+func TestCloudWhoamiSaysOnceThatTheCloudIsAway(t *testing.T) {
+	k := newCloudDesk(t)
+	k.want(0, nil, "login", "--address", k.cloud.Address)
+	k.server.Close()
+	code, out, errs := k.run("whoami")
+	first, rest, _ := strings.Cut(out, "\n")
+	if code != 0 || !strings.HasPrefix(first, "Signed in to "+k.cloud.Address+" as ann@example.org until ") ||
+		rest != "That is what this computer knows, because there is no connection to the Cloud.\n" {
+		t.Errorf("%d %q %q", code, out, errs)
 	}
 }
 
