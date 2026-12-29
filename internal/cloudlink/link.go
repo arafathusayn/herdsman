@@ -167,6 +167,10 @@ func unwritten(err error) error {
 	return &trouble{"the note of the sign-in at a Cloud cannot be written: " + err.Error(), err}
 }
 
+// ErrCanReturn is when a sign-out or a new sign-in counts, but may not last. It is the
+// answer whatever the cause was.
+var ErrCanReturn = errors.New("neither the note nor the keychain can be changed for good, so the sign-in of before can come back after a power cut; herdsman goes on with the clean-up, and herdsman cloud whoami says who is signed in")
+
 // safe sees to it that a crash brings none of these ended sign-ins back: the note lasts, or
 // their items are good for a sign-out only.
 func (l *Link) safe(over []string) error {
@@ -189,7 +193,7 @@ func (l *Link) safe(over []string) error {
 			fault = lg.slot.strip(l.ctx)
 		}
 		if fault != nil && (lg == nil || lg.slot.whole()) {
-			return &trouble{"neither the note nor the keychain can be changed for good, so the sign-in of before can come back after a power cut; herdsman goes on with the clean-up, and herdsman cloud whoami says who is signed in", errors.Join(err, fault)}
+			return &trouble{ErrCanReturn.Error(), errors.Join(ErrCanReturn, err, fault)}
 		}
 	}
 	return nil
@@ -274,10 +278,11 @@ func (l *Link) signedIn(ctx context.Context) (*login, Note, error) {
 		if err != nil || lg == nil {
 			return nil, note, err
 		}
-		if _, _, err := lg.slot.read(ctx); err != nil {
+		session, who, err := lg.slot.read(ctx)
+		if err != nil {
 			return nil, note, err
 		}
-		if !lg.slot.reduced() {
+		if !reduced(session, who) {
 			return lg, note, nil
 		}
 		if err := l.amend(l.ctx, func(n *Note) error {
@@ -450,7 +455,7 @@ func (l *Link) Finish(ctx context.Context, id, secret string) (Finished, error) 
 		l.Tick()
 	}
 	if err != nil {
-		if l.drop(a); a.ctx.Err() != nil && ctx.Err() == nil && errors.Is(err, context.Canceled) {
+		if l.drop(a); a.ctx.Err() != nil && ctx.Err() == nil && errors.Is(err, context.Canceled) && !errors.Is(err, ErrCanReturn) {
 			err = ErrOvertaken
 		}
 		return Finished{}, err
@@ -534,7 +539,12 @@ func (l *Link) join(ctx context.Context, a *attempt) (Who, error) {
 	if err != nil {
 		// Its client does not know a session that could not be kept, but the slot does.
 		if again, fault := l.connect(address, lg.slot); fault == nil {
-			lg.client = again
+			l.mu.Lock()
+			if l.logins[lg.id] == lg { // Others can have it, so it stays as it is.
+				lg.cancel()
+				l.adopt(&login{id: lg.id, slot: lg.slot, client: again})
+			}
+			l.mu.Unlock()
 		}
 		return Who{}, err
 	}

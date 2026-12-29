@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -274,6 +275,19 @@ func TestTheDomainOfACloudIsInNoMessage(t *testing.T) {
 	_, err := proofOf(cloudlink.Provider{Domain: "planted.example"}, identity.Tokens{}, errors.New("this account cannot be used here: required_claims.hd"))
 	if err == nil || strings.Contains(err.Error(), "required_claims") || !strings.Contains(err.Error(), "organisation") {
 		t.Error(err)
+	}
+}
+
+// Why it can come back is no reason to say something else.
+func TestTheWarningArrives(t *testing.T) {
+	for _, cause := range []error{context.DeadlineExceeded, context.Canceled, cloudlink.ErrOvertaken} {
+		err := cloudFailure(errors.Join(fmt.Errorf("the keychain: %w", cause), cloudlink.ErrCanReturn))
+		if got := rpc.FromError(err); got.Code != rpc.FailedPrecondition || got.Message != cloudlink.ErrCanReturn.Error() {
+			t.Errorf("%v: %v", cause, err)
+		}
+	}
+	if got := rpc.FromError(cloudFailure(fmt.Errorf("the keychain: %w", context.DeadlineExceeded))); got.Code != rpc.DeadlineExceeded {
+		t.Error(got)
 	}
 }
 

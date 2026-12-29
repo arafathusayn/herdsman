@@ -1246,6 +1246,8 @@ func TestNobodyComesBackAfterAPowerCut(t *testing.T) {
 	}{
 		"a sign-out": {}, "a replacement": {again: true},
 		"a sign-out, and the keychain fails too": {save: errFault}, "a replacement, and the keychain fails too": {again: true, save: errFault},
+		"a sign-out, and the keychain hangs": {save: context.DeadlineExceeded}, "a replacement, and the keychain hangs": {again: true, save: context.DeadlineExceeded},
+		"a replacement, and the keychain stops": {again: true, save: context.Canceled},
 	} {
 		t.Run(name, func(t *testing.T) {
 			in(t, func(w *world) {
@@ -1276,7 +1278,7 @@ func TestNobodyComesBackAfterAPowerCut(t *testing.T) {
 					}
 				}
 				if c.save != nil {
-					if err == nil || !strings.Contains(err.Error(), "can come back after a power cut") {
+					if !errors.Is(err, ErrCanReturn) || err.Error() != ErrCanReturn.Error() {
 						t.Fatal(err)
 					}
 					w.paper.fault, w.chain.save = nil, nil
@@ -1486,6 +1488,80 @@ func TestALateRenewalStaysReduced(t *testing.T) {
 		if !bytes.Contains(raw, []byte("the next one")) || bytes.Contains(raw, []byte("access_token")) || bytes.Contains(raw, []byte("google-refresh")) {
 			t.Errorf("the keychain has %s", raw)
 		}
+	})
+}
+
+// A renewal can have begun to keep its tokens before the sign-out, and come to its turn
+// after the item was reduced.
+func TestARenewalThatWaitsMeetsAReducedItem(t *testing.T) {
+	for name, next := range map[string]string{"new tokens": "the next one", "the end of the session": ""} {
+		t.Run(name, func(t *testing.T) {
+			in(t, func(w *world) {
+				w.mustLogin("ann@example.org")
+				lg, _, err := w.current()
+				if err != nil {
+					t.Fatal(err)
+				}
+				s := lg.slot
+				session, _, _ := s.peek()
+				if session.RenewalToken = next; next == "" {
+					session = cloud.Session{}
+				}
+				if err := s.io.take(w.Context()); err != nil {
+					t.Fatal(err)
+				}
+				saved := make(chan error, 1)
+				go func() { saved <- s.Save(w.Context(), session) }()
+				synctest.Wait()
+				// This is the sign-out, which has the turn.
+				s.leave()
+				s.mu.Lock()
+				s.reduce()
+				s.dirty = true
+				s.mu.Unlock()
+				s.io.give()
+				if err := <-saved; err != nil {
+					t.Fatal(err)
+				}
+				kept, who, _ := s.peek()
+				if kept.RenewalToken == "" || next != "" && kept.RenewalToken != next || kept.AccessToken != "" || who.grant != (Grant{}) || who.subject == "" {
+					t.Error("what is known is not what a sign-out needs")
+				}
+				if raw := w.chain.items[s.name]; raw == nil || bytes.Contains(raw, []byte("access_token")) || bytes.Contains(raw, []byte("person_id")) {
+					t.Errorf("the keychain has %s", raw)
+				}
+			})
+		})
+	}
+}
+
+// Others can have a sign-in in their hands, so it does not change. One whose client does not
+// know what the slot knows gives way to another.
+func TestASignInKeepsItsClient(t *testing.T) {
+	in(t, func(w *world) {
+		var before login
+		var held *login
+		w.chain.saved = func() {
+			w.chain.saved = nil
+			w.mu.Lock()
+			for _, lg := range w.logins {
+				held, before = lg, *lg
+			}
+			w.mu.Unlock()
+			w.cloud.Down(true)
+			w.paper.fault = errFault
+		}
+		if _, err := w.login("ann@example.org"); !errors.Is(err, errFault) {
+			t.Fatal(err)
+		}
+		if held == nil || held.client != before.client || held.ctx.Err() == nil {
+			t.Error("the client of a sign-in is another one now, or the sign-in goes on")
+		}
+		w.paper.fault = nil
+		w.cloud.Down(false)
+		w.pass(20 * time.Minute)
+		w.open()
+		w.settled(0)
 	})
 }
 

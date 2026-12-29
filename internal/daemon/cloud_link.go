@@ -158,6 +158,9 @@ func (s cloudLinkRPC) refused(ctx context.Context) error {
 // Cloud through.
 func cloudFailure(err error) error {
 	code := rpc.FailedPrecondition
+	if errors.Is(err, cloudlink.ErrCanReturn) { // First, because its cause can be one of the others.
+		return rpc.Errorf(code, "%v", cloudlink.ErrCanReturn)
+	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, cloudlink.ErrOvertaken) {
 		code = rpc.Aborted
 	}

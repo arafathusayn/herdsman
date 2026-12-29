@@ -58,6 +58,7 @@ type stage struct {
 	mode    string
 	reached chan struct{}
 	release chan struct{}
+	begun   chan struct{} // the other operation is under way, and whoever leaves has left
 }
 
 type personKey struct{}
@@ -92,6 +93,7 @@ func (w *wire) at(ctx context.Context, point string, held bool) error {
 	}
 	s.reached <- struct{}{}
 	if held {
+		<-s.begun
 		for range 1000 {
 			runtime.Gosched() // The others come as far as they can.
 		}
@@ -270,7 +272,7 @@ func (s *stage) fatal(format string, args ...any) {
 // setting puts a stage up with somebody signed in, or nobody.
 func setting(t *testing.T, name, first string) *stage {
 	s := &stage{T: t, name: name, target: -1, chain: &chain{items: map[string][]byte{}}, paper: &paper{}, persons: map[string]string{},
-		reached: make(chan struct{}), release: make(chan struct{})}
+		reached: make(chan struct{}), release: make(chan struct{}), begun: make(chan struct{})}
 	s.cloud = &cloudlinktest.Cloud{Address: here, Now: time.Now, SignInSettings: cloudlinktest.SignInSettings{Issuer: issuer, ClientID: "client", Domain: "example.org"}}
 	s.cloud.Challenged = func(ctx context.Context, challenge string) {
 		s.mu.Lock()
@@ -436,12 +438,13 @@ func TestEveryOperationBesideEveryOther(t *testing.T) {
 							<-s.reached
 							s.is(point)
 							go func() {
-								switch second {
-								case "the daemon stops":
+								stops := second == "the daemon stops"
+								if stops || second == "the caller goes away" {
 									cancel()
+								}
+								close(s.begun)
+								if stops {
 									link.Close()
-								case "the caller goes away":
-									cancel()
 								}
 								two <- op.run(t.Context(), s, link)
 							}()

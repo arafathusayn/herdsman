@@ -136,37 +136,45 @@ func (s *slot) read(ctx context.Context) (cloud.Session, account, error) {
 
 // Load implements cloud.Credentials.
 func (s *slot) Load(ctx context.Context) (cloud.Session, error) {
-	session, _, err := s.read(ctx)
-	if s.reduced() {
-		return cloud.Session{}, err
+	session, who, err := s.read(ctx)
+	if reduced(session, who) && !s.left() {
+		return cloud.Session{}, err // Only a sign-out may use it.
 	}
 	return session, err
 }
 
-// reduced says that this is what a sign-out left, although no sign-out is under way.
-func (s *slot) reduced() bool {
+// reduced says that this is what a sign-out left.
+func reduced(session cloud.Session, who account) bool {
+	return session != (cloud.Session{}) && bare(session, who)
+}
+
+func bare(session cloud.Session, who account) bool {
+	return session.AccessToken == "" && who.grant == (Grant{})
+}
+
+// left says whether a sign-out has begun. That never changes back.
+func (s *slot) left() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return !s.leaving && s.session != (cloud.Session{}) && s.isBare()
+	return s.leaving
 }
 
 // Save implements cloud.Credentials. The tokens of before are used up, so the new ones
 // count also when they cannot be kept.
 func (s *slot) Save(ctx context.Context, session cloud.Session) error {
-	s.mu.Lock()
-	leaving := s.leaving
-	s.mu.Unlock()
-	if leaving && session == (cloud.Session{}) {
+	nobody := session == (cloud.Session{})
+	if nobody && s.left() {
 		return nil // It goes when the Cloud was told, and not before.
 	}
+	// A sign-out can have come while this waited for its turn, so it is asked for here.
 	return s.change(ctx, func() bool {
-		if s.retired {
+		if s.retired || nobody && s.leaving {
 			return false // A renewal can take longer than the end of the sign-in.
 		}
-		if s.session = session; leaving {
+		if s.session = session; s.leaving {
 			s.reduce() // A renewal that was under way.
 		}
-		if session == (cloud.Session{}) {
+		if nobody {
 			s.account = account{}
 		}
 		return true
@@ -224,7 +232,7 @@ func (s *slot) reduce() {
 	s.account = account{provider: Provider{Issuer: s.account.provider.Issuer}, subject: s.account.subject}
 }
 
-func (s *slot) isBare() bool { return s.session.AccessToken == "" && s.account.grant == (Grant{}) }
+func (s *slot) isBare() bool { return bare(s.session, s.account) }
 
 // whole says whether the keychain can still have a sign-in that a sign-out was to take out.
 func (s *slot) whole() bool {
