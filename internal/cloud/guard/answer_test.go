@@ -193,6 +193,41 @@ func TestTheLastLookIsDirectlyBeforeTheAnswerGoesOut(t *testing.T) {
 	}
 }
 
+// An end that comes when all is written still counts as a cut, and it has done its work on the
+// connection before that takes another answer.
+func TestAnEndThatComesWithTheLastByte(t *testing.T) {
+	c := newCloud(t, route("/read", guard.SignedIn("project.read"), func(w http.ResponseWriter, _ *http.Request, _ people.Subject) {
+		_, _ = io.WriteString(w, "secret")
+	}))
+	access, person := c.signIn(t)
+	r := httptest.NewRequest("GET", "/read", nil)
+	r.Header.Set("Authorization", "Bearer "+access)
+	w := &last{ResponseRecorder: httptest.NewRecorder(), happens: func() { c.Lose(people.Loss{People: []string{person}}) }}
+	cut := false
+	func() {
+		defer func() { cut = recover() == http.ErrAbortHandler }()
+		c.ServeHTTP(w, r)
+	}()
+	if !cut || !w.deadline {
+		t.Errorf("cut %v, and the connection has its deadline: %v", cut, w.deadline)
+	}
+}
+
+// last lets something happen when the last byte is out.
+type last struct {
+	*httptest.ResponseRecorder
+	happens  func()
+	deadline bool
+}
+
+func (l *last) FlushError() error { l.happens(); return nil }
+
+func (l *last) SetWriteDeadline(time.Time) error {
+	time.Sleep(20 * time.Millisecond) // so that a guard that does not wait is seen
+	l.deadline = true
+	return nil
+}
+
 func TestAHandlerHearsOfTheEnd(t *testing.T) {
 	var c cloud
 	heard := func(w http.ResponseWriter, r *http.Request, who people.Subject) {

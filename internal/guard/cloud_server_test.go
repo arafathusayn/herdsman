@@ -9,6 +9,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/arafathusayn/herdsman/internal/cloud/access"
+	"github.com/arafathusayn/herdsman/internal/cloud/ontology"
 )
 
 func TestTheCloudsServerHasItsOwnLayers(t *testing.T) {
@@ -88,6 +91,22 @@ func TestOnlyTheGuardRunsAHandler(t *testing.T) {
 
 // A change that takes a right away cancels the open answers that were made with it. The
 // store sees to that where a link ends, so no other place may end or change one.
+// Whoever adds a kind of link has to say who loses a right when one ends.
+func TestTheRecordSaysWhoLosesWithEachLink(t *testing.T) {
+	record := readRepoFile(t, "docs/adr/0054-how-a-call-to-the-cloud-gets-its-answer.md")
+	rows := map[string]string{}
+	for _, row := range regexp.MustCompile("(?m)^\\| `(\\w+)` \\| ([^|]+) \\| [^|]+ \\|$").FindAllStringSubmatch(record, -1) {
+		rows[row[1]] = row[2]
+	}
+	want := map[string]string{}
+	for _, kind := range ontology.Builtin().Links() {
+		want[string(kind)] = string(access.LostWith(kind))
+	}
+	if !maps.Equal(rows, want) {
+		t.Errorf("the record says %v, and the program %v", rows, want)
+	}
+}
+
 func TestOneDoorEndsALink(t *testing.T) {
 	const door = "internal/cloud/sqlite/tx.go"
 	ends := regexp.MustCompile(`(?is)(UPDATE|DELETE\s+FROM|REPLACE\s+INTO)\s+(OR\s+\w+\s+)?["\x60]?link\b`)
