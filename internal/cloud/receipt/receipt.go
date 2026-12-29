@@ -17,6 +17,14 @@ import (
 // ErrBroken reports receipts that are not one whole chain of this installation.
 var ErrBroken = errors.New("the receipts are not a whole chain of this installation")
 
+// ErrNewer reports a receipt that a newer program wrote. It may be whole.
+var ErrNewer = errors.New("a newer program wrote this receipt")
+
+// Version is the form of the receipts that this program writes. Those without one are
+// older than the versions. A field that is new in a version is left out when it is empty,
+// or the MACs of older receipts would not fit any more.
+const Version = 1
+
 // KeySize is the size of the key for the MAC. The key is used for nothing else.
 const KeySize = 32
 
@@ -29,6 +37,9 @@ type Change struct {
 	IDs  map[string]string `json:"ids"`
 	// Marks are the things of task tools that must never be taken in again.
 	Marks []Mark `json:"marks,omitempty"`
+	// Request is what asked for it. A copy that does the change again keeps it too, so
+	// that the same request does nothing there either. It is nil when nobody asked.
+	Request *Request `json:"request,omitempty"`
 	// At is in milliseconds since 1970. No receipt has an earlier one than those before it.
 	At int64 `json:"at"`
 }
@@ -39,8 +50,18 @@ type Mark struct {
 	ID   string `json:"id"`
 }
 
+// Request is one command of a person's computer.
+type Request struct {
+	Person   string `json:"person"`
+	Computer string `json:"computer"`
+	ID       string `json:"id"`
+	// Digest is the SHA-256 of all that was asked for.
+	Digest []byte `json:"digest"`
+}
+
 // Receipt is a change in its place in the chain.
 type Receipt struct {
+	Version      int    `json:"version,omitempty"`
 	Installation string `json:"installation"`
 	Number       int64  `json:"number"`
 	Change
@@ -70,10 +91,16 @@ func Seal(key []byte, installation string, last Head, c Change) (Receipt, error)
 	for _, m := range c.Marks {
 		values = append(values, m.Tool, m.ID)
 	}
+	if r := c.Request; r != nil {
+		values = append(values, r.Person, r.Computer, r.ID)
+		if len(r.Digest) != sha256.Size {
+			return Receipt{}, fmt.Errorf("the digest of a request has %d bytes, want %d", len(r.Digest), sha256.Size)
+		}
+	}
 	if err := id.Check(values...); err != nil {
 		return Receipt{}, fmt.Errorf("a receipt holds ids only: %w", err)
 	}
-	r := Receipt{Installation: installation, Number: last.Number + 1, Change: c, Before: last.MAC}
+	r := Receipt{Version: Version, Installation: installation, Number: last.Number + 1, Change: c, Before: last.MAC}
 	var err error
 	r.MAC, err = sum(key, r)
 	return r, err
@@ -88,12 +115,16 @@ func CheckKey(key []byte) error {
 }
 
 // Check returns the end of the chain that rs continue after from. It reports ErrBroken
-// unless every one is whole, of this installation and in its place.
+// unless every one is whole, of this installation and in its place, and ErrNewer for a form
+// that this program does not know.
 func Check(key []byte, installation string, from Head, rs []Receipt) (Head, error) {
 	if err := CheckKey(key); err != nil {
 		return from, err
 	}
 	for _, r := range rs {
+		if r.Version > Version {
+			return from, fmt.Errorf("%w: number %d has version %d, and this program knows %d", ErrNewer, r.Number, r.Version, Version)
+		}
 		mac, err := sum(key, r)
 		if err != nil {
 			return from, err

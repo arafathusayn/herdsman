@@ -211,6 +211,9 @@ func (t peopleTx) AddMissingNode(n graph.Node) error {
 	return t.run(qAddNode, n.ID, n.Kind, t.at)
 }
 
+// NewPersonID implements people.Tx.
+func (t peopleTx) NewPersonID(who people.Identity) string { return people.PersonID(t.s.personKey, who) }
+
 // SetFirstAdmin implements people.Tx. A second one is an error.
 func (t peopleTx) SetFirstAdmin(person string) error { return t.run(qSetFirstAdmin, person) }
 

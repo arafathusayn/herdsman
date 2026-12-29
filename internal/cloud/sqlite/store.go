@@ -8,6 +8,8 @@ package sqlite
 import (
 	"bytes"
 	"context"
+	"crypto/hkdf"
+	"crypto/sha256"
 	"embed"
 	"errors"
 	"fmt"
@@ -113,6 +115,7 @@ type Store struct {
 	held         *os.File
 	installation string
 	receiptKey   []byte
+	personKey    []byte // for the ids of people
 	kinds        graph.Kinds
 	actions      change.Actions
 	clock        Clock
@@ -232,6 +235,11 @@ func Open(ctx context.Context, path string, o Options) (_ *Store, err error) {
 		}
 	}()
 	if s.installation, err = f.readMarker(); err != nil {
+		return nil, err
+	}
+	// Whoever restores this installation has the key for its receipts. So no other key has to
+	// be kept, and none can be lost.
+	if s.personKey, err = hkdf.Key(sha256.New, s.receiptKey, []byte(s.installation), "herdsman cloud: ids of people", sha256.Size); err != nil {
 		return nil, err
 	}
 	if err := f.hasData(); err != nil {
@@ -361,7 +369,9 @@ func (s *Store) checkKey() error {
 		return fmt.Errorf("the installation has lost its receipts: %w", receipt.ErrBroken)
 	}
 	before := receipt.Head{Number: rs[0].Number - 1, MAC: rs[0].Before}
-	if _, err := receipt.Check(s.receiptKey, s.installation, before, rs); err != nil {
+	if _, err := receipt.Check(s.receiptKey, s.installation, before, rs); errors.Is(err, receipt.ErrNewer) {
+		return err
+	} else if err != nil {
 		return fmt.Errorf("the key for receipts is not the one of this installation: %w", err)
 	}
 	return nil

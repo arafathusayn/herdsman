@@ -133,6 +133,8 @@ func (s Changes) Do(ctx context.Context, op operation.Operation, c receipt.Chang
 	err := s.Change(ctx, action.Restricts, func(tx Tx) error {
 		c := c
 		c.At = tx.At()
+		asked := receipt.Request(op)
+		c.Request = &asked
 		c.Marks = append([]receipt.Mark(nil), c.Marks...)
 		ids, repeated, err := operation.Once(tx, op, func() ([]string, error) {
 			if err := action.do(tx, &c); err != nil {
