@@ -87,7 +87,8 @@ type Config struct {
 	Retention ops.Retention
 	// RetentionPolicy, when set, replaces Retention and is read at each use.
 	RetentionPolicy func() (ops.Retention, error)
-	// Usage reads the [usage] settings at each use. Nil reports nothing.
+	// Usage reads the [usage] settings at each use. Nil reports nothing. Its error is
+	// logged and shown, so it has no value of the settings in it.
 	Usage func() (*configv1.Usage, error)
 	// UsageClock is what the senders of the reports wait by (nil: the system's).
 	UsageClock send.Clock

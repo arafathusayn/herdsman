@@ -28,8 +28,10 @@ import (
 	"github.com/arafathusayn/herdsman/internal/usage/doctor/checks"
 	"github.com/arafathusayn/herdsman/internal/usage/send/otlphttp"
 	"github.com/arafathusayn/herdsman/sdk/config"
+	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 const usageDoctorHelp = `usage: herdsman usage doctor [--json]
@@ -42,15 +44,20 @@ is in the way which command to run next. It changes nothing.
   receiver   the daemon runs and has its port
   provider   the sign-in provider of each organisation answers
   sign-in    somebody is signed in for each organisation
-  collector  each address answers, and took the last reports
+  collector  each address answers, and takes your reports
   tools      a tool of the reported services is there, and each is new enough
   sandbox    the programs in usage.sandbox_programs exist; the sessions that
              they start in a container are not counted
   queue      no report waits for more than a day, and none was refused
 
-Each address gets one empty request, without your sign-in and without a report. Of
-an address only the first part is shown. A line begins with ok, failed or skipped. --json prints one object {"ok","checks"}; a check has "check",
-"state", "detail", and "org", "address" and "next" when there is one.
+Each address gets one empty request, without your sign-in and without a report. That
+shows only that it answers. Whether it takes your reports, and why not, is what the
+daemon knows from the last ones that it sent. Of an address only the first part is
+shown.
+
+A line begins with ok, failed or skipped. --json prints one object {"ok","checks"};
+a check has "check", "state", "detail", and "org", "address" and "next" when there
+is one.
 
 exit codes:
   0  nothing is in the way
@@ -144,7 +151,7 @@ func systemUsageChecks() []doctor.Check {
 func usageSettings(opts config.Options) (checks.Settings, error) {
 	path, _, err := config.UserFile(opts)
 	if err != nil {
-		return checks.Settings{}, &checks.SettingsError{Err: err}
+		return checks.Settings{}, &checks.SettingsError{Why: config.SafeError(err)}
 	}
 	read, err := config.Load(opts)
 	if err != nil {
@@ -184,7 +191,7 @@ func usageSettings(opts config.Options) (checks.Settings, error) {
 
 // whyNoSettings says where the person repairs settings that cannot be read.
 func whyNoSettings(opts config.Options, path string, err error) error {
-	out := &checks.SettingsError{Path: path, Secret: errors.Is(err, config.ErrUsageSecret), Err: err}
+	out := &checks.SettingsError{Path: path, Secret: errors.Is(err, config.ErrUsageSecret), Why: config.SafeError(err)}
 	if place, ok := errors.AsType[*config.UsagePlaceError](err); ok {
 		out.Path = place.Path
 		return out
@@ -194,10 +201,20 @@ func whyNoSettings(opts config.Options, path string, err error) error {
 		return out
 	}
 	if !strings.HasPrefix(err.Error(), path+":") {
+		keys := (&configv1.Usage{}).ProtoReflect().Descriptor().Fields()
 		for _, pair := range opts.Environ {
-			if name, _, _ := strings.Cut(pair, "="); strings.HasPrefix(name, "HERDSMAN_USAGE__") {
+			name, _, _ := strings.Cut(pair, "=")
+			key, ok := strings.CutPrefix(name, "HERDSMAN_USAGE__")
+			switch {
+			case !ok:
+			case keys.ByName(protoreflect.Name(strings.ToLower(key))) != nil:
 				out.Variables = append(out.Variables, name)
+			default: // A part of it is somebody's own text.
+				out.Unnamed = true
 			}
+		}
+		if out.Unnamed {
+			out.Variables = nil
 		}
 		slices.Sort(out.Variables)
 	}

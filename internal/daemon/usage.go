@@ -33,13 +33,14 @@ import (
 
 // configuredUsage reads [usage]. A repository has no say in it. It gives nil when
 // there is no settings file at all, which is not the same as a file without the
-// section: only that one says that an organisation was removed.
+// section: only that one says that an organisation was removed. Its errors are logged and
+// shown, so they quote nothing of a file.
 func configuredUsage(userDir string, environ []string) func() (*configv1.Usage, error) {
 	dir := cmp.Or(userDir, config.UserDir(environ))
 	return func() (*configv1.Usage, error) {
 		result, err := config.Load(config.Options{UserDir: userDir, Environ: environ})
 		if err != nil {
-			return nil, err
+			return nil, errors.New(config.SafeError(err))
 		}
 		if result.UserPath == "" {
 			for _, name := range []string{"config.toml", "config.json", "config.yaml"} {

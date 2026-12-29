@@ -43,10 +43,13 @@ type usageRead = settingsRead[*configv1.Usage]
 func (d *Daemon) readUsage() usageRead { return d.usageSettings.read(d.cfg.Usage) }
 
 // readRetention is cfg.RetentionPolicy with a time limit, because the end of the
-// daemon waits for a sweep.
+// daemon waits for a sweep. Its error has no text of the settings, because it is logged.
 func (d *Daemon) readRetention() (ops.Retention, error) {
 	read := d.retentionSettings.read(d.cfg.RetentionPolicy)
-	return read.settings, read.err
+	if read.err != nil {
+		return ops.Retention{}, settingsProblem(read.err)
+	}
+	return read.settings, nil
 }
 
 // read returns what load gives now or later, or errSettingsHang.

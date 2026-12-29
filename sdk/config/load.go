@@ -148,22 +148,25 @@ func Load(opts Options) (*Result, error) {
 		}
 	}
 	if projectPath != "" {
+		named := opts.ConfigPath != "" || lookupEnv(environ, envConfigPath) != ""
 		layer, err := readLayer(projectPath, rep)
 		if err != nil {
+			if file, ok := errors.AsType[*fileError](err); ok {
+				file.found = !named
+			}
 			return nil, err
 		}
-		named := opts.ConfigPath != "" || lookupEnv(environ, envConfigPath) != ""
 		if err := checkUsageSource(projectPath, layer, named); err != nil {
 			return nil, err
 		}
 		result.ProjectPath = projectPath
 		if err := mergeProject(merged, layer, sources); err != nil {
-			path := projectPath
+			file := &fileError{path: projectPath, err: err}
 			var side *sideError
 			if errors.As(err, &side) && side.source == SourceUser {
-				path = userPath
+				file.path = userPath
 			}
-			return nil, fmt.Errorf("%s: %w", path, err)
+			return nil, file
 		}
 	}
 	if err := applyEnvironment(merged, environ, md, rep, sources); err != nil {
@@ -175,11 +178,6 @@ func Load(opts Options) (*Result, error) {
 	if node, ok := merged.Lookup("schema", "version"); ok {
 		if err := checkSchemaVersion(node); err != nil {
 			return nil, err
-		}
-	}
-	for _, key := range usageKeys(merged) {
-		if source := sources[key]; source == SourceEnv || source == SourceFlag {
-			return nil, fmt.Errorf("%s: the environment and flags cannot set it; [usage] counts only in your own configuration file", key)
 		}
 	}
 	// Each file was checked by itself, and two of them can still disagree.
@@ -303,7 +301,7 @@ func readLayer(path string, rep *report) (*tree.Node, error) {
 	}
 	layer, err := decodeLayer(format, data, rep)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, &fileError{path: path, err: err}
 	}
 	return layer, nil
 }
@@ -381,7 +379,7 @@ func checkSchemaVersion(node *tree.Node) error {
 		return fmt.Errorf("schema.version: %q is not SemVer", node.Str)
 	}
 	if known, _ := parseVersion(SchemaVersion); numbers[0] > known[0] {
-		return fmt.Errorf("schema.version: the file needs %s, this binary knows %s; upgrade herdsman", node.Str, SchemaVersion)
+		return &mistake{key: "schema.version", reason: fmt.Sprintf("the file needs %s, this binary knows %s; upgrade herdsman", node.Str, SchemaVersion)}
 	}
 	return nil
 }
@@ -522,7 +520,11 @@ func applyEnvironment(merged *tree.Node, environ []string, md protoreflect.Messa
 		resolved, err := resolveParts(rest, parts, md, envFieldName)
 		if err != nil {
 			if rep.strict || inSafetySection(parts, md, envFieldName) {
-				return fmt.Errorf("%s: %w", name, err)
+				err = fmt.Errorf("%s: %w", name, err)
+				if envFieldName(parts[0]) == usageSection {
+					err = &usageVariable{err}
+				}
+				return err
 			}
 			rep.warnings = append(rep.warnings, Warning{Key: name})
 			continue
@@ -548,6 +550,9 @@ func applyFlags(merged *tree.Node, flags map[string]string, md protoreflect.Mess
 }
 
 func applyText(merged *tree.Node, resolved *resolved, value, source string, sources map[string]string) error {
+	if resolved.segments[0] == usageSection { // Before the value is read, or an error could quote it.
+		return &mistake{key: strings.Join(resolved.segments, "."), reason: notFromHere}
+	}
 	node, err := textNode(resolved, value)
 	if err != nil {
 		return err

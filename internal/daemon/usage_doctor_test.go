@@ -6,8 +6,11 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/usage"
 	"github.com/arafathusayn/herdsman/sdk/config"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
@@ -111,5 +114,60 @@ func TestAStatusLeavesTheSignInAlone(t *testing.T) {
 	before := slices.Clone(s.usage("").GetOrgs())
 	if got := s.usage("").GetOrgs(); got[0].GetSignIn() != "signed_in" || before[0].GetSignIn() != "signed_in" {
 		t.Errorf("%v", got)
+	}
+}
+
+// The failure of the one who was signed in before is not shown to the next one, also not in
+// the moment before the senders know of the sign-in.
+func TestTheStatusHasNoProblemOfSomebodyElse(t *testing.T) {
+	s, p := newAuthHarness(t)
+	busy := startReportSink(t, func(w http.ResponseWriter) bool {
+		w.Header().Set("Retry-After", "3600")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return false
+	})
+	s.reportsTo(busy.URL)
+	problem := func() string {
+		a := s.usage("").GetOrgs()[0].GetAddresses()[0]
+		return a.GetProblem() + a.GetFix() + a.GetAdvice()
+	}
+	s.mustLogIn(p, "acme")
+	s.report("acme", usage.Event{ID: "1"})
+	s.look(1)
+	if problem() == "" {
+		t.Fatal("ada has no problem")
+	}
+	held, _, err := store.ReadUsagePerson(s.d.acctDB, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	held.Subject, held.SignIn, held.SignedIn = "bob", "2", time.Unix(1, 0)
+	if err := store.SignInUsage(s.d.acctDB, "acme", held); err != nil {
+		t.Fatal(err)
+	}
+	if got := problem(); got != "" {
+		t.Errorf("before the senders know: %q", got)
+	}
+	s.d.checkUsage()
+	if got := problem(); got != "" {
+		t.Errorf("after it: %q", got)
+	}
+}
+
+// A renewal that brings another account than the settings ask for has the email of the
+// settings in reach. It comes into neither the status nor the log.
+func TestAFailedRenewalNamesNoEmail(t *testing.T) {
+	s, p := newAuthHarness(t)
+	refuses := startReportSink(t, func(w http.ResponseWriter) bool { w.WriteHeader(http.StatusUnauthorized); return false })
+	s.reportsTo(refuses.URL)
+	s.set(func(orgs map[string]*configv1.UsageOrg) {
+		orgs["acme"].RequiredClaims = map[string]string{"email": "ada@example.org"}
+	})
+	s.mustLogIn(p, "acme")
+	p.Be("new@example.org", "example.org")
+	s.report("acme", usage.Event{ID: "1"})
+	s.look(1)
+	if got := s.usage("").GetOrgs()[0].GetAddresses()[0].GetProblem(); !strings.Contains(got, "required_claims.email") || strings.Contains(got, "@") {
+		t.Errorf("%q", got)
 	}
 }

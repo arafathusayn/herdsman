@@ -120,6 +120,94 @@ func TestUsageIsRefusedFromVariablesAndFlags(t *testing.T) {
 	}
 }
 
+// The key is refused before anybody reads its value, so no error can have it.
+func TestUsageIsRefusedBeforeItsValueIsRead(t *testing.T) {
+	for _, key := range []string{"enabled", "receiver_port", "orgs.a.required_claims.email"} {
+		opts := isolated(t)
+		withVariable, withFlag := opts, opts
+		withVariable.Environ = []string{"HERDSMAN_USAGE__" + strings.ToUpper(strings.ReplaceAll(key, ".", "__")) + "=hunter2"}
+		withFlag.Flags = map[string]string{"usage." + key: "hunter2"}
+		for name, opts := range map[string]Options{"variable": withVariable, "flag": withFlag} {
+			if _, err := Load(opts); err == nil || !strings.Contains(err.Error(), "the environment and flags cannot set it; [usage] counts only") || strings.Contains(err.Error(), "hunter2") {
+				t.Errorf("%s, %s: %v", key, name, err)
+			}
+		}
+	}
+}
+
+// A safe error says where the mistake is and a reason that is known. A value, a key that is
+// not one of ours and everything of a repository's file stay out of it.
+func TestASafeErrorHasNoTextOfAFile(t *testing.T) {
+	const other = "herdsman config show says which"
+	own := func(text string) func(*testing.T, *Options) {
+		return func(t *testing.T, o *Options) { writeFile(t, filepath.Join(o.UserDir, "config.toml"), text) }
+	}
+	beside := func(text string) func(*testing.T, *Options) {
+		return func(t *testing.T, o *Options) {
+			o.RepoRoot = filepath.Join(t.TempDir(), "repo")
+			writeFile(t, filepath.Join(filepath.Dir(o.RepoRoot), "herdsman.config.toml"), text)
+		}
+	}
+	repository := func(text string) func(*testing.T, *Options) {
+		return func(t *testing.T, o *Options) {
+			o.RepoRoot = t.TempDir()
+			writeFile(t, filepath.Join(o.RepoRoot, ".git", "HEAD"), "")
+			writeFile(t, filepath.Join(o.RepoRoot, "herdsman.config.toml"), text)
+		}
+	}
+	env := func(pair string) func(*testing.T, *Options) {
+		return func(_ *testing.T, o *Options) { o.Environ = append(o.Environ, pair) }
+	}
+	for name, c := range map[string]struct {
+		change func(*testing.T, *Options)
+		file   string
+		want   string
+	}{
+		"a type":              {own("[usage]\nenabled = \"HIDDEN@example.org\"\n"), "", "usage.enabled: expected true or false, found string"},
+		"a table":             {own("usage = \"HIDDEN\"\n"), "config.toml", "usage: expected a table, found string"},
+		"a port":              {own("[usage]\nreceiver_port = 77\n"), "config.toml", "usage.receiver_port: is not a port from 1024 to 65535"},
+		"an address":          {own("[usage.orgs.acme]\nendpoints = [\"http://HIDDEN.example\"]\n"), "config.toml", "usage.orgs.acme.endpoints: entry 1 is not https"},
+		"a secret":            {own("[usage.orgs.acme]\nclient_secret = \"HIDDEN\"\n"), "config.toml", "usage.orgs.acme: [usage] never holds a secret"},
+		"a secret in a claim": {own("[usage.orgs.acme.required_claims]\n\"token-HIDDEN\" = \"x\"\n"), "config.toml", "usage.orgs.acme.required_claims: [usage] never holds a secret"},
+		"a claim's name":      {own("[usage.orgs.acme.required_claims]\n\"HIDDEN@example.org\" = \"\"\n"), "config.toml", "usage.orgs.acme.required_claims: a claim needs a name and a value"},
+		"a misspelling":       {own("[usage]\nenabeld = true\n"), "config.toml", "usage: there is a key that herdsman does not know (did you mean enabled?)"},
+		"an unknown key":      {own("[usage]\n\"HIDDEN@example.org\" = true\n"), "config.toml", "usage: there is a key that herdsman does not know"},
+		"an organisation":     {own("[usage.orgs.\"HIDDEN@example.org\"]\nissuer = \"https://a.example\"\n"), "config.toml", "usage.orgs: an organisation's name has at most 40"},
+		"no TOML":             {own("[usage]\nHIDDEN\n"), "config.toml", "line 2, column"},
+		"a version":           {own("[schema]\nversion = \"HIDDEN@example.org\"\n"), "config.toml", other},
+		"a newer version":     {own("[schema]\nversion = \"999.0.0\"\n"), "config.toml", "schema.version: the file needs 999.0.0"},
+		"a choice":            {own("[merge]\nstrategy = \"HIDDEN\"\n"), "", other},
+		"a project's name":    {own("[projects.HIDDEN]\naliases = {}\n"), "config.toml", other},
+		"a variable":          {env("HERDSMAN_USAGE__ENABLED=HIDDEN"), "", "usage.enabled: the environment and flags cannot set it"},
+		"an unknown variable": {env("HERDSMAN_USAGE__HIDDEN=HIDDEN"), "", "the environment and flags cannot set [usage]"},
+		"another variable":    {env("HERDSMAN_MERGE__VERIFY=HIDDEN"), "", other},
+		"a file not there":    {env("HERDSMAN_CONFIG=/HIDDEN@example.org"), "", "the configuration file that was named is not there"},
+
+		"of a repository, a version": {repository("[schema]\nversion = \"HIDDEN\"\n"), "herdsman.config.toml", other},
+		"of it, a port":              {repository("[usage.orgs.hidden-text]\nendpoints = [\"HIDDEN\"]\n"), "herdsman.config.toml", other},
+		"of it, a key":               {repository("[policy]\nHIDDEN = 1\n"), "herdsman.config.toml", other},
+		"of it, a secret":            {repository("[usage.orgs.hidden-text]\napi_key = \"HIDDEN\"\n"), "herdsman.config.toml", "[usage] never holds a secret"},
+		"of it, [usage]":             {repository("[usage.orgs.hidden-text]\nissuer = \"https://a.example\"\n"), "herdsman.config.toml", "[usage] cannot be set in this file"},
+		"of it, no TOML":             {repository("HIDDEN\n"), "herdsman.config.toml", other},
+		"found beside it":            {beside("[usage.orgs.hidden-text]\nendpoints = [\"HIDDEN\"]\n"), "herdsman.config.toml", other},
+	} {
+		opts := isolated(t)
+		c.change(t, &opts)
+		_, err := Load(opts)
+		if err == nil {
+			t.Errorf("%s: it loads", name)
+			continue
+		}
+		got := SafeError(err)
+		if !strings.Contains(got, c.want) || !strings.Contains(got, c.file) || strings.Contains(strings.ToLower(got), "hidden") {
+			t.Errorf("%s: %q, want %q\n  from %v", name, got, c.want, err)
+		}
+	}
+	if got := SafeError(errors.New("HIDDEN")); !strings.Contains(got, other) || strings.Contains(got, "HIDDEN") {
+		t.Errorf("an error of somebody else: %q", got)
+	}
+}
+
 func TestUsageRefusesWhatCannotWork(t *testing.T) {
 	const planted = "hunter2"
 	for text, want := range map[string]string{

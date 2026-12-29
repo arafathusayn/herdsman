@@ -88,7 +88,7 @@ func TestUsageDoctorReadsTheSettings(t *testing.T) {
 	broken := func(name string, err error) *checks.SettingsError {
 		t.Helper()
 		out, ok := errors.AsType[*checks.SettingsError](err)
-		if !ok || strings.Contains(err.Error(), "hunter2") {
+		if !ok || out.Why == "" || strings.Contains(err.Error()+out.Why, "hunter2") {
 			t.Fatalf("%s: %v", name, err)
 		}
 		return out
@@ -101,13 +101,20 @@ func TestUsageDoctorReadsTheSettings(t *testing.T) {
 	if e := broken("not valid", err); e.Secret || e.Path != path {
 		t.Errorf("%+v", e)
 	}
-	_, _, err = read(whole, func(o *config.Options) { o.Environ = append(o.Environ, "HERDSMAN_USAGE__ENABLED=false") })
+	_, _, err = read(whole, func(o *config.Options) { o.Environ = append(o.Environ, "HERDSMAN_USAGE__ENABLED=hunter2") })
 	if e := broken("the environment", err); !slices.Equal(e.Variables, []string{"HERDSMAN_USAGE__ENABLED"}) {
 		t.Errorf("%+v", e)
 	}
+	// Such a name can be anybody's text, and a shell cannot unset each of them.
+	for _, pair := range []string{"HERDSMAN_USAGE__ORGS__acme__REQUIRED_CLAIMS__hunter2@example.org=email", "HERDSMAN_USAGE__hunter2=1", "HERDSMAN_USAGE__RECEIVER-PORT=1"} {
+		_, _, err = read(whole, func(o *config.Options) { o.Environ = append(o.Environ, pair) })
+		if e := broken(pair, err); !e.Unnamed || len(e.Variables) != 0 {
+			t.Errorf("%s: %+v", pair, e)
+		}
+	}
 	repo := t.TempDir()
 	inside := filepath.Join(repo, "herdsman.config.toml")
-	for _, text := range []string{"[usage]\nenabled = true\n", "[branch]\nhunter2\n"} {
+	for _, text := range []string{"[usage]\nenabled = true\n", "[branch]\nhunter2\n", "[schema]\nversion = \"hunter2\"\n", "[policy]\nhunter2 = 1\n"} {
 		if err := errors.Join(os.MkdirAll(filepath.Join(repo, ".git"), 0o700), os.WriteFile(inside, []byte(text), 0o600)); err != nil {
 			t.Fatal(err)
 		}
