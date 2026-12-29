@@ -12,6 +12,8 @@ The daemon alone has the session of a person at a Cloud, and no other program ge
 
 **An answer belongs to the sign-in that asked.** When the person signs out while a call runs, the call stops, and its answer goes to nobody. It is not sent again, because somebody else can be signed in by then. For an order, the command then says that the end is not known.
 
+**A command belongs to one sign-in.** Each answer of the daemon has a name of its sign-in in the header `Herdsman-Cloud-Sign-In`, and the client in `sdk/client` repeats the first one in every later call. When another sign-in counts by then, the daemon refuses and sends nothing, so an order never goes out as somebody other than the person who looked up whom it is about. A change without a name is refused too. The name is made from the random id in the daemon's note, which itself stays inside, because it is a part of the name of an item in the keychain. It is in a header because the messages are the Cloud's, and no command has to think of it.
+
 **The Cloud decides on rights.** The daemon passes on what it is asked and checks no role. It refuses browsers, and it refuses everything when it only reads, as for the sign-in. Agents get no tool for these calls.
 
 **Codes go through, words do not.** The daemon keeps the code of the Cloud's error and the time to wait. The text is ours, because a Cloud or a proxy could write anything into theirs.

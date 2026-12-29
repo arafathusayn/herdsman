@@ -285,7 +285,11 @@ func everyRepository(ctx context.Context, d projectDesk) ([]*cloudv1beta1.Reposi
 	})
 }
 
-func createProject(_ context.Context, d projectDesk, words []string) (projectOrder, error) {
+func createProject(ctx context.Context, d projectDesk, words []string) (projectOrder, error) {
+	// A change is for the sign-in of an earlier answer, and here is no other call before it.
+	if _, err := d.at.Projects.ListProjects(ctx, &cloudv1beta1.ListProjectsRequest{PageSize: 1}); err != nil {
+		return projectOrder{}, err
+	}
 	var made *cloudv1beta1.Project
 	return projectOrder{
 		again: words,

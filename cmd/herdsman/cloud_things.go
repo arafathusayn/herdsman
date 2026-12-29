@@ -130,10 +130,12 @@ func (d cloudDoor) order(ctx context.Context, send func(context.Context) (*cloud
 			return false, err // It never went out.
 		}
 		// An order can take away the rights or the sign-in of whoever gave it. When its answer
-		// is lost, the next try is refused, here or in the daemon, which tries again too.
+		// is lost, the next try is refused, here or in the daemon, which tries again too. The
+		// daemon also refuses a try, without a code, when another sign-in counts by then.
 		code := cloudCode(err)
-		lost := code == "not_signed_in" || code == "denied" && try > 1
-		if refusedByCloud(err) && !lost {
+		refused := refusedByCloud(err)
+		lost := code == "not_signed_in" || try > 1 && refused && (code == "denied" || code == "")
+		if refused && !lost {
 			return false, err
 		}
 		if lost || try == orderTries || ctx.Err() != nil {

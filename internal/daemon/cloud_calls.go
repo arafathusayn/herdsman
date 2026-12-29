@@ -2,9 +2,11 @@ package daemon
 
 import (
 	"context"
+	"net/http"
 
 	"github.com/arafathusayn/herdsman/internal/cloudlink"
 	cloudv1beta1 "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1"
+	daemonv1beta1 "github.com/arafathusayn/herdsman/sdk/daemon/v1beta1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
 	"google.golang.org/protobuf/proto"
 )
@@ -39,7 +41,14 @@ func (d *Daemon) cloudCalls() []rpc.Procedure {
 	}
 }
 
+// signInHeaders carries the name of the sign-in in and out of a call.
+type signInHeaders struct{ in, out http.Header }
+
+type signInKey struct{}
+
 // passOn serves one call. Who may not use the sign-in may not use what it opens either.
+// The name of the sign-in goes in and out with every call, so no command has to ask itself
+// whether it still speaks for the same person.
 func passOn[Service, Req, Res any, PReq interface {
 	*Req
 	proto.Message
@@ -47,10 +56,20 @@ func passOn[Service, Req, Res any, PReq interface {
 	*Res
 	proto.Message
 }](d *Daemon, service, method string, of func(cloudlink.Services) Service, call func(Service, context.Context, PReq) (PRes, error)) rpc.Procedure {
-	return rpc.Unary(service, method, func(ctx context.Context, req PReq) (PRes, error) {
+	p := rpc.Unary(service, method, func(ctx context.Context, req PReq) (PRes, error) {
 		if err := (cloudLinkRPC{d}).refused(ctx); err != nil {
 			return nil, err
 		}
-		return cloudlink.Ask(ctx, d.cloud, of, call, req)
+		h, _ := ctx.Value(signInKey{}).(signInHeaders)
+		res, as, err := cloudlink.Ask(ctx, d.cloud, h.in.Get(daemonv1beta1.HeaderCloudSignIn), of, call, req)
+		if as != "" {
+			h.out.Set(daemonv1beta1.HeaderCloudSignIn, as)
+		}
+		return res, err
 	})
+	serve := p.Handler
+	p.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serve.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), signInKey{}, signInHeaders{r.Header, w.Header()})))
+	})
+	return p
 }

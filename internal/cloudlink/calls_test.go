@@ -83,14 +83,14 @@ func (w peopleWire) RoundTrip(req *http.Request) (res *http.Response, err error)
 // answer, and the order is not given again as the other person.
 func TestAnAnswerBelongsToTheSignInThatAsked(t *testing.T) {
 	ofPeople := func(s Services) cloudv1beta1.PeopleService { return s.People }
-	calls := map[string]func(context.Context, *Link) (bool, error){
-		"ListPeople": func(ctx context.Context, l *Link) (bool, error) {
-			got, err := Ask(ctx, l, ofPeople, cloudv1beta1.PeopleService.ListPeople, &cloudv1beta1.ListPeopleRequest{PageSize: 9})
-			return got != nil, err
+	calls := map[string]func(context.Context, *Link, string) (bool, string, error){
+		"ListPeople": func(ctx context.Context, l *Link, name string) (bool, string, error) {
+			got, as, err := Ask(ctx, l, name, ofPeople, cloudv1beta1.PeopleService.ListPeople, &cloudv1beta1.ListPeopleRequest{PageSize: 9})
+			return got != nil, as, err
 		},
-		"EndAccess": func(ctx context.Context, l *Link) (bool, error) {
-			got, err := Ask(ctx, l, ofPeople, cloudv1beta1.PeopleService.EndAccess, &cloudv1beta1.EndAccessRequest{OperationId: "op_1", PersonId: "person-x"})
-			return got != nil, err
+		"EndAccess": func(ctx context.Context, l *Link, name string) (bool, string, error) {
+			got, as, err := Ask(ctx, l, name, ofPeople, cloudv1beta1.PeopleService.EndAccess, &cloudv1beta1.EndAccessRequest{OperationId: "op_1", PersonId: "person-x"})
+			return got != nil, as, err
 		},
 	}
 	for method, ask := range calls {
@@ -105,9 +105,13 @@ func TestAnAnswerBelongsToTheSignInThatAsked(t *testing.T) {
 						s.fatal("%v", got.err)
 					}
 					// Without anybody in between it gets its answer, which also shows the points.
+					_, name, err := calls["ListPeople"](t.Context(), s.link, "")
+					if err != nil || name == "" || strings.Contains(name, s.paper.note.Login) {
+						s.fatal("the sign-in is called %q, %v", name, err)
+					}
 					s.points = nil
-					if got, err := ask(t.Context(), s.link); err != nil || !got {
-						s.fatal("%t, %v", got, err)
+					if got, as, err := ask(t.Context(), s.link, name); err != nil || !got || as != name {
+						s.fatal("%t, %q, %v", got, as, err)
 					}
 					s.target = len(s.points) + slices.Index(s.points, point+method)
 					heard := len(people.Heard)
@@ -117,8 +121,8 @@ func TestAnAnswerBelongsToTheSignInThatAsked(t *testing.T) {
 					}
 					answers := make(chan answer, 1)
 					go func() {
-						got, err := ask(t.Context(), s.link)
-						answers <- answer{got, err}
+						got, as, err := ask(t.Context(), s.link, name)
+						answers <- answer{got || as != "", err}
 					}()
 					<-s.reached
 					began := time.Now()
@@ -155,7 +159,7 @@ func TestACallIsNotRepeatedAsSomebodyElse(t *testing.T) {
 		s := setting(t, "bob takes over", "a question")
 		defer func() { s.link.Close() }()
 		calls := 0
-		got, err := Ask(t.Context(), s.link, func(Services) *stage { return s }, func(s *stage, _ context.Context, asked string) (string, error) {
+		got, as, err := Ask(t.Context(), s.link, "", func(Services) *stage { return s }, func(s *stage, _ context.Context, asked string) (string, error) {
 			if calls++; calls == 1 {
 				if out, in := signsOut.run(t.Context(), s, s.link), signsIn(bob).run(t.Context(), s, s.link); out.err != nil || in.err != nil {
 					s.fatal("%v, %v", out.err, in.err)
@@ -163,8 +167,55 @@ func TestACallIsNotRepeatedAsSomebodyElse(t *testing.T) {
 			}
 			return "for " + asked, nil
 		}, ann)
-		if got != "" || cloud.CodeOf(err) != cloud.NotSignedIn || calls != 1 {
+		if got != "" || as != "" || cloud.CodeOf(err) != cloud.NotSignedIn || calls != 1 {
 			s.fatal("%q, %v after %d calls", got, err, calls)
+		}
+	})
+}
+
+// Who names a sign-in gets no answer of another one, and an order names one.
+func TestACallNamesItsSignIn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := setting(t, "names", "a question")
+		defer func() { s.link.Close() }()
+		sent := 0
+		ask := func(name string, req any) (string, error) {
+			_, as, err := Ask(t.Context(), s.link, name, func(Services) int { return 0 }, func(int, context.Context, any) (any, error) { sent++; return nil, nil }, req)
+			return as, err
+		}
+		read, order := &cloudv1beta1.ListPeopleRequest{}, &cloudv1beta1.EndAccessRequest{}
+		refused := func(what, name string, req any, wantAs string) {
+			t.Helper()
+			before := sent
+			as, err := ask(name, req)
+			failure, ok := errors.AsType[*rpc.Error](err)
+			if !ok || failure.Code != rpc.FailedPrecondition || cloud.CodeOf(err) != "" || as != wantAs || sent != before {
+				s.fatal("%s: %q, %v, sent %d", what, as, err, sent-before)
+			}
+		}
+		anns, err := ask("", read)
+		if err != nil {
+			s.fatal("%v", err)
+		}
+		refused("an order without a name", "", order, anns)
+		refused("a wrong name", "x", read, "")
+		if as, err := ask(anns, order); err != nil || as != anns {
+			s.fatal("%q, %v", as, err)
+		}
+		s.restart()
+		if as, err := ask(anns, order); err != nil || as != anns {
+			s.fatal("after a restart of the daemon: %q, %v", as, err)
+		}
+		if got := signsOut.run(t.Context(), s, s.link); got.err != nil {
+			s.fatal("%v", got.err)
+		}
+		refused("after the sign-out", anns, order, "")
+		if got := signsIn(ann).run(t.Context(), s, s.link); got.err != nil {
+			s.fatal("%v", got.err)
+		}
+		refused("the same person anew", anns, order, "")
+		if as, err := ask("", read); err != nil || as == anns {
+			s.fatal("%q, %v", as, err)
 		}
 	})
 }
