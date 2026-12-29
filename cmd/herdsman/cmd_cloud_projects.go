@@ -488,7 +488,7 @@ func addRepository(_ context.Context, d projectDesk, words []string) (projectOrd
 func removeRepository(ctx context.Context, d projectDesk, words []string) (projectOrder, error) {
 	id, exactly := strings.CutPrefix(words[0], exactID)
 	address, bad := client.CloudRepository(words[0])
-	if !client.IsCloudID(id) && (exactly || bad != nil) {
+	if !client.IsCloudID(id) && bad != nil {
 		// It can have a password in it, so nothing here repeats it.
 		return projectOrder{}, errors.New("this is neither the address of a repository nor an id, so nothing was done")
 	}

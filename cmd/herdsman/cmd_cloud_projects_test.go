@@ -278,7 +278,8 @@ func TestWhatIsNeitherAnAddressNorAnID(t *testing.T) {
 // A name that is also the id of something else picks neither.
 func TestANameThatIsAnotherOnesID(t *testing.T) {
 	k := newProjectsDesk(t)
-	k.projects.Repositories["project-1"] = append(k.projects.Repositories["project-1"], &cloudv1beta1.Repository{Id: "git.example.org/team/api", Address: "h.example/other"})
+	k.projects.Repositories["project-1"] = append(k.projects.Repositories["project-1"], &cloudv1beta1.Repository{Id: "git.example.org/team/api", Address: "h.example/other"},
+		&cloudv1beta1.Repository{Id: "repository-odd", Address: "id:repository-api"})
 	twice := []string{"2 projects are called project-2", "id:project-2 for Web's (project-2)", "id:project-3 for project-2 (project-3)"}
 	k.give(1, twice, "members", "add", bobID, "--project", "project-2")
 	k.give(1, twice, "members", "--project", "project-2")
@@ -289,6 +290,8 @@ func TestANameThatIsAnotherOnesID(t *testing.T) {
 	k.did("AddMember project-3 " + bobID)
 	k.give(0, nil, "repositories", "remove", "id:git.example.org/team/api", "--project", "id:project-1")
 	k.did("RemoveRepository project-1 git.example.org/team/api")
+	k.give(0, nil, "repositories", "remove", "id:repository-api", "--project", "id:project-1")
+	k.did("RemoveRepository project-1 repository-api")
 }
 
 // A new name is the one that came back, not the one that was asked for.
