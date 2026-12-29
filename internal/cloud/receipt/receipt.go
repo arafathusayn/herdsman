@@ -55,7 +55,8 @@ type Request struct {
 	Person   string `json:"person"`
 	Computer string `json:"computer"`
 	ID       string `json:"id"`
-	// Digest is the SHA-256 of all that was asked for.
+	// Digest is that of all that was asked for, made with a key. So a receipt does not help
+	// to guess a text that somebody sent. Only the store has the key, and makes it.
 	Digest []byte `json:"digest"`
 }
 

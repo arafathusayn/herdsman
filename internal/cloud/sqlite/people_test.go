@@ -23,7 +23,6 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/adapter/peoplechange"
 	"github.com/arafathusayn/herdsman/internal/cloud/change"
 	"github.com/arafathusayn/herdsman/internal/cloud/graph"
-	"github.com/arafathusayn/herdsman/internal/cloud/operation"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
 	"github.com/arafathusayn/herdsman/internal/cloud/people/peopletest"
 	"github.com/arafathusayn/herdsman/internal/cloud/receipt"
@@ -495,6 +494,8 @@ func TestTheReceiptsAreEnoughToDoItAgain(t *testing.T) {
 	must(t, site.s.Read(t.Context(), func(v View) (err error) { rs, err = v.receipts("WHERE number > 1 ORDER BY number"); return err }))
 	copied := newSignIns(t)
 	copied.reopen()
+	// A restored copy is the same installation, so it has the same keys.
+	copied.s.personKey, copied.s.requestKey = site.s.personKey, site.s.requestKey
 	must(t, copied.s.write(t.Context(), true, func(tx changeTx) error {
 		all := map[string]change.Action{}
 		for _, a := range peoplechange.Actions() {
@@ -505,7 +506,7 @@ func TestTheReceiptsAreEnoughToDoItAgain(t *testing.T) {
 			if err := all[c.Action].Apply(peopleTx{tx}, &c); err != nil {
 				return fmt.Errorf("%s: %w", c.Action, err)
 			}
-			if err := tx.KeepOperation(operation.Operation(*c.Request), []string{fmt.Sprint(r.Number)}); err != nil {
+			if err := tx.keepRequest(*c.Request, []string{fmt.Sprint(r.Number)}); err != nil {
 				return err
 			}
 		}
@@ -524,6 +525,7 @@ func TestTheReceiptsAreEnoughToDoItAgain(t *testing.T) {
 	// An order whose answer was lost, and that comes again after the restore, does nothing.
 	order := people.Order{Actor: "admin", Computer: peopletest.Computer, ID: "order-5", Rule: "test", Allowed: func(context.Context) error { return nil }}
 	again := copied.world(t)
+	copied.s.personKey, copied.s.requestKey = site.s.personKey, site.s.requestKey
 	if done, err := again.Service.TakeBack(t.Context(), order, ids["bob"]); err != nil || !done.Repeated {
 		t.Errorf("%+v, %v", done, err)
 	}
@@ -864,7 +866,14 @@ func TestAFileFromBeforeThePeople(t *testing.T) {
 	if ann != "person_LnEKjU0Nic-mc928Txqr_A" {
 		t.Errorf("ann is %s now", ann)
 	}
-	w.OK(w.Remove(t.Context(), ann))
+	order := w.Order()
+	_, err = w.Service.Remove(t.Context(), order, ann)
+	w.OK(err)
+	// The same holds for the digest: with another one, a request that comes again after a
+	// restore is refused.
+	if got := site.list("SELECT lower(hex(digest)) FROM operation WHERE id = ?", order.ID); !slices.Equal(got, []string{"a4d231a70590553ed3f2db4edca8ebb5075ab5cbbaf1e53a572745fcc457c2a0"}) {
+		t.Errorf("the digest is %q now", got)
+	}
 }
 
 // Somebody who came after a backup is the same person in the restored copy, with whatever

@@ -1,6 +1,9 @@
 package sqlite
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -237,6 +240,10 @@ func (t changeTx) Note(e audit.Entry) error {
 // AddReceipt implements change.Tx.
 func (t changeTx) AddReceipt(c receipt.Change) (receipt.Receipt, error) {
 	c.At = t.at
+	if c.Request != nil {
+		r := t.s.keyed(operation.Operation(*c.Request))
+		c.Request = &r
+	}
 	last, err := t.last()
 	if err != nil {
 		return receipt.Receipt{}, err
@@ -265,11 +272,33 @@ func (t Tx) Operation(o operation.Operation) (digest []byte, results []string, e
 	if err != nil || !found {
 		return nil, nil, err
 	}
+	if hmac.Equal(digest, t.s.keyed(o).Digest) {
+		digest = o.Digest
+	}
 	return digest, results, json.Unmarshal([]byte(list), &results)
 }
 
 // KeepOperation implements operation.Log.
 func (t Tx) KeepOperation(o operation.Operation, results []string) error {
+	return t.keepRequest(t.s.keyed(o), results)
+}
+
+// keyed is o as it is stored, in the table and in a receipt. The digest that it came with
+// would tell whoever has a copy of the two whether they guessed a text right. This one tells
+// it only to whoever has the key too, and nobody sees that two requests were alike.
+func (s *Store) keyed(o operation.Operation) receipt.Request {
+	h := hmac.New(sha256.New, s.requestKey)
+	for _, part := range [][]byte{[]byte(o.Person), []byte(o.Computer), []byte(o.ID), o.Digest} {
+		h.Write(binary.BigEndian.AppendUint64(nil, uint64(len(part))))
+		h.Write(part)
+	}
+	r := receipt.Request(o)
+	r.Digest = h.Sum(nil)
+	return r
+}
+
+// keepRequest stores a request with the digest that its receipt has.
+func (t Tx) keepRequest(o receipt.Request, results []string) error {
 	list, err := json.Marshal(results)
 	if err != nil {
 		return err

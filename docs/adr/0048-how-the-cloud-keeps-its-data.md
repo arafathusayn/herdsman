@@ -20,7 +20,7 @@ Herdsman Cloud decides who may see what. A restriction has to hold when the disk
 
 **Receipts.** Each change of rights, removal and purge is one transaction with its audit entry, its operation id and a numbered receipt. A receipt holds ids only, and a MAC over itself and the one before it. An ordinary write has no way to change links or to purge. The first receipt is made at init, so another key for the MAC is refused from then on. An action works from nothing but the content of its receipt, so that the receipt is enough to do it again.
 
-A receipt also has the request that asked for the change: who sent it, from which computer, its id, and the digest of the whole request. A copy that does the change again keeps that too. So a request whose answer was lost, and that comes again after a restore, changes nothing. Each receipt has the version of its form, under the MAC. A program refuses a version that is newer than itself, and checks every older one.
+A receipt also has the request that asked for the change: who sent it, from which computer, its id, and a digest of the whole request. The digest needs a key, which comes from the key for the receipts and the id of the installation. The store makes it for its own table and for the receipt, and no domain can write another one. A copy that does the change again keeps that too. So a request whose answer was lost, and that comes again after a restore, changes nothing. Each receipt has the version of its form, under the MAC. A program refuses a version that is newer than itself, and checks every older one.
 
 **No archive yet.** The receipts stay in the same file. They are numbered without a gap from the first one on, so that an archive outside can be added later and begin at number 1. The epoch is there for a later restore: it changes then, and what was issued before does not count any more. Nothing else is prepared.
 
@@ -32,7 +32,7 @@ A receipt also has the request that asked for the change: who sent it, from whic
 
 ## Consequences
 
-A receipt cannot be changed, so a purge leaves in it the id of the person, their issuer and subject where the change needs them, and the random label of their computer. A digest does not show a request, but whoever has the receipts and guesses the whole request can see that the guess was right. Receipts are for whoever runs the installation, and for nobody else.
+A receipt cannot be changed. So this stays in the receipts after a purge: the id of the person, their issuer and subject where the change needs them, the label that their computer made at random, the ids of their requests and the digests of these, and when each change was. No email, no name and no title is there. A request can have had such a text, but without the key nobody can see from its digest whether they guessed it. The table of requests keeps the same as the receipts.
 
 Two processes cannot share the work, and a second one waits or gives up.
 

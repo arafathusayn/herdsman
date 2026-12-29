@@ -37,7 +37,8 @@ func (o Operation) check() error {
 
 // Log keeps operations in the transaction that does them.
 type Log interface {
-	// Operation returns the digest and the results of o, and no digest for a new one.
+	// Operation returns the results of o, and no digest for a new one. The digest is that of
+	// o when the request is the same, and another one when it is not.
 	Operation(o Operation) (digest []byte, results []string, err error)
 	KeepOperation(o Operation, results []string) error
 }

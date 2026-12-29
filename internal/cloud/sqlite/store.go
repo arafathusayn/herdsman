@@ -116,6 +116,7 @@ type Store struct {
 	installation string
 	receiptKey   []byte
 	personKey    []byte // for the ids of people
+	requestKey   []byte // for the digests of requests
 	kinds        graph.Kinds
 	actions      change.Actions
 	clock        Clock
@@ -239,8 +240,10 @@ func Open(ctx context.Context, path string, o Options) (_ *Store, err error) {
 	}
 	// Whoever restores this installation has the key for its receipts. So no other key has to
 	// be kept, and none can be lost.
-	if s.personKey, err = hkdf.Key(sha256.New, s.receiptKey, []byte(s.installation), "herdsman cloud: ids of people", sha256.Size); err != nil {
-		return nil, err
+	for purpose, key := range map[string]*[]byte{"ids of people": &s.personKey, "digests of requests": &s.requestKey} {
+		if *key, err = hkdf.Key(sha256.New, s.receiptKey, []byte(s.installation), "herdsman cloud: "+purpose, sha256.Size); err != nil {
+			return nil, err
+		}
 	}
 	if err := f.hasData(); err != nil {
 		return nil, err
