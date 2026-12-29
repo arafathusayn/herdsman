@@ -31,7 +31,9 @@ service CloudLinkService {
   rpc FinishLogin(FinishLoginRequest) returns (FinishLoginResponse);
   // CancelLogin stops a sign-in that nobody finishes.
   rpc CancelLogin(CancelLoginRequest) returns (CancelLoginResponse);
-  // WhoAmI says who is signed in, where, and until when. It asks the Cloud.
+  // WhoAmI says who is signed in, where, and until when. It asks the Cloud. Its answer has
+  // the header Herdsman-Cloud-Sign-In as those of the Cloud's own services have it, and a
+  // call with the name of another sign-in is refused.
   rpc WhoAmI(WhoAmIRequest) returns (WhoAmIResponse);
   // Logout signs out whoever is signed in when it is called, deletes the session on this
   // computer and tells the Cloud. It succeeds when nobody is signed in. When the Cloud
@@ -115,6 +117,14 @@ message CloudLink {
   // Why the Cloud could not be asked, in the daemon's own words. Then the rest is what the
   // daemon knows. When nobody is signed in, it says that a sign-out is not finished.
   string unconfirmed = 5;
+  // The Cloud's id of the person. It stays when their email changes, so only this tells
+  // whether two are the same. It is empty when nobody signed in.
+  string person_id = 6;
+  // Stands for the Cloud, the person and this computer together. An operation_id belongs to
+  // these three, so whoever gives an order again compares it first. It is the same after
+  // another sign-in of the same person here, and tells none of the three. It is empty when
+  // nobody signed in.
+  string orders_of = 7;
 }
 
 enum CloudLinkState {

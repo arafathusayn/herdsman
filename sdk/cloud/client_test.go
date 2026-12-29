@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -190,7 +191,7 @@ func (s *server) CreateProject(_ context.Context, req *cloudv1beta1.CreateProjec
 		s.operations = map[string]int{}
 	}
 	s.operations[req.GetOperationId()]++
-	return &cloudv1beta1.CreateProjectResponse{Project: &cloudv1beta1.Project{Name: req.GetName()}}, nil
+	return &cloudv1beta1.CreateProjectResponse{Project: &cloudv1beta1.Project{Id: "p1", Name: cmp.Or(req.GetName(), "n")}, Change: &cloudv1beta1.Change{}}, nil
 }
 
 // chain is a keychain.
@@ -1140,7 +1141,7 @@ func TestCanonicalRepository(t *testing.T) {
 		"https://git.example.org/it's(1)!/%C3%89":          "git.example.org/it%27s%281%29%21/%c3%89",
 		"https://git.example.org/%41-_.~$&+,:;=@/b":        "git.example.org/a-_.~$&+,:;=@/b",
 		"https://git.example.org/*":                        "git.example.org/%2a",
-		"git@git.example.org:a?b#c":                        "git.example.org/a%3fb%23c",
+		"git@git.example.org:a?b#c":                        "",
 		"https://git.example.org/a%2Fb":                    "",
 		"https://git.example.org/\u00e9/a%2Fb":             "",
 		"https://git.example.org/a b/c%2fd":                "",
@@ -1155,6 +1156,10 @@ func TestCanonicalRepository(t *testing.T) {
 		"/home/ann/api":                                    "",
 		"../api":                                           "",
 		"file:///home/ann/api":                             "",
+		"work:team/api":                                    "",
+		"git@work:team/api":                                "work/team/api",
+		"ssh://git@git.example.org:2222/a@b/api":           "",
+		"https://git.example.org/a@b/api":                  "git.example.org/a@b/api",
 		"C:/work/api":                                      "",
 		"github.com/example/api":                           "",
 		"https://github.com":                               "",
@@ -1259,6 +1264,28 @@ func TestTheReadmeHasEveryCode(t *testing.T) {
 	}
 }
 
+// A name, a password or a token that stands before the host never comes out, however the
+// address is mistyped, and no error repeats it.
+func TestARepositoryKeepsNoSecret(t *testing.T) {
+	const secret = "planted"
+	for _, remote := range []string{
+		"SECRET@h.example/a/b", "u:SECRET@h.example/a/b", "u:SECRET@h.example:a/b", "x-access-token:SECRET@h.example/a/b.git",
+		"https:/SECRET@h.example/a/b", "https:/u:SECRET@h.example/a/b", "https:u:SECRET@h.example/a/b", "https:SECRET@h.example/a/b",
+		"http:/u:SECRET@h.example/a", "ssh:/u:SECRET@h.example/a", "git:/u:SECRET@h.example/a", "HTTPS:/u:SECRET@h.example/a",
+		"u:x/SECRET@h.example/a", "u:SECRET/x@h.example/a", "me@corp.example:SECRET@h.example/a/b", "me@corp.example:x/SECRET@h.example/a",
+		"https://u:1/SECRET@h.example/a", "https://u/SECRET@h.example/a", "https://u:x@y/SECRET@h.example/a", "https://u.v:1/SECRET@h.example/a",
+		"https://u:SECRET@h.example/a", "https://SECRET@h.example/a", "ssh://u:SECRET@h.example:22/a", "https://u:x%40SECRET@h.example/a",
+		"https://u/SECRET%40h.example/a", "https:\\\\u:SECRET@h.example\\a", "//u:SECRET@h.example/a", "https:///u:SECRET@h.example/a",
+		" https://u:SECRET@h.example/a", "https//u:SECRET@h.example/a", "https:/SECRET/a", "git@u:SECRET@h.example/a",
+		"https://u:SECRET@h.example/a?token=SECRET", "https://h.example/a?access_token=SECRET", "https://h.example/a#SECRET", "git@h.example:a?token=SECRET", "x-access-token:SECRET", "ann:SECRET/a",
+	} {
+		got, err := CanonicalRepository(strings.ReplaceAll(remote, "SECRET", secret))
+		if strings.Contains(got, secret) || err != nil && (got != "" || strings.Contains(err.Error(), secret)) {
+			t.Errorf("%s gives %q, %v", remote, got, err)
+		}
+	}
+}
+
 func TestALongAddressOfARepository(t *testing.T) {
 	const host = "h.example/"
 	for size, good := range map[int]bool{longestRepository: true, longestRepository + 1: false} {
@@ -1272,7 +1299,7 @@ func TestALongAddressOfARepository(t *testing.T) {
 }
 
 func FuzzCanonicalRepository(f *testing.F) {
-	for _, remote := range []string{"https://ann:hush@github.com/Example/API.git", "git@git.example.org:team/100%done.git", "ssh://git@h.example:22/~a/b", "a.b:c%2fd", "a:b", "https://a/%25%32%35", "https://a/\u00e9/b%2Fc", "https://a/b c%2fd", "./x@a.b:c", "ssh://u@[::1]:2/a%2eb/"} {
+	for _, remote := range []string{"https://ann:hush@github.com/Example/API.git", "git@git.example.org:team/100%done.git", "ssh://git@h.example:22/~a/b", "a.b:c%2fd", "a:b", "https://a/%25%32%35", "https://a/\u00e9/b%2Fc", "https://a/b c%2fd", "./x@a.b:c", "ssh://u@[::1]:2/a%2eb/", "u:planted@h.example/a", "https:/u:planted@h.example/a", "me@corp.example:planted@h.example/a", "https://u:1/planted@h.example/a"} {
 		f.Add(remote)
 	}
 	f.Fuzz(func(t *testing.T, remote string) {
@@ -1285,6 +1312,15 @@ func FuzzCanonicalRepository(f *testing.F) {
 		}
 		if len(address) > longestRepository || strings.ContainsFunc(address, func(r rune) bool { return r <= ' ' || r > '~' || 'A' <= r && r <= 'Z' }) {
 			t.Errorf("%q is %q", remote, address)
+		}
+		// What stands before an "@" of the host part is a name or a secret, and stays here. A
+		// path has one only behind a whole host that Git alone can mean.
+		if _, path, _ := strings.Cut(address, "/"); strings.Contains(path, "@") {
+			_, rest, given := strings.Cut(remote, "://")
+			before, _, _ := strings.Cut(rest, "/")
+			if !given && !strings.HasPrefix(remote, "git@") || given && strings.ContainsAny(before, "@:") || !strings.Contains(address[:len(address)-len(path)], ".") {
+				t.Errorf("%q is %q", remote, address)
+			}
 		}
 		// The names in the path, taken apart before anything is decoded, are those of the
 		// address. So two remotes with different names never have one address.

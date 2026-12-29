@@ -44,10 +44,9 @@ const cloudHelp = `usage: herdsman cloud init --folder <folder> [options]
 
 Sets up and runs a server of Herdsman Cloud for one organisation. This is a
 beta: it can change between minor releases. People can sign in with Google, and
-an admin can see them, end their access and make them admins. It has projects,
-with their people and repositories, and takes usage reports. So far there is no
-command for what an admin does, only the Go SDK. Nothing else in herdsman starts
-it or needs it.
+an admin can look after them with herdsman cloud people. It has projects, with
+their people and repositories, and takes usage reports. To see usage there is no
+command so far, only the Go SDK. Nothing else in herdsman starts it or needs it.
 
   init    makes an installation in an empty folder
   serve   runs the server until it is stopped
@@ -78,7 +77,7 @@ again. It starts nothing and installs no service.
       you and be closed to everybody else. If others use it, and on a volume,
       name a new folder in it. Only people you trust may be able to replace a
       folder above it, or what a link in its path points to
-` + cloudKeyHelp + `  --address <url>
+` + cloudKeyHelp + `  --url <url>
       public address of the Cloud, like https://cloud.example.com
   --client-id <id>
       your own OAuth client at Google, of the type for desktop apps. Do not give
@@ -147,8 +146,8 @@ exit codes:
 `
 
 func init() {
-	register(withCloudLink(command{name: "cloud", summary: "Sign in to a Herdsman Cloud, or run one (beta).", help: cloudHelp,
-		subHelp: map[string]string{"init": cloudInitHelp, "serve": cloudServeHelp, "export": cloudExportHelp}, run: runCloud}))
+	register(withCloudThings(withCloudLink(command{name: "cloud", summary: "Sign in to a Herdsman Cloud, or run one (beta).", help: cloudHelp,
+		subHelp: map[string]string{"init": cloudInitHelp, "serve": cloudServeHelp, "export": cloudExportHelp}, run: runCloud})))
 }
 
 func runCloud(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -200,7 +199,7 @@ func parseCloud(fs *flag.FlagSet, args []string, folder *string, key *installati
 func cloudInit(args []string, stdin io.Reader, stdout, _ io.Writer) error {
 	fs, folder, key := cloudFlags("init")
 	var s installation.Settings
-	fs.StringVar(&s.Address, "address", "", "")
+	fs.StringVar(&s.Address, "url", "", "")
 	fs.StringVar(&s.ClientID, "client-id", "", "")
 	fs.StringVar(&s.Domain, "domain", "", "")
 	fs.StringVar(&s.FirstAdmin, "first-admin", "", "")
@@ -270,7 +269,7 @@ func completeCloud(s *installation.Settings, stdin io.Reader, stdout io.Writer, 
 		name, question string
 		value          *string
 	}{
-		{"--address", "Public address of the Cloud (https://...)", &s.Address},
+		{"--url", "Public address of the Cloud (https://...)", &s.Address},
 		{"--client-id", "Client id at Google, not its secret", &s.ClientID},
 		{"--domain", "Domain of your Google Workspace", &s.Domain},
 		{"--first-admin", "Email of the first admin", &s.FirstAdmin},

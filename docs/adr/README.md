@@ -58,3 +58,4 @@ One record per decision. `TestEveryDecisionRecordIsIndexed` keeps the set comple
 | [0053](0053-how-a-server-of-the-cloud-starts.md) | How a server of the Cloud starts, and who gets through |
 | [0054](0054-how-a-call-to-the-cloud-gets-its-answer.md) | How a call to the Cloud gets its answer |
 | [0055](0055-the-daemon-keeps-the-sign-in-at-a-cloud.md) | The daemon keeps the sign-in at a Cloud |
+| [0057](0057-calls-to-a-cloud-go-through-the-daemon.md) | Calls to a Cloud go through the daemon in the Cloud's own contract |

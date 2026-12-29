@@ -48,6 +48,7 @@ type SignInSettings struct{ Issuer, ClientID, Domain string }
 
 type session struct {
 	subject, email, nonce string
+	computer              string
 	access, renewal       string
 	used                  []string // renewal tokens of before
 	accessEnds, ends      time.Time
@@ -118,6 +119,9 @@ func (c *Cloud) Secrets() (all []string) {
 	}
 	return all
 }
+
+// PersonID is the id of whoever signs in with a subject. An id never looks like an email.
+func PersonID(subject string) string { return "person-" + strings.ReplaceAll(subject, "@", "-at-") }
 
 func secret(n int) string { return fmt.Sprintf("cloud-secret-%d-end", n) }
 
@@ -253,9 +257,9 @@ func (c *Cloud) Exchange(_ context.Context, req *cloudv1beta1.ExchangeRequest) (
 		return nil, cloud.Failure(cloud.ProofRefused, "the proof is refused", nil)
 	}
 	issued := time.Unix(proof.Issued, 0)
-	s := &session{subject: proof.Subject, email: proof.Email, nonce: proof.Nonce, issued: issued, ends: issued.Add(24 * time.Hour)}
+	s := &session{computer: req.GetComputerId(), subject: proof.Subject, email: proof.Email, nonce: proof.Nonce, issued: issued, ends: issued.Add(24 * time.Hour)}
 	c.sessions = append(c.sessions, s)
-	return &cloudv1beta1.ExchangeResponse{Tokens: c.tokens(s), Person: &cloudv1beta1.Person{Id: "person-" + s.subject, Email: s.email}}, nil
+	return &cloudv1beta1.ExchangeResponse{Tokens: c.tokens(s), Person: &cloudv1beta1.Person{Id: PersonID(s.subject), Email: s.email}}, nil
 }
 
 // use finds the session of a renewal token. A second use ends it.
@@ -308,7 +312,7 @@ func (c *Cloud) WhoAmI(ctx context.Context, _ *cloudv1beta1.WhoAmIRequest) (*clo
 	token, _ := ctx.Value(bearer{}).(string)
 	for _, s := range c.sessions {
 		if token != "" && s.access == token && !s.over && c.Now().Before(s.accessEnds) {
-			return &cloudv1beta1.WhoAmIResponse{Person: &cloudv1beta1.Person{Id: "person-" + s.subject, Email: s.email}, SessionEndsAtMs: s.ends.UnixMilli(), ServerTimeMs: c.Now().UnixMilli()}, nil
+			return &cloudv1beta1.WhoAmIResponse{Person: &cloudv1beta1.Person{Id: PersonID(s.subject), Email: s.email}, SessionEndsAtMs: s.ends.UnixMilli(), ServerTimeMs: c.Now().UnixMilli()}, nil
 		}
 	}
 	return nil, cloud.Failure(cloud.NotSignedIn, "sign in again", nil)

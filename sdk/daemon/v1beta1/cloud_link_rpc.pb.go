@@ -45,7 +45,9 @@ type CloudLinkService interface {
 	FinishLogin(context.Context, *FinishLoginRequest) (*FinishLoginResponse, error)
 	// CancelLogin stops a sign-in that nobody finishes.
 	CancelLogin(context.Context, *CancelLoginRequest) (*CancelLoginResponse, error)
-	// WhoAmI says who is signed in, where, and until when. It asks the Cloud.
+	// WhoAmI says who is signed in, where, and until when. It asks the Cloud. Its answer has
+	// the header Herdsman-Cloud-Sign-In as those of the Cloud's own services have it, and a
+	// call with the name of another sign-in is refused.
 	WhoAmI(context.Context, *WhoAmIRequest) (*WhoAmIResponse, error)
 	// Logout signs out whoever is signed in when it is called, deletes the session on this
 	// computer and tells the Cloud. It succeeds when nobody is signed in. When the Cloud

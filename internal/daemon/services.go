@@ -30,7 +30,7 @@ func (d *Daemon) rpcProcedures() []rpc.Procedure {
 	name := daemonv1.MessageServiceName
 	worktrees := newTaskRPC(d)
 	ledgers := ledgerRPC{d: d, inspect: d.cfg.Inspect}
-	return append(eventRPC.procedures(), []rpc.Procedure{
+	return append(append(eventRPC.procedures(), d.cloudCalls()...), []rpc.Procedure{
 		rpc.Unary(daemonv1.TaskServiceName, "New", worktrees.New),
 		rpc.Unary(daemonv1.TaskServiceName, "Go", worktrees.Go),
 		rpc.Unary(daemonv1.LedgerServiceName, "NewWorktree", ledgers.NewWorktree),
@@ -135,7 +135,7 @@ func (d *Daemon) rpcProcedures() []rpc.Procedure {
 		rpc.Unary(daemonv1beta1.CloudLinkServiceName, "BeginLogin", link.BeginLogin),
 		rpc.Unary(daemonv1beta1.CloudLinkServiceName, "FinishLogin", link.FinishLogin),
 		rpc.Unary(daemonv1beta1.CloudLinkServiceName, "CancelLogin", link.CancelLogin),
-		rpc.Unary(daemonv1beta1.CloudLinkServiceName, "WhoAmI", link.WhoAmI),
+		withSignIn(rpc.Unary(daemonv1beta1.CloudLinkServiceName, "WhoAmI", link.WhoAmI)),
 		rpc.Unary(daemonv1beta1.CloudLinkServiceName, "Logout", link.Logout),
 		rpc.Unary(daemonv1.UsageServiceName, "Status", reports.Status),
 		rpc.Unary(daemonv1.UsageServiceName, "Show", reports.Show),
