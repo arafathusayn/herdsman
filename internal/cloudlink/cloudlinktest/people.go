@@ -41,6 +41,11 @@ func (p *People) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		p.Cloud.ServeHTTP(w, req)
 		return
 	}
+	p.signedIn(w, req, cloudv1beta1.NewPeopleServiceHandler(p))
+}
+
+// signedIn answers only who is signed in, and one call at a time.
+func (p *People) signedIn(w http.ResponseWriter, req *http.Request, handler http.Handler) {
 	token := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -49,33 +54,49 @@ func (p *People) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		rpc.WriteError(w, cloud.Failure(cloud.NotSignedIn, "sign in again", nil))
 		return
 	}
-	cloudv1beta1.NewPeopleServiceHandler(p).ServeHTTP(w, req)
+	handler.ServeHTTP(w, req)
 }
 
 // ListPeople implements PeopleService.
 func (p *People) ListPeople(_ context.Context, req *cloudv1beta1.ListPeopleRequest) (*cloudv1beta1.ListPeopleResponse, error) {
-	from, _ := strconv.Atoi(req.GetPageToken())
+	rows, next, err := page(p, p.Everybody, req.GetPageSize(), req.GetPageToken())
+	return &cloudv1beta1.ListPeopleResponse{People: rows, NextPageToken: next}, err
+}
+
+// page cuts one page out of a list.
+func page[T proto.Message](p *People, all []T, asked int32, token string) (rows []T, next string, err error) {
+	from, _ := strconv.Atoi(token)
 	if from > 0 && p.Changing > 0 {
 		p.Changing--
-		return nil, cloud.Failure(cloud.ListChanged, "start again", nil)
+		return nil, "", cloud.Failure(cloud.ListChanged, "start again", nil)
 	}
-	size := int(req.GetPageSize())
+	size := int(asked)
 	if p.PageSize > 0 {
 		size = min(size, p.PageSize)
 	}
-	to := min(from+size, len(p.Everybody))
-	res := &cloudv1beta1.ListPeopleResponse{}
-	for _, person := range p.Everybody[from:to] {
-		res.People = append(res.People, proto.CloneOf(person))
+	to := min(from+size, len(all))
+	for _, row := range all[from:to] {
+		rows = append(rows, proto.CloneOf(row))
 	}
-	if to < len(p.Everybody) {
-		res.NextPageToken = strconv.Itoa(to)
+	if to < len(all) {
+		next = strconv.Itoa(to)
 	}
-	return res, nil
+	return rows, next, nil
 }
 
 func (p *People) order(what, operation, person string, do func(*cloudv1beta1.Person)) (*cloudv1beta1.Change, error) {
-	order := what + " " + person
+	return p.once(what+" "+person, operation, func() error {
+		i := slices.IndexFunc(p.Everybody, func(q *cloudv1beta1.Person) bool { return q.GetId() == person })
+		if i < 0 {
+			return cloud.Failure(cloud.Denied, "", nil)
+		}
+		do(p.Everybody[i])
+		return nil
+	})
+}
+
+// once does an order the first time that its id comes.
+func (p *People) once(order, operation string, do func() error) (*cloudv1beta1.Change, error) {
 	p.Heard = append(p.Heard, operation)
 	if p.Lost == 0 && p.Refusal != nil {
 		return nil, p.Refusal
@@ -83,11 +104,9 @@ func (p *People) order(what, operation, person string, do func(*cloudv1beta1.Per
 	if before, known := p.orders[operation]; known && before != order {
 		return nil, cloud.Failure(cloud.OperationReused, "used", nil)
 	} else if !known {
-		i := slices.IndexFunc(p.Everybody, func(q *cloudv1beta1.Person) bool { return q.GetId() == person })
-		if i < 0 {
-			return nil, cloud.Failure(cloud.Denied, "", nil)
+		if err := do(); err != nil {
+			return nil, err
 		}
-		do(p.Everybody[i])
 		if p.orders == nil {
 			p.orders = map[string]string{}
 		}

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,12 +30,18 @@ type cloudThing struct {
 	run  func(ctx context.Context, d cloudDoor, args []string, stdout, stderr io.Writer) int
 }
 
-var cloudThings = map[string]cloudThing{"people": {cloudPeopleHelp, runCloudPeople}}
+var cloudThings = map[string]cloudThing{
+	"people":       {cloudPeopleHelp, runCloudPeople},
+	"projects":     {cloudProjectsHelp, runCloudProjects},
+	"members":      {cloudMembersHelp, runCloudMembers},
+	"repositories": {cloudRepositoriesHelp, runCloudRepositories},
+}
 
 // withCloudThings adds them to the command for the Cloud.
 func withCloudThings(c command) command {
 	c.subHelp = maps.Clone(c.subHelp)
-	for name, thing := range cloudThings {
+	for _, name := range slices.Sorted(maps.Keys(cloudThings)) {
+		thing := cloudThings[name]
 		c.help += "\n" + thing.help
 		c.subHelp[name] = thing.help
 	}
@@ -139,6 +146,60 @@ func (d cloudDoor) order(ctx context.Context, send func(context.Context) (*cloud
 	}
 }
 
+// carryOut sends an order under one id, a new one unless operation is an earlier one's.
+// again is the command that gives the same order, and refusals are better words for what
+// the Cloud says to it, by its code. failure is empty when the order was done.
+func (d cloudDoor) carryOut(ctx context.Context, operation, again string, refusals map[string]string, send func(ctx context.Context, operation string) (*cloudv1beta1.Change, error)) (id string, safe bool, failure string) {
+	if operation == "" {
+		operation = newOrderID()
+	}
+	safe, err := d.order(ctx, func(ctx context.Context) (*cloudv1beta1.Change, error) { return send(ctx, operation) })
+	switch {
+	case errors.Is(err, errUnknownEnd):
+		failure = fmt.Sprintf("%v. Ask again with the same order, which is done once at most:\n  herdsman %s --operation %s", err, again, operation)
+	case err != nil:
+		if failure = refusals[cloudCode(err)]; failure == "" {
+			failure = cloudWords(err)
+		}
+	}
+	return operation, safe, failure
+}
+
+// notSafeYet is for a change that only the Cloud's server has.
+const notSafeYet = "herdsman: it counts from now on. The Cloud does not say yet that it is also kept outside its server, so an older copy of its database would not have it."
+
+// cloudPageSize is the most that a Cloud gives in one page.
+const cloudPageSize = 500
+
+// wholeList reads every page of a list. One that changes in between starts again.
+func wholeList[T any](ctx context.Context, page func(ctx context.Context, token string) (rows []T, next string, err error)) ([]T, error) {
+	ctx, cancel := context.WithTimeout(ctx, cloudCallLimit)
+	defer cancel()
+	for try := 1; ; try++ {
+		all, err := onePass(ctx, page)
+		if err == nil || try == orderTries || cloudCode(err) != "list_changed" {
+			return all, err
+		}
+	}
+}
+
+func onePass[T any](ctx context.Context, page func(context.Context, string) ([]T, string, error)) (all []T, err error) {
+	for token := ""; ; {
+		rows, next, err := page(ctx, token)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, rows...)
+		if next == "" {
+			return all, nil
+		}
+		if next == token || len(rows) == 0 {
+			return nil, errors.New("the Cloud's list does not end")
+		}
+		token = next
+	}
+}
+
 // refusedByCloud says that nothing was done: the Cloud or the daemon said no.
 func refusedByCloud(err error) bool {
 	if cloudCode(err) != "" {
@@ -164,6 +225,8 @@ func cloudWords(err error) string {
 		return "nobody is signed in to a Cloud, or the sign-in has ended. Sign in with: herdsman cloud login --address <url>"
 	case "last_platform_admin":
 		return "this is the last admin of the Cloud, and one has to stay. Make somebody else an admin first: herdsman cloud people make-admin <email>"
+	case "still_admin":
+		return "this person is an admin of the project. Take that away first: herdsman cloud members dismiss-admin <email|id> --project <name|id>"
 	}
 	if failure, ok := errors.AsType[*rpc.Error](err); ok && failure.Message != "" {
 		return printable(failure.Message)

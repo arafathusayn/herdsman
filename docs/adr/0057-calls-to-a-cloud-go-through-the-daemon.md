@@ -8,7 +8,7 @@ The daemon alone has the session of a person at a Cloud, and no other program ge
 
 ## Decision
 
-**The daemon serves the Cloud's own services.** On its socket it answers `herdsman.cloud.v1beta1.PeopleService` and sends each call on as whoever is signed in at that moment. `cloudlink.Ask` is the one way out: it takes the service and a method of it, and offers neither the client nor the sign-in. Another service of the contract needs a field in `cloudlink.Services`, a line for each call in the daemon, and a field in `client.Cloud`.
+**The daemon serves the Cloud's own services.** On its socket it answers `PeopleService` and `ProjectService` of `herdsman.cloud.v1beta1` and sends each call on as whoever is signed in at that moment. `cloudlink.Ask` is the one way out: it takes the service and a method of it, and offers neither the client nor the sign-in. Another service of the contract needs a field in `cloudlink.Services`, a line for each call in the daemon, and a field in `client.Cloud`.
 
 **An answer belongs to the sign-in that asked.** When the person signs out while a call runs, the call stops, and its answer goes to nobody. It is not sent again, because somebody else can be signed in by then. For an order, the command then says that the end is not known.
 
@@ -18,7 +18,9 @@ The daemon alone has the session of a person at a Cloud, and no other program ge
 
 **One id for one order.** The command makes the operation id before it sends an order and uses it for every try, and the Cloud does an order once. When no answer comes, the command says that the end is not known and prints the line that sends the same order again.
 
-**A question for what a person cannot undo.** `purge` asks at the terminal and shows whom it is about. `remove` and `dismiss-admin` ask when a person means themselves, because then only another admin can undo them. `--yes` answers for a script. Ending somebody's access asks nothing: it is for a hurry, and the person can sign in again.
+**A question for what a person cannot undo.** `purge` asks at the terminal and shows whom it is about. `remove` and `dismiss-admin` ask when a person means themselves, because then only another admin can undo them. `--yes` answers for a script. Ending somebody's access asks nothing: it is for a hurry, and the person can sign in again. The commands for projects ask nothing either: whoever may give one of these orders may also give its opposite. Only a project cannot be deleted again, and an empty one does no harm.
+
+**The computer spells the address of a repository.** `client.CloudRepository` makes the one spelling before the address goes to the daemon, so a password in a URL gets no further than the command.
 
 ## What lost
 

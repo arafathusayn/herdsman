@@ -15,9 +15,9 @@ import (
 	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
 
-// peopleCalls makes every call of the service, by its name in the contract.
-func peopleCalls(ctx context.Context, s cloudv1beta1.PeopleService, person string) map[string]error {
-	out := map[string]error{}
+// everyCall makes every call that is passed on, by its name in the contract.
+func everyCall(ctx context.Context, at client.Cloud, person string) map[string]error {
+	out, s, p := map[string]error{}, at.People, at.Projects
 	_, out["ListPeople"] = s.ListPeople(ctx, &cloudv1beta1.ListPeopleRequest{})
 	_, out["GrantPlatformAdmin"] = s.GrantPlatformAdmin(ctx, &cloudv1beta1.GrantPlatformAdminRequest{OperationId: "op_1", PersonId: person})
 	_, out["RevokePlatformAdmin"] = s.RevokePlatformAdmin(ctx, &cloudv1beta1.RevokePlatformAdminRequest{OperationId: "op_2", PersonId: person})
@@ -25,31 +25,48 @@ func peopleCalls(ctx context.Context, s cloudv1beta1.PeopleService, person strin
 	_, out["RemovePerson"] = s.RemovePerson(ctx, &cloudv1beta1.RemovePersonRequest{OperationId: "op_4", PersonId: person})
 	_, out["PurgePerson"] = s.PurgePerson(ctx, &cloudv1beta1.PurgePersonRequest{OperationId: "op_5", PersonId: person})
 	_, out["TakeBackPerson"] = s.TakeBackPerson(ctx, &cloudv1beta1.TakeBackPersonRequest{OperationId: "op_6", PersonId: person})
+	_, out["CreateProject"] = p.CreateProject(ctx, &cloudv1beta1.CreateProjectRequest{OperationId: "op_7", Name: "new"})
+	_, out["RenameProject"] = p.RenameProject(ctx, &cloudv1beta1.RenameProjectRequest{OperationId: "op_8", ProjectId: "project-x", Name: "other"})
+	_, out["ListProjects"] = p.ListProjects(ctx, &cloudv1beta1.ListProjectsRequest{})
+	_, out["AddMember"] = p.AddMember(ctx, &cloudv1beta1.AddMemberRequest{OperationId: "op_9", ProjectId: "project-x", PersonId: person})
+	_, out["ListMembers"] = p.ListMembers(ctx, &cloudv1beta1.ListMembersRequest{ProjectId: "project-x"})
+	_, out["AppointProjectAdmin"] = p.AppointProjectAdmin(ctx, &cloudv1beta1.AppointProjectAdminRequest{OperationId: "op_10", ProjectId: "project-x", PersonId: person})
+	_, out["DismissProjectAdmin"] = p.DismissProjectAdmin(ctx, &cloudv1beta1.DismissProjectAdminRequest{OperationId: "op_11", ProjectId: "project-x", PersonId: person})
+	_, out["RemoveMember"] = p.RemoveMember(ctx, &cloudv1beta1.RemoveMemberRequest{OperationId: "op_12", ProjectId: "project-x", PersonId: person})
+	added, err := p.AddRepository(ctx, &cloudv1beta1.AddRepositoryRequest{OperationId: "op_13", ProjectId: "project-x", Address: "h.example/r"})
+	out["AddRepository"] = err
+	_, out["ListRepositories"] = p.ListRepositories(ctx, &cloudv1beta1.ListRepositoriesRequest{ProjectId: "project-x"})
+	_, out["RemoveRepository"] = p.RemoveRepository(ctx, &cloudv1beta1.RemoveRepositoryRequest{OperationId: "op_14", ProjectId: "project-x", RepositoryId: added.GetRepository().GetId()})
+	_, out["ListMyRepositories"] = p.ListMyRepositories(ctx, &cloudv1beta1.ListMyRepositoriesRequest{})
 	return out
 }
 
-func dialPeople(t *testing.T, h *cloudHarness, header http.Header) cloudv1beta1.PeopleService {
+func dialCloud(t *testing.T, h *cloudHarness, header http.Header) client.Cloud {
 	t.Helper()
 	at, done, err := client.DialCloud(client.Options{Socket: SocketPath(h.ph), Header: header})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(done)
-	return at.People
+	return at
 }
 
-func TestTheDaemonPassesTheCallsForPeopleOn(t *testing.T) {
+func TestTheDaemonPassesTheCallsForACloudOn(t *testing.T) {
 	h := newCloudHarness(t)
 	people := &cloudlinktest.People{Cloud: h.cloud, Everybody: []*cloudv1beta1.Person{{Id: "person-x"}}}
-	server := httptest.NewServer(people)
+	server := httptest.NewServer(&cloudlinktest.Projects{
+		People: people, All: []*cloudv1beta1.Project{{Id: "project-x"}},
+		Members: map[string][]*cloudv1beta1.Member{}, Repositories: map[string][]*cloudv1beta1.Repository{},
+	})
 	t.Cleanup(server.Close)
 	h.cloud.Address = server.URL
-	at := dialPeople(t, h, nil)
+	at := dialCloud(t, h, nil)
 
-	methods := cloudv1beta1.File_herdsman_cloud_v1beta1_people_proto.Services().ByName("PeopleService").Methods()
-	calls := peopleCalls(t.Context(), at, "person-x")
-	if len(calls) != methods.Len() {
-		t.Errorf("%d calls are tested, and the contract has %d", len(calls), methods.Len())
+	methods := cloudv1beta1.File_herdsman_cloud_v1beta1_people_proto.Services().ByName("PeopleService").Methods().Len() +
+		cloudv1beta1.File_herdsman_cloud_v1beta1_projects_proto.Services().ByName("ProjectService").Methods().Len()
+	calls := everyCall(t.Context(), at, "person-x")
+	if len(calls) != methods || len(h.d.cloudCalls()) != methods {
+		t.Errorf("%d calls are tested, and the contract has %d", len(calls), methods)
 	}
 	for name, err := range calls {
 		if codeOf(err) != rpc.Unauthenticated {
@@ -70,28 +87,30 @@ func TestTheDaemonPassesTheCallsForPeopleOn(t *testing.T) {
 	if _, err := h.link.FinishLogin(t.Context(), &daemonv1beta1.FinishLoginRequest{Attempt: began.GetAttempt()}); err != nil {
 		t.Fatal(err)
 	}
-	for name, err := range peopleCalls(t.Context(), at, "person-x") {
+	for name, err := range everyCall(t.Context(), at, "person-x") {
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	want := []string{"GrantPlatformAdmin person-x", "RevokePlatformAdmin person-x", "EndAccess person-x", "RemovePerson person-x", "PurgePerson person-x", "TakeBackPerson person-x"}
-	if !slices.Equal(people.Done, want) || !slices.Equal(people.Heard, []string{"op_1", "op_2", "op_3", "op_4", "op_5", "op_6"}) {
+	want := []string{"GrantPlatformAdmin person-x", "RevokePlatformAdmin person-x", "EndAccess person-x", "RemovePerson person-x", "PurgePerson person-x", "TakeBackPerson person-x",
+		"CreateProject new", "RenameProject project-x other", "AddMember project-x person-x", "AppointProjectAdmin project-x person-x", "DismissProjectAdmin project-x person-x", "RemoveMember project-x person-x",
+		"AddRepository project-x h.example/r", "RemoveRepository project-x repository-h.example-r"}
+	if !slices.Equal(people.Done, want) || !slices.Equal(people.Heard, []string{"op_1", "op_2", "op_3", "op_4", "op_5", "op_6", "op_7", "op_8", "op_9", "op_10", "op_11", "op_12", "op_13", "op_14"}) {
 		t.Errorf("the Cloud did %q for %q", people.Done, people.Heard)
 	}
 	h.private()
 
 	// Nobody but a program of this person gets through, and an inspecting daemon only reads.
 	people.Heard = nil
-	refused := func(what string, s cloudv1beta1.PeopleService, code rpc.Code) {
+	refused := func(what string, at client.Cloud, code rpc.Code) {
 		t.Helper()
-		for name, err := range peopleCalls(t.Context(), s, "person-x") {
+		for name, err := range everyCall(t.Context(), at, "person-x") {
 			if codeOf(err) != code {
 				t.Errorf("%s: %s: %v", what, name, err)
 			}
 		}
 	}
-	refused("a browser", dialPeople(t, h, http.Header{webSessionHeader: {"s-1"}}), rpc.PermissionDenied)
+	refused("a browser", dialCloud(t, h, http.Header{webSessionHeader: {"s-1"}}), rpc.PermissionDenied)
 	for _, procedure := range h.d.cloudCalls() {
 		req := httptest.NewRequest(http.MethodPost, procedure.Path, strings.NewReader("{}"))
 		req.Header.Set("Content-Type", "application/json")

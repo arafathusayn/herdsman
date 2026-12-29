@@ -36,6 +36,39 @@ exit codes:
   1  it did not work; the message says why. For whoami: nobody is signed in
   2  bad usage
 
+usage: herdsman cloud members --project <name|id> [--json]
+       herdsman cloud members add <email|id> --project <name|id> [--operation <id>] [--json]
+       herdsman cloud members remove <email|id> --project <name|id> [--operation <id>] [--json]
+       herdsman cloud members make-admin <email|id> --project <name|id> [--operation <id>] [--json]
+       herdsman cloud members dismiss-admin <email|id> --project <name|id> [--operation <id>] [--json]
+
+Lists the people in a project of the Cloud that you are signed in to, and
+changes who is in it (beta). The Cloud decides what you may see and do: its
+admins may do all of this, and an admin of the project may add and remove.
+
+  (none)         lists the people of the project whom you may see
+  add            puts a person into the project, as a member and not as an admin
+  remove         takes a person out of the project. They keep their sign-ins and
+                 their other projects. An admin of the project has to be
+                 dismissed first
+  make-admin     makes a member an admin of this project, and of no other
+  dismiss-admin  takes that away. They stay a member
+
+A person must have signed in to the Cloud once before you can add them. Name
+them by the email or by the id. An admin of a project may not see people outside
+it; then add takes only the id, which an admin of the Cloud can give you.
+
+  --operation <id>
+      sends an earlier order again. When no answer came, the message has the
+      command with its id. The Cloud does an order once, however often it comes
+  --json
+      prints the result as one JSON object
+
+exit codes:
+  0  done
+  1  it did not work; the message says why
+  2  bad usage
+
 usage: herdsman cloud people [--json]
        herdsman cloud people end-access <email|id> [--operation <id>] [--json]
        herdsman cloud people remove <email|id> [--yes] [--operation <id>] [--json]
@@ -79,6 +112,64 @@ another admin can undo them.
 exit codes:
   0  done
   1  it did not work, or you did not say yes; the message says why
+  2  bad usage
+
+usage: herdsman cloud projects [--json]
+       herdsman cloud projects create <name> [--operation <id>] [--json]
+       herdsman cloud projects rename <name|id> <new name> [--operation <id>] [--json]
+
+Lists the projects of the Cloud that you are signed in to, and makes or renames
+one (beta). They are not the projects of herdsman project, which are on this
+computer. The Cloud decides what you may see and do; the changes are for its
+admins.
+
+  (none)  lists the projects that you may see, and what you are in each
+  create  makes a project without members or repositories. It does not make you
+          a member. No command deletes a project
+  rename  gives a project another name. Its id, people and repositories stay
+
+Name a project by its exact name or by the id from the list. Two projects cannot
+have one name, also when you cannot see the other. A name has at most 200 bytes
+and no space at its ends.
+
+  --operation <id>
+      sends an earlier order again. When no answer came, the message has the
+      command with its id. The Cloud does an order once, however often it comes
+  --json
+      prints the result as one JSON object
+
+exit codes:
+  0  done
+  1  it did not work; the message says why
+  2  bad usage
+
+usage: herdsman cloud repositories [--project <name|id>] [--json]
+       herdsman cloud repositories add <url> --project <name|id> [--operation <id>] [--json]
+       herdsman cloud repositories remove <url|id> --project <name|id> [--operation <id>] [--json]
+
+Lists the repositories that belong to projects of the Cloud that you are signed
+in to, and changes which do (beta). The Cloud decides what you may see and do;
+the changes are for its admins and for those of the project.
+
+  (none)  lists the repositories of the project, or without --project those of
+          every project that you are a member of
+  add     links a repository to the project. A repository can be in several
+  remove  ends that link. Usage from before stays with the project, and the
+          repository itself is not touched
+
+Give an address as Git has it: https://host/path, ssh://git@host/path or
+git@host:path. The Cloud gets only the host and the path, and no name, password
+or port.
+
+  --operation <id>
+      sends an earlier order again. When no answer came, the message has the
+      command with its id. The Cloud does an order once, however often it comes
+  --json
+      prints the result as one JSON object
+
+exit codes:
+  0  done
+  1  it did not work; the message says why
   2  bad usage
 
 cloud init:
@@ -157,6 +248,40 @@ exit codes:
      message says which, and whether the sign-in can come back
   2  bad usage
 
+cloud members:
+usage: herdsman cloud members --project <name|id> [--json]
+       herdsman cloud members add <email|id> --project <name|id> [--operation <id>] [--json]
+       herdsman cloud members remove <email|id> --project <name|id> [--operation <id>] [--json]
+       herdsman cloud members make-admin <email|id> --project <name|id> [--operation <id>] [--json]
+       herdsman cloud members dismiss-admin <email|id> --project <name|id> [--operation <id>] [--json]
+
+Lists the people in a project of the Cloud that you are signed in to, and
+changes who is in it (beta). The Cloud decides what you may see and do: its
+admins may do all of this, and an admin of the project may add and remove.
+
+  (none)         lists the people of the project whom you may see
+  add            puts a person into the project, as a member and not as an admin
+  remove         takes a person out of the project. They keep their sign-ins and
+                 their other projects. An admin of the project has to be
+                 dismissed first
+  make-admin     makes a member an admin of this project, and of no other
+  dismiss-admin  takes that away. They stay a member
+
+A person must have signed in to the Cloud once before you can add them. Name
+them by the email or by the id. An admin of a project may not see people outside
+it; then add takes only the id, which an admin of the Cloud can give you.
+
+  --operation <id>
+      sends an earlier order again. When no answer came, the message has the
+      command with its id. The Cloud does an order once, however often it comes
+  --json
+      prints the result as one JSON object
+
+exit codes:
+  0  done
+  1  it did not work; the message says why
+  2  bad usage
+
 cloud people:
 usage: herdsman cloud people [--json]
        herdsman cloud people end-access <email|id> [--operation <id>] [--json]
@@ -201,6 +326,66 @@ another admin can undo them.
 exit codes:
   0  done
   1  it did not work, or you did not say yes; the message says why
+  2  bad usage
+
+cloud projects:
+usage: herdsman cloud projects [--json]
+       herdsman cloud projects create <name> [--operation <id>] [--json]
+       herdsman cloud projects rename <name|id> <new name> [--operation <id>] [--json]
+
+Lists the projects of the Cloud that you are signed in to, and makes or renames
+one (beta). They are not the projects of herdsman project, which are on this
+computer. The Cloud decides what you may see and do; the changes are for its
+admins.
+
+  (none)  lists the projects that you may see, and what you are in each
+  create  makes a project without members or repositories. It does not make you
+          a member. No command deletes a project
+  rename  gives a project another name. Its id, people and repositories stay
+
+Name a project by its exact name or by the id from the list. Two projects cannot
+have one name, also when you cannot see the other. A name has at most 200 bytes
+and no space at its ends.
+
+  --operation <id>
+      sends an earlier order again. When no answer came, the message has the
+      command with its id. The Cloud does an order once, however often it comes
+  --json
+      prints the result as one JSON object
+
+exit codes:
+  0  done
+  1  it did not work; the message says why
+  2  bad usage
+
+cloud repositories:
+usage: herdsman cloud repositories [--project <name|id>] [--json]
+       herdsman cloud repositories add <url> --project <name|id> [--operation <id>] [--json]
+       herdsman cloud repositories remove <url|id> --project <name|id> [--operation <id>] [--json]
+
+Lists the repositories that belong to projects of the Cloud that you are signed
+in to, and changes which do (beta). The Cloud decides what you may see and do;
+the changes are for its admins and for those of the project.
+
+  (none)  lists the repositories of the project, or without --project those of
+          every project that you are a member of
+  add     links a repository to the project. A repository can be in several
+  remove  ends that link. Usage from before stays with the project, and the
+          repository itself is not touched
+
+Give an address as Git has it: https://host/path, ssh://git@host/path or
+git@host:path. The Cloud gets only the host and the path, and no name, password
+or port.
+
+  --operation <id>
+      sends an earlier order again. When no answer came, the message has the
+      command with its id. The Cloud does an order once, however often it comes
+  --json
+      prints the result as one JSON object
+
+exit codes:
+  0  done
+  1  it did not work; the message says why
   2  bad usage
 
 cloud serve:

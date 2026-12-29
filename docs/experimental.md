@@ -11,6 +11,7 @@ Most of herdsman follows the compatibility promise in [ADR 0003](adr/0003-public
 | Herdsman Cloud's [contract](../proto/herdsman/cloud/v1beta1/README.md), and `sdk/cloud` in the Go SDK | Use them in a program of your own. `herdsman cloud serve` does not answer these calls yet | `herdsman.cloud.v1beta1`, in the name of the contract |
 | [`herdsman cloud login`, `whoami` and `logout`](commands/cloud.md), and the daemon's `CloudLinkService` behind them | Sign in: `herdsman cloud login --address <url>`. No flag is needed, because until then the daemon has nothing to do with a Cloud | `cloud-link/0.1.0`, on stderr with each run, in the `experimental` field of `whoami --json` and in the daemon's `cloud.json`. The contract is `herdsman.daemon.v1beta1` |
 | [`herdsman cloud people`](commands/cloud.md), and the Cloud's `PeopleService` on the daemon's socket behind it | Sign in first. No flag is needed, because without a sign-in every call is refused on this computer | `cloud-people/0.1.0`, on stderr with each run and in the `experimental` field of `--json`. The contract is `herdsman.cloud.v1beta1` |
+| [`herdsman cloud projects`, `members` and `repositories`](commands/cloud.md), and the Cloud's `ProjectService` on the daemon's socket behind them | Sign in first, as for `herdsman cloud people` | `cloud-projects/0.1.0`, on stderr with each run and in the `experimental` field of `--json`. The contract is `herdsman.cloud.v1beta1` |
 
 ## What experimental means
 

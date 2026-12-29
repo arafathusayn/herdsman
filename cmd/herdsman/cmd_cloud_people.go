@@ -182,24 +182,19 @@ func runCloudPeople(ctx context.Context, d cloudDoor, args []string, stdout, std
 			return fail(cloudWords(err))
 		}
 	}
-	if operation == "" {
-		operation = newOrderID()
-	}
-	safe, err := d.order(ctx, func(ctx context.Context) (*cloudv1beta1.Change, error) {
+	operation, safe, failure := d.carryOut(ctx, operation, "cloud people "+verb+" "+shellWord(person.GetId()), nil, func(ctx context.Context, operation string) (*cloudv1beta1.Change, error) {
 		return order.send(ctx, at.People, operation, person.GetId())
 	})
 	switch {
-	case errors.Is(err, errUnknownEnd):
-		return fail(fmt.Sprintf("%v. Ask again with the same order, which is done once at most:\n  herdsman cloud people %s %s --operation %s", err, verb, printable(person.GetId()), operation))
-	case err != nil:
-		return fail(cloudWords(err))
+	case failure != "":
+		return fail(failure)
 	case asJSON:
 		_ = json.NewEncoder(stdout).Encode(cloudOrderJSON{cloudPeopleVersion, verb, operation, cloudPersonJSON{ID: person.GetId(), Email: person.GetEmail()}, safe})
 		return 0
 	}
 	fmt.Fprintf(stdout, order.done+"\n", nameOf(person))
 	if !safe {
-		fmt.Fprintln(stderr, "herdsman: it counts from now on. The Cloud does not say yet that it is also kept outside its server, so an older copy of its database would not have it.")
+		fmt.Fprintln(stderr, notSafeYet)
 	}
 	return 0
 }
@@ -226,35 +221,12 @@ func (d cloudDoor) agree(ctx context.Context, at client.Cloud, verb string, orde
 	return d.ask(ctx, fmt.Sprintf("%s: %s at %s\n%s\n", verb, nameOf(person), printable(address), warning))
 }
 
-// everybody reads the whole list. One that changes in between starts again.
+// everybody reads the whole list.
 func everybody(ctx context.Context, people cloudv1beta1.PeopleService) ([]*cloudv1beta1.Person, error) {
-	ctx, cancel := context.WithTimeout(ctx, cloudCallLimit)
-	defer cancel()
-	for try := 1; ; try++ {
-		all, err := onePass(ctx, people)
-		if err == nil || try == orderTries || cloudCode(err) != "list_changed" {
-			return all, err
-		}
-	}
-}
-
-func onePass(ctx context.Context, people cloudv1beta1.PeopleService) (all []*cloudv1beta1.Person, err error) {
-	req := &cloudv1beta1.ListPeopleRequest{PageSize: 500}
-	for {
-		page, err := people.ListPeople(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		all = append(all, page.GetPeople()...)
-		next := page.GetNextPageToken()
-		if next == "" {
-			return all, nil
-		}
-		if next == req.PageToken || len(page.GetPeople()) == 0 {
-			return nil, errors.New("the Cloud's list does not end")
-		}
-		req.PageToken = next
-	}
+	return wholeList(ctx, func(ctx context.Context, token string) ([]*cloudv1beta1.Person, string, error) {
+		page, err := people.ListPeople(ctx, &cloudv1beta1.ListPeopleRequest{PageSize: cloudPageSize, PageToken: token})
+		return page.GetPeople(), page.GetNextPageToken(), err
+	})
 }
 
 // onePerson finds whom the caller means. An id fits exactly, and an email in any case.

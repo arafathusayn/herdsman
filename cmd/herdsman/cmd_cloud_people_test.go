@@ -303,22 +303,10 @@ func TestCloudPeopleSaysWhyTheCloudRefuses(t *testing.T) {
 	k.do(1, []string{"nobody is signed in to a Cloud"}, "end-access", bobID)
 }
 
-// endless is a list whose pages lead nowhere.
-type endless struct {
-	cloudv1beta1.PeopleService
-	page *cloudv1beta1.ListPeopleResponse
-}
-
-func (e endless) ListPeople(context.Context, *cloudv1beta1.ListPeopleRequest) (*cloudv1beta1.ListPeopleResponse, error) {
-	return e.page, nil
-}
-
-func TestAListOfPeopleThatDoesNotEnd(t *testing.T) {
-	for _, page := range []*cloudv1beta1.ListPeopleResponse{
-		{NextPageToken: "x"}, {NextPageToken: "x", People: []*cloudv1beta1.Person{{Id: "a"}}},
-	} {
-		if all, err := onePass(t.Context(), endless{page: page}); err == nil {
-			t.Errorf("%v ended with %v", page, all)
+func TestAListThatDoesNotEnd(t *testing.T) {
+	for _, rows := range [][]string{nil, {"a"}} {
+		if all, err := onePass(t.Context(), func(context.Context, string) ([]string, string, error) { return rows, "x", nil }); err == nil {
+			t.Errorf("%v ended with %v", rows, all)
 		}
 	}
 }
