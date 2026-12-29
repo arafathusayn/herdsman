@@ -583,6 +583,27 @@ func TestMyRepositoriesWithoutATime(t *testing.T) {
 	}
 }
 
+// The answer to an order is lost, and before the caller asks again, somebody takes the
+// repository out. The order was done, so it is not refused, and it does nothing again.
+func TestAnOrderThatWasDoneIsNotRefusedLater(t *testing.T) {
+	s, ctx := full(t), t.Context()
+	lead := s.projectsOf("lead") // The admin of the orchard, and of nothing else.
+	order := &cloudv1beta1.AddRepositoryRequest{OperationId: cloud.NewOperation(), ProjectId: orchard, Address: "git.example.org/team/api"}
+	first, err := lead.AddRepository(ctx, order)
+	noError(t, err)
+	id := first.GetRepository().GetId()
+	_, err = lead.RemoveRepository(ctx, &cloudv1beta1.RemoveRepositoryRequest{OperationId: cloud.NewOperation(), ProjectId: orchard, RepositoryId: id})
+	noError(t, err)
+	again, err := lead.AddRepository(ctx, order)
+	if err != nil || again.GetRepository().GetId() != id || again.GetRepository().GetAddress() != order.GetAddress() {
+		t.Errorf("once more: %v, %v, want %v", again, err, first)
+	}
+	left, err := lead.ListRepositories(ctx, &cloudv1beta1.ListRepositoriesRequest{ProjectId: orchard})
+	if err != nil || len(left.GetRepositories()) != 0 {
+		t.Errorf("the repository is back: %v, %v", left, err)
+	}
+}
+
 // One id is for one order, also when another one is about the same two things.
 func TestAnotherChangeWithTheIDOfAnOrder(t *testing.T) {
 	s, _ := farm(t)

@@ -94,36 +94,11 @@ type Allowed func(context.Context) (rule string, err error)
 // Change makes a change. permit asks the guard for a permit. do makes the change, and says
 // whether an earlier order had made it already.
 func (d *Desk[V]) Change(ctx context.Context, who people.Subject, permit func(Request[V]) error, do func(Allowed) (repeated bool, err error)) error {
-	return d.ChangeAndAnswer(ctx, who, permit, nil, func(allowed Allowed, _ Answered) (bool, error) { return do(allowed) })
-}
-
-// Answered reads the answer to a change. Whoever makes the change calls it last in the same
-// transaction, with its context, and stops at an error. note writes into the audit there.
-type Answered func(ctx context.Context, note func(audit.Entry) error) error
-
-// ChangeAndAnswer is Change with an answer that answer opens with the guard, as it is behind
-// the change. Without the answer or its entry in the audit there is no change either: a
-// caller who hears of an error can believe that nothing was done.
-func (d *Desk[V]) ChangeAndAnswer(ctx context.Context, who people.Subject, permit, answer func(Request[V]) error, do func(Allowed, Answered) (repeated bool, err error)) error {
-	var n, read notes
+	var n notes
 	repeated, err := do(func(ctx context.Context) (string, error) {
-		read = notes{}
 		err := d.store.Joined(ctx, func(v V) error { return d.decide(v, who, &n, permit) })
 		return n.rule(), err
-	}, func(ctx context.Context, note func(audit.Entry) error) error {
-		if err := d.store.Joined(ctx, func(v V) error { return d.decide(v, who, &read, answer) }); err != nil {
-			return err
-		}
-		for _, e := range read.lines("") {
-			if err := note(e); err != nil {
-				return err
-			}
-		}
-		return nil
 	})
-	if err != nil {
-		n.all = append(n.all, read.all...) // Its entries went with the change.
-	}
 	switch {
 	case err != nil:
 		return d.recorded(ctx, who, n, n.allowed(), "not-done", err)

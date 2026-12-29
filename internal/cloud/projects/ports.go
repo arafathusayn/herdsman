@@ -39,7 +39,6 @@ type View interface {
 	// Organisation is the id of the one that the installation is for.
 	Organisation() (string, error)
 	Project(id string) (access.Sealed[Project], error)
-	Repository(id string) (access.Sealed[Repository], error)
 	// The lists give what the terms let through, by the id, from the one after this one on:
 	// as many as limit, or all that there are.
 	Projects(terms access.Terms, after string, limit int) ([]access.Sealed[Project], error)

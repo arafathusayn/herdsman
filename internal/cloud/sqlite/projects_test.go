@@ -17,7 +17,7 @@ func TestTheQuestionsAboutProjectsHaveAnIndex(t *testing.T) {
 		query string
 		args  int
 	}{
-		"one project": {qProject + `AND n.id = ?`, 1}, "projects": {qProjects, 4}, "members": {qMembers, 6}, "one repository": {qRepository + `AND n.id = ?`, 1},
+		"one project": {qProject + `AND n.id = ?`, 1}, "projects": {qProjects, 4}, "members": {qMembers, 6},
 		"repositories": {qRepositories, 5}, "mine": {qMine, 6}, "by name": {qProjectNamed, 1}, "by address": {qRepositoryAt, 1},
 	} {
 		must(t, site.s.w.Query("EXPLAIN QUERY PLAN "+c.query, slices.Repeat([]any{nil}, c.args), func(r sqlitefile.Row) error {
@@ -30,7 +30,7 @@ func TestTheQuestionsAboutProjectsHaveAnIndex(t *testing.T) {
 }
 
 // Whoever hears that nothing was done can send another order. So an order is over with its
-// answer: when that cannot be read or noted in the audit, nothing of the order is kept.
+// answer: when anything on the way to that fails, nothing of the order is kept.
 func TestAnOrderIsKeptOnlyWithItsAnswer(t *testing.T) {
 	path := t.TempDir()
 	_, err := Init(t.Context(), path, officeOptions(&siteClock{func() time.Time { return at(1) }}))

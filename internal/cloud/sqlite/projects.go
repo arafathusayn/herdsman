@@ -84,11 +84,6 @@ func (v projectView) Project(id string) (access.Sealed[projects.Project], error)
 	return oneOf(v.View, qProject+`AND n.id = ?`, id, projectOf, v.sealProject, access.Project)
 }
 
-// Repository implements projects.View.
-func (v projectView) Repository(id string) (access.Sealed[projects.Repository], error) {
-	return oneOf(v.View, qRepository+`AND n.id = ?`, id, repositoryOf, v.sealRepository, access.Repository)
-}
-
 func projectOf(r sqlitefile.Row) projects.Project {
 	return projects.Project{ID: r.Text(0), Name: r.Text(1)}
 }
