@@ -71,6 +71,14 @@ func oracle(a Action, q asked) bool {
 	// made with the command, where the key is typed.
 	case ConnectionMake:
 		return q.ch == Command && q.own
+	// A Platform Admin says which AI tools may ask. Whether one gets access is for the person
+	// alone, with a click in a browser, and no admin learns of it.
+	case MCPClientRead, MCPClientAdd, MCPClientRemove:
+		return people && q.platformAdmin
+	case MCPGrantMake:
+		return q.ch == Web && q.own
+	case MCPGrantRead, MCPGrantEnd:
+		return people && q.own
 	case ConnectionRead, ConnectionRemove, RightsRead:
 		return people && (q.own || q.platformAdmin)
 	}
@@ -109,6 +117,10 @@ func typeOf(a Action) Type {
 		return Connection
 	case AccessKeyRead:
 		return AccessKey
+	case MCPClientRead, MCPClientAdd, MCPClientRemove:
+		return MCPClient
+	case MCPGrantMake, MCPGrantRead, MCPGrantEnd:
+		return MCPGrant
 	case RightsRead, RightsExplain, PlatformAdminGrant, PlatformAdminRevoke:
 		return Rights
 	case AuditRead, AuditDelete:
@@ -133,6 +145,8 @@ func needsOf(t Type) (owner, projects, time, link, item bool) {
 		return false, true, false, false, false
 	case ProjectRepository, ProjectList:
 		return false, true, false, true, false
+	case MCPGrant:
+		return true, false, false, false, false
 	case Connection, Rights:
 		return true, false, false, true, false
 	}

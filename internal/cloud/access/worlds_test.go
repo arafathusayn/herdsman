@@ -245,6 +245,7 @@ func (w *world) things(t testing.TB, g Graph) []thing {
 		rights, err2 := RightsResource(g, who)
 		connection, err3 := ConnectionResource(g, who, "account")
 		out = append(out, thing{res: must(t, res, err), projects: in, owner: i},
+			thing{res: MCPGrantResource("g-"+who, who), owner: i},
 			thing{res: must(t, rights, err2), owner: i}, thing{res: must(t, connection, err3), owner: i})
 		for _, at := range []int64{since, since + 1} {
 			out = append(out, thing{UsageResource("u", who, "", at), nil, i, at, false})
@@ -284,7 +285,8 @@ func (w *world) things(t testing.TB, g Graph) []thing {
 		thing{res: list, projects: in, owner: -1}, thing{res: task, projects: in, owner: -1},
 		thing{res: CommentResource(task, "c1", "ann"), projects: in, owner: 0}, thing{res: CommentResource(task, "c2", ""), projects: in, owner: -1, hidden: true},
 		thing{res: VersionResource(task, "v1"), projects: in, owner: -1, hidden: true}, thing{res: VersionResource(task, "v2"), projects: in, owner: -1},
-		thing{res: NewProjectResource("new"), owner: -1}, thing{res: Resource{Type: Audit}, owner: -1})
+		thing{res: NewProjectResource("new"), owner: -1}, thing{res: Resource{Type: Audit}, owner: -1},
+		thing{res: MCPClientResource("c"), owner: -1})
 }
 
 // facts are what the oracle needs to know when this person asks for this thing.
@@ -348,7 +350,7 @@ func TestEverySmallWorld(t *testing.T) {
 	for _, a := range allActions {
 		byType[typeOf(a)] = append(byType[typeOf(a)], a)
 	}
-	questions := 0
+	questions, about := 0, map[Action]bool{}
 	count := worlds(func(w *world) {
 		g := w.store()
 		s, err := subjectOf(g, "ann", neverEnds)
@@ -371,9 +373,16 @@ func TestEverySmallWorld(t *testing.T) {
 					t.Fatalf("%s on %+v in %+v: %+v, want %v", a, x.res, *w, got, want)
 				}
 				questions++
+				about[a] = true
 			}
 		}
 	})
+	for _, a := range allActions {
+		// The worlds have no stored key and no agent.
+		if !about[a] && a != AccessKeyRead && a != AgentStart {
+			t.Errorf("nobody asked for %s", a)
+		}
+	}
 	t.Logf("%d worlds, %d questions", count, questions)
 }
 

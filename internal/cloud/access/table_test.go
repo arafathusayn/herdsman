@@ -361,7 +361,7 @@ func TestTheKindOfEachAction(t *testing.T) {
 		},
 		reads: {
 			PersonRead, ProjectRead, MemberRead, RepositoryRead, UsageRead, UsageTotal, TaskRead, TaskHistory, TaskFeed,
-			CommentRead, TaskListRead, ConnectionRead, AccessKeyRead, RightsRead, RightsExplain, AuditRead,
+			CommentRead, TaskListRead, ConnectionRead, AccessKeyRead, MCPClientRead, MCPGrantRead, RightsRead, RightsExplain, AuditRead,
 		},
 	}
 	for _, r := range mustBuiltin(t).rows {
@@ -374,7 +374,7 @@ func TestTheKindOfEachAction(t *testing.T) {
 		if r.kind != want {
 			t.Errorf("%s is of kind %s, want %s", r.action, r.kind, want)
 		}
-		if slices.Contains([]Action{PersonEndAccess, UsageDelete}, r.action) != (r.receipt && r.kind == writes) {
+		if slices.Contains([]Action{PersonEndAccess, UsageDelete, MCPClientAdd, MCPClientRemove}, r.action) != (r.receipt && r.kind == writes) {
 			t.Errorf("%s: a receipt is %v", r.action, r.receipt)
 		}
 		if r.on != typeOf(r.action) {

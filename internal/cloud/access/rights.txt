@@ -20,6 +20,8 @@ type project_repository projects link
 type project_list       projects link
 type connection         owner link
 type access_key
+type mcp_client
+type mcp_grant          owner
 type rights             owner link
 type audit
 type agent
@@ -68,6 +70,17 @@ action connection.read       read   connection         yes            no        
 action connection.make       write  connection         no             no              no              yes             command             -
 action connection.remove     write  connection         yes            no              no              yes             command,web         -
 action access_key.read       read   access_key         no             no              no              no              -                   -
+
+# An AI tool that may ask people for access, and the access that one person gave it. An
+# admin ends a person's access as a whole, and does not learn who uses which tool. What a
+# person sees of a tool, its name at the question and beside their own grant, is a part of
+# the grant. A grant gives no right that the person does not have.
+action mcp_client.read       read   mcp_client         yes            no              no              no              command,web         -
+action mcp_client.add        write  mcp_client         yes            no              no              no              command,web         receipt
+action mcp_client.remove     write  mcp_client         yes            no              no              no              command,web         receipt
+action mcp_grant.make        write  mcp_grant          no             no              no              yes             web                 -
+action mcp_grant.read        read   mcp_grant          no             no              no              yes             command,web         -
+action mcp_grant.end         write  mcp_grant          no             no              no              yes             command,web         -
 
 action rights.read           read   rights             yes            no              no              yes             command,web         -
 action rights.explain        read   rights             yes            no              no              no              command,web         -

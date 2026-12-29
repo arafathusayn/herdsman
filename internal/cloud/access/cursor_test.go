@@ -189,6 +189,8 @@ func TestACursorKnowsWhatItsListIsMadeOf(t *testing.T) {
 		{RightsRead, "ann", nil},
 		{UsageRead, "ann", nil},
 		{UsageRead, "cat", nil},
+		{MCPClientRead, "ann", nil},
+		{MCPGrantRead, "cat", nil},
 		{AuditRead, "ann", nil},
 	} {
 		mark, err := cursors.Mark(within(t, full(), c.who, nil), c.action, question, "7")
@@ -243,7 +245,7 @@ func TestACursorKnowsWhatItsListIsMadeOf(t *testing.T) {
 	}
 	// A new kind of list has to say what it is made of.
 	for _, r := range mustBuiltin(t).rows {
-		if _, ok := listed[r.on]; !ok && r.kind == reads && !slices.Contains([]Type{Usage, Audit, AccessKey}, r.on) {
+		if _, ok := listed[r.on]; !ok && r.kind == reads && !slices.Contains([]Type{Usage, Audit, AccessKey, MCPClient, MCPGrant}, r.on) {
 			t.Errorf("a list of %s says nothing about its links", r.on)
 		}
 	}

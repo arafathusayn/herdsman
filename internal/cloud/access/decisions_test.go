@@ -44,6 +44,12 @@ connection.read         + - - +  chosen: that it is there, never the key
 connection.make         - - - +  owner: each person with their own key
 connection.remove       + - - +  chosen
 access_key.read         - - - -  owner: keys are never shown
+mcp_client.read         + - - -  chosen: which AI tools may ask
+mcp_client.add          + - - -  chosen
+mcp_client.remove       + - - -  chosen
+mcp_grant.make          - - - +  chosen: each person for themselves, nobody for another
+mcp_grant.read          - - - +  chosen: no admin learns who uses which AI tool
+mcp_grant.end           - - - +  chosen: an admin ends the person's whole access
 rights.read             + - - +  chosen: who is a Platform Admin
 rights.explain          + - - -  owner: the reason is for an admin
 platform_admin.grant    + - - -  chosen

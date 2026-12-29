@@ -54,6 +54,12 @@ const (
 	ConnectionMake      Action = "connection.make"
 	ConnectionRemove    Action = "connection.remove"
 	AccessKeyRead       Action = "access_key.read"
+	MCPClientRead       Action = "mcp_client.read"
+	MCPClientAdd        Action = "mcp_client.add"
+	MCPClientRemove     Action = "mcp_client.remove"
+	MCPGrantMake        Action = "mcp_grant.make"
+	MCPGrantRead        Action = "mcp_grant.read"
+	MCPGrantEnd         Action = "mcp_grant.end"
 	RightsRead          Action = "rights.read"
 	RightsExplain       Action = "rights.explain"
 	PlatformAdminGrant  Action = "platform_admin.grant"
@@ -69,7 +75,8 @@ var allActions = []Action{
 	MemberRemove, RepositoryRead, RepositoryAdd, RepositoryRemove, UsageSend, UsageRead,
 	UsageTotal, UsageDelete, TaskRead, TaskChange, TaskHistory, TaskFeed,
 	CommentAdd, CommentRead, CommentChange, TaskListRead, TaskListLink, TaskListUnlink,
-	ConnectionRead, ConnectionMake, ConnectionRemove, AccessKeyRead, RightsRead, RightsExplain,
+	ConnectionRead, ConnectionMake, ConnectionRemove, AccessKeyRead, MCPClientRead, MCPClientAdd,
+	MCPClientRemove, MCPGrantMake, MCPGrantRead, MCPGrantEnd, RightsRead, RightsExplain,
 	PlatformAdminGrant, PlatformAdminRevoke, AuditRead, AuditDelete, AgentStart,
 }
 
@@ -93,14 +100,18 @@ const (
 	ProjectList       Type = "project_list"
 	Connection        Type = "connection"
 	AccessKey         Type = "access_key"
-	Rights            Type = "rights"
-	Audit             Type = "audit"
-	Agent             Type = "agent"
+	// MCPClient is an AI tool that an admin registered, and MCPGrant is that one person let
+	// it read for them.
+	MCPClient Type = "mcp_client"
+	MCPGrant  Type = "mcp_grant"
+	Rights    Type = "rights"
+	Audit     Type = "audit"
+	Agent     Type = "agent"
 )
 
 var allTypes = []Type{
 	Person, Project, Membership, Appointment, Repository, Usage, Task, Comment, Version, TaskList,
-	ProjectRepository, ProjectList, Connection, AccessKey, Rights, Audit, Agent,
+	ProjectRepository, ProjectList, Connection, AccessKey, MCPClient, MCPGrant, Rights, Audit, Agent,
 }
 
 // Channel is the way that a request came in. The server sets it from the address that was
