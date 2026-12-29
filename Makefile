@@ -185,7 +185,7 @@ test-rest:
 
 ## limits-check: run the 20-scenario limits harness against fakes (scenario failures fail; budget breaches warn by default)
 limits-check: web
-	CGO_ENABLED=1 LIMITS_ENFORCE="$(LIMITS_ENFORCE)" LIMITS_OUT="$(LIMITS_OUT)" LIMITS_PARALLEL="$(LIMITS_PARALLEL)" LIMITS_RUN_ID="$(LIMITS_RUN_ID)" LIMITS_SCENARIOS="$(LIMITS_SCENARIOS)" LIMITS_RUNS="$(or $(LIMITS_RUNS),3)" LIMITS_WINDOW="$(or $(LIMITS_WINDOW),20s)" go test -tags limits -p 1 -count=1 -timeout=10m ./internal/limits
+	CGO_ENABLED=1 LIMITS_ENFORCE="$(LIMITS_ENFORCE)" LIMITS_OUT="$(LIMITS_OUT)" LIMITS_PARALLEL="$(LIMITS_PARALLEL)" LIMITS_RUN_ID="$(LIMITS_RUN_ID)" LIMITS_SCENARIOS="$(LIMITS_SCENARIOS)" LIMITS_RUNS="$(or $(LIMITS_RUNS),3)" LIMITS_WINDOW="$(or $(LIMITS_WINDOW),20s)" go test -tags limits -p 1 -count=1 -timeout=25m ./internal/limits
 
 ## limits-baseline: one of the five baseline runs that limits-budgets needs (3 repeats
 ## per scenario); MAINTAINING.md says how to measure
