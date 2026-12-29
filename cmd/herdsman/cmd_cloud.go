@@ -33,7 +33,6 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/surface/rpc"
 	cloudusage "github.com/arafathusayn/herdsman/internal/cloud/usage"
 	"github.com/arafathusayn/herdsman/internal/sys"
-	"github.com/arafathusayn/herdsman/sdk/cloud"
 )
 
 // cloudBeta goes to stderr with every run.
@@ -374,11 +373,7 @@ func startUsage(ctx context.Context, store *sqlite.Store, now people.Time, elaps
 // cloudProjects joins the answers about projects and those about usage.
 func cloudProjects(ctx context.Context, rights *access.Policy, store *sqlite.Store, signIns *people.Service, work *cloudusage.Projects) (*projects.Projects, *figures.Figures, error) {
 	p, err := projects.New(ctx, projects.Options{
-		Policy: rights, Store: store.Projects(), SignIns: signIns,
-		IsAddress: func(text string) bool {
-			address, err := cloud.CanonicalRepository("https://" + text)
-			return err == nil && address == text
-		},
+		Policy: rights, Store: store.Projects(), SignIns: signIns, IsAddress: rpc.IsAddress,
 		Clock: func(ctx context.Context) (projects.Sample, error) {
 			now, err := work.Sample(ctx)
 			return projects.Sample{At: now.Server, Run: now.Clock}, err

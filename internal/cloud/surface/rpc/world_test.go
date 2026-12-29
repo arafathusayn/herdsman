@@ -134,11 +134,6 @@ func (s *site) startWork(run string) {
 	noError(s.t, err)
 }
 
-func isAddress(text string) bool {
-	address, err := cloud.CanonicalRepository("https://" + text)
-	return err == nil && address == text
-}
-
 // serve starts the server with these sign-ins and this store of the answers.
 func (s *site) serve(signIns *people.Service, answers directory.Store) {
 	s.t.Helper()
@@ -147,7 +142,7 @@ func (s *site) serve(signIns *people.Service, answers directory.Store) {
 	dir, err := directory.New(s.t.Context(), rights, answers, signIns, s.admins)
 	noError(s.t, err)
 	s.answers = dir
-	s.projects, err = projects.New(s.t.Context(), projects.Options{Policy: rights, Store: s.store.Projects(), SignIns: signIns, IsAddress: isAddress,
+	s.projects, err = projects.New(s.t.Context(), projects.Options{Policy: rights, Store: s.store.Projects(), SignIns: signIns, IsAddress: rpc.IsAddress,
 		Clock: func(ctx context.Context) (projects.Sample, error) {
 			now, err := s.work.Sample(ctx)
 			return projects.Sample{At: now.Server, Run: now.Clock}, err

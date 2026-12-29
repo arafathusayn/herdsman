@@ -6,6 +6,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/guard"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
 	"github.com/arafathusayn/herdsman/internal/cloud/projects"
+	"github.com/arafathusayn/herdsman/sdk/cloud"
 	cloudv1beta1 "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1"
 )
 
@@ -27,6 +28,13 @@ type Projects interface {
 
 // Nothing outside the server has the changes yet, so none of them is safe.
 func notSafe() *cloudv1beta1.Change { return &cloudv1beta1.Change{Safe: false} }
+
+// IsAddress says whether a text is the address of a repository in the one spelling that the
+// contract has for it.
+func IsAddress(text string) bool {
+	address, err := cloud.CanonicalRepository("https://" + text)
+	return err == nil && address == text
+}
 
 func projectCalls(o Options) []guard.Route {
 	const service = cloudv1beta1.ProjectServiceName
