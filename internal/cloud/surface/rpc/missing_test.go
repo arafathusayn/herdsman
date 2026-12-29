@@ -2,10 +2,14 @@ package rpc_test
 
 import (
 	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/arafathusayn/herdsman/internal/cloud/guard"
+	"github.com/arafathusayn/herdsman/internal/cloud/surface/rpc"
 	"github.com/arafathusayn/herdsman/sdk/cloud"
 	cloudv1beta1 "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1"
 	binding "github.com/arafathusayn/herdsman/sdk/rpc"
@@ -17,7 +21,6 @@ func TestACallThatThisCloudDoesNotHave(t *testing.T) {
 	const unimplemented, plain = `"code":"unimplemented"`, "not found, or not yours\n"
 	const prefix = "/rpc/herdsman.cloud."
 	for _, x := range []struct{ method, path, want string }{
-		{"POST", prefix + "v1beta1.ProjectService/ListProjects", unimplemented}, // It is in the contract.
 		{"POST", prefix + "v1beta1.SessionService/Fly", unimplemented},
 		{"POST", prefix + "v1beta1.KiteService/Fly", unimplemented},
 		{"POST", prefix + "v1.SessionService/WhoAmI", unimplemented},
@@ -76,8 +79,13 @@ func TestACallThatThisCloudDoesNotHave(t *testing.T) {
 		}
 	}
 
+	// A Cloud that is older than this client has a part of the contract only.
+	g, err := guard.New(guard.Options{Log: slog.New(slog.DiscardHandler), Missing: rpc.Missing})
+	noError(t, err)
+	older := httptest.NewServer(g)
+	defer older.Close()
 	for _, who := range []string{"nobody", "admin"} {
-		_, err := cloudv1beta1.NewProjectServiceClient(s.as(who), s.server.URL).ListProjects(t.Context(), &cloudv1beta1.ListProjectsRequest{})
+		_, err := cloudv1beta1.NewProjectServiceClient(s.as(who), older.URL).ListProjects(t.Context(), &cloudv1beta1.ListProjectsRequest{})
 		if cloud.CodeOf(err) != cloud.Unimplemented || binding.FromError(err).Code != binding.Unimplemented {
 			t.Errorf("%s hears %v", who, err)
 		}
