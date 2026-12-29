@@ -226,6 +226,8 @@ herdsman auth setup --domain example.com --client-file client.json \
 herdsman usage status
 ```
 
+With `none`, the days are reported and no limits. To see how close the accounts of your organisation are to their limits, name them there, as `claude:<organisation id>`; see [`herdsman auth`](commands/auth.md).
+
 In settings that are there already, it is the value of `endpoints` for your organisation; see the [configuration reference](config.md). What is reported, and what is off until each person says yes, does not change: `herdsman usage show` prints it.
 
 The server refuses reports for the first minute after `init`, and for a minute after `end-access`. herdsman keeps them and sends them again, at the latest after about an hour. Nothing is lost.
