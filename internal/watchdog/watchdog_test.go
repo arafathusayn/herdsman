@@ -404,6 +404,19 @@ func TestFlagTroubleIsSaidOnce(t *testing.T) {
 	}
 }
 
+func TestOldFlagUnderOwnNumberStays(t *testing.T) {
+	dir := safeDir(t)
+	path := filepath.Join(dir, flagFileName("web", os.Getpid()))
+	put(t, path, body(line1), 2*time.Hour)
+	r := newRig(t, Options{Dir: dir}, &fakeSampler{values: rss(1, 1, 2000, 2000, 2000, 1, 1, 2000)})
+	r.step(t, 10)
+	r.h.Finish()
+	has(t, path, body(line1))
+	if got := r.out.String(); strings.Count(got, "it stays") != 1 || strings.Count(got, warned) != 2 {
+		t.Fatalf("stderr = %q", got)
+	}
+}
+
 func TestNoFolderWritesNoFile(t *testing.T) {
 	t.Chdir(t.TempDir())
 	f := newFlagFile("", "web")

@@ -120,6 +120,8 @@ func TestFirstFlagTakesNoOtherFile(t *testing.T) {
 		"no last newline":   {strings.TrimSuffix(body(line1), "\n"), 2 * time.Hour},
 		"an unknown format": {"watchdog/9.0.0\n" + line1 + "\n", 2 * time.Hour},
 		"an empty file":     {"", 2 * time.Hour},
+		// Its process has the number of a living one: this one. It is not surely gone.
+		"an old flag": {body(line1), 2 * time.Hour},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFlagFile(safeDir(t), "web")
@@ -152,13 +154,6 @@ func TestFirstFlagTakesNoOtherFile(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	// The number of a process comes round again: its old flag is a leftover.
-	t.Run("a leftover", func(t *testing.T) {
-		f := newFlagFile(safeDir(t), "web")
-		put(t, f.path, body(line1), 2*time.Hour)
-		write(t, f, line2)
-		has(t, f.path, body(line2))
-	})
 }
 
 // What takes the place of the flag after it was published stays: also when it
@@ -185,6 +180,18 @@ func TestReplacedFlagStays(t *testing.T) {
 			put(t, path, "my notes\n", 0)
 			return "my notes\n"
 		},
+		"an old flag of the same command": func(t *testing.T, path string) string {
+			next := path + ".next"
+			put(t, next, body(line2), 2*time.Hour)
+			if err := os.Rename(next, path); err != nil {
+				t.Fatal(err)
+			}
+			return body(line2)
+		},
+		"an old edit in place": func(t *testing.T, path string) string {
+			put(t, path, body(line2), 2*time.Hour)
+			return body(line2)
+		},
 	}
 	for name, by := range replace {
 		t.Run(name+", then the end", func(t *testing.T) {
@@ -202,7 +209,11 @@ func TestReplacedFlagStays(t *testing.T) {
 				t.Fatal("took the place of a file that is not its own")
 			}
 			has(t, f.path, want)
-			write(t, f)
+			write(t, f) // the recovery
+			has(t, f.path, want)
+			if err := f.Write([]string{line1}); err == nil { // and the next breach
+				t.Fatal("took the place of a file that is not its own")
+			}
 			has(t, f.path, want)
 		})
 		t.Run(name+" between a recovery and the next breach", func(t *testing.T) {
@@ -235,6 +246,7 @@ func TestTrimStale(t *testing.T) {
 	keep := map[string]string{
 		name("recent", gone):              body("watchdog recent RSS 2B>1B"),
 		name("live", os.Getpid()):         body("watchdog live RSS 2B>1B"),
+		name("root", 1):                   body("watchdog root RSS 2B>1B"), // lives, and no signal reaches it
 		name("mixed", gone):               body("watchdog mixed RSS 2B>1B", "my notes"),
 		name("other", gone):               body("watchdog web RSS 2B>1B"),
 		name("big", gone):                 body(slices.Repeat([]string{"watchdog big RSS 2B>1B"}, maxFlagBytes/20)...),

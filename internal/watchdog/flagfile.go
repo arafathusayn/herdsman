@@ -119,7 +119,7 @@ func (f *flagFile) Write(lines []string) error {
 	if f.ours() {
 		err = os.Rename(tmp, f.path)
 	} else {
-		err = f.publishFirst(tmp)
+		err = publishNew(tmp, f.path)
 	}
 	if err != nil {
 		return err
@@ -144,18 +144,13 @@ func stageFlag(dir string, body []byte) (openedFlag, string, error) {
 	return openedFlag{info: fi, body: body}, tmp.Name(), nil
 }
 
-// publishFirst never takes the place of a file that is there, unless that one
-// is a leftover of an earlier process with this number.
-func (f *flagFile) publishFirst(tmp string) error {
-	err := os.Link(tmp, f.path)
-	if !errors.Is(err, os.ErrExist) {
-		return err
-	}
-	if old, ok := staleFlag(f.path, time.Now()); ok && old.samePath(f.path) && os.Remove(f.path) == nil {
-		err = os.Link(tmp, f.path)
-	}
+// publishNew never takes the place of a file that is there. That one has the
+// number of this process, which lives, so not even an old one is surely left
+// over.
+func publishNew(tmp, path string) error {
+	err := os.Link(tmp, path)
 	if errors.Is(err, os.ErrExist) {
-		return fmt.Errorf("%s is there already and is not of this process; it stays", f.path)
+		return fmt.Errorf("%s is there already and is not of this process; it stays", path)
 	}
 	return err
 }
@@ -200,7 +195,7 @@ func staleFlag(path string, now time.Time) (openedFlag, bool) {
 func trimStale(dir string, now time.Time) {
 	for _, path := range flagPaths(dir) {
 		_, pid, _ := parseFlagName(filepath.Base(path))
-		if pidAlive(pid) {
+		if !pidGone(pid) {
 			continue
 		}
 		if old, ok := staleFlag(path, now); ok && old.samePath(path) {
@@ -262,4 +257,10 @@ func ReadFlags(dir string) []string {
 // another user is not ours.
 func pidAlive(pid int) bool {
 	return pid > 0 && syscall.Kill(pid, 0) == nil
+}
+
+// pidGone says that no process has the number. One that this process may not
+// signal is there.
+func pidGone(pid int) bool {
+	return pid > 0 && errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 }
