@@ -55,7 +55,7 @@ func TestTheRoutesOfTheCloud(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, err := cloudGuard(t.Context(), settings, store, people.StartTime(clock), googleid.NewKeys(nil, clock.Now), work, server.NewHealth(nil, log), log)
+	g, _, err := cloudGuard(t.Context(), settings, store, people.StartTime(clock), googleid.NewKeys(nil, clock.Now), work, server.NewHealth(nil, log), log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +168,7 @@ func TestACorrectionWhileTheCloudStarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock.Correct(75 * time.Second)
-	g, err := cloudGuard(t.Context(), settings, store, now, googleid.NewKeys(nil, now.Now), work, server.NewHealth(nil, log), log)
+	g, _, err := cloudGuard(t.Context(), settings, store, now, googleid.NewKeys(nil, now.Now), work, server.NewHealth(nil, log), log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +238,7 @@ func TestAnInstallationWithoutAnOrganisation(t *testing.T) {
 	defer store.Close()
 	settings := installation.Settings{Address: "https://cloud.example.org", ClientID: "1-a.apps.googleusercontent.com", Domain: "example.org"}
 	log := slog.New(slog.DiscardHandler)
-	_, err = cloudGuard(t.Context(), settings, store, people.StartTime(clock), googleid.NewKeys(nil, clock.Now), nil, server.NewHealth(nil, log), log)
+	_, _, err = cloudGuard(t.Context(), settings, store, people.StartTime(clock), googleid.NewKeys(nil, clock.Now), nil, server.NewHealth(nil, log), log)
 	if err == nil || !strings.Contains(err.Error(), "make a new installation in another folder with herdsman cloud init") {
 		t.Error(err)
 	}

@@ -553,7 +553,8 @@ func faults(t *testing.T, open Open) {
 			start := w.SignIn("ann")
 			return func() error { return noTokens(w.Renew(ctx, start.Renewal)) }, func() { w.Who(start) }
 		}},
-		"a renewal token used twice": {5, nil, func(w *World) (func() error, func()) {
+		// Only what is read before can stop it. When the end itself fails, a second write makes it.
+		"a renewal token used twice": {4, nil, func(w *World) (func() error, func()) {
 			start := w.SignIn("ann")
 			next, err := w.Renew(ctx, start.Renewal)
 			w.OK(err)

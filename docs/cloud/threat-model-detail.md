@@ -9,7 +9,7 @@ Each line names the threat by its letter in STRIDE: **S**poofing, **T**ampering,
 | | Threat | Control | Test |
 | --- | --- | --- | --- |
 | S | Somebody uses a stolen session of the Cloud | A session is a random word. The Cloud stores only its hash, and reads its state for each request. It ends after 5 minutes, and its family 24 hours after the last proof of the provider | people: `TestNoTokenIsStoredOrPrinted`, `TestSignInAndItsTimes`, `TestNewMark` |
-| S | **A renewal token is stolen**, or used twice | Each works once. A second use ends the whole family, for the thief and for the person | people: `TestRenewal` |
+| S | **A renewal token is stolen**, or used twice | Each works once. A second use ends the whole family, for the thief and for the person. If the store cannot write that, the server refuses the family all the same and tries again. Only a server that dies before a try worked forgets it | people: `TestRenewal`, `TestAStolenSignInCountsForNothingUntilTheStoreCanEndIt`, `TestTheServerStopsWithAStolenSignIn`, `TestADeadServerForgetsAStolenSignInUntilTheUsedTokenComesAgain` |
 | S | Somebody uses a stolen token of 1.0.0-rc.1, which is one of the provider | It can only send usage, and opens none. Its signature, issuer, client and age are checked | `TestOnlyReadingOpensData`, `TestTheRightsAreWhatTheOwnerDecided`; googleid: `TestSignatures`, `TestClaims`; people: `TestUsageToken` |
 | T | Usage is sent in another person's name | The person comes from the token, never from the report | `TestTheRightsAreWhatTheOwnerDecided`; reading the report: open |
 | R | "I did not send that" | The person and the time of arrival are stored with each record | Open |

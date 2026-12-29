@@ -344,10 +344,11 @@ func serveCloud(ctx context.Context, folder installation.Folder, key installatio
 	if err != nil {
 		return err
 	}
-	g, err := cloudGuard(ctx, settings, store, now, googleid.NewKeys(keys, now.Now), work, health, log)
+	g, signIns, err := cloudGuard(ctx, settings, store, now, googleid.NewKeys(keys, now.Now), work, health, log)
 	if err != nil {
 		return err
 	}
+	defer func() { err = errors.Join(err, signIns.Close()) }()
 	ln, err := listen()
 	if err != nil {
 		return err
@@ -389,41 +390,42 @@ func cloudProjects(ctx context.Context, rights *access.Policy, store *sqlite.Sto
 }
 
 // cloudGuard has every route of the Cloud, with the sign-ins and the rights that they need.
-func cloudGuard(ctx context.Context, settings installation.Settings, store *sqlite.Store, now people.Time, keys *googleid.Keys, work *cloudusage.Projects, health *server.Health, log *slog.Logger) (*guard.Guard, error) {
+// Whoever serves the routes closes the sign-ins before the store.
+func cloudGuard(ctx context.Context, settings installation.Settings, store *sqlite.Store, now people.Time, keys *googleid.Keys, work *cloudusage.Projects, health *server.Health, log *slog.Logger) (*guard.Guard, *people.Service, error) {
 	organisation, err := store.Organisation(ctx)
 	if errors.Is(err, sqlite.ErrOrganisation) {
-		return nil, fmt.Errorf("%w: an earlier build of this beta made the folder, and people cannot sign in with it; make a new installation in another folder with herdsman cloud init", err)
+		return nil, nil, fmt.Errorf("%w: an earlier build of this beta made the folder, and people cannot sign in with it; make a new installation in another folder with herdsman cloud init", err)
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	changes, err := peoplechange.New(store.Joined(), organisation)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	admins, err := peoplechange.NewAdmins(store.People(), changes)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	signIns, err := cloudSignIns(settings, store, changes, now, keys)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	rights, err := guard.Table()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	answers, err := directory.New(ctx, rights, store.Directory(), signIns, admins)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	things, used, err := cloudProjects(ctx, rights, store, signIns, work)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	status, err := store.Status(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	routes := rpc.Routes(rpc.Options{
 		About: rpc.About{
@@ -434,7 +436,8 @@ func cloudGuard(ctx context.Context, settings installation.Settings, store *sqli
 		Trouble: func(err error) { log.Error("a call was not answered", "error", kindOf(err)) },
 	})
 	options := guard.Options{SignIns: signIns, Rights: rights, Log: log, Missing: rpc.Missing}
-	return guard.New(options, append(append(routes, intake.Route(used.Reports, log)), health.Routes()...)...)
+	g, err := guard.New(options, append(append(routes, intake.Route(used.Reports, log)), health.Routes()...)...)
+	return g, signIns, err
 }
 
 // kindOf says what an error is made of. Its text can have parts of a request, so it is not
