@@ -13,9 +13,9 @@ var ErrBusy = errors.New("another list of usage is being read")
 // longestWait is how long a question waits for its turn.
 const longestWait = 5 * time.Second
 
-// turns lets one list of usage at a time be read, because one can take seconds. Whoever
-// waits gets the turn in the order of asking, and each person waits at most once, so nobody
-// can fill the line.
+// turns lets one list of usage at a time be read, because one can take seconds. Each person
+// waits at most once, so nobody can fill the line. There is no strict order in it: whoever
+// asks at the right moment can come before one who waits.
 type turns struct {
 	free    chan struct{} // It holds one thing while nobody has the turn.
 	mu      sync.Mutex
