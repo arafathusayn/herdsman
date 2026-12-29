@@ -20,6 +20,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/cloudlink"
 	"github.com/arafathusayn/herdsman/internal/cloudlink/cloudlinktest"
+	"github.com/arafathusayn/herdsman/internal/identity"
 	"github.com/arafathusayn/herdsman/internal/identity/oidctest"
 	"github.com/arafathusayn/herdsman/sdk/client"
 	"github.com/arafathusayn/herdsman/sdk/cloud"
@@ -267,6 +268,11 @@ func TestTheDomainOfACloudIsInNoMessage(t *testing.T) {
 	h := newCloudHarness(t)
 	h.cloud.Domain = "planted.example"
 	if _, err := h.login(); err == nil || strings.Contains(err.Error(), "planted") || !strings.Contains(err.Error(), "organisation") {
+		t.Error(err)
+	}
+	// Also when the words of oidc do not name it.
+	_, err := proofOf(cloudlink.Provider{Domain: "planted.example"}, identity.Tokens{}, errors.New("this account cannot be used here: required_claims.hd"))
+	if err == nil || strings.Contains(err.Error(), "required_claims") || !strings.Contains(err.Error(), "organisation") {
 		t.Error(err)
 	}
 }

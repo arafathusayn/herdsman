@@ -171,7 +171,7 @@ func TestCloudLogoutWithoutTheCloud(t *testing.T) {
 	at := k.cloud.Address
 	k.want(0, nil, "login", "--address", at)
 	k.cloud.Forget("SignOut")
-	k.want(0, []string{"Signed out of " + at, "the Cloud was not told yet, and the daemon tries again: the Cloud does not work at the moment"}, "logout")
+	k.want(0, []string{"Signed out of " + at, "not everything is done yet, and the daemon tries again: the Cloud does not work at the moment"}, "logout")
 	k.want(1, []string{"Nobody is signed in to a Cloud.", "At " + at + ": the sign-out is not finished"}, "whoami")
 	k.google.Be("bob@example.org", "example.org")
 	k.want(1, []string{"a sign-out at " + at + " is not finished", "herdsman cloud logout"}, "login", "--address", at)

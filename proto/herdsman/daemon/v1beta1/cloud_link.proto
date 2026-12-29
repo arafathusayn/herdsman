@@ -17,11 +17,14 @@ service CloudLinkService {
   // The sign-in counts from one moment on. By then the new session is in the keychain and
   // was read back from there, and a new version of the daemon's note, which says that this
   // one counts, is ready beside the old one. The daemon looks a last time whether the caller
-  // is still there and nothing else came, and puts the new note in the place of the old one.
-  // Before that last look, whoever was signed in still is, and the sign-in stops when the
-  // caller goes away, and at a CancelLogin, a Logout or another BeginLogin. The daemon then
-  // ends what the Cloud has of it. After that look it stays, also when the caller does not
-  // get the answer. WhoAmI tells which it was.
+  // is still there and nothing else came. Up to this look the sign-in stops when the caller
+  // goes away, and at a CancelLogin, a Logout or another BeginLogin, and the daemon ends what
+  // the Cloud has of it. Then it puts the new note in the place of the old one. When that has
+  // worked the sign-in counts, also when the caller does not get the answer. Until then
+  // whoever was signed in still is. WhoAmI tells which it was.
+  //
+  // An error that speaks of a power cut comes when the sign-in counts, but neither the note
+  // nor the old item in the keychain could be changed for good. The daemon goes on with it.
   //
   // Only the same person can sign in over a sign-in, or before an earlier sign-out is
   // finished, and only at the same Cloud. Everybody else is refused until after a Logout.
@@ -32,9 +35,13 @@ service CloudLinkService {
   rpc WhoAmI(WhoAmIRequest) returns (WhoAmIResponse);
   // Logout signs out whoever is signed in when it is called, deletes the session on this
   // computer and tells the Cloud. It succeeds when nobody is signed in. When the Cloud
-  // cannot be told, the keychain keeps what is needed for that and nothing else. The daemon
-  // tries again until it is done or the session has ended by itself, and deletes the rest
-  // when it cleans up after that.
+  // cannot be told, the item keeps what is needed for that and nothing else, once the
+  // keychain has taken the change. The daemon tries again until it is done or the session has
+  // ended by itself, and deletes the rest when it cleans up after that.
+  //
+  // It fails when the note cannot be changed, and with an error that speaks of a power cut
+  // when neither the note nor the item can be changed for good, so that the sign-in could
+  // come back. The daemon goes on with the clean-up.
   rpc Logout(LogoutRequest) returns (LogoutResponse);
 }
 

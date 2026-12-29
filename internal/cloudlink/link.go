@@ -141,7 +141,8 @@ func (l *Link) amend(ctx context.Context, change func(*Note) error) error {
 	if err != nil {
 		// It can be there all the same, and what is there is what counts.
 		l.noted = false
-		if l.look() != nil || !l.note.same(next) {
+		if fault := l.look(); fault != nil || !l.note.same(next) {
+			l.loose = l.loose || fault != nil // It can be either of the two.
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -163,11 +164,38 @@ func (l *Link) amend(ctx context.Context, change func(*Note) error) error {
 }
 
 func unwritten(err error) error {
-	return fmt.Errorf("the note of the sign-in at a Cloud cannot be written: %w", err)
+	return &trouble{"the note of the sign-in at a Cloud cannot be written: " + err.Error(), err}
 }
 
-// firm makes the note last, if that is not sure. Before that nothing is begun or ended that
-// a crash could make wrong.
+// safe sees to it that a crash brings none of these ended sign-ins back: the note lasts, or
+// their items are good for a sign-out only.
+func (l *Link) safe(over []string) error {
+	l.mu.Lock()
+	loose := l.loose
+	l.mu.Unlock()
+	if !loose {
+		return nil // Also when the daemon has stopped by now.
+	}
+	err := l.firm()
+	if err == nil {
+		return nil
+	}
+	for _, id := range over {
+		lg, fault := l.ending(id)
+		if fault == nil && lg == nil {
+			continue // Its item was deleted.
+		}
+		if fault == nil {
+			fault = lg.slot.strip(l.ctx)
+		}
+		if fault != nil && (lg == nil || lg.slot.whole()) {
+			return &trouble{"neither the note nor the keychain can be changed for good, so the sign-in of before can come back after a power cut; herdsman goes on with the clean-up, and herdsman cloud whoami says who is signed in", errors.Join(err, fault)}
+		}
+	}
+	return nil
+}
+
+// firm makes the note last, if that is not sure. Before that no sign-in begins.
 func (l *Link) firm() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -213,6 +241,17 @@ func (l *Link) open(id string) (*login, error) {
 	}
 	l.adopt(lg)
 	return lg, nil
+}
+
+// ending gives a sign-in that has to be ended, or nil when it has not: somebody else was
+// faster, or by now it is the one that counts.
+func (l *Link) ending(id string) (*login, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err := l.look(); err != nil || !slices.Contains(l.note.Over, id) {
+		return nil, err
+	}
+	return l.open(id)
 }
 
 // current gives the sign-in that counts, or nil when nobody is signed in. It asks neither
@@ -327,6 +366,14 @@ func (l *Link) free(ctx context.Context, address string, who *account) error {
 	if err != nil {
 		return err
 	}
+	return l.beside(ctx, address, who, lg, note)
+}
+
+// beside is free for a note, and for the sign-in that counts in it or nil.
+func (l *Link) beside(ctx context.Context, address string, who *account, lg *login, note Note) error {
+	if note.Address == "" || who == nil && note.Address == address {
+		return nil // The note can be a later one than free began with.
+	}
 	if lg != nil {
 		session, before, err := lg.slot.read(ctx)
 		if err != nil {
@@ -342,12 +389,14 @@ func (l *Link) free(ctx context.Context, address string, who *account) error {
 		}
 	}
 	unfinished := fmt.Errorf("a sign-out at %s is not finished, and nobody else can sign in before that, or before the session has ended by itself; herdsman tries it again, and at once with: herdsman cloud logout", note.Address)
+	full := who != nil && len(note.Over) >= mostOver
 	for _, id := range note.Over {
-		l.mu.Lock()
-		lg, err := l.open(id)
-		l.mu.Unlock()
+		lg, err := l.ending(id)
 		if err != nil {
 			return err
+		}
+		if lg == nil {
+			continue
 		}
 		session, before, err := lg.slot.read(ctx)
 		if err != nil {
@@ -356,9 +405,14 @@ func (l *Link) free(ctx context.Context, address string, who *account) error {
 		if l.lives(session) && (note.Address != address || !before.same(*who)) {
 			return unfinished
 		}
+		if full && !l.lives(session) {
+			_ = l.end(ctx, id) // This makes room, and asks no Cloud. The count below sees whether it did.
+		}
 	}
-	if who != nil && len(note.Over) >= mostOver {
-		return unfinished
+	if full {
+		if note, err := l.read(); err != nil || len(note.Over) >= mostOver {
+			return errors.Join(unfinished, err)
+		}
 	}
 	return nil
 }
@@ -427,7 +481,7 @@ func (l *Link) join(ctx context.Context, a *attempt) (Who, error) {
 		if l.attempt != a {
 			return ErrOvertaken
 		}
-		return ctx.Err()
+		return nil // For ctx the last look is in Notes.Write.
 	}
 	// It is announced before the Cloud makes a session, so none can be left that nobody
 	// looks for.
@@ -451,7 +505,10 @@ func (l *Link) join(ctx context.Context, a *attempt) (Who, error) {
 	l.adopt(lg)
 	l.mu.Unlock()
 	err := l.firm()
-	var note Note
+	var (
+		note Note
+		over []string
+	)
 	if err == nil {
 		note, err = l.read()
 	}
@@ -470,6 +527,7 @@ func (l *Link) join(ctx context.Context, a *attempt) (Who, error) {
 				n.Over = append(n.Over, n.Login)
 			}
 			n.Login = lg.id
+			over = slices.Clone(n.Over)
 			return nil
 		})
 	}
@@ -482,6 +540,9 @@ func (l *Link) join(ctx context.Context, a *attempt) (Who, error) {
 	}
 	l.drop(a)
 	session, _, _ := lg.slot.peek()
+	if err := l.safe(over); err != nil {
+		return Who{}, err
+	}
 	return Who{State: SignedIn, Address: address, Email: who.email, Ends: session.Ends}, nil
 }
 
@@ -602,10 +663,17 @@ func (l *Link) Logout(ctx context.Context) (Left, error) {
 		return nil
 	})
 	stop()
-	if err != nil || address == "" {
+	if err != nil {
+		l.supersede() // The note may not even have been read, and the sign-in under way stops all the same.
 		return Left{}, err
 	}
+	if address == "" {
+		return Left{}, nil
+	}
 	left := Left{Address: address, Unfinished: l.settle(ctx)}
+	if err := l.safe(over); err != nil {
+		return Left{}, err
+	}
 	if left.Unfinished == nil {
 		return left, nil
 	}
@@ -633,9 +701,8 @@ func (l *Link) settle(ctx context.Context) error {
 
 // settleBy goes through them, the last one first, and does each also when another fails.
 func (l *Link) settleBy(end func(id string) error) error {
-	if err := l.firm(); err != nil {
-		return err
-	}
+	// When this fails, the endings are what keeps the old sign-ins from coming back.
+	_ = l.firm()
 	note, err := l.read()
 	if err != nil {
 		return err
@@ -653,19 +720,13 @@ func (l *Link) settleBy(end func(id string) error) error {
 	return errors.Join(failed...)
 }
 
-// end tells the Cloud that a sign-in is over, deletes it from the keychain and then from
-// the note. What is needed for telling stays in the keychain until that is done, or until
+// end takes out of the keychain what a sign-out does not need, tells the Cloud that the
+// sign-in is over, and deletes the item and then the id in the note. What is needed for telling stays in the keychain until that is done, or until
 // the session has ended by itself. ctx is for telling the Cloud only, and a Cloud that does
 // not answer holds nothing up here. The caller has the turn.
 func (l *Link) end(ctx context.Context, id string) error {
-	l.mu.Lock()
-	if !slices.Contains(l.note.Over, id) {
-		l.mu.Unlock()
-		return nil // Somebody else was faster, or by now it is the one that counts.
-	}
-	lg, err := l.open(id)
-	l.mu.Unlock()
-	if err != nil {
+	lg, err := l.ending(id)
+	if err != nil || lg == nil {
 		return err
 	}
 	lg.slot.leave()
@@ -674,11 +735,12 @@ func (l *Link) end(ctx context.Context, id string) error {
 		return err
 	}
 	if l.lives(session) {
+		kept := lg.slot.bare(l.ctx)
 		call, cancel := context.WithTimeout(ctx, tellLimit)
 		told := said(lg.client.SignOut(call))
 		cancel()
 		if told != nil && l.lives(session) {
-			return errors.Join(told, lg.slot.bare(l.ctx))
+			return errors.Join(told, kept)
 		}
 	}
 	if err := lg.slot.forget(l.ctx); err != nil {
@@ -700,11 +762,11 @@ func (l *Link) Tick() {
 		}
 		return
 	}
-	if note.Address == "" {
-		return
-	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if note.Address == "" && !l.loose {
+		return
+	}
 	// Somebody can have set the clock back, and then next is far away.
 	early := l.next.Sub(l.now())
 	if l.closed || l.working || early > 0 && early <= longestWait {
@@ -731,7 +793,7 @@ func (l *Link) upkeep() error {
 	failed := l.prolong()
 	ctx, cancel := context.WithTimeout(l.ctx, mostOver*tellLimit)
 	defer cancel()
-	return errors.Join(said(failed), said(l.settle(ctx)))
+	return errors.Join(said(failed), said(l.settle(ctx)), l.firm())
 }
 
 // prolong gets another day for the session when it is time.

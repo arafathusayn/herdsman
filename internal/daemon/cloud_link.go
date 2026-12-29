@@ -73,8 +73,9 @@ func (p cloudProver) Renew(ctx context.Context, at cloudlink.Provider, g cloudli
 }
 
 func proofOf(at cloudlink.Provider, got identity.Tokens, err error) (cloudlink.Proof, error) {
-	// The Cloud chose the domain, and what a Cloud writes goes into no message.
-	if err != nil && strings.Contains(err.Error(), at.Domain) {
+	// The Cloud chose the domain, and what a Cloud writes goes into no message. The words are
+	// those of oidc for an account of another one.
+	if err != nil && (strings.Contains(err.Error(), at.Domain) || strings.Contains(err.Error(), "this account cannot be used here")) {
 		err = errors.New("this account is not of the organisation that the Cloud is for")
 	}
 	if errors.Is(err, identity.ErrEnded) {

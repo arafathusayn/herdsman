@@ -20,13 +20,15 @@ A sign-in changes three places that can each fail or stand still: the Cloud, the
 
 1. A new sign-in is written among those to be ended before the Cloud makes a session for it.
 2. The session goes to the keychain and is read back.
-3. The note names it as the one that counts, and puts the one of before among those to be ended. The daemon looks a last time whether the person still wants it when the new file is ready, directly before it takes the place of the old one. From this look on it counts.
+3. The note names it as the one that counts, and puts the one of before among those to be ended. The daemon looks a last time whether the person still wants it when the new file is ready, directly before it takes the place of the old one. This look ends the cancelling, and the sign-in counts when the new file has taken the place.
 
 A sign-out is the third step the other way round. So it is done here at once, whatever else is under way, and it is about whoever was signed in when it was asked for. The id of the sign-in that counts is also what an answer of `whoami` is compared with before it is given.
 
-**One way to end a sign-in.** The Cloud is told, the item is deleted, and then the id leaves the note. That is so after a sign-out, after a later sign-in, and after a sign-in that failed, was stopped or was cut off by the end of the daemon. The next daemon goes on with it. While the Cloud cannot be told, the item keeps the renewal token, its end and whose it was, and nothing else. The Cloud ends the session by itself, 24 hours after its last proof at the latest. After that it is not asked any more, and the item goes when the daemon next cleans up. A Cloud that does not answer has 15 seconds for each try, and what is done here does not wait for it.
+**One way to end a sign-in.** The item is reduced to what a sign-out needs, the Cloud is told, the item is deleted, and then the id leaves the note. That is so after a sign-out, after a later sign-in, and after a sign-in that failed, was stopped or was cut off by the end of the daemon. The next daemon goes on with it. While the Cloud cannot be told, the item keeps the renewal token, its end and whose it was, and nothing else, once the keychain has taken it. The Cloud ends the session by itself, 24 hours after its last proof at the latest. After that it is not asked any more, and the item goes when the daemon next cleans up. A Cloud that does not answer has 15 seconds for each try, and what is done here does not wait for it.
 
 An item that a sign-out has reduced only ever ends its session. When an old note is put back and names it as the one that counts, nobody is signed in.
+
+**A note that may not last.** The new note can be there while the disk does not promise that it stays after a power cut. The daemon then tries again. While that fails, nothing is confirmed before the items of the ended sign-ins are reduced or deleted, because then none of them counts, whichever note comes back. The person may have to sign in again. When the keychain does not take that either, the answer is an error that says that the old sign-in can come back.
 
 **One Cloud and one person at a time.** Only the same person at the same Cloud can sign in over a sign-in, or before a sign-out is finished. Everybody else is refused until after `herdsman cloud logout`.
 

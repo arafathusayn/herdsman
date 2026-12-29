@@ -63,6 +63,8 @@ type slot struct {
 	stored  bool // the keychain can have an item of this name
 	dirty   bool // the keychain does not have the rest yet
 	leaving bool // nothing but a sign-out comes any more
+	retired bool // the item was deleted for good, and nothing comes after that
+	full    bool // the keychain can have more than a sign-out needs
 	session cloud.Session
 	account account
 }
@@ -120,13 +122,14 @@ func (s *slot) read(ctx context.Context) (cloud.Session, account, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.known, s.stored = true, raw != nil
+	s.known, s.stored, s.full = true, raw != nil, raw != nil
 	var it item
 	// What cannot be read is of no use to anybody, and goes with the sign-in.
 	if raw != nil && json.Unmarshal(raw, &it) == nil && it.Version == itemVersion {
 		s.session = cloud.Session{Address: it.Address, PersonID: it.PersonID, AccessToken: it.AccessToken, AccessEnds: it.AccessEnds, RenewalToken: it.RenewalToken, Ends: it.Ends}
 		s.account = account{provider: Provider{Issuer: it.Issuer, ClientID: it.ClientID, Domain: it.Domain}, subject: it.Subject, email: it.Email,
 			grant: Grant{Renewal: it.Refresh, Nonce: it.Nonce, ClientSecret: it.ClientSecret}}
+		s.full = !s.isBare()
 	}
 	return s.session, s.account, nil
 }
@@ -157,6 +160,9 @@ func (s *slot) Save(ctx context.Context, session cloud.Session) error {
 		return nil // It goes when the Cloud was told, and not before.
 	}
 	return s.change(ctx, func() bool {
+		if s.retired {
+			return false // A renewal can take longer than the end of the sign-in.
+		}
 		if s.session = session; leaving {
 			s.reduce() // A renewal that was under way.
 		}
@@ -193,6 +199,15 @@ func (s *slot) leave() {
 	s.leaving = true
 }
 
+// strip leaves only what a sign-out needs, also in an item that was not read yet.
+func (s *slot) strip(ctx context.Context) error {
+	s.leave()
+	if _, _, err := s.read(ctx); err != nil {
+		return err
+	}
+	return s.bare(ctx)
+}
+
 // bare takes everything out of the item that a sign-out does not need.
 func (s *slot) bare(ctx context.Context) error {
 	return s.change(ctx, func() bool {
@@ -215,13 +230,13 @@ func (s *slot) isBare() bool { return s.session.AccessToken == "" && s.account.g
 func (s *slot) whole() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return !s.known || s.dirty || s.stored && !s.isBare()
+	return !s.known || s.full
 }
 
-// forget deletes the item.
+// forget deletes the item for good.
 func (s *slot) forget(ctx context.Context) error {
 	return s.change(ctx, func() bool {
-		s.session, s.account = cloud.Session{}, account{}
+		s.session, s.account, s.retired = cloud.Session{}, account{}, true
 		return true
 	})
 }
@@ -246,7 +261,9 @@ func (s *slot) change(ctx context.Context, change func() bool) error {
 	}
 	session, who, dirty, stored := s.session, s.account, s.dirty, s.stored
 	remains := session != (cloud.Session{})
+	full := remains && !s.isBare()
 	s.stored = stored || dirty && remains
+	s.full = s.full || dirty && full
 	s.mu.Unlock()
 	if !dirty {
 		return nil
@@ -263,7 +280,7 @@ func (s *slot) change(ctx context.Context, change func() bool) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.dirty, s.stored = false, remains
+	s.dirty, s.stored, s.full = false, remains, full
 	return nil
 }
 

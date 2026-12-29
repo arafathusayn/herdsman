@@ -101,14 +101,15 @@ usage: herdsman cloud logout
 Deletes the sign-in at the Cloud (beta) from this computer and tells the Cloud.
 If the Cloud cannot be reached, the daemon tries that again. The Cloud ends the
 session by itself 24 hours after Google last vouched for you. What is needed to
-tell it stays in the keychain until the daemon has cleaned up after that. The
-sign-in for usage reports is another one and stays; see herdsman auth.
+tell it, and nothing else, stays in the keychain, once that has taken the change,
+until the daemon has cleaned up. The sign-in for usage reports is another one
+and stays; see herdsman auth.
 
 exit codes:
   0  signed out here, or nobody was signed in. The Cloud may still have to be
      told; the message says so
-  1  it did not work, or the keychain can still have the whole sign-in, although
-     it is not used any more; the message says which
+  1  it did not work, or the keychain can still have the whole sign-in. The
+     message says which, and whether the sign-in can come back
   2  bad usage
 
 cloud serve:

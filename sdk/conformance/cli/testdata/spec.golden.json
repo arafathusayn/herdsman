@@ -585,7 +585,7 @@
         },
         {
           "name": "logout",
-          "help": "usage: herdsman cloud logout\n\nDeletes the sign-in at the Cloud (beta) from this computer and tells the Cloud.\nIf the Cloud cannot be reached, the daemon tries that again. The Cloud ends the\nsession by itself 24 hours after Google last vouched for you. What is needed to\ntell it stays in the keychain until the daemon has cleaned up after that. The\nsign-in for usage reports is another one and stays; see herdsman auth.\n\nexit codes:\n  0  signed out here, or nobody was signed in. The Cloud may still have to be\n     told; the message says so\n  1  it did not work, or the keychain can still have the whole sign-in, although\n     it is not used any more; the message says which\n  2  bad usage\n",
+          "help": "usage: herdsman cloud logout\n\nDeletes the sign-in at the Cloud (beta) from this computer and tells the Cloud.\nIf the Cloud cannot be reached, the daemon tries that again. The Cloud ends the\nsession by itself 24 hours after Google last vouched for you. What is needed to\ntell it, and nothing else, stays in the keychain, once that has taken the change,\nuntil the daemon has cleaned up. The sign-in for usage reports is another one\nand stays; see herdsman auth.\n\nexit codes:\n  0  signed out here, or nobody was signed in. The Cloud may still have to be\n     told; the message says so\n  1  it did not work, or the keychain can still have the whole sign-in. The\n     message says which, and whether the sign-in can come back\n  2  bad usage\n",
           "usage": [
             "herdsman cloud logout"
           ],
@@ -596,7 +596,7 @@
             },
             {
               "code": "1",
-              "meaning": "it did not work, or the keychain can still have the whole sign-in, although it is not used any more; the message says which"
+              "meaning": "it did not work, or the keychain can still have the whole sign-in. The message says which, and whether the sign-in can come back"
             },
             {
               "code": "2",

@@ -66,6 +66,8 @@ const (
 	Silent = "it takes the request and says nothing"
 	Half   = "it begins an answer and does not end it"
 	Lost   = "the packets are lost"
+	// Late answers after 20 seconds, whether the client waits or not.
+	Late = "the answer is late"
 )
 
 // Stall makes the Cloud not answer this method, or none with method "", for a client that has
@@ -152,6 +154,12 @@ func (c *Cloud) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	w := httptest.NewRecorder()
 	c.ServeHTTP(w, req)
+	if stall == Late {
+		select {
+		case <-req.Context().Done():
+		case <-time.After(20 * time.Second):
+		}
+	}
 	return w.Result(), req.Context().Err()
 }
 
