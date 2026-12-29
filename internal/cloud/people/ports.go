@@ -37,6 +37,9 @@ type View interface {
 // Tx reads and changes.
 type Tx interface {
 	View
+	// NewPersonID is the id for somebody who is not here yet. It is PersonID with a key that
+	// belongs to the installation, so it is the same in every copy of it.
+	NewPersonID(Identity) string
 	// SetFirstAdmin fills the FirstAdmin of the installation.
 	SetFirstAdmin(person string) error
 	// SavePerson adds a person or changes the one with this id. An identity belongs to

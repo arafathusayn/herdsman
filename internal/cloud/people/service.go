@@ -202,7 +202,7 @@ func admit(tx Tx, inst Installation, proof Proof, since, now time.Time) (Person,
 		return Person{}, err
 	}
 	if !known {
-		person = Person{ID: newID("person"), Identity: proof.Identity, State: Active, Added: now}
+		person = Person{ID: tx.NewPersonID(proof.Identity), Identity: proof.Identity, State: Active, Added: now}
 	}
 	if err := mayEnter(inst, person, since); err != nil {
 		return Person{}, err

@@ -494,6 +494,8 @@ func TestTheReceiptsAreEnoughToDoItAgain(t *testing.T) {
 	must(t, site.s.Read(t.Context(), func(v View) (err error) { rs, err = v.receipts("WHERE number > 1 ORDER BY number"); return err }))
 	copied := newSignIns(t)
 	copied.reopen()
+	// A restored copy is the same installation, so it has the same keys.
+	copied.s.personKey, copied.s.requestKey = site.s.personKey, site.s.requestKey
 	must(t, copied.s.write(t.Context(), true, func(tx changeTx) error {
 		all := map[string]change.Action{}
 		for _, a := range peoplechange.Actions() {
@@ -504,17 +506,28 @@ func TestTheReceiptsAreEnoughToDoItAgain(t *testing.T) {
 			if err := all[c.Action].Apply(peopleTx{tx}, &c); err != nil {
 				return fmt.Errorf("%s: %w", c.Action, err)
 			}
+			if err := tx.keepRequest(*c.Request, []string{fmt.Sprint(r.Number)}); err != nil {
+				return err
+			}
 		}
 		return nil
 	}))
 	for _, q := range []string{
 		"SELECT id || '|' || issuer || '|' || subject || '|' || COALESCE(ended_at, 'never') || '|' || undated || '|' || generation FROM person ORDER BY id",
 		"SELECT issuer || '|' || subject FROM blocked ORDER BY subject", "SELECT person FROM first_admin",
+		"SELECT person || '|' || computer || '|' || id || '|' || hex(digest) || '|' || results FROM operation ORDER BY person, computer, id",
 		"SELECT id || '|' || kind || '|' || src || '|' || dst || '|' || (to_at IS NULL) FROM link ORDER BY id",
 	} {
 		if was, is := site.list(q), copied.list(q); len(was) == 0 || !slices.Equal(was, is) {
 			t.Errorf("%s\nbefore %q\n again %q", q, was, is)
 		}
+	}
+	// An order whose answer was lost, and that comes again after the restore, does nothing.
+	order := people.Order{Actor: "admin", Computer: peopletest.Computer, ID: "order-5", Rule: "test", Allowed: func(context.Context) error { return nil }}
+	again := copied.world(t)
+	copied.s.personKey, copied.s.requestKey = site.s.personKey, site.s.requestKey
+	if done, err := again.Service.TakeBack(t.Context(), order, ids["bob"]); err != nil || !done.Repeated {
+		t.Errorf("%+v, %v", done, err)
 	}
 	// Those who were removed are refused in the copy too, and everybody keeps their id.
 	next := copied.world(t)
@@ -847,7 +860,85 @@ func TestAFileFromBeforeThePeople(t *testing.T) {
 		t.Errorf("the older file has another schema:\n%q\n%q", got, want)
 	}
 	signInFirst(t, w, "first")
-	w.OK(w.Remove(t.Context(), w.Who(w.SignIn("ann")).Person()))
+	// The id comes from the key, the installation and the identity. When the way to it
+	// changes, a restored copy gives people other ids than its receipts have.
+	ann := w.Who(w.SignIn("ann")).Person()
+	if ann != "person_LnEKjU0Nic-mc928Txqr_A" {
+		t.Errorf("ann is %s now", ann)
+	}
+	order := w.Order()
+	_, err = w.Service.Remove(t.Context(), order, ann)
+	w.OK(err)
+	// The same holds for the digest: with another one, a request that comes again after a
+	// restore is refused.
+	if got := site.list("SELECT lower(hex(digest)) FROM operation WHERE id = ?", order.ID); !slices.Equal(got, []string{"a4d231a70590553ed3f2db4edca8ebb5075ab5cbbaf1e53a572745fcc457c2a0"}) {
+		t.Errorf("the digest is %q now", got)
+	}
+}
+
+// Somebody who came after a backup is the same person in the restored copy, with whatever
+// was written about their id in between.
+func TestAPersonHasOneIDInEveryCopyOfTheInstallation(t *testing.T) {
+	site := newSignIns(t)
+	site.reopen()
+	site.close()
+	site.s = nil
+	copied := &signIns{t: t, path: t.TempDir(), clock: site.clock}
+	must(t, os.CopyFS(copied.path, os.DirFS(site.path)))
+	must(t, filepath.WalkDir(copied.path, func(path string, d os.DirEntry, err error) error {
+		mode := os.FileMode(0o600)
+		if err == nil && d.IsDir() {
+			mode = 0o700
+		}
+		return errors.Join(err, os.Chmod(path, mode))
+	}))
+	t.Cleanup(copied.close)
+	other := newSignIns(t)
+
+	w, next, elsewhere := site.world(t), copied.world(t), other.world(t)
+	fay := w.Who(w.SignIn("fay")).Person()
+	next.SignIn("gus") // Who came in between does not matter.
+	if got := next.Who(next.SignIn("fay")).Person(); got != fay {
+		t.Errorf("fay was %s and is %s in the copy", fay, got)
+	}
+	if got := elsewhere.Who(elsewhere.SignIn("fay")).Person(); got == fay {
+		t.Error("two installations give the same id, so somebody can compare their people")
+	}
+	// Also when all that is known of them was purged.
+	w.OK(w.Remove(t.Context(), fay))
+	w.OK(w.Purge(t.Context(), fay))
+	w.OK(w.TakeBack(t.Context(), fay))
+	w.Clock.Add(time.Second)
+	if got := w.Who(w.SignIn("fay")).Person(); got != fay {
+		t.Errorf("fay was %s and came back as %s", fay, got)
+	}
+}
+
+// Who has an id keeps it, however it was made.
+func TestAPersonKeepsAnIDOfAnotherKind(t *testing.T) {
+	site := newSignIns(t)
+	w := site.world(t)
+	ann := people.Identity{Issuer: peopletest.Issuer, Subject: "ann"}
+	w.OK(site.Write(t.Context(), func(_ context.Context, tx people.Tx) error {
+		return tx.SavePerson(people.Person{ID: "person_from_before", Identity: ann, State: people.Active, Added: at(1)})
+	}))
+	if got := w.Who(w.SignIn("ann")).Person(); got != "person_from_before" {
+		t.Errorf("ann is %s now", got)
+	}
+}
+
+// An older program must say that it is too old, and not that the key is wrong.
+func TestAStoreWithAReceiptOfANewerProgram(t *testing.T) {
+	site := newSignIns(t)
+	site.reopen()
+	if _, err := site.s.w.Exec("UPDATE receipt SET body = CAST(json_set(CAST(body AS TEXT), '$.version', 2) AS BLOB)"); err != nil {
+		t.Fatal(err)
+	}
+	site.close()
+	site.s = nil
+	if _, err := Open(t.Context(), site.path, peopleOptions(t, site.clock)); !errors.Is(err, receipt.ErrNewer) || strings.Contains(err.Error(), "key") {
+		t.Error(err)
+	}
 }
 
 func TestARepeatedOrderEndsNothingNew(t *testing.T) {

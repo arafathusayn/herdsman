@@ -89,6 +89,21 @@ func Contract(t *testing.T, open Open) {
 			}
 		})
 	})
+	t.Run("somebody new gets the same id each time, and nobody else gets it", func(t *testing.T) {
+		reopen := open(t)
+		ids := map[string]people.Identity{}
+		of := func(who people.Identity) (id string) {
+			write(t, reopen().Store, func(tx people.Tx) error { id = tx.NewPersonID(who); return nil })
+			return id
+		}
+		for _, who := range []people.Identity{{Issuer: "i", Subject: "ann"}, {Issuer: "i", Subject: "bob"}, {Issuer: "j", Subject: "ann"}, {Issuer: "ia", Subject: "nn"}} {
+			id := of(who)
+			if other, taken := ids[id]; taken || id == "" || id != of(who) {
+				t.Errorf("%v got %q, which %v has", who, id, other)
+			}
+			ids[id] = who
+		}
+	})
 	t.Run("rows come back as they were, also after a restart", func(t *testing.T) {
 		reopen := open(t)
 		reopen().Restore(at)
