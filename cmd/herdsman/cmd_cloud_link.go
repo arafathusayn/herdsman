@@ -13,8 +13,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/cloud/origin"
 	"github.com/arafathusayn/herdsman/sdk/client"
+	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 	daemonv1beta1 "github.com/arafathusayn/herdsman/sdk/daemon/v1beta1"
+	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
 
 // cloudLinkBeta goes to stderr with every run.
@@ -49,6 +52,15 @@ cloud logout first.
 The sign-in ends 24 hours after Google last vouched for you. While this computer
 is awake, the daemon asks Google again before that. Otherwise you sign in again.
 A computer is signed in to one Cloud at a time.
+
+When the daemon is not running, this command starts it. When it is not installed
+either, this command installs it as herdsman daemon install does. It says so
+first. The daemon then goes on with recorded work and starts at each login. It
+stays installed, also when the sign-in fails or you stop this command. Undo it
+with herdsman daemon stop or herdsman daemon uninstall. Nothing is started for a
+folder of your own (HERDSMAN_STATE_DIR, HERDSMAN_PRIVATE_HOME), from a service
+file that this herdsman would not write, or when the data of the daemon is from
+another version or cannot be checked. A daemon that runs is never restarted.
 
   --url <url>
       the Cloud's address, like https://cloud.example.com
@@ -96,6 +108,7 @@ exit codes:
 const (
 	cloudLoginLimit = 7 * time.Minute
 	cloudCallLimit  = 90 * time.Second
+	cloudHelloLimit = 10 * time.Second
 )
 
 // cloudLinkVerbs are those of a person. The others are for a server.
@@ -127,15 +140,36 @@ var dialCloudLink = func() (daemonv1beta1.CloudLinkService, func(), error) {
 	return client.DialCloudLink(client.Options{})
 }
 
+// helloDaemon asks whether a daemon answers, on the socket that dialCloudLink takes. No
+// daemon there is a *rpc.NotRunningError.
+var helloDaemon = func(ctx context.Context) error { return helloAt(ctx, client.Options{}) }
+
+func helloAt(ctx context.Context, options client.Options) error {
+	sdk, err := client.Dial(options)
+	if err != nil {
+		return err
+	}
+	defer sdk.Close()
+	_, err = sdk.Message.Hello(ctx, &daemonv1.HelloRequest{})
+	return err
+}
+
+// ensureDaemon starts the daemon, and installs it when it is not installed.
+var ensureDaemon = func(ctx context.Context, stderr io.Writer) error {
+	return daemonEnv(nil, io.Discard, stderr).EnsureRunning(ctx)
+}
+
 // cloudLinkCLI is what the commands need from the machine.
 type cloudLinkCLI struct {
+	hello  func(context.Context) error
+	ensure func(ctx context.Context, stderr io.Writer) error
 	dial   func() (daemonv1beta1.CloudLinkService, func(), error)
 	browse func(address string)
 	secret func(ctx context.Context) (string, error)
 }
 
 func systemCloudLink() cloudLinkCLI {
-	return cloudLinkCLI{dial: dialCloudLink, browse: openBrowser, secret: askHidden}
+	return cloudLinkCLI{hello: helloDaemon, ensure: ensureDaemon, dial: dialCloudLink, browse: openBrowser, secret: askHidden}
 }
 
 func (c cloudLinkCLI) run(ctx context.Context, verb string, args []string, stdout, stderr io.Writer) int {
@@ -161,6 +195,11 @@ func (c cloudLinkCLI) run(ctx context.Context, verb string, args []string, stdou
 		return 1
 	}
 	begin := &daemonv1beta1.BeginLoginRequest{Address: address}
+	if verb == "login" { // What is wrong here starts no daemon.
+		if _, err := origin.Parse(address); err != nil {
+			return fail(err)
+		}
+	}
 	if file != "" {
 		id, secret, err := readClientFile(file)
 		if err != nil {
@@ -173,6 +212,11 @@ func (c cloudLinkCLI) run(ctx context.Context, verb string, args []string, stdou
 	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
+	if verb == "login" {
+		if err := c.reach(ctx, stderr); err != nil {
+			return fail(err)
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	service, done, err := c.dial()
@@ -214,10 +258,30 @@ func (c cloudLinkCLI) run(ctx context.Context, verb string, args []string, stdou
 	return 0
 }
 
+// reach makes sure that a daemon answers. Only one that is not there is started: any other
+// failure is that of a daemon that runs, and it can have work under way.
+func (c cloudLinkCLI) reach(ctx context.Context, stderr io.Writer) error {
+	asked, cancel := context.WithTimeout(ctx, cloudHelloLimit)
+	defer cancel()
+	err := c.hello(asked)
+	if _, missing := errors.AsType[*rpc.NotRunningError](err); missing {
+		return c.ensure(ctx, stderr)
+	}
+	return hintOlderDaemon(err)
+}
+
+// hintOlderDaemon says what to do about a daemon that does not have a call.
+func hintOlderDaemon(err error) error {
+	if failure, ok := errors.AsType[*rpc.Error](err); ok && failure.Code == rpc.Unimplemented {
+		return errors.New("the daemon that runs is older than this command and cannot do this. It was left alone, because it can have work under way. Restart it with herdsman daemon restart, or with herdsman daemon install when its service is of an older herdsman")
+	}
+	return err
+}
+
 func (c cloudLinkCLI) login(ctx context.Context, service daemonv1beta1.CloudLinkService, begin *daemonv1beta1.BeginLoginRequest, stdout io.Writer) (link *daemonv1beta1.CloudLink, err error) {
 	began, err := service.BeginLogin(ctx, begin)
 	if err != nil {
-		return nil, err
+		return nil, hintOlderDaemon(err)
 	}
 	defer func() {
 		if err != nil { // Nobody finishes it any more, so its port closes now.

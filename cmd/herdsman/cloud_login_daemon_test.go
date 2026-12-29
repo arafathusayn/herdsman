@@ -1,0 +1,251 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/arafathusayn/herdsman/internal/agenttest"
+	daemonv1beta1 "github.com/arafathusayn/herdsman/sdk/daemon/v1beta1"
+	"github.com/arafathusayn/herdsman/sdk/rpc"
+)
+
+var errNoDaemon = &rpc.NotRunningError{Socket: "/srv/daemon.sock", Err: os.ErrNotExist}
+
+// loginDesk stands for the daemon and for what starts it. It notes each call.
+type loginDesk struct {
+	daemonv1beta1.CloudLinkService // nil: only the methods below are called
+	calls                          []string
+	hello, ensure, begin, finish   error
+	during                         func(ctx context.Context)
+	deadline                       time.Time // of BeginLogin
+}
+
+func (d *loginDesk) BeginLogin(ctx context.Context, _ *daemonv1beta1.BeginLoginRequest) (*daemonv1beta1.BeginLoginResponse, error) {
+	d.calls = append(d.calls, "begin")
+	d.deadline, _ = ctx.Deadline()
+	return &daemonv1beta1.BeginLoginResponse{Attempt: "a"}, d.begin
+}
+
+func (d *loginDesk) FinishLogin(context.Context, *daemonv1beta1.FinishLoginRequest) (*daemonv1beta1.FinishLoginResponse, error) {
+	d.calls = append(d.calls, "finish")
+	return &daemonv1beta1.FinishLoginResponse{Link: &daemonv1beta1.CloudLink{State: daemonv1beta1.CloudLinkState_CLOUD_LINK_STATE_SIGNED_IN}}, d.finish
+}
+
+func (d *loginDesk) CancelLogin(context.Context, *daemonv1beta1.CancelLoginRequest) (*daemonv1beta1.CancelLoginResponse, error) {
+	d.calls = append(d.calls, "cancel")
+	return &daemonv1beta1.CancelLoginResponse{}, nil
+}
+
+func (d *loginDesk) WhoAmI(context.Context, *daemonv1beta1.WhoAmIRequest) (*daemonv1beta1.WhoAmIResponse, error) {
+	d.calls = append(d.calls, "whoami")
+	return nil, errNoDaemon
+}
+
+func (d *loginDesk) Logout(context.Context, *daemonv1beta1.LogoutRequest) (*daemonv1beta1.LogoutResponse, error) {
+	d.calls = append(d.calls, "logout")
+	return nil, errNoDaemon
+}
+
+func (d *loginDesk) run(ctx context.Context, args ...string) (int, string) {
+	c := cloudLinkCLI{
+		hello: func(ctx context.Context) error {
+			d.calls = append(d.calls, "hello")
+			if _, bounded := ctx.Deadline(); !bounded {
+				return errors.New("the question has no limit")
+			}
+			return d.hello
+		},
+		ensure: func(ctx context.Context, _ io.Writer) error {
+			d.calls = append(d.calls, "ensure")
+			if _, bounded := ctx.Deadline(); bounded {
+				return errors.New("the start has the limit of something else")
+			}
+			if d.during != nil {
+				d.during(ctx)
+			}
+			return errors.Join(d.ensure, ctx.Err())
+		},
+		dial:   func() (daemonv1beta1.CloudLinkService, func(), error) { return d, func() {}, nil },
+		browse: func(string) {},
+	}
+	var out, errs bytes.Buffer
+	code := c.run(ctx, args[0], args[1:], &out, &errs)
+	return code, out.String() + errs.String()
+}
+
+// The daemon is started when, and only when, none is there, and the sign-in then goes on once.
+func TestCloudLoginStartsTheDaemonOnlyWhenNoneIsThere(t *testing.T) {
+	lost := fmt.Errorf("reading the answer: %w", io.ErrUnexpectedEOF)
+	older := rpc.Errorf(rpc.Unimplemented, "no such procedure: x")
+	login := []string{"login", "--url", "https://cloud.example.com"}
+	for name, k := range map[string]struct {
+		desk  loginDesk
+		args  []string
+		calls string
+		code  int
+		says  string
+	}{
+		"a daemon that runs":          {loginDesk{}, login, "hello begin finish", 0, "Signed in"},
+		"no daemon":                   {loginDesk{hello: errNoDaemon}, login, "hello ensure begin finish", 0, "Signed in"},
+		"a start that fails":          {loginDesk{hello: errNoDaemon, ensure: errors.New("manager refused")}, login, "hello ensure", 1, "manager refused"},
+		"another error of the socket": {loginDesk{hello: os.ErrPermission}, login, "hello", 1, "permission denied"},
+		"no answer in time":           {loginDesk{hello: context.DeadlineExceeded}, login, "hello", 1, "took too long"},
+		"a daemon without a hello":    {loginDesk{hello: older}, login, "hello", 1, "herdsman daemon restart"},
+		"a daemon without a sign-in":  {loginDesk{begin: older}, login, "hello begin", 1, "herdsman daemon install"},
+		"gone before the sign-in":     {loginDesk{hello: errNoDaemon, begin: errNoDaemon}, login, "hello ensure begin", 1, "not running"},
+		"gone during the sign-in":     {loginDesk{hello: errNoDaemon, finish: errNoDaemon}, login, "hello ensure begin finish cancel", 1, "not running"},
+		"lost during the sign-in":     {loginDesk{finish: lost}, login, "hello begin finish cancel", 1, "unexpected EOF"},
+		"a wrong address":             {loginDesk{hello: errNoDaemon}, []string{"login", "--url", "http://cloud.example.com"}, "", 1, "the address of a Cloud is https://host"},
+		"a missing client file":       {loginDesk{hello: errNoDaemon}, append(slices.Clone(login), "--client-file", "/srv/none.json"), "", 1, "none.json"},
+		"bad usage":                   {loginDesk{hello: errNoDaemon}, []string{"login"}, "", 2, "--help"},
+		"whoami":                      {loginDesk{hello: errNoDaemon}, []string{"whoami"}, "whoami", 1, "not running"},
+		"logout":                      {loginDesk{hello: errNoDaemon}, []string{"logout"}, "logout", 1, "not running"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := k.desk
+			code, said := d.run(t.Context(), k.args...)
+			if got := strings.Join(d.calls, " "); got != k.calls || code != k.code || !strings.Contains(said, k.says) {
+				t.Errorf("%q ended with %d:\n%s", got, code, said)
+			}
+		})
+	}
+}
+
+// The time that a start takes is not taken from the person at Google.
+func TestCloudLoginGivesThePersonAllTheTime(t *testing.T) {
+	var ready time.Time
+	d := loginDesk{hello: errNoDaemon, during: func(context.Context) {
+		time.Sleep(50 * time.Millisecond)
+		ready = time.Now()
+	}}
+	if code, said := d.run(t.Context(), "login", "--url", "https://cloud.example.com"); code != 0 {
+		t.Fatal(said)
+	}
+	if d.deadline.Before(ready.Add(cloudLoginLimit)) {
+		t.Errorf("%s are left", d.deadline.Sub(ready))
+	}
+}
+
+func TestCloudLoginIsStoppedWhileTheDaemonStarts(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	d := loginDesk{hello: errNoDaemon, during: func(ctx context.Context) {
+		stop()
+		<-ctx.Done()
+	}}
+	code, said := d.run(ctx, "login", "--url", "https://cloud.example.com")
+	if want := cloudLinkBeta + "herdsman cloud login: it was stopped\n"; code != 1 || said != want || slices.Contains(d.calls, "begin") {
+		t.Errorf("%d %q after %q", code, said, d.calls)
+	}
+}
+
+// A test that forgets the fake service manager fails.
+func TestNoTestReachesTheServiceManager(t *testing.T) {
+	for _, name := range []string{"launchctl", "systemctl"} {
+		if !slices.Contains(agenttest.Programs, name) {
+			t.Errorf("a test can run %s", name)
+		}
+	}
+	if err := ensureDaemon(t.Context(), io.Discard); err == nil || err.Error() != "no daemon in a test" {
+		t.Errorf("a test can start the daemon of this account: %v", err)
+	}
+}
+
+// Both fakes start the program of the service file, as the real managers do, and note what
+// they are told. The daemon's pid is that of the shell that becomes it.
+const (
+	fakeLaunchctl = `#!/bin/sh
+cd "${0%/*}" || exit 1
+echo "$*" >> calls
+case "$1" in
+print) [ -f pid ] || { echo 'Could not find service' >&2; exit 113; }; echo "	pid = $(/bin/cat pid)" ;;
+bootstrap)
+	program=$(/usr/bin/sed -n '/<array>/{n;s/.*<string>\(.*\)<\/string>.*/\1/p;}' "$3")
+	home=$(/usr/bin/sed -n '/--private-home/{n;s/.*<string>\(.*\)<\/string>.*/\1/p;}' "$3")
+	/bin/sh -c 'echo $$ > pid; exec "$0" daemon run --private-home "$1"' "$program" "$home" > log 2>&1 < /dev/null & ;;
+esac
+`
+	fakeSystemctl = `#!/bin/sh
+cd "${0%/*}" || exit 1
+echo "$*" >> calls
+unit="$HOME/.config/systemd/user/herdsman-daemon.service"
+case "$*" in
+*LoadState*) if [ -f "$unit" ]; then echo LoadState=loaded; echo "FragmentPath=$unit"; else echo LoadState=not-found; echo FragmentPath=; fi ;;
+*ActiveState*) if [ -f pid ]; then echo ActiveState=active; echo "MainPID=$(/bin/cat pid)"; else echo ActiveState=inactive; echo MainPID=0; fi ;;
+*"enable --now"*)
+	line=$(/usr/bin/sed -n 's/^ExecStart=//p' "$unit")
+	eval "set -- $line"
+	/bin/sh -c 'echo $$ > pid; exec "$@"' sh "$@" > log 2>&1 < /dev/null & ;;
+esac
+`
+)
+
+// The program itself, with a home and service managers of the test: the first sign-in
+// installs and starts the daemon, and the next one finds it. The Cloud is one that the daemon
+// refuses, so that nobody is sent to Google and the keychain is not asked.
+func TestTheProgramInstallsTheDaemonForACloudLogin(t *testing.T) {
+	u := newUpgradeCase(t)
+	for name, script := range map[string]string{"launchctl": fakeLaunchctl, "systemctl": fakeSystemctl} {
+		if err := os.WriteFile(filepath.Join(filepath.Dir(filepath.Dir(u.link)), "managers", name), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	asked := 0
+	cloud := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked++
+		http.Error(w, "no Cloud", http.StatusNotFound)
+	}))
+	defer cloud.Close()
+	u.env = slices.DeleteFunc(u.env, func(v string) bool { return strings.HasPrefix(v, "HERDSMAN_PRIVATE_HOME=") })
+	u.env = append(u.env, testOwnDaemon+"=1")
+	login := func(env ...string) string {
+		t.Helper()
+		cmd := &exec.Cmd{Path: u.link, Args: []string{"herdsman", "cloud", "login", "--url", cloud.URL},
+			Env: append(append([]string{"HERDSMAN_TEST_VERSION=1.0.0"}, u.env...), env...), Dir: u.home}
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Errorf("it signed in:\n%s", out)
+		}
+		return string(out)
+	}
+	unit := filepath.Join(u.home, ".config", "systemd", "user", "herdsman-daemon.service")
+	if runtime.GOOS == "darwin" {
+		unit = filepath.Join(u.home, "Library", "LaunchAgents", "ai.herdsman.daemon.plist")
+	}
+
+	if out := login("HERDSMAN_PRIVATE_HOME=" + filepath.Join(u.home, "other")); !strings.Contains(out, "herdsman daemon run") {
+		t.Errorf("a folder of one's own:\n%s", out)
+	}
+	if _, err := os.Lstat(unit); err == nil || u.pid() != 0 || asked != 0 {
+		t.Fatalf("something was installed, or pid %d runs, or the Cloud was asked %d times", u.pid(), asked)
+	}
+
+	out := login()
+	if !strings.Contains(out, "it is being installed as your service") || !strings.Contains(out, "herdsman daemon uninstall") {
+		t.Errorf("the first sign-in says:\n%s", out)
+	}
+	text, err := os.ReadFile(unit)
+	if err != nil || !strings.Contains(string(text), u.link) || !strings.Contains(string(text), filepath.Join(u.home, ".herdsman-private")) {
+		t.Fatalf("%v:\n%s", err, text)
+	}
+	pid := u.pid()
+	if pid <= 1 || asked == 0 {
+		t.Fatalf("pid %d, and the Cloud was asked %d times:\n%s", pid, asked, out)
+	}
+	if out := login(); strings.Contains(out, "service") || u.pid() != pid {
+		t.Errorf("the second sign-in, with pid %d after %d, says:\n%s", u.pid(), pid, out)
+	}
+}

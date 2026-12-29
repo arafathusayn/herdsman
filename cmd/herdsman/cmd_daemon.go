@@ -39,8 +39,15 @@ func calledPath(name string) string {
 }
 
 func runDaemon(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	return daemon.RunDaemon(&daemon.AdminEnv{Getenv: os.Getenv, Stdin: stdin, Stdout: stdout, Stderr: stderr,
-		Version: daemonVersion(), Executable: executable(), Called: calledPath(os.Args[0]), Attended: daemon.IsTerminal(stdout) && daemon.IsTerminal(stdin)}, args)
+	env := daemonEnv(stdin, stdout, stderr)
+	env.Attended = daemon.IsTerminal(stdout) && daemon.IsTerminal(stdin)
+	return daemon.RunDaemon(env, args)
+}
+
+// daemonEnv is what the daemon's commands need of this process.
+func daemonEnv(stdin io.Reader, stdout, stderr io.Writer) *daemon.AdminEnv {
+	return &daemon.AdminEnv{Getenv: os.Getenv, Stdin: stdin, Stdout: stdout, Stderr: stderr,
+		Version: daemonVersion(), Executable: executable(), Called: calledPath(os.Args[0])}
 }
 
 // staleSetups lists, for the doctor, the routes of this account's private
