@@ -192,11 +192,11 @@ func TestACorrectionWhileTheCloudStarts(t *testing.T) {
 func TestAComputerThatDoesNotNameItsBoots(t *testing.T) {
 	clock, folder := new(peopletest.Clock), t.TempDir()
 	clock.Correct(time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC).Sub(clock.Now()))
-	run := ""
+	run, none := "", func() (string, error) { return "a name that is none", errors.New("not a name") }
 	for _, boot := range []func() (string, error){
 		sys.BootName,
 		func() (string, error) { return "", errors.New("not allowed") },
-		func() (string, error) { return "a name that is none", errors.New("not a name") },
+		none, none, // The same one twice is no name either.
 	} {
 		store, work := startedCloud(t, folder, clock, boot)
 		clock.Add(time.Second)
