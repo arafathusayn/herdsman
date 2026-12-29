@@ -180,7 +180,7 @@ func (a *aiTool) agree(w *browserWindow, page string) {
 	}
 	code := to.Query().Get("code")
 	a.secrets = append(a.secrets, code)
-	if wrong := a.take(url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {a.back}, "code_verifier": {a.verifier}}); wrong != "" {
+	if wrong := a.take(url.Values{"grant_type": {"authorization_code"}, "code": {code}, "code_verifier": {a.verifier}}); wrong != "" {
 		a.t.Fatal(wrong)
 	}
 }
@@ -345,6 +345,9 @@ func TestAnAIToolReadsAtTheRealProgram(t *testing.T) {
 	stop(run)
 
 	secrets := append(append(tool.secrets, w.secrets...), ada.AccessToken, bob.AccessToken)
+	if text := logs.String(); !strings.Contains(text, "an AI tool got no tokens") || strings.Contains(text, "a sign-in with a browser was refused") {
+		t.Error("the log does not say who was refused")
+	}
 	for _, not := range append(secrets, "@example.org", "state-", client, bobID, "Orchard") {
 		if not == "" || strings.Contains(logs.String(), not) {
 			t.Errorf("the log has %q", not)

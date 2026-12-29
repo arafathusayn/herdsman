@@ -66,9 +66,11 @@ type call struct {
 	// undo takes back what the call has made for a caller who does not hear of it. When it is
 	// there, what the caller sent cannot be used again.
 	undo func(context.Context)
-	// inBrowser says that the answer is for a browser. It has a session only when the answer
-	// reaches it, so what it made is taken back also when the connection breaks.
+	// inBrowser says that the answer is for a browser.
 	inBrowser bool
+	// ifHeard says that what the call made is worth something only when the answer arrives, so
+	// it is taken back also when the connection breaks. A browser has a session only then.
+	ifHeard bool
 }
 
 type callKey struct{}
@@ -81,6 +83,15 @@ type callKey struct{}
 func Made(ctx context.Context, undo func(context.Context)) {
 	if c, ok := ctx.Value(callKey{}).(*call); ok {
 		c.undo = undo
+	}
+}
+
+// MadeIfHeard is Made for what is worth nothing to a program that missed the answer. As on a
+// route for a browser, undo also runs when the connection fails while the answer goes out.
+func MadeIfHeard(ctx context.Context, undo func(context.Context)) {
+	Made(ctx, undo)
+	if c, ok := ctx.Value(callKey{}).(*call); ok {
+		c.ifHeard = true
 	}
 }
 
@@ -167,7 +178,7 @@ func (c *call) takeBack() {
 // send writes an answer, and says whether it is out as a whole.
 func (c *call) send(w http.ResponseWriter, a *answer) bool {
 	whole := c.write(w, a)
-	if !whole && c.inBrowser {
+	if !whole && c.ifHeard {
 		c.takeBack()
 	}
 	return whole

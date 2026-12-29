@@ -293,6 +293,28 @@ func TestTheLogSaysOfWhatAnErrorIsMade(t *testing.T) {
 	}
 }
 
+// Whoever reads the log sees whether a person at a page or an AI tool had the trouble.
+func TestTheLogNamesWhoHadATrouble(t *testing.T) {
+	var out bytes.Buffer
+	log := slog.New(slog.NewJSONHandler(&out, nil))
+	pages, asks, calls := cloudPages(nil, nil, nil, nil, log), cloudToolAccess(log), cloudToolCalls(log)
+	for _, x := range []struct {
+		do   func()
+		want string
+	}{
+		{func() { pages.Refused(people.BadProof) }, "a sign-in with a browser was refused"},
+		{func() { pages.Trouble(io.EOF) }, "a page was not answered"},
+		{func() { asks.Refused(people.OtherTool) }, "an AI tool got no tokens"},
+		{func() { asks.Trouble(io.EOF) }, "a request to let an AI tool in was not answered"},
+		{func() { calls.Trouble(io.EOF) }, "a call of an AI tool was not answered"},
+	} {
+		out.Reset()
+		if x.do(); !strings.Contains(out.String(), `"msg":"`+x.want+`"`) {
+			t.Errorf("want %q, the log says %s", x.want, &out)
+		}
+	}
+}
+
 // A folder of an earlier build has no organisation. Whoever serves it hears what to do.
 func TestAnInstallationWithoutAnOrganisation(t *testing.T) {
 	folder, clock := t.TempDir(), systemclock.Clock{}

@@ -266,10 +266,17 @@ Set up [the sign-in with a browser](#7-let-people-sign-in-with-a-browser) first,
 
 ```sh
 herdsman cloud serve --folder cloud --receipt-key-file cloud-key/receipt.key \
-  --web-client-file web-client.json --mcp
+  --web-client-file web-client.json --mcp --behind-proxy
 ```
 
-The proxy has to pass on `Authorization`, `Origin`, `WWW-Authenticate` and the headers that start with `Mcp-` as they are. It has to add the address of the caller to `X-Forwarded-For` itself, because the limits of calls go by it. Keep the query of `/oauth/authorize` out of its log.
+The proxy has to pass on `Authorization`, `Origin`, `WWW-Authenticate` and the headers that start with `Mcp-` as they are. Keep the query of `/oauth/authorize` out of its log.
+
+Two limits hold back whoever asks too often. Each allows 100 requests at once, and then 5 more in each second:
+
+- **For the requests of tools that want to be let in or want tokens,** each address that calls has its own.
+- **For the reading,** each person has one, for all their tools together.
+
+With `--behind-proxy` the server takes the address of the caller from `X-Forwarded-For`, and the proxy has to add it there itself. Without the option every request seems to come from the proxy, so everybody shares one limit, and one busy tool can hold up all the others. Use the option only when nothing but the proxy can reach the server: anybody else could write any address into that header.
 
 Without the option nothing of this can be reached, and a tool that was let in before reads nothing.
 

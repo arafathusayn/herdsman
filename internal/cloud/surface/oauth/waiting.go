@@ -21,6 +21,9 @@ const (
 	// guard.SessionCookie for the prefix.
 	waitingCookie = "__Host-herdsman-tool"
 	waitingLife   = 10 * time.Minute
+	// askedCookie names the sign-in that began from the page of any tool, so that its person
+	// hears it when nothing waits any more.
+	askedCookie = "__Host-herdsman-tool-asked"
 )
 
 // request is what a tool asked for, after all of it was found right.
@@ -120,23 +123,34 @@ func (w *Waiting) unanswered(a request) {
 
 // Began implements web.Waiting.
 func (w *Waiting) Began(rw http.ResponseWriter, r *http.Request, shown, attempt string) {
+	if shown != "" {
+		guard.SetCookie(rw, askedCookie, w.code("asked", []byte(attempt)), waitingLife)
+	}
 	a, ok := w.of(r)
 	if !ok || !hmac.Equal([]byte(shown), []byte(w.shown(a, ""))) {
-		return // It is a sign-in of its own, and Finished will see that.
+		return // The sign-in is for nothing that waits here, and Finished will see that.
 	}
 	a.Attempt = w.code("attempt", []byte(attempt))
 	guard.SetCookie(rw, waitingCookie, w.seal(a), time.UnixMilli(a.At).Add(waitingLife).Sub(w.now()))
 }
 
 // Finished implements web.Waiting. A request that another site planted here does not lead
-// anybody to its question who only wanted to sign in.
+// anybody to its question who only wanted to sign in. Whoever came from the page of a tool and
+// has no request any more goes to the address of the questions too: there it says to start again.
 func (w *Waiting) Finished(rw http.ResponseWriter, r *http.Request, attempt string) string {
 	if a, ok := w.of(r); ok && a.Attempt != "" && hmac.Equal([]byte(a.Attempt), []byte(w.code("attempt", []byte(attempt)))) {
+		guard.SetCookie(rw, askedCookie, "", 0)
 		return consent
 	}
 	w.Over(rw)
+	if asked, ok := guard.Cookie(r, askedCookie); ok && hmac.Equal([]byte(asked), []byte(w.code("asked", []byte(attempt)))) {
+		return consent
+	}
 	return ""
 }
 
 // Over implements web.Waiting.
-func (w *Waiting) Over(rw http.ResponseWriter) { guard.SetCookie(rw, waitingCookie, "", 0) }
+func (w *Waiting) Over(rw http.ResponseWriter) {
+	guard.SetCookie(rw, waitingCookie, "", 0)
+	guard.SetCookie(rw, askedCookie, "", 0)
+}

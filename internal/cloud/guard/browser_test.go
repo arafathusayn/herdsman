@@ -204,7 +204,8 @@ func (b breaks) FlushError() error                { return b.flush() }
 func (b breaks) SetWriteDeadline(time.Time) error { return nil }
 
 // What a page has made is taken back once when the connection breaks under its answer. A call
-// has made it for a program, which can hold it already or ask again.
+// has made it for a program, which can hold it already or ask again, unless the call says that
+// it is worth nothing to one that missed the answer.
 func TestWhatNobodyHearsOfIsTakenBackInABrowser(t *testing.T) {
 	broken, fine := errors.New("broken"), func() error { return nil }
 	for _, x := range []struct {
@@ -229,12 +230,16 @@ func TestWhatNobodyHearsOfIsTakenBackInABrowser(t *testing.T) {
 			return breaks{write: func() error { return broken }, flush: fine}
 		}},
 	} {
-		for path, inBrowser := range map[string]bool{"/enter-page": true, "/enter-call": false} {
+		for path, takenBack := range map[string]bool{"/enter-page": true, "/enter-call": false, "/enter-heard": true} {
 			undone := 0
 			var secret string
 			var c cloud
 			enter := func(w http.ResponseWriter, r *http.Request, _ people.Subject) {
-				guard.Made(r.Context(), func(ctx context.Context) {
+				made := guard.Made
+				if path == "/enter-heard" {
+					made = guard.MadeIfHeard
+				}
+				made(r.Context(), func(ctx context.Context) {
 					undone++
 					if ctx.Err() != nil {
 						t.Error("the clean-up ends with the call")
@@ -251,7 +256,7 @@ func TestWhatNobodyHearsOfIsTakenBackInABrowser(t *testing.T) {
 				http.Redirect(w, r, "/", http.StatusSeeOther)
 			}
 			var person string
-			c, secret, person = newPages(t, route("/enter-page", guard.Page("a test"), enter), route("/enter-call", guard.Open("a test"), enter))
+			c, secret, person = newPages(t, route("/enter-page", guard.Page("a test"), enter), route("/enter-call", guard.Open("a test"), enter), route("/enter-heard", guard.Open("a test"), enter))
 			ctx, leave := context.WithCancel(t.Context())
 			w := x.breaks(c, person, leave)
 			w.ResponseRecorder = httptest.NewRecorder()
@@ -262,7 +267,7 @@ func TestWhatNobodyHearsOfIsTakenBackInABrowser(t *testing.T) {
 			}()
 			leave()
 			want := 0
-			if x.broken && inBrowser || x.name == "a failure" {
+			if x.broken && takenBack || x.name == "a failure" {
 				want = 1
 			}
 			if undone != want || cut != x.broken {

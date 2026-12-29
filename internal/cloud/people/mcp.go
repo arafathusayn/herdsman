@@ -27,9 +27,10 @@ type Tool struct{ Client, Redirect, Resource string }
 // out of it.
 type Grant struct {
 	ID, Person, Client string
-	// Last is when the tool last got something, and Ends when its sign-in ends. Both are the
-	// zero time while the person is asked.
-	Last, Ends time.Time
+	// Last is when the tool last got something, and Ends when its sign-in ends at the latest.
+	// Code is until when the tool can come with its code, and the zero time once it has. All of
+	// them are the zero time while the person is asked.
+	Last, Ends, Code time.Time
 }
 
 // Code is what the browser takes to the tool. The Secret is nowhere else.
@@ -80,7 +81,7 @@ func (s *Service) Grant(ctx context.Context, who Subject, t Tool, challenge stri
 		if err != nil {
 			return err
 		}
-		f := Family{ID: newID("family"), Person: who.person, Computer: newID("tool"), Client: t.Client, Resource: t.Resource, Nonce: t.nonce(challenge), Issued: from.Issued, Epoch: from.Epoch}
+		f := Family{ID: newID("family"), Person: who.person, Computer: newID("tool"), Client: t.Client, Resource: t.Resource, Nonce: t.nonce(challenge) + "." + hashOf(t.Redirect), Issued: from.Issued, Epoch: from.Epoch}
 		// A provider whose clock is ahead gives nobody more time, here as in vouch.
 		if f.Issued.After(from.Saved) {
 			f.Issued = from.Saved
@@ -110,14 +111,20 @@ func (s *Service) Grant(ctx context.Context, who Subject, t Tool, challenge stri
 }
 
 // Redeem takes a code for the tokens of the tool, if everything about the tool is as it was
-// when the person said yes, and the verifier is that of the challenge. Any other request
+// when the person said yes, and the verifier is that of the challenge. The address can be
+// missing, because OAuth 2.1 leaves it out here, but it cannot be another one. Any other request
 // changes nothing, so a guess signs nobody out. A code that was used ends the sign-in when it
 // comes again, whoever sends it.
 func (s *Service) Redeem(ctx context.Context, code string, t Tool, verifier string) (Tokens, error) {
 	sum := sha256.Sum256([]byte(verifier))
 	nonce := t.nonce(base64.RawURLEncoding.EncodeToString(sum[:]))
 	return s.rotate(ctx, code, MCPCode, func(_ Tx, h *held, _ time.Time) error {
-		if subtle.ConstantTimeCompare([]byte(nonce), []byte(h.family.Nonce)) != 1 || !isVerifier(verifier) {
+		asked, address, _ := strings.Cut(h.family.Nonce, ".")
+		right := subtle.ConstantTimeCompare([]byte(nonce), []byte(asked))
+		if t.Redirect != "" {
+			right &= subtle.ConstantTimeCompare([]byte(hashOf(t.Redirect)), []byte(address))
+		}
+		if right != 1 || !isVerifier(verifier) {
 			return refuse(OtherTool)
 		}
 		h.family.Mark = h.family.dayOver()
@@ -156,7 +163,11 @@ func (s *Service) GrantOf(v View, family string) (Grant, bool, error) {
 	if err != nil || f.Resource == "" {
 		return Grant{}, false, err
 	}
-	return Grant{ID: f.ID, Person: f.Person, Client: f.Client, Last: f.Saved, Ends: f.Mark}, true, nil
+	g := Grant{ID: f.ID, Person: f.Person, Client: f.Client, Last: f.Saved, Ends: f.dayOver()}
+	if f.Mark.Before(g.Ends) { // Only a code ends earlier than the day.
+		g.Code = f.Mark
+	}
+	return g, true, nil
 }
 
 // EndGrant ends the sign-in of one tool, with its code, its tokens and its open answers.
@@ -191,10 +202,13 @@ func (s *Service) EndGrant(ctx context.Context, id string, allowed func(context.
 // dayOver is when the word of the provider is too old.
 func (f Family) dayOver() time.Time { return f.Issued.Add(markAfter) }
 
-// nonce is one text for the tool and the challenge. No two of them give the same.
-func (t Tool) nonce(challenge string) string {
+// nonce is one text for the tool, without its address, and the challenge.
+func (t Tool) nonce(challenge string) string { return hashOf(t.Client, t.Resource, challenge) }
+
+// hashOf is one text for all the parts. No other parts give the same.
+func hashOf(parts ...string) string {
 	h := sha256.New()
-	for _, part := range []string{t.Client, t.Redirect, t.Resource, challenge} {
+	for _, part := range parts {
 		h.Write(binary.BigEndian.AppendUint64(nil, uint64(len(part))))
 		h.Write([]byte(part))
 	}

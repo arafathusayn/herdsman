@@ -30,12 +30,12 @@
 <p>You are signed in as <strong>{{.Email}}</strong>.</p>
 <p>It could read, and change nothing:</p>
 <ul>
-{{if .Everything}}<li>the name and email address of everybody in this Cloud, now {{.People}}</li>
-<li>every project, now {{.Projects}}</li>
-{{else}}<li>your own name and email address, and those of the people that you see, now {{.People}}</li>
-<li>the projects that you see, now {{.Projects}}</li>
+{{if .Everything}}<li>the id and email address of everybody in this Cloud, now {{.People}}, and whether somebody was removed</li>
+<li>the id and name of every project, now {{.Projects}}</li>
+{{else}}<li>your own id and email address, and those of the people that you see, now {{.People}}, and whether somebody was removed</li>
+<li>the id and name of the projects that you see, now {{.Projects}}</li>
 {{end}}</ul>
-<p>It sees what you see. When you get to see more, so does the tool.</p>
+<p>It gets no roles and no usage. When you get to see more people or projects, so does the tool.</p>
 <p>{{if .Here}}The answer goes to a program on <strong>this computer</strong>, at {{.Host}}. Nobody can tell which program that is, so say yes only if you just started this in {{.Name}}.{{else}}The answer goes to <strong>{{.Host}}</strong>. Say yes only if you just started this in {{.Name}} and know that address.{{end}}</p>
 <p>It ends by itself after a day at most, and you can end it earlier under Your AI tools. To sign out here does not end it.</p>
 <form method="post" action="/oauth/consent"><input type="hidden" name="request" value="{{.Request}}"><p class="buttons"><button name="answer" value="yes">Yes, let it read</button> <button name="answer" value="no">No</button></p></form>
@@ -46,9 +46,9 @@
 <body>
 <main class="narrow">
 <h1>Your AI tools</h1>
-{{if .}}<p>These read in this Cloud for you.</p>
+{{if .}}<p>You let these read in this Cloud for you.</p>
 {{range .}}<form class="thing" method="post" action="/ai-tools/end"><p><strong>{{or .Name "A tool without a name"}}</strong><br>
-Last had new access at {{.Last}}. Ends at {{.Ends}} at the latest.</p>
+{{if .Code}}It has not come for its access yet. It can do that until {{.Code}}, and then its access ends at {{.Ends}} at the latest.{{else}}Last had new access at {{.Last}}. Ends at {{.Ends}} at the latest.{{end}}</p>
 <input type="hidden" name="tool" value="{{.ID}}"><button>End it</button></form>
 {{end}}{{else}}<p>No AI tool reads for you.</p>
 {{end}}<p><a href="/">To the start page</a></p>
@@ -77,7 +77,7 @@ Last had new access at {{.Last}}. Ends at {{.Ends}} at the latest.</p>
 <body>
 <main class="narrow">
 <h1>This question is over</h1>
-<p>It was answered already, or more than ten minutes have passed, or this browser did not keep it. Start again in the AI tool.</p>
+<p>It was answered already, or more than ten minutes have passed, or another question or sign-in in this browser came between. Nothing more was let in. Start again in the AI tool.</p>
 <p><a href="/ai-tools">Your AI tools</a></p>
 {{template "foot"}}{{end}}
 

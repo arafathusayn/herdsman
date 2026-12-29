@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -76,12 +77,15 @@ func TestTheQuestionSaysWhatTheToolWouldSee(t *testing.T) {
 	_, err := s.projects.Create(t.Context(), s.admin, cloud.NewOperation(), "Bridge")
 	ok(t, err)
 	x := s.tool(s.register("Helper", back, "http://127.0.0.1/back"))
-	if page := x.ask(b); !strings.Contains(page, "the people that you see, now 1 person") || !strings.Contains(page, "now 0 projects") {
-		t.Error(page)
+	page := x.ask(b)
+	for _, want := range []string{"those of the people that you see, now 1 person", "id and email address", "whether somebody was removed", "the id and name of the projects that you see, now 0 projects", "no roles and no usage"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the question lacks %q: %s", want, page)
+		}
 	}
 	x.back = "http://127.0.0.1:4321/back"
-	page := x.ask(first)
-	if !strings.Contains(page, "everybody in this Cloud, now 2 people") || !strings.Contains(page, "every project, now 1 project") {
+	page = x.ask(first)
+	if !strings.Contains(page, "everybody in this Cloud, now 2 people") || !strings.Contains(page, "the id and name of every project, now 1 project") {
 		t.Error(page)
 	}
 	if !strings.Contains(page, "a program on <strong>this computer</strong>, at 127.0.0.1:4321") {
@@ -297,19 +301,99 @@ func TestAnAnswerCountsOnce(t *testing.T) {
 	x.answer(b.post("/oauth/consent", form(page, "yes")))
 }
 
+// Until the tool has come with its code, the list says so, and it can be ended already.
+func TestAToolThatHasNotComeYet(t *testing.T) {
+	s := newSite(t)
+	x, b := s.tool(s.register("Helper", back)), s.browser().signIn("ann")
+	const latest = "2030-01-03 03:04 UTC"
+	code := x.code(b)
+	page := text(b.get("/ai-tools"))
+	until := s.Clock.Now().Add(time.Minute).Format("15:04:05 UTC")
+	for _, want := range []string{"has not come for its access yet", "until " + until, "ends at " + latest + " at the latest"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("while the code waits, the page lacks %q: %s", want, page)
+		}
+	}
+	if strings.Contains(page, "Last had new access") {
+		t.Error(page)
+	}
+	x.take(x.redeem(code))
+	if page = text(b.get("/ai-tools")); strings.Contains(page, "yet") || !strings.Contains(page, "Last had new access at 2030-01-02") || !strings.Contains(page, "Ends at "+latest+" at the latest") {
+		t.Error(page)
+	}
+	end := func() {
+		m := regexp.MustCompile(`name="tool" value="([^"]+)"`).FindStringSubmatch(text(b.get("/ai-tools")))
+		if m == nil {
+			t.Fatal("nothing can be ended")
+		}
+		b.post("/ai-tools/end", url.Values{"tool": {m[1]}})
+	}
+	end()
+	x.reads("after its end", false)
+	code = x.code(b)
+	end()
+	if status, got := s.token(x.redeem(code)); status != 400 || got.Access != "" {
+		t.Errorf("a code that was ended while it waited: %d %+v", status, got)
+	}
+}
+
+// Whoever began a sign-in from the page of a tool hears that they have to start again there,
+// also when nothing waits any more. In no other case is there anything to say.
+func TestTheSignInOfAQuestionThatIsGone(t *testing.T) {
+	s := newSite(t)
+	x, y := s.tool(s.register("Helper", back)), s.tool(s.register("Other", back))
+	b := s.browser()
+	older, newer := form(text(b.get(x.address())), ""), form(text(b.get(y.address())), "")
+	for _, f := range []url.Values{older, newer} {
+		if to := b.google(f, "ann"); to != "/oauth/consent" {
+			t.Error("the browser is at", to)
+		}
+		if res := b.get("/oauth/consent"); res.StatusCode != 400 || !strings.Contains(text(res), "Start again in the AI tool") {
+			t.Error(res.StatusCode)
+		}
+	}
+	if to := b.google(nil, "ann"); to != "/" {
+		t.Error("a later sign-in of its own is at", to)
+	}
+	b = s.browser() // One that was left at Google says nothing about the next one.
+	b.post("/sign-in", form(text(b.get(x.address())), ""))
+	if to := b.google(nil, "ann"); to != "/" {
+		t.Error("after one that was left, the browser is at", to)
+	}
+	b = s.browser() // The newer one first is as before.
+	b.get(x.address())
+	if to := b.google(form(text(b.get(y.address())), ""), "ann"); to != "/oauth/consent" {
+		t.Error("the browser is at", to)
+	}
+	if page := text(b.get("/oauth/consent")); !strings.Contains(page, "Let Other read for you?") {
+		t.Error(page)
+	}
+}
+
+// An address that is not registered any more gets no answer at all.
+func TestANoToARemovedTool(t *testing.T) {
+	s := newSite(t)
+	x, b := s.tool(s.register("Helper", back)), s.browser().signIn("ann")
+	page := x.ask(b)
+	ok(t, s.clients.Remove(t.Context(), s.admin, cloud.NewOperation(), x.id))
+	if res := b.post("/oauth/consent", form(page, "no")); res.StatusCode != 400 || res.Header.Get("Location") != "" || b.cookies[waiting] != "" {
+		t.Error(res.StatusCode, res.Header)
+	}
+}
+
 // Only the sign-in that began from the question leads to it.
 func TestASignInOfItsOwnLeadsToNoQuestion(t *testing.T) {
 	s := newSite(t)
 	x, y := s.tool(s.register("Helper", back)), s.tool(s.register("Other", back))
 	begin := func(b *browser, x *tool) url.Values { return form(text(b.get(x.address())), "") }
-	for name, do := range map[string]func(b *browser) url.Values{
+	for name, do := range map[string]func(b *browser) url.Values{ // The page behind each of them asks nothing.
 		"planted, then a sign-in from the start page": func(b *browser) url.Values { begin(b, x); return nil },
 		"a second question in another tab":            func(b *browser) url.Values { first := begin(b, x); begin(b, y); return first },
 		"the mark of another browser":                 func(b *browser) url.Values { begin(b, x); return begin(s.browser(), x) },
 		"too old":                                     func(b *browser) url.Values { f := begin(b, x); s.Clock.Add(10 * time.Minute); return f },
 	} {
 		b := s.browser()
-		if to := b.google(do(b), "ann"); to != "/" || b.cookies[waiting] != "" {
+		if to := b.google(do(b), "ann"); (to != "/") != (name != "planted, then a sign-in from the start page") || b.cookies[waiting] != "" {
 			t.Errorf("%s: the browser is at %s", name, to)
 		}
 		if res := b.get("/oauth/consent"); res.StatusCode != 400 {
@@ -322,8 +406,11 @@ func TestASignInOfItsOwnLeadsToNoQuestion(t *testing.T) {
 	b.post("/sign-in", begin(b, x))
 	v := s.LastVisit(people.Begun{Secret: b.cookies[attempt]}, "ann").Back
 	begin(b, y)
-	if res := b.get(callback(v)); res.StatusCode != 303 || res.Header.Get("Location") != "/" || b.cookies[waiting] != "" {
+	if res := b.get(callback(v)); res.StatusCode != 303 || res.Header.Get("Location") != "/oauth/consent" || b.cookies[waiting] != "" {
 		t.Error(res.StatusCode, res.Header)
+	}
+	if res := b.get("/oauth/consent"); res.StatusCode != 400 {
+		t.Error("the other question comes up:", res.StatusCode)
 	}
 }
 
@@ -358,7 +445,8 @@ func TestAStolenCodeIsWorthNothing(t *testing.T) {
 		"another client":     {set("client_id", thief), "invalid_grant"},
 		"no client":          {set("client_id"), "invalid_request"},
 		"another address":    {set("redirect_uri", "https://tool.example/other"), "invalid_grant"},
-		"no address":         {set("redirect_uri"), "invalid_request"},
+		"two addresses":      {set("redirect_uri", back, back), "invalid_request"},
+		"another, no client": {func(f url.Values) { f.Set("redirect_uri", back+"/"); f.Del("client_id") }, "invalid_request"},
 		"another verifier":   {set("code_verifier", strings.Repeat("w", 43)), "invalid_grant"},
 		"no verifier":        {set("code_verifier"), "invalid_request"},
 		"another resource":   {set("resource", s.Home.String()+"/rpc"), "invalid_target"},
@@ -388,6 +476,33 @@ func TestAStolenCodeIsWorthNothing(t *testing.T) {
 	}
 	x.take(x.redeem(code)) // None of them has used it up.
 	x.reads("after all the guesses", true)
+}
+
+// A tool of OAuth 2.0 repeats the address, and one of OAuth 2.1 leaves it out. A name without
+// a value is as good as none there.
+func TestTheAddressCanBeLeftOutWithTheCode(t *testing.T) {
+	s := newSite(t)
+	x, b := s.tool(s.register("Helper", back)), s.browser().signIn("ann")
+	for name, change := range map[string]func(url.Values){
+		"with it":    func(url.Values) {},
+		"without it": func(f url.Values) { f.Del("redirect_uri") },
+		"empty":      func(f url.Values) { f.Set("redirect_uri", "") },
+	} {
+		f := x.redeem(x.code(b))
+		change(f)
+		x.take(f)
+		x.reads(name, true)
+		first := x.tokens
+		x.take(x.renewal())
+		x.reads(name+", renewed", true)
+		if first == x.tokens {
+			t.Error(name, "is not renewed")
+		}
+		if status, got := s.token(f); status != 400 || got.Error != "invalid_grant" {
+			t.Errorf("%s, a second time: %d %+v", name, status, got)
+		}
+		x.reads(name+", after the code came twice", false)
+	}
 }
 
 func TestACodeOrARenewalThatComesTwiceEndsTheTool(t *testing.T) {
@@ -483,6 +598,16 @@ func TestTokensThatNobodyHearsOf(t *testing.T) {
 	s.hears = func(got people.Tokens) { x.tokens = tokens{Access: got.Access}; leave() }
 	s.serve(r.WithContext(ctx))
 	x.reads("after the tool has left", false)
+
+	// The connection breaks under the answer.
+	s.hears = func(got people.Tokens) { x.tokens = tokens{Access: got.Access, Renewal: got.Renewal} }
+	r = httptest.NewRequest("POST", "/oauth/token", strings.NewReader(x.redeem(x.code(b)).Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	s.serveTo(deaf{httptest.NewRecorder()}, r)
+	x.reads("after an answer that did not arrive", false)
+	if page := text(b.get("/ai-tools")); !strings.Contains(page, "No AI tool reads for you") {
+		t.Error("the tool is still in the list:", page)
+	}
 }
 
 func TestAPersonSeesAndEndsTheirOwnTools(t *testing.T) {

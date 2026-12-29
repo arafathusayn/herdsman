@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/decision"
@@ -132,9 +133,11 @@ func page(raw json.RawMessage) (size int, mark, why string) {
 	for name, value := range all {
 		switch name {
 		case pageSize:
-			if json.Unmarshal(value, &size) != nil || size < 1 || size > mostRows {
+			var number float64 // 1.0 is a whole number in JSON too.
+			if json.Unmarshal(value, &number) != nil || number < 1 || number > mostRows || number != math.Trunc(number) {
 				return 0, "", pageSize + " has to be a whole number from 1 to 500."
 			}
+			size = int(number)
 		case pageToken:
 			var ok bool
 			if mark, ok = text(value); !ok || mark == "" {

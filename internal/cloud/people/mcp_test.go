@@ -94,6 +94,31 @@ func TestOnlyTheToolThatAskedCanUseACode(t *testing.T) {
 	}
 }
 
+// OAuth 2.1 leaves the address out of this request. The code stays bound to all the rest.
+func TestACodeWithoutItsAddress(t *testing.T) {
+	w, _ := world(t)
+	code := w.Agree(w.InBrowser("ann"))
+	for name, change := range map[string]func(tool *people.Tool, verifier *string){
+		"another client":   func(tool *people.Tool, _ *string) { tool.Client = "tool-2" },
+		"another resource": func(tool *people.Tool, _ *string) { tool.Resource += "/" },
+		"another verifier": func(_ *people.Tool, v *string) { *v = strings.Repeat("x", 43) },
+	} {
+		tool, verifier := peopletest.Tool, peopletest.Verifier
+		tool.Redirect = ""
+		change(&tool, &verifier)
+		if _, err := w.Redeem(ctx, code.Secret, tool, verifier); people.ReasonOf(err) != people.OtherTool {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	tool := peopletest.Tool
+	tool.Redirect = ""
+	got, err := w.Redeem(ctx, code.Secret, tool, peopletest.Verifier)
+	w.OK(err)
+	_, err = w.RenewMCP(ctx, got.Renewal, tool.Client, tool.Resource)
+	w.OK(err)
+	w.Refused(second(w.Redeem(ctx, code.Secret, tool, peopletest.Verifier)), people.Reused)
+}
+
 func TestAVerifierHasTheFormOfPKCE(t *testing.T) {
 	for verifier, good := range map[string]bool{
 		strings.Repeat("a", 43): true, strings.Repeat("Z", 128): true, strings.Repeat("0-._~", 9): true,
@@ -522,9 +547,21 @@ func TestAGrantAsItStands(t *testing.T) {
 		w.OK(w.Fixture.Store.Read(ctx, func(_ context.Context, v people.View) (err error) { g, ok, err = w.GrantOf(v, id); return err }))
 		return g, ok
 	}
-	if g, ok := of(); !ok || g.ID != id || g.Person != who.Person() || g.Client != "tool-1" || !g.Last.Equal(got.Given.Truncate(time.Millisecond)) && !g.Last.Equal(got.Given) || !g.Ends.Equal(got.Mark) {
+	if g, ok := of(); !ok || g.ID != id || g.Person != who.Person() || g.Client != "tool-1" || !g.Last.Equal(got.Given.Truncate(time.Millisecond)) && !g.Last.Equal(got.Given) || !g.Ends.Equal(got.Mark) || !g.Code.IsZero() {
 		t.Errorf("%+v, %v", g, ok)
 	}
+	// While its code waits, the longest time is the same.
+	code := w.Agree(who)
+	taken := id
+	id = w.GrantID(people.Tokens{Access: code.Secret})
+	if g, ok := of(); !ok || !g.Ends.Equal(got.Mark) || !g.Code.Equal(code.Ends) {
+		t.Errorf("with a code that waits: %+v, %v", g, ok)
+	}
+	w.Clock.Add(time.Minute)
+	if g, ok := of(); ok {
+		t.Errorf("after the time of the code: %+v", g)
+	}
+	id = taken
 	w.Fixture.Restore(w.Clock.Now())
 	if g, ok := of(); ok || g != (people.Grant{}) {
 		t.Errorf("it is from before a restore: %+v", g)

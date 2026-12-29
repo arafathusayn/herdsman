@@ -139,7 +139,7 @@ func (o Options) serve(w http.ResponseWriter, r *http.Request, who people.Subjec
 	}
 	m, wrong := read(r)
 	if wrong != nil {
-		write(w, wrong.status, nil, nil, wrong)
+		write(w, wrong.status, m.id, nil, wrong)
 		return
 	}
 	version, wrong := m.version(r.Header)
@@ -173,6 +173,8 @@ type message struct {
 	meta   map[string]json.RawMessage
 }
 
+// read gives the id also with a failure, as far as there is one, so that the caller knows which
+// request was wrong.
 func read(r *http.Request) (message, *failure) {
 	if kind, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || kind != "application/json" {
 		return message{}, &failure{Code: noRequest, Message: "the content type has to be application/json", status: http.StatusUnsupportedMediaType}
@@ -189,18 +191,18 @@ func read(r *http.Request) (message, *failure) {
 		return message{}, bad(noRequest, "this is not one request, with each name once")
 	}
 	m := message{}
+	if id, there := all["id"]; there {
+		if !isID(id) {
+			return m, bad(noRequest, "an id is a text or a whole number")
+		}
+		m.id = id
+	}
 	if word, ok := text(all["jsonrpc"]); !ok || word != "2.0" {
 		return m, bad(noRequest, "jsonrpc has to be 2.0")
 	}
 	var ok bool
 	if m.method, ok = text(all["method"]); !ok || m.method == "" {
 		return m, bad(noRequest, "a request has a method")
-	}
-	if id, there := all["id"]; there {
-		if !isID(id) {
-			return m, bad(noRequest, "an id is a text or a whole number")
-		}
-		m.id = id
 	}
 	if m.params, err = object(all["params"]); err != nil {
 		return m, bad(wrongParams, "params has to be an object, with each name once")

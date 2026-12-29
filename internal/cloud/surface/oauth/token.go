@@ -41,7 +41,7 @@ func (o Options) token(w http.ResponseWriter, r *http.Request, _ people.Subject)
 	var needed []string
 	switch f.Get("grant_type") {
 	case "authorization_code":
-		needed = []string{"code", "client_id", "redirect_uri", "code_verifier"}
+		needed = []string{"code", "client_id", "code_verifier"}
 		tokens, err = o.SignIns.Redeem(r.Context(), f.Get("code"), people.Tool{Client: f.Get("client_id"), Redirect: f.Get("redirect_uri"), Resource: f.Get("resource")}, f.Get("code_verifier"))
 	case "refresh_token":
 		needed = []string{"refresh_token", "client_id"}
@@ -86,7 +86,7 @@ func (o Options) token(w http.ResponseWriter, r *http.Request, _ people.Subject)
 // up, and whoever comes with it again is taken for a thief. The answer is dropped when the
 // sign-in ends first.
 func (o Options) hold(ctx context.Context, t people.Tokens) error {
-	guard.Made(ctx, func(ctx context.Context) {
+	guard.MadeIfHeard(ctx, func(ctx context.Context) {
 		if err := o.SignIns.SignOut(ctx, t.Renewal); err != nil {
 			o.Trouble(err)
 		}

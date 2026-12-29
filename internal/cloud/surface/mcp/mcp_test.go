@@ -102,6 +102,8 @@ func TestThePagesOfAList(t *testing.T) {
 		"below zero":          {c, `{"page_size":-1}`, "from 1 to 500"},
 		"too many":            {c, `{"page_size":501}`, "from 1 to 500"},
 		"half of one":         {c, `{"page_size":1.5}`, "from 1 to 500"},
+		"a size without end":  {c, `{"page_size":1e999}`, "from 1 to 500"},
+		"a null as a size":    {c, `{"page_size":null}`, "from 1 to 500"},
 		"a size as a text":    {c, `{"page_size":"1"}`, "from 1 to 500"},
 		"another argument":    {c, `{"person":"p"}`, "The only arguments are"},
 		"in other letters":    {c, `{"Page_Size":1}`, "The only arguments are"},
@@ -114,8 +116,10 @@ func TestThePagesOfAList(t *testing.T) {
 			t.Errorf("%s: %d %s", name, got.status, got.body)
 		}
 	}
-	if got, _ := c.rows("list_projects", `{"page_size":500}`); len(got) != 3 {
-		t.Error(got)
+	for size, want := range map[string]int{"500": 3, "1.0": 1, "2.0e0": 2, "5e2": 3} { // All of them are whole numbers in JSON.
+		if got, _ := c.rows("list_projects", `{"page_size":`+size+`}`); len(got) != want {
+			t.Error(size, got)
+		}
 	}
 }
 
@@ -394,6 +398,25 @@ func TestAnEndThatOnlyTheListKnows(t *testing.T) {
 	s.fails = people.ErrNotSignedIn
 	if got := c.call("list_people", `{}`); got.status != 401 || got.header.Get("WWW-Authenticate") == "" || len(s.troubles) != 0 {
 		t.Error(got.status, got.header, got.body, s.troubles)
+	}
+}
+
+// Whoever sent a wrong request hears which one it was, as far as anybody can read that.
+func TestAWrongRequestIsNamed(t *testing.T) {
+	s := newSite(t)
+	c := s.caller(s.LetIn("ann").Access)
+	for body, id := range map[string]string{
+		`{"jsonrpc":"2.0","id":"q","method":"ping","params":[]}`:           `"q"`,
+		`{"jsonrpc":"2.0","id":7,"method":"ping","params":{"_meta":null}}`: `7`,
+		`{"id":7,"method":"ping"}`:                                         `7`,
+		`{"jsonrpc":"2.0","id":7}`:                                         `7`,
+		`{"jsonrpc":"2.0","id":null,"method":"ping"}`:                      ``,
+		`{"jsonrpc":"2.0","id":1.5,"method":"ping"}`:                       ``,
+		`{"jsonrpc":"2.0","method":"ping","params":[]}`:                    ``,
+	} {
+		if got := c.send(body, "MCP-Protocol-Version: "+earlier); got.status != 400 || string(got.ID) != id {
+			t.Errorf("%s: %d %s", body, got.status, got.body)
+		}
 	}
 }
 

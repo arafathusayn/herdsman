@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"html"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -168,8 +169,17 @@ func (s *site) register(name string, addresses ...string) string {
 	return one.ID
 }
 
-func (s *site) serve(r *http.Request) *http.Response {
-	w := httptest.NewRecorder()
+// deaf is a connection that breaks when the answer goes out.
+type deaf struct{ *httptest.ResponseRecorder }
+
+func (deaf) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func (s *site) serve(r *http.Request) *http.Response { return s.serveTo(httptest.NewRecorder(), r) }
+
+func (s *site) serveTo(w interface {
+	http.ResponseWriter
+	Result() *http.Response
+}, r *http.Request) *http.Response {
 	func() {
 		defer func() {
 			if p := recover(); p != nil && p != http.ErrAbortHandler {

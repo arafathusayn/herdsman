@@ -744,13 +744,12 @@ func cloudGuard(ctx context.Context, settings installation.Settings, store *sqli
 			}
 			waiting := oauth.NewWaiting(now.Now)
 			pages.Tools = waiting
-			routes = append(routes, oauth.Routes(oauth.Options{
-				Address: settings.Address, SignIns: signIns, Grants: allowed, Clients: tools, People: answers, Projects: things, Waiting: waiting,
-				Calls: limit.New(callsAtOnce, callsPerSecond, now.Now), Caller: server.Caller(ai.behindProxy), Refused: pages.Refused, Trouble: pages.Trouble,
-			})...)
-			routes = append(routes, mcp.Routes(mcp.Options{
-				People: answers, Projects: things, Calls: limit.New(callsAtOnce, callsPerSecond, now.Now), About: oauth.AboutResource, Version: cloudVersion(), Trouble: pages.Trouble,
-			})...)
+			asks := cloudToolAccess(log)
+			asks.Address, asks.SignIns, asks.Grants, asks.Clients, asks.People, asks.Projects = settings.Address, signIns, allowed, tools, answers, things
+			asks.Waiting, asks.Calls, asks.Caller = waiting, limit.New(callsAtOnce, callsPerSecond, now.Now), server.Caller(ai.behindProxy)
+			calls := cloudToolCalls(log)
+			calls.People, calls.Projects, calls.Calls = answers, things, limit.New(callsAtOnce, callsPerSecond, now.Now)
+			routes = slices.Concat(routes, oauth.Routes(asks), mcp.Routes(calls))
 		}
 		routes = append(routes, web.Routes(pages)...)
 	}
@@ -777,6 +776,22 @@ func cloudPages(signIns *people.Service, answers *directory.Directory, things *p
 			}
 			log.Error("a page was not answered", "error", kindOf(err))
 		},
+	}
+}
+
+// cloudToolAccess is what the pages and calls that let an AI tool in write to the log.
+func cloudToolAccess(log *slog.Logger) oauth.Options {
+	return oauth.Options{
+		Refused: func(why people.Reason) { log.Info("an AI tool got no tokens", "why", string(why)) },
+		Trouble: func(err error) { log.Error("a request to let an AI tool in was not answered", "error", kindOf(err)) },
+	}
+}
+
+// cloudToolCalls is what the calls of AI tools need that is the same for every Cloud.
+func cloudToolCalls(log *slog.Logger) mcp.Options {
+	return mcp.Options{
+		About: oauth.AboutResource, Version: cloudVersion(),
+		Trouble: func(err error) { log.Error("a call of an AI tool was not answered", "error", kindOf(err)) },
 	}
 }
 

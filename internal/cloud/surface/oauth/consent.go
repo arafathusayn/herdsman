@@ -81,6 +81,14 @@ func (o Options) answer(w http.ResponseWriter, r *http.Request, who people.Subje
 		show(w, http.StatusConflict, "other", nil) // What waits now has a page of its own.
 		return
 	}
+	// A tool that was removed since hears nothing: its address counts no more.
+	if _, err := o.Clients.Asking(r.Context(), a.Client, a.Redirect); err != nil {
+		if errors.Is(err, clients.ErrUnknown) {
+			o.Waiting.Over(w)
+		}
+		o.fail(w, err)
+		return
+	}
 	if !o.Waiting.answer(a) {
 		o.Waiting.Over(w)
 		show(w, http.StatusConflict, "over", nil)
@@ -115,8 +123,9 @@ func originOf(address string) string {
 	return scheme + "://" + host
 }
 
-// tool is a line in the list of a person's own tools.
-type tool struct{ ID, Name, Last, Ends string }
+// tool is a line in the list of a person's own tools. Code is empty once the tool has come with
+// its code.
+type tool struct{ ID, Name, Last, Ends, Code string }
 
 func (o Options) own(w http.ResponseWriter, r *http.Request, who people.Subject) {
 	all, err := o.Grants.List(r.Context(), who)
@@ -131,7 +140,10 @@ func (o Options) own(w http.ResponseWriter, r *http.Request, who people.Subject)
 			o.fail(w, err)
 			return
 		}
-		out[i] = tool{g.ID, name, day(g.Last), day(g.Ends)}
+		out[i] = tool{ID: g.ID, Name: name, Last: day(g.Last), Ends: day(g.Ends)}
+		if !g.Code.IsZero() {
+			out[i].Code = g.Code.UTC().Format("15:04:05 UTC") // It is at most a minute from now.
+		}
 	}
 	show(w, http.StatusOK, "own", out)
 }

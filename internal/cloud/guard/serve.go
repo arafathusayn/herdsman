@@ -31,7 +31,7 @@ func (g *Guard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		line = []any{"request", line[1], "route", route.name(), "rule", route.Rule.String()}
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, route.maxBody()) // Only through w it closes the connection.
-	c := &call{who: g.who, ctx: r.Context(), changes: route.Rule.changes(g.rights), inBrowser: route.Rule.inBrowser()}
+	c := &call{who: g.who, ctx: r.Context(), changes: route.Rule.changes(g.rights), inBrowser: route.Rule.inBrowser(), ifHeard: route.Rule.inBrowser()}
 	defer c.about(nil)
 	out, more := newAnswer(route.Rule), []any(nil)
 	if found {
