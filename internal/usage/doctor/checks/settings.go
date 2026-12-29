@@ -22,9 +22,13 @@ func (c SettingsCheck) Look(ctx context.Context) []doctor.Finding {
 	case errors.Is(err, ErrStuck):
 		return []doctor.Finding{failed(repair(err), "the settings file does not answer, as on a network folder that is away")}
 	case broken != nil && broken.Secret:
-		return []doctor.Finding{failed(repair(err), "%v; take it out, and replace it at the provider when it was a real secret", err)}
-	case err != nil: // It says what is wrong, and shows no value of [usage].
-		return []doctor.Finding{failed(repair(err), "%v", err)}
+		return []doctor.Finding{failed(repair(err), "%s; take it out, and replace it at the provider when it was a real secret", broken.Why)}
+	case broken != nil && broken.Unnamed:
+		return []doctor.Finding{failed(repair(err), "%s; take each variable out that begins with HERDSMAN_USAGE__", broken.Why)}
+	case broken != nil:
+		return []doctor.Finding{failed(repair(err), "%s", broken.Why)}
+	case err != nil: // Its text can be from anywhere.
+		return []doctor.Finding{failed(show, "the settings cannot be read; the command says why")}
 	case len(s.Orgs) == 0:
 		return []doctor.Finding{failed(setUp, "usage reporting is not set up")}
 	case !s.Enabled:
@@ -66,6 +70,8 @@ func repair(err error) string {
 	switch {
 	case broken == nil:
 		return doctor.Again
+	case broken.Unnamed:
+		return "env | grep -o '^HERDSMAN_USAGE__[^=]*'"
 	case len(broken.Variables) > 0:
 		return doctor.Command(append([]string{"unset"}, broken.Variables...)...)
 	case broken.Path == "":

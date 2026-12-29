@@ -87,12 +87,6 @@ func (e *UsagePlaceError) Error() string { return e.text }
 // Its text never shows the value.
 var ErrUsageSecret = errors.New("[usage] never holds a secret")
 
-// secretError has the text of its own, and is ErrUsageSecret.
-type secretError string
-
-func (e secretError) Error() string        { return string(e) }
-func (e secretError) Is(target error) bool { return target == ErrUsageSecret }
-
 // inCheckout reports whether a file, or what a link there leads to, lies in a
 // Git checkout. A folder that cannot be looked at counts as one.
 func inCheckout(path string) bool {
@@ -131,7 +125,7 @@ func namesUsageSecret(parts []string) bool {
 }
 
 func noUsageSecret(key string) string {
-	return key + ": [usage] never holds a secret; take it out of the file, and sign in with herdsman auth login instead"
+	return key + ": " + neverSecret
 }
 
 // checkUsage checks the values of [usage]. A message names the key and not the
@@ -151,7 +145,7 @@ func checkUsage(layer *tree.Node) error {
 	owners := map[string]string{} // the key that has an account
 	for _, name := range orgs.Keys() {
 		if !usageOrgName.MatchString(name) {
-			return fmt.Errorf("%s: an organisation's name has at most 40 small letters, digits and dashes, and begins with a letter or a digit", joinKey(usageSection, usageOrgs))
+			return &mistake{key: joinKey(usageSection, usageOrgs), reason: "an organisation's name has at most 40 small letters, digits and dashes, and begins with a letter or a digit"}
 		}
 		org, _ := orgs.Get(name)
 		if org.Kind != tree.Table {
@@ -173,7 +167,7 @@ func checkUsage(layer *tree.Node) error {
 			owners[account] = key
 			return ""
 		}); problem != "" {
-			return fmt.Errorf("%s: %s", key, problem)
+			return &mistake{key: key, reason: problem}
 		}
 	}
 	return nil
@@ -184,10 +178,7 @@ func checkUsageTable(prefix string, table *tree.Node) error {
 		value, _ := table.Get(name)
 		key := joinKey(prefix, name)
 		if problem := usageProblem(name, value); problem != "" {
-			if strings.HasSuffix(problem, hasUser) || strings.HasSuffix(problem, hasQuery) {
-				return secretError(key + ": " + problem)
-			}
-			return fmt.Errorf("%s: %s", key, problem)
+			return &mistake{key, problem, strings.HasSuffix(problem, hasUser) || strings.HasSuffix(problem, hasQuery)}
 		}
 		if name != "required_claims" || value.Kind != tree.Table {
 			continue
@@ -195,10 +186,10 @@ func checkUsageTable(prefix string, table *tree.Node) error {
 		for _, claim := range value.Keys() {
 			entry := joinKey(key, claim)
 			if namesUsageSecret([]string{usageSection, claim}) {
-				return secretError(noUsageSecret(entry))
+				return &mistake{entry, neverSecret, true}
 			}
 			if want, _ := value.Get(claim); want.Kind == tree.String && (want.Str == "" || claim == "") {
-				return fmt.Errorf("%s: a claim needs a name and a value", entry)
+				return &mistake{key: entry, reason: "a claim needs a name and a value"}
 			}
 		}
 	}

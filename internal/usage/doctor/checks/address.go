@@ -52,13 +52,21 @@ func (s Settings) eachAddress(look func(address) doctor.Finding) []doctor.Findin
 	return beside(all, func(a address) doctor.Finding { return of(look(a), a.org, a.label) })
 }
 
+// signIn is what the daemon knows about the sign-in for an address.
+func (a address) signIn(d *daemonv1.UsageServiceStatusResponse) *daemonv1.UsageOrgStatus {
+	for _, o := range d.GetOrgs() {
+		if o.GetOrg() == a.org {
+			return o
+		}
+	}
+	return nil
+}
+
 // status is what the daemon knows about an address.
 func (a address) status(d *daemonv1.UsageServiceStatusResponse) *daemonv1.UsageAddressStatus {
-	for _, o := range d.GetOrgs() {
-		for _, one := range o.GetAddresses() {
-			if o.GetOrg() == a.org && one.GetAddress() == a.whole {
-				return one
-			}
+	for _, one := range a.signIn(d).GetAddresses() {
+		if one.GetAddress() == a.whole {
+			return one
 		}
 	}
 	return nil

@@ -35,9 +35,11 @@ func New(ctx context.Context, clock Clock, logf func(format string, args ...any)
 		senders: map[Name]*sender{}, broken: map[Name]string{}, last: map[Name]chan struct{}{}, past: map[Name]*history{}}
 }
 
-// Keep makes these the addresses that get reports, each from a person. A sender that is there goes on,
-// and one that is not named any more is stopped. open is called for each new one,
-// and again at the next Keep when it failed. Keep waits for no sender.
+// Keep makes these the addresses that get reports, each from a person. A sender that is
+// there goes on, and one that is not named any more is stopped. So is one of another
+// person: its problem and its wait are not theirs, and a new one takes its place. open is
+// called for each new one, and again at the next Keep when it failed. Keep waits for no
+// sender.
 func (g *Senders) Keep(names map[Name]usage.Person, open func(Name) (Ports, error)) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -58,8 +60,11 @@ func (g *Senders) Keep(names map[Name]usage.Person, open func(Name) (Ports, erro
 			g.past[name] = past
 		}
 		if s := g.senders[name]; s != nil {
-			s.goOn(past)
-			continue
+			if s.past == past {
+				continue
+			}
+			s.cancel()
+			delete(g.senders, name)
 		}
 		ports, err := open(name)
 		if err != nil {
@@ -68,7 +73,7 @@ func (g *Senders) Keep(names map[Name]usage.Person, open func(Name) (Ports, erro
 		}
 		ctx, cancel := context.WithCancel(g.ctx)
 		s := &sender{name: name, ports: ports, clock: g.clock, logf: g.logf, cancel: cancel,
-			done: make(chan struct{}), resume: make(chan struct{}, 1), size: maxBatch, state: State{Name: name}, past: past}
+			done: make(chan struct{}), resume: make(chan struct{}, 1), size: maxBatch, state: State{Name: name, Person: who}, past: past}
 		before := g.last[name]
 		g.senders[name], g.last[name] = s, s.done
 		g.working.Go(func() {
@@ -109,6 +114,14 @@ func (g *Senders) History(name Name, who usage.Person) History {
 	return History{}
 }
 
+// of is the person whose reports an address gets. The caller has the lock.
+func (g *Senders) of(name Name) usage.Person {
+	if past := g.past[name]; past != nil {
+		return past.person
+	}
+	return usage.Person{}
+}
+
 // Forget is Interrupt after a sign-out: what is remembered of the organisation's
 // reports goes too.
 func (g *Senders) Forget(org string) {
@@ -136,7 +149,7 @@ func (g *Senders) States() ([]State, error) {
 	}
 	var out []State
 	for name, problem := range g.broken {
-		out = append(out, State{Name: name, Problem: problem, Fix: FixAddress, Stopped: true})
+		out = append(out, State{Name: name, Person: g.of(name), Problem: problem, Fix: FixAddress, Stopped: true})
 	}
 	g.mu.Unlock()
 	var failed error
