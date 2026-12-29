@@ -107,6 +107,7 @@
             <a href="#hosts">Phones and other hosts</a>
             <a href="#options">Web app options</a>
             <a href="#usage-reports">Usage reports</a>
+            <a href="#cloud">Herdsman Cloud</a>
           </div>
           <div class="nav-group">
             <p class="nav-head">Help</p>
@@ -1613,6 +1614,26 @@ herdsman usage doctor</code></pre>
               OpenAI gets none from a session that reports.
             </li>
           </ul>
+        </section>
+
+        <!-- Herdsman Cloud -->
+        <section id="cloud">
+          <h2>Herdsman Cloud <span class="tag">beta</span></h2>
+          <p>
+            A server that an organisation runs for itself. People sign in with their work accounts at Google, and admins
+            look after people and projects. herdsman works without it, and nothing starts it or talks to it until you
+            give the command.
+          </p>
+          <pre><code><span class="c"># Sign in to the Cloud of your organisation</span>
+herdsman cloud login --address https://cloud.example.com
+herdsman cloud whoami</code></pre>
+          <p>
+            The
+            <a href="https://github.com/arafathusayn/herdsman/blob/main/docs/cloud.md" rel="noopener"
+              >guide for Herdsman Cloud</a
+            >
+            says how to set one up, what it keeps, and what it does not do: there is no backup yet.
+          </p>
         </section>
 
         <!-- Troubleshooting -->
