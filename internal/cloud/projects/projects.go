@@ -5,6 +5,9 @@ package projects
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -87,6 +90,9 @@ type order struct {
 	// check refuses what the rights allow and the facts do not. It is not asked about an
 	// operation that was done already.
 	check func(Tx, map[string]string) error
+	// lost says whether the change is in force and only its text is missing, as after a
+	// restore from receipts. Then write alone runs, and there is no other receipt.
+	lost func(Tx, map[string]string) (bool, error)
 	// write stores what no receipt may hold.
 	write func(Tx, map[string]string) error
 	// restricts is true for what takes something away, so it works in a full store.
@@ -130,9 +136,22 @@ func (p *Projects) change(ctx context.Context, who people.Subject, name string, 
 			if err != nil {
 				return err
 			}
-			before, _, err := tx.Operation(op)
+			before, results, err := tx.Operation(op)
 			if err != nil {
 				return err
+			}
+			if o.lost != nil {
+				// The result of such an order is the id of the thing. Others have a number.
+				only := len(results) == 1 && decision.IsID(results[0], "repository")
+				if before == nil {
+					if only, err = o.lost(tx, o.ids); err != nil {
+						return err
+					}
+				}
+				if only {
+					ids, repeated, err = p.giveBack(tx, op, o, who.Person(), rule)
+					return reused(err)
+				}
 			}
 			if before == nil && o.check != nil {
 				if err := o.check(tx, o.ids); err != nil {
@@ -154,6 +173,20 @@ func (p *Projects) change(ctx context.Context, who people.Subject, name string, 
 		return repeated, err
 	})
 	return ids, err
+}
+
+// giveBack stores the text of something that has lost it.
+func (p *Projects) giveBack(tx Tx, op operation.Operation, o order, actor, rule string) (map[string]string, bool, error) {
+	found, repeated, err := operation.Once(tx, op, func() ([]string, error) {
+		if err := o.write(tx, o.ids); err != nil {
+			return nil, err
+		}
+		return []string{o.ids[repositoryID]}, tx.Note(audit.Entry{Actor: actor, Action: string(o.action), Object: o.ids[pairID], Rule: rule})
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return map[string]string{repositoryID: found[0]}, repeated, nil
 }
 
 // reused names the error for a surface, which knows the rules of people.
@@ -362,8 +395,19 @@ func (p *Projects) link(ctx context.Context, who people.Subject, operation strin
 	return err
 }
 
+// RepositoryID makes the id of a repository from its address, in the one spelling that
+// everybody uses. A copy of the installation that has lost the address, such as a restored
+// one, gives it the same id again, and with it its links and the work in it. Nobody can go
+// from an id to the address without the key. The way to it never changes.
+func RepositoryID(key []byte, address string) string {
+	h := hmac.New(sha256.New, key)
+	h.Write([]byte(address))
+	return "repository_" + base64.RawURLEncoding.EncodeToString(h.Sum(nil)[:16])
+}
+
 // AddRepository links a repository to a project. An address that another project has is the
-// same repository, and nobody hears that it is.
+// same repository, and nobody hears that it is. One that is linked and has lost its address
+// gets it back.
 func (p *Projects) AddRepository(ctx context.Context, who people.Subject, operation, project, address string) (Repository, error) {
 	switch {
 	case !decision.IsID(project, "project"):
@@ -371,19 +415,25 @@ func (p *Projects) AddRepository(ctx context.Context, who people.Subject, operat
 	case !p.IsAddress(address):
 		return Repository{}, decision.FieldError{Field: "address"}
 	}
-	known, fresh := false, id.New("repository")
+	known := false
 	ids, err := p.change(ctx, who, operation, order{
 		action: access.RepositoryAdd, asked: []string{project, address},
 		ids: map[string]string{projectID: project, linkID: id.New("link")},
 		find: func(tx Tx, ids map[string]string) error {
 			found, err := tx.RepositoryAt(address)
 			if known = found != ""; !known {
-				found = fresh
+				found = tx.NewRepositoryID(address)
 			}
 			ids[repositoryID], ids[pairID] = found, project+"/"+found
 			return err
 		},
 		about: aboutRepository,
+		lost: func(tx Tx, ids map[string]string) (bool, error) {
+			if known {
+				return false, nil
+			}
+			return linked(tx, ontology.Includes, project, ids[repositoryID])
+		},
 		check: func(tx Tx, ids map[string]string) error {
 			if err := is(tx, project, ontology.Project); err != nil {
 				return err

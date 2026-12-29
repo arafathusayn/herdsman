@@ -112,19 +112,20 @@ func (o Options) withDefaults() (Options, error) {
 // One goroutine may call Write or Change inside Read. Nothing else nests: Read inside Read
 // or Write, and Write inside Write, wait for themselves. A View or Tx reads there.
 type Store struct {
-	folder       folder
-	held         *os.File
-	installation string
-	receiptKey   []byte
-	personKey    []byte // for the ids of people
-	requestKey   []byte // for the digests of requests
-	kinds        graph.Kinds
-	actions      change.Actions
-	clock        Clock
-	tables       []table
-	schema       sqlitefile.Schema
-	limit, spare int64
-	step         int64 // how many rows of the usage SQLite adds up at once
+	folder        folder
+	held          *os.File
+	installation  string
+	receiptKey    []byte
+	personKey     []byte // for the ids of people
+	repositoryKey []byte // for the ids of repositories
+	requestKey    []byte // for the digests of requests
+	kinds         graph.Kinds
+	actions       change.Actions
+	clock         Clock
+	tables        []table
+	schema        sqlitefile.Schema
+	limit, spare  int64
+	step          int64 // how many rows of the usage SQLite adds up at once
 
 	// calls are those that Close waits for. closing refuses new ones.
 	admit   sync.Mutex
@@ -250,7 +251,7 @@ func Open(ctx context.Context, path string, o Options) (_ *Store, err error) {
 	}
 	// Whoever restores this installation has the key for its receipts. So no other key has to
 	// be kept, and none can be lost.
-	for purpose, key := range map[string]*[]byte{"ids of people": &s.personKey, "digests of requests": &s.requestKey} {
+	for purpose, key := range map[string]*[]byte{"ids of people": &s.personKey, "ids of repositories": &s.repositoryKey, "digests of requests": &s.requestKey} {
 		if *key, err = hkdf.Key(sha256.New, s.receiptKey, []byte(s.installation), "herdsman cloud: "+purpose, sha256.Size); err != nil {
 			return nil, err
 		}

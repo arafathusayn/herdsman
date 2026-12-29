@@ -66,6 +66,9 @@ type Tx interface {
 	// rules of this package, and no caller hears of what they find.
 	ProjectNamed(name string) (id string, err error)
 	RepositoryAt(address string) (id string, err error)
+	// NewRepositoryID is the id for a repository that is not here yet. It is RepositoryID with
+	// a key that the installation always has.
+	NewRepositoryID(address string) string
 	NameProject(id, name string) error
 	PlaceRepository(id, address string) error
 }

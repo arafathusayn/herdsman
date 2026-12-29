@@ -226,6 +226,11 @@ func (t projectTx) idBy(query, text string) (id string, err error) {
 	return id, err
 }
 
+// NewRepositoryID implements projects.Tx.
+func (t projectTx) NewRepositoryID(address string) string {
+	return projects.RepositoryID(t.tx.s.repositoryKey, address)
+}
+
 // NameProject implements projects.Tx.
 func (t projectTx) NameProject(id, name string) error {
 	return t.text(id, "project", qNameProject, name)
