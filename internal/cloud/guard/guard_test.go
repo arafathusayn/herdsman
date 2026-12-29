@@ -98,6 +98,7 @@ func TestARouteWithoutARuleIsNotServed(t *testing.T) {
 		"no rights":           {guard.Options{SignIns: c.Service, Log: whole.Log}, []guard.Route{route("/x", guard.SignedIn("project.read"), hello)}, "nobody here"},
 		"no handler":          {whole, []guard.Route{route("/x", guard.Open("x"), nil)}, "no handler"},
 		"no method":           {whole, []guard.Route{{Path: "/x", Rule: guard.Open("x"), Handler: hello}}, "method"},
+		"a limit below zero":  {whole, []guard.Route{{Method: "GET", Path: "/x", Rule: guard.Open("x"), Handler: hello, MaxBody: -1}}, "below zero"},
 		"no path":             {whole, []guard.Route{route("", guard.Open("x"), hello)}, "path"},
 		"an odd path":         {whole, []guard.Route{route("/a b", guard.Open("x"), hello)}, "plain"},
 		"twice":               {whole, []guard.Route{route("/x", guard.Open("x"), hello), route("/x", guard.SignedIn("project.read"), hello)}, "twice"},
@@ -211,8 +212,11 @@ func TestAnEndCountsAtEveryRoute(t *testing.T) {
 				token = google
 			}
 			want := 401
-			if strings.HasPrefix(rule, "open") {
+			switch {
+			case strings.HasPrefix(rule, "open"):
 				want = 200
+			case name == "removed" && token == google: // The provider still vouches for them.
+				want = 403
 			}
 			if w := c.get(strings.TrimPrefix(path, "GET "), "Bearer "+token); w.Code != want {
 				t.Errorf("%s: %s answers %d", name, path, w.Code)
@@ -229,7 +233,7 @@ func TestATroubleIsNoRefusal(t *testing.T) {
 	c.Google.Down(true)
 	check := func(path, token string) {
 		t.Helper()
-		if w := c.get(path, "Bearer "+token); w.Code != 503 || w.Header().Get("Retry-After") == "" {
+		if w := c.get(path, "Bearer "+token); w.Code != 503 || w.Header().Get("Retry-After") != "30" {
 			t.Errorf("%s: %d %v", path, w.Code, w.Header())
 		}
 	}

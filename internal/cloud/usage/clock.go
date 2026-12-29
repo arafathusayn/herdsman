@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/arafathusayn/herdsman/internal/cloud/usage/internal/runname"
 )
 
 // maxApart is how far the time of day can move away from the elapsed time since a run of
@@ -49,7 +51,7 @@ func SameRun(begun, now ClockReading) bool {
 
 // StartProjects returns the rules over a store, and there is no other way to get them. It
 // decides whether the run of the Cloud's clock goes on. If not, that ends at the latest
-// date from before, and another one begins with the given name, all in one step.
+// date from before, and another one begins with a new random name, all in one step.
 //
 // The Cloud calls this at each start, and each time that it noticed a jump, before it
 // writes a date of any kind. After another run began, the rules from before give no sample
@@ -58,16 +60,20 @@ func SameRun(begun, now ClockReading) bool {
 // clock is the Cloud's clock. It goes on from this same reading: its time of day, and what
 // has elapsed since. It has no time but an error after a jump, for as long as nobody knows
 // the time.
-func StartProjects(ctx context.Context, store ProjectStore, clock func() (time.Time, error), now ClockReading, fresh string) (*Projects, error) {
-	if !name(fresh) {
-		return nil, ErrFact
-	}
+func StartProjects(ctx context.Context, store ProjectStore, clock func() (time.Time, error), now ClockReading) (*Projects, error) {
+	return StartNamed(ctx, store, clock, now, runname.Source{})
+}
+
+// StartNamed is StartProjects for tests that know the names of the runs. Only packages of
+// the usage can make a Source: see usagetest.Start.
+func StartNamed(ctx context.Context, store ProjectStore, clock func() (time.Time, error), now ClockReading, names runname.Source) (*Projects, error) {
 	p := &Projects{store: store, now: clock}
 	err := store.WriteProjects(ctx, func(tx ProjectTx) error {
 		run, err := tx.Run()
 		if p.run = run.Name; err != nil || p.run != "" && SameRun(run.Begun, now) {
 			return err
 		}
+		fresh := names.Next()
 		if _, used, err := tx.Clock(fresh); err != nil {
 			return err
 		} else if used {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/cloud/usage"
 	"github.com/arafathusayn/herdsman/internal/cloud/usage/memory"
+	"github.com/arafathusayn/herdsman/internal/cloud/usage/usagetest"
 )
 
 const hour = time.Hour
@@ -35,7 +36,7 @@ func (c *cloud) jump(run string) {
 }
 
 func (c *cloud) start(now usage.ClockReading, run string) error {
-	p, err := usage.StartProjects(ctx, c.Store, func() (time.Time, error) { return c.now, c.err }, now, run)
+	p, err := usagetest.Start(ctx, c.Store, func() (time.Time, error) { return c.now, c.err }, now, run)
 	if err == nil {
 		c.Projects = p
 	}
@@ -560,7 +561,7 @@ func TestSmallCorrectionsAddUp(t *testing.T) {
 func TestANameOfARunIsUsedOnce(t *testing.T) {
 	c := newCloud()
 	c.jump("d")
-	for _, fresh := range []string{"", "c", "d", "\x07"} {
+	for _, fresh := range []string{"c", "d"} {
 		if err := c.start(usage.ClockReading{Boot: "x", Wall: monday}, fresh); err == nil {
 			t.Errorf("%q is taken", fresh)
 		}
@@ -832,7 +833,7 @@ func TestAStoreGetsWholeMilliseconds(t *testing.T) {
 	if got := ask(t, r, usage.Question{May: all}).People[0]; got.SetAside != 0 || got.Days != 2 {
 		t.Errorf("%+v", got)
 	}
-	p, err := usage.StartProjects(ctx, store, func() (time.Time, error) { return c.now, nil }, usage.ClockReading{Boot: "1", Wall: c.now}, "c2")
+	p, err := usagetest.Start(ctx, store, func() (time.Time, error) { return c.now, nil }, usage.ClockReading{Boot: "1", Wall: c.now}, "c2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -934,7 +935,7 @@ func TestWhoSeesWhatOfAProject(t *testing.T) {
 		{"nobody", "", "", usage.Filter{}, "[]"},
 	} {
 		for name, store := range map[string]usage.ProjectStore{"": c.Store, " by a store that forgets the filter": brokenStore{c.Store}} {
-			p, err := usage.StartProjects(ctx, store, nil, usage.ClockReading{Boot: "x", Wall: c.now}, "x")
+			p, err := usagetest.Start(ctx, store, nil, usage.ClockReading{Boot: "x", Wall: c.now}, "x")
 			if err != nil {
 				t.Fatal(err)
 			}

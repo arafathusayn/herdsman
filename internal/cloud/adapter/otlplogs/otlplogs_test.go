@@ -65,10 +65,15 @@ func answer(t testing.TB, r *usage.Reports) string {
 	return string(out)
 }
 
+// take is a request that does not name its length.
+func take(ctx context.Context, body io.Reader, keep otlplogs.Keep) otlplogs.Answer {
+	return otlplogs.Take(ctx, body, -1, keep)
+}
+
 func TestTheRecordingIsRead(t *testing.T) {
 	r := usage.NewReports(&memory.Store{})
 	for _, name := range kinds {
-		if got := otlplogs.Take(ctx, bytes.NewReader(recorded(t, name)), keepFor(r)); got.Status != 200 || string(got.Body) != `{"partialSuccess":{}}` || got.Err != nil {
+		if got := take(ctx, bytes.NewReader(recorded(t, name)), keepFor(r)); got.Status != 200 || string(got.Body) != `{"partialSuccess":{}}` || got.Err != nil {
 			t.Errorf("%s: %d %s %v", name, got.Status, got.Body, got.Err)
 		}
 	}
@@ -115,7 +120,7 @@ func TestTheRecordingTwiceAndInAnotherOrderGivesTheSame(t *testing.T) {
 	var all []json.RawMessage
 	first := usage.NewReports(&memory.Store{})
 	for _, name := range kinds {
-		otlplogs.Take(ctx, bytes.NewReader(recorded(t, name)), keepFor(first))
+		take(ctx, bytes.NewReader(recorded(t, name)), keepFor(first))
 		all = append(all, records(t, recorded(t, name))...)
 	}
 	want := answer(t, first)
@@ -132,7 +137,7 @@ func TestTheRecordingTwiceAndInAnotherOrderGivesTheSame(t *testing.T) {
 		rng.Shuffle(len(twice), func(i, j int) { twice[i], twice[j] = twice[j], twice[i] })
 		for len(twice) > 0 {
 			n := 1 + rng.IntN(len(twice))
-			if got := otlplogs.Take(ctx, bytes.NewReader(body(twice[:n]...)), keepFor(again)); got.Status != 200 || got.Err != nil {
+			if got := take(ctx, bytes.NewReader(body(twice[:n]...)), keepFor(again)); got.Status != 200 || got.Err != nil {
 				t.Fatalf("%d %v", got.Status, got.Err)
 			}
 			twice = twice[n:]
@@ -181,7 +186,7 @@ func TestTheLargestRequestFits(t *testing.T) {
 		if r.ContentLength > otlplogs.MaxBody || r.ContentLength < otlplogs.MaxBody*9/10 {
 			t.Errorf("the request has %d bytes and the limit is %d", r.ContentLength, otlplogs.MaxBody)
 		}
-		otlplogs.Take(r.Context(), r.Body, func(_ context.Context, reports []usage.Report) (int, error) {
+		take(r.Context(), r.Body, func(_ context.Context, reports []usage.Report) (int, error) {
 			for _, each := range reports {
 				if each.Check() == nil {
 					kept++
@@ -291,19 +296,19 @@ func TestWhatTheSenderDoesAfterEachAnswer(t *testing.T) {
 		rest  time.Duration // at least this long
 		end   string        // the queue when the trouble has passed
 	}{
-		{name: "all is well", take: otlplogs.Take, after: none, rest: minute, end: none},
-		{name: "a report that can never be right", bad: "b", take: otlplogs.Take, after: onlyB, rest: minute, end: onlyB},
+		{name: "all is well", take: take, after: none, rest: minute, end: none},
+		{name: "a report that can never be right", bad: "b", take: take, after: onlyB, rest: minute, end: onlyB},
 		{name: "a store that is full or locked", take: func(ctx context.Context, body io.Reader, _ otlplogs.Keep) otlplogs.Answer {
-			return otlplogs.Take(ctx, body, fail(errors.New("database is locked")))
+			return take(ctx, body, fail(errors.New("database is locked")))
 		}, after: all, rest: 30 * time.Second, end: none},
 		{name: "a panic", take: func(ctx context.Context, body io.Reader, _ otlplogs.Keep) otlplogs.Answer {
-			return otlplogs.Take(ctx, body, func(context.Context, []usage.Report) (int, error) { panic("private") })
+			return take(ctx, body, func(context.Context, []usage.Report) (int, error) { panic("private") })
 		}, after: all, rest: 30 * time.Second, end: none},
 		{name: "a stop of the Cloud", take: func(ctx context.Context, body io.Reader, _ otlplogs.Keep) otlplogs.Answer {
-			return otlplogs.Take(ctx, body, fail(context.Canceled))
+			return take(ctx, body, fail(context.Canceled))
 		}, after: all, rest: 30 * time.Second, end: none},
 		{name: "a body that breaks off", take: func(ctx context.Context, body io.Reader, keep otlplogs.Keep) otlplogs.Answer {
-			return otlplogs.Take(ctx, io.MultiReader(io.LimitReader(body, 50), iotest.ErrReader(io.ErrUnexpectedEOF)), keep)
+			return take(ctx, io.MultiReader(io.LimitReader(body, 50), iotest.ErrReader(io.ErrUnexpectedEOF)), keep)
 		}, after: all, rest: 30 * time.Second, end: none},
 		{name: "no valid token", take: func(context.Context, io.Reader, otlplogs.Keep) otlplogs.Answer {
 			return otlplogs.Answer{Status: 401}
@@ -328,10 +333,10 @@ func TestWhatTheSenderDoesAfterEachAnswer(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			reports := usage.NewReports(&memory.Store{})
 			var mu sync.Mutex
-			take := c.take
+			answers := c.take
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
-				now := take
+				now := answers
 				mu.Unlock()
 				got := now(r.Context(), r.Body, keepFor(reports))
 				if got.Err != nil && strings.Contains(got.Err.Error(), "private") {
@@ -364,7 +369,7 @@ func TestWhatTheSenderDoesAfterEachAnswer(t *testing.T) {
 				t.Errorf("then %s for %v, want %s for %v", got, first.long, c.after, c.rest)
 			}
 			mu.Lock()
-			take = otlplogs.Take
+			answers = take
 			mu.Unlock()
 			first.end <- time.Now()
 			if rests.next(t); q.look() != c.end {
@@ -404,7 +409,7 @@ func TestTheSenderSplitsWhatIsTooLarge(t *testing.T) {
 			var mu sync.Mutex
 			var answers []int
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				got := otlplogs.Take(r.Context(), limit(w, r), keepFor(reports))
+				got := take(r.Context(), limit(w, r), keepFor(reports))
 				mu.Lock()
 				answers = append(answers, got.Status)
 				mu.Unlock()
@@ -466,6 +471,17 @@ func TestTheAnswerToEachRequest(t *testing.T) {
 		{"a value with null too", record("tokens", who+`,{"key":"tokens.total","value":{"intValue":"5","bytesValue":null}}`), ok},
 		{"another value of two types", record("tokens", who+`,{"key":"tokens.complete","value":{"doubleValue":1,"boolValue":true}}`), one},
 		{"a report", good, ok},
+		{"spaces in all places", regexp.MustCompile(`[{}\[\],:]`).ReplaceAllString(record("active", ""), " \n$0\t\r "), ok},
+		{"a key in escapes", strings.Replace(good, `"eventName"`, `"\u0065vent\u004eame"`, 1), ok},
+		{"a key in escapes only", strings.Replace(good, `"eventName"`, `"\u0065\u0076\u0065\u006e\u0074\u004e\u0061\u006d\u0065"`, 1), ok},
+		{"an escape in another key", strings.Replace(good, `"eventName"`, `"\u0065ventname"`, 1), one},
+		{"signs of JSON in texts", record("active", `,{"key":"a]}\"{[\\","value":{"stringValue":"\\\"}],[{:"}},{"key":"b","value":{"kvlistValue":{"values":[[{"x":"]"}],[]]}}}`), ok},
+		{"a record twice in one object", strings.Replace(good, `"eventName":`, `"eventName":"x","eventName":`, 1), ok},
+		{"a letter that is no UTF-8", strings.Replace(good, "event.id", "event.id\xff", 1), `400 0 `},
+		{"numbers in the place of records", `{"resourceLogs":[{"scopeLogs":[{"logRecords":[1,null,"x",[],true]}]}]}`, `200 0 {"partialSuccess":{"rejectedLogRecords":"5","errorMessage":"some reports cannot be read"}}`},
+		{"attributes that are no list", strings.Replace(record("active", ""), `"attributes":[`, `"attributes":{},"x":[`, 1), one},
+		{"attributes that are numbers", record("active", ",1"), one},
+		{"a value that is a number", record("tokens", who+`,{"key":"tokens.total","value":5}`), one},
 		{"spaces to the limit", good + strings.Repeat(" ", otlplogs.MaxBody-len(good)), ok},
 		{"one byte more", good + strings.Repeat(" ", otlplogs.MaxBody+1-len(good)), `413 0 `},
 		{"1,000 records", many(1000), `200 0 {"partialSuccess":{"rejectedLogRecords":"1000","errorMessage":"some reports cannot be read"}}`},
@@ -501,7 +517,7 @@ func TestTheAnswerToEachRequest(t *testing.T) {
 		{"a percentage without a fraction", record("limit", who+`,{"key":"limit.used_percent","value":{"intValue":"5"}}`), ok},
 	} {
 		got := httptest.NewRecorder()
-		otlplogs.Take(ctx, strings.NewReader(c.body), keepFor(usage.NewReports(&memory.Store{}))).Write(got)
+		take(ctx, strings.NewReader(c.body), keepFor(usage.NewReports(&memory.Store{}))).Write(got)
 		if text := fmt.Sprintf("%d %d %s", got.Code, len(got.Header()["Retry-After"]), got.Body); text != c.want {
 			t.Errorf("%s: %s, want %s", c.name, text, c.want)
 		}
@@ -558,12 +574,12 @@ func TestTheLogGetsNothingOfTheRequest(t *testing.T) {
 		"a panic": func(_ context.Context, r []usage.Report) (int, error) { panic("cannot write " + r[0].ID) },
 		"a no":    func(_ context.Context, r []usage.Report) (int, error) { return 1, nil },
 	} {
-		if got := otlplogs.Take(ctx, bytes.NewReader(body), keep); got.Err == nil || strings.Contains(got.Err.Error()+string(got.Body), id) {
+		if got := take(ctx, bytes.NewReader(body), keep); got.Err == nil || strings.Contains(got.Err.Error()+string(got.Body), id) {
 			t.Errorf("%s: %v %s", name, got.Err, got.Body)
 		}
 	}
 	for name, raw := range map[string][]byte{"a shape": []byte(`{"resourceLogs":"` + id + `"}`), "a break": body[:len(body)-1]} {
-		if got := otlplogs.Take(ctx, bytes.NewReader(raw), nil); got.Status != 400 || strings.Contains(got.Err.Error(), id) {
+		if got := take(ctx, bytes.NewReader(raw), nil); got.Status != 400 || strings.Contains(got.Err.Error(), id) {
 			t.Errorf("%s: %d %v", name, got.Status, got.Err)
 		}
 	}

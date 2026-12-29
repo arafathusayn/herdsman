@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/usage"
 )
@@ -81,15 +82,15 @@ type Keep func(ctx context.Context, reports []usage.Report) (refused int, err er
 
 // Take reads one request, gives its reports to keep and returns the answer. It does not
 // panic, and nothing that can pass is answered in a way that makes the sender drop a
-// report.
-func Take(ctx context.Context, body io.Reader, keep Keep) (answer Answer) {
+// report. size is the length that the request names, or less than 0 without one.
+func Take(ctx context.Context, body io.Reader, size int64, keep Keep) (answer Answer) {
 	defer func() {
 		if p := recover(); p != nil {
 			// The text of a panic can have parts of the request, so only its type is told.
 			answer = Later(fmt.Errorf("otlp logs: a panic of type %T", p))
 		}
 	}()
-	raw, err := io.ReadAll(io.LimitReader(body, MaxBody+1))
+	raw, err := whole(body, size)
 	if _, large := errors.AsType[*http.MaxBytesError](err); large {
 		return Answer{Status: http.StatusRequestEntityTooLarge, Err: ErrTooLarge}
 	}
@@ -122,148 +123,122 @@ func Take(ctx context.Context, body io.Reader, keep Keep) (answer Answer) {
 	}
 }
 
-// array reads a JSON array of at most so many items. It stops at the first one more, so
-// that a small body cannot ask for much memory.
-func array[T any](raw []byte, most int) ([]T, error) {
-	if len(raw) == 0 || string(raw) == "null" {
-		return nil, nil
+// whole reads a body into memory of its size. To grow it on the way would take more than
+// twice as much.
+func whole(body io.Reader, size int64) ([]byte, error) {
+	if size < 0 || size > MaxBody {
+		size = MaxBody
 	}
-	in := json.NewDecoder(bytes.NewReader(raw))
-	if open, err := in.Token(); err != nil || open != json.Delim('[') {
-		return nil, ErrFormat
-	}
-	var out []T
-	for in.More() {
-		if len(out) == most {
-			return nil, ErrTooLarge
-		}
-		var item T
-		if in.Decode(&item) != nil {
-			return nil, ErrFormat // The error itself can have parts of the request.
-		}
-		out = append(out, item)
-	}
-	return out, nil
-}
-
-// request, resource and scope are the parts of an OTLP logs request that are read. The
-// arrays in them stay as they came until it is known how many items may be read.
-type request struct {
-	ResourceLogs json.RawMessage `json:"resourceLogs"`
-}
-
-type resource struct {
-	ScopeLogs json.RawMessage `json:"scopeLogs"`
-}
-
-type scope struct {
-	LogRecords json.RawMessage `json:"logRecords"`
-}
-
-// record is read by itself, so that a bad one spoils no other.
-type record struct {
-	Time       json.Number     `json:"timeUnixNano"`
-	EventName  string          `json:"eventName"`
-	Attributes json.RawMessage `json:"attributes"`
-}
-
-type attribute struct {
-	Key   string `json:"key"`
-	Value value  `json:"value"`
+	raw := bytes.NewBuffer(make([]byte, 0, size+bytes.MinRead)) // so much is free at each read
+	_, err := raw.ReadFrom(io.LimitReader(body, MaxBody+1))
+	return raw.Bytes(), err
 }
 
 // value has at most one of its fields set, or it cannot be read. OTLP allows a whole
 // number as a text and as a number, and json.Number takes both as they are written. No
-// report has a value of the last three types.
+// report has a value of the last three types, so of those only this is known.
 type value struct {
 	String *string     `json:"stringValue"`
 	Int    json.Number `json:"intValue"`
 	Double *float64    `json:"doubleValue"`
 	Bool   *bool       `json:"boolValue"`
-	Bytes  any         `json:"bytesValue"`
-	Array  any         `json:"arrayValue"`
-	List   any         `json:"kvlistValue"`
+	Bytes  present     `json:"bytesValue"`
+	Array  present     `json:"arrayValue"`
+	List   present     `json:"kvlistValue"`
 }
 
-// UnmarshalJSON implements json.Unmarshaler. When an attribute has two values, the last
-// one counts. Without this, JSON would give a mixture of them.
-func (v *value) UnmarshalJSON(raw []byte) error {
-	type plain value
-	var p plain
-	err := json.Unmarshal(raw, &p)
-	*v = value(p)
+// present says that there is a value, and keeps nothing of it.
+type present bool
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (p *present) UnmarshalJSON(raw []byte) error { *p = present(!isNull(raw)); return nil }
+
+func (v value) one() bool {
 	set := 0
-	for _, is := range []bool{p.String != nil, p.Int != "", p.Double != nil, p.Bool != nil, p.Bytes != nil, p.Array != nil, p.List != nil} {
+	for _, is := range []bool{v.String != nil, v.Int != "", v.Double != nil, v.Bool != nil, bool(v.Bytes), bool(v.Array), bool(v.List)} {
 		if is {
 			set++
 		}
 	}
-	if set > 1 {
-		return ErrFormat
-	}
-	return err
+	return set <= 1
 }
 
 // Decode reads a request. It counts the records that cannot be read. Whether the facts
-// of the others can be right is not its business.
+// of the others can be right is not its business. The reports have nothing of raw.
 func Decode(raw []byte) (reports []usage.Report, unreadable int, err error) {
 	if len(raw) > MaxBody {
 		return nil, 0, ErrTooLarge
 	}
-	var r request
-	if !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) || json.Unmarshal(raw, &r) != nil {
+	// JSON is UTF-8, and a reader of it would make three bytes of each one that is not.
+	if raw = space(raw); !utf8.Valid(raw) || !json.Valid(raw) || raw[0] != '{' {
 		return nil, 0, ErrFormat
 	}
-	resources, err := array[resource](r.ResourceLogs, maxParts)
-	if err != nil {
-		return nil, 0, err
-	}
-	left := maxRecords // for all scopes together
-	for _, r := range resources {
-		scopes, err := array[scope](r.ScopeLogs, maxParts)
-		if err != nil {
-			return nil, 0, err
-		}
-		for _, s := range scopes {
-			records, err := array[json.RawMessage](s.LogRecords, left)
-			if err != nil {
-				return nil, 0, err
-			}
-			left -= len(records)
-			for _, raw := range records {
-				if report, ok := read(raw); ok {
+	err = parts(raw, "resourceLogs", maxParts, func(resource []byte) error {
+		return parts(resource, "scopeLogs", maxParts, func(scope []byte) error {
+			// The limit is for all scopes together.
+			return parts(scope, "logRecords", maxRecords-len(reports)-unreadable, func(record []byte) error {
+				if report, ok := read(record); ok {
 					reports = append(reports, report)
 				} else {
 					unreadable++
 				}
-			}
-		}
+				return nil
+			})
+		})
+	})
+	if err != nil {
+		return nil, 0, err
 	}
 	return reports, unreadable, nil
 }
 
-func read(raw json.RawMessage) (usage.Report, bool) {
-	var r record
-	if json.Unmarshal(raw, &r) != nil {
-		return usage.Report{}, false
-	}
-	nanos, err := r.Time.Int64()
+// parts gives the items of an array in an object, at most so many. It stops at the first
+// one more, so that a small body cannot ask for much work.
+func parts(object []byte, key string, most int, take func([]byte) error) error {
+	list, err := member(object, key)
 	if err != nil {
-		return usage.Report{}, false
+		return err
 	}
-	list, err := array[attribute](r.Attributes, maxParts)
-	if err != nil {
-		return usage.Report{}, false
-	}
-	a := attributes{values: map[string]value{}}
-	for _, each := range list {
-		if _, twice := a.values[each.Key]; twice {
-			return usage.Report{}, false // Nobody can say which one counts.
+	n := 0
+	return items(list, func(one []byte) error {
+		if n++; n > most {
+			return ErrTooLarge
 		}
-		a.values[each.Key] = each.Value
+		return take(one)
+	})
+}
+
+// field reads a value of an object, and says whether it is there and of the right type.
+func field[T any](object []byte, key string) (out T, ok bool) {
+	raw, err := member(object, key)
+	return out, err == nil && !isNull(raw) && json.Unmarshal(raw, &out) == nil
+}
+
+// read reads a record by itself, so that a bad one spoils no other.
+func read(record []byte) (usage.Report, bool) {
+	at, ok := field[json.Number](record, "timeUnixNano")
+	nanos, err := at.Int64()
+	if !ok || err != nil {
+		return usage.Report{}, false
+	}
+	name, ok := field[string](record, "eventName")
+	if !ok {
+		return usage.Report{}, false
+	}
+	a := attributes{values: map[string][]byte{}}
+	if parts(record, "attributes", maxParts, func(one []byte) error {
+		key, ok := field[string](one, "key")
+		if _, twice := a.values[key]; !ok || twice {
+			return ErrFormat // Nobody can say which one counts.
+		}
+		raw, err := member(one, "value")
+		a.values[key] = raw
+		return err
+	}) != nil {
+		return usage.Report{}, false
 	}
 	report := usage.Report{ID: a.text("event.id"), Time: time.Unix(0, nanos).UTC()}
-	switch r.EventName {
+	switch name {
 	case "herdsman.usage.active":
 		report.Fact = usage.Active{}
 	case "herdsman.usage.limit":
@@ -279,8 +254,17 @@ func read(raw json.RawMessage) (usage.Report, bool) {
 // attributes reads the values of a record by their names. Those that nobody asks for,
 // such as the plan, are left out. bad is set when one is of another type.
 type attributes struct {
-	values map[string]value
+	values map[string][]byte // as they came
 	bad    bool
+}
+
+// value reads the value of a name, and says whether it is there.
+func (a *attributes) value(key string) (v value, there bool) {
+	raw, there := a.values[key]
+	if !there || isNull(raw) {
+		return v, there
+	}
+	return v, a.check(json.Unmarshal(raw, &v) == nil && v.one())
 }
 
 func (a *attributes) limit() usage.Limit {
@@ -292,7 +276,7 @@ func (a *attributes) limit() usage.Limit {
 		a.check(n >= 0 && n <= math.MaxInt64/int64(time.Second))
 		l.Window = time.Duration(n) * time.Second
 	}
-	if v, ok := a.values["limit.used_percent"]; ok {
+	if v, ok := a.value("limit.used_percent"); ok {
 		used := 0.0
 		switch {
 		case v.Double != nil:
@@ -323,7 +307,7 @@ func (a *attributes) tokens() usage.Tokens {
 			t.Counts[kind] = n
 		}
 	}
-	if v, ok := a.values["tokens.complete"]; ok && a.check(v.Bool != nil) {
+	if v, ok := a.value("tokens.complete"); ok && a.check(v.Bool != nil) {
 		t.Complete = *v.Bool
 	}
 	return t
@@ -335,7 +319,7 @@ func (a *attributes) check(good bool) bool {
 }
 
 func (a *attributes) text(key string) string {
-	v, ok := a.values[key]
+	v, ok := a.value(key)
 	if !ok || !a.check(v.String != nil) {
 		return ""
 	}
@@ -344,7 +328,7 @@ func (a *attributes) text(key string) string {
 
 // whole reads a whole number, and never by way of one that has a fraction.
 func (a *attributes) whole(key string) (int64, bool) {
-	v, ok := a.values[key]
+	v, ok := a.value(key)
 	if !ok || !a.check(v.Int != "") {
 		return 0, false
 	}

@@ -14,8 +14,9 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
 )
 
-// RetryAfter is how long a caller should wait after a trouble that can pass.
-const RetryAfter = 5 * time.Second
+// RetryAfter is how long a caller should wait after a trouble that can pass. A sender of
+// usage has to get this number: see docs/adr/0050.
+const RetryAfter = 30 * time.Second
 
 // errNoCredential says that a request brings none, or more than one.
 var errNoCredential = errors.New("no single bearer token")
@@ -29,7 +30,7 @@ func (g *Guard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if found {
 		line = []any{"request", line[1], "route", route.name(), "rule", route.Rule.String()}
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxBody) // Only through w it closes the connection.
+	r.Body = http.MaxBytesReader(w, r.Body, route.maxBody()) // Only through w it closes the connection.
 	c := &call{who: g.who, ctx: r.Context(), changes: route.Rule.changes(g.rights)}
 	defer c.close()
 	out, more := newAnswer(), []any(nil)
@@ -141,9 +142,17 @@ func withoutCredential(r *http.Request) *http.Request {
 	return r
 }
 
+// Deny says no to somebody whose sign-in does not count any more, for a use case that
+// notices it behind the guard. It writes a line of text.
+func Deny(w http.ResponseWriter, err error) { refuse(w, nil, err) }
+
 // refuse says no. Only a certain refusal is one: every other trouble can pass, and a
 // sender that gets a 500 drops what it has.
 func refuse(w http.ResponseWriter, as Refuse, err error) {
+	if as == nil && people.ReasonOf(err) == people.PersonRemoved { // Another token would not help.
+		http.Error(w, "no access any more", http.StatusForbidden)
+		return
+	}
 	status := http.StatusServiceUnavailable
 	if errors.Is(err, people.ErrNotSignedIn) || errors.Is(err, people.ErrProofRefused) || errors.Is(err, errNoCredential) {
 		status = http.StatusUnauthorized

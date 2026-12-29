@@ -10,7 +10,7 @@ Its reports name a person and no project. Work in a project needs records of its
 
 ## Decision
 
-`internal/cloud/usage` has the rules, and `internal/cloud/adapter/otlplogs` reads the requests of rc.1.
+`internal/cloud/usage` has the rules, `internal/cloud/adapter/otlplogs` reads the requests of rc.1, and `internal/cloud/intake` is the address, `POST /v1/logs`. The person is that of the credential, whatever a report says.
 
 **What the Cloud answers.** Whatever can pass is a 503 with a time to wait.
 
@@ -18,15 +18,21 @@ Its reports name a person and no project. Work in a project needs records of its
 | --- | --- | --- |
 | Reports are kept, or were kept before | 200, `{"partialSuccess":{}}` | marks them as sent |
 | Some can never be right | 200 with their number, after the good ones are kept | sends halves until it knows which; drops only those |
-| Store full or locked, panic, stop, body that breaks off | 503, `Retry-After: 30` | keeps all, tries again after 30 seconds or more |
+| Store or room of the person full, store locked, sign-ins cannot be read, too many reports at once, panic, stop, body that breaks off | 503, `Retry-After: 30` | keeps all, tries again after 30 seconds or more |
 | Cloud not there: connection cut, 502 or 504 of a proxy | none of ours | keeps all, tries again |
 | No valid token | 401 | keeps all, renews the token once, then tries once an hour |
-| No access any more | 403 | keeps all, tries once an hour |
+| Person removed, or without the right to send | 403 | keeps all, tries once an hour |
 | Body that is no logs request | 400 | sends halves, then drops; it cannot write such a body |
 | Over 8 MiB or 1,000 records | 413 | sends halves until they fit |
 | Anything else | never sent | 500 would drop all reports of the request |
 
 rc.1 puts at most 100 reports into a request. All parts have a known length, except the names of a limit and of a plan, which it takes from the AI tool. While the two names have up to 13,000 bytes together, every request fits. A larger one is split. No length of a name is refused by itself, so only a single report over 8 MiB would be lost.
+
+The name of a limit is kept word for word, with every kind of space. One case is lost for good that the local report takes: a name with a sign that nothing shows, such as a control character, a letter without a width, one for private use or one that Unicode does not have. Such a name could change what a terminal shows, or look like another limit. The recordings have none. A test gives odd input to the code of rc.1 and finds no other case.
+
+**One person has 1 GiB.** Without a limit, one signed-in person could fill the store for everybody. The limit is a constant, `usage.MaxRoom`, for reports and project records together, and counts what SQLite needs for them at most, with the indexes. For most reports that is more than half as much again as it really needs. Nothing old is dropped to make room. A request that needs more is refused as a whole, like one for a full store, so rc.1 keeps its reports and tries again. A repeat, and numbers that grow, need no more room and still count when they come by themselves. rc.1 sends its oldest reports first and in one request, so behind one that does not fit the others wait too. Its queue has 10,000 places for each address, and then it drops reports: first those that are settled, then the oldest that wait. So the Cloud loses nothing, but a room that stays full for long does lose reports on the computer. Only a purge of the person makes room today. The log names the person by their id, and `Reports.Rooms` tells an admin how much each person has left.
+
+**Bodies share 64 MiB**, and one person has 16 MiB of it at most, which is two of the largest. The aim is that the process stays below 512 MiB with that; it is measured and not enforced. A test starts a server as its own process, lets 24 people send 8 MiB at once in eight shapes, among them one long name and lists of millions of parts, and asks the system for the most memory that the process had. On a Mac with two processors for Go that was 190 MiB, without the memory that the database needs for the one write that runs. More processors can read more at once: a body of 8 MiB needs up to 24 MiB while it is read, for itself and two copies of a long name, and the memory can grow to twice what is in use before the collector runs. That makes 384 MiB for all. A request takes its part, by the length that it names, after the guard knows who sends it and before a byte of the body is read, and gives it back with the answer. Without room it waits for 5 seconds. rc.1 waits 30 for an answer.
 
 **What counts once.** A report is the person of the credential and the id in the report. A project record is one series: person, installation, session, service, model, day, project, membership, repository link and run of the clock. Two computers are two series.
 
@@ -47,7 +53,7 @@ A run is the time in which one sample holds. The daemon has to end it when the p
 
 **When the Cloud's own clock jumps.** The dates that the Cloud writes never go backwards. This is one rule for all of it: the time by which work was accepted, and the start and the end of a term as admin, a membership and a link. A change of rights that is made while the clock is not after the latest date gets a date one millisecond after that. An acceptance is a lower bound for later dates, and two can share a millisecond. So every change of rights is dated after all work that was accepted before it, and nobody keeps a right because of a wrong clock. A request that changes nothing moves no date. While the clock is behind the latest date, nobody knows the time. Then the Cloud gives no sample and accepts no project record, and the computer keeps its records and sends them again.
 
-The time in a sample is not written, and work that a computer dates by an answer from before a jump can still be wrong. So each run of the Cloud's clock has a name. At each start, and when it noticed a jump, the Cloud compares its time of day with the time that has elapsed since the run began. The computer counts that also while it sleeps and while the Cloud is stopped. When the two moved apart by more than 30 seconds, and after every boot, the run ends at the latest date from before, and another one begins before anything gets a date. A time of day that only looks plausible is no evidence. An ordinary restart of the Cloud keeps the run, so it costs no work. Work that may have ended after that is `stale`, and the computer needs a fresh sample. Earlier work still counts, and so does a repeat. So any two times that the Cloud used in one run agree to within a minute, also when it was fast at one start and slow at the next. Less than that is not noticed. Work within that minute of a move can then get to the wrong side.
+The time in a sample is not written, and work that a computer dates by an answer from before a jump can still be wrong. So each run of the Cloud's clock has a name, a random one that no caller can choose. At each start, and when it noticed a jump, the Cloud compares its time of day with the time that has elapsed since the run began. The computer counts that also while it sleeps and while the Cloud is stopped. When the two moved apart by more than 30 seconds, and after every boot, the run ends at the latest date from before, and another one begins before anything gets a date. A time of day that only looks plausible is no evidence. An ordinary restart of the Cloud keeps the run, so it costs no work. A run in which no date was written is forgotten when the next one begins, because all of its work is `stale` in any case. So a server that starts again and again does not fill the store. Work that may have ended after that is `stale`, and the computer needs a fresh sample. Earlier work still counts, and so does a repeat. So any two times that the Cloud used in one run agree to within a minute, also when it was fast at one start and slow at the next. Less than that is not noticed. Work within that minute of a move can then get to the wrong side.
 
 A clock that was once far in the future leaves a latest date there. After it is set right, the time is unknown until an operator acts, and until then no project record is accepted. Nothing repairs this by itself, because the wrong dates may already decide who sees what. The operator needs a command for this, which does not exist yet.
 
@@ -81,8 +87,10 @@ A report that is refused is lost on the computer as well. So the rules refuse on
 
 A limit whose reset is not after the hour of its reading is refused, as the local report does, because the sums have to be equal. A computer whose clock is some seconds fast can lose such a reading when the hour changes.
 
+The work of an admin who is not a member of the project does not count for it. To appoint an admin adds no membership, because no change of a role is part of another one. An admin who works in the project adds themselves as a member.
+
 A person can send other numbers than they used. Nothing here notices that.
 
 Another person's series that began before somebody became admin of the project stays hidden from them, also its later part.
 
-A store has to pass `internal/cloud/usage/usagetest`. Handlers for the two rows with 401 and 403, and for project records, are not part of this.
+A store has to pass `internal/cloud/usage/usagetest`. A handler for project records is not part of this.

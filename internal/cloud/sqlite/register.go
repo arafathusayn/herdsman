@@ -48,7 +48,17 @@ var register = []table{
 	{name: "credential", person: "person", secret: true, kept: []string{"digest", "family", "kind", "expires_at", "used"}},
 	// Nobody can tell whose it was, and it goes within hours.
 	{name: "challenge", secret: true, kept: []string{"digest", "until_at"}},
+	// The name of a limit is what the AI service calls it. The rows go as a whole, so the
+	// sums of a project get smaller.
+	{name: "usage_report", person: "person", kept: append([]string{"number", "id", "fact", "set_aside", "service", "account", "name", "window_ns", "used", "resets_at", "applies"}, tally...)},
+	{name: "usage_seen", person: "person", kept: []string{"report", "at"}},
+	{name: "usage_entry", person: "person", kept: append([]string{"number", "installation", "session", "run", "service", "model", "day", "project", "membership", "repository", "link",
+		"account", "clock", "server_at", "took_ms", "first_at", "last_at", "set_aside"}, tally...)},
+	{name: "usage_room", person: "person", kept: []string{"bytes"}},
+	{name: "clock_run", kept: []string{"name", "boot", "wall_at", "elapsed_ms", "end_at"}},
 }
+
+var tally = strings.Split("complete, "+tallyColumns, ", ")
 
 // checkRegister compares the entries with the tables of the open file.
 func checkRegister(c sqlitefile.Conn, tables []table) error {
