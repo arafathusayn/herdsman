@@ -59,7 +59,7 @@ func (c ReceiverCheck) finding(s Settings, d *daemonv1.UsageServiceStatusRespons
 		}
 		return failed(s.set("usage.receiver_port", strconv.Itoa(free)), "another program has port %d, so nothing is recorded, and agents that still run may send it their numbers. Stop those agents, change the port, and start them again when this check passes; port %d is free", s.Port, free)
 	case d.GetProblem() != "":
-		return failed(restart, "%s", d.GetProblem())
+		return failed(restart, "%s", known(d.GetProblem(), "something is in its way; herdsman usage status shows what"))
 	case d.GetReceiverPort() == 0:
 		return skipped(logIn(s.Orgs[0].Name), "its port opens when somebody is signed in")
 	case int(d.GetReceiverPort()) != s.Port:

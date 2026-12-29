@@ -39,6 +39,6 @@ func (c ProviderCheck) reach(ctx context.Context, s Settings, o Org) doctor.Find
 	case errors.Is(err, ErrOtherIssuer):
 		return failed(s.edit(o.key("issuer")), "%v; correct %s", err, o.key("issuer"))
 	default:
-		return failed(doctor.Command("curl", "-sSv", origin(o.Issuer)), "%v; the command shows where it ends", err)
+		return failed(doctor.Command("curl", "-sSv", origin(o.Issuer)), "%s; the command shows where it ends", known(err.Error(), "it does not answer as a sign-in provider"))
 	}
 }

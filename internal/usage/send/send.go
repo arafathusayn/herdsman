@@ -106,9 +106,11 @@ const (
 	FixAddress Fix = "correct the address"
 )
 
-// State is how the reports to one address go.
+// State is how the reports of one person to one address go. Nothing in it is about the
+// person who was signed in before.
 type State struct {
 	Name
+	Person usage.Person
 	History
 	Problem string // what is in the way now; empty when nothing is
 	Fix     Fix

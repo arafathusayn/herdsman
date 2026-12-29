@@ -70,14 +70,35 @@ func taken(s Settings, a address, d *daemonv1.UsageServiceStatusResponse) doctor
 	case at.GetFix() == "address":
 		where, next := s.entry(Org{Name: a.org}.key("endpoints"), a.place)
 		return failed(next, "it answers, but not as one that takes reports, so they are stopped; correct %s", where)
-	case at.GetProblem() != "":
-		return failed(doctor.Again, "it answers, but the last reports did not get there: %s; herdsman tries again by itself, so look again in a few minutes", at.GetProblem())
+	case at.GetProblem() != "" && (before || at.GetRefused() > 0 || at.GetWaiting() > 0):
+		return unclean(a, at.GetProblem(), before, last)
+	case before && at.GetRefused() > 0:
+		return ok("it answers. Since the daemon started or you signed in, it took reports of yours, one of them at %s, and refused %d", last, at.GetRefused())
 	case before:
 		return ok("it answers, and took a report of yours at %s", last)
 	case at.GetRefused() > 0:
-		return failed(status(a.org), "it answers, but it refused all %d of your reports since the daemon started: %s", at.GetRefused(), at.GetLastRefusal())
+		return failed(status(a.org), "it answers, but since the daemon started or you signed in it took none of your reports and refused %d: %s", at.GetRefused(), refusal(at))
 	}
 	return skipped(status(a.org), "it answers, but it has taken none of your reports since the daemon started or you signed in, so it is not known whether it accepts you; %d reports wait", at.GetWaiting())
+}
+
+// unclean is the finding for a send that went wrong in a way that can pass. The reports can
+// have arrived all the same: a failure to note the answer is one of them too.
+func unclean(a address, problem string, before bool, last string) doctor.Finding {
+	next, why := doctor.Again, known(problem, "")
+	if why == "" {
+		next, why = status(a.org), "for a reason that the command shows"
+	}
+	took := ""
+	if before {
+		took = ". It last took a report at " + last
+	}
+	return failed(next, "it answers, but the last send did not finish cleanly: %s; herdsman tries again by itself%s", why, took)
+}
+
+// refusal is why an address refused a report the last time.
+func refusal(at *daemonv1.UsageAddressStatus) string {
+	return known(at.GetLastRefusal(), "the command shows why")
 }
 
 func (c CollectorCheck) ask(ctx context.Context, s Settings, a address) doctor.Finding {
@@ -86,7 +107,7 @@ func (c CollectorCheck) ask(ctx context.Context, s Settings, a address) doctor.F
 	case errors.Is(err, ErrCertificate):
 		return failed(certificate(a.whole), "it cannot be trusted, because its certificate is not good; the command shows it")
 	case err != nil:
-		return failed(doctor.Command("curl", "-sSv", origin(a.whole)), "%v; the command shows where it ends", err)
+		return failed(doctor.Command("curl", "-sSv", origin(a.whole)), "%s; the command shows where it ends", known(err.Error(), "it gave no answer"))
 	case status >= 200 && status <= 299, status == http.StatusUnauthorized, status == http.StatusForbidden:
 		return ok("it answers")
 	case status >= 500, status == http.StatusTooManyRequests, status == http.StatusRequestTimeout:

@@ -142,7 +142,11 @@ func (s usageRPC) Status(_ context.Context, req *daemonv1.UsageServiceStatusRequ
 				if err != nil {
 					return err
 				}
-				address := addressStatus(at, going, org.Unchecked)
+				state, sent := going[at]
+				if state.Person != who {
+					state, sent = send.State{}, false // The senders do not know of the last sign-in yet.
+				}
+				address := addressStatus(at, state, sent, org.Unchecked)
 				since, err := store.UsageWaitingSince(c, store.UsageQueue(at))
 				if err != nil {
 					return err
@@ -164,10 +168,9 @@ func (s usageRPC) Status(_ context.Context, req *daemonv1.UsageServiceStatusRequ
 	return res, nil
 }
 
-// addressStatus says how the reports to an address go. unchecked is whether they wait
-// for the keychain.
-func addressStatus(at send.Name, going map[send.Name]send.State, unchecked bool) *daemonv1.UsageAddressStatus {
-	state, sent := going[at]
+// addressStatus says how the reports to an address go. sent is whether there is a state,
+// and unchecked whether they wait for the keychain.
+func addressStatus(at send.Name, state send.State, sent, unchecked bool) *daemonv1.UsageAddressStatus {
 	out := &daemonv1.UsageAddressStatus{Address: at.Endpoint, Problem: state.Problem, Stopped: state.Stopped}
 	switch state.Fix {
 	case send.FixSignIn:

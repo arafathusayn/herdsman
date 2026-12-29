@@ -39,7 +39,7 @@ func (c QueueCheck) queue(org string, a *daemonv1.UsageAddressStatus) doctor.Fin
 	case a.GetWaitingSince() != 0 && c.Now().Sub(since) > longest:
 		return failed(status(org), "%d reports wait, the oldest since %s", a.GetWaiting(), since.Local().Format("2006-01-02 15:04"))
 	case a.GetRefused() > 0:
-		return failed(status(org), "the address refused %d reports since the daemon started, and they are not sent again: %s", a.GetRefused(), a.GetLastRefusal())
+		return failed(status(org), "the address refused %d reports since the daemon started, and they are not sent again: %s", a.GetRefused(), refusal(a))
 	}
 	return ok("%d reports wait", a.GetWaiting())
 }

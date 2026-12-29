@@ -66,8 +66,9 @@ type sender struct {
 	// fetched is whether that step has a token, and stale whether an interrupt came
 	// since it began.
 	fetched, stale bool
-	state          State // only Problem, Fix and Stopped
-	past           *history
+	state          State // without History and Waiting
+
+	past *history // of the person whose reports it sends
 }
 
 func (s *sender) run(ctx context.Context) {
@@ -329,22 +330,12 @@ func (h *history) now() History {
 // remember notes something about the reports of a person. An answer that comes after
 // another one signed in is of no concern to them.
 func (s *sender) remember(who usage.Person, change func(*History)) {
-	s.mu.Lock()
-	past := s.past
-	s.mu.Unlock()
-	if past.person != who {
+	if s.past.person != who {
 		return
 	}
-	past.mu.Lock()
-	defer past.mu.Unlock()
-	change(&past.seen)
-}
-
-// goOn is the history from now on.
-func (s *sender) goOn(past *history) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.past = past
+	s.past.mu.Lock()
+	defer s.past.mu.Unlock()
+	change(&s.past.seen)
 }
 
 // note keeps the problem for the state, and logs one that is new.

@@ -3,6 +3,8 @@ package checks_test
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -149,14 +151,16 @@ func TestEachFailureHasItsOwnNextStep(t *testing.T) {
 		"a daemon that hangs":    {func(m *machine) { m.gone = checks.ErrStuck }, "receiver", doctor.Failed, "herdsman daemon restart", "does not answer"},
 		"the port is taken":      {func(m *machine) { m.daemon.PortTaken, m.daemon.ReceiverPort = true, 0 }, "receiver", doctor.Failed, "herdsman config set usage.receiver_port 14319 -c " + home, "port 14318"},
 		"and none is free":       {func(m *machine) { m.noPort, m.daemon.PortTaken = true, true }, "receiver", doctor.Failed, `"${EDITOR:-vi}" ` + home, "port 14318"},
-		"another problem":        {func(m *machine) { m.daemon.Problem = "it cannot listen" }, "receiver", doctor.Failed, "herdsman daemon restart", "it cannot listen"},
-		"other settings":         {func(m *machine) { m.daemon.SettingsDigest = "e" }, "receiver", doctor.Failed, "herdsman daemon restart", "other usage settings"},
-		"a file of its own":      {func(m *machine) { m.daemon.SettingsDigest, m.settings.Named = "e", true }, "receiver", doctor.Failed, "unset HERDSMAN_CONFIG", "other usage settings"},
-		"it only inspects":       {func(m *machine) { m.daemon.Inspecting, m.daemon.ReceiverPort = true, 0 }, "receiver", doctor.Failed, "herdsman daemon restart", "only inspects"},
-		"it moved just now":      {func(m *machine) { m.daemon.ReceiverPort = 14320 }, "receiver", doctor.Failed, "herdsman usage doctor", "port 14320"},
-		"so no sign-in":          {func(m *machine) { m.daemon.SettingsDigest = "e" }, "sign-in", doctor.Skipped, "herdsman daemon restart", "other usage settings"},
-		"and no queue":           {func(m *machine) { m.daemon.SettingsDigest = "e" }, "queue", doctor.Skipped, "herdsman daemon restart", "other usage settings"},
-		"closed, nobody there":   {func(m *machine) { m.daemon.ReceiverPort = 0 }, "receiver", doctor.Skipped, "herdsman auth login --org acme", "signed in"},
+		"another problem": {func(m *machine) {
+			m.daemon.Problem = "the receiver cannot open its port, so nothing is reported: listen tcp"
+		}, "receiver", doctor.Failed, "herdsman daemon restart", "the receiver cannot open its port, so nothing is reported"},
+		"other settings":       {func(m *machine) { m.daemon.SettingsDigest = "e" }, "receiver", doctor.Failed, "herdsman daemon restart", "other usage settings"},
+		"a file of its own":    {func(m *machine) { m.daemon.SettingsDigest, m.settings.Named = "e", true }, "receiver", doctor.Failed, "unset HERDSMAN_CONFIG", "other usage settings"},
+		"it only inspects":     {func(m *machine) { m.daemon.Inspecting, m.daemon.ReceiverPort = true, 0 }, "receiver", doctor.Failed, "herdsman daemon restart", "only inspects"},
+		"it moved just now":    {func(m *machine) { m.daemon.ReceiverPort = 14320 }, "receiver", doctor.Failed, "herdsman usage doctor", "port 14320"},
+		"so no sign-in":        {func(m *machine) { m.daemon.SettingsDigest = "e" }, "sign-in", doctor.Skipped, "herdsman daemon restart", "other usage settings"},
+		"and no queue":         {func(m *machine) { m.daemon.SettingsDigest = "e" }, "queue", doctor.Skipped, "herdsman daemon restart", "other usage settings"},
+		"closed, nobody there": {func(m *machine) { m.daemon.ReceiverPort = 0 }, "receiver", doctor.Skipped, "herdsman auth login --org acme", "signed in"},
 
 		"no provider":      {func(m *machine) { m.provider = map[string]error{issuer: errors.New("it does not answer")} }, "provider", doctor.Failed, "curl -sSv https://id.example.org", "does not answer"},
 		"another issuer":   {func(m *machine) { m.provider = map[string]error{issuer: checks.ErrOtherIssuer} }, "provider", doctor.Failed, `"${EDITOR:-vi}" ` + home, "usage.orgs.acme.issuer"},
@@ -167,7 +171,7 @@ func TestEachFailureHasItsOwnNextStep(t *testing.T) {
 		"not compared":     {func(m *machine) { m.org().Unchecked = true }, "sign-in", doctor.Failed, "herdsman daemon restart", "keychain"},
 		"it left the file": {func(m *machine) { m.org().SignIn = "not_set_up" }, "sign-in", doctor.Skipped, "herdsman auth logout --org acme", "any more"},
 		"it does not know": {func(m *machine) { m.gone = checks.ErrDown }, "sign-in", doctor.Skipped, "herdsman daemon start", "only the daemon"},
-		"not reachable":    {func(m *machine) { m.away = errors.New("no answer in time") }, "collector", doctor.Failed, "curl -sSv https://collector.example.org", "no answer in time"},
+		"not reachable":    {func(m *machine) { m.away = errors.New("the address did not answer in time") }, "collector", doctor.Failed, "curl -sSv https://collector.example.org", "the address did not answer in time"},
 		"a certificate":    {func(m *machine) { m.away = checks.ErrCertificate }, "collector", doctor.Failed, "openssl s_client -connect collector.example.org:443 -servername collector.example.org </dev/null", "shows it"},
 		"identity refused": {func(m *machine) { m.address().Fix = "access" }, "collector", doctor.Failed, "herdsman auth login --org acme", "does not accept your sign-in any more"},
 		"no token":         {func(m *machine) { m.address().Fix = "sign_in" }, "collector", doctor.Failed, "herdsman auth login --org acme", "sign-in has ended"},
@@ -308,8 +312,23 @@ func TestAnAnswerIsNotYetAnAcceptance(t *testing.T) {
 		"never had access":    {func(m *machine) { m.address().Fix, m.address().LastSuccess = "access", 0 }, doctor.Failed, signIn, "it answers, but it does not accept your sign-in; ask whoever runs it"},
 		"all refused": {func(m *machine) {
 			m.address().LastSuccess, m.address().Refused, m.address().LastRefusal = 0, 4, "status 422"
-		}, doctor.Failed, "herdsman usage status --org acme", "it refused all 4 of your reports since the daemon started: status 422"},
-		"the last try failed": {func(m *machine) { m.address().Problem = "the address did not answer in time" }, doctor.Failed, "herdsman usage doctor", "the last reports did not get there: the address did not answer in time"},
+		}, doctor.Failed, "herdsman usage status --org acme", "it answers, but since the daemon started or you signed in it took none of your reports and refused 4: status 422"},
+		"the last try failed": {func(m *machine) { m.address().Problem = "the address did not answer in time" }, doctor.Failed, "herdsman usage doctor",
+			"it answers, but the last send did not finish cleanly: the address did not answer in time; herdsman tries again by itself. It last took a report at " + took},
+		"not noted": {func(m *machine) { m.address().Problem = "the answer to a report cannot be noted: disk full" }, doctor.Failed, "herdsman usage doctor",
+			"did not finish cleanly: the answer to a report cannot be noted; herdsman"},
+		"never got through": {func(m *machine) {
+			m.address().LastSuccess, m.address().Problem = 0, "the address cannot take reports now (status 503)"
+		}, doctor.Failed, "herdsman usage doctor",
+			"did not finish cleanly: the address cannot take reports now; herdsman tries again by itself"},
+		"a problem without a report": {func(m *machine) {
+			m.address().LastSuccess, m.address().Waiting, m.address().Problem = 0, 0, "the address did not answer in time"
+		}, doctor.Skipped, "herdsman usage status --org acme", "it is not known whether it accepts you; 0 reports wait"},
+		"a refusal and a problem": {func(m *machine) {
+			m.address().LastSuccess, m.address().Waiting, m.address().Refused, m.address().Problem = 0, 0, 1, "the address did not answer in time"
+		}, doctor.Failed, "herdsman usage doctor", "the address did not answer in time"},
+		"accepted and refused": {func(m *machine) { m.address().Refused, m.address().LastRefusal = 2, "status 422" }, doctor.OK, "",
+			"it answers. Since the daemon started or you signed in, it took reports of yours, one of them at " + took + ", and refused 2"},
 		"never tried": {func(m *machine) { m.address().LastSuccess = 0 }, doctor.Skipped, "herdsman usage status --org acme",
 			"it answers, but it has taken none of your reports since the daemon started or you signed in, so it is not known whether it accepts you; 3 reports wait"},
 		"unknown to the daemon": {func(m *machine) { m.org().Addresses = nil }, doctor.Skipped, "herdsman usage status --org acme", "it is not known"},
@@ -319,6 +338,9 @@ func TestAnAnswerIsNotYetAnAcceptance(t *testing.T) {
 			m.answers = map[string]int{collector: status}
 			c.change(m)
 			for _, f := range m.look(t) {
+				if all := m.org().GetAddresses(); len(all) > 0 && all[0].LastSuccess == 0 && strings.Contains(f.Detail, "took a report at") {
+					t.Errorf("%s: a success that there was not: %+v", name, f)
+				}
 				if f.Check == "collector" && (f.State != c.state || f.Next != c.next || !strings.Contains(f.Detail, c.says)) {
 					t.Errorf("%s, status %d: %+v", name, status, f)
 				}
@@ -400,5 +422,93 @@ func TestOnceAsksOneTimeAndDoesNotHang(t *testing.T) {
 	k := checks.KeychainCheck{OS: "darwin", Probe: func(context.Context) error { <-end; return nil }}
 	if got := k.Look(ctx); got[0].Next != "security unlock-keychain" {
 		t.Errorf("%+v", got)
+	}
+}
+
+// What the daemon and the ports say can hold a text from anywhere. Only the troubles that
+// the doctor knows are shown, and of them only the part that is always the same.
+func TestNoForeignTextIsShown(t *testing.T) {
+	const email = "HIDDEN@example.org"
+	places := map[string]func(m *machine, text string){
+		"the problem of an address": func(m *machine, text string) { m.address().Problem = text },
+		"without a success":         func(m *machine, text string) { m.address().Problem, m.address().LastSuccess = text, 0 },
+		"the problem of the daemon": func(m *machine, text string) { m.daemon.Problem = text },
+		"the advice":                func(m *machine, text string) { m.address().Advice = text },
+		"the reason of a refusal":   func(m *machine, text string) { m.address().Refused, m.address().LastRefusal = 1, text },
+		"of a refusal of everything": func(m *machine, text string) {
+			m.address().Refused, m.address().LastRefusal, m.address().LastSuccess = 1, text, 0
+		},
+		"the email of the sign-in":  func(m *machine, text string) { m.org().Email = text },
+		"an unknown sign-in":        func(m *machine, text string) { m.org().SignIn = text },
+		"an unknown fix":            func(m *machine, text string) { m.address().Fix = text },
+		"no answer of the address":  func(m *machine, text string) { m.away = errors.New(text) },
+		"no answer of the provider": func(m *machine, text string) { m.provider = map[string]error{issuer: errors.New(text)} },
+		"no answer of the daemon":   func(m *machine, text string) { m.gone = errors.New(text) },
+		"the keychain":              func(m *machine, text string) { m.keychain = errors.New(text) },
+		"the version of a tool":     func(m *machine, text string) { m.programs["claude"] = text },
+	}
+	for name, put := range places {
+		for _, text := range []string{
+			email, "status " + email, "the address did not answer in time: " + email, "there is no token for the reports: this account is not " + email,
+			"the sign-in cannot be read: " + email, "the provider cannot be reached: " + email, "2.1.358 " + email,
+		} {
+			m := good()
+			put(m, text)
+			for _, f := range m.look(t) {
+				if strings.Contains(f.Org+f.Address+f.Detail+f.Next, "HIDDEN") {
+					t.Errorf("%s: %+v", name, f)
+				}
+			}
+		}
+	}
+	m := good()
+	m.address().Problem = email
+	for _, f := range m.look(t) {
+		if f.Check == "collector" && (f.State != doctor.Failed || f.Next != "herdsman usage status --org acme" || !strings.Contains(f.Detail, "for a reason that the command shows")) {
+			t.Errorf("%+v", f)
+		}
+	}
+}
+
+// The doctor knows the troubles by the words of others. Whoever changes those words has to
+// change them here too.
+func TestTheKnownTroublesAreStillSaidThatWay(t *testing.T) {
+	var said strings.Builder
+	for _, pattern := range []string{"../../send/*.go", "../../send/otlphttp/*.go", "../../../daemon/usage*.go", "../../../identity/oidc/*.go"} {
+		files, err := filepath.Glob(pattern)
+		if err != nil || len(files) == 0 {
+			t.Fatal(pattern, err)
+		}
+		for _, file := range files {
+			if strings.HasSuffix(file, "_test.go") {
+				continue
+			}
+			text, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			said.Write(text)
+		}
+	}
+	for _, trouble := range checks.Troubles() {
+		if !strings.Contains(said.String(), `"`+trouble) {
+			t.Errorf("nobody says %q any more", trouble)
+		}
+	}
+}
+
+// Of a status the number is shown, and nothing that only looks like one.
+func TestOnlyAStatusIsShownAsAReason(t *testing.T) {
+	for reason, want := range map[string]string{
+		"status 422": ": status 422", "status 422 for HIDDEN": ": status 422", "status": ": the command shows why", "status ": ": the command shows why",
+		"status 42": ": the command shows why", "status 4915112345678": ": the command shows why", "status x422": ": the command shows why", "status ٤٢٢": ": the command shows why",
+	} {
+		m := good()
+		m.address().Refused, m.address().LastRefusal = 1, reason
+		for _, f := range m.look(t) {
+			if f.Check == "queue" && !strings.HasSuffix(f.Detail, want) {
+				t.Errorf("%q: %+v", reason, f)
+			}
+		}
 	}
 }

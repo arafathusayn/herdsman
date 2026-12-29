@@ -66,8 +66,9 @@ func (p *Provider) check(keys idtoken.KeySet, token, nonce string, refresh bool)
 		return none, time.Time{}, errors.New("the provider has no verified email for this account")
 	}
 	for _, name := range slices.Sorted(maps.Keys(p.Required)) {
+		// No value is in the error, which is logged: a claim can be an email.
 		if got, ok := all[name].(string); !ok || got != p.Required[name] {
-			return none, time.Time{}, fmt.Errorf("this account cannot be used here: the settings ask for one with %s = %q", name, p.Required[name])
+			return none, time.Time{}, fmt.Errorf("this account cannot be used here: it does not have the value that the settings ask for in required_claims.%s", name)
 		}
 	}
 	return identity.Person{Issuer: c.Issuer, Subject: c.Subject, Email: c.Email}, ends, nil
