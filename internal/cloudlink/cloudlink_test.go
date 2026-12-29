@@ -1046,6 +1046,9 @@ func (w *world) moves() {
 		w.Fatal(got, err)
 	}
 	w.settled(1)
+	if calls := w.cloud.Calls(); slices.Contains(calls, "SignOut") {
+		w.Errorf("%q: a session that ended by itself was asked about", calls)
+	}
 }
 
 // A Cloud that does not answer takes the time of whoever waits for it, but nothing else.
