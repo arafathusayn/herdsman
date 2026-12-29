@@ -1,0 +1,69 @@
+{{define "head"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<link rel="stylesheet" href="/style.css">
+{{end}}
+
+{{define "again"}}<form method="post" action="/sign-in"><button>Sign in with Google</button></form>
+</main>
+</body>
+</html>
+{{end}}
+
+{{define "sign-in"}}{{template "head"}}<title>Sign in - Herdsman Cloud</title>
+</head>
+<body>
+<main class="narrow">
+<h1>Herdsman Cloud</h1>
+<p>Sign in with the Google account of your organisation.</p>
+{{template "again"}}{{end}}
+
+{{define "go-on"}}{{template "head"}}<meta http-equiv="refresh" content="0;url={{.}}">
+<title>To Google - Herdsman Cloud</title>
+</head>
+<body>
+<main class="narrow">
+<h1>On to Google</h1>
+<p><a href="{{.}}">Continue to Google</a> if this page stays.</p>
+</main>
+</body>
+</html>
+{{end}}
+
+{{define "signed-out"}}{{template "head"}}<title>Signed out - Herdsman Cloud</title>
+</head>
+<body>
+<main class="narrow">
+<h1>You are signed out</h1>
+<p>You are still signed in at Google. On a shared computer, sign out there too.</p>
+{{if .}}<p>AI tools that you let in still read for you. To end one, sign in again and open <a href="/ai-tools">your AI tools</a>.</p>
+{{end}}{{template "again"}}{{end}}
+
+{{define "refused"}}{{template "head"}}<title>Not signed in - Herdsman Cloud</title>
+</head>
+<body>
+<main class="narrow">
+<h1>That did not work</h1>
+<p>A sign-in has to be finished within five minutes, in the browser and the window that began it, and with an account that may come in here.</p>
+<p>Try again. If it goes wrong again, ask an admin of your organisation.</p>
+{{template "again"}}{{end}}
+
+{{define "no-cookie"}}{{template "head"}}<title>Not signed in - Herdsman Cloud</title>
+</head>
+<body>
+<main class="narrow">
+<h1>That did not work</h1>
+<p>This browser did not bring back the cookie of the sign-in. Either more than five minutes have passed, or the sign-in began in another browser, or this browser keeps no cookies for this address.</p>
+<p>Without HTTPS, at http://127.0.0.1, some browsers do not keep the cookie. Use another browser there, or an https:// address.</p>
+{{template "again"}}{{end}}
+
+{{define "trouble"}}{{template "head"}}<title>Not available - Herdsman Cloud</title>
+</head>
+<body>
+<main class="narrow">
+<h1>That is not possible now</h1>
+<p>Something is wrong at this Cloud or on the way to Google. Try again in a minute.</p>
+{{template "again"}}{{end}}

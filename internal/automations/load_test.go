@@ -40,6 +40,25 @@ func TestASourcedRuleStartsInItsProject(t *testing.T) {
 	}
 }
 
+// The log goes further than whoever asks with a dry run.
+func TestOnlyADryRunNamesTheRuleOfThePolicy(t *testing.T) {
+	rule := shellRule("task.done", "touch forbidden")
+	r := newRig(t, rule)
+	r.approve(t, rule)
+	r.engine.Policy = policy.Policy{Deny: []string{"/HIDDEN/touch"}}
+	if got := one(t, r.engine.Fire(context.Background(), event("task.done", "k1"))); got.Status != StatusDenied {
+		t.Fatalf("%+v", got)
+	}
+	record, err := os.ReadFile(filepath.Join(r.engine.StateDir, "automations", "log.jsonl"))
+	if err != nil || !strings.Contains(string(record), `"status":"denied"`) || !strings.Contains(string(record), "[policy] deny") || strings.Contains(string(record), "HIDDEN") {
+		t.Errorf("%s %v", record, err)
+	}
+	dry := &Engine{Config: r.engine.Config, Approvals: r.engine.Approvals, Policy: r.engine.Policy, StateDir: r.engine.StateDir, Dir: r.dir, DryRun: true}
+	if got := one(t, dry.Fire(context.Background(), event("task.done", "k2"))); got.Status != StatusDenied || !strings.Contains(got.Error, "HIDDEN") {
+		t.Errorf("%+v", got)
+	}
+}
+
 func TestASourcedPolicyDenies(t *testing.T) {
 	project := t.TempDir()
 	rule := Rule{Event: "route.started", Kind: KindShell, Body: "touch forbidden"}

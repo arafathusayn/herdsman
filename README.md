@@ -5,7 +5,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/arafathusayn/herdsman/actions/workflows/tests.yml"><img alt="Tests" src="https://github.com/arafathusayn/herdsman/actions/workflows/tests.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="License: GPL v3" src="https://img.shields.io/badge/license-GPLv3-blue.svg"></a>
 </p>
 
@@ -16,7 +15,7 @@
   </picture>
 </p>
 
-herdsman is a skill for coding agents. You talk to one agent: the orchestrator, or an optional adjutant that relays your briefs and answers to the orchestrator through a private message channel. The orchestrator runs the rest of the team inside [herdr](https://github.com/herdrdev/herdr): implementers write the code, reviewers check it, and an integrator combines the work when it ships as one branch. Fixes and reviews go round until each task passes.
+herdsman is a skill for coding agents, with a command, a daemon and a web app that it runs on. You talk to one agent: the orchestrator, or an optional adjutant that relays your briefs and answers to the orchestrator through a private message channel. The orchestrator runs the rest of the team inside [herdr](https://github.com/herdrdev/herdr): implementers write the code, reviewers check it, and an integrator combines the work when it ships as one branch. Fixes and reviews go round until each task passes.
 
 Read the docs at <https://herdsman.arafat.ai/docs/>, or at `/docs/` on any running `herdsman web`.
 
@@ -109,9 +108,11 @@ Purple is planning with you, blue is agents at work, grey is the orchestrator as
 **Work in worktrees and measure**
 
 - **Worktree commands**. `new`, `go`, `ls`, `diff`, `commit`, `each` and `teardown` work on a task's worktree by name. `teardown` stops only what the task owns.
+- **Cleanup you can undo**. `clean`, `down` and `prune` free a worktree only after a verified snapshot, and `undo` restores it.
+- **Approvals by a person**. Hooks and a project's install command run only after a typed yes at a terminal. In the worktree of a pull request, `new`, `go`, `teardown` and `clean` run none of them.
 - **One-command start**. `herdsman up` starts a route and picks up where it stopped when you run it again.
 - **herdr-core by default on Apple silicon**. New installations on a Mac with Apple silicon use `backend = "herdr-core"` in `[runtime]`; on Linux and an Intel Mac, where herdr-core is not supported, they use `herdr-tui`. On herdr-core each agent runs as a herdr-core terminal shown in the herdr app. Agents pull their instructions as notices and nothing is typed into their terminals; `up` names the steps that need a person first. Existing installations retain their stored backend. The Herdr TUI remains an explicit alternative backend and an optional view of core executions ([release notes](docs/releases/v1.0.0.md)).
-- **Cost and traces**. `cost` reports the tokens that harnesses measured, and `trace` exports a route's spans as OpenTelemetry.
+- **Traces**. `trace` shows a route's git commands, hooks, checks and reviews with their times, and exports them as OpenTelemetry.
 
 **Build on it**
 
@@ -180,6 +181,7 @@ In the orchestrator session, inside herdr:
 | `message [status\|wait\|read\|release\|ack\|send\|hold\|unhold]` | Herdsman messages between the adjutant and the orchestrator ([`references/messages.md`](skills/herdsman/references/messages.md)). The default action is `status`. |
 | `checkpoint [start\|now\|probe\|status\|stop]` | Manages the checkpointer. The default action is `start`. |
 | `status` | Shows the health of every agent in the current route. Changes nothing. |
+| `usage [setup\|status\|doctor]` | Helps you to set up usage reports to your organisation, and says what is in the way ([`references/usage.md`](skills/herdsman/references/usage.md)). The default action is `setup`. |
 | `help` | Shows the subcommands, options and examples. |
 
 ### Examples
@@ -220,7 +222,7 @@ The `herdsman` command holds the web app, the tools the skill runs and the workt
 | `route check\|log` | `route check` prints an `ok` or `MISSING` line per item of a route folder at a stage (`plan`, `launch` or `close`); `route log` appends a dated run-state line. |
 | `checkpointer` | The checkpointer loop (`TARGET=<pane>`), one checkpoint (`--once`) or a probe of the context size (`--probe`). `checkpointer guard <name> <pane>` checks, in adjutant mode, that the approved registry still names that pane as the orchestrator. |
 | `message` | The adjutant message channel: `status`, `wait`, `read`, `release`, `ack`, `send`, `hold` and `unhold`, and its services `register`, `courier`, `card-watch`, `resume-goal`, `authority` and `leak-gate`. For a route the daemon owns (`--route`, or `HERDSMAN_ROUTE`), the same actions go through the daemon, plus `enroll`. |
-| `daemon` | The per-user message channel daemon: `run`, `install`, `uninstall`, `start`, `stop`, `restart`, `status`, `route`, `setup`, `pair` and `credential` ([below](#the-daemon)). |
+| `daemon` | The per-user message channel daemon: `run`, `install`, `uninstall`, `start`, `stop`, `restart`, `status`, `route`, `setup`, `pair`, `credential`, `ops` and the [experimental](docs/experimental.md) `automations` ([below](#the-daemon)). |
 | `approval-gate consume\|complete` | Binds a relayed go to one effect before it runs (`consume`), and records its outcome (`complete`). |
 | `transcript-audit claude\|codex` | Audits a Claude or Codex transcript for writes outside the allowed roots: `GAP`, `FLAG` and `AUDIT` lines. |
 | `run-check` | Runs one heavy check at a time on this machine, under a shared lock, behind a load gate, at a lower priority. `--publish <hours>` writes the machine's load reading for the gate. |
@@ -269,6 +271,9 @@ The `herdsman` command holds the web app, the tools the skill runs and the workt
 | --- | --- |
 | `web` | Serves the web app and prints its URL, a one-run token and a QR code. |
 | `config` | Reads and changes the configuration, and installs the shell integration. See the [configuration reference](docs/config.md). |
+| `cloud` | Sets up (`cloud init`) and runs (`cloud serve`) a server of Herdsman Cloud for one organisation, makes encrypted backups of it (`cloud backup`, `cloud restore`, `cloud open`), and writes out its definitions (`cloud export`). A beta: people can sign in with Google, it has projects with their members and repositories, and it accepts usage reports from herdsman 1.0.0-rc.1 and later. Nothing else in herdsman starts it. `cloud login`, `whoami` and `logout` sign you in to a Cloud, `cloud people` lets an admin there end somebody's access, remove them or make them an admin, and `cloud projects`, `members` and `repositories` look after its projects. Until you sign in, herdsman has nothing to do with a Cloud. See the [guide](docs/cloud.md). [Experimental](docs/experimental.md). |
+| `auth` | Sets up usage reporting to your organisation in one line and signs you in with a work account: `auth setup\|login\|status\|logout`. Off unless you set it up. When a sign-in is missing or has ended, `up`, `resume`, `new --agent` and `doctor` name the organisation and the command to sign in again. |
+| `usage` | Shows what is reported to your organisation: `usage show` prints the reports that wait, `usage status` says whether they arrive, who is signed in and how much of your limits you used, and `usage personal on\|off <service>` says whether your own account counts too. That is off until you type yes. `usage doctor` looks for what is in the way, and names the command to run next. For the organisation, `usage report` makes a weekly report from the Collector's file and a staff list: who used herdsman, who is close to a limit and who barely uses an account. |
 | `project` | Keeps projects, their folders and repositories: `project create\|show\|list\|update\|delete\|bind\|unbind`. Works on a project's context repository: `project context init\|check\|note` and `project log`. |
 | `export` | Copies the whole account to a new folder. |
 | `import` | Rebuilds an account from an export. |
@@ -284,7 +289,7 @@ The `herdsman` command holds the web app, the tools the skill runs and the workt
 
 ### The daemon
 
-Without the daemon, each route with an adjutant runs its own courier and watcher as `herdsman message` services. `herdsman daemon` is one process per user that can own a route's channel instead. The skill's routes still start the file-mode services, so moving a route to the daemon is a step you run by hand.
+Without the daemon, each route with an adjutant runs its own courier and watcher as `herdsman message` services. `herdsman daemon` is one process per user that can own a route's channel instead. It also keeps routes, projects, tasks and snapshots, so `up` and the other route commands, `runtime`, `project`, `task`, `teardown`, `down`, `undo`, `export`, `suggest` and `trace` need it. The skill's routes still start the file-mode services, so moving a route to the daemon is a step you run by hand.
 
 ```sh
 herdsman daemon install          # write and start the LaunchAgent (macOS) or the systemd user unit (Linux)
@@ -295,7 +300,7 @@ herdsman daemon setup <route> --rule <policy file>...
 herdsman daemon pair approve <route> <sha256>
 ```
 
-- **Private home.** Its files live where no sandboxed agent can reach: `--private-home`, else `HERDSMAN_PRIVATE_HOME`, else `~/.herdsman-private`. The route databases are SQLite files under `daemon/routes/` there, and its socket is `run/daemon.sock`.
+- **Private home.** Its files live where no sandboxed agent can reach: `--private-home`, else `HERDSMAN_STATE_DIR`, else `HERDSMAN_PRIVATE_HOME`, else `~/.herdsman-private`. The route databases are SQLite files under `daemon/routes/` there, and its socket is `run/daemon.sock`.
 - **Routes.** `route create` makes a new route; `route adopt` moves an existing inbox to the daemon as one resumable transaction: it takes the inbox's locks, imports the inbox into a staging database, records the adoption in `state/adopting.json`, moves file mode's setup proof, approval and credential records to `state/legacy/`, drains the file-mode processes, then publishes the route. A refusal before `state/adopting.json` exists (for example a bad inbox path, a held lock, a write in flight, a pair that does not match `--confirm`, or a failed import) releases the locks and leaves the route unadopted and the inbox's records unchanged. Once that file exists, an error such as `adopt_busy` means the adoption is pending: the inbox has changed, and after `adopt_busy` the locks stay held, so do not restart the file-mode services. Resolve the reported problem and run `route adopt` again with the same route and `--confirm`; the daemon also retries a pending adoption when it starts and on its scheduler. `route remove`, `route reset-events` and `route list` do the rest. Route names are unique across the daemon and compared without case.
 - **Setup and pairing.** `setup` records a route's setup proof and `pair approve` approves a proposed pair; both need an attended terminal (`pair approve` takes `--interaction <ask reference>` instead), because only the human records them. `pair retire` and `credential revoke` take a party or a credential back.
 - **Supervisor.** `start`, `stop` and `restart` go through the LaunchAgent or unit; a stopped daemon stays stopped until `start`. `uninstall` stops it and removes the unit. A daemon started by hand gets a signal once its process is verified; one that cannot be verified, such as an older version's after an upgrade, is asked over its socket to stop. If neither ends it, the message names the manual steps. Only one daemon runs per account.
@@ -388,7 +393,7 @@ make tools
 make check
 ```
 
-`make check` runs the checks of every module listed in [`MODULES.md`](MODULES.md), one after another, and fails when any fails. `make build` writes `bin/herdsman` with the app embedded and `CGO_ENABLED=1`; `make web-e2e` runs the built app and its forms in headless Chrome. The Go tests cover every `herdsman` command the skill runs (the waiter, the watchers, status, route check and log, run-check, the checkpointer, the message channel, the approval gate, and the daemon with its SQLite store), with a fake Herdr socket server and a fake `gh`. CI runs them on macOS and Linux. A pushed `v*` tag builds the release binaries on a macOS runner: the darwin ones with its clang, the Linux ones with `zig cc` against musl.
+`make check` runs the checks of every module listed in [`MODULES.md`](MODULES.md), one after another, and fails when any fails. `make build` writes `bin/herdsman` with the app embedded and `CGO_ENABLED=1`; `make web-e2e` runs the built app and its forms in headless Chrome. The Go tests cover every `herdsman` command the skill runs (the waiter, the watchers, status, route check and log, run-check, the checkpointer, the message channel, the approval gate, and the daemon with its SQLite store), with a fake Herdr socket server and a fake `gh`. GitHub runs no tests. `make hooks` makes this clone run the checks before a push, once for the same files, and `make check-push` runs them by hand. `make release TAG=v1.2.3` builds the release binaries twice on a Mac: the darwin ones with its clang, the Linux ones with `zig cc` against musl. The `v*` tag that it pushes makes GitHub check, sign and publish them.
 
 <details>
 <summary>Try the checkpointer against a live orchestrator pane</summary>
@@ -411,7 +416,7 @@ The command reads `INTERVAL` (seconds, default 900), `LIMIT` (tokens, default 25
 
 </details>
 
-The pages in `docs/commands/`, `docs/config.md` and `docs/man/` are generated. After changing a command's help or a contract, run `make docs` and commit the result; CI fails when they differ.
+The pages in `docs/commands/`, `docs/config.md` and `docs/man/` are generated. After changing a command's help or a contract, run `make docs` and commit the result; `make check-push` fails when they differ.
 
 ## Design notes
 

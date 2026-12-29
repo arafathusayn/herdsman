@@ -211,6 +211,9 @@ func runControl(v controlVerb, args []string, stdout, stderr io.Writer) int {
 			return fail(err)
 		}
 	}
+	if v.name == "resume" {
+		warn(stderr, missingSignIns())
+	}
 	res, err := v.call(ctx, sdk, id, repo, false, f)
 	if err != nil {
 		return fail(err)

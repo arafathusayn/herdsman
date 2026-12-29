@@ -219,8 +219,16 @@ var verbKeychain = secrets.System()
 
 // rawOutputVerbs keep their real streams and load no secrets. doctor must work
 // when a secret cannot be read, since it reports that. daemon needs its real
-// stderr to bound its log, and reads no pane text.
-var rawOutputVerbs = map[string]bool{"doctor": true, "daemon": true}
+// stderr to bound its log, and reads no pane text. cloud runs on a server without a
+// keychain, and prints no text of others. Its verbs for a person do, see rawOutput.
+var rawOutputVerbs = map[string]bool{"doctor": true, "daemon": true, "cloud": true}
+
+func rawOutput(args []string) bool {
+	if args[0] == "cloud" && len(args) > 1 && (cloudLinkVerbs[args[1]] != "" || cloudThings[args[1]].run != nil) {
+		return false
+	}
+	return rawOutputVerbs[args[0]]
+}
 
 // runCommand is the one place every verb starts, so that none can show a known
 // secret by forgetting to load the list.
@@ -231,7 +239,7 @@ func runCommand(c command, args []string, stdout, stderr io.Writer) error {
 		}
 		return nil
 	}
-	if rawOutputVerbs[args[0]] {
+	if rawOutput(args) {
 		return exit(c.run(args[1:], os.Stdin, stdout, stderr))
 	}
 	set, err := secrets.FromEnv(os.Getenv, verbKeychain)

@@ -53,7 +53,7 @@ define need-tool
 	@test -x $(TOOLS_BIN)/$(1) || { echo "$(1) is not installed: run make tools-go"; exit 1; }
 endef
 
-.PHONY: tools-wt herdr-pin bench bench-up bench-results docs acceptance live-core live-app proto proto-check proto-baseline proto-plugin tools-bun tools-go all tools web pages web-check web-e2e web-fmt build check check-root check-sdk check-conformance check-sdk-ts check-web guard-report test test-slow test-rest lint lint-fmt vuln vendor deps-verify release-check clean limits-check limits-baseline limits-soak limits-budgets
+.PHONY: tools-wt herdr-pin bench bench-up bench-results docs acceptance live-core live-app proto proto-check proto-baseline proto-beta proto-plugin tools-bun tools-go all tools web pages web-check web-e2e web-fmt build check check-root check-sdk check-conformance check-sdk-ts check-web guard-report test test-slow test-rest check-push hooks limits-check limits-baseline limits-soak limits-budgets lint lint-fmt vuln vendor deps-verify release release-check clean
 
 all: check build
 
@@ -161,11 +161,19 @@ build: web
 SLOW_TESTS := internal/route internal/daemon internal/message
 
 ## test: Go tests with the race detector, in two parts
-test: $(if $(filter rest,$(TEST_PART)),,test-slow) test-rest
+test: test-slow test-rest
 
 ## test-slow: the slow packages, split over several processes
 test-slow:
 	bash .github/scripts/test-shards.sh $(SLOW_TESTS)
+
+## check-push: every check, with what GitHub used to run, some at the same time
+check-push:
+	.github/scripts/check-push.sh
+
+## hooks: run check-push before each push from this clone; GitHub runs no checks
+hooks:
+	git config --local core.hooksPath .githooks
 
 ## test-rest: every package that test-slow does not run
 test-rest:
@@ -322,6 +330,8 @@ proto-check: proto-plugin
 	$(call need-tool,buf)
 	$(TOOLS_BIN)/buf lint
 	$(TOOLS_BIN)/buf breaking --against proto/baseline.binpb
+	$(TOOLS_BIN)/buf breaking --against proto/beta.binpb || \
+		{ echo "the beta contract breaks its callers: if that is meant, say so in the release notes and run make proto-beta"; exit 1; }
 	@dir="$$(mktemp -d)"; \
 	PATH="$(TOOLS_BIN):$$PATH" $(TOOLS_BIN)/buf generate -o "$$dir" || exit 1; \
 	(cd "$$dir/sdk" && find . -name '*.pb.go' -o -path './ts/src/generated/*.ts' | sort > "$$dir/fresh"); \
@@ -338,8 +348,20 @@ proto-check: proto-plugin
 proto-baseline:
 	$(call need-tool,buf)
 	$(TOOLS_BIN)/buf breaking --against proto/baseline.binpb
-	$(TOOLS_BIN)/buf build --as-file-descriptor-set --exclude-source-info -o proto/baseline.new.binpb
+	$(TOOLS_BIN)/buf build --as-file-descriptor-set --exclude-source-info --exclude-path proto/herdsman/cloud --exclude-path proto/herdsman/daemon/v1beta1 -o proto/baseline.new.binpb
 	mv proto/baseline.new.binpb proto/baseline.binpb
+
+## proto-beta: write the beta contracts that proto-check compares with. Unlike the
+## baseline it takes a breaking change, so run it only when one is meant
+proto-beta:
+	$(call need-tool,buf)
+	$(TOOLS_BIN)/buf build --as-file-descriptor-set --exclude-source-info --path proto/herdsman/cloud --path proto/herdsman/daemon/v1beta1 -o proto/beta.new.binpb
+	mv proto/beta.new.binpb proto/beta.binpb
+
+## release: make the release TAG=v1.2.3 of this commit: build it twice here, upload
+## a draft and push the tag; GitHub signs and publishes it
+release:
+	GORELEASER=$(TOOLS_BIN)/goreleaser TOOLS_BIN=$(TOOLS_BIN) .github/scripts/release-stage.sh $(TAG)
 
 ## release-check: validate the goreleaser config
 release-check:

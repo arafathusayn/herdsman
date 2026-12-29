@@ -20,7 +20,13 @@ type Error struct {
 	Code    Code
 	Message string
 	Details []*anypb.Any
+	guessed bool
 }
+
+// Guessed says that the code was made from an HTTP status alone, because the body was not an
+// error of this protocol. Then a proxy can have answered in the place of the server, and the
+// code says nothing about whether the call was done.
+func (e *Error) Guessed() bool { return e.guessed }
 
 // Errorf builds an Error with a formatted message.
 func Errorf(code Code, format string, a ...any) *Error {
@@ -99,12 +105,14 @@ func (e *Error) marshal() []byte {
 }
 
 // ParseError reads a failure's body. A body that names no valid code is
-// described by its HTTP status instead, and a detail that cannot be decoded is
+// described by its HTTP status instead (see Guessed), and a detail that cannot be decoded is
 // left out.
 func ParseError(status int, body []byte) *Error {
 	var in wireError
 	if json.Unmarshal(body, &in) != nil || !Code(in.Code).Valid() {
-		return Errorf(CodeFromHTTP(status), "HTTP %d", status)
+		failure := Errorf(CodeFromHTTP(status), "HTTP %d", status)
+		failure.guessed = true
+		return failure
 	}
 	failure := &Error{Code: Code(in.Code), Message: in.Message}
 	for _, detail := range in.Details {

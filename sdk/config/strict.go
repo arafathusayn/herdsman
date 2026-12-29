@@ -39,6 +39,12 @@ func (e *StrictError) Error() string {
 	return e.Warning.String()
 }
 
+// Is makes a key that is named like a secret in [usage] an ErrUsageSecret.
+func (e *StrictError) Is(target error) bool {
+	parts, err := splitKey(e.Warning.Key)
+	return target == ErrUsageSecret && err == nil && namesUsageSecret(parts)
+}
+
 // isSafetySection reports a field whose whole subtree is strict, wherever the
 // section sits: at the top of a file or inside one repository's overrides.
 func isSafetySection(fd protoreflect.FieldDescriptor) bool {
@@ -72,9 +78,16 @@ func (r *report) add(warning Warning, safety bool) error {
 	return nil
 }
 
+// longestTypo is the longest key that is compared with the field names. A file can
+// hold a key of megabytes, and comparing takes a table many times its size.
+const longestTypo = 128
+
 // suggest returns the closest field name, when one is close enough to be a
 // likely typo.
 func suggest(key string, md protoreflect.MessageDescriptor) string {
+	if len(key) > longestTypo {
+		return ""
+	}
 	key = canonicalKey(key)
 	best, bestDistance := "", len(key)/2+1
 	fields := md.Fields()

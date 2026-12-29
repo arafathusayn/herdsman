@@ -1,0 +1,259 @@
+syntax = "proto3";
+
+package herdsman.cloud.v1beta1;
+
+option go_package = "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1;cloudv1beta1";
+
+// UsageService shows the use of AI services and takes the records of work in projects.
+// The reports about a person come another way, as OTLP logs, so that every receiver of
+// them gets the same. All numbers are what the people's computers said.
+//
+// An answer has only what the caller may see one by one. Nothing says that there is
+// more.
+//
+// Each page of a list is from one moment, with its totals. New data can come between two
+// pages, so the pages together are no picture of one moment.
+service UsageService {
+  // ListPeopleUsage gives the usage of one person, or of everybody that the caller may
+  // see, by their id. It names no project. A person that the caller may not see gives an
+  // empty answer, as one that does not exist.
+  rpc ListPeopleUsage(ListPeopleUsageRequest) returns (ListPeopleUsageResponse);
+  // ListProjectUsage gives the usage in one project, or in every project that the
+  // caller may see, by the id of the project and then of the person. A project or person
+  // that the caller may not see gives an empty answer, as one that does not exist. It is
+  // about the same work as ListPeopleUsage, so the two are never added together.
+  rpc ListProjectUsage(ListProjectUsageRequest) returns (ListProjectUsageResponse);
+  // SendProjectRecords takes records of the caller's own work in projects. A request is
+  // taken as a whole or, after a failure, not at all. Of records that need several
+  // requests, those of the first ones can have been taken when a later one fails. It has no
+  // operation_id, because a record that comes again counts once by its series. After a
+  // failure or a lost answer the computer sends the same records again, for the same
+  // person. They get new verdicts, and what was accepted stays accepted.
+  rpc SendProjectRecords(SendProjectRecordsRequest) returns (SendProjectRecordsResponse);
+}
+
+// Period is whole days in UTC, both included, as "2026-12-29". At most 366 days.
+message Period {
+  string first_day = 1;
+  string last_day = 2;
+}
+
+message ListPeopleUsageRequest {
+  Period period = 1;
+  // Empty is everybody.
+  string person_id = 2;
+  // 0 is 100. The most is 500, and a larger number means that.
+  int32 page_size = 3;
+  // The next_page_token of the answer before, or empty.
+  string page_token = 4;
+}
+
+message ListPeopleUsageResponse {
+  repeated PersonUsage people = 1;
+  // Empty on the last page.
+  string next_page_token = 2;
+  // The sum over everybody that was asked for, not only this page. It is there only for
+  // somebody who may see all usage.
+  repeated Use total = 3;
+}
+
+// PersonUsage is what one person used.
+message PersonUsage {
+  string person_id = 1;
+  // On how many days they used something.
+  int32 days = 2;
+  // By service and account.
+  repeated Use uses = 3;
+  // By service, account, limit, length of the window and time of its reset.
+  repeated LimitReading limits = 4;
+  // How many reports contradict another one. They are in no number.
+  int32 set_aside = 5;
+}
+
+// Use is a sum of tokens of one service and one kind of account.
+message Use {
+  // As the reports name it, such as "claude".
+  string service = 1;
+  Account account = 2;
+  TokenCounts tokens = 3;
+  // False when something is known to be missing.
+  bool complete = 4;
+}
+
+// Account says whose account at the AI service was used.
+enum Account {
+  ACCOUNT_UNSPECIFIED = 0;
+  ACCOUNT_COMPANY = 1;
+  ACCOUNT_PERSONAL = 2;
+}
+
+// TokenCounts has the kinds of tokens that were given. A missing one is not known, which
+// is not the same as 0. The kinds are the service's own and can overlap, so only total
+// is the whole.
+message TokenCounts {
+  optional int64 total = 1;
+  optional int64 input = 2;
+  optional int64 output = 3;
+  optional int64 cache_read = 4;
+  optional int64 cache_write = 5;
+}
+
+// LimitReading is the highest reading of one limit before it began anew.
+message LimitReading {
+  string service = 1;
+  Account account = 2;
+  // The limit's name. It can be empty.
+  string limit = 3;
+  // 0 is not known.
+  int64 window_seconds = 4;
+  // A finite number, 0 or more. It can be over 100. Missing when the service gave none.
+  optional double used_percent = 5;
+  // In milliseconds since 1970. 0 is not known.
+  int64 resets_at_ms = 6;
+  // The service said that the account does not have this limit.
+  bool does_not_apply = 7;
+}
+
+message ListProjectUsageRequest {
+  Period period = 1;
+  // Empty is every project.
+  string project_id = 2;
+  // Empty is everybody.
+  string person_id = 3;
+  // 0 is 100. The most is 500, and a larger number means that.
+  int32 page_size = 4;
+  // The next_page_token of the answer before, or empty.
+  string page_token = 5;
+}
+
+message ListProjectUsageResponse {
+  // One row for each person in each project. A member gets their own. A Project Admin gets
+  // everybody's work that began after the start of their present term, and all of their own. A Platform
+  // Admin gets everything.
+  repeated ProjectUsage rows = 1;
+  // Empty on the last page.
+  string next_page_token = 2;
+  // A sum for each project with a row on this page, over everybody that was asked for and
+  // not only this page. A project is missing here when the caller is only a member of it.
+  repeated ProjectTotal totals = 3;
+}
+
+// ProjectUsage is what one person used in one project.
+message ProjectUsage {
+  string project_id = 1;
+  string person_id = 2;
+  // By service and account.
+  repeated Use uses = 3;
+  // How many series contradict themselves. They are in no number.
+  int32 set_aside = 4;
+}
+
+// ProjectTotal is what was used in one project, as far as the caller sees it for their
+// role. For a Platform Admin that is everything. For a Project Admin it is each series, of
+// everybody, whose work began after the start of their present term. Their own rows can say more than the
+// sum, because their own work from before that is in the rows only.
+message ProjectTotal {
+  string project_id = 1;
+  // By service and account.
+  repeated Use uses = 2;
+  // The start of the caller's present term as Project Admin, in milliseconds since 1970.
+  // It is not rounded, and a series that began at it or before is left out as a whole. 0
+  // when the sum has everything.
+  //
+  // For a server: this is the date of the appointment itself, and the same date goes into
+  // the filter, which lets through what began after it. A start that is moved by a
+  // millisecond already would leave out work of that millisecond.
+  int64 since_ms = 3;
+}
+
+message SendProjectRecordsRequest {
+  // At most 1000, and at most 1 MiB for the whole request as it is sent. A server refuses
+  // more than either, and a computer sends more in several requests. The Go client does so
+  // by itself.
+  repeated ProjectRecord records = 1;
+}
+
+message SendProjectRecordsResponse {
+  // One for each record, in the same order. Each is for good, so the computer does not
+  // send that record again.
+  repeated RecordVerdict verdicts = 1;
+}
+
+// ProjectRecord is a snapshot of the tokens of one series. The fields up to run_id name
+// the series, together with the person and the computer of the session that sent it. Its
+// numbers only grow, and the largest whole snapshot counts. The series are added up.
+// Nothing here names a repository that the Cloud did not name first. Every id and name has
+// at most 320 bytes, and nothing that cannot be printed.
+message ProjectRecord {
+  // Names the session of the AI tool. It is an id, and never a title or a path.
+  string session_id = 1;
+  string service = 2;
+  // Empty when not known.
+  string model = 3;
+  // The day of the work in UTC, as "2026-12-29": the day of sample.server_time_ms plus
+  // first_work_ms, and also of sample.server_time_ms plus last_work_ms. Work of the next
+  // day belongs to another series. sample.took_ms does not count here, so work soon after
+  // midnight can have the day before. No right goes by the day.
+  string day = 4;
+  string project_id = 5;
+  int64 membership_generation = 6;
+  string repository_id = 7;
+  int64 link_generation = 8;
+  // The computer's random name for one unbroken run of its clock. See ClockSample. A
+  // session that goes on in another run has another series there.
+  string run_id = 9;
+  // Never changes within a series.
+  Account account = 10;
+  // Never changes within a series. All series of a run have the same.
+  ClockSample sample = 11;
+  // Of the work in this series alone, so they begin at 0 with each run and each day. They
+  // are never what the session has used in all.
+  TokenCounts tokens = 12;
+  // False when something is known to be missing.
+  bool complete = 13;
+  // The first and the last work in the snapshot, in whole milliseconds since the answer of
+  // the sample arrived. The first is 0 or more, and the last is not before it and at most
+  // 31 days. Both are rounded down, so work at 23:59:59.9995 is at 23:59:59.999 and stays
+  // in its day. The server allows for what this leaves out.
+  int64 first_work_ms = 14;
+  int64 last_work_ms = 15;
+}
+
+// ClockSample ties the work of one run to the Cloud's clock, by one answer of the Cloud:
+// the ListMyRepositories that told of the membership and the link, or a later one.
+//
+// The computer measures took_ms and the times of a record with one monotonic clock. A run
+// ends when that clock may have stopped or begun anew: with the program, when the
+// computer slept, and when its calendar and its monotonic clock moved apart. It also ends
+// when the computer learns of a new membership or link, and with the verdict stale. The
+// answer that told of it, or a later one, begins another run with counts from 0, and work
+// in between has no record.
+message ClockSample {
+  // The server_time_ms of the answer.
+  int64 server_time_ms = 1;
+  // From before the request to after the answer, in whole milliseconds, rounded up. An
+  // answer that took more than a minute is no sample.
+  int64 took_ms = 2;
+  // The clock_run_id of the answer, unchanged. It is never empty. A restart of the server
+  // keeps it, and a jump of the server's clock gives another one.
+  string clock_run_id = 3;
+}
+
+enum RecordVerdict {
+  RECORD_VERDICT_UNSPECIFIED = 0;
+  // It counts, or it did already.
+  RECORD_VERDICT_ACCEPTED = 1;
+  // It can never be right.
+  RECORD_VERDICT_UNREADABLE = 2;
+  // The work is not wholly inside that membership and that link. One that does not exist
+  // gives the same answer.
+  RECORD_VERDICT_OUTSIDE = 3;
+  // The work ended more than 7 days ago.
+  RECORD_VERDICT_LATE = 4;
+  // The work ended after now, so the sample is not right.
+  RECORD_VERDICT_AHEAD = 5;
+  // The server cannot date the work for certain, because its clock jumped after the sample.
+  // The computer takes a new sample and begins another run with it. It never gives the
+  // refused work another date.
+  RECORD_VERDICT_STALE = 6;
+}

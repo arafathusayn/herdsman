@@ -1,0 +1,154 @@
+.TH HERDSMAN-USAGE 1 "" "herdsman" "herdsman manual"
+.SH NAME
+herdsman-usage \- Show what is reported about your usage, and switch your own account on or off.
+.SH DESCRIPTION
+.nf
+usage: herdsman usage show [--org <name>] [--json]
+       herdsman usage status [--org <name>] [--json]
+       herdsman usage personal on|off <service> [--org <name>]
+       herdsman usage doctor [--json]
+       herdsman usage report --events <file> --staff <file.csv> --week <yyyy-Www>
+           [--near <percent>] [--low <percent>] [--json]
+
+Shows what herdsman reports to your organisation about how you use it, and
+whether that works. Nothing is reported unless you set it up with
+herdsman auth setup.
+
+  show      prints the reports that wait to be sent, as they will be sent
+  status    says what is on, who is signed in, how each address does, and how
+            much of your limits you have used
+  personal  says whether the use of your own account is reported too
+  doctor    looks for what is in the way, and says which command to run next
+  report    for the organisation: makes a weekly report from its Collector's file
+
+exit codes:
+  0  done
+  1  it did not work; the message says why. For status and doctor: something is
+     in the way
+  2  bad usage
+
+usage doctor:
+usage: herdsman usage doctor [--json]
+
+Looks whether usage reporting works on this machine, and says for each thing that
+is in the way which command to run next. It changes nothing.
+
+  settings   they are there, whole, and hold no secret
+  keychain   it is open, and can keep a sign-in
+  receiver   the daemon runs and has its port
+  provider   the sign-in provider of each organisation answers
+  sign-in    somebody is signed in for each organisation
+  collector  each address answers, and takes your reports
+  tools      a tool of the reported services is there, and each is new enough
+  sandbox    the programs in usage.sandbox_programs exist; the sessions that
+             they start in a container are not counted
+  queue      no report waits for more than a day, and none was refused
+
+Each address gets one empty request, without your sign-in and without a report. That
+shows only that it answers. Whether it takes your reports, and why not, is what the
+daemon knows from the last ones that it sent. Of an address only the first part is
+shown.
+
+A line begins with ok, failed or skipped. --json prints one object {"ok","checks"};
+a check has "check", "state", "detail", and "org", "address" and "next" when there
+is one.
+
+exit codes:
+  0  nothing is in the way
+  1  a check failed
+  2  bad usage
+
+usage personal:
+usage: herdsman usage personal on|off <service> [--org <name>]
+
+Your organisation gets nothing about how much you use your own account, unless
+you switch it on here. The service is claude, codex or another one from the
+settings. It shows what will be sent and where, and asks you to type yes, at a
+terminal. The yes is for that sign-in and those addresses. After a new sign-in, or
+for an address that is added later, nothing is sent until you say yes again;
+herdsman usage status tells you so. Off needs no question, and also deletes the reports about it that still
+wait. --org says which organisation, when there is more than one. Off without it
+counts for all of them.
+
+exit codes:
+  0  done
+  1  it did not work, or the answer was not yes
+  2  bad usage, or on without a terminal
+
+usage report:
+usage: herdsman usage report --events <file> --staff <file.csv> --week <yyyy-Www>
+           [--near <percent>] [--low <percent>] [--json]
+
+For the organisation: says who used herdsman in a week, who came close to a
+limit, and who barely used a company account. It reads the file that the file
+exporter of your OpenTelemetry Collector wrote, and a staff list. It connects to
+nothing, and needs no sign-in and no daemon.
+
+People can change their own numbers before they are sent, so the report is no
+proof about a person. Nobody can report under the name of somebody else as long
+as the Collector checks each sign-in: a person is the verified.email that the
+Collector adds. Any other name in a report is ignored. When it also adds the
+verified.subject, that tells people with the same address apart, and their rows say
+that the address is used by more than one account. In a week in which some
+reports have it, those without it are left out and counted.
+
+  --events <file>      the Collector's file, in JSON with one object on each line
+  --staff <file.csv>   the staff list, with a column named email
+  --week <yyyy-Www>    the week as ISO 8601 counts it, in UTC, such as 2026-W52
+  --near <percent>     how much of a limit is close to it (default 80)
+  --low <percent>      less than this of a weekly limit is barely used (default 10)
+  --json               prints one JSON object; a number that is not known is null
+
+Limits are known only for Claude, because no other tool says which account it
+uses. People who use Codex or Antigravity appear with their days, and with tokens
+only for people who switched personal reports on. So somebody who is missing from
+the lists about limits need not be a light user.
+
+What is said about limits is about company accounts only. An account counts as
+barely used when its highest number in this week is below --low and one number is
+from the last 24 hours before its weekly limit began anew. Without such a number
+there is not enough data to tell. What was used after the week is not in it.
+The reports do not name an account. Two of one person are told apart only by when
+their limits begin anew. They count as one when that is within two minutes, or
+within half the length of a limit that is shorter than four minutes.
+Personal accounts have a list of their own, with tokens and nothing else.
+
+A number that no tool gave is "not reported", which is not 0. What cannot be read
+is left out, and the report says how much that was.
+
+exit codes:
+  0  the report is printed, also when something was left out
+  1  a file cannot be read, or the staff list cannot be used
+  2  bad usage
+
+usage show:
+usage: herdsman usage show [--org <name>] [--json]
+
+Prints every report that waits to be sent: for which organisation, to which
+address, and all that is in it. With each request goes the token of your sign-in,
+which says who you are. --org shows one organisation alone, and --json prints one
+JSON object for each report, on a line of its own.
+
+exit codes:
+  0  done, also when nothing waits
+  1  it did not work; the message says why
+  2  bad usage
+
+usage status:
+usage: herdsman usage status [--org <name>] [--json]
+
+Says whether usage is reported, and for each organisation who is signed in and
+how much of your limits you had used at the last look. For each address it says
+when it last took a report, how many wait, and what to do when something is in
+the way. Then it names the sessions that are counted, but whose tool has sent no
+numbers yet, and at the end which sessions are not counted, and why. Those are
+all Claude Code and Codex sessions in the herdr app, and any other one that
+cannot report safely. --org shows one organisation alone.
+
+exit codes:
+  0  the reports go out, or usage is not reported at all
+  1  something is in the way, or the daemon is not running
+  2  bad usage
+.fi
+.SH SEE ALSO
+.BR herdsman (1)

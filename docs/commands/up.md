@@ -39,6 +39,8 @@ core once (waiting_for_visibility), and for each harness's start line, which
 a person submits in the agent's pane (needs_attention). Then run up
 --continue. The restricted profile runs only Codex, the harness it can
 confine.
+When usage is reported and nobody is signed in for an organisation, a warning
+names it and the sign-in command. The start goes on.
 
 exit codes:
   0  the route is up, --dry-run printed the plan, or the form was canceled

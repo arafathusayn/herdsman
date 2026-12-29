@@ -1,0 +1,26 @@
+syntax = "proto3";
+
+// The contract between Herdsman Cloud and the programs that call it. It is a beta: it
+// can still change, and the package's name will change with the first stable one. The
+// README beside this file has the rules that hold for every call.
+package herdsman.cloud.v1beta1;
+
+option go_package = "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1;cloudv1beta1";
+
+// Hint is what a program needs to go on after a failure. It is a detail of
+// herdsman.core.v1.Error, whose code says what went wrong.
+message Hint {
+  // How long to wait before the next try, in milliseconds. 0 when nothing is said.
+  int64 retry_after_ms = 1;
+  // The field of the request that is not right, as in this contract. Its value is not
+  // repeated.
+  string field = 2;
+}
+
+// Change is what became of a change of rights. It counts from the next request on.
+message Change {
+  // The change is also in the archive outside the server, so going back to an old copy
+  // of the database cannot undo it. While this is false, the change is in force and not
+  // yet safe. The same call with the same operation_id asks again.
+  bool safe = 1;
+}

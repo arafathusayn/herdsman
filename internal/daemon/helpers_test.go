@@ -14,6 +14,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 	"github.com/arafathusayn/herdsman/internal/herdrapp"
+	"github.com/arafathusayn/herdsman/internal/identity/oidctest"
 	"github.com/arafathusayn/herdsman/internal/inbox"
 	"github.com/arafathusayn/herdsman/sdk/config"
 )
@@ -123,6 +124,8 @@ func newAccountHarnessWith(t testing.TB, edit func(dir string, cfg *Config)) *ha
 		// No file-mode processes unless a test names some: the machine's own
 		// would make adoption busy.
 		Procs: func() ([]Proc, error) { return nil, nil },
+		// Never the user's own keychain.
+		Secrets: &oidctest.Keychain{},
 		// Never the user's own core or app: a socket nothing serves, an app
 		// that refuses to run, login values of the scratch home.
 		Core: CoreConfig{Socket: filepath.Join(dir, "no-core.sock"), App: refusingApp{t}, AppHome: filepath.Join(dir, "apphome"),

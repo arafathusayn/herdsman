@@ -40,6 +40,23 @@ needs no line. Those are noted below for the reader.
   `usage_person`, the switches for personal accounts, `usage_personal`, and
   the events that wait to be sent, `usage_outbox`. Every table starts empty
   and existing rows are untouched. Fixture: `testdata/schema-7`.
+- Version 9 makes the three tables of version 8 again, with an organisation in
+  each and an address in `usage_outbox`. No release has version 8, and in it
+  nobody could sign in, so its tables hold no rows. Existing rows of other tables
+  are untouched.
+- Version 10 makes the switches for personal accounts say what the person said
+  yes to: the sign-in, in `usage_personal.sign_in`, and the addresses, in
+  `usage_personal_address`. `usage_personal.series` names the totals that began
+  with it. `usage_person.sign_in` is the ID of each sign-in; one of version 9
+  gets one that its keychain item lacks, so that person signs in again.
+  `usage_outbox` gets the service of each event and whether it needs a yes,
+  both read from its body. No release has version 9. Its switches do not say
+  what they were a yes to, so they are off again, and what waited under them
+  is deleted. Limit readings that were sent or refused are deleted too,
+  because version 9 does not say whose they were. Those that wait stay.
+- Version 11 adds `usage_outbox.queued_at`, since when an event waits. Events that
+  wait already get the time of the migration, and the others 0. No release has
+  version 10.
 
 ## Route
 
@@ -53,4 +70,10 @@ needs no line. Those are noted below for the reader.
 
 - account 5: added installation.*
 - account 7: added executions.experiment
+- account 10: added usage_person.sign_in
+- account 10: removed usage_personal.*
+- account 10: added usage_outbox.service
+- account 10: added usage_outbox.personal
+- account 10: removed usage_outbox.*
+- account 11: added usage_outbox.queued_at
 - route 3: added executions.experiment

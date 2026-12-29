@@ -1,0 +1,97 @@
+# Who may do what in Herdsman Cloud. The answer is no unless a cell says yes, and a
+# "forbid" wins over every yes. docs/cloud/rights.md is written from this file.
+# The loader refuses a name that it does not know and an action that is missing.
+
+# What must be known about a thing before anybody is told anything about it. A thing that
+# lacks one of these is refused to everyone.
+# "link" is the exact link that a change makes or ends, with its generation.
+#    type               facts
+type person             owner projects
+type project            projects
+type membership         owner projects link
+type appointment        owner projects link
+type repository         projects
+type usage              owner projects time
+type task               projects item
+type comment            owner projects item
+type version            projects item
+type task_list          projects
+type project_repository projects link
+type project_list       projects link
+type connection         owner link
+type access_key
+type mcp_client
+type mcp_grant          owner
+type rights             owner link
+type audit
+type agent
+
+# with-own-access: only while the person is in the project, and the task tool has just given
+# this very item to the key that they have now, for this one answer.
+
+# receipt: the change must not be undone by going back to a copy, so it leaves a receipt.
+#      action                kind   on                 platform-admin project-admin   project-member  owner           channels            receipt
+action person.read           read   person             yes            yes             yes             yes             command,web,mcp     -
+action person.end_access     write  person             yes            no              no              no              command,web         receipt
+action person.remove         rights person             yes            no              no              no              command,web         receipt
+action person.restore        rights person             yes            no              no              no              command,web         receipt
+action person.purge          rights person             yes            no              no              no              command,web         receipt
+
+action project.create        rights project            yes            no              no              no              command,web         receipt
+action project.read          read   project            yes            yes             yes             no              command,web,mcp     -
+action project.change        write  project            yes            no              no              no              command,web         -
+action project_admin.appoint rights appointment        yes            no              no              no              command,web         receipt
+action project_admin.remove  rights appointment        yes            no              no              no              command,web         receipt
+action member.read           read   membership         yes            yes             yes             yes             command,web,mcp     -
+action member.add            rights membership         yes            yes             no              no              command,web         receipt
+action member.remove         rights membership         yes            yes             no              no              command,web         receipt
+action repository.read       read   repository         yes            yes             yes             no              command,web,mcp     -
+action repository.add        rights project_repository yes            yes             no              no              command,web         receipt
+action repository.remove     rights project_repository yes            yes             no              no              command,web         receipt
+
+action usage.send            write  usage              no             no              no              yes             command,usage-token -
+action usage.read            read   usage              yes            since-role      no              yes             command,web,mcp     -
+action usage.total           read   usage              yes            since-role      no              yes             command,web,mcp     -
+action usage.delete          write  usage              yes            no              no              no              command,web         receipt
+
+# The texts of tasks come from outside, so an AI tool does not get them over MCP.
+action task.read             read   task               no             with-own-access with-own-access no              command,web         -
+action task.change           write  task               no             with-own-access with-own-access no              command,web         -
+action task.history          read   version            no             with-own-access with-own-access no              command,web         -
+action task.feed             read   task               no             with-own-access with-own-access no              command,web         -
+action comment.add           write  task               no             with-own-access with-own-access no              command,web         -
+action comment.read          read   comment            no             with-own-access with-own-access no              command,web         -
+action comment.change        write  comment            no             no              no              with-own-access command,web         -
+action task_list.read        read   task_list          yes            yes             yes             no              command,web         -
+action task_list.link        rights project_list       yes            yes             no              no              command,web         receipt
+action task_list.unlink      rights project_list       yes            yes             no              no              command,web         receipt
+
+action connection.read       read   connection         yes            no              no              yes             command,web         -
+action connection.make       write  connection         no             no              no              yes             command             -
+action connection.remove     write  connection         yes            no              no              yes             command,web         -
+action access_key.read       read   access_key         no             no              no              no              -                   -
+
+# An AI tool that may ask people for access, and the access that one person gave it. An
+# admin ends a person's access as a whole, and does not learn who uses which tool. What a
+# person sees of a tool, its name at the question and beside their own grant, is a part of
+# the grant. A grant gives no right that the person does not have.
+action mcp_client.read       read   mcp_client         yes            no              no              no              command,web         -
+action mcp_client.add        write  mcp_client         yes            no              no              no              command,web         receipt
+action mcp_client.remove     write  mcp_client         yes            no              no              no              command,web         receipt
+action mcp_grant.make        write  mcp_grant          no             no              no              yes             web                 -
+action mcp_grant.read        read   mcp_grant          no             no              no              yes             command,web         -
+action mcp_grant.end         write  mcp_grant          no             no              no              yes             command,web         -
+
+action rights.read           read   rights             yes            no              no              yes             command,web         -
+action rights.explain        read   rights             yes            no              no              no              command,web         -
+action platform_admin.grant  rights rights             yes            no              no              no              command,web         receipt
+action platform_admin.revoke rights rights             yes            no              no              no              command,web         receipt
+action audit.read            read   audit              yes            no              no              no              command,web         -
+action audit.delete          write  audit              no             no              no              no              -                   -
+
+# The Cloud starts no agent. A person does, on their own computer.
+action agent.start           write  agent              no             no              no              no              -                   -
+
+#      name                          when                 actions
+forbid never                         always               access_key.read,audit.delete,agent.start
+forbid the-last-platform-admin-stays last-platform-admin  person.remove,person.purge,platform_admin.revoke

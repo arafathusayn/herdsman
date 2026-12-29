@@ -74,6 +74,15 @@ func (f *Procs) Kill(pid int) {
 	}
 }
 
+// Replace gives the pid of a process to another one.
+func (f *Procs) Replace(pid int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if p := f.procs[pid]; p != nil {
+		p.start = p.start.Add(time.Hour)
+	}
+}
+
 // IgnoreTerm keeps a process alive after SIGTERM.
 func (f *Procs) IgnoreTerm(pid int) {
 	f.mu.Lock()
@@ -184,6 +193,8 @@ type World struct {
 	// Ready is the status the world gives a harness once the wrapper execs
 	// it ("idle" by default; "" leaves it unset).
 	Ready string
+	// Report is the wrapper's own, nil by default.
+	Report func(to launch.Reporting, cwd string, args, env []string) (launch.Prepared, error)
 
 	peer    atomic.Int64
 	mu      sync.Mutex
@@ -451,7 +462,7 @@ func (w *World) wrap(ctx context.Context, addr string, argv []string, intent str
 	w.mu.Unlock()
 	w.SetProcess(addr, pid)
 	w.peer.Store(int64(pid))
-	wr := &launch.Wrapper{VerifySandbox: profile.CheckCoreLaunch, Socket: socketOf(argv), Intent: intent, Environ: w.Environ, Keychain: w.Keychain, Stderr: &strings.Builder{}, DialWait: 5 * time.Second,
+	wr := &launch.Wrapper{VerifySandbox: profile.CheckCoreLaunch, Report: w.Report, Socket: socketOf(argv), Intent: intent, Environ: w.Environ, Keychain: w.Keychain, Stderr: &strings.Builder{}, DialWait: 5 * time.Second,
 		Exec: func(argv0 string, args, env []string) error {
 			w.mu.Lock()
 			w.execed[intent] = slices.Clone(args)

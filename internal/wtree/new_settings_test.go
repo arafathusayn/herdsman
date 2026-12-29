@@ -12,6 +12,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/daemon"
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 	"github.com/arafathusayn/herdsman/internal/landing/ghtest"
+	"github.com/arafathusayn/herdsman/internal/runtime"
 )
 
 func writeProjectFile(t *testing.T, w *world, name, text string) {
@@ -216,5 +217,36 @@ func TestNewFailsWhenTheWorkspaceHasNoPane(t *testing.T) {
 	server.Handle("pane.list", func(map[string]any) (any, string) { return map[string]any{"panes": []map[string]any{}}, "" })
 	if resp, err := w.service.New(context.Background(), daemon.WorktreeNewRequest{Dir: w.repo, Task: "one"}); err == nil {
 		t.Fatalf("%+v", resp)
+	}
+}
+
+type reporter struct {
+	got     runtime.AgentStart
+	started []error
+}
+
+func (r *reporter) Prepare(_ context.Context, s runtime.AgentStart) ([]string, func(context.Context, error)) {
+	r.got = s
+	return append([]string{"--ready"}, s.Args...), func(_ context.Context, err error) { r.started = append(r.started, err) }
+}
+
+func (*reporter) Stopped(string, string) {}
+
+func TestTheAgentOfATaskCanReportItsUsage(t *testing.T) {
+	w := newWorld(t)
+	server, _ := herdrWorld(t, w)
+	r := &reporter{}
+	w.service.Report = r
+	var args []any
+	server.Handle("agent.start", func(params map[string]any) (any, string) {
+		args = params["args"].([]any)
+		return map[string]any{"agent": map[string]any{"name": params["name"]}}, ""
+	})
+	resp, err := w.service.New(context.Background(), daemon.WorktreeNewRequest{Dir: w.repo, Task: "one", Agent: "agy -c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.got.Kind != "agy" || r.got.Pane != "p1" || r.got.Cwd != resp.Path || r.got.Endpoint != server.Socket || len(r.started) != 1 || r.started[0] != nil || !slices.Equal(args, []any{"--ready", "-c"}) {
+		t.Errorf("%+v %v %v", r.got, r.started, args)
 	}
 }

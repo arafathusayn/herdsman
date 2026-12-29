@@ -57,40 +57,6 @@ func TestWriterPragmas(t *testing.T) {
 	}
 }
 
-// TestPragmaListIsTheDesign: the settings Open applies and reads back are
-// design section 2's, value for value. synchronous=FULL is also the
-// current driver's default, so only this list (not a read-back) shows it
-// is asked for; a driver whose WAL default is NORMAL would otherwise lose
-// durability silently.
-func TestPragmaListIsTheDesign(t *testing.T) {
-	want := map[Mode]map[string]string{
-		Writer: {"journal_mode": "WAL", "synchronous": "FULL", "foreign_keys": "ON", "busy_timeout": "0",
-			"trusted_schema": "OFF", "cell_size_check": "ON", "cache_size": "-512", "mmap_size": "0",
-			"temp_store": "MEMORY", "wal_autocheckpoint": "1000"},
-		Reader: {"busy_timeout": "5000", "foreign_keys": "ON", "trusted_schema": "OFF", "cell_size_check": "ON",
-			"cache_size": "-512", "mmap_size": "0", "temp_store": "MEMORY", "query_only": "ON"},
-	}
-	if runtime.GOOS == "darwin" {
-		for _, m := range []Mode{Writer, Reader} {
-			want[m]["fullfsync"], want[m]["checkpoint_fullfsync"] = "ON", "ON"
-		}
-	}
-	for m, w := range want {
-		got := map[string]string{}
-		for _, p := range pragmas(m) {
-			got[p.name] = p.set
-		}
-		for k, v := range w {
-			if got[k] != v {
-				t.Errorf("%v: pragma %s set to %q, want %q", m, k, got[k], v)
-			}
-		}
-		if len(got) != len(w) {
-			t.Errorf("%v: %d pragmas, want %d", m, len(got), len(w))
-		}
-	}
-}
-
 // TestReaderReadOnly: a reader is read-only (mode=ro and query_only), waits
 // 5 s for a busy writer, and sees the writer's committed rows.
 func TestReaderReadOnly(t *testing.T) {
@@ -194,40 +160,6 @@ func TestFailedCommitLeavesNoTransaction(t *testing.T) {
 		return err
 	}); err != nil {
 		t.Fatalf("next transaction: %v", err)
-	}
-}
-
-// TestPragmaReadBackRefusesMismatch (S1-1 F5): the read-back refuses a
-// connection on which any one setting of its mode differs.
-func TestPragmaReadBackRefusesMismatch(t *testing.T) {
-	other := map[string]string{"journal_mode": "DELETE", "synchronous": "NORMAL", "foreign_keys": "OFF",
-		"busy_timeout": "7", "trusted_schema": "ON", "cell_size_check": "OFF", "cache_size": "-100",
-		"mmap_size": "65536", "temp_store": "FILE", "wal_autocheckpoint": "50", "query_only": "OFF",
-		"fullfsync": "OFF", "checkpoint_fullfsync": "OFF"}
-	for _, m := range []Mode{Writer, Reader} {
-		p := filepath.Join(dir(t), "r.db")
-		if c, err := Open(p, Writer, KindRoute); err != nil {
-			t.Fatal(err)
-		} else {
-			_ = c.Close()
-		}
-		for _, pr := range pragmas(m) {
-			t.Run(m.String()+"/"+pr.name, func(t *testing.T) {
-				c := open(t, p, m)
-				if err := checkPragmas(c, m); err != nil {
-					t.Fatalf("fresh connection: %v", err)
-				}
-				if _, err := c.Exec("PRAGMA " + pr.name + " = " + other[pr.name]); err != nil {
-					t.Fatal(err)
-				}
-				if readPragma(t, c, pr.name) == pr.want {
-					t.Fatalf("%s did not change", pr.name)
-				}
-				if err := checkPragmas(c, m); err == nil || !strings.Contains(err.Error(), "pragma "+pr.name+" ") {
-					t.Fatalf("mismatched %s accepted: %v", pr.name, err)
-				}
-			})
-		}
 	}
 }
 

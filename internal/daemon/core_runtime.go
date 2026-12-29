@@ -211,6 +211,8 @@ func (c *coreRuntime) launchRegistrar() (*core.Registrar, error) {
 	if c.cfg.Peer != nil {
 		reg.Peer = c.cfg.Peer
 	}
+	reg.Reporting, reg.Report, reg.NotReported = c.d.usageReporting, c.d.reportUsage, c.d.notReported
+	reg.Over = func(l core.Launch) { c.d.usage.settle(l.Execution) }
 	c.registrar = reg
 	c.d.bg.Add(1)
 	go func() {
@@ -276,7 +278,7 @@ func (c *coreRuntime) watch(ctx context.Context, endpoint string) *core.Reconcil
 			if ctx.Err() != nil {
 				return
 			}
-			c.d.logf("herdr-core reconciler on %s: %v", endpoint, err)
+			c.d.logf("%s", c.reconcilerProblem(endpoint, err))
 			if frozen, _ := r.Frozen(); frozen {
 				return
 			}
@@ -439,7 +441,16 @@ func (s storeRecords) Put(_ context.Context, e runtime.Execution) (runtime.Execu
 	if err != nil {
 		return runtime.Execution{}, err
 	}
-	return executionOf(got), nil
+	// Every end is written here, a stop by herdsman too.
+	e = executionOf(got)
+	if ended(e) {
+		s.d.usage.end(e.ID)
+		s.d.usage.uncounted.forget(e.ID)
+	}
+	if over(e) {
+		_ = os.Remove(s.d.usageFile(e.ID))
+	}
+	return e, nil
 }
 
 // ByIntent implements core.Records.
@@ -521,7 +532,7 @@ func executionOf(r store.Execution) runtime.Execution {
 // starts.
 func (d *Daemon) runtimeRegistry() runtime.Registry {
 	r := runtime.Registry{}
-	legacytui.Register(r)
+	legacytui.RegisterReporting(r, &d.usageApp)
 	r[runtime.BackendCore] = func(endpoint string) (runtime.Provider, error) {
 		c := d.coreRT()
 		if c == nil {

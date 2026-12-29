@@ -26,6 +26,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/profile"
 	"github.com/arafathusayn/herdsman/internal/route"
+	"github.com/arafathusayn/herdsman/internal/runtime"
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
 	"github.com/arafathusayn/herdsman/internal/wtree"
 	"github.com/arafathusayn/herdsman/sdk/client"
@@ -56,6 +57,8 @@ type WorktreeService struct {
 	OnCore func(ctx context.Context, repo string) bool
 	// CoreTask starts a task agent on herdr-core.
 	CoreTask func(ctx context.Context, q route.TaskLaunch) (route.TaskStarted, error)
+	// Report prepares a task agent on the TUI to report its usage; nil does not.
+	Report runtime.StartReporter
 
 	caller  []string         // The caller's environment; nil means this process's.
 	tasks   *taskJournal     // Nil runs the effects without an operation.
@@ -980,7 +983,13 @@ func (s *WorktreeService) enterWorkspace(ctx context.Context, r *repository, req
 	if err != nil {
 		return fmt.Errorf("the agent did not start: %w", err)
 	}
-	if _, err := client.AgentStart(ctx, resp.Task, words[0], pane, words[1:], int(agentStartTimeout.Milliseconds())); err != nil {
+	args, started := words[1:], func(context.Context, error) {}
+	if s.Report != nil {
+		args, started = s.Report.Prepare(ctx, runtime.AgentStart{Endpoint: client.Socket, Pane: pane, Name: resp.Task, Kind: words[0], Cwd: resp.Path, Args: args})
+	}
+	_, err = client.AgentStart(ctx, resp.Task, words[0], pane, args, int(agentStartTimeout.Milliseconds()))
+	started(ctx, err)
+	if err != nil {
 		return fmt.Errorf("the agent did not start: %w; run the launch line", err)
 	}
 	resp.AgentName = resp.Task

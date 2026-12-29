@@ -62,6 +62,8 @@ type Client struct {
 	Trace   tracev1.TraceService
 	Task    daemonv1.TaskService
 	Runtime daemonv1.RuntimeService
+	Auth    daemonv1.AuthService
+	Usage   daemonv1.UsageService
 	Config  configv1.ConfigService
 
 	http *http.Client
@@ -101,6 +103,29 @@ func Dialer(socket string) func(ctx context.Context, network, addr string) (net.
 // Dial prepares a client. It opens no connection, so a daemon that is not
 // running shows up as the first call's error, a *rpc.NotRunningError.
 func Dial(options Options) (*Client, error) {
+	hc, transport, err := dial(options)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{
+		Message: daemonv1.NewMessageServiceClient(hc, base),
+		Ops:     daemonv1.NewOpsServiceClient(hc, base),
+		Ledger:  daemonv1.NewLedgerServiceClient(hc, base),
+		Route:   daemonv1.NewRouteServiceClient(hc, base),
+		Project: daemonv1.NewProjectServiceClient(hc, base),
+		Suggest: suggestv1.NewSuggestServiceClient(hc, base),
+		Trace:   tracev1.NewTraceServiceClient(hc, base),
+		Task:    daemonv1.NewTaskServiceClient(hc, base),
+		Runtime: daemonv1.NewRuntimeServiceClient(hc, base),
+		Auth:    daemonv1.NewAuthServiceClient(hc, base),
+		Usage:   daemonv1.NewUsageServiceClient(hc, base),
+		Config:  configv1.NewConfigServiceClient(hc, base),
+		http:    &http.Client{Transport: transport},
+	}, nil
+}
+
+// dial makes the client that every service shares, and the transport to close.
+func dial(options Options) (*http.Client, *http.Transport, error) {
 	socket := options.Socket
 	if socket == "" {
 		getenv := options.Getenv
@@ -109,7 +134,7 @@ func Dial(options Options) (*Client, error) {
 		}
 		found, err := SocketPath(getenv)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		socket = found
 	}
@@ -123,20 +148,7 @@ func Dial(options Options) (*Client, error) {
 	if options.CallHeader != nil {
 		next = &callHeaders{next: transport, header: options.CallHeader}
 	}
-	hc := &http.Client{Transport: &rpc.Transport{Base: next, Header: options.Header}}
-	return &Client{
-		Message: daemonv1.NewMessageServiceClient(hc, base),
-		Ops:     daemonv1.NewOpsServiceClient(hc, base),
-		Ledger:  daemonv1.NewLedgerServiceClient(hc, base),
-		Route:   daemonv1.NewRouteServiceClient(hc, base),
-		Project: daemonv1.NewProjectServiceClient(hc, base),
-		Suggest: suggestv1.NewSuggestServiceClient(hc, base),
-		Trace:   tracev1.NewTraceServiceClient(hc, base),
-		Task:    daemonv1.NewTaskServiceClient(hc, base),
-		Runtime: daemonv1.NewRuntimeServiceClient(hc, base),
-		Config:  configv1.NewConfigServiceClient(hc, base),
-		http:    &http.Client{Transport: transport},
-	}, nil
+	return &http.Client{Transport: &rpc.Transport{Base: next, Header: options.Header}}, transport, nil
 }
 
 // Close frees the client's idle connections.

@@ -1,6 +1,7 @@
 # One binary per OS and architecture, with the web app embedded (static on linux).
-# A pushed v* tag runs .github/workflows/release.yml, which publishes the
-# GitHub release and the Homebrew cask in arafathusayn/homebrew-tap.
+# .github/scripts/release-stage.sh runs this on a Mac. The tag that it pushes runs
+# .github/workflows/release.yml, which publishes the GitHub release and the Homebrew
+# cask in arafathusayn/homebrew-tap.
 version: 2
 
 project_name: herdsman
@@ -16,19 +17,23 @@ before:
     - make web
 
 builds:
-  # cgo for the SQLite driver. release.yml runs on a macOS runner: darwin
+  # cgo for the SQLite driver. A release is built on a Mac: darwin
   # builds with its clang, linux with zig cc against musl, linked
   # statically. (zig ships no macOS frameworks, and the darwin link needs
   # Security and CoreFoundation for crypto/x509.) The darwin binaries run
   # on macOS 13 and later, as the pure-Go build did: without
   # MACOSX_DEPLOYMENT_TARGET the link takes the build host's macOS version
   # as the minimum. HERDSMAN_BUILD_TAGS is
-  # empty for a release; release-build.yml sets it to cgoprobe.
+  # empty for a release; set it to cgoprobe to check the link.
   - id: herdsman
     main: ./cmd/herdsman
     binary: herdsman
     env:
       - CGO_ENABLED=1
+      # Go's own flags without -g. The debug information of C code names the folder
+      # of the build, so two builds would differ. The linux links also have -s,
+      # because zig compiles its C library with that information.
+      - CGO_CFLAGS=-O2 -g0
     # A fixed time for the file, so that the archives can match byte for byte.
     mod_timestamp: "{{ .CommitTimestamp }}"
     flags:
@@ -58,14 +63,14 @@ builds:
           - CC=zig cc -target x86_64-linux-musl
           - CXX=zig c++ -target x86_64-linux-musl
         ldflags:
-          - -s -w -X main.version={{ .Version }} -X main.commit={{ .ShortCommit }} -linkmode external -extldflags -static
+          - -s -w -X main.version={{ .Version }} -X main.commit={{ .ShortCommit }} -linkmode external -extldflags '-static -s'
       - goos: linux
         goarch: arm64
         env:
           - CC=zig cc -target aarch64-linux-musl
           - CXX=zig c++ -target aarch64-linux-musl
         ldflags:
-          - -s -w -X main.version={{ .Version }} -X main.commit={{ .ShortCommit }} -linkmode external -extldflags -static
+          - -s -w -X main.version={{ .Version }} -X main.commit={{ .ShortCommit }} -linkmode external -extldflags '-static -s'
 
 archives:
   - id: herdsman
@@ -120,8 +125,8 @@ sboms:
       - ../internal/update/releasetool
       - sbom
       - --zig-version
-      # The zig of release.yml: the linux binaries link its musl statically.
-      - 0.17.0
+      # release-stage.sh builds only with this zig: the linux binaries hold its musl.
+      - 0.17.1
       - --root
       - ..
       - --version
@@ -131,33 +136,14 @@ sboms:
       - --out
       - "$document"
 
-# herdsman update trusts this signature. The private key comes from the
-# environment, and the tool stops when the key is absent or when the binaries
-# do not trust it, so an unsigned release cannot be published.
-signs:
-  - id: checksums
-    artifacts: checksum
-    signature: "${artifact}.sig"
-    cmd: go
-    args:
-      - run
-      - ./internal/update/releasetool
-      - sign
-      - --in
-      - "${artifact}"
-      - --out
-      - "${signature}"
-
+# release-tag.sh signs the checksums and pushes the cask, on GitHub. So the build
+# needs no key.
 homebrew_casks:
   - name: herdsman
     repository:
       owner: arafathusayn
       name: homebrew-tap
       branch: main
-      # A deploy key with write access to the tap repository only.
-      git:
-        url: git@github.com:arafathusayn/homebrew-tap.git
-        private_key: "{{ .Env.HOMEBREW_TAP_SSH_KEY }}"
     homepage: https://github.com/arafathusayn/herdsman
     description: Run a whole team of coding agents from one conversation, and from the browser.
     license: GPL-3.0-only

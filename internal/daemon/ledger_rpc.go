@@ -3,10 +3,14 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/ledger"
+	"github.com/arafathusayn/herdsman/internal/wtree"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
@@ -89,6 +93,15 @@ func (l ledgerRPC) Resources(ctx context.Context, req *daemonv1.ResourcesRequest
 	request, err := l.request(req.GetCommonDir(), req.GetTask())
 	if err != nil {
 		return nil, err
+	}
+	if fromBrowser(ctx) {
+		// Opening the state creates it, and a browser can name any folder.
+		switch _, err := os.Stat(wtree.StatePath(request.CommonDir)); {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil, rpc.Errorf(rpc.NotFound, "herdsman keeps no worktree records in %q", request.CommonDir)
+		case err != nil:
+			return nil, rpc.Errorf(rpc.Internal, "the worktree records cannot be looked at: %v", err)
+		}
 	}
 	resources, err := ledgerService.Resources(ctx, request)
 	if err != nil {

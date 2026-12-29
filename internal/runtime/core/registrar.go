@@ -59,6 +59,9 @@ type armed struct {
 	busy bool
 }
 
+// Restricted is why a launch under the restricted profile does not report.
+const Restricted = "it runs under the restricted profile, which starts exactly what was checked"
+
 // Registrar serves the daemon's launch socket. It authenticates a core
 // wrapper by process: the socket peer must be the program of the terminal the
 // daemon reserved for that intent, as core reports it. The intent the wrapper
@@ -74,6 +77,20 @@ type Registrar struct {
 	// with its terminal, before the register step arms the launch, and a
 	// restarted daemon arms it again only once it resumes the start.
 	ArmWait time.Duration
+	// Reporting, when set, says where a launch that is not registered yet could
+	// report its usage, or nil.
+	Reporting func(l Launch) *launch.Reporting
+	// Report begins the reports of a launch that is registered and ready for them,
+	// at the place that Reporting gave.
+	// The secret is empty when it does not report. end takes it back when the
+	// wrapper did not get it.
+	Report func(l Launch, to launch.Reporting) (secret string, end func())
+	// Over, when set, hears that the registration of a launch that Reporting gave a
+	// place is over, however it went, and after Report if that was called.
+	Over func(l Launch)
+	// NotReported, when set, hears why a launch that is registered does not report:
+	// what the wrapper said, or Restricted.
+	NotReported func(l Launch, why string)
 
 	ln   net.Listener
 	mu   sync.Mutex
@@ -292,7 +309,14 @@ func (r *Registrar) handle(ctx context.Context, c net.Conn) {
 	// and nothing else: no enrollment, no readiness, no standing as a caller.
 	d := x.Launch.Descriptor
 	x.emit(Outcome{Stage: StageAuthenticated, Evidence: first, At: r.Now()})
-	if err := reply(c, launch.WrapReply{OK: true, Descriptor: &d}); err != nil {
+	hello := launch.WrapReply{OK: true, Descriptor: &d}
+	if r.Reporting != nil && len(d.Sandbox) == 0 {
+		if r.Over != nil {
+			defer r.Over(x.Launch)
+		}
+		hello.Reporting = r.Reporting(x.Launch)
+	}
+	if err := reply(c, hello); err != nil {
 		x.emit(Outcome{Stage: StageFailed, Reason: "the wrapper went away after authentication", At: r.Now()})
 		return
 	}
@@ -326,7 +350,22 @@ func (r *Registrar) handle(ctx context.Context, c net.Conn) {
 		return
 	}
 	x.emit(Outcome{Stage: StageRegistered, Evidence: again, At: r.Now()})
-	_ = reply(c, launch.WrapReply{OK: true})
+	answer := launch.WrapReply{OK: true}
+	end := func() {}
+	if r.Report != nil && req.Reports && hello.Reporting != nil {
+		answer.Secret, end = r.Report(x.Launch, *hello.Reporting)
+	}
+	if why := req.Unreported; r.NotReported != nil {
+		if len(d.Sandbox) > 0 {
+			why = Restricted
+		}
+		if why != "" {
+			r.NotReported(x.Launch, why)
+		}
+	}
+	if err := reply(c, answer); err != nil {
+		end()
+	}
 }
 
 // preludeBound is how long a wrapper may run its prelude before it must say

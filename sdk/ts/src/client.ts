@@ -1,5 +1,8 @@
 // A typed client for herdsman's unary RPCs on plain fetch and JSON.
 
+import { trimSlashes } from "./url";
+
+export * from "./reason";
 export * from "./stream";
 
 export const ErrorCodes = [
@@ -125,10 +128,12 @@ async function invoke(path: string, request: unknown, options: ClientOptions, ca
     body: JSON.stringify(request),
   };
   if (signals.length > 0) init.signal = AbortSignal.any(signals);
+  // The body of a sign-in holds tokens, and a redirect with 307 or 308 would take it along.
+  if (path.startsWith("/rpc/herdsman.cloud.")) init.redirect = "error";
 
   const send = options.fetch ?? ((input, sendInit) => fetch(input, sendInit));
   try {
-    const response = await send(options.baseUrl.replace(/\/+$/, "") + path, init);
+    const response = await send(trimSlashes(options.baseUrl) + path, init);
     return await decode(response);
   } catch (error) {
     if (error instanceof HerdsmanError) throw error;
