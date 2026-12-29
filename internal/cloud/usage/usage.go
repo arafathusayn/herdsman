@@ -199,6 +199,11 @@ type Filter struct {
 	Projects map[string]time.Time
 }
 
+// Same says whether both let the same through.
+func (f Filter) Same(other Filter) bool {
+	return f.All == other.All && f.Owner == other.Owner && maps.EqualFunc(f.Projects, other.Projects, time.Time.Equal)
+}
+
 // Person says whether what is about a person, and about no project, passes.
 func (f Filter) Person(person string) bool {
 	return f.All || f.Owner != "" && f.Owner == person

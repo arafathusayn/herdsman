@@ -227,15 +227,17 @@ func (t *usageTx) Used(person string) (bytes int64, err error) {
 
 // EachRoom implements usage.ReportStore.
 func (u usageStore) EachRoom(ctx context.Context, may usage.Filter, take func(string, int64)) error {
+	return u.s.Read(ctx, func(v View) error { return v.eachRoom(ctx, may, take) })
+}
+
+func (v View) eachRoom(ctx context.Context, may usage.Filter, take func(string, int64)) error {
 	query, args := qRooms, []any(nil)
 	if !may.All {
 		query, args = qRooms+` WHERE person = ?`, []any{may.Owner}
 	}
-	return u.s.Read(ctx, func(v View) error {
-		return v.c.Query(query, args, func(r sqlitefile.Row) error {
-			take(r.Text(0), r.Int64(1))
-			return ctx.Err()
-		})
+	return v.c.Query(query, args, func(r sqlitefile.Row) error {
+		take(r.Text(0), r.Int64(1))
+		return ctx.Err()
 	})
 }
 
@@ -296,6 +298,10 @@ func (t *usageTx) PutReport(k usage.Kept) error {
 
 // EachReport implements usage.ReportStore.
 func (u usageStore) EachReport(ctx context.Context, q usage.Question, take func(usage.Kept)) error {
+	return u.s.Read(ctx, func(v View) error { return v.eachReport(ctx, q, take) })
+}
+
+func (v View) eachReport(ctx context.Context, q usage.Question, take func(usage.Kept)) error {
 	query, args := qReportsByDay, []any{q.In.From.UnixMilli(), q.In.To.UnixMilli()}
 	person := q.Person
 	if !q.May.All {
@@ -307,14 +313,12 @@ func (u usageStore) EachReport(ctx context.Context, q usage.Question, take func(
 	if person != "" {
 		query, args = qReportsOf, append(args, person)
 	}
-	return u.s.Read(ctx, func(v View) error {
-		return v.c.Query(query, args, func(r sqlitefile.Row) error {
-			k, err := reportOf(r)
-			if err = errors.Join(err, ctx.Err()); err == nil {
-				take(k)
-			}
-			return err
-		})
+	return v.c.Query(query, args, func(r sqlitefile.Row) error {
+		k, err := reportOf(r)
+		if err = errors.Join(err, ctx.Err()); err == nil {
+			take(k)
+		}
+		return err
 	})
 }
 
@@ -404,20 +408,22 @@ func parts(project string, q usage.Question) (all []part) {
 
 // EachEntry implements usage.ProjectStore. All parts see one state of the data.
 func (u usageStore) EachEntry(ctx context.Context, project string, q usage.Question, take func(usage.Entry)) error {
-	return u.s.Read(ctx, func(v View) error {
-		for _, part := range parts(project, q) {
-			if err := v.c.Query(part.query, part.args, func(r sqlitefile.Row) error {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				take(entryOf(r))
-				return nil
-			}); err != nil {
+	return u.s.Read(ctx, func(v View) error { return v.eachEntry(ctx, project, q, take) })
+}
+
+func (v View) eachEntry(ctx context.Context, project string, q usage.Question, take func(usage.Entry)) error {
+	for _, part := range parts(project, q) {
+		if err := v.c.Query(part.query, part.args, func(r sqlitefile.Row) error {
+			if err := ctx.Err(); err != nil {
 				return err
 			}
+			take(entryOf(r))
+			return nil
+		}); err != nil {
+			return err
 		}
-		return nil
-	})
+	}
+	return nil
 }
 
 // Membership implements usage.Past.

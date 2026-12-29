@@ -266,6 +266,14 @@ type Projects struct {
 	run   string // of the Cloud's clock
 }
 
+// On gives the same rules over another view of the same data: that of one transaction, or
+// one that asks for the rights in each write.
+func (p *Projects) On(store ProjectStore) *Projects {
+	on := *p
+	on.store = store
+	return &on
+}
+
 // Accept decides about each record that a computer sent, and keeps the accepted ones,
 // in one step. What was accepted stays, whatever moves later. After an error nothing is
 // kept, and the same records can come again.

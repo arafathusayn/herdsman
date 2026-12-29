@@ -589,6 +589,24 @@ func TestWorkOfTheMomentOfATermIsNotShown(t *testing.T) {
 	}
 }
 
+func TestTwoFiltersThatAreTheSame(t *testing.T) {
+	since := func(p string, at time.Time) map[string]time.Time { return map[string]time.Time{p: at} }
+	all := []usage.Filter{
+		{}, {All: true}, {Owner: "ann"}, {Owner: "bob"}, {Projects: since("p", monday)}, {Projects: since("q", monday)},
+		{Projects: since("p", monday.Add(time.Millisecond))}, {Owner: "ann", Projects: since("p", monday)},
+	}
+	for i, one := range all {
+		for j, other := range all {
+			if one.Same(other) != (i == j) {
+				t.Errorf("%+v and %+v", one, other)
+			}
+		}
+	}
+	if !all[4].Same(usage.Filter{Projects: since("p", monday.In(time.FixedZone("", 3600)))}) {
+		t.Error("the same moment in another zone")
+	}
+}
+
 // The Cloud starts again and again, sometimes after a boot, and sometimes somebody set its
 // clock before, also back. In between the repository
 // moves and bob becomes admin, computers work and send, and the Cloud answers. The true

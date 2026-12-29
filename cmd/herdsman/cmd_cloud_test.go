@@ -42,7 +42,11 @@ func TestTheRoutesOfTheCloud(t *testing.T) {
 	}
 	defer store.Close()
 	log := slog.New(slog.DiscardHandler)
-	g, err := cloudGuard(t.Context(), settings, store, clock, googleid.NewKeys(nil, clock.Now), server.NewHealth(nil, log), log)
+	work, err := startUsage(t.Context(), store, clock, func() error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := cloudGuard(t.Context(), settings, store, clock, googleid.NewKeys(nil, clock.Now), work, server.NewHealth(nil, log), log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,6 +70,11 @@ func TestTheRoutesOfTheCloud(t *testing.T) {
 
 		call + "PeopleService/GrantPlatformAdmin":  "signed in: platform_admin.grant",
 		call + "PeopleService/RevokePlatformAdmin": "signed in: platform_admin.revoke",
+
+		"POST /v1/logs":                          "usage: usage.send",
+		call + "UsageService/ListPeopleUsage":    "signed in: usage.read, usage.total",
+		call + "UsageService/ListProjectUsage":   "signed in: usage.read, usage.total",
+		call + "UsageService/SendProjectRecords": "signed in: usage.send",
 	}
 	if got := g.Rules(); !maps.Equal(got, want) {
 		t.Errorf("the routes are %v, want %v", got, want)
@@ -95,7 +104,7 @@ func TestAnInstallationWithoutAnOrganisation(t *testing.T) {
 	defer store.Close()
 	settings := installation.Settings{Address: "https://cloud.example.org", ClientID: "1-a.apps.googleusercontent.com", Domain: "example.org"}
 	log := slog.New(slog.DiscardHandler)
-	_, err = cloudGuard(t.Context(), settings, store, clock, googleid.NewKeys(nil, clock.Now), server.NewHealth(nil, log), log)
+	_, err = cloudGuard(t.Context(), settings, store, clock, googleid.NewKeys(nil, clock.Now), nil, server.NewHealth(nil, log), log)
 	if err == nil || !strings.Contains(err.Error(), "make a new installation in another folder with herdsman cloud init") {
 		t.Error(err)
 	}

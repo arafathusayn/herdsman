@@ -18,14 +18,17 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/adapter/kinds"
 	"github.com/arafathusayn/herdsman/internal/cloud/adapter/peoplechange"
 	"github.com/arafathusayn/herdsman/internal/cloud/directory"
+	"github.com/arafathusayn/herdsman/internal/cloud/figures"
 	"github.com/arafathusayn/herdsman/internal/cloud/guard"
 	"github.com/arafathusayn/herdsman/internal/cloud/installation"
+	"github.com/arafathusayn/herdsman/internal/cloud/intake"
 	"github.com/arafathusayn/herdsman/internal/cloud/ontology"
 	"github.com/arafathusayn/herdsman/internal/cloud/origin"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
 	"github.com/arafathusayn/herdsman/internal/cloud/server"
 	"github.com/arafathusayn/herdsman/internal/cloud/sqlite"
 	"github.com/arafathusayn/herdsman/internal/cloud/surface/rpc"
+	cloudusage "github.com/arafathusayn/herdsman/internal/cloud/usage"
 	"github.com/arafathusayn/herdsman/internal/sys"
 )
 
@@ -38,9 +41,9 @@ const cloudHelp = `usage: herdsman cloud init --folder <folder> [options]
 
 Sets up and runs a server of Herdsman Cloud for one organisation. This is a
 beta: it can change between minor releases. People can sign in with Google, and
-an admin can see them, end their access and make them admins. So far there is no
-command for what an admin does, only the Go SDK. Nothing else in herdsman starts
-it or needs it.
+an admin can see them, end their access and make them admins. It takes usage
+reports. So far there is no command for what an admin does, only the Go SDK.
+Nothing else in herdsman starts it or needs it.
 
   init    makes an installation in an empty folder
   serve   runs the server until it is stopped
@@ -96,6 +99,11 @@ Runs the server of an installation (beta) until it gets SIGTERM or an
 interrupt. It checks the installation before it listens. /healthz says whether
 the process answers, and /readyz whether it can work. The log goes to stderr
 and holds no tokens, emails or addresses of people.
+
+A usage report can get a 401 in the first minute after herdsman cloud init,
+after a restore or after an end of access: the token of the computer has to be
+surely newer than that. Herdsman keeps the report and sends it again with a
+newer token, at the latest after about an hour.
 
   --folder <folder>
       folder of the installation
@@ -329,7 +337,11 @@ func serveCloud(ctx context.Context, folder installation.Folder, key installatio
 	if err := health.Check(ctx); err != nil {
 		return err
 	}
-	g, err := cloudGuard(ctx, settings, store, clock, googleid.NewKeys(keys, clock.Now), health, log)
+	work, err := startUsage(ctx, store, clock, rightTime)
+	if err != nil {
+		return err
+	}
+	g, err := cloudGuard(ctx, settings, store, clock, googleid.NewKeys(keys, clock.Now), work, health, log)
 	if err != nil {
 		return err
 	}
@@ -340,8 +352,22 @@ func serveCloud(ctx context.Context, folder installation.Folder, key installatio
 	return server.Run(ctx, ln, g, health, log)
 }
 
+// startUsage gives the rules for work in projects. It decides whether the dates of the Cloud
+// go on as before, or whether its clock has moved while it was stopped. That comes before
+// anything gets a date.
+func startUsage(ctx context.Context, store *sqlite.Store, clock people.Clock, rightTime func() error) (*cloudusage.Projects, error) {
+	boot, err := sys.BootName()
+	if err != nil {
+		return nil, err
+	}
+	now := cloudusage.ClockReading{Boot: boot, Wall: clock.Now(), Elapsed: clock.Elapsed()}
+	return cloudusage.StartProjects(ctx, store.Usage(), func() (time.Time, error) {
+		return now.Wall.Add(clock.Elapsed() - now.Elapsed), rightTime()
+	}, now)
+}
+
 // cloudGuard has every route of the Cloud, with the sign-ins and the rights that they need.
-func cloudGuard(ctx context.Context, settings installation.Settings, store *sqlite.Store, clock people.Clock, keys *googleid.Keys, health *server.Health, log *slog.Logger) (*guard.Guard, error) {
+func cloudGuard(ctx context.Context, settings installation.Settings, store *sqlite.Store, clock people.Clock, keys *googleid.Keys, work *cloudusage.Projects, health *server.Health, log *slog.Logger) (*guard.Guard, error) {
 	organisation, err := store.Organisation(ctx)
 	if errors.Is(err, sqlite.ErrOrganisation) {
 		return nil, fmt.Errorf("%w: an earlier build of this beta made the folder, and people cannot sign in with it; make a new installation in another folder with herdsman cloud init", err)
@@ -369,6 +395,13 @@ func cloudGuard(ctx context.Context, settings installation.Settings, store *sqli
 	if err != nil {
 		return nil, err
 	}
+	used, err := figures.New(ctx, figures.Options{
+		Policy: rights, Store: store.Figures(), SignIns: signIns, Measure: rpc.Measure(),
+		Rules: func() *cloudusage.Projects { return work },
+	})
+	if err != nil {
+		return nil, err
+	}
 	status, err := store.Status(ctx)
 	if err != nil {
 		return nil, err
@@ -378,10 +411,10 @@ func cloudGuard(ctx context.Context, settings installation.Settings, store *sqli
 			Installation: status.Installation, Address: settings.Address, Version: cloudVersion(),
 			Issuer: googleid.Issuer, ClientID: settings.ClientID, Domain: settings.Domain,
 		},
-		SignIns: signIns, People: answers, Full: sqlite.ErrFull,
+		SignIns: signIns, People: answers, Figures: used, Full: sqlite.ErrFull,
 		Trouble: func(err error) { log.Error("a call was not answered", "error", kindOf(err)) },
 	})
-	return guard.New(guard.Options{SignIns: signIns, Rights: rights, Log: log}, append(routes, health.Routes()...)...)
+	return guard.New(guard.Options{SignIns: signIns, Rights: rights, Log: log}, append(append(routes, intake.Route(used.Reports, log)), health.Routes()...)...)
 }
 
 // kindOf says what an error is made of. Its text can have parts of a request, so it is not

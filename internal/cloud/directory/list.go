@@ -32,7 +32,7 @@ var question = access.Question{Method: "PeopleService/ListPeople"}
 func (d *Directory) List(ctx context.Context, who people.Subject, size int, after string) (Page, error) {
 	switch {
 	case size < 0:
-		return Page{}, FieldError{"page_size"}
+		return Page{}, FieldError{Field: "page_size"}
 	case size == 0:
 		size = usualPage
 	}
