@@ -23,7 +23,7 @@ const (
 
 const cloudAIToolsHelp = `usage: herdsman cloud ai-tools [--json]
        herdsman cloud ai-tools add <name> --redirect <address> [--redirect <address>]... [--operation <order>] [--json]
-       herdsman cloud ai-tools remove <name|id|id:<id>> [--operation <order>] [--json]
+       herdsman cloud ai-tools remove <name|id> [--operation <order>] [--json]
 
 Lists the AI tools that are registered at the Cloud that you are signed in to,
 and registers or removes one (beta). Only an admin of the Cloud may do this. No
@@ -35,8 +35,8 @@ because of it.
           It has no secret
   remove  ends a tool for everybody, with every access that people gave it. A
           tool that you add again has a new id, and people have to allow it anew.
-          With id:<id> it does not read the list first, so it also works when the
-          disk of the Cloud is full
+          id:<id> always means that id, and needs no list. So it also works when
+          the disk of the Cloud is full
 
 A name has at most 100 bytes and no space at its ends. People see it when the
 tool asks them, and no two tools can have the same.

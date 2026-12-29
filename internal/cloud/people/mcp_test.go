@@ -530,3 +530,57 @@ func TestAGrantAsItStands(t *testing.T) {
 		t.Errorf("it is from before a restore: %+v", g)
 	}
 }
+
+// While an installation is closed after a restore, tools have no way around that either: only
+// the one person who is let in can let a tool in, and only their tools read.
+func TestAClosedInstallationLetsOnlyTheirToolsIn(t *testing.T) {
+	w, _ := world(t)
+	anns, bobs, annsWaits, bobsWaits := w.LetIn("ann"), w.LetIn("bob"), w.Agree(w.InBrowser("ann")), w.Agree(w.InBrowser("bob"))
+	ann, bob := w.InBrowser("ann"), w.InBrowser("bob")
+	restart := func(person string) {
+		t.Helper()
+		o := w.Options()
+		o.OnlyPerson = person
+		s, err := people.New(o)
+		w.OK(err)
+		w.Service = s
+	}
+	counts := func(got people.Tokens) (ok bool) {
+		w.OK(w.Fixture.Store.Read(ctx, func(_ context.Context, v people.View) (err error) {
+			_, ok, err = w.GrantOf(v, w.GrantID(got))
+			return err
+		}))
+		return ok
+	}
+	restart(ann.Person())
+	for what, try := range map[string]func() error{
+		"an access token": func() error { _, err := w.AuthenticateMCP(ctx, bobs.Access, peopletest.Tool.Resource); return err },
+		"a renewal token": func() error {
+			_, err := w.RenewMCP(ctx, bobs.Renewal, peopletest.Tool.Client, peopletest.Tool.Resource)
+			return err
+		},
+		"a code": func() error { _, err := redeem(w, bobsWaits.Secret); return err },
+		"a yes": func() error {
+			_, err := w.Grant(ctx, bob, peopletest.Tool, peopletest.ChallengeOf(peopletest.Verifier), w.Agreed)
+			return err
+		},
+	} {
+		if err := try(); people.ReasonOf(err) != people.Closed || strings.Contains(err.Error(), "closed") {
+			t.Errorf("%s of somebody else: %v", what, err)
+		}
+	}
+	if counts(bobs) || !counts(anns) {
+		t.Error("the wrong grants count")
+	}
+	w.WhoOf(anns)
+	_, err := w.RenewMCP(ctx, anns.Renewal, peopletest.Tool.Client, peopletest.Tool.Resource)
+	w.OK(err)
+	_, err = redeem(w, annsWaits.Secret)
+	w.OK(err)
+	w.WhoOf(w.LetIn("ann"))
+	// Nothing of it was used up by a refusal.
+	restart("")
+	w.WhoOf(bobs)
+	_, err = redeem(w, bobsWaits.Secret)
+	w.OK(err)
+}

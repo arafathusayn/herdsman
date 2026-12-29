@@ -20,6 +20,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/cloud/graph"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
+	"github.com/arafathusayn/herdsman/internal/cloud/people/peopletest"
 	"github.com/arafathusayn/herdsman/internal/cloud/receipt"
 	"github.com/arafathusayn/herdsman/internal/sqlitefile"
 )
@@ -150,6 +151,61 @@ func TestARestoreEndsEverySignIn(t *testing.T) {
 	// She was removed behind the backup. So she is back, and the command says that this can be.
 	if got := w.Who(w.SignIn("ann")).Person(); got != annID {
 		t.Errorf("ann is %s, and was %s", got, annID)
+	}
+}
+
+// A backup has the registered tools and none of their codes and tokens. The restored Cloud is
+// closed, and only the tools of the named admin can come in anew.
+func TestARestoreEndsEveryToolAndLetsOnlyTheAdminsIn(t *testing.T) {
+	b, ctx := openToolbox(t, newOffice(t)), t.Context()
+	tool := b.register(t, "One")
+	first := func(b *toolbox) people.Subject {
+		t.Helper()
+		v := b.Visit("first")
+		v.Proof.Email = peopletest.FirstEmail
+		session, err := b.FinishBrowser(ctx, v.Secret, v.Back)
+		must(t, err)
+		who, err := b.AuthenticateBrowser(ctx, session.Secret)
+		must(t, err)
+		return who
+	}
+	anns, waits := b.letIn(t, "ann", tool), b.agree(t, "ann", tool)
+	firsts, err := b.grants.Agree(ctx, first(b), tool, challenge)
+	must(t, err)
+	site, err := b.s.Status(ctx)
+	must(t, err)
+	made := copyOf(t, b.path, officeOptions(b.Clock))
+	must(t, b.s.Close())
+	path := t.TempDir()
+	_, err = Restore(ctx, path, site.Installation, bytes.NewReader(made), officeOptions(b.Clock))
+	must(t, err)
+
+	o := openOffice(t, path)
+	o.Clock.Add(2 * people.Tolerance) // The epoch is of the restore, and proofs have to be newer.
+	options := o.World.Options()
+	options.OnlyPerson, options.Rights = b.admin.Person(), o.s
+	o.Service, err = people.New(options)
+	must(t, err)
+	b = openToolbox(t, o)
+	for name, err := range map[string]error{
+		"access":          second(o.AuthenticateMCP(ctx, anns.Access, tool.Resource)),
+		"renewal":         second(o.RenewMCP(ctx, anns.Renewal, tool.Client, tool.Resource)),
+		"code":            second(o.Redeem(ctx, waits.Secret, tool, peopletest.Verifier)),
+		"the admin's own": second(o.Redeem(ctx, firsts.Secret, tool, peopletest.Verifier)),
+	} {
+		if !errors.Is(err, people.ErrNotSignedIn) && !errors.Is(err, people.ErrProofRefused) {
+			t.Errorf("from before the restore: %s: %v", name, err)
+		}
+	}
+	v := b.Visit("ann")
+	_, err = b.FinishBrowser(ctx, v.Secret, v.Back)
+	b.Refused(err, people.Closed)
+	code, err := b.grants.Agree(ctx, first(b), tool, challenge) // The tool itself is in the backup.
+	must(t, err)
+	got, err := b.Redeem(ctx, code.Secret, tool, peopletest.Verifier)
+	must(t, err)
+	if who := b.WhoOf(got); who.Person() != b.admin.Person() {
+		t.Errorf("%s reads", who.Person())
 	}
 }
 

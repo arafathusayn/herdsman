@@ -98,7 +98,7 @@ func TestCloudAIToolOrders(t *testing.T) {
 		{"herdsman cloud ai-tools --help", []string{"add", "x", "--redirect", "https://two.example/\xff"}},
 		{"at most 100 bytes", []string{"add", "a\xff", "--redirect", address}},
 		{"no AI tool is called", []string{"remove", "gone"}},
-		{"has no AI tool with this id, or you may not remove it", []string{"remove", "id:gone"}},
+		{"has no AI tool with this id, or you may not remove it", []string{"remove", "id:mcp_client_gone"}},
 		{"this is no id", []string{"remove", "id:two words"}},
 	} {
 		k.give(1, []string{c.says}, c.args...)
