@@ -121,6 +121,9 @@ func HasRoom(path string, size int64, o Options) error {
 	return nil
 }
 
+// dropBackups is replaced by a test that stops the process there.
+var dropBackups = sqlitefile.DropBackups
+
 // withoutSecrets writes the database at from anew to a new file, without the secrets, and
 // removes it. To delete them is not enough: SQLite leaves pieces of deleted rows in pages
 // that it goes on using, also with secure_delete. Only a new file has no trace of them.
@@ -139,7 +142,7 @@ func withoutSecrets(ctx context.Context, from, to string, o Options) error {
 	}
 	// An older database was brought up to date, which leaves a copy from before. It goes first,
 	// because the room was counted for two files and not for three.
-	if err := sqlitefile.DropBackups(from, *o.schema); err != nil {
+	if err := dropBackups(from, *o.schema); err != nil {
 		return err
 	}
 	if err := sqlitefile.Copy(ctx, from, *o.schema, to); err != nil {
@@ -153,6 +156,16 @@ func removeDatabase(path string) (err error) {
 		err = errors.Join(err, gone(os.Remove(path+end)))
 	}
 	return err
+}
+
+// removeOlder removes the database at path, and what is left of the copies from before it was
+// brought up to date. Nobody else has files there.
+func removeOlder(path string, s sqlitefile.Schema) error {
+	copies, err := sqlitefile.BackupFiles(path, s)
+	for _, name := range copies {
+		err = errors.Join(err, gone(os.Remove(name)))
+	}
+	return errors.Join(err, removeDatabase(path))
 }
 
 // intoOneFile brings all that was written into the main file, because whoever takes a copy
@@ -251,10 +264,10 @@ func Restore(ctx context.Context, path, installation string, from io.Reader, o O
 	_, err = newInstallation(ctx, path, func(f folder) (_ string, err error) {
 		// Whoever made the copy may not have known a table for one of secrets.
 		all := unstripped(f.db())
-		// The clean-up of an installation does not know this file, which only a restore makes.
+		// The clean-up of an installation does not know these files, which only a restore makes.
 		defer func() {
 			if err != nil {
-				err = errors.Join(err, removeDatabase(all))
+				err = errors.Join(err, removeOlder(all, *o.schema))
 			}
 		}()
 		if err := writeFile(all, func(w io.Writer) error { _, err := io.Copy(w, untilDone{ctx, from}); return err }); err != nil {

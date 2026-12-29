@@ -6,6 +6,9 @@ import (
 	"strings"
 )
 
+// forwardedFor is the header where each proxy on the way adds an address.
+const forwardedFor = "X-Forwarded-For"
+
 // Caller gives the function that tells callers apart, for a limit of calls and nothing else.
 // It is the address that a request came from.
 //
@@ -15,7 +18,7 @@ import (
 func Caller(behindProxy bool) func(*http.Request) string {
 	return func(r *http.Request) string {
 		if behindProxy {
-			if all := r.Header.Values("X-Forwarded-For"); len(all) > 0 {
+			if all := r.Header.Values(forwardedFor); len(all) > 0 {
 				last := all[len(all)-1]
 				if a, err := netip.ParseAddr(strings.TrimSpace(last[strings.LastIndex(last, ",")+1:])); err == nil {
 					return nameOf(a)

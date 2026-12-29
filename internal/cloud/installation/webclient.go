@@ -12,8 +12,8 @@ import (
 )
 
 const (
-	maxWebClient = 16 << 10
-	maxSecret    = 256
+	maxClientFile = 16 << 10
+	maxSecret     = 256
 )
 
 var (
@@ -42,27 +42,37 @@ func (WebClient) MarshalText() ([]byte, error) { return []byte("web client"), ni
 // WebClient reads the private file of the client that sends a browser back to this address.
 // The secret stays in that file and in the memory of the process.
 func (f Folder) WebClient(path string, s Settings, redirect string) (WebClient, error) {
-	p, err := f.find()
-	if errors.Is(err, os.ErrNotExist) {
-		return WebClient{}, fmt.Errorf("%w: %s", ErrNotMade, f)
-	}
+	text, err := f.clientFile(path, "the web client", ErrWebClient, ErrWebClientInside)
 	if err != nil {
 		return WebClient{}, err
 	}
-	text, err := privatefile.Read(path, maxWebClient)
-	if errors.Is(err, privatefile.ErrTooLong) {
-		return WebClient{}, ErrWebClient
+	return parseWebClient(text, s.ClientID, redirect)
+}
+
+// clientFile reads the private file of a client, which has to lie outside the folder of the
+// installation. tooLong and within are the errors for a file of the wrong kind or place.
+func (f Folder) clientFile(path, name string, tooLong, within error) ([]byte, error) {
+	p, err := f.find()
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("%w: %s", ErrNotMade, f)
 	}
 	if err != nil {
-		return WebClient{}, fmt.Errorf("the web client: %w", err)
+		return nil, err
+	}
+	text, err := privatefile.Read(path, maxClientFile)
+	if errors.Is(err, privatefile.ErrTooLong) {
+		return nil, tooLong
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	switch inside, err := privatefile.Within(path, string(p)); {
 	case err != nil:
-		return WebClient{}, fmt.Errorf("the web client: %w", err)
+		return nil, fmt.Errorf("%s: %w", name, err)
 	case inside:
-		return WebClient{}, ErrWebClientInside
+		return nil, within
 	}
-	return parseWebClient(text, s.ClientID, redirect)
+	return text, nil
 }
 
 // parseWebClient does not look at the addresses of Google in the file. The program has those.

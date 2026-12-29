@@ -412,8 +412,8 @@ again. It starts nothing and installs no service.
   --url <url>
       public address of the Cloud, like https://cloud.example.com
   --client-id <id>
-      your own OAuth client at Google, of the type for desktop apps. Do not give
-      its secret: it is not needed here
+      your own OAuth client at Google, of the type Desktop app. Do not give its
+      secret: it is not needed here
   --domain <domain>
       primary domain of your Google Workspace. Only its accounts can sign in
   --first-admin <email>
@@ -447,8 +447,10 @@ A computer is signed in to one Cloud at a time.
   --url <url>
       the Cloud's address, like https://cloud.example.com
   --client-file <path>
-      the client's file from Google's console, when Google demands the client's
-      secret. Without it you are asked for the secret, and only then
+      the client's file from Google's console. You need it only when Google
+      demands the client's secret and the Cloud does not give it. Its secret, or
+      your answer when it has none, is then used in place of the Cloud's. Without
+      the file you are asked for the secret only when the Cloud gives none
 
 exit codes:
   0  signed in
@@ -714,7 +716,9 @@ take reports and orders, and nothing joins them again.
   --folder <new folder>
       where to make the installation. The folder above it has to be there. Its
       disk needs room for twice the backup and 128 MiB more. If the program is
-      killed, a folder .herdsman-cloud-restore-* stays beside it: remove it
+      killed, a folder .herdsman-cloud-restore-* stays beside it, with the data
+      without encryption. The next restore there names such a folder and
+      removes nothing: do that when no restore uses it
   --admin <email>
       who can sign in while it is closed. It has to be somebody who was an
       admin of the whole Cloud when the backup was made, and still may be one
@@ -762,6 +766,18 @@ reports get a 503, so that the computers keep them. herdsman cloud open ends it.
       end, instead of a file
   --listen <ip:port>
       where to listen (default 127.0.0.1:7881)
+  --terminal-client-file <path>
+      lets people sign in with herdsman cloud login --url <url> alone. Google
+      wants a secret also from a program on a computer, and with this option the
+      Cloud gives it to them. EVERYBODY WHO CAN REACH THIS CLOUD CAN THEN READ
+      THAT SECRET, without a sign-in, and with it a fake program can show people
+      your organisation's real Google page and get in as whoever signs in there.
+      Tell them to sign in at Google only when they started it themselves.
+      The path is that of a private file (chmod 600) outside the folder of the
+      installation: the JSON file that Google's console gives for the client of
+      the type Desktop app whose id the settings have. Use that client for this
+      Cloud alone, with the audience Internal. A file of a web client is refused.
+      Without the option each person needs the file, or types the secret
   --web-client-file <path>
       lets people sign in with a browser too, at /sign-in. Without it the server
       has no page. The path is that of a private file (chmod 600) outside the
@@ -780,7 +796,15 @@ reports get a 503, so that the computers keep them. herdsman cloud open ends it.
       allow an address that is not a loopback one. The server speaks plain
       HTTP, so use this only when a proxy with HTTPS is in front of it and
       nothing else can reach it. With --mcp the proxy has to add the address of
-      the caller to X-Forwarded-For, for the limits of calls
+      the caller to X-Forwarded-For, for the limits of calls. The last address
+      there counts
+  --caller-header <name>
+      takes the address of the caller from this header instead, like X-Real-IP.
+      It is for a proxy that puts another address behind the one of the caller.
+      It matters only with --mcp, and needs --behind-proxy. The proxy has to set
+      the header itself, to one address, and throw away what a caller sends in
+      it. Otherwise each caller chooses who they are. Requests without one
+      address in it share one limit, and the log says so
 
 exit codes:
   0  stopped

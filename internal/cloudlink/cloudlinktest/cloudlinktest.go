@@ -25,7 +25,10 @@ import (
 type Cloud struct {
 	Address string
 	SignInSettings
-	Now func() time.Time
+	// ClientSecret is what whoever names ClientID gets at the beginning of a sign-in. With ""
+	// it is a Cloud that was not given one, or that is older than this.
+	ClientSecret string
+	Now          func() time.Time
 	// Challenged hears of each challenge, with the context of the call. It can be nil.
 	Challenged func(ctx context.Context, challenge string)
 
@@ -34,6 +37,7 @@ type Cloud struct {
 	challenges map[string]bool
 	sessions   []*session
 	calls      []string
+	named      []string
 	down       bool
 	refused    string
 	forgets    string
@@ -97,6 +101,9 @@ func (c *Cloud) Say(code cloud.Code, words string) {
 
 // Calls are the methods that were called, in order.
 func (c *Cloud) Calls() []string { c.mu.Lock(); defer c.mu.Unlock(); return slices.Clone(c.calls) }
+
+// Named are the clients whose secret each sign-in asked for, in order, with "" for none.
+func (c *Cloud) Named() []string { c.mu.Lock(); defer c.mu.Unlock(); return slices.Clone(c.named) }
 
 // Open lists who has a session that has not ended, in the order of their sign-ins.
 func (c *Cloud) Open() (emails []string) {
@@ -204,7 +211,7 @@ func (c *Cloud) Describe(context.Context, *cloudv1beta1.DescribeRequest) (*cloud
 }
 
 // BeginSignIn implements SessionService.
-func (c *Cloud) BeginSignIn(ctx context.Context, _ *cloudv1beta1.BeginSignInRequest) (*cloudv1beta1.BeginSignInResponse, error) {
+func (c *Cloud) BeginSignIn(ctx context.Context, req *cloudv1beta1.BeginSignInRequest) (*cloudv1beta1.BeginSignInResponse, error) {
 	challenge := c.secret()
 	if c.challenges == nil {
 		c.challenges = map[string]bool{}
@@ -213,7 +220,11 @@ func (c *Cloud) BeginSignIn(ctx context.Context, _ *cloudv1beta1.BeginSignInRequ
 	if c.Challenged != nil {
 		c.Challenged(ctx, challenge)
 	}
-	return &cloudv1beta1.BeginSignInResponse{Challenge: challenge}, nil
+	res := &cloudv1beta1.BeginSignInResponse{Challenge: challenge}
+	if c.named = append(c.named, req.GetDesktopClientId()); req.GetDesktopClientId() == c.ClientID {
+		res.ClientSecret = c.ClientSecret
+	}
+	return res, nil
 }
 
 type claims struct {

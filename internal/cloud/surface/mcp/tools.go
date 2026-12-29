@@ -5,8 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"math"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/decision"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
@@ -133,11 +134,10 @@ func page(raw json.RawMessage) (size int, mark, why string) {
 	for name, value := range all {
 		switch name {
 		case pageSize:
-			var number float64 // 1.0 is a whole number in JSON too.
-			if json.Unmarshal(value, &number) != nil || number < 1 || number > mostRows || number != math.Trunc(number) {
+			var ok bool
+			if size, ok = rowCount(string(value)); !ok {
 				return 0, "", pageSize + " has to be a whole number from 1 to 500."
 			}
-			size = int(number)
 		case pageToken:
 			var ok bool
 			if mark, ok = text(value); !ok || mark == "" {
@@ -148,6 +148,41 @@ func page(raw json.RawMessage) (size int, mark, why string) {
 		}
 	}
 	return size, mark, ""
+}
+
+// rowCount reads a value of JSON that is a whole number from 1 to mostRows. 50, 50.0 and 5e1
+// are the same number there. It looks at the digits, because a float64 rounds
+// 500.00000000000001 to 500. A long text costs no more than to read it once.
+func rowCount(value string) (int, bool) {
+	if value[0] < '0' || value[0] > '9' { // A sign, a text or a word.
+		return 0, false
+	}
+	number, exponent := value, ""
+	if at := strings.IndexAny(value, "eE"); at >= 0 {
+		number, exponent = value[:at], value[at+1:]
+	}
+	whole, fraction, _ := strings.Cut(number, ".")
+	digits := strings.TrimRight(whole+fraction, "0")
+	// The number is digits, with so many zeros behind them.
+	zeros := len(whole) - len(digits) + power(exponent, len(value)+3)
+	digits = strings.TrimLeft(digits, "0")
+	if digits == "" || zeros < 0 || len(digits)+zeros > 3 {
+		return 0, false
+	}
+	n, err := strconv.Atoi(digits + strings.Repeat("0", zeros))
+	return n, err == nil && n <= mostRows
+}
+
+// power reads the exponent of a number. One beyond most counts as most, so that it fits.
+func power(exponent string, most int) (n int) {
+	digits := strings.TrimLeft(exponent, "+-")
+	for _, d := range digits {
+		n = min(most, 10*n+int(d-'0'))
+	}
+	if strings.HasPrefix(exponent, "-") {
+		return -n
+	}
+	return n
 }
 
 func said(text string) []map[string]any { return []map[string]any{{"type": "text", "text": text}} }

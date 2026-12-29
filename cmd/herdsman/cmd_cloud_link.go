@@ -53,8 +53,10 @@ A computer is signed in to one Cloud at a time.
   --url <url>
       the Cloud's address, like https://cloud.example.com
   --client-file <path>
-      the client's file from Google's console, when Google demands the client's
-      secret. Without it you are asked for the secret, and only then
+      the client's file from Google's console. You need it only when Google
+      demands the client's secret and the Cloud does not give it. Its secret, or
+      your answer when it has none, is then used in place of the Cloud's. Without
+      the file you are asked for the secret only when the Cloud gives none
 
 exit codes:
   0  signed in

@@ -105,6 +105,9 @@ func TestThePagesOfAList(t *testing.T) {
 		"a size without end":  {c, `{"page_size":1e999}`, "from 1 to 500"},
 		"a null as a size":    {c, `{"page_size":null}`, "from 1 to 500"},
 		"a size as a text":    {c, `{"page_size":"1"}`, "from 1 to 500"},
+		"a bit more than one": {c, `{"page_size":1.0000000000000001}`, "from 1 to 500"},
+		"a bit too many":      {c, `{"page_size":500.00000000000001}`, "from 1 to 500"},
+		"no number of JSON":   {c, `{"page_size":true}`, "from 1 to 500"},
 		"another argument":    {c, `{"person":"p"}`, "The only arguments are"},
 		"in other letters":    {c, `{"Page_Size":1}`, "The only arguments are"},
 		"one of them twice":   {c, `{"page_size":1,"page_size":2}`, "have to be an object"},
@@ -116,7 +119,7 @@ func TestThePagesOfAList(t *testing.T) {
 			t.Errorf("%s: %d %s", name, got.status, got.body)
 		}
 	}
-	for size, want := range map[string]int{"500": 3, "1.0": 1, "2.0e0": 2, "5e2": 3} { // All of them are whole numbers in JSON.
+	for size, want := range map[string]int{"500": 3, "1.0": 1, "2.0e0": 2, "5e2": 3, "0.01e2": 1, "20e-1": 2} { // All of them are whole numbers in JSON.
 		if got, _ := c.rows("list_projects", `{"page_size":`+size+`}`); len(got) != want {
 			t.Error(size, got)
 		}

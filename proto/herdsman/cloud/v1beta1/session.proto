@@ -8,7 +8,9 @@ option go_package = "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1;cloudv1b
 // a challenge and a renewal token work once, which does the same, and the answer to a
 // repeat would have to be stored although it holds tokens.
 service SessionService {
-  // BeginSignIn gives a challenge for one sign-in. It ends after 5 minutes.
+  // BeginSignIn gives a challenge for one sign-in. It ends after 5 minutes. It also gives
+  // the secret of the client for programs on a computer, when it is asked for that and the
+  // server has it.
   rpc BeginSignIn(BeginSignInRequest) returns (BeginSignInResponse);
   // Exchange takes the provider's ID token for a session. The token must have been
   // fetched for this challenge and this Cloud: its nonce is the SHA-256 of these three
@@ -28,10 +30,23 @@ service SessionService {
   rpc WhoAmI(WhoAmIRequest) returns (WhoAmIResponse);
 }
 
-message BeginSignInRequest {}
+message BeginSignInRequest {
+  // Asks for client_secret too, by naming the client that it has to belong to: the
+  // client_id of SignInSettings. Leave it empty when you do not need the secret.
+  string desktop_client_id = 1;
+}
 
 message BeginSignInResponse {
   string challenge = 1 [debug_redact = true];
+  // The secret of the client that desktop_client_id names, for a provider that demands one
+  // also from a program on a computer. It is empty when nobody asked for it, when the
+  // request names another client, and when the server was not given it.
+  //
+  // EVERYBODY WHO CAN REACH THE SERVER CAN GET IT, without a sign-in. It is only ever the
+  // secret of the Desktop client, and never that of the client for browsers. It proves
+  // nothing about whoever has it. A fake program can use it to show people the
+  // organisation's own page of the provider, so a server gives it only when its owner says so.
+  string client_secret = 2 [debug_redact = true];
 }
 
 message ExchangeRequest {
