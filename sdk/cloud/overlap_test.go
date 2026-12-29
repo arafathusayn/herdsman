@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -185,7 +186,7 @@ func (c *town) answer(w http.ResponseWriter, req *http.Request, call string) {
 		}
 		handle(w, req, func(in *cloudv1beta1.CreateProjectRequest) (*cloudv1beta1.CreateProjectResponse, error) {
 			c.projects = append(c.projects, person+" made "+in.GetName())
-			return &cloudv1beta1.CreateProjectResponse{}, nil
+			return &cloudv1beta1.CreateProjectResponse{Project: &cloudv1beta1.Project{Id: "p1", Name: "n"}, Change: &cloudv1beta1.Change{}}, nil
 		})
 	default:
 		err = errors.New("no such call")
@@ -559,7 +560,8 @@ func TestABodyGoesOutAsAWhole(t *testing.T) {
 			if rest, err := io.ReadAll(req.Body); err != nil || len(rest) == 0 {
 				w.Errorf("%q, %v", rest, err)
 			}
-			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {rpc.ContentTypeProto}}, Body: http.NoBody}, nil
+			whole, _ := proto.Marshal(&cloudv1beta1.CreateProjectResponse{Project: &cloudv1beta1.Project{Id: "p1", Name: "n"}, Change: &cloudv1beta1.Change{}})
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {rpc.ContentTypeProto}}, Body: io.NopCloser(bytes.NewReader(whole))}, nil
 		}))
 		if _, err := w.client.Projects.CreateProject(w.Context(), &cloudv1beta1.CreateProjectRequest{OperationId: "x"}); err != nil {
 			w.Error(err)

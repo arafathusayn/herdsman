@@ -30,12 +30,12 @@ func readTable(t *testing.T) table {
 		f := strings.Fields(line)
 		switch {
 		case len(f) == 10 && f[0] == "action":
-			out.cells[f[1]] = map[string]string{"admin": f[4], "lead": f[5], "member": f[6], "owner": f[7], "channels": f[8]}
+			out.cells[f[1]] = map[string]string{"kind": f[2], "admin": f[4], "lead": f[5], "member": f[6], "owner": f[7], "channels": f[8]}
 		case len(f) == 4 && f[0] == "forbid" && f[2] == "last-platform-admin":
 			out.lastAdmin = strings.Split(f[3], ",")
 		}
 	}
-	if len(out.cells) < 30 || len(out.lastAdmin) == 0 {
+	if len(out.cells) < 30 || out.cells["person.read"]["kind"] != "read" || out.cells["usage.send"]["kind"] != "write" || len(out.lastAdmin) == 0 {
 		t.Fatalf("the table was not read: %d actions, %v", len(out.cells), out.lastAdmin)
 	}
 	return out
@@ -79,6 +79,9 @@ func TestEveryRouteIsHeldAgainstTheTable(t *testing.T) {
 		tested = append(tested, "PeopleService/"+method)
 	}
 	tested = append(tested, "PeopleService/ListPeople", "SessionService/WhoAmI")
+	for method := range projectCalls {
+		tested = append(tested, "ProjectService/"+method)
+	}
 	tested = append(tested, "UsageService/ListPeopleUsage", "UsageService/ListProjectUsage", "UsageService/SendProjectRecords")
 	tested = append(tested, open...)
 	want := map[string]string{}
@@ -124,7 +127,7 @@ func TestACallWithoutAPerson(t *testing.T) {
 		for _, authorization := range []string{"", "Bearer wrong", "Bearer " + s.tokens["admin"].Renewal, "Basic " + s.tokens["admin"].Access} {
 			res := post(name, authorization)
 			switch {
-			case !served && res.StatusCode != http.StatusNotFound:
+			case !served && res.StatusCode != http.StatusNotImplemented:
 				t.Errorf("%s is not served and answers %d", name, res.StatusCode)
 			case served && len(actions) > 0 && (res.StatusCode != http.StatusUnauthorized || res.Header.Get("WWW-Authenticate") != "Bearer" || res.Header.Get("Content-Type") != "application/json"):
 				t.Errorf("%s with %.10q: %d %v", name, authorization, res.StatusCode, res.Header)

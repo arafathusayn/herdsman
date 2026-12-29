@@ -31,7 +31,7 @@ var Actions = map[string][]string{
 	"ProjectService/CreateProject":       {"project.create"},
 	"ProjectService/RenameProject":       {"project.change"},
 	"ProjectService/ListProjects":        {"project.read"},
-	"ProjectService/ListMembers":         {"member.read"},
+	"ProjectService/ListMembers":         {"member.read", "person.read"},
 	"ProjectService/AddMember":           {"member.add"},
 	"ProjectService/RemoveMember":        {"member.remove"},
 	"ProjectService/AppointProjectAdmin": {"project_admin.appoint"},
@@ -41,7 +41,7 @@ var Actions = map[string][]string{
 	"ProjectService/RemoveRepository":    {"repository.remove"},
 	// Only of projects that the caller is a member of. The right alone lets a Platform
 	// Admin see more than that.
-	"ProjectService/ListMyRepositories": {"repository.read"},
+	"ProjectService/ListMyRepositories": {"repository.read", "project.read"},
 
 	// The rights give the first millisecond that a Project Admin may see. The filter of the
 	// usage rules and ProjectTotal.since_ms want the one before it: the start of the term.

@@ -224,7 +224,7 @@ var verbKeychain = secrets.System()
 var rawOutputVerbs = map[string]bool{"doctor": true, "daemon": true, "cloud": true}
 
 func rawOutput(args []string) bool {
-	if args[0] == "cloud" && len(args) > 1 && cloudLinkVerbs[args[1]] != "" {
+	if args[0] == "cloud" && len(args) > 1 && (cloudLinkVerbs[args[1]] != "" || cloudThings[args[1]].run != nil) {
 		return false
 	}
 	return rawOutputVerbs[args[0]]

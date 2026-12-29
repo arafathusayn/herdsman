@@ -575,7 +575,15 @@ type CloudLink struct {
 	SessionEndsAtMs int64 `protobuf:"varint,4,opt,name=session_ends_at_ms,json=sessionEndsAtMs,proto3" json:"session_ends_at_ms,omitempty"`
 	// Why the Cloud could not be asked, in the daemon's own words. Then the rest is what the
 	// daemon knows. When nobody is signed in, it says that a sign-out is not finished.
-	Unconfirmed   string `protobuf:"bytes,5,opt,name=unconfirmed,proto3" json:"unconfirmed,omitempty"`
+	Unconfirmed string `protobuf:"bytes,5,opt,name=unconfirmed,proto3" json:"unconfirmed,omitempty"`
+	// The Cloud's id of the person. It stays when their email changes, so only this tells
+	// whether two are the same. It is empty when nobody signed in.
+	PersonId string `protobuf:"bytes,6,opt,name=person_id,json=personId,proto3" json:"person_id,omitempty"`
+	// Stands for the Cloud, the person and this computer together. An operation_id belongs to
+	// these three, so whoever gives an order again compares it first. It is the same after
+	// another sign-in of the same person here, and tells none of the three. It is empty when
+	// nobody signed in.
+	OrdersOf      string `protobuf:"bytes,7,opt,name=orders_of,json=ordersOf,proto3" json:"orders_of,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -645,6 +653,20 @@ func (x *CloudLink) GetUnconfirmed() string {
 	return ""
 }
 
+func (x *CloudLink) GetPersonId() string {
+	if x != nil {
+		return x.PersonId
+	}
+	return ""
+}
+
+func (x *CloudLink) GetOrdersOf() string {
+	if x != nil {
+		return x.OrdersOf
+	}
+	return ""
+}
+
 var File_herdsman_daemon_v1beta1_cloud_link_proto protoreflect.FileDescriptor
 
 const file_herdsman_daemon_v1beta1_cloud_link_proto_rawDesc = "" +
@@ -676,13 +698,15 @@ const file_herdsman_daemon_v1beta1_cloud_link_proto_rawDesc = "" +
 	"unfinished\x18\x02 \x01(\tR\n" +
 	"unfinished\x12\x1d\n" +
 	"\n" +
-	"still_kept\x18\x03 \x01(\bR\tstillKept\"\xce\x01\n" +
+	"still_kept\x18\x03 \x01(\bR\tstillKept\"\x88\x02\n" +
 	"\tCloudLink\x12=\n" +
 	"\x05state\x18\x01 \x01(\x0e2'.herdsman.daemon.v1beta1.CloudLinkStateR\x05state\x12\x18\n" +
 	"\aaddress\x18\x02 \x01(\tR\aaddress\x12\x19\n" +
 	"\x05email\x18\x03 \x01(\tB\x03\x80\x01\x01R\x05email\x12+\n" +
 	"\x12session_ends_at_ms\x18\x04 \x01(\x03R\x0fsessionEndsAtMs\x12 \n" +
-	"\vunconfirmed\x18\x05 \x01(\tR\vunconfirmed*\x8f\x01\n" +
+	"\vunconfirmed\x18\x05 \x01(\tR\vunconfirmed\x12\x1b\n" +
+	"\tperson_id\x18\x06 \x01(\tR\bpersonId\x12\x1b\n" +
+	"\torders_of\x18\a \x01(\tR\bordersOf*\x8f\x01\n" +
 	"\x0eCloudLinkState\x12 \n" +
 	"\x1cCLOUD_LINK_STATE_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bCLOUD_LINK_STATE_SIGNED_OUT\x10\x01\x12\x1e\n" +

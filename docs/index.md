@@ -6,6 +6,7 @@ herdsman runs a team of coding agents, on herdr-core or in the Herdr TUI. Start 
 
 - [Commands](commands/index.md): one page per command, with its usage and exit codes.
 - [Configuration](config.md): every section and key of the configuration file.
+- [Herdsman Cloud](cloud.md): a server for one organisation. How to set it up, sign in, and look after people and projects. A beta.
 - [A server for usage reports](usage-collector.md): how an organisation receives them, with an example that was tested.
 - [SDK](sdk.md): talking to the daemon from Go or TypeScript, and reading the contracts.
 - [Plugins](plugins.md): the contract and the Go package for them. herdsman does not run plugins.

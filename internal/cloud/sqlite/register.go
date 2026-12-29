@@ -54,6 +54,8 @@ var register = []table{
 	{name: "usage_seen", person: "person", kept: []string{"report", "at"}},
 	{name: "usage_entry", person: "person", kept: append([]string{"number", "installation", "session", "run", "service", "model", "day", "project", "membership", "repository", "link",
 		"account", "clock", "server_at", "took_ms", "first_at", "last_at", "set_aside"}, tally...)},
+	{name: "project_name", kept: []string{"project", "name"}, node: "project", definition: []string{"project", "name"}},
+	{name: "repository_address", kept: []string{"repository", "address"}, node: "repository", definition: []string{"repository", "address"}},
 	{name: "usage_room", person: "person", kept: []string{"bytes"}},
 	{name: "clock_run", kept: []string{"name", "boot", "wall_at", "elapsed_ms", "end_at"}},
 }

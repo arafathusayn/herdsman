@@ -110,6 +110,18 @@ export interface CloudLink {
    * daemon knows. When nobody is signed in, it says that a sign-out is not finished.
    */
   unconfirmed?: string;
+  /**
+   * The Cloud's id of the person. It stays when their email changes, so only this tells
+   * whether two are the same. It is empty when nobody signed in.
+   */
+  personId?: string;
+  /**
+   * Stands for the Cloud, the person and this computer together. An operation_id belongs to
+   * these three, so whoever gives an order again compares it first. It is the same after
+   * another sign-in of the same person here, and tells none of the three. It is empty when
+   * nobody signed in.
+   */
+  ordersOf?: string;
 }
 
 /**
@@ -159,7 +171,9 @@ export const CloudLinkService = {
       signature: undefined as unknown as (request: CancelLoginRequest) => CancelLoginResponse,
     },
     /**
-     * WhoAmI says who is signed in, where, and until when. It asks the Cloud.
+     * WhoAmI says who is signed in, where, and until when. It asks the Cloud. Its answer has
+     * the header Herdsman-Cloud-Sign-In as those of the Cloud's own services have it, and a
+     * call with the name of another sign-in is refused.
      */
     whoAmI: {
       path: "/rpc/herdsman.daemon.v1beta1.CloudLinkService/WhoAmI",

@@ -208,7 +208,7 @@ func TestTheRealProgramTakesReportsOfRC1(t *testing.T) {
 	folder, listen := filepath.Join(t.TempDir(), "cloud"), freePort(t)
 	address, where := "http://"+listen, cloudOptions(folder, key)
 	args := append(append([]string{"cloud", "init"}, where...), cloudSettings...)
-	if out, err := exec.Command(program, append(args, "--address", address)...).CombinedOutput(); err != nil {
+	if out, err := exec.Command(program, append(args, "--url", address)...).CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	run := startCloud(t, program, append(where, "--listen", listen)...)

@@ -45,6 +45,9 @@ const (
 	Closed Code = "closed"
 	// Unavailable is a trouble that can pass. Nothing was done.
 	Unavailable Code = "unavailable"
+	// Unimplemented means that this Cloud does not have the call. It can be an older one, or
+	// have that part switched off. Nothing was done.
+	Unimplemented Code = "unimplemented"
 )
 
 // binding is the code of the RPC binding that a failure goes out with.
@@ -63,6 +66,7 @@ var binding = map[Code]rpc.Code{
 	Full:              rpc.Unavailable,
 	Closed:            rpc.Unavailable,
 	Unavailable:       rpc.Unavailable,
+	Unimplemented:     rpc.Unimplemented,
 }
 
 // Codes gives every code, for a server or a test that has to know them all.

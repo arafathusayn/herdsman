@@ -55,7 +55,7 @@ func TestTheRoutesOfTheCloud(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, err := cloudGuard(t.Context(), settings, store, people.StartTime(clock), googleid.NewKeys(nil, clock.Now), work, server.NewHealth(nil, log), log)
+	g, _, err := cloudGuard(t.Context(), settings, store, people.StartTime(clock), googleid.NewKeys(nil, clock.Now), work, server.NewHealth(nil, log), log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,6 +79,19 @@ func TestTheRoutesOfTheCloud(t *testing.T) {
 
 		call + "PeopleService/GrantPlatformAdmin":  "signed in: platform_admin.grant",
 		call + "PeopleService/RevokePlatformAdmin": "signed in: platform_admin.revoke",
+
+		call + "ProjectService/CreateProject":       "signed in: project.create",
+		call + "ProjectService/RenameProject":       "signed in: project.change",
+		call + "ProjectService/ListProjects":        "signed in: project.read",
+		call + "ProjectService/ListMembers":         "signed in: member.read, person.read",
+		call + "ProjectService/AddMember":           "signed in: member.add",
+		call + "ProjectService/RemoveMember":        "signed in: member.remove",
+		call + "ProjectService/AppointProjectAdmin": "signed in: project_admin.appoint",
+		call + "ProjectService/DismissProjectAdmin": "signed in: project_admin.remove",
+		call + "ProjectService/ListRepositories":    "signed in: repository.read",
+		call + "ProjectService/AddRepository":       "signed in: repository.add",
+		call + "ProjectService/RemoveRepository":    "signed in: repository.remove",
+		call + "ProjectService/ListMyRepositories":  "signed in: repository.read, project.read",
 
 		"POST /v1/logs":                          "usage: usage.send",
 		call + "UsageService/ListPeopleUsage":    "signed in: usage.read, usage.total",
@@ -155,7 +168,7 @@ func TestACorrectionWhileTheCloudStarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock.Correct(75 * time.Second)
-	g, err := cloudGuard(t.Context(), settings, store, now, googleid.NewKeys(nil, now.Now), work, server.NewHealth(nil, log), log)
+	g, _, err := cloudGuard(t.Context(), settings, store, now, googleid.NewKeys(nil, now.Now), work, server.NewHealth(nil, log), log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,11 +192,11 @@ func TestACorrectionWhileTheCloudStarts(t *testing.T) {
 func TestAComputerThatDoesNotNameItsBoots(t *testing.T) {
 	clock, folder := new(peopletest.Clock), t.TempDir()
 	clock.Correct(time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC).Sub(clock.Now()))
-	run := ""
+	run, none := "", func() (string, error) { return "a name that is none", errors.New("not a name") }
 	for _, boot := range []func() (string, error){
 		sys.BootName,
 		func() (string, error) { return "", errors.New("not allowed") },
-		func() (string, error) { return "a name that is none", errors.New("not a name") },
+		none, none, // The same one twice is no name either.
 	} {
 		store, work := startedCloud(t, folder, clock, boot)
 		clock.Add(time.Second)
@@ -225,7 +238,7 @@ func TestAnInstallationWithoutAnOrganisation(t *testing.T) {
 	defer store.Close()
 	settings := installation.Settings{Address: "https://cloud.example.org", ClientID: "1-a.apps.googleusercontent.com", Domain: "example.org"}
 	log := slog.New(slog.DiscardHandler)
-	_, err = cloudGuard(t.Context(), settings, store, people.StartTime(clock), googleid.NewKeys(nil, clock.Now), nil, server.NewHealth(nil, log), log)
+	_, _, err = cloudGuard(t.Context(), settings, store, people.StartTime(clock), googleid.NewKeys(nil, clock.Now), nil, server.NewHealth(nil, log), log)
 	if err == nil || !strings.Contains(err.Error(), "make a new installation in another folder with herdsman cloud init") {
 		t.Error(err)
 	}
@@ -235,7 +248,7 @@ func cloudOptions(folder, key string) []string {
 	return []string{"--folder", folder, "--receipt-key-file", key}
 }
 
-var cloudSettings = []string{"--address", "https://cloud.example.org", "--client-id", "1-a.apps.googleusercontent.com", "--domain", "example.org", "--first-admin", "ada@example.org"}
+var cloudSettings = []string{"--url", "https://cloud.example.org", "--client-id", "1-a.apps.googleusercontent.com", "--domain", "example.org", "--first-admin", "ada@example.org"}
 
 func receiptKey(t *testing.T) (path, text string) {
 	t.Helper()
@@ -265,7 +278,7 @@ func TestCloudRefusesABadCall(t *testing.T) {
 		"two keys":         {append([]string{"serve", "--receipt-key-fd", "3"}, whole...), "one of --receipt-key-file and --receipt-key-fd"},
 		"the key itself":   {[]string{"serve", "--folder", folder, "--receipt-key", "hunter2"}, "unknown or incomplete options"},
 		"a word too much":  {append(append([]string{"serve"}, whole...), "hunter2"), "unknown or incomplete options"},
-		"missing settings": {append([]string{"init", "--domain", "example.org"}, whole...), "missing: --address, --client-id, --first-admin"},
+		"missing settings": {append([]string{"init", "--domain", "example.org"}, whole...), "missing: --url, --client-id, --first-admin"},
 		"a secret client":  {append(append(append([]string{"init"}, whole...), cloudSettings...), "--client-id", "hunter2"), "the client id is the one from Google"},
 	} {
 		out, errOut, code := call(t, append([]string{"cloud"}, c.args...)...)
@@ -333,7 +346,12 @@ func startCloud(t *testing.T, program string, args ...string) cloudRun {
 
 func (r cloudRun) get(t *testing.T, path string) (int, string) {
 	t.Helper()
-	q, err := http.NewRequest("GET", r.url+path, nil)
+	return r.ask(t, "GET", path)
+}
+
+func (r cloudRun) ask(t *testing.T, method, path string) (int, string) {
+	t.Helper()
+	q, err := http.NewRequest(method, r.url+path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -434,6 +452,15 @@ func TestTheRealProgramServesAnInstallation(t *testing.T) {
 		for _, path := range []string{"/", "/find-me", "/rpc/herdsman.daemon.v1.WorktreeService/List"} {
 			if code, _ := r.get(t, path); code != 404 {
 				t.Errorf("%s: %d", path, code)
+			}
+		}
+		if code, body := r.ask(t, "POST", "/rpc/herdsman.cloud.v1beta1.KiteService/Fly"); code != 501 || !strings.Contains(body, "unimplemented") {
+			t.Errorf("a call that is not there: %d %q", code, body)
+		}
+		// The paths of the exporters are no calls, whether the Cloud has them or not.
+		for path, want := range map[string]int{"/v1/logs": 401, "/v1/metrics": 404, "/v1/traces": 404, "/v1/logs/x": 404} {
+			if code, body := r.ask(t, "POST", path); code != want || strings.Contains(body, "unimplemented") || strings.Contains(body, "{") {
+				t.Errorf("%s: %d %q", path, code, body)
 			}
 		}
 		if err := r.Process.Signal(signal); err != nil {

@@ -28,24 +28,6 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const (
-	orchard = "project_orchard"
-	meadow  = "project_meadow"
-	desert  = "project_desert" // which does not exist
-)
-
-// farm is the full site with a repository in each project, by their projects.
-func farm(t *testing.T) (*site, map[string]string) {
-	t.Helper()
-	s, repositories := full(t), map[string]string{orchard: "repository_orchard", meadow: "repository_meadow"}
-	for project, repository := range repositories {
-		s.thing("repository", repository)
-		s.order("link.add", "includes", project, repository)
-	}
-	s.Clock.Add(time.Second)
-	return s, repositories
-}
-
 // linked gives the first link that holds now, of one kind and from one thing. An empty to is
 // for any other end.
 func (s *site) linked(kind, from, to string) (out ontology.Link) {
@@ -688,6 +670,13 @@ func TestAReportIsKeptOnlyByTheRights(t *testing.T) {
 	}
 	if n := len(s.audit()); n != changes {
 		t.Errorf("%d entries for somebody who is not signed in", n-changes)
+	}
+	// The no comes before the write begins, and not only at its end.
+	if err := s.figures.Reports(who["member"]).WriteReports(t.Context(), func(usage.ReportTx) error {
+		t.Error("the write begins for somebody whose access ended")
+		return nil
+	}); people.ReasonOf(err) != people.AccessEnded {
+		t.Errorf("a write after the end: %v", err)
 	}
 	// Whose access ended has rights again with the next sign-in, and a removed one has none.
 	if err := report(trusting, who["member"]); err != nil || kept("member") != 2 {

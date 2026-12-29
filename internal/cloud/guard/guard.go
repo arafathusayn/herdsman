@@ -52,14 +52,21 @@ type Guard struct {
 	who    SignIns
 	rights Rights
 	log    *slog.Logger
+	// missing answers a request that has no route.
+	missing Missing
 }
 
+// Missing answers a request for a path that a surface knows the form of, and that has no
+// route. It says false for any other one. The path is as it came, in whatever spelling.
+type Missing func(w http.ResponseWriter, method, path string) bool
+
 // Options is what a Guard needs. SignIns and Rights may be missing while every route is
-// open.
+// open. Without Missing, whatever has no route gets a line of text.
 type Options struct {
 	SignIns SignIns
 	Rights  Rights
 	Log     *slog.Logger
+	Missing Missing
 }
 
 // New makes a Guard for these routes, or says which one cannot be served.
@@ -67,7 +74,7 @@ func New(o Options, routes ...Route) (*Guard, error) {
 	if o.Log == nil {
 		return nil, errors.New("guard: a log is needed")
 	}
-	g := &Guard{routes: map[string]Route{}, who: o.SignIns, rights: o.Rights, log: o.Log}
+	g := &Guard{routes: map[string]Route{}, who: o.SignIns, rights: o.Rights, log: o.Log, missing: o.Missing}
 	for _, r := range routes {
 		if err := errors.Join(r.check(), r.Rule.check(o)); err != nil {
 			return nil, fmt.Errorf("guard: route %q: %w", r.name(), err)

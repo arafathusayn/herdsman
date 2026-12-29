@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,6 +39,7 @@ type cloudDesk struct {
 	keychain *oidctest.Keychain
 	socket   string
 	secret   string
+	server   *httptest.Server // where the Cloud listens
 }
 
 func newCloudDesk(t *testing.T) *cloudDesk {
@@ -54,7 +57,7 @@ func newCloudDesk(t *testing.T) *cloudDesk {
 	k.cloud = &cloudlinktest.Cloud{Now: time.Now, SignInSettings: cloudlinktest.SignInSettings{Issuer: k.google.URL, ClientID: "herdsman", Domain: "example.org"}}
 	server := httptest.NewServer(k.cloud)
 	t.Cleanup(server.Close)
-	k.cloud.Address = server.URL
+	k.server, k.cloud.Address = server, server.URL
 	d := daemon.New(daemon.Config{Home: home, PrivateHome: private, Version: daemonVersion(), Secrets: k.keychain, CloudIssuer: k.google.URL,
 		HerdrSocket: filepath.Join(base, "no-herdr.sock"), Procs: func() ([]daemon.Proc, error) { return nil, nil },
 		Core: daemon.CoreConfig{Socket: filepath.Join(base, "no-core.sock"), App: noApp{}, AppHome: filepath.Join(base, "app"),
@@ -117,16 +120,16 @@ func TestCloudLoginWhoamiLogout(t *testing.T) {
 	k.want(0, []string{"Nobody was signed in to a Cloud."}, "logout")
 	k.google.Demand("PLANTED")
 	k.secret = "PLANTED"
-	k.want(0, []string{"Signed in to " + at + " as ann@example.org until "}, "login", "--address", at)
+	k.want(0, []string{"Signed in to " + at + " as ann@example.org until "}, "login", "--url", at)
 	k.want(0, []string{"Signed in to " + at + " as ann@example.org until "}, "whoami")
 
 	k.google.Be("bob@example.org", "example.org")
-	if out := k.want(1, []string{"somebody else is signed in", "herdsman cloud logout"}, "login", "--address", at); strings.Contains(out, "ann@") {
+	if out := k.want(1, []string{"somebody else is signed in", "herdsman cloud logout"}, "login", "--url", at); strings.Contains(out, "ann@") {
 		t.Errorf("it says who: %s", out)
 	}
 	k.want(0, []string{"ann@example.org"}, "whoami")
 	k.want(0, []string{"Signed out of " + at}, "logout")
-	k.want(0, []string{"as bob@example.org"}, "login", "--address", at)
+	k.want(0, []string{"as bob@example.org"}, "login", "--url", at)
 
 	var got map[string]string
 	if err := json.Unmarshal([]byte(k.want(0, nil, "whoami", "--json")), &got); err != nil {
@@ -155,26 +158,26 @@ func TestCloudLoginTakesTheSecretFromTheClientsFile(t *testing.T) {
 		}
 	}
 	write("another", `,"client_secret":"PLANTED"`)
-	k.want(1, []string{"another client"}, "login", "--address", k.cloud.Address, "--client-file", file)
+	k.want(1, []string{"another client"}, "login", "--url", k.cloud.Address, "--client-file", file)
 	write("herdsman", `,"client_secret":"PLANTED"`)
-	k.want(0, []string{"as ann@example.org"}, "login", "--address", k.cloud.Address, "--client-file", file)
+	k.want(0, []string{"as ann@example.org"}, "login", "--url", k.cloud.Address, "--client-file", file)
 	// A file without one is no answer, so the person is asked.
 	write("herdsman", "")
 	k.secret = "PLANTED"
-	k.want(0, []string{"as ann@example.org"}, "login", "--address", k.cloud.Address, "--client-file", file)
+	k.want(0, []string{"as ann@example.org"}, "login", "--url", k.cloud.Address, "--client-file", file)
 	k.secret = ""
-	k.want(1, []string{"demands the client's secret"}, "login", "--address", k.cloud.Address, "--client-file", file)
+	k.want(1, []string{"demands the client's secret"}, "login", "--url", k.cloud.Address, "--client-file", file)
 }
 
 func TestCloudLogoutWithoutTheCloud(t *testing.T) {
 	k := newCloudDesk(t)
 	at := k.cloud.Address
-	k.want(0, nil, "login", "--address", at)
+	k.want(0, nil, "login", "--url", at)
 	k.cloud.Forget("SignOut")
 	k.want(0, []string{"Signed out of " + at, "not everything is done yet, and the daemon tries again: the Cloud does not work at the moment"}, "logout")
 	k.want(1, []string{"Nobody is signed in to a Cloud.", "At " + at + ": the sign-out is not finished"}, "whoami")
 	k.google.Be("bob@example.org", "example.org")
-	k.want(1, []string{"a sign-out at " + at + " is not finished", "herdsman cloud logout"}, "login", "--address", at)
+	k.want(1, []string{"a sign-out at " + at + " is not finished", "herdsman cloud logout"}, "login", "--url", at)
 	k.cloud.Forget("")
 	k.want(0, []string{"Signed out of " + at}, "logout")
 	if open := k.cloud.Open(); len(open) != 0 || k.keychain.Len() != 0 {
@@ -188,8 +191,8 @@ func TestCloudLinkUsage(t *testing.T) {
 		return nil, nil, errors.New("no")
 	}}
 	for _, args := range [][]string{
-		{"login"}, {"login", "--address"}, {"login", "--address", "https://a.example", "x"}, {"login", "--token", "PLANTED"},
-		{"whoami", "x"}, {"whoami", "--json=PLANTED"}, {"logout", "--address", "https://a.example"},
+		{"login"}, {"login", "--url"}, {"login", "--url", "https://a.example", "x"}, {"login", "--token", "PLANTED"},
+		{"whoami", "x"}, {"whoami", "--json=PLANTED"}, {"logout", "--url", "https://a.example"},
 	} {
 		var out, errs bytes.Buffer
 		if code := never.run(t.Context(), args[0], args[1:], &out, &errs); code != 2 || strings.Contains(errs.String(), "PLANTED") {
@@ -222,6 +225,59 @@ func TestCloudLinkLeavesTheOtherVerbs(t *testing.T) {
 	alone := withCloudLink(command{name: "cloud"})
 	if code := alone.run([]string{"serve"}, nil, &out, &errs); code != 2 || !strings.HasPrefix(errs.String(), "usage: herdsman cloud login") {
 		t.Errorf("%d, %s", code, errs.String())
+	}
+}
+
+// A person reads why it did not work, and nothing about the socket to the daemon.
+func TestACloudLoginThatIsRefusedSaysOnlyWhy(t *testing.T) {
+	k := newCloudDesk(t)
+	for _, address := range []string{"http://cloud.example.com", "not an address", k.cloud.Address + "/nothing"} {
+		code, out, errs := k.run("login", "--url", address)
+		if code != 1 || out != "" || !strings.HasPrefix(errs, "herdsman cloud login: ") || len(errs) < 40 {
+			t.Errorf("%s: %d %q %q", address, code, out, errs)
+		}
+		for _, inside := range []string{"Post ", "/rpc/", "failed_precondition", "invalid_argument", "unavailable:"} {
+			if strings.Contains(errs, inside) {
+				t.Errorf("%s: %q is in %q", address, inside, errs)
+			}
+		}
+	}
+}
+
+// What is known without the Cloud says so once, with the reason.
+func TestCloudWhoamiSaysOnceThatTheCloudIsAway(t *testing.T) {
+	k := newCloudDesk(t)
+	k.want(0, nil, "login", "--url", k.cloud.Address)
+	k.server.Close()
+	code, out, errs := k.run("whoami")
+	first, rest, _ := strings.Cut(out, "\n")
+	if code != 0 || !strings.HasPrefix(first, "Signed in to "+k.cloud.Address+" as ann@example.org until ") ||
+		rest != "That is what this computer knows, because there is no connection to the Cloud.\n" {
+		t.Errorf("%d %q %q", code, out, errs)
+	}
+}
+
+// Ctrl-C ends the call to the daemon, and the error of that call has its address.
+func TestAStoppedCloudLoginSaysNoAddress(t *testing.T) {
+	k := newCloudDesk(t)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	link := cloudLinkCLI{
+		dial: func() (daemonv1beta1.CloudLinkService, func(), error) {
+			return client.DialCloudLink(client.Options{Socket: k.socket})
+		},
+		browse: func(string) { stop() },
+	}
+	var out, errs bytes.Buffer
+	code := link.run(ctx, "login", []string{"--url", k.cloud.Address}, &out, &errs)
+	if want := cloudLinkBeta + "herdsman cloud login: it was stopped\n"; code != 1 || errs.String() != want {
+		t.Errorf("%d %q, want %q", code, errs.String(), want)
+	}
+	inside := &url.Error{Op: "Post", URL: "http://herdsman/rpc/x", Err: io.ErrUnexpectedEOF}
+	for _, err := range []error{inside, fmt.Errorf("again: %w", inside)} {
+		if got := cloudWords(err); got != "unexpected EOF" {
+			t.Errorf("%v became %q", err, got)
+		}
 	}
 }
 

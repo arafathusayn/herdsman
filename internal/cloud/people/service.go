@@ -33,6 +33,7 @@ type Service struct {
 	clock      steady
 	challenges challenges
 	open       open
+	unended    unended
 }
 
 // New makes a Service. Challenges of an earlier one do not count: a restart only makes
@@ -41,7 +42,7 @@ func New(o Options) (*Service, error) {
 	if o.Address == (origin.Address{}) || o.SignIn == nil || o.Usage == nil || o.Store == nil || o.Changes == nil || o.Admins == nil || o.Waiting == nil || o.Rights == nil || o.Time == (Time{}) {
 		return nil, errors.New("people: an option is missing")
 	}
-	s := &Service{o: o, clock: o.Time.steady, challenges: newChallenges(o.Address), open: open{all: map[*following]struct{}{}}}
+	s := &Service{o: o, clock: o.Time.steady, challenges: newChallenges(o.Address), open: open{all: map[*following]struct{}{}}, unended: unended{all: map[string]*waiting{}, idle: make(chan struct{})}}
 	o.Rights.OnLoss(s.cutReaders)
 	return s, nil
 }
@@ -307,21 +308,26 @@ func (s *Service) Extend(ctx context.Context, renewal, token string) (Tokens, er
 
 // rotate uses a renewal token up. The change can move the mark of its family, or refuse.
 func (s *Service) rotate(ctx context.Context, renewal string, change func(Tx, *held, time.Time) error) (Tokens, error) {
+	if !s.unended.enter() {
+		return Tokens{}, ErrUnavailable
+	}
+	defer s.unended.leave()
 	var out Tokens
-	var stolen string
+	var stolen Family
 	err := s.o.Store.Write(ctx, func(ctx context.Context, tx Tx) error {
 		now, err := s.clock.now()
 		if err != nil {
 			return err
 		}
-		h, err := lookUp(tx, renewal, Renewal, now)
+		h, err := s.lookUp(tx, renewal, Renewal, now)
 		if err != nil {
 			return err
 		}
 		if h.credential.Used {
 			// Two hold this token, and one of them should not.
-			stolen = h.family.ID
-			return tx.EndFamily(stolen)
+			stolen = h.family
+			s.block(stolen)
+			return tx.EndFamily(stolen.ID)
 		}
 		if err := change(tx, &h, now); err != nil {
 			return err
@@ -333,14 +339,15 @@ func (s *Service) rotate(ctx context.Context, renewal string, change func(Tx, *h
 		out, err = give(tx, h.family, now)
 		return err
 	})
-	if stolen != "" {
-		if errors.Is(err, ErrUnavailable) {
-			// There may be no room for a write, but there is for an end. Whoever asked does
-			// not decide whether it happens.
-			err = s.o.Store.Restrict(context.WithoutCancel(ctx), func(_ context.Context, tx Tx) error { return tx.EndFamily(stolen) })
+	if stolen.ID != "" {
+		if err == nil {
+			s.stored(stolen.ID)
+		} else if err = s.endStolen(context.WithoutCancel(ctx), stolen.ID); err != nil {
+			// There may be no room for a write, but there is for an end. Whoever asked does not
+			// decide whether it happens.
+			s.endLater(stolen, firstPause)
 		}
 		if err == nil {
-			s.cutFamily(stolen)
 			err = refuse(Reused)
 		}
 	}
@@ -358,7 +365,7 @@ type held struct {
 
 // lookUp finds a token that counts now. Whether a renewal token was used before is for
 // the caller.
-func lookUp(v View, token string, kind Kind, now time.Time) (held, error) {
+func (s *Service) lookUp(v View, token string, kind Kind, now time.Time) (held, error) {
 	c, ok, err := v.Credential(digest(token))
 	switch {
 	case err != nil:
@@ -368,7 +375,7 @@ func lookUp(v View, token string, kind Kind, now time.Time) (held, error) {
 	case c.Kind != kind:
 		return held{}, refuse(WrongKind)
 	}
-	f, p, err := standing(v, c.Family, now)
+	f, p, err := s.standing(v, c.Family, now)
 	if err != nil {
 		return held{}, err
 	}
@@ -379,7 +386,10 @@ func lookUp(v View, token string, kind Kind, now time.Time) (held, error) {
 }
 
 // standing gives a family and its person, if both count now.
-func standing(v View, id string, now time.Time) (Family, Person, error) {
+func (s *Service) standing(v View, id string, now time.Time) (Family, Person, error) {
+	if s.unended.has(id) {
+		return Family{}, Person{}, refuse(NoToken)
+	}
 	inst, err := installation(v)
 	if err != nil {
 		return Family{}, Person{}, err
@@ -419,7 +429,7 @@ func (s *Service) Authenticate(ctx context.Context, access string) (Subject, err
 		if err != nil {
 			return err
 		}
-		h, err := lookUp(v, access, Access, now)
+		h, err := s.lookUp(v, access, Access, now)
 		if err == nil {
 			out = Subject{person: h.person.ID, family: h.family.ID, computer: h.family.Computer, generation: h.person.Generation, epoch: h.family.Epoch, until: h.family.Mark}
 		}
@@ -536,7 +546,7 @@ func (s *Service) Confirm(v View, who Subject) error {
 		return refuse(OlderEpoch)
 	}
 	if who.family != "" {
-		_, _, err = standing(v, who.family, now)
+		_, _, err = s.standing(v, who.family, now)
 	}
 	return err
 }
@@ -564,7 +574,7 @@ func (s *Service) Session(v View, who Subject) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
-	f, p, err := standing(v, who.family, now)
+	f, p, err := s.standing(v, who.family, now)
 	if err != nil {
 		return Session{}, err
 	}

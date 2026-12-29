@@ -3,12 +3,14 @@ package rpc
 import (
 	"context"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/directory"
 	"github.com/arafathusayn/herdsman/internal/cloud/guard"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
+	"github.com/arafathusayn/herdsman/sdk/cloud"
 	cloudv1beta1 "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1"
 	binding "github.com/arafathusayn/herdsman/sdk/rpc"
 	"google.golang.org/protobuf/proto"
@@ -45,10 +47,11 @@ type About struct {
 
 // Options is what the calls need. All of it is needed.
 type Options struct {
-	About   About
-	SignIns SignIns
-	People  People
-	Figures Figures
+	About    About
+	SignIns  SignIns
+	People   People
+	Projects Projects
+	Figures  Figures
 	// Full is the error of a store that has no room for new content.
 	Full error
 	// Trouble gets an error that no caller can do anything about.
@@ -56,9 +59,23 @@ type Options struct {
 }
 
 // Routes gives a route for each call that is served, with the rule that Actions has for
-// it. The rest of the contract is answered like everything else that is not there.
+// it. Missing answers for the rest of the contract.
 func Routes(o Options) []guard.Route {
-	return slices.Concat(sessions(o), directoryCalls(o), usageCalls(o))
+	return slices.Concat(sessions(o), directoryCalls(o), projectCalls(o), usageCalls(o))
+}
+
+// call is the form of the path of a call, in this version of the contract or in another one.
+var call = regexp.MustCompile(`^` + regexp.QuoteMeta(binding.BasePath) + `herdsman\.cloud\.v[0-9]+((alpha|beta)[0-9]+)?\.[A-Z][A-Za-z0-9]*/[A-Z][A-Za-z0-9]*$`)
+
+// Missing implements guard.Missing. Whether the contract has a call or not, a server without
+// it gives the same answer, before it looks at who asks or what came with it. So a caller can
+// tell it from what a proxy says.
+func Missing(w http.ResponseWriter, method, path string) bool {
+	if method != http.MethodPost || !call.MatchString(path) {
+		return false
+	}
+	binding.WriteError(w, cloud.Failure(cloud.Unimplemented, "this Cloud does not have this call", nil))
+	return true
 }
 
 // open says why a call without an action needs none.
@@ -114,8 +131,6 @@ func each[T, M any](rows []T, write func(T) M) []M {
 
 func directoryCalls(o Options) []guard.Route {
 	const service = cloudv1beta1.PeopleServiceName
-	// Nothing outside the server has the changes yet, so none of them is safe.
-	change := func() *cloudv1beta1.Change { return &cloudv1beta1.Change{Safe: false} }
 	return []guard.Route{
 		serve(o, service, "ListPeople", func(ctx context.Context, who people.Subject, req *cloudv1beta1.ListPeopleRequest) (*cloudv1beta1.ListPeopleResponse, error) {
 			page, err := o.People.List(ctx, who, int(req.GetPageSize()), req.GetPageToken())
@@ -129,22 +144,22 @@ func directoryCalls(o Options) []guard.Route {
 			return res, nil
 		}),
 		serve(o, service, "GrantPlatformAdmin", func(ctx context.Context, who people.Subject, req *cloudv1beta1.GrantPlatformAdminRequest) (*cloudv1beta1.GrantPlatformAdminResponse, error) {
-			return &cloudv1beta1.GrantPlatformAdminResponse{Change: change()}, o.People.Grant(ctx, who, req.GetOperationId(), req.GetPersonId())
+			return &cloudv1beta1.GrantPlatformAdminResponse{Change: notSafe()}, o.People.Grant(ctx, who, req.GetOperationId(), req.GetPersonId())
 		}),
 		serve(o, service, "RevokePlatformAdmin", func(ctx context.Context, who people.Subject, req *cloudv1beta1.RevokePlatformAdminRequest) (*cloudv1beta1.RevokePlatformAdminResponse, error) {
-			return &cloudv1beta1.RevokePlatformAdminResponse{Change: change()}, o.People.Revoke(ctx, who, req.GetOperationId(), req.GetPersonId())
+			return &cloudv1beta1.RevokePlatformAdminResponse{Change: notSafe()}, o.People.Revoke(ctx, who, req.GetOperationId(), req.GetPersonId())
 		}),
 		serve(o, service, "EndAccess", func(ctx context.Context, who people.Subject, req *cloudv1beta1.EndAccessRequest) (*cloudv1beta1.EndAccessResponse, error) {
-			return &cloudv1beta1.EndAccessResponse{Change: change()}, o.People.EndAccess(ctx, who, req.GetOperationId(), req.GetPersonId())
+			return &cloudv1beta1.EndAccessResponse{Change: notSafe()}, o.People.EndAccess(ctx, who, req.GetOperationId(), req.GetPersonId())
 		}),
 		serve(o, service, "RemovePerson", func(ctx context.Context, who people.Subject, req *cloudv1beta1.RemovePersonRequest) (*cloudv1beta1.RemovePersonResponse, error) {
-			return &cloudv1beta1.RemovePersonResponse{Change: change()}, o.People.Remove(ctx, who, req.GetOperationId(), req.GetPersonId())
+			return &cloudv1beta1.RemovePersonResponse{Change: notSafe()}, o.People.Remove(ctx, who, req.GetOperationId(), req.GetPersonId())
 		}),
 		serve(o, service, "PurgePerson", func(ctx context.Context, who people.Subject, req *cloudv1beta1.PurgePersonRequest) (*cloudv1beta1.PurgePersonResponse, error) {
-			return &cloudv1beta1.PurgePersonResponse{Change: change()}, o.People.Purge(ctx, who, req.GetOperationId(), req.GetPersonId())
+			return &cloudv1beta1.PurgePersonResponse{Change: notSafe()}, o.People.Purge(ctx, who, req.GetOperationId(), req.GetPersonId())
 		}),
 		serve(o, service, "TakeBackPerson", func(ctx context.Context, who people.Subject, req *cloudv1beta1.TakeBackPersonRequest) (*cloudv1beta1.TakeBackPersonResponse, error) {
-			return &cloudv1beta1.TakeBackPersonResponse{Change: change()}, o.People.TakeBack(ctx, who, req.GetOperationId(), req.GetPersonId())
+			return &cloudv1beta1.TakeBackPersonResponse{Change: notSafe()}, o.People.TakeBack(ctx, who, req.GetOperationId(), req.GetPersonId())
 		}),
 	}
 }

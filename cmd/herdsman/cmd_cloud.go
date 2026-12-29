@@ -11,9 +11,11 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/cloud/access"
 	"github.com/arafathusayn/herdsman/internal/cloud/adapter/googleid"
 	"github.com/arafathusayn/herdsman/internal/cloud/adapter/kinds"
 	"github.com/arafathusayn/herdsman/internal/cloud/adapter/peoplechange"
@@ -25,6 +27,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/ontology"
 	"github.com/arafathusayn/herdsman/internal/cloud/origin"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
+	"github.com/arafathusayn/herdsman/internal/cloud/projects"
 	"github.com/arafathusayn/herdsman/internal/cloud/server"
 	"github.com/arafathusayn/herdsman/internal/cloud/sqlite"
 	"github.com/arafathusayn/herdsman/internal/cloud/surface/rpc"
@@ -41,9 +44,9 @@ const cloudHelp = `usage: herdsman cloud init --folder <folder> [options]
 
 Sets up and runs a server of Herdsman Cloud for one organisation. This is a
 beta: it can change between minor releases. People can sign in with Google, and
-an admin can see them, end their access and make them admins. It takes usage
-reports. So far there is no command for what an admin does, only the Go SDK.
-Nothing else in herdsman starts it or needs it.
+an admin can look after them with herdsman cloud people. It has projects, with
+their people and repositories, and takes usage reports. To see usage there is no
+command so far, only the Go SDK. Nothing else in herdsman starts it or needs it.
 
   init    makes an installation in an empty folder
   serve   runs the server until it is stopped
@@ -74,7 +77,7 @@ again. It starts nothing and installs no service.
       you and be closed to everybody else. If others use it, and on a volume,
       name a new folder in it. Only people you trust may be able to replace a
       folder above it, or what a link in its path points to
-` + cloudKeyHelp + `  --address <url>
+` + cloudKeyHelp + `  --url <url>
       public address of the Cloud, like https://cloud.example.com
   --client-id <id>
       your own OAuth client at Google, of the type for desktop apps. Do not give
@@ -143,8 +146,8 @@ exit codes:
 `
 
 func init() {
-	register(withCloudLink(command{name: "cloud", summary: "Sign in to a Herdsman Cloud, or run one (beta).", help: cloudHelp,
-		subHelp: map[string]string{"init": cloudInitHelp, "serve": cloudServeHelp, "export": cloudExportHelp}, run: runCloud}))
+	register(withCloudThings(withCloudLink(command{name: "cloud", summary: "Sign in to a Herdsman Cloud, or run one (beta).", help: cloudHelp,
+		subHelp: map[string]string{"init": cloudInitHelp, "serve": cloudServeHelp, "export": cloudExportHelp}, run: runCloud})))
 }
 
 func runCloud(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -196,7 +199,7 @@ func parseCloud(fs *flag.FlagSet, args []string, folder *string, key *installati
 func cloudInit(args []string, stdin io.Reader, stdout, _ io.Writer) error {
 	fs, folder, key := cloudFlags("init")
 	var s installation.Settings
-	fs.StringVar(&s.Address, "address", "", "")
+	fs.StringVar(&s.Address, "url", "", "")
 	fs.StringVar(&s.ClientID, "client-id", "", "")
 	fs.StringVar(&s.Domain, "domain", "", "")
 	fs.StringVar(&s.FirstAdmin, "first-admin", "", "")
@@ -266,7 +269,7 @@ func completeCloud(s *installation.Settings, stdin io.Reader, stdout io.Writer, 
 		name, question string
 		value          *string
 	}{
-		{"--address", "Public address of the Cloud (https://...)", &s.Address},
+		{"--url", "Public address of the Cloud (https://...)", &s.Address},
 		{"--client-id", "Client id at Google, not its secret", &s.ClientID},
 		{"--domain", "Domain of your Google Workspace", &s.Domain},
 		{"--first-admin", "Email of the first admin", &s.FirstAdmin},
@@ -289,7 +292,7 @@ func completeCloud(s *installation.Settings, stdin io.Reader, stdout io.Writer, 
 
 func cloudStore(clock sqlite.Clock) sqlite.Options {
 	return sqlite.Options{
-		Kinds: kinds.Of(ontology.Builtin()), Actions: peoplechange.Actions(), Clock: clock,
+		Kinds: kinds.Of(ontology.Builtin()), Actions: slices.Concat(peoplechange.Actions(), projects.Actions()), Clock: clock,
 		Program: cloudVersion(), Wait: 30 * time.Second,
 	}
 }
@@ -341,10 +344,11 @@ func serveCloud(ctx context.Context, folder installation.Folder, key installatio
 	if err != nil {
 		return err
 	}
-	g, err := cloudGuard(ctx, settings, store, now, googleid.NewKeys(keys, now.Now), work, health, log)
+	g, signIns, err := cloudGuard(ctx, settings, store, now, googleid.NewKeys(keys, now.Now), work, health, log)
 	if err != nil {
 		return err
 	}
+	defer func() { err = errors.Join(err, signIns.Close()) }()
 	ln, err := listen()
 	if err != nil {
 		return err
@@ -366,55 +370,74 @@ func startUsage(ctx context.Context, store *sqlite.Store, now people.Time, elaps
 		cloudusage.ClockReading{Boot: boot, Wall: now.Now(), Elapsed: elapsed})
 }
 
-// cloudGuard has every route of the Cloud, with the sign-ins and the rights that they need.
-func cloudGuard(ctx context.Context, settings installation.Settings, store *sqlite.Store, now people.Time, keys *googleid.Keys, work *cloudusage.Projects, health *server.Health, log *slog.Logger) (*guard.Guard, error) {
-	organisation, err := store.Organisation(ctx)
-	if errors.Is(err, sqlite.ErrOrganisation) {
-		return nil, fmt.Errorf("%w: an earlier build of this beta made the folder, and people cannot sign in with it; make a new installation in another folder with herdsman cloud init", err)
-	}
+// cloudProjects joins the answers about projects and those about usage.
+func cloudProjects(ctx context.Context, rights *access.Policy, store *sqlite.Store, signIns *people.Service, work *cloudusage.Projects) (*projects.Projects, *figures.Figures, error) {
+	p, err := projects.New(ctx, projects.Options{
+		Policy: rights, Store: store.Projects(), SignIns: signIns, IsAddress: rpc.IsAddress,
+		Clock: func(ctx context.Context) (projects.Sample, error) {
+			now, err := work.Sample(ctx)
+			return projects.Sample{At: now.Server, Run: now.Clock}, err
+		},
+	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	changes, err := peoplechange.New(store.Joined(), organisation)
-	if err != nil {
-		return nil, err
-	}
-	admins, err := peoplechange.NewAdmins(store.People(), changes)
-	if err != nil {
-		return nil, err
-	}
-	signIns, err := cloudSignIns(settings, store, changes, now, keys)
-	if err != nil {
-		return nil, err
-	}
-	rights, err := guard.Table()
-	if err != nil {
-		return nil, err
-	}
-	answers, err := directory.New(ctx, rights, store.Directory(), signIns, admins)
-	if err != nil {
-		return nil, err
-	}
-	used, err := figures.New(ctx, figures.Options{
+	f, err := figures.New(ctx, figures.Options{
 		Policy: rights, Store: store.Figures(), SignIns: signIns, Measure: rpc.Measure(),
 		Rules: func() *cloudusage.Projects { return work },
 	})
+	return p, f, err
+}
+
+// cloudGuard has every route of the Cloud, with the sign-ins and the rights that they need.
+// Whoever serves the routes closes the sign-ins before the store.
+func cloudGuard(ctx context.Context, settings installation.Settings, store *sqlite.Store, now people.Time, keys *googleid.Keys, work *cloudusage.Projects, health *server.Health, log *slog.Logger) (*guard.Guard, *people.Service, error) {
+	organisation, err := store.Organisation(ctx)
+	if errors.Is(err, sqlite.ErrOrganisation) {
+		return nil, nil, fmt.Errorf("%w: an earlier build of this beta made the folder, and people cannot sign in with it; make a new installation in another folder with herdsman cloud init", err)
+	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	changes, err := peoplechange.New(store.Joined(), organisation)
+	if err != nil {
+		return nil, nil, err
+	}
+	admins, err := peoplechange.NewAdmins(store.People(), changes)
+	if err != nil {
+		return nil, nil, err
+	}
+	signIns, err := cloudSignIns(settings, store, changes, now, keys)
+	if err != nil {
+		return nil, nil, err
+	}
+	rights, err := guard.Table()
+	if err != nil {
+		return nil, nil, err
+	}
+	answers, err := directory.New(ctx, rights, store.Directory(), signIns, admins)
+	if err != nil {
+		return nil, nil, err
+	}
+	things, used, err := cloudProjects(ctx, rights, store, signIns, work)
+	if err != nil {
+		return nil, nil, err
 	}
 	status, err := store.Status(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	routes := rpc.Routes(rpc.Options{
 		About: rpc.About{
 			Installation: status.Installation, Address: settings.Address, Version: cloudVersion(),
 			Issuer: googleid.Issuer, ClientID: settings.ClientID, Domain: settings.Domain,
 		},
-		SignIns: signIns, People: answers, Figures: used, Full: sqlite.ErrFull,
+		SignIns: signIns, People: answers, Projects: things, Figures: used, Full: sqlite.ErrFull,
 		Trouble: func(err error) { log.Error("a call was not answered", "error", kindOf(err)) },
 	})
-	return guard.New(guard.Options{SignIns: signIns, Rights: rights, Log: log}, append(append(routes, intake.Route(used.Reports, log)), health.Routes()...)...)
+	options := guard.Options{SignIns: signIns, Rights: rights, Log: log, Missing: rpc.Missing}
+	g, err := guard.New(options, append(append(routes, intake.Route(used.Reports, log)), health.Routes()...)...)
+	return g, signIns, err
 }
 
 // kindOf says what an error is made of. Its text can have parts of a request, so it is not

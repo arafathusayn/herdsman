@@ -188,7 +188,7 @@ func TestPeopleSignInToTheRealProgram(t *testing.T) {
 	address := "http://" + listen
 	where := cloudOptions(folder, key)
 	args := append(append([]string{"cloud", "init"}, where...), cloudSettings...)
-	if out, err := exec.Command(program, append(args, "--address", address)...).CombinedOutput(); err != nil {
+	if out, err := exec.Command(program, append(args, "--url", address)...).CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	var logs strings.Builder

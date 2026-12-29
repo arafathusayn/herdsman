@@ -385,3 +385,55 @@ func answersAboutWork(t *testing.T, fresh Fresh[Place]) {
 		t.Errorf("it saw only %d rows and %d sums", rows, sums)
 	}
 }
+
+// large are numbers of which two make a sum, and three do not. Whoever adds them up in parts
+// has to see that too, and may not fail over it.
+var large = usage.Tally{Counts: usage.Counts{usage.Total: 1<<62 - 1, usage.Input: 1}, Complete: true}
+
+func largeNumbersOfPeople(t *testing.T, fresh Fresh[usage.ReportStore]) {
+	for n := 2; n <= 3; n++ {
+		s, all := fresh.one(t), []usage.Kept(nil)
+		if err := s.WriteReports(t.Context(), func(tx usage.ReportTx) error {
+			for i := range n {
+				all = append(all, usage.Kept{Person: "ann", ID: fmt.Sprint(i), Seen: []time.Time{Monday}, Fact: usage.Tokens{Service: "claude", Account: usage.Company, Tally: large}})
+				if err := tx.PutReport(all[i]); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		q := usage.Question{May: usage.Filter{All: true}, In: days(0, 1)}
+		got, err := AskPeople(t.Context(), usage.NewReports(s), q)
+		if want := judgePeople(all, q); err != nil || written(got) != written(want) {
+			t.Errorf("%d numbers: %v\n got %s\nwant %s", n, err, written(got), written(want))
+		}
+	}
+}
+
+func largeNumbersOfWork(t *testing.T, fresh Fresh[Place]) {
+	for n := 2; n <= 3; n++ {
+		s, all := fresh.one(t), []usage.Entry(nil)
+		if err := s.WriteProjects(t.Context(), func(tx usage.ProjectTx) error {
+			for i := range n {
+				all = append(all, usage.Entry{
+					Source: usage.Source{Person: "ann", Installation: "laptop"}, Account: usage.Company,
+					Series: usage.Series{Session: fmt.Sprint(i), Service: "claude", Model: "m", Day: Monday, Project: "project", Repository: "r", Run: "1"},
+					Sample: usage.Sample{Clock: "c", Server: Monday}, First: Monday, Last: Monday, Tally: large,
+				})
+				if err := tx.PutEntry(all[i]); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		q := usage.Question{May: usage.Filter{All: true}, In: days(0, 1)}
+		got, err := AskWork(t.Context(), begin(t, s, "c", nil), "project", q)
+		if want := judgeWork(all, "project", q); err != nil || written(got) != written(want) {
+			t.Errorf("%d numbers: %v\n got %s\nwant %s", n, err, written(got), written(want))
+		}
+	}
+}
