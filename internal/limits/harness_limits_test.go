@@ -1947,6 +1947,8 @@ func TestOrphanTrampolinePidfile(t *testing.T) {
 		t.Fatalf("helper: %v", err)
 	}
 	_ = slave.Close()
+	// On macOS a killed session leader stays until its output is read.
+	go func() { _, _ = io.Copy(io.Discard, master) }()
 	pid, err := waitPidfile(pidfile, 3*time.Second)
 	if err != nil {
 		t.Fatal(err)
