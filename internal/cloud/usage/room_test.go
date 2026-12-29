@@ -107,7 +107,7 @@ func TestOnePersonCannotFillTheStore(t *testing.T) {
 	// The records of projects are in the same room.
 	s.SetMembership("p", "ann", 1, usage.Interval{From: usagetest.Monday})
 	s.SetLink("p", "r", 1, usage.Interval{From: usagetest.Monday})
-	projects, err := usage.StartProjects(ctx, s, func() (time.Time, error) { return at.Add(5 * time.Hour), nil }, usage.ClockReading{Boot: "1", Wall: at.Add(5 * time.Hour), Elapsed: time.Hour}, "run")
+	projects, err := usagetest.Start(ctx, s, func() (time.Time, error) { return at.Add(5 * time.Hour), nil }, usage.ClockReading{Boot: "1", Wall: at.Add(5 * time.Hour), Elapsed: time.Hour}, "run")
 	if err != nil {
 		t.Fatal(err)
 	}
