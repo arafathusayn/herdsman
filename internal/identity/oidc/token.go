@@ -48,6 +48,14 @@ func (p *Provider) check(keys idtoken.KeySet, token, nonce string, refresh bool)
 	if json.Unmarshal(payload, &c) != nil || json.Unmarshal(payload, &all) != nil {
 		return none, time.Time{}, errToken
 	}
+	if p.Google {
+		if "https://"+c.Issuer == p.Issuer {
+			c.Issuer = p.Issuer
+		}
+		if c.Verified == "true" {
+			c.Verified = true
+		}
+	}
 	now := p.Now()
 	switch {
 	case c.Issuer != p.Issuer, c.Subject == "", !slices.Equal(c.Audience, idtoken.Audience{p.ClientID}), // No other audience is trusted.

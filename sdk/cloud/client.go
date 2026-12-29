@@ -163,6 +163,9 @@ func (c *Client) SignIn(ctx context.Context, challenge, idToken, computer string
 		return nil, err
 	}
 	if err := k.credentials.Save(ctx, s); err != nil {
+		// A keychain that hangs has used up the time, and nobody else will know this one.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), renewalLimit)
+		defer cancel()
 		_, ended := c.open.SignOut(ctx, &cloudv1beta1.SignOutRequest{RenewalToken: s.RenewalToken})
 		return nil, errors.Join(&storeError{"the session could not be kept", err}, ended)
 	}

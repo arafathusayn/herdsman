@@ -158,6 +158,11 @@ func TestDiagnosticVerbsNeedNoKeychain(t *testing.T) {
 			t.Errorf("%s must keep its real streams", verb)
 		}
 	}
+	for verb, raw := range map[string]bool{"init": true, "serve": true, "login": false, "whoami": false, "logout": false} {
+		if rawOutput([]string{"cloud", verb}) != raw {
+			t.Errorf("cloud %s keeps its real streams: %v", verb, !raw)
+		}
+	}
 }
 
 func TestVerbWithoutSecretsGetsItsOwnStreams(t *testing.T) {

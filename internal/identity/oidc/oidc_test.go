@@ -203,6 +203,26 @@ func TestSignIn(t *testing.T) {
 	}
 }
 
+// A Cloud chooses the nonce, so that the token counts for it alone.
+func TestANonceThatIsGiven(t *testing.T) {
+	p := newProvider(t)
+	client := p.client()
+	client.Nonce = "given"
+	got, err := client.SignIn(t.Context(), func(a string) {
+		if u, _ := url.Parse(a); u.Query().Get("nonce") != "given" {
+			t.Error(u.Query())
+		}
+		p.browser(a)
+	})
+	if err != nil || got.Grant.Nonce != "given" {
+		t.Fatal(got.Grant.Nonce, err)
+	}
+	p.claims["nonce"] = "another"
+	if _, err := client.SignIn(t.Context(), p.browser); err == nil {
+		t.Error("a token with another nonce was taken")
+	}
+}
+
 func TestTheScopeForARefreshToken(t *testing.T) {
 	p := newProvider(t)
 	p.discovery["scopes_supported"] = []string{"openid", "offline_access"}
@@ -423,6 +443,40 @@ func TestReachableSignsNobodyIn(t *testing.T) {
 	p.Close()
 	if err := at.Reachable(t.Context()); err == nil || errors.Is(err, oidc.ErrOtherIssuer) {
 		t.Errorf("nobody is there: %v", err)
+	}
+}
+
+// Google has sent its issuer without https:// and email_verified as a text. Only a sign-in
+// that asks for that takes them.
+func TestTheSpellingsOfGoogle(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(p *provider, host string)
+		good   bool
+	}{
+		"as others":         {func(*provider, string) {}, true},
+		"without https":     {func(p *provider, host string) { p.claims["iss"] = host }, true},
+		"a verified text":   {func(p *provider, _ string) { p.claims["email_verified"] = "true" }, true},
+		"another text":      {func(p *provider, _ string) { p.claims["email_verified"] = "false" }, false},
+		"another host":      {func(p *provider, _ string) { p.claims["iss"] = "accounts.other.example" }, false},
+		"no issuer":         {func(p *provider, _ string) { p.claims["iss"] = "" }, false},
+		"verified as a one": {func(p *provider, _ string) { p.claims["email_verified"] = 1 }, false},
+	} {
+		for _, google := range []bool{true, false} {
+			p := newProvider(t)
+			server := httptest.NewTLSServer(p.Config.Handler)
+			t.Cleanup(server.Close)
+			for name, at := range map[string]string{"issuer": "", "authorization_endpoint": "/authorize", "token_endpoint": "/token", "jwks_uri": "/keys"} {
+				p.discovery[name] = server.URL + at
+			}
+			p.claims["iss"] = server.URL
+			c.change(p, strings.TrimPrefix(server.URL, "https://"))
+			mine := p.client()
+			mine.Issuer, mine.HTTP, mine.Google = server.URL, server.Client(), google
+			got, err := mine.SignIn(t.Context(), p.browser)
+			if good := c.good && (google || name == "as others"); good != (err == nil) || good && got.Person.Issuer != server.URL {
+				t.Errorf("%s, Google %v: %+v, %v", name, google, got.Person, err)
+			}
+		}
 	}
 }
 

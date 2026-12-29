@@ -104,8 +104,8 @@ exit codes:
 `
 
 func init() {
-	register(command{name: "cloud", summary: "Set up and run a server of Herdsman Cloud (beta).", help: cloudHelp,
-		subHelp: map[string]string{"init": cloudInitHelp, "serve": cloudServeHelp}, run: runCloud})
+	register(withCloudLink(command{name: "cloud", summary: "Sign in to a Herdsman Cloud, or run one (beta).", help: cloudHelp,
+		subHelp: map[string]string{"init": cloudInitHelp, "serve": cloudServeHelp}, run: runCloud}))
 }
 
 func runCloud(args []string, stdin io.Reader, stdout, stderr io.Writer) int {

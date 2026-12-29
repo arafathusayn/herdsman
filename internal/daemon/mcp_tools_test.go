@@ -58,7 +58,7 @@ func TestMCPToolsAreExactlyWhatTheDaemonServes(t *testing.T) {
 			continue
 		}
 		// Who a person is at work is theirs to say and to see.
-		if strings.Contains(procedure, "/herdsman.daemon.v1.AuthService/") || strings.Contains(procedure, "/herdsman.daemon.v1.UsageService/") {
+		if strings.Contains(procedure, "/herdsman.daemon.v1.AuthService/") || strings.Contains(procedure, "/herdsman.daemon.v1.UsageService/") || strings.Contains(procedure, "/herdsman.daemon.v1beta1.CloudLinkService/") {
 			if slices.Contains(tools, procedure) {
 				t.Errorf("a sign-in must remain a person-only action: %s", procedure)
 			}

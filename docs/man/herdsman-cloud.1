@@ -1,6 +1,6 @@
 .TH HERDSMAN-CLOUD 1 "" "herdsman" "herdsman manual"
 .SH NAME
-herdsman-cloud \- Set up and run a server of Herdsman Cloud (beta).
+herdsman-cloud \- Sign in to a Herdsman Cloud, or run one (beta).
 .SH DESCRIPTION
 .nf
 usage: herdsman cloud init --folder <folder> [options]
@@ -16,6 +16,24 @@ other uses yet. Nothing else in herdsman starts it or needs it.
 exit codes:
   0  done, or stopped
   1  it did not work; the message says why
+  2  bad usage
+
+usage: herdsman cloud login --address <url> [--client-file <path>]
+       herdsman cloud whoami [--json]
+       herdsman cloud logout
+
+Signs you in to the Herdsman Cloud of your organisation. This is a beta: it can
+change between minor releases. The daemon keeps the sign-in in the keychain of
+the system. Until you sign in it opens no connection to a Cloud, and everything
+else in herdsman works without one.
+
+  login   signs you in with your work account at Google
+  whoami  says who is signed in, where, and until when
+  logout  signs you out
+
+exit codes:
+  0  done
+  1  it did not work; the message says why. For whoami: nobody is signed in
   2  bad usage
 
 cloud init:
@@ -54,6 +72,46 @@ exit codes:
   1  it did not work; the message says why
   2  bad usage
 
+cloud login:
+usage: herdsman cloud login --address <url> [--client-file <path>]
+
+Signs you in to a Herdsman Cloud (beta). Your browser opens at Google, and the
+command waits until you have signed in, for five minutes at most. If somebody
+else is signed in on this computer, or a sign-out is not finished, use herdsman
+cloud logout first.
+
+The sign-in ends 24 hours after Google last vouched for you. While this computer
+is awake, the daemon asks Google again before that. Otherwise you sign in again.
+A computer is signed in to one Cloud at a time.
+
+  --address <url>
+      the Cloud's address, like https://cloud.example.com
+  --client-file <path>
+      the client's file from Google's console, when Google demands the client's
+      secret. Without it you are asked for the secret, and only then
+
+exit codes:
+  0  signed in
+  1  it did not work; the message says why
+  2  bad usage
+
+cloud logout:
+usage: herdsman cloud logout
+
+Deletes the sign-in at the Cloud (beta) from this computer and tells the Cloud.
+If the Cloud cannot be reached, the daemon tries that again. The Cloud ends the
+session by itself 24 hours after Google last vouched for you. What is needed to
+tell it, and nothing else, stays in the keychain, once that has taken the change,
+until the daemon has cleaned up. The sign-in for usage reports is another one
+and stays; see herdsman auth.
+
+exit codes:
+  0  signed out here, or nobody was signed in. The Cloud may still have to be
+     told; the message says so
+  1  it did not work, or the keychain can still have the whole sign-in. The
+     message says which, and whether the sign-in can come back
+  2  bad usage
+
 cloud serve:
 usage: herdsman cloud serve --folder <folder> --receipt-key-file <path> [options]
 
@@ -80,6 +138,17 @@ and holds no tokens, emails or addresses of people.
 exit codes:
   0  stopped
   1  it did not work or it ended by itself; the message says why
+  2  bad usage
+
+cloud whoami:
+usage: herdsman cloud whoami [--json]
+
+Asks the Cloud (beta) who is signed in on this computer, and says until when. If
+the Cloud cannot be reached, it says what the daemon knows, and why.
+
+exit codes:
+  0  somebody is signed in
+  1  nobody is, the sign-in has ended, or the daemon is not running
   2  bad usage
 .fi
 .SH SEE ALSO

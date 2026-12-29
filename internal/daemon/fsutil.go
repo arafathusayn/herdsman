@@ -22,6 +22,12 @@ import (
 // in the same folder, fsync, rename over path, fsync of the folder (design
 // 4.2 steps 2 and 4). The folder must exist and be a real folder.
 func writeDurable(path string, data []byte, perm os.FileMode) error {
+	return writeDurableUnless(func() error { return nil }, path, data, perm)
+}
+
+// writeDurableUnless is writeDurable with a last look at whether it is still wanted. That
+// comes when the new file is ready, directly before it takes the place of the old one.
+func writeDurableUnless(unwanted func() error, path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
 	if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
 		return fmt.Errorf("write %s: folder missing or not a folder", path)
@@ -43,6 +49,9 @@ func writeDurable(path string, data []byte, perm os.FileMode) error {
 	}
 	if cerr := f.Close(); werr == nil {
 		werr = cerr
+	}
+	if werr == nil {
+		werr = unwanted()
 	}
 	if werr != nil {
 		_ = os.Remove(tmp)

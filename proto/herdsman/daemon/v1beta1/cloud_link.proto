@@ -1,0 +1,126 @@
+syntax = "proto3";
+
+package herdsman.daemon.v1beta1;
+
+option go_package = "github.com/arafathusayn/herdsman/sdk/daemon/v1beta1;daemonv1beta1";
+
+// CloudLinkService signs the person of this installation in to a Herdsman Cloud. The
+// daemon keeps the session, for one Cloud at a time, and every other program asks the
+// daemon. No answer has a token in it, and none goes to a browser or to an agent's tools.
+service CloudLinkService {
+  // BeginLogin asks the Cloud how to sign in, and gives the address for the person's
+  // browser. The sign-in ends by itself after five minutes, and a later one takes its
+  // place.
+  rpc BeginLogin(BeginLoginRequest) returns (BeginLoginResponse);
+  // FinishLogin waits until the person has signed in, and then signs them in at the Cloud.
+  //
+  // The sign-in counts from one moment on. By then the new session is in the keychain and
+  // was read back from there, and a new version of the daemon's note, which says that this
+  // one counts, is ready beside the old one. The daemon looks a last time whether the caller
+  // is still there and nothing else came. Up to this look the sign-in stops when the caller
+  // goes away, and at a CancelLogin, a Logout or another BeginLogin, and the daemon ends what
+  // the Cloud has of it. Then it puts the new note in the place of the old one. When that has
+  // worked the sign-in counts, also when the caller does not get the answer. Until then
+  // whoever was signed in still is. WhoAmI tells which it was.
+  //
+  // An error that speaks of a power cut comes when the sign-in counts, but neither the note
+  // nor the old item in the keychain could be changed for good. The daemon goes on with it.
+  //
+  // Only the same person can sign in over a sign-in, or before an earlier sign-out is
+  // finished, and only at the same Cloud. Everybody else is refused until after a Logout.
+  rpc FinishLogin(FinishLoginRequest) returns (FinishLoginResponse);
+  // CancelLogin stops a sign-in that nobody finishes.
+  rpc CancelLogin(CancelLoginRequest) returns (CancelLoginResponse);
+  // WhoAmI says who is signed in, where, and until when. It asks the Cloud.
+  rpc WhoAmI(WhoAmIRequest) returns (WhoAmIResponse);
+  // Logout signs out whoever is signed in when it is called, deletes the session on this
+  // computer and tells the Cloud. It succeeds when nobody is signed in. When the Cloud
+  // cannot be told, the item keeps what is needed for that and nothing else, once the
+  // keychain has taken the change. The daemon tries again until it is done or the session has
+  // ended by itself, and deletes the rest when it cleans up after that.
+  //
+  // It fails when the note cannot be changed, and with an error that speaks of a power cut
+  // when neither the note nor the item can be changed for good, so that the sign-in could
+  // come back. The daemon goes on with the clean-up.
+  rpc Logout(LogoutRequest) returns (LogoutResponse);
+}
+
+message BeginLoginRequest {
+  // The Cloud's address, such as https://cloud.example.com.
+  string address = 1;
+  // When set, the sign-in is refused unless the Cloud names this client.
+  string client_id = 2;
+}
+
+message BeginLoginResponse {
+  // Names this sign-in for FinishLogin.
+  string attempt = 1;
+  // The address to open in the browser.
+  string sign_in_address = 2;
+  // The Cloud's address in its one spelling.
+  string address = 3;
+}
+
+message FinishLoginRequest {
+  string attempt = 1;
+  // The client's secret, after an answer with needs_client_secret. It goes to the
+  // system's keychain and nowhere else.
+  string client_secret = 2 [debug_redact = true];
+}
+
+// FinishLoginResponse has one of the two.
+message FinishLoginResponse {
+  // The provider demands the client's secret. Call again with it.
+  bool needs_client_secret = 1;
+  // Who is signed in now.
+  CloudLink link = 2;
+}
+
+message CancelLoginRequest {
+  string attempt = 1;
+}
+
+message CancelLoginResponse {}
+
+message WhoAmIRequest {}
+
+message WhoAmIResponse {
+  CloudLink link = 1;
+}
+
+message LogoutRequest {}
+
+message LogoutResponse {
+  // The Cloud that the person was signed in to, or empty when there was none.
+  string address = 1;
+  // What could not be done yet, or empty. The daemon sends nothing for that person any
+  // more and tries the rest again.
+  string unfinished = 2;
+  // The whole sign-in can still be in the keychain, because that could not be changed. It
+  // is not used any more.
+  bool still_kept = 3;
+}
+
+// CloudLink is the sign-in of this computer.
+message CloudLink {
+  CloudLinkState state = 1;
+  // The Cloud's address. It is empty when nobody signed in.
+  string address = 2;
+  // The address that the provider vouched for.
+  string email = 3 [debug_redact = true];
+  // When the person has to sign in again, in milliseconds since 1970 by this computer's
+  // clock: 24 hours after the provider last vouched for them. It is there when somebody
+  // is signed in.
+  int64 session_ends_at_ms = 4;
+  // Why the Cloud could not be asked, in the daemon's own words. Then the rest is what the
+  // daemon knows. When nobody is signed in, it says that a sign-out is not finished.
+  string unconfirmed = 5;
+}
+
+enum CloudLinkState {
+  CLOUD_LINK_STATE_UNSPECIFIED = 0;
+  CLOUD_LINK_STATE_SIGNED_OUT = 1;
+  CLOUD_LINK_STATE_SIGNED_IN = 2;
+  // Somebody was signed in, and has to sign in again.
+  CLOUD_LINK_STATE_ENDED = 3;
+}
