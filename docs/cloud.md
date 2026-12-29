@@ -164,7 +164,7 @@ To delete what the Cloud has about somebody, remove them first and then purge th
 herdsman cloud people purge bob@example.com
 ```
 
-This deletes their usage, their keys, their email and their texts. Nobody can bring them back, so the command asks you at the terminal. An empty line without an email stays in the list.
+This deletes their usage, their keys, their email and their texts. Nobody can bring them back, so the command asks you at the terminal. In the list, `(purged)` stands in the place of the email from then on.
 
 ### Admins of the Cloud
 
