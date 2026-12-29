@@ -47,7 +47,7 @@ func Contract(t *testing.T, open Open) {
 		return errors.Join(tx.SavePerson(ann), tx.SavePerson(bob),
 			tx.SaveFamily(family("f1", "p1", at.Add(time.Hour))), tx.SaveFamily(family("f2", "p1", at)), tx.SaveFamily(family("f3", "p2", at.Add(time.Hour))),
 			tx.SaveCredential(token(1, "f1", people.Access, at)), tx.SaveCredential(token(2, "f1", people.Renewal, at.Add(time.Hour))),
-			tx.SaveCredential(token(3, "f2", people.Renewal, at.Add(time.Hour))), tx.SaveCredential(token(4, "f3", people.Access, at.Add(time.Millisecond))))
+			tx.SaveCredential(token(3, "f2", people.Renewal, at.Add(time.Hour))), tx.SaveCredential(token(4, "f3", people.Browser, at.Add(time.Millisecond))))
 	}
 	// left is the numbers of the families and tokens that are still there.
 	left := func(t *testing.T, s people.Store) (out string) {
@@ -129,6 +129,9 @@ func Contract(t *testing.T, open Open) {
 			b, _, _ := v.PersonBy(bob.Identity)
 			f, _, _ := v.Family("f1")
 			c, _, _ := v.Credential(used.Digest)
+			if b, ok, err := v.Credential(people.Digest{4, 0, 255}); !ok || err != nil || b.Kind != people.Browser || b.Family != "f3" {
+				t.Errorf("the session of a browser: %+v, %v, %v", b, ok, err)
+			}
 			for _, p := range []*time.Time{&i.Since, &a.Added, &a.EmailFrom, &b.Added, &b.Ended, &f.Issued, &f.Mark, &f.Saved, &c.Expires} {
 				*p = p.UTC()
 			}

@@ -11,6 +11,8 @@ import (
 type SignIns interface {
 	// Authenticate takes an access token of the Cloud.
 	Authenticate(ctx context.Context, access string) (people.Subject, error)
+	// AuthenticateBrowser takes the session of a browser.
+	AuthenticateBrowser(ctx context.Context, secret string) (people.Subject, error)
 	// AuthenticateUsage takes a token of the identity provider.
 	AuthenticateUsage(ctx context.Context, token string) (people.Subject, error)
 	// Follow tells of the end of a sign-in for as long as its answer is not out.

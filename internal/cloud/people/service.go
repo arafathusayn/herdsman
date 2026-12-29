@@ -10,17 +10,19 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/origin"
 )
 
-// Options is what a Service needs. All of it is needed except FirstAdminEmail.
+// Options is what a Service needs. All of it is needed except Browser and FirstAdminEmail.
 type Options struct {
 	Address origin.Address
 	// SignIn and Usage check the provider's tokens for the exchange and for the intake
 	// of usage. Each knows the one client that its tokens are for.
 	SignIn, Usage Verifier
-	Store         Store
-	Changes       Changes
-	Admins        Admins
-	Waiting       Waiting
-	Rights        Rights
+	// Browser is for sign-ins in a browser. Without it there are none.
+	Browser Site
+	Store   Store
+	Changes Changes
+	Admins  Admins
+	Waiting Waiting
+	Rights  Rights
 	// Time is the one that the store has too.
 	Time Time
 	// FirstAdminEmail makes the person with it the first admin, once.
@@ -32,8 +34,10 @@ type Service struct {
 	o          Options
 	clock      steady
 	challenges challenges
-	open       open
-	unended    unended
+	// attempts are for browsers. They have a key of their own, so neither takes the other.
+	attempts challenges
+	open     open
+	unended  unended
 }
 
 // New makes a Service. Challenges of an earlier one do not count: a restart only makes
@@ -42,7 +46,10 @@ func New(o Options) (*Service, error) {
 	if o.Address == (origin.Address{}) || o.SignIn == nil || o.Usage == nil || o.Store == nil || o.Changes == nil || o.Admins == nil || o.Waiting == nil || o.Rights == nil || o.Time == (Time{}) {
 		return nil, errors.New("people: an option is missing")
 	}
-	s := &Service{o: o, clock: o.Time.steady, challenges: newChallenges(o.Address), open: open{all: map[*following]struct{}{}}, unended: unended{all: map[string]*waiting{}, idle: make(chan struct{})}}
+	if o.Browser != nil && !forBrowser(o.Address) {
+		return nil, ErrBrowserAddress
+	}
+	s := &Service{o: o, clock: o.Time.steady, challenges: newChallenges(o.Address), attempts: newChallenges(o.Address), open: open{all: map[*following]struct{}{}}, unended: unended{all: map[string]*waiting{}, idle: make(chan struct{})}}
 	o.Rights.OnLoss(s.cutReaders)
 	return s, nil
 }
@@ -100,24 +107,64 @@ func (s *Service) verify(ctx context.Context, by Verifier, token string) (Proof,
 }
 
 func (s *Service) exchange(ctx context.Context, challenge, token, computer string) (Tokens, error) {
-	begun, err := s.clock.now()
+	made, err := s.opened(s.challenges, challenge)
 	if err != nil {
 		return Tokens{}, err
 	}
-	made, ok := s.challenges.open(challenge, begun)
-	if !ok {
-		return Tokens{}, refuse(BadChallenge)
-	}
-	proof, err := s.verify(ctx, s.o.SignIn, token)
+	e, err := s.prove(ctx, s.o.SignIn, challenge, made, token)
 	if err != nil {
 		return Tokens{}, err
+	}
+	var out Tokens
+	err = s.enter(ctx, e, computer, func(tx Tx, f Family, now time.Time) (err error) {
+		out, err = give(tx, f, now)
+		return err
+	})
+	if err != nil {
+		return Tokens{}, err
+	}
+	return out, nil
+}
+
+// opened gives the time at which a challenge was made, if it is one of these and can still
+// count.
+func (s *Service) opened(by challenges, challenge string) (time.Time, error) {
+	now, err := s.clock.now()
+	if err != nil {
+		return time.Time{}, err
+	}
+	made, ok := by.open(challenge, now)
+	if !ok || !now.Before(made.Add(challengeLife)) {
+		return time.Time{}, refuse(BadChallenge)
+	}
+	return made, nil
+}
+
+// entry is a sign-in that the provider has vouched for. Its challenge is not used up yet.
+type entry struct {
+	challenge, nonce string
+	made             time.Time
+	proof            Proof
+}
+
+// prove has the token checked, and that it was made for this challenge.
+func (s *Service) prove(ctx context.Context, by Verifier, challenge string, made time.Time, token string) (entry, error) {
+	proof, err := s.verify(ctx, by, token)
+	if err != nil {
+		return entry{}, err
 	}
 	nonce := s.o.Address.Nonce(challenge)
 	if subtle.ConstantTimeCompare([]byte(proof.Nonce), []byte(nonce)) != 1 {
-		return Tokens{}, refuse(BadNonce)
+		return entry{}, refuse(BadNonce)
 	}
-	var out Tokens
-	err = s.o.Store.Write(ctx, func(ctx context.Context, tx Tx) error {
+	return entry{challenge: challenge, nonce: nonce, made: made, proof: proof}, nil
+}
+
+// enter lets somebody in: it uses the challenge up, finds or adds the person, and has the
+// new family given what it is for, all in one transaction.
+func (s *Service) enter(ctx context.Context, e entry, computer string, give func(Tx, Family, time.Time) error) error {
+	made, proof := e.made, e.proof
+	err := s.o.Store.Write(ctx, func(ctx context.Context, tx Tx) error {
 		now, err := s.clock.now()
 		if err != nil {
 			return err
@@ -131,7 +178,7 @@ func (s *Service) exchange(ctx context.Context, challenge, token, computer strin
 		if proof.Expires.After(until) {
 			until = proof.Expires
 		}
-		if fresh, err := tx.Spend(digest(challenge), until.Add(Tolerance)); err != nil {
+		if fresh, err := tx.Spend(digest(e.challenge), until.Add(Tolerance)); err != nil {
 			return err
 		} else if !fresh {
 			return refuse(BadChallenge)
@@ -154,15 +201,14 @@ func (s *Service) exchange(ctx context.Context, challenge, token, computer strin
 				return err
 			}
 		}
-		f := Family{ID: newID("family"), Person: person.ID, Computer: computer, Client: proof.Client, Nonce: nonce, Epoch: inst.Epoch}
+		f := Family{ID: newID("family"), Person: person.ID, Computer: computer, Client: proof.Client, Nonce: e.nonce, Epoch: inst.Epoch}
 		f.vouch(proof, now)
-		out, err = give(tx, f, now)
-		return err
+		return give(tx, f, now)
 	})
 	if err != nil {
-		return Tokens{}, s.dated(ctx, proof.Identity, err)
+		return s.dated(ctx, proof.Identity, err)
 	}
-	return out, nil
+	return nil
 }
 
 // dated gives an undated end its time, after it refused somebody. The time is the present
@@ -257,21 +303,26 @@ func (f *Family) vouch(proof Proof, now time.Time) {
 	f.Issued, f.Mark = proof.Issued, from.Add(markAfter)
 }
 
-// give saves the family and makes a new pair of tokens for it.
-func give(tx Tx, f Family, now time.Time) (Tokens, error) {
+// save saves a family that is about to get something. It takes old ones away first.
+func save(tx Tx, f Family, now time.Time) error {
 	if !now.Before(f.Mark) {
-		return Tokens{}, refuse(PastMark)
+		return refuse(PastMark)
 	}
 	f.Saved = now
+	if err := tx.Forget(now); err != nil {
+		return err
+	}
+	return tx.SaveFamily(f)
+}
+
+// give saves the family and makes a new pair of tokens for it.
+func give(tx Tx, f Family, now time.Time) (Tokens, error) {
+	if err := save(tx, f, now); err != nil {
+		return Tokens{}, err
+	}
 	out := Tokens{Access: newSecret(accessPrefix), Renewal: newSecret(renewalPrefix), Given: now, AccessExpires: now.Add(accessLife), Mark: f.Mark}
 	if out.AccessExpires.After(f.Mark) {
 		out.AccessExpires = f.Mark
-	}
-	if err := tx.Forget(now); err != nil {
-		return Tokens{}, err
-	}
-	if err := tx.SaveFamily(f); err != nil {
-		return Tokens{}, err
 	}
 	if err := tx.SaveCredential(Credential{Digest: digest(out.Access), Family: f.ID, Kind: Access, Expires: out.AccessExpires}); err != nil {
 		return Tokens{}, err
@@ -423,15 +474,21 @@ func (s *Service) standing(v View, id string, now time.Time) (Family, Person, er
 // Authenticate says who an access token belongs to. Nothing is remembered between two
 // requests.
 func (s *Service) Authenticate(ctx context.Context, access string) (Subject, error) {
+	return s.authenticate(ctx, access, Access)
+}
+
+// authenticate takes a secret of this one kind. The kind in the store says whether it is
+// about a browser.
+func (s *Service) authenticate(ctx context.Context, secret string, kind Kind) (Subject, error) {
 	var out Subject
 	err := s.o.Store.Read(ctx, func(_ context.Context, v View) error {
 		now, err := s.clock.now()
 		if err != nil {
 			return err
 		}
-		h, err := s.lookUp(v, access, Access, now)
+		h, err := s.lookUp(v, secret, kind, now)
 		if err == nil {
-			out = Subject{person: h.person.ID, family: h.family.ID, computer: h.family.Computer, generation: h.person.Generation, epoch: h.family.Epoch, until: h.family.Mark}
+			out = Subject{person: h.person.ID, family: h.family.ID, computer: h.family.Computer, generation: h.person.Generation, epoch: h.family.Epoch, until: h.family.Mark, browser: h.credential.Kind == Browser}
 		}
 		return err
 	})
@@ -559,6 +616,8 @@ type Session struct {
 	SignedIn time.Time
 	Ends     time.Time
 	Now      time.Time
+	// Browser says that it is a session in a browser, which may do less.
+	Browser bool
 }
 
 // Session confirms a subject and says what is known of their sign-in. Somebody who only
@@ -578,7 +637,7 @@ func (s *Service) Session(v View, who Subject) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
-	out := Session{Person: p, SignedIn: f.Issued, Ends: f.Mark, Now: now}
+	out := Session{Person: p, SignedIn: f.Issued, Ends: f.Mark, Now: now, Browser: who.browser}
 	if !out.SignedIn.After(p.Ended) {
 		out.SignedIn = p.Ended.Add(time.Millisecond)
 	}

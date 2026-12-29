@@ -528,6 +528,15 @@ newer token, at the latest after about an hour.
       end, instead of a file
   --listen <ip:port>
       where to listen (default 127.0.0.1:7881)
+  --web-client-file <path>
+      lets people sign in with a browser too, at /sign-in. Without it the server
+      has no page. The path is that of a private file (chmod 600) outside the
+      folder of the installation: the JSON file that Google's console gives for
+      a second OAuth client of yours, of the type Web application. Its
+      authorised redirect URI is the public address with /sign-in/callback
+      behind it. The address has to be an https:// one, or http://127.0.0.1 for
+      a try on one computer. Some browsers, such as Safari, keep no cookie for
+      that and cannot sign in there
   --behind-proxy
       allow an address that is not a loopback one. The server speaks plain
       HTTP, so use this only when a proxy with HTTPS is in front of it and

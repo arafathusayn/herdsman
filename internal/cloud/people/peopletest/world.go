@@ -3,6 +3,7 @@
 package peopletest
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -130,6 +131,7 @@ func (c *Clock) Correct(d time.Duration) { c.mu.Lock(); c.now = c.now.Add(d); c.
 
 // Provider implements people.Verifier for tokens that it made itself.
 type Provider struct {
+	name   string // Its tokens begin with this, or with google-.
 	mu     sync.Mutex
 	proofs map[string]people.Proof
 	down   bool
@@ -143,7 +145,7 @@ func (p *Provider) Token(proof people.Proof) string {
 	if p.proofs == nil {
 		p.proofs = map[string]people.Proof{}
 	}
-	token := "google-" + strconv.Itoa(len(p.proofs))
+	token := cmp.Or(p.name, "google-") + strconv.Itoa(len(p.proofs))
 	p.proofs[token] = proof
 	return token
 }
@@ -248,6 +250,8 @@ type World struct {
 	// Verifier checks the provider's tokens. It is Google unless a test changes it
 	// before a Restart.
 	Verifier people.Verifier
+	// Site is the provider for a browser. It knows other tokens than Google.
+	Site     *Site
 	Fixture  Fixture
 	Home     origin.Address
 	Computer string // The one that Exchange is for.
@@ -263,7 +267,7 @@ func NewWorld(t testing.TB, on Fixture) *World {
 		t.Fatal(err)
 	}
 	w := &World{T: t, Clock: &Clock{now: time.Date(2030, 1, 2, 3, 4, 5, 678_900_000, time.UTC)}, Google: &Provider{}, Around: &Around{}, Home: home, Computer: Computer}
-	w.Verifier = w.Google
+	w.Verifier, w.Site = w.Google, &Site{Provider: Provider{name: "site-"}}
 	w.Restart(on)
 	return w
 }
@@ -285,7 +289,7 @@ func (w *World) Options() people.Options {
 	if w.Fixture.Rights != nil {
 		rights = w.Fixture.Rights
 	}
-	return people.Options{Address: w.Home, SignIn: w.Verifier, Usage: w.Verifier, Store: w.Fixture.Store, Changes: w.Fixture.Changes, Admins: w.Around, Waiting: w.Around, Rights: rights,
+	return people.Options{Address: w.Home, SignIn: w.Verifier, Usage: w.Verifier, Browser: w.Site, Store: w.Fixture.Store, Changes: w.Fixture.Changes, Admins: w.Around, Waiting: w.Around, Rights: rights,
 		Time: people.StartTime(w.Clock), FirstAdminEmail: FirstEmail}
 }
 

@@ -2,6 +2,7 @@ package people_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"testing"
 	"testing/synctest"
@@ -112,6 +113,36 @@ func (h *theft) restart() {
 	on := h.Fixture
 	on.Store = h.store.Store
 	h.Restart(on)
+}
+
+// The block is about a sign-in and not about a kind of token, so it holds for a session in a
+// browser too, and it leaves the other sign-ins of the person alone.
+func TestTheBlockOfAStolenSignInHoldsInABrowser(t *testing.T) {
+	steal(t, func(t *testing.T, h *theft) {
+		h.store.free = true
+		other, err := begin(h.World, "ann").finish()
+		h.OK(err)
+		h.store.free = false
+		const secret = "a session of the stolen sign-in"
+		h.OK(h.store.Store.Write(t.Context(), func(_ context.Context, tx people.Tx) error {
+			c, _, err := tx.Credential(sha256.Sum256([]byte(h.next.Access)))
+			if err != nil {
+				return err
+			}
+			c.Digest, c.Kind = sha256.Sum256([]byte(secret)), people.Browser
+			return tx.SaveCredential(c)
+		}))
+		if _, err := h.AuthenticateBrowser(t.Context(), secret); people.ReasonOf(err) != people.NoToken {
+			t.Errorf("the stolen sign-in in a browser: %v", err)
+		}
+		if _, err := h.AuthenticateBrowser(t.Context(), other.Secret); err != nil {
+			t.Errorf("another session of ann: %v", err)
+		}
+		h.restart() // Without the block it would count, so this shows something.
+		if _, err := h.AuthenticateBrowser(t.Context(), secret); err != nil {
+			t.Errorf("without the block: %v", err)
+		}
+	})
 }
 
 func TestAStolenSignInCountsForNothingUntilTheStoreCanEndIt(t *testing.T) {

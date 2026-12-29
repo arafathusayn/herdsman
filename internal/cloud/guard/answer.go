@@ -26,8 +26,12 @@ const maxAnswer = 4 << 20
 
 var errTooLong = errors.New("guard: the answer is too long")
 
-func newAnswer() *answer {
-	return &answer{header: http.Header{"Cache-Control": {"no-store"}, "X-Content-Type-Options": {"nosniff"}}}
+func newAnswer(rule Rule) *answer {
+	a := &answer{header: http.Header{"Cache-Control": {"no-store"}, "X-Content-Type-Options": {"nosniff"}}}
+	if rule.inBrowser() {
+		maps.Copy(a.header, pageHeaders())
+	}
+	return a
 }
 
 func (a *answer) Header() http.Header { return a.header }
@@ -46,8 +50,9 @@ func (a *answer) Write(b []byte) (int, error) {
 	return a.body.Write(b)
 }
 
-// done says that something was done, and not only asked for.
-func (a *answer) done() bool { return a.status < 300 }
+// done says that something was done, and not only asked for. A browser hears it by being sent
+// to another page.
+func (a *answer) done() bool { return a.status < 400 }
 
 // call is one request while it is answered.
 type call struct {
@@ -61,6 +66,9 @@ type call struct {
 	// undo takes back what the call has made for a caller who does not hear of it. When it is
 	// there, what the caller sent cannot be used again.
 	undo func(context.Context)
+	// inBrowser says that the answer is for a browser. It has a session only when the answer
+	// reaches it, so what it made is taken back also when the connection breaks.
+	inBrowser bool
 }
 
 type callKey struct{}
@@ -68,7 +76,8 @@ type callKey struct{}
 // Made says that a call has made something, such as a session, and used up what the caller
 // sent for it. From then on each refusal says to sign in again, and none that the same
 // request can work later. When no answer that says it is done goes out, whatever the reason,
-// undo runs once. Its context does not end with the call.
+// undo runs once. Its context does not end with the call. On a route for a browser it also
+// runs when the connection fails while the answer goes out.
 func Made(ctx context.Context, undo func(context.Context)) {
 	if c, ok := ctx.Value(callKey{}).(*call); ok {
 		c.undo = undo
@@ -140,15 +149,33 @@ func (c *call) may(a *answer) error {
 func (c *call) release(a *answer) bool {
 	free := a != aborted && c.may(a) == nil
 	if c.undo != nil && !(free && a.done()) {
-		c.about(nil) // What still goes out is a refusal, and undo ends the sign-in that it followed.
-		c.undo(context.WithoutCancel(c.ctx))
+		c.takeBack() // What still goes out is a refusal.
 	}
 	return free
 }
 
-// send writes an answer that is released, and says whether it is out as a whole. When the sign-in ends while
-// the caller has not taken all of it, the rest stays here.
+// takeBack runs undo, once. The answer is for nobody then, because undo ends the sign-in that
+// it followed.
+func (c *call) takeBack() {
+	if undo := c.undo; undo != nil {
+		c.undo = nil
+		c.about(nil)
+		undo(context.WithoutCancel(c.ctx))
+	}
+}
+
+// send writes an answer, and says whether it is out as a whole.
 func (c *call) send(w http.ResponseWriter, a *answer) bool {
+	whole := c.write(w, a)
+	if !whole && c.inBrowser {
+		c.takeBack()
+	}
+	return whole
+}
+
+// write writes an answer that is released. When the sign-in ends while the caller has not
+// taken all of it, the rest stays here.
+func (c *call) write(w http.ResponseWriter, a *answer) bool {
 	maps.Copy(w.Header(), a.header)
 	w.Header().Set("Content-Length", strconv.Itoa(a.body.Len()))
 	on, stopped, stop := http.NewResponseController(w), make(chan struct{}), func() bool { return true }

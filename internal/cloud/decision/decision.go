@@ -144,7 +144,7 @@ func (d *Desk[V]) decide(v V, who people.Subject, n *notes, fn func(Request[V]) 
 	if err != nil {
 		return err
 	}
-	return d.within(v, access.Session{Person: who.Person(), SignedIn: session.SignedIn.UnixMilli(), Channel: access.Command}, n, func(g *access.Guard) error {
+	return d.within(v, access.Session{Person: who.Person(), SignedIn: session.SignedIn.UnixMilli(), Channel: channelOf(session)}, n, func(g *access.Guard) error {
 		return fn(Request[V]{Guard: g, View: v, Session: session, policy: d.policy, notes: n})
 	})
 }
@@ -154,6 +154,14 @@ func (d *Desk[V]) within(v V, session access.Session, n *notes, fn func(*access.
 	g := d.policy.Within(v, session, n.take)
 	defer g.End()
 	return fn(g)
+}
+
+// channelOf goes by what the store says about the sign-in, and never by the request.
+func channelOf(s people.Session) access.Channel {
+	if s.Browser {
+		return access.Web
+	}
+	return access.Command
 }
 
 // recorded puts the decisions into the audit. When the sign-in has ended in the meantime,
