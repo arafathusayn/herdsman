@@ -164,6 +164,16 @@ type trouble struct {
 	directory.Store
 	before func()
 	err    error
+	// between runs after the first of two readings, when it is there.
+	between func()
+}
+
+func (s trouble) Read(ctx context.Context, fn func(directory.View) error) error {
+	if s.between != nil {
+		_ = s.Store.Read(ctx, fn)
+		s.between()
+	}
+	return s.Store.Read(ctx, fn)
 }
 
 // Joined runs twice, as when a full store takes everything of the first time back.
@@ -296,6 +306,15 @@ func TestADecisionThatIsMadeTwiceIsOneEntry(t *testing.T) {
 	}
 	if lines := s.audit(); len(lines) != before+1 || lines[0].Object != s.ids["target"] {
 		t.Errorf("%d entries: %+v", len(lines)-before, lines[0])
+	}
+	// What the first run decided does not count when the second one goes otherwise.
+	broken := trouble{Store: s.store.Directory()}
+	s.serve(s.Service, &broken)
+	broken.between = func() { noError(t, s.EndAccess(t.Context(), s.ids["admin"])) }
+	_, err := s.page("admin", 0, "")
+	wantCode(t, "a second run after the end", err, cloud.NotSignedIn)
+	if lines := s.audit(); lines[0].Action != "person.end_access" {
+		t.Errorf("the first run is in the audit: %+v", lines[0])
 	}
 }
 
