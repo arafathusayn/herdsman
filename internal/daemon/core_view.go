@@ -85,7 +85,7 @@ func (c *coreRuntime) runViews(ctx context.Context) {
 			}
 			message := ""
 			if err != nil {
-				message = err.Error()
+				message = viewProblem(err)
 			}
 			if message != faults[e.ID] {
 				faults[e.ID] = message

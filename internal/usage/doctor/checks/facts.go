@@ -47,6 +47,7 @@ type SettingsError struct {
 	Path      string   // the file to change; empty when it is not known
 	Secret    bool     // a secret is in it, or a place for one
 	Variables []string // of the environment, which may not set [usage]
+	Unnamed   bool     // such variables are there, and not all of their names can be shown
 	Why       string   // is shown, so it has no value of the settings in it
 }
 

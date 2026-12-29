@@ -559,7 +559,7 @@ func TestDaemonSweepObeysTheRetentionPolicy(t *testing.T) {
 	h.stop()
 	h.cfg.RetentionPolicy = func() (ops.Retention, error) { return ops.Retention{}, errors.New("settings unreadable") }
 	h.start()
-	if _, err := h.d.recovery.Sweep(context.Background()); err == nil || !strings.Contains(err.Error(), "settings unreadable") {
+	if _, err := h.d.recovery.Sweep(context.Background()); err == nil || !strings.Contains(err.Error(), "the retention settings cannot be read") || strings.Contains(err.Error(), "settings unreadable") {
 		t.Fatalf("err = %v", err)
 	}
 }

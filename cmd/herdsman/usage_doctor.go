@@ -28,8 +28,10 @@ import (
 	"github.com/arafathusayn/herdsman/internal/usage/doctor/checks"
 	"github.com/arafathusayn/herdsman/internal/usage/send/otlphttp"
 	"github.com/arafathusayn/herdsman/sdk/config"
+	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 const usageDoctorHelp = `usage: herdsman usage doctor [--json]
@@ -199,10 +201,20 @@ func whyNoSettings(opts config.Options, path string, err error) error {
 		return out
 	}
 	if !strings.HasPrefix(err.Error(), path+":") {
+		keys := (&configv1.Usage{}).ProtoReflect().Descriptor().Fields()
 		for _, pair := range opts.Environ {
-			if name, _, _ := strings.Cut(pair, "="); strings.HasPrefix(name, "HERDSMAN_USAGE__") {
+			name, _, _ := strings.Cut(pair, "=")
+			key, ok := strings.CutPrefix(name, "HERDSMAN_USAGE__")
+			switch {
+			case !ok:
+			case keys.ByName(protoreflect.Name(strings.ToLower(key))) != nil:
 				out.Variables = append(out.Variables, name)
+			default: // A part of it is somebody's own text.
+				out.Unnamed = true
 			}
+		}
+		if out.Unnamed {
+			out.Variables = nil
 		}
 		slices.Sort(out.Variables)
 	}
