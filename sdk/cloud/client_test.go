@@ -190,7 +190,7 @@ func (s *server) CreateProject(_ context.Context, req *cloudv1beta1.CreateProjec
 		s.operations = map[string]int{}
 	}
 	s.operations[req.GetOperationId()]++
-	return &cloudv1beta1.CreateProjectResponse{Project: &cloudv1beta1.Project{Name: req.GetName()}}, nil
+	return &cloudv1beta1.CreateProjectResponse{Project: &cloudv1beta1.Project{Id: "p1", Name: req.GetName()}, Change: &cloudv1beta1.Change{}}, nil
 }
 
 // chain is a keychain.

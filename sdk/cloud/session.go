@@ -403,17 +403,18 @@ func (t *signer) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Body != nil {
 		defer req.Body.Close()
 	}
-	refused := ""
+	refused, arrived := "", false
 	for {
 		token, err := t.keeper.access(req.Context(), refused)
 		if err != nil {
-			return nil, err
+			return nil, unsure(arrived, err)
 		}
 		out := req.Clone(req.Context())
 		out.Header.Set("Authorization", "Bearer "+token)
 		res, err := t.next.RoundTrip(out)
+		arrived = arrived || errors.Is(err, ErrMayBeDone)
 		if CodeOf(err) != NotSignedIn || refused != "" {
-			return res, err
+			return res, unsure(arrived, err)
 		}
 		refused = token
 	}

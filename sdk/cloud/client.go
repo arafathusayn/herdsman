@@ -78,7 +78,7 @@ func New(options Options) (*Client, error) {
 	session := cloudv1beta1.NewSessionServiceClient(open, address)
 	keep := &keeper{address: address, credentials: options.Credentials, service: session, turn: make(chan struct{}, 1)}
 	keep.turnOver()
-	signed := &http.Client{Transport: &signer{keeper: keep, next: &retrier{next: &sender{next: wire}}}, CheckRedirect: stay}
+	signed := &http.Client{Transport: &signer{keeper: keep, next: &retrier{next: &sender{next: wire}, changes: true}}, CheckRedirect: stay}
 	// The generated clients encode a request before the signer sees it, so what the exported
 	// services do first is to note whose call it is.
 	return &Client{
@@ -157,6 +157,9 @@ func (c *Client) SignIn(ctx context.Context, challenge, idToken, computer string
 	s, err := k.fresh(ctx, func(ctx context.Context) (*cloudv1beta1.Tokens, string, error) {
 		res, err := c.open.Exchange(ctx, &cloudv1beta1.ExchangeRequest{Challenge: challenge, IdToken: idToken, ComputerId: computer})
 		person = res.GetPerson()
+		if err == nil && !IsID(person.GetId()) {
+			err = errAnswer
+		}
 		return res.GetTokens(), person.GetId(), err
 	})
 	if err != nil {
@@ -202,7 +205,7 @@ func (c *Client) WhoAmI(ctx context.Context) (*cloudv1beta1.WhoAmIResponse, erro
 	if err != nil {
 		return nil, err
 	}
-	if now := res.GetServerTimeMs(); res.GetPerson().GetId() == "" || now <= 0 || res.GetSessionEndsAtMs() <= now {
+	if now := res.GetServerTimeMs(); !IsID(res.GetPerson().GetId()) || now <= 0 || res.GetSessionEndsAtMs() <= now {
 		return nil, errAnswer
 	}
 	return res, nil
@@ -238,5 +241,5 @@ func (c *Client) SignOut(ctx context.Context) error {
 // NewOperation makes the operation_id of one change. The client sends it again by itself
 // when it repeats a call. It does not repeat one whose answer broke off in the middle. A
 // program that asks once more, also after a restart, uses the same id with the same
-// request.
+// request. ErrMayBeDone says when that is needed.
 func NewOperation() string { return "op_" + strings.ToLower(rand.Text()) }

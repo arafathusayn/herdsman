@@ -23,32 +23,39 @@ const (
 
 // retrier sends a request again after a trouble that can pass. It sends the same bytes,
 // so the operation_id stays, and a change that was made already is not made twice.
-type retrier struct{ next http.RoundTripper }
+type retrier struct {
+	next http.RoundTripper
+	// changes says that changes go through here, so that an error says whether one can have
+	// arrived. A lost renewal says nothing about the change that waits for its token.
+	changes bool
+}
 
 func (r *retrier) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Body != nil {
 		defer req.Body.Close()
 	}
+	arrived := false // The Cloud can have the request from an earlier try.
 	for try := 1; ; try++ {
 		out := req.Clone(req.Context())
 		if req.GetBody != nil {
 			body, err := req.GetBody()
 			if err != nil {
-				return nil, err
+				return nil, unsure(arrived, err)
 			}
 			out.Body = body
 		}
 		res, err := r.next.RoundTrip(out)
+		arrived = arrived || r.changes && canHaveArrived(err)
 		if err == nil || try == tries || !canPass(err, worksOnce[req.URL.Path]) {
-			return res, err
+			return res, unsure(arrived, err)
 		}
 		wait := firstWait << (try - 1)
 		wait = max(RetryAfter(err), wait/2+rand.N(wait/2))
 		if end, ok := req.Context().Deadline(); wait > longestWait || ok && time.Until(end) <= wait {
-			return nil, err
+			return nil, unsure(arrived, err)
 		}
 		if err := pause(req.Context(), wait); err != nil {
-			return nil, err
+			return nil, unsure(arrived, err)
 		}
 	}
 }

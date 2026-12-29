@@ -17,31 +17,31 @@ type people struct {
 }
 
 func (s *people) ListPeople(ctx context.Context, req *cloudv1beta1.ListPeopleRequest) (*cloudv1beta1.ListPeopleResponse, error) {
-	return s.next.ListPeople(s.enter(ctx), req)
+	return checked(s.enter(ctx), s.next.ListPeople, req)
 }
 
 func (s *people) GrantPlatformAdmin(ctx context.Context, req *cloudv1beta1.GrantPlatformAdminRequest) (*cloudv1beta1.GrantPlatformAdminResponse, error) {
-	return s.next.GrantPlatformAdmin(s.enter(ctx), req)
+	return checked(s.enter(ctx), s.next.GrantPlatformAdmin, req)
 }
 
 func (s *people) RevokePlatformAdmin(ctx context.Context, req *cloudv1beta1.RevokePlatformAdminRequest) (*cloudv1beta1.RevokePlatformAdminResponse, error) {
-	return s.next.RevokePlatformAdmin(s.enter(ctx), req)
+	return checked(s.enter(ctx), s.next.RevokePlatformAdmin, req)
 }
 
 func (s *people) EndAccess(ctx context.Context, req *cloudv1beta1.EndAccessRequest) (*cloudv1beta1.EndAccessResponse, error) {
-	return s.next.EndAccess(s.enter(ctx), req)
+	return checked(s.enter(ctx), s.next.EndAccess, req)
 }
 
 func (s *people) RemovePerson(ctx context.Context, req *cloudv1beta1.RemovePersonRequest) (*cloudv1beta1.RemovePersonResponse, error) {
-	return s.next.RemovePerson(s.enter(ctx), req)
+	return checked(s.enter(ctx), s.next.RemovePerson, req)
 }
 
 func (s *people) PurgePerson(ctx context.Context, req *cloudv1beta1.PurgePersonRequest) (*cloudv1beta1.PurgePersonResponse, error) {
-	return s.next.PurgePerson(s.enter(ctx), req)
+	return checked(s.enter(ctx), s.next.PurgePerson, req)
 }
 
 func (s *people) TakeBackPerson(ctx context.Context, req *cloudv1beta1.TakeBackPersonRequest) (*cloudv1beta1.TakeBackPersonResponse, error) {
-	return s.next.TakeBackPerson(s.enter(ctx), req)
+	return checked(s.enter(ctx), s.next.TakeBackPerson, req)
 }
 
 type projects struct {
@@ -50,51 +50,55 @@ type projects struct {
 }
 
 func (s *projects) CreateProject(ctx context.Context, req *cloudv1beta1.CreateProjectRequest) (*cloudv1beta1.CreateProjectResponse, error) {
-	return s.next.CreateProject(s.enter(ctx), req)
+	return checked(s.enter(ctx), s.next.CreateProject, req)
 }
 
 func (s *projects) RenameProject(ctx context.Context, req *cloudv1beta1.RenameProjectRequest) (*cloudv1beta1.RenameProjectResponse, error) {
-	return s.next.RenameProject(s.enter(ctx), req)
+	return checked(s.enter(ctx), s.next.RenameProject, req)
 }
 
 func (s *projects) ListProjects(ctx context.Context, req *cloudv1beta1.ListProjectsRequest) (*cloudv1beta1.ListProjectsResponse, error) {
-	return s.next.ListProjects(s.enter(ctx), req)
+	return checked(s.enter(ctx), s.next.ListProjects, req)
 }
 
 func (s *projects) ListMembers(ctx context.Context, req *cloudv1beta1.ListMembersRequest) (*cloudv1beta1.ListMembersResponse, error) {
-	return s.next.ListMembers(s.enter(ctx), req)
+	return checked(s.enter(ctx), s.next.ListMembers, req)
 }
 
 func (s *projects) AddMember(ctx context.Context, req *cloudv1beta1.AddMemberRequest) (*cloudv1beta1.AddMemberResponse, error) {
-	return s.next.AddMember(s.enter(ctx), req)
+	return checked(s.enter(ctx), s.next.AddMember, req)
 }
 
 func (s *projects) RemoveMember(ctx context.Context, req *cloudv1beta1.RemoveMemberRequest) (*cloudv1beta1.RemoveMemberResponse, error) {
-	return s.next.RemoveMember(s.enter(ctx), req)
+	return checked(s.enter(ctx), s.next.RemoveMember, req)
 }
 
 func (s *projects) AppointProjectAdmin(ctx context.Context, req *cloudv1beta1.AppointProjectAdminRequest) (*cloudv1beta1.AppointProjectAdminResponse, error) {
-	return s.next.AppointProjectAdmin(s.enter(ctx), req)
+	return checked(s.enter(ctx), s.next.AppointProjectAdmin, req)
 }
 
 func (s *projects) DismissProjectAdmin(ctx context.Context, req *cloudv1beta1.DismissProjectAdminRequest) (*cloudv1beta1.DismissProjectAdminResponse, error) {
-	return s.next.DismissProjectAdmin(s.enter(ctx), req)
+	return checked(s.enter(ctx), s.next.DismissProjectAdmin, req)
 }
 
 func (s *projects) ListRepositories(ctx context.Context, req *cloudv1beta1.ListRepositoriesRequest) (*cloudv1beta1.ListRepositoriesResponse, error) {
-	return s.next.ListRepositories(s.enter(ctx), req)
+	return checked(s.enter(ctx), s.next.ListRepositories, req)
 }
 
 func (s *projects) AddRepository(ctx context.Context, req *cloudv1beta1.AddRepositoryRequest) (*cloudv1beta1.AddRepositoryResponse, error) {
-	return s.next.AddRepository(s.enter(ctx), req)
+	res, err := checked(s.enter(ctx), s.next.AddRepository, req)
+	if err == nil && res.GetRepository().GetAddress() != req.GetAddress() {
+		return nil, unsure(true, errAnswer)
+	}
+	return res, err
 }
 
 func (s *projects) RemoveRepository(ctx context.Context, req *cloudv1beta1.RemoveRepositoryRequest) (*cloudv1beta1.RemoveRepositoryResponse, error) {
-	return s.next.RemoveRepository(s.enter(ctx), req)
+	return checked(s.enter(ctx), s.next.RemoveRepository, req)
 }
 
 func (s *projects) ListMyRepositories(ctx context.Context, req *cloudv1beta1.ListMyRepositoriesRequest) (*cloudv1beta1.ListMyRepositoriesResponse, error) {
-	return s.next.ListMyRepositories(s.enter(ctx), req)
+	return checked(s.enter(ctx), s.next.ListMyRepositories, req)
 }
 
 type usage struct {
