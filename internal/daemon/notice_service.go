@@ -82,8 +82,11 @@ func (d *Daemon) startNotices() {
 			if c == nil {
 				return notice.ErrQueueNotReady
 			}
-			p := c.provider(c.executionEndpoint(e).Socket)
-			return p.QueueCodex(ctx, e, line, c.launch().Login)
+			socket := c.executionEndpoint(e).Socket
+			if err := c.provider(socket).QueueCodex(ctx, e, line, c.launch().Login); err != nil {
+				return wakeProblem(err, socket)
+			}
+			return nil
 		},
 		Attended: func(kind string) bool {
 			a, err := core.AdapterFor(kind)

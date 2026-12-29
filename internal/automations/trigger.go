@@ -218,15 +218,21 @@ func (e *Engine) claim(key, checksum string) (bool, error) {
 	return true, file.Close()
 }
 
-// record appends the outcome to the log. A log that cannot be written is said
-// on stderr; it does not undo an action that already ran.
+// record appends the outcome to the log. The log goes further than whoever asks
+// with a dry run, so it does not quote a rule of the policy, which is a
+// setting. A log that cannot be written is said on stderr; it does not undo an
+// action that already ran.
 func (e *Engine) record(out *Outcome) {
+	entry := *out
+	if entry.Status == StatusDenied {
+		entry.Error = "[policy] deny refuses the command, or it is not clear what the command runs; herdsman daemon automations dry-run says which"
+	}
 	err := func() error {
 		if err := os.MkdirAll(e.folder(), 0o700); err != nil {
 			return err
 		}
 		// Marshal cannot fail: the fields are strings, numbers and a current time.
-		line, _ := json.Marshal(out)
+		line, _ := json.Marshal(entry)
 		file, err := os.OpenFile(filepath.Join(e.folder(), "log.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 		if err != nil {
 			return err

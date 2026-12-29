@@ -141,7 +141,8 @@ func (s *runtimeService) Submit(ctx context.Context, req *daemonv1.RuntimeServic
 		return nil, rpc.Errorf(rpc.Internal, "%v", err)
 	}
 	if rec.State == core.SubmitUnresolved {
-		s.d.publishRuntime(&daemonv1.RuntimeEvent{Kind: "submit_unresolved", ExecutionId: rec.Execution, Detail: rec.Detail})
+		// The record's own detail can name the socket of core. Only the answer has it.
+		s.d.publishRuntime(&daemonv1.RuntimeEvent{Kind: "submit_unresolved", ExecutionId: rec.Execution, Detail: "core's answer was not received; the line may still be typed"})
 	}
 	return &daemonv1.RuntimeServiceSubmitResponse{SubmitId: rec.ID, State: rec.State, Detail: rec.Detail}, nil
 }

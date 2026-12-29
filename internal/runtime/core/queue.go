@@ -18,15 +18,16 @@ import (
 // passes through this path. Unknown replies are never safe to retry.
 func (p *Provider) QueueCodex(ctx context.Context, want runtime.Execution, line string, login map[string]string) error {
 	notReady := func(reason string) error { return fmt.Errorf("%w: %s", notice.ErrQueueNotReady, reason) }
+	because := func(err error) error { return fmt.Errorf("%w: %w", notice.ErrQueueNotReady, err) }
 	if line != notice.QueueLine {
 		return notReady("only the fixed wake line is permitted")
 	}
 	if err := p.mutable(); err != nil {
-		return notReady(err.Error())
+		return because(err)
 	}
 	e, err := p.execution(ctx, runtime.Target{ExecutionID: want.ID})
 	if err != nil {
-		return notReady(err.Error())
+		return because(err)
 	}
 	if e.HarnessKind != "codex" || e.Evidence != want.Evidence || e.Generation != want.Generation || e.EndpointID != want.EndpointID || e.Desired != runtime.DesiredRunning {
 		return notReady("the execution changed before its wake")
@@ -36,7 +37,7 @@ func (p *Provider) QueueCodex(ctx context.Context, want runtime.Execution, line 
 	}
 	all, err := p.Records.List(ctx, "", "")
 	if err != nil {
-		return notReady(err.Error())
+		return because(err)
 	}
 	conv := FindConversation(*p.Sessions, ConversationQuery{Kind: e.HarnessKind, Cwd: e.Cwd, Registered: registeredAt(e),
 		Taken: takenConversations(all, e.ID), Marks: p.noticeMarks(e.ID)})
@@ -45,7 +46,7 @@ func (p *Provider) QueueCodex(ctx context.Context, want runtime.Execution, line 
 	}
 	table, err := p.procs().List(ctx)
 	if err != nil {
-		return notReady(err.Error())
+		return because(err)
 	}
 	binary := ""
 	for _, proc := range table {
@@ -75,7 +76,7 @@ func (p *Provider) QueueCodex(ctx context.Context, want runtime.Execution, line 
 	pin.ExpectCore = e.EndpointID
 	c, err := pin.Dial(ctx)
 	if err != nil {
-		return notReady(err.Error())
+		return because(err)
 	}
 	defer c.Close()
 	if _, ok, err := Proven(ctx, c, p.procs(), e); err != nil || !ok {
@@ -89,7 +90,7 @@ func (p *Provider) QueueCodex(ctx context.Context, want runtime.Execution, line 
 	// Output is not session content and is deliberately not persisted. Any
 	// error after Start is uncertain: the durable reservation stays pending.
 	if err := cmd.Start(); err != nil {
-		return notReady("the queue command could not start: " + err.Error())
+		return because(fmt.Errorf("the queue command could not start: %w", err))
 	}
 	return cmd.Wait()
 }

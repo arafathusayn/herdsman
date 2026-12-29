@@ -134,7 +134,7 @@ func TestEachFailureHasItsOwnNextStep(t *testing.T) {
 		}, "settings", doctor.Failed, "unset HERDSMAN_USAGE__ENABLED", "environment"},
 		"from a variable with a name of its own": {func(m *machine) {
 			m.broken = &checks.SettingsError{Path: home, Variables: []string{"HERDSMAN_USAGE__ENABLED"}, Unnamed: true, Why: "the environment"}
-		}, "settings", doctor.Failed, "env | grep -o '^HERDSMAN_USAGE__[^=]*'", "take each variable out that begins with HERDSMAN_USAGE__"},
+		}, "settings", doctor.Failed, "herdsman usage doctor", "take each variable out that begins with HERDSMAN_USAGE__"},
 		"the file does not open": {func(m *machine) { m.broken = checks.ErrStuck }, "settings", doctor.Failed, "herdsman usage doctor", "does not answer"},
 
 		"macOS, locked":          {func(m *machine) { m.keychain = checks.ErrLocked }, "keychain", doctor.Failed, "security unlock-keychain", "locked"},

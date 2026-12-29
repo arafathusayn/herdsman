@@ -285,9 +285,17 @@ func TestCoreStopWithoutAWaitIsUnavailable(t *testing.T) {
 }
 
 // Stop reports across a daemon restart: a daemon that stops while the stop
-// waits for reports comes back, moves each deadline once (no agent could
-// reach it while it was down), and finishes the stop with the reports.
+// waits for reports comes back, moves each open deadline once (no agent could
+// reach it while it was down), and finishes the stop with the reports. The
+// agent's wait can be back before the stop goes on, and its report counts then
+// too, under the first deadline.
 func TestCoreStopReportsSurviveADaemonRestart(t *testing.T) {
+	for name, early := range map[string]bool{"the agent reports first": true, "the stop goes on first": false} {
+		t.Run(name, func(t *testing.T) { stopAcrossARestart(t, early) })
+	}
+}
+
+func stopAcrossARestart(t *testing.T, early bool) {
 	r := newCoreRig(t)
 	r.w.OpenApp()
 	first, closeFirst := r.engine()
@@ -300,7 +308,9 @@ func TestCoreStopReportsSurviveADaemonRestart(t *testing.T) {
 	go h.hold(ctx, r.w.Notices, orchestrator, "wait-1", false)
 	waitUntil(t, "the first wait", func() bool { return r.w.Notices.Holding(orchestrator.ID) })
 
-	plan := controlPlan(t, start, route.VerbStop, 1, func(q *route.ControlRequest) { q.Grace = 2 * time.Second })
+	// The stop goes on as soon as the report is there, so a long grace costs
+	// nothing, and a slow machine does not pass it.
+	plan := controlPlan(t, start, route.VerbStop, 1, func(q *route.ControlRequest) { q.Grace = 10 * time.Minute })
 	reports := -1
 	for i, s := range plan.Spec.Steps {
 		if s.Key == "core-reports" {
@@ -315,11 +325,34 @@ func TestCoreStopReportsSurviveADaemonRestart(t *testing.T) {
 
 	// The daemon comes back: a new notice service on the same store, with
 	// its own boot. The agent's wait connects again and reports.
-	r.w.Notices = r.w.NewNotices(notice.Config{Poll: 200 * time.Millisecond, Boot: "boot-2"})
+	svc := r.w.NewNotices(notice.Config{Poll: 200 * time.Millisecond, GenerationGap: time.Millisecond, Boot: "boot-2"})
+	r.w.Notices = svc
+	final := func() (out notice.Notice) {
+		list, err := svc.List(orchestrator.ID)
+		if err != nil {
+			t.Error(err)
+		}
+		for _, n := range list {
+			if n.Kind == notice.KindFinalReport {
+				out = n
+			}
+		}
+		return out
+	}
 	ctx2, cancel2 := context.WithCancel(context.Background())
-	defer cancel2()
 	var h2 holder
-	go h2.hold(ctx2, r.w.Notices, orchestrator, "wait-2", true)
+	var agent sync.WaitGroup
+	defer agent.Wait()
+	defer cancel2()
+	agent.Go(func() {
+		for !early && !final().DeadlineMoved && ctx2.Err() == nil {
+			time.Sleep(time.Millisecond)
+		}
+		h2.hold(ctx2, svc, orchestrator, "wait-2", true)
+	})
+	if early {
+		waitUntil(t, "the report", func() bool { return final().State == notice.StateHandled })
+	}
 	second, closeSecond := r.engine()
 	defer closeSecond()
 	if err := second.Recover(context.Background()); err != nil {
@@ -333,18 +366,8 @@ func TestCoreStopReportsSurviveADaemonRestart(t *testing.T) {
 	if err != nil || op.State != ops.OpDone {
 		t.Fatalf("stop after the restart: %v %s %q", err, op.State, lastError(op))
 	}
-	list, err := r.w.Notices.List(orchestrator.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	moved := 0
-	for _, n := range list {
-		if n.Kind == notice.KindFinalReport && n.DeadlineMoved && n.State == notice.StateHandled {
-			moved++
-		}
-	}
-	if moved != 1 {
-		t.Fatalf("final reports moved once and handled: %d of %+v", moved, list)
+	if n := final(); n.State != notice.StateHandled || n.DeadlineMoved == early {
+		t.Fatalf("the final report is handled, and its deadline moved only while it was open: %+v", n)
 	}
 	rec, _ := route.ReadControlRecord(p.Folder)
 	if len(rec.Agents) != 1 || !strings.HasPrefix(rec.Agents[0].Status, notice.ReportReported) {
