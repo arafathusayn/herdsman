@@ -531,7 +531,7 @@ func TestTheReceiptsAreEnoughToDoItAgain(t *testing.T) {
 		}
 	}
 	// An order whose answer was lost, and that comes again after the restore, does nothing.
-	order := people.Order{Actor: "admin", Computer: peopletest.Computer, ID: "order-5", Rule: "test", Allowed: func(context.Context) error { return nil }}
+	order := people.Order{Actor: "admin", Computer: peopletest.Computer, ID: "order-5", Allowed: func(context.Context) (string, error) { return "test", nil }}
 	again := copied.world(t)
 	copied.s.personKey, copied.s.requestKey = site.s.personKey, site.s.requestKey
 	if done, err := again.Service.TakeBack(t.Context(), order, ids["bob"]); err != nil || !done.Repeated {

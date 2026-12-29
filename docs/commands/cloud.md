@@ -11,9 +11,9 @@ usage: herdsman cloud init --folder <folder> [options]
 
 Sets up and runs a server of Herdsman Cloud for one organisation. This is a
 beta: it can change between minor releases. People can sign in with Google, and
-an admin can see them, end their access and make them admins. Only a program
-that uses the Go SDK can call it so far. Nothing else in herdsman starts it or
-needs it.
+an admin can see them, end their access and make them admins. So far there is no
+command for what an admin does, only the Go SDK. Nothing else in herdsman starts
+it or needs it.
 
   init    makes an installation in an empty folder
   serve   runs the server until it is stopped
