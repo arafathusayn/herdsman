@@ -17,10 +17,13 @@ const longestRepository = 1024
 // CanonicalRepository gives the spelling of Repository.address for what Git has as the
 // address of a remote: https://host/path, ssh://git@host/path or git@host:path become
 // host/path. A name, a password and a port are left out, so call it before anything is
-// sent. A folder of this computer is refused. A server checks an address c with
-// CanonicalRepository("https://" + c) == c, and that holds for every result.
+// sent. Where an address is mistyped, so that a password could be read as a part of the
+// path, it is refused, and the error does not repeat it. A folder of this computer is
+// refused too. A server checks an address c with CanonicalRepository("https://" + c) == c,
+// and that holds for every result.
 func CanonicalRepository(remote string) (string, error) {
 	host, path := "", "" // The path is not escaped.
+	plain := false       // Nothing before the path can be the beginning of a password.
 	if scheme, _, given := strings.Cut(remote, "://"); given {
 		u, err := url.Parse(remote)
 		if err != nil || strings.ContainsAny(remote, "?#") || !strings.Contains(" https http ssh git ", " "+strings.ToLower(scheme)+" ") ||
@@ -28,16 +31,25 @@ func CanonicalRepository(remote string) (string, error) {
 			return "", ErrRepository
 		}
 		host, path = u.Hostname(), u.Path
+		plain = u.User == nil && u.Host == host
 	} else {
-		var remotely bool
-		host, path, remotely = strings.Cut(remote, ":") // Here "%" is a letter like others.
+		before, rest, remotely := strings.Cut(remote, ":") // Here "%" is a letter like others.
 		// After a slash, a colon is part of a folder's name.
-		remotely = remotely && !strings.ContainsAny(host, `/\`)
-		host = host[strings.LastIndexByte(host, '@')+1:]
-		// A single letter is a drive, and two colons follow the name of a program.
-		if !remotely || len(host) == 1 || strings.HasPrefix(path, ":") {
+		remotely = remotely && !strings.ContainsAny(before, `/\`)
+		at := strings.LastIndexByte(before, '@')
+		host, path = before[at+1:], rest
+		// A single letter is a drive, and two colons follow the name of a program. A word
+		// alone can be the name in "name:password@host", or the "https" of "https:/host".
+		if !remotely || len(host) == 1 || strings.HasPrefix(path, ":") || strings.ContainsAny(path, "?#") ||
+			at < 0 && !strings.Contains(host, ".") {
 			return "", ErrRepository
 		}
+		plain = strings.HasPrefix(before, "git@") && at == len("git")
+	}
+	// An "@" in the path can be the one before the real host, and then a password is before
+	// it. It is part of a name only where nothing else can be meant.
+	if strings.Contains(path, "@") && !(plain && strings.Contains(host, ".")) {
+		return "", ErrRepository
 	}
 	if !utf8.ValidString(path) {
 		return "", ErrRepository
