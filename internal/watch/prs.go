@@ -75,7 +75,7 @@ func PRs(ctx context.Context, env Env, d Deps) int {
 		tok, err := d.Gh(actx, nil, "auth", "token", "--user", account)
 		cancel()
 		if err != nil {
-			if ctx.Err() != nil {
+			if stopped(ctx) {
 				return 0
 			}
 			fmt.Fprintf(d.Stdout, "PR-WATCH-ERROR no gh token for %s\n", account)
@@ -101,13 +101,12 @@ func PRs(ctx context.Context, env Env, d Deps) int {
 				added, err = addedSince(st.path(old), next)
 			}
 			if err != nil {
-				if ctx.Err() != nil {
-					_ = os.Remove(next)
-					return 0
-				}
 				// A failed read is not "no change". Count the failed polls in a
 				// row; the last committed snapshot stays.
 				_ = os.Remove(next)
+				if stopped(ctx) {
+					return 0
+				}
 				failed := count(st, "fail-"+n, d.Stderr, "watch prs") + 1
 				st.write("fail-"+n, strconv.Itoa(failed)+"\n")
 				if failed >= 3 {

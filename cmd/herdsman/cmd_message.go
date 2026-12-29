@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"sync"
 	"syscall"
 
 	"github.com/arafathusayn/herdsman/internal/daemon"
@@ -16,7 +15,6 @@ import (
 	"github.com/arafathusayn/herdsman/internal/routedb"
 	"github.com/arafathusayn/herdsman/internal/secrets"
 	"github.com/arafathusayn/herdsman/internal/sys"
-	"github.com/arafathusayn/herdsman/internal/watchdog"
 )
 
 func init() {
@@ -131,14 +129,6 @@ func messageWatchdogKey(rest []string, daemon bool) (string, bool) {
 	return "", false
 }
 
-func messageSignalExit(s os.Signal, release, stop func()) int {
-	release()
-	if stop != nil {
-		stop()
-	}
-	return 128 + int(s.(syscall.Signal))
-}
-
 func runMessage(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	route, rest, asJSON, ok := daemonPath(args, os.Getenv)
 	key, monitored := messageWatchdogKey(rest, ok)
@@ -147,7 +137,7 @@ func runMessage(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		if monitored {
-			wd, code := startWatchdog(ctx, key, "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil }, false)
+			wd, code := startWatchdog(watched{command: key, stderr: stderr, stop: cancel})
 			if code != 0 {
 				return code
 			}
@@ -157,27 +147,22 @@ func runMessage(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 			Version: daemonVersion(), JSON: asJSON, Route: route, Ctx: ctx}, rest)
 	}
 	e := &message.Env{Getenv: os.Getenv, Stdout: stdout, Stderr: stderr, Client: herdrClient(), Executable: executable()}
-	var wd *watchdog.Handle
-	releaseDone := make(chan struct{})
-	var releaseOnce sync.Once
-	release := func() {
-		e.Release()
-		releaseOnce.Do(func() { close(releaseDone) })
-	}
+	var wd *watchRun
 	if monitored {
-		h, code := startWatchdog(context.Background(), key, "idle", "", os.Getenv, stderr, func() <-chan struct{} {
-			release()
-			return releaseDone
-		}, false)
+		stopping, stop := closeOnce()
+		run, code := startWatchdog(watched{command: key, stderr: stderr, stop: stop,
+			signals: []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP}})
 		if code != 0 {
 			return code
 		}
-		wd = h
-		defer wd.Finish()
+		if wd = run; wd != nil {
+			e.Stopping = stopping
+			defer wd.Finish()
+		}
 	}
 	// As the scripts' traps: an interrupted command frees its locks, removes
 	// what it staged and exits 130, 143 or 129. A second signal ends it at
-	// once. During a watchdog exit the watchdog owns the exit and code 76.
+	// once. While the watchdog ends the command, the exit is the watchdog's.
 	sigs := make(chan os.Signal, 1)
 	sys.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer close(sigs)
@@ -188,19 +173,15 @@ func runMessage(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		if !ok {
 			return
 		}
-		if wd != nil && wd.ExitRequested() {
-			release()
+		if wd.Ending() {
 			return
 		}
 		signal.Stop(sigs)
 		close(interrupted)
-		var stop func()
-		if wd != nil {
-			stop = wd.Finish
-		}
-		code := messageSignalExit(s, release, stop)
+		e.Release()
+		wd.Finish()
 		secrets.CloseForExit(nil, stdout, stderr)
-		os.Exit(code)
+		os.Exit(128 + int(s.(syscall.Signal)))
 	}()
 	code := e.Main(args)
 	select {

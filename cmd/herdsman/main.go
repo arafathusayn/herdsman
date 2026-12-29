@@ -294,6 +294,10 @@ func closeOutputClosers() {
 	}
 }
 
+// stuckCloseWait leaves a slow reader time for the last lines, and ends the
+// command when nobody reads at all.
+const stuckCloseWait = 5 * time.Second
+
 func closeWithin(c io.Closer, limit time.Duration) {
 	done := make(chan struct{})
 	go func() {
@@ -335,12 +339,12 @@ func runCommand(c command, args []string, stdout, stderr io.Writer) error {
 	}
 	out, errOut := forStdout.Writer(stdout), r.Writer(stderr)
 	untrack := trackOutputClosers(out, errOut)
-	watchdogLogWaitTimedOut.Store(false)
+	watchdogLogStuck.Store(false)
 	code := c.run(args[1:], os.Stdin, out, errOut)
 	untrack()
 	_ = out.Close()
-	if watchdogLogWaitTimedOut.Load() {
-		closeWithin(errOut, time.Second)
+	if watchdogLogStuck.Load() {
+		closeWithin(errOut, stuckCloseWait)
 	} else {
 		_ = errOut.Close()
 	}

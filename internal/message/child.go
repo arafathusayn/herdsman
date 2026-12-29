@@ -5,5 +5,5 @@ package message
 // the parent's signal cleanup frees every lock it holds (review 3, 4).
 func (e *Env) child() *Env {
 	return &Env{Getenv: e.Getenv, Stdout: e.Stdout, Stderr: e.Stderr, Client: e.Client, Now: e.Now, Sleep: e.Sleep,
-		Events: e.Events, Executable: e.Executable, Ctx: e.Ctx, ch: e.ch, own: e.owner()}
+		Events: e.Events, Executable: e.Executable, Ctx: e.Ctx, Stopping: e.Stopping, ch: e.ch, own: e.owner()}
 }

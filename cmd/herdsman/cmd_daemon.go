@@ -1,11 +1,12 @@
 package main
 
 import (
-	"context"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
+	"time"
 
 	"github.com/arafathusayn/herdsman/internal/daemon"
 	"github.com/arafathusayn/herdsman/internal/doctor"
@@ -42,15 +43,17 @@ func calledPath(name string) string {
 func runDaemon(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return daemon.RunDaemon(&daemon.AdminEnv{Getenv: os.Getenv, Stdin: stdin, Stdout: stdout, Stderr: stderr,
 		Version: daemonVersion(), Executable: executable(), Called: calledPath(os.Args[0]), Attended: daemon.IsTerminal(stdout) && daemon.IsTerminal(stdin),
-		WatchdogControl: func(ctx context.Context, stateDir string, errOut io.Writer, stop func()) func() {
-			// The daemon serves clients that hold connections and streams open: no descriptor check.
-			// admincli.go validated HERDSMAN_WATCHDOG before this hook; the ignored code is unreachable.
-			h, _ := startWatchdog(ctx, "daemon run", "idle", stateDir, os.Getenv, errOut, func() <-chan struct{} { stop(); return nil }, true)
-			if h == nil {
-				return nil
-			}
-			return h.Finish
-		}}, args)
+		Watch: watchDaemon}, args)
+}
+
+// daemonEndLimit is more than the sum of the steps of the daemon's stop.
+const daemonEndLimit = 20 * time.Second
+
+// watchDaemon is the watchdog of daemon run. Its clients hold connections
+// open, so the open files are left out.
+func watchDaemon(privateHome string, stderr io.Writer, stop func()) (daemon.Watch, int) {
+	return startWatchdog(watched{command: "daemon run", privateHome: privateHome, stderr: stderr, stop: stop, noFDS: true,
+		limit: daemonEndLimit, signals: []os.Signal{os.Interrupt, syscall.SIGTERM}})
 }
 
 // staleSetups lists, for the doctor, the routes of this account's private

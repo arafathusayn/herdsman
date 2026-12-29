@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/limits"
+	"github.com/arafathusayn/herdsman/internal/settings"
 	"github.com/arafathusayn/herdsman/internal/sys"
 	"github.com/arafathusayn/herdsman/internal/watchdog"
 )
@@ -20,85 +20,167 @@ const watchdogHelpText = watchdog.HelpText
 
 var (
 	watchdogExit         = os.Exit
+	watchdogKill         = os.Exit
 	watchdogTestBudgets  *limits.File
 	watchdogTestInterval time.Duration
-	// watchdogTestExitGate pauses the start of the exit in tests only; nil
-	// in production.
-	watchdogTestExitGate func()
-	// watchdogLogWaitTimedOut says this process's watchdog log wait hit its
-	// one-second limit, so runCommand must bound the redacting stderr close.
-	watchdogLogWaitTimedOut atomic.Bool
+	// watchdogTestStopGate holds up the stop of the command, in tests only.
+	watchdogTestStopGate func()
+	// watchdogTestFlags takes the place of the flag file, in tests only.
+	watchdogTestFlags watchdog.FlagStore
+	// watchdogLogStuck says that a reader of stderr takes nothing, so
+	// runCommand must limit how long it closes the redacting stderr.
+	watchdogLogStuck atomic.Bool
 )
 
-func startWatchdog(ctx context.Context, command, scenario, stateDir string, getenv func(string) string, stderr io.Writer, stopCommand func() <-chan struct{}, noFDS bool) (*watchdog.Handle, int) {
-	if getenv == nil {
-		getenv = os.Getenv
+// watched is how one long-running command is watched and ended.
+type watched struct {
+	command string
+	stderr  io.Writer
+	// privateHome is that of daemon run --private-home.
+	privateHome string
+	// noFDS leaves out the open files, which the command's clients decide.
+	noFDS bool
+	// limit is the time for the end (0: the watchdog's own).
+	limit time.Duration
+	// signals are those that the command handles itself.
+	signals []os.Signal
+	// stop asks the command to end.
+	stop func()
+	// second runs before a second signal ends the process.
+	second func()
+}
+
+// watchRun is the watchdog of a running command. Its zero value is one that is
+// off, and a nil one is too.
+type watchRun struct {
+	*watchdog.Handle
+	signals *signalGate
+}
+
+// Finish is the last step of the command. It does not return when the watchdog
+// ends the command.
+func (r *watchRun) Finish() {
+	if r == nil {
+		return
 	}
-	if err := watchdog.ValidateEnv(getenv); err != nil {
-		if stderr != nil {
-			fmt.Fprintf(stderr, "herdsman watchdog: %v\n", err)
-		}
-		return nil, 2
+	r.Handle.Finish()
+	r.signals.close()
+}
+
+func (r *watchRun) Ending() bool { return r != nil && r.Handle.Ending() }
+
+func (r *watchRun) Settle() {
+	if r != nil {
+		r.Handle.Settle()
 	}
-	dir := stateDir
-	if v := getenv("HERDSMAN_WATCHDOG_DIR"); v != "" {
-		dir = v
-	} else if dir == "" {
-		dir = watchdog.ResolveDir(getenv)
+}
+
+// watchdogMode reads the setting, and says on stderr what is wrong with it.
+func watchdogMode(stderr io.Writer) (watchdog.Mode, bool) {
+	mode, err := watchdog.ParseMode(os.Getenv("HERDSMAN_WATCHDOG"))
+	if err != nil {
+		fmt.Fprintf(stderr, "herdsman watchdog: %v\n", err)
 	}
-	var sigsMu sync.Mutex
-	var stopSigs func()
-	stop := func() <-chan struct{} {
-		// When the exit starts, drop INT, TERM and HUP until the exit
-		// completes; before this point signal behaviour is unchanged.
-		sigs := make(chan os.Signal, 8)
-		sys.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-		var once sync.Once
-		cleanup := func() {
-			once.Do(func() {
-				signal.Stop(sigs)
-				close(sigs)
-			})
-		}
-		sigsMu.Lock()
-		stopSigs = cleanup
-		sigsMu.Unlock()
-		go func() {
-			for range sigs {
+	return mode, err == nil
+}
+
+// startWatchdog starts what HERDSMAN_WATCHDOG asks for. A code that is not 0
+// ends the command.
+func startWatchdog(w watched) (*watchRun, int) {
+	mode, ok := watchdogMode(w.stderr)
+	if !ok {
+		return nil, settings.ExitInvalid
+	}
+	if mode == watchdog.ModeOff {
+		return nil, 0
+	}
+	run := &watchRun{}
+	if mode == watchdog.ModeExit {
+		run.signals = newSignalGate(w.signals, w.second)
+	}
+	run.Handle = watchdog.Start(watchdog.Options{
+		Mode: mode, Command: w.command, Dir: watchdog.ResolveDir(os.Getenv, w.privateHome), Stderr: w.stderr,
+		Budgets: watchdogTestBudgets, Interval: watchdogTestInterval, Flags: watchdogTestFlags, NoFDS: w.noFDS, Limit: w.limit,
+		Stop: func() {
+			run.signals.drain()
+			if watchdogTestStopGate != nil {
+				watchdogTestStopGate()
 			}
-		}()
-		if watchdogTestExitGate != nil {
-			watchdogTestExitGate()
-		}
-		if stopCommand == nil {
-			return nil
-		}
-		return stopCommand()
-	}
-	h := watchdog.Start(ctx, watchdog.Options{
-		Command: command, Scenario: scenario, StateDir: dir, Stderr: stderr,
-		Exit: func(code int) {
-			if code == watchdog.ExitWatchdog {
-				closeOutputClosers()
-			}
-			watchdogExit(code)
-			sigsMu.Lock()
-			cleanup := stopSigs
-			sigsMu.Unlock()
-			if cleanup != nil {
-				cleanup()
-			}
+			w.stop()
 		},
-		Budgets: watchdogTestBudgets, Interval: watchdogTestInterval, StopCommand: stop, NoFDS: noFDS,
-		LogWaitTimeout: func() { watchdogLogWaitTimedOut.Store(true) },
+		Exit: func(code int) {
+			closeOutputClosers()
+			watchdogExit(code)
+		},
+		Kill:     func(code int) { watchdogKill(code) },
+		LogStuck: func() { watchdogLogStuck.Store(true) },
 	})
-	return h, 0
+	if run.Handle == nil {
+		run.signals.close()
+		return nil, 0
+	}
+	return run, 0
+}
+
+// signalGate lets a second signal end the process at once, also while the
+// watchdog ends the command. The first one is left to the command, and one
+// that comes after the watchdog's decision changes nothing.
+type signalGate struct {
+	got    chan os.Signal
+	done   chan struct{}
+	second func()
+}
+
+// newSignalGate counts the signals that the command handles itself. Any other
+// one ends the process as before.
+func newSignalGate(own []os.Signal, second func()) *signalGate {
+	g := &signalGate{got: make(chan os.Signal, 8), done: make(chan struct{}), second: second}
+	if len(own) > 0 {
+		sys.Notify(g.got, own...)
+	}
+	go g.count()
+	return g
+}
+
+func (g *signalGate) count() {
+	for n := 1; ; n++ {
+		select {
+		case s := <-g.got:
+			if n < 2 {
+				continue
+			}
+			if g.second != nil {
+				g.second()
+			}
+			watchdogKill(128 + int(s.(syscall.Signal)))
+			return
+		case <-g.done:
+			return
+		}
+	}
+}
+
+// drain takes all the signals that end a command, from the decision on.
+func (g *signalGate) drain() {
+	sys.Notify(g.got, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+}
+
+func (g *signalGate) close() {
+	if g != nil {
+		signal.Stop(g.got)
+		close(g.done)
+	}
+}
+
+// closeOnce returns a channel and a function that closes it once.
+func closeOnce() (<-chan struct{}, func()) {
+	ch := make(chan struct{})
+	return ch, sync.OnceFunc(func() { close(ch) })
 }
 
 func hasHelpArg(args []string) bool {
 	for _, a := range args {
-		switch {
-		case a == "--help", a == "-h", a == "-help":
+		if a == "--help" || a == "-h" || a == "-help" {
 			return true
 		}
 	}

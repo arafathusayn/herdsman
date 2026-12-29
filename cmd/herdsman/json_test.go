@@ -35,7 +35,7 @@ func TestStatusJSON(t *testing.T) {
 	snap := strings.Join([]string{"12:00:01", "machine: load 9.50 (5 min) on 8 cores, memory free 5%", "   <-- LOAD HIGH",
 		"== im-a (w9:p1) state=working model=model-b", "   bg: job  running  1h 02m [62m]  <-- OVER 30m", "== rv-1 (w9:p9) state= model="}, "\n") + "\n"
 	var s StatusJSON
-	if err := json.Unmarshal(statusJSON(snap), &s); err != nil {
+	if err := json.Unmarshal(statusJSON(snap, nil), &s); err != nil {
 		t.Fatal(err)
 	}
 	if s.Time != "12:00:01" || s.Machine.Load5 != "9.50" || s.Machine.CPUs != "8" || s.Machine.FreePercent != "5" ||

@@ -6,6 +6,8 @@ import (
 	"io"
 	"regexp"
 	"strings"
+
+	"github.com/arafathusayn/herdsman/internal/watchdog"
 )
 
 // Event is one line of `herdsman wait --json` or `herdsman watch ... --json`:
@@ -58,7 +60,14 @@ type StatusJSON struct {
 	Time     string        `json:"time"`
 	Machine  MachineJSON   `json:"machine"`
 	Agents   []AgentStatus `json:"agents"`
-	Watchdog []string      `json:"watchdog,omitempty"`
+	Watchdog *WatchdogJSON `json:"watchdog,omitempty"`
+}
+
+// WatchdogJSON is the beta part of StatusJSON: the flags that watched commands
+// keep. It is there only when there is a flag and HERDSMAN_WATCHDOG is on.
+type WatchdogJSON struct {
+	Experimental string   `json:"experimental"`
+	Flags        []string `json:"flags"`
 }
 
 // MachineJSON is the machine's line and its flags (LOAD HIGH, MEMORY LOW).
@@ -85,11 +94,14 @@ var (
 	agentRe   = regexp.MustCompile(`^== (\S+) \((\S*)\) state=(\S*) model=(.*)$`)
 )
 
-// statusJSON reads a text snapshot into a StatusJSON.
-func statusJSON(snap string) []byte {
+// statusJSON reads a text snapshot into a StatusJSON, and adds the flags of
+// the watchdog.
+func statusJSON(snap string, flags []string) []byte {
 	s := StatusJSON{Machine: MachineJSON{Flags: []string{}}, Agents: []AgentStatus{}}
+	if len(flags) > 0 {
+		s.Watchdog = &WatchdogJSON{Experimental: watchdog.Version, Flags: flags}
+	}
 	var cur *AgentStatus
-	inWatchdog := false
 	for i, l := range strings.Split(strings.TrimRight(snap, "\n"), "\n") {
 		flag := ""
 		if j := strings.LastIndex(l, "<-- "); j >= 0 {
@@ -98,20 +110,12 @@ func statusJSON(snap string) []byte {
 		switch m := agentRe.FindStringSubmatch(l); {
 		case i == 0:
 			s.Time = l
-		case l == "== watchdog":
-			inWatchdog = true
 		case machineRe.MatchString(l):
-			inWatchdog = false
 			mm := machineRe.FindStringSubmatch(l)
 			s.Machine.Load5, s.Machine.CPUs, s.Machine.FreePercent = mm[1], mm[2], mm[3]
 		case m != nil:
-			inWatchdog = false
 			s.Agents = append(s.Agents, AgentStatus{Name: m[1], Pane: m[2], State: m[3], Model: m[4], Lines: []string{}, Flags: []string{}})
 			cur = &s.Agents[len(s.Agents)-1]
-		case inWatchdog:
-			if flag != "" {
-				s.Watchdog = append(s.Watchdog, "watchdog "+flag)
-			}
 		case cur == nil:
 			if flag != "" {
 				s.Machine.Flags = append(s.Machine.Flags, flag)

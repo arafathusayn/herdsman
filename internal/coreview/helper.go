@@ -18,22 +18,6 @@ import (
 	hsys "github.com/arafathusayn/herdsman/internal/sys"
 )
 
-type dropSignalsKey struct{}
-type finishExitKey struct{}
-
-// WithSignalDrop makes Run ignore INT, TERM and HUP while drop reports true.
-// A watchdog exit uses it so the exit code stays its own.
-func WithSignalDrop(ctx context.Context, drop func() bool) context.Context {
-	return context.WithValue(ctx, dropSignalsKey{}, drop)
-}
-
-// WithFinish makes Run call finish after restoring the terminal and writing
-// the helper state, right before it ends the process by the signal. A finish
-// that waits for a watchdog exit lets exit 76 win; a normal one returns.
-func WithFinish(ctx context.Context, finish func()) context.Context {
-	return context.WithValue(ctx, finishExitKey{}, finish)
-}
-
 // helperPane verifies both the immutable TUI terminal and its foreground
 // process ancestry. Moving a pane is fine; replacing its helper is not.
 func helperPane(ctx context.Context, c *herdr.Client, e Entry, pid int) (herdr.Pane, error) {
@@ -92,6 +76,32 @@ var attachEnd = 2 * time.Second
 // A signal ends the attach program, puts the terminal back and then ends this
 // process as that signal does; a second one kills the attach program at once.
 func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Writer) error {
+	return RunWith(ctx, path, stdin, stdout, stderr, Hooks{})
+}
+
+// Hooks let a caller that ends the view itself join in. Each may be nil.
+type Hooks struct {
+	// Ending says that the caller ends the view: signals are left to it.
+	Ending func() bool
+	// Force is closed to kill the attach program at once.
+	Force <-chan struct{}
+	// Restored is called when the terminal is as it was before.
+	Restored func()
+	// Finish runs right before a signal ends the process. It does not return
+	// when the caller ends the process itself.
+	Finish func()
+}
+
+func (h Hooks) ending() bool { return h.Ending != nil && h.Ending() }
+
+func call(f func()) {
+	if f != nil {
+		f()
+	}
+}
+
+// RunWith is Run with hooks.
+func RunWith(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Writer, hooks Hooks) error {
 	var e Entry
 	if err := read(path, &e); err != nil {
 		return err
@@ -116,8 +126,6 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	dropSignals, _ := ctx.Value(dropSignalsKey{}).(func() bool)
-	finish, _ := ctx.Value(finishExitKey{}).(func())
 	sigs := make(chan os.Signal, 4)
 	hsys.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(sigs)
@@ -125,29 +133,20 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 	watchDone := make(chan struct{})
 	defer close(watchDone)
 	go func() {
-		for {
-			select {
-			case s := <-sigs:
-				if dropSignals != nil && dropSignals() {
-					continue
-				}
-				signaled <- s
-				cancel()
-				for {
-					select {
-					case <-sigs:
-						if dropSignals != nil && dropSignals() {
-							continue
-						}
-						close(again)
-						return
-					case <-watchDone:
-						return
-					}
-				}
-			case <-watchDone:
+		select {
+		case s := <-sigs:
+			if hooks.ending() {
 				return
 			}
+			signaled <- s
+			cancel()
+		case <-watchDone:
+			return
+		}
+		select {
+		case <-sigs:
+			close(again)
+		case <-watchDone:
 		}
 	}()
 	pendingSignal := func() os.Signal {
@@ -169,11 +168,10 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 	}
 	defer func() {
 		restore()
+		call(hooks.Restored)
 		if sig := pendingSignal(); sig != nil {
 			_ = write(path+".helper", state)
-			if finish != nil {
-				finish()
-			}
+			call(hooks.Finish)
 			secrets.CloseForExit(output.drain, stdout, stderr)
 			endBySignal(sig)
 			return
@@ -234,6 +232,9 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 			select {
 			case <-ended:
 			case <-again: // a second signal waits for no attach program
+				_ = cmd.Process.Kill()
+				<-ended
+			case <-hooks.Force:
 				_ = cmd.Process.Kill()
 				<-ended
 			}

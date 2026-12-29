@@ -17,7 +17,6 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/settings"
 	"github.com/arafathusayn/herdsman/internal/shnum"
-	"github.com/arafathusayn/herdsman/internal/watchdog"
 )
 
 // The waiter's screen patterns.
@@ -186,7 +185,7 @@ func Wait(ctx context.Context, env Env, d Deps) int {
 		}
 		// Health: the user's periodic check of every agent runs here, so a quiet
 		// route needs no orchestrator turn. Each flag is reported once, until it clears.
-		events = append(events, watchdogHealth(env, st, now)...)
+		events = append(events, watchdogHealth(d.WatchdogFlags, st, now)...)
 		if specs := env.get("HERDSMAN_STATUS_SPECS"); specs != "" {
 			events = append(events, health(ctx, env, d, st, specs, healthEvery, helperLimit(deadline-d.Now().Sub(start), poll), now)...)
 		}
@@ -221,11 +220,13 @@ func Wait(ctx context.Context, env Env, d Deps) int {
 	}
 }
 
-// watchdogHealth reports watchdog flags from the resolved flag directory on
-// every pass, including pass 1, independently of HERDSMAN_STATUS_SPECS. Its
-// dedup file stays in the waiter's scratch state, separate from health-flags.
-func watchdogHealth(env Env, st *state, now string) []string {
-	flags := watchdog.ReadFlags(watchdog.ResolveDir(env.get))
+// watchdogHealth reports the watchdog's new flags on every pass, also without
+// HERDSMAN_STATUS_SPECS. What it has reported is in its own state file.
+func watchdogHealth(read func() []string, st *state, now string) []string {
+	if read == nil {
+		return nil
+	}
+	flags := read()
 	prev := strings.Split(st.read("watchdog-flags"), "\n")
 	st.write("watchdog-flags", strings.Join(flags, "\n")+"\n")
 	var events []string

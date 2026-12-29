@@ -16,6 +16,7 @@ import (
 	goruntime "runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/afk"
@@ -25,7 +26,6 @@ import (
 	"github.com/arafathusayn/herdsman/internal/runtime"
 	"github.com/arafathusayn/herdsman/internal/secrets"
 	"github.com/arafathusayn/herdsman/internal/termqr"
-	"github.com/arafathusayn/herdsman/internal/watchdog"
 	"github.com/arafathusayn/herdsman/internal/web"
 	"github.com/arafathusayn/herdsman/sdk/client"
 	"github.com/arafathusayn/herdsman/sdk/config"
@@ -142,8 +142,7 @@ func runWeb(args []string, stdout, stderr io.Writer) error {
 	if given && !runtime.Valid(*backend) {
 		return badArgument("--backend %q must be one of %s", *backend, strings.Join(runtime.Backends, ", "))
 	}
-	if err := watchdog.ValidateEnv(os.Getenv); err != nil {
-		fmt.Fprintf(stderr, "herdsman watchdog: %v\n", err)
+	if _, ok := watchdogMode(stderr); !ok {
 		return &exitError{code: 2}
 	}
 	servers := newWebServers(config.CorePlatform(goruntime.GOOS, goruntime.GOARCH), webDaemon{})
@@ -161,8 +160,8 @@ func runWeb(args []string, stdout, stderr io.Writer) error {
 	defer stop()
 	ctx, cancel := context.WithCancel(sigCtx)
 	defer cancel()
-	// Web browsers keep streams open: no descriptor check.
-	wd, code := startWatchdog(ctx, "web", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil }, true)
+	// Browsers keep streams open: no descriptor check.
+	wd, code := startWatchdog(watched{command: "web", stderr: stderr, stop: cancel, noFDS: true, signals: []os.Signal{os.Interrupt, syscall.SIGTERM}})
 	if code != 0 {
 		return &exitError{code: code}
 	}

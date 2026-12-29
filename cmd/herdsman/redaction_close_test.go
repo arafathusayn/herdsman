@@ -2,10 +2,8 @@ package main
 
 import (
 	"bytes"
-	"context"
+	"fmt"
 	"io"
-	"os"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -59,21 +57,16 @@ func (w *slowStderrWriter) String() string {
 func TestRedactingCloseBoundedAfterWatchdogLogWaitTimeout(t *testing.T) {
 	const value = "sk-close-Secret-value"
 	withVerbKeychain(t, "T=s/a", mapKeychain{"s/a": value})
-	oldBudgets, oldInterval := watchdogTestBudgets, watchdogTestInterval
-	t.Cleanup(func() { watchdogTestBudgets, watchdogTestInterval = oldBudgets, oldInterval })
-	watchdogTestBudgets = &limits.File{Schema: 1, Entries: []limits.Entry{{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: "web", Scenario: "idle",
-		Watchdog: limits.WatchdogBudget{PeakRSSBytes: 1}}}}
-	watchdogTestInterval = 10 * time.Millisecond
+	useBudgets(t, limits.WatchdogBudget{PeakRSSBytes: 1})
 	t.Setenv("HERDSMAN_WATCHDOG", "warn")
+	t.Setenv("HERDSMAN_WATCHDOG_DIR", t.TempDir())
 	blocked := &blockingCloseWriter{entered: make(chan struct{}), release: make(chan struct{})}
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(blocked.release) }) }
 	t.Cleanup(release)
 	ended := make(chan struct{})
 	commands["redact-close-stuck"] = command{name: "redact-close-stuck", run: func(_ []string, _ io.Reader, stdout, stderr io.Writer) int {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		h, code := startWatchdog(ctx, "web", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil }, false)
+		h, code := startWatchdog(watched{command: "web", stderr: stderr, stop: func() {}})
 		if code != 0 {
 			return code
 		}
@@ -159,21 +152,19 @@ func TestRedactingTailReachesSlowReader(t *testing.T) {
 func TestRedactingTailReachesSlowReaderWithHealthyWatchdog(t *testing.T) {
 	const value = "sk-healthy-Secret-value"
 	withVerbKeychain(t, "T=s/a", mapKeychain{"s/a": value})
-	oldBudgets, oldInterval := watchdogTestBudgets, watchdogTestInterval
-	t.Cleanup(func() { watchdogTestBudgets, watchdogTestInterval = oldBudgets, oldInterval })
-	watchdogTestBudgets = &limits.File{Schema: 1, Entries: []limits.Entry{{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: "web", Scenario: "idle",
-		Watchdog: limits.WatchdogBudget{PeakRSSBytes: 1 << 50}}}}
-	watchdogTestInterval = 10 * time.Millisecond
+	useBudgets(t, limits.WatchdogBudget{PeakRSSBytes: 1 << 50})
 	t.Setenv("HERDSMAN_WATCHDOG", "warn")
+	t.Setenv("HERDSMAN_WATCHDOG_DIR", t.TempDir())
 	slow := &slowStderrWriter{pause: 2 * time.Second}
 	var out bytes.Buffer
 	name := "redact-healthy-slow"
 	commands[name] = command{name: name, run: func(_ []string, _ io.Reader, stdout, stderr io.Writer) int {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		h, code := startWatchdog(ctx, "web", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil }, false)
+		h, code := startWatchdog(watched{command: "web", stderr: stderr, stop: func() {}})
 		if code != 0 {
 			return code
+		}
+		for !strings.Contains(slow.String(), "watchdog") { // its first line is out
+			time.Sleep(10 * time.Millisecond)
 		}
 		_, _ = io.WriteString(stderr, "visible "+value[:7])
 		h.Finish()
@@ -190,5 +181,36 @@ func TestRedactingTailReachesSlowReaderWithHealthyWatchdog(t *testing.T) {
 	got := slow.String()
 	if !strings.Contains(got, "visible "+secrets.Marker) || strings.Contains(got, value[:7]) {
 		t.Fatalf("stderr tail = %q, want the redacted tail after the slow reader", got)
+	}
+}
+
+// A tail that the redacting output holds back goes out, without the secret,
+// before the watchdog ends the process.
+func TestRedactingTailClosedBeforeExit76(t *testing.T) {
+	const value = "sk-tail-Secret-value"
+	withVerbKeychain(t, "T=s/a", mapKeychain{"s/a": value})
+	useBudgets(t, limits.WatchdogBudget{PeakRSSBytes: 1})
+	t.Setenv("HERDSMAN_WATCHDOG", "exit")
+	t.Setenv("HERDSMAN_WATCHDOG_DIR", t.TempDir())
+	var out, errOut lockedBuffer
+	atExit := make(chan string, 1)
+	watchdogExit = func(code int) { atExit <- fmt.Sprintf("%d %s", code, out.String()) }
+	commands["redact-tail"] = command{name: "redact-tail", run: func(_ []string, _ io.Reader, stdout, stderr io.Writer) int {
+		_, _ = io.WriteString(stdout, "visible "+value[:7])
+		stopped, stop := closeOnce()
+		run, code := startWatchdog(watched{command: "web", stderr: stderr, stop: stop})
+		if code != 0 {
+			return code
+		}
+		<-stopped
+		run.Finish()
+		return 0
+	}}
+	t.Cleanup(func() { delete(commands, "redact-tail") })
+	if err := runCommand(commands["redact-tail"], []string{"redact-tail"}, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := <-atExit, "76 visible "+secrets.Marker; got != want {
+		t.Fatalf("at the exit: %q, want %q; stderr %q", got, want, errOut.String())
 	}
 }

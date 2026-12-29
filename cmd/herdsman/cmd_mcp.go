@@ -110,10 +110,9 @@ func runMCPCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) int
 		fmt.Fprintf(stderr, "herdsman mcp: unexpected argument %q\n", strings.Join(fs.Args(), " "))
 		return 2
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	// MCP clients keep calls open: no descriptor check.
-	wd, code := startWatchdog(ctx, "mcp", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil }, true)
+	drain, stop := closeOnce()
+	// The calls of the client open files of their own: no descriptor check.
+	wd, code := startWatchdog(watched{command: "mcp", stderr: stderr, stop: stop, noFDS: true})
 	if code != 0 {
 		return code
 	}
@@ -132,10 +131,7 @@ func runMCPCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) int
 		Deny:    mcpDeny(*configPath, deny),
 		Version: version,
 	}
-	if err := serveMCPContext(ctx, mcp.Files(), options, stdin, stdout); err != nil {
-		if ctx.Err() != nil {
-			return 0
-		}
+	if err := serveMCPUntil(drain, mcp.Files(), options, stdin, stdout); err != nil {
 		fmt.Fprintln(stderr, "herdsman mcp:", err)
 		return 1
 	}
@@ -143,13 +139,15 @@ func runMCPCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) int
 }
 
 func serveMCP(files []protoreflect.FileDescriptor, options mcp.Options, stdin io.Reader, stdout io.Writer) error {
-	return serveMCPContext(context.Background(), files, options, stdin, stdout)
+	return serveMCPUntil(nil, files, options, stdin, stdout)
 }
 
-func serveMCPContext(ctx context.Context, files []protoreflect.FileDescriptor, options mcp.Options, stdin io.Reader, stdout io.Writer) error {
+// serveMCPUntil takes no more requests once drain is closed, and ends when the
+// calls it has taken are answered.
+func serveMCPUntil(drain <-chan struct{}, files []protoreflect.FileDescriptor, options mcp.Options, stdin io.Reader, stdout io.Writer) error {
 	server, err := mcp.NewServer(files, options)
 	if err != nil {
 		return err
 	}
-	return server.Serve(ctx, stdin, stdout)
+	return server.ServeUntil(context.Background(), drain, stdin, stdout)
 }

@@ -49,15 +49,23 @@ type AdminEnv struct {
 	Signals <-chan os.Signal
 	// Inspect is `daemon run --inspect`.
 	Inspect bool
-	// Watchdog starts the runtime watchdog for daemon run, returning its stop.
-	Watchdog func(ctx context.Context, stateDir string, stderr io.Writer) (stop func())
-	// WatchdogControl starts it with the daemon's stop path for exit mode.
-	WatchdogControl func(ctx context.Context, stateDir string, stderr io.Writer, stop func()) (cleanup func())
+	// Watch starts the watchdog of `daemon run` (nil: none). stop asks the
+	// daemon to end. A code that is not 0 is a setting that is wrong.
+	Watch func(privateHome string, stderr io.Writer, stop func()) (w Watch, code int)
 }
 
-// DaemonHelp is `herdsman daemon --help`.
+// Watch is a watchdog that runs beside the daemon.
+type Watch interface {
+	// Settle ends the watching: after it nothing goes to the log.
+	Settle()
+	// Finish is the last step; it does not return when the watchdog ends the
+	// process.
+	Finish()
+}
+
 const daemonWatchdogHelp = watchdog.HelpText
 
+// DaemonHelp is `herdsman daemon --help`.
 const DaemonHelp = `usage: herdsman daemon [--json] [--private-home <folder>] <command> [args]
   run [--inspect]                       the daemon itself (the supervisor starts it); --inspect migrates and serves reads, with no effect at all
   ops list | show <id> | resolve <id> <step> done|rerun   the journaled operations
@@ -318,7 +326,7 @@ func RunDaemon(a *AdminEnv, args []string) int {
 
 // run is `herdsman daemon run`: start, serve until a signal, drain.
 func (a *AdminEnv) run(ph, home string) int {
-	if err := watchdog.ValidateEnv(a.env); err != nil {
+	if _, err := watchdog.ParseMode(a.env("HERDSMAN_WATCHDOG")); err != nil {
 		fmt.Fprintf(a.Stderr, "herdsman watchdog: %v\n", err)
 		return settings.ExitInvalid
 	}
@@ -329,28 +337,25 @@ func (a *AdminEnv) run(ph, home string) int {
 		return a.fail(err)
 	}
 	lg := newBoundedLog(ph, a.Stderr)
-	defer lg.Close()
+	// The watchdog's last lines go to the log, and its exit comes after all
+	// else is closed.
+	var watch Watch
+	defer func() {
+		if watch != nil {
+			watch.Settle()
+			defer watch.Finish()
+		}
+		lg.Close()
+	}()
 	// Every diagnostic of the run, its startup failure too, goes through
 	// the bounded log (9.3): a KeepAlive restart loop cannot grow it.
 	a.Stderr = lg
 	logf := func(s string) { lg.Line(time.Now().Format(time.RFC3339) + " " + s) }
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	cfg := Config{PrivateHome: ph, Home: home, Version: a.Version, Executable: a.Executable, HerdrSocket: herdrDefaultSocket(), Log: logf, Inspect: a.Inspect, Sink: a.automationSink(ph, logf),
+	d := New(Config{PrivateHome: ph, Home: home, Version: a.Version, Executable: a.Executable, HerdrSocket: herdrDefaultSocket(), Log: logf, Inspect: a.Inspect, Sink: a.automationSink(ph, logf),
 		RetentionPolicy: configuredRetention("", append(os.Environ(), "HOME="+home)),
-		Usage:           configuredUsage("", append(os.Environ(), "HOME="+home))}
-	if a.WatchdogControl != nil {
-		start := a.WatchdogControl
-		stateDir := filepath.Join(ph, "watchdog")
-		stderr := a.Stderr
-		cfg.Watchdog = func(ctx context.Context) func() { return start(ctx, stateDir, stderr, cancel) }
-	} else if a.Watchdog != nil {
-		start := a.Watchdog
-		stateDir := filepath.Join(ph, "watchdog")
-		stderr := a.Stderr
-		cfg.Watchdog = func(ctx context.Context) func() { return start(ctx, stateDir, stderr) }
-	}
-	d := New(cfg)
+		Usage:           configuredUsage("", append(os.Environ(), "HOME="+home))})
 	if err := d.Start(); err != nil {
 		return a.fail(err)
 	}
@@ -373,6 +378,9 @@ func (a *AdminEnv) run(ph, home string) int {
 		case <-d.Done():
 		}
 	}()
+	if a.Watch != nil {
+		watch, _ = a.Watch(ph, a.Stderr, cancel) // its setting was read above
+	}
 	if err := d.Serve(ctx); err != nil {
 		logf("serve: " + err.Error())
 		return 1

@@ -1,227 +1,119 @@
+// Package watchdog lets a long-running command watch its own CPU, memory and
+// open files. rules decide, flagFile keeps what they found, exiter ends the
+// command, and watcher joins them.
 package watchdog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
-	"math"
-	"os"
-	"path/filepath"
 	"runtime"
-	"sort"
-	"strconv"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/limits"
+	"github.com/arafathusayn/herdsman/internal/sys"
 )
 
 const (
-	ExitWatchdog   = 76
 	sampleInterval = 5 * time.Second
-	cleanupTimeout = 10 * time.Second
 	stderrQueue    = 8
+	// settleWait is how long a blocked flag folder may hold up a normal end.
+	settleWait = 2 * time.Second
 )
 
-type Mode string
-
-const (
-	ModeWarn Mode = "warn"
-	ModeExit Mode = "exit"
-	ModeOff  Mode = "off"
-)
-
+// Options describe one watched command.
 type Options struct {
+	Mode     Mode
 	Command  string
-	Scenario string
-	StateDir string
+	Scenario string // "" is idle
+	Dir      string // the flag folder, from ResolveDir
 	Stderr   io.Writer
-	Exit     func(int)
-	Budgets  *limits.File
+	Budgets  *limits.File // nil: the committed table
 	Interval time.Duration
-	// StopCommand asks the command to stop through its interrupt path, off the
-	// watcher goroutine. A returned channel reports when cleanup is complete.
-	StopCommand func() <-chan struct{}
 	// NoFDS turns the descriptor check off for commands whose clients open
 	// connections of their own.
 	NoFDS bool
-	// LogWaitTimeout reports that Stop gave up waiting for the log writer, so
-	// a caller closing a redacting stderr can bound that close in time.
-	LogWaitTimeout func()
-	goos           string
-	goarch         string
-	getenv         func(string) string
-	afterSample    func(int)
+
+	// Stop asks the command to end, in mode exit. It may block.
+	Stop func()
+	// Limit is the time from the decision to the hard end (0: 10 s).
+	Limit time.Duration
+	// Exit closes the output and ends the process. Kill ends it at once.
+	Exit, Kill func(int)
+
+	// LogStuck reports that a reader of stderr takes nothing, so that a caller
+	// who closes that stream can limit its wait.
+	LogStuck func()
+	// Flags keeps the flags (nil: a file in Dir).
+	Flags FlagStore
+
+	goos, goarch string
+	probe        func() error // why this build cannot measure
+	afterSample  func(int)
 }
 
+// Handle is a running watchdog. A nil Handle is one that is off.
 type Handle struct {
-	done           chan struct{}
-	cancel         context.CancelFunc
-	stopOnce       sync.Once
-	finishOnce     sync.Once
-	cleanupDone    chan struct{}
-	cleanupOnce    sync.Once
-	exitRequested  atomic.Bool
-	exitOnce       sync.Once
-	exitDone       chan struct{}
-	warnDone       chan struct{}
-	logDone        chan struct{}
-	breached       atomic.Bool
-	dir            string
-	flagPath       string
-	clk            clock
-	exit           func(int)
-	stopCommand    func() <-chan struct{}
-	logWaitTimeout func()
+	exiter   *exiter
+	cancel   context.CancelFunc
+	done     chan struct{} // the watcher has ended
+	logDone  chan struct{} // its lines are out
+	quiet    atomic.Bool   // no more lines are wanted
+	breached atomic.Bool
+	settle   sync.Once
+	logStuck func()
+	clk      clock
 }
 
-func (h *Handle) Done() <-chan struct{} { return h.done }
-func (h *Handle) Breached() bool        { return h.breached.Load() }
-func (h *Handle) ExitRequested() bool   { return h.exitRequested.Load() }
+// Ending says that the watchdog has decided to end the command.
+func (h *Handle) Ending() bool { return h != nil && h.exiter.decided() }
 
-func (h *Handle) signalCleanup() {
-	h.cleanupOnce.Do(func() {
-		if h.cleanupDone != nil {
-			close(h.cleanupDone)
+// Breached says that a flag is up.
+func (h *Handle) Breached() bool { return h != nil && h.breached.Load() }
+
+// Settle ends the watching when the command has ended its work: the watcher
+// stops, its lines go out, and its flag goes unless the watchdog ends the
+// command. After it nothing more is written.
+func (h *Handle) Settle() {
+	if h == nil {
+		return
+	}
+	h.settle.Do(func() {
+		h.cancel()
+		select {
+		case <-h.done:
+		case <-h.clk.After(settleWait):
 		}
+		h.waitLogs()
+		h.quiet.Store(true)
+		h.exiter.state.CompareAndSwap(running, settled)
 	})
 }
 
+// Finish is the last step of the command. When the watchdog ends the command
+// it lets that exit go on, and does not return.
 func (h *Handle) Finish() {
 	if h == nil {
 		return
 	}
-	h.finishOnce.Do(func() {
-		if h.exitRequested.Load() {
-			h.signalCleanup()
-			if h.exitDone != nil {
-				<-h.exitDone
-			}
-			return
-		}
-		h.Stop()
-		if h.exitRequested.Load() {
-			h.signalCleanup()
-			if h.exitDone != nil {
-				<-h.exitDone
-			}
-		}
-	})
-}
-
-func (h *Handle) Stop() {
-	if h == nil {
-		return
+	h.Settle()
+	if h.exiter.decided() {
+		h.exiter.finish()
 	}
-	h.stopOnce.Do(func() {
-		if h.cancel != nil {
-			h.cancel()
-		}
-		if h.done != nil {
-			<-h.done
-		}
-		if !h.exitRequested.Load() {
-			h.waitLogs()
-			if h.flagPath != "" && flagDirOK(filepath.Dir(h.flagPath)) == nil {
-				_ = os.Remove(h.flagPath)
-			}
-		}
-	})
 }
 
 func (h *Handle) waitLogs() {
-	if h.logDone == nil {
-		return
-	}
-	clk := h.clk
-	if clk == nil {
-		clk = realClock{}
-	}
 	select {
 	case <-h.logDone:
-	case <-clk.After(time.Second):
-		if h.logWaitTimeout != nil {
-			h.logWaitTimeout()
+	case <-h.clk.After(logWait):
+		if h.logStuck != nil {
+			h.logStuck()
 		}
 	}
-}
-
-func (h *Handle) requestExit() {
-	if !h.exitRequested.CompareAndSwap(false, true) {
-		return
-	}
-	go h.exitRun()
-}
-
-func (h *Handle) exitRun() {
-	var done <-chan struct{}
-	if h.stopCommand != nil {
-		done = h.stopCommand()
-	}
-	if done == nil {
-		done = h.cleanupDone
-	}
-	clk := h.clk
-	if clk == nil {
-		clk = realClock{}
-	}
-	select {
-	case <-done:
-	case <-clk.After(cleanupTimeout):
-	}
-	h.finishExit()
-}
-
-func (h *Handle) finishExit() {
-	h.exitOnce.Do(func() {
-		if h.cancel != nil {
-			h.cancel()
-		}
-		if h.warnDone != nil {
-			clk := h.clk
-			if clk == nil {
-				clk = realClock{}
-			}
-			select {
-			case <-h.warnDone:
-			case <-clk.After(time.Second):
-			}
-		}
-		if h.exit != nil {
-			h.exit(ExitWatchdog)
-		}
-		if h.exitDone != nil {
-			close(h.exitDone)
-		}
-	})
-}
-
-func closedHandle() *Handle {
-	ch := make(chan struct{})
-	close(ch)
-	return &Handle{done: ch, cancel: func() {}}
-}
-
-func ModeFromEnv(getenv func(string) string) (Mode, error) {
-	if getenv == nil {
-		getenv = os.Getenv
-	}
-	switch v := getenv("HERDSMAN_WATCHDOG"); v {
-	case "", "warn":
-		return ModeWarn, nil
-	case "exit":
-		return ModeExit, nil
-	case "off":
-		return ModeOff, nil
-	default:
-		return "", fmt.Errorf("HERDSMAN_WATCHDOG must be warn, exit or off (got %q)", v)
-	}
-}
-
-func ValidateEnv(getenv func(string) string) error {
-	_, err := ModeFromEnv(getenv)
-	return err
 }
 
 type clock interface {
@@ -234,408 +126,204 @@ type realClock struct{}
 func (realClock) Now() time.Time                         { return time.Now() }
 func (realClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
 
-func Start(ctx context.Context, opts Options) *Handle {
-	getenv := opts.getenv
-	if getenv == nil {
-		getenv = os.Getenv
+// Start watches this process until the Handle settles. It is nil when nothing
+// is watched; in the modes warn and exit one line then says so.
+func Start(o Options) *Handle {
+	o.probe = func() error {
+		if _, err := sys.Self(); errors.Is(err, sys.ErrUnsupported) {
+			return errors.New("this build cannot measure a process")
+		}
+		return nil
 	}
-	if opts.Stderr == nil {
-		opts.Stderr = io.Discard
-	}
-	goos := opts.goos
-	if goos == "" {
-		goos = runtime.GOOS
-		opts.goos = goos
-	}
-	arch := opts.goarch
-	if arch == "" {
-		arch = runtime.GOARCH
-		opts.goarch = arch
-	}
-	return start(ctx, opts, &osSampler{self: sysSelf, goos: goos, metrics: readRuntimeMetrics}, realClock{})
+	return start(o, osSampler{self: sys.Self, goos: runtime.GOOS}, realClock{})
 }
 
-func start(ctx context.Context, opts Options, smp sampler, clk clock) *Handle {
-	getenv := opts.getenv
-	if getenv == nil {
-		getenv = os.Getenv
+func start(o Options, smp sampler, clk clock) *Handle {
+	if o.Mode != ModeWarn && o.Mode != ModeExit {
+		return nil
 	}
-	if opts.Stderr == nil {
-		opts.Stderr = io.Discard
+	if o.Stderr == nil {
+		o.Stderr = io.Discard
 	}
-	goos := opts.goos
-	if goos == "" {
-		goos = runtime.GOOS
-		opts.goos = goos
+	if o.goos == "" {
+		o.goos, o.goarch = runtime.GOOS, runtime.GOARCH
 	}
-	arch := opts.goarch
-	if arch == "" {
-		arch = runtime.GOARCH
-		opts.goarch = arch
+	budget, err := findBudget(o)
+	if err == nil && o.probe != nil {
+		err = o.probe()
 	}
-	mode, err := ModeFromEnv(getenv)
 	if err != nil {
-		fmt.Fprintf(opts.Stderr, "herdsman watchdog: %v\n", err)
-		if opts.Exit != nil {
-			opts.Exit(2)
-		}
-		return closedHandle()
+		fmt.Fprintf(o.Stderr, "%s; nothing is watched: %v\n", Notice, err)
+		return nil
 	}
-	if mode == ModeOff {
-		return closedHandle()
+	trimStale(o.Dir, clk.Now())
+	if o.Flags == nil {
+		o.Flags = newFlagFile(o.Dir, o.Command)
 	}
-	budgets := opts.Budgets
-	if budgets == nil {
-		budgets, err = limits.Load()
-		if err != nil {
-			if getenv("HERDSMAN_WATCHDOG_DEBUG") == "1" {
-				fmt.Fprintf(opts.Stderr, "herdsman watchdog: cannot load budgets: %v\n", err)
-			}
-			return closedHandle()
-		}
+	if o.Interval <= 0 {
+		o.Interval = sampleInterval
 	}
-	entry, ok := chooseEntry(budgets, goos, arch, opts.Command, opts.Scenario)
-	if !ok {
-		if getenv("HERDSMAN_WATCHDOG_DEBUG") == "1" {
-			scenario := opts.Scenario
-			if scenario == "" {
-				scenario = "idle"
-			}
-			fmt.Fprintf(opts.Stderr, "herdsman watchdog: no budget entry for %s/%s/%s/%s\n", goos, arch, opts.Command, scenario)
-		}
-		return closedHandle()
+	if o.Limit <= 0 {
+		o.Limit = defaultLimit
 	}
-	dir := resolveOptionsDir(opts, getenv)
-	trimStale(dir, clk.Now())
-	h := &Handle{
-		done: make(chan struct{}), dir: dir, flagPath: flagPath(dir, opts.Command, os.Getpid()),
-		cleanupDone: make(chan struct{}), exitDone: make(chan struct{}),
-		clk: clk, exit: opts.Exit, stopCommand: opts.StopCommand, logWaitTimeout: opts.LogWaitTimeout,
+	h := &Handle{done: make(chan struct{}), logDone: make(chan struct{}), logStuck: o.LogStuck, clk: clk}
+	h.exiter = &exiter{
+		command: o.Command, limit: o.Limit, clk: clk, stop: o.Stop, exit: o.Exit, kill: o.Kill,
+		say: func(line string) { _, _ = io.WriteString(o.Stderr, line) },
+		reported: func() {
+			<-h.done
+			h.waitLogs()
+		},
+		commandDone: make(chan struct{}), exited: make(chan struct{}),
 	}
-	w := newWatcher(h, opts, mode, getenv, entry, smp, clk)
-	if len(w.order) == 0 {
-		close(h.done)
-		return h
-	}
-	w.logCh = make(chan logLine, stderrQueue)
-	h.logDone = make(chan struct{})
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(context.Background())
 	h.cancel = cancel
+	w := &watcher{h: h, o: o, rules: newRules(budget, o.NoFDS), smp: smp, clk: clk, flags: map[string]string{}, logs: make(chan string, stderrQueue)}
+	w.log(Notice) // in the queue, so that a reader that takes nothing holds up no start
 	go w.writeLogs()
 	go w.run(ctx)
 	return h
 }
 
+// findBudget is what the command is held against.
+func findBudget(o Options) (limits.WatchdogBudget, error) {
+	if o.Budgets == nil {
+		var err error
+		if o.Budgets, err = limits.Load(); err != nil {
+			return limits.WatchdogBudget{}, err
+		}
+	}
+	entry, ok := chooseEntry(o.Budgets, o.goos, o.goarch, o.Command, o.Scenario)
+	if !ok || entry.Watchdog == (limits.WatchdogBudget{}) {
+		return limits.WatchdogBudget{}, fmt.Errorf("there is no budget for %s on %s/%s", o.Command, o.goos, o.goarch)
+	}
+	return entry.Watchdog, nil
+}
+
+// chooseEntry takes light before idle: a command with both entries is held
+// against the budget of one with active clients.
 func chooseEntry(f *limits.File, goos, goarch, command, scenario string) (limits.Entry, bool) {
-	// light is tried before idle on purpose: a command with both entries is
-	// budgeted for its active clients.
 	if e, ok := limits.Lookup(f, goos, goarch, command, "light"); ok {
 		return e, true
 	}
-	want := scenario
-	if want == "" || want == "light" {
-		want = "idle"
+	if scenario == "" || scenario == "light" {
+		scenario = "idle"
 	}
-	return limits.Lookup(f, goos, goarch, command, want)
+	return limits.Lookup(f, goos, goarch, command, scenario)
 }
 
-func flagPath(dir, command string, pid int) string {
-	if dir == "" || !filepath.IsAbs(dir) {
-		return ""
-	}
-	return filepath.Join(dir, flagFileName(command, pid))
-}
-
-type sampleRecord struct {
-	at time.Time
-	s  sample
-}
-
-type metricState struct {
-	active bool
-	over   int
-	under  int
-}
-
-type metricResult struct {
-	name    string
-	breach  bool
-	reading reading
-}
-
-type logLine struct {
-	text string
-	done chan struct{}
-}
-
+// watcher takes a sample at each interval, and acts on what the rules say.
 type watcher struct {
-	h           *Handle
-	logCh       chan logLine
-	opts        Options
-	mode        Mode
-	getenv      func(string) string
-	entry       limits.Entry
-	smp         sampler
-	clk         clock
-	interval    time.Duration
-	metrics     map[string]*metricState
-	order       []string
-	activeFlags map[string]string
-	samples     [7]sampleRecord
-	fdBaseline  int
-	earlyMedian int64
-	fallbackLog bool
-	exitCalled  bool
-	writeErrLog bool
-	sampleErrs  int
-}
+	h     *Handle
+	o     Options
+	rules *rules
+	smp   sampler
+	clk   clock
+	flags map[string]string // the active flags by metric
+	logs  chan string
 
-func newWatcher(h *Handle, opts Options, mode Mode, getenv func(string) string, entry limits.Entry, smp sampler, clk clock) *watcher {
-	interval := opts.Interval
-	if interval <= 0 {
-		interval = sampleInterval
-	}
-	w := &watcher{
-		h: h, opts: opts, mode: mode, getenv: getenv, entry: entry, smp: smp, clk: clk, interval: interval,
-		metrics: map[string]*metricState{}, activeFlags: map[string]string{},
-	}
-	if entry.Watchdog.CPUMSPer30S > 0 {
-		w.order = append(w.order, "CPU")
-	}
-	if entry.Watchdog.PeakRSSBytes > 0 {
-		w.order = append(w.order, "RSS")
-	}
-	if entry.Watchdog.GrowthBytes > 0 {
-		w.order = append(w.order, "GROWTH")
-	}
-	if entry.Watchdog.FDelta > 0 && !opts.NoFDS {
-		w.order = append(w.order, "FDS")
-	}
-	for _, name := range w.order {
-		w.metrics[name] = &metricState{}
-	}
-	return w
-}
-
-func (w *watcher) writeLogs() {
-	defer close(w.h.logDone)
-	for item := range w.logCh {
-		_, _ = io.WriteString(w.opts.Stderr, item.text)
-		if item.done != nil {
-			close(item.done)
-		}
-	}
-}
-
-func (w *watcher) enqueue(text string, done chan struct{}) {
-	item := logLine{text: text, done: done}
-	select {
-	case w.logCh <- item:
-	default:
-		if done != nil {
-			close(done)
-		}
-	}
+	samples    int
+	sampleErrs int
+	writeErr   bool // a failed flag was reported
 }
 
 func (w *watcher) run(ctx context.Context) {
 	defer close(w.h.done)
-	defer close(w.logCh)
-	n := 0
+	defer close(w.logs)
 	for {
 		select {
 		case <-ctx.Done():
+			_ = w.o.Flags.Write(nil)
 			return
-		case at := <-w.clk.After(w.interval):
-			s, err := w.smp.Sample()
-			if err != nil {
-				// A failed sample is skipped, not counted; after three in
-				// a row say so once.
-				w.sampleErrs++
-				if w.sampleErrs == 3 {
-					w.enqueue(fmt.Sprintf("herdsman watchdog: sampling failed 3 times: %v\n", err), nil)
-				}
-				continue
-			}
-			w.sampleErrs = 0
-			n++
-			w.samples[n%len(w.samples)] = sampleRecord{at: at, s: s}
-			if n == 2 {
-				w.fdBaseline = s.FDs
-			}
-			if n == 5 {
-				w.earlyMedian = median3([]int64{
-					w.at(3).s.Growth, w.at(4).s.Growth, w.at(5).s.Growth,
-				})
-			}
-			w.process(n)
-			if w.opts.afterSample != nil {
-				w.opts.afterSample(n)
-			}
-			if w.mode == ModeExit && w.h.ExitRequested() {
-				return
+		case at := <-w.clk.After(w.o.Interval):
+			w.look(at)
+			if w.h.exiter.decided() {
+				return // the flag stays as the record of the exit
 			}
 		}
 	}
 }
 
-func (w *watcher) at(n int) sampleRecord {
-	return w.samples[n%len(w.samples)]
-}
-
-func (w *watcher) process(n int) {
-	cur := w.at(n)
-	if cur.s.Fallback && !w.fallbackLog {
-		w.fallbackLog = true
-		w.enqueue(fmt.Sprintf("herdsman watchdog: OS RSS unavailable; using runtime/metrics fallback (goroutines=%d)\n", cur.s.Goroutines), nil)
-		changed := false
-		for _, name := range []string{"CPU", "FDS"} {
-			delete(w.metrics, name)
-			if _, ok := w.activeFlags[name]; ok {
-				delete(w.activeFlags, name)
-				changed = true
-			}
+func (w *watcher) look(at time.Time) {
+	s, err := w.smp.Sample()
+	if err != nil {
+		// A failed sample is left out. Three in a row are said once.
+		if w.sampleErrs++; w.sampleErrs == 3 {
+			w.log(fmt.Sprintf("herdsman watchdog: sampling failed 3 times: %v", err))
 		}
-		if changed {
-			w.writeFlags()
-		}
-		w.h.breached.Store(len(w.activeFlags) > 0)
+		return
 	}
-	var activated []metricResult
-	for _, r := range w.evaluate(n) {
-		m := w.metrics[r.name]
-		switch {
-		case !m.active && r.breach:
-			m.over++
-			m.under = 0
-			if m.over >= 3 {
-				activated = append(activated, r)
-			}
-		case !m.active:
-			m.over = 0
-			m.under = 0
-		case r.breach:
-			m.under = 0
-		default:
-			m.under++
-			if m.under >= 2 {
-				w.recover(r.name)
-			}
-		}
-	}
-	if len(activated) > 0 {
-		w.activateBatch(activated)
+	w.sampleErrs = 0
+	w.samples++
+	w.act(w.rules.add(at, s))
+	if w.o.afterSample != nil {
+		w.o.afterSample(w.samples)
 	}
 }
 
-func (w *watcher) evaluate(n int) []metricResult {
-	var out []metricResult
-	cur := w.at(n)
-	if n >= 3 {
-		if _, ok := w.metrics["RSS"]; ok {
-			limit := w.entry.Watchdog.PeakRSSBytes
-			v := cur.s.Trigger
-			out = append(out, metricResult{
-				name: "RSS", breach: v > limit,
-				reading: reading{actual: formatBytes(v), budget: formatBytes(limit)},
-			})
-		}
-		if _, ok := w.metrics["FDS"]; ok {
-			baseline := w.fdBaseline
-			limit := int64(baseline) + w.entry.Watchdog.FDelta
-			v := int64(cur.s.FDs)
-			out = append(out, metricResult{
-				name: "FDS", breach: v > limit,
-				reading: reading{actual: strconv.FormatInt(v, 10), budget: strconv.FormatInt(limit, 10)},
-			})
-		}
+func (w *watcher) act(c change) {
+	if len(c.started)+len(c.ended) == 0 {
+		return
 	}
-	if n >= 8 {
-		if _, ok := w.metrics["CPU"]; ok {
-			base := w.at(n - 6)
-			window := cur.at.Sub(base.at)
-			windowMS := float64(window) / float64(time.Millisecond)
-			if windowMS <= 0 {
-				windowMS = 30000
-			}
-			deltaMS := float64(cur.s.CPU-base.s.CPU) / float64(time.Millisecond)
-			rate := deltaMS * 30000 / windowMS
-			limit := w.entry.Watchdog.CPUMSPer30S
-			out = append(out, metricResult{
-				name: "CPU", breach: rate > limit,
-				reading: formatCPUReading(rate, limit),
-			})
-		}
-		if _, ok := w.metrics["GROWTH"]; ok {
-			late := []int64{w.at(n - 2).s.Growth, w.at(n - 1).s.Growth, w.at(n).s.Growth}
-			diff := median3(late) - w.earlyMedian
-			limit := w.entry.Watchdog.GrowthBytes
-			out = append(out, metricResult{
-				name: "GROWTH", breach: diff > limit,
-				reading: reading{actual: formatBytes(diff), budget: formatBytes(limit)},
-			})
-		}
+	// The decision comes first: its hard limit covers all that follows.
+	if len(c.started) > 0 && w.o.Mode == ModeExit {
+		w.h.exiter.decide()
 	}
-	return out
-}
-
-func median3(v []int64) int64 {
-	cp := append([]int64(nil), v...)
-	sort.Slice(cp, func(i, j int) bool { return cp[i] < cp[j] })
-	return cp[len(cp)/2]
-}
-
-func formatCPUReading(rate, limit float64) reading {
-	actualMS := math.Round(rate)
-	limitMS := math.Round(limit)
-	if rate > limit && actualMS <= limitMS {
-		actualMS = limitMS + 1
+	for _, b := range c.started {
+		w.flags[b.metric] = canonicalFlag(w.o.Command, b.metric, b.reading)
 	}
-	return reading{actual: formatCPU(actualMS), budget: formatCPU(limitMS) + "/30s"}
-}
-
-func (w *watcher) activateBatch(batch []metricResult) {
-	for _, r := range batch {
-		m := w.metrics[r.name]
-		m.active = true
-		m.under = 0
-		w.activeFlags[r.name] = canonicalFlag(w.opts.Command, r.name, r.reading)
+	for _, metric := range c.ended {
+		delete(w.flags, metric)
 	}
+	w.h.breached.Store(len(w.flags) > 0)
 	w.writeFlags()
-	w.h.breached.Store(len(w.activeFlags) > 0)
-	// Ask for the exit before reporting: a blocked stderr must not stop the
-	// exit; the exit waits at most one second for the warning lines.
-	var warnDone chan struct{}
-	if w.mode == ModeExit && !w.exitCalled {
-		w.exitCalled = true
-		warnDone = make(chan struct{})
-		w.h.warnDone = warnDone
-		w.h.requestExit()
+	for _, b := range c.started {
+		w.log(warningLine(w.o.Command, b.metric, b.reading, time.Duration(b.samples)*w.o.Interval, w.o.Mode))
 	}
-	for i, r := range batch {
-		m := w.metrics[r.name]
-		var done chan struct{}
-		if i == len(batch)-1 {
-			done = warnDone
-		}
-		w.enqueue(warningLine(w.opts.Command, r.name, r.reading, time.Duration(m.over)*w.interval, w.mode)+"\n", done)
+	for _, metric := range c.ended {
+		w.log(recoveryLine(w.o.Command, metric))
 	}
-}
-
-func (w *watcher) recover(name string) {
-	m := w.metrics[name]
-	m.active = false
-	m.over = 0
-	m.under = 0
-	delete(w.activeFlags, name)
-	w.enqueue(recoveryLine(w.opts.Command, name)+"\n", nil)
-	w.writeFlags()
-	w.h.breached.Store(len(w.activeFlags) > 0)
 }
 
 func (w *watcher) writeFlags() {
-	if err := writeFlagFile(w.h.dir, w.h.flagPath, w.activeFlags); err != nil && !w.writeErrLog {
-		w.writeErrLog = true
-		w.enqueue(fmt.Sprintf("herdsman watchdog: cannot write flag file: %v\n", err), nil)
+	var lines []string
+	for _, line := range w.flags {
+		lines = append(lines, line)
 	}
+	slices.Sort(lines)
+	if err := w.o.Flags.Write(lines); err != nil && !w.writeErr {
+		w.writeErr = true
+		w.log(fmt.Sprintf("herdsman watchdog: no flag is kept: %v", err))
+	}
+}
+
+// log never waits: a reader of stderr that takes nothing costs lines, not
+// samples.
+func (w *watcher) log(line string) {
+	select {
+	case w.logs <- line + "\n":
+	default:
+	}
+}
+
+func (w *watcher) writeLogs() {
+	defer close(w.h.logDone)
+	for line := range w.logs {
+		if !w.h.quiet.Load() {
+			_, _ = io.WriteString(w.o.Stderr, line)
+		}
+	}
+}
+
+func warningLine(command, metric string, r reading, sustained time.Duration, mode Mode) string {
+	end := "(warning only)"
+	if mode == ModeExit {
+		end = fmt.Sprintf("(exiting with code %d)", ExitWatchdog)
+	}
+	return fmt.Sprintf("herdsman watchdog: %s %s=%s budget=%s sustained=%s %s",
+		command, metric, r.actual, r.budget, sustained, end)
+}
+
+func recoveryLine(command, metric string) string {
+	return fmt.Sprintf("herdsman watchdog: %s %s=recovered", command, metric)
 }

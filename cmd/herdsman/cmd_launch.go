@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"syscall"
+	"time"
 
 	"github.com/arafathusayn/herdsman/internal/coreview"
 	"github.com/arafathusayn/herdsman/internal/launch"
@@ -40,6 +42,10 @@ Closing that view never stops the execution.
   76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach (--view)
 `
 
+// viewRestoreWait is how long a second signal waits for the terminal to be as
+// it was before.
+const viewRestoreWait = 3 * time.Second
+
 func runLaunch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("launch", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -53,12 +59,23 @@ func runLaunch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if *view != "" && *socket == "" && *intent == "" {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		wd, code := startWatchdog(ctx, "launch --view", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil }, false)
+		force, kill := closeOnce()
+		restored, setRestored := closeOnce()
+		wd, code := startWatchdog(watched{command: "launch --view", stderr: stderr, stop: cancel,
+			signals: []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP},
+			second: func() {
+				kill()
+				select {
+				case <-restored:
+				case <-time.After(viewRestoreWait):
+				}
+			}})
 		if code != 0 {
 			return code
 		}
 		defer wd.Finish()
-		if err := coreview.Run(coreview.WithFinish(coreview.WithSignalDrop(ctx, wd.ExitRequested), wd.Finish), *view, stdin, stdout, stderr); err != nil {
+		hooks := coreview.Hooks{Ending: wd.Ending, Force: force, Restored: setRestored, Finish: wd.Finish}
+		if err := coreview.RunWith(ctx, *view, stdin, stdout, stderr, hooks); err != nil {
 			if ctx.Err() != nil {
 				return 0
 			}

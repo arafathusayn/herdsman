@@ -20,10 +20,6 @@ func init() {
 }
 
 func runRunCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	if len(args) > 1 && args[0] == "--publish" && hasHelpArg(args[1:]) {
-		fmt.Fprint(stdout, runCheckHelp)
-		return 0
-	}
 	c, err := runcheck.Load(os.Getenv)
 	if err != nil {
 		fmt.Fprintf(stderr, "herdsman run-check: %v\n", err)
@@ -35,10 +31,10 @@ func runRunCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			hours = args[1] // anything else is a usage error
 		}
 		longRunning()
-		publishCtx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		c.Ctx = publishCtx
-		wd, code := startWatchdog(publishCtx, "run-check --publish", "idle", "", os.Getenv, stderr, func() <-chan struct{} { cancel(); return nil }, false)
+		c.Ctx = ctx
+		wd, code := startWatchdog(watched{command: "run-check --publish", stderr: stderr, stop: cancel})
 		if code != 0 {
 			return code
 		}

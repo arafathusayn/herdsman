@@ -1,7 +1,7 @@
 package daemon
 
 import (
-	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,27 +12,27 @@ import (
 	"github.com/arafathusayn/herdsman/internal/watchdog"
 )
 
+// A watched command may make the private home before the daemon first starts.
 func TestDaemonAcceptsPrivateHomeAfterWatchdogFlags(t *testing.T) {
-	home := shortDir(t)
-	ph := filepath.Join(home, ".herdsman-private")
-	budgets := &limits.File{Schema: 1, Entries: []limits.Entry{{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: "web", Scenario: "idle",
-		Watchdog: limits.WatchdogBudget{PeakRSSBytes: 1}}}}
-	h := watchdog.Start(context.Background(), watchdog.Options{Command: "web", Scenario: "idle",
-		StateDir: filepath.Join(ph, "watchdog"), Stderr: os.Stderr, Exit: func(int) {}, Budgets: budgets,
-		Interval: 5 * time.Millisecond})
-	defer h.Stop()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		flags, _ := filepath.Glob(filepath.Join(ph, "watchdog", "*.flag"))
-		if len(flags) > 0 {
-			break
-		}
+	ph := filepath.Join(shortDir(t), ".herdsman-private")
+	dir := watchdog.ResolveDir(func(string) string { return "" }, ph)
+	h := watchdog.Start(watchdog.Options{Mode: watchdog.ModeWarn, Command: "web", Dir: dir, Stderr: io.Discard,
+		Interval: 5 * time.Millisecond,
+		Budgets: &limits.File{Schema: 1, Entries: []limits.Entry{{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: "web", Scenario: "idle",
+			Watchdog: limits.WatchdogBudget{PeakRSSBytes: 1}}}}})
+	if h == nil {
+		t.Skip("this build cannot measure a process")
+	}
+	defer h.Finish()
+	for deadline := time.Now().Add(10 * time.Second); len(watchdog.ReadFlags(dir)) == 0; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatal("watchdog did not write a flag")
+			t.Fatal("the watchdog wrote no flag")
 		}
-		time.Sleep(5 * time.Millisecond)
 	}
 	if err := checkPrivateHome(ph); err != nil {
-		t.Fatalf("daemon refuses the private home the watchdog created: %v", err)
+		t.Fatalf("the daemon refuses the private home that the watchdog made: %v", err)
+	}
+	if fi, err := os.Stat(ph); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("private home: %v, %v", fi, err)
 	}
 }

@@ -1,15 +1,13 @@
 package main
 
 import (
-	"fmt"
+	"context"
+	"encoding/json"
+	"net/http"
 	"os"
-	"os/exec"
-	"os/signal"
 	"path/filepath"
-	"runtime"
-	"runtime/debug"
-	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -18,412 +16,366 @@ import (
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 	"github.com/arafathusayn/herdsman/internal/inbox"
 	"github.com/arafathusayn/herdsman/internal/inbox/inboxtest"
-	"github.com/arafathusayn/herdsman/internal/limits"
-	"github.com/arafathusayn/herdsman/internal/tui"
+	"github.com/arafathusayn/herdsman/internal/watchdog"
 )
 
-const (
-	testWatchdogGateEnv   = "HERDSMAN_TEST_WATCHDOG_GATE"
-	testWatchdogGateBytes = 256 << 20
-)
+// wellBeforeTheLimit is an end that the command came to by itself.
+const wellBeforeTheLimit = 8 * time.Second
 
-var testWatchdogGateBlock []byte
-
-var testOpenFDs []*os.File
-
-func mapAndTouch(size int) []byte {
-	block, err := syscall.Mmap(-1, 0, size, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE)
-	if err != nil {
-		panic(err)
-	}
-	for i := 0; i < len(block); i += 4096 {
-		block[i] = 1
-	}
-	return block
-}
-
-func watchdogFastBudgets() *limits.File {
-	f := &limits.File{Schema: 1}
-	for _, command := range []string{
-		"web", "wait", "watch implementers", "watch reviewer", "watch prs",
-		"run-check --publish", "checkpointer", "message wait", "message wait daemon",
-		"message courier", "message card-watch", "notice wait", "daemon run", "mcp", "launch --view",
-	} {
-		f.Entries = append(f.Entries, limits.Entry{
-			OS: runtime.GOOS, Arch: runtime.GOARCH, Command: command, Scenario: "idle",
-			Watchdog: limits.WatchdogBudget{PeakRSSBytes: 256 << 20},
-		})
-	}
-	return f
-}
-
-func testWatchdogWarnBudgets() *limits.File {
-	f := &limits.File{Schema: 1}
-	for _, command := range []string{
-		"web", "wait", "watch implementers", "watch reviewer", "watch prs",
-		"run-check --publish", "checkpointer", "message wait", "message wait daemon",
-		"message courier", "message card-watch", "notice wait", "daemon run", "mcp", "launch --view",
-	} {
-		f.Entries = append(f.Entries, limits.Entry{
-			OS: runtime.GOOS, Arch: runtime.GOARCH, Command: command, Scenario: "idle",
-			Watchdog: limits.WatchdogBudget{PeakRSSBytes: 1},
-		})
-	}
-	return f
-}
-
-func configureWatchdogTestHooks() {
-	configureSignalCleanupTestHooks()
-	if v := os.Getenv("HERDSMAN_TEST_SECRET_VALUE"); v != "" {
-		verbKeychain = mapKeychain{"s/a": v}
-	}
-	if gate := os.Getenv("HERDSMAN_TEST_WATCHDOG_EXIT_GATE"); gate != "" {
-		watchdogTestExitGate = func() {
-			_ = os.WriteFile(gate+".started", []byte("started\n"), 0o600)
-			for {
-				if _, err := os.Stat(gate + ".release"); err == nil {
-					return
-				}
-				time.Sleep(5 * time.Millisecond)
+// Each command ends by itself with 76, says why, keeps its flag, and leaves
+// nothing behind. One signal that comes after the decision changes nothing.
+func TestWatchdogEndsEachCommand(t *testing.T) {
+	for _, tc := range watchedCases() {
+		for _, signalled := range []bool{false, true} {
+			name := tc.name
+			if signalled {
+				name += " with a signal"
 			}
+			t.Run(name, func(t *testing.T) {
+				env, ready := tc.setup(t)
+				gate := newStopGate(t)
+				if signalled {
+					env = append(env, gate.env())
+				}
+				p := newWatched(t, "exit", tc.args, env...).start()
+				p.until("start", func() bool { return ready(p) })
+				p.breach()
+				if signalled {
+					p.untilFile(gate.started())
+					p.signal(syscall.SIGTERM)
+					p.touch(gate.release())
+				}
+				p.ends(watchdog.ExitWatchdog, wellBeforeTheLimit)
+				said := p.err.String()
+				if tc.name == "daemon run" {
+					log, _ := os.ReadFile(filepath.Join(p.setting("HERDSMAN_PRIVATE_HOME"), "daemon", "daemon.log"))
+					said = string(log)
+				}
+				for _, want := range []string{watchdog.Notice + "\n", "herdsman watchdog: " + tc.name + " RSS=", "(exiting with code 76)\n"} {
+					if !strings.Contains(said, want) {
+						t.Errorf("it did not say %q; %s", want, p.says())
+					}
+				}
+				if got, want := p.flags(), "watchdog "+tc.name+" RSS "; !strings.Contains(got, want) || !strings.HasSuffix(got, " (exited)") {
+					t.Errorf("flags after the end = %q, want %q", got, want)
+				}
+				if tc.after != nil {
+					tc.after(t, p)
+				}
+			})
 		}
 	}
-	if n, err := strconv.Atoi(os.Getenv("HERDSMAN_TEST_OPEN_FDS")); err == nil && n > 0 {
-		debug.FreeOSMemory()
-		go func() {
-			dir := os.Getenv("HERDSMAN_WATCHDOG_DIR")
-			deadline := time.Now().Add(10 * time.Second)
-			for {
-				if strings.Contains(watchdogFlagsText(dir), " RSS ") || time.Now().After(deadline) {
-					break
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
-			for i := 0; i < n; i++ {
-				if f, err := os.Open("/dev/null"); err == nil {
-					testOpenFDs = append(testOpenFDs, f)
-				}
-			}
-			if m := os.Getenv("HERDSMAN_TEST_OPEN_FDS_MARKER"); m != "" {
-				_ = os.WriteFile(m, []byte("open\n"), 0o600)
-			}
-			var blocks [][]byte
-			deadline = time.Now().Add(10 * time.Second)
-			for !strings.Contains(watchdogFlagsText(dir), " GROWTH ") {
-				if len(blocks) < 32 {
-					blocks = append(blocks, mapAndTouch(32<<20))
-				}
-				if time.Now().After(deadline) {
-					break
-				}
-				time.Sleep(100 * time.Millisecond)
-			}
-		}()
-	}
-	if os.Getenv("HERDSMAN_TEST_WATCHDOG_FAST") != "1" {
-		return
-	}
-	watchdogTestBudgets = watchdogFastBudgets()
-	if os.Getenv("HERDSMAN_TEST_FDS_BUDGET") == "1" {
-		f := &limits.File{Schema: 1}
-		for _, command := range []string{"web", "daemon run", "mcp", "wait"} {
-			f.Entries = append(f.Entries, limits.Entry{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: command, Scenario: "idle",
-				Watchdog: limits.WatchdogBudget{PeakRSSBytes: 1, GrowthBytes: 16 << 20, FDelta: 1}})
-		}
-		watchdogTestBudgets = f
-	}
-	ms := 20
-	if v := os.Getenv("HERDSMAN_TEST_WATCHDOG_INTERVAL_MS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			ms = n
-		}
-	}
-	watchdogTestInterval = time.Duration(ms) * time.Millisecond
-	if gate := os.Getenv(testWatchdogGateEnv); gate != "" {
-		go func() {
-			for {
-				if _, err := os.Stat(gate); err == nil {
-					break
-				}
-				time.Sleep(2 * time.Millisecond)
-			}
-			block := make([]byte, testWatchdogGateBytes)
-			for i := 0; i < len(block); i += 4096 {
-				block[i] = 1
-			}
-			testWatchdogGateBlock = block
-		}()
+}
+
+// The command's own end does not win against a decision that came first.
+func TestWatchdogDecisionBeatsTheCommandsOwnEnd(t *testing.T) {
+	env, ready := setupMessages(t)
+	gate := newStopGate(t)
+	p := newWatched(t, "exit", []string{"message", "wait"}, append(env, gate.env(), "DEADLINE=4")...).start()
+	p.until("start", func() bool { return ready(p) })
+	p.breach()
+	p.untilFile(gate.started())
+	p.ends(watchdog.ExitWatchdog, wellBeforeTheLimit)
+	if !strings.Contains(p.out.String(), "TICK") {
+		t.Fatalf("the command did not come to its deadline; %s", p.says())
 	}
 }
 
-func openWatchdogGate(t *testing.T, path string) {
+// cutOff checks an end at the limit, with room for a busy machine.
+func cutOff(p *watchedProc, limit time.Duration) {
+	p.t.Helper()
+	took := p.ends(watchdog.ExitWatchdog, limit+4*time.Second)
+	if took < limit-2*time.Second {
+		p.t.Fatalf("it ended after %s, before its limit of %s: nothing was stuck; %s", took, limit, p.says())
+	}
+}
+
+// Whatever is stuck, the process ends with 76 at the limit.
+func TestWatchdogCutsOffWhatIsStuck(t *testing.T) {
+	const limit = 10 * time.Second
+	t.Run("stop", func(t *testing.T) {
+		t.Parallel()
+		env, ready := setupWait(t)
+		gate := newStopGate(t)
+		p := newWatched(t, "exit", []string{"watch", "implementers"}, append(env, gate.env())...).start()
+		p.until("start", func() bool { return ready(p) })
+		p.breach()
+		p.untilFile(gate.started())
+		cutOff(p, limit)
+		if !strings.Contains(p.err.String(), "did not end within 10s and was cut off (exit code 76)") {
+			t.Fatalf("it did not say so; %s", p.says())
+		}
+	})
+	t.Run("flag folder", func(t *testing.T) {
+		t.Parallel()
+		env, ready := setupWait(t)
+		p := newWatched(t, "exit", []string{"watch", "implementers"}, append(env, wdTestNoFlags+"=1")...).start()
+		p.until("start", func() bool { return ready(p) })
+		p.breach()
+		cutOff(p, limit-time.Second)
+	})
+	t.Run("stdout", func(t *testing.T) {
+		t.Parallel()
+		p := newWatched(t, "exit", []string{"mcp"})
+		p.cmd.Stdout = fullPipe(t)
+		p.start()
+		_, _ = p.in.Write([]byte(mcpInitialize)) // its answer blocks
+		time.Sleep(300 * time.Millisecond)
+		p.breach()
+		p.until("flag", func() bool { return p.flags() != "" })
+		cutOff(p, limit)
+	})
+	// The lines of the watchdog itself never hold up the end.
+	t.Run("stderr", func(t *testing.T) {
+		t.Parallel()
+		env, ready := setupWait(t)
+		p := newWatched(t, "exit", []string{"watch", "implementers"}, env...)
+		p.cmd.Stderr = fullPipe(t)
+		p.start()
+		p.until("start", func() bool { return ready(p) })
+		p.breach()
+		p.until("flag", func() bool { return p.flags() != "" })
+		p.ends(watchdog.ExitWatchdog, limit+4*time.Second)
+	})
+	t.Run("daemon route", func(t *testing.T) {
+		t.Parallel()
+		p := stuckDaemon(t)
+		p.breach()
+		p.until("flag", func() bool { return p.flags() != "" })
+		cutOff(p, daemonEndLimit)
+	})
+}
+
+// fullPipe is an output that takes no more bytes.
+func fullPipe(t *testing.T) *os.File {
 	t.Helper()
-	if err := os.WriteFile(path, []byte("go\n"), 0o600); err != nil {
+	r, w, err := os.Pipe()
+	if err != nil {
 		t.Fatal(err)
 	}
-}
-
-// fakeHCAttach is the fake hc attach used by the launch --view terminal test:
-// it puts its terminal into raw mode, records both transitions, and restores
-// the terminal when the helper interrupts it.
-func fakeHCAttach() int {
-	restore, err := tui.NewTerminal(os.Stdin).MakeRaw()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "fake hc:", err)
-		return 1
-	}
-	dir := os.Getenv("HERDSMAN_TEST_FAKE_HC_DIR")
-	_ = os.WriteFile(filepath.Join(dir, "raw"), []byte("raw\n"), 0o644)
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-	<-sigs
-	if err := restore(); err != nil {
-		fmt.Fprintln(os.Stderr, "fake hc restore:", err)
-		return 1
-	}
-	_ = os.WriteFile(filepath.Join(dir, "restored"), []byte("restored\n"), 0o644)
-	return 0
-}
-
-func subprocessEnv(extra ...string) []string {
-	out := make([]string, 0, len(os.Environ())+len(extra))
-	for _, kv := range os.Environ() {
-		k, _, _ := strings.Cut(kv, "=")
-		if strings.HasPrefix(k, "HERDR_") || strings.HasPrefix(k, "HC_") || strings.HasPrefix(k, "HERDSMAN_") {
-			continue
+	t.Cleanup(func() { _ = r.Close(); _ = w.Close() })
+	_ = w.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
+	for block := make([]byte, 512); ; {
+		if _, err := w.Write(block); err != nil {
+			return w
 		}
-		out = append(out, kv)
 	}
-	return append(out, extra...)
 }
 
-func waitFile(t *testing.T, path string, timeout time.Duration) {
+// stuckDaemon is a daemon with a route whose worker waits for ever: it reads
+// the route's journal for a caller, and a pipe with no writer took the
+// journal's place.
+func stuckDaemon(t *testing.T) *watchedProc {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for {
-		if _, err := os.Stat(path); err == nil {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("file %s did not appear", path)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-func waitFileGone(t *testing.T, path string, timeout time.Duration) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for {
-		if _, err := os.Stat(path); os.IsNotExist(err) {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("file %s still exists", path)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-func startWait(cmd *exec.Cmd) <-chan error {
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	return done
-}
-
-func waitCode(t *testing.T, cmd *exec.Cmd, done <-chan error, timeout time.Duration) (int, time.Duration) {
-	t.Helper()
-	start := time.Now()
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case <-done:
-		return cmd.ProcessState.ExitCode(), time.Since(start)
-	case <-timer.C:
-		_ = cmd.Process.Kill()
-		<-done
-		t.Fatal("command did not exit before timeout")
-		return 0, 0
-	}
-}
-
-func waitCommand(t *testing.T, cmd *exec.Cmd, timeout time.Duration) (int, time.Duration) {
-	t.Helper()
-	done := make(chan error, 1)
-	start := time.Now()
-	go func() { done <- cmd.Wait() }()
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case <-done:
-		return cmd.ProcessState.ExitCode(), time.Since(start)
-	case <-timer.C:
-		_ = cmd.Process.Kill()
-		<-done
-		t.Fatal("command did not exit before timeout")
-		return 0, 0
-	}
-}
-
-func TestWatchdogExitFileMessageReleasesLocks(t *testing.T) {
+	const epoch = "0123456789abcdef0123456789abcdef"
+	env, ready := setupDaemon(t)
 	srv := herdrtest.Start(t)
 	fx := herdrtest.Serve(srv)
 	c := inboxtest.New(t)
 	c.Enroll("sender-pane", "sender-session", "receiver-pane", "receiver-session")
-	for _, a := range []map[string]any{herdrtest.Agent("sender-pane", "sender-session"), herdrtest.Agent("receiver-pane", "receiver-session")} {
-		fx.SetAgent(a["pane_id"].(string), a)
-	}
-	wdDir, gate := t.TempDir(), filepath.Join(t.TempDir(), "gate")
-	_ = os.Chmod(wdDir, 0o700)
-	cmd := exec.Command(os.Args[0], "message", "courier")
-	cmd.Env = subprocessEnv(append(c.Env(), "HERDSMAN_TEST_MAIN=1", "HERDSMAN_TEST_WATCHDOG_FAST=1",
-		testWatchdogGateEnv+"="+gate, "HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=500", "HERDSMAN_WATCHDOG=exit", "HERDSMAN_WATCHDOG_DIR="+wdDir,
-		"HERDR_SOCKET_PATH="+srv.Socket, "HERDR_PANE_ID=sender-pane", "HERDSMAN_NAME=route-adjutant",
-		"RUN_FOR=0", "SWEEP=60", "HOME="+t.TempDir())...)
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if cmd.ProcessState == nil {
-			_ = cmd.Process.Kill()
-		}
-	})
-	lock := filepath.Join(c.Dir, "courier.lock")
-	deadline := time.Now().Add(10 * time.Second)
-	for !inbox.Exists(lock) || srv.Subscribers() == 0 {
-		if time.Now().After(deadline) {
-			_ = cmd.Process.Kill()
-			t.Fatal("the courier never took its lock and subscribed")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	openWatchdogGate(t, gate)
-	at := waitAnyFlagTime(t, wdDir, 10*time.Second)
-	elapsed := exitAfterFlagTime(t, cmd, at, nil, nil)
-	t.Logf("message courier: exit after flag %v", elapsed)
-	if inbox.Exists(lock) {
-		t.Fatal("the courier lock is left behind after watchdog exit 76")
-	}
-	flags, _ := filepath.Glob(filepath.Join(wdDir, "*.flag"))
-	if len(flags) == 0 {
-		t.Fatalf("flag file did not stay in %s after exit 76", wdDir)
-	}
-	b, err := os.ReadFile(flags[0])
-	if err != nil || !strings.HasPrefix(string(b), "watchdog message courier RSS ") {
-		t.Fatalf("flag file = %q, %v", b, err)
-	}
-}
-
-func runWatchdogExitDaemon(t *testing.T, signalDuring, inspect bool) {
-	t.Helper()
-	base, err := os.MkdirTemp("", "wdd")
+	fx.SetAgent("receiver-pane", herdrtest.Agent("receiver-pane", "receiver-session"))
+	writeTestFile(t, filepath.Join(c.Dir, "state", "owner.json"), `{"owner":"daemon","epoch":"`+epoch+`","contract":2,"protocol":1}`)
+	writeTestFile(t, filepath.Join(c.Dir, "state", "credentials.json"), `{"`+inboxtest.Orchestrator+`":{"option":"identity"}}`)
+	p := newWatched(t, "exit", []string{"daemon", "run"}, append(env, "HERDR_SOCKET_PATH="+srv.Socket)...)
+	ph := p.setting("HERDSMAN_PRIVATE_HOME")
+	routes, err := json.Marshal(map[string]any{"version": 1, "routes": map[string]any{
+		"harbor": map[string]any{"inbox": c.Dir, "repo": "repo", "herdr_socket": srv.Socket, "created": 1}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(base) })
-	home, ph := filepath.Join(base, "h"), filepath.Join(base, "p")
-	if err := os.MkdirAll(home, 0o700); err != nil {
+	writeTestFile(t, filepath.Join(ph, "daemon", "routes.json"), string(routes))
+	p.start()
+	p.until("start", func() bool { return ready(p) })
+	journal := filepath.Join(c.Dir, "state", "events", "previous.ndjson")
+	_ = os.Remove(journal)
+	if err := syscall.Mkfifo(journal, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(ph, 0o700); err != nil {
-		t.Fatal(err)
+	client := func() *daemon.Client {
+		cl := daemon.NewClient(daemon.SocketPath(ph), daemonVersion())
+		cl.Name, cl.Pane = inboxtest.Orchestrator, "receiver-pane"
+		t.Cleanup(cl.Close)
+		return cl
 	}
-	gate := filepath.Join(base, "gate")
-	exitGate := filepath.Join(base, "exitgate")
-	args := []string{"daemon", "run", "--private-home", ph}
-	if inspect {
-		args = append(args, "--inspect")
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	asked := make(chan error, 1)
+	go func() { _, err := client().Status(ctx, "harbor"); asked <- err }()
+	if err := <-asked; err != nil {
+		t.Fatalf("the route does not answer: %v; %s", err, p.says())
 	}
-	cmd := exec.Command(os.Args[0], args...)
-	env := []string{"HERDSMAN_TEST_MAIN=1", "HERDSMAN_TEST_WATCHDOG_FAST=1",
-		testWatchdogGateEnv + "=" + gate, "HERDSMAN_TEST_WATCHDOG_INTERVAL_MS=100", "HERDSMAN_WATCHDOG=exit",
-		"HOME=" + home, "HERDR_SOCKET_PATH=" + filepath.Join(base, "no-herdr.sock")}
-	if signalDuring {
-		env = append(env, "HERDSMAN_TEST_WATCHDOG_EXIT_GATE="+exitGate)
+	go func() {
+		events, err := client().Events(ctx, "harbor", epoch+"-0")
+		if err == nil {
+			_, err = events.Next()
+		}
+		asked <- err
+	}()
+	select {
+	case err := <-asked:
+		t.Fatalf("the route is not stuck: %v; %s", err, p.says())
+	case <-time.After(time.Second):
 	}
-	cmd.Env = subprocessEnv(env...)
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
+	return p
+}
+
+// A second signal ends the process at once with its own code, wherever the
+// watchdog's end stands.
+func TestSecondSignalEndsAtOnce(t *testing.T) {
+	const want = 128 + int(syscall.SIGTERM)
+	// prompting is a checkpointer that does not end when it is asked.
+	prompting := func(t *testing.T, extra ...string) (*watchedProc, string) {
+		srv := herdrtest.Start(t)
+		fx := herdrtest.Serve(srv)
+		c := inboxtest.New(t)
+		c.Enroll("sender-pane", "sender-session", "receiver-pane", "receiver-session")
+		fx.SetAgent("receiver-pane", herdrtest.Agent("receiver-pane", "receiver-session"))
+		marks, transcript := t.TempDir(), filepath.Join(t.TempDir(), "t.jsonl")
+		writeTestFile(t, transcript, `{"type":"assistant","message":{"usage":{"input_tokens":7}}}`)
+		p := newWatched(t, "exit", []string{"checkpointer"}, append(append(c.Env(), "HERDR_SOCKET_PATH="+srv.Socket,
+			"TARGET=receiver-pane", "HERDSMAN_ORCHESTRATOR="+inboxtest.Orchestrator, "TRANSCRIPT="+transcript, "LOG="+filepath.Join(marks, "log"),
+			"PROMPT=/save-memory now", "LIMIT=1", "INTERVAL=1", "LOCK_WAIT=60", wdTestPromptDir+"="+marks), extra...)...).start()
+		p.untilFile(filepath.Join(marks, "prompting"))
+		return p, marks
 	}
-	t.Cleanup(func() {
-		if cmd.ProcessState == nil {
-			_ = cmd.Process.Kill()
+	t.Run("before the decision", func(t *testing.T) {
+		p, marks := prompting(t)
+		p.signal(syscall.SIGTERM)
+		p.untilFile(filepath.Join(marks, "cancelled"))
+		p.stays(200 * time.Millisecond)
+		p.signal(syscall.SIGTERM)
+		p.ends(want, 3*time.Second)
+	})
+	t.Run("across the decision", func(t *testing.T) {
+		gate := newStopGate(t)
+		p, marks := prompting(t, gate.env())
+		p.signal(syscall.SIGTERM)
+		p.untilFile(filepath.Join(marks, "cancelled"))
+		p.breach()
+		p.untilFile(gate.started())
+		p.stays(200 * time.Millisecond)
+		p.signal(syscall.SIGTERM)
+		p.ends(want, 3*time.Second)
+	})
+	t.Run("both during the end", func(t *testing.T) {
+		gate := newStopGate(t)
+		p, _ := prompting(t, gate.env())
+		p.breach()
+		p.untilFile(gate.started())
+		p.signal(syscall.SIGTERM)
+		p.stays(200 * time.Millisecond)
+		p.signal(syscall.SIGTERM)
+		p.ends(want, 3*time.Second)
+	})
+	// These leave signals to the system until the decision.
+	for _, tc := range watchedCases() {
+		t.Run("during the end of "+tc.name, func(t *testing.T) {
+			env, ready := tc.setup(t)
+			gate := newStopGate(t)
+			p := newWatched(t, "exit", tc.args, append(env, gate.env(), wdTestNoFlags+"=1")...).start()
+			p.until("start", func() bool { return ready(p) })
+			p.breach()
+			p.untilFile(gate.started())
+			p.signal(syscall.SIGTERM)
+			p.stays(200 * time.Millisecond)
+			p.signal(syscall.SIGTERM)
+			p.ends(want, 3*time.Second)
+		})
+	}
+	// A prompt that ends in time gives the exit back to the watchdog, and the
+	// input lock is free.
+	t.Run("one signal, then the end", func(t *testing.T) {
+		p, marks := prompting(t)
+		lock := filepath.Join(p.setting("HERDSMAN_INBOX"), inbox.MutationLock)
+		if !inbox.Exists(lock) {
+			t.Fatal("the checkpointer does not hold the input lock")
+		}
+		p.breach()
+		p.untilFile(filepath.Join(marks, "cancelled"))
+		p.signal(syscall.SIGTERM)
+		p.touch(filepath.Join(marks, "release"))
+		p.ends(watchdog.ExitWatchdog, wellBeforeTheLimit)
+		if inbox.Exists(lock) {
+			t.Fatal("the input lock is left behind")
 		}
 	})
-	socket := daemon.SocketPath(ph)
-	waitFile(t, socket, 10*time.Second)
-	openWatchdogGate(t, gate)
-	var flagAt time.Time
-	var waiter <-chan error
-	if signalDuring {
-		waitAnyFlagTime(t, filepath.Join(ph, "watchdog"), 10*time.Second)
-		waitFile(t, exitGate+".started", 10*time.Second)
-		waiter = startWait(cmd)
-		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
-			t.Fatalf("signal during exit was too late: %v", err)
-		}
-		deadline := time.Now().Add(10 * time.Second)
-		for {
-			select {
-			case err := <-waiter:
-				t.Fatalf("signal ended daemon during exit: %v", err)
-			default:
-			}
-			if _, err := os.Stat(socket); os.IsNotExist(err) {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("daemon did not react to SIGTERM during exit")
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		select {
-		case err := <-waiter:
-			t.Fatalf("signal ended daemon during exit: %v", err)
-		case <-time.After(200 * time.Millisecond):
-		}
-		if err := os.WriteFile(exitGate+".release", []byte("go\n"), 0o600); err != nil {
+}
+
+// A tool call that was taken is answered, and nothing after it, though the
+// client keeps its end open.
+func TestWatchdogLetsMCPAnswer(t *testing.T) {
+	release := make(chan struct{})
+	var calls atomic.Int32
+	sock := filepath.Join(shortSocketDir(t), "d.sock")
+	serveUnixHTTP(t, sock, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		<-release
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("{}"))
+	}))
+	p := newWatched(t, "exit", []string{"mcp", "--socket", sock}).start()
+	send := func(line string) {
+		t.Helper()
+		if _, err := p.in.Write([]byte(line + "\n")); err != nil {
 			t.Fatal(err)
 		}
-		flagAt = time.Now()
-	} else {
-		flagAt = waitAnyFlagTime(t, filepath.Join(ph, "watchdog"), 10*time.Second)
 	}
-	var code int
-	var elapsed time.Duration
-	if waiter != nil {
-		code, elapsed = waitCode(t, cmd, waiter, 10*time.Second)
-	} else {
-		code, elapsed = waitCommand(t, cmd, 10*time.Second)
+	send(strings.TrimSpace(mcpInitialize))
+	send(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"daemon_message_authority","arguments":{}}}`)
+	p.until("call", func() bool { return calls.Load() > 0 })
+	p.breach()
+	p.until("decision", func() bool { return strings.Contains(p.err.String(), "exiting with code 76") })
+	p.stays(200 * time.Millisecond)
+	send(`{"jsonrpc":"2.0","id":3,"method":"ping"}`)
+	send(`{"jsonrpc":"2.0","id":4,"method":"tools/list"}`)
+	p.stays(200 * time.Millisecond)
+	close(release)
+	p.ends(watchdog.ExitWatchdog, wellBeforeTheLimit)
+	out := p.out.String()
+	if !strings.Contains(out, `"id":2`) {
+		t.Fatalf("the call was not answered; %s", p.says())
 	}
-	if code != 76 {
-		t.Fatalf("daemon run exit %d, want 76", code)
-	}
-	if signalDuring && elapsed > 5*time.Second {
-		t.Fatalf("signal during exit took %v", elapsed)
-	}
-	if after := time.Since(flagAt); after >= 6*time.Second {
-		t.Fatalf("daemon run exit took %v after flag file, want under 6s", after)
-	} else {
-		t.Logf("daemon run: exit after flag %v", after)
-	}
-	if _, err := os.Stat(socket); !os.IsNotExist(err) {
-		t.Fatalf("daemon socket still exists after exit 76: %v", err)
-	}
-	flags, _ := filepath.Glob(filepath.Join(ph, "watchdog", "*.flag"))
-	if len(flags) == 0 {
-		t.Fatal("daemon flag file did not stay after exit 76")
+	if strings.Contains(out, `"id":3`) || strings.Contains(out, `"id":4`) {
+		t.Fatalf("a later request was answered; %s", p.says())
 	}
 }
 
-func TestWatchdogExitDaemonRemovesSocket(t *testing.T) {
-	runWatchdogExitDaemon(t, false, false)
-}
-
-func TestWatchdogExitSignalDuringExit(t *testing.T) {
-	runWatchdogExitDaemon(t, true, false)
-}
-
-func TestWatchdogExitDaemonInspectRemovesSocket(t *testing.T) {
-	runWatchdogExitDaemon(t, false, true)
+// A daemon that is asked to stop over its socket ends as usual, and one that
+// the watchdog ends at the same time ends with 76.
+func TestWatchdogAndDaemonShutdown(t *testing.T) {
+	shutdown := func(t *testing.T, p *watchedProc) {
+		t.Helper()
+		c := daemon.NewClient(daemon.SocketPath(p.setting("HERDSMAN_PRIVATE_HOME")), daemonVersion())
+		defer c.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := c.Shutdown(ctx, "stop"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("alone", func(t *testing.T) {
+		env, ready := setupDaemon(t)
+		p := newWatched(t, "exit", []string{"daemon", "run"}, env...).start()
+		p.until("start", func() bool { return ready(p) })
+		shutdown(t, p)
+		p.ends(0, 20*time.Second)
+		if p.flags() != "" || strings.Contains(p.err.String(), "herdsman watchdog:") {
+			t.Fatalf("a usual end left flags %q; %s", p.flags(), p.says())
+		}
+		daemonStartsAgain(t, p)
+	})
+	t.Run("together", func(t *testing.T) {
+		env, ready := setupDaemon(t)
+		gate := newStopGate(t)
+		p := newWatched(t, "exit", []string{"daemon", "run"}, append(env, gate.env())...).start()
+		p.until("start", func() bool { return ready(p) })
+		p.breach()
+		p.untilFile(gate.started())
+		shutdown(t, p)
+		p.ends(watchdog.ExitWatchdog, 20*time.Second)
+		if strings.Contains(p.err.String(), "panic") {
+			t.Fatal(p.says())
+		}
+		daemonStartsAgain(t, p)
+	})
 }

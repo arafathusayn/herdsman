@@ -2,7 +2,7 @@ package daemon
 
 import (
 	"bytes"
-	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -16,99 +16,93 @@ func TestDaemonWatchdogInvalidEnvAndHelp(t *testing.T) {
 	t.Setenv("HOME", home)
 	ph := filepath.Join(t.TempDir(), "ph")
 	env := map[string]string{"HERDSMAN_WATCHDOG": "bogus", "HERDSMAN_PRIVATE_HOME": ph, "HOME": home}
-	getenv := func(k string) string { return env[k] }
-	called := false
-	watch := func(context.Context, string, io.Writer) func() {
-		called = true
-		return nil
-	}
 	var out, errOut bytes.Buffer
-	a := &AdminEnv{Getenv: getenv, Stdout: &out, Stderr: &errOut, Version: testVersion, Watchdog: watch}
-	code := RunDaemon(a, []string{"--json", "run", "--help"})
-	if code != 0 || !strings.Contains(out.String(), "usage: herdsman daemon") || errOut.Len() != 0 {
+	a := &AdminEnv{Getenv: func(k string) string { return env[k] }, Stdout: &out, Stderr: &errOut, Version: testVersion,
+		Watch: func(string, io.Writer, func()) (Watch, int) {
+			t.Error("the watchdog was started")
+			return nil, 0
+		}}
+	if code := RunDaemon(a, []string{"--json", "run", "--help"}); code != 0 || !strings.Contains(out.String(), "usage: herdsman daemon") || errOut.Len() != 0 {
 		t.Fatalf("help: code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
-	if called {
-		t.Fatal("--help called the watchdog hook")
-	}
-	out.Reset()
-	errOut.Reset()
-	code = RunDaemon(a, []string{"--json", "run"})
-	if code != 2 || !strings.Contains(errOut.String(), "HERDSMAN_WATCHDOG") {
-		t.Fatalf("run invalid env: code=%d err=%q", code, errOut.String())
-	}
-	if called {
-		t.Fatal("invalid env called the watchdog hook")
+	if code := RunDaemon(a, []string{"--json", "run"}); code != 2 || !strings.Contains(errOut.String(), "HERDSMAN_WATCHDOG") {
+		t.Fatalf("run: code=%d err=%q", code, errOut.String())
 	}
 	if _, err := os.Lstat(ph); !os.IsNotExist(err) {
-		t.Fatalf("invalid env created private home: %v", err)
-	}
-	errOut.Reset()
-	a2 := &AdminEnv{Getenv: getenv, Stdout: io.Discard, Stderr: &errOut, Version: testVersion, Watchdog: watch}
-	if code := a2.run(ph, home); code != 2 || !strings.Contains(errOut.String(), "HERDSMAN_WATCHDOG") {
-		t.Fatalf("AdminEnv.run invalid env: code=%d err=%q", code, errOut.String())
-	}
-	if _, err := os.Lstat(ph); !os.IsNotExist(err) {
-		t.Fatalf("AdminEnv.run invalid env created private home: %v", err)
+		t.Fatalf("a bad setting made the private home: %v", err)
 	}
 }
 
-func TestDaemonWatchdogHookPrivateHomeDir(t *testing.T) {
+// orderWatch writes to the log for as long as it may, as a watchdog does.
+type orderWatch struct {
+	ph       string
+	log      io.Writer
+	atFinish chan string
+}
+
+func (w orderWatch) Settle() { fmt.Fprintln(w.log, "the last line of the watchdog") }
+
+func (w orderWatch) Finish() {
+	state := "socket=" + fmt.Sprint(exists(SocketPath(w.ph)))
+	if w.log.(*boundedLog).f == nil {
+		state += " log=closed"
+	}
+	w.atFinish <- state
+}
+
+// The exit of the watchdog comes last: its lines are in the log, and the
+// socket and the log are closed.
+func TestDaemonWatchdogFinishesLast(t *testing.T) {
 	dir := shortDir(t)
 	ph, home := filepath.Join(dir, "p"), filepath.Join(dir, "h")
-	if err := os.Mkdir(ph, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(home, 0o700); err != nil {
-		t.Fatal(err)
+	for _, d := range []string{ph, home} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("HERDR_SOCKET_PATH", filepath.Join(dir, "no-herdr.sock"))
-	sig := make(chan os.Signal, 1)
-	type hookCall struct {
-		stateDir string
-		stderr   io.Writer
-	}
-	got := make(chan hookCall, 1)
-	stopped := make(chan struct{}, 1)
+	w := orderWatch{ph: ph, atFinish: make(chan string, 1)}
+	stops := make(chan func(), 1)
 	a := &AdminEnv{
 		Getenv: func(string) string { return "" }, Stdout: io.Discard, Stderr: io.Discard,
-		Version: testVersion, Signals: sig,
-		Watchdog: func(_ context.Context, stateDir string, stderr io.Writer) func() {
-			got <- hookCall{stateDir, stderr}
-			return func() { stopped <- struct{}{} }
+		Version: testVersion, Signals: make(chan os.Signal),
+		Watch: func(privateHome string, stderr io.Writer, stop func()) (Watch, int) {
+			if privateHome != ph {
+				t.Errorf("private home = %q, want %q", privateHome, ph)
+			}
+			w.log = stderr
+			stops <- stop
+			return w, 0
 		},
 	}
 	done := make(chan int, 1)
 	go func() { done <- a.run(ph, home) }()
-	var call hookCall
+	var stop func()
 	select {
-	case call = <-got:
-	case <-time.After(10 * time.Second):
-		t.Fatal("daemon Serve never called the watchdog hook")
+	case stop = <-stops:
+	case code := <-done:
+		t.Fatalf("the daemon ended with %d", code)
 	}
-	if want := filepath.Join(ph, "watchdog"); call.stateDir != want {
-		t.Fatalf("hook stateDir = %q, want %q", call.stateDir, want)
-	}
-	if _, ok := call.stderr.(*boundedLog); !ok {
-		t.Fatalf("hook stderr = %T, want the daemon bounded log", call.stderr)
-	}
-	if !exists(SocketPath(ph)) {
-		deadline := time.Now().Add(10 * time.Second)
-		for !exists(SocketPath(ph)) && time.Now().Before(deadline) {
-			time.Sleep(10 * time.Millisecond)
+	for deadline := time.Now().Add(10 * time.Second); !exists(SocketPath(ph)); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the daemon does not listen")
 		}
 	}
-	if !exists(SocketPath(ph)) {
-		t.Fatal("daemon did not listen")
-	}
-	sig <- os.Interrupt
-	if code := <-done; code != 0 {
-		t.Fatalf("daemon exit %d", code)
-	}
+	stop()
 	select {
-	case <-stopped:
-	case <-time.After(10 * time.Second):
-		t.Fatal("watchdog hook stop was not called")
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("the daemon ended with %d", code)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the daemon did not end when the watchdog asked")
+	}
+	if got := <-w.atFinish; got != "socket=false log=closed" {
+		t.Fatalf("at the end: %s", got)
+	}
+	log, _ := os.ReadFile(filepath.Join(ph, "daemon", "daemon.log"))
+	if !strings.Contains(string(log), "the last line of the watchdog") {
+		t.Fatalf("the watchdog's last line is not in the log: %q", log)
 	}
 }

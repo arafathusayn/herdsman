@@ -9,226 +9,164 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/arafathusayn/herdsman/internal/limits"
 	"github.com/arafathusayn/herdsman/internal/watchdog"
 )
 
-func waitWatchdogTestEnv(t *testing.T) {
-	t.Helper()
-	scrubWatchdogTestEnv(t)
-	t.Setenv("HERDSMAN_IMPLEMENTERS", "im-a")
-	t.Setenv("HERDSMAN_PANE_im_a", "w9:p1")
-	t.Setenv("HERDSMAN_REVIEWER_NAME", "rv-1")
-	t.Setenv("HERDSMAN_REVIEWER_PANE", "w9:p2")
-	t.Setenv("HERDSMAN_STATUS_SPECS", "")
-	t.Setenv("LIMIT_MIN", "")
-	t.Setenv("DEADLINE", "0")
-	t.Setenv("POLL", "1")
-	t.Setenv("HERDSMAN_WATCHDOG", "off")
-}
+const otherFlag = "watchdog web RSS 2000B>1000B"
 
-func writeFlag(t *testing.T, dir, name, lines string) {
+// flagOf writes the flag of another process of this user.
+func flagOf(t *testing.T, dir string, pid int, line string) {
 	t.Helper()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, name), []byte(lines), 0o644); err != nil {
+	command := strings.Fields(line)[1]
+	if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%s-%d.flag", command, pid)), []byte(watchdog.Version+"\n"+line+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func flagDirFromPrivateHome(t *testing.T) string {
+// statusOutputs are what status, status --json and one pass of wait give.
+func statusOutputs(t *testing.T) string {
 	t.Helper()
-	return filepath.Join(os.Getenv("HERDSMAN_PRIVATE_HOME"), "watchdog")
+	if err := os.RemoveAll(os.Getenv("HERDSMAN_STATE")); err != nil {
+		t.Fatal(err)
+	}
+	var all strings.Builder
+	for _, args := range [][]string{{"status"}, {"status", "--json"}, {"wait"}, {"wait", "--json"}} {
+		out, errOut, code := call(t, args...)
+		fmt.Fprintf(&all, "%v: %d\n%s\n%s\n", args, code, machineLine(out), errOut)
+	}
+	_ = filepath.WalkDir(os.Getenv("HERDSMAN_STATE"), func(p string, _ os.DirEntry, _ error) error {
+		fmt.Fprintln(&all, p)
+		return nil
+	})
+	return all.String()
 }
 
-func TestWriterWithoutStateWaitWithStateSameDir(t *testing.T) {
-	for _, specs := range []string{"", "im-a:w9:p1:"} {
-		name := "without specs"
-		if specs != "" {
-			name = "with specs"
+// machineLine takes out the load and the memory of this machine, which change.
+func machineLine(out string) string {
+	lines := strings.Split(out, "\n")
+	for i, l := range lines {
+		if strings.HasPrefix(l, "machine: ") {
+			lines[i] = "machine"
 		}
-		t.Run(name, func(t *testing.T) {
-			waitWatchdogTestEnv(t)
-			home := os.Getenv("HOME")
-			private := os.Getenv("HERDSMAN_PRIVATE_HOME")
-			writerGetenv := func(k string) string {
-				switch k {
-				case "HOME":
-					return home
-				case "HERDSMAN_PRIVATE_HOME":
-					return private
-				}
-				return ""
+	}
+	var s map[string]any
+	if json.Unmarshal([]byte(out), &s) == nil && s["machine"] != nil {
+		delete(s, "machine")
+		b, _ := json.Marshal(s)
+		return string(b)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// With the watchdog off or unset, a flag of another process changes nothing
+// at all, not even a state file.
+func TestFlagsChangeNothingWhenOff(t *testing.T) {
+	waitSettings(t)
+	dir := watchdog.ResolveDir(os.Getenv, "")
+	unsetenv(t, "HERDSMAN_WATCHDOG")
+	want := statusOutputs(t)
+	if strings.Contains(want, "watchdog") {
+		t.Fatalf("without a flag: %q", want)
+	}
+	flagOf(t, dir, os.Getpid(), otherFlag)
+	for _, mode := range []string{"unset", "", "off"} {
+		t.Run("mode "+mode, func(t *testing.T) {
+			if mode != "unset" {
+				t.Setenv("HERDSMAN_WATCHDOG", mode)
 			}
-			stateDir := filepath.Join(home, "wait-state")
-			readerGetenv := func(k string) string {
-				if k == "HERDSMAN_STATE" {
-					return stateDir
-				}
-				return writerGetenv(k)
-			}
-			if w, r := watchdog.ResolveDir(writerGetenv), watchdog.ResolveDir(readerGetenv); w != r {
-				t.Fatalf("writer dir %q != reader dir %q", w, r)
-			}
-			canonical := "watchdog web RSS 1001B>1000B"
-			writeFlag(t, watchdog.ResolveDir(writerGetenv), fmt.Sprintf("web-%d.flag", os.Getpid()), canonical+"\n")
-			t.Setenv("HERDSMAN_STATE", stateDir)
-			t.Setenv("HERDSMAN_STATUS_SPECS", specs)
-			out, errOut, code := call(t, "wait")
-			if code != 0 || errOut != "" {
-				t.Fatalf("wait exit %d stderr %q", code, errOut)
-			}
-			if !strings.Contains(out, "HEALTH "+canonical+" ") {
-				t.Fatalf("wait output = %q", out)
-			}
-			b, err := os.ReadFile(filepath.Join(stateDir, "watchdog-flags"))
-			if err != nil || strings.TrimSpace(string(b)) != canonical {
-				t.Fatalf("watchdog-flags = %q, %v", b, err)
-			}
-			out, _, code = call(t, "wait")
-			if code != 0 || strings.Contains(out, "HEALTH watchdog") {
-				t.Fatalf("second wait repeated flag: %q", out)
+			if got := statusOutputs(t); got != want {
+				t.Fatalf("got\n%s\nwant\n%s", got, want)
 			}
 		})
 	}
 }
 
-func TestStatusShowsWaitOwnFlag(t *testing.T) {
-	waitWatchdogTestEnv(t)
-	canonical := "watchdog wait RSS 2000B>1000B"
-	writeFlag(t, flagDirFromPrivateHome(t), fmt.Sprintf("wait-%d.flag", os.Getpid()), canonical+"\n")
-	t.Setenv("HERDSMAN_STATUS_SPECS", "im-a:w9:p1:")
-	out, errOut, code := call(t, "status")
-	if code != 0 || errOut != "" {
-		t.Fatalf("status exit %d stderr %q", code, errOut)
-	}
-	if !strings.Contains(out, "\n== watchdog\n   <-- wait RSS 2000B>1000B\n") {
-		t.Fatalf("status snapshot = %q", out)
-	}
-	if !strings.Contains(out, "\n   <-- "+strings.TrimPrefix(canonical, "watchdog ")+"\n") {
-		t.Fatalf("status did not show %q: %q", canonical, out)
-	}
-	jout, jerr, jcode := call(t, "status", "--json")
-	if jcode != 0 || jerr != "" {
-		t.Fatalf("status --json exit %d stderr %q", jcode, jerr)
-	}
-	var s StatusJSON
-	if err := json.Unmarshal([]byte(jout), &s); err != nil {
-		t.Fatal(err)
-	}
-	if len(s.Watchdog) != 1 || s.Watchdog[0] != canonical {
-		t.Fatalf("JSON watchdog = %v in %q", s.Watchdog, jout)
-	}
-	for _, a := range s.Agents {
-		if strings.Contains(strings.Join(a.Flags, "\n"), "watchdog") {
-			t.Fatalf("watchdog flag attached to agent: %+v", a)
+// With no flag there, warn adds nothing to stdout.
+func TestWarnWithoutFlagsKeepsTheOutput(t *testing.T) {
+	waitSettings(t)
+	unsetenv(t, "HERDSMAN_WATCHDOG")
+	useBudgets(t, limits.WatchdogBudget{PeakRSSBytes: 1 << 50})
+	run := func() string {
+		var all strings.Builder
+		for _, args := range [][]string{{"status"}, {"status", "--json"}, {"wait"}} {
+			out, _, code := call(t, args...)
+			fmt.Fprintf(&all, "%v: %d\n%s\n", args, code, machineLine(out))
 		}
+		return all.String()
+	}
+	run() // the first pass of wait has more to report
+	want := run()
+	t.Setenv("HERDSMAN_WATCHDOG", "warn")
+	if got := run(); got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 }
 
-func TestDaemonPrivateHomeSeenByReaders(t *testing.T) {
-	waitWatchdogTestEnv(t)
-	ph := t.TempDir()
-	t.Setenv("HERDSMAN_PRIVATE_HOME", ph)
-	canonical := "watchdog daemon run RSS 3000B>2000B"
-	writeFlag(t, filepath.Join(ph, "watchdog"), fmt.Sprintf("daemon-run-%d.flag", os.Getpid()), canonical+"\n")
-	t.Setenv("HERDSMAN_STATUS_SPECS", "im-a:w9:p1:")
-	out, errOut, code := call(t, "status")
-	if code != 0 || errOut != "" || !strings.Contains(out, "\n   <-- "+strings.TrimPrefix(canonical, "watchdog ")+"\n") {
-		t.Fatalf("status exit %d stderr %q out %q", code, errOut, out)
-	}
-	out, errOut, code = call(t, "wait")
-	if code != 0 || errOut != "" || !strings.Contains(out, "HEALTH "+canonical+" ") {
-		t.Fatalf("wait exit %d stderr %q out %q", code, errOut, out)
-	}
-}
-
-func TestNoRealHomeAccess(t *testing.T) {
-	waitWatchdogTestEnv(t)
-	home := os.Getenv("HOME")
-	t.Setenv("HERDSMAN_PRIVATE_HOME", "")
-	t.Setenv("HERDSMAN_STATE_DIR", "")
-	t.Setenv("HERDSMAN_WATCHDOG_DIR", "")
-	canonical := "watchdog web GROWTH 10B>5B"
-	writeFlag(t, filepath.Join(home, ".herdsman-private", "watchdog"), fmt.Sprintf("web-%d.flag", os.Getpid()), canonical+"\n")
-	if got, want := watchdog.ResolveDir(os.Getenv), filepath.Join(home, ".herdsman-private", "watchdog"); got != want {
-		t.Fatalf("ResolveDir = %q, want %q", got, want)
-	}
-	t.Setenv("HERDSMAN_STATUS_SPECS", "im-a:w9:p1:")
-	out, _, code := call(t, "status")
-	if code != 0 || !strings.Contains(out, "\n   <-- "+strings.TrimPrefix(canonical, "watchdog ")+"\n") {
-		t.Fatalf("status home fallback: %d %q", code, out)
-	}
-	out, _, code = call(t, "wait")
-	if code != 0 || !strings.Contains(out, "HEALTH "+canonical+" ") {
-		t.Fatalf("wait home fallback: %d %q", code, out)
-	}
-}
-
-func TestWatchdogCanonicalMatchAcrossFileStatusFlagsWait(t *testing.T) {
-	waitWatchdogTestEnv(t)
-	canonical := "watchdog web CPU 10ms>5ms/30s"
-	dir := flagDirFromPrivateHome(t)
-	writeFlag(t, dir, fmt.Sprintf("web-%d.flag", os.Getpid()), canonical+"\n")
-	t.Setenv("HERDSMAN_STATUS_SPECS", "im-a:w9:p1:")
-	out, errOut, code := call(t, "status")
-	if code != 0 || errOut != "" {
-		t.Fatalf("status exit %d stderr %q", code, errOut)
-	}
-	if !strings.Contains(out, "\n   <-- web CPU 10ms>5ms/30s\n") {
-		t.Fatalf("status line = %q", out)
-	}
-	wout, _, wcode := call(t, "wait")
-	if wcode != 0 || !strings.Contains(wout, "HEALTH "+canonical+" ") {
-		t.Fatalf("wait = %d %q", wcode, wout)
-	}
-	jout, _, _ := call(t, "status", "--json")
-	var s StatusJSON
-	if err := json.Unmarshal([]byte(jout), &s); err != nil || len(s.Watchdog) != 1 || s.Watchdog[0] != canonical {
-		t.Fatalf("JSON = %q %v", jout, err)
-	}
-	b, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("web-%d.flag", os.Getpid())))
-	if err != nil || strings.TrimSpace(string(b)) != canonical {
-		t.Fatalf("flag file = %q, %v", b, err)
+// With the watchdog on, status and wait show the flags of all commands, also
+// for an hour after the process ended.
+func TestStatusAndWaitShowFlags(t *testing.T) {
+	for name, pid := range map[string]int{"running": os.Getpid(), "exited": 1 << 30} {
+		t.Run(name, func(t *testing.T) {
+			waitSettings(t)
+			useBudgets(t, limits.WatchdogBudget{PeakRSSBytes: 1 << 50})
+			t.Setenv("HERDSMAN_WATCHDOG", "warn")
+			flagOf(t, watchdog.ResolveDir(os.Getenv, ""), pid, otherFlag)
+			want := otherFlag
+			if name == "exited" {
+				want += " (exited)"
+			}
+			out, errOut, code := call(t, "status")
+			if code != 0 || errOut != watchdog.Notice+"\n" || !strings.HasSuffix(out, "\n== watchdog\n   <-- "+strings.TrimPrefix(want, "watchdog ")+"\n") {
+				t.Fatalf("status: %d %q %q", code, out, errOut)
+			}
+			out, errOut, code = call(t, "status", "--json")
+			var s StatusJSON
+			if err := json.Unmarshal([]byte(out), &s); err != nil {
+				t.Fatal(err)
+			}
+			if code != 0 || errOut != watchdog.Notice+"\n" || s.Watchdog == nil || s.Watchdog.Experimental != watchdog.Version || strings.Join(s.Watchdog.Flags, "\n") != want {
+				t.Fatalf("status --json: %d %q %q", code, out, errOut)
+			}
+			for _, a := range s.Agents {
+				if strings.Contains(strings.Join(a.Flags, "\n"), "RSS") {
+					t.Fatalf("the flag is on an agent: %+v", a)
+				}
+			}
+			if out, _, code = call(t, "wait"); code != 0 || strings.Count(out, "HEALTH "+want+" ") != 1 {
+				t.Fatalf("wait: %d %q", code, out)
+			}
+			if out, _, code = call(t, "wait"); code != 0 || strings.Contains(out, "HEALTH watchdog") {
+				t.Fatalf("a second wait: %d %q", code, out)
+			}
+		})
 	}
 }
 
-func TestStatusRouteUnchanged(t *testing.T) {
-	waitWatchdogTestEnv(t)
-	writeFlag(t, flagDirFromPrivateHome(t), fmt.Sprintf("web-%d.flag", os.Getpid()), "watchdog web RSS 1001B>1000B\n")
+func TestStatusRefusesABadWatchdogSetting(t *testing.T) {
+	waitSettings(t)
+	t.Setenv("HERDSMAN_WATCHDOG", "bogus")
+	if _, errOut, code := call(t, "status"); code != 2 || !strings.Contains(errOut, "HERDSMAN_WATCHDOG") {
+		t.Fatalf("%d %q", code, errOut)
+	}
+}
+
+// The state of a route has no flags of the watchdog.
+func TestRouteStatusHasNoWatchdogFlags(t *testing.T) {
+	waitSettings(t)
+	t.Setenv("HERDSMAN_WATCHDOG", "warn")
+	flagOf(t, watchdog.ResolveDir(os.Getenv, ""), os.Getpid(), otherFlag)
 	s := start("harbor", "/r/.herdsman/harbor-2026-12-21")
 	s.Control, s.State = "running", "running"
 	var text bytes.Buffer
 	routeStatusText(&text, s)
-	if strings.Contains(text.String(), "== watchdog") || strings.Contains(text.String(), "watchdog") {
-		t.Fatalf("route status text = %q", text.String())
-	}
-	var js bytes.Buffer
-	if err := routeStatusJSONWith(&js, s, nil, nil); err != nil {
+	if err := routeStatusJSONWith(&text, s, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(js.String(), "watchdog") {
-		t.Fatalf("route status JSON = %q", js.String())
-	}
-}
-
-func TestStatusWaitShowsExitedFlag(t *testing.T) {
-	waitWatchdogTestEnv(t)
-	dead := 1 << 30
-	name := fmt.Sprintf("web-%d.flag", dead)
-	writeFlag(t, flagDirFromPrivateHome(t), name, "watchdog web RSS 2000B>1000B\n")
-	t.Setenv("HERDSMAN_STATUS_SPECS", "im-a:w9:p1:")
-	out, errOut, code := call(t, "status")
-	if code != 0 || errOut != "" || !strings.Contains(out, "\n== watchdog\n   <-- web RSS 2000B>1000B (exited)\n") {
-		t.Fatalf("status exited flag: %d %q %q", code, errOut, out)
-	}
-	jout, _, _ := call(t, "status", "--json")
-	var s StatusJSON
-	if err := json.Unmarshal([]byte(jout), &s); err != nil || len(s.Watchdog) != 1 || s.Watchdog[0] != "watchdog web RSS 2000B>1000B (exited)" {
-		t.Fatalf("json exited flag: %q %v", jout, err)
-	}
-	wout, _, wcode := call(t, "wait")
-	if wcode != 0 || !strings.Contains(wout, "HEALTH watchdog web RSS 2000B>1000B (exited) ") {
-		t.Fatalf("wait exited flag: %d %q", wcode, wout)
+	if strings.Contains(text.String(), "watchdog") {
+		t.Fatalf("route status = %q", text.String())
 	}
 }
