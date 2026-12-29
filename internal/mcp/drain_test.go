@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -131,8 +132,10 @@ func TestDrainAnswersWhatItTookAndNothingLater(t *testing.T) {
 }
 
 func TestDrainTakesNoLaterCall(t *testing.T) {
-	r := newDrainRig(t, (&fake{}).call, io.Discard, nil)
+	outR, outW := io.Pipe()
+	r := newDrainRig(t, (&fake{}).call, outW, outR)
 	r.send(t, initLine)
+	r.reply(t) // the reader waits for the next message now
 	r.drain()
 	if err := r.end(t); err != nil {
 		t.Fatal(err)
@@ -144,22 +147,99 @@ func TestDrainTakesNoLaterCall(t *testing.T) {
 	}
 }
 
+// The serving side is held back here: the drain has begun, and it has not seen
+// that yet. What the client sends then changes nothing for the call that was
+// taken before.
+func TestNothingIsTakenOnceTheDrainHasBegun(t *testing.T) {
+	const (
+		call   = `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"widget_get"}}` + "\n"
+		cancel = `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}` + "\n"
+	)
+	for name, late := range map[string]string{"the end of the input": "", "a call": call, "a cancellation": cancel, "all of them": call + cancel} {
+		t.Run(name, func(t *testing.T) {
+			for range 25 { // two ends at once are taken in any order
+				var calls atomic.Int32
+				started, release := make(chan struct{}, 2), make(chan struct{})
+				s, err := NewServer([]protoreflect.FileDescriptor{parseFile(t, widgetProto)}, Options{
+					Call: func(ctx context.Context, _ string, _ []byte) ([]byte, error) {
+						calls.Add(1)
+						started <- struct{}{}
+						select {
+						case <-release:
+							return []byte(`{}`), nil
+						case <-ctx.Done():
+							return nil, ctx.Err()
+						}
+					}, Deny: noDeny})
+				if err != nil {
+					t.Fatal(err)
+				}
+				in, client := io.Pipe()
+				var out bytes.Buffer
+				drain := make(chan struct{})
+				c := s.connect(context.Background(), drain, in, &out)
+				if _, err := io.WriteString(client, initLine+strings.Replace(call, `"id":3`, `"id":2`, 1)); err != nil {
+					t.Fatal(err)
+				}
+				<-started
+				close(drain)
+				if late != "" {
+					if _, err := io.WriteString(client, late); err != nil {
+						t.Fatal(err)
+					}
+				}
+				_ = client.Close()
+				for deadline := time.Now().Add(10 * time.Second); len(c.ended) == 0; time.Sleep(time.Millisecond) {
+					if time.Now().After(deadline) {
+						t.Fatal("the reader did not end")
+					}
+				}
+				done := make(chan error, 1)
+				go func() { done <- c.finish() }()
+				select {
+				case err := <-done:
+					t.Fatalf("ended with a call still running: %v, %q", err, out.String())
+				case <-time.After(2 * time.Millisecond):
+				}
+				close(release)
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				got := out.String()
+				if n := calls.Load(); n != 1 || strings.Count(got, `"id":2`) != 1 || strings.Contains(got, `"id":3`) || strings.Contains(got, `"error"`) {
+					t.Fatalf("%d calls, output %q", n, got)
+				}
+			}
+		})
+	}
+}
+
 type brokenOutput struct{}
 
 func (brokenOutput) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
 
+// During the drain the answer of one call cannot be written. The other one is
+// not waited for.
 func TestDrainEndsWhenNobodyReads(t *testing.T) {
-	started := make(chan struct{})
+	started, release := make(chan struct{}), make(chan struct{})
+	var n atomic.Int32
 	r := newDrainRig(t, func(ctx context.Context, _ string, _ []byte) ([]byte, error) {
-		close(started)
-		<-ctx.Done()
-		return nil, ctx.Err()
+		first := n.Add(1) == 1
+		started <- struct{}{}
+		if first {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		<-release
+		return []byte(`{}`), nil
 	}, &secondWriteFails{}, nil)
 	r.send(t, initLine)
-	r.send(t, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"widget_get"}}`+"\n")
-	<-started
-	r.send(t, `{"jsonrpc":"2.0","id":3,"method":"ping"}`+"\n")
+	for _, id := range []string{"2", "3"} {
+		r.send(t, `{"jsonrpc":"2.0","id":`+id+`,"method":"tools/call","params":{"name":"widget_get"}}`+"\n")
+		<-started
+	}
 	r.drain()
+	close(release)
 	if err := r.end(t); err == nil {
 		t.Fatal("the write error was lost")
 	}

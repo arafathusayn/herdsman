@@ -30,7 +30,10 @@ type connection struct {
 	calls   map[string]context.CancelFunc
 	wg      sync.WaitGroup
 	broken  chan struct{} // closed at the first write error
+	stop    context.CancelFunc
+	ended   chan error // the end of the reader
 
+	drain    <-chan struct{}
 	admitMu  sync.Mutex
 	draining bool
 }
@@ -44,27 +47,36 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 // ServeUntil serves as Serve does, until drain is closed too. From then on no
 // message is taken, and it ends when each one taken before is answered.
 func (s *Server) ServeUntil(ctx context.Context, drain <-chan struct{}, in io.Reader, out io.Writer) error {
+	return s.connect(ctx, drain, in, out).finish()
+}
+
+// connect starts to read the messages of one client.
+func (s *Server) connect(ctx context.Context, drain <-chan struct{}, in io.Reader, out io.Writer) *connection {
 	ctx, stop := context.WithCancel(ctx)
-	defer stop()
-	c := &connection{server: s, ctx: ctx, out: out, calls: map[string]context.CancelFunc{}, broken: make(chan struct{})}
-	done := make(chan error, 1)
-	go func() { done <- c.read(bufio.NewReader(in)) }()
+	c := &connection{server: s, ctx: ctx, stop: stop, drain: drain, out: out, calls: map[string]context.CancelFunc{},
+		broken: make(chan struct{}), ended: make(chan error, 1)}
+	go func() { c.ended <- c.read(bufio.NewReader(in)) }()
+	return c
+}
+
+// finish waits for the end of the connection.
+func (c *connection) finish() error {
+	defer c.stop()
 	var err error
 	select {
-	case err = <-done:
+	case err = <-c.ended:
+		if c.drainBegan() {
+			return c.answerTaken()
+		}
 	case <-c.broken:
 		// Nobody can read an answer, and the reader may wait for input that
 		// never ends: leave it behind.
 		return c.failure()
-	case <-drain:
+	case <-c.drain:
 		// The reader may wait for input that never ends: leave it behind.
-		select {
-		case <-c.drained():
-		case <-c.broken:
-		}
-		return c.failure()
+		return c.answerTaken()
 	}
-	stop()
+	c.stop()
 	c.wg.Wait()
 	if errors.Is(err, io.EOF) {
 		err = nil
@@ -72,11 +84,38 @@ func (s *Server) ServeUntil(ctx context.Context, drain <-chan struct{}, in io.Re
 	return errors.Join(err, c.failure())
 }
 
+// answerTaken waits until each message that was taken is answered, or nobody
+// can read an answer.
+func (c *connection) answerTaken() error {
+	select {
+	case <-c.drained():
+	case <-c.broken:
+	}
+	return c.failure()
+}
+
+// seeDrain says that the drain has begun, also when the serving side has not
+// come to it yet. The caller holds admitMu.
+func (c *connection) seeDrain() bool {
+	select {
+	case <-c.drain:
+		c.draining = true
+	default:
+	}
+	return c.draining
+}
+
+func (c *connection) drainBegan() bool {
+	c.admitMu.Lock()
+	defer c.admitMu.Unlock()
+	return c.seeDrain()
+}
+
 // admit counts a message as taken, unless the connection drains.
 func (c *connection) admit() bool {
 	c.admitMu.Lock()
 	defer c.admitMu.Unlock()
-	if c.draining {
+	if c.seeDrain() {
 		return false
 	}
 	c.wg.Add(1)
