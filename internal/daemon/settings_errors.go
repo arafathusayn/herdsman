@@ -51,10 +51,18 @@ func viewProblem(err error) string {
 // errAway is an error that names a socket or a program of the settings, without the name.
 var errAway = errors.New("a socket or a program that the settings of [runtime] name does not answer; herdsman runtime doctor shows them")
 
+// errHerdrAway is the same for the server of Herdr, whose socket is no setting of [runtime].
+var errHerdrAway = errors.New("the Herdr server does not answer; herdsman pause says why")
+
+// namesPlace reports whether an error names one of these places, or the address of a connection.
+func namesPlace(err error, places ...string) bool {
+	_, connection := errors.AsType[*net.OpError](err)
+	return connection || slices.ContainsFunc(places, func(place string) bool { return place != "" && strings.Contains(err.Error(), place) })
+}
+
 // withoutPlaces is an error that names none of these places, and no address of a connection.
 func withoutPlaces(err error, places ...string) error {
-	_, connection := errors.AsType[*net.OpError](err)
-	if connection || slices.ContainsFunc(places, func(place string) bool { return place != "" && strings.Contains(err.Error(), place) }) {
+	if namesPlace(err, places...) {
 		return errAway
 	}
 	return err

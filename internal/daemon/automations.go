@@ -123,8 +123,15 @@ func (s *AutomationSink) Deliver(ctx context.Context, ev ops.OutboxEvent) error 
 // RoutePause returns the built-in that sends each of a route's agents the
 // interrupt key, which the agent acts on at its next turn boundary. An agent
 // that cannot be reached does not stop the others, but it is a failure, so that
-// the log never claims a pause while an agent may still be working.
+// the log never claims a pause while an agent may still be working. That log goes
+// further than whoever asks with herdsman pause, so it does not name the socket.
 func RoutePause(client *herdr.Client, agents func(context.Context, automations.Event) ([]string, error)) automations.Builtin {
+	reason := func(err error) error {
+		if namesPlace(err, client.Socket) {
+			return errHerdrAway
+		}
+		return err
+	}
 	return func(ctx context.Context, ev automations.Event) error {
 		route := ev.Values["route"]
 		if route == "" {
@@ -132,7 +139,7 @@ func RoutePause(client *herdr.Client, agents func(context.Context, automations.E
 		}
 		names, err := agents(ctx, ev)
 		if err != nil {
-			return fmt.Errorf("route pause: %w", err)
+			return fmt.Errorf("route pause: %w", reason(err))
 		}
 		reached := 0
 		var failures []error
@@ -142,7 +149,7 @@ func RoutePause(client *herdr.Client, agents func(context.Context, automations.E
 				err = client.Call(ctx, "pane.send_input", map[string]any{"pane_id": record.PaneID, "text": "", "keys": []string{"esc"}}, nil)
 			}
 			if err != nil {
-				failures = append(failures, fmt.Errorf("%s: %w", name, err))
+				failures = append(failures, fmt.Errorf("%s: %w", name, reason(err)))
 				continue
 			}
 			reached++

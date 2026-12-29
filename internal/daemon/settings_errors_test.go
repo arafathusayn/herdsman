@@ -233,6 +233,39 @@ func TestADeniedAutomationLogsNoRuleOfThePolicy(t *testing.T) {
 	}
 }
 
+// Which socket Herdr has is a setting of the environment.
+func TestAPauseOnTheTUILogsNoSocket(t *testing.T) {
+	home, state, project := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "proj")
+	environ := []string{"HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, ".config"), "PATH=" + os.Getenv("PATH")}
+	mustWrite(t, filepath.Join(project, "herdsman.config.toml"), "[automations]\nexperimental = true\n[automations.on.\"route.started\"]\nbuiltin = \"route pause\"\n")
+	settings, _, err := automations.LoadProject(project, environ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := automations.DefaultApprovals(environ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Approve(project, settings.Rules[0]); err != nil {
+		t.Fatal(err)
+	}
+	client := herdr.New(filepath.Join(t.TempDir(), "HIDDEN.sock"))
+	sink := newAutomationSink(state, environ, client, &strings.Builder{}, func(string) {})
+	sink.orchestrator = harborOrchestrator
+	if err := sink.Deliver(context.Background(), ops.OutboxEvent{Key: "k", Topic: route.TopicStarted, Payload: fmt.Sprintf(startedPayloadFormat, project)}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(state, "automations", "log.jsonl"))
+	if err != nil || !strings.Contains(string(got), `"status":"failed"`) || !strings.Contains(string(got), "the Herdr server does not answer") || strings.Contains(string(got), "HIDDEN") {
+		t.Errorf("%s %v", got, err)
+	}
+	// Herdr can also go away after it named the agents.
+	pause := RoutePause(client, func(context.Context, automations.Event) ([]string, error) { return []string{"pane-1"}, nil })
+	if err := pause(context.Background(), automations.Event{Values: map[string]string{"route": "harbor"}}); err == nil || !strings.Contains(err.Error(), "pane-1: the Herdr server does not answer") || strings.Contains(err.Error(), "HIDDEN") {
+		t.Error(err)
+	}
+}
+
 // A pause can answer with the reason of an operation before it.
 func TestAnAutomaticPauseHasNoReasonOfAnOperation(t *testing.T) {
 	h, _, _ := runtimeSinkHarness(t, "review.p0", "/srv/HIDDEN")
@@ -283,6 +316,61 @@ func TestAWakeThatFailsNamesNoSocket(t *testing.T) {
 	}
 	if err := wakeProblem(notice.ErrQueueNotReady, "/x"); err != notice.ErrQueueNotReady {
 		t.Error(err)
+	}
+}
+
+// The whole way of a wake, from the notice to the event, with a core that went away.
+func TestAWakeWithoutCorePublishesNoSocket(t *testing.T) {
+	r := newWorkerRig(t, NoticeConfig{})
+	c, ctx := r.h.d.coreRT(), testCtxD(t)
+	at := slices.IndexFunc(r.execs, func(e runtime.Execution) bool { return e.HarnessKind == "codex" })
+	if at < 0 {
+		t.Fatal("no codex")
+	}
+	e, dir := r.execs[at], t.TempDir()
+	const conversation = "0b7f3c1e-5d2a-4c8e-9f10-2a3b4c5d6e7f"
+	e.Conversation = &runtime.Conversation{Value: conversation, Provenance: core.ProvenanceCodexRollout}
+	e.Observation.Process, e.Observation.Readiness = runtime.ProcessLive, runtime.ReadinessReady
+	e.Observation.Visibility, e.Observation.Program = runtime.VisibilityVerified, runtime.ProgramDone
+	e, err := c.records.Put(ctx, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := r.h.d.noticeSvc()
+	if err := svc.Approve(e, dir); err != nil {
+		t.Fatal(err)
+	}
+	n, err := svc.Issue(ctx, notice.IssueRequest{Key: "task", Kind: notice.KindBrief, Execution: e.ID, Content: "a task"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// What a wake looks at before it dials: the conversation, the program and its version.
+	when := time.Now().Add(time.Second)
+	c.cfg.Sessions = &core.SessionRoots{Codex: filepath.Join(dir, "sessions")}
+	mustWrite(t, filepath.Join(dir, "sessions", when.Format("2006"), when.Format("01"), when.Format("02"), "rollout-"+when.Format("2006-01-02T15-04-05")+"-"+conversation+".jsonl"),
+		fmt.Sprintf(`{"timestamp":%q,"type":"session_meta","payload":{"id":%q,"cwd":%q}}`+"\n"+`{"notice":%q}`+"\n", when.UTC().Format(time.RFC3339), conversation, e.Cwd, n.ID))
+	binary := filepath.Join(dir, "codex")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\necho codex-cli 0.164.0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r.w.Procs.Put(e.Evidence.PID, 1, binary, "--no-daemon")
+	if err := os.Remove(r.w.Core.Socket); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.QueueWake(ctx, e.ID); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, ev := range r.h.d.hub.read("runtime", eventPosition{}, 1000, 1<<20, 0, 0, 0).events {
+		if text := string(ev.Payload); strings.Contains(text, "queue_unavailable") {
+			found = true
+			if !strings.Contains(text, "does not answer") || strings.Contains(text, r.w.Core.Socket) {
+				t.Error(text)
+			}
+		}
+	}
+	if !found {
+		t.Error("no event")
 	}
 }
 
