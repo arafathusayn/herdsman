@@ -42,7 +42,8 @@ var week = usage.Period{From: time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC), To:
 
 type rights struct{}
 
-func (rights) Known(action string) bool { return action == string(access.UsageSend) }
+func (rights) Known(action string) bool   { return action == string(access.UsageSend) }
+func (rights) Changes(action string) bool { return action == string(access.UsageSend) }
 
 // cloud is a whole server with one route, sign-ins and usage in memory.
 type cloud struct {
