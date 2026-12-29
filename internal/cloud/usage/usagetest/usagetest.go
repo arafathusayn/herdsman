@@ -988,6 +988,30 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 						if slices.Sort(got); !slices.Equal(got, sorted(want)) {
 							t.Errorf("%q %+v:\n%q\n%q", project, q, got, want)
 						}
+						places := map[usage.Place]bool{}
+						for _, e := range samples {
+							if q.LetsEntry(project, e) {
+								places[usage.Place{Project: e.Project, Person: e.Person}] = true
+							}
+						}
+						for after := (usage.Place{}); ; {
+							next, found, err := s.NextWork(ctx, project, q, after)
+							if err != nil {
+								t.Fatal(err)
+							}
+							if !found {
+								break
+							}
+							if !places[next] {
+								t.Errorf("%q %+v: %v is no place of the answer, or comes twice", project, q, next)
+								break
+							}
+							delete(places, next)
+							after = next
+						}
+						if len(places) != 0 {
+							t.Errorf("%q %+v: nobody names %v", project, q, places)
+						}
 					}
 				}
 			}
