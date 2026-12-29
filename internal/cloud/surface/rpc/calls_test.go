@@ -418,6 +418,72 @@ func TestASignInOverHTTP(t *testing.T) {
 	}
 }
 
+// Another day costs a new token of the provider for the same person and client. A refusal of
+// that token leaves the session as it was, and an end of the session wins over any token.
+func TestAnotherDayOverHTTP(t *testing.T) {
+	s := full(t)
+	open := s.sessions("nobody")
+	extend := func(renewal, token string) (*cloudv1beta1.Tokens, error) {
+		res, err := open.Extend(t.Context(), &cloudv1beta1.ExtendRequest{RenewalToken: renewal, IdToken: token})
+		return res.GetTokens(), err
+	}
+	fresh := func(name string) string { return s.Google.Token(s.Proof(name, "")) }
+	have := s.tokens["member"].Renewal
+	s.Clock.Add(13 * time.Hour)
+	for what, with := range map[string]func(*people.Proof){
+		"another person":  func(p *people.Proof) { p.Subject = "target" },
+		"another client":  func(p *people.Proof) { p.Client = "client-2" },
+		"an old token":    func(p *people.Proof) { p.Issued = p.Issued.Add(-5*time.Minute - time.Second) },
+		"the first token": func(p *people.Proof) { p.Issued = p.Issued.Add(-13 * time.Hour) },
+		"another nonce":   func(p *people.Proof) { p.Nonce = "other" },
+	} {
+		proof := s.Proof("member", "")
+		with(&proof)
+		tokens, err := extend(have, s.Google.Token(proof))
+		if wantCode(t, what, err, cloud.ProofRefused); tokens != nil {
+			t.Errorf("%s: tokens came with a refusal", what)
+		}
+	}
+	_, err := extend(have, "no token of Google")
+	wantCode(t, "no token", err, cloud.ProofRefused)
+	s.Google.Down(true)
+	_, err = extend(have, fresh("member"))
+	wantCode(t, "Google is away", err, cloud.Unavailable)
+	s.Google.Down(false)
+
+	proof := s.Proof("member", "")
+	got, err := extend(have, s.Google.Token(proof)) // None of the refusals has used it up.
+	noError(t, err)
+	if now := s.Clock.Now().UnixMilli(); got.GetSessionEndsAtMs() != proof.Issued.Add(24*time.Hour).UnixMilli() || got.GetServerTimeMs() != now || got.GetAccessEndsAtMs() <= now || got.GetRenewalToken() == have {
+		t.Error("the times or the tokens of the new day are wrong")
+	}
+	s.Clock.Add(12 * time.Hour) // The first day is over.
+	next, err := open.Renew(t.Context(), &cloudv1beta1.RenewRequest{RenewalToken: got.GetRenewalToken()})
+	noError(t, err)
+	s.tokens["member"] = people.Tokens{Access: next.GetTokens().GetAccessToken()}
+	me, err := s.sessions("member").WhoAmI(t.Context(), &cloudv1beta1.WhoAmIRequest{})
+	if err != nil || me.GetPerson().GetId() != s.ids["member"] || me.GetSessionEndsAtMs() != got.GetSessionEndsAtMs() {
+		t.Errorf("on the second day: %v %v", me, err)
+	}
+	_, err = extend(s.tokens["target"].Renewal, fresh("target"))
+	wantCode(t, "after a day without a new token", err, cloud.NotSignedIn)
+
+	// A token that was used ends the session, also with a good proof.
+	_, err = extend(got.GetRenewalToken(), fresh("member"))
+	wantCode(t, "a used token", err, cloud.NotSignedIn)
+	_, err = extend(next.GetTokens().GetRenewalToken(), fresh("member"))
+	wantCode(t, "the last token after that", err, cloud.NotSignedIn)
+	s.enter("lead")
+	s.enter("outsider")
+	noError(t, s.EndAccess(t.Context(), s.ids["lead"]))
+	noError(t, s.Remove(t.Context(), s.ids["outsider"]))
+	s.Clock.Add(time.Minute)
+	for _, name := range []string{"lead", "outsider"} {
+		_, err = extend(s.tokens[name].Renewal, fresh(name))
+		wantCode(t, name+" after an end", err, cloud.NotSignedIn)
+	}
+}
+
 // Without an answer to who they are, nobody keeps a session that they do not know of.
 func TestASignInWithoutAnAnswerEnds(t *testing.T) {
 	s := newSite(t)

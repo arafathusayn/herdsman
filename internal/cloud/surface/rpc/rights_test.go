@@ -101,7 +101,7 @@ func TestEveryRouteIsHeldAgainstTheTable(t *testing.T) {
 }
 
 // open are the calls that need nobody. They answer with something else than "sign in".
-var open = []string{"DiscoveryService/Describe", "SessionService/BeginSignIn", "SessionService/Exchange", "SessionService/Renew", "SessionService/SignOut"}
+var open = []string{"DiscoveryService/Describe", "SessionService/BeginSignIn", "SessionService/Exchange", "SessionService/Renew", "SessionService/Extend", "SessionService/SignOut"}
 
 func TestACallWithoutAPerson(t *testing.T) {
 	s := full(t)

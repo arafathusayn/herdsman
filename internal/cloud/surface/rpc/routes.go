@@ -19,6 +19,7 @@ type SignIns interface {
 	Challenge() (string, error)
 	Exchange(ctx context.Context, challenge, token, computer string) (people.Tokens, error)
 	Renew(ctx context.Context, renewal string) (people.Tokens, error)
+	Extend(ctx context.Context, renewal, token string) (people.Tokens, error)
 	SignOut(ctx context.Context, token string) error
 	Authenticate(ctx context.Context, access string) (people.Subject, error)
 }

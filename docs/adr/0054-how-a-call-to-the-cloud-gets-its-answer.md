@@ -40,4 +40,4 @@ On a full disk nobody can read about people. Ending an access, removing and purg
 
 There is no limit yet on how often somebody may ask.
 
-A sign-in, a renewal and a sign-out have no audit entry of their own. The first admin has one.
+A sign-in, a renewal, another day and a sign-out have no audit entry of their own. The first admin has one.

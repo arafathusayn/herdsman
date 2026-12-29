@@ -52,6 +52,7 @@ func TestTheRoutesOfTheCloud(t *testing.T) {
 		call + "SessionService/BeginSignIn":   proof,
 		call + "SessionService/Exchange":      proof,
 		call + "SessionService/Renew":         proof,
+		call + "SessionService/Extend":        proof,
 		call + "SessionService/SignOut":       proof,
 		call + "SessionService/WhoAmI":        "signed in: person.read, rights.read",
 		call + "PeopleService/ListPeople":     "signed in: person.read, rights.read",

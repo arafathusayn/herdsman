@@ -8,8 +8,7 @@ import (
 	cloudv1beta1 "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1"
 )
 
-// sessions has the calls of a sign-in. Extend is not served yet: after 24 hours a person
-// signs in again.
+// sessions has the calls of a sign-in.
 func sessions(o Options) []guard.Route {
 	const service = cloudv1beta1.SessionServiceName
 	return []guard.Route{
@@ -28,6 +27,10 @@ func sessions(o Options) []guard.Route {
 		serve(o, service, "Renew", func(ctx context.Context, _ people.Subject, req *cloudv1beta1.RenewRequest) (*cloudv1beta1.RenewResponse, error) {
 			tokens, err := o.SignIns.Renew(ctx, req.GetRenewalToken())
 			return &cloudv1beta1.RenewResponse{Tokens: tokensOf(tokens)}, err
+		}),
+		serve(o, service, "Extend", func(ctx context.Context, _ people.Subject, req *cloudv1beta1.ExtendRequest) (*cloudv1beta1.ExtendResponse, error) {
+			tokens, err := o.SignIns.Extend(ctx, req.GetRenewalToken(), req.GetIdToken())
+			return &cloudv1beta1.ExtendResponse{Tokens: tokensOf(tokens)}, err
 		}),
 		serve(o, service, "SignOut", func(ctx context.Context, _ people.Subject, req *cloudv1beta1.SignOutRequest) (*cloudv1beta1.SignOutResponse, error) {
 			return &cloudv1beta1.SignOutResponse{}, o.SignIns.SignOut(ctx, req.GetRenewalToken())

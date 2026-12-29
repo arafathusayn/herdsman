@@ -275,6 +275,28 @@ func TestPeopleSignInToTheRealProgram(t *testing.T) {
 	}
 	note(ada, bob, bobAtHome)
 
+	// A new token of Google, without a nonce as after a refresh, gives another day.
+	another := func(c *computer) error {
+		return c.Extend(t.Context(), g.token("1-a.apps.googleusercontent.com", c.email, "", g.key))
+	}
+	g.pass(13 * time.Hour)
+	for _, c := range []*computer{ada, bob, bobAtHome} {
+		used := c.RenewalToken
+		if err := another(c); err != nil {
+			t.Fatalf("another day for %s: %v", c.email, err)
+		}
+		if left := time.Until(c.Ends); c.RenewalToken == used || left < 23*time.Hour { // It was 11 hours.
+			t.Errorf("%s has %v left", c.email, left)
+		}
+	}
+	note(ada, bob, bobAtHome)
+	restart()
+	g.pass(12 * time.Hour)
+	for _, c := range []*computer{ada, bob, bobAtHome} {
+		c.isIn("on the second day", true)
+	}
+	note(ada, bob, bobAtHome)
+
 	// One order ends every session at once, and stays after a restart.
 	order := &cloudv1beta1.EndAccessRequest{OperationId: cloud.NewOperation(), PersonId: id}
 	if _, err := ada.People.EndAccess(t.Context(), order); err != nil {
@@ -282,6 +304,9 @@ func TestPeopleSignInToTheRealProgram(t *testing.T) {
 	}
 	bob.isIn("after the end", false)
 	bobAtHome.isIn("after the end", false)
+	if err := another(bobAtHome); cloud.CodeOf(err) != cloud.NotSignedIn {
+		t.Errorf("another day after the end: %v", err)
+	}
 	ada.isIn("after the end of another", true)
 	restart()
 	bob.isIn("after the end and a restart", false)
