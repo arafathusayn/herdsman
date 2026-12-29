@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -764,6 +765,8 @@ func TestAListOfUsageHoldsUpNobodyElse(t *testing.T) {
 	}
 	noError(t, errors.Join(usageOf("member"), usageOf("admin")))
 	inside, hold := make(chan bool, 1), make(chan bool)
+	release := sync.OnceFunc(func() { close(hold) })
+	defer release()
 	s.measure.Person = func(usage.PersonUse) int { // It is called in the middle of the reading.
 		select {
 		case inside <- true:
@@ -796,12 +799,15 @@ func TestAListOfUsageHoldsUpNobodyElse(t *testing.T) {
 	}
 	go list(t.Context(), "admin")
 	<-inside
+	waiting := time.Now()
 	go list(t.Context(), "admin") // One of these two waits, and there is no place for the other.
-	go work(t.Context(), "admin")
-	err := soon("the third list of one person", done)
-	var failure *binding.Error
-	if wantCode(t, "the third list of one person", err, cloud.Unavailable); !errors.As(err, &failure) || cloud.RetryAfter(err) != 5*time.Second {
-		t.Errorf("it says %v, and to wait %v", err, cloud.RetryAfter(err))
+	for what, third := range []func(context.Context, string){list, work} {
+		go third(t.Context(), "admin")
+		err := soon("the third list of one person", done)
+		var failure *binding.Error
+		if wantCode(t, "the third list of one person", err, cloud.Unavailable); !errors.As(err, &failure) || cloud.RetryAfter(err) != 5*time.Second {
+			t.Errorf("%d: it says %v, and to wait %v", what, err, cloud.RetryAfter(err))
+		}
 	}
 	go list(t.Context(), "lead")
 	leaves, leave := context.WithTimeout(t.Context(), 100*time.Millisecond)
@@ -836,9 +842,10 @@ func TestAListOfUsageHoldsUpNobodyElse(t *testing.T) {
 			t.Errorf("%s: %v", what, err)
 		}
 	}
-	close(hold)
+	inTime := time.Since(waiting) < 4*time.Second // On a very slow machine their wait can be over.
+	release()
 	for range 3 {
-		if err := <-done; err != nil {
+		if err := <-done; err != nil && inTime {
 			t.Errorf("one who waited: %v", err)
 		}
 	}
