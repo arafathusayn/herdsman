@@ -206,11 +206,11 @@ func TestTheTriesForAStolenSignInEndWithItsTime(t *testing.T) {
 		if h.store.tries != tries {
 			t.Errorf("%d tries after the mark", h.store.tries-tries)
 		}
-		h.OK(h.Close())
 		h.store.free = true
 		if _, err := h.Renew(t.Context(), h.next.Renewal); people.ReasonOf(err) != people.PastMark && people.ReasonOf(err) != people.Expired {
 			t.Errorf("after the mark: %v", err)
 		}
+		h.OK(h.Close())
 	})
 	steal(t, func(t *testing.T, h *theft) {
 		// The machine slept past the mark, and the timers stood still. Nothing is left to end.
@@ -220,4 +220,113 @@ func TestTheTriesForAStolenSignInEndWithItsTime(t *testing.T) {
 			t.Errorf("the stop says %v after %d tries", err, h.store.tries-tries)
 		}
 	})
+}
+
+// slow is a store in which a write waits, within its transaction, until it may go on.
+type slow struct {
+	people.Store
+	begun, goOn chan struct{}
+}
+
+func (s *slow) Write(ctx context.Context, fn func(context.Context, people.Tx) error) error {
+	return s.Store.Write(ctx, func(ctx context.Context, tx people.Tx) error {
+		s.begun <- struct{}{}
+		<-s.goOn
+		return fn(ctx, tx)
+	})
+}
+
+// No renewal begins after the server has begun to stop, and one that does not end in time is
+// reported, because nobody knows what it finds.
+func TestTheStopWaitsForARenewalOnlySoLong(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w, _ := world(t)
+		have, other := w.SignIn("ann"), w.SignIn("bob")
+		on := w.Fixture
+		store := &slow{Store: on.Store, begun: make(chan struct{}, 1), goOn: make(chan struct{})}
+		on.Store = store
+		w.Restart(on)
+		renewed := make(chan error)
+		go func() { _, err := w.Renew(t.Context(), have.Renewal); renewed <- err }()
+		<-store.begun
+		began := time.Now()
+		if err := w.Close(); !errors.Is(err, people.ErrUnended) || time.Since(began) != 5*time.Second {
+			t.Errorf("the stop says %v after %v", err, time.Since(began))
+		}
+		if _, err := w.Renew(t.Context(), other.Renewal); !errors.Is(err, people.ErrUnavailable) || len(store.begun) > 0 {
+			t.Errorf("a renewal after the stop: %v", err)
+		}
+		close(store.goOn)
+		w.OK(<-renewed)
+		w.OK(w.Close())
+	})
+}
+
+// bad is a store that cannot end one family.
+type bad struct {
+	people.Store
+	family string
+	first  bool // It fails with the first one that comes.
+}
+
+func (b *bad) Write(ctx context.Context, fn func(context.Context, people.Tx) error) error {
+	return b.Store.Write(ctx, func(ctx context.Context, tx people.Tx) error {
+		return errors.Join(fn(ctx, tx), people.ErrUnavailable)
+	})
+}
+
+func (b *bad) Restrict(ctx context.Context, fn func(context.Context, people.Tx) error) error {
+	return b.Store.Restrict(ctx, func(ctx context.Context, tx people.Tx) error { return fn(ctx, badTx{tx, b}) })
+}
+
+type badTx struct {
+	people.Tx
+	b *bad
+}
+
+func (t badTx) EndFamily(id string) error {
+	if t.b.first && t.b.family == "" {
+		t.b.family = id
+	}
+	if !t.b.first || t.b.family == id {
+		return people.ErrUnavailable
+	}
+	return t.Tx.EndFamily(id)
+}
+
+// The stop goes on to the next stolen sign-in when it cannot end one.
+func TestTheStopTriesEveryStolenSignIn(t *testing.T) {
+	w, _ := world(t)
+	on := w.Fixture
+	store := &bad{Store: on.Store}
+	var next []people.Tokens
+	var used []string
+	for _, name := range []string{"ann", "bob", "carol"} {
+		have := w.SignIn(name)
+		got, err := w.Renew(t.Context(), have.Renewal)
+		w.OK(err)
+		next, used = append(next, got), append(used, have.Renewal)
+	}
+	good := on
+	on.Store = store
+	w.Restart(on)
+	for _, token := range used {
+		if _, err := w.Renew(t.Context(), token); !errors.Is(err, people.ErrUnavailable) {
+			t.Errorf("a used token: %v", err)
+		}
+	}
+	store.first = true
+	if err := w.Close(); !errors.Is(err, people.ErrUnended) {
+		t.Errorf("the stop says %v", err)
+	}
+	w.Restart(good)
+	left := 0
+	for _, tokens := range next {
+		if _, err := w.Authenticate(t.Context(), tokens.Access); err == nil {
+			left++
+		}
+	}
+	if left != 1 {
+		t.Errorf("%d stolen sign-ins are left, and only one could not be ended", left)
+	}
 }
