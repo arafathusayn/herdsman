@@ -129,8 +129,8 @@ func (t Tally) same(o Tally) bool {
 	return t.Complete == o.Complete && maps.Equal(t.Counts, o.Counts) && maps.Equal(t.tops(), o.tops())
 }
 
-// whole says whether the tally can stand for all that was used.
-func (t Tally) whole() bool {
+// Whole says whether the tally can stand for all that was used.
+func (t Tally) Whole() bool {
 	_, total := t.Counts[Total]
 	return t.Complete && total && maps.Equal(t.Counts, t.tops())
 }
@@ -145,48 +145,69 @@ type Use struct {
 	Complete bool
 }
 
-// used is what one session or one series adds to a sum.
-type used struct {
-	service string
-	account Account
-	tally   Tally
+// sums adds up for each service and account, and keeps nothing else of what it adds.
+type sums struct {
+	kept int // bytes, about
+	of   map[group]*sum
 }
 
-// sum adds up, for each service and account.
-func sum(all []used) []Use {
-	type group struct {
-		service string
-		account Account
-	}
-	sums, tooLarge := map[group]*Use{}, map[group]map[Kind]bool{}
-	for _, u := range all {
-		g := group{u.service, u.account}
-		s := sums[g]
-		if s == nil {
-			s = &Use{Service: g.service, Account: g.account, Counts: Counts{}, Complete: true}
-			sums[g], tooLarge[g] = s, map[Kind]bool{}
+type group struct {
+	service string
+	account Account
+}
+
+type sum struct {
+	Use
+	tooLarge map[Kind]bool
+}
+
+func (s *sums) add(u Use) error {
+	g := group{u.Service, u.Account}
+	one := s.of[g]
+	if one == nil {
+		if s.kept += 1000 + len(u.Service); s.kept > mostKept {
+			return ErrTooMuch
 		}
-		s.Complete = s.Complete && u.tally.whole()
-		for kind, n := range u.tally.Counts {
-			if tooLarge[g][kind] = tooLarge[g][kind] || n > math.MaxInt64-s.Counts[kind]; !tooLarge[g][kind] {
-				s.Counts[kind] += n
-			}
+		one = &sum{Use{Service: u.Service, Account: u.Account, Counts: Counts{}, Complete: true}, map[Kind]bool{}}
+		if s.of == nil {
+			s.of = map[group]*sum{}
+		}
+		s.of[g] = one
+	}
+	one.Complete = one.Complete && u.Complete
+	for kind, n := range u.Counts {
+		if n > math.MaxInt64-one.Counts[kind] {
+			one.tooLarge[kind] = true
+		} else {
+			one.Counts[kind] += n
 		}
 	}
-	var out []Use
-	for _, g := range slices.SortedFunc(maps.Keys(sums), func(a, b group) int {
+	return nil
+}
+
+// uses gives the sums in the order of their names.
+func (s *sums) uses() (out []Use) {
+	for _, g := range slices.SortedFunc(maps.Keys(s.of), func(a, b group) int {
 		return cmp.Or(cmp.Compare(a.service, b.service), cmp.Compare(a.account, b.account))
 	}) {
-		for kind, is := range tooLarge[g] {
-			if is { // The sum is not known, and no other number stands for it.
-				delete(sums[g].Counts, kind)
-				sums[g].Complete = false
-			}
+		one := s.of[g]
+		for kind := range one.tooLarge { // The sum is not known, and no other number stands for it.
+			delete(one.Counts, kind)
+			one.Complete = false
 		}
-		out = append(out, *sums[g])
+		out = append(out, one.Use)
 	}
 	return out
 }
+
+// mostKept is how many bytes a part of an answer keeps at most while it reads, about. What
+// people really have is far below it: a year of one person with a hundred readings a day of
+// a limit that is never the same needs 8 MB.
+const mostKept = 16 << 20
+
+// ErrTooMuch says that the answer to a question is too large. One about a shorter time has
+// less. There is no answer then, and never a part of one.
+var ErrTooMuch = errors.New("usage: too much for one answer")
 
 // Filter is what the rights let somebody see. The zero Filter lets nothing through. It
 // is applied to each fact, before anything is added up.
@@ -197,6 +218,11 @@ type Filter struct {
 	// the start of the present term of its admin, to the millisecond. Work of the same
 	// millisecond can be from before the term.
 	Projects map[string]time.Time
+}
+
+// Same says whether both let the same through.
+func (f Filter) Same(other Filter) bool {
+	return f.All == other.All && f.Owner == other.Owner && maps.EqualFunc(f.Projects, other.Projects, time.Time.Equal)
 }
 
 // Person says whether what is about a person, and about no project, passes.

@@ -66,7 +66,7 @@ A key that nobody knows leads to a fetch at most once a minute after an answer o
 
 Two processes on one store would not accept each other's challenges, and an end in one would cut the open answers of the other only after up to a minute. The Cloud runs as one process.
 
-A usage report with a token from before a sign-out everywhere, or from the minute after it, is refused until the computer has a newer one.
+A usage report with a token from before a sign-out everywhere, or from the minute after it, is refused until the computer has a newer one. The same goes for the minute after an installation is made or restored. Herdsman 1.0.0-rc.1 loses nothing by it: it keeps the reports, asks for another token at once, and if that one is refused too, tries again about an hour later.
 
 When somebody sets the clock by more than a minute, the Cloud answers "unavailable" until the clock is right again. If it was wrong when the process started and is corrected later, the process has to start anew. A machine that slept needs neither.
 

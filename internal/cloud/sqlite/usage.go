@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -40,12 +41,33 @@ const keepRuns = 38 * 24 * time.Hour
 const tallyColumns = "total, input, output, cache_read, cache_write, top_total, top_input, top_output, top_cache_read, top_cache_write"
 
 const (
-	qReport = `SELECT r.person, r.id, r.fact, r.set_aside, r.service, r.account, r.name, r.window_ns, r.used, r.resets_at, r.applies,
-		(SELECT json_group_array(s.at) FROM usage_seen s WHERE s.report = r.number), r.complete, ` + tallyColumns + ` FROM usage_report r `
-	qReportByID     = qReport + `WHERE r.person = ? AND r.id = ?`
-	qReportsByDay   = qReport + `WHERE r.number IN (SELECT report FROM usage_seen WHERE at >= ? AND at < ?)`
-	qReportsOf      = qReport + `WHERE r.number IN (SELECT report FROM usage_seen WHERE at >= ? AND at < ? AND person = ?)`
+	reportColumns = `SELECT r.person, r.id, r.fact, r.set_aside, r.service, r.account, r.name, r.window_ns, r.used, r.resets_at, r.applies,
+		(SELECT json_group_array(s.at) FROM usage_seen s WHERE s.report = r.number), r.complete, ` + tallyColumns + ` `
+	qReportByID = reportColumns + `FROM usage_report r WHERE r.person = ? AND r.id = ?`
+	// A report comes with its first day in the period and not with the others. A list of the
+	// numbers that were there would be in memory.
+	seenFirst       = `CROSS JOIN usage_report r ON r.number = x.report WHERE x.at >= ?1 AND x.at < ?2 AND NOT EXISTS (SELECT 1 FROM usage_seen e WHERE e.report = x.report AND e.at >= ?1 AND e.at < x.at)`
+	qReportsByDay   = reportColumns + `FROM usage_seen x INDEXED BY usage_seen_at ` + seenFirst
+	qReportsOf      = reportColumns + `FROM usage_seen x INDEXED BY usage_seen_person ` + seenFirst + ` AND x.person = ?3`
 	qNumberOfReport = `SELECT number FROM usage_report WHERE person = ? AND id = ?`
+
+	qSeenAfter = `SELECT person FROM usage_seen INDEXED BY usage_seen_person WHERE person > ? ORDER BY person LIMIT 1`
+	qSeenIn    = `SELECT 1 FROM usage_seen INDEXED BY usage_seen_person WHERE person = ? AND at >= ? AND at < ? LIMIT 1`
+
+	// Sums are made of some rows at a time, because SQLite sorts all rows of one sum in
+	// memory. A number that is too large for that many of its size stays alone.
+	sumColumns = `sum(total), sum(input), sum(output), sum(cache_read), sum(cache_write)`
+	isWhole    = `complete = 1 AND total IS NOT NULL AND (coalesce(top_total, top_input, top_output, top_cache_read, top_cache_write) IS NULL OR
+		total IS top_total AND input IS top_input AND output IS top_output AND cache_read IS top_cache_read AND cache_write IS top_cache_write)`
+	sumGroups   = ` GROUP BY service, account, CASE WHEN max(ifnull(total, 0), ifnull(input, 0), ifnull(output, 0), ifnull(cache_read, 0), ifnull(cache_write, 0)) < 1 << 49 THEN 0 ELSE number END`
+	reportSums  = `SELECT service, account, min(` + isWhole + `), NULL, ` + sumColumns
+	stepReports = ` AND (x.at, x.report) > (?1, ?2)`
+
+	qSeenStep   = `SELECT at, report FROM usage_seen x INDEXED BY usage_seen_at WHERE at < ?3` + stepReports + ` ORDER BY at, report LIMIT 1 OFFSET ?4`
+	qSeenStepOf = `SELECT at, report FROM usage_seen x INDEXED BY usage_seen_person WHERE person = ?5 AND at < ?3` + stepReports + ` ORDER BY at, report LIMIT 1 OFFSET ?4`
+	tokensIn    = `CROSS JOIN usage_report r ON r.number = x.report WHERE (x.at, x.report) <= (?3, ?4)` + stepReports + ` AND fact = 'tokens' AND set_aside = 0`
+	qTokens     = reportSums + ` FROM usage_seen x INDEXED BY usage_seen_at ` + tokensIn + sumGroups
+	qTokensOf   = reportSums + ` FROM usage_seen x INDEXED BY usage_seen_person ` + tokensIn + ` AND x.person = ?5` + sumGroups
 
 	qSaveReport = `INSERT INTO usage_report(person, id, fact, set_aside, service, account, name, window_ns, used, resets_at, applies, complete, ` + tallyColumns + `)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -74,6 +96,20 @@ const (
 	qEntriesByPerson  = qEntry + `INDEXED BY usage_entry_person WHERE person = ?3 AND day >= ?1 AND day < ?2` + entryRest
 	qEntriesByBoth    = qEntry + `INDEXED BY usage_entry_series WHERE person = ?3 AND project = ?4 AND day >= ?1 AND day < ?2` + entryRest
 	qEntriesByProject = qEntry + `INDEXED BY usage_entry_project WHERE project = ?4 AND day >= ?1 AND day < ?2` + entryRest
+
+	// The next person after ?6 who has something in a project, by a look at each one there is.
+	qNextMember = `WITH RECURSIVE who(name) AS (
+			SELECT min(person) FROM usage_entry INDEXED BY usage_entry_person WHERE person > ?6
+			UNION ALL SELECT (SELECT min(person) FROM usage_entry INDEXED BY usage_entry_person WHERE person > who.name) FROM who WHERE who.name IS NOT NULL)
+		SELECT name FROM who WHERE name <> ?5 AND EXISTS (SELECT 1 FROM usage_entry e INDEXED BY usage_entry_series
+			WHERE e.person = who.name AND e.project = ?1 AND e.day >= ?2 AND e.day < ?3 AND e.first_at > ?4) LIMIT 1`
+	qWorksIn        = `SELECT 1 FROM usage_entry INDEXED BY usage_entry_series WHERE person = ?5 AND project = ?1 AND day >= ?2 AND day < ?3 AND first_at > ?4 LIMIT 1`
+	qProjectAfter   = `SELECT project FROM usage_entry INDEXED BY usage_entry_project WHERE project > ? ORDER BY project LIMIT 1`
+	qProjectAfterOf = `SELECT project FROM usage_entry INDEXED BY usage_entry_series WHERE project > ? AND person = ? ORDER BY project LIMIT 1`
+
+	// The day of an entry is a midnight. A step has the entries of one day after a number.
+	qWork = `SELECT service, account, min(` + isWhole + `), min(first_at), ` + sumColumns + `, max(number), count(*) FROM
+		(SELECT * FROM usage_entry INDEXED BY usage_entry_project WHERE project = ?1 AND day = ?2 AND number > ?3 AND first_at > ?4 AND set_aside = 0 ORDER BY number LIMIT ?5)` + sumGroups
 
 	qSaveEntry = `INSERT INTO usage_entry(` + seriesColumns + `, account, clock, server_at, took_ms, first_at, last_at, set_aside, complete, ` + tallyColumns + `)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -227,15 +263,17 @@ func (t *usageTx) Used(person string) (bytes int64, err error) {
 
 // EachRoom implements usage.ReportStore.
 func (u usageStore) EachRoom(ctx context.Context, may usage.Filter, take func(string, int64)) error {
+	return u.s.Read(ctx, func(v View) error { return v.eachRoom(ctx, may, take) })
+}
+
+func (v View) eachRoom(ctx context.Context, may usage.Filter, take func(string, int64)) error {
 	query, args := qRooms, []any(nil)
 	if !may.All {
 		query, args = qRooms+` WHERE person = ?`, []any{may.Owner}
 	}
-	return u.s.Read(ctx, func(v View) error {
-		return v.c.Query(query, args, func(r sqlitefile.Row) error {
-			take(r.Text(0), r.Int64(1))
-			return ctx.Err()
-		})
+	return v.c.Query(query, args, func(r sqlitefile.Row) error {
+		take(r.Text(0), r.Int64(1))
+		return ctx.Err()
 	})
 }
 
@@ -295,27 +333,111 @@ func (t *usageTx) PutReport(k usage.Kept) error {
 }
 
 // EachReport implements usage.ReportStore.
-func (u usageStore) EachReport(ctx context.Context, q usage.Question, take func(usage.Kept)) error {
-	query, args := qReportsByDay, []any{q.In.From.UnixMilli(), q.In.To.UnixMilli()}
-	person := q.Person
-	if !q.May.All {
-		if q.May.Owner == "" || person != "" && person != q.May.Owner {
-			return ctx.Err()
-		}
-		person = q.May.Owner
+func (u usageStore) EachReport(ctx context.Context, q usage.Question, take func(usage.Kept) error) error {
+	return u.s.Read(ctx, func(v View) error { return v.eachReport(ctx, q, take) })
+}
+
+// reader gives the one person whom a question can be about, or "" for everybody. With false
+// there is nobody.
+func reader(q usage.Question) (person string, somebody bool) {
+	if q.May.All {
+		return q.Person, true
 	}
+	return q.May.Owner, q.May.Owner != "" && (q.Person == "" || q.Person == q.May.Owner)
+}
+
+func (v View) eachReport(ctx context.Context, q usage.Question, take func(usage.Kept) error) error {
+	person, somebody := reader(q)
+	if !somebody {
+		return ctx.Err()
+	}
+	query, args := qReportsByDay, []any{q.In.From.UnixMilli(), q.In.To.UnixMilli()}
 	if person != "" {
 		query, args = qReportsOf, append(args, person)
 	}
-	return u.s.Read(ctx, func(v View) error {
-		return v.c.Query(query, args, func(r sqlitefile.Row) error {
-			k, err := reportOf(r)
-			if err = errors.Join(err, ctx.Err()); err == nil {
-				take(k)
-			}
-			return err
-		})
+	return v.c.Query(query, args, func(r sqlitefile.Row) error {
+		k, err := reportOf(r)
+		if err = errors.Join(err, ctx.Err()); err == nil {
+			err = take(k)
+		}
+		return err
 	})
+}
+
+// NextPerson implements usage.ReportStore.
+func (u usageStore) NextPerson(ctx context.Context, q usage.Question, after string) (person string, found bool, err error) {
+	err = u.s.Read(ctx, func(v View) (err error) { person, found, err = v.nextPerson(ctx, q, after); return err })
+	return person, found, err
+}
+
+func (v View) nextPerson(ctx context.Context, q usage.Question, after string) (string, bool, error) {
+	only, somebody := reader(q)
+	for somebody && ctx.Err() == nil {
+		person := only
+		if person == "" {
+			if _, err := v.one(qSeenAfter, []any{after}, func(r sqlitefile.Row) { person = r.Text(0) }); err != nil {
+				return "", false, err
+			}
+		}
+		if person <= after {
+			break
+		}
+		found, err := v.one(qSeenIn, []any{person, q.In.From.UnixMilli(), q.In.To.UnixMilli()}, func(sqlitefile.Row) {})
+		if err != nil || found {
+			return person, found, err
+		}
+		after = person
+	}
+	return "", false, ctx.Err()
+}
+
+// EachTokens implements usage.ReportStore.
+func (u usageStore) EachTokens(ctx context.Context, q usage.Question, take func(usage.Use) error) error {
+	return u.s.Read(ctx, func(v View) error { return v.eachTokens(ctx, q, take) })
+}
+
+func (v View) eachTokens(ctx context.Context, q usage.Question, take func(usage.Use) error) error {
+	person, somebody := reader(q)
+	if !somebody {
+		return ctx.Err()
+	}
+	step, sum, more := qSeenStep, qTokens, []any(nil)
+	if person != "" {
+		step, sum, more = qSeenStepOf, qTokensOf, []any{person}
+	}
+	return v.sumSeen(ctx, q.In, step, sum, more, take)
+}
+
+// sumSeen adds up the reports of some days after the others. A step ends at a row, by its
+// time and its number: step finds it, and sum adds up what is between two of them.
+func (v View) sumSeen(ctx context.Context, in usage.Period, step, sum string, more []any, take func(usage.Use) error) error {
+	at, number, to := in.From.UnixMilli()-1, int64(math.MaxInt64), in.To.UnixMilli()
+	for last := false; !last; {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		endAt, endNumber := to-1, int64(math.MaxInt64)
+		found, err := v.one(step, append([]any{at, number, to, v.s.step - 1}, more...), func(r sqlitefile.Row) { endAt, endNumber = r.Int64(0), r.Int64(1) })
+		if err != nil {
+			return err
+		}
+		last = !found
+		if err := v.c.Query(sum, append([]any{at, number, endAt, endNumber}, more...), func(r sqlitefile.Row) error { return take(sumOf(r)) }); err != nil {
+			return err
+		}
+		at, number = endAt, endNumber
+	}
+	return nil
+}
+
+func sumOf(r sqlitefile.Row) usage.Use {
+	u := usage.Use{Service: r.Text(0), Account: usage.Account(r.Text(1)), Complete: r.Int64(2) == 1, Counts: usage.Counts{}}
+	for i, kind := range usage.Kinds() {
+		if column := 4 + i; !r.Null(column) {
+			u.Counts[kind] = r.Int64(column)
+		}
+	}
+	return u
 }
 
 func seriesArgs(from usage.Source, s usage.Series) []any {
@@ -365,59 +487,162 @@ func (t *usageTx) PutEntry(e usage.Entry) error {
 	return t.run(qSaveEntry, append(args, tally...)...)
 }
 
-// part is one of the queries that a question about projects is made of.
+// part is one of the queries that a question about projects is made of. An empty person or
+// project is any.
 type part struct {
-	query string
-	args  []any
+	person, project string
+	since           int64  // The work began after it.
+	except          string // whose work is not in it
 }
+
+func (p part) query(in usage.Period) (string, []any) {
+	query := qEntriesByDay
+	switch {
+	case p.person != "" && p.project != "":
+		query = qEntriesByBoth
+	case p.person != "":
+		query = qEntriesByPerson
+	case p.project != "":
+		query = qEntriesByProject
+	}
+	return query, []any{in.From.UnixMilli(), in.To.UnixMilli(), p.person, p.project, p.since, p.except}
+}
+
+// ever is before all work.
+const ever = math.MinInt64
 
 // parts gives the queries for a question. No entry is in two of them.
 func parts(project string, q usage.Question) (all []part) {
-	add := func(person, project string, since int64, except string) {
-		query := qEntriesByDay
-		switch {
-		case person != "" && project != "":
-			query = qEntriesByBoth
-		case person != "":
-			query = qEntriesByPerson
-		case project != "":
-			query = qEntriesByProject
-		}
-		all = append(all, part{query, []any{q.In.From.UnixMilli(), q.In.To.UnixMilli(), person, project, since, except}})
-	}
-	const ever = math.MinInt64
 	if q.May.All {
-		add(q.Person, project, ever, "")
-		return all
+		return []part{{q.Person, project, ever, ""}}
 	}
 	owner := q.May.Owner
 	if owner != "" && (q.Person == "" || q.Person == owner) {
-		add(owner, project, ever, "")
+		all = append(all, part{owner, project, ever, ""})
 	}
 	for _, id := range slices.Sorted(maps.Keys(q.May.Projects)) {
 		if id != "" && (project == "" || project == id) {
-			add(q.Person, id, q.May.Projects[id].UnixMilli(), owner)
+			all = append(all, part{q.Person, id, q.May.Projects[id].UnixMilli(), owner})
 		}
 	}
 	return all
 }
 
-// EachEntry implements usage.ProjectStore. All parts see one state of the data.
-func (u usageStore) EachEntry(ctx context.Context, project string, q usage.Question, take func(usage.Entry)) error {
-	return u.s.Read(ctx, func(v View) error {
-		for _, part := range parts(project, q) {
-			if err := v.c.Query(part.query, part.args, func(r sqlitefile.Row) error {
+// NextWork implements usage.ProjectStore.
+func (u usageStore) NextWork(ctx context.Context, project string, q usage.Question, after usage.Place) (next usage.Place, found bool, err error) {
+	err = u.s.Read(ctx, func(v View) (err error) { next, found, err = v.nextWork(ctx, project, q, after); return err })
+	return next, found, err
+}
+
+func (v View) nextWork(ctx context.Context, project string, q usage.Question, after usage.Place) (next usage.Place, found bool, err error) {
+	for _, p := range parts(project, q) {
+		if found && p.project > next.Project {
+			continue
+		}
+		place, any, err := v.firstWork(ctx, p, q.In, after)
+		if err != nil {
+			return usage.Place{}, false, err
+		}
+		if any && (!found || place.Compare(next) < 0) {
+			next, found = place, true
+		}
+	}
+	return next, found, nil
+}
+
+// firstWork gives the first place of one part. In each project that comes, it looks for the
+// next person there.
+func (v View) firstWork(ctx context.Context, p part, in usage.Period, after usage.Place) (usage.Place, bool, error) {
+	project, person := cmp.Or(p.project, after.Project), "" // Of an earlier project everybody is still to come.
+	for ctx.Err() == nil {
+		if project > after.Project {
+			person = ""
+		} else {
+			person = after.Person
+		}
+		if project != "" && project >= after.Project {
+			query, args := qNextMember, []any{project, in.From.UnixMilli(), in.To.UnixMilli(), p.since, p.except, person}
+			if p.person != "" {
+				query, args = qWorksIn, append(args[:4:4], p.person)
+			}
+			if p.person == "" || p.person > person && p.person != p.except {
+				name := p.person
+				found, err := v.one(query, args, func(r sqlitefile.Row) {
+					if p.person == "" {
+						name = r.Text(0)
+					}
+				})
+				if err != nil || found {
+					return usage.Place{Project: project, Person: name}, found, err
+				}
+			}
+		}
+		if p.project != "" {
+			break
+		}
+		query, args := qProjectAfter, []any{project}
+		if p.person != "" {
+			query, args = qProjectAfterOf, append(args, p.person)
+		}
+		if more, err := v.one(query, args, func(r sqlitefile.Row) { project = r.Text(0) }); err != nil || !more {
+			return usage.Place{}, false, err
+		}
+	}
+	return usage.Place{}, false, ctx.Err()
+}
+
+// EachWork implements usage.ProjectStore.
+func (u usageStore) EachWork(ctx context.Context, project string, q usage.Question, take func(usage.Use, time.Time) error) error {
+	return u.s.Read(ctx, func(v View) error { return v.eachWork(ctx, project, q, take) })
+}
+
+func (v View) eachWork(ctx context.Context, project string, q usage.Question, take func(usage.Use, time.Time) error) error {
+	q.May.Owner = "" // Their own work is in no sum by itself.
+	if q.Person != "" {
+		return v.eachEntry(ctx, project, q, func(e usage.Entry) error {
+			if !e.SetAside {
+				return take(usage.Use{Service: e.Service, Account: e.Account, Counts: e.Counts, Complete: e.Whole()}, e.First)
+			}
+			return nil
+		})
+	}
+	for _, p := range parts(project, q) {
+		for at := q.In.From; at.Before(q.In.To); at = at.AddDate(0, 0, 1) {
+			for number, rows := int64(0), v.s.step; rows == v.s.step; {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				take(entryOf(r))
-				return nil
-			}); err != nil {
-				return err
+				rows = 0
+				if err := v.c.Query(qWork, []any{p.project, at.UnixMilli(), number, p.since, v.s.step}, func(r sqlitefile.Row) error {
+					number, rows = max(number, r.Int64(9)), rows+r.Int64(10)
+					return take(sumOf(r), timeOf(r, 3))
+				}); err != nil {
+					return err
+				}
 			}
 		}
-		return nil
-	})
+	}
+	return ctx.Err()
+}
+
+// EachEntry implements usage.ProjectStore. All parts see one state of the data.
+func (u usageStore) EachEntry(ctx context.Context, project string, q usage.Question, take func(usage.Entry) error) error {
+	return u.s.Read(ctx, func(v View) error { return v.eachEntry(ctx, project, q, take) })
+}
+
+func (v View) eachEntry(ctx context.Context, project string, q usage.Question, take func(usage.Entry) error) error {
+	for _, part := range parts(project, q) {
+		query, args := part.query(q.In)
+		if err := v.c.Query(query, args, func(r sqlitefile.Row) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return take(entryOf(r))
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Membership implements usage.Past.

@@ -31,12 +31,6 @@ type steady struct {
 	start time.Time // The time of day when nothing had elapsed.
 }
 
-func newSteady(c Clock) steady {
-	// Round takes away Go's own reading of the elapsed time. With it, a difference of two
-	// times would not show that somebody set the clock.
-	return steady{clock: c, start: c.Now().Round(0).UTC().Add(-c.Elapsed())}
-}
-
 // now is in whole milliseconds, which every store can keep.
 func (s steady) now() (time.Time, error) {
 	now := s.start.Add(s.clock.Elapsed())
@@ -55,9 +49,21 @@ func (s steady) at(t time.Time, fn func()) (stop func()) {
 	return s.clock.AfterFunc(max(t.Sub(s.start.Add(s.clock.Elapsed())), time.Millisecond), fn)
 }
 
-// WatchClock gives a question about the clock of the machine. It answers ErrClock while the
-// time of day does not agree with what has elapsed since WatchClock was called.
-func WatchClock(c Clock) func() error {
-	s := newSteady(c)
-	return func() error { _, err := s.now(); return err }
+// Time is the one time of a server: the time of day when it began, and what has elapsed
+// since. Everything there that writes dates into one place needs the same one. If one part
+// followed a correction of the time of day and another did not, the dates of the one would
+// be ahead of the other.
+type Time struct{ steady steady }
+
+// StartTime begins it.
+func StartTime(c Clock) Time {
+	// Round takes away Go's own reading of the elapsed time. With it, a difference of two
+	// times would not show that somebody set the clock.
+	return Time{steady{clock: c, start: c.Now().Round(0).UTC().Add(-c.Elapsed())}}
 }
+
+// Now goes on evenly, also when somebody set the clock of the machine.
+func (t Time) Now() time.Time { return t.steady.start.Add(t.steady.clock.Elapsed()) }
+
+// Right answers ErrClock while the time of day of the machine does not agree with it.
+func (t Time) Right() error { _, err := t.steady.now(); return err }

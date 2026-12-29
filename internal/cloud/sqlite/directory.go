@@ -37,6 +37,11 @@ func (d decisions[V]) Read(ctx context.Context, fn func(V) error) error {
 }
 
 func (d decisions[V]) Joined(ctx context.Context, fn func(V) error) error {
+	if on, ok := ctx.Value(d.s).(*running); ok && on.reads && !on.over { // One of askedUsage.
+		err := fn(d.as(on.tx.View))
+		on.failed = errors.Join(on.failed, err)
+		return err
+	}
 	return d.s.Joined().Look(ctx, func(t change.Tx) error {
 		tx, ok := t.(peopleTx)
 		if !ok {

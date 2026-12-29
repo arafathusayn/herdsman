@@ -36,6 +36,8 @@ func TestACallThatThisCloudDoesNotHave(t *testing.T) {
 		{"POST", "/rpc/herdsman.daemon.v1.WorktreeService/List", plain},
 		{"POST", "/x" + prefix + "v1beta1.SessionService/Fly", plain},
 		{"POST", "/herdsman.cloud.v1beta1.SessionService/Fly", plain},
+		{"POST", "/v1/metrics", plain}, // An exporter of OpenTelemetry knows its own answers only.
+		{"POST", "/v1/traces", plain},
 		{"GET", prefix + "v1beta1.SessionService/Fly", plain},
 		{"PUT", prefix + "v1beta1.SessionService/Fly", plain},
 		{"OPTIONS", prefix + "v1beta1.SessionService/Fly", plain},

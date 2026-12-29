@@ -42,7 +42,7 @@ func readTable(t *testing.T) table {
 }
 
 // projects says who is in which project. Nobody and the admin are in none.
-var projects = map[string]string{"lead": "orchard", "member": "orchard", "target": "orchard", "outsider": "meadow"}
+var projectOfEach = map[string]string{"lead": "project_orchard", "member": "project_orchard", "target": "project_orchard", "outsider": "project_meadow"}
 
 // allows says what the cells give one person about another. A target is a member too.
 func (r table) allows(action, who, whom string) bool {
@@ -51,7 +51,7 @@ func (r table) allows(action, who, whom string) bool {
 		return false
 	}
 	// Their rights are a thing of their own, which is in no project.
-	near := projects[who] != "" && projects[who] == projects[whom] && !strings.HasPrefix(action, "rights.")
+	near := projectOfEach[who] != "" && projectOfEach[who] == projectOfEach[whom] && !strings.HasPrefix(action, "rights.")
 	role := map[string]string{"admin": "admin", "lead": "lead", "member": "member", "target": "member", "outsider": "member"}[who]
 	return who != "nobody" && (role == "admin" && cells["admin"] == "yes" || near && role != "admin" && cells[role] == "yes" || who == whom && cells["owner"] == "yes")
 }
@@ -79,6 +79,7 @@ func TestEveryRouteIsHeldAgainstTheTable(t *testing.T) {
 		tested = append(tested, "PeopleService/"+method)
 	}
 	tested = append(tested, "PeopleService/ListPeople", "SessionService/WhoAmI")
+	tested = append(tested, "UsageService/ListPeopleUsage", "UsageService/ListProjectUsage", "UsageService/SendProjectRecords")
 	tested = append(tested, open...)
 	want := map[string]string{}
 	for _, name := range tested {

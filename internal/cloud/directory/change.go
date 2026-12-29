@@ -55,9 +55,9 @@ func isID(text string) bool { return len(text) <= longest && id.Check(text) == n
 func (d *Directory) change(ctx context.Context, who people.Subject, operation, person string, a access.Action, of about, do order) error {
 	switch {
 	case !isID(operation):
-		return FieldError{"operation_id"}
+		return FieldError{Field: "operation_id"}
 	case !isID(person) || !strings.HasPrefix(person, "person_"):
-		return FieldError{"person_id"} // It goes into the audit, so it cannot be any text.
+		return FieldError{Field: "person_id"} // It goes into the audit, so it cannot be any text.
 	}
 	return d.desk.Change(ctx, who, func(r request) error { return permitted(r, a, of, person) }, func(allowed decision.Allowed) (bool, error) {
 		done, err := do(ctx, people.Order{Actor: who.Person(), Computer: who.Computer(), ID: operation, Allowed: allowed}, person)

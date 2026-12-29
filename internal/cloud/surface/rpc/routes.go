@@ -50,6 +50,7 @@ type Options struct {
 	About   About
 	SignIns SignIns
 	People  People
+	Figures Figures
 	// Full is the error of a store that has no room for new content.
 	Full error
 	// Trouble gets an error that no caller can do anything about.
@@ -59,7 +60,7 @@ type Options struct {
 // Routes gives a route for each call that is served, with the rule that Actions has for
 // it. Missing answers for the rest of the contract.
 func Routes(o Options) []guard.Route {
-	return slices.Concat(sessions(o), directoryCalls(o))
+	return slices.Concat(sessions(o), directoryCalls(o), usageCalls(o))
 }
 
 // call is the form of the path of a call, in this version of the contract or in another one.
@@ -116,6 +117,15 @@ func serve[Req, Res any, PReq interface {
 			}).Handler.ServeHTTP(w, r)
 		},
 	}
+}
+
+// each writes every row of an answer.
+func each[T, M any](rows []T, write func(T) M) []M {
+	out := make([]M, len(rows))
+	for i, row := range rows {
+		out[i] = write(row)
+	}
+	return out
 }
 
 func directoryCalls(o Options) []guard.Route {

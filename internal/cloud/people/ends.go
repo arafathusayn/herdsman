@@ -259,7 +259,7 @@ func (s *Service) watch(ctx context.Context, f *following) error {
 		return err
 	}
 	f.askLater(ctx, func() (stop func()) {
-		return s.o.Clock.AfterFunc(askAgain, func() {
+		return s.o.Time.steady.clock.AfterFunc(askAgain, func() {
 			if ctx.Err() != nil {
 				return
 			}

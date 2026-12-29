@@ -247,15 +247,38 @@ func (c *change) SetLatest(at time.Time) error {
 }
 
 // EachReport implements usage.ReportStore.
-func (s *Store) EachReport(ctx context.Context, q usage.Question, take func(usage.Kept)) error {
+func (s *Store) EachReport(ctx context.Context, q usage.Question, take func(usage.Kept) error) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, k := range s.reports {
 		if q.LetsReport(k) {
-			take(ownKept(k))
+			if err := take(ownKept(k)); err != nil {
+				return err
+			}
 		}
 	}
 	return ctx.Err()
+}
+
+// NextPerson implements usage.ReportStore.
+func (s *Store) NextPerson(ctx context.Context, q usage.Question, after string) (person string, found bool, err error) {
+	err = s.EachReport(ctx, q, func(k usage.Kept) error {
+		if k.Person > after && (!found || k.Person < person) {
+			person, found = k.Person, true
+		}
+		return nil
+	})
+	return person, found, err
+}
+
+// EachTokens implements usage.ReportStore.
+func (s *Store) EachTokens(ctx context.Context, q usage.Question, take func(usage.Use) error) error {
+	return s.EachReport(ctx, q, func(k usage.Kept) error {
+		if t, is := k.Fact.(usage.Tokens); is && !k.SetAside {
+			return take(usage.Use{Service: t.Service, Account: t.Account, Counts: t.Counts, Complete: t.Whole()})
+		}
+		return nil
+	})
 }
 
 // EachRoom implements usage.ReportStore.
@@ -271,13 +294,38 @@ func (s *Store) EachRoom(ctx context.Context, may usage.Filter, take func(string
 }
 
 // EachEntry implements usage.ProjectStore.
-func (s *Store) EachEntry(ctx context.Context, project string, q usage.Question, take func(usage.Entry)) error {
+func (s *Store) EachEntry(ctx context.Context, project string, q usage.Question, take func(usage.Entry) error) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, e := range s.entries {
 		if q.LetsEntry(project, e) {
-			take(ownEntry(e))
+			if err := take(ownEntry(e)); err != nil {
+				return err
+			}
 		}
 	}
 	return ctx.Err()
+}
+
+// NextWork implements usage.ProjectStore.
+func (s *Store) NextWork(ctx context.Context, project string, q usage.Question, after usage.Place) (next usage.Place, found bool, err error) {
+	err = s.EachEntry(ctx, project, q, func(e usage.Entry) error {
+		place := usage.Place{Project: e.Project, Person: e.Person}
+		if place.Compare(after) > 0 && (!found || place.Compare(next) < 0) {
+			next, found = place, true
+		}
+		return nil
+	})
+	return next, found, err
+}
+
+// EachWork implements usage.ProjectStore.
+func (s *Store) EachWork(ctx context.Context, project string, q usage.Question, take func(usage.Use, time.Time) error) error {
+	q.May.Owner = "" // Their own work is in no sum by itself.
+	return s.EachEntry(ctx, project, q, func(e usage.Entry) error {
+		if !e.SetAside {
+			return take(usage.Use{Service: e.Service, Account: e.Account, Counts: e.Counts, Complete: e.Whole()}, e.First)
+		}
+		return nil
+	})
 }
