@@ -1,27 +1,25 @@
 //go:build limits
 
-package limits_test
+package limits
 
 import (
 	"runtime"
 	"strings"
 	"testing"
-
-	"github.com/arafathusayn/herdsman/internal/limits"
 )
 
 func TestEvaluateBudgetMatchesArch(t *testing.T) {
 	spec := scenarioSpec{name: "wait-idle", command: "wait", scenario: "idle"}
-	other := limits.Entry{OS: runtime.GOOS, Arch: "other-" + runtime.GOARCH, Command: "wait", Scenario: "idle", WindowMS: 20000,
-		Budgets: limits.Budgets{CPUMS: 1000, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2}}
+	other := Entry{OS: runtime.GOOS, Arch: "other-" + runtime.GOARCH, Command: "wait", Scenario: "idle", WindowMS: 20000,
+		Budgets: Budgets{CPUMS: 1000, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2}}
 	mine := other
 	mine.Arch = runtime.GOARCH
 	mine.Budgets.CPUMS = 1
-	f := &limits.File{Schema: 1, Entries: []limits.Entry{other, mine}}
-	sum := limits.ScenarioSummary{Command: "wait", Scenario: "idle", WindowMS: 20000, Repeats: 1, Status: "ok",
-		Median: limits.Baseline{CPUMSMedian: 10, PeakRSSBytesMedian: 1 << 20, FDsMedian: 3}}
+	f := &File{Schema: 1, Entries: []Entry{other, mine}}
+	sum := ScenarioSummary{Command: "wait", Scenario: "idle", WindowMS: 20000, Repeats: 1, Status: "ok",
+		Median: Baseline{CPUMSMedian: 10, PeakRSSBytesMedian: 1 << 20, FDsMedian: 3}}
 	calls := 0
-	_, _, viol := evaluateScenarioBudget(f, spec, sum, func() (limits.ScenarioSummary, []string) {
+	_, _, viol := evaluateScenarioBudget(f, spec, sum, func() (ScenarioSummary, []string) {
 		calls++
 		return sum, nil
 	})
@@ -32,13 +30,13 @@ func TestEvaluateBudgetMatchesArch(t *testing.T) {
 
 func TestEvaluateBudgetWindowScaling(t *testing.T) {
 	spec := scenarioSpec{name: "wait-idle", command: "wait", scenario: "idle"}
-	entry := limits.Entry{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: "wait", Scenario: "idle", WindowMS: 20000,
-		Budgets: limits.Budgets{CPUMS: 90, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2}}
-	f := &limits.File{Schema: 1, Entries: []limits.Entry{entry}}
-	sum := limits.ScenarioSummary{Command: "wait", Scenario: "idle", WindowMS: 30000, Repeats: 1, Status: "ok",
-		Median: limits.Baseline{CPUMSMedian: 100, PeakRSSBytesMedian: 10 << 20, FDsMedian: 3}}
+	entry := Entry{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: "wait", Scenario: "idle", WindowMS: 20000,
+		Budgets: Budgets{CPUMS: 90, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2}}
+	f := &File{Schema: 1, Entries: []Entry{entry}}
+	sum := ScenarioSummary{Command: "wait", Scenario: "idle", WindowMS: 30000, Repeats: 1, Status: "ok",
+		Median: Baseline{CPUMSMedian: 100, PeakRSSBytesMedian: 10 << 20, FDsMedian: 3}}
 	calls := 0
-	_, _, viol := evaluateScenarioBudget(f, spec, sum, func() (limits.ScenarioSummary, []string) {
+	_, _, viol := evaluateScenarioBudget(f, spec, sum, func() (ScenarioSummary, []string) {
 		calls++
 		return sum, nil
 	})
@@ -48,7 +46,7 @@ func TestEvaluateBudgetWindowScaling(t *testing.T) {
 	short := sum
 	short.WindowMS = 10000
 	calls = 0
-	_, _, viol = evaluateScenarioBudget(f, spec, short, func() (limits.ScenarioSummary, []string) {
+	_, _, viol = evaluateScenarioBudget(f, spec, short, func() (ScenarioSummary, []string) {
 		calls++
 		return short, nil
 	})
@@ -58,14 +56,14 @@ func TestEvaluateBudgetWindowScaling(t *testing.T) {
 }
 
 func TestEvaluateBudgetStartupFDDelta(t *testing.T) {
-	entry := limits.Entry{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: "eval run", Scenario: "startup", WindowMS: 15000,
-		Budgets: limits.Budgets{CPUMS: 1000, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2}}
-	f := &limits.File{Schema: 1, Entries: []limits.Entry{entry}}
+	entry := Entry{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: "eval run", Scenario: "startup", WindowMS: 15000,
+		Budgets: Budgets{CPUMS: 1000, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2}}
+	f := &File{Schema: 1, Entries: []Entry{entry}}
 	spec := scenarioSpec{name: "eval-startup", command: "eval run", scenario: "startup"}
-	sum := limits.ScenarioSummary{Command: "eval run", Scenario: "startup", WindowMS: 15000, Repeats: 1, Status: "ok",
-		FDDeltaMedian: 9, Median: limits.Baseline{CPUMSMedian: 100}}
+	sum := ScenarioSummary{Command: "eval run", Scenario: "startup", WindowMS: 15000, Repeats: 1, Status: "ok",
+		FDDeltaMedian: 9, Median: Baseline{CPUMSMedian: 100}}
 	calls := 0
-	_, _, viol := evaluateScenarioBudget(f, spec, sum, func() (limits.ScenarioSummary, []string) {
+	_, _, viol := evaluateScenarioBudget(f, spec, sum, func() (ScenarioSummary, []string) {
 		calls++
 		return sum, nil
 	})
@@ -75,14 +73,14 @@ func TestEvaluateBudgetStartupFDDelta(t *testing.T) {
 }
 
 func TestEvaluateBudgetStartupSkipsGrowth(t *testing.T) {
-	entry := limits.Entry{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: "up", Scenario: "startup", WindowMS: 20000,
-		Budgets: limits.Budgets{CPUMS: 1000, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2}}
-	f := &limits.File{Schema: 1, Entries: []limits.Entry{entry}}
+	entry := Entry{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: "up", Scenario: "startup", WindowMS: 20000,
+		Budgets: Budgets{CPUMS: 1000, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2}}
+	f := &File{Schema: 1, Entries: []Entry{entry}}
 	spec := scenarioSpec{name: "up-startup", command: "up", scenario: "startup"}
-	sum := limits.ScenarioSummary{Command: "up", Scenario: "startup", WindowMS: 20000, Repeats: 1, Status: "ok",
-		Median: limits.Baseline{CPUMSMedian: 100, PeakRSSBytesMedian: 40 << 20, GrowthBytesMedian: 8 << 20}}
+	sum := ScenarioSummary{Command: "up", Scenario: "startup", WindowMS: 20000, Repeats: 1, Status: "ok",
+		Median: Baseline{CPUMSMedian: 100, PeakRSSBytesMedian: 40 << 20, GrowthBytesMedian: 8 << 20}}
 	calls := 0
-	_, _, viol := evaluateScenarioBudget(f, spec, sum, func() (limits.ScenarioSummary, []string) {
+	_, _, viol := evaluateScenarioBudget(f, spec, sum, func() (ScenarioSummary, []string) {
 		calls++
 		return sum, nil
 	})
@@ -92,12 +90,12 @@ func TestEvaluateBudgetStartupSkipsGrowth(t *testing.T) {
 }
 
 func TestCheckBudgetReportsAllMetricsWithContext(t *testing.T) {
-	entry := limits.Entry{
+	entry := Entry{
 		OS: runtime.GOOS, Arch: runtime.GOARCH, Command: "wait", Scenario: "idle", WindowMS: 20000,
-		Baseline: limits.Baseline{CPUMSMedian: 12, PeakRSSBytesMedian: 80 << 20, GrowthBytesMedian: 0, FDsMedian: 5},
-		Budgets:  limits.Budgets{CPUMS: 50, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2},
+		Baseline: Baseline{CPUMSMedian: 12, PeakRSSBytesMedian: 80 << 20, GrowthBytesMedian: 0, FDsMedian: 5},
+		Budgets:  Budgets{CPUMS: 50, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2},
 	}
-	d := limits.Derived{CPUMS: 100, PeakRSSBytes: 120 << 20, GrowthBytes: 5 << 20, FDelta: 4}
+	d := Derived{CPUMS: 100, PeakRSSBytes: 120 << 20, GrowthBytes: 5 << 20, FDelta: 4}
 	got := checkBudget(d, entry, entry.WindowMS)
 	for _, want := range []string{"cpu", "peak rss", "growth", "fd delta", "baseline", "2.00x"} {
 		if !strings.Contains(got, want) {
@@ -117,10 +115,10 @@ func TestPostWaveRerunHelpers(t *testing.T) {
 		t.Errorf("rerunConcurrency(%d) = %d; want 7", maxQuietReruns+1, got)
 	}
 	spec := scenarioSpec{name: "wait-idle", command: "wait", scenario: "idle"}
-	entry := limits.Entry{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: "wait", Scenario: "idle", WindowMS: 20000,
-		Budgets: limits.Budgets{CPUMS: 50, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2}}
-	f := &limits.File{Schema: 1, Entries: []limits.Entry{entry}}
-	okSum := limits.ScenarioSummary{Command: "wait", Scenario: "idle", WindowMS: 20000, Status: "ok", Median: limits.Baseline{CPUMSMedian: 10}}
+	entry := Entry{OS: runtime.GOOS, Arch: runtime.GOARCH, Command: "wait", Scenario: "idle", WindowMS: 20000,
+		Budgets: Budgets{CPUMS: 50, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2}}
+	f := &File{Schema: 1, Entries: []Entry{entry}}
+	okSum := ScenarioSummary{Command: "wait", Scenario: "idle", WindowMS: 20000, Status: "ok", Median: Baseline{CPUMSMedian: 10}}
 	if _, need := needsBudgetRerun(f, spec, okSum); need {
 		t.Error("within-budget summary requested rerun")
 	}

@@ -1,6 +1,6 @@
 //go:build limits
 
-package limits_test
+package limits
 
 import (
 	"bytes"
@@ -12,20 +12,18 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/arafathusayn/herdsman/internal/limits"
 )
 
 func TestArtifactJSONSchema(t *testing.T) {
-	a := limits.Artifact{
+	a := Artifact{
 		Schema: 1, GeneratedAt: time.Unix(0, 0).UTC(), Command: "wait", Scenario: "idle", Repeat: 0,
 		OS: "linux", Arch: "amd64", OSVersion: "test-os", Kernel: "test-kernel", GoVersion: "go1.27.5",
 		GOMAXPROCS: 4, PageSizeBytes: 4096, BinarySHA256: "abc", BinaryBytes: 123,
-		CPUModel: "cpu", CPUCount: 4, MemTotalBytes: 1024, Runner: limits.Runner{Label: "local"},
+		CPUModel: "cpu", CPUCount: 4, MemTotalBytes: 1024, Runner: Runner{Label: "local"},
 		PinnedEnv: map[string]string{"TMPDIR": "/tmp"},
 		WarmupS:   5, WindowS: 20, SampleHz: 1,
-		Samples: []limits.SampleJSON{{TMS: 0, CPUS: 0.1, RSSBytes: 10, PeakRSSBytes: 20, PrivateBytes: 5, FDs: 3, Children: 0}},
-		Derived: limits.Derived{CPUMS: 100, CPURate: 0.005, PeakRSSBytes: 20, GrowthBytes: 0, FDelta: 0,
+		Samples: []SampleJSON{{TMS: 0, CPUS: 0.1, RSSBytes: 10, PeakRSSBytes: 20, PrivateBytes: 5, FDs: 3, Children: 0}},
+		Derived: Derived{CPUMS: 100, CPURate: 0.005, PeakRSSBytes: 20, GrowthBytes: 0, FDelta: 0,
 			MedianEarlyPrivate: 5, MedianLatePrivate: 5},
 		Status: "ok",
 	}
@@ -65,10 +63,10 @@ func TestArtifactJSONSchema(t *testing.T) {
 		}
 	}
 
-	sum := limits.JobSummary{Schema: 1, RunID: "run-1", GeneratedAt: time.Unix(0, 0).UTC(), OS: "linux", Arch: "amd64",
-		RunnerImage: "local/test-os", GoVersion: "go1.27.5", Runner: limits.Runner{Label: "local"},
-		Scenarios: []limits.ScenarioSummary{{Command: "wait", Scenario: "idle", WindowMS: 20000, Repeats: 3,
-			RepeatMedians: []limits.Baseline{{CPUMSMedian: 100}}, Median: limits.Baseline{CPUMSMedian: 100}}}}
+	sum := JobSummary{Schema: 1, RunID: "run-1", GeneratedAt: time.Unix(0, 0).UTC(), OS: "linux", Arch: "amd64",
+		RunnerImage: "local/test-os", GoVersion: "go1.27.5", Runner: Runner{Label: "local"},
+		Scenarios: []ScenarioSummary{{Command: "wait", Scenario: "idle", WindowMS: 20000, Repeats: 3,
+			RepeatMedians: []Baseline{{CPUMSMedian: 100}}, Median: Baseline{CPUMSMedian: 100}}}}
 	sdata, err := json.Marshal(sum)
 	if err != nil {
 		t.Fatal(err)
@@ -186,24 +184,24 @@ func TestWebStreamRequestEndsWithContext(t *testing.T) {
 }
 
 func TestRenderSummaryMarkdown(t *testing.T) {
-	sum := limits.JobSummary{
+	sum := JobSummary{
 		Schema: 1, RunID: "run-1", OS: "linux", Arch: "amd64", GoVersion: "go1.27.5",
-		Scenarios: []limits.ScenarioSummary{
+		Scenarios: []ScenarioSummary{
 			{Command: "wait", Scenario: "idle", WindowMS: 20000, Repeats: 3, Status: "ok",
-				FDDeltaMedian: 1, Median: limits.Baseline{CPUMSMedian: 60, PeakRSSBytesMedian: 30 << 20, GrowthBytesMedian: 1 << 20}},
+				FDDeltaMedian: 1, Median: Baseline{CPUMSMedian: 60, PeakRSSBytesMedian: 30 << 20, GrowthBytesMedian: 1 << 20}},
 			{Command: "up", Scenario: "startup", WindowMS: 20000, Repeats: 3, Status: "ok",
-				FDDeltaMedian: 5, Median: limits.Baseline{CPUMSMedian: 250, PeakRSSBytesMedian: 40 << 20, GrowthBytesMedian: 8 << 20}},
+				FDDeltaMedian: 5, Median: Baseline{CPUMSMedian: 250, PeakRSSBytesMedian: 40 << 20, GrowthBytesMedian: 8 << 20}},
 			{Command: "mcp", Scenario: "idle", WindowMS: 20000, Repeats: 3, Status: "error",
-				Median: limits.Baseline{CPUMSMedian: 0, PeakRSSBytesMedian: 0}},
+				Median: Baseline{CPUMSMedian: 0, PeakRSSBytesMedian: 0}},
 		},
 	}
-	budgets := &limits.File{
+	budgets := &File{
 		Schema: 1,
-		Entries: []limits.Entry{
+		Entries: []Entry{
 			{OS: "linux", Arch: "amd64", Command: "wait", Scenario: "idle", WindowMS: 20000,
-				Budgets: limits.Budgets{CPUMS: 50, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2}},
+				Budgets: Budgets{CPUMS: 50, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2}},
 			{OS: "linux", Arch: "amd64", Command: "mcp", Scenario: "idle", WindowMS: 20000,
-				Budgets: limits.Budgets{CPUMS: 50, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2}},
+				Budgets: Budgets{CPUMS: 50, PeakRSSBytes: 100 << 20, GrowthBytes: 2 << 20, FDelta: 2}},
 		},
 	}
 	md := renderSummaryMarkdown(sum, budgets, "warn",
@@ -225,7 +223,7 @@ func TestRenderSummaryMarkdown(t *testing.T) {
 }
 
 func TestCommittedBudgetsCoverAllScenarios(t *testing.T) {
-	f, err := limits.Load()
+	f, err := Load()
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -235,9 +233,9 @@ func TestCommittedBudgetsCoverAllScenarios(t *testing.T) {
 	}
 
 	// Complete synthetic table passes.
-	complete := &limits.File{Schema: 1}
+	complete := &File{Schema: 1}
 	for _, sp := range specs {
-		complete.Entries = append(complete.Entries, limits.Entry{
+		complete.Entries = append(complete.Entries, Entry{
 			OS: "linux", Arch: "amd64", Command: sp.command, Scenario: sp.scenario, WindowMS: 20000,
 		})
 	}
@@ -246,13 +244,13 @@ func TestCommittedBudgetsCoverAllScenarios(t *testing.T) {
 	}
 
 	// Missing scenario must fail.
-	missing := &limits.File{Schema: 1, Entries: complete.Entries[1:]}
+	missing := &File{Schema: 1, Entries: complete.Entries[1:]}
 	if err := validateBudgetCoverage(missing, specs); err == nil || !strings.Contains(err.Error(), "missing entry") {
 		t.Errorf("missing scenario err = %v; want missing entry", err)
 	}
 
 	// Stale/unknown scenario must fail.
-	stale := &limits.File{Schema: 1, Entries: append(append([]limits.Entry(nil), complete.Entries...), limits.Entry{
+	stale := &File{Schema: 1, Entries: append(append([]Entry(nil), complete.Entries...), Entry{
 		OS: "linux", Arch: "amd64", Command: "old-cmd", Scenario: "idle", WindowMS: 20000,
 	})}
 	if err := validateBudgetCoverage(stale, specs); err == nil || !strings.Contains(err.Error(), "stale entry") {

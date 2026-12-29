@@ -1,6 +1,6 @@
 //go:build limits && linux
 
-package limits_test
+package limits
 
 import (
 	"fmt"
