@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -203,9 +204,9 @@ func TestTheProgramInstallsTheDaemonForACloudLogin(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	asked := 0
+	var asked atomic.Int32
 	cloud := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		asked++
+		asked.Add(1)
 		http.Error(w, "no Cloud", http.StatusNotFound)
 	}))
 	defer cloud.Close()
@@ -229,8 +230,8 @@ func TestTheProgramInstallsTheDaemonForACloudLogin(t *testing.T) {
 	if out := login("HERDSMAN_PRIVATE_HOME=" + filepath.Join(u.home, "other")); !strings.Contains(out, "herdsman daemon run") {
 		t.Errorf("a folder of one's own:\n%s", out)
 	}
-	if _, err := os.Lstat(unit); err == nil || u.pid() != 0 || asked != 0 {
-		t.Fatalf("something was installed, or pid %d runs, or the Cloud was asked %d times", u.pid(), asked)
+	if _, err := os.Lstat(unit); err == nil || u.pid() != 0 || asked.Load() != 0 {
+		t.Fatalf("something was installed, or pid %d runs, or the Cloud was asked %d times", u.pid(), asked.Load())
 	}
 
 	out := login()
@@ -242,8 +243,8 @@ func TestTheProgramInstallsTheDaemonForACloudLogin(t *testing.T) {
 		t.Fatalf("%v:\n%s", err, text)
 	}
 	pid := u.pid()
-	if pid <= 1 || asked == 0 {
-		t.Fatalf("pid %d, and the Cloud was asked %d times:\n%s", pid, asked, out)
+	if pid <= 1 || asked.Load() == 0 {
+		t.Fatalf("pid %d, and the Cloud was asked %d times:\n%s", pid, asked.Load(), out)
 	}
 	if out := login(); strings.Contains(out, "service") || u.pid() != pid {
 		t.Errorf("the second sign-in, with pid %d after %d, says:\n%s", u.pid(), pid, out)
