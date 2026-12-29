@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generated_at": "2026-12-20T00:00:00Z",
+  "generated_at": "2026-12-29T17:51:38.317213Z",
   "formula": {
     "cpu": "max(3*median_ms,50ms)",
     "peak_rss": "median+max(10MiB,25%)",
@@ -14,5 +14,566 @@
     "growth_multiplier": 2,
     "fd_multiplier": 2
   },
-  "entries": []
+  "entries": [
+    {
+      "os": "darwin",
+      "arch": "arm64",
+      "runner_image": "local/27.3",
+      "go_version": "go1.27.5",
+      "command": "checkpointer",
+      "scenario": "idle",
+      "window_ms": 20000,
+      "runs": 5,
+      "baseline": {
+        "cpu_ms_median": 10.369666,
+        "peak_rss_bytes_median": 25985024,
+        "growth_bytes_median": 360448,
+        "fds_median": 6
+      },
+      "budgets": {
+        "cpu_ms": 50,
+        "peak_rss_bytes": 36470784,
+        "growth_bytes": 2097152,
+        "fd_delta": 2
+      },
+      "watchdog": {
+        "cpu_ms_per_30s": 3000,
+        "peak_rss_bytes": 44859392,
+        "growth_bytes": 4194304,
+        "fd_delta": 4
+      }
+    },
+    {
+      "os": "darwin",
+      "arch": "arm64",
+      "runner_image": "local/27.3",
+      "go_version": "go1.27.5",
+      "command": "daemon run",
+      "scenario": "idle",
+      "window_ms": 20000,
+      "runs": 5,
+      "baseline": {
+        "cpu_ms_median": 4.305791,
+        "peak_rss_bytes_median": 31227904,
+        "growth_bytes_median": 16384,
+        "fds_median": 15
+      },
+      "budgets": {
+        "cpu_ms": 50,
+        "peak_rss_bytes": 41713664,
+        "growth_bytes": 2097152,
+        "fd_delta": 2
+      },
+      "watchdog": {
+        "cpu_ms_per_30s": 3000,
+        "peak_rss_bytes": 50102272,
+        "growth_bytes": 4194304,
+        "fd_delta": 4
+      }
+    },
+    {
+      "os": "darwin",
+      "arch": "arm64",
+      "runner_image": "local/27.3",
+      "go_version": "go1.27.5",
+      "command": "daemon run",
+      "scenario": "light",
+      "window_ms": 20000,
+      "runs": 5,
+      "baseline": {
+        "cpu_ms_median": 5.992958,
+        "peak_rss_bytes_median": 34603008,
+        "growth_bytes_median": 8192,
+        "fds_median": 19
+      },
+      "budgets": {
+        "cpu_ms": 50,
+        "peak_rss_bytes": 45088768,
+        "growth_bytes": 2097152,
+        "fd_delta": 2
+      },
+      "watchdog": {
+        "cpu_ms_per_30s": 3000,
+        "peak_rss_bytes": 54106522,
+        "growth_bytes": 4194304,
+        "fd_delta": 4
+      }
+    },
+    {
+      "os": "darwin",
+      "arch": "arm64",
+      "runner_image": "local/27.3",
+      "go_version": "go1.27.5",
+      "command": "eval run",
+      "scenario": "startup",
+      "window_ms": 20000,
+      "runs": 5,
+      "baseline": {
+        "cpu_ms_median": 121.433583,
+        "peak_rss_bytes_median": 29360128,
+        "growth_bytes_median": 81920,
+        "fds_median": 12
+      },
+      "budgets": {
+        "cpu_ms": 364.300749,
+        "peak_rss_bytes": 39845888,
+        "growth_bytes": 2097152,
+        "fd_delta": 2
+      },
+      "watchdog": {
+        "cpu_ms_per_30s": 3000,
+        "peak_rss_bytes": 48234496,
+        "growth_bytes": 4194304,
+        "fd_delta": 4
+      }
+    },
+    {
+      "os": "darwin",
+      "arch": "arm64",
+      "runner_image": "local/27.3",
+      "go_version": "go1.27.5",
+      "command": "launch --view",
+      "scenario": "idle",
+      "window_ms": 20000,
+      "runs": 5,
+      "baseline": {
+        "cpu_ms_median": 75.514334,
+        "peak_rss_bytes_median": 29556736,
+        "growth_bytes_median": 376844,
+        "fds_median": 9
+      },
+      "budgets": {
+        "cpu_ms": 226.543002,
+        "peak_rss_bytes": 40042496,
+        "growth_bytes": 2097152,
+        "fd_delta": 2
+      },
+      "watchdog": {
+        "cpu_ms_per_30s": 3000,
+        "peak_rss_bytes": 48431104,
+        "growth_bytes": 4194304,
+        "fd_delta": 4
+      }
+    },
+    {
+      "os": "darwin",
+      "arch": "arm64",
+      "runner_image": "local/27.3",
+      "go_version": "go1.27.5",
+      "command": "mcp",
+      "scenario": "idle",
+      "window_ms": 20000,
+      "runs": 5,
+      "baseline": {
+        "cpu_ms_median": 0,
+        "peak_rss_bytes_median": 26017792,
+        "growth_bytes_median": 0,
+        "fds_median": 3
+      },
+      "budgets": {
+        "cpu_ms": 50,
+        "peak_rss_bytes": 36503552,
+        "growth_bytes": 2097152,
+        "fd_delta": 2
+      },
+      "watchdog": {
+        "cpu_ms_per_30s": 3000,
+        "peak_rss_bytes": 44892160,
+        "growth_bytes": 4194304,
+        "fd_delta": 4
+      }
+    },
+    {
+      "os": "darwin",
+      "arch": "arm64",
+      "runner_image": "local/27.3",
+      "go_version": "go1.27.5",
+      "command": "message card-watch",
+      "scenario": "idle",
+      "window_ms": 20000,
+      "runs": 5,
+      "baseline": {
+        "cpu_ms_median": 67.270583,
+        "peak_rss_bytes_median": 28409856,
+        "growth_bytes_median": 311296,
+        "fds_median": 7
+      },
+      "budgets": {
+        "cpu_ms": 201.81174900000002,
+        "peak_rss_bytes": 38895616,
+        "growth_bytes": 2097152,
+        "fd_delta": 2
+      },
+      "watchdog": {
+        "cpu_ms_per_30s": 3000,
+        "peak_rss_bytes": 47284224,
+        "growth_bytes": 4194304,
+        "fd_delta": 4
+      }
+    },
+    {
+      "os": "darwin",
+      "arch": "arm64",
+      "runner_image": "local/27.3",
+      "go_version": "go1.27.5",
+      "command": "message courier",
+      "scenario": "idle",
+      "window_ms": 20000,
+      "runs": 5,
+      "baseline": {
+        "cpu_ms_median": 40.651041,
+        "peak_rss_bytes_median": 26411008,
+        "growth_bytes_median": 311296,
+        "fds_median": 7
+      },
+      "budgets": {
+        "cpu_ms": 121.953123,
+        "peak_rss_bytes": 36896768,
+        "growth_bytes": 2097152,
+        "fd_delta": 2
+      },
+      "watchdog": {
+        "cpu_ms_per_30s": 3000,
+        "peak_rss_bytes": 45285376,
+        "growth_bytes": 4194304,
+        "fd_delta": 4
+      }
+    },
+    {
+      "os": "darwin",
+      "arch": "arm64",
+      "runner_image": "local/27.3",
+      "go_version": "go1.27.5",
+      "command": "message wait",
+      "scenario": "idle",
+      "window_ms": 20000,
+      "runs": 5,
+      "baseline": {
+        "cpu_ms_median": 23.6295,
+        "peak_rss_bytes_median": 27541504,
+        "growth_bytes_median": 622592,
+        "fds_median": 7
+      },
+      "budgets": {
+        "cpu_ms": 70.8885,
+        "peak_rss_bytes": 38027264,
+        "growth_bytes": 2097152,
+        "fd_delta": 2
+      },
+      "watchdog": {
+        "cpu_ms_per_30s": 3000,
+        "peak_rss_bytes": 46415872,
+        "growth_bytes": 4194304,
+        "fd_delta": 4
+      }
+    },
+    {
+      "os": "darwin",
+      "arch": "arm64",
+      "runner_image": "local/27.3",
+      "go_version": "go1.27.5",
+      "command": "message wait daemon",
+      "scenario": "idle",
+      "window_ms": 20000,
+      "runs": 5,
+      "baseline": {
+        "cpu_ms_median": 0.297583,
+        "peak_rss_bytes_median": 26165248,
+        "growth_bytes_median": 0,
+        "fds_median": 5
+      },
+      "budgets": {
+        "cpu_ms": 50,
+        "peak_rss_bytes": 36651008,
+        "growth_bytes": 2097152,
+        "fd_delta": 2
+      },
+      "watchdog": {
+        "cpu_ms_per_30s": 3000,
+        "peak_rss_bytes": 45039616,
+        "growth_bytes": 4194304,
+        "fd_delta": 4
+      }
+    },
+    {
+      "os": "darwin",
+      "arch": "arm64",
+      "runner_image": "local/27.3",
+      "go_version": "go1.27.5",
+      "command": "notice wait",
+      "scenario": "idle",
+      "window_ms": 20000,
+      "runs": 5,
+      "baseline": {
+        "cpu_ms_median": 0,
+        "peak_rss_bytes_median": 25477120,
+        "growth_bytes_median": 0,
+        "fds_median": 5
+      },
+      "budgets": {
+        "cpu_ms": 50,
+        "peak_rss_bytes": 35962880,
+        "growth_bytes": 2097152,
+        "fd_delta": 2
+      },
+      "watchdog": {
+        "cpu_ms_per_30s": 3000,
+        "peak_rss_bytes": 44351488,
+        "growth_bytes": 4194304,
+        "fd_delta": 4
+      }
+    },
+    {
+      "os": "darwin",
+      "arch": "arm64",
+      "runner_image": "local/27.3",
+      "go_version": "go1.27.5",
+      "command": "run-check",
+      "scenario": "idle",
+      "window_ms": 20000,
+      "runs": 5,
+      "baseline": {
+        "cpu_ms_median": 28.589333,
+        "peak_rss_bytes_median": 24674304,
+        "growth_bytes_median": 0,
+        "fds_median": 5
+      },
+      "budgets": {
+        "cpu_ms": 85.767999,
+        "peak_rss_bytes": 35160064,
+        "growth_bytes": 2097152,
+        "fd_delta": 2
+      },
+      "watchdog": {
+        "cpu_ms_per_30s": 3000,
+        "peak_rss_bytes": 43548672,
+        "growth_bytes": 4194304,
+        "fd_delta": 4
+      }
+    },
+    {
+      "os": "darwin",
+      "arch": "arm64",
+      "runner_image": "local/27.3",
+      "go_version": "go1.27.5",
+      "command": "run-check --publish",
+      "scenario": "idle",
+      "window_ms": 20000,
+      "runs": 5,
+      "baseline": {
+        "cpu_ms_median": 14.219917,
+        "peak_rss_bytes_median": 24772608,
+        "growth_bytes_median": 0,
+        "fds_median": 4
+      },
+      "budgets": {
+        "cpu_ms": 50,
+        "peak_rss_bytes": 35258368,
+        "growth_bytes": 2097152,
+        "fd_delta": 2
+      },
+      "watchdog": {
+        "cpu_ms_per_30s": 3000,
+        "peak_rss_bytes": 43646976,
+        "growth_bytes": 4194304,
+        "fd_delta": 4
+      }
+    },
+    {
+      "os": "darwin",
+      "arch": "arm64",
+      "runner_image": "local/27.3",
+      "go_version": "go1.27.5",
+      "command": "up",
+      "scenario": "startup",
+      "window_ms": 20000,
+      "runs": 5,
+      "baseline": {
+        "cpu_ms_median": 60.914125,
+        "peak_rss_bytes_median": 28016640,
+        "growth_bytes_median": 327644,
+        "fds_median": 5
+      },
+      "budgets": {
+        "cpu_ms": 182.74237499999998,
+        "peak_rss_bytes": 38502400,
+        "growth_bytes": 2097152,
+        "fd_delta": 2
+      },
+      "watchdog": {
+        "cpu_ms_per_30s": 3000,
+        "peak_rss_bytes": 46891008,
+        "growth_bytes": 4194304,
+        "fd_delta": 4
+      }
+    },
+    {
+      "os": "darwin",
+      "arch": "arm64",
+      "runner_image": "local/27.3",
+      "go_version": "go1.27.5",
+      "command": "wait",
+      "scenario": "idle",
+      "window_ms": 20000,
+      "runs": 5,
+      "baseline": {
+        "cpu_ms_median": 30.531292,
+        "peak_rss_bytes_median": 26968064,
+        "growth_bytes_median": 98304,
+        "fds_median": 7
+      },
+      "budgets": {
+        "cpu_ms": 91.593876,
+        "peak_rss_bytes": 37453824,
+        "growth_bytes": 2097152,
+        "fd_delta": 2
+      },
+      "watchdog": {
+        "cpu_ms_per_30s": 3000,
+        "peak_rss_bytes": 45842432,
+        "growth_bytes": 4194304,
+        "fd_delta": 4
+      }
+    },
+    {
+      "os": "darwin",
+      "arch": "arm64",
+      "runner_image": "local/27.3",
+      "go_version": "go1.27.5",
+      "command": "watch implementers",
+      "scenario": "idle",
+      "window_ms": 20000,
+      "runs": 5,
+      "baseline": {
+        "cpu_ms_median": 25.680959,
+        "peak_rss_bytes_median": 26951680,
+        "growth_bytes_median": 65536,
+        "fds_median": 7
+      },
+      "budgets": {
+        "cpu_ms": 77.042877,
+        "peak_rss_bytes": 37437440,
+        "growth_bytes": 2097152,
+        "fd_delta": 2
+      },
+      "watchdog": {
+        "cpu_ms_per_30s": 3000,
+        "peak_rss_bytes": 45826048,
+        "growth_bytes": 4194304,
+        "fd_delta": 4
+      }
+    },
+    {
+      "os": "darwin",
+      "arch": "arm64",
+      "runner_image": "local/27.3",
+      "go_version": "go1.27.5",
+      "command": "watch prs",
+      "scenario": "idle",
+      "window_ms": 20000,
+      "runs": 5,
+      "baseline": {
+        "cpu_ms_median": 347.573833,
+        "peak_rss_bytes_median": 26345472,
+        "growth_bytes_median": 196632,
+        "fds_median": 6
+      },
+      "budgets": {
+        "cpu_ms": 1042.721499,
+        "peak_rss_bytes": 36831232,
+        "growth_bytes": 2097152,
+        "fd_delta": 2
+      },
+      "watchdog": {
+        "cpu_ms_per_30s": 3128.1644969999998,
+        "peak_rss_bytes": 45219840,
+        "growth_bytes": 4194304,
+        "fd_delta": 4
+      }
+    },
+    {
+      "os": "darwin",
+      "arch": "arm64",
+      "runner_image": "local/27.3",
+      "go_version": "go1.27.5",
+      "command": "watch reviewer",
+      "scenario": "idle",
+      "window_ms": 20000,
+      "runs": 5,
+      "baseline": {
+        "cpu_ms_median": 34.196709,
+        "peak_rss_bytes_median": 26820608,
+        "growth_bytes_median": 57368,
+        "fds_median": 7
+      },
+      "budgets": {
+        "cpu_ms": 102.590127,
+        "peak_rss_bytes": 37306368,
+        "growth_bytes": 2097152,
+        "fd_delta": 2
+      },
+      "watchdog": {
+        "cpu_ms_per_30s": 3000,
+        "peak_rss_bytes": 45694976,
+        "growth_bytes": 4194304,
+        "fd_delta": 4
+      }
+    },
+    {
+      "os": "darwin",
+      "arch": "arm64",
+      "runner_image": "local/27.3",
+      "go_version": "go1.27.5",
+      "command": "web",
+      "scenario": "idle",
+      "window_ms": 20000,
+      "runs": 5,
+      "baseline": {
+        "cpu_ms_median": 0.751709,
+        "peak_rss_bytes_median": 32571392,
+        "growth_bytes_median": 0,
+        "fds_median": 9
+      },
+      "budgets": {
+        "cpu_ms": 50,
+        "peak_rss_bytes": 43057152,
+        "growth_bytes": 2097152,
+        "fd_delta": 2
+      },
+      "watchdog": {
+        "cpu_ms_per_30s": 3000,
+        "peak_rss_bytes": 51668583,
+        "growth_bytes": 4194304,
+        "fd_delta": 4
+      }
+    },
+    {
+      "os": "darwin",
+      "arch": "arm64",
+      "runner_image": "local/27.3",
+      "go_version": "go1.27.5",
+      "command": "web",
+      "scenario": "light",
+      "window_ms": 20000,
+      "runs": 5,
+      "baseline": {
+        "cpu_ms_median": 3.843083,
+        "peak_rss_bytes_median": 32653312,
+        "growth_bytes_median": 0,
+        "fds_median": 9
+      },
+      "budgets": {
+        "cpu_ms": 50,
+        "peak_rss_bytes": 43139072,
+        "growth_bytes": 2097152,
+        "fd_delta": 2
+      },
+      "watchdog": {
+        "cpu_ms_per_30s": 3000,
+        "peak_rss_bytes": 51766887,
+        "growth_bytes": 4194304,
+        "fd_delta": 4
+      }
+    }
+  ]
 }
