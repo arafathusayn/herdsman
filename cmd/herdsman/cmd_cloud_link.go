@@ -20,7 +20,7 @@ import (
 // cloudLinkBeta goes to stderr with every run.
 const cloudLinkBeta = "herdsman: the sign-in at a Herdsman Cloud is a beta (cloud-link/0.1.0) and can change between minor releases\n"
 
-const cloudLinkHelp = `usage: herdsman cloud login --address <url> [--client-file <path>]
+const cloudLinkHelp = `usage: herdsman cloud login --url <url> [--client-file <path>]
        herdsman cloud whoami [--json]
        herdsman cloud logout
 
@@ -39,7 +39,7 @@ exit codes:
   2  bad usage
 `
 
-const cloudLoginHelp = `usage: herdsman cloud login --address <url> [--client-file <path>]
+const cloudLoginHelp = `usage: herdsman cloud login --url <url> [--client-file <path>]
 
 Signs you in to a Herdsman Cloud (beta). Your browser opens at Google, and the
 command waits until you have signed in, for five minutes at most. If somebody
@@ -50,7 +50,7 @@ The sign-in ends 24 hours after Google last vouched for you. While this computer
 is awake, the daemon asks Google again before that. Otherwise you sign in again.
 A computer is signed in to one Cloud at a time.
 
-  --address <url>
+  --url <url>
       the Cloud's address, like https://cloud.example.com
   --client-file <path>
       the client's file from Google's console, when Google demands the client's
@@ -143,7 +143,7 @@ func (c cloudLinkCLI) run(ctx context.Context, verb string, args []string, stdou
 	asJSON, limit := false, cloudCallLimit
 	switch verb {
 	case "login":
-		fs.StringVar(&address, "address", "", "")
+		fs.StringVar(&address, "url", "", "")
 		fs.StringVar(&file, "client-file", "", "")
 		limit = cloudLoginLimit
 	case "whoami":
@@ -278,9 +278,9 @@ func showCloudLink(link *daemonv1beta1.CloudLink, stdout io.Writer) int {
 	case daemonv1beta1.CloudLinkState_CLOUD_LINK_STATE_SIGNED_IN:
 		fmt.Fprintf(stdout, "Signed in to %s as %s until %s.\n", address, email, time.UnixMilli(link.GetSessionEndsAtMs()).Local().Format("Mon 2 Jan 2006 15:04 MST"))
 	case daemonv1beta1.CloudLinkState_CLOUD_LINK_STATE_ENDED:
-		fmt.Fprintf(stdout, "The sign-in at %s has ended. Sign in again with: herdsman cloud login --address %s\n", address, address)
+		fmt.Fprintf(stdout, "The sign-in at %s has ended. Sign in again with: herdsman cloud login --url %s\n", address, address)
 	default:
-		fmt.Fprintln(stdout, "Nobody is signed in to a Cloud. Sign in with: herdsman cloud login --address <url>")
+		fmt.Fprintln(stdout, "Nobody is signed in to a Cloud. Sign in with: herdsman cloud login --url <url>")
 	}
 	switch {
 	case link.GetUnconfirmed() == "":

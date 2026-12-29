@@ -44,7 +44,7 @@ func newProjectsDesk(t *testing.T) *projectsDesk {
 	t.Cleanup(server.Close)
 	k.want(0, nil, "logout")
 	k.cloud.Address = server.URL
-	k.want(0, nil, "login", "--address", server.URL)
+	k.want(0, nil, "login", "--url", server.URL)
 	return k
 }
 

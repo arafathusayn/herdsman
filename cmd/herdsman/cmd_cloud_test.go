@@ -105,7 +105,7 @@ func cloudOptions(folder, key string) []string {
 	return []string{"--folder", folder, "--receipt-key-file", key}
 }
 
-var cloudSettings = []string{"--address", "https://cloud.example.org", "--client-id", "1-a.apps.googleusercontent.com", "--domain", "example.org", "--first-admin", "ada@example.org"}
+var cloudSettings = []string{"--url", "https://cloud.example.org", "--client-id", "1-a.apps.googleusercontent.com", "--domain", "example.org", "--first-admin", "ada@example.org"}
 
 func receiptKey(t *testing.T) (path, text string) {
 	t.Helper()
@@ -135,7 +135,7 @@ func TestCloudRefusesABadCall(t *testing.T) {
 		"two keys":         {append([]string{"serve", "--receipt-key-fd", "3"}, whole...), "one of --receipt-key-file and --receipt-key-fd"},
 		"the key itself":   {[]string{"serve", "--folder", folder, "--receipt-key", "hunter2"}, "unknown or incomplete options"},
 		"a word too much":  {append(append([]string{"serve"}, whole...), "hunter2"), "unknown or incomplete options"},
-		"missing settings": {append([]string{"init", "--domain", "example.org"}, whole...), "missing: --address, --client-id, --first-admin"},
+		"missing settings": {append([]string{"init", "--domain", "example.org"}, whole...), "missing: --url, --client-id, --first-admin"},
 		"a secret client":  {append(append(append([]string{"init"}, whole...), cloudSettings...), "--client-id", "hunter2"), "the client id is the one from Google"},
 	} {
 		out, errOut, code := call(t, append([]string{"cloud"}, c.args...)...)

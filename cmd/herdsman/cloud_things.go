@@ -305,7 +305,7 @@ const cloudOrderOptions = `  --operation <order>
       --operation was given, which can also be for the first time
 `
 
-const signInFirst = "nobody is signed in to a Cloud, or the sign-in has ended. Sign in with: herdsman cloud login --address <url>"
+const signInFirst = "nobody is signed in to a Cloud, or the sign-in has ended. Sign in with: herdsman cloud login --url <url>"
 
 // cloudPageSize is the most that a Cloud gives in one page.
 const cloudPageSize = 500

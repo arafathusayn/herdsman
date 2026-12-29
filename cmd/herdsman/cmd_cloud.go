@@ -71,7 +71,7 @@ again. It starts nothing and installs no service.
       you and be closed to everybody else. If others use it, and on a volume,
       name a new folder in it. Only people you trust may be able to replace a
       folder above it, or what a link in its path points to
-` + cloudKeyHelp + `  --address <url>
+` + cloudKeyHelp + `  --url <url>
       public address of the Cloud, like https://cloud.example.com
   --client-id <id>
       your own OAuth client at Google, of the type for desktop apps. Do not give
@@ -188,7 +188,7 @@ func parseCloud(fs *flag.FlagSet, args []string, folder *string, key *installati
 func cloudInit(args []string, stdin io.Reader, stdout, _ io.Writer) error {
 	fs, folder, key := cloudFlags("init")
 	var s installation.Settings
-	fs.StringVar(&s.Address, "address", "", "")
+	fs.StringVar(&s.Address, "url", "", "")
 	fs.StringVar(&s.ClientID, "client-id", "", "")
 	fs.StringVar(&s.Domain, "domain", "", "")
 	fs.StringVar(&s.FirstAdmin, "first-admin", "", "")
@@ -258,7 +258,7 @@ func completeCloud(s *installation.Settings, stdin io.Reader, stdout io.Writer, 
 		name, question string
 		value          *string
 	}{
-		{"--address", "Public address of the Cloud (https://...)", &s.Address},
+		{"--url", "Public address of the Cloud (https://...)", &s.Address},
 		{"--client-id", "Client id at Google, not its secret", &s.ClientID},
 		{"--domain", "Domain of your Google Workspace", &s.Domain},
 		{"--first-admin", "Email of the first admin", &s.FirstAdmin},

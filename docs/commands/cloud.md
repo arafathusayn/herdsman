@@ -24,7 +24,7 @@ exit codes:
   1  it did not work; the message says why
   2  bad usage
 
-usage: herdsman cloud login --address <url> [--client-file <path>]
+usage: herdsman cloud login --url <url> [--client-file <path>]
        herdsman cloud whoami [--json]
        herdsman cloud logout
 
@@ -258,7 +258,7 @@ again. It starts nothing and installs no service.
   --receipt-key-fd <number>
       an open descriptor, from 3 on, that the receipt key is read from to its
       end, instead of a file
-  --address <url>
+  --url <url>
       public address of the Cloud, like https://cloud.example.com
   --client-id <id>
       your own OAuth client at Google, of the type for desktop apps. Do not give
@@ -280,7 +280,7 @@ exit codes:
 ## herdsman cloud login
 
 ```text
-usage: herdsman cloud login --address <url> [--client-file <path>]
+usage: herdsman cloud login --url <url> [--client-file <path>]
 
 Signs you in to a Herdsman Cloud (beta). Your browser opens at Google, and the
 command waits until you have signed in, for five minutes at most. If somebody
@@ -291,7 +291,7 @@ The sign-in ends 24 hours after Google last vouched for you. While this computer
 is awake, the daemon asks Google again before that. Otherwise you sign in again.
 A computer is signed in to one Cloud at a time.
 
-  --address <url>
+  --url <url>
       the Cloud's address, like https://cloud.example.com
   --client-file <path>
       the client's file from Google's console, when Google demands the client's

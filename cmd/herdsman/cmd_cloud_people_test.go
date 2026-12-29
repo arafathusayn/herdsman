@@ -73,7 +73,7 @@ func newPeopleDesk(t *testing.T) *peopleDesk {
 	server := httptest.NewServer(k.people)
 	t.Cleanup(server.Close)
 	k.cloud.Address = server.URL
-	k.want(0, nil, "login", "--address", server.URL)
+	k.want(0, nil, "login", "--url", server.URL)
 	return k
 }
 
@@ -318,7 +318,7 @@ func TestARefusalDoesNotHideALostAnswer(t *testing.T) {
 		k.people.Refusal = refusalOf(t, code)
 		if code == "not_signed_in" { // The daemon has forgotten the session by now.
 			k.people.Refusal = nil
-			k.want(0, nil, "login", "--address", k.cloud.Address)
+			k.want(0, nil, "login", "--url", k.cloud.Address)
 			continue
 		}
 		if k.do(1, nil, "dismiss-admin", bobID); strings.Contains(k.errs, errUnknownEnd.Error()) {
@@ -381,14 +381,14 @@ func TestAnOrderIsGivenAgainByWhoeverBeganIt(t *testing.T) {
 		t.Errorf("nobody is called another person: %s", k.errs)
 	}
 	k.google.Be("bob@example.org", "example.org")
-	k.want(0, nil, "login", "--address", k.cloud.Address)
+	k.want(0, nil, "login", "--url", k.cloud.Address)
 	k.do(1, []string{"this order was begun by another person", "nothing was sent"}, line...)
 	if len(k.people.Heard) != heard {
 		t.Errorf("the Cloud heard %q", k.people.Heard)
 	}
 	k.want(0, nil, "logout")
 	k.google.Be("ann@example.org", "example.org")
-	k.want(0, nil, "login", "--address", k.cloud.Address)
+	k.want(0, nil, "login", "--url", k.cloud.Address)
 	out := k.do(0, []string{"The Cloud recorded that old@example.org (person-old) may sign in again.", "That can be from before. See what counts now with: herdsman cloud people\n"}, line...)
 	k.did()
 	if again := k.do(0, nil, append(line, "--json")...); !strings.Contains(again, `"repeated":true`) || strings.Contains(out, "repeated") {
@@ -403,7 +403,7 @@ func TestAnOrderIsGivenAgainByWhoeverBeganIt(t *testing.T) {
 	}
 	k.want(0, nil, "logout")
 	k.google.Be("bob@example.org", "example.org")
-	k.want(0, nil, "login", "--address", k.cloud.Address)
+	k.want(0, nil, "login", "--url", k.cloud.Address)
 	k.do(1, []string{"this order was begun by another person"}, "end-access", bobID, "--operation", first.Operation)
 }
 
@@ -617,7 +617,7 @@ func TestCloudPeopleSaysWhyTheCloudRefuses(t *testing.T) {
 	}
 	k.did()
 	k.want(0, nil, "logout")
-	k.do(1, []string{"nobody is signed in to a Cloud", "herdsman cloud login --address"})
+	k.do(1, []string{"nobody is signed in to a Cloud", "herdsman cloud login --url"})
 	k.do(1, []string{"nobody is signed in to a Cloud"}, "end-access", bobID)
 }
 

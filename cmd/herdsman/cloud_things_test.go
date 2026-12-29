@@ -57,7 +57,7 @@ func TestACloudCommandKeepsToOneSignIn(t *testing.T) {
 					k.want(0, nil, "logout")
 					if then != "" {
 						k.google.Be(then, "example.org")
-						k.want(0, []string{then}, "login", "--address", k.cloud.Address)
+						k.want(0, []string{then}, "login", "--url", k.cloud.Address)
 					}
 				}
 				door := k.door()
