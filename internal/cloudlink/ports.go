@@ -96,15 +96,29 @@ type Note struct {
 	Over []string
 }
 
+// sound says whether a note can be one that this package wrote. An id that counts and has to
+// be ended too would end the sign-in that counts.
+func (n Note) sound() bool {
+	ids := slices.Clone(n.Over)
+	if n.Login != "" {
+		ids = append(ids, n.Login)
+	}
+	slices.Sort(ids)
+	return len(slices.Compact(slices.Clone(ids))) == len(ids) && !slices.Contains(ids, "") && (len(ids) == 0) == (n.Address == "")
+}
+
 func (n Note) same(m Note) bool {
 	return n.Computer == m.Computer && n.Address == m.Address && n.Login == m.Login && slices.Equal(n.Over, m.Over)
 }
 
 // Notes keeps the note. Read returns the zero Note when there is none. Write puts the new
-// one in the place of the old one at once, so that a crash leaves one of the two.
+// one in the place of the old one at once, so that a crash leaves one of the two. When all is
+// ready for that it looks at ctx, and after this last look it does not stop any more. It can
+// fail after the new one is there, when that may not last through a crash. Another Write
+// makes it last.
 type Notes interface {
 	Read() (Note, error)
-	Write(Note) error
+	Write(ctx context.Context, note Note) error
 }
 
 // Ports is what a Link needs.

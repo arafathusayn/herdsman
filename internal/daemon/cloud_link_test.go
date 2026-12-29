@@ -262,6 +262,47 @@ func TestTheDaemonKeepsTheWordsOfACloudOut(t *testing.T) {
 	h.private(left)
 }
 
+// A Cloud also chooses the domain that an account has to be of.
+func TestTheDomainOfACloudIsInNoMessage(t *testing.T) {
+	h := newCloudHarness(t)
+	h.cloud.Domain = "planted.example"
+	if _, err := h.login(); err == nil || strings.Contains(err.Error(), "planted") || !strings.Contains(err.Error(), "organisation") {
+		t.Error(err)
+	}
+}
+
+// Whoever leaves is heard until the new note is ready, and not after that.
+func TestTheLastLookBeforeANote(t *testing.T) {
+	notes := cloudNotes{filepath.Join(t.TempDir(), "cloud.json")}
+	first, second := cloudlink.Note{Computer: "1"}, cloudlink.Note{Computer: "2"}
+	if err := notes.Write(t.Context(), first); err != nil {
+		t.Fatal(err)
+	}
+	try := func(want cloudlink.Note, good bool) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		sync, move := fsync, rename
+		defer func() { fsync, rename = sync, move }()
+		if good {
+			rename = func(from, to string) error { cancel(); return move(from, to) }
+		} else {
+			fsync = func(f *os.File) error { cancel(); return sync(f) }
+		}
+		if err := notes.Write(ctx, second); good != (err == nil) || !good && !errors.Is(err, context.Canceled) {
+			t.Error(err)
+		}
+		if got, err := notes.Read(); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%+v, %v", got, err)
+		}
+		if files, _ := os.ReadDir(filepath.Dir(notes.path)); len(files) != 1 {
+			t.Errorf("%d files", len(files))
+		}
+	}
+	try(first, false)
+	try(second, true)
+}
+
 // Google is the only place that a person is sent to, whatever a Cloud says.
 func TestOnlyGoogleSignsPeopleInToACloud(t *testing.T) {
 	h := newCloudHarness(t)
@@ -335,7 +376,7 @@ func TestAnEmptyKeychainIsNoTroubleForTheCloudLink(t *testing.T) {
 func TestTheCloudNoteIsPrivateAndStrict(t *testing.T) {
 	notes := cloudNotes{filepath.Join(t.TempDir(), "cloud.json")}
 	want := cloudlink.Note{Computer: "c", Address: "https://cloud.example", Login: "a", Over: []string{"b"}}
-	if err := notes.Write(want); err != nil {
+	if err := notes.Write(t.Context(), want); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := notes.Read(); !reflect.DeepEqual(got, want) || err != nil {

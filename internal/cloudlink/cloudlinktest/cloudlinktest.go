@@ -7,8 +7,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -37,6 +39,8 @@ type Cloud struct {
 	forgets    string
 	code       cloud.Code
 	words      string
+	stall      string
+	stalls     string
 }
 
 // SignInSettings are what the Cloud says about its provider.
@@ -56,6 +60,27 @@ func (c *Cloud) Down(down bool) { c.mu.Lock(); c.down = down; c.mu.Unlock() }
 
 // Refuse makes the Cloud take no proof of this person.
 func (c *Cloud) Refuse(subject string) { c.mu.Lock(); c.refused = subject; c.mu.Unlock() }
+
+// The ways in which a Cloud does not answer.
+const (
+	Silent = "it takes the request and says nothing"
+	Half   = "it begins an answer and does not end it"
+	Lost   = "the packets are lost"
+)
+
+// Stall makes the Cloud not answer this method, or none with method "", for a client that has
+// it as its transport. With how "" it answers again.
+func (c *Cloud) Stall(how, method string) {
+	c.mu.Lock()
+	c.stall, c.stalls = how, method
+	c.mu.Unlock()
+}
+
+// endless is the rest of an answer that does not come.
+type endless struct{ ctx context.Context }
+
+func (e endless) Read([]byte) (int, error) { <-e.ctx.Done(); return 0, e.ctx.Err() }
+func (endless) Close() error               { return nil }
 
 // Forget makes the Cloud unable to do this method, or with "" able to do all again.
 func (c *Cloud) Forget(method string) { c.mu.Lock(); c.forgets = method; c.mu.Unlock() }
@@ -99,8 +124,26 @@ func (c *Cloud) secret() string { c.made++; return secret(c.made) }
 // RoundTrip implements http.RoundTripper.
 func (c *Cloud) RoundTrip(req *http.Request) (*http.Response, error) {
 	c.mu.Lock()
-	down := c.down
+	down, stall := c.down, c.stall
+	if c.stalls != "" && c.stalls != method(req) {
+		stall = ""
+	}
 	c.mu.Unlock()
+	switch stall {
+	case Silent:
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	case Half:
+		return &http.Response{StatusCode: http.StatusOK, ProtoMajor: 1, ProtoMinor: 1, Header: http.Header{"Content-Type": {"application/proto"}},
+			ContentLength: 100, Body: endless{req.Context()}, Request: req}, nil
+	case Lost:
+		select {
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		case <-time.After(30 * time.Second):
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}
+		}
+	}
 	if down {
 		return nil, fmt.Errorf("the Cloud is down")
 	}
@@ -110,6 +153,10 @@ func (c *Cloud) RoundTrip(req *http.Request) (*http.Response, error) {
 	w := httptest.NewRecorder()
 	c.ServeHTTP(w, req)
 	return w.Result(), req.Context().Err()
+}
+
+func method(req *http.Request) string {
+	return req.URL.Path[strings.LastIndexByte(req.URL.Path, '/')+1:]
 }
 
 type bearer struct{}
@@ -122,7 +169,7 @@ func (c *Cloud) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		rpc.WriteError(w, cloud.Failure(cloud.Unavailable, "down", nil))
 		return
 	}
-	method := req.URL.Path[strings.LastIndexByte(req.URL.Path, '/')+1:]
+	method := method(req)
 	c.calls = append(c.calls, method)
 	if c.code != "" {
 		rpc.WriteError(w, cloud.Failure(c.code, c.words, nil))

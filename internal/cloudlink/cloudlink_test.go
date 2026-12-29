@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -100,6 +102,7 @@ type chain struct {
 	calls              int
 	read, save, delete error
 	partly             bool // Save keeps it and fails all the same.
+	saved              func()
 }
 
 func (c *chain) Load(_ context.Context, name string) ([]byte, error) {
@@ -115,6 +118,9 @@ func (c *chain) Save(_ context.Context, name string, secret []byte) error {
 	c.calls++
 	if c.save == nil || c.partly {
 		c.items[name] = bytes.Clone(secret)
+	}
+	if c.saved != nil {
+		c.saved()
 	}
 	return c.save
 }
@@ -134,13 +140,23 @@ type paper struct {
 	note          Note
 	reads, writes int
 	fault         error
+	partly        bool // Write puts it there and fails all the same.
 }
 
-func (p *paper) Read() (Note, error) { p.reads++; return p.note, p.fault }
+func (p *paper) Read() (Note, error) {
+	p.reads++
+	if p.partly {
+		return p.note, nil
+	}
+	return p.note, p.fault
+}
 
-func (p *paper) Write(note Note) error {
+func (p *paper) Write(ctx context.Context, note Note) error {
 	p.writes++
-	if p.fault == nil {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if p.fault == nil || p.partly {
 		p.note = note
 	}
 	return p.fault
@@ -181,11 +197,18 @@ func in(t *testing.T, test func(*world)) {
 	})
 }
 
+// network leads to the Cloud that the world has at the moment.
+type network struct{ w *world }
+
+func (n network) RoundTrip(req *http.Request) (*http.Response, error) {
+	return n.w.cloud.RoundTrip(req)
+}
+
 func (w *world) restart() {
 	if w.Link != nil {
 		w.Close()
 	}
-	w.Link = New(Ports{Prover: w.google, Vault: w.chain, Notes: w.paper, Issuer: issuer, Now: w.now, Base: w.cloud,
+	w.Link = New(Ports{Prover: w.google, Vault: w.chain, Notes: w.paper, Issuer: issuer, Now: w.now, Base: network{w},
 		Log: func(format string, args ...any) {
 			w.logMu.Lock()
 			defer w.logMu.Unlock()
@@ -220,7 +243,9 @@ func (w *world) login(person string) (Finished, error) {
 	if began.Address != here || began.Open != "https://id.example/authorize" {
 		w.Fatalf("%+v", began)
 	}
-	return w.Finish(w.Context(), began.Attempt, "")
+	got, err := w.Finish(w.Context(), began.Attempt, "")
+	synctest.Wait() // The end of what is over comes by itself.
+	return got, err
 }
 
 func (w *world) mustLogin(person string) {
@@ -738,6 +763,8 @@ func TestACloudSendsNobodyElsewhere(t *testing.T) {
 	}{
 		"another provider": {change: func(c *cloudlinktest.Cloud) { c.Issuer = "https://evil.example" }},
 		"no organisation":  {change: func(c *cloudlinktest.Cloud) { c.Domain = "" }},
+		"a strange domain": {change: func(c *cloudlinktest.Cloud) { c.Domain = "PLANTED text.example" }},
+		"a domain alone":   {change: func(c *cloudlinktest.Cloud) { c.Domain = "PLANTED" }},
 		"another client":   {client: "mine"},
 		"another address":  {change: func(c *cloudlinktest.Cloud) { c.Address = "https://moved.example" }, address: "https://moved.example/"},
 		"plain HTTP":       {address: "http://cloud.example"},
@@ -751,7 +778,7 @@ func TestACloudSendsNobodyElsewhere(t *testing.T) {
 				if name != "another address" && c.address != "" {
 					address = c.address
 				}
-				if _, err := w.Begin(w.Context(), address, c.client); err == nil || w.google.proves != 0 {
+				if _, err := w.Begin(w.Context(), address, c.client); err == nil || strings.Contains(err.Error(), "PLANTED") || w.google.proves != 0 {
 					t.Errorf("%v, %d at the provider", err, w.google.proves)
 				}
 			})
@@ -981,18 +1008,7 @@ func TestAnotherCloudAfterTheEnd(t *testing.T) {
 	in(t, func(w *world) {
 		w.mustLogin("ann@example.org")
 		time.Sleep(25 * time.Hour)
-		const there = "https://other.example"
-		first := w.cloud
-		w.cloud = &cloudlinktest.Cloud{Address: there, Now: time.Now, SignInSettings: first.SignInSettings}
-		w.restart() // Nothing of the first Cloud is reached any more.
-		began, err := w.Begin(w.Context(), there, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got, err := w.Finish(w.Context(), began.Attempt, ""); err != nil || got.Who.Address != there {
-			t.Fatal(got, err)
-		}
-		w.settled(1)
+		w.moves()
 		if w.paper.note.Address != there || w.chain.items["cloud/"+there+"/"+w.paper.note.Login] == nil {
 			t.Errorf("the note is %+v", w.paper.note)
 		}
@@ -1014,6 +1030,192 @@ func TestNobodyGetsATurnAfterGivingUp(t *testing.T) {
 			t.Fatal(err, len(turn))
 		}
 	}
+}
+
+const there = "https://other.example"
+
+// moves signs in at another Cloud.
+func (w *world) moves() {
+	w.Helper()
+	w.cloud = &cloudlinktest.Cloud{Address: there, Now: time.Now, SignInSettings: w.cloud.SignInSettings}
+	began, err := w.Begin(w.Context(), there, "")
+	if err != nil {
+		w.Fatal(err)
+	}
+	if got, err := w.Finish(w.Context(), began.Attempt, ""); err != nil || got.Who.Address != there {
+		w.Fatal(got, err)
+	}
+	w.settled(1)
+}
+
+// A Cloud that does not answer takes the time of whoever waits for it, but nothing else.
+func TestACloudThatStallsHoldsNothingUp(t *testing.T) {
+	for _, how := range []string{cloudlinktest.Silent, cloudlinktest.Half, cloudlinktest.Lost} {
+		offline := func(w *world) {
+			w.Helper()
+			w.mustLogin("ann@example.org")
+			w.cloud.Stall(how, "")
+			start := time.Now()
+			left, err := w.Logout(w.Context())
+			if err != nil || left.Unfinished == nil || left.StillKept || time.Since(start) > 20*time.Second {
+				w.Fatalf("%+v, %v after %v", left, err, time.Since(start))
+			}
+			for _, raw := range w.chain.items {
+				if bytes.Contains(raw, []byte("google-refresh")) || bytes.Contains(raw, []byte("access_token")) {
+					w.Errorf("the keychain still has %s", raw)
+				}
+			}
+		}
+		t.Run(how, func(t *testing.T) {
+			in(t, func(w *world) {
+				offline(w)
+				w.pass(23 * time.Hour)
+				if len(w.paper.note.Over) != 1 {
+					t.Error("it was given up before the session ended")
+				}
+				w.pass(2 * time.Hour)
+				w.settled(0)
+			})
+		})
+		t.Run(how+", and the computer sleeps", func(t *testing.T) {
+			in(t, func(w *world) {
+				offline(w)
+				time.Sleep(25 * time.Hour)
+				w.moves()
+			})
+		})
+		t.Run(how+", and the session ended", func(t *testing.T) {
+			in(t, func(w *world) {
+				w.mustLogin("ann@example.org")
+				w.cloud.Stall(how, "")
+				time.Sleep(25 * time.Hour)
+				w.moves()
+			})
+		})
+		t.Run(how+", beside a later sign-in", func(t *testing.T) {
+			in(t, func(w *world) {
+				w.mustLogin("ann@example.org")
+				w.cloud.Stall(how, "SignOut")
+				for range 4 {
+					w.mustLogin("ann@example.org")
+				}
+				if n := len(w.paper.note.Over); n != 4 {
+					t.Fatalf("%d are to be ended", n)
+				}
+				w.pass(30 * time.Hour)
+				w.who(SignedIn, "ann@example.org")
+				w.settled(1)
+				if w.google.renews < 2 {
+					t.Errorf("%d renewals", w.google.renews)
+				}
+			})
+		})
+	}
+}
+
+// Without a clock of its own, because it is about two that run at the same moment.
+func TestASignOutMissesNoSignInThatBegins(t *testing.T) {
+	missed := 0
+	for range 20000 {
+		w := &world{T: t, google: &google{away: true}, chain: &chain{items: map[string][]byte{}}, paper: &paper{note: Note{Computer: "c", Address: here, Over: []string{"x"}}}}
+		w.cloud = &cloudlinktest.Cloud{Address: here, Now: time.Now}
+		w.restart()
+		asked := w.supersede()
+		lg, err := w.login0(here)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var both sync.WaitGroup
+		both.Go(func() {
+			_, _ = w.start(lg, Provider{Issuer: issuer, ClientID: "client", Domain: "example.org"}, "challenge", asked)
+		})
+		both.Go(func() { runtime.Gosched(); _, _ = w.Logout(t.Context()) })
+		both.Wait()
+		if w.attempt != nil {
+			missed++
+		}
+		w.Close()
+	}
+	if missed > 0 {
+		t.Errorf("%d sign-ins were still under way after a sign-out", missed)
+	}
+}
+
+func (w *world) login0(address string) (*login, error) { return w.Link.login(address, "id") }
+
+// Somebody put an old note back. It names the item that a sign-out left.
+func TestAnOldNoteSignsNobodyIn(t *testing.T) {
+	in(t, func(w *world) {
+		w.mustLogin("ann@example.org")
+		old := w.paper.note
+		w.cloud.Down(true)
+		if _, err := w.Logout(w.Context()); err != nil {
+			t.Fatal(err)
+		}
+		w.paper.note = old
+		w.restart()
+		if got := w.who(SignedOut, ""); got.Doubt == nil {
+			t.Error("nothing says that the sign-out is not finished")
+		}
+		if w.paper.note.Login != "" || len(w.paper.note.Over) != 1 {
+			t.Errorf("the note is %+v", w.paper.note)
+		}
+		w.cloud.Down(false)
+		w.pass(20 * time.Minute)
+		w.open()
+		w.settled(0)
+	})
+}
+
+func TestANoteThatContradictsItselfDoesNothing(t *testing.T) {
+	for name, change := range map[string]func(*Note){
+		"to be ended and counts": func(n *Note) { n.Over = []string{n.Login} },
+		"to be ended twice":      func(n *Note) { n.Over = []string{"x", "x"} },
+		"no Cloud":               func(n *Note) { n.Address = "" },
+		"no id":                  func(n *Note) { n.Over = []string{""} },
+		"nothing at a Cloud":     func(n *Note) { n.Login = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			in(t, func(w *world) {
+				w.mustLogin("ann@example.org")
+				change(&w.paper.note)
+				w.restart()
+				calls := w.chain.calls
+				if _, err := w.WhoAmI(w.Context()); err == nil || !strings.Contains(err.Error(), "contradicts itself") {
+					t.Error(err)
+				}
+				w.pass(10 * time.Minute)
+				if w.chain.calls != calls {
+					t.Error("the keychain was asked")
+				}
+				w.open("ann@example.org")
+			})
+		})
+	}
+}
+
+// The new note is there, but a crash can still bring the old one back. So nothing is begun
+// or ended that would then be wrong.
+func TestANoteThatMayNotLast(t *testing.T) {
+	in(t, func(w *world) {
+		w.mustLogin("ann@example.org")
+		w.paper.fault, w.paper.partly = errFault, true
+		calls := len(w.cloud.Calls())
+		if _, err := w.login("ann@example.org"); !errors.Is(err, errFault) || slices.Contains(w.cloud.Calls()[calls:], "Exchange") {
+			t.Fatalf("%v, %q", err, w.cloud.Calls()[calls:])
+		}
+		w.paper.fault = nil
+		w.pass(20 * time.Minute)
+		w.settled(1)
+
+		w.chain.saved = func() { w.paper.fault = errFault }
+		w.mustLogin("ann@example.org")
+		w.open("ann@example.org", "ann@example.org")
+		w.chain.saved, w.paper.fault = nil, nil
+		w.pass(20 * time.Minute)
+		w.open("ann@example.org")
+		w.settled(1)
+	})
 }
 
 func TestSecretsAreNotPrinted(t *testing.T) {

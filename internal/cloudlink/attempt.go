@@ -31,11 +31,22 @@ type attempt struct {
 // supersede ends the sign-in that is under way, because the person asks for something else
 // now. One that has not come to start yet does not begin any more.
 func (l *Link) supersede() (asked uint64) {
-	l.drop(nil)
 	l.mu.Lock()
-	defer l.mu.Unlock()
+	asked, stop := l.detach()
+	l.mu.Unlock()
+	stop()
+	return asked
+}
+
+// detach is supersede for a caller who has l.mu, and who calls stop without it.
+func (l *Link) detach() (asked uint64, stop func()) {
+	stop = func() {}
+	if l.attempt != nil {
+		stop = l.attempt.cancel
+	}
+	l.attempt = nil
 	l.asked++
-	return l.asked
+	return l.asked, stop
 }
 
 // start sends the person to the provider. asked is from supersede.
@@ -69,17 +80,16 @@ func (l *Link) find(id string) *attempt {
 	return nil
 }
 
-// drop ends a sign-in, or with nil the one that is under way.
+// drop ends a sign-in, unless it is not the one under way any more.
 func (l *Link) drop(a *attempt) {
 	l.mu.Lock()
-	now := l.attempt
-	there := now != nil && (a == nil || a == now)
+	there := l.attempt == a
 	if there {
 		l.attempt = nil
 	}
 	l.mu.Unlock()
 	if there {
-		now.cancel()
+		a.cancel()
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -61,8 +62,8 @@ type stage struct {
 
 type personKey struct{}
 
-// at is a point. held says that a lock of the link is held, so waiting there is the same as
-// waiting before it.
+// at is a point. held says that a lock of the link is held, and that nobody who waits for it
+// lets the clock of the test go on.
 func (w *wire) at(ctx context.Context, point string, held bool) error {
 	w.mu.Lock()
 	dead := w.dead
@@ -88,10 +89,14 @@ func (w *wire) at(ctx context.Context, point string, held bool) error {
 		return errDead
 	case s.mode == "fails":
 		return errFault
-	case held:
-		return nil
 	}
 	s.reached <- struct{}{}
+	if held {
+		for range 1000 {
+			runtime.Gosched() // The others come as far as they can.
+		}
+		return nil
+	}
 	select {
 	case <-s.release:
 		return nil
@@ -115,8 +120,8 @@ func (w *wire) Delete(ctx context.Context, name string) error {
 	return w.around(ctx, "keychain delete", false, func() error { return w.s.chain.Delete(ctx, name) })
 }
 
-func (w *wire) Write(note Note) error {
-	return w.around(context.Background(), "note", true, func() error { return w.s.paper.Write(note) })
+func (w *wire) Write(ctx context.Context, note Note) error {
+	return w.around(context.Background(), "note", true, func() error { return w.s.paper.Write(ctx, note) })
 }
 
 func (w *wire) Read() (Note, error) {
@@ -278,9 +283,22 @@ func setting(t *testing.T, name, first string) *stage {
 			s.fatal("the sign-in of before: %v", got.err)
 		}
 	}
+	synctest.Wait()
 	firsts[first].since(s)
+	synctest.Wait()
 	s.points = nil
 	return s
+}
+
+// is sees that the stop is where it was meant to be.
+func (s *stage) is(point string) {
+	s.Helper()
+	s.mu.Lock()
+	at := s.points[s.target]
+	s.mu.Unlock()
+	if at != point {
+		s.fatal("this is %s", at)
+	}
 }
 
 // check says what has to be true after everything: who may be signed in, and that this is
@@ -381,6 +399,7 @@ func TestEveryOperationBesideEveryOther(t *testing.T) {
 				if allowed := first != "a sign-in that is not allowed"; allowed != (got.err == nil) {
 					s.fatal("%v", got.err)
 				}
+				synctest.Wait() // What comes after a sign-in has points too.
 				points = slices.Clone(s.points)
 				s.check([]string{f.op.result(f.before, got)}, false)
 				s.link.Close()
@@ -389,7 +408,7 @@ func TestEveryOperationBesideEveryOther(t *testing.T) {
 				t.Fatalf("points %q", points)
 			}
 			t.Logf("%d points: %s", len(points), strings.Join(points, ", "))
-			// Up to this point, others stop a sign-in.
+			// Up to this point, others stop a sign-in. It is the last write of the note.
 			commit := slices.Index(points, "after keychain save") + 1
 			for target, point := range points {
 				// Two things cannot be repaired. Both are about tokens that nobody has kept: the
@@ -402,7 +421,8 @@ func TestEveryOperationBesideEveryOther(t *testing.T) {
 				spent := point == "after Renew" || point == "after Extend"
 				for second, op := range seconds {
 					for mode, long := range map[string]time.Duration{"waits": 5 * time.Second, "hangs": 3 * time.Minute} {
-						if strings.HasSuffix(point, "note") {
+						note := strings.HasSuffix(point, "note")
+						if note && mode == "hangs" {
 							continue
 						}
 						synctest.Test(t, func(t *testing.T) {
@@ -414,6 +434,7 @@ func TestEveryOperationBesideEveryOther(t *testing.T) {
 							link := s.link
 							go func() { one <- f.op.run(ctx, s, link) }()
 							<-s.reached
+							s.is(point)
 							go func() {
 								switch second {
 								case "the daemon stops":
@@ -424,20 +445,27 @@ func TestEveryOperationBesideEveryOther(t *testing.T) {
 								}
 								two <- op.run(t.Context(), s, link)
 							}()
-							time.Sleep(long)
+							if !note {
+								time.Sleep(long)
+							}
 							close(s.release)
 							got, other := <-one, <-two
 							if second == "the daemon stops" {
 								s.start()
 							}
-							if begins && target < commit && slices.Contains([]string{"Ann signs in", "Bob signs in", "a sign-out", "the daemon stops", "the caller goes away"}, second) && got.err == nil {
+							if begins && !note && target < commit && slices.Contains([]string{"Ann signs in", "Bob signs in", "a sign-out", "the daemon stops", "the caller goes away"}, second) && got.err == nil {
 								s.fatal("it was not stopped")
+							}
+							// Whoever leaves at the last write of the note is heard before that, and not after.
+							if leaves := second == "the daemon stops" || second == "the caller goes away"; begins && leaves && note && target >= commit && target <= commit+1 && first != "a sign-in that is not allowed" && (got.err == nil) != (target > commit) {
+								s.fatal("the answer is %v", got.err)
 							}
 							if first == "a question" && second == "a sign-out" && got.who.State == SignedIn {
 								s.fatal("after the sign-out the answer is %+v", got.who)
 							}
-							// What is asked for the person stops, so the sign-out need not wait for it.
-							if (first == "a question" || first == "another day") && other.left.Unfinished != nil {
+							// What is asked for the person stops, so the sign-out need not wait for it. Only a
+							// change of the tokens goes on for a while.
+							if (first == "a question" || first == "another day") && (mode == "waits" || point == "renewal at the provider") && other.left.Unfinished != nil {
 								s.fatal("the sign-out is not finished: %v", other.left.Unfinished)
 							}
 							for _, who := range []Who{got.who, other.who} {
@@ -457,6 +485,7 @@ func TestEveryOperationBesideEveryOther(t *testing.T) {
 							s.target, s.mode = target, mode
 							got := f.op.run(t.Context(), s, s.link)
 							<-s.reached
+							s.is(point)
 							may := []string{f.op.result(f.before, got)}
 							if mode == "dies" {
 								// Nobody got an answer, so both are right.

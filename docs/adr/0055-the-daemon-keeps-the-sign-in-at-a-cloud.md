@@ -20,11 +20,13 @@ A sign-in changes three places that can each fail or stand still: the Cloud, the
 
 1. A new sign-in is written among those to be ended before the Cloud makes a session for it.
 2. The session goes to the keychain and is read back.
-3. The note names it as the one that counts, and puts the one of before among those to be ended. From this moment on it counts.
+3. The note names it as the one that counts, and puts the one of before among those to be ended. The daemon looks a last time whether the person still wants it when the new file is ready, directly before it takes the place of the old one. From this look on it counts.
 
 A sign-out is the third step the other way round. So it is done here at once, whatever else is under way, and it is about whoever was signed in when it was asked for. The id of the sign-in that counts is also what an answer of `whoami` is compared with before it is given.
 
-**One way to end a sign-in.** The Cloud is told, the item is deleted, and then the id leaves the note. That is so after a sign-out, after a later sign-in, and after a sign-in that failed, was stopped or was cut off by the end of the daemon. The next daemon goes on with it. While the Cloud cannot be told, the item keeps the renewal token, its end and whose it was, and nothing else. It is given up when the session has ended by itself, after 24 hours at most.
+**One way to end a sign-in.** The Cloud is told, the item is deleted, and then the id leaves the note. That is so after a sign-out, after a later sign-in, and after a sign-in that failed, was stopped or was cut off by the end of the daemon. The next daemon goes on with it. While the Cloud cannot be told, the item keeps the renewal token, its end and whose it was, and nothing else. The Cloud ends the session by itself, 24 hours after its last proof at the latest. After that it is not asked any more, and the item goes when the daemon next cleans up. A Cloud that does not answer has 15 seconds for each try, and what is done here does not wait for it.
+
+An item that a sign-out has reduced only ever ends its session. When an old note is put back and names it as the one that counts, nobody is signed in.
 
 **One Cloud and one person at a time.** Only the same person at the same Cloud can sign in over a sign-in, or before a sign-out is finished. Everybody else is refused until after `herdsman cloud logout`.
 
@@ -50,9 +52,13 @@ A sign-out is the third step the other way round. So it is done here at once, wh
 
 A sign-in needs the daemon to run and a keychain that works.
 
-Two things cannot be repaired. Both need a daemon that ends, a connection that breaks or a keychain that hangs at one moment, between the Cloud's work and the write to the keychain. When that was a new session, it stays open at the Cloud for up to 24 hours, and nobody has its tokens. When the tokens of a session were changed, the person has to sign in again.
+Some things cannot be repaired. Two of them need a daemon that ends, a connection that breaks or a keychain that hangs at one moment, between the Cloud's work and the write to the keychain. When that was a new session, it stays open at the Cloud for up to 24 hours, and nobody has its tokens. When the tokens of a session were changed, the person has to sign in again.
 
-When somebody signs out at a Cloud that does not come back, a sign-in at another Cloud has to wait for up to 24 hours.
+A clock of this computer that runs ahead makes a session look ended here that the Cloud still has. The item is then deleted, and somebody else can sign in. Nobody has the tokens any more, and the Cloud ends the session after 24 hours at most.
+
+When somebody deletes the note, its random names are lost with it. Nobody is signed in then. Items can stay in the keychain that no herdsman uses any more, and the Cloud ends their sessions by itself.
+
+When somebody signs out at a Cloud that does not come back, a sign-in at another Cloud has to wait until the session has ended by itself, for up to 24 hours.
 
 `herdsman auth logout` tells Google, so it also ends the daemon's way to new proofs for a Cloud when both use one client. The session then goes on to its end.
 

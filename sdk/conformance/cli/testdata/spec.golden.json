@@ -585,18 +585,18 @@
         },
         {
           "name": "logout",
-          "help": "usage: herdsman cloud logout\n\nDeletes the sign-in at the Cloud (beta) from this computer and tells the Cloud.\nIf the Cloud cannot be reached, the daemon tries that again until the session\nhas ended by itself, 24 hours after Google last vouched for you. The sign-in\nfor usage reports is another one and stays; see herdsman auth.\n\nexit codes:\n  0  signed out here, or nobody was signed in\n  1  it did not work; the message says why\n  2  bad usage\n",
+          "help": "usage: herdsman cloud logout\n\nDeletes the sign-in at the Cloud (beta) from this computer and tells the Cloud.\nIf the Cloud cannot be reached, the daemon tries that again. The Cloud ends the\nsession by itself 24 hours after Google last vouched for you. What is needed to\ntell it stays in the keychain until the daemon has cleaned up after that. The\nsign-in for usage reports is another one and stays; see herdsman auth.\n\nexit codes:\n  0  signed out here, or nobody was signed in. The Cloud may still have to be\n     told; the message says so\n  1  it did not work, or the keychain can still have the whole sign-in, although\n     it is not used any more; the message says which\n  2  bad usage\n",
           "usage": [
             "herdsman cloud logout"
           ],
           "exitCodes": [
             {
               "code": "0",
-              "meaning": "signed out here, or nobody was signed in"
+              "meaning": "signed out here, or nobody was signed in. The Cloud may still have to be told; the message says so"
             },
             {
               "code": "1",
-              "meaning": "it did not work; the message says why"
+              "meaning": "it did not work, or the keychain can still have the whole sign-in, although it is not used any more; the message says which"
             },
             {
               "code": "2",

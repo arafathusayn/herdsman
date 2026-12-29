@@ -132,12 +132,14 @@ export const CloudLinkService = {
     /**
      * FinishLogin waits until the person has signed in, and then signs them in at the Cloud.
      *
-     * The sign-in counts from one moment on: when the new session is in the keychain, was
-     * read back from there, and the daemon has written down that it is the one that counts.
-     * Before that, whoever was signed in still is, and the sign-in stops when the caller goes
-     * away, and at a CancelLogin, a Logout or another BeginLogin. The daemon then ends what
-     * the Cloud has of it. After that moment it stays, also when the caller does not get the
-     * answer. WhoAmI tells which it was.
+     * The sign-in counts from one moment on. By then the new session is in the keychain and
+     * was read back from there, and a new version of the daemon's note, which says that this
+     * one counts, is ready beside the old one. The daemon looks a last time whether the caller
+     * is still there and nothing else came, and puts the new note in the place of the old one.
+     * Before that last look, whoever was signed in still is, and the sign-in stops when the
+     * caller goes away, and at a CancelLogin, a Logout or another BeginLogin. The daemon then
+     * ends what the Cloud has of it. After that look it stays, also when the caller does not
+     * get the answer. WhoAmI tells which it was.
      *
      * Only the same person can sign in over a sign-in, or before an earlier sign-out is
      * finished, and only at the same Cloud. Everybody else is refused until after a Logout.
@@ -163,8 +165,9 @@ export const CloudLinkService = {
     /**
      * Logout signs out whoever is signed in when it is called, deletes the session on this
      * computer and tells the Cloud. It succeeds when nobody is signed in. When the Cloud
-     * cannot be told, the keychain keeps what is needed for that and nothing else, until it is
-     * done or until the session has ended by itself.
+     * cannot be told, the keychain keeps what is needed for that and nothing else. The daemon
+     * tries again until it is done or the session has ended by itself, and deletes the rest
+     * when it cleans up after that.
      */
     logout: {
       path: "/rpc/herdsman.daemon.v1beta1.CloudLinkService/Logout",

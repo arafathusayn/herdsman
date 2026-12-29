@@ -102,6 +102,9 @@ func (s *slot) peek() (session cloud.Session, who account, known bool) {
 
 // read gives what is kept, and the zero Session for nobody.
 func (s *slot) read(ctx context.Context) (cloud.Session, account, error) {
+	if session, who, known := s.peek(); known {
+		return session, who, nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, patience)
 	defer cancel()
 	if err := s.io.take(ctx); err != nil {
@@ -131,7 +134,17 @@ func (s *slot) read(ctx context.Context) (cloud.Session, account, error) {
 // Load implements cloud.Credentials.
 func (s *slot) Load(ctx context.Context) (cloud.Session, error) {
 	session, _, err := s.read(ctx)
+	if s.reduced() {
+		return cloud.Session{}, err
+	}
 	return session, err
+}
+
+// reduced says that this is what a sign-out left, although no sign-out is under way.
+func (s *slot) reduced() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.leaving && s.session != (cloud.Session{}) && s.isBare()
 }
 
 // Save implements cloud.Credentials. The tokens of before are used up, so the new ones
@@ -144,7 +157,9 @@ func (s *slot) Save(ctx context.Context, session cloud.Session) error {
 		return nil // It goes when the Cloud was told, and not before.
 	}
 	return s.change(ctx, func() bool {
-		s.session = session
+		if s.session = session; leaving {
+			s.reduce() // A renewal that was under way.
+		}
 		if session == (cloud.Session{}) {
 			s.account = account{}
 		}
@@ -184,10 +199,14 @@ func (s *slot) bare(ctx context.Context) error {
 		if s.session == (cloud.Session{}) || s.isBare() {
 			return false
 		}
-		s.session = cloud.Session{Address: s.session.Address, RenewalToken: s.session.RenewalToken, Ends: s.session.Ends}
-		s.account = account{provider: Provider{Issuer: s.account.provider.Issuer}, subject: s.account.subject}
+		s.reduce()
 		return true
 	})
+}
+
+func (s *slot) reduce() {
+	s.session = cloud.Session{Address: s.session.Address, RenewalToken: s.session.RenewalToken, Ends: s.session.Ends}
+	s.account = account{provider: Provider{Issuer: s.account.provider.Issuer}, subject: s.account.subject}
 }
 
 func (s *slot) isBare() bool { return s.session.AccessToken == "" && s.account.grant == (Grant{}) }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/cloudlink"
@@ -58,7 +59,8 @@ func (p cloudProver) at(at cloudlink.Provider, nonce string) *oidc.Provider {
 
 // Prove implements cloudlink.Prover.
 func (p cloudProver) Prove(ctx context.Context, at cloudlink.Provider, nonce string, with cloudlink.Dialog) (cloudlink.Proof, error) {
-	return proofOf(p.at(at, nonce).SignIn(ctx, with))
+	got, err := p.at(at, nonce).SignIn(ctx, with)
+	return proofOf(at, got, err)
 }
 
 // Renew implements cloudlink.Prover.
@@ -66,10 +68,15 @@ func (p cloudProver) Renew(ctx context.Context, at cloudlink.Provider, g cloudli
 	if g.Renewal == "" {
 		return cloudlink.Proof{}, cloudlink.ErrProofEnded
 	}
-	return proofOf(p.at(at, "").Refresh(ctx, identity.Grant{Refresh: g.Renewal, Nonce: g.Nonce, ClientSecret: g.ClientSecret}))
+	got, err := p.at(at, "").Refresh(ctx, identity.Grant{Refresh: g.Renewal, Nonce: g.Nonce, ClientSecret: g.ClientSecret})
+	return proofOf(at, got, err)
 }
 
-func proofOf(got identity.Tokens, err error) (cloudlink.Proof, error) {
+func proofOf(at cloudlink.Provider, got identity.Tokens, err error) (cloudlink.Proof, error) {
+	// The Cloud chose the domain, and what a Cloud writes goes into no message.
+	if err != nil && strings.Contains(err.Error(), at.Domain) {
+		err = errors.New("this account is not of the organisation that the Cloud is for")
+	}
 	if errors.Is(err, identity.ErrEnded) {
 		err = cloudlink.ErrProofEnded
 	}
@@ -125,12 +132,12 @@ func (n cloudNotes) Read() (cloudlink.Note, error) {
 }
 
 // Write implements cloudlink.Notes.
-func (n cloudNotes) Write(note cloudlink.Note) error {
+func (n cloudNotes) Write(ctx context.Context, note cloudlink.Note) error {
 	raw, err := json.Marshal(cloudNote{Version: cloudNoteVersion, Computer: note.Computer, Address: note.Address, Login: note.Login, Over: note.Over})
 	if err != nil {
 		return err
 	}
-	return writeDurable(n.path, append(raw, '\n'), 0o600)
+	return writeDurableUnless(ctx.Err, n.path, append(raw, '\n'), 0o600)
 }
 
 type cloudLinkRPC struct{ d *Daemon }
