@@ -165,10 +165,11 @@ func TestAStoppedUsageChangesNothing(t *testing.T) {
 		before, do func(*Store) error
 		steps      int
 	}{
-		"work":      {nil, func(s *Store) error { return accept(s, hours(12), workOf("a", time.Hour, 5), workOf("b", 0, 1)) }, 15},
-		"more work": {func(s *Store) error { return accept(s, hours(12), workOf("a", time.Hour, 5)) }, func(s *Store) error { return accept(s, hours(13), workOf("a", 2*time.Hour, 9)) }, 12},
-		"a run":     {nil, func(s *Store) error { _, err := startAt(s, "2", hours(13)); return err }, 8},
-		"reports":   {nil, func(s *Store) error { return keep(s, reportOfTokens(hours(9), 5), reportOfLimit(hours(9))) }, 12},
+		"work":                            {nil, func(s *Store) error { return accept(s, hours(12), workOf("a", time.Hour, 5), workOf("b", 0, 1)) }, 15},
+		"more work":                       {func(s *Store) error { return accept(s, hours(12), workOf("a", time.Hour, 5)) }, func(s *Store) error { return accept(s, hours(13), workOf("a", 2*time.Hour, 9)) }, 12},
+		"a run":                           {nil, func(s *Store) error { _, err := startAt(s, "2", hours(13)); return err }, 8},
+		"a run behind one without a date": {func(s *Store) error { _, err := startAt(s, "2", hours(13)); return err }, func(s *Store) error { _, err := startAt(s, "3", hours(14)); return err }, 9},
+		"reports":                         {nil, func(s *Store) error { return keep(s, reportOfTokens(hours(9), 5), reportOfLimit(hours(9))) }, 12},
 		"another day of a report": {func(s *Store) error { return keep(s, reportOfLimit(hours(9))) },
 			func(s *Store) error { return keep(s, reportOfLimit(hours(33))) }, 8},
 	} {
@@ -434,6 +435,57 @@ func TestAFullStoreStillStartsAfterABoot(t *testing.T) {
 	}
 }
 
+// A computer without a name for its boot begins a run at each start, and a server that
+// crashes starts all the time. Meanwhile no date is written.
+func TestRestartsLeaveTheReserveToARemoval(t *testing.T) {
+	u := newUsageSite(t)
+	members(t, u.s)
+	must(t, u.s.Close())
+	o := options(t)
+	o.Limit = 3 * smallestReserve
+	u.s = openAt(t, u.path, o)
+	fill(t, u.s)
+	now := hours(8)
+	start := func(n int) *usage.Projects {
+		t.Helper()
+		// As long as a name can be.
+		p, err := usage.StartProjects(t.Context(), u.s.Usage(), clockIs(now), usage.ClockReading{Wall: now}, fmt.Sprintf("%0256d", n))
+		if err != nil {
+			t.Fatalf("start %d: %v", n, err)
+		}
+		return p
+	}
+	start(0)
+	// Other removals have used most of the reserve.
+	used, err := u.s.pragma("page_count")
+	must(t, err)
+	const left = 60 // pages
+	must(t, u.s.write(t.Context(), true, func(tx changeTx) error {
+		_, err := tx.c.Exec("INSERT INTO fact(person, model) VALUES ('ada', hex(zeroblob(?)))", (o.Limit/pageSize-used-left)*(pageSize-4)/2)
+		return err
+	}))
+	pages, err := u.s.pragma("page_count")
+	must(t, err)
+	if free := o.Limit/pageSize - pages; free < left/2 || free > left {
+		t.Fatalf("%d pages are left, so this shows nothing", free)
+	}
+	for n := 1; n <= 600; n++ {
+		now = now.Add(time.Minute)
+		if got, err := start(n).Sample(t.Context()); err != nil || !got.Server.Equal(now) {
+			t.Fatalf("start %d: %+v, %v", n, got, err)
+		}
+	}
+	rows := int64(0)
+	must(t, u.s.w.Query("SELECT count(*) FROM clock_run", nil, func(r sqlitefile.Row) error { rows = r.Int64(0); return nil }))
+	if after, err := u.s.pragma("page_count"); err != nil || rows > 3 || after > pages+2 {
+		t.Errorf("600 starts leave %d runs, and %d pages where there were %d (%v)", rows, after, pages, err)
+	}
+	do(t, u.s, "person.remove", usagetest.Monday.UnixMilli()/day+1, "person", "ada", "issuer", "i", "subject", "s")
+	if got := who(t, u.s, time.Time{}); got != "bob1" {
+		t.Errorf("after the removal there are: %s", got)
+	}
+}
+
 // The disk is full while a run begins, so the reserve is given up and the change is made
 // again. It must not bring work into that room.
 func TestAGivenUpReserveIsNotForWork(t *testing.T) {
@@ -660,7 +712,7 @@ func TestEveryQuestionAboutUsageHasAnIndex(t *testing.T) {
 		"qReportByID": qReportByID, "qReportsByDay": qReportsByDay, "qReportsOf": qReportsOf, "qNumberOfReport": qNumberOfReport,
 		"qSaveReport": qSaveReport, "qForgetSeen": qForgetSeen, "qSaveSeen": qSaveSeen, "qEntryOf": qEntryOf,
 		"qEntriesByDay": qEntriesByDay, "qEntriesByPerson": qEntriesByPerson, "qEntriesByProject": qEntriesByProject, "qEntriesByBoth": qEntriesByBoth, "qSaveEntry": qSaveEntry,
-		"qInterval": qInterval, "qLatest": qLatest, "qSetLatest": qSetLatest, "qClock": qClock, "qRun": qRun, "qEndRun": qEndRun,
+		"qInterval": qInterval, "qLatest": qLatest, "qSetLatest": qSetLatest, "qClock": qClock, "qRun": qRun, "qEndRun": qEndRun, "qDropRun": qDropRun,
 		"qForgetRuns": qForgetRuns, "qBeginRun": qBeginRun,
 	}
 	source, err := os.ReadFile("usage.go")

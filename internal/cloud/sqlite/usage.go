@@ -82,10 +82,12 @@ const (
 
 	qInterval = `SELECT from_at, to_at FROM link WHERE kind = ? AND src = ? AND dst = ? AND generation = ?`
 
-	qLatest     = `SELECT latest_at FROM installation WHERE one = 1`
-	qSetLatest  = `UPDATE installation SET latest_at = ?1 WHERE one = 1 AND latest_at < ?1`
-	qClock      = `SELECT end_at FROM clock_run WHERE name = ?`
-	qRun        = `SELECT name, boot, wall_at, elapsed_ms FROM clock_run WHERE end_at IS NULL`
+	qLatest    = `SELECT latest_at FROM installation WHERE one = 1`
+	qSetLatest = `UPDATE installation SET latest_at = ?1 WHERE one = 1 AND latest_at < ?1`
+	qClock     = `SELECT end_at FROM clock_run WHERE name = ?`
+	qRun       = `SELECT name, boot, wall_at, elapsed_ms FROM clock_run WHERE end_at IS NULL`
+	// The last run ended at the latest date too, so no date was written in this one.
+	qDropRun    = `DELETE FROM clock_run WHERE end_at IS NULL AND EXISTS (SELECT 1 FROM clock_run WHERE end_at = (SELECT latest_at FROM installation WHERE one = 1))`
 	qEndRun     = `UPDATE clock_run SET end_at = (SELECT latest_at FROM installation WHERE one = 1) WHERE end_at IS NULL`
 	qForgetRuns = `DELETE FROM clock_run WHERE end_at < (SELECT latest_at FROM installation WHERE one = 1) - ?`
 	qBeginRun   = `INSERT INTO clock_run(name, boot, wall_at, elapsed_ms) VALUES (?, ?, ?, ?)`
@@ -412,9 +414,14 @@ func (t *usageTx) Run() (run usage.ClockRun, err error) {
 	return run, err
 }
 
-// BeginRun implements usage.ProjectTx. It also removes the runs that no work can need.
+// BeginRun implements usage.ProjectTx. It also removes the runs that no work can need: the
+// old ones, and the one that ends when no date was written in it. So a server that starts
+// again and again keeps at most one row for each date that was written.
 func (t *usageTx) BeginRun(run usage.ClockRun) error {
 	t.begins = true
+	if err := t.run(qDropRun); err != nil {
+		return err
+	}
 	if err := t.run(qEndRun); err != nil {
 		return err
 	}

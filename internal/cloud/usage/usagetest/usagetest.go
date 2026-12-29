@@ -654,6 +654,53 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 			}
 		}
 	})
+	t.Run("runs without a date change nothing", func(t *testing.T) {
+		s, reopen := fresh(t)
+		s.SetMembership("p", "ann", 1, usage.Interval{From: Monday})
+		s.SetLink("p", "r", 1, usage.Interval{From: Monday})
+		at := func(minutes int) time.Time { return Monday.Add(9*time.Hour + time.Duration(minutes)*time.Minute) }
+		start := func(run string, minutes int) *usage.Projects {
+			return begin(t, s, run, func() (time.Time, error) { return at(minutes), nil })
+		}
+		sample := func(p *usage.Projects) usage.Sample {
+			t.Helper()
+			got, err := p.Sample(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return got
+		}
+		first := sample(start("a", 0))
+		s.Date(at(60)) // The end of the first run, and the latest date of all others.
+		empty := []usage.Sample{sample(start("b", 60)), sample(start("c", 61))}
+		last := start("d", 90)
+		check := func(when string) {
+			t.Helper()
+			for name, c := range map[string]struct {
+				sample  usage.Sample
+				minutes int
+				want    usage.Verdict
+			}{
+				"before the end of the first": {first, 50, usage.Accepted},
+				"behind it":                   {first, 61, usage.Stale},
+				"at once in the second":       {empty[0], 0, usage.Stale},
+				"later in the second":         {empty[0], 20, usage.Stale},
+				"in the third":                {empty[1], 0, usage.Stale},
+			} {
+				since := time.Duration(c.minutes) * time.Minute
+				record := usage.Record{Series: base.Series, Account: usage.Company, Sample: c.sample, First: since, Last: since}
+				record.Session = name
+				if got, err := last.Accept(ctx, base.Source, []usage.Record{record}); err != nil || got[0] != c.want {
+					t.Errorf("%s, work %s: %v, %v", when, name, got, err)
+				}
+			}
+		}
+		check("in the fourth")
+		s.Date(at(120)) // A later date does not move the end of the first run.
+		s = reopen()
+		last = start("e", 150)
+		check("in the fifth")
+	})
 	t.Run("a fast start and a slow one are not one run", func(t *testing.T) {
 		s, reopen := fresh(t)
 		s.SetMembership("p", "ann", 1, usage.Interval{From: Monday})
