@@ -1179,3 +1179,25 @@ func TestAnotherPersonAndNoSender(t *testing.T) {
 		t.Errorf("%+v, %v", states, err)
 	}
 }
+
+// The sender of ann can still send what bob reports, before it is told of him. That is not
+// her history.
+func TestTheHistoryTakesNothingOfTheNextPerson(t *testing.T) {
+	w, c := newWorld(t), startCollector(t, accept)
+	at := send.Name{Org: "acme", Endpoint: c.URL}
+	w.signIn("acme", "ann")
+	w.keep(at)
+	idle := w.clock.next(t)
+	w.signIns["acme"].set(func(s *signIn) { s.subject = "bob" })
+	p := person("bob")
+	if err := store.SignInUsage(w.db, "acme", store.UsagePerson{Issuer: p.Issuer, Subject: p.Subject, SignedIn: w.clock.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	w.put(at, "b")
+	w.clock.pass(idle)
+	w.clock.next(t)
+	w.wantRows(at, "b:sent")
+	if s := w.state(at); s.Person != person("ann") || !s.LastSuccess.IsZero() {
+		t.Errorf("%+v", s)
+	}
+}
