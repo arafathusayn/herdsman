@@ -15,8 +15,8 @@ const (
 	longestPause = time.Minute
 )
 
-// ErrUnended says that a stolen sign-in is still in the store.
-var ErrUnended = errors.New("people: the store could not end a stolen sign-in, and after a restart it counts until 24 hours after its last proof")
+// ErrUnended says that a stolen sign-in is still in the store, or can be.
+var ErrUnended = errors.New("people: a stolen sign-in may be left in the store, and after a restart it counts until 24 hours after its last proof")
 
 // unended are the stolen sign-ins whose end is not stored yet. They count for nothing here
 // from the moment when a used token comes again until their end is stored or their mark is
@@ -27,14 +27,55 @@ var ErrUnended = errors.New("people: the store could not end a stolen sign-in, a
 // new proof of the provider moves. It is over sooner when a used token comes once more, or
 // when an admin ends the access of the person.
 type unended struct {
-	mu     sync.Mutex
-	all    map[string]*waiting
-	closed bool
+	mu      sync.Mutex
+	all     map[string]*waiting
+	running int           // Renewals. Only they find a stolen sign-in.
+	closed  bool          // No renewal and no wait begins any more.
+	idle    chan struct{} // Closed when it is closed and no renewal runs.
 }
 
 type waiting struct {
 	mark time.Time
 	stop func() // Takes back the next try.
+}
+
+// enter counts a renewal in, unless the server stops.
+func (u *unended) enter() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if !u.closed {
+		u.running++
+	}
+	return !u.closed
+}
+
+func (u *unended) leave() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.running--; u.closed && u.running == 0 {
+		close(u.idle)
+	}
+}
+
+func (u *unended) close() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if !u.closed && u.running == 0 {
+		close(u.idle)
+	}
+	u.closed = true
+}
+
+// stop takes back every wait, and gives the marks of what is left.
+func (u *unended) stop() map[string]time.Time {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	left := map[string]time.Time{}
+	for id, w := range u.all {
+		w.stop()
+		left[id] = w.mark
+	}
+	return left
 }
 
 func (u *unended) add(f Family) {
@@ -99,26 +140,27 @@ func (s *Service) endLater(f Family, pause time.Duration) {
 
 func (s *Service) over(mark time.Time) bool { return !s.clock.about().Before(mark) }
 
-// Close is for the end of the server, when no request runs any more and the store is still
-// open. It tries once more to end the stolen sign-ins, and answers ErrUnended if one is left.
+// Close is for the end of the server, while the store is still open. It lets no renewal begin
+// any more and waits for those that run, because each can still find a stolen sign-in. Then it
+// tries once more to end what is left. It answers ErrUnended if that did not work, or if a
+// renewal did not end in time.
 func (s *Service) Close() error {
-	s.unended.mu.Lock()
-	s.unended.closed = true
-	left := map[string]time.Time{}
-	for id, w := range s.unended.all {
-		w.stop()
-		left[id] = w.mark
-	}
-	s.unended.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), endTime) // For all of them.
+	ctx, cancel := context.WithTimeout(context.Background(), endTime) // For everything here.
 	defer cancel()
-	for id, mark := range left {
-		if s.over(mark) {
-			continue
+	s.unended.close()
+	var errs []error
+	select {
+	case <-s.unended.idle:
+	case <-ctx.Done():
+		errs = append(errs, errors.New("people: a renewal still runs"))
+	}
+	for id, mark := range s.unended.stop() {
+		if !s.over(mark) {
+			errs = append(errs, s.endStolen(ctx, id))
 		}
-		if err := s.endStolen(ctx, id); err != nil {
-			return errors.Join(ErrUnended, err)
-		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return errors.Join(ErrUnended, err)
 	}
 	return nil
 }

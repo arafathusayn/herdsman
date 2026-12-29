@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,9 +25,11 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/adapter/peoplechange"
 	"github.com/arafathusayn/herdsman/internal/cloud/change"
 	"github.com/arafathusayn/herdsman/internal/cloud/graph"
+	"github.com/arafathusayn/herdsman/internal/cloud/guard"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
 	"github.com/arafathusayn/herdsman/internal/cloud/people/peopletest"
 	"github.com/arafathusayn/herdsman/internal/cloud/receipt"
+	"github.com/arafathusayn/herdsman/internal/cloud/server"
 	"github.com/arafathusayn/herdsman/internal/sqlitefile"
 )
 
@@ -429,6 +433,82 @@ func TestAnAnswerThatBeganDuringATheftIsCutToo(t *testing.T) {
 	w.Refused(err, people.Reused)
 	close(ended)
 	<-over
+}
+
+// once is a disk that reports one time that nothing was kept.
+type once struct {
+	sqlitefile.Conn
+	failed *atomic.Bool
+}
+
+func (o once) Tx(fn func(sqlitefile.Conn) error) error {
+	if o.failed.Swap(true) {
+		return o.Conn.Tx(fn)
+	}
+	return lost{o.Conn}.Tx(fn)
+}
+
+// held is a store in which a write waits at the beginning of its transaction.
+type held struct {
+	*signIns
+	begun, goOn chan struct{}
+}
+
+func (h *held) Write(ctx context.Context, fn func(context.Context, people.Tx) error) error {
+	return h.signIns.Write(ctx, func(ctx context.Context, tx people.Tx) error {
+		close(h.begun)
+		<-h.goOn
+		return fn(ctx, tx)
+	})
+}
+
+// A request with a used token is in its transaction when the server stops, and stays there
+// for longer than the server waits for requests. It finds the theft only after that, and then
+// the disk fails once. A stop that reports no trouble has ended the sign-in in the store.
+func TestTheServerStopsWhileATheftIsBeingFound(t *testing.T) {
+	site := newSignIns(t)
+	w := site.world(t)
+	used := w.SignIn("ann")
+	next, err := w.Renew(t.Context(), used.Renewal)
+	w.OK(err)
+	store := &held{signIns: site, begun: make(chan struct{}), goOn: make(chan struct{})}
+	on := w.Fixture
+	on.Store = store
+	w.Restart(on)
+	site.s.w = once{site.s.w, new(atomic.Bool)}
+
+	quiet := slog.New(slog.DiscardHandler)
+	health := server.NewHealth(func(context.Context) error { return nil }, quiet)
+	g, err := guard.New(guard.Options{Log: quiet}, guard.Route{Method: "GET", Path: "/renew", Rule: guard.Open("a test"),
+		Handler: func(_ http.ResponseWriter, r *http.Request, _ people.Subject) {
+			_, _ = w.Renew(r.Context(), used.Renewal)
+		}})
+	w.OK(err)
+	ln, err := server.Listen("127.0.0.1:0", false)
+	w.OK(err)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	served := make(chan error, 1)
+	go func() { served <- server.Run(ctx, ln, g, health, quiet) }()
+	go func() {
+		if answer, err := http.Get("http://" + ln.Addr().String() + "/renew"); err == nil {
+			_ = answer.Body.Close()
+		}
+	}()
+	<-store.begun
+	stop()
+	w.OK(<-served) // The request is still there.
+
+	// This is the order in which herdsman cloud serve stops.
+	closed := make(chan error, 1)
+	go func() { closed <- errors.Join(w.Close(), site.s.Close()) }()
+	time.Sleep(300 * time.Millisecond) // Whoever does not wait is through by now.
+	close(store.goOn)
+	w.OK(<-closed)
+	w.Restart(site.reopen())
+	if _, err := w.Authenticate(t.Context(), next.Access); people.ReasonOf(err) != people.NoToken {
+		t.Errorf("the stop reported no trouble, and the stolen sign-in counts: %v", err)
+	}
 }
 
 // killer stops the whole process at a step.

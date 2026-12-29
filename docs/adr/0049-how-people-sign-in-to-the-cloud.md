@@ -40,7 +40,7 @@ An end is compared with the time of the challenge at a sign-in, which is our own
 
 **A usage token counts for less than 61 minutes** after Google issued it, or for less than a minute after its own end if that is earlier. The minute is the tolerance between two clocks. A request that came in before may finish until that same moment, and not later.
 
-**A stolen sign-in counts for nothing at once.** When a used renewal token comes again, two hold it. The server refuses the whole sign-in from that moment and cuts its open answers, also when the store cannot write. Then the server tries again to end it in the store: after one second, after pauses that double up to one minute, and once more when it stops. If that last try fails too, `herdsman cloud serve` ends with an error that says so.
+**A stolen sign-in counts for nothing at once.** When a used renewal token comes again, two hold it. The server refuses the whole sign-in from that moment and cuts its open answers, also when the store cannot write. Then the server tries again to end it in the store: after one second, after pauses that double up to one minute, and once more when it stops. Before that last try it lets no renewal begin and waits for those that run. If the try fails too, or a renewal does not end within five seconds, `herdsman cloud serve` ends with an error that says so.
 
 Only the running server knows a stolen sign-in whose end is not stored. If the server dies before a try worked, that sign-in counts again after the restart. Whoever has its newest tokens can use them until 24 hours after the last proof of the provider. They cannot make that longer without a new proof. It is over sooner when a used token comes once more, or when an admin ends the access of the person.
 
