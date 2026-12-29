@@ -8,7 +8,7 @@ The guard of the server says who asks ([ADR 0053](0053-how-a-server-of-the-cloud
 
 ## Decision
 
-**A use case decides and reads in one transaction.** It checks the sign-in there again, starts a guard of the rights, and gets its data sealed. `internal/cloud/directory` does this for people.
+**A use case decides and reads in one transaction.** It checks the sign-in there again, starts a guard of the rights, and gets its data sealed. `internal/cloud/decision` does this for every use case, and `internal/cloud/directory` is the one for people. A test refuses a second place that starts a guard of the rights, and a surface that asks the rights itself.
 
 **An answer leaves after its audit entry is stored.** The entries are written in a second transaction, because a refusal undoes the first one. That second one checks the sign-in once more. When the entries cannot be stored, or the access has ended in the meantime, there is no answer. A caller who does not wait is recorded too.
 

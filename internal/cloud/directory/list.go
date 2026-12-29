@@ -38,7 +38,7 @@ func (d *Directory) List(ctx context.Context, who people.Subject, size int, afte
 	}
 	size = min(size, mostPage)
 	var out Page
-	err := d.read(ctx, who, func(r request) (err error) { out, err = d.page(r, size, after); return err })
+	err := d.desk.Read(ctx, who, func(r request) (err error) { out, err = d.page(r, size, after); return err })
 	if err != nil {
 		return Page{}, err
 	}
@@ -54,7 +54,7 @@ func (d *Directory) page(r request, size int, after string) (Page, error) {
 		}
 	}
 	// One more than fits says whether there is another page.
-	rows, err := r.People(r.Filter(access.PersonRead).Terms(), from, size+1)
+	rows, err := r.View.People(r.Filter(access.PersonRead).Terms(), from, size+1)
 	if err != nil {
 		return Page{}, err
 	}
@@ -80,7 +80,7 @@ func listed(r request, found []people.Person) ([]Listed, error) {
 	sealed := make([]access.Sealed[Role], len(found))
 	for i, p := range found {
 		var err error
-		if sealed[i], err = r.Role(p.ID); err != nil {
+		if sealed[i], err = r.View.Role(p.ID); err != nil {
 			return nil, err
 		}
 	}

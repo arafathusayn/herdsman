@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/access"
+	"github.com/arafathusayn/herdsman/internal/cloud/decision"
 	"github.com/arafathusayn/herdsman/internal/cloud/id"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
 )
@@ -45,37 +46,24 @@ func (d *Directory) change(ctx context.Context, who people.Subject, operation, p
 	case !isID(person) || !strings.HasPrefix(person, "person_"):
 		return FieldError{"person_id"} // It goes into the audit, so it cannot be any text.
 	}
-	var n notes
-	done, err := do(ctx, people.Order{
-		Actor: who.Person(), Computer: who.Computer(), ID: operation,
-		Allowed: func(ctx context.Context) (rule string, err error) {
-			err = d.store.Joined(ctx, func(v View) error {
-				return d.decide(v, who, &n, func(r request) error { return d.permitted(r, a, person, &n) })
-			})
-			return n.rule(), err
-		},
-	}, person)
-	switch {
-	case err != nil:
-		return d.recorded(ctx, who, n, "not-done", err)
-	case done.Repeated:
-		return d.recorded(ctx, who, n, "done-before", nil)
-	}
-	return nil // The change has its own entry, in its own transaction.
+	return d.desk.Change(ctx, who, func(r request) error { return permitted(r, a, person) }, func(allowed decision.Allowed) (bool, error) {
+		done, err := do(ctx, people.Order{Actor: who.Person(), Computer: who.Computer(), ID: operation, Allowed: allowed}, person)
+		return done.Repeated, err
+	})
 }
 
 // permitted decides in the transaction that writes, so nothing can come between.
-func (d *Directory) permitted(r request, a access.Action, person string, n *notes) error {
-	res, err := access.PersonResource(r, person)
+func permitted(r request, a access.Action, person string) error {
+	res, err := access.PersonResource(r.View, person)
 	if err != nil {
 		return err
 	}
 	_, err = r.Permit(a, res)
-	if err == nil || !d.policy.ForLastAdmin(n.last()) {
+	if err == nil || !r.ForLastAdmin() {
 		return err
 	}
 	// That somebody is the last Platform Admin is a part of their rights.
-	switch _, no := r.role(person); {
+	switch _, no := roleOf(r, person); {
 	case no == nil:
 		return ErrLastAdmin
 	case errors.Is(no, access.ErrDenied):

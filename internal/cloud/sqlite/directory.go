@@ -12,6 +12,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/access"
 	"github.com/arafathusayn/herdsman/internal/cloud/audit"
 	"github.com/arafathusayn/herdsman/internal/cloud/change"
+	"github.com/arafathusayn/herdsman/internal/cloud/decision"
 	"github.com/arafathusayn/herdsman/internal/cloud/directory"
 	"github.com/arafathusayn/herdsman/internal/cloud/graph"
 	"github.com/arafathusayn/herdsman/internal/cloud/id"
@@ -21,32 +22,38 @@ import (
 )
 
 // Directory is the store for the answers about people.
-func (s *Store) Directory() directory.Store { return directoryStore{s} }
-
-type directoryStore struct{ s *Store }
-
-func (d directoryStore) Read(ctx context.Context, fn func(directory.View) error) error {
-	return unavailable(d.s.Read(ctx, func(v View) error { return fn(v) }))
+func (s *Store) Directory() directory.Store {
+	return decisions[directory.View]{s, func(v View) directory.View { return v }}
 }
 
-func (d directoryStore) Joined(ctx context.Context, fn func(directory.View) error) error {
+// decisions implements decision.Store for the use cases that see the store as a V.
+type decisions[V decision.View] struct {
+	s  *Store
+	as func(View) V
+}
+
+func (d decisions[V]) Read(ctx context.Context, fn func(V) error) error {
+	return unavailable(d.s.Read(ctx, func(v View) error { return fn(d.as(v)) }))
+}
+
+func (d decisions[V]) Joined(ctx context.Context, fn func(V) error) error {
 	return d.s.Joined().Change(ctx, false, func(t change.Tx) error {
 		tx, ok := t.(peopleTx)
 		if !ok {
 			return errors.New("this transaction does not know the people")
 		}
-		return fn(tx.View)
+		return fn(d.as(tx.View))
 	})
 }
 
-func (d directoryStore) Record(ctx context.Context, entries []audit.Entry, look func(directory.View)) error {
+func (d decisions[V]) Record(ctx context.Context, entries []audit.Entry, look func(V)) error {
 	return unavailable(d.s.write(ctx, false, func(tx changeTx) error {
 		for _, e := range entries {
 			if err := tx.Note(e); err != nil {
 				return err
 			}
 		}
-		look(tx.View)
+		look(d.as(tx.View))
 		return nil
 	}))
 }

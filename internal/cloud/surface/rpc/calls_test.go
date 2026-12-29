@@ -166,6 +166,12 @@ type trouble struct {
 	err    error
 }
 
+// Joined runs twice, as when a full store takes everything of the first time back.
+func (s trouble) Joined(ctx context.Context, fn func(directory.View) error) error {
+	_ = s.Store.Joined(ctx, fn)
+	return s.Store.Joined(ctx, fn)
+}
+
 func (s trouble) Record(ctx context.Context, all []entry, look func(directory.View)) error {
 	if s.before != nil {
 		s.before()
@@ -266,6 +272,30 @@ func TestAnEntryForEachRuleAndNotForEachRow(t *testing.T) {
 	// One of a list and one of what each question found, for two actions and two callers.
 	if len(lines) > 6 {
 		t.Errorf("%d entries: %+v", len(lines), lines)
+	}
+}
+
+func TestACallerWhoLeavesIsInTheAudit(t *testing.T) {
+	s := full(t)
+	ctx, leave := context.WithCancel(t.Context())
+	s.serve(s.Service, trouble{Store: s.store.Directory(), before: leave})
+	who, err := s.Authenticate(ctx, s.tokens["admin"].Access)
+	noError(t, err)
+	before := len(s.audit())
+	if _, err := s.answers.List(ctx, who, 0, ""); err != nil || len(s.audit()) == before {
+		t.Errorf("%d entries, %v", len(s.audit())-before, err)
+	}
+}
+
+func TestADecisionThatIsMadeTwiceIsOneEntry(t *testing.T) {
+	s := full(t)
+	s.serve(s.Service, trouble{Store: s.store.Directory()})
+	before := len(s.audit())
+	if code, _ := s.change("member", "RemovePerson", cloud.NewOperation(), s.ids["target"]); code != cloud.Denied {
+		t.Error(code)
+	}
+	if lines := s.audit(); len(lines) != before+1 || lines[0].Object != s.ids["target"] {
+		t.Errorf("%d entries: %+v", len(lines)-before, lines[0])
 	}
 }
 

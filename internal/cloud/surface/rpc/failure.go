@@ -5,7 +5,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/arafathusayn/herdsman/internal/cloud/access"
+	"github.com/arafathusayn/herdsman/internal/cloud/decision"
 	"github.com/arafathusayn/herdsman/internal/cloud/directory"
 	"github.com/arafathusayn/herdsman/internal/cloud/guard"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
@@ -41,7 +41,7 @@ func unavailable() error {
 func (o Options) failure(err error) error {
 	var field directory.FieldError
 	switch {
-	case errors.Is(err, access.ErrDenied), errors.Is(err, people.ErrNoPerson):
+	case errors.Is(err, decision.ErrDenied), errors.Is(err, people.ErrNoPerson):
 		return cloud.Failure(cloud.Denied, "", nil)
 	case errors.As(err, &field):
 		return wrongField(field.Field)

@@ -1,4 +1,4 @@
-package directory
+package decision
 
 import (
 	"strings"
