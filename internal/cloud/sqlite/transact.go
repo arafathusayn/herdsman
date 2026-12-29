@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/change"
+	"github.com/arafathusayn/herdsman/internal/cloud/people"
 	"github.com/arafathusayn/herdsman/internal/sqlitefile"
 )
 
@@ -77,6 +79,9 @@ func (s *Store) Write(ctx context.Context, fn func(Tx) error) error {
 
 func (s *Store) write(ctx context.Context, restricts bool, fn func(changeTx) error) error {
 	var at int64
+	var loss people.Loss
+	// Also after an error: it can come from the disk when the change is there already.
+	defer func() { s.tell(loss) }()
 	return s.transact(ctx, job{
 		restricts: restricts,
 		reserve:   func() bool { return restricts },
@@ -84,13 +89,32 @@ func (s *Store) write(ctx context.Context, restricts bool, fn func(changeTx) err
 			if at, err = s.nextDate(c); err != nil {
 				return err
 			}
-			return fn(changeTx{Tx{View{c: c, s: s}, at}})
+			return fn(changeTx{Tx{View{c: c, s: s}, at, &loss}})
 		},
 		date: func(c sqlitefile.Conn) error {
 			_, err := c.Exec("UPDATE installation SET latest_at = ?", at)
 			return err
 		},
 	})
+}
+
+// OnLoss implements people.Rights.
+func (s *Store) OnLoss(fn func(people.Loss)) {
+	s.telling.Lock()
+	defer s.telling.Unlock()
+	s.onLoss = append(s.onLoss, fn)
+}
+
+func (s *Store) tell(l people.Loss) {
+	if !l.Everyone && len(l.People) == 0 {
+		return
+	}
+	s.telling.Lock()
+	all := slices.Clone(s.onLoss)
+	s.telling.Unlock()
+	for _, fn := range all {
+		fn(l)
+	}
 }
 
 // job is what one transaction does.

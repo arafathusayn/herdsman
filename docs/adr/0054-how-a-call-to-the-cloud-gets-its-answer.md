@@ -16,6 +16,10 @@ The guard of the server says who asks ([ADR 0053](0053-how-a-server-of-the-cloud
 
 **A change is decided in the transaction that writes it.** So nothing can come between the decision and the change. Its audit entry names the rule and is in the same transaction, together with its receipt.
 
+**A right that is taken away counts at once, also for an answer under way.** Every link ends in one of two functions of the store. They note whose right it was, and after the commit the store tells it, so no change can forget to. Then the open answers of that person are dropped, and the caller gets `unavailable`, after which a client asks again and is answered by the rights of now. The sign-in goes on. When the link was not of a person, such as a list that left a project, this holds for the open answers of everybody.
+
+**What a call has made for a caller who does not hear of it is taken back.** A sign-in, a renewal and another day tell the guard how, as soon as the tokens are made. When the guard drops the answer, for any reason, the session is ended. After a renewal the old token is used up, so nobody could go on with that session either. Once the guard has let the answer out, it can only be lost on its way, and then the session lives until its end.
+
 **An entry uses the reserve of the disk only for an allowed order that takes something away.** So an admin can repeat a removal on a full disk, and a caller who is refused cannot use up the room that this needs.
 
 **The audit has one entry for each action and rule of a request.** For a list, the object is `list` and not each row, also when it finds only one. A refusal begins with `refused:`, an order that was allowed and did nothing with `not-done:`, and one that came again with `done-before:`.

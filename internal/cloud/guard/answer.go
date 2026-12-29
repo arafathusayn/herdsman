@@ -58,17 +58,20 @@ type call struct {
 	// changes says that the call makes a change. Whoever made one hears that it is made,
 	// also when it was the end of their own access.
 	changes bool
-	// spent says that what the caller sent cannot be used again.
-	spent bool
+	// undo takes back what the call has made for a caller who does not hear of it. When it is
+	// there, what the caller sent cannot be used again.
+	undo func(context.Context)
 }
 
 type callKey struct{}
 
-// Spent says that a call has used up what the caller sent, such as a challenge. From then on
-// each refusal says to sign in again, and none that the same request can work later.
-func Spent(ctx context.Context) {
+// Made says that a call has made something, such as a session, and used up what the caller
+// sent for it. From then on each refusal says to sign in again, and none that the same
+// request can work later. When no answer that says it is done goes out, whatever the reason,
+// undo runs once. Its context does not end with the call.
+func Made(ctx context.Context, undo func(context.Context)) {
 	if c, ok := ctx.Value(callKey{}).(*call); ok {
-		c.spent = true
+		c.undo = undo
 	}
 }
 
@@ -102,10 +105,12 @@ func (c *call) context() context.Context {
 	return context.WithValue(ctx, callKey{}, c)
 }
 
-func (c *call) close() {
+// about changes whom the answer is for. Nil is nobody.
+func (c *call) about(signIn *people.Answer) {
 	if c.signIn != nil {
 		c.signIn.Close()
 	}
+	c.signIn = signIn
 }
 
 // held says whether an answer needs a sign-in that still counts.
@@ -113,7 +118,7 @@ func (c *call) held(a *answer) bool { return c.signIn != nil && !(c.changes && a
 
 // refusal is what a trouble means to this caller.
 func (c *call) refusal(err error) error {
-	if c.spent {
+	if c.undo != nil {
 		return people.ErrNotSignedIn
 	}
 	return err
@@ -121,30 +126,48 @@ func (c *call) refusal(err error) error {
 
 // may asks directly before an answer goes out.
 func (c *call) may(a *answer) error {
-	if !c.held(a) {
-		return nil
+	switch {
+	case c.held(a):
+		return c.signIn.May()
+	case c.undo != nil:
+		return c.ctx.Err() // Whoever has left does not hear of it.
 	}
-	return c.signIn.May()
+	return nil
 }
 
-// send writes an answer, and says whether it is out as a whole. When the sign-in ends while
+// release says whether an answer may go to the connection now. If not, or when it does not
+// say that something was done, what the call has made is taken back.
+func (c *call) release(a *answer) bool {
+	free := a != aborted && c.may(a) == nil
+	if c.undo != nil && !(free && a.done()) {
+		c.about(nil) // What still goes out is a refusal, and undo ends the sign-in that it followed.
+		c.undo(context.WithoutCancel(c.ctx))
+	}
+	return free
+}
+
+// send writes an answer that is released, and says whether it is out as a whole. When the sign-in ends while
 // the caller has not taken all of it, the rest stays here.
-func (c *call) send(w http.ResponseWriter, a *answer, held bool) bool {
-	a.WriteHeader(http.StatusOK) // For a handler that wrote nothing.
+func (c *call) send(w http.ResponseWriter, a *answer) bool {
 	maps.Copy(w.Header(), a.header)
 	w.Header().Set("Content-Length", strconv.Itoa(a.body.Len()))
 	on, stopped, stop := http.NewResponseController(w), make(chan struct{}), func() bool { return true }
-	if held {
+	if !c.release(a) {
+		return false
+	}
+	if c.held(a) {
 		stop = context.AfterFunc(c.signIn.Context, func() {
 			defer close(stopped)
 			_ = on.SetWriteDeadline(time.Unix(1, 0))
 		})
 	}
 	w.WriteHeader(a.status)
-	_, _ = w.Write(a.body.Bytes()) // Whoever has left needs nothing.
-	_ = on.Flush()
+	_, err := w.Write(a.body.Bytes())
+	if err == nil {
+		err = on.Flush()
+	}
 	if stop() {
-		return true
+		return err == nil || errors.Is(err, errors.ErrUnsupported)
 	}
 	<-stopped // It must not touch the next answer of this connection.
 	return false

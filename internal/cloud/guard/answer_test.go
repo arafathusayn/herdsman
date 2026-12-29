@@ -56,6 +56,68 @@ func TestAnAnswerNeedsItsSignInUntilItIsOut(t *testing.T) {
 	}
 }
 
+// Whoever lost a right gets no answer that was made with it, and stays signed in. The code
+// says that the same question can be asked again.
+func TestAnAnswerNeedsTheRightsItWasMadeWith(t *testing.T) {
+	var c cloud
+	var lost people.Loss
+	loses := func(status int) guard.Handler {
+		return func(w http.ResponseWriter, _ *http.Request, _ people.Subject) {
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, "secret")
+			c.Lose(lost)
+		}
+	}
+	c = newCloud(t, route("/read", guard.SignedIn("project.read"), loses(200)), route("/refused", guard.SignedIn("!change"), loses(403)), route("/changed", guard.SignedIn("!change"), loses(200)))
+	access, person := c.signIn(t)
+	for _, l := range []people.Loss{{People: []string{"somebody", person}}, {Everyone: true}, {People: []string{"somebody"}}} {
+		lost = l
+		for path, want := range map[string]int{"/read": 503, "/refused": 503, "/changed": 200} {
+			if len(l.People) == 1 { // It is not about them.
+				want = map[string]int{"/read": 200, "/refused": 403, "/changed": 200}[path]
+			}
+			w := c.get(path, "Bearer "+access)
+			if w.Code != want || (want == 503) == strings.Contains(w.Body.String(), "secret") || (want == 503) != (w.Header().Get("Retry-After") != "") {
+				t.Errorf("%+v at %s: %d %q %v", l, path, w.Code, w.Body, w.Header())
+			}
+		}
+	}
+	if w := c.get("/in", "Bearer "+access); w.Code != 200 {
+		t.Errorf("they are out: %d", w.Code)
+	}
+	if !strings.Contains(c.log.String(), `"refused":"rights lost"`) {
+		t.Error("the log does not say it")
+	}
+}
+
+// deaf is a connection on which something fails, though nobody has ended anything.
+type deaf struct {
+	*httptest.ResponseRecorder
+	write, flush error
+}
+
+func (d deaf) Write(b []byte) (int, error) { return len(b), d.write }
+func (d deaf) FlushError() error           { return d.flush }
+
+func TestAnAnswerThatDidNotGoOutIsCutInTheLog(t *testing.T) {
+	broken := errors.New("broken")
+	for _, w := range []deaf{{write: broken}, {flush: broken}} {
+		c := newCloud(t)
+		w.ResponseRecorder = httptest.NewRecorder()
+		func() {
+			defer func() {
+				if recover() != http.ErrAbortHandler {
+					t.Error("the connection goes on")
+				}
+			}()
+			c.ServeHTTP(w, httptest.NewRequest("GET", "/open", nil))
+		}()
+		if !strings.Contains(c.log.String(), `"cut":true`) {
+			t.Errorf("%+v: %s", w, c.log.String())
+		}
+	}
+}
+
 // A handler that reads stops with the sign-in. One that changes something goes on, because
 // the store decides whether it may.
 func TestAHandlerHearsOfTheEnd(t *testing.T) {
@@ -81,6 +143,7 @@ func TestAHandlerHearsOfTheEnd(t *testing.T) {
 func TestAnOpenCallCanAnswerForSomebody(t *testing.T) {
 	var c cloud
 	var access, person string
+	undone := 0
 	who := func(ctx context.Context) people.Subject {
 		out, err := c.Service.Authenticate(ctx, access)
 		if err != nil {
@@ -89,7 +152,7 @@ func TestAnOpenCallCanAnswerForSomebody(t *testing.T) {
 		return out
 	}
 	c = newCloud(t, route("/enter", guard.Open("a test"), func(w http.ResponseWriter, r *http.Request, _ people.Subject) {
-		guard.Spent(r.Context())
+		guard.Made(r.Context(), func(context.Context) { undone++ })
 		if err := guard.AnswerFor(r.Context(), who(r.Context())); err != nil {
 			t.Error(err)
 		}
@@ -111,8 +174,12 @@ func TestAnOpenCallCanAnswerForSomebody(t *testing.T) {
 	for query, want := range map[string]int{"": 200, "end": 401, "panic": 401, "clock": 401} {
 		c.Clock.Add(time.Minute)
 		access, person = c.signIn(t)
+		undone = 0
 		if w := c.get("/enter?" + query); w.Code != want || (want == 200) != (w.Body.String() == "secret") {
 			t.Errorf("%q: %d %q", query, w.Code, w.Body)
+		}
+		if (undone == 1) != (want != 200) || undone > 1 {
+			t.Errorf("%q: undone %d times", query, undone)
 		}
 		if query == "clock" {
 			c.Clock.Correct(-2 * people.Tolerance)
@@ -125,6 +192,16 @@ func TestAnOpenCallCanAnswerForSomebody(t *testing.T) {
 
 // A caller who takes the answer slowly gets no more of it after the end.
 func TestTheEndCutsWhatIsOnItsWay(t *testing.T) {
+	for name, end := range map[string]func(cloud, string) error{
+		"an end":  func(c cloud, person string) error { return c.EndAccess(context.Background(), person) },
+		"a right": func(c cloud, person string) error { c.Lose(people.Loss{People: []string{person}}); return nil },
+	} {
+		t.Run(name, func(t *testing.T) { cutsWhatIsOnItsWay(t, end) })
+	}
+}
+
+func cutsWhatIsOnItsWay(t *testing.T, end func(cloud, string) error) {
+	t.Helper()
 	const size = 4 << 20
 	c := newCloud(t, route("/read", guard.SignedIn("project.read"), func(w http.ResponseWriter, _ *http.Request, _ people.Subject) {
 		_, _ = w.Write([]byte(strings.Repeat("x", size)))
@@ -147,7 +224,7 @@ func TestTheEndCutsWhatIsOnItsWay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.EndAccess(t.Context(), person); err != nil {
+	if err := end(c, person); err != nil {
 		t.Fatal(err)
 	}
 	select {

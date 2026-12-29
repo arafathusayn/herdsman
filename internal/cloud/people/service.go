@@ -20,6 +20,7 @@ type Options struct {
 	Changes       Changes
 	Admins        Admins
 	Waiting       Waiting
+	Rights        Rights
 	Clock         Clock
 	// FirstAdminEmail makes the person with it the first admin, once.
 	FirstAdminEmail string
@@ -36,10 +37,12 @@ type Service struct {
 // New makes a Service. Challenges of an earlier one do not count: a restart only makes
 // people begin the sign-in again.
 func New(o Options) (*Service, error) {
-	if o.Address == (origin.Address{}) || o.SignIn == nil || o.Usage == nil || o.Store == nil || o.Changes == nil || o.Admins == nil || o.Waiting == nil || o.Clock == nil {
+	if o.Address == (origin.Address{}) || o.SignIn == nil || o.Usage == nil || o.Store == nil || o.Changes == nil || o.Admins == nil || o.Waiting == nil || o.Rights == nil || o.Clock == nil {
 		return nil, errors.New("people: an option is missing")
 	}
-	return &Service{o: o, clock: newSteady(o.Clock), challenges: newChallenges(o.Address), open: open{all: map[*following]struct{}{}}}, nil
+	s := &Service{o: o, clock: newSteady(o.Clock), challenges: newChallenges(o.Address), open: open{all: map[*following]struct{}{}}}
+	o.Rights.OnLoss(s.cutReaders)
+	return s, nil
 }
 
 // Tokens is what a computer gets. The texts are nowhere else.

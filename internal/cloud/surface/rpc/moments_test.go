@@ -9,11 +9,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/graph"
 	"github.com/arafathusayn/herdsman/internal/cloud/ontology"
+	"github.com/arafathusayn/herdsman/internal/cloud/people"
 	"github.com/arafathusayn/herdsman/internal/cloud/people/peopletest"
 	"github.com/arafathusayn/herdsman/internal/cloud/sqlite"
 	"github.com/arafathusayn/herdsman/sdk/cloud"
@@ -24,7 +26,8 @@ import (
 const (
 	beforeUse   = "before the use case"
 	beforeAudit = "before its audit"
-	beforeOut   = "before the answer goes out"
+	beforeOut   = "at the end of the handler"
+	beforeSend  = "between the handler and the last look"
 )
 
 // kind is a kind of call. Do makes it, and says whether data about people came.
@@ -35,8 +38,9 @@ type kind struct {
 	caller string
 	// made says whether what it changes has happened.
 	made func(*site) bool
-	// answers has the codes for the end of the caller's access at each moment.
-	ended map[string]cloud.Code
+	// ended has the codes for the end of the caller's access at each moment, and lost those
+	// for the loss of one of their rights.
+	ended, lost map[string]cloud.Code
 	// noAudit has the code when the audit fails, and noRoom when it is full.
 	noAudit, noRoom cloud.Code
 }
@@ -79,34 +83,34 @@ func isAdmin(name string) func(*site) bool {
 	}
 }
 
-const no, sent = cloud.NotSignedIn, cloud.Code("")
+const no, again, sent = cloud.NotSignedIn, cloud.Unavailable, cloud.Code("")
 
 var calls = map[string]kind{
-	"who am I": {caller: "member", ended: map[string]cloud.Code{beforeUse: no, beforeAudit: no, beforeOut: no}, noAudit: cloud.Unavailable, noRoom: cloud.Full,
+	"who am I": {caller: "member", lost: map[string]cloud.Code{beforeUse: again, beforeAudit: again, beforeOut: again, beforeSend: again}, ended: map[string]cloud.Code{beforeUse: no, beforeAudit: no, beforeOut: no, beforeSend: no}, noAudit: cloud.Unavailable, noRoom: cloud.Full,
 		do: func(s *site) (bool, error) {
 			me, err := s.sessions("member").WhoAmI(s.t.Context(), &cloudv1beta1.WhoAmIRequest{})
 			return me != nil, err
 		}},
-	"a list": {caller: "admin", ended: map[string]cloud.Code{beforeUse: no, beforeAudit: no, beforeOut: no}, noAudit: cloud.Unavailable, noRoom: cloud.Full,
+	"a list": {caller: "admin", lost: map[string]cloud.Code{beforeUse: again, beforeAudit: again, beforeOut: again, beforeSend: again}, ended: map[string]cloud.Code{beforeUse: no, beforeAudit: no, beforeOut: no, beforeSend: no}, noAudit: cloud.Unavailable, noRoom: cloud.Full,
 		do: func(s *site) (bool, error) { page, err := s.page("admin", 0, ""); return page != nil, err }},
 	// The entry of a change is written with the change, so nothing comes between.
-	"a removal": {caller: "admin", ended: map[string]cloud.Code{beforeUse: no, beforeAudit: sent, beforeOut: sent},
+	"a removal": {caller: "admin", lost: map[string]cloud.Code{beforeUse: again, beforeAudit: sent, beforeOut: sent, beforeSend: sent}, ended: map[string]cloud.Code{beforeUse: no, beforeAudit: sent, beforeOut: sent, beforeSend: sent},
 		do: change("admin", "RemovePerson", "target"), made: removed("target")},
-	"a taking back": {caller: "admin", ended: map[string]cloud.Code{beforeUse: no, beforeAudit: sent, beforeOut: sent},
+	"a taking back": {caller: "admin", lost: map[string]cloud.Code{beforeUse: again, beforeAudit: sent, beforeOut: sent, beforeSend: sent}, ended: map[string]cloud.Code{beforeUse: no, beforeAudit: sent, beforeOut: sent, beforeSend: sent},
 		prepare: func(s *site) { noError(s.t, s.Remove(s.t.Context(), s.ids["target"])) },
 		do:      change("admin", "TakeBackPerson", "target"), made: func(s *site) bool { return !removed("target")(s) }},
-	"a grant": {caller: "admin", ended: map[string]cloud.Code{beforeUse: no, beforeAudit: sent, beforeOut: sent},
+	"a grant": {caller: "admin", lost: map[string]cloud.Code{beforeUse: again, beforeAudit: sent, beforeOut: sent, beforeSend: sent}, ended: map[string]cloud.Code{beforeUse: no, beforeAudit: sent, beforeOut: sent, beforeSend: sent},
 		do: change("admin", "GrantPlatformAdmin", "target"), made: isAdmin("target")},
-	"a revocation": {caller: "admin", ended: map[string]cloud.Code{beforeUse: no, beforeAudit: sent, beforeOut: sent},
+	"a revocation": {caller: "admin", lost: map[string]cloud.Code{beforeUse: again, beforeAudit: sent, beforeOut: sent, beforeSend: sent}, ended: map[string]cloud.Code{beforeUse: no, beforeAudit: sent, beforeOut: sent, beforeSend: sent},
 		prepare: func(s *site) { s.makeAdmin("target") },
 		do:      change("admin", "RevokePlatformAdmin", "target"), made: func(s *site) bool { return !isAdmin("target")(s) }},
-	"a repeated removal": {caller: "admin", ended: map[string]cloud.Code{beforeUse: no, beforeAudit: no, beforeOut: sent}, noAudit: cloud.Unavailable, noRoom: cloud.Full,
+	"a repeated removal": {caller: "admin", lost: map[string]cloud.Code{beforeUse: again, beforeAudit: sent, beforeOut: sent, beforeSend: sent}, ended: map[string]cloud.Code{beforeUse: no, beforeAudit: no, beforeOut: sent, beforeSend: sent}, noAudit: cloud.Unavailable, noRoom: cloud.Full,
 		prepare: func(s *site) { _, err := change("admin", "RemovePerson", "target")(s); noError(s.t, err) },
 		do:      change("admin", "RemovePerson", "target")},
-	"a refused removal": {caller: "member", ended: map[string]cloud.Code{beforeUse: no, beforeAudit: no, beforeOut: no}, noAudit: cloud.Unavailable, noRoom: cloud.Full,
+	"a refused removal": {caller: "member", lost: map[string]cloud.Code{beforeUse: again, beforeAudit: again, beforeOut: again, beforeSend: again}, ended: map[string]cloud.Code{beforeUse: no, beforeAudit: no, beforeOut: no, beforeSend: no}, noAudit: cloud.Unavailable, noRoom: cloud.Full,
 		do: change("member", "RemovePerson", "target"), made: removed("target")},
 	// The challenge is used up, so nothing may say that the same request works later.
-	"a sign-in": {ended: map[string]cloud.Code{beforeUse: no, beforeAudit: no, beforeOut: no}, noAudit: no, noRoom: no,
+	"a sign-in": {ended: map[string]cloud.Code{beforeUse: no, beforeAudit: no, beforeOut: no, beforeSend: no}, noAudit: no, noRoom: no,
 		prepare: func(s *site) {
 			challenge := s.Challenge()
 			s.exchange = &cloudv1beta1.ExchangeRequest{Challenge: challenge, IdToken: s.Google.Token(s.Proof("new", s.Home.Nonce(challenge))), ComputerId: peopletest.Computer}
@@ -116,17 +120,31 @@ var calls = map[string]kind{
 			return in != nil, err
 		}},
 	// These give tokens and nothing about anybody. After an end the tokens open nothing.
-	"a renewal": {caller: "member", ended: map[string]cloud.Code{beforeUse: no, beforeOut: sent},
+	"a renewal": {caller: "member", lost: map[string]cloud.Code{beforeUse: sent, beforeOut: sent, beforeSend: sent}, ended: map[string]cloud.Code{beforeUse: no, beforeOut: sent, beforeSend: sent},
 		do: func(s *site) (bool, error) {
 			_, err := s.sessions("nobody").Renew(s.t.Context(), &cloudv1beta1.RenewRequest{RenewalToken: s.tokens["member"].Renewal})
 			return false, err
 		}},
-	"another day": {caller: "member", ended: map[string]cloud.Code{beforeUse: no, beforeOut: sent},
+	"another day": {caller: "member", lost: map[string]cloud.Code{beforeUse: sent, beforeOut: sent, beforeSend: sent}, ended: map[string]cloud.Code{beforeUse: no, beforeOut: sent, beforeSend: sent},
 		prepare: func(s *site) { s.Clock.Add(time.Minute) },
 		do: func(s *site) (bool, error) {
 			_, err := s.sessions("nobody").Extend(s.t.Context(), &cloudv1beta1.ExtendRequest{RenewalToken: s.tokens["member"].Renewal, IdToken: s.Google.Token(s.Proof("member", ""))})
 			return false, err
 		}},
+}
+
+// together runs subtests at the same time. They mostly wait for the disk, so there are more
+// of them than t.Parallel would allow on a computer with few processors.
+func together(t *testing.T) (run func(string, func(*testing.T)), wait func()) {
+	var all sync.WaitGroup
+	places := make(chan struct{}, 12)
+	return func(name string, fn func(*testing.T)) {
+		places <- struct{}{}
+		all.Go(func() {
+			defer func() { <-places }()
+			t.Run(name, fn)
+		})
+	}, all.Wait
 }
 
 // at lets one thing happen at one moment, once.
@@ -143,6 +161,8 @@ func (s *site) at(moment string, fn func()) {
 		s.before = once
 	case beforeOut:
 		s.after = once
+	case beforeSend:
+		s.handled = once
 	case beforeAudit:
 		s.serve(s.Service, trouble{Store: s.store.Directory(), before: once})
 	}
@@ -162,6 +182,17 @@ func (s *site) makeAdmin(name string) {
 	}
 }
 
+// demote takes the role of the admin, or the membership of anybody else.
+func (s *site) demote(name string) {
+	s.t.Helper()
+	if name == "admin" {
+		_, err := s.admins.Revoke(s.t.Context(), s.Order(), s.ids[name])
+		noError(s.t, err)
+		return
+	}
+	s.unlink("member_of", name, "orchard")
+}
+
 // callerOf is known only within the call when that is a sign-in.
 func (s *site) callerOf(k kind) string {
 	if k.caller != "" {
@@ -173,6 +204,8 @@ func (s *site) callerOf(k kind) string {
 // What can happen between two steps of a call, for each kind of call. Nobody whose access
 // has ended gets data, whoever made a change hears of it, and no failure hides one.
 func TestWhatHappensBetweenTwoStepsOfACall(t *testing.T) {
+	run, wait := together(t)
+	defer wait()
 	ends := map[string]func(*site, string){
 		"an end":    func(s *site, id string) { noError(s.t, s.EndAccess(s.t.Context(), id)) },
 		"a removal": func(s *site, id string) { noError(s.t, s.Remove(s.t.Context(), id)) },
@@ -192,10 +225,20 @@ func TestWhatHappensBetweenTwoStepsOfACall(t *testing.T) {
 		}
 	}
 	for name, k := range calls {
+		// Whoever lost a right is still in, and gets no answer by the rights of before.
+		for moment, want := range k.lost {
+			run(name+" and the loss of a right "+moment, func(t *testing.T) {
+				s := prepared(t, k)
+				s.at(moment, func() { s.demote(k.caller) })
+				check(s, k, want)
+				if _, err := s.Authenticate(t.Context(), s.tokens[k.caller].Access); err != nil && s.given.Access == "" {
+					t.Errorf("they are out: %v", err)
+				}
+			})
+		}
 		for moment, want := range k.ended {
 			for what, end := range ends {
-				t.Run(name+" and "+what+" "+moment, func(t *testing.T) {
-					t.Parallel()
+				run(name+" and "+what+" "+moment, func(t *testing.T) {
 					s := prepared(t, k)
 					s.at(moment, func() { end(s, s.callerOf(k)) })
 					if check(s, k, want); s.given.Access != "" {
@@ -207,8 +250,7 @@ func TestWhatHappensBetweenTwoStepsOfACall(t *testing.T) {
 			}
 		}
 		for err, want := range broken {
-			t.Run(name+" and an audit that says "+err.Error(), func(t *testing.T) {
-				t.Parallel()
+			run(name+" and an audit that says "+err.Error(), func(t *testing.T) {
 				s := prepared(t, k)
 				s.serve(s.Service, trouble{Store: s.store.Directory(), err: err})
 				check(s, k, want(k))
@@ -230,10 +272,11 @@ func prepared(t *testing.T, k kind) *site {
 // A caller can leave at each moment, and a server can stop. What the test hears is
 // what would have gone out.
 func TestACallerWhoLeavesAtAnyMoment(t *testing.T) {
+	run, wait := together(t)
+	defer wait()
 	for name, k := range calls {
 		for moment := range k.ended {
-			t.Run(name+" "+moment, func(t *testing.T) {
-				t.Parallel()
+			run(name+" "+moment, func(t *testing.T) {
 				s := prepared(t, k)
 				entries := len(s.audit())
 				var leave context.CancelFunc
@@ -414,6 +457,53 @@ func fill(s *site) {
 				break
 			}
 			noError(s.t, err)
+		}
+	}
+}
+
+// A sign-in whose answer is thrown away behind its handler leaves no session, whatever the
+// reason. A renewal and another day neither: their old token is used up.
+func TestAnAnswerThatIsThrownAwayLeavesNoSession(t *testing.T) {
+	run, wait := together(t)
+	defer wait()
+	for _, name := range []string{"a sign-in", "a renewal", "another day"} {
+		for what, c := range map[string]struct {
+			happens func(*site, func())
+			after   func(*site)
+		}{
+			"the caller leaves": {happens: func(_ *site, leave func()) { leave() }},
+			"the clock is corrected": {
+				happens: func(s *site, _ func()) { s.Clock.Correct(time.Hour) },
+				after:   func(s *site) { s.Clock.Correct(-time.Hour) },
+			},
+			"the handler breaks": {happens: func(*site, func()) { panic("behind the handler") }},
+			"a right is lost": {happens: func(s *site, _ func()) {
+				s.ids["given"] = s.Who(s.given).Person()
+				s.link("member_of", "given", "orchard")
+				s.unlink("member_of", "given", "orchard")
+			}},
+		} {
+			run(name+", "+what, func(t *testing.T) {
+				k := calls[name]
+				if name != "a sign-in" && (c.after != nil || what == "a right is lost") {
+					t.Skip("the answer is about nobody, so it goes out")
+				}
+				s := prepared(t, k)
+				ctx, leave := context.WithCancel(t.Context())
+				defer leave()
+				h := s.server.Config.Handler
+				s.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(w, r.WithContext(ctx)) })
+				s.at(beforeSend, func() { c.happens(s, leave) })
+				if _, err := k.do(s); err == nil || cloud.CodeOf(err) != no && what != "the caller leaves" {
+					t.Errorf("%v", err)
+				}
+				if c.after != nil {
+					c.after(s)
+				}
+				if _, err := s.Renew(t.Context(), s.given.Renewal); !errors.Is(err, people.ErrNotSignedIn) {
+					t.Errorf("the session goes on: %v", err)
+				}
+			})
 		}
 	}
 }

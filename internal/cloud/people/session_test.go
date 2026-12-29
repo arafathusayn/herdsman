@@ -220,3 +220,35 @@ func TestARefusalIsOfTheProofOrOfTheSignIn(t *testing.T) {
 		}
 	}
 }
+
+// Whoever is out hears that, also when they lost a right before or after.
+func TestALostRightEndsAnswersAndNoSignIn(t *testing.T) {
+	w, _ := world(t)
+	who := w.Who(w.SignIn("ann"))
+	follow := func() *people.Answer {
+		t.Helper()
+		a, err := w.Service.Follow(ctx, who)
+		w.OK(err)
+		t.Cleanup(a.Close)
+		return a
+	}
+	one, two := follow(), follow()
+	w.Lose(people.Loss{People: []string{"somebody"}})
+	w.OK(one.May())
+	w.Lose(people.Loss{People: []string{who.Person()}})
+	for _, a := range []*people.Answer{one, two} {
+		if err := a.May(); !errors.Is(err, people.ErrRightsLost) || !errors.Is(err, people.ErrUnavailable) || errors.Is(err, people.ErrNotSignedIn) || a.Context.Err() == nil {
+			t.Error(err)
+		}
+	}
+	w.OK(w.Confirm(who))
+	next := follow()
+	w.OK(next.May())
+	w.OK(w.EndAccess(ctx, who.Person()))
+	w.Lose(people.Loss{Everyone: true})
+	for _, a := range []*people.Answer{one, next} {
+		if err := a.May(); !errors.Is(err, people.ErrNotSignedIn) {
+			t.Error(err)
+		}
+	}
+}

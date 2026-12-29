@@ -20,6 +20,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/change"
 	"github.com/arafathusayn/herdsman/internal/cloud/graph"
 	"github.com/arafathusayn/herdsman/internal/cloud/id"
+	"github.com/arafathusayn/herdsman/internal/cloud/people"
 	"github.com/arafathusayn/herdsman/internal/cloud/receipt"
 	"github.com/arafathusayn/herdsman/internal/sqlitefile"
 )
@@ -133,6 +134,10 @@ type Store struct {
 
 	reading sync.Mutex
 	r       sqlitefile.Conn
+
+	// onLoss are those who want to know who lost a right.
+	telling sync.Mutex
+	onLoss  []func(people.Loss)
 }
 
 // Init makes a new installation in an empty folder and returns its id.

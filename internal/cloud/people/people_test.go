@@ -1527,7 +1527,7 @@ func TestNoTokenIsStoredOrPrinted(t *testing.T) {
 
 func TestNewWantsEverything(t *testing.T) {
 	w, _ := world(t)
-	for i := range 7 {
+	for i := range 8 {
 		o := w.Options()
 		switch i {
 		case 0:
@@ -1544,6 +1544,8 @@ func TestNewWantsEverything(t *testing.T) {
 			o.Waiting = nil
 		case 6:
 			o.Clock = nil
+		case 7:
+			o.Rights = nil
 		}
 		if _, err := people.New(o); err == nil {
 			t.Errorf("option %d is missing and nobody says so", i)

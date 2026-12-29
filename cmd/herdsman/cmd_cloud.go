@@ -414,7 +414,7 @@ func cloudSignIns(settings installation.Settings, store *sqlite.Store, changes *
 	}
 	return people.New(people.Options{
 		Address: address, SignIn: google, Usage: google, Store: store.People(), Changes: changes, Admins: changes,
-		Waiting: nothingWaits{}, Clock: clock, FirstAdminEmail: settings.FirstAdmin,
+		Waiting: nothingWaits{}, Rights: store, Clock: clock, FirstAdminEmail: settings.FirstAdmin,
 	})
 }
 

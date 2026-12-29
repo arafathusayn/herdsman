@@ -32,7 +32,7 @@ func (g *Guard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, route.maxBody()) // Only through w it closes the connection.
 	c := &call{who: g.who, ctx: r.Context(), changes: route.Rule.changes(g.rights)}
-	defer c.close()
+	defer c.about(nil)
 	out, more := newAnswer(), []any(nil)
 	if found {
 		out, more = g.answer(c, route, r)
@@ -49,9 +49,7 @@ func (g *Guard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			panic(http.ErrAbortHandler) // Only a cut of the connection shows that it is not whole.
 		}
 	}()
-	if out != aborted {
-		whole = c.send(w, out, c.held(out))
-	}
+	whole = c.send(w, out)
 }
 
 // aborted stands for the answer of a handler that wants the connection to be cut.
@@ -63,8 +61,7 @@ func (g *Guard) answer(c *call, route Route, r *http.Request) (out *answer, more
 		no := newAnswer()
 		refuse(no, route.Refuse, c.refusal(err))
 		c.changes = false // Nothing that this answer says was done.
-		c.close()
-		c.signIn = nil // It says nothing about anybody.
+		c.about(nil)
 		return no
 	}
 	defer func() {
@@ -84,6 +81,7 @@ func (g *Guard) answer(c *call, route Route, r *http.Request) (out *answer, more
 	}
 	out = newAnswer()
 	route.Handler(out, withoutCredential(r.WithContext(c.context())), who)
+	out.WriteHeader(http.StatusOK) // For a handler that wrote nothing.
 	if out.tooLong {
 		return say(errTooLong), []any{"refused", "too long an answer"}
 	}
@@ -179,6 +177,8 @@ func reason(err error) string {
 		return string(people.ReasonOf(err))
 	case errors.Is(err, people.ErrClock):
 		return "clock"
+	case errors.Is(err, people.ErrRightsLost):
+		return "rights lost"
 	case errors.Is(err, people.ErrUnavailable):
 		return "unavailable"
 	default:

@@ -103,7 +103,7 @@ func (c *signIns) reopen() peopletest.Fixture {
 	if c.port, err = peoplechange.New(c.s.Joined(), home); err != nil {
 		c.t.Fatal(err)
 	}
-	return peopletest.Fixture{Store: c, Note: c.note, Notes: c.notes, Restore: c.restore, Changes: c}
+	return peopletest.Fixture{Store: c, Note: c.note, Notes: c.notes, Restore: c.restore, Changes: c, Rights: c.s}
 }
 
 func (c *signIns) Read(ctx context.Context, fn func(context.Context, people.View) error) error {

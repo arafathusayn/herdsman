@@ -49,7 +49,8 @@ type site struct {
 	orders   int
 	given    people.Tokens                 // by the last call over HTTP that gives some
 	before   func()                        // runs before each use case, when it is there
-	after    func()                        // runs after each one, before its answer goes out
+	after    func()                        // runs after each one, within the handler
+	handled  func()                        // runs after each handler, before the guard looks again
 	exchange *cloudv1beta1.ExchangeRequest // of a sign-in that a test prepared
 }
 
@@ -88,7 +89,7 @@ func siteOf(t *testing.T, limit int64) *site {
 		Note: func(context.Context, string) error { return nil }, Notes: func() []string { return nil }})
 	clock.clock = s.Clock
 	options := s.Options()
-	options.Admins = port
+	options.Admins, options.Rights = port, store
 	s.Service, err = people.New(options)
 	noError(t, err)
 	s.serve(s.Service, store.Directory())
@@ -103,10 +104,19 @@ func (s *site) serve(signIns *people.Service, answers directory.Store) {
 	dir, err := directory.New(s.t.Context(), rights, answers, signIns, s.admins)
 	noError(s.t, err)
 	s.answers = dir
-	s.guard, err = guard.New(guard.Options{SignIns: signIns, Rights: rights, Log: slog.New(slog.DiscardHandler)}, rpc.Routes(rpc.Options{
+	routes := rpc.Routes(rpc.Options{
 		About:   rpc.About{Installation: "installation_1", Address: s.Home.String(), Version: "v1", Issuer: "https://google.example", ClientID: "desktop", Domain: "example.org"},
 		SignIns: noting{signIns, s}, People: around{dir, s}, Full: sqlite.ErrFull, Trouble: func(err error) { s.troubles = append(s.troubles, err) },
-	})...)
+	})
+	for i, route := range routes {
+		routes[i].Handler = func(w http.ResponseWriter, r *http.Request, who people.Subject) {
+			route.Handler(w, r, who)
+			if s.handled != nil {
+				s.handled()
+			}
+		}
+	}
+	s.guard, err = guard.New(guard.Options{SignIns: signIns, Rights: rights, Log: slog.New(slog.DiscardHandler)}, routes...)
 	noError(s.t, err)
 	if s.server != nil {
 		s.server.Close()
@@ -222,11 +232,21 @@ func (s *site) project(id string) {
 
 func (s *site) link(kind, name, project string) {
 	s.t.Helper()
+	s.relate("link.add", kind, name, project)
+}
+
+func (s *site) unlink(kind, name, project string) {
+	s.t.Helper()
+	s.relate("link.end", kind, name, project)
+}
+
+func (s *site) relate(action, kind, name, project string) {
+	s.t.Helper()
 	s.orders++
 	n := strconv.Itoa(s.orders)
 	op, err := operation.New("setup", "setup", n, []byte(n))
 	noError(s.t, err)
-	_, err = s.store.Changes().Do(s.t.Context(), op, receipt.Change{Action: "link.add", Actor: "setup", Rule: "setup",
+	_, err = s.store.Changes().Do(s.t.Context(), op, receipt.Change{Action: action, Actor: "setup", Rule: "setup",
 		IDs: map[string]string{"link": "link_" + n, "kind": kind, "from": s.ids[name], "to": project}})
 	noError(s.t, err)
 }

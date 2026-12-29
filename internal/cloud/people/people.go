@@ -11,6 +11,7 @@ package people
 
 import (
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -178,6 +179,9 @@ var (
 	// ErrUnavailable says that nobody can tell now. It is not a refusal: the same
 	// request can work later.
 	ErrUnavailable = errors.New("the sign-in cannot be checked now")
+	// ErrRightsLost says that an answer was made with a right that its reader has lost. The
+	// sign-in goes on, and the same question gets an answer by the rights of now.
+	ErrRightsLost = fmt.Errorf("%w: the rights have changed", ErrUnavailable)
 	// ErrProofRefused says that the provider's token or the challenge was not taken. It
 	// says nothing about tokens of the Cloud.
 	ErrProofRefused = errors.New("the proof was refused")

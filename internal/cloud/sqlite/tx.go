@@ -10,7 +10,9 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/audit"
 	"github.com/arafathusayn/herdsman/internal/cloud/graph"
 	"github.com/arafathusayn/herdsman/internal/cloud/id"
+	"github.com/arafathusayn/herdsman/internal/cloud/ontology"
 	"github.com/arafathusayn/herdsman/internal/cloud/operation"
+	"github.com/arafathusayn/herdsman/internal/cloud/people"
 	"github.com/arafathusayn/herdsman/internal/cloud/receipt"
 	"github.com/arafathusayn/herdsman/internal/sqlitefile"
 )
@@ -25,7 +27,8 @@ type View struct {
 // goes through change.Actions, with a receipt.
 type Tx struct {
 	View
-	at int64
+	at   int64
+	loss *people.Loss // what this transaction took from whom
 }
 
 // At is the date of what this transaction writes, in milliseconds since 1970. See
@@ -178,8 +181,24 @@ func (t changeTx) free(where, kind string, nodes ...any) (generation int64, err 
 	return generation, err
 }
 
+// lose notes whose rights go with the live links that where picks. Every end of a link
+// comes by here, so no change can forget to say whom it is about.
+func (t changeTx) lose(where string, args ...any) error {
+	return t.c.Query("SELECT DISTINCT l.src, n.kind FROM link l JOIN node n ON n.id = l.src WHERE l.to_at IS NULL AND "+where, args, func(r sqlitefile.Row) error {
+		if ontology.Kind(r.Text(1)) == ontology.Person {
+			t.loss.People = append(t.loss.People, r.Text(0))
+		} else {
+			t.loss.Everyone = true
+		}
+		return nil
+	})
+}
+
 // EndLink implements change.Things.
 func (t changeTx) EndLink(p graph.Pair) error {
+	if err := t.lose("l.kind = ? AND l.src = ? AND l.dst = ?", p.Kind, p.From, p.To); err != nil {
+		return err
+	}
 	n, err := t.c.Exec("UPDATE link SET to_at = ? WHERE kind = ? AND src = ? AND dst = ? AND to_at IS NULL", t.at, p.Kind, p.From, p.To)
 	if err == nil && n == 0 {
 		err = fmt.Errorf("a live %s: %w", p.Kind, graph.ErrUnknown)
@@ -189,6 +208,9 @@ func (t changeTx) EndLink(p graph.Pair) error {
 
 // EndLinks implements change.Things.
 func (t changeTx) EndLinks(node string) error {
+	if err := t.lose("(l.src = ? OR l.dst = ?)", node, node); err != nil {
+		return err
+	}
 	_, err := t.c.Exec("UPDATE link SET to_at = ? WHERE (src = ? OR dst = ?) AND to_at IS NULL", t.at, node, node)
 	return err
 }

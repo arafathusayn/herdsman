@@ -85,3 +85,39 @@ func TestOnlyTheGuardRunsAHandler(t *testing.T) {
 		t.Errorf("handlers run in %v, want %v", found, want)
 	}
 }
+
+// A change that takes a right away cancels the open answers that were made with it. The
+// store sees to that where a link ends, so no other place may end or change one.
+func TestOneDoorEndsALink(t *testing.T) {
+	const door = "internal/cloud/sqlite/tx.go"
+	ends := regexp.MustCompile(`(?is)(UPDATE|DELETE\s+FROM|REPLACE\s+INTO)\s+(OR\s+\w+\s+)?["\x60]?link\b`)
+	found := map[string]int{}
+	err := filepath.WalkDir(filepath.Join(repoRoot, "internal/cloud"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+		text, err := os.ReadFile(path)
+		if n := len(ends.FindAll(text, -1)); n > 0 {
+			found[filepath.ToSlash(path)] = n
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(repoRoot, door)
+	if want := map[string]int{filepath.ToSlash(file): 2}; !maps.Equal(found, want) {
+		t.Fatalf("links end in %v, want %v", found, want)
+	}
+	text, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each of the two functions notes the loss before it ends anything.
+	for _, part := range ends.Split(string(text), -1)[:2] {
+		body := part[strings.LastIndex(part, "\nfunc "):]
+		if !strings.Contains(body, "t.lose(") {
+			t.Errorf("a link ends and nobody notes who loses by it:%s", body)
+		}
+	}
+}

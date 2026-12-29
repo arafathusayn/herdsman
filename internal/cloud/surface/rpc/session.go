@@ -28,14 +28,14 @@ func sessions(o Options) []guard.Route {
 		serve(o, service, "Renew", func(ctx context.Context, _ people.Subject, req *cloudv1beta1.RenewRequest) (*cloudv1beta1.RenewResponse, error) {
 			tokens, err := o.SignIns.Renew(ctx, req.GetRenewalToken())
 			if err == nil {
-				guard.Spent(ctx)
+				o.made(ctx, tokens)
 			}
 			return &cloudv1beta1.RenewResponse{Tokens: tokensOf(tokens)}, err
 		}),
 		serve(o, service, "Extend", func(ctx context.Context, _ people.Subject, req *cloudv1beta1.ExtendRequest) (*cloudv1beta1.ExtendResponse, error) {
 			tokens, err := o.SignIns.Extend(ctx, req.GetRenewalToken(), req.GetIdToken())
 			if err == nil {
-				guard.Spent(ctx)
+				o.made(ctx, tokens)
 			}
 			return &cloudv1beta1.ExtendResponse{Tokens: tokensOf(tokens)}, err
 		}),
@@ -52,18 +52,28 @@ func sessions(o Options) []guard.Route {
 // errUnfinished reports a sign-in whose proof is used up and that has no answer.
 var errUnfinished = errors.New("the sign-in has to begin again")
 
+// made has the session ended when nobody hears of its tokens. After a renewal too: the
+// token of before is used up, and whoever comes with it again is taken for a thief.
+func (o Options) made(ctx context.Context, tokens people.Tokens) {
+	guard.Made(ctx, func(ctx context.Context) {
+		if err := o.SignIns.SignOut(ctx, tokens.Renewal); err != nil {
+			o.Trouble(err)
+		}
+	})
+}
+
 // exchange also says who signed in, which is asked like any other question of that person.
-// When there is no answer to it, the session that nobody heard of ends again. The challenge
-// is used up then, so no failure may say that the same request can work later.
+// When there is no answer to it, the challenge is used up all the same. So no failure may
+// say that the same request can work later.
 func (o Options) exchange(ctx context.Context, _ people.Subject, req *cloudv1beta1.ExchangeRequest) (*cloudv1beta1.ExchangeResponse, error) {
 	tokens, err := o.SignIns.Exchange(ctx, req.GetChallenge(), req.GetIdToken(), req.GetComputerId())
 	if err != nil {
 		return nil, err
 	}
-	guard.Spent(ctx)
+	o.made(ctx, tokens)
 	person, err := o.personWith(ctx, tokens.Access)
 	if err != nil {
-		o.Trouble(errors.Join(err, o.SignIns.SignOut(context.WithoutCancel(ctx), tokens.Renewal)))
+		o.Trouble(err)
 		return nil, errUnfinished
 	}
 	return &cloudv1beta1.ExchangeResponse{Tokens: tokensOf(tokens), Person: person}, nil
@@ -78,9 +88,6 @@ func (o Options) personWith(ctx context.Context, access string) (*cloudv1beta1.P
 		return nil, err
 	}
 	me, err := o.People.WhoAmI(ctx, who)
-	if err == nil {
-		err = ctx.Err() // Whoever has left does not hear of the session.
-	}
 	return personOf(me.Person, &me.PlatformAdmin), err
 }
 

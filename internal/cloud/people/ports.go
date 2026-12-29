@@ -81,3 +81,18 @@ type Waiting interface {
 	// Stop ends it. As with Admins, that is a part of the transaction of the context.
 	Stop(ctx context.Context, person string) error
 }
+
+// Loss is who lost a right with one change.
+type Loss struct {
+	People []string
+	// Everyone is true when the change was not about a person, such as a list that left a
+	// project. Then nobody knows whose rights it was.
+	Everyone bool
+}
+
+// Rights tells of lost rights, whatever made the change.
+type Rights interface {
+	// OnLoss asks for a call after each transaction in which somebody lost a right, before
+	// whoever made the change hears that it is made. The call must not use the store.
+	OnLoss(func(Loss))
+}
