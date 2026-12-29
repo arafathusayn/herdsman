@@ -30,7 +30,7 @@ func (d *Daemon) rpcProcedures() []rpc.Procedure {
 	name := daemonv1.MessageServiceName
 	worktrees := newTaskRPC(d)
 	ledgers := ledgerRPC{d: d, inspect: d.cfg.Inspect}
-	return append(eventRPC.procedures(), []rpc.Procedure{
+	return append(append(eventRPC.procedures(), d.cloudCalls()...), []rpc.Procedure{
 		rpc.Unary(daemonv1.TaskServiceName, "New", worktrees.New),
 		rpc.Unary(daemonv1.TaskServiceName, "Go", worktrees.Go),
 		rpc.Unary(daemonv1.LedgerServiceName, "NewWorktree", ledgers.NewWorktree),

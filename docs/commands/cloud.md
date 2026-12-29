@@ -37,6 +37,51 @@ exit codes:
   0  done
   1  it did not work; the message says why. For whoami: nobody is signed in
   2  bad usage
+
+usage: herdsman cloud people [--json]
+       herdsman cloud people end-access <email|id> [--operation <id>] [--json]
+       herdsman cloud people remove <email|id> [--yes] [--operation <id>] [--json]
+       herdsman cloud people take-back <email|id> [--operation <id>] [--json]
+       herdsman cloud people purge <email|id> [--yes] [--operation <id>] [--json]
+       herdsman cloud people make-admin <email|id> [--operation <id>] [--json]
+       herdsman cloud people dismiss-admin <email|id> [--yes] [--operation <id>] [--json]
+
+Lists the people of the Cloud that you are signed in to, and changes what they
+may do there (beta). The Cloud decides what you may see and do; the changes are
+for its admins.
+
+  (none)         lists the people whom you may see, and who is an admin where
+                 the Cloud tells you
+  end-access     ends every sign-in that the person has now, on all computers.
+                 They are not locked out: they can sign in again at once
+  remove         ends every sign-in too, and the person cannot sign in again
+                 until take-back. Their name and records stay
+  take-back      lets a removed person sign in again. It brings back nothing
+                 that was purged
+  purge          deletes the usage, the keys, the email and the texts of a
+                 person who was removed. Nobody can bring them back. Older
+                 backups have them until those expire
+  make-admin     makes the person an admin of the whole Cloud
+  dismiss-admin  takes that away. They keep their sign-ins, and the last admin
+                 has to stay
+
+Name a person by the email or by the id from the list. An email that fits nobody
+or several people is refused. purge always asks you at the terminal first.
+remove and dismiss-admin do that when they are about yourself, because then only
+another admin can undo them.
+
+  --yes
+      answers that question, for scripts
+  --operation <id>
+      sends an earlier order again. When no answer came, the message has the
+      command with its id. The Cloud does an order once, however often it comes
+  --json
+      prints the result as one JSON object
+
+exit codes:
+  0  done
+  1  it did not work, or you did not say yes; the message says why
+  2  bad usage
 ```
 
 ## herdsman cloud init
@@ -121,6 +166,55 @@ exit codes:
      told; the message says so
   1  it did not work, or the keychain can still have the whole sign-in. The
      message says which, and whether the sign-in can come back
+  2  bad usage
+```
+
+## herdsman cloud people
+
+```text
+usage: herdsman cloud people [--json]
+       herdsman cloud people end-access <email|id> [--operation <id>] [--json]
+       herdsman cloud people remove <email|id> [--yes] [--operation <id>] [--json]
+       herdsman cloud people take-back <email|id> [--operation <id>] [--json]
+       herdsman cloud people purge <email|id> [--yes] [--operation <id>] [--json]
+       herdsman cloud people make-admin <email|id> [--operation <id>] [--json]
+       herdsman cloud people dismiss-admin <email|id> [--yes] [--operation <id>] [--json]
+
+Lists the people of the Cloud that you are signed in to, and changes what they
+may do there (beta). The Cloud decides what you may see and do; the changes are
+for its admins.
+
+  (none)         lists the people whom you may see, and who is an admin where
+                 the Cloud tells you
+  end-access     ends every sign-in that the person has now, on all computers.
+                 They are not locked out: they can sign in again at once
+  remove         ends every sign-in too, and the person cannot sign in again
+                 until take-back. Their name and records stay
+  take-back      lets a removed person sign in again. It brings back nothing
+                 that was purged
+  purge          deletes the usage, the keys, the email and the texts of a
+                 person who was removed. Nobody can bring them back. Older
+                 backups have them until those expire
+  make-admin     makes the person an admin of the whole Cloud
+  dismiss-admin  takes that away. They keep their sign-ins, and the last admin
+                 has to stay
+
+Name a person by the email or by the id from the list. An email that fits nobody
+or several people is refused. purge always asks you at the terminal first.
+remove and dismiss-admin do that when they are about yourself, because then only
+another admin can undo them.
+
+  --yes
+      answers that question, for scripts
+  --operation <id>
+      sends an earlier order again. When no answer came, the message has the
+      command with its id. The Cloud does an order once, however often it comes
+  --json
+      prints the result as one JSON object
+
+exit codes:
+  0  done
+  1  it did not work, or you did not say yes; the message says why
   2  bad usage
 ```
 

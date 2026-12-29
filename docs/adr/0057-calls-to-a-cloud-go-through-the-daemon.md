@@ -1,0 +1,34 @@
+# 0057: Calls to a Cloud go through the daemon in the Cloud's own contract
+
+Status: accepted
+
+## Context
+
+The daemon alone has the session of a person at a Cloud, and no other program gets a token of it. Commands for people, projects and repositories still have to reach the Cloud. An admin also needs to know what became of an order such as ending somebody's access, even when its answer is lost.
+
+## Decision
+
+**The daemon serves the Cloud's own services.** On its socket it answers `herdsman.cloud.v1beta1.PeopleService` and sends each call on as whoever is signed in at that moment. `cloudlink.Ask` is the one way out: it takes the service and a method of it, and offers neither the client nor the sign-in. Another service of the contract needs a field in `cloudlink.Services`, a line for each call in the daemon, and a field in `client.Cloud`.
+
+**An answer belongs to the sign-in that asked.** When the person signs out while a call runs, the call stops, and its answer goes to nobody. It is not sent again, because somebody else can be signed in by then. For an order, the command then says that the end is not known.
+
+**The Cloud decides on rights.** The daemon passes on what it is asked and checks no role. It refuses browsers, and it refuses everything when it only reads, as for the sign-in. Agents get no tool for these calls.
+
+**Codes go through, words do not.** The daemon keeps the code of the Cloud's error and the time to wait. The text is ours, because a Cloud or a proxy could write anything into theirs.
+
+**One id for one order.** The command makes the operation id before it sends an order and uses it for every try, and the Cloud does an order once. When no answer comes, the command says that the end is not known and prints the line that sends the same order again.
+
+**A question for what a person cannot undo.** `purge` asks at the terminal and shows whom it is about. `remove` and `dismiss-admin` ask when a person means themselves, because then only another admin can undo them. `--yes` answers for a script. Ending somebody's access asks nothing: it is for a hurry, and the person can sign in again.
+
+## What lost
+
+- **A service of the daemon with its own messages for people.** Every call of the Cloud would exist twice, with a translation between the two.
+- **One call with a method's name and bytes.** It would pass on calls that nobody thought of, those of the sign-in too.
+- **A token for the command.** A second owner of a session uses up the tokens of the first.
+- **Keeping unfinished orders in a file.** The command would then repeat an order on its own, long after the admin gave it.
+
+## Consequences
+
+Every program that runs as the person can use the rights that the person has at the Cloud, as with `herdsman cloud logout`. The Cloud's audit names the person and the computer.
+
+An email is looked up in the list that the Cloud shows the caller. In a large organisation that takes several calls.
