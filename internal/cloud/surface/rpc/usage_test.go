@@ -410,6 +410,40 @@ func TestTheUsageOfPeopleGoesByTheTable(t *testing.T) {
 	}
 }
 
+// Sums have a right of their own. That it is asked for, and by whom, is in the audit.
+func TestTheAuditNamesTheRightToTotals(t *testing.T) {
+	s, _ := farm(t)
+	s.works(fact{who: "member", project: orchard, service: "claude", total: 7, input: 1, complete: true})
+	s.Clock.Add(5 * time.Second)
+	day := s.Clock.Now().UTC().Format(time.DateOnly)
+	period := &cloudv1beta1.Period{FirstDay: day, LastDay: day}
+	for _, who := range []string{"admin", "lead", "member"} {
+		for call, ask := range map[string]func() error{
+			"people": func() error {
+				_, err := s.usageOf(who).ListPeopleUsage(t.Context(), &cloudv1beta1.ListPeopleUsageRequest{Period: period})
+				return err
+			},
+			"work": func() error {
+				_, err := s.usageOf(who).ListProjectUsage(t.Context(), &cloudv1beta1.ListProjectUsageRequest{Period: period})
+				return err
+			},
+		} {
+			before := len(s.audit())
+			noError(t, ask())
+			all, actions := s.audit(), []string{}
+			for _, e := range all[:len(all)-before] { // The newest one is first.
+				if e.Actor != s.ids[who] {
+					t.Errorf("%s about %s: an entry of %s", who, call, e.Actor)
+				}
+				actions = append(actions, e.Action+" "+e.Object)
+			}
+			if slices.Sort(actions); !slices.Equal(actions, []string{"usage.read list", "usage.total list"}) {
+				t.Errorf("%s about %s: %q", who, call, actions)
+			}
+		}
+	}
+}
+
 // All that a report can say about a limit comes out.
 func TestALimitComesOutWhole(t *testing.T) {
 	s, _ := farm(t)
