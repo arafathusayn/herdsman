@@ -56,7 +56,7 @@ func TestWhatABackupHas(t *testing.T) {
 	want := map[string]bool{
 		"meta": true, "installation": true, "node": true, "link": true, "audit": true, "receipt": true, "operation": true,
 		"blocked": true, "mark": true, "person": true, "first_admin": true, "usage_report": true, "usage_seen": true, "usage_entry": true,
-		"project_name": true, "repository_address": true, "usage_room": true, "clock_run": true,
+		"project_name": true, "repository_address": true, "mcp_client": true, "mcp_redirect": true, "usage_room": true, "clock_run": true,
 		"family": false, "credential": false, "challenge": false, // sign-ins
 	}
 	got := map[string]bool{}

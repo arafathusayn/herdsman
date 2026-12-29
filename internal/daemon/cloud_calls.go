@@ -15,9 +15,10 @@ import (
 // person who is signed in. Another service of the contract needs its lines here, and a
 // field in cloudlink.Services.
 func (d *Daemon) cloudCalls() []rpc.Procedure {
-	const people, projects = cloudv1beta1.PeopleServiceName, cloudv1beta1.ProjectServiceName
+	const people, projects, tools = cloudv1beta1.PeopleServiceName, cloudv1beta1.ProjectServiceName, cloudv1beta1.McpClientServiceName
 	ofPeople := func(s cloudlink.Services) cloudv1beta1.PeopleService { return s.People }
 	ofProjects := func(s cloudlink.Services) cloudv1beta1.ProjectService { return s.Projects }
+	ofTools := func(s cloudlink.Services) cloudv1beta1.McpClientService { return s.McpClients }
 	return []rpc.Procedure{
 		passOn(d, people, "ListPeople", ofPeople, cloudv1beta1.PeopleService.ListPeople),
 		passOn(d, people, "GrantPlatformAdmin", ofPeople, cloudv1beta1.PeopleService.GrantPlatformAdmin),
@@ -38,6 +39,9 @@ func (d *Daemon) cloudCalls() []rpc.Procedure {
 		passOn(d, projects, "AddRepository", ofProjects, cloudv1beta1.ProjectService.AddRepository),
 		passOn(d, projects, "RemoveRepository", ofProjects, cloudv1beta1.ProjectService.RemoveRepository),
 		passOn(d, projects, "ListMyRepositories", ofProjects, cloudv1beta1.ProjectService.ListMyRepositories),
+		passOn(d, tools, "ListMcpClients", ofTools, cloudv1beta1.McpClientService.ListMcpClients),
+		passOn(d, tools, "AddMcpClient", ofTools, cloudv1beta1.McpClientService.AddMcpClient),
+		passOn(d, tools, "RemoveMcpClient", ofTools, cloudv1beta1.McpClientService.RemoveMcpClient),
 	}
 }
 

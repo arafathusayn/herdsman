@@ -38,6 +38,10 @@ func everyCall(ctx context.Context, at client.Cloud, person string) map[string]e
 	_, out["ListRepositories"] = p.ListRepositories(ctx, &cloudv1beta1.ListRepositoriesRequest{ProjectId: "project-x"})
 	_, out["RemoveRepository"] = p.RemoveRepository(ctx, &cloudv1beta1.RemoveRepositoryRequest{OperationId: "op_14", ProjectId: "project-x", RepositoryId: added.GetRepository().GetId()})
 	_, out["ListMyRepositories"] = p.ListMyRepositories(ctx, &cloudv1beta1.ListMyRepositoriesRequest{})
+	tool, err := at.McpClients.AddMcpClient(ctx, &cloudv1beta1.AddMcpClientRequest{OperationId: "op_15", Name: "tool", RedirectUris: []string{"https://tool.example/"}})
+	out["AddMcpClient"] = err
+	_, out["ListMcpClients"] = at.McpClients.ListMcpClients(ctx, &cloudv1beta1.ListMcpClientsRequest{})
+	_, out["RemoveMcpClient"] = at.McpClients.RemoveMcpClient(ctx, &cloudv1beta1.RemoveMcpClientRequest{OperationId: "op_16", ClientId: tool.GetClient().GetId()})
 	return out
 }
 
@@ -117,16 +121,25 @@ func TestWhoAmIBelongsToTheSignInToo(t *testing.T) {
 func TestTheDaemonPassesTheCallsForACloudOn(t *testing.T) {
 	h := newCloudHarness(t)
 	people := &cloudlinktest.People{Cloud: h.cloud, Everybody: []*cloudv1beta1.Person{{Id: "person-x"}}}
-	server := httptest.NewServer(&cloudlinktest.Projects{
+	projects := &cloudlinktest.Projects{
 		People: people, All: []*cloudv1beta1.Project{{Id: "project-x"}},
 		Members: map[string][]*cloudv1beta1.Member{}, Repositories: map[string][]*cloudv1beta1.Repository{},
-	})
+	}
+	tools := &cloudlinktest.McpClients{People: people}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.Contains(req.URL.Path, cloudv1beta1.McpClientServiceName) {
+			tools.ServeHTTP(w, req)
+			return
+		}
+		projects.ServeHTTP(w, req)
+	}))
 	t.Cleanup(server.Close)
 	h.cloud.Address = server.URL
 	at := dialCloud(t, h, nil)
 
 	methods := cloudv1beta1.File_herdsman_cloud_v1beta1_people_proto.Services().ByName("PeopleService").Methods().Len() +
-		cloudv1beta1.File_herdsman_cloud_v1beta1_projects_proto.Services().ByName("ProjectService").Methods().Len()
+		cloudv1beta1.File_herdsman_cloud_v1beta1_projects_proto.Services().ByName("ProjectService").Methods().Len() +
+		cloudv1beta1.File_herdsman_cloud_v1beta1_mcp_proto.Services().ByName("McpClientService").Methods().Len()
 	calls := everyCall(t.Context(), at, "person-x")
 	if len(calls) != methods || len(h.d.cloudCalls()) != methods {
 		t.Errorf("%d calls are tested, and the contract has %d", len(calls), methods)
@@ -157,8 +170,8 @@ func TestTheDaemonPassesTheCallsForACloudOn(t *testing.T) {
 	}
 	want := []string{"GrantPlatformAdmin person-x", "RevokePlatformAdmin person-x", "EndAccess person-x", "RemovePerson person-x", "PurgePerson person-x", "TakeBackPerson person-x",
 		"CreateProject new", "RenameProject project-x other", "AddMember project-x person-x", "AppointProjectAdmin project-x person-x", "DismissProjectAdmin project-x person-x", "RemoveMember project-x person-x",
-		"AddRepository project-x h.example/r", "RemoveRepository project-x repository-h.example-r"}
-	if !slices.Equal(people.Done, want) || !slices.Equal(people.Heard, []string{"op_1", "op_2", "op_3", "op_4", "op_5", "op_6", "op_7", "op_8", "op_9", "op_10", "op_11", "op_12", "op_13", "op_14"}) {
+		"AddRepository project-x h.example/r", "RemoveRepository project-x repository-h.example-r", "AddMcpClient tool https://tool.example/", "RemoveMcpClient mcp_client_0"}
+	if !slices.Equal(people.Done, want) || !slices.Equal(people.Heard, []string{"op_1", "op_2", "op_3", "op_4", "op_5", "op_6", "op_7", "op_8", "op_9", "op_10", "op_11", "op_12", "op_13", "op_14", "op_15", "op_16"}) {
 		t.Errorf("the Cloud did %q for %q", people.Done, people.Heard)
 	}
 	h.private()

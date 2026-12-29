@@ -48,4 +48,8 @@ var Actions = map[string][]string{
 	"UsageService/ListPeopleUsage":    {"usage.read", "usage.total"},
 	"UsageService/ListProjectUsage":   {"usage.read", "usage.total"},
 	"UsageService/SendProjectRecords": {"usage.send"},
+
+	"McpClientService/ListMcpClients":  {"mcp_client.read"},
+	"McpClientService/AddMcpClient":    {"mcp_client.add"},
+	"McpClientService/RemoveMcpClient": {"mcp_client.remove"},
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/adapter/kinds"
 	"github.com/arafathusayn/herdsman/internal/cloud/adapter/peoplechange"
 	"github.com/arafathusayn/herdsman/internal/cloud/audit"
+	"github.com/arafathusayn/herdsman/internal/cloud/clients"
 	"github.com/arafathusayn/herdsman/internal/cloud/directory"
 	"github.com/arafathusayn/herdsman/internal/cloud/figures"
 	"github.com/arafathusayn/herdsman/internal/cloud/graph"
@@ -84,7 +85,7 @@ var empty = &model{build: func(t *testing.T) *site { return siteOf(t, 0) }}
 
 // options are those of a store that takes so many bytes. 0 is the usual number.
 func options(clock sqlite.Clock, limit int64) sqlite.Options {
-	return sqlite.Options{Kinds: kinds.Of(ontology.Builtin()), Actions: slices.Concat(peoplechange.Actions(), projects.Actions()), Clock: clock, ReceiptKey: bytes.Repeat([]byte{7}, 32), Program: "v1", Limit: limit, Reserve: limit / 3}
+	return sqlite.Options{Kinds: kinds.Of(ontology.Builtin()), Actions: slices.Concat(peoplechange.Actions(), projects.Actions(), clients.Actions()), Clock: clock, ReceiptKey: bytes.Repeat([]byte{7}, 32), Program: "v1", Limit: limit, Reserve: limit / 3}
 }
 
 // siteOf makes one from nothing.
@@ -151,9 +152,11 @@ func (s *site) serve(signIns *people.Service, answers directory.Store) {
 	s.figures, err = figures.New(s.t.Context(), figures.Options{Policy: rights, Store: s.store.Figures(), SignIns: signIns, Measure: s.measure,
 		Rules: func() *usage.Projects { return s.work }})
 	noError(s.t, err)
+	tools, err := clients.New(s.t.Context(), rights, s.store.Clients(), signIns)
+	noError(s.t, err)
 	routes := rpc.Routes(rpc.Options{
 		About:   rpc.About{Installation: "installation_1", Address: s.Home.String(), Version: "v1", Issuer: "https://google.example", ClientID: "desktop", Domain: "example.org"},
-		SignIns: noting{signIns, s}, People: around{dir, s}, Projects: s.projects, Figures: s.figures, Full: sqlite.ErrFull, Trouble: func(err error) { s.troubles = append(s.troubles, err) },
+		SignIns: noting{signIns, s}, People: around{dir, s}, Projects: s.projects, Figures: s.figures, Clients: tools, Full: sqlite.ErrFull, Trouble: func(err error) { s.troubles = append(s.troubles, err) },
 	})
 	for i, route := range routes {
 		routes[i].Handler = func(w http.ResponseWriter, r *http.Request, who people.Subject) {

@@ -256,6 +256,22 @@ Copy the whole line and run it. The Cloud does an order once, however often it c
 
 The answer then says what the Cloud recorded. That can be from the first time, so look at the list to see how it is now.
 
+## Register AI tools
+
+This prepares something that comes later. No AI tool can sign in to a Cloud yet, and nothing reads there because of what you register.
+
+A tool can only ask people for access when an admin of the Cloud registered it. That needs a name, which people see when the tool asks them, and the address where a browser goes back to the tool. The maker of the tool names that address:
+
+```sh
+herdsman cloud ai-tools add "Notes" --redirect http://127.0.0.1/callback
+```
+
+The command prints the client id that the tool needs. There is no secret. `herdsman cloud ai-tools` lists what is registered. `herdsman cloud ai-tools remove "Notes"` ends the tool for everybody.
+
+An address starts with `https://`, with `http://127.0.0.1/`, where any port is good, or with `http://localhost:<port>/`, where only that port is. The Cloud compares every letter of it.
+
+After you restore a copy of the Cloud, a tool can be there without a name. Nobody can use it then. Remove it by its id and add it again.
+
 ## Usage reports
 
 herdsman 1.0.0-rc.1 and later can send its reports to the Cloud. The address of the reports is the address of the Cloud, without a path. The client ID and the domain are the ones that you gave to `init`.

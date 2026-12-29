@@ -18,6 +18,7 @@ import (
 	real "github.com/arafathusayn/herdsman/internal/cloud/adapter/kinds"
 	"github.com/arafathusayn/herdsman/internal/cloud/adapter/peoplechange"
 	"github.com/arafathusayn/herdsman/internal/cloud/change"
+	"github.com/arafathusayn/herdsman/internal/cloud/clients"
 	"github.com/arafathusayn/herdsman/internal/cloud/decision"
 	"github.com/arafathusayn/herdsman/internal/cloud/graph"
 	"github.com/arafathusayn/herdsman/internal/cloud/guard"
@@ -38,7 +39,7 @@ type office struct {
 }
 
 func officeOptions(clock Clock) Options {
-	return Options{Kinds: real.Of(ontology.Builtin()), Actions: slices.Concat(peoplechange.Actions(), projects.Actions()), Clock: clock, ReceiptKey: receiptKey, Program: "v1"}
+	return Options{Kinds: real.Of(ontology.Builtin()), Actions: slices.Concat(peoplechange.Actions(), projects.Actions(), clients.Actions()), Clock: clock, ReceiptKey: receiptKey, Program: "v1"}
 }
 
 func openOffice(t *testing.T, path string) *office {
@@ -77,7 +78,7 @@ func openOffice(t *testing.T, path string) *office {
 func (o *office) again(t *testing.T, rs []receipt.Receipt) {
 	t.Helper()
 	all := map[string]change.Action{}
-	for _, a := range slices.Concat(peoplechange.Actions(), projects.Actions()) {
+	for _, a := range slices.Concat(peoplechange.Actions(), projects.Actions(), clients.Actions()) {
 		all[a.Name] = a
 	}
 	must(t, o.s.write(t.Context(), true, func(tx changeTx) error {

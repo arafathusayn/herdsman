@@ -6,7 +6,7 @@ Status: accepted
 
 An AI tool can read for a person over MCP, if the person lets it. [The authorization of MCP](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization) is OAuth 2.1: the person says yes in a browser, the browser takes a code to the tool, and the tool changes the code for tokens. The code passes through an address and through programs that do not belong to the Cloud. The tool is somebody else's program and keeps its tokens where nobody here can look.
 
-This record is about the code and the tokens. It is not about the pages, the addresses that tools ask, or who registers a tool.
+This record is about the code and the tokens. It is not about the pages, the addresses that tools ask, or who registers a tool ([ADR 0065](0065-an-admin-registers-the-ai-tools.md)).
 
 ## Decision
 

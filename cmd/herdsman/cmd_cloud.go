@@ -19,6 +19,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/adapter/googleid"
 	"github.com/arafathusayn/herdsman/internal/cloud/adapter/kinds"
 	"github.com/arafathusayn/herdsman/internal/cloud/adapter/peoplechange"
+	"github.com/arafathusayn/herdsman/internal/cloud/clients"
 	"github.com/arafathusayn/herdsman/internal/cloud/directory"
 	"github.com/arafathusayn/herdsman/internal/cloud/figures"
 	"github.com/arafathusayn/herdsman/internal/cloud/guard"
@@ -529,7 +530,7 @@ func completeCloud(s *installation.Settings, stdin io.Reader, stdout io.Writer, 
 
 func cloudStore(clock sqlite.Clock) sqlite.Options {
 	return sqlite.Options{
-		Kinds: kinds.Of(ontology.Builtin()), Actions: slices.Concat(peoplechange.Actions(), projects.Actions()), Clock: clock,
+		Kinds: kinds.Of(ontology.Builtin()), Actions: slices.Concat(peoplechange.Actions(), projects.Actions(), clients.Actions()), Clock: clock,
 		Program: cloudVersion(), Wait: 30 * time.Second,
 	}
 }
@@ -700,6 +701,10 @@ func cloudGuard(ctx context.Context, settings installation.Settings, store *sqli
 	if err != nil {
 		return nil, nil, err
 	}
+	tools, err := clients.New(ctx, rights, store.Clients(), signIns)
+	if err != nil {
+		return nil, nil, err
+	}
 	status, err := store.Status(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -709,7 +714,7 @@ func cloudGuard(ctx context.Context, settings installation.Settings, store *sqli
 			Installation: status.Installation, Address: settings.Address, Version: cloudVersion(),
 			Issuer: googleid.Issuer, ClientID: settings.ClientID, Domain: settings.Domain,
 		},
-		SignIns: signIns, People: answers, Projects: things, Figures: used, Full: sqlite.ErrFull,
+		SignIns: signIns, People: answers, Projects: things, Figures: used, Clients: tools, Full: sqlite.ErrFull,
 		Trouble: func(err error) { log.Error("a call was not answered", "error", kindOf(err)) },
 	})
 	if browsers != nil {

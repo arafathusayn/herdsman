@@ -22,10 +22,10 @@ import (
 // request that names something and a whole answer. A new one is among them by itself.
 func allOrders(t *testing.T, f func(t *testing.T, name string, call func(*world) error, whole proto.Message)) {
 	seen := 0
-	for _, file := range []protoreflect.FileDescriptor{cloudv1beta1.File_herdsman_cloud_v1beta1_people_proto, cloudv1beta1.File_herdsman_cloud_v1beta1_projects_proto} {
+	for _, file := range []protoreflect.FileDescriptor{cloudv1beta1.File_herdsman_cloud_v1beta1_people_proto, cloudv1beta1.File_herdsman_cloud_v1beta1_projects_proto, cloudv1beta1.File_herdsman_cloud_v1beta1_mcp_proto} {
 		service := file.Services().Get(0)
 		field := strings.TrimSuffix(string(service.Name()), "Service")
-		field = map[string]string{"People": "People", "Project": "Projects"}[field]
+		field = map[string]string{"People": "People", "Project": "Projects", "McpClient": "McpClients"}[field]
 		for i := range service.Methods().Len() {
 			method := service.Methods().Get(i)
 			if method.Input().Fields().ByName("operation_id") == nil {

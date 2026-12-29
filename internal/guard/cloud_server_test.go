@@ -19,13 +19,14 @@ func TestTheCloudsServerHasItsOwnLayers(t *testing.T) {
 	importsOnly(t, "cloud/privatefile")
 	importsOnly(t, "cloud/guard", "internal/cloud/access", people)
 	importsOnly(t, "cloud/decision", "internal/cloud/access", "internal/cloud/audit", "internal/cloud/id", people)
+	importsOnly(t, "cloud/clients", "internal/cloud/access", "internal/cloud/change", "internal/cloud/decision", "internal/cloud/id", "internal/cloud/operation", people, "internal/cloud/receipt")
 	importsOnly(t, "cloud/grants", "internal/cloud/access", "internal/cloud/audit", "internal/cloud/decision", people)
 	importsOnly(t, "cloud/projects", "internal/cloud/access", "internal/cloud/audit", "internal/cloud/change", "internal/cloud/decision", "internal/cloud/graph", "internal/cloud/id",
 		"internal/cloud/ontology", "internal/cloud/operation", people, "internal/cloud/receipt")
 	importsOnly(t, "cloud/figures", "internal/cloud/access", "internal/cloud/audit", "internal/cloud/decision", people, "internal/cloud/usage")
 	importsOnly(t, "cloud/directory", "internal/cloud/access", "internal/cloud/decision", "internal/cloud/id", people)
 	importsOnly(t, "cloud/adapter/kinds", "internal/cloud/graph", "internal/cloud/ontology")
-	importsOnly(t, "cloud/surface/rpc", "internal/cloud/decision", "internal/cloud/directory", "internal/cloud/figures", "internal/cloud/guard", people, "internal/cloud/projects", "internal/cloud/usage", "sdk/cloud", "sdk/cloud/v1beta1", "sdk/rpc")
+	importsOnly(t, "cloud/surface/rpc", "internal/cloud/clients", "internal/cloud/decision", "internal/cloud/directory", "internal/cloud/figures", "internal/cloud/guard", people, "internal/cloud/projects", "internal/cloud/usage", "sdk/cloud", "sdk/cloud/v1beta1", "sdk/rpc")
 	importsOnly(t, "cloud/surface/web", "internal/cloud/decision", "internal/cloud/directory", "internal/cloud/figures", "internal/cloud/guard", people, "internal/cloud/projects", "internal/cloud/usage", "sdk/cloud")
 	importsOnly(t, "cloud/intake", "internal/cloud/access", "internal/cloud/adapter/otlplogs", "internal/cloud/guard", people, "internal/cloud/usage")
 	importsOnly(t, "cloud/server", "internal/cloud/guard", people)
@@ -34,7 +35,7 @@ func TestTheCloudsServerHasItsOwnLayers(t *testing.T) {
 }
 
 // cloudServer are the packages that only a server of the Cloud needs.
-var cloudServer = []string{"internal/cloud/guard", "internal/cloud/intake", "internal/cloud/server", "internal/cloud/installation", "internal/cloud/sqlite", "internal/cloud/decision", "internal/cloud/directory", "internal/cloud/projects", "internal/cloud/grants", "internal/cloud/figures", "internal/cloud/surface/rpc", "internal/cloud/surface/web"}
+var cloudServer = []string{"internal/cloud/guard", "internal/cloud/intake", "internal/cloud/server", "internal/cloud/installation", "internal/cloud/sqlite", "internal/cloud/decision", "internal/cloud/directory", "internal/cloud/projects", "internal/cloud/clients", "internal/cloud/grants", "internal/cloud/figures", "internal/cloud/surface/rpc", "internal/cloud/surface/web"}
 
 // The Cloud runs only when somebody calls herdsman cloud. The web app and the daemon serve
 // nothing of it, and one file joins its parts.

@@ -1,0 +1,67 @@
+syntax = "proto3";
+
+package herdsman.cloud.v1beta1;
+
+import "herdsman/cloud/v1beta1/common.proto";
+
+option go_package = "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1;cloudv1beta1";
+
+// McpClientService has the AI tools that may ask people for access over MCP. Only a
+// Platform Admin may use it. A tool that is registered can do nothing by that alone: each
+// person decides for themselves whether it reads for them.
+service McpClientService {
+  // ListMcpClients gives the tools by their id.
+  rpc ListMcpClients(ListMcpClientsRequest) returns (ListMcpClientsResponse);
+  // AddMcpClient registers a tool. It gets a new id each time.
+  rpc AddMcpClient(AddMcpClientRequest) returns (AddMcpClientResponse);
+  // RemoveMcpClient ends a tool for everybody, with each sign-in that people gave it.
+  rpc RemoveMcpClient(RemoveMcpClientRequest) returns (RemoveMcpClientResponse);
+}
+
+// McpClient is an AI tool. It is a public client of OAuth 2.1, so it has no secret.
+message McpClient {
+  // The client_id that the tool is set up with.
+  string id = 1;
+  // What people see when the tool asks them. After a restore it can be empty, with no
+  // address either. Then nobody can let the tool in: remove it and add it again.
+  string name = 2;
+  // Where a browser may go back to, in the order of the bytes.
+  repeated string redirect_uris = 3;
+}
+
+message ListMcpClientsRequest {
+  // 0 is 100. The most is 500, and a larger number means that.
+  int32 page_size = 1;
+  // The next_page_token of the answer before, or empty.
+  string page_token = 2;
+}
+
+message ListMcpClientsResponse {
+  repeated McpClient clients = 1;
+  // Empty on the last page.
+  string next_page_token = 2;
+}
+
+message AddMcpClientRequest {
+  string operation_id = 1;
+  // At most 100 bytes that can be printed. No two tools have the same.
+  string name = 2;
+  // 1 to 10. Each is https, or http://127.0.0.1, where a request can have any port, or
+  // http://localhost with a port. It has a path, and no fragment and no user name. It is
+  // compared letter by letter, so nothing here is brought into another spelling.
+  repeated string redirect_uris = 3;
+}
+
+message AddMcpClientResponse {
+  McpClient client = 1;
+  Change change = 2;
+}
+
+message RemoveMcpClientRequest {
+  string operation_id = 1;
+  string client_id = 2;
+}
+
+message RemoveMcpClientResponse {
+  Change change = 1;
+}

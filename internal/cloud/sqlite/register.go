@@ -57,6 +57,8 @@ var register = []table{
 	{name: "project_name", kept: []string{"project", "name"}, node: "project", definition: []string{"project", "name"}},
 	{name: "repository_address", kept: []string{"repository", "address"}, node: "repository", definition: []string{"repository", "address"}},
 	{name: "usage_room", person: "person", kept: []string{"bytes"}},
+	{name: "mcp_client", kept: []string{"id", "name", "added_at"}},
+	{name: "mcp_redirect", kept: []string{"client", "address"}},
 	{name: "clock_run", kept: []string{"name", "boot", "wall_at", "elapsed_ms", "end_at"}},
 }
 

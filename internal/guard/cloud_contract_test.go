@@ -29,6 +29,7 @@ var cloudContract = []protoreflect.FileDescriptor{
 	cloudv1beta1.File_herdsman_cloud_v1beta1_people_proto,
 	cloudv1beta1.File_herdsman_cloud_v1beta1_projects_proto,
 	cloudv1beta1.File_herdsman_cloud_v1beta1_usage_proto,
+	cloudv1beta1.File_herdsman_cloud_v1beta1_mcp_proto,
 }
 
 func cloudCalls() map[string]protoreflect.MethodDescriptor {
@@ -100,6 +101,10 @@ var cloudAsks = map[string][3]string{
 	"UsageService/ListPeopleUsage":    {"usage.read usage.total", "usage", "person_id"},
 	"UsageService/ListProjectUsage":   {"usage.read usage.total", "usage", "project_id"},
 	"UsageService/SendProjectRecords": {"usage.send", "usage", ""},
+
+	"McpClientService/ListMcpClients":  {"mcp_client.read", "mcp_client", ""},
+	"McpClientService/AddMcpClient":    {"mcp_client.add", "mcp_client", ""},
+	"McpClientService/RemoveMcpClient": {"mcp_client.remove", "mcp_client", "client_id"},
 }
 
 func TestEachCallOfTheCloudAsksForItsOwnRight(t *testing.T) {

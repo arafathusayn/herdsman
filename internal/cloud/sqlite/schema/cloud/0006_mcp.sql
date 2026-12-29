@@ -19,3 +19,13 @@ CREATE INDEX credential_expires ON credential(expires_at);
 -- or a browser.
 ALTER TABLE family ADD COLUMN resource TEXT NOT NULL DEFAULT '';
 CREATE INDEX family_tool ON family(client) WHERE resource <> '';
+
+-- The AI tools that an admin registered. One that came back from a receipt has no name and
+-- no address.
+CREATE TABLE mcp_client (
+  id TEXT PRIMARY KEY, name TEXT UNIQUE, added_at INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+CREATE TABLE mcp_redirect (
+  client TEXT NOT NULL REFERENCES mcp_client(id) ON DELETE CASCADE, address TEXT NOT NULL,
+  PRIMARY KEY (client, address)
+) STRICT, WITHOUT ROWID;

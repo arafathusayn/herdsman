@@ -537,8 +537,12 @@ func TestCloudOutputThatIsLost(t *testing.T) {
 			if name == "members" {
 				args = append([]string{"--project", "The API"}, more...)
 			}
+			door := k.door()
+			if name == "ai-tools" {
+				door = newToolsDesk(t).door()
+			}
 			var errs bytes.Buffer
-			if code := cloudThings[name].run(t.Context(), k.door(), args, fullDisk{}, &errs); code != 1 || !strings.Contains(errs.String(), "could not be written") {
+			if code := cloudThings[name].run(t.Context(), door, args, fullDisk{}, &errs); code != 1 || !strings.Contains(errs.String(), "could not be written") {
 				t.Errorf("%s %q ended with %d: %s", name, args, code, &errs)
 			}
 		}

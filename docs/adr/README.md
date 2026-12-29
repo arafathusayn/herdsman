@@ -62,3 +62,4 @@ One record per decision. `TestEveryDecisionRecordIsIndexed` keeps the set comple
 | [0061](0061-how-a-browser-signs-in-to-the-cloud.md) | How a browser signs in to the Cloud |
 | [0063](0063-an-ai-tool-has-a-sign-in-of-its-own.md) | An AI tool has a sign-in of its own |
 | [0064](0064-how-a-cloud-is-backed-up.md) | How a Cloud is backed up and comes back |
+| [0065](0065-an-admin-registers-the-ai-tools.md) | An admin registers the AI tools |
