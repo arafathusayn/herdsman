@@ -13,11 +13,15 @@ type SignIns interface {
 	Authenticate(ctx context.Context, access string) (people.Subject, error)
 	// AuthenticateUsage takes a token of the identity provider.
 	AuthenticateUsage(ctx context.Context, token string) (people.Subject, error)
+	// Follow tells of the end of a sign-in for as long as its answer is not out.
+	Follow(ctx context.Context, who people.Subject) (*people.Answer, error)
 }
 
 // Rights knows the actions that a role can allow. *access.Policy does.
 type Rights interface {
 	Known(action string) bool
+	// Changes says whether an action makes a change. Every other one reads.
+	Changes(action string) bool
 }
 
 // Table loads the rights that ship with the program. No other package may do so: a use

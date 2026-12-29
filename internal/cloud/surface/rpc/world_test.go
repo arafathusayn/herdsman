@@ -46,7 +46,10 @@ type site struct {
 	ids      map[string]string // person by name
 	tokens   map[string]people.Tokens
 	orders   int
-	given    people.Tokens // by the last exchange over HTTP
+	given    people.Tokens                 // by the last call over HTTP that gives some
+	before   func()                        // runs before each use case, when it is there
+	after    func()                        // runs after each one, before its answer goes out
+	exchange *cloudv1beta1.ExchangeRequest // of a sign-in that a test prepared
 }
 
 func noError(t testing.TB, err error) {
@@ -56,11 +59,17 @@ func noError(t testing.TB, err error) {
 	}
 }
 
-func newSite(t *testing.T) *site {
+func newSite(t *testing.T) *site { return siteOf(t, 0) }
+
+// siteOf makes a site whose store takes so many bytes. 0 is the usual number.
+func siteOf(t *testing.T, limit int64) *site {
 	t.Helper()
 	clock := &lateClock{new(peopletest.Clock)}
 	folder := t.TempDir()
-	o := sqlite.Options{Kinds: kinds.Of(ontology.Builtin()), Actions: peoplechange.Actions(), Clock: clock, ReceiptKey: bytes.Repeat([]byte{7}, 32), Program: "v1"}
+	o := sqlite.Options{Kinds: kinds.Of(ontology.Builtin()), Actions: peoplechange.Actions(), Clock: clock, ReceiptKey: bytes.Repeat([]byte{7}, 32), Program: "v1", Limit: limit}
+	if limit > 0 {
+		o.Reserve = limit / 3
+	}
 	_, err := sqlite.Init(t.Context(), folder, o)
 	noError(t, err)
 	store, err := sqlite.Open(t.Context(), folder, o)
@@ -93,7 +102,7 @@ func (s *site) serve(signIns *people.Service, answers directory.Store) {
 	s.answers = dir
 	s.guard, err = guard.New(guard.Options{SignIns: signIns, Rights: rights, Log: slog.New(slog.DiscardHandler)}, rpc.Routes(rpc.Options{
 		About:   rpc.About{Installation: "installation_1", Address: s.Home.String(), Version: "v1", Issuer: "https://google.example", ClientID: "desktop", Domain: "example.org"},
-		SignIns: noting{signIns, s}, People: dir, Full: sqlite.ErrFull, Trouble: func(err error) { s.troubles = append(s.troubles, err) },
+		SignIns: noting{signIns, s}, People: around{dir, s}, Full: sqlite.ErrFull, Trouble: func(err error) { s.troubles = append(s.troubles, err) },
 	})...)
 	noError(s.t, err)
 	if s.server != nil {
@@ -103,16 +112,73 @@ func (s *site) serve(signIns *people.Service, answers directory.Store) {
 	s.t.Cleanup(s.server.Close)
 }
 
-// noting keeps the tokens of an exchange, also when nobody hears of them.
+// step runs one use case between the two hooks.
+func step[T any](s *site, fn func() (T, error)) (T, error) {
+	if s.before != nil {
+		s.before()
+	}
+	out, err := fn()
+	if s.after != nil {
+		s.after()
+	}
+	return out, err
+}
+
+func plain(s *site, fn func() error) error {
+	_, err := step(s, func() (struct{}, error) { return struct{}{}, fn() })
+	return err
+}
+
+// noting keeps the tokens that a call gives, also when nobody hears of them.
 type noting struct {
 	*people.Service
 	s *site
 }
 
-func (n noting) Exchange(ctx context.Context, challenge, token, computer string) (people.Tokens, error) {
-	out, err := n.Service.Exchange(ctx, challenge, token, computer)
-	n.s.given = out
+func (n noting) keep(fn func() (people.Tokens, error)) (people.Tokens, error) {
+	out, err := fn()
+	if err == nil {
+		n.s.given = out
+	}
 	return out, err
+}
+
+func (n noting) Exchange(ctx context.Context, challenge, token, computer string) (people.Tokens, error) {
+	return n.keep(func() (people.Tokens, error) { return n.Service.Exchange(ctx, challenge, token, computer) })
+}
+
+func (n noting) Renew(ctx context.Context, renewal string) (people.Tokens, error) {
+	return n.keep(func() (people.Tokens, error) {
+		return step(n.s, func() (people.Tokens, error) { return n.Service.Renew(ctx, renewal) })
+	})
+}
+
+func (n noting) Extend(ctx context.Context, renewal, token string) (people.Tokens, error) {
+	return n.keep(func() (people.Tokens, error) {
+		return step(n.s, func() (people.Tokens, error) { return n.Service.Extend(ctx, renewal, token) })
+	})
+}
+
+// around puts the hooks around what is asked about people.
+type around struct {
+	rpc.People
+	s *site
+}
+
+func (a around) WhoAmI(ctx context.Context, who people.Subject) (directory.Me, error) {
+	return step(a.s, func() (directory.Me, error) { return a.People.WhoAmI(ctx, who) })
+}
+
+func (a around) List(ctx context.Context, who people.Subject, size int, after string) (directory.Page, error) {
+	return step(a.s, func() (directory.Page, error) { return a.People.List(ctx, who, size, after) })
+}
+
+func (a around) Remove(ctx context.Context, who people.Subject, operation, person string) error {
+	return plain(a.s, func() error { return a.People.Remove(ctx, who, operation, person) })
+}
+
+func (a around) TakeBack(ctx context.Context, who people.Subject, operation, person string) error {
+	return plain(a.s, func() error { return a.People.TakeBack(ctx, who, operation, person) })
 }
 
 // enter signs somebody in. The first one is the first admin.

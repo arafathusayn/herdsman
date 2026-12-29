@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/audit"
@@ -103,6 +104,11 @@ func (a Actions) Has(names ...string) error {
 		}
 	}
 	return nil
+}
+
+// Restrict says whether each of these is an action that takes something away.
+func (a Actions) Restrict(names ...string) bool {
+	return len(names) > 0 && !slices.ContainsFunc(names, func(name string) bool { return !a.byName[name].Restricts })
 }
 
 // Changes makes changes in a store with the actions that it was opened with. Do is the only

@@ -113,10 +113,10 @@ func TestTheAuditOfAnAnswerIsWhole(t *testing.T) {
 	before := count()
 	bad := good
 	bad.Object = "a name with spaces"
-	if err := site.s.Directory().Record(t.Context(), []audit.Entry{good, bad}, look); err == nil || looked || count() != before {
+	if err := site.s.Directory().Record(t.Context(), []audit.Entry{good, bad}, false, look); err == nil || looked || count() != before {
 		t.Errorf("half of it is kept: %v, %d entries", err, count()-before)
 	}
-	must(t, site.s.Directory().Record(t.Context(), []audit.Entry{good, good}, look))
+	must(t, site.s.Directory().Record(t.Context(), []audit.Entry{good, good}, false, look))
 	if !looked || count() != before+2 {
 		t.Errorf("%d entries", count()-before)
 	}

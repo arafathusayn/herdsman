@@ -81,7 +81,7 @@ func (g *Guard) momentOf(session Session, given []Given) moment {
 
 func (g *Guard) decideFor(session Session, a Action, res Resource, given []Given) Decision {
 	if !g.works() {
-		return refuse("there is no transaction, or it has failed")
+		return refuse("there is no transaction or it has failed")
 	}
 	s, err := subjectOf(g.graph, session.Person, session.SignedIn)
 	if err != nil {

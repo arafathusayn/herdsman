@@ -1,15 +1,21 @@
 package decision
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/access"
 	"github.com/arafathusayn/herdsman/internal/cloud/audit"
+	"github.com/arafathusayn/herdsman/internal/cloud/id"
 )
 
 // notes are the decisions of one request. They are written down after its transaction,
 // because a refusal undoes that one.
-type notes struct{ all []access.Entry }
+type notes struct {
+	all []access.Entry
+	// list says that rows were asked for, and not one thing by its id.
+	list bool
+}
 
 func (n *notes) take(e access.Entry) error { n.all = append(n.all, e); return nil }
 
@@ -20,11 +26,26 @@ func (n *notes) last() access.Decision {
 	return n.all[len(n.all)-1].Decision
 }
 
+// allowed says that the rights said yes to everything.
+func (n *notes) allowed() bool {
+	return len(n.all) > 0 && !slices.ContainsFunc(n.all, func(e access.Entry) bool { return !e.Allow })
+}
+
 // rule is the name of the last decision, as the audit has it.
 func (n *notes) rule() string { return word(n.last().Rule) }
 
-// word writes the name of a rule without spaces, because the audit holds ids only.
-func word(rule string) string { return strings.ReplaceAll(rule, " ", "-") }
+// word writes the name of a rule as the audit can hold it, which takes ids only.
+func word(rule string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == ' ':
+			return '-'
+		case id.Check(string(r)) != nil:
+			return -1
+		}
+		return r
+	}, rule)
+}
 
 // many stands in the audit for what a list was about.
 const many = "list"
@@ -49,7 +70,7 @@ func (n *notes) lines(but string) []audit.Entry {
 			at[kind], out = i, append(out, kind)
 			out[i].Object = e.ID
 		}
-		if out[i].Object != e.ID || e.ID == "" {
+		if n.list || out[i].Object != e.ID || e.ID == "" {
 			out[i].Object = many
 		}
 	}

@@ -5,6 +5,7 @@
 package decision
 
 import (
+	"cmp"
 	"context"
 	"errors"
 
@@ -28,8 +29,10 @@ type Store[V View] interface {
 	// Joined reads in the transaction of a change, which the context carries.
 	Joined(ctx context.Context, fn func(V) error) error
 	// Record writes all of these into the audit, or none, and then calls look in the same
-	// transaction.
-	Record(ctx context.Context, entries []audit.Entry, look func(V)) error
+	// transaction. Allowed says that the rights had allowed all of it. Only then may the
+	// entries about actions that take something away use the room that is kept free for
+	// those, or a caller who is refused could use that up.
+	Record(ctx context.Context, entries []audit.Entry, allowed bool, look func(V)) error
 }
 
 // SignIns says whether a sign-in still counts. *people.Service does.
@@ -62,6 +65,13 @@ type Request[V View] struct {
 	notes  *notes
 }
 
+// Filter gives the terms for a list or a total. In the audit the request is one about a list
+// from then on, however many rows it finds.
+func (r Request[V]) Filter(a access.Action) access.Filter {
+	r.notes.list = true
+	return r.Guard.Filter(a)
+}
+
 // ForLastAdmin says whether the last decision was no because the Cloud would have no
 // Platform Admin after it. It is not for everybody to know.
 func (r Request[V]) ForLastAdmin() bool { return r.policy.ForLastAdmin(r.notes.last()) }
@@ -71,7 +81,7 @@ func (r Request[V]) ForLastAdmin() bool { return r.policy.ForLastAdmin(r.notes.l
 func (d *Desk[V]) Read(ctx context.Context, who people.Subject, fn func(Request[V]) error) error {
 	var n notes
 	err := d.store.Read(ctx, func(v V) error { return d.decide(v, who, &n, fn) })
-	return d.recorded(ctx, who, n, "", err)
+	return d.recorded(ctx, who, n, false, "", err)
 }
 
 // Allowed decides a change. Whoever makes it calls this in the transaction that writes, with
@@ -88,16 +98,16 @@ func (d *Desk[V]) Change(ctx context.Context, who people.Subject, permit func(Re
 	})
 	switch {
 	case err != nil:
-		return d.recorded(ctx, who, n, "not-done", err)
+		return d.recorded(ctx, who, n, n.allowed(), "not-done", err)
 	case repeated:
-		return d.recorded(ctx, who, n, "done-before", nil)
+		return d.recorded(ctx, who, n, n.allowed(), "done-before", nil)
 	}
 	return nil // The change has its own entry, in its own transaction.
 }
 
 // decide checks the sign-in, and runs fn with a guard that ends with the transaction.
 func (d *Desk[V]) decide(v V, who people.Subject, n *notes, fn func(Request[V]) error) error {
-	n.all = nil // The transaction can be run again.
+	*n = notes{} // The transaction can be run again.
 	session, err := d.signIns.Session(v, who)
 	if err != nil {
 		return err
@@ -107,18 +117,14 @@ func (d *Desk[V]) decide(v V, who people.Subject, n *notes, fn func(Request[V]) 
 	return fn(Request[V]{Guard: g, View: v, Session: session, policy: d.policy, notes: n})
 }
 
-// recorded puts the decisions into the audit. When that fails, or when the sign-in has
-// ended in the meantime, there is no answer. A caller who does not wait is recorded too.
-func (d *Desk[V]) recorded(ctx context.Context, who people.Subject, n notes, but string, err error) error {
+// recorded puts the decisions into the audit. When the sign-in has ended in the meantime,
+// that is the answer, whatever else went wrong. When there is no entry, there is no answer
+// either. A caller who does not wait is recorded too.
+func (d *Desk[V]) recorded(ctx context.Context, who people.Subject, n notes, allowed bool, but string, err error) error {
 	if len(n.all) == 0 {
 		return err
 	}
 	var gone error
-	if failed := d.store.Record(context.WithoutCancel(ctx), n.lines(but), func(v V) { _, gone = d.signIns.Session(v, who) }); failed != nil {
-		return failed
-	}
-	if err != nil {
-		return err
-	}
-	return gone
+	failed := d.store.Record(context.WithoutCancel(ctx), n.lines(but), allowed, func(v V) { _, gone = d.signIns.Session(v, who) })
+	return cmp.Or(gone, failed, err)
 }

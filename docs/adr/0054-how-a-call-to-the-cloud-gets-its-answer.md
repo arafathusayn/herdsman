@@ -10,17 +10,21 @@ The guard of the server says who asks ([ADR 0053](0053-how-a-server-of-the-cloud
 
 **A use case decides and reads in one transaction.** It checks the sign-in there again, starts a guard of the rights, and gets its data sealed. `internal/cloud/decision` does this for every use case, and `internal/cloud/directory` is the one for people. A test refuses a second place that starts a guard of the rights, and a surface that asks the rights itself.
 
-**An answer leaves after its audit entry is stored.** The entries are written in a second transaction, because a refusal undoes the first one. That second one checks the sign-in once more. When the entries cannot be stored, or the access has ended in the meantime, there is no answer. A caller who does not wait is recorded too.
+**An answer leaves after its audit entry is stored.** The entries are written in a second transaction, because a refusal undoes the first one. That second one checks the sign-in once more. When the entries cannot be stored, or the access has ended in the meantime, there is no answer. The end of the access goes before every other error, because somebody who is out must not hear what became of an order. A caller who does not wait is recorded too.
+
+**The guard holds each answer until its sign-in was checked once more.** A handler writes into memory and has no way to the connection. The guard follows the sign-in from the first check until the last byte is out: it asks again directly before it sends, and when the access ends while a slow reader takes the answer, it cuts the connection. This is in the guard and not in the routes, so no route can forget it. Only the answer that a change was made goes out in any case, also when it ended the access of the caller. The table of rights says which actions change something.
 
 **A change is decided in the transaction that writes it.** So nothing can come between the decision and the change. Its audit entry names the rule and is in the same transaction, together with its receipt.
 
-**The audit has one entry for each action and rule of a request.** For a list, the object is `list` and not each row. A refusal begins with `refused:`, an order that was allowed and did nothing with `not-done:`, and one that came again with `done-before:`.
+**An entry uses the reserve of the disk only for an allowed order that takes something away.** So an admin can repeat a removal on a full disk, and a caller who is refused cannot use up the room that this needs.
+
+**The audit has one entry for each action and rule of a request.** For a list, the object is `list` and not each row, also when it finds only one. A refusal begins with `refused:`, an order that was allowed and did nothing with `not-done:`, and one that came again with `done-before:`.
 
 **Ids from a caller are checked for their form first.** They go into the audit, which holds no text. What has the wrong form is `invalid`, with the name of the field and without the text, and is not in the audit.
 
 **That somebody is the last Platform Admin is a part of their rights.** Only a caller who may read those gets `last_platform_admin`. Everybody else gets `denied`.
 
-**A sign-in tells who signed in with the same question as `WhoAmI`.** When that has no answer, the new session is ended, because nobody would know of it.
+**A sign-in tells who signed in with the same question as `WhoAmI`.** When that has no answer, the new session is ended, because nobody would know of it. The proof is used up then, so the failure is `not_signed_in` and never one after which a client sends the same request again.
 
 **Refusals have the form of the contract,** also those of the guard. An error that is not expected is `unavailable` with a time to wait. The log gets the types of the error and not its text, which could hold parts of a request.
 
@@ -30,11 +34,12 @@ The guard of the server says who asks ([ADR 0053](0053-how-a-server-of-the-cloud
 
 - **The entry of a reading in the transaction that reads.** Each question would hold the one writer while it reads, and a refusal would take its own entry away.
 - **An entry for each row of a list.** A list of 500 people would write 500 entries, and say no more than who saw the list.
+- **The last check in each use case.** The answer is written later, and a new use case could forget it.
 - **An answer without an entry when the disk is full.** Then the time of trouble is the time in which nobody sees who read what.
 
 ## Consequences
 
-Each reading writes to the disk once.
+Each reading writes to the disk once. An answer is in memory as a whole before it goes out, and has at most 4 MiB.
 
 On a full disk nobody can read about people. Ending an access, removing and purging still work.
 

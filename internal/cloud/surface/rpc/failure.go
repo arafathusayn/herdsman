@@ -49,6 +49,8 @@ func (o Options) failure(err error) error {
 		return wrongField("computer_id")
 	case errors.Is(err, people.ErrProofRefused):
 		return cloud.Failure(cloud.ProofRefused, "the identity provider's token or the challenge was not taken", nil)
+	case errors.Is(err, errUnfinished):
+		return cloud.Failure(cloud.NotSignedIn, "the sign-in could not be finished, start it again", nil)
 	case errors.Is(err, people.ErrNotSignedIn):
 		return cloud.Failure(cloud.NotSignedIn, "sign in again", nil)
 	case errors.Is(err, people.ErrNotRemoved):

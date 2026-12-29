@@ -224,14 +224,14 @@ func (s trouble) Joined(ctx context.Context, fn func(directory.View) error) erro
 	return s.Store.Joined(ctx, fn)
 }
 
-func (s trouble) Record(ctx context.Context, all []entry, look func(directory.View)) error {
+func (s trouble) Record(ctx context.Context, all []entry, allowed bool, look func(directory.View)) error {
 	if s.before != nil {
 		s.before()
 	}
 	if s.err != nil {
 		return s.err
 	}
-	return s.Store.Record(ctx, all, look)
+	return s.Store.Record(ctx, all, allowed, look)
 }
 
 // Nobody gets an answer that is not in the audit, or that was made for a sign-in which has
@@ -270,6 +270,42 @@ func TestNoAnswerWithoutItsEntry(t *testing.T) {
 	}
 }
 
+// Whoever is out hears only that, and not what became of their order. The guard would say
+// the same, so this asks the use case itself.
+func TestTheEndGoesBeforeEveryOtherAnswer(t *testing.T) {
+	s := full(t)
+	for what, c := range map[string]struct {
+		who, person string
+		change      func(*directory.Directory) func(context.Context, people.Subject, string, string) error
+	}{
+		"nothing to take back": {"admin", s.ids["target"], func(d *directory.Directory) func(context.Context, people.Subject, string, string) error {
+			return d.TakeBack
+		}},
+		"nobody there": {"admin", "person_unknown", func(d *directory.Directory) func(context.Context, people.Subject, string, string) error {
+			return d.Remove
+		}},
+		"the last admin": {"admin", s.ids["admin"], func(d *directory.Directory) func(context.Context, people.Subject, string, string) error {
+			return d.Remove
+		}},
+		"a refusal": {"member", s.ids["target"], func(d *directory.Directory) func(context.Context, people.Subject, string, string) error {
+			return d.Remove
+		}},
+	} {
+		s.Clock.Add(time.Minute)
+		s.enter(c.who)
+		who, err := s.Authenticate(t.Context(), s.tokens[c.who].Access)
+		noError(t, err)
+		s.serve(s.Service, s.store.Directory())
+		if err := c.change(s.answers)(t.Context(), who, cloud.NewOperation(), c.person); err == nil || errors.Is(err, people.ErrNotSignedIn) {
+			t.Errorf("%s: %v without an end", what, err)
+		}
+		s.serve(s.Service, trouble{Store: s.store.Directory(), before: func() { noError(t, s.EndAccess(t.Context(), who.Person())) }})
+		if err := c.change(s.answers)(t.Context(), who, cloud.NewOperation(), c.person); !errors.Is(err, people.ErrNotSignedIn) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+}
+
 // The guard lets somebody through, and then their access ends before the use case begins.
 func TestTheUseCaseAsksForTheSignInAgain(t *testing.T) {
 	s := full(t)
@@ -300,7 +336,14 @@ func TestTheUseCaseAsksForTheSignInAgain(t *testing.T) {
 func TestAnEntryForEachRuleAndNotForEachRow(t *testing.T) {
 	s := full(t)
 	before := len(s.audit())
-	_, err := s.page("admin", 0, "")
+	// A list with one row is no question about that person.
+	_, err := s.page("admin", 1, "")
+	noError(t, err)
+	if lines := s.audit(); lines[0].Object != "list" || lines[1].Object != "list" || len(lines) != before+2 {
+		t.Errorf("%+v", lines[:2])
+	}
+	before = len(s.audit())
+	_, err = s.page("admin", 0, "")
 	noError(t, err)
 	_, err = s.sessions("member").WhoAmI(t.Context(), &cloudv1beta1.WhoAmIRequest{})
 	noError(t, err)
@@ -353,8 +396,11 @@ func TestADecisionThatIsMadeTwiceIsOneEntry(t *testing.T) {
 	broken := trouble{Store: s.store.Directory()}
 	s.serve(s.Service, &broken)
 	broken.between = func() { noError(t, s.EndAccess(t.Context(), s.ids["admin"])) }
-	_, err := s.page("admin", 0, "")
-	wantCode(t, "a second run after the end", err, cloud.NotSignedIn)
+	who, err := s.Authenticate(t.Context(), s.tokens["admin"].Access)
+	noError(t, err)
+	if _, err := s.answers.List(t.Context(), who, 0, ""); !errors.Is(err, people.ErrNotSignedIn) {
+		t.Errorf("a second run after the end: %v", err)
+	}
 	if lines := s.audit(); lines[0].Action != "person.end_access" {
 		t.Errorf("the first run is in the audit: %+v", lines[0])
 	}
@@ -491,7 +537,10 @@ func TestASignInWithoutAnAnswerEnds(t *testing.T) {
 	challenge := s.Challenge()
 	token := s.Google.Token(s.Proof("bob", s.Home.Nonce(challenge)))
 	_, err := s.sessions("nobody").Exchange(t.Context(), &cloudv1beta1.ExchangeRequest{Challenge: challenge, IdToken: token, ComputerId: peopletest.Computer})
-	wantCode(t, "a sign-in without an audit", err, cloud.Unavailable)
+	wantCode(t, "a sign-in without an audit", err, cloud.NotSignedIn)
+	if len(s.troubles) != 1 {
+		t.Errorf("the operator hears %v", s.troubles)
+	}
 	if s.given.Renewal == "" {
 		t.Fatal("there was no session")
 	}

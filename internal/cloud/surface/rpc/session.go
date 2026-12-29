@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"errors"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/guard"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
@@ -26,10 +27,16 @@ func sessions(o Options) []guard.Route {
 		serve(o, service, "Exchange", o.exchange),
 		serve(o, service, "Renew", func(ctx context.Context, _ people.Subject, req *cloudv1beta1.RenewRequest) (*cloudv1beta1.RenewResponse, error) {
 			tokens, err := o.SignIns.Renew(ctx, req.GetRenewalToken())
+			if err == nil {
+				guard.Spent(ctx)
+			}
 			return &cloudv1beta1.RenewResponse{Tokens: tokensOf(tokens)}, err
 		}),
 		serve(o, service, "Extend", func(ctx context.Context, _ people.Subject, req *cloudv1beta1.ExtendRequest) (*cloudv1beta1.ExtendResponse, error) {
 			tokens, err := o.SignIns.Extend(ctx, req.GetRenewalToken(), req.GetIdToken())
+			if err == nil {
+				guard.Spent(ctx)
+			}
 			return &cloudv1beta1.ExtendResponse{Tokens: tokensOf(tokens)}, err
 		}),
 		serve(o, service, "SignOut", func(ctx context.Context, _ people.Subject, req *cloudv1beta1.SignOutRequest) (*cloudv1beta1.SignOutResponse, error) {
@@ -42,19 +49,22 @@ func sessions(o Options) []guard.Route {
 	}
 }
 
+// errUnfinished reports a sign-in whose proof is used up and that has no answer.
+var errUnfinished = errors.New("the sign-in has to begin again")
+
 // exchange also says who signed in, which is asked like any other question of that person.
-// When there is no answer to it, the session that nobody heard of ends again.
+// When there is no answer to it, the session that nobody heard of ends again. The challenge
+// is used up then, so no failure may say that the same request can work later.
 func (o Options) exchange(ctx context.Context, _ people.Subject, req *cloudv1beta1.ExchangeRequest) (*cloudv1beta1.ExchangeResponse, error) {
 	tokens, err := o.SignIns.Exchange(ctx, req.GetChallenge(), req.GetIdToken(), req.GetComputerId())
 	if err != nil {
 		return nil, err
 	}
+	guard.Spent(ctx)
 	person, err := o.personWith(ctx, tokens.Access)
 	if err != nil {
-		if failed := o.SignIns.SignOut(context.WithoutCancel(ctx), tokens.Renewal); failed != nil {
-			o.Trouble(failed)
-		}
-		return nil, err
+		o.Trouble(errors.Join(err, o.SignIns.SignOut(context.WithoutCancel(ctx), tokens.Renewal)))
+		return nil, errUnfinished
 	}
 	return &cloudv1beta1.ExchangeResponse{Tokens: tokensOf(tokens), Person: person}, nil
 }
@@ -62,6 +72,9 @@ func (o Options) exchange(ctx context.Context, _ people.Subject, req *cloudv1bet
 func (o Options) personWith(ctx context.Context, access string) (*cloudv1beta1.Person, error) {
 	who, err := o.SignIns.Authenticate(ctx, access)
 	if err != nil {
+		return nil, err
+	}
+	if err := guard.AnswerFor(ctx, who); err != nil {
 		return nil, err
 	}
 	me, err := o.People.WhoAmI(ctx, who)

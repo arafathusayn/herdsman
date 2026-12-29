@@ -343,6 +343,12 @@ func (p *Policy) NeedsReceipt(a Action) bool {
 // Known says whether an action is in the table.
 func (p *Policy) Known(action string) bool { return p.row(Action(action)) != nil }
 
+// Changes says whether an action makes a change. One that is not in the table does not.
+func (p *Policy) Changes(action string) bool {
+	r := p.row(Action(action))
+	return r != nil && r.kind != reads
+}
+
 // ForLastAdmin says whether a decision refused an action because the Cloud would have no
 // Platform Admin after it. It is not for everybody to know.
 func (p *Policy) ForLastAdmin(d Decision) bool {

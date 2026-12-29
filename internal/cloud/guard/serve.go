@@ -23,33 +23,73 @@ var errNoCredential = errors.New("no single bearer token")
 // ServeHTTP implements http.Handler. Each request gets one line in the log, with names
 // that are ours: the path, the address and the token of the caller are not in it.
 func (g *Guard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	begun, out := time.Now(), &answer{ResponseWriter: w}
+	begun := time.Now()
 	route, found := g.find(r)
 	line := []any{"request", rand.Text(), "route", "none", "rule", "none"}
 	if found {
 		line = []any{"request", line[1], "route", route.name(), "rule", route.Rule.String()}
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBody) // Only through w it closes the connection.
+	c := &call{who: g.who, ctx: r.Context(), changes: route.Rule.changes(g.rights)}
+	defer c.close()
+	out, more := newAnswer(), []any(nil)
+	if found {
+		out, more = g.answer(c, route, r)
+	} else {
+		http.Error(out, "not found, or not yours", http.StatusNotFound)
+	}
+	whole := false
 	defer func() {
-		if p := recover(); p != nil {
-			line = append(line, g.panicked(out, route.Refuse, p)...)
+		if !whole {
+			more = append(more, "cut", true)
 		}
-		g.log.Info("request", append(line, "status", out.status, "ms", time.Since(begun).Milliseconds())...)
-		if out.broken {
-			panic(http.ErrAbortHandler)
+		g.log.Info("request", append(append(line, more...), "status", out.status, "ms", time.Since(begun).Milliseconds())...)
+		if !whole {
+			panic(http.ErrAbortHandler) // Only a cut of the connection shows that it is not whole.
 		}
 	}()
-	out.Header().Set("Cache-Control", "no-store")
-	out.Header().Set("X-Content-Type-Options", "nosniff")
-	r.Body = http.MaxBytesReader(w, r.Body, maxBody) // Only through w it closes the connection.
-	if !found {
-		http.Error(out, "not found, or not yours", http.StatusNotFound)
-	} else if who, err := g.identify(route.Rule, r); err != nil {
-		line = append(line, "refused", reason(err))
-		refuse(out, route.Refuse, err)
-	} else {
-		route.Handler(out, withoutCredential(r), who)
-		out.finish()
+	if out != aborted {
+		whole = c.send(w, out, c.held(out))
 	}
+}
+
+// aborted stands for the answer of a handler that wants the connection to be cut.
+var aborted = &answer{}
+
+// answer asks the route, and looks at the sign-in before and after it. more is for the log.
+func (g *Guard) answer(c *call, route Route, r *http.Request) (out *answer, more []any) {
+	say := func(err error) *answer {
+		no := newAnswer()
+		refuse(no, route.Refuse, c.refusal(err))
+		c.changes = false // Nothing that this answer says was done.
+		c.close()
+		c.signIn = nil // It says nothing about anybody.
+		return no
+	}
+	defer func() {
+		if p := recover(); p == http.ErrAbortHandler {
+			out, more = aborted, []any{"aborted", true}
+		} else if p != nil {
+			// What it said could hold anything, so the log gets its type and the place.
+			out, more = say(people.ErrUnavailable), []any{"panic", fmt.Sprintf("%T", p), slog.String("stack", string(debug.Stack()))}
+		}
+	}()
+	who, err := g.identify(route.Rule, r)
+	if err == nil && route.Rule.kind == signedIn {
+		err = c.follow(who)
+	}
+	if err != nil {
+		return say(err), []any{"refused", reason(err)}
+	}
+	out = newAnswer()
+	route.Handler(out, withoutCredential(r.WithContext(c.context())), who)
+	if out.tooLong {
+		return say(errTooLong), []any{"refused", "too long an answer"}
+	}
+	if err := c.may(out); err != nil {
+		return say(err), []any{"refused", reason(err)}
+	}
+	return out, nil
 }
 
 // find takes a path only in its plain spelling. A proxy in front could read another one as
@@ -60,20 +100,6 @@ func (g *Guard) find(r *http.Request) (Route, bool) {
 	}
 	route, found := g.routes[r.Method+" "+r.URL.Path]
 	return route, found
-}
-
-// panicked answers for a handler that failed. What it said could hold anything, so the log
-// gets its type and the place.
-func (g *Guard) panicked(out *answer, as Refuse, p any) []any {
-	// When the answer has begun, only a cut of the connection shows that it is not whole.
-	out.broken = out.status != 0 || p == http.ErrAbortHandler
-	if p == http.ErrAbortHandler {
-		return []any{"aborted", true}
-	}
-	if !out.broken {
-		refuse(out, as, people.ErrUnavailable)
-	}
-	return []any{"panic", fmt.Sprintf("%T", p), slog.String("stack", string(debug.Stack()))}
 }
 
 func (g *Guard) identify(rule Rule, r *http.Request) (people.Subject, error) {
@@ -150,32 +176,3 @@ func reason(err error) string {
 		return fmt.Sprintf("error %T", err)
 	}
 }
-
-// answer remembers what was sent.
-type answer struct {
-	http.ResponseWriter
-	status int
-	broken bool
-}
-
-func (a *answer) WriteHeader(status int) {
-	if a.status == 0 && status >= 200 {
-		a.status = status
-	}
-	a.ResponseWriter.WriteHeader(status)
-}
-
-// finish is for a handler that wrote nothing, which net/http sends as a 200.
-func (a *answer) finish() {
-	if a.status == 0 {
-		a.status = http.StatusOK
-	}
-}
-
-func (a *answer) Write(b []byte) (int, error) {
-	a.finish()
-	return a.ResponseWriter.Write(b)
-}
-
-// Unwrap lets http.ResponseController reach the connection.
-func (a *answer) Unwrap() http.ResponseWriter { return a.ResponseWriter }

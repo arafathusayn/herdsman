@@ -46,8 +46,12 @@ func (d decisions[V]) Joined(ctx context.Context, fn func(V) error) error {
 	})
 }
 
-func (d decisions[V]) Record(ctx context.Context, entries []audit.Entry, look func(V)) error {
-	return unavailable(d.s.write(ctx, false, func(tx changeTx) error {
+func (d decisions[V]) Record(ctx context.Context, entries []audit.Entry, allowed bool, look func(V)) error {
+	actions := make([]string, len(entries))
+	for i, e := range entries {
+		actions[i] = e.Action
+	}
+	return unavailable(d.s.write(ctx, allowed && d.s.actions.Restrict(actions...), func(tx changeTx) error {
 		for _, e := range entries {
 			if err := tx.Note(e); err != nil {
 				return err
