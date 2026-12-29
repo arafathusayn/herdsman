@@ -31,7 +31,7 @@ func (g *Guard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		line = []any{"request", line[1], "route", route.name(), "rule", route.Rule.String()}
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, route.maxBody()) // Only through w it closes the connection.
-	c := &call{who: g.who, ctx: r.Context(), changes: route.Rule.changes(g.rights)}
+	c := &call{who: g.who, ctx: r.Context(), changes: route.Rule.changes(g.rights), inBrowser: route.Rule.inBrowser()}
 	defer c.about(nil)
 	out, more := newAnswer(route.Rule), []any(nil)
 	if found {
@@ -60,6 +60,9 @@ func (g *Guard) answer(c *call, route Route, r *http.Request) (out *answer, more
 	say := func(err error) *answer {
 		no := newAnswer(route.Rule)
 		refuse(no, route.Refuse, c.refusal(err))
+		if c.inBrowser {
+			no.header.Del("WWW-Authenticate") // A page takes no bearer token.
+		}
 		c.changes = false // Nothing that this answer says was done.
 		c.about(nil)
 		return no

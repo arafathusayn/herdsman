@@ -113,11 +113,11 @@ func (o Options) finish(w http.ResponseWriter, r *http.Request, _ people.Subject
 		o.fail(w, err)
 		return
 	}
-	// Whoever was signed in with this browser is not any more.
-	if old, ok := guard.Cookie(r, guard.SessionCookie); ok {
-		if err := o.SignIns.SignOut(r.Context(), old); err != nil {
-			o.Trouble(err)
-		}
+	// Whoever was signed in with this browser is not any more. If that cannot be done, the
+	// answer is no, and the guard takes the new session back.
+	if err := o.signOut(r); err != nil {
+		o.fail(w, err)
+		return
 	}
 	setCookie(w, attemptCookie, "", 0)
 	setCookie(w, guard.SessionCookie, session.Secret, session.Ends.Sub(session.Given))
@@ -155,15 +155,22 @@ func backOf(query string) (people.Back, bool) {
 }
 
 func (o Options) end(w http.ResponseWriter, r *http.Request, _ people.Subject) {
-	// With several cookies of this name, each of them is ended.
-	for _, cookie := range r.CookiesNamed(guard.SessionCookie) {
-		if err := o.SignIns.SignOut(r.Context(), cookie.Value); err != nil {
-			o.fail(w, err) // The cookie stays, so that the person can try again.
-			return
-		}
+	if err := o.signOut(r); err != nil {
+		o.fail(w, err) // The cookie stays, so that the person can try again.
+		return
 	}
 	setCookie(w, guard.SessionCookie, "", 0)
 	http.Redirect(w, r, signedOut, http.StatusSeeOther)
+}
+
+// signOut ends every session that a request brings, also when there are several.
+func (o Options) signOut(r *http.Request) error {
+	for _, cookie := range r.CookiesNamed(guard.SessionCookie) {
+		if err := o.SignIns.SignOut(r.Context(), cookie.Value); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // fail says one of two things: the sign-in was refused, or something is wrong here. Why

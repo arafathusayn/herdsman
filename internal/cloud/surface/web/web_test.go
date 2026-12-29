@@ -58,6 +58,7 @@ type site struct {
 	during   func()                      // Runs within WhoAmI.
 	made     func(people.BrowserSession) // Runs before anybody hears of a session.
 	known    func(people.Subject)        // Runs when the pages know whose it is.
+	stays    string                      // The session whose end the store refuses.
 }
 
 type answers struct {
@@ -92,6 +93,13 @@ func (i signIns) AuthenticateBrowser(ctx context.Context, secret string) (people
 		i.s.known(who)
 	}
 	return who, err
+}
+
+func (i signIns) SignOut(ctx context.Context, secret string) error {
+	if i.s.stays != "" && secret == i.s.stays {
+		return people.ErrUnavailable
+	}
+	return i.Service.SignOut(ctx, secret)
 }
 
 func newSite(t *testing.T) *site {
@@ -374,6 +382,74 @@ func TestANewSignInEndsTheOneBefore(t *testing.T) {
 	}
 	if _, err := s.AuthenticateBrowser(t.Context(), old); people.ReasonOf(err) != people.NoToken {
 		t.Error("the session of ann goes on", err)
+	}
+}
+
+// Whoever changes the account hears that it worked only when the session before is over. If
+// that cannot be ended, the browser keeps it and gets no other.
+func TestWhenTheSessionBeforeCannotEndThereIsNoNewOne(t *testing.T) {
+	s := newSite(t)
+	b := s.browser()
+	b.signIn("ann")
+	old, made := b.cookies[session], ""
+	back, _ := b.begin("bob")
+	s.stays, s.made = old, func(got people.BrowserSession) { made = got.Secret }
+	res := b.get(back)
+	if res.StatusCode != 503 || len(res.Cookies()) != 0 || res.Header.Get("Location") != "" || len(s.troubles) != 1 {
+		t.Errorf("%d %v %v", res.StatusCode, res.Header, s.troubles)
+	}
+	if _, err := s.AuthenticateBrowser(t.Context(), made); people.ReasonOf(err) != people.NoToken || made == "" {
+		t.Error("the session of bob goes on", err)
+	}
+	if !strings.Contains(text(b.get("/")), "ann@example.org") {
+		t.Error("ann is not signed in any more, and nobody said so")
+	}
+}
+
+func TestANewSignInEndsEverySessionThatTheBrowserBrings(t *testing.T) {
+	s := newSite(t)
+	one, two, b := s.browser(), s.browser(), s.browser()
+	one.signIn("ann")
+	two.signIn("ann")
+	back, _ := b.begin("bob")
+	secrets := []string{one.cookies[session], two.cookies[session]}
+	if res := b.send("GET", back, http.Header{"Cookie": {session + "=" + secrets[0] + "; " + session + "=" + secrets[1]}}); res.StatusCode != 303 {
+		t.Fatal(res.StatusCode)
+	}
+	for i, secret := range secrets {
+		if _, err := s.AuthenticateBrowser(t.Context(), secret); people.ReasonOf(err) != people.NoToken {
+			t.Errorf("session %d goes on: %v", i, err)
+		}
+	}
+}
+
+// deaf is a connection that breaks while the answer goes out.
+type deaf struct {
+	*httptest.ResponseRecorder
+	write, flush error
+}
+
+func (d deaf) Write(b []byte) (int, error) { return len(b), d.write }
+func (d deaf) FlushError() error           { return d.flush }
+
+func TestASessionEndsWhenItsAnswerCannotGoOut(t *testing.T) {
+	broken := errors.New("broken")
+	for name, w := range map[string]deaf{"the write": {write: broken}, "the flush": {flush: broken}} {
+		s := newSite(t)
+		b := s.browser()
+		back, _ := b.begin("ann")
+		var secret string
+		s.made = func(got people.BrowserSession) { secret = got.Secret }
+		w.ResponseRecorder = httptest.NewRecorder()
+		r := httptest.NewRequest("GET", back, nil)
+		r.AddCookie(&http.Cookie{Name: attempt, Value: b.cookies[attempt]})
+		func() {
+			defer func() { _ = recover() }()
+			s.guard.ServeHTTP(w, r)
+		}()
+		if _, err := s.AuthenticateBrowser(t.Context(), secret); w.Code != 303 || secret == "" || people.ReasonOf(err) != people.NoToken {
+			t.Errorf("%s: %d, and the session: %v", name, w.Code, err)
+		}
 	}
 }
 

@@ -2,6 +2,8 @@ package guard_test
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -98,6 +100,8 @@ func TestOnlyTheCookieOpensAPage(t *testing.T) {
 		if inBrowser := path[:3] == "/me" || path == "/page"; inBrowser != strings.Contains(csp, "frame-ancestors 'none'") || inBrowser != strings.HasPrefix(csp, "default-src 'none'") ||
 			inBrowser != (got.Header().Get("X-Frame-Options") == "DENY") || inBrowser != (got.Header().Get("Referrer-Policy") == "same-origin") || got.Header().Get("Cache-Control") != "no-store" {
 			t.Errorf("%s: the headers %v", name, got.Header())
+		} else if (got.Header().Get("WWW-Authenticate") != "") != (got.Code == 401 && !inBrowser) {
+			t.Errorf("%s: asks for %q", name, got.Header().Get("WWW-Authenticate"))
 		}
 	}
 	for _, text := range []string{secret, tokens.Access, tokens.Renewal, "evil.example"} {
@@ -131,6 +135,85 @@ func TestAnAnswerForABrowserEndsWithItsSession(t *testing.T) {
 		}
 		if got := c.send("GET", "/me", header); got.Code != 401 {
 			t.Errorf("after %s: %d", name, got.Code)
+		}
+	}
+}
+
+// breaks is a connection on which something happens while the answer goes out.
+type breaks struct {
+	*httptest.ResponseRecorder
+	write, flush func() error
+}
+
+func (b breaks) Write(p []byte) (int, error)      { return len(p), b.write() }
+func (b breaks) FlushError() error                { return b.flush() }
+func (b breaks) SetWriteDeadline(time.Time) error { return nil }
+
+// What a page has made is taken back once when the connection breaks under its answer. A call
+// has made it for a program, which can hold it already or ask again.
+func TestWhatNobodyHearsOfIsTakenBackInABrowser(t *testing.T) {
+	broken, fine := errors.New("broken"), func() error { return nil }
+	for _, x := range []struct {
+		name   string
+		broken bool
+		breaks func(c cloud, person string, leave func()) breaks
+	}{
+		{"nothing", false, func(cloud, string, func()) breaks { return breaks{write: fine, flush: fine} }},
+		{"no flush at all", false, func(cloud, string, func()) breaks {
+			return breaks{write: fine, flush: func() error { return http.ErrNotSupported }}
+		}},
+		{"the write", true, func(_ cloud, _ string, leave func()) breaks {
+			return breaks{write: func() error { leave(); return broken }, flush: fine}
+		}},
+		{"the flush", true, func(_ cloud, _ string, leave func()) breaks {
+			return breaks{write: fine, flush: func() error { leave(); return broken }}
+		}},
+		{"the end of the session", true, func(c cloud, person string, _ func()) breaks {
+			return breaks{write: fine, flush: func() error { return c.EndAccess(context.Background(), person) }}
+		}},
+		{"a failure", true, func(cloud, string, func()) breaks {
+			return breaks{write: func() error { return broken }, flush: fine}
+		}},
+	} {
+		for path, inBrowser := range map[string]bool{"/enter-page": true, "/enter-call": false} {
+			undone := 0
+			var secret string
+			var c cloud
+			enter := func(w http.ResponseWriter, r *http.Request, _ people.Subject) {
+				guard.Made(r.Context(), func(ctx context.Context) {
+					undone++
+					if ctx.Err() != nil {
+						t.Error("the clean-up ends with the call")
+					}
+				})
+				who, err := c.Service.AuthenticateBrowser(r.Context(), secret)
+				if err := errors.Join(err, guard.AnswerFor(r.Context(), who)); err != nil {
+					t.Error(err)
+				}
+				if x.name == "a failure" { // It was taken back before this began to go out.
+					http.Error(w, "", http.StatusServiceUnavailable)
+					return
+				}
+				http.Redirect(w, r, "/", http.StatusSeeOther)
+			}
+			var person string
+			c, secret, person = newPages(t, route("/enter-page", guard.Page("a test"), enter), route("/enter-call", guard.Open("a test"), enter))
+			ctx, leave := context.WithCancel(t.Context())
+			w := x.breaks(c, person, leave)
+			w.ResponseRecorder = httptest.NewRecorder()
+			cut := false
+			func() {
+				defer func() { cut = recover() == http.ErrAbortHandler }()
+				c.ServeHTTP(w, httptest.NewRequestWithContext(ctx, "GET", path, nil))
+			}()
+			leave()
+			want := 0
+			if x.broken && inBrowser || x.name == "a failure" {
+				want = 1
+			}
+			if undone != want || cut != x.broken {
+				t.Errorf("%s at %s: undone %d times, cut %v", x.name, path, undone, cut)
+			}
 		}
 	}
 }
