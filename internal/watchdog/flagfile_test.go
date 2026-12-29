@@ -237,6 +237,7 @@ func TestTrimStale(t *testing.T) {
 		name("live", os.Getpid()):         body("watchdog live RSS 2B>1B"),
 		name("mixed", gone):               body("watchdog mixed RSS 2B>1B", "my notes"),
 		name("other", gone):               body("watchdog web RSS 2B>1B"),
+		name("big", gone):                 body(slices.Repeat([]string{"watchdog big RSS 2B>1B"}, maxFlagBytes/20)...),
 		name("later", gone):               "watchdog/9.0.0\nwatchdog later RSS 2B>1B\n",
 		filepath.Join(dir, "notes.flag"):  body("watchdog notes RSS 2B>1B"),
 		filepath.Join(dir, "old-007.txt"): "text",
@@ -273,7 +274,7 @@ func TestReadFlags(t *testing.T) {
 		"shape": body("watchdog shape RSS 2B>=1B"),
 		"mixed": body("watchdog mixed RSS 2B>1B", "watchdog mixed text"),
 		"plain": "watchdog plain RSS 2B>1B\n",
-		"big":   body("watchdog big RSS 2B>1B") + strings.Repeat("\n", maxFlagBytes),
+		"big":   body(slices.Repeat([]string{"watchdog big RSS 2B>1B"}, maxFlagBytes/20)...),
 	} {
 		put(t, name(command, me), b, 0)
 	}
