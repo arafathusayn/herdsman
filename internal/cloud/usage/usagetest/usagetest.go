@@ -102,6 +102,64 @@ func Reports(t *testing.T, fresh Fresh[usage.ReportStore]) {
 			t.Errorf("%s\n%s", show(got), show(next))
 		}
 	})
+	t.Run("the room of each person is known", func(t *testing.T) {
+		s, reopen := fresh(t)
+		used := func(person string) (n int64) {
+			t.Helper()
+			if err := s.WriteReports(ctx, func(tx usage.ReportTx) (err error) { n, err = tx.Used(person); return err }); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		rooms := func(may usage.Filter) string {
+			t.Helper()
+			var all []string
+			if err := s.EachRoom(ctx, may, func(person string, n int64) { all = append(all, fmt.Sprint(person, " ", n)) }); err != nil {
+				t.Fatal(err)
+			}
+			return strings.Join(sorted(all), ", ")
+		}
+		if n, all := used("ann"), rooms(usage.Filter{All: true}); n != 0 || all != "" {
+			t.Errorf("an empty store: %d, %q", n, all)
+		}
+		put(t, s, samples...)
+		put(t, s, samples...) // The same again takes no more.
+		shorter := samples[5]
+		shorter.Fact = usage.Limit{Service: "claude", Account: usage.Company, Name: "short"}
+		put(t, s, shorter)
+		var ann int64
+		for _, k := range samples[:5] {
+			ann += k.Size()
+		}
+		ann += shorter.Size()
+		if err := s.WriteReports(ctx, func(tx usage.ReportTx) error {
+			if err := tx.PutReport(usage.Kept{Person: "ann", ID: "new", Fact: usage.Active{}, Seen: []time.Time{Monday}}); err != nil {
+				return err
+			}
+			if n, err := tx.Used("ann"); n <= ann || err != nil {
+				t.Errorf("a change does not see its own writes: %d, %v", n, err)
+			}
+			return errStop
+		}); !errors.Is(err, errStop) {
+			t.Fatal(err)
+		}
+		bob := samples[6].Size()
+		for _, when := range []string{"at once", "after reopening"} {
+			if got := [3]int64{used("ann"), used("bob"), used("eve")}; got != [3]int64{ann, bob, 0} {
+				t.Errorf("%s: %v, want %d and %d", when, got, ann, bob)
+			}
+			for want, may := range map[string]usage.Filter{
+				fmt.Sprintf("ann %d, bob %d", ann, bob): {All: true},
+				fmt.Sprintf("bob %d", bob):              {Owner: "bob"},
+				"":                                      {Projects: map[string]time.Time{"p": {}}},
+			} {
+				if got := rooms(may); got != want {
+					t.Errorf("%s: %q, want %q", when, got, want)
+				}
+			}
+			s = reopen()
+		}
+	})
 	t.Run("a change is whole or nothing, and sees itself", func(t *testing.T) {
 		s := fresh.one(t)
 		err := s.WriteReports(ctx, func(tx usage.ReportTx) error {
@@ -295,6 +353,25 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 		return out, found
 	}
 
+	t.Run("entries take room too", func(t *testing.T) {
+		s := fresh.one(t)
+		put(t, s, samples...)
+		put(t, s, samples...)
+		var want int64
+		for _, e := range samples {
+			if e.Person == "ann" {
+				want += e.Size()
+			}
+		}
+		if err := s.WriteProjects(ctx, func(tx usage.ProjectTx) error {
+			if got, err := tx.Used("ann"); got != want || err != nil {
+				t.Errorf("%d, %v, want %d", got, err, want)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("every part of a series tells it apart", func(t *testing.T) {
 		for i, want := range samples {
 			s := fresh.one(t)

@@ -319,30 +319,32 @@ func TestWhatCannotBeRightIsRefusedAlone(t *testing.T) {
 	number := func(n float64) *float64 { return &n }
 	counts := tokens("x", time.Hour, 5, 5, true).Fact.(usage.Tokens)
 	for name, bad := range map[string]usage.Report{
-		"no id":                 {Time: monday, Fact: usage.Active{}},
-		"a long id":             {ID: strings.Repeat("x", 321), Time: monday, Fact: usage.Active{}},
-		"an id for a terminal":  {ID: "\x1b[2J", Time: monday, Fact: usage.Active{}},
-		"no fact":               {ID: "x", Time: monday},
-		"a pointer to a fact":   {ID: "x", Time: monday, Fact: &counts},
-		"a pointer to nothing":  {ID: "x", Time: monday, Fact: (*usage.Tokens)(nil)},
-		"a pointer to a limit":  {ID: "x", Time: monday, Fact: &usage.Limit{Service: "claude", Account: usage.Company}},
-		"no time":               {ID: "x", Fact: usage.Active{}},
-		"a time before 1970":    {ID: "x", Time: time.Unix(0, 0), Fact: usage.Active{}},
-		"no service":            use(func(f *usage.Tokens) { f.Service = "" }),
-		"no account":            use(func(f *usage.Tokens) { f.Account = "" }),
-		"another account":       use(func(f *usage.Tokens) { f.Account = "shared" }),
-		"fewer than none":       use(func(f *usage.Tokens) { f.Counts = usage.Counts{usage.Input: -1} }),
-		"an unknown kind":       use(func(f *usage.Tokens) { f.Counts = usage.Counts{"x": 1} }),
-		"tops from outside":     use(func(f *usage.Tokens) { f.Tops = usage.Counts{} }),
-		"a limit of nothing":    limit(func(l *usage.Limit) { l.Service = "" }),
-		"a limit of nobody":     limit(func(l *usage.Limit) { l.Account = "" }),
-		"a name for a terminal": limit(func(l *usage.Limit) { l.Name = "a\nb" }),
-		"a negative window":     limit(func(l *usage.Limit) { l.Window = -1 }),
-		"a negative use":        limit(func(l *usage.Limit) { l.Used = number(-0.1) }),
-		"a use without end":     limit(func(l *usage.Limit) { l.Used = number(math.Inf(1)) }),
-		"no number":             limit(func(l *usage.Limit) { l.Used = number(math.NaN()) }),
-		"a reset in the past":   limit(func(l *usage.Limit) { l.ResetsAt = monday.Add(time.Hour) }),
-		"a reset in year 10000": limit(func(l *usage.Limit) { l.ResetsAt = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC) }),
+		"no id":                                 {Time: monday, Fact: usage.Active{}},
+		"a long id":                             {ID: strings.Repeat("x", 321), Time: monday, Fact: usage.Active{}},
+		"an id for a terminal":                  {ID: "\x1b[2J", Time: monday, Fact: usage.Active{}},
+		"no fact":                               {ID: "x", Time: monday},
+		"a pointer to a fact":                   {ID: "x", Time: monday, Fact: &counts},
+		"a pointer to nothing":                  {ID: "x", Time: monday, Fact: (*usage.Tokens)(nil)},
+		"a pointer to a limit":                  {ID: "x", Time: monday, Fact: &usage.Limit{Service: "claude", Account: usage.Company}},
+		"no time":                               {ID: "x", Fact: usage.Active{}},
+		"a time before 1970":                    {ID: "x", Time: time.Unix(0, 0), Fact: usage.Active{}},
+		"no service":                            use(func(f *usage.Tokens) { f.Service = "" }),
+		"no account":                            use(func(f *usage.Tokens) { f.Account = "" }),
+		"another account":                       use(func(f *usage.Tokens) { f.Account = "shared" }),
+		"fewer than none":                       use(func(f *usage.Tokens) { f.Counts = usage.Counts{usage.Input: -1} }),
+		"an unknown kind":                       use(func(f *usage.Tokens) { f.Counts = usage.Counts{"x": 1} }),
+		"tops from outside":                     use(func(f *usage.Tokens) { f.Tops = usage.Counts{} }),
+		"a limit of nothing":                    limit(func(l *usage.Limit) { l.Service = "" }),
+		"a limit of nobody":                     limit(func(l *usage.Limit) { l.Account = "" }),
+		"a name for a terminal":                 limit(func(l *usage.Limit) { l.Name = "a\nb" }),
+		"a name with a letter that nobody sees": limit(func(l *usage.Limit) { l.Name = "a\u200bb" }),
+		"a name with half a letter":             limit(func(l *usage.Limit) { l.Name = "a\xc3" }),
+		"a negative window":                     limit(func(l *usage.Limit) { l.Window = -1 }),
+		"a negative use":                        limit(func(l *usage.Limit) { l.Used = number(-0.1) }),
+		"a use without end":                     limit(func(l *usage.Limit) { l.Used = number(math.Inf(1)) }),
+		"no number":                             limit(func(l *usage.Limit) { l.Used = number(math.NaN()) }),
+		"a reset in the past":                   limit(func(l *usage.Limit) { l.ResetsAt = monday.Add(time.Hour) }),
+		"a reset in year 10000":                 limit(func(l *usage.Limit) { l.ResetsAt = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC) }),
 	} {
 		r := usage.NewReports(&memory.Store{})
 		refused, err := r.Keep(ctx, "ann", []usage.Report{tokens("good", time.Hour, 7, 7, true), bad, tokens("good", time.Hour, 8, 8, true)})
@@ -516,10 +518,45 @@ func TestTheTroubleOfAStoreIsAnError(t *testing.T) {
 func TestAReportIsCheckedAsItIsKept(t *testing.T) {
 	early := reading("l", hour, 5, 90*hour)
 	early.Time = time.Unix(0, int64(time.Millisecond)/2)
-	reset := reading("l", hour, 5, hour+time.Millisecond/2)
-	for _, r := range []usage.Report{early, reset} {
+	never := reading("l", hour+time.Millisecond/2, 5, hour+time.Millisecond/2)
+	past := reading("l", hour+700*time.Microsecond, 5, hour+500*time.Microsecond)
+	for _, r := range []usage.Report{early, never, past} {
 		if refused, err := usage.NewReports(&memory.Store{}).Keep(ctx, "ann", []usage.Report{r}); refused != 1 || err != nil {
 			t.Errorf("%v: %d refused, %v", r, refused, err)
 		}
+	}
+	r := usage.NewReports(&memory.Store{})
+	keep(t, r, "ann", reading("l", hour, 5, hour+time.Millisecond/2))
+	if got := ask(t, r, usage.Question{May: all}).People[0].Limits; len(got) != 1 || !got[0].ResetsAt.Equal(monday.Add(hour+time.Millisecond)) {
+		t.Errorf("a limit that begins anew within the millisecond: %+v", got)
+	}
+}
+
+// One limit that was read before and after midnight stays one, also when its reset lies
+// within a millisecond of the second reading.
+func TestTwoReadingsOfOneLimitAgreeOnItsReset(t *testing.T) {
+	reset := 24*hour + 500*time.Microsecond
+	before, after := reading("l", 23*hour, 5, reset), reading("l", 24*hour+100*time.Microsecond, 5, reset)
+	for _, both := range [][]usage.Report{{before, after}, {after, before}} {
+		r := usage.NewReports(&memory.Store{})
+		keep(t, r, "ann", both[0])
+		keep(t, r, "ann", both[1])
+		got := ask(t, r, usage.Question{May: all}).People[0]
+		if len(got.Limits) != 1 || got.SetAside != 0 || got.Days != 2 || !got.Limits[0].ResetsAt.Equal(monday.Add(24*hour+time.Millisecond)) {
+			t.Errorf("%+v", got)
+		}
+	}
+}
+
+func TestAResetAtTheEndOfTheCalendarIsKept(t *testing.T) {
+	last := time.Date(9999, 12, 31, 23, 59, 59, 999_500_000, time.UTC)
+	l := reading("l", hour, 5, 0)
+	fact := l.Fact.(usage.Limit)
+	fact.ResetsAt = last
+	l.Fact = fact
+	r := usage.NewReports(&memory.Store{})
+	keep(t, r, "ann", l)
+	if got := ask(t, r, usage.Question{May: all}).People[0].Limits; len(got) != 1 || !got[0].ResetsAt.Equal(last.Truncate(time.Millisecond)) {
+		t.Errorf("%+v", got)
 	}
 }

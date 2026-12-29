@@ -51,6 +51,10 @@ CREATE INDEX usage_entry_person ON usage_entry(person, day);
 CREATE INDEX usage_entry_project ON usage_entry(project, day);
 CREATE INDEX usage_entry_day ON usage_entry(day);
 
+-- The sum of the sizes of a person's reports and entries, as the rules count them. It is
+-- asked at every request, so it is kept.
+CREATE TABLE usage_room (person TEXT PRIMARY KEY, bytes INTEGER NOT NULL) STRICT, WITHOUT ROWID;
+
 -- The runs of the Cloud's own clock. The one that goes on has no end.
 CREATE TABLE clock_run (
   name TEXT PRIMARY KEY, boot TEXT NOT NULL, wall_at INTEGER NOT NULL, elapsed_ms INTEGER NOT NULL,

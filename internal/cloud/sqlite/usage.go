@@ -80,6 +80,10 @@ const (
 		ON CONFLICT(` + seriesColumns + `) DO UPDATE SET account = excluded.account, clock = excluded.clock, server_at = excluded.server_at, took_ms = excluded.took_ms,
 			first_at = excluded.first_at, last_at = excluded.last_at, set_aside = excluded.set_aside, ` + newTally
 
+	qRoomOf   = `SELECT bytes FROM usage_room WHERE person = ?`
+	qRooms    = `SELECT person, bytes FROM usage_room`
+	qMoreRoom = `INSERT INTO usage_room(person, bytes) VALUES (?, ?) ON CONFLICT(person) DO UPDATE SET bytes = bytes + excluded.bytes`
+
 	qInterval = `SELECT from_at, to_at FROM link WHERE kind = ? AND src = ? AND dst = ? AND generation = ?`
 
 	qLatest    = `SELECT latest_at FROM installation WHERE one = 1`
@@ -215,9 +219,40 @@ func (t *usageTx) Report(person, id string) (k usage.Kept, found bool, err error
 	return k, found, err
 }
 
+// Used implements usage.RoomTx.
+func (t *usageTx) Used(person string) (bytes int64, err error) {
+	_, err = t.one(qRoomOf, []any{person}, func(r sqlitefile.Row) { bytes = r.Int64(0) })
+	return bytes, err
+}
+
+// EachRoom implements usage.ReportStore.
+func (u usageStore) EachRoom(ctx context.Context, may usage.Filter, take func(string, int64)) error {
+	query, args := qRooms, []any(nil)
+	if !may.All {
+		query, args = qRooms+` WHERE person = ?`, []any{may.Owner}
+	}
+	return u.s.Read(ctx, func(v View) error {
+		return v.c.Query(query, args, func(r sqlitefile.Row) error {
+			take(r.Text(0), r.Int64(1))
+			return ctx.Err()
+		})
+	})
+}
+
 // PutReport implements usage.ReportTx.
 func (t *usageTx) PutReport(k usage.Kept) error {
 	t.keeps = true
+	old, found, err := t.Report(k.Person, k.ID)
+	if err != nil {
+		return err
+	}
+	more := k.Size()
+	if found {
+		more -= old.Size()
+	}
+	if err := t.run(qMoreRoom, k.Person, more); err != nil {
+		return err
+	}
 	args := []any{k.Person, k.ID, "active", k.SetAside, nil, nil, nil, nil, nil, nil, nil}
 	var tally [11]any // NULL for what is not about tokens
 	switch f := k.Fact.(type) {
@@ -310,6 +345,17 @@ func (t *usageTx) Entry(from usage.Source, series usage.Series) (e usage.Entry, 
 // PutEntry implements usage.ProjectTx.
 func (t *usageTx) PutEntry(e usage.Entry) error {
 	t.keeps = true
+	old, found, err := t.Entry(e.Source, e.Series)
+	if err != nil {
+		return err
+	}
+	more := e.Size()
+	if found {
+		more -= old.Size()
+	}
+	if err := t.run(qMoreRoom, e.Person, more); err != nil {
+		return err
+	}
 	tally, err := tallyArgs(e.Tally)
 	if err != nil {
 		return err

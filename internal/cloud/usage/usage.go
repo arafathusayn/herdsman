@@ -18,6 +18,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -261,14 +262,13 @@ func name(text string) bool { return text != "" && optional(text) }
 
 func optional(text string) bool { return len(text) <= maxText && printable(text) }
 
-func printable(text string) bool {
-	if !utf8.ValidString(text) {
-		return false
-	}
-	for _, r := range text {
-		if !unicode.IsPrint(r) {
-			return false
-		}
-	}
-	return true
+func printable(text string) bool { return each(text, unicode.IsPrint) }
+
+// shown is for the name of a limit, which is what the AI tool calls it. rc.1 sends it as it
+// is and loses what is refused, so every kind of space can be in it. What a terminal would
+// obey cannot, and nothing that nobody sees, such as a letter without a width.
+func shown(text string) bool { return each(text, unicode.IsGraphic) }
+
+func each(text string, is func(rune) bool) bool {
+	return utf8.ValidString(text) && !strings.ContainsFunc(text, func(r rune) bool { return !is(r) })
 }

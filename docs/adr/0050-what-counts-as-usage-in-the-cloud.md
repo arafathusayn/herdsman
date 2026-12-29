@@ -10,7 +10,7 @@ Its reports name a person and no project. Work in a project needs records of its
 
 ## Decision
 
-`internal/cloud/usage` has the rules, and `internal/cloud/adapter/otlplogs` reads the requests of rc.1.
+`internal/cloud/usage` has the rules, `internal/cloud/adapter/otlplogs` reads the requests of rc.1, and `internal/cloud/intake` is the address, `POST /v1/logs`. The person is that of the credential, whatever a report says.
 
 **What the Cloud answers.** Whatever can pass is a 503 with a time to wait.
 
@@ -18,15 +18,21 @@ Its reports name a person and no project. Work in a project needs records of its
 | --- | --- | --- |
 | Reports are kept, or were kept before | 200, `{"partialSuccess":{}}` | marks them as sent |
 | Some can never be right | 200 with their number, after the good ones are kept | sends halves until it knows which; drops only those |
-| Store full or locked, panic, stop, body that breaks off | 503, `Retry-After: 30` | keeps all, tries again after 30 seconds or more |
+| Store or room of the person full, store locked, sign-ins cannot be read, too many reports at once, panic, stop, body that breaks off | 503, `Retry-After: 30` | keeps all, tries again after 30 seconds or more |
 | Cloud not there: connection cut, 502 or 504 of a proxy | none of ours | keeps all, tries again |
 | No valid token | 401 | keeps all, renews the token once, then tries once an hour |
-| No access any more | 403 | keeps all, tries once an hour |
+| Person removed, or without the right to send | 403 | keeps all, tries once an hour |
 | Body that is no logs request | 400 | sends halves, then drops; it cannot write such a body |
 | Over 8 MiB or 1,000 records | 413 | sends halves until they fit |
 | Anything else | never sent | 500 would drop all reports of the request |
 
 rc.1 puts at most 100 reports into a request. All parts have a known length, except the names of a limit and of a plan, which it takes from the AI tool. While the two names have up to 13,000 bytes together, every request fits. A larger one is split. No length of a name is refused by itself, so only a single report over 8 MiB would be lost.
+
+The name of a limit is kept word for word, with every kind of space. One case is lost for good that the local report takes: a name with a sign that nothing shows, such as a control character, a letter without a width, one for private use or one that Unicode does not have. Such a name could change what a terminal shows, or look like another limit. The recordings have none. A test gives odd input to the code of rc.1 and finds no other case.
+
+**One person has 1 GiB.** Without a limit, one signed-in person could fill the store for everybody. The limit is a constant, `usage.MaxRoom`, for reports and project records together, and counts what SQLite needs for them at most, with the indexes. For most reports that is more than half as much again as it really needs. Nothing old is dropped to make room. A request that needs more is refused as a whole, like one for a full store, so rc.1 keeps its reports and tries again. A repeat, and numbers that grow, need no more room and still count when they come by themselves. rc.1 sends its oldest reports first and in one request, so behind one that does not fit the others wait too. Its queue has 10,000 places for each address, and then it drops reports: first those that are settled, then the oldest that wait. So the Cloud loses nothing, but a room that stays full for long does lose reports on the computer. Only a purge of the person makes room today. The log names the person by their id, and `Reports.Rooms` tells an admin how much each person has left.
+
+**Bodies share 64 MiB**, and one person has 16 MiB of it at most, which is two of the largest. The aim is that the process stays below 512 MiB with that; it is measured and not enforced. A test starts a server as its own process, lets 24 people send 8 MiB at once in eight shapes, among them one long name and lists of millions of parts, and asks the system for the most memory that the process had. On a Mac with two processors for Go that was 190 MiB, without the memory that the database needs for the one write that runs. More processors can read more at once: a body of 8 MiB needs up to 24 MiB while it is read, for itself and two copies of a long name, and the memory can grow to twice what is in use before the collector runs. That makes 384 MiB for all. A request takes its part, by the length that it names, after the guard knows who sends it and before a byte of the body is read, and gives it back with the answer. Without room it waits for 5 seconds. rc.1 waits 30 for an answer.
 
 **What counts once.** A report is the person of the credential and the id in the report. A project record is one series: person, installation, session, service, model, day, project, membership, repository link and run of the clock. Two computers are two series.
 
@@ -87,4 +93,4 @@ A person can send other numbers than they used. Nothing here notices that.
 
 Another person's series that began before somebody became admin of the project stays hidden from them, also its later part.
 
-A store has to pass `internal/cloud/usage/usagetest`. Handlers for the two rows with 401 and 403, and for project records, are not part of this.
+A store has to pass `internal/cloud/usage/usagetest`. A handler for project records is not part of this.
