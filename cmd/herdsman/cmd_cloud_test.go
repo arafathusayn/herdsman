@@ -203,7 +203,12 @@ func startCloud(t *testing.T, program string, args ...string) cloudRun {
 
 func (r cloudRun) get(t *testing.T, path string) (int, string) {
 	t.Helper()
-	q, err := http.NewRequest("GET", r.url+path, nil)
+	return r.ask(t, "GET", path)
+}
+
+func (r cloudRun) ask(t *testing.T, method, path string) (int, string) {
+	t.Helper()
+	q, err := http.NewRequest(method, r.url+path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,6 +310,9 @@ func TestTheRealProgramServesAnInstallation(t *testing.T) {
 			if code, _ := r.get(t, path); code != 404 {
 				t.Errorf("%s: %d", path, code)
 			}
+		}
+		if code, body := r.ask(t, "POST", "/rpc/herdsman.cloud.v1beta1.KiteService/Fly"); code != 501 || !strings.Contains(body, "unimplemented") {
+			t.Errorf("a call that is not there: %d %q", code, body)
 		}
 		if err := r.Process.Signal(signal); err != nil {
 			t.Fatal(err)

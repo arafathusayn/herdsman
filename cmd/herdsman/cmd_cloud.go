@@ -381,7 +381,7 @@ func cloudGuard(ctx context.Context, settings installation.Settings, store *sqli
 		SignIns: signIns, People: answers, Full: sqlite.ErrFull,
 		Trouble: func(err error) { log.Error("a call was not answered", "error", kindOf(err)) },
 	})
-	return guard.New(guard.Options{SignIns: signIns, Rights: rights, Log: log}, append(routes, health.Routes()...)...)
+	return guard.New(guard.Options{SignIns: signIns, Rights: rights, Log: log, Missing: rpc.Missing}, append(routes, health.Routes()...)...)
 }
 
 // kindOf says what an error is made of. Its text can have parts of a request, so it is not

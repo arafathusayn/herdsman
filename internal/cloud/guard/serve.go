@@ -36,7 +36,7 @@ func (g *Guard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	out, more := newAnswer(), []any(nil)
 	if found {
 		out, more = g.answer(c, route, r)
-	} else {
+	} else if g.missing == nil || !g.missing(out, r.Method, r.URL.EscapedPath()) {
 		http.Error(out, "not found, or not yours", http.StatusNotFound)
 	}
 	whole := false

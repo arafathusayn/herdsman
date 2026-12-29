@@ -34,6 +34,7 @@ Each failure has the code of the binding and a `herdsman.core.v1.Error` whose `c
 | `full` | `unavailable` | No room for new content. Ends, removals and purges still work | after `Hint.retry_after_ms` |
 | `closed` | `unavailable` | Restored from a copy, and not open yet | after `Hint.retry_after_ms` |
 | `unavailable` | `unavailable` | It can pass. Nothing was done | after `Hint.retry_after_ms` |
+| `unimplemented` | `unimplemented` | This server does not have the call. Nothing was done, and nobody was asked to sign in | no |
 
 A failure without such a code is from something between the two, such as a proxy. Then nobody knows whether the call was done. The same holds for a code that you do not know, and for an answer that breaks off or lacks what it has to have. A call with an `operation_id` can go out again. One with a token that works once goes out again only after `too_many`, `full`, `closed` or `unavailable`, or when nobody was reached.
 

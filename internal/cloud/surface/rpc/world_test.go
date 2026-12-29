@@ -135,7 +135,7 @@ func (s *site) serve(signIns *people.Service, answers directory.Store) {
 			}
 		}
 	}
-	s.guard, err = guard.New(guard.Options{SignIns: signIns, Rights: rights, Log: slog.New(slog.DiscardHandler)}, routes...)
+	s.guard, err = guard.New(guard.Options{SignIns: signIns, Rights: rights, Log: slog.New(slog.DiscardHandler), Missing: rpc.Missing}, routes...)
 	noError(s.t, err)
 	if s.server != nil {
 		s.server.Close()
