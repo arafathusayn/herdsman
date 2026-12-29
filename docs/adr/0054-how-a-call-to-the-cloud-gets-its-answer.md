@@ -16,7 +16,27 @@ The guard of the server says who asks ([ADR 0053](0053-how-a-server-of-the-cloud
 
 **A change is decided in the transaction that writes it.** So nothing can come between the decision and the change. Its audit entry names the rule and is in the same transaction, together with its receipt.
 
-**A right that is taken away counts at once, also for an answer under way.** Every link ends in one of two functions of the store. They note whose right it was, and after the commit the store tells it, so no change can forget to. Then the open answers of that person are dropped, and the caller gets `unavailable`, after which a client asks again and is answered by the rights of now. The sign-in goes on. When the link was not of a person, such as a list that left a project, this holds for the open answers of everybody.
+**A right that is taken away counts at once, also for an answer under way.** Every link ends in one of two functions of the store. They note who can read less without it, and after the commit the store tells it, so no change can forget to. Then the open answers of these people are dropped, and the caller gets `unavailable`, after which a client asks again and is answered by the rights of now. The sign-in goes on.
+
+Not only the person whose link it was can lose a right. Somebody who leaves a project takes their address out of the sight of the others there. The kind of the link says whose answers are dropped. It can be more people than lose a right, because to ask again costs little, but never fewer. A test ends every link in thousands of small worlds and looks at who can read less.
+
+| Link that ends | Whose answers are dropped | Why |
+| --- | --- | --- |
+| `belongs_to` | that person | No right looks at it. |
+| `platform_admin_of` | that person | Others may read about somebody whatever role they have at the platform. |
+| `holds` | that person | Tasks are given to their own key. Who may read about a connection does not depend on the link. |
+| `admin_of` | everybody in the project | The person loses the project, and the others there lose the person. |
+| `member_of` | everybody in the project | The same. |
+| `includes` | everybody | Each member of the project loses the repository. |
+| `tracks` | everybody | Each member of the project loses the list and its tasks. |
+| `in_list` | everybody | The task leaves the project of its list. |
+| `part_of` | everybody | No right looks at it. |
+| `about` | everybody | No right looks at it. |
+| `assigned_to` | everybody | No right looks at it. |
+
+A kind that is new is for everybody until somebody has looked at it, and a test wants its row here.
+
+A state is no link. The end of somebody's access and their removal end their own sign-ins, and the removal ends their links too. When a person is purged, nobody loses a right, but the answers of everybody are dropped, because they could still have what is to be gone. A new address of a person takes no right away, and an answer under way has the one of before. Usage stays with the project that it was recorded for, so no link takes it from anybody but the one who read it as an admin of that project. Who is the last Platform Admin plays a part only in changes, which are decided when they are written.
 
 **What a call has made for a caller who does not hear of it is taken back.** A sign-in, a renewal and another day tell the guard how, as soon as the tokens are made. When the guard drops the answer, for any reason, the session is ended. After a renewal the old token is used up, so nobody could go on with that session either. Once the guard has let the answer out, it can only be lost on its way, and then the session lives until its end.
 

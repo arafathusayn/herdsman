@@ -88,8 +88,7 @@ type Waiting interface {
 // Loss is who lost a right with one change.
 type Loss struct {
 	People []string
-	// Everyone is true when the change was not about a person, such as a list that left a
-	// project. Then nobody knows whose rights it was.
+	// Everyone is true when it can be anybody, such as with a list that left a project.
 	Everyone bool
 }
 

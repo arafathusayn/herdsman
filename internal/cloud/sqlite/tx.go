@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/cloud/access"
 	"github.com/arafathusayn/herdsman/internal/cloud/audit"
 	"github.com/arafathusayn/herdsman/internal/cloud/graph"
 	"github.com/arafathusayn/herdsman/internal/cloud/id"
@@ -184,22 +185,44 @@ func (t changeTx) free(where, kind string, nodes ...any) (generation int64, err 
 	return generation, err
 }
 
-// lose notes whose rights go with the live links that where picks. Every end of a link
-// comes by here, so no change can forget to say whom it is about.
+// lose notes who can read less without the live links that where picks. Every end of a link
+// comes by here, so no change can forget to say whom it is about. It has to be called before
+// the end, while those in a project are still known.
 func (t changeTx) lose(where string, args ...any) error {
-	return t.c.Query("SELECT DISTINCT l.src, n.kind FROM link l JOIN node n ON n.id = l.src WHERE l.to_at IS NULL AND "+where, args, func(r sqlitefile.Row) error {
-		if ontology.Kind(r.Text(1)) == ontology.Person {
-			t.loss.People = append(t.loss.People, r.Text(0))
-		} else {
-			t.loss.Everyone = true
-		}
+	var ending []ontology.Link
+	err := t.c.Query("SELECT kind, src, dst FROM link WHERE to_at IS NULL AND "+where, args, func(r sqlitefile.Row) error {
+		ending = append(ending, ontology.Link{Kind: ontology.Kind(r.Text(0)), From: r.Text(1), To: r.Text(2)})
 		return nil
 	})
+	projects := map[string]bool{}
+	for _, l := range ending {
+		switch access.LostWith(l.Kind) {
+		case access.ThatPerson:
+			t.loss.People = append(t.loss.People, l.From)
+		case access.TheProject:
+			projects[l.To] = true
+		default:
+			t.loss.Everyone = true
+		}
+	}
+	for project := range projects {
+		err = errors.Join(err, t.loseIn(project))
+	}
+	return err
+}
+
+// loseIn notes everybody who is in a project.
+func (t changeTx) loseIn(project string) error {
+	return t.c.Query("SELECT DISTINCT src FROM link WHERE to_at IS NULL AND dst = ? AND kind IN (?, ?)",
+		[]any{project, string(ontology.ProjectAdmin), string(ontology.ProjectMember)}, func(r sqlitefile.Row) error {
+			t.loss.People = append(t.loss.People, r.Text(0))
+			return nil
+		})
 }
 
 // EndLink implements change.Things.
 func (t changeTx) EndLink(p graph.Pair) error {
-	if err := t.lose("l.kind = ? AND l.src = ? AND l.dst = ?", p.Kind, p.From, p.To); err != nil {
+	if err := t.lose("kind = ? AND src = ? AND dst = ?", p.Kind, p.From, p.To); err != nil {
 		return err
 	}
 	n, err := t.c.Exec("UPDATE link SET to_at = ? WHERE kind = ? AND src = ? AND dst = ? AND to_at IS NULL", t.at, p.Kind, p.From, p.To)
@@ -211,7 +234,7 @@ func (t changeTx) EndLink(p graph.Pair) error {
 
 // EndLinks implements change.Things.
 func (t changeTx) EndLinks(node string) error {
-	if err := t.lose("(l.src = ? OR l.dst = ?)", node, node); err != nil {
+	if err := t.lose("(src = ? OR dst = ?)", node, node); err != nil {
 		return err
 	}
 	_, err := t.c.Exec("UPDATE link SET to_at = ? WHERE (src = ? OR dst = ?) AND to_at IS NULL", t.at, node, node)
@@ -227,8 +250,10 @@ func (t changeTx) Block(issuer, subject string) error {
 	return err
 }
 
-// Purge implements change.Things.
+// Purge implements change.Things. Nobody loses a right by it, but an answer under way can
+// still have what is to be gone.
 func (t changeTx) Purge(person string) ([]receipt.Mark, error) {
+	t.loss.Everyone = true
 	var marks []receipt.Mark
 	for _, table := range t.s.tables {
 		found, err := table.purge(t.c, person)
