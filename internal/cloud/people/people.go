@@ -11,7 +11,6 @@ package people
 
 import (
 	"errors"
-	"fmt"
 	"time"
 )
 
@@ -181,7 +180,8 @@ var (
 	ErrUnavailable = errors.New("the sign-in cannot be checked now")
 	// ErrRightsLost says that an answer was made with a right that its reader has lost. The
 	// sign-in goes on, and the same question gets an answer by the rights of now.
-	ErrRightsLost = fmt.Errorf("%w: the rights have changed", ErrUnavailable)
+	// It is an ErrUnavailable.
+	ErrRightsLost error = rightsError{}
 	// ErrProofRefused says that the provider's token or the challenge was not taken. It
 	// says nothing about tokens of the Cloud.
 	ErrProofRefused = errors.New("the proof was refused")
@@ -197,6 +197,11 @@ var (
 	// ErrOtherOrder says that the id of an order was used for something else.
 	ErrOtherOrder = errors.New("the id of this order was used for another one")
 )
+
+type rightsError struct{}
+
+func (rightsError) Error() string        { return "the rights have changed" }
+func (rightsError) Is(target error) bool { return target == ErrUnavailable }
 
 // Subject is somebody who was let in, for one request. Only this package makes one, and
 // the zero value is nobody.
