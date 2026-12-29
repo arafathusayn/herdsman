@@ -25,16 +25,34 @@ type StoreFor func(who people.Subject) usage.ReportStore
 // Route takes reports of the person of the credential. Nothing in a report can name
 // another one.
 func Route(store StoreFor, log *slog.Logger) guard.Route {
+	in := &intake{store: store, log: log}
 	return guard.Route{
 		Method: http.MethodPost, Path: "/v1/logs", Rule: guard.Usage(string(access.UsageSend)), MaxBody: otlplogs.MaxBody,
-		Handler: func(w http.ResponseWriter, r *http.Request, who people.Subject) { take(store, log, w, r, who) },
+		Handler: in.take,
 	}
 }
 
-func take(store StoreFor, log *slog.Logger, w http.ResponseWriter, r *http.Request, who people.Subject) {
+type intake struct {
+	store  StoreFor
+	log    *slog.Logger
+	bodies bodies
+}
+
+func (in *intake) take(w http.ResponseWriter, r *http.Request, who people.Subject) {
+	size := r.ContentLength
+	if size < 0 || size > otlplogs.MaxBody { // No more than that is read.
+		size = otlplogs.MaxBody
+	}
+	giveBack, err := in.bodies.hold(r.Context(), who.Person(), size)
+	if err != nil {
+		in.log.Warn("usage reports", "status", http.StatusServiceUnavailable, "why", err.Error())
+		otlplogs.Later(err).Write(w)
+		return
+	}
+	defer giveBack()
 	var kept error
 	answer := otlplogs.Take(r.Context(), r.Body, func(ctx context.Context, reports []usage.Report) (refused int, err error) {
-		refused, kept = usage.NewReports(store(who)).Keep(ctx, who.Person(), reports)
+		refused, kept = usage.NewReports(in.store(who)).Keep(ctx, who.Person(), reports)
 		return refused, kept
 	})
 	switch {
@@ -46,9 +64,9 @@ func take(store StoreFor, log *slog.Logger, w http.ResponseWriter, r *http.Reque
 		return
 	case errors.Is(kept, usage.ErrNoRoom):
 		// The id is the Cloud's own. An admin finds the person by it, as in Reports.Rooms.
-		log.Warn("usage reports wait: the room of a person is full", "person", who.Person())
+		in.log.Warn("usage reports wait: the room of a person is full", "person", who.Person())
 	case answer.Err != nil:
-		log.Warn("usage reports", "status", answer.Status, "why", answer.Err.Error())
+		in.log.Warn("usage reports", "status", answer.Status, "why", answer.Err.Error())
 	}
 	answer.Write(w)
 }

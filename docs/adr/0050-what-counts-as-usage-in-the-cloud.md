@@ -18,7 +18,7 @@ Its reports name a person and no project. Work in a project needs records of its
 | --- | --- | --- |
 | Reports are kept, or were kept before | 200, `{"partialSuccess":{}}` | marks them as sent |
 | Some can never be right | 200 with their number, after the good ones are kept | sends halves until it knows which; drops only those |
-| Store or room of the person full, store locked, sign-ins cannot be read, panic, stop, body that breaks off | 503, `Retry-After: 30` | keeps all, tries again after 30 seconds or more |
+| Store or room of the person full, store locked, sign-ins cannot be read, too many reports at once, panic, stop, body that breaks off | 503, `Retry-After: 30` | keeps all, tries again after 30 seconds or more |
 | Cloud not there: connection cut, 502 or 504 of a proxy | none of ours | keeps all, tries again |
 | No valid token | 401 | keeps all, renews the token once, then tries once an hour |
 | Person removed, or without the right to send | 403 | keeps all, tries once an hour |
@@ -29,6 +29,8 @@ Its reports name a person and no project. Work in a project needs records of its
 rc.1 puts at most 100 reports into a request. All parts have a known length, except the names of a limit and of a plan, which it takes from the AI tool. While the two names have up to 13,000 bytes together, every request fits. A larger one is split. No length of a name is refused by itself, so only a single report over 8 MiB would be lost.
 
 **One person has 1 GiB.** Without a limit, one signed-in person could fill the store for everybody. The limit is a constant, `usage.MaxRoom`, for reports and project records together, and counts what SQLite needs for them at most, with the indexes. For most reports that is more than half as much again as it really needs. Nothing old is dropped to make room. A request that needs more is refused as a whole, like one for a full store, so rc.1 keeps its reports and tries again. A repeat, and numbers that grow, need no more room and still count when they come by themselves. rc.1 sends its oldest reports first and in one request, so behind one that does not fit the others wait too. Its queue has 10,000 places for each address, and then it drops its own oldest reports. So the Cloud loses nothing, but a room that stays full for long does lose reports on the computer. Only a purge of the person makes room today. The log names the person by their id, and `Reports.Rooms` tells an admin how much each person has left.
+
+**Bodies share 128 MiB of memory**, and one person has 16 MiB of it at most. A request takes its part, by the length that it names, after the guard knows who sends it and before a byte of the body is read, and gives it back with the answer. Without room it waits for 5 seconds. rc.1 waits 30 for an answer.
 
 **What counts once.** A report is the person of the credential and the id in the report. A project record is one series: person, installation, session, service, model, day, project, membership, repository link and run of the clock. Two computers are two series.
 
