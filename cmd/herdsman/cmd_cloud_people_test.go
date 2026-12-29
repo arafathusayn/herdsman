@@ -334,6 +334,7 @@ func TestAnEmptyAnswerIsNoSuccess(t *testing.T) {
 	k := newProjectsDesk(t)
 	k.people.Bare = true
 	orders := [][]string{{"projects", "create", "New"}, {"projects", "rename", "The API", "New"}, {"repositories", "add", "https://h.example/r", "--project", "The API"}, {"repositories", "remove", "repository-api", "--project", "The API"}}
+	orders = append(orders, []string{"ai-tools", "add", "New", "--redirect", "https://new.example/back"}, []string{"ai-tools", "remove", "One"})
 	for verb := range personOrders {
 		orders = append(orders, []string{"people", verb, "person-old"})
 	}
@@ -466,10 +467,13 @@ func TestWhatIsSaidAfterAnOrder(t *testing.T) {
 		"members dismiss-admin": {"that ann@example.org (" + annID + ") was dismissed as an admin of " + api + ".", false},                                       // ErrDenied
 		"repositories add":      {"that the repository h.example/r (repository-h.example-r) was linked to " + api + ".", false},                                  // ErrExists
 		"repositories remove":   {"that the repository git.example.org/team/api (repository-api) was taken out of " + api + ".", false},                          // ErrDenied
+		"ai-tools add":          {"the new AI tool New, with the client id mcp_client_1", false},                                                                 // ErrExists
+		"ai-tools remove":       {"that the AI tool One (mcp_client_a) was removed, with every access that people gave it.", false},                              // ErrDenied
 	}
 	words := map[string][]string{
 		"people purge": {"person-old", "--yes"}, "projects create": {"New"}, "projects rename": {"Web's", "Site"}, "members add": {bobID}, "members dismiss-admin": {annID},
 		"repositories add": {"https://h.example/r"}, "repositories remove": {"repository-api"},
+		"ai-tools add": {"New", "--redirect", "https://new.example/back"}, "ai-tools remove": {"One"},
 	}
 	if notSafeYet != "herdsman: the Cloud does not say yet that this is also kept outside its server, so an older copy of its database would not have it." {
 		t.Errorf("the warning beside it is another one, and may not say how it is now: %s", notSafeYet)

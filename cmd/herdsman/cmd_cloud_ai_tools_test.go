@@ -80,7 +80,7 @@ func TestCloudAIToolsAreListed(t *testing.T) {
 func TestCloudAIToolOrders(t *testing.T) {
 	k := newToolsDesk(t)
 	const address = "https://two.example/back"
-	k.give(0, []string{"the new AI tool Two. Its client id is mcp_client_3\n", notSafeYet}, "add", "Two", "--redirect", address, "--redirect", "https://two.example/other")
+	k.give(0, []string{"the new AI tool Two, with the client id mcp_client_3\n", notSafeYet}, "add", "Two", "--redirect", address, "--redirect", "https://two.example/other")
 	k.did("AddMcpClient Two " + address + " https://two.example/other")
 	k.give(0, []string{"that the AI tool Two (mcp_client_3) was removed, with every access that people gave it."}, "remove", "Two")
 	k.did("RemoveMcpClient mcp_client_3")

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
@@ -40,7 +41,14 @@ func newProjectsDesk(t *testing.T) *projectsDesk {
 		Repositories: map[string][]*cloudv1beta1.Repository{"project-1": {api}},
 		Mine:         []*cloudv1beta1.ProjectRepository{{Repository: api, ProjectId: "project-1", ProjectName: "The API", LinkGeneration: 3}},
 	}
-	server := httptest.NewServer(k.projects)
+	tools := &cloudlinktest.McpClients{People: k.people, All: []*cloudv1beta1.McpClient{{Id: "mcp_client_a", Name: "One", RedirectUris: []string{"https://one.example/back"}}}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.Contains(req.URL.Path, cloudv1beta1.McpClientServiceName) {
+			tools.ServeHTTP(w, req)
+			return
+		}
+		k.projects.ServeHTTP(w, req)
+	}))
 	t.Cleanup(server.Close)
 	k.want(0, nil, "logout")
 	k.cloud.Address = server.URL

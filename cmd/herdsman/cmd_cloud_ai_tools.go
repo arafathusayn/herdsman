@@ -196,7 +196,7 @@ func addAITool(at client.Cloud, name string, redirects []string) aiToolOrder {
 		},
 		tool: func() *cloudv1beta1.McpClient { return added },
 		recorded: func() string {
-			return "the new AI tool " + printable(added.GetName()) + ". Its client id is " + printable(added.GetId())
+			return "the new AI tool " + printable(added.GetName()) + ", with the client id " + printable(added.GetId())
 		},
 	}
 }
