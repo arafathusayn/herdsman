@@ -56,7 +56,15 @@ type state struct {
 	families     map[string]people.Family
 	credentials  map[people.Digest]people.Credential
 	spent        map[people.Digest]time.Time
+	orders       map[string]order
 	notes        []string
+}
+
+// order is what was done for an order, and for whom.
+type order struct {
+	people.Done
+	action people.Action
+	person string
 }
 
 // Read implements people.Store.
@@ -66,12 +74,36 @@ func (s *Store) Read(ctx context.Context, fn func(context.Context, people.View) 
 	return fn(ctx, &s.now)
 }
 
+// Restrict implements people.Store. There is always room here.
+func (s *Store) Restrict(ctx context.Context, fn func(context.Context, people.Tx) error) error {
+	return s.Write(ctx, fn)
+}
+
+// Do implements people.Changes. The number counts the orders.
+func (s *Store) Do(ctx context.Context, o people.Order, e people.Ending) (people.Done, error) {
+	tx, ok := ctx.Value(s).(*state)
+	if !ok {
+		return people.Done{}, errors.New("there is no transaction in the context")
+	}
+	name := o.Actor + "\n" + o.Computer + "\n" + o.ID
+	if before, ok := tx.orders[name]; ok {
+		if before.action != e.Action || before.person != e.Person {
+			return people.Done{}, people.ErrOtherOrder
+		}
+		before.Repeated = true
+		return before.Done, nil
+	}
+	done := people.Done{Number: int64(len(tx.orders)) + 1}
+	tx.orders[name] = order{done, e.Action, e.Person}
+	return done, e.Apply(tx)
+}
+
 // Write implements people.Store. It works on a copy, which is kept if all went well.
 func (s *Store) Write(ctx context.Context, fn func(context.Context, people.Tx) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := state{installation: s.now.installation, people: clone(s.now.people), families: clone(s.now.families),
-		credentials: clone(s.now.credentials), spent: clone(s.now.spent), notes: slices.Clone(s.now.notes)}
+		credentials: clone(s.now.credentials), spent: clone(s.now.spent), orders: clone(s.now.orders), notes: slices.Clone(s.now.notes)}
 	if err := fn(context.WithValue(ctx, s, &next), &next); err != nil {
 		return err
 	}

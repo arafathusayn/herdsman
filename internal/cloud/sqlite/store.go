@@ -53,6 +53,9 @@ type Clock interface{ Now() time.Time }
 type Options struct {
 	// Kinds are the registered kinds of nodes and links.
 	Kinds graph.Kinds
+	// Actions are the kinds of changes that the domains bring. Open refuses a file with a
+	// receipt of another one.
+	Actions []change.Action
 	// ReceiptKey is the key for the MAC of receipts.
 	ReceiptKey []byte
 	// Clock gives the time. What the store writes has dates of its own: see Tx.At.
@@ -68,6 +71,8 @@ type Options struct {
 	// Tests add tables.
 	tables []table
 	schema *sqlitefile.Schema
+
+	actions change.Actions
 }
 
 func (o Options) withDefaults() (Options, error) {
@@ -82,6 +87,10 @@ func (o Options) withDefaults() (Options, error) {
 	}
 	if o.Kinds == nil || o.Clock == nil || o.Program == "" {
 		return o, errors.New("the store needs the kinds, a clock and the version of the program")
+	}
+	var err error
+	if o.actions, err = change.New(o.Actions...); err != nil {
+		return o, err
 	}
 	if o.tables == nil {
 		o.tables = register
@@ -105,6 +114,7 @@ type Store struct {
 	installation string
 	receiptKey   []byte
 	kinds        graph.Kinds
+	actions      change.Actions
 	clock        Clock
 	tables       []table
 	schema       sqlitefile.Schema
@@ -145,7 +155,7 @@ func Init(ctx context.Context, path string, o Options) (installation string, err
 		if err != nil {
 			return "", err
 		}
-		err = c.Tx(func(tx sqlitefile.Conn) error {
+		err = whole(c, func(tx sqlitefile.Conn) error {
 			if _, err := tx.Exec("INSERT INTO installation(one, id, epoch, epoch_at, latest_at, ceiling) VALUES (1, ?, ?, ?, ?, ?)",
 				installation, epoch, at, at, o.Limit); err != nil {
 				return err
@@ -213,7 +223,7 @@ func Open(ctx context.Context, path string, o Options) (_ *Store, err error) {
 		return nil, err
 	}
 	s := &Store{
-		folder: f, held: held, receiptKey: bytes.Clone(o.ReceiptKey), kinds: o.Kinds, clock: o.Clock, tables: o.tables, schema: *o.schema,
+		folder: f, held: held, receiptKey: bytes.Clone(o.ReceiptKey), kinds: o.Kinds, actions: o.actions, clock: o.Clock, tables: o.tables, schema: *o.schema,
 		limit: o.Limit, spare: o.Reserve,
 	}
 	defer func() {
@@ -227,7 +237,7 @@ func Open(ctx context.Context, path string, o Options) (_ *Store, err error) {
 	if err := f.hasData(); err != nil {
 		return nil, err
 	}
-	// The lock is held here, so only one process migrates, and the id is compared before.
+	// The lock is held here, so only one process migrates, and the id and the actions are compared before.
 	// Only Init builds the schema from nothing.
 	s.schema.Existing, s.schema.Check = true, s.checkInstallation
 	if s.w, err = sqlitefile.Open(f.db(), sqlitefile.Writer, s.schema); errors.Is(err, sqlitefile.ErrSchemaNone) {
@@ -253,7 +263,30 @@ func (s *Store) checkInstallation(c sqlitefile.Conn) error {
 	if installation != s.installation {
 		return fmt.Errorf("%w: its file belongs to another one", ErrNoInstallation)
 	}
-	return nil
+	return s.checkActions(c)
+}
+
+// qActions goes through the index from each action to the next.
+const qActions = `WITH RECURSIVE known(action) AS (
+	SELECT MIN(json_extract(CAST(body AS TEXT), '$.action')) FROM receipt
+	UNION ALL
+	SELECT (SELECT MIN(json_extract(CAST(body AS TEXT), '$.action')) FROM receipt WHERE json_extract(CAST(body AS TEXT), '$.action') > known.action)
+	FROM known WHERE known.action IS NOT NULL
+) SELECT action FROM known WHERE action IS NOT NULL`
+
+// checkActions refuses a file with a receipt that this program does not know how to do
+// again: a domain is missing, or the program is too old.
+func (s *Store) checkActions(c sqlitefile.Conn) error {
+	var names []string
+	if err := c.Query(qActions, nil, func(r sqlitefile.Row) error {
+		if name := r.Text(0); name != change.Begin {
+			names = append(names, name)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return s.actions.Has(names...)
 }
 
 // prepare sets up the writer.

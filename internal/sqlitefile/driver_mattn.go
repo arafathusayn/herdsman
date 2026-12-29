@@ -70,9 +70,38 @@ func openDriver(path string, m Mode) (Conn, error) {
 	return &sqlConn{db: db, c: c, mode: m, stmts: map[string]*sql.Stmt{}}, nil
 }
 
-func (s *sqlConn) stmt(q string) (*sql.Stmt, error) {
+// ErrRolledBack reports a transaction that SQLite has rolled back by itself, as it can do
+// after an error of the disk or of the memory. A statement behind that would be kept for
+// itself, whatever becomes of the transaction.
+var ErrRolledBack = errors.New("store: SQLite has rolled the transaction back")
+
+// ready reports why no statement can run now. It asks SQLite each time: once a transaction
+// is gone it stays gone, because no statement gets through that could begin another one.
+func (s *sqlConn) ready() error {
 	if s.broken != nil {
-		return nil, s.broken
+		return s.broken
+	}
+	if s.inTx && s.ended() {
+		return ErrRolledBack
+	}
+	return nil
+}
+
+// ended asks SQLite whether no transaction is open. Without an answer there is none.
+func (s *sqlConn) ended() bool {
+	ended := true
+	_ = s.c.Raw(func(dc any) error {
+		if sc, ok := dc.(*sqlite3.SQLiteConn); ok {
+			ended = sc.AutoCommit()
+		}
+		return nil
+	})
+	return ended
+}
+
+func (s *sqlConn) stmt(q string) (*sql.Stmt, error) {
+	if err := s.ready(); err != nil {
+		return nil, err
 	}
 	if st, ok := s.stmts[q]; ok {
 		return st, nil
@@ -91,8 +120,8 @@ func (s *sqlConn) Exec(q string, args ...any) (int64, error) {
 		// A PRAGMA that answers a row would leave a cached statement
 		// active (go-sqlite3 resets it only at its next use), which makes
 		// the next COMMIT fail: run it uncached, finalized at once.
-		if s.broken != nil {
-			return 0, s.broken
+		if err := s.ready(); err != nil {
+			return 0, err
 		}
 		r, err := s.c.ExecContext(context.Background(), q, args...)
 		if err != nil {
@@ -145,8 +174,8 @@ func (s *sqlConn) Query(q string, args []any, fn func(Row) error) error {
 // script runs several statements outside the statement cache (migration
 // files only).
 func (s *sqlConn) script(q string) error {
-	if s.broken != nil {
-		return s.broken
+	if err := s.ready(); err != nil {
+		return err
 	}
 	_, err := s.c.ExecContext(context.Background(), q)
 	return err
@@ -177,6 +206,9 @@ func (s *sqlConn) Tx(fn func(Conn) error) error {
 		}
 		// fn did not return: a panic goes on from here, behind a rollback.
 		s.inTx = false
+		if s.ended() {
+			return
+		}
 		if _, err := s.c.ExecContext(context.Background(), "ROLLBACK"); err != nil {
 			s.broken = fmt.Errorf("store: connection retired after a panic: %w", err)
 			_ = s.Close()
@@ -184,8 +216,14 @@ func (s *sqlConn) Tx(fn func(Conn) error) error {
 	}()
 	err := fn(s)
 	ended = true
+	if err == nil {
+		err = s.ready()
+	}
 	s.inTx = false
 	if err != nil {
+		if s.broken != nil || s.ended() {
+			return err
+		}
 		if _, rerr := s.c.ExecContext(context.Background(), "ROLLBACK"); rerr != nil {
 			return fmt.Errorf("%w (rollback: %v)", err, rerr)
 		}

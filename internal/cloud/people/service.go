@@ -17,6 +17,7 @@ type Options struct {
 	// of usage. Each knows the one client that its tokens are for.
 	SignIn, Usage Verifier
 	Store         Store
+	Changes       Changes
 	Admins        Admins
 	Waiting       Waiting
 	Clock         Clock
@@ -35,7 +36,7 @@ type Service struct {
 // New makes a Service. Challenges of an earlier one do not count: a restart only makes
 // people begin the sign-in again.
 func New(o Options) (*Service, error) {
-	if o.Address == (origin.Address{}) || o.SignIn == nil || o.Usage == nil || o.Store == nil || o.Admins == nil || o.Waiting == nil || o.Clock == nil {
+	if o.Address == (origin.Address{}) || o.SignIn == nil || o.Usage == nil || o.Store == nil || o.Changes == nil || o.Admins == nil || o.Waiting == nil || o.Clock == nil {
 		return nil, errors.New("people: an option is missing")
 	}
 	return &Service{o: o, clock: newSteady(o.Clock), challenges: newChallenges(o.Address), open: open{all: map[*following]struct{}{}}}, nil
@@ -134,7 +135,7 @@ func (s *Service) exchange(ctx context.Context, challenge, token, computer strin
 		}
 		// The nonce shows that the proof is younger than the challenge, and our own
 		// clock says when that was.
-		person, err := admit(tx, inst, proof, made)
+		person, err := admit(tx, inst, proof, made, now)
 		if err != nil {
 			return err
 		}
@@ -142,7 +143,7 @@ func (s *Service) exchange(ctx context.Context, challenge, token, computer strin
 			if err := tx.SetFirstAdmin(person.ID); err != nil {
 				return err
 			}
-			if err := s.o.Admins.MakeFirst(ctx, person.ID); err != nil {
+			if err := s.o.Admins.MakeFirst(ctx, person, now); err != nil {
 				return err
 			}
 		}
@@ -195,13 +196,13 @@ func installation(v View) (Installation, error) {
 
 // admit finds the person of a proof or adds them, unless they may not be here. Since is
 // a time before which the proof was surely not made.
-func admit(tx Tx, inst Installation, proof Proof, since time.Time) (Person, error) {
+func admit(tx Tx, inst Installation, proof Proof, since, now time.Time) (Person, error) {
 	person, known, err := tx.PersonBy(proof.Identity)
 	if err != nil {
 		return Person{}, err
 	}
 	if !known {
-		person = Person{ID: newID("person"), Identity: proof.Identity, State: Active}
+		person = Person{ID: newID("person"), Identity: proof.Identity, State: Active, Added: now}
 	}
 	if err := mayEnter(inst, person, since); err != nil {
 		return Person{}, err
@@ -259,9 +260,16 @@ func give(tx Tx, f Family, now time.Time) (Tokens, error) {
 	if out.AccessExpires.After(f.Mark) {
 		out.AccessExpires = f.Mark
 	}
-	return out, errors.Join(tx.Forget(now), tx.SaveFamily(f),
-		tx.SaveCredential(Credential{Digest: digest(out.Access), Family: f.ID, Kind: Access, Expires: out.AccessExpires}),
-		tx.SaveCredential(Credential{Digest: digest(out.Renewal), Family: f.ID, Kind: Renewal, Expires: f.Mark}))
+	if err := tx.Forget(now); err != nil {
+		return Tokens{}, err
+	}
+	if err := tx.SaveFamily(f); err != nil {
+		return Tokens{}, err
+	}
+	if err := tx.SaveCredential(Credential{Digest: digest(out.Access), Family: f.ID, Kind: Access, Expires: out.AccessExpires}); err != nil {
+		return Tokens{}, err
+	}
+	return out, tx.SaveCredential(Credential{Digest: digest(out.Renewal), Family: f.ID, Kind: Renewal, Expires: f.Mark})
 }
 
 // Renew takes a renewal token for a new pair. The mark stays.
@@ -305,8 +313,7 @@ func (s *Service) rotate(ctx context.Context, renewal string, change func(Tx, *h
 			return err
 		}
 		if h.credential.Used {
-			// Two hold this token, and one of them should not. The end has to be kept,
-			// so it is not an error of the transaction.
+			// Two hold this token, and one of them should not.
 			stolen = h.family.ID
 			return tx.EndFamily(stolen)
 		}
@@ -320,12 +327,19 @@ func (s *Service) rotate(ctx context.Context, renewal string, change func(Tx, *h
 		out, err = give(tx, h.family, now)
 		return err
 	})
+	if stolen != "" {
+		if errors.Is(err, ErrUnavailable) {
+			// There may be no room for a write, but there is for an end. Whoever asked does
+			// not decide whether it happens.
+			err = s.o.Store.Restrict(context.WithoutCancel(ctx), func(_ context.Context, tx Tx) error { return tx.EndFamily(stolen) })
+		}
+		if err == nil {
+			s.cutFamily(stolen)
+			err = refuse(Reused)
+		}
+	}
 	if err != nil {
 		return Tokens{}, err
-	}
-	if stolen != "" {
-		s.open.cut(func(who Subject) bool { return who.family == stolen })
-		return Tokens{}, refuse(Reused)
 	}
 	return out, nil
 }
@@ -467,7 +481,7 @@ func (s *Service) authenticateUsage(ctx context.Context, token string) (Subject,
 			if err != nil {
 				return err
 			}
-			p, err := admit(tx, inst, proof, since)
+			p, err := admit(tx, inst, proof, since, now)
 			let(inst, p)
 			return err
 		})

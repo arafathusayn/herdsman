@@ -68,54 +68,51 @@ type Action struct {
 	Apply func(t Things, c *receipt.Change) error
 }
 
-// Actions are the known kinds of changes by name.
-type Actions map[string]Action
+// Actions are the kinds of changes that a program knows. They never change.
+type Actions struct{ byName map[string]Action }
 
-// Builtin returns the actions on links and people. A domain adds its own with Add.
-func Builtin() Actions {
-	return Actions{
-		"link.add": {
+// New returns the actions on links together with those that the domains bring. It refuses a
+// name that is there twice, because receipts of it exist.
+func New(more ...Action) (Actions, error) {
+	all := Actions{map[string]Action{}}
+	for _, a := range append([]Action{
+		{
 			Name: "link.add", Object: "to",
 			Apply: func(t Things, c *receipt.Change) error { return t.AddLink(c.IDs["link"], pair(*c)) },
 		},
-		"link.end": {
+		{
 			Name: "link.end", Object: "to", Restricts: true,
 			Apply: func(t Things, c *receipt.Change) error { return t.EndLink(pair(*c)) },
 		},
-		"person.remove": {
-			Name: "person.remove", Object: "person", Restricts: true,
-			Apply: func(t Things, c *receipt.Change) error {
-				if err := t.EndLinks(c.IDs["person"]); err != nil {
-					return err
-				}
-				return t.Block(c.IDs["issuer"], c.IDs["subject"])
-			},
-		},
-		"person.purge": {
-			Name: "person.purge", Object: "person", Restricts: true,
-			Apply: func(t Things, c *receipt.Change) error {
-				found, err := t.Purge(c.IDs["person"])
-				if err != nil {
-					return err
-				}
-				c.Marks = append(c.Marks, found...)
-				return t.Mark(c.Marks)
-			},
-		},
+	}, more...) {
+		if a.Name == "" || a.Name == Begin || a.Apply == nil || all.has(a.Name) {
+			return Actions{}, fmt.Errorf("action %q is empty or exists", a.Name)
+		}
+		all.byName[a.Name] = a
 	}
+	return all, nil
+}
+
+func (a Actions) has(name string) bool { _, ok := a.byName[name]; return ok }
+
+// Has reports ErrUnknownAction for a name that is not there.
+func (a Actions) Has(names ...string) error {
+	for _, name := range names {
+		if !a.has(name) {
+			return fmt.Errorf("%w: %q", ErrUnknownAction, name)
+		}
+	}
+	return nil
+}
+
+// Changes makes changes in a store with the actions that it was opened with.
+type Changes struct {
+	Store
+	Actions
 }
 
 func pair(c receipt.Change) graph.Pair {
 	return graph.Pair{Kind: c.IDs["kind"], From: c.IDs["from"], To: c.IDs["to"]}
-}
-
-// Add registers an action. It refuses a name that exists, because receipts of it do too.
-func (a Actions) Add(more Action) error {
-	if _, dup := a[more.Name]; dup || more.Name == "" || more.Name == Begin || more.Apply == nil {
-		return fmt.Errorf("action %q is empty or exists", more.Name)
-	}
-	a[more.Name] = more
-	return nil
 }
 
 // Result says what became of a change that is in force.
@@ -127,11 +124,11 @@ type Result struct {
 
 // Do makes the change c, which op asks for, with its audit entry and its receipt. The
 // store gives it its date.
-func (a Actions) Do(ctx context.Context, s Store, op operation.Operation, c receipt.Change) (Result, error) {
-	action, ok := a[c.Action]
-	if !ok {
-		return Result{}, ErrUnknownAction
+func (s Changes) Do(ctx context.Context, op operation.Operation, c receipt.Change) (Result, error) {
+	if err := s.Has(c.Action); err != nil {
+		return Result{}, err
 	}
+	action := s.byName[c.Action]
 	var result Result
 	err := s.Change(ctx, action.Restricts, func(tx Tx) error {
 		c := c

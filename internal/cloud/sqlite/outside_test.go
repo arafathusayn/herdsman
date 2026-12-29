@@ -2,6 +2,7 @@ package sqlite_test
 
 import (
 	"bytes"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -37,6 +38,16 @@ func TestAnActionOfADomainCannotKeepSomebodyIn(t *testing.T) {
 	now := &clock{}
 	now.Store(8 * day)
 	o := sqlite.Options{Kinds: kinds{}, Clock: now, ReceiptKey: bytes.Repeat([]byte{7}, receipt.KeySize), Program: "v1.0.0", Limit: 32 << 20, Reserve: 4 << 20}
+	in := graph.Pair{Kind: "member_of", From: "ada", To: "orchard"}
+	o.Actions = []change.Action{
+		{Name: "domain.invite", Object: "person", Apply: func(t change.Things, c *receipt.Change) error {
+			c.At = 99 * day
+			return t.AddLink("l1", in)
+		}},
+		{Name: "domain.remove", Object: "person", Restricts: true, Apply: func(t change.Things, c *receipt.Change) error {
+			return errors.Join(t.EndLinks(c.IDs["person"]), t.Block(c.IDs["issuer"], c.IDs["subject"]))
+		}},
+	}
 	path := t.TempDir()
 	_, err := sqlite.Init(t.Context(), path, o)
 	must(err)
@@ -47,22 +58,16 @@ func TestAnActionOfADomainCannotKeepSomebodyIn(t *testing.T) {
 		must(tx.AddNode(graph.Node{ID: "ada", Kind: "person"}))
 		return tx.AddNode(graph.Node{ID: "orchard", Kind: "project"})
 	}))
-	actions := change.Builtin()
-	in := graph.Pair{Kind: "member_of", From: "ada", To: "orchard"}
-	must(actions.Add(change.Action{Name: "domain.invite", Object: "person", Apply: func(t change.Things, c *receipt.Change) error {
-		c.At = 99 * day
-		return t.AddLink("l1", in)
-	}}))
 	do := func(action string, ids map[string]string) {
 		t.Helper()
 		op, err := operation.New("root", "laptop", action, []byte(action))
 		must(err)
-		_, err = actions.Do(t.Context(), s.Changes(), op, receipt.Change{Action: action, Actor: "root", Rule: "r", IDs: ids})
+		_, err = s.Changes().Do(t.Context(), op, receipt.Change{Action: action, Actor: "root", Rule: "r", IDs: ids})
 		must(err)
 	}
 	do("domain.invite", map[string]string{"person": "ada"})
 	now.Store(9 * day)
-	do("person.remove", map[string]string{"person": "ada", "issuer": "i", "subject": "s"})
+	do("domain.remove", map[string]string{"person": "ada", "issuer": "i", "subject": "s"})
 	must(s.Read(t.Context(), func(v sqlite.View) error {
 		live, err := v.Links(graph.Query{Pair: in})
 		must(err)

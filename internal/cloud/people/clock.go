@@ -46,6 +46,9 @@ func (s steady) now() (time.Time, error) {
 	return now.Truncate(time.Millisecond), nil
 }
 
+// about is the best that is known when nobody knows the time.
+func (s steady) about() time.Time { return s.start.Add(s.clock.Elapsed()).Truncate(time.Millisecond) }
+
 // at calls fn at this time, whatever becomes of the time of day, or later if the machine
 // sleeps.
 func (s steady) at(t time.Time, fn func()) (stop func()) {

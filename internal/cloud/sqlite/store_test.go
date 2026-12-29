@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -19,6 +21,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/change"
 	"github.com/arafathusayn/herdsman/internal/cloud/graph"
 	"github.com/arafathusayn/herdsman/internal/cloud/operation"
+	"github.com/arafathusayn/herdsman/internal/cloud/people"
 	"github.com/arafathusayn/herdsman/internal/cloud/receipt"
 	"github.com/arafathusayn/herdsman/internal/sqlitefile"
 )
@@ -106,6 +109,20 @@ func withFiles(t *testing.T, team string) *sqlitefile.Schema {
 
 var receiptKey = bytes.Repeat([]byte{7}, receipt.KeySize)
 
+// plainActions are the changes of people as a domain without sign-ins would bring them.
+func plainActions() []change.Action {
+	return []change.Action{
+		{Name: "person.remove", Object: "person", Restricts: true, Apply: func(t change.Things, c *receipt.Change) error {
+			return errors.Join(t.EndLinks(c.IDs["person"]), t.Block(c.IDs["issuer"], c.IDs["subject"]))
+		}},
+		{Name: "person.purge", Object: "person", Restricts: true, Apply: func(t change.Things, c *receipt.Change) error {
+			found, err := t.Purge(c.IDs["person"])
+			c.Marks = append(c.Marks, found...)
+			return errors.Join(err, t.Mark(c.Marks))
+		}},
+	}
+}
+
 func options(t *testing.T) Options {
 	return Options{
 		Kinds: kinds{
@@ -114,7 +131,7 @@ func options(t *testing.T) Options {
 			"tracks":    {From: "project", To: "repository", OneTo: true},
 			"admin":     {From: "person", To: "project", OneFrom: true},
 		},
-		Clock: clockAt(day), ReceiptKey: receiptKey, Program: "v1.0.0", Limit: 10 * smallestReserve, Reserve: smallestReserve,
+		Actions: plainActions(), Clock: clockAt(day), ReceiptKey: receiptKey, Program: "v1.0.0", Limit: 10 * smallestReserve, Reserve: smallestReserve,
 		tables: teamTables(), schema: withFiles(t, teamSQL),
 	}
 }
@@ -209,7 +226,7 @@ func try(t *testing.T, s *Store, c receipt.Change) (change.Result, error) {
 	t.Helper()
 	s.setClock(c.At)
 	name := strings.NewReplacer("[", "", "]", "", " ", "/").Replace(fmt.Sprintf("%s/%d/%v", c.Action, c.At, c.IDs))
-	return change.Builtin().Do(t.Context(), s.Changes(), opOf(t, name, name), c)
+	return s.Changes().Do(t.Context(), opOf(t, name, name), c)
 }
 
 func do(t *testing.T, s *Store, action string, d int64, ids ...string) change.Result {
@@ -476,18 +493,17 @@ func TestLinksJoinOnlyWhatTheirKindAllows(t *testing.T) {
 
 func TestARepeatedOperationChangesNothing(t *testing.T) {
 	s := team(t)
-	actions := change.Builtin()
 	end := changeOf("link.end", 4, "kind", "member_of", "from", "ada", "to", "orchard")
-	first, err := actions.Do(t.Context(), s.Changes(), opOf(t, "op1", "end ada"), end)
+	first, err := s.Changes().Do(t.Context(), opOf(t, "op1", "end ada"), end)
 	if err != nil || first.Repeated || first.Number != 4 {
 		t.Fatalf("%+v, %v", first, err)
 	}
 	before := dump(t, s.w)
-	again, err := actions.Do(t.Context(), s.Changes(), opOf(t, "op1", "end ada"), end)
+	again, err := s.Changes().Do(t.Context(), opOf(t, "op1", "end ada"), end)
 	if err != nil || !again.Repeated || again.Number != first.Number || dump(t, s.w) != before {
 		t.Errorf("a repeat: %+v, %v", again, err)
 	}
-	if _, err := actions.Do(t.Context(), s.Changes(), opOf(t, "op1", "end bob"), end); !errors.Is(err, operation.ErrReused) {
+	if _, err := s.Changes().Do(t.Context(), opOf(t, "op1", "end bob"), end); !errors.Is(err, operation.ErrReused) {
 		t.Errorf("another request: %v", err)
 	}
 	must(t, s.Write(t.Context(), func(tx Tx) error {
@@ -536,9 +552,28 @@ func TestAnOperationBelongsToItsPersonAndComputer(t *testing.T) {
 	}
 }
 
-// What changes links or purges is reached through change.Actions only.
+// What changes links or purges is reached through change.Actions only, and what lets
+// people in or ends them through the port of people.
 func TestAnOrdinaryWriteCannotRestrict(t *testing.T) {
 	s := team(t)
+	reads := reflect.TypeFor[View]()
+	var writes []string
+	for m := range reflect.TypeFor[Tx]().Methods() {
+		if _, ok := reads.MethodByName(m.Name); !ok {
+			writes = append(writes, m.Name)
+		}
+	}
+	if want := []string{"AddNode", "At", "KeepOperation", "Operation"}; !slices.Equal(writes, want) {
+		t.Errorf("an ordinary write has %q, want %q", writes, want)
+	}
+	for _, port := range []reflect.Type{reflect.TypeFor[people.Tx](), reflect.TypeFor[change.Things]()} {
+		for m := range port.Methods() {
+			_, reading := reads.MethodByName(m.Name)
+			if _, ok := reflect.TypeFor[Tx]().MethodByName(m.Name); ok && !reading {
+				t.Errorf("an ordinary write has %s", m.Name)
+			}
+		}
+	}
 	must(t, s.Write(t.Context(), func(tx Tx) error {
 		if _, ok := any(tx).(change.Things); ok {
 			t.Error("a write can change links without a receipt")
@@ -755,7 +790,7 @@ func TestTheKeyForReceiptsIsBoundAtInit(t *testing.T) {
 	if _, err := receipt.Check(receiptKey, s.installation, receipt.Head{}, rs); err != nil {
 		t.Errorf("the store uses the caller's memory: %v", err)
 	}
-	if err := change.Builtin().Add(change.Action{Name: change.Begin, Apply: func(change.Things, *receipt.Change) error { return nil }}); err == nil {
+	if _, err := change.New(change.Action{Name: change.Begin, Apply: func(change.Things, *receipt.Change) error { return nil }}); err == nil {
 		t.Error("somebody can ask for the first receipt")
 	}
 }
