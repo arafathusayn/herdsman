@@ -142,6 +142,8 @@ func TestAChangeGoesByTheTable(t *testing.T) {
 	rights := readTable(t)
 	refusing := full(t)
 	granted := 0
+	run, wait := together(t)
+	defer wait()
 	for method, needsRemoved := range changes {
 		action := actionOf(t, method)
 		for _, who := range callers {
@@ -154,7 +156,7 @@ func TestAChangeGoesByTheTable(t *testing.T) {
 				allowed := whom != "unknown" && rights.allows(action, who, whom) && !last
 				if allowed {
 					granted++
-					changeIsMade(t, name, method, action, who, whom, needsRemoved)
+					run(name, func(t *testing.T) { changeIsMade(t, name, method, action, who, whom, needsRemoved) })
 					continue
 				}
 				want := cloud.Denied

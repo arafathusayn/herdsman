@@ -242,6 +242,11 @@ func TestALostRightEndsAnswersAndNoSignIn(t *testing.T) {
 		}
 	}
 	w.OK(w.Confirm(who))
+	all := follow()
+	w.Lose(people.Loss{Everyone: true})
+	if err := all.May(); !errors.Is(err, people.ErrRightsLost) {
+		t.Error("everyone lost something:", err)
+	}
 	next := follow()
 	w.OK(next.May())
 	w.OK(w.EndAccess(ctx, who.Person()))

@@ -168,12 +168,13 @@ func (s *site) at(moment string, fn func()) {
 	}
 }
 
-// secondAdmin lets the first one be removed.
-func (s *site) secondAdmin() {
-	s.t.Helper()
+// twoAdmins lets the first one be removed.
+var twoAdmins = &model{build: func(t *testing.T) *site {
+	s := full(t)
 	s.enter("second")
 	s.makeAdmin("second")
-}
+	return s
+}}
 
 func (s *site) makeAdmin(name string) {
 	s.t.Helper()
@@ -261,8 +262,7 @@ func TestWhatHappensBetweenTwoStepsOfACall(t *testing.T) {
 
 // prepared is a site on which a call of this kind can be made.
 func prepared(t *testing.T, k kind) *site {
-	s := full(t)
-	s.secondAdmin()
+	s := twoAdmins.copy(t)
 	if k.prepare != nil {
 		k.prepare(s)
 	}

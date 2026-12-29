@@ -3,10 +3,16 @@ package rpc_test
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io/fs"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,6 +44,7 @@ func (c *lateClock) Now() time.Time { return c.clock.Now() }
 type site struct {
 	*peopletest.World
 	t        *testing.T
+	folder   string
 	store    *sqlite.Store
 	admins   *peoplechange.Admins
 	guard    *guard.Guard
@@ -61,36 +68,48 @@ func noError(t testing.TB, err error) {
 	}
 }
 
-func newSite(t *testing.T) *site { return siteOf(t, 0) }
+// newSite is a site with nobody in it.
+func newSite(t *testing.T) *site { t.Helper(); return empty.copy(t) }
 
-// siteOf makes a site whose store takes so many bytes. 0 is the usual number.
+var empty = &model{build: func(t *testing.T) *site { return siteOf(t, 0) }}
+
+// options are those of a store that takes so many bytes. 0 is the usual number.
+func options(clock sqlite.Clock, limit int64) sqlite.Options {
+	return sqlite.Options{Kinds: kinds.Of(ontology.Builtin()), Actions: peoplechange.Actions(), Clock: clock, ReceiptKey: bytes.Repeat([]byte{7}, 32), Program: "v1", Limit: limit, Reserve: limit / 3}
+}
+
+// siteOf makes one from nothing.
 func siteOf(t *testing.T, limit int64) *site {
 	t.Helper()
-	clock := &lateClock{new(peopletest.Clock)}
-	folder := t.TempDir()
-	o := sqlite.Options{Kinds: kinds.Of(ontology.Builtin()), Actions: peoplechange.Actions(), Clock: clock, ReceiptKey: bytes.Repeat([]byte{7}, 32), Program: "v1", Limit: limit}
-	if limit > 0 {
-		o.Reserve = limit / 3
-	}
-	_, err := sqlite.Init(t.Context(), folder, o)
+	folder, clock := t.TempDir(), new(peopletest.Clock)
+	_, err := sqlite.Init(t.Context(), folder, options(clock, limit))
 	noError(t, err)
-	store, err := sqlite.Open(t.Context(), folder, o)
+	store, err := sqlite.Open(t.Context(), folder, options(clock, limit))
+	noError(t, err)
+	noError(t, errors.Join(store.MakeOrganisation(t.Context()), store.Close()))
+	return siteAt(t, folder, limit)
+}
+
+// siteAt opens the site of a folder.
+func siteAt(t *testing.T, folder string, limit int64) *site {
+	t.Helper()
+	clock := &lateClock{new(peopletest.Clock)}
+	store, err := sqlite.Open(t.Context(), folder, options(clock, limit))
 	noError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
-	noError(t, store.MakeOrganisation(t.Context()))
 	organisation, err := store.Organisation(t.Context())
 	noError(t, err)
 	port, err := peoplechange.New(store.Joined(), organisation)
 	noError(t, err)
-	s := &site{t: t, store: store, ids: map[string]string{}, tokens: map[string]people.Tokens{}}
+	s := &site{t: t, folder: folder, store: store, ids: map[string]string{}, tokens: map[string]people.Tokens{}}
 	s.admins, err = peoplechange.NewAdmins(store.People(), port)
 	noError(t, err)
 	s.World = peopletest.NewWorld(t, peopletest.Fixture{Store: store.People(), Changes: port,
 		Note: func(context.Context, string) error { return nil }, Notes: func() []string { return nil }})
 	clock.clock = s.Clock
-	options := s.Options()
-	options.Admins, options.Rights = port, store
-	s.Service, err = people.New(options)
+	o := s.Options()
+	o.Admins, o.Rights = port, store
+	s.Service, err = people.New(o)
 	noError(t, err)
 	s.serve(s.Service, store.Directory())
 	return s
@@ -251,9 +270,51 @@ func (s *site) relate(action, kind, name, project string) {
 	noError(s.t, err)
 }
 
+// model is a site that was made once. Each test gets a copy of its files, which costs much
+// less than to sign everybody in again.
+type model struct {
+	build func(*testing.T) *site
+	once  sync.Once
+	files map[string][]byte
+	made  *site
+}
+
+func (m *model) copy(t *testing.T) *site {
+	t.Helper()
+	m.once.Do(func() {
+		made := m.build(t)
+		noError(t, made.store.Close())
+		files := map[string][]byte{}
+		noError(t, filepath.WalkDir(made.folder, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			name, err := filepath.Rel(made.folder, path)
+			if err == nil {
+				files[name], err = os.ReadFile(path)
+			}
+			return err
+		}))
+		m.made, m.files = made, files
+	})
+	if m.files == nil {
+		t.Fatal("the model could not be made")
+	}
+	folder := t.TempDir()
+	for name, text := range m.files {
+		path := filepath.Join(folder, name)
+		noError(t, errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, text, 0o600)))
+	}
+	s := siteAt(t, folder, 0)
+	s.ids, s.tokens, s.orders = maps.Clone(m.made.ids), maps.Clone(m.made.tokens), m.made.orders
+	return s
+}
+
 // full is the site of the table of rights: an admin, somebody of each role in the orchard,
 // somebody whom the changes are about, and one who is in another project.
-func full(t *testing.T) *site {
+func full(t *testing.T) *site { t.Helper(); return orchard.copy(t) }
+
+var orchard = &model{build: func(t *testing.T) *site {
 	s := newSite(t)
 	s.project("orchard")
 	s.project("meadow")
@@ -265,7 +326,7 @@ func full(t *testing.T) *site {
 	s.link("member_of", "target", "orchard")
 	s.link("member_of", "outsider", "meadow")
 	return s
-}
+}}
 
 // bearer sends a token as it is, unlike the client of the SDK, which looks after it.
 type bearer struct{ token string }

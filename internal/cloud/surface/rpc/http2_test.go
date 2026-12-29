@@ -11,8 +11,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,7 +34,7 @@ const refusals = 2
 
 // refusing speaks just enough HTTP/2 to refuse the streams of one connection, and then says
 // that it goes away. It reads no header.
-func refusing(conn net.Conn, refused chan<- struct{}) {
+func refusing(conn net.Conn, refused func()) {
 	defer conn.Close()
 	const data, settings, reset, goAway, refusedStream = 0, 4, 3, 7, 7
 	frame := func(kind, flags byte, stream uint32, body ...byte) {
@@ -59,7 +61,7 @@ func refusing(conn net.Conn, refused chan<- struct{}) {
 			frame(reset, 0, stream, 0, 0, 0, refusedStream)
 			if seen++; seen == refusals {
 				frame(goAway, 0, 0, append(binary.BigEndian.AppendUint32(nil, stream), 0, 0, 0, data)...)
-				refused <- struct{}{}
+				refused()
 			}
 		}
 	}
@@ -78,6 +80,9 @@ type line struct {
 	address string
 	base    *http.Transport
 	refused chan struct{}
+	// left opens when the body of a removal may go out after the refusals.
+	left     chan struct{}
+	refusals atomic.Bool
 	// answered runs when an answer is made and before it goes out.
 	answered func(method string)
 
@@ -124,7 +129,7 @@ func (l *line) count(method string) (whole, begun int) {
 // newLine refuses the streams of the first connection when refuse says so. Every other
 // connection goes to the server as it is.
 func newLine(s *site, refuse bool) *line {
-	l := &line{s: s, refused: make(chan struct{}, 1)}
+	l := &line{s: s, refused: make(chan struct{}), left: make(chan struct{})}
 	server := httptest.NewUnstartedServer(l)
 	server.EnableHTTP2 = true
 	server.StartTLS()
@@ -143,7 +148,7 @@ func newLine(s *site, refuse bool) *line {
 	s.t.Cleanup(func() { _ = front.Close() })
 	go func() {
 		if conn, err := front.Accept(); err == nil {
-			refusing(conn, l.refused)
+			refusing(conn, func() { l.refusals.Store(true); close(l.refused) })
 		}
 	}()
 	var once sync.Once
@@ -156,6 +161,51 @@ func newLine(s *site, refuse bool) *line {
 		return direct(ctx, network, address)
 	}
 	return l
+}
+
+// holding keeps the body of a removal that the transport sends again, until the test says
+// that the person has left. The transport itself waits for about a second, and a sign-in on
+// a busy computer can take longer.
+type holding struct{ l *line }
+
+func (h holding) RoundTrip(r *http.Request) (*http.Response, error) {
+	if path.Base(r.URL.Path) != "RemovePerson" {
+		return h.l.base.RoundTrip(r)
+	}
+	out, again := r.Clone(r.Context()), r.GetBody
+	out.Body = h.hold(r.Body)
+	out.GetBody = func() (io.ReadCloser, error) {
+		body, err := again()
+		return h.hold(body), err
+	}
+	return h.l.base.RoundTrip(out)
+}
+
+func (h holding) hold(body io.ReadCloser) io.ReadCloser {
+	return &held{ReadCloser: body, l: h.l, closed: make(chan struct{})}
+}
+
+type held struct {
+	io.ReadCloser
+	l      *line
+	once   sync.Once
+	closed chan struct{}
+}
+
+func (h *held) Read(p []byte) (int, error) {
+	if h.l.refusals.Load() {
+		select {
+		case <-h.l.left:
+		case <-h.closed:
+			return 0, os.ErrClosed
+		}
+	}
+	return h.ReadCloser.Read(p)
+}
+
+func (h *held) Close() error {
+	h.once.Do(func() { close(h.closed) })
+	return h.ReadCloser.Close()
 }
 
 // memory keeps the session of one client.
@@ -181,7 +231,7 @@ func (m *memory) Save(_ context.Context, s cloud.Session) error {
 func (l *line) client() *cloud.Client {
 	l.s.t.Helper()
 	tokens, now := l.s.tokens["admin"], time.Now()
-	c, err := cloud.New(cloud.Options{Address: l.address, Base: l.base, Credentials: &memory{s: cloud.Session{
+	c, err := cloud.New(cloud.Options{Address: l.address, Base: holding{l}, Credentials: &memory{s: cloud.Session{
 		Address: l.address, PersonID: l.s.ids["admin"], AccessToken: tokens.Access, RenewalToken: tokens.Renewal,
 		AccessEnds: now.Add(time.Hour), Ends: now.Add(24 * time.Hour),
 	}}})
@@ -203,7 +253,7 @@ func (l *line) wait(what string, on <-chan struct{}) {
 	l.s.t.Helper()
 	select {
 	case <-on:
-	case <-time.After(20 * time.Second):
+	case <-l.s.t.Context().Done(): // The test has no limit of its own: a busy computer takes its time.
 		l.s.t.Fatal("no", what)
 	}
 }
@@ -229,6 +279,7 @@ func (s *site) stillSignedIn(name string) bool {
 func TestARefusedStreamIsSentAgain(t *testing.T) {
 	s := full(t)
 	l := newLine(s, true)
+	close(l.left)
 	noError(t, <-l.remove(l.client()))
 	l.wait("refusal", l.refused)
 	if whole, begun := l.count("RemovePerson"); whole != 1 || begun != 0 || s.removals() != 1 {
@@ -255,13 +306,9 @@ func TestNothingIsSentAgainForSomebodyWhoLeft(t *testing.T) {
 			done := l.remove(c)
 			l.wait("refusal", l.refused)
 			noError(t, leave(s, c))
-			select {
-			case err := <-done:
-				wantCode(t, "the call of before", err, cloud.NotSignedIn)
-			case <-time.After(20 * time.Second):
-				t.Fatal("the call of before has no end")
-			}
-			time.Sleep(2 * time.Second) // longer than the transport waits
+			close(l.left)
+			// The transport sends nothing more of a call that has come back.
+			wantCode(t, "the call of before", <-done, cloud.NotSignedIn)
 			whole, begun := l.count("RemovePerson")
 			t.Logf("requests that only began: %d", begun)
 			if whole != 0 || s.removals() != 0 {
