@@ -34,10 +34,12 @@ type UsageService interface {
 	// that the caller may not see gives an empty answer, as one that does not exist. It is
 	// about the same work as ListPeopleUsage, so the two are never added together.
 	ListProjectUsage(context.Context, *ListProjectUsageRequest) (*ListProjectUsageResponse, error)
-	// SendProjectRecords takes records of the caller's own work in projects, all of them
-	// or, after a failure, none. It has no operation_id, because a record that comes again
-	// counts once by its series. After a lost answer the computer sends the same records
-	// again. They get new verdicts, and what was accepted stays accepted.
+	// SendProjectRecords takes records of the caller's own work in projects. A request is
+	// taken as a whole or, after a failure, not at all. Of records that need several
+	// requests, those of the first ones can have been taken when a later one fails. It has no
+	// operation_id, because a record that comes again counts once by its series. After a
+	// failure or a lost answer the computer sends the same records again, for the same
+	// person. They get new verdicts, and what was accepted stays accepted.
 	SendProjectRecords(context.Context, *SendProjectRecordsRequest) (*SendProjectRecordsResponse, error)
 }
 

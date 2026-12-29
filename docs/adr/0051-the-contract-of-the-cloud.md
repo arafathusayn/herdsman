@@ -19,7 +19,9 @@ The daemon, the command line, web pages and other people's programs will all cal
 **A session has one address, one person and one owner.**
 
 - It is kept with the address of its Cloud and is used for no other. After a move the person signs in again. A Cloud that names another address than the one that was asked gets no sign-in, and nobody follows a redirect.
-- A call belongs to the sign-in of the moment when its method is called, before anything is encoded. When somebody else signs in meanwhile, it fails and never goes out as them.
+- A call belongs to whoever is signed in when its method is called, before anything is encoded. When somebody signs in or out meanwhile, it fails. It goes out as nobody else, and nothing of it goes out any more: each try asks again right before it is sent, and one that waits for a connection is stopped. Only what is on the way already gets its answer.
+- A sign-out belongs to that person too. When somebody else has signed in while it waited, it fails and leaves them alone.
+- A sign-in as somebody else signs the one before out. The Cloud is asked once, with the usual repeats, to end the earlier session after the new one is kept. The new person does not wait for more than that and gets no error for it, because nobody has the earlier tokens any more.
 - A sign-in counts when its session is kept. When that fails, whoever was signed in before still is, and the Cloud is asked to end the new session. Only tokens of a renewal stay in memory until they can be kept, because the ones before them are used up.
 - The daemon is the only owner of the session of an address on a computer. Every other program asks the daemon. Two owners would use up each other's renewal token, and one could bring back what the other has signed out.
 - An answer without whole tokens and times that can be right replaces nothing. Whether a session has ended is for the Cloud to say, because the clock of the computer can be set.
@@ -44,6 +46,6 @@ A client that loses the answer to a renewal has to sign in again.
 
 The generated `String` method and the encoders of protobuf still print secrets. So does everything for a message that is copied and is no pointer, and `fmt` for a session or message in a field that is not exported. The guard sees imports only: it does not notice a message that is handed to a logger in another file.
 
-When `SignOut` gives an error and the program ends before a later call could finish it, one side or both can still have the session. What is left in the keychain is good for a new program until the Cloud was told. What the Cloud did not hear ends 24 hours after the last proof at the latest.
+When `SignOut` gives an error and the program ends before a later call could finish it, one side or both can still have the session. What is left in the keychain is good for a new program until the Cloud was told. What the Cloud did not hear ends 24 hours after the last proof at the latest. That is also so for the session before a sign-in as somebody else.
 
 `herdsman spec` prints the stable contracts and not this one.

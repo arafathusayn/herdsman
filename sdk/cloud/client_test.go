@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"reflect"
 	"regexp"
@@ -801,7 +802,7 @@ func TestExtendBelongsToItsSignIn(t *testing.T) {
 		extended := make(chan error)
 		go func() { extended <- w.client.Extend(w.Context(), "proof") }()
 		synctest.Wait()
-		w.client.keeper.signIns.Add(1) // as SignIn does while it has the lock
+		w.client.keeper.turnOver() // as SignIn does while it has the lock
 		w.client.keeper.unlock()
 		if err := <-extended; CodeOf(err) != NotSignedIn || len(w.calls) != 0 {
 			w.Errorf("%v, and the Cloud heard %q", err, w.calls)
@@ -1141,6 +1142,10 @@ func TestCanonicalRepository(t *testing.T) {
 		"https://git.example.org/*":                        "git.example.org/%2a",
 		"git@git.example.org:a?b#c":                        "git.example.org/a%3fb%23c",
 		"https://git.example.org/a%2Fb":                    "",
+		"https://git.example.org/\u00e9/a%2Fb":             "",
+		"https://git.example.org/a b/c%2fd":                "",
+		"./cache@git.example:team/my repo.git":             "",
+		"cache/git.example:team/api":                       "",
 		"https://git.example.org/a%5Cb":                    "",
 		"https://git.example.org/a%00b":                    "",
 		"https://git.example.org/a%FFb":                    "",
@@ -1267,7 +1272,7 @@ func TestALongAddressOfARepository(t *testing.T) {
 }
 
 func FuzzCanonicalRepository(f *testing.F) {
-	for _, remote := range []string{"https://ann:hush@github.com/Example/API.git", "git@git.example.org:team/100%done.git", "ssh://git@h.example:22/~a/b", "a.b:c%2fd", "a:b", "https://a/%25%32%35"} {
+	for _, remote := range []string{"https://ann:hush@github.com/Example/API.git", "git@git.example.org:team/100%done.git", "ssh://git@h.example:22/~a/b", "a.b:c%2fd", "a:b", "https://a/%25%32%35", "https://a/\u00e9/b%2Fc", "https://a/b c%2fd", "./x@a.b:c", "ssh://u@[::1]:2/a%2eb/"} {
 		f.Add(remote)
 	}
 	f.Fuzz(func(t *testing.T, remote string) {
@@ -1281,7 +1286,49 @@ func FuzzCanonicalRepository(f *testing.F) {
 		if len(address) > longestRepository || strings.ContainsFunc(address, func(r rune) bool { return r <= ' ' || r > '~' || 'A' <= r && r <= 'Z' }) {
 			t.Errorf("%q is %q", remote, address)
 		}
+		// The names in the path, taken apart before anything is decoded, are those of the
+		// address. So two remotes with different names never have one address.
+		if got, want := namesOf("https://"+address), namesOf(remote); !slices.Equal(got, want) {
+			t.Errorf("%q has the names %q, and %q has %q", remote, want, address, got)
+		}
 	})
+}
+
+// namesOf gives the host of a remote and the names in its path, decoded one by one. It is
+// written without what CanonicalRepository uses.
+func namesOf(remote string) []string {
+	_, rest, given := strings.Cut(remote, "://")
+	decode := func(name string) string { return name }
+	if given {
+		decode = func(name string) string {
+			name, err := url.PathUnescape(name)
+			if err != nil {
+				return "?"
+			}
+			return name
+		}
+	} else {
+		left, path, _ := strings.Cut(remote, ":")
+		if strings.Contains(left, "/") {
+			return []string{"a folder"}
+		}
+		rest = left + "/" + path
+	}
+	host, path, _ := strings.Cut(rest, "/")
+	host = host[strings.LastIndex(host, "@")+1:]
+	if given {
+		host = regexp.MustCompile(":[0-9]*$").ReplaceAllString(host, "")
+	}
+	small := func(text string) string {
+		return regexp.MustCompile("[A-Z]").ReplaceAllStringFunc(text, strings.ToLower)
+	}
+	names := []string{small(host)}
+	for _, name := range strings.Split(strings.Trim(path, "/"), "/") {
+		names = append(names, small(decode(name)))
+	}
+	last := &names[len(names)-1]
+	*last = regexp.MustCompile(`(\.git)+$`).ReplaceAllString(*last, "")
+	return names
 }
 
 // Nobody learns from the answer which of the two it is.

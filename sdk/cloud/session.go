@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptrace"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -93,9 +94,8 @@ type keeper struct {
 	address     string
 	credentials Credentials
 	service     cloudv1beta1.SessionService
-	// signIns counts the sign-ins. A call belongs to the one with which it began, so no
-	// repeat of it goes out as somebody else.
-	signIns atomic.Int64
+	// now is the era of whoever is signed in. It is changed with the turn, and read without.
+	now atomic.Pointer[era]
 
 	// failures counts the renewals that failed.
 	failures atomic.Int64
@@ -109,13 +109,30 @@ type keeper struct {
 	notAgain time.Time     // nothing that can wait is tried before this
 }
 
-// began is the key of a context for the sign-in that a call belongs to.
+// era is the time in which nobody signs in or out. What somebody asks for belongs to the era
+// in which it was asked, and nothing of it goes out after that.
+type era struct {
+	lasts context.Context
+	end   context.CancelFunc
+}
+
+func (e *era) over() bool { return e.lasts.Err() != nil }
+
+// turnOver ends the era: a sign-out begins, or a new session is kept.
+func (k *keeper) turnOver() {
+	lasts, end := context.WithCancel(context.Background())
+	if old := k.now.Swap(&era{lasts, end}); old != nil {
+		old.end()
+	}
+}
+
+// began is the key of a context for the era that a call belongs to.
 type began struct{}
 
-// enter notes the sign-in of now. Each method that needs a person calls it first, before
+// enter notes the era of now. Each method that needs a person calls it first, before
 // anything is encoded or waits.
 func (k *keeper) enter(ctx context.Context) context.Context {
-	return context.WithValue(ctx, began{}, k.signIns.Load())
+	return context.WithValue(ctx, began{}, k.now.Load())
 }
 
 func (k *keeper) lock(ctx context.Context) error {
@@ -156,7 +173,7 @@ func (k *keeper) load(ctx context.Context) (Session, error) {
 			return Session{}, errors.Join(nobody(), err)
 		}
 	}
-	if signIn, given := ctx.Value(began{}).(int64); k.leaving || !given || signIn != k.signIns.Load() {
+	if mine, given := ctx.Value(began{}).(*era); k.leaving || !given || mine.over() {
 		return Session{}, nobody()
 	}
 	s, err := k.read(ctx)
@@ -336,4 +353,75 @@ func (t *signer) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		refused = token
 	}
+}
+
+// sender lets a request out only in the era that it belongs to. It is asked for each try,
+// it stops a request that still waits for a connection, and it asks once more when the
+// body goes out, because the transport can send a request again by itself, for HTTP/2 also
+// seconds later. What is on the way already gets its answer.
+type sender struct{ next http.RoundTripper }
+
+func (t *sender) RoundTrip(req *http.Request) (*http.Response, error) {
+	mine, given := req.Context().Value(began{}).(*era)
+	if !given || mine.over() {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, nobody()
+	}
+	ctx, cancel := context.WithCancel(req.Context())
+	out, late := req.Clone(req.Context()), new(atomic.Bool)
+	if req.GetBody != nil && req.Body != nil && req.Body != http.NoBody {
+		out.Body = &gate{ReadCloser: req.Body, mine: mine, late: late}
+		out.GetBody = func() (io.ReadCloser, error) {
+			body, err := req.GetBody()
+			return &gate{ReadCloser: body, mine: mine, late: late}, err
+		}
+	}
+	idle := func() bool { return true }
+	watch, cut := idle, false // cut says that the era ended while there was no connection.
+	trace := &httptrace.ClientTrace{
+		GetConn: func(string) { watch = context.AfterFunc(mine.lasts, cancel) },
+		GotConn: func(httptrace.GotConnInfo) { cut, watch = !watch(), idle },
+	}
+	res, err := t.next.RoundTrip(out.WithContext(httptrace.WithClientTrace(ctx, trace)))
+	if err != nil {
+		cut = !watch() || cut
+		cancel()
+		if cut || late.Load() { // Whoever got half a request can have called it wrong.
+			return nil, nobody()
+		}
+		return nil, err
+	}
+	res.Body = &answer{res.Body, cancel}
+	return res, nil
+}
+
+// gate is the body of a request. When its era is over before anything of it was read, it
+// cannot be read, and then the request does not arrive as a whole.
+type gate struct {
+	io.ReadCloser
+	mine *era
+	open bool
+	late *atomic.Bool
+}
+
+func (g *gate) Read(p []byte) (int, error) {
+	if !g.open && g.mine.over() {
+		g.late.Store(true)
+		return 0, nobody()
+	}
+	g.open = true
+	return g.ReadCloser.Read(p)
+}
+
+// answer lets go of the request when its answer was read.
+type answer struct {
+	io.ReadCloser
+	done context.CancelFunc
+}
+
+func (a *answer) Close() error {
+	defer a.done()
+	return a.ReadCloser.Close()
 }

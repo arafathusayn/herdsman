@@ -117,7 +117,9 @@ const (
 )
 
 // SendProjectRecords takes any number of records and sends them in as many requests as they
-// need. After an error, some of them can have arrived. The same records can go out again.
+// need. "All or none" is for one request: after an error, the first ones can be with the
+// Cloud already, and the answer does not say which. Send the same records again as the same
+// person on the same computer. Each still counts once.
 func (s *usage) SendProjectRecords(ctx context.Context, req *cloudv1beta1.SendProjectRecordsRequest) (*cloudv1beta1.SendProjectRecordsResponse, error) {
 	ctx = s.enter(ctx)
 	all := &cloudv1beta1.SendProjectRecordsResponse{}

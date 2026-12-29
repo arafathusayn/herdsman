@@ -73,11 +73,12 @@ func New(options Options) (*Client, error) {
 	// rpc.Transport makes an error of a redirect, so nothing is ever sent to where one
 	// points. stay says the same to the http.Client, should that change.
 	stay := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	again := &retrier{next: &rpc.Transport{Base: base}}
-	open := &http.Client{Transport: again, CheckRedirect: stay}
+	wire := &rpc.Transport{Base: base}
+	open := &http.Client{Transport: &retrier{next: wire}, CheckRedirect: stay}
 	session := cloudv1beta1.NewSessionServiceClient(open, address)
 	keep := &keeper{address: address, credentials: options.Credentials, service: session, turn: make(chan struct{}, 1)}
-	signed := &http.Client{Transport: &signer{keeper: keep, next: again}, CheckRedirect: stay}
+	keep.turnOver()
+	signed := &http.Client{Transport: &signer{keeper: keep, next: &retrier{next: &sender{next: wire}}}, CheckRedirect: stay}
 	// The generated clients encode a request before the signer sees it, so what the exported
 	// services do first is to note whose call it is.
 	return &Client{
@@ -126,7 +127,12 @@ func Nonce(address, challenge string) string {
 
 // SignIn takes the provider's token for a session and keeps it. computer is the random id
 // that this computer made for itself, of 22 to 64 letters, digits, hyphens and underscores. A
-// call that began before does not go on as this person.
+// call that began before does not go on, neither as this person nor as the one before.
+//
+// Whoever was signed in before is signed out by this. Their session is ended at the Cloud
+// after the new one is kept. That is tried now and not later, and its failure is no error:
+// nobody has the tokens any more, and the session ends by itself 24 hours after its last
+// proof at the latest.
 //
 // A sign-out that is not finished is finished first, or this fails. When the session cannot
 // be kept, whoever was signed in before still is, and the new session is ended at the Cloud
@@ -142,6 +148,7 @@ func (c *Client) SignIn(ctx context.Context, challenge, idToken, computer string
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), renewalLimit)
 	defer cancel()
+	before, _ := k.read(ctx) // What cannot be read cannot be ended either.
 	var person *cloudv1beta1.Person
 	s, err := k.fresh(ctx, func(ctx context.Context) (*cloudv1beta1.Tokens, string, error) {
 		res, err := c.open.Exchange(ctx, &cloudv1beta1.ExchangeRequest{Challenge: challenge, IdToken: idToken, ComputerId: computer})
@@ -156,7 +163,10 @@ func (c *Client) SignIn(ctx context.Context, challenge, idToken, computer string
 		return nil, errors.Join(&storeError{"the session could not be kept", err}, ended)
 	}
 	k.session, k.unsaved, k.notAgain = &s, false, time.Time{}
-	k.signIns.Add(1)
+	k.turnOver()
+	if before.RenewalToken != "" {
+		_, _ = c.open.SignOut(ctx, &cloudv1beta1.SignOutRequest{RenewalToken: before.RenewalToken})
+	}
 	return person, nil
 }
 
@@ -193,19 +203,28 @@ func (c *Client) WhoAmI(ctx context.Context) (*cloudv1beta1.WhoAmIResponse, erro
 
 // SignOut deletes the session here and tells the Cloud, the one also when the other fails.
 //
-// When ctx ends while this waits for another call, nothing is changed. Otherwise this
-// client sends nothing for that person any more, whatever the error is, and later calls and
+// It is about whoever is signed in when it is called. When it has to wait and somebody
+// signs in meanwhile, it fails with NotSignedIn and leaves them alone. When ctx ends while it
+// waits, nothing is changed. Otherwise this client sends nothing for that person any more,
+// also no repeat of a call that began before, whatever the error is, and later calls and
 // SignIn try again what failed. That lasts as long as the program. Without an error both
 // were done. With one, either can be missing: what the keychain still has is good for a new
 // program until the Cloud was told, and what the Cloud did not hear ends there by itself, 24
 // hours after the last proof at the latest.
 func (c *Client) SignOut(ctx context.Context) error {
-	if err := c.keeper.lock(ctx); err != nil {
+	k := c.keeper
+	mine := k.now.Load()
+	if err := k.lock(ctx); err != nil {
 		return err
 	}
-	defer c.keeper.unlock()
-	c.keeper.leaving = true
-	return c.keeper.finish(ctx)
+	defer k.unlock()
+	if !mine.over() {
+		k.turnOver()
+		k.leaving = true
+	} else if k.session != nil && *k.session != (Session{}) {
+		return Failure(NotSignedIn, "somebody has signed in since, and still is", nil)
+	}
+	return k.finish(ctx)
 }
 
 // NewOperation makes the operation_id of one change. The client sends it again by itself

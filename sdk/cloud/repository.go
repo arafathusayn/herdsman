@@ -24,13 +24,15 @@ func CanonicalRepository(remote string) (string, error) {
 	if scheme, _, given := strings.Cut(remote, "://"); given {
 		u, err := url.Parse(remote)
 		if err != nil || strings.ContainsAny(remote, "?#") || !strings.Contains(" https http ssh git ", " "+strings.ToLower(scheme)+" ") ||
-			strings.Contains(strings.ToLower(u.EscapedPath()), "%2f") { // A "/" within a name.
+			strings.Contains(strings.ToLower(u.RawPath), "%2f") { // A "/" within a name.
 			return "", ErrRepository
 		}
 		host, path = u.Hostname(), u.Path
 	} else {
 		var remotely bool
 		host, path, remotely = strings.Cut(remote, ":") // Here "%" is a letter like others.
+		// After a slash, a colon is part of a folder's name.
+		remotely = remotely && !strings.ContainsAny(host, `/\`)
 		host = host[strings.LastIndexByte(host, '@')+1:]
 		// A single letter is a drive, and two colons follow the name of a program.
 		if !remotely || len(host) == 1 || strings.HasPrefix(path, ":") {
