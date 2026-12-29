@@ -56,7 +56,7 @@ type Tokens struct {
 func (Active) good(time.Time) bool { return true }
 
 func (l Limit) good(at time.Time) bool {
-	return name(l.Service) && l.Account.good() && printable(l.Name) && l.Window >= 0 &&
+	return name(l.Service) && l.Account.good() && shown(l.Name) && l.Window >= 0 &&
 		(l.Used == nil || *l.Used >= 0 && *l.Used <= maxPercent) &&
 		(l.ResetsAt.IsZero() || l.ResetsAt.After(at) && l.ResetsAt.UTC().Year() <= 9999)
 }
@@ -104,10 +104,16 @@ func (r Report) Check() error {
 	return nil
 }
 
+// cut keeps a limit that begins anew after its reading so, also within one millisecond:
+// rc.1 gives the hour for the time of a reading, and the tool gives any part of a second.
 func (r Report) cut() Report {
-	r.Time = cut(r.Time)
+	at := r.Time
+	r.Time = cut(at)
 	if l, is := r.Fact.(Limit); is && !l.ResetsAt.IsZero() {
-		l.ResetsAt = cut(l.ResetsAt)
+		after := l.ResetsAt.After(at)
+		if l.ResetsAt = cut(l.ResetsAt); after && !l.ResetsAt.After(r.Time) {
+			l.ResetsAt = r.Time.Add(time.Millisecond)
+		}
 		r.Fact = l
 	}
 	return r

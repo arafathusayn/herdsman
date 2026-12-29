@@ -87,10 +87,15 @@ func (s asking) WriteReports(ctx context.Context, do func(usage.ReportTx) error)
 
 func newCloud(t *testing.T) *cloud {
 	t.Helper()
+	return newCloudOn(t, func(c *cloud, who people.Subject) usage.ReportStore { return asking{c.usage, c, who} })
+}
+
+func newCloudOn(t *testing.T, store func(*cloud, people.Subject) usage.ReportStore) *cloud {
+	t.Helper()
 	c := &cloud{World: peopletest.NewWorld(t, peopletest.OnMemory(peoplememory.New())), usage: &memory.Store{}}
 	log := slog.New(slog.NewJSONHandler(c, nil))
 	health := server.NewHealth(func(context.Context) error { return nil }, log)
-	route := intake.Route(func(who people.Subject) usage.ReportStore { return asking{c.usage, c, who} }, log)
+	route := intake.Route(func(who people.Subject) usage.ReportStore { return store(c, who) }, log)
 	g, err := guard.New(guard.Options{SignIns: c.Service, Rights: rights{}, Log: log}, append(health.Routes(), route)...)
 	if err != nil {
 		t.Fatal(err)
@@ -229,8 +234,13 @@ func (c *cloud) clean(t *testing.T, more ...string) {
 			}
 		}
 	}
-	for _, not := range append(more, "eve", "example.org", "private") {
-		if strings.Contains(log, `"`+not) || len(not) > 12 && strings.Contains(log, not) || not == "private" && strings.Contains(log, not) {
+	for _, not := range []string{"@example.org", "private"} {
+		if strings.Contains(log, not) {
+			t.Errorf("the log has %q:\n%s", not, log)
+		}
+	}
+	for _, not := range append(more, "eve") { // A short one can be a part of an id.
+		if strings.Contains(log, `"`+not) || len(not) > 12 && strings.Contains(log, not) {
 			t.Errorf("the log has %q:\n%s", not, log)
 		}
 	}
@@ -316,8 +326,8 @@ func TestAnEndWhileTheRequestRuns(t *testing.T) {
 		end  func(c *cloud, person string) error
 		want int
 	}{
-		"removed": {func(c *cloud, p string) error { return c.Service.Remove(context.Background(), p) }, 403},
-		"ended":   {func(c *cloud, p string) error { return c.Service.EndAccess(context.Background(), p) }, 401},
+		"removed": {func(c *cloud, p string) error { return c.Remove(context.Background(), p) }, 403},
+		"ended":   {func(c *cloud, p string) error { return c.EndAccess(context.Background(), p) }, 401},
 	} {
 		c := newCloud(t)
 		person := c.person(t, "ann").Person()
@@ -497,7 +507,7 @@ func TestTheSenderLosesNothingInAnyRow(t *testing.T) {
 
 func (c *cloud) removeAnn() {
 	who, err := c.Service.AuthenticateUsage(context.Background(), c.token("ann"))
-	if err = errors.Join(err, c.Service.Remove(context.Background(), who.Person())); err != nil {
+	if err = errors.Join(err, c.Remove(context.Background(), who.Person())); err != nil {
 		c.T.Fatal(err)
 	}
 }
@@ -548,6 +558,26 @@ func newFront(t *testing.T, c *cloud) *front {
 	t.Cleanup(s.Close)
 	f.url = s.URL
 	return f
+}
+
+// rc.1 sends what the AI tool calls a limit as it is, and drops for good what is refused
+// by itself.
+func TestANameWithAnotherSpaceIsKeptWordForWord(t *testing.T) {
+	c := newCloud(t)
+	const name = "Extra\u00a0capacity\u3000"
+	exporter, err := otlphttp.New(c.url, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := exporter.Export(t.Context(), c.token("ann"), []local.Event{{ID: "x", Name: local.EventLimit, Time: week.From, Attributes: map[string]any{
+		"service": "claude", "account.kind": "company", "plan": "Pro\u00a0Max", "limit.name": name, "limit.state": "reported", "limit.used_percent": 5.0,
+	}}})
+	if err != nil || got != (send.Answer{Status: 200}) {
+		t.Errorf("%+v, %v", got, err)
+	}
+	if people := c.ask(t).People; len(people) != 1 || len(people[0].Limits) != 1 || people[0].Limits[0].Name != name {
+		t.Errorf("%+v", people)
+	}
 }
 
 // The longest names that an AI tool gave go through the server too, not only through the

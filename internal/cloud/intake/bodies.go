@@ -9,8 +9,11 @@ import (
 )
 
 const (
-	// maxHeld is the most bytes of bodies that are in memory at once, for all requests.
-	maxHeld = 128 << 20
+	// maxHeld is the most bytes of bodies that are in memory at once, for all requests. A
+	// body needs up to three times its bytes while it is read, and the collector lets the
+	// memory grow to twice what is in use: together less than 512 MiB. docs/adr/0050 has
+	// what was measured.
+	maxHeld = 64 << 20
 	// maxHeldEach is the part of it that one person can have: two of the largest requests.
 	maxHeldEach = 16 << 20
 	// maxWait is how long a request waits for its part. rc.1 ends a request after 30

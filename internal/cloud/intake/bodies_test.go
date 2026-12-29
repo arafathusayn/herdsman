@@ -142,7 +142,7 @@ func TestTheBodiesOfAllRequestsHaveALimit(t *testing.T) {
 		for i := range 60 { // 3 of each of 20 people, together 480 MiB
 			all = append(all, d.send(fmt.Sprint("person ", i%20), 8*mib))
 		}
-		if got := d.counter.held(); got != 128*mib {
+		if got := d.counter.held(); got != 64*mib {
 			t.Errorf("%d MiB are held", got/mib)
 		}
 		for _, s := range all {
@@ -152,7 +152,7 @@ func TestTheBodiesOfAllRequestsHaveALimit(t *testing.T) {
 		for i, s := range all {
 			s.is(t, fmt.Sprint("request ", i), 200, 0)
 		}
-		if d.counter.most != 128*mib || d.counter.mostOf > 16*mib || d.counter.now != 0 {
+		if d.counter.most != 64*mib || d.counter.mostOf > 16*mib || d.counter.now != 0 {
 			t.Errorf("%d MiB at most, %d MiB for one person, %d at the end", d.counter.most/mib, d.counter.mostOf/mib, d.counter.now)
 		}
 	})
@@ -199,9 +199,9 @@ func TestTheFirstToComeIsTheFirstToGet(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d := newDesk(t)
 		var full []*sent
-		for i := range 16 {
+		for i := range 8 {
 			size := 8 * mib
-			if i == 15 {
+			if i == 7 {
 				size = 7 * mib
 			}
 			full = append(full, d.send(fmt.Sprint("person ", i), size))
@@ -211,7 +211,7 @@ func TestTheFirstToComeIsTheFirstToGet(t *testing.T) {
 		small := d.send("small", mib)
 		close(small.let)
 		close(large.let)
-		if synctest.Wait(); d.counter.held() != 127*mib {
+		if synctest.Wait(); d.counter.held() != 63*mib {
 			t.Errorf("a small request went before: %d MiB", d.counter.held()/mib)
 		}
 		time.Sleep(4 * time.Second)

@@ -51,7 +51,7 @@ func (in *intake) take(w http.ResponseWriter, r *http.Request, who people.Subjec
 	}
 	defer giveBack()
 	var kept error
-	answer := otlplogs.Take(r.Context(), r.Body, func(ctx context.Context, reports []usage.Report) (refused int, err error) {
+	answer := otlplogs.Take(r.Context(), r.Body, size, func(ctx context.Context, reports []usage.Report) (refused int, err error) {
 		refused, kept = usage.NewReports(in.store(who)).Keep(ctx, who.Person(), reports)
 		return refused, kept
 	})

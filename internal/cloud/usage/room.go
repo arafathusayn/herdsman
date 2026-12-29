@@ -63,13 +63,14 @@ func within(tx RoomTx, person string, do func() error) error {
 type Room struct {
 	Person string
 	Used   int64
-	// Left is what remains of MaxRoom. A person whose reports are refused for it has less
-	// left than their next report needs.
+	// Left is what remains of MaxRoom. It can be much when reports are refused for it: a
+	// request needs room for all that it brings, or nothing of it is kept.
 	Left int64
 }
 
 // Rooms tells how much is kept of each person that the filter lets through, those with the
-// least room left first. An admin sees there whose reports have to wait.
+// least room left first. Whose reports have to wait is in the log of the intake, because a
+// refusal changes nothing here.
 func (r *Reports) Rooms(ctx context.Context, may Filter) ([]Room, error) {
 	var out []Room
 	err := r.store.EachRoom(ctx, may, func(person string, used int64) {
