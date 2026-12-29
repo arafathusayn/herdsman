@@ -53,7 +53,7 @@ func (d *Daemon) stopCloud() {
 type cloudProver struct{ now func() time.Time }
 
 func (p cloudProver) at(at cloudlink.Provider, nonce string) *oidc.Provider {
-	return &oidc.Provider{Issuer: at.Issuer, ClientID: at.ClientID, Required: map[string]string{"hd": at.Domain}, Nonce: nonce, Now: p.now}
+	return &oidc.Provider{Issuer: at.Issuer, ClientID: at.ClientID, Required: map[string]string{"hd": at.Domain}, Nonce: nonce, Google: true, Now: p.now}
 }
 
 // Prove implements cloudlink.Prover.
@@ -101,10 +101,11 @@ type cloudNotes struct{ path string }
 const cloudNoteVersion = "cloud-link/0.1.0"
 
 type cloudNote struct {
-	Version  string `json:"version"`
-	Computer string `json:"computer"`
-	Address  string `json:"address"`
-	Leaving  bool   `json:"leaving"`
+	Version  string   `json:"version"`
+	Computer string   `json:"computer"`
+	Address  string   `json:"address"`
+	Login    string   `json:"login"`
+	Over     []string `json:"over"`
 }
 
 // Read implements cloudlink.Notes.
@@ -120,12 +121,12 @@ func (n cloudNotes) Read() (cloudlink.Note, error) {
 	if err := strictDecode(raw, &note); err != nil || note.Version != cloudNoteVersion {
 		return cloudlink.Note{}, fmt.Errorf("%s is not of this version; without it nobody is signed in at a Cloud", n.path)
 	}
-	return cloudlink.Note{Computer: note.Computer, Address: note.Address, Leaving: note.Leaving}, nil
+	return cloudlink.Note{Computer: note.Computer, Address: note.Address, Login: note.Login, Over: note.Over}, nil
 }
 
 // Write implements cloudlink.Notes.
 func (n cloudNotes) Write(note cloudlink.Note) error {
-	raw, err := json.Marshal(cloudNote{Version: cloudNoteVersion, Computer: note.Computer, Address: note.Address, Leaving: note.Leaving})
+	raw, err := json.Marshal(cloudNote{Version: cloudNoteVersion, Computer: note.Computer, Address: note.Address, Login: note.Login, Over: note.Over})
 	if err != nil {
 		return err
 	}
@@ -145,6 +146,8 @@ func (s cloudLinkRPC) refused(ctx context.Context) error {
 	return nil
 }
 
+// cloudFailure is for the caller. The text is always one of ours: cloudlink lets none of a
+// Cloud through.
 func cloudFailure(err error) error {
 	code := rpc.FailedPrecondition
 	if errors.Is(err, context.Canceled) || errors.Is(err, cloudlink.ErrOvertaken) {
@@ -173,14 +176,12 @@ func (s cloudLinkRPC) FinishLogin(ctx context.Context, req *daemonv1beta1.Finish
 	if err := s.refused(ctx); err != nil {
 		return nil, err
 	}
-	got, err := s.d.cloud.Finish(ctx, req.GetAttempt(), req.GetClientSecret(), req.GetReplace())
+	got, err := s.d.cloud.Finish(ctx, req.GetAttempt(), req.GetClientSecret())
 	switch {
 	case err != nil:
 		return nil, cloudFailure(err)
 	case got.NeedsSecret:
 		return &daemonv1beta1.FinishLoginResponse{NeedsClientSecret: true}, nil
-	case got.Replaces != "":
-		return &daemonv1beta1.FinishLoginResponse{Replaces: got.Replaces}, nil
 	}
 	return &daemonv1beta1.FinishLoginResponse{Link: wireCloudLink(got.Who)}, nil
 }

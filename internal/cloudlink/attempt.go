@@ -2,7 +2,6 @@ package cloudlink
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"time"
 
@@ -15,9 +14,7 @@ const whole = 5 * time.Minute
 // attempt is a sign-in that is under way. What it brings counts only when Finish claims
 // it, so nothing changes for a person who went away.
 type attempt struct {
-	id        string
-	client    *cloud.Client
-	slot      *slot
+	login     *login
 	provider  Provider
 	challenge string
 
@@ -31,26 +28,33 @@ type attempt struct {
 	err     error
 }
 
-// start sends the person to the provider.
-func (l *Link) start(client *cloud.Client, kept *slot, at Provider, challenge string) (*attempt, error) {
-	a := &attempt{id: rand.Text(), client: client, slot: kept, provider: at, challenge: challenge,
+// supersede ends the sign-in that is under way, because the person asks for something else
+// now. One that has not come to start yet does not begin any more.
+func (l *Link) supersede() (asked uint64) {
+	l.drop(nil)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.asked++
+	return l.asked
+}
+
+// start sends the person to the provider. asked is from supersede.
+func (l *Link) start(lg *login, at Provider, challenge string, asked uint64) (*attempt, error) {
+	a := &attempt{login: lg, provider: at, challenge: challenge,
 		address: make(chan string, 1), wants: make(chan struct{}), secret: make(chan string), done: make(chan struct{})}
 	a.ctx, a.cancel = context.WithTimeout(l.ctx, whole)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.closed {
+	if l.closed || l.asked != asked {
 		a.cancel()
 		return nil, ErrOvertaken
-	}
-	if l.attempt != nil {
-		l.attempt.cancel()
 	}
 	l.attempt = a
 	// Nothing holds the proof any more when nobody claims it in time.
 	context.AfterFunc(a.ctx, func() { l.drop(a) })
 	l.background.Go(func() {
 		defer close(a.done)
-		a.proof, a.err = l.ports.Prover.Prove(a.ctx, at, cloud.Nonce(client.Address(), challenge), a)
+		a.proof, a.err = l.ports.Prover.Prove(a.ctx, at, cloud.Nonce(lg.client.Address(), challenge), a)
 	})
 	return a, nil
 }
@@ -59,15 +63,14 @@ func (l *Link) start(client *cloud.Client, kept *slot, at Provider, challenge st
 func (l *Link) find(id string) *attempt {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.attempt != nil && l.attempt.id == id {
+	if l.attempt != nil && l.attempt.login.id == id {
 		return l.attempt
 	}
 	return nil
 }
 
-// drop ends a sign-in, or with nil the one that is under way. It says whether that was
-// still there.
-func (l *Link) drop(a *attempt) bool {
+// drop ends a sign-in, or with nil the one that is under way.
+func (l *Link) drop(a *attempt) {
 	l.mu.Lock()
 	now := l.attempt
 	there := now != nil && (a == nil || a == now)
@@ -78,7 +81,6 @@ func (l *Link) drop(a *attempt) bool {
 	if there {
 		now.cancel()
 	}
-	return there
 }
 
 // Show implements Dialog.

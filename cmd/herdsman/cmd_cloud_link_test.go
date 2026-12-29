@@ -28,15 +28,6 @@ func (noApp) Run(context.Context, herdrapp.Invocation) (herdrapp.Output, error) 
 	return herdrapp.Output{Exit: 1}, errors.New("the herdr app is not run in these tests")
 }
 
-// typist is a terminal at which somebody types.
-type typist struct {
-	io.Reader
-	shown *bytes.Buffer
-}
-
-func (t typist) Write(p []byte) (int, error) { return t.shown.Write(p) }
-func (typist) Close() error                  { return nil }
-
 // cloudDesk runs the commands against a daemon in a folder of the test, a provider and a
 // Cloud that listen on this machine, and a keychain in memory.
 type cloudDesk struct {
@@ -45,9 +36,7 @@ type cloudDesk struct {
 	cloud    *cloudlinktest.Cloud
 	keychain *oidctest.Keychain
 	socket   string
-	answer   string // what the person types, or "" when there is no terminal
 	secret   string
-	asked    bytes.Buffer
 }
 
 func newCloudDesk(t *testing.T) *cloudDesk {
@@ -87,12 +76,6 @@ func (k *cloudDesk) run(args ...string) (code int, stdout, stderr string) {
 		dial: func() (daemonv1beta1.CloudLinkService, func(), error) {
 			return client.DialCloudLink(client.Options{Socket: k.socket})
 		},
-		tty: func() (io.ReadWriteCloser, error) {
-			if k.answer == "" {
-				return nil, errors.New("no terminal")
-			}
-			return typist{strings.NewReader(k.answer + "\n"), &k.asked}, nil
-		},
 		browse: func(address string) {
 			if err := k.google.Agree(address); err != nil {
 				k.t.Error(err)
@@ -102,7 +85,7 @@ func (k *cloudDesk) run(args ...string) (code int, stdout, stderr string) {
 	}
 	code = c.run(k.t.Context(), args[0], args[1:], &out, &errs)
 	for _, secret := range append(k.cloud.Secrets(), "refresh-1", "PLANTED") {
-		if strings.Contains(out.String()+errs.String()+k.asked.String(), secret) {
+		if strings.Contains(out.String()+errs.String(), secret) {
 			k.t.Errorf("%q shows %s", args, secret)
 		}
 	}
@@ -138,16 +121,12 @@ func TestCloudLoginWhoamiLogout(t *testing.T) {
 	k.want(0, []string{"Signed in to " + at + " as ann@example.org until "}, "whoami")
 
 	k.google.Be("bob@example.org", "example.org")
-	k.want(1, []string{"ann@example.org is signed in on this computer", "no terminal", "herdsman cloud logout"}, "login", "--address", at)
-	k.answer = "n"
-	k.want(1, []string{"nothing has changed: ann@example.org is still signed in"}, "login", "--address", at)
-	k.want(0, []string{"ann@example.org"}, "whoami")
-	k.answer = "y"
-	k.asked.Reset()
-	k.want(0, []string{"as bob@example.org"}, "login", "--address", at)
-	if text := k.asked.String(); !strings.Contains(text, "ann@example.org is signed in") {
-		t.Errorf("asked %q", text)
+	if out := k.want(1, []string{"somebody else is signed in", "herdsman cloud logout"}, "login", "--address", at); strings.Contains(out, "ann@") {
+		t.Errorf("it says who: %s", out)
 	}
+	k.want(0, []string{"ann@example.org"}, "whoami")
+	k.want(0, []string{"Signed out of " + at}, "logout")
+	k.want(0, []string{"as bob@example.org"}, "login", "--address", at)
 
 	var got map[string]string
 	if err := json.Unmarshal([]byte(k.want(0, nil, "whoami", "--json")), &got); err != nil {
@@ -169,16 +148,38 @@ func TestCloudLoginTakesTheSecretFromTheClientsFile(t *testing.T) {
 	k.google.Demand("PLANTED")
 	k.secret = "wrong"
 	file := filepath.Join(t.TempDir(), "client.json")
-	write := func(id string) {
+	write := func(id, secret string) {
 		t.Helper()
-		if err := os.WriteFile(file, []byte(`{"installed":{"client_id":"`+id+`","client_secret":"PLANTED"}}`), 0o600); err != nil {
+		if err := os.WriteFile(file, []byte(`{"installed":{"client_id":"`+id+`"`+secret+`}}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	write("another")
+	write("another", `,"client_secret":"PLANTED"`)
 	k.want(1, []string{"another client"}, "login", "--address", k.cloud.Address, "--client-file", file)
-	write("herdsman")
+	write("herdsman", `,"client_secret":"PLANTED"`)
 	k.want(0, []string{"as ann@example.org"}, "login", "--address", k.cloud.Address, "--client-file", file)
+	// A file without one is no answer, so the person is asked.
+	write("herdsman", "")
+	k.secret = "PLANTED"
+	k.want(0, []string{"as ann@example.org"}, "login", "--address", k.cloud.Address, "--client-file", file)
+	k.secret = ""
+	k.want(1, []string{"demands the client's secret"}, "login", "--address", k.cloud.Address, "--client-file", file)
+}
+
+func TestCloudLogoutWithoutTheCloud(t *testing.T) {
+	k := newCloudDesk(t)
+	at := k.cloud.Address
+	k.want(0, nil, "login", "--address", at)
+	k.cloud.Forget("SignOut")
+	k.want(0, []string{"Signed out of " + at, "the Cloud was not told yet, and the daemon tries again: the Cloud does not work at the moment"}, "logout")
+	k.want(1, []string{"Nobody is signed in to a Cloud.", "At " + at + ": the sign-out is not finished"}, "whoami")
+	k.google.Be("bob@example.org", "example.org")
+	k.want(1, []string{"a sign-out at " + at + " is not finished", "herdsman cloud logout"}, "login", "--address", at)
+	k.cloud.Forget("")
+	k.want(0, []string{"Signed out of " + at}, "logout")
+	if open := k.cloud.Open(); len(open) != 0 || k.keychain.Len() != 0 {
+		t.Errorf("%q are signed in, and the keychain has %d items", open, k.keychain.Len())
+	}
 }
 
 func TestCloudLinkUsage(t *testing.T) {

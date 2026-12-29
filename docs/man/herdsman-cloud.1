@@ -77,7 +77,8 @@ usage: herdsman cloud login --address <url> [--client-file <path>]
 
 Signs you in to a Herdsman Cloud (beta). Your browser opens at Google, and the
 command waits until you have signed in, for five minutes at most. If somebody
-else is signed in on this computer, it asks you at the terminal first.
+else is signed in on this computer, or a sign-out is not finished, use herdsman
+cloud logout first.
 
 The sign-in ends 24 hours after Google last vouched for you. While this computer
 is awake, the daemon asks Google again before that. Otherwise you sign in again.
@@ -98,8 +99,9 @@ cloud logout:
 usage: herdsman cloud logout
 
 Deletes the sign-in at the Cloud (beta) from this computer and tells the Cloud.
-If the Cloud cannot be reached, the daemon tries that again. The sign-in for
-usage reports is another one and stays; see herdsman auth.
+If the Cloud cannot be reached, the daemon tries that again until the session
+has ended by itself, 24 hours after Google last vouched for you. The sign-in
+for usage reports is another one and stays; see herdsman auth.
 
 exit codes:
   0  signed out here, or nobody was signed in

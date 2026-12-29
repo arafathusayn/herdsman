@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -44,7 +43,8 @@ const cloudLoginHelp = `usage: herdsman cloud login --address <url> [--client-fi
 
 Signs you in to a Herdsman Cloud (beta). Your browser opens at Google, and the
 command waits until you have signed in, for five minutes at most. If somebody
-else is signed in on this computer, it asks you at the terminal first.
+else is signed in on this computer, or a sign-out is not finished, use herdsman
+cloud logout first.
 
 The sign-in ends 24 hours after Google last vouched for you. While this computer
 is awake, the daemon asks Google again before that. Otherwise you sign in again.
@@ -76,8 +76,9 @@ exit codes:
 const cloudLogoutHelp = `usage: herdsman cloud logout
 
 Deletes the sign-in at the Cloud (beta) from this computer and tells the Cloud.
-If the Cloud cannot be reached, the daemon tries that again. The sign-in for
-usage reports is another one and stays; see herdsman auth.
+If the Cloud cannot be reached, the daemon tries that again until the session
+has ended by itself, 24 hours after Google last vouched for you. The sign-in
+for usage reports is another one and stays; see herdsman auth.
 
 exit codes:
   0  signed out here, or nobody was signed in
@@ -123,13 +124,12 @@ var dialCloudLink = func() (daemonv1beta1.CloudLinkService, func(), error) {
 // cloudLinkCLI is what the commands need from the machine.
 type cloudLinkCLI struct {
 	dial   func() (daemonv1beta1.CloudLinkService, func(), error)
-	tty    func() (io.ReadWriteCloser, error)
 	browse func(address string)
 	secret func(ctx context.Context) (string, error)
 }
 
 func systemCloudLink() cloudLinkCLI {
-	return cloudLinkCLI{dial: dialCloudLink, tty: openTTY, browse: openBrowser, secret: askHidden}
+	return cloudLinkCLI{dial: dialCloudLink, browse: openBrowser, secret: askHidden}
 }
 
 func (c cloudLinkCLI) run(ctx context.Context, verb string, args []string, stdout, stderr io.Writer) int {
@@ -165,7 +165,9 @@ func (c cloudLinkCLI) run(ctx context.Context, verb string, args []string, stdou
 			return fail(err)
 		}
 		begin.ClientId = id // The secret goes to no other client.
-		c.secret = func(context.Context) (string, error) { return secret, nil }
+		if secret != "" {
+			c.secret = func(context.Context) (string, error) { return secret, nil }
+		}
 	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
@@ -198,7 +200,7 @@ func (c cloudLinkCLI) run(ctx context.Context, verb string, args []string, stdou
 	case err != nil:
 		return fail(err)
 	case got.GetStillKept():
-		return fail(fmt.Errorf("the sign-in at %s is not used any more, but it is not deleted yet; the daemon tries again: %s", got.GetAddress(), got.GetUnfinished()))
+		return fail(fmt.Errorf("the sign-in at %s is not used any more, but it is not deleted from this computer yet; the daemon tries again: %s", got.GetAddress(), got.GetUnfinished()))
 	case got.GetAddress() == "":
 		fmt.Fprintln(stdout, "Nobody was signed in to a Cloud.")
 		return 0
@@ -234,43 +236,14 @@ func (c cloudLinkCLI) login(ctx context.Context, service daemonv1beta1.CloudLink
 			if req.ClientSecret, err = c.secret(ctx); err != nil {
 				return nil, err
 			}
-		case got.GetReplaces() != "" && !req.Replace:
-			if err := c.confirmReplace(ctx, got.GetReplaces()); err != nil {
-				return nil, err
+			if req.ClientSecret == "" {
+				return nil, errors.New("the provider demands the client's secret, and there was none")
 			}
-			req.ClientSecret, req.Replace = "", true
 		case got.GetLink() != nil:
 			return got.GetLink(), nil
 		default:
 			return nil, errors.New("the daemon gave an answer that this command does not know")
 		}
-	}
-}
-
-// confirmReplace asks before somebody else is signed out. Without a terminal nobody can
-// say yes.
-func (c cloudLinkCLI) confirmReplace(ctx context.Context, who string) error {
-	who = printable(who)
-	tty, err := c.tty()
-	if err != nil {
-		return fmt.Errorf("%s is signed in on this computer, and there is no terminal to ask at; sign them out first with: herdsman cloud logout", who)
-	}
-	defer tty.Close()
-	fmt.Fprintf(tty, "%s is signed in on this computer. Take their place? [y/N] ", who)
-	// A read of a terminal cannot be stopped, so it is left behind until the command ends.
-	line := make(chan string, 1)
-	go func() {
-		text, _ := bufio.NewReader(tty).ReadString('\n')
-		line <- strings.TrimSpace(text)
-	}()
-	select {
-	case text := <-line:
-		if strings.EqualFold(text, "y") || strings.EqualFold(text, "yes") {
-			return nil
-		}
-		return fmt.Errorf("nothing has changed: %s is still signed in", who)
-	case <-ctx.Done():
-		return ctx.Err()
 	}
 }
 
@@ -309,7 +282,11 @@ func showCloudLink(link *daemonv1beta1.CloudLink, stdout io.Writer) int {
 	default:
 		fmt.Fprintln(stdout, "Nobody is signed in to a Cloud. Sign in with: herdsman cloud login --address <url>")
 	}
-	if link.GetUnconfirmed() != "" {
+	switch {
+	case link.GetUnconfirmed() == "":
+	case link.GetState() == daemonv1beta1.CloudLinkState_CLOUD_LINK_STATE_SIGNED_OUT:
+		fmt.Fprintf(stdout, "At %s: %s\n", address, printable(link.GetUnconfirmed()))
+	default:
 		fmt.Fprintf(stdout, "The Cloud could not be asked: %s\n", printable(link.GetUnconfirmed()))
 	}
 	return cloudLinkCode(link)

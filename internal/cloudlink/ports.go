@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"time"
 )
 
@@ -69,28 +70,38 @@ type Prover interface {
 	Renew(ctx context.Context, at Provider, grant Grant) (Proof, error)
 }
 
-// Vault is the system's keychain.
+// Vault is the system's keychain. It has one item of a name, whole or not at all. After a
+// Save that fails it can have either the old one or the new one.
 type Vault interface {
 	// Load returns nil when there is nothing of that name.
 	Load(ctx context.Context, name string) ([]byte, error)
-	// Save keeps what was there when it fails.
+	// Save has read the item again when it returns no error.
 	Save(ctx context.Context, name string, secret []byte) error
 	// Delete is content with a name that is not there.
 	Delete(ctx context.Context, name string) error
 }
 
 // Note says without the keychain whether there is anything to look for in it. It has no
-// secret and names no person.
+// secret and names no person. It also decides which sign-in counts: what the keychain has
+// of any other is only good for ending that one at the Cloud.
 type Note struct {
 	// Computer is the random id of this computer. It stays after a sign-out.
 	Computer string
-	// Address is the Cloud that somebody signed in to, or empty.
+	// Address is the Cloud of everything below, or empty.
 	Address string
-	// Leaving says that a sign-out is not finished.
-	Leaving bool
+	// Login is the id of the sign-in that counts, or empty.
+	Login string
+	// Over are the ids of those that the Cloud still has to end: after a sign-out, after a
+	// later sign-in took their place, and while a new one is not finished.
+	Over []string
 }
 
-// Notes keeps the note. Read returns the zero Note when there is none.
+func (n Note) same(m Note) bool {
+	return n.Computer == m.Computer && n.Address == m.Address && n.Login == m.Login && slices.Equal(n.Over, m.Over)
+}
+
+// Notes keeps the note. Read returns the zero Note when there is none. Write puts the new
+// one in the place of the old one at once, so that a crash leaves one of the two.
 type Notes interface {
 	Read() (Note, error)
 	Write(Note) error
@@ -103,8 +114,9 @@ type Ports struct {
 	Notes  Notes
 	// Issuer is the only provider that a person is sent to, whatever a Cloud names.
 	Issuer string
-	Now    func() time.Time
-	Log    func(format string, args ...any)
+	// Now is the clock on the wall. It goes on while the computer sleeps.
+	Now func() time.Time
+	Log func(format string, args ...any)
 	// Base carries the requests to the Cloud. Nil is the SDK's own.
 	Base http.RoundTripper
 }

@@ -12,15 +12,26 @@ service CloudLinkService {
   // browser. The sign-in ends by itself after five minutes, and a later one takes its
   // place.
   rpc BeginLogin(BeginLoginRequest) returns (BeginLoginResponse);
-  // FinishLogin waits until the person has signed in. Until then whoever was signed in
-  // still is, and when the caller goes away the sign-in stops.
+  // FinishLogin waits until the person has signed in, and then signs them in at the Cloud.
+  //
+  // The sign-in counts from one moment on: when the new session is in the keychain, was
+  // read back from there, and the daemon has written down that it is the one that counts.
+  // Before that, whoever was signed in still is, and the sign-in stops when the caller goes
+  // away, and at a CancelLogin, a Logout or another BeginLogin. The daemon then ends what
+  // the Cloud has of it. After that moment it stays, also when the caller does not get the
+  // answer. WhoAmI tells which it was.
+  //
+  // Only the same person can sign in over a sign-in, or before an earlier sign-out is
+  // finished, and only at the same Cloud. Everybody else is refused until after a Logout.
   rpc FinishLogin(FinishLoginRequest) returns (FinishLoginResponse);
   // CancelLogin stops a sign-in that nobody finishes.
   rpc CancelLogin(CancelLoginRequest) returns (CancelLoginResponse);
   // WhoAmI says who is signed in, where, and until when. It asks the Cloud.
   rpc WhoAmI(WhoAmIRequest) returns (WhoAmIResponse);
-  // Logout deletes the session on this computer and tells the Cloud. It succeeds when
-  // nobody is signed in.
+  // Logout signs out whoever is signed in when it is called, deletes the session on this
+  // computer and tells the Cloud. It succeeds when nobody is signed in. When the Cloud
+  // cannot be told, the keychain keeps what is needed for that and nothing else, until it is
+  // done or until the session has ended by itself.
   rpc Logout(LogoutRequest) returns (LogoutResponse);
 }
 
@@ -45,19 +56,14 @@ message FinishLoginRequest {
   // The client's secret, after an answer with needs_client_secret. It goes to the
   // system's keychain and nowhere else.
   string client_secret = 2 [debug_redact = true];
-  // The person agreed to take the place of the one whom an answer named in replaces.
-  bool replace = 3;
 }
 
-// FinishLoginResponse has one of the three.
+// FinishLoginResponse has one of the two.
 message FinishLoginResponse {
   // The provider demands the client's secret. Call again with it.
   bool needs_client_secret = 1;
-  // Somebody else is signed in, and this is their email. Nothing has changed yet. Ask the
-  // person, and call again with replace.
-  string replaces = 2 [debug_redact = true];
   // Who is signed in now.
-  CloudLink link = 3;
+  CloudLink link = 2;
 }
 
 message CancelLoginRequest {
@@ -80,7 +86,8 @@ message LogoutResponse {
   // What could not be done yet, or empty. The daemon sends nothing for that person any
   // more and tries the rest again.
   string unfinished = 2;
-  // The session is still in the keychain, because that could not be changed.
+  // The whole sign-in can still be in the keychain, because that could not be changed. It
+  // is not used any more.
   bool still_kept = 3;
 }
 
@@ -89,12 +96,14 @@ message CloudLink {
   CloudLinkState state = 1;
   // The Cloud's address. It is empty when nobody signed in.
   string address = 2;
+  // The address that the provider vouched for.
   string email = 3 [debug_redact = true];
   // When the person has to sign in again, in milliseconds since 1970 by this computer's
   // clock: 24 hours after the provider last vouched for them. It is there when somebody
   // is signed in.
   int64 session_ends_at_ms = 4;
-  // Why the Cloud could not be asked. Then the rest is what the daemon knows.
+  // Why the Cloud could not be asked, in the daemon's own words. Then the rest is what the
+  // daemon knows. When nobody is signed in, it says that a sign-out is not finished.
   string unconfirmed = 5;
 }
 

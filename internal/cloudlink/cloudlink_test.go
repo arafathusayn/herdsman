@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
+	"unsafe"
 
 	"github.com/arafathusayn/herdsman/internal/cloudlink/cloudlinktest"
 	"github.com/arafathusayn/herdsman/sdk/cloud"
@@ -153,12 +155,25 @@ type world struct {
 	paper  *paper
 	log    []string
 	logMu  sync.Mutex
+	began  time.Time
+	slept  time.Duration
+}
+
+// now is the clock of the computer. While that slept, only the time on the wall went on. A
+// synctest has no monotonic clock, so this puts one in, as package time lays it out.
+func (w *world) now() time.Time {
+	const since1885 = 2682288000
+	now, monotonic := time.Now(), time.Since(w.began)+1
+	wall := now.Add(w.slept)
+	*(*uint64)(unsafe.Pointer(&now)) = 1<<63 | uint64(wall.Unix()+since1885)<<30 | uint64(wall.Nanosecond())
+	*(*int64)(unsafe.Add(unsafe.Pointer(&now), 8)) = int64(monotonic)
+	return now
 }
 
 // in runs a test with a clock of its own. Nobody is signed in.
 func in(t *testing.T, test func(*world)) {
 	synctest.Test(t, func(t *testing.T) {
-		w := &world{T: t, google: &google{person: "ann@example.org"}, chain: &chain{items: map[string][]byte{}}, paper: &paper{},
+		w := &world{T: t, began: time.Now(), google: &google{person: "ann@example.org"}, chain: &chain{items: map[string][]byte{}}, paper: &paper{},
 			cloud: &cloudlinktest.Cloud{Address: here, Now: time.Now, SignInSettings: cloudlinktest.SignInSettings{Issuer: issuer, ClientID: "client", Domain: "example.org"}}}
 		w.restart()
 		defer func() { w.Close(); w.quiet() }()
@@ -170,7 +185,7 @@ func (w *world) restart() {
 	if w.Link != nil {
 		w.Close()
 	}
-	w.Link = New(Ports{Prover: w.google, Vault: w.chain, Notes: w.paper, Issuer: issuer, Now: time.Now, Base: w.cloud,
+	w.Link = New(Ports{Prover: w.google, Vault: w.chain, Notes: w.paper, Issuer: issuer, Now: w.now, Base: w.cloud,
 		Log: func(format string, args ...any) {
 			w.logMu.Lock()
 			defer w.logMu.Unlock()
@@ -190,7 +205,12 @@ func (w *world) quiet() {
 	}
 }
 
-func (w *world) login(person string, replace bool) (Finished, error) {
+// item is what the keychain has of the sign-in that counts.
+func (w *world) item() string {
+	return string(w.chain.items["cloud/"+here+"/"+w.paper.note.Login])
+}
+
+func (w *world) login(person string) (Finished, error) {
 	w.Helper()
 	w.google.person = person
 	began, err := w.Begin(w.Context(), here, "")
@@ -200,12 +220,12 @@ func (w *world) login(person string, replace bool) (Finished, error) {
 	if began.Address != here || began.Open != "https://id.example/authorize" {
 		w.Fatalf("%+v", began)
 	}
-	return w.Finish(w.Context(), began.Attempt, "", replace)
+	return w.Finish(w.Context(), began.Attempt, "")
 }
 
 func (w *world) mustLogin(person string) {
 	w.Helper()
-	got, err := w.login(person, true)
+	got, err := w.login(person)
 	if err != nil || got.Who.State != SignedIn || got.Who.Email != person || got.Who.Address != here || time.Until(got.Who.Ends).Round(time.Minute) != 24*time.Hour {
 		w.Fatalf("%+v, %v", got, err)
 	}
@@ -229,6 +249,14 @@ func (w *world) pass(long time.Duration) {
 	synctest.Wait()
 }
 
+// settled looks for what is left of sign-ins that do not count.
+func (w *world) settled(items int) {
+	w.Helper()
+	if len(w.chain.items) != items || len(w.paper.note.Over) != 0 || (w.paper.note.Address != "") != (w.paper.note.Login != "") {
+		w.Errorf("the keychain has %d items and not %d, and the note is %+v", len(w.chain.items), items, w.paper.note)
+	}
+}
+
 func (w *world) open(want ...string) {
 	w.Helper()
 	if got := w.cloud.Open(); !slices.Equal(got, want) {
@@ -240,7 +268,7 @@ func TestNothingHappensBeforeASignIn(t *testing.T) {
 	in(t, func(w *world) {
 		w.pass(72 * time.Hour)
 		w.who(SignedOut, "")
-		if left, err := w.Logout(w.Context()); left != (Left{}) || err != nil {
+		if left, err := w.Logout(w.Context()); !(left == (Left{})) || err != nil {
 			t.Error(left, err)
 		}
 		if n := len(w.cloud.Calls()) + w.chain.calls + w.google.proves + w.google.renews + w.paper.writes; n != 0 || w.paper.reads != 1 || len(w.log) != 0 {
@@ -291,7 +319,7 @@ func TestTheSessionEndsWithoutAProof(t *testing.T) {
 			t.Errorf("%+v", got)
 		}
 		// The next one can sign in without a question, and gets days again.
-		if got, err := w.login("bob@example.org", false); err != nil || got.Replaces != "" {
+		if got, err := w.login("bob@example.org"); err != nil || got.Who.State != SignedIn {
 			t.Fatal(got, err)
 		}
 		w.google.ended = false
@@ -309,6 +337,81 @@ func TestAComputerThatSleptSignsInAgain(t *testing.T) {
 		if w.google.renews != 0 || len(w.chain.items) != 0 {
 			t.Errorf("%d renewals, %d items", w.google.renews, len(w.chain.items))
 		}
+	})
+}
+
+// Go's monotonic clock can stand still while a computer sleeps, so nothing may look at it.
+func TestTheClockOnTheWallCounts(t *testing.T) {
+	in(t, func(w *world) {
+		before := w.now()
+		if w.slept = time.Hour; w.now().Sub(before) != 0 || w.now().Round(0).Sub(before) != time.Hour || !strings.Contains(before.String(), "m=") || time.Since(before.Round(0)) != 0 {
+			t.Fatalf("this test sleeps wrong: %v", w.now())
+		}
+		w.slept = 0
+		w.mustLogin("ann@example.org")
+		if ends := w.who(SignedIn, "ann@example.org").Ends; ends != ends.Round(0) {
+			t.Errorf("the end is by the other clock: %v", ends)
+		}
+		w.pass(time.Hour)
+		w.slept = 14 * time.Hour
+		w.pass(2 * time.Minute)
+		if w.google.renews != 1 {
+			t.Errorf("%d renewals after 15 hours", w.google.renews)
+		}
+		w.cloud.Down(true)
+		w.slept = 40 * time.Hour
+		w.who(Ended, "ann@example.org")
+	})
+}
+
+// The clock was set forward by days and back again. The Cloud knows better, and is not
+// asked all the time.
+func TestAWrongClockEndsNothing(t *testing.T) {
+	in(t, func(w *world) {
+		w.mustLogin("ann@example.org")
+		w.slept = 72 * time.Hour
+		calls := len(w.cloud.Calls())
+		w.pass(2 * time.Hour)
+		if n := len(w.cloud.Calls()) - calls; n < 4 || n > 40 {
+			t.Errorf("the Cloud was asked %d times in 2 hours", n)
+		}
+		w.slept = 0
+		w.pass(12 * time.Hour)
+		w.who(SignedIn, "ann@example.org")
+		if w.google.renews == 0 {
+			t.Error("the daemon waits for the day after tomorrow")
+		}
+	})
+}
+
+// What a Cloud writes goes nowhere: it could be anything.
+func TestTheWordsOfACloudStayOut(t *testing.T) {
+	in(t, func(w *world) {
+		w.mustLogin("ann@example.org")
+		for code := range cloud.Codes() {
+			w.cloud.Say(code, "PLANTED")
+			if _, err := w.Begin(w.Context(), here, ""); err == nil || strings.Contains(err.Error(), "PLANTED") || cloud.CodeOf(err) != code {
+				t.Errorf("%s: %v", code, err)
+			}
+			if got, err := w.WhoAmI(w.Context()); err != nil || code != cloud.NotSignedIn && (got.Doubt == nil || strings.Contains(got.Doubt.Error(), "PLANTED")) {
+				t.Errorf("%s: %+v, %v", code, got, err)
+			}
+			if code == cloud.NotSignedIn {
+				w.cloud.Say("", "")
+				w.mustLogin("ann@example.org")
+			}
+		}
+		w.cloud.Say(cloud.Unavailable, "PLANTED")
+		w.pass(13 * time.Hour)
+		if left, err := w.Logout(w.Context()); err != nil || left.Unfinished == nil || strings.Contains(left.Unfinished.Error(), "PLANTED") {
+			t.Error(left, err)
+		}
+		logged := len(w.log)
+		w.pass(time.Hour)
+		if logged == 0 || logged == len(w.log) {
+			t.Error("nothing was logged, so this looks at nothing")
+		}
+		w.cloud.Say("", "")
 	})
 }
 
@@ -355,10 +458,10 @@ func TestARestartGoesOn(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, err := w.Finish(w.Context(), began.Attempt, "", false); err != nil || !got.NeedsSecret {
+		if got, err := w.Finish(w.Context(), began.Attempt, ""); err != nil || !got.NeedsSecret {
 			t.Fatal(got, err)
 		}
-		if got, err := w.Finish(w.Context(), began.Attempt, "PLANTED", false); err != nil || got.Who.State != SignedIn {
+		if got, err := w.Finish(w.Context(), began.Attempt, "PLANTED"); err != nil || got.Who.State != SignedIn {
 			t.Fatal(got, err)
 		}
 		computer := w.paper.note.Computer
@@ -379,36 +482,29 @@ func TestARestartGoesOn(t *testing.T) {
 	})
 }
 
-func TestSomebodyElseIsAskedFor(t *testing.T) {
+// Only the same person signs in over a sign-in. Everybody else has to sign out first.
+func TestNobodyTakesThePlaceOfSomebodyElse(t *testing.T) {
 	in(t, func(w *world) {
 		w.mustLogin("ann@example.org")
-		w.google.person = "bob@example.org"
-		began, err := w.Begin(w.Context(), here, "")
-		if err != nil {
+		item, note := w.item(), w.paper.note
+		if _, err := w.login("bob@example.org"); err == nil || !strings.Contains(err.Error(), "herdsman cloud logout") || strings.Contains(err.Error(), "ann@") {
 			t.Fatal(err)
 		}
-		item := string(w.chain.items["cloud/"+here])
-		got, err := w.Finish(w.Context(), began.Attempt, "", false)
-		if err != nil || got != (Finished{Replaces: "ann@example.org"}) {
-			t.Fatalf("%+v, %v", got, err)
+		if w.item() != item || !w.paper.note.same(note) || slices.Contains(w.cloud.Calls()[4:], "Exchange") {
+			t.Errorf("something changed: %+v, %q", w.paper.note, w.cloud.Calls())
 		}
-		if string(w.chain.items["cloud/"+here]) != item {
-			t.Error("the keychain changed before the answer")
-		}
-		w.open("ann@example.org")
 		w.who(SignedIn, "ann@example.org")
-		if got, err := w.Finish(w.Context(), began.Attempt, "", true); err != nil || got.Who.Email != "bob@example.org" {
-			t.Fatalf("%+v, %v", got, err)
+		w.open("ann@example.org")
+		// The same person needs no sign-out, and has one session after that.
+		w.mustLogin("ann@example.org")
+		w.open("ann@example.org")
+		w.settled(1)
+		if _, err := w.Logout(w.Context()); err != nil {
+			t.Fatal(err)
 		}
-		w.who(SignedIn, "bob@example.org")
-		w.open("bob@example.org") // Ann's session is over there too.
-		w.google.person = "bob@example.org"
+		w.mustLogin("bob@example.org")
 		w.pass(30 * time.Hour)
 		w.who(SignedIn, "bob@example.org")
-		// The same person needs no yes.
-		if got, err := w.login("bob@example.org", false); err != nil || got.Who.State != SignedIn {
-			t.Fatalf("%+v, %v", got, err)
-		}
 		w.open("bob@example.org")
 	})
 }
@@ -426,17 +522,122 @@ func TestAProofAboutSomebodyElseExtendsNothing(t *testing.T) {
 	})
 }
 
-// It writes a part, or all, and says that it failed.
-func TestAKeychainThatKeepsAPart(t *testing.T) {
+// It keeps the new item, or does not, and says each time that it failed.
+func TestAKeychainThatFailsLosesNothing(t *testing.T) {
+	for _, partly := range []bool{false, true} {
+		in(t, func(w *world) {
+			w.chain.save, w.chain.partly = errFault, partly
+			if _, err := w.login("ann@example.org"); !errors.Is(err, errFault) {
+				t.Fatal(err)
+			}
+			w.settled(0)
+			w.open()
+			w.chain.save = nil
+			w.mustLogin("ann@example.org")
+			item := w.item()
+			w.chain.save = errFault
+			if _, err := w.login("ann@example.org"); !errors.Is(err, errFault) {
+				t.Fatal(err)
+			}
+			w.chain.save = nil
+			w.settled(1)
+			if w.item() != item {
+				t.Error("the sign-in of before is not what it was")
+			}
+			w.restart()
+			w.who(SignedIn, "ann@example.org")
+			w.open("ann@example.org")
+		})
+	}
+}
+
+// The note stays small also when the keychain deletes nothing for a long time.
+func TestTheSignInsToEndDoNotPileUp(t *testing.T) {
 	in(t, func(w *world) {
-		w.chain.save, w.chain.partly = errFault, true
-		if _, err := w.login("ann@example.org", false); !errors.Is(err, errFault) {
+		w.mustLogin("ann@example.org")
+		w.chain.delete = errFault
+		n := 0
+		for ; n < 2*mostOver; n++ {
+			if _, err := w.login("ann@example.org"); err != nil {
+				break
+			}
+		}
+		if n != mostOver || len(w.paper.note.Over) != mostOver {
+			t.Errorf("%d sign-ins, and %d are to be ended", n, len(w.paper.note.Over))
+		}
+		w.who(SignedIn, "ann@example.org")
+		w.open("ann@example.org")
+		w.chain.delete = nil
+		w.pass(20 * time.Minute)
+		w.settled(1)
+		w.mustLogin("ann@example.org")
+	})
+}
+
+// Neither the keychain nor the Cloud works for a moment, so only the daemon knows the new
+// session. It ends that as soon as the Cloud is back.
+func TestASessionThatWasNotKeptIsEnded(t *testing.T) {
+	in(t, func(w *world) {
+		w.chain.save = errFault
+		w.cloud.Forget("SignOut")
+		if _, err := w.login("ann@example.org"); !errors.Is(err, errFault) {
 			t.Fatal(err)
 		}
-		if len(w.chain.items) != 0 || w.paper.note.Address != "" {
-			t.Errorf("%d items stay, and the note is %+v", len(w.chain.items), w.paper.note)
-		}
+		w.open("ann@example.org")
+		w.cloud.Forget("")
+		w.pass(20 * time.Minute)
 		w.open()
+		w.settled(0)
+	})
+}
+
+// The Cloud has used up the tokens of before, so the new ones may not wait until noon.
+func TestAnItemThatWasNotKeptIsKeptSoon(t *testing.T) {
+	in(t, func(w *world) {
+		w.mustLogin("ann@example.org")
+		w.pass(11*time.Hour + 58*time.Minute)
+		w.chain.save = errFault
+		w.pass(5 * time.Minute)
+		if n := len(w.log); w.google.renews != 1 || n == 0 || !strings.Contains(w.log[0], "a fault of the test") {
+			t.Fatalf("%d renewals, log %q", w.google.renews, w.log)
+		}
+		w.chain.save = nil
+		w.pass(20 * time.Minute)
+		if w.google.renews != 1 {
+			t.Errorf("%d renewals", w.google.renews)
+		}
+		w.restart()
+		if left := time.Until(w.who(SignedIn, "ann@example.org").Ends); left < 23*time.Hour {
+			t.Errorf("%v left", left)
+		}
+	})
+}
+
+// A keychain that does not delete is a trouble like others, and is not asked all the time.
+func TestAnItemThatIsNotDeletedIsTriedAgain(t *testing.T) {
+	in(t, func(w *world) {
+		w.mustLogin("ann@example.org")
+		w.google.ended = true
+		w.pass(23 * time.Hour)
+		w.chain.delete = errFault
+		w.pass(62 * time.Minute)
+		if !strings.Contains(strings.Join(w.log, "\n"), "a fault of the test") {
+			t.Error("nobody heard that it is still there")
+		}
+		calls := w.chain.calls
+		w.pass(4 * time.Hour)
+		if n := w.chain.calls - calls; n < 10 || n > 40 {
+			t.Errorf("the keychain was asked %d times in 4 hours", n)
+		}
+		if n := len(w.log); n < 10 || n > 40 {
+			t.Errorf("%d lines in the log", n)
+		}
+		w.who(Ended, "")
+		w.chain.delete = nil
+		w.pass(20 * time.Minute)
+		if len(w.chain.items) != 0 {
+			t.Error("it is still there")
+		}
 	})
 }
 
@@ -444,12 +645,12 @@ func TestAComputerKeepsItsId(t *testing.T) {
 	in(t, func(w *world) {
 		w.mustLogin("ann@example.org")
 		id := w.paper.note.Computer
-		w.mustLogin("bob@example.org")
+		w.mustLogin("ann@example.org")
 		if _, err := w.Logout(w.Context()); err != nil {
 			t.Fatal(err)
 		}
 		w.restart()
-		if w.mustLogin("ann@example.org"); id == "" || w.paper.note.Computer != id {
+		if w.mustLogin("bob@example.org"); id == "" || w.paper.note.Computer != id {
 			t.Errorf("it was %q and is %q", id, w.paper.note.Computer)
 		}
 	})
@@ -475,39 +676,24 @@ func TestNothingBeginsAfterTheEnd(t *testing.T) {
 func TestASignInThatFailsChangesNothing(t *testing.T) {
 	in(t, func(w *world) {
 		w.cloud.Refuse("eve@example.org")
-		empty := func(what string) {
-			t.Helper()
-			if len(w.chain.items) != 0 || w.paper.note.Address != "" {
-				t.Errorf("%s: %d items, note %+v", what, len(w.chain.items), w.paper.note)
-			}
-			w.who(SignedOut, "")
-			w.open()
-		}
-		if _, err := w.login("eve@example.org", false); cloud.CodeOf(err) != cloud.ProofRefused {
+		if _, err := w.login("eve@example.org"); cloud.CodeOf(err) != cloud.ProofRefused {
 			t.Fatal(err)
 		}
-		empty("a proof that is refused")
-		w.chain.save = errFault
-		if _, err := w.login("ann@example.org", false); !errors.Is(err, errFault) {
-			t.Fatal(err)
+		w.settled(0)
+		w.who(SignedOut, "")
+		if w.chain.calls != 0 {
+			t.Error("the keychain was asked for nothing")
 		}
-		empty("a keychain that keeps nothing")
-		w.chain.save = nil
-
 		w.mustLogin("ann@example.org")
-		if _, err := w.login("eve@example.org", true); cloud.CodeOf(err) != cloud.ProofRefused {
+		w.cloud.Refuse("ann@example.org")
+		if _, err := w.login("ann@example.org"); cloud.CodeOf(err) != cloud.ProofRefused {
 			t.Fatal(err)
 		}
-		w.who(SignedIn, "ann@example.org")
-		w.chain.save = errFault
-		if _, err := w.login("bob@example.org", true); !errors.Is(err, errFault) {
-			t.Fatal(err)
-		}
-		w.chain.save = nil
-		w.google.person = "ann@example.org"
+		w.cloud.Refuse("")
 		w.pass(30 * time.Hour)
 		w.who(SignedIn, "ann@example.org")
 		w.open("ann@example.org")
+		w.settled(1)
 	})
 }
 
@@ -516,13 +702,11 @@ func TestWithoutANoteNobodySignsIn(t *testing.T) {
 	in(t, func(w *world) {
 		w.who(SignedOut, "")
 		w.paper.fault = errFault
-		if _, err := w.login("ann@example.org", false); !errors.Is(err, errFault) {
+		if _, err := w.login("ann@example.org"); !errors.Is(err, errFault) {
 			t.Fatal(err)
 		}
 		w.open()
-		if len(w.chain.items) != 0 {
-			t.Error("the keychain has something")
-		}
+		w.settled(0)
 		w.restart()
 		if _, err := w.WhoAmI(w.Context()); !errors.Is(err, errFault) {
 			t.Error(err)
@@ -540,7 +724,7 @@ func TestOneCloudAtATime(t *testing.T) {
 		time.Sleep(25 * time.Hour)
 		w.who(Ended, "")
 		// Now there is nothing to lose. This Cloud is not reached, which is as good.
-		if _, err := w.Begin(w.Context(), "https://other.example", ""); err == nil || strings.Contains(err.Error(), "one Cloud at a time") {
+		if _, err := w.Begin(w.Context(), "https://other.example", ""); err == nil || strings.Contains(err.Error(), "herdsman cloud logout") {
 			t.Error(err)
 		}
 	})
@@ -583,76 +767,123 @@ func TestASignOutIsFinished(t *testing.T) {
 		}
 		w.open()
 		w.who(SignedOut, "")
-		if len(w.chain.items) != 0 || w.paper.note.Address != "" || w.paper.note.Computer == "" {
-			t.Errorf("%d items, note %+v", len(w.chain.items), w.paper.note)
+		w.settled(0)
+		if w.paper.note.Computer == "" {
+			t.Error("the computer has no id any more")
 		}
 	})
-	t.Run("when the Cloud is back", func(t *testing.T) {
+	// offline signs out while the Cloud is away.
+	offline := func(w *world) {
+		w.Helper()
+		w.mustLogin("ann@example.org")
+		w.cloud.Down(true)
+		left, err := w.Logout(w.Context())
+		if err != nil || left.Address != here || left.Unfinished == nil || left.StillKept {
+			w.Fatal(left, err)
+		}
+		// What stays is good for the sign-out alone, and says no name.
+		if len(w.chain.items) != 1 || w.paper.note.Login != "" || len(w.paper.note.Over) != 1 {
+			w.Fatalf("%d items, note %+v", len(w.chain.items), w.paper.note)
+		}
+		var kept map[string]any
+		for _, raw := range w.chain.items {
+			if err := json.Unmarshal(raw, &kept); err != nil {
+				w.Fatal(err)
+			}
+		}
+		if got := slices.Sorted(maps.Keys(kept)); !slices.Equal(got, []string{"address", "ends", "issuer", "renewal_token", "subject", "version"}) {
+			w.Errorf("the keychain keeps %q", got)
+		}
+		if got := w.who(SignedOut, ""); got.Doubt == nil {
+			w.Error("nothing says that it is not finished")
+		}
+		w.open("ann@example.org")
+	}
+	for name, between := range map[string]func(*world){"when the Cloud is back": func(*world) {}, "after a restart": (*world).restart} {
+		t.Run(name, func(t *testing.T) {
+			in(t, func(w *world) {
+				offline(w)
+				between(w)
+				w.who(SignedOut, "") // Also before the scheduler came to it.
+				w.pass(time.Hour)
+				between(w)
+				w.open("ann@example.org")
+				w.cloud.Down(false)
+				w.pass(20 * time.Minute)
+				w.open()
+				w.settled(0)
+				if got := w.who(SignedOut, ""); got != (Who{}) {
+					t.Errorf("%+v", got)
+				}
+			})
+		})
+		t.Run("without the Cloud after a day, "+name, func(t *testing.T) {
+			in(t, func(w *world) {
+				offline(w)
+				between(w)
+				w.pass(23 * time.Hour)
+				if len(w.paper.note.Over) != 1 {
+					t.Error("it was given up before the session ended")
+				}
+				w.pass(2 * time.Hour)
+				w.settled(0)
+			})
+		})
+	}
+	t.Run("once more by hand", func(t *testing.T) {
 		in(t, func(w *world) {
-			w.mustLogin("ann@example.org")
-			w.cloud.Down(true)
-			left, err := w.Logout(w.Context())
-			if err != nil || left.Address != here || left.Unfinished == nil || left.StillKept || len(w.chain.items) != 0 {
-				t.Fatal(left, err)
-			}
-			if got := w.who(SignedOut, ""); got.Doubt == nil {
-				t.Error("nothing says that it is not finished")
-			}
-			w.pass(time.Hour)
-			w.open("ann@example.org")
+			offline(w)
 			w.cloud.Down(false)
-			w.pass(20 * time.Minute)
-			w.open()
-			if got := w.who(SignedOut, ""); got != (Who{}) {
-				t.Errorf("%+v", got)
+			if left, err := w.Logout(w.Context()); err != nil || left != (Left{Address: here}) {
+				t.Error(left, err)
 			}
+			w.open()
+			w.settled(0)
 		})
 	})
-	t.Run("after a restart", func(t *testing.T) {
+	t.Run("with a keychain that fails", func(t *testing.T) {
 		in(t, func(w *world) {
 			w.mustLogin("ann@example.org")
-			w.cloud.Down(true)
 			w.chain.delete = errFault
+			left, err := w.Logout(w.Context())
+			if err != nil || !left.StillKept || !errors.Is(left.Unfinished, errFault) {
+				t.Fatal(left, err)
+			}
+			w.who(SignedOut, "")
+			w.open() // The Cloud was told all the same.
+			w.chain.delete = nil
+			w.pass(2 * time.Minute)
+			w.settled(0)
+
+			w.mustLogin("ann@example.org")
+			w.cloud.Down(true)
+			w.chain.save = errFault
 			if left, err := w.Logout(w.Context()); err != nil || !left.StillKept {
 				t.Fatal(left, err)
 			}
-			w.cloud.Down(false)
-			w.chain.delete = nil
-			w.restart()
-			w.who(SignedOut, "") // Also before the scheduler came to it.
-			w.pass(2 * time.Minute)
-			w.open()
-			if len(w.chain.items) != 0 || w.paper.note.Leaving {
-				t.Errorf("%d items, note %+v", len(w.chain.items), w.paper.note)
-			}
 		})
 	})
-	t.Run("without the Cloud after a day", func(t *testing.T) {
+	t.Run("and only the same person comes in before", func(t *testing.T) {
 		in(t, func(w *world) {
-			w.mustLogin("ann@example.org")
-			w.cloud.Down(true)
-			if _, err := w.Logout(w.Context()); err != nil {
-				t.Fatal(err)
-			}
-			w.pass(25 * time.Hour)
-			if w.paper.note.Address != "" {
-				t.Errorf("note %+v", w.paper.note)
-			}
-		})
-	})
-	t.Run("before the next sign-in", func(t *testing.T) {
-		in(t, func(w *world) {
-			w.mustLogin("ann@example.org")
-			w.cloud.Down(true)
-			if _, err := w.Logout(w.Context()); err != nil {
-				t.Fatal(err)
+			offline(w)
+			if _, err := w.Begin(w.Context(), "https://other.example", ""); err == nil || !strings.Contains(err.Error(), "herdsman cloud logout") {
+				t.Error(err)
 			}
 			w.cloud.Down(false)
-			w.mustLogin("bob@example.org")
-			w.open("bob@example.org")
-			w.google.person = "bob@example.org"
-			w.pass(30 * time.Hour)
-			w.who(SignedIn, "bob@example.org")
+			w.cloud.Forget("SignOut")
+			if _, err := w.login("bob@example.org"); err == nil || !strings.Contains(err.Error(), "herdsman cloud logout") {
+				t.Error(err)
+			}
+			w.open("ann@example.org")
+			w.mustLogin("ann@example.org")
+			if got := w.cloud.Open(); len(got) != 2 {
+				t.Errorf("%q", got)
+			}
+			w.cloud.Forget("")
+			w.pass(20 * time.Minute)
+			w.open("ann@example.org")
+			w.settled(1)
+			w.who(SignedIn, "ann@example.org")
 		})
 	})
 }
@@ -671,7 +902,7 @@ func TestAnAttemptEnds(t *testing.T) {
 		finish := func(ctx context.Context, id string, want error) {
 			t.Helper()
 			start := time.Now()
-			if _, err := w.Finish(ctx, id, "", false); !errors.Is(err, want) || time.Since(start) > 5*time.Minute {
+			if _, err := w.Finish(ctx, id, ""); !errors.Is(err, want) || time.Since(start) > 5*time.Minute {
 				t.Errorf("%v after %v, want %v", err, time.Since(start), want)
 			}
 		}
@@ -702,6 +933,10 @@ func TestAnAttemptEnds(t *testing.T) {
 		w.google.away = false
 		id = began()
 		time.Sleep(5*time.Minute + time.Second)
+		synctest.Wait()
+		if w.find(id) != nil {
+			t.Error("the proof is still held")
+		}
 		finish(w.Context(), id, ErrOvertaken)
 		w.open()
 
@@ -720,7 +955,7 @@ func TestTheCloudIsNotNeededForAnAnswer(t *testing.T) {
 		w.mustLogin("ann@example.org")
 		w.cloud.Down(true)
 		time.Sleep(time.Hour)
-		if got := w.who(SignedIn, "ann@example.org"); got.Doubt == nil || time.Until(got.Ends) < 22*time.Hour {
+		if got := w.who(SignedIn, "ann@example.org"); got.Doubt == nil || strings.Contains(got.Doubt.Error(), "PLANTED") || time.Until(got.Ends) < 22*time.Hour {
 			t.Errorf("%+v", got)
 		}
 		time.Sleep(23 * time.Hour)
@@ -728,46 +963,56 @@ func TestTheCloudIsNotNeededForAnAnswer(t *testing.T) {
 	})
 }
 
-// A renewal that runs beside a sign-in is not kept with the new person's grant, and a
-// sign-in that is not kept leaves the one of before.
-func TestASessionStaysWithItsAccount(t *testing.T) {
-	c := &chain{items: map[string][]byte{}}
-	s := &slot{vault: c, name: "x"}
-	ann, bob := account{subject: "ann", grant: Grant{Renewal: "a"}}, account{subject: "bob", grant: Grant{Renewal: "b"}}
-	as := func(who account) context.Context { return context.WithValue(t.Context(), joining{}, who) }
-	is := func(what, renewal string, want account) {
-		t.Helper()
-		for _, from := range []*slot{s, {vault: c, name: "x"}} {
-			if session, who, err := from.read(t.Context()); err != nil || session.RenewalToken != renewal || who != want {
-				t.Errorf("%s: %s of %s, want %s of %s, %v", what, session.RenewalToken, who.subject, renewal, want.subject, err)
-			}
+// An item that this herdsman does not know is of no use, and stands in nobody's way.
+func TestAnItemOfAnotherVersion(t *testing.T) {
+	in(t, func(w *world) {
+		w.mustLogin("ann@example.org")
+		name := "cloud/" + here + "/" + w.paper.note.Login
+		w.chain.items[name] = bytes.Replace(w.chain.items[name], []byte(`"version":1`), []byte(`"version":2`), 1)
+		w.restart()
+		w.who(Ended, "")
+		w.mustLogin("bob@example.org")
+		w.settled(1)
+	})
+}
+
+// The sign-in at one Cloud has ended, so the next can be at another one.
+func TestAnotherCloudAfterTheEnd(t *testing.T) {
+	in(t, func(w *world) {
+		w.mustLogin("ann@example.org")
+		time.Sleep(25 * time.Hour)
+		const there = "https://other.example"
+		first := w.cloud
+		w.cloud = &cloudlinktest.Cloud{Address: there, Now: time.Now, SignInSettings: first.SignInSettings}
+		w.restart() // Nothing of the first Cloud is reached any more.
+		began, err := w.Begin(w.Context(), there, "")
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if err := s.Save(as(ann), cloud.Session{RenewalToken: "a1"}); err != nil {
-		t.Fatal(err)
-	}
-	is("a sign-in", "a1", ann)
-	c.save = errFault
-	if err := s.Save(as(bob), cloud.Session{RenewalToken: "b1"}); !errors.Is(err, errFault) {
-		t.Fatal(err)
-	}
-	c.save = nil
-	is("a sign-in that is not kept", "a1", ann)
-	if err := s.Save(t.Context(), cloud.Session{RenewalToken: "a2"}); err != nil {
-		t.Fatal(err)
-	}
-	is("a renewal", "a2", ann)
-	if err := s.Save(as(bob), cloud.Session{RenewalToken: "b1"}); err != nil {
-		t.Fatal(err)
-	}
-	is("somebody else", "b1", bob)
-	if err := s.Save(t.Context(), cloud.Session{}); err != nil {
-		t.Fatal(err)
-	}
-	is("nobody", "", account{})
-	c.items["x"] = []byte(`{"version":2,"renewal_token":"z"}`)
-	if session, _, err := (&slot{vault: c, name: "x"}).read(t.Context()); err != nil || session != (cloud.Session{}) {
-		t.Error("an item of another version was used")
+		if got, err := w.Finish(w.Context(), began.Attempt, ""); err != nil || got.Who.Address != there {
+			t.Fatal(got, err)
+		}
+		w.settled(1)
+		if w.paper.note.Address != there || w.chain.items["cloud/"+there+"/"+w.paper.note.Login] == nil {
+			t.Errorf("the note is %+v", w.paper.note)
+		}
+		w.restart()
+		w.pass(30 * time.Hour)
+		if got := w.who(SignedIn, "ann@example.org"); got.Address != there {
+			t.Errorf("%+v", got)
+		}
+	})
+}
+
+// Whoever has given up already does not get a turn, also not by chance.
+func TestNobodyGetsATurnAfterGivingUp(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	turn := make(turn, 1)
+	for range 100 {
+		if err := turn.take(ctx); !errors.Is(err, context.Canceled) || len(turn) != 0 {
+			t.Fatal(err, len(turn))
+		}
 	}
 }
 

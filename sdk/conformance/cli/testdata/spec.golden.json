@@ -554,7 +554,7 @@
         },
         {
           "name": "login",
-          "help": "usage: herdsman cloud login --address <url> [--client-file <path>]\n\nSigns you in to a Herdsman Cloud (beta). Your browser opens at Google, and the\ncommand waits until you have signed in, for five minutes at most. If somebody\nelse is signed in on this computer, it asks you at the terminal first.\n\nThe sign-in ends 24 hours after Google last vouched for you. While this computer\nis awake, the daemon asks Google again before that. Otherwise you sign in again.\nA computer is signed in to one Cloud at a time.\n\n  --address <url>\n      the Cloud's address, like https://cloud.example.com\n  --client-file <path>\n      the client's file from Google's console, when Google demands the client's\n      secret. Without it you are asked for the secret, and only then\n\nexit codes:\n  0  signed in\n  1  it did not work; the message says why\n  2  bad usage\n",
+          "help": "usage: herdsman cloud login --address <url> [--client-file <path>]\n\nSigns you in to a Herdsman Cloud (beta). Your browser opens at Google, and the\ncommand waits until you have signed in, for five minutes at most. If somebody\nelse is signed in on this computer, or a sign-out is not finished, use herdsman\ncloud logout first.\n\nThe sign-in ends 24 hours after Google last vouched for you. While this computer\nis awake, the daemon asks Google again before that. Otherwise you sign in again.\nA computer is signed in to one Cloud at a time.\n\n  --address <url>\n      the Cloud's address, like https://cloud.example.com\n  --client-file <path>\n      the client's file from Google's console, when Google demands the client's\n      secret. Without it you are asked for the secret, and only then\n\nexit codes:\n  0  signed in\n  1  it did not work; the message says why\n  2  bad usage\n",
           "usage": [
             "herdsman cloud login --address <url> [--client-file <path>]"
           ],
@@ -585,7 +585,7 @@
         },
         {
           "name": "logout",
-          "help": "usage: herdsman cloud logout\n\nDeletes the sign-in at the Cloud (beta) from this computer and tells the Cloud.\nIf the Cloud cannot be reached, the daemon tries that again. The sign-in for\nusage reports is another one and stays; see herdsman auth.\n\nexit codes:\n  0  signed out here, or nobody was signed in\n  1  it did not work; the message says why\n  2  bad usage\n",
+          "help": "usage: herdsman cloud logout\n\nDeletes the sign-in at the Cloud (beta) from this computer and tells the Cloud.\nIf the Cloud cannot be reached, the daemon tries that again until the session\nhas ended by itself, 24 hours after Google last vouched for you. The sign-in\nfor usage reports is another one and stays; see herdsman auth.\n\nexit codes:\n  0  signed out here, or nobody was signed in\n  1  it did not work; the message says why\n  2  bad usage\n",
           "usage": [
             "herdsman cloud logout"
           ],

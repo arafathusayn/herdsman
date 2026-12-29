@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -20,35 +21,53 @@ const (
 	// a question at every try.
 	firstWait   = time.Minute
 	longestWait = 15 * time.Minute
+	// mostOver is how many sign-ins can wait for their end at the Cloud. More only come
+	// together when the keychain or the Cloud fails each time.
+	mostOver = 8
 )
 
 // Link is the sign-in of this computer at a Cloud. It is safe for several goroutines.
+//
+// Each sign-in has a random id, a place in the keychain and a client of its own. Which one
+// counts is in the note alone, and that changes in one step: a sign-in counts from the
+// moment that the note names it, and a sign-out is done here from the moment that the note
+// does not. Until the note names a new sign-in it is among those that have to be ended, so
+// whatever stops it on the way, it is ended like one that was signed out.
 type Link struct {
 	ports  Ports
 	ctx    context.Context // ends with Close
 	cancel context.CancelFunc
 	// background has the sign-ins and the upkeep that are under way.
 	background sync.WaitGroup
-	// turn holds one value while something changes who is signed in.
-	turn chan struct{}
+	// turn is held while a session is begun, extended or ended at the Cloud. A sign-out
+	// does not wait for it to count.
+	turn turn
 
 	mu      sync.Mutex
 	closed  bool
-	noted   bool // note was read
+	noted   bool // note is what the file has
 	note    Note
-	client  *cloud.Client // of note.Address, or nil until it is needed
-	slot    *slot
+	logins  map[string]*login // of the ids in the note, as far as they were needed
 	attempt *attempt
+	asked   uint64        // counts what is asked for: sign-ins and sign-outs
 	working bool          // the upkeep runs
 	next    time.Time     // no upkeep before it
 	wait    time.Duration // after an upkeep that failed
-	ended   bool          // the provider gives no new proof for the grant that is kept
-	until   time.Time     // when a sign-out that the Cloud did not hear of is of no more use
+}
+
+// login is one sign-in.
+type login struct {
+	id     string
+	slot   *slot
+	client *cloud.Client
+	ctx    context.Context // ends when it does not count any more
+	cancel context.CancelFunc
+	final  bool // the provider gives no new proof for it; guarded by Link.mu
 }
 
 // New prepares a Link. It reads and starts nothing.
 func New(ports Ports) *Link {
-	l := &Link{ports: ports, turn: make(chan struct{}, 1)}
+	l := &Link{ports: ports, turn: make(turn, 1), logins: map[string]*login{}}
 	l.ctx, l.cancel = context.WithCancel(context.Background())
 	return l
 }
@@ -57,76 +76,128 @@ func New(ports Ports) *Link {
 func (l *Link) Close() {
 	l.mu.Lock()
 	l.closed = true
-	l.mu.Unlock()
 	l.cancel()
+	l.mu.Unlock()
 	l.background.Wait()
 }
 
-// change waits for its turn to change who is signed in, and gives the note of then.
-func (l *Link) change(ctx context.Context) (note Note, end func(), err error) {
-	select {
-	case l.turn <- struct{}{}:
-	case <-ctx.Done():
-		return Note{}, nil, ctx.Err()
-	}
-	end = func() { <-l.turn }
-	if note, err = l.look(); err != nil {
-		end()
-		return Note{}, nil, err
-	}
-	return note, end, nil
-}
+// now is without the monotonic clock, which can stand still while the computer sleeps.
+func (l *Link) now() time.Time { return l.ports.Now().Round(0) }
 
-// look gives the note. It is read once, because nobody else writes it.
-func (l *Link) look() (Note, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
+// look reads the note once, because nobody else writes it. The caller has l.mu.
+func (l *Link) look() error {
 	if l.closed {
-		return Note{}, ErrOvertaken
+		return ErrOvertaken
 	}
-	if !l.noted {
-		note, err := l.ports.Notes.Read()
-		if err != nil {
-			return Note{}, fmt.Errorf("the note of the sign-in at a Cloud cannot be read: %w", err)
-		}
-		l.note, l.noted = note, true
-	}
-	return l.note, nil
-}
-
-func (l *Link) write(note Note) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if note == l.note {
+	if l.noted {
 		return nil
 	}
-	if err := l.ports.Notes.Write(note); err != nil {
-		return fmt.Errorf("the note of the sign-in at a Cloud cannot be written: %w", err)
+	note, err := l.ports.Notes.Read()
+	if err != nil {
+		return fmt.Errorf("the note of the sign-in at a Cloud cannot be read: %w", err)
 	}
-	if note.Address != l.note.Address {
-		l.client, l.slot = nil, nil
-	}
-	l.note = note
+	l.note, l.noted = note, true
 	return nil
 }
 
-// open gives the client of a Cloud, and always the same one for the Cloud of the note: two
-// would use up each other's tokens.
-func (l *Link) open(address string) (*cloud.Client, *slot, error) {
+func (l *Link) read() (Note, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.client != nil && l.note.Address == address {
-		return l.client, l.slot, nil
+	err := l.look()
+	return l.note, err
+}
+
+// amend changes the note as it is now, or returns why it did not. The change happens as a
+// whole or not at all, also when somebody else changes it at the same time.
+func (l *Link) amend(change func(*Note) error) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err := l.look(); err != nil {
+		return err
 	}
-	kept := &slot{vault: l.ports.Vault, name: "cloud/" + address}
-	client, err := cloud.New(cloud.Options{Address: address, Credentials: kept, Base: l.ports.Base})
+	before, next := l.note.Login, l.note
+	next.Over = slices.Clone(next.Over)
+	if err := change(&next); err != nil {
+		return err
+	}
+	if next.Login == "" && len(next.Over) == 0 {
+		next.Address = ""
+	}
+	if next.same(l.note) {
+		return nil
+	}
+	if err := l.ports.Notes.Write(next); err != nil {
+		// It can be there all the same, and what is there is what counts.
+		l.noted = false
+		if l.look() != nil || !l.note.same(next) {
+			return fmt.Errorf("the note of the sign-in at a Cloud cannot be written: %w", err)
+		}
+	}
+	l.note = next
+	for id, lg := range l.logins {
+		kept := id == next.Login || slices.Contains(next.Over, id)
+		if !kept || id == before && id != next.Login {
+			lg.cancel()
+		}
+		if !kept {
+			delete(l.logins, id)
+		}
+	}
+	l.next, l.wait = time.Time{}, 0
+	return nil
+}
+
+// connect gives a client for what is in a slot.
+func (l *Link) connect(address string, kept *slot) (*cloud.Client, error) {
+	return cloud.New(cloud.Options{Address: address, Credentials: kept, Base: l.ports.Base})
+}
+
+func (l *Link) login(address, id string) (*login, error) {
+	kept := newSlot(l.ports.Vault, address, id)
+	client, err := l.connect(address, kept)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	if l.note.Address == address {
-		l.client, l.slot = client, kept
+	return &login{id: id, slot: kept, client: client}, nil
+}
+
+// adopt takes a sign-in among those of the note. The caller has l.mu.
+func (l *Link) adopt(lg *login) {
+	lg.ctx, lg.cancel = context.WithCancel(l.ctx)
+	l.logins[lg.id] = lg
+}
+
+// open gives a sign-in of the note, and always the same one for an id: two clients would
+// use up each other's tokens. The caller has l.mu.
+func (l *Link) open(id string) (*login, error) {
+	if lg := l.logins[id]; lg != nil {
+		return lg, nil
 	}
-	return client, kept, nil
+	lg, err := l.login(l.note.Address, id)
+	if err != nil {
+		return nil, err
+	}
+	l.adopt(lg)
+	return lg, nil
+}
+
+// current gives the sign-in that counts, or nil when nobody is signed in. It asks neither
+// the keychain nor the Cloud.
+func (l *Link) current() (*login, Note, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err := l.look(); err != nil || l.note.Login == "" {
+		return nil, l.note, err
+	}
+	lg, err := l.open(l.note.Login)
+	return lg, l.note, err
+}
+
+// counts says whether a sign-in is still the one that counts.
+func (l *Link) counts(lg *login) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.note.Login == lg.id
 }
 
 // Started is a sign-in that waits for the person.
@@ -152,7 +223,7 @@ func (l *Link) Begin(ctx context.Context, address, clientID string) (Started, er
 		l.drop(a)
 		return Started{}, err
 	}
-	return Started{Attempt: a.id, Address: a.client.Address(), Open: open}, nil
+	return Started{Attempt: a.login.id, Address: a.login.client.Address(), Open: open}, nil
 }
 
 func (l *Link) begin(ctx context.Context, address, clientID string) (*attempt, error) {
@@ -160,29 +231,17 @@ func (l *Link) begin(ctx context.Context, address, clientID string) (*attempt, e
 	if err != nil {
 		return nil, err
 	}
-	note, end, err := l.change(ctx)
+	asked := l.supersede()
+	if err := l.free(ctx, address, nil); err != nil {
+		return nil, err
+	}
+	lg, err := l.login(address, rand.Text())
 	if err != nil {
 		return nil, err
 	}
-	defer end()
-	if note.Address != "" && note.Address != address {
-		_, kept, err := l.open(note.Address)
-		if err != nil {
-			return nil, err
-		}
-		if session, _, err := kept.read(ctx); err != nil {
-			return nil, err
-		} else if session != (cloud.Session{}) {
-			return nil, fmt.Errorf("this computer is signed in to %s, and to one Cloud at a time; sign out there first", note.Address)
-		}
-	}
-	client, kept, err := l.open(address)
+	settings, challenge, err := lg.client.BeginSignIn(ctx)
 	if err != nil {
-		return nil, err
-	}
-	settings, challenge, err := client.BeginSignIn(ctx)
-	if err != nil {
-		return nil, err
+		return nil, said(err)
 	}
 	switch {
 	case settings.GetIssuer() != l.ports.Issuer:
@@ -192,98 +251,187 @@ func (l *Link) begin(ctx context.Context, address, clientID string) (*attempt, e
 	case clientID != "" && clientID != settings.GetClientId():
 		return nil, errors.New("the client file is of another client than the one that this Cloud names")
 	}
-	return l.start(client, kept, Provider{Issuer: settings.GetIssuer(), ClientID: settings.GetClientId(), Domain: settings.GetDomain()}, challenge)
+	return l.start(lg, Provider{Issuer: settings.GetIssuer(), ClientID: settings.GetClientId(), Domain: settings.GetDomain()}, challenge, asked)
 }
 
-// Finished has one of the three.
+// free says why a sign-in at this address cannot go on, or nil. Only the same person can
+// sign in over a sign-in, or beside a sign-out that is not finished, and only at the same
+// Cloud. Before the person is known, who is nil.
+func (l *Link) free(ctx context.Context, address string, who *account) error {
+	lg, note, err := l.current()
+	if err != nil {
+		return err
+	}
+	if note.Address == "" || who == nil && note.Address == address {
+		return nil
+	}
+	if lg != nil {
+		session, before, err := lg.slot.read(ctx)
+		if err != nil {
+			return err
+		}
+		if session != (cloud.Session{}) && l.now().Before(session.Ends) {
+			if note.Address != address {
+				return fmt.Errorf("this computer is signed in to %s, and to one Cloud at a time; sign out there first with: herdsman cloud logout", note.Address)
+			}
+			if !before.same(*who) {
+				return fmt.Errorf("somebody else is signed in to %s on this computer; sign them out first with: herdsman cloud logout", note.Address)
+			}
+		}
+	}
+	for _, id := range note.Over {
+		same := false
+		if note.Address == address {
+			l.mu.Lock()
+			lg, err := l.open(id)
+			l.mu.Unlock()
+			if err != nil {
+				return err
+			}
+			session, before, err := lg.slot.read(ctx)
+			if err != nil {
+				return err
+			}
+			same = session == (cloud.Session{}) || before.same(*who)
+		}
+		if !same || len(note.Over) >= mostOver {
+			return fmt.Errorf("a sign-out at %s is not finished, and nobody else can sign in before that; herdsman tries it again for 24 hours at most, and at once with: herdsman cloud logout", note.Address)
+		}
+	}
+	return nil
+}
+
+// Finished has one of the two.
 type Finished struct {
 	// NeedsSecret asks for the client's secret, for another call of Finish.
 	NeedsSecret bool
-	// Replaces is the email of somebody else who is still signed in. The person has to
-	// agree, and then Finish is called again.
-	Replaces string
-	Who      Who
+	Who         Who
 }
 
 // Finish waits until the person has been at the provider, and signs them in at the Cloud.
-// Whoever was signed in before is so until that has worked. A caller that goes away ends
-// the sign-in.
-func (l *Link) Finish(ctx context.Context, id, secret string, replace bool) (Finished, error) {
+// The sign-in counts from one moment on, when the note names it. Until then a caller that
+// goes away, Cancel, Logout and another Begin stop it, and whoever was signed in still is.
+// After that it stays, also when the caller does not hear of it.
+func (l *Link) Finish(ctx context.Context, id, secret string) (Finished, error) {
 	a := l.find(id)
 	if a == nil {
 		return Finished{}, ErrOvertaken
 	}
 	needsSecret, err := a.proven(ctx, secret)
-	if err != nil {
-		l.drop(a)
-		return Finished{}, err
-	}
-	if needsSecret {
+	if err == nil && needsSecret {
 		return Finished{NeedsSecret: true}, nil
 	}
-	note, end, err := l.change(ctx)
+	var who Who
+	if err == nil {
+		who, err = l.join(ctx, a)
+	}
 	if err != nil {
-		l.drop(a)
+		if l.drop(a); a.ctx.Err() != nil && ctx.Err() == nil && errors.Is(err, context.Canceled) {
+			err = ErrOvertaken
+		}
 		return Finished{}, err
 	}
-	defer end()
-	who := account{provider: a.provider, subject: a.proof.Subject, email: a.proof.Email, grant: a.proof.Grant}
-	if note.Address == a.client.Address() {
-		session, before, err := a.slot.read(ctx)
-		if err != nil {
-			l.drop(a)
-			return Finished{}, err
-		}
-		if session != (cloud.Session{}) && !before.same(who) && !replace && l.find(id) != nil {
-			return Finished{Replaces: before.email}, nil
-		}
-	}
-	if !l.drop(a) {
-		return Finished{}, ErrOvertaken
-	}
-	return l.join(ctx, note, a, who)
+	return Finished{Who: who}, nil
 }
 
-// join signs the person in. The note goes first, so that a crash leaves nothing in the
-// keychain that nobody looks for.
-func (l *Link) join(ctx context.Context, note Note, a *attempt, who account) (Finished, error) {
-	ctx, cancel := context.WithTimeout(ctx, callLimit)
+// join signs the person in.
+func (l *Link) join(ctx context.Context, a *attempt) (Who, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*callLimit)
 	defer cancel()
-	address := a.client.Address()
-	if note.Leaving && note.Address == address {
-		if err := a.client.SignOut(ctx); err != nil {
-			return Finished{}, fmt.Errorf("an earlier sign-out is not finished: %w", err)
+	defer context.AfterFunc(a.ctx, cancel)()
+	if err := l.turn.take(ctx); err != nil {
+		return Who{}, err
+	}
+	defer l.turn.give()
+	lg, address := a.login, a.login.client.Address()
+	who := account{provider: a.provider, subject: a.proof.Subject, email: a.proof.Email, grant: a.proof.Grant}
+	// What is left of this is seen by free, or is tried again later.
+	_ = l.settle(ctx)
+	if err := l.free(ctx, address, &who); err != nil {
+		return Who{}, err
+	}
+	if err := l.move(ctx, address); err != nil {
+		return Who{}, err
+	}
+	live := func() error {
+		if l.attempt != a {
+			return ErrOvertaken
 		}
+		return ctx.Err()
 	}
-	next := Note{Computer: note.Computer, Address: address}
-	if next.Computer == "" {
-		next.Computer = rand.Text()
+	// It is announced before the Cloud makes a session, so none can be left that nobody
+	// looks for.
+	lg.slot.enroll(who)
+	if err := l.amend(func(n *Note) error {
+		if err := live(); err != nil {
+			return err
+		}
+		if n.Address != "" && n.Address != address {
+			return ErrOvertaken // The ids of a note are all of one Cloud.
+		}
+		if n.Computer == "" {
+			n.Computer = rand.Text()
+		}
+		n.Address, n.Over = address, append(n.Over, lg.id)
+		l.adopt(lg)
+		return nil
+	}); err != nil {
+		return Who{}, err
 	}
-	if err := l.write(next); err != nil {
-		return Finished{}, err
+	note, err := l.read()
+	if err == nil {
+		_, err = lg.client.SignIn(ctx, a.challenge, a.proof.IDToken, note.Computer)
+		err = said(err)
 	}
-	l.mu.Lock()
-	l.client, l.slot = a.client, a.slot
-	l.mu.Unlock()
-	person, err := a.client.SignIn(context.WithValue(ctx, joining{}, who), a.challenge, a.proof.IDToken, next.Computer)
+	if err == nil {
+		err = l.amend(func(n *Note) error {
+			if err := live(); err != nil {
+				return err
+			}
+			n.Over = slices.DeleteFunc(n.Over, func(id string) bool { return id == lg.id })
+			if n.Login != "" {
+				n.Over = append(n.Over, n.Login)
+			}
+			n.Login = lg.id
+			return nil
+		})
+	}
+	// Now one of the two is over: this one, or the one that it took the place of. The
+	// caller can be gone.
+	after, done := context.WithTimeout(l.ctx, callLimit)
+	defer done()
 	if err != nil {
-		// Nobody was signed in there. A keychain that failed can have kept a part, and the
-		// note goes back only when that is gone.
-		if note.Address != address && a.slot.Save(context.WithoutCancel(ctx), cloud.Session{}) == nil {
-			next.Address = note.Address
-			err = errors.Join(err, l.write(next))
+		// Its client does not know a session that could not be kept, but the slot does.
+		if again, fault := l.connect(address, lg.slot); fault == nil {
+			lg.client = again
 		}
-		return Finished{}, err
+		_ = l.settle(after)
+		return Who{}, err
 	}
-	l.mu.Lock()
-	l.ended, l.next, l.wait = false, time.Time{}, 0
-	l.mu.Unlock()
-	session, _, _ := a.slot.peek()
-	got := Who{State: SignedIn, Address: address, Email: person.GetEmail(), Ends: session.Ends}
-	if got.Email == "" {
-		got.Email = who.email
+	l.drop(a)
+	_ = l.settle(after)
+	session, _, _ := lg.slot.peek()
+	return Who{State: SignedIn, Address: address, Email: who.email, Ends: session.Ends}, nil
+}
+
+// move takes leave of another Cloud, where nobody is signed in any more.
+func (l *Link) move(ctx context.Context, address string) error {
+	note, err := l.read()
+	if err != nil || note.Address == "" || note.Address == address {
+		return err
 	}
-	return Finished{Who: got}, nil
+	if err := l.amend(part); err != nil {
+		return err
+	}
+	return l.settle(ctx)
+}
+
+// part is the change of a sign-out.
+func part(n *Note) error {
+	if n.Login != "" {
+		n.Over, n.Login = append(n.Over, n.Login), ""
+	}
+	return nil
 }
 
 // Cancel ends a sign-in that nobody finishes.
@@ -307,7 +455,7 @@ const (
 type Who struct {
 	State   State
 	Address string
-	Email   string
+	Email   string // as the provider vouched for it
 	Ends    time.Time
 	// Doubt is why the Cloud could not be asked, or nil. The rest is then what is known
 	// here.
@@ -316,34 +464,42 @@ type Who struct {
 
 // WhoAmI asks the Cloud who is signed in. Without a sign-in it asks nobody.
 func (l *Link) WhoAmI(ctx context.Context) (Who, error) {
-	note, err := l.look()
-	if err != nil || note.Address == "" {
-		return Who{}, err
-	}
-	if note.Leaving {
-		return Who{Address: note.Address, Doubt: errors.New("the sign-out is not finished; herdsman tries again")}, nil
-	}
 	ctx, cancel := context.WithTimeout(ctx, callLimit)
 	defer cancel()
-	client, kept, err := l.open(note.Address)
-	if err != nil {
-		return Who{}, err
+	for {
+		lg, note, err := l.current()
+		if err != nil || note.Address == "" {
+			return Who{}, err
+		}
+		if lg == nil {
+			return Who{Address: note.Address, Doubt: errors.New("the sign-out is not finished; herdsman tries it again")}, nil
+		}
+		got, err := l.ask(ctx, lg, note.Address)
+		// An answer about a sign-in that does not count any more is none.
+		if l.counts(lg) {
+			return got, err
+		}
 	}
-	res, err := client.WhoAmI(ctx)
-	session, who, known := kept.peek()
-	got := Who{State: SignedIn, Address: note.Address, Email: who.email, Ends: session.Ends}
+}
+
+func (l *Link) ask(ctx context.Context, lg *login, address string) (Who, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(lg.ctx, cancel)()
+	asked := l.now()
+	res, err := lg.client.WhoAmI(ctx)
+	session, who, known := lg.slot.peek()
+	got := Who{State: SignedIn, Address: address, Email: who.email, Ends: session.Ends}
 	switch {
 	case err == nil:
-		if email := res.GetPerson().GetEmail(); email != "" {
-			got.Email = email
-		}
+		got.Ends = asked.Add(time.Duration(res.GetSessionEndsAtMs()-res.GetServerTimeMs()) * time.Millisecond)
 		return got, nil
-	case cloud.CodeOf(err) == cloud.NotSignedIn, known && !l.ports.Now().Before(session.Ends):
-		return Who{State: Ended, Address: note.Address, Email: who.email}, nil
+	case cloud.CodeOf(err) == cloud.NotSignedIn, known && !l.now().Before(session.Ends):
+		return Who{State: Ended, Address: address, Email: who.email}, nil
 	case !known:
-		return Who{}, err // The keychain did not say anything.
+		return Who{}, said(err) // The keychain did not say anything.
 	}
-	got.Doubt = err
+	got.Doubt = said(err)
 	return got, nil
 }
 
@@ -353,72 +509,95 @@ type Left struct {
 	Address string
 	// Unfinished is what could not be done yet, or nil. Tick tries it again.
 	Unfinished error
-	// StillKept says that the session is still in the keychain.
+	// StillKept says that the keychain can still have the whole sign-in, and not only what
+	// telling the Cloud needs.
 	StillKept bool
 }
 
-// Logout forgets the person here and tells the Cloud. The provider is not told: it would
-// end every sign-in of the person with this client, those for usage reports and those of
-// other computers too. Its grant is deleted here.
+// Logout forgets the person here and tells the Cloud. It is about whoever is signed in
+// when it is called, and stops a sign-in that is under way. The provider is not told: it
+// would end every sign-in of the person with this client, those for usage reports and those
+// of other computers too. Its grant is deleted here.
 func (l *Link) Logout(ctx context.Context) (Left, error) {
 	ctx, cancel := context.WithTimeout(ctx, callLimit)
 	defer cancel()
-	l.drop(nil)
-	note, end, err := l.change(ctx)
-	if err != nil {
+	l.supersede()
+	address := ""
+	var over []string
+	if err := l.amend(func(n *Note) error {
+		address = n.Address
+		_ = part(n)
+		over = slices.Clone(n.Over)
+		return nil
+	}); err != nil || address == "" {
 		return Left{}, err
 	}
-	defer end()
-	l.drop(nil) // One that began while this waited.
-	if note.Address == "" {
-		return Left{}, nil
+	left := Left{Address: address, Unfinished: l.turn.take(ctx)}
+	if left.Unfinished == nil {
+		left.Unfinished = l.settle(ctx)
+		l.turn.give()
 	}
-	// A daemon that starts anew goes on with it.
-	leaving := note
-	leaving.Leaving = true
-	if err := l.write(leaving); err != nil {
-		return Left{}, err
+	if left.Unfinished == nil {
+		return left, nil
 	}
-	left := Left{Address: note.Address}
-	if left.Unfinished = l.leave(ctx, leaving); left.Unfinished != nil {
-		_, kept, err := l.open(note.Address)
-		if err != nil {
-			return left, err
-		}
-		session, _, known := kept.peek()
-		left.StillKept = !known || session != (cloud.Session{})
+	left.Unfinished = said(left.Unfinished)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, id := range l.note.Over {
+		lg := l.logins[id]
+		left.StillKept = left.StillKept || slices.Contains(over, id) && (lg == nil || lg.slot.whole())
 	}
 	return left, nil
 }
 
-// leave finishes a sign-out.
-func (l *Link) leave(ctx context.Context, note Note) error {
-	client, kept, err := l.open(note.Address)
+// settle ends the sign-ins that do not count any more, each also when another fails. The
+// caller has the turn.
+func (l *Link) settle(ctx context.Context) error {
+	note, err := l.read()
 	if err != nil {
 		return err
 	}
-	if session, _, err := kept.read(ctx); err == nil && session != (cloud.Session{}) {
-		l.mu.Lock()
-		l.until = session.Ends
-		l.mu.Unlock()
-	}
-	if err := client.SignOut(ctx); err != nil {
-		session, _, known := kept.peek()
-		l.mu.Lock()
-		over := !l.ports.Now().Before(l.until)
-		l.mu.Unlock()
-		// The session has ended at the Cloud by itself, so nobody has to be told any more.
-		if !known || session != (cloud.Session{}) || !over {
-			return err
+	var failed []error
+	for _, id := range note.Over {
+		if err := l.end(ctx, id); err != nil {
+			failed = append(failed, err)
 		}
 	}
-	return l.write(Note{Computer: note.Computer})
+	return errors.Join(failed...)
+}
+
+// end tells the Cloud that a sign-in is over, deletes it from the keychain and then from
+// the note. What is needed for telling stays in the keychain until that is done, or until
+// the session has ended by itself.
+func (l *Link) end(ctx context.Context, id string) error {
+	l.mu.Lock()
+	lg, err := l.open(id)
+	l.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	lg.slot.leave()
+	told := said(lg.client.SignOut(ctx))
+	session, _, err := lg.slot.read(ctx)
+	if err != nil {
+		return err
+	}
+	if told != nil && l.now().Before(session.Ends) {
+		return errors.Join(told, lg.slot.bare(ctx))
+	}
+	if err := lg.slot.forget(ctx); err != nil {
+		return err
+	}
+	return l.amend(func(n *Note) error {
+		n.Over = slices.DeleteFunc(n.Over, func(over string) bool { return over == id })
+		return nil
+	})
 }
 
 // Tick is for the daemon's scheduler, and returns at once. It gets another day for a
 // session before that ends, and finishes a sign-out. Without a sign-in it does nothing.
 func (l *Link) Tick() {
-	note, err := l.look()
+	note, err := l.read()
 	if err != nil {
 		if l.ctx.Err() == nil {
 			l.ports.Log("cloud: %v", err)
@@ -430,7 +609,9 @@ func (l *Link) Tick() {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.closed || l.working || l.ports.Now().Before(l.next) {
+	// Somebody can have set the clock back, and then next is far away.
+	early := l.next.Sub(l.now())
+	if l.closed || l.working || early > 0 && early <= longestWait {
 		return
 	}
 	l.working = true
@@ -444,7 +625,7 @@ func (l *Link) Tick() {
 			return
 		}
 		l.wait = min(max(2*l.wait, firstWait), longestWait)
-		l.next = l.ports.Now().Add(l.wait)
+		l.next = l.now().Add(l.wait)
 		l.ports.Log("cloud: %v", err)
 	})
 }
@@ -452,81 +633,82 @@ func (l *Link) Tick() {
 func (l *Link) upkeep() error {
 	ctx, cancel := context.WithTimeout(l.ctx, 2*callLimit)
 	defer cancel()
-	note, end, err := l.change(ctx)
+	if err := l.turn.take(ctx); err != nil {
+		return said(err)
+	}
+	defer l.turn.give()
+	over := l.settle(ctx)
+	lg, _, err := l.current()
+	if err != nil || lg == nil {
+		return errors.Join(over, err)
+	}
+	// Whatever this asks for ends when the person signs out.
+	defer context.AfterFunc(lg.ctx, cancel)()
+	if err := l.prolong(ctx, lg); err != nil && lg.ctx.Err() == nil {
+		return errors.Join(over, err)
+	}
+	return over
+}
+
+// prolong gets another day for the session when it is time.
+func (l *Link) prolong(ctx context.Context, lg *login) error {
+	session, who, err := lg.slot.read(ctx)
 	if err != nil {
 		return err
 	}
-	defer end()
-	if note.Address == "" {
-		return nil
-	}
-	if note.Leaving {
-		return l.leave(ctx, note)
-	}
-	client, kept, err := l.open(note.Address)
-	if err != nil {
+	if err := lg.slot.flush(ctx); err != nil {
 		return err
 	}
-	session, who, err := kept.read(ctx)
-	if err != nil {
-		return err
-	}
-	now := l.ports.Now()
+	now := l.now()
 	switch {
 	case session == (cloud.Session{}):
 		return nil
 	case !now.Before(session.Ends):
 		// The clock here can be wrong, so the Cloud says it, and then nothing is kept.
-		_, err := client.WhoAmI(ctx)
-		return unlessEnded(err)
-	case now.Before(session.Ends.Add(-half)) || l.hopeless():
+		_, err = lg.client.WhoAmI(ctx)
+	case now.Before(session.Ends.Add(-half)) || l.hopeless(lg):
 		return nil
+	default:
+		err = l.extend(ctx, lg, who)
 	}
-	return l.extend(ctx, client, kept, who)
+	if session, _, _ := lg.slot.peek(); cloud.CodeOf(err) == cloud.NotSignedIn && session == (cloud.Session{}) {
+		// That is an answer and no trouble. The keychain can still have failed.
+		err = lg.slot.flush(ctx)
+	}
+	if err == nil {
+		// Neither a wrong clock nor a Cloud with short sessions asks at every tick.
+		l.mu.Lock()
+		l.next = l.now().Add(longestWait)
+		l.mu.Unlock()
+	}
+	return said(err)
 }
 
 // extend gets a new proof for the person, and another day with it.
-func (l *Link) extend(ctx context.Context, client *cloud.Client, kept *slot, who account) error {
+func (l *Link) extend(ctx context.Context, lg *login, who account) error {
 	proof, err := l.ports.Prover.Renew(ctx, who.provider, who.grant)
 	if err == nil && proof.Subject != who.subject {
 		err = ErrProofEnded // It is about somebody else.
 	}
 	if errors.Is(err, ErrProofEnded) {
 		l.mu.Lock()
-		l.ended = true
+		lg.final = true
 		l.mu.Unlock()
-		l.ports.Log("cloud: %v; the session goes on until its end", err)
+		l.ports.Log("cloud: %v; the session goes on until its end", ErrProofEnded)
 		return nil
 	}
 	if err != nil {
+		return &trouble{err.Error(), err} // The words are those of our own adapter.
+	}
+	// The provider can have ended the grant of before.
+	if err := lg.slot.regrant(ctx, proof); err != nil {
 		return err
 	}
-	if proof.Grant != who.grant {
-		// The provider can have ended the one of before.
-		if err := kept.regrant(ctx, proof.Grant); err != nil {
-			return err
-		}
-	}
-	if err := unlessEnded(client.Extend(ctx, proof.IDToken)); err != nil {
-		return err
-	}
-	// A Cloud with shorter sessions is not asked at every tick.
-	l.mu.Lock()
-	l.next = l.ports.Now().Add(longestWait)
-	l.mu.Unlock()
-	return nil
+	return lg.client.Extend(ctx, proof.IDToken)
 }
 
-func (l *Link) hopeless() bool {
+func (l *Link) hopeless(lg *login) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.ended
-}
-
-// unlessEnded takes the end of a session for an answer and no trouble.
-func unlessEnded(err error) error {
-	if cloud.CodeOf(err) == cloud.NotSignedIn {
-		return nil
-	}
-	return err
+	return lg.final
 }

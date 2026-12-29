@@ -38,8 +38,11 @@ type Provider struct {
 	Required map[string]string
 	// Nonce is for a sign-in that has to be bound to something. Empty is a random one.
 	Nonce string
-	Now   func() time.Time
-	HTTP  *http.Client // nil for one of its own
+	// Google takes an ID token in the two spellings that Google has sent: the issuer also
+	// without https://, and email_verified also as a text.
+	Google bool
+	Now    func() time.Time
+	HTTP   *http.Client // nil for one of its own
 }
 
 type discovery struct {

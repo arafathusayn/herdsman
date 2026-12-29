@@ -36,25 +36,16 @@ export interface FinishLoginRequest {
    * system's keychain and nowhere else.
    */
   clientSecret?: string;
-  /**
-   * The person agreed to take the place of the one whom an answer named in replaces.
-   */
-  replace?: boolean;
 }
 
 /**
- * FinishLoginResponse has one of the three.
+ * FinishLoginResponse has one of the two.
  */
 export interface FinishLoginResponse {
   /**
    * The provider demands the client's secret. Call again with it.
    */
   needsClientSecret?: boolean;
-  /**
-   * Somebody else is signed in, and this is their email. Nothing has changed yet. Ask the
-   * person, and call again with replace.
-   */
-  replaces?: string;
   /**
    * Who is signed in now.
    */
@@ -89,7 +80,8 @@ export interface LogoutResponse {
    */
   unfinished?: string;
   /**
-   * The session is still in the keychain, because that could not be changed.
+   * The whole sign-in can still be in the keychain, because that could not be changed. It
+   * is not used any more.
    */
   stillKept?: boolean;
 }
@@ -103,6 +95,9 @@ export interface CloudLink {
    * The Cloud's address. It is empty when nobody signed in.
    */
   address?: string;
+  /**
+   * The address that the provider vouched for.
+   */
   email?: string;
   /**
    * When the person has to sign in again, in milliseconds since 1970 by this computer's
@@ -111,7 +106,8 @@ export interface CloudLink {
    */
   sessionEndsAtMs?: string;
   /**
-   * Why the Cloud could not be asked. Then the rest is what the daemon knows.
+   * Why the Cloud could not be asked, in the daemon's own words. Then the rest is what the
+   * daemon knows. When nobody is signed in, it says that a sign-out is not finished.
    */
   unconfirmed?: string;
 }
@@ -134,8 +130,17 @@ export const CloudLinkService = {
       signature: undefined as unknown as (request: BeginLoginRequest) => BeginLoginResponse,
     },
     /**
-     * FinishLogin waits until the person has signed in. Until then whoever was signed in
-     * still is, and when the caller goes away the sign-in stops.
+     * FinishLogin waits until the person has signed in, and then signs them in at the Cloud.
+     *
+     * The sign-in counts from one moment on: when the new session is in the keychain, was
+     * read back from there, and the daemon has written down that it is the one that counts.
+     * Before that, whoever was signed in still is, and the sign-in stops when the caller goes
+     * away, and at a CancelLogin, a Logout or another BeginLogin. The daemon then ends what
+     * the Cloud has of it. After that moment it stays, also when the caller does not get the
+     * answer. WhoAmI tells which it was.
+     *
+     * Only the same person can sign in over a sign-in, or before an earlier sign-out is
+     * finished, and only at the same Cloud. Everybody else is refused until after a Logout.
      */
     finishLogin: {
       path: "/rpc/herdsman.daemon.v1beta1.CloudLinkService/FinishLogin",
@@ -156,8 +161,10 @@ export const CloudLinkService = {
       signature: undefined as unknown as (request: WhoAmIRequest) => WhoAmIResponse,
     },
     /**
-     * Logout deletes the session on this computer and tells the Cloud. It succeeds when
-     * nobody is signed in.
+     * Logout signs out whoever is signed in when it is called, deletes the session on this
+     * computer and tells the Cloud. It succeeds when nobody is signed in. When the Cloud
+     * cannot be told, the keychain keeps what is needed for that and nothing else, until it is
+     * done or until the session has ended by itself.
      */
     logout: {
       path: "/rpc/herdsman.daemon.v1beta1.CloudLinkService/Logout",

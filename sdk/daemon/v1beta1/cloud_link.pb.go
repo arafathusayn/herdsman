@@ -196,9 +196,7 @@ type FinishLoginRequest struct {
 	Attempt string                 `protobuf:"bytes,1,opt,name=attempt,proto3" json:"attempt,omitempty"`
 	// The client's secret, after an answer with needs_client_secret. It goes to the
 	// system's keychain and nowhere else.
-	ClientSecret string `protobuf:"bytes,2,opt,name=client_secret,json=clientSecret,proto3" json:"client_secret,omitempty"`
-	// The person agreed to take the place of the one whom an answer named in replaces.
-	Replace       bool `protobuf:"varint,3,opt,name=replace,proto3" json:"replace,omitempty"`
+	ClientSecret  string `protobuf:"bytes,2,opt,name=client_secret,json=clientSecret,proto3" json:"client_secret,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -247,23 +245,13 @@ func (x *FinishLoginRequest) GetClientSecret() string {
 	return ""
 }
 
-func (x *FinishLoginRequest) GetReplace() bool {
-	if x != nil {
-		return x.Replace
-	}
-	return false
-}
-
-// FinishLoginResponse has one of the three.
+// FinishLoginResponse has one of the two.
 type FinishLoginResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The provider demands the client's secret. Call again with it.
 	NeedsClientSecret bool `protobuf:"varint,1,opt,name=needs_client_secret,json=needsClientSecret,proto3" json:"needs_client_secret,omitempty"`
-	// Somebody else is signed in, and this is their email. Nothing has changed yet. Ask the
-	// person, and call again with replace.
-	Replaces string `protobuf:"bytes,2,opt,name=replaces,proto3" json:"replaces,omitempty"`
 	// Who is signed in now.
-	Link          *CloudLink `protobuf:"bytes,3,opt,name=link,proto3" json:"link,omitempty"`
+	Link          *CloudLink `protobuf:"bytes,2,opt,name=link,proto3" json:"link,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -303,13 +291,6 @@ func (x *FinishLoginResponse) GetNeedsClientSecret() bool {
 		return x.NeedsClientSecret
 	}
 	return false
-}
-
-func (x *FinishLoginResponse) GetReplaces() string {
-	if x != nil {
-		return x.Replaces
-	}
-	return ""
 }
 
 func (x *FinishLoginResponse) GetLink() *CloudLink {
@@ -522,7 +503,8 @@ type LogoutResponse struct {
 	// What could not be done yet, or empty. The daemon sends nothing for that person any
 	// more and tries the rest again.
 	Unfinished string `protobuf:"bytes,2,opt,name=unfinished,proto3" json:"unfinished,omitempty"`
-	// The session is still in the keychain, because that could not be changed.
+	// The whole sign-in can still be in the keychain, because that could not be changed. It
+	// is not used any more.
 	StillKept     bool `protobuf:"varint,3,opt,name=still_kept,json=stillKept,proto3" json:"still_kept,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -585,12 +567,14 @@ type CloudLink struct {
 	State CloudLinkState         `protobuf:"varint,1,opt,name=state,proto3,enum=herdsman.daemon.v1beta1.CloudLinkState" json:"state,omitempty"`
 	// The Cloud's address. It is empty when nobody signed in.
 	Address string `protobuf:"bytes,2,opt,name=address,proto3" json:"address,omitempty"`
-	Email   string `protobuf:"bytes,3,opt,name=email,proto3" json:"email,omitempty"`
+	// The address that the provider vouched for.
+	Email string `protobuf:"bytes,3,opt,name=email,proto3" json:"email,omitempty"`
 	// When the person has to sign in again, in milliseconds since 1970 by this computer's
 	// clock: 24 hours after the provider last vouched for them. It is there when somebody
 	// is signed in.
 	SessionEndsAtMs int64 `protobuf:"varint,4,opt,name=session_ends_at_ms,json=sessionEndsAtMs,proto3" json:"session_ends_at_ms,omitempty"`
-	// Why the Cloud could not be asked. Then the rest is what the daemon knows.
+	// Why the Cloud could not be asked, in the daemon's own words. Then the rest is what the
+	// daemon knows. When nobody is signed in, it says that a sign-out is not finished.
 	Unconfirmed   string `protobuf:"bytes,5,opt,name=unconfirmed,proto3" json:"unconfirmed,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -672,15 +656,13 @@ const file_herdsman_daemon_v1beta1_cloud_link_proto_rawDesc = "" +
 	"\x12BeginLoginResponse\x12\x18\n" +
 	"\aattempt\x18\x01 \x01(\tR\aattempt\x12&\n" +
 	"\x0fsign_in_address\x18\x02 \x01(\tR\rsignInAddress\x12\x18\n" +
-	"\aaddress\x18\x03 \x01(\tR\aaddress\"r\n" +
+	"\aaddress\x18\x03 \x01(\tR\aaddress\"X\n" +
 	"\x12FinishLoginRequest\x12\x18\n" +
 	"\aattempt\x18\x01 \x01(\tR\aattempt\x12(\n" +
-	"\rclient_secret\x18\x02 \x01(\tB\x03\x80\x01\x01R\fclientSecret\x12\x18\n" +
-	"\areplace\x18\x03 \x01(\bR\areplace\"\x9e\x01\n" +
+	"\rclient_secret\x18\x02 \x01(\tB\x03\x80\x01\x01R\fclientSecret\"}\n" +
 	"\x13FinishLoginResponse\x12.\n" +
-	"\x13needs_client_secret\x18\x01 \x01(\bR\x11needsClientSecret\x12\x1f\n" +
-	"\breplaces\x18\x02 \x01(\tB\x03\x80\x01\x01R\breplaces\x126\n" +
-	"\x04link\x18\x03 \x01(\v2\".herdsman.daemon.v1beta1.CloudLinkR\x04link\".\n" +
+	"\x13needs_client_secret\x18\x01 \x01(\bR\x11needsClientSecret\x126\n" +
+	"\x04link\x18\x02 \x01(\v2\".herdsman.daemon.v1beta1.CloudLinkR\x04link\".\n" +
 	"\x12CancelLoginRequest\x12\x18\n" +
 	"\aattempt\x18\x01 \x01(\tR\aattempt\"\x15\n" +
 	"\x13CancelLoginResponse\"\x0f\n" +

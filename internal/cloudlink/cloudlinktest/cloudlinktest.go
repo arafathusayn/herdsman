@@ -24,6 +24,8 @@ type Cloud struct {
 	Address string
 	SignInSettings
 	Now func() time.Time
+	// Challenged hears of each challenge, with the context of the call. It can be nil.
+	Challenged func(ctx context.Context, challenge string)
 
 	mu         sync.Mutex
 	made       int
@@ -32,6 +34,9 @@ type Cloud struct {
 	calls      []string
 	down       bool
 	refused    string
+	forgets    string
+	code       cloud.Code
+	words      string
 }
 
 // SignInSettings are what the Cloud says about its provider.
@@ -51,6 +56,16 @@ func (c *Cloud) Down(down bool) { c.mu.Lock(); c.down = down; c.mu.Unlock() }
 
 // Refuse makes the Cloud take no proof of this person.
 func (c *Cloud) Refuse(subject string) { c.mu.Lock(); c.refused = subject; c.mu.Unlock() }
+
+// Forget makes the Cloud unable to do this method, or with "" able to do all again.
+func (c *Cloud) Forget(method string) { c.mu.Lock(); c.forgets = method; c.mu.Unlock() }
+
+// Say makes the Cloud refuse each call with a code and these words, or none with "".
+func (c *Cloud) Say(code cloud.Code, words string) {
+	c.mu.Lock()
+	c.code, c.words = code, words
+	c.mu.Unlock()
+}
 
 // Calls are the methods that were called, in order.
 func (c *Cloud) Calls() []string { c.mu.Lock(); defer c.mu.Unlock(); return slices.Clone(c.calls) }
@@ -107,7 +122,16 @@ func (c *Cloud) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		rpc.WriteError(w, cloud.Failure(cloud.Unavailable, "down", nil))
 		return
 	}
-	c.calls = append(c.calls, req.URL.Path[strings.LastIndexByte(req.URL.Path, '/')+1:])
+	method := req.URL.Path[strings.LastIndexByte(req.URL.Path, '/')+1:]
+	c.calls = append(c.calls, method)
+	if c.code != "" {
+		rpc.WriteError(w, cloud.Failure(c.code, c.words, nil))
+		return
+	}
+	if c.forgets == method {
+		rpc.WriteError(w, cloud.Failure(cloud.Unavailable, "not now", nil))
+		return
+	}
 	req = req.WithContext(context.WithValue(req.Context(), bearer{}, strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")))
 	mux := http.NewServeMux()
 	mux.Handle(rpc.BasePath+cloudv1beta1.DiscoveryServiceName+"/", cloudv1beta1.NewDiscoveryServiceHandler(c))
@@ -121,12 +145,15 @@ func (c *Cloud) Describe(context.Context, *cloudv1beta1.DescribeRequest) (*cloud
 }
 
 // BeginSignIn implements SessionService.
-func (c *Cloud) BeginSignIn(context.Context, *cloudv1beta1.BeginSignInRequest) (*cloudv1beta1.BeginSignInResponse, error) {
+func (c *Cloud) BeginSignIn(ctx context.Context, _ *cloudv1beta1.BeginSignInRequest) (*cloudv1beta1.BeginSignInResponse, error) {
 	challenge := c.secret()
 	if c.challenges == nil {
 		c.challenges = map[string]bool{}
 	}
 	c.challenges[challenge] = true
+	if c.Challenged != nil {
+		c.Challenged(ctx, challenge)
+	}
 	return &cloudv1beta1.BeginSignInResponse{Challenge: challenge}, nil
 }
 

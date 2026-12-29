@@ -26,15 +26,26 @@ type CloudLinkService interface {
 	// browser. The sign-in ends by itself after five minutes, and a later one takes its
 	// place.
 	BeginLogin(context.Context, *BeginLoginRequest) (*BeginLoginResponse, error)
-	// FinishLogin waits until the person has signed in. Until then whoever was signed in
-	// still is, and when the caller goes away the sign-in stops.
+	// FinishLogin waits until the person has signed in, and then signs them in at the Cloud.
+	//
+	// The sign-in counts from one moment on: when the new session is in the keychain, was
+	// read back from there, and the daemon has written down that it is the one that counts.
+	// Before that, whoever was signed in still is, and the sign-in stops when the caller goes
+	// away, and at a CancelLogin, a Logout or another BeginLogin. The daemon then ends what
+	// the Cloud has of it. After that moment it stays, also when the caller does not get the
+	// answer. WhoAmI tells which it was.
+	//
+	// Only the same person can sign in over a sign-in, or before an earlier sign-out is
+	// finished, and only at the same Cloud. Everybody else is refused until after a Logout.
 	FinishLogin(context.Context, *FinishLoginRequest) (*FinishLoginResponse, error)
 	// CancelLogin stops a sign-in that nobody finishes.
 	CancelLogin(context.Context, *CancelLoginRequest) (*CancelLoginResponse, error)
 	// WhoAmI says who is signed in, where, and until when. It asks the Cloud.
 	WhoAmI(context.Context, *WhoAmIRequest) (*WhoAmIResponse, error)
-	// Logout deletes the session on this computer and tells the Cloud. It succeeds when
-	// nobody is signed in.
+	// Logout signs out whoever is signed in when it is called, deletes the session on this
+	// computer and tells the Cloud. It succeeds when nobody is signed in. When the Cloud
+	// cannot be told, the keychain keeps what is needed for that and nothing else, until it is
+	// done or until the session has ended by itself.
 	Logout(context.Context, *LogoutRequest) (*LogoutResponse, error)
 }
 
