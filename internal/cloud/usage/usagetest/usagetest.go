@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/usage"
+	"github.com/arafathusayn/herdsman/internal/cloud/usage/internal/runname"
 )
 
 // Monday is the day that the tests are about. All times are whole milliseconds, as the
@@ -225,11 +226,16 @@ type Place interface {
 	Date(now time.Time) time.Time
 }
 
+// Start is usage.StartProjects for a test that knows the name of the next run.
+func Start(ctx context.Context, s usage.ProjectStore, clock func() (time.Time, error), now usage.ClockReading, name string) (*usage.Projects, error) {
+	return usage.StartNamed(ctx, s, clock, now, runname.Fixed(name))
+}
+
 // begin starts the rules. Each name is another boot, so it begins a run with that name, or
 // goes on with it.
 func begin(t *testing.T, s usage.ProjectStore, run string, clock func() (time.Time, error)) *usage.Projects {
 	t.Helper()
-	p, err := usage.StartProjects(context.Background(), s, clock, usage.ClockReading{Boot: run, Wall: Monday}, run)
+	p, err := Start(context.Background(), s, clock, usage.ClockReading{Boot: run, Wall: Monday}, run)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -620,7 +626,7 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 			now := at(0)
 			start := func(boot, fresh string, elapsed time.Duration) *usage.Projects {
 				t.Helper()
-				p, err := usage.StartProjects(ctx, s, func() (time.Time, error) { return now, nil }, usage.ClockReading{Boot: boot, Wall: now, Elapsed: elapsed}, fresh)
+				p, err := Start(ctx, s, func() (time.Time, error) { return now, nil }, usage.ClockReading{Boot: boot, Wall: now, Elapsed: elapsed}, fresh)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -701,6 +707,46 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 		last = start("e", 150)
 		check("in the fifth")
 	})
+	// A store may have forgotten a run without a date. Nothing of it counts again.
+	t.Run("no run gets the name of another", func(t *testing.T) {
+		s, reopen := fresh(t)
+		s.SetMembership("p", "ann", 1, usage.Interval{From: Monday})
+		s.SetLink("p", "r", 1, usage.Interval{From: Monday})
+		at := func(minutes int) time.Time { return Monday.Add(9*time.Hour + time.Duration(minutes)*time.Minute) }
+		start := func(boot string, minutes int) (*usage.Projects, usage.Sample) {
+			t.Helper()
+			p, err := usage.StartProjects(ctx, s, func() (time.Time, error) { return at(minutes), nil },
+				usage.ClockReading{Boot: boot, Wall: at(minutes), Elapsed: time.Duration(minutes) * time.Minute})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := p.Sample(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return p, got
+		}
+		_, a := start("a", 0)
+		s.Date(at(60))
+		old, b := start("b", 60)
+		_, c := start("c", 61)
+		now, again := start("b", 90)
+		names := map[string]bool{"": true, a.Clock: true, b.Clock: true, c.Clock: true, again.Clock: true}
+		if len(names) != 5 {
+			t.Errorf("four runs have the names %v", names)
+		}
+		if _, err := old.Sample(ctx); !errors.Is(err, usage.ErrClock) {
+			t.Errorf("the rules of the second run give a sample: %v", err)
+		}
+		record := usage.Record{Series: base.Series, Account: usage.Company, Sample: b, First: 20 * time.Minute, Last: 20 * time.Minute}
+		if got, err := now.Accept(ctx, base.Source, []usage.Record{record}); err != nil || got[0] != usage.Stale {
+			t.Errorf("work by a sample of the second run: %v, %v", got, err)
+		}
+		s = reopen()
+		if _, got := start("b", 100); got.Clock != again.Clock {
+			t.Errorf("a run that goes on is %q and then %q", again.Clock, got.Clock)
+		}
+	})
 	t.Run("a fast start and a slow one are not one run", func(t *testing.T) {
 		s, reopen := fresh(t)
 		s.SetMembership("p", "ann", 1, usage.Interval{From: Monday})
@@ -710,7 +756,7 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 		start := func(elapsed, wrong time.Duration, fresh string) *usage.Projects {
 			t.Helper()
 			now = Monday.Add(10*time.Hour + elapsed + wrong)
-			p, err := usage.StartProjects(ctx, s, func() (time.Time, error) { return now, nil }, usage.ClockReading{Boot: "1", Wall: now, Elapsed: elapsed}, fresh)
+			p, err := Start(ctx, s, func() (time.Time, error) { return now, nil }, usage.ClockReading{Boot: "1", Wall: now, Elapsed: elapsed}, fresh)
 			if err != nil {
 				t.Fatal(err)
 			}

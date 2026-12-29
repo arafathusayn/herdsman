@@ -104,7 +104,7 @@ func (u usageStore) WriteProjects(ctx context.Context, change func(usage.Project
 }
 
 // write gives the change no date: see usage.ProjectTx.Latest. One that only begins a run
-// of the clock may use the reserve. The Cloud begins one at each boot before all else, and
+// of the clock may use the reserve: without a later date it adds no row for good. The Cloud begins one at each boot before all else, and
 // without it nobody could remove anything to make room.
 func (u usageStore) write(ctx context.Context, change func(*usageTx) error) error {
 	tx := &usageTx{}
@@ -124,7 +124,7 @@ func (u usageStore) write(ctx context.Context, change func(*usageTx) error) erro
 type usageTx struct {
 	View
 	begins bool // a run of the clock
-	keeps  bool // work or a report
+	keeps  bool // work, a report or a later date
 }
 
 func (t *usageTx) run(query string, args ...any) error {
@@ -398,7 +398,11 @@ func (t *usageTx) Latest() (at time.Time, err error) {
 }
 
 // SetLatest implements usage.ProjectTx.
-func (t *usageTx) SetLatest(at time.Time) error { return t.run(qSetLatest, at.UnixMilli()) }
+func (t *usageTx) SetLatest(at time.Time) error {
+	n, err := t.c.Exec(qSetLatest, at.UnixMilli())
+	t.keeps = t.keeps || n > 0
+	return err
+}
 
 // Clock implements usage.Past.
 func (t *usageTx) Clock(run string) (end time.Time, found bool, err error) {

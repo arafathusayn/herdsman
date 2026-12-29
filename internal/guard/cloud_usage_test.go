@@ -10,9 +10,10 @@ import (
 // The rules about usage in the Cloud know no adapter, no database and no HTTP. The
 // adapter that reads OTLP knows the rules, and nothing of who sent a request.
 func TestCloudUsageImportsNoneOfItsAdapters(t *testing.T) {
-	importsOnly(t, "cloud/usage")
+	importsOnly(t, "cloud/usage", "internal/cloud/usage/internal/runname")
+	importsOnly(t, "cloud/usage/internal/runname", "internal/cloud/id")
 	importsOnly(t, "cloud/usage/memory", "internal/cloud/usage")
-	importsOnly(t, "cloud/usage/usagetest", "internal/cloud/usage")
+	importsOnly(t, "cloud/usage/usagetest", "internal/cloud/usage", "internal/cloud/usage/internal/runname")
 	importsOnly(t, "cloud/adapter/otlplogs", "internal/cloud/usage")
 	files, err := filepath.Glob(filepath.Join(repoRoot, "internal/cloud/usage/*.go"))
 	if err != nil || len(files) == 0 {

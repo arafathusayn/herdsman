@@ -104,7 +104,7 @@ func clockIs(at time.Time) func() (time.Time, error) {
 
 // startAt starts the rules on a computer whose clock is right.
 func startAt(s *Store, boot string, at time.Time) (*usage.Projects, error) {
-	return usage.StartProjects(context.Background(), s.Usage(), clockIs(at), usage.ClockReading{Boot: boot, Wall: at, Elapsed: at.Sub(hours(-1000))}, "run "+boot)
+	return usagetest.Start(context.Background(), s.Usage(), clockIs(at), usage.ClockReading{Boot: boot, Wall: at, Elapsed: at.Sub(hours(-1000))}, "run "+boot)
 }
 
 var laptop = usage.Source{Person: "ann", Installation: "laptop"}
@@ -421,6 +421,11 @@ func TestAFullStoreStillStartsAfterABoot(t *testing.T) {
 				}); !errors.Is(err, ErrFull) {
 					t.Errorf("work beside a run %s: %v", when, err)
 				}
+				if err := u.WriteProjects(t.Context(), func(tx usage.ProjectTx) error {
+					return errors.Join(tx.BeginRun(usage.ClockRun{Name: "3"}), tx.SetLatest(hours(100)))
+				}); !errors.Is(err, ErrFull) {
+					t.Errorf("a later date beside a run %s: %v", when, err)
+				}
 			}
 			refuses("before the removal")
 			do(t, u.s, "person.remove", usagetest.Monday.UnixMilli()/day+1, "person", "ada", "issuer", "i", "subject", "s")
@@ -449,7 +454,7 @@ func TestRestartsLeaveTheReserveToARemoval(t *testing.T) {
 	start := func(n int) *usage.Projects {
 		t.Helper()
 		// As long as a name can be.
-		p, err := usage.StartProjects(t.Context(), u.s.Usage(), clockIs(now), usage.ClockReading{Wall: now}, fmt.Sprintf("%0256d", n))
+		p, err := usagetest.Start(t.Context(), u.s.Usage(), clockIs(now), usage.ClockReading{Wall: now}, fmt.Sprintf("%0256d", n))
 		if err != nil {
 			t.Fatalf("start %d: %v", n, err)
 		}

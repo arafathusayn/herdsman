@@ -486,7 +486,7 @@ func (*fullStore) EachEntry(context.Context, string, usage.Question, func(usage.
 func TestTheTroubleOfAStoreIsAnError(t *testing.T) {
 	store := &fullStore{Store: &memory.Store{}}
 	start := func() (*usage.Projects, error) {
-		return usage.StartProjects(ctx, store, func() (time.Time, error) { return monday, nil }, usage.ClockReading{Boot: "1", Wall: monday}, "c")
+		return usagetest.Start(ctx, store, func() (time.Time, error) { return monday, nil }, usage.ClockReading{Boot: "1", Wall: monday}, "c")
 	}
 	p, err := start()
 	if err != nil {
