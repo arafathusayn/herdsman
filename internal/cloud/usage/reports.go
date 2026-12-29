@@ -104,15 +104,16 @@ func (r Report) Check() error {
 	return nil
 }
 
-// cut keeps a limit that begins anew after its reading so, also within one millisecond:
-// rc.1 gives the hour for the time of a reading, and the tool gives any part of a second.
+// cut keeps a reset in the next whole millisecond, whenever it was read: rc.1 gives any
+// part of a second, and two readings of one limit have to stay one. So a reset after its
+// reading also stays after it.
 func (r Report) cut() Report {
-	at := r.Time
-	r.Time = cut(at)
+	r.Time = cut(r.Time)
 	if l, is := r.Fact.(Limit); is && !l.ResetsAt.IsZero() {
-		after := l.ResetsAt.After(at)
-		if l.ResetsAt = cut(l.ResetsAt); after && !l.ResetsAt.After(r.Time) {
-			l.ResetsAt = r.Time.Add(time.Millisecond)
+		at := l.ResetsAt
+		l.ResetsAt = cut(at)
+		if up := l.ResetsAt.Add(time.Millisecond); l.ResetsAt.Before(at) && up.Year() <= 9999 {
+			l.ResetsAt = up
 		}
 		r.Fact = l
 	}
@@ -206,6 +207,10 @@ func (r *Reports) Keep(ctx context.Context, person string, reports []Report) (re
 	}
 	good := make([]Report, 0, len(reports))
 	for _, report := range reports {
+		// What it says is judged as it was sent, and what a store gets has to be right too.
+		if report.Check() != nil {
+			continue
+		}
 		if report = report.cut(); report.Check() == nil {
 			good = append(good, report)
 		}

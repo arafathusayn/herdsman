@@ -519,7 +519,8 @@ func TestAReportIsCheckedAsItIsKept(t *testing.T) {
 	early := reading("l", hour, 5, 90*hour)
 	early.Time = time.Unix(0, int64(time.Millisecond)/2)
 	never := reading("l", hour+time.Millisecond/2, 5, hour+time.Millisecond/2)
-	for _, r := range []usage.Report{early, never} {
+	past := reading("l", hour+700*time.Microsecond, 5, hour+500*time.Microsecond)
+	for _, r := range []usage.Report{early, never, past} {
 		if refused, err := usage.NewReports(&memory.Store{}).Keep(ctx, "ann", []usage.Report{r}); refused != 1 || err != nil {
 			t.Errorf("%v: %d refused, %v", r, refused, err)
 		}
@@ -528,5 +529,34 @@ func TestAReportIsCheckedAsItIsKept(t *testing.T) {
 	keep(t, r, "ann", reading("l", hour, 5, hour+time.Millisecond/2))
 	if got := ask(t, r, usage.Question{May: all}).People[0].Limits; len(got) != 1 || !got[0].ResetsAt.Equal(monday.Add(hour+time.Millisecond)) {
 		t.Errorf("a limit that begins anew within the millisecond: %+v", got)
+	}
+}
+
+// One limit that was read before and after midnight stays one, also when its reset lies
+// within a millisecond of the second reading.
+func TestTwoReadingsOfOneLimitAgreeOnItsReset(t *testing.T) {
+	reset := 24*hour + 500*time.Microsecond
+	before, after := reading("l", 23*hour, 5, reset), reading("l", 24*hour+100*time.Microsecond, 5, reset)
+	for _, both := range [][]usage.Report{{before, after}, {after, before}} {
+		r := usage.NewReports(&memory.Store{})
+		keep(t, r, "ann", both[0])
+		keep(t, r, "ann", both[1])
+		got := ask(t, r, usage.Question{May: all}).People[0]
+		if len(got.Limits) != 1 || got.SetAside != 0 || got.Days != 2 || !got.Limits[0].ResetsAt.Equal(monday.Add(24*hour+time.Millisecond)) {
+			t.Errorf("%+v", got)
+		}
+	}
+}
+
+func TestAResetAtTheEndOfTheCalendarIsKept(t *testing.T) {
+	last := time.Date(9999, 12, 31, 23, 59, 59, 999_500_000, time.UTC)
+	l := reading("l", hour, 5, 0)
+	fact := l.Fact.(usage.Limit)
+	fact.ResetsAt = last
+	l.Fact = fact
+	r := usage.NewReports(&memory.Store{})
+	keep(t, r, "ann", l)
+	if got := ask(t, r, usage.Question{May: all}).People[0].Limits; len(got) != 1 || !got[0].ResetsAt.Equal(last.Truncate(time.Millisecond)) {
+		t.Errorf("%+v", got)
 	}
 }
