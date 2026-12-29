@@ -466,6 +466,9 @@ func TestWhatIsSaidAfterAnOrder(t *testing.T) {
 		"people purge": {"person-old", "--yes"}, "projects create": {"New"}, "projects rename": {"Web's", "Site"}, "members add": {bobID}, "members dismiss-admin": {annID},
 		"repositories add": {"https://h.example/r"}, "repositories remove": {"repository-api"},
 	}
+	if notSafeYet != "herdsman: the Cloud does not say yet that this is also kept outside its server, so an older copy of its database would not have it." {
+		t.Errorf("the warning beside it is another one, and may not say how it is now: %s", notSafeYet)
+	}
 	for _, order := range ordersInTheHelp() {
 		text := says[order]
 		if text == "" {
