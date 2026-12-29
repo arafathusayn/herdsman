@@ -62,9 +62,7 @@ func Routes(o Options) []guard.Route {
 		route(http.MethodPost, signIn, guard.Page(before), o.begin),
 		route(http.MethodGet, Callback, guard.Page("what it takes is the proof itself"), o.finish),
 		route(http.MethodPost, signOut, guard.Page("a session can be ended by whoever has it, also when it is over"), o.end),
-		route(http.MethodGet, signedOut, guard.Page("it says nothing about anybody"), func(w http.ResponseWriter, _ *http.Request, _ people.Subject) {
-			show(w, http.StatusOK, "signed-out", nil)
-		}),
+		route(http.MethodGet, signedOut, guard.Page("it says only that this browser is not signed in"), o.out),
 		route(http.MethodGet, style, guard.Page("it is the same for everybody"), showStyle),
 	}
 }
@@ -143,8 +141,13 @@ func (o Options) hold(ctx context.Context, s people.BrowserSession) error {
 // else is there, such as a token, is not looked at.
 func backOf(query string) (people.Back, bool) {
 	all, err := url.ParseQuery(query)
-	if err != nil || all.Has("error") {
+	if err != nil {
 		return people.Back{}, false
+	}
+	if all.Has("error") {
+		word := all.Get("error")
+		cannot := word == "temporarily_unavailable" || word == "server_error"
+		return people.Back{State: all.Get("state"), Trouble: true}, cannot && len(all["error"]) == 1 && len(all["state"]) == 1
 	}
 	for _, name := range []string{"state", "iss", "code"} {
 		if len(all[name]) != 1 {
@@ -161,6 +164,21 @@ func (o Options) end(w http.ResponseWriter, r *http.Request, _ people.Subject) {
 	}
 	setCookie(w, guard.SessionCookie, "", 0)
 	http.Redirect(w, r, signedOut, http.StatusSeeOther)
+}
+
+// out is the page after a sign-out. It can be loaded again later, so somebody who is signed in
+// goes to the start page.
+func (o Options) out(w http.ResponseWriter, r *http.Request, _ people.Subject) {
+	if secret, ok := guard.Cookie(r, guard.SessionCookie); ok {
+		if _, err := o.SignIns.AuthenticateBrowser(r.Context(), secret); err == nil {
+			http.Redirect(w, r, home, http.StatusSeeOther)
+			return
+		} else if !errors.Is(err, people.ErrNotSignedIn) {
+			o.fail(w, err)
+			return
+		}
+	}
+	show(w, http.StatusOK, "signed-out", nil)
 }
 
 // signOut ends every session that a request brings, also when there are several.

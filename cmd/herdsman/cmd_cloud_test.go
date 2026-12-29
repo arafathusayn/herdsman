@@ -115,7 +115,7 @@ func TestTheRoutesOfTheCloud(t *testing.T) {
 		"POST /sign-in":         "page: it is for somebody who is not signed in yet",
 		"GET /sign-in/callback": "page: what it takes is the proof itself",
 		"POST /sign-out":        "page: a session can be ended by whoever has it, also when it is over",
-		"GET /signed-out":       "page: it says nothing about anybody",
+		"GET /signed-out":       "page: it says only that this browser is not signed in",
 		"GET /style.css":        "page: it is the same for everybody",
 	})
 	if got := rules(browsers); !maps.Equal(got, want) {

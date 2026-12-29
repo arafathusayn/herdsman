@@ -29,7 +29,11 @@ type Site interface {
 type Question struct{ State, Nonce, Verifier string }
 
 // Back is what the browser brings back from the provider.
-type Back struct{ State, Issuer, Code string }
+type Back struct {
+	State, Issuer, Code string
+	// Trouble says that the provider could not do it now. There is no code then.
+	Trouble bool
+}
 
 // Begun is a sign-in that a browser has begun. The browser alone keeps the Secret, and goes
 // to the Address.
@@ -104,6 +108,9 @@ func (s *Service) finishBrowser(ctx context.Context, secret string, back Back) (
 	asked := s.question(secret)
 	if subtle.ConstantTimeCompare([]byte(back.State), []byte(asked.State)) != 1 {
 		return BrowserSession{}, refuse(BadState)
+	}
+	if back.Trouble {
+		return BrowserSession{}, ErrUnavailable
 	}
 	token, err := s.o.Browser.Redeem(ctx, back, asked.Verifier)
 	if err != nil {

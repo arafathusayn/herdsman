@@ -465,7 +465,7 @@ func TestAnotherSiteChangesNothing(t *testing.T) {
 			}
 		}
 	}
-	for _, path := range []string{"/sign-in", "/signed-out", "/sign-in?next=https://evil.example"} {
+	for _, path := range []string{"/sign-in", "/sign-in?next=https://evil.example"} {
 		if res := b.get(path); res.StatusCode != 200 || len(res.Cookies()) != 0 {
 			t.Errorf("%s: %d %v", path, res.StatusCode, res.Cookies())
 		}
@@ -565,6 +565,53 @@ func TestATroubleIsNoRefusal(t *testing.T) {
 	}
 }
 
+// The provider can say that it cannot now, and that is no refusal of the person. It counts
+// only for the attempt of this browser.
+func TestATroubleOfTheProviderIsNoRefusal(t *testing.T) {
+	s := newSite(t)
+	for _, x := range []struct {
+		word, state string
+		status      int
+	}{
+		{"temporarily_unavailable", "", 503}, {"server_error", "", 503},
+		{"access_denied", "", 403}, {"interaction_required", "", 403}, {"", "", 403},
+		{"server_error", "x", 403}, {"server_error&error=server_error", "", 403},
+	} {
+		b := s.browser()
+		_, v := b.begin("ann")
+		s.troubles = nil
+		state := v.Back.State
+		if x.state != "" {
+			state = x.state
+		}
+		res := b.get(web.Callback + "?state=" + state + "&error=" + x.word)
+		want, troubles := "did not work", 0
+		if x.status == 503 {
+			want, troubles = "Try again in a minute", 1
+		}
+		if page := text(res); res.StatusCode != x.status || !strings.Contains(page, want) || len(res.Cookies()) != 0 || len(s.troubles) != troubles {
+			t.Errorf("%+v: %d %v %s", x, res.StatusCode, s.troubles, page)
+		}
+	}
+	if s.Site.Asked() != 0 {
+		t.Error("something went to the provider")
+	}
+}
+
+// The page after a sign-out can be loaded again after somebody has signed in.
+func TestThePageAfterASignOutIsOnlyForWhoIsOut(t *testing.T) {
+	s := newSite(t)
+	b := s.browser()
+	b.signIn("ann")
+	if res := b.get("/signed-out"); res.StatusCode != 303 || res.Header.Get("Location") != "/" || len(res.Cookies()) != 0 {
+		t.Errorf("signed in: %d %v", res.StatusCode, res.Header)
+	}
+	ok(t, s.SignOut(t.Context(), b.cookies[session])) // The browser still has the cookie.
+	if res := b.get("/signed-out"); res.StatusCode != 200 || !strings.Contains(text(res), "You are signed out") {
+		t.Errorf("signed out: %d", res.StatusCode)
+	}
+}
+
 func TestThePagesHaveNoScriptAndEscapeWhatTheyShow(t *testing.T) {
 	s := newSite(t)
 	b := s.browser()
@@ -577,9 +624,10 @@ func TestThePagesHaveNoScriptAndEscapeWhatTheyShow(t *testing.T) {
 	if !strings.Contains(all[0], "&lt;script&gt;") {
 		t.Error(all[0])
 	}
-	for _, path := range []string{"/sign-in", "/signed-out", web.Callback} {
+	for _, path := range []string{"/sign-in", web.Callback} {
 		all = append(all, text(b.get(path)))
 	}
+	all = append(all, text(s.browser().get("/signed-out")))
 	for _, page := range append(all, text(b.post("/sign-in"))) {
 		low := strings.ToLower(page)
 		if strings.Contains(low, "<script") || strings.Contains(low, "javascript:") || strings.Contains(low, " style=") || strings.Contains(low, "<style") || regexp.MustCompile(`\son\w+=`).MatchString(low) ||
