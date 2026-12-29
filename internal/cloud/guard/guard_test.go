@@ -185,8 +185,8 @@ func TestTheFormOfTheHeader(t *testing.T) {
 // whose 24 hours are over.
 func TestAnEndCountsAtEveryRoute(t *testing.T) {
 	for name, end := range map[string]func(cloud, context.Context, string) error{
-		"removed": func(c cloud, ctx context.Context, who string) error { return c.Service.Remove(ctx, who) },
-		"ended":   func(c cloud, ctx context.Context, who string) error { return c.Service.EndAccess(ctx, who) },
+		"removed": func(c cloud, ctx context.Context, who string) error { return c.Remove(ctx, who) },
+		"ended":   func(c cloud, ctx context.Context, who string) error { return c.EndAccess(ctx, who) },
 		"a day":   func(c cloud, _ context.Context, _ string) error { c.Clock.Add(24 * 60 * people.Tolerance); return nil },
 	} {
 		c := newCloud(t)
