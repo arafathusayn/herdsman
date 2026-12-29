@@ -45,11 +45,18 @@ type browserWindow struct {
 	secrets []string
 }
 
-func (w *browserWindow) send(method, target string) (int, http.Header, string) {
+func (w *browserWindow) send(method, target string, form ...url.Values) (int, http.Header, string) {
 	w.t.Helper()
-	req, err := http.NewRequestWithContext(w.t.Context(), method, target, nil)
+	text := ""
+	for _, f := range form {
+		text = f.Encode()
+	}
+	req, err := http.NewRequestWithContext(w.t.Context(), method, target, strings.NewReader(text))
 	if err != nil {
 		w.t.Fatal(err)
+	}
+	if text != "" {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
 	if method != http.MethodGet {
 		req.Header.Set("Origin", w.address)
@@ -77,10 +84,11 @@ func (w *browserWindow) send(method, target string) (int, http.Header, string) {
 	return res.StatusCode, res.Header, string(body)
 }
 
-// signIn goes to Google and back. The token is for this client.
-func (w *browserWindow) signIn(client, email, code string) (int, string) {
+// signIn goes to Google and back. The token is for this client. The form is that of a page that
+// an AI tool led to.
+func (w *browserWindow) signIn(client, email, code string, form ...url.Values) (int, string) {
 	w.t.Helper()
-	_, _, page := w.send("POST", w.address+"/sign-in")
+	_, _, page := w.send("POST", w.address+"/sign-in", form...)
 	m := regexp.MustCompile(`content="0;url=([^"]*)"`).FindStringSubmatch(page)
 	if m == nil {
 		w.t.Fatal(page)
@@ -136,9 +144,14 @@ func TestPeopleSignInToTheRealProgramWithABrowser(t *testing.T) {
 		"another address":          {webClientFile(t, webClientID, "https://cloud.example.org"), address + "/sign-in/callback"},
 		"no file":                  {filepath.Join(t.TempDir(), "none"), "cannot be read"},
 		"an empty name":            {"", "needs a path"},
+		"AI tools without it":      {"none", "--mcp needs --web-client-file"},
 	} {
+		option := "--web-client-file"
+		if x.path == "none" {
+			option, x.path = "--mcp", "--behind-proxy"
+		}
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second) // One that serves would never end.
-		out, err := exec.CommandContext(ctx, program, append(append([]string{"cloud", "serve"}, where...), "--listen", listen, "--web-client-file", x.path)...).CombinedOutput()
+		out, err := exec.CommandContext(ctx, program, append(append([]string{"cloud", "serve"}, where...), "--listen", listen, option, x.path)...).CombinedOutput()
 		cancel()
 		if err == nil || !strings.Contains(string(out), x.want) || strings.Contains(string(out), "hunter2") || strings.Contains(string(out), "listens") {
 			t.Errorf("%s: %v %s", name, err, out)

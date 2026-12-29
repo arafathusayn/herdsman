@@ -30,7 +30,7 @@ People sign in to a Cloud with a terminal ([ADR 0049](0049-how-people-sign-in-to
 
 **A page leads on to Google, and no redirect does.** Browsers apply the rule for forms to the redirects behind them too. Google can send a browser on to the sign-in of the organisation, whose address nobody knows here, and a redirect would stop there.
 
-**After a sign-in there is one place to go,** the start page. No address is taken from a request.
+**After a sign-in there is one place to go,** the start page. No address is taken from a request. There is one exception: a sign-in that began from the question of an AI tool leads back to that question ([ADR 0066](0066-how-a-person-lets-an-ai-tool-in.md)).
 
 **Every refusal looks the same.** The page, the status and the headers do not say whether the account is unknown, removed or of another organisation. The log has the reason. A trouble at Google or here is something else and gets a 503. So does an answer of Google that says `temporarily_unavailable` or `server_error`, when it is about the attempt of this browser. When Google refuses the client itself, the log has Google's word for it.
 

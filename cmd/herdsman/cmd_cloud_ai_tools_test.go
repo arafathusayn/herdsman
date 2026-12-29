@@ -63,7 +63,7 @@ func TestCloudAIToolsAreListed(t *testing.T) {
 	if want := []string{"NAME ID ADDRESSES", "One mcp_client_a http://127.0.0.1/back https://one.example/back", "(lost, add it again) mcp_client_b", "mcp_client_a mcp_client_c https://odd.example/"}; !slices.Equal(got, want) {
 		t.Errorf("%q, want %q", got, want)
 	}
-	if !strings.Contains(errs, "No AI tool can sign in to a Cloud yet") {
+	if !strings.Contains(errs, "the AI tools of a Herdsman Cloud are a beta") {
 		t.Error(errs)
 	}
 	const head = `{"experimental":"cloud-ai-tools/0.1.0",`

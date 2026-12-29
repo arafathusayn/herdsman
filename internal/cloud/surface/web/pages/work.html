@@ -25,7 +25,8 @@
 <li><a href="/people">People</a><span class="note">{{if .Admin}}Everybody in this Cloud, and who may do what{{else}}You, and the people of your projects{{end}}</span></li>
 <li><a href="/projects">Projects</a><span class="note">Members and repositories</span></li>
 <li><a href="/usage">Usage</a><span class="note">How much the AI tools were used</span></li>
-</ul>
+{{if .Tools}}<li><a href="/ai-tools">Your AI tools</a><span class="note">Those that read in this Cloud for you</span></li>
+{{end}}</ul>
 {{template "end"}}{{end}}
 
 {{define "people"}}{{template "head"}}<title>People - Herdsman Cloud</title>

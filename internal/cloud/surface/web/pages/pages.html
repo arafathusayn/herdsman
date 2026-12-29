@@ -39,7 +39,8 @@
 <main class="narrow">
 <h1>You are signed out</h1>
 <p>You are still signed in at Google. On a shared computer, sign out there too.</p>
-{{template "again"}}{{end}}
+{{if .}}<p>AI tools that you let in still read for you. To end one, sign in again and open <a href="/ai-tools">your AI tools</a>.</p>
+{{end}}{{template "again"}}{{end}}
 
 {{define "refused"}}{{template "head"}}<title>Not signed in - Herdsman Cloud</title>
 </head>

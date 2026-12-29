@@ -40,8 +40,8 @@ type Route struct {
 }
 
 // Refuse writes one of these answers: http.StatusUnauthorized to somebody who has to sign in
-// again, http.StatusServiceUnavailable for a trouble that can pass, or, for a browser alone,
-// http.StatusForbidden for a change that another site asked for.
+// again, http.StatusServiceUnavailable for a trouble that can pass, or, for a browser or an AI
+// tool, http.StatusForbidden for what another site asked for.
 type Refuse func(w http.ResponseWriter, status int)
 
 func (r Route) name() string { return r.Method + " " + r.Path }
@@ -69,7 +69,7 @@ type Options struct {
 	SignIns SignIns
 	Rights  Rights
 	// Address is the public one, as a browser writes it into the Origin header. Only the
-	// routes for a browser need it.
+	// routes for a browser and for AI tools need it.
 	Address string
 	Log     *slog.Logger
 	Missing Missing
@@ -138,6 +138,10 @@ type Rule struct {
 	kind    kind
 	actions []string
 	why     string
+	// about is where an AI tool without a token learns how to get one.
+	about string
+	// cookie is the one that the handler of a route with a session gets to see.
+	cookie string
 }
 
 type kind int
@@ -149,6 +153,7 @@ const (
 	usage
 	page
 	browser
+	tool
 )
 
 // Open lets everybody through, and says why that is right.
@@ -171,11 +176,26 @@ func Page(why string) Rule { return Rule{kind: page, why: why} }
 // a change has to come from a page of this Cloud. The actions are as for SignedIn.
 func Browser(actions ...string) Rule { return Rule{kind: browser, actions: slices.Clone(actions)} }
 
+// Tool lets an AI tool through with a token that a person gave it for this very address. The
+// token is the only thing that counts, and no cookie is one. A request from a page of another
+// site is refused, and one that names no site is not from a page. About is the path of the
+// document that says where a tool gets a token. A tool only reads.
+func Tool(about string, actions ...string) Rule {
+	return Rule{kind: tool, about: about, actions: slices.Clone(actions)}
+}
+
+// Seeing lets the handler of a Browser route see this one cookie as well. It cannot be the
+// one with the session.
+func (r Rule) Seeing(cookie string) Rule {
+	r.cookie = cookie
+	return r
+}
+
 // inBrowser says whether a rule is about pages. The others never look at a cookie.
 func (r Rule) inBrowser() bool { return r.kind == page || r.kind == browser }
 
 // follows says whether an answer is for the person who asks.
-func (r Rule) follows() bool { return r.kind == signedIn || r.kind == browser }
+func (r Rule) follows() bool { return r.kind == signedIn || r.kind == browser || r.kind == tool }
 
 func (r Rule) String() string {
 	switch r.kind {
@@ -183,12 +203,18 @@ func (r Rule) String() string {
 		return "open: " + r.why
 	case signedIn:
 		return "signed in: " + strings.Join(r.actions, ", ")
+	case tool:
+		return "tool: " + strings.Join(r.actions, ", ")
 	case usage:
 		return "usage: " + strings.Join(r.actions, ", ")
 	case page:
 		return "page: " + r.why
 	case browser:
-		return "browser: " + strings.Join(r.actions, ", ")
+		text := "browser: " + strings.Join(r.actions, ", ")
+		if r.cookie != "" {
+			text += ", with the cookie " + r.cookie
+		}
+		return text
 	default:
 		return "none"
 	}
@@ -200,6 +226,9 @@ func (r Rule) changes(rights Rights) bool {
 }
 
 func (r Rule) check(o Options) error {
+	if r.cookie != "" && (r.kind != browser || r.cookie == SessionCookie) {
+		return errors.New("its handler may not see this cookie")
+	}
 	switch r.kind {
 	case open, page:
 		if r.why == "" {
@@ -207,6 +236,14 @@ func (r Rule) check(o Options) error {
 		}
 		return nil
 	case signedIn, usage, browser:
+		return r.checkActions(o)
+	case tool:
+		if o.Address == "" || !strings.HasPrefix(r.about, "/") {
+			return errors.New("it is for tools, and the address of the Cloud or of what they have to know is missing")
+		}
+		if o.Rights != nil && slices.ContainsFunc(r.actions, o.Rights.Changes) {
+			return errors.New("it lets a tool make a change")
+		}
 		return r.checkActions(o)
 	default:
 		return errors.New("it names no rule")

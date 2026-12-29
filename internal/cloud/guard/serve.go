@@ -31,7 +31,7 @@ func (g *Guard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		line = []any{"request", line[1], "route", route.name(), "rule", route.Rule.String()}
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, route.maxBody()) // Only through w it closes the connection.
-	c := &call{who: g.who, ctx: r.Context(), changes: route.Rule.changes(g.rights), inBrowser: route.Rule.inBrowser()}
+	c := &call{who: g.who, ctx: r.Context(), changes: route.Rule.changes(g.rights), inBrowser: route.Rule.inBrowser(), ifHeard: route.Rule.inBrowser()}
 	defer c.about(nil)
 	out, more := newAnswer(route.Rule), []any(nil)
 	if found {
@@ -63,6 +63,7 @@ func (g *Guard) answer(c *call, route Route, r *http.Request) (out *answer, more
 		if c.inBrowser {
 			no.header.Del("WWW-Authenticate") // A page takes no bearer token.
 		}
+		g.challenge(no, route, r)
 		c.changes = false // Nothing that this answer says was done.
 		c.about(nil)
 		return no
@@ -84,6 +85,7 @@ func (g *Guard) answer(c *call, route Route, r *http.Request) (out *answer, more
 	}
 	out = newAnswer(route.Rule)
 	route.Handler(out, withoutCredential(route.Rule, r.WithContext(c.context())), who)
+	g.challenge(out, route, r)
 	out.WriteHeader(http.StatusOK) // For a handler that wrote nothing.
 	if out.tooLong {
 		return say(errTooLong), []any{"refused", "too long an answer"}
@@ -92,6 +94,18 @@ func (g *Guard) answer(c *call, route Route, r *http.Request) (out *answer, more
 		return say(err), []any{"refused", reason(err)}
 	}
 	return out, nil
+}
+
+// challenge tells an AI tool that has to have another token where it gets one.
+func (g *Guard) challenge(a *answer, route Route, r *http.Request) {
+	if route.Rule.kind != tool || a.status != http.StatusUnauthorized {
+		return
+	}
+	text := `Bearer resource_metadata="` + g.home + route.Rule.about + `"`
+	if _, err := bearer(r); err == nil {
+		text += `, error="invalid_token"`
+	}
+	a.header.Set("WWW-Authenticate", text)
 }
 
 // find takes a path only in its plain spelling. A proxy in front could read another one as
@@ -112,6 +126,10 @@ func (g *Guard) identify(rule Rule, r *http.Request) (people.Subject, error) {
 		return people.Subject{}, g.fromHere(r)
 	case browser:
 		return g.identifyBrowser(r)
+	case tool:
+		if _, named := r.Header["Origin"]; named && g.fromHere(r) != nil {
+			return people.Subject{}, errElsewhere
+		}
 	}
 	token, err := bearer(r)
 	if err != nil {
@@ -120,6 +138,8 @@ func (g *Guard) identify(rule Rule, r *http.Request) (people.Subject, error) {
 	switch rule.kind {
 	case signedIn:
 		return g.who.Authenticate(r.Context(), token)
+	case tool:
+		return g.who.AuthenticateMCP(r.Context(), token, g.home+r.URL.Path)
 	case usage:
 		return g.who.AuthenticateUsage(r.Context(), token)
 	default:
@@ -145,8 +165,13 @@ func withoutCredential(rule Rule, r *http.Request) *http.Request {
 	r = r.WithContext(r.Context())
 	r.Header = r.Header.Clone()
 	r.Header.Del("Authorization")
-	if rule.kind != page {
-		r.Header.Del("Cookie")
+	if rule.kind == page {
+		return r
+	}
+	seen := r.CookiesNamed(rule.cookie)
+	r.Header.Del("Cookie")
+	for _, one := range seen {
+		r.AddCookie(one) // Each of them, so that two of one name are noticed.
 	}
 	return r
 }

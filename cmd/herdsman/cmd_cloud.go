@@ -22,15 +22,19 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/clients"
 	"github.com/arafathusayn/herdsman/internal/cloud/directory"
 	"github.com/arafathusayn/herdsman/internal/cloud/figures"
+	"github.com/arafathusayn/herdsman/internal/cloud/grants"
 	"github.com/arafathusayn/herdsman/internal/cloud/guard"
 	"github.com/arafathusayn/herdsman/internal/cloud/installation"
 	"github.com/arafathusayn/herdsman/internal/cloud/intake"
+	"github.com/arafathusayn/herdsman/internal/cloud/limit"
 	"github.com/arafathusayn/herdsman/internal/cloud/ontology"
 	"github.com/arafathusayn/herdsman/internal/cloud/origin"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
 	"github.com/arafathusayn/herdsman/internal/cloud/projects"
 	"github.com/arafathusayn/herdsman/internal/cloud/server"
 	"github.com/arafathusayn/herdsman/internal/cloud/sqlite"
+	"github.com/arafathusayn/herdsman/internal/cloud/surface/mcp"
+	"github.com/arafathusayn/herdsman/internal/cloud/surface/oauth"
 	"github.com/arafathusayn/herdsman/internal/cloud/surface/rpc"
 	"github.com/arafathusayn/herdsman/internal/cloud/surface/web"
 	cloudusage "github.com/arafathusayn/herdsman/internal/cloud/usage"
@@ -134,10 +138,16 @@ reports get a 503, so that the computers keep them. herdsman cloud open ends it.
       behind it. The address has to be an https:// one, or http://127.0.0.1 for
       a try on one computer. Some browsers, such as Safari, keep no cookie for
       that and cannot sign in there
+  --mcp
+      lets AI tools read for a person, at /mcp, after the person said yes in a
+      browser. They see the people and projects that the person may see, and
+      change nothing. An admin registers each tool first, with herdsman cloud
+      ai-tools add. It needs --web-client-file
   --behind-proxy
       allow an address that is not a loopback one. The server speaks plain
       HTTP, so use this only when a proxy with HTTPS is in front of it and
-      nothing else can reach it
+      nothing else can reach it. With --mcp the proxy has to add the address of
+      the caller to X-Forwarded-For, for the limits of calls
 
 exit codes:
   0  stopped
@@ -543,6 +553,7 @@ func cloudServe(args []string, _ io.Reader, stdout, stderr io.Writer) error {
 	listen := fs.String("listen", "127.0.0.1:7881", "")
 	proxy := fs.Bool("behind-proxy", false, "")
 	webClient := fs.String("web-client-file", "", "")
+	mcp := fs.Bool("mcp", false, "")
 	if err := parseCloud(fs, args, folder, key); err != nil {
 		return err
 	}
@@ -552,9 +563,12 @@ func cloudServe(args []string, _ io.Reader, stdout, stderr io.Writer) error {
 	if named && *webClient == "" {
 		return badArgument("--web-client-file needs a path")
 	}
+	if *mcp && *webClient == "" {
+		return badArgument("--mcp needs --web-client-file, because a person lets an AI tool in with a browser")
+	}
 	ctx, stop := signalContext()
 	defer stop()
-	return serveCloud(ctx, installation.Folder(*folder), *key, *webClient, slog.New(slog.NewJSONHandler(stderr, nil)), func(closed bool) (net.Listener, error) {
+	return serveCloud(ctx, installation.Folder(*folder), *key, *webClient, cloudTools{on: *mcp, behindProxy: *proxy}, slog.New(slog.NewJSONHandler(stderr, nil)), func(closed bool) (net.Listener, error) {
 		ln, err := server.Listen(*listen, *proxy)
 		if errors.Is(err, server.ErrListen) || errors.Is(err, server.ErrPlain) {
 			return nil, badArgument("%v", err)
@@ -575,7 +589,7 @@ When everything that the backup does not have is repeated, stop the server and r
 
 // serveCloud joins the parts of the Cloud. It listens last: whatever has to be settled before
 // the first call stands between the check of the health and the guard.
-func serveCloud(ctx context.Context, folder installation.Folder, key installation.Key, webClient string, log *slog.Logger, listen func(closed bool) (net.Listener, error)) (err error) {
+func serveCloud(ctx context.Context, folder installation.Folder, key installation.Key, webClient string, ai cloudTools, log *slog.Logger, listen func(closed bool) (net.Listener, error)) (err error) {
 	clock, keys, err := cloudOutside()
 	if err != nil {
 		return err
@@ -602,7 +616,7 @@ func serveCloud(ctx context.Context, folder installation.Folder, key installatio
 	if err != nil {
 		return err
 	}
-	g, signIns, err := cloudGuard(ctx, settings, store, now, verifiers, browsers, work, health, log)
+	g, signIns, err := cloudGuard(ctx, settings, store, now, verifiers, browsers, ai, work, health, log)
 	if err != nil {
 		return err
 	}
@@ -617,6 +631,9 @@ func serveCloud(ctx context.Context, folder installation.Folder, key installatio
 	}
 	return server.Run(ctx, ln, g, health, log)
 }
+
+// cloudTools says whether AI tools can read here, and how their callers are told apart.
+type cloudTools struct{ on, behindProxy bool }
 
 // cloudBrowsers is Google for sign-ins in a browser, or nil without the file of a client.
 func cloudBrowsers(folder installation.Folder, settings installation.Settings, file string, keys *googleid.Keys, now people.Time) (people.Site, error) {
@@ -670,7 +687,7 @@ func cloudProjects(ctx context.Context, rights *access.Policy, store *sqlite.Sto
 
 // cloudGuard has every route of the Cloud, with the sign-ins and the rights that they need.
 // Whoever serves the routes closes the sign-ins before the store.
-func cloudGuard(ctx context.Context, settings installation.Settings, store *sqlite.Store, now people.Time, keys *googleid.Keys, browsers people.Site, work *cloudusage.Projects, health *server.Health, log *slog.Logger) (*guard.Guard, *people.Service, error) {
+func cloudGuard(ctx context.Context, settings installation.Settings, store *sqlite.Store, now people.Time, keys *googleid.Keys, browsers people.Site, ai cloudTools, work *cloudusage.Projects, health *server.Health, log *slog.Logger) (*guard.Guard, *people.Service, error) {
 	organisation, err := store.Organisation(ctx)
 	if errors.Is(err, sqlite.ErrOrganisation) {
 		return nil, nil, fmt.Errorf("%w: an earlier build of this beta made the folder, and people cannot sign in with it; make a new installation in another folder with herdsman cloud init", err)
@@ -719,15 +736,37 @@ func cloudGuard(ctx context.Context, settings installation.Settings, store *sqli
 		Trouble: func(err error) { log.Error("a call was not answered", "error", kindOf(err)) },
 	})
 	if browsers != nil {
-		routes = append(routes, cloudPages(signIns, answers, things, used, log)...)
+		pages := cloudPages(signIns, answers, things, used, log)
+		if ai.on {
+			allowed, err := grants.New(rights, store.Grants(), signIns, tools)
+			if err != nil {
+				return nil, nil, err
+			}
+			waiting := oauth.NewWaiting(now.Now)
+			pages.Tools = waiting
+			asks := cloudToolAccess(log)
+			asks.Address, asks.SignIns, asks.Grants, asks.Clients, asks.People, asks.Projects = settings.Address, signIns, allowed, tools, answers, things
+			asks.Waiting, asks.Calls, asks.Caller = waiting, limit.New(callsAtOnce, callsPerSecond, now.Now), server.Caller(ai.behindProxy)
+			calls := cloudToolCalls(log)
+			calls.People, calls.Projects, calls.Calls = answers, things, limit.New(callsAtOnce, callsPerSecond, now.Now)
+			routes = slices.Concat(routes, oauth.Routes(asks), mcp.Routes(calls))
+		}
+		routes = append(routes, web.Routes(pages)...)
 	}
 	options := guard.Options{SignIns: signIns, Rights: rights, Address: settings.Address, Log: log, Missing: rpc.Missing}
 	g, err := guard.New(options, append(append(routes, intake.Route(used.Reports, log)), health.Routes()...)...)
 	return g, signIns, err
 }
 
-func cloudPages(signIns *people.Service, answers *directory.Directory, things *projects.Projects, used *figures.Figures, log *slog.Logger) []guard.Route {
-	return web.Routes(web.Options{
+// The limits of one caller who is not known yet, and of all the AI tools of one person. Behind
+// one address there can be a whole office, and a tool asks for a new token every few minutes.
+const (
+	callsAtOnce    = 100
+	callsPerSecond = 5
+)
+
+func cloudPages(signIns *people.Service, answers *directory.Directory, things *projects.Projects, used *figures.Figures, log *slog.Logger) web.Options {
+	return web.Options{
 		SignIns: signIns, People: answers, Projects: things, Figures: used, Full: sqlite.ErrFull,
 		Refused: func(why people.Reason) { log.Info("a sign-in with a browser was refused", "why", string(why)) },
 		Trouble: func(err error) {
@@ -737,7 +776,23 @@ func cloudPages(signIns *people.Service, answers *directory.Directory, things *p
 			}
 			log.Error("a page was not answered", "error", kindOf(err))
 		},
-	})
+	}
+}
+
+// cloudToolAccess is what the pages and calls that let an AI tool in write to the log.
+func cloudToolAccess(log *slog.Logger) oauth.Options {
+	return oauth.Options{
+		Refused: func(why people.Reason) { log.Info("an AI tool got no tokens", "why", string(why)) },
+		Trouble: func(err error) { log.Error("a request to let an AI tool in was not answered", "error", kindOf(err)) },
+	}
+}
+
+// cloudToolCalls is what the calls of AI tools need that is the same for every Cloud.
+func cloudToolCalls(log *slog.Logger) mcp.Options {
+	return mcp.Options{
+		About: oauth.AboutResource, Version: cloudVersion(),
+		Trouble: func(err error) { log.Error("a call of an AI tool was not answered", "error", kindOf(err)) },
+	}
 }
 
 // kindOf says what an error is made of. Its text can have parts of a request, so it is not

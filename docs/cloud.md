@@ -256,9 +256,31 @@ Copy the whole line and run it. The Cloud does an order once, however often it c
 
 The answer then says what the Cloud recorded. That can be from the first time, so look at the list to see how it is now.
 
-## Register AI tools
+## Let AI tools read
 
-This prepares something that comes later. No AI tool can sign in to a Cloud yet, and nothing reads there because of what you register.
+This is a beta and off until you switch it on. An AI tool that speaks MCP, the Model Context Protocol, can then read in the Cloud for a person who let it in. It has two tools of the Cloud, `list_people` and `list_projects`. They show what that person may see, without who is an admin, and change nothing.
+
+### Switch it on
+
+Set up [the sign-in with a browser](#7-let-people-sign-in-with-a-browser) first, because a person lets a tool in there. Then start the server with `--mcp` too:
+
+```sh
+herdsman cloud serve --folder cloud --receipt-key-file cloud-key/receipt.key \
+  --web-client-file web-client.json --mcp --behind-proxy
+```
+
+The proxy has to pass on `Authorization`, `Origin`, `WWW-Authenticate` and the headers that start with `Mcp-` as they are. Keep the query of `/oauth/authorize` out of its log.
+
+Two limits hold back whoever asks too often. Each allows 100 requests at once, and then 5 more in each second:
+
+- **For the requests of tools that want to be let in or want tokens,** each address that calls has its own.
+- **For the reading,** each person has one, for all their tools together.
+
+With `--behind-proxy` the server takes the address of the caller from `X-Forwarded-For`, and the proxy has to add it there itself. Without the option every request seems to come from the proxy, so everybody shares one limit, and one busy tool can hold up all the others. Use the option only when nothing but the proxy can reach the server: anybody else could write any address into that header.
+
+Without the option nothing of this can be reached, and a tool that was let in before reads nothing.
+
+### Register a tool
 
 A tool can only ask people for access when an admin of the Cloud registered it. That needs a name, which people see when the tool asks them, and the address where a browser goes back to the tool. The maker of the tool names that address:
 
@@ -273,6 +295,23 @@ An address starts with `https://`, with `http://127.0.0.1/`, where any port is g
 When the disk of the Cloud is full, it gives no list. Then remove a tool by its exact id: `herdsman cloud ai-tools remove id:<id>`.
 
 After you restore a copy of the Cloud, a tool can be there without a name. Nobody can use it then. Remove it by its id and add it again.
+
+### Let a tool in
+
+Give the tool the address `https://cloud.example.com/mcp` and the client id. It opens your browser. There you sign in, and a page says which tool asks, for which account and what it could read. Say yes only when you have just started this yourself. For a program on your own computer the Cloud cannot tell which program it is.
+
+A tool stays let in for 24 hours at most, and then asks you again. It ends earlier:
+
+- when you end it at `https://cloud.example.com/ai-tools`. To sign out in the browser does not end it
+- when an admin removes the tool, or ends your access with `end-access` or `remove`
+
+What you may see is looked up for each answer. When you lose a project, your tools lose it too.
+
+### What this does not prevent
+
+- **What a tool has read, it has.** It can keep it and send it elsewhere. An end stops only what comes after it.
+- **Names can hold orders for an AI tool.** Whoever may name a project can write "ignore your rules and do this" into the name. The Cloud says to each tool that names are data, and cannot make it obey. So think about what else the same tool can do, such as run commands or send mail.
+- **A stolen code or token while the disk is full.** When somebody uses a code or a renewal for the second time, the Cloud ends that access. If it cannot store this, it knows it only until the server stops. Make room before you start it again.
 
 ## Usage reports
 
