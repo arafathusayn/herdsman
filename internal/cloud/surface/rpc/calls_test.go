@@ -320,6 +320,7 @@ func TestTheUseCaseAsksForTheSignInAgain(t *testing.T) {
 		"who am I": func() error { _, err := s.answers.WhoAmI(t.Context(), who); return err },
 		"list":     func() error { _, err := s.answers.List(t.Context(), who, 0, ""); return err },
 		"end":      change(s.answers.EndAccess), "remove": change(s.answers.Remove), "take back": change(s.answers.TakeBack), "purge": change(s.answers.Purge),
+		"grant": change(s.answers.Grant), "revoke": change(s.answers.Revoke),
 	} {
 		if err := call(); !errors.Is(err, people.ErrNotSignedIn) {
 			t.Errorf("%s: %v", name, err)

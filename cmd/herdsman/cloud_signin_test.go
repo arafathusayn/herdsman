@@ -250,6 +250,31 @@ func TestPeopleSignInToTheRealProgram(t *testing.T) {
 		t.Errorf("bob ends the access of ada: %v", err)
 	}
 
+	// Ada makes bob an admin and takes the role back. The last one keeps it.
+	role := func(change func(string) error, person string, want cloud.Code) {
+		t.Helper()
+		if err := change(person); cloud.CodeOf(err) != want || err != nil && want == "" {
+			t.Errorf("%v, want %q", err, want)
+		}
+	}
+	grant := func(person string) error {
+		_, err := ada.People.GrantPlatformAdmin(t.Context(), &cloudv1beta1.GrantPlatformAdminRequest{OperationId: cloud.NewOperation(), PersonId: person})
+		return err
+	}
+	revoke := func(person string) error {
+		_, err := ada.People.RevokePlatformAdmin(t.Context(), &cloudv1beta1.RevokePlatformAdminRequest{OperationId: cloud.NewOperation(), PersonId: person})
+		return err
+	}
+	role(revoke, ada.PersonID, cloud.LastPlatformAdmin)
+	role(grant, id, "")
+	if all := list(bob); len(all) != 2 {
+		t.Errorf("bob is an admin and sees %v", all)
+	}
+	role(revoke, id, "")
+	if own := list(bob); len(own) != 1 {
+		t.Errorf("bob is no admin any more and sees %v", own)
+	}
+
 	// A sign-in outlives the process, and not its 24 hours.
 	restart()
 	ada.isIn("after a restart", true)

@@ -24,6 +24,8 @@ The guard of the server says who asks ([ADR 0053](0053-how-a-server-of-the-cloud
 
 **That somebody is the last Platform Admin is a part of their rights.** Only a caller who may read those gets `last_platform_admin`. Everybody else gets `denied`.
 
+**An order for a role has its receipt also when it changes nothing.** Somebody can get the role of a Platform Admin only while they are here, and the last one keeps it: the rights say so, and the transaction that takes the role away looks again. A grant that comes a second time, after the role was taken away, does nothing.
+
 **A sign-in tells who signed in with the same question as `WhoAmI`.** When that has no answer, the new session is ended, because nobody would know of it. The proof is used up then, so the failure is `not_signed_in` and never one after which a client sends the same request again.
 
 **Refusals have the form of the contract,** also those of the guard. An error that is not expected is `unavailable` with a time to wait. The log gets the types of the error and not its text, which could hold parts of a request.

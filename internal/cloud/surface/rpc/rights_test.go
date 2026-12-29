@@ -59,7 +59,7 @@ func (r table) allows(action, who, whom string) bool {
 var (
 	callers = []string{"nobody", "outsider", "member", "target", "lead", "admin"}
 	// changes are the calls about one person, with whether that person has to be removed.
-	changes = map[string]bool{"EndAccess": false, "RemovePerson": false, "TakeBackPerson": true, "PurgePerson": true}
+	changes = map[string]bool{"EndAccess": false, "RemovePerson": false, "TakeBackPerson": true, "PurgePerson": true, "GrantPlatformAdmin": false, "RevokePlatformAdmin": false}
 )
 
 // actionOf is the one action of a change, from the same table that the guard goes by.
@@ -216,6 +216,11 @@ func changeIsMade(t *testing.T, name, method, action, who, whom string, needsRem
 			t.Fatalf("%s: they cannot be removed: %q", name, code)
 		}
 	}
+	if method == "RevokePlatformAdmin" {
+		if code, _ := s.change("admin", "GrantPlatformAdmin", cloud.NewOperation(), s.ids[whom]); code != "" {
+			t.Fatalf("%s: they do not get the role: %q", name, code)
+		}
+	}
 	operation := cloud.NewOperation()
 	code, change := s.change(who, method, operation, s.ids[whom])
 	if code != "" || change == nil || change.GetSafe() {
@@ -224,7 +229,16 @@ func changeIsMade(t *testing.T, name, method, action, who, whom string, needsRem
 	if e := s.audit()[0]; e.Actor != s.ids[who] || e.Action != action || e.Object != s.ids[whom] || e.Rule == "" || strings.Contains(e.Rule, ":") {
 		t.Errorf("%s has the entry %+v", name, e)
 	}
-	if _, err := s.sessions(whom).WhoAmI(t.Context(), &cloudv1beta1.WhoAmIRequest{}); cloud.CodeOf(err) != cloud.NotSignedIn {
+	me, err := s.sessions(whom).WhoAmI(t.Context(), &cloudv1beta1.WhoAmIRequest{})
+	if strings.HasSuffix(method, "PlatformAdmin") {
+		// The role counts at once, and the sign-in goes on.
+		if err != nil || me.GetPerson().GetPlatformAdmin() != strings.HasPrefix(method, "Grant") {
+			t.Errorf("%s: %v %v", name, me, err)
+		}
+		if page, err := s.page(whom, 0, ""); err != nil || (len(page.GetPeople()) == len(s.ids)) != me.GetPerson().GetPlatformAdmin() {
+			t.Errorf("%s: they see %d people, %v", name, len(page.GetPeople()), err)
+		}
+	} else if cloud.CodeOf(err) != cloud.NotSignedIn {
 		t.Errorf("%s: they are still in: %v", name, err)
 	}
 	if who == whom {

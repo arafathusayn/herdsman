@@ -32,6 +32,8 @@ type People interface {
 	Remove(ctx context.Context, who people.Subject, operation, person string) error
 	TakeBack(ctx context.Context, who people.Subject, operation, person string) error
 	Purge(ctx context.Context, who people.Subject, operation, person string) error
+	Grant(ctx context.Context, who people.Subject, operation, person string) error
+	Revoke(ctx context.Context, who people.Subject, operation, person string) error
 }
 
 // About is what the Cloud says to somebody who has not signed in. Nothing in it is about
@@ -115,6 +117,12 @@ func directoryCalls(o Options) []guard.Route {
 				res.People = append(res.People, personOf(p.Person, p.PlatformAdmin))
 			}
 			return res, nil
+		}),
+		serve(o, service, "GrantPlatformAdmin", func(ctx context.Context, who people.Subject, req *cloudv1beta1.GrantPlatformAdminRequest) (*cloudv1beta1.GrantPlatformAdminResponse, error) {
+			return &cloudv1beta1.GrantPlatformAdminResponse{Change: change()}, o.People.Grant(ctx, who, req.GetOperationId(), req.GetPersonId())
+		}),
+		serve(o, service, "RevokePlatformAdmin", func(ctx context.Context, who people.Subject, req *cloudv1beta1.RevokePlatformAdminRequest) (*cloudv1beta1.RevokePlatformAdminResponse, error) {
+			return &cloudv1beta1.RevokePlatformAdminResponse{Change: change()}, o.People.Revoke(ctx, who, req.GetOperationId(), req.GetPersonId())
 		}),
 		serve(o, service, "EndAccess", func(ctx context.Context, who people.Subject, req *cloudv1beta1.EndAccessRequest) (*cloudv1beta1.EndAccessResponse, error) {
 			return &cloudv1beta1.EndAccessResponse{Change: change()}, o.People.EndAccess(ctx, who, req.GetOperationId(), req.GetPersonId())

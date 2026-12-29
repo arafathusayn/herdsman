@@ -14,23 +14,36 @@ import (
 // EndAccess signs a person out everywhere. operation is the id that the caller's computer
 // made for this order, so that it can send it again.
 func (d *Directory) EndAccess(ctx context.Context, who people.Subject, operation, person string) error {
-	return d.change(ctx, who, operation, person, access.PersonEndAccess, d.signIns.EndAccess)
+	return d.change(ctx, who, operation, person, access.PersonEndAccess, access.PersonResource, d.signIns.EndAccess)
 }
 
 // Remove does the same, and refuses the person until TakeBack.
 func (d *Directory) Remove(ctx context.Context, who people.Subject, operation, person string) error {
-	return d.change(ctx, who, operation, person, access.PersonRemove, d.signIns.Remove)
+	return d.change(ctx, who, operation, person, access.PersonRemove, access.PersonResource, d.signIns.Remove)
 }
 
 // TakeBack lets a removed person sign in again.
 func (d *Directory) TakeBack(ctx context.Context, who people.Subject, operation, person string) error {
-	return d.change(ctx, who, operation, person, access.PersonRestore, d.signIns.TakeBack)
+	return d.change(ctx, who, operation, person, access.PersonRestore, access.PersonResource, d.signIns.TakeBack)
 }
 
 // Purge deletes what is known of a removed person.
 func (d *Directory) Purge(ctx context.Context, who people.Subject, operation, person string) error {
-	return d.change(ctx, who, operation, person, access.PersonPurge, d.signIns.Purge)
+	return d.change(ctx, who, operation, person, access.PersonPurge, access.PersonResource, d.signIns.Purge)
 }
+
+// Grant makes a person a Platform Admin.
+func (d *Directory) Grant(ctx context.Context, who people.Subject, operation, person string) error {
+	return d.change(ctx, who, operation, person, access.PlatformAdminGrant, access.RightsResource, d.admins.Grant)
+}
+
+// Revoke takes that role away. The last one keeps it.
+func (d *Directory) Revoke(ctx context.Context, who people.Subject, operation, person string) error {
+	return d.change(ctx, who, operation, person, access.PlatformAdminRevoke, access.RightsResource, d.admins.Revoke)
+}
+
+// about gives what the rights are asked about: a person, or what they may do here.
+type about func(g access.Graph, person string) (access.Resource, error)
 
 type order func(context.Context, people.Order, string) (people.Done, error)
 
@@ -39,22 +52,22 @@ const longest = 64
 
 func isID(text string) bool { return len(text) <= longest && id.Check(text) == nil }
 
-func (d *Directory) change(ctx context.Context, who people.Subject, operation, person string, a access.Action, do order) error {
+func (d *Directory) change(ctx context.Context, who people.Subject, operation, person string, a access.Action, of about, do order) error {
 	switch {
 	case !isID(operation):
 		return FieldError{"operation_id"}
 	case !isID(person) || !strings.HasPrefix(person, "person_"):
 		return FieldError{"person_id"} // It goes into the audit, so it cannot be any text.
 	}
-	return d.desk.Change(ctx, who, func(r request) error { return permitted(r, a, person) }, func(allowed decision.Allowed) (bool, error) {
+	return d.desk.Change(ctx, who, func(r request) error { return permitted(r, a, of, person) }, func(allowed decision.Allowed) (bool, error) {
 		done, err := do(ctx, people.Order{Actor: who.Person(), Computer: who.Computer(), ID: operation, Allowed: allowed}, person)
 		return done.Repeated, err
 	})
 }
 
 // permitted decides in the transaction that writes, so nothing can come between.
-func permitted(r request, a access.Action, person string) error {
-	res, err := access.PersonResource(r.View, person)
+func permitted(r request, a access.Action, of about, person string) error {
+	res, err := of(r.View, person)
 	if err != nil {
 		return err
 	}

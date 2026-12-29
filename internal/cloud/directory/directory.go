@@ -32,12 +32,16 @@ func (e FieldError) Error() string { return e.Field + " is not right" }
 type Directory struct {
 	desk    *decision.Desk[View]
 	signIns SignIns
+	admins  Admins
 	cursors *access.Cursors
 }
 
 // New makes a Directory. A list that began before does not go on after a restart, because
 // the key of its marks is made here and stored nowhere.
-func New(ctx context.Context, policy *access.Policy, store Store, signIns SignIns) (*Directory, error) {
+func New(ctx context.Context, policy *access.Policy, store Store, signIns SignIns, admins Admins) (*Directory, error) {
+	if admins == nil {
+		return nil, errors.New("directory: nobody gives the role of an admin")
+	}
 	desk, err := decision.New(policy, store, signIns)
 	if err != nil {
 		return nil, err
@@ -52,7 +56,7 @@ func New(ctx context.Context, policy *access.Policy, store Store, signIns SignIn
 	if err != nil {
 		return nil, err
 	}
-	return &Directory{desk, signIns, cursors}, nil
+	return &Directory{desk, signIns, admins, cursors}, nil
 }
 
 type request = decision.Request[View]

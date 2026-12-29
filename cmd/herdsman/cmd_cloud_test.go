@@ -63,6 +63,9 @@ func TestTheRoutesOfTheCloud(t *testing.T) {
 		call + "PeopleService/RemovePerson":   "signed in: person.remove",
 		call + "PeopleService/TakeBackPerson": "signed in: person.restore",
 		call + "PeopleService/PurgePerson":    "signed in: person.purge",
+
+		call + "PeopleService/GrantPlatformAdmin":  "signed in: platform_admin.grant",
+		call + "PeopleService/RevokePlatformAdmin": "signed in: platform_admin.revoke",
 	}
 	if got := g.Rules(); !maps.Equal(got, want) {
 		t.Errorf("the routes are %v, want %v", got, want)

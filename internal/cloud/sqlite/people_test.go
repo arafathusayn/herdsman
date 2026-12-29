@@ -489,6 +489,14 @@ func TestTheReceiptsAreEnoughToDoItAgain(t *testing.T) {
 	w.Clock.Correct(time.Hour)
 	w.OK(w.EndAccess(t.Context(), ids["bob"]))
 	w.Clock.Correct(-time.Hour)
+	role, err := peoplechange.NewAdmins(site, site.port)
+	w.OK(err)
+	for name, do := range map[string]func(context.Context, people.Order, string) (people.Done, error){"ann": role.Grant, "bob": role.Revoke} {
+		_, err := role.Grant(t.Context(), w.Order(), ids[name])
+		w.OK(err)
+		_, err = do(t.Context(), w.Order(), ids[name])
+		w.OK(err)
+	}
 
 	var rs []receipt.Receipt
 	must(t, site.s.Read(t.Context(), func(v View) (err error) { rs, err = v.receipts("WHERE number > 1 ORDER BY number"); return err }))

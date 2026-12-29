@@ -29,6 +29,13 @@ type Role struct {
 	PlatformAdmin bool
 }
 
+// Admins gives and takes the role of a Platform Admin. It asks the order whether it is
+// allowed in the transaction that writes.
+type Admins interface {
+	Grant(ctx context.Context, o people.Order, person string) (people.Done, error)
+	Revoke(ctx context.Context, o people.Order, person string) (people.Done, error)
+}
+
 // SignIns is what package people does for this one.
 type SignIns interface {
 	decision.SignIns

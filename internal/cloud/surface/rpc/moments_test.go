@@ -6,12 +6,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/graph"
+	"github.com/arafathusayn/herdsman/internal/cloud/ontology"
 	"github.com/arafathusayn/herdsman/internal/cloud/people/peopletest"
 	"github.com/arafathusayn/herdsman/internal/cloud/sqlite"
 	"github.com/arafathusayn/herdsman/sdk/cloud"
@@ -65,6 +67,18 @@ func removed(name string) func(*site) bool {
 	}
 }
 
+func isAdmin(name string) func(*site) bool {
+	return func(s *site) bool {
+		var out bool
+		noError(s.t, s.store.Read(s.t.Context(), func(v sqlite.View) error {
+			links, err := v.LinksFrom(s.ids[name])
+			out = slices.ContainsFunc(links, func(l ontology.Link) bool { return l.Kind == ontology.PlatformAdmin })
+			return err
+		}))
+		return out
+	}
+}
+
 const no, sent = cloud.NotSignedIn, cloud.Code("")
 
 var calls = map[string]kind{
@@ -81,6 +95,11 @@ var calls = map[string]kind{
 	"a taking back": {caller: "admin", ended: map[string]cloud.Code{beforeUse: no, beforeAudit: sent, beforeOut: sent},
 		prepare: func(s *site) { noError(s.t, s.Remove(s.t.Context(), s.ids["target"])) },
 		do:      change("admin", "TakeBackPerson", "target"), made: func(s *site) bool { return !removed("target")(s) }},
+	"a grant": {caller: "admin", ended: map[string]cloud.Code{beforeUse: no, beforeAudit: sent, beforeOut: sent},
+		do: change("admin", "GrantPlatformAdmin", "target"), made: isAdmin("target")},
+	"a revocation": {caller: "admin", ended: map[string]cloud.Code{beforeUse: no, beforeAudit: sent, beforeOut: sent},
+		prepare: func(s *site) { s.makeAdmin("target") },
+		do:      change("admin", "RevokePlatformAdmin", "target"), made: func(s *site) bool { return !isAdmin("target")(s) }},
 	"a repeated removal": {caller: "admin", ended: map[string]cloud.Code{beforeUse: no, beforeAudit: no, beforeOut: sent}, noAudit: cloud.Unavailable, noRoom: cloud.Full,
 		prepare: func(s *site) { _, err := change("admin", "RemovePerson", "target")(s); noError(s.t, err) },
 		do:      change("admin", "RemovePerson", "target")},
@@ -133,9 +152,14 @@ func (s *site) at(moment string, fn func()) {
 func (s *site) secondAdmin() {
 	s.t.Helper()
 	s.enter("second")
-	organisation, err := s.store.Organisation(s.t.Context())
-	noError(s.t, err)
-	s.link("platform_admin_of", "second", organisation)
+	s.makeAdmin("second")
+}
+
+func (s *site) makeAdmin(name string) {
+	s.t.Helper()
+	if code, _ := s.change("admin", "GrantPlatformAdmin", cloud.NewOperation(), s.ids[name]); code != "" {
+		s.t.Fatal(code)
+	}
 }
 
 // callerOf is known only within the call when that is a sign-in.
@@ -343,8 +367,13 @@ func TestAFullStoreStillTakesAccessAway(t *testing.T) {
 	if code, _ := s.change("admin", "PurgePerson", cloud.NewOperation(), s.ids["outsider"]); code != cloud.NotRemoved {
 		t.Errorf("a purge of somebody who is not removed: %q", code)
 	}
-	if code, _ := s.change("admin", "TakeBackPerson", cloud.NewOperation(), s.ids["target"]); code != cloud.Full {
-		t.Errorf("what gives access has no part of the reserve: %q", code)
+	for method, whom := range map[string]string{"TakeBackPerson": "target", "GrantPlatformAdmin": "member"} {
+		if code, _ := s.change("admin", method, cloud.NewOperation(), s.ids[whom]); code != cloud.Full {
+			t.Errorf("%s has a part of the reserve: %q", method, code)
+		}
+	}
+	if code, _ := s.change("admin", "RevokePlatformAdmin", cloud.NewOperation(), s.ids["admin"]); code != cloud.LastPlatformAdmin && code != cloud.Full {
+		t.Errorf("the last admin: %q", code)
 	}
 }
 

@@ -39,6 +39,7 @@ type site struct {
 	*peopletest.World
 	t        *testing.T
 	store    *sqlite.Store
+	admins   *peoplechange.Admins
 	guard    *guard.Guard
 	answers  *directory.Directory
 	server   *httptest.Server
@@ -81,6 +82,8 @@ func siteOf(t *testing.T, limit int64) *site {
 	port, err := peoplechange.New(store.Joined(), organisation)
 	noError(t, err)
 	s := &site{t: t, store: store, ids: map[string]string{}, tokens: map[string]people.Tokens{}}
+	s.admins, err = peoplechange.NewAdmins(store.People(), port)
+	noError(t, err)
 	s.World = peopletest.NewWorld(t, peopletest.Fixture{Store: store.People(), Changes: port,
 		Note: func(context.Context, string) error { return nil }, Notes: func() []string { return nil }})
 	clock.clock = s.Clock
@@ -97,7 +100,7 @@ func (s *site) serve(signIns *people.Service, answers directory.Store) {
 	s.t.Helper()
 	rights, err := guard.Table()
 	noError(s.t, err)
-	dir, err := directory.New(s.t.Context(), rights, answers, signIns)
+	dir, err := directory.New(s.t.Context(), rights, answers, signIns, s.admins)
 	noError(s.t, err)
 	s.answers = dir
 	s.guard, err = guard.New(guard.Options{SignIns: signIns, Rights: rights, Log: slog.New(slog.DiscardHandler)}, rpc.Routes(rpc.Options{
@@ -161,8 +164,8 @@ func (n noting) Extend(ctx context.Context, renewal, token string) (people.Token
 
 // around puts the hooks around what is asked about people.
 type around struct {
-	rpc.People
-	s *site
+	People rpc.People // With a name, so that a new call has to come here too.
+	s      *site
 }
 
 func (a around) WhoAmI(ctx context.Context, who people.Subject) (directory.Me, error) {
@@ -179,6 +182,22 @@ func (a around) Remove(ctx context.Context, who people.Subject, operation, perso
 
 func (a around) TakeBack(ctx context.Context, who people.Subject, operation, person string) error {
 	return plain(a.s, func() error { return a.People.TakeBack(ctx, who, operation, person) })
+}
+
+func (a around) EndAccess(ctx context.Context, who people.Subject, operation, person string) error {
+	return plain(a.s, func() error { return a.People.EndAccess(ctx, who, operation, person) })
+}
+
+func (a around) Purge(ctx context.Context, who people.Subject, operation, person string) error {
+	return plain(a.s, func() error { return a.People.Purge(ctx, who, operation, person) })
+}
+
+func (a around) Grant(ctx context.Context, who people.Subject, operation, person string) error {
+	return plain(a.s, func() error { return a.People.Grant(ctx, who, operation, person) })
+}
+
+func (a around) Revoke(ctx context.Context, who people.Subject, operation, person string) error {
+	return plain(a.s, func() error { return a.People.Revoke(ctx, who, operation, person) })
 }
 
 // enter signs somebody in. The first one is the first admin.
@@ -257,6 +276,10 @@ func (s *site) change(name, method, operation, person string) (cloud.Code, *clou
 	var err error
 	var out interface{ GetChange() *cloudv1beta1.Change }
 	switch c, ctx := s.people(name), s.t.Context(); method {
+	case "GrantPlatformAdmin":
+		out, err = c.GrantPlatformAdmin(ctx, &cloudv1beta1.GrantPlatformAdminRequest{OperationId: operation, PersonId: person})
+	case "RevokePlatformAdmin":
+		out, err = c.RevokePlatformAdmin(ctx, &cloudv1beta1.RevokePlatformAdminRequest{OperationId: operation, PersonId: person})
 	case "EndAccess":
 		out, err = c.EndAccess(ctx, &cloudv1beta1.EndAccessRequest{OperationId: operation, PersonId: person})
 	case "RemovePerson":

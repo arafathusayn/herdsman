@@ -38,8 +38,9 @@ const cloudHelp = `usage: herdsman cloud init --folder <folder> [options]
 
 Sets up and runs a server of Herdsman Cloud for one organisation. This is a
 beta: it can change between minor releases. People can sign in with Google, and
-an admin can see them and end their access, but only a program that uses the Go
-SDK can call it so far. Nothing else in herdsman starts it or needs it.
+an admin can see them, end their access and make them admins. Only a program
+that uses the Go SDK can call it so far. Nothing else in herdsman starts it or
+needs it.
 
   init    makes an installation in an empty folder
   serve   runs the server until it is stopped
@@ -341,7 +342,22 @@ func serveCloud(ctx context.Context, folder installation.Folder, key installatio
 
 // cloudGuard has every route of the Cloud, with the sign-ins and the rights that they need.
 func cloudGuard(ctx context.Context, settings installation.Settings, store *sqlite.Store, clock people.Clock, keys *googleid.Keys, health *server.Health, log *slog.Logger) (*guard.Guard, error) {
-	signIns, err := cloudSignIns(ctx, settings, store, clock, keys)
+	organisation, err := store.Organisation(ctx)
+	if errors.Is(err, sqlite.ErrOrganisation) {
+		return nil, fmt.Errorf("%w: an earlier build of this beta made the folder, and people cannot sign in with it; make a new installation in another folder with herdsman cloud init", err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	changes, err := peoplechange.New(store.Joined(), organisation)
+	if err != nil {
+		return nil, err
+	}
+	admins, err := peoplechange.NewAdmins(store.People(), changes)
+	if err != nil {
+		return nil, err
+	}
+	signIns, err := cloudSignIns(settings, store, changes, clock, keys)
 	if err != nil {
 		return nil, err
 	}
@@ -349,7 +365,7 @@ func cloudGuard(ctx context.Context, settings installation.Settings, store *sqli
 	if err != nil {
 		return nil, err
 	}
-	answers, err := directory.New(ctx, rights, store.Directory(), signIns)
+	answers, err := directory.New(ctx, rights, store.Directory(), signIns, admins)
 	if err != nil {
 		return nil, err
 	}
@@ -387,23 +403,12 @@ func kindOf(err error) string {
 	return kind
 }
 
-func cloudSignIns(ctx context.Context, settings installation.Settings, store *sqlite.Store, clock people.Clock, keys *googleid.Keys) (*people.Service, error) {
+func cloudSignIns(settings installation.Settings, store *sqlite.Store, changes *peoplechange.Port, clock people.Clock, keys *googleid.Keys) (*people.Service, error) {
 	address, err := origin.Parse(settings.Address)
 	if err != nil {
 		return nil, err
 	}
 	google, err := googleid.New(settings.ClientID, settings.Domain, keys, clock.Now)
-	if err != nil {
-		return nil, err
-	}
-	organisation, err := store.Organisation(ctx)
-	if errors.Is(err, sqlite.ErrOrganisation) {
-		return nil, fmt.Errorf("%w: an earlier build of this beta made the folder, and people cannot sign in with it; make a new installation in another folder with herdsman cloud init", err)
-	}
-	if err != nil {
-		return nil, err
-	}
-	changes, err := peoplechange.New(store.Joined(), organisation)
 	if err != nil {
 		return nil, err
 	}
