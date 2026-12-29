@@ -234,10 +234,10 @@ func webFixture(t *testing.T, r *repeatEnv, light bool) *fixture {
 		}
 		if pairSecret == "" {
 			reqCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
 			req, _ := http.NewRequestWithContext(reqCtx, http.MethodPost, base+"/api/session", nil)
 			req.Header.Set("X-Herdsman-Token", token)
 			resp, err := client.Do(req)
-			cancel()
 			if err != nil {
 				return false, nil
 			}
@@ -255,10 +255,10 @@ func webFixture(t *testing.T, r *repeatEnv, light bool) *fixture {
 				return false, nil
 			}
 			reqCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
 			req, _ := http.NewRequestWithContext(reqCtx, http.MethodPost, base+"/api/pair", strings.NewReader(`{"code":"`+code+`"}`))
 			req.Header.Set("X-Herdsman-Pair", pairSecret)
 			resp, err := client.Do(req)
-			cancel()
 			if err != nil {
 				return false, nil
 			}
@@ -617,7 +617,7 @@ func setupDaemonLight(t *testing.T, ctx context.Context, env map[string]string, 
 	runDefault := exec.Command(limitsBin, "runtime", "default", "herdr-tui")
 	runDefault.Dir = r.repo
 	runDefault.Env = envSlice(env)
-	if out, err := runDefault.CombinedOutput(); err != nil {
+	if out, err := groups.output(runDefault); err != nil {
 		return fmt.Errorf("runtime default: %v: %s", err, out)
 	}
 	var info daemon.DaemonInfo
@@ -716,19 +716,17 @@ func startDaemonHelper(t *testing.T, r *repeatEnv, env map[string]string, ph str
 	cmd := exec.Command(limitsBin, "daemon", "run")
 	cmd.Dir = r.repo
 	cmd.Env = envSlice(env)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var mu sync.Mutex
 	var buf strings.Builder
 	cmd.Stdout = writerFunc(func(p []byte) (int, error) { mu.Lock(); defer mu.Unlock(); return buf.Write(p) })
 	cmd.Stderr = cmd.Stdout
-	if err := cmd.Start(); err != nil {
+	group, err := groups.start(cmd)
+	if err != nil {
 		t.Fatal(err)
 	}
-	trackGroup(cmd.Process.Pid)
 	t.Cleanup(func() {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		group.end()
 		_ = cmd.Wait()
-		untrackGroup(cmd.Process.Pid)
 	})
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
@@ -759,7 +757,7 @@ func upFixture(t *testing.T, r *repeatEnv) *fixture {
 	runDefault := exec.Command(limitsBin, "runtime", "default", "herdr-tui")
 	runDefault.Dir = r.repo
 	runDefault.Env = envSlice(env)
-	if out, err := runDefault.CombinedOutput(); err != nil {
+	if out, err := groups.output(runDefault); err != nil {
 		t.Fatalf("runtime default: %v: %s", err, out)
 	}
 	answered := false
@@ -802,15 +800,13 @@ func evalFixture(t *testing.T, r *repeatEnv) *fixture {
 func launchViewFixture(t *testing.T, r *repeatEnv) *fixture {
 	coreFake := hctest.Start(t)
 	sleeper := exec.Command("sleep", strconv.Itoa(fixtureLifetimeSeconds))
-	sleeper.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := sleeper.Start(); err != nil {
+	group, err := groups.start(sleeper)
+	if err != nil {
 		t.Fatal(err)
 	}
-	trackGroup(sleeper.Process.Pid)
 	t.Cleanup(func() {
-		_ = syscall.Kill(-sleeper.Process.Pid, syscall.SIGKILL)
+		group.end()
 		_ = sleeper.Wait()
-		untrackGroup(sleeper.Process.Pid)
 	})
 	ev, err := core.Evidence(core.SystemProcs{}, sleeper.Process.Pid)
 	if err != nil {

@@ -72,6 +72,10 @@ func TestMain(m *testing.M) {
 		helperSignalProcessGroup()
 		return
 	}
+	if os.Getenv(orphanEnv) == "hold" {
+		holdOrphanGroup()
+		return
+	}
 	if os.Getenv(orphanEnv) == "1" {
 		runOrphanMain()
 		return
@@ -152,38 +156,6 @@ func closeInheritedFDs() {
 	}
 }
 
-var (
-	groupsMu sync.Mutex
-	groups   = map[int]bool{}
-)
-
-func trackGroup(pid int) {
-	if pid <= 1 {
-		return
-	}
-	groupsMu.Lock()
-	groups[pid] = true
-	groupsMu.Unlock()
-}
-
-func untrackGroup(pid int) {
-	groupsMu.Lock()
-	delete(groups, pid)
-	groupsMu.Unlock()
-}
-
-func killTrackedGroups() {
-	groupsMu.Lock()
-	ids := make([]int, 0, len(groups))
-	for id := range groups {
-		ids = append(ids, id)
-	}
-	groupsMu.Unlock()
-	for _, id := range ids {
-		_ = syscall.Kill(-id, syscall.SIGKILL)
-	}
-}
-
 func installSignalCleanup() {
 	sigs := make(chan os.Signal, 1)
 	var catch []os.Signal
@@ -198,7 +170,7 @@ func installSignalCleanup() {
 	signal.Notify(sigs, catch...)
 	go func() {
 		sig := <-sigs
-		killTrackedGroups()
+		groups.shut()
 		if s, ok := sig.(syscall.Signal); ok {
 			os.Exit(128 + int(s))
 		}
@@ -219,7 +191,7 @@ func installTimeoutCleanup(timeout time.Duration) {
 	}
 	time.AfterFunc(timeout-min(timeout/10, 10*time.Second), func() {
 		fmt.Fprintf(os.Stderr, "limits harness: out of time, -timeout is %s\n", timeout)
-		killTrackedGroups()
+		groups.shut()
 		os.Exit(1)
 	})
 }
@@ -288,12 +260,10 @@ func helperSignalProcessGroup() {
 	}
 	cmd := exec.Command("/bin/sh", "-c", `echo $$ > "$`+signalPidEnv+`"; exec sleep 30`)
 	cmd.Env = os.Environ()
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
+	if _, err := groups.start(cmd); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	trackGroup(cmd.Process.Pid)
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		if b, err := os.ReadFile(pidPath); err == nil {
@@ -312,6 +282,20 @@ func helperSignalProcessGroup() {
 	os.Exit(9)
 }
 
+// holdOrphanGroup leads the session and the group of the terminal for the harness. A
+// second helper starts the command in them and ends, so the command has no parent of the
+// harness. This one stays until descriptor 3 ends, which it does with the harness.
+func holdOrphanGroup() {
+	starter := exec.Command(os.Args[0], os.Args[1:]...)
+	starter.Env = append(os.Environ(), orphanEnv+"=1")
+	starter.Stdin, starter.Stdout, starter.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := starter.Run(); err != nil {
+		fmt.Fprintln(os.Stderr, "orphan helper:", err)
+		os.Exit(1)
+	}
+	_, _ = io.Copy(io.Discard, os.NewFile(3, "hold"))
+}
+
 func runOrphanMain() {
 	if len(os.Args) < 2 {
 		os.Exit(1)
@@ -327,7 +311,6 @@ func runOrphanMain() {
 	}
 	cmd.Env = env
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 	if err := cmd.Start(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -335,7 +318,6 @@ func runOrphanMain() {
 	if pf := os.Getenv(pidfileEnv); pf != "" {
 		if err := os.WriteFile(pf, []byte(strconv.Itoa(cmd.Process.Pid)), 0o600); err != nil {
 			fmt.Fprintln(os.Stderr, err)
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 			_ = cmd.Process.Kill()
 			_ = cmd.Wait()
 			os.Exit(1)
@@ -741,10 +723,12 @@ type fixture struct {
 }
 
 type targetProc struct {
-	pid    int
+	pid    int // for measuring and asking, never for a signal
+	group  *procGroup
 	cmd    *exec.Cmd
 	exitCh chan error
 	orphan bool
+	hold   *os.File
 	master *os.File
 	stdin  io.WriteCloser
 	exited bool
@@ -773,19 +757,19 @@ func (p *targetProc) pollExit() (bool, error) {
 	}
 }
 
-// SIGKILL cannot be caught; the moment before the pidfile is read and SIGQUIT
-// can still escape cleanup.
+// stop ends the group of the target. A process that made a group of its own is not in
+// it. SIGKILL and SIGQUIT of the harness escape every cleanup.
 func (p *targetProc) stop() {
 	if p.stdin != nil {
 		_ = p.stdin.Close()
 	}
-	_ = syscall.Kill(-p.pid, syscall.SIGKILL)
+	p.group.end()
 	if !p.orphan && !p.exited {
 		select {
 		case err := <-p.exitCh:
 			p.exited, p.err = true, err
 		case <-time.After(5 * time.Second):
-			_ = syscall.Kill(p.pid, syscall.SIGKILL)
+			_ = p.cmd.Process.Kill() // It left the group.
 			select {
 			case err := <-p.exitCh:
 				p.exited, p.err = true, err
@@ -793,15 +777,16 @@ func (p *targetProc) stop() {
 			}
 		}
 	}
+	// The members that are not ours are reaped by the system. Signal 0 only asks.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if err := syscall.Kill(-p.pid, 0); errors.Is(err, syscall.ESRCH) {
+		if err := syscall.Kill(-p.group.id, 0); errors.Is(err, syscall.ESRCH) {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	untrackGroup(p.pid)
-	if p.master != nil {
+	if p.orphan {
+		_ = p.hold.Close()
 		_ = p.master.Close()
 	}
 }
@@ -809,32 +794,40 @@ func (p *targetProc) stop() {
 func startTarget(t *testing.T, fx *fixture, r *repeatEnv, env map[string]string) (*targetProc, error) {
 	if fx.pty {
 		master, slave := openPTY(t)
+		held, hold, err := os.Pipe()
+		if err != nil {
+			_ = master.Close()
+			_ = slave.Close()
+			return nil, err
+		}
 		helper := exec.Command(os.Args[0], append([]string{limitsBin}, fx.args...)...)
-		envMap := mergeMaps(env, map[string]string{orphanEnv: "1", pidfileEnv: fx.pidfile})
+		envMap := mergeMaps(env, map[string]string{orphanEnv: "hold", pidfileEnv: fx.pidfile})
 		helper.Env = envSlice(envMap)
 		helper.Dir = fx.dir
 		helper.Stdin, helper.Stdout, helper.Stderr = slave, slave, slave
-		if err := helper.Run(); err != nil {
-			_ = master.Close()
-			_ = slave.Close()
-			return nil, fmt.Errorf("orphan trampoline: %w", err)
-		}
+		helper.ExtraFiles = []*os.File{held}
+		helper.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+		group, err := groups.lead(helper, nil)
 		_ = slave.Close()
+		_ = held.Close()
+		if err != nil {
+			_ = hold.Close()
+			_ = master.Close()
+			return nil, fmt.Errorf("orphan helper: %w", err)
+		}
 		out := r.out
 		go func() { _, _ = io.Copy(out, master) }()
-		pid, err := waitPidfile(fx.pidfile, 5*time.Second)
-		if err != nil {
-			_ = master.Close()
-			return nil, err
+		p := &targetProc{group: group, orphan: true, hold: hold, master: master}
+		if p.pid, err = waitPidfile(fx.pidfile, 5*time.Second); err != nil {
+			p.stop()
+			return nil, fmt.Errorf("%w: %s", err, tailOutput(out.String()))
 		}
-		trackGroup(pid)
-		return &targetProc{pid: pid, orphan: true, master: master}, nil
+		return p, nil
 	}
 	cmd := exec.Command(limitsBin, fx.args...)
 	cmd.Dir = fx.dir
 	cmd.Env = envSlice(env)
 	cmd.Stdout, cmd.Stderr = r.out, r.out
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var stdin io.WriteCloser
 	if fx.interact != nil {
 		pipe, err := cmd.StdinPipe()
@@ -843,11 +836,11 @@ func startTarget(t *testing.T, fx *fixture, r *repeatEnv, env map[string]string)
 		}
 		stdin = pipe
 	}
-	if err := cmd.Start(); err != nil {
+	group, err := groups.start(cmd)
+	if err != nil {
 		return nil, err
 	}
-	p := &targetProc{pid: cmd.Process.Pid, cmd: cmd, exitCh: make(chan error, 1), stdin: stdin}
-	trackGroup(p.pid)
+	p := &targetProc{pid: cmd.Process.Pid, group: group, cmd: cmd, exitCh: make(chan error, 1), stdin: stdin}
 	go func() {
 		p.exitCh <- cmd.Wait()
 	}()
@@ -1846,50 +1839,23 @@ func TestShortPrivateHomeAndSockets(t *testing.T) {
 }
 
 func TestProcessGroupKill(t *testing.T) {
-	dir := t.TempDir()
-	pidFile := filepath.Join(dir, "child.pid")
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
 	cmd := exec.Command("/bin/sh", "-c", fmt.Sprintf("sleep 30 & echo $! > %q; wait", pidFile))
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
+	g, err := groups.start(cmd)
+	if err != nil {
 		t.Fatal(err)
 	}
-	trackGroup(cmd.Process.Pid)
+	defer g.end()
 	exited := make(chan error, 1)
-	go func() {
-		exited <- cmd.Wait()
-		untrackGroup(cmd.Process.Pid)
-	}()
-	var child int
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if b, err := os.ReadFile(pidFile); err == nil {
-			if n, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && n > 1 {
-				child = n
-				break
-			}
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if child <= 1 {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		t.Fatal("child pid not written")
-	}
-	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	go func() { exited <- cmd.Wait() }()
+	child := waitChildPID(t, pidFile)
+	g.end()
 	select {
 	case <-exited:
 	case <-time.After(3 * time.Second):
 		t.Fatal("target not reaped after group kill")
 	}
-	deadline = time.Now().Add(2 * time.Second)
-	gone := false
-	for time.Now().Before(deadline) {
-		if err := syscall.Kill(child, 0); errors.Is(err, syscall.ESRCH) {
-			gone = true
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if !gone {
+	if !gone(child, 2*time.Second) {
 		t.Errorf("grandchild %d still alive after group kill", child)
 	}
 }
@@ -1928,51 +1894,6 @@ func TestWaveScheduling(t *testing.T) {
 	}
 }
 
-func TestOrphanTrampolinePidfile(t *testing.T) {
-	root, err := makeShortRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(root)
-	master, slave := openPTY(t)
-	defer master.Close()
-	pidfile := filepath.Join(root, "orphan.pid")
-	env := baseEnvMap(filepath.Join(root, "h"), filepath.Join(root, "t"), filepath.Join(root, "b"))
-	env[orphanEnv] = "1"
-	env[pidfileEnv] = pidfile
-	helper := exec.Command(os.Args[0], "/bin/sh", "-c", "echo orphan-ready; sleep 30")
-	helper.Env = envSlice(env)
-	helper.Stdin, helper.Stdout, helper.Stderr = slave, slave, slave
-	if err := helper.Run(); err != nil {
-		t.Fatalf("helper: %v", err)
-	}
-	_ = slave.Close()
-	// On macOS a killed session leader stays until its output is read.
-	go func() { _, _ = io.Copy(io.Discard, master) }()
-	pid, err := waitPidfile(pidfile, 3*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	trackGroup(pid)
-	if err := syscall.Kill(pid, 0); err != nil {
-		t.Fatalf("orphan pid %d not alive: %v", pid, err)
-	}
-	_ = syscall.Kill(-pid, syscall.SIGKILL)
-	deadline := time.Now().Add(2 * time.Second)
-	gone := false
-	for time.Now().Before(deadline) {
-		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
-			gone = true
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if !gone {
-		t.Errorf("orphan %d still alive after group kill", pid)
-	}
-	untrackGroup(pid)
-}
-
 func TestInheritedFDsAreClosedOnExec(t *testing.T) {
 	f, err := os.CreateTemp(t.TempDir(), "inherited-*")
 	if err != nil {
@@ -1995,54 +1916,38 @@ func TestInheritedFDsAreClosedOnExec(t *testing.T) {
 }
 
 func TestTargetStopKillsGroupAfterLeaderExit(t *testing.T) {
-	dir := t.TempDir()
-	pidPath := filepath.Join(dir, "child.pid")
+	pidPath := filepath.Join(t.TempDir(), "child.pid")
 	cmd := exec.Command("/bin/sh", "-c", fmt.Sprintf("sleep 30 & echo $! > %q", pidPath))
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
+	g, err := groups.start(cmd)
+	if err != nil {
 		t.Fatal(err)
 	}
-	trackGroup(cmd.Process.Pid)
-	p := &targetProc{pid: cmd.Process.Pid, cmd: cmd, exitCh: make(chan error, 1)}
+	defer g.end()
+	p := &targetProc{pid: cmd.Process.Pid, group: g, cmd: cmd, exitCh: make(chan error, 1)}
 	go func() { p.exitCh <- cmd.Wait() }()
-	var child int
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if b, err := os.ReadFile(pidPath); err == nil {
-			if n, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && n > 1 {
-				child = n
-				break
-			}
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if child <= 1 {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		t.Fatal("child pid not written")
-	}
-	for time.Now().Before(deadline) {
+	child := waitChildPID(t, pidPath)
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		if done, _ := p.pollExit(); done {
 			break
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
 	if !p.exited {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		t.Fatal("leader did not exit")
+		t.Fatal("the command did not exit")
+	}
+	if !gone(p.pid, time.Second) {
+		t.Error("the command is not reaped although it counts as ended")
 	}
 	if err := syscall.Kill(child, 0); err != nil {
 		t.Fatalf("child %d already gone before stop: %v", child, err)
 	}
 	p.stop()
 	if err := syscall.Kill(child, 0); !errors.Is(err, syscall.ESRCH) {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		t.Errorf("child %d survived stop after leader exit: %v", child, err)
+		t.Errorf("child %d survived stop after the command's exit: %v", child, err)
 	}
-	groupsMu.Lock()
-	tracked := groups[cmd.Process.Pid]
-	groupsMu.Unlock()
-	if tracked {
-		t.Errorf("group %d still tracked after stop", cmd.Process.Pid)
+	groups.mu.Lock()
+	defer groups.mu.Unlock()
+	if groups.open[g] {
+		t.Errorf("group %d still registered after stop", g.id)
 	}
 }
 
@@ -2083,7 +1988,7 @@ func TestWindowSampleFailuresAndExit(t *testing.T) {
 			// Run past the window inside this sample so whichever call this is
 			// is the last one, independent of the machine's speed.
 			time.Sleep(window + 50*time.Millisecond)
-			if err := syscall.Kill(proc.pid, syscall.SIGKILL); err != nil {
+			if err := proc.cmd.Process.Kill(); err != nil {
 				return sys.Sample{}, err
 			}
 			const deliverCap = 30 * time.Second
@@ -2162,18 +2067,8 @@ func testCleanupKillsProcessGroup(t *testing.T, helper string, wantCode int, arg
 	if err != nil || pid <= 1 {
 		t.Fatalf("child pid = %q; %v; output %s", data, err, out)
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	gone := false
-	for time.Now().Before(deadline) {
-		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
-			gone = true
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if !gone {
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
-		t.Errorf("child process group %d survived signal cleanup", pid)
+	if !gone(pid, 2*time.Second) {
+		t.Errorf("child process %d survived signal cleanup", pid)
 	}
 }
 
@@ -2195,47 +2090,18 @@ func TestStartupZeroSamplesIsError(t *testing.T) {
 }
 
 func TestOrphanPidfileFailureKillsChild(t *testing.T) {
-	if _, err := os.Stat("/dev/full"); err != nil {
-		t.Skip("/dev/full not available")
+	r := newRepeatEnv(t)
+	origBin := limitsBin
+	limitsBin = "/bin/sh"
+	t.Cleanup(func() { limitsBin = origBin })
+	marker := filepath.Join(r.home, "marker")
+	fx := &fixture{dir: r.repo, pty: true, pidfile: filepath.Join(r.tmp, "missing", "orphan.pid"),
+		args: []string{"-c", fmt.Sprintf("sleep 30 & echo $! > %q; wait", marker)}}
+	if _, err := startTarget(t, fx, r, baseEnvMap(r.home, r.tmp, r.bin)); err == nil {
+		t.Fatal("a target started without its pidfile")
 	}
-	root := t.TempDir()
-	marker := filepath.Join(root, "marker")
-	master, slave := openPTY(t)
-	defer master.Close()
-	env := baseEnvMap(filepath.Join(root, "h"), filepath.Join(root, "t"), filepath.Join(root, "b"))
-	env[orphanEnv] = "1"
-	env[pidfileEnv] = "/dev/full"
-	helper := exec.Command(os.Args[0], "/bin/sh", "-c", fmt.Sprintf("echo $$ > %q; sleep 30", marker))
-	helper.Env = envSlice(env)
-	helper.Stdin, helper.Stdout, helper.Stderr = slave, slave, slave
-	err := helper.Run()
-	_ = slave.Close()
-	if err == nil {
-		t.Fatal("orphan helper succeeded writing a pidfile to /dev/full")
-	}
-	var pid int
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if b, readErr := os.ReadFile(marker); readErr == nil {
-			if n, convErr := strconv.Atoi(strings.TrimSpace(string(b))); convErr == nil && n > 1 {
-				pid = n
-				break
-			}
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if pid > 1 {
-		gone := false
-		for time.Now().Before(deadline) {
-			if kerr := syscall.Kill(pid, 0); errors.Is(kerr, syscall.ESRCH) {
-				gone = true
-				break
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-		if !gone {
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
-			t.Errorf("child %d survived a failed pidfile write", pid)
-		}
+	// The command can be ended before it wrote anything.
+	if pid, err := waitPidfile(marker, 100*time.Millisecond); err == nil && !gone(pid, 2*time.Second) {
+		t.Errorf("child %d survived a failed pidfile write", pid)
 	}
 }
