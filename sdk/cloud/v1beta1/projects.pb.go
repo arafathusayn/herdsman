@@ -1050,7 +1050,8 @@ type Repository struct {
 	// lower-case digits. The path of git@host:path is not escaped before, so "%" in it
 	// becomes "%25". No name in the path has a "/", a "\" or a control character in it, also
 	// not escaped. Two repositories whose addresses are the same in this spelling are one
-	// repository for the Cloud.
+	// repository for the Cloud. It can be empty after a restore, until somebody adds the
+	// address to the project again.
 	Address       string `protobuf:"bytes,2,opt,name=address,proto3" json:"address,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
