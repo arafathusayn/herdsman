@@ -95,6 +95,9 @@ func nameOf(lg *login) string {
 	return hex.EncodeToString(sum[:16])
 }
 
+// noSuchCall is said for a call that the Cloud does not have. Nothing was done.
+const noSuchCall = "this Cloud cannot do that; its herdsman may be older"
+
 var words = map[cloud.Code]string{
 	cloud.Denied:            "it does not exist at the Cloud, or you may not do this",
 	cloud.NotSignedIn:       "nobody is signed in to a Cloud, or the sign-in has ended",
@@ -110,6 +113,7 @@ var words = map[cloud.Code]string{
 	cloud.Full:              "the Cloud has no room for anything new; nothing was done",
 	cloud.Closed:            "the Cloud was restored from a copy and is not open yet; nothing was done",
 	cloud.Unavailable:       "the Cloud cannot work right now; nothing was done",
+	cloud.Unimplemented:     noSuchCall,
 }
 
 // inOurWords keeps what a Cloud or a proxy wrote away from terminals and logs.
@@ -128,13 +132,13 @@ func inOurWords(err error) error {
 	case errors.Is(err, context.Canceled):
 		return rpc.Errorf(rpc.Canceled, "the call was stopped")
 	case isUnimplemented(err):
-		return rpc.Errorf(rpc.Unimplemented, "this Cloud cannot do that; its herdsman may be older")
+		return rpc.Errorf(rpc.Unimplemented, noSuchCall)
 	}
 	return rpc.Errorf(rpc.Unavailable, "%s", saidOf(err))
 }
 
-// saidOf is said for a call to a service of the Cloud. A server of herdsman gives a plain 404
-// for a call that it does not have, as a proxy can.
+// saidOf is said for a call to a service of the Cloud. A plain 404 is no answer of a Cloud: it
+// says in the protocol that it does not have a call. An earlier build of the beta did not.
 func saidOf(err error) error {
 	if failure, ok := errors.AsType[*rpc.Error](err); ok && failure.Guessed() && failure.Code == rpc.Unimplemented {
 		return errors.New("the Cloud does not have this call, because its herdsman is older, or something else answered in its place")
@@ -142,8 +146,8 @@ func saidOf(err error) error {
 	return said(err)
 }
 
-// isUnimplemented says that the Cloud itself does not have the call. The 404 of a proxy is
-// something else.
+// isUnimplemented says that the Cloud itself does not have the call, without a code of the
+// contract. The 404 of a proxy is something else.
 func isUnimplemented(err error) bool {
 	failure, ok := errors.AsType[*rpc.Error](err)
 	return ok && failure.Code == rpc.Unimplemented && !failure.Guessed() && cloud.CodeOf(err) == ""

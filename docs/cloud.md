@@ -230,7 +230,7 @@ With `none`, the days are reported and no limits. To see how close the accounts 
 
 In settings that are there already, it is the value of `endpoints` for your organisation; see the [configuration reference](config.md). What is reported, and what is off until each person says yes, does not change: `herdsman usage show` prints it.
 
-The server refuses reports for the first minute after `init`, and for a minute after `end-access`. herdsman keeps them and sends them again, at the latest after about an hour. Nothing is lost.
+The server refuses reports for the first minute after `init`, and for a minute after `end-access`. herdsman keeps them and sends them again, at the latest after about an hour. A computer keeps at most 10,000 waiting reports for each address. When more wait, the oldest are dropped.
 
 No command shows the usage at the Cloud. A program can ask for it with the [Go SDK](sdk.md). For a weekly report from a file, use an [OpenTelemetry Collector](usage-collector.md).
 
@@ -245,7 +245,8 @@ No command shows the usage at the Cloud. A program can ask for it with the [Go S
 | `there is no safe connection to the Cloud: its certificate is not good` | The proxy needs a certificate for this name that your computer trusts. |
 | `the Cloud did not take the provider's proof` | An admin may have removed you, or ended your access less than a minute ago: try once more after two minutes. If that is not it, look at the clocks of both computers. |
 | `it does not exist at the Cloud, or you may not do this` | The Cloud does not say which of the two. Ask an admin. |
-| `the Cloud does not have this call, because its herdsman is older, or something else answered in its place` | Update herdsman on the server. If it is new enough, look at the proxy. |
+| `the Cloud does not have this call, because its herdsman is older, or something else answered in its place` | Look at the proxy: it has to pass on every path. |
+| `this Cloud cannot do that; its herdsman may be older` | Update herdsman on the server. |
 | `it is not known whether the Cloud did it` | Run the line that is printed under it; see [When no answer came](#when-no-answer-came). |
 | `the Cloud does not say yet that this is also kept outside its server` | This comes with every change, and the change is done. It says that there is no copy elsewhere; see [Limits](#limits). |
 
@@ -270,6 +271,6 @@ For whoever runs the server:
 - **It was not tried on Linux, and not behind a real proxy.** The tests run on macOS with a small proxy of their own and a pretended Google.
 - **Only Google.** Other sign-in providers do not work with the Cloud.
 - **One server.** Two processes cannot share an installation.
-- **Tasks from other tools are off.** The parts for them were never tested with the real tools.
+- **Tasks from other tools** are not in this version.
 
 [Experimental surfaces](experimental.md) says what can change. The [threat model of the Cloud](cloud/threat-model.md) says what it defends against.

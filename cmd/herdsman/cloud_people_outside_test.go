@@ -245,10 +245,6 @@ func TestAnAdminEndsSomebodysAccessWithTheRealCommands(t *testing.T) {
 	}
 	admin.people(1, []string{"one has to stay", "make-admin"}, "remove", "ada@example.org", "--yes")
 
-	// This server has no projects, and a new order there has no known end.
-	admin.run(1, []string{"the Cloud does not have this call, because its herdsman is older"}, "projects")
-	admin.run(1, []string{errUnknownEnd.Error(), "because its herdsman is older", "projects create New --operation op_"}, "projects", "create", "New")
-
 	// Whoever is not an admin sees and ends nobody else.
 	eve := g.computer(address, "eve@example.org")
 	eveID := eve.enter().GetId()

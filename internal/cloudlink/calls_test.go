@@ -241,6 +241,7 @@ func TestTheEndOfAnOrderIsKnownOrNot(t *testing.T) {
 		{"a refusal", cloud.Failure(cloud.Denied, "PLANTED", nil), cloud.Denied, true},
 		{"a refusal that can pass", cloud.Failure(cloud.TooMany, "PLANTED", nil), cloud.TooMany, true},
 		{"nobody there", errors.New("PLANTED"), "", true},
+		{"a Cloud without the call", cloud.Failure(cloud.Unimplemented, "PLANTED", nil), cloud.Unimplemented, true},
 		{"an older Cloud", rpc.Errorf(rpc.Unimplemented, "PLANTED"), "", true},
 		{"a lost answer", arrived(errors.New("PLANTED")), "", false},
 		{"a page with a 404", arrived(rpc.ParseError(404, []byte("PLANTED"))), "", false},
