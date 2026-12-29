@@ -49,9 +49,9 @@ for its admins.
                  has to stay
 
 Name a person by the email or by the id from the list. An email that fits nobody
-or several people is refused. id:<id> always means that id. purge always asks you at the terminal first.
-remove and dismiss-admin do that when they are about yourself, because then only
-another admin can undo them.
+or several people is refused. id:<id> always means that id. purge always asks
+you at the terminal first. remove and dismiss-admin do that when they are about
+yourself, because then only another admin can undo them.
 
   --yes
       answers that question, for scripts
@@ -155,7 +155,7 @@ func runCloudPeople(ctx context.Context, d cloudDoor, args []string, stdout, std
 	fmt.Fprint(stderr, cloudPeopleBeta)
 	command := strings.TrimSpace("cloud people " + verb)
 	fail := func(text string) int {
-		fmt.Fprintf(stderr, "herdsman %s: %s\n", command, text)
+		fmt.Fprintf(stderr, "herdsman %s: %s\n", command, onlyThisTry(repeated, text))
 		return 1
 	}
 	ctx, stop := interruptibleCloud(ctx)

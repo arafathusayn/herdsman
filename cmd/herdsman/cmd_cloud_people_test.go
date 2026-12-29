@@ -389,6 +389,25 @@ func TestAnOrderIsGivenAgainByWhoeverBeganIt(t *testing.T) {
 	}
 }
 
+// Whoever took away their own right is refused when they ask again, and that is no proof
+// that the order was not done.
+func TestARefusalOfARepeatedOrderLeavesTheDoubt(t *testing.T) {
+	k := newProjectsDesk(t)
+	const doubt = "Whether the Cloud did the order before is still not known"
+	for _, code := range []string{"denied", "unavailable"} {
+		k.people.Refusal = refusalOf(t, code)
+		k.give(1, []string{doubt}, "projects", "create", "x", "--operation", "op_1")
+		k.do(1, []string{doubt}, "end-access", bobID, "--operation", "op_1")
+		if k.do(1, nil, "end-access", bobID); strings.Contains(k.errs, doubt) {
+			t.Errorf("a first order: %s", k.errs)
+		}
+	}
+	k.people.Refusal = nil
+	k.do(1, []string{doubt}, "end-access", "id:person-gone", "--operation", "op_1") // The list has them no more.
+	k.want(0, nil, "logout")
+	k.do(1, []string{"nobody is signed in", doubt}, "end-access", bobID, "--operation", "op_1")
+}
+
 type fullDisk struct{}
 
 func (fullDisk) Write([]byte) (int, error) { return 0, errors.New("no space") }

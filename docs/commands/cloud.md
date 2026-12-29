@@ -57,8 +57,9 @@ admins may do all of this, and an admin of the project may add and remove.
   dismiss-admin  takes that away. They stay a member
 
 A person must have signed in to the Cloud once before you can add them. Name
-them by the email or by the id; id:<id> always means that id. An admin of a project may not see people outside
-it; then add takes only the id, which an admin of the Cloud can give you.
+them by the email or by the id; id:<id> always means that id. An admin of a
+project may not see people outside it; then add takes only the id, which an
+admin of the Cloud can give you.
 
   --operation <id>
       sends an earlier order again. When no answer came, the message has the
@@ -100,9 +101,9 @@ for its admins.
                  has to stay
 
 Name a person by the email or by the id from the list. An email that fits nobody
-or several people is refused. id:<id> always means that id. purge always asks you at the terminal first.
-remove and dismiss-admin do that when they are about yourself, because then only
-another admin can undo them.
+or several people is refused. id:<id> always means that id. purge always asks
+you at the terminal first. remove and dismiss-admin do that when they are about
+yourself, because then only another admin can undo them.
 
   --yes
       answers that question, for scripts
@@ -287,8 +288,9 @@ admins may do all of this, and an admin of the project may add and remove.
   dismiss-admin  takes that away. They stay a member
 
 A person must have signed in to the Cloud once before you can add them. Name
-them by the email or by the id; id:<id> always means that id. An admin of a project may not see people outside
-it; then add takes only the id, which an admin of the Cloud can give you.
+them by the email or by the id; id:<id> always means that id. An admin of a
+project may not see people outside it; then add takes only the id, which an
+admin of the Cloud can give you.
 
   --operation <id>
       sends an earlier order again. When no answer came, the message has the
@@ -334,9 +336,9 @@ for its admins.
                  has to stay
 
 Name a person by the email or by the id from the list. An email that fits nobody
-or several people is refused. id:<id> always means that id. purge always asks you at the terminal first.
-remove and dismiss-admin do that when they are about yourself, because then only
-another admin can undo them.
+or several people is refused. id:<id> always means that id. purge always asks
+you at the terminal first. remove and dismiss-admin do that when they are about
+yourself, because then only another admin can undo them.
 
   --yes
       answers that question, for scripts

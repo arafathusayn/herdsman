@@ -61,8 +61,9 @@ admins may do all of this, and an admin of the project may add and remove.
   dismiss-admin  takes that away. They stay a member
 
 A person must have signed in to the Cloud once before you can add them. Name
-them by the email or by the id; id:<id> always means that id. An admin of a project may not see people outside
-it; then add takes only the id, which an admin of the Cloud can give you.
+them by the email or by the id; id:<id> always means that id. An admin of a
+project may not see people outside it; then add takes only the id, which an
+admin of the Cloud can give you.
 ` + cloudProjectsOptions
 
 const cloudRepositoriesHelp = `usage: herdsman cloud repositories [--project <name|id>] [--json]
@@ -193,9 +194,9 @@ func (p projectThing) run(ctx context.Context, d cloudDoor, args []string, stdou
 		return 2
 	}
 	fmt.Fprint(stderr, cloudProjectsBeta)
-	command := strings.TrimSpace("cloud " + p.name + " " + name)
+	command, repeated := strings.TrimSpace("cloud "+p.name+" "+name), operation.id != ""
 	fail := func(text string) int {
-		fmt.Fprintf(stderr, "herdsman %s: %s\n", command, text)
+		fmt.Fprintf(stderr, "herdsman %s: %s\n", command, onlyThisTry(repeated, text))
 		return 1
 	}
 	ctx, stop := interruptibleCloud(ctx)
@@ -205,7 +206,7 @@ func (p projectThing) run(ctx context.Context, d cloudDoor, args []string, stdou
 		return fail(cloudWords(err))
 	}
 	defer done()
-	desk := projectDesk{at: at, repeated: operation.id != ""}
+	desk := projectDesk{at: at, repeated: repeated}
 	if name != "" {
 		if _, operation, err = d.begin(ctx, at, operation); err != nil {
 			return fail(cloudWords(err))

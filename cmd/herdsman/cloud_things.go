@@ -239,6 +239,15 @@ func onRecord(command, about, see string) string {
 	return fmt.Sprintf("The Cloud has this order on record as done: %s, for %s. That can be from before, so see what counts now with: herdsman %s", command, about, see)
 }
 
+// onlyThisTry adds to the failure of an order that was given again that it is about the new
+// try alone. The first one can have been done, and can be why this one is refused.
+func onlyThisTry(repeated bool, text string) string {
+	if !repeated || strings.Contains(text, errUnknownEnd.Error()) {
+		return text
+	}
+	return text + "\nThat is about this try alone. Whether the Cloud did the order before is still not known."
+}
+
 // exactID is what a person types, or what a line for them has, to name something by its id
 // and nothing else.
 const exactID = "id:"
