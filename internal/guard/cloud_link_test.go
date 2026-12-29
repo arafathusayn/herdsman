@@ -18,7 +18,7 @@ import (
 // The rules for the sign-in at a Cloud know the SDK, and nothing of the provider's
 // protocol, the keychain, the note's file or the daemon.
 func TestTheCloudLinkImportsNoneOfItsAdapters(t *testing.T) {
-	importsOnly(t, "cloudlink", "sdk/cloud")
+	importsOnly(t, "cloudlink", "sdk/cloud", "sdk/cloud/v1beta1", "sdk/rpc")
 }
 
 // Two owners of a session would use up each other's tokens. So one package calls a Cloud,
