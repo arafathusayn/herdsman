@@ -196,10 +196,14 @@ func (k *keeper) enter(ctx context.Context) context.Context {
 func (k *keeper) lock(ctx context.Context) error {
 	select {
 	case k.turn <- struct{}{}:
-		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	if err := ctx.Err(); err != nil { // Both were ready, and nothing of it goes out any more.
+		k.unlock()
+		return err
+	}
+	return nil
 }
 
 func (k *keeper) unlock() { <-k.turn }
@@ -351,7 +355,9 @@ func (k *keeper) rotate(ctx context.Context, get func(context.Context) (tokens *
 
 // fresh makes a session of new tokens, and keeps it nowhere.
 func (k *keeper) fresh(ctx context.Context, get func(context.Context) (tokens *cloudv1beta1.Tokens, person string, err error)) (Session, error) {
-	asked := time.Now()
+	// The clock on the wall goes on while the computer sleeps, and the monotonic one of
+	// this time can stand still. So the ends are without it.
+	asked := time.Now().Round(0)
 	tokens, person, err := get(ctx)
 	if err != nil {
 		return Session{}, err
