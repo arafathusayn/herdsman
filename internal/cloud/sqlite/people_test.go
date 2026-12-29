@@ -279,18 +279,6 @@ func TestAStoppedEndChangesNothing(t *testing.T) {
 			token := w.Google.Token(w.Proof("ann", ""))
 			return func() error { return noTokens(w.Extend(t.Context(), have.Renewal, token)) }
 		},
-		"renewal with a used token": func(t *testing.T, w *peopletest.World) func() error {
-			have := w.SignIn("ann")
-			_, err := w.Renew(t.Context(), have.Renewal)
-			w.OK(err)
-			return func() error {
-				_, err := w.Renew(t.Context(), have.Renewal)
-				if people.ReasonOf(err) == people.Reused {
-					return nil
-				}
-				return err
-			}
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			site := newSignIns(t)
@@ -298,6 +286,149 @@ func TestAStoppedEndChangesNothing(t *testing.T) {
 			t.Logf("stopped at %d steps", stopEverywhere(t, site.s, do))
 		})
 	}
+}
+
+// SQLite fails once at each step in turn while a used token comes again. Until the token is
+// found nothing changes. After that a second write ends the sign-in, and it goes completely.
+func TestOneFaultDoesNotSaveAStolenSignIn(t *testing.T) {
+	repaired := 0
+	for try := 2; ; try++ {
+		site := newSignIns(t)
+		w := site.world(t)
+		used := w.SignIn("ann")
+		_, err := w.Renew(t.Context(), used.Renewal)
+		w.OK(err)
+		disk, before := site.s.w, dump(t, site.s.w)
+		step, count := try/2, 0
+		site.s.w = flaky{Conn: disk, at: step, count: &count, gone: try%2 == 1}
+		_, err = w.Renew(t.Context(), used.Renewal)
+		site.s.w = disk
+		left := len(site.list("SELECT id FROM family")) + len(site.list("SELECT family FROM credential"))
+		switch {
+		case people.ReasonOf(err) == people.Reused && left == 0:
+			if count < step {
+				if step < 8 || repaired < 2 {
+					t.Errorf("%d steps, and %d faults were repaired", step-1, repaired)
+				}
+				return
+			}
+			repaired++
+		case !errors.Is(err, errFault) || dump(t, disk) != before || repaired > 0:
+			t.Fatalf("step %d: %v, and %d rows are left", step, err, left)
+		}
+	}
+}
+
+// dead is a disk that takes nothing.
+type dead struct{ sqlitefile.Conn }
+
+func (dead) Tx(func(sqlitefile.Conn) error) error { return errDisk }
+
+var errDisk = errors.New("the disk takes nothing")
+
+// lost is a disk that lets every statement run and then reports that nothing was kept.
+type lost struct{ sqlitefile.Conn }
+
+func (l lost) Tx(fn func(sqlitefile.Conn) error) error {
+	return l.Conn.Tx(func(c sqlitefile.Conn) error { return errors.Join(fn(c), errDisk) })
+}
+
+// The disk fails while a used token comes again, and works later. Of two sign-ins of the
+// same person only the stolen one ends, and it stays ended after a restart.
+func TestAStolenSignInEndsWhenTheDiskWorksAgain(t *testing.T) {
+	for name, again := range map[string]func(*peopletest.World){
+		"the server goes on": func(w *peopletest.World) { w.Clock.Add(time.Minute) },
+		"the server stops":   func(w *peopletest.World) { w.OK(w.Close()) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			site := newSignIns(t)
+			w := site.world(t)
+			used, second := w.SignIn("ann"), w.SignIn("ann")
+			next, err := w.Renew(t.Context(), used.Renewal)
+			w.OK(err)
+			disk := site.s.w
+			site.s.w = lost{disk}
+			if _, err := w.Renew(t.Context(), used.Renewal); !errors.Is(err, errDisk) {
+				t.Errorf("the used token: %v", err)
+			}
+			site.s.w = dead{disk}
+			w.Clock.Add(3 * time.Second)
+			check := func(when string, families int) {
+				t.Helper()
+				if _, err := w.Authenticate(t.Context(), next.Access); people.ReasonOf(err) != people.NoToken {
+					t.Errorf("%s, the stolen sign-in: %v", when, err)
+				}
+				if _, err := w.Authenticate(t.Context(), second.Access); err != nil {
+					t.Errorf("%s, the other one: %v", when, err)
+				}
+				if got := site.list("SELECT id FROM family"); len(got) != families {
+					t.Errorf("%s, %d sign-ins are stored", when, len(got))
+				}
+			}
+			check("while the disk fails", 2)
+			site.s.w = disk
+			again(w)
+			check("when the disk works", 1)
+			w.Restart(site.reopen())
+			check("after a restart", 1)
+		})
+	}
+}
+
+// meanwhile runs something before a write is stored, and something else between the moment
+// from which a read sees the store and the read itself.
+type meanwhile struct {
+	*signIns
+	written, read func()
+}
+
+func (m *meanwhile) Write(ctx context.Context, fn func(context.Context, people.Tx) error) error {
+	return m.signIns.Write(ctx, func(ctx context.Context, tx people.Tx) error { defer m.written(); return fn(ctx, tx) })
+}
+
+func (m *meanwhile) Read(ctx context.Context, fn func(context.Context, people.View) error) error {
+	return m.signIns.Read(ctx, func(ctx context.Context, v people.View) error {
+		if _, err := v.Installation(); err != nil { // From here on it sees no later write.
+			return err
+		}
+		m.read()
+		return fn(ctx, v)
+	})
+}
+
+// An answer begins after the open ones were cut, and it still sees the stolen sign-in in
+// the store when that has ended already.
+func TestAnAnswerThatBeganDuringATheftIsCutToo(t *testing.T) {
+	site := newSignIns(t)
+	w := site.world(t)
+	used := w.SignIn("ann")
+	next, err := w.Renew(t.Context(), used.Renewal)
+	w.OK(err)
+	who, nothing := w.Who(next), func() {}
+	store := &meanwhile{signIns: site, written: nothing, read: nothing}
+	on := w.Fixture
+	on.Store = store
+	w.Restart(on)
+	reads, ended, over := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	store.read = func() { close(reads); <-ended }
+	store.written = func() {
+		go func() {
+			defer close(over)
+			answer, err := w.Service.Follow(t.Context(), who)
+			if err != nil {
+				return // Refused is as good.
+			}
+			defer answer.Close()
+			if answer.Context.Err() == nil {
+				t.Error("the answer goes on")
+			}
+		}()
+		<-reads
+	}
+	_, err = w.Renew(t.Context(), used.Renewal)
+	w.Refused(err, people.Reused)
+	close(ended)
+	<-over
 }
 
 // killer stops the whole process at a step.
