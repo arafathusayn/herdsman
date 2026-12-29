@@ -60,10 +60,10 @@ admins may do all of this, and an admin of the project may add and remove.
   make-admin     makes a member an admin of this project, and of no other
   dismiss-admin  takes that away. They stay a member
 
-A person must have signed in to the Cloud once before you can add them. Name
-them by the email or by the id; id:<id> always means that id. An admin of a
-project may not see people outside it; then add takes only the id, which an
-admin of the Cloud can give you.
+The Cloud has to know a person before you can add them, from a sign-in or a
+usage report. Name them by the email or by the id; id:<id> always means that
+id. An admin of a project may not see people outside it; then add takes only
+the id, which an admin of the Cloud can give you.
 ` + cloudProjectsOptions
 
 const cloudRepositoriesHelp = `usage: herdsman cloud repositories [--project <name|id>] [--json]
@@ -385,7 +385,7 @@ func addMember(ctx context.Context, d projectDesk, words []string) (projectOrder
 			return projectOrder{}, err
 		}
 	case id == "":
-		return projectOrder{}, fmt.Errorf("nobody whom you may see at the Cloud is called %s, so nothing was done. They have to sign in once. If they did, an admin of the Cloud can give you their id, and you can add them by that", printable(words[0]))
+		return projectOrder{}, fmt.Errorf("nobody whom you may see at the Cloud is called %s, so nothing was done. The Cloud knows a person from their first sign-in or their first usage report. If it knows them and you cannot see them, an admin of the Cloud can give you their id, and you can add them by that", printable(words[0]))
 	default:
 		person = &cloudv1beta1.Person{Id: id} // An admin of a project may add whom they do not see.
 	}

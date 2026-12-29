@@ -144,9 +144,50 @@ func (d *Desk[V]) decide(v V, who people.Subject, n *notes, fn func(Request[V]) 
 	if err != nil {
 		return err
 	}
-	return d.within(v, access.Session{Person: who.Person(), SignedIn: session.SignedIn.UnixMilli(), Channel: channelOf(session)}, n, func(g *access.Guard) error {
+	return d.within(v, asking(who, session), n, func(g *access.Guard) error {
 		return fn(Request[V]{Guard: g, View: v, Session: session, policy: d.policy, notes: n})
 	})
+}
+
+// asking is the sign-in as the rights know it.
+func asking(who people.Subject, s people.Session) access.Session {
+	return access.Session{Person: who.Person(), SignedIn: s.SignedIn.UnixMilli(), Channel: channelOf(s)}
+}
+
+// Ask is one change that somebody could make to one thing.
+type Ask[V View] struct {
+	Action access.Action
+	About  func(V) (access.Resource, error)
+}
+
+// Would says for each of these whether the rights would let the caller make it now. It is for
+// a page that shows only what its reader can do. It decides nothing: the change is asked for
+// anew when it comes. So nothing of it is in the audit, where it would look like something that
+// somebody tried. Ask only about what the caller can read already.
+func (d *Desk[V]) Would(ctx context.Context, who people.Subject, asks []Ask[V]) ([]bool, error) {
+	var out []bool
+	err := d.store.Read(ctx, func(v V) error {
+		out = make([]bool, len(asks)) // The transaction can be run again.
+		session, err := d.signIns.Session(v, who)
+		if err != nil {
+			return err
+		}
+		return d.within(v, asking(who, session), new(notes), func(g *access.Guard) error { // Nobody keeps these notes.
+			for i, ask := range asks {
+				thing, err := ask.About(v)
+				if err != nil {
+					return err
+				}
+				_, no := g.Permit(ask.Action, thing)
+				out[i] = no == nil
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // within runs fn with a guard of the rights, which does not outlive it.

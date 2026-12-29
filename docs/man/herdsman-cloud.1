@@ -63,10 +63,10 @@ admins may do all of this, and an admin of the project may add and remove.
   make-admin     makes a member an admin of this project, and of no other
   dismiss-admin  takes that away. They stay a member
 
-A person must have signed in to the Cloud once before you can add them. Name
-them by the email or by the id; id:<id> always means that id. An admin of a
-project may not see people outside it; then add takes only the id, which an
-admin of the Cloud can give you.
+The Cloud has to know a person before you can add them, from a sign-in or a
+usage report. Name them by the email or by the id; id:<id> always means that
+id. An admin of a project may not see people outside it; then add takes only
+the id, which an admin of the Cloud can give you.
 
   --operation <order>
       sends an earlier order again. The Cloud does an order once, however often
@@ -102,9 +102,11 @@ for its admins.
   end-access     ends every sign-in that the person has now, on all computers.
                  They are not locked out: they can sign in again at once
   remove         ends every sign-in too, and the person cannot sign in again
-                 until take-back. Their name and records stay
-  take-back      lets a removed person sign in again. It brings back nothing
-                 that was purged
+                 until take-back. They are taken out of all projects and lose
+                 every admin role for good. Their name and records stay
+  take-back      lets a removed person sign in again. Their projects and admin
+                 roles have to be given again, and nothing comes back that was
+                 purged
   purge          deletes the usage, the keys, the email and the texts of a
                  person who was removed. Nobody can bring them back. Older
                  backups have them until somebody deletes those
@@ -377,10 +379,10 @@ admins may do all of this, and an admin of the project may add and remove.
   make-admin     makes a member an admin of this project, and of no other
   dismiss-admin  takes that away. They stay a member
 
-A person must have signed in to the Cloud once before you can add them. Name
-them by the email or by the id; id:<id> always means that id. An admin of a
-project may not see people outside it; then add takes only the id, which an
-admin of the Cloud can give you.
+The Cloud has to know a person before you can add them, from a sign-in or a
+usage report. Name them by the email or by the id; id:<id> always means that
+id. An admin of a project may not see people outside it; then add takes only
+the id, which an admin of the Cloud can give you.
 
   --operation <order>
       sends an earlier order again. The Cloud does an order once, however often
@@ -441,9 +443,11 @@ for its admins.
   end-access     ends every sign-in that the person has now, on all computers.
                  They are not locked out: they can sign in again at once
   remove         ends every sign-in too, and the person cannot sign in again
-                 until take-back. Their name and records stay
-  take-back      lets a removed person sign in again. It brings back nothing
-                 that was purged
+                 until take-back. They are taken out of all projects and lose
+                 every admin role for good. Their name and records stay
+  take-back      lets a removed person sign in again. Their projects and admin
+                 roles have to be given again, and nothing comes back that was
+                 purged
   purge          deletes the usage, the keys, the email and the texts of a
                  person who was removed. Nobody can bring them back. Older
                  backups have them until somebody deletes those

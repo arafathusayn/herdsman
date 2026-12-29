@@ -1,0 +1,151 @@
+{{define "top"}}</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header>
+<nav aria-label="Pages">
+<a class="home" href="/"{{if eq . "home"}} aria-current="page"{{end}}>Herdsman Cloud</a>
+<a href="/people"{{if eq . "people"}} aria-current="true"{{end}}>People</a>
+<a href="/projects"{{if eq . "projects"}} aria-current="true"{{end}}>Projects</a>
+<a href="/usage"{{if eq . "usage"}} aria-current="true"{{end}}>Usage</a>
+</nav>
+<form method="post" action="/sign-out"><button class="quiet">Sign out</button></form>
+</header>
+<main id="main">
+{{end}}
+
+{{define "end"}}</main>
+</body>
+</html>
+{{end}}
+
+{{define "me"}}{{template "head"}}<title>Herdsman Cloud</title>
+{{template "top" "home"}}<h1>You are signed in</h1>
+<p>As <strong>{{.Email}}</strong>, until {{.Ends}}.{{if .Admin}} You are an admin of this Cloud.{{end}}</p>
+<ul class="rows">
+<li><a href="/people">People</a><span class="note">{{if .Admin}}Everybody in this Cloud, and who may do what{{else}}You, and the people of your projects{{end}}</span></li>
+<li><a href="/projects">Projects</a><span class="note">Members and repositories</span></li>
+<li><a href="/usage">Usage</a><span class="note">How much the AI tools were used</span></li>
+</ul>
+{{template "end"}}{{end}}
+
+{{define "people"}}{{template "head"}}<title>People - Herdsman Cloud</title>
+{{template "top" "people"}}<h1>People</h1>
+{{if .People}}<ul class="rows">
+{{range .People}}<li><a href="{{.Href}}">{{.Name}}</a><span class="tags">{{template "person-tags" .}}</span>{{if .Email}}<code class="note">{{.ID}}</code>{{end}}</li>
+{{end}}</ul>
+{{else}}<p class="empty">There is nobody else whom you may see. You see the people of your projects.</p>
+{{end}}{{if or .Later .Next}}<nav class="pages" aria-label="More people">{{if .Later}}<a href="/people">First page</a>{{end}}{{if .Next}}<a href="{{.Next}}">Next page</a>{{end}}</nav>
+{{end}}{{template "end"}}{{end}}
+
+{{define "person-tags"}}{{if .You}}<span class="tag">You</span>{{end}}{{if .Admin}}<span class="tag">Admin of the Cloud</span>{{end}}{{if .Removed}}<span class="tag bad">Removed</span>{{end}}{{end}}
+
+{{define "offers"}}{{range .}}<li><a{{if .Danger}} class="danger"{{end}} href="{{.Href}}">{{.Title}}</a><span class="note">{{.Text}}</span></li>
+{{end}}{{end}}
+
+{{define "person"}}{{template "head"}}<title>Person - Herdsman Cloud</title>
+{{template "top" "people"}}<p class="up"><a href="/people">All people</a></p>
+<h1>{{.Name}}</h1>
+<p class="tags">{{template "person-tags" .}}</p>
+<dl>
+<dt>Id</dt><dd><code>{{.ID}}</code></dd>
+<dt>State</dt><dd>{{if .Removed}}Removed. They cannot sign in.{{else}}May sign in.{{end}}</dd>
+{{if .Known}}<dt>Admin of the Cloud</dt><dd>{{if .Admin}}Yes{{else}}No{{end}}</dd>
+<dt>Usage</dt><dd><a href="{{.Usage}}">What their computers reported</a></dd>
+{{end}}</dl>
+{{if .Offers}}<h2>What you can do</h2>
+<ul class="rows">
+{{template "offers" .Offers}}</ul>
+<p class="note">The Cloud always keeps at least one admin.{{if .Removed}} To delete what is known of a removed person, use <code>herdsman cloud people purge</code>.{{end}}</p>
+{{end}}{{template "end"}}{{end}}
+
+{{define "confirm"}}{{template "head"}}<title>{{.Title}}? - Herdsman Cloud</title>
+{{template "top" .At}}<h1>{{.Title}}?</h1>
+<p class="thing"><strong>{{.Thing}}</strong>{{if .ID}} <code class="note">{{.ID}}</code>{{end}}</p>
+{{range .Text}}<p>{{.}}</p>
+{{end}}<form method="post" action="{{.Action}}">
+<input type="hidden" name="operation" value="{{.Operation}}">
+{{range .Fields}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">
+{{end}}<p class="buttons"><button{{if .Danger}} class="danger"{{end}}>{{.Button}}</button> <a href="{{.Back.Href}}">{{.Back.Text}}</a></p>
+</form>
+{{template "end"}}{{end}}
+
+{{define "notice"}}{{template "head"}}<title>{{.Title}} - Herdsman Cloud</title>
+{{template "top" .At}}<h1>{{.Title}}</h1>
+{{range .Text}}<p>{{.}}</p>
+{{end}}<p><a href="{{.Back.Href}}">{{.Back.Text}}</a></p>
+{{template "end"}}{{end}}
+
+{{define "projects"}}{{template "head"}}<title>Projects - Herdsman Cloud</title>
+{{template "top" "projects"}}<h1>Projects</h1>
+{{if .Projects}}<ul class="rows">
+{{range .Projects}}<li><a href="{{.Href}}">{{.Name}}</a><span class="tags">{{template "role" .Role}}</span></li>
+{{end}}</ul>
+{{else}}<p class="empty">{{if .Create}}There is no project yet. Make the first one here.{{else}}You are in no project yet. An admin of a project can add you to it.{{end}}</p>
+{{end}}{{if or .Later .Next}}<nav class="pages" aria-label="More projects">{{if .Later}}<a href="/projects">First page</a>{{end}}{{if .Next}}<a href="{{.Next}}">Next page</a>{{end}}</nav>
+{{end}}{{if .Create}}<h2>New project</h2>
+<form method="post" action="/projects/create">
+<input type="hidden" name="operation" value="{{.Operation}}">
+<label for="name">Name</label>
+<input id="name" name="name" required maxlength="200" autocomplete="off">
+<button>Make the project</button>
+</form>
+{{end}}{{template "end"}}{{end}}
+
+{{define "role"}}{{if eq . "admin"}}<span class="tag">You are its admin</span>{{else if eq . "member"}}<span class="tag">You are a member</span>{{end}}{{end}}
+
+{{define "project"}}{{template "head"}}<title>Project - Herdsman Cloud</title>
+{{template "top" "projects"}}<p class="up"><a href="/projects">All projects</a></p>
+<h1>{{.Name}}</h1>
+<p class="tags">{{template "role" .Role}}</p>
+<dl>
+<dt>Id</dt><dd><code>{{.ID}}</code></dd>
+<dt>Usage</dt><dd><a href="{{.Usage}}">Work in this project</a></dd>
+</dl>
+<h2 id="members">Members</h2>
+{{if .Members}}<ul class="rows">
+{{range .Members}}<li>{{if .Href}}<a href="{{.Href}}">{{.Name}}</a>{{else}}<span class="name">{{.Name}}</span>{{end}}<span class="tags">{{if .You}}<span class="tag">You</span>{{end}}{{if .Admin}}<span class="tag">Admin of the project</span>{{end}}</span>{{if .Email}}<code class="note">{{.ID}}</code>{{end}}</li>
+{{end}}</ul>
+{{else}}<p class="empty">Nobody is in this project{{if .LaterPeople}} after this page{{else}} yet{{end}}.</p>
+{{end}}{{if or .LaterPeople .NextPeople}}<nav class="pages" aria-label="More members">{{if .LaterPeople}}<a href="{{.Href}}">First page</a>{{end}}{{if .NextPeople}}<a href="{{.NextPeople}}#members">Next page</a>{{end}}</nav>
+{{end}}{{if .AddMember}}<form method="post" action="/projects/members/add">
+<input type="hidden" name="operation" value="{{.MemberOrder}}">
+<input type="hidden" name="project" value="{{.ID}}">
+<label for="person">Add a person</label>
+<p class="note" id="person-note">Their email or their id. The Cloud knows them from a sign-in or a usage report. By email you find only people whom you may see.</p>
+<input id="person" name="person" required maxlength="320" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="person-note">
+<button>Add as a member</button>
+</form>
+{{end}}<h2 id="repositories">Repositories</h2>
+{{if .Repositories}}<ul class="rows">
+{{range .Repositories}}<li><span class="name">{{.Address}}</span>{{if .Remove}}<a class="danger" href="{{.Remove}}" aria-label="Take {{.Address}} out of the project">Take out</a>{{end}}</li>
+{{end}}</ul>
+{{else}}<p class="empty">No repository is in this project{{if .LaterRepositories}} after this page{{else}} yet{{end}}.</p>
+{{end}}{{if or .LaterRepositories .NextRepositories}}<nav class="pages" aria-label="More repositories">{{if .LaterRepositories}}<a href="{{.Href}}">First page</a>{{end}}{{if .NextRepositories}}<a href="{{.NextRepositories}}#repositories">Next page</a>{{end}}</nav>
+{{end}}{{if .AddRepository}}<form method="post" action="/projects/repositories/add">
+<input type="hidden" name="operation" value="{{.RepositoryOrder}}">
+<input type="hidden" name="project" value="{{.ID}}">
+<label for="address">Add a repository</label>
+<p class="note" id="address-note">The address that Git has for it, such as https://host/team/name.</p>
+<input id="address" name="address" required maxlength="2000" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="address-note">
+<button>Add the repository</button>
+</form>
+{{end}}{{if .Rename}}<h2>Name</h2>
+<form method="post" action="/projects/rename">
+<input type="hidden" name="operation" value="{{.RenameOrder}}">
+<input type="hidden" name="project" value="{{.ID}}">
+<label for="name">Name of the project</label>
+<input id="name" name="name" value="{{.Name}}" required maxlength="200" autocomplete="off">
+<button>Change the name</button>
+</form>
+{{end}}{{template "end"}}{{end}}
+
+{{define "member"}}{{template "head"}}<title>Member - Herdsman Cloud</title>
+{{template "top" "projects"}}<p class="up"><a href="{{.Project.Href}}">{{.Project.Name}}</a></p>
+<h1>{{.Name}}</h1>
+<p>{{if .Admin}}An admin{{else}}A member{{end}} of the project {{.Project.Name}}.</p>
+<dl><dt>Id</dt><dd><code>{{.ID}}</code></dd></dl>
+{{if .Offers}}<h2>What you can do</h2>
+<ul class="rows">
+{{template "offers" .Offers}}</ul>
+{{else if .Admin}}<p class="empty">Only an admin of the Cloud can change the admins of a project.</p>
+{{end}}{{template "end"}}{{end}}

@@ -146,7 +146,8 @@ func TestPeopleSignInToTheRealProgramWithABrowser(t *testing.T) {
 	}
 
 	w := &browserWindow{t: t, google: g, address: address, cookies: map[string]string{}}
-	pages := []string{"GET /", "GET /sign-in", "POST /sign-in", "GET /sign-in/callback", "POST /sign-out", "GET /signed-out", "GET /style.css"}
+	pages := []string{"GET /", "GET /sign-in", "POST /sign-in", "GET /sign-in/callback", "POST /sign-out", "GET /signed-out", "GET /style.css",
+		"GET /people", "POST /people/remove", "GET /projects", "POST /projects/create", "GET /usage", "GET /usage/people"}
 	run := serve()
 	for _, page := range pages {
 		method, path, _ := strings.Cut(page, " ")

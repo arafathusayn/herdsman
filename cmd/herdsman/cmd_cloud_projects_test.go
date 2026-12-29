@@ -175,7 +175,7 @@ func TestCloudProjectOrdersThatCannotBe(t *testing.T) {
 		{[]string{"projects", "create", "The API"}, []string{"another project has this name. You may not be able to see it"}},
 		{[]string{"projects", "rename", "the api", "x"}, []string{"no project that you may see at the Cloud is called the api"}},
 		{[]string{"members", "add", "ann@example.org"}, []string{"in the project already"}},
-		{[]string{"members", "add", "eve@example.org"}, []string{"nobody whom you may see", "sign in once", "you can add them by that"}},
+		{[]string{"members", "add", "eve@example.org"}, []string{"nobody whom you may see", "first sign-in or their first usage report", "you can add them by that"}},
 		{[]string{"members", "add", "twin@example.org"}, []string{"2 people are called twin@example.org", "id:person-t1 (active), id:person-t2 (removed)"}},
 		{[]string{"members", "remove", "bob@example.org"}, []string{"nobody whom you may see in the project", "herdsman cloud members --project id:project-1\n"}},
 		{[]string{"members", "make-admin", "person-unseen"}, []string{"nobody whom you may see in the project"}},
