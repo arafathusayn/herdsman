@@ -41,6 +41,8 @@ type google struct {
 	renews  int
 	grants  []Grant // those that it was asked to renew with
 	made    []string
+	given   []string // the secrets that it got at sign-ins
+	refuses error    // what it says to a sign-in, after the secret when it demands one
 }
 
 func (g *google) proof(nonce string, grant Grant) Proof {
@@ -68,13 +70,19 @@ func (g *google) Prove(ctx context.Context, at Provider, nonce string, with Dial
 		if err != nil {
 			return Proof{}, err
 		}
+		g.mu.Lock()
+		g.given = append(g.given, secret)
+		g.mu.Unlock()
 		if secret != wants {
-			return Proof{}, errors.New("the provider refused the secret")
+			return Proof{}, ErrClientRefused
 		}
 		grant.ClientSecret = secret
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.refuses != nil {
+		return Proof{}, g.refuses
+	}
 	return g.proof(nonce, grant), nil
 }
 
@@ -1141,7 +1149,7 @@ func TestASignOutMissesNoSignInThatBegins(t *testing.T) {
 		}
 		var both sync.WaitGroup
 		both.Go(func() {
-			_, _ = w.start(lg, Provider{Issuer: issuer, ClientID: "client", Domain: "example.org"}, "challenge", asked)
+			_, _ = w.start(lg, Provider{Issuer: issuer, ClientID: "client", Domain: "example.org"}, "challenge", "", asked)
 		})
 		both.Go(func() { runtime.Gosched(); _, _ = w.Logout(t.Context()) })
 		both.Wait()
@@ -1585,7 +1593,7 @@ func TestWhatIsKnownDoesNotWait(t *testing.T) {
 
 func TestSecretsAreNotPrinted(t *testing.T) {
 	grant := Grant{Renewal: "PLANTED", Nonce: "PLANTED", ClientSecret: "PLANTED"}
-	for _, value := range []any{grant, &grant, Proof{IDToken: "PLANTED", Grant: grant}, account{grant: grant}} {
+	for _, value := range []any{grant, &grant, Proof{IDToken: "PLANTED", Grant: grant}, account{grant: grant}, &attempt{challenge: "PLANTED", clouds: "PLANTED"}} {
 		for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q"} {
 			if text := fmt.Sprintf(verb, value); strings.Contains(text, "PLANTED") {
 				t.Errorf("%s of %T is %s", verb, value, text)

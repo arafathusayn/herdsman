@@ -34,7 +34,8 @@ export interface SignInSettings {
   issuer?: string;
   /**
    * The client for programs on a computer. If the provider demands a secret with it,
-   * the person gets that from an admin; it is never in an answer.
+   * SessionService.BeginSignIn gives that to whoever asks, when the server has it.
+   * Otherwise the person gets it from an admin. It is never in this answer.
    */
   clientId?: string;
   /**

@@ -12,10 +12,12 @@ It is a beta and can change between minor releases. herdsman works without it: n
 | It keeps | It never gets |
 | --- | --- |
 | Each person's email address and their id at Google | Passwords |
-| Who is signed in on which computer or in a browser, without the tokens themselves | The secret of the client for the terminals |
+| Who is signed in on which computer or in a browser, without the tokens themselves | What a computer needs to ask Google again. That stays in its keychain |
 | Who is an admin, who is in which project, and which repositories belong to it | Code, prompts and names of files |
 | Usage reports: days, limits and numbers of tokens | A password or a token in the address of a repository |
 | A record of who changed what | |
+
+The secrets of your clients at Google are in none of this, and in no backup. The server reads each from a file of yours at its start, and only when you name that file. **The secret of the client for the terminals is then public to everybody who can reach the server;** see [step 4](#4-let-people-sign-in-with-the-address-alone). The secret of the client for browsers never leaves the server.
 
 A usage report comes with a token from Google that says who sends it. The server checks it and does not keep it. The operator of the server and the admins of the Cloud can see the usage of everybody. Tell people so before you start.
 
@@ -36,7 +38,7 @@ The client is how Google knows your Cloud. The names in Google's console can dif
 3. Under Clients, make a new client. As the application type choose **Desktop app**.
 4. Copy the client ID. It ends with `.apps.googleusercontent.com`. Download the client's file too, because it has the secret.
 
-**Do not give the secret to the server.** `herdsman cloud init` asks only for the client ID, and refuses a secret in its place. The secret is for the people who sign in: Google can ask their computers for it. Give them the file in the way in which your organisation gives out passwords, and not in a chat or a ticket.
+**Use this client for Herdsman Cloud only,** and leave the audience at Internal. `herdsman cloud init` asks only for the client ID, and refuses a secret in its place. The secret is for the computers of the people who sign in: Google can ask them for it. [Step 4](#4-let-people-sign-in-with-the-address-alone) says how they get it.
 
 ### 2. Make the receipt key
 
@@ -67,17 +69,43 @@ herdsman cloud init --folder cloud --receipt-key-file cloud-key/receipt.key \
 
 At a terminal, `init` asks for what you leave out. If it was stopped, run the same command again.
 
-### 4. Start the server
+### 4. Let people sign in with the address alone
+
+Google can want the client's secret from each computer. Decide how people get it:
+
+| | The server gives it (`--terminal-client-file`) | You give out the file |
+| --- | --- | --- |
+| What a person types | `herdsman cloud login --url <url>` | the same with `--client-file <path>`, or the secret when they are asked |
+| Who can get the secret | **everybody who can reach the server, without a sign-in** | whoever has the file |
+
+**What the first way risks.** The secret alone lets nobody in. But with it a fake program can show people the real Google page of your organisation. Somebody who is tricked into signing in there may let the attacker into the Cloud as themselves, with all that they may do. Before, an attacker needed the client's file for that. So:
+
+- Keep the audience at **Internal**, and use this Desktop client for Herdsman Cloud only.
+- Tell people: **sign in at Google only when you started it yourself, with the address of your own Cloud.**
+- If that risk is too high for you, leave the option off. Give out the file privately, in the way in which your organisation gives out passwords, and not in a chat or a ticket.
+
+For the first way, put the client's file from step 1 on the server, outside the folder of the installation, and close it to others:
 
 ```sh
-herdsman cloud serve --folder cloud --receipt-key-file cloud-key/receipt.key
+chmod 600 terminal-client.json
 ```
+
+The server takes only the file of the client that you named at `init`, of the type Desktop app. It refuses the file of a web client.
+
+### 5. Start the server
+
+```sh
+herdsman cloud serve --folder cloud --receipt-key-file cloud-key/receipt.key \
+  --terminal-client-file terminal-client.json
+```
+
+Leave the last option out here and in every example below if you give out the file yourself.
 
 It listens on `127.0.0.1:7881`; `--listen` changes that. It runs until you stop it with Ctrl-C or SIGTERM. herdsman installs no service for it, so let the system start it, and start it again when it ends with an error. The server ends by itself when the clock of the computer was wrong for about five minutes. Run one server for one folder.
 
 `/healthz` answers when the process runs, and `/readyz` when it can work. The log goes to stderr. It has no tokens and no email addresses.
 
-### 5. Put HTTPS in front of it
+### 6. Put HTTPS in front of it
 
 The server speaks plain HTTP, so a proxy has to take the HTTPS connections. Any proxy will do that can:
 
@@ -91,12 +119,13 @@ When the proxy runs on another computer, the server has to listen on an address 
 
 ```sh
 herdsman cloud serve --folder cloud --receipt-key-file cloud-key/receipt.key \
+  --terminal-client-file terminal-client.json \
   --listen 192.0.2.10:7881 --behind-proxy
 ```
 
 Use it only when nothing but the proxy can reach that address. Between the two, tokens travel without encryption.
 
-### 6. Sign in as the first admin
+### 7. Sign in as the first admin
 
 ```sh
 herdsman cloud login --url https://cloud.example.com
@@ -105,7 +134,7 @@ herdsman cloud people
 
 The list shows you with `yes` under ADMIN. Make a second person an admin soon. The last admin cannot be removed, and nobody can stand in when that person is away.
 
-### 7. Let people sign in with a browser
+### 8. Let people sign in with a browser
 
 This is off, and you can leave it out. With it, people can do this in a browser:
 
@@ -121,23 +150,38 @@ The rights are the same as those of the commands, and a page offers only what it
 
    ```sh
    herdsman cloud serve --folder cloud --receipt-key-file cloud-key/receipt.key \
-     --web-client-file web-client.json
+     --terminal-client-file terminal-client.json --web-client-file web-client.json
    ```
 
 People then open `https://cloud.example.com/sign-in`. A session lasts at most 8 hours. It ends earlier when the person signs out, and at once with `end-access` or `remove`. Signing out there does not sign anybody out at Google.
 
 The proxy has to pass on `Origin`, `Cookie` and `Set-Cookie` as they are. Keep cookies and the query of `/sign-in/callback` out of its log. To switch it off again, start the server without the option. Sessions then open no page, and they still end by themselves.
 
+### Replace the secret of the client for the terminals
+
+Do this when the client was used for something else too, or when you want the secret of before to end.
+
+1. Make a new secret for the client in Google's console, and download its file.
+2. Put that in the place of the old file, run `chmod 600` on it, and start the server again. It reads the file only at its start.
+3. Take the old secret away in Google's console.
+4. **People sign in again.** Each computer keeps the secret that it signed in with. When Google does not take that any more, the sign-in ends after 24 hours at the latest. `herdsman cloud login --url` then uses the new one.
+
+When the option is on, the new secret is as public as the old one. To end that, start the server without the option before you make a new secret.
+
 ## Sign in
 
-Ask whoever runs your Cloud for its address, and for the client's file from Google.
+Ask whoever runs your Cloud for its address.
 
 ```sh
-herdsman cloud login --url https://cloud.example.com --client-file client.json
+herdsman cloud login --url https://cloud.example.com
 herdsman cloud whoami
 ```
 
-Your browser opens at Google. Sign in there with your work account. Without `--client-file` you are asked for the client's secret if Google wants it. A computer is signed in to one Cloud, as one person.
+Your browser opens at Google. Sign in there with your work account. A computer is signed in to one Cloud, as one person.
+
+**Sign in at Google only when you started it yourself, with the address of your own Cloud.** A fake program can show you the same page of Google. If you sign in there, somebody else may get into the Cloud as you. If that happened, tell an admin at once, who can [end your access](#when-somebody-should-not-get-in).
+
+If you are asked for the client's secret, your Cloud does not give it. Ask whoever runs it for the client's file, and add `--client-file client.json`. A file wins over what the Cloud gives.
 
 herdsman keeps the sign-in in the keychain of your system, and no command shows it. `herdsman cloud logout` deletes it. The sign-in for usage reports is another one, and stays; see [`herdsman auth`](commands/auth.md).
 
@@ -262,11 +306,11 @@ This is a beta and off until you switch it on. An AI tool that speaks MCP, the M
 
 ### Switch it on
 
-Set up [the sign-in with a browser](#7-let-people-sign-in-with-a-browser) first, because a person lets a tool in there. Then start the server with `--mcp` too:
+Set up [the sign-in with a browser](#8-let-people-sign-in-with-a-browser) first, because a person lets a tool in there. Then start the server with `--mcp` too:
 
 ```sh
 herdsman cloud serve --folder cloud --receipt-key-file cloud-key/receipt.key \
-  --web-client-file web-client.json --mcp --behind-proxy
+  --terminal-client-file terminal-client.json --web-client-file web-client.json --mcp --behind-proxy
 ```
 
 The proxy has to pass on `Authorization`, `Origin`, `WWW-Authenticate` and the headers that start with `Mcp-` as they are. Keep the query of `/oauth/authorize` out of its log.
@@ -366,7 +410,7 @@ herdsman cloud backup --folder cloud --backup-key-file cloud-key/backup.key \
      --admin ada@example.com --backup-key-file cloud-key/backup.key --receipt-key-file cloud-key/receipt.key
    ```
 
-4. **Name the new folder in both places:** in the service that runs `herdsman cloud serve`, and in the job that runs `herdsman cloud backup`. Each needs `--folder cloud-new` now, and keeps its other options. A job with the old folder would go on without an error and save nothing that is new.
+4. **Name the new folder in both places:** in the service that runs `herdsman cloud serve`, and in the job that runs `herdsman cloud backup`. Each needs `--folder cloud-new` now, and keeps its other options. `--terminal-client-file` is one of them: a backup does not have the client's secret. A job with the old folder would go on without an error and save nothing that is new.
 5. Start the server. **It has to say `IT IS CLOSED after a restore`.** If it does not, it runs on another folder: stop it. While the Cloud is closed, only this admin can sign in, at a terminal or with a browser. Everybody else is refused, and the computers keep their usage reports and send them later. A computer keeps at most 10,000 for each address, so do not leave the Cloud closed for days.
 6. **Repeat what was changed after the backup.** The restore prints from when on. Write that date down, with what is still to do: a backup that is made while the Cloud is closed has a later date and misses the same. **Whoever was removed later is back,** and can sign in as soon as the Cloud is open. Whoever was purged later is back with their email and usage. Roles are as they were, and AI tools that were removed later are registered again. herdsman cannot see whether there was such a change, so the admin looks through `herdsman cloud people`, `herdsman cloud ai-tools` and each project.
 7. Stop the server, open the Cloud, and start the server again. Then everybody can sign in, and has to do so again:
@@ -390,6 +434,8 @@ Do only step 3, with another new folder. When the command says that the installa
 | `nobody is signed in to a Cloud, or the sign-in has ended` | Sign in with `herdsman cloud login --url` and the address of your Cloud. |
 | `the address of a Cloud is https://host, with a port if it needs one and nothing after it` | Leave out the path. `http://` works only on the same computer. |
 | `somebody else is signed in to … on this computer` | `herdsman cloud logout`, then sign in. |
+| `the Cloud's admin has to look at the client's file on the server` | Tell whoever runs your Cloud. You cannot repair this. With the right file from them, `--client-file` works meanwhile. |
+| `the provider did not take the client or its secret` | The secret that you gave is wrong or was replaced. Leave out `--client-file`, or ask for a new file. |
 | `there is no connection to the Cloud`, or `the Cloud could not be asked, or something else answered in its place` | Look whether the address is right, the server runs and the proxy reaches it. |
 | `there is no safe connection to the Cloud: its certificate is not good` | The proxy needs a certificate for this name that your computer trusts. |
 | `the Cloud did not take the provider's proof` | After a restore, the Cloud is closed until an admin opens it: ask whoever runs it. An admin may have removed you, or ended your access less than a minute ago: try once more after two minutes. If that is not it, look at the clocks of both computers. |
@@ -404,6 +450,9 @@ For whoever runs the server:
 | What you see | What to do |
 | --- | --- |
 | `the receipt key: the file has to be a regular file and no link, belong to this user or to root, and be closed to everybody else` | `chmod 600` the file, and give its real path. |
+| `the file is not the JSON file that Google's console gives for a client of the type Desktop app` | `--terminal-client-file` needs the file from [step 1](#1-make-a-client-at-google), as Google gave it. |
+| `the file is of another client than the one for the terminals in the settings of the installation` | Download the file of the client whose id you gave to `init`. |
+| People are told that `the Cloud's admin has to look at the client's file on the server` | Google does not take the secret in the file of `--terminal-client-file`. Download the file again, and start the server again. |
 | `this folder has an installation of Herdsman Cloud already` | Nothing was changed. Start it with `serve`. |
 | `the sealed data was changed or cut off, or the key is another one` | Try the backup key that belongs to this file. If it is the right one, the file is damaged: take another backup. |
 | `the receipt key is not the one of this installation, or the receipts in the backup were changed` | Use the receipt key of the installation that the backup comes from. |
@@ -414,7 +463,7 @@ For whoever runs the server:
 | `no room in` a folder | The message says how many bytes are missing. For a backup, `TMPDIR` can name a folder on another disk. |
 | `the copy of the data is damaged`, from a backup | Keep the last good backup. The data of the installation itself has a fault. |
 | `the copy took too long and was given up` | The disk is slow or busy. Try again when less is going on. |
-| `the Cloud speaks plain HTTP, so it listens on a loopback address` | See [Put HTTPS in front of it](#5-put-https-in-front-of-it). |
+| `the Cloud speaks plain HTTP, so it listens on a loopback address` | See [Put HTTPS in front of it](#6-put-https-in-front-of-it). |
 | `another process uses this data folder`, or `a server or another command uses this installation; stop it first` | One server runs already. Stop it first. |
 
 ## Limits

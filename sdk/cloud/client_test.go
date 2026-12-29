@@ -49,6 +49,7 @@ type server struct {
 	calledBy   []string // the access token of each call that has one
 	calls      []string
 	advertised string
+	named      string   // the client whose secret the last sign-in asked for
 	sizes      [][2]int // the records and the bytes of each request with records
 	ended      []string // the renewal token of each sign-out
 	mu         sync.Mutex
@@ -135,8 +136,12 @@ func (s *server) Describe(context.Context, *cloudv1beta1.DescribeRequest) (*clou
 	return &cloudv1beta1.DescribeResponse{Address: s.advertised, SignIn: &cloudv1beta1.SignInSettings{Issuer: "issuer", ClientId: "client"}}, nil
 }
 
-func (s *server) BeginSignIn(context.Context, *cloudv1beta1.BeginSignInRequest) (*cloudv1beta1.BeginSignInResponse, error) {
-	return &cloudv1beta1.BeginSignInResponse{Challenge: "challenge"}, nil
+func (s *server) BeginSignIn(_ context.Context, req *cloudv1beta1.BeginSignInRequest) (*cloudv1beta1.BeginSignInResponse, error) {
+	res := &cloudv1beta1.BeginSignInResponse{Challenge: "challenge"}
+	if s.named = req.GetDesktopClientId(); s.named == "client" {
+		res.ClientSecret = "hush"
+	}
+	return res, nil
 }
 
 func (s *server) Exchange(_ context.Context, req *cloudv1beta1.ExchangeRequest) (*cloudv1beta1.ExchangeResponse, error) {
@@ -266,6 +271,48 @@ func in(t *testing.T, test func(*world)) {
 		w.calls, w.calledBy = nil, nil
 		test(w)
 	})
+}
+
+// Only a program that says so gets the secret of the client.
+func TestTheClientsSecretIsAskedForOnPurpose(t *testing.T) {
+	in(t, func(w *world) {
+		if _, challenge, err := w.client.BeginSignIn(w.Context()); err != nil || challenge != "challenge" || w.named != "" {
+			w.Errorf("%q, %v, asked for the secret of %q", challenge, err, w.named)
+		}
+		settings, begun, err := w.client.BeginSignInWithSecret(w.Context())
+		if err != nil || settings.GetClientId() != "client" || begun.GetChallenge() != "challenge" || begun.GetClientSecret() != "hush" {
+			w.Errorf("%v, %v, %v", settings, begun, err)
+		}
+		if text := fmt.Sprintf("%v %+v", begun, begun); strings.Contains(text, "hush") {
+			w.Error("the secret is printed")
+		}
+		w.advertised = "https://moved.example"
+		if _, begun, err := w.client.BeginSignInWithSecret(w.Context()); !errors.Is(err, ErrOtherAddress) || begun != nil {
+			w.Error(begun, err)
+		}
+	})
+}
+
+// herdsman 1.0.0-rc.3 does not know the question for the secret, and answers with the
+// challenge alone.
+func TestAServerThatIsOlderThanTheClientsSecret(t *testing.T) {
+	describe := cloudv1beta1.NewDiscoveryServiceHandler(&server{advertised: address})
+	client, err := New(Options{Address: address, Credentials: &chain{}, Base: tripper(func(req *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		if strings.HasSuffix(req.URL.Path, "/Describe") {
+			describe.ServeHTTP(w, req)
+		} else {
+			w.Header().Set("Content-Type", "application/proto")
+			_, _ = w.WriteString("\x0a\x09challenge")
+		}
+		return w.Result(), nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, begun, err := client.BeginSignInWithSecret(t.Context()); err != nil || begun.GetChallenge() != "challenge" || begun.GetClientSecret() != "" {
+		t.Errorf("%v, %v", begun, err)
+	}
 }
 
 func TestADayOfCalls(t *testing.T) {

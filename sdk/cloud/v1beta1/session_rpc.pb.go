@@ -22,7 +22,9 @@ const SessionServiceName = "herdsman.cloud.v1beta1.SessionService"
 // a challenge and a renewal token work once, which does the same, and the answer to a
 // repeat would have to be stored although it holds tokens.
 type SessionService interface {
-	// BeginSignIn gives a challenge for one sign-in. It ends after 5 minutes.
+	// BeginSignIn gives a challenge for one sign-in. It ends after 5 minutes. It also gives
+	// the secret of the client for programs on a computer, when it is asked for that and the
+	// server has it.
 	BeginSignIn(context.Context, *BeginSignInRequest) (*BeginSignInResponse, error)
 	// Exchange takes the provider's ID token for a session. The token must have been
 	// fetched for this challenge and this Cloud: its nonce is the SHA-256 of these three

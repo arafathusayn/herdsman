@@ -78,8 +78,11 @@ func proofOf(at cloudlink.Provider, got identity.Tokens, err error) (cloudlink.P
 	if err != nil && (strings.Contains(err.Error(), at.Domain) || strings.Contains(err.Error(), "this account cannot be used here")) {
 		err = errors.New("this account is not of the organisation that the Cloud is for")
 	}
-	if errors.Is(err, identity.ErrEnded) {
+	switch {
+	case errors.Is(err, identity.ErrEnded):
 		err = cloudlink.ErrProofEnded
+	case errors.Is(err, oidc.ErrClientRefused):
+		err = cloudlink.ErrClientRefused
 	}
 	if err != nil {
 		return cloudlink.Proof{}, err

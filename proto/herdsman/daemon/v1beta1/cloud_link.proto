@@ -51,6 +51,11 @@ message BeginLoginRequest {
   // The Cloud's address, such as https://cloud.example.com.
   string address = 1;
   // When set, the sign-in is refused unless the Cloud names this client.
+  //
+  // It also says who brings the client's secret when the provider demands one, for the whole
+  // sign-in. When set, that is the caller, who is asked with needs_client_secret, also when
+  // the Cloud could give one. When empty, the daemon uses the secret that the Cloud gives,
+  // and asks the caller only when the Cloud gives none. After a refusal it tries no other.
   string client_id = 2;
 }
 
@@ -72,7 +77,8 @@ message FinishLoginRequest {
 
 // FinishLoginResponse has one of the two.
 message FinishLoginResponse {
-  // The provider demands the client's secret. Call again with it.
+  // The provider demands the client's secret, and it is for the caller to bring it. Call
+  // again with it.
   bool needs_client_secret = 1;
   // Who is signed in now.
   CloudLink link = 2;

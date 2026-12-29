@@ -20,6 +20,12 @@ var (
 	ErrOvertaken = errors.New("this sign-in is over: it took more than five minutes, or another sign-in or a sign-out came in between")
 	// ErrProofEnded says that the provider gives no more proofs for a grant.
 	ErrProofEnded = errors.New("the provider wants the person to sign in again")
+	// ErrClientRefused says that the provider refused the client, by its id or its secret,
+	// and not the person.
+	ErrClientRefused = errors.New("the provider did not take the client or its secret")
+	// ErrCloudsSecret is ErrClientRefused when the secret was the one that the Cloud gave.
+	// The person cannot repair that.
+	ErrCloudsSecret = errors.New("the provider did not take the client's secret that this Cloud gives; the Cloud's admin has to look at the client's file on the server")
 )
 
 // Provider is the identity provider of a Cloud, with the client and the domain of an
@@ -63,7 +69,9 @@ type Dialog interface {
 
 // Prover gets proofs from the provider.
 type Prover interface {
-	// Prove waits until the person has been at the provider. The proof is for this nonce.
+	// Prove waits until the person has been at the provider. The proof is for this nonce. It
+	// returns ErrClientRefused when the provider refuses the client. It asks for the secret
+	// only when the provider demands one, and once at most.
 	Prove(ctx context.Context, at Provider, nonce string, with Dialog) (Proof, error)
 	// Renew gets a new proof and asks the person nothing. It returns ErrProofEnded when
 	// that does not work any more.

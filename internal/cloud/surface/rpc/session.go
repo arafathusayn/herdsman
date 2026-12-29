@@ -20,9 +20,9 @@ func sessions(o Options) []guard.Route {
 				SignIn: &cloudv1beta1.SignInSettings{Issuer: a.Issuer, ClientId: a.ClientID, Domain: a.Domain},
 			}, nil
 		}),
-		serve(o, service, "BeginSignIn", func(context.Context, people.Subject, *cloudv1beta1.BeginSignInRequest) (*cloudv1beta1.BeginSignInResponse, error) {
+		serve(o, service, "BeginSignIn", func(_ context.Context, _ people.Subject, req *cloudv1beta1.BeginSignInRequest) (*cloudv1beta1.BeginSignInResponse, error) {
 			challenge, err := o.SignIns.Challenge()
-			return &cloudv1beta1.BeginSignInResponse{Challenge: challenge}, err
+			return &cloudv1beta1.BeginSignInResponse{Challenge: challenge, ClientSecret: o.ClientSecret(req.GetDesktopClientId())}, err
 		}),
 		serve(o, service, "Exchange", o.exchange),
 		serve(o, service, "Renew", func(ctx context.Context, _ people.Subject, req *cloudv1beta1.RenewRequest) (*cloudv1beta1.RenewResponse, error) {

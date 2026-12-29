@@ -104,21 +104,38 @@ func (c *Client) Address() string { return c.address }
 // that it has to be made for. See Nonce. It fails with ErrOtherAddress when the Cloud goes
 // by another address, because it would refuse that token.
 func (c *Client) BeginSignIn(ctx context.Context) (settings *cloudv1beta1.SignInSettings, challenge string, err error) {
+	settings, begun, err := c.beginSignIn(ctx, false)
+	return settings, begun.GetChallenge(), err
+}
+
+// BeginSignInWithSecret is BeginSignIn for a program that signs in at the identity provider
+// itself. It also asks the Cloud for the client's secret, which is empty when the server was
+// not given it. Send that secret to the provider alone, and only when the provider demands
+// one. The answer keeps it out of what fmt, slog and encoding/json write.
+func (c *Client) BeginSignInWithSecret(ctx context.Context) (*cloudv1beta1.SignInSettings, *cloudv1beta1.BeginSignInResponse, error) {
+	return c.beginSignIn(ctx, true)
+}
+
+func (c *Client) beginSignIn(ctx context.Context, withSecret bool) (*cloudv1beta1.SignInSettings, *cloudv1beta1.BeginSignInResponse, error) {
 	about, err := c.Discovery.Describe(ctx, &cloudv1beta1.DescribeRequest{})
 	if err != nil {
-		return nil, "", err
+		return nil, nil, err
 	}
 	if about.GetSignIn().GetIssuer() == "" || about.GetSignIn().GetClientId() == "" {
-		return nil, "", errAnswer
+		return nil, nil, errAnswer
 	}
 	if about.GetAddress() != c.address {
-		return nil, "", ErrOtherAddress
+		return nil, nil, ErrOtherAddress
 	}
-	res, err := c.open.BeginSignIn(ctx, &cloudv1beta1.BeginSignInRequest{})
+	req := &cloudv1beta1.BeginSignInRequest{}
+	if withSecret {
+		req.DesktopClientId = about.GetSignIn().GetClientId()
+	}
+	res, err := c.open.BeginSignIn(ctx, req)
 	if err == nil && res.GetChallenge() == "" {
 		err = errAnswer
 	}
-	return about.GetSignIn(), res.GetChallenge(), err
+	return about.GetSignIn(), res, err
 }
 
 // Nonce is what the token of the identity provider has to have in it, so that it counts

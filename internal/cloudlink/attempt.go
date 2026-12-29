@@ -3,6 +3,9 @@ package cloudlink
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"strings"
 	"time"
 
 	"github.com/arafathusayn/herdsman/sdk/cloud"
@@ -17,15 +20,31 @@ type attempt struct {
 	login     *login
 	provider  Provider
 	challenge string
+	// clouds is the client's secret that the Cloud gave. When it is empty, the caller is
+	// asked. It never changes, so after a refusal no other secret is tried.
+	clouds string
 
 	ctx     context.Context
 	cancel  context.CancelFunc
 	address chan string
 	wants   chan struct{} // it waits for the client's secret
 	secret  chan string
-	done    chan struct{} // closed when proof and err are set
+	done    chan struct{} // closed when the rest is set
 	proof   Proof
 	err     error
+	used    bool // the provider demanded the secret, and got the one of the Cloud
+}
+
+// Format keeps the secrets out of everything that fmt writes.
+func (a *attempt) Format(w fmt.State, _ rune) { _, _ = io.WriteString(w, "an attempt") }
+
+// maxSecret is the most bytes that a client's secret can have.
+const maxSecret = 256
+
+// canBeSecret looks at what a Cloud gave, which can be nothing. A Cloud can give anything, and
+// this goes to the provider and to the keychain.
+func canBeSecret(given string) bool {
+	return len(given) <= maxSecret && !strings.ContainsFunc(given, func(r rune) bool { return r <= ' ' || r > '~' })
 }
 
 // supersede ends the sign-in that is under way, because the person asks for something else
@@ -49,9 +68,10 @@ func (l *Link) detach() (asked uint64, stop func()) {
 	return l.asked, stop
 }
 
-// start sends the person to the provider. asked is from supersede.
-func (l *Link) start(lg *login, at Provider, challenge string, asked uint64) (*attempt, error) {
-	a := &attempt{login: lg, provider: at, challenge: challenge,
+// start sends the person to the provider. clouds is the secret that the Cloud gave, or empty,
+// and asked is from supersede.
+func (l *Link) start(lg *login, at Provider, challenge, clouds string, asked uint64) (*attempt, error) {
+	a := &attempt{login: lg, provider: at, challenge: challenge, clouds: clouds,
 		address: make(chan string, 1), wants: make(chan struct{}), secret: make(chan string), done: make(chan struct{})}
 	a.ctx, a.cancel = context.WithTimeout(l.ctx, whole)
 	l.mu.Lock()
@@ -96,8 +116,12 @@ func (l *Link) drop(a *attempt) {
 // Show implements Dialog.
 func (a *attempt) Show(address string) { a.address <- address }
 
-// Secret implements Dialog.
+// Secret implements Dialog. The caller hears nothing of a secret that the Cloud gave.
 func (a *attempt) Secret(ctx context.Context) (string, error) {
+	if a.clouds != "" {
+		a.used = true
+		return a.clouds, nil
+	}
 	select {
 	case a.wants <- struct{}{}:
 	case <-ctx.Done():
@@ -115,6 +139,9 @@ func (a *attempt) Secret(ctx context.Context) (string, error) {
 func (a *attempt) failure() error {
 	if errors.Is(a.err, context.Canceled) || errors.Is(a.err, context.DeadlineExceeded) {
 		return ErrOvertaken
+	}
+	if a.used && errors.Is(a.err, ErrClientRefused) {
+		return ErrCloudsSecret
 	}
 	return a.err
 }

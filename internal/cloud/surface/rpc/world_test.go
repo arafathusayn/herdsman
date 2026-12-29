@@ -61,6 +61,7 @@ type site struct {
 	measure  figures.Measure
 	server   *httptest.Server
 	troubles []error
+	secret   string            // of the client for programs on a computer
 	ids      map[string]string // person by name
 	tokens   map[string]people.Tokens
 	orders   int
@@ -155,7 +156,13 @@ func (s *site) serve(signIns *people.Service, answers directory.Store) {
 	tools, err := clients.New(s.t.Context(), rights, s.store.Clients(), signIns)
 	noError(s.t, err)
 	routes := rpc.Routes(rpc.Options{
-		About:   rpc.About{Installation: "installation_1", Address: s.Home.String(), Version: "v1", Issuer: "https://google.example", ClientID: "desktop", Domain: "example.org"},
+		About: rpc.About{Installation: "installation_1", Address: s.Home.String(), Version: "v1", Issuer: "https://google.example", ClientID: "desktop", Domain: "example.org"},
+		ClientSecret: func(id string) string {
+			if id == "desktop" {
+				return s.secret
+			}
+			return ""
+		},
 		SignIns: noting{signIns, s}, People: around{dir, s}, Projects: s.projects, Figures: s.figures, Clients: tools, Full: sqlite.ErrFull, Trouble: func(err error) { s.troubles = append(s.troubles, err) },
 	})
 	for i, route := range routes {

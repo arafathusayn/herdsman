@@ -4,10 +4,26 @@
 export type PersonState = "PERSON_STATE_UNSPECIFIED" | "PERSON_STATE_ACTIVE" | "PERSON_STATE_REMOVED" | number;
 
 export interface BeginSignInRequest {
+  /**
+   * Asks for client_secret too, by naming the client that it has to belong to: the
+   * client_id of SignInSettings. Leave it empty when you do not need the secret.
+   */
+  desktopClientId?: string;
 }
 
 export interface BeginSignInResponse {
   challenge?: string;
+  /**
+   * The secret of the client that desktop_client_id names, for a provider that demands one
+   * also from a program on a computer. It is empty when nobody asked for it, when the
+   * request names another client, and when the server was not given it.
+   *
+   * EVERYBODY WHO CAN REACH THE SERVER CAN GET IT, without a sign-in. It is only ever the
+   * secret of the Desktop client, and never that of the client for browsers. It proves
+   * nothing about whoever has it. A fake program can use it to show people the
+   * organisation's own page of the provider, so a server gives it only when its owner says so.
+   */
+  clientSecret?: string;
 }
 
 export interface ExchangeRequest {
@@ -113,7 +129,9 @@ export const SessionService = {
   typeName: "herdsman.cloud.v1beta1.SessionService",
   methods: {
     /**
-     * BeginSignIn gives a challenge for one sign-in. It ends after 5 minutes.
+     * BeginSignIn gives a challenge for one sign-in. It ends after 5 minutes. It also gives
+     * the secret of the client for programs on a computer, when it is asked for that and the
+     * server has it.
      */
     beginSignIn: {
       path: "/rpc/herdsman.cloud.v1beta1.SessionService/BeginSignIn",

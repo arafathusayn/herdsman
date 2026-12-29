@@ -145,7 +145,8 @@ type SignInSettings struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	Issuer string                 `protobuf:"bytes,1,opt,name=issuer,proto3" json:"issuer,omitempty"`
 	// The client for programs on a computer. If the provider demands a secret with it,
-	// the person gets that from an admin; it is never in an answer.
+	// SessionService.BeginSignIn gives that to whoever asks, when the server has it.
+	// Otherwise the person gets it from an admin. It is never in this answer.
 	ClientId string `protobuf:"bytes,2,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
 	// The organisation's domain at the provider.
 	Domain        string `protobuf:"bytes,3,opt,name=domain,proto3" json:"domain,omitempty"`

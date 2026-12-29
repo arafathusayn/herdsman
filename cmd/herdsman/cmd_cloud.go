@@ -91,8 +91,8 @@ again. It starts nothing and installs no service.
 ` + cloudKeyHelp + `  --url <url>
       public address of the Cloud, like https://cloud.example.com
   --client-id <id>
-      your own OAuth client at Google, of the type for desktop apps. Do not give
-      its secret: it is not needed here
+      your own OAuth client at Google, of the type Desktop app. Do not give its
+      secret: it is not needed here
   --domain <domain>
       primary domain of your Google Workspace. Only its accounts can sign in
   --first-admin <email>
@@ -129,6 +129,18 @@ reports get a 503, so that the computers keep them. herdsman cloud open ends it.
       folder of the installation
 ` + cloudKeyHelp + `  --listen <ip:port>
       where to listen (default 127.0.0.1:7881)
+  --terminal-client-file <path>
+      lets people sign in with herdsman cloud login --url <url> alone. Google
+      wants a secret also from a program on a computer, and with this option the
+      Cloud gives it to them. EVERYBODY WHO CAN REACH THIS CLOUD CAN THEN READ
+      THAT SECRET, without a sign-in, and with it a fake program can show people
+      your organisation's real Google page and get in as whoever signs in there.
+      Tell them to sign in at Google only when they started it themselves.
+      The path is that of a private file (chmod 600) outside the folder of the
+      installation: the JSON file that Google's console gives for the client of
+      the type Desktop app whose id the settings have. Use that client for this
+      Cloud alone, with the audience Internal. A file of a web client is refused.
+      Without the option each person needs the file, or types the secret
   --web-client-file <path>
       lets people sign in with a browser too, at /sign-in. Without it the server
       has no page. The path is that of a private file (chmod 600) outside the
@@ -552,23 +564,22 @@ func cloudServe(args []string, _ io.Reader, stdout, stderr io.Writer) error {
 	fs, folder, key := cloudFlags("serve")
 	listen := fs.String("listen", "127.0.0.1:7881", "")
 	proxy := fs.Bool("behind-proxy", false, "")
-	webClient := fs.String("web-client-file", "", "")
+	var files clientFiles
+	fs.StringVar(&files.terminals, "terminal-client-file", "", "")
+	fs.StringVar(&files.browsers, "web-client-file", "", "")
 	mcp := fs.Bool("mcp", false, "")
 	if err := parseCloud(fs, args, folder, key); err != nil {
 		return err
 	}
-	// Somebody who wanted browsers and gave an empty name should not get a server without them.
-	named := false
-	fs.Visit(func(f *flag.Flag) { named = named || f.Name == "web-client-file" })
-	if named && *webClient == "" {
-		return badArgument("--web-client-file needs a path")
+	if err := namedFiles(fs, "terminal-client-file", "web-client-file"); err != nil {
+		return err
 	}
-	if *mcp && *webClient == "" {
+	if *mcp && files.browsers == "" {
 		return badArgument("--mcp needs --web-client-file, because a person lets an AI tool in with a browser")
 	}
 	ctx, stop := signalContext()
 	defer stop()
-	return serveCloud(ctx, installation.Folder(*folder), *key, *webClient, cloudTools{on: *mcp, behindProxy: *proxy}, slog.New(slog.NewJSONHandler(stderr, nil)), func(closed bool) (net.Listener, error) {
+	return serveCloud(ctx, installation.Folder(*folder), *key, files, cloudTools{on: *mcp, behindProxy: *proxy}, slog.New(slog.NewJSONHandler(stderr, nil)), func(closed bool) (net.Listener, error) {
 		ln, err := server.Listen(*listen, *proxy)
 		if errors.Is(err, server.ErrListen) || errors.Is(err, server.ErrPlain) {
 			return nil, badArgument("%v", err)
@@ -583,13 +594,28 @@ func cloudServe(args []string, _ io.Reader, stdout, stderr io.Writer) error {
 	})
 }
 
+// clientFiles are the files of the installation's clients at Google. Each can be empty, and
+// then the server does without what it is for.
+type clientFiles struct{ terminals, browsers string }
+
+// namedFiles refuses an option with an empty name. Somebody who gave one wanted what it is for,
+// and should not get a server without it.
+func namedFiles(fs *flag.FlagSet, options ...string) (err error) {
+	fs.Visit(func(f *flag.Flag) {
+		if slices.Contains(options, f.Name) && f.Value.String() == "" {
+			err = badArgument("--%s needs a path", f.Name)
+		}
+	})
+	return err
+}
+
 const cloudClosed = `IT IS CLOSED after a restore: only the admin that was named there can sign in, and usage reports have to wait.
 When everything that the backup does not have is repeated, stop the server and run herdsman cloud open.
 `
 
 // serveCloud joins the parts of the Cloud. It listens last: whatever has to be settled before
 // the first call stands between the check of the health and the guard.
-func serveCloud(ctx context.Context, folder installation.Folder, key installation.Key, webClient string, ai cloudTools, log *slog.Logger, listen func(closed bool) (net.Listener, error)) (err error) {
+func serveCloud(ctx context.Context, folder installation.Folder, key installation.Key, files clientFiles, ai cloudTools, log *slog.Logger, listen func(closed bool) (net.Listener, error)) (err error) {
 	clock, keys, err := cloudOutside()
 	if err != nil {
 		return err
@@ -608,15 +634,21 @@ func serveCloud(ctx context.Context, folder installation.Folder, key installatio
 		return err
 	}
 	verifiers := googleid.NewKeys(keys, now.Now)
-	browsers, err := cloudBrowsers(folder, settings, webClient, verifiers, now)
+	browsers, err := cloudBrowsers(folder, settings, files.browsers, verifiers, now)
 	if err != nil {
 		return err
+	}
+	var terminals installation.TerminalClient
+	if files.terminals != "" {
+		if terminals, err = folder.TerminalClient(files.terminals, settings); err != nil {
+			return err
+		}
 	}
 	work, err := startUsage(ctx, store, now, clock.Elapsed(), sys.BootName, log)
 	if err != nil {
 		return err
 	}
-	g, signIns, err := cloudGuard(ctx, settings, store, now, verifiers, browsers, ai, work, health, log)
+	g, signIns, err := cloudGuard(ctx, settings, store, now, verifiers, terminals, browsers, ai, work, health, log)
 	if err != nil {
 		return err
 	}
@@ -687,7 +719,7 @@ func cloudProjects(ctx context.Context, rights *access.Policy, store *sqlite.Sto
 
 // cloudGuard has every route of the Cloud, with the sign-ins and the rights that they need.
 // Whoever serves the routes closes the sign-ins before the store.
-func cloudGuard(ctx context.Context, settings installation.Settings, store *sqlite.Store, now people.Time, keys *googleid.Keys, browsers people.Site, ai cloudTools, work *cloudusage.Projects, health *server.Health, log *slog.Logger) (*guard.Guard, *people.Service, error) {
+func cloudGuard(ctx context.Context, settings installation.Settings, store *sqlite.Store, now people.Time, keys *googleid.Keys, terminals installation.TerminalClient, browsers people.Site, ai cloudTools, work *cloudusage.Projects, health *server.Health, log *slog.Logger) (*guard.Guard, *people.Service, error) {
 	organisation, err := store.Organisation(ctx)
 	if errors.Is(err, sqlite.ErrOrganisation) {
 		return nil, nil, fmt.Errorf("%w: an earlier build of this beta made the folder, and people cannot sign in with it; make a new installation in another folder with herdsman cloud init", err)
@@ -732,7 +764,8 @@ func cloudGuard(ctx context.Context, settings installation.Settings, store *sqli
 			Installation: status.Installation, Address: settings.Address, Version: cloudVersion(),
 			Issuer: googleid.Issuer, ClientID: settings.ClientID, Domain: settings.Domain,
 		},
-		SignIns: signIns, People: answers, Projects: things, Figures: used, Clients: tools, Full: sqlite.ErrFull,
+		ClientSecret: terminals.SecretFor,
+		SignIns:      signIns, People: answers, Projects: things, Figures: used, Clients: tools, Full: sqlite.ErrFull,
 		Trouble: func(err error) { log.Error("a call was not answered", "error", kindOf(err)) },
 	})
 	if browsers != nil {

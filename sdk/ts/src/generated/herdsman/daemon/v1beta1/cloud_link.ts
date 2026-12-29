@@ -10,6 +10,11 @@ export interface BeginLoginRequest {
   address?: string;
   /**
    * When set, the sign-in is refused unless the Cloud names this client.
+   *
+   * It also says who brings the client's secret when the provider demands one, for the whole
+   * sign-in. When set, that is the caller, who is asked with needs_client_secret, also when
+   * the Cloud could give one. When empty, the daemon uses the secret that the Cloud gives,
+   * and asks the caller only when the Cloud gives none. After a refusal it tries no other.
    */
   clientId?: string;
 }
@@ -43,7 +48,8 @@ export interface FinishLoginRequest {
  */
 export interface FinishLoginResponse {
   /**
-   * The provider demands the client's secret. Call again with it.
+   * The provider demands the client's secret, and it is for the caller to bring it. Call
+   * again with it.
    */
   needsClientSecret?: boolean;
   /**

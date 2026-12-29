@@ -161,11 +161,11 @@ ProjectRepository
   {"repository":{"id":"s1","address":"s2"},"projectId":"s2","projectName":"s3","membershipGeneration":"4","linkGeneration":"5"}
   0a080a02733112027332120273321a02733320042805
 BeginSignInRequest
-  {}
-  
-BeginSignInResponse
-  {"challenge":"s1"}
+  {"desktopClientId":"s1"}
   0a027331
+BeginSignInResponse
+  {"challenge":"s1","clientSecret":"s2"}
+  0a02733112027332
 ExchangeRequest
   {"challenge":"s1","idToken":"s2","computerId":"s3"}
   0a027331120273321a027333

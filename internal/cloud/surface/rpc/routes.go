@@ -47,7 +47,12 @@ type About struct {
 
 // Options is what the calls need. All of it is needed.
 type Options struct {
-	About    About
+	About About
+	// ClientSecret gives the secret of the client for programs on a computer to whoever names
+	// that client, or nothing. EVERYBODY WHO CAN REACH THE CLOUD CAN GET IT. It is no part of
+	// About, so that nothing gives it to somebody who did not ask.
+	ClientSecret func(clientID string) string
+
 	SignIns  SignIns
 	People   People
 	Projects Projects

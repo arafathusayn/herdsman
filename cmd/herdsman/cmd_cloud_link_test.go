@@ -169,6 +169,51 @@ func TestCloudLoginTakesTheSecretFromTheClientsFile(t *testing.T) {
 	k.want(1, []string{"demands the client's secret"}, "login", "--url", k.cloud.Address, "--client-file", file)
 }
 
+// The address is all that a person needs when the Cloud gives the client's secret. A file wins
+// over it, also over a good one, and also when the file has only an id.
+func TestCloudLoginNeedsOnlyTheAddress(t *testing.T) {
+	k := newCloudDesk(t)
+	k.google.Demand("PLANTED-good")
+	file := filepath.Join(t.TempDir(), "client.json")
+	login := func(what, clouds, files, typed string, code int, texts ...string) {
+		t.Helper()
+		k.cloud.ClientSecret, k.secret = clouds, typed
+		args := []string{"login", "--url", k.cloud.Address}
+		if files != "" {
+			if err := os.WriteFile(file, []byte(files), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			args = append(args, "--client-file", file)
+		}
+		got, out, errs := k.run(args...)
+		if got != code {
+			t.Errorf("%s ended with %d:\n%s%s", what, got, out, errs)
+		}
+		for _, text := range texts {
+			if !strings.Contains(out+errs, text) {
+				t.Errorf("%s lacks %q:\n%s%s", what, text, out, errs)
+			}
+		}
+		if admin := strings.Contains(errs, "admin"); admin != (what == "a wrong one of the Cloud") {
+			t.Errorf("%s: it speaks of the admin: %v", what, admin)
+		}
+	}
+	const (
+		in     = "as ann@example.org until"
+		good   = `{"installed":{"client_id":"herdsman","client_secret":"PLANTED-good"}}`
+		bad    = `{"installed":{"client_id":"herdsman","client_secret":"PLANTED-bad"}}`
+		idOnly = `{"installed":{"client_id":"herdsman"}}`
+	)
+	login("the address alone", "PLANTED-good", "", "PLANTED-bad", 0, in)
+	login("a wrong one of the Cloud", "PLANTED-bad", "", "PLANTED-good", 1, "the Cloud's admin has to look at the client's file on the server")
+	login("a good file and a wrong one of the Cloud", "PLANTED-bad", good, "PLANTED-bad", 0, in)
+	login("a wrong file and a good one of the Cloud", "PLANTED-good", bad, "PLANTED-good", 1, "did not take the client or its secret")
+	login("a file with an id and a good answer", "PLANTED-bad", idOnly, "PLANTED-good", 0, in)
+	login("a file with an id and a wrong answer", "PLANTED-good", idOnly, "PLANTED-bad", 1, "did not take the client or its secret")
+	login("a Cloud that gives none", "", "", "PLANTED-good", 0, in)
+	k.want(0, []string{in}, "whoami")
+}
+
 func TestCloudLogoutWithoutTheCloud(t *testing.T) {
 	k := newCloudDesk(t)
 	at := k.cloud.Address

@@ -15,6 +15,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
@@ -71,7 +72,7 @@ func TestSecretsAndEmailsAreMarked(t *testing.T) {
 	}
 	want := []string{
 		"Member.email",
-		"BeginSignInResponse.challenge", "ExchangeRequest.challenge", "ExchangeRequest.id_token",
+		"BeginSignInResponse.challenge", "BeginSignInResponse.client_secret", "ExchangeRequest.challenge", "ExchangeRequest.id_token",
 		"RenewRequest.renewal_token", "ExtendRequest.renewal_token", "ExtendRequest.id_token",
 		"Tokens.access_token", "Tokens.renewal_token", "SignOutRequest.renewal_token", "Person.email",
 	}
@@ -212,6 +213,37 @@ func TestAnOlderProgramKeepsWhatItDoesNotKnow(t *testing.T) {
 	if again, err := proto.Marshal(&person); err != nil || !bytes.Equal(again, newer) {
 		t.Errorf("%x, %v", again, err)
 	}
+}
+
+// herdsman 1.0.0-rc.3 knows only the challenge. It gets that from a newer answer, and as JSON
+// too, because it takes no field amiss that it does not know.
+func TestAnOlderProgramReadsTheChallengeOfANewerAnswer(t *testing.T) {
+	file := protodesc.ToFileDescriptorProto(File_herdsman_cloud_v1beta1_session_proto)
+	for _, m := range file.GetMessageType() {
+		if m.GetName() == "BeginSignInResponse" {
+			m.Field = m.GetField()[:1]
+		}
+	}
+	older, err := protodesc.NewFile(file, protoregistry.GlobalFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kind := older.Messages().ByName("BeginSignInResponse")
+	newer := &BeginSignInResponse{Challenge: "c", ClientSecret: "hush"}
+	read := func(form string, raw []byte, err error, into func([]byte, proto.Message) error) {
+		t.Helper()
+		m := dynamicpb.NewMessage(kind)
+		if err == nil {
+			err = into(raw, m)
+		}
+		if err != nil || m.Get(kind.Fields().ByName("challenge")).String() != "c" || kind.Fields().Len() != 1 {
+			t.Errorf("%s: %v", form, err)
+		}
+	}
+	raw, err := proto.Marshal(newer)
+	read("binary", raw, err, proto.Unmarshal)
+	raw, err = protojson.Marshal(newer)
+	read("JSON", raw, err, protojson.UnmarshalOptions{DiscardUnknown: true}.Unmarshal)
 }
 
 func TestNothingPrintsASecret(t *testing.T) {
