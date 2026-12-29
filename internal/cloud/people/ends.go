@@ -87,6 +87,17 @@ type Ending struct {
 	Undated bool
 }
 
+// AddMissing adds somebody whom an older copy of the store does not know, for a receipt that
+// is done again. It has their id and identity, and no email. A new sign-in brings that, and
+// finds the same person.
+func AddMissing(tx Tx, person string, i Identity, at time.Time) error {
+	_, known, err := tx.Person(person)
+	if err != nil || known {
+		return err
+	}
+	return tx.SavePerson(Person{ID: person, Identity: i, State: Active, Added: at})
+}
+
 // Apply does it, for the first time and after a restore.
 func (e Ending) Apply(tx Tx) error {
 	p, known, err := tx.Person(e.Person)

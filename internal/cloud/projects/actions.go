@@ -2,11 +2,13 @@ package projects
 
 import (
 	"errors"
+	"time"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/access"
 	"github.com/arafathusayn/herdsman/internal/cloud/change"
 	"github.com/arafathusayn/herdsman/internal/cloud/graph"
 	"github.com/arafathusayn/herdsman/internal/cloud/ontology"
+	"github.com/arafathusayn/herdsman/internal/cloud/people"
 	"github.com/arafathusayn/herdsman/internal/cloud/receipt"
 )
 
@@ -15,6 +17,8 @@ const (
 	projectID      = "project"
 	organisationID = "organisation"
 	personID       = "person"
+	issuerID       = "issuer"
+	subjectID      = "subject"
 	repositoryID   = "repository"
 	linkID         = "link"
 	// pairID is both ends of a link, as the rights name it: the project first.
@@ -28,7 +32,7 @@ const (
 func Actions() []change.Action {
 	return []change.Action{
 		{Name: string(access.ProjectCreate), Object: projectID, Apply: adds(ontology.PartOf, ontology.Project, projectID, organisationID)},
-		{Name: string(access.MemberAdd), Object: pairID, Apply: adds(ontology.ProjectMember, "", personID, projectID)},
+		{Name: string(access.MemberAdd), Object: pairID, Apply: addMember},
 		{Name: string(access.MemberRemove), Object: pairID, Restricts: true, Apply: ends(ontology.ProjectMember, personID, projectID)},
 		{Name: string(access.ProjectAdminAppoint), Object: pairID, Apply: adds(ontology.ProjectAdmin, "", personID, projectID)},
 		{Name: string(access.ProjectAdminRemove), Object: pairID, Restricts: true, Apply: ends(ontology.ProjectAdmin, personID, projectID)},
@@ -59,6 +63,18 @@ func adds(kind, made ontology.Kind, from, to string) func(change.Things, *receip
 		}
 		return t.AddLink(c.IDs[linkID], pair(kind, from, to, c))
 	}
+}
+
+// addMember also brings somebody back whose first sign-in is newer than the copy.
+func addMember(t change.Things, c *receipt.Change) error {
+	tx, ok := t.(people.Tx)
+	if !ok {
+		return errors.New("this transaction does not know the people")
+	}
+	if err := people.AddMissing(tx, c.IDs[personID], people.Identity{Issuer: c.IDs[issuerID], Subject: c.IDs[subjectID]}, time.UnixMilli(c.At).UTC()); err != nil {
+		return err
+	}
+	return adds(ontology.ProjectMember, "", personID, projectID)(t, c)
 }
 
 func ends(kind ontology.Kind, from, to string) func(change.Things, *receipt.Change) error {

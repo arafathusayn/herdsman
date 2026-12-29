@@ -95,6 +95,9 @@ type order struct {
 	lost func(Tx, map[string]string) (bool, error)
 	// write stores what no receipt may hold.
 	write func(Tx, map[string]string) error
+	// answer reads what the caller hears, by the ids of the receipt. It is nil for a change
+	// that has no answer.
+	answer func(request, map[string]string) error
 	// restricts is true for what takes something away, so it works in a full store.
 	restricts bool
 }
@@ -110,13 +113,13 @@ func (p *Projects) operation(who people.Subject, name string, asked ...string) (
 	return operation.New(who.Person(), who.Computer(), name, text)
 }
 
-// change makes a change, once for each operation. It gives the ids of the receipt, which
-// are those of the first time.
-func (p *Projects) change(ctx context.Context, who people.Subject, name string, o order) (ids map[string]string, err error) {
+// change makes a change, once for each operation.
+func (p *Projects) change(ctx context.Context, who people.Subject, name string, o order) error {
 	op, err := p.operation(who, name, append([]string{string(o.action)}, o.asked...)...)
 	if err != nil {
-		return nil, err
+		return err
 	}
+	var ids map[string]string // Those of the receipt, which are from the first time.
 	permit := func(r request) error {
 		res, err := o.about(r.View, o.ids)
 		if err != nil {
@@ -125,7 +128,8 @@ func (p *Projects) change(ctx context.Context, who people.Subject, name string, 
 		_, err = r.Permit(o.action, res)
 		return err
 	}
-	err = p.desk.Change(ctx, who, permit, func(allowed decision.Allowed) (repeated bool, err error) {
+	answer := func(r request) error { return o.answer(r, ids) }
+	return p.desk.ChangeAndAnswer(ctx, who, permit, answer, func(allowed decision.Allowed, answered decision.Answered) (repeated bool, err error) {
 		err = p.Store.Change(ctx, o.restricts, func(ctx context.Context, tx Tx) error {
 			if o.find != nil {
 				if err := o.find(tx, o.ids); err != nil {
@@ -149,8 +153,10 @@ func (p *Projects) change(ctx context.Context, who people.Subject, name string, 
 					}
 				}
 				if only {
-					ids, repeated, err = p.giveBack(tx, op, o, who.Person(), rule)
-					return reused(err)
+					if ids, repeated, err = p.giveBack(tx, op, o, who.Person(), rule); err != nil {
+						return reused(err)
+					}
+					return answered(ctx, tx.Note)
 				}
 			}
 			if before == nil && o.check != nil {
@@ -167,12 +173,16 @@ func (p *Projects) change(ctx context.Context, who people.Subject, name string, 
 					return err
 				}
 			}
-			ids, err = tx.Receipt(done.Number)
-			return err
+			if o.answer == nil {
+				return nil
+			}
+			if ids, err = tx.Receipt(done.Number); err != nil {
+				return err
+			}
+			return answered(ctx, tx.Note)
 		})
 		return repeated, err
 	})
-	return ids, err
 }
 
 // giveBack stores the text of something that has lost it.
@@ -197,21 +207,14 @@ func reused(err error) error {
 	return err
 }
 
-// project gives a project that the caller may read, as it is now.
-func (p *Projects) project(ctx context.Context, who people.Subject, id string) (out Listed, err error) {
-	err = p.desk.Read(ctx, who, func(r request) error {
-		one, err := opened(r, access.ProjectRead, r.View.Project, id)
-		if err != nil {
-			return err
-		}
-		roles, err := rolesOf(r.View, who.Person())
-		out = Listed{one, roles[id]}
-		return err
-	})
+// project reads a project that the caller may read, as it is now.
+func project(r request, who people.Subject, id string) (Listed, error) {
+	one, err := opened(r, access.ProjectRead, r.View.Project, id)
 	if err != nil {
 		return Listed{}, err
 	}
-	return out, nil
+	roles, err := rolesOf(r.View, who.Person())
+	return Listed{one, roles[id]}, err
 }
 
 func opened[T any](r request, a access.Action, read func(string) (access.Sealed[T], error), id string) (none T, err error) {
@@ -223,11 +226,11 @@ func opened[T any](r request, a access.Action, read func(string) (access.Sealed[
 }
 
 // Create makes a project without members.
-func (p *Projects) Create(ctx context.Context, who people.Subject, operation, name string) (Listed, error) {
+func (p *Projects) Create(ctx context.Context, who people.Subject, operation, name string) (out Listed, err error) {
 	if !isName(name) {
 		return Listed{}, decision.FieldError{Field: "name"}
 	}
-	ids, err := p.change(ctx, who, operation, order{
+	err = p.change(ctx, who, operation, order{
 		action: access.ProjectCreate, asked: []string{name},
 		ids: map[string]string{projectID: id.New("project"), linkID: id.New("link")},
 		find: func(tx Tx, ids map[string]string) (err error) {
@@ -239,11 +242,15 @@ func (p *Projects) Create(ctx context.Context, who people.Subject, operation, na
 		},
 		check: func(tx Tx, _ map[string]string) error { return free(tx, name, "") },
 		write: func(tx Tx, ids map[string]string) error { return tx.NameProject(ids[projectID], name) },
+		answer: func(r request, ids map[string]string) (err error) {
+			out, err = project(r, who, ids[projectID])
+			return err
+		},
 	})
 	if err != nil {
 		return Listed{}, err
 	}
-	return p.project(ctx, who, ids[projectID])
+	return out, nil
 }
 
 // free refuses a name that another project has.
@@ -256,44 +263,51 @@ func free(tx Tx, name, own string) error {
 }
 
 // Rename gives a project another name. It changes no rights, so there is no receipt.
-func (p *Projects) Rename(ctx context.Context, who people.Subject, operationID, project, name string) (Listed, error) {
+func (p *Projects) Rename(ctx context.Context, who people.Subject, operationID, projectID, name string) (out Listed, err error) {
 	switch {
-	case !decision.IsID(project, "project"):
+	case !decision.IsID(projectID, "project"):
 		return Listed{}, decision.FieldError{Field: "project_id"}
 	case !isName(name):
 		return Listed{}, decision.FieldError{Field: "name"}
 	}
-	op, err := p.operation(who, operationID, string(access.ProjectChange), project, name)
+	op, err := p.operation(who, operationID, string(access.ProjectChange), projectID, name)
 	if err != nil {
 		return Listed{}, err
 	}
 	permit := func(r request) error {
-		_, err := r.Permit(access.ProjectChange, access.ProjectResource(project))
+		_, err := r.Permit(access.ProjectChange, access.ProjectResource(projectID))
 		return err
 	}
-	err = p.desk.Change(ctx, who, permit, func(allowed decision.Allowed) (repeated bool, err error) {
+	answer := func(r request) (err error) {
+		out, err = project(r, who, projectID)
+		return err
+	}
+	err = p.desk.ChangeAndAnswer(ctx, who, permit, answer, func(allowed decision.Allowed, answered decision.Answered) (repeated bool, err error) {
 		err = p.Store.Change(ctx, false, func(ctx context.Context, tx Tx) error {
 			rule, err := allowed(ctx)
 			if err != nil {
 				return err
 			}
 			_, repeated, err = operation.Once(tx, op, func() ([]string, error) {
-				if err := errors.Join(is(tx, project, ontology.Project), free(tx, name, project)); err != nil {
+				if err := errors.Join(is(tx, projectID, ontology.Project), free(tx, name, projectID)); err != nil {
 					return nil, err
 				}
-				if err := tx.NameProject(project, name); err != nil {
+				if err := tx.NameProject(projectID, name); err != nil {
 					return nil, err
 				}
-				return []string{project}, tx.Note(audit.Entry{Actor: who.Person(), Action: string(access.ProjectChange), Object: project, Rule: rule})
+				return []string{projectID}, tx.Note(audit.Entry{Actor: who.Person(), Action: string(access.ProjectChange), Object: projectID, Rule: rule})
 			})
-			return reused(err)
+			if err != nil {
+				return reused(err)
+			}
+			return answered(ctx, tx.Note)
 		})
 		return repeated, err
 	})
 	if err != nil {
 		return Listed{}, err
 	}
-	return p.project(ctx, who, project)
+	return out, nil
 }
 
 // is refuses an id that names no thing of this kind, as one that the caller may not have.
@@ -382,8 +396,17 @@ func (p *Projects) link(ctx context.Context, who people.Subject, operation strin
 	if adds {
 		ids[linkID] = id.New("link")
 	}
-	_, err := p.change(ctx, who, operation, order{
-		action: a, asked: []string{project, person}, ids: ids, restricts: !adds,
+	var find func(Tx, map[string]string) error
+	if a == access.MemberAdd {
+		// So the receipt is enough to do it again in a copy from before they came.
+		find = func(tx Tx, ids map[string]string) error {
+			one, _, err := tx.Person(person)
+			ids[issuerID], ids[subjectID] = one.Issuer, one.Subject
+			return err
+		}
+	}
+	return p.change(ctx, who, operation, order{
+		action: a, asked: []string{project, person}, ids: ids, find: find, restricts: !adds,
 		about: func(v View, _ map[string]string) (access.Resource, error) { return resource(v, project, person) },
 		check: func(tx Tx, _ map[string]string) error {
 			if err := is(tx, project, ontology.Project); err != nil {
@@ -392,7 +415,6 @@ func (p *Projects) link(ctx context.Context, who people.Subject, operation strin
 			return check(tx)
 		},
 	})
-	return err
 }
 
 // RepositoryID makes the id of a repository from its address, in the one spelling that
@@ -408,7 +430,7 @@ func RepositoryID(key []byte, address string) string {
 // AddRepository links a repository to a project. An address that another project has is the
 // same repository, and nobody hears that it is. One that is linked and has lost its address
 // gets it back.
-func (p *Projects) AddRepository(ctx context.Context, who people.Subject, operation, project, address string) (Repository, error) {
+func (p *Projects) AddRepository(ctx context.Context, who people.Subject, operation, project, address string) (out Repository, err error) {
 	switch {
 	case !decision.IsID(project, "project"):
 		return Repository{}, decision.FieldError{Field: "project_id"}
@@ -416,7 +438,7 @@ func (p *Projects) AddRepository(ctx context.Context, who people.Subject, operat
 		return Repository{}, decision.FieldError{Field: "address"}
 	}
 	known := false
-	ids, err := p.change(ctx, who, operation, order{
+	err = p.change(ctx, who, operation, order{
 		action: access.RepositoryAdd, asked: []string{project, address},
 		ids: map[string]string{projectID: project, linkID: id.New("link")},
 		find: func(tx Tx, ids map[string]string) error {
@@ -446,14 +468,10 @@ func (p *Projects) AddRepository(ctx context.Context, who people.Subject, operat
 			}
 			return tx.PlaceRepository(ids[repositoryID], address)
 		},
-	})
-	if err != nil {
-		return Repository{}, err
-	}
-	var out Repository
-	err = p.desk.Read(ctx, who, func(r request) (err error) {
-		out, err = opened(r, access.RepositoryRead, r.View.Repository, ids[repositoryID])
-		return err
+		answer: func(r request, ids map[string]string) (err error) {
+			out, err = opened(r, access.RepositoryRead, r.View.Repository, ids[repositoryID])
+			return err
+		},
 	})
 	if err != nil {
 		return Repository{}, err
@@ -473,7 +491,7 @@ func (p *Projects) RemoveRepository(ctx context.Context, who people.Subject, ope
 	case !decision.IsID(repository, "repository"):
 		return decision.FieldError{Field: "repository_id"}
 	}
-	_, err := p.change(ctx, who, operation, order{
+	return p.change(ctx, who, operation, order{
 		action: access.RepositoryRemove, asked: []string{project, repository}, restricts: true,
 		ids:   map[string]string{projectID: project, repositoryID: repository, pairID: project + "/" + repository},
 		about: aboutRepository,
@@ -481,5 +499,4 @@ func (p *Projects) RemoveRepository(ctx context.Context, who people.Subject, ope
 			return want(tx, true, ontology.Includes, project, repository, decision.ErrDenied)
 		},
 	})
-	return err
 }

@@ -111,7 +111,6 @@ func TestWhatIsNewerThanABackupIsTheSameThingAgain(t *testing.T) {
 	must(t, err)
 	o, ctx := openOffice(t, path), t.Context()
 	admin := o.Who(signInFirst(t, o.World, "first"))
-	o.SignIn("ann")
 	add := func(o *office, who people.Subject, project, address string) string {
 		t.Helper()
 		r, err := o.AddRepository(ctx, who, cloud.NewOperation(), project, address)
@@ -142,12 +141,13 @@ func TestWhatIsNewerThanABackupIsTheSameThingAgain(t *testing.T) {
 	o = openOffice(t, path)
 	o.Clock.Add(time.Hour)
 	admin = o.Who(signInFirst(t, o.World, "first"))
-	ann := o.Who(o.SignIn("ann"))
+	ann, bob := o.Who(o.SignIn("ann")), o.Who(o.SignIn("bob")) // The backup knows neither.
 	last := o.receipts(t, 0)
 	fresh, err := o.Create(ctx, admin, cloud.NewOperation(), "Fresh")
 	must(t, err)
 	must(t, o.AddMember(ctx, admin, cloud.NewOperation(), fresh.ID, ann.Person()))
 	must(t, o.Appoint(ctx, admin, cloud.NewOperation(), fresh.ID, ann.Person()))
+	must(t, o.AddMember(ctx, admin, cloud.NewOperation(), fresh.ID, bob.Person()))
 	first := cloud.NewOperation()
 	was, err := o.AddRepository(ctx, admin, first, fresh.ID, "git.example.org/linked")
 	must(t, err)
@@ -166,9 +166,28 @@ func TestWhatIsNewerThanABackupIsTheSameThingAgain(t *testing.T) {
 	r := openOffice(t, backup)
 	r.Clock.Add(2 * time.Hour)
 	r.again(t, more)
-	admin, lead := r.Who(signInFirst(t, r.World, "first")), r.Who(r.SignIn("ann"))
-	if lead.Person() != ann.Person() {
-		t.Fatalf("ann is %s now, and was %s", lead.Person(), ann.Person())
+	admin = r.Who(signInFirst(t, r.World, "first"))
+	inFresh := func() string {
+		t.Helper()
+		all, _, err := r.Members(ctx, admin, fresh.ID, 0, "")
+		must(t, err)
+		slices.SortFunc(all, func(a, b projects.Person) int { return strings.Compare(a.Person, b.Person) })
+		return fmt.Sprintf("%+v", all)
+	}
+	members := func(annsEmail, bobsEmail string) string {
+		all := []projects.Person{{Member: projects.Member{Person: ann.Person(), Admin: true}, Email: annsEmail}, {Member: projects.Member{Person: bob.Person()}, Email: bobsEmail}}
+		slices.SortFunc(all, func(a, b projects.Person) int { return strings.Compare(a.Person, b.Person) })
+		return fmt.Sprintf("%+v", all)
+	}
+	if got, want := inFresh(), members("", ""); got != want {
+		t.Errorf("before they sign in again: %s, want %s", got, want)
+	}
+	lead, member := r.Who(r.SignIn("ann")), r.Who(r.SignIn("bob"))
+	if lead.Person() != ann.Person() || member.Person() != bob.Person() {
+		t.Fatalf("ann is %s now, and was %s; bob is %s, and was %s", lead.Person(), ann.Person(), member.Person(), bob.Person())
+	}
+	if got, want := inFresh(), members(r.Proof("ann", "").Email, r.Proof("bob", "").Email); got != want {
+		t.Errorf("after they signed in: %s, want %s", got, want)
 	}
 	listed, _, err := r.List(ctx, admin, 0, "")
 	must(t, err)

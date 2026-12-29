@@ -123,15 +123,8 @@ func first(t change.Things, c *receipt.Change) error {
 // addMissing adds the person and the organisation of a role when they are not there, as in
 // an older copy.
 func addMissing(tx rows, c *receipt.Change) error {
-	person := c.IDs["person"]
-	_, known, err := tx.Person(person)
-	if err != nil {
+	if err := people.AddMissing(tx, c.IDs["person"], identity(c), time.UnixMilli(c.At).UTC()); err != nil {
 		return err
-	}
-	if !known {
-		if err := tx.SavePerson(people.Person{ID: person, Identity: identity(c), State: people.Active, Added: time.UnixMilli(c.At).UTC()}); err != nil {
-			return err
-		}
 	}
 	return tx.AddMissingNode(graph.Node{ID: c.IDs[organisation], Kind: organisation})
 }
