@@ -57,7 +57,7 @@ func (in *intake) take(w http.ResponseWriter, r *http.Request, who people.Subjec
 	})
 	switch {
 	case errors.Is(kept, people.ErrProofRefused), errors.Is(kept, people.ErrNotSignedIn):
-		guard.Refuse(w, kept)
+		guard.Deny(w, kept)
 		return
 	case errors.Is(kept, access.ErrDenied):
 		http.Error(w, "no access any more", http.StatusForbidden)

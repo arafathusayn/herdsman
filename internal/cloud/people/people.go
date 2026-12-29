@@ -129,7 +129,7 @@ const (
 	PersonRemoved Reason = "the person was removed"
 	AccessEnded   Reason = "the access was ended"
 	EndUndated    Reason = "the access was ended while the clock was wrong; the next proof can count"
-	OlderEpoch    Reason = "it is from before a restore"
+	OlderEpoch    Reason = "it is from before this installation or its last restore"
 	LaterClock    Reason = "it was made at a later time than it is now"
 	BadProof      Reason = "the provider's token is not right"
 	OtherDomain   Reason = "the account is not one of this organisation"
@@ -178,6 +178,10 @@ var (
 	// ErrUnavailable says that nobody can tell now. It is not a refusal: the same
 	// request can work later.
 	ErrUnavailable = errors.New("the sign-in cannot be checked now")
+	// ErrRightsLost says that an answer was made with a right that its reader has lost. The
+	// sign-in goes on, and the same question gets an answer by the rights of now.
+	// It is an ErrUnavailable.
+	ErrRightsLost error = rightsError{}
 	// ErrProofRefused says that the provider's token or the challenge was not taken. It
 	// says nothing about tokens of the Cloud.
 	ErrProofRefused = errors.New("the proof was refused")
@@ -193,6 +197,11 @@ var (
 	// ErrOtherOrder says that the id of an order was used for something else.
 	ErrOtherOrder = errors.New("the id of this order was used for another one")
 )
+
+type rightsError struct{}
+
+func (rightsError) Error() string        { return "the rights have changed" }
+func (rightsError) Is(target error) bool { return target == ErrUnavailable }
 
 // Subject is somebody who was let in, for one request. Only this package makes one, and
 // the zero value is nobody.

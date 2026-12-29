@@ -7,13 +7,17 @@ Sign in to a Herdsman Cloud, or run one (beta).
 ```text
 usage: herdsman cloud init --folder <folder> [options]
        herdsman cloud serve --folder <folder> [options]
+       herdsman cloud export --folder <folder> --out <new file> [options]
 
 Sets up and runs a server of Herdsman Cloud for one organisation. This is a
-beta: it can change between minor releases, and it has no sign-in, pages or
-other uses yet. Nothing else in herdsman starts it or needs it.
+beta: it can change between minor releases. People can sign in with Google, and
+an admin can see them, end their access and make them admins. So far there is no
+command for what an admin does, only the Go SDK. Nothing else in herdsman starts
+it or needs it.
 
-  init   makes an installation in an empty folder
-  serve  runs the server until it is stopped
+  init    makes an installation in an empty folder
+  serve   runs the server until it is stopped
+  export  writes the definitions of an installation into a new file
 
 exit codes:
   0  done, or stopped
@@ -36,6 +40,37 @@ else in herdsman works without one.
 exit codes:
   0  done
   1  it did not work; the message says why. For whoami: nobody is signed in
+  2  bad usage
+```
+
+## herdsman cloud export
+
+```text
+usage: herdsman cloud export --folder <folder> --receipt-key-file <path> --out <new file>
+
+Writes the definitions of an installation (beta) as JSON: its projects, its
+repositories and the links between them. They name no people and hold no
+secrets. They are for a person who has to set up a new installation by hand:
+no command reads them, so this is not a backup.
+
+It cannot run beside a server, because one process at a time can use an
+installation. Stop herdsman cloud serve first, and start it again afterwards.
+
+  --folder <folder>
+      folder of the installation
+  --receipt-key-file <path>
+      private file (chmod 600) with the receipt key. It has to lie outside the
+      folder of the installation. openssl rand -base64 32 makes a key
+  --receipt-key-fd <number>
+      an open descriptor, from 3 on, that the receipt key is read from to its
+      end, instead of a file
+  --out <new file>
+      where to write. It has to lie outside the folder of the installation, and
+      nothing with this name may be there. Only you can read the new file
+
+exit codes:
+  0  the file is written
+  1  it did not work; the message says why
   2  bad usage
 ```
 

@@ -71,13 +71,16 @@ var serverPackages = []string{
 	"internal/cloud/guard",
 	"internal/cloud/installation",
 	"internal/cloud/server",
+	"internal/cloud/decision",
+	"internal/cloud/directory",
+	"internal/cloud/surface/rpc",
 	"internal/cloudlink",
 }
 
 // serverPackagesPin holds the number of entries in serverPackages, not their
 // names: raise it when the list grows, never lower it. A same-size swap shows
 // only in the diff of the list.
-const serverPackagesPin = 45
+const serverPackagesPin = 48
 
 // wiringFiles run the daemon in-process, so they stay allowed.
 var wiringFiles = []string{

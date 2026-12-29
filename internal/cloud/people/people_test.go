@@ -42,6 +42,67 @@ func TestSignInAndItsTimes(t *testing.T) {
 	w.Refused(err, people.Expired)
 }
 
+// Whoever asks what a sign-in is gets it as it is in that transaction.
+func TestASessionIsNewerThanTheLastEnd(t *testing.T) {
+	w, _ := world(t)
+	session := func(got people.Tokens) (out people.Session, err error) {
+		who := w.Who(got)
+		err = w.Fixture.Store.Read(ctx, func(_ context.Context, v people.View) error { out, err = w.Session(v, who); return err })
+		return out, err
+	}
+	first := w.SignIn("ann")
+	s, err := session(first)
+	w.OK(err)
+	if now := w.Clock.Now().Truncate(time.Millisecond); s.Person.ID != w.Who(first).Person() || !s.Ends.Equal(first.Mark) || !s.Now.Equal(now) || !first.Given.Equal(now) ||
+		!s.SignedIn.Equal(first.Mark.Add(-24*time.Hour)) {
+		t.Errorf("%+v", s)
+	}
+	old := w.Who(first)
+	w.OK(w.EndAccess(ctx, s.Person.ID))
+	if err := w.Fixture.Store.Read(ctx, func(_ context.Context, v people.View) error { _, err := w.Session(v, old); return err }); people.ReasonOf(err) != people.AccessEnded {
+		t.Errorf("after an end: %v", err)
+	}
+	// The provider dates in whole seconds, so its date can be before the end.
+	w.Clock.Add(time.Millisecond)
+	s, err = session(w.SignIn("ann"))
+	w.OK(err)
+	if !s.SignedIn.After(s.Person.Ended) || s.SignedIn.After(s.Now) {
+		t.Errorf("signed in at %v, ended at %v, and it is %v", s.SignedIn, s.Person.Ended, s.Now)
+	}
+	w.Clock.Add(2 * people.Tolerance) // Only then a token without a challenge is surely younger than the end.
+	who, err := w.AuthenticateUsage(ctx, w.Google.Token(w.Proof("ann", "")))
+	w.OK(err)
+	if err := w.Fixture.Store.Read(ctx, func(_ context.Context, v people.View) error { _, err := w.Session(v, who); return err }); people.ReasonOf(err) != people.NotPresent {
+		t.Errorf("a token for usage has a session: %v", err)
+	}
+}
+
+func TestTheRuleOfAnEndIsTheOneThatAllowedIt(t *testing.T) {
+	w, _ := world(t)
+	id := w.Who(w.SignIn("ann")).Person()
+	seen := &seenOrders{Changes: w.Fixture.Changes}
+	w.Fixture.Changes = seen
+	w.Restart(w.Fixture)
+	order := w.Order()
+	order.Rule = "made-up"
+	order.Allowed = func(context.Context) (string, error) { return "platform-admin", nil }
+	_, err := w.Service.EndAccess(ctx, order, id)
+	w.OK(err)
+	if seen.rule != "platform-admin" {
+		t.Errorf("it is written down as %q", seen.rule)
+	}
+}
+
+type seenOrders struct {
+	people.Changes
+	rule string
+}
+
+func (s *seenOrders) Do(ctx context.Context, o people.Order, e people.Ending) (people.Done, error) {
+	s.rule = o.Rule
+	return s.Changes.Do(ctx, o, e)
+}
+
 // Each row is one wrong thing in an exchange that is right in everything else.
 func TestExchangeRefuses(t *testing.T) {
 	other, err := origin.Parse("https://evil.example")
@@ -1466,7 +1527,7 @@ func TestNoTokenIsStoredOrPrinted(t *testing.T) {
 
 func TestNewWantsEverything(t *testing.T) {
 	w, _ := world(t)
-	for i := range 7 {
+	for i := range 8 {
 		o := w.Options()
 		switch i {
 		case 0:
@@ -1483,6 +1544,8 @@ func TestNewWantsEverything(t *testing.T) {
 			o.Waiting = nil
 		case 6:
 			o.Clock = nil
+		case 7:
+			o.Rights = nil
 		}
 		if _, err := people.New(o); err == nil {
 			t.Errorf("option %d is missing and nobody says so", i)

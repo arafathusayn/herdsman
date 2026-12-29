@@ -184,6 +184,12 @@ func (r *Registry) Extend(kind Kind, optional ...string) error {
 // Nodes lists the kinds of nodes, sorted.
 func (r *Registry) Nodes() []Kind { return slices.Sorted(maps.Keys(r.nodes)) }
 
+// Links lists the kinds of links, sorted.
+func (r *Registry) Links() []Kind { return slices.Sorted(maps.Keys(r.links)) }
+
+// Link describes a kind of link.
+func (r *Registry) Link(kind Kind) (LinkType, bool) { l, ok := r.links[kind]; return l, ok }
+
 // CheckNode says whether a node can be stored.
 func (r *Registry) CheckNode(n Node) error {
 	kind, ok := r.nodes[n.Kind]

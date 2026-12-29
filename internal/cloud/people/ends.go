@@ -1,8 +1,10 @@
 package people
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 )
@@ -34,7 +36,12 @@ func (s *Service) SignOut(ctx context.Context, token string) error {
 
 // cutFamily ends the open answers of a family that is gone.
 func (s *Service) cutFamily(id string) {
-	s.open.cut(func(who Subject) bool { return who.family == id })
+	s.open.cut(refuse(AccessEnded), func(who Subject) bool { return who.family == id })
+}
+
+// cutReaders ends the open answers of those who lost a right, and not their sign-ins.
+func (s *Service) cutReaders(l Loss) {
+	s.open.cut(ErrRightsLost, func(who Subject) bool { return l.Everyone || slices.Contains(l.People, who.person) })
 }
 
 // Order is a command of an admin about somebody else.
@@ -42,11 +49,12 @@ type Order struct {
 	// Actor is who gives it: a person, or a name for whoever runs the server. The computer
 	// chose the ID, and sends the same one when it did not hear the answer.
 	Actor, Computer, ID string
-	// Rule names the rule that allows it.
+	// Rule names the rule that allows it, as Allowed said. Nobody else fills it in.
 	Rule string
-	// Allowed asks once more whether the actor may do it, in the transaction of the change
-	// and with its context. It can be called a second time, as Store.Restrict says.
-	Allowed func(context.Context) error
+	// Allowed asks whether the actor may do it, in the transaction of the change and with
+	// its context, and names the rule. It can be called a second time, as Store.Restrict
+	// says.
+	Allowed func(context.Context) (rule string, err error)
 }
 
 // Done says what became of an order that is in force.
@@ -148,7 +156,8 @@ func (s *Service) end(ctx context.Context, o Order, a Action, id string) (Done, 
 	var done Done
 	var generation int64
 	err := write(ctx, func(ctx context.Context, tx Tx) error {
-		if err := o.Allowed(ctx); err != nil {
+		var err error
+		if o.Rule, err = o.Allowed(ctx); err != nil {
 			return err
 		}
 		p, ok, err := tx.Person(id)
@@ -186,7 +195,7 @@ func (s *Service) end(ctx context.Context, o Order, a Action, id string) (Done, 
 		return Done{}, err
 	}
 	// Somebody who came back since then has the new generation and keeps the answer.
-	s.open.cut(func(who Subject) bool { return who.person == id && who.generation < generation })
+	s.open.cut(refuse(AccessEnded), func(who Subject) bool { return who.person == id && who.generation < generation })
 	return done, nil
 }
 
@@ -196,7 +205,7 @@ const askAgain = time.Minute
 
 // Answer is an answer that stays open.
 type Answer struct {
-	// Context ends when the access ends, whatever the reason.
+	// Context ends when the access ends or the reader loses a right.
 	Context context.Context
 	close   func()
 	may     func() error
@@ -216,7 +225,7 @@ func (s *Service) Follow(ctx context.Context, who Subject) (*Answer, error) {
 	f := &following{who: who, cancel: cancel}
 	s.open.add(f)
 	// The mark has a timer of its own, because a question can wait for a busy store.
-	mark := s.clock.at(who.until, func() { cancel(refuse(Expired)) })
+	mark := s.clock.at(who.until, func() { f.end(refuse(Expired)) })
 	a := &Answer{
 		Context: ctx,
 		close: func() {
@@ -227,9 +236,9 @@ func (s *Service) Follow(ctx context.Context, who Subject) (*Answer, error) {
 		},
 		may: func() error {
 			if _, err := s.inTime(who); err != nil {
-				cancel(err)
+				f.end(err)
 			}
-			return context.Cause(ctx)
+			return f.why(ctx)
 		},
 	}
 	// It is on the list first. An end after this question finds it there.
@@ -255,7 +264,7 @@ func (s *Service) watch(ctx context.Context, f *following) error {
 				return
 			}
 			if err := s.watch(ctx, f); err != nil {
-				f.cancel(err)
+				f.end(err)
 			}
 		})
 	})
@@ -267,6 +276,24 @@ type following struct {
 	cancel context.CancelCauseFunc
 	mu     sync.Mutex
 	stop   func() // Takes back the next question.
+	ended  error
+}
+
+// end cancels the answer. That somebody is out goes before a right that they lost.
+func (f *following) end(why error) {
+	f.mu.Lock()
+	if f.ended == nil || errors.Is(f.ended, ErrRightsLost) {
+		f.ended = why
+	}
+	f.mu.Unlock()
+	f.cancel(why)
+}
+
+// why is nil while the answer may go on.
+func (f *following) why(ctx context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return cmp.Or(f.ended, context.Cause(ctx))
 }
 
 // askLater begins to wait for the next question, or stops waiting when the context ended.
@@ -291,12 +318,12 @@ func (o *open) add(f *following) { o.mu.Lock(); o.all[f] = struct{}{}; o.mu.Unlo
 
 func (o *open) drop(f *following) { o.mu.Lock(); delete(o.all, f); o.mu.Unlock() }
 
-func (o *open) cut(which func(Subject) bool) {
+func (o *open) cut(why error, which func(Subject) bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	for f := range o.all {
 		if which(f.who) {
-			f.cancel(refuse(AccessEnded))
+			f.end(why)
 		}
 	}
 }

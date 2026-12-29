@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -98,6 +99,58 @@ func TestOnlyTheGuardAsksForRights(t *testing.T) {
 			t.Errorf("%+v: %v", c, got)
 		}
 	}
+}
+
+// One package asks the rights for the use cases, so that none forgets the sign-in, the
+// transaction or the audit. A surface does not ask them at all.
+func TestOnePlaceDecides(t *testing.T) {
+	const rights = rootModule + "/internal/cloud/access"
+	for _, problem := range cloudImportProblems(t, filepath.Join(repoRoot, "internal/cloud/surface"), []string{rights}) {
+		t.Error(problem)
+	}
+	if len(cloudImportProblems(t, filepath.Join(repoRoot, "internal/cloud"), []string{rights})) == 0 {
+		t.Error("the search finds nothing")
+	}
+	var starts []string
+	for _, dir := range []string{"internal", "cmd"} {
+		if err := filepath.WalkDir(filepath.Join(repoRoot, dir), func(path string, _ fs.DirEntry, err error) error {
+			if err != nil || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return err
+			}
+			n, err := guardStarts(path, nil)
+			rel, wrong := filepath.Rel(repoRoot, path)
+			starts = append(starts, slices.Repeat([]string{filepath.ToSlash(rel)}, n)...)
+			return errors.Join(err, wrong)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !slices.Equal(starts, []string{"internal/cloud/decision/decision.go"}) {
+		t.Errorf("a guard of the rights starts in %v", starts)
+	}
+	for text, want := range map[string]int{"p.Within(v, s, r)": 1, "p.Within(v, s, r, g...)": 1, "f := p.Within; f(v, s, r)": 1, "privatefile.Within(a, b)": 0} {
+		if n, err := guardStarts("x.go", "package x\nimport \""+rights+"\"\nfunc _() { "+text+" }"); err != nil || n != want {
+			t.Errorf("%s: %d %v", text, n, err)
+		}
+	}
+}
+
+// guardStarts counts the uses of a method Within in a file that imports the rights, which
+// a caller needs for its arguments. The function of privatefile is another one.
+func guardStarts(path string, src any) (n int, err error) {
+	file, err := parser.ParseFile(token.NewFileSet(), path, src, 0)
+	if err != nil || !slices.ContainsFunc(file.Imports, func(i *ast.ImportSpec) bool { return i.Path.Value == `"`+rootModule+`/internal/cloud/access"` }) {
+		return 0, err
+	}
+	ast.Inspect(file, func(node ast.Node) bool {
+		if s, ok := node.(*ast.SelectorExpr); ok && s.Sel.Name == "Within" {
+			if x, ok := s.X.(*ast.Ident); !ok || x.Name != "privatefile" {
+				n++
+			}
+		}
+		return true
+	})
+	return n, nil
 }
 
 func cloudImportProblems(t *testing.T, dir string, forbidden []string) []string {

@@ -62,7 +62,7 @@ func clockAt(at int64) *hand {
 type kinds map[string]graph.Ends
 
 func (k kinds) Node(kind string) bool {
-	return kind == "person" || kind == "project" || kind == "repository"
+	return kind == "person" || kind == "project" || kind == "repository" || kind == "organisation"
 }
 func (k kinds) Link(kind string) (graph.Ends, bool) { e, ok := k[kind]; return e, ok }
 
@@ -129,10 +129,12 @@ func plainActions() []change.Action {
 func options(t *testing.T) Options {
 	return Options{
 		Kinds: kinds{
-			"member_of": {From: "person", To: "project"},
-			"includes":  {From: "project", To: "repository"},
-			"tracks":    {From: "project", To: "repository", OneTo: true},
-			"admin":     {From: "person", To: "project", OneFrom: true},
+			"member_of":         {From: "person", To: "project"},
+			"includes":          {From: "project", To: "repository"},
+			"tracks":            {From: "project", To: "repository", OneTo: true},
+			"admin":             {From: "person", To: "project", OneFrom: true},
+			"admin_of":          {From: "person", To: "project"},
+			"platform_admin_of": {From: "person", To: "organisation", OneFrom: true},
 		},
 		Actions: plainActions(), Clock: clockAt(day), ReceiptKey: receiptKey, Program: "v1.0.0", Limit: 10 * smallestReserve, Reserve: smallestReserve,
 		tables: teamTables(), schema: withFiles(t, teamSQL),
