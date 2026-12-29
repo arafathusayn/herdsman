@@ -28,7 +28,7 @@ import (
 // is Carol's. A cell has the result of the first, that of the second, and who is signed in
 // afterwards. "no" is NotSignedIn, and then the Cloud was not asked to do it. "?" is either,
 // where both go on at once: the call of the renewal has its token and leaves while the
-// other gets the turn. Then it can also be on its way at the moment when its era ends.
+// other gets the turn.
 //
 // While the first has the turn, the second waits for it. The points at which it has the turn
 // are marked with a star. There are no others at which an operation can stand still: each
@@ -109,13 +109,21 @@ func (c *town) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err := c.pass(req.Context(), "connect "+call); err != nil {
 		return nil, err
 	}
+	mine, given := req.Context().Value(began{}).(*era)
 	if trace != nil {
 		trace.GotConn(httptrace.GotConnInfo{})
-	}
-	if mine, given := req.Context().Value(began{}).(*era); given && req.Header.Get("Authorization") != "" && mine.over() {
-		c.mu.Lock()
-		c.wrong = append(c.wrong, call+" went out after its era")
-		c.mu.Unlock()
+		// The end of the era and the headers cannot be at the same time. So what was over
+		// before has to be stopped now, also where two operations go on at once.
+		late := given && req.Header.Get("Authorization") != "" && mine.over()
+		trace.WroteHeaders()
+		if err := req.Context().Err(); err != nil {
+			return nil, err
+		}
+		if late {
+			c.mu.Lock()
+			c.wrong = append(c.wrong, call+" went out after its era")
+			c.mu.Unlock()
+		}
 	}
 	if err := c.pass(req.Context(), "ask "+call); err != nil {
 		return nil, err
@@ -382,7 +390,7 @@ func overlap(t *testing.T, first, point, second string, want []string) {
 			t.Errorf("the %s gives %s, and was done %d times", what, got, made)
 		}
 	}
-	if len(c.wrong) > 0 && want[0] != "?" {
+	if len(c.wrong) > 0 {
 		t.Errorf("%q", c.wrong)
 	}
 	alive := 0
@@ -568,6 +576,102 @@ func TestARequestIsLetGoAfterItsAnswer(t *testing.T) {
 		}))
 		if w.who(""); request.Err() == nil {
 			w.Error("what belongs to the request stays for as long as the program runs")
+		}
+	})
+}
+
+// The program has just started, and the keychain has Ann. It cannot be read once, and that
+// does not mean that nobody is there.
+func TestASignInWithAKeychainThatCannotBeRead(t *testing.T) {
+	in(t, func(w *world) {
+		w.client = w.restart(address, w.server)
+		ann := w.kept
+		w.unreadable = errors.New("cannot read hush")
+		if _, err := w.client.SignIn(w.Context(), "challenge", "proof", "computer"); !errors.Is(err, w.unreadable) || strings.Contains(err.Error(), "hush") {
+			w.Error(err)
+		}
+		if err := w.client.Extend(w.Context(), "proof"); !errors.Is(err, w.unreadable) {
+			w.Error(err)
+		}
+		if _, err := w.client.WhoAmI(w.Context()); !errors.Is(err, w.unreadable) {
+			w.Error(err)
+		}
+		if w.kept != ann || len(w.calls) != 0 {
+			w.Errorf("%v is kept, and the Cloud heard %q", w.kept, w.calls)
+		}
+		w.unreadable = nil
+		if _, err := w.client.SignIn(w.Context(), "challenge", "proof", "computer"); err != nil {
+			w.Fatal(err)
+		}
+		if got := fmt.Sprint(w.calls); got != "[Exchange SignOut]" || !slices.Equal(w.ended, []string{ann.RenewalToken}) {
+			w.Errorf("the Cloud heard %s and ended %q", got, w.ended)
+		}
+	})
+}
+
+// A call has its connection and waits there, and it has no body that could stop it. This is
+// real HTTP/2. The hook of the caller holds the request where the transport waits for its
+// turn to write the headers.
+func TestACallWithoutABodyThatWaitsOnItsConnection(t *testing.T) {
+	heard := make(chan string, 9)
+	cloud := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		heard <- fmt.Sprint(req.ProtoMajor, " ", req.URL.Path[strings.LastIndexByte(req.URL.Path, '/')+1:])
+	}))
+	cloud.EnableHTTP2 = true
+	cloud.StartTLS()
+	defer cloud.Close()
+	at, err := CanonicalAddress(cloud.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := Session{Address: at, PersonID: "ann", AccessToken: "access", AccessEnds: time.Now().Add(time.Hour), RenewalToken: "renewal", Ends: time.Now().Add(time.Hour)}
+	for _, over := range []bool{false, true} {
+		client, err := New(Options{Address: at, Credentials: &chain{kept: kept}, Base: cloud.Client().Transport})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) {
+			if over {
+				client.keeper.turnOver()
+			}
+		}})
+		_, err = client.Projects.ListProjects(ctx, &cloudv1beta1.ListProjectsRequest{})
+		if !over {
+			if got := <-heard; got != "2 ListProjects" {
+				t.Fatalf("the Cloud heard %q, and the call gave %v", got, err)
+			}
+			continue
+		}
+		if CodeOf(err) != NotSignedIn {
+			t.Error(err)
+		}
+	}
+	cloud.Close()
+	if len(heard) != 0 {
+		t.Errorf("the Cloud heard %q", <-heard)
+	}
+}
+
+// The transport comes back with a request that had left, after the end of its era.
+func TestARequestThatComesBack(t *testing.T) {
+	in(t, func(w *world) {
+		w.client = w.restart(address, tripper(func(req *http.Request) (*http.Response, error) {
+			trace := httptrace.ContextClientTrace(req.Context())
+			trace.GetConn("cloud.example:443")
+			trace.GotConn(httptrace.GotConnInfo{})
+			trace.WroteHeaders()
+			w.client.keeper.turnOver()
+			if err := req.Context().Err(); err != nil {
+				w.Errorf("what is on its way is stopped: %v", err)
+			}
+			trace.GetConn("cloud.example:443")
+			if req.Context().Err() == nil {
+				w.Error("it can go out again")
+			}
+			return nil, req.Context().Err()
+		}))
+		if _, err := w.client.WhoAmI(w.Context()); CodeOf(err) != NotSignedIn {
+			w.Error(err)
 		}
 	})
 }

@@ -10,6 +10,7 @@ import (
 	"net/http/httptrace"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -55,8 +56,8 @@ func (s Session) MarshalJSON() ([]byte, error) {
 // session of each Client.Address in a place of its own. A session of another address is
 // not used, and a sign-in puts the new one in its place.
 type Credentials interface {
-	// Load gives the zero Session when there is none. A Client calls it until it works
-	// once.
+	// Load gives the zero Session when there is none, and only then. A failure is never
+	// taken for nobody: calls and sign-ins fail too. A Client calls it until it works once.
 	Load(context.Context) (Session, error)
 	// Save takes the place of what was kept. The zero Session means to forget it. When it
 	// fails, what was kept stays.
@@ -112,18 +113,75 @@ type keeper struct {
 // era is the time in which nobody signs in or out. What somebody asks for belongs to the era
 // in which it was asked, and nothing of it goes out after that.
 type era struct {
-	lasts context.Context
-	end   context.CancelFunc
+	mu      sync.Mutex
+	ended   bool
+	waiting map[*passage]struct{} // what the transport has and did not send yet
 }
 
-func (e *era) over() bool { return e.lasts.Err() != nil }
+func (e *era) over() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.ended
+}
 
-// turnOver ends the era: a sign-out begins, or a new session is kept.
+// turnOver ends the era: a sign-out begins, or a new session is kept. When it returns, all
+// that waited to be sent is stopped.
 func (k *keeper) turnOver() {
-	lasts, end := context.WithCancel(context.Background())
-	if old := k.now.Swap(&era{lasts, end}); old != nil {
-		old.end()
+	old := k.now.Swap(&era{waiting: map[*passage]struct{}{}})
+	if old == nil {
+		return
 	}
+	old.mu.Lock()
+	defer old.mu.Unlock()
+	old.ended = true
+	for p := range old.waiting {
+		p.stop()
+	}
+	old.waiting = nil
+}
+
+// passage is one request on its way through the transport. The lock of its era guards it, so
+// it has either left before the end of the era, or it is stopped.
+type passage struct {
+	era     *era
+	cancel  context.CancelFunc
+	stopped bool
+}
+
+func (p *passage) stop() {
+	p.stopped = true
+	p.cancel()
+}
+
+// wait says that the request is not sent yet. The transport comes here again when it sends
+// a request once more by itself, for HTTP/2 also seconds later.
+func (p *passage) wait() {
+	p.era.mu.Lock()
+	defer p.era.mu.Unlock()
+	if p.era.ended {
+		p.stop()
+		return
+	}
+	p.era.waiting[p] = struct{}{}
+}
+
+// leave says that the request is on its way, or that nothing more comes of it. It gives
+// false for one that was stopped.
+func (p *passage) leave() bool {
+	p.era.mu.Lock()
+	defer p.era.mu.Unlock()
+	delete(p.era.waiting, p)
+	return !p.stopped
+}
+
+// begin says whether the body may go out.
+func (p *passage) begin() bool {
+	p.era.mu.Lock()
+	defer p.era.mu.Unlock()
+	if p.era.ended {
+		p.stop()
+	}
+	return !p.era.ended
 }
 
 // began is the key of a context for the era that a call belongs to.
@@ -356,9 +414,8 @@ func (t *signer) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 // sender lets a request out only in the era that it belongs to. It is asked for each try,
-// it stops a request that still waits for a connection, and it asks once more when the
-// body goes out, because the transport can send a request again by itself, for HTTP/2 also
-// seconds later. What is on the way already gets its answer.
+// it stops a request that still waits for a connection or for its turn on one, and it asks
+// once more when the body goes out. What is on its way already gets its answer.
 type sender struct{ next http.RoundTripper }
 
 func (t *sender) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -370,27 +427,29 @@ func (t *sender) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, nobody()
 	}
 	ctx, cancel := context.WithCancel(req.Context())
-	out, late := req.Clone(req.Context()), new(atomic.Bool)
+	p := &passage{era: mine, cancel: cancel}
+	out := req.Clone(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GetConn:      func(string) { p.wait() },
+		GotConn:      func(httptrace.GotConnInfo) { p.wait() },
+		WroteHeaders: func() { p.leave() },
+	}))
 	if req.GetBody != nil && req.Body != nil && req.Body != http.NoBody {
-		out.Body = &gate{ReadCloser: req.Body, mine: mine, late: late}
+		out.Body = &gate{ReadCloser: req.Body, passage: p}
 		out.GetBody = func() (io.ReadCloser, error) {
 			body, err := req.GetBody()
-			return &gate{ReadCloser: body, mine: mine, late: late}, err
+			return &gate{ReadCloser: body, passage: p}, err
 		}
 	}
-	idle := func() bool { return true }
-	watch, cut := idle, false // cut says that the era ended while there was no connection.
-	trace := &httptrace.ClientTrace{
-		GetConn: func(string) { watch = context.AfterFunc(mine.lasts, cancel) },
-		GotConn: func(httptrace.GotConnInfo) { cut, watch = !watch(), idle },
+	res, err := t.next.RoundTrip(out)
+	if !p.leave() {
+		// Whoever got half a request can have called it wrong, so that answer says nothing.
+		if err == nil {
+			_ = res.Body.Close()
+		}
+		return nil, nobody()
 	}
-	res, err := t.next.RoundTrip(out.WithContext(httptrace.WithClientTrace(ctx, trace)))
 	if err != nil {
-		cut = !watch() || cut
 		cancel()
-		if cut || late.Load() { // Whoever got half a request can have called it wrong.
-			return nil, nobody()
-		}
 		return nil, err
 	}
 	res.Body = &answer{res.Body, cancel}
@@ -401,14 +460,12 @@ func (t *sender) RoundTrip(req *http.Request) (*http.Response, error) {
 // cannot be read, and then the request does not arrive as a whole.
 type gate struct {
 	io.ReadCloser
-	mine *era
-	open bool
-	late *atomic.Bool
+	passage *passage
+	open    bool
 }
 
 func (g *gate) Read(p []byte) (int, error) {
-	if !g.open && g.mine.over() {
-		g.late.Store(true)
+	if !g.open && !g.passage.begin() {
 		return 0, nobody()
 	}
 	g.open = true

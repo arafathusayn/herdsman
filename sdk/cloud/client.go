@@ -134,7 +134,8 @@ func Nonce(address, challenge string) string {
 // nobody has the tokens any more, and the session ends by itself 24 hours after its last
 // proof at the latest.
 //
-// A sign-out that is not finished is finished first, or this fails. When the session cannot
+// A sign-out that is not finished is finished first, or this fails. It also fails when the
+// credentials cannot be read, because somebody can be in there. When the session cannot
 // be kept, whoever was signed in before still is, and the new session is ended at the Cloud
 // if that can be reached.
 func (c *Client) SignIn(ctx context.Context, challenge, idToken, computer string) (*cloudv1beta1.Person, error) {
@@ -148,7 +149,10 @@ func (c *Client) SignIn(ctx context.Context, challenge, idToken, computer string
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), renewalLimit)
 	defer cancel()
-	before, _ := k.read(ctx) // What cannot be read cannot be ended either.
+	before, err := k.read(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var person *cloudv1beta1.Person
 	s, err := k.fresh(ctx, func(ctx context.Context) (*cloudv1beta1.Tokens, string, error) {
 		res, err := c.open.Exchange(ctx, &cloudv1beta1.ExchangeRequest{Challenge: challenge, IdToken: idToken, ComputerId: computer})
@@ -206,7 +210,8 @@ func (c *Client) WhoAmI(ctx context.Context) (*cloudv1beta1.WhoAmIResponse, erro
 // It is about whoever is signed in when it is called. When it has to wait and somebody
 // signs in meanwhile, it fails with NotSignedIn and leaves them alone. When ctx ends while it
 // waits, nothing is changed. Otherwise this client sends nothing for that person any more,
-// also no repeat of a call that began before, whatever the error is, and later calls and
+// also no repeat of a call that began before, whatever the error is. What is being handed to
+// the network at that moment cannot be called back. Later calls and
 // SignIn try again what failed. That lasts as long as the program. Without an error both
 // were done. With one, either can be missing: what the keychain still has is good for a new
 // program until the Cloud was told, and what the Cloud did not hear ends there by itself, 24
