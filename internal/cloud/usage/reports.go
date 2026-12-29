@@ -170,10 +170,15 @@ type ReportStore interface {
 	// EachReport gives the reports for which Question.LetsReport is true, in any order,
 	// and no others: the filter belongs in the query. take does not use the store.
 	EachReport(ctx context.Context, q Question, take func(Kept)) error
+	// EachRoom gives RoomTx.Used for each person of whom anything is kept and whom the
+	// filter lets through, in any order, and for no others. A leave for projects lets
+	// nobody through here. take does not use the store.
+	EachRoom(ctx context.Context, may Filter, take func(person string, used int64)) error
 }
 
 // ReportTx is one change. It sees its own writes.
 type ReportTx interface {
+	RoomTx
 	Report(person, id string) (Kept, bool, error)
 	PutReport(Kept) error
 }
@@ -187,8 +192,8 @@ func NewReports(store ReportStore) *Reports { return &Reports{store} }
 var errNobody = errors.New("usage: a report without a person")
 
 // Keep adds the reports that a person's computer sent, in one step. It counts those
-// that can never be right, which are left out. After an error nothing is kept, and the
-// same reports can come again.
+// that can never be right, which are left out. After an error, also ErrNoRoom, nothing is
+// kept, and the same reports can come again.
 func (r *Reports) Keep(ctx context.Context, person string, reports []Report) (refused int, err error) {
 	if person == "" {
 		return 0, errNobody
@@ -201,12 +206,14 @@ func (r *Reports) Keep(ctx context.Context, person string, reports []Report) (re
 	}
 	if len(good) > 0 {
 		err = r.store.WriteReports(ctx, func(tx ReportTx) error {
-			for _, report := range good {
-				if err := keep(tx, person, report); err != nil {
-					return err
+			return within(tx, person, func() error {
+				for _, report := range good {
+					if err := keep(tx, person, report); err != nil {
+						return err
+					}
 				}
-			}
-			return nil
+				return nil
+			})
 		})
 	}
 	return len(reports) - len(good), err

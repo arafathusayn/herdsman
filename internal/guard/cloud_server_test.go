@@ -12,12 +12,13 @@ func TestTheCloudsServerHasItsOwnLayers(t *testing.T) {
 	const people = "internal/cloud/people"
 	importsOnly(t, "cloud/privatefile")
 	importsOnly(t, "cloud/guard", people)
+	importsOnly(t, "cloud/intake", "internal/cloud/access", "internal/cloud/adapter/otlplogs", "internal/cloud/guard", people, "internal/cloud/usage")
 	importsOnly(t, "cloud/server", "internal/cloud/guard", people)
 	importsOnly(t, "cloud/installation", "internal/cloud/origin", "internal/cloud/privatefile", "internal/cloud/receipt", "internal/cloud/sqlite")
 }
 
 // cloudServer are the packages that only a server of the Cloud needs.
-var cloudServer = []string{"internal/cloud/guard", "internal/cloud/server", "internal/cloud/installation", "internal/cloud/sqlite"}
+var cloudServer = []string{"internal/cloud/guard", "internal/cloud/intake", "internal/cloud/server", "internal/cloud/installation", "internal/cloud/sqlite"}
 
 // The Cloud runs only when somebody calls herdsman cloud. The web app and the daemon serve
 // nothing of it, and one file joins its parts.

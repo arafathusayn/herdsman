@@ -7,6 +7,7 @@
 package guard
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,7 +19,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
 )
 
-// maxBody is the most that a request may bring.
+// maxBody is the most that a request may bring to a route that names no limit of its own.
 const maxBody = 1 << 20
 
 // Handler answers a request that the rule let through. The subject is nobody on an open
@@ -30,9 +31,13 @@ type Route struct {
 	Method, Path string
 	Rule         Rule
 	Handler      Handler
+	// MaxBody is the most bytes that a request may bring. 0 is for the usual limit.
+	MaxBody int64
 }
 
 func (r Route) name() string { return r.Method + " " + r.Path }
+
+func (r Route) maxBody() int64 { return cmp.Or(r.MaxBody, maxBody) }
 
 // Guard is an http.Handler. Its routes are fixed when it is made.
 type Guard struct {
@@ -76,6 +81,9 @@ func (r Route) check() error {
 	}
 	if r.Handler == nil {
 		return errors.New("it has no handler")
+	}
+	if r.MaxBody < 0 {
+		return errors.New("its limit is below zero")
 	}
 	return nil
 }

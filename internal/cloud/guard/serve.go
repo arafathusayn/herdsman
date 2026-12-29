@@ -13,8 +13,9 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
 )
 
-// retryAfter is how many seconds a caller should wait after a trouble that can pass.
-const retryAfter = "5"
+// retryAfter is how many seconds a caller should wait after a trouble that can pass. A
+// sender of usage has to get this number: see docs/adr/0050.
+const retryAfter = "30"
 
 // errNoCredential says that a request brings none, or more than one.
 var errNoCredential = errors.New("no single bearer token")
@@ -39,12 +40,12 @@ func (g *Guard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 	out.Header().Set("Cache-Control", "no-store")
 	out.Header().Set("X-Content-Type-Options", "nosniff")
-	r.Body = http.MaxBytesReader(w, r.Body, maxBody) // Only through w it closes the connection.
+	r.Body = http.MaxBytesReader(w, r.Body, route.maxBody()) // Only through w it closes the connection.
 	if !found {
 		http.Error(out, "not found, or not yours", http.StatusNotFound)
 	} else if who, err := g.identify(route.Rule, r); err != nil {
 		line = append(line, "refused", reason(err))
-		refuse(out, err)
+		Refuse(out, err)
 	} else {
 		route.Handler(out, withoutCredential(r), who)
 		out.finish()
@@ -70,7 +71,7 @@ func (g *Guard) panicked(out *answer, p any) []any {
 		return []any{"aborted", true}
 	}
 	if !out.broken {
-		refuse(out, people.ErrUnavailable)
+		Refuse(out, people.ErrUnavailable)
 	}
 	return []any{"panic", fmt.Sprintf("%T", p), slog.String("stack", string(debug.Stack()))}
 }
@@ -114,9 +115,14 @@ func withoutCredential(r *http.Request) *http.Request {
 	return r
 }
 
-// refuse says no. Only a certain refusal is one: every other trouble can pass, and a
-// sender that gets a 500 drops what it has.
-func refuse(w http.ResponseWriter, err error) {
+// Refuse says no to somebody whose sign-in does not count, also when a use case notices
+// that later. Only a certain refusal is one: every other trouble can pass, and a sender
+// that gets a 500 drops what it has.
+func Refuse(w http.ResponseWriter, err error) {
+	if people.ReasonOf(err) == people.PersonRemoved { // Another token would not help.
+		http.Error(w, "no access any more", http.StatusForbidden)
+		return
+	}
 	if errors.Is(err, people.ErrNotSignedIn) || errors.Is(err, people.ErrProofRefused) || errors.Is(err, errNoCredential) {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		http.Error(w, "sign in again", http.StatusUnauthorized)

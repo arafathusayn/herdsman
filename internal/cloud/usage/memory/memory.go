@@ -34,6 +34,7 @@ type Store struct {
 	clocks      map[string]time.Time // the end of each run of the Cloud's clock
 	run         usage.ClockRun       // the one that goes on
 	latest      time.Time            // the latest date that the Cloud has written
+	used        map[string]int64     // the bytes of each person
 }
 
 // Again gives another store with what this one keeps, as after a restart.
@@ -43,6 +44,7 @@ func (s *Store) Again() *Store {
 	again := &Store{
 		reports: maps.Clone(s.reports), entries: maps.Clone(s.entries), memberships: maps.Clone(s.memberships),
 		links: maps.Clone(s.links), clocks: maps.Clone(s.clocks), run: s.run, latest: s.latest,
+		used: maps.Clone(s.used),
 	}
 	for key, k := range again.reports {
 		again.reports[key] = ownKept(k)
@@ -93,12 +95,13 @@ type change struct {
 	latest  time.Time
 	run     usage.ClockRun
 	ends    map[string]time.Time
+	used    map[string]int64
 }
 
 func (s *Store) write(ctx context.Context, do func(*change) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	c := &change{s, map[reportKey]usage.Kept{}, map[entryKey]usage.Entry{}, s.latest, s.run, maps.Clone(s.clocks)}
+	c := &change{s, map[reportKey]usage.Kept{}, map[entryKey]usage.Entry{}, s.latest, s.run, maps.Clone(s.clocks), maps.Clone(s.used)}
 	if err := do(c); err != nil {
 		return err
 	}
@@ -110,7 +113,7 @@ func (s *Store) write(ctx context.Context, do func(*change) error) error {
 	}
 	maps.Copy(s.reports, c.reports)
 	maps.Copy(s.entries, c.entries)
-	s.latest, s.run, s.clocks = c.latest, c.run, c.ends
+	s.latest, s.run, s.clocks, s.used = c.latest, c.run, c.ends, c.used
 	return nil
 }
 
@@ -133,7 +136,22 @@ func (c *change) Report(person, id string) (usage.Kept, bool, error) {
 	return ownKept(k), found, nil
 }
 
+// Used implements usage.RoomTx.
+func (c *change) Used(person string) (int64, error) { return c.used[person], nil }
+
+func (c *change) use(person string, bytes int64) {
+	if c.used == nil {
+		c.used = map[string]int64{}
+	}
+	c.used[person] += bytes
+}
+
 func (c *change) PutReport(k usage.Kept) error {
+	size := k.Size()
+	if old, found, _ := c.Report(k.Person, k.ID); found {
+		size -= old.Size()
+	}
+	c.use(k.Person, size)
 	c.reports[reportKey{k.Person, k.ID}] = ownKept(k)
 	return nil
 }
@@ -182,6 +200,11 @@ func (c *change) Entry(from usage.Source, series usage.Series) (usage.Entry, boo
 }
 
 func (c *change) PutEntry(e usage.Entry) error {
+	size := e.Size()
+	if old, found, _ := c.Entry(e.Source, e.Series); found {
+		size -= old.Size()
+	}
+	c.use(e.Person, size)
 	c.entries[plain(e.Source, e.Series)] = ownEntry(e)
 	return nil
 }
@@ -230,6 +253,18 @@ func (s *Store) EachReport(ctx context.Context, q usage.Question, take func(usag
 	for _, k := range s.reports {
 		if q.LetsReport(k) {
 			take(ownKept(k))
+		}
+	}
+	return ctx.Err()
+}
+
+// EachRoom implements usage.ReportStore.
+func (s *Store) EachRoom(ctx context.Context, may usage.Filter, take func(string, int64)) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for person, used := range s.used {
+		if may.Person(person) {
+			take(person, used)
 		}
 	}
 	return ctx.Err()

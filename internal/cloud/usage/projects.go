@@ -239,6 +239,7 @@ type ProjectStore interface {
 
 // ProjectTx is one change. It sees its own writes.
 type ProjectTx interface {
+	RoomTx
 	Past
 	Entry(Source, Series) (Entry, bool, error)
 	PutEntry(Entry) error
@@ -281,16 +282,18 @@ func (p *Projects) Accept(ctx context.Context, from Source, records []Record) ([
 		if err != nil {
 			return err
 		}
-		for i, record := range records {
-			verdicts[i] = Unreadable
-			if record.Check() != nil {
-				continue
+		return within(tx, from.Person, func() error {
+			for i, record := range records {
+				verdicts[i] = Unreadable
+				if record.Check() != nil {
+					continue
+				}
+				if verdicts[i], err = accept(tx, now, p.run, entry(from, record), record.Sample.earliest(record.Last)); err != nil {
+					return err
+				}
 			}
-			if verdicts[i], err = accept(tx, now, p.run, entry(from, record), record.Sample.earliest(record.Last)); err != nil {
-				return err
-			}
-		}
-		return nil
+			return nil
+		})
 	})
 	if err != nil {
 		return nil, err
