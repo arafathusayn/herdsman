@@ -27,6 +27,8 @@ func TestTheCloudsServerHasItsOwnLayers(t *testing.T) {
 	importsOnly(t, "cloud/directory", "internal/cloud/access", "internal/cloud/decision", "internal/cloud/id", people)
 	importsOnly(t, "cloud/adapter/kinds", "internal/cloud/graph", "internal/cloud/ontology")
 	importsOnly(t, "cloud/surface/rpc", "internal/cloud/clients", "internal/cloud/decision", "internal/cloud/directory", "internal/cloud/figures", "internal/cloud/guard", people, "internal/cloud/projects", "internal/cloud/usage", "sdk/cloud", "sdk/cloud/v1beta1", "sdk/rpc")
+	importsOnly(t, "cloud/surface/oauth", "internal/cloud/clients", "internal/cloud/decision", "internal/cloud/directory", "internal/cloud/guard", people, "internal/cloud/projects")
+	importsOnly(t, "cloud/limit")
 	importsOnly(t, "cloud/surface/web", "internal/cloud/decision", "internal/cloud/directory", "internal/cloud/figures", "internal/cloud/guard", people, "internal/cloud/projects", "internal/cloud/usage", "sdk/cloud")
 	importsOnly(t, "cloud/intake", "internal/cloud/access", "internal/cloud/adapter/otlplogs", "internal/cloud/guard", people, "internal/cloud/usage")
 	importsOnly(t, "cloud/server", "internal/cloud/guard", people)
@@ -35,7 +37,7 @@ func TestTheCloudsServerHasItsOwnLayers(t *testing.T) {
 }
 
 // cloudServer are the packages that only a server of the Cloud needs.
-var cloudServer = []string{"internal/cloud/guard", "internal/cloud/intake", "internal/cloud/server", "internal/cloud/installation", "internal/cloud/sqlite", "internal/cloud/decision", "internal/cloud/directory", "internal/cloud/projects", "internal/cloud/clients", "internal/cloud/grants", "internal/cloud/figures", "internal/cloud/surface/rpc", "internal/cloud/surface/web"}
+var cloudServer = []string{"internal/cloud/guard", "internal/cloud/intake", "internal/cloud/server", "internal/cloud/installation", "internal/cloud/sqlite", "internal/cloud/decision", "internal/cloud/directory", "internal/cloud/projects", "internal/cloud/clients", "internal/cloud/grants", "internal/cloud/figures", "internal/cloud/limit", "internal/cloud/surface/rpc", "internal/cloud/surface/oauth", "internal/cloud/surface/web"}
 
 // The Cloud runs only when somebody calls herdsman cloud. The web app and the daemon serve
 // nothing of it, and one file joins its parts.

@@ -3,6 +3,8 @@ package guard
 import (
 	"errors"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
 )
@@ -20,11 +22,25 @@ var errElsewhere = errors.New("the request comes from another site")
 // would send its own forms with the origin "null".
 func pageHeaders() http.Header {
 	return http.Header{
-		"Content-Security-Policy":      {"default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"},
+		"Content-Security-Policy":      {policy("'self'")},
 		"X-Frame-Options":              {"DENY"},
 		"Referrer-Policy":              {"same-origin"},
 		"Cross-Origin-Opener-Policy":   {"same-origin"},
 		"Cross-Origin-Resource-Policy": {"same-origin"},
+	}
+}
+
+func policy(forms string) string {
+	return "default-src 'none'; style-src 'self'; form-action " + forms + "; base-uri 'none'; frame-ancestors 'none'"
+}
+
+// FormsTo has the forms of one page lead to this origin too, such as https://tool.example.
+// Browsers apply the rule for forms to the redirect that answers one. Whoever calls it has
+// checked the address. What is no plain origin changes nothing.
+func FormsTo(w http.ResponseWriter, origin string) {
+	_, host, ok := strings.Cut(origin, "://")
+	if ok && host != "" && strings.Trim(host, "abcdefghijklmnopqrstuvwxyz0123456789.-:") == "" && (strings.HasPrefix(origin, "https:") || strings.HasPrefix(origin, "http:")) {
+		w.Header().Set("Content-Security-Policy", policy("'self' "+origin))
 	}
 }
 
@@ -59,4 +75,15 @@ func Cookie(r *http.Request, name string) (string, bool) {
 		return "", false
 	}
 	return all[0].Value, true
+}
+
+// SetCookie sets a cookie that no script, no other host and no plain connection gets. Without
+// a life it takes the cookie away. It is Lax and not Strict, because the way back from the
+// provider begins at another site. What makes a change looks at the origin.
+func SetCookie(w http.ResponseWriter, name, value string, life time.Duration) {
+	seconds := int(life / time.Second)
+	if seconds <= 0 {
+		value, seconds = "", -1
+	}
+	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: seconds, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
 }

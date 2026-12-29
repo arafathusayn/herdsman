@@ -7,6 +7,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -54,7 +55,19 @@ type People interface {
 	Revoke(ctx context.Context, who people.Subject, operation, person string) error
 }
 
-// Options is what the pages need. All of it is needed.
+// Waiting is the request of an AI tool that waits in a browser while its person signs in.
+type Waiting interface {
+	// Began ties what waits to an attempt to sign in, if it is what the page with the form
+	// was about. Shown comes from that form.
+	Began(w http.ResponseWriter, r *http.Request, shown, attempt string)
+	// Finished gives the page to go on to after that attempt. It is empty for every other
+	// one, and then nothing waits any more.
+	Finished(w http.ResponseWriter, r *http.Request, attempt string) string
+	// Over ends what waits.
+	Over(w http.ResponseWriter)
+}
+
+// Options is what the pages need. All of it is needed but Tools.
 type Options struct {
 	SignIns  SignIns
 	People   People
@@ -66,6 +79,8 @@ type Options struct {
 	Refused func(people.Reason)
 	// Trouble gets an error that nobody at a browser can do anything about.
 	Trouble func(error)
+	// Tools is nil when no AI tool can ask for anything here.
+	Tools Waiting
 }
 
 // Routes gives the pages. A GET changes nothing, except that the provider can send a browser
@@ -91,27 +106,33 @@ func (o Options) me(r *http.Request, who people.Subject) (view, error) {
 	return view{"me", struct {
 		Email, Ends string
 		Admin       bool
-	}{me.Email, me.Ends.UTC().Format("2006-01-02 15:04 UTC"), me.PlatformAdmin}}, err
+		Tools       bool
+	}{me.Email, me.Ends.UTC().Format("2006-01-02 15:04 UTC"), me.PlatformAdmin, o.Tools != nil}}, err
 }
 
 // begin answers with a page that leads on to the provider, and not with a redirect. The rule
 // that a form goes only to this Cloud holds for redirects too, and the provider can send the
 // browser on to a sign-in of the organisation, whose address nobody knows here.
-func (o Options) begin(w http.ResponseWriter, _ *http.Request, _ people.Subject) {
+func (o Options) begin(w http.ResponseWriter, r *http.Request, _ people.Subject) {
 	begun, err := o.SignIns.BeginBrowser()
 	if err != nil {
 		o.fail(w, err)
 		return
 	}
-	setCookie(w, attemptCookie, begun.Secret, attemptLife)
+	guard.SetCookie(w, attemptCookie, begun.Secret, attemptLife)
+	if o.Tools != nil {
+		o.Tools.Began(w, r, r.PostFormValue("request"), begun.Secret)
+	}
 	show(w, http.StatusOK, "go-on", begun.Address)
 }
 
-// finish makes a session. It always goes to the same page afterwards, so nobody can have a
-// browser sent elsewhere with it.
+// finish makes a session. It goes to the start page afterwards, or to the question of the tool
+// that this sign-in began from. No address comes from a request, so nobody can have a browser
+// sent elsewhere with it.
 func (o Options) finish(w http.ResponseWriter, r *http.Request, _ people.Subject) {
 	secret, begun := guard.Cookie(r, attemptCookie)
 	if !begun {
+		o.over(w)
 		show(w, http.StatusForbidden, "no-cookie", nil)
 		return
 	}
@@ -135,9 +156,13 @@ func (o Options) finish(w http.ResponseWriter, r *http.Request, _ people.Subject
 		o.fail(w, err)
 		return
 	}
-	setCookie(w, attemptCookie, "", 0)
-	setCookie(w, guard.SessionCookie, session.Secret, session.Ends.Sub(session.Given))
-	http.Redirect(w, r, home, http.StatusSeeOther)
+	guard.SetCookie(w, attemptCookie, "", 0)
+	guard.SetCookie(w, guard.SessionCookie, session.Secret, session.Ends.Sub(session.Given))
+	next := home
+	if o.Tools != nil {
+		next = cmp.Or(o.Tools.Finished(w, r, secret), home)
+	}
+	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
 // hold has the session ended when its browser does not hear of it, and the answer dropped when
@@ -180,7 +205,8 @@ func (o Options) end(w http.ResponseWriter, r *http.Request, _ people.Subject) {
 		o.fail(w, err) // The cookie stays, so that the person can try again.
 		return
 	}
-	setCookie(w, guard.SessionCookie, "", 0)
+	guard.SetCookie(w, guard.SessionCookie, "", 0)
+	o.over(w)
 	http.Redirect(w, r, signedOut, http.StatusSeeOther)
 }
 
@@ -196,7 +222,7 @@ func (o Options) out(w http.ResponseWriter, r *http.Request, _ people.Subject) {
 			return
 		}
 	}
-	show(w, http.StatusOK, "signed-out", nil)
+	show(w, http.StatusOK, "signed-out", o.Tools != nil)
 }
 
 // signOut ends every session that a request brings, also when there are several.
@@ -222,7 +248,14 @@ func (o Options) fail(w http.ResponseWriter, err error) {
 
 func (o Options) refused(w http.ResponseWriter, why people.Reason) {
 	o.Refused(why)
+	o.over(w)
 	show(w, http.StatusForbidden, "refused", nil)
+}
+
+func (o Options) over(w http.ResponseWriter) {
+	if o.Tools != nil {
+		o.Tools.Over(w)
+	}
 }
 
 // refuse writes the refusals of the guard.
@@ -232,15 +265,4 @@ func refuse(w http.ResponseWriter, status int) {
 		page = "trouble"
 	}
 	show(w, status, page, nil)
-}
-
-// setCookie sets a cookie that no script, no other host and no plain connection gets. Without
-// a life it takes the cookie away. It is Lax and not Strict, because the way back from the
-// provider begins at another site. What makes a change looks at the origin.
-func setCookie(w http.ResponseWriter, name, value string, life time.Duration) {
-	seconds := int(life / time.Second)
-	if seconds <= 0 {
-		value, seconds = "", -1
-	}
-	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: seconds, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
 }

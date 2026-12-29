@@ -1,0 +1,107 @@
+{{define "head"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<link rel="stylesheet" href="/style.css">
+{{end}}
+
+{{define "foot"}}</main>
+</body>
+</html>
+{{end}}
+
+{{define "sign-in"}}{{template "head"}}<title>An AI tool asks - Herdsman Cloud</title>
+</head>
+<body>
+<main class="narrow">
+<h1>Sign in to answer an AI tool</h1>
+<p><strong>{{.Name}}</strong> wants to read in Herdsman Cloud for you. Sign in first. Then you are asked whether it may.</p>
+<p>If you did not start this in {{.Name}} yourself, close this page.</p>
+<form method="post" action="/sign-in"><input type="hidden" name="request" value="{{.Request}}"><button>Sign in with Google</button></form>
+{{template "foot"}}{{end}}
+
+{{define "consent"}}{{template "head"}}<title>An AI tool asks - Herdsman Cloud</title>
+</head>
+<body>
+<main class="narrow">
+<h1>Let {{.Name}} read for you?</h1>
+<p>You are signed in as <strong>{{.Email}}</strong>.</p>
+<p>It could read, and change nothing:</p>
+<ul>
+{{if .Everything}}<li>the name and email address of everybody in this Cloud, now {{.People}}</li>
+<li>every project, now {{.Projects}}</li>
+{{else}}<li>your own name and email address, and those of the people that you see, now {{.People}}</li>
+<li>the projects that you see, now {{.Projects}}</li>
+{{end}}</ul>
+<p>It sees what you see. When you get to see more, so does the tool.</p>
+<p>{{if .Here}}The answer goes to a program on <strong>this computer</strong>, at {{.Host}}. Nobody can tell which program that is, so say yes only if you just started this in {{.Name}}.{{else}}The answer goes to <strong>{{.Host}}</strong>. Say yes only if you just started this in {{.Name}} and know that address.{{end}}</p>
+<p>It ends by itself after a day at most, and you can end it earlier under Your AI tools. To sign out here does not end it.</p>
+<form method="post" action="/oauth/consent"><input type="hidden" name="request" value="{{.Request}}"><p class="buttons"><button name="answer" value="yes">Yes, let it read</button> <button name="answer" value="no">No</button></p></form>
+{{template "foot"}}{{end}}
+
+{{define "own"}}{{template "head"}}<title>Your AI tools - Herdsman Cloud</title>
+</head>
+<body>
+<main class="narrow">
+<h1>Your AI tools</h1>
+{{if .}}<p>These read in this Cloud for you.</p>
+{{range .}}<form class="thing" method="post" action="/ai-tools/end"><p><strong>{{or .Name "A tool without a name"}}</strong><br>
+Last had new access at {{.Last}}. Ends at {{.Ends}} at the latest.</p>
+<input type="hidden" name="tool" value="{{.ID}}"><button>End it</button></form>
+{{end}}{{else}}<p>No AI tool reads for you.</p>
+{{end}}<p><a href="/">To the start page</a></p>
+{{template "foot"}}{{end}}
+
+{{define "sign-in-first"}}{{template "head"}}<title>Sign in - Herdsman Cloud</title>
+</head>
+<body>
+<main class="narrow">
+<h1>Sign in first</h1>
+<p>You are not signed in, or not any more. To see your AI tools, sign in and open them from the start page. If an AI tool sent you here, sign in and then start again in that tool.</p>
+<form method="post" action="/sign-in"><button>Sign in with Google</button></form>
+{{template "foot"}}{{end}}
+
+{{define "unknown"}}{{template "head"}}<title>Not known - Herdsman Cloud</title>
+</head>
+<body>
+<main class="narrow">
+<h1>This tool is not known here</h1>
+<p>Something sent you here to let an AI tool in. An admin has not registered that tool, or not with the address that it wants to go back to. Nothing was let in.</p>
+<p>If you started this yourself, ask an admin of your organisation to register the tool.</p>
+{{template "foot"}}{{end}}
+
+{{define "over"}}{{template "head"}}<title>Over - Herdsman Cloud</title>
+</head>
+<body>
+<main class="narrow">
+<h1>This question is over</h1>
+<p>It was answered already, or more than ten minutes have passed, or this browser did not keep it. Start again in the AI tool.</p>
+<p><a href="/ai-tools">Your AI tools</a></p>
+{{template "foot"}}{{end}}
+
+{{define "other"}}{{template "head"}}<title>Not done - Herdsman Cloud</title>
+</head>
+<body>
+<main class="narrow">
+<h1>Nothing was done</h1>
+<p>The answer did not come from the page that asks now. Perhaps another question came after it, or somebody else signed in with this browser. Start again in the AI tool.</p>
+<p><a href="/ai-tools">Your AI tools</a></p>
+{{template "foot"}}{{end}}
+
+{{define "too-many"}}{{template "head"}}<title>Too many - Herdsman Cloud</title>
+</head>
+<body>
+<main class="narrow">
+<h1>Too many questions at one time</h1>
+<p>Wait a minute, and then try again.</p>
+{{template "foot"}}{{end}}
+
+{{define "trouble"}}{{template "head"}}<title>Not available - Herdsman Cloud</title>
+</head>
+<body>
+<main class="narrow">
+<h1>That is not possible now</h1>
+<p>Something is wrong at this Cloud. Nothing was let in. Try again in a minute.</p>
+{{template "foot"}}{{end}}

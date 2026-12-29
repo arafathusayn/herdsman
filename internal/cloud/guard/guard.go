@@ -138,6 +138,8 @@ type Rule struct {
 	kind    kind
 	actions []string
 	why     string
+	// cookie is the one that the handler of a route with a session gets to see.
+	cookie string
 }
 
 type kind int
@@ -171,6 +173,13 @@ func Page(why string) Rule { return Rule{kind: page, why: why} }
 // a change has to come from a page of this Cloud. The actions are as for SignedIn.
 func Browser(actions ...string) Rule { return Rule{kind: browser, actions: slices.Clone(actions)} }
 
+// Seeing lets the handler of a Browser route see this one cookie as well. It cannot be the
+// one with the session.
+func (r Rule) Seeing(cookie string) Rule {
+	r.cookie = cookie
+	return r
+}
+
 // inBrowser says whether a rule is about pages. The others never look at a cookie.
 func (r Rule) inBrowser() bool { return r.kind == page || r.kind == browser }
 
@@ -188,7 +197,11 @@ func (r Rule) String() string {
 	case page:
 		return "page: " + r.why
 	case browser:
-		return "browser: " + strings.Join(r.actions, ", ")
+		text := "browser: " + strings.Join(r.actions, ", ")
+		if r.cookie != "" {
+			text += ", with the cookie " + r.cookie
+		}
+		return text
 	default:
 		return "none"
 	}
@@ -200,6 +213,9 @@ func (r Rule) changes(rights Rights) bool {
 }
 
 func (r Rule) check(o Options) error {
+	if r.cookie != "" && (r.kind != browser || r.cookie == SessionCookie) {
+		return errors.New("its handler may not see this cookie")
+	}
 	switch r.kind {
 	case open, page:
 		if r.why == "" {

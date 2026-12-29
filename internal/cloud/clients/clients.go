@@ -42,7 +42,8 @@ type View interface {
 	decision.View
 	// Clients gives what the terms let through, by the id, from the one after this one on.
 	Clients(terms access.Terms, after string, limit int) ([]access.Sealed[Client], error)
-	// Client is for the rules of this package. No caller hears of what it finds.
+	// Client is for the rules of this package. Of what it finds, a caller hears the name alone:
+	// see Asking and Name.
 	Client(id string) (Client, bool, error)
 }
 
@@ -285,11 +286,32 @@ func (c *Clients) List(ctx context.Context, who people.Subject, size int, mark s
 
 // May implements grants.Clients: it asks in the transaction that the context carries.
 func (c *Clients) May(ctx context.Context, client, redirect string) error {
-	return c.store.Joined(ctx, func(v View) error {
-		one, ok, err := v.Client(client)
-		if err == nil && (!ok || !slices.ContainsFunc(one.Redirects, func(r string) bool { return matches(r, redirect) })) {
-			err = ErrUnknown
-		}
+	return c.store.Joined(ctx, func(v View) error { return goesBack(v, client, redirect, new(string)) })
+}
+
+// Asking gives the name of a tool that asks somebody to let it in, if it is registered with
+// this address. Everybody who is asked has to know who asks, so no right is needed for it.
+func (c *Clients) Asking(ctx context.Context, client, redirect string) (name string, err error) {
+	err = c.store.Read(ctx, func(v View) error { return goesBack(v, client, redirect, &name) })
+	return name, err
+}
+
+func goesBack(v View, client, redirect string, name *string) error {
+	one, ok, err := v.Client(client)
+	if err == nil && (!ok || !slices.ContainsFunc(one.Redirects, func(r string) bool { return matches(r, redirect) })) {
+		return ErrUnknown
+	}
+	*name = one.Name
+	return err
+}
+
+// Name gives the name of a tool to a person who has let it in. It is empty for one that is not
+// there, or that has none since a restore.
+func (c *Clients) Name(ctx context.Context, client string) (name string, err error) {
+	err = c.store.Read(ctx, func(v View) error {
+		one, _, err := v.Client(client)
+		name = one.Name
 		return err
 	})
+	return name, err
 }

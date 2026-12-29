@@ -44,6 +44,13 @@ func (Code) MarshalText() ([]byte, error) { return []byte("code"), nil }
 
 var errNoTool = errors.New("people: a tool has a client, a redirect address, a resource and a challenge of the kind S256")
 
+// IsChallenge checks the form of a challenge of PKCE of the kind S256.
+func IsChallenge(text string) bool {
+	// The decoder skips line ends, so the length of the text counts too.
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(text)
+	return err == nil && len(raw) == sha256.Size && len(text) == base64.RawURLEncoding.EncodedLen(sha256.Size)
+}
+
 // Grant gives a code for a tool to somebody who said yes in a browser. The challenge is that
 // of PKCE, S256. Agreed is called in the transaction, with its context, before anything is
 // kept. It decides whether the person may, and writes down that they did.
@@ -51,9 +58,7 @@ var errNoTool = errors.New("people: a tool has a client, a redirect address, a r
 // The tool gets a sign-in of its own. It ends when the word of the provider is a day old
 // that the browser's session came from, and not with that session.
 func (s *Service) Grant(ctx context.Context, who Subject, t Tool, challenge string, agreed func(context.Context, Grant) error) (Code, error) {
-	// The decoder skips line ends, so the length of the text counts too.
-	raw, err := base64.RawURLEncoding.Strict().DecodeString(challenge)
-	if err != nil || len(raw) != sha256.Size || len(challenge) != base64.RawURLEncoding.EncodedLen(sha256.Size) || t.Client == "" || t.Redirect == "" || t.Resource == "" {
+	if !IsChallenge(challenge) || t.Client == "" || t.Redirect == "" || t.Resource == "" {
 		return Code{}, errNoTool
 	}
 	if agreed == nil {
@@ -63,7 +68,7 @@ func (s *Service) Grant(ctx context.Context, who Subject, t Tool, challenge stri
 		return Code{}, refuse(WrongKind)
 	}
 	var out Code
-	err = s.o.Store.Write(ctx, func(ctx context.Context, tx Tx) error {
+	err := s.o.Store.Write(ctx, func(ctx context.Context, tx Tx) error {
 		if err := s.Confirm(tx, who); err != nil {
 			return err
 		}

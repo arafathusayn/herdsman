@@ -145,8 +145,13 @@ func withoutCredential(rule Rule, r *http.Request) *http.Request {
 	r = r.WithContext(r.Context())
 	r.Header = r.Header.Clone()
 	r.Header.Del("Authorization")
-	if rule.kind != page {
-		r.Header.Del("Cookie")
+	if rule.kind == page {
+		return r
+	}
+	seen := r.CookiesNamed(rule.cookie)
+	r.Header.Del("Cookie")
+	for _, one := range seen {
+		r.AddCookie(one) // Each of them, so that two of one name are noticed.
 	}
 	return r
 }

@@ -114,6 +114,60 @@ func TestOnlyTheCookieOpensAPage(t *testing.T) {
 	}
 }
 
+// A page that takes the answer of a person has to know what the answer is about, and that is
+// in a cookie of its own. It sees that one and no other.
+func TestAPageSeesOneCookieBesideTheSession(t *testing.T) {
+	const name = "__Host-other"
+	c, secret, person := newPages(t, route("/asks", guard.Browser("project.read").Seeing(name), echo))
+	mine := guard.SessionCookie + "=" + secret
+	for what, x := range map[string]struct {
+		cookies []string
+		status  int
+		body    string
+	}{
+		"with it":          {[]string{mine, name + "=x", "a=b"}, 200, "hello " + person + name + "=x"},
+		"twice":            {[]string{mine, name + "=x", name + "=y"}, 200, "hello " + person + name + "=x; " + name + "=y"},
+		"without":          {[]string{mine, "a=b"}, 200, "hello " + person},
+		"without session":  {[]string{name + "=x"}, 401, ""},
+		"in other letters": {[]string{mine, strings.ToLower(name) + "=x"}, 200, "hello " + person},
+	} {
+		got := c.send("GET", "/asks", http.Header{"Cookie": {strings.Join(x.cookies, "; ")}})
+		if got.Code != x.status || x.status == 200 && got.Body.String() != x.body || strings.Contains(got.Body.String(), secret) {
+			t.Errorf("%s: %d %q", what, got.Code, got.Body)
+		}
+	}
+	if got := c.Rules()["GET /asks"]; got != "browser: project.read, with the cookie "+name {
+		t.Errorf("the rule is called %q", got)
+	}
+	for what, rule := range map[string]guard.Rule{
+		"the session itself": guard.Browser("project.read").Seeing(guard.SessionCookie),
+		"at a call":          guard.SignedIn("project.read").Seeing(name),
+		"at an open page":    guard.Page("a test").Seeing(name),
+	} {
+		o := guard.Options{SignIns: c.Service, Rights: rights{"project.read"}, Address: c.Home.String(), Log: slog.New(slog.DiscardHandler)}
+		if _, err := guard.New(o, route("/x", rule, echo)); err == nil || !strings.Contains(err.Error(), "may not see this cookie") {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+}
+
+// The answer to a form can lead to one more origin, when the page says so. Nothing else gets
+// into the policy.
+func TestAFormLeadsToOneMorePlace(t *testing.T) {
+	usual := "form-action 'self';"
+	for origin, want := range map[string]string{
+		"https://tool.example": "form-action 'self' https://tool.example;", "http://127.0.0.1:4000": "form-action 'self' http://127.0.0.1:4000;",
+		"": usual, "*": usual, "https:": usual, "https://": usual, "https://*": usual, "https://*.example": usual, "javascript://a": usual,
+		"https://a; script-src *": usual, "https://a;script-src": usual, "https://a 'unsafe-inline'": usual, "https://a/path": usual, "https://a@b": usual, "https://A": usual,
+	} {
+		c, _, _ := newPages(t, route("/form", guard.Page("a test"), func(w http.ResponseWriter, _ *http.Request, _ people.Subject) { guard.FormsTo(w, origin) }))
+		csp := c.send("GET", "/form", http.Header{}).Header().Values("Content-Security-Policy")
+		if len(csp) != 1 || !strings.Contains(csp[0], want) || !strings.HasPrefix(csp[0], "default-src 'none'; style-src 'self'; form-action") || !strings.HasSuffix(csp[0], "; base-uri 'none'; frame-ancestors 'none'") {
+			t.Errorf("%q: %q", origin, csp)
+		}
+	}
+}
+
 // Every end ends an answer that a page is still making.
 func TestAnAnswerForABrowserEndsWithItsSession(t *testing.T) {
 	var during func()
