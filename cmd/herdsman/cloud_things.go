@@ -233,19 +233,24 @@ func (d cloudDoor) carryOut(ctx context.Context, order orderName, again string, 
 	return safe, failure
 }
 
-// onRecord is what is true when an order was given again. The Cloud then says what it did
-// the first time, and that can have changed since.
-func onRecord(command, about, see string) string {
-	return fmt.Sprintf("The Cloud has this order on record as done: %s, for %s. That can be from before, so see what counts now with: herdsman %s", command, about, see)
+// recorded is the text for an order that was done. what says what the Cloud wrote down, and
+// nothing about how it is now: every success can be the answer to an earlier try, and somebody
+// else can have changed it since. see is the command that shows how it is.
+func recorded(what string, repeated bool, see string) string {
+	text := "The Cloud recorded " + what
+	if repeated {
+		text += "\nThat can be from before. See what counts now with: herdsman " + see
+	}
+	return text
 }
 
-// onlyThisTry adds to the failure of an order that was given again that it is about the new
-// try alone. The first one can have been done, and can be why this one is refused.
+// onlyThisTry puts before the failure of an order that was given again that it is about the
+// new try alone. The first one can have been done, and can be why this one is refused.
 func onlyThisTry(repeated bool, text string) string {
 	if !repeated || strings.Contains(text, errUnknownEnd.Error()) {
 		return text
 	}
-	return text + "\nThat is about this try alone. Whether the Cloud did the order before is still not known."
+	return "on this attempt: " + text + "\nWhether the Cloud did the order before is still not known."
 }
 
 // exactID is what a person types, or what a line for them has, to name something by its id
@@ -261,7 +266,7 @@ func written(run func(ctx context.Context, d cloudDoor, args []string, stdout, s
 		out := &sureWriter{to: stdout}
 		code := run(ctx, d, args, out, stderr)
 		if out.err != nil && code == 0 {
-			fmt.Fprintln(stderr, "herdsman cloud: the output could not be written, so it is not whole. What was asked for is done:", printable(out.err.Error()))
+			fmt.Fprintln(stderr, "herdsman cloud: the output could not be written, so it is not whole. The Cloud did what was asked:", printable(out.err.Error()))
 			return 1
 		}
 		return code
@@ -282,11 +287,22 @@ func (w *sureWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// These two are for a change that only the Cloud's server has.
-const (
-	notSafeYet = "herdsman: it counts from now on. " + notOutside
-	notOutside = "The Cloud does not say yet that it is also kept outside its server, so an older copy of its database would not have it."
-)
+// notSafeYet is for a change that only the Cloud's server has.
+const notSafeYet = "herdsman: the Cloud does not say yet that this is also kept outside its server, so an older copy of its database would not have it."
+
+// cloudOrderOptions is the help for the options that every order has.
+const cloudOrderOptions = `  --operation <order>
+      sends an earlier order again. The Cloud does an order once, however often
+      it comes. When no answer came, the message has the whole command. The
+      order is <id>@<owner>: copy all of it, from there or from "operation" in
+      the JSON. Then it is refused for another person, computer or Cloud. An id
+      alone, also "operation_id" in the JSON, is for the person, the computer
+      and the Cloud of now, and when one of them has changed since, it can be
+      done anew
+  --json
+      prints the result as one JSON object. "repeated" in it says only that
+      --operation was given, which can also be for the first time
+`
 
 const signInFirst = "nobody is signed in to a Cloud, or the sign-in has ended. Sign in with: herdsman cloud login --address <url>"
 

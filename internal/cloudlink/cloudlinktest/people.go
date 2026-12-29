@@ -28,6 +28,8 @@ type People struct {
 	Changing int
 	// Lost is how many orders are done without an answer.
 	Lost int
+	// Page gives the page of a proxy with a 404 in the place of each lost answer.
+	Page bool
 	// Refusal is the answer to every order, or nil. It is asked for after what was lost.
 	Refusal error
 	// Safe is what a change says about itself.
@@ -73,8 +75,19 @@ func (p *People) signedIn(w http.ResponseWriter, req *http.Request, handler http
 		}
 		req.Body = io.NopCloser(bytes.NewReader(body))
 	}
+	defer func() {
+		switch lost := recover(); lost {
+		case nil:
+		case proxyPage{}:
+			http.Error(w, "<html>not found</html>", http.StatusNotFound)
+		default:
+			panic(lost)
+		}
+	}()
 	handler.ServeHTTP(w, req)
 }
+
+type proxyPage struct{}
 
 // ListPeople implements PeopleService.
 func (p *People) ListPeople(_ context.Context, req *cloudv1beta1.ListPeopleRequest) (*cloudv1beta1.ListPeopleResponse, error) {
@@ -135,6 +148,9 @@ func (p *People) once(order, operation string, do func() error) (*cloudv1beta1.C
 	}
 	if p.Lost > 0 {
 		p.Lost--
+		if p.Page {
+			panic(proxyPage{})
+		}
 		panic(http.ErrAbortHandler) // The connection breaks off.
 	}
 	return &cloudv1beta1.Change{Safe: p.Safe}, nil

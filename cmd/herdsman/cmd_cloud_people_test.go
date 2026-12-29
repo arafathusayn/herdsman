@@ -44,6 +44,21 @@ type peopleDesk struct {
 	types  string       // what the person types there, or "" for no terminal
 }
 
+// owner is the second part of the orders of whoever is signed in.
+func (k *peopleDesk) owner() string {
+	k.t.Helper()
+	at, done, err := k.door().dial()
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	defer done()
+	got, err := at.Link.WhoAmI(k.t.Context(), &daemonv1beta1.WhoAmIRequest{})
+	if err != nil || got.GetLink().GetOrdersOf() == "" {
+		k.t.Fatal(got, err)
+	}
+	return got.GetLink().GetOrdersOf()
+}
+
 func newPeopleDesk(t *testing.T) *peopleDesk {
 	t.Helper()
 	k := &peopleDesk{cloudDesk: newCloudDesk(t)}
@@ -148,13 +163,13 @@ func TestCloudPeopleAreListed(t *testing.T) {
 func TestCloudPeopleOrders(t *testing.T) {
 	k := newPeopleDesk(t)
 	for _, c := range []struct{ verb, did, says string }{
-		{"end-access", "EndAccess", "Every sign-in of Bob@example.org (" + bobID + ") has ended. They can sign in again."},
-		{"make-admin", "GrantPlatformAdmin", " is an admin of the Cloud."},
-		{"dismiss-admin", "RevokePlatformAdmin", " is not an admin of the Cloud any more."},
-		{"remove", "RemovePerson", "they cannot sign in again until take-back."},
-		{"take-back", "TakeBackPerson", " can sign in again. What was purged does not come back."},
+		{"end-access", "EndAccess", "the end of every sign-in of Bob@example.org (" + bobID + ").\n"},
+		{"make-admin", "GrantPlatformAdmin", " was made an admin of the Cloud.\n"},
+		{"dismiss-admin", "RevokePlatformAdmin", " was dismissed as an admin of the Cloud.\n"},
+		{"remove", "RemovePerson", "the removal of Bob@example.org ("},
+		{"take-back", "TakeBackPerson", " may sign in again. What was purged does not come back.\n"},
 	} {
-		k.do(0, []string{c.says, "it counts from now on"}, c.verb, "bob@EXAMPLE.org")
+		k.do(0, []string{c.says, notSafeYet}, c.verb, "bob@EXAMPLE.org")
 		k.did(c.did + " " + bobID)
 		k.do(0, []string{c.says}, c.verb, bobID)
 		k.did(c.did + " " + bobID)
@@ -177,7 +192,7 @@ func TestCloudPeopleOrders(t *testing.T) {
 		t.Fatal(err)
 	}
 	person, _ := got["person"].(map[string]any)
-	if got["experimental"] != "cloud-people/0.1.0" || got["order"] != "people end-access" || got["repeated"] != true || got["operation_id"] != "op_mine" || got["safe"] != true || person["id"] != bobID || person["email"] != "Bob@example.org" || len(got) != 6 {
+	if got["experimental"] != "cloud-people/0.1.0" || got["order"] != "people end-access" || got["repeated"] != true || got["operation_id"] != "op_mine" || got["operation"] != "op_mine@"+k.owner() || got["safe"] != true || person["id"] != bobID || person["email"] != "Bob@example.org" || len(got) != 7 {
 		t.Error(out)
 	}
 	k.did("EndAccess " + bobID)
@@ -217,7 +232,7 @@ func TestCloudPeopleAsksBeforeWhatCannotBeUndone(t *testing.T) {
 	}
 	k.did()
 	k.types = "yes"
-	k.do(0, []string{"The usage, the keys, the email and the texts of old@example.org (person-old) are deleted."}, "purge", "person-old")
+	k.do(0, []string{"The Cloud recorded the purge of old@example.org (person-old): of their usage"}, "purge", "person-old")
 	if text := k.asked.String(); !strings.Contains(text, "old@example.org (person-old) at "+k.cloud.Address) || !strings.Contains(text, "Nobody can bring them back") {
 		t.Errorf("asked %q", text)
 	}
@@ -268,7 +283,7 @@ func TestAPersonIsThemselvesUnderANewEmail(t *testing.T) {
 func TestCloudPeopleOrdersAreDoneOnce(t *testing.T) {
 	k := newPeopleDesk(t)
 	k.people.Lost = 2
-	k.do(0, []string{"Every sign-in of Bob@example.org"}, "end-access", bobID)
+	k.do(0, []string{"every sign-in of Bob@example.org"}, "end-access", bobID)
 	k.did("EndAccess " + bobID)
 	if ids := slices.Compact(slices.Clone(k.people.Heard)); len(ids) != 1 || len(k.people.Heard) < 3 {
 		t.Errorf("the Cloud heard %q", k.people.Heard)
@@ -318,7 +333,6 @@ func TestARefusalDoesNotHideALostAnswer(t *testing.T) {
 func TestAnEmptyAnswerIsNoSuccess(t *testing.T) {
 	k := newProjectsDesk(t)
 	k.people.Bare = true
-	seen := 0
 	orders := [][]string{{"projects", "create", "New"}, {"projects", "rename", "The API", "New"}, {"repositories", "add", "https://h.example/r", "--project", "The API"}, {"repositories", "remove", "repository-api", "--project", "The API"}}
 	for verb := range personOrders {
 		orders = append(orders, []string{"people", verb, "person-old"})
@@ -326,18 +340,14 @@ func TestAnEmptyAnswerIsNoSuccess(t *testing.T) {
 	for _, verb := range []string{"add", "remove", "make-admin", "dismiss-admin"} {
 		orders = append(orders, []string{"members", verb, "person-old", "--project", "The API"})
 	}
-	for name, thing := range cloudThings {
-		for line := range strings.Lines(thing.help) {
-			if words := strings.Fields(line); len(words) > 3 && words[0] == "herdsman" && !strings.HasPrefix(words[3], "[") && !strings.HasPrefix(words[3], "-") {
-				seen++
-				if !slices.ContainsFunc(orders, func(o []string) bool { return o[0] == name && o[1] == words[3] }) {
-					t.Errorf("no test for %s %s", name, words[3])
-				}
-			}
+	all := ordersInTheHelp()
+	for _, order := range all {
+		if !slices.ContainsFunc(orders, func(o []string) bool { return o[0]+" "+o[1] == order }) {
+			t.Errorf("no test for %s", order)
 		}
 	}
-	if seen != len(orders) {
-		t.Errorf("%d orders in the help, and %d here", seen, len(orders))
+	if len(all) != len(orders) {
+		t.Errorf("%d orders in the help, and %d here", len(all), len(orders))
 	}
 	k.types = "yes"
 	for _, args := range orders {
@@ -379,17 +389,22 @@ func TestAnOrderIsGivenAgainByWhoeverBeganIt(t *testing.T) {
 	k.want(0, nil, "logout")
 	k.google.Be("ann@example.org", "example.org")
 	k.want(0, nil, "login", "--address", k.cloud.Address)
-	out := k.do(0, []string{"on record as done: people take-back, for old@example.org (person-old)", "see what counts now with: herdsman cloud people\n"}, line...)
-	if strings.Contains(out, "can sign in again") || strings.Contains(k.errs, "counts from now on") {
-		t.Errorf("it says what is not so any more: %s%s", out, k.errs)
-	}
+	out := k.do(0, []string{"The Cloud recorded that old@example.org (person-old) may sign in again.", "That can be from before. See what counts now with: herdsman cloud people\n"}, line...)
 	k.did()
-	if out := k.do(0, nil, append(line, "--json")...); !strings.Contains(out, `"repeated":true`) {
+	if again := k.do(0, nil, append(line, "--json")...); !strings.Contains(again, `"repeated":true`) || strings.Contains(out, "repeated") {
+		t.Error(again)
+	}
+	// What a script gets is as safe as the printed line.
+	var first struct {
+		Operation string `json:"operation"`
+	}
+	if out := k.do(0, nil, "end-access", bobID, "--json"); strings.Contains(out, "repeated") || json.Unmarshal([]byte(out), &first) != nil || !strings.HasSuffix(first.Operation, "@"+k.owner()) {
 		t.Error(out)
 	}
-	if out := k.do(0, nil, "end-access", bobID, "--json"); strings.Contains(out, "repeated") {
-		t.Error(out)
-	}
+	k.want(0, nil, "logout")
+	k.google.Be("bob@example.org", "example.org")
+	k.want(0, nil, "login", "--address", k.cloud.Address)
+	k.do(1, []string{"this order was begun by another person"}, "end-access", bobID, "--operation", first.Operation)
 }
 
 // Whoever took away their own right is refused when they ask again, and that is no proof
@@ -399,8 +414,8 @@ func TestARefusalOfARepeatedOrderLeavesTheDoubt(t *testing.T) {
 	const doubt = "Whether the Cloud did the order before is still not known"
 	for _, code := range []string{"denied", "unavailable"} {
 		k.people.Refusal = refusalOf(t, code)
-		k.give(1, []string{doubt}, "projects", "create", "x", "--operation", "op_1")
-		k.do(1, []string{doubt}, "end-access", bobID, "--operation", "op_1")
+		k.give(1, []string{"projects create: on this attempt: ", doubt}, "projects", "create", "x", "--operation", "op_1")
+		k.do(1, []string{"people end-access: on this attempt: ", doubt}, "end-access", bobID, "--operation", "op_1")
 		if k.do(1, nil, "end-access", bobID); strings.Contains(k.errs, doubt) {
 			t.Errorf("a first order: %s", k.errs)
 		}
@@ -409,6 +424,93 @@ func TestARefusalOfARepeatedOrderLeavesTheDoubt(t *testing.T) {
 	k.do(1, []string{doubt}, "end-access", "id:person-gone", "--operation", "op_1") // The list has them no more.
 	k.want(0, nil, "logout")
 	k.do(1, []string{"nobody is signed in", doubt}, "end-access", bobID, "--operation", "op_1")
+}
+
+// The Cloud does the order, and a proxy answers in its place with a page. The page names no
+// herdsman, so it says nothing about the Cloud.
+func TestAPageOfAProxyIsNoRefusal(t *testing.T) {
+	k := newProjectsDesk(t)
+	k.people.Page, k.people.Lost = true, 1000
+	k.do(1, []string{errUnknownEnd.Error(), "herdsman cloud people end-access id:" + bobID + " --operation op_"}, "end-access", bobID)
+	if strings.Contains(k.errs, "older") || strings.Contains(k.errs, "nothing was") {
+		t.Error(k.errs)
+	}
+	k.did("EndAccess " + bobID)
+	k.give(1, []string{errUnknownEnd.Error()}, "projects", "create", "New")
+	k.people.Lost = 1
+	k.do(0, nil, "end-access", bobID) // The second try of the command gets the answer.
+}
+
+// A success can be the answer to an earlier try, and somebody can have changed it since. So
+// each text says what the Cloud wrote down, and none how it is now. An order that the help
+// has and this table has not fails.
+func TestWhatIsSaidAfterAnOrder(t *testing.T) {
+	const bob, api = "Bob@example.org (" + bobID + ")", "the project The API (project-1)"
+	says := map[string]string{
+		"people end-access":     "the end of every sign-in of " + bob + ".",
+		"people remove":         "the removal of " + bob + ".",
+		"people take-back":      "that " + bob + " may sign in again. What was purged does not come back.",
+		"people purge":          "the purge of old@example.org (person-old): of their usage, keys, email and texts.",
+		"people make-admin":     "that " + bob + " was made an admin of the Cloud.",
+		"people dismiss-admin":  "that " + bob + " was dismissed as an admin of the Cloud.",
+		"projects create":       "the new project New (project-new3). Add people with: herdsman cloud members add <email|id> --project id:project-new3",
+		"projects rename":       "a new name for the project Web's (project-2). The name that came back: Site",
+		"members add":           "that " + bob + " was put into " + api + ", as a member.",
+		"members remove":        "that old@example.org (person-old) was taken out of " + api + ".",
+		"members make-admin":    "that old@example.org (person-old) was made an admin of " + api + ".",
+		"members dismiss-admin": "that ann@example.org (" + annID + ") was dismissed as an admin of " + api + ".",
+		"repositories add":      "that the repository h.example/r (repository-h.example-r) was linked to " + api + ".",
+		"repositories remove":   "that the repository git.example.org/team/api (repository-api) was taken out of " + api + ".",
+	}
+	words := map[string][]string{
+		"people purge": {"person-old", "--yes"}, "projects create": {"New"}, "projects rename": {"Web's", "Site"}, "members add": {bobID}, "members dismiss-admin": {annID},
+		"repositories add": {"https://h.example/r"}, "repositories remove": {"repository-api"},
+	}
+	for _, order := range ordersInTheHelp() {
+		text := says[order]
+		if text == "" {
+			t.Errorf("no text for %s", order)
+			continue
+		}
+		thing, verb, _ := strings.Cut(order, " ")
+		args := append([]string{verb}, words[order]...)
+		if len(args) == 1 {
+			args = append(args, map[string]string{"people": bobID, "members": "person-old"}[thing])
+		}
+		see := "herdsman cloud " + thing
+		if thing == "members" || thing == "repositories" {
+			args = append(args, "--project", "project-1")
+			see += " --project id:project-1"
+		}
+		for _, more := range []string{"", "\nThat can be from before. See what counts now with: " + see} {
+			k := newProjectsDesk(t)
+			if more != "" {
+				args = append(args, "--operation", "op_1")
+			}
+			var out, errs bytes.Buffer
+			code := cloudThings[thing].run(t.Context(), k.door(), args, &out, &errs)
+			if want := "The Cloud recorded " + text + more + "\n"; code != 0 || out.String() != want {
+				t.Errorf("%q ended with %d and says\n%swant\n%s%s", args, code, out.String(), want, errs.String())
+			}
+		}
+		for _, now := range []string{"now", "is", "are", "can", "cannot", "has", "have", "any more"} {
+			if strings.Contains(" "+strings.NewReplacer(".", " ", ",", " ").Replace(text)+" ", " "+now+" ") {
+				t.Errorf("%s says how it is: %s", order, text)
+			}
+		}
+	}
+}
+
+// ordersInTheHelp are all of them, as "people remove".
+func ordersInTheHelp() (orders []string) {
+	for name, thing := range cloudThings {
+		for line := range strings.Lines(thing.help) {
+			if words := strings.Fields(line); len(words) > 3 && words[0] == "herdsman" && !strings.HasPrefix(words[3], "[") && !strings.HasPrefix(words[3], "-") {
+				orders = append(orders, name+" "+words[3])
+			}
+		}
+	}
+	return orders
 }
 
 type fullDisk struct{}
@@ -432,7 +534,7 @@ func TestCloudOutputThatIsLost(t *testing.T) {
 	}
 	for _, args := range [][]string{{"end-access", bobID}, {"end-access", bobID, "--json"}} {
 		var errs bytes.Buffer
-		if code := cloudThings["people"].run(t.Context(), k.door(), args, fullDisk{}, &errs); code != 1 || !strings.Contains(errs.String(), "What was asked for is done") {
+		if code := cloudThings["people"].run(t.Context(), k.door(), args, fullDisk{}, &errs); code != 1 || !strings.Contains(errs.String(), "The Cloud did what was asked") {
 			t.Errorf("%q ended with %d: %s", args, code, &errs)
 		}
 	}

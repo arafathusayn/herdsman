@@ -43,10 +43,11 @@ func canHaveArrived(err error) bool {
 	}
 	var failure *rpc.Error
 	if errors.As(err, &failure) {
-		// With a code that is known here the Cloud itself said no. A server without the call
-		// did not do it either.
+		// With a code that is known here the Cloud itself said no. A server that says in this
+		// protocol that it does not have the call did not do it either. A page with a 404 is
+		// no such answer: a proxy can give it after the Cloud did the call.
 		_, known := binding[CodeOf(err)]
-		return !known && failure.Code != rpc.Unimplemented
+		return !known && (failure.Code != rpc.Unimplemented || failure.Guessed())
 	}
 	var (
 		certificate *tls.CertificateVerificationError
@@ -90,7 +91,8 @@ func checked[Req, Res proto.Message](ctx context.Context, call func(context.Cont
 }
 
 // isWhole looks for the parts that the answer to a change has to have, and at every id. What
-// is changed and has an id in the request has the same one in the answer.
+// is changed and has an id in the request has the same one in the answer. What has a name
+// comes with it.
 func isWhole(req, res protoreflect.Message, order bool) bool {
 	fields := res.Descriptor().Fields()
 	for i := range fields.Len() {
@@ -102,6 +104,9 @@ func isWhole(req, res protoreflect.Message, order bool) bool {
 			return false
 		}
 		asked, id := req.Descriptor().Fields().ByName(f.Name()+"_id"), f.Message().Fields().ByName("id")
+		if name := f.Message().Fields().ByName("name"); name != nil && res.Get(f).Message().Get(name).String() == "" {
+			return false
+		}
 		if asked != nil && id != nil && req.Get(asked).String() != res.Get(f).Message().Get(id).String() {
 			return false
 		}

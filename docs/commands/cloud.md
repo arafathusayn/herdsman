@@ -39,10 +39,10 @@ exit codes:
   2  bad usage
 
 usage: herdsman cloud members --project <name|id> [--json]
-       herdsman cloud members add <email|id> --project <name|id> [--operation <id>] [--json]
-       herdsman cloud members remove <email|id> --project <name|id> [--operation <id>] [--json]
-       herdsman cloud members make-admin <email|id> --project <name|id> [--operation <id>] [--json]
-       herdsman cloud members dismiss-admin <email|id> --project <name|id> [--operation <id>] [--json]
+       herdsman cloud members add <email|id> --project <name|id> [--operation <order>] [--json]
+       herdsman cloud members remove <email|id> --project <name|id> [--operation <order>] [--json]
+       herdsman cloud members make-admin <email|id> --project <name|id> [--operation <order>] [--json]
+       herdsman cloud members dismiss-admin <email|id> --project <name|id> [--operation <order>] [--json]
 
 Lists the people in a project of the Cloud that you are signed in to, and
 changes who is in it (beta). The Cloud decides what you may see and do: its
@@ -61,14 +61,17 @@ them by the email or by the id; id:<id> always means that id. An admin of a
 project may not see people outside it; then add takes only the id, which an
 admin of the Cloud can give you.
 
-  --operation <id>
-      sends an earlier order again. When no answer came, the message has the
-      command with its id. The Cloud does an order once, however often it comes,
-      for the person and the computer that began it, and others are refused.
-      Give the id whole: without the part from the @ on nobody checks who began
-      it, and for somebody else the Cloud would do it anew
+  --operation <order>
+      sends an earlier order again. The Cloud does an order once, however often
+      it comes. When no answer came, the message has the whole command. The
+      order is <id>@<owner>: copy all of it, from there or from "operation" in
+      the JSON. Then it is refused for another person, computer or Cloud. An id
+      alone, also "operation_id" in the JSON, is for the person, the computer
+      and the Cloud of now, and when one of them has changed since, it can be
+      done anew
   --json
-      prints the result as one JSON object
+      prints the result as one JSON object. "repeated" in it says only that
+      --operation was given, which can also be for the first time
 
 exit codes:
   0  done
@@ -76,12 +79,12 @@ exit codes:
   2  bad usage
 
 usage: herdsman cloud people [--json]
-       herdsman cloud people end-access <email|id> [--operation <id>] [--json]
-       herdsman cloud people remove <email|id> [--yes] [--operation <id>] [--json]
-       herdsman cloud people take-back <email|id> [--operation <id>] [--json]
-       herdsman cloud people purge <email|id> [--yes] [--operation <id>] [--json]
-       herdsman cloud people make-admin <email|id> [--operation <id>] [--json]
-       herdsman cloud people dismiss-admin <email|id> [--yes] [--operation <id>] [--json]
+       herdsman cloud people end-access <email|id> [--operation <order>] [--json]
+       herdsman cloud people remove <email|id> [--yes] [--operation <order>] [--json]
+       herdsman cloud people take-back <email|id> [--operation <order>] [--json]
+       herdsman cloud people purge <email|id> [--yes] [--operation <order>] [--json]
+       herdsman cloud people make-admin <email|id> [--operation <order>] [--json]
+       herdsman cloud people dismiss-admin <email|id> [--yes] [--operation <order>] [--json]
 
 Lists the people of the Cloud that you are signed in to, and changes what they
 may do there (beta). The Cloud decides what you may see and do; the changes are
@@ -109,14 +112,17 @@ yourself, because then only another admin can undo them.
 
   --yes
       answers that question, for scripts
-  --operation <id>
-      sends an earlier order again. When no answer came, the message has the
-      command with its id. The Cloud does an order once, however often it comes,
-      for the person and the computer that began it, and others are refused.
-      Give the id whole: without the part from the @ on nobody checks who began
-      it, and for somebody else the Cloud would do it anew
+  --operation <order>
+      sends an earlier order again. The Cloud does an order once, however often
+      it comes. When no answer came, the message has the whole command. The
+      order is <id>@<owner>: copy all of it, from there or from "operation" in
+      the JSON. Then it is refused for another person, computer or Cloud. An id
+      alone, also "operation_id" in the JSON, is for the person, the computer
+      and the Cloud of now, and when one of them has changed since, it can be
+      done anew
   --json
-      prints the result as one JSON object
+      prints the result as one JSON object. "repeated" in it says only that
+      --operation was given, which can also be for the first time
 
 exit codes:
   0  done
@@ -124,8 +130,8 @@ exit codes:
   2  bad usage
 
 usage: herdsman cloud projects [--json]
-       herdsman cloud projects create <name> [--operation <id>] [--json]
-       herdsman cloud projects rename <name|id> <new name> [--operation <id>] [--json]
+       herdsman cloud projects create <name> [--operation <order>] [--json]
+       herdsman cloud projects rename <name|id> <new name> [--operation <order>] [--json]
 
 Lists the projects of the Cloud that you are signed in to, and makes or renames
 one (beta). They are not the projects of herdsman project, which are on this
@@ -142,14 +148,17 @@ the id of another project is refused, and id:<id> always means that id. Two
 projects cannot have one name, also when you cannot see the other. A name has at
 most 200 bytes and no space at its ends.
 
-  --operation <id>
-      sends an earlier order again. When no answer came, the message has the
-      command with its id. The Cloud does an order once, however often it comes,
-      for the person and the computer that began it, and others are refused.
-      Give the id whole: without the part from the @ on nobody checks who began
-      it, and for somebody else the Cloud would do it anew
+  --operation <order>
+      sends an earlier order again. The Cloud does an order once, however often
+      it comes. When no answer came, the message has the whole command. The
+      order is <id>@<owner>: copy all of it, from there or from "operation" in
+      the JSON. Then it is refused for another person, computer or Cloud. An id
+      alone, also "operation_id" in the JSON, is for the person, the computer
+      and the Cloud of now, and when one of them has changed since, it can be
+      done anew
   --json
-      prints the result as one JSON object
+      prints the result as one JSON object. "repeated" in it says only that
+      --operation was given, which can also be for the first time
 
 exit codes:
   0  done
@@ -157,8 +166,8 @@ exit codes:
   2  bad usage
 
 usage: herdsman cloud repositories [--project <name|id>] [--json]
-       herdsman cloud repositories add <url> --project <name|id> [--operation <id>] [--json]
-       herdsman cloud repositories remove <url|id> --project <name|id> [--operation <id>] [--json]
+       herdsman cloud repositories add <url> --project <name|id> [--operation <order>] [--json]
+       herdsman cloud repositories remove <url|id> --project <name|id> [--operation <order>] [--json]
 
 Lists the repositories that belong to projects of the Cloud that you are signed
 in to, and changes which do (beta). The Cloud decides what you may see and do;
@@ -172,16 +181,21 @@ the changes are for its admins and for those of the project.
 
 Give an address as Git has it: https://host/path, ssh://git@host/path or
 git@host:path. The Cloud gets only the host and the path, and no name, password
-or port. id:<id> always means the id from the list.
+or port. Write out a short name from your ssh settings as the host that it stands
+for. remove also takes the address or the id from the list, and id:<id> always
+means that id.
 
-  --operation <id>
-      sends an earlier order again. When no answer came, the message has the
-      command with its id. The Cloud does an order once, however often it comes,
-      for the person and the computer that began it, and others are refused.
-      Give the id whole: without the part from the @ on nobody checks who began
-      it, and for somebody else the Cloud would do it anew
+  --operation <order>
+      sends an earlier order again. The Cloud does an order once, however often
+      it comes. When no answer came, the message has the whole command. The
+      order is <id>@<owner>: copy all of it, from there or from "operation" in
+      the JSON. Then it is refused for another person, computer or Cloud. An id
+      alone, also "operation_id" in the JSON, is for the person, the computer
+      and the Cloud of now, and when one of them has changed since, it can be
+      done anew
   --json
-      prints the result as one JSON object
+      prints the result as one JSON object. "repeated" in it says only that
+      --operation was given, which can also be for the first time
 
 exit codes:
   0  done
@@ -278,10 +292,10 @@ exit codes:
 
 ```text
 usage: herdsman cloud members --project <name|id> [--json]
-       herdsman cloud members add <email|id> --project <name|id> [--operation <id>] [--json]
-       herdsman cloud members remove <email|id> --project <name|id> [--operation <id>] [--json]
-       herdsman cloud members make-admin <email|id> --project <name|id> [--operation <id>] [--json]
-       herdsman cloud members dismiss-admin <email|id> --project <name|id> [--operation <id>] [--json]
+       herdsman cloud members add <email|id> --project <name|id> [--operation <order>] [--json]
+       herdsman cloud members remove <email|id> --project <name|id> [--operation <order>] [--json]
+       herdsman cloud members make-admin <email|id> --project <name|id> [--operation <order>] [--json]
+       herdsman cloud members dismiss-admin <email|id> --project <name|id> [--operation <order>] [--json]
 
 Lists the people in a project of the Cloud that you are signed in to, and
 changes who is in it (beta). The Cloud decides what you may see and do: its
@@ -300,14 +314,17 @@ them by the email or by the id; id:<id> always means that id. An admin of a
 project may not see people outside it; then add takes only the id, which an
 admin of the Cloud can give you.
 
-  --operation <id>
-      sends an earlier order again. When no answer came, the message has the
-      command with its id. The Cloud does an order once, however often it comes,
-      for the person and the computer that began it, and others are refused.
-      Give the id whole: without the part from the @ on nobody checks who began
-      it, and for somebody else the Cloud would do it anew
+  --operation <order>
+      sends an earlier order again. The Cloud does an order once, however often
+      it comes. When no answer came, the message has the whole command. The
+      order is <id>@<owner>: copy all of it, from there or from "operation" in
+      the JSON. Then it is refused for another person, computer or Cloud. An id
+      alone, also "operation_id" in the JSON, is for the person, the computer
+      and the Cloud of now, and when one of them has changed since, it can be
+      done anew
   --json
-      prints the result as one JSON object
+      prints the result as one JSON object. "repeated" in it says only that
+      --operation was given, which can also be for the first time
 
 exit codes:
   0  done
@@ -319,12 +336,12 @@ exit codes:
 
 ```text
 usage: herdsman cloud people [--json]
-       herdsman cloud people end-access <email|id> [--operation <id>] [--json]
-       herdsman cloud people remove <email|id> [--yes] [--operation <id>] [--json]
-       herdsman cloud people take-back <email|id> [--operation <id>] [--json]
-       herdsman cloud people purge <email|id> [--yes] [--operation <id>] [--json]
-       herdsman cloud people make-admin <email|id> [--operation <id>] [--json]
-       herdsman cloud people dismiss-admin <email|id> [--yes] [--operation <id>] [--json]
+       herdsman cloud people end-access <email|id> [--operation <order>] [--json]
+       herdsman cloud people remove <email|id> [--yes] [--operation <order>] [--json]
+       herdsman cloud people take-back <email|id> [--operation <order>] [--json]
+       herdsman cloud people purge <email|id> [--yes] [--operation <order>] [--json]
+       herdsman cloud people make-admin <email|id> [--operation <order>] [--json]
+       herdsman cloud people dismiss-admin <email|id> [--yes] [--operation <order>] [--json]
 
 Lists the people of the Cloud that you are signed in to, and changes what they
 may do there (beta). The Cloud decides what you may see and do; the changes are
@@ -352,14 +369,17 @@ yourself, because then only another admin can undo them.
 
   --yes
       answers that question, for scripts
-  --operation <id>
-      sends an earlier order again. When no answer came, the message has the
-      command with its id. The Cloud does an order once, however often it comes,
-      for the person and the computer that began it, and others are refused.
-      Give the id whole: without the part from the @ on nobody checks who began
-      it, and for somebody else the Cloud would do it anew
+  --operation <order>
+      sends an earlier order again. The Cloud does an order once, however often
+      it comes. When no answer came, the message has the whole command. The
+      order is <id>@<owner>: copy all of it, from there or from "operation" in
+      the JSON. Then it is refused for another person, computer or Cloud. An id
+      alone, also "operation_id" in the JSON, is for the person, the computer
+      and the Cloud of now, and when one of them has changed since, it can be
+      done anew
   --json
-      prints the result as one JSON object
+      prints the result as one JSON object. "repeated" in it says only that
+      --operation was given, which can also be for the first time
 
 exit codes:
   0  done
@@ -371,8 +391,8 @@ exit codes:
 
 ```text
 usage: herdsman cloud projects [--json]
-       herdsman cloud projects create <name> [--operation <id>] [--json]
-       herdsman cloud projects rename <name|id> <new name> [--operation <id>] [--json]
+       herdsman cloud projects create <name> [--operation <order>] [--json]
+       herdsman cloud projects rename <name|id> <new name> [--operation <order>] [--json]
 
 Lists the projects of the Cloud that you are signed in to, and makes or renames
 one (beta). They are not the projects of herdsman project, which are on this
@@ -389,14 +409,17 @@ the id of another project is refused, and id:<id> always means that id. Two
 projects cannot have one name, also when you cannot see the other. A name has at
 most 200 bytes and no space at its ends.
 
-  --operation <id>
-      sends an earlier order again. When no answer came, the message has the
-      command with its id. The Cloud does an order once, however often it comes,
-      for the person and the computer that began it, and others are refused.
-      Give the id whole: without the part from the @ on nobody checks who began
-      it, and for somebody else the Cloud would do it anew
+  --operation <order>
+      sends an earlier order again. The Cloud does an order once, however often
+      it comes. When no answer came, the message has the whole command. The
+      order is <id>@<owner>: copy all of it, from there or from "operation" in
+      the JSON. Then it is refused for another person, computer or Cloud. An id
+      alone, also "operation_id" in the JSON, is for the person, the computer
+      and the Cloud of now, and when one of them has changed since, it can be
+      done anew
   --json
-      prints the result as one JSON object
+      prints the result as one JSON object. "repeated" in it says only that
+      --operation was given, which can also be for the first time
 
 exit codes:
   0  done
@@ -408,8 +431,8 @@ exit codes:
 
 ```text
 usage: herdsman cloud repositories [--project <name|id>] [--json]
-       herdsman cloud repositories add <url> --project <name|id> [--operation <id>] [--json]
-       herdsman cloud repositories remove <url|id> --project <name|id> [--operation <id>] [--json]
+       herdsman cloud repositories add <url> --project <name|id> [--operation <order>] [--json]
+       herdsman cloud repositories remove <url|id> --project <name|id> [--operation <order>] [--json]
 
 Lists the repositories that belong to projects of the Cloud that you are signed
 in to, and changes which do (beta). The Cloud decides what you may see and do;
@@ -423,16 +446,21 @@ the changes are for its admins and for those of the project.
 
 Give an address as Git has it: https://host/path, ssh://git@host/path or
 git@host:path. The Cloud gets only the host and the path, and no name, password
-or port. id:<id> always means the id from the list.
+or port. Write out a short name from your ssh settings as the host that it stands
+for. remove also takes the address or the id from the list, and id:<id> always
+means that id.
 
-  --operation <id>
-      sends an earlier order again. When no answer came, the message has the
-      command with its id. The Cloud does an order once, however often it comes,
-      for the person and the computer that began it, and others are refused.
-      Give the id whole: without the part from the @ on nobody checks who began
-      it, and for somebody else the Cloud would do it anew
+  --operation <order>
+      sends an earlier order again. The Cloud does an order once, however often
+      it comes. When no answer came, the message has the whole command. The
+      order is <id>@<owner>: copy all of it, from there or from "operation" in
+      the JSON. Then it is refused for another person, computer or Cloud. An id
+      alone, also "operation_id" in the JSON, is for the person, the computer
+      and the Cloud of now, and when one of them has changed since, it can be
+      done anew
   --json
-      prints the result as one JSON object
+      prints the result as one JSON object. "repeated" in it says only that
+      --operation was given, which can also be for the first time
 
 exit codes:
   0  done

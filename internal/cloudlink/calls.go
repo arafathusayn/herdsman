@@ -133,9 +133,11 @@ func inOurWords(err error) error {
 	return rpc.Errorf(rpc.Unavailable, "%s", said(err))
 }
 
+// isUnimplemented says that the Cloud itself does not have the call. The 404 of a proxy is
+// something else.
 func isUnimplemented(err error) bool {
 	failure, ok := errors.AsType[*rpc.Error](err)
-	return ok && failure.Code == rpc.Unimplemented && cloud.CodeOf(err) == ""
+	return ok && failure.Code == rpc.Unimplemented && !failure.Guessed() && cloud.CodeOf(err) == ""
 }
 
 func failed(code cloud.Code, text string, hint *cloudv1beta1.Hint) error {

@@ -22,12 +22,12 @@ const (
 )
 
 const cloudPeopleHelp = `usage: herdsman cloud people [--json]
-       herdsman cloud people end-access <email|id> [--operation <id>] [--json]
-       herdsman cloud people remove <email|id> [--yes] [--operation <id>] [--json]
-       herdsman cloud people take-back <email|id> [--operation <id>] [--json]
-       herdsman cloud people purge <email|id> [--yes] [--operation <id>] [--json]
-       herdsman cloud people make-admin <email|id> [--operation <id>] [--json]
-       herdsman cloud people dismiss-admin <email|id> [--yes] [--operation <id>] [--json]
+       herdsman cloud people end-access <email|id> [--operation <order>] [--json]
+       herdsman cloud people remove <email|id> [--yes] [--operation <order>] [--json]
+       herdsman cloud people take-back <email|id> [--operation <order>] [--json]
+       herdsman cloud people purge <email|id> [--yes] [--operation <order>] [--json]
+       herdsman cloud people make-admin <email|id> [--operation <order>] [--json]
+       herdsman cloud people dismiss-admin <email|id> [--yes] [--operation <order>] [--json]
 
 Lists the people of the Cloud that you are signed in to, and changes what they
 may do there (beta). The Cloud decides what you may see and do; the changes are
@@ -55,15 +55,7 @@ yourself, because then only another admin can undo them.
 
   --yes
       answers that question, for scripts
-  --operation <id>
-      sends an earlier order again. When no answer came, the message has the
-      command with its id. The Cloud does an order once, however often it comes,
-      for the person and the computer that began it, and others are refused.
-      Give the id whole: without the part from the @ on nobody checks who began
-      it, and for somebody else the Cloud would do it anew
-  --json
-      prints the result as one JSON object
-
+` + cloudOrderOptions + `
 exit codes:
   0  done
   1  it did not work, or you did not say yes; the message says why
@@ -73,8 +65,8 @@ exit codes:
 // personOrder is one change that an admin makes about a person.
 type personOrder struct {
 	send func(ctx context.Context, people cloudv1beta1.PeopleService, operation, person string) (*cloudv1beta1.Change, error)
-	// done says what has happened to somebody.
-	done string
+	// recorded says what the Cloud has written down about somebody. See the function.
+	recorded string
 	// forGood is what a person has to know before what cannot be undone, or empty.
 	forGood string
 	// ofSelf is the same for an order about whoever gives it.
@@ -87,45 +79,45 @@ var personOrders = map[string]personOrder{
 			res, err := people.EndAccess(ctx, &cloudv1beta1.EndAccessRequest{OperationId: operation, PersonId: person})
 			return res.GetChange(), err
 		},
-		done: "Every sign-in of %s has ended. They can sign in again.",
+		recorded: "the end of every sign-in of %s.",
 	},
 	"remove": {
 		send: func(ctx context.Context, people cloudv1beta1.PeopleService, operation, person string) (*cloudv1beta1.Change, error) {
 			res, err := people.RemovePerson(ctx, &cloudv1beta1.RemovePersonRequest{OperationId: operation, PersonId: person})
 			return res.GetChange(), err
 		},
-		done:   "%s is removed. Every sign-in has ended, and they cannot sign in again until take-back.",
-		ofSelf: "This is you. You are signed out and cannot sign in again until another admin takes you back.",
+		recorded: "the removal of %s.",
+		ofSelf:   "This is you. You are signed out and cannot sign in again until another admin takes you back.",
 	},
 	"take-back": {
 		send: func(ctx context.Context, people cloudv1beta1.PeopleService, operation, person string) (*cloudv1beta1.Change, error) {
 			res, err := people.TakeBackPerson(ctx, &cloudv1beta1.TakeBackPersonRequest{OperationId: operation, PersonId: person})
 			return res.GetChange(), err
 		},
-		done: "%s can sign in again. What was purged does not come back.",
+		recorded: "that %s may sign in again. What was purged does not come back.",
 	},
 	"purge": {
 		send: func(ctx context.Context, people cloudv1beta1.PeopleService, operation, person string) (*cloudv1beta1.Change, error) {
 			res, err := people.PurgePerson(ctx, &cloudv1beta1.PurgePersonRequest{OperationId: operation, PersonId: person})
 			return res.GetChange(), err
 		},
-		done:    "The usage, the keys, the email and the texts of %s are deleted.",
-		forGood: "This deletes their usage, their keys, their email and their texts. Nobody can bring them back.",
+		recorded: "the purge of %s: of their usage, keys, email and texts.",
+		forGood:  "This deletes their usage, their keys, their email and their texts. Nobody can bring them back.",
 	},
 	"make-admin": {
 		send: func(ctx context.Context, people cloudv1beta1.PeopleService, operation, person string) (*cloudv1beta1.Change, error) {
 			res, err := people.GrantPlatformAdmin(ctx, &cloudv1beta1.GrantPlatformAdminRequest{OperationId: operation, PersonId: person})
 			return res.GetChange(), err
 		},
-		done: "%s is an admin of the Cloud.",
+		recorded: "that %s was made an admin of the Cloud.",
 	},
 	"dismiss-admin": {
 		send: func(ctx context.Context, people cloudv1beta1.PeopleService, operation, person string) (*cloudv1beta1.Change, error) {
 			res, err := people.RevokePlatformAdmin(ctx, &cloudv1beta1.RevokePlatformAdminRequest{OperationId: operation, PersonId: person})
 			return res.GetChange(), err
 		},
-		done:   "%s is not an admin of the Cloud any more. Their sign-ins stay.",
-		ofSelf: "This is you. Only another admin can make you one again.",
+		recorded: "that %s was dismissed as an admin of the Cloud.",
+		ofSelf:   "This is you. Only another admin can make you one again.",
 	},
 }
 
@@ -200,16 +192,10 @@ func runCloudPeople(ctx context.Context, d cloudDoor, args []string, stdout, std
 	case failure != "":
 		return fail(failure)
 	case asJSON:
-		_ = json.NewEncoder(stdout).Encode(cloudOrderJSON{cloudPeopleVersion, "people " + verb, operation.id, repeated, cloudPersonJSON{ID: person.GetId(), Email: person.GetEmail()}, safe})
-		return 0
-	case repeated:
-		fmt.Fprintln(stdout, onRecord("people "+verb, nameOf(person), "cloud people"))
-		if !safe {
-			fmt.Fprintln(stderr, "herdsman: "+notOutside)
-		}
+		_ = json.NewEncoder(stdout).Encode(cloudOrderJSON{cloudPeopleVersion, "people " + verb, operation.id, operation.String(), repeated, cloudPersonJSON{ID: person.GetId(), Email: person.GetEmail()}, safe})
 		return 0
 	}
-	fmt.Fprintf(stdout, order.done+"\n", nameOf(person))
+	fmt.Fprintln(stdout, recorded(fmt.Sprintf(order.recorded, nameOf(person)), repeated, "cloud people"))
 	if !safe {
 		fmt.Fprintln(stderr, notSafeYet)
 	}
@@ -314,8 +300,10 @@ type (
 		Experimental string `json:"experimental"`
 		Order        string `json:"order"`
 		OperationID  string `json:"operation_id"`
-		// Repeated is there when the order was given with --operation. Then the rest is what
-		// the Cloud has on record, and can have changed since.
+		// Operation is the id with its owner, ready for --operation.
+		Operation string `json:"operation"`
+		// Repeated is there when the order was given with --operation, which can also be for
+		// the first time.
 		Repeated bool            `json:"repeated,omitempty"`
 		Person   cloudPersonJSON `json:"person"`
 		// Safe says that the change is also kept outside the Cloud's server.

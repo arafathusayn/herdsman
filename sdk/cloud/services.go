@@ -107,11 +107,11 @@ type usage struct {
 }
 
 func (s *usage) ListPeopleUsage(ctx context.Context, req *cloudv1beta1.ListPeopleUsageRequest) (*cloudv1beta1.ListPeopleUsageResponse, error) {
-	return s.next.ListPeopleUsage(s.enter(ctx), req)
+	return checked(s.enter(ctx), s.next.ListPeopleUsage, req)
 }
 
 func (s *usage) ListProjectUsage(ctx context.Context, req *cloudv1beta1.ListProjectUsageRequest) (*cloudv1beta1.ListProjectUsageResponse, error) {
-	return s.next.ListProjectUsage(s.enter(ctx), req)
+	return checked(s.enter(ctx), s.next.ListProjectUsage, req)
 }
 
 const (

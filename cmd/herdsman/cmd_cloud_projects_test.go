@@ -132,16 +132,16 @@ func TestCloudProjectOrders(t *testing.T) {
 		args      []string
 		did, says string
 	}{
-		{[]string{"projects", "create", "New one"}, "CreateProject New one", "The project New one (project-new3) is made, with nobody in it."},
-		{[]string{"projects", "rename", "New one", "It's new"}, "RenameProject project-new3 It's new", "The project New one (project-new3) is called It's new now."},
-		{append([]string{"members", "add", "bob@EXAMPLE.org"}, in...), "AddMember project-1 " + bobID, "Bob@example.org (" + bobID + ") is in the project The API (project-1) now, as a member."},
-		{append([]string{"members", "add", "person-unseen"}, in...), "AddMember project-1 person-unseen", "person-unseen is in the project"},
-		{append([]string{"members", "make-admin", "person-old"}, in...), "AppointProjectAdmin project-1 person-old", "old@example.org (person-old) is an admin of the project The API"},
-		{append([]string{"members", "dismiss-admin", "OLD@example.org"}, in...), "DismissProjectAdmin project-1 person-old", "is not an admin of the project The API (project-1) any more. They stay a member."},
-		{append([]string{"members", "remove", "old@example.org"}, in...), "RemoveMember project-1 person-old", "is not in the project The API (project-1) any more."},
-		{append([]string{"repositories", "add", "https://me:PLANTED@git.example.org:8443/Team/Web.git"}, in...), "AddRepository project-1 git.example.org/team/web", "The repository git.example.org/team/web (repository-git.example.org-team-web) is in the project The API"},
-		{append([]string{"repositories", "remove", "git@git.example.org:team/web"}, in...), "RemoveRepository project-1 repository-git.example.org-team-web", "is not in the project The API (project-1) any more. Usage from before stays with the project."},
-		{append([]string{"repositories", "remove", "git.example.org/team/api"}, in...), "RemoveRepository project-1 repository-api", "is not in the project"},
+		{[]string{"projects", "create", "New one"}, "CreateProject New one", "the new project New one (project-new3). Add people with:"},
+		{[]string{"projects", "rename", "New one", "It's new"}, "RenameProject project-new3 It's new", "a new name for the project New one (project-new3). The name that came back: It's new\n"},
+		{append([]string{"members", "add", "bob@EXAMPLE.org"}, in...), "AddMember project-1 " + bobID, "that Bob@example.org (" + bobID + ") was put into the project The API (project-1), as a member."},
+		{append([]string{"members", "add", "person-unseen"}, in...), "AddMember project-1 person-unseen", "that person-unseen was put into the project"},
+		{append([]string{"members", "make-admin", "person-old"}, in...), "AppointProjectAdmin project-1 person-old", "that old@example.org (person-old) was made an admin of the project The API"},
+		{append([]string{"members", "dismiss-admin", "OLD@example.org"}, in...), "DismissProjectAdmin project-1 person-old", "was dismissed as an admin of the project The API (project-1)."},
+		{append([]string{"members", "remove", "old@example.org"}, in...), "RemoveMember project-1 person-old", "was taken out of the project The API (project-1)."},
+		{append([]string{"repositories", "add", "https://me:PLANTED@git.example.org:8443/Team/Web.git"}, in...), "AddRepository project-1 git.example.org/team/web", "the repository git.example.org/team/web (repository-git.example.org-team-web) was linked to the project The API"},
+		{append([]string{"repositories", "remove", "git@git.example.org:team/web"}, in...), "RemoveRepository project-1 repository-git.example.org-team-web", "was taken out of the project The API (project-1)."},
+		{append([]string{"repositories", "remove", "git.example.org/team/api"}, in...), "RemoveRepository project-1 repository-api", "was taken out of the project"},
 	} {
 		_, errs := k.give(0, []string{c.says}, c.args...)
 		k.did(c.did)
@@ -158,12 +158,12 @@ func TestCloudProjectOrders(t *testing.T) {
 		t.Error(errs)
 	}
 	const head, project = `{"experimental":"cloud-projects/0.1.0","repeated":true,"operation_id":"op_`, `"project":{"id":"project-1","name":"The API"},"safe":true}`
-	k.same(head+`1","order":"projects create","project":{"id":"project-new5","name":"Next"},"safe":true}`, "projects", "create", "Next", "--operation", "op_1")
-	k.same(head+`2","order":"projects rename","project":{"id":"project-2","name":"Site"}}`, "projects", "rename", "Web's", "Site", "--operation", "op_2")
-	k.same(head+`3","order":"members remove","person":{"id":"`+bobID+`","email":""},`+project, "members", "remove", "id:"+bobID, "--project", "project-1", "--operation", "op_3")
-	k.same(head+`4","order":"repositories add","repository":{"id":"repository-h.example-r","address":"h.example/r"},`+project, "repositories", "add", "ssh://git@h.example/r.git", "--project", "project-1", "--operation", "op_4")
+	k.same(head+`1","operation":"op_1@`+k.owner()+`","order":"projects create","project":{"id":"project-new5","name":"Next"},"safe":true}`, "projects", "create", "Next", "--operation", "op_1")
+	k.same(head+`2","operation":"op_2@`+k.owner()+`","order":"projects rename","project":{"id":"project-2","name":"Site"}}`, "projects", "rename", "Web's", "Site", "--operation", "op_2")
+	k.same(head+`3","operation":"op_3@`+k.owner()+`","order":"members remove","person":{"id":"`+bobID+`","email":""},`+project, "members", "remove", "id:"+bobID, "--project", "project-1", "--operation", "op_3")
+	k.same(head+`4","operation":"op_4@`+k.owner()+`","order":"repositories add","repository":{"id":"repository-h.example-r","address":"h.example/r"},`+project, "repositories", "add", "ssh://git@h.example/r.git", "--project", "project-1", "--operation", "op_4")
 	k.people.Safe = false
-	k.same(head+`5","order":"repositories remove","repository":{"id":"repository-h.example-r","address":"h.example/r"},`+strings.Replace(project, "true", "false", 1), "repositories", "remove", "h.example/r", "--project", "project-1", "--operation", "op_5")
+	k.same(head+`5","operation":"op_5@`+k.owner()+`","order":"repositories remove","repository":{"id":"repository-h.example-r","address":"h.example/r"},`+strings.Replace(project, "true", "false", 1), "repositories", "remove", "h.example/r", "--project", "project-1", "--operation", "op_5")
 }
 
 func TestCloudProjectOrdersThatCannotBe(t *testing.T) {
@@ -293,24 +293,29 @@ func TestANameThatIsAnotherOnesID(t *testing.T) {
 	k.did("RemoveRepository project-1 git.example.org/team/api")
 	k.give(0, nil, "repositories", "remove", "id:repository-api", "--project", "id:project-1")
 	k.did("RemoveRepository project-1 repository-api")
+	// An address counts as it stands in the list, also when no URL can have it.
+	k.projects.Repositories["project-1"] = []*cloudv1beta1.Repository{{Id: "repository-space", Address: "h.example/a%20b"}}
+	k.give(1, []string{"neither"}, "repositories", "remove", "h.example/PLANTED%20b", "--project", "id:project-1")
+	k.give(0, nil, "repositories", "remove", "h.example/a%20b", "--project", "id:project-1")
+	k.did("RemoveRepository project-1 repository-space")
 }
 
 // A new name is the one that came back, not the one that was asked for.
 func TestARenameThatIsGivenAgain(t *testing.T) {
 	k := newProjectsDesk(t)
 	k.projects.Faster = "Theirs"
-	k.give(0, []string{"The project The API (project-1) is called Theirs now."}, "projects", "rename", "The API", "Mine")
+	k.give(0, []string{"The name that came back: Theirs\n"}, "projects", "rename", "The API", "Mine")
 	k.projects.Faster = ""
 	k.give(0, nil, "projects", "rename", "Theirs", "The API")
-	k.give(0, []string{"is called Next now."}, "projects", "rename", "The API", "Next", "--json=false")
+	k.give(0, []string{"The name that came back: Next\n"}, "projects", "rename", "The API", "Next", "--json=false")
 	line := []string{"projects", "rename", "id:project-1", "Later", "--operation", "op_mine"}
 	k.give(0, nil, line...)
 	k.give(0, nil, "projects", "rename", "id:project-1", "Last")
-	out, _ := k.give(0, []string{"on record as done: projects rename, for the project Last (project-1)", "herdsman cloud projects\n"}, line...)
+	out, _ := k.give(0, []string{"The name that came back: Last\n", "herdsman cloud projects\n"}, line...)
 	if strings.Contains(out, "Later") {
 		t.Error(out)
 	}
-	k.same(`{"experimental":"cloud-projects/0.1.0","repeated":true,"operation_id":"op_mine","order":"projects rename","project":{"id":"project-1","name":"Last"}}`, line...)
+	k.same(`{"experimental":"cloud-projects/0.1.0","repeated":true,"operation_id":"op_mine","operation":"op_mine@`+k.owner()+`","order":"projects rename","project":{"id":"project-1","name":"Last"}}`, line...)
 }
 
 func TestCloudProjectsUsage(t *testing.T) {

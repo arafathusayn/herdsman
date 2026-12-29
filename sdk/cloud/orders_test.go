@@ -119,7 +119,7 @@ func TestWhatCanHaveArrived(t *testing.T) {
 		{"a connection that breaks", errRead, true},
 		{"a proxy that says 502", rpc.Errorf(rpc.Unavailable, "HTTP 502"), true},
 		{"a proxy that says 500", rpc.Errorf(rpc.Internal, "HTTP 500"), true},
-		{"a server without the call", rpc.Errorf(rpc.Unimplemented, "HTTP 404"), false},
+		{"a server without the call", rpc.Errorf(rpc.Unimplemented, "no such procedure"), false},
 		{"a code from later", unknownCode(), true},
 		{"denied", Failure(Denied, "", nil), false},
 		{"another one's certificate", &tls.CertificateVerificationError{Err: errors.New("x")}, false},
@@ -181,6 +181,41 @@ func TestWhatCanHaveArrived(t *testing.T) {
 	})
 }
 
+// Both come with a 404 through the transport. The first is the word of a server, and the
+// others can be the page of a proxy that waited too long for the Cloud.
+func TestA404IsNoRefusalUnlessAServerSaysIt(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		body func(http.ResponseWriter)
+		may  bool
+	}{
+		{"a server without the call", func(w http.ResponseWriter) {
+			rpc.NewMux().ServeHTTP(w, httptest.NewRequest(http.MethodPost, rpc.BasePath+"no.Such/Call", nil))
+		}, false},
+		{"a page", func(w http.ResponseWriter) { http.Error(w, "<html>not found</html>", http.StatusNotFound) }, true},
+		{"an empty one", func(w http.ResponseWriter) { w.WriteHeader(http.StatusNotFound) }, true},
+		{"another one's JSON", func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":"unimplemented"}`)
+		}, true},
+	} {
+		in(t, func(w *world) {
+			page := httptest.NewRecorder()
+			c.body(page)
+			client := w.restart(address, tripper(func(*http.Request) (*http.Response, error) {
+				res := *page.Result()
+				res.Body = io.NopCloser(strings.NewReader(page.Body.String()))
+				return &res, nil
+			}))
+			_, err := client.People.EndAccess(w.Context(), &cloudv1beta1.EndAccessRequest{OperationId: "op_1", PersonId: "p"})
+			var failure *rpc.Error
+			if !errors.As(err, &failure) || failure.Code != rpc.Unimplemented || errors.Is(err, ErrMayBeDone) != c.may {
+				w.Errorf("%s: %v, may be done: %t", c.name, err, !c.may)
+			}
+		})
+	}
+}
+
 // An answer that lacks what it has to have can come from anybody.
 func TestAnOrderNeedsAWholeAnswer(t *testing.T) {
 	allOrders(t, func(t *testing.T, name string, call func(*world) error, whole proto.Message) {
@@ -189,6 +224,11 @@ func TestAnOrderNeedsAWholeAnswer(t *testing.T) {
 			without := proto.Clone(whole)
 			without.ProtoReflect().Clear(f)
 			answers["without "+f.TextName()] = without
+			if name := f.Message().Fields().ByName("name"); name != nil {
+				bad := proto.Clone(whole)
+				bad.ProtoReflect().Mutable(f).Message().Clear(name)
+				answers[f.TextName()+" without a name"] = bad
+			}
 			if id := f.Message().Fields().ByName("id"); id != nil {
 				for _, text := range []string{"", "a\x1b[2J", "two words"} {
 					bad := proto.Clone(whole)
@@ -256,6 +296,8 @@ func TestAListNeedsGoodIDs(t *testing.T) {
 				"ListMembers":        &cloudv1beta1.ListMembersResponse{Members: []*cloudv1beta1.Member{{PersonId: id}}},
 				"ListRepositories":   &cloudv1beta1.ListRepositoriesResponse{Repositories: []*cloudv1beta1.Repository{{Id: id}}},
 				"ListMyRepositories": &cloudv1beta1.ListMyRepositoriesResponse{Repositories: []*cloudv1beta1.ProjectRepository{{Repository: &cloudv1beta1.Repository{Id: id}, ProjectId: "p"}}},
+				"ListPeopleUsage":    &cloudv1beta1.ListPeopleUsageResponse{People: []*cloudv1beta1.PersonUsage{{PersonId: id}}},
+				"ListProjectUsage":   &cloudv1beta1.ListProjectUsageResponse{Totals: []*cloudv1beta1.ProjectTotal{{ProjectId: id}}},
 				"Exchange":           &cloudv1beta1.ExchangeResponse{Tokens: good, Person: &cloudv1beta1.Person{Id: id}},
 				"WhoAmI":             &cloudv1beta1.WhoAmIResponse{Person: &cloudv1beta1.Person{Id: id}, ServerTimeMs: 1000, SessionEndsAtMs: 2000},
 			}
@@ -267,7 +309,9 @@ func TestAListNeedsGoodIDs(t *testing.T) {
 			_, e := w.client.Projects.ListMyRepositories(ctx, &cloudv1beta1.ListMyRepositoriesRequest{})
 			_, f := w.client.WhoAmI(ctx)
 			_, g := w.client.SignIn(ctx, "challenge", "proof", "computer")
-			for i, err := range []error{a, b, c, d, e, f, g} {
+			_, h := w.client.Usage.ListPeopleUsage(ctx, &cloudv1beta1.ListPeopleUsageRequest{})
+			_, i := w.client.Usage.ListProjectUsage(ctx, &cloudv1beta1.ListProjectUsageRequest{})
+			for i, err := range []error{a, b, c, d, e, f, g, h, i} {
 				if !errors.Is(err, errAnswer) {
 					w.Errorf("%q, call %d: %v", id, i, err)
 				}

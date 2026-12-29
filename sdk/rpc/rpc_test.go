@@ -253,9 +253,12 @@ func TestParseErrorFallsBackToStatus(t *testing.T) {
 	}
 	for _, c := range cases {
 		got := ParseError(c.status, []byte("<html>"))
-		if got.Code != c.code || got.Message != fmt.Sprintf("HTTP %d", c.status) {
+		if got.Code != c.code || got.Message != fmt.Sprintf("HTTP %d", c.status) || !got.Guessed() {
 			t.Errorf("%d: %v", c.status, got)
 		}
+	}
+	if got := ParseError(404, Errorf(Unimplemented, "x").marshal()); got.Code != Unimplemented || got.Guessed() {
+		t.Errorf("an answer of the server: %v, guessed: %t", got, got.Guessed())
 	}
 	if got := ParseError(500, []byte(`{"code":"not_a_code"}`)).Code; got != Unknown {
 		t.Errorf("unknown code in body gave %q", got)

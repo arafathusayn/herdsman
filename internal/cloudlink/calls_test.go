@@ -43,6 +43,7 @@ func TestNoWordsOfACloudComeOut(t *testing.T) {
 	}{
 		{unknown, rpc.Unavailable},
 		{rpc.Errorf(rpc.Unimplemented, "PLANTED"), rpc.Unimplemented},
+		{rpc.ParseError(404, []byte("PLANTED")), rpc.Unavailable},      // Nor is a page.
 		{rpc.Errorf(rpc.PermissionDenied, "PLANTED"), rpc.Unavailable}, // A proxy, not the Cloud.
 		{fmt.Errorf("PLANTED: %w", context.DeadlineExceeded), rpc.DeadlineExceeded},
 		{fmt.Errorf("PLANTED: %w", context.Canceled), rpc.Canceled},
@@ -242,6 +243,7 @@ func TestTheEndOfAnOrderIsKnownOrNot(t *testing.T) {
 		{"nobody there", errors.New("PLANTED"), "", true},
 		{"an older Cloud", rpc.Errorf(rpc.Unimplemented, "PLANTED"), "", true},
 		{"a lost answer", arrived(errors.New("PLANTED")), "", false},
+		{"a page with a 404", arrived(rpc.ParseError(404, []byte("PLANTED"))), "", false},
 		{"a lost answer and a refusal", arrived(cloud.Failure(cloud.Denied, "PLANTED", nil)), "", false},
 		{"a lost answer and no sign-in", arrived(cloud.Failure(cloud.NotSignedIn, "PLANTED", nil)), "", false},
 		{"a lost answer and too many", arrived(cloud.Failure(cloud.TooMany, "PLANTED", nil)), "", false},

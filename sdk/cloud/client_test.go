@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -190,7 +191,7 @@ func (s *server) CreateProject(_ context.Context, req *cloudv1beta1.CreateProjec
 		s.operations = map[string]int{}
 	}
 	s.operations[req.GetOperationId()]++
-	return &cloudv1beta1.CreateProjectResponse{Project: &cloudv1beta1.Project{Id: "p1", Name: req.GetName()}, Change: &cloudv1beta1.Change{}}, nil
+	return &cloudv1beta1.CreateProjectResponse{Project: &cloudv1beta1.Project{Id: "p1", Name: cmp.Or(req.GetName(), "n")}, Change: &cloudv1beta1.Change{}}, nil
 }
 
 // chain is a keychain.
