@@ -43,9 +43,11 @@ The client is how Google knows your Cloud. The names in Google's console can dif
 The server signs what it writes down about changes with the receipt key. Without this key nobody can open the installation, and herdsman cannot make it again.
 
 ```sh
-mkdir -m 700 cloud-key
-(umask 077 && openssl rand -base64 32 > cloud-key/receipt.key)
+mkdir -m 700 cloud-key &&
+  (umask 077 && set -C && openssl rand -base64 32 > cloud-key/receipt.key)
 ```
+
+Do this once. The commands stop when the folder or the file is there already. A new key does not open an installation that was made with the old one, so use the first key again when you repeat a later step.
 
 - Keep the file outside the folder of the installation. Otherwise a copy of the folder has the key too.
 - Keep a second copy where your organisation keeps its passwords.
@@ -56,7 +58,7 @@ mkdir -m 700 cloud-key
 ```sh
 herdsman cloud init --folder cloud --receipt-key-file cloud-key/receipt.key \
   --url https://cloud.example.com \
-  --client-id <client id> \
+  --client-id '<client id>' \
   --domain example.com \
   --first-admin ada@example.com
 ```
@@ -110,12 +112,11 @@ Ask whoever runs your Cloud for its address, and for the client's file from Goog
 ```sh
 herdsman cloud login --url https://cloud.example.com --client-file client.json
 herdsman cloud whoami
-herdsman cloud logout
 ```
 
 Your browser opens at Google. Sign in there with your work account. Without `--client-file` you are asked for the client's secret if Google wants it. A computer is signed in to one Cloud, as one person.
 
-herdsman keeps the sign-in in the keychain of your system, and no command shows it. `logout` deletes it. The sign-in for usage reports is another one, and stays; see [`herdsman auth`](commands/auth.md).
+herdsman keeps the sign-in in the keychain of your system, and no command shows it. `herdsman cloud logout` deletes it. The sign-in for usage reports is another one, and stays; see [`herdsman auth`](commands/auth.md).
 
 ### What the 24 hours mean
 
@@ -150,13 +151,19 @@ Decide between these two first:
 | Name and records | stay | stay |
 | For | a lost computer, or a sign-in on a wrong one | somebody who leaves |
 
+For a lost computer:
+
 ```sh
 herdsman cloud people end-access bob@example.com
-herdsman cloud people remove bob@example.com
-herdsman cloud people take-back bob@example.com
 ```
 
-With a lost computer, close its sign-in at Google as well. Otherwise whoever has it can still get new tokens there.
+Close its sign-in at Google as well. Otherwise whoever has it can still get new tokens there.
+
+For somebody who leaves:
+
+```sh
+herdsman cloud people remove bob@example.com
+```
 
 To delete what the Cloud has about somebody, remove them first and then purge them:
 
@@ -166,14 +173,21 @@ herdsman cloud people purge bob@example.com
 
 This deletes their usage, their keys, their email and their texts. Nobody can bring them back, so the command asks you at the terminal. In the list, `(purged)` stands in the place of the email from then on.
 
+### Let somebody in again
+
+This gives a person whom you removed their access back:
+
+```sh
+herdsman cloud people take-back bob@example.com
+```
+
 ### Admins of the Cloud
 
 ```sh
 herdsman cloud people make-admin bob@example.com
-herdsman cloud people dismiss-admin bob@example.com
 ```
 
-An admin of the Cloud may do everything here, and sees all usage. The last one has to stay.
+An admin of the Cloud may do everything here, and sees all usage. `herdsman cloud people dismiss-admin` takes that away again. The last one has to stay.
 
 ## Look after projects
 
@@ -238,7 +252,7 @@ No command shows the usage at the Cloud. A program can ask for it with the [Go S
 
 | What you see | What to do |
 | --- | --- |
-| `nobody is signed in to a Cloud, or the sign-in has ended` | Sign in with `herdsman cloud login`. |
+| `nobody is signed in to a Cloud, or the sign-in has ended` | Sign in with `herdsman cloud login --url` and the address of your Cloud. |
 | `the address of a Cloud is https://host, with a port if it needs one and nothing after it` | Leave out the path. `http://` works only on the same computer. |
 | `somebody else is signed in to … on this computer` | `herdsman cloud logout`, then sign in. |
 | `there is no connection to the Cloud`, or `the Cloud could not be asked, or something else answered in its place` | Look whether the address is right, the server runs and the proxy reaches it. |
@@ -268,7 +282,7 @@ For whoever runs the server:
   herdsman cloud export --folder cloud --receipt-key-file cloud-key/receipt.key --out definitions.json
   ```
 
-- **It was not tried on Linux, and not behind a real proxy.** The tests run on macOS with a small proxy of their own and a pretended Google.
+- **It was hardly tried on Linux or behind a real proxy.** The tests run on macOS with a small proxy of their own and a pretended Google.
 - **Only Google.** Other sign-in providers do not work with the Cloud.
 - **One server.** Two processes cannot share an installation.
 - **Tasks from other tools** are not in this version.
