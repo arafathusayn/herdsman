@@ -98,7 +98,8 @@ func TestCloudAIToolOrders(t *testing.T) {
 		{"herdsman cloud ai-tools --help", []string{"add", "x", "--redirect", "https://two.example/\xff"}},
 		{"at most 100 bytes", []string{"add", "a\xff", "--redirect", address}},
 		{"no AI tool is called", []string{"remove", "gone"}},
-		{"no AI tool is called", []string{"remove", "id:gone"}},
+		{"has no AI tool with this id, or you may not remove it", []string{"remove", "id:gone"}},
+		{"this is no id", []string{"remove", "id:two words"}},
 	} {
 		k.give(1, []string{c.says}, c.args...)
 		k.did()
@@ -132,6 +133,25 @@ func TestALostOrderAboutAnAIToolIsGivenAgain(t *testing.T) {
 		k.give(0, []string{"That can be from before."}, append(args, "--operation", operation)...)
 		k.did()
 	}
+}
+
+// A Cloud whose disk is full gives no list, and can still end a tool. So the exact id goes
+// there without one, and so does the line that is printed for a lost answer.
+func TestAnAIToolIsRemovedWithoutTheList(t *testing.T) {
+	k := newToolsDesk(t)
+	k.tools.Full = true
+	k.give(1, []string{"has no room"}, "remove", "One")
+	k.did()
+	k.people.Still(func() { k.people.Lost = 1000 })
+	_, errs := k.give(1, []string{"remove id:mcp_client_a --operation op_"}, "remove", "id:mcp_client_a")
+	_, operation, _ := strings.Cut(strings.TrimSpace(errs), "--operation ")
+	k.people.Still(func() { k.people.Lost, k.people.Done = 0, nil })
+	k.give(0, []string{"that the AI tool mcp_client_a was removed", "That can be from before."}, "remove", "id:mcp_client_a", "--operation", operation)
+	k.did()
+	if out, _ := k.give(0, nil, "remove", "id:mcp_client_b", "--json"); !strings.Contains(out, `"tool":{"id":"mcp_client_b","name":"","redirects":[]}`) {
+		t.Error(out)
+	}
+	k.did("RemoveMcpClient mcp_client_b")
 }
 
 func TestCloudAIToolsUsage(t *testing.T) {

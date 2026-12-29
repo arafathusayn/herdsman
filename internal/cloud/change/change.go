@@ -172,10 +172,7 @@ func (s Changes) Do(ctx context.Context, op operation.Operation, c receipt.Chang
 		if err != nil {
 			return err
 		}
-		if len(ids) != 1 {
-			return fmt.Errorf("the operation has %d results, want 1", len(ids))
-		}
-		number, err := strconv.ParseInt(ids[0], 10, 64)
+		number, err := NumberOf(ids)
 		result = Result{Number: number, Repeated: repeated}
 		return err
 	})
@@ -183,6 +180,14 @@ func (s Changes) Do(ctx context.Context, op operation.Operation, c receipt.Chang
 		return Result{}, err
 	}
 	return result, nil
+}
+
+// NumberOf gives the number of the receipt from the stored results of an operation.
+func NumberOf(results []string) (int64, error) {
+	if len(results) != 1 {
+		return 0, fmt.Errorf("the operation has %d results, want 1", len(results))
+	}
+	return strconv.ParseInt(results[0], 10, 64)
 }
 
 func (a Action) do(tx Tx, c *receipt.Change) error {

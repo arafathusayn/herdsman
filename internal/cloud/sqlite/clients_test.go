@@ -123,6 +123,17 @@ func TestAnAdminRegistersTools(t *testing.T) {
 		}
 	}
 	entries := b.entries(t, "mcp_client.")
+	again := 0
+	for _, e := range entries {
+		if strings.HasPrefix(e.Rule, "done-before:") {
+			if again++; e.Object != one.ID || e.Action != "mcp_client.add" {
+				t.Errorf("the order that came again is written down as %+v", e)
+			}
+		}
+	}
+	if again != 1 {
+		t.Errorf("%d orders came again: %+v", again, entries)
+	}
 	refused := 0 // two changes and one list for each
 	for _, e := range entries {
 		if strings.HasPrefix(e.Rule, "refused:") {
@@ -350,6 +361,9 @@ func TestAToolOnAFullDisk(t *testing.T) {
 	if _, err := b.Clients.Add(ctx, b.admin, cloud.NewOperation(), "Two", []string{back}); !errors.Is(err, ErrFull) {
 		t.Error("an addition:", err)
 	}
+	if _, _, err := b.Clients.List(ctx, b.admin, 0, ""); !errors.Is(err, ErrFull) {
+		t.Error("the list, which a removal by the id can do without:", err)
+	}
 	must(t, b.Clients.Remove(ctx, b.admin, cloud.NewOperation(), tool.Client))
 	_, err := b.AuthenticateMCP(ctx, tokens.Access, tool.Resource)
 	b.Refused(err, people.NoToken)
@@ -365,6 +379,12 @@ func TestToolsAfterARestore(t *testing.T) {
 	b, ctx := openToolbox(t, newOffice(t)), t.Context()
 	one, two := b.register(t, "One"), b.register(t, "Two")
 	ones, twos, waiting := b.letIn(t, "ann", one), b.letIn(t, "ann", two), b.agree(t, "ann", two)
+	for range 4 {
+		b.agree(t, "ann", two)
+	}
+	if _, err := b.grants.Agree(ctx, b.InBrowser("ann"), two, challenge); !errors.Is(err, people.ErrTooManyCodes) {
+		t.Error("a sixth code:", err)
+	}
 	last := b.receipts(t, 0)
 	must(t, b.s.Close())
 	copied := copiedFolder(t, b.path)
@@ -395,8 +415,17 @@ func TestToolsAfterARestore(t *testing.T) {
 			t.Error("from before the restore:", name)
 		}
 	}
-	o.Clock.Add(2 * time.Minute)
+	// The five codes from before still have their time, and do not count any more. The proof of
+	// a provider has to be newer than the epoch by a while.
+	late := o.Clock.Now().Add(people.Tolerance + time.Second).UnixMilli()
+	_, err = o.s.w.Exec("UPDATE family SET mark_at = max(mark_at, ?1)", late+60_000)
+	must(t, err)
+	_, err = o.s.w.Exec("UPDATE credential SET expires_at = ?1 WHERE kind = 'mcp_code' AND used = 0", late+60_000)
+	must(t, err)
+	o.Clock.Add(people.Tolerance + time.Second)
 	b = openToolbox(t, o)
+	b.agree(t, "ann", two)
+	o.Clock.Add(2 * time.Minute)
 	if got := b.names(t); !slices.Equal(got, []string{"", "Two"}) {
 		t.Errorf("%q", got)
 	}

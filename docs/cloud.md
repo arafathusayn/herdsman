@@ -268,7 +268,9 @@ herdsman cloud ai-tools add "Notes" --redirect http://127.0.0.1/callback
 
 The command prints the client id that the tool needs. There is no secret. `herdsman cloud ai-tools` lists what is registered. `herdsman cloud ai-tools remove "Notes"` ends the tool for everybody.
 
-An address starts with `https://`, with `http://127.0.0.1/`, where any port is good, or with `http://localhost:<port>/`, where only that port is. The Cloud compares every letter of it.
+An address starts with `https://`, with `http://127.0.0.1/`, where any port is good, or with `http://localhost:<port>/`, where only that port is. After `https://` comes a name in small letters or an IPv4 address, and no IPv6 address. The whole address has at most 500 bytes. The Cloud compares every letter of it.
+
+When the disk of the Cloud is full, it gives no list. Then remove a tool by its exact id: `herdsman cloud ai-tools remove id:<id>`.
 
 After you restore a copy of the Cloud, a tool can be there without a name. Nobody can use it then. Remove it by its id and add it again.
 

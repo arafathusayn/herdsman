@@ -265,6 +265,23 @@ func TestAnOrderNeedsAWholeAnswer(t *testing.T) {
 			w.Errorf("another repository: %v", err)
 		}
 	})
+	const a, b = "https://a.example/", "https://b.example/"
+	for name, c := range map[string]struct {
+		got  []string
+		want bool
+	}{
+		"in the order of the Cloud": {[]string{a, b}, true}, "none": {nil, false}, "one": {[]string{a}, false}, "another": {[]string{a, "https://c.example/"}, false},
+		"one more": {[]string{a, b, b}, false}, "one twice": {[]string{a, a}, false},
+	} {
+		in(t, func(w *world) {
+			w.instead = map[string]proto.Message{"AddMcpClient": &cloudv1beta1.AddMcpClientResponse{Client: &cloudv1beta1.McpClient{Id: "c", Name: "n", RedirectUris: c.got}, Change: &cloudv1beta1.Change{}}}
+			asked := []string{b, a}
+			res, err := w.client.McpClients.AddMcpClient(w.Context(), &cloudv1beta1.AddMcpClientRequest{OperationId: "op_1", Name: "n", RedirectUris: asked})
+			if (err == nil) != c.want || !c.want && (!errors.Is(err, ErrMayBeDone) || res != nil) || asked[0] != b {
+				w.Errorf("a tool with the addresses %s: %v", name, err)
+			}
+		})
+	}
 }
 
 // The answer breaks off after its first line, so the transport has succeeded already.

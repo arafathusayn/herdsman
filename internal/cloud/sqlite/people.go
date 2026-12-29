@@ -141,7 +141,8 @@ const (
 	qEndFamilies = `DELETE FROM family WHERE person = ?`
 	qToolsOf     = `SELECT id FROM family WHERE client = ? AND resource <> ''`
 
-	qWaitingCodes = `SELECT COUNT(*) FROM credential WHERE person = ? AND kind = 'mcp_code' AND used = 0 AND expires_at > ?`
+	qWaitingCodes = `SELECT COUNT(*) FROM credential c JOIN family f ON f.id = c.family WHERE c.person = ? AND c.kind = 'mcp_code' AND c.used = 0
+		AND c.expires_at > ? AND f.epoch = (SELECT epoch FROM installation WHERE one = 1)`
 
 	qSpend             = `INSERT OR IGNORE INTO challenge(digest, until_at) VALUES (?, ?)`
 	qForgetFamilies    = `DELETE FROM family WHERE mark_at <= ?`

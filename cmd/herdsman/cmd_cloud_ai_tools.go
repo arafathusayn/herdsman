@@ -23,7 +23,7 @@ const (
 
 const cloudAIToolsHelp = `usage: herdsman cloud ai-tools [--json]
        herdsman cloud ai-tools add <name> --redirect <address> [--redirect <address>]... [--operation <order>] [--json]
-       herdsman cloud ai-tools remove <name|id> [--operation <order>] [--json]
+       herdsman cloud ai-tools remove <name|id|id:<id>> [--operation <order>] [--json]
 
 Lists the AI tools that are registered at the Cloud that you are signed in to,
 and registers or removes one (beta). Only an admin of the Cloud may do this. No
@@ -34,7 +34,9 @@ because of it.
   add     registers a tool. Its id is the client id that you give to the tool.
           It has no secret
   remove  ends a tool for everybody, with every access that people gave it. A
-          tool that you add again has a new id, and people have to allow it anew
+          tool that you add again has a new id, and people have to allow it anew.
+          With id:<id> it does not read the list first, so it also works when the
+          disk of the Cloud is full
 
 A name has at most 100 bytes and no space at its ends. People see it when the
 tool asks them, and no two tools can have the same.
@@ -45,8 +47,9 @@ tool asks them, and no two tools can have the same.
         https://<host>/<path>
         http://127.0.0.1/<path>          any port is good then
         http://localhost:<port>/<path>   only this port
-      It has a path, and no user name and no part after #. The Cloud compares
-      every letter of it
+      <host> is a name in small letters or an IPv4 address, and can have a port.
+      IPv6 addresses are not taken. The address has at most 500 bytes and a path,
+      and no user name and no part after #. The Cloud compares every letter of it
 ` + cloudProjectsOptions
 
 const (
@@ -139,7 +142,7 @@ func runCloudAITools(ctx context.Context, d cloudDoor, args []string, stdout, st
 	}
 	order := addAITool(at, words[1], redirects)
 	if verb == "remove" {
-		order, err = removeAITool(ctx, at, words[1], repeated)
+		order, err = removeAITool(ctx, at, words[1])
 	} else if !utf8.ValidString(words[1]) {
 		err = errors.New(badToolName) // It cannot be sent.
 	} else if !utf8.ValidString(strings.Join(redirects, "")) {
@@ -205,31 +208,38 @@ func everyAITool(ctx context.Context, at client.Cloud) ([]*cloudv1beta1.McpClien
 	})
 }
 
-func removeAITool(ctx context.Context, at client.Cloud, name string, repeated bool) (aiToolOrder, error) {
+// oneAITool finds the tool that a person means. An exact id needs no list: a Cloud whose disk
+// is full gives none, and can still end a tool.
+func oneAITool(ctx context.Context, at client.Cloud, name string) (*cloudv1beta1.McpClient, error) {
+	if id, exactly := strings.CutPrefix(name, exactID); exactly {
+		if !client.IsCloudID(id) {
+			return nil, errors.New("this is no id, so nothing was done. See the AI tools with: herdsman cloud ai-tools")
+		}
+		return &cloudv1beta1.McpClient{Id: id}, nil
+	}
 	all, err := everyAITool(ctx, at)
+	if err != nil {
+		return nil, err
+	}
+	fits := slices.DeleteFunc(all, func(c *cloudv1beta1.McpClient) bool { return c.GetId() != name && c.GetName() != name })
+	switch len(fits) {
+	case 0:
+		return nil, fmt.Errorf("no AI tool is called %s, so nothing was done. See them with: herdsman cloud ai-tools", printable(name))
+	case 1:
+		return fits[0], nil
+	}
+	// The name of one can be the id of another.
+	return nil, fmt.Errorf("%d AI tools are called %s, by the name or by the id, so nothing was done. Name one of these: %s", len(fits), printable(name), exactIDs(fits, nameOfTool))
+}
+
+func removeAITool(ctx context.Context, at client.Cloud, name string) (aiToolOrder, error) {
+	tool, err := oneAITool(ctx, at, name)
 	if err != nil {
 		return aiToolOrder{}, err
 	}
-	id, exactly := strings.CutPrefix(name, exactID)
-	var fits []*cloudv1beta1.McpClient
-	for _, c := range all {
-		if c.GetId() == id || !exactly && c.GetName() == name {
-			fits = append(fits, c)
-		}
-	}
-	var tool *cloudv1beta1.McpClient
-	switch {
-	case len(fits) == 1:
-		tool = fits[0]
-	case len(fits) > 1: // The name of one can be the id of another.
-		return aiToolOrder{}, fmt.Errorf("%d AI tools are called %s, by the name or by the id, so nothing was done. Name one of these: %s", len(fits), printable(name), exactIDs(fits, nameOfTool))
-	case repeated && exactly && client.IsCloudID(id):
-		tool = &cloudv1beta1.McpClient{Id: id} // The order can have removed it.
-	default:
-		return aiToolOrder{}, fmt.Errorf("no AI tool is called %s, so nothing was done. See them with: herdsman cloud ai-tools", printable(name))
-	}
 	return aiToolOrder{
-		again: []string{exactID + tool.GetId()},
+		refusals: map[string]string{"denied": "the Cloud has no AI tool with this id, or you may not remove it. See them with: herdsman cloud ai-tools"},
+		again:    []string{exactID + tool.GetId()},
 		send: func(ctx context.Context, operation string) (*cloudv1beta1.Change, error) {
 			res, err := at.McpClients.RemoveMcpClient(ctx, &cloudv1beta1.RemoveMcpClientRequest{OperationId: operation, ClientId: tool.GetId()})
 			return res.GetChange(), err

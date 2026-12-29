@@ -12,7 +12,7 @@ An AI tool that wants to read at the Cloud is a client of OAuth 2.1. It says who
 
 **An address is compared letter by letter.** It is taken in one spelling only, and nothing is repaired. A user name, a fragment, a dot segment, a backslash, a control character and an escape for one of these are refused, at the registration and again in each request.
 
-**There are three kinds of address.** `https` with any host. `http://127.0.0.1`, where the port alone is free, because a program gets one from the system at each start ([RFC 8252, 7.3](https://www.rfc-editor.org/rfc/rfc8252#section-7.3)). And `http://localhost` with a port that was registered, because several tools know no other way. `localhost` can mean another program than the one that asked. A code that reaches it is of no use there without the verifier of PKCE. `[::1]` is refused.
+**There are three kinds of address.** `https` with a name in small letters or an IPv4 address, and a port if it needs one. `http://127.0.0.1`, where the port alone is free, because a program gets one from the system at each start ([RFC 8252, 7.3](https://www.rfc-editor.org/rfc/rfc8252#section-7.3)). And `http://localhost` with a port that was registered, because several tools know no other way. `localhost` can mean another program than the one that asked. A code that reaches it is of no use there without the verifier of PKCE. An IPv6 address is refused, `[::1]` too. An address has at most 500 bytes.
 
 **No two tools have the same name.** People see it when they are asked.
 

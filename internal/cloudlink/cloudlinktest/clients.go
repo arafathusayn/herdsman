@@ -16,6 +16,8 @@ import (
 type McpClients struct {
 	*People
 	All []*cloudv1beta1.McpClient
+	// Full has the Cloud give no list, as one does whose disk is full.
+	Full bool
 }
 
 // ServeHTTP implements http.Handler.
@@ -29,6 +31,9 @@ func (c *McpClients) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 // ListMcpClients implements McpClientService.
 func (c *McpClients) ListMcpClients(_ context.Context, req *cloudv1beta1.ListMcpClientsRequest) (*cloudv1beta1.ListMcpClientsResponse, error) {
+	if c.Full {
+		return nil, cloud.Failure(cloud.Full, "there is no room for new content", nil)
+	}
 	rows, next, err := page(c.People, c.All, req.GetPageSize(), req.GetPageToken())
 	return &cloudv1beta1.ListMcpClientsResponse{Clients: rows, NextPageToken: next}, err
 }

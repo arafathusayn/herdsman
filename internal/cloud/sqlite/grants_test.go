@@ -65,6 +65,32 @@ func (o *office) entries(t *testing.T, about string) (out []audit.Entry) {
 	return out
 }
 
+// The query itself finds the grants of one person only. Each row is decided about again after
+// it, so nothing else would notice when it finds more.
+func TestTheQueryFindsTheGrantsOfOnePerson(t *testing.T) {
+	o := newOffice(t)
+	ann, bob := o.LetIn("ann"), o.LetIn("bob")
+	person := o.WhoOf(ann).Person()
+	must(t, o.s.Grants().Read(t.Context(), func(v grants.View) error {
+		for name, x := range map[string]struct {
+			terms access.Terms
+			want  int
+		}{
+			"their own":     {access.Terms{Type: access.MCPGrant, Owner: person}, 1},
+			"of nobody":     {access.Terms{Type: access.MCPGrant, Owner: "person_other"}, 0},
+			"without owner": {access.Terms{Type: access.MCPGrant}, 0},
+			"of all":        {access.Terms{Type: access.MCPGrant, All: true}, 0},
+			"another kind":  {access.Terms{Type: access.MCPClient, Owner: person}, 0},
+		} {
+			if rows, err := v.Grants(x.terms); len(rows) != x.want || err != nil {
+				t.Errorf("%s: %d rows, want %d (%v)", name, len(rows), x.want, err)
+			}
+		}
+		return nil
+	}))
+	o.WhoOf(bob)
+}
+
 var challenge = peopletest.ChallengeOf(peopletest.Verifier)
 
 func TestAYesIsWrittenDownWithItsCode(t *testing.T) {

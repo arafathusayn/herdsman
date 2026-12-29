@@ -4,6 +4,7 @@
 package clients
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -169,11 +170,15 @@ func (c *Clients) change(ctx context.Context, who people.Subject, operationID st
 	}
 	err = c.desk.Change(ctx, who, permit, func(allowed decision.Allowed) (repeated bool, err error) {
 		err = c.store.Change(ctx, o.restricts, func(ctx context.Context, tx Tx) error {
-			rule, err := allowed(ctx)
+			before, results, err := tx.Operation(op)
+			if err == nil && bytes.Equal(before, op.Digest) {
+				// It came before, so it is about the client of that time and not about a new one.
+				o.client, err = clientOf(tx, results)
+			}
 			if err != nil {
 				return err
 			}
-			before, _, err := tx.Operation(op)
+			rule, err := allowed(ctx)
 			if err == nil && before == nil {
 				err = o.check(tx)
 			}
@@ -201,6 +206,16 @@ func (c *Clients) change(ctx context.Context, who people.Subject, operationID st
 		return "", err
 	}
 	return client, nil
+}
+
+// clientOf gives the client that an order was about, from its receipt.
+func clientOf(tx Tx, results []string) (string, error) {
+	number, err := change.NumberOf(results)
+	if err != nil {
+		return "", err
+	}
+	ids, err := tx.Receipt(number)
+	return ids[clientID], err
 }
 
 // Add registers a tool. Each time it gets a new id, also when it was here before: whoever let

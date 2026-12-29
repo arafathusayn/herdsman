@@ -33,7 +33,7 @@ type View interface {
 	Family(id string) (Family, bool, error)
 	Credential(Digest) (Credential, bool, error)
 	// WaitingCodes counts the codes of a person that no tool has used and that still count
-	// at this time.
+	// at this time. One of an earlier epoch does not.
 	WaitingCodes(person string, now time.Time) (int, error)
 }
 

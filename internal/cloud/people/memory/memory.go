@@ -157,7 +157,8 @@ func (s *state) Credential(d people.Digest) (people.Credential, bool, error) {
 
 func (s *state) WaitingCodes(person string, now time.Time) (n int, err error) {
 	for _, c := range s.credentials {
-		if c.Kind == people.MCPCode && !c.Used && now.Before(c.Expires) && s.families[c.Family].Person == person {
+		f := s.families[c.Family]
+		if c.Kind == people.MCPCode && !c.Used && now.Before(c.Expires) && f.Person == person && f.Epoch == s.installation.Epoch {
 			n++
 		}
 	}

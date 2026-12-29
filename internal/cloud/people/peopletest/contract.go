@@ -107,16 +107,27 @@ func Contract(t *testing.T, open Open) {
 	})
 	t.Run("the sign-ins of tools", func(t *testing.T) {
 		reopen := open(t)
+		var epoch string
+		read(t, reopen().Store, func(v people.View) {
+			i, err := v.Installation()
+			if epoch = i.Epoch; err != nil {
+				t.Error(err)
+			}
+		})
 		tool := func(id, person, client string) people.Family {
 			f := family(id, person, at.Add(time.Hour))
-			f.Client, f.Resource = client, "https://x/mcp"
+			f.Client, f.Resource, f.Epoch = client, "https://x/mcp", epoch
 			return f
 		}
 		write(t, reopen().Store, func(tx people.Tx) error {
 			// The second code expires now, the third was used, and the fourth is another person's.
 			spent := token(3, "f3", people.MCPCode, at.Add(time.Hour))
 			spent.Used = true
-			return errors.Join(tx.SavePerson(ann), tx.SavePerson(bob), tx.SaveFamily(family("f0", "p1", at.Add(time.Hour))),
+			// The sixth is from before a restore.
+			old := tool("f6", "p1", "d")
+			old.Epoch = "before " + epoch
+			return errors.Join(tx.SavePerson(ann), tx.SaveFamily(old), tx.SaveCredential(token(6, "f6", people.MCPCode, at.Add(time.Hour))),
+				tx.SavePerson(ann), tx.SavePerson(bob), tx.SaveFamily(family("f0", "p1", at.Add(time.Hour))),
 				tx.SaveFamily(tool("f1", "p1", "c")), tx.SaveFamily(tool("f2", "p1", "d")), tx.SaveFamily(tool("f3", "p1", "c")), tx.SaveFamily(tool("f4", "p2", "c")),
 				tx.SaveCredential(token(1, "f1", people.MCPCode, at.Add(time.Millisecond))), tx.SaveCredential(token(2, "f2", people.MCPCode, at)),
 				tx.SaveCredential(spent), tx.SaveCredential(token(4, "f4", people.MCPCode, at.Add(time.Hour))), tx.SaveCredential(token(5, "f1", people.MCPRenewal, at.Add(time.Hour))))
