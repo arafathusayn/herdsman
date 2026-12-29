@@ -95,6 +95,7 @@ func TestEveryDocumentedCommandHelp(t *testing.T) {
 		{"wait", []string{"HERDSMAN_NAME and HERDSMAN_INBOX are required", "1  HEALTH"}, []string{"leak", "HUMAN"}},
 	} {
 		out, _, _ := call(t, "message", c.action, "--help")
+		out = strings.Replace(out, watchdogHelpText, "", 1) // the same for every command that is watched
 		for _, w := range c.want {
 			if !strings.Contains(out, w) {
 				t.Errorf("message %s --help: want %q in %q", c.action, w, out)
