@@ -3,7 +3,6 @@ package watchdog
 import (
 	"fmt"
 	"math"
-	"slices"
 	"strconv"
 	"time"
 
@@ -14,7 +13,6 @@ import (
 type sample struct {
 	CPU     time.Duration
 	Trigger int64 // the memory that is held against the memory budget
-	Growth  int64 // the memory whose growth is watched
 	FDs     int
 }
 
@@ -55,23 +53,24 @@ type change struct {
 // rules decide from samples alone when a breach starts and when it ends. They
 // know no clock, no process and no file.
 type rules struct {
-	budget      limits.WatchdogBudget
-	order       []string
-	states      map[string]*metricState
-	recent      [7]sampleRecord // enough for a CPU window of 30 s
-	n           int
-	fdBaseline  int
-	earlyMedian int64
+	budget     limits.WatchdogBudget
+	order      []string
+	states     map[string]*metricState
+	recent     [7]sampleRecord // enough for a CPU window of 30 s
+	n          int
+	fdBaseline int
 }
 
-// newRules watches each metric that has a budget. noFDS leaves out the open
+// newRules watches each metric that has a budget, but not the growth of the
+// memory: that budget comes from an idle command, and a healthy one grows by more
+// when its use begins. noFDS leaves out the open
 // files, for a command whose clients open connections of their own.
 func newRules(b limits.WatchdogBudget, noFDS bool) *rules {
 	r := &rules{budget: b, states: map[string]*metricState{}}
 	for _, m := range []struct {
 		name string
 		on   bool
-	}{{"CPU", b.CPUMSPer30S > 0}, {"RSS", b.PeakRSSBytes > 0}, {"GROWTH", b.GrowthBytes > 0}, {"FDS", b.FDelta > 0 && !noFDS}} {
+	}{{"CPU", b.CPUMSPer30S > 0}, {"RSS", b.PeakRSSBytes > 0}, {"FDS", b.FDelta > 0 && !noFDS}} {
 		if m.on {
 			r.order = append(r.order, m.name)
 			r.states[m.name] = &metricState{}
@@ -88,9 +87,6 @@ func (r *rules) add(at time.Time, s sample) change {
 	r.recent[r.n%len(r.recent)] = sampleRecord{at: at, s: s}
 	if r.n == 2 {
 		r.fdBaseline = s.FDs
-	}
-	if r.n == 5 {
-		r.earlyMedian = r.growthMedian()
 	}
 	var out change
 	for _, name := range r.order {
@@ -141,24 +137,8 @@ func (r *rules) read(name string) (reading, bool, bool) {
 		}
 		rate := float64(cur.s.CPU-base.s.CPU) / float64(time.Millisecond) * 30000 / (float64(window) / float64(time.Millisecond))
 		return formatCPUReading(rate, r.budget.CPUMSPer30S), rate > r.budget.CPUMSPer30S, true
-	case "GROWTH":
-		if r.n < 8 {
-			return reading{}, false, false
-		}
-		v, limit := r.growthMedian()-r.earlyMedian, r.budget.GrowthBytes
-		return reading{formatBytes(v), formatBytes(limit)}, v > limit, true
 	}
 	return reading{}, false, false
-}
-
-func (r *rules) growthMedian() int64 {
-	return median3(r.at(r.n-2).s.Growth, r.at(r.n-1).s.Growth, r.at(r.n).s.Growth)
-}
-
-func median3(a, b, c int64) int64 {
-	v := []int64{a, b, c}
-	slices.Sort(v)
-	return v[1]
 }
 
 func formatBytes(v int64) string { return fmt.Sprintf("%dB", v) }

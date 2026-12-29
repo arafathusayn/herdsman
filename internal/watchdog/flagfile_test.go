@@ -355,7 +355,7 @@ func TestFlagNames(t *testing.T) {
 }
 
 func TestLines(t *testing.T) {
-	for metric, r := range map[string]reading{"CPU": {"10ms", "5ms/30s"}, "RSS": {"40B", "30B"}, "GROWTH": {"4B", "2B"}, "FDS": {"12", "4"}} {
+	for metric, r := range map[string]reading{"CPU": {"10ms", "5ms/30s"}, "RSS": {"40B", "30B"}, "FDS": {"12", "4"}} {
 		line := canonicalFlag("watch prs", metric, r)
 		if line != "watchdog watch prs "+metric+" "+r.actual+">"+r.budget {
 			t.Errorf("flag = %q", line)

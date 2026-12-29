@@ -316,6 +316,49 @@ func TestCommittedTableReachesStart(t *testing.T) {
 	}
 }
 
+// An mcp takes more memory when its use begins. That is no breach under the
+// ceiling of the committed table, and above it is one.
+func TestWarmUpIsNoBreach(t *testing.T) {
+	f, err := limits.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, ok := chooseEntry(f, "darwin", "arm64", "mcp", "idle")
+	if !ok || e.Watchdog.PeakRSSBytes <= 16<<20 {
+		t.Fatalf("the budget of mcp = %+v, %v", e.Watchdog, ok)
+	}
+	v := append(flat(5, sample{Trigger: 11 << 20}), flat(12, sample{Trigger: 16 << 20})...)
+	warm := len(v)
+	v = append(v, flat(3, sample{Trigger: e.Watchdog.PeakRSSBytes + 1})...)
+	v = append(v, sample{Trigger: 16 << 20})
+	for _, mode := range []Mode{ModeWarn, ModeExit} {
+		t.Run(string(mode), func(t *testing.T) {
+			r := newRig(t, Options{Mode: mode, Command: "mcp", Budgets: table("mcp", "idle", e.Watchdog)}, &fakeSampler{values: v})
+			r.step(t, warm+2)
+			if len(ReadFlags(r.dir)) != 0 || r.h.Breached() || r.h.Ending() || len(r.stops) != 0 {
+				t.Fatalf("a breach of a healthy mcp: %q", r.out.String())
+			}
+			r.step(t, 1)
+			if got := ReadFlags(r.dir); len(got) != 1 || !strings.HasPrefix(got[0], "watchdog mcp RSS ") {
+				t.Fatalf("flags over the ceiling = %q", got)
+			}
+			if mode == ModeWarn {
+				r.step(t, 2)
+				r.h.Finish()
+				if len(ReadFlags(r.dir)) != 0 || !strings.HasSuffix(r.out.String(), "mcp RSS=recovered\n") || len(r.stops)+len(r.exits) != 0 {
+					t.Fatalf("after the recovery: %q", r.out.String())
+				}
+				return
+			}
+			within(t, r.stops, "the stop of the command")
+			r.h.Finish()
+			if code := within(t, r.exits, "the exit"); code != ExitWatchdog {
+				t.Fatalf("exit %d", code)
+			}
+		})
+	}
+}
+
 func TestLightBudgetComesFirst(t *testing.T) {
 	f := table("web", "idle", limits.WatchdogBudget{PeakRSSBytes: 1})
 	f.Entries = append(f.Entries, limits.Entry{OS: "linux", Arch: "amd64", Command: "web", Scenario: "light", Watchdog: limits.WatchdogBudget{PeakRSSBytes: 2}},
@@ -421,10 +464,10 @@ var _ io.Writer = writerFunc(nil)
 
 func TestTriggerPerSystem(t *testing.T) {
 	raw := sys.Sample{CPU: 7, RSSBytes: 100, PrivateBytes: 300, FDs: 4}
-	if got, want := osSample("linux", raw), (sample{CPU: 7, Trigger: 100, Growth: 300, FDs: 4}); got != want {
+	if got, want := osSample("linux", raw), (sample{CPU: 7, Trigger: 100, FDs: 4}); got != want {
 		t.Fatalf("linux = %+v", got)
 	}
-	if got, want := osSample("darwin", raw), (sample{CPU: 7, Trigger: 300, Growth: 300, FDs: 4}); got != want {
+	if got, want := osSample("darwin", raw), (sample{CPU: 7, Trigger: 300, FDs: 4}); got != want {
 		t.Fatalf("darwin = %+v", got)
 	}
 	failed := osSampler{goos: "linux", self: func() (sys.Sample, error) { return raw, sys.ErrUnsupported }}

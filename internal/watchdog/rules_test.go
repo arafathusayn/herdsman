@@ -56,16 +56,12 @@ func TestEarliestBreachOfEachMetric(t *testing.T) {
 		}
 		only(t, feed(newRules(limits.WatchdogBudget{CPUMSPer30S: 5999}, false), v), 10, "CPU", "6000ms", "5999ms/30s")
 	})
-	t.Run("GROWTH", func(t *testing.T) {
-		v := append(flat(5, sample{Growth: 100}), flat(7, sample{Growth: 300})...)
-		only(t, feed(newRules(limits.WatchdogBudget{GrowthBytes: 199}, false), v), 10, "GROWTH", "200B", "199B")
-	})
 }
 
 func TestAtTheBudgetIsNoBreach(t *testing.T) {
-	b := limits.WatchdogBudget{CPUMSPer30S: 6000, PeakRSSBytes: 1000, GrowthBytes: 200, FDelta: 4}
-	v := append(flat(2, sample{Trigger: 1000, Growth: 100, FDs: 10}), flat(3, sample{Trigger: 1000, Growth: 100, FDs: 14})...)
-	v = append(v, flat(15, sample{Trigger: 1000, Growth: 300, FDs: 14})...)
+	b := limits.WatchdogBudget{CPUMSPer30S: 6000, PeakRSSBytes: 1000, FDelta: 4}
+	v := append(flat(2, sample{Trigger: 1000, FDs: 10}), flat(3, sample{Trigger: 1000, FDs: 14})...)
+	v = append(v, flat(15, sample{Trigger: 1000, FDs: 14})...)
 	for i := range v {
 		v[i].CPU = time.Duration(i) * time.Second
 	}
@@ -75,7 +71,7 @@ func TestAtTheBudgetIsNoBreach(t *testing.T) {
 }
 
 func TestOnlyBudgetedMetricsAreWatched(t *testing.T) {
-	v := append(flat(2, sample{}), flat(20, sample{Trigger: 1 << 40, Growth: 1 << 40, FDs: 1000, CPU: time.Hour})...)
+	v := append(flat(2, sample{}), flat(20, sample{Trigger: 1 << 40, FDs: 1000, CPU: time.Hour})...)
 	if got := feed(newRules(limits.WatchdogBudget{}, false), v); len(got) != 0 {
 		t.Fatalf("no budget: %+v", got)
 	}
@@ -88,8 +84,8 @@ func TestOnlyBudgetedMetricsAreWatched(t *testing.T) {
 // same as at its start.
 func TestLongRun(t *testing.T) {
 	const quiet = 5000
-	b := limits.WatchdogBudget{CPUMSPer30S: 5, PeakRSSBytes: 1000, GrowthBytes: 100, FDelta: 4}
-	v := append(flat(quiet, sample{Trigger: 500, Growth: 100, FDs: 10}), flat(3, sample{Trigger: 2000, Growth: 100, FDs: 15})...)
+	b := limits.WatchdogBudget{CPUMSPer30S: 5, PeakRSSBytes: 1000, FDelta: 4}
+	v := append(flat(quiet, sample{Trigger: 500, FDs: 10}), flat(3, sample{Trigger: 2000, FDs: 15})...)
 	got := feed(newRules(b, false), v)
 	if c := got[quiet+3]; len(got) != 1 || len(c.started) != 2 || c.started[0].metric != "RSS" || c.started[1].metric != "FDS" {
 		t.Fatalf("changes = %+v", got)

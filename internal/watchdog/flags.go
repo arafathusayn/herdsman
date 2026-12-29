@@ -82,7 +82,7 @@ func canonicalFlag(command, metric string, r reading) string {
 
 // canonicalFlagRE matches exactly the line canonicalFlag writes, so no other
 // text, such as a control character, is ever shown.
-var canonicalFlagRE = regexp.MustCompile(`^watchdog ([A-Za-z0-9][A-Za-z0-9._ -]*) (?:CPU -?[0-9]+ms>-?[0-9]+ms/30s|(?:RSS|GROWTH) -?[0-9]+B>-?[0-9]+B|FDS -?[0-9]+>-?[0-9]+)$`)
+var canonicalFlagRE = regexp.MustCompile(`^watchdog ([A-Za-z0-9][A-Za-z0-9._ -]*) (?:CPU -?[0-9]+ms>-?[0-9]+ms/30s|RSS -?[0-9]+B>-?[0-9]+B|FDS -?[0-9]+>-?[0-9]+)$`)
 
 func flagBody(lines []string) []byte {
 	lines = slices.Sorted(slices.Values(lines))

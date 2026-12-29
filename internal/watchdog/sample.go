@@ -33,5 +33,5 @@ func triggerBytes(goos string, s sys.Sample) int64 {
 }
 
 func osSample(goos string, s sys.Sample) sample {
-	return sample{CPU: s.CPU, Trigger: triggerBytes(goos, s), Growth: s.PrivateBytes, FDs: s.FDs}
+	return sample{CPU: s.CPU, Trigger: triggerBytes(goos, s), FDs: s.FDs}
 }
