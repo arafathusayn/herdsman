@@ -174,8 +174,10 @@ type ReportStore interface {
 	// again later.
 	WriteReports(ctx context.Context, change func(ReportTx) error) error
 	// EachReport gives the reports for which Question.LetsReport is true, in any order,
-	// and no others: the filter belongs in the query. take does not use the store.
-	EachReport(ctx context.Context, q Question, take func(Kept)) error
+	// and no others: the filter belongs in the query. take does not use the store. An error
+	// of take ends the reading at once, here and in every other method, and is the error of
+	// the method.
+	EachReport(ctx context.Context, q Question, take func(Kept) error) error
 	// NextPerson gives the first person after this one, by their id, of whom EachReport has
 	// something for the question. Everybody is after "".
 	NextPerson(ctx context.Context, q Question, after string) (person string, found bool, err error)
@@ -183,7 +185,7 @@ type ReportStore interface {
 	// that are not set aside. They come in parts, in any order. Each part is one report or
 	// the sum of some of the same service and account, and is Complete when all of them are
 	// Whole. No number in it is too large, so a store does not add up what would be.
-	EachTokens(ctx context.Context, q Question, take func(Use)) error
+	EachTokens(ctx context.Context, q Question, take func(Use) error) error
 	// EachRoom gives RoomTx.Used for each person of whom anything is kept and whom the
 	// filter lets through, in any order, and for no others. A leave for projects lets
 	// nobody through here. take does not use the store.
@@ -285,11 +287,12 @@ func (r *Reports) Next(ctx context.Context, q Question, after string) (one Perso
 		about.Person = person
 		var sum personal
 		if q.about(person) {
-			err = r.store.EachReport(ctx, about, func(k Kept) {
+			err = r.store.EachReport(ctx, about, func(k Kept) error {
 				// The store has done this already. A store that forgets it shows nothing.
-				if about.LetsReport(k) {
-					sum.add(k, q.In)
+				if !about.LetsReport(k) {
+					return nil
 				}
+				return sum.add(k, q.In)
 			})
 		}
 		if err != nil {
@@ -313,8 +316,7 @@ func (r *Reports) Total(ctx context.Context, q Question) ([]Use, error) {
 		return nil, nil
 	}
 	var all sums
-	err := r.store.EachTokens(ctx, q, all.add)
-	if err = cmp.Or(err, all.err()); err != nil {
+	if err := r.store.EachTokens(ctx, q, all.add); err != nil {
 		return nil, err
 	}
 	return all.uses(), nil
@@ -329,11 +331,11 @@ type personal struct {
 	setAside int
 }
 
-func (p *personal) add(k Kept, in Period) {
+func (p *personal) add(k Kept, in Period) error {
 	p.any = true
 	if k.SetAside {
 		p.setAside++
-		return
+		return nil
 	}
 	for _, at := range k.Seen {
 		if in.Has(at) {
@@ -345,15 +347,16 @@ func (p *personal) add(k Kept, in Period) {
 	}
 	switch f := k.Fact.(type) {
 	case Tokens:
-		p.tokens.add(Use{f.Service, f.Account, f.Counts, f.Whole()})
+		return p.tokens.add(Use{f.Service, f.Account, f.Counts, f.Whole()})
 	case Limit:
-		p.limits.add(Reading(f))
+		return p.limits.add(Reading(f))
 	}
+	return nil
 }
 
 func (p *personal) use(person string) (PersonUse, error) {
 	limits, err := p.limits.readings()
-	if err = cmp.Or(err, p.tokens.err()); err != nil {
+	if err != nil {
 		return PersonUse{}, err
 	}
 	return PersonUse{Person: person, Days: len(p.days), Tokens: p.tokens.uses(), Limits: limits, SetAside: p.setAside}, nil
@@ -377,51 +380,52 @@ const drift = 2 * time.Minute
 // resets keeps the highest reading of each reset of each limit. Which resets are nearly the
 // same is known only when all of them are there.
 type resets struct {
-	room
 	limits []Reading
-	next   int // how much is kept when the same ones are joined again
+	bytes  int // of limits
+	joined int // how many of these bytes were there after the last join
 }
 
-func (r *resets) add(one Reading) {
-	if r.err() != nil {
-		return
-	}
+// add keeps one more reading. The same resets are joined whenever there is twice as much as
+// after the last time, so that it costs little for each reading. Only what is left then can
+// be too much. So the order of the readings does not matter.
+func (r *resets) add(one Reading) error {
 	r.limits = append(r.limits, one)
-	// Not fits: the same ones do not count, so the order of the readings does not matter.
-	if r.kept += sizeOf(one); r.kept > r.next {
-		r.join()
-		r.next = max(1<<20, 2*r.kept)
+	if r.bytes += sizeOf(one); r.bytes > max(1<<20, 2*r.joined) {
+		return r.join()
 	}
+	return nil
 }
 
 func sizeOf(r Reading) int { return 200 + len(r.Service) + len(r.Name) }
 
 // join leaves one reading of each reset, in the order of the limits and the resets.
-func (r *resets) join() {
+func (r *resets) join() error {
 	r.limits = joined(r.limits, func(first, next Reading) bool { return next.ResetsAt.Equal(first.ResetsAt) })
-	r.kept = 0
+	r.bytes = 0
 	for _, one := range r.limits {
-		r.kept += sizeOf(one)
+		r.bytes += sizeOf(one)
 	}
-	if r.err() != nil {
-		r.limits = nil
+	if r.joined = r.bytes; r.bytes > mostKept {
+		return ErrTooMuch
 	}
+	return nil
 }
 
 // readings joins the readings of one limit whose resets are nearly the same. The
 // distance is to the earliest of them, so that small steps do not add up. Readings
 // without a reset are a period of their own.
 func (r *resets) readings() ([]Reading, error) {
-	if r.err() == nil {
-		r.join()
+	if err := r.join(); err != nil {
+		return nil, err
 	}
-	return joined(r.limits, func(first, next Reading) bool {
+	// Often one of many is left, and a page has many people. A copy lets go of the others.
+	return slices.Clone(joined(r.limits, func(first, next Reading) bool {
 		near := drift
 		if next.Window > 0 {
 			near = min(near, next.Window/2)
 		}
 		return next.ResetsAt.Equal(first.ResetsAt) || !first.ResetsAt.IsZero() && next.ResetsAt.Sub(first.ResetsAt) <= near
-	}), r.err()
+	})), nil
 }
 
 // joined sorts readings, and joins each one with those before it for as long as it is the
@@ -445,5 +449,5 @@ func joined(limits []Reading, same func(first, next Reading) bool) []Reading {
 		p.ResetsAt, p.Applies = r.ResetsAt, p.Applies && r.Applies // They come in the order of the resets.
 	}
 	clear(limits[len(out):])
-	return slices.Clip(out)
+	return out
 }

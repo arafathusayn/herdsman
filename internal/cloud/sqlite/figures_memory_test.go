@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -78,7 +79,29 @@ func TestOneWhoAsksAboutAYear(t *testing.T) {
 	year := figures.Days{First: first.Format(time.DateOnly), Last: first.AddDate(0, 0, 364).Format(time.DateOnly)}
 	debug.FreeOSMemory()
 	before, begun := mostMemory(t), time.Now()
+	over, waited := make(chan bool), make(chan time.Duration)
+	go func() { // Everybody else asks short questions in the meantime.
+		var longest time.Duration
+		for n := 0; ; n++ {
+			select {
+			case <-over:
+				if n < 10 {
+					t.Errorf("%d other questions, which shows nothing", n)
+				}
+				waited <- longest
+				return
+			default:
+				begun := time.Now()
+				if _, err := site.s.Status(context.Background()); err != nil {
+					t.Error(err)
+				}
+				longest = max(longest, time.Since(begun))
+			}
+		}
+	}()
 	people, err := f.People(t.Context(), who, figures.AboutPeople{Days: year}, figures.Page{})
+	close(over)
+	others := <-waited
 	must(t, err)
 	asked := time.Since(begun)
 	rows, err := f.Work(t.Context(), who, figures.AboutWork{Days: year}, figures.Page{})
@@ -87,6 +110,7 @@ func TestOneWhoAsksAboutAYear(t *testing.T) {
 		t.Errorf("%d people, %d sums, %d rows and %d totals", len(people.People), len(people.Total), len(rows.Rows), len(rows.Totals))
 	}
 	fmt.Println("people took", asked.Milliseconds())
+	fmt.Println("microseconds that others waited", others.Microseconds())
 	fmt.Println("work took", (time.Since(begun) - asked).Milliseconds())
 	fmt.Println("memory grew", mostMemory(t)-before)
 }

@@ -139,6 +139,10 @@ type Store struct {
 
 	reading sync.Mutex
 	r       sqlitefile.Conn
+	// Lists of usage have a connection of their own. One can take seconds, and no sign-in may
+	// wait for it.
+	listing sync.Mutex
+	l       sqlitefile.Conn
 
 	// onLoss are those who want to know who lost a right.
 	telling sync.Mutex
@@ -265,8 +269,10 @@ func Open(ctx context.Context, path string, o Options) (_ *Store, err error) {
 	if err := s.prepare(); err != nil {
 		return nil, err
 	}
-	if s.r, err = sqlitefile.Open(f.db(), sqlitefile.Reader, s.schema); err != nil {
-		return nil, err
+	for _, r := range []*sqlitefile.Conn{&s.r, &s.l} {
+		if *r, err = sqlitefile.Open(f.db(), sqlitefile.Reader, s.schema); err != nil {
+			return nil, err
+		}
 	}
 	// Only now is it known that the files beside the data are ours and not needed.
 	return s, errors.Join(sqlitefile.DropBackups(f.db(), s.schema), f.finished())

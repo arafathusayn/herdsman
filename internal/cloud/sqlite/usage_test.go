@@ -539,7 +539,7 @@ func TestNothingIsKeptBehindARollbackOfSQLite(t *testing.T) {
 		}
 	}
 	var kept usage.Entry
-	must(t, u.EachEntry(t.Context(), "", usage.Question{May: usage.Filter{All: true}, In: usage.Period{From: usagetest.Monday, To: hours(24)}}, func(e usage.Entry) { kept = e }))
+	must(t, u.EachEntry(t.Context(), "", usage.Question{May: usage.Filter{All: true}, In: usage.Period{From: usagetest.Monday, To: hours(24)}}, func(e usage.Entry) error { kept = e; return nil }))
 	grown, other := kept, kept
 	grown.Last, other.Session = grown.Last.Add(time.Hour), "other"
 	for on, op := range map[string]func() error{
@@ -660,7 +660,7 @@ func BenchmarkAYearOfOnePersonInManyProjects(b *testing.B) {
 	}
 	for b.Loop() {
 		got := 0
-		if err := s.Usage().EachEntry(b.Context(), "", q, func(usage.Entry) { got++ }); err != nil || got != want {
+		if err := s.Usage().EachEntry(b.Context(), "", q, func(usage.Entry) error { got++; return nil }); err != nil || got != want {
 			b.Fatal(got, want, err)
 		}
 	}
@@ -700,10 +700,10 @@ func TestAnEndedQuestionReadsNoFurther(t *testing.T) {
 	q := usage.Question{May: usage.Filter{All: true}, In: usage.Period{From: usagetest.Monday, To: hours(24)}}
 	for name, ask := range map[string]func(context.Context, func()) error{
 		"entries": func(ctx context.Context, seen func()) error {
-			return u.EachEntry(ctx, "", q, func(usage.Entry) { seen() })
+			return u.EachEntry(ctx, "", q, func(usage.Entry) error { seen(); return nil })
 		},
 		"reports": func(ctx context.Context, seen func()) error {
-			return u.EachReport(ctx, q, func(usage.Kept) { seen() })
+			return u.EachReport(ctx, q, func(usage.Kept) error { seen(); return nil })
 		},
 	} {
 		ctx, cancel := context.WithCancel(t.Context())

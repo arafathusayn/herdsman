@@ -53,6 +53,11 @@ func (f *Figures) People(ctx context.Context, who people.Subject, about AboutPeo
 	if err != nil {
 		return PeoplePage{}, err
 	}
+	back, err := f.turns.take(ctx, who.Person())
+	if err != nil {
+		return PeoplePage{}, err
+	}
+	defer back()
 	err = f.desk.Read(ctx, who, func(r request) error {
 		after, err := f.pages.From(r.Guard, access.UsageRead, q, page.Mark)
 		if err != nil {
@@ -143,6 +148,11 @@ func (f *Figures) Work(ctx context.Context, who people.Subject, about AboutWork,
 	if err != nil {
 		return WorkPage{}, err
 	}
+	back, err := f.turns.take(ctx, who.Person())
+	if err != nil {
+		return WorkPage{}, err
+	}
+	defer back()
 	err = f.desk.Read(ctx, who, func(r request) error {
 		after, err := f.pages.From(r.Guard, access.UsageRead, q, page.Mark)
 		if err != nil {

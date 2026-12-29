@@ -7,7 +7,9 @@ import (
 	"math"
 	"math/rand/v2"
 	"reflect"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -400,11 +402,11 @@ func TestNobodyReachesTheReportsOfOthers(t *testing.T) {
 // brokenStore forgets the filter and every other condition.
 type brokenStore struct{ *memory.Store }
 
-func (s brokenStore) EachReport(ctx context.Context, _ usage.Question, take func(usage.Kept)) error {
+func (s brokenStore) EachReport(ctx context.Context, _ usage.Question, take func(usage.Kept) error) error {
 	return s.Store.EachReport(ctx, usage.Question{May: all, In: usage.Period{To: monday.AddDate(100, 0, 0)}}, take)
 }
 
-func (s brokenStore) EachEntry(ctx context.Context, _ string, _ usage.Question, take func(usage.Entry)) error {
+func (s brokenStore) EachEntry(ctx context.Context, _ string, _ usage.Question, take func(usage.Entry) error) error {
 	return s.Store.EachEntry(ctx, "", usage.Question{May: all, In: usage.Period{To: monday.AddDate(100, 0, 0)}}, take)
 }
 
@@ -416,7 +418,7 @@ func (s brokenStore) NextWork(ctx context.Context, _ string, _ usage.Question, a
 	return s.Store.NextWork(ctx, "", usage.Question{May: all, In: usage.Period{To: monday.AddDate(100, 0, 0)}}, after)
 }
 
-func (s brokenStore) EachWork(ctx context.Context, project string, q usage.Question, take func(usage.Use, time.Time)) error {
+func (s brokenStore) EachWork(ctx context.Context, project string, q usage.Question, take func(usage.Use, time.Time) error) error {
 	return s.Store.EachWork(ctx, project, usage.Question{May: all, In: q.In, Person: q.Person}, take)
 }
 
@@ -492,8 +494,10 @@ func (s *fullStore) WriteProjects(ctx context.Context, do func(usage.ProjectTx) 
 	}
 	return s.Store.WriteProjects(ctx, do)
 }
-func (*fullStore) EachReport(context.Context, usage.Question, func(usage.Kept)) error { return errFull }
-func (*fullStore) EachEntry(context.Context, string, usage.Question, func(usage.Entry)) error {
+func (*fullStore) EachReport(context.Context, usage.Question, func(usage.Kept) error) error {
+	return errFull
+}
+func (*fullStore) EachEntry(context.Context, string, usage.Question, func(usage.Entry) error) error {
 	return errFull
 }
 
@@ -573,6 +577,152 @@ func TestAnAnswerKeepsOnlySoMuch(t *testing.T) {
 	}
 	if total, err := r.Total(ctx, usage.Question{May: all, In: week}); !errors.Is(err, usage.ErrTooMuch) || total != nil {
 		t.Errorf("a total of %d services, %v", len(total), err)
+	}
+}
+
+// madeUp has these reports for each of so many people, in this order.
+type madeUp struct {
+	usage.ReportStore
+	people int
+	facts  func(take func(usage.Fact) error) error
+	read   int // so many were taken
+}
+
+func (m *madeUp) NextPerson(_ context.Context, _ usage.Question, after string) (string, bool, error) {
+	n, _ := strconv.Atoi(after)
+	return fmt.Sprintf("%04d", n+1), n < m.people, nil
+}
+
+func (m *madeUp) EachReport(_ context.Context, q usage.Question, take func(usage.Kept) error) error {
+	return m.facts(func(f usage.Fact) error {
+		m.read++
+		return take(usage.Kept{Person: q.Person, Fact: f, Seen: []time.Time{monday}})
+	})
+}
+
+// asReading is a weekly limit with this name.
+func asReading(name string, reset time.Time, used float64) usage.Limit {
+	return usage.Limit{Service: "claude", Account: usage.Company, Name: name, Window: 7 * 24 * time.Hour, Used: &used, ResetsAt: reset, Applies: true}
+}
+
+// The largest page has 500 people. Of each, half a year of readings is left whose resets are
+// never quite the same: 24 readings of 2,400. What was joined into them is gone.
+func TestThePageKeepsOnlyWhatIsInIt(t *testing.T) {
+	store := &madeUp{people: 500, facts: func(take func(usage.Fact) error) error {
+		for i := range 2400 {
+			if err := take(asReading("seven_day", monday.AddDate(0, 0, 7*(i%24+1)).Add(time.Duration(i)*time.Millisecond), 5)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}}
+	heap := func() int64 {
+		var m runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&m)
+		return int64(m.HeapAlloc)
+	}
+	r, before, last := usage.NewReports(store), heap(), ""
+	var page []usage.PersonUse
+	for {
+		one, found, err := r.Next(ctx, usage.Question{May: all, In: week}, last)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !found {
+			break
+		}
+		if last = one.Person; len(one.Limits) != 24 {
+			t.Fatalf("%d limits", len(one.Limits))
+		}
+		page = append(page, one)
+	}
+	grew := heap() - before
+	if runtime.KeepAlive(page); len(page) != 500 || grew > 8<<20 { // The page has 1.2 MB of readings, and 115 MB were read.
+		t.Errorf("%d people need %d KB", len(page), grew>>10)
+	}
+}
+
+// The order in which a store gives the reports changes neither the answer nor whether there
+// is one.
+func TestTheOrderOfTheReportsChangesNothing(t *testing.T) {
+	answer := func(facts []usage.Fact) string {
+		store := &madeUp{people: 1, facts: func(take func(usage.Fact) error) error {
+			for _, f := range facts {
+				if err := take(f); err != nil {
+					return err
+				}
+			}
+			return nil
+		}}
+		one, _, err := usage.NewReports(store).Next(ctx, usage.Question{May: all, In: week}, "")
+		var out strings.Builder
+		for _, l := range one.Limits {
+			fmt.Fprint(&out, len(l.Name), " ", l.ResetsAt.UnixMilli(), " ", *l.Used, "; ")
+		}
+		return fmt.Sprint(out.String(), len(one.Tokens), " ", err)
+	}
+	// 40,000 resets, and three quarters of them once more: there is room for each of them once.
+	name := strings.Repeat("x", 50)
+	var once, twice, mixed []usage.Fact
+	for i := range 40_000 {
+		reset := monday.Add(90*time.Hour + time.Duration(i)*time.Millisecond)
+		once = append(once, asReading(name, reset, 1))
+		mixed = append(mixed, once[i])
+		if i < 30_000 {
+			twice = append(twice, asReading(name, reset, 2))
+			mixed = append(mixed, twice[i])
+		}
+	}
+	for how, facts := range map[string][]usage.Fact{"the others first": slices.Concat(once, twice), "the others last": slices.Concat(twice, once), "each beside its other": mixed} {
+		if got, want := answer(facts), fmt.Sprintf("50 %d 2; 0 <nil>", monday.Add(90*time.Hour+39_999*time.Millisecond).UnixMilli()); got != want {
+			t.Errorf("%s: %.200s, want %s", how, got, want)
+		}
+	}
+	// Around the limit of 16 MiB, with 100 KB for each reset and large steps between them.
+	dice, long := rand.New(rand.NewPCG(3, 4)), strings.Repeat("y", 100_000)
+	seen := map[bool]int{}
+	for round := range 200 {
+		resets := 150 + dice.IntN(35)
+		var facts []usage.Fact
+		for i := range resets {
+			for n := range 1 + dice.IntN(4) {
+				facts = append(facts, asReading(long, monday.Add(time.Duration(90+i)*time.Hour), float64(n)))
+			}
+		}
+		for range dice.IntN(3) {
+			facts = append(facts, usage.Tokens{Service: "claude", Account: usage.Company})
+		}
+		want := answer(facts)
+		tooMuch := strings.Contains(want, usage.ErrTooMuch.Error())
+		if seen[tooMuch]++; tooMuch != (resets*(200+len("claude")+len(long)) > 16<<20) {
+			t.Fatalf("%d resets: too much is %v", resets, tooMuch)
+		}
+		for range 4 {
+			dice.Shuffle(len(facts), func(i, j int) { facts[i], facts[j] = facts[j], facts[i] })
+			if got := answer(facts); got != want {
+				t.Fatalf("round %d with %d resets: %.200s, want %.200s", round, resets, got, want)
+			}
+		}
+	}
+	if seen[true] < 20 || seen[false] < 20 {
+		t.Errorf("the rounds are all alike: %v", seen)
+	}
+}
+
+// What cannot become an answer any more is not read to its end.
+func TestTooMuchEndsTheReading(t *testing.T) {
+	long := strings.Repeat("y", 1<<20)
+	store := &madeUp{people: 1, facts: func(take func(usage.Fact) error) error {
+		for i := range 100_000 {
+			if err := take(asReading(long, monday.Add(time.Duration(i)*time.Hour), 1)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}}
+	if _, _, err := usage.NewReports(store).Next(ctx, usage.Question{May: all, In: week}, ""); !errors.Is(err, usage.ErrTooMuch) || store.read > 40 {
+		t.Errorf("%d were read, %v", store.read, err)
 	}
 }
 

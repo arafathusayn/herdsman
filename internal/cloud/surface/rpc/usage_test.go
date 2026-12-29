@@ -18,10 +18,12 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/guard"
 	"github.com/arafathusayn/herdsman/internal/cloud/ontology"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
+	"github.com/arafathusayn/herdsman/internal/cloud/people/peopletest"
 	"github.com/arafathusayn/herdsman/internal/cloud/sqlite"
 	"github.com/arafathusayn/herdsman/internal/cloud/usage"
 	"github.com/arafathusayn/herdsman/sdk/cloud"
 	cloudv1beta1 "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1"
+	binding "github.com/arafathusayn/herdsman/sdk/rpc"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -511,7 +513,7 @@ func TestRecordsAreKeptOnlyByTheRights(t *testing.T) {
 	s.Clock.Add(5 * time.Second)
 	kept := func() (n int) {
 		noError(t, s.store.Usage().EachEntry(t.Context(), "", usage.Question{May: usage.Filter{All: true}, In: usage.Period{From: s.Clock.Now().AddDate(-1, 0, 0), To: s.Clock.Now().AddDate(1, 0, 0)}},
-			func(usage.Entry) { n++ }))
+			func(usage.Entry) error { n++; return nil }))
 		return n
 	}
 	_, err := s.send("nobody", r)
@@ -606,7 +608,7 @@ func TestAReportIsKeptOnlyByTheRights(t *testing.T) {
 	noError(t, err)
 	kept := func(name string) (n int64) {
 		noError(t, s.store.Usage().EachReport(t.Context(), usage.Question{May: usage.Filter{Owner: s.ids[name]}, In: usage.Period{From: s.Clock.Now().AddDate(-1, 0, 0), To: s.Clock.Now().AddDate(1, 0, 0)}},
-			func(usage.Kept) { n++ }))
+			func(usage.Kept) error { n++; return nil }))
 		return n
 	}
 	enter := func(name string) people.Subject {
@@ -667,7 +669,7 @@ func TestAReportIsKeptOnlyByTheRights(t *testing.T) {
 	// It is a store that only takes.
 	none := func() { t.Error("it shows what is kept") }
 	store := s.figures.Reports(who["admin"])
-	if err := store.EachReport(t.Context(), usage.Question{May: usage.Filter{All: true}}, func(usage.Kept) { none() }); !errors.Is(err, access.ErrDenied) {
+	if err := store.EachReport(t.Context(), usage.Question{May: usage.Filter{All: true}}, func(usage.Kept) error { none(); return nil }); !errors.Is(err, access.ErrDenied) {
 		t.Error(err)
 	}
 	if err := store.EachRoom(t.Context(), usage.Filter{All: true}, func(string, int64) { none() }); !errors.Is(err, access.ErrDenied) {
@@ -710,6 +712,105 @@ func TestAQuestionAboutUsageWithAWrongField(t *testing.T) {
 	}
 	_, err := c.ListPeopleUsage(t.Context(), &cloudv1beta1.ListPeopleUsageRequest{Period: period("2028-01-01", "2028-12-31")}) // 366 days
 	noError(t, err)
+}
+
+// While a list of usage is read, everything else goes on. Other lists wait for their turn, of
+// each person at most one, and whoever leaves is not waited for.
+func TestAListOfUsageHoldsUpNobodyElse(t *testing.T) {
+	s, _ := farm(t)
+	s.works(fact{who: "member", project: orchard, service: "claude", total: 7, input: 1, complete: true})
+	record := s.record(fact{who: "member", project: orchard, service: "claude", total: 9, input: 1, complete: true})
+	s.Clock.Add(5 * time.Second)
+	usageOf := func(name string) error {
+		who, err := s.AuthenticateUsage(t.Context(), s.Google.Token(s.Proof(name, "nonce")))
+		if err == nil {
+			_, err = usage.NewReports(s.figures.Reports(who)).Keep(t.Context(), who.Person(), []usage.Report{{ID: "one", Time: s.Clock.Now(), Fact: usage.Active{}}})
+		}
+		return err
+	}
+	noError(t, errors.Join(usageOf("member"), usageOf("admin")))
+	inside, hold := make(chan bool, 1), make(chan bool)
+	s.measure.Person = func(usage.PersonUse) int { // It is called in the middle of the reading.
+		select {
+		case inside <- true:
+		default:
+		}
+		<-hold
+		return 1
+	}
+	s.serve(s.Service, s.store.Directory())
+	day := s.Clock.Now().UTC()
+	year := &cloudv1beta1.Period{FirstDay: day.AddDate(-1, 0, 1).Format(time.DateOnly), LastDay: day.Format(time.DateOnly)}
+	done := make(chan error, 10)
+	list := func(ctx context.Context, name string) {
+		_, err := s.usageOf(name).ListPeopleUsage(ctx, &cloudv1beta1.ListPeopleUsageRequest{Period: year})
+		done <- err
+	}
+	work := func(ctx context.Context, name string) {
+		_, err := s.usageOf(name).ListProjectUsage(ctx, &cloudv1beta1.ListProjectUsageRequest{Period: year})
+		done <- err
+	}
+	soon := func(what string, end <-chan error) error {
+		t.Helper()
+		select {
+		case err := <-end:
+			return err
+		case <-time.After(4 * time.Second): // The others wait for 5.
+			t.Fatalf("%s waits for a list of usage", what)
+			return nil
+		}
+	}
+	go list(t.Context(), "admin")
+	<-inside
+	go list(t.Context(), "admin") // One of these two waits, and there is no place for the other.
+	go work(t.Context(), "admin")
+	err := soon("the third list of one person", done)
+	var failure *binding.Error
+	if wantCode(t, "the third list of one person", err, cloud.Unavailable); !errors.As(err, &failure) || cloud.RetryAfter(err) != 5*time.Second {
+		t.Errorf("it says %v, and to wait %v", err, cloud.RetryAfter(err))
+	}
+	go list(t.Context(), "lead")
+	leaves, leave := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer leave()
+	go list(leaves, "member")
+	if err := soon("whoever leaves", done); err == nil {
+		t.Error("somebody who left has an answer")
+	}
+	for what, do := range map[string]func() error{
+		"a sign-in": func() error {
+			challenge := s.Challenge()
+			_, err := s.Service.Exchange(t.Context(), challenge, s.Google.Token(s.Proof("target", s.Home.Nonce(challenge))), peopletest.Computer)
+			return err
+		},
+		"a question who somebody is": func() error {
+			_, err := s.sessions("member").WhoAmI(t.Context(), &cloudv1beta1.WhoAmIRequest{})
+			return err
+		},
+		"the health": func() error { _, err := s.store.Status(t.Context()); return err },
+		"a report":   func() error { return usageOf("member") },
+		"a record": func() error {
+			if got, err := s.send("member", record); err != nil || !slices.Equal(got, []string{"ACCEPTED"}) {
+				return fmt.Errorf("%v, %w", got, err)
+			}
+			return nil
+		},
+	} {
+		s.Clock.Add(5 * time.Second) // The dates of the audit are ahead of a clock that stands still.
+		end := make(chan error, 1)
+		go func() { end <- do() }()
+		if err := soon(what, end); err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	close(hold)
+	for range 3 {
+		if err := <-done; err != nil {
+			t.Errorf("one who waited: %v", err)
+		}
+	}
+	if list(t.Context(), "member"); <-done != nil || len(s.troubles) != 0 {
+		t.Errorf("the turn did not come back: %v", s.troubles)
+	}
 }
 
 // An answer has at most 4 MiB. A page ends earlier for it, no row gets lost, and one row

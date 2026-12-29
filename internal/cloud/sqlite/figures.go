@@ -18,6 +18,11 @@ func (s *Store) Figures() figures.Store {
 
 type figureStore struct{ decisions[figures.View] }
 
+// Read implements decision.Store, beside all other reading.
+func (f figureStore) Read(ctx context.Context, fn func(figures.View) error) error {
+	return unavailable(f.s.readOn(ctx, f.s.l, &f.s.listing, func(v View) error { return fn(f.as(v)) }))
+}
+
 type figureView struct{ View }
 
 // Usage implements figures.View.
@@ -30,7 +35,7 @@ func (viewUsage) WriteReports(context.Context, func(usage.ReportTx) error) error
 
 func (viewUsage) WriteProjects(context.Context, func(usage.ProjectTx) error) error { return ErrOutside }
 
-func (u viewUsage) EachReport(ctx context.Context, q usage.Question, take func(usage.Kept)) error {
+func (u viewUsage) EachReport(ctx context.Context, q usage.Question, take func(usage.Kept) error) error {
 	return u.v.eachReport(ctx, q, take)
 }
 
@@ -38,7 +43,7 @@ func (u viewUsage) NextPerson(ctx context.Context, q usage.Question, after strin
 	return u.v.nextPerson(ctx, q, after)
 }
 
-func (u viewUsage) EachTokens(ctx context.Context, q usage.Question, take func(usage.Use)) error {
+func (u viewUsage) EachTokens(ctx context.Context, q usage.Question, take func(usage.Use) error) error {
 	return u.v.eachTokens(ctx, q, take)
 }
 
@@ -46,7 +51,7 @@ func (u viewUsage) EachRoom(ctx context.Context, may usage.Filter, take func(str
 	return u.v.eachRoom(ctx, may, take)
 }
 
-func (u viewUsage) EachEntry(ctx context.Context, project string, q usage.Question, take func(usage.Entry)) error {
+func (u viewUsage) EachEntry(ctx context.Context, project string, q usage.Question, take func(usage.Entry) error) error {
 	return u.v.eachEntry(ctx, project, q, take)
 }
 
@@ -54,7 +59,7 @@ func (u viewUsage) NextWork(ctx context.Context, project string, q usage.Questio
 	return u.v.nextWork(ctx, project, q, after)
 }
 
-func (u viewUsage) EachWork(ctx context.Context, project string, q usage.Question, take func(usage.Use, time.Time)) error {
+func (u viewUsage) EachWork(ctx context.Context, project string, q usage.Question, take func(usage.Use, time.Time) error) error {
 	return u.v.eachWork(ctx, project, q, take)
 }
 

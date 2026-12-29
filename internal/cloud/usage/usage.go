@@ -147,8 +147,8 @@ type Use struct {
 
 // sums adds up for each service and account, and keeps nothing else of what it adds.
 type sums struct {
-	room
-	of map[group]*sum
+	kept int // bytes, about
+	of   map[group]*sum
 }
 
 type group struct {
@@ -161,12 +161,12 @@ type sum struct {
 	tooLarge map[Kind]bool
 }
 
-func (s *sums) add(u Use) {
+func (s *sums) add(u Use) error {
 	g := group{u.Service, u.Account}
 	one := s.of[g]
 	if one == nil {
-		if !s.fits(1000 + len(u.Service)) {
-			return
+		if s.kept += 1000 + len(u.Service); s.kept > mostKept {
+			return ErrTooMuch
 		}
 		one = &sum{Use{Service: u.Service, Account: u.Account, Counts: Counts{}, Complete: true}, map[Kind]bool{}}
 		if s.of == nil {
@@ -182,6 +182,7 @@ func (s *sums) add(u Use) {
 			one.Counts[kind] += n
 		}
 	}
+	return nil
 }
 
 // uses gives the sums in the order of their names.
@@ -207,22 +208,6 @@ const mostKept = 16 << 20
 // ErrTooMuch says that the answer to a question is too large. One about a shorter time has
 // less. There is no answer then, and never a part of one.
 var ErrTooMuch = errors.New("usage: too much for one answer")
-
-// room counts what is kept while an answer is added up.
-type room struct{ kept int }
-
-// fits says whether so many bytes more can be kept.
-func (r *room) fits(more int) bool {
-	r.kept += more
-	return r.err() == nil
-}
-
-func (r *room) err() error {
-	if r.kept > mostKept {
-		return ErrTooMuch
-	}
-	return nil
-}
 
 // Filter is what the rights let somebody see. The zero Filter lets nothing through. It
 // is applied to each fact, before anything is added up.

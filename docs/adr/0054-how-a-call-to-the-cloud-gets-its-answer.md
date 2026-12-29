@@ -22,7 +22,7 @@ The guard of the server says who asks ([ADR 0053](0053-how-a-server-of-the-cloud
 
 **An entry uses the reserve of the disk only for an allowed order that takes something away.** So an admin can repeat a removal on a full disk, and a caller who is refused cannot use up the room that this needs.
 
-**The audit has one entry for each action and rule of a request.** For a list, the object is `list` and not each row, also when it finds only one. A refusal begins with `refused:`, an order that was allowed and did nothing with `not-done:`, and one that came again with `done-before:`.
+**The audit has one entry for each action and rule of a request.** For a list, the object is `list` and not each row, also when it finds only one. A refusal begins with `refused:`, an order that was allowed and did nothing with `not-done:`, and one that came again with `done-before:`. A list of usage that did not get its turn ([ADR 0050](0050-what-counts-as-usage-in-the-cloud.md)) was not decided and has no entry.
 
 **A usage report is decided like a change, and only a refusal is in the audit.** The computer sends it with a token of the identity provider and has no session. The transaction that keeps it checks the person and their rights again, so the end of an access stops also a request that began before. It asks once more after the writing, because the token can run out in it; then nothing is kept and the answer is a 401. An allowed one gets no entry: a computer sends every few minutes, and what is kept names its person already. Records of work in projects come with a session, and each request has one entry.
 

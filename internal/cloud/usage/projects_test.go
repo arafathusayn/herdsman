@@ -712,10 +712,11 @@ func TestNoJumpOfTheCloudsClockGivesWorkAway(t *testing.T) {
 		}
 		q := usage.Question{May: usage.Filter{Projects: map[string]time.Time{"p": term, "q": term}}, In: week}
 		rows, sum := int64(0), int64(0)
-		if err := c.EachEntry(ctx, "", q, func(e usage.Entry) {
+		if err := c.EachEntry(ctx, "", q, func(e usage.Entry) error {
 			if rows++; !truth[e.Session].appointed {
 				t.Fatalf("bob sees work from before the term: %+v", e)
 			}
+			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}

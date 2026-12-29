@@ -233,14 +233,14 @@ type ProjectStore interface {
 	WriteProjects(ctx context.Context, change func(ProjectTx) error) error
 	// EachEntry gives the entries for which Question.LetsEntry is true, in any order,
 	// and no others: the filter belongs in the query. take does not use the store.
-	EachEntry(ctx context.Context, project string, q Question, take func(Entry)) error
+	EachEntry(ctx context.Context, project string, q Question, take func(Entry) error) error
 	// NextWork gives the first place after this one of which EachEntry has something for the
 	// question. Every place is after the zero one.
 	NextWork(ctx context.Context, project string, q Question, after Place) (next Place, found bool, err error)
 	// EachWork gives the tokens of the entries of one project that the filter lets through
 	// whoever did the work, and that are not set aside, in parts as ReportStore.EachTokens.
 	// began is the earliest start of the work in a part.
-	EachWork(ctx context.Context, project string, q Question, take func(u Use, began time.Time)) error
+	EachWork(ctx context.Context, project string, q Question, take func(u Use, began time.Time) error) error
 }
 
 // ProjectTx is one change. It sees its own writes.
@@ -417,19 +417,19 @@ func (p *Projects) Next(ctx context.Context, project string, q Question, after P
 		about.Person = place.Person
 		out, any, tokens := MemberUse{Place: place}, false, sums{}
 		if q.about(place.Person) && (project == "" || project == place.Project) {
-			err = p.store.EachEntry(ctx, place.Project, about, func(e Entry) {
+			err = p.store.EachEntry(ctx, place.Project, about, func(e Entry) error {
 				// The store has done this already. A store that forgets it shows nothing.
 				if !about.LetsEntry(place.Project, e) {
-					return
+					return nil
 				}
 				if any = true; e.SetAside {
 					out.SetAside++
-					return
+					return nil
 				}
-				tokens.add(Use{e.Service, e.Account, e.Counts, e.Whole()})
+				return tokens.add(Use{e.Service, e.Account, e.Counts, e.Whole()})
 			})
 		}
-		if err = cmp.Or(err, tokens.err()); err != nil {
+		if err != nil {
 			return MemberUse{}, false, err
 		}
 		if any {
@@ -451,12 +451,13 @@ func (p *Projects) Total(ctx context.Context, project string, q Question) (sum [
 		return nil, false, err
 	}
 	var all sums
-	err = p.store.EachWork(ctx, project, q, func(u Use, began time.Time) {
-		if q.May.whole(project, began) { // The store has done this already too.
-			all.add(u)
+	err = p.store.EachWork(ctx, project, q, func(u Use, began time.Time) error {
+		if !q.May.whole(project, began) { // The store has done this already too.
+			return nil
 		}
+		return all.add(u)
 	})
-	if err = cmp.Or(err, all.err()); err != nil {
+	if err != nil {
 		return nil, false, err
 	}
 	return all.uses(), true, nil

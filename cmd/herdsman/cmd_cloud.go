@@ -341,7 +341,7 @@ func serveCloud(ctx context.Context, folder installation.Folder, key installatio
 	if err != nil {
 		return err
 	}
-	g, err := cloudGuard(ctx, settings, store, clock, googleid.NewKeys(keys, clock.Now), work, health, log)
+	g, err := cloudGuard(ctx, settings, store, now, googleid.NewKeys(keys, now.Now), work, health, log)
 	if err != nil {
 		return err
 	}
@@ -367,7 +367,7 @@ func startUsage(ctx context.Context, store *sqlite.Store, now people.Time, elaps
 }
 
 // cloudGuard has every route of the Cloud, with the sign-ins and the rights that they need.
-func cloudGuard(ctx context.Context, settings installation.Settings, store *sqlite.Store, clock people.Clock, keys *googleid.Keys, work *cloudusage.Projects, health *server.Health, log *slog.Logger) (*guard.Guard, error) {
+func cloudGuard(ctx context.Context, settings installation.Settings, store *sqlite.Store, now people.Time, keys *googleid.Keys, work *cloudusage.Projects, health *server.Health, log *slog.Logger) (*guard.Guard, error) {
 	organisation, err := store.Organisation(ctx)
 	if errors.Is(err, sqlite.ErrOrganisation) {
 		return nil, fmt.Errorf("%w: an earlier build of this beta made the folder, and people cannot sign in with it; make a new installation in another folder with herdsman cloud init", err)
@@ -383,7 +383,7 @@ func cloudGuard(ctx context.Context, settings installation.Settings, store *sqli
 	if err != nil {
 		return nil, err
 	}
-	signIns, err := cloudSignIns(settings, store, changes, clock, keys)
+	signIns, err := cloudSignIns(settings, store, changes, now, keys)
 	if err != nil {
 		return nil, err
 	}
@@ -436,18 +436,18 @@ func kindOf(err error) string {
 	return kind
 }
 
-func cloudSignIns(settings installation.Settings, store *sqlite.Store, changes *peoplechange.Port, clock people.Clock, keys *googleid.Keys) (*people.Service, error) {
+func cloudSignIns(settings installation.Settings, store *sqlite.Store, changes *peoplechange.Port, now people.Time, keys *googleid.Keys) (*people.Service, error) {
 	address, err := origin.Parse(settings.Address)
 	if err != nil {
 		return nil, err
 	}
-	google, err := googleid.New(settings.ClientID, settings.Domain, keys, clock.Now)
+	google, err := googleid.New(settings.ClientID, settings.Domain, keys, now.Now)
 	if err != nil {
 		return nil, err
 	}
 	return people.New(people.Options{
 		Address: address, SignIn: google, Usage: google, Store: store.People(), Changes: changes, Admins: changes,
-		Waiting: nothingWaits{}, Rights: store, Clock: clock, FirstAdminEmail: settings.FirstAdmin,
+		Waiting: nothingWaits{}, Rights: store, Time: now, FirstAdminEmail: settings.FirstAdmin,
 	})
 }
 

@@ -64,6 +64,7 @@ type Figures struct {
 	Options
 	desk  *decision.Desk[View]
 	pages *decision.Pages
+	turns *turns
 }
 
 // New makes Figures.
@@ -79,7 +80,7 @@ func New(ctx context.Context, o Options) (*Figures, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Figures{o, desk, pages}, nil
+	return &Figures{o, desk, pages, newTurns()}, nil
 }
 
 type request = decision.Request[View]
@@ -226,7 +227,7 @@ func (r reports) WriteReports(ctx context.Context, change func(usage.ReportTx) e
 	})
 }
 
-func (reports) EachReport(context.Context, usage.Question, func(usage.Kept)) error {
+func (reports) EachReport(context.Context, usage.Question, func(usage.Kept) error) error {
 	return decision.ErrDenied
 }
 
@@ -234,7 +235,7 @@ func (reports) NextPerson(context.Context, usage.Question, string) (string, bool
 	return "", false, decision.ErrDenied
 }
 
-func (reports) EachTokens(context.Context, usage.Question, func(usage.Use)) error {
+func (reports) EachTokens(context.Context, usage.Question, func(usage.Use) error) error {
 	return decision.ErrDenied
 }
 

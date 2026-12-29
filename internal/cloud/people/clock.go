@@ -31,12 +31,6 @@ type steady struct {
 	start time.Time // The time of day when nothing had elapsed.
 }
 
-func newSteady(c Clock) steady {
-	// Round takes away Go's own reading of the elapsed time. With it, a difference of two
-	// times would not show that somebody set the clock.
-	return steady{clock: c, start: c.Now().Round(0).UTC().Add(-c.Elapsed())}
-}
-
 // now is in whole milliseconds, which every store can keep.
 func (s steady) now() (time.Time, error) {
 	now := s.start.Add(s.clock.Elapsed())
@@ -62,7 +56,11 @@ func (s steady) at(t time.Time, fn func()) (stop func()) {
 type Time struct{ steady steady }
 
 // StartTime begins it.
-func StartTime(c Clock) Time { return Time{newSteady(c)} }
+func StartTime(c Clock) Time {
+	// Round takes away Go's own reading of the elapsed time. With it, a difference of two
+	// times would not show that somebody set the clock.
+	return Time{steady{clock: c, start: c.Now().Round(0).UTC().Add(-c.Elapsed())}}
+}
 
 // Now goes on evenly, also when somebody set the clock of the machine.
 func (t Time) Now() time.Time { return t.steady.start.Add(t.steady.clock.Elapsed()) }

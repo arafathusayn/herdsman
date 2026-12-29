@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/decision"
 	"github.com/arafathusayn/herdsman/internal/cloud/directory"
+	"github.com/arafathusayn/herdsman/internal/cloud/figures"
 	"github.com/arafathusayn/herdsman/internal/cloud/guard"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
 	"github.com/arafathusayn/herdsman/internal/cloud/usage"
@@ -19,6 +21,10 @@ import (
 func later() *cloudv1beta1.Hint {
 	return &cloudv1beta1.Hint{RetryAfterMs: guard.RetryAfter.Milliseconds()}
 }
+
+// busyFor is the hint for a caller who waited for their turn already. The SDK asks again by
+// itself after a short hint.
+const busyFor = 5 * time.Second
 
 func wrongField(name string) error {
 	return cloud.Failure(cloud.Invalid, name+" is missing or has the wrong form", &cloudv1beta1.Hint{Field: name})
@@ -64,6 +70,8 @@ func (o Options) failure(err error) error {
 		return cloud.Failure(cloud.ListChanged, "the list has changed, start again from the first page", nil)
 	case errors.Is(err, o.Full), errors.Is(err, usage.ErrNoRoom):
 		return cloud.Failure(cloud.Full, "there is no room for new content", later())
+	case errors.Is(err, figures.ErrBusy):
+		return cloud.Failure(cloud.Unavailable, "another list of usage is being read, try again later", &cloudv1beta1.Hint{RetryAfterMs: busyFor.Milliseconds()})
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return err // The binding has a code for each.
 	}

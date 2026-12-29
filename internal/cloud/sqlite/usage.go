@@ -333,7 +333,7 @@ func (t *usageTx) PutReport(k usage.Kept) error {
 }
 
 // EachReport implements usage.ReportStore.
-func (u usageStore) EachReport(ctx context.Context, q usage.Question, take func(usage.Kept)) error {
+func (u usageStore) EachReport(ctx context.Context, q usage.Question, take func(usage.Kept) error) error {
 	return u.s.Read(ctx, func(v View) error { return v.eachReport(ctx, q, take) })
 }
 
@@ -346,7 +346,7 @@ func reader(q usage.Question) (person string, somebody bool) {
 	return q.May.Owner, q.May.Owner != "" && (q.Person == "" || q.Person == q.May.Owner)
 }
 
-func (v View) eachReport(ctx context.Context, q usage.Question, take func(usage.Kept)) error {
+func (v View) eachReport(ctx context.Context, q usage.Question, take func(usage.Kept) error) error {
 	person, somebody := reader(q)
 	if !somebody {
 		return ctx.Err()
@@ -358,7 +358,7 @@ func (v View) eachReport(ctx context.Context, q usage.Question, take func(usage.
 	return v.c.Query(query, args, func(r sqlitefile.Row) error {
 		k, err := reportOf(r)
 		if err = errors.Join(err, ctx.Err()); err == nil {
-			take(k)
+			err = take(k)
 		}
 		return err
 	})
@@ -392,11 +392,11 @@ func (v View) nextPerson(ctx context.Context, q usage.Question, after string) (s
 }
 
 // EachTokens implements usage.ReportStore.
-func (u usageStore) EachTokens(ctx context.Context, q usage.Question, take func(usage.Use)) error {
+func (u usageStore) EachTokens(ctx context.Context, q usage.Question, take func(usage.Use) error) error {
 	return u.s.Read(ctx, func(v View) error { return v.eachTokens(ctx, q, take) })
 }
 
-func (v View) eachTokens(ctx context.Context, q usage.Question, take func(usage.Use)) error {
+func (v View) eachTokens(ctx context.Context, q usage.Question, take func(usage.Use) error) error {
 	person, somebody := reader(q)
 	if !somebody {
 		return ctx.Err()
@@ -410,7 +410,7 @@ func (v View) eachTokens(ctx context.Context, q usage.Question, take func(usage.
 
 // sumSeen adds up the reports of some days after the others. A step ends at a row, by its
 // time and its number: step finds it, and sum adds up what is between two of them.
-func (v View) sumSeen(ctx context.Context, in usage.Period, step, sum string, more []any, take func(usage.Use)) error {
+func (v View) sumSeen(ctx context.Context, in usage.Period, step, sum string, more []any, take func(usage.Use) error) error {
 	at, number, to := in.From.UnixMilli()-1, int64(math.MaxInt64), in.To.UnixMilli()
 	for last := false; !last; {
 		if err := ctx.Err(); err != nil {
@@ -422,7 +422,7 @@ func (v View) sumSeen(ctx context.Context, in usage.Period, step, sum string, mo
 			return err
 		}
 		last = !found
-		if err := v.c.Query(sum, append([]any{at, number, endAt, endNumber}, more...), func(r sqlitefile.Row) error { take(sumOf(r)); return nil }); err != nil {
+		if err := v.c.Query(sum, append([]any{at, number, endAt, endNumber}, more...), func(r sqlitefile.Row) error { return take(sumOf(r)) }); err != nil {
 			return err
 		}
 		at, number = endAt, endNumber
@@ -592,17 +592,18 @@ func (v View) firstWork(ctx context.Context, p part, in usage.Period, after usag
 }
 
 // EachWork implements usage.ProjectStore.
-func (u usageStore) EachWork(ctx context.Context, project string, q usage.Question, take func(usage.Use, time.Time)) error {
+func (u usageStore) EachWork(ctx context.Context, project string, q usage.Question, take func(usage.Use, time.Time) error) error {
 	return u.s.Read(ctx, func(v View) error { return v.eachWork(ctx, project, q, take) })
 }
 
-func (v View) eachWork(ctx context.Context, project string, q usage.Question, take func(usage.Use, time.Time)) error {
+func (v View) eachWork(ctx context.Context, project string, q usage.Question, take func(usage.Use, time.Time) error) error {
 	q.May.Owner = "" // Their own work is in no sum by itself.
 	if q.Person != "" {
-		return v.eachEntry(ctx, project, q, func(e usage.Entry) {
+		return v.eachEntry(ctx, project, q, func(e usage.Entry) error {
 			if !e.SetAside {
-				take(usage.Use{Service: e.Service, Account: e.Account, Counts: e.Counts, Complete: e.Whole()}, e.First)
+				return take(usage.Use{Service: e.Service, Account: e.Account, Counts: e.Counts, Complete: e.Whole()}, e.First)
 			}
+			return nil
 		})
 	}
 	for _, p := range parts(project, q) {
@@ -614,8 +615,7 @@ func (v View) eachWork(ctx context.Context, project string, q usage.Question, ta
 				rows = 0
 				if err := v.c.Query(qWork, []any{p.project, at.UnixMilli(), number, p.since, v.s.step}, func(r sqlitefile.Row) error {
 					number, rows = max(number, r.Int64(9)), rows+r.Int64(10)
-					take(sumOf(r), timeOf(r, 3))
-					return nil
+					return take(sumOf(r), timeOf(r, 3))
 				}); err != nil {
 					return err
 				}
@@ -626,19 +626,18 @@ func (v View) eachWork(ctx context.Context, project string, q usage.Question, ta
 }
 
 // EachEntry implements usage.ProjectStore. All parts see one state of the data.
-func (u usageStore) EachEntry(ctx context.Context, project string, q usage.Question, take func(usage.Entry)) error {
+func (u usageStore) EachEntry(ctx context.Context, project string, q usage.Question, take func(usage.Entry) error) error {
 	return u.s.Read(ctx, func(v View) error { return v.eachEntry(ctx, project, q, take) })
 }
 
-func (v View) eachEntry(ctx context.Context, project string, q usage.Question, take func(usage.Entry)) error {
+func (v View) eachEntry(ctx context.Context, project string, q usage.Question, take func(usage.Entry) error) error {
 	for _, part := range parts(project, q) {
 		query, args := part.query(q.In)
 		if err := v.c.Query(query, args, func(r sqlitefile.Row) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			take(entryOf(r))
-			return nil
+			return take(entryOf(r))
 		}); err != nil {
 			return err
 		}
