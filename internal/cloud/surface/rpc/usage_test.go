@@ -28,24 +28,6 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const (
-	orchard = "project_orchard"
-	meadow  = "project_meadow"
-	desert  = "project_desert" // which does not exist
-)
-
-// farm is the full site with a repository in each project, by their projects.
-func farm(t *testing.T) (*site, map[string]string) {
-	t.Helper()
-	s, repositories := full(t), map[string]string{orchard: "repository_orchard", meadow: "repository_meadow"}
-	for project, repository := range repositories {
-		s.thing("repository", repository)
-		s.order("link.add", "includes", project, repository)
-	}
-	s.Clock.Add(time.Second)
-	return s, repositories
-}
-
 // linked gives the first link that holds now, of one kind and from one thing. An empty to is
 // for any other end.
 func (s *site) linked(kind, from, to string) (out ontology.Link) {

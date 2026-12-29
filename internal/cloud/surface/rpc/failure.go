@@ -11,6 +11,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/figures"
 	"github.com/arafathusayn/herdsman/internal/cloud/guard"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
+	"github.com/arafathusayn/herdsman/internal/cloud/projects"
 	"github.com/arafathusayn/herdsman/internal/cloud/usage"
 	"github.com/arafathusayn/herdsman/sdk/cloud"
 	cloudv1beta1 "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1"
@@ -64,6 +65,10 @@ func (o Options) failure(err error) error {
 		return cloud.Failure(cloud.NotRemoved, "the person has to be removed first", nil)
 	case errors.Is(err, people.ErrOtherOrder):
 		return cloud.Failure(cloud.OperationReused, "this operation_id came with another request", nil)
+	case errors.Is(err, projects.ErrExists):
+		return cloud.Failure(cloud.Exists, "it exists already", nil)
+	case errors.Is(err, projects.ErrStillAdmin):
+		return cloud.Failure(cloud.StillAdmin, "the Project Admin has to be dismissed first", nil)
 	case errors.Is(err, directory.ErrLastAdmin):
 		return cloud.Failure(cloud.LastPlatformAdmin, "the last Platform Admin has to stay", nil)
 	case errors.Is(err, decision.ErrListChanged):

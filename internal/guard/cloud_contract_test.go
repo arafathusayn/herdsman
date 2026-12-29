@@ -87,7 +87,7 @@ var cloudAsks = map[string][3]string{
 	"ProjectService/CreateProject":       {"project.create", "project", ""},
 	"ProjectService/RenameProject":       {"project.change", "project", "project_id"},
 	"ProjectService/ListProjects":        {"project.read", "project", ""},
-	"ProjectService/ListMembers":         {"member.read", "membership", "project_id"},
+	"ProjectService/ListMembers":         {"member.read person.read", "membership", "project_id"},
 	"ProjectService/AddMember":           {"member.add", "membership", "project_id"},
 	"ProjectService/RemoveMember":        {"member.remove", "membership", "project_id"},
 	"ProjectService/AppointProjectAdmin": {"project_admin.appoint", "appointment", "project_id"},
@@ -95,7 +95,7 @@ var cloudAsks = map[string][3]string{
 	"ProjectService/ListRepositories":    {"repository.read", "repository", "project_id"},
 	"ProjectService/AddRepository":       {"repository.add", "project_repository", "project_id"},
 	"ProjectService/RemoveRepository":    {"repository.remove", "project_repository", "project_id"},
-	"ProjectService/ListMyRepositories":  {"repository.read", "repository", ""},
+	"ProjectService/ListMyRepositories":  {"repository.read project.read", "repository", ""},
 
 	"UsageService/ListPeopleUsage":    {"usage.read usage.total", "usage", "person_id"},
 	"UsageService/ListProjectUsage":   {"usage.read usage.total", "usage", "project_id"},
