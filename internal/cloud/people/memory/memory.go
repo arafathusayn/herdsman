@@ -155,6 +155,15 @@ func (s *state) Credential(d people.Digest) (people.Credential, bool, error) {
 	return c, ok, nil
 }
 
+func (s *state) WaitingCodes(person string, now time.Time) (n int, err error) {
+	for _, c := range s.credentials {
+		if c.Kind == people.MCPCode && !c.Used && now.Before(c.Expires) && s.families[c.Family].Person == person {
+			n++
+		}
+	}
+	return n, nil
+}
+
 func (s *state) NewPersonID(who people.Identity) string { return people.PersonID([]byte(s.key), who) }
 
 func (s *state) SetFirstAdmin(person string) error { s.installation.FirstAdmin = person; return nil }
@@ -186,6 +195,11 @@ func (s *state) EndFamily(id string) error {
 
 func (s *state) EndFamilies(person string) error {
 	s.endWhere(func(f people.Family) bool { return f.Person == person })
+	return nil
+}
+
+func (s *state) EndTools(client string) error {
+	s.endWhere(func(f people.Family) bool { return f.Client == client && f.Resource != "" })
 	return nil
 }
 

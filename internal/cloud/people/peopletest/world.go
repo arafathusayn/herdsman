@@ -186,7 +186,7 @@ type Around struct {
 // ErrLastAdmin is what Around says about the last admin.
 var ErrLastAdmin = errors.New("the last admin has to stay")
 
-const adminNote, stopNote = "admin ", "stop "
+const adminNote, stopNote, grantNote = "admin ", "stop ", "grant "
 
 // MakeFirst implements people.Admins.
 func (a *Around) MakeFirst(ctx context.Context, p people.Person, _ time.Time) error {

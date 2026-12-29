@@ -69,18 +69,23 @@ type Person struct {
 	Generation int64
 }
 
-// Family is one sign-in on one computer or in one browser, with all tokens that came out of it.
+// Family is one sign-in on one computer, in one browser or of one AI tool, with all tokens that came out of it.
 type Family struct {
 	ID, Person string
 	// Computer is a label that the computer chose for itself, at random if it does as it
 	// should. It is for the person's own work and shown to nobody else.
 	Computer string
 	Client   string
-	Nonce    string
-	Issued   time.Time // When the provider issued the newest proof.
-	Mark     time.Time
-	Saved    time.Time // When it last got tokens.
-	Epoch    string
+	// Resource is what the tokens of a tool are good for. It is "" for everything else, and
+	// so it also says that this is the sign-in of a tool.
+	Resource string
+	// Nonce ties it to the request that began it. The provider repeats it, and a tool has to
+	// send what makes it.
+	Nonce  string
+	Issued time.Time // When the provider issued the newest proof.
+	Mark   time.Time
+	Saved  time.Time // When it last got tokens.
+	Epoch  string
 }
 
 // Kind says what a token is good for.
@@ -92,6 +97,10 @@ const (
 	Renewal Kind = "renewal"
 	// Browser is the session of a browser. It cannot be renewed.
 	Browser Kind = "browser"
+	// These are for an AI tool. The code is for one use, and the other two come out of it.
+	MCPCode    Kind = "mcp_code"
+	MCPAccess  Kind = "mcp_access"
+	MCPRenewal Kind = "mcp_renewal"
 )
 
 // Digest is the SHA-256 of a secret. The secret itself is never stored.
@@ -103,7 +112,7 @@ type Credential struct {
 	Family  string
 	Kind    Kind
 	Expires time.Time
-	Used    bool // A renewal token works once.
+	Used    bool // A renewal token and a code work once.
 }
 
 // Installation is the one row about the Cloud itself.
@@ -127,7 +136,7 @@ const (
 	WrongKind     Reason = "a token for something else"
 	Expired       Reason = "the token has expired"
 	PastMark      Reason = "the time of the sign-in is over"
-	Reused        Reason = "a renewal token was used twice"
+	Reused        Reason = "a token for one use came twice"
 	PersonRemoved Reason = "the person was removed"
 	AccessEnded   Reason = "the access was ended"
 	EndUndated    Reason = "the access was ended while the clock was wrong; the next proof can count"
@@ -141,6 +150,7 @@ const (
 	BadState      Reason = "another browser began the sign-in"
 	BadNonce      Reason = "the provider's token was fetched for another sign-in"
 	Closed        Reason = "the installation is closed after a restore, and this is not the person who can open it"
+	OtherTool     Reason = "it was made for another tool or another request"
 	NotPresent    Reason = "nobody is signed in"
 )
 
@@ -194,6 +204,9 @@ var (
 	ErrNotSignedIn = errors.New("not signed in")
 	// ErrComputer says that a computer's id has the wrong form.
 	ErrComputer = errors.New("the id of a computer is 22 to 64 letters, digits, hyphens and underscores, made at random")
+	// ErrTooManyCodes says that somebody has let in more tools than have come for their code.
+	// It passes within a minute.
+	ErrTooManyCodes = errors.New("too many codes wait for their tools")
 	// ErrNoPerson says that there is no such person.
 	ErrNoPerson = errors.New("there is no such person")
 	// ErrNotRemoved says that a person has to be removed first.
@@ -216,7 +229,7 @@ type Subject struct {
 	generation int64
 	epoch      string
 	until      time.Time
-	browser    bool
+	kind       Kind // Of the token that it came with.
 }
 
 // Person is the id of the person, or "" for nobody.

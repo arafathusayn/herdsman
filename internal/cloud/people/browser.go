@@ -147,5 +147,5 @@ func giveBrowser(tx Tx, f Family, now time.Time) (BrowserSession, error) {
 
 // AuthenticateBrowser says who a session in a browser belongs to.
 func (s *Service) AuthenticateBrowser(ctx context.Context, secret string) (Subject, error) {
-	return s.authenticate(ctx, secret, Browser)
+	return s.authenticate(ctx, secret, Browser, "")
 }

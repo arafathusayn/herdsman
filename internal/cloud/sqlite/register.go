@@ -44,7 +44,7 @@ var register = []table{
 	{name: "person", person: "id", text: []string{"email"}, kept: []string{"issuer", "subject", "email_from", "added_at", "ended_at", "undated", "generation"}},
 	// It stays, or somebody else could become the first one.
 	{name: "first_admin", kept: []string{"one", "person"}},
-	{name: "family", person: "person", secret: true, kept: []string{"id", "computer", "client", "nonce", "issued_at", "mark_at", "saved_at", "epoch"}},
+	{name: "family", person: "person", secret: true, kept: []string{"id", "computer", "client", "nonce", "issued_at", "mark_at", "saved_at", "epoch", "resource"}},
 	{name: "credential", person: "person", secret: true, kept: []string{"digest", "family", "kind", "expires_at", "used"}},
 	// Nobody can tell whose it was, and it goes within hours.
 	{name: "challenge", secret: true, kept: []string{"digest", "until_at"}},

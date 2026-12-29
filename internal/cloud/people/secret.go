@@ -18,6 +18,10 @@ const (
 	accessPrefix  = "hcloud_access_"
 	renewalPrefix = "hcloud_renewal_"
 	browserPrefix = "hcloud_browser_"
+
+	mcpCodePrefix    = "hcloud_mcp_code_"
+	mcpAccessPrefix  = "hcloud_mcp_access_"
+	mcpRenewalPrefix = "hcloud_mcp_renewal_"
 )
 
 func random(n int) []byte {

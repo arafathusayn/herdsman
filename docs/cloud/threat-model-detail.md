@@ -32,8 +32,13 @@ Each line names the threat by its letter in STRIDE: **S**poofing, **T**ampering,
 
 | | Threat | Control | Test |
 | --- | --- | --- | --- |
-| S | A token for something else is used here | Only tokens that the Cloud made for MCP are taken | Open |
-| T, E | The tool is talked into changing something | MCP reads. The loader refuses a table that allows more | `TestTheLoaderRefuses`, `FuzzLoad` |
+| S | A token for something else is used here | Only tokens that the Cloud made for MCP are taken, and they open nothing else | people: `TestATokenOfAToolIsNothingElse`; the address for tools: open |
+| S | **A code or a renewal token of a tool is stolen** | A code counts once, for one minute, and only with the verifier, client, address and resource of its request. A second use of either ends the tool's sign-in, and a guess ends nothing | people: `TestOnlyTheToolThatAskedCanUseACode`, `TestACodeThatComesTwiceEndsTheSignIn`, `TestAToolRenews`, `TestAStolenToolCountsForNothingUntilTheStoreCanEndIt` |
+| S | A tool reads on after somebody left | Its sign-in ends with the person's access, and 24 hours after the last proof of the provider | people: `TestWhatEndsATool`, `TestAToolNeverPassesTheMark` |
+| S, I | Somebody ends or sees the tools of another person | Only the person themselves can. The answer does not tell whether there is such a tool | sqlite: `TestAPersonSeesAndEndsTheirOwnToolsOnly` |
+| D | One person fills the store with codes | At most five wait for each person | people: `TestAFewCodesWaitForAPerson` |
+| R | Nobody knows who let a tool in | The yes, the rule that allowed it and the code are one transaction | sqlite: `TestAYesIsWrittenDownWithItsCode` |
+| T, E | The tool is talked into changing something | MCP reads. The loader refuses a table that allows more, and the kind of the token decides which way in it is | `TestTheLoaderRefuses`, `FuzzLoad`; decision: `TestEachWayInDoesNoMoreThanTheTableSays` |
 | R | Nobody knows what the tool has read | The audit has the channel of each decision | Open |
 | I | Text from a task tells the tool to pass data on | Texts of tasks are not served over MCP. Names of people, projects and repositories are, and can hold such text too | `TestTheRightsAreWhatTheOwnerDecided` |
 | D | The tool asks without end | Limits for each person | Open |

@@ -19,6 +19,7 @@ func TestTheCloudsServerHasItsOwnLayers(t *testing.T) {
 	importsOnly(t, "cloud/privatefile")
 	importsOnly(t, "cloud/guard", "internal/cloud/access", people)
 	importsOnly(t, "cloud/decision", "internal/cloud/access", "internal/cloud/audit", "internal/cloud/id", people)
+	importsOnly(t, "cloud/grants", "internal/cloud/access", "internal/cloud/audit", "internal/cloud/decision", people)
 	importsOnly(t, "cloud/projects", "internal/cloud/access", "internal/cloud/audit", "internal/cloud/change", "internal/cloud/decision", "internal/cloud/graph", "internal/cloud/id",
 		"internal/cloud/ontology", "internal/cloud/operation", people, "internal/cloud/receipt")
 	importsOnly(t, "cloud/figures", "internal/cloud/access", "internal/cloud/audit", "internal/cloud/decision", people, "internal/cloud/usage")
@@ -33,7 +34,7 @@ func TestTheCloudsServerHasItsOwnLayers(t *testing.T) {
 }
 
 // cloudServer are the packages that only a server of the Cloud needs.
-var cloudServer = []string{"internal/cloud/guard", "internal/cloud/intake", "internal/cloud/server", "internal/cloud/installation", "internal/cloud/sqlite", "internal/cloud/decision", "internal/cloud/directory", "internal/cloud/projects", "internal/cloud/figures", "internal/cloud/surface/rpc", "internal/cloud/surface/web"}
+var cloudServer = []string{"internal/cloud/guard", "internal/cloud/intake", "internal/cloud/server", "internal/cloud/installation", "internal/cloud/sqlite", "internal/cloud/decision", "internal/cloud/directory", "internal/cloud/projects", "internal/cloud/grants", "internal/cloud/figures", "internal/cloud/surface/rpc", "internal/cloud/surface/web"}
 
 // The Cloud runs only when somebody calls herdsman cloud. The web app and the daemon serve
 // nothing of it, and one file joins its parts.

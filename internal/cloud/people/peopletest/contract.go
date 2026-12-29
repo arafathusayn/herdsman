@@ -43,11 +43,12 @@ func Contract(t *testing.T, open Open) {
 	token := func(n byte, of string, kind people.Kind, expires time.Time) people.Credential {
 		return people.Credential{Digest: people.Digest{n, 0, 255}, Family: of, Kind: kind, Expires: expires}
 	}
+	code := token(5, "f1", people.MCPCode, at.Add(time.Hour))
 	fill := func(tx people.Tx) error {
 		return errors.Join(tx.SavePerson(ann), tx.SavePerson(bob),
 			tx.SaveFamily(family("f1", "p1", at.Add(time.Hour))), tx.SaveFamily(family("f2", "p1", at)), tx.SaveFamily(family("f3", "p2", at.Add(time.Hour))),
 			tx.SaveCredential(token(1, "f1", people.Access, at)), tx.SaveCredential(token(2, "f1", people.Renewal, at.Add(time.Hour))),
-			tx.SaveCredential(token(3, "f2", people.Renewal, at.Add(time.Hour))), tx.SaveCredential(token(4, "f3", people.Browser, at.Add(time.Millisecond))))
+			tx.SaveCredential(token(3, "f2", people.Renewal, at.Add(time.Hour))), tx.SaveCredential(token(4, "f3", people.Browser, at.Add(time.Millisecond))), tx.SaveCredential(code))
 	}
 	// left is the numbers of the families and tokens that are still there.
 	left := func(t *testing.T, s people.Store) (out string) {
@@ -104,6 +105,45 @@ func Contract(t *testing.T, open Open) {
 			ids[id] = who
 		}
 	})
+	t.Run("the sign-ins of tools", func(t *testing.T) {
+		reopen := open(t)
+		tool := func(id, person, client string) people.Family {
+			f := family(id, person, at.Add(time.Hour))
+			f.Client, f.Resource = client, "https://x/mcp"
+			return f
+		}
+		write(t, reopen().Store, func(tx people.Tx) error {
+			// The second code expires now, the third was used, and the fourth is another person's.
+			spent := token(3, "f3", people.MCPCode, at.Add(time.Hour))
+			spent.Used = true
+			return errors.Join(tx.SavePerson(ann), tx.SavePerson(bob), tx.SaveFamily(family("f0", "p1", at.Add(time.Hour))),
+				tx.SaveFamily(tool("f1", "p1", "c")), tx.SaveFamily(tool("f2", "p1", "d")), tx.SaveFamily(tool("f3", "p1", "c")), tx.SaveFamily(tool("f4", "p2", "c")),
+				tx.SaveCredential(token(1, "f1", people.MCPCode, at.Add(time.Millisecond))), tx.SaveCredential(token(2, "f2", people.MCPCode, at)),
+				tx.SaveCredential(spent), tx.SaveCredential(token(4, "f4", people.MCPCode, at.Add(time.Hour))), tx.SaveCredential(token(5, "f1", people.MCPRenewal, at.Add(time.Hour))))
+		})
+		read(t, reopen().Store, func(v people.View) {
+			for person, want := range map[string]int{"p1": 1, "p2": 1, "p3": 0} {
+				if n, err := v.WaitingCodes(person, at); n != want || err != nil {
+					t.Errorf("%d codes wait for %s, want %d (%v)", n, person, want, err)
+				}
+			}
+			if f, _, err := v.Family("f2"); err != nil || f.Resource != "https://x/mcp" {
+				t.Errorf("%+v, %v", f, err)
+			}
+		})
+		// The client of a computer can have the same name.
+		write(t, reopen().Store, func(tx people.Tx) error { return tx.EndTools("c") })
+		read(t, reopen().Store, func(v people.View) {
+			for id, want := range map[string]bool{"f0": true, "f1": false, "f2": true, "f3": false, "f4": false} {
+				if _, ok, err := v.Family(id); ok != want || err != nil {
+					t.Errorf("%s is there: %v (%v)", id, ok, err)
+				}
+			}
+			if _, ok, err := v.Credential(people.Digest{5, 0, 255}); ok || err != nil {
+				t.Error("a token is left", err)
+			}
+		})
+	})
 	t.Run("rows come back as they were, also after a restart", func(t *testing.T) {
 		reopen := open(t)
 		reopen().Restore(at)
@@ -121,7 +161,10 @@ func Contract(t *testing.T, open Open) {
 		later := family("f1", "p1", at.Add(2*time.Hour))
 		later.Issued, later.Saved = at, at
 		write(t, reopen().Store, func(tx people.Tx) error {
-			return errors.Join(tx.SaveCredential(used), tx.SavePerson(changed), tx.SaveFamily(later))
+			spent := code
+			spent.Used, spent.Expires = true, at.Add(2*time.Hour)
+			return errors.Join(tx.SaveCredential(used), tx.SavePerson(changed), tx.SaveFamily(later), tx.SaveCredential(spent),
+				tx.SaveCredential(token(6, "f1", people.MCPAccess, at)), tx.SaveCredential(token(7, "f1", people.MCPRenewal, at)))
 		})
 		read(t, reopen().Store, func(v people.View) {
 			i, _ := v.Installation()
@@ -131,6 +174,16 @@ func Contract(t *testing.T, open Open) {
 			c, _, _ := v.Credential(used.Digest)
 			if b, ok, err := v.Credential(people.Digest{4, 0, 255}); !ok || err != nil || b.Kind != people.Browser || b.Family != "f3" {
 				t.Errorf("the session of a browser: %+v, %v, %v", b, ok, err)
+			}
+			for _, want := range []people.Credential{code, token(6, "f1", people.MCPAccess, at), token(7, "f1", people.MCPRenewal, at)} {
+				got, ok, err := v.Credential(want.Digest)
+				got.Expires = got.Expires.UTC()
+				if want.Kind == people.MCPCode {
+					want.Used, want.Expires = true, at.Add(2*time.Hour)
+				}
+				if !ok || err != nil || got != want {
+					t.Errorf("a token of a tool: %+v, %v, %v, want %+v", got, ok, err, want)
+				}
 			}
 			for _, p := range []*time.Time{&i.Since, &a.Added, &a.EmailFrom, &b.Added, &b.Ended, &f.Issued, &f.Mark, &f.Saved, &c.Expires} {
 				*p = p.UTC()
@@ -443,6 +496,99 @@ func races(t *testing.T, open Open) {
 			t.Errorf("%d renewals worked", n)
 		}
 	})
+	t.Run("a tool's code and its renewal token, many times at once", func(t *testing.T) {
+		w := NewWorld(t, open(t)())
+		code, tool := w.Agree(w.InBrowser("ann")), w.LetIn("ann")
+		for name, use := range map[string]func() (people.Tokens, error){
+			"code":    func() (people.Tokens, error) { return w.Redeem(ctx, code.Secret, Tool, Verifier) },
+			"renewal": func() (people.Tokens, error) { return w.RenewMCP(ctx, tool.Renewal, Tool.Client, Tool.Resource) },
+		} {
+			got, errs := make([]people.Tokens, 8), make([]error, 8)
+			together(len(errs), func(i int) { got[i], errs[i] = use() })
+			n := 0
+			for i, err := range errs {
+				switch {
+				case err == nil:
+					n++
+					_, err := w.AuthenticateMCP(ctx, got[i].Access, Tool.Resource)
+					w.Refused(err, people.NoToken)
+				case people.ReasonOf(err) != people.Reused && people.ReasonOf(err) != people.NoToken:
+					t.Error(name, err)
+				}
+			}
+			if n != 1 {
+				t.Errorf("%s: %d worked", name, n)
+			}
+		}
+	})
+	t.Run("an end of the access while a tool is let in", func(t *testing.T) {
+		for range 20 {
+			w := NewWorld(t, open(t)())
+			who, old := w.InBrowser("ann"), w.LetIn("ann")
+			code := w.Agree(who)
+			late, got, errs := people.Code{}, []people.Tokens{old, {}, {}}, make([]error, 4)
+			together(4, func(i int) {
+				switch i {
+				case 0:
+					errs[i] = w.EndAccess(ctx, who.Person())
+				case 1:
+					got[i], errs[i] = w.Redeem(ctx, code.Secret, Tool, Verifier)
+				case 2:
+					got[i], errs[i] = w.RenewMCP(ctx, old.Renewal, Tool.Client, Tool.Resource)
+				case 3:
+					late, errs[i] = w.Grant(ctx, who, Tool, ChallengeOf(Verifier), w.Agreed)
+				}
+			})
+			w.OK(errs[0])
+			for _, tokens := range got {
+				if _, err := w.AuthenticateMCP(ctx, tokens.Access, Tool.Resource); err == nil {
+					t.Fatal("a tool reads on after the end")
+				}
+			}
+			if _, err := w.Redeem(ctx, late.Secret, Tool, Verifier); err == nil {
+				t.Fatal("a code lives on after the end")
+			}
+		}
+	})
+	t.Run("the end of a grant while its tool renews", func(t *testing.T) {
+		for range 20 {
+			w := NewWorld(t, open(t)())
+			old, other := w.LetIn("ann"), w.LetIn("ann")
+			id := w.GrantID(old)
+			got, errs := []people.Tokens{old, {}}, make([]error, 2)
+			together(2, func(i int) {
+				if i == 0 {
+					errs[i] = w.EndGrant(ctx, id, w.Agreed)
+				} else {
+					got[i], errs[i] = w.RenewMCP(ctx, old.Renewal, Tool.Client, Tool.Resource)
+				}
+			})
+			w.OK(errs[0])
+			for _, tokens := range got {
+				if _, err := w.AuthenticateMCP(ctx, tokens.Access, Tool.Resource); err == nil {
+					t.Fatal("the tool reads on after its end")
+				}
+			}
+			w.WhoOf(other)
+		}
+	})
+	t.Run("many codes at once", func(t *testing.T) {
+		w := NewWorld(t, open(t)())
+		who := w.InBrowser("ann")
+		errs := make([]error, 12)
+		together(len(errs), func(i int) { _, errs[i] = w.Grant(ctx, who, Tool, ChallengeOf(Verifier), w.Agreed) })
+		n := 0
+		for _, err := range errs {
+			if err == nil {
+				n++
+			} else if !errors.Is(err, people.ErrTooManyCodes) {
+				t.Error(err)
+			}
+		}
+		if n != 5 {
+			t.Errorf("%d codes wait, want 5", n)
+		}
+	})
 	t.Run("a sign-out during a renewal and an extension", func(t *testing.T) {
 		for range 20 {
 			w := NewWorld(t, open(t)())
@@ -578,6 +724,50 @@ func faults(t *testing.T, open Open) {
 			token := w.Google.Token(w.Proof("ann", ""))
 			return func() error { return noTokens(w.Extend(ctx, start.Renewal, token)) }, func() {}
 		}},
+		"let a tool in": {8, []string{grantNote}, func(w *World) (func() error, func()) {
+			who := w.InBrowser("ann")
+			return func() error {
+				code, err := w.Grant(ctx, who, Tool, ChallengeOf(Verifier), w.Agreed)
+				if err != nil && code != (people.Code{}) {
+					return errors.New("a code came with an error")
+				}
+				return err
+			}, func() { w.OK(w.Confirm(who)) }
+		}},
+		"redeem a code": {8, nil, func(w *World) (func() error, func()) {
+			code := w.Agree(w.InBrowser("ann"))
+			return func() error { return noTokens(w.Redeem(ctx, code.Secret, Tool, Verifier)) }, func() {}
+		}},
+		"a code used twice": {4, nil, func(w *World) (func() error, func()) {
+			code := w.Agree(w.InBrowser("ann"))
+			got, err := w.Redeem(ctx, code.Secret, Tool, Verifier)
+			w.OK(err)
+			return func() error {
+				err := noTokens(w.Redeem(ctx, code.Secret, Tool, Verifier))
+				if people.ReasonOf(err) != people.Reused {
+					return errors.Join(err, wantReused(err))
+				}
+				if _, err := w.AuthenticateMCP(ctx, got.Access, Tool.Resource); err == nil {
+					t.Error("the tool reads on")
+				}
+				return nil
+			}, func() { w.WhoOf(got) }
+		}},
+		"end a grant": {3, []string{grantNote}, func(w *World) (func() error, func()) {
+			tool, other := w.LetIn("ann"), w.LetIn("bob")
+			id := w.GrantID(tool)
+			return func() error {
+				err := w.EndGrant(ctx, id, w.Agreed)
+				if _, no := w.AuthenticateMCP(ctx, tool.Access, Tool.Resource); err == nil && no == nil {
+					t.Error("the tool reads on")
+				}
+				return err
+			}, func() { w.WhoOf(other) }
+		}},
+		"renew for a tool": {8, nil, func(w *World) (func() error, func()) {
+			start := w.LetIn("ann")
+			return func() error { return noTokens(w.RenewMCP(ctx, start.Renewal, Tool.Client, Tool.Resource)) }, func() { w.WhoOf(start) }
+		}},
 		"authenticate": {4, nil, func(w *World) (func() error, func()) {
 			start := w.SignIn("ann")
 			return func() error { return noSubject(w.Authenticate(ctx, start.Access)) }, func() {}
@@ -691,7 +881,7 @@ func noSubject(got people.Subject, err error) error {
 // wantReused is an error where a second use was let through.
 func wantReused(err error) error {
 	if err == nil {
-		return errors.New("a renewal token worked twice")
+		return errors.New("a token for one use worked twice")
 	}
 	return nil
 }
@@ -769,6 +959,10 @@ func (r reader) Credential(d people.Digest) (people.Credential, bool, error) {
 	return r.View.Credential(d)
 }
 
+func (r reader) WaitingCodes(person string, now time.Time) (int, error) {
+	return r.View.WaitingCodes(person, now)
+}
+
 type faultyTx struct {
 	people.Tx
 	f *faulty
@@ -809,6 +1003,13 @@ func (x faultyTx) Credential(d people.Digest) (people.Credential, bool, error) {
 	return x.Tx.Credential(d)
 }
 
+func (x faultyTx) WaitingCodes(person string, now time.Time) (int, error) {
+	if err := x.f.step(); err != nil {
+		return 0, err
+	}
+	return x.Tx.WaitingCodes(person, now)
+}
+
 func (x faultyTx) Spend(d people.Digest, until time.Time) (bool, error) {
 	if err := x.f.step(); err != nil {
 		return false, err
@@ -825,4 +1026,5 @@ func (x faultyTx) SaveFamily(f people.Family) error         { return x.after(x.T
 func (x faultyTx) SaveCredential(c people.Credential) error { return x.after(x.Tx.SaveCredential(c)) }
 func (x faultyTx) EndFamily(id string) error                { return x.after(x.Tx.EndFamily(id)) }
 func (x faultyTx) EndFamilies(person string) error          { return x.after(x.Tx.EndFamilies(person)) }
+func (x faultyTx) EndTools(client string) error             { return x.after(x.Tx.EndTools(client)) }
 func (x faultyTx) Forget(now time.Time) error               { return x.after(x.Tx.Forget(now)) }

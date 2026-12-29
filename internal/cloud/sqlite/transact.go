@@ -114,7 +114,7 @@ func (s *Store) OnLoss(fn func(people.Loss)) {
 }
 
 func (s *Store) tell(l people.Loss) {
-	if !l.Everyone && len(l.People) == 0 {
+	if !l.Everyone && len(l.People) == 0 && len(l.Families) == 0 {
 		return
 	}
 	s.telling.Lock()

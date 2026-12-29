@@ -122,7 +122,7 @@ func (s *Service) exchange(ctx context.Context, challenge, token, computer strin
 	}
 	var out Tokens
 	err = s.enter(ctx, e, computer, func(tx Tx, f Family, now time.Time) (err error) {
-		out, err = give(tx, f, now)
+		out, err = give(tx, f, now, forComputer)
 		return err
 	})
 	if err != nil {
@@ -328,24 +328,35 @@ func save(tx Tx, f Family, now time.Time) error {
 	return tx.SaveFamily(f)
 }
 
+// pair is the two kinds of tokens that a computer or a tool gets.
+type pair struct {
+	access, renewal             Kind
+	accessPrefix, renewalPrefix string
+}
+
+var (
+	forComputer = pair{Access, Renewal, accessPrefix, renewalPrefix}
+	forTool     = pair{MCPAccess, MCPRenewal, mcpAccessPrefix, mcpRenewalPrefix}
+)
+
 // give saves the family and makes a new pair of tokens for it.
-func give(tx Tx, f Family, now time.Time) (Tokens, error) {
+func give(tx Tx, f Family, now time.Time, of pair) (Tokens, error) {
 	if err := save(tx, f, now); err != nil {
 		return Tokens{}, err
 	}
-	out := Tokens{Access: newSecret(accessPrefix), Renewal: newSecret(renewalPrefix), Given: now, AccessExpires: now.Add(accessLife), Mark: f.Mark}
+	out := Tokens{Access: newSecret(of.accessPrefix), Renewal: newSecret(of.renewalPrefix), Given: now, AccessExpires: now.Add(accessLife), Mark: f.Mark}
 	if out.AccessExpires.After(f.Mark) {
 		out.AccessExpires = f.Mark
 	}
-	if err := tx.SaveCredential(Credential{Digest: digest(out.Access), Family: f.ID, Kind: Access, Expires: out.AccessExpires}); err != nil {
+	if err := tx.SaveCredential(Credential{Digest: digest(out.Access), Family: f.ID, Kind: of.access, Expires: out.AccessExpires}); err != nil {
 		return Tokens{}, err
 	}
-	return out, tx.SaveCredential(Credential{Digest: digest(out.Renewal), Family: f.ID, Kind: Renewal, Expires: f.Mark})
+	return out, tx.SaveCredential(Credential{Digest: digest(out.Renewal), Family: f.ID, Kind: of.renewal, Expires: f.Mark})
 }
 
 // Renew takes a renewal token for a new pair. The mark stays.
 func (s *Service) Renew(ctx context.Context, renewal string) (Tokens, error) {
-	return s.rotate(ctx, renewal, func(Tx, *held, time.Time) error { return nil })
+	return s.rotate(ctx, renewal, Renewal, func(Tx, *held, time.Time) error { return nil })
 }
 
 // Extend takes a renewal token and a new token of the provider for a new pair and a new
@@ -355,7 +366,7 @@ func (s *Service) Extend(ctx context.Context, renewal, token string) (Tokens, er
 	if err != nil {
 		return Tokens{}, ofProof(err)
 	}
-	return s.rotate(ctx, renewal, func(tx Tx, h *held, now time.Time) error {
+	return s.rotate(ctx, renewal, Renewal, func(tx Tx, h *held, now time.Time) error {
 		f := &h.family
 		switch {
 		case proof.Identity != h.person.Identity, proof.Client != f.Client:
@@ -370,8 +381,9 @@ func (s *Service) Extend(ctx context.Context, renewal, token string) (Tokens, er
 	})
 }
 
-// rotate uses a renewal token up. The change can move the mark of its family, or refuse.
-func (s *Service) rotate(ctx context.Context, renewal string, change func(Tx, *held, time.Time) error) (Tokens, error) {
+// rotate uses a token for one use up, which is of this kind, for a new pair. The change can
+// move the mark of its family, or refuse.
+func (s *Service) rotate(ctx context.Context, secret string, kind Kind, change func(Tx, *held, time.Time) error) (Tokens, error) {
 	if !s.unended.enter() {
 		return Tokens{}, ErrUnavailable
 	}
@@ -383,7 +395,7 @@ func (s *Service) rotate(ctx context.Context, renewal string, change func(Tx, *h
 		if err != nil {
 			return err
 		}
-		h, err := s.lookUp(tx, renewal, Renewal, now)
+		h, err := s.lookUp(tx, secret, kind, now)
 		if err != nil {
 			return err
 		}
@@ -400,7 +412,11 @@ func (s *Service) rotate(ctx context.Context, renewal string, change func(Tx, *h
 		if err := tx.SaveCredential(h.credential); err != nil {
 			return err
 		}
-		out, err = give(tx, h.family, now)
+		of := forComputer
+		if kind != Renewal {
+			of = forTool
+		}
+		out, err = give(tx, h.family, now, of)
 		return err
 	})
 	if stolen.ID != "" {
@@ -427,7 +443,7 @@ type held struct {
 	person     Person
 }
 
-// lookUp finds a token that counts now. Whether a renewal token was used before is for
+// lookUp finds a token that counts now. Whether one for one use was used before is for
 // the caller.
 func (s *Service) lookUp(v View, token string, kind Kind, now time.Time) (held, error) {
 	c, ok, err := v.Credential(digest(token))
@@ -489,12 +505,12 @@ func (s *Service) standing(v View, id string, now time.Time) (Family, Person, er
 // Authenticate says who an access token belongs to. Nothing is remembered between two
 // requests.
 func (s *Service) Authenticate(ctx context.Context, access string) (Subject, error) {
-	return s.authenticate(ctx, access, Access)
+	return s.authenticate(ctx, access, Access, "")
 }
 
-// authenticate takes a secret of this one kind. The kind in the store says whether it is
-// about a browser.
-func (s *Service) authenticate(ctx context.Context, secret string, kind Kind) (Subject, error) {
+// authenticate takes a secret of this one kind, for this resource. It is "" for all but a
+// tool. What the subject says of it comes from the store.
+func (s *Service) authenticate(ctx context.Context, secret string, kind Kind, resource string) (Subject, error) {
 	var out Subject
 	err := s.o.Store.Read(ctx, func(_ context.Context, v View) error {
 		now, err := s.clock.now()
@@ -502,8 +518,11 @@ func (s *Service) authenticate(ctx context.Context, secret string, kind Kind) (S
 			return err
 		}
 		h, err := s.lookUp(v, secret, kind, now)
+		if err == nil && h.family.Resource != resource {
+			err = refuse(OtherTool)
+		}
 		if err == nil {
-			out = Subject{person: h.person.ID, family: h.family.ID, computer: h.family.Computer, generation: h.person.Generation, epoch: h.family.Epoch, until: h.family.Mark, browser: h.credential.Kind == Browser}
+			out = Subject{person: h.person.ID, family: h.family.ID, computer: h.family.Computer, generation: h.person.Generation, epoch: h.family.Epoch, until: h.family.Mark, kind: h.credential.Kind}
 		}
 		return err
 	})
@@ -635,8 +654,9 @@ type Session struct {
 	SignedIn time.Time
 	Ends     time.Time
 	Now      time.Time
-	// Browser says that it is a session in a browser, which may do less.
-	Browser bool
+	// Kind is that of the token of the request: Access, Browser or MCPAccess. A browser and
+	// an AI tool may do less.
+	Kind Kind
 }
 
 // Session confirms a subject and says what is known of their sign-in. Somebody who only
@@ -656,7 +676,7 @@ func (s *Service) Session(v View, who Subject) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
-	out := Session{Person: p, SignedIn: f.Issued, Ends: f.Mark, Now: now, Browser: who.browser}
+	out := Session{Person: p, SignedIn: f.Issued, Ends: f.Mark, Now: now, Kind: who.kind}
 	if !out.SignedIn.After(p.Ended) {
 		out.SignedIn = p.Ended.Add(time.Millisecond)
 	}

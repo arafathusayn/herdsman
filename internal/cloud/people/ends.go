@@ -39,8 +39,10 @@ func (s *Service) cutFamily(id string) {
 	s.open.cut(refuse(AccessEnded), func(who Subject) bool { return who.family == id })
 }
 
-// cutReaders ends the open answers of those who lost a right, and not their sign-ins.
+// cutReaders ends the open answers of those who lost a right, and not their sign-ins. Those of
+// a sign-in that is gone end too.
 func (s *Service) cutReaders(l Loss) {
+	s.open.cut(refuse(AccessEnded), func(who Subject) bool { return who.family != "" && slices.Contains(l.Families, who.family) })
 	s.open.cut(ErrRightsLost, func(who Subject) bool { return l.Everyone || slices.Contains(l.People, who.person) })
 }
 
