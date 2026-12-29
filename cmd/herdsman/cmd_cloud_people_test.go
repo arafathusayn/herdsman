@@ -163,10 +163,10 @@ func TestCloudPeopleAreListed(t *testing.T) {
 func TestCloudPeopleOrders(t *testing.T) {
 	k := newPeopleDesk(t)
 	for _, c := range []struct{ verb, did, says string }{
-		{"end-access", "EndAccess", "the end of every sign-in of Bob@example.org (" + bobID + ").\n"},
-		{"make-admin", "GrantPlatformAdmin", " was made an admin of the Cloud.\n"},
-		{"dismiss-admin", "RevokePlatformAdmin", " was dismissed as an admin of the Cloud.\n"},
-		{"remove", "RemovePerson", "the removal of Bob@example.org ("},
+		{"end-access", "EndAccess", "the order to end every sign-in of Bob@example.org (" + bobID + ").\n"},
+		{"make-admin", "GrantPlatformAdmin", "the order to grant the Cloud admin role to Bob@example.org ("},
+		{"dismiss-admin", "RevokePlatformAdmin", "the order to revoke the Cloud admin role of Bob@example.org ("},
+		{"remove", "RemovePerson", "the order to remove Bob@example.org ("},
 		{"take-back", "TakeBackPerson", " may sign in again. What was purged does not come back.\n"},
 	} {
 		k.do(0, []string{c.says, notSafeYet}, c.verb, "bob@EXAMPLE.org")
@@ -232,7 +232,7 @@ func TestCloudPeopleAsksBeforeWhatCannotBeUndone(t *testing.T) {
 	}
 	k.did()
 	k.types = "yes"
-	k.do(0, []string{"The Cloud recorded the purge of old@example.org (person-old): of their usage"}, "purge", "person-old")
+	k.do(0, []string{"The Cloud recorded the order to purge old@example.org (person-old): their usage"}, "purge", "person-old")
 	if text := k.asked.String(); !strings.Contains(text, "old@example.org (person-old) at "+k.cloud.Address) || !strings.Contains(text, "Nobody can bring them back") {
 		t.Errorf("asked %q", text)
 	}
@@ -446,21 +446,26 @@ func TestAPageOfAProxyIsNoRefusal(t *testing.T) {
 // has and this table has not fails.
 func TestWhatIsSaidAfterAnOrder(t *testing.T) {
 	const bob, api = "Bob@example.org (" + bobID + ")", "the project The API (project-1)"
-	says := map[string]string{
-		"people end-access":     "the end of every sign-in of " + bob + ".",
-		"people remove":         "the removal of " + bob + ".",
-		"people take-back":      "that " + bob + " may sign in again. What was purged does not come back.",
-		"people purge":          "the purge of old@example.org (person-old): of their usage, keys, email and texts.",
-		"people make-admin":     "that " + bob + " was made an admin of the Cloud.",
-		"people dismiss-admin":  "that " + bob + " was dismissed as an admin of the Cloud.",
-		"projects create":       "the new project New (project-new3). Add people with: herdsman cloud members add <email|id> --project id:project-new3",
-		"projects rename":       "a new name for the project Web's (project-2). The name that came back: Site",
-		"members add":           "that " + bob + " was put into " + api + ", as a member.",
-		"members remove":        "that old@example.org (person-old) was taken out of " + api + ".",
-		"members make-admin":    "that old@example.org (person-old) was made an admin of " + api + ".",
-		"members dismiss-admin": "that ann@example.org (" + annID + ") was dismissed as an admin of " + api + ".",
-		"repositories add":      "that the repository h.example/r (repository-h.example-r) was linked to " + api + ".",
-		"repositories remove":   "that the repository git.example.org/team/api (repository-api) was taken out of " + api + ".",
+	// anyway says that the server takes the order also when there is nothing to change, and then
+	// a receipt proves no more than the order. The tests with the real commands try each one.
+	says := map[string]struct {
+		text   string
+		anyway bool
+	}{
+		"people end-access":     {"the order to end every sign-in of " + bob + ".", true},                                                                        // without a sign-in
+		"people remove":         {"the order to remove " + bob + ".", true},                                                                                      // removed before
+		"people take-back":      {"that " + bob + " may sign in again. What was purged does not come back.", false},                                              // ErrNotRemoved
+		"people purge":          {"the order to purge old@example.org (person-old): their usage, keys, email and texts.", true},                                  // purged before
+		"people make-admin":     {"the order to grant the Cloud admin role to " + bob + ".", true},                                                               // an admin before
+		"people dismiss-admin":  {"the order to revoke the Cloud admin role of " + bob + ".", true},                                                              // never an admin
+		"projects create":       {"the new project New (project-new3). Add people with: herdsman cloud members add <email|id> --project id:project-new3", false}, // always a new one
+		"projects rename":       {"the order to rename the project Web's (project-2). The name that came back: Site", true},                                      // the same name
+		"members add":           {"that " + bob + " was put into " + api + ", as a member.", false},                                                              // ErrExists
+		"members remove":        {"that old@example.org (person-old) was taken out of " + api + ".", false},                                                      // ErrDenied
+		"members make-admin":    {"that old@example.org (person-old) was made an admin of " + api + ".", false},                                                  // ErrExists
+		"members dismiss-admin": {"that ann@example.org (" + annID + ") was dismissed as an admin of " + api + ".", false},                                       // ErrDenied
+		"repositories add":      {"that the repository h.example/r (repository-h.example-r) was linked to " + api + ".", false},                                  // ErrExists
+		"repositories remove":   {"that the repository git.example.org/team/api (repository-api) was taken out of " + api + ".", false},                          // ErrDenied
 	}
 	words := map[string][]string{
 		"people purge": {"person-old", "--yes"}, "projects create": {"New"}, "projects rename": {"Web's", "Site"}, "members add": {bobID}, "members dismiss-admin": {annID},
@@ -470,10 +475,13 @@ func TestWhatIsSaidAfterAnOrder(t *testing.T) {
 		t.Errorf("the warning beside it is another one, and may not say how it is now: %s", notSafeYet)
 	}
 	for _, order := range ordersInTheHelp() {
-		text := says[order]
+		text := says[order].text
 		if text == "" {
 			t.Errorf("no text for %s", order)
 			continue
+		}
+		if strings.HasPrefix(text, "the order to ") != says[order].anyway {
+			t.Errorf("%s says %q, and the server takes it with nothing to change: %t", order, text, says[order].anyway)
 		}
 		thing, verb, _ := strings.Cut(order, " ")
 		args := append([]string{verb}, words[order]...)

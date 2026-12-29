@@ -99,7 +99,7 @@ The SDK never sends your program's environment. `Up` and `Resume` have no field 
 
 ## Compatibility
 
-A released contract only grows; see [ADR 0003](adr/0003-public-interfaces-only-ever-grow.md). `sdk/version` holds the contract version. The daemon reports it as `version.contract` in its answers, and `spec cli` as `contract`; the Go module and the TypeScript package carry the same one. It is information: neither side refuses another version. The previews before 1.0.0 report `0.0.0-dev`. The exceptions are listed under [experimental surfaces](experimental.md), and so is what is internal.
+A released contract only grows; see [ADR 0003](adr/0003-public-interfaces-only-ever-grow.md). `sdk/version` holds the contract version. The daemon reports it as `version.contract` in its answers, and `spec cli` as `contract`; the Go module and the TypeScript package carry the same one. It is information: neither side refuses another version. The previews before 1.0.0 report `0.0.0-dev`. In Go, name the fields in a struct literal: a released struct can gain fields, and `rpc.Error{code, "text", nil}` does not compile any more, because `rpc.Error` has. `rpc.Errorf` makes one too. The exceptions are listed under [experimental surfaces](experimental.md), and so is what is internal.
 
 ## Mutation previews
 

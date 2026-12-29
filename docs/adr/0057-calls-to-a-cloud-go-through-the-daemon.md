@@ -24,7 +24,7 @@ The daemon alone has the session of a person at a Cloud, and no other program ge
 
 **An order is given again by whoever began it.** The Cloud knows an operation id only together with a person and a computer, so for another person the same line would be a new order. The printed line has a second part, which the daemon makes from the Cloud's address, the person's id and the random id of the computer. The command compares it before it sends anything. An id that a script made up itself has no such part and is not compared: it is for the person, the computer and the Cloud of now. The JSON has the whole value too, so a script can be as safe as a person.
 
-**A success is what the Cloud recorded.** Every success can be the answer to an earlier try, also when the client alone tried again, and somebody can have changed it since. So the text for each order says what the Cloud wrote down, and none says how it is now.
+**A success is what the Cloud recorded.** Every success can be the answer to an earlier try, also when the client alone tried again, and somebody can have changed it since. So the text for each order says what the Cloud wrote down, and none says how it is now. The Cloud also takes some orders that have nothing to change, such as the dismissal of somebody who is no admin. For these the text names the order alone, and claims no change.
 
 **An id is what the Cloud says it is, and a name can be the same.** When a word fits the name of one project and the id of another, the command refuses. `id:<id>` means the id alone, and the printed lines use it. An id has a fixed form, which the client checks in every answer, and what is neither an address nor an id leaves no command.
 

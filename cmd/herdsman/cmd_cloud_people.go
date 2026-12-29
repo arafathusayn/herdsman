@@ -65,7 +65,8 @@ exit codes:
 // personOrder is one change that an admin makes about a person.
 type personOrder struct {
 	send func(ctx context.Context, people cloudv1beta1.PeopleService, operation, person string) (*cloudv1beta1.Change, error)
-	// recorded says what the Cloud has written down about somebody. See the function.
+	// recorded says what the Cloud has written down about somebody. See the function. It is
+	// "the order to" where the Cloud also takes an order that has nothing to change.
 	recorded string
 	// forGood is what a person has to know before what cannot be undone, or empty.
 	forGood string
@@ -79,14 +80,14 @@ var personOrders = map[string]personOrder{
 			res, err := people.EndAccess(ctx, &cloudv1beta1.EndAccessRequest{OperationId: operation, PersonId: person})
 			return res.GetChange(), err
 		},
-		recorded: "the end of every sign-in of %s.",
+		recorded: "the order to end every sign-in of %s.",
 	},
 	"remove": {
 		send: func(ctx context.Context, people cloudv1beta1.PeopleService, operation, person string) (*cloudv1beta1.Change, error) {
 			res, err := people.RemovePerson(ctx, &cloudv1beta1.RemovePersonRequest{OperationId: operation, PersonId: person})
 			return res.GetChange(), err
 		},
-		recorded: "the removal of %s.",
+		recorded: "the order to remove %s.",
 		ofSelf:   "This is you. You are signed out and cannot sign in again until another admin takes you back.",
 	},
 	"take-back": {
@@ -101,7 +102,7 @@ var personOrders = map[string]personOrder{
 			res, err := people.PurgePerson(ctx, &cloudv1beta1.PurgePersonRequest{OperationId: operation, PersonId: person})
 			return res.GetChange(), err
 		},
-		recorded: "the purge of %s: of their usage, keys, email and texts.",
+		recorded: "the order to purge %s: their usage, keys, email and texts.",
 		forGood:  "This deletes their usage, their keys, their email and their texts. Nobody can bring them back.",
 	},
 	"make-admin": {
@@ -109,14 +110,14 @@ var personOrders = map[string]personOrder{
 			res, err := people.GrantPlatformAdmin(ctx, &cloudv1beta1.GrantPlatformAdminRequest{OperationId: operation, PersonId: person})
 			return res.GetChange(), err
 		},
-		recorded: "that %s was made an admin of the Cloud.",
+		recorded: "the order to grant the Cloud admin role to %s.",
 	},
 	"dismiss-admin": {
 		send: func(ctx context.Context, people cloudv1beta1.PeopleService, operation, person string) (*cloudv1beta1.Change, error) {
 			res, err := people.RevokePlatformAdmin(ctx, &cloudv1beta1.RevokePlatformAdminRequest{OperationId: operation, PersonId: person})
 			return res.GetChange(), err
 		},
-		recorded: "that %s was dismissed as an admin of the Cloud.",
+		recorded: "the order to revoke the Cloud admin role of %s.",
 		ofSelf:   "This is you. Only another admin can make you one again.",
 	},
 }
