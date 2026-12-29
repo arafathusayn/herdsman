@@ -3,6 +3,8 @@ package cloudlink
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
@@ -553,7 +555,7 @@ func (l *Link) join(ctx context.Context, a *attempt) (Who, error) {
 	if err := l.safe(over); err != nil {
 		return Who{}, err
 	}
-	return Who{State: SignedIn, Address: address, Email: who.email, Ends: session.Ends}, nil
+	return known(lg, note, session, who), nil
 }
 
 // move takes leave of another Cloud, where nobody is signed in any more.
@@ -597,10 +599,28 @@ type Who struct {
 	State   State
 	Address string
 	Email   string // as the provider vouched for it
-	Ends    time.Time
+	// PersonID is the Cloud's id of the person. It stays when their email changes.
+	PersonID string
+	// Orders stands for the Cloud, the person and this computer together, because an
+	// operation_id belongs to these. Another sign-in of the same person has the same, and
+	// nobody can tell any of the three from it.
+	Orders string
+	// SignIn is the name for Ask. Another sign-in has another one.
+	SignIn string
+	Ends   time.Time
 	// Doubt is why the Cloud could not be asked, or nil. The rest is then what is known
 	// here.
 	Doubt error
+}
+
+// known is what this computer knows about a sign-in that counts.
+func known(lg *login, note Note, session cloud.Session, who account) Who {
+	got := Who{State: SignedIn, Address: note.Address, Email: who.email, PersonID: session.PersonID, Ends: session.Ends, SignIn: nameOf(lg)}
+	if session.PersonID != "" && note.Computer != "" {
+		sum := sha256.Sum256([]byte("whose orders these are\n" + note.Address + "\n" + session.PersonID + "\n" + note.Computer))
+		got.Orders = hex.EncodeToString(sum[:8])
+	}
+	return got
 }
 
 // WhoAmI asks the Cloud who is signed in. Without a sign-in it asks nobody.
@@ -615,7 +635,7 @@ func (l *Link) WhoAmI(ctx context.Context) (Who, error) {
 		if lg == nil {
 			return Who{Address: note.Address, Doubt: errors.New("the sign-out is not finished; herdsman tries it again")}, nil
 		}
-		got, err := l.ask(ctx, lg, note.Address)
+		got, err := l.ask(ctx, lg, note)
 		// An answer about a sign-in that does not count any more is none.
 		if l.counts(lg) {
 			return got, err
@@ -623,20 +643,21 @@ func (l *Link) WhoAmI(ctx context.Context) (Who, error) {
 	}
 }
 
-func (l *Link) ask(ctx context.Context, lg *login, address string) (Who, error) {
+func (l *Link) ask(ctx context.Context, lg *login, note Note) (Who, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(lg.ctx, cancel)()
 	asked := l.now()
 	res, err := lg.client.WhoAmI(ctx)
 	session, who, _ := lg.slot.peek()
-	got := Who{State: SignedIn, Address: address, Email: who.email, Ends: session.Ends}
+	got := known(lg, note, session, who)
 	switch {
 	case err == nil:
 		got.Ends = asked.Add(time.Duration(res.GetSessionEndsAtMs()-res.GetServerTimeMs()) * time.Millisecond)
 		return got, nil
 	case cloud.CodeOf(err) == cloud.NotSignedIn, !l.lives(session):
-		return Who{State: Ended, Address: address, Email: who.email}, nil
+		got.State, got.Ends = Ended, time.Time{}
+		return got, nil
 	}
 	got.Doubt = said(err)
 	return got, nil

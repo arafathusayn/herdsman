@@ -16,7 +16,14 @@ import (
 // One Cloud is for calls that belong together, such as those of one command. They are all
 // for the sign-in that the first answer was for: when another one counts later, the daemon
 // refuses the rest and nothing goes out. So read something before the first change, and
-// dial again for what comes next.
+// dial again for what comes next. Of Link this is true for WhoAmI alone, which also counts
+// as reading something.
+//
+// The error of a change says that nothing was done when the Cloud has given it a code, or
+// when it is a *rpc.NotRunningError or has the code rpc.FailedPrecondition,
+// rpc.PermissionDenied or rpc.Unimplemented. After any other error nobody knows, and the
+// same request with the same operation_id can go out again. That is also so after an
+// earlier try of the caller with such an error, whatever the later one says.
 type Cloud struct {
 	// Link is the sign-in itself.
 	Link daemonv1beta1.CloudLinkService
@@ -63,13 +70,22 @@ func (o *oneSignIn) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
+	got := res.Header.Get(daemonv1beta1.HeaderCloudSignIn)
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.name == "" {
-		o.name = res.Header.Get(daemonv1beta1.HeaderCloudSignIn)
+		o.name = got
+	}
+	if got != "" && got != o.name { // Two first calls at once can be for two sign-ins.
+		_ = res.Body.Close()
+		return nil, rpc.Errorf(rpc.FailedPrecondition, "another sign-in has taken the place of this one meanwhile, so its answer is not given")
 	}
 	return res, nil
 }
+
+// IsCloudID says whether a text has the form of the ids that a Cloud gives to people,
+// projects and repositories. No email address has it.
+func IsCloudID(text string) bool { return cloud.IsID(text) }
 
 // CloudRepository gives the one spelling of a repository's address that a Cloud takes, for
 // what Git has as the address of a remote. No name and no password of a URL is in it, so

@@ -1,7 +1,9 @@
 package cloudlinktest
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -31,6 +33,10 @@ type People struct {
 	// Safe is what a change says about itself.
 	Safe bool
 
+	// Bare answers each order with nothing, and does not do it.
+	Bare bool
+
+	by     string // whose call is served
 	orders map[string]string
 	// Done are the orders that did something, as "EndAccess person-x", and Heard all that came.
 	Done, Heard []string
@@ -53,10 +59,19 @@ func (p *People) signedIn(w http.ResponseWriter, req *http.Request, handler http
 	token := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	in := slices.ContainsFunc(p.sessions, func(s *session) bool { return s.access == token && !s.over && p.Now().Before(s.accessEnds) })
-	if !in {
+	in := slices.IndexFunc(p.sessions, func(s *session) bool { return s.access == token && !s.over && p.Now().Before(s.accessEnds) })
+	if in < 0 {
 		rpc.WriteError(w, cloud.Failure(cloud.NotSignedIn, "sign in again", nil))
 		return
+	}
+	p.by = p.sessions[in].subject + " at " + p.sessions[in].computer
+	if p.Bare {
+		body, _ := io.ReadAll(req.Body)
+		if strings.Contains(string(body), "op_") {
+			w.Header().Set("Content-Type", rpc.ContentTypeProto)
+			return // 200 with nothing in it, as from a proxy.
+		}
+		req.Body = io.NopCloser(bytes.NewReader(body))
 	}
 	handler.ServeHTTP(w, req)
 }
@@ -105,7 +120,8 @@ func (p *People) once(order, operation string, do func() error) (*cloudv1beta1.C
 	if p.Lost == 0 && p.Refusal != nil {
 		return nil, p.Refusal
 	}
-	if before, known := p.orders[operation]; known && before != order {
+	key := p.by + " " + operation // An operation belongs to a person on a computer.
+	if before, known := p.orders[key]; known && before != order {
 		return nil, cloud.Failure(cloud.OperationReused, "used", nil)
 	} else if !known {
 		if err := do(); err != nil {
@@ -114,7 +130,7 @@ func (p *People) once(order, operation string, do func() error) (*cloudv1beta1.C
 		if p.orders == nil {
 			p.orders = map[string]string{}
 		}
-		p.orders[operation] = order
+		p.orders[key] = order
 		p.Done = append(p.Done, order)
 	}
 	if p.Lost > 0 {
@@ -126,7 +142,7 @@ func (p *People) once(order, operation string, do func() error) (*cloudv1beta1.C
 
 func (p *People) end(person *cloudv1beta1.Person) {
 	for _, s := range p.sessions {
-		if "person-"+s.subject == person.GetId() {
+		if PersonID(s.subject) == person.GetId() {
 			s.over = true
 		}
 	}

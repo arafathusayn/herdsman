@@ -215,6 +215,13 @@ func (s cloudLinkRPC) WhoAmI(ctx context.Context, _ *daemonv1beta1.WhoAmIRequest
 	if err != nil {
 		return nil, cloudFailure(err)
 	}
+	h, _ := ctx.Value(signInKey{}).(signInHeaders)
+	if err := cloudlink.SameSignIn(h.in.Get(daemonv1beta1.HeaderCloudSignIn), who.SignIn); err != nil {
+		return nil, err
+	}
+	if who.SignIn != "" && h.out != nil {
+		h.out.Set(daemonv1beta1.HeaderCloudSignIn, who.SignIn)
+	}
 	return &daemonv1beta1.WhoAmIResponse{Link: wireCloudLink(who)}, nil
 }
 
@@ -241,7 +248,7 @@ var wireCloudStates = map[cloudlink.State]daemonv1beta1.CloudLinkState{
 }
 
 func wireCloudLink(who cloudlink.Who) *daemonv1beta1.CloudLink {
-	link := &daemonv1beta1.CloudLink{State: wireCloudStates[who.State], Address: who.Address, Email: who.Email}
+	link := &daemonv1beta1.CloudLink{State: wireCloudStates[who.State], Address: who.Address, Email: who.Email, PersonId: who.PersonID, OrdersOf: who.Orders}
 	if !who.Ends.IsZero() {
 		link.SessionEndsAtMs = who.Ends.UnixMilli()
 	}

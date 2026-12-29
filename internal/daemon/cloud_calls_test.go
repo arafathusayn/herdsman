@@ -51,6 +51,69 @@ func dialCloud(t *testing.T, h *cloudHarness, header http.Header) client.Cloud {
 	return at
 }
 
+// signIn signs somebody in at the test Cloud.
+func (h *cloudHarness) signIn(t *testing.T, who string) *daemonv1beta1.CloudLink {
+	t.Helper()
+	h.google.Be(who, "example.org")
+	began, err := h.link.BeginLogin(t.Context(), &daemonv1beta1.BeginLoginRequest{Address: h.cloud.Address})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.google.Agree(began.GetSignInAddress()); err != nil {
+		t.Fatal(err)
+	}
+	done, err := h.link.FinishLogin(t.Context(), &daemonv1beta1.FinishLoginRequest{Attempt: began.GetAttempt()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return done.GetLink()
+}
+
+// To ask who is signed in is a first call as any other: a change can follow it, and the same
+// caller hears nothing of whoever signs in later.
+func TestWhoAmIBelongsToTheSignInToo(t *testing.T) {
+	h := newCloudHarness(t)
+	people := &cloudlinktest.People{Cloud: h.cloud, Everybody: []*cloudv1beta1.Person{{Id: "person-x"}}}
+	server := httptest.NewServer(people)
+	t.Cleanup(server.Close)
+	h.cloud.Address = server.URL
+	order := &cloudv1beta1.EndAccessRequest{OperationId: "op_1", PersonId: "person-x"}
+
+	nobodys := dialCloud(t, h, nil)
+	if res, err := nobodys.Link.WhoAmI(t.Context(), &daemonv1beta1.WhoAmIRequest{}); err != nil || res.GetLink().GetPersonId() != "" || res.GetLink().GetOrdersOf() != "" {
+		t.Errorf("nobody is %v, %v", res, err)
+	}
+	link := h.signIn(t, "ann@example.org")
+	at := dialCloud(t, h, nil)
+	if _, err := at.People.EndAccess(t.Context(), order); codeOf(err) != rpc.FailedPrecondition {
+		t.Errorf("a change before anything was read: %v", err)
+	}
+	if _, err := at.People.EndAccess(t.Context(), order); codeOf(err) != rpc.FailedPrecondition {
+		t.Errorf("the refusal named the sign-in: %v", err)
+	}
+	res, err := at.Link.WhoAmI(t.Context(), &daemonv1beta1.WhoAmIRequest{})
+	if err != nil || res.GetLink().GetPersonId() != cloudlinktest.PersonID("ann@example.org") || res.GetLink().GetOrdersOf() == "" || res.GetLink().GetOrdersOf() != link.GetOrdersOf() || res.GetLink().GetPersonId() != link.GetPersonId() {
+		t.Fatalf("%v, %v", res, err)
+	}
+	if _, err := at.People.EndAccess(t.Context(), order); err != nil {
+		t.Error(err)
+	}
+	if _, err := h.link.Logout(t.Context(), &daemonv1beta1.LogoutRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, then := range []string{"", "bob@example.org"} {
+		if then != "" {
+			h.signIn(t, then)
+		}
+		if res, err := at.Link.WhoAmI(t.Context(), &daemonv1beta1.WhoAmIRequest{}); codeOf(err) != rpc.FailedPrecondition || res != nil {
+			t.Errorf("then %q: %v, %v", then, res, err)
+		}
+	}
+	if len(people.Heard) != 1 {
+		t.Errorf("the Cloud heard %q", people.Heard)
+	}
+}
+
 func TestTheDaemonPassesTheCallsForACloudOn(t *testing.T) {
 	h := newCloudHarness(t)
 	people := &cloudlinktest.People{Cloud: h.cloud, Everybody: []*cloudv1beta1.Person{{Id: "person-x"}}}

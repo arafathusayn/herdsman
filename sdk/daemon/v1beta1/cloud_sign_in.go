@@ -5,6 +5,8 @@ package daemonv1beta1
 // header. A caller whose calls belong together repeats the first one it got. When another
 // sign-in counts by then, the daemon refuses the call and sends nothing to the Cloud.
 //
+// CloudLinkService.WhoAmI takes and gives it too.
+//
 // A call that changes something is refused without it, so whoever wants a change has to
 // read something first.
 //

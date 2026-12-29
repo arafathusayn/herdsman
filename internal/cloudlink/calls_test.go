@@ -41,9 +41,9 @@ func TestNoWordsOfACloudComeOut(t *testing.T) {
 		err  error
 		want rpc.Code
 	}{
-		{unknown, rpc.Unknown},
+		{unknown, rpc.Unavailable},
 		{rpc.Errorf(rpc.Unimplemented, "PLANTED"), rpc.Unimplemented},
-		{rpc.Errorf(rpc.PermissionDenied, "PLANTED"), rpc.Unknown}, // A proxy, not the Cloud.
+		{rpc.Errorf(rpc.PermissionDenied, "PLANTED"), rpc.Unavailable}, // A proxy, not the Cloud.
 		{fmt.Errorf("PLANTED: %w", context.DeadlineExceeded), rpc.DeadlineExceeded},
 		{fmt.Errorf("PLANTED: %w", context.Canceled), rpc.Canceled},
 		{errors.New("PLANTED"), rpc.Unavailable},
@@ -135,7 +135,9 @@ func TestAnAnswerBelongsToTheSignInThatAsked(t *testing.T) {
 						}
 					}
 					// The call was stopped, and did not wait for the Cloud.
-					if a := <-answers; a.got || cloud.CodeOf(a.err) != cloud.NotSignedIn {
+					// Nobody knows whether the order was done, so it is not refused with a code.
+					want := map[string]cloud.Code{"ListPeople": cloud.NotSignedIn, "EndAccess": ""}[method]
+					if a := <-answers; a.got || a.err == nil || cloud.CodeOf(a.err) != want || want == "" && isRefusal(a.err) {
 						s.fatal("the answer is %t, %v", a.got, a.err)
 					}
 					if waited := time.Since(began); waited > time.Second {
@@ -197,7 +199,7 @@ func TestACallNamesItsSignIn(t *testing.T) {
 		if err != nil {
 			s.fatal("%v", err)
 		}
-		refused("an order without a name", "", order, anns)
+		refused("an order without a name", "", order, "") // Without the name for a second try.
 		refused("a wrong name", "x", read, "")
 		if as, err := ask(anns, order); err != nil || as != anns {
 			s.fatal("%q, %v", as, err)
@@ -216,6 +218,97 @@ func TestACallNamesItsSignIn(t *testing.T) {
 		refused("the same person anew", anns, order, "")
 		if as, err := ask("", read); err != nil || as == anns {
 			s.fatal("%q, %v", as, err)
+		}
+	})
+}
+
+// isRefusal says that an order was not done, by the rule of Ask.
+func isRefusal(err error) bool {
+	failure, ok := errors.AsType[*rpc.Error](err)
+	return cloud.CodeOf(err) != "" || ok && (failure.Code == rpc.FailedPrecondition || failure.Code == rpc.Unimplemented || failure.Code == rpc.PermissionDenied)
+}
+
+// An order that was not done is refused, and of any other end nobody says so.
+func TestTheEndOfAnOrderIsKnownOrNot(t *testing.T) {
+	arrived := func(err error) error { return errors.Join(cloud.ErrMayBeDone, err) }
+	for _, c := range []struct {
+		what    string
+		err     error
+		code    cloud.Code
+		refused bool
+	}{
+		{"a refusal", cloud.Failure(cloud.Denied, "PLANTED", nil), cloud.Denied, true},
+		{"a refusal that can pass", cloud.Failure(cloud.TooMany, "PLANTED", nil), cloud.TooMany, true},
+		{"nobody there", errors.New("PLANTED"), "", true},
+		{"an older Cloud", rpc.Errorf(rpc.Unimplemented, "PLANTED"), "", true},
+		{"a lost answer", arrived(errors.New("PLANTED")), "", false},
+		{"a lost answer and a refusal", arrived(cloud.Failure(cloud.Denied, "PLANTED", nil)), "", false},
+		{"a lost answer and no sign-in", arrived(cloud.Failure(cloud.NotSignedIn, "PLANTED", nil)), "", false},
+		{"a lost answer and too many", arrived(cloud.Failure(cloud.TooMany, "PLANTED", nil)), "", false},
+	} {
+		in(t, func(w *world) {
+			w.mustLogin(ann)
+			call := func(name string, req any) error {
+				_, _, err := Ask(w.Context(), w.Link, name, func(Services) int { return 0 }, func(int, context.Context, any) (any, error) { return nil, c.err }, req)
+				return err
+			}
+			name := w.who(SignedIn, ann).SignIn
+			err := call(name, &cloudv1beta1.EndAccessRequest{})
+			if cloud.CodeOf(err) != c.code || isRefusal(err) != c.refused || strings.Contains(err.Error(), "PLANTED") || !c.refused && strings.Contains(err.Error(), "nothing was") {
+				t.Errorf("%s: %v", c.what, err)
+			}
+			// Who only reads gets the code, because it is about what they asked.
+			if err := call(name, &cloudv1beta1.ListPeopleRequest{}); cloud.CodeOf(err) != cloud.CodeOf(c.err) {
+				t.Errorf("%s of a read: %v", c.what, err)
+			}
+		})
+	}
+}
+
+// When the keychain does not open, nothing was sent, and the error says so.
+func TestAnOrderThatCannotBeginIsRefused(t *testing.T) {
+	in(t, func(w *world) {
+		w.mustLogin(ann)
+		name := w.who(SignedIn, ann).SignIn
+		w.restart()
+		w.chain.read = errors.New("locked")
+		_, as, err := Ask(w.Context(), w.Link, name, func(Services) int { return 0 }, func(int, context.Context, any) (any, error) { t.Error("sent"); return nil, nil }, any(&cloudv1beta1.EndAccessRequest{}))
+		if as != "" || !isRefusal(err) || cloud.CodeOf(err) != "" {
+			t.Errorf("%q, %v", as, err)
+		}
+	})
+}
+
+// The id of the person and the owner of the orders stay when the same person signs in anew.
+// Another person has others, and the name of the sign-in is new each time.
+func TestWhoseOrdersTheseAre(t *testing.T) {
+	in(t, func(w *world) {
+		var before Who
+		for i, who := range []string{ann, ann, bob} {
+			w.mustLogin(who)
+			got := w.who(SignedIn, who)
+			if got.PersonID != cloudlinktest.PersonID(who) || got.Orders == "" || got.SignIn == "" {
+				t.Fatalf("%+v", got)
+			}
+			for _, inside := range []string{who, got.PersonID, w.paper.note.Computer, w.paper.note.Login} {
+				if strings.Contains(got.Orders+got.SignIn, inside) {
+					t.Errorf("it tells %q", inside)
+				}
+			}
+			if i > 0 && ((got.Orders == before.Orders) != (who == ann) || got.SignIn == before.SignIn) {
+				t.Errorf("%+v after %+v", got, before)
+			}
+			before = got
+			if _, err := w.Logout(w.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// The same person and Cloud on another computer.
+		w.paper.note = Note{}
+		w.restart()
+		w.mustLogin(bob)
+		if got := w.who(SignedIn, bob); got.Orders == before.Orders {
+			t.Errorf("%+v", got)
 		}
 	})
 }

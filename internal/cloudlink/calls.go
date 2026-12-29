@@ -31,42 +31,66 @@ type Services struct {
 // name, so nobody gives one without having seen as whom. as is the name for the next call,
 // or empty when the call was for nobody.
 //
-// An error has the code of the Cloud and none of its words. An error without a code of the
-// Cloud, and one that says that nobody is signed in, can come after the Cloud has done what
-// it was asked. rpc.FailedPrecondition without a code says that nothing went out.
+// An error has the code of the Cloud and none of its words. For an order this also tells
+// whether it was done. With a code of the Cloud it was not, and with rpc.FailedPrecondition,
+// rpc.Unimplemented or rpc.PermissionDenied and no code it was not either. After any other
+// error nobody knows, also when the Cloud refused a later try: see cloud.ErrMayBeDone.
 func Ask[Service, Req, Res any](ctx context.Context, l *Link, name string, of func(Services) Service, call func(Service, context.Context, Req) (Res, error), req Req) (res Res, as string, err error) {
 	var none Res
 	ctx, cancel := context.WithTimeout(ctx, callLimit)
 	defer cancel()
 	lg, _, err := l.signedIn(ctx)
 	if err != nil {
-		return none, "", err
+		return none, "", rpc.Errorf(rpc.FailedPrecondition, "%v; nothing was sent", said(err))
 	}
 	_, order := any(req).(interface{ GetOperationId() string })
 	switch {
-	case lg == nil && name != "":
-		return none, "", rpc.Errorf(rpc.FailedPrecondition, "the sign-in has ended meanwhile; nothing more was done")
+	case name != "":
+		if err := SameSignIn(name, nameOf(lg)); err != nil {
+			return none, "", err
+		}
 	case lg == nil:
 		return none, "", failed(cloud.NotSignedIn, words[cloud.NotSignedIn], nil)
-	case name != "" && name != nameOf(lg):
-		return none, "", rpc.Errorf(rpc.FailedPrecondition, "another sign-in has taken the place of this one meanwhile; nothing more was done")
-	case order && name == "":
-		return none, nameOf(lg), rpc.Errorf(rpc.FailedPrecondition, "a change has to name the sign-in that it is for; read something first")
+	case order:
+		return none, "", rpc.Errorf(rpc.FailedPrecondition, "a change has to name the sign-in that it is for; read something first")
 	}
 	defer context.AfterFunc(lg.ctx, cancel)()
 	res, err = call(of(Services{People: lg.client.People, Projects: lg.client.Projects}), ctx, req)
-	if !l.counts(lg) {
-		return none, "", failed(cloud.NotSignedIn, "the sign-in that this was asked with has ended", nil)
-	}
-	if err != nil {
+	const ended = "the sign-in that this was asked with has ended"
+	switch counts := l.counts(lg); {
+	case order && err != nil && !errors.Is(err, cloud.ErrMayBeDone) && cloud.CodeOf(err) == "" && !isUnimplemented(err):
+		return none, "", rpc.Errorf(rpc.FailedPrecondition, "%v; nothing was sent", said(err))
+	case order && !counts:
+		return none, "", rpc.Errorf(rpc.Unavailable, ended)
+	case !counts:
+		return none, "", failed(cloud.NotSignedIn, ended, nil)
+	case order && errors.Is(err, cloud.ErrMayBeDone):
+		// The code of a later refusal says nothing about the first try, so none goes out.
+		return none, nameOf(lg), rpc.Errorf(rpc.Unavailable, "%v", said(err))
+	case err != nil:
 		return none, nameOf(lg), inOurWords(err)
 	}
 	return res, nameOf(lg), nil
 }
 
-// nameOf is what others know a sign-in by. The id itself is a part of the name of an item
-// in the keychain, and stays here.
+// SameSignIn refuses when a caller knows the sign-in by one name and another one counts by
+// now, or none. An empty name is that of a first call.
+func SameSignIn(name, now string) error {
+	switch {
+	case name == "" || name == now:
+		return nil
+	case now == "":
+		return rpc.Errorf(rpc.FailedPrecondition, "the sign-in has ended meanwhile; nothing more was sent")
+	}
+	return rpc.Errorf(rpc.FailedPrecondition, "another sign-in has taken the place of this one meanwhile; nothing more was sent")
+}
+
+// nameOf is what others know a sign-in by, or empty for none. The id itself is a part of the
+// name of an item in the keychain, and stays here.
 func nameOf(lg *login) string {
+	if lg == nil {
+		return ""
+	}
 	sum := sha256.Sum256([]byte("the name of a sign-in " + lg.id))
 	return hex.EncodeToString(sum[:16])
 }
@@ -98,18 +122,20 @@ func inOurWords(err error) error {
 		}
 		return failed(code, text, hint)
 	}
-	var failure *rpc.Error
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		return rpc.Errorf(rpc.DeadlineExceeded, "the Cloud did not answer in time")
 	case errors.Is(err, context.Canceled):
 		return rpc.Errorf(rpc.Canceled, "the call was stopped")
-	case errors.As(err, &failure) && failure.Code == rpc.Unimplemented:
+	case isUnimplemented(err):
 		return rpc.Errorf(rpc.Unimplemented, "this Cloud cannot do that; its herdsman may be older")
-	case errors.As(err, &failure):
-		return rpc.Errorf(rpc.Unknown, "the answer was not one that this herdsman knows")
 	}
 	return rpc.Errorf(rpc.Unavailable, "%s", said(err))
+}
+
+func isUnimplemented(err error) bool {
+	failure, ok := errors.AsType[*rpc.Error](err)
+	return ok && failure.Code == rpc.Unimplemented && cloud.CodeOf(err) == ""
 }
 
 func failed(code cloud.Code, text string, hint *cloudv1beta1.Hint) error {

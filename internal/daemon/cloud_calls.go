@@ -67,6 +67,11 @@ func passOn[Service, Req, Res any, PReq interface {
 		}
 		return res, err
 	})
+	return withSignIn(p)
+}
+
+// withSignIn lets a call read and write the header with the name of the sign-in.
+func withSignIn(p rpc.Procedure) rpc.Procedure {
 	serve := p.Handler
 	p.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		serve.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), signInKey{}, signInHeaders{r.Header, w.Header()})))
