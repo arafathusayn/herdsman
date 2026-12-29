@@ -62,6 +62,7 @@ type peopleTx struct{ changeTx }
 type running struct {
 	tx              peopleTx
 	restricts, over bool
+	reads           bool // it only lets a decision read, and changes nothing by Joined
 	failed          error
 }
 
@@ -73,7 +74,7 @@ type joined struct{ s *Store }
 
 func (j joined) Change(ctx context.Context, restricts bool, fn func(change.Tx) error) error {
 	on, ok := ctx.Value(j.s).(*running)
-	if !ok || on.over {
+	if !ok || on.over || on.reads {
 		return ErrOutside
 	}
 	err := errors.New("a change that takes something away is part of one that adds")

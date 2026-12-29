@@ -286,7 +286,7 @@ func (w *World) Options() people.Options {
 		rights = w.Fixture.Rights
 	}
 	return people.Options{Address: w.Home, SignIn: w.Verifier, Usage: w.Verifier, Store: w.Fixture.Store, Changes: w.Fixture.Changes, Admins: w.Around, Waiting: w.Around, Rights: rights,
-		Clock: w.Clock, FirstAdminEmail: FirstEmail}
+		Time: people.StartTime(w.Clock), FirstAdminEmail: FirstEmail}
 }
 
 // Lose tells the Service that rights were lost.

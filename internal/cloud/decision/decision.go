@@ -38,6 +38,9 @@ type Store[V View] interface {
 // SignIns says whether a sign-in still counts. *people.Service does.
 type SignIns interface {
 	Session(v people.View, who people.Subject) (people.Session, error)
+	// Confirm does the same for somebody who has no session, but the token that their
+	// computer sends with usage reports.
+	Confirm(v people.View, who people.Subject) error
 }
 
 // Desk decides for the use cases of one view. It is safe for several requests at once.
@@ -105,16 +108,52 @@ func (d *Desk[V]) Change(ctx context.Context, who people.Subject, permit func(Re
 	return nil // The change has its own entry, in its own transaction.
 }
 
-// decide checks the sign-in, and runs fn with a guard that ends with the transaction.
+// Report decides about a write of somebody who brings no session, but the token that their
+// computer sends with usage reports. It is Change for them, with the one difference that
+// only a refusal gets into the audit: a report comes every few minutes from each computer,
+// and what it changed names its person already.
+func (d *Desk[V]) Report(ctx context.Context, who people.Subject, permit func(*access.Guard) error, do func(allowed func(context.Context) error) error) error {
+	var n notes
+	err := do(func(ctx context.Context) error {
+		return d.store.Joined(ctx, func(v V) error {
+			n = notes{} // The transaction can be run again.
+			if err := d.signIns.Confirm(v, who); err != nil {
+				return err
+			}
+			person, _, err := v.Person(who.Person())
+			if err != nil {
+				return err
+			}
+			// It counts, so it is newer than the last end of their access.
+			return d.within(v, access.Session{Person: who.Person(), SignedIn: person.Ended.UnixMilli() + 1, Channel: access.UsageToken}, &n, permit)
+		})
+	})
+	if err == nil || !errors.Is(err, ErrDenied) {
+		return err
+	}
+	if failed := d.store.Record(context.WithoutCancel(ctx), n.lines("not-done"), false, func(V) {}); failed != nil {
+		return failed
+	}
+	return err
+}
+
+// decide checks the sign-in, and runs fn with a guard.
 func (d *Desk[V]) decide(v V, who people.Subject, n *notes, fn func(Request[V]) error) error {
 	*n = notes{} // The transaction can be run again.
 	session, err := d.signIns.Session(v, who)
 	if err != nil {
 		return err
 	}
-	g := d.policy.Within(v, access.Session{Person: who.Person(), SignedIn: session.SignedIn.UnixMilli(), Channel: access.Command}, n.take)
+	return d.within(v, access.Session{Person: who.Person(), SignedIn: session.SignedIn.UnixMilli(), Channel: access.Command}, n, func(g *access.Guard) error {
+		return fn(Request[V]{Guard: g, View: v, Session: session, policy: d.policy, notes: n})
+	})
+}
+
+// within runs fn with a guard of the rights, which does not outlive it.
+func (d *Desk[V]) within(v V, session access.Session, n *notes, fn func(*access.Guard) error) error {
+	g := d.policy.Within(v, session, n.take)
 	defer g.End()
-	return fn(Request[V]{Guard: g, View: v, Session: session, policy: d.policy, notes: n})
+	return fn(g)
 }
 
 // recorded puts the decisions into the audit. When the sign-in has ended in the meantime,

@@ -1319,7 +1319,7 @@ func TestATimerWaitsAtLeastAMillisecond(t *testing.T) {
 	w, _ := world(t)
 	clock := &leastDelay{Clock: w.Clock, least: time.Hour}
 	o := w.Options()
-	o.Clock = clock
+	o.Time = people.StartTime(clock)
 	s, err := people.New(o)
 	w.OK(err)
 	proof := w.Proof("ann", "")
@@ -1543,7 +1543,7 @@ func TestNewWantsEverything(t *testing.T) {
 		case 5:
 			o.Waiting = nil
 		case 6:
-			o.Clock = nil
+			o.Time = people.Time{}
 		case 7:
 			o.Rights = nil
 		}

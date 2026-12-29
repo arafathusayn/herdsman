@@ -315,6 +315,9 @@ export interface ClockSample {
  *
  * An answer has only what the caller may see one by one. Nothing says that there is
  * more.
+ *
+ * Each page of a list is from one moment, with its totals. New data can come between two
+ * pages, so the pages together are no picture of one moment.
  */
 export const UsageService = {
   typeName: "herdsman.cloud.v1beta1.UsageService",

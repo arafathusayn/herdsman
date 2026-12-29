@@ -88,10 +88,12 @@ func (u *usageSite) Date(now time.Time) (at time.Time) {
 func TestTheUsageContract(t *testing.T) {
 	usagetest.Reports(t, func(t *testing.T) (usage.ReportStore, func() usage.ReportStore) {
 		u := newUsageSite(t)
+		u.s.step = 3 // So that a sum has several steps.
 		return u.s.Usage(), func() usage.ReportStore { u.reopen(); return u.s.Usage() }
 	})
 	usagetest.Projects(t, func(t *testing.T) (usagetest.Place, func() usagetest.Place) {
 		u := newUsageSite(t)
+		u.s.step = 3
 		return u, func() usagetest.Place { u.reopen(); return u }
 	})
 }
@@ -247,7 +249,7 @@ func TestKilledWorkIsWholeOrNothing(t *testing.T) {
 	}
 	p, err := startAt(u.s, "1", hours(14))
 	must(t, err)
-	got, err := p.Ask(t.Context(), "p", usage.Question{May: usage.Filter{All: true}, In: usage.Period{From: usagetest.Monday, To: hours(24)}})
+	got, err := usagetest.AskWork(t.Context(), p, "p", usage.Question{May: usage.Filter{All: true}, In: usage.Period{From: usagetest.Monday, To: hours(24)}})
 	if err != nil || len(got) != 1 || len(got[0].Tokens) != 1 || got[0].Tokens[0].Counts[usage.Total] != 12 {
 		t.Errorf("%+v, %v", got, err)
 	}
@@ -537,7 +539,7 @@ func TestNothingIsKeptBehindARollbackOfSQLite(t *testing.T) {
 		}
 	}
 	var kept usage.Entry
-	must(t, u.EachEntry(t.Context(), "", usage.Question{May: usage.Filter{All: true}, In: usage.Period{From: usagetest.Monday, To: hours(24)}}, func(e usage.Entry) { kept = e }))
+	must(t, u.EachEntry(t.Context(), "", usage.Question{May: usage.Filter{All: true}, In: usage.Period{From: usagetest.Monday, To: hours(24)}}, func(e usage.Entry) error { kept = e; return nil }))
 	grown, other := kept, kept
 	grown.Last, other.Session = grown.Last.Add(time.Hour), "other"
 	for on, op := range map[string]func() error{
@@ -615,7 +617,7 @@ func TestAPurgeTakesTheUsageOfOnePerson(t *testing.T) {
 func TestOnePersonInOneProjectHasItsOwnLookup(t *testing.T) {
 	q := usage.Question{Person: "ann", May: usage.Filter{Projects: map[string]time.Time{"p": {}, "q": {}}}}
 	all := parts("", q)
-	if len(all) != 2 || slices.ContainsFunc(all, func(p part) bool { return p.query != qEntriesByBoth }) {
+	if len(all) != 2 || slices.ContainsFunc(all, func(p part) bool { query, _ := p.query(q.In); return query != qEntriesByBoth }) {
 		t.Errorf("%+v", all)
 	}
 }
@@ -658,7 +660,7 @@ func BenchmarkAYearOfOnePersonInManyProjects(b *testing.B) {
 	}
 	for b.Loop() {
 		got := 0
-		if err := s.Usage().EachEntry(b.Context(), "", q, func(usage.Entry) { got++ }); err != nil || got != want {
+		if err := s.Usage().EachEntry(b.Context(), "", q, func(usage.Entry) error { got++; return nil }); err != nil || got != want {
 			b.Fatal(got, want, err)
 		}
 	}
@@ -698,10 +700,10 @@ func TestAnEndedQuestionReadsNoFurther(t *testing.T) {
 	q := usage.Question{May: usage.Filter{All: true}, In: usage.Period{From: usagetest.Monday, To: hours(24)}}
 	for name, ask := range map[string]func(context.Context, func()) error{
 		"entries": func(ctx context.Context, seen func()) error {
-			return u.EachEntry(ctx, "", q, func(usage.Entry) { seen() })
+			return u.EachEntry(ctx, "", q, func(usage.Entry) error { seen(); return nil })
 		},
 		"reports": func(ctx context.Context, seen func()) error {
-			return u.EachReport(ctx, q, func(usage.Kept) { seen() })
+			return u.EachReport(ctx, q, func(usage.Kept) error { seen(); return nil })
 		},
 	} {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -716,7 +718,8 @@ func TestAnEndedQuestionReadsNoFurther(t *testing.T) {
 func TestEveryQuestionAboutUsageHasAnIndex(t *testing.T) {
 	u := newUsageSite(t)
 	queries := map[string]string{
-		"qReportByID": qReportByID, "qReportsByDay": qReportsByDay, "qReportsOf": qReportsOf, "qNumberOfReport": qNumberOfReport,
+		"qReportByID": qReportByID, "qReportsByDay": qReportsByDay, "qReportsOf": qReportsOf, "qSeenAfter": qSeenAfter, "qSeenIn": qSeenIn,
+		"qSeenStep": qSeenStep, "qSeenStepOf": qSeenStepOf, "qTokens": qTokens, "qTokensOf": qTokensOf, "qNextMember": qNextMember, "qWorksIn": qWorksIn, "qProjectAfter": qProjectAfter, "qProjectAfterOf": qProjectAfterOf, "qWork": qWork, "qNumberOfReport": qNumberOfReport,
 		"qSaveReport": qSaveReport, "qForgetSeen": qForgetSeen, "qSaveSeen": qSaveSeen, "qEntryOf": qEntryOf,
 		"qEntriesByDay": qEntriesByDay, "qEntriesByPerson": qEntriesByPerson, "qEntriesByProject": qEntriesByProject, "qEntriesByBoth": qEntriesByBoth, "qSaveEntry": qSaveEntry,
 		"qRoomOf": qRoomOf, "qRooms": qRooms, "qMoreRoom": qMoreRoom, "qInterval": qInterval, "qLatest": qLatest, "qSetLatest": qSetLatest, "qClock": qClock, "qRun": qRun, "qEndRun": qEndRun, "qDropRun": qDropRun,
@@ -725,7 +728,7 @@ func TestEveryQuestionAboutUsageHasAnIndex(t *testing.T) {
 	source, err := os.ReadFile("usage.go")
 	must(t, err)
 	for _, m := range regexp.MustCompile(`(?m)^\t(q[A-Z]\w*) +=`).FindAllStringSubmatch(string(source), -1) {
-		if _, ok := queries[m[1]]; !ok && m[1] != "qReport" && m[1] != "qEntry" {
+		if _, ok := queries[m[1]]; !ok && m[1] != "qEntry" {
 			t.Errorf("%s is not checked", m[1])
 		}
 	}
@@ -737,6 +740,12 @@ func TestEveryQuestionAboutUsageHasAnIndex(t *testing.T) {
 	}
 	// What has to be in the plan of a question about many rows.
 	wants := map[string]string{
+		"qSeenAfter": "usage_seen_person (person>?)", "qSeenIn": "usage_seen_person (person=? AND at>? AND at<?)",
+		"qSeenStep": "usage_seen_at ((at,report)>(?,?) AND at<?)", "qSeenStepOf": "usage_seen_person (person=? AND (at,report)>(?,?) AND at<?)",
+		"qTokens": "usage_seen_at ((at,report)>(?,?) AND (at,report)<(?,?))", "qTokensOf": "usage_seen_person (person=? AND (at,report)>(?,?) AND (at,report)<(?,?))",
+		"qNextMember": "usage_entry_series (person=? AND project=? AND day>? AND day<?)", "qWorksIn": "usage_entry_series (person=? AND project=? AND day>? AND day<?)",
+		"qProjectAfter": "usage_entry_project (project>?)", "qProjectAfterOf": "usage_entry_series (person=? AND project>?)",
+		"qWork":         "usage_entry_project (project=? AND day=? AND rowid>?)",
 		"qReportsByDay": "usage_seen_at (at>? AND at<?)", "qReportsOf": "usage_seen_person (person=? AND at>? AND at<?)",
 		"qEntriesByDay": "usage_entry_day (day>? AND day<?)", "qEntriesByPerson": "usage_entry_person (person=? AND day>? AND day<?)",
 		"qEntriesByProject": "usage_entry_project (project=? AND day>? AND day<?)", "qEntriesByBoth": "usage_entry_series (person=? AND project=? AND day>? AND day<?)", "qForgetRuns": "clock_run_end (end_at",
@@ -761,6 +770,12 @@ func TestEveryQuestionAboutUsageHasAnIndex(t *testing.T) {
 			}
 			if name == "qRooms" && step == "SCAN usage_room" {
 				return nil // An admin sees everybody: one small row for each person.
+			}
+			if name == "qNextMember" && step == "SCAN who" || name == "qWork" && step == "SCAN (subquery-1)" {
+				return nil // one name at a time, and the rows of one step
+			}
+			if sum := name == "qTokens" || name == "qTokensOf" || name == "qWork"; sum && step == "USE TEMP B-TREE FOR GROUP BY" {
+				return nil // It sorts the rows of one step.
 			}
 			if strings.Contains(step, "SCAN") || strings.Contains(step, "TEMP B-TREE") || strings.Contains(step, "AUTOMATIC") {
 				t.Errorf("%s: %s", name, step)

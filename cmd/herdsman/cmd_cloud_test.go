@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,9 +22,17 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/cloud/adapter/googleid"
 	"github.com/arafathusayn/herdsman/internal/cloud/adapter/systemclock"
+	"github.com/arafathusayn/herdsman/internal/cloud/graph"
 	"github.com/arafathusayn/herdsman/internal/cloud/installation"
+	"github.com/arafathusayn/herdsman/internal/cloud/people"
+	"github.com/arafathusayn/herdsman/internal/cloud/people/peopletest"
 	"github.com/arafathusayn/herdsman/internal/cloud/server"
 	"github.com/arafathusayn/herdsman/internal/cloud/sqlite"
+	cloudusage "github.com/arafathusayn/herdsman/internal/cloud/usage"
+	"github.com/arafathusayn/herdsman/internal/sys"
+	"github.com/arafathusayn/herdsman/sdk/cloud"
+	cloudv1beta1 "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1"
+	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
 
 // Every route of the Cloud and its rule. This list is written by hand: a new route has to
@@ -42,7 +51,11 @@ func TestTheRoutesOfTheCloud(t *testing.T) {
 	}
 	defer store.Close()
 	log := slog.New(slog.DiscardHandler)
-	g, err := cloudGuard(t.Context(), settings, store, clock, googleid.NewKeys(nil, clock.Now), server.NewHealth(nil, log), log)
+	work, err := startUsage(t.Context(), store, people.StartTime(clock), clock.Elapsed(), sys.BootName, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := cloudGuard(t.Context(), settings, store, people.StartTime(clock), googleid.NewKeys(nil, clock.Now), work, server.NewHealth(nil, log), log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,9 +79,126 @@ func TestTheRoutesOfTheCloud(t *testing.T) {
 
 		call + "PeopleService/GrantPlatformAdmin":  "signed in: platform_admin.grant",
 		call + "PeopleService/RevokePlatformAdmin": "signed in: platform_admin.revoke",
+
+		"POST /v1/logs":                          "usage: usage.send",
+		call + "UsageService/ListPeopleUsage":    "signed in: usage.read, usage.total",
+		call + "UsageService/ListProjectUsage":   "signed in: usage.read, usage.total",
+		call + "UsageService/SendProjectRecords": "signed in: usage.send",
 	}
 	if got := g.Rules(); !maps.Equal(got, want) {
 		t.Errorf("the routes are %v, want %v", got, want)
+	}
+}
+
+// startedCloud is an installation whose computer has this clock and names its boots like that.
+func startedCloud(t *testing.T, folder string, clock people.Clock, boot func() (string, error)) (*sqlite.Store, *cloudusage.Projects) {
+	t.Helper()
+	now := people.StartTime(clock)
+	o := cloudStore(now)
+	o.ReceiptKey = bytes.Repeat([]byte{7}, 32)
+	if _, err := os.Stat(filepath.Join(folder, "db")); err != nil {
+		if _, err := sqlite.Init(t.Context(), folder, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store, err := sqlite.Open(t.Context(), folder, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	work, err := startUsage(t.Context(), store, now, clock.Elapsed(), boot, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store, work
+}
+
+// The clock of the machine is corrected by some seconds while the Cloud runs. A change of
+// rights after that has a date from the same time as the work, so work still counts.
+func TestACorrectedClockDoesNotStopTheRecords(t *testing.T) {
+	clock := new(peopletest.Clock)
+	clock.Correct(time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC).Sub(clock.Now()))
+	store, work := startedCloud(t, t.TempDir(), clock, sys.BootName)
+	defer store.Close()
+	clock.Correct(20 * time.Second)
+	clock.Add(time.Second)
+	if err := store.Write(t.Context(), func(tx sqlite.Tx) error { return tx.AddNode(graph.Node{ID: "project_a", Kind: "project"}) }); err != nil {
+		t.Fatal(err)
+	}
+	clock.Add(time.Second)
+	if _, err := work.Sample(t.Context()); err != nil {
+		t.Errorf("after a correction: %v", err)
+	}
+	clock.Correct(10 * time.Minute)
+	if _, err := work.Sample(t.Context()); !errors.Is(err, people.ErrClock) {
+		t.Errorf("after a jump: %v", err)
+	}
+}
+
+// Somebody corrects the clock while the Cloud starts, after its time began and before the
+// sign-ins are made, and then sets it right. All parts have one time, so people sign in.
+func TestACorrectionWhileTheCloudStarts(t *testing.T) {
+	folder, clock := installation.Folder(filepath.Join(t.TempDir(), "cloud")), new(peopletest.Clock)
+	clock.Correct(time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC).Sub(clock.Now()))
+	path, _ := receiptKey(t)
+	key, now, log := installation.Key{File: path}, people.StartTime(clock), slog.New(slog.DiscardHandler)
+	settings := installation.Settings{Address: "https://cloud.example.org", ClientID: "1-a.apps.googleusercontent.com", Domain: "example.org", FirstAdmin: "ada@example.org"}
+	if _, err := folder.Make(t.Context(), settings, key, cloudStore(now)); err != nil {
+		t.Fatal(err)
+	}
+	settings, store, err := folder.Open(t.Context(), key, cloudStore(now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	work, err := startUsage(t.Context(), store, now, clock.Elapsed(), sys.BootName, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.Correct(75 * time.Second)
+	g, err := cloudGuard(t.Context(), settings, store, now, googleid.NewKeys(nil, now.Now), work, server.NewHealth(nil, log), log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	site := httptest.NewServer(g)
+	defer site.Close()
+	begin := func() error {
+		_, err := cloudv1beta1.NewSessionServiceClient(&http.Client{Transport: &rpc.Transport{Base: http.DefaultTransport}}, site.URL).BeginSignIn(t.Context(), &cloudv1beta1.BeginSignInRequest{})
+		return err
+	}
+	if err := begin(); cloud.CodeOf(err) != cloud.Unavailable || now.Right() == nil {
+		t.Errorf("while the clock is wrong: %v", err)
+	}
+	clock.Correct(-75 * time.Second)
+	if err := begin(); err != nil || now.Right() != nil {
+		t.Errorf("after it was set right: %v", err)
+	}
+}
+
+// A container may not be allowed to ask for the name of the boot. The Cloud starts there
+// too, and never goes on with the run of the clock from before.
+func TestAComputerThatDoesNotNameItsBoots(t *testing.T) {
+	clock, folder := new(peopletest.Clock), t.TempDir()
+	clock.Correct(time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC).Sub(clock.Now()))
+	run := ""
+	for _, boot := range []func() (string, error){
+		sys.BootName,
+		func() (string, error) { return "", errors.New("not allowed") },
+		func() (string, error) { return "a name that is none", errors.New("not a name") },
+	} {
+		store, work := startedCloud(t, folder, clock, boot)
+		clock.Add(time.Second)
+		if err := store.Write(t.Context(), func(tx sqlite.Tx) error { return tx.AddNode(graph.Node{ID: "project_" + run, Kind: "project"}) }); err != nil {
+			t.Fatal(err)
+		}
+		clock.Add(time.Second)
+		sample, err := work.Sample(t.Context())
+		if err != nil || sample.Clock == "" || sample.Clock == run {
+			t.Errorf("the run is %q after %q, %v", sample.Clock, run, err)
+		}
+		run = sample.Clock
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -95,7 +225,7 @@ func TestAnInstallationWithoutAnOrganisation(t *testing.T) {
 	defer store.Close()
 	settings := installation.Settings{Address: "https://cloud.example.org", ClientID: "1-a.apps.googleusercontent.com", Domain: "example.org"}
 	log := slog.New(slog.DiscardHandler)
-	_, err = cloudGuard(t.Context(), settings, store, clock, googleid.NewKeys(nil, clock.Now), server.NewHealth(nil, log), log)
+	_, err = cloudGuard(t.Context(), settings, store, people.StartTime(clock), googleid.NewKeys(nil, clock.Now), nil, server.NewHealth(nil, log), log)
 	if err == nil || !strings.Contains(err.Error(), "make a new installation in another folder with herdsman cloud init") {
 		t.Error(err)
 	}

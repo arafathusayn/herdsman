@@ -23,6 +23,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/adapter/otlplogs"
 	"github.com/arafathusayn/herdsman/internal/cloud/usage"
 	"github.com/arafathusayn/herdsman/internal/cloud/usage/memory"
+	"github.com/arafathusayn/herdsman/internal/cloud/usage/usagetest"
 	local "github.com/arafathusayn/herdsman/internal/usage"
 	"github.com/arafathusayn/herdsman/internal/usage/report"
 	"github.com/arafathusayn/herdsman/internal/usage/report/collectorfile"
@@ -54,7 +55,7 @@ func keepFor(r *usage.Reports) otlplogs.Keep {
 
 func answer(t testing.TB, r *usage.Reports) string {
 	t.Helper()
-	got, err := r.Ask(ctx, usage.Question{May: usage.Filter{Owner: "ann"}, In: week})
+	got, err := usagetest.AskPeople(ctx, r, usage.Question{May: usage.Filter{Owner: "ann"}, In: week})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -377,7 +378,7 @@ func TestWhatTheSenderDoesAfterEachAnswer(t *testing.T) {
 			}
 			// What is good is there once, however often it came.
 			want := map[string]int64{none: 46, onlyB: 35}[c.end]
-			got, err := reports.Ask(ctx, usage.Question{May: usage.Filter{All: true}, In: week})
+			got, err := usagetest.AskPeople(ctx, reports, usage.Question{May: usage.Filter{All: true}, In: week})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -437,7 +438,7 @@ func TestTheSenderSplitsWhatIsTooLarge(t *testing.T) {
 			if got := q.look(); got != "waiting [], refused [huge]" || rest.long != time.Minute || slices.ContainsFunc(answers, func(n int) bool { return n != 200 && n != 413 }) {
 				t.Errorf("%s, rest %v, answers %v", got, rest.long, answers)
 			}
-			got, err := reports.Ask(ctx, usage.Question{May: usage.Filter{All: true}, In: week})
+			got, err := usagetest.AskPeople(ctx, reports, usage.Question{May: usage.Filter{All: true}, In: week})
 			if err != nil || len(got.Tokens) != 1 || got.Tokens[0].Counts[usage.Total] != 3 {
 				t.Errorf("%+v, %v", got, err)
 			}

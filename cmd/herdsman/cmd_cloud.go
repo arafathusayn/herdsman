@@ -18,14 +18,17 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/adapter/kinds"
 	"github.com/arafathusayn/herdsman/internal/cloud/adapter/peoplechange"
 	"github.com/arafathusayn/herdsman/internal/cloud/directory"
+	"github.com/arafathusayn/herdsman/internal/cloud/figures"
 	"github.com/arafathusayn/herdsman/internal/cloud/guard"
 	"github.com/arafathusayn/herdsman/internal/cloud/installation"
+	"github.com/arafathusayn/herdsman/internal/cloud/intake"
 	"github.com/arafathusayn/herdsman/internal/cloud/ontology"
 	"github.com/arafathusayn/herdsman/internal/cloud/origin"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
 	"github.com/arafathusayn/herdsman/internal/cloud/server"
 	"github.com/arafathusayn/herdsman/internal/cloud/sqlite"
 	"github.com/arafathusayn/herdsman/internal/cloud/surface/rpc"
+	cloudusage "github.com/arafathusayn/herdsman/internal/cloud/usage"
 	"github.com/arafathusayn/herdsman/internal/sys"
 )
 
@@ -38,9 +41,9 @@ const cloudHelp = `usage: herdsman cloud init --folder <folder> [options]
 
 Sets up and runs a server of Herdsman Cloud for one organisation. This is a
 beta: it can change between minor releases. People can sign in with Google, and
-an admin can see them, end their access and make them admins. So far there is no
-command for what an admin does, only the Go SDK. Nothing else in herdsman starts
-it or needs it.
+an admin can see them, end their access and make them admins. It takes usage
+reports. So far there is no command for what an admin does, only the Go SDK.
+Nothing else in herdsman starts it or needs it.
 
   init    makes an installation in an empty folder
   serve   runs the server until it is stopped
@@ -96,6 +99,11 @@ Runs the server of an installation (beta) until it gets SIGTERM or an
 interrupt. It checks the installation before it listens. /healthz says whether
 the process answers, and /readyz whether it can work. The log goes to stderr
 and holds no tokens, emails or addresses of people.
+
+A usage report can get a 401 in the first minute after herdsman cloud init,
+after a restore or after an end of access: the token of the computer has to be
+surely newer than that. Herdsman keeps the report and sends it again with a
+newer token, at the latest after about an hour.
 
   --folder <folder>
       folder of the installation
@@ -279,7 +287,7 @@ func completeCloud(s *installation.Settings, stdin io.Reader, stdout io.Writer, 
 	return nil
 }
 
-func cloudStore(clock people.Clock) sqlite.Options {
+func cloudStore(clock sqlite.Clock) sqlite.Options {
 	return sqlite.Options{
 		Kinds: kinds.Of(ontology.Builtin()), Actions: peoplechange.Actions(), Clock: clock,
 		Program: cloudVersion(), Wait: 30 * time.Second,
@@ -316,20 +324,24 @@ func serveCloud(ctx context.Context, folder installation.Folder, key installatio
 	if err != nil {
 		return err
 	}
-	rightTime := people.WatchClock(clock)
-	settings, store, err := folder.Open(ctx, key, cloudStore(clock))
+	now := people.StartTime(clock)
+	settings, store, err := folder.Open(ctx, key, cloudStore(now))
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, store.Close()) }()
 	health := server.NewHealth(func(ctx context.Context) error {
 		_, err := store.Status(ctx)
-		return errors.Join(rightTime(), err)
+		return errors.Join(now.Right(), err)
 	}, log)
 	if err := health.Check(ctx); err != nil {
 		return err
 	}
-	g, err := cloudGuard(ctx, settings, store, clock, googleid.NewKeys(keys, clock.Now), health, log)
+	work, err := startUsage(ctx, store, now, clock.Elapsed(), sys.BootName, log)
+	if err != nil {
+		return err
+	}
+	g, err := cloudGuard(ctx, settings, store, now, googleid.NewKeys(keys, now.Now), work, health, log)
 	if err != nil {
 		return err
 	}
@@ -340,8 +352,22 @@ func serveCloud(ctx context.Context, folder installation.Folder, key installatio
 	return server.Run(ctx, ln, g, health, log)
 }
 
+// startUsage gives the rules for work in projects. It decides whether the dates of the Cloud
+// go on as before, or whether its clock has moved while it was stopped. That comes before
+// anything gets a date. The time has to be that of the store. On a computer that does not
+// name its boots nobody can tell, so each start is a new beginning.
+func startUsage(ctx context.Context, store *sqlite.Store, now people.Time, elapsed time.Duration, bootName func() (string, error), log *slog.Logger) (*cloudusage.Projects, error) {
+	boot, err := bootName()
+	if err != nil {
+		log.Warn("the computer does not name its boots, so work that was dated before this start may have to be dated again", "error", kindOf(err))
+		boot = ""
+	}
+	return cloudusage.StartProjects(ctx, store.Usage(), func() (time.Time, error) { return now.Now(), now.Right() },
+		cloudusage.ClockReading{Boot: boot, Wall: now.Now(), Elapsed: elapsed})
+}
+
 // cloudGuard has every route of the Cloud, with the sign-ins and the rights that they need.
-func cloudGuard(ctx context.Context, settings installation.Settings, store *sqlite.Store, clock people.Clock, keys *googleid.Keys, health *server.Health, log *slog.Logger) (*guard.Guard, error) {
+func cloudGuard(ctx context.Context, settings installation.Settings, store *sqlite.Store, now people.Time, keys *googleid.Keys, work *cloudusage.Projects, health *server.Health, log *slog.Logger) (*guard.Guard, error) {
 	organisation, err := store.Organisation(ctx)
 	if errors.Is(err, sqlite.ErrOrganisation) {
 		return nil, fmt.Errorf("%w: an earlier build of this beta made the folder, and people cannot sign in with it; make a new installation in another folder with herdsman cloud init", err)
@@ -357,7 +383,7 @@ func cloudGuard(ctx context.Context, settings installation.Settings, store *sqli
 	if err != nil {
 		return nil, err
 	}
-	signIns, err := cloudSignIns(settings, store, changes, clock, keys)
+	signIns, err := cloudSignIns(settings, store, changes, now, keys)
 	if err != nil {
 		return nil, err
 	}
@@ -366,6 +392,13 @@ func cloudGuard(ctx context.Context, settings installation.Settings, store *sqli
 		return nil, err
 	}
 	answers, err := directory.New(ctx, rights, store.Directory(), signIns, admins)
+	if err != nil {
+		return nil, err
+	}
+	used, err := figures.New(ctx, figures.Options{
+		Policy: rights, Store: store.Figures(), SignIns: signIns, Measure: rpc.Measure(),
+		Rules: func() *cloudusage.Projects { return work },
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -378,10 +411,10 @@ func cloudGuard(ctx context.Context, settings installation.Settings, store *sqli
 			Installation: status.Installation, Address: settings.Address, Version: cloudVersion(),
 			Issuer: googleid.Issuer, ClientID: settings.ClientID, Domain: settings.Domain,
 		},
-		SignIns: signIns, People: answers, Full: sqlite.ErrFull,
+		SignIns: signIns, People: answers, Figures: used, Full: sqlite.ErrFull,
 		Trouble: func(err error) { log.Error("a call was not answered", "error", kindOf(err)) },
 	})
-	return guard.New(guard.Options{SignIns: signIns, Rights: rights, Log: log}, append(routes, health.Routes()...)...)
+	return guard.New(guard.Options{SignIns: signIns, Rights: rights, Log: log}, append(append(routes, intake.Route(used.Reports, log)), health.Routes()...)...)
 }
 
 // kindOf says what an error is made of. Its text can have parts of a request, so it is not
@@ -403,18 +436,18 @@ func kindOf(err error) string {
 	return kind
 }
 
-func cloudSignIns(settings installation.Settings, store *sqlite.Store, changes *peoplechange.Port, clock people.Clock, keys *googleid.Keys) (*people.Service, error) {
+func cloudSignIns(settings installation.Settings, store *sqlite.Store, changes *peoplechange.Port, now people.Time, keys *googleid.Keys) (*people.Service, error) {
 	address, err := origin.Parse(settings.Address)
 	if err != nil {
 		return nil, err
 	}
-	google, err := googleid.New(settings.ClientID, settings.Domain, keys, clock.Now)
+	google, err := googleid.New(settings.ClientID, settings.Domain, keys, now.Now)
 	if err != nil {
 		return nil, err
 	}
 	return people.New(people.Options{
 		Address: address, SignIn: google, Usage: google, Store: store.People(), Changes: changes, Admins: changes,
-		Waiting: nothingWaits{}, Rights: store, Clock: clock, FirstAdminEmail: settings.FirstAdmin,
+		Waiting: nothingWaits{}, Rights: store, Time: now, FirstAdminEmail: settings.FirstAdmin,
 	})
 }
 
