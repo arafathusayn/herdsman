@@ -630,21 +630,23 @@ func TestAMarkIsForOneProject(t *testing.T) {
 	}
 }
 
-// Whoever loses a right by one of these changes gets no answer that was made before it, and
-// the next one goes by what holds now. Others get theirs, and the admin hears of the change.
+// Whoever can lose a right by one of these changes gets no answer that was made before it, and
+// the next one goes by what holds now. That is everybody in the project: see ADR 0054. People
+// of another project get theirs, and the admin hears of the change.
 func TestALostProjectDropsTheAnswersOfBefore(t *testing.T) {
 	for name, c := range map[string]struct {
 		change func(*site, cloudv1beta1.ProjectService, string) error
 		loses  string
-		// keeps is somebody whose answer goes out all the same.
-		keeps string
-		rows  int // that the one who loses gets when they ask again
+		// near is somebody else in the project, who asks again and has what they had. keeps is
+		// somebody of another project, whose answer goes out all the same.
+		near, keeps string
+		rows        int // that the one who loses gets when they ask again
 	}{
-		"a member is taken out": {loses: "member", keeps: "target", change: func(s *site, admin cloudv1beta1.ProjectService, _ string) error {
+		"a member is taken out": {loses: "member", near: "target", keeps: "outsider", change: func(s *site, admin cloudv1beta1.ProjectService, _ string) error {
 			_, err := admin.RemoveMember(t.Context(), &cloudv1beta1.RemoveMemberRequest{OperationId: cloud.NewOperation(), ProjectId: orchard, PersonId: s.ids["member"]})
 			return err
 		}},
-		"a Project Admin is dismissed": {loses: "lead", keeps: "target", rows: 1, change: func(s *site, admin cloudv1beta1.ProjectService, _ string) error {
+		"a Project Admin is dismissed": {loses: "lead", near: "target", keeps: "outsider", rows: 1, change: func(s *site, admin cloudv1beta1.ProjectService, _ string) error {
 			_, err := admin.DismissProjectAdmin(t.Context(), &cloudv1beta1.DismissProjectAdminRequest{OperationId: cloud.NewOperation(), ProjectId: orchard, PersonId: s.ids["lead"]})
 			return err
 		}},
@@ -661,7 +663,7 @@ func TestALostProjectDropsTheAnswersOfBefore(t *testing.T) {
 				res, err := s.projectsOf(who).ListMyRepositories(t.Context(), &cloudv1beta1.ListMyRepositoriesRequest{})
 				return len(res.GetRepositories()), err
 			}
-			for _, who := range []string{c.keeps, c.loses} {
+			for _, who := range []string{c.near, c.keeps, c.loses} {
 				if who == "" {
 					continue
 				}
@@ -684,11 +686,21 @@ func TestALostProjectDropsTheAnswersOfBefore(t *testing.T) {
 			if c.keeps == "" {
 				return
 			}
-			s, repositories = farm(t)
-			s.link("member_of", "lead", orchard)
-			s.at(beforeSend, func() { changed = c.change(s, s.projectsOf("admin"), repositories[orchard]) })
+			change := func() {
+				s, repositories = farm(t)
+				s.link("member_of", "lead", orchard)
+				s.at(beforeSend, func() { changed = c.change(s, s.projectsOf("admin"), repositories[orchard]) })
+			}
+			change()
+			if n, err := mine(c.near); n != 0 || cloud.CodeOf(err) != cloud.Unavailable || changed != nil {
+				t.Errorf("somebody else in the project gets %d rows, %v, and the admin hears %v", n, err, changed)
+			}
+			if n, err := mine(c.near); err != nil || n != 1 {
+				t.Errorf("somebody else in the project, asked again: %d rows, %v", n, err)
+			}
+			change()
 			if n, err := mine(c.keeps); err != nil || n != 1 || changed != nil {
-				t.Errorf("somebody else gets %d rows, %v, and the admin hears %v", n, err, changed)
+				t.Errorf("somebody of another project gets %d rows, %v, and the admin hears %v", n, err, changed)
 			}
 		})
 	}
