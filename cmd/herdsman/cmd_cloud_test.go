@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -21,6 +23,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/adapter/systemclock"
 	"github.com/arafathusayn/herdsman/internal/cloud/installation"
 	"github.com/arafathusayn/herdsman/internal/cloud/server"
+	"github.com/arafathusayn/herdsman/internal/cloud/sqlite"
 )
 
 // Every route of the Cloud and its rule. This list is written by hand: a new route has to
@@ -63,6 +66,35 @@ func TestTheRoutesOfTheCloud(t *testing.T) {
 	}
 	if got := g.Rules(); !maps.Equal(got, want) {
 		t.Errorf("the routes are %v, want %v", got, want)
+	}
+}
+
+func TestTheLogSaysOfWhatAnErrorIsMade(t *testing.T) {
+	secret := errors.New("ada@example.org")
+	got := kindOf(fmt.Errorf("a: %w", errors.Join(secret, &fs.PathError{Err: syscall.ENOSPC})))
+	if want := "*fmt.wrapError of *errors.joinError of (*errors.errorString, *fs.PathError of syscall.Errno)"; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+}
+
+// A folder of an earlier build has no organisation. Whoever serves it hears what to do.
+func TestAnInstallationWithoutAnOrganisation(t *testing.T) {
+	folder, clock := t.TempDir(), systemclock.Clock{}
+	o := cloudStore(clock)
+	o.ReceiptKey = bytes.Repeat([]byte{7}, 32)
+	if _, err := sqlite.Init(t.Context(), folder, o); err != nil {
+		t.Fatal(err)
+	}
+	store, err := sqlite.Open(t.Context(), folder, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	settings := installation.Settings{Address: "https://cloud.example.org", ClientID: "1-a.apps.googleusercontent.com", Domain: "example.org"}
+	log := slog.New(slog.DiscardHandler)
+	_, err = cloudGuard(t.Context(), settings, store, clock, googleid.NewKeys(nil, clock.Now), server.NewHealth(nil, log), log)
+	if err == nil || !strings.Contains(err.Error(), "make a new installation in another folder with herdsman cloud init") {
+		t.Error(err)
 	}
 }
 

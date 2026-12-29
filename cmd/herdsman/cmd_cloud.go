@@ -372,8 +372,17 @@ func cloudGuard(ctx context.Context, settings installation.Settings, store *sqli
 // for the log.
 func kindOf(err error) string {
 	kind := fmt.Sprintf("%T", err)
-	for err = errors.Unwrap(err); err != nil; err = errors.Unwrap(err) {
-		kind += fmt.Sprintf(" of %T", err)
+	switch e := err.(type) {
+	case interface{ Unwrap() error }:
+		if inner := e.Unwrap(); inner != nil {
+			kind += " of " + kindOf(inner)
+		}
+	case interface{ Unwrap() []error }:
+		var all []string
+		for _, inner := range e.Unwrap() {
+			all = append(all, kindOf(inner))
+		}
+		kind += " of (" + strings.Join(all, ", ") + ")"
 	}
 	return kind
 }
@@ -388,6 +397,9 @@ func cloudSignIns(ctx context.Context, settings installation.Settings, store *sq
 		return nil, err
 	}
 	organisation, err := store.Organisation(ctx)
+	if errors.Is(err, sqlite.ErrOrganisation) {
+		return nil, fmt.Errorf("%w: an earlier build of this beta made the folder, and people cannot sign in with it; make a new installation in another folder with herdsman cloud init", err)
+	}
 	if err != nil {
 		return nil, err
 	}
