@@ -445,9 +445,9 @@ func TestTheWholeLimitCanBeUsed(t *testing.T) {
 		}
 		// The first one was 6 seconds ago.
 		l.want("one more request", requests, "task.read", 54*time.Second)
-		time.Sleep(54*time.Second - 1)
-		l.want("a moment too early", requests, "task.read", 1)
-		time.Sleep(1)
+		time.Sleep(54*time.Second - time.Nanosecond)
+		l.want("a moment too early", requests, "task.read", time.Nanosecond)
+		time.Sleep(time.Nanosecond)
 		l.want("in time", requests, "task.read", 0)
 
 		for n, operation := range []string{"task.update", "task.update", "task.read", "task.read", "task.read", "task.read"} {
