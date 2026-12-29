@@ -1,0 +1,764 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/arafathusayn/herdsman/internal/daemon/store"
+)
+
+// ensureCase is an account with a fake service manager and no daemon.
+type ensureCase struct {
+	*harness
+	f         *fakeSupervisor
+	s         *Supervisor
+	announced []Ensured
+}
+
+func newEnsureCase(t *testing.T, goos string) *ensureCase {
+	t.Helper()
+	h, f, s := newSup(t, goos)
+	h.stop()
+	return &ensureCase{harness: h, f: f, s: s}
+}
+
+func (c *ensureCase) ensure() error {
+	return c.s.Ensure(context.Background(), func(what Ensured) { c.announced = append(c.announced, what) })
+}
+
+// stopped installs the service and stops it.
+func (c *ensureCase) stopped() {
+	c.t.Helper()
+	if _, err := c.s.Install(); err != nil {
+		c.t.Fatal(err)
+	}
+	if err := c.s.Stop(); err != nil {
+		c.t.Fatal(err)
+	}
+	c.f.calls = nil
+}
+
+// slowClock makes the time pass only in the supervisor's sleep. during runs in each one.
+func (c *ensureCase) slowClock(during func(n int)) {
+	at, n := time.Unix(1_800_000_000, 0), 0
+	c.s.Now = func() time.Time { return at }
+	c.s.Sleep = func(d time.Duration) {
+		at = at.Add(d)
+		if n++; during != nil {
+			during(n)
+		}
+	}
+}
+
+func isQuery(call string) bool {
+	return strings.Contains(call, "launchctl print") || strings.Contains(call, "--user show")
+}
+
+// onlyLooked fails when the service manager was told to do something.
+func (c *ensureCase) onlyLooked() {
+	c.t.Helper()
+	for _, call := range c.f.calls {
+		if !isQuery(call) {
+			c.t.Errorf("it changed something: %s", call)
+		}
+	}
+}
+
+// neverStopped fails when a daemon was stopped, restarted or taken out.
+func (c *ensureCase) neverStopped() {
+	c.t.Helper()
+	for _, call := range c.f.calls {
+		for _, no := range []string{"bootout", "kickstart", "restart", "disable", " stop "} {
+			if strings.Contains(call, no) {
+				c.t.Errorf("it called %s", call)
+			}
+		}
+	}
+}
+
+func (c *ensureCase) unit() string {
+	c.t.Helper()
+	text, err := os.ReadFile(c.s.UnitPath())
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return string(text)
+}
+
+func (c *ensureCase) wantAnnounced(want ...Ensured) {
+	c.t.Helper()
+	if !slices.Equal(c.announced, want) {
+		c.t.Errorf("announced %v, want %v", c.announced, want)
+	}
+}
+
+func onBoth(t *testing.T, test func(*testing.T, *ensureCase)) {
+	for _, goos := range []string{"darwin", "linux"} {
+		t.Run(goos, func(t *testing.T) { test(t, newEnsureCase(t, goos)) })
+	}
+}
+
+func writeUnit(t *testing.T, s *Supervisor, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(s.UnitPath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.UnitPath(), []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Without a service the file is written and the service started, with an account of this
+// version and in a home that does not exist yet.
+func TestEnsureInstalls(t *testing.T) {
+	for _, fresh := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fresh %v", fresh), func(t *testing.T) {
+			onBoth(t, func(t *testing.T, c *ensureCase) {
+				if fresh {
+					if err := os.RemoveAll(c.ph); err != nil {
+						t.Fatal(err)
+					}
+				}
+				run := c.f.run
+				c.s.Run = func(name string, args ...string) error {
+					if len(c.announced) != 1 {
+						t.Errorf("%s %v before it was announced", name, args)
+					}
+					return run(name, args...)
+				}
+				if err := c.ensure(); err != nil {
+					t.Fatalf("%v (calls %v)", err, c.f.calls)
+				}
+				c.wantAnnounced(Installs)
+				c.neverStopped()
+				if want, _ := c.s.UnitText(); c.unit() != want {
+					t.Errorf("the service file:\n%s", c.unit())
+				}
+				files, _ := os.ReadDir(filepath.Dir(c.s.UnitPath()))
+				st, err := os.Stat(c.s.UnitPath())
+				if err != nil || st.Mode().Perm() != 0o644 || len(files) != 1 {
+					t.Errorf("%v %v, %d files", st, err, len(files))
+				}
+				if _, err := c.client().Hello(context.Background()); err != nil {
+					t.Error(err)
+				}
+			})
+		})
+	}
+}
+
+// A stopped service is started. Its file stays, also when it names this program by a link.
+func TestEnsureStarts(t *testing.T) {
+	onBoth(t, func(t *testing.T, c *ensureCase) {
+		real := filepath.Join(c.dir, `v1 & "x" 5%$`)
+		link := filepath.Join(c.dir, `herdsman & "x" 5%$`)
+		if err := os.WriteFile(real, nil, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(real, link); err != nil {
+			t.Fatal(err)
+		}
+		c.s.Binary = link
+		c.stopped()
+		c.s.Binary = real
+		before := c.unit()
+		if err := c.ensure(); err != nil {
+			t.Fatalf("%v (calls %v)", err, c.f.calls)
+		}
+		c.wantAnnounced(Starts)
+		c.neverStopped()
+		if c.unit() != before {
+			t.Errorf("the service file is another one:\n%s", c.unit())
+		}
+	})
+}
+
+func TestEnsureLeavesAFileThatItWouldNotWrite(t *testing.T) {
+	change := func(old, new string) func(*testing.T, *ensureCase, string) {
+		return func(t *testing.T, c *ensureCase, text string) {
+			if !strings.Contains(text, old) {
+				t.Skip("only for the other system")
+			}
+			writeUnit(t, c.s, strings.Replace(text, old, new, 1))
+		}
+	}
+	for name, put := range map[string]func(*testing.T, *ensureCase, string){
+		"another program":    change("/usr/local/bin/herdsman", "/opt/old/herdsman"),
+		"a relative program": change("/usr/local/bin/herdsman", "herdsman"),
+		"one argument more":  change("<string>run</string>", "<string>run</string>\n\t\t<string>--inspect</string>"),
+		"another flag":       change(" daemon run ", " daemon run --inspect "),
+		"another folder": func(t *testing.T, c *ensureCase, text string) {
+			writeUnit(t, c.s, strings.ReplaceAll(text, c.ph, "/srv/other"))
+		},
+		"something at the end": func(t *testing.T, c *ensureCase, text string) { writeUnit(t, c.s, text+"\n") },
+		"empty":                func(t *testing.T, c *ensureCase, _ string) { writeUnit(t, c.s, "") },
+		"a link to a good one": func(t *testing.T, c *ensureCase, text string) {
+			writeUnit(t, c.s, text)
+			if err := os.Rename(c.s.UnitPath(), c.s.UnitPath()+".own"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(c.s.UnitPath()+".own", c.s.UnitPath()); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a folder": func(t *testing.T, c *ensureCase, _ string) {
+			if err := os.MkdirAll(c.s.UnitPath(), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"unreadable": func(t *testing.T, c *ensureCase, text string) {
+			if os.Getuid() == 0 {
+				t.Skip("root reads every file")
+			}
+			writeUnit(t, c.s, text)
+			if err := os.Chmod(c.s.UnitPath(), 0); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"in a folder that cannot be read": func(t *testing.T, c *ensureCase, text string) {
+			if os.Getuid() == 0 {
+				t.Skip("root reads every folder")
+			}
+			writeUnit(t, c.s, text)
+			dir := filepath.Dir(c.s.UnitPath())
+			if err := os.Chmod(dir, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			onBoth(t, func(t *testing.T, c *ensureCase) {
+				text, err := c.s.UnitText()
+				if err != nil {
+					t.Fatal(err)
+				}
+				put(t, c, text)
+				before, _ := os.Lstat(c.s.UnitPath())
+				err = c.ensure()
+				if err == nil || !strings.Contains(err.Error(), c.s.UnitPath()) || !strings.Contains(err.Error(), "herdsman daemon install") {
+					t.Errorf("got %v", err)
+				}
+				after, _ := os.Lstat(c.s.UnitPath())
+				if before != nil && (after == nil || !os.SameFile(before, after) || !after.ModTime().Equal(before.ModTime())) {
+					t.Error("the file was touched")
+				}
+				c.onlyLooked()
+				c.wantAnnounced()
+			})
+		})
+	}
+}
+
+// systemd reads units from folders that herdsman does not write to.
+func TestEnsureAsksSystemdForOtherFiles(t *testing.T) {
+	const other = "/etc/systemd/user/herdsman-daemon.service"
+	for name, answer := range map[string]string{
+		"in another folder": "LoadState=loaded\nFragmentPath=" + other + "\n",
+		"masked":            "LoadState=masked\nFragmentPath=/dev/null\n",
+		"no answer":         "",
+	} {
+		for _, installed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, installed %v", name, installed), func(t *testing.T) {
+				c := newEnsureCase(t, "linux")
+				if installed {
+					c.stopped()
+				}
+				query := c.f.query
+				c.s.Query = func(name string, args ...string) (string, error) {
+					if out, err := query(name, args...); !slices.Contains(args, "LoadState") {
+						return out, err
+					}
+					return answer, nil
+				}
+				if err := c.ensure(); err == nil || !strings.Contains(err.Error(), "was left alone and nothing was started") {
+					t.Errorf("got %v", err)
+				}
+				if exists(c.s.UnitPath()) != installed {
+					t.Error("the service file changed")
+				}
+				c.onlyLooked()
+				c.wantAnnounced()
+			})
+		}
+	}
+}
+
+// A service that is loaded is only waited for, also when its file is gone, when the data
+// cannot be read, and when the daemon answers late.
+func TestEnsureWaitsForALoadedService(t *testing.T) {
+	onBoth(t, func(t *testing.T, c *ensureCase) {
+		c.f.loaded = true
+		account := filepath.Join(c.ph, "daemon", "account.db")
+		if err := os.Rename(account, account+".own"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(account, []byte("no database"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c.slowClock(func(n int) {
+			if n == 3 {
+				if err := os.Rename(account+".own", account); err != nil {
+					t.Fatal(err)
+				}
+				c.start()
+			}
+		})
+		if err := c.ensure(); err != nil {
+			t.Fatal(err)
+		}
+		if exists(c.s.UnitPath()) {
+			t.Error("it wrote a service file")
+		}
+		c.onlyLooked()
+		c.wantAnnounced()
+	})
+}
+
+func holdLock(t *testing.T, path, record string) (release func()) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(record); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	return func() { _ = f.Close() }
+}
+
+// A daemon holds its locks before it has a socket. Then it is waited for, and when it does
+// not answer in time the message says what holds which lock.
+func TestEnsureWaitsForAHeldLock(t *testing.T) {
+	record := func(c *ensureCase, home string) string {
+		return fmt.Sprintf(`{"pid":4242,"version":"0.9.0","start":1,"private_home":%q,"socket":%q}`, home, SocketPath(home))
+	}
+	for name, hold := range map[string]func(*testing.T, *ensureCase) (string, func()){
+		"the account's": func(t *testing.T, c *ensureCase) (string, func()) {
+			return "pid 4242 (version 0.9.0", holdLock(t, AccountLockPath(c.home), record(c, c.ph))
+		},
+		"the account's without a record": func(t *testing.T, c *ensureCase) (string, func()) {
+			return AccountLockPath(c.home), holdLock(t, AccountLockPath(c.home), "")
+		},
+		"the folder's": func(t *testing.T, c *ensureCase) (string, func()) {
+			path := filepath.Join(c.ph, stateLockName)
+			return path, holdLock(t, path, record(c, c.ph))
+		},
+	} {
+		for _, answers := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, answers %v", name, answers), func(t *testing.T) {
+				onBoth(t, func(t *testing.T, c *ensureCase) {
+					text, release := hold(t, c)
+					c.slowClock(func(n int) {
+						if answers && n == 3 {
+							release()
+							c.start()
+						}
+					})
+					err := c.ensure()
+					if answers && err != nil {
+						t.Error(err)
+					}
+					if !answers && (err == nil || !strings.Contains(err.Error(), "no hello from the daemon within 3s") || !strings.Contains(err.Error(), text)) {
+						t.Errorf("got %v", err)
+					}
+					if exists(c.s.UnitPath()) {
+						t.Error("it wrote a service file")
+					}
+					c.onlyLooked()
+					c.wantAnnounced()
+				})
+			})
+		}
+	}
+}
+
+// A daemon that somebody started for another folder never answers here.
+func TestEnsureNamesADaemonOfAnotherFolderAtOnce(t *testing.T) {
+	onBoth(t, func(t *testing.T, c *ensureCase) {
+		holdLock(t, AccountLockPath(c.home), `{"pid":4242,"version":"0.9.0","start":1,"private_home":"/srv/p","socket":"/srv/p/run/daemon.sock"}`)
+		c.slowClock(func(int) { t.Fatal("it waited") })
+		var running *ErrRunning
+		if err := c.ensure(); !errors.As(err, &running) || running.Holder.PID != 4242 {
+			t.Errorf("got %v", err)
+		}
+		c.onlyLooked()
+		c.wantAnnounced()
+	})
+}
+
+// before lets something happen when a login has seen that there is no service, and is about
+// to write the file.
+func before(t *testing.T, happens func()) {
+	t.Helper()
+	old := link
+	t.Cleanup(func() { link = old })
+	link = func(from, to string) error {
+		link = old
+		happens()
+		return old(from, to)
+	}
+}
+
+// Of two logins that both saw no service, the later one only waits.
+func TestEnsureTwiceAtTheSameTime(t *testing.T) {
+	onBoth(t, func(t *testing.T, c *ensureCase) {
+		first := &ensureCase{harness: c.harness, f: c.f}
+		sup := *c.s
+		first.s = &sup
+		var file os.FileInfo
+		var calls int
+		before(t, func() {
+			if err := first.ensure(); err != nil {
+				t.Fatal(err)
+			}
+			first.wantAnnounced(Installs)
+			file, _ = os.Lstat(c.s.UnitPath())
+			calls = len(c.f.calls)
+		})
+		daemonBefore := func() *Daemon { return c.d }
+		if err := c.ensure(); err != nil {
+			t.Fatal(err)
+		}
+		c.wantAnnounced()
+		c.f.calls = c.f.calls[calls:]
+		c.onlyLooked()
+		after, err := os.Lstat(c.s.UnitPath())
+		if err != nil || !os.SameFile(file, after) {
+			t.Errorf("the file was replaced: %v", err)
+		}
+		if daemonBefore() != c.d || c.cancel == nil {
+			t.Error("the daemon of the first login is gone")
+		}
+	})
+}
+
+func TestEnsureLeavesAFileThatAppears(t *testing.T) {
+	onBoth(t, func(t *testing.T, c *ensureCase) {
+		before(t, func() { writeUnit(t, c.s, "my own") })
+		if err := c.ensure(); err == nil || !strings.Contains(err.Error(), "was left alone") {
+			t.Errorf("got %v", err)
+		}
+		if c.unit() != "my own" {
+			t.Errorf("the file is now:\n%s", c.unit())
+		}
+		c.onlyLooked()
+		c.wantAnnounced()
+	})
+}
+
+// When the manager says no because another command was faster, the daemon is waited for.
+// When it says no by itself, that is the error.
+func TestEnsureWhenTheManagerSaysNo(t *testing.T) {
+	for _, faster := range []bool{false, true} {
+		t.Run(fmt.Sprintf("another was faster %v", faster), func(t *testing.T) {
+			onBoth(t, func(t *testing.T, c *ensureCase) {
+				c.s.Run = func(_ string, args ...string) error {
+					if !slices.Contains(args, "bootstrap") && !slices.Contains(args, "--now") {
+						return nil
+					}
+					if faster {
+						c.f.loaded = true
+						c.start()
+					}
+					return errors.New("manager refused")
+				}
+				err := c.ensure()
+				if faster && err != nil || !faster && (err == nil || !strings.Contains(err.Error(), "manager refused")) {
+					t.Errorf("got %v", err)
+				}
+				c.wantAnnounced(Installs)
+			})
+		})
+	}
+}
+
+// A daemon that does not answer in time stays installed, and the message says so.
+func TestEnsureWithALateHello(t *testing.T) {
+	onBoth(t, func(t *testing.T, c *ensureCase) {
+		c.s.Run = func(string, ...string) error { return nil }
+		c.slowClock(nil)
+		if err := c.ensure(); err == nil || !strings.Contains(err.Error(), "no hello") || !strings.Contains(err.Error(), "stays installed") {
+			t.Errorf("got %v", err)
+		}
+		if !c.s.Installed() {
+			t.Error("the service file is gone")
+		}
+	})
+}
+
+func TestEnsureStopsWhenItIsCancelled(t *testing.T) {
+	onBoth(t, func(t *testing.T, c *ensureCase) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := c.s.Ensure(ctx, func(Ensured) { t.Error("announced") }); !errors.Is(err, context.Canceled) {
+			t.Errorf("cancelled before: %v", err)
+		}
+		if exists(c.s.UnitPath()) || len(c.f.calls) != 0 {
+			t.Errorf("it did something: %v", c.f.calls)
+		}
+
+		// After the last question to the manager and before the file.
+		ctx, cancel = context.WithCancel(context.Background())
+		query := c.f.query
+		c.s.Query = func(name string, args ...string) (string, error) {
+			out, err := query(name, args...)
+			if c.s.goos() == "darwin" || slices.Contains(args, "LoadState") {
+				cancel()
+			}
+			return out, err
+		}
+		if err := c.s.Ensure(ctx, func(Ensured) { t.Error("announced") }); !errors.Is(err, context.Canceled) {
+			t.Errorf("cancelled before the file: %v", err)
+		}
+		if exists(c.s.UnitPath()) {
+			t.Error("it wrote the file")
+		}
+		c.onlyLooked()
+		c.s.Query = query
+
+		// While the daemon starts.
+		ctx, cancel = context.WithCancel(context.Background())
+		c.s.Run = func(string, ...string) error { return nil }
+		slept := 0
+		c.s.Sleep = func(time.Duration) { slept++; cancel() }
+		if err := c.s.Ensure(ctx, func(Ensured) {}); !errors.Is(err, context.Canceled) || slept != 1 {
+			t.Errorf("cancelled while it waits: %v after %d", err, slept)
+		}
+	})
+}
+
+// A manager that hangs is ended with the command, and not only at the deadline.
+func TestEnsureCancelsAManagerThatHangs(t *testing.T) {
+	bin := t.TempDir()
+	mark := filepath.Join(bin, "asked")
+	for _, name := range []string{"launchctl", "systemctl"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n: > '"+mark+"'\nexec /bin/sleep 60\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
+	onBoth(t, func(t *testing.T, c *ensureCase) {
+		_ = os.Remove(mark)
+		c.s.Run, c.s.Query, c.s.Wait = nil, nil, time.Minute
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() {
+			for !exists(mark) && ctx.Err() == nil {
+				time.Sleep(10 * time.Millisecond)
+			}
+			cancel()
+		}()
+		start := time.Now()
+		err := c.s.Ensure(ctx, func(Ensured) { t.Error("announced") })
+		if !errors.Is(err, context.Canceled) || time.Since(start) > 40*time.Second {
+			t.Errorf("%v after %v", err, time.Since(start))
+		}
+	})
+}
+
+// Data that is not surely fine starts nothing, whether the service is installed or not. The
+// databases are real ones, and the reader is the daemon's own.
+func TestEnsureStartsNothingWithDataThatIsNotSurelyFine(t *testing.T) {
+	version := func(n int, sides bool) func(*testing.T, string) {
+		return func(t *testing.T, path string) {
+			db, err := store.Open(path, store.Writer, store.KindAccount)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", n)); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Query("PRAGMA wal_checkpoint(TRUNCATE)", nil, func(store.Row) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			for _, side := range []string{"-wal", "-shm"} {
+				if !exists(path + side) {
+					t.Fatalf("no %s to begin with", side)
+				}
+				if !sides {
+					if err := os.Remove(path + side); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		}
+	}
+	content := func(text string, mode os.FileMode) func(*testing.T, string) {
+		return func(t *testing.T, path string) {
+			for _, side := range []string{"", "-wal", "-shm"} {
+				_ = os.Remove(path + side)
+			}
+			if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(path, mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	newest := store.Newest(store.KindAccount)
+	const older, newer, unclear = "converts it for good", "is from a newer herdsman", "cannot be checked"
+	for name, k := range map[string]struct {
+		make func(*testing.T, string)
+		says string
+	}{
+		"older":                    {version(newest-1, true), older},
+		"empty":                    {content("", 0o600), older},
+		"newer":                    {version(newest+1, true), newer},
+		"older without side files": {version(newest-1, false), unclear},
+		"newer without side files": {version(newest+1, false), unclear},
+		"current without its side": {version(newest, false), unclear},
+		"no database":              {content(strings.Repeat("x", 4096), 0o600), unclear},
+		"open to others":           {content("", 0o644), unclear},
+		"unreadable":               {content("", 0), unclear},
+		"a folder": {func(t *testing.T, path string) {
+			content("", 0o600)(t, path)
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, unclear},
+	} {
+		for _, installed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, installed %v", name, installed), func(t *testing.T) {
+				onBoth(t, func(t *testing.T, c *ensureCase) {
+					explicit := "herdsman daemon install"
+					if installed {
+						c.stopped()
+						explicit = "herdsman daemon start"
+					}
+					path := filepath.Join(c.ph, "daemon", "account.db")
+					k.make(t, path)
+					had, _ := os.ReadFile(path)
+					err := c.ensure()
+					if err == nil || !strings.Contains(err.Error(), "nothing was started") || !strings.Contains(err.Error(), k.says) || !strings.Contains(err.Error(), path) && k.says != newer {
+						t.Errorf("got %v", err)
+					}
+					if k.says != newer && err != nil && !strings.Contains(err.Error(), explicit) {
+						t.Errorf("it does not name %s: %v", explicit, err)
+					}
+					if has, _ := os.ReadFile(path); !bytes.Equal(had, has) {
+						t.Error("the data changed")
+					}
+					if exists(c.s.UnitPath()) != installed {
+						t.Error("the service file changed")
+					}
+					c.onlyLooked()
+					c.wantAnnounced()
+				})
+			})
+		}
+	}
+}
+
+// The daemon refuses a home that others can read, so the manager would try for ever.
+func TestEnsureStartsNothingInAHomeThatTheDaemonRefuses(t *testing.T) {
+	onBoth(t, func(t *testing.T, c *ensureCase) {
+		if err := os.Chmod(c.ph, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.ensure(); err == nil || !strings.Contains(err.Error(), "mode 700") || exists(c.s.UnitPath()) {
+			t.Errorf("got %v", err)
+		}
+		c.onlyLooked()
+		c.wantAnnounced()
+	})
+}
+
+func TestEnsureWithoutASystemdSession(t *testing.T) {
+	c := newEnsureCase(t, "linux")
+	c.s.Query = func(string, ...string) (string, error) {
+		return "", errors.New("systemctl --user: exit status 1: Failed to connect to bus: No medium found")
+	}
+	if err := c.ensure(); err == nil || !strings.Contains(err.Error(), "herdsman daemon run") || exists(c.s.UnitPath()) {
+		t.Errorf("got %v", err)
+	}
+	c.wantAnnounced()
+}
+
+// ensureRunning is a login's call, with an environment and a home of the test.
+func (c *ensureCase) ensureRunning(env map[string]string) (string, error) {
+	c.t.Helper()
+	var out, errs bytes.Buffer
+	a := &AdminEnv{Getenv: func(k string) string { return env[k] }, Stdout: &out, Stderr: &errs, Version: testVersion, Executable: c.cfg.Executable, Supervisor: c.s}
+	err := a.EnsureRunning(context.Background())
+	if out.Len() != 0 {
+		c.t.Errorf("stdout has %q", out.String())
+	}
+	return errs.String(), err
+}
+
+func TestEnsureRunningOnlyForTheUsualFolder(t *testing.T) {
+	c := newEnsureCase(t, "linux")
+	user := filepath.Join(c.dir, "u")
+	t.Setenv("HOME", user)
+	usual := filepath.Join(user, ".herdsman-private")
+	for _, env := range []map[string]string{
+		{"HERDSMAN_STATE_DIR": "/srv/x"}, {"HERDSMAN_PRIVATE_HOME": "/srv/x"}, {"HERDSMAN_STATE_DIR": usual},
+		{"HERDSMAN_STATE_DIR": "relative"}, {"HERDSMAN_PRIVATE_HOME": "relative"},
+	} {
+		said, err := c.ensureRunning(env)
+		if err == nil || said != "" || env["HERDSMAN_STATE_DIR"] != "relative" && !strings.Contains(err.Error(), "herdsman daemon run") {
+			t.Errorf("%v: %q, %v", env, said, err)
+		}
+	}
+	if len(c.f.calls) != 0 || exists(c.s.UnitPath()) || exists(user) {
+		t.Errorf("it did something: %v", c.f.calls)
+	}
+}
+
+// It says what it does in two lines, then which routes wait, and nothing when it only waited.
+func TestEnsureRunningSaysWhatItDoes(t *testing.T) {
+	user := shortDir(t) // A socket's path has to be short.
+	t.Setenv("HOME", user)
+	h := newAccountHarnessWith(t, func(_ string, cfg *Config) { cfg.PrivateHome = filepath.Join(user, ".herdsman-private") })
+	h.ph = h.cfg.PrivateHome
+	h.setDefaultBackend("herdr-tui")
+	f := &fakeSupervisor{h: h}
+	c := &ensureCase{harness: h, f: f, s: &Supervisor{Home: h.home, PrivateHome: h.ph, Binary: "/usr/local/bin/herdsman", Version: testVersion, GOOS: "linux", Run: f.run, Query: f.query, Wait: 3 * time.Second}}
+	f.unit = c.s.UnitPath()
+	h.route("a")
+	h.stop()
+	says := func(env map[string]string, undo string, stale bool) {
+		t.Helper()
+		said, err := c.ensureRunning(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSuffix(said, "\n"), "\n")
+		if len(lines) < 2 || !strings.Contains(lines[0], "recorded work") || !strings.Contains(lines[0], "at each login from now on") || !strings.HasSuffix(lines[1], undo) {
+			t.Errorf("it says %q", said)
+		}
+		if want := map[bool]int{false: 2, true: 3}[stale]; len(lines) != want || stale && !strings.HasPrefix(lines[2], "route a: setup proof stale") {
+			t.Errorf("stale %v: it says %q", stale, said)
+		}
+	}
+	says(nil, "herdsman daemon uninstall", false)
+	if said, err := c.ensureRunning(nil); err != nil || said != "" {
+		t.Errorf("a daemon that runs: %q, %v", said, err)
+	}
+	if err := c.s.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	newVersion(t, h)
+	says(map[string]string{"HERDSMAN_PRIVATE_HOME": h.ph + "/"}, "herdsman daemon stop", true)
+}

@@ -126,7 +126,7 @@ func (a *AdminEnv) outWithStale(v map[string]any, text, privateHome, option stri
 	stale, err := staleSetups(privateHome, a.Executable, option)
 	if err != nil {
 		a.out(v, text)
-		fmt.Fprintf(a.Stderr, "herdsman daemon: cannot tell which routes need a setup: %v\n", err)
+		a.staleUnknown(err)
 		return
 	}
 	v["stale_setups"] = stale
@@ -136,5 +136,22 @@ func (a *AdminEnv) outWithStale(v map[string]any, text, privateHome, option stri
 	}
 	for _, s := range stale {
 		fmt.Fprintln(a.Stdout, s)
+	}
+}
+
+func (a *AdminEnv) staleUnknown(err error) {
+	fmt.Fprintf(a.Stderr, "herdsman daemon: cannot tell which routes need a setup: %v\n", err)
+}
+
+// warnStale says on stderr which routes wait for a person, for a command that started a
+// daemon and has a result of its own. With none it says nothing.
+func (a *AdminEnv) warnStale(privateHome string) {
+	stale, err := staleSetups(privateHome, a.Executable, "")
+	if err != nil {
+		a.staleUnknown(err)
+		return
+	}
+	for _, s := range stale {
+		fmt.Fprintln(a.Stderr, s)
 	}
 }

@@ -126,6 +126,13 @@ func (a *AdminEnv) usage(msg string) int {
 	return 2
 }
 
+func (a *AdminEnv) supervisor(home, privateHome string) *Supervisor {
+	if a.Supervisor != nil {
+		return a.Supervisor
+	}
+	return &Supervisor{Home: home, PrivateHome: privateHome, Binary: cmp.Or(a.Called, a.Executable), Version: a.Version}
+}
+
 // RunDaemon is `herdsman daemon <command>`.
 func RunDaemon(a *AdminEnv, args []string) int {
 	option := ""
@@ -168,10 +175,7 @@ func RunDaemon(a *AdminEnv, args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
-	sup := a.Supervisor
-	if sup == nil {
-		sup = &Supervisor{Home: home, PrivateHome: ph, Binary: cmp.Or(a.Called, a.Executable), Version: a.Version}
-	}
+	sup := a.supervisor(home, ph)
 	c := NewClient(SocketPath(ph), a.Version)
 	defer c.Close()
 	ctx := context.Background()
