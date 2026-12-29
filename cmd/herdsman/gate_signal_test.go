@@ -47,6 +47,9 @@ func TestMain(m *testing.M) {
 	if os.Getenv(testIgnoredInt) == "" {
 		heedIgnoredSignals()
 	}
+	// A test that forgets the fake service manager would install a service for whoever
+	// runs it.
+	agenttest.Programs = append(agenttest.Programs, "launchctl", "systemctl")
 	os.Exit(agenttest.Main(m))
 }
 

@@ -35,11 +35,27 @@ func writeDurableUnless(unwanted func() error, path string, data []byte, perm os
 	if st, err := os.Lstat(path); err == nil && !st.Mode().IsRegular() {
 		return fmt.Errorf("write %s: not a regular file", path)
 	}
-	f, err := os.CreateTemp(dir, ".daemon.")
+	tmp, err := writeTemp(dir, data, perm)
 	if err != nil {
 		return err
 	}
-	tmp := f.Name()
+	if err := unwanted(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return syncDir(dir)
+}
+
+// writeTemp writes data to a new, synced file in dir. After an error there is none.
+func writeTemp(dir string, data []byte, perm os.FileMode) (string, error) {
+	f, err := os.CreateTemp(dir, ".daemon.")
+	if err != nil {
+		return "", err
+	}
 	_, werr := f.Write(data)
 	if werr == nil {
 		werr = f.Chmod(perm)
@@ -50,18 +66,21 @@ func writeDurableUnless(unwanted func() error, path string, data []byte, perm os
 	if cerr := f.Close(); werr == nil {
 		werr = cerr
 	}
-	if werr == nil {
-		werr = unwanted()
-	}
 	if werr != nil {
-		_ = os.Remove(tmp)
-		return werr
+		_ = os.Remove(f.Name())
+		return "", werr
 	}
-	if err := rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
+	return f.Name(), nil
+}
+
+// linkDurable gives the finished file tmp, in the same folder, the name path too. That has to
+// be free: whatever is there stays, also when it came a moment ago, and the error is then
+// os.ErrExist. The new name can be there after another error: linked says so.
+func linkDurable(tmp, path string) (linked bool, err error) {
+	if err := link(tmp, path); err != nil {
+		return false, err
 	}
-	return syncDir(dir)
+	return true, syncDir(filepath.Dir(path))
 }
 
 // fsync makes a file's or a folder's data durable. The package's tests run
@@ -152,6 +171,9 @@ func mkdirs(root string, rel ...string) error {
 
 // rename is os.Rename; tests replace it to inject a failure or a crash.
 var rename = os.Rename
+
+// link is os.Link; tests replace it to let something happen just before it.
+var link = os.Link
 
 // renameDurable renames and fsyncs the folders of both sides, so the move
 // survives a power loss once it returns.

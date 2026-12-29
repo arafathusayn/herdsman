@@ -41,9 +41,16 @@ func calledPath(name string) string {
 }
 
 func runDaemon(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	return daemon.RunDaemon(&daemon.AdminEnv{Getenv: os.Getenv, Stdin: stdin, Stdout: stdout, Stderr: stderr,
-		Version: daemonVersion(), Executable: executable(), Called: calledPath(os.Args[0]), Attended: daemon.IsTerminal(stdout) && daemon.IsTerminal(stdin),
-		Watch: watchDaemon}, args)
+	env := daemonEnv(stdin, stdout, stderr)
+	env.Attended = daemon.IsTerminal(stdout) && daemon.IsTerminal(stdin)
+	env.Watch = watchDaemon
+	return daemon.RunDaemon(env, args)
+}
+
+// daemonEnv is what the daemon's commands need of this process.
+func daemonEnv(stdin io.Reader, stdout, stderr io.Writer) *daemon.AdminEnv {
+	return &daemon.AdminEnv{Getenv: os.Getenv, Stdin: stdin, Stdout: stdout, Stderr: stderr,
+		Version: daemonVersion(), Executable: executable(), Called: calledPath(os.Args[0])}
 }
 
 // daemonEndLimit is more than the sum of the steps of the daemon's stop.

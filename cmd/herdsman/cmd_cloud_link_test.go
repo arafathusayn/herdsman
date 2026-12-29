@@ -76,6 +76,8 @@ func (k *cloudDesk) run(args ...string) (code int, stdout, stderr string) {
 	k.t.Helper()
 	var out, errs bytes.Buffer
 	c := cloudLinkCLI{
+		hello:  func(ctx context.Context) error { return helloAt(ctx, client.Options{Socket: k.socket}) },
+		ensure: func(context.Context, io.Writer) error { k.t.Error("a daemon that runs was started"); return nil },
 		dial: func() (daemonv1beta1.CloudLinkService, func(), error) {
 			return client.DialCloudLink(client.Options{Socket: k.socket})
 		},
@@ -308,6 +310,7 @@ func TestAStoppedCloudLoginSaysNoAddress(t *testing.T) {
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	link := cloudLinkCLI{
+		hello: func(ctx context.Context) error { return helloAt(ctx, client.Options{Socket: k.socket}) },
 		dial: func() (daemonv1beta1.CloudLinkService, func(), error) {
 			return client.DialCloudLink(client.Options{Socket: k.socket})
 		},

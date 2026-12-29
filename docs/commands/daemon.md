@@ -9,7 +9,7 @@ usage: herdsman daemon [--json] [--private-home <folder>] <command> [args]
   run [--inspect]                       the daemon itself (the supervisor starts it); --inspect migrates and serves reads, with no effect at all
   ops list | show <id> | resolve <id> <step> done|rerun   the journaled operations
   install | uninstall                   write and start, or stop and remove, the LaunchAgent or systemd user unit
-  start | stop | restart                through the supervisor; stop stays stopped until start
+  start | stop | restart                through the supervisor; stop stays stopped until start, or until herdsman up or herdsman cloud login starts it
   status                                health of every route and Herdr link
   route create --repo <repo> --route <route> [--herdr-socket <path>]
   route adopt --inbox <path> --route <route> --confirm <peers.approved sha256>

@@ -267,13 +267,22 @@ func readAccountLock(home string) (AccountLock, error) {
 // file to inspect when the probe cannot tell. Every caller fails closed on
 // the error: it is never "not held".
 func accountLockState(home string) (bool, error) {
-	p := AccountLockPath(home)
+	return lockState(AccountLockPath(home), "account lock")
+}
+
+// stateLockState is accountLockState for the lock inside a state directory. A daemon that
+// got the folder through HERDSMAN_STATE_DIR has its account lock somewhere else.
+func stateLockState(privateHome string) (bool, error) {
+	return lockState(filepath.Join(privateHome, stateLockName), "lock of the state directory")
+}
+
+func lockState(p, name string) (bool, error) {
 	f, err := os.OpenFile(p, os.O_RDONLY, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("the account lock cannot be checked (%v); inspect %s", err, p)
+		return false, fmt.Errorf("the %s cannot be checked (%v); inspect %s", name, err, p)
 	}
 	defer f.Close()
 	switch err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); {
@@ -283,7 +292,7 @@ func accountLockState(home string) (bool, error) {
 	case errors.Is(err, syscall.EWOULDBLOCK):
 		return true, nil
 	default:
-		return false, fmt.Errorf("the account lock cannot be checked (%v); inspect %s", err, p)
+		return false, fmt.Errorf("the %s cannot be checked (%v); inspect %s", name, err, p)
 	}
 }
 

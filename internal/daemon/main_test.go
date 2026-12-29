@@ -18,6 +18,9 @@ import (
 // Tests that make fsync fail or count its calls replace the hook as before.
 func TestMain(m *testing.M) {
 	fsync = plainFsync
+	// A test that forgets the fake service manager would install a service for whoever
+	// runs it.
+	agenttest.Programs = append(agenttest.Programs, "launchctl", "systemctl")
 	os.Exit(agenttest.Main(m))
 }
 

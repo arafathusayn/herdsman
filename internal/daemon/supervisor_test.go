@@ -23,6 +23,7 @@ type fakeSupervisor struct {
 	calls  []string
 	loaded bool
 	fail   map[string]error
+	unit   string // the service file, which systemctl looks for
 }
 
 func (f *fakeSupervisor) run(name string, args ...string) error {
@@ -72,6 +73,20 @@ func (f *fakeSupervisor) query(name string, args ...string) (string, error) {
 		}
 		return fmt.Sprintf("gui/501/ai.herdsman.daemon = {\n\tpid = %d\n}\n", pid), nil
 	}
+	if strings.Contains(call, "LoadState") {
+		state, file := "not-found", ""
+		if exists(f.unit) {
+			state, file = "loaded", f.unit
+		}
+		out := "LoadState=" + state + "\nNeedDaemonReload=no\n"
+		if file != "" || slices.Contains(args, "--all") {
+			out += "FragmentPath=" + file + "\n"
+		}
+		if slices.Contains(args, "--all") {
+			out += "DropInPaths=\n"
+		}
+		return out, nil
+	}
 	if !f.loaded {
 		return "ActiveState=inactive\nMainPID=0\n", nil
 	}
@@ -101,6 +116,7 @@ func newSup(t *testing.T, goos string) (*harness, *fakeSupervisor, *Supervisor) 
 			t.Error("signalled without an identity check")
 			return nil
 		}}
+	f.unit = s.UnitPath()
 	return h, f, s
 }
 

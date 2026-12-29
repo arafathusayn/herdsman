@@ -103,7 +103,15 @@ type Supervisor struct {
 	// and its wait for hello or for the lock (default 10 s, on macOS 30 s).
 	Wait time.Duration
 
-	end time.Time // the running command's deadline
+	end time.Time       // the running command's deadline
+	ctx context.Context // the running command's; nil: it cannot be cancelled
+}
+
+func (s *Supervisor) context() context.Context {
+	if s.ctx == nil {
+		return context.Background()
+	}
+	return s.ctx
 }
 
 func (s *Supervisor) goos() string {
@@ -124,7 +132,7 @@ func (s *Supervisor) remaining() time.Duration {
 }
 
 func (s *Supervisor) exec(name string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), s.remaining())
+	ctx, cancel := context.WithTimeout(s.context(), s.remaining())
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
 	// A manager child that keeps the output pipe open cannot hold the
@@ -138,6 +146,9 @@ func (s *Supervisor) exec(name string, args ...string) (string, error) {
 }
 
 func (s *Supervisor) run(name string, args ...string) error {
+	if err := s.context().Err(); err != nil {
+		return err
+	}
 	if s.Run != nil {
 		return s.Run(name, args...)
 	}
@@ -146,6 +157,9 @@ func (s *Supervisor) run(name string, args ...string) error {
 }
 
 func (s *Supervisor) query(name string, args ...string) (string, error) {
+	if err := s.context().Err(); err != nil {
+		return "", err
+	}
 	if s.Query != nil {
 		return s.Query(name, args...)
 	}
@@ -161,7 +175,10 @@ func (s *Supervisor) now() time.Time {
 
 func (s *Supervisor) sleep(d time.Duration) {
 	if s.Sleep == nil {
-		time.Sleep(d)
+		select {
+		case <-time.After(d):
+		case <-s.context().Done():
+		}
 		return
 	}
 	s.Sleep(d)
@@ -310,11 +327,14 @@ func (s *Supervisor) waitHello() (string, error) {
 	c := NewClient(SocketPath(s.PrivateHome), s.Version)
 	defer c.Close()
 	for {
-		ctx, cancel := context.WithTimeout(context.Background(), min(time.Second, max(s.remaining(), time.Millisecond)))
+		ctx, cancel := context.WithTimeout(s.context(), min(time.Second, max(s.remaining(), time.Millisecond)))
 		h, err := c.Hello(ctx)
 		cancel()
 		if err == nil {
 			return h.DaemonVersion, nil
+		}
+		if err := s.context().Err(); err != nil {
+			return "", err
 		}
 		if s.remaining() == 0 {
 			return "", fmt.Errorf("no hello from the daemon within %s", s.wait())
@@ -388,13 +408,8 @@ func (s *Supervisor) Install() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// launchd opens StandardErrorPath before the daemon runs: its folder
-	// must exist, private, first.
-	if err := os.Mkdir(filepath.Dir(s.logPath()), 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+	if err := s.makeLogFolder(); err != nil {
 		return "", err
-	}
-	if st, err := os.Lstat(filepath.Dir(s.logPath())); err != nil || !st.IsDir() {
-		return "", fmt.Errorf("%s is not a folder; launchd could not open the daemon log there", filepath.Dir(s.logPath()))
 	}
 	if err := os.MkdirAll(filepath.Dir(s.UnitPath()), 0o755); err != nil {
 		return "", err
@@ -420,6 +435,19 @@ func (s *Supervisor) Install() (string, error) {
 		}
 	}
 	return s.waitHello()
+}
+
+// makeLogFolder makes the folder of the daemon's log, private. launchd opens
+// StandardErrorPath before the daemon runs, so it must exist first.
+func (s *Supervisor) makeLogFolder() error {
+	dir := filepath.Dir(s.logPath())
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
+		return fmt.Errorf("%s is not a folder; launchd could not open the daemon log there", dir)
+	}
+	return nil
 }
 
 // Start enables and starts the unit; an already loaded unit is left
@@ -451,12 +479,23 @@ func (s *Supervisor) start() error {
 		}
 		return s.run("launchctl", "bootstrap", s.domain(), s.UnitPath())
 	}
-	if err := s.run("systemctl", "--user", "daemon-reload"); err != nil {
-		if noManager(err) {
-			return fmt.Errorf("%w (%v)", errNoManager, err)
-		}
+	if err := s.reload(); err != nil {
 		return err
 	}
+	return s.enableNow()
+}
+
+// reload makes systemd read the unit files again.
+func (s *Supervisor) reload() error {
+	err := s.run("systemctl", "--user", "daemon-reload")
+	if err != nil && noManager(err) {
+		return fmt.Errorf("%w (%v)", errNoManager, err)
+	}
+	return err
+}
+
+// enableNow enables and starts the unit that systemd has loaded.
+func (s *Supervisor) enableNow() error {
 	err := s.run("systemctl", "--user", "enable", "--now", systemdUnit)
 	// systemd also reads units from folders that Installed does not know.
 	if err != nil && !s.Installed() {

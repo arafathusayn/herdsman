@@ -70,7 +70,7 @@ const DaemonHelp = `usage: herdsman daemon [--json] [--private-home <folder>] <c
   run [--inspect]                       the daemon itself (the supervisor starts it); --inspect migrates and serves reads, with no effect at all
   ops list | show <id> | resolve <id> <step> done|rerun   the journaled operations
   install | uninstall                   write and start, or stop and remove, the LaunchAgent or systemd user unit
-  start | stop | restart                through the supervisor; stop stays stopped until start
+  start | stop | restart                through the supervisor; stop stays stopped until start, or until herdsman up or herdsman cloud login starts it
   status                                health of every route and Herdr link
   route create --repo <repo> --route <route> [--herdr-socket <path>]
   route adopt --inbox <path> --route <route> --confirm <peers.approved sha256>
@@ -143,6 +143,13 @@ func (a *AdminEnv) usage(msg string) int {
 	return 2
 }
 
+func (a *AdminEnv) supervisor(home, privateHome string) *Supervisor {
+	if a.Supervisor != nil {
+		return a.Supervisor
+	}
+	return &Supervisor{Home: home, PrivateHome: privateHome, Binary: cmp.Or(a.Called, a.Executable), Version: a.Version}
+}
+
 // RunDaemon is `herdsman daemon <command>`.
 func RunDaemon(a *AdminEnv, args []string) int {
 	option := ""
@@ -185,10 +192,7 @@ func RunDaemon(a *AdminEnv, args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
-	sup := a.Supervisor
-	if sup == nil {
-		sup = &Supervisor{Home: home, PrivateHome: ph, Binary: cmp.Or(a.Called, a.Executable), Version: a.Version}
-	}
+	sup := a.supervisor(home, ph)
 	c := NewClient(SocketPath(ph), a.Version)
 	defer c.Close()
 	ctx := context.Background()
