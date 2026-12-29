@@ -671,6 +671,13 @@ func TestAReportIsKeptOnlyByTheRights(t *testing.T) {
 	if n := len(s.audit()); n != changes {
 		t.Errorf("%d entries for somebody who is not signed in", n-changes)
 	}
+	// The no comes before the write begins, and not only at its end.
+	if err := s.figures.Reports(who["member"]).WriteReports(t.Context(), func(usage.ReportTx) error {
+		t.Error("the write begins for somebody whose access ended")
+		return nil
+	}); people.ReasonOf(err) != people.AccessEnded {
+		t.Errorf("a write after the end: %v", err)
+	}
 	// Whose access ended has rights again with the next sign-in, and a removed one has none.
 	if err := report(trusting, who["member"]); err != nil || kept("member") != 2 {
 		t.Errorf("the rights of somebody who came back: %v", err)
