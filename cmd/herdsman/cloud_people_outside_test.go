@@ -206,19 +206,27 @@ func TestAnAdminEndsSomebodysAccessWithTheRealCommands(t *testing.T) {
 	admin.people(0, []string{"ada@example.org"})
 	g.pass(2 * time.Minute)
 	bob.enter()
-	admin.people(0, []string{"The Cloud recorded the end of every sign-in of bob@example.org (" + id + ").", "That can be from before."}, "end-access", id, "--operation", ended.Operation)
+	admin.people(0, []string{"The Cloud recorded the order to end every sign-in of bob@example.org (" + id + ").", "That can be from before."}, "end-access", id, "--operation", ended.Operation)
 	admin.people(1, []string{"on this attempt: this order was begun by another person"}, "end-access", id, "--operation", ended.OperationID+"@0123456789abcdef")
 	bob.isIn("after the same order came again", true)
 
-	admin.people(0, []string{"was made an admin of the Cloud."}, "make-admin", "bob@example.org")
+	// Each of these has nothing to change the second time, or never had. The Cloud takes them.
+	revoked := "recorded the order to revoke the Cloud admin role of bob@example.org"
+	admin.people(0, []string{revoked}, "dismiss-admin", "bob@example.org")
+	admin.people(0, []string{"recorded the order to grant the Cloud admin role to bob@example.org"}, "make-admin", "bob@example.org")
+	admin.people(0, []string{"recorded the order to grant"}, "make-admin", "bob@example.org")
 	admin.people(0, []string{"bob@example.org  yes"})
 	bob.isIn("as an admin", true)
-	admin.people(0, []string{"was dismissed as an admin of the Cloud."}, "dismiss-admin", "bob@example.org")
+	admin.people(0, []string{revoked}, "dismiss-admin", "bob@example.org")
 	admin.people(0, []string{"bob@example.org  no"})
 	bob.isIn("after the dismissal", true)
 	admin.people(1, []string{"one has to stay"}, "dismiss-admin", "ada@example.org", "--yes")
 	admin.people(1, []string{"has not been removed"}, "purge", id)
-	admin.people(0, []string{"recorded the removal of bob@example.org"}, "remove", "bob@example.org")
+	admin.people(1, []string{"has not been removed"}, "take-back", id)
+	for range 2 {
+		admin.people(0, []string{"recorded the order to remove bob@example.org"}, "remove", "bob@example.org")
+		admin.people(0, []string{"recorded the order to end every sign-in"}, "end-access", "bob@example.org")
+	}
 	bob.isIn("after the removal", false)
 	g.pass(2 * time.Minute)
 	if _, err := bob.signIn(g.key); cloud.CodeOf(err) != cloud.ProofRefused {
@@ -230,7 +238,8 @@ func TestAnAdminEndsSomebodysAccessWithTheRealCommands(t *testing.T) {
 	admin.people(0, nil, "remove", "bob@example.org")
 	admin.people(1, []string{"there is no terminal to ask at"}, "purge", "bob@example.org")
 	admin.people(0, []string{"bob@example.org"})
-	admin.people(0, []string{"recorded the purge of bob@example.org"}, "purge", "bob@example.org", "--yes")
+	admin.people(0, []string{"recorded the order to purge bob@example.org"}, "purge", "bob@example.org", "--yes")
+	admin.people(0, []string{"recorded the order to purge"}, "purge", id, "--yes")
 	if left := admin.people(0, []string{"(purged)"}); strings.Contains(left, "bob") {
 		t.Errorf("after the purge the list is\n%s", left)
 	}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/url"
 	"os"
 	"os/signal"
 	"regexp"
@@ -372,11 +373,17 @@ func cloudWords(err error) string {
 // daemonWords is an error of a call to the daemon, without how the call was made. A Cloud or
 // a proxy can have written a part of it.
 func daemonWords(err error) string {
+	if errors.Is(err, context.Canceled) {
+		return "it was stopped"
+	}
 	if failure, ok := errors.AsType[*rpc.Error](err); ok && failure.Message != "" {
 		return printable(failure.Message)
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "it took too long, so it was stopped"
+	}
+	if call, ok := errors.AsType[*url.Error](err); ok { // Its text has the address inside.
+		err = call.Err
 	}
 	return printable(err.Error())
 }

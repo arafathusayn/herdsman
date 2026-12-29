@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -237,6 +239,30 @@ func TestACloudLoginThatIsRefusedSaysOnlyWhy(t *testing.T) {
 			if strings.Contains(errs, inside) {
 				t.Errorf("%s: %q is in %q", address, inside, errs)
 			}
+		}
+	}
+}
+
+// Ctrl-C ends the call to the daemon, and the error of that call has its address.
+func TestAStoppedCloudLoginSaysNoAddress(t *testing.T) {
+	k := newCloudDesk(t)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	link := cloudLinkCLI{
+		dial: func() (daemonv1beta1.CloudLinkService, func(), error) {
+			return client.DialCloudLink(client.Options{Socket: k.socket})
+		},
+		browse: func(string) { stop() },
+	}
+	var out, errs bytes.Buffer
+	code := link.run(ctx, "login", []string{"--address", k.cloud.Address}, &out, &errs)
+	if want := cloudLinkBeta + "herdsman cloud login: it was stopped\n"; code != 1 || errs.String() != want {
+		t.Errorf("%d %q, want %q", code, errs.String(), want)
+	}
+	inside := &url.Error{Op: "Post", URL: "http://herdsman/rpc/x", Err: io.ErrUnexpectedEOF}
+	for _, err := range []error{inside, fmt.Errorf("again: %w", inside)} {
+		if got := cloudWords(err); got != "unexpected EOF" {
+			t.Errorf("%v became %q", err, got)
 		}
 	}
 }

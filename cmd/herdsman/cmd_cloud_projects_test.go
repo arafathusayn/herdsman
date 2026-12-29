@@ -133,7 +133,7 @@ func TestCloudProjectOrders(t *testing.T) {
 		did, says string
 	}{
 		{[]string{"projects", "create", "New one"}, "CreateProject New one", "the new project New one (project-new3). Add people with:"},
-		{[]string{"projects", "rename", "New one", "It's new"}, "RenameProject project-new3 It's new", "a new name for the project New one (project-new3). The name that came back: It's new\n"},
+		{[]string{"projects", "rename", "New one", "It's new"}, "RenameProject project-new3 It's new", "the order to rename the project New one (project-new3). The name that came back: It's new\n"},
 		{append([]string{"members", "add", "bob@EXAMPLE.org"}, in...), "AddMember project-1 " + bobID, "that Bob@example.org (" + bobID + ") was put into the project The API (project-1), as a member."},
 		{append([]string{"members", "add", "person-unseen"}, in...), "AddMember project-1 person-unseen", "that person-unseen was put into the project"},
 		{append([]string{"members", "make-admin", "person-old"}, in...), "AppointProjectAdmin project-1 person-old", "that old@example.org (person-old) was made an admin of the project The API"},

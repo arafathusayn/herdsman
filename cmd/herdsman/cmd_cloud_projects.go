@@ -347,7 +347,7 @@ func renameProject(ctx context.Context, d projectDesk, words []string) (projectO
 			return &cloudv1beta1.Change{}, err // The answer has none. See unsure.
 		},
 		recorded: func() string {
-			return fmt.Sprintf("a new name for the project %s. The name that came back: %s", nameOfProject(project), printable(renamed.GetName()))
+			return fmt.Sprintf("the order to rename the project %s. The name that came back: %s", nameOfProject(project), printable(renamed.GetName()))
 		},
 		about: func(out *cloudProjectOrderJSON) {
 			out.Project = &cloudProjectJSON{ID: renamed.GetId(), Name: renamed.GetName()}
