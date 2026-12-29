@@ -263,8 +263,10 @@ func TestEnsureLeavesAFileThatItWouldNotWrite(t *testing.T) {
 func TestEnsureAsksSystemdForOtherFiles(t *testing.T) {
 	const other = "/etc/systemd/user/herdsman-daemon.service"
 	for name, answer := range map[string]string{
-		"in another folder": "LoadState=loaded\nFragmentPath=" + other + "\n",
-		"masked":            "LoadState=masked\nFragmentPath=/dev/null\n",
+		"in another folder": "LoadState=loaded\nFragmentPath=" + other + "\nDropInPaths=\nNeedDaemonReload=no\n",
+		"masked":            "LoadState=masked\nFragmentPath=/dev/null\nDropInPaths=\nNeedDaemonReload=no\n",
+		"a drop-in":         "LoadState=not-found\nFragmentPath=\nDropInPaths=/etc/systemd/user/herdsman-daemon.service.d/a.conf\nNeedDaemonReload=no\n",
+		"half an answer":    "LoadState=not-found\nFragmentPath=\nNeedDaemonReload=no\n",
 		"no answer":         "",
 	} {
 		for _, installed := range []bool{false, true} {
@@ -280,7 +282,7 @@ func TestEnsureAsksSystemdForOtherFiles(t *testing.T) {
 					}
 					return answer, nil
 				}
-				if err := c.ensure(); err == nil || !strings.Contains(err.Error(), "was left alone and nothing was started") {
+				if err := c.ensure(); err == nil || !strings.Contains(err.Error(), "nothing was started") {
 					t.Errorf("got %v", err)
 				}
 				if exists(c.s.UnitPath()) != installed {
@@ -400,8 +402,8 @@ func TestEnsureNamesADaemonOfAnotherFolderAtOnce(t *testing.T) {
 	})
 }
 
-// before lets something happen when a login has seen that there is no service, and is about
-// to write the file.
+// before lets something happen after the last look of a login that saw no service, directly
+// before it makes the file.
 func before(t *testing.T, happens func()) {
 	t.Helper()
 	old := link
@@ -421,26 +423,27 @@ func TestEnsureTwiceAtTheSameTime(t *testing.T) {
 		first.s = &sup
 		var file os.FileInfo
 		var calls int
+		var winner *Daemon
 		before(t, func() {
 			if err := first.ensure(); err != nil {
 				t.Fatal(err)
 			}
 			first.wantAnnounced(Installs)
+			winner = c.d
 			file, _ = os.Lstat(c.s.UnitPath())
 			calls = len(c.f.calls)
 		})
-		daemonBefore := func() *Daemon { return c.d }
 		if err := c.ensure(); err != nil {
 			t.Fatal(err)
 		}
-		c.wantAnnounced()
+		c.wantAnnounced(Installs) // It says so first, and only then sees the other one.
 		c.f.calls = c.f.calls[calls:]
 		c.onlyLooked()
 		after, err := os.Lstat(c.s.UnitPath())
 		if err != nil || !os.SameFile(file, after) {
 			t.Errorf("the file was replaced: %v", err)
 		}
-		if daemonBefore() != c.d || c.cancel == nil {
+		if winner == nil || winner != c.d || c.cancel == nil {
 			t.Error("the daemon of the first login is gone")
 		}
 	})
@@ -449,14 +452,14 @@ func TestEnsureTwiceAtTheSameTime(t *testing.T) {
 func TestEnsureLeavesAFileThatAppears(t *testing.T) {
 	onBoth(t, func(t *testing.T, c *ensureCase) {
 		before(t, func() { writeUnit(t, c.s, "my own") })
-		if err := c.ensure(); err == nil || !strings.Contains(err.Error(), "was left alone") {
+		if err := c.ensure(); err == nil || !strings.Contains(err.Error(), "was left alone") || !strings.Contains(err.Error(), "This command installed nothing") {
 			t.Errorf("got %v", err)
 		}
-		if c.unit() != "my own" {
-			t.Errorf("the file is now:\n%s", c.unit())
+		if c.unit() != "my own" || len(c.staged()) != 0 {
+			t.Errorf("%v beside the file, which is now:\n%s", c.staged(), c.unit())
 		}
 		c.onlyLooked()
-		c.wantAnnounced()
+		c.wantAnnounced(Installs)
 	})
 }
 
@@ -570,36 +573,38 @@ func TestEnsureCancelsAManagerThatHangs(t *testing.T) {
 	})
 }
 
-// Data that is not surely fine starts nothing, whether the service is installed or not. The
-// databases are real ones, and the reader is the daemon's own.
-func TestEnsureStartsNothingWithDataThatIsNotSurelyFine(t *testing.T) {
-	version := func(n int, sides bool) func(*testing.T, string) {
-		return func(t *testing.T, path string) {
-			db, err := store.Open(path, store.Writer, store.KindAccount)
-			if err != nil {
-				t.Fatal(err)
+// accountOf makes an account database of the schema n, with or without its side files.
+func accountOf(n int, sides bool) func(*testing.T, string) {
+	return func(t *testing.T, path string) {
+		db, err := store.Open(path, store.Writer, store.KindAccount)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", n)); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Query("PRAGMA wal_checkpoint(TRUNCATE)", nil, func(store.Row) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		for _, side := range []string{"-wal", "-shm"} {
+			if !exists(path + side) {
+				t.Fatalf("no %s to begin with", side)
 			}
-			if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", n)); err != nil {
-				t.Fatal(err)
-			}
-			if err := db.Query("PRAGMA wal_checkpoint(TRUNCATE)", nil, func(store.Row) error { return nil }); err != nil {
-				t.Fatal(err)
-			}
-			if err := db.Close(); err != nil {
-				t.Fatal(err)
-			}
-			for _, side := range []string{"-wal", "-shm"} {
-				if !exists(path + side) {
-					t.Fatalf("no %s to begin with", side)
-				}
-				if !sides {
-					if err := os.Remove(path + side); err != nil {
-						t.Fatal(err)
-					}
+			if !sides {
+				if err := os.Remove(path + side); err != nil {
+					t.Fatal(err)
 				}
 			}
 		}
 	}
+}
+
+// Data that is not surely fine starts nothing, whether the service is installed or not. The
+// databases are real ones, and the reader is the daemon's own.
+func TestEnsureStartsNothingWithDataThatIsNotSurelyFine(t *testing.T) {
 	content := func(text string, mode os.FileMode) func(*testing.T, string) {
 		return func(t *testing.T, path string) {
 			for _, side := range []string{"", "-wal", "-shm"} {
@@ -619,12 +624,12 @@ func TestEnsureStartsNothingWithDataThatIsNotSurelyFine(t *testing.T) {
 		make func(*testing.T, string)
 		says string
 	}{
-		"older":                    {version(newest-1, true), older},
+		"older":                    {accountOf(newest-1, true), older},
 		"empty":                    {content("", 0o600), older},
-		"newer":                    {version(newest+1, true), newer},
-		"older without side files": {version(newest-1, false), unclear},
-		"newer without side files": {version(newest+1, false), unclear},
-		"current without its side": {version(newest, false), unclear},
+		"newer":                    {accountOf(newest+1, true), newer},
+		"older without side files": {accountOf(newest-1, false), unclear},
+		"newer without side files": {accountOf(newest+1, false), unclear},
+		"current without its side": {accountOf(newest, false), unclear},
 		"no database":              {content(strings.Repeat("x", 4096), 0o600), unclear},
 		"open to others":           {content("", 0o644), unclear},
 		"unreadable":               {content("", 0), unclear},
@@ -658,6 +663,270 @@ func TestEnsureStartsNothingWithDataThatIsNotSurelyFine(t *testing.T) {
 					}
 					if has, _ := os.ReadFile(path); !bytes.Equal(had, has) {
 						t.Error("the data changed")
+					}
+					if exists(c.s.UnitPath()) != installed {
+						t.Error("the service file changed")
+					}
+					c.onlyLooked()
+					c.wantAnnounced()
+				})
+			})
+		}
+	}
+}
+
+// staged are the files that are not finished beside the service file.
+func (c *ensureCase) staged() []string {
+	c.t.Helper()
+	left, err := filepath.Glob(filepath.Join(filepath.Dir(c.s.UnitPath()), ".daemon.*"))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return left
+}
+
+// What changes while the person is told counts: everything is looked at again, and nothing
+// is installed, enabled or started on the ground of the first look.
+func TestEnsureLooksAgainAfterItSaysSo(t *testing.T) {
+	account := func(c *ensureCase) string { return filepath.Join(c.ph, "daemon", "account.db") }
+	for name, k := range map[string]struct {
+		happens func(*testing.T, *ensureCase)
+		says    string // "": the daemon that won is waited for
+		unit    string // the service file afterwards, when it is another one
+	}{
+		"an older account": {happens: func(t *testing.T, c *ensureCase) {
+			accountOf(store.Newest(store.KindAccount)-1, true)(t, account(c))
+		}, says: "converts it for good"},
+		"a side file without its database": {happens: func(t *testing.T, c *ensureCase) {
+			for _, side := range []string{"", "-shm"} {
+				if err := os.Remove(account(c) + side); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, says: "account.db-wal"},
+		"a broken registry": {happens: func(t *testing.T, c *ensureCase) {
+			if err := os.WriteFile(filepath.Join(c.ph, "daemon", "routes.json"), []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, says: "routes.json"},
+		"a manual daemon": {happens: func(_ *testing.T, c *ensureCase) { c.start() }},
+		"a manual daemon with an account that is not fine": {happens: func(t *testing.T, c *ensureCase) {
+			holdLock(t, AccountLockPath(c.home), "")
+			holdLock(t, filepath.Join(c.ph, stateLockName), "")
+			accountOf(store.Newest(store.KindAccount)-1, true)(t, account(c))
+			c.slowClock(nil)
+		}, says: "It was left alone"},
+		"another service file": {happens: func(t *testing.T, c *ensureCase) { writeUnit(t, c.s, "my own") }, says: "was left alone", unit: "my own"},
+	} {
+		for _, installed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, installed %v", name, installed), func(t *testing.T) {
+				onBoth(t, func(t *testing.T, c *ensureCase) {
+					want, says := k.unit, Installs
+					if installed {
+						c.stopped()
+						says = Starts
+						if want == "" {
+							want = c.unit()
+						}
+					}
+					err := c.s.Ensure(context.Background(), func(what Ensured) {
+						c.announced = append(c.announced, what)
+						k.happens(t, c)
+					})
+					switch {
+					case k.says == "" && err != nil:
+						t.Error(err)
+					case k.says != "" && (err == nil || !strings.Contains(err.Error(), k.says)):
+						t.Errorf("got %v", err)
+					case k.says != "" && strings.Contains(err.Error(), "This command installed nothing") == installed:
+						t.Errorf("what it says about itself: %v", err)
+					case err != nil && strings.Contains(err.Error(), "uninstall"):
+						t.Errorf("it would take away what somebody else did: %v", err)
+					}
+					if exists(c.s.UnitPath()) != (want != "") || want != "" && c.unit() != want {
+						t.Error("the service file is another one")
+					}
+					if left := c.staged(); len(left) != 0 {
+						t.Errorf("it left %v", left)
+					}
+					c.onlyLooked()
+					c.wantAnnounced(says)
+				})
+			})
+		}
+	}
+}
+
+// Who takes the service away meanwhile does not want it, so it is not made again.
+func TestEnsureDoesNotBringBackARemovedService(t *testing.T) {
+	onBoth(t, func(t *testing.T, c *ensureCase) {
+		c.stopped()
+		err := c.s.Ensure(context.Background(), func(Ensured) {
+			if err := os.Remove(c.s.UnitPath()); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if err == nil || !strings.Contains(err.Error(), "was removed") || exists(c.s.UnitPath()) {
+			t.Errorf("got %v", err)
+		}
+		c.onlyLooked()
+	})
+}
+
+// Directly before the file is made, the command can have been stopped or have no time left.
+func TestEnsureMakesNoFileWithoutTime(t *testing.T) {
+	for _, stopped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stopped %v", stopped), func(t *testing.T) {
+			onBoth(t, func(t *testing.T, c *ensureCase) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				at := time.Unix(1_800_000_000, 0)
+				c.s.Now = func() time.Time { return at }
+				told := false
+				c.s.Query = func(name string, args ...string) (string, error) {
+					out, err := c.f.query(name, args...)
+					if told && !slices.Contains(args, "LoadState") { // The last look.
+						if stopped {
+							cancel()
+						} else {
+							at = at.Add(c.s.Wait)
+						}
+					}
+					return out, err
+				}
+				err := c.s.Ensure(ctx, func(Ensured) { told = true })
+				if stopped && !errors.Is(err, context.Canceled) || !stopped && (err == nil || !strings.Contains(err.Error(), "within 3s") || !strings.Contains(err.Error(), "This command installed nothing")) {
+					t.Errorf("got %v", err)
+				}
+				if exists(c.s.UnitPath()) || len(c.staged()) != 0 {
+					t.Error("it made a file")
+				}
+				c.onlyLooked()
+			})
+		})
+	}
+}
+
+// The file is there after a failed sync of its folder, and the message does not deny it.
+func TestEnsureSaysThatTheFileStaysAfterAFailedSync(t *testing.T) {
+	onBoth(t, func(t *testing.T, c *ensureCase) {
+		oldLink, oldSync := link, fsync
+		t.Cleanup(func() { link, fsync = oldLink, oldSync })
+		link = func(from, to string) error {
+			fsync = func(*os.File) error { return errors.New("the disk is gone") }
+			return oldLink(from, to)
+		}
+		err := c.ensure()
+		if err == nil || !strings.Contains(err.Error(), "the disk is gone") || !strings.Contains(err.Error(), "This command made the service file "+c.s.UnitPath()) || strings.Contains(err.Error(), "installed nothing") {
+			t.Errorf("got %v", err)
+		}
+		if want, _ := c.s.UnitText(); c.unit() != want || len(c.staged()) != 0 {
+			t.Errorf("the service file:\n%s", c.unit())
+		}
+		c.onlyLooked()
+		c.wantAnnounced(Installs)
+	})
+}
+
+// What systemd has loaded can be more than the file, and only its own answer after the
+// reload tells. Without the whole answer nothing is enabled.
+func TestEnsureChecksWhatSystemdHasLoaded(t *testing.T) {
+	const dropIn = "/etc/systemd/user/herdsman-daemon.service.d/home.conf"
+	for name, k := range map[string]struct {
+		key, value string // what systemd answers after the reload; no value: the key is missing
+		text       string // what the file is after the reload
+	}{
+		"a drop-in":            {key: "DropInPaths=", value: dropIn},
+		"another file":         {key: "FragmentPath=", value: "/etc/systemd/user/herdsman-daemon.service"},
+		"a file that is bad":   {key: "LoadState=", value: "bad-setting"},
+		"a file that is newer": {key: "NeedDaemonReload=", value: "yes"},
+		"no drop-ins key":      {key: "DropInPaths="},
+		"no file key":          {key: "FragmentPath="},
+		"no state key":         {key: "LoadState="},
+		"no reload key":        {key: "NeedDaemonReload="},
+		"another text":         {text: "[Service]\nExecStart=/bin/other\n"},
+	} {
+		for _, installed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, installed %v", name, installed), func(t *testing.T) {
+				c := newEnsureCase(t, "linux")
+				if installed {
+					c.stopped()
+				}
+				reloaded := false
+				c.s.Run = func(name string, args ...string) error {
+					if slices.Contains(args, "daemon-reload") {
+						reloaded = true
+						if k.text != "" {
+							writeUnit(t, c.s, k.text)
+						}
+					}
+					return c.f.run(name, args...)
+				}
+				c.s.Query = func(name string, args ...string) (string, error) {
+					out, err := c.f.query(name, args...)
+					if !reloaded || k.key == "" {
+						return out, err
+					}
+					var kept strings.Builder
+					for line := range strings.Lines(out) {
+						switch {
+						case !strings.HasPrefix(line, k.key):
+							kept.WriteString(line)
+						case k.value != "":
+							kept.WriteString(k.key + k.value + "\n")
+						}
+					}
+					return kept.String(), err
+				}
+				err := c.ensure()
+				if err == nil || !strings.Contains(err.Error(), "did not enable or start it") || strings.Contains(err.Error(), "This command made the service file") == installed {
+					t.Errorf("got %v", err)
+				}
+				want, _ := c.s.UnitText()
+				if k.text != "" {
+					want = k.text
+				}
+				if c.unit() != want {
+					t.Errorf("the service file:\n%s", c.unit())
+				}
+				if !reloaded || c.f.index("enable") >= 0 {
+					t.Errorf("reloaded %v, calls %v", reloaded, c.f.calls)
+				}
+			})
+		}
+	}
+}
+
+// Without a database its side files must not be there either, and the routes must be
+// readable. Otherwise the daemon ends at every start, and the manager starts it for ever.
+func TestEnsureStartsNothingWithHalfOfTheData(t *testing.T) {
+	for file, text := range map[string]string{
+		"account.db-wal": "", "account.db-shm": "", "account.db-journal": "", "routes.json": "{",
+	} {
+		for _, installed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, installed %v", file, installed), func(t *testing.T) {
+				onBoth(t, func(t *testing.T, c *ensureCase) {
+					if installed {
+						c.stopped()
+					}
+					dir := filepath.Join(c.ph, "daemon")
+					if file != "routes.json" {
+						for _, side := range []string{"", "-wal", "-shm", "-journal"} {
+							_ = os.Remove(filepath.Join(dir, "account.db"+side))
+						}
+					}
+					path := filepath.Join(dir, file)
+					if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Chmod(path, 0o644); err != nil {
+						t.Fatal(err)
+					}
+					if err := c.ensure(); err == nil || !strings.Contains(err.Error(), "nothing was started") || !strings.Contains(err.Error(), path) {
+						t.Errorf("got %v", err)
+					}
+					if has, err := os.ReadFile(path); err != nil || string(has) != text || file != "routes.json" && exists(filepath.Join(dir, "account.db")) {
+						t.Errorf("the data changed: %q %v", has, err)
 					}
 					if exists(c.s.UnitPath()) != installed {
 						t.Error("the service file changed")

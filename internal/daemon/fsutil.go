@@ -73,20 +73,14 @@ func writeTemp(dir string, data []byte, perm os.FileMode) (string, error) {
 	return f.Name(), nil
 }
 
-// createDurable is writeDurable for a path that has to be free. Whatever is there stays,
-// also when it came a moment ago, and the error is then os.ErrExist. The file can be there
-// after another error: created says so.
-func createDurable(path string, data []byte, perm os.FileMode) (created bool, err error) {
-	dir := filepath.Dir(path)
-	tmp, err := writeTemp(dir, data, perm)
-	if err != nil {
-		return false, err
-	}
-	defer os.Remove(tmp)
+// linkDurable gives the finished file tmp, in the same folder, the name path too. That has to
+// be free: whatever is there stays, also when it came a moment ago, and the error is then
+// os.ErrExist. The new name can be there after another error: linked says so.
+func linkDurable(tmp, path string) (linked bool, err error) {
 	if err := link(tmp, path); err != nil {
 		return false, err
 	}
-	return true, syncDir(dir)
+	return true, syncDir(filepath.Dir(path))
 }
 
 // fsync makes a file's or a folder's data durable. The package's tests run

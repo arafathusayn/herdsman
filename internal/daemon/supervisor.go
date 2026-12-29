@@ -479,12 +479,23 @@ func (s *Supervisor) start() error {
 		}
 		return s.run("launchctl", "bootstrap", s.domain(), s.UnitPath())
 	}
-	if err := s.run("systemctl", "--user", "daemon-reload"); err != nil {
-		if noManager(err) {
-			return fmt.Errorf("%w (%v)", errNoManager, err)
-		}
+	if err := s.reload(); err != nil {
 		return err
 	}
+	return s.enableNow()
+}
+
+// reload makes systemd read the unit files again.
+func (s *Supervisor) reload() error {
+	err := s.run("systemctl", "--user", "daemon-reload")
+	if err != nil && noManager(err) {
+		return fmt.Errorf("%w (%v)", errNoManager, err)
+	}
+	return err
+}
+
+// enableNow enables and starts the unit that systemd has loaded.
+func (s *Supervisor) enableNow() error {
 	err := s.run("systemctl", "--user", "enable", "--now", systemdUnit)
 	// systemd also reads units from folders that Installed does not know.
 	if err != nil && !s.Installed() {

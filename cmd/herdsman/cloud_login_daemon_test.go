@@ -184,7 +184,7 @@ cd "${0%/*}" || exit 1
 echo "$*" >> calls
 unit="$HOME/.config/systemd/user/herdsman-daemon.service"
 case "$*" in
-*LoadState*) if [ -f "$unit" ]; then echo LoadState=loaded; echo "FragmentPath=$unit"; else echo LoadState=not-found; echo FragmentPath=; fi ;;
+*LoadState*) if [ -f "$unit" ]; then echo LoadState=loaded; echo "FragmentPath=$unit"; else echo LoadState=not-found; echo FragmentPath=; fi; echo DropInPaths=; echo NeedDaemonReload=no ;;
 *ActiveState*) if [ -f pid ]; then echo ActiveState=active; echo "MainPID=$(/bin/cat pid)"; else echo ActiveState=inactive; echo MainPID=0; fi ;;
 *"enable --now"*)
 	line=$(/usr/bin/sed -n 's/^ExecStart=//p' "$unit")

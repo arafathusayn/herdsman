@@ -74,10 +74,18 @@ func (f *fakeSupervisor) query(name string, args ...string) (string, error) {
 		return fmt.Sprintf("gui/501/ai.herdsman.daemon = {\n\tpid = %d\n}\n", pid), nil
 	}
 	if strings.Contains(call, "LoadState") {
-		if !exists(f.unit) {
-			return "LoadState=not-found\nFragmentPath=\n", nil
+		state, file := "not-found", ""
+		if exists(f.unit) {
+			state, file = "loaded", f.unit
 		}
-		return "LoadState=loaded\nFragmentPath=" + f.unit + "\n", nil
+		out := "LoadState=" + state + "\nNeedDaemonReload=no\n"
+		if file != "" || slices.Contains(args, "--all") {
+			out += "FragmentPath=" + file + "\n"
+		}
+		if slices.Contains(args, "--all") {
+			out += "DropInPaths=\n"
+		}
+		return out, nil
 	}
 	if !f.loaded {
 		return "ActiveState=inactive\nMainPID=0\n", nil

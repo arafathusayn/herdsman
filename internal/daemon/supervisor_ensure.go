@@ -17,17 +17,17 @@ import (
 type Ensured int
 
 const (
-	Installs Ensured = iota // it wrote the service file, and starts the service
+	Installs Ensured = iota // it makes the service file, and starts the service
 	Starts                  // the service file is there, and it starts the service
 )
 
 // Ensure makes sure that the daemon answers, for a command that found none. It only adds
 // what is missing: it never replaces a file, and never stops or restarts anything. A daemon
-// that runs or is starting is only waited for. What is not clear is refused, and then
-// nothing has changed. All of it has one deadline, and ends with ctx.
+// that runs or is starting is only waited for. What is not clear is refused. All of it has
+// one deadline, and ends with ctx.
 //
-// It calls announce once, before it enables and starts the service, and not at all when it
-// does neither.
+// It calls announce at most once, before it installs, enables or starts anything. Then it
+// looks at everything again, because much can change while a person is told.
 func (s *Supervisor) Ensure(ctx context.Context, announce func(Ensured)) error {
 	s.begin()
 	s.ctx = ctx
@@ -43,47 +43,130 @@ func (s *Supervisor) ensure(announce func(Ensured)) error {
 	if !filepath.IsAbs(s.Binary) {
 		return fmt.Errorf("the binary path %s is not absolute", s.Binary)
 	}
-	for {
-		by, err := s.taken()
-		if err != nil {
-			return err
+	told, installs := false, false
+	tell := func(what Ensured) {
+		if !told {
+			told, installs = true, what == Installs
+			announce(what)
 		}
-		if by != "" {
-			return s.waitFor(by)
-		}
-		installed, err := s.ownUnit()
-		if err != nil {
-			return err
-		}
-		if err := s.checkAccount(installed); err != nil {
-			return err
-		}
-		// A home that the daemon refuses would make the manager start it again and again.
-		if err := checkPrivateHome(s.PrivateHome); err != nil {
-			return err
-		}
-		if err := s.makeLogFolder(); err != nil {
-			return err
-		}
-		if err := s.context().Err(); err != nil {
-			return err
-		}
-		if installed {
-			announce(Starts)
-			return s.startOnce()
-		}
-		published, err := s.publish()
-		if published {
-			announce(Installs) // Nothing can fail between the file and this.
-		}
-		switch {
-		case errors.Is(err, os.ErrExist) && !published && s.remaining() > 0:
-			continue // Somebody else was faster, so everything is looked at again.
-		case err != nil:
-			return err
-		}
-		return s.startOnce()
 	}
+	for {
+		next, err := s.prepare(tell)
+		switch next {
+		case lookAgain:
+		case answers:
+			return nil
+		case startIt:
+			return s.startOnce(false)
+		case startNew:
+			if err != nil {
+				return s.madeFile(err)
+			}
+			return s.startOnce(true)
+		default:
+			if installs {
+				err = fmt.Errorf("%w. This command installed nothing", err)
+			}
+			return err
+		}
+	}
+}
+
+// step is what comes after prepare.
+type step int
+
+const (
+	refused   step = iota // nothing was made or started
+	lookAgain             // somebody else made the service file a moment ago
+	answers               // the daemon of somebody else answers
+	startIt               // the service can be started
+	startNew              // the service file is new; with an error it is not started
+)
+
+// prepare looks, tells and looks again. Then it makes the service file if there is none.
+func (s *Supervisor) prepare(tell func(Ensured)) (step, error) {
+	// What runs is not judged, so this comes before the rest.
+	if next, err := s.waitForOther(); next != startIt {
+		return next, err
+	}
+	installed, err := s.inspect()
+	if err != nil {
+		return refused, err
+	}
+	var staged string
+	if installed {
+		tell(Starts)
+	} else {
+		if staged, err = s.stage(); err != nil {
+			return refused, err
+		}
+		defer os.Remove(staged)
+		tell(Installs)
+	}
+
+	// The slow reads of the data come first, and the locks last. Who has won meanwhile is
+	// waited for, whatever the rest says.
+	still, unclear := s.inspect()
+	if next, err := s.waitForOther(); next != startIt {
+		return next, err
+	}
+	switch {
+	case unclear != nil:
+		return refused, unclear
+	case s.context().Err() != nil:
+		return refused, s.context().Err()
+	case s.remaining() == 0:
+		return refused, fmt.Errorf("the checks before the start did not end within %s, so nothing was started", s.wait())
+	case installed && !still:
+		return refused, fmt.Errorf("the service file %s was removed meanwhile, so nothing was started", s.UnitPath())
+	case installed:
+		return startIt, nil
+	case still:
+		return lookAgain, nil
+	}
+	linked, err := linkDurable(staged, s.UnitPath())
+	switch {
+	case linked:
+		return startNew, err
+	case errors.Is(err, os.ErrExist):
+		return lookAgain, nil
+	}
+	return refused, err
+}
+
+// inspect looks at all that a start needs, and is an error when something is not clear. The
+// data comes first, because reading it can take seconds.
+func (s *Supervisor) inspect() (installed bool, err error) {
+	if err := s.checkData(); err != nil {
+		return false, err
+	}
+	if installed, err = s.ownUnit(); err != nil {
+		return false, err
+	}
+	if err := s.context().Err(); err != nil {
+		return false, err
+	}
+	// A home that the daemon refuses would make the manager start it again and again.
+	if err := checkPrivateHome(s.PrivateHome); err != nil {
+		return false, err
+	}
+	return installed, s.makeLogFolder()
+}
+
+// waitForOther waits for a daemon that somebody else runs or starts. Without one, the next
+// step is startIt.
+func (s *Supervisor) waitForOther() (step, error) {
+	by, err := s.taken()
+	if err != nil {
+		return refused, err
+	}
+	if by == "" {
+		return startIt, nil
+	}
+	if err := s.waitFor(by); err != nil {
+		return refused, err
+	}
+	return answers, nil
 }
 
 // taken says what already runs or starts the daemon, or "". Only a daemon outside the
@@ -123,16 +206,19 @@ func (s *Supervisor) waitFor(by string) error {
 }
 
 // startOnce starts the service, unless another command does so at the same time.
-func (s *Supervisor) startOnce() error {
-	if startErr := s.start(); startErr != nil {
+func (s *Supervisor) startOnce(made bool) error {
+	if startErr := s.startOwn(); startErr != nil {
 		by, err := s.taken()
-		if err != nil {
-			return err
+		switch {
+		case err == nil && by != "":
+			return s.waitFor(by)
+		case err != nil:
+			startErr = err
 		}
-		if by == "" {
-			return startErr
+		if made {
+			return s.madeFile(startErr)
 		}
-		return s.waitFor(by)
+		return startErr
 	}
 	if _, err := s.waitHello(); err != nil {
 		return fmt.Errorf("%w; its service stays installed and enabled. Look at it with herdsman daemon status and in %s", err, s.logPath())
@@ -140,23 +226,46 @@ func (s *Supervisor) startOnce() error {
 	return nil
 }
 
-// publish writes the service file where there is none.
-func (s *Supervisor) publish() (published bool, err error) {
+// madeFile adds to err what this command leaves behind.
+func (s *Supervisor) madeFile(err error) error {
+	return fmt.Errorf("%w. This command made the service file %s and leaves it there", err, s.UnitPath())
+}
+
+// startOwn is start, but systemd enables only what this herdsman writes.
+func (s *Supervisor) startOwn() error {
+	if s.goos() == "darwin" {
+		return s.start()
+	}
+	if err := s.reload(); err != nil {
+		return err
+	}
+	if err := s.checkLoaded(); err != nil {
+		return fmt.Errorf("%w, so this command did not enable or start it; look at it with: systemctl --user cat %s", err, systemdUnit)
+	}
+	return s.enableNow()
+}
+
+// stage writes the service file beside its place, under another name.
+func (s *Supervisor) stage() (string, error) {
 	text, err := s.UnitText()
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	if err := os.MkdirAll(filepath.Dir(s.UnitPath()), 0o755); err != nil {
-		return false, err
+	dir := filepath.Dir(s.UnitPath())
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
 	}
-	return createDurable(s.UnitPath(), []byte(text), 0o644)
+	return writeTemp(dir, []byte(text), 0o644)
 }
+
+// maxUnit is more than any service file of herdsman has.
+const maxUnit = 64 << 10
 
 // ownUnit reports whether the service file is there. One that this herdsman would not write
 // can be somebody's own and is an error, and so is one that cannot be read.
 func (s *Supervisor) ownUnit() (installed bool, err error) {
 	path := s.UnitPath()
-	have, err := readSmall(path, 64<<10)
+	have, err := readSmall(path, maxUnit)
 	installed = !errors.Is(err, os.ErrNotExist)
 	if installed && err != nil {
 		return false, fmt.Errorf("the service file cannot be read (%v), so nothing was started; herdsman daemon install replaces it", err)
@@ -168,25 +277,67 @@ func (s *Supervisor) ownUnit() (installed bool, err error) {
 		return installed, nil
 	}
 	// systemd reads other folders too, and another file can go before this one.
-	out, err := s.query("systemctl", "--user", "show", "-p", "LoadState", "-p", "FragmentPath", systemdUnit)
+	u, err := s.loadedUnit()
 	if err != nil {
-		return false, fmt.Errorf("reading the systemd unit's file: %v", err)
+		return false, err
 	}
-	state, file := fieldText(out, "LoadState="), fieldText(out, "FragmentPath=")
-	if state == "not-found" || installed && state == "loaded" && sameExecutable(file, path) {
+	if u.dropIns == "" && (u.state == "not-found" || installed && u.state == "loaded" && sameExecutable(u.file, path)) {
 		return installed, nil
 	}
-	return false, fmt.Errorf("systemd has %s with the state %q from %q, which is not the file that this herdsman writes, so it was left alone and nothing was started; look at it with: systemctl --user cat %s", systemdUnit, state, file, systemdUnit)
+	return false, fmt.Errorf("%w, so it was left alone and nothing was started; look at it with: systemctl --user cat %s", u.notOurs(), systemdUnit)
 }
 
-// fieldText is the rest of the first line that starts with key.
-func fieldText(out, key string) string {
-	for line := range strings.Lines(out) {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(line), key); ok {
-			return v
+// checkLoaded is an error unless the service that systemd has loaded is this herdsman's file
+// and nothing else. The file is read first: when systemd needs no reload after that, it has
+// loaded what was read.
+func (s *Supervisor) checkLoaded() error {
+	path := s.UnitPath()
+	if text, err := readSmall(path, maxUnit); err != nil {
+		return fmt.Errorf("the service file cannot be read (%v)", err)
+	} else if !s.wouldWrite(string(text)) {
+		return fmt.Errorf("the service file %s is not the one that this herdsman (%s) writes any more", path, s.Binary)
+	}
+	u, err := s.loadedUnit()
+	if err != nil {
+		return err
+	}
+	if u.state != "loaded" || !sameExecutable(u.file, path) || u.dropIns != "" || u.stale != "no" {
+		return u.notOurs()
+	}
+	return nil
+}
+
+// loadedUnit is what systemd knows about the unit, which can be more than its file.
+type loadedUnit struct{ state, file, dropIns, stale string }
+
+func (u loadedUnit) notOurs() error {
+	return fmt.Errorf("systemd has %s with the state %q from %q, the drop-ins %q and a reload needed %q, which is not the service that this herdsman writes", systemdUnit, u.state, u.file, u.dropIns, u.stale)
+}
+
+// loadedUnit asks systemd. An answer that leaves something out is an error.
+func (s *Supervisor) loadedUnit() (u loadedUnit, err error) {
+	// Without --all it leaves out what is empty.
+	out, err := s.query("systemctl", "--user", "show", "--all", "-p", "LoadState", "-p", "FragmentPath", "-p", "DropInPaths", "-p", "NeedDaemonReload", systemdUnit)
+	if err != nil {
+		return u, fmt.Errorf("reading what systemd has loaded: %v", err)
+	}
+	for key, value := range map[string]*string{"LoadState=": &u.state, "FragmentPath=": &u.file, "DropInPaths=": &u.dropIns, "NeedDaemonReload=": &u.stale} {
+		var there bool
+		if *value, there = fieldText(out, key); !there {
+			return u, fmt.Errorf("systemd did not say %s for %s, so nothing was started", strings.TrimSuffix(key, "="), systemdUnit)
 		}
 	}
-	return ""
+	return u, nil
+}
+
+// fieldText is the rest of the first line that starts with key, if there is one.
+func fieldText(out, key string) (string, bool) {
+	for line := range strings.Lines(out) {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), key); ok {
+			return v, true
+		}
+	}
+	return "", false
 }
 
 // wouldWrite reports whether text is the whole unit of this herdsman and this private home.
@@ -223,16 +374,32 @@ func (s *Supervisor) unitProgram(text string) (string, bool) {
 	return strings.NewReplacer(`\\`, `\`, `\"`, `"`, "%%", "%", "$$", "$").Replace(text), true
 }
 
-// checkAccount goes on only when a start surely converts nothing: the account database is not
-// there, or it has the schema of this herdsman. The manager would start a daemon that cannot
-// read its data again and again, and a conversion cannot be taken back.
-func (s *Supervisor) checkAccount(installed bool) error {
+// checkData goes on only when a start surely converts nothing and can read what is there. The
+// manager would start a daemon that cannot read its data again and again, and a conversion
+// cannot be taken back.
+func (s *Supervisor) checkData() error {
+	if _, err := ReadRoutes(s.PrivateHome); err != nil {
+		return fmt.Errorf("nothing was started, because the daemon could not read %s: %w", filepath.Join(s.PrivateHome, "daemon", "routes.json"), err)
+	}
+	return s.checkAccount()
+}
+
+// checkAccount wants an account database with the schema of this herdsman, or surely none.
+func (s *Supervisor) checkAccount() error {
 	path := filepath.Join(s.PrivateHome, "daemon", "account.db")
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		// The daemon makes a new one, but not over what is left of another one.
+		for _, side := range []string{"-wal", "-shm", "-journal"} {
+			if _, err := os.Lstat(path + side); err == nil {
+				return fmt.Errorf("nothing was started, because %s is there without its database %s", path+side, path)
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("nothing was started, because the data cannot be checked: %w", err)
+			}
+		}
 		return nil
 	}
 	anyway := "herdsman daemon install"
-	if installed {
+	if s.Installed() {
 		anyway = "herdsman daemon start"
 	}
 	c, err := store.Open(path, store.Reader, store.KindAccount)
