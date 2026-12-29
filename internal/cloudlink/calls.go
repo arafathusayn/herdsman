@@ -59,14 +59,14 @@ func Ask[Service, Req, Res any](ctx context.Context, l *Link, name string, of fu
 	const ended = "the sign-in that this was asked with has ended"
 	switch counts := l.counts(lg); {
 	case order && err != nil && !errors.Is(err, cloud.ErrMayBeDone) && cloud.CodeOf(err) == "" && !isUnimplemented(err):
-		return none, "", rpc.Errorf(rpc.FailedPrecondition, "%v; nothing was sent", said(err))
+		return none, "", rpc.Errorf(rpc.FailedPrecondition, "%v; nothing was sent", saidOf(err))
 	case order && !counts:
 		return none, "", rpc.Errorf(rpc.Unavailable, ended)
 	case !counts:
 		return none, "", failed(cloud.NotSignedIn, ended, nil)
 	case order && errors.Is(err, cloud.ErrMayBeDone):
 		// The code of a later refusal says nothing about the first try, so none goes out.
-		return none, nameOf(lg), rpc.Errorf(rpc.Unavailable, "%v", said(err))
+		return none, nameOf(lg), rpc.Errorf(rpc.Unavailable, "%v", saidOf(err))
 	case err != nil:
 		return none, nameOf(lg), inOurWords(err)
 	}
@@ -130,7 +130,16 @@ func inOurWords(err error) error {
 	case isUnimplemented(err):
 		return rpc.Errorf(rpc.Unimplemented, "this Cloud cannot do that; its herdsman may be older")
 	}
-	return rpc.Errorf(rpc.Unavailable, "%s", said(err))
+	return rpc.Errorf(rpc.Unavailable, "%s", saidOf(err))
+}
+
+// saidOf is said for a call to a service of the Cloud. A server of herdsman gives a plain 404
+// for a call that it does not have, as a proxy can.
+func saidOf(err error) error {
+	if failure, ok := errors.AsType[*rpc.Error](err); ok && failure.Guessed() && failure.Code == rpc.Unimplemented {
+		return errors.New("the Cloud does not have this call, because its herdsman is older, or something else answered in its place")
+	}
+	return said(err)
 }
 
 // isUnimplemented says that the Cloud itself does not have the call. The 404 of a proxy is

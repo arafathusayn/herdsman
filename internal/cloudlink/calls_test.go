@@ -343,3 +343,11 @@ func TestNobodyCallsWithWhatASignOutLeft(t *testing.T) {
 		}
 	})
 }
+
+// A server of herdsman without a call gives a plain 404, and so does a proxy.
+func TestAPlain404IsOneOfTwo(t *testing.T) {
+	err := inOurWords(rpc.ParseError(404, []byte("PLANTED")))
+	if !strings.Contains(err.Error(), "its herdsman is older, or something else answered") || isRefusal(err) {
+		t.Error(err)
+	}
+}
