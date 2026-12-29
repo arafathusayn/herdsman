@@ -145,16 +145,17 @@ func TestTheBodiesOfAllRequestsHaveALimit(t *testing.T) {
 		if got := d.counter.held(); got != 64*mib {
 			t.Errorf("%d MiB are held", got/mib)
 		}
-		for _, s := range all {
+		// One goes at a time, and what is held is counted when all the others stand still. In
+		// between, one that has given its part back can still have to write its answer.
+		for i, s := range all {
 			close(s.let)
+			synctest.Wait()
+			s.is(t, fmt.Sprint("request ", i), 200, 0)
+			if got, want := d.counter.held(), min(64*mib, int64(len(all)-i-1)*8*mib); got != want {
+				t.Errorf("after request %d, %d MiB are held; want %d", i, got/mib, want/mib)
+			}
 		}
 		d.wait.Wait()
-		for i, s := range all {
-			s.is(t, fmt.Sprint("request ", i), 200, 0)
-		}
-		if d.counter.most != 64*mib || d.counter.mostOf > 16*mib || d.counter.now != 0 {
-			t.Errorf("%d MiB at most, %d MiB for one person, %d at the end", d.counter.most/mib, d.counter.mostOf/mib, d.counter.now)
-		}
 	})
 }
 
