@@ -61,8 +61,8 @@ func outside(path, folder string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	inside, err := privatefile.Within(parent, folder)
-	if err == nil && (inside || parent == folder) {
+	inside, err := privatefile.Within(parent+"/", folder) // With the slash it begins at the parent itself.
+	if err == nil && inside {
 		err = ErrOutInside
 	}
 	return filepath.Join(parent, path[cut:]), err

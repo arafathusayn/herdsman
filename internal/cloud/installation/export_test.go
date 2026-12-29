@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -80,5 +81,20 @@ func TestAnExportNeedsTheInstallationForItself(t *testing.T) {
 	}
 	if _, err := os.Lstat(out); !errors.Is(err, os.ErrNotExist) {
 		t.Error("it left a file")
+	}
+}
+
+// A volume can take two spellings for one folder.
+func TestAnExportUnderAnotherSpelling(t *testing.T) {
+	f, key := fresh(t)
+	make1(t, f, key)
+	other := filepath.Join(filepath.Dir(string(f)), strings.ToUpper(filepath.Base(string(f))))
+	if _, err := os.Stat(other); err != nil || other == string(f) {
+		t.Skip("this volume takes one spelling only")
+	}
+	for _, out := range []string{filepath.Join(other, "x"), filepath.Join(other, "DATA", "x")} {
+		if err := f.Export(t.Context(), key, options, out); !errors.Is(err, ErrOutInside) {
+			t.Errorf("%s: %v", out, err)
+		}
 	}
 }
