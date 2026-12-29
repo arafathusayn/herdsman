@@ -33,7 +33,7 @@ func (g *Guard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, route.maxBody()) // Only through w it closes the connection.
 	c := &call{who: g.who, ctx: r.Context(), changes: route.Rule.changes(g.rights)}
 	defer c.about(nil)
-	out, more := newAnswer(), []any(nil)
+	out, more := newAnswer(route.Rule), []any(nil)
 	if found {
 		out, more = g.answer(c, route, r)
 	} else if g.missing == nil || !g.missing(out, r.Method, r.URL.EscapedPath()) {
@@ -58,7 +58,7 @@ var aborted = &answer{}
 // answer asks the route, and looks at the sign-in before and after it. more is for the log.
 func (g *Guard) answer(c *call, route Route, r *http.Request) (out *answer, more []any) {
 	say := func(err error) *answer {
-		no := newAnswer()
+		no := newAnswer(route.Rule)
 		refuse(no, route.Refuse, c.refusal(err))
 		c.changes = false // Nothing that this answer says was done.
 		c.about(nil)
@@ -73,14 +73,14 @@ func (g *Guard) answer(c *call, route Route, r *http.Request) (out *answer, more
 		}
 	}()
 	who, err := g.identify(route.Rule, r)
-	if err == nil && route.Rule.kind == signedIn {
+	if err == nil && route.Rule.follows() {
 		err = c.follow(who)
 	}
 	if err != nil {
 		return say(err), []any{"refused", reason(err)}
 	}
-	out = newAnswer()
-	route.Handler(out, withoutCredential(r.WithContext(c.context())), who)
+	out = newAnswer(route.Rule)
+	route.Handler(out, withoutCredential(route.Rule, r.WithContext(c.context())), who)
 	out.WriteHeader(http.StatusOK) // For a handler that wrote nothing.
 	if out.tooLong {
 		return say(errTooLong), []any{"refused", "too long an answer"}
@@ -102,8 +102,13 @@ func (g *Guard) find(r *http.Request) (Route, bool) {
 }
 
 func (g *Guard) identify(rule Rule, r *http.Request) (people.Subject, error) {
-	if rule.kind == open {
+	switch rule.kind {
+	case open:
 		return people.Subject{}, nil
+	case page:
+		return people.Subject{}, g.fromHere(r)
+	case browser:
+		return g.identifyBrowser(r)
 	}
 	token, err := bearer(r)
 	if err != nil {
@@ -133,10 +138,13 @@ func bearer(r *http.Request) (string, error) {
 }
 
 // withoutCredential keeps the token from the handler, which could write it down.
-func withoutCredential(r *http.Request) *http.Request {
+func withoutCredential(rule Rule, r *http.Request) *http.Request {
 	r = r.WithContext(r.Context())
 	r.Header = r.Header.Clone()
 	r.Header.Del("Authorization")
+	if rule.kind != page {
+		r.Header.Del("Cookie")
+	}
 	return r
 }
 
@@ -152,7 +160,9 @@ func refuse(w http.ResponseWriter, as Refuse, err error) {
 		return
 	}
 	status := http.StatusServiceUnavailable
-	if errors.Is(err, people.ErrNotSignedIn) || errors.Is(err, people.ErrProofRefused) || errors.Is(err, errNoCredential) {
+	if errors.Is(err, errElsewhere) {
+		status = http.StatusForbidden
+	} else if errors.Is(err, people.ErrNotSignedIn) || errors.Is(err, people.ErrProofRefused) || errors.Is(err, errNoCredential) {
 		status = http.StatusUnauthorized
 		w.Header().Set("WWW-Authenticate", "Bearer")
 	} else {
@@ -161,6 +171,8 @@ func refuse(w http.ResponseWriter, as Refuse, err error) {
 	switch {
 	case as != nil:
 		as(w, status)
+	case status == http.StatusForbidden:
+		http.Error(w, "not from here", status)
 	case status == http.StatusUnauthorized:
 		http.Error(w, "sign in again", status)
 	default:
@@ -173,6 +185,8 @@ func reason(err error) string {
 	switch {
 	case errors.Is(err, errNoCredential):
 		return "no credential"
+	case errors.Is(err, errElsewhere):
+		return "from another site"
 	case people.ReasonOf(err) != "":
 		return string(people.ReasonOf(err))
 	case errors.Is(err, people.ErrClock):

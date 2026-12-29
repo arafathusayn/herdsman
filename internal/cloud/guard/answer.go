@@ -26,8 +26,12 @@ const maxAnswer = 4 << 20
 
 var errTooLong = errors.New("guard: the answer is too long")
 
-func newAnswer() *answer {
-	return &answer{header: http.Header{"Cache-Control": {"no-store"}, "X-Content-Type-Options": {"nosniff"}}}
+func newAnswer(rule Rule) *answer {
+	a := &answer{header: http.Header{"Cache-Control": {"no-store"}, "X-Content-Type-Options": {"nosniff"}}}
+	if rule.inBrowser() {
+		maps.Copy(a.header, pageHeaders())
+	}
+	return a
 }
 
 func (a *answer) Header() http.Header { return a.header }
@@ -46,8 +50,9 @@ func (a *answer) Write(b []byte) (int, error) {
 	return a.body.Write(b)
 }
 
-// done says that something was done, and not only asked for.
-func (a *answer) done() bool { return a.status < 300 }
+// done says that something was done, and not only asked for. A browser hears it by being sent
+// to another page.
+func (a *answer) done() bool { return a.status < 400 }
 
 // call is one request while it is answered.
 type call struct {

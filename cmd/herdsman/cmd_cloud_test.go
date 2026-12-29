@@ -55,9 +55,13 @@ func TestTheRoutesOfTheCloud(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, _, err := cloudGuard(t.Context(), settings, store, people.StartTime(clock), googleid.NewKeys(nil, clock.Now), work, server.NewHealth(nil, log), log)
-	if err != nil {
-		t.Fatal(err)
+	rules := func(browsers people.Site) map[string]string {
+		t.Helper()
+		g, _, err := cloudGuard(t.Context(), settings, store, people.StartTime(clock), googleid.NewKeys(nil, clock.Now), browsers, work, server.NewHealth(nil, log), log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g.Rules()
 	}
 	const call, proof = "POST /rpc/herdsman.cloud.v1beta1.", "open: what the call takes is the proof itself"
 	want := map[string]string{
@@ -98,8 +102,24 @@ func TestTheRoutesOfTheCloud(t *testing.T) {
 		call + "UsageService/ListProjectUsage":   "signed in: usage.read, usage.total",
 		call + "UsageService/SendProjectRecords": "signed in: usage.send",
 	}
-	if got := g.Rules(); !maps.Equal(got, want) {
+	if got := rules(nil); !maps.Equal(got, want) {
 		t.Errorf("the routes are %v, want %v", got, want)
+	}
+	browsers, err := cloudBrowsers(folder, settings, webClientFile(t, webClientID, settings.Address), googleid.NewKeys(nil, clock.Now), people.StartTime(clock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	maps.Copy(want, map[string]string{
+		"GET /":                 "browser: person.read, rights.read",
+		"GET /sign-in":          "page: it is for somebody who is not signed in yet",
+		"POST /sign-in":         "page: it is for somebody who is not signed in yet",
+		"GET /sign-in/callback": "page: what it takes is the proof itself",
+		"POST /sign-out":        "page: a session can be ended by whoever has it, also when it is over",
+		"GET /signed-out":       "page: it says nothing about anybody",
+		"GET /style.css":        "page: it is the same for everybody",
+	})
+	if got := rules(browsers); !maps.Equal(got, want) {
+		t.Errorf("with browsers the routes are %v, want %v", got, want)
 	}
 }
 
@@ -168,7 +188,7 @@ func TestACorrectionWhileTheCloudStarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock.Correct(75 * time.Second)
-	g, _, err := cloudGuard(t.Context(), settings, store, now, googleid.NewKeys(nil, now.Now), work, server.NewHealth(nil, log), log)
+	g, _, err := cloudGuard(t.Context(), settings, store, now, googleid.NewKeys(nil, now.Now), nil, work, server.NewHealth(nil, log), log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +258,7 @@ func TestAnInstallationWithoutAnOrganisation(t *testing.T) {
 	defer store.Close()
 	settings := installation.Settings{Address: "https://cloud.example.org", ClientID: "1-a.apps.googleusercontent.com", Domain: "example.org"}
 	log := slog.New(slog.DiscardHandler)
-	_, _, err = cloudGuard(t.Context(), settings, store, people.StartTime(clock), googleid.NewKeys(nil, clock.Now), nil, server.NewHealth(nil, log), log)
+	_, _, err = cloudGuard(t.Context(), settings, store, people.StartTime(clock), googleid.NewKeys(nil, clock.Now), nil, nil, server.NewHealth(nil, log), log)
 	if err == nil || !strings.Contains(err.Error(), "make a new installation in another folder with herdsman cloud init") {
 		t.Error(err)
 	}

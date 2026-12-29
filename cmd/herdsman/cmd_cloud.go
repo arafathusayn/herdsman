@@ -31,6 +31,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/server"
 	"github.com/arafathusayn/herdsman/internal/cloud/sqlite"
 	"github.com/arafathusayn/herdsman/internal/cloud/surface/rpc"
+	"github.com/arafathusayn/herdsman/internal/cloud/surface/web"
 	cloudusage "github.com/arafathusayn/herdsman/internal/cloud/usage"
 	"github.com/arafathusayn/herdsman/internal/sys"
 )
@@ -112,6 +113,15 @@ newer token, at the latest after about an hour.
       folder of the installation
 ` + cloudKeyHelp + `  --listen <ip:port>
       where to listen (default 127.0.0.1:7881)
+  --web-client-file <path>
+      lets people sign in with a browser too, at /sign-in. Without it the server
+      has no page. The path is that of a private file (chmod 600) outside the
+      folder of the installation: the JSON file that Google's console gives for
+      a second OAuth client of yours, of the type Web application. Its
+      authorised redirect URI is the public address with /sign-in/callback
+      behind it. The address has to be an https:// one, or http://127.0.0.1 for
+      a try on one computer. Some browsers, such as Safari, keep no cookie for
+      that and cannot sign in there
   --behind-proxy
       allow an address that is not a loopback one. The server speaks plain
       HTTP, so use this only when a proxy with HTTPS is in front of it and
@@ -303,12 +313,19 @@ func cloudServe(args []string, _ io.Reader, stdout, stderr io.Writer) error {
 	fs, folder, key := cloudFlags("serve")
 	listen := fs.String("listen", "127.0.0.1:7881", "")
 	proxy := fs.Bool("behind-proxy", false, "")
+	webClient := fs.String("web-client-file", "", "")
 	if err := parseCloud(fs, args, folder, key); err != nil {
 		return err
 	}
+	// Somebody who wanted browsers and gave an empty name should not get a server without them.
+	named := false
+	fs.Visit(func(f *flag.Flag) { named = named || f.Name == "web-client-file" })
+	if named && *webClient == "" {
+		return badArgument("--web-client-file needs a path")
+	}
 	ctx, stop := signalContext()
 	defer stop()
-	return serveCloud(ctx, installation.Folder(*folder), *key, slog.New(slog.NewJSONHandler(stderr, nil)), func() (net.Listener, error) {
+	return serveCloud(ctx, installation.Folder(*folder), *key, *webClient, slog.New(slog.NewJSONHandler(stderr, nil)), func() (net.Listener, error) {
 		ln, err := server.Listen(*listen, *proxy)
 		if errors.Is(err, server.ErrListen) || errors.Is(err, server.ErrPlain) {
 			return nil, badArgument("%v", err)
@@ -322,7 +339,7 @@ func cloudServe(args []string, _ io.Reader, stdout, stderr io.Writer) error {
 
 // serveCloud joins the parts of the Cloud. It listens last: whatever has to be settled before
 // the first call stands between the check of the health and the guard.
-func serveCloud(ctx context.Context, folder installation.Folder, key installation.Key, log *slog.Logger, listen func() (net.Listener, error)) (err error) {
+func serveCloud(ctx context.Context, folder installation.Folder, key installation.Key, webClient string, log *slog.Logger, listen func() (net.Listener, error)) (err error) {
 	clock, keys, err := cloudOutside()
 	if err != nil {
 		return err
@@ -340,11 +357,16 @@ func serveCloud(ctx context.Context, folder installation.Folder, key installatio
 	if err := health.Check(ctx); err != nil {
 		return err
 	}
+	verifiers := googleid.NewKeys(keys, now.Now)
+	browsers, err := cloudBrowsers(folder, settings, webClient, verifiers, now)
+	if err != nil {
+		return err
+	}
 	work, err := startUsage(ctx, store, now, clock.Elapsed(), sys.BootName, log)
 	if err != nil {
 		return err
 	}
-	g, signIns, err := cloudGuard(ctx, settings, store, now, googleid.NewKeys(keys, now.Now), work, health, log)
+	g, signIns, err := cloudGuard(ctx, settings, store, now, verifiers, browsers, work, health, log)
 	if err != nil {
 		return err
 	}
@@ -354,6 +376,23 @@ func serveCloud(ctx context.Context, folder installation.Folder, key installatio
 		return err
 	}
 	return server.Run(ctx, ln, g, health, log)
+}
+
+// cloudBrowsers is Google for sign-ins in a browser, or nil without the file of a client.
+func cloudBrowsers(folder installation.Folder, settings installation.Settings, file string, keys *googleid.Keys, now people.Time) (people.Site, error) {
+	if file == "" {
+		return nil, nil
+	}
+	redirect := settings.Address + web.Callback
+	client, err := folder.WebClient(file, settings, redirect)
+	if err != nil {
+		return nil, err
+	}
+	google, err := googleid.New(client.ID, settings.Domain, keys, now.Now)
+	if err != nil {
+		return nil, err
+	}
+	return googleid.NewSite(google, client.Secret, redirect, cloudGoogle())
 }
 
 // startUsage gives the rules for work in projects. It decides whether the dates of the Cloud
@@ -391,7 +430,7 @@ func cloudProjects(ctx context.Context, rights *access.Policy, store *sqlite.Sto
 
 // cloudGuard has every route of the Cloud, with the sign-ins and the rights that they need.
 // Whoever serves the routes closes the sign-ins before the store.
-func cloudGuard(ctx context.Context, settings installation.Settings, store *sqlite.Store, now people.Time, keys *googleid.Keys, work *cloudusage.Projects, health *server.Health, log *slog.Logger) (*guard.Guard, *people.Service, error) {
+func cloudGuard(ctx context.Context, settings installation.Settings, store *sqlite.Store, now people.Time, keys *googleid.Keys, browsers people.Site, work *cloudusage.Projects, health *server.Health, log *slog.Logger) (*guard.Guard, *people.Service, error) {
 	organisation, err := store.Organisation(ctx)
 	if errors.Is(err, sqlite.ErrOrganisation) {
 		return nil, nil, fmt.Errorf("%w: an earlier build of this beta made the folder, and people cannot sign in with it; make a new installation in another folder with herdsman cloud init", err)
@@ -407,7 +446,7 @@ func cloudGuard(ctx context.Context, settings installation.Settings, store *sqli
 	if err != nil {
 		return nil, nil, err
 	}
-	signIns, err := cloudSignIns(settings, store, changes, now, keys)
+	signIns, err := cloudSignIns(settings, store, changes, now, keys, browsers)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -435,9 +474,26 @@ func cloudGuard(ctx context.Context, settings installation.Settings, store *sqli
 		SignIns: signIns, People: answers, Projects: things, Figures: used, Full: sqlite.ErrFull,
 		Trouble: func(err error) { log.Error("a call was not answered", "error", kindOf(err)) },
 	})
-	options := guard.Options{SignIns: signIns, Rights: rights, Log: log, Missing: rpc.Missing}
+	if browsers != nil {
+		routes = append(routes, cloudPages(signIns, answers, log)...)
+	}
+	options := guard.Options{SignIns: signIns, Rights: rights, Address: settings.Address, Log: log, Missing: rpc.Missing}
 	g, err := guard.New(options, append(append(routes, intake.Route(used.Reports, log)), health.Routes()...)...)
 	return g, signIns, err
+}
+
+func cloudPages(signIns *people.Service, answers *directory.Directory, log *slog.Logger) []guard.Route {
+	return web.Routes(web.Options{
+		SignIns: signIns, People: answers,
+		Refused: func(why people.Reason) { log.Info("a sign-in with a browser was refused", "why", string(why)) },
+		Trouble: func(err error) {
+			if setup, ok := errors.AsType[googleid.SetupError](err); ok {
+				log.Error("Google refuses the web client", "word", setup.Word)
+				return
+			}
+			log.Error("a page was not answered", "error", kindOf(err))
+		},
+	})
 }
 
 // kindOf says what an error is made of. Its text can have parts of a request, so it is not
@@ -459,7 +515,7 @@ func kindOf(err error) string {
 	return kind
 }
 
-func cloudSignIns(settings installation.Settings, store *sqlite.Store, changes *peoplechange.Port, now people.Time, keys *googleid.Keys) (*people.Service, error) {
+func cloudSignIns(settings installation.Settings, store *sqlite.Store, changes *peoplechange.Port, now people.Time, keys *googleid.Keys, browsers people.Site) (*people.Service, error) {
 	address, err := origin.Parse(settings.Address)
 	if err != nil {
 		return nil, err
@@ -469,7 +525,7 @@ func cloudSignIns(settings installation.Settings, store *sqlite.Store, changes *
 		return nil, err
 	}
 	return people.New(people.Options{
-		Address: address, SignIn: google, Usage: google, Store: store.People(), Changes: changes, Admins: changes,
+		Address: address, SignIn: google, Usage: google, Browser: browsers, Store: store.People(), Changes: changes, Admins: changes,
 		Waiting: nothingWaits{}, Rights: store, Time: now, FirstAdminEmail: settings.FirstAdmin,
 	})
 }

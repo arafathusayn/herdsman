@@ -6,6 +6,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,6 +31,30 @@ func cloudOutside() (people.Clock, googleid.Fetch, error) {
 		}
 		return set, time.Hour, json.Unmarshal(raw, &set)
 	}, err
+}
+
+// cloudGoogle gives what the folder has for a code, and writes down what came with it.
+func cloudGoogle() http.Client { return http.Client{Transport: codes(os.Getenv("HERDSMAN_CLOUD_TEST"))} }
+
+type codes string
+
+func (c codes) RoundTrip(r *http.Request) (*http.Response, error) {
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, err
+	}
+	form, err := url.ParseQuery(string(raw))
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(string(c), "asked"), []byte(r.URL.String()+"\n"+string(raw)), 0o600); err != nil {
+		return nil, err
+	}
+	answer, err := os.Open(filepath.Join(string(c), filepath.Base("code-"+form.Get("code"))))
+	if err != nil {
+		return &http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader(`{"error":"invalid_grant"}`)), Request: r}, nil
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: answer, Request: r}, nil
 }
 
 // laterClock is ahead by what the folder says, as if that much time had passed.

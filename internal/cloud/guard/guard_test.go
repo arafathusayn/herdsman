@@ -268,6 +268,10 @@ func (failing) Follow(context.Context, people.Subject) (*people.Answer, error) {
 	return nil, errors.New("secret text")
 }
 
+func (f failing) AuthenticateBrowser(ctx context.Context, s string) (people.Subject, error) {
+	return f.Authenticate(ctx, s)
+}
+
 func (f failing) AuthenticateUsage(ctx context.Context, s string) (people.Subject, error) {
 	return f.Authenticate(ctx, s)
 }

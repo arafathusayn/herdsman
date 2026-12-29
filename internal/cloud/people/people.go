@@ -69,7 +69,7 @@ type Person struct {
 	Generation int64
 }
 
-// Family is one sign-in on one computer, with all tokens that came out of it.
+// Family is one sign-in on one computer or in one browser, with all tokens that came out of it.
 type Family struct {
 	ID, Person string
 	// Computer is a label that the computer chose for itself, at random if it does as it
@@ -90,6 +90,8 @@ type Kind string
 const (
 	Access  Kind = "access"
 	Renewal Kind = "renewal"
+	// Browser is the session of a browser. It cannot be renewed.
+	Browser Kind = "browser"
 )
 
 // Digest is the SHA-256 of a secret. The secret itself is never stored.
@@ -124,7 +126,7 @@ const (
 	NoToken       Reason = "no such token"
 	WrongKind     Reason = "a token for something else"
 	Expired       Reason = "the token has expired"
-	PastMark      Reason = "24 hours have passed since the provider vouched for the person"
+	PastMark      Reason = "the time of the sign-in is over"
 	Reused        Reason = "a renewal token was used twice"
 	PersonRemoved Reason = "the person was removed"
 	AccessEnded   Reason = "the access was ended"
@@ -136,6 +138,7 @@ const (
 	OldProof      Reason = "the provider's token is too old"
 	OtherPerson   Reason = "the provider's token is for another person or client"
 	BadChallenge  Reason = "the challenge is unknown, used or too old"
+	BadState      Reason = "another browser began the sign-in"
 	BadNonce      Reason = "the provider's token was fetched for another sign-in"
 	NotPresent    Reason = "nobody is signed in"
 )
@@ -212,6 +215,7 @@ type Subject struct {
 	generation int64
 	epoch      string
 	until      time.Time
+	browser    bool
 }
 
 // Person is the id of the person, or "" for nobody.

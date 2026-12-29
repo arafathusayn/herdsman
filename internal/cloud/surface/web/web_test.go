@@ -1,0 +1,517 @@
+package web_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"html"
+	"log/slog"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/arafathusayn/herdsman/internal/cloud/adapter/kinds"
+	"github.com/arafathusayn/herdsman/internal/cloud/adapter/peoplechange"
+	"github.com/arafathusayn/herdsman/internal/cloud/directory"
+	"github.com/arafathusayn/herdsman/internal/cloud/guard"
+	"github.com/arafathusayn/herdsman/internal/cloud/ontology"
+	"github.com/arafathusayn/herdsman/internal/cloud/people"
+	"github.com/arafathusayn/herdsman/internal/cloud/people/peopletest"
+	"github.com/arafathusayn/herdsman/internal/cloud/sqlite"
+	"github.com/arafathusayn/herdsman/internal/cloud/surface/web"
+)
+
+const session, attempt = "__Host-herdsman-session", "__Host-herdsman-sign-in"
+
+type lateClock struct{ *peopletest.World }
+
+func (c *lateClock) Now() time.Time {
+	if c.World == nil {
+		return time.Date(2030, 1, 2, 3, 0, 0, 0, time.UTC)
+	}
+	return c.Clock.Now()
+}
+
+func ok(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// site is a Cloud with the real store, rights, guard and pages. Only Google and the clock
+// are not real.
+type site struct {
+	*peopletest.World
+	t        *testing.T
+	guard    *guard.Guard
+	log      *bytes.Buffer
+	reasons  []people.Reason
+	troubles []error
+	broken   error                       // What WhoAmI gives.
+	during   func()                      // Runs within WhoAmI.
+	made     func(people.BrowserSession) // Runs before anybody hears of a session.
+	known    func(people.Subject)        // Runs when the pages know whose it is.
+}
+
+type answers struct {
+	*directory.Directory
+	s *site
+}
+
+func (a answers) WhoAmI(ctx context.Context, who people.Subject) (directory.Me, error) {
+	me, err := a.Directory.WhoAmI(ctx, who)
+	if a.s.during != nil {
+		a.s.during()
+	}
+	return me, errors.Join(err, a.s.broken)
+}
+
+type signIns struct {
+	*people.Service
+	s *site
+}
+
+func (i signIns) FinishBrowser(ctx context.Context, secret string, back people.Back) (people.BrowserSession, error) {
+	out, err := i.Service.FinishBrowser(ctx, secret, back)
+	if err == nil && i.s.made != nil {
+		i.s.made(out)
+	}
+	return out, err
+}
+
+func (i signIns) AuthenticateBrowser(ctx context.Context, secret string) (people.Subject, error) {
+	who, err := i.Service.AuthenticateBrowser(ctx, secret)
+	if err == nil && i.s.known != nil {
+		i.s.known(who)
+	}
+	return who, err
+}
+
+func newSite(t *testing.T) *site {
+	t.Helper()
+	folder, clock := t.TempDir(), &lateClock{}
+	o := sqlite.Options{Kinds: kinds.Of(ontology.Builtin()), Actions: peoplechange.Actions(), Clock: clock, ReceiptKey: bytes.Repeat([]byte{7}, 32), Program: "v1", Limit: 64 << 20, Reserve: 16 << 20}
+	_, err := sqlite.Init(t.Context(), folder, o)
+	ok(t, err)
+	store, err := sqlite.Open(t.Context(), folder, o)
+	ok(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	ok(t, store.MakeOrganisation(t.Context()))
+	organisation, err := store.Organisation(t.Context())
+	ok(t, err)
+	changes, err := peoplechange.New(store.Joined(), organisation)
+	ok(t, err)
+	admins, err := peoplechange.NewAdmins(store.People(), changes)
+	ok(t, err)
+	s := &site{t: t, log: new(bytes.Buffer)}
+	s.World = peopletest.NewWorld(t, peopletest.Fixture{Store: store.People(), Changes: changes, Rights: store,
+		Note: func(context.Context, string) error { return nil }, Notes: func() []string { return nil }})
+	clock.World = s.World
+	rights, err := guard.Table()
+	ok(t, err)
+	dir, err := directory.New(t.Context(), rights, store.Directory(), s.Service, admins)
+	ok(t, err)
+	s.guard, err = guard.New(guard.Options{SignIns: s.Service, Rights: rights, Address: s.Home.String(), Log: slog.New(slog.NewJSONHandler(s.log, nil))}, web.Routes(web.Options{
+		SignIns: signIns{s.Service, s}, People: answers{dir, s},
+		Refused: func(r people.Reason) { s.reasons = append(s.reasons, r) }, Trouble: func(err error) { s.troubles = append(s.troubles, err) },
+	})...)
+	ok(t, err)
+	return s
+}
+
+// browser keeps cookies as a browser does.
+type browser struct {
+	s       *site
+	cookies map[string]string
+}
+
+func (s *site) browser() *browser { return &browser{s, map[string]string{}} }
+
+func (b *browser) send(method, target string, header http.Header) *http.Response {
+	b.s.t.Helper()
+	r := httptest.NewRequest(method, target, nil)
+	maps.Copy(r.Header, header)
+	for _, name := range slices.Sorted(maps.Keys(b.cookies)) {
+		r.AddCookie(&http.Cookie{Name: name, Value: b.cookies[name]})
+	}
+	w := httptest.NewRecorder()
+	func() {
+		defer func() {
+			if p := recover(); p != nil && p != http.ErrAbortHandler {
+				panic(p)
+			}
+		}()
+		b.s.guard.ServeHTTP(w, r)
+	}()
+	res := w.Result()
+	for _, c := range res.Cookies() {
+		if !strings.HasPrefix(c.Name, "__Host-") || !c.Secure || !c.HttpOnly || c.Path != "/" || c.Domain != "" || c.SameSite != http.SameSiteLaxMode || c.MaxAge == 0 {
+			b.s.t.Errorf("a cookie that is not safe: %s", c.Name)
+		}
+		if b.cookies[c.Name] = c.Value; c.MaxAge < 0 {
+			delete(b.cookies, c.Name)
+		}
+	}
+	if res.Header.Get("Cache-Control") != "no-store" || !strings.Contains(res.Header.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+		b.s.t.Errorf("%s %s: %v", method, target, res.Header)
+	}
+	return res
+}
+
+func (b *browser) get(target string) *http.Response {
+	b.s.t.Helper()
+	return b.send("GET", target, nil)
+}
+
+func (b *browser) post(target string) *http.Response {
+	b.s.t.Helper()
+	return b.send("POST", target, http.Header{"Origin": {b.s.Home.String()}})
+}
+
+func text(res *http.Response) string {
+	var b bytes.Buffer
+	_, _ = b.ReadFrom(res.Body)
+	return b.String()
+}
+
+// begin goes as far as the provider, and gives the address to come back to.
+func (b *browser) begin(subject string) (back string, v *peopletest.Visit) {
+	b.s.t.Helper()
+	res := b.post("/sign-in")
+	page := text(res)
+	m := regexp.MustCompile(`content="0;url=([^"]*)"`).FindStringSubmatch(page)
+	if res.StatusCode != 200 || m == nil || !strings.HasPrefix(html.UnescapeString(m[1]), peopletest.Issuer) || b.cookies[attempt] == "" {
+		b.s.t.Fatalf("%d %s", res.StatusCode, page)
+	}
+	v = b.s.LastVisit(people.Begun{Secret: b.cookies[attempt], Address: html.UnescapeString(m[1])}, subject)
+	return callback(v.Back), v
+}
+
+func callback(b people.Back) string {
+	return web.Callback + "?" + url.Values{"state": {b.State}, "iss": {b.Issuer}, "code": {b.Code}}.Encode()
+}
+
+func (b *browser) signIn(subject string) {
+	b.s.t.Helper()
+	back, _ := b.begin(subject)
+	if res := b.get(back); res.StatusCode != 303 || res.Header.Get("Location") != "/" || b.cookies[session] == "" || b.cookies[attempt] != "" {
+		b.s.t.Fatalf("%d %v %s", res.StatusCode, res.Header, text(res))
+	}
+}
+
+func TestSignInAndOut(t *testing.T) {
+	s := newSite(t)
+	b := s.browser()
+	if res := b.get("/"); res.StatusCode != 401 || !strings.Contains(text(res), `action="/sign-in"`) {
+		t.Error("before the sign-in", res.StatusCode)
+	}
+	b.signIn("ann")
+	page := text(b.get("/"))
+	if !strings.Contains(page, "<strong>ann@example.org</strong>, until 2030-01-02 11:04 UTC.") {
+		t.Error(page)
+	}
+	kept := b.cookies[session]
+	if res := b.post("/sign-out"); res.StatusCode != 303 || res.Header.Get("Location") != "/signed-out" || len(b.cookies) != 0 {
+		t.Error(res.StatusCode, res.Header)
+	}
+	if res := b.get("/signed-out"); res.StatusCode != 200 || !strings.Contains(text(res), "signed out") {
+		t.Error(res.StatusCode)
+	}
+	b.cookies[session] = kept // A copy of the cookie is worth nothing now.
+	if res := b.get("/"); res.StatusCode != 401 || strings.Contains(text(res), "ann") {
+		t.Error("after the sign-out", res.StatusCode)
+	}
+	if res := b.post("/sign-out"); res.StatusCode != 303 {
+		t.Error("a second sign-out", res.StatusCode)
+	}
+	for _, secret := range []string{kept, "ann", "code-0"} {
+		if strings.Contains(s.log.String(), secret) {
+			t.Errorf("the log has %q", secret)
+		}
+	}
+}
+
+func TestASessionInTheBrowserEndsInTime(t *testing.T) {
+	s := newSite(t)
+	b := s.browser()
+	b.signIn("ann")
+	s.Clock.Add(8*time.Hour - time.Second)
+	if res := b.get("/"); res.StatusCode != 200 {
+		t.Error("just before the end", res.StatusCode)
+	}
+	s.Clock.Add(time.Second)
+	if res := b.get("/"); res.StatusCode != 401 {
+		t.Error("after eight hours", res.StatusCode)
+	}
+}
+
+func TestWhatDoesNotSignIn(t *testing.T) {
+	for name, x := range map[string]struct {
+		do   func(b *browser, back string, v *peopletest.Visit) *http.Response
+		text string
+	}{
+		"in another browser": {func(b *browser, back string, _ *peopletest.Visit) *http.Response { return b.s.browser().get(back) }, "did not bring back the cookie"},
+		"in a browser with an attempt of its own": {func(b *browser, back string, _ *peopletest.Visit) *http.Response {
+			other := b.s.browser()
+			other.begin("eve")
+			return other.get(back)
+		}, "did not work"},
+		"in the older of two tabs": {func(b *browser, back string, _ *peopletest.Visit) *http.Response { b.begin("ann"); return b.get(back) }, "did not work"},
+		"too late": {func(b *browser, back string, _ *peopletest.Visit) *http.Response {
+			b.s.Clock.Add(5 * time.Minute)
+			return b.get(back)
+		}, "did not work"},
+		"without a state": {func(b *browser, _ string, v *peopletest.Visit) *http.Response {
+			return b.get(web.Callback + "?iss=" + v.Back.Issuer + "&code=" + v.Back.Code)
+		}, "did not work"},
+		"without an issuer": {func(b *browser, _ string, v *peopletest.Visit) *http.Response {
+			return b.get(web.Callback + "?state=" + v.Back.State + "&code=" + v.Back.Code)
+		}, "did not work"},
+		"with two states": {func(b *browser, back string, v *peopletest.Visit) *http.Response {
+			return b.get(back + "&state=" + v.Back.State)
+		}, "did not work"},
+		"with two codes": {func(b *browser, back string, _ *peopletest.Visit) *http.Response { return b.get(back + "&code=x") }, "did not work"},
+		"with an error beside it": {func(b *browser, back string, _ *peopletest.Visit) *http.Response {
+			return b.get(back + "&error=access_denied")
+		}, "did not work"},
+		"with a token in place of the code": {func(b *browser, _ string, v *peopletest.Visit) *http.Response {
+			token := b.s.Site.Token(v.Proof)
+			return b.get(web.Callback + "?state=" + v.Back.State + "&iss=" + v.Back.Issuer + "&id_token=" + token)
+		}, "did not work"},
+		"with a query that nobody can read": {func(b *browser, back string, _ *peopletest.Visit) *http.Response { return b.get(back + "&a=%zz") }, "did not work"},
+		"without anything":                  {func(b *browser, _ string, _ *peopletest.Visit) *http.Response { return b.get(web.Callback) }, "did not work"},
+		"with a POST": {func(b *browser, back string, _ *peopletest.Visit) *http.Response {
+			r := httptest.NewRequest("POST", back, nil)
+			w := httptest.NewRecorder()
+			b.s.guard.ServeHTTP(w, r)
+			return w.Result()
+		}, "not found"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSite(t)
+			b := s.browser()
+			back, v := b.begin("ann")
+			res := x.do(b, back, v)
+			if page := text(res); res.StatusCode < 400 || !strings.Contains(page, x.text) || strings.Contains(page, "ann@") {
+				t.Errorf("%d %s", res.StatusCode, page)
+			}
+			for _, c := range res.Cookies() {
+				if c.Name == session {
+					t.Error("there is a session")
+				}
+			}
+		})
+	}
+}
+
+// Whoever is refused learns from no word, status or cookie why.
+func TestEveryRefusalLooksTheSame(t *testing.T) {
+	s := newSite(t)
+	gone := s.browser()
+	gone.signIn("gone")
+	who, err := s.AuthenticateBrowser(t.Context(), gone.cookies[session])
+	ok(t, err)
+	ok(t, s.Remove(t.Context(), who.Person()))
+	ended := s.browser()
+	ended.signIn("ended")
+	who, err = s.AuthenticateBrowser(t.Context(), ended.cookies[session])
+	ok(t, err)
+
+	answer := func(res *http.Response) string {
+		res.Header.Del("Content-Length")
+		var all strings.Builder
+		_ = res.Header.Write(&all)
+		return res.Status + "\n" + all.String() + text(res)
+	}
+	b := s.browser()
+	back, _ := b.begin("gone")
+	removed := answer(b.get(back))
+	if last := s.reasons[len(s.reasons)-1]; last != people.PersonRemoved || !strings.HasPrefix(removed, "403") {
+		t.Fatal(last, removed)
+	}
+	others := map[string]func(b *browser) string{
+		"unknown to Google": func(b *browser) string { _, v := b.begin("x"); v.Back.Code = "none"; return callback(v.Back) },
+		"another domain": func(b *browser) string {
+			back, v := b.begin("x")
+			v.Refusal = people.Refusal{Reason: people.OtherDomain}
+			return back
+		},
+		"an ended access": func(b *browser) string {
+			back, _ := b.begin("ended")
+			s.Clock.Add(time.Second)
+			ok(t, s.EndAccess(t.Context(), who.Person()))
+			return back
+		},
+		"a wrong state": func(b *browser) string { _, v := b.begin("x"); v.Back.State = "x"; return callback(v.Back) },
+	}
+	for name, make := range others {
+		b := s.browser()
+		target := make(b)
+		if got := answer(b.get(target)); got != removed {
+			t.Errorf("%s:\n%s\nwant\n%s", name, got, removed)
+		}
+	}
+	if len(s.reasons) != 5 || len(s.troubles) != 0 {
+		t.Error(s.reasons, s.troubles)
+	}
+}
+
+func TestANewSignInEndsTheOneBefore(t *testing.T) {
+	s := newSite(t)
+	b := s.browser()
+	b.signIn("ann")
+	old := b.cookies[session]
+	b.signIn("bob")
+	if b.cookies[session] == old || !strings.Contains(text(b.get("/")), "bob@example.org") {
+		t.Error("bob is not signed in")
+	}
+	if _, err := s.AuthenticateBrowser(t.Context(), old); people.ReasonOf(err) != people.NoToken {
+		t.Error("the session of ann goes on", err)
+	}
+}
+
+// Another site can send a browser here, with the cookies of the person.
+func TestAnotherSiteChangesNothing(t *testing.T) {
+	s := newSite(t)
+	b := s.browser()
+	b.signIn("ann")
+	for _, origin := range []http.Header{nil, {"Origin": {"null"}}, {"Origin": {"https://evil.example"}}, {"Origin": {s.Home.String() + ".evil.example"}}} {
+		for _, path := range []string{"/sign-in", "/sign-out"} {
+			if res := b.send("POST", path, origin); res.StatusCode != 403 || len(res.Cookies()) != 0 {
+				t.Errorf("%s from %v: %d %v", path, origin, res.StatusCode, res.Cookies())
+			}
+		}
+	}
+	for _, path := range []string{"/sign-in", "/signed-out", "/sign-in?next=https://evil.example"} {
+		if res := b.get(path); res.StatusCode != 200 || len(res.Cookies()) != 0 {
+			t.Errorf("%s: %d %v", path, res.StatusCode, res.Cookies())
+		}
+	}
+	if _, there := s.guard.Rules()["GET /sign-out"]; there {
+		t.Error("a GET signs out")
+	}
+	if res := b.get("/"); res.StatusCode != 200 {
+		t.Error("the session is over", res.StatusCode)
+	}
+}
+
+func TestAfterTheSignInThereIsOnePlaceToGo(t *testing.T) {
+	s := newSite(t)
+	for _, next := range []string{"//evil.example", `/\evil.example`, "https://evil.example", "%2F%2Fevil.example", "/%0d%0aLocation:evil", "javascript:alert(1)"} {
+		for _, name := range []string{"next", "redirect_uri", "return_to", "continue"} {
+			b := s.browser()
+			back, _ := b.begin("ann")
+			if res := b.get(back + "&" + name + "=" + url.QueryEscape(next)); res.StatusCode != 303 || res.Header.Get("Location") != "/" {
+				t.Errorf("%s=%s: %d to %q", name, next, res.StatusCode, res.Header.Get("Location"))
+			}
+		}
+	}
+}
+
+// The session ends when its browser does not hear of it.
+func TestASessionThatNobodyHearsOf(t *testing.T) {
+	s := newSite(t)
+	b := s.browser()
+	var person string
+	back, _ := b.begin("ann")
+	s.made = func(people.BrowserSession) {
+		ok(t, s.Fixture.Store.Read(t.Context(), func(_ context.Context, v people.View) error {
+			p, _, err := v.PersonBy(people.Identity{Issuer: peopletest.Issuer, Subject: "ann"})
+			person = p.ID
+			return err
+		}))
+		ok(t, s.EndAccess(t.Context(), person))
+	}
+	if res := b.get(back); res.StatusCode < 400 || b.cookies[session] != "" {
+		t.Error("the end of the access came first", res.StatusCode, b.cookies)
+	}
+	if person == "" {
+		t.Error("this shows nothing")
+	}
+
+	s.made = nil
+	s.Clock.Add(time.Second)
+	back, _ = b.begin("ann")
+	s.known = func(who people.Subject) { ok(t, s.EndAccess(t.Context(), who.Person())) }
+	if res := b.get(back); res.StatusCode < 400 || b.cookies[session] != "" {
+		t.Error("the access ended just before the answer", res.StatusCode, b.cookies)
+	}
+
+	s.known = nil
+	s.Clock.Add(time.Second)
+	back, _ = b.begin("ann")
+	ctx, leave := context.WithCancel(t.Context())
+	var secret string
+	s.made = func(got people.BrowserSession) { secret = got.Secret; leave() }
+	r := httptest.NewRequestWithContext(ctx, "GET", back, nil)
+	r.AddCookie(&http.Cookie{Name: attempt, Value: b.cookies[attempt]})
+	w := httptest.NewRecorder()
+	func() {
+		defer func() { _ = recover() }()
+		s.guard.ServeHTTP(w, r)
+	}()
+	if _, err := s.AuthenticateBrowser(t.Context(), secret); people.ReasonOf(err) != people.NoToken || secret == "" {
+		t.Error("a session of somebody who left goes on", err)
+	}
+}
+
+func TestAPageDropsWhatItFoundWhenTheSessionEnds(t *testing.T) {
+	s := newSite(t)
+	b := s.browser()
+	b.signIn("ann")
+	secret := b.cookies[session]
+	s.during = func() { ok(t, s.SignOut(t.Context(), secret)) }
+	if res := b.get("/"); res.StatusCode != 401 || strings.Contains(text(res), "ann@") {
+		t.Error(res.StatusCode)
+	}
+}
+
+func TestATroubleIsNoRefusal(t *testing.T) {
+	s := newSite(t)
+	b := s.browser()
+	b.signIn("ann")
+	s.broken = errors.New("secret text")
+	res := b.get("/")
+	if page := text(res); res.StatusCode != 503 || strings.Contains(page, "secret") || len(s.troubles) != 1 {
+		t.Error(res.StatusCode, page, s.troubles)
+	}
+	s.Site.Down(true)
+	back, _ := b.begin("ann")
+	if res := b.get(back); res.StatusCode != 503 || len(s.troubles) != 2 {
+		t.Error(res.StatusCode, s.troubles)
+	}
+}
+
+func TestThePagesHaveNoScriptAndEscapeWhatTheyShow(t *testing.T) {
+	s := newSite(t)
+	b := s.browser()
+	back, v := b.begin("ann")
+	v.Proof.Email = `<script>alert(1)</script>@example.org`
+	if res := b.get(back); res.StatusCode != 303 {
+		t.Fatal(res.StatusCode)
+	}
+	all := []string{text(b.get("/"))}
+	if !strings.Contains(all[0], "&lt;script&gt;") {
+		t.Error(all[0])
+	}
+	for _, path := range []string{"/sign-in", "/signed-out", web.Callback} {
+		all = append(all, text(b.get(path)))
+	}
+	for _, page := range append(all, text(b.post("/sign-in"))) {
+		low := strings.ToLower(page)
+		if strings.Contains(low, "<script") || strings.Contains(low, "javascript:") || strings.Contains(low, " style=") || strings.Contains(low, "<style") || regexp.MustCompile(`\son\w+=`).MatchString(low) ||
+			!strings.Contains(low, `name="viewport"`) || !strings.Contains(low, "<title>") || !strings.Contains(low, `lang="en"`) || !strings.HasSuffix(strings.TrimSpace(low), "</html>") {
+			t.Error(page)
+		}
+	}
+	if res := b.get("/style.css"); res.StatusCode != 200 || !strings.HasPrefix(res.Header.Get("Content-Type"), "text/css") {
+		t.Error(res.StatusCode, res.Header)
+	}
+}

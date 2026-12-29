@@ -23,7 +23,8 @@ import (
 const maxBody = 1 << 20
 
 // Handler answers a request that the rule let through. Its answer goes out when it is done,
-// and only while the sign-in still counts. The subject is nobody on an open route. The credential is not in the request any more.
+// and only while the sign-in still counts. The subject is nobody on an open route. The
+// credential is not in the request any more.
 type Handler func(w http.ResponseWriter, r *http.Request, who people.Subject)
 
 // Route is one method and one exact path.
@@ -38,8 +39,9 @@ type Route struct {
 	MaxBody int64
 }
 
-// Refuse writes one of two answers: http.StatusUnauthorized to somebody who has to sign in
-// again, or http.StatusServiceUnavailable for a trouble that can pass.
+// Refuse writes one of these answers: http.StatusUnauthorized to somebody who has to sign in
+// again, http.StatusServiceUnavailable for a trouble that can pass, or, for a browser alone,
+// http.StatusForbidden for a change that another site asked for.
 type Refuse func(w http.ResponseWriter, status int)
 
 func (r Route) name() string { return r.Method + " " + r.Path }
@@ -51,6 +53,7 @@ type Guard struct {
 	routes map[string]Route
 	who    SignIns
 	rights Rights
+	home   string
 	log    *slog.Logger
 	// missing answers a request that has no route.
 	missing Missing
@@ -65,6 +68,9 @@ type Missing func(w http.ResponseWriter, method, path string) bool
 type Options struct {
 	SignIns SignIns
 	Rights  Rights
+	// Address is the public one, as a browser writes it into the Origin header. Only the
+	// routes for a browser need it.
+	Address string
 	Log     *slog.Logger
 	Missing Missing
 }
@@ -74,9 +80,9 @@ func New(o Options, routes ...Route) (*Guard, error) {
 	if o.Log == nil {
 		return nil, errors.New("guard: a log is needed")
 	}
-	g := &Guard{routes: map[string]Route{}, who: o.SignIns, rights: o.Rights, log: o.Log, missing: o.Missing}
+	g := &Guard{routes: map[string]Route{}, who: o.SignIns, rights: o.Rights, home: o.Address, log: o.Log, missing: o.Missing}
 	for _, r := range routes {
-		if err := errors.Join(r.check(), r.Rule.check(o)); err != nil {
+		if err := errors.Join(r.check(), r.Rule.check(o), r.checkBrowser(o)); err != nil {
 			return nil, fmt.Errorf("guard: route %q: %w", r.name(), err)
 		}
 		if _, twice := g.routes[r.name()]; twice {
@@ -99,6 +105,20 @@ func (r Route) check() error {
 	}
 	if r.MaxBody < 0 {
 		return errors.New("its limit is below zero")
+	}
+	return nil
+}
+
+// checkBrowser has every change in a browser come as something other than a GET, because
+// another site can make a browser send one of those.
+func (r Route) checkBrowser(o Options) error {
+	switch {
+	case !r.Rule.inBrowser():
+		return nil
+	case o.Address == "":
+		return errors.New("it is for a browser, and the address of the Cloud is missing")
+	case r.Method == http.MethodGet && o.Rights != nil && slices.ContainsFunc(r.Rule.actions, o.Rights.Changes):
+		return errors.New("it makes a change with a GET")
 	}
 	return nil
 }
@@ -127,6 +147,8 @@ const (
 	open
 	signedIn
 	usage
+	page
+	browser
 )
 
 // Open lets everybody through, and says why that is right.
@@ -140,6 +162,21 @@ func SignedIn(actions ...string) Rule { return Rule{kind: signedIn, actions: sli
 // usage.
 func Usage(action string) Rule { return Rule{kind: usage, actions: []string{action}} }
 
+// Page lets everybody through who comes with a browser, and says why that is right. A
+// request that is not a GET has to come from a page of this Cloud. The cookies stay in the
+// request: on such a route they are the proof itself.
+func Page(why string) Rule { return Rule{kind: page, why: why} }
+
+// Browser lets a person with a session in a browser through. It takes the cookie alone, and
+// a change has to come from a page of this Cloud. The actions are as for SignedIn.
+func Browser(actions ...string) Rule { return Rule{kind: browser, actions: slices.Clone(actions)} }
+
+// inBrowser says whether a rule is about pages. The others never look at a cookie.
+func (r Rule) inBrowser() bool { return r.kind == page || r.kind == browser }
+
+// follows says whether an answer is for the person who asks.
+func (r Rule) follows() bool { return r.kind == signedIn || r.kind == browser }
+
 func (r Rule) String() string {
 	switch r.kind {
 	case open:
@@ -148,6 +185,10 @@ func (r Rule) String() string {
 		return "signed in: " + strings.Join(r.actions, ", ")
 	case usage:
 		return "usage: " + strings.Join(r.actions, ", ")
+	case page:
+		return "page: " + r.why
+	case browser:
+		return "browser: " + strings.Join(r.actions, ", ")
 	default:
 		return "none"
 	}
@@ -160,12 +201,12 @@ func (r Rule) changes(rights Rights) bool {
 
 func (r Rule) check(o Options) error {
 	switch r.kind {
-	case open:
+	case open, page:
 		if r.why == "" {
 			return errors.New("it is open and does not say why")
 		}
 		return nil
-	case signedIn, usage:
+	case signedIn, usage, browser:
 		return r.checkActions(o)
 	default:
 		return errors.New("it names no rule")

@@ -17,6 +17,7 @@ import (
 const (
 	accessPrefix  = "hcloud_access_"
 	renewalPrefix = "hcloud_renewal_"
+	browserPrefix = "hcloud_browser_"
 )
 
 func random(n int) []byte {
@@ -83,6 +84,13 @@ func (c challenges) code(body []byte) []byte {
 	h.Write(body)
 	h.Write([]byte(c.address))
 	return h.Sum(nil)
+}
+
+// derive makes a text for one use from a challenge. Nobody comes from the text to the
+// challenge, or from one use to another.
+func (c challenges) derive(use, challenge string) string {
+	sum := sha256.Sum256([]byte("herdsman cloud browser 1\n" + use + "\n" + c.address + "\n" + challenge))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
 // open gives the time at which a challenge was made, if it is one of ours and not from the

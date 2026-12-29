@@ -12,7 +12,7 @@ It is a beta and can change between minor releases. herdsman works without it: n
 | It keeps | It never gets |
 | --- | --- |
 | Each person's email address and their id at Google | Passwords |
-| Who is signed in on which computer, without the tokens themselves | The secret of your client at Google |
+| Who is signed in on which computer or in a browser, without the tokens themselves | The secret of the client for the terminals |
 | Who is an admin, who is in which project, and which repositories belong to it | Code, prompts and names of files |
 | Usage reports: days, limits and numbers of tokens | A password or a token in the address of a repository |
 | A record of who changed what | |
@@ -63,7 +63,7 @@ herdsman cloud init --folder cloud --receipt-key-file cloud-key/receipt.key \
   --first-admin ada@example.com
 ```
 
-`--url` is what people type later. It is `https://` and the name, with a port if it needs one, and nothing after it. `--domain` is the primary domain of your Google Workspace. `--first-admin` becomes an admin when they first sign in with `herdsman cloud login`.
+`--url` is what people type later. It is `https://` and the name, with a port if it needs one, and nothing after it. `--domain` is the primary domain of your Google Workspace. `--first-admin` becomes an admin when they first sign in.
 
 At a terminal, `init` asks for what you leave out. If it was stopped, run the same command again.
 
@@ -104,6 +104,23 @@ herdsman cloud people
 ```
 
 The list shows you with `yes` under ADMIN. Make a second person an admin soon. The last admin cannot be removed, and nobody can stand in when that person is away.
+
+### 7. Let people sign in with a browser
+
+This is off, and you can leave it out. So far a browser shows only that you are signed in, and until when.
+
+1. In Google's console make a second client in the same project, of the type **Web application**. Its authorised redirect URI is the address of your Cloud with `/sign-in/callback` behind it, such as `https://cloud.example.com/sign-in/callback`.
+2. Download its JSON file to the server, outside the folder of the installation, and run `chmod 600` on it. The server reads this secret at each start and stores it nowhere. The client for the terminals cannot do this job.
+3. Start the server with the file:
+
+   ```sh
+   herdsman cloud serve --folder cloud --receipt-key-file cloud-key/receipt.key \
+     --web-client-file web-client.json
+   ```
+
+People then open `https://cloud.example.com/sign-in`. A session lasts at most 8 hours. It ends earlier when the person signs out, and at once with `end-access` or `remove`. Signing out there does not sign anybody out at Google.
+
+The proxy has to pass on `Origin`, `Cookie` and `Set-Cookie` as they are. Keep cookies and the query of `/sign-in/callback` out of its log. To switch it off again, start the server without the option. Sessions then open no page, and they still end by themselves.
 
 ## Sign in
 

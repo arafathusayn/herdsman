@@ -15,3 +15,6 @@ func cloudOutside() (people.Clock, googleid.Fetch, error) {
 	clock, err := systemclock.New()
 	return clock, googleid.Published(http.Client{}), err
 }
+
+// cloudGoogle is the way to Google for the codes of sign-ins in a browser.
+func cloudGoogle() http.Client { return http.Client{} }

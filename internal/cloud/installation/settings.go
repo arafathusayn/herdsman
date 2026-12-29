@@ -45,8 +45,7 @@ func (s Settings) Checked() (Settings, error) {
 		return Settings{}, err
 	}
 	s.Address, s.Domain = address.String(), strings.ToLower(s.Domain)
-	id, ok := strings.CutSuffix(s.ClientID, clientSuffix)
-	if !ok || !only(id, "abcdefghijklmnopqrstuvwxyz0123456789-") {
+	if !isClientID(s.ClientID) {
 		return Settings{}, ErrClientID
 	}
 	if !isDomain(s.Domain) {
@@ -62,6 +61,11 @@ func (s Settings) Checked() (Settings, error) {
 }
 
 func only(s, allowed string) bool { return s != "" && strings.Trim(s, allowed) == "" }
+
+func isClientID(s string) bool {
+	id, ok := strings.CutSuffix(s, clientSuffix)
+	return ok && only(id, "abcdefghijklmnopqrstuvwxyz0123456789-")
+}
 
 func isDomain(s string) bool {
 	if len(s) > 253 || !strings.Contains(s, ".") {

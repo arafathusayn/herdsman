@@ -921,7 +921,7 @@
         },
         {
           "name": "serve",
-          "help": "usage: herdsman cloud serve --folder <folder> --receipt-key-file <path> [options]\n\nRuns the server of an installation (beta) until it gets SIGTERM or an\ninterrupt. It checks the installation before it listens. /healthz says whether\nthe process answers, and /readyz whether it can work. The log goes to stderr\nand holds no tokens, emails or addresses of people.\n\nA usage report can get a 401 in the first minute after herdsman cloud init,\nafter a restore or after an end of access: the token of the computer has to be\nsurely newer than that. Herdsman keeps the report and sends it again with a\nnewer token, at the latest after about an hour.\n\n  --folder <folder>\n      folder of the installation\n  --receipt-key-file <path>\n      private file (chmod 600) with the receipt key. It has to lie outside the\n      folder of the installation. openssl rand -base64 32 makes a key\n  --receipt-key-fd <number>\n      an open descriptor, from 3 on, that the receipt key is read from to its\n      end, instead of a file\n  --listen <ip:port>\n      where to listen (default 127.0.0.1:7881)\n  --behind-proxy\n      allow an address that is not a loopback one. The server speaks plain\n      HTTP, so use this only when a proxy with HTTPS is in front of it and\n      nothing else can reach it\n\nexit codes:\n  0  stopped\n  1  it did not work or it ended by itself; the message says why\n  2  bad usage\n",
+          "help": "usage: herdsman cloud serve --folder <folder> --receipt-key-file <path> [options]\n\nRuns the server of an installation (beta) until it gets SIGTERM or an\ninterrupt. It checks the installation before it listens. /healthz says whether\nthe process answers, and /readyz whether it can work. The log goes to stderr\nand holds no tokens, emails or addresses of people.\n\nA usage report can get a 401 in the first minute after herdsman cloud init,\nafter a restore or after an end of access: the token of the computer has to be\nsurely newer than that. Herdsman keeps the report and sends it again with a\nnewer token, at the latest after about an hour.\n\n  --folder <folder>\n      folder of the installation\n  --receipt-key-file <path>\n      private file (chmod 600) with the receipt key. It has to lie outside the\n      folder of the installation. openssl rand -base64 32 makes a key\n  --receipt-key-fd <number>\n      an open descriptor, from 3 on, that the receipt key is read from to its\n      end, instead of a file\n  --listen <ip:port>\n      where to listen (default 127.0.0.1:7881)\n  --web-client-file <path>\n      lets people sign in with a browser too, at /sign-in. Without it the server\n      has no page. The path is that of a private file (chmod 600) outside the\n      folder of the installation: the JSON file that Google's console gives for\n      a second OAuth client of yours, of the type Web application. Its\n      authorised redirect URI is the public address with /sign-in/callback\n      behind it. The address has to be an https:// one, or http://127.0.0.1 for\n      a try on one computer. Some browsers, such as Safari, keep no cookie for\n      that and cannot sign in there\n  --behind-proxy\n      allow an address that is not a loopback one. The server speaks plain\n      HTTP, so use this only when a proxy with HTTPS is in front of it and\n      nothing else can reach it\n\nexit codes:\n  0  stopped\n  1  it did not work or it ended by itself; the message says why\n  2  bad usage\n",
           "usage": [
             "herdsman cloud serve --folder <folder> --receipt-key-file <path> [options]"
           ],
@@ -943,6 +943,10 @@
             },
             {
               "name": "--receipt-key-file",
+              "valueName": "path"
+            },
+            {
+              "name": "--web-client-file",
               "valueName": "path"
             }
           ],
