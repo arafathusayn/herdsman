@@ -231,7 +231,7 @@ func TestOnlyGoogleSignsPeopleInToACloud(t *testing.T) {
 	h.stop()
 	h.cfg.CloudIssuer = ""
 	h.start()
-	if _, err := h.login(false); err == nil || !strings.Contains(err.Error(), googleIssuer) {
+	if _, err := h.login(false); err == nil || !strings.Contains(err.Error(), "another provider than https://accounts.google.com,") {
 		t.Error(err)
 	}
 }
@@ -271,8 +271,19 @@ func TestTheCloudLinkIsForATerminalAlone(t *testing.T) {
 	h.cfg.Inspect = true
 	h.start()
 	check("inspect mode", h.link, rpc.FailedPrecondition)
+	for name, err := range calls(t.Context(), cloudLinkRPC{h.d}) {
+		if codeOf(err) != rpc.FailedPrecondition || !strings.Contains(err.Error(), "only reads") {
+			t.Errorf("the service in inspect mode: %s: %v", name, err)
+		}
+	}
 	if n := len(h.cloud.Calls()); n != 0 {
 		t.Errorf("%d calls to the Cloud", n)
+	}
+}
+
+func TestAnEmptyKeychainIsNoTroubleForTheCloudLink(t *testing.T) {
+	if raw, err := (cloudVault{&oidctest.Keychain{}}).Load(t.Context(), "cloud/x"); raw != nil || err != nil {
+		t.Error(raw, err)
 	}
 }
 

@@ -97,6 +97,7 @@ type chain struct {
 	items              map[string][]byte
 	calls              int
 	read, save, delete error
+	partly             bool // Save keeps it and fails all the same.
 }
 
 func (c *chain) Load(_ context.Context, name string) ([]byte, error) {
@@ -110,7 +111,7 @@ func (c *chain) Save(_ context.Context, name string, secret []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.calls++
-	if c.save == nil {
+	if c.save == nil || c.partly {
 		c.items[name] = bytes.Clone(secret)
 	}
 	return c.save
@@ -283,11 +284,11 @@ func TestTheSessionEndsWithoutAProof(t *testing.T) {
 			t.Errorf("a provider that said no was asked %d times", w.google.renews)
 		}
 		w.pass(5 * time.Minute)
+		if len(w.chain.items) != 0 {
+			t.Error("the keychain still has it, although nobody asked")
+		}
 		if got := w.who(Ended, ""); got.Address != here || !got.Ends.IsZero() {
 			t.Errorf("%+v", got)
-		}
-		if len(w.chain.items) != 0 {
-			t.Error("the keychain still has it")
 		}
 		// The next one can sign in without a question, and gets days again.
 		if got, err := w.login("bob@example.org", false); err != nil || got.Replaces != "" {
@@ -409,6 +410,65 @@ func TestSomebodyElseIsAskedFor(t *testing.T) {
 			t.Fatalf("%+v, %v", got, err)
 		}
 		w.open("bob@example.org")
+	})
+}
+
+// The provider gives a proof about another person for the grant of this one.
+func TestAProofAboutSomebodyElseExtendsNothing(t *testing.T) {
+	in(t, func(w *world) {
+		w.mustLogin("ann@example.org")
+		w.google.person = "bob@example.org"
+		w.pass(23 * time.Hour)
+		w.who(SignedIn, "ann@example.org")
+		if n := w.google.renews; n != 1 || slices.Contains(w.cloud.Calls(), "Extend") {
+			t.Errorf("%d renewals, and the Cloud was asked %q", n, w.cloud.Calls())
+		}
+	})
+}
+
+// It writes a part, or all, and says that it failed.
+func TestAKeychainThatKeepsAPart(t *testing.T) {
+	in(t, func(w *world) {
+		w.chain.save, w.chain.partly = errFault, true
+		if _, err := w.login("ann@example.org", false); !errors.Is(err, errFault) {
+			t.Fatal(err)
+		}
+		if len(w.chain.items) != 0 || w.paper.note.Address != "" {
+			t.Errorf("%d items stay, and the note is %+v", len(w.chain.items), w.paper.note)
+		}
+		w.open()
+	})
+}
+
+func TestAComputerKeepsItsId(t *testing.T) {
+	in(t, func(w *world) {
+		w.mustLogin("ann@example.org")
+		id := w.paper.note.Computer
+		w.mustLogin("bob@example.org")
+		if _, err := w.Logout(w.Context()); err != nil {
+			t.Fatal(err)
+		}
+		w.restart()
+		if w.mustLogin("ann@example.org"); id == "" || w.paper.note.Computer != id {
+			t.Errorf("it was %q and is %q", id, w.paper.note.Computer)
+		}
+	})
+}
+
+func TestNothingBeginsAfterTheEnd(t *testing.T) {
+	in(t, func(w *world) {
+		w.mustLogin("ann@example.org")
+		w.Close()
+		calls := len(w.cloud.Calls())
+		if _, err := w.WhoAmI(w.Context()); !errors.Is(err, ErrOvertaken) {
+			t.Error(err)
+		}
+		if _, err := w.Logout(w.Context()); !errors.Is(err, ErrOvertaken) {
+			t.Error(err)
+		}
+		if len(w.cloud.Calls()) != calls {
+			t.Errorf("%q", w.cloud.Calls()[calls:])
+		}
 	})
 }
 
@@ -623,14 +683,20 @@ func TestAnAttemptEnds(t *testing.T) {
 		finish(w.Context(), id, ErrOvertaken) // The caller went away.
 		first := began()
 		second := began()
-		finish(w.Context(), first, ErrOvertaken)
+		start := time.Now()
+		if finish(w.Context(), first, ErrOvertaken); time.Since(start) > time.Second {
+			t.Error("the id of another sign-in is taken for this one")
+		}
 		w.Cancel(second)
 		finish(w.Context(), second, ErrOvertaken)
 		third := began()
 		if _, err := w.Logout(w.Context()); err != nil {
 			t.Error(err)
 		}
-		finish(w.Context(), third, ErrOvertaken)
+		start = time.Now()
+		if finish(w.Context(), third, ErrOvertaken); time.Since(start) > time.Second {
+			t.Error("a sign-out leaves a sign-in waiting")
+		}
 
 		// One that was proven and is claimed too late counts no more.
 		w.google.away = false

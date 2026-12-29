@@ -188,7 +188,7 @@ func TestCloudLinkUsage(t *testing.T) {
 	}}
 	for _, args := range [][]string{
 		{"login"}, {"login", "--address"}, {"login", "--address", "https://a.example", "x"}, {"login", "--token", "PLANTED"},
-		{"whoami", "x"}, {"logout", "--address", "https://a.example"},
+		{"whoami", "x"}, {"whoami", "--json=PLANTED"}, {"logout", "--address", "https://a.example"},
 	} {
 		var out, errs bytes.Buffer
 		if code := never.run(t.Context(), args[0], args[1:], &out, &errs); code != 2 || strings.Contains(errs.String(), "PLANTED") {
