@@ -140,6 +140,7 @@ const (
 	BadChallenge  Reason = "the challenge is unknown, used or too old"
 	BadState      Reason = "another browser began the sign-in"
 	BadNonce      Reason = "the provider's token was fetched for another sign-in"
+	Closed        Reason = "the installation is closed after a restore, and this is not the person who can open it"
 	NotPresent    Reason = "nobody is signed in"
 )
 

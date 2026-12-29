@@ -20,6 +20,10 @@ type Settings struct {
 	Domain string `json:"domain"`
 	// FirstAdmin is the email of the person who becomes an admin at their first sign-in.
 	FirstAdmin string `json:"first_admin"`
+	// ClosedFor is the id of the one person who can sign in after a restore, until somebody
+	// opens the installation. It is empty for an open one, and then not in the file. A program
+	// that does not know it refuses the file.
+	ClosedFor string `json:"closed_for,omitempty"`
 }
 
 const clientSuffix = ".apps.googleusercontent.com"
@@ -54,7 +58,12 @@ func (s Settings) Checked() (Settings, error) {
 	if name, domain, ok := strings.Cut(s.FirstAdmin, "@"); !ok || !isMailbox(name) || !isDomain(strings.ToLower(domain)) {
 		return Settings{}, ErrFirstAdmin
 	}
-	if text, err := s.encode(); err != nil || len(text) > maxSettings {
+	if s.ClosedFor != "" && (len(s.ClosedFor) > maxPerson || !only(s.ClosedFor, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")) {
+		return Settings{}, ErrSettings
+	}
+	open := s
+	open.ClosedFor = "" // So whatever was fine before a restore is fine after it.
+	if text, err := open.encode(); err != nil || len(text) > maxSettings {
 		return Settings{}, errors.Join(ErrLong, err)
 	}
 	return s, nil

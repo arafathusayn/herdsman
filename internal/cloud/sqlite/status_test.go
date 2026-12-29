@@ -7,10 +7,10 @@ import (
 	"testing"
 )
 
-func TestTheStatusSaysThatThereIsNoBackup(t *testing.T) {
+func TestTheStatusSaysWhatBringsTheDataBack(t *testing.T) {
 	s := team(t)
 	st, err := s.Status(t.Context())
-	if err != nil || st.Installation != s.installation || st.Epoch == "" || !st.Since.Equal(at(1)) || st.Last != 3 || !strings.Contains(st.Recovery, "no backup") {
+	if err != nil || st.Installation != s.installation || st.Epoch == "" || !st.Since.Equal(at(1)) || st.Last != 3 || !strings.Contains(st.Recovery, "herdsman cloud backup") {
 		t.Errorf("%+v, %v", st, err)
 	}
 }

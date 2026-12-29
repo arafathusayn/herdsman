@@ -41,6 +41,9 @@ const cloudBeta = "herdsman: Herdsman Cloud is a beta (cloud/0.1.0) and can chan
 
 const cloudHelp = `usage: herdsman cloud init --folder <folder> [options]
        herdsman cloud serve --folder <folder> [options]
+       herdsman cloud backup --folder <folder> --out <new file> [options]
+       herdsman cloud restore --from <file> --folder <new folder> --admin <email> [options]
+       herdsman cloud open --folder <folder> [options]
        herdsman cloud export --folder <folder> --out <new file> [options]
 
 Sets up and runs a server of Herdsman Cloud for one organisation. This is a
@@ -49,9 +52,11 @@ an admin can look after them with herdsman cloud people. It has projects, with
 their people and repositories, and takes usage reports. To see usage there is no
 command so far, only the Go SDK. Nothing else in herdsman starts it or needs it.
 
-  init    makes an installation in an empty folder
-  serve   runs the server until it is stopped
-  export  writes the definitions of an installation into a new file
+  init     makes an installation in an empty folder
+  serve    runs the server until it is stopped
+  backup   writes an encrypted copy of an installation into a new file
+  restore  makes an installation from such a copy, in a new folder
+  export   writes the definitions of an installation into a new file
 
 exit codes:
   0  done, or stopped
@@ -88,8 +93,10 @@ again. It starts nothing and installs no service.
   --first-admin <email>
       who becomes an admin at their first sign-in
 
-There is no backup yet. When the disk with the folder is lost, everything on it
-is lost. Keep the receipt key: without it the installation cannot be opened.
+Nothing makes a backup by itself. When the disk with the folder is lost, only a
+file of herdsman cloud backup that lies elsewhere brings the installation back.
+Keep the receipt key: without it neither the installation nor a backup of it can
+be opened.
 
 exit codes:
   0  the installation is made
@@ -108,6 +115,10 @@ A usage report can get a 401 in the first minute after herdsman cloud init,
 after a restore or after an end of access: the token of the computer has to be
 surely newer than that. Herdsman keeps the report and sends it again with a
 newer token, at the latest after about an hour.
+
+After herdsman cloud restore the installation is closed. The server says so when
+it starts. Only the admin that was named there can sign in then, and usage
+reports get a 503, so that the computers keep them. herdsman cloud open ends it.
 
   --folder <folder>
       folder of the installation
@@ -138,7 +149,8 @@ const cloudExportHelp = `usage: herdsman cloud export --folder <folder> --receip
 Writes the definitions of an installation (beta) as JSON: its projects, its
 repositories and the links between them. They name no people and hold no
 secrets. They are for a person who has to set up a new installation by hand:
-no command reads them, so this is not a backup.
+no command reads them, so this is not a backup. For that there is
+herdsman cloud backup.
 
 It cannot run beside a server, because one process at a time can use an
 installation. Stop herdsman cloud serve first, and start it again afterwards.
@@ -155,13 +167,112 @@ exit codes:
   2  bad usage
 `
 
+const cloudBackupHelp = `usage: herdsman cloud backup --folder <folder> --backup-key-file <path> --out <new file>
+
+Writes a copy of an installation (beta) into one new file, encrypted. It has the
+people, their roles, the projects, the usage and the settings. No sign-in and no
+other secret is in it. The server can run meanwhile: the copy has the state of
+one moment. Run it on the computer of the server, as the same user.
+
+While it works, the copy lies without encryption in a private folder for
+temporary files (TMPDIR). It is removed at the end, also after an error. If the
+program was killed, the next backup removes it. The disk of that folder needs
+room for twice the data and 128 MiB more, and the disk of the new file for the
+data and 128 MiB more. When it is one disk, the first amount is enough.
+
+Each backup looks for room only for itself. So a second one of the same
+installation is refused while one works. On disks that they share, do not run
+the backups of two installations, or a backup and a restore, at the same time.
+
+There has to be an admin of the whole Cloud, or nobody could put the backup
+back. So the first admin has to sign in once before the first backup.
+
+A backup is tried only by a restore. Keep the last good one until
+herdsman cloud restore has worked with the new one.
+
+A backup keeps what it has: whoever is purged later is still in it. Delete old
+backups, for example after 30 days. herdsman does not do that.
+
+  --folder <folder>
+      folder of the installation
+  --backup-key-file <path>
+      private file (chmod 600) with the key for backups. It has to lie outside
+      the folder of the installation. openssl rand -base64 32 makes a key. Do
+      not use the receipt key. Without this key nobody can read the backup
+  --out <new file>
+      where to write. It has to lie outside the folder of the installation, and
+      nothing with this name may be there. Only you can read the new file
+
+exit codes:
+  0  the backup is written
+  1  it did not work; the message says why
+  2  bad usage
+`
+
+const cloudRestoreHelp = `usage: herdsman cloud restore --from <file> --folder <new folder> --admin <email> --backup-key-file <path> --receipt-key-file <path>
+
+Makes an installation (beta) from a file of herdsman cloud backup, in a folder
+that is not there yet. It starts nothing.
+
+Everybody has to sign in again: nothing that was given to people before counts
+any more. The installation is as it was when the backup was made. Whoever was
+removed or purged later IS BACK, and roles are as they were. herdsman cannot
+tell whether there was such a change, so you have to know, and repeat it. The
+command prints from when on.
+
+So the new installation is CLOSED: only the admin that you name can sign in.
+They repeat what is missing, and then herdsman cloud open lets everybody in.
+A backup of a closed installation has a new date and still misses the same.
+
+The service and the job that makes backups have to name the new folder. A job
+with the old one goes on without an error, and saves nothing that is new.
+
+Stop the old server first, for good. Two servers of one installation would each
+take reports and orders, and nothing joins them again.
+
+  --from <file>
+      the backup
+  --folder <new folder>
+      where to make the installation. The folder above it has to be there. Its
+      disk needs room for twice the backup and 128 MiB more. If the program is
+      killed, a folder .herdsman-cloud-restore-* stays beside it: remove it
+  --admin <email>
+      who can sign in while it is closed. It has to be somebody who was an
+      admin of the whole Cloud when the backup was made, and still may be one
+  --backup-key-file <path>
+      private file (chmod 600) with the key that the backup was made with
+` + cloudKeyHelp + `
+exit codes:
+  0  the installation is there, and nothing runs yet
+  1  it did not work; the message says why
+  2  bad usage
+`
+
+const cloudOpenHelp = `usage: herdsman cloud open --folder <folder> --receipt-key-file <path>
+
+Opens an installation (beta) that herdsman cloud restore has made, so that
+everybody can sign in again. Do this when each removal, purge and change of a
+role that came after the backup is repeated. Nothing can check that for you.
+
+It cannot run beside a server. Stop herdsman cloud serve first, and start it
+again afterwards. An installation that is open stays as it is.
+
+  --folder <folder>
+      folder of the installation
+` + cloudKeyHelp + `
+exit codes:
+  0  the installation is open
+  1  it did not work; the message says why
+  2  bad usage
+`
+
 func init() {
 	register(withCloudThings(withCloudLink(command{name: "cloud", summary: "Sign in to a Herdsman Cloud, or run one (beta).", help: cloudHelp,
-		subHelp: map[string]string{"init": cloudInitHelp, "serve": cloudServeHelp, "export": cloudExportHelp}, run: runCloud})))
+		subHelp: map[string]string{"init": cloudInitHelp, "serve": cloudServeHelp, "export": cloudExportHelp, "backup": cloudBackupHelp, "restore": cloudRestoreHelp, "open": cloudOpenHelp}, run: runCloud})))
 }
 
 func runCloud(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	verbs := map[string]func([]string, io.Reader, io.Writer, io.Writer) error{"init": cloudInit, "serve": cloudServe, "export": cloudExport}
+	verbs := map[string]func([]string, io.Reader, io.Writer, io.Writer) error{"init": cloudInit, "serve": cloudServe, "export": cloudExport, "backup": cloudBackup, "restore": cloudRestore, "open": cloudOpen}
 	if len(args) == 0 || verbs[args[0]] == nil {
 		fmt.Fprint(stderr, cloudHelp)
 		return 2
@@ -178,22 +289,35 @@ func runCloud(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return 1
 }
 
-// cloudFlags are those that both verbs have.
+// cloudFlags are those of the verbs that need the receipt key.
 func cloudFlags(verb string) (fs *flag.FlagSet, folder *string, key *installation.Key) {
-	fs, key = flag.NewFlagSet("cloud "+verb, flag.ContinueOnError), &installation.Key{}
-	// Its own messages repeat what was given, which could be a secret in the wrong place.
-	fs.SetOutput(io.Discard)
+	fs, key = cloudFlagSet(verb), &installation.Key{}
 	fs.StringVar(&key.File, "receipt-key-file", "", "")
 	fs.IntVar(&key.Descriptor, "receipt-key-fd", 0, "")
 	return fs, fs.String("folder", "", ""), key
 }
 
-func parseCloud(fs *flag.FlagSet, args []string, folder *string, key *installation.Key) error {
+// cloudFlagSet refuses in its own words: those of flag repeat what was given, which could be
+// a secret in the wrong place.
+func cloudFlagSet(verb string) *flag.FlagSet {
+	fs := flag.NewFlagSet("cloud "+verb, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	return fs
+}
+
+func parseCloudFolder(fs *flag.FlagSet, args []string, folder *string) error {
 	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
 		return badArgument("unknown or incomplete options; see herdsman %s --help", fs.Name())
 	}
 	if *folder == "" {
 		return badArgument("--folder is needed")
+	}
+	return nil
+}
+
+func parseCloud(fs *flag.FlagSet, args []string, folder *string, key *installation.Key) error {
+	if err := parseCloudFolder(fs, args, folder); err != nil {
+		return err
 	}
 	given := false
 	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "receipt-key-fd" })
@@ -234,9 +358,9 @@ func cloudInit(args []string, stdin io.Reader, stdout, _ io.Writer) error {
 	}
 	_, err = fmt.Fprintf(stdout, `The installation is made in %s.
 %s
-Write out its definitions from time to time while the server is stopped, and keep them elsewhere:
-  herdsman cloud export --folder <folder> --receipt-key-file <path> --out <new file>
-Keep the receipt key: without it the installation cannot be opened.
+Make a backup often, also while the server runs, and take it to another disk or computer:
+  herdsman cloud backup --folder <folder> --backup-key-file <path> --out <new file>
+Keep the receipt key: without it neither the installation nor a backup of it can be opened.
 Nothing runs yet. Start the server with herdsman cloud serve.
 `, *folder, st.Recovery)
 	return err
@@ -263,6 +387,109 @@ func cloudExport(args []string, _ io.Reader, stdout, _ io.Writer) error {
 		return err
 	}
 	_, err = fmt.Fprintf(stdout, "The definitions are in %s. They are not a backup.\n", *out)
+	return err
+}
+
+func cloudBackup(args []string, _ io.Reader, stdout, _ io.Writer) error {
+	fs := cloudFlagSet("backup")
+	folder := fs.String("folder", "", "")
+	var key installation.Key
+	fs.StringVar(&key.File, "backup-key-file", "", "")
+	out := fs.String("out", "", "")
+	if err := parseCloudFolder(fs, args, folder); err != nil {
+		return err
+	}
+	if key.File == "" {
+		return badArgument("--backup-key-file is needed")
+	}
+	if *out == "" {
+		return badArgument("--out is needed")
+	}
+	clock, _, err := cloudOutside()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signalContext()
+	defer stop()
+	if err := installation.Folder(*folder).Backup(ctx, key, cloudStore(clock), *out); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, `The backup is in %s, encrypted.
+It is of use only with the backup key and the receipt key. Keep both elsewhere, and not beside the backup.
+Take it to another disk or computer: here it is lost together with the installation.
+`, *out)
+	return err
+}
+
+func cloudRestore(args []string, _ io.Reader, stdout, _ io.Writer) error {
+	fs, folder, receipts := cloudFlags("restore")
+	var key installation.Key
+	fs.StringVar(&key.File, "backup-key-file", "", "")
+	from, admin := fs.String("from", "", ""), fs.String("admin", "", "")
+	if err := parseCloud(fs, args, folder, receipts); err != nil {
+		return err
+	}
+	if key.File == "" {
+		return badArgument("--backup-key-file is needed")
+	}
+	if *from == "" {
+		return badArgument("--from is needed")
+	}
+	if *admin == "" {
+		return badArgument("--admin is needed: the email of the admin who repeats what the backup does not have")
+	}
+	clock, _, err := cloudOutside()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signalContext()
+	defer stop()
+	r, err := installation.Folder(*folder).Restore(ctx, *receipts, key, cloudStore(clock), *from, *admin)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, `The installation is in %[1]s. Nothing runs yet.
+It is as it was on %[2]s, when the backup was made. The last change in it is from %[3]s; its last receipt has the number %[4]d.
+
+IT IS CLOSED: only the admin that you named can sign in. Start it with herdsman cloud serve --folder %[1]s, which says that it is closed. If it does not, it runs on another folder.
+GIVE THE NEW FOLDER TO THE JOB THAT MAKES BACKUPS TOO. With the old one it goes on without an error, and saves nothing that is new.
+
+herdsman cannot tell what was changed after %[2]s. Write this date down: a backup that you make while it is closed has a later one, and misses the same.
+So this admin has to repeat what you know of:
+  - WHOEVER WAS REMOVED LATER IS BACK, and can sign in as soon as it is open: herdsman cloud people remove
+  - Whoever was purged later is back with their email and usage: remove them, then herdsman cloud people purge
+  - Roles that were taken away later are there again: herdsman cloud people dismiss-admin, herdsman cloud members dismiss-admin, herdsman cloud members remove
+  - Repositories that were taken out later are there again: herdsman cloud repositories remove
+Then stop the server, run herdsman cloud open, and start it again. Only then everybody else can sign in, and usage reports are taken.
+Whatever was added later is lost, and so is the usage that only the old server had.
+Everybody has to sign in again. Never start a server on the old folder again.
+Then make a backup of the new folder and try it with herdsman cloud restore, before you delete an older one.
+`, *folder, r.Made.Format(time.DateTime+" UTC"), r.LastChange.Format(time.DateTime+" UTC"), r.LastReceipt)
+	return err
+}
+
+func cloudOpen(args []string, _ io.Reader, stdout, _ io.Writer) error {
+	fs, folder, key := cloudFlags("open")
+	if err := parseCloud(fs, args, folder, key); err != nil {
+		return err
+	}
+	clock, _, err := cloudOutside()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signalContext()
+	defer stop()
+	options := cloudStore(clock)
+	options.Wait = 2 * time.Second // As for an export.
+	closed, err := installation.Folder(*folder).LetIn(ctx, *key, options)
+	if err != nil {
+		return err
+	}
+	text := "The installation is open. Start the server with herdsman cloud serve, and everybody can sign in again.\n"
+	if !closed {
+		text = "The installation was open already. Nothing was changed.\n"
+	}
+	_, err = io.WriteString(stdout, text)
 	return err
 }
 
@@ -325,7 +552,7 @@ func cloudServe(args []string, _ io.Reader, stdout, stderr io.Writer) error {
 	}
 	ctx, stop := signalContext()
 	defer stop()
-	return serveCloud(ctx, installation.Folder(*folder), *key, *webClient, slog.New(slog.NewJSONHandler(stderr, nil)), func() (net.Listener, error) {
+	return serveCloud(ctx, installation.Folder(*folder), *key, *webClient, slog.New(slog.NewJSONHandler(stderr, nil)), func(closed bool) (net.Listener, error) {
 		ln, err := server.Listen(*listen, *proxy)
 		if errors.Is(err, server.ErrListen) || errors.Is(err, server.ErrPlain) {
 			return nil, badArgument("%v", err)
@@ -333,13 +560,20 @@ func cloudServe(args []string, _ io.Reader, stdout, stderr io.Writer) error {
 		if err == nil {
 			fmt.Fprintf(stdout, "Herdsman Cloud (beta) listens on http://%s\n", ln.Addr())
 		}
+		if err == nil && closed {
+			fmt.Fprint(stdout, cloudClosed)
+		}
 		return ln, err
 	})
 }
 
+const cloudClosed = `IT IS CLOSED after a restore: only the admin that was named there can sign in, and usage reports have to wait.
+When everything that the backup does not have is repeated, stop the server and run herdsman cloud open.
+`
+
 // serveCloud joins the parts of the Cloud. It listens last: whatever has to be settled before
 // the first call stands between the check of the health and the guard.
-func serveCloud(ctx context.Context, folder installation.Folder, key installation.Key, webClient string, log *slog.Logger, listen func() (net.Listener, error)) (err error) {
+func serveCloud(ctx context.Context, folder installation.Folder, key installation.Key, webClient string, log *slog.Logger, listen func(closed bool) (net.Listener, error)) (err error) {
 	clock, keys, err := cloudOutside()
 	if err != nil {
 		return err
@@ -371,9 +605,13 @@ func serveCloud(ctx context.Context, folder installation.Folder, key installatio
 		return err
 	}
 	defer func() { err = errors.Join(err, signIns.Close()) }()
-	ln, err := listen()
+	closed := settings.ClosedFor != ""
+	ln, err := listen(closed)
 	if err != nil {
 		return err
+	}
+	if closed {
+		log.Warn("the installation is closed after a restore: one admin can sign in, and usage reports have to wait, until herdsman cloud open")
 	}
 	return server.Run(ctx, ln, g, health, log)
 }
@@ -527,6 +765,7 @@ func cloudSignIns(settings installation.Settings, store *sqlite.Store, changes *
 	return people.New(people.Options{
 		Address: address, SignIn: google, Usage: google, Browser: browsers, Store: store.People(), Changes: changes, Admins: changes,
 		Waiting: nothingWaits{}, Rights: store, Time: now, FirstAdminEmail: settings.FirstAdmin,
+		OnlyPerson: settings.ClosedFor,
 	})
 }
 

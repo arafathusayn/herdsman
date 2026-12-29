@@ -9,6 +9,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/cloud/change"
 	"github.com/arafathusayn/herdsman/internal/cloud/graph"
+	"github.com/arafathusayn/herdsman/internal/cloud/ontology"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
 	"github.com/arafathusayn/herdsman/internal/sqlitefile"
 )
@@ -111,6 +112,15 @@ const (
 	qFamily     = `SELECT id, person, computer, client, nonce, issued_at, mark_at, saved_at, epoch FROM family WHERE id = ?`
 	qCredential = `SELECT family, kind, expires_at, used FROM credential WHERE digest = ?`
 
+	// An account that was made anew has the same email and another subject. The one that was
+	// seen last is the one that still lives.
+	// SQLite takes the id from the row that has the MAX. There is always one row.
+	qActiveAdmin = `SELECT p.id, MAX(p.email_from) FROM person p JOIN link l ON l.src = p.id AND l.kind = ? AND l.to_at IS NULL
+		WHERE lower(p.email) = lower(?) AND p.email <> '' AND NOT EXISTS (SELECT 1 FROM blocked b WHERE b.issuer = p.issuer AND b.subject = p.subject)`
+
+	qAnyAdmin = `SELECT 1 FROM link l JOIN person p ON p.id = l.src WHERE l.kind = ? AND l.to_at IS NULL AND p.email <> ''
+		AND NOT EXISTS (SELECT 1 FROM blocked b WHERE b.issuer = p.issuer AND b.subject = p.subject) LIMIT 1`
+
 	qAddNode    = `INSERT OR IGNORE INTO node(id, kind, added_at) VALUES (?, ?, ?)`
 	qSavePerson = `INSERT INTO person(id, issuer, subject, email, added_at, email_from, ended_at, undated, generation) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET email = excluded.email, email_from = excluded.email_from,
@@ -134,6 +144,21 @@ const (
 	qForgetCredentials = `DELETE FROM credential WHERE expires_at <= ?`
 	qForgetChallenges  = `DELETE FROM challenge WHERE until_at <= ?`
 )
+
+// ErrNoAdmin says that nobody with this email is a Platform Admin who was not removed.
+var ErrNoAdmin = errors.New("nobody with this email is an admin of the whole Cloud there; name one who was an admin at that time")
+
+// ActiveAdmin finds the Platform Admin with this email.
+func (s *Store) ActiveAdmin(ctx context.Context, email string) (id string, err error) {
+	err = s.Read(ctx, func(v View) error {
+		_, err := v.one(qActiveAdmin, []any{string(ontology.PlatformAdmin), email}, func(r sqlitefile.Row) { id = r.Text(0) })
+		if err == nil && id == "" {
+			err = ErrNoAdmin
+		}
+		return err
+	})
+	return id, err
+}
 
 // Installation implements people.View.
 func (v View) Installation() (i people.Installation, err error) {

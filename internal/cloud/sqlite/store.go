@@ -79,6 +79,12 @@ type Options struct {
 }
 
 func (o Options) withDefaults() (Options, error) {
+	o, err := o.withoutKey()
+	return o, errors.Join(err, receipt.CheckKey(o.ReceiptKey))
+}
+
+// withoutKey is for what writes no receipt.
+func (o Options) withoutKey() (Options, error) {
 	if o.Limit == 0 {
 		o.Limit = 20 << 30
 	}
@@ -104,7 +110,7 @@ func (o Options) withDefaults() (Options, error) {
 	s := *o.schema
 	s.Kind, s.Program, s.Remedy, s.CacheKiB = "cloud", o.Program, "start Herdsman Cloud", 32<<10
 	o.schema = &s
-	return o, receipt.CheckKey(o.ReceiptKey)
+	return o, nil
 }
 
 // Store is an open installation.
@@ -287,7 +293,7 @@ func (s *Store) checkInstallation(c sqlitefile.Conn) error {
 	if installation != s.installation {
 		return fmt.Errorf("%w: its file belongs to another one", ErrNoInstallation)
 	}
-	return s.checkActions(c)
+	return checkActions(c, s.actions)
 }
 
 // qActions goes through the index from each action to the next.
@@ -300,7 +306,7 @@ const qActions = `WITH RECURSIVE known(action) AS (
 
 // checkActions refuses a file with a receipt that this program does not know how to do
 // again: a domain is missing, or the program is too old.
-func (s *Store) checkActions(c sqlitefile.Conn) error {
+func checkActions(c sqlitefile.Conn, actions change.Actions) error {
 	var names []string
 	if err := c.Query(qActions, nil, func(r sqlitefile.Row) error {
 		if name := r.Text(0); name != change.Begin {
@@ -310,7 +316,7 @@ func (s *Store) checkActions(c sqlitefile.Conn) error {
 	}); err != nil {
 		return err
 	}
-	return s.actions.Has(names...)
+	return actions.Has(names...)
 }
 
 // prepare sets up the writer.

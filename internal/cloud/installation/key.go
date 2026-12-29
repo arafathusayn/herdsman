@@ -16,26 +16,29 @@ const maxKeyText = 256
 
 var (
 	// ErrKey says what a receipt key looks like, and nothing of the one that was given.
-	ErrKey = errors.New("a receipt key is 32 random bytes in base64, as openssl rand -base64 32 prints them")
+	ErrKey = errors.New("a key is 32 random bytes in base64, as openssl rand -base64 32 prints them")
 	// ErrKeyInside says why the place is wrong.
-	ErrKeyInside = errors.New("the receipt key lies in the folder of the installation; whoever has a copy of that folder could write receipts")
+	ErrKeyInside = errors.New("it lies in the folder of the installation; whoever has a copy of that folder would have the key too")
 	// ErrNoKey reports that nothing, or two things, say where the key is.
-	ErrNoKey = errors.New("say where the receipt key is: in a private file, or behind an open descriptor")
+	ErrNoKey = errors.New("say where the key is: in a private file, or behind an open descriptor")
 )
 
 // FirstDescriptor is the first one that is not an ordinary stream of a process.
 const FirstDescriptor = 3
 
-// Key says where the key for receipts is. It is never the key itself. Exactly one of the
+// The two keys, as messages call them.
+const receiptKey, backupKey = "the receipt key", "the backup key"
+
+// Key says where a key is. It is never the key itself. Exactly one of the
 // two is used; a Descriptor of 0 is none.
 type Key struct {
 	File       string
 	Descriptor int
 }
 
-func (k Key) read(ctx context.Context, folder string) ([]byte, error) {
+func (k Key) read(ctx context.Context, name, folder string) ([]byte, error) {
 	if (k.File == "") == (k.Descriptor == 0) || k.File == "" && k.Descriptor < FirstDescriptor {
-		return nil, ErrNoKey
+		return nil, fmt.Errorf("%s: %w", name, ErrNoKey)
 	}
 	var text []byte
 	var err error
@@ -45,12 +48,16 @@ func (k Key) read(ctx context.Context, folder string) ([]byte, error) {
 		text, err = readOutside(k.File, folder)
 	}
 	if errors.Is(err, privatefile.ErrTooLong) {
-		return nil, ErrKey
+		err = ErrKey
+	}
+	var key []byte
+	if err == nil {
+		key, err = parseKey(text)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("the receipt key: %w", err)
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
-	return parseKey(text)
+	return key, nil
 }
 
 func readOutside(path, folder string) ([]byte, error) {

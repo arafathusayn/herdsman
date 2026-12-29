@@ -16,7 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/arafathusayn/herdsman/internal/cloud/graph"
+	"github.com/arafathusayn/herdsman/internal/cloud/adapter/kinds"
+	"github.com/arafathusayn/herdsman/internal/cloud/adapter/peoplechange"
+	"github.com/arafathusayn/herdsman/internal/cloud/ontology"
 	"github.com/arafathusayn/herdsman/internal/cloud/origin"
 	"github.com/arafathusayn/herdsman/internal/cloud/privatefile"
 	"github.com/arafathusayn/herdsman/internal/cloud/sqlite"
@@ -26,12 +28,10 @@ var good = Settings{Address: "https://cloud.example.org", ClientID: "123-abc.app
 
 type nothing struct{}
 
-func (nothing) Node(kind string) bool          { return kind == "organisation" }
-func (nothing) Link(string) (graph.Ends, bool) { return graph.Ends{}, false }
-func (nothing) Now() time.Time                 { return time.Now() }
+func (nothing) Now() time.Time { return time.Now() }
 
 // options are small, because the store fills its reserve with bytes.
-var options = sqlite.Options{Kinds: nothing{}, Clock: nothing{}, Program: "test", Reserve: 4 << 20, Limit: 32 << 20, Wait: 10 * time.Second}
+var options = sqlite.Options{Kinds: kinds.Of(ontology.Builtin()), Actions: peoplechange.Actions(), Clock: nothing{}, Program: "test", Reserve: 4 << 20, Limit: 32 << 20, Wait: 10 * time.Second}
 
 func keyText(b byte) string {
 	return base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{b}, 32)) + "\n"
@@ -57,7 +57,7 @@ func make1(t *testing.T, f Folder, key Key) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Installation == "" || !strings.Contains(st.Recovery, "no backup") {
+	if st.Installation == "" || !strings.Contains(st.Recovery, "herdsman cloud backup") {
 		t.Fatalf("%+v", st)
 	}
 }

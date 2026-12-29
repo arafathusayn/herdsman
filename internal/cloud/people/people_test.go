@@ -459,6 +459,82 @@ func TestV12APersonIsIssuerAndSubject(t *testing.T) {
 	}
 }
 
+// While an installation is closed, one person is let in, however they come.
+func TestAClosedInstallationLetsOnePersonIn(t *testing.T) {
+	w, _ := world(t)
+	ann, bob := w.SignIn("ann"), w.SignIn("bob")
+	only := w.Who(ann).Person()
+	annsTab, err := begin(w, "ann").finish()
+	w.OK(err)
+	bobsTab, err := begin(w, "bob").finish()
+	w.OK(err)
+	restart := func(person string) {
+		t.Helper()
+		o := w.Options()
+		o.OnlyPerson = person
+		s, err := people.New(o)
+		w.OK(err)
+		w.Service = s
+	}
+	w.Clock.Add(2 * people.Tolerance)
+	usage := func(who string) error {
+		_, err := w.AuthenticateUsage(ctx, w.Google.Token(w.Proof(who, "")))
+		return err
+	}
+	enter := func(who string) error {
+		challenge := w.Challenge()
+		_, err := w.Exchange(ctx, challenge, w.Google.Token(w.Proof(who, w.Home.Nonce(challenge))))
+		return err
+	}
+	w.OK(usage("ann"))
+	restart(only)
+	w.OK(enter("ann"))
+	whoInBrowser(w, annsTab)
+	again, err := begin(w, "ann").finish()
+	w.OK(err)
+	whoInBrowser(w, again)
+	ann, err = w.Renew(ctx, ann.Renewal)
+	w.OK(err)
+	w.Who(ann)
+	// Somebody who was here, and somebody new, with a sign-in and without one.
+	for _, who := range []string{"bob", "eve"} {
+		if err := enter(who); people.ReasonOf(err) != people.Closed || !errors.Is(err, people.ErrProofRefused) || strings.Contains(err.Error(), "closed") {
+			t.Errorf("%s comes in: %v", who, err)
+		}
+		if _, err := begin(w, who).finish(); people.ReasonOf(err) != people.Closed || !errors.Is(err, people.ErrProofRefused) || strings.Contains(err.Error(), "closed") {
+			t.Errorf("%s comes in with a browser: %v", who, err)
+		}
+	}
+	_, err = w.AuthenticateBrowser(ctx, bobsTab.Secret)
+	w.Refused(err, people.Closed)
+	_, err = w.Authenticate(ctx, bob.Access)
+	w.Refused(err, people.Closed)
+	_, err = w.Renew(ctx, bob.Renewal)
+	w.Refused(err, people.Closed)
+	_, err = w.Extend(ctx, bob.Renewal, w.Google.Token(w.Proof("bob", "")))
+	w.Refused(err, people.Closed)
+	// Usage waits, and is not refused. That holds for the admin too, and for a token that is no good.
+	for _, who := range []string{"ann", "bob", "eve"} {
+		if err := usage(who); !errors.Is(err, people.ErrUnavailable) || people.ReasonOf(err) != "" {
+			t.Errorf("usage of %s: %v", who, err)
+		}
+	}
+	if _, err := w.AuthenticateUsage(ctx, "no token"); !errors.Is(err, people.ErrUnavailable) {
+		t.Errorf("usage of nobody: %v", err)
+	}
+	w.OK(w.Fixture.Store.Read(ctx, func(_ context.Context, v people.View) error {
+		if _, known, err := v.PersonBy(w.Proof("eve", "").Identity); err != nil || known {
+			t.Errorf("eve was added: %v", err)
+		}
+		return nil
+	}))
+	restart("")
+	w.Who(bob)
+	whoInBrowser(w, bobsTab)
+	w.OK(enter("eve"))
+	w.OK(usage("bob"))
+}
+
 func TestFirstAdmin(t *testing.T) {
 	signIn := func(w *peopletest.World, subject, email string) error {
 		challenge := w.Challenge()

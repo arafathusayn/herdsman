@@ -88,7 +88,7 @@ func TestAKilledInitCanBeRepeated(t *testing.T) {
 		t.Errorf("half an installation opens: %v", err)
 	}
 	// A name that looks like ours can be the only copy that somebody has.
-	for _, name := range []string{"cloud.db.saved", "cloud.db.v1.bak", "cloud.db-wal.old", "notes.txt"} {
+	for _, name := range []string{"cloud.db.saved", "cloud.db.v1.bak", "cloud.db-wal.old", "all.db", "all.db-wal", "notes.txt"} {
 		mine := filepath.Join(path, "db", name)
 		must(t, os.WriteFile(mine, []byte("mine"), 0o600))
 		before := names()

@@ -10,7 +10,8 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/origin"
 )
 
-// Options is what a Service needs. All of it is needed except Browser and FirstAdminEmail.
+// Options is what a Service needs. All of it is needed except Browser, FirstAdminEmail and
+// OnlyPerson.
 type Options struct {
 	Address origin.Address
 	// SignIn and Usage check the provider's tokens for the exchange and for the intake
@@ -27,6 +28,10 @@ type Options struct {
 	Time Time
 	// FirstAdminEmail makes the person with it the first admin, once.
 	FirstAdminEmail string
+	// OnlyPerson is the id of the one person who can sign in while the installation is closed
+	// after a restore. Nobody else is let in then, by any way, and usage has to wait. It is
+	// empty for an open installation.
+	OnlyPerson string
 }
 
 // Service is the use cases. It is safe for use by several requests at once.
@@ -193,6 +198,9 @@ func (s *Service) enter(ctx context.Context, e entry, computer string, give func
 		if err != nil {
 			return err
 		}
+		if s.closedFor(person.ID) {
+			return refuse(Closed) // It takes back that a new person was added.
+		}
 		if inst.FirstAdmin == "" && sameEmail(proof.Email, s.o.FirstAdminEmail) {
 			if err := tx.SetFirstAdmin(person.ID); err != nil {
 				return err
@@ -237,6 +245,11 @@ func (s *Service) dated(ctx context.Context, who Identity, err error) error {
 // sameEmail ignores the case of ASCII letters only: other letters that fold into them
 // are longer.
 func sameEmail(a, b string) bool { return a != "" && len(a) == len(b) && strings.EqualFold(a, b) }
+
+// closedFor says whether the installation is closed for this person.
+func (s *Service) closedFor(person string) bool {
+	return s.o.OnlyPerson != "" && person != s.o.OnlyPerson
+}
 
 // installation reads the row, and counts on nothing without an epoch.
 func installation(v View) (Installation, error) {
@@ -460,6 +473,8 @@ func (s *Service) standing(v View, id string, now time.Time) (Family, Person, er
 		return Family{}, Person{}, refuse(NoToken)
 	case p.State != Active:
 		return Family{}, Person{}, refuse(PersonRemoved)
+	case s.closedFor(p.ID):
+		return Family{}, Person{}, refuse(Closed)
 	case f.Epoch != inst.Epoch:
 		return Family{}, Person{}, refuse(OlderEpoch)
 	case !now.Before(f.Mark):
@@ -507,6 +522,10 @@ func (s *Service) AuthenticateUsage(ctx context.Context, token string) (Subject,
 }
 
 func (s *Service) authenticateUsage(ctx context.Context, token string) (Subject, error) {
+	if s.o.OnlyPerson != "" {
+		// Not a refusal: the computer keeps what it has, and sends it when all is open.
+		return Subject{}, ErrUnavailable
+	}
 	proof, err := s.verify(ctx, s.o.Usage, token)
 	if err != nil {
 		return Subject{}, err

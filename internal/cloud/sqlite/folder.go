@@ -84,7 +84,7 @@ func (f folder) holdNew(ctx context.Context) (*os.File, error) {
 
 // made are the names in the db folder that Init can leave behind when it is stopped.
 func (f folder) made() (names []string) {
-	for _, end := range []string{"", "-wal", "-shm", "-journal"} {
+	for _, end := range sides {
 		names = append(names, filepath.Base(f.db())+end)
 	}
 	return names
@@ -264,14 +264,21 @@ func (f folder) fillReserve(size int64) error {
 
 // hasRoom reports ENOSPC when the disk has less free than size.
 func (f folder) hasRoom(size int64) error {
-	var disk syscall.Statfs_t
-	if err := syscall.Statfs(string(f), &disk); err != nil {
+	free, err := freeIn(string(f))
+	if err != nil {
 		return err
 	}
-	if free := uint64(disk.Bavail) * uint64(disk.Bsize); free < uint64(size) {
+	if free < uint64(size) {
 		return fmt.Errorf("%d bytes are free, want %d: %w", free, size, syscall.ENOSPC)
 	}
 	return nil
+}
+
+// freeIn is how many bytes are free on the disk of a folder. Tests have disks of their own.
+var freeIn = func(path string) (uint64, error) {
+	var disk syscall.Statfs_t
+	err := syscall.Statfs(path, &disk)
+	return uint64(disk.Bavail) * uint64(disk.Bsize), err
 }
 
 func (f folder) dropReserve() error {

@@ -26,7 +26,11 @@ var (
 	ErrNotMade = errors.New("this folder has no finished installation of Herdsman Cloud; make one with herdsman cloud init")
 )
 
-const maxSettings = 16 << 10
+// maxSettings is for what an owner gives. The mark of a closed installation comes on top.
+const (
+	maxSettings = 16 << 10
+	maxPerson   = 128
+)
 
 // Folder is the place of an installation, as its owner calls it.
 type Folder string
@@ -41,7 +45,7 @@ func (f Folder) Make(ctx context.Context, s Settings, key Key, o sqlite.Options)
 	if err != nil {
 		return st, err
 	}
-	if o.ReceiptKey, err = key.read(ctx, string(p)); err != nil {
+	if o.ReceiptKey, err = key.read(ctx, receiptKey, string(p)); err != nil {
 		return st, err
 	}
 	store, err := p.makeData(ctx, o)
@@ -132,6 +136,12 @@ func (p place) writeSettings(installation string, s Settings) error {
 	if _, err := os.Lstat(p.settings()); !errors.Is(err, os.ErrNotExist) {
 		return errors.Join(fmt.Errorf("%w: %s", ErrMade, p), err)
 	}
+	return p.replaceSettings(installation, s)
+}
+
+// replaceSettings is for whoever holds the lock of the store. The file has the old settings or the new
+// ones at any time.
+func (p place) replaceSettings(installation string, s Settings) error {
 	text, err := s.encode()
 	if err != nil {
 		return err
@@ -151,7 +161,11 @@ func (p place) writeSettings(installation string, s Settings) error {
 	if err := os.Rename(part, p.settings()); err != nil {
 		return err
 	}
-	dir, err := os.Open(string(p))
+	return syncFolder(string(p))
+}
+
+func syncFolder(path string) error {
+	dir, err := os.Open(path)
 	if err != nil {
 		return err
 	}
@@ -161,30 +175,49 @@ func (p place) writeSettings(installation string, s Settings) error {
 // Open checks the folder, the settings and the key and opens the store of a finished
 // installation.
 func (f Folder) Open(ctx context.Context, key Key, o sqlite.Options) (Settings, *sqlite.Store, error) {
-	p, err := f.find()
-	if errors.Is(err, os.ErrNotExist) {
-		return Settings{}, nil, fmt.Errorf("%w: %s", ErrNotMade, f)
-	}
-	if err != nil {
-		return Settings{}, nil, err
-	}
-	if _, err := os.Lstat(p.settings()); errors.Is(err, os.ErrNotExist) {
-		return Settings{}, nil, fmt.Errorf("%w: %s", ErrNotMade, f)
-	}
-	if err := checkFolder(p.data()); err != nil {
-		return Settings{}, nil, err
-	}
-	text, err := privatefile.Read(p.settings(), maxSettings)
-	if err != nil {
-		return Settings{}, nil, fmt.Errorf("the settings of the installation: %w", err)
-	}
-	s, err := decodeSettings(text)
-	if err != nil {
-		return Settings{}, nil, err
-	}
-	if o.ReceiptKey, err = key.read(ctx, string(p)); err != nil {
-		return Settings{}, nil, err
-	}
-	store, err := sqlite.Open(ctx, p.data(), o)
+	_, s, store, err := f.open(ctx, key, o)
 	return s, store, err
+}
+
+func (f Folder) open(ctx context.Context, key Key, o sqlite.Options) (p place, s Settings, store *sqlite.Store, err error) {
+	if p, err = f.findMade(); err != nil {
+		return p, s, nil, err
+	}
+	if _, err := p.readSettings(); err != nil {
+		return p, s, nil, err
+	}
+	if o.ReceiptKey, err = key.read(ctx, receiptKey, string(p)); err != nil {
+		return p, s, nil, err
+	}
+	if store, err = sqlite.Open(ctx, p.data(), o); err != nil {
+		return p, s, nil, err
+	}
+	// The key can have taken long. Only behind the lock of the store nobody changes them.
+	if s, err = p.readSettings(); err != nil {
+		return p, s, nil, errors.Join(err, store.Close())
+	}
+	return p, s, store, nil
+}
+
+// findMade finds the folder of a finished installation.
+func (f Folder) findMade() (place, error) {
+	p, err := f.find()
+	if err == nil {
+		_, err = os.Lstat(p.settings())
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("%w: %s", ErrNotMade, f)
+	}
+	if err != nil {
+		return "", err
+	}
+	return p, checkFolder(p.data())
+}
+
+func (p place) readSettings() (Settings, error) {
+	text, err := privatefile.Read(p.settings(), maxSettings+2*maxPerson)
+	if err != nil {
+		return Settings{}, fmt.Errorf("the settings of the installation: %w", err)
+	}
+	return decodeSettings(text)
 }
