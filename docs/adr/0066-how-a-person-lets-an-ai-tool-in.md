@@ -34,6 +34,8 @@ It names what the tool gets: ids, email addresses and names of projects, and no 
 
 **Each caller has a limit** at the two addresses that need no sign-in, before any other work. A caller is an address, or a whole network of IPv6. With `--behind-proxy` it is the last address in `X-Forwarded-For`. This header counts for nothing else.
 
+**The operator can name another header** with `--caller-header`, because some proxies put the changing address of one of their own machines last. It has to be there once and hold one address. Otherwise the request counts for one caller that all such requests share. Neither `X-Forwarded-For` nor the connection is asked then: they could give that caller many names, and nobody would notice the mistake. The log says that it happens, without the address or the value.
+
 **A person has a list of their own tools** at `/ai-tools` and can end each one. To sign out in the browser does not end them. The page after it says so, and links to the list. A tool that has not come with its code yet is in the list too, with the time that it has left for that, and can be ended.
 
 ## What lost
@@ -42,6 +44,8 @@ It names what the tool gets: ids, email addresses and names of projects, and no 
 - **The request in the store.** Anybody could fill it without an account.
 - **To remember a yes.** The next request of a program that uses the same registration would get a code without anybody noticing.
 - **A list of scopes.** There is one thing to allow. A `scope` in a request is not looked at.
+- **A number of proxies to count back in `X-Forwarded-For`.** It is wrong as soon as a proxy adds one address more or less, and then callers may choose who they are.
+- **One more limit for all callers together.** One caller could then hold up everybody. The guide says how to test the limit at one's own proxy instead.
 - **An address where a tool ends its own sign-in ([RFC 7009](https://www.rfc-editor.org/rfc/rfc7009)).** It can come later. Until then a person ends it, or the day does.
 
 ## Consequences
@@ -50,6 +54,6 @@ A restart of the server ends the questions that wait. The person starts again in
 
 With two requests in two tabs, the one that came last can be answered. When the person signs in from the page of the older one, both are over, and a page says to start again in the tool.
 
-A proxy that passes on `X-Forwarded-For` as it came lets a caller choose who they are for the limit. It has to add the address itself. When it adds none, all callers share one limit.
+A proxy that passes on `X-Forwarded-For` as it came lets a caller choose who they are for the limit. It has to add the address itself. When it adds none, all callers that come over the same machine of the proxy share one limit. When the last address is one that changes, nobody is held back, and the server cannot see that. A proxy that passes on the header of `--caller-header` as it came lets a caller choose too.
 
 An `https` address that is a number instead of a name can be registered. The rules for the content policy know only 127.0.0.1 as a number, so a browser that follows them to the letter does not go to such an address from the question.

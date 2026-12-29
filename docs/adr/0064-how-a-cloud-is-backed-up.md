@@ -46,4 +46,4 @@ A backup keeps people who are purged later. Nothing deletes old backups.
 
 The restored installation has the same receipt key and the same ids. When the old server still runs, there are two, and nothing notices.
 
-A program that is killed can leave a hidden file `.herdsman-cloud-*.part`, or a hidden folder `.herdsman-cloud-restore-*` with the data in plain text. Nothing removes these, because nothing can tell whose they are.
+A program that is killed can leave a hidden file `.herdsman-cloud-*.part`, or a hidden folder `.herdsman-cloud-restore-*` with the data in plain text. Nothing removes these, because nothing can tell whose they are. A restore names such folders when it finds them beside the new one.

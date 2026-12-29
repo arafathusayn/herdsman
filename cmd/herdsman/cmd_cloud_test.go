@@ -381,6 +381,11 @@ func TestCloudRefusesABadCall(t *testing.T) {
 		"two keys":         {append([]string{"serve", "--receipt-key-fd", "3"}, whole...), "one of --receipt-key-file and --receipt-key-fd"},
 		"the key itself":   {[]string{"serve", "--folder", folder, "--receipt-key", "hunter2"}, "unknown or incomplete options"},
 		"a word too much":  {append(append([]string{"serve"}, whole...), "hunter2"), "unknown or incomplete options"},
+		"no header":        {append(append([]string{"serve"}, whole...), "--behind-proxy", "--caller-header", ""), "a name of 1 to 64 letters"},
+		"an odd header":    {append(append([]string{"serve"}, whole...), "--behind-proxy", "--caller-header", "hunter2:"), "a name of 1 to 64 letters"},
+		"a header of many": {append(append([]string{"serve"}, whole...), "--behind-proxy", "--caller-header", "x-forwarded-for"), "hold lists"},
+		"another one":      {append(append([]string{"serve"}, whole...), "--behind-proxy", "--caller-header=FORWARDED"), "hold lists"},
+		"no proxy":         {append(append([]string{"serve"}, whole...), "--caller-header", "X-Real-IP"), "needs --behind-proxy"},
 		"missing settings": {append([]string{"init", "--domain", "example.org"}, whole...), "missing: --url, --client-id, --first-admin"},
 		"a secret client":  {append(append(append([]string{"init"}, whole...), cloudSettings...), "--client-id", "hunter2"), "the client id is the one from Google"},
 	} {

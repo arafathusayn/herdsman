@@ -235,6 +235,9 @@ func backupPath(dbPath string, v int) string {
 	return dbPath + ".v" + strconv.Itoa(v) + ".bak"
 }
 
+// backupPart is at the end of the name of a backup that is not whole yet.
+const backupPart = ".tmp"
+
 var backupName = regexp.MustCompile(`\.db\.v[0-9]+\.bak$`)
 
 // IsBackup reports whether name is that of a copy a migration left.
@@ -253,7 +256,7 @@ func backup(c Conn, to string, v int) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("store: backup %s: %w", to, err)
 	}
-	tmp := to + ".tmp"
+	tmp := to + backupPart
 	if st, err := os.Lstat(tmp); err == nil {
 		if err := checkRegular(st, tmp); err != nil {
 			return err
@@ -317,6 +320,17 @@ func syncDir(dir string) error {
 		return fmt.Errorf("store: sync %s: %w", dir, err)
 	}
 	return nil
+}
+
+// BackupFiles names every file that a migration of dbPath can leave beside it: a copy for each
+// older version, and what an interrupted copy leaves.
+func BackupFiles(dbPath string, s Schema) (paths []string, err error) {
+	newest, err := s.Newest()
+	for v := 1; v < newest; v++ {
+		to := backupPath(dbPath, v)
+		paths = append(paths, to, to+backupPart)
+	}
+	return paths, err
 }
 
 // DropBackups removes the pre-migration backups of dbPath once a start of

@@ -716,7 +716,9 @@ take reports and orders, and nothing joins them again.
   --folder <new folder>
       where to make the installation. The folder above it has to be there. Its
       disk needs room for twice the backup and 128 MiB more. If the program is
-      killed, a folder .herdsman-cloud-restore-* stays beside it: remove it
+      killed, a folder .herdsman-cloud-restore-* stays beside it, with the data
+      without encryption. The next restore there names such a folder and
+      removes nothing: do that when no restore uses it
   --admin <email>
       who can sign in while it is closed. It has to be somebody who was an
       admin of the whole Cloud when the backup was made, and still may be one
@@ -794,7 +796,15 @@ reports get a 503, so that the computers keep them. herdsman cloud open ends it.
       allow an address that is not a loopback one. The server speaks plain
       HTTP, so use this only when a proxy with HTTPS is in front of it and
       nothing else can reach it. With --mcp the proxy has to add the address of
-      the caller to X-Forwarded-For, for the limits of calls
+      the caller to X-Forwarded-For, for the limits of calls. The last address
+      there counts
+  --caller-header <name>
+      takes the address of the caller from this header instead, like X-Real-IP.
+      It is for a proxy that puts another address behind the one of the caller.
+      It matters only with --mcp, and needs --behind-proxy. The proxy has to set
+      the header itself, to one address, and throw away what a caller sends in
+      it. Otherwise each caller chooses who they are. Requests without one
+      address in it share one limit, and the log says so
 
 exit codes:
   0  stopped
