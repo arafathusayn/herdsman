@@ -103,29 +103,10 @@ func Dialer(socket string) func(ctx context.Context, network, addr string) (net.
 // Dial prepares a client. It opens no connection, so a daemon that is not
 // running shows up as the first call's error, a *rpc.NotRunningError.
 func Dial(options Options) (*Client, error) {
-	socket := options.Socket
-	if socket == "" {
-		getenv := options.Getenv
-		if getenv == nil {
-			getenv = os.Getenv
-		}
-		found, err := SocketPath(getenv)
-		if err != nil {
-			return nil, err
-		}
-		socket = found
+	hc, transport, err := dial(options)
+	if err != nil {
+		return nil, err
 	}
-	transport := &http.Transport{
-		DialContext:        Dialer(socket),
-		MaxIdleConns:       2,
-		IdleConnTimeout:    30 * time.Second,
-		DisableCompression: true,
-	}
-	var next http.RoundTripper = transport
-	if options.CallHeader != nil {
-		next = &callHeaders{next: transport, header: options.CallHeader}
-	}
-	hc := &http.Client{Transport: &rpc.Transport{Base: next, Header: options.Header}}
 	return &Client{
 		Message: daemonv1.NewMessageServiceClient(hc, base),
 		Ops:     daemonv1.NewOpsServiceClient(hc, base),
@@ -141,6 +122,33 @@ func Dial(options Options) (*Client, error) {
 		Config:  configv1.NewConfigServiceClient(hc, base),
 		http:    &http.Client{Transport: transport},
 	}, nil
+}
+
+// dial makes the client that every service shares, and the transport to close.
+func dial(options Options) (*http.Client, *http.Transport, error) {
+	socket := options.Socket
+	if socket == "" {
+		getenv := options.Getenv
+		if getenv == nil {
+			getenv = os.Getenv
+		}
+		found, err := SocketPath(getenv)
+		if err != nil {
+			return nil, nil, err
+		}
+		socket = found
+	}
+	transport := &http.Transport{
+		DialContext:        Dialer(socket),
+		MaxIdleConns:       2,
+		IdleConnTimeout:    30 * time.Second,
+		DisableCompression: true,
+	}
+	var next http.RoundTripper = transport
+	if options.CallHeader != nil {
+		next = &callHeaders{next: transport, header: options.CallHeader}
+	}
+	return &http.Client{Transport: &rpc.Transport{Base: next, Header: options.Header}}, transport, nil
 }
 
 // Close frees the client's idle connections.

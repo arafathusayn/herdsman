@@ -721,7 +721,7 @@ func TestNoEventGoesOutWithTheTokenOfSomebodyElse(t *testing.T) {
 	w, c := newWorld(t), startCollector(t, accept)
 	at := send.Name{Org: "acme", Endpoint: c.URL}
 	w.signIn("acme", "ada")
-	w.signIns["acme"].set(func(s *signIn) { s.subject = "bob" })
+	w.signIns["acme"].set(func(s *signIn) { s.during = sync.OnceFunc(func() { s.subject = "bob" }) })
 	w.put(at, "a")
 	w.keep(at)
 	next := w.clock.next(t)
@@ -841,7 +841,7 @@ func TestAnAnswerThatCannotBeNotedIsAProblem(t *testing.T) {
 	at := send.Name{Org: "acme", Endpoint: c.URL}
 	w.signIn("acme", "ada")
 	w.put(at, "a")
-	w.senders.Keep(map[send.Name]usage.Person{at: {}}, func(name send.Name) (send.Ports, error) {
+	w.senders.Keep(map[send.Name]usage.Person{at: person("ada")}, func(name send.Name) (send.Ports, error) {
 		ports, err := w.open(name)
 		ports.Queue = noMarks{ports.Queue}
 		return ports, err
@@ -1110,4 +1110,124 @@ func TestAnInterruptDuringTheFetchOfAToken(t *testing.T) {
 	w.senders.Resume("acme")
 	between(t, w.clock.next(t), time.Minute, time.Minute)
 	wantRequests(t, c, "ada-3 a")
+}
+
+// How an address does belongs to the person. Somebody who signs in after another one begins
+// anew: without that one's problem, refusals and waits.
+func TestAnotherPersonBeginsAnew(t *testing.T) {
+	for name, c := range map[string]struct {
+		status int
+		wait   time.Duration
+	}{"asked to wait": {http.StatusServiceUnavailable, time.Hour}, "stopped": {http.StatusForbidden, time.Hour}} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			sink := startCollector(t, func(rw http.ResponseWriter, r got) {
+				if strings.HasPrefix(r.token, "ann") {
+					rw.Header().Set("Retry-After", "3600")
+					rw.WriteHeader(c.status)
+				}
+			})
+			at := send.Name{Org: "acme", Endpoint: sink.URL}
+			w.signIn("acme", "ann")
+			w.put(at, "a")
+			w.keep(at)
+			between(t, w.clock.next(t), c.wait, 2*time.Hour)
+			before := len(sink.seen())
+			w.keep(at) // The same person goes on with the same sender, which waits on.
+			select {
+			case again := <-w.clock.waits:
+				t.Errorf("another sender for ann, which waits %v", again.long)
+			case <-time.After(200 * time.Millisecond):
+			}
+			if s := w.state(at); s.Problem == "" || s.Person != person("ann") {
+				t.Fatalf("ann: %+v", s)
+			}
+
+			w.signIn("acme", "bob")
+			w.put(at, "b")
+			w.keep(at)
+			if s := w.state(at); s.Problem != "" || s.Fix != "" || s.Stopped || s.Person != person("bob") {
+				t.Errorf("bob has the state of ann: %+v", s)
+			}
+			between(t, w.clock.next(t), time.Minute, time.Minute)
+			if s := w.state(at); s.Problem != "" || s.LastSuccess.IsZero() || s.Refused != 0 {
+				t.Errorf("bob: %+v", s)
+			}
+			if got := sink.seen()[before:]; len(got) != 1 || got[0].token != "bob-0" {
+				t.Errorf("requests for bob: %+v", got)
+			}
+		})
+	}
+}
+
+// The one before is gone, also when there can be no sender for the next person.
+func TestAnotherPersonAndNoSender(t *testing.T) {
+	w, c := newWorld(t), startCollector(t, status(http.StatusForbidden))
+	at := send.Name{Org: "acme", Endpoint: c.URL}
+	w.signIn("acme", "ann")
+	w.put(at, "a")
+	w.keep(at)
+	w.clock.next(t)
+	bob := map[send.Name]usage.Person{at: person("bob")}
+	w.senders.Keep(bob, func(send.Name) (send.Ports, error) { return send.Ports{}, errors.New("no way there") })
+	states, err := w.senders.States()
+	if err != nil || len(states) != 1 || states[0].Person != person("bob") || states[0].Problem != "no way there" {
+		t.Errorf("%+v, %v", states, err)
+	}
+	w.senders.Keep(bob, w.open) // And it is gone when there is a way.
+	if states, err = w.senders.States(); err != nil || len(states) != 1 || states[0].Problem == "no way there" {
+		t.Errorf("%+v, %v", states, err)
+	}
+}
+
+// The sender of ann leaves alone what bob reports before anybody told it of him. Otherwise
+// what the address does with it would be in nobody's history.
+func TestReportsWaitForTheSenderOfTheirPerson(t *testing.T) {
+	w, c := newWorld(t), startCollector(t, status(http.StatusUnprocessableEntity))
+	at := send.Name{Org: "acme", Endpoint: c.URL}
+	w.signIn("acme", "ann")
+	w.keep(at)
+	idle := w.clock.next(t)
+	w.signIns["acme"].set(func(s *signIn) { s.subject = "bob" })
+	p := person("bob")
+	if err := store.SignInUsage(w.db, "acme", store.UsagePerson{Issuer: p.Issuer, Subject: p.Subject, SignedIn: w.clock.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	w.put(at, "b")
+	w.clock.pass(idle)
+	w.clock.next(t)
+	w.wantRows(at, "b:queued")
+	wantRequests(t, c)
+	if s := w.state(at); s.Person != person("ann") || s.Refused != 0 || s.Problem != "" {
+		t.Errorf("ann: %+v", s)
+	}
+	w.keep(at)
+	w.clock.next(t)
+	w.wantRows(at, "b:refused")
+	wantRequests(t, c, "bob-0 b")
+	if s := w.state(at); s.Person != p || s.Refused != 1 {
+		t.Errorf("bob: %+v", s)
+	}
+}
+
+// The same when bob signs in while the sender of ann gets its token.
+func TestReportsOfTheNextPersonWaitAlsoAfterTheToken(t *testing.T) {
+	w, c := newWorld(t), startCollector(t, status(http.StatusUnprocessableEntity))
+	at := send.Name{Org: "acme", Endpoint: c.URL}
+	w.signIn("acme", "ann")
+	w.put(at, "a")
+	one, p := w.signIns["acme"], person("bob")
+	one.set(func(s *signIn) {
+		s.during = sync.OnceFunc(func() {
+			if err := store.SignInUsage(w.db, "acme", store.UsagePerson{Issuer: p.Issuer, Subject: p.Subject, SignedIn: time.Unix(1, 0)}); err != nil {
+				t.Error(err)
+			}
+			w.put(at, "b")
+			s.subject = "bob"
+		})
+	})
+	w.keep(at)
+	w.clock.next(t)
+	w.wantRows(at, "b:queued")
+	wantRequests(t, c)
 }

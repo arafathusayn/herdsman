@@ -3,6 +3,9 @@ package sqlite
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -513,6 +516,59 @@ func TestARepeatedOperationChangesNothing(t *testing.T) {
 		}
 		return nil
 	}))
+}
+
+// A request can have a title or a name in it. Whoever gets the data or the receipts could
+// guess it, and a plain digest would say that the guess is right.
+func TestNoPlainDigestOfARequestIsStored(t *testing.T) {
+	s := team(t)
+	const request = "end the work of bob in orchard"
+	end := changeOf("link.end", 9, "kind", "member_of", "from", "bob", "to", "orchard")
+	for _, id := range []string{"op1", "op2"} { // the second one has no receipt
+		op := opOf(t, id, request)
+		if id == "op1" {
+			_, err := s.Changes().Do(t.Context(), op, end)
+			must(t, err)
+			continue
+		}
+		must(t, s.Write(t.Context(), func(tx Tx) error {
+			_, _, err := operation.Once(tx, op, func() ([]string, error) { return []string{"made"}, nil })
+			return err
+		}))
+	}
+	var digests [][]byte
+	must(t, s.w.Query("SELECT digest FROM operation WHERE id IN ('op1', 'op2') ORDER BY id", nil, func(r sqlitefile.Row) error {
+		digests = append(digests, bytes.Clone(r.Bytes(0)))
+		return nil
+	}))
+	var last []receipt.Receipt
+	must(t, s.Read(t.Context(), func(v View) (err error) { last, err = v.receipts("ORDER BY number DESC LIMIT 1"); return err }))
+	if len(digests) != 2 || bytes.Equal(digests[0], digests[1]) || last[0].Request == nil || !bytes.Equal(last[0].Request.Digest, digests[0]) {
+		t.Fatalf("%x, and in the receipt %+v", digests, last[0].Request)
+	}
+	path := s.folder.db()
+	must(t, s.Close())
+	plain := sha256.Sum256([]byte(request))
+	forms := map[string][]byte{"bytes": plain[:], "base64": []byte(base64.StdEncoding.EncodeToString(plain[:])), "hex": []byte(hex.EncodeToString(plain[:]))}
+	seen := 0
+	for _, end := range []string{"", "-wal"} {
+		text, err := os.ReadFile(path + end)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		must(t, err)
+		if bytes.Contains(text, digests[0]) {
+			seen++
+		}
+		for form, digest := range forms {
+			if bytes.Contains(text, digest) {
+				t.Errorf("the plain digest is in cloud.db%s as %s", end, form)
+			}
+		}
+	}
+	if seen == 0 {
+		t.Error("the digest that is stored is not found either, so this shows nothing")
+	}
 }
 
 func TestAnOperationBelongsToItsPersonAndComputer(t *testing.T) {

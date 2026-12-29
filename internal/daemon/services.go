@@ -4,6 +4,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
+	daemonv1beta1 "github.com/arafathusayn/herdsman/sdk/daemon/v1beta1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
 	suggestv1 "github.com/arafathusayn/herdsman/sdk/suggest/v1"
 	tracev1 "github.com/arafathusayn/herdsman/sdk/trace/v1"
@@ -16,6 +17,7 @@ func (d *Daemon) rpcProcedures() []rpc.Procedure {
 	routes := &routeService{d: d}
 	runtimes := &runtimeService{d: d}
 	auth := authRPC{d}
+	link := cloudLinkRPC{d}
 	reports := usageRPC{d}
 	projectContext := &projectContextService{}
 	suggestions := &suggestRPC{s: productionSuggest(func() store.Conn { return d.acctDB }), inspect: d.cfg.Inspect}
@@ -130,6 +132,11 @@ func (d *Daemon) rpcProcedures() []rpc.Procedure {
 		rpc.Unary(daemonv1.AuthServiceName, "CancelLogin", auth.CancelLogin),
 		rpc.Unary(daemonv1.AuthServiceName, "Status", auth.Status),
 		rpc.Unary(daemonv1.AuthServiceName, "Logout", auth.Logout),
+		rpc.Unary(daemonv1beta1.CloudLinkServiceName, "BeginLogin", link.BeginLogin),
+		rpc.Unary(daemonv1beta1.CloudLinkServiceName, "FinishLogin", link.FinishLogin),
+		rpc.Unary(daemonv1beta1.CloudLinkServiceName, "CancelLogin", link.CancelLogin),
+		rpc.Unary(daemonv1beta1.CloudLinkServiceName, "WhoAmI", link.WhoAmI),
+		rpc.Unary(daemonv1beta1.CloudLinkServiceName, "Logout", link.Logout),
 		rpc.Unary(daemonv1.UsageServiceName, "Status", reports.Status),
 		rpc.Unary(daemonv1.UsageServiceName, "Show", reports.Show),
 		rpc.Unary(daemonv1.UsageServiceName, "SetPersonal", reports.SetPersonal),

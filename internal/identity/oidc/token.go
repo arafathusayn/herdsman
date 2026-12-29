@@ -48,6 +48,14 @@ func (p *Provider) check(keys idtoken.KeySet, token, nonce string, refresh bool)
 	if json.Unmarshal(payload, &c) != nil || json.Unmarshal(payload, &all) != nil {
 		return none, time.Time{}, errToken
 	}
+	if p.Google {
+		if "https://"+c.Issuer == p.Issuer {
+			c.Issuer = p.Issuer
+		}
+		if c.Verified == "true" {
+			c.Verified = true
+		}
+	}
 	now := p.Now()
 	switch {
 	case c.Issuer != p.Issuer, c.Subject == "", !slices.Equal(c.Audience, idtoken.Audience{p.ClientID}), // No other audience is trusted.
@@ -66,11 +74,23 @@ func (p *Provider) check(keys idtoken.KeySet, token, nonce string, refresh bool)
 		return none, time.Time{}, errors.New("the provider has no verified email for this account")
 	}
 	for _, name := range slices.Sorted(maps.Keys(p.Required)) {
+		// No value is in the error, which is logged: a claim can be an email.
 		if got, ok := all[name].(string); !ok || got != p.Required[name] {
-			return none, time.Time{}, fmt.Errorf("this account cannot be used here: the settings ask for one with %s = %q", name, p.Required[name])
+			return none, time.Time{}, fmt.Errorf("this account cannot be used here: it does not have what the settings ask for in %s", claimKey(name))
 		}
 	}
 	return identity.Person{Issuer: c.Issuer, Subject: c.Subject, Email: c.Email}, ends, nil
+}
+
+// shownClaims are the claims whose names an error can have. Any other name is free text of
+// the settings.
+var shownClaims = []string{"email", "hd", "sub", "tid"}
+
+func claimKey(name string) string {
+	if slices.Contains(shownClaims, name) {
+		return "required_claims." + name
+	}
+	return "required_claims"
 }
 
 func (p *Provider) keys(ctx context.Context, d discovery) (set idtoken.KeySet, err error) {

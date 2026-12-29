@@ -325,14 +325,14 @@ proto-check: proto-plugin
 proto-baseline:
 	$(call need-tool,buf)
 	$(TOOLS_BIN)/buf breaking --against proto/baseline.binpb
-	$(TOOLS_BIN)/buf build --as-file-descriptor-set --exclude-source-info --exclude-path proto/herdsman/cloud -o proto/baseline.new.binpb
+	$(TOOLS_BIN)/buf build --as-file-descriptor-set --exclude-source-info --exclude-path proto/herdsman/cloud --exclude-path proto/herdsman/daemon/v1beta1 -o proto/baseline.new.binpb
 	mv proto/baseline.new.binpb proto/baseline.binpb
 
 ## proto-beta: write the beta contracts that proto-check compares with. Unlike the
 ## baseline it takes a breaking change, so run it only when one is meant
 proto-beta:
 	$(call need-tool,buf)
-	$(TOOLS_BIN)/buf build --as-file-descriptor-set --exclude-source-info --path proto/herdsman/cloud -o proto/beta.new.binpb
+	$(TOOLS_BIN)/buf build --as-file-descriptor-set --exclude-source-info --path proto/herdsman/cloud --path proto/herdsman/daemon/v1beta1 -o proto/beta.new.binpb
 	mv proto/beta.new.binpb proto/beta.binpb
 
 ## release: make the release TAG=v1.2.3 of this commit: build it twice here, upload

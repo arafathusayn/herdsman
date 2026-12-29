@@ -113,6 +113,14 @@ func (d *Daemon) providerOf(org *configv1.UsageOrg) (*oidc.Provider, error) {
 	return &oidc.Provider{Issuer: org.GetIssuer(), ClientID: org.GetClientId(), Required: maps.Clone(org.GetRequiredClaims()), Now: d.now}, nil
 }
 
+// secrets is the keychain for everything that a person signs in with.
+func (d *Daemon) secrets() identity.Secrets {
+	if d.cfg.Secrets != nil {
+		return d.cfg.Secrets
+	}
+	return keyring.System(d.cfg.PrivateHome)
+}
+
 // account returns the account of an organisation.
 func (d *Daemon) account(org string) *identity.Account {
 	s := &d.auth
@@ -121,11 +129,7 @@ func (d *Daemon) account(org string) *identity.Account {
 	if a := s.accounts[org]; a != nil {
 		return a
 	}
-	secrets := d.cfg.Secrets
-	if secrets == nil {
-		secrets = keyring.System(d.cfg.PrivateHome)
-	}
-	a := &identity.Account{Item: "sign-in/" + org, Secrets: secrets, People: peopleStore{d, org}, Now: d.now,
+	a := &identity.Account{Item: "sign-in/" + org, Secrets: d.secrets(), People: peopleStore{d, org}, Now: d.now,
 		Provider: func() (identity.Provider, error) {
 			orgs, err := d.usageOrgs()
 			if err != nil {

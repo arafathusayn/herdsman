@@ -637,6 +637,9 @@ func TestACallWithoutABodyThatWaitsOnItsConnection(t *testing.T) {
 		}})
 		_, err = client.Projects.ListProjects(ctx, &cloudv1beta1.ListProjectsRequest{})
 		if !over {
+			if len(heard) != 1 { // The call is over, so nothing comes any more.
+				t.Fatalf("the call did not reach the Cloud: %v", err)
+			}
 			if got := <-heard; got != "2 ListProjects" {
 				t.Fatalf("the Cloud heard %q, and the call gave %v", got, err)
 			}

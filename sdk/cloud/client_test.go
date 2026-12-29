@@ -1370,3 +1370,52 @@ func TestASessionIsNotPrinted(t *testing.T) {
 		t.Errorf("%s, %s", data, out.String())
 	}
 }
+
+// Go's monotonic clock can stand still while a computer sleeps, and an end that had a
+// reading of it would come too late.
+func TestTheEndsAreByTheClockOnTheWall(t *testing.T) {
+	if now := time.Now(); now == now.Round(0) {
+		t.Fatal("there is no monotonic clock here, so this looks at nothing")
+	}
+	s, err := (&keeper{address: address}).fresh(t.Context(), func(context.Context) (*cloudv1beta1.Tokens, string, error) {
+		return &cloudv1beta1.Tokens{AccessToken: "a", RenewalToken: "r", ServerTimeMs: 1, AccessEndsAtMs: 2, SessionEndsAtMs: 3}, "ann", nil
+	})
+	if err != nil || s.Ends != s.Ends.Round(0) || s.AccessEnds != s.AccessEnds.Round(0) {
+		t.Errorf("%v, %v, %v", s.Ends, s.AccessEnds, err)
+	}
+}
+
+// Whoever has given up already does not get the turn, also not by chance.
+func TestACallThatWasGivenUpDoesNotBegin(t *testing.T) {
+	k := &keeper{turn: make(chan struct{}, 1)}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for range 100 {
+		if err := k.lock(ctx); !errors.Is(err, context.Canceled) || len(k.turn) != 0 {
+			t.Fatal(err, len(k.turn))
+		}
+	}
+}
+
+// hanging is a keychain that never answers.
+type hanging struct{ chain }
+
+func (h *hanging) Save(ctx context.Context, _ Session) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestASignInWhoseKeychainHangsIsEnded(t *testing.T) {
+	in(t, func(w *world) {
+		client, err := New(Options{Address: address, Credentials: &hanging{}, Base: w.server})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.SignIn(w.Context(), "challenge", "proof", "computer"); err == nil {
+			t.Fatal("it was not kept")
+		}
+		if got := fmt.Sprint(w.ended); got != "[renewal2]" {
+			w.Errorf("the Cloud ended %s", got)
+		}
+	})
+}

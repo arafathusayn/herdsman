@@ -10,6 +10,8 @@ A Cloud belongs to one organisation, and its people have Google Workspace accoun
 
 **A person is an issuer and a subject.** Google's two spellings of its issuer become one before anything else looks at them. The email is only shown.
 
+**The id of a person is made from the issuer and the subject**, with a key that belongs to the installation. So a copy that does not know somebody yet, such as a restored backup, gives them the same id when they come, and what the receipts say about that id is about them. The key comes from the key for the receipts and the id of the installation. Whoever restores needs both anyway, and nothing more has to be kept or can be lost. Another installation gives the same person another id. Without the key nobody can go from an id to the person, or check a guess. Somebody who is here already is found by the issuer and the subject, and keeps the id that they have. A purge and a return change nothing about the id. The way to it never changes. If another key for the receipts can be set some day, the first one has to stay for the ids.
+
 **A sign-in is an exchange.** The Cloud gives a challenge for 5 minutes. The computer signs in at Google with a nonce made of the Cloud's address and that challenge, and sends the ID token once. The Cloud makes the nonce from the address in its own settings. A token that was fetched for another address does not fit. The challenge is used up in the transaction that makes the session. It carries its own time and a code of the running process, so only used ones are stored.
 
 **The Cloud's own tokens are random texts.** The store has their SHA-256. An access token lives 5 minutes. A renewal token works once, and a second use ends all tokens of that sign-in, in the transaction that sees it. When there is no room for that write, a second one ends them from the space that is kept free.
@@ -52,6 +54,7 @@ An end is compared with the time of the challenge at a sign-in, which is our own
 - **An authorization server of the Cloud now.** Only other programs need it. It can take the place of the exchange later without a change to people, ends or the mark.
 - **Tokens with a signature of the Cloud.** They would need no look at the store, but then an end would not count at once.
 - **A new answer for a renewal whose answer was lost.** A thief could ask for it as well. The person signs in again.
+- **A random id, and a receipt when somebody comes.** The receipt would have the subject at Google of everybody who ever sent a report, and a purge cannot take anything out of a receipt.
 
 ## Consequences
 
