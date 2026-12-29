@@ -237,17 +237,17 @@ func TestCloudPeopleOrdersAreDoneOnce(t *testing.T) {
 		t.Errorf("the Cloud heard %q", k.people.Heard)
 	}
 
-	k.people.Lost, k.people.Heard = 1000, nil
+	k.people.Still(func() { k.people.Lost, k.people.Heard = 1000, nil })
 	k.do(1, []string{"it is not known whether the Cloud did it", "herdsman cloud people end-access " + bobID + " --operation op_"}, "end-access", bobID)
 	if ids := slices.Compact(slices.Clone(k.people.Heard)); len(ids) != 1 {
 		t.Errorf("the Cloud heard %q", k.people.Heard)
 	}
-	k.people.Lost = 0
+	k.people.Still(func() { k.people.Lost = 0 })
 	k.do(0, nil, "end-access", bobID, "--operation", k.people.Heard[0])
 	k.did("EndAccess " + bobID)
 
 	// Whoever ends their own access hears no answer to the second try.
-	k.people.Lost = 1
+	k.people.Still(func() { k.people.Lost = 1 })
 	k.do(1, []string{"it is not known whether the Cloud did it"}, "end-access", annID)
 	k.did("EndAccess " + annID)
 }

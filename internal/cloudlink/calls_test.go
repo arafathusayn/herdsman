@@ -219,3 +219,32 @@ func TestACallNamesItsSignIn(t *testing.T) {
 		}
 	})
 }
+
+// What a sign-out has left in the keychain is nobody, also when an old note names it.
+func TestNobodyCallsWithWhatASignOutLeft(t *testing.T) {
+	in(t, func(w *world) {
+		w.mustLogin(ann)
+		sent := 0
+		ask := func(name string) (string, error) {
+			_, as, err := Ask(w.Context(), w.Link, name, func(Services) int { return 0 }, func(int, context.Context, int) (int, error) { sent++; return 0, nil }, 0)
+			return as, err
+		}
+		name, err := ask("")
+		if err != nil || sent != 1 {
+			t.Fatal(name, err)
+		}
+		old := w.paper.note
+		w.cloud.Down(true)
+		if _, err := w.Logout(w.Context()); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"", name} {
+			w.paper.note = old
+			w.restart()
+			as, err := ask(name)
+			if named := cloud.CodeOf(err) == ""; err == nil || as != "" || sent != 1 || named != (name != "") {
+				t.Errorf("as %q: %q, %v after %d calls", name, as, err, sent)
+			}
+		}
+	})
+}

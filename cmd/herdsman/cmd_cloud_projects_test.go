@@ -223,9 +223,11 @@ func TestALostCloudProjectOrderIsGivenAgain(t *testing.T) {
 		k := newProjectsDesk(t)
 		k.people.Lost = 1000
 		_, errs := k.give(1, []string{errUnknownEnd.Error(), c.again}, c.args...)
-		if ids := slices.Compact(slices.Clone(k.people.Heard)); len(ids) != 1 || len(k.people.Done) != 1 {
-			t.Errorf("%q: the Cloud heard %q and did %q", c.args, k.people.Heard, k.people.Done)
-		}
+		k.people.Still(func() {
+			if ids := slices.Compact(slices.Clone(k.people.Heard)); len(ids) != 1 || len(k.people.Done) != 1 {
+				t.Errorf("%q: the Cloud heard %q and did %q", c.args, k.people.Heard, k.people.Done)
+			}
+		})
 		// The words of the printed line, without a shell.
 		_, line, _ := strings.Cut(errs, "\n  herdsman cloud ")
 		line = strings.NewReplacer(`'It'\''s new'`, "It's_new", "'$(x)'", "$(x)").Replace(line)
@@ -233,7 +235,7 @@ func TestALostCloudProjectOrderIsGivenAgain(t *testing.T) {
 		for i := range words {
 			words[i] = strings.ReplaceAll(words[i], "_new", " new")
 		}
-		k.people.Lost, k.people.Done = 0, nil
+		k.people.Still(func() { k.people.Lost, k.people.Done = 0, nil })
 		k.give(0, nil, words...)
 		k.did()
 	}

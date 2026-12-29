@@ -53,7 +53,7 @@ func TestACloudCommandKeepsToOneSignIn(t *testing.T) {
 					if lost && tries == 1 {
 						return // This try goes out, and no answer comes.
 					}
-					k.people.Lost, heard = 0, len(k.people.Heard)
+					k.people.Still(func() { k.people.Lost, heard = 0, len(k.people.Heard) })
 					k.want(0, nil, "logout")
 					if then != "" {
 						k.google.Be(then, "example.org")
@@ -73,10 +73,12 @@ func TestACloudCommandKeepsToOneSignIn(t *testing.T) {
 				if code != 1 || !strings.Contains(errs.String(), says) || strings.Contains(errs.String(), errUnknownEnd.Error()) != lost {
 					t.Errorf("%q, then %q, lost %t: ended with %d: %s%s", args, then, lost, code, &out, &errs)
 				}
-				did := len(k.people.Done)
-				if len(k.people.Heard) != heard || did != len(slices.Compact(slices.Clone(k.people.Heard))) || (did == 1) != lost {
-					t.Errorf("%q, then %q, lost %t: the Cloud heard %q after %d and did %q", args, then, lost, k.people.Heard, heard, k.people.Done)
-				}
+				k.people.Still(func() {
+					did := len(k.people.Done)
+					if len(k.people.Heard) != heard || did != len(slices.Compact(slices.Clone(k.people.Heard))) || (did == 1) != lost {
+						t.Errorf("%q, then %q, lost %t: the Cloud heard %q after %d and did %q", args, then, lost, k.people.Heard, heard, k.people.Done)
+					}
+				})
 			}
 		}
 	}

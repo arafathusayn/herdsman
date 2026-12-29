@@ -14,7 +14,8 @@ import (
 )
 
 // People is a Cloud with people in it and what an admin does about them. Whoever signs in
-// is an admin here: the rights are the real Cloud's to test.
+// is an admin here: the rights are the real Cloud's to test. After an order without an
+// answer the server can still be at work, so then a test uses the fields within Still.
 type People struct {
 	*Cloud
 	// Everybody is the list. The fields here are for the test to set between the calls.
@@ -34,6 +35,9 @@ type People struct {
 	// Done are the orders that did something, as "EndAccess person-x", and Heard all that came.
 	Done, Heard []string
 }
+
+// Still does something while no call is served.
+func (p *People) Still(do func()) { p.mu.Lock(); defer p.mu.Unlock(); do() }
 
 // ServeHTTP implements http.Handler.
 func (p *People) ServeHTTP(w http.ResponseWriter, req *http.Request) {
