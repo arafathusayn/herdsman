@@ -501,8 +501,12 @@ func loadOptions() (options, error) {
 		return o, fmt.Errorf("LIMITS_RUN_ID: %q", o.runID)
 	}
 	o.runDir = filepath.Join(o.out, o.runID)
-	if err := os.MkdirAll(o.runDir, 0o755); err != nil {
+	if err := os.MkdirAll(o.out, 0o755); err != nil {
 		return o, err
+	}
+	// A run never writes over another one: the budgets need five.
+	if err := os.Mkdir(o.runDir, 0o755); err != nil {
+		return o, fmt.Errorf("LIMITS_RUN_ID: %w", err)
 	}
 	return o, nil
 }
@@ -1708,6 +1712,27 @@ func TestLoadOptionsRejectsRunIDTraversal(t *testing.T) {
 		if _, err := loadOptions(); err == nil {
 			t.Errorf("loadOptions accepted LIMITS_RUN_ID=%q", bad)
 		}
+	}
+}
+
+func TestLoadOptionsKeepsRunsApart(t *testing.T) {
+	out := t.TempDir()
+	t.Setenv("LIMITS_OUT", out)
+	t.Setenv("LIMITS_RUN_ID", "")
+	for range 5 {
+		if _, err := loadOptions(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if dirs, err := os.ReadDir(out); err != nil || len(dirs) != 5 {
+		t.Errorf("five runs without an id made %d folders, %v; want 5", len(dirs), err)
+	}
+	t.Setenv("LIMITS_RUN_ID", "mine")
+	if _, err := loadOptions(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadOptions(); !errors.Is(err, os.ErrExist) {
+		t.Errorf("a second run with the same id = %v; want ErrExist", err)
 	}
 }
 

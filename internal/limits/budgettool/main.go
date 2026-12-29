@@ -20,7 +20,7 @@ func main() {
 func run(args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("limits-budgets", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	in := fs.String("in", ".tools/limits", "artifact directory containing job-summary.json files")
+	in := fs.String("in", ".tools/limits-baseline", "folder of the five baseline runs, each with a job-summary.json file")
 	out := fs.String("out", "internal/limits/budgets.json", "budgets.json output path")
 	if err := fs.Parse(args); err != nil {
 		return 2

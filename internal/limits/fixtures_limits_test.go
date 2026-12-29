@@ -136,27 +136,9 @@ func memTotalBytes() int64 {
 	return 0
 }
 
-func runnerInfo() Runner {
-	env := map[string]string{}
-	for _, k := range []string{"RUNNER_OS", "RUNNER_ARCH", "RUNNER_NAME", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"} {
-		if v := os.Getenv(k); v != "" {
-			env[k] = v
-		}
-	}
-	label := os.Getenv("RUNNER_LABEL")
-	if label == "" {
-		label = "local"
-	}
-	return Runner{Label: label, ImageOS: os.Getenv("ImageOS"), ImageVersion: os.Getenv("ImageVersion"), Env: env}
-}
+func runnerInfo() Runner { return Runner{Label: "local"} }
 
-func runnerImage() string {
-	r := runnerInfo()
-	if r.ImageOS != "" || r.ImageVersion != "" {
-		return r.ImageOS + "/" + r.ImageVersion + "/" + osVersion()
-	}
-	return "local/" + osVersion()
-}
+func runnerImage() string { return runnerInfo().Label + "/" + osVersion() }
 
 func writeFileMode(t *testing.T, path, content string, mode os.FileMode) {
 	t.Helper()

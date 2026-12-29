@@ -109,12 +109,9 @@ type EntryMeta struct {
 	WindowMS    int
 }
 
-// Runner is the runner fingerprint recorded with an artifact or job summary.
+// Runner names the machine that an artifact or job summary comes from.
 type Runner struct {
-	Label        string            `json:"label"`
-	ImageOS      string            `json:"image_os"`
-	ImageVersion string            `json:"image_version"`
-	Env          map[string]string `json:"env,omitempty"`
+	Label string `json:"label"`
 }
 
 // SampleJSON is one sample in a repeat artifact.
@@ -302,10 +299,10 @@ func medianInt64(values []int64) int64 {
 	return cp[n/2-1] + (cp[n/2]-cp[n/2-1])/2
 }
 
-// ComputeEntry applies the D8 formula to five per-job baseline medians.
+// ComputeEntry applies the budget formula to the medians of five baseline runs.
 func ComputeEntry(meta EntryMeta, jobs []Baseline) (Entry, error) {
 	if len(jobs) != expectedBaselineJobs {
-		return Entry{}, fmt.Errorf("budget needs %d baseline jobs, got %d", expectedBaselineJobs, len(jobs))
+		return Entry{}, fmt.Errorf("budget needs %d baseline runs, got %d", expectedBaselineJobs, len(jobs))
 	}
 	if meta.WindowMS <= 0 {
 		meta.WindowMS = defaultWindowMS
@@ -410,7 +407,7 @@ func readSummaryFile(path string) ([]byte, error) {
 
 // BuildFromArtifacts walks root recursively for job-summary.json files and
 // computes one budget entry per OS/arch/command/scenario from five distinct
-// jobs.
+// baseline runs.
 func BuildFromArtifacts(root string) (*File, error) {
 	type summaryFile struct {
 		rel string
@@ -445,7 +442,7 @@ func BuildFromArtifacts(root string) (*File, error) {
 			jobID = filepath.ToSlash(relDir)
 		}
 		if prev, dup := seenID[jobID]; dup {
-			return fmt.Errorf("duplicate baseline job %q at %s and %s", jobID, prev, path)
+			return fmt.Errorf("duplicate baseline run %q at %s and %s", jobID, prev, path)
 		}
 		seenID[jobID] = path
 		files = append(files, summaryFile{rel: relDir, sum: sum})
@@ -509,14 +506,14 @@ func BuildFromArtifacts(root string) (*File, error) {
 	for _, key := range keys {
 		jobs := groups[key]
 		if len(jobs) != expectedBaselineJobs {
-			return nil, fmt.Errorf("%s/%s/%s: need %d baseline jobs, got %d", key.os, key.command, key.scenario, expectedBaselineJobs, len(jobs))
+			return nil, fmt.Errorf("%s/%s/%s: need %d baseline runs, got %d", key.os, key.command, key.scenario, expectedBaselineJobs, len(jobs))
 		}
 		first := jobs[0]
 		baselines := make([]Baseline, len(jobs))
 		seenJobs := map[string]bool{}
 		for i, j := range jobs {
 			if seenJobs[j.jobID] {
-				return nil, fmt.Errorf("%s/%s/%s: duplicate job %q", key.os, key.command, key.scenario, j.jobID)
+				return nil, fmt.Errorf("%s/%s/%s: duplicate run %q", key.os, key.command, key.scenario, j.jobID)
 			}
 			seenJobs[j.jobID] = true
 			if j.windowMS != first.windowMS {

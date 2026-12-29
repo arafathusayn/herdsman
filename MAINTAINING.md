@@ -51,7 +51,18 @@ For the pull request of somebody else, or of a bot:
 
 It tests the tip of each branch or tag that you push, and only in the folder that has it checked out.
 
-Not in it: `make acceptance`, with the gates for containers and for the real service of the daemon, `make bench`, the release build of a change to the packaging, `.github/scripts/sdk-consumer.sh`, which needs a commit that is pushed already (run it with the Go of the `toolchain` line in `go.mod`, and with the oldest one that `sdk/go.mod` allows), the official TOML and YAML suites (`HERDSMAN_TOML_TEST_DIR`, `HERDSMAN_YAML_TEST_DIR`) and the WebSocket suite of `sdk/internal/ws/autobahn`, which needs Docker.
+Not in it: `make acceptance`, with the gates for containers and for the real service of the daemon, `make bench`, the release build of a change to the packaging, `.github/scripts/sdk-consumer.sh`, which needs a commit that is pushed already (run it with the Go of the `toolchain` line in `go.mod`, and with the oldest one that `sdk/go.mod` allows), the official TOML and YAML suites (`HERDSMAN_TOML_TEST_DIR`, `HERDSMAN_YAML_TEST_DIR`), the WebSocket suite of `sdk/internal/ws/autobahn`, which needs Docker, and `make limits-check`.
+
+## Limits
+
+`make limits-check` measures the CPU time, memory and open files of the long-running commands against fakes, in 20 scenarios, and writes a folder with `summary.md` for each run to `.tools/limits`. It takes several minutes. A scenario that does not work fails it; a value over its budget in `internal/limits/budgets.json` only warns, unless `LIMITS_ENFORCE=fail`. `LIMITS_SCENARIOS=web-idle,wait-idle LIMITS_RUNS=1 LIMITS_WINDOW=5s` makes it short.
+
+A budget holds for the system and processor that it was measured on. To measure on your own machine, while nothing else works on it:
+
+1. Begin with a clean folder: `.tools/limits-baseline` must not exist, or name another one with `LIMITS_BASELINES`, the same for steps 2 and 3.
+2. Run `make limits-baseline` five times, one after another. Each run repeats every scenario three times and gets a folder and an id of its own, so leave `LIMITS_RUN_ID` unset. When a run fails, delete its folder and run it again.
+3. `make limits-budgets` writes `internal/limits/budgets.json` from the five runs. It replaces the whole table: for a second system, first put the five folders from that machine beside them.
+4. Check the table with one more run, which goes to `.tools/limits` and not to the baseline: `make limits-check LIMITS_ENFORCE=fail`.
 
 ## Advisories
 

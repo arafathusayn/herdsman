@@ -36,11 +36,12 @@ export GOPROXY := off
 # The pinned Go tools, installed by tools-go.
 TOOLS_BIN ?= $(CURDIR)/.tools/bin
 
-# The limits harness: measurement window, repeats, concurrency and output.
-LIMITS_ENFORCE  ?= warn
-LIMITS_OUT      ?= $(CURDIR)/.tools/limits
-LIMITS_PARALLEL ?= 7
-LIMITS_BASELINES ?= .tools/limits
+# The limits harness: concurrency and output. The baseline runs have a folder of their
+# own, because limits-budgets reads every run in it.
+LIMITS_ENFORCE   ?= warn
+LIMITS_OUT       ?= $(CURDIR)/.tools/limits
+LIMITS_PARALLEL  ?= 7
+LIMITS_BASELINES ?= $(CURDIR)/.tools/limits-baseline
 
 # Where make docs keeps the spec output it renders; ignored by git.
 DOCS_INPUTS := $(CURDIR)/.tools/docs
@@ -186,15 +187,16 @@ test-rest:
 limits-check: web
 	CGO_ENABLED=1 LIMITS_ENFORCE="$(LIMITS_ENFORCE)" LIMITS_OUT="$(LIMITS_OUT)" LIMITS_PARALLEL="$(LIMITS_PARALLEL)" LIMITS_RUN_ID="$(LIMITS_RUN_ID)" LIMITS_SCENARIOS="$(LIMITS_SCENARIOS)" LIMITS_RUNS="$(or $(LIMITS_RUNS),3)" LIMITS_WINDOW="$(or $(LIMITS_WINDOW),20s)" go test -tags limits -p 1 -count=1 -timeout=10m ./internal/limits
 
-## limits-baseline: one baseline job's artifact set (3 repeats per scenario)
+## limits-baseline: one of the five baseline runs that limits-budgets needs (3 repeats
+## per scenario); MAINTAINING.md says how to measure
 limits-baseline: web
-	CGO_ENABLED=1 LIMITS_ENFORCE=warn LIMITS_OUT="$(LIMITS_OUT)" LIMITS_PARALLEL="$(LIMITS_PARALLEL)" LIMITS_RUN_ID="$(LIMITS_RUN_ID)" LIMITS_SCENARIOS="$(LIMITS_SCENARIOS)" LIMITS_RUNS="$(or $(LIMITS_RUNS),3)" LIMITS_WINDOW="$(or $(LIMITS_WINDOW),20s)" go test -tags limits -p 1 -count=1 -timeout=25m ./internal/limits
+	CGO_ENABLED=1 LIMITS_ENFORCE=warn LIMITS_OUT="$(LIMITS_BASELINES)" LIMITS_PARALLEL="$(LIMITS_PARALLEL)" LIMITS_RUN_ID="$(LIMITS_RUN_ID)" LIMITS_SCENARIOS="$(LIMITS_SCENARIOS)" LIMITS_RUNS="$(or $(LIMITS_RUNS),3)" LIMITS_WINDOW="$(or $(LIMITS_WINDOW),20s)" go test -tags limits -p 1 -count=1 -timeout=25m ./internal/limits
 
 ## limits-soak: manual 300 s window, one repeat, warn only
 limits-soak: web
 	CGO_ENABLED=1 LIMITS_ENFORCE=warn LIMITS_OUT="$(LIMITS_OUT)" LIMITS_PARALLEL="$(LIMITS_PARALLEL)" LIMITS_RUN_ID="$(LIMITS_RUN_ID)" LIMITS_SCENARIOS="$(LIMITS_SCENARIOS)" LIMITS_RUNS="$(or $(LIMITS_RUNS),1)" LIMITS_WINDOW="$(or $(LIMITS_WINDOW),300s)" go test -tags limits -p 1 -count=1 -timeout=60m ./internal/limits
 
-## limits-budgets: build budgets.json from downloaded baseline job summaries
+## limits-budgets: build budgets.json from the five baseline runs in LIMITS_BASELINES
 limits-budgets:
 	go run ./internal/limits/budgettool -in "$(LIMITS_BASELINES)" -out internal/limits/budgets.json
 
