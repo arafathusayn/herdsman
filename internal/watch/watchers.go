@@ -70,11 +70,14 @@ func Implementers(ctx context.Context, env Env, d Deps) int {
 				}
 			}
 			pane := paneOf(env, name)
-			text := d.readPane(ctx, pane, 40)
+			text, status := d.readPane(ctx, pane, 40), d.agentStatus(ctx, pane)
+			if stopped(ctx) {
+				break // a screen that was not read is no empty one
+			}
 			h := hash(text)
 			prev := st.read("hash-" + name)
 			st.write("hash-"+name, h)
-			reason, blocked := screenBlock(d.agentStatus(ctx, pane), text, implBlockRE, implWorkRE, nil)
+			reason, blocked := screenBlock(status, text, implBlockRE, implWorkRE, nil)
 			tell := newBlock(st, name, blocked, h, prev)
 			switch {
 			case blocked:
@@ -93,6 +96,9 @@ func Implementers(ctx context.Context, env Env, d Deps) int {
 		}
 		if !printSaved(d, st, "watch implementers", out) {
 			return 1
+		}
+		if stopped(ctx) {
+			return 0
 		}
 		// The watcher never ends on its own: an event's BLOCKED lines are
 		// printed and the sleep goes on to the next scheduled sample.
@@ -134,12 +140,18 @@ func Reviewer(ctx context.Context, env Env, d Deps) int {
 				out = append(out, fmt.Sprintf("REVIEW %s %s", f, clock(d.Now())))
 			}
 		}
-		text := d.readPane(ctx, pane, 30)
+		text, status := d.readPane(ctx, pane, 30), d.agentStatus(ctx, pane)
+		if stopped(ctx) { // a screen that was not read is no empty one
+			if !printSaved(d, st, "watch reviewer", out) {
+				return 1
+			}
+			return 0
+		}
 		h := hash(text)
 		prev := st.read("hash-" + name)
 		st.write("hash-"+name, h)
 		// Once per screen change, like the waiter: an unchanged prompt on screen is the same event.
-		reason, blocked := screenBlock(d.agentStatus(ctx, pane), text, revBlockRE, revWorkRE, nil)
+		reason, blocked := screenBlock(status, text, revBlockRE, revWorkRE, nil)
 		tell := newBlock(st, name, blocked, h, prev)
 		if blocked {
 			if tell {

@@ -105,7 +105,7 @@ func PRs(ctx context.Context, env Env, d Deps) int {
 				// row; the last committed snapshot stays.
 				_ = os.Remove(next)
 				if stopped(ctx) {
-					return 0
+					break // what the pull requests before it gave is printed below
 				}
 				failed := count(st, "fail-"+n, d.Stderr, "watch prs") + 1
 				st.write("fail-"+n, strconv.Itoa(failed)+"\n")
@@ -203,7 +203,7 @@ func PRs(ctx context.Context, env Env, d Deps) int {
 		if stateFailed(st, d.Stderr, "watch prs") {
 			return 1
 		}
-		if len(events.lines) > 0 || len(markers) > 0 {
+		if len(events.lines) > 0 || len(markers) > 0 || stopped(ctx) {
 			return 0
 		}
 		if d.Now().Sub(start) >= deadline {
