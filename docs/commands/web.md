@@ -21,8 +21,23 @@ Serves the web app and prints its URL, with a one-run token, and a QR code.
   --route <folder>    route folder to show first (repeatable)
   --allow-host <host> another host name to answer to, such as a proxy or tunnel's (repeatable)
 
+Watchdog (beta, off by default): HERDSMAN_WATCHDOG=warn watches this process's
+own CPU, memory and open files against budgets, and reports a breach that lasts.
+web, mcp and daemon run do not watch open files. HERDSMAN_WATCHDOG=exit also
+ends the command with exit code 76. Any other value than warn, exit and off is a
+setting error, exit 2. The watchdog flags memory use after three consecutive
+samples above the ceiling; the first two readings of a command only warm up. It
+can miss a slow leak that stays below the ceiling. There are budgets for macOS
+on Apple silicon only; elsewhere one line says that nothing is watched. A breach
+is kept as a flag in the folder herdsman-watchdog-flags below
+HERDSMAN_WATCHDOG_DIR, else below the private home (daemon run --private-home,
+HERDSMAN_STATE_DIR, HERDSMAN_PRIVATE_HOME, ~/.herdsman-private). herdsman status
+and herdsman wait show the flags when HERDSMAN_WATCHDOG is warn or exit for them
+too.
+
 exit codes:
   0  stopped, or printed this help
   1  the server could not start
   2  a bad argument
+  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 ```

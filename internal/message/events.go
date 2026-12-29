@@ -27,9 +27,13 @@ type Stream interface {
 var errTimeout = errors.New("event wait timed out")
 
 // herdrEvents subscribes through the herdr socket.
-type herdrEvents struct{ c *herdr.Client }
+type herdrEvents struct {
+	c    *herdr.Client
+	stop <-chan struct{} // ends a wait for an event (nil: never)
+}
 
 type herdrStream struct {
+	stop   <-chan struct{}
 	cancel context.CancelFunc
 	lines  chan string
 	done   chan error
@@ -40,7 +44,7 @@ func (h herdrEvents) Open(ctx context.Context, subs []map[string]any) (Stream, e
 		return nil, errors.New("no herdr socket")
 	}
 	sctx, cancel := context.WithCancel(ctx)
-	s := &herdrStream{cancel: cancel, lines: make(chan string, 1024), done: make(chan error, 1)}
+	s := &herdrStream{stop: h.stop, cancel: cancel, lines: make(chan string, 1024), done: make(chan error, 1)}
 	go func() {
 		err := h.c.Subscribe(sctx, subs, func(ev herdr.Event) {
 			select {
@@ -84,6 +88,8 @@ func (s *herdrStream) Next(d time.Duration) (string, error) {
 		return "", err
 	case <-t.C:
 		return "", errTimeout
+	case <-s.stop:
+		return "", errTimeout
 	}
 }
 
@@ -93,7 +99,7 @@ func (e *Env) events() Events {
 	if e.Events != nil {
 		return e.Events
 	}
-	return herdrEvents{c: e.Client}
+	return herdrEvents{c: e.Client, stop: e.Stopping}
 }
 
 // hint classifies an event line as events_next does: 0 a hint for the

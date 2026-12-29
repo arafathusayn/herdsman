@@ -33,10 +33,11 @@ cannot be read, every tool is refused.
 
 Calls that act for a party identify it by HERDR_PANE_ID and HERDSMAN_NAME.
 
-Exit codes:
+` + watchdogHelpText + `Exit codes:
   0  the client closed the connection
   1  serving failed
   2  bad usage
+  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 `
 
 func init() {
@@ -109,6 +110,13 @@ func runMCPCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) int
 		fmt.Fprintf(stderr, "herdsman mcp: unexpected argument %q\n", strings.Join(fs.Args(), " "))
 		return 2
 	}
+	drain, stop := closeOnce()
+	// The calls of the client open files of their own: no descriptor check.
+	wd, code := startWatchdog(watched{command: "mcp", stderr: stderr, stop: stop, noFDS: true})
+	if code != 0 {
+		return code
+	}
+	defer wd.Finish()
 	path := *socket
 	if path == "" {
 		found, err := client.SocketPath(os.Getenv)
@@ -123,7 +131,7 @@ func runMCPCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) int
 		Deny:    mcpDeny(*configPath, deny),
 		Version: version,
 	}
-	if err := serveMCP(mcp.Files(), options, stdin, stdout); err != nil {
+	if err := serveMCPUntil(drain, mcp.Files(), options, stdin, stdout); err != nil {
 		fmt.Fprintln(stderr, "herdsman mcp:", err)
 		return 1
 	}
@@ -131,9 +139,15 @@ func runMCPCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) int
 }
 
 func serveMCP(files []protoreflect.FileDescriptor, options mcp.Options, stdin io.Reader, stdout io.Writer) error {
+	return serveMCPUntil(nil, files, options, stdin, stdout)
+}
+
+// serveMCPUntil takes no more requests once drain is closed, and ends when the
+// calls it has taken are answered.
+func serveMCPUntil(drain <-chan struct{}, files []protoreflect.FileDescriptor, options mcp.Options, stdin io.Reader, stdout io.Writer) error {
 	server, err := mcp.NewServer(files, options)
 	if err != nil {
 		return err
 	}
-	return server.Serve(context.Background(), stdin, stdout)
+	return server.ServeUntil(context.Background(), drain, stdin, stdout)
 }

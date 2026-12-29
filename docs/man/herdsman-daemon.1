@@ -20,12 +20,27 @@ usage: herdsman daemon [--json] [--private-home <folder>] <command> [args]
 install, start and restart name each route whose setup proof is stale, as it is after a change of version, with the setup command a person runs.
 The private home is --private-home, else HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private.
 
+Watchdog (beta, off by default): HERDSMAN_WATCHDOG=warn watches this process's
+own CPU, memory and open files against budgets, and reports a breach that lasts.
+web, mcp and daemon run do not watch open files. HERDSMAN_WATCHDOG=exit also
+ends the command with exit code 76. Any other value than warn, exit and off is a
+setting error, exit 2. The watchdog flags memory use after three consecutive
+samples above the ceiling; the first two readings of a command only warm up. It
+can miss a slow leak that stays below the ceiling. There are budgets for macOS
+on Apple silicon only; elsewhere one line says that nothing is watched. A breach
+is kept as a flag in the folder herdsman-watchdog-flags below
+HERDSMAN_WATCHDOG_DIR, else below the private home (daemon run --private-home,
+HERDSMAN_STATE_DIR, HERDSMAN_PRIVATE_HOME, ~/.herdsman-private). herdsman status
+and herdsman wait show the flags when HERDSMAN_WATCHDOG is warn or exit for them
+too.
+
 exit codes:
   0   done
   1   status: the daemon is down or degraded; start, stop, restart, uninstall: no hello or the lock still held after 10 s (macOS: 30 s)
   2   usage, a refusal, another daemon of this account running (daemon_running), no attended terminal
   3   human_boundary
   75  retryable: busy, route_unowned, herdr_unreachable, daemon not answering
+  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach (run)
 .fi
 .SH SEE ALSO
 .BR herdsman (1)

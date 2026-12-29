@@ -26,6 +26,12 @@ import (
 	"github.com/arafathusayn/herdsman/internal/shnum"
 )
 
+// ErrStopped is the cause of a context that its caller ended for a reason of
+// its own: what fails because of it is no event.
+var ErrStopped = errors.New("the watcher was stopped")
+
+func stopped(ctx context.Context) bool { return errors.Is(context.Cause(ctx), ErrStopped) }
+
 // Env looks up one environment variable, as os.LookupEnv.
 type Env func(string) (string, bool)
 
@@ -61,6 +67,9 @@ type Deps struct {
 	// GhStream runs gh and hands its stdout to read as a stream (the PR
 	// watcher's paginated reads); nil reads Gh's output.
 	GhStream func(ctx context.Context, env []string, read func(io.Reader) error, args ...string) error
+	// WatchdogFlags reads the flags of watched commands, which the waiter
+	// reports as HEALTH; nil reads none.
+	WatchdogFlags func() []string
 
 	wake  chan struct{} // a Herdr event ends the default Sleep (wakeOn)
 	event *atomic.Bool  // set when the default Sleep ended on an event

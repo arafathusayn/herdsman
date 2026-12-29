@@ -95,6 +95,7 @@ func TestEveryDocumentedCommandHelp(t *testing.T) {
 		{"wait", []string{"HERDSMAN_NAME and HERDSMAN_INBOX are required", "1  HEALTH"}, []string{"leak", "HUMAN"}},
 	} {
 		out, _, _ := call(t, "message", c.action, "--help")
+		out = strings.Replace(out, watchdogHelpText, "", 1) // the same for every command that is watched
 		for _, w := range c.want {
 			if !strings.Contains(out, w) {
 				t.Errorf("message %s --help: want %q in %q", c.action, w, out)
@@ -489,11 +490,11 @@ func TestABadArgumentIsAUsageError(t *testing.T) {
 // codes.
 func TestHelpListsExitCodes(t *testing.T) {
 	for name, codes := range map[string][]string{
-		"run-check": {"64", "69", "70", "75", "2"},
+		"run-check": {"64", "69", "70", "75", "2", "76"},
 		"status":    {"0", "2"}, // a missing HERDSMAN_STATUS_SPECS exits 2 (A25)
 		"route":     {"0", "1", "2"},
-		"wait":      {"0", "2"},
-		"watch":     {"0", "1", "2"},
+		"wait":      {"0", "2", "76"},
+		"watch":     {"0", "1", "2", "76"},
 	} {
 		out, _, code := call(t, name, "--help")
 		if code != 0 || !strings.Contains(out, "usage: herdsman "+name) || !strings.Contains(out, "\nexit codes:\n") {

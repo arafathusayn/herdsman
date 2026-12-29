@@ -81,7 +81,7 @@ func (e *Env) courier(args []string) error {
 	for {
 		t := e.unix()
 		swept := false
-		if runFor != 0 && t-started >= int64(runFor) {
+		if e.stopping() || runFor != 0 && t-started >= int64(runFor) {
 			break
 		}
 		if t >= next {

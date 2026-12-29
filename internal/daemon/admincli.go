@@ -21,8 +21,10 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/arafathusayn/herdsman/internal/inbox"
+	"github.com/arafathusayn/herdsman/internal/settings"
 	"github.com/arafathusayn/herdsman/internal/statedir"
 	"github.com/arafathusayn/herdsman/internal/sys"
+	"github.com/arafathusayn/herdsman/internal/watchdog/setting"
 )
 
 // AdminEnv is one run of `herdsman daemon ...`.
@@ -47,7 +49,21 @@ type AdminEnv struct {
 	Signals <-chan os.Signal
 	// Inspect is `daemon run --inspect`.
 	Inspect bool
+	// Watch starts the watchdog of `daemon run` (nil: none). stop asks the
+	// daemon to end. A code that is not 0 is a setting that is wrong.
+	Watch func(privateHome string, stderr io.Writer, stop func()) (w Watch, code int)
 }
+
+// Watch is a watchdog that runs beside the daemon.
+type Watch interface {
+	// Settle ends the watching: after it nothing goes to the log.
+	Settle()
+	// Finish is the last step; it does not return when the watchdog ends the
+	// process.
+	Finish()
+}
+
+const daemonWatchdogHelp = setting.HelpText
 
 // DaemonHelp is `herdsman daemon --help`.
 const DaemonHelp = `usage: herdsman daemon [--json] [--private-home <folder>] <command> [args]
@@ -67,12 +83,13 @@ const DaemonHelp = `usage: herdsman daemon [--json] [--private-home <folder>] <c
 install, start and restart name each route whose setup proof is stale, as it is after a change of version, with the setup command a person runs.
 The private home is --private-home, else HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private.
 
-exit codes:
+` + daemonWatchdogHelp + `exit codes:
   0   done
   1   status: the daemon is down or degraded; start, stop, restart, uninstall: no hello or the lock still held after 10 s (macOS: 30 s)
   2   usage, a refusal, another daemon of this account running (daemon_running), no attended terminal
   3   human_boundary
   75  retryable: busy, route_unowned, herdr_unreachable, daemon not answering
+  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach (run)
 `
 
 func (a *AdminEnv) env(k string) string {
@@ -309,6 +326,10 @@ func RunDaemon(a *AdminEnv, args []string) int {
 
 // run is `herdsman daemon run`: start, serve until a signal, drain.
 func (a *AdminEnv) run(ph, home string) int {
+	if _, err := setting.ParseMode(a.env("HERDSMAN_WATCHDOG")); err != nil {
+		fmt.Fprintf(a.Stderr, "herdsman watchdog: %v\n", err)
+		return settings.ExitInvalid
+	}
 	// The private home is checked before anything is written in it: a
 	// refused home gets its diagnostic on stderr only.
 	if err := checkPrivateHome(ph); err != nil {
@@ -316,11 +337,22 @@ func (a *AdminEnv) run(ph, home string) int {
 		return a.fail(err)
 	}
 	lg := newBoundedLog(ph, a.Stderr)
-	defer lg.Close()
+	// The watchdog's last lines go to the log, and its exit comes after all
+	// else is closed.
+	var watch Watch
+	defer func() {
+		if watch != nil {
+			watch.Settle()
+			defer watch.Finish()
+		}
+		lg.Close()
+	}()
 	// Every diagnostic of the run, its startup failure too, goes through
 	// the bounded log (9.3): a KeepAlive restart loop cannot grow it.
 	a.Stderr = lg
 	logf := func(s string) { lg.Line(time.Now().Format(time.RFC3339) + " " + s) }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	d := New(Config{PrivateHome: ph, Home: home, Version: a.Version, Executable: a.Executable, HerdrSocket: herdrDefaultSocket(), Log: logf, Inspect: a.Inspect, Sink: a.automationSink(ph, logf),
 		RetentionPolicy: configuredRetention("", append(os.Environ(), "HOME="+home)),
 		Usage:           configuredUsage("", append(os.Environ(), "HOME="+home))})
@@ -339,7 +371,6 @@ func (a *AdminEnv) run(ph, home string) int {
 		defer signal.Stop(ch)
 		sigs = ch
 	}
-	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		select {
 		case <-sigs:
@@ -347,6 +378,9 @@ func (a *AdminEnv) run(ph, home string) int {
 		case <-d.Done():
 		}
 	}()
+	if a.Watch != nil {
+		watch, _ = a.Watch(ph, a.Stderr, cancel) // its setting was read above
+	}
 	if err := d.Serve(ctx); err != nil {
 		logf("serve: " + err.Error())
 		return 1

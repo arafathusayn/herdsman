@@ -76,7 +76,7 @@ func (e *Env) take(dir string, tries int, mutation bool, fold func() error) (*in
 			return l, nil
 		}
 		o.mu.Unlock()
-		if attempt >= max(tries, 1) {
+		if attempt >= max(tries, 1) || e.stopping() {
 			return nil, nil
 		}
 		e.sleep(time.Second)

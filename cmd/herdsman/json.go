@@ -6,6 +6,8 @@ import (
 	"io"
 	"regexp"
 	"strings"
+
+	"github.com/arafathusayn/herdsman/internal/watchdog"
 )
 
 // Event is one line of `herdsman wait --json` or `herdsman watch ... --json`:
@@ -55,9 +57,17 @@ func (e *eventJSON) Write(p []byte) (int, error) {
 
 // StatusJSON is `herdsman status --json`: one object.
 type StatusJSON struct {
-	Time    string        `json:"time"`
-	Machine MachineJSON   `json:"machine"`
-	Agents  []AgentStatus `json:"agents"`
+	Time     string        `json:"time"`
+	Machine  MachineJSON   `json:"machine"`
+	Agents   []AgentStatus `json:"agents"`
+	Watchdog *WatchdogJSON `json:"watchdog,omitempty"`
+}
+
+// WatchdogJSON is the beta part of StatusJSON: the flags that watched commands
+// keep. It is there only when there is a flag and HERDSMAN_WATCHDOG is on.
+type WatchdogJSON struct {
+	Experimental string   `json:"experimental"`
+	Flags        []string `json:"flags"`
 }
 
 // MachineJSON is the machine's line and its flags (LOAD HIGH, MEMORY LOW).
@@ -84,9 +94,13 @@ var (
 	agentRe   = regexp.MustCompile(`^== (\S+) \((\S*)\) state=(\S*) model=(.*)$`)
 )
 
-// statusJSON reads a text snapshot into a StatusJSON.
-func statusJSON(snap string) []byte {
+// statusJSON reads a text snapshot into a StatusJSON, and adds the flags of
+// the watchdog.
+func statusJSON(snap string, flags []string) []byte {
 	s := StatusJSON{Machine: MachineJSON{Flags: []string{}}, Agents: []AgentStatus{}}
+	if len(flags) > 0 {
+		s.Watchdog = &WatchdogJSON{Experimental: watchdog.Version, Flags: flags}
+	}
 	var cur *AgentStatus
 	for i, l := range strings.Split(strings.TrimRight(snap, "\n"), "\n") {
 		flag := ""

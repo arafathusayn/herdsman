@@ -11,6 +11,8 @@ import (
 	"os"
 	"slices"
 	"sort"
+	"sync"
+	"time"
 
 	"github.com/arafathusayn/herdsman/internal/daemon"
 	"github.com/arafathusayn/herdsman/internal/doctor"
@@ -230,6 +232,86 @@ func rawOutput(args []string) bool {
 	return rawOutputVerbs[args[0]]
 }
 
+type closerEntry struct {
+	id uint64
+	c  io.Closer
+}
+
+var outputClosers struct {
+	mu     sync.Mutex
+	nextID uint64
+	list   []closerEntry
+}
+
+// trackOutputClosers registers the redacting writers so an exit 76 can
+// release their held tails before os.Exit.
+func trackOutputClosers(cs ...io.Closer) func() {
+	outputClosers.mu.Lock()
+	outputClosers.nextID++
+	id := outputClosers.nextID
+	for _, c := range cs {
+		outputClosers.list = append(outputClosers.list, closerEntry{id: id, c: c})
+	}
+	outputClosers.mu.Unlock()
+	return func() {
+		outputClosers.mu.Lock()
+		kept := outputClosers.list[:0]
+		for _, e := range outputClosers.list {
+			if e.id != id {
+				kept = append(kept, e)
+			}
+		}
+		outputClosers.list = kept
+		outputClosers.mu.Unlock()
+	}
+}
+
+func closeOutputClosers() {
+	outputClosers.mu.Lock()
+	list := make([]io.Closer, len(outputClosers.list))
+	for i, e := range outputClosers.list {
+		list[i] = e.c
+	}
+	outputClosers.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, c := range list {
+		wg.Add(1)
+		go func(c io.Closer) {
+			defer wg.Done()
+			_ = c.Close()
+		}(c)
+	}
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+}
+
+// stuckCloseWait leaves a slow reader time for the last lines, and ends the
+// command when nobody reads at all.
+const stuckCloseWait = 5 * time.Second
+
+func closeWithin(c io.Closer, limit time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		_ = c.Close()
+		close(done)
+	}()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+}
+
 // runCommand is the one place every verb starts, so that none can show a known
 // secret by forgetting to load the list.
 func runCommand(c command, args []string, stdout, stderr io.Writer) error {
@@ -256,9 +338,16 @@ func runCommand(c command, args []string, stdout, stderr io.Writer) error {
 		forStdout = r.JSON()
 	}
 	out, errOut := forStdout.Writer(stdout), r.Writer(stderr)
+	untrack := trackOutputClosers(out, errOut)
+	watchdogLogStuck.Store(false)
 	code := c.run(args[1:], os.Stdin, out, errOut)
+	untrack()
 	_ = out.Close()
-	_ = errOut.Close()
+	if watchdogLogStuck.Load() {
+		closeWithin(errOut, stuckCloseWait)
+	} else {
+		_ = errOut.Close()
+	}
 	return exit(code)
 }
 

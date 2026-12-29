@@ -27,6 +27,9 @@ func openPTY(t *testing.T) (master, slave *os.File) {
 	return master, slave
 }
 
+// getTermios reads the settings of a terminal.
+const getTermios = syscall.TIOCGETA
+
 func ioctl(t *testing.T, f *os.File, req uintptr, arg unsafe.Pointer) {
 	t.Helper()
 	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), req, uintptr(arg)); errno != 0 {

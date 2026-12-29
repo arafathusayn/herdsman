@@ -19,9 +19,16 @@ reports it: identity, process, readiness, program status, visibility
 items, notices by state, and the controls its backend allows, each on
 its own line. <route> is a route name, a route folder, or @.
 
+With HERDSMAN_WATCHDOG=warn or exit (beta, off by default) the snapshot ends
+with the flags that watched commands keep, under == watchdog, and --json has
+them in watchdog. One line on stderr then says that this is a beta. Without a
+flag there is neither. --route has none. They are read below HERDSMAN_WATCHDOG_DIR,
+else HERDSMAN_STATE_DIR, HERDSMAN_PRIVATE_HOME or ~/.herdsman-private. Give a
+daemon run --private-home and this command the same folder.
+
 exit codes:
   0  the snapshot was printed
   1  --route: no such route, or the daemon refused or is not running
   2  usage error, HERDSMAN_STATUS_SPECS is not set, or an invalid
-     LIMIT_MIN
+     LIMIT_MIN or HERDSMAN_WATCHDOG
 ```
